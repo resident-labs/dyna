@@ -1,13 +1,13 @@
 <script lang="ts" module>
   import { createContext } from "svelte";
   import DOMPurify from "dompurify";
-  import { parse, renderOnce, showMentions, showPaths } from "../markdown.ts";
+  import { parse, renderOnce, showMentions, showTextLinks } from "../markdown.ts";
   import { withCopyButtons } from "../codeCopy.ts";
   import { highlight } from "../highlight.ts";
   import { hue } from "../identity.ts";
   import { paths } from "./Icon.svelte";
   // The open room's sessions as id by name, and how a link to one opens: inside the app, like any session link.
-  export type MentionLinks = { room: string; sessions: ReadonlyMap<string, string>; open: (event: MouseEvent, href: string) => void };
+  export type MentionLinks = { room: string; sessions: ReadonlyMap<string, string>; defaultRepo?: () => string | undefined; open: (event: MouseEvent, href: string) => void };
   import type { MessageSource } from "../shared.ts";
   export const [pathLinks, setPathLinks] = createContext<(path: string, source: MessageSource) => void>();
   export const [mentionLinks, setMentionLinks] = createContext<() => MentionLinks>();
@@ -52,14 +52,17 @@
 </script>
 
 <script lang="ts">
-  // A file's text is not chat, so a preview turns mentions off.
-  let { text, rhythm, mentions = true, source }: { text: string; rhythm?: "thread"; mentions?: boolean; source?: MessageSource } = $props();
+  // A file preview is not chat, so it disables app-specific autolinks.
+  let { text, rhythm, mentions = true, references = true, source }: { text: string; rhythm?: "thread"; mentions?: boolean; references?: boolean; source?: MessageSource } = $props();
   const links = mentionLinks();
   const openPath = pathLinks();
   let parts = $derived(render(text));
   // A text with no @name never reads the room, so a change in its sessions passes it by.
   let mentioned = $derived(parts.length === 1 ? parts[0] : showMentions(parts, links().room, mentions ? links().sessions : new Map()));
-  let html = $derived(source ? showPaths(mentioned, links().room) : mentioned);
+  let html = $derived(showTextLinks(mentioned, {
+    room: source ? links().room : undefined,
+    defaultRepo: references ? () => links().defaultRepo?.() : undefined,
+  }));
   let container: HTMLDivElement;
   $effect(() => {
     html;
