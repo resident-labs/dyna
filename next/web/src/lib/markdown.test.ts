@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parse, renderOnce, showMentions } from "./markdown.ts";
+import { githubReferences, parse, renderOnce, showMentions } from "./markdown.ts";
 
 test("thread text renders bold and list markdown", () => {
   const html = parse("**Done.** Two steps:\n\n- first\n- second");
@@ -70,6 +70,24 @@ test("no name links inside code, links or raw HTML, and a web address after an @
 
 test("an author cannot write a candidate", () => {
   assert.equal(shown("﷐root﷑ and `﷐root﷑`"), "<p>root and <code>root</code></p>\n");
+});
+
+test("GitHub references use the room default or the explicitly named repository", () => {
+  const text = "(#123), and Owner/repo.name#45.";
+  const explicit = { start: text.indexOf("Owner/"), text: "Owner/repo.name#45", href: "https://github.com/Owner/repo.name/issues/45" };
+  assert.deepEqual(githubReferences(text, "room/default"), [
+    { start: 1, text: "#123", href: "https://github.com/room/default/issues/123" }, explicit,
+  ]);
+  assert.deepEqual(githubReferences(text), [explicit]);
+  assert.deepEqual(githubReferences("#123"), []);
+});
+
+test("GitHub references need word boundaries and are not found in URLs or entities", () => {
+  for (const text of ["foo#123", "í#123", "#123abc", "#123_", "##123", "&#123;", "&#x123;", "/a/#123", "https://example.org/(#123)",
+    "ftp://owner/repo#123", "www.example.org/repo#123", "site.example/repo#123", "owner/..#123", "owner/.#123", "foo/owner/repo#123"]) {
+    assert.deepEqual(githubReferences(text, "room/default"), [], text);
+  }
+  assert.deepEqual(githubReferences("‘#123’ and #456!", "room/default").map(match => match.text), ["#123", "#456"]);
 });
 
 test("a text renders once however often and wherever it shows", () => {

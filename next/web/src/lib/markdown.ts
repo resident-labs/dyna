@@ -75,8 +75,25 @@ export function renderOnce(render: (text: string) => string): (text: string) => 
   };
 }
 
-// Link only text nodes after sanitizing, including inline code but never code blocks or links.
-export function showPaths(html: string, room: string): string {
+// Marked already links normal URLs. Also skip URL text inside inline code, where Marked leaves it alone.
+const references = /(?:[a-z][a-z0-9+.-]*:\/\/|www\.)[^\s<>"'`]+|(?<![\p{L}\p{M}\p{N}_./@&#-])(?:([a-z0-9][a-z0-9-]{0,38}\/[a-z0-9_.-]+))?#(\d+)(?![\p{L}\p{M}\p{N}_])/giu;
+
+type TextLink = { start: number; text: string; href: string; path?: string };
+
+export function githubReferences(text: string, defaultRepo?: string): TextLink[] {
+  return [...text.matchAll(references)].flatMap(match => {
+    const [label, qualified, number] = match;
+    const repo = qualified ?? defaultRepo;
+    if (!number || !repo || qualified?.endsWith("/.") || qualified?.endsWith("/..")) return [];
+    return [{ start: match.index, text: label, href: `https://github.com/${repo}/issues/${number}` }];
+  });
+}
+
+// Link only text nodes after sanitizing, including inline code but never code blocks or existing links.
+export function showTextLinks(html: string, { room, defaultRepo }: { room?: string; defaultRepo?: () => string | undefined }): string {
+  const linkReferences = defaultRepo && /#\d/.test(html);
+  if (!room && !linkReferences) return html;
+  const repo = linkReferences ? defaultRepo() : undefined;
   const template = document.createElement("template");
   template.innerHTML = html;
   const walker = document.createTreeWalker(template.content, NodeFilter.SHOW_TEXT);
@@ -84,16 +101,22 @@ export function showPaths(html: string, room: string): string {
   while (walker.nextNode()) nodes.push(walker.currentNode as Text);
   for (const node of nodes) {
     if (node.parentElement?.closest("pre, a, script, style")) continue;
-    const text = node.data, matches = sharedPaths(text);
+    const text = node.data;
+    const matches: TextLink[] = [
+      ...(room ? sharedPaths(text).map(match => ({ ...match, href: sharedURL(room, match.path) })) : []),
+      ...(linkReferences ? githubReferences(text, repo) : []),
+    ].sort((a, b) => a.start - b.start);
     if (!matches.length) continue;
     const replacement = document.createDocumentFragment();
     let end = 0;
     for (const match of matches) {
+      if (match.start < end) continue; // A reference inside a shared path belongs to the path.
       replacement.append(text.slice(end, match.start));
       const link = document.createElement("a");
       link.textContent = match.text;
-      link.href = sharedURL(room, match.path);
-      link.dataset.sharedPath = match.path;
+      link.href = match.href;
+      if (match.path) link.dataset.sharedPath = match.path;
+      else { link.target = "_blank"; link.rel = "noopener noreferrer"; }
       replacement.append(link);
       end = match.start + match.text.length;
     }
