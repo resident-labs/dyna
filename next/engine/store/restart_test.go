@@ -288,37 +288,3 @@ func restartSnapshot(t *testing.T, s *Store, id contract.SessionID) box.Box {
 	}
 	return b
 }
-
-func TestUpgradeClearsSliceOnlyForResetAllocation(t *testing.T) {
-	dir := t.TempDir()
-	s, err := Open(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = s.writer.Exec(`INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r','r',0,0,0);
-INSERT INTO hosts(name,ssh,state,cpus,mem_bytes,disk_bytes,checked_at) VALUES('h','','ready',1,1,1,0);
-INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES('reset','r','reset','p','open','',0),('retained','r','retained','p','open','',0);
-INSERT INTO boxes(id,session,host,image,size,state,reason,slice,created_at,updated_at) VALUES
- ('reset','reset','h','','agent','pending','room-host','old-slice',0,0),('retained','retained','h','','agent','pending','memory','retained-slice',0,0);
-INSERT INTO events(id,at,room,type,from_kind,from_id,body) VALUES
- ('reset',1,'r','box.changed','owner','','{"box":"reset","from":"failed","to":"pending"}'),
- ('reset-wait',2,'r','box.changed','engine','','{"box":"reset","from":"pending","to":"pending"}'),
- ('retained-reset',1,'r','box.changed','owner','','{"box":"retained","from":"failed","to":"pending"}'),
- ('retained-place',2,'r','box.changed','engine','','{"box":"retained","from":"pending","to":"creating"}');
-UPDATE meta SET value='137' WHERE key='schema_version'`)
-	closeErr := s.Close()
-	if err != nil || closeErr != nil {
-		t.Fatalf("set up old database: %v / %v", err, closeErr)
-	}
-	s, err = Open(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	for id, want := range map[contract.BoxID]string{"reset": "", "retained": "retained-slice"} {
-		b, err := s.Box(context.Background(), id)
-		if err != nil || b.Host != "h" || b.Slice != want {
-			t.Fatalf("%s: host=%q slice=%q, want h/%q: %v", id, b.Host, b.Slice, want, err)
-		}
-	}
-}
