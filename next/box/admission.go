@@ -50,13 +50,22 @@ func DiskFloor(total int64) int64 { return max(20*GiB, total/10) }
 // a host may refuse that request above the floor without being low on disk.
 func DiskLow(free, floor int64) bool { return free < floor }
 
-// Serves says whether a host takes a room's session boxes: agents are on, and its room list, which empty means every room,
-// holds the room.
+// Serves says whether a host takes new session boxes for a room.
 func (h Host) Serves(room contract.RoomID) bool {
+	return !h.NoAgents && h.servesRoom(room)
+}
+
+// AgentsOffFor reports whether the agents switch blocks this box. A pin alone is not a placement;
+// admission assigns a slice before create, and the slice stays with the allocation if the container is removed.
+func (h Host) AgentsOffFor(b *Box) bool {
+	return h.NoAgents && (b == nil || b.Host != h.Name || b.Image == "" && b.Slice == "")
+}
+
+func (h Host) servesRoom(room contract.RoomID) bool {
 	// A shared pool node lists the rooms that named its pool when it came up, but a room with no rule may use it too, so
 	// takes holds each room to its rule and the list does not.
 	shared := h.Pool != "" && h.Box == ""
-	return !h.NoAgents && (shared || len(h.Rooms) == 0 || slices.Contains(h.Rooms, room))
+	return shared || len(h.Rooms) == 0 || slices.Contains(h.Rooms, room)
 }
 
 // RunnerImage marks a CI runner where admission sees it as a box: one on a host, or one that waits for a host.
@@ -106,10 +115,10 @@ func Admit(hosts []Host, boxes []Box, request Box, only ...string) Placement {
 	var card int
 	for _, h := range hosts {
 		// A create quarantine blocks new boxes, including retries, not wakes or CI runners.
-		if h.State != HostReady || h.Health == contract.HostDegraded && (existing == nil || existing.Image == "") || (existing != nil && h.Name != existing.Host) || (h.Problem != "" && request.Image != RunnerImage && (existing == nil || existing.State == contract.BoxPending && existing.Image == "")) {
+		if h.State != HostReady || h.ExecOnly || h.Health == contract.HostDegraded && (existing == nil || existing.Image == "") || (existing != nil && h.Name != existing.Host) || (h.Problem != "" && request.Image != RunnerImage && (existing == nil || existing.State == contract.BoxPending && existing.Image == "")) {
 			continue
 		}
-		if !h.Serves(request.Room) || existing == nil && !takes(h, request.ID, only) {
+		if !h.servesRoom(request.Room) || h.AgentsOffFor(existing) || existing == nil && !takes(h, request.ID, only) {
 			if reason == PendingNoReadyHost {
 				reason = PendingRoomHost
 			}

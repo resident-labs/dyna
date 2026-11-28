@@ -74,12 +74,12 @@ func TestRestartFailedSessions(t *testing.T) {
 		if err != nil || !ok {
 			t.Fatalf("%s restart: %v %v", id, ok, err)
 		}
-		var state, want, image, reason, goal string
+		var state, want, image, slice, reason, goal string
 		var host sql.NullString
 		var due, failures int
-		err = s.Read().QueryRowContext(ctx, `SELECT b.state,b.want,b.image,b.reason,b.host,b.due_at,b.failures,s.goal FROM boxes b JOIN sessions s ON s.id=b.session WHERE s.id=?`, id).Scan(&state, &want, &image, &reason, &host, &due, &failures, &goal)
-		if err != nil || state != "pending" || want != "run" || image != "" || reason != "" || (id == "root" && (!host.Valid || host.String != "h")) || (id == "child" && host.Valid) || due != 0 || failures != 0 || goal != string(id)+" goal" {
-			t.Fatalf("%s reset: %s %s %q %q %v %d %d %q: %v", id, state, want, image, reason, host, due, failures, goal, err)
+		err = s.Read().QueryRowContext(ctx, `SELECT b.state,b.want,b.image,b.slice,b.reason,b.host,b.due_at,b.failures,s.goal FROM boxes b JOIN sessions s ON s.id=b.session WHERE s.id=?`, id).Scan(&state, &want, &image, &slice, &reason, &host, &due, &failures, &goal)
+		if err != nil || state != "pending" || want != "run" || image != "" || slice != "" || reason != "" || (id == "root" && (!host.Valid || host.String != "h")) || (id == "child" && host.Valid) || due != 0 || failures != 0 || goal != string(id)+" goal" {
+			t.Fatalf("%s reset: state=%s want=%s image=%q slice=%q reason=%q host=%v due=%d failures=%d goal=%q: %v", id, state, want, image, slice, reason, host, due, failures, goal, err)
 		}
 		dm, err := s.EventsPage(ctx, "r", 0, 0, 10, []contract.EventType{"session.restarted"}, id)
 		if err != nil || len(dm) != 1 {
@@ -287,4 +287,38 @@ func restartSnapshot(t *testing.T, s *Store, id contract.SessionID) box.Box {
 		t.Fatal(err)
 	}
 	return b
+}
+
+func TestUpgradeClearsSliceOnlyForResetAllocation(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.writer.Exec(`INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r','r',0,0,0);
+INSERT INTO hosts(name,ssh,state,cpus,mem_bytes,disk_bytes,checked_at) VALUES('h','','ready',1,1,1,0);
+INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES('reset','r','reset','p','open','',0),('retained','r','retained','p','open','',0);
+INSERT INTO boxes(id,session,host,image,size,state,reason,slice,created_at,updated_at) VALUES
+ ('reset','reset','h','','agent','pending','room-host','old-slice',0,0),('retained','retained','h','','agent','pending','memory','retained-slice',0,0);
+INSERT INTO events(id,at,room,type,from_kind,from_id,body) VALUES
+ ('reset',1,'r','box.changed','owner','','{"box":"reset","from":"failed","to":"pending"}'),
+ ('reset-wait',2,'r','box.changed','engine','','{"box":"reset","from":"pending","to":"pending"}'),
+ ('retained-reset',1,'r','box.changed','owner','','{"box":"retained","from":"failed","to":"pending"}'),
+ ('retained-place',2,'r','box.changed','engine','','{"box":"retained","from":"pending","to":"creating"}');
+UPDATE meta SET value='137' WHERE key='schema_version'`)
+	closeErr := s.Close()
+	if err != nil || closeErr != nil {
+		t.Fatalf("set up old database: %v / %v", err, closeErr)
+	}
+	s, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for id, want := range map[contract.BoxID]string{"reset": "", "retained": "retained-slice"} {
+		b, err := s.Box(context.Background(), id)
+		if err != nil || b.Host != "h" || b.Slice != want {
+			t.Fatalf("%s: host=%q slice=%q, want h/%q: %v", id, b.Host, b.Slice, want, err)
+		}
+	}
 }

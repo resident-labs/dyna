@@ -55,7 +55,7 @@ func (s *Service) AdmissionNotices(ctx context.Context) error {
 			if b.Host != "" {
 				lines = append(lines, fmt.Sprintf("Pinned to %s (or its existing files are there).", b.Host))
 			} else {
-				lines = append(lines, "Not pinned; eligible hosts follow (room and host rules still apply).")
+				lines = append(lines, "Not pinned; candidate hosts follow (room and host rules still apply).")
 			}
 			if b.Reason == string(box.PendingRoomLimit) {
 				candidates = []box.Host{{Name: "room limits"}}
@@ -162,7 +162,7 @@ func admissionReason(reason string) string {
 	case box.PendingNoReadyHost:
 		return "no host is ready"
 	case box.PendingRoomHost:
-		return "no ready host satisfies the room's host rule"
+		return "no ready host accepts this box under the room and host rules"
 	case box.PendingRoomLimit:
 		return "the room's resource limit is reached"
 	case box.PendingCreateRetry, box.PendingOtherHostRetry:
@@ -173,6 +173,9 @@ func admissionReason(reason string) string {
 }
 
 func admissionHost(h box.Host, boxes []box.Box, b box.Box) string {
+	if h.State == box.HostReady && h.AgentsOffFor(&b) {
+		return fmt.Sprintf("%s: agents off.", h.Name)
+	}
 	l := box.Reservations(h, boxes, b)
 	switch box.PendingReason(b.Reason) {
 	case box.PendingCPU:
@@ -194,6 +197,9 @@ func admissionHost(h box.Host, boxes []box.Box, b box.Box) string {
 		}
 		return text
 	default:
-		return fmt.Sprintf("%s: state %s, problem %s.", h.Name, h.State, h.Problem)
+		if h.Problem != "" {
+			return fmt.Sprintf("%s: state %s, problem %s.", h.Name, h.State, h.Problem)
+		}
+		return fmt.Sprintf("%s: state %s.", h.Name, h.State)
 	}
 }

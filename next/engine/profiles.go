@@ -603,7 +603,7 @@ func (s *Service) AgySeedProblem(ctx context.Context, caller contract.Principal,
 		return invalid("unknown host: " + string(name))
 	}
 	if hosts[index].ExecOnly || hosts[index].NoAgents {
-		return invalid(fmt.Sprintf("host %s is exec-only or has agents off, so it never runs agy sessions", name))
+		return invalid(fmt.Sprintf("host %s is exec-only or has agents off; seeding requires agents on", name))
 	}
 	return nil
 }

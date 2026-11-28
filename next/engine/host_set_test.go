@@ -1,7 +1,9 @@
 package engine
 
 import (
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/resident-labs/dyna/contract"
 )
@@ -78,6 +80,17 @@ func TestAgentsOffKeepsNewBoxesOffTheHost(t *testing.T) {
 	}
 	if state, _, host := read(worker); state == contract.BoxPending || host != "host" {
 		t.Fatalf("the box already there: %s on %q", state, host)
+	}
+	s.now = func() time.Time { return setupNow().Add(5 * time.Minute) }
+	if err := s.AdmissionNotices(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var notice string
+	if err := s.store.Read().QueryRowContext(ctx, "SELECT json_extract(body,'$.text') FROM events WHERE type='session.notice' AND client_id LIKE 'admission:%' LIMIT 1").Scan(&notice); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(notice, "host: agents off") || strings.Contains(notice, "problem .") {
+		t.Fatalf("admission notice: %q", notice)
 	}
 	if _, problem := s.HostSet(ctx, owner, contract.HostSetRequest{Host: "host", Agents: &on}); problem != nil {
 		t.Fatal(problem)

@@ -69,15 +69,32 @@ func wakeSession(t *testing.T, s *Service, ctx context.Context, room contract.Ro
 }
 
 func TestDormancyStopsAndWakes(t *testing.T) {
-	s, h, room, sid, ctx := quietSession(t, 0)
-	passLifecycle(t, s, ctx)
-	if h.stops != 1 || stateOf(t, s, ctx, sid) != contract.BoxStopped {
-		t.Fatal("quiet box did not stop")
-	}
-	wakeSession(t, s, ctx, room, sid)
-	passLifecycle(t, s, ctx)
-	if h.starts != 1 || stateOf(t, s, ctx, sid) != contract.BoxStarting {
-		t.Fatal("woken box did not start")
+	for _, agents := range []bool{true, false} {
+		name := "agents on"
+		if !agents {
+			name = "agents off"
+		}
+		t.Run(name, func(t *testing.T) {
+			s, h, room, sid, ctx := quietSession(t, 0)
+			passLifecycle(t, s, ctx)
+			if h.stops != 1 || stateOf(t, s, ctx, sid) != contract.BoxStopped {
+				t.Fatal("quiet box did not stop")
+			}
+			owner := contract.Principal{Kind: contract.PrincipalOwner}
+			if _, problem := s.HostSet(ctx, owner, contract.HostSetRequest{Host: "host", Agents: &agents}); problem != nil {
+				t.Fatal(problem)
+			}
+			wakeSession(t, s, ctx, room, sid)
+			passLifecycle(t, s, ctx)
+			session, err := s.store.Session(ctx, sid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, err := s.store.Box(ctx, session.Box)
+			if err != nil || h.starts != 1 || b.State != contract.BoxStarting || b.Host != "host" {
+				t.Fatalf("woken box did not start on its host: %+v, starts=%d, err=%v", b, h.starts, err)
+			}
+		})
 	}
 }
 
