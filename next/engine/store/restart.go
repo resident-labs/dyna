@@ -118,7 +118,7 @@ func (s *Store) RestartSession(ctx context.Context, old box.Box, event, notice c
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM room_leftovers WHERE box=?)`, old.ID).Scan(&debts); err != nil || debts {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE boxes SET state='pending',want='run',create_retry_host='',failures=0,due_at=0,image='',host=nullif(?,''),reason='',updated_at=? WHERE id=? AND state=?`, b.Host, event.Time.UnixMilli(), b.ID, old.State)
+		_, err = tx.ExecContext(ctx, `UPDATE boxes SET state='pending',want='run',create_retry_host='',failures=0,due_at=0,image='',slice='',host=nullif(?,''),reason='',updated_at=? WHERE id=? AND state=?`, b.Host, event.Time.UnixMilli(), b.ID, old.State)
 		if err != nil {
 			return err
 		}

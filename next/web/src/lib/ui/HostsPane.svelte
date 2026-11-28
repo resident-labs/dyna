@@ -190,7 +190,7 @@
     <div class="actions"><button type="button" class="btn" disabled={busy} onclick={() => void change(() => call("host.set", { host: h.name, clearCreateProblem: true }))}>Clear</button></div></div>{/if}
   <div class="stack">
     <label class="set"><span class="name">Agents</span><input type="checkbox" role="switch" checked={!!h.agents} aria-label="Agents" onchange={event => void setSwitch(h, { agents: event.currentTarget.checked }, event.currentTarget)} />
-      <span class="help">New session boxes may land here. Off: boxes already here stay until they stop.</span></label>
+      <span class="help">New session boxes may land here. Off: no new boxes land here, but boxes already placed here can still wake.</span></label>
     <label class="set"><span class="name">CI</span><input type="checkbox" role="switch" checked={!!h.ci} aria-label="CI" onchange={event => void setSwitch(h, { ci: event.currentTarget.checked }, event.currentTarget)} />
       <span class="help">The CI pool may start runners here. Off: running jobs finish.</span></label>
     {#if h.ci}<label class="set"><span class="name">CI capacity</span>

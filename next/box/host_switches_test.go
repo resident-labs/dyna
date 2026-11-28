@@ -49,18 +49,34 @@ func TestCISwitchLeavesPlacementAlone(t *testing.T) {
 	}
 }
 
-// A box already on a host with agents off stays placed there and does not wake there, as for a room its list leaves out.
-func TestAgentsOffHoldsAStoppedBox(t *testing.T) {
+func TestAgentsOffAdmitsOnlyBoxesAlreadyAllocatedThere(t *testing.T) {
 	size, _ := box.Size(contract.BoxSizeAgent)
 	h := switchHost("h")
 	h.CheckedAt = time.Unix(10, 0)
-	stopped := box.Box{ID: "box", Room: "room", Host: "h", Image: "image", Size: size, State: contract.BoxStopped, PlacedAt: time.Unix(1, 0)}
-	if got := box.Admit([]box.Host{h}, []box.Box{stopped}, stopped); got.Host != "h" {
-		t.Fatalf("agents on: %+v", got)
-	}
 	h.NoAgents = true
-	if got := box.Admit([]box.Host{h, switchHost("other")}, []box.Box{stopped}, stopped); got.Host != "" || got.Reason != box.PendingRoomHost {
-		t.Fatalf("agents off: %+v", got)
+	for _, tc := range []struct {
+		name, image, slice string
+		want               contract.HostName
+	}{
+		{name: "stopped container", image: "image", want: "h"},
+		{name: "allocation without a container", slice: "dyna-box.slice", want: "h"},
+		{name: "new pin"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := box.Box{ID: "box", Room: "room", Host: "h", Image: tc.image, Slice: tc.slice, Size: size, State: contract.BoxPending, PlacedAt: time.Unix(1, 0)}
+			if b.Image != "" {
+				b.State = contract.BoxStopped
+			}
+			got := box.Admit([]box.Host{h, switchHost("other")}, []box.Box{b}, b)
+			if got.Host != tc.want || tc.want == "" && got.Reason != box.PendingRoomHost {
+				t.Fatalf("agents off: %+v, want host %q", got, tc.want)
+			}
+			limited := h
+			limited.Rooms = []contract.RoomID{"elsewhere"}
+			if got := box.Admit([]box.Host{limited}, []box.Box{b}, b); got.Host != "" || got.Reason != box.PendingRoomHost {
+				t.Fatalf("host room limit: %+v", got)
+			}
+		})
 	}
 }
 

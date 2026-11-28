@@ -74,12 +74,12 @@ func TestRestartFailedSessions(t *testing.T) {
 		if err != nil || !ok {
 			t.Fatalf("%s restart: %v %v", id, ok, err)
 		}
-		var state, want, image, reason, goal string
+		var state, want, image, slice, reason, goal string
 		var host sql.NullString
 		var due, failures int
-		err = s.Read().QueryRowContext(ctx, `SELECT b.state,b.want,b.image,b.reason,b.host,b.due_at,b.failures,s.goal FROM boxes b JOIN sessions s ON s.id=b.session WHERE s.id=?`, id).Scan(&state, &want, &image, &reason, &host, &due, &failures, &goal)
-		if err != nil || state != "pending" || want != "run" || image != "" || reason != "" || (id == "root" && (!host.Valid || host.String != "h")) || (id == "child" && host.Valid) || due != 0 || failures != 0 || goal != string(id)+" goal" {
-			t.Fatalf("%s reset: %s %s %q %q %v %d %d %q: %v", id, state, want, image, reason, host, due, failures, goal, err)
+		err = s.Read().QueryRowContext(ctx, `SELECT b.state,b.want,b.image,b.slice,b.reason,b.host,b.due_at,b.failures,s.goal FROM boxes b JOIN sessions s ON s.id=b.session WHERE s.id=?`, id).Scan(&state, &want, &image, &slice, &reason, &host, &due, &failures, &goal)
+		if err != nil || state != "pending" || want != "run" || image != "" || slice != "" || reason != "" || (id == "root" && (!host.Valid || host.String != "h")) || (id == "child" && host.Valid) || due != 0 || failures != 0 || goal != string(id)+" goal" {
+			t.Fatalf("%s reset: state=%s want=%s image=%q slice=%q reason=%q host=%v due=%d failures=%d goal=%q: %v", id, state, want, image, slice, reason, host, due, failures, goal, err)
 		}
 		dm, err := s.EventsPage(ctx, "r", 0, 0, 10, []contract.EventType{"session.restarted"}, id)
 		if err != nil || len(dm) != 1 {

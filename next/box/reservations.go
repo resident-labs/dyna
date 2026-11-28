@@ -47,7 +47,7 @@ func Reservations(h Host, boxes []Box, request Box) ReservationLoad {
 // DiskRequest is the estimated new disk allocation for a box size.
 func DiskRequest(name contract.BoxSizeName) int64 { return diskRequest(name) }
 
-// CandidateHosts names the hosts a request may use before capacity is checked.
+// CandidateHosts names the hosts to explain in an admission notice, including a matching host with agents off.
 func CandidateHosts(hosts []Host, request Box, only []string) []Host {
 	var out []Host
 	for _, h := range hosts {
@@ -57,7 +57,7 @@ func CandidateHosts(hosts []Host, request Box, only []string) []Host {
 			}
 			continue
 		}
-		if h.Serves(request.Room) && takes(h, request.ID, only) {
+		if !h.ExecOnly && h.servesRoom(request.Room) && takes(h, request.ID, only) {
 			out = append(out, h)
 		}
 	}
