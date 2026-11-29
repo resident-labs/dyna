@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
@@ -164,5 +166,51 @@ CREATE TRIGGER reject_notice BEFORE INSERT ON deliveries BEGIN SELECT RAISE(ABOR
 	want := contract.EngineRestarted{Build: "new", PreviousBuild: "old", Clean: true, DownMillis: 1000}
 	if err != nil || len(list) != 1 || list[0].Body != want {
 		t.Fatalf("retry events = %+v, %v; want one event with %+v", list, err, want)
+	}
+}
+
+func TestDispatchKeepsNewestRestartAndDiskNoticePerHost(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Now()
+	if err := s.CreateRoom(ctx, "room", "room", now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.writer.Exec(`INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES('root','room','root','p','open','',0); INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at) VALUES('b','root','','agent','ready','','',0,0)`); err != nil {
+		t.Fatal(err)
+	}
+	var bodies []contract.EventBody
+	for i := range 50 {
+		bodies = append(bodies, contract.EngineRestarted{Build: fmt.Sprintf("build%02d", i), PreviousBuild: "old", Clean: true})
+	}
+	for i := range 10 {
+		bodies = append(bodies, contract.HostDiskLow{Host: contract.HostName([]string{"a", "b"}[i%2]), FreeBytes: int64(i) << 30})
+	}
+	for _, body := range bodies {
+		if err := s.Write(ctx, func(tx *sql.Tx) error { return s.alertRoots(ctx, tx, body, now, true, "") }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, inputs, _, err := s.Dispatch(ctx, "root", "turn", contract.Event{ID: "start", Room: "room", Time: now, From: contract.Principal{Kind: contract.PrincipalEngine}}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var unread int
+	if err := s.Read().QueryRow("SELECT count(*) FROM deliveries WHERE state='pending'").Scan(&unread); err != nil {
+		t.Fatal(err)
+	}
+	if len(inputs) != 3 || unread != 0 {
+		t.Fatalf("got %d inputs and %d unread, want 3 and 0: %+v", len(inputs), unread, inputs)
+	}
+	var kept string
+	if err := s.Read().QueryRow(`SELECT group_concat(COALESCE(json_extract(CAST(e.body AS TEXT),'$.build'),'')||COALESCE(json_extract(CAST(e.body AS TEXT),'$.host'),'')) FROM deliveries d JOIN events e ON e.seq=d.seq WHERE d.state='taken'`).Scan(&kept); err != nil {
+		t.Fatal(err)
+	}
+	if kept != "build49,a,b" {
+		t.Fatalf("kept %q, want the newest restart and the newest notice of each host", kept)
 	}
 }
