@@ -78,7 +78,7 @@ func (s *Store) StickAgySwitch(ctx context.Context, host contract.HostName) erro
 // FinishAgySwitch makes the account active and releases the held sessions, in one transaction. A session whose failed turn waits for the
 // old account's reset is due now, when the new account is not limited, so the retry sweep wakes it under its usual rules (a stopped or
 // cancelled timer, -1, and a paused room stay as they are). It returns the rooms of the open agy sessions it releases with something
-// waiting, a held retry or a wake delivery, counted before the retries are made due.
+// waiting, a held retry or a wake delivery, counted before the retries are made due, and none when the new account is itself limited.
 func (s *Store) FinishAgySwitch(ctx context.Context, id contract.AccountID, now time.Time) (resumed []contract.AgyResumedRoom, err error) {
 	err = s.Write(ctx, func(tx *sql.Tx) error {
 		resumed = nil
@@ -111,6 +111,10 @@ func (s *Store) FinishAgySwitch(ctx context.Context, id contract.AccountID, now 
 		limited, err := s.agyLimited(ctx, tx, now)
 		if err != nil {
 			return err
+		}
+		// A limited new account still holds every session at dispatch, so none resumes.
+		if limited {
+			resumed = nil
 		}
 		if !limited {
 			if _, err := tx.ExecContext(ctx, "UPDATE sessions SET model_retry_at=?1 WHERE model_retry_at>?1 AND state='open' AND closed_at IS NULL AND id IN (SELECT session FROM boxes WHERE harness=?2)", now.UnixMilli(), contract.HarnessAgy); err != nil {

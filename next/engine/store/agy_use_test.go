@@ -245,4 +245,11 @@ func TestFinishAgySwitchReportsResumedSessionsPerRoom(t *testing.T) {
 	if err != nil || !slices.Equal(got, want) {
 		t.Fatalf("resumed %+v, %v; want %+v", got, err, want)
 	}
+	// A new account that is itself limited still holds them all: nothing resumes.
+	if _, err := r.s.writer.Exec("INSERT INTO agy_limits(account,until) VALUES('agy_limited',?)", r.now.Add(time.Hour).UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := r.s.FinishAgySwitch(r.ctx, "agy_limited", r.now); err != nil || len(got) != 0 {
+		t.Fatalf("a limited account resumed %+v, %v", got, err)
+	}
 }
