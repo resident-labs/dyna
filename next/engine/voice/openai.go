@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"strings"
@@ -21,7 +22,7 @@ type message map[string]any
 
 // DialProxy is the single provider connection boundary. The engine supplies the
 // proxy's private key and the room's eligible accounts; voice owns no credentials.
-func DialProxy(ctx context.Context, socket, key string, eligible []string) (*websocket.Conn, error) {
+func DialProxy(ctx context.Context, socket, key string, eligible []string, zone *time.Location) (*websocket.Conn, error) {
 	if len(eligible) == 0 {
 		return nil, errors.New("no eligible ChatGPT account")
 	}
@@ -33,8 +34,37 @@ func DialProxy(ctx context.Context, socket, key string, eligible []string) (*web
 	client := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
 	}}}
-	conn, _, err := websocket.Dial(ctx, "ws://proxy/v1/realtime?model=gpt-realtime", &websocket.DialOptions{HTTPClient: client, HTTPHeader: h})
+	conn, resp, err := websocket.Dial(ctx, "ws://proxy/v1/realtime?model=gpt-realtime", &websocket.DialOptions{HTTPClient: client, HTTPHeader: h})
+	if err != nil && resp != nil {
+		return nil, dialFailure(resp, err, zone)
+	}
 	return conn, err
+}
+
+// dialFailure words a refused dial for the owner, with any reset time in zone: the proxy's 429 is a spent
+// ChatGPT limit, its 401 and 403 a login that needs renewing.
+func dialFailure(resp *http.Response, err error, zone *time.Location) error {
+	switch resp.StatusCode {
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return callFailure("Reconnect your ChatGPT account and try again.")
+	case http.StatusTooManyRequests:
+		text := "Your ChatGPT account has reached its usage limit."
+		// Same body shape as harness/pig/model_reset.go reads: {"error":{"reset_seconds":N}}.
+		var body struct {
+			Error struct {
+				ResetSeconds int64 `json:"reset_seconds"`
+			} `json:"error"`
+		}
+		if data, _ := io.ReadAll(io.LimitReader(resp.Body, 4096)); json.Unmarshal(data, &body) == nil && body.Error.ResetSeconds > 0 {
+			layout := "Mon 3:04 PM"
+			if zone == time.UTC {
+				layout += " UTC" // The owner has no zone set; say so.
+			}
+			return callFailure(text + " Try again after " + time.Now().Add(time.Duration(body.Error.ResetSeconds)*time.Second).In(zone).Format(layout) + ".")
+		}
+		return callFailure(text + " Try again later.")
+	}
+	return err
 }
 
 func sessionUpdate() message {
