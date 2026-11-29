@@ -38,7 +38,7 @@ func TestLiveProxyAudio(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
-	conn, err := DialProxy(ctx, socket, cfg.Keys[0], strings.Split(accounts, ","))
+	conn, err := DialProxy(ctx, socket, cfg.Keys[0], strings.Split(accounts, ","), time.UTC)
 	if err != nil {
 		t.Fatal(err)
 	}

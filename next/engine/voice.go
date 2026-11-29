@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/coder/websocket"
 	"github.com/resident-labs/dyna/contract"
@@ -237,7 +238,15 @@ func (s *Service) Voice(ctx context.Context, room contract.RoomID) (func(*websoc
 				}
 			}, nil
 		}
-		return s.voice.Start(ctx, string(room), page, func(ctx context.Context) (*websocket.Conn, error) { return s.searchProxy.DialRealtime(ctx, ids) }, dispatch, backend, voice.Options{Startup: startup.String(), End: func(ctx context.Context, tail string) error {
+		return s.voice.Start(ctx, string(room), page, func(ctx context.Context) (*websocket.Conn, error) {
+			zone := time.UTC // The owner's own zone when set; a lookup failure only costs the zone.
+			if name, err := s.store.OwnerTimezone(ctx); err == nil && name != "" {
+				if loc, err := time.LoadLocation(name); err == nil {
+					zone = loc
+				}
+			}
+			return s.searchProxy.DialRealtime(ctx, ids, zone)
+		}, dispatch, backend, voice.Options{Startup: startup.String(), End: func(ctx context.Context, tail string) error {
 			if tail != "" {
 				instructions := voice.EndInstructions
 				if firstHandoff {

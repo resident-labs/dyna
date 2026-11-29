@@ -12,6 +12,7 @@ import (
 )
 
 func TestDialProxyRefusals(t *testing.T) {
+	zone := time.FixedZone("owner", -6*3600)
 	for _, test := range []struct {
 		status     int
 		body, want string
@@ -33,15 +34,15 @@ func TestDialProxyRefusals(t *testing.T) {
 		server.Listener = listener
 		server.Start()
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		_, err = DialProxy(ctx, socket, "key", []string{"auth"})
+		_, err = DialProxy(ctx, socket, "key", []string{"auth"}, zone)
 		cancel()
 		server.Close()
 		var failure callFailure
 		if !errors.As(err, &failure) || !strings.HasPrefix(string(failure), test.want) {
 			t.Fatalf("%d: got %v, want %q", test.status, err, test.want)
 		}
-		if test.status == 429 && test.body != `{"error":{"code":"dyna_quota_spent"}}` && !strings.HasSuffix(string(failure), " UTC.") {
-			t.Fatalf("reset time missing: %v", failure)
+		if want := time.Now().Add(time.Hour).In(zone).Format("Mon 3:04 PM"); test.status == 429 && strings.Contains(test.body, "3600") && !strings.HasSuffix(string(failure), "after "+want+".") {
+			t.Fatalf("reset time not in owner zone %q: %v", want, failure)
 		}
 	}
 }
