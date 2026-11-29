@@ -1058,6 +1058,14 @@ const dispatchProjection = `SELECT d.seq,d.surface,d.state,d.queue,e.id,d.turn,d
 const dispatchInputs = dispatchProjection + `WHERE d.to_kind=?1 AND d.to_id=?2 AND d.state IN ('pending','taken')
  UNION ALL ` + dispatchProjection + `WHERE ?4 AND d.to_kind=?1 AND d.to_id=?2 AND d.state='read' AND d.turn=?3 AND d.queue IS NULL ORDER BY d.seq`
 
+// supersededNotices marks read the waiting restart and low-disk notices that a newer one of the same kind (and, for disk, the same
+// host) has replaced. A root of a paused room gathers hundreds of them; only the newest says anything that is still true.
+const supersededNotices = `UPDATE deliveries SET state='read' WHERE to_kind=?1 AND to_id=?2 AND state='pending' AND turn IS NULL AND EXISTS (
+	SELECT 1 FROM events old JOIN deliveries n ON n.to_kind=deliveries.to_kind AND n.to_id=deliveries.to_id AND n.state IN ('pending','taken') AND n.seq>deliveries.seq
+	JOIN events new ON new.seq=n.seq AND new.type=old.type
+	WHERE old.seq=deliveries.seq AND old.type IN ('engine.restarted','host.disk_low')
+	AND (old.type='engine.restarted' OR json_extract(CAST(new.body AS TEXT),'$.host')=json_extract(CAST(old.body AS TEXT),'$.host')))`
+
 // Dispatch atomically assigns pending inputs to the active turn, or starts one.
 // replay includes previously taken inputs for a new channel connection.
 // Dispatch also returns the session's profile, read in the same transaction as its inputs. During a handoff, an old box
@@ -1120,6 +1128,9 @@ func (s *Store) dispatch(ctx context.Context, session contract.SessionID, turn c
 				return nil
 			}
 			profile = ""
+		}
+		if _, err := tx.ExecContext(ctx, supersededNotices, contract.PrincipalSession, session); err != nil {
+			return err
 		}
 		rows, err := tx.QueryContext(ctx, dispatchInputs, contract.PrincipalSession, session, active, replay)
 		if err != nil {
