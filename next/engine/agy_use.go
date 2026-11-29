@@ -171,10 +171,11 @@ func (s *AccountActions) AgyUse(ctx context.Context, caller contract.Principal, 
 		}
 		done = append(done, contract.AgyUseHost{Host: host, Result: result})
 	}
-	if err := s.service.store.FinishAgySwitch(ctx, target.ID, time.Now()); err != nil {
+	resumed, err := s.service.store.FinishAgySwitch(ctx, target.ID, time.Now())
+	if err != nil {
 		return contract.AgyUseResponse{Hosts: done}, failure(err)
 	}
-	return contract.AgyUseResponse{Hosts: done}, nil
+	return contract.AgyUseResponse{Hosts: done, Resumed: resumed}, nil
 }
 
 // waitAgyTurns waits until no turn is open on an agy box, for at most agyTurnWait, and returns how many remain.

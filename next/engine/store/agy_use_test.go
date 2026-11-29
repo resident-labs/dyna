@@ -48,7 +48,7 @@ func TestHeldSwitchHoldsDispatchCompactionAndTheRetryWake(t *testing.T) {
 		t.Fatal("b took a turn while held")
 	}
 	r.kicked = nil
-	if err := r.s.FinishAgySwitch(r.ctx, "agy_new", r.now); err != nil {
+	if _, err := r.s.FinishAgySwitch(r.ctx, "agy_new", r.now); err != nil {
 		t.Fatal(err)
 	}
 	use, err := r.s.AgyUse(r.ctx)
@@ -84,7 +84,7 @@ func TestAgyLimitKeyFollowsTheActiveAccount(t *testing.T) {
 		t.Fatalf("the active account's limit does not apply: %v %v", limited, err)
 	}
 	// Another account has no row: switching to it frees the sessions of the limit the first one is under.
-	if err := r.s.FinishAgySwitch(r.ctx, "agy_first", r.now); err != nil {
+	if _, err := r.s.FinishAgySwitch(r.ctx, "agy_first", r.now); err != nil {
 		t.Fatal(err)
 	}
 	if limited, err := r.s.agyLimited(r.ctx, r.s.Read(), r.now); err != nil || limited {
@@ -158,7 +158,7 @@ func TestFinishingASwitchMakesRetriesOfTheOldAccountDue(t *testing.T) {
 	if kicked := r.sweep(); len(kicked) != 0 {
 		t.Fatalf("woke %v while held", kicked)
 	}
-	if err := r.s.FinishAgySwitch(r.ctx, "agy_new", r.now); err != nil {
+	if _, err := r.s.FinishAgySwitch(r.ctx, "agy_new", r.now); err != nil {
 		t.Fatal(err)
 	}
 	if r.retryAt("a") != r.now.UnixMilli() || r.retryAt("b") != -1 {
@@ -198,7 +198,7 @@ func TestFinishingASwitchToALimitedAccountLeavesRetriesAlone(t *testing.T) {
 	if _, err := r.s.BeginAgySwitch(r.ctx, "agy_new"); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.s.FinishAgySwitch(r.ctx, "agy_new", r.now); err != nil {
+	if _, err := r.s.FinishAgySwitch(r.ctx, "agy_new", r.now); err != nil {
 		t.Fatal(err)
 	}
 	if r.retryAt("a") != reset {
@@ -217,5 +217,39 @@ func TestAgyRunningTurnsCountsOpenTurnsOnAgyBoxes(t *testing.T) {
 	r.dispatch("pig")
 	if n, err := r.s.AgyRunningTurns(r.ctx); err != nil || n != 1 {
 		t.Fatalf("%d %v", n, err)
+	}
+}
+
+// A finished switch reports the rooms of the agy sessions it released with something waiting, a held retry or a wake delivery, and not
+// an idle session, a pig session, or one in a paused room.
+func TestFinishAgySwitchReportsResumedSessionsPerRoom(t *testing.T) {
+	r := newLimitRig(t)
+	_, err := r.s.writer.Exec(`INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r2','second',0,0,0),('r3','paused',0,0,0);
+ UPDATE rooms SET paused_at=1 WHERE id='r3';
+ INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES('c','r2','c','p','open','',0),('d','r3','d','p','open','',0);
+ INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at,harness) VALUES('bc','c','','agent','ready','','',0,0,'agy'),('bd','d','','agent','ready','','',0,0,'agy')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// a (room r): a held retry. c (room r2): a message waiting. b: idle. pig: a message, but not agy. d: waiting, in a paused room.
+	if _, err := r.s.writer.Exec("UPDATE sessions SET model_retry_at=? WHERE id IN ('a','d')", r.now.Add(time.Hour).UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.s.BeginAgySwitch(r.ctx, "agy_new"); err != nil {
+		t.Fatal(err)
+	}
+	r.post("c")
+	r.post("pig")
+	got, err := r.s.FinishAgySwitch(r.ctx, "agy_new", r.now)
+	want := []contract.AgyResumedRoom{{Room: "r", Count: 1}, {Room: "second", Count: 1}}
+	if err != nil || !slices.Equal(got, want) {
+		t.Fatalf("resumed %+v, %v; want %+v", got, err, want)
+	}
+	// A new account that is itself limited still holds them all: nothing resumes.
+	if _, err := r.s.writer.Exec("INSERT INTO agy_limits(account,until) VALUES('agy_limited',?)", r.now.Add(time.Hour).UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := r.s.FinishAgySwitch(r.ctx, "agy_limited", r.now); err != nil || len(got) != 0 {
+		t.Fatalf("a limited account resumed %+v, %v", got, err)
 	}
 }

@@ -1,4 +1,4 @@
-import type { Account, AccountProviderInfo, AccountUsage, ConnectFlow, ConnectMethod, RoomSummary, SessionAccountIssue, SessionAccountResponse, AgySwitch } from "./contract.gen.ts";
+import type { Account, AccountProviderInfo, AccountUsage, ConnectFlow, ConnectMethod, RoomSummary, SessionAccountIssue, SessionAccountResponse, AgySwitch, AgyResumedRoom } from "./contract.gen.ts";
 import { APIError } from "./client.ts";
 import type { Chip } from "./settings-list.ts";
 import { balancesText, causeText, visibleWindows, windowMeter } from "./usage.ts";
@@ -123,8 +123,11 @@ export function agyUse(account: Account, held: AgySwitch | undefined, targetLabe
     return account.id === held.target ? { note, button: `Finish switch to ${target}`, held: true } : { note, held: true };
   }
   if (account.active) return { note: "Every Antigravity session uses this account now.", held: false };
-  return { note: "Every Antigravity session uses one account. Switching ends the work Antigravity left running, waits up to 5 minutes for running turns, and can take a few minutes.", button: "Use this account", held: false };
+  return { note: "Every Antigravity session uses one account. Switching resumes Antigravity sessions waiting for quota right away, each with the messages it missed. It ends the work Antigravity left running, waits up to 5 minutes for running turns, and can take a few minutes.", button: "Use this account", held: false };
 }
+
+// What a finished switch says of the waiting sessions it resumed, by room; nothing when none waited.
+export const resumedLine = (rooms: AgyResumedRoom[]) => rooms.length ? `Resumed ${rooms.reduce((n, room) => n + room.count, 0)} waiting neon sessions: ${rooms.map(room => `${room.room} ${room.count}`).join(", ")}` : "";
 
 // An Antigravity switch or import that failed: the engine's own sentence, which never carries a sign-in.
 export const switchProblem = (error: unknown) => error instanceof APIError ? error.detail.message : "Could not switch the account. Try again.";
