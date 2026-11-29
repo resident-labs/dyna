@@ -77,13 +77,35 @@ func (s *Store) StickAgySwitch(ctx context.Context, host contract.HostName) erro
 
 // FinishAgySwitch makes the account active and releases the held sessions, in one transaction. A session whose failed turn waits for the
 // old account's reset is due now, when the new account is not limited, so the retry sweep wakes it under its usual rules (a stopped or
-// cancelled timer, -1, and a paused room stay as they are).
-func (s *Store) FinishAgySwitch(ctx context.Context, id contract.AccountID, now time.Time) error {
-	return s.Write(ctx, func(tx *sql.Tx) error {
+// cancelled timer, -1, and a paused room stay as they are). It returns the rooms of the open agy sessions it releases with something
+// waiting, a held retry or a wake delivery, counted before the retries are made due.
+func (s *Store) FinishAgySwitch(ctx context.Context, id contract.AccountID, now time.Time) (resumed []contract.AgyResumedRoom, err error) {
+	err = s.Write(ctx, func(tx *sql.Tx) error {
+		resumed = nil
 		if err := agyRow(ctx, tx); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, "UPDATE agy_account SET active=?,held=0,target='',stuck_host='' WHERE one=1", id); err != nil {
+			return err
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT r.name,COUNT(*) FROM sessions s JOIN boxes b ON b.session=s.id JOIN rooms r ON r.id=s.room
+	WHERE s.state='open' AND s.closed_at IS NULL AND r.paused_at IS NULL AND b.harness=?1 AND (s.model_retry_at>0 OR EXISTS (SELECT 1 FROM deliveries d WHERE d.to_kind='session' AND d.to_id=s.id AND d.state='pending' AND d.wake=1))
+	GROUP BY r.id ORDER BY 2 DESC,1`, contract.HarnessAgy)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var room contract.AgyResumedRoom
+			if err := rows.Scan(&room.Room, &room.Count); err != nil {
+				rows.Close()
+				return err
+			}
+			resumed = append(resumed, room)
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		if err := rows.Err(); err != nil {
 			return err
 		}
 		limited, err := s.agyLimited(ctx, tx, now)
@@ -97,6 +119,7 @@ func (s *Store) FinishAgySwitch(ctx context.Context, id contract.AccountID, now 
 		}
 		return s.wakeAgySessions(ctx, tx)
 	})
+	return resumed, err
 }
 
 // ActivateAgyAccount makes the imported account active: the sign-in the engine host holds is its sign-in. The limit row of "main", the

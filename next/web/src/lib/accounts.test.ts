@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { agyUse, switchProblem, accountChips, accountChoiceName, accountChoiceNote, accountItems, accountLine, accountPath, accountPill, addProviderError, invalidInput, loginUnfinished, pasteFailure, pollFailure, labelRefusal, parseModelIDs, providerChoices, removalPrompt,
+import { agyUse, resumedLine, switchProblem, accountChips, accountChoiceName, accountChoiceNote, accountItems, accountLine, accountPath, accountPill, addProviderError, invalidInput, loginUnfinished, pasteFailure, pollFailure, labelRefusal, parseModelIDs, providerChoices, removalPrompt,
   reconnectUnavailable, roomChoices, usageHint, usageNote, type AccountItem } from "./accounts.ts";
 import { APIError } from "./client.ts";
 import type { Account, AccountProviderInfo, AccountUsage, ErrorCode, RoomSummary, UsageWindow } from "./contract.gen.ts";
@@ -240,4 +240,9 @@ test("an unfinished Antigravity switch offers only finishing it, on its target, 
   assert.equal(agyUse(account("agy_new"), { target: "agy_new" }, "New").note.includes("host"), false);
   assert.equal(agyUse(account("agy_new"), undefined, undefined).button, "Use this account");
   assert.equal(agyUse(account("agy_old", true), undefined, undefined).button, undefined);
+});
+
+test("resumedLine counts the sessions a finished switch resumed, by room, and is empty when none waited", () => {
+  assert.equal(resumedLine([{ room: "horizon", count: 7 }, { room: "fl-rea", count: 1 }, { room: "itasca", count: 1 }]), "Resumed 9 waiting neon sessions: horizon 7, fl-rea 1, itasca 1");
+  assert.equal(resumedLine([]), "");
 });

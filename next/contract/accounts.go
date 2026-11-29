@@ -110,8 +110,15 @@ type AgyUseHost struct {
 	Host   HostName `json:"host"`
 	Result string   `json:"result"`
 }
+
+// AgyResumedRoom counts the agy sessions of one room that a finished switch released with something waiting: a held retry or a message.
+type AgyResumedRoom struct {
+	Room  string `json:"room"`
+	Count int    `json:"count"`
+}
 type AgyUseResponse struct {
-	Hosts []AgyUseHost `json:"hosts"`
+	Hosts   []AgyUseHost     `json:"hosts"`
+	Resumed []AgyResumedRoom `json:"resumed"`
 }
 
 // AgyImportRequest takes an existing sign-in as an account the owner labels: File is a plain name in the engine host's agy accounts folder, which

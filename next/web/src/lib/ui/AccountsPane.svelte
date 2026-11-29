@@ -2,7 +2,7 @@
   import { onMount, tick, type Snippet } from "svelte";
   import { call, SignedOut } from "../client.ts";
   import { accountChips, accountItems, accountLine, accountPill, addProviderError, loginUnfinished, pasteFailure, pollFailure, labelRefusal, parseModelIDs, providerChoices, refused, reconnectUnavailable, removalPrompt,
-    agyUse, switchProblem, usageHint, usageNote, type AccountItem } from "../accounts.ts";
+    agyUse, resumedLine, switchProblem, usageHint, usageNote, type AccountItem } from "../accounts.ts";
   import { balancesText, visibleWindows } from "../usage.ts";
   import { confirm } from "../modal.ts";
   import type { Account, AccountProviderInfo, AccountUsage, AccountsConnectResponse, AgySwitch, AgyUseHost, ConnectFlow, RoomSummary } from "../contract.gen.ts";
@@ -47,11 +47,11 @@
 
   // An Antigravity switch left unfinished, from the list, and the one a click runs: its progress text and each host's result.
   let agySwitch: AgySwitch | undefined = $state();
-  let switching = $state(false), switched: AgyUseHost[] = $state([]);
+  let switching = $state(false), switched: AgyUseHost[] = $state([]), resumed = $state("");
   async function useAccount(a: Account) {
     if (switching) return;
-    switching = true; switched = []; problem = "";
-    await call("agy.use", { account: a.id }).then(result => { switched = result.hosts ?? []; },
+    switching = true; switched = []; resumed = ""; problem = "";
+    await call("agy.use", { account: a.id }).then(result => { switched = result.hosts ?? []; resumed = resumedLine(result.resumed ?? []); },
       (reason: unknown) => { if (!gone(reason)) problem = switchProblem(reason); });
     switching = false;
     await reload();
@@ -349,7 +349,8 @@
     <p class={use.held ? "problem" : "small muted"} role={use.held ? "alert" : undefined}>{use.note}</p>
     {#if use.button}<div class="actions"><button type="button" class="btn" disabled={switching || a.state !== "connected"} onclick={() => void useAccount(a)}>{switching ? "Switching…" : use.button}</button></div>{/if}
     {#if switching}<p class="small muted" role="status">Switching the account on each host. This can take a few minutes.</p>{/if}
-    {#each switched as host}<p class="small">{host.host}: {host.result}</p>{/each}</div>{/if}
+    {#each switched as host}<p class="small">{host.host}: {host.result}</p>{/each}
+    {#if resumed}<p class="small">{resumed}</p>{/if}</div>{/if}
   {#if each.provider?.connectFlow !== "code"}
   <div class="section"><strong class="head">Usage{#if each.usage?.observedAt && windows.length}<span class="at">· at {clock(each.usage.observedAt)}</span>{/if}</strong>
     {#if note}<p class="small muted">{note}</p>{/if}
