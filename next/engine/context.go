@@ -296,6 +296,9 @@ func (s *Service) ContextSnapshot(ctx context.Context, caller contract.Principal
 				place = "#" + channel + " of " + server
 			}
 			line := fmt.Sprintf("Discord: bot %s; %s, answered by %s", bot.Name, place, answering.Name)
+			if r.Bots {
+				line += fmt.Sprintf("\nBots: this channel accepts other bots' messages as outside text; one that mentions or replies to the bot starts a turn, at most %d an hour per bot, and the rest are only history", discordBotTurnsPerHour)
+			}
 			if r.PolicyResolved != "" {
 				var p policy.Policy
 				if json.Unmarshal([]byte(r.PolicyResolved), &p) == nil && p.On() {

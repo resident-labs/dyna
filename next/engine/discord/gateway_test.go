@@ -28,6 +28,10 @@ func TestGatewayFiltersHumansAndMembership(t *testing.T) {
 	}()
 	for _, event := range []map[string]any{
 		{"id": "bot", "channel_id": "200", "guild_id": "100", "author": map[string]any{"id": "2", "bot": true}, "mentions": []map[string]string{{"id": "900"}}},
+		{"id": "bot-unaddressed", "channel_id": "200", "guild_id": "100", "author": map[string]any{"id": "2", "bot": true}},
+		{"id": "bot-dm", "channel_id": "201", "author": map[string]any{"id": "2", "bot": true}},
+		{"id": "bot-reply", "channel_id": "200", "guild_id": "100", "author": map[string]any{"id": "2", "bot": true}, "referenced_message": map[string]any{"author": map[string]string{"id": "900"}}},
+		{"id": "webhook", "channel_id": "200", "guild_id": "100", "webhook_id": "5", "author": map[string]any{"id": "2", "bot": true}, "mentions": []map[string]string{{"id": "900"}}},
 		{"id": "self", "channel_id": "200", "guild_id": "100", "author": map[string]any{"id": "900"}, "mentions": []map[string]string{{"id": "900"}}},
 		{"id": "unaddressed", "channel_id": "200", "guild_id": "100", "author": map[string]any{"id": "1"}},
 		{"id": "role", "channel_id": "200", "guild_id": "100", "author": map[string]any{"id": "1"}, "mention_roles": []string{"11"}},
@@ -45,7 +49,7 @@ func TestGatewayFiltersHumansAndMembership(t *testing.T) {
 	} {
 		fake.Events <- event
 	}
-	for _, want := range []string{"role", "role-text", "escaped-then-role", "escaped-backtick", "escaped-backslash", "mention", "reply", "dm"} {
+	for _, want := range []string{"bot", "bot-reply", "role", "role-text", "escaped-then-role", "escaped-backtick", "escaped-backslash", "mention", "reply", "dm"} {
 		select {
 		case got := <-received:
 			if got.ID != want {

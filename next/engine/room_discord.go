@@ -100,6 +100,7 @@ func (s *Service) discordRouteContract(r store.DiscordRoute, gatewayError string
 		Room:         r.Room,
 		Session:      r.Session,
 		Instructions: r.Instructions,
+		Bots:         r.Bots,
 		Policy:       r.Policy,
 		GatewayError: gatewayError,
 	}
@@ -126,6 +127,9 @@ func (s *Service) RoomDiscord(ctx context.Context, caller contract.Principal, re
 	}
 	if req.Instructions != nil && utf8.RuneCountInString(*req.Instructions) > 4000 {
 		return contract.RoomDiscordResponse{}, invalid("instructions exceed 4,000 characters")
+	}
+	if req.Bots != nil && (req.Server == "" || req.Channel == "") {
+		return contract.RoomDiscordResponse{}, invalid("bots applies to a channel mapping: give server and channel")
 	}
 	if req.Server != "" {
 		if !discordID(req.Server) || (req.Channel != "" && !discordID(req.Channel)) {
@@ -168,6 +172,7 @@ func (s *Service) RoomDiscord(ctx context.Context, caller contract.Principal, re
 			return contract.RoomDiscordResponse{}, invalid(fmt.Sprintf("session %s runs on an agy profile, and outside feeds such as Discord are not routed to agy sessions; name a session on a pig profile", session.Name))
 		}
 		instructions := ""
+		bots := false
 		policyText, policyResolved := "", ""
 		previous, err := s.store.DiscordRoutes(ctx, room)
 		if err != nil {
@@ -176,13 +181,17 @@ func (s *Service) RoomDiscord(ctx context.Context, caller contract.Principal, re
 		for _, r := range previous {
 			if r.Guild == req.Server && r.Channel == req.Channel {
 				instructions = r.Instructions
+				bots = r.Bots
 				policyText, policyResolved = r.Policy, r.PolicyResolved
 			}
 		}
 		if req.Instructions != nil {
 			instructions = *req.Instructions
 		}
-		if err := s.store.SetDiscordRoute(ctx, store.DiscordRoute{Guild: req.Server, Channel: req.Channel, Room: room, Session: session.ID, Instructions: instructions, Policy: policyText, PolicyResolved: policyResolved}, req.Remove); err != nil {
+		if req.Bots != nil {
+			bots = *req.Bots
+		}
+		if err := s.store.SetDiscordRoute(ctx, store.DiscordRoute{Guild: req.Server, Channel: req.Channel, Room: room, Session: session.ID, Instructions: instructions, Bots: bots, Policy: policyText, PolicyResolved: policyResolved}, req.Remove); err != nil {
 			return contract.RoomDiscordResponse{}, failure(err)
 		}
 	} else if req.Channel != "" || req.Session != "" || req.Remove || req.Instructions != nil {

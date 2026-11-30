@@ -20,7 +20,13 @@ func (s *Service) discordCatchUp(ctx context.Context, client *discord.Client, gu
 		log.Printf("Discord catch-up: %v", err)
 		return
 	}
+	bot, err := s.store.DiscordBot(ctx)
+	if err != nil {
+		log.Printf("Discord catch-up: %v", err)
+		return
+	}
 	channels := map[string]bool{}
+	bots := map[string]bool{}
 	server, _ := s.discordDirectory.Server(guild)
 	for _, r := range routes {
 		if r.Guild != guild {
@@ -28,23 +34,26 @@ func (s *Service) discordCatchUp(ctx context.Context, client *discord.Client, gu
 		}
 		if r.Channel != "" {
 			channels[r.Channel] = true
+			bots[r.Channel] = r.Bots
 		}
 		for _, c := range append(server.Channels, server.Threads...) {
 			if (r.Channel == "" || c.Parent == r.Channel) && (c.Type == 0 || c.Type == 5 || c.Type == 10 || c.Type == 11 || c.Type == 12) {
 				channels[c.ID] = true
+				bots[c.ID] = r.Bots
 			}
 		}
 	}
 	for channel := range channels {
-		count, err := s.discordCatchUpChannel(ctx, client, guild, channel, receive)
+		count, err := s.discordCatchUpChannel(ctx, client, guild, channel, bot.ID, bots[channel], receive)
 		log.Printf("Discord catch-up channel %s: %d messages, error: %v", channel, count, err)
 	}
 }
 
-func (s *Service) discordCatchUpChannel(ctx context.Context, client *discord.Client, guild, channel string, receive func(context.Context, discord.Message) error) (int, error) {
+func (s *Service) discordCatchUpChannel(ctx context.Context, client *discord.Client, guild, channel, self string, bots bool, receive func(context.Context, discord.Message) error) (int, error) {
 	floor := uint64(time.Now().Add(-10*time.Minute).UnixMilli()-1420070400000) << 22
 	after := strconv.FormatUint(floor, 10)
 	count := 0
+	members := map[string]discord.Message{}
 	for {
 		result, err := client.ReadMessages(ctx, "/api/v10/channels/"+channel+"/messages?after="+after+"&limit=100")
 		if err != nil {
@@ -65,7 +74,8 @@ func (s *Service) discordCatchUpChannel(ctx context.Context, client *discord.Cli
 		// Deliver in chronological order.
 		for i := 0; i < len(messages); i++ {
 			m := messages[i]
-			if m.Author.Bot || m.Webhook != "" || m.Type == 24 {
+			// Another bot is read only where the mapping accepts bots; the gateway then keeps the ones that address us.
+			if m.Author.ID == self || (m.Author.Bot && !bots) || m.Webhook != "" || m.Type == 24 {
 				after = m.ID
 				continue
 			}
@@ -80,20 +90,25 @@ func (s *Service) discordCatchUpChannel(ctx context.Context, client *discord.Cli
 			m.Channel = channel
 			// REST messages omit the gateway member. Resolve it at intake, rather than
 			// weakening role policy for recovered messages.
-			member, err := client.API(ctx, "GET", "/api/v10/guilds/"+guild+"/members/"+m.Author.ID, nil, "")
-			if err != nil {
-				return count, err
+			cached, ok := members[m.Author.ID]
+			if !ok {
+				member, err := client.API(ctx, "GET", "/api/v10/guilds/"+guild+"/members/"+m.Author.ID, nil, "")
+				if err != nil {
+					return count, err
+				}
+				if member.Status == 404 {
+					after = m.ID
+					continue
+				}
+				if member.Status != 200 {
+					return count, fmt.Errorf("member returned %d", member.Status)
+				}
+				if err := json.Unmarshal(member.Body, &cached.Member); err != nil {
+					return count, err
+				}
+				members[m.Author.ID] = cached
 			}
-			if member.Status == 404 {
-				after = m.ID
-				continue
-			}
-			if member.Status != 200 {
-				return count, fmt.Errorf("member returned %d", member.Status)
-			}
-			if err := json.Unmarshal(member.Body, &m.Member); err != nil {
-				return count, err
-			}
+			m.Member = cached.Member
 			if err := receive(ctx, m); err != nil {
 				return count, err
 			}

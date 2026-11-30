@@ -137,6 +137,9 @@ func (s *Service) inputFrameBody(ctx context.Context, viewer contract.SessionID,
 			roles = "no roles"
 		}
 		sender := fmt.Sprintf("Discord user %q (%s, ID %s, roles: %s)", frameField(b.DisplayName), frameField(b.Author), b.AuthorID, frameField(roles))
+		if b.Bot {
+			sender = fmt.Sprintf("Discord bot %q (%s, ID %s, a bot, roles: %s)", frameField(b.DisplayName), frameField(b.Author), b.AuthorID, frameField(roles))
+		}
 		if b.Owner {
 			sender = "the owner"
 		}
@@ -161,7 +164,9 @@ func (s *Service) inputFrameBody(ctx context.Context, viewer contract.SessionID,
 			if err != nil {
 				return "", nil, err
 			}
-			if !slices.ContainsFunc(routes, func(r store.DiscordRoute) bool { return r.Session == viewer && r.Instructions != "" }) {
+			if b.Bot {
+				frame += " This sender is a bot, not a person: answer only if a reply helps, since your reply can wake it again."
+			} else if !slices.ContainsFunc(routes, func(r store.DiscordRoute) bool { return r.Session == viewer && r.Instructions != "" }) {
 				frame += " A person is waiting in that channel. If you can answer right away, just answer. If it needs work first, send one short line now with discord send (the channel, no replyTo) saying what you are going to do, then do it; your final response still arrives as the reply."
 			}
 		}

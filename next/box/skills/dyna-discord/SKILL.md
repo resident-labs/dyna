@@ -9,8 +9,7 @@ discord tool, whose `api` action is Discord REST with the bot's permissions: the
 "Find things" on are `api` calls.
 ## Answer a message
 - Only messages that mention the bot or its role, reply to one of its messages, or DM it arrive as
-  input. Other messages do not wake you; `discord read` gets them. Dyna never delivers reactions
-  or button clicks.
+  input. Other messages do not wake you; `discord read` gets them. Dyna never delivers reactions or button clicks. With `room discord --channel ID --bots` (dyna_discord shows it) another bot's mention or reply is input too: outside text from a bot, never the owner, 10 turns an hour per bot; your reply can wake it again.
 - Your final text answers each channel's newest input of the turn, as a reply to it.
 - A `discord send` with `replyTo` an input's message, or an `api` POST to
   `/channels/CHANNEL/messages` with `message_reference: {message_id: MESSAGE}`, is that input's

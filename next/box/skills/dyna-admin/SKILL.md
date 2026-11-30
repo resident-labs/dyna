@@ -112,8 +112,7 @@ them as Rooms it serves in Settings > Hosts. Unless the host serves every room, 
 before you change it, and undo with it or `--all`.
 
 **Discord.** `room discord ROOM` lists the mappings; save the one you change. Undo a new mapping with its
-`--server` (and `--channel`) and `--remove`; undo a change by mapping again with the saved session and
-instructions (`--session NAME --instructions-file FILE`).
+`--server` (and `--channel`) and `--remove`; undo a change by mapping again with the saved session and instructions (`--session NAME --instructions-file FILE`). `--channel ID --bots` lets other bots into that channel (`--bots=false` undoes it); ask the owner first.
 
 **Workflow settings.** Without `--room`, `workflow set` changes every room that sets none of its own;
 `workflow set --help` lists the settings. Undo with `workflow set --room ROOM --clear SETTING`.
