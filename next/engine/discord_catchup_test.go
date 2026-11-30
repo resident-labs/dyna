@@ -72,7 +72,10 @@ func TestCatchUpBlockedHistoryAndNewLiveMessageThenRestart(t *testing.T) {
 	client := &discord.Client{HTTP: srv.Client(), Endpoint: srv.URL, Token: "test-secret", BotID: "900"}
 	receive := func(ctx context.Context, m discord.Message) error { return f.s.discordInput(ctx, client, m) }
 	done := make(chan error, 1)
-	go func() { _, err := f.s.discordCatchUpChannel(f.ctx, client, "100", "200", "900", false, receive); done <- err }()
+	go func() {
+		_, err := f.s.discordCatchUpChannel(f.ctx, client, "100", "200", "900", false, receive)
+		done <- err
+	}()
 	<-blocked
 	var live discord.Message
 	live.ID, live.Guild, live.Channel, live.Author.ID = newer, "100", "200", "1"
