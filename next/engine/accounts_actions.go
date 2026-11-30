@@ -167,23 +167,26 @@ func (s *AccountActions) AccountsList(ctx context.Context, caller contract.Princ
 	}
 	accounts := make([]contract.Account, len(bindings))
 	credentials, err := s.connections.Credentials(ctx)
-	states := make(map[string]model.CredentialState, len(credentials))
-	models := make(map[string][]string, len(credentials))
+	byID := make(map[string]model.Credential, len(credentials))
 	for _, credential := range credentials {
-		state := credential.State
-		if state == model.CredentialUnknown {
-			state = s.quotas.ObservedState(credential.Index)
+		if credential.State == model.CredentialUnknown {
+			credential.State = s.quotas.ObservedState(credential.Index)
 		}
-		states[credential.ID] = state
-		models[credential.ID] = credential.Models
+		byID[credential.ID] = credential
 	}
 	for i, binding := range bindings {
+		credential := byID[binding.ProxyID]
 		accounts[i] = binding.Account
-		accounts[i].Models = models[binding.ProxyID]
+		accounts[i].Models = credential.Models
+		if failure := credential.RenewalError; failure != nil {
+			accounts[i].RenewalError = &contract.AccountRenewalError{Code: failure.Code, HTTPStatus: failure.HTTPStatus, At: failure.At}
+		}
 		if err == nil {
-			switch states[binding.ProxyID] {
+			switch credential.State {
 			case model.CredentialConnected:
 				accounts[i].State = contract.AccountConnected
+			case model.CredentialSignInNeeded:
+				accounts[i].State, accounts[i].Reason, accounts[i].SignInBy = contract.AccountSignInNeeded, contract.AccountSignInRejected, credential.SignInBy
 			case model.CredentialExpired:
 				accounts[i].State, accounts[i].Reason = contract.AccountSignInExpired, contract.AccountSignInRejected
 			case model.CredentialFailed:

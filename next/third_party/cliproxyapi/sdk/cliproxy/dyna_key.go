@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/auth/antigravity"
 	sdkauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/auth"
@@ -55,11 +56,13 @@ func (s *Service) ActivateDynaCredential(ctx context.Context, id, model string) 
 type DynaAuthState string
 
 const (
-	DynaAuthMissing   DynaAuthState = "missing"
-	DynaAuthExpired   DynaAuthState = "sign_in_expired"
-	DynaAuthFailed    DynaAuthState = "failed"
-	DynaAuthConnected DynaAuthState = "connected"
-	DynaAuthUnknown   DynaAuthState = "unknown"
+	DynaAuthMissing DynaAuthState = "missing"
+	// DynaAuthSignInNeeded is a refused renewal whose access token still serves until SignInBy.
+	DynaAuthSignInNeeded DynaAuthState = "sign_in_needed"
+	DynaAuthExpired      DynaAuthState = "sign_in_expired"
+	DynaAuthFailed       DynaAuthState = "failed"
+	DynaAuthConnected    DynaAuthState = "connected"
+	DynaAuthUnknown      DynaAuthState = "unknown"
 )
 
 // DynaCredential describes a credential without its secret or provider identity.
@@ -73,15 +76,40 @@ type DynaCredential struct {
 	DisplayName string   `json:"display_name,omitempty"`
 	BaseURL     string   `json:"base_url,omitempty"`
 	Models      []string `json:"models,omitempty"`
+	// SignInBy is when a sign_in_needed credential's access token ends.
+	SignInBy *time.Time `json:"sign_in_by,omitempty"`
+	// RenewalError is the last failed renewal, without secrets.
+	RenewalError *DynaRenewalError `json:"renewal_error,omitempty"`
+}
+
+// DynaRenewalError is a credential's last failed renewal as the proxy classified and sanitized it.
+type DynaRenewalError struct {
+	Code       string `json:"code"`
+	HTTPStatus int    `json:"http_status,omitempty"`
+	Message    string `json:"message,omitempty"`
+	// At is when the provider first refused the current grant for good; a failure that is retried has none.
+	At *time.Time `json:"at,omitempty"`
 }
 
 // DynaCredentials lists runtime credentials, including durable pathless records.
 func (s *Service) DynaCredentials() []DynaCredential {
 	auths := s.coreManager.List()
+	now := time.Now()
 	out := make([]DynaCredential, 0, len(auths))
 	for _, auth := range auths {
 		auth.EnsureIndex()
-		credential := DynaCredential{ID: auth.ID, Index: auth.Index, Provider: auth.Provider, State: dynaCredentialState(auth)}
+		credential := DynaCredential{ID: auth.ID, Index: auth.Index, Provider: auth.Provider, State: dynaCredentialState(auth, now)}
+		if credential.State == DynaAuthSignInNeeded {
+			if end, ok := auth.AccessTokenExpirationTime(); ok {
+				credential.SignInBy = &end
+			}
+		}
+		if failure := auth.RefreshError; failure != nil {
+			credential.RenewalError = &DynaRenewalError{Code: failure.Code, HTTPStatus: failure.HTTPStatus, Message: failure.Message}
+			if !auth.RenewalEventAt.IsZero() {
+				credential.RenewalError.At = &auth.RenewalEventAt
+			}
+		}
 		if name := auth.Attributes[DynaDisplayNameAttribute]; name != "" {
 			credential.DisplayName, credential.BaseURL = name, auth.Attributes["base_url"]
 		}
@@ -94,8 +122,11 @@ func (s *Service) DynaCredentials() []DynaCredential {
 	return out
 }
 
-func dynaCredentialState(auth *coreauth.Auth) DynaAuthState {
-	if auth.RequiresSignIn {
+func dynaCredentialState(auth *coreauth.Auth, now time.Time) DynaAuthState {
+	switch auth.RenewalStateAt(now) {
+	case coreauth.RenewalStateSignInRequired:
+		return DynaAuthSignInNeeded
+	case coreauth.RenewalStateExpiredSignInRequired:
 		return DynaAuthExpired
 	}
 	if auth.Status == coreauth.StatusError && (auth.RefreshError != nil || auth.Failed > 0) {

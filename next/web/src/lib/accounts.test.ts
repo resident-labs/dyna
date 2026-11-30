@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { agyUse, resumedLine, switchProblem, accountChips, accountChoiceName, accountChoiceNote, accountItems, accountLine, accountPath, accountPill, addProviderError, invalidInput, loginUnfinished, pasteFailure, pollFailure, labelRefusal, parseModelIDs, providerChoices, removalPrompt,
-  reconnectUnavailable, roomChoices, usageHint, usageNote, type AccountItem } from "./accounts.ts";
+  reconnectUnavailable, renewalNote, roomChoices, usageHint, usageNote, type AccountItem } from "./accounts.ts";
+import { clock } from "./feed.ts";
 import { APIError } from "./client.ts";
 import type { Account, AccountProviderInfo, AccountUsage, ErrorCode, RoomSummary, UsageWindow } from "./contract.gen.ts";
 
@@ -44,19 +45,30 @@ test("an account without a label is named by its provider and its place there", 
   assert.deepEqual(items.map(each => each.name), ["Claude account 1", "Claude account 2", "meta account 1"]);
 });
 
-test("chips count expired sign-ins and accounts limited to rooms", () => {
-  const items = [item(acct("a", { state: "sign_in_expired" })), item(acct("b", { rooms: ["r1"] })), item(acct("c", { rooms: [] })), item(acct("d", { state: "quota_low", rooms: ["r1", "r2"] }))];
+test("chips count sign-ins to renew and accounts limited to rooms", () => {
+  const items = [item(acct("a", { state: "sign_in_expired" })), item(acct("b", { rooms: ["r1"] })), item(acct("c", { rooms: [] })), item(acct("d", { state: "quota_low", rooms: ["r1", "r2"] })),
+    item(acct("e", { state: "sign_in_needed", signInBy: "2026-11-03T18:38:00Z" }))];
   const count = (id: string) => items.filter(accountChips.find(chip => chip.id === id)?.test ?? (() => true)).length;
   assert.deepEqual(accountChips.map(chip => chip.label), ["All", "Needs sign-in", "Limited to rooms"]);
-  assert.equal(count("all"), 4);
-  assert.equal(count("expired"), 1);
+  assert.equal(count("all"), 5);
+  assert.equal(count("expired"), 2);
   assert.equal(count("limited"), 2);
 });
 
-test("only an expired sign-in and low usage get a pill", () => {
+test("only a sign-in to renew and low usage get a pill", () => {
   assert.deepEqual(accountPill(acct("a", { state: "sign_in_expired" })), { tone: "error", label: "Sign-in expired" });
+  const by = "2026-11-03T18:38:00Z";
+  assert.deepEqual(accountPill(acct("a", { state: "sign_in_needed", signInBy: by })), { tone: "warning", label: `Sign in again before ${clock(by)}` });
+  assert.deepEqual(accountPill(acct("a", { state: "sign_in_needed" })), { tone: "warning", label: "Sign in again" });
   assert.deepEqual(accountPill(acct("a", { state: "quota_low" })), { tone: "warning", label: "Low usage" });
   for (const state of ["connected", "unknown", "failed"] as const) assert.equal(accountPill(acct("a", { state })), undefined);
+});
+
+test("a refused renewal says when and what the proxy read", () => {
+  const at = "2026-11-03T14:38:00Z";
+  assert.equal(renewalNote(acct("a")), undefined);
+  assert.equal(renewalNote(acct("a", { renewalError: { code: "refresh_token_expired", httpStatus: 400, at } })), `Renewal refused at ${clock(at)}: refresh_token_expired (HTTP 400)`);
+  assert.equal(renewalNote(acct("a", { renewalError: { code: "refresh_failed" } })), "Renewal failed, retrying: refresh_failed");
 });
 
 test("a row's line is its rooms and one value for its state", () => {

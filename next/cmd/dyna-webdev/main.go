@@ -99,12 +99,21 @@ func (devConnect) Unlink(context.Context) error {
 func (d devService) AccountsList(context.Context, contract.Principal, contract.AccountsListRequest) (contract.AccountsListResponse, *contract.Error) {
 	accounts := []contract.Account{}
 	if !d.empty {
-		for _, a := range d.accounts(time.Now()) {
-			state := contract.AccountConnected
-			if a.usage.Cause == contract.UsageSignInExpired {
-				state = contract.AccountSignInExpired
+		now := time.Now()
+		refused := now.Add(-2 * time.Hour)
+		for _, a := range d.accounts(now) {
+			account := contract.Account{ID: a.usage.AccountID, Provider: a.provider, Label: a.usage.Label, State: contract.AccountConnected}
+			switch {
+			case a.usage.Cause == contract.UsageSignInExpired:
+				account.State = contract.AccountSignInExpired
+				account.RenewalError = &contract.AccountRenewalError{Code: "unauthorized", HTTPStatus: 401, At: &refused}
+			case a.usage.AccountID == "single":
+				// night.shift's renewal was refused, and its token still serves for two hours.
+				end := now.Add(2 * time.Hour)
+				account.State, account.SignInBy = contract.AccountSignInNeeded, &end
+				account.RenewalError = &contract.AccountRenewalError{Code: "refresh_token_expired", HTTPStatus: 400, At: &refused}
 			}
-			accounts = append(accounts, contract.Account{ID: a.usage.AccountID, Provider: a.provider, Label: a.usage.Label, State: state})
+			accounts = append(accounts, account)
 		}
 	}
 	return contract.AccountsListResponse{Providers: append(model.AccountProviders(nil), contract.AccountProviderInfo{ID: contract.ProviderAgy, DisplayName: "Antigravity", ConnectMethod: contract.ConnectOAuth, ConnectFlow: contract.ConnectFlowCode}), Accounts: accounts}, nil
