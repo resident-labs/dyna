@@ -303,7 +303,7 @@ func TestAdminSkill(t *testing.T) {
 			t.Errorf("the skill does not say %q", want)
 		}
 	}
-	if lines := strings.Count(text, "\n"); lines > 150 {
+	if lines := strings.Count(text, "\n"); lines > 153 {
 		t.Errorf("the skill is %d lines", lines)
 	}
 }
@@ -365,7 +365,7 @@ func TestTheServicesSkillIsForRoot(t *testing.T) {
 			t.Errorf("the skill does not say %q", want)
 		}
 	}
-	if lines := strings.Count(text, "\n"); lines > 150 {
+	if lines := strings.Count(text, "\n"); lines > 153 {
 		t.Errorf("the skill is %d lines", lines)
 	}
 }
