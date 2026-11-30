@@ -6,7 +6,6 @@ package claude
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -51,17 +50,12 @@ var (
 )
 
 type refreshHTTPError struct {
-	status    int
-	message   string
-	retryable bool
+	status  int
+	message string
 }
 
 func (e *refreshHTTPError) Error() string {
 	return fmt.Sprintf("token refresh failed with status %d: %s", e.status, e.message)
-}
-
-func (e *refreshHTTPError) Retryable() bool {
-	return e != nil && e.retryable
 }
 
 func resetClaudeRefreshState() {
@@ -117,18 +111,6 @@ func parseClaudeRetryAfter(resp *http.Response) time.Duration {
 		}
 	}
 	return claudeRefreshMinBackoff
-}
-
-func isClaudeRefreshRetryable(err error) bool {
-	var httpErr *refreshHTTPError
-	if errors.As(err, &httpErr) {
-		return httpErr.Retryable()
-	}
-	// A transport or response-decoding error is ambiguous: Anthropic may have
-	// consumed the single-use refresh token even though the response was lost.
-	// Retrying the same token can turn a transient network fault into
-	// invalid_grant. Only explicit retryable HTTP responses are safe to replay.
-	return false
 }
 
 // tokenResponse represents the response structure from Anthropic's OAuth token endpoint.
@@ -526,6 +508,10 @@ func (o *ClaudeAuth) ExchangeCodeForTokens(ctx context.Context, code, state stri
 // This method exchanges a valid refresh token for a new access token,
 // extending the user's authenticated session.
 //
+// The refresh token is single-use, and any failure, a 5xx included, may come
+// after Anthropic has already rotated it, so a failed exchange is never resent.
+// The auth manager's next scheduled check decides what happens next.
+//
 // Parameters:
 //   - ctx: The context for the request
 //   - refreshToken: The refresh token to use for getting new access token
@@ -542,9 +528,8 @@ func (o *ClaudeAuth) RefreshTokens(ctx context.Context, refreshToken string) (*C
 	}
 	if blockedUntil := claudeRefreshBlockedUntil(refreshToken); blockedUntil.After(time.Now()) {
 		return nil, &refreshHTTPError{
-			status:    http.StatusTooManyRequests,
-			message:   fmt.Sprintf("refresh temporarily blocked until %s", blockedUntil.Format(time.RFC3339)),
-			retryable: false,
+			status:  http.StatusTooManyRequests,
+			message: fmt.Sprintf("refresh temporarily blocked until %s", blockedUntil.Format(time.RFC3339)),
 		}
 	}
 
@@ -567,9 +552,8 @@ func (o *ClaudeAuth) RefreshTokens(ctx context.Context, refreshToken string) (*C
 func (o *ClaudeAuth) refreshTokensSingleFlight(ctx context.Context, refreshToken string) (*ClaudeTokenData, error) {
 	if blockedUntil := claudeRefreshBlockedUntil(refreshToken); blockedUntil.After(time.Now()) {
 		return nil, &refreshHTTPError{
-			status:    http.StatusTooManyRequests,
-			message:   fmt.Sprintf("refresh temporarily blocked until %s", blockedUntil.Format(time.RFC3339)),
-			retryable: false,
+			status:  http.StatusTooManyRequests,
+			message: fmt.Sprintf("refresh temporarily blocked until %s", blockedUntil.Format(time.RFC3339)),
 		}
 	}
 
@@ -609,13 +593,8 @@ func (o *ClaudeAuth) refreshTokensSingleFlight(ctx context.Context, refreshToken
 		if resp.StatusCode == http.StatusTooManyRequests {
 			retryAfter := parseClaudeRetryAfter(resp)
 			setClaudeRefreshBlockedUntil(refreshToken, time.Now().Add(retryAfter))
-			return nil, &refreshHTTPError{status: resp.StatusCode, message: message, retryable: false}
 		}
-		return nil, &refreshHTTPError{
-			status:    resp.StatusCode,
-			message:   message,
-			retryable: resp.StatusCode >= http.StatusInternalServerError,
-		}
+		return nil, &refreshHTTPError{status: resp.StatusCode, message: message}
 	}
 
 	// log.Debugf("Token response: %s", string(body))
@@ -669,46 +648,6 @@ func (o *ClaudeAuth) CreateTokenStorage(bundle *ClaudeAuthBundle) *ClaudeTokenSt
 	}
 
 	return storage
-}
-
-// RefreshTokensWithRetry refreshes tokens with automatic retry logic.
-// This method implements exponential backoff retry logic for token refresh operations,
-// providing resilience against temporary network or service issues.
-//
-// Parameters:
-//   - ctx: The context for the request
-//   - refreshToken: The refresh token to use
-//   - maxRetries: The maximum number of retry attempts
-//
-// Returns:
-//   - *ClaudeTokenData: The refreshed token data
-//   - error: An error if all retry attempts fail
-func (o *ClaudeAuth) RefreshTokensWithRetry(ctx context.Context, refreshToken string, maxRetries int) (*ClaudeTokenData, error) {
-	var lastErr error
-
-	for attempt := 0; attempt < maxRetries; attempt++ {
-		if attempt > 0 {
-			// Wait before retry
-			select {
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			case <-time.After(time.Duration(attempt) * time.Second):
-			}
-		}
-
-		tokenData, err := o.RefreshTokens(ctx, refreshToken)
-		if err == nil {
-			return tokenData, nil
-		}
-
-		lastErr = err
-		log.Warnf("Token refresh attempt %d failed: %v", attempt+1, err)
-		if !isClaudeRefreshRetryable(err) {
-			break
-		}
-	}
-
-	return nil, fmt.Errorf("token refresh failed after %d attempts: %w", maxRetries, lastErr)
 }
 
 // UpdateTokenStorage updates an existing token storage with new token data.

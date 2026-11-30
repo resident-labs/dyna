@@ -273,7 +273,7 @@ func (r *errorReader) Close() error {
 	return nil
 }
 
-func TestRefreshTokensWithRetry_DoesNotReplayAfterResponseReadError(t *testing.T) {
+func TestRefreshTokens_DoesNotReplayAfterResponseReadError(t *testing.T) {
 	resetClaudeRefreshState()
 	defer resetClaudeRefreshState()
 
@@ -291,7 +291,7 @@ func TestRefreshTokensWithRetry_DoesNotReplayAfterResponseReadError(t *testing.T
 		},
 	}
 
-	_, err := auth.RefreshTokensWithRetry(context.Background(), "single-use-refresh-token", 3)
+	_, err := auth.RefreshTokens(context.Background(), "single-use-refresh-token")
 	if err == nil {
 		t.Fatal("expected refresh error")
 	}
@@ -300,7 +300,7 @@ func TestRefreshTokensWithRetry_DoesNotReplayAfterResponseReadError(t *testing.T
 	}
 }
 
-func TestRefreshTokensWithRetry_DoesNotReplayAfterJSONDecodeError(t *testing.T) {
+func TestRefreshTokens_DoesNotReplayAfterJSONDecodeError(t *testing.T) {
 	resetClaudeRefreshState()
 	defer resetClaudeRefreshState()
 
@@ -318,7 +318,7 @@ func TestRefreshTokensWithRetry_DoesNotReplayAfterJSONDecodeError(t *testing.T) 
 		},
 	}
 
-	_, err := auth.RefreshTokensWithRetry(context.Background(), "single-use-refresh-token", 3)
+	_, err := auth.RefreshTokens(context.Background(), "single-use-refresh-token")
 	if err == nil {
 		t.Fatal("expected refresh error")
 	}
@@ -327,7 +327,7 @@ func TestRefreshTokensWithRetry_DoesNotReplayAfterJSONDecodeError(t *testing.T) 
 	}
 }
 
-func TestRefreshTokensWithRetry_DoesNotReplayAfterTransportError(t *testing.T) {
+func TestRefreshTokens_DoesNotReplayAfterTransportError(t *testing.T) {
 	resetClaudeRefreshState()
 	defer resetClaudeRefreshState()
 
@@ -341,7 +341,7 @@ func TestRefreshTokensWithRetry_DoesNotReplayAfterTransportError(t *testing.T) {
 		},
 	}
 
-	_, err := auth.RefreshTokensWithRetry(context.Background(), "single-use-refresh-token", 3)
+	_, err := auth.RefreshTokens(context.Background(), "single-use-refresh-token")
 	if err == nil {
 		t.Fatal("expected refresh error")
 	}
@@ -350,7 +350,36 @@ func TestRefreshTokensWithRetry_DoesNotReplayAfterTransportError(t *testing.T) {
 	}
 }
 
-func TestRefreshTokensWithRetry_429BlocksImmediateReplay(t *testing.T) {
+func TestRefreshTokens_DoesNotReplayAfterServerError(t *testing.T) {
+	resetClaudeRefreshState()
+	defer resetClaudeRefreshState()
+
+	var calls int32
+	auth := &ClaudeAuth{
+		httpClient: &http.Client{
+			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				atomic.AddInt32(&calls, 1)
+				// A CDN can answer 5xx after the origin already rotated the token.
+				return &http.Response{
+					StatusCode: 520,
+					Body:       io.NopCloser(strings.NewReader(`error code: 520`)),
+					Header:     make(http.Header),
+					Request:    req,
+				}, nil
+			}),
+		},
+	}
+
+	_, err := auth.RefreshTokens(context.Background(), "single-use-refresh-token")
+	if err == nil || !strings.Contains(err.Error(), "status 520") {
+		t.Fatalf("expected the 520 refresh error, got %v", err)
+	}
+	if got := atomic.LoadInt32(&calls); got != 1 {
+		t.Fatalf("expected one refresh attempt after a server error, got %d", got)
+	}
+}
+
+func TestRefreshTokens_429BlocksImmediateReplay(t *testing.T) {
 	resetClaudeRefreshState()
 	defer resetClaudeRefreshState()
 
@@ -369,7 +398,7 @@ func TestRefreshTokensWithRetry_429BlocksImmediateReplay(t *testing.T) {
 		},
 	}
 
-	_, err := auth.RefreshTokensWithRetry(context.Background(), "dummy_refresh_token", 3)
+	_, err := auth.RefreshTokens(context.Background(), "dummy_refresh_token")
 	if err == nil {
 		t.Fatalf("expected 429 refresh error")
 	}
@@ -380,7 +409,7 @@ func TestRefreshTokensWithRetry_429BlocksImmediateReplay(t *testing.T) {
 		t.Fatalf("expected 1 refresh attempt after 429, got %d", got)
 	}
 
-	_, err = auth.RefreshTokensWithRetry(context.Background(), "dummy_refresh_token", 3)
+	_, err = auth.RefreshTokens(context.Background(), "dummy_refresh_token")
 	if err == nil {
 		t.Fatalf("expected immediate blocked refresh error")
 	}

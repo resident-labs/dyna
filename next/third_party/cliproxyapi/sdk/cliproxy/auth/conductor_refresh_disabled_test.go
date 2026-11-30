@@ -230,10 +230,10 @@ func TestRefreshAuthForRequest_ClaudeExpiredRefreshToken_RequiresSignIn(t *testi
 	manager := NewManager(nil, &RoundRobinSelector{}, nil)
 	executor := &mockOAuthErrorExecutor{
 		id: "claude",
-		// Match ClaudeAuth.RefreshTokensWithRetry wrapping a 400 refreshHTTPError.
-		errToReturn: fmt.Errorf("token refresh failed after 3 attempts: %w", errors.New(
+		// Match ClaudeAuth.RefreshTokens returning a 400 refreshHTTPError.
+		errToReturn: errors.New(
 			`token refresh failed with status 400: {"error": "invalid_grant", "error_description": "Refresh token expired"}`,
-		)),
+		),
 	}
 	manager.RegisterExecutor(executor)
 
@@ -292,9 +292,9 @@ func TestRefreshAuthForRequest_ClaudeGenericInvalidGrant_StillRetries(t *testing
 	manager := NewManager(nil, &RoundRobinSelector{}, nil)
 	executor := &mockOAuthErrorExecutor{
 		id: "claude",
-		errToReturn: fmt.Errorf("token refresh failed after 3 attempts: %w", errors.New(
+		errToReturn: errors.New(
 			`token refresh failed with status 400: {"error": "invalid_grant", "error_description": "Bad Request"}`,
-		)),
+		),
 	}
 	manager.RegisterExecutor(executor)
 
