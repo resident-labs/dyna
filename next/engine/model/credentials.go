@@ -5,15 +5,17 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"time"
 )
 
 type CredentialState string
 
 const (
-	CredentialConnected CredentialState = "connected"
-	CredentialExpired   CredentialState = "sign_in_expired"
-	CredentialFailed    CredentialState = "failed"
-	CredentialUnknown   CredentialState = "unknown"
+	CredentialConnected    CredentialState = "connected"
+	CredentialSignInNeeded CredentialState = "sign_in_needed"
+	CredentialExpired      CredentialState = "sign_in_expired"
+	CredentialFailed       CredentialState = "failed"
+	CredentialUnknown      CredentialState = "unknown"
 )
 
 type Credential struct {
@@ -25,6 +27,16 @@ type Credential struct {
 	DisplayName string   `json:"display_name"`
 	BaseURL     string   `json:"base_url"`
 	Models      []string `json:"models"`
+	// SignInBy is when a sign_in_needed credential's access token ends.
+	SignInBy     *time.Time    `json:"sign_in_by"`
+	RenewalError *RenewalError `json:"renewal_error"`
+}
+
+// RenewalError is a credential's last failed renewal as the proxy classified it.
+type RenewalError struct {
+	Code       string     `json:"code"`
+	HTTPStatus int        `json:"http_status"`
+	At         *time.Time `json:"at"`
 }
 
 func (m managementClient) credentials(ctx context.Context) ([]Credential, error) {
@@ -40,7 +52,7 @@ func (m managementClient) credentials(ctx context.Context) ([]Credential, error)
 	}
 	for _, credential := range response.Credentials {
 		switch credential.State {
-		case CredentialConnected, CredentialExpired, CredentialFailed, CredentialUnknown:
+		case CredentialConnected, CredentialSignInNeeded, CredentialExpired, CredentialFailed, CredentialUnknown:
 		default:
 			return nil, errors.New("management response invalid")
 		}

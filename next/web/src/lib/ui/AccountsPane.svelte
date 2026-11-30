@@ -2,7 +2,7 @@
   import { onMount, tick, type Snippet } from "svelte";
   import { call, SignedOut } from "../client.ts";
   import { accountChips, accountItems, accountLine, accountPill, addProviderError, loginUnfinished, pasteFailure, pollFailure, labelRefusal, parseModelIDs, providerChoices, refused, reconnectUnavailable, removalPrompt,
-    agyUse, resumedLine, switchProblem, usageHint, usageNote, type AccountItem } from "../accounts.ts";
+    needsSignIn, renewalNote, agyUse, resumedLine, switchProblem, usageHint, usageNote, type AccountItem } from "../accounts.ts";
   import { balancesText, visibleWindows } from "../usage.ts";
   import { confirm } from "../modal.ts";
   import type { Account, AccountProviderInfo, AccountUsage, AccountsConnectResponse, AgySwitch, AgyUseHost, ConnectFlow, RoomSummary } from "../contract.gen.ts";
@@ -338,7 +338,7 @@
   {/if}
 {/snippet}
 
-{#snippet account(each: AccountItem)}{@const a = each.account}{@const name = each.provider?.displayName ?? a.provider}{@const note = usageNote(each)}
+{#snippet account(each: AccountItem)}{@const a = each.account}{@const name = each.provider?.displayName ?? a.provider}{@const note = usageNote(each)}{@const renewal = renewalNote(a)}
   {@const windows = a.state === "sign_in_expired" ? [] : visibleWindows(each.usage?.windows ?? [])}{@const balances = a.state === "sign_in_expired" ? [] : each.usage?.balances ?? []}
   {@const others = each.provider?.connectFlow !== "code" && items?.some(o => o.account.provider === a.provider && o.account.id !== a.id)}
   <p class="small muted">{name} · {connected[each.provider?.connectFlow ?? "key"]}</p>
@@ -363,8 +363,9 @@
   {/if}
   {#if each.provider?.connectMethod === "oauth" && each.provider.connectFlow !== "code"}<div class="section"><strong class="head">Sign-in</strong>
     {#if attempt && reconnect === a.id}{@render waiting(attempt, name)}
-    {:else}<div class="actions"><button type="button" class="btn" class:fill={a.state === "sign_in_expired"} disabled={busy} onclick={() => void begin(a)}>Sign in again</button></div>
+    {:else}<div class="actions"><button type="button" class="btn" class:fill={needsSignIn(a)} disabled={busy} onclick={() => void begin(a)}>Sign in again</button></div>
       <p class="small muted">For a changed plan, or when Dyna asks.</p>{/if}
+    {#if renewal}<p class="small muted">{renewal}</p>{/if}
     {@render failure()}</div>{/if}
   {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
   <div class="danger-zone"><span class="small muted">{others ? `Its sessions move to another ${name} account at their next model call.` : "You can connect it again later."}</span>
@@ -380,9 +381,10 @@
 {/snippet}
 
 {#snippet summary()}
-  {#if items?.length}{@const expired = items.filter(each => each.account.state === "sign_in_expired").length}
+  {#if items?.length}{@const expired = items.filter(each => each.account.state === "sign_in_expired").length}{@const needed = items.filter(each => each.account.state === "sign_in_needed").length}
     <p class="muted"><span class="fact">{plural(items.length, "account", "accounts")}</span> <span class="fact">· {plural(new Set(items.map(each => each.account.provider)).size, "provider", "providers")}</span>
-      {#if expired}<span class="fact">· <StatusPill tone="error" label={`${expired} sign-in expired`} /></span>{/if}</p>{/if}
+      {#if expired}<span class="fact">· <StatusPill tone="error" label={`${expired} sign-in expired`} /></span>{/if}
+      {#if needed}<span class="fact">· <StatusPill tone="warning" label={`${needed} to sign in again soon`} /></span>{/if}</p>{/if}
 {/snippet}
 
 {#snippet action()}<button type="button" class="btn add" onclick={start}>{#if phone}<Icon name="plus" size={16} />Add{:else}Add an account{/if}</button>{/snippet}

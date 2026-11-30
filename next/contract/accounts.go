@@ -56,7 +56,9 @@ const (
 type AccountState string
 
 const (
-	AccountConnected     AccountState = "connected"
+	AccountConnected AccountState = "connected"
+	// AccountSignInNeeded is a refused renewal whose access token still serves until SignInBy.
+	AccountSignInNeeded  AccountState = "sign_in_needed"
 	AccountSignInExpired AccountState = "sign_in_expired"
 	AccountQuotaLowState AccountState = "quota_low"
 	AccountUnknown       AccountState = "unknown"
@@ -84,6 +86,18 @@ type Account struct {
 	Models []string `json:"models,omitempty"`
 	// Active is set on the one Antigravity account every agy session uses.
 	Active bool `json:"active,omitempty"`
+	// SignInBy is when a sign_in_needed account stops serving.
+	SignInBy *time.Time `json:"signInBy,omitempty"`
+	// RenewalError is the account's last failed sign-in renewal, as the model proxy classified it.
+	RenewalError *AccountRenewalError `json:"renewalError,omitempty"`
+}
+
+// AccountRenewalError is a failed renewal: the proxy's code for it and the HTTP status it read, if any, and when the
+// provider first refused the grant for good; a renewal that is retried has no time.
+type AccountRenewalError struct {
+	Code       string     `json:"code"`
+	HTTPStatus int        `json:"httpStatus,omitempty"`
+	At         *time.Time `json:"at,omitempty"`
 }
 type AccountsListRequest struct{}
 type AccountsListResponse struct {

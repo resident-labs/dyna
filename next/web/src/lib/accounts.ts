@@ -2,16 +2,20 @@ import type { Account, AccountProviderInfo, AccountUsage, ConnectFlow, ConnectMe
 import { APIError } from "./client.ts";
 import type { Chip } from "./settings-list.ts";
 import { balancesText, causeText, visibleWindows, windowMeter } from "./usage.ts";
+import { clock } from "./feed.ts";
 
 // An account as Settings > Accounts lists it (spec 5.13): its provider from the catalog, which an account of a
 // provider the catalog no longer has lacks, its name on screen, and its usage from accounts.quota when that has it.
 export type AccountItem = { account: Account; provider?: AccountProviderInfo; name: string; usage?: AccountUsage };
 
-// Every account by provider in the catalog's order, an unknown provider last; in a provider an expired sign-in first,
+// An account whose renewal was refused: it still serves until its token ends (sign_in_needed), or it has ended.
+export const needsSignIn = (account: Account) => account.state === "sign_in_needed" || account.state === "sign_in_expired";
+
+// Every account by provider in the catalog's order, an unknown provider last; in a provider one that needs a sign-in first,
 // then low usage, then by label, its numbers as numbers. An account without a label is named by its provider and its place there.
 export function accountItems(accounts: readonly Account[], providers: readonly AccountProviderInfo[], usage: readonly AccountUsage[]): AccountItem[] {
   const place = (account: Account) => { const index = providers.findIndex(p => p.id === account.provider); return index < 0 ? providers.length : index; };
-  const rank = (account: Account) => account.state === "sign_in_expired" ? 0 : account.state === "quota_low" ? 1 : 2;
+  const rank = (account: Account) => needsSignIn(account) ? 0 : account.state === "quota_low" ? 1 : 2;
   const sorted = [...accounts].sort((a, b) => place(a) - place(b) || a.provider.localeCompare(b.provider) || rank(a) - rank(b) || a.label.localeCompare(b.label, undefined, { numeric: true }));
   const seen = new Map<string, number>();
   return sorted.map(account => {
@@ -24,13 +28,14 @@ export function accountItems(accounts: readonly Account[], providers: readonly A
 
 export const accountChips: Chip<AccountItem>[] = [
   { id: "all", label: "All" },
-  { id: "expired", label: "Needs sign-in", test: item => item.account.state === "sign_in_expired" },
+  { id: "expired", label: "Needs sign-in", test: item => needsSignIn(item.account) },
   { id: "limited", label: "Limited to rooms", test: item => !!item.account.rooms?.length },
 ];
 
 // The typed alerts are the only colored account states (spec 5.12).
 export function accountPill(account: Account): { tone: "error" | "warning" | "working"| "warning"; label: string } | undefined {
   if (account.state === "sign_in_expired") return { tone: "error", label: "Sign-in expired" };
+  if (account.state === "sign_in_needed") return { tone: "warning", label: account.signInBy ? `Sign in again before ${clock(account.signInBy)}` : "Sign in again" };
   if (account.state === "quota_low") return { tone: "warning", label: "Low usage" };
   if (account.active) return { tone: "working", label: "Active" };
   return undefined;
@@ -46,6 +51,14 @@ export function accountLine({ account, usage }: AccountItem): string {
   const state = account.state === "unknown" ? "not checked yet" : account.state === "failed" ? "usage unread"
     : usage?.cause === "insufficient_balance" ? "out of credit" : usage?.balances?.length ? balancesText(usage.balances) : "";
   return state ? `${rooms} · ${state}` : rooms;
+}
+
+// The last refused renewal in words, such as "Renewal refused at 2:38 PM: refresh_token_expired (HTTP 400)"; none without one.
+export function renewalNote(account: Account): string | undefined {
+  const failure = account.renewalError;
+  if (!failure) return undefined;
+  const status = failure.httpStatus ? ` (HTTP ${failure.httpStatus})` : "";
+  return `${failure.at ? `Renewal refused at ${clock(failure.at)}` : "Renewal failed, retrying"}: ${failure.code || "unknown error"}${status}`;
 }
 
 const expired = ({ account, usage }: AccountItem) => account.state === "sign_in_expired" || usage?.cause === "sign_in_expired";
