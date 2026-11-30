@@ -95,6 +95,9 @@ A session's choice (`session set-account`, SESSION from `session list`) wins ove
 command prints a session's current choice (the owner sees it on its About panel), so set one only on a
 session with none, undo with `session set-account SESSION auto`, and ask the owner to change an existing
 one. Connecting, removing or renaming an account and its key are the owner's, in Settings > Accounts.
+Any OpenAI-compatible server, a local one on the engine host included (the proxy runs there, so
+`http://127.0.0.1:PORT/v1` works), is added there with Add provider; its models are then named
+`custom-<name>/<model>`, and that name is what `profile set NAME --model` and `--allowed-models` take.
 Gemini does not go through accounts or the proxy: a profile with `--harness agy` (provider `google`) runs Google's agent; the context profiles section says which.
 
 **Hosts.** `host list` prints each host's agents and ci switches, and its CI scale while ci is on.
