@@ -6,6 +6,8 @@ import (
 	"errors"
 	"net/http"
 	"time"
+
+	"github.com/resident-labs/dyna/contract"
 )
 
 type CredentialState string
@@ -37,6 +39,14 @@ type RenewalError struct {
 	Code       string     `json:"code"`
 	HTTPStatus int        `json:"http_status"`
 	At         *time.Time `json:"at"`
+}
+
+// Contract is the renewal error as accounts and their notices carry it; none without one.
+func (e *RenewalError) Contract() *contract.AccountRenewalError {
+	if e == nil {
+		return nil
+	}
+	return &contract.AccountRenewalError{Code: e.Code, HTTPStatus: e.HTTPStatus, At: e.At}
 }
 
 func (m managementClient) credentials(ctx context.Context) ([]Credential, error) {

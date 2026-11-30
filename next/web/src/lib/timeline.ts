@@ -45,6 +45,7 @@ function eventInput(event: Event): TimelineInput | undefined {
     case "session.closed": return line(`Session ${event.body.session} closed`);
     case "engine.restarted": return { ...line(engineRestartText(event.body)), restart: event.body };
     case "host.disk_low": return line(`Host ${event.body.host} is low on disk`);
+    case "account.failed": return line(`${event.body.name || "An account"} needs a new sign-in`);
     case "op.decided": case "op.ran": return line(`Operation ${event.body.id}: ${event.body.state}`);
     case "hook.due": return line(`Subscription ${event.body.subscription} is due`);
     case "hook.digest": return line(`Subscription ${event.body.subscription} gathered ${(event.body.events?.length ?? 0) + (event.body.more ?? 0)} events`);

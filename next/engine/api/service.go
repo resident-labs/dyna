@@ -122,6 +122,7 @@ type Service interface {
 	AgyImport(context.Context, contract.Principal, contract.AgyImportRequest) (contract.AgyImportResponse, *contract.Error)
 	HostSet(context.Context, contract.Principal, contract.HostSetRequest) (contract.HostSetResponse, *contract.Error)
 	OwnerTimezone(context.Context, contract.Principal, contract.OwnerTimezoneRequest) (contract.OwnerTimezoneResponse, *contract.Error)
+	OwnerAccountRoom(context.Context, contract.Principal, contract.OwnerAccountRoomRequest) (contract.OwnerAccountRoomResponse, *contract.Error)
 	RoomSet(context.Context, contract.Principal, contract.RoomSetRequest) (contract.RoomSetResponse, *contract.Error)
 	RoomRepoAdd(context.Context, contract.Principal, contract.RoomRepoAddRequest) (contract.RoomRepoAddResponse, *contract.Error)
 	RoomRepoRemove(context.Context, contract.Principal, contract.RoomRepoRemoveRequest) (contract.RoomRepoRemoveResponse, *contract.Error)

@@ -226,15 +226,16 @@ func (s *Store) warnDisk(ctx context.Context, tx *sql.Tx, name contract.HostName
 	if name == contract.ControlPlane {
 		holder = ""
 	}
-	return s.alertRoots(ctx, tx, contract.HostDiskLow{Host: name, FreeBytes: free, FloorBytes: floor}, at, true, holder)
+	return s.alertRoots(ctx, tx, contract.HostDiskLow{Host: name, FreeBytes: free, FloorBytes: floor}, at, true, holder, "")
 }
 
 // alertRoots posts an engine event in every room with an open root. wake starts a turn for it; without wake the root reads it
 // with its next input. With host, only the rooms that hold a box on it are told, since only they can free its disk; when no
-// room holds one, every root is told.
-func (s *Store) alertRoots(ctx context.Context, tx *sql.Tx, body contract.EventBody, at time.Time, wake bool, host contract.HostName) error {
+// room holds one, every root is told. With room, only that room's root is told; when it has no open root, every root is.
+func (s *Store) alertRoots(ctx context.Context, tx *sql.Tx, body contract.EventBody, at time.Time, wake bool, host contract.HostName, room contract.RoomID) error {
 	const holders = "SELECT held.room FROM boxes b JOIN sessions held ON held.id=b.session WHERE b.host=?1 AND b.state!='deleted'"
-	rows, err := tx.QueryContext(ctx, "SELECT id,room FROM sessions WHERE parent IS NULL AND state='open' AND closed_at IS NULL AND (?1='' OR room IN ("+holders+") OR NOT EXISTS ("+holders+"))", host)
+	const chosen = "SELECT 1 FROM sessions WHERE room=?2 AND parent IS NULL AND state='open' AND closed_at IS NULL"
+	rows, err := tx.QueryContext(ctx, "SELECT id,room FROM sessions WHERE parent IS NULL AND state='open' AND closed_at IS NULL AND (?1='' OR room IN ("+holders+") OR NOT EXISTS ("+holders+")) AND (?2='' OR room=?2 OR NOT EXISTS ("+chosen+"))", host, room)
 	if err != nil {
 		return err
 	}

@@ -45,6 +45,7 @@ type client interface {
 	AgyImport(context.Context, contract.AgyImportRequest) (contract.AgyImportResponse, error)
 	HostSet(context.Context, contract.HostSetRequest) (contract.HostSetResponse, error)
 	OwnerTimezone(context.Context, contract.OwnerTimezoneRequest) (contract.OwnerTimezoneResponse, error)
+	OwnerAccountRoom(context.Context, contract.OwnerAccountRoomRequest) (contract.OwnerAccountRoomResponse, error)
 	BrowserCreate(context.Context, contract.BrowserCreateRequest) (contract.BrowserCreateResponse, error)
 	BrowserList(context.Context, contract.BrowserListRequest) (contract.BrowserListResponse, error)
 	BrowserRemove(context.Context, contract.BrowserRemoveRequest) (contract.BrowserRemoveResponse, error)
@@ -523,6 +524,10 @@ func (c *socketClient) ServiceSend(ctx context.Context, q contract.ServiceSendRe
 
 func (c *socketClient) OwnerTimezone(ctx context.Context, q contract.OwnerTimezoneRequest) (contract.OwnerTimezoneResponse, error) {
 	return call[contract.OwnerTimezoneRequest, contract.OwnerTimezoneResponse](ctx, c, contract.MethodOwnerTimezone, q)
+}
+
+func (c *socketClient) OwnerAccountRoom(ctx context.Context, q contract.OwnerAccountRoomRequest) (contract.OwnerAccountRoomResponse, error) {
+	return call[contract.OwnerAccountRoomRequest, contract.OwnerAccountRoomResponse](ctx, c, contract.MethodOwnerAccountRoom, q)
 }
 
 func (c *socketClient) BrowserCreate(ctx context.Context, q contract.BrowserCreateRequest) (contract.BrowserCreateResponse, error) {

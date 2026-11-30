@@ -73,6 +73,7 @@ const (
 	MethodRoomPause               Method = "room.pause"
 	MethodRoomSetLimits           Method = "room.set_limits"
 	MethodOwnerTimezone           Method = "owner.timezone"
+	MethodOwnerAccountRoom        Method = "owner.account_room"
 	MethodRoomSet                 Method = "room.set"
 	MethodRoomCreate              Method = "room.create"
 	MethodRoomDelete              Method = "room.delete"
@@ -1496,4 +1497,13 @@ type OwnerTimezoneRequest struct {
 }
 type OwnerTimezoneResponse struct {
 	Zone string `json:"zone"`
+}
+
+// OwnerAccountRoomRequest reads the room whose root hears account notices, or sets it when Room is present. Empty clears it,
+// and then every room's root hears them.
+type OwnerAccountRoomRequest struct {
+	Room *RoomID `json:"room,omitempty"`
+}
+type OwnerAccountRoomResponse struct {
+	Room RoomID `json:"room"`
 }

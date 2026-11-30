@@ -3,6 +3,7 @@ package room
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/contract/outside"
@@ -23,6 +24,8 @@ func TestRefreshedNotice(t *testing.T) {
 
 func TestRenderDelivery(t *testing.T) {
 	quiet0, quiet1, quiet12, quiet90 := 0, 1, 12, 90
+	refused := time.Date(2026, 11, 30, 20, 38, 0, 0, time.UTC)
+	signInBy := refused.Add(4 * time.Hour)
 	tests := []struct {
 		body     contract.EventBody
 		want     string
@@ -60,6 +63,10 @@ func TestRenderDelivery(t *testing.T) {
 		{contract.EngineRestarted{Build: "123456789abcdef", PreviousBuild: "123456789abcdef", Clean: true, DownMillis: 2000}, "Dyna restarted on build 123456789abc; it was down 2 s.", false},
 		{contract.EngineRestarted{Build: "123456789abcdef", PreviousBuild: "abcdef123456789"}, "Dyna restarted on build 123456789abc after an unclean stop (was abcdef123456).", false},
 		{contract.EngineRestarted{Build: "dev", PreviousBuild: "dev", Clean: true}, "Dyna restarted on build dev; it was down 0 s.", false},
+		{contract.AccountFailed{AccountID: "a", Reason: contract.AccountSignInRejected, Name: "Claude account pipsqueak.tasks", SignInBy: &signInBy, RenewalError: &contract.AccountRenewalError{Code: "refresh_token_expired", HTTPStatus: 400, At: &refused}},
+			"Claude account pipsqueak.tasks needs a new sign-in: its renewal was refused at Nov 30 20:38 UTC (refresh_token_expired, HTTP 400). It still serves until Dec 1 00:38 UTC, then its sessions move to other accounts. Tell the owner to sign it in again in Settings > Accounts. Dyna says this once, until the account serves again.", false},
+		{contract.AccountFailed{AccountID: "a", Reason: contract.AccountSignInRejected},
+			"Account a needs a new sign-in. It no longer serves; its sessions use other accounts. Tell the owner to sign it in again in Settings > Accounts. Dyna says this once, until the account serves again.", false},
 		{contract.HostDiskLow{Host: "h", FreeBytes: 149 << 30, FloorBytes: 100 << 30}, "Host h is low on disk: 149 GiB free, 100 GiB wanted. At the floor, new boxes wait and the oldest stopped boxes close. Closing a finished session frees its volume.", false},
 		{contract.OpRequested{ID: "op_1", Card: contract.Card{Title: "asks for access", Body: "Reason: inspect"}}, "Reason: inspect\nDecide it with op decide, id op_1: approve true or false, with a reason when you deny.", false},
 		{contract.IssueClosedEvent{Repo: "o/r", Number: 1, URL: "url"}, "Issue o/r#1 closed. url", false},

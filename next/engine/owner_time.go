@@ -2,8 +2,10 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/engine/store"
 	"strings"
 	"time"
 	_ "time/tzdata"
@@ -31,6 +33,30 @@ func (s *Service) OwnerTimezone(ctx context.Context, caller contract.Principal, 
 		return contract.OwnerTimezoneResponse{}, failure(err)
 	}
 	return contract.OwnerTimezoneResponse{Zone: zone}, nil
+}
+
+// OwnerAccountRoom reads or sets the room whose root hears account notices; a room that does not exist is refused here, once.
+func (s *Service) OwnerAccountRoom(ctx context.Context, caller contract.Principal, req contract.OwnerAccountRoomRequest) (contract.OwnerAccountRoomResponse, *contract.Error) {
+	if caller.Kind != contract.PrincipalOwner {
+		return contract.OwnerAccountRoomResponse{}, forbidden()
+	}
+	if req.Room != nil {
+		if *req.Room != "" {
+			if err := s.store.RoomExists(ctx, *req.Room); errors.Is(err, store.ErrNotFound) {
+				return contract.OwnerAccountRoomResponse{}, &contract.Error{Code: contract.ErrNotFound, Message: "room not found: give its room ID (room_…)"}
+			} else if err != nil {
+				return contract.OwnerAccountRoomResponse{}, failure(err)
+			}
+		}
+		if err := s.store.SetAccountRoom(ctx, *req.Room); err != nil {
+			return contract.OwnerAccountRoomResponse{}, failure(err)
+		}
+	}
+	room, err := s.store.AccountRoom(ctx)
+	if err != nil {
+		return contract.OwnerAccountRoomResponse{}, failure(err)
+	}
+	return contract.OwnerAccountRoomResponse{Room: room}, nil
 }
 
 func (s *Service) frameClock(ctx context.Context, at, turn time.Time) (string, error) {

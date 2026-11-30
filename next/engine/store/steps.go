@@ -6,13 +6,15 @@ import (
 	"strconv"
 )
 
-const schemaVersion = 137
+const schemaVersion = 138
 
 const agentsTable = `CREATE TABLE agents (id TEXT PRIMARY KEY, session TEXT NOT NULL REFERENCES sessions(id), turn TEXT NOT NULL, name TEXT NOT NULL, state TEXT NOT NULL, transcript TEXT NOT NULL DEFAULT '', start_offset INTEGER NOT NULL DEFAULT 0, started_at INTEGER NOT NULL, ended_at INTEGER NOT NULL DEFAULT 0, model TEXT NOT NULL DEFAULT '', input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, cache_read_tokens INTEGER NOT NULL DEFAULT 0, cache_write_tokens INTEGER NOT NULL DEFAULT 0)`
 
 // Every schema change adds an entry here and updates schema.sql. A store below floorVersion stops at floorCommit, so
 // steps below the floor go when the floor moves. Later steps are ordinary.
 var steps = map[int][]string{
+	// An account whose sign-in renewal was refused alerts roots once, until it serves again; account_alerts was never used.
+	137: {`DROP TABLE IF EXISTS account_alerts`, `CREATE TABLE IF NOT EXISTS signin_warnings (account TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE)`},
 	// agy: when an account's usage limit resets, from the stated reset of a turn that ended on it. Sessions of an agy account take no turn before then.
 	134: {`CREATE TABLE IF NOT EXISTS agy_limits (account TEXT PRIMARY KEY, until INTEGER NOT NULL)`},
 	135: {`CREATE TABLE IF NOT EXISTS agy_accounts (id TEXT PRIMARY KEY, label TEXT NOT NULL, created INTEGER NOT NULL)`},

@@ -1021,6 +1021,20 @@ func (f *fakeClient) OwnerTimezone(_ context.Context, q contract.OwnerTimezoneRe
 	return contract.OwnerTimezoneResponse{}, nil
 }
 
+func (f *fakeClient) OwnerAccountRoom(_ context.Context, q contract.OwnerAccountRoomRequest) (contract.OwnerAccountRoomResponse, error) {
+	if q.Room != nil {
+		return contract.OwnerAccountRoomResponse{Room: *q.Room}, nil
+	}
+	return contract.OwnerAccountRoomResponse{}, nil
+}
+
+func TestOwnerAccountRoomCLI(t *testing.T) {
+	f := &fakeClient{}
+	if got := runCLI(t, f, "owner", "account-room", "room_1"); !strings.Contains(got, `"room":"room_1"`) {
+		t.Fatal(got)
+	}
+}
+
 func TestOwnerTimezoneCLI(t *testing.T) {
 	f := &fakeClient{}
 	if got := runCLI(t, f, "owner", "timezone", "America/Chicago"); !strings.Contains(got, "America/Chicago") {

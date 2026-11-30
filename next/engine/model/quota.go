@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"net/url"
 	"slices"
@@ -127,6 +128,7 @@ func (q *Quotas) Read(ctx context.Context) (contract.AccountsQuotaResponse, erro
 	}
 	reads.Wait()
 	q.markActive(ctx, bound, result.Accounts)
+	q.warnSignIns(ctx, bound, byID)
 	q.mu.Lock()
 	recovered := q.recovered
 	q.recovered = false
@@ -137,6 +139,29 @@ func (q *Quotas) Read(ctx context.Context) (contract.AccountsQuotaResponse, erro
 		q.onRecovery(now)
 	}
 	return result, nil
+}
+
+// warnSignIns hands the store each bound account whose renewal the proxy reports refused, which tells room roots once,
+// and each that serves again, which ends that warning. An account in any other state keeps its warning as it is.
+func (q *Quotas) warnSignIns(ctx context.Context, files []Credential, accounts map[string]contract.Account) {
+	var refused []contract.AccountFailed
+	var serving []contract.AccountID
+	for _, file := range files {
+		account := accounts[file.ID]
+		switch file.State {
+		case CredentialSignInNeeded, CredentialExpired:
+			name := ProviderName(account.Provider) + " account"
+			if account.Label != "" {
+				name += " " + account.Label
+			}
+			refused = append(refused, contract.AccountFailed{AccountID: account.ID, Reason: contract.AccountSignInRejected, Name: name, SignInBy: file.SignInBy, RenewalError: file.RenewalError.Contract()})
+		case CredentialConnected:
+			serving = append(serving, account.ID)
+		}
+	}
+	if err := q.store.WarnSignIns(ctx, refused, serving, q.now()); err != nil {
+		log.Printf("account sign-in warnings: %v", err)
+	}
 }
 
 // Latest returns the last whole reading at once, for the context snapshot of a turn being dispatched. Once that reading

@@ -50,6 +50,18 @@ func addCLI(root *cobra.Command, getClient func() client) {
 		}
 		return json.NewEncoder(cmd.OutOrStdout()).Encode(result)
 	}})
+	owner.AddCommand(&cobra.Command{Use: "account-room [ROOM_ID]", Short: "Read or set the one room whose root hears account notices; empty clears it, and every root hears them", Args: cobra.MaximumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		req := contract.OwnerAccountRoomRequest{}
+		if len(args) == 1 {
+			room := contract.RoomID(args[0])
+			req.Room = &room
+		}
+		result, err := getClient().OwnerAccountRoom(cmd.Context(), req)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(cmd.OutOrStdout()).Encode(result)
+	}})
 	root.AddCommand(owner)
 
 	root.AddCommand(sessionCommand(getClient))

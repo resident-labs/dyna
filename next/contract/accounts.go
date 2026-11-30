@@ -299,9 +299,15 @@ const (
 	AccountCredentialMissing AccountFailureReason = "credential_missing"
 )
 
+// AccountFailed tells room roots that an account needs the owner, once until it serves again.
 type AccountFailed struct {
 	AccountID AccountID            `json:"accountId"`
 	Reason    AccountFailureReason `json:"reason"`
+	// Name is the account as the owner sees it, such as "Claude account pipsqueak.tasks".
+	Name string `json:"name,omitempty"`
+	// SignInBy is when an account whose renewal was refused stops serving; none once it has.
+	SignInBy     *time.Time           `json:"signInBy,omitempty"`
+	RenewalError *AccountRenewalError `json:"renewalError,omitempty"`
 }
 
 func (AccountFailed) EventType() EventType { return "account.failed" }

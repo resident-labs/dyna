@@ -177,10 +177,7 @@ func (s *AccountActions) AccountsList(ctx context.Context, caller contract.Princ
 	for i, binding := range bindings {
 		credential := byID[binding.ProxyID]
 		accounts[i] = binding.Account
-		accounts[i].Models = credential.Models
-		if failure := credential.RenewalError; failure != nil {
-			accounts[i].RenewalError = &contract.AccountRenewalError{Code: failure.Code, HTTPStatus: failure.HTTPStatus, At: failure.At}
-		}
+		accounts[i].Models, accounts[i].RenewalError = credential.Models, credential.RenewalError.Contract()
 		if err == nil {
 			switch credential.State {
 			case model.CredentialConnected:

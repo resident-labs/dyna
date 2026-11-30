@@ -191,7 +191,7 @@ func TestDispatchKeepsNewestRestartAndDiskNoticePerHost(t *testing.T) {
 		bodies = append(bodies, contract.HostDiskLow{Host: contract.HostName([]string{"a", "b"}[i%2]), FreeBytes: int64(i) << 30})
 	}
 	for _, body := range bodies {
-		if err := s.Write(ctx, func(tx *sql.Tx) error { return s.alertRoots(ctx, tx, body, now, true, "") }); err != nil {
+		if err := s.Write(ctx, func(tx *sql.Tx) error { return s.alertRoots(ctx, tx, body, now, true, "", "") }); err != nil {
 			t.Fatal(err)
 		}
 	}
