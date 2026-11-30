@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"slices"
+	"time"
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/contract/private"
@@ -59,6 +60,38 @@ func (s *Store) RemoveAccount(ctx context.Context, id contract.AccountID) error 
 	return s.Write(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, "DELETE FROM accounts WHERE id=?", id)
 		return err
+	})
+}
+
+// WarnSignIns tells every room root, once, of each refused account whose sign-in renewal was refused. The warning stands until
+// the account shows up among serving, so a usage read every few minutes and an engine restart repeat nothing.
+func (s *Store) WarnSignIns(ctx context.Context, refused []contract.AccountFailed, serving []contract.AccountID, at time.Time) error {
+	if len(refused) == 0 && len(serving) == 0 {
+		return nil
+	}
+	return s.Write(ctx, func(tx *sql.Tx) error {
+		for _, id := range serving {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM signin_warnings WHERE account=?", id); err != nil {
+				return err
+			}
+		}
+		for _, failed := range refused {
+			result, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO signin_warnings(account) SELECT id FROM accounts WHERE id=?", failed.AccountID)
+			if err != nil {
+				return err
+			}
+			n, err := result.RowsAffected()
+			if err != nil {
+				return err
+			}
+			if n == 0 {
+				continue
+			}
+			if err := s.alertRoots(ctx, tx, failed, at, true, ""); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 

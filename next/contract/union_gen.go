@@ -744,7 +744,7 @@ func (m *BoxMessage) UnmarshalJSON(data []byte) error {
 
 var boxMessageTypes = []BoxMessageType{"agent.stop", "agent.turn", "box.stats.ask", "compact", "save_diff", "shell.watch.start", "shell.watch.stop", "turn.start", "turn.steer", "turn.stop", "workflow.reload"}
 
-var eventDocs = map[EventType]string{"account.failed": "",
+var eventDocs = map[EventType]string{"account.failed": "tells room roots that an account needs the owner, once until it serves again",
 	"account.quota_low":       "",
 	"box.changed":             "a workspace changing state or reporting a lifecycle failure, with its session, host, cause and reason",
 	"box.pressure":            "reports memory pressure in a box",

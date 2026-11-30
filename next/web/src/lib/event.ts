@@ -47,7 +47,8 @@ const prSummary = object({ repo: string, number: number, url: string, title: str
   review: oneOf("", "approved", "changes_requested", "review_required"), cancelledChecks: optional(array(string)), ci: oneOf("", "none", "pending", "success", "failure", "cancelled"), merge: oneOf("", "clean", "blocked", "behind", "conflict") });
 const bodies: Record<string, Check> = {
   "connect.connector": object({ missing: boolean }),
-  "account.failed": object({ accountId: string, reason: oneOf("sign_in_rejected", "refresh_failed") }),
+  "account.failed": object({ accountId: string, reason: oneOf("sign_in_rejected", "refresh_failed"), name: optional(string), signInBy: optional(nullable(string)),
+    renewalError: optional(nullable(object({ code: string, httpStatus: optional(number), at: optional(nullable(string)) }))) }),
   "account.quota_low": object({ accountId: string, window: string, remainingPercent: number, floor: number }),
   "post.sent": object({ text: string, target: object({ room: string, roomName: string, sessionName: string }) }),
   "post.created": object({ data: optional(string), dataAttachment: optional(nullable(number)), text: string, home: conversation, source: optional(nullable(object({ room: string, roomName: string, sessionName: string }))), turn: optional(string), mentions: optional(nullable(array(principal))), replyTo: optional(string), clientId: optional(string),

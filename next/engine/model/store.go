@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"time"
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/contract/private"
@@ -14,6 +15,7 @@ type AccountStore interface {
 	BindAccount(context.Context, contract.AccountID, string, contract.AccountProvider, string) error
 	RemoveAccount(context.Context, contract.AccountID) error
 	PinnedAccounts(context.Context) ([]contract.AccountID, error)
+	WarnSignIns(context.Context, []contract.AccountFailed, []contract.AccountID, time.Time) error
 }
 
 // AuthStore stores proxy-owned opaque records without interpreting them.

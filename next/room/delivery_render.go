@@ -126,6 +126,8 @@ func RenderDelivery(body contract.EventBody) (string, error) {
 			return fmt.Sprintf("Dyna restarted on build %s (was %s); it was down %d s.", build, previous, b.DownMillis/1000), nil
 		}
 		return fmt.Sprintf("Dyna restarted on build %s; it was down %d s.", build, b.DownMillis/1000), nil
+	case contract.AccountFailed:
+		return renderAccountFailed(b), nil
 	case contract.HostDiskLow:
 		return fmt.Sprintf("Host %s is low on disk: %d GiB free, %d GiB wanted. At the floor, new boxes wait and the oldest stopped boxes close. Closing a finished session frees its volume.", b.Host, b.FreeBytes>>30, b.FloorBytes>>30), nil
 	case contract.PrOpened:
@@ -275,6 +277,29 @@ var prChangeWords = map[contract.PrChangeKind]string{
 var issueChangeWords = map[contract.PrChangeKind]string{
 	contract.PrChangeClosed:  "closed",
 	contract.PrChangeComment: "new comments",
+}
+
+// renderAccountFailed asks the root to get the owner to sign an account in again, with what the proxy read and how long it serves.
+func renderAccountFailed(b contract.AccountFailed) string {
+	name := cmp.Or(b.Name, "Account "+string(b.AccountID))
+	text := name + " needs a new sign-in"
+	if failure := b.RenewalError; failure != nil {
+		text += ": its renewal was refused"
+		if failure.At != nil {
+			text += " at " + failure.At.UTC().Format("Jan 2 15:04 UTC")
+		}
+		text += " (" + cmp.Or(failure.Code, "unknown error")
+		if failure.HTTPStatus != 0 {
+			text += fmt.Sprintf(", HTTP %d", failure.HTTPStatus)
+		}
+		text += ")"
+	}
+	if b.SignInBy != nil {
+		text += ". It still serves until " + b.SignInBy.UTC().Format("Jan 2 15:04 UTC") + ", then its sessions move to other accounts."
+	} else {
+		text += ". It no longer serves; its sessions use other accounts."
+	}
+	return text + " Tell the owner to sign it in again in Settings > Accounts. Dyna says this once, until the account serves again."
 }
 
 func by(actor string) string {
