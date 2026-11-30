@@ -452,6 +452,7 @@ func (a *API) handler(c Caller) http.Handler {
 		return contract.DiscordSendResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "Discord unavailable"}
 	})
 	call(mux, contract.MethodOwnerTimezone, c, a.service.OwnerTimezone)
+	call(mux, contract.MethodOwnerAccountRoom, c, a.service.OwnerAccountRoom)
 	call(mux, contract.MethodRoomSet, c, a.service.RoomSet)
 	call(mux, contract.MethodRoomRepoAdd, c, a.service.RoomRepoAdd)
 	call(mux, contract.MethodRoomRepoRemove, c, a.service.RoomRepoRemove)

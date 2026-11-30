@@ -63,12 +63,33 @@ func (s *Store) RemoveAccount(ctx context.Context, id contract.AccountID) error 
 	})
 }
 
-// WarnSignIns tells room dyna's root, once, of each account whose sign-in renewal was refused; other rooms can do nothing
-// about an account. Without a room named dyna, every root is told. The warning stands until the account shows up among
-// serving, so a usage read every few minutes and an engine restart repeat nothing.
+// AccountRoom is the room whose root hears account notices; none means every root.
+func (s *Store) AccountRoom(ctx context.Context) (contract.RoomID, error) {
+	var room contract.RoomID
+	err := s.read.QueryRowContext(ctx, "SELECT value FROM meta WHERE key='account_room'").Scan(&room)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return room, err
+}
+
+func (s *Store) SetAccountRoom(ctx context.Context, room contract.RoomID) error {
+	return s.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, "INSERT INTO meta(key,value) VALUES('account_room',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", room)
+		return err
+	})
+}
+
+// WarnSignIns tells the account room's root (every root without one), once, of each account whose sign-in renewal was
+// refused. The warning stands until the account shows up among serving, so a usage read every few minutes and an engine
+// restart repeat nothing.
 func (s *Store) WarnSignIns(ctx context.Context, refused []contract.AccountFailed, serving []contract.AccountID, at time.Time) error {
 	if len(refused) == 0 && len(serving) == 0 {
 		return nil
+	}
+	room, err := s.AccountRoom(ctx)
+	if err != nil {
+		return err
 	}
 	return s.Write(ctx, func(tx *sql.Tx) error {
 		for _, id := range serving {
@@ -88,7 +109,7 @@ func (s *Store) WarnSignIns(ctx context.Context, refused []contract.AccountFaile
 			if n == 0 {
 				continue
 			}
-			if err := s.alertRoots(ctx, tx, failed, at, true, "SELECT id FROM rooms WHERE name='dyna'"); err != nil {
+			if err := s.alertRoots(ctx, tx, failed, at, true, "", room); err != nil {
 				return err
 			}
 		}

@@ -41,6 +41,19 @@ func TestInputFrameTimes(t *testing.T) {
 	}
 	zone := "America/Chicago"
 	owner := contract.Principal{Kind: contract.PrincipalOwner}
+	if _, e := s.OwnerAccountRoom(ctx, asSession(worker), contract.OwnerAccountRoomRequest{Room: &room}); e == nil {
+		t.Fatal("session set the account room")
+	}
+	missing := contract.RoomID("room_missing")
+	if _, e := s.OwnerAccountRoom(ctx, owner, contract.OwnerAccountRoomRequest{Room: &missing}); e == nil || e.Code != contract.ErrNotFound {
+		t.Fatalf("accepted a missing room: %v", e)
+	}
+	if got, e := s.OwnerAccountRoom(ctx, owner, contract.OwnerAccountRoomRequest{Room: &room}); e != nil || got.Room != room {
+		t.Fatalf("%+v %v", got, e)
+	}
+	if got, e := s.OwnerAccountRoom(ctx, owner, contract.OwnerAccountRoomRequest{}); e != nil || got.Room != room {
+		t.Fatalf("read back %+v %v", got, e)
+	}
 	if _, e := s.OwnerTimezone(ctx, asSession(worker), contract.OwnerTimezoneRequest{Zone: &zone}); e == nil {
 		t.Fatal("session changed zone")
 	}
