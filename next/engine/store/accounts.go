@@ -63,8 +63,9 @@ func (s *Store) RemoveAccount(ctx context.Context, id contract.AccountID) error 
 	})
 }
 
-// WarnSignIns tells every room root, once, of each refused account whose sign-in renewal was refused. The warning stands until
-// the account shows up among serving, so a usage read every few minutes and an engine restart repeat nothing.
+// WarnSignIns tells room dyna's root, once, of each account whose sign-in renewal was refused; other rooms can do nothing
+// about an account. Without a room named dyna, every root is told. The warning stands until the account shows up among
+// serving, so a usage read every few minutes and an engine restart repeat nothing.
 func (s *Store) WarnSignIns(ctx context.Context, refused []contract.AccountFailed, serving []contract.AccountID, at time.Time) error {
 	if len(refused) == 0 && len(serving) == 0 {
 		return nil
@@ -87,7 +88,7 @@ func (s *Store) WarnSignIns(ctx context.Context, refused []contract.AccountFaile
 			if n == 0 {
 				continue
 			}
-			if err := s.alertRoots(ctx, tx, failed, at, true, ""); err != nil {
+			if err := s.alertRoots(ctx, tx, failed, at, true, "SELECT id FROM rooms WHERE name='dyna'"); err != nil {
 				return err
 			}
 		}

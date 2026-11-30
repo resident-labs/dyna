@@ -8,10 +8,13 @@ import (
 	"github.com/resident-labs/dyna/contract"
 )
 
-// A refused sign-in tells every root once; repeats say nothing until the account serves again.
-func TestWarnSignInsTellsRootsOncePerRefusal(t *testing.T) {
+// A refused sign-in tells room dyna's root once; repeats say nothing until the account serves again.
+func TestWarnSignInsTellsDynaRootOncePerRefusal(t *testing.T) {
 	ctx := context.Background()
 	s := diskStore(t)
+	if _, err := s.writer.Exec("UPDATE rooms SET name='dyna' WHERE id='r1'"); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.SaveProxyAuth(ctx, ProxyAuth{ID: "p", Provider: "claude", Record: []byte(`{}`)}, true); err != nil {
 		t.Fatal(err)
 	}
@@ -50,8 +53,8 @@ func TestWarnSignInsTellsRootsOncePerRefusal(t *testing.T) {
 			t.Fatal(err)
 		}
 		events, wakes := warnings()
-		if events["r1"] != step.want || events["r2"] != step.want || wakes["root1"] != step.want || wakes["root2"] != step.want || wakes["worker"] != 0 || wakes["gone"] != 0 {
-			t.Fatalf("step %d: events %v wakes %v, want %d each for roots only", i, events, wakes, step.want)
+		if events["r1"] != step.want || events["r2"] != 0 || wakes["root1"] != step.want || wakes["root2"] != 0 || wakes["worker"] != 0 || wakes["gone"] != 0 {
+			t.Fatalf("step %d: events %v wakes %v, want %d for dyna's root only", i, events, wakes, step.want)
 		}
 	}
 	list, err := s.Events(ctx, "r1", 0, 100, []contract.EventType{"account.failed"})
@@ -68,5 +71,23 @@ func TestWarnSignInsTellsRootsOncePerRefusal(t *testing.T) {
 	var left int
 	if err := s.Read().QueryRow("SELECT count(*) FROM signin_warnings").Scan(&left); err != nil || left != 0 {
 		t.Fatalf("warnings left after removal: %d, %v", left, err)
+	}
+}
+
+// Without a room named dyna, every root hears of a refused sign-in, so the notice is never lost.
+func TestWarnSignInsWithoutDynaTellsEveryRoot(t *testing.T) {
+	ctx := context.Background()
+	s := diskStore(t)
+	if err := s.SaveProxyAuth(ctx, ProxyAuth{ID: "p", Provider: "claude", Record: []byte(`{}`)}, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.BindAccount(ctx, "a", "p", contract.ProviderAnthropic, "pipsqueak.tasks"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.WarnSignIns(ctx, []contract.AccountFailed{{AccountID: "a", Reason: contract.AccountSignInRejected}}, nil, time.Unix(0, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if _, wakes := diskAlerts(t, s); wakes["root1"] != 1 || wakes["root2"] != 1 {
+		t.Fatalf("wakes %v, want one for each root", wakes)
 	}
 }
