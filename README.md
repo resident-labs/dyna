@@ -30,9 +30,8 @@ Dyna v1 is retired and main has no v1 code. Its last source is tag
 - [`next/`](next/): the v2 Go module, web app and vendored forks. It moves to the
   repository root in a later change. The design is in
   [next/docs/spec.md](next/docs/spec.md).
-- [`relay/`](relay/): the Resident Labs Connect relay, a Cloudflare worker.
-  v2 keeps its wire protocol.
-- `testdata/connect/`: wire vectors shared by `relay/` and `next/engine/connect`.
+- The Resident Labs Connect relay now lives in [resident-labs/dynacho](https://github.com/resident-labs/dynacho/tree/main/relay).
+- `testdata/connect/`: wire vectors shared with the Connect relay and `next/engine/connect`.
 - `.dyna/images/`: the image this repository's own boxes build from.
 
 ## Build from source
