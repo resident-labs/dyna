@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 FILTER = Path(__file__).with_name("ci-changes.sh")
-NOTHING = {"relay": "false", "next": "false", "web": "false"}
+NOTHING = {"next": "false", "web": "false"}
 EVERYTHING = dict.fromkeys(NOTHING, "true")
 
 
@@ -71,14 +71,6 @@ class ChangesTest(unittest.TestCase):
                 self.repo = Path(tmp)
                 base = self.pull_request(path)
                 self.assertEqual(self.run_filter("pull_request", base)["next"], "true")
-
-    def test_relay_change_runs_relay_only(self):
-        base = self.pull_request("relay/src/worker.ts")
-        self.assertEqual(self.run_filter("pull_request", base), NOTHING | {"relay": "true"})
-
-    def test_shared_vectors_run_relay(self):
-        base = self.pull_request("testdata/connect/protocol.json")
-        self.assertEqual(self.run_filter("pull_request", base)["relay"], "true")
 
     def test_webdev_change_runs_next_only(self):
         base = self.pull_request("next/cmd/dyna-webdev/main.go")

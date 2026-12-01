@@ -24,7 +24,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     outputs:
-      relay: ${{ steps.filter.outputs.relay }}
       next: ${{ steps.filter.outputs.next }}
       web: ${{ steps.filter.outputs.web }}
       self_hosted: ${{ steps.runner.outputs.self_hosted }}
@@ -135,20 +134,3 @@ jobs:
           cache-dependency-path: next/web/package-lock.json
       - name: Check, test and build the web app
         run: bash next/scripts/ci.sh next-web
-
-  # The Connect relay Cloudflare worker. v2's engine/connect talks to it.
-  relay:
-    name: relay
-    needs: [changes]
-    if: needs.changes.outputs.relay == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    container: node:22
-    defaults:
-      run:
-        working-directory: relay
-    steps:
-      - uses: actions/checkout@v6
-      - run: npm ci --prefer-offline --no-audit
-      - run: npm run typecheck
-      - run: npm test
