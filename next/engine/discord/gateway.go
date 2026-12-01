@@ -443,7 +443,9 @@ func backticks(text string, i int) int {
 }
 
 func (g *Gateway) addressed(m Message) bool {
-	if m.Author.Bot || m.Author.ID == g.Bot || m.Webhook != "" || m.Type == 24 {
+	// Another bot's message is delivered only when it mentions or replies to us, so two bots cannot wake each other
+	// by talking; the engine then drops it unless the channel's mapping accepts bots. A bot never opens a DM.
+	if m.Author.ID == g.Bot || m.Webhook != "" || m.Type == 24 || (m.Author.Bot && m.Guild == "") {
 		return false
 	}
 	addressed := false

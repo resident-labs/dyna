@@ -17,6 +17,40 @@ type discordAnswerWindow struct {
 	Reacted bool
 }
 
+// discordBotTurnsPerHour caps the turns one other bot starts in one mapped channel, whatever the policy says.
+const discordBotTurnsPerHour = 10
+
+// pruneDiscordAnswers drops expired windows; the caller holds discordRuntime.
+func (s *Service) pruneDiscordAnswers(now time.Time) {
+	if s.discordAnswers == nil {
+		s.discordAnswers = map[string]discordAnswerWindow{}
+	}
+	for k, w := range s.discordAnswers {
+		if now.Sub(w.Start) >= time.Hour {
+			delete(s.discordAnswers, k)
+		}
+	}
+}
+
+// discordBotTurn counts a turn against key in the answer-budget windows and reports whether it is within
+// discordBotTurnsPerHour. Like the policy budgets it resets at restart and fails closed when the map is full.
+func (s *Service) discordBotTurn(key string) bool {
+	now := time.Now()
+	s.discordRuntime.Lock()
+	defer s.discordRuntime.Unlock()
+	s.pruneDiscordAnswers(now)
+	w, seen := s.discordAnswers[key]
+	if w.Start.IsZero() {
+		w.Start = now
+	}
+	if w.Count >= discordBotTurnsPerHour || (!seen && len(s.discordAnswers) >= 10000) {
+		return false
+	}
+	w.Count++
+	s.discordAnswers[key] = w
+	return true
+}
+
 // Answer budgets deliberately reset at engine restart. The map is bounded; at
 // capacity new keys fail closed until an old window expires.
 func (s *Service) discordPolicyInput(ctx context.Context, client *discord.Client, m discord.Message, routes []store.DiscordRoute, selected store.DiscordRoute) (bool, error) {
@@ -55,14 +89,7 @@ func (s *Service) discordPolicyInput(ctx context.Context, client *discord.Client
 		}
 		now := time.Now()
 		s.discordRuntime.Lock()
-		if s.discordAnswers == nil {
-			s.discordAnswers = map[string]discordAnswerWindow{}
-		}
-		for k, w := range s.discordAnswers {
-			if now.Sub(w.Start) >= time.Hour {
-				delete(s.discordAnswers, k)
-			}
-		}
+		s.pruneDiscordAnswers(now)
 		memberKey := selected.Guild + "/member/" + m.Author.ID
 		channelKey := selected.Guild + "/channel/" + m.Channel
 		member := s.discordAnswers[memberKey]

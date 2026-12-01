@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"slices"
 	"strings"
@@ -116,7 +117,7 @@ func (s *Service) runDiscord(ctx context.Context, gateway string) {
 	}
 }
 func (s *Service) discordInput(ctx context.Context, client *discord.Client, m discord.Message) error {
-	if m.Webhook != "" || m.Type == 24 {
+	if m.Webhook != "" || m.Type == 24 || (m.Author.Bot && m.Guild == "") {
 		return nil
 	}
 	routes, err := s.store.DiscordRoutes(ctx, "")
@@ -126,6 +127,9 @@ func (s *Service) discordInput(ctx context.Context, client *discord.Client, m di
 	bot, err := s.store.DiscordBot(ctx)
 	if err != nil {
 		return err
+	}
+	if m.Author.ID == bot.ID {
+		return nil
 	}
 	var selected *store.DiscordRoute
 	channel, known := s.discordDirectory.Channel(m.Channel)
@@ -166,7 +170,8 @@ func (s *Service) discordInput(ctx context.Context, client *discord.Client, m di
 			return nil
 		}
 	}
-	if selected == nil {
+	// Another bot is heard only in a channel mapping that accepts bots, never in a whole-server mapping.
+	if selected == nil || (m.Author.Bot && (selected.Channel == "" || !selected.Bots)) {
 		return nil
 	}
 	allowed, err := s.discordPolicyInput(ctx, client, m, routes, *selected)
@@ -174,6 +179,10 @@ func (s *Service) discordInput(ctx context.Context, client *discord.Client, m di
 		return err
 	}
 	if !allowed {
+		return nil
+	}
+	if m.Author.Bot && !s.discordBotTurn(selected.Guild+"/bot/"+selected.Channel+"/"+m.Author.ID) {
+		log.Printf("Discord: bot %s is over %d turns an hour in channel %s; message %s dropped", m.Author.ID, discordBotTurnsPerHour, selected.Channel, m.ID)
 		return nil
 	}
 	if m.Guild == "" {
@@ -214,7 +223,7 @@ func (s *Service) discordInput(ctx context.Context, client *discord.Client, m di
 	if m.Guild == "" {
 		name = "direct message"
 	}
-	b := contract.DiscordMessage{Direct: m.Guild == "", Channel: m.Channel, ChannelName: name, Thread: thread, GuildName: guildName, Author: m.Author.Username, DisplayName: display, Roles: roles, AuthorID: m.Author.ID, Owner: bot.Owner != "" && bot.Owner == m.Author.ID, Message: m.ID, Text: m.Content}
+	b := contract.DiscordMessage{Direct: m.Guild == "", Channel: m.Channel, ChannelName: name, Thread: thread, GuildName: guildName, Author: m.Author.Username, DisplayName: display, Roles: roles, AuthorID: m.Author.ID, Bot: m.Author.Bot, Owner: !m.Author.Bot && bot.Owner != "" && bot.Owner == m.Author.ID, Message: m.ID, Text: m.Content}
 	b.Confined = b.Direct
 	for _, route := range routes {
 		if route.Guild != selected.Guild || route.Channel != "" || route.PolicyResolved == "" {

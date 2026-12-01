@@ -36,7 +36,7 @@ func TestDiscordCatchUpWindowAndDedupe(t *testing.T) {
 	defer srv.Close()
 	client := &discord.Client{HTTP: srv.Client(), Endpoint: srv.URL, BotID: "900", Token: "test-secret"}
 	for i := 0; i < 2; i++ {
-		count, err := f.s.discordCatchUpChannel(f.ctx, client, "100", "200", func(ctx context.Context, m discord.Message) error { return f.s.discordInput(ctx, client, m) })
+		count, err := f.s.discordCatchUpChannel(f.ctx, client, "100", "200", "900", false, func(ctx context.Context, m discord.Message) error { return f.s.discordInput(ctx, client, m) })
 		if err != nil || count != 1 {
 			t.Fatalf("catch-up %d: %d %v", i, count, err)
 		}
@@ -72,7 +72,10 @@ func TestCatchUpBlockedHistoryAndNewLiveMessageThenRestart(t *testing.T) {
 	client := &discord.Client{HTTP: srv.Client(), Endpoint: srv.URL, Token: "test-secret", BotID: "900"}
 	receive := func(ctx context.Context, m discord.Message) error { return f.s.discordInput(ctx, client, m) }
 	done := make(chan error, 1)
-	go func() { _, err := f.s.discordCatchUpChannel(f.ctx, client, "100", "200", receive); done <- err }()
+	go func() {
+		_, err := f.s.discordCatchUpChannel(f.ctx, client, "100", "200", "900", false, receive)
+		done <- err
+	}()
 	<-blocked
 	var live discord.Message
 	live.ID, live.Guild, live.Channel, live.Author.ID = newer, "100", "200", "1"
@@ -86,7 +89,7 @@ func TestCatchUpBlockedHistoryAndNewLiveMessageThenRestart(t *testing.T) {
 	}
 	// A new process has no cursor: it repeats the whole bounded window, even
 	// though the newer live message arrived while the first history was blocked.
-	if _, err := f.s.discordCatchUpChannel(f.ctx, client, "100", "200", receive); err != nil {
+	if _, err := f.s.discordCatchUpChannel(f.ctx, client, "100", "200", "900", false, receive); err != nil {
 		t.Fatal(err)
 	}
 	events, err := f.s.store.Events(f.ctx, f.room, 0, 100, []contract.EventType{"discord.message"})
@@ -125,7 +128,7 @@ func TestDiscordCatchUpOversizedHistory(t *testing.T) {
 	}))
 	defer srv.Close()
 	client := &discord.Client{HTTP: srv.Client(), Endpoint: srv.URL, Token: "test-secret", BotID: "900"}
-	count, err := f.s.discordCatchUpChannel(f.ctx, client, "100", "200", func(ctx context.Context, m discord.Message) error { return f.s.discordInput(ctx, client, m) })
+	count, err := f.s.discordCatchUpChannel(f.ctx, client, "100", "200", "900", false, func(ctx context.Context, m discord.Message) error { return f.s.discordInput(ctx, client, m) })
 	if err != nil || count != 30 {
 		t.Fatalf("recovered %d: %v", count, err)
 	}

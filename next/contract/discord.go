@@ -20,6 +20,7 @@ type DiscordConfigureRequest struct {
 type DiscordRoute struct {
 	Policy       string    `json:"policy,omitempty"`
 	Instructions string    `json:"instructions,omitempty"`
+	Bots         bool      `json:"bots,omitempty"`
 	Guild        string    `json:"guild"`
 	GuildName    string    `json:"guildName,omitempty"`
 	Channel      string    `json:"channel,omitempty"`
@@ -37,11 +38,13 @@ type DiscordConfigureResponse struct {
 }
 type RoomDiscordRequest struct {
 	Instructions *string `json:"instructions,omitempty"`
-	Room         RoomID  `json:"room"`
-	Server       string  `json:"server,omitempty"`
-	Channel      string  `json:"channel,omitempty"`
-	Session      string  `json:"session,omitempty"`
-	Remove       bool    `json:"remove,omitempty"`
+	// Bots turns acceptance of other bots' messages on or off for a channel mapping; nil leaves it.
+	Bots    *bool  `json:"bots,omitempty"`
+	Room    RoomID `json:"room"`
+	Server  string `json:"server,omitempty"`
+	Channel string `json:"channel,omitempty"`
+	Session string `json:"session,omitempty"`
+	Remove  bool   `json:"remove,omitempty"`
 }
 type RoomDiscordResponse struct {
 	Routes []DiscordRoute `json:"routes,omitempty"`
@@ -87,6 +90,7 @@ type DiscordMessage struct {
 	DisplayName string              `json:"displayName"`
 	Roles       []string            `json:"roles,omitempty"`
 	Owner       bool                `json:"owner,omitempty"`
+	Bot         bool                `json:"bot,omitempty"`
 	Message     string              `json:"message"`
 	Text        string              `json:"text"`
 	RichContent string              `json:"richContent,omitempty"`
