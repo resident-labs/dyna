@@ -490,8 +490,8 @@ github.com/relvacode/iso8601 v1.7.0 h1:BXy+V60stMP6cpswc+a93Mq3e65PfXCgDFfhvNNGr
 github.com/relvacode/iso8601 v1.7.0/go.mod h1:FlNp+jz+TXpyRqgmM7tnzHHzBnz776kmAH2h3sZCn0I=
 github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec h1:W09IVJc94icq4NjY3clb7Lk8O1qJ8BdBEF8z0ibU0rE=
 github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec/go.mod h1:qqbHyh8v60DhA7CoWK5oRCqLrMHRGoxYCSS9EjAz6Eo=
-github.com/resident-labs/PiG v0.5.4-0.20261125164443-448985e56145 h1:8uQ/XHWmoxc6ZiC9PaarA33Ca57b6eKdK8gnbcPv9ng=
-github.com/resident-labs/PiG v0.5.4-0.20261125164443-448985e56145/go.mod h1:kD6Pq61u3SlWgqti40VlZ4/nXSmPTQYKBDhzWvVnS00=
+github.com/resident-labs/PiG v0.5.4-0.20261205034035-4d8bb3f863c1 h1:rnuoO0hG+70zd0DaCeEY+2iCy3iE8BcyfcjpPflmdyc=
+github.com/resident-labs/PiG v0.5.4-0.20261205034035-4d8bb3f863c1/go.mod h1:kD6Pq61u3SlWgqti40VlZ4/nXSmPTQYKBDhzWvVnS00=
 github.com/rfjakob/eme v1.2.0 h1:8dAHL+WVAw06+7DkRKnRiFp1JL3QjcJEZFqDnndUaSI=
 github.com/rfjakob/eme v1.2.0/go.mod h1:cVvpasglm/G3ngEfcfT/Wt0GwhkuO32pf/poW6Nyk1k=
 github.com/rivo/uniseg v0.4.7 h1:WUdvkW8uEhrYfLC4ZzdpI2ztxP1I582+49Oc5Mq64VQ=
