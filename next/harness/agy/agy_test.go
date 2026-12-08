@@ -1593,3 +1593,225 @@ func TestToolUpdateUnwrapsMCPCalls(t *testing.T) {
 		}
 	}
 }
+
+func writeTestAgyToken(t *testing.T, dir, content string) {
+	t.Helper()
+	appDir := filepath.Join(dir, "antigravity-acp")
+	if err := os.MkdirAll(appDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(appDir, "antigravity-oauth-token"), []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Simulates an existing agy session refreshing from the legacy shared /opt/agy/account mount to an isolated per-box
+// GeminiDir: the shared account folder stays read-only, the token is copied into the box state dir, session/resume fails
+// for the old native session id and hands off the mirror history into a new native session under the box state dir, and
+// a later reopen resumes that new native session without another handoff.
+func TestExistingSessionMovesToPerBoxGeminiDirViaHandoff(t *testing.T) {
+	accountDir := t.TempDir()
+	writeTestAgyToken(t, accountDir, "TOKEN-SHARED-ACCOUNT")
+	sessions := t.TempDir()
+
+	// 1. Legacy run: GeminiDir pointed directly at the shared account folder.
+	h1, _, _ := open(t, nil, func(c *Config) {
+		c.GeminiDir = accountDir
+		c.SessionDir = sessions
+	})
+	first, err := h1.Start(context.Background(), "t1", []contract.TurnInput{{Delivery: 1, Text: "say before isolation"}}, func() {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Final != "before isolation" {
+		t.Fatalf("first turn final = %q", first.Final)
+	}
+	meta1, err := readMeta(sessions)
+	if err != nil || meta1.SessionID == "" {
+		t.Fatalf("legacy meta = %+v, err = %v", meta1, err)
+	}
+	h1.Close()
+
+	// Lock the shared account folder read-only, matching the production :ro mount.
+	appDir := filepath.Join(accountDir, "antigravity-acp")
+	if err := os.Chmod(filepath.Join(appDir, "antigravity-oauth-token"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(appDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(accountDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = os.Chmod(accountDir, 0o700)
+		_ = os.Chmod(appDir, 0o700)
+		_ = os.Chmod(filepath.Join(appDir, "antigravity-oauth-token"), 0o600)
+	})
+
+	// 2. Post-upgrade reopen: fresh per-box GeminiDir with AccountDir mounted read-only; old native session is absent there.
+	stateDir := t.TempDir()
+	h2, r2, _ := open(t, map[string]string{"FAKE_AGY_MISSING": meta1.SessionID}, func(c *Config) {
+		c.GeminiDir = stateDir
+		c.AccountDir = accountDir
+		c.SessionDir = sessions
+		c.New = false
+	})
+	copiedToken := filepath.Join(stateDir, "antigravity-acp", "antigravity-oauth-token")
+	gotToken, err := os.ReadFile(copiedToken)
+	if err != nil || string(gotToken) != "TOKEN-SHARED-ACCOUNT" {
+		t.Fatalf("copied token = %q, err = %v", gotToken, err)
+	}
+	if info, err := os.Stat(copiedToken); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("copied token mode = %v, err = %v", info.Mode(), err)
+	}
+	if _, err := os.Stat(filepath.Join(stateDir, "antigravity-acp", "settings.json")); err != nil {
+		t.Fatalf("settings.json missing in state dir: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(stateDir, "antigravity-acp", "conversations")); err != nil {
+		t.Fatalf("conversations dir missing in state dir: %v", err)
+	}
+	select {
+	case msg := <-r2.notices:
+		if !strings.Contains(msg, "could not be resumed") {
+			t.Fatalf("unexpected notice %q", msg)
+		}
+	default:
+		t.Fatal("expected resume-failed handoff notice")
+	}
+	second, err := h2.Start(context.Background(), "t2", []contract.TurnInput{{Delivery: 2, Text: "say after isolation"}}, func() {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.Final != "after isolation" {
+		t.Fatalf("second turn final = %q", second.Final)
+	}
+	var sawHandoff bool
+	for _, m := range r2.messages(t) {
+		if m.Method == "session/prompt" && strings.Contains(string(m.Params), "before isolation") {
+			sawHandoff = true
+		}
+	}
+	if !sawHandoff {
+		t.Fatal("post-upgrade prompt did not carry the mirror handoff from before isolation")
+	}
+	meta2, err := readMeta(sessions)
+	if err != nil || meta2.SessionID == "" {
+		t.Fatalf("post-upgrade meta = %+v, err = %v", meta2, err)
+	}
+	h2.Close()
+
+	// 3. Subsequent restart against the same per-box stateDir resumes natively without another handoff.
+	// Clear FAKE_AGY_MISSING: fakeagent numbers new sessions from fake-session-1 per process, and h2's new session now exists in stateDir.
+	h3, r3, _ := open(t, map[string]string{"FAKE_AGY_MISSING": ""}, func(c *Config) {
+		c.GeminiDir = stateDir
+		c.AccountDir = accountDir
+		c.SessionDir = sessions
+		c.New = false
+	})
+	if _, err := h3.Start(context.Background(), "t3", []contract.TurnInput{{Delivery: 3, Text: "say steady state"}}, func() {}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case msg := <-r3.notices:
+		t.Fatalf("unexpected handoff notice on steady-state resume: %q", msg)
+	default:
+	}
+	var resumed bool
+	for _, m := range r3.messages(t) {
+		if m.Method == "session/resume" {
+			resumed = true
+		}
+	}
+	if !resumed {
+		t.Fatal("steady-state reopen did not resume natively in per-box stateDir")
+	}
+}
+
+func TestSyncTokenUpdatesOnRespawnAfterAccountSwap(t *testing.T) {
+	accountDir := t.TempDir()
+	writeTestAgyToken(t, accountDir, "TOKEN-ACCOUNT-A")
+	stateDir := t.TempDir()
+
+	h, _, _ := open(t, nil, func(c *Config) {
+		c.GeminiDir = stateDir
+		c.AccountDir = accountDir
+	})
+	tokenPath := filepath.Join(stateDir, "antigravity-acp", "antigravity-oauth-token")
+	if got, err := os.ReadFile(tokenPath); err != nil || string(got) != "TOKEN-ACCOUNT-A" {
+		t.Fatalf("initial copied token = %q, err = %v", got, err)
+	}
+
+	// Simulate `dyna agy use`: kill running agy server and atomically swap the host token file.
+	h.mu.Lock()
+	p := h.p
+	h.mu.Unlock()
+	p.kill()
+	tmp := filepath.Join(accountDir, "antigravity-acp", ".swap-tmp")
+	if err := os.WriteFile(tmp, []byte("TOKEN-ACCOUNT-B"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, filepath.Join(accountDir, "antigravity-acp", "antigravity-oauth-token")); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := h.Start(context.Background(), "t2", []contract.TurnInput{{Delivery: 2, Text: "say after swap"}}, func() {}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(tokenPath); err != nil || string(got) != "TOKEN-ACCOUNT-B" {
+		t.Fatalf("respawned token = %q, err = %v", got, err)
+	}
+	if info, err := os.Stat(tokenPath); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("respawned token mode = %v, err = %v", info.Mode(), err)
+	}
+}
+
+func TestSyncTokenRefusesSymlinksAndBadSizes(t *testing.T) {
+	const secret = "TOP-SECRET-TOKEN-VALUE"
+	t.Run("symlinked token", func(t *testing.T) {
+		account := t.TempDir()
+		outside := filepath.Join(t.TempDir(), "outside")
+		if err := os.WriteFile(outside, []byte(secret), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		appDir := filepath.Join(account, "antigravity-acp")
+		if err := os.MkdirAll(appDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(appDir, "antigravity-oauth-token")); err != nil {
+			t.Fatal(err)
+		}
+		err := syncToken(account, t.TempDir())
+		if err == nil || strings.Contains(err.Error(), secret) {
+			t.Fatalf("symlinked token err = %v", err)
+		}
+	})
+	t.Run("symlinked app dir", func(t *testing.T) {
+		account := t.TempDir()
+		outside := t.TempDir()
+		if err := os.WriteFile(filepath.Join(outside, "antigravity-oauth-token"), []byte(secret), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(account, "antigravity-acp")); err != nil {
+			t.Fatal(err)
+		}
+		err := syncToken(account, t.TempDir())
+		if err == nil || strings.Contains(err.Error(), secret) {
+			t.Fatalf("symlinked app dir err = %v", err)
+		}
+	})
+	t.Run("empty token", func(t *testing.T) {
+		account := t.TempDir()
+		writeTestAgyToken(t, account, "")
+		if err := syncToken(account, t.TempDir()); err == nil {
+			t.Fatal("empty token succeeded")
+		}
+	})
+	t.Run("oversized token", func(t *testing.T) {
+		account := t.TempDir()
+		writeTestAgyToken(t, account, strings.Repeat("x", maxAgyTokenBytes+1))
+		if err := syncToken(account, t.TempDir()); err == nil {
+			t.Fatal("oversized token succeeded")
+		}
+	})
+}

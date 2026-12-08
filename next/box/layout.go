@@ -340,7 +340,7 @@ func (l Layout) HostGit(repo contract.RepoName) (string, error) {
 	return repoFolder(l.HostGitRoot(), repo)
 }
 
-// HostAgyAccount is the signed-in agy profile folder on the agy host, which a box of an agy session mounts read-write. Dyna never reads it.
+// HostAgyAccount is the signed-in agy profile folder on the agy host, which a box of an agy session mounts read-only for its token. Dyna never reads it.
 func (l Layout) HostAgyAccount() string { return filepath.Join(l.HostData, "agy", "accounts", "main") }
 
 // HostAgyAccounts is the folder of agy account folders on the agy host: main, the one agents use, and any sign-in the owner left beside it.

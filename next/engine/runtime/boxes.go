@@ -584,12 +584,12 @@ func (b *Boxes) Recreate(ctx context.Context, spec lifecycle.BoxSpec, image stri
 	return nil
 }
 
-// agyMounts are what a box of an agy session mounts from its host: the installed program and the signed-in profile folder. Each must
-// be there already, which a create and a warm start both check.
+// agyMounts are what a box of an agy session mounts from its host: the installed program and the signed-in account folder, both
+// read-only. Each must be there already, which a create and a warm start both check.
 func (b *Boxes) agyMounts() []box.Mount {
 	return []box.Mount{
 		{HostPath: b.Layout.HostAgyBinary(), BoxPath: box.AgyBinary, ReadOnly: true, Present: "agy binary not installed at " + b.Layout.HostAgyBinary()},
-		{HostPath: b.Layout.HostAgyAccount(), BoxPath: contract.AgyGeminiDir, Present: "agy account folder missing at " + b.Layout.HostAgyAccount() + ": sign in first"},
+		{HostPath: b.Layout.HostAgyAccount(), BoxPath: contract.AgyGeminiDir, ReadOnly: true, Present: "agy account folder missing at " + b.Layout.HostAgyAccount() + ": sign in first"},
 	}
 }
 

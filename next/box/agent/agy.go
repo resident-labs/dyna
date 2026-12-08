@@ -35,9 +35,9 @@ const (
 )
 
 // openAgy opens the session's agy harness in place of PiG: the dyna tools, and GitHub's when the engine serves them, are its MCP servers.
-// The profile directory is the host's own, mounted read-write: the box never reads or copies a file in it.
-func openAgy(ctx context.Context, hello contract.BoxHelloResponse, proxy, workdir, sessions string, contextFiles []string, activity *activity, notice func(string)) (*agy.Harness, error) {
-	if hello.Agy == nil {
+// The host's account directory is mounted read-only for the token; agy's writable --gemini-dir lives in stateDir inside the box volume.
+func openAgy(ctx context.Context, hello contract.BoxHelloResponse, proxy, workdir, sessions, stateDir string, contextFiles []string, activity *activity, notice func(string)) (*agy.Harness, error) {
+	if hello.Agy == nil || hello.Agy.GeminiDir == "" {
 		return nil, errors.New("the hello names the agy harness without its files")
 	}
 	// agy is pointed at the engine's exit for Google's hosts. Without the engine's word that it has one, or without the box's own listener,
@@ -63,7 +63,8 @@ func openAgy(ctx context.Context, hello contract.BoxHelloResponse, proxy, workdi
 	}
 	h, err := agy.Open(ctx, agy.Config{
 		Binary:              hello.Agy.Binary,
-		GeminiDir:           hello.Agy.GeminiDir,
+		GeminiDir:           stateDir,
+		AccountDir:          hello.Agy.GeminiDir,
 		Dir:                 workdir,
 		SessionDir:          sessions,
 		Model:               hello.Model,

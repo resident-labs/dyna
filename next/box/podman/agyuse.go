@@ -34,18 +34,18 @@ const (
 var ErrAgyTokenMismatch = errors.New("the token file on the host does not match the stored copy after the swap")
 
 // agyInstallScript installs the stream as the host's token, under the seed's lock, so a seed and a swap never interleave. $1 is the agy
-// folder, $2 the token's size in bytes, $3 and $4 the agy program and account folder as the box's command line names them. stdin holds the
-// new token twice. In order, all under the lock:
+// folder, $2 the token's size in bytes, $3 the agy program, $4 the legacy shared account folder and $5 the per-box state folder as the
+// box's command line names them. stdin holds the new token twice. In order, all under the lock:
 //
-//  1. No link is on the token's path (accounts, accounts/main, antigravity-acp and the token itself): the account folder is writable from an
-//     agy box, so an agent can plant one. A link fails the host before anything is read or changed.
+//  1. No link is on the token's path (accounts, accounts/main, antigravity-acp and the token itself): older boxes mounted the account
+//     folder read-write, so an agent could plant one. A link fails the host before anything is read or changed.
 //  2. The first copy is written beside the old token and its size checked.
 //  3. If the host's token already is that copy, nothing else happens ("dyna-agy-same"): the comparison only decides whether to skip the
 //     host, and nothing it reads is kept or sent anywhere. It is made here, under the lock, and not before it.
 //  4. Every agy server on the host is ended, and the script fails if one is still there afterwards. A process is an agy server only if its
-//     whole command line equals the box's, byte for byte (/opt/agy/antigravity acp --gemini-dir /opt/agy/account --app-data-dir
-//     antigravity-acp --include-default-customizations=false --disable-telemetry, or the older 6-arg form without the trailing two flags
-//     for boxes started before rollout, which a rootless podman shows on the host unchanged), read from /proc and compared with cmp, not
+//     whole command line equals the box's, byte for byte (/opt/agy/antigravity acp --gemini-dir /box/state/agy --app-data-dir
+//     antigravity-acp --include-default-customizations=false --disable-telemetry, or the legacy /opt/agy/account 8-arg and 6-arg forms for
+//     boxes started before rollout, which a rootless podman shows on the host unchanged), read from /proc and compared with cmp, not
 //     searched for with a pattern: so a sign-in's own login (whose folder and --login differ), any other process, and this script's own
 //     shell are never touched.
 //     The kill command is DYNA_AGY_KILL, "kill" unless a test sets it. One Dyna installation per host is assumed, as the shared host paths do.
@@ -54,7 +54,7 @@ var ErrAgyTokenMismatch = errors.New("the token file on the host does not match 
 //     box that swaps the folder between that check and the rename is accepted: it would have to do so on purpose during the switch, and the
 //     worst result is the token landing in a wrong file, never another file's bytes being published.
 const agyInstallScript = `set -eu
-dir=$1 size=$2 binary=$3 account=$4
+dir=$1 size=$2 binary=$3 account=$4 state=$5
 token=$dir/` + agyTokenRel + `
 folder=$(dirname -- "$token")
 mkdir -p -m 0700 -- "$dir"
@@ -78,7 +78,8 @@ if plain "$token" && cmp -s -- "$token" "$tmp"; then
 fi
 agy_pids() {
  for proc in /proc/[0-9]*; do
-  if printf '%s\0' "$binary" acp --gemini-dir "$account" --app-data-dir antigravity-acp --include-default-customizations=false --disable-telemetry | cmp -s - "$proc/cmdline" 2>/dev/null ||
+  if printf '%s\0' "$binary" acp --gemini-dir "$state" --app-data-dir antigravity-acp --include-default-customizations=false --disable-telemetry | cmp -s - "$proc/cmdline" 2>/dev/null ||
+     printf '%s\0' "$binary" acp --gemini-dir "$account" --app-data-dir antigravity-acp --include-default-customizations=false --disable-telemetry | cmp -s - "$proc/cmdline" 2>/dev/null ||
      printf '%s\0' "$binary" acp --gemini-dir "$account" --app-data-dir antigravity-acp | cmp -s - "$proc/cmdline" 2>/dev/null; then
    echo "${proc#/proc/}"
   fi
@@ -104,7 +105,7 @@ plain "$token" && head -c "$size" | cmp -s - "$token" || exit 20`
 // processes it ended, or same when the host had the token already and nothing was done.
 func (h *Host) InstallAgyToken(ctx context.Context, layout box.Layout, size int64, r io.Reader) (killed int, same bool, err error) {
 	var out bytes.Buffer
-	err = h.stream(ctx, r, &out, "bash", "-c", agyInstallScript, "dyna-agy-install", agyDir(layout), strconv.FormatInt(size, 10), box.AgyBinary, contract.AgyGeminiDir)
+	err = h.stream(ctx, r, &out, "bash", "-c", agyInstallScript, "dyna-agy-install", agyDir(layout), strconv.FormatInt(size, 10), box.AgyBinary, contract.AgyGeminiDir, contract.AgyStateDir)
 	if err != nil {
 		if ctx.Err() != nil {
 			return 0, false, ctx.Err()

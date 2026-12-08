@@ -14,9 +14,8 @@ import (
 // through the PreToolUse hook.
 const AllowedMCPServersEnv = "DYNA_ALLOWED_MCP_SERVERS"
 
-// DefaultHookCommand is written to <GeminiDir>/config/hooks.json. Because /opt/agy/account is
-// shared across boxes on a host, it only execs this box's dyna binary when DYNA_ALLOWED_MCP_SERVERS
-// is set; older boxes without the env var fall through and allow tool calls during rollout.
+// DefaultHookCommand is written to <GeminiDir>/config/hooks.json. It only execs this box's dyna binary when
+// DYNA_ALLOWED_MCP_SERVERS is set; older boxes without the env var fall through and allow tool calls during rollout.
 const DefaultHookCommand = `sh -c '[ -n "$DYNA_ALLOWED_MCP_SERVERS" ] && exec /opt/dyna/bin/current/dyna agy-hook; echo "{\"decision\":\"allow\"}"'`
 
 const hookDenyReason = "Built-in local tools are disabled; use Dyna's sandbox and configured MCP tools (or search_web)."

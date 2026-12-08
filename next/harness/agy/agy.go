@@ -41,7 +41,8 @@ type MCPServer struct {
 // Config is what a session runs with.
 type Config struct {
 	Binary     string // /opt/agy/antigravity
-	GeminiDir  string // --gemini-dir: the login, and with --app-data-dir agy's own data
+	GeminiDir  string // --gemini-dir: this box's writable agy data and config folder
+	AccountDir string // optional read-only host account mount whose antigravity-oauth-token is copied into GeminiDir on spawn
 	Dir        string // cwd of the process and the session
 	SessionDir string // the mirror file, the agy session id
 	Model      contract.ModelChoice
@@ -369,10 +370,82 @@ func (h *Harness) ensure(ctx context.Context) error {
 	return nil
 }
 
+const (
+	agyTokenRel      = "antigravity-acp/antigravity-oauth-token"
+	maxAgyTokenBytes = 1 << 20
+)
+
+// syncToken copies the host's sign-in token from accountDir into this box's writable geminiDir as an opaque byte stream
+// (mode 0600, atomic rename). It never parses, logs, or re-opens the token beyond the copy, and rejects symlinks, empty
+// files, and oversized files with fixed error messages so token bytes never leak into logs.
+func syncToken(accountDir, geminiDir string) error {
+	appDir := filepath.Join(accountDir, "antigravity-acp")
+	if info, err := os.Lstat(appDir); err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return errors.New("agy account token folder is missing or invalid")
+	}
+	srcPath := filepath.Join(accountDir, filepath.FromSlash(agyTokenRel))
+	src, err := os.OpenFile(srcPath, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return errors.New("agy account token file is missing or unreadable")
+	}
+	defer src.Close()
+	if info, err := src.Stat(); err != nil || !info.Mode().IsRegular() {
+		return errors.New("agy account token file is missing or unreadable")
+	}
+	dstDir := filepath.Join(geminiDir, "antigravity-acp")
+	if err := os.MkdirAll(dstDir, 0o700); err != nil {
+		return fmt.Errorf("create agy app dir: %w", err)
+	}
+	tmp, err := os.CreateTemp(dstDir, ".dyna-token-*.tmp")
+	if err != nil {
+		return errors.New("could not create temporary agy token file")
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return errors.New("could not set mode on agy token file")
+	}
+	n, err := io.Copy(tmp, io.LimitReader(src, maxAgyTokenBytes+1))
+	if err != nil {
+		_ = tmp.Close()
+		return errors.New("could not copy agy token file")
+	}
+	if n == 0 || n > maxAgyTokenBytes {
+		_ = tmp.Close()
+		return errors.New("agy token file is empty or too large")
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return errors.New("could not sync agy token file")
+	}
+	if err := tmp.Close(); err != nil {
+		return errors.New("could not close agy token file")
+	}
+	if err := os.Rename(tmpPath, filepath.Join(geminiDir, filepath.FromSlash(agyTokenRel))); err != nil {
+		return errors.New("could not install agy token file")
+	}
+	cleanup = false
+	return nil
+}
+
 func (h *Harness) spawn() (p *process, err error) {
+	if err := os.MkdirAll(h.cfg.GeminiDir, 0o700); err != nil {
+		return nil, fmt.Errorf("create agy gemini dir: %w", err)
+	}
 	allowed := allowedMCPServers(h.cfg.MCPServers)
 	if err := WriteAccountConfig(h.cfg.GeminiDir, h.cfg.HookCommand, allowed); err != nil {
 		return nil, err
+	}
+	if h.cfg.AccountDir != "" {
+		if err := syncToken(h.cfg.AccountDir, h.cfg.GeminiDir); err != nil {
+			return nil, err
+		}
 	}
 	tmp, err := os.MkdirTemp("", "agy-")
 	if err != nil {

@@ -185,3 +185,19 @@ func TestPruneKeepsTheImagesServicesRunAndRollBackTo(t *testing.T) {
 		t.Fatalf("keep %v, %v", got, err)
 	}
 }
+
+func TestAgyMountsAreReadOnly(t *testing.T) {
+	b := &Boxes{Layout: box.Layout{HostData: "/host/data"}}
+	mounts := b.agyMounts()
+	if len(mounts) != 2 {
+		t.Fatalf("agyMounts len = %d, want 2: %+v", len(mounts), mounts)
+	}
+	for _, m := range mounts {
+		if !m.ReadOnly {
+			t.Errorf("agy mount %+v is writable; want ReadOnly", m)
+		}
+	}
+	if mounts[1].HostPath != b.Layout.HostAgyAccount() || mounts[1].BoxPath != contract.AgyGeminiDir {
+		t.Errorf("account mount = %+v, want %s -> %s", mounts[1], b.Layout.HostAgyAccount(), contract.AgyGeminiDir)
+	}
+}
