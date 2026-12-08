@@ -72,22 +72,20 @@ test("an author cannot write a candidate", () => {
   assert.equal(shown("﷐root﷑ and `﷐root﷑`"), "<p>root and <code>root</code></p>\n");
 });
 
-test("GitHub references use the room default or the explicitly named repository", () => {
+test("GitHub references link only qualified owner/repo#N references", () => {
   const text = "(#123), and Owner/repo.name#45.";
   const explicit = { start: text.indexOf("Owner/"), text: "Owner/repo.name#45", href: "https://github.com/Owner/repo.name/issues/45" };
-  assert.deepEqual(githubReferences(text, "room/default"), [
-    { start: 1, text: "#123", href: "https://github.com/room/default/issues/123" }, explicit,
-  ]);
   assert.deepEqual(githubReferences(text), [explicit]);
   assert.deepEqual(githubReferences("#123"), []);
+  assert.deepEqual(githubReferences("‘Owner/repo#123’ and owner/repo#456!").map(match => match.text), ["Owner/repo#123", "owner/repo#456"]);
 });
 
 test("GitHub references need word boundaries and are not found in URLs or entities", () => {
   for (const text of ["foo#123", "í#123", "#123abc", "#123_", "##123", "&#123;", "&#x123;", "/a/#123", "https://example.org/(#123)",
-    "ftp://owner/repo#123", "www.example.org/repo#123", "site.example/repo#123", "owner/..#123", "owner/.#123", "foo/owner/repo#123"]) {
-    assert.deepEqual(githubReferences(text, "room/default"), [], text);
+    "https://github.com/owner/repo#123", "ftp://owner/repo#123", "www.example.org/repo#123", "site.example/repo#123",
+    "owner/..#123", "owner/.#123", "foo/owner/repo#123", "íowner/repo#123", "owner/repo#123abc", "owner/repo#123_"]) {
+    assert.deepEqual(githubReferences(text), [], text);
   }
-  assert.deepEqual(githubReferences("‘#123’ and #456!", "room/default").map(match => match.text), ["#123", "#456"]);
 });
 
 test("a text renders once however often and wherever it shows", () => {

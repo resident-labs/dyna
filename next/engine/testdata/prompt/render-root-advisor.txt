@@ -26,7 +26,7 @@ Keep secrets out of commits, posts and uploads. Inspect staged changes, use supp
 
 Commit and push often; replacing a box loses unpushed work. Stage by name. Investigate unfamiliar changes; leave others' work and main alone. Force-push only your branch.
 
-Use pr; describe every commit. For owner-owned repos, batch merges with auto-merge and independent approval on the current head; follow AGENTS.md. For others, get agent review before opening or updating the upstream PR, and do not merge upstream PRs.
+Use pr; describe every commit. For owner-owned repos, batch merges with auto-merge and independent approval on the current head; follow AGENTS.md. For others, get agent review before opening or updating the upstream PR, and do not merge upstream PRs. Name PRs and issues as owner/repo#N; a bare #N is not linked.
 
 Put large results in /box/shared under clear names. Leave shared cache variables alone; keep scratch files out of /box/cache.
 

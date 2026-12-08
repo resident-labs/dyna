@@ -249,7 +249,7 @@
       folderTarget = { path, conversation, request: (folderTarget?.request ?? 0) + 1 };
     });
   });
-  setMentionLinks(() => ({ room: store?.room ?? "", sessions: mentioned, defaultRepo: () => store?.defaultRepo, open: go }));
+  setMentionLinks(() => ({ room: store?.room ?? "", sessions: mentioned, open: go }));
   // A link to a DM closes a phone's panel. When wide, the link may leave with the list as About opens, and focus goes to the panel.
   function openSession(event: MouseEvent & { currentTarget: HTMLAnchorElement }) {
     navigate(event);

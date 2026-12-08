@@ -808,28 +808,6 @@ test("room snapshots share a round trip after the session baseline", async () =>
   } finally { room.close(); globalThis.fetch = original; }
 });
 
-test("the room opens without waiting for its default repository and reads it only once", async () => {
-  const original = globalThis.fetch;
-  const repository = Promise.withResolvers<Response>();
-  let reads = 0;
-  globalThis.fetch = async input => {
-    if (String(input).endsWith("room.repos")) { reads++; return repository.promise; }
-    return new Response(JSON.stringify({ sessions: [], seq: 0 }));
-  };
-  const room = new RoomStore("r", () => () => {});
-  try {
-    await room.open();
-    assert.equal(room.ready, true);
-    assert.equal(room.defaultRepo, undefined);
-    assert.equal(reads, 1);
-    repository.resolve(new Response(JSON.stringify({ repos: [{ repo: "acme/other" }, { repo: "acme/main", default: true }] })));
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(room.defaultRepo, "acme/main");
-    await room.open();
-    assert.equal(reads, 1);
-  } finally { room.close(); globalThis.fetch = original; }
-});
-
 test("a session decider keeps a pending approval out of owner attention", () => {
  const room = new RoomStore("r", () => () => {});
  room.apply(event(1, { type: "op.requested", body: { id: "delegated", kind: "hostexec.grant", by: { kind: "session", session: "worker" }, decider: "lead", class: "owner", card: { title: "asks for host access", target: { kind: "host", name: "hermeslab" } } } }));
