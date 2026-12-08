@@ -115,7 +115,7 @@ only by setting the previous value again.
 dyna service logs ROOM NAME --lines 500 --since 1h   # 1 to 2000 lines, 200 by default
 ```
 
-Log lines are not masked: never quote lines that print a secret. By default nothing wakes you on failure;
+Log lines are not masked: do not quote lines that print a secret. By default nothing wakes you on failure;
 add `{scope: room, on: [service.failed], wake: root}` (auto-added for `feed: true`). History: `room log`
 with `service.changed`, `service.failed`, `service.message`, `service.sent`.
 
