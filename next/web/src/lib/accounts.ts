@@ -21,7 +21,7 @@ export function formatResumeTime(at: string, now: number): string {
   return `${months[date.getUTCMonth()]} ${date.getUTCDate()}, ${hm}`;
 }
 
-const futureTime = (at: string | undefined, now: number) => !!at && Date.parse(at) > now;
+const futureTime = (at: string | null | undefined, now: number) => !!at && Date.parse(at) > now;
 
 const spentUsage = (usage: AccountUsage | undefined, now: number) =>
   !!usage && usage.cause !== "sign_in_expired" && (usage.cause === "insufficient_balance" || outOfLimit({ windows: visibleWindows(usage.windows ?? []), balances: usage.balances ?? [] }, now));
