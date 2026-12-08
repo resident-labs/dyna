@@ -19,6 +19,7 @@ import (
 	"github.com/resident-labs/dyna/harness/agy/acp"
 	"github.com/resident-labs/dyna/harness/agy/handoff"
 	"github.com/resident-labs/dyna/harness/agy/sessiondb"
+	"github.com/resident-labs/dyna/harness/pig"
 )
 
 // T3 ends a prompt that agy leaves open without updates after 15 minutes, the clock suspended while a tool call or an approval
@@ -811,6 +812,14 @@ func (h *Harness) toolUpdate(t *turn, id, name, title, kind, status string, inpu
 		if name == "" {
 			name = kind
 		}
+		args := decodeToolArgs(input)
+		unwrapped := false
+		if server, tool, inner, ok := unwrapMCPTool(name, input, allowedMCPServers(h.cfg.MCPServers)); ok && tool != "" {
+			name = canonicalMCPToolName(server, tool)
+			args = inner
+			unwrapped = true
+		}
+		args = stripSummary(args)
 		c = &call{name: name, execute: kind == "execute"}
 		t.answered = true
 		// A command that is not a daemon, or a schedule, runs on after the prompt ends (T3 AntigravityProtocol.ts:60-76).
@@ -823,15 +832,16 @@ func (h *Harness) toolUpdate(t *turn, id, name, title, kind, status string, inpu
 		t.calls[id] = c
 		t.openCalls++
 		t.cur, t.textClosed = "", false
-		var args any = map[string]any{}
-		if json.Unmarshal(input, &args) != nil {
-			args = map[string]any{}
-		}
-		args = stripSummary(args)
 		t.blocks = append(t.blocks, block{kind: "toolCall", call: map[string]any{"type": "toolCall", "id": id, "name": name, "arguments": args}})
-		label := name
-		if first, _, _ := strings.Cut(title, "\n"); first != "" && first != name {
-			label += " " + first
+		var label string
+		if unwrapped {
+			raw, _ := json.Marshal(args)
+			label = pig.ActivityLabel(name, raw)
+		} else {
+			label = name
+			if first, _, _ := strings.Cut(title, "\n"); first != "" && first != name {
+				label += " " + first
+			}
 		}
 		t.activity(t.id, contract.ActivityTool, label)
 	}

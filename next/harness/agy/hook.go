@@ -105,30 +105,92 @@ func isAllowedTool(name string, rawArgs json.RawMessage, allowedServers []string
 	if allowedBuiltinTools[name] {
 		return true
 	}
-	for _, server := range allowedServers {
+	server, _, _, ok := unwrapMCPTool(name, rawArgs, allowedServers)
+	return ok && slices.Contains(allowedServers, server)
+}
+
+// unwrapMCPTool extracts the MCP server name, inner tool name, and inner arguments from either
+// agy's lazy call_mcp_tool wrapper or a direct mcp_<server>_<tool> / <server>/<tool> call.
+// ok is true when name is a recognized MCP call with a non-empty server name; tool may be empty
+// for call_mcp_tool payloads that only name a server.
+func unwrapMCPTool(name string, rawArgs json.RawMessage, knownServers []string) (server, tool string, inner any, ok bool) {
+	if name == "" {
+		return "", "", nil, false
+	}
+	if name == "call_mcp_tool" {
+		if len(rawArgs) == 0 || string(rawArgs) == "null" {
+			return "", "", nil, false
+		}
+		var args map[string]any
+		if json.Unmarshal(rawArgs, &args) != nil || args == nil {
+			return "", "", nil, false
+		}
+		for _, key := range []string{"ServerName", "serverName", "server"} {
+			if s, found := args[key].(string); found && s != "" {
+				server = s
+				break
+			}
+		}
 		if server == "" {
+			return "", "", nil, false
+		}
+		for _, key := range []string{"ToolName", "toolName", "tool"} {
+			if t, found := args[key].(string); found && t != "" {
+				tool = t
+				break
+			}
+		}
+		for _, key := range []string{"Arguments", "arguments", "args"} {
+			if v, exists := args[key]; exists && v != nil {
+				inner = v
+				break
+			}
+		}
+		if inner == nil {
+			inner = map[string]any{}
+		}
+		return server, tool, inner, true
+	}
+	for _, s := range knownServers {
+		if s == "" {
 			continue
 		}
-		if strings.HasPrefix(name, "mcp_"+server+"_") || strings.HasPrefix(name, server+"/") {
-			return true
+		if rest, found := strings.CutPrefix(name, "mcp_"+s+"_"); found && rest != "" {
+			return s, rest, decodeToolArgs(rawArgs), true
+		}
+		if rest, found := strings.CutPrefix(name, s+"/"); found && rest != "" {
+			return s, rest, decodeToolArgs(rawArgs), true
 		}
 	}
-	if name != "call_mcp_tool" {
-		return false
-	}
-	if len(rawArgs) == 0 || string(rawArgs) == "null" {
-		return false
-	}
-	var args map[string]any
-	if json.Unmarshal(rawArgs, &args) != nil {
-		return false
-	}
-	for _, key := range []string{"ServerName", "serverName", "server"} {
-		if server, ok := args[key].(string); ok && server != "" {
-			return slices.Contains(allowedServers, server)
+	// Fallback for mcp_<server>_<tool> when knownServers does not list the server (never match
+	// already-formatted mcp__<server>__<tool> names).
+	if rest, found := strings.CutPrefix(name, "mcp_"); found && !strings.HasPrefix(rest, "_") {
+		if s, t, hasSep := strings.Cut(rest, "_"); hasSep && s != "" && t != "" {
+			return s, t, decodeToolArgs(rawArgs), true
 		}
 	}
-	return false
+	return "", "", nil, false
+}
+
+func decodeToolArgs(raw json.RawMessage) any {
+	var args any = map[string]any{}
+	if len(raw) == 0 || string(raw) == "null" {
+		return args
+	}
+	if json.Unmarshal(raw, &args) != nil || args == nil {
+		return map[string]any{}
+	}
+	return args
+}
+
+// canonicalMCPToolName formats an unwrapped MCP tool name in PiG's transcript format:
+// sandbox tools use plain names (read, write, edit, bash, job) and all other MCP servers
+// use mcp__<server>__<tool>.
+func canonicalMCPToolName(server, tool string) string {
+	if server == "sandbox" {
+		return tool
+	}
+	return "mcp__" + server + "__" + tool
 }
 
 // RunHook reads a PreToolUse payload from in and writes the JSON decision to out.

@@ -170,7 +170,7 @@ func TestActivityLabel(t *testing.T) {
 		{"tool", `{"other":"value"}`, "tool"},
 		{"tool", `["not an object"]`, "tool"},
 	} {
-		if got := activityLabel(tc.name, json.RawMessage(tc.args)); got != tc.want {
+		if got := ActivityLabel(tc.name, json.RawMessage(tc.args)); got != tc.want {
 			t.Errorf("got %q, want %q", got, tc.want)
 		}
 	}
