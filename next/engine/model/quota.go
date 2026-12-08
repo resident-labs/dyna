@@ -44,6 +44,7 @@ type Quotas struct {
 	mu         sync.Mutex
 	cache      map[string]quotaEntry
 	generation uint64
+	accountGen map[contract.AccountID]uint64
 	recovered  bool // fresh samples detected a recovery not yet published by a whole Read
 	// latest is the last whole Read, and latestAt when it finished or was last asked for.
 	latest   []contract.AccountUsage
@@ -51,7 +52,14 @@ type Quotas struct {
 }
 
 func (p *Proxy) Quotas(key string, st AccountStore, now func() time.Time) *Quotas {
-	return &Quotas{management: managementClient{client: p.client, key: key}, store: st, now: now, slots: make(chan struct{}, quotaReads), cache: make(map[string]quotaEntry)}
+	return &Quotas{
+		management: managementClient{client: p.client, key: key},
+		store:      st,
+		now:        now,
+		slots:      make(chan struct{}, quotaReads),
+		cache:      make(map[string]quotaEntry),
+		accountGen: make(map[contract.AccountID]uint64),
+	}
 }
 
 // OnRecovery registers a hook before reads begin. A whole Read publishes any newly observed quota recoveries together.
@@ -61,8 +69,24 @@ func (q *Quotas) OnRecovery(hook func(time.Time)) { q.onRecovery = hook }
 func (q *Quotas) Clear() {
 	q.mu.Lock()
 	clear(q.cache)
+	clear(q.accountGen)
 	q.generation++
 	q.recovered = false
+	q.mu.Unlock()
+}
+
+// ClearAccount drops cached observations for one account, leaving other accounts intact.
+func (q *Quotas) ClearAccount(id contract.AccountID) {
+	q.mu.Lock()
+	for index, entry := range q.cache {
+		if entry.usage.AccountID == id {
+			delete(q.cache, index)
+		}
+	}
+	if q.accountGen == nil {
+		q.accountGen = make(map[contract.AccountID]uint64)
+	}
+	q.accountGen[id]++
 	q.mu.Unlock()
 }
 
@@ -259,6 +283,7 @@ func (q *Quotas) usage(ctx context.Context, file Credential, account contract.Ac
 		}
 		q.mu.Lock()
 		generation := q.generation
+		accountGeneration := q.accountGen[account.ID]
 		q.mu.Unlock()
 		// A shared read outlives the caller that started it, and a canceled read must not stay cached.
 		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
@@ -266,7 +291,7 @@ func (q *Quotas) usage(ctx context.Context, file Credential, account contract.Ac
 		data, err := q.request(readCtx, "auth-files/quota?auth_index="+url.QueryEscape(file.Index))
 		usage, passive := quotaUsage(file, account.ID, data, err)
 		q.mu.Lock()
-		if q.generation == generation {
+		if q.generation == generation && q.accountGen[account.ID] == accountGeneration {
 			// The singleflight above orders fresh samples per credential. A Read finishing
 			// later with an older cached result cannot change this observation.
 			spent := q.cache[file.Index].spent

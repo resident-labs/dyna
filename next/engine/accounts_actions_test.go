@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -233,6 +234,104 @@ func TestAccountsResumeClearsProxyCooldownAndRefusesSignedOut(t *testing.T) {
 	}
 	if resumedID != "proxy-ok" {
 		t.Fatalf("resumedID = %q, want proxy-ok", resumedID)
+	}
+}
+
+func TestAccountsResumeClearsOnlyResumedAccountQuotaCache(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	for _, tc := range []struct {
+		account contract.AccountID
+		proxyID string
+		label   string
+	}{
+		{"acc-a", "proxy-a", "Account A"},
+		{"acc-b", "proxy-b", "Account B"},
+	} {
+		if err := st.SaveProxyAuth(ctx, store.ProxyAuth{ID: tc.proxyID, Provider: "claude", Record: []byte(`{}`)}, true); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.BindAccount(ctx, tc.account, tc.proxyID, contract.ProviderAnthropic, tc.label); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	sockDir, err := os.MkdirTemp("/tmp", "dyna-proxy-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	proxy, err := model.NewProxy(sockDir, t.TempDir(), "invented-management-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var callsA, callsB atomic.Int32
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/dyna/credentials":
+			_, _ = w.Write([]byte(`{"credentials":[{"id":"proxy-a","auth_index":"idx-a","provider":"claude","state":"connected"},{"id":"proxy-b","auth_index":"idx-b","provider":"claude","state":"connected"}]}`))
+		case "/v8/management/routing/status":
+			_, _ = w.Write([]byte(`{}`))
+		case "/v0/management/auth-files/quota":
+			switch r.URL.Query().Get("auth_index") {
+			case "idx-a":
+				callsA.Add(1)
+				_, _ = w.Write([]byte(`{"files":[{"auth_index":"idx-a","status_code":200,"windows":[{"kind":"session","utilization":100}]}]}`))
+			case "idx-b":
+				callsB.Add(1)
+				_, _ = w.Write([]byte(`{"files":[{"auth_index":"idx-b","status_code":200,"windows":[{"kind":"session","utilization":15}]}]}`))
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		case "/dyna/credentials/resume":
+			_, _ = w.Write([]byte(`{"status":"ok"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})}
+	go func() { _ = server.Serve(proxy.Listener) }()
+	defer server.Close()
+
+	core := New(st, nil, nil, time.Now)
+	quotas := proxy.Quotas("invented-management-key", st, time.Now)
+	actions := NewAccountActions(core, proxy.Connections("invented-management-key", st, time.Now), quotas)
+	if err := core.ConfigureOperations(ctx, map[contract.OpKind]approve.Entry{"accounts.action": actions.Entry()}, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := quotas.Read(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := quotas.CachedUsage("acc-a"); !ok {
+		t.Fatal("acc-a not cached after Read")
+	}
+	if _, ok := quotas.CachedUsage("acc-b"); !ok {
+		t.Fatal("acc-b not cached after Read")
+	}
+	if callsA.Load() != 1 || callsB.Load() != 1 {
+		t.Fatalf("initial quota calls = (%d, %d), want (1, 1)", callsA.Load(), callsB.Load())
+	}
+
+	owner := contract.Principal{Kind: contract.PrincipalOwner}
+	if _, problem := actions.AccountsResume(ctx, owner, contract.AccountsResumeRequest{AccountID: "acc-a"}); problem != nil {
+		t.Fatalf("resume failed: %v", problem)
+	}
+	if _, ok := quotas.CachedUsage("acc-a"); ok {
+		t.Fatal("resumed account acc-a stayed cached")
+	}
+	if _, ok := quotas.CachedUsage("acc-b"); !ok {
+		t.Fatal("unrelated account acc-b was evicted on resume of acc-a")
+	}
+
+	if _, err := quotas.Read(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if callsA.Load() != 2 || callsB.Load() != 1 {
+		t.Fatalf("post-resume quota calls = (%d, %d), want (2, 1)", callsA.Load(), callsB.Load())
 	}
 }
 
