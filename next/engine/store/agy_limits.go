@@ -37,7 +37,11 @@ func (s *Store) limitAgy(ctx context.Context, tx *sql.Tx, event contract.Event, 
 	if _, err := rand.Read(id[:]); err != nil {
 		return err
 	}
-	notice := contract.NoticePosted{Text: fmt.Sprintf("Antigravity quota reached; neon sessions resume at %s UTC", until.UTC().Format("15:04"))}
+	format := "15:04"
+	if until.UTC().Format("2006-01-02") != event.Time.UTC().Format("2006-01-02") {
+		format = "Jan 2, 15:04"
+	}
+	notice := contract.NoticePosted{Text: fmt.Sprintf("Antigravity quota reached; neon sessions resume at %s UTC", until.UTC().Format(format))}
 	_, err = s.AppendEvent(tx, contract.Event{ID: contract.EventID("ev_" + hex.EncodeToString(id[:])), Room: event.Room, Time: event.Time, From: contract.Principal{Kind: contract.PrincipalEngine}, Body: notice})
 	return err
 }
@@ -67,6 +71,55 @@ func (s *Store) releaseAgyLimits(ctx context.Context, now time.Time) error {
 			return err
 		}
 		if n, err := result.RowsAffected(); err != nil || n == 0 {
+			return err
+		}
+		return s.wakeAgySessions(ctx, tx)
+	})
+}
+
+// AgyLimits returns every Antigravity account whose remembered usage limit has not yet passed.
+func (s *Store) AgyLimits(ctx context.Context, now time.Time) (map[contract.AccountID]time.Time, error) {
+	rows, err := s.read.QueryContext(ctx, "SELECT account,until FROM agy_limits WHERE until>?", now.UnixMilli())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	limits := make(map[contract.AccountID]time.Time)
+	for rows.Next() {
+		var account contract.AccountID
+		var until int64
+		if err := rows.Scan(&account, &until); err != nil {
+			return nil, err
+		}
+		limits[account] = time.UnixMilli(until).UTC()
+	}
+	return limits, rows.Err()
+}
+
+// ClearAgyLimit lifts the remembered usage limit for id and, when id is the active account and no switch is held,
+// makes waiting agy retries due now and wakes held agy sessions.
+func (s *Store) ClearAgyLimit(ctx context.Context, id contract.AccountID, now time.Time) error {
+	return s.Write(ctx, func(tx *sql.Tx) error {
+		var active contract.AccountID
+		var held bool
+		err := tx.QueryRowContext(ctx, "SELECT active,held FROM agy_account WHERE one=1").Scan(&active, &held)
+		if err != nil && err != sql.ErrNoRows {
+			return err
+		}
+		isActive := active == id || active == ""
+		if isActive {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM agy_limits WHERE account=? OR account='main'", id); err != nil {
+				return err
+			}
+		} else {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM agy_limits WHERE account=?", id); err != nil {
+				return err
+			}
+		}
+		if !isActive || held {
+			return nil
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE sessions SET model_retry_at=?1 WHERE model_retry_at>?1 AND state='open' AND closed_at IS NULL AND id IN (SELECT session FROM boxes WHERE harness=?2)", now.UnixMilli(), contract.HarnessAgy); err != nil {
 			return err
 		}
 		return s.wakeAgySessions(ctx, tx)

@@ -32,6 +32,8 @@ type Credential struct {
 	// SignInBy is when a sign_in_needed credential's access token ends.
 	SignInBy     *time.Time    `json:"sign_in_by"`
 	RenewalError *RenewalError `json:"renewal_error"`
+	LimitedUntil *time.Time    `json:"limited_until"`
+	PauseReason  string        `json:"pause_reason"`
 }
 
 // RenewalError is a credential's last failed renewal as the proxy classified it.
@@ -72,6 +74,14 @@ func (m managementClient) credentials(ctx context.Context) ([]Credential, error)
 
 func (c *Connections) Credentials(ctx context.Context) ([]Credential, error) {
 	return c.management.credentials(ctx)
+}
+
+func (c *Connections) ResumeCredential(ctx context.Context, id string) error {
+	body, _ := json.Marshal(struct {
+		ID string `json:"id"`
+	}{id})
+	_, err := c.management.request(ctx, http.MethodPost, "/dyna/credentials/resume", body)
+	return err
 }
 
 func (c *Connections) RemoveCredential(ctx context.Context, id string) error {

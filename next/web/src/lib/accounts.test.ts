@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { agyUse, resumedLine, switchProblem, accountChips, accountChoiceName, accountChoiceNote, accountItems, accountLine, accountPath, accountPill, addProviderError, invalidInput, loginUnfinished, pasteFailure, pollFailure, labelRefusal, parseModelIDs, providerChoices, removalPrompt,
-  reconnectUnavailable, renewalNote, roomChoices, usageHint, usageNote, type AccountItem } from "./accounts.ts";
+import { agyUse, resumedLine, switchProblem, accountChips, accountChoiceName, accountChoiceNote, accountItems, accountLine, accountPath, accountPaused, accountPauseText, accountPill, addProviderError, formatResumeTime, invalidInput, loginUnfinished, pasteFailure, pollFailure, labelRefusal, parseModelIDs, providerChoices, removalPrompt,
+  reconnectUnavailable, renewalNote, resumeProblem, roomChoices, usageHint, usageNote, type AccountItem } from "./accounts.ts";
 import { clock } from "./feed.ts";
 import { APIError } from "./client.ts";
 import type { Account, AccountProviderInfo, AccountUsage, ErrorCode, RoomSummary, UsageWindow } from "./contract.gen.ts";
@@ -77,7 +77,7 @@ test("a row's line is its rooms and one value for its state", () => {
   assert.equal(accountLine(item(acct("a", { rooms: ["r1"], preferred: ["r1"], state: "unknown" }))), "1 room · preferred by 1 room · not checked yet");
   assert.equal(accountLine(item(acct("a", { rooms: ["r1", "r2"], state: "unknown" }))), "2 rooms · not checked yet");
   assert.equal(accountLine(item(acct("a", { state: "failed" }))), "Every room · usage unread");
-  assert.equal(accountLine(item(acct("a"), use("a", { cause: "insufficient_balance", balances: [{ currency: "USD", amount: "0.00" }] }))), "Every room · out of credit");
+  assert.equal(accountLine(item(acct("a"), use("a", { cause: "insufficient_balance", balances: [{ currency: "USD", amount: "0.00" }] })), now), "Every room · Out of credit");
   assert.equal(accountLine(item(acct("a"), use("a", { balances: [{ currency: "CNY", amount: "110.00" }] }))), "Every room · 110.00 CNY");
 });
 
@@ -257,4 +257,34 @@ test("an unfinished Antigravity switch offers only finishing it, on its target, 
 test("resumedLine counts the sessions a finished switch resumed, by room, and is empty when none waited", () => {
   assert.equal(resumedLine([{ room: "horizon", count: 7 }, { room: "fl-rea", count: 1 }, { room: "itasca", count: 1 }]), "Resumed 9 waiting neon sessions: horizon 7, fl-rea 1, itasca 1");
   assert.equal(resumedLine([]), "");
+});
+
+test("formatResumeTime shows HH:MM UTC on the same UTC day and includes the date for multi-day limits", () => {
+  assert.equal(formatResumeTime("2026-11-03T15:05:00Z", now), "15:05 UTC");
+  assert.equal(formatResumeTime("2026-11-07T07:36:00Z", now), "Nov 7, 07:36 UTC");
+});
+
+test("paused and limited accounts show Try again metadata, while signed-out accounts stay reconnect-only", () => {
+  const limitedAgy = item(acct("agy1", { provider: "agy", active: true, limitedUntil: "2026-11-07T07:36:00Z", pauseReason: "quota_reached" }));
+  assert.equal(accountPaused(limitedAgy, now), true);
+  assert.deepEqual(accountPill(limitedAgy.account, undefined, now), { tone: "warning", label: "Limited" });
+  assert.equal(accountPauseText(limitedAgy, now), "Quota reached · eligible to try again Nov 7, 07:36 UTC");
+  assert.equal(accountLine(limitedAgy, now), "Quota reached · eligible to try again Nov 7, 07:36 UTC");
+
+  const pausedAgy = item(acct("agy2", { provider: "agy", pauseReason: "unavailable" }));
+  assert.equal(accountPaused(pausedAgy, now), true);
+  assert.deepEqual(accountPill(pausedAgy.account, undefined, now), { tone: "warning", label: "Paused" });
+  assert.equal(accountPauseText(pausedAgy, now), "Paused after an error");
+
+  const spentClaude = item(acct("c1"), use("c1", { windows: [{ ...win(100, "weekly"), resetsAt: "2026-11-08T09:15:00Z" }] }));
+  assert.equal(accountPaused(spentClaude, now), true);
+  assert.deepEqual(accountPill(spentClaude.account, spentClaude.usage, now), { tone: "warning", label: "Limited" });
+  assert.equal(accountPauseText(spentClaude, now), "Limit reached · eligible to try again Nov 8, 09:15 UTC");
+
+  const signedOut = item(acct("c2", { state: "sign_in_expired", limitedUntil: "2026-11-07T07:36:00Z", pauseReason: "cooldown" }));
+  assert.equal(accountPaused(signedOut, now), false);
+  assert.deepEqual(accountPill(signedOut.account, undefined, now), { tone: "error", label: "Sign-in expired" });
+
+  assert.match(resumeProblem(new APIError({ code: "conflict", message: "signed out" })), /Sign in again/);
+  assert.match(resumeProblem(new Error("network")), /Try again/);
 });

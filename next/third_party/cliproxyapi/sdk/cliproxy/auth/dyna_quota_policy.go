@@ -89,3 +89,61 @@ func IsDynaTerminalQuota(err error) bool {
 	var spent *dynaQuotaSpentError
 	return errors.As(err, &exhausted) || errors.As(err, &spent)
 }
+
+// DynaCredentialPause reports whether a credential is currently paused by a
+// non-terminal cooldown or availability block (not disabled, signed out, or
+// merely awaiting a normal OAuth access-token refresh).
+func DynaCredentialPause(auth *Auth, now time.Time) (reason string, until time.Time, paused bool) {
+	if auth == nil || auth.Disabled || auth.Status == StatusDisabled || hasUnauthorizedAuthFailure(auth) {
+		return "", time.Time{}, false
+	}
+	var blocked bool
+	var block blockReason
+	var next time.Time
+	if auth.Quota.Exceeded && auth.Quota.Reason == "credential_quota" && auth.Quota.NextRecoverAt.After(now) {
+		blocked, block, next = true, blockReasonCooldown, auth.Quota.NextRecoverAt
+	} else {
+		quotaExceeded := auth.Quota.Exceeded
+		if len(auth.ModelStates) > 0 && auth.Quota.Reason != "credential_quota" && !auth.Unavailable {
+			quotaExceeded = false
+		}
+		blocked, block, next = availabilityBlock(auth.Unavailable, quotaExceeded, auth.NextRetryAfter, auth.Quota.NextRecoverAt, now)
+	}
+	if !blocked {
+		return "", time.Time{}, false
+	}
+	switch {
+	case auth.LastError != nil && auth.LastError.Code == ErrorCodeInsufficientBalance:
+		reason = ErrorCodeInsufficientBalance
+	case block == blockReasonCooldown:
+		reason = "cooldown"
+	default:
+		reason = "unavailable"
+	}
+	return reason, next, true
+}
+
+// InvalidateQuotaReading drops the cached usage hint and read cache for authID
+// so the next pick or usage read checks the provider fresh.
+func (m *Manager) InvalidateQuotaReading(authID string) {
+	if m == nil {
+		return
+	}
+	m.mu.RLock()
+	auth := m.auths[authID]
+	if auth == nil {
+		m.mu.RUnlock()
+		return
+	}
+	epoch := auth.RegistrationEpoch
+	m.mu.RUnlock()
+	board := &m.quotaBoard
+	board.mu.Lock()
+	if hint, ok := board.hints[authID]; ok && hint.registrationEpoch == epoch {
+		delete(board.hints, authID)
+	}
+	if board.invalidate != nil {
+		board.invalidate(authID, epoch)
+	}
+	board.mu.Unlock()
+}

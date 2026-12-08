@@ -421,3 +421,50 @@ func TestAgyLimitReleaseLeavesAStoppedBoxInAPausedRoomStopped(t *testing.T) {
 	}
 	want("run")
 }
+
+func TestAgyLimitMultiDayNoticeIncludesUTCDate(t *testing.T) {
+	r := newLimitRig(t)
+	// 100h from 1970-01-02 03:46:40 UTC is 1970-01-06 07:46:40 UTC.
+	r.limited(100 * 3600)
+	notices := r.notices()
+	if len(notices) != 1 || !strings.Contains(notices[0], "Jan 6, 07:46 UTC") {
+		t.Fatalf("multi-day notice %q", notices)
+	}
+}
+
+func TestClearAgyLimitLiftsGateReleasesRetriesAndWakesSessions(t *testing.T) {
+	r := newLimitRig(t)
+	if err := r.s.AddAgyAccount(r.ctx, "agy_one", "Personal", r.now); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.s.ActivateAgyAccount(r.ctx, "agy_one"); err != nil {
+		t.Fatal(err)
+	}
+	r.limited(3600)
+	limits, err := r.s.AgyLimits(r.ctx, r.now)
+	if err != nil || len(limits) != 1 || limits["agy_one"].IsZero() {
+		t.Fatalf("AgyLimits: %v %v", limits, err)
+	}
+	r.input("b", owner, true)
+	if got := r.dispatch("b"); got != "" {
+		t.Fatalf("b dispatched under limit: %q", got)
+	}
+	r.kicked = nil
+	if err := r.s.ClearAgyLimit(r.ctx, "agy_one", r.now); err != nil {
+		t.Fatal(err)
+	}
+	limits, err = r.s.AgyLimits(r.ctx, r.now)
+	if err != nil || len(limits) != 0 {
+		t.Fatalf("limit remained after clear: %v %v", limits, err)
+	}
+	if !slices.Contains(r.kicked, "a") || !slices.Contains(r.kicked, "b") || slices.Contains(r.kicked, "pig") {
+		t.Fatalf("kicked after clear: %v", r.kicked)
+	}
+	// Session a's failed turn retry timer is now due immediately.
+	if got := r.retryAt("a"); got != r.now.UnixMilli() {
+		t.Fatalf("a retryAt %d, want %d", got, r.now.UnixMilli())
+	}
+	if got := r.dispatch("b"); got == "" {
+		t.Fatal("b did not dispatch after ClearAgyLimit")
+	}
+}

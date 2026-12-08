@@ -1,8 +1,8 @@
 <script lang="ts">
   import { onMount, tick, type Snippet } from "svelte";
   import { call, SignedOut } from "../client.ts";
-  import { accountChips, accountItems, accountLine, accountPill, addProviderError, loginUnfinished, pasteFailure, pollFailure, labelRefusal, parseModelIDs, providerChoices, refused, reconnectUnavailable, removalPrompt,
-    needsSignIn, renewalNote, agyUse, resumedLine, switchProblem, usageHint, usageNote, type AccountItem } from "../accounts.ts";
+  import { accountChips, accountItems, accountLine, accountPaused, accountPauseText, accountPill, addProviderError, loginUnfinished, pasteFailure, pollFailure, labelRefusal, parseModelIDs, providerChoices, refused, reconnectUnavailable, removalPrompt,
+    needsSignIn, renewalNote, resumeProblem, agyUse, resumedLine, switchProblem, usageHint, usageNote, type AccountItem } from "../accounts.ts";
   import { balancesText, visibleWindows } from "../usage.ts";
   import { confirm } from "../modal.ts";
   import type { Account, AccountProviderInfo, AccountUsage, AccountsConnectResponse, AgySwitch, AgyUseHost, ConnectFlow, RoomSummary } from "../contract.gen.ts";
@@ -48,6 +48,14 @@
   // An Antigravity switch left unfinished, from the list, and the one a click runs: its progress text and each host's result.
   let agySwitch: AgySwitch | undefined = $state();
   let switching = $state(false), switched: AgyUseHost[] = $state([]), resumed = $state("");
+  let resuming: string | undefined = $state();
+  async function tryAgain(a: Account) {
+    if (resuming) return;
+    resuming = a.id; problem = "";
+    await call("accounts.resume", { accountId: a.id }).then(() => reload(),
+      (reason: unknown) => { if (!gone(reason)) problem = resumeProblem(reason); });
+    resuming = undefined;
+  }
   async function useAccount(a: Account) {
     if (switching) return;
     switching = true; switched = []; resumed = ""; problem = "";
@@ -239,21 +247,26 @@
   const clock = (at: string) => new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 </script>
 
-{#snippet row(each: AccountItem, compact: boolean)}{@const pill = accountPill(each.account)}{@const hint = usageHint(each, loadedAt)}
+{#snippet row(each: AccountItem, compact: boolean)}{@const pill = accountPill(each.account, each.usage, loadedAt)}{@const hint = usageHint(each, loadedAt)}{@const paused = accountPaused(each, loadedAt)}
   {@const pname = each.provider?.displayName ?? each.account.provider}<Avatar kind="room" name={pname} label={initial(pname)} size={24} />
   <span class="lines"><span class="title"><span class="name" title={each.name}>{each.name}</span>{#if pill}<StatusPill tone={pill.tone} label={pill.label} />{/if}</span>
-    <span class="line">{accountLine(each)}</span></span>
-  {#if hint}<span class="hint" class:compact title={hint.bars.map(bar => `${bar.label} ${bar.percent}%`).join(" · ")}>
+    <span class="line">{accountLine(each, loadedAt)}</span></span>
+  {#if paused}<button type="button" class="btn try-again" disabled={resuming === each.account.id} onclick={() => void tryAgain(each.account)}>{resuming === each.account.id ? "Trying…" : "Try again"}</button>{/if}
+  {#if hint && !(compact && paused)}<span class="hint" class:compact title={hint.bars.map(bar => `${bar.label} ${bar.percent}%`).join(" · ")}>
     {#each hint.bars as bar}<span class="usebar" class:busy={bar.busy}><i style:width="{bar.percent}%"></i></span>{/each}<span class="peak">{hint.peak}%</span></span>{/if}
 {/snippet}
 
 {#snippet empty()}<button type="button" class="btn" onclick={start}>Add an account</button>{/snippet}
 
+{#snippet listTools()}
+  {#if problem && !item}<p class="problem list-problem" role="alert">{problem}</p>{/if}
+{/snippet}
+
 {#snippet list({ drill, select: pick }: { drill: boolean; select: (key: string, open: boolean) => void })}
   <ItemList {items} {failed} retry={() => { failed = false; refresh(); }} key={each => each.account.id} noun={["account", "accounts"]} label="Accounts"
     text={each => `${each.name} ${each.provider?.displayName ?? each.account.provider} ${(each.account.models ?? []).join(" ")}`}
     chips={accountChips} group={each => ({ id: each.account.provider, title: each.provider?.displayName ?? each.account.provider })}
-    {row} {empty} selected={creating ? undefined : selected} {drill} onselect={pick} />
+    {row} tools={listTools} {empty} selected={creating ? undefined : selected} {drill} onselect={pick} />
 {/snippet}
 
 <!-- A sign-in that waits: the code to enter, or the two steps of a plan sign-in. -->
@@ -338,13 +351,16 @@
   {/if}
 {/snippet}
 
-{#snippet account(each: AccountItem)}{@const a = each.account}{@const name = each.provider?.displayName ?? a.provider}{@const note = usageNote(each)}{@const renewal = renewalNote(a)}
+{#snippet account(each: AccountItem)}{@const a = each.account}{@const name = each.provider?.displayName ?? a.provider}{@const note = usageNote(each)}{@const renewal = renewalNote(a)}{@const pause = accountPauseText(each, loadedAt)}
   {@const windows = a.state === "sign_in_expired" ? [] : visibleWindows(each.usage?.windows ?? [])}{@const balances = a.state === "sign_in_expired" ? [] : each.usage?.balances ?? []}
   {@const others = each.provider?.connectFlow !== "code" && items?.some(o => o.account.provider === a.provider && o.account.id !== a.id)}
   <p class="small muted">{name} · {connected[each.provider?.connectFlow ?? "key"]}</p>
   <label class="field">Label<input class="input label" aria-invalid={!!labelError} autocomplete="off" bind:value={labelDraft} readonly={labelSaving}
     onblur={() => void saveLabel(a)} onkeydown={event => { if (event.key === "Enter" && !event.isComposing) { event.preventDefault(); void saveLabel(a); } }} />
     {#if labelError}<span class="problem" role="alert">{labelError}</span>{/if}</label>
+  {#if pause}<div class="section"><strong class="head">Status</strong>
+    <p class="small muted">{pause}</p>
+    <div class="actions"><button type="button" class="btn" disabled={resuming === a.id} onclick={() => void tryAgain(a)}>{resuming === a.id ? "Trying…" : "Try again"}</button></div></div>{/if}
   {#if each.provider?.connectFlow === "code"}{@const use = agyUse(a, agySwitch, (accounts ?? []).find(x => x.id === agySwitch?.target)?.label)}<div class="section"><strong class="head">Use</strong>
     <p class={use.held ? "problem" : "small muted"} role={use.held ? "alert" : undefined}>{use.note}</p>
     {#if use.button}<div class="actions"><button type="button" class="btn" disabled={switching || a.state !== "connected"} onclick={() => void useAccount(a)}>{switching ? "Switching…" : use.button}</button></div>{/if}
@@ -402,6 +418,7 @@
   .initial { display: inline-grid; place-items: center; flex: none; width: 24px; height: 24px; border-radius: 6px; background: var(--selected); color: var(--muted); font-size: 12px; font-weight: 600; }
   /* A row's usage: a short bar per window and the highest percent, all values. */
   .hint { flex: none; display: flex; align-items: center; gap: 8px; }
+  .try-again { flex: none; min-height: 28px; padding: 0 10px; font-size: 12.5px; white-space: nowrap; }
   .usebar { display: block; width: 44px; height: 5px; border-radius: 3px; background: var(--track); overflow: hidden; }
   .compact .usebar { width: 26px; }
   .usebar i { display: block; height: 100%; border-radius: inherit; background: var(--muted); }
@@ -411,6 +428,7 @@
   .head { font-size: 14px; }
   .at { margin-left: 6px; color: var(--muted); font-size: 12.5px; font-weight: 400; }
   .problem { margin: 0; color: var(--danger); font-size: 13px; font-weight: 500; }
+  .list-problem { flex-basis: 100%; }
   .mono { font-family: var(--mono); font-size: 13px; }
   .models { color: var(--text); }
   .form { display: grid; gap: 14px; min-width: 0; }
