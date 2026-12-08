@@ -280,7 +280,7 @@ func (a *agent) handle(id json.RawMessage, method string, raw json.RawMessage) {
 			steered = nil
 		}
 		var held chan string
-		if steered == nil && (verb == "hold" || verb == "stubborn" || verb == "holdperm") {
+		if steered == nil && (verb == "hold" || verb == "stubborn" || verb == "holdperm" || verb == "midsteer") {
 			held = make(chan string, 4)
 			a.held = held
 		}
@@ -314,7 +314,9 @@ func (a *agent) text(s string) {
 
 func (a *agent) prompt(id json.RawMessage, text string, steered, held chan string) {
 	if steered != nil {
-		a.text("steer seen")
+		if text != "quiet steer" {
+			a.text("steer seen")
+		}
 		a.end(id, "end_turn")
 		steered <- "steer"
 		return
@@ -329,6 +331,42 @@ func (a *agent) prompt(id json.RawMessage, text string, steered, held chan strin
 	case "think":
 		a.update(map[string]any{"sessionUpdate": "agent_thought_chunk", "content": map[string]any{"type": "text", "text": "hmm"}})
 		a.text("thought")
+		a.end(id, "end_turn")
+	case "twopart":
+		a.text("First part!")
+		a.update(map[string]any{"sessionUpdate": "agent_thought_chunk", "content": map[string]any{"type": "text", "text": "hmm"}})
+		a.text("Second part.")
+		a.end(id, "end_turn")
+	case "tworeply":
+		a.text("...cut Live Vulkan Boot Test #3!")
+		a.update(map[string]any{"sessionUpdate": "usage_update", "used": 10, "size": 100})
+		a.text("Watching PR #1870 CI.")
+		a.update(map[string]any{"sessionUpdate": "usage_update", "used": 20, "size": 100})
+		a.end(id, "end_turn")
+	case "midsteer":
+		// Real agy mid-reply steer: prompt 1 is streaming when steer arrives, finishes its reply with usage_update, then prompt 2's reply follows.
+		a.text("Hello ")
+		reason := <-held
+		a.mu.Lock()
+		a.held = nil
+		a.mu.Unlock()
+		if reason == "cancel" {
+			a.end(id, "cancelled")
+			return
+		}
+		a.text("world!")
+		a.update(map[string]any{"sessionUpdate": "usage_update", "used": 10, "size": 100})
+		a.text("Got it.")
+		a.update(map[string]any{"sessionUpdate": "usage_update", "used": 20, "size": 100})
+		a.end(id, "end_turn")
+	case "toolusage":
+		call := map[string]any{"toolCallId": "call_1", "name": "run_command", "kind": "execute", "title": "ls", "rawInput": map[string]any{"CommandLine": "ls"}}
+		a.text("looking")
+		a.update(map[string]any{"sessionUpdate": "usage_update", "used": 10, "size": 100})
+		a.update(merge(call, map[string]any{"sessionUpdate": "tool_call", "status": "in_progress"}))
+		a.update(merge(call, map[string]any{"sessionUpdate": "tool_call_update", "status": "completed", "rawOutput": map[string]any{"output": "a.txt\n", "exit_code": 0}}))
+		a.text("tool done")
+		a.update(map[string]any{"sessionUpdate": "usage_update", "used": 20, "size": 100})
 		a.end(id, "end_turn")
 	case "tool":
 		input := map[string]any{"CommandLine": "ls", "toolSummary": "List files"}
