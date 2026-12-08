@@ -12,7 +12,7 @@ const (
 	// CheckinInterval is the least time between two check-ins to one session. Each one costs a model turn.
 	CheckinInterval = 30 * time.Minute
 	// CheckinIdle is how long a goal holder may sit still before its parent hears of it.
-	CheckinIdle = 10 * time.Minute
+	CheckinIdle = 30 * time.Minute
 	// CheckinEscalate is how long one ancestor has with a stall before the next one up hears of it.
 	CheckinEscalate = time.Hour
 	// CheckinStuck is how long a turn or a box start may last before its goal holder counts as blocked.
@@ -36,13 +36,14 @@ type CheckinSession struct {
 	Failed     bool      // the last turn failed
 	Retrying   bool      // a model retry is scheduled
 	Jobs       int       // background shell jobs still running, each of which wakes the session when it ends
+	PRs        int       // open tracked PRs whose CI or review wakes the session
 	Pending    bool      // a waking input or a running operation will move it
 	Asking     bool      // it has an open question for the owner; a report says so, and it excuses nothing
 	Blocked    bool      // one of those questions left it nothing safe to do, so only the answer will move it
 	Waiting    time.Time // when its oldest undecided operation was asked; zero for none
 
 	// A session with no goal reports nothing. Goal is its oldest active goal with
-	// an open item or no checklist, or its oldest active goal if all are settled.
+	// an open item, or its oldest active goal if none has open items.
 	Goal     contract.GoalID
 	Text     string
 	Open     int
@@ -107,10 +108,10 @@ func (s CheckinSession) stillness(now time.Time) (state contract.CheckinState, r
 		return contract.CheckinBlocked, "its turn has run a long time", s.Last, !stuck(s.Last)
 	case s.Pending, s.Retrying, s.Blocked, s.Jobs > 0:
 		return "", "", time.Time{}, true
-	case !s.Waiting.IsZero():
-		return contract.CheckinBlocked, "it waits on an operation", s.Waiting, false
 	case s.Failed:
 		return contract.CheckinBlocked, "its last turn failed", s.Last, false
+	case s.PRs > 0, !s.Waiting.IsZero():
+		return "", "", time.Time{}, true
 	case s.Box == contract.BoxStopped:
 		return contract.CheckinStopped, "", s.Last, false
 	}
@@ -140,11 +141,14 @@ func PlanCheckins(sessions []CheckinSession, now time.Time) []CheckinPlan {
 			continue // A failure goes out as its own notice, first.
 		}
 		if s.Total > 0 && s.Open == 0 {
-			continue // A settled checklist waits for new work; no checklist still needs attention.
+			continue // A settled checklist waits for new work.
 		}
 		state, reason, since, moving := s.stillness(now)
 		if moving {
 			continue
+		}
+		if s.Total == 0 && !s.Silent && !s.Failed && state != contract.CheckinBlocked {
+			continue // A standing session with no checklist waits cleanly between tasks.
 		}
 		if s.Progress.After(since) {
 			since = s.Progress

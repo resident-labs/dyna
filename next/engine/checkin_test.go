@@ -200,6 +200,9 @@ func (r *goalRig) wantCheckins(to contract.SessionID, want int) {
 
 func TestStalledChildReachesParentThenRootAndStops(t *testing.T) {
 	r := newGoalRig(t)
+	if _, e := r.s.GoalItem(r.ctx, asSession(r.child), contract.GoalItemRequest{Goal: "g1", Text: "port step"}); e != nil {
+		t.Fatal(e)
+	}
 	r.turn(r.child, "working on it")
 	r.turn(r.lead, "good")
 
@@ -272,17 +275,46 @@ func TestSettledGoalChecklistDoesNotStall(t *testing.T) {
 	}
 }
 
-func TestZeroItemGoalStillStalls(t *testing.T) {
+func TestZeroItemGoalCleanTurnDoesNotStall(t *testing.T) {
 	r := newGoalRig(t)
-	r.turn(r.child, "work remains despite no checklist")
+	r.turn(r.child, "standing by between tasks")
 	r.turn(r.lead, "noted")
 	r.advance(room.CheckinIdle + time.Minute)
 	r.pass()
+	r.wantCheckins(r.lead, 0)
+	r.wantCheckins(r.root, 0)
+
+	// Adding open work to the 0-item goal restores check-ins.
+	if _, e := r.s.GoalItem(r.ctx, asSession(r.child), contract.GoalItemRequest{Goal: "g1", Text: "open step"}); e != nil {
+		t.Fatal(e)
+	}
+	r.advance(room.CheckinIdle + time.Minute)
+	r.pass()
 	r.wantCheckins(r.lead, 1)
+	if got := r.checkins(r.lead)[0].Children; len(got) != 1 || got[0].Goal != "g1" || got[0].Open != 1 {
+		t.Fatalf("report %+v, want g1 with 1 open item", got)
+	}
+}
+
+func TestTrackedPRDoesNotStall(t *testing.T) {
+	r := newGoalRig(t)
+	if _, e := r.s.GoalItem(r.ctx, asSession(r.child), contract.GoalItemRequest{Goal: "g1", Text: "wait for CI"}); e != nil {
+		t.Fatal(e)
+	}
+	r.exec("INSERT INTO pr_owners(repo,number,session,goal,approved_head,state,head,ci,merge) VALUES('owner/repo',42,?,'g1','','open','abc','pending','clean')", r.child)
+	r.turn(r.child, "opened PR, waiting on CI")
+	r.turn(r.lead, "noted")
+	r.advance(room.CheckinIdle + time.Minute)
+	r.pass()
+	r.wantCheckins(r.lead, 0)
+	r.wantCheckins(r.root, 0)
 }
 
 func TestRestartKeepsTheClocks(t *testing.T) {
 	r := newGoalRig(t)
+	if _, e := r.s.GoalItem(r.ctx, asSession(r.child), contract.GoalItemRequest{Goal: "g1", Text: "port step"}); e != nil {
+		t.Fatal(e)
+	}
 	r.turn(r.child, "working on it")
 	r.turn(r.lead, "good")
 	r.advance(room.CheckinIdle + time.Minute)
