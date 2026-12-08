@@ -1,7 +1,7 @@
 import type { Account, AccountProviderInfo, AccountUsage, ConnectFlow, ConnectMethod, RoomSummary, SessionAccountIssue, SessionAccountResponse, AgySwitch, AgyResumedRoom } from "./contract.gen.ts";
 import { APIError } from "./client.ts";
 import type { Chip } from "./settings-list.ts";
-import { balancesText, causeText, visibleWindows, windowMeter } from "./usage.ts";
+import { balancesText, causeText, limitReached, outOfLimit, visibleWindows, windowMeter } from "./usage.ts";
 import { clock } from "./feed.ts";
 
 // An account as Settings > Accounts lists it (spec 5.13): its provider from the catalog, which an account of a
@@ -11,11 +11,48 @@ export type AccountItem = { account: Account; provider?: AccountProviderInfo; na
 // An account whose renewal was refused: it still serves until its token ends (sign_in_needed), or it has ended.
 export const needsSignIn = (account: Account) => account.state === "sign_in_needed" || account.state === "sign_in_expired";
 
+const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+// Format a resume time in UTC, including the month and day when the wait crosses into another UTC day.
+export function formatResumeTime(at: string, now: number): string {
+  const date = new Date(at), ref = new Date(now);
+  const hm = `${String(date.getUTCHours()).padStart(2, "0")}:${String(date.getUTCMinutes()).padStart(2, "0")} UTC`;
+  if (date.getUTCFullYear() === ref.getUTCFullYear() && date.getUTCMonth() === ref.getUTCMonth() && date.getUTCDate() === ref.getUTCDate()) return hm;
+  return `${months[date.getUTCMonth()]} ${date.getUTCDate()}, ${hm}`;
+}
+
+const futureTime = (at: string | undefined, now: number) => !!at && Date.parse(at) > now;
+
+const spentUsage = (usage: AccountUsage | undefined, now: number) =>
+  !!usage && usage.cause !== "sign_in_expired" && (usage.cause === "insufficient_balance" || outOfLimit({ windows: visibleWindows(usage.windows ?? []), balances: usage.balances ?? [] }, now));
+
+// Whether an account is paused or limited and can be lifted with Try again. Signed-out accounts must reconnect instead.
+export function accountPaused(item: AccountItem, now: number): boolean {
+  if (needsSignIn(item.account) || item.usage?.cause === "sign_in_expired") return false;
+  return futureTime(item.account.limitedUntil, now) || !!item.account.pauseReason || spentUsage(item.usage, now);
+}
+
+// One-line explanation of why an account is paused or limited, with a UTC resume time when known.
+export function accountPauseText(item: AccountItem, now: number): string | undefined {
+  if (!accountPaused(item, now)) return undefined;
+  if (futureTime(item.account.limitedUntil, now)) {
+    const prefix = item.account.pauseReason === "quota_reached" ? "Quota reached" : item.account.pauseReason === "insufficient_balance" ? "Out of credit" : "Paused";
+    return `${prefix} · eligible to try again ${formatResumeTime(item.account.limitedUntil!, now)}`;
+  }
+  if (item.account.pauseReason === "insufficient_balance" || item.usage?.cause === "insufficient_balance") return "Out of credit";
+  if (item.account.pauseReason) return "Paused after an error";
+  const resets = visibleWindows(item.usage?.windows ?? []).filter(w => !w.model && limitReached(w, now) && futureTime(w.resetsAt, now)).map(w => w.resetsAt).sort((a, b) => Date.parse(b) - Date.parse(a));
+  return resets.length ? `Limit reached · eligible to try again ${formatResumeTime(resets[0], now)}` : "Limit reached";
+}
+
+export const resumeProblem = (error: unknown) =>
+  error instanceof APIError && error.detail.code === "conflict" ? "This account is signed out. Sign in again to continue." : "Could not try this account again. Try again.";
+
 // Every account by provider in the catalog's order, an unknown provider last; in a provider one that needs a sign-in first,
-// then low usage, then by label, its numbers as numbers. An account without a label is named by its provider and its place there.
+// then limited/paused or low usage, then by label, its numbers as numbers. An account without a label is named by its provider and its place there.
 export function accountItems(accounts: readonly Account[], providers: readonly AccountProviderInfo[], usage: readonly AccountUsage[]): AccountItem[] {
   const place = (account: Account) => { const index = providers.findIndex(p => p.id === account.provider); return index < 0 ? providers.length : index; };
-  const rank = (account: Account) => needsSignIn(account) ? 0 : account.state === "quota_low" ? 1 : 2;
+  const rank = (account: Account) => needsSignIn(account) ? 0 : (account.limitedUntil || account.pauseReason || account.state === "quota_low") ? 1 : 2;
   const sorted = [...accounts].sort((a, b) => place(a) - place(b) || a.provider.localeCompare(b.provider) || rank(a) - rank(b) || a.label.localeCompare(b.label, undefined, { numeric: true }));
   const seen = new Map<string, number>();
   return sorted.map(account => {
@@ -33,23 +70,29 @@ export const accountChips: Chip<AccountItem>[] = [
 ];
 
 // The typed alerts are the only colored account states (spec 5.12).
-export function accountPill(account: Account): { tone: "error" | "warning" | "working"| "warning"; label: string } | undefined {
+export function accountPill(account: Account, usage?: AccountUsage, now = Date.now()): { tone: "error" | "warning" | "working"; label: string } | undefined {
   if (account.state === "sign_in_expired") return { tone: "error", label: "Sign-in expired" };
   if (account.state === "sign_in_needed") return { tone: "warning", label: account.signInBy ? `Sign in again before ${clock(account.signInBy)}` : "Sign in again" };
+  if (usage?.cause !== "sign_in_expired") {
+    if (futureTime(account.limitedUntil, now) || spentUsage(usage, now)) return { tone: "warning", label: "Limited" };
+    if (account.pauseReason) return { tone: "warning", label: "Paused" };
+  }
   if (account.state === "quota_low") return { tone: "warning", label: "Low usage" };
   if (account.active) return { tone: "working", label: "Active" };
   return undefined;
 }
 
 // A row's second line: the rooms it serves and those that prefer it, then one value for a state the row's bars cannot show.
-export function accountLine({ account, usage }: AccountItem): string {
+export function accountLine(item: AccountItem, now = Date.now()): string {
+  const { account, usage } = item;
+  const paused = accountPauseText(item, now);
   // An added Antigravity account has no rooms, usage or models of its own: it is the one every agy session uses, or it is stored.
-  if (account.provider === "agy") return account.active ? "Used by every Antigravity session" : "Stored, not in use";
+  if (account.provider === "agy") return paused ?? (account.active ? "Used by every Antigravity session" : "Stored, not in use");
   const count = (n: number) => `${n.toLocaleString("en")} ${n === 1 ? "room" : "rooms"}`;
   const n = account.rooms?.length ?? 0, preferred = account.preferred?.length ?? 0;
   const rooms = (n ? count(n) : "Every room") + (preferred ? ` · preferred by ${count(preferred)}` : "");
-  const state = account.state === "unknown" ? "not checked yet" : account.state === "failed" ? "usage unread"
-    : usage?.cause === "insufficient_balance" ? "out of credit" : usage?.balances?.length ? balancesText(usage.balances) : "";
+  const state = paused ? paused : account.state === "unknown" ? "not checked yet" : account.state === "failed" ? "usage unread"
+    : usage?.balances?.length ? balancesText(usage.balances) : "";
   return state ? `${rooms} · ${state}` : rooms;
 }
 

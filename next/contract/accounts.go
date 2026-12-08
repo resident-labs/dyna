@@ -35,6 +35,7 @@ const (
 	AccountActionRemove      AccountAction = "remove"
 	AccountActionSetLimits   AccountAction = "set_limits"
 	AccountActionRename      AccountAction = "rename"
+	AccountActionResume      AccountAction = "resume"
 )
 
 // AccountsActionArgs contains only the action kind, never account secrets.
@@ -90,6 +91,10 @@ type Account struct {
 	SignInBy *time.Time `json:"signInBy,omitempty"`
 	// RenewalError is the account's last failed sign-in renewal, as the model proxy classified it.
 	RenewalError *AccountRenewalError `json:"renewalError,omitempty"`
+	// LimitedUntil is when a remembered quota limit or cooldown on this account expires.
+	LimitedUntil *time.Time `json:"limitedUntil,omitempty"`
+	// PauseReason explains why the account is paused or limited (e.g. "quota_reached", "cooldown", "insufficient_balance", "unavailable").
+	PauseReason string `json:"pauseReason,omitempty"`
 }
 
 // AccountRenewalError is a failed renewal: the proxy's code for it and the HTTP status it read, if any, and when the
@@ -260,6 +265,10 @@ type AccountsRenameRequest struct {
 	Label     string    `json:"label"`
 }
 type AccountsRenameResponse struct{}
+type AccountsResumeRequest struct {
+	AccountID AccountID `json:"accountId"`
+}
+type AccountsResumeResponse struct{}
 
 // Profile is the stored profile. Images nil means true when set; profile.list always fills it.
 type Profile struct {

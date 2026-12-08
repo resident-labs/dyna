@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"os"
@@ -17,11 +18,12 @@ import (
 )
 
 var (
-	errAccountAction  = errors.New("account action unavailable")
-	errAccountMissing = errors.New("account not found")
-	errAgyLimits      = errors.New("an Antigravity account has no room limits")
-	errAgyBusy        = errors.New("an agy seed, switch or import is already running")
-	errAgyInUse       = errors.New("this is the active Antigravity account, or one a switch is using: switch to another account first")
+	errAccountAction    = errors.New("account action unavailable")
+	errAccountMissing   = errors.New("account not found")
+	errAccountSignedOut = errors.New("account is signed out; sign in again")
+	errAgyLimits        = errors.New("an Antigravity account has no room limits")
+	errAgyBusy          = errors.New("an agy seed, switch or import is already running")
+	errAgyInUse         = errors.New("this is the active Antigravity account, or one a switch is using: switch to another account first")
 )
 
 type accountActionResult struct {
@@ -84,6 +86,8 @@ func (a *AccountActions) Entry() approve.Entry {
 				name = "Set account room limits"
 			case contract.AccountActionRename:
 				name = "Rename account"
+			case contract.AccountActionResume:
+				name = "Try account again"
 			}
 			return contract.Card{Title: name, Target: contract.Target{Kind: contract.TargetAccount}}
 		},
@@ -139,7 +143,7 @@ func (s *AccountActions) runAccountAction(ctx context.Context, caller contract.P
 			if errors.Is(result.err, agylogin.ErrNoAttempt) {
 				return accountActionResult{}, &contract.Error{Code: contract.ErrNotFound, Message: result.err.Error()}
 			}
-			if errors.Is(result.err, errAgyInUse) {
+			if errors.Is(result.err, errAgyInUse) || errors.Is(result.err, errAccountSignedOut) {
 				return accountActionResult{}, &contract.Error{Code: contract.ErrConflict, Message: result.err.Error()}
 			}
 			if errors.Is(result.err, errAccountMissing) {
@@ -178,6 +182,7 @@ func (s *AccountActions) AccountsList(ctx context.Context, caller contract.Princ
 		credential := byID[binding.ProxyID]
 		accounts[i] = binding.Account
 		accounts[i].Models, accounts[i].RenewalError = credential.Models, credential.RenewalError.Contract()
+		accounts[i].LimitedUntil, accounts[i].PauseReason = credential.LimitedUntil, credential.PauseReason
 		if err == nil {
 			switch credential.State {
 			case model.CredentialConnected:
@@ -203,12 +208,24 @@ func (s *AccountActions) AccountsList(ctx context.Context, caller contract.Princ
 		if err != nil {
 			return contract.AccountsListResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "accounts unavailable"}
 		}
+		limits, err := s.service.store.AgyLimits(ctx, time.Now())
+		if err != nil {
+			return contract.AccountsListResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "accounts unavailable"}
+		}
 		for _, account := range added {
 			listed := contract.Account{ID: account.ID, Provider: contract.ProviderAgy, Label: account.Label, Rooms: []contract.RoomID{}, Preferred: []contract.RoomID{}, State: contract.AccountConnected}
 			listed.Active = account.ID == use.Active
 			// A row whose token file is missing, which a crash between the two leaves, is listed as needing a sign-in and can be removed.
 			if _, err := os.Stat(s.service.layout.HostAgyToken(string(account.ID))); err != nil {
 				listed.State, listed.Reason = contract.AccountSignInExpired, contract.AccountCredentialMissing
+			} else if until, ok := limits[account.ID]; ok {
+				u := until
+				listed.LimitedUntil, listed.PauseReason = &u, "quota_reached"
+			} else if listed.Active {
+				if until, ok := limits["main"]; ok {
+					u := until
+					listed.LimitedUntil, listed.PauseReason = &u, "quota_reached"
+				}
 			}
 			accounts = append(accounts, listed)
 		}
@@ -398,6 +415,52 @@ func (s *AccountActions) AccountsRename(ctx context.Context, caller contract.Pri
 		return accountActionResult{err: err}
 	})
 	return contract.AccountsRenameResponse{}, problem
+}
+
+// AccountsResume clears a remembered quota limit, cooldown, or cached spent usage reading
+// without changing the account's sign-in or room preferences. Signed-out accounts must reconnect instead.
+func (s *AccountActions) AccountsResume(ctx context.Context, caller contract.Principal, req contract.AccountsResumeRequest) (contract.AccountsResumeResponse, *contract.Error) {
+	_, problem := s.runAccountAction(ctx, caller, contract.AccountActionResume, req.AccountID, func(ctx context.Context) accountActionResult {
+		s.removeMu.Lock()
+		defer s.removeMu.Unlock()
+		if added, err := s.service.store.AgyAccountExists(ctx, req.AccountID); err != nil || added {
+			if err != nil {
+				return accountActionResult{err: err}
+			}
+			if _, err := os.Stat(s.service.layout.HostAgyToken(string(req.AccountID))); err != nil {
+				return accountActionResult{err: errAccountSignedOut}
+			}
+			return accountActionResult{err: s.service.store.ClearAgyLimit(ctx, req.AccountID, time.Now())}
+		}
+		proxyID, err := s.service.store.AccountProxyID(ctx, req.AccountID)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				err = errAccountMissing
+			}
+			return accountActionResult{err: err}
+		}
+		if credentials, err := s.connections.Credentials(ctx); err == nil {
+			for _, cred := range credentials {
+				if cred.ID != proxyID {
+					continue
+				}
+				state := cred.State
+				if state == model.CredentialUnknown {
+					state = s.quotas.ObservedState(cred.Index)
+				}
+				if state == model.CredentialExpired {
+					return accountActionResult{err: errAccountSignedOut}
+				}
+				break
+			}
+		}
+		if err := s.connections.ResumeCredential(ctx, proxyID); err != nil {
+			return accountActionResult{err: err}
+		}
+		s.quotas.Clear()
+		return accountActionResult{err: s.service.store.ReleaseModelRetries(ctx, time.Now())}
+	})
+	return contract.AccountsResumeResponse{}, problem
 }
 
 func (s *AccountActions) AccountsImportOAuth(ctx context.Context, caller contract.Principal, req contract.AccountsImportOAuthRequest) (contract.AccountsImportOAuthResponse, *contract.Error) {

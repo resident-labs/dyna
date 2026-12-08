@@ -52,10 +52,11 @@ type devService struct {
 	renames *devRenames
 } // api.Service needs HostAdd and HostAgySeed; engine/runtime adds the real one.
 
-// devRenames keeps this run's new labels over devAccounts' invented ones.
+// devRenames keeps this run's new labels and lifted pauses over devAccounts' invented ones.
 type devRenames struct {
-	mu     sync.Mutex
-	labels map[contract.AccountID]string
+	mu      sync.Mutex
+	labels  map[contract.AccountID]string
+	resumed map[contract.AccountID]bool
 }
 
 func (devService) HostAdd(context.Context, contract.Principal, contract.HostAddRequest) (contract.HostAddResponse, *contract.Error) {
@@ -115,6 +116,28 @@ func (d devService) AccountsList(context.Context, contract.Principal, contract.A
 			}
 			accounts = append(accounts, account)
 		}
+		d.renames.mu.Lock()
+		agyPersonalResumed := d.renames.resumed["agy-personal"]
+		agyWorkResumed := d.renames.resumed["agy-work"]
+		agyPersonalLabel := d.renames.labels["agy-personal"]
+		agyWorkLabel := d.renames.labels["agy-work"]
+		d.renames.mu.Unlock()
+		if agyPersonalLabel == "" {
+			agyPersonalLabel = "Antigravity Personal"
+		}
+		if agyWorkLabel == "" {
+			agyWorkLabel = "Antigravity Work"
+		}
+		agyPersonal := contract.Account{ID: "agy-personal", Provider: contract.ProviderAgy, Label: agyPersonalLabel, State: contract.AccountConnected, Active: true}
+		if !agyPersonalResumed {
+			until := now.Add(100*time.Hour + 54*time.Minute).UTC()
+			agyPersonal.LimitedUntil, agyPersonal.PauseReason = &until, "quota_reached"
+		}
+		agyWork := contract.Account{ID: "agy-work", Provider: contract.ProviderAgy, Label: agyWorkLabel, State: contract.AccountConnected}
+		if !agyWorkResumed {
+			agyWork.PauseReason = "unavailable"
+		}
+		accounts = append(accounts, agyPersonal, agyWork)
 	}
 	return contract.AccountsListResponse{Providers: append(model.AccountProviders(nil), contract.AccountProviderInfo{ID: contract.ProviderAgy, DisplayName: "Antigravity", ConnectMethod: contract.ConnectOAuth, ConnectFlow: contract.ConnectFlowCode}), Accounts: accounts}, nil
 }
@@ -151,6 +174,22 @@ func (devService) AccountsRemove(context.Context, contract.Principal, contract.A
 	return contract.AccountsRemoveResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "accounts unavailable in webdev"}
 }
 
+func (d devService) AccountsResume(_ context.Context, _ contract.Principal, req contract.AccountsResumeRequest) (contract.AccountsResumeResponse, *contract.Error) {
+	if d.empty {
+		return contract.AccountsResumeResponse{}, &contract.Error{Code: contract.ErrNotFound, Message: "account not found"}
+	}
+	if req.AccountID == "spare" {
+		return contract.AccountsResumeResponse{}, &contract.Error{Code: contract.ErrConflict, Message: "account is signed out; sign in again"}
+	}
+	d.renames.mu.Lock()
+	defer d.renames.mu.Unlock()
+	if d.renames.resumed == nil {
+		d.renames.resumed = map[contract.AccountID]bool{}
+	}
+	d.renames.resumed[req.AccountID] = true
+	return contract.AccountsResumeResponse{}, nil
+}
+
 // AccountsRename checks a label as the engine does, so the page's refusal shows here too.
 func (d devService) AccountsRename(_ context.Context, _ contract.Principal, req contract.AccountsRenameRequest) (contract.AccountsRenameResponse, *contract.Error) {
 	label, ok := model.CleanAccountLabel(req.Label)
@@ -174,6 +213,14 @@ func (d devService) accounts(now time.Time) []devAccount {
 	for i := range accounts {
 		if label, ok := d.renames.labels[accounts[i].usage.AccountID]; ok {
 			accounts[i].usage.Label = label
+		}
+		if d.renames.resumed[accounts[i].usage.AccountID] {
+			accounts[i].usage.Cause = ""
+			for j := range accounts[i].usage.Windows {
+				if accounts[i].usage.Windows[j].UsedPercent >= 100 {
+					accounts[i].usage.Windows[j].UsedPercent = 0
+				}
+			}
 		}
 	}
 	return accounts

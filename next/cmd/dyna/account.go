@@ -74,6 +74,14 @@ func accountCommand(get func() client) *cobra.Command {
 	limit.Flags().StringVar(&rooms, "rooms", "", "rooms served, or all")
 	limit.Flags().StringVar(&prefer, "prefer", "", "rooms that prefer this account, or none")
 	root.AddCommand(limit)
+	root.AddCommand(&cobra.Command{Use: "resume ACCOUNT", Short: "Clear a paused or limited account's cooldown and try it again", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		a, err := findAccount(cmd, get(), args[0])
+		if err != nil {
+			return err
+		}
+		_, err = get().AccountsResume(cmd.Context(), contract.AccountsResumeRequest{AccountID: a.ID})
+		return err
+	}})
 	return root
 }
 
@@ -161,6 +169,10 @@ func (c *socketClient) AccountsQuota(ctx context.Context, q contract.AccountsQuo
 
 func (c *socketClient) AccountsSetLimits(ctx context.Context, q contract.AccountsSetLimitsRequest) (contract.AccountsSetLimitsResponse, error) {
 	return call[contract.AccountsSetLimitsRequest, contract.AccountsSetLimitsResponse](ctx, c, contract.MethodAccountsSetLimits, q)
+}
+
+func (c *socketClient) AccountsResume(ctx context.Context, q contract.AccountsResumeRequest) (contract.AccountsResumeResponse, error) {
+	return call[contract.AccountsResumeRequest, contract.AccountsResumeResponse](ctx, c, contract.MethodAccountsResume, q)
 }
 
 func (c *socketClient) SessionSetAccount(ctx context.Context, q contract.SessionSetAccountRequest) (contract.SessionSetAccountResponse, error) {

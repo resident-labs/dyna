@@ -66,6 +66,7 @@ const (
 	MethodAccountsRemove          Method = "accounts.remove"
 	MethodAccountsSetLimits       Method = "accounts.set_limits"
 	MethodAccountsRename          Method = "accounts.rename"
+	MethodAccountsResume          Method = "accounts.resume"
 	MethodProfileSet              Method = "profile.set"
 	MethodProfileRemove           Method = "profile.remove"
 	MethodProfileList             Method = "profile.list"

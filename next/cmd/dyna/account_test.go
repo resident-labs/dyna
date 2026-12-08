@@ -19,6 +19,9 @@ func (f *fakeClient) AccountsQuota(context.Context, contract.AccountsQuotaReques
 func (f *fakeClient) AccountsSetLimits(context.Context, contract.AccountsSetLimitsRequest) (contract.AccountsSetLimitsResponse, error) {
 	return contract.AccountsSetLimitsResponse{}, nil
 }
+func (f *fakeClient) AccountsResume(context.Context, contract.AccountsResumeRequest) (contract.AccountsResumeResponse, error) {
+	return contract.AccountsResumeResponse{}, nil
+}
 func (f *fakeClient) SessionSetAccount(context.Context, contract.SessionSetAccountRequest) (contract.SessionSetAccountResponse, error) {
 	return contract.SessionSetAccountResponse{}, nil
 }
@@ -58,6 +61,7 @@ func TestAccountAndAddonRequests(t *testing.T) {
 		{accountCommand(func() client { return c }), []string{"list"}, "/v1/accounts.list {}"},
 		{accountCommand(func() client { return c }), []string{"quota"}, "/v1/accounts.quota {}"},
 		{accountCommand(func() client { return c }), []string{"limit", "primary", "--rooms", "all", "--prefer", "none"}, `/v1/accounts.set_limits {"accountId":"acc","rooms":null,"preferred":null}`},
+		{accountCommand(func() client { return c }), []string{"resume", "primary"}, `/v1/accounts.resume {"accountId":"acc"}`},
 		{setAccountCommand(func() client { return c }), []string{"ses", "primary"}, `/v1/session.set_account {"session":"ses","account":"acc"}`},
 		{setAccountCommand(func() client { return c }), []string{"ses", "auto"}, `/v1/session.set_account {"session":"ses"}`},
 		{addonCommand(func() client { return c }), []string{"set", "skill", "test", "--room", "r", "--enabled", "off", "--root-only", "on"}, `/v1/addon.set_root_only {"kind":"skill","name":"test","room":"r","rootOnly":true}`},

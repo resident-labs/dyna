@@ -210,3 +210,42 @@ func TestDynaClaudeForbiddenStillQuarantines(t *testing.T) {
 		t.Fatalf("403 quarantine was weakened: error=%v, calls=%v", err, exec.ExecuteCalls())
 	}
 }
+
+func TestDynaCredentialPauseAndInvalidateQuotaReading(t *testing.T) {
+	now := time.Now()
+	until := now.Add(30 * time.Minute)
+	auth := &Auth{
+		ID:             "cred-1",
+		Provider:       "claude",
+		Status:         StatusActive,
+		Unavailable:    true,
+		NextRetryAfter: until,
+		Quota:          QuotaState{Exceeded: true, Reason: "credential_quota", NextRecoverAt: until},
+	}
+	reason, gotUntil, paused := DynaCredentialPause(auth, now)
+	if !paused || reason != "cooldown" || !gotUntil.Equal(until) {
+		t.Fatalf("DynaCredentialPause = (%q, %v, %v)", reason, gotUntil, paused)
+	}
+	auth.Disabled = true
+	if _, _, paused := DynaCredentialPause(auth, now); paused {
+		t.Fatal("disabled auth should not report paused")
+	}
+
+	m, _ := newDynaQuotaManager(t, "spent")
+	var invalidated string
+	m.SetQuotaRefresher(nil, func(authID string, _ uint64) { invalidated = authID })
+	m.PublishQuotaReading("spent", QuotaResetHint{
+		ObservedAt: now,
+		Windows:    []QuotaResetWindow{{Seconds: 604800, UsedPercent: 100, ResetAt: now.Add(24 * time.Hour)}},
+	})
+	if spent, _ := m.quotaBoard.dynaSpent(m.auths["spent"], dynaOpusModel, now); !spent {
+		t.Fatal("expected spent reading before invalidate")
+	}
+	m.InvalidateQuotaReading("spent")
+	if invalidated != "spent" {
+		t.Fatalf("invalidated = %q, want spent", invalidated)
+	}
+	if spent, _ := m.quotaBoard.dynaSpent(m.auths["spent"], dynaOpusModel, now); spent {
+		t.Fatal("expected spent reading to be cleared after InvalidateQuotaReading")
+	}
+}

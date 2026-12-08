@@ -80,6 +80,9 @@ type DynaCredential struct {
 	SignInBy *time.Time `json:"sign_in_by,omitempty"`
 	// RenewalError is the last failed renewal, without secrets.
 	RenewalError *DynaRenewalError `json:"renewal_error,omitempty"`
+	// LimitedUntil and PauseReason report a live non-terminal cooldown or availability block.
+	LimitedUntil *time.Time `json:"limited_until,omitempty"`
+	PauseReason  string     `json:"pause_reason,omitempty"`
 }
 
 // DynaRenewalError is a credential's last failed renewal as the proxy classified and sanitized it.
@@ -110,6 +113,15 @@ func (s *Service) DynaCredentials() []DynaCredential {
 				credential.RenewalError.At = &auth.RenewalEventAt
 			}
 		}
+		if credential.State != DynaAuthSignInNeeded && credential.State != DynaAuthExpired {
+			if reason, until, paused := coreauth.DynaCredentialPause(auth, now); paused {
+				credential.PauseReason = reason
+				if !until.IsZero() {
+					u := until.UTC()
+					credential.LimitedUntil = &u
+				}
+			}
+		}
 		if name := auth.Attributes[DynaDisplayNameAttribute]; name != "" {
 			credential.DisplayName, credential.BaseURL = name, auth.Attributes["base_url"]
 		}
@@ -136,6 +148,20 @@ func dynaCredentialState(auth *coreauth.Auth, now time.Time) DynaAuthState {
 		return DynaAuthConnected
 	}
 	return DynaAuthUnknown
+}
+
+// ResetDynaCredential clears runtime quota/cooldown state and invalidates any cached
+// usage reading for id, without altering tokens or terminal sign-in failures.
+func (s *Service) ResetDynaCredential(ctx context.Context, id string) error {
+	updated, _, err := s.coreManager.ResetQuota(ctx, id)
+	if err != nil {
+		return err
+	}
+	if updated == nil {
+		return errors.New("credential unavailable")
+	}
+	s.coreManager.InvalidateQuotaReading(id)
+	return nil
 }
 
 // DeleteDynaCredential removes a durable credential and its runtime registration.

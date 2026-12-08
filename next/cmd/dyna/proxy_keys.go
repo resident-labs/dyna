@@ -242,6 +242,20 @@ func proxyKeyRoutes(router *gin.Engine, service **cliproxy.Service, credentials 
 		}
 		c.JSON(http.StatusOK, gin.H{"status": "ok"})
 	})
+	dyna.POST("/credentials/resume", func(c *gin.Context) {
+		var req struct {
+			ID string `json:"id"`
+		}
+		if c.ShouldBindJSON(&req) != nil || req.ID == "" {
+			c.Status(http.StatusBadRequest)
+			return
+		}
+		if (*service).ResetDynaCredential(c.Request.Context(), req.ID) != nil {
+			c.Status(http.StatusServiceUnavailable)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"status": "ok"})
+	})
 	dyna.POST("/credentials/remove", func(c *gin.Context) {
 		var req struct {
 			ID string `json:"id"`

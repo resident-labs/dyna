@@ -129,3 +129,95 @@ func TestOAuthImportRejectsSession(t *testing.T) {
 		t.Fatal("session was not denied")
 	}
 }
+
+func TestAccountsResumeClearsProxyCooldownAndRefusesSignedOut(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.SaveProxyAuth(ctx, store.ProxyAuth{ID: "proxy-ok", Provider: "claude", Record: []byte(`{}`)}, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.BindAccount(ctx, "acc-ok", "proxy-ok", contract.ProviderAnthropic, "Active"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveProxyAuth(ctx, store.ProxyAuth{ID: "proxy-out", Provider: "claude", Record: []byte(`{}`)}, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.BindAccount(ctx, "acc-out", "proxy-out", contract.ProviderAnthropic, "Expired"); err != nil {
+		t.Fatal(err)
+	}
+	proxy, err := model.NewProxy(t.TempDir(), t.TempDir(), "invented-management-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	until := time.Now().Add(48 * time.Hour).UTC().Truncate(time.Second)
+	var resumedID string
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/dyna/credentials":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"credentials": []map[string]any{
+					{"id": "proxy-ok", "auth_index": "idx-ok", "provider": "claude", "state": "connected", "limited_until": until.Format(time.RFC3339), "pause_reason": "cooldown"},
+					{"id": "proxy-out", "auth_index": "idx-out", "provider": "claude", "state": "sign_in_expired"},
+				},
+			})
+		case "/dyna/credentials/resume":
+			var req struct {
+				ID string `json:"id"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			resumedID = req.ID
+			_, _ = w.Write([]byte(`{"status":"ok"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})}
+	go func() { _ = server.Serve(proxy.Listener) }()
+	defer server.Close()
+
+	core := New(st, nil, nil, time.Now)
+	actions := NewAccountActions(core, proxy.Connections("invented-management-key", st, time.Now), proxy.Quotas("invented-management-key", st, time.Now))
+	if err := core.ConfigureOperations(ctx, map[contract.OpKind]approve.Entry{"accounts.action": actions.Entry()}, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	owner := contract.Principal{Kind: contract.PrincipalOwner}
+
+	listed, problem := actions.AccountsList(ctx, owner, contract.AccountsListRequest{})
+	if problem != nil {
+		t.Fatal(problem)
+	}
+	var found bool
+	for _, a := range listed.Accounts {
+		if a.ID == "acc-ok" {
+			found = true
+			if a.PauseReason != "cooldown" || a.LimitedUntil == nil || !a.LimitedUntil.Equal(until) {
+				t.Fatalf("unexpected pause metadata: %+v", a)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("acc-ok not listed")
+	}
+
+	if _, problem := actions.AccountsResume(ctx, contract.Principal{Kind: contract.PrincipalSession}, contract.AccountsResumeRequest{AccountID: "acc-ok"}); problem == nil || problem.Code != contract.ErrForbidden {
+		t.Fatalf("session not rejected: %v", problem)
+	}
+	if _, problem := actions.AccountsResume(ctx, owner, contract.AccountsResumeRequest{AccountID: "missing"}); problem == nil || problem.Code != contract.ErrNotFound {
+		t.Fatalf("missing not 404: %v", problem)
+	}
+	if _, problem := actions.AccountsResume(ctx, owner, contract.AccountsResumeRequest{AccountID: "acc-out"}); problem == nil || problem.Code != contract.ErrConflict {
+		t.Fatalf("signed-out not rejected with conflict: %v", problem)
+	}
+	if resumedID != "" {
+		t.Fatalf("signed-out account called proxy resume: %q", resumedID)
+	}
+	if _, problem := actions.AccountsResume(ctx, owner, contract.AccountsResumeRequest{AccountID: "acc-ok"}); problem != nil {
+		t.Fatalf("resume failed: %v", problem)
+	}
+	if resumedID != "proxy-ok" {
+		t.Fatalf("resumedID = %q, want proxy-ok", resumedID)
+	}
+}

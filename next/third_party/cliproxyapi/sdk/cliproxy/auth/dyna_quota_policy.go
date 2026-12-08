@@ -89,3 +89,49 @@ func IsDynaTerminalQuota(err error) bool {
 	var spent *dynaQuotaSpentError
 	return errors.As(err, &exhausted) || errors.As(err, &spent)
 }
+
+// DynaCredentialPause reports whether a credential is currently paused by a
+// non-terminal cooldown or availability block (not disabled or signed out).
+func DynaCredentialPause(auth *Auth, now time.Time) (reason string, until time.Time, paused bool) {
+	if auth == nil || hasUnauthorizedAuthFailure(auth) {
+		return "", time.Time{}, false
+	}
+	blocked, block, next := isAuthBlockedForModel(auth, "", now)
+	if !blocked || block == blockReasonDisabled {
+		return "", time.Time{}, false
+	}
+	switch {
+	case auth.LastError != nil && auth.LastError.Code == ErrorCodeInsufficientBalance:
+		reason = ErrorCodeInsufficientBalance
+	case block == blockReasonCooldown:
+		reason = "cooldown"
+	default:
+		reason = "unavailable"
+	}
+	return reason, next, true
+}
+
+// InvalidateQuotaReading drops the cached usage hint and read cache for authID
+// so the next pick or usage read checks the provider fresh.
+func (m *Manager) InvalidateQuotaReading(authID string) {
+	if m == nil {
+		return
+	}
+	m.mu.RLock()
+	auth := m.auths[authID]
+	if auth == nil {
+		m.mu.RUnlock()
+		return
+	}
+	epoch := auth.RegistrationEpoch
+	m.mu.RUnlock()
+	board := &m.quotaBoard
+	board.mu.Lock()
+	if hint, ok := board.hints[authID]; ok && hint.registrationEpoch == epoch {
+		delete(board.hints, authID)
+	}
+	if board.invalidate != nil {
+		board.invalidate(authID, epoch)
+	}
+	board.mu.Unlock()
+}
