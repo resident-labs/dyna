@@ -7,7 +7,7 @@
   import { hue } from "../identity.ts";
   import { paths } from "./Icon.svelte";
   // The open room's sessions as id by name, and how a link to one opens: inside the app, like any session link.
-  export type MentionLinks = { room: string; sessions: ReadonlyMap<string, string>; defaultRepo?: () => string | undefined; open: (event: MouseEvent, href: string) => void };
+  export type MentionLinks = { room: string; sessions: ReadonlyMap<string, string>; open: (event: MouseEvent, href: string) => void };
   import type { MessageSource } from "../shared.ts";
   export const [pathLinks, setPathLinks] = createContext<(path: string, source: MessageSource) => void>();
   export const [mentionLinks, setMentionLinks] = createContext<() => MentionLinks>();
@@ -61,7 +61,7 @@
   let mentioned = $derived(parts.length === 1 ? parts[0] : showMentions(parts, links().room, mentions ? links().sessions : new Map()));
   let html = $derived(showTextLinks(mentioned, {
     room: source ? links().room : undefined,
-    defaultRepo: references ? () => links().defaultRepo?.() : undefined,
+    references,
   }));
   let container: HTMLDivElement;
   $effect(() => {

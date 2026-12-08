@@ -124,9 +124,6 @@ export class RoomStore {
   private closed = false;
   private changed = () => {};
   private subscribe = createSubscriber(update => { this.changed = update; });
-  private repository?: string;
-  private repoRead?: Promise<void>;
-  get defaultRepo(): string | undefined { this.subscribe(); return this.repository; }
 
   readonly room: string;
   private readonly connect: StreamSubscribe;
@@ -211,12 +208,6 @@ export class RoomStore {
     await this.opening.then(() => { this.loaded = true; }, (error: unknown) => { this.failure = error; });
     this.changed();
     if (this.closed || !this.loaded) return;
-    // A missing repository only leaves bare references unlinked; it never holds up the room.
-    this.repoRead ??= call("room.repos", { room: this.room }).then(({ repos }) => {
-      if (this.closed) return;
-      this.repository = repos?.find(repo => repo.default)?.repo;
-      this.changed();
-    }, () => {});
     void this.loadPRs();
     this.stopStream = this.connect(this.room, () => this.head, event => this.apply(event), undefined, undefined, (reconnect = false) => {
       if (this.closed) return;

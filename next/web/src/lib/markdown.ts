@@ -76,24 +76,22 @@ export function renderOnce(render: (text: string) => string): (text: string) => 
 }
 
 // Marked already links normal URLs. Also skip URL text inside inline code, where Marked leaves it alone.
-const references = /(?:[a-z][a-z0-9+.-]*:\/\/|www\.)[^\s<>"'`]+|(?<![\p{L}\p{M}\p{N}_./@&#-])(?:([a-z0-9][a-z0-9-]{0,38}\/[a-z0-9_.-]+))?#(\d+)(?![\p{L}\p{M}\p{N}_])/giu;
+const references = /(?:[a-z][a-z0-9+.-]*:\/\/|www\.)[^\s<>"'`]+|(?<![\p{L}\p{M}\p{N}_./@&#-])([a-z0-9][a-z0-9-]{0,38}\/[a-z0-9_.-]+)#(\d+)(?![\p{L}\p{M}\p{N}_])/giu;
 
 type TextLink = { start: number; text: string; href: string; path?: string };
 
-export function githubReferences(text: string, defaultRepo?: string): TextLink[] {
+export function githubReferences(text: string): TextLink[] {
   return [...text.matchAll(references)].flatMap(match => {
-    const [label, qualified, number] = match;
-    const repo = qualified ?? defaultRepo;
-    if (!number || !repo || qualified?.endsWith("/.") || qualified?.endsWith("/..")) return [];
+    const [label, repo, number] = match;
+    if (!repo || !number || repo.endsWith("/.") || repo.endsWith("/..")) return [];
     return [{ start: match.index, text: label, href: `https://github.com/${repo}/issues/${number}` }];
   });
 }
 
 // Link only text nodes after sanitizing, including inline code but never code blocks or existing links.
-export function showTextLinks(html: string, { room, defaultRepo }: { room?: string; defaultRepo?: () => string | undefined }): string {
-  const linkReferences = defaultRepo && /#\d/.test(html);
+export function showTextLinks(html: string, { room, references }: { room?: string; references?: boolean }): string {
+  const linkReferences = Boolean(references && /#\d/.test(html));
   if (!room && !linkReferences) return html;
-  const repo = linkReferences ? defaultRepo() : undefined;
   const template = document.createElement("template");
   template.innerHTML = html;
   const walker = document.createTreeWalker(template.content, NodeFilter.SHOW_TEXT);
@@ -104,7 +102,7 @@ export function showTextLinks(html: string, { room, defaultRepo }: { room?: stri
     const text = node.data;
     const matches: TextLink[] = [
       ...(room ? sharedPaths(text).map(match => ({ ...match, href: sharedURL(room, match.path) })) : []),
-      ...(linkReferences ? githubReferences(text, repo) : []),
+      ...(linkReferences ? githubReferences(text) : []),
     ].sort((a, b) => a.start - b.start);
     if (!matches.length) continue;
     const replacement = document.createDocumentFragment();
