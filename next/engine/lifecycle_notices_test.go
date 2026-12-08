@@ -101,6 +101,9 @@ func TestSessionListPagesForASession(t *testing.T) {
 
 func TestTurnWithNothingOwedIsNotSilent(t *testing.T) {
 	r := newGoalRig(t)
+	if _, e := r.s.GoalItem(r.ctx, asSession(r.child), contract.GoalItemRequest{Goal: "g1", Text: "port step"}); e != nil {
+		t.Fatal(e)
+	}
 	r.turn(r.child, "working on it")
 	r.turn(r.lead, "good")
 	r.notice(r.child) // an FYI that owes no reply

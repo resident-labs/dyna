@@ -138,7 +138,7 @@ func (s *Store) readCheckinRoom(ctx context.Context, tx *sql.Tx, id contract.Roo
 	}
 	for id, items := range held {
 		session := bySession[id]
-		session.Jobs, session.Blocked = items.Count(contract.ResponsibilityShellJob), items.Blocked()
+		session.Jobs, session.PRs, session.Blocked = items.Count(contract.ResponsibilityShellJob), items.Count(contract.ResponsibilityPR), items.Blocked()
 		session.Asking = items.Count(contract.ResponsibilityQuestion) > 0
 	}
 	goals, err := tx.QueryContext(ctx, checkinGoals, id)
@@ -158,9 +158,9 @@ func (s *Store) readCheckinRoom(ctx context.Context, tx *sql.Tx, id contract.Roo
 		if s == nil {
 			continue
 		}
-		// Report the oldest goal that still needs attention, so a settled standing
-		// goal cannot hide another held goal's work. Keep the first if all are settled.
-		if s.Goal == "" || s.Total > 0 && s.Open == 0 && (total == 0 || open > 0) {
+		// Report the oldest goal with open checklist items, so a standing or
+		// settled goal cannot hide another held goal's open work. Keep the first if none has open items.
+		if s.Goal == "" || s.Open == 0 && open > 0 {
 			s.Goal, s.Text, s.Open, s.Total = goalID(number), text, open, total
 		}
 		if at := time.UnixMilli(updated); at.After(s.Progress) {

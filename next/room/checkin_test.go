@@ -18,7 +18,7 @@ func family() []CheckinSession {
 		return CheckinSession{ID: id, Parent: parent, Name: string(id), Box: contract.BoxReady, Last: ago(24 * time.Hour)}
 	}
 	child := ready("child", "lead")
-	child.Goal, child.Text = "g1", "ship"
+	child.Goal, child.Text, child.Total, child.Open = "g1", "ship", 1, 1
 	return []CheckinSession{ready("root", ""), ready("lead", "root"), child}
 }
 
@@ -41,12 +41,22 @@ func TestPlanCheckins(t *testing.T) {
 	}{
 		{"idle goes to the parent", func([]CheckinSession) {}, []contract.SessionID{"lead"}},
 		{"no goal", func(s []CheckinSession) { childOf(s).Goal = "" }, nil},
-		{"settled checklist", func(s []CheckinSession) { childOf(s).Total = 2 }, nil},
+		{"settled checklist", func(s []CheckinSession) { c := childOf(s); c.Total, c.Open = 2, 0 }, nil},
+		{"standing session with no checklist", func(s []CheckinSession) { c := childOf(s); c.Total, c.Open = 0, 0 }, nil},
+		{"standing session with silent turn", func(s []CheckinSession) {
+			c := childOf(s)
+			c.Total, c.Open, c.Last, c.Silent = 0, 0, ago(time.Second), true
+		}, []contract.SessionID{"lead"}},
 		{"one open item", func(s []CheckinSession) { c := childOf(s); c.Total, c.Open = 3, 1 }, []contract.SessionID{"lead"}},
-		{"blocked with real work", func(s []CheckinSession) {
+		{"waiting on tracked PR", func(s []CheckinSession) { childOf(s).PRs = 1 }, nil},
+		{"failed turn with tracked PR still escalates", func(s []CheckinSession) {
+			c := childOf(s)
+			c.PRs, c.Failed = 1, true
+		}, []contract.SessionID{"lead"}},
+		{"waiting on operation with open work", func(s []CheckinSession) {
 			c := childOf(s)
 			c.Total, c.Open, c.Waiting = 3, 1, ago(time.Hour)
-		}, []contract.SessionID{"lead"}},
+		}, nil},
 		{"closing", func(s []CheckinSession) { childOf(s).Closing = true }, nil},
 		{"not idle long enough", func(s []CheckinSession) { childOf(s).Last = ago(CheckinIdle - time.Second) }, nil},
 		{"recent goal progress", func(s []CheckinSession) { childOf(s).Progress = ago(time.Minute) }, nil},
@@ -87,7 +97,7 @@ func TestPlanCheckins(t *testing.T) {
 			c := childOf(s)
 			c.Box, c.BoxChanged = contract.BoxPending, ago(CheckinStuck)
 		}, []contract.SessionID{"lead"}},
-		{"waiting on an operation", func(s []CheckinSession) { childOf(s).Waiting = ago(time.Hour) }, []contract.SessionID{"lead"}},
+		{"waiting on an operation", func(s []CheckinSession) { childOf(s).Waiting = ago(time.Hour) }, nil},
 		{"parent rate limited", func(s []CheckinSession) { leadOf(s).Reported = ago(CheckinInterval - time.Second) }, nil},
 		{"parent has not read the last one", func(s []CheckinSession) {
 			l := leadOf(s)
@@ -138,7 +148,7 @@ func TestPlanCheckinsExcusesOnlyWorkBelow(t *testing.T) {
 	child := childOf(sessions)
 	child.Goal = ""
 	lead := leadOf(sessions)
-	lead.Goal, lead.Text = "g2", "lead"
+	lead.Goal, lead.Text, lead.Total, lead.Open = "g2", "lead", 1, 1
 	child.Turn, child.Last = true, ago(time.Minute)
 	if got := PlanCheckins(sessions, checkinNow); len(got) != 0 {
 		t.Fatalf("a lead with a working child stalled: %+v", got)
@@ -155,7 +165,7 @@ func TestPlanCheckinsOnlyABlockedQuestionExcusesAncestors(t *testing.T) {
 	child := childOf(sessions)
 	child.Goal = ""
 	lead := leadOf(sessions)
-	lead.Goal, lead.Text = "g2", "lead"
+	lead.Goal, lead.Text, lead.Total, lead.Open = "g2", "lead", 1, 1
 	child.Asking = true
 	got := PlanCheckins(sessions, checkinNow)
 	if len(got) != 1 || got[0].To != "root" || got[0].Children[0].Session != "lead" {
@@ -181,7 +191,7 @@ func TestPlanCheckinsMentionsAnOpenQuestion(t *testing.T) {
 
 func TestPlanCheckinsGroupsOneReportStalestFirst(t *testing.T) {
 	sessions := family()
-	sessions = append(sessions, CheckinSession{ID: "older", Parent: "lead", Name: "older", Box: contract.BoxStopped, Last: ago(48 * time.Hour), Goal: "g2", Text: "older"})
+	sessions = append(sessions, CheckinSession{ID: "older", Parent: "lead", Name: "older", Box: contract.BoxStopped, Last: ago(48 * time.Hour), Goal: "g2", Text: "older", Total: 1, Open: 1})
 	got := PlanCheckins(sessions, checkinNow)
 	if len(got) != 1 || len(got[0].Children) != 2 || got[0].Children[0].Session != "older" || got[0].Children[0].State != contract.CheckinStopped || got[0].Told["child"] != 1 {
 		t.Fatalf("plans %+v", got)
