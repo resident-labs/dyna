@@ -2,8 +2,6 @@ package podman
 
 import (
 	"bytes"
-	"github.com/resident-labs/dyna/box"
-	"github.com/resident-labs/dyna/contract"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,7 +11,11 @@ import (
 	"time"
 )
 
-const tokenSentinel = "SENTINEL-NEW-TOKEN-5d1e"
+const (
+	tokenSentinel    = "SENTINEL-NEW-TOKEN-5d1e"
+	testAgyBinary    = "/test/agy/antigravity"
+	testAgyGeminiDir = "/test/agy/account"
+)
 
 // useFolder is an agy folder with an old token and a conversation.
 func useFolder(t *testing.T) string {
@@ -29,7 +31,7 @@ func twice(token string) []byte { return []byte(token + token) }
 // An install replaces the token and nothing else, and the live token it replaces is copied nowhere.
 func TestInstallSwapsComparesAndLeavesTheRest(t *testing.T) {
 	dir := useFolder(t)
-	out, err := shell(t, twice(tokenSentinel), agyInstallScript, dir, "23", box.AgyBinary, contract.AgyGeminiDir)
+	out, err := shell(t, twice(tokenSentinel), agyInstallScript, dir, "23", testAgyBinary, testAgyGeminiDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +60,7 @@ func TestInstallSwapsComparesAndLeavesTheRest(t *testing.T) {
 
 func TestInstallChangesNothingOnAShortStreamOrAMissingFolder(t *testing.T) {
 	dir := useFolder(t)
-	_, err := shell(t, []byte("SHORT"), agyInstallScript, dir, "23", box.AgyBinary, contract.AgyGeminiDir)
+	_, err := shell(t, []byte("SHORT"), agyInstallScript, dir, "23", testAgyBinary, testAgyGeminiDir)
 	if exitCode(err) != agyInstallExitSize {
 		t.Fatalf("short stream: %v", err)
 	}
@@ -68,14 +70,14 @@ func TestInstallChangesNothingOnAShortStreamOrAMissingFolder(t *testing.T) {
 	if left, _ := filepath.Glob(dir + "/accounts/main/antigravity-acp/.dyna-token.*"); len(left) != 0 {
 		t.Fatalf("temporary left: %v", left)
 	}
-	_, err = shell(t, twice(tokenSentinel), agyInstallScript, t.TempDir(), "23", box.AgyBinary, contract.AgyGeminiDir)
+	_, err = shell(t, twice(tokenSentinel), agyInstallScript, t.TempDir(), "23", testAgyBinary, testAgyGeminiDir)
 	if exitCode(err) != agyInstallExitNone {
 		t.Fatalf("host with no account folder: %v", err)
 	}
 	// A host with the folder and no token yet gets it.
 	bare := t.TempDir()
 	os.MkdirAll(bare+"/accounts/main/antigravity-acp", 0o700)
-	if _, err = shell(t, twice(tokenSentinel), agyInstallScript, bare, "23", box.AgyBinary, contract.AgyGeminiDir); err != nil {
+	if _, err = shell(t, twice(tokenSentinel), agyInstallScript, bare, "23", testAgyBinary, testAgyGeminiDir); err != nil {
 		t.Fatalf("no current token: %v", err)
 	}
 	if got, _ := os.ReadFile(bare + "/" + agyTokenRel); string(got) != tokenSentinel {
@@ -85,7 +87,7 @@ func TestInstallChangesNothingOnAShortStreamOrAMissingFolder(t *testing.T) {
 
 func TestInstallFailsWhenTheSecondCopyDiffers(t *testing.T) {
 	dir := useFolder(t)
-	_, err := shell(t, []byte(tokenSentinel+"SENTINEL-OTHER-TOKEN-5d1"), agyInstallScript, dir, "23", box.AgyBinary, contract.AgyGeminiDir)
+	_, err := shell(t, []byte(tokenSentinel+"SENTINEL-OTHER-TOKEN-5d1"), agyInstallScript, dir, "23", testAgyBinary, testAgyGeminiDir)
 	if exitCode(err) != agyInstallExitCheck {
 		t.Fatalf("a differing second copy: %v", err)
 	}
@@ -107,17 +109,17 @@ func TestInstallEndsOnlyTheBoxesAgyServer(t *testing.T) {
 		t.Cleanup(func() { syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); cmd.Wait() })
 		return cmd
 	}
-	serverNew := start(box.AgyBinary, "acp", "--gemini-dir", contract.AgyGeminiDir, "--app-data-dir", "antigravity-acp", "--include-default-customizations=false", "--disable-telemetry")
-	serverOld := start(box.AgyBinary, "acp", "--gemini-dir", contract.AgyGeminiDir, "--app-data-dir", "antigravity-acp")
+	serverNew := start(testAgyBinary, "acp", "--gemini-dir", testAgyGeminiDir, "--app-data-dir", "antigravity-acp", "--include-default-customizations=false", "--disable-telemetry")
+	serverOld := start(testAgyBinary, "acp", "--gemini-dir", testAgyGeminiDir, "--app-data-dir", "antigravity-acp")
 	survivors := map[string]*exec.Cmd{
-		"login":         start(box.AgyBinary, "acp", "--login", "--gemini-dir", "/data/agy/login-abc", "--app-data-dir", "antigravity-acp", "--include-default-customizations=false", "--disable-telemetry"),
+		"login":         start(testAgyBinary, "acp", "--login", "--gemini-dir", "/data/agy/login-abc", "--app-data-dir", "antigravity-acp", "--include-default-customizations=false", "--disable-telemetry"),
 		"login on host": start("/data/agy/antigravity", "acp", "--login", "--gemini-dir", "/data/agy/login-def", "--app-data-dir", "antigravity-acp"),
-		"other account": start(box.AgyBinary, "acp", "--gemini-dir", "/opt/agy/other", "--app-data-dir", "antigravity-acp", "--include-default-customizations=false", "--disable-telemetry"),
-		"extra flag":    start(box.AgyBinary, "acp", "--gemini-dir", contract.AgyGeminiDir, "--app-data-dir", "antigravity-acp", "--login"),
-		"text in argv":  start("/bin/sh", "-c", "sleep 60 # antigravity acp --gemini-dir "+contract.AgyGeminiDir+" --app-data-dir antigravity-acp"),
+		"other account": start(testAgyBinary, "acp", "--gemini-dir", "/test/agy/other", "--app-data-dir", "antigravity-acp", "--include-default-customizations=false", "--disable-telemetry"),
+		"extra flag":    start(testAgyBinary, "acp", "--gemini-dir", testAgyGeminiDir, "--app-data-dir", "antigravity-acp", "--login"),
+		"text in argv":  start("/bin/sh", "-c", "sleep 60 # antigravity acp --gemini-dir "+testAgyGeminiDir+" --app-data-dir antigravity-acp"),
 	}
 	time.Sleep(300 * time.Millisecond) // the shells have exec'd: their command lines are what the script reads
-	out, err := shell(t, twice(tokenSentinel), agyInstallScript, dir, "23", box.AgyBinary, contract.AgyGeminiDir)
+	out, err := shell(t, twice(tokenSentinel), agyInstallScript, dir, "23", testAgyBinary, testAgyGeminiDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +158,7 @@ func TestInstallWaitsForTheSeedsLock(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() {
-		_, err := shell(t, twice(tokenSentinel), agyInstallScript, dir, "23", box.AgyBinary, contract.AgyGeminiDir)
+		_, err := shell(t, twice(tokenSentinel), agyInstallScript, dir, "23", testAgyBinary, testAgyGeminiDir)
 		done <- err
 	}()
 	select {
@@ -183,7 +185,7 @@ func TestInstallWaitsForTheSeedsLock(t *testing.T) {
 func TestInstallDoesNothingWhenTheHostHasTheTokenAlready(t *testing.T) {
 	dir := useFolder(t)
 	write(t, dir+"/"+agyTokenRel, tokenSentinel, 0o600)
-	out, err := shell(t, twice(tokenSentinel), agyInstallScript, dir, "23", box.AgyBinary, contract.AgyGeminiDir)
+	out, err := shell(t, twice(tokenSentinel), agyInstallScript, dir, "23", testAgyBinary, testAgyGeminiDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,7 +216,7 @@ func TestInstallComparesAfterTheLockSoALateFinishedSwapIsLeftAlone(t *testing.T)
 	}
 	done := make(chan result, 1)
 	go func() {
-		out, err := shell(t, twice(tokenSentinel), agyInstallScript, dir, "23", box.AgyBinary, contract.AgyGeminiDir)
+		out, err := shell(t, twice(tokenSentinel), agyInstallScript, dir, "23", testAgyBinary, testAgyGeminiDir)
 		done <- result{out, err}
 	}()
 	select {
@@ -239,7 +241,7 @@ func TestInstallFailsWhenAnAgyServerSurvivesTheKill(t *testing.T) {
 	dir := useFolder(t)
 	work := t.TempDir()
 	write(t, work+"/acp", "sleep 60\n", 0o644)
-	cmd := &exec.Cmd{Path: "/bin/sh", Args: []string{box.AgyBinary, "acp", "--gemini-dir", contract.AgyGeminiDir, "--app-data-dir", "antigravity-acp"}, Dir: work}
+	cmd := &exec.Cmd{Path: "/bin/sh", Args: []string{testAgyBinary, "acp", "--gemini-dir", testAgyGeminiDir, "--app-data-dir", "antigravity-acp"}, Dir: work}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -247,7 +249,7 @@ func TestInstallFailsWhenAnAgyServerSurvivesTheKill(t *testing.T) {
 	t.Cleanup(func() { syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); cmd.Wait() })
 	time.Sleep(300 * time.Millisecond)
 	t.Setenv("DYNA_AGY_KILL", "true")
-	_, err := shell(t, twice(tokenSentinel), agyInstallScript, dir, "23", box.AgyBinary, contract.AgyGeminiDir)
+	_, err := shell(t, twice(tokenSentinel), agyInstallScript, dir, "23", testAgyBinary, testAgyGeminiDir)
 	if exitCode(err) != agyInstallExitKill {
 		t.Fatalf("a surviving server: %v", err)
 	}
@@ -299,7 +301,7 @@ func TestInstallRefusesALinkedTokenOrFolder(t *testing.T) {
 			os.Symlink(elsewhere, dir+"/accounts")
 			outside = elsewhere + "/main/antigravity-acp/antigravity-oauth-token"
 		}
-		_, err := shell(t, twice(tokenSentinel), agyInstallScript, dir, "23", box.AgyBinary, contract.AgyGeminiDir)
+		_, err := shell(t, twice(tokenSentinel), agyInstallScript, dir, "23", testAgyBinary, testAgyGeminiDir)
 		if exitCode(err) != agyInstallExitLink {
 			t.Fatalf("%s link: %v", what, err)
 		}
