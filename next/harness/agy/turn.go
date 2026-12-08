@@ -545,8 +545,11 @@ func (t *turn) finishPrompt(h *Harness, p *process, reason string, step *session
 		t.stopped = true
 		return
 	}
+	if step != nil && step.ReachedModel {
+		t.answered = true
+	}
 	if t.fail == nil {
-		if t.fail = outcome(reason, step, time.Now()); t.fail != nil {
+		if t.fail = outcome(reason, step, time.Now(), t.answered); t.fail != nil {
 			// A second late 404 is an ordinary failure. Any failure read from the session log, but the one answered with "continue",
 			// has the process restarted before the next turn (adapter.ts:10244, 10280).
 			t.fail.resume = t.fail.resume && !t.resumed

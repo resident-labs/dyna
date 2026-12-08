@@ -675,6 +675,28 @@ func TestNotFoundIsRetriedOnlyAfterTheModelAnswered(t *testing.T) {
 	if p := r.prompts(t); len(p) != 3 || p[2][0] != "continue" {
 		t.Fatalf("prompts = %q", p)
 	}
+	// A mid-turn steer that hits a 404 after the first prompt already answered also resumes once (T3 #46283).
+	running := make(chan struct{})
+	done := make(chan contract.TurnEnded, 1)
+	go func() {
+		r, _ := h.Start(context.Background(), "t3", []contract.TurnInput{input(3, "holdthink")}, func() { close(running) })
+		done <- r
+	}()
+	<-running
+	eventually(t, "thought before steer", func() bool {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return h.turn != nil && h.turn.answered
+	})
+	if err := h.Steer(context.Background(), input(4, "steer404")); err != nil {
+		t.Fatal(err)
+	}
+	if res := <-done; res.Outcome != contract.TurnCompleted {
+		t.Fatalf("steer 404: %+v", res)
+	}
+	if p := r.prompts(t); len(p) != 6 || p[5][0] != "continue" {
+		t.Fatalf("prompts after steer 404 = %q", p)
+	}
 }
 
 func TestInvalidThinkingSignatureBreaksTheConversation(t *testing.T) {

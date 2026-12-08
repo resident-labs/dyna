@@ -223,8 +223,9 @@ func classify(text string, now time.Time, reachedModel bool) *failure {
 }
 
 // outcome is what the session log says about a prompt that ended (T3 turnFailure): a typed refusal is a usage limit, an
-// error step is classified, anything else is no failure.
-func outcome(reason string, step *sessiondb.Step, now time.Time) *failure {
+// error step is classified, anything else is no failure. reachedModel is true when an earlier prompt in the same turn
+// already received model output (e.g. before a mid-turn steer, T3 #46283).
+func outcome(reason string, step *sessiondb.Step, now time.Time, reachedModel bool) *failure {
 	if reason == "refusal" {
 		text := ""
 		if step != nil {
@@ -235,7 +236,7 @@ func outcome(reason string, step *sessiondb.Step, now time.Time) *failure {
 	if step == nil || !step.IsError {
 		return nil
 	}
-	if f := classify(step.Error, now, step.ReachedModel); f != nil {
+	if f := classify(step.Error, now, step.ReachedModel || reachedModel); f != nil {
 		return f
 	}
 	return &failure{cause: contract.CauseHarnessFailed, message: "Antigravity stopped this turn because of an error."}
