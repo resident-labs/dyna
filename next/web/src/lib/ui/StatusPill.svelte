@@ -11,10 +11,11 @@
 </script>
 {#if count !== undefined}<span class="count" class:error aria-hidden="true">{count > 99 ? "99+" : count}</span>
 {:else}<span class="status" class:dot class:word class:error class:working={tone === "working"} class:background={tone === "background"} {title} role={dot ? "img" : undefined}
-  aria-label={dot ? title : undefined}>{#if triangle}<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3 2 20h20zM12 10v4M12 17h.01" /></svg>{:else if !word}<i></i>{/if}{#if !dot}{label}{/if}</span>{/if}
+  aria-label={dot ? title : undefined}>{#if triangle}<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3 2 20h20zM12 10v4M12 17h.01" /></svg>{:else if !word}<i></i>{/if}{#if !dot}{#if word}{label}{:else}<span class="text">{label}</span>{/if}{/if}</span>{/if}
 <style>
   .status { display: inline-flex; align-items: center; gap: 5px; flex: none; color: var(--attention); opacity: 0.9;
     font-size: 12.5px; font-weight: 500; line-height: 1.25; white-space: nowrap; }
+  .text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   /* A word sits in its muted line's text, so the line's ellipsis can cut it. */
   .word { display: inline; }
   .error { color: var(--danger); }
@@ -23,6 +24,7 @@
   .background i { background: currentColor; }
   .count { flex: none; color: var(--attention); font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
   .count.error { color: var(--danger); }
+  i, svg { flex: none; }
   i { width: 6px; height: 6px; border-radius: 50%; background: var(--attention-fill); }
   .error i, .working i { background: currentColor; }
   .dot { width: 14px; height: 14px; justify-content: center; }
