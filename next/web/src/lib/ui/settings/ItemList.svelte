@@ -190,6 +190,8 @@
   .row :global(.lines) { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.3; }
   .row :global(.title) { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 14px; font-weight: 600; }
   .row :global(.title .name) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* Let a long status pill truncate before crushing the row's label, while short pills stay whole. */
+  .row :global(.title .status:not(.dot)) { flex: 0 100 auto; min-width: min(50%, 72px); }
   .row :global(.line) { min-width: 0; color: var(--muted); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .row :global(.cell) { display: grid; place-items: center; }
   .state { display: grid; justify-items: center; align-content: center; gap: 10px; flex: 1; padding: 40px 16px; color: var(--muted); font-size: 14px; text-align: center; }
