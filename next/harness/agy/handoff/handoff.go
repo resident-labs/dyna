@@ -14,6 +14,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/harness/pig"
@@ -115,7 +117,46 @@ func historical(file string, item pig.TranscriptItem) (message, bool) {
 	default:
 		return message{}, false
 	}
+	m.text = quoteSlashCommands(m.text)
 	return m, true
+}
+
+// quoteSlashCommands inserts a word joiner after "/" in standalone slash-command tokens (such as "/compact" or "/goal") so
+// agy does not execute quoted commands in handoff history (T3 ContextHandoffDelivery.ts quoteSlashCommands). Paths with a
+// second slash are left unchanged.
+func quoteSlashCommands(text string) string {
+	if !strings.ContainsRune(text, '/') {
+		return text
+	}
+	var out strings.Builder
+	out.Grow(len(text))
+	prevSpace := true
+	for i := 0; i < len(text); {
+		r, size := utf8.DecodeRuneInString(text[i:])
+		out.WriteString(text[i : i+size])
+		if prevSpace && r == '/' {
+			rest := text[i+size:]
+			j := 0
+			hasSlash := false
+			for j < len(rest) {
+				nr, ns := utf8.DecodeRuneInString(rest[j:])
+				if unicode.IsSpace(nr) {
+					break
+				}
+				if nr == '/' {
+					hasSlash = true
+					break
+				}
+				j += ns
+			}
+			if j > 0 && !hasSlash {
+				out.WriteString("\u2060")
+			}
+		}
+		prevSpace = unicode.IsSpace(r)
+		i += size
+	}
+	return out.String()
 }
 
 func renderMessage(m message) string {

@@ -153,3 +153,18 @@ func TestHistoryThatCannotFitTheFloorIsAnError(t *testing.T) {
 		t.Fatalf("a normal budget: %v", err)
 	}
 }
+
+func TestHandoffQuotesSlashCommandsWithoutTouchingPaths(t *testing.T) {
+	path := write(t, "slash.jsonl",
+		user("u1", "1", "/compact and then /goal ship it"),
+		assistant("a1", "checked /usr/bin/env and https://example.com/path and a / b\n/clear"))
+	got, err := Build([]string{path}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"/\u2060compact and then /\u2060goal ship it", "/usr/bin/env", "https://example.com/path", "a / b\n/\u2060clear"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in:\n%s", want, got)
+		}
+	}
+}
