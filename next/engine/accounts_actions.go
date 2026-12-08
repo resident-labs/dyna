@@ -460,7 +460,7 @@ func (s *AccountActions) AccountsResume(ctx context.Context, caller contract.Pri
 		if err := s.connections.ResumeCredential(ctx, proxyID); err != nil {
 			return accountActionResult{err: err}
 		}
-		s.quotas.Clear()
+		s.quotas.ClearAccount(req.AccountID)
 		return accountActionResult{err: s.service.store.ReleaseModelRetries(ctx, time.Now())}
 	})
 	return contract.AccountsResumeResponse{}, problem
