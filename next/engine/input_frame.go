@@ -87,13 +87,17 @@ func fileSize(bytes int64) string {
 }
 
 func frameField(text string) string { return strings.NewReplacer("\r", " ", "\n", " ").Replace(text) }
-func (s *Service) replyNoneSuffix(ctx context.Context, viewer contract.SessionID) (string, error) {
+func (s *Service) replyNoneSuffix(ctx context.Context, viewer contract.SessionID, noneText string) (string, error) {
 	// A turn that ended while the session waited left a reply owed, and this turn's text may be the one that pays it.
+	// Omit the "No reply is expected/delivered" prefix when a reply is owed so the frame does not contradict itself.
 	owed, err := s.store.RepliesOwed(ctx, viewer)
 	if err != nil {
 		return "", err
 	}
 	var b strings.Builder
+	if len(owed) == 0 {
+		b.WriteString(noneText)
+	}
 	for _, reply := range owed {
 		target, err := s.framePrincipal(ctx, viewer, reply.Target)
 		if err != nil {
@@ -115,8 +119,8 @@ func (s *Service) replyNoneSuffix(ctx context.Context, viewer contract.SessionID
 
 func (s *Service) inputFrameBody(ctx context.Context, viewer contract.SessionID, event contract.Event, delivery contract.Delivery) (string, []contract.TurnFile, error) {
 	if b, ok := event.Body.(contract.ServiceMessage); ok {
-		frame := fmt.Sprintf("[Dyna] From service %s. No reply is expected.", frameField(string(b.Service)))
-		suffix, err := s.replyNoneSuffix(ctx, viewer)
+		frame := fmt.Sprintf("[Dyna] From service %s.", frameField(string(b.Service)))
+		suffix, err := s.replyNoneSuffix(ctx, viewer, " No reply is expected.")
 		if err != nil {
 			return "", nil, err
 		}
@@ -255,12 +259,13 @@ func (s *Service) inputFrameBody(ctx context.Context, viewer contract.SessionID,
 		}
 		frame += fmt.Sprintf(" Your final response goes to %s %s.", target, home)
 	case contract.ReplyPost:
-		frame += " No reply is delivered."
+		suffix, err := s.replyNoneSuffix(ctx, viewer, " No reply is delivered.")
+		if err != nil {
+			return "", nil, err
+		}
+		frame += suffix
 	case contract.ReplyNone:
-		frame += " No reply is expected."
-	}
-	if delivery.Reply.Kind == contract.ReplyPost || delivery.Reply.Kind == contract.ReplyNone {
-		suffix, err := s.replyNoneSuffix(ctx, viewer)
+		suffix, err := s.replyNoneSuffix(ctx, viewer, " No reply is expected.")
 		if err != nil {
 			return "", nil, err
 		}
