@@ -21,13 +21,6 @@ func (s *Store) RoomTree(ctx context.Context, id contract.RoomID) (room.Tree, er
 	return loadTree(ctx, s.Read(), id)
 }
 
-// ClosingParent finds a marked parent after its last open child closes.
-func (s *Store) ClosingParent(ctx context.Context, child contract.SessionID) (contract.SessionID, error) {
-	var parent contract.SessionID
-	err := s.Read().QueryRowContext(ctx, "SELECT p.id FROM sessions c JOIN sessions p ON p.id=c.parent WHERE c.id=? AND p.state='closing' AND p.closed_at IS NULL AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.parent=p.id AND s.closed_at IS NULL)", child).Scan(&parent)
-	return parent, err
-}
-
 func (s *Store) ClosingLeaf(ctx context.Context, id contract.SessionID) (bool, error) {
 	var leaf bool
 	err := s.Read().QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM sessions s WHERE s.id=? AND s.state='closing' AND s.closed_at IS NULL AND NOT EXISTS (SELECT 1 FROM sessions c WHERE c.parent=s.id AND c.closed_at IS NULL))", id).Scan(&leaf)

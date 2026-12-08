@@ -36,7 +36,6 @@ import (
 const (
 	engineSocket = "/run/dyna/engine/engine.sock"
 	piDir        = "/box/pi"
-	shellURL     = "http://127.0.0.1:7781/shell/"
 	// buildCacheSocket is the host's compiler cache. dyna-base's sccache reaches it at 127.0.0.1:7781/build-cache.
 	buildCacheSocket = "/run/dyna/build-cache/cache.sock"
 )
