@@ -121,6 +121,7 @@ type fakeClient struct {
 	issueTrack     contract.IssueTrackRequest
 	issueUntrack   contract.IssueUntrackRequest
 	hosts          []contract.HostSummary
+	hostRoomRules  []contract.RoomHostRule
 
 	roomDelete    contract.RoomDeleteRequest
 	roomDeleteErr error
@@ -221,7 +222,7 @@ func (f *fakeClient) RoomHosts(_ context.Context, q contract.RoomHostsRequest) (
 	return contract.RoomHostsResponse{}, nil
 }
 func (f *fakeClient) HostList(context.Context, contract.HostListRequest) (contract.HostListResponse, error) {
-	return contract.HostListResponse{Hosts: f.hosts}, nil
+	return contract.HostListResponse{Hosts: f.hosts, RoomRules: f.hostRoomRules}, nil
 }
 func (f *fakeClient) HostAdd(_ context.Context, q contract.HostAddRequest) (contract.HostAddResponse, error) {
 	f.host = q
@@ -750,6 +751,18 @@ func TestHostListPrintsEachGPU(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Fatalf("output %q missing %q", out, want)
 		}
+	}
+}
+func TestHostListPrintsRoomRules(t *testing.T) {
+	f := &fakeClient{
+		hosts: []contract.HostSummary{{Name: "ovh-rise5", Agents: true}},
+		hostRoomRules: []contract.RoomHostRule{
+			{Room: "room_1", Name: "dyna", Only: []string{"ovh-rise5", "desktop"}},
+		},
+	}
+	out := runCLI(t, f, "host", "list")
+	if !strings.Contains(out, "room dyna (room_1)\tonly ovh-rise5,desktop\n") {
+		t.Fatalf("output=%q", out)
 	}
 }
 func TestDeviceRevokeMapsID(t *testing.T) {

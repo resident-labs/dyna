@@ -23,13 +23,13 @@ func (s *Service) HostListWithLoad(ctx context.Context, who contract.Principal, 
 			return contract.HostListResponse{}, problem
 		}
 	}
+	rules, err := s.store.RoomHostRules(ctx, room)
+	if err != nil {
+		return contract.HostListResponse{}, failure(err)
+	}
 	var only []string
-	if room != "" {
-		var err error
-		only, err = s.store.RoomOnly(ctx, room)
-		if err != nil {
-			return contract.HostListResponse{}, failure(err)
-		}
+	if room != "" && len(rules) > 0 {
+		only = rules[0].Only
 	}
 	hosts, err := s.store.Hosts(ctx)
 	if err != nil {
@@ -60,7 +60,7 @@ func (s *Service) HostListWithLoad(ctx context.Context, who contract.Principal, 
 	if s.runnerImageProblems != nil {
 		imageProblems = s.runnerImageProblems()
 	}
-	result := contract.HostListResponse{Hosts: []contract.HostSummary{{Name: contract.ControlPlane, Sessions: sessions[contract.ControlPlane], Shared: shared}}}
+	result := contract.HostListResponse{Hosts: []contract.HostSummary{{Name: contract.ControlPlane, Sessions: sessions[contract.ControlPlane], Shared: shared}}, RoomRules: rules}
 	if room != "" {
 		result.Hosts = nil // the control plane does not place session boxes
 	}
