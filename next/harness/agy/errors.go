@@ -31,13 +31,14 @@ var (
 	statusError = regexp.MustCompile(`([A-Z_]+) \(code (\d{3})\): ([^\p{Cc}]+)`)
 	errorJSON   = regexp.MustCompile(`\{\s*"error"\s*:`)
 
-	quotaExhausted   = regexp.MustCompile(`\breason:QUOTA_EXHAUSTED\b`)
+	// Details arrive as a Go map (`reason:QUOTA_EXHAUSTED`) or as the HTTP JSON body (`"reason": "QUOTA_EXHAUSTED"`).
+	quotaExhausted   = regexp.MustCompile(`\breason"?\s*:\s*"?QUOTA_EXHAUSTED\b`)
 	invalidSignature = regexp.MustCompile("\\bmessages\\.\\d+\\.content\\.\\d+(?:\\.thinking\\.signature: Field required|: Invalid `signature` in `thinking` block)")
 	goDuration       = `((?:\d+(?:\.\d+)?(?:ns|us|µs|μs|ms|h|m|s))+)`
-	resetTimestamp   = regexp.MustCompile(`\bquotaResetTimeStamp:([^\s\]]+)`)
+	resetTimestamp   = regexp.MustCompile(`\bquotaResetTimeStamp"?\s*:\s*"?([^\s\]",}]+)`)
 	resetAfter       = []*regexp.Regexp{
-		regexp.MustCompile(`\bquotaResetDelay:` + goDuration + `(?:[\s\]]|$)`),
-		regexp.MustCompile(`\bretryDelay:` + goDuration + `(?:[\s\]]|$)`),
+		regexp.MustCompile(`\bquotaResetDelay"?\s*:\s*"?` + goDuration + `(?:[\s\]",}]|$)`),
+		regexp.MustCompile(`\bretryDelay"?\s*:\s*"?` + goDuration + `(?:[\s\]",}]|$)`),
 		regexp.MustCompile(`\bResets in ` + goDuration + `(?:[^\w.]|\.\D|\.$|$)`),
 	}
 )

@@ -883,6 +883,9 @@ func TestClassify(t *testing.T) {
 		{"RESOURCE_EXHAUSTED (code 429): too many requests retryDelay:3.5s ]", contract.CauseModelFailed, "too many requests retryDelay:3.5s ]", 4 * time.Second},
 		{"Agent error:\nError 429, Message: out [reason:QUOTA_EXHAUSTED quotaResetDelay:1h2m3s ], Status: RESOURCE_EXHAUSTED", contract.CauseModelFailed, "", time.Hour + 3*time.Second + 2*time.Minute},
 		{"Error 429, Message: out [quotaResetTimeStamp:" + now.Add(90*time.Second).UTC().Format(time.RFC3339) + " ], Status: RESOURCE_EXHAUSTED", contract.CauseModelFailed, "", 90 * time.Second},
+		{`{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","details":[{"reason":"QUOTA_EXHAUSTED","metadata":{"quotaResetDelay":"4m42s"}}]}}`, contract.CauseModelFailed, "You have reached your Antigravity quota for this period.", 4*time.Minute + 42*time.Second},
+		{`{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","details":[{"reason":"QUOTA_EXHAUSTED","metadata":{"quotaResetTimeStamp":"` + now.Add(120*time.Second).UTC().Format(time.RFC3339) + `"}}]}}`, contract.CauseModelFailed, "You have reached your Antigravity quota for this period.", 120 * time.Second},
+		{`Error 429, Message: too many requests {"retryDelay": "12s"}, Status: RESOURCE_EXHAUSTED`, contract.CauseModelFailed, "", 12 * time.Second},
 		{"Error 500, Message: backend, Status: INTERNAL", contract.CauseHarnessFailed, "backend", 0},
 		// Not retried: Google's own message, shown as it is (no ban-specific handling, as in T3).
 		{"Error 403, Message: denied, Status: PERMISSION_DENIED", contract.CauseHarnessFailed, "denied", 0},
