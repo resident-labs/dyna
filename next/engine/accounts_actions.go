@@ -429,7 +429,11 @@ func (s *AccountActions) AccountsResume(ctx context.Context, caller contract.Pri
 			if _, err := os.Stat(s.service.layout.HostAgyToken(string(req.AccountID))); err != nil {
 				return accountActionResult{err: errAccountSignedOut}
 			}
-			return accountActionResult{err: s.service.store.ClearAgyLimit(ctx, req.AccountID, time.Now())}
+			err := s.service.store.ClearAgyLimit(ctx, req.AccountID, time.Now())
+			if err == nil && s.agy != nil {
+				s.agy.ClearUsageCache(req.AccountID)
+			}
+			return accountActionResult{err: err}
 		}
 		proxyID, err := s.service.store.AccountProxyID(ctx, req.AccountID)
 		if err != nil {
@@ -491,6 +495,42 @@ func (s *AccountActions) PublishAgy(ctx context.Context, id contract.AccountID, 
 	return nil
 }
 
+// AgyQuotas reads usage for added Antigravity accounts via `agy usage --json` (5-min cached, serialized).
+// When a fresh reading shows Gemini headroom for an account that still has an active `agy_limits` row,
+// it lifts that remembered limit early without waiting for the stored deadline.
+func (s *AccountActions) AgyQuotas(ctx context.Context) []contract.AccountUsage {
+	if s.agy == nil {
+		return nil
+	}
+	accounts, err := s.service.store.AgyAccounts(ctx)
+	if err != nil || len(accounts) == 0 {
+		return nil
+	}
+	use, _ := s.service.store.AgyUse(ctx)
+	now := time.Now()
+	limits, _ := s.service.store.AgyLimits(ctx, now)
+	var out []contract.AccountUsage
+	for _, account := range accounts {
+		usage, ok := s.agy.ReadUsage(ctx, account.ID)
+		if !ok {
+			continue
+		}
+		usage.Label = account.Label
+		usage.Active = account.ID == use.Active
+		if usage.Cause == contract.UsageOK && agylogin.GeminiHasHeadroom(usage.Windows, now) {
+			_, limited := limits[account.ID]
+			if !limited && usage.Active {
+				_, limited = limits["main"]
+			}
+			if limited {
+				_ = s.service.store.ClearAgyLimit(ctx, account.ID, now)
+			}
+		}
+		out = append(out, usage)
+	}
+	return out
+}
+
 // removeAgy deletes an added Antigravity account: its token file, then its row. A missing file is not an error.
 func (s *AccountActions) removeAgy(ctx context.Context, id contract.AccountID) error {
 	if inUse, err := s.service.store.AgyAccountInUse(ctx, id); err != nil {
@@ -500,6 +540,9 @@ func (s *AccountActions) removeAgy(ctx context.Context, id contract.AccountID) e
 	}
 	if err := os.Remove(s.service.layout.HostAgyToken(string(id))); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
+	}
+	if s.agy != nil {
+		s.agy.ClearUsageCache(id)
 	}
 	if err := s.service.store.RemoveAgyAccount(ctx, id); err != nil {
 		if errors.Is(err, store.ErrNotFound) {

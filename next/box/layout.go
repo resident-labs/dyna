@@ -366,6 +366,14 @@ func (l Layout) HostAgyLogin(name string) string {
 // HostAgyLoginPattern finds every sign-in folder, to delete the ones an engine crash left.
 func (l Layout) HostAgyLoginPattern() string { return l.HostAgyLogin("*") }
 
+// HostAgyUsage is the private scratch HOME of one `agy usage` read. It is deleted when the read ends.
+func (l Layout) HostAgyUsage(name string) string {
+	return filepath.Join(l.HostData, "agy", "usage-"+name)
+}
+
+// HostAgyUsagePattern finds every usage scratch folder, to delete any an engine crash left.
+func (l Layout) HostAgyUsagePattern() string { return l.HostAgyUsage("*") }
+
 // AgyBinary is where the agy program sits in the box.
 const AgyBinary = "/opt/agy/antigravity"
 

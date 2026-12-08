@@ -367,11 +367,13 @@
     {#if switching}<p class="small muted" role="status">Switching the account on each host. This can take a few minutes.</p>{/if}
     {#each switched as host}<p class="small">{host.host}: {host.result}</p>{/each}
     {#if resumed}<p class="small">{resumed}</p>{/if}</div>{/if}
-  {#if each.provider?.connectFlow !== "code"}
+  {#if each.provider?.connectFlow !== "code" || windows.length}
   <div class="section"><strong class="head">Usage{#if each.usage?.observedAt && windows.length}<span class="at">· at {clock(each.usage.observedAt)}</span>{/if}</strong>
-    {#if note}<p class="small muted">{note}</p>{/if}
+    {#if each.provider?.connectFlow !== "code" && note}<p class="small muted">{note}</p>{/if}
     {#if windows.length}<div class="meters">{#each windows as window (window.name)}<AccountMeter {window} now={loadedAt} />{/each}</div>{/if}
     {#if balances.length}<p class="small">Balance {balancesText(balances)}</p>{/if}</div>
+  {/if}
+  {#if each.provider?.connectFlow !== "code"}
   {#if a.models?.length}<div class="section"><strong class="head">Models</strong><p class="small models">{a.models.join(" · ")}</p></div>{/if}
   <RoomsServed label="Serves" {rooms} chosen={a.rooms ?? []} {busy} set={ids => setRooms(a, ids)} />
   <RoomsServed label="Preferred by" rooms={a.rooms?.length ? rooms.filter(room => a.rooms?.includes(room.id)) : rooms} chosen={a.preferred ?? []} {busy}
