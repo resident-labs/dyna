@@ -822,8 +822,11 @@ const (
 	HarnessAgy Harness = "agy" // Google's Antigravity agent over ACP, on a host that reports agy
 )
 
-// AgyGeminiDir is where a box sees the signed-in agy profile folder.
+// AgyGeminiDir is where a box mounts the host's signed-in agy account folder read-only for its token.
 const AgyGeminiDir = "/opt/agy/account"
+
+// AgyStateDir is each box's own writable agy --gemini-dir inside its persistent volume.
+const AgyStateDir = "/box/state/agy"
 
 // AgyExitPath is the box-socket route that joins agy's CONNECT to a Google host through the engine host; AgyExitAddr is where the box
 // agent listens for agy's proxy connections.
@@ -856,7 +859,7 @@ func AgyExitHost(host string) (string, bool) {
 // GitHubAgyPath is where the box socket serves GitHub's tools as agy declares them (short descriptions, help behind github_help); /github/ is the full listing.
 const GitHubAgyPath = "/github-agy/"
 
-// BoxAgy says where the agy harness's files are in the box: the program, and the signed-in profile directory, mounted read-write from the host; nothing in it is read or copied.
+// BoxAgy says where the agy harness's files are in the box: the program, and the host's signed-in account directory, mounted read-only for its token.
 type BoxAgy struct {
 	Binary    string `json:"binary"`
 	GeminiDir string `json:"geminiDir"`

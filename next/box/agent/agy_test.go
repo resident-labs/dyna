@@ -20,14 +20,25 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+func writeFakeAgyToken(t *testing.T, accountDir string) {
+	t.Helper()
+	appDir := filepath.Join(accountDir, "antigravity-acp")
+	if err := os.MkdirAll(appDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(appDir, "antigravity-oauth-token"), []byte("opaque-test-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestOpenAgyNeedsItsFiles(t *testing.T) {
-	_, err := openAgy(t.Context(), contract.BoxHelloResponse{Harness: contract.HarnessAgy}, "127.0.0.1:7782", "/box/work", t.TempDir(), nil, &activity{}, func(string) {})
+	_, err := openAgy(t.Context(), contract.BoxHelloResponse{Harness: contract.HarnessAgy}, "127.0.0.1:7782", "/box/work", t.TempDir(), t.TempDir(), nil, &activity{}, func(string) {})
 	if err == nil || !strings.Contains(err.Error(), "without its files") {
 		t.Fatal(err)
 	}
 }
 
-// Both room instruction files reach agy's system prompt append exactly once, and nothing is written into the profile folder.
+// Both room instruction files reach agy's system prompt append exactly once, and nothing is written into the read-only account folder.
 func TestAgySessionGetsTheRoomInstructionsOnce(t *testing.T) {
 	dir := t.TempDir()
 	global, room := filepath.Join(dir, "global.md"), filepath.Join(dir, "room.md")
@@ -44,9 +55,21 @@ func TestAgySessionGetsTheRoomInstructionsOnce(t *testing.T) {
 	log := filepath.Join(dir, "agent.log")
 	t.Setenv(fakeagent.EnvVar, "1")
 	t.Setenv("FAKE_AGY_LOG", log)
-	profile := t.TempDir()
-	hello := contract.BoxHelloResponse{Harness: contract.HarnessAgy, Instructions: "be Dyna", Fresh: true, Agy: &contract.BoxAgy{Binary: exe, GeminiDir: profile, Exit: contract.AgyExitPath}, Model: contract.ModelChoice{ID: "gemini-3.8-flash", Thinking: contract.ThinkingLow}}
-	h, err := openAgy(t.Context(), hello, "127.0.0.1:7782", t.TempDir(), t.TempDir(), []string{global, room, filepath.Join(dir, "missing.md")}, &activity{}, func(string) {})
+	account := t.TempDir()
+	writeFakeAgyToken(t, account)
+	if err := os.Chmod(filepath.Join(account, "antigravity-acp"), 0o500); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(account, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = os.Chmod(account, 0o700)
+		_ = os.Chmod(filepath.Join(account, "antigravity-acp"), 0o700)
+	})
+	stateDir := t.TempDir()
+	hello := contract.BoxHelloResponse{Harness: contract.HarnessAgy, Instructions: "be Dyna", Fresh: true, Agy: &contract.BoxAgy{Binary: exe, GeminiDir: account, Exit: contract.AgyExitPath}, Model: contract.ModelChoice{ID: "gemini-3.8-flash", Thinking: contract.ThinkingLow}}
+	h, err := openAgy(t.Context(), hello, "127.0.0.1:7782", t.TempDir(), t.TempDir(), stateDir, []string{global, room, filepath.Join(dir, "missing.md")}, &activity{}, func(string) {})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,8 +108,11 @@ func TestAgySessionGetsTheRoomInstructionsOnce(t *testing.T) {
 			t.Fatalf("%q appears %d times in %q", want, strings.Count(appended, want), appended)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(profile, "AGENTS.md")); err == nil {
-		t.Fatal("an instruction file was written into the profile folder")
+	if _, err := os.Stat(filepath.Join(account, "AGENTS.md")); err == nil {
+		t.Fatal("an instruction file was written into the account folder")
+	}
+	if _, err := os.Stat(filepath.Join(stateDir, "antigravity-acp", "antigravity-oauth-token")); err != nil {
+		t.Fatalf("token was not copied into per-box state dir: %v", err)
 	}
 }
 
@@ -101,8 +127,10 @@ func TestARetryWakeAfterAQuotaFailureSendsOneContinuePrompt(t *testing.T) {
 	log := filepath.Join(dir, "agent.log")
 	t.Setenv(fakeagent.EnvVar, "1")
 	t.Setenv("FAKE_AGY_LOG", log)
-	hello := contract.BoxHelloResponse{Harness: contract.HarnessAgy, Fresh: true, Agy: &contract.BoxAgy{Binary: exe, GeminiDir: t.TempDir(), Exit: contract.AgyExitPath}, Model: contract.ModelChoice{ID: "gemini-3.8-flash", Thinking: contract.ThinkingLow}}
-	h, err := openAgy(t.Context(), hello, "127.0.0.1:7782", t.TempDir(), t.TempDir(), nil, &activity{}, func(string) {})
+	account := t.TempDir()
+	writeFakeAgyToken(t, account)
+	hello := contract.BoxHelloResponse{Harness: contract.HarnessAgy, Fresh: true, Agy: &contract.BoxAgy{Binary: exe, GeminiDir: account, Exit: contract.AgyExitPath}, Model: contract.ModelChoice{ID: "gemini-3.8-flash", Thinking: contract.ThinkingLow}}
+	h, err := openAgy(t.Context(), hello, "127.0.0.1:7782", t.TempDir(), t.TempDir(), t.TempDir(), nil, &activity{}, func(string) {})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +163,7 @@ func TestOpenAgyRefusesWithoutAnExit(t *testing.T) {
 		exit, proxy string
 	}{"engine without an exit": {"", "127.0.0.1:7782"}, "no listener": {"/agy-exit/", ""}} {
 		hello := contract.BoxHelloResponse{Harness: contract.HarnessAgy, Agy: &contract.BoxAgy{Binary: "/bin/true", GeminiDir: t.TempDir(), Exit: c.exit}}
-		if _, err := openAgy(t.Context(), hello, c.proxy, "/box/work", t.TempDir(), nil, &activity{}, func(string) {}); err == nil || !strings.Contains(err.Error(), "agy is not started") {
+		if _, err := openAgy(t.Context(), hello, c.proxy, "/box/work", t.TempDir(), t.TempDir(), nil, &activity{}, func(string) {}); err == nil || !strings.Contains(err.Error(), "agy is not started") {
 			t.Errorf("%s: %v", name, err)
 		}
 	}

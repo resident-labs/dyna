@@ -90,7 +90,7 @@ func TestContainerMountsAgyFilesForAgySessionsOnly(t *testing.T) {
 		return slices.Contains(c.Mounts, want)
 	}
 	binary := box.Mount{HostPath: "/host/agy/antigravity", BoxPath: "/opt/agy/antigravity", ReadOnly: true, Present: "agy binary not installed at /host/agy/antigravity"}
-	account := box.Mount{HostPath: "/host/agy/accounts/main", BoxPath: "/opt/agy/account", Present: "agy account folder missing at /host/agy/accounts/main: sign in first"}
+	account := box.Mount{HostPath: "/host/agy/accounts/main", BoxPath: "/opt/agy/account", ReadOnly: true, Present: "agy account folder missing at /host/agy/accounts/main: sign in first"}
 	_, agy := b.container(lifecycle.BoxSpec{Agy: true}, "image", box.Mount{})
 	if !has(agy, binary) || !has(agy, account) {
 		t.Fatalf("agy mounts: %#v", agy.Mounts)
