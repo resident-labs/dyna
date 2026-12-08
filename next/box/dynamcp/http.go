@@ -12,61 +12,20 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"sync"
-	"time"
 
+	"github.com/resident-labs/dyna/box/mcphttp"
 	"github.com/resident-labs/dyna/box/post"
 	"github.com/resident-labs/dyna/box/skills"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/contract/tools"
 )
 
-type request struct {
-	JSONRPC string          `json:"jsonrpc"`
-	ID      json.RawMessage `json:"id"`
-	Method  string          `json:"method"`
-	Params  json.RawMessage `json:"params"`
-}
-type rpcError struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
-}
-type response struct {
-	JSONRPC string          `json:"jsonrpc"`
-	ID      json.RawMessage `json:"id"`
-	Result  json.RawMessage `json:"result,omitempty"`
-	Error   *rpcError       `json:"error,omitempty"`
-}
-type Content struct {
-	Type     string `json:"type"`
-	Text     string `json:"text,omitempty"`
-	Data     string `json:"data,omitempty"`
-	MimeType string `json:"mimeType,omitempty"`
-}
+type Content = mcphttp.Content
+type Result = mcphttp.Result
 
-// MarshalJSON keeps "text" on an empty text block, as MCP requires. Actions that print nothing return one.
-func (c Content) MarshalJSON() ([]byte, error) {
-	if c.Type == "text" {
-		return json.Marshal(struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
-		}{c.Type, c.Text})
-	}
-	type block Content
-	return json.Marshal(block(c))
-}
-
-type Result struct {
-	Content           []Content       `json:"content"`
-	IsError           bool            `json:"isError,omitempty"`
-	StructuredContent json.RawMessage `json:"structuredContent,omitempty"`
-}
 type callParams struct {
 	Name      string                     `json:"name"`
 	Arguments map[string]json.RawMessage `json:"arguments"`
-	Meta      struct {
-		ProgressToken json.RawMessage `json:"progressToken"`
-	} `json:"_meta"`
 	// compact is set for the agy endpoint, which answers the action help itself.
 	compact bool
 }
@@ -76,15 +35,14 @@ type Forward func(context.Context, contract.Method, []byte) ([]byte, *contract.E
 type Local func(context.Context, tools.BoxHandler, []byte) (Result, *contract.Error)
 
 type Server struct {
-	list     []Tool
-	names    string
-	actions  map[string]map[string]action
-	forward  Forward
-	local    Local
-	mu       sync.Mutex
-	pending  map[string]context.CancelFunc
-	preparer post.Preparer
-	agy      surface
+	list      []Tool
+	names     string
+	actions   map[string]map[string]action
+	forward   Forward
+	local     Local
+	transport mcphttp.Transport
+	preparer  post.Preparer
+	agy       surface
 }
 
 func New(forward Forward, local Local, preparer post.Preparer, discordEnabled ...bool) (*Server, error) {
@@ -106,7 +64,7 @@ func New(forward Forward, local Local, preparer post.Preparer, discordEnabled ..
 	for _, tool := range list {
 		names = append(names, tool.Name)
 	}
-	s := &Server{list: list, names: strings.Join(names, ", "), actions: actions, forward: forward, local: local, pending: make(map[string]context.CancelFunc), preparer: preparer}
+	s := &Server{list: list, names: strings.Join(names, ", "), actions: actions, forward: forward, local: local, preparer: preparer}
 	s.agy = s.agySurface()
 	return s, nil
 }
@@ -135,7 +93,7 @@ func (s *Server) Call(ctx context.Context, name string, arguments map[string]jso
 }
 
 // callTimeout bounds one call. Longer work returns an operation at once and wakes the session when it ran.
-const callTimeout = 600 * time.Second
+const callTimeout = mcphttp.DefaultCallTimeout
 
 func marshal[T any](v T) json.RawMessage { data, _ := json.Marshal(v); return data }
 
@@ -338,46 +296,6 @@ func (s *Server) callVerb(ctx context.Context, p callParams, verb *string) Resul
 	return Result{Content: []Content{{Type: "text", Text: string(out)}}, StructuredContent: out}
 }
 
-func writeEvent[T any](w http.ResponseWriter, value T) {
-	_, _ = fmt.Fprintf(w, "event: message\ndata: %s\n\n", marshal(value))
-	if f, ok := w.(http.Flusher); ok {
-		f.Flush()
-	}
-}
-
-func sendProgress(w http.ResponseWriter, token json.RawMessage, count int) {
-	notice := struct {
-		JSONRPC string `json:"jsonrpc"`
-		Method  string `json:"method"`
-		Params  struct {
-			ProgressToken json.RawMessage `json:"progressToken"`
-			Progress      int             `json:"progress"`
-		} `json:"params"`
-	}{JSONRPC: "2.0", Method: "notifications/progress"}
-	notice.Params.ProgressToken, notice.Params.Progress = token, count
-	writeEvent(w, notice)
-}
-
-func (s *Server) stream(ctx context.Context, w http.ResponseWriter, p callParams, run func(context.Context, callParams) Result) Result {
-	sendProgress(w, p.Meta.ProgressToken, 0)
-	done := make(chan Result, 1)
-	go func() { done <- run(ctx, p) }()
-	tick := time.NewTicker(30 * time.Second)
-	defer tick.Stop()
-	progress := 0
-	for {
-		select {
-		case out := <-done:
-			return out
-		case <-ctx.Done():
-			return failure(contract.ErrUnavailable, ctx.Err().Error())
-		case <-tick.C:
-			progress++
-			sendProgress(w, p.Meta.ProgressToken, progress)
-		}
-	}
-}
-
 // ServeHTTP serves the full listing, which Pi reads.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.serve(w, r, surface{tools: s.list, instructions: s.Description()})
@@ -389,104 +307,29 @@ func (s *Server) Agy() http.Handler {
 }
 
 func (s *Server) serve(w http.ResponseWriter, r *http.Request, surf surface) {
-	if r.Method != http.MethodPost {
-		w.WriteHeader(http.StatusMethodNotAllowed)
-		return
-	}
-	var req request
-	// A subscription.fire payload may itself be 1 MiB; leave room for the
-	// JSON-RPC envelope. The engine enforces each field's own limit.
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20))
-	if err := dec.Decode(&req); err != nil {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(response{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: &rpcError{-32700, "Parse error."}})
-		return
-	}
-	if req.JSONRPC != "2.0" || req.Method == "" {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(response{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: &rpcError{-32600, "Invalid request."}})
-		return
-	}
-	if len(req.ID) == 0 {
-		if req.Method == "notifications/cancelled" {
-			var p struct {
-				RequestID json.RawMessage `json:"requestId"`
+	s.transport.Serve(w, r, mcphttp.Endpoint{
+		Name:         "dyna",
+		Version:      "1",
+		Instructions: surf.instructions,
+		Tools:        surf.tools,
+		Timeout:      callTimeout,
+		ParseCall: func(params json.RawMessage) (func(context.Context) Result, bool) {
+			var p callParams
+			if err := json.Unmarshal(params, &p); err != nil || p.Arguments == nil {
+				return nil, false
 			}
-			if json.Unmarshal(req.Params, &p) == nil {
-				s.mu.Lock()
-				cancel := s.pending[string(p.RequestID)]
-				s.mu.Unlock()
-				if cancel != nil {
-					cancel()
+			return func(ctx context.Context) Result {
+				var verb string
+				p.compact = surf.compact
+				out := s.callVerb(ctx, p, &verb)
+				if surf.compact && out.IsError {
+					out = s.withHelp(out, p.Name, verb)
 				}
-			}
-		}
-		w.WriteHeader(http.StatusAccepted)
-		return
-	}
-	resp := response{JSONRPC: "2.0", ID: req.ID}
-	switch req.Method {
-	case "initialize":
-		var p struct {
-			ProtocolVersion string `json:"protocolVersion"`
-		}
-		_ = json.Unmarshal(req.Params, &p)
-		resp.Result = marshal(struct {
-			ProtocolVersion string `json:"protocolVersion"`
-			Capabilities    struct {
-				Tools struct{} `json:"tools"`
-			} `json:"capabilities"`
-			ServerInfo struct {
-				Name    string `json:"name"`
-				Version string `json:"version"`
-			} `json:"serverInfo"`
-			Instructions string `json:"instructions"`
-		}{ProtocolVersion: p.ProtocolVersion, Instructions: surf.instructions, ServerInfo: struct {
-			Name    string `json:"name"`
-			Version string `json:"version"`
-		}{"dyna", "1"}})
-	case "ping":
-		resp.Result = json.RawMessage(`{}`)
-	case "tools/list":
-		resp.Result = marshal(struct {
-			Tools []Tool `json:"tools"`
-		}{surf.tools})
-	case "tools/call":
-		var p callParams
-		if err := json.Unmarshal(req.Params, &p); err != nil || p.Arguments == nil {
-			resp.Error = &rpcError{-32602, "Invalid tool call."}
-			break
-		}
-		run := func(ctx context.Context, p callParams) Result {
-			var verb string
-			p.compact = surf.compact
-			out := s.callVerb(ctx, p, &verb)
-			if surf.compact && out.IsError {
-				out = s.withHelp(out, p.Name, verb)
-			}
-			return out
-		}
-		ctx, cancel := context.WithTimeout(r.Context(), callTimeout)
-		s.mu.Lock()
-		s.pending[string(req.ID)] = cancel
-		s.mu.Unlock()
-		defer func() {
-			s.mu.Lock()
-			delete(s.pending, string(req.ID))
-			s.mu.Unlock()
-			cancel()
-		}()
-		if len(p.Meta.ProgressToken) > 0 && strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
-			w.Header().Set("Content-Type", "text/event-stream")
-			w.Header().Set("Cache-Control", "no-cache")
-			resp.Result = marshal(s.stream(ctx, w, p, run))
-			writeEvent(w, resp)
-			return
-		}
-		resp.Result = marshal(run(ctx, p))
-	default:
-		resp.Error = &rpcError{-32601, "Method not found."}
-	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(resp)
+				return out
+			}, true
+		},
+		CancelResult: func(err error) Result {
+			return failure(contract.ErrUnavailable, err.Error())
+		},
+	})
 }
