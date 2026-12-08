@@ -12,6 +12,7 @@ import (
 	"github.com/resident-labs/dyna/box/agent"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/contract/tools"
+	"github.com/resident-labs/dyna/harness/agy"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -53,6 +54,12 @@ func newRootCmd() *cobra.Command {
 			ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer cancel()
 			return agent.Run(ctx)
+		},
+	})
+	root.AddCommand(&cobra.Command{
+		Use: "agy-hook", Hidden: true, Args: cobra.NoArgs,
+		Run: func(cmd *cobra.Command, _ []string) {
+			agy.RunHook(cmd.InOrStdin(), cmd.OutOrStdout(), os.Getenv(agy.AllowedMCPServersEnv))
 		},
 	})
 	var socket string

@@ -597,16 +597,10 @@ func (h *Harness) watch(t *turn, stop <-chan struct{}) {
 	}
 }
 
-// request answers what agy asks, as T3 does in full-access mode (the reference, root ruling 1). T3 sets agy's mode to default
-// for yolo (antigravitySessionMode, AntigravityAcpSupport.ts:171-182) and answers each permission from the runtime policy. Its
-// policy carries only the runtime mode (RuntimePolicy.ts:196-201), so in full-access acpOperationDisposition is allow for every
-// kind (clientPolicy.ts:257-305), and antigravityPermissionDisposition adds nothing (AntigravityAcpSupport.ts:207-223: its scoped
-// MCP rule only applies in T3's auto modes, and "ask" only in auto). T3 rejects nothing in full-access mode, so neither does
-// this. The answer is the first allow_once option, else allow_always (adapter.ts:1749 selectAutoApprovedPermissionOption,
-// 8308). A request of another session is cancelled (adapter.ts:8224-8230). A request with no turn that can take it is cancelled: T3
-// waits for a continuation run and then answers the same way (awaitRequestTurn, adapter.ts:6537-6557, 8288); Dyna has no such run. A question agy puts as a permission (an interaction_ id) goes to the user in T3
-// (extractPermissionQuestion, adapter.ts:8236-8258); Dyna has nobody to ask, so it is cancelled, which agy reads as no answer.
-
+// request answers what agy asks. A request of another session or with no eligible turn is cancelled, as are agy's native
+// questions (interaction_ ids). Tool permission requests are gated against the allowlist (configured MCP servers plus the
+// allowed local built-ins): allowlisted calls select the first allow_once or allow_always option, and non-allowlisted calls
+// select reject_once or reject_always (or cancel if neither is offered).
 func (h *Harness) request(method string, raw json.RawMessage) (any, error) {
 	switch method {
 	case "elicitation/create", "session/elicitation":
@@ -618,8 +612,11 @@ func (h *Harness) request(method string, raw json.RawMessage) (any, error) {
 	var req struct {
 		SessionID string `json:"sessionId"`
 		ToolCall  struct {
-			ID    string `json:"toolCallId"`
-			Title string `json:"title"`
+			ID       string          `json:"toolCallId"`
+			Name     string          `json:"name"`
+			Title    string          `json:"title"`
+			Kind     string          `json:"kind"`
+			RawInput json.RawMessage `json:"rawInput"`
 		} `json:"toolCall"`
 		Options []struct {
 			ID   string `json:"optionId"`
@@ -645,7 +642,11 @@ func (h *Harness) request(method string, raw json.RawMessage) (any, error) {
 	if strings.HasPrefix(req.ToolCall.ID, "interaction_") {
 		return cancelled, nil
 	}
-	for _, kind := range []string{"allow_once", "allow_always"} {
+	wanted := []string{"allow_once", "allow_always"}
+	if !isAllowedTool(req.ToolCall.Name, req.ToolCall.RawInput, allowedMCPServers(h.cfg.MCPServers)) {
+		wanted = []string{"reject_once", "reject_always"}
+	}
+	for _, kind := range wanted {
 		for _, o := range req.Options {
 			if o.Kind == kind {
 				return map[string]any{"outcome": map[string]any{"outcome": "selected", "optionId": o.ID}}, nil
