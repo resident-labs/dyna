@@ -205,7 +205,7 @@ func WriteAccountConfig(geminiDir, hookCommand string, allowedServers []string) 
 	settings := map[string]any{
 		"agentMode":               "",
 		"toolPermission":          "strict",
-		"allowNonWorkspaceAccess": false,
+		"allowNonWorkspaceAccess": true,
 		"disableSlashCommands":    true,
 		"permissions": map[string]any{
 			"deny": []string{

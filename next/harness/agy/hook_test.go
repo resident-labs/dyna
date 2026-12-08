@@ -200,7 +200,7 @@ func TestWriteAccountConfig(t *testing.T) {
 	if err := json.Unmarshal(settingsBytes, &settings); err != nil {
 		t.Fatalf("settings.json: %v", err)
 	}
-	if settings.AgentMode != "" || settings.ToolPermission != "strict" || settings.AllowNonWorkspaceAccess || !settings.DisableSlashCommands {
+	if settings.AgentMode != "" || settings.ToolPermission != "strict" || !settings.AllowNonWorkspaceAccess || !settings.DisableSlashCommands {
 		t.Fatalf("unexpected settings flags: %+v", settings)
 	}
 	wantDeny := []string{"read_url(*)", "execute_url(*)", "download_url(*)"}
