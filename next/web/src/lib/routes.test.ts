@@ -2,10 +2,17 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { paneCounts, pathItem, roomRoute, settingsPanes } from "./routes.ts";
 
-test("the Settings nav counts the rooms Approvals lists once they load, and nothing else", () => {
+test("the Settings nav counts the rooms Rooms and Approvals list once they load, and nothing else", () => {
   assert.deepEqual(paneCounts(undefined), {});
-  assert.deepEqual(paneCounts([]), { approvals: 0 });
-  assert.deepEqual(paneCounts([{}, { deleting: false }, { deleting: true }]), { approvals: 2 });
+  assert.deepEqual(paneCounts([]), { rooms: 0, approvals: 0 });
+  assert.deepEqual(paneCounts([{}, { deleting: false }, { deleting: true }]), { rooms: 2, approvals: 2 });
+});
+
+test("Rooms is a list page between Profiles and Approvals", () => {
+  const at = settingsPanes.findIndex(pane => pane.id === "rooms");
+  assert.deepEqual(settingsPanes.slice(at - 1, at + 2).map(pane => pane.id), ["profiles", "rooms", "approvals"]);
+  const pane = settingsPanes[at];
+  assert.deepEqual([pane.label, pane.icon, pane.admin, !!pane.list, !!pane.sep], ["Rooms", "room", false, true, false]);
 });
 
 test("room instructions and new-session pages remain room routes", () => {

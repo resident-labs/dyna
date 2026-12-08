@@ -2,6 +2,7 @@
   import VoiceWidget from "./lib/voice/VoiceWidget.svelte";
   import { sessionName, type CommandContext } from "./lib/composer-commands.ts";
   import { roomIsLive } from "./lib/source.ts";
+  import { railRooms } from "./lib/rooms.ts";
   import { paneCounts, roomRoute, settingsRoute } from "./lib/routes.ts";
   import { nextArea } from "./lib/areas.ts";
   import { watchHello, watchStreamState } from "./lib/stream.ts";
@@ -103,6 +104,7 @@
   $effect(() => () => { events.close(); attention.close(); });
   const hasRoom = (id: RoomID) => roomIsLive(attention.rooms, id);
   let rooms = $derived([...attention.rooms.values()]);
+  let shownRooms = $derived(railRooms(rooms));
   // Distinct initials for every room avatar, so two rooms never look alike on the rail.
   let initials = $derived(distinctInitials(rooms.map(item => item.name)));
   // While the engine is not reachable, open runs again by itself: after a growing wait while the page is visible, and at
@@ -785,7 +787,7 @@
       <!-- A room with requests, or with sessions whose box waits for a host that takes the room, waits for the owner and
            gets an amber dot on its corner, with no number (spec 5.13). A room with a failed session gets a red one
            instead, in the priority order of status.ts. -->
-      {#each rooms as item (item.id)}{@const waiting = attention.asks(item.id)}{@const hostless = attention.hostless.get(item.id)?.size ?? 0}{@const failing = attention.failing(item.id)}
+      {#each shownRooms as item (item.id)}{@const waiting = attention.asks(item.id)}{@const hostless = attention.hostless.get(item.id)?.size ?? 0}{@const failing = attention.failing(item.id)}
       <a href={"/r/" + encodeURIComponent(item.id)} onclick={navigate} oncontextmenu={event => roomContext(event, item.id)} aria-current={room === item.id && !inSettings ? "page" : undefined}
         aria-label={[item.name, failing && `${count(failing, "session")} failed`, waiting && `${count(waiting, "request")} waiting`, hostless && `${count(hostless, "session")} waiting for a host`].filter(Boolean).join(", ")} title={item.name}>
         <Avatar kind="room" name={item.name} label={initials.get(item.name)} size={40} />{#if failing}<StatusPill tone="failed" label="Failed" dot />{:else if waiting || hostless}<StatusPill tone="warning" label="Waiting" dot />{/if}</a>
@@ -804,7 +806,7 @@
           {#if attention.can("operate")}<button type="button" onclick={pause}><Icon name="pause" />{paused ? "Resume room" : "Pause room"}</button>{/if}
         {/if}
       {:else}
-        {#each rooms as item (item.id)}{@const waiting = attention.asks(item.id)}
+        {#each shownRooms as item (item.id)}{@const waiting = attention.asks(item.id)}
           <a href={"/r/" + encodeURIComponent(item.id)} onclick={navigate}><Avatar kind="room" name={item.name} label={initials.get(item.name)} size={28} />{item.name}
             {#if waiting}<StatusPill tone="warning" label="Waiting" count={waiting} />{/if}</a>
         {/each}
@@ -920,7 +922,7 @@
     </aside>
     {#if watching && !inSettings && section !== "instructions"}{@render computerView(watching)}{/if}
   {/if}
-  {#if inSettings}<Settings {path} phone={phone.current} counts={paneCounts(roomsLoaded ? rooms : undefined)} {navigate} moved={follow} onmenu={event => void showDrawer(true, true, event.detail > 0)} signedout={() => { revoked = true; }} thishost={host => attention.setHost(host)} bind:element={settings} bind:menu={settingsMenu} />{/if}
+  {#if inSettings}<Settings {path} phone={phone.current} counts={paneCounts(roomsLoaded ? rooms : undefined)} rooms={roomsLoaded ? rooms : undefined} operate={attention.can("operate")} {navigate} moved={follow} onmenu={event => void showDrawer(true, true, event.detail > 0)} signedout={() => { revoked = true; }} thishost={host => attention.setHost(host)} bind:element={settings} bind:menu={settingsMenu} />{/if}
 </div>{/if}
 
 <style>
