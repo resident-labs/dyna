@@ -24,24 +24,20 @@ func TestParseAllowedServersEnv(t *testing.T) {
 }
 
 func TestEvaluateHookInput(t *testing.T) {
-	allowed := []string{"dyna", "github"}
+	allowed := []string{"dyna", "sandbox", "github"}
 
 	allowCases := []struct {
 		name  string
 		input string
 	}{
 		{"mcp dyna", `{"toolCall":{"name":"mcp_dyna_post","args":{"text":"hi"}}}`},
+		{"mcp sandbox", `{"toolCall":{"name":"mcp_sandbox_bash","args":{"command":"ls"}}}`},
 		{"mcp github", `{"toolCall":{"name":"mcp_github_issue_read","args":{}}}`},
 		{"mcp slash form", `{"toolCall":{"name":"dyna/post"}}`},
 		{"top-level tool", `{"name":"mcp_dyna_goal"}`},
 		{"call_mcp_tool ServerName", `{"toolCall":{"name":"call_mcp_tool","args":{"ServerName":"dyna","ToolName":"post"}}}`},
 		{"call_mcp_tool serverName rawInput", `{"toolCall":{"name":"call_mcp_tool","rawInput":{"serverName":"github"}}}`},
-		{"call_mcp_tool server", `{"toolCall":{"name":"call_mcp_tool","rawInput":{"server":"dyna"}}}`},
-		{"read_file", `{"toolCall":{"name":"read_file","args":{"Path":"/box/work/a"}}}`},
-		{"write_file", `{"toolCall":{"name":"write_file"}}`},
-		{"edit_file", `{"toolCall":{"name":"edit_file"}}`},
-		{"run_command", `{"toolCall":{"name":"run_command"}}`},
-		{"manage_task", `{"toolCall":{"name":"manage_task"}}`},
+		{"call_mcp_tool server", `{"toolCall":{"name":"call_mcp_tool","rawInput":{"server":"sandbox"}}}`},
 		{"search_web", `{"toolCall":{"name":"search_web","args":{"query":"go"}}}`},
 	}
 	for _, tc := range allowCases {
@@ -66,6 +62,11 @@ func TestEvaluateHookInput(t *testing.T) {
 		{"call_mcp_tool unlisted server", `{"toolCall":{"name":"call_mcp_tool","args":{"ServerName":"other"}}}`},
 		{"call_mcp_tool missing server", `{"toolCall":{"name":"call_mcp_tool","args":{}}}`},
 		{"call_mcp_tool non-object args", `{"toolCall":{"name":"call_mcp_tool","args":"dyna"}}`},
+		{"read_file", `{"toolCall":{"name":"read_file","args":{"Path":"/box/work/a"}}}`},
+		{"write_file", `{"toolCall":{"name":"write_file"}}`},
+		{"edit_file", `{"toolCall":{"name":"edit_file"}}`},
+		{"run_command", `{"toolCall":{"name":"run_command"}}`},
+		{"manage_task", `{"toolCall":{"name":"manage_task"}}`},
 		{"update_steps", `{"toolCall":{"name":"update_steps"}}`},
 		{"send_message", `{"toolCall":{"name":"send_message"}}`},
 		{"schedule", `{"toolCall":{"name":"schedule"}}`},
@@ -299,7 +300,7 @@ func TestAcpArgsAndEnvironmentDropAllowedEnv(t *testing.T) {
 func TestRequestPermissionAllowlist(t *testing.T) {
 	h := &Harness{
 		cfg: Config{
-			MCPServers: []MCPServer{{Name: "dyna"}, {Name: "github"}},
+			MCPServers: []MCPServer{{Name: "dyna"}, {Name: "sandbox"}, {Name: "github"}},
 		},
 		sessionID: "s1",
 		turn:      &turn{},
@@ -333,15 +334,11 @@ func TestRequestPermissionAllowlist(t *testing.T) {
 	// Allowed tools select allow_once.
 	for _, tc := range []map[string]any{
 		{"toolCallId": "c1", "name": "mcp_dyna_post"},
-		{"toolCallId": "c2", "name": "mcp_github_issue_read"},
-		{"toolCallId": "c3", "name": "dyna/post"},
-		{"toolCallId": "c4", "name": "call_mcp_tool", "rawInput": map[string]any{"ServerName": "dyna"}},
-		{"toolCallId": "c5", "name": "read_file"},
-		{"toolCallId": "c6", "name": "write_file"},
-		{"toolCallId": "c7", "name": "edit_file"},
-		{"toolCallId": "c8", "name": "run_command"},
-		{"toolCallId": "c9", "name": "manage_task"},
-		{"toolCallId": "c10", "name": "search_web"},
+		{"toolCallId": "c2", "name": "mcp_sandbox_bash"},
+		{"toolCallId": "c3", "name": "mcp_github_issue_read"},
+		{"toolCallId": "c4", "name": "dyna/post"},
+		{"toolCallId": "c5", "name": "call_mcp_tool", "rawInput": map[string]any{"ServerName": "sandbox"}},
+		{"toolCallId": "c6", "name": "search_web"},
 	} {
 		out := callPerm(tc, opts)
 		outcome := out["outcome"].(map[string]any)
@@ -352,6 +349,11 @@ func TestRequestPermissionAllowlist(t *testing.T) {
 
 	// Denied tools select reject_once.
 	for _, tc := range []map[string]any{
+		{"toolCallId": "d0a", "name": "read_file"},
+		{"toolCallId": "d0b", "name": "write_file"},
+		{"toolCallId": "d0c", "name": "edit_file"},
+		{"toolCallId": "d0d", "name": "run_command"},
+		{"toolCallId": "d0e", "name": "manage_task"},
 		{"toolCallId": "d1", "name": "invoke_subagent"},
 		{"toolCallId": "d2", "name": "swarm"},
 		{"toolCallId": "d3", "name": "schedule"},

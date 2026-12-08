@@ -25,29 +25,29 @@ func TestJobResult(t *testing.T) {
 		{
 			name:   "job output interrupted without output",
 			answer: shell.Result{Running: true, MessageArrived: true, Interrupt: parent},
-			want:   "[job job_test] Your parent build-lead" + steppedNote,
+			want:   "[job job_test] Your parent build-lead" + shell.SteppedNote,
 		},
 		{
 			name:   "job output interrupted by owner with output",
 			answer: shell.Result{Output: "new output\n", Running: true, MessageArrived: true, Interrupt: owner},
-			want:   "new output\n[job job_test] The owner" + steppedNote,
+			want:   "new output\n[job job_test] The owner" + shell.SteppedNote,
 		},
 		{
 			name:   "job output interrupted by ancestor",
 			answer: shell.Result{Running: true, MessageArrived: true, Interrupt: ancestor},
-			want:   "[job job_test] root, above you," + steppedNote,
+			want:   "[job job_test] root, above you," + shell.SteppedNote,
 		},
 		{
 			name:   "bash interrupted",
 			answer: shell.Result{Running: true, MessageArrived: true, Interrupt: parent},
 			moved:  true,
-			want:   "[job job_test] Your parent build-lead" + steppedNote,
+			want:   "[job job_test] Your parent build-lead" + shell.SteppedNote,
 		},
 		{
 			name:   "bash foreground limit",
 			answer: shell.Result{Running: true},
 			moved:  true,
-			want:   "[job job_test] " + movedNote,
+			want:   "[job job_test] " + shell.MovedNote,
 		},
 		{
 			name:   "ordinary running job without output",

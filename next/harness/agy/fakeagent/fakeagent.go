@@ -293,11 +293,11 @@ func (a *agent) handle(id json.RawMessage, method string, raw json.RawMessage) {
 	}
 }
 
-// permission asks as agy does for a shell command and logs the answer.
+// permission asks as agy does for an allowlisted MCP tool call and logs the answer.
 func (a *agent) permission(title string) {
 	a.send(map[string]any{"id": "perm-" + title, "method": "session/request_permission", "params": map[string]any{
 		"sessionId": a.session(),
-		"toolCall":  map[string]any{"toolCallId": "call_1", "name": "run_command", "kind": "execute", "title": title, "rawInput": map[string]any{"CommandLine": title}},
+		"toolCall":  map[string]any{"toolCallId": "call_1", "name": "mcp_dyna_post", "kind": "other", "title": title, "rawInput": map[string]any{"text": title}},
 		"options":   []map[string]any{{"optionId": "allow", "name": "Allow", "kind": "allow_once"}, {"optionId": "deny", "name": "Deny", "kind": "reject_once"}},
 	}})
 }
