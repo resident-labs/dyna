@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -811,6 +812,14 @@ func (h *Harness) toolUpdate(t *turn, id, name, title, kind, status string, inpu
 		if name == "" {
 			name = kind
 		}
+		args := decodeToolArgs(input)
+		unwrapped := false
+		if server, tool, inner, ok := unwrapMCPTool(name, input, allowedMCPServers(h.cfg.MCPServers)); ok && tool != "" {
+			name = canonicalMCPToolName(server, tool)
+			args = inner
+			unwrapped = true
+		}
+		args = stripSummary(args)
 		c = &call{name: name, execute: kind == "execute"}
 		t.answered = true
 		// A command that is not a daemon, or a schedule, runs on after the prompt ends (T3 AntigravityProtocol.ts:60-76).
@@ -823,15 +832,15 @@ func (h *Harness) toolUpdate(t *turn, id, name, title, kind, status string, inpu
 		t.calls[id] = c
 		t.openCalls++
 		t.cur, t.textClosed = "", false
-		var args any = map[string]any{}
-		if json.Unmarshal(input, &args) != nil {
-			args = map[string]any{}
-		}
-		args = stripSummary(args)
 		t.blocks = append(t.blocks, block{kind: "toolCall", call: map[string]any{"type": "toolCall", "id": id, "name": name, "arguments": args}})
-		label := name
-		if first, _, _ := strings.Cut(title, "\n"); first != "" && first != name {
-			label += " " + first
+		var label string
+		if unwrapped {
+			label = toolActivityLabel(name, args)
+		} else {
+			label = name
+			if first, _, _ := strings.Cut(title, "\n"); first != "" && first != name {
+				label += " " + first
+			}
 		}
 		t.activity(t.id, contract.ActivityTool, label)
 	}
@@ -1294,6 +1303,30 @@ func (h *Harness) newSession(ctx context.Context, p *process, carried, gen strin
 }
 
 var scheduleTitles = map[string]bool{"Run schedule": true, "Running schedule": true}
+
+// toolActivityLabel formats an unwrapped MCP tool call's live activity label the same way PiG's
+// activityLabel does, so the web app's activityLabel() renders agy and PiG sessions identically.
+func toolActivityLabel(tool string, args any) string {
+	label := tool
+	if m, ok := args.(map[string]any); ok {
+		if host, ok := m["host"].(string); tool == "bash" && ok && host != "" {
+			label += " on " + host + ":"
+		}
+		for _, key := range []string{"status", "path", "command", "pattern", "query", "url", "job"} {
+			value, ok := m[key].(string)
+			if !ok || value == "" {
+				continue
+			}
+			if key == "path" {
+				value = filepath.Base(value)
+			}
+			label += " " + value
+			break
+		}
+	}
+	label, _, _ = strings.Cut(label, "\n")
+	return strings.ReplaceAll(label, "\r", " ")
+}
 
 // stripSummary removes the toolSummary agy adds to MCP call arguments, at any depth (T3 Protocol:419-465, quirk 11).
 func stripSummary(v any) any {

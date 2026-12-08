@@ -1370,3 +1370,226 @@ func TestExecuteNonZeroExitIsRecordedAsFailed(t *testing.T) {
 		t.Fatalf("items = %+v", items)
 	}
 }
+
+func TestToolUpdateUnwrapsMCPCalls(t *testing.T) {
+	mirror := filepath.Join(t.TempDir(), "agy-1.jsonl")
+	h := &Harness{
+		cfg: Config{
+			MCPServers: []MCPServer{
+				{Name: "dyna"},
+				{Name: "sandbox"},
+				{Name: "github"},
+			},
+		},
+		mirror: mirror,
+		nonce:  1,
+	}
+	if err := h.recordInputs([]contract.TurnInput{input(1, "run tools")}); err != nil {
+		t.Fatal(err)
+	}
+	var labels []string
+	tr := &turn{
+		id:    "t1",
+		calls: map[string]*call{},
+		idled: map[string]bool{},
+		wake:  make(chan struct{}, 1),
+		activity: func(_ contract.TurnID, kind contract.ActivityKind, label string) {
+			if kind == contract.ActivityTool {
+				labels = append(labels, label)
+			}
+		},
+	}
+
+	cases := []struct {
+		id         string
+		name       string
+		title      string
+		input      string
+		wantTool   string
+		wantLabel  string
+		wantArgKey string
+		wantArgVal string
+	}{
+		{
+			id:         "c1",
+			name:       "call_mcp_tool",
+			title:      "Call mcp tool",
+			input:      `{"ServerName":"sandbox","ToolName":"bash","Arguments":{"command":"git status","toolSummary":"Check status"},"toolSummary":"Outer"}`,
+			wantTool:   "bash",
+			wantLabel:  "bash git status",
+			wantArgKey: "command",
+			wantArgVal: "git status",
+		},
+		{
+			id:         "c2",
+			name:       "call_mcp_tool",
+			title:      "Call mcp tool",
+			input:      `{"ServerName":"sandbox","ToolName":"read","Arguments":{"path":"/box/work/next/harness/agy/turn.go"}}`,
+			wantTool:   "read",
+			wantLabel:  "read turn.go",
+			wantArgKey: "path",
+			wantArgVal: "/box/work/next/harness/agy/turn.go",
+		},
+		{
+			id:         "c3",
+			name:       "call_mcp_tool",
+			title:      "Call mcp tool",
+			input:      `{"ServerName":"sandbox","ToolName":"write","Arguments":{"path":"/box/work/out.txt","content":"hi"}}`,
+			wantTool:   "write",
+			wantLabel:  "write out.txt",
+			wantArgKey: "path",
+			wantArgVal: "/box/work/out.txt",
+		},
+		{
+			id:         "c4",
+			name:       "call_mcp_tool",
+			title:      "Call mcp tool",
+			input:      `{"ServerName":"sandbox","ToolName":"edit","Arguments":{"path":"/box/work/a.go"}}`,
+			wantTool:   "edit",
+			wantLabel:  "edit a.go",
+			wantArgKey: "path",
+			wantArgVal: "/box/work/a.go",
+		},
+		{
+			id:         "c5",
+			name:       "call_mcp_tool",
+			title:      "Call mcp tool",
+			input:      `{"ServerName":"sandbox","ToolName":"job","Arguments":{"action":"status","job":"job_42"}}`,
+			wantTool:   "job",
+			wantLabel:  "job job_42",
+			wantArgKey: "job",
+			wantArgVal: "job_42",
+		},
+		{
+			id:         "c6",
+			name:       "call_mcp_tool",
+			title:      "Call mcp tool",
+			input:      `{"ServerName":"dyna","ToolName":"post","Arguments":{"text":"hello"}}`,
+			wantTool:   "mcp__dyna__post",
+			wantLabel:  "mcp__dyna__post",
+			wantArgKey: "text",
+			wantArgVal: "hello",
+		},
+		{
+			id:         "c7",
+			name:       "call_mcp_tool",
+			title:      "Call mcp tool",
+			input:      `{"ServerName":"dyna","ToolName":"session","Arguments":{"action":"list"}}`,
+			wantTool:   "mcp__dyna__session",
+			wantLabel:  "mcp__dyna__session",
+			wantArgKey: "action",
+			wantArgVal: "list",
+		},
+		{
+			id:         "c8",
+			name:       "call_mcp_tool",
+			title:      "Call mcp tool",
+			input:      `{"ServerName":"github","ToolName":"issue_read","Arguments":{"owner":"resident-labs","repo":"dyna"}}`,
+			wantTool:   "mcp__github__issue_read",
+			wantLabel:  "mcp__github__issue_read",
+			wantArgKey: "repo",
+			wantArgVal: "dyna",
+		},
+		{
+			id:         "c9",
+			name:       "mcp_sandbox_bash",
+			title:      "mcp_sandbox_bash",
+			input:      `{"command":"ls","host":"hermeslab"}`,
+			wantTool:   "bash",
+			wantLabel:  "bash on hermeslab: ls",
+			wantArgKey: "command",
+			wantArgVal: "ls",
+		},
+		{
+			id:         "c10",
+			name:       "mcp_dyna_advisor",
+			title:      "mcp_dyna_advisor",
+			input:      `{"prompt":"which cache?"}`,
+			wantTool:   "mcp__dyna__advisor",
+			wantLabel:  "mcp__dyna__advisor",
+			wantArgKey: "prompt",
+			wantArgVal: "which cache?",
+		},
+		{
+			id:         "c11",
+			name:       "search_web",
+			title:      "Search web",
+			input:      `{"query":"golang"}`,
+			wantTool:   "search_web",
+			wantLabel:  "search_web Search web",
+			wantArgKey: "query",
+			wantArgVal: "golang",
+		},
+	}
+
+	for _, tc := range cases {
+		h.toolUpdate(tr, tc.id, tc.name, tc.title, "other", "in_progress", json.RawMessage(tc.input), nil, nil)
+		h.toolUpdate(tr, tc.id, tc.name, tc.title, "other", "completed", nil, json.RawMessage(`{"output":"ok"}`), nil)
+	}
+	if tr.err != nil {
+		t.Fatalf("turn err = %v", tr.err)
+	}
+	if len(labels) != len(cases) {
+		t.Fatalf("labels len = %d, want %d: %v", len(labels), len(cases), labels)
+	}
+	for i, tc := range cases {
+		if labels[i] != tc.wantLabel {
+			t.Errorf("%s: activity label = %q, want %q", tc.id, labels[i], tc.wantLabel)
+		}
+	}
+
+	// Verify PiG transcript reader output matches PiG's format.
+	file, err := os.Open(mirror)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	items, _, _, err := pig.ReadTranscript(file, map[contract.DeliverySeq]contract.TurnID{1: "t1"}, "agy", "", 0, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != len(cases) {
+		t.Fatalf("transcript items = %d, want %d", len(items), len(cases))
+	}
+	for i, tc := range cases {
+		item := items[i]
+		if item.Kind != contract.TranscriptTool || item.Tool != tc.wantTool || item.Output != "ok" || item.Ended == nil {
+			t.Errorf("%s: item = %+v, want tool %q with output ok", tc.id, item, tc.wantTool)
+		}
+		if strings.Contains(item.Arguments, "ServerName") || strings.Contains(item.Arguments, "ToolName") || strings.Contains(item.Arguments, "toolSummary") {
+			t.Errorf("%s: wrapper/summary leaked into arguments: %s", tc.id, item.Arguments)
+		}
+		var gotArgs map[string]any
+		if err := json.Unmarshal([]byte(item.Arguments), &gotArgs); err != nil {
+			t.Errorf("%s: unmarshal arguments %q: %v", tc.id, item.Arguments, err)
+			continue
+		}
+		if gotArgs[tc.wantArgKey] != tc.wantArgVal {
+			t.Errorf("%s: arguments[%q] = %v, want %q (all: %s)", tc.id, tc.wantArgKey, gotArgs[tc.wantArgKey], tc.wantArgVal, item.Arguments)
+		}
+	}
+
+	// Verify toolResult entries in the mirror also record the unwrapped toolName.
+	raw, err := os.ReadFile(mirror)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resultNames := map[string]string{}
+	for _, line := range bytes.Split(bytes.TrimSpace(raw), []byte("\n")) {
+		var entry struct {
+			Message struct {
+				Role       string `json:"role"`
+				ToolCallID string `json:"toolCallId"`
+				ToolName   string `json:"toolName"`
+			} `json:"message"`
+		}
+		if json.Unmarshal(line, &entry) == nil && entry.Message.Role == "toolResult" {
+			resultNames[entry.Message.ToolCallID] = entry.Message.ToolName
+		}
+	}
+	for _, tc := range cases {
+		if got := resultNames[tc.id]; got != tc.wantTool {
+			t.Errorf("%s: toolResult.toolName = %q, want %q", tc.id, got, tc.wantTool)
+		}
+	}
+}
