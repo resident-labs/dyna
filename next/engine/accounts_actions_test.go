@@ -28,7 +28,7 @@ func TestAccountActionKeepsSecretOutOfAudit(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
-	proxy, err := model.NewProxy(t.TempDir(), sockDir, "invented-management-key")
+	proxy, err := model.NewProxy(sockDir, t.TempDir(), "invented-management-key")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +160,7 @@ func TestAccountsResumeClearsProxyCooldownAndRefusesSignedOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
-	proxy, err := model.NewProxy(t.TempDir(), sockDir, "invented-management-key")
+	proxy, err := model.NewProxy(sockDir, t.TempDir(), "invented-management-key")
 	if err != nil {
 		t.Fatal(err)
 	}
