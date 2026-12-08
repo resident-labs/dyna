@@ -1241,3 +1241,78 @@ func TestEnvironmentRoutesThroughTheProxyAndDropsTheHostsOwn(t *testing.T) {
 		t.Errorf("env = %v", env)
 	}
 }
+
+func TestSeparateAssistantSegmentsKeepParagraphBreaks(t *testing.T) {
+	h, _, _ := open(t, nil, nil)
+
+	// Text -> thought -> text without a tool call keeps a paragraph break in Final, transcript, and Recover.
+	res := start(t, h, "t1", input(1, "twopart"))
+	if res.Final != "First part!\n\nSecond part." {
+		t.Fatalf("twopart Final = %q", res.Final)
+	}
+	if rec, settled, err := h.Recover("t1", []contract.TurnInput{input(1, "twopart")}); err != nil || !settled || rec.Final != "First part!\n\nSecond part." {
+		t.Fatalf("twopart Recover = %+v %v %v", rec, settled, err)
+	}
+	file, err := os.Open(h.SessionFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, _, _, err := pig.ReadTranscript(file, map[contract.DeliverySeq]contract.TurnID{1: "t1"}, "agy", "", 0, 50)
+	file.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 3 || items[0].Kind != contract.TranscriptText || items[0].Text != "First part!" ||
+		items[1].Kind != contract.TranscriptThinking || items[2].Kind != contract.TranscriptText || items[2].Text != "Second part." {
+		t.Fatalf("twopart items = %+v", items)
+	}
+
+	// Text -> usage_update -> text (two replies in one turn) keeps a paragraph break in Final, transcript, and Recover.
+	res = start(t, h, "t2", input(2, "tworeply"))
+	want := "...cut Live Vulkan Boot Test #3!\n\nWatching PR #1870 CI."
+	if res.Final != want {
+		t.Fatalf("tworeply Final = %q, want %q", res.Final, want)
+	}
+	if rec, settled, err := h.Recover("t2", []contract.TurnInput{input(2, "tworeply")}); err != nil || !settled || rec.Final != want {
+		t.Fatalf("tworeply Recover = %+v %v %v", rec, settled, err)
+	}
+	file, err = os.Open(h.SessionFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, _, _, err = pig.ReadTranscript(file, map[contract.DeliverySeq]contract.TurnID{2: "t2"}, "agy", "", 0, 50)
+	file.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 2 || items[0].Text != "...cut Live Vulkan Boot Test #3!" || items[1].Text != "Watching PR #1870 CI." {
+		t.Fatalf("tworeply items = %+v", items)
+	}
+
+	// Working text followed by usage_update and a tool_call is still discarded from Final.
+	res = start(t, h, "t3", input(3, "toolusage"))
+	if res.Final != "tool done" {
+		t.Fatalf("toolusage Final = %q, want %q", res.Final, "tool done")
+	}
+
+	// Mid-reply steer does not split an in-flight reply and separates the steered reply after usage_update.
+	running := make(chan struct{})
+	done := make(chan contract.TurnEnded, 1)
+	go func() {
+		r, _ := h.Start(context.Background(), "t4", []contract.TurnInput{input(4, "midsteer")}, func() { close(running) })
+		done <- r
+	}()
+	<-running
+	eventually(t, "first chunk before steer", func() bool {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return h.turn != nil && h.turn.cur == "Hello "
+	})
+	if err := h.Steer(context.Background(), input(5, "quiet steer")); err != nil {
+		t.Fatal(err)
+	}
+	res = <-done
+	if res.Final != "Hello world!\n\nGot it." {
+		t.Fatalf("midsteer Final = %q, want %q", res.Final, "Hello world!\n\nGot it.")
+	}
+}

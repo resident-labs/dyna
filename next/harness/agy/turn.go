@@ -82,6 +82,7 @@ type turn struct {
 	blocks     []block
 	kept, cur  string // answers of earlier steered inputs; text since the last tool call
 	last       string // the latest text
+	textClosed bool   // current text segment ended (thought, usage_update, or prompt finish)
 	usage      contract.Usage
 	fail       *failure
 	stopped    bool
@@ -522,6 +523,9 @@ func (h *Harness) begin(t *turn, inputs []contract.TurnInput, started func(), st
 // finishPrompt takes a prompt's response. Harness.mu is held, and the caller wakes the turn once it has settled the rest.
 func (t *turn) finishPrompt(h *Harness, p *process, reason string, step *sessiondb.Step, in, out, cachedRead, cachedWrite int64, err error) {
 	t.open--
+	if t.open == 0 {
+		t.textClosed = true
+	}
 	t.settle()
 	if err != nil {
 		if t.aborted || t.err != nil {
@@ -742,7 +746,8 @@ func (h *Harness) notify(method string, raw json.RawMessage) {
 	defer t.signal()
 	switch u.Kind {
 	case "usage_update":
-		// A reply that came with no prompt open ends with a usage update (T3 replyEndsWithUsageUpdate).
+		// Every model reply ends with usage_update, including replies before a steer or with no prompt open (T3 replyEndsWithUsageUpdate).
+		t.textClosed = true
 		if t.open == 0 {
 			t.reply = false
 		}
@@ -754,22 +759,31 @@ func (h *Harness) notify(method string, raw json.RawMessage) {
 		if json.Unmarshal(u.Content, &c) != nil || c.Text == "" {
 			return
 		}
-		kind := "text"
 		if u.Kind == "agent_thought_chunk" {
-			kind = "thinking"
 			t.answered = true
-		} else {
-			if t.open == 0 {
-				t.reply = true
+			t.textClosed = true
+			if n := len(t.blocks); n > 0 && t.blocks[n-1].kind == "thinking" {
+				t.blocks[n-1].text += c.Text
+			} else {
+				t.blocks = append(t.blocks, block{kind: "thinking", text: c.Text})
 			}
-			t.cur += c.Text
-			t.last = t.cur
+			return
 		}
-		if n := len(t.blocks); n > 0 && t.blocks[n-1].kind == kind {
+		if t.open == 0 {
+			t.reply = true
+		}
+		if t.textClosed {
+			t.cur = joinReply(t.cur, c.Text)
+		} else {
+			t.cur += c.Text
+		}
+		t.last = t.cur
+		if n := len(t.blocks); n > 0 && t.blocks[n-1].kind == "text" && !t.textClosed {
 			t.blocks[n-1].text += c.Text
 		} else {
-			t.blocks = append(t.blocks, block{kind: kind, text: c.Text})
+			t.blocks = append(t.blocks, block{kind: "text", text: c.Text})
 		}
+		t.textClosed = false
 	case "tool_call", "tool_call_update":
 		h.toolUpdate(t, u.ID, u.Name, u.Title, u.ToolKind, u.Status, u.Input, u.Output, u.Content)
 	}
@@ -803,7 +817,7 @@ func (h *Harness) toolUpdate(t *turn, id, name, title, kind, status string, inpu
 		}
 		t.calls[id] = c
 		t.openCalls++
-		t.cur = ""
+		t.cur, t.textClosed = "", false
 		var args any = map[string]any{}
 		if json.Unmarshal(input, &args) != nil {
 			args = map[string]any{}
@@ -930,7 +944,7 @@ func (h *Harness) Recover(id contract.TurnID, inputs []contract.TurnInput) (cont
 	}
 	defer file.Close()
 	want := strconv.FormatInt(int64(inputs[0].Delivery), 10)
-	found, final, stopped := false, "", false
+	found, kept, final, stopped := false, "", "", false
 	reader := bufio.NewReaderSize(file, 1<<20)
 	for {
 		line, err := reader.ReadBytes('\n')
@@ -955,10 +969,14 @@ func (h *Harness) Recover(id contract.TurnID, inputs []contract.TurnInput) (cont
 			continue // what agy did on its own after the turn is no part of it, whatever the turn's ending was
 		}
 		if m.Role == "user" && m.DeliveryID == want {
-			found, final, stopped = true, "", false
+			found, kept, final, stopped = true, "", "", false
 			continue
 		}
 		if !found {
+			continue
+		}
+		if m.Role == "user" {
+			kept, final, stopped = joinReply(kept, final), "", false
 			continue
 		}
 		final, stopped = "", false
@@ -971,7 +989,7 @@ func (h *Harness) Recover(id contract.TurnID, inputs []contract.TurnInput) (cont
 			for _, b := range m.Content {
 				tool = tool || b.Type == "toolCall"
 				if b.Type == "text" {
-					text += b.Text
+					text = joinReply(text, b.Text)
 				}
 			}
 			if !tool {
@@ -985,6 +1003,7 @@ func (h *Harness) Recover(id contract.TurnID, inputs []contract.TurnInput) (cont
 	if !found || final == "" {
 		return contract.TurnEnded{Turn: id}, false, nil
 	}
+	final = joinReply(kept, final)
 	return contract.TurnEnded{Turn: id, Outcome: contract.TurnCompleted, Final: final, LastText: final}, true, nil
 }
 
@@ -997,7 +1016,9 @@ func (h *Harness) Steer(_ context.Context, input contract.TurnInput) error {
 		return harness.ErrNoTurn
 	}
 	t.open++
-	t.kept, t.cur = joinReply(t.kept, t.cur), ""
+	if t.textClosed {
+		t.kept, t.cur = joinReply(t.kept, t.cur), ""
+	}
 	h.mu.Unlock()
 	return h.begin(t, []contract.TurnInput{input}, nil, true)
 }
