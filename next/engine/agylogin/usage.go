@@ -64,30 +64,32 @@ func (l *Logins) ClearUsageCache(id contract.AccountID) {
 }
 
 // ReadUsage runs `agy usage --json` in a private HOME with an opaque 0600 copy of the account's token.
-// Readings are cached for 5 minutes and serialized to one process at a time. Returns ok=false when the
-// CLI is not installed or predates `agy usage` (1.5.22). Never logs stdout or stderr.
-func (l *Logins) ReadUsage(ctx context.Context, id contract.AccountID) (contract.AccountUsage, bool) {
+// Readings are cached for 5 minutes and serialized to one process at a time. ok is false when the CLI is
+// not installed or predates `agy usage` (1.5.22); fresh is true only when this call actually probed the CLI
+// rather than returning a cached reading. Never logs stdout or stderr.
+func (l *Logins) ReadUsage(ctx context.Context, id contract.AccountID) (contract.AccountUsage, bool, bool) {
 	if l == nil || l.usage == nil {
-		return contract.AccountUsage{}, false
+		return contract.AccountUsage{}, false, false
 	}
 	now := l.cfg.Now()
 	if entry, hit := l.cachedUsage(id, now); hit {
-		return entry.usage, entry.ok
+		return entry.usage, entry.ok, false
 	}
 	type result struct {
 		usage contract.AccountUsage
 		ok    bool
+		fresh bool
 	}
 	v, _, _ := l.usage.flights.Do(string(id), func() (any, error) {
 		now := l.cfg.Now()
 		if entry, hit := l.cachedUsage(id, now); hit {
-			return result{entry.usage, entry.ok}, nil
+			return result{entry.usage, entry.ok, false}, nil
 		}
 		select {
 		case l.usage.slots <- struct{}{}:
 			defer func() { <-l.usage.slots }()
 		case <-ctx.Done():
-			return result{contract.AccountUsage{AccountID: id, Provider: string(contract.ProviderAgy), Windows: []contract.UsageWindow{}, Cause: contract.UsageUnreachable}, true}, nil
+			return result{contract.AccountUsage{AccountID: id, Provider: string(contract.ProviderAgy), Windows: []contract.UsageWindow{}, Cause: contract.UsageUnreachable}, true, false}, nil
 		}
 		l.usage.mu.Lock()
 		gen := l.usage.gen[id]
@@ -98,10 +100,10 @@ func (l *Logins) ReadUsage(ctx context.Context, id contract.AccountID) (contract
 			l.usage.cache[id] = usageEntry{at: l.cfg.Now(), usage: usage, ok: ok}
 		}
 		l.usage.mu.Unlock()
-		return result{usage, ok}, nil
+		return result{usage, ok, true}, nil
 	})
 	res := v.(result)
-	return res.usage, res.ok
+	return res.usage, res.ok, res.fresh
 }
 
 func (l *Logins) cachedUsage(id contract.AccountID, now time.Time) (usageEntry, bool) {
@@ -155,7 +157,8 @@ func (l *Logins) probeUsage(ctx context.Context, id contract.AccountID) (contrac
 		return base, true
 	}
 
-	readCtx, cancel := context.WithTimeout(ctx, usageTimeout)
+	// A shared read outlives the caller that started it, so a navigating browser cannot kill an in-flight probe or poison the cache.
+	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), usageTimeout)
 	defer cancel()
 	cmd := exec.Command(binary, "usage", "--json")
 	cmd.Dir = home
@@ -295,7 +298,7 @@ func parseUsageJSON(raw []byte) ([]contract.UsageWindow, bool) {
 	}
 	var windows []contract.UsageWindow
 	for _, group := range out.Command.Data.Groups {
-		model := strings.TrimSpace(group.Name)
+		groupName := strings.TrimSpace(group.Name)
 		for _, bucket := range group.Buckets {
 			if bucket.RemainingFraction == nil || math.IsNaN(*bucket.RemainingFraction) || math.IsInf(*bucket.RemainingFraction, 0) {
 				continue
@@ -315,6 +318,12 @@ func parseUsageJSON(raw []byte) ([]contract.UsageWindow, bool) {
 			name := strings.TrimSpace(bucket.ID)
 			if name == "" {
 				name = strings.TrimSpace(bucket.Name)
+			}
+			// Leave Model empty for primary Gemini buckets so visibleWindows always shows them even at 0%
+			// and outOfLimit tracks Gemini rather than 3P buckets.
+			model := groupName
+			if strings.HasPrefix(strings.ToLower(name), "gemini-") {
+				model = ""
 			}
 			windows = append(windows, contract.UsageWindow{
 				Name:        name,

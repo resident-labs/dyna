@@ -98,66 +98,80 @@ cat <<'EOF'
 EOF
 `
 	logins, layout, now := setupUsageRig(t, script, true)
-	usage, ok := logins.ReadUsage(context.Background(), "agy_test")
-	if !ok || usage.Cause != contract.UsageOK {
-		t.Fatalf("ReadUsage = (%+v, %v)", usage, ok)
+	usage, ok, fresh := logins.ReadUsage(context.Background(), "agy_test")
+	if !ok || !fresh || usage.Cause != contract.UsageOK {
+		t.Fatalf("ReadUsage = (%+v, ok=%v, fresh=%v)", usage, ok, fresh)
 	}
 	if len(usage.Windows) != 3 {
 		t.Fatalf("windows = %+v, want 3", usage.Windows)
 	}
-	if usage.Windows[0].Name != "gemini-weekly" || usage.Windows[0].Kind != contract.UsageWindowWeekly || math.Abs(usage.Windows[0].UsedPercent-56.7211) > 0.01 {
+	if usage.Windows[0].Name != "gemini-weekly" || usage.Windows[0].Kind != contract.UsageWindowWeekly || usage.Windows[0].Model != "" || math.Abs(usage.Windows[0].UsedPercent-56.7211) > 0.01 {
 		t.Fatalf("window[0] = %+v", usage.Windows[0])
 	}
-	if usage.Windows[1].Name != "gemini-5h" || usage.Windows[1].Kind != contract.UsageWindowFiveHour || usage.Windows[1].UsedPercent != 100 {
+	if usage.Windows[1].Name != "gemini-5h" || usage.Windows[1].Kind != contract.UsageWindowFiveHour || usage.Windows[1].Model != "" || usage.Windows[1].UsedPercent != 100 {
 		t.Fatalf("window[1] = %+v", usage.Windows[1])
 	}
-	if usage.Windows[2].Name != "3p-5h" || usage.Windows[2].UsedPercent != 0 || !usage.Windows[2].ResetsAt.IsZero() {
-		t.Fatalf("window[2] = %+v (expected zero reset for 1970-01-01)", usage.Windows[2])
+	if usage.Windows[2].Name != "3p-5h" || usage.Windows[2].Model != "Claude and GPT models" || usage.Windows[2].UsedPercent != 0 || !usage.Windows[2].ResetsAt.IsZero() {
+		t.Fatalf("window[2] = %+v (expected 3P model and zero reset for 1970-01-01)", usage.Windows[2])
 	}
 	// Scratch home must be deleted after the read.
 	if left, _ := filepath.Glob(layout.HostAgyUsagePattern()); len(left) != 0 {
 		t.Fatalf("leftover usage scratch dirs: %v", left)
 	}
-	// Cached within 5 minutes: removing the binary still serves the cached reading.
+	// Cached within 5 minutes: removing the binary still serves the cached reading with fresh=false.
 	if err := os.Remove(layout.HostAgyBinary()); err != nil {
 		t.Fatal(err)
 	}
-	cached, ok := logins.ReadUsage(context.Background(), "agy_test")
-	if !ok || len(cached.Windows) != 3 {
-		t.Fatalf("expected cached reading, got (%+v, %v)", cached, ok)
+	cached, ok, fresh := logins.ReadUsage(context.Background(), "agy_test")
+	if !ok || fresh || len(cached.Windows) != 3 {
+		t.Fatalf("expected cached reading with fresh=false, got (%+v, ok=%v, fresh=%v)", cached, ok, fresh)
 	}
 	// ClearUsageCache invalidates the cache immediately.
 	logins.ClearUsageCache("agy_test")
-	if _, ok := logins.ReadUsage(context.Background(), "agy_test"); ok {
+	if _, ok, _ := logins.ReadUsage(context.Background(), "agy_test"); ok {
 		t.Fatal("expected ok=false after ClearUsageCache with missing binary")
 	}
 	_ = now
 }
 
+func TestReadUsageSurvivesCallerCancellation(t *testing.T) {
+	script := "sleep 0.1\ncat <<'EOF'\n" + sampleUsageJSON + "\nEOF\n"
+	logins, _, _ := setupUsageRig(t, script, true)
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(20 * time.Millisecond)
+		cancel()
+	}()
+	usage, ok, fresh := logins.ReadUsage(ctx, "agy_test")
+	if !ok || !fresh || usage.Cause != contract.UsageOK || len(usage.Windows) != 3 {
+		t.Fatalf("caller cancel poisoned probe: (%+v, ok=%v, fresh=%v)", usage, ok, fresh)
+	}
+}
+
 func TestReadUsageHandlesErrorsAndUnsupportedCLI(t *testing.T) {
 	t.Run("older CLI without usage subcommand", func(t *testing.T) {
 		logins, _, _ := setupUsageRig(t, `echo 'Error: unexpected argument "usage".' >&2; exit 1`, true)
-		if _, ok := logins.ReadUsage(context.Background(), "agy_test"); ok {
+		if _, ok, _ := logins.ReadUsage(context.Background(), "agy_test"); ok {
 			t.Fatal("expected ok=false for CLI without usage subcommand")
 		}
 	})
 	t.Run("signed out CLI", func(t *testing.T) {
 		logins, _, _ := setupUsageRig(t, `echo 'Error: Please sign in to view account usage.' >&2; exit 1`, true)
-		usage, ok := logins.ReadUsage(context.Background(), "agy_test")
+		usage, ok, _ := logins.ReadUsage(context.Background(), "agy_test")
 		if !ok || usage.Cause != contract.UsageSignInExpired {
 			t.Fatalf("got (%+v, %v), want sign_in_expired", usage, ok)
 		}
 	})
 	t.Run("missing stored token", func(t *testing.T) {
 		logins, _, _ := setupUsageRig(t, `exit 9`, false)
-		usage, ok := logins.ReadUsage(context.Background(), "agy_test")
+		usage, ok, _ := logins.ReadUsage(context.Background(), "agy_test")
 		if !ok || usage.Cause != contract.UsageSignInExpired {
 			t.Fatalf("got (%+v, %v), want sign_in_expired", usage, ok)
 		}
 	})
 	t.Run("malformed JSON", func(t *testing.T) {
 		logins, _, _ := setupUsageRig(t, `echo '{"status":"SUCCESS","command":{"name":"usage","data":{}}}'`, true)
-		usage, ok := logins.ReadUsage(context.Background(), "agy_test")
+		usage, ok, _ := logins.ReadUsage(context.Background(), "agy_test")
 		if !ok || usage.Cause != contract.UsageUnreachable {
 			t.Fatalf("got (%+v, %v), want unreachable", usage, ok)
 		}

@@ -511,13 +511,13 @@ func (s *AccountActions) AgyQuotas(ctx context.Context) []contract.AccountUsage 
 	limits, _ := s.service.store.AgyLimits(ctx, now)
 	var out []contract.AccountUsage
 	for _, account := range accounts {
-		usage, ok := s.agy.ReadUsage(ctx, account.ID)
+		usage, ok, fresh := s.agy.ReadUsage(ctx, account.ID)
 		if !ok {
 			continue
 		}
 		usage.Label = account.Label
 		usage.Active = account.ID == use.Active
-		if usage.Cause == contract.UsageOK && agylogin.GeminiHasHeadroom(usage.Windows, now) {
+		if fresh && usage.Cause == contract.UsageOK && agylogin.GeminiHasHeadroom(usage.Windows, now) {
 			_, limited := limits[account.ID]
 			if !limited && usage.Active {
 				_, limited = limits["main"]

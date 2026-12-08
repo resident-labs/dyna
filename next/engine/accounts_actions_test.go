@@ -289,4 +289,17 @@ EOF
 	if err != nil || len(limits) != 0 {
 		t.Fatalf("expected agy_limits cleared early, got %v %v", limits, err)
 	}
+
+	// A cached reading must NOT clear a newly recorded agy_limits row.
+	if err := st.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, "INSERT INTO agy_limits(account,until) VALUES('agy_one',?)", now.Add(48*time.Hour).UnixMilli())
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	actions.AgyQuotas(ctx)
+	limits, err = st.AgyLimits(ctx, now)
+	if err != nil || len(limits) != 1 {
+		t.Fatalf("cached reading falsely cleared newly recorded agy_limits: %v %v", limits, err)
+	}
 }
