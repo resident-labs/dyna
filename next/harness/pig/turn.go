@@ -37,7 +37,7 @@ func (t *turn) event(e agent.AgentEvent) {
 	case agent.TurnStartEvent:
 		t.activity(t.id, contract.ActivityModelWait, "waiting for model")
 	case agent.ToolExecutionStartEvent:
-		t.activity(t.id, contract.ActivityTool, activityLabel(e.ToolName, e.Args))
+		t.activity(t.id, contract.ActivityTool, ActivityLabel(e.ToolName, e.Args))
 	case agent.ToolExecutionEndEvent:
 		// The batch writes its results together once every call has ended, so a call that ends early says so. A single call
 		// has its result at once, and a call another tool made is part of that tool.
@@ -179,8 +179,8 @@ func joinReply(kept, text string) string {
 	return kept + "\n\n" + text
 }
 
-// activityLabel is the line the owner sees while a tool runs: its name and the argument that says what it is doing.
-func activityLabel(tool string, raw json.RawMessage) string {
+// ActivityLabel is the line the owner sees while a tool runs: its name and the argument that says what it is doing.
+func ActivityLabel(tool string, raw json.RawMessage) string {
 	label := tool
 	var args map[string]json.RawMessage
 	_ = json.Unmarshal(raw, &args)

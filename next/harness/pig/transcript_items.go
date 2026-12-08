@@ -292,7 +292,7 @@ func readTranscriptMode(r io.ReadSeeker, deliveries map[contract.DeliverySeq]con
 						continue
 					}
 					tool := clipToolName(harness.Mask(call.Name))
-					target := strings.TrimPrefix(activityLabel(call.Name, json.RawMessage(call.Args)), call.Name)
+					target := strings.TrimPrefix(ActivityLabel(call.Name, json.RawMessage(call.Args)), call.Name)
 					target = strings.TrimSpace(harness.Mask(target))
 					if len(target) > 1024 {
 						target = strings.ToValidUTF8(target[:1024], "")
@@ -362,7 +362,7 @@ func transcriptRemovedMessages(r io.Reader) (map[string]bool, error) {
 
 // TranscriptStep keeps the Work tab compatible until the thread replaces it.
 func TranscriptStep(item contract.TranscriptItem) contract.TranscriptStep {
-	label := harness.Mask(activityLabel(item.Tool, json.RawMessage(item.Arguments)))
+	label := harness.Mask(ActivityLabel(item.Tool, json.RawMessage(item.Arguments)))
 	if runes := []rune(label); len(runes) > 80 {
 		label = string(runes[:79]) + "…"
 	}

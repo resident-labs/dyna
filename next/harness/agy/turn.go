@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -20,6 +19,7 @@ import (
 	"github.com/resident-labs/dyna/harness/agy/acp"
 	"github.com/resident-labs/dyna/harness/agy/handoff"
 	"github.com/resident-labs/dyna/harness/agy/sessiondb"
+	"github.com/resident-labs/dyna/harness/pig"
 )
 
 // T3 ends a prompt that agy leaves open without updates after 15 minutes, the clock suspended while a tool call or an approval
@@ -835,7 +835,8 @@ func (h *Harness) toolUpdate(t *turn, id, name, title, kind, status string, inpu
 		t.blocks = append(t.blocks, block{kind: "toolCall", call: map[string]any{"type": "toolCall", "id": id, "name": name, "arguments": args}})
 		var label string
 		if unwrapped {
-			label = toolActivityLabel(name, args)
+			raw, _ := json.Marshal(args)
+			label = pig.ActivityLabel(name, raw)
 		} else {
 			label = name
 			if first, _, _ := strings.Cut(title, "\n"); first != "" && first != name {
@@ -1303,30 +1304,6 @@ func (h *Harness) newSession(ctx context.Context, p *process, carried, gen strin
 }
 
 var scheduleTitles = map[string]bool{"Run schedule": true, "Running schedule": true}
-
-// toolActivityLabel formats an unwrapped MCP tool call's live activity label the same way PiG's
-// activityLabel does, so the web app's activityLabel() renders agy and PiG sessions identically.
-func toolActivityLabel(tool string, args any) string {
-	label := tool
-	if m, ok := args.(map[string]any); ok {
-		if host, ok := m["host"].(string); tool == "bash" && ok && host != "" {
-			label += " on " + host + ":"
-		}
-		for _, key := range []string{"status", "path", "command", "pattern", "query", "url", "job"} {
-			value, ok := m[key].(string)
-			if !ok || value == "" {
-				continue
-			}
-			if key == "path" {
-				value = filepath.Base(value)
-			}
-			label += " " + value
-			break
-		}
-	}
-	label, _, _ = strings.Cut(label, "\n")
-	return strings.ReplaceAll(label, "\r", " ")
-}
 
 // stripSummary removes the toolSummary agy adds to MCP call arguments, at any depth (T3 Protocol:419-465, quirk 11).
 func stripSummary(v any) any {
