@@ -53,6 +53,7 @@ type call struct {
 	name     string
 	closed   bool
 	failed   bool
+	execute  bool
 	outlives bool // a command or schedule agy goes on running after its prompt ends (T3 AntigravityProtocol.ts:60-76)
 }
 
@@ -806,7 +807,7 @@ func (h *Harness) toolUpdate(t *turn, id, name, title, kind, status string, inpu
 		if name == "" {
 			name = kind
 		}
-		c = &call{name: name}
+		c = &call{name: name, execute: kind == "execute"}
 		t.answered = true
 		// A command that is not a daemon, or a schedule, runs on after the prompt ends (T3 AntigravityProtocol.ts:60-76).
 		var in struct{ IsDaemon bool }
@@ -833,7 +834,14 @@ func (h *Harness) toolUpdate(t *turn, id, name, title, kind, status string, inpu
 	if c.closed || (status != "completed" && status != "failed") {
 		return
 	}
-	c.closed, c.failed = true, status == "failed"
+	var out struct {
+		Output   string `json:"output"`
+		ExitCode *int   `json:"exit_code"`
+	}
+	parsedOut := len(output) > 0 && json.Unmarshal(output, &out) == nil
+	// agy reports run_command as completed even when the shell exits non-zero (T3 AntigravityProtocol.ts #48973).
+	failed := status == "failed" || ((c.execute || kind == "execute") && parsedOut && out.ExitCode != nil && *out.ExitCode != 0)
+	c.closed, c.failed = true, failed
 	t.openCalls--
 	if c.outlives {
 		t.outlive--
@@ -854,14 +862,12 @@ func (h *Harness) toolUpdate(t *turn, id, name, title, kind, status string, inpu
 		}
 	}
 	if len(text) == 0 && len(output) > 0 {
-		var out struct{ Output string }
-		if json.Unmarshal(output, &out) == nil && out.Output != "" {
+		if parsedOut && out.Output != "" {
 			text = append(text, out.Output)
 		} else {
 			text = append(text, string(output))
 		}
 	}
-	failed := status == "failed"
 	err := t.write(h, map[string]any{
 		"role": "toolResult", "toolCallId": id, "toolName": c.name, "isError": failed, "detached": t.detached,
 		"content": []map[string]any{{"type": "text", "text": strings.Join(text, "\n")}},

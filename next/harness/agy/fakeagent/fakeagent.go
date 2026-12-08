@@ -377,6 +377,12 @@ func (a *agent) prompt(id json.RawMessage, text string, steered, held chan strin
 		a.update(merge(call, map[string]any{"sessionUpdate": "tool_call_update", "status": "completed", "rawOutput": map[string]any{"output": "a.txt\n", "exit_code": 0}}))
 		a.text("tool done")
 		a.end(id, "end_turn")
+	case "toolfail":
+		call := map[string]any{"toolCallId": "call_1", "name": "run_command", "kind": "execute", "title": "false", "rawInput": map[string]any{"CommandLine": "false"}}
+		a.update(merge(call, map[string]any{"sessionUpdate": "tool_call", "status": "in_progress"}))
+		a.update(merge(call, map[string]any{"sessionUpdate": "tool_call_update", "status": "completed", "rawOutput": map[string]any{"output": "exit 1\n", "exit_code": 1}}))
+		a.text("failed")
+		a.end(id, "end_turn")
 	case "hold", "stubborn", "holdperm":
 		a.text("working")
 		if verb == "stubborn" {

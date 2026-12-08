@@ -1316,3 +1316,35 @@ func TestSeparateAssistantSegmentsKeepParagraphBreaks(t *testing.T) {
 		t.Fatalf("midsteer Final = %q, want %q", res.Final, "Hello world!\n\nGot it.")
 	}
 }
+
+func TestExecuteNonZeroExitIsRecordedAsFailed(t *testing.T) {
+	h, _, _ := open(t, nil, nil)
+	var mu sync.Mutex
+	var finished []contract.ToolFinished
+	h.Finished = func(_ contract.TurnID, f contract.ToolFinished) {
+		mu.Lock()
+		finished = append(finished, f)
+		mu.Unlock()
+	}
+	res := start(t, h, "t1", input(1, "toolfail"))
+	if res.Outcome != contract.TurnCompleted || res.Final != "failed" {
+		t.Fatalf("result = %+v", res)
+	}
+	mu.Lock()
+	if len(finished) != 1 || !finished[0].Failed {
+		t.Fatalf("finished = %+v, want Failed=true", finished)
+	}
+	mu.Unlock()
+	file, err := os.Open(h.SessionFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	items, _, _, err := pig.ReadTranscript(file, map[contract.DeliverySeq]contract.TurnID{1: "t1"}, "agy", "", 0, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 2 || items[0].Kind != contract.TranscriptTool || !items[0].Failed || items[0].Output != "exit 1\n" {
+		t.Fatalf("items = %+v", items)
+	}
+}
