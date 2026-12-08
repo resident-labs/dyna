@@ -177,7 +177,7 @@ func TestFrameSaysWherePostsToTheOwnerGo(t *testing.T) {
 		t.Fatal(err)
 	}
 	frame, _, err = s.inputFrame(ctx, kid, event, contract.Delivery{Surface: contract.SurfaceEngine, Reply: contract.ReplyChannel{Kind: contract.ReplyNone}})
-	if err != nil || !strings.Contains(frame, "No reply is expected. You still owe your parent \"worker\" a reply: your final response goes to it if no job of yours is running and no child of yours is working when the turn ends.") {
+	if err != nil || strings.Contains(frame, "No reply is expected") || !strings.Contains(frame, "You still owe your parent \"worker\" a reply: your final response goes to it if no job of yours is running and no child of yours is working when the turn ends.") {
 		t.Fatalf("a frame with a reply owed: %q %v", frame, err)
 	}
 }
