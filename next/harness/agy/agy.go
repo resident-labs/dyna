@@ -51,8 +51,8 @@ type Config struct {
 	Instructions, ModelInstructions string
 	ProjectInstructions             []string
 	MCPServers                      []MCPServer
-	// HookCommand is the shell command run by agy's wildcard PreToolUse hook (e.g. "/opt/dyna/bin/current/dyna agy-hook").
-	// When empty, it defaults to HookCommandForBinary(os.Executable()).
+	// HookCommand is the shell command run by agy's wildcard PreToolUse hook.
+	// When empty, it defaults to DefaultHookCommand.
 	HookCommand string
 	// Proxy is the loopback address of the HTTPS proxy agy reaches Google through (host:port). It is set in agy's environment, with every
 	// other proxy variable of the host dropped, and never left out by the caller that runs agy in a box.
@@ -371,15 +371,7 @@ func (h *Harness) ensure(ctx context.Context) error {
 
 func (h *Harness) spawn() (p *process, err error) {
 	allowed := allowedMCPServers(h.cfg.MCPServers)
-	hookCmd := h.cfg.HookCommand
-	if hookCmd == "" {
-		exe, exeErr := os.Executable()
-		if exeErr != nil {
-			return nil, fmt.Errorf("resolve agy hook binary: %w", exeErr)
-		}
-		hookCmd = HookCommandForBinary(exe)
-	}
-	if err := WriteAccountConfig(h.cfg.GeminiDir, hookCmd, allowed); err != nil {
+	if err := WriteAccountConfig(h.cfg.GeminiDir, h.cfg.HookCommand, allowed); err != nil {
 		return nil, err
 	}
 	tmp, err := os.MkdirTemp("", "agy-")

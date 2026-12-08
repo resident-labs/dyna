@@ -14,6 +14,11 @@ import (
 // through the PreToolUse hook.
 const AllowedMCPServersEnv = "DYNA_ALLOWED_MCP_SERVERS"
 
+// DefaultHookCommand is written to <GeminiDir>/config/hooks.json. Because /opt/agy/account is
+// shared across boxes on a host, it only execs this box's dyna binary when DYNA_ALLOWED_MCP_SERVERS
+// is set; older boxes without the env var fall through and allow tool calls during rollout.
+const DefaultHookCommand = `sh -c '[ -n "$DYNA_ALLOWED_MCP_SERVERS" ] && exec /opt/dyna/bin/current/dyna agy-hook; echo "{\"decision\":\"allow\"}"'`
+
 const hookDenyReason = "Built-in harness tools are disabled; use Dyna's MCP tools or the allowed local tools."
 
 // allowedBuiltinTools are the local agy built-ins kept enabled in PR 1 until Dyna's MCP
@@ -146,28 +151,12 @@ func RunHook(in io.Reader, out io.Writer, allowedServersEnv string) {
 	_, _ = out.Write(append(data, '\n'))
 }
 
-// HookCommandForBinary formats the shell command line that invokes `dyna agy-hook`.
-func HookCommandForBinary(binary string) string {
-	if binary == "" {
-		return ""
-	}
-	safe := true
-	for i := 0; i < len(binary); i++ {
-		c := binary[i]
-		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '/' || c == '_' || c == '.' || c == '-') {
-			safe = false
-			break
-		}
-	}
-	if safe {
-		return binary + " agy-hook"
-	}
-	return "'" + strings.ReplaceAll(binary, "'", `'\''`) + "' agy-hook"
-}
-
 // WriteAccountConfig atomically writes agy's hooks, skill exclusions, and strict permission
 // settings under geminiDir without touching antigravity-oauth-token.
 func WriteAccountConfig(geminiDir, hookCommand string, allowedServers []string) error {
+	if hookCommand == "" {
+		hookCommand = DefaultHookCommand
+	}
 	configDir := filepath.Join(geminiDir, "config")
 	appDir := filepath.Join(geminiDir, "antigravity-acp")
 	if err := os.MkdirAll(configDir, 0o700); err != nil {

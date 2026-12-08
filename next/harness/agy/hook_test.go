@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -114,19 +115,25 @@ func TestRunHook(t *testing.T) {
 	}
 }
 
-func TestHookCommandForBinary(t *testing.T) {
-	cases := []struct {
-		in, want string
-	}{
-		{"/opt/dyna/bin/current/dyna", "/opt/dyna/bin/current/dyna agy-hook"},
-		{"/tmp/my dir/dyna", "'/tmp/my dir/dyna' agy-hook"},
-		{"/tmp/a'b/dyna", `'/tmp/a'\''b/dyna' agy-hook`},
-		{"", ""},
+func TestDefaultHookCommandUnsetEnv(t *testing.T) {
+	wantCmd := `sh -c '[ -n "$DYNA_ALLOWED_MCP_SERVERS" ] && exec /opt/dyna/bin/current/dyna agy-hook; echo "{\"decision\":\"allow\"}"'`
+	if DefaultHookCommand != wantCmd {
+		t.Fatalf("DefaultHookCommand = %q, want %q", DefaultHookCommand, wantCmd)
 	}
-	for _, tc := range cases {
-		if got := HookCommandForBinary(tc.in); got != tc.want {
-			t.Errorf("HookCommandForBinary(%q) = %q, want %q", tc.in, got, tc.want)
+	cmd := exec.Command("sh", "-c", DefaultHookCommand)
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		if strings.EqualFold(name, AllowedMCPServersEnv) {
+			continue
 		}
+		cmd.Env = append(cmd.Env, kv)
+	}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("hook command with %s unset failed: %v (output: %q)", AllowedMCPServersEnv, err, out)
+	}
+	if got := strings.TrimSpace(string(out)); got != `{"decision":"allow"}` {
+		t.Fatalf("hook command output = %q, want %q", got, `{"decision":"allow"}`)
 	}
 }
 
@@ -140,7 +147,7 @@ func TestWriteAccountConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := WriteAccountConfig(dir, "/opt/dyna/bin/current/dyna agy-hook", []string{"dyna", "github"}); err != nil {
+	if err := WriteAccountConfig(dir, "", []string{"dyna", "github"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -163,7 +170,7 @@ func TestWriteAccountConfig(t *testing.T) {
 	}
 	group := hooks["dyna-deny-builtins"]
 	if len(group.PreToolUse) != 1 || group.PreToolUse[0].Matcher != "*" || len(group.PreToolUse[0].Hooks) != 1 ||
-		group.PreToolUse[0].Hooks[0].Type != "command" || group.PreToolUse[0].Hooks[0].Command != "/opt/dyna/bin/current/dyna agy-hook" {
+		group.PreToolUse[0].Hooks[0].Type != "command" || group.PreToolUse[0].Hooks[0].Command != DefaultHookCommand {
 		t.Fatalf("unexpected hooks.json: %s", hooksBytes)
 	}
 
@@ -235,7 +242,7 @@ func TestWriteAccountConfigConcurrent(t *testing.T) {
 			if n%2 == 0 {
 				servers = append(servers, "github")
 			}
-			if err := WriteAccountConfig(dir, "/opt/dyna/bin/current/dyna agy-hook", servers); err != nil {
+			if err := WriteAccountConfig(dir, "", servers); err != nil {
 				errs <- err
 			}
 		}(i)
