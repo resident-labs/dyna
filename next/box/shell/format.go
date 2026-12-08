@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/MichaelKinsy/PiG/extensions/sdk"
 )
@@ -22,7 +23,7 @@ const (
 	AbortedNote = "The turn was stopped while this call ran, so its answer was dropped. A command that had started keeps running in the background; job list shows it, and Dyna will wake you when it completes."
 
 	// BashDescription and BashParameters define the bash tool shared by PiG (dynaext) and agy (sandboxmcp).
-	BashDescription = "Run bash here or on a granted host. After 30 s or a message from the owner or an ancestor, the command continues as a job. A host job keeps running through a box refresh or harness switch, but its job handle is gone; the engine reports its result. Don't detach it (nohup, setsid, disown or trailing &): Dyna loses it. Sleep-only commands, even followed by echo or true, are refused. bash -c puts the command in the process list; pkill -f can kill that shell too.\nOutput shows up to the last 12 KiB and names a file with the full output when cut. Narrow searches (rg -l for paths, -n for lines, -c for counts) or page with read. After a failed commit hook, fix, stage and retry; don't amend. Never bypass hooks or signing without explicit owner approval."
+	BashDescription = "Run bash here or on a granted host. After 30 s or a message from the owner or an ancestor, the command continues as a job. A host job keeps running through a box refresh or harness switch, but its job handle is gone; the engine reports its result. Don't detach it (nohup, setsid, disown or trailing &): Dyna loses it. Sleep-only commands, even followed by echo or true, are refused. bash -c puts the command in the process list; pkill -f can kill that shell too.\nOutput shows up to the last 12 KiB and names a file with the full output when cut. After a failed commit hook, fix, stage and retry rather than amending (amending would rewrite the previous commit). Do not bypass hooks or signing without explicit owner approval."
 	BashParameters  = `{"type":"object","properties":{"command":{"type":"string"},"description":{"type":"string","description":"What the command is for, as its title in the Jobs list"},"cwd":{"type":"string"},"host":{"type":"string"},"timeout":{"type":"integer","description":"Seconds, not milliseconds, before the command is stopped, at most 7200. A host run stops at 600 by default"}},"required":["command"]}`
 
 	// JobDescription and JobParameters define the job tool shared by PiG (dynaext) and agy (sandboxmcp).
@@ -30,21 +31,36 @@ const (
 	JobParameters  = `{"type":"object","properties":{"action":{"type":"string","enum":["output","stop","list"]},"job":{"type":"string"}},"required":["action"]}`
 )
 
+func jobTiming(elapsed, timeout int) string {
+	if elapsed <= 0 && timeout <= 0 {
+		return ""
+	}
+	e := (time.Duration(max(0, elapsed)) * time.Second).String()
+	if timeout > 0 {
+		return e + " / " + (time.Duration(timeout) * time.Second).String()
+	}
+	return e
+}
+
 // FormatResult formats one job's state for the model and returns both the display text and the structured JSON.
 // A nonzero exit is not a tool error, since grep finding nothing is one: the text says the code.
 func FormatResult(answer Result, moved bool) (string, json.RawMessage, error) {
 	state := fmt.Sprintf("[job %s: %s]", answer.Job, answer.Status)
+	label := string(answer.Job)
+	if timing := jobTiming(answer.ElapsedSeconds, answer.TimeoutSeconds); timing != "" {
+		label += " (" + timing + ")"
+	}
 	switch {
 	case answer.Repeated:
-		state = fmt.Sprintf("[job %s is still running; you already checked it this turn. End your turn: Dyna wakes you when it ends.]", answer.Job)
+		state = fmt.Sprintf("[job %s is still running; you already checked it this turn. End your turn: Dyna wakes you when it ends.]", label)
 		answer.Output = state
 		return FormatText(state, answer)
 	case answer.Running && answer.MessageArrived:
-		state = fmt.Sprintf("[job %s] %s%s", answer.Job, answer.Interrupt.Sender(), SteppedNote)
+		state = fmt.Sprintf("[job %s] %s%s", label, answer.Interrupt.Sender(), SteppedNote)
 	case answer.Running && moved:
-		state = fmt.Sprintf("[job %s] %s", answer.Job, MovedNote)
+		state = fmt.Sprintf("[job %s] %s", label, MovedNote)
 	case answer.Running:
-		state = fmt.Sprintf("[job %s is still running. Do not check it again: Dyna wakes you with its result when it ends. Do other work now, or end your turn.]", answer.Job)
+		state = fmt.Sprintf("[job %s is still running. Do not check it again: Dyna wakes you with its result when it ends. Do other work now, or end your turn.]", label)
 	}
 	return FormatText(strings.TrimLeft(strings.TrimRight(answer.Output, " \t\r\n")+"\n"+state, " \t\r\n"), answer)
 }
@@ -53,11 +69,17 @@ func FormatResult(answer Result, moved bool) (string, json.RawMessage, error) {
 func FormatJobs(list Jobs) (string, json.RawMessage, error) {
 	lines := make([]string, len(list.Jobs))
 	for i, row := range list.Jobs {
+		status := row.Status
+		if row.Status == "running" {
+			if timing := jobTiming(row.ElapsedSeconds, row.TimeoutSeconds); timing != "" {
+				status += " (" + timing + ")"
+			}
+		}
 		command := row.Command
 		if row.Host != "" {
 			command = "on " + string(row.Host) + ": " + command
 		}
-		lines[i] = string(row.Job) + "\t" + row.Status + "\t" + command
+		lines[i] = string(row.Job) + "\t" + status + "\t" + command
 	}
 	return FormatText(strings.Join(lines, "\n"), list)
 }

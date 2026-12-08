@@ -23,14 +23,18 @@ type Result struct {
 	// Interrupt names the engine-checked sender that ended the foreground wait.
 	Interrupt      *contract.Interrupt `json:"interrupt,omitempty"`
 	MessageArrived bool                `json:"message_arrived,omitempty"`
+	ElapsedSeconds int                 `json:"elapsed_seconds,omitempty"`
+	TimeoutSeconds int                 `json:"timeout_seconds,omitempty"`
 }
 
 // Listed is one row of the job list.
 type Listed struct {
-	Job     contract.ShellJobID `json:"job"`
-	Status  string              `json:"status"`
-	Command string              `json:"command"`
-	Host    contract.HostName   `json:"host,omitempty"`
+	Job            contract.ShellJobID `json:"job"`
+	Status         string              `json:"status"`
+	Command        string              `json:"command"`
+	Host           contract.HostName   `json:"host,omitempty"`
+	ElapsedSeconds int                 `json:"elapsed_seconds,omitempty"`
+	TimeoutSeconds int                 `json:"timeout_seconds,omitempty"`
 }
 
 // Jobs is the job list.
@@ -118,7 +122,7 @@ func (s *Server) Job(call JobCall) (any, error) {
 		defer s.mu.Unlock()
 		jobs := Jobs{Jobs: []Listed{}}
 		for _, j := range s.jobs {
-			jobs.Jobs = append(jobs.Jobs, Listed{j.id, j.status(), Mask(j.command), j.host})
+			jobs.Jobs = append(jobs.Jobs, Listed{Job: j.id, Status: j.status(), Command: Mask(j.command), Host: j.host, ElapsedSeconds: j.elapsedSeconds(), TimeoutSeconds: j.timeout})
 		}
 		return jobs, nil
 	}
@@ -182,7 +186,7 @@ func unknownJob(id contract.ShellJobID) error {
 // result returns the unread output and the job state.
 func result(j *job) Result {
 	text, running := j.unread()
-	out := Result{Output: text, Job: j.id, Running: running, Status: "running"}
+	out := Result{Output: text, Job: j.id, Running: running, Status: "running", ElapsedSeconds: j.elapsedSeconds(), TimeoutSeconds: j.timeout}
 	if !running {
 		out.Status = j.status()
 		j.mu.Lock()

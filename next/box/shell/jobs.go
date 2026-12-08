@@ -24,17 +24,18 @@ import (
 const (
 	foregroundLimit = 30 * time.Second
 	// outputWait bounds how long job output waits on a quiet running job, checking every outputPoll.
-	outputWait   = 30 * time.Second
-	outputPoll   = time.Second
-	stopGrace    = 5 * time.Second
-	outputLimit  = 1 << 20 // output kept per job; the buffer trims back to it at twice this size
-	tailLimit    = 2000
-	keepFinished = 20
-	retryStart   = time.Second
-	retryMax     = 30 * time.Second
-	statusLines  = 20   // output lines in a running job's status
-	statusTail   = 4000 // bytes of output in a running job's status
-	maxTimeout   = 7200 // seconds, as for a host run
+	outputWait         = 30 * time.Second
+	outputPoll         = time.Second
+	stopGrace          = 5 * time.Second
+	outputLimit        = 1 << 20 // output kept per job; the buffer trims back to it at twice this size
+	tailLimit          = 2000
+	keepFinished       = 20
+	retryStart         = time.Second
+	retryMax           = 30 * time.Second
+	statusLines        = 20   // output lines in a running job's status
+	statusTail         = 4000 // bytes of output in a running job's status
+	maxTimeout         = 7200 // seconds, as for a host run
+	defaultHostTimeout = 600  // seconds, matching the engine's host run default
 	// watchTick is how often a background job's processes are sampled, and idleAfter how long a job may go without output,
 	// CPU use, reads or writes before its session is told.
 	watchTick = time.Minute
@@ -137,6 +138,7 @@ type job struct {
 	command     string
 	description string
 	host        contract.HostName
+	timeout     int // seconds; 0 for no timeout
 	started     time.Time
 	now         func() time.Time
 	proc        process
@@ -244,6 +246,22 @@ func (j *job) status() string {
 	default:
 		return fmt.Sprintf("exit %d", j.exit)
 	}
+}
+
+func (j *job) elapsedSeconds() int {
+	if j.started.IsZero() {
+		return 0
+	}
+	j.mu.Lock()
+	finished, ended := j.finished, j.ended
+	j.mu.Unlock()
+	if finished && !ended.IsZero() {
+		return max(0, int(ended.Sub(j.started)/time.Second))
+	}
+	if j.now == nil {
+		return 0
+	}
+	return max(0, int(j.now().Sub(j.started)/time.Second))
 }
 
 // Run is one bash call.
@@ -371,7 +389,11 @@ func (s *Server) run(cancel <-chan struct{}, r Run) (*job, error) {
 	s.mu.Lock()
 	aside := s.aside
 	s.mu.Unlock()
-	j := &job{id: s.cfg.newID(), command: r.Command, host: r.Host, started: s.cfg.now(), now: s.cfg.now, owner: -1, done: make(chan struct{})}
+	timeout := r.Timeout
+	if r.Host != "" && timeout == 0 {
+		timeout = defaultHostTimeout
+	}
+	j := &job{id: s.cfg.newID(), command: r.Command, host: r.Host, timeout: timeout, started: s.cfg.now(), now: s.cfg.now, owner: -1, done: make(chan struct{})}
 	j.description = Mask(r.Description)
 	var proc process
 	if r.Host != "" {
