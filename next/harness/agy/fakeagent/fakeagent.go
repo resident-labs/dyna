@@ -280,7 +280,7 @@ func (a *agent) handle(id json.RawMessage, method string, raw json.RawMessage) {
 			steered = nil
 		}
 		var held chan string
-		if steered == nil && (verb == "hold" || verb == "stubborn" || verb == "holdperm" || verb == "midsteer") {
+		if steered == nil && (verb == "hold" || verb == "stubborn" || verb == "holdperm" || verb == "midsteer" || verb == "holdthink") {
 			held = make(chan string, 4)
 			a.held = held
 		}
@@ -314,6 +314,11 @@ func (a *agent) text(s string) {
 
 func (a *agent) prompt(id json.RawMessage, text string, steered, held chan string) {
 	if steered != nil {
+		if text == "steer404" {
+			a.failStep(id, "Error 404, Message: not found, Status: NOT_FOUND", false)
+			steered <- "steer"
+			return
+		}
 		if text != "quiet steer" {
 			a.text("steer seen")
 		}
@@ -383,7 +388,10 @@ func (a *agent) prompt(id json.RawMessage, text string, steered, held chan strin
 		a.update(merge(call, map[string]any{"sessionUpdate": "tool_call_update", "status": "completed", "rawOutput": map[string]any{"output": "exit 1\n", "exit_code": 1}}))
 		a.text("failed")
 		a.end(id, "end_turn")
-	case "hold", "stubborn", "holdperm":
+	case "hold", "stubborn", "holdperm", "holdthink":
+		if verb == "holdthink" {
+			a.update(map[string]any{"sessionUpdate": "agent_thought_chunk", "content": map[string]any{"type": "text", "text": "thinking"}})
+		}
 		a.text("working")
 		if verb == "stubborn" {
 			select {}
