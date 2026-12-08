@@ -52,6 +52,9 @@ func (s *Store) Accounts(ctx context.Context) ([]AccountBinding, error) {
 func (s *Store) AccountProxyID(ctx context.Context, id contract.AccountID) (string, error) {
 	var proxyID string
 	err := s.read.QueryRowContext(ctx, "SELECT proxy_id FROM accounts WHERE id=?", id).Scan(&proxyID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
 	return proxyID, err
 }
 

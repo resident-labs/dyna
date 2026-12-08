@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -22,7 +23,12 @@ func TestAccountActionKeepsSecretOutOfAudit(t *testing.T) {
 	}
 	defer st.Close()
 	ctx := context.Background()
-	proxy, err := model.NewProxy(t.TempDir(), t.TempDir(), "invented-management-key")
+	sockDir, err := os.MkdirTemp("/tmp", "dyna-proxy-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	proxy, err := model.NewProxy(t.TempDir(), sockDir, "invented-management-key")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +155,12 @@ func TestAccountsResumeClearsProxyCooldownAndRefusesSignedOut(t *testing.T) {
 	if err := st.BindAccount(ctx, "acc-out", "proxy-out", contract.ProviderAnthropic, "Expired"); err != nil {
 		t.Fatal(err)
 	}
-	proxy, err := model.NewProxy(t.TempDir(), t.TempDir(), "invented-management-key")
+	sockDir, err := os.MkdirTemp("/tmp", "dyna-proxy-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	proxy, err := model.NewProxy(t.TempDir(), sockDir, "invented-management-key")
 	if err != nil {
 		t.Fatal(err)
 	}

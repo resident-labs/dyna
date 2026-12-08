@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"os"
@@ -434,7 +433,7 @@ func (s *AccountActions) AccountsResume(ctx context.Context, caller contract.Pri
 		}
 		proxyID, err := s.service.store.AccountProxyID(ctx, req.AccountID)
 		if err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
+			if errors.Is(err, store.ErrNotFound) {
 				err = errAccountMissing
 			}
 			return accountActionResult{err: err}
