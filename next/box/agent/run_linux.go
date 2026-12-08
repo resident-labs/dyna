@@ -24,6 +24,7 @@ import (
 	"github.com/resident-labs/dyna/box/dynaext"
 	"github.com/resident-labs/dyna/box/dynamcp"
 	"github.com/resident-labs/dyna/box/post"
+	"github.com/resident-labs/dyna/box/sandboxmcp"
 	"github.com/resident-labs/dyna/box/shell"
 	"github.com/resident-labs/dyna/box/visual"
 	"github.com/resident-labs/dyna/contract"
@@ -204,6 +205,8 @@ func Run(ctx context.Context) error {
 	}
 	mux.Handle("/dyna/", dynaTools)
 	mux.Handle(agyDynaPath, dynaTools.Agy())
+	sandboxTools := sandboxmcp.New(workdir, jobs)
+	mux.Handle(agySandboxPath, sandboxTools)
 	err = pig.WriteAgentMCPConfig(mcpPath, dynaTools.Description(), !hello.Root && hello.Workflow == nil, hello.Advisor, addedServers)
 	if err != nil {
 		return err
@@ -217,6 +220,7 @@ func Run(ctx context.Context) error {
 	var crew *Crew                       // a crew's box runs a script, which a reload replaces
 	var files func() []string            // the session files to keep sending
 	var steered func(contract.Interrupt) // a crew's script takes no input, so its workers' commands never step aside
+	var onTurnStart func()
 	if hello.Workflow != nil {
 		open := func(ctx context.Context, profile contract.WorkflowProfile, folder, dir string, document json.RawMessage, schema *jsonschema.Schema) (crewWorker, error) {
 			tree := dir
@@ -253,6 +257,8 @@ func Run(ctx context.Context) error {
 				return err
 			}
 			h, files = session, func() []string { return []string{session.SessionFile()} }
+			steered = func(sender contract.Interrupt) { jobs.StepAside(sender) }
+			onTurnStart = sandboxTools.ResetTurn
 		} else {
 			rec, err := adoptHandoff(hello, handoffMarker)
 			if err != nil {
@@ -319,7 +325,7 @@ func Run(ctx context.Context) error {
 	ticks := time.NewTicker(transcriptInterval)
 	defer ticks.Stop()
 	go transcript.Run(ctx, ticks.C, files)
-	runner := &Runner{Harness: h, Sink: endedSink{turnSink: client, transcript: transcript, files: files}, Setup: setup, Attach: client.Attach, Steered: steered}
+	runner := &Runner{Harness: h, Sink: endedSink{turnSink: client, transcript: transcript, files: files}, Setup: setup, Attach: client.Attach, Steered: steered, OnTurnStart: onTurnStart}
 	if crew == nil {
 		// A crew's workers each read their own models.json, written when the worker opens.
 		runner.Models = writeModels

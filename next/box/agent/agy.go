@@ -28,7 +28,11 @@ func agyProjectInstructions(paths []string) []string {
 }
 
 // agyDynaPath is where the box serves the dyna tools' compact listing, which agy declares in full; Pi reads /dyna/.
-const agyDynaPath = "/dyna-agy/"
+// agySandboxPath serves box-local file (read, write, edit) and shell (bash, job) tools for agy.
+const (
+	agyDynaPath    = "/dyna-agy/"
+	agySandboxPath = "/sandbox-agy/"
+)
 
 // openAgy opens the session's agy harness in place of PiG: the dyna tools, and GitHub's when the engine serves them, are its MCP servers.
 // The profile directory is the host's own, mounted read-write: the box never reads or copies a file in it.
@@ -50,7 +54,10 @@ func openAgy(ctx context.Context, hello contract.BoxHelloResponse, proxy, workdi
 			return nil, err
 		}
 	}
-	servers := []agy.MCPServer{{Name: "dyna", URL: "http://127.0.0.1:7781" + agyDynaPath}}
+	servers := []agy.MCPServer{
+		{Name: "dyna", URL: "http://127.0.0.1:7781" + agyDynaPath},
+		{Name: "sandbox", URL: "http://127.0.0.1:7781" + agySandboxPath},
+	}
 	if hello.GitHub {
 		servers = append(servers, agy.MCPServer{Name: "github", URL: "http://127.0.0.1:7781" + contract.GitHubAgyPath})
 	}

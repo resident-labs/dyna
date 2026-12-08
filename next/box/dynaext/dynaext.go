@@ -5,12 +5,8 @@ package dynaext
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -18,7 +14,6 @@ import (
 
 	"github.com/MichaelKinsy/PiG/ai"
 	"github.com/MichaelKinsy/PiG/coding/extension"
-	"github.com/MichaelKinsy/PiG/extensions/sdk"
 
 	"github.com/resident-labs/dyna/box/dynamcp"
 	"github.com/resident-labs/dyna/box/shell"
@@ -34,16 +29,6 @@ type Config struct {
 	Dyna       *dynamcp.Server
 	Interrupts *Interrupts
 }
-
-const (
-	// outputLimit is what the model reads of a long output; the whole output goes to a file.
-	outputLimit = 12 << 10
-	movedNote   = "The job is in the background. You can end your turn and Dyna will wake you when it completes."
-	steppedNote = " sent you a message, so this command moved to the background, where it keeps running. job output reads its new output, and Dyna will wake you when it completes."
-	// abortedNote is bash's answer when the turn was stopped during the call. The job server keeps a command that had
-	// started, in the background, whether it runs in the box or on a host.
-	abortedNote = "The turn was stopped while this call ran, so its answer was dropped. A command that had started keeps running in the background; job list shows it, and Dyna will wake you when it completes."
-)
 
 // jobSchema is what bash and job give a script. A script reads the whole output here, and the model reads the text.
 var jobSchema = json.RawMessage(`{"type":"object","properties":{"output":{"type":"string"},"job":{"type":"string"},"running":{"type":"boolean"},"status":{"type":"string"},"exit_code":{"type":"number"},"message_arrived":{"type":"boolean"},"interrupt":{"type":"object","properties":{"kind":{"type":"string"},"name":{"type":"string"}}},"jobs":{"type":"array","items":{}}},"additionalProperties":false}`)
@@ -150,7 +135,7 @@ func bash(c Config, roots map[string]string) extension.ToolDefinition {
 			}
 			answer, err := c.Shell.Run(ctx, run)
 			if err != nil && ctx.Err() != nil {
-				return extension.AgentToolResult{}, errors.New(abortedNote)
+				return extension.AgentToolResult{}, errors.New(shell.AbortedNote)
 			}
 			if err != nil {
 				return extension.AgentToolResult{}, err
@@ -180,54 +165,20 @@ func job(c Config, reader *shell.OutputReader) extension.ToolDefinition {
 			if result, ok := answer.(shell.Result); ok {
 				return jobResult(result, false)
 			}
-			list := answer.(shell.Jobs)
-			lines := make([]string, len(list.Jobs))
-			for i, row := range list.Jobs {
-				command := row.Command
-				if row.Host != "" {
-					command = "on " + string(row.Host) + ": " + command
-				}
-				lines[i] = string(row.Job) + "\t" + row.Status + "\t" + command
+			text, structured, err := shell.FormatJobs(answer.(shell.Jobs))
+			if err != nil {
+				return extension.AgentToolResult{}, err
 			}
-			return textResult(strings.Join(lines, "\n"), list)
+			return extension.AgentToolResult{Content: []ai.ToolResultMessageContent{ai.TextContent{Text: text}}, StructuredContent: structured}, nil
 		},
 	}
 }
 
 // jobResult is one job's state. A nonzero exit is not a tool error, since grep finding nothing is one: the text says the code.
 func jobResult(answer shell.Result, moved bool) (extension.AgentToolResult, error) {
-	state := fmt.Sprintf("[job %s: %s]", answer.Job, answer.Status)
-	switch {
-	case answer.Repeated:
-		state = fmt.Sprintf("[job %s is still running; you already checked it this turn. End your turn: Dyna wakes you when it ends.]", answer.Job)
-		answer.Output = state
-		return textResult(state, answer)
-	case answer.Running && answer.MessageArrived:
-		state = fmt.Sprintf("[job %s] %s%s", answer.Job, answer.Interrupt.Sender(), steppedNote)
-	case answer.Running && moved:
-		state = fmt.Sprintf("[job %s] %s", answer.Job, movedNote)
-	case answer.Running:
-		state = fmt.Sprintf("[job %s is still running. Do not check it again: Dyna wakes you with its result when it ends. Do other work now, or end your turn.]", answer.Job)
-	}
-	return textResult(strings.TrimLeft(strings.TrimRight(answer.Output, " \t\r\n")+"\n"+state, " \t\r\n"), answer)
-}
-
-// textResult gives the model the text, cut to its end when long, with the rest in a file, and a script the whole answer.
-func textResult(text string, answer any) (extension.AgentToolResult, error) {
-	structured, err := json.Marshal(answer)
+	text, structured, err := shell.FormatResult(answer, moved)
 	if err != nil {
 		return extension.AgentToolResult{}, err
-	}
-	if len(text) > outputLimit {
-		limit := outputLimit
-		cut := sdk.TruncateTail(text, sdk.TruncationOptions{MaxBytes: &limit})
-		name := make([]byte, 16)
-		_, _ = rand.Read(name)
-		path := filepath.Join(os.TempDir(), "dyna-output-"+hex.EncodeToString(name)+".txt")
-		if err := os.WriteFile(path, []byte(text), 0600); err != nil {
-			return extension.AgentToolResult{}, err
-		}
-		text = fmt.Sprintf("%s\n\n[Output cut to the last %s of %s. Full output: %s (read it with offset/limit)]", cut.Content, sdk.FormatSize(cut.OutputBytes), sdk.FormatSize(cut.TotalBytes), path)
 	}
 	return extension.AgentToolResult{Content: []ai.ToolResultMessageContent{ai.TextContent{Text: text}}, StructuredContent: structured}, nil
 }
