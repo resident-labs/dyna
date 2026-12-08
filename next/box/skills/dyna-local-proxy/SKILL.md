@@ -18,7 +18,7 @@ The key only exists on the owner socket, so these commands never work from a box
    dyna proxy env --tool claude   # or --tool codex, or no flag for both
    ```
 
-2. Save the output where the owner keeps secrets, such as a sourced file with mode `0600`. Never put it in a repository, and don't repeat the key back. For Codex, keep the printed `codex()` function: Codex ignores `OPENAI_BASE_URL`, so the exports alone send the key to OpenAI.
+2. Save the output where the owner keeps secrets, such as a sourced file with mode `0600`. Do not put it in a repository or repeat the key back. For Codex, keep the printed `codex()` function: Codex ignores `OPENAI_BASE_URL`, so the exports alone send the key to OpenAI.
 3. Keep `dyna proxy serve` running on the machine with the harness, in a systemd user unit or tmux. The default port is 7791. Pass the same `--port` to `proxy env` and `proxy serve` if you change it.
 4. Check it:
 

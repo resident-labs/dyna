@@ -12,7 +12,7 @@ costs every session tokens and attention, and a long file gets followed less.
 ## What belongs
 
 Keep a line only if an agent without it would do the wrong thing.
-- **Rules:** "always" or "never", concrete and checkable: "run `go test ./engine` before a PR", not
+- **Rules:** concrete and checkable, stating when they apply and why: "run `go test ./engine` before a PR", not
   "test well". One bullet each, ending with who decided it and when: `(owner, 2026-11-13)`.
 - **Pointers:** a path, host, command or skill everyone should know of, in one line.
 - **Elsewhere:** procedures go in a skill or a `/box/shared` file; status, history and current work in
@@ -25,9 +25,9 @@ Keep a line only if an agent without it would do the wrong thing.
 
 - Write the rule as it stands: "Merge only with an approval on the current head and green CI."
   Not: "After the incident on 11-03 we decided that…".
-- Change a rule by editing its line, and delete one that no longer applies. Never add a second line
+- Change a rule by editing its line, and delete one that no longer applies rather than adding a second line
   that "replaces" the first.
-- Pair each "never" with what to do instead: "Never print the token; read it into a variable
+- Pair each prohibition with what to do instead: "Do not print the token; read it into a variable
   with …". A list of bare don'ts makes agents timid.
 - Before adding a line, search both files for one it overlaps, and merge the two.
 

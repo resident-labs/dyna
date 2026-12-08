@@ -62,7 +62,7 @@ Write it to the standard Dyna's own skills meet:
 1. The description says when to open it, in the words of the situation: "Use when …", the
    symptom, the error text or the task. Under 300 characters; not a list of contents.
 2. Two or three opening sentences say what the thing is; the headings are the reader's tasks.
-3. Every command is exact and copied from a run or from `--help`; never invent a flag.
+3. Every command is exact and copied from a run or from `--help`.
 4. For each change: how to read the current value, change it, check it and undo it, and who may.
 5. Say only the non-obvious (defaults, limits, costs, silent failures), nothing a tool
    description or the system prompt already says, in under 150 lines.
