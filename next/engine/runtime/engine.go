@@ -58,6 +58,9 @@ func (s *serviceWithHosts) AccountsQuota(ctx context.Context, caller contract.Pr
 	if err != nil {
 		return result, &contract.Error{Code: contract.ErrUnavailable, Message: "account usage unavailable"}
 	}
+	if agyUsage := s.AccountActions.AgyQuotas(ctx); len(agyUsage) > 0 {
+		result.Accounts = append(result.Accounts, agyUsage...)
+	}
 	return result, nil
 }
 

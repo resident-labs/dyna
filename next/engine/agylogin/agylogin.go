@@ -67,9 +67,10 @@ type Config struct {
 
 // Logins runs one sign-in at a time and remembers the last one's result. A new Start ends the one still waiting.
 type Logins struct {
-	cfg Config
-	mu  sync.Mutex
-	cur *attempt
+	cfg   Config
+	mu    sync.Mutex
+	cur   *attempt
+	usage *usageReader
 }
 
 type attempt struct {
@@ -102,13 +103,13 @@ func New(cfg Config) *Logins {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	for _, pattern := range []string{cfg.Layout.HostAgyLoginPattern(), cfg.Layout.HostAgyCopyPattern()} {
+	for _, pattern := range []string{cfg.Layout.HostAgyLoginPattern(), cfg.Layout.HostAgyCopyPattern(), cfg.Layout.HostAgyUsagePattern()} {
 		left, _ := filepath.Glob(pattern)
 		for _, path := range left {
 			os.RemoveAll(path)
 		}
 	}
-	return &Logins{cfg: cfg}
+	return &Logins{cfg: cfg, usage: newUsageReader()}
 }
 
 // Started is a sign-in that printed its link.

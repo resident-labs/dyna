@@ -6,11 +6,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/engine/agylogin"
 	"github.com/resident-labs/dyna/engine/approve"
 	"github.com/resident-labs/dyna/engine/model"
 	"github.com/resident-labs/dyna/engine/store"
@@ -230,5 +233,73 @@ func TestAccountsResumeClearsProxyCooldownAndRefusesSignedOut(t *testing.T) {
 	}
 	if resumedID != "proxy-ok" {
 		t.Fatalf("resumedID = %q, want proxy-ok", resumedID)
+	}
+}
+
+func TestAgyQuotasClearsLimitEarlyWhenGeminiHasHeadroom(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	hostData := t.TempDir()
+	layout := box.Layout{HostData: hostData}
+	if err := os.MkdirAll(filepath.Dir(layout.HostAgyBinary()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	script := `#!/bin/sh
+cat <<'EOF'
+{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-5h","window":"5h","remaining_fraction":0.8,"reset_time":"2099-01-01T00:00:00Z"}]}]}}}
+EOF
+`
+	if err := os.WriteFile(layout.HostAgyBinary(), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(layout.HostAgyTokens(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(layout.HostAgyToken("agy_one"), []byte("opaque-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if err := st.AddAgyAccount(ctx, "agy_one", "Personal", now); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ActivateAgyAccount(ctx, "agy_one"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, "INSERT INTO agy_limits(account,until) VALUES('agy_one',?)", now.Add(48*time.Hour).UnixMilli())
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	core := New(st, nil, nil, time.Now)
+	core.SetLayout(layout)
+	actions := NewAccountActions(core, nil, nil)
+	actions.SetAgyLogin(agylogin.New(agylogin.Config{Layout: layout, NewID: store.NewAgyAccountID, Publish: actions.PublishAgy}))
+
+	got := actions.AgyQuotas(ctx)
+	if len(got) != 1 || got[0].AccountID != "agy_one" || !got[0].Active || len(got[0].Windows) != 1 {
+		t.Fatalf("AgyQuotas = %+v", got)
+	}
+	limits, err := st.AgyLimits(ctx, now)
+	if err != nil || len(limits) != 0 {
+		t.Fatalf("expected agy_limits cleared early, got %v %v", limits, err)
+	}
+
+	// A cached reading must NOT clear a newly recorded agy_limits row.
+	if err := st.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, "INSERT INTO agy_limits(account,until) VALUES('agy_one',?)", now.Add(48*time.Hour).UnixMilli())
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	actions.AgyQuotas(ctx)
+	limits, err = st.AgyLimits(ctx, now)
+	if err != nil || len(limits) != 1 {
+		t.Fatalf("cached reading falsely cleared newly recorded agy_limits: %v %v", limits, err)
 	}
 }
