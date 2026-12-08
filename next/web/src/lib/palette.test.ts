@@ -33,7 +33,7 @@ test("settings actions use the pane names, targets and access rules from Setting
   assert.deepEqual(actions.map(action => action.id === "settings-pane" && [action.pane, action.label]),
     settingsPanes.map(pane => [pane.id, pane.label]));
   assert.ok(actions.every(action => action.hint === "Settings" && action.icon === "gear" && action.keys.length === 0));
-  assert.deepEqual(settingsActions(false).map(action => action.id === "settings-pane" && action.pane), ["appearance", "addons"]);
+  assert.deepEqual(settingsActions(false).map(action => action.id === "settings-pane" && action.pane), ["appearance", "rooms", "addons"]);
 });
 
 test("pane names are searchable actions, without exposing admin panes to non-admin devices", () => {
