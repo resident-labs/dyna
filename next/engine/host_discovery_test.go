@@ -167,4 +167,25 @@ func TestHostListKeepsRoomScopeAndUnavailableHosts(t *testing.T) {
 	if got.Hosts[0].Name != "off" || got.Hosts[0].State != "agents off" || got.Hosts[1].Name != "ready" || got.Hosts[1].State != "ready" {
 		t.Fatalf("hosts %+v", got)
 	}
+	wantRule := []string{"off", "ready", "other"}
+	if len(got.RoomRules) != 1 || got.RoomRules[0].Room != room || !reflect.DeepEqual(got.RoomRules[0].Only, wantRule) {
+		t.Fatalf("session RoomRules=%+v, want single rule for %s: %v", got.RoomRules, room, wantRule)
+	}
+	if err := s.store.SetRoomOnly(ctx, other.Room, []string{"unselected"}); err != nil {
+		t.Fatal(err)
+	}
+	sessionAgain, problem := s.HostList(ctx, contract.Principal{Kind: contract.PrincipalSession, Session: root}, contract.HostListRequest{})
+	if problem != nil {
+		t.Fatal(problem)
+	}
+	if len(sessionAgain.RoomRules) != 1 || sessionAgain.RoomRules[0].Room != room {
+		t.Fatalf("session saw another room's rule: %+v", sessionAgain.RoomRules)
+	}
+	ownerGot, problem := s.HostList(ctx, contract.Principal{Kind: contract.PrincipalOwner}, contract.HostListRequest{})
+	if problem != nil {
+		t.Fatal(problem)
+	}
+	if len(ownerGot.RoomRules) != 2 {
+		t.Fatalf("owner RoomRules=%+v, want 2 rooms", ownerGot.RoomRules)
+	}
 }

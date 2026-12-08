@@ -450,10 +450,19 @@ type HostSetRequest struct {
 }
 type HostSetResponse struct{}
 
+// RoomHostRule names a room's host rule from room.hosts (host names and at most one pool).
+type RoomHostRule struct {
+	Room RoomID   `json:"room"`
+	Name string   `json:"name"`
+	Only []string `json:"only"`
+}
+
 // HostListRequest asks for the hosts an owner terminal can open (5.15). Only the owner calls it.
 type HostListRequest struct{}
 type HostListResponse struct {
 	Hosts []HostSummary `json:"hosts"` // ControlPlane first, then each added host by name
+	// RoomRules lists the host rule (from room.hosts) for each visible room that has one: the calling session's own room, or every room for the owner.
+	RoomRules []RoomHostRule `json:"roomRules,omitempty"`
 }
 
 type RoomShared struct {

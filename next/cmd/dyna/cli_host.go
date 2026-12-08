@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/dustin/go-humanize"
 	"github.com/resident-labs/dyna/contract"
@@ -167,6 +168,11 @@ func hostCommand(getClient func() client) *cobra.Command {
 				state += fmt.Sprintf("\tGPU %d %s: %s memory, %s free", gpu.Index, gpu.Name, humanize.IBytes(uint64(gpu.MemBytes)), humanize.IBytes(uint64(gpu.FreeBytes)))
 			}
 			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\t%s\n", h.Name, used, total, state); err != nil {
+				return err
+			}
+		}
+		for _, rule := range r.RoomRules {
+			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "room %s (%s)\tonly %s\n", rule.Name, rule.Room, strings.Join(rule.Only, ",")); err != nil {
 				return err
 			}
 		}

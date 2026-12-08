@@ -221,6 +221,32 @@ func (s *Store) RoomOnly(ctx context.Context, room contract.RoomID) ([]string, e
 	return names, json.Unmarshal([]byte(only), &names)
 }
 
+// RoomHostRules reads every room with a non-empty host rule, ordered by room name.
+// When room is non-empty, only that room is queried.
+func (s *Store) RoomHostRules(ctx context.Context, room contract.RoomID) ([]contract.RoomHostRule, error) {
+	rows, err := s.Read().QueryContext(ctx, "SELECT id,name,only_hosts FROM rooms WHERE (?1='' OR id=?1) ORDER BY name", room)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var rules []contract.RoomHostRule
+	for rows.Next() {
+		var id contract.RoomID
+		var name, raw string
+		if err := rows.Scan(&id, &name, &raw); err != nil {
+			return nil, err
+		}
+		var only []string
+		if err := json.Unmarshal([]byte(raw), &only); err != nil {
+			return nil, err
+		}
+		if len(only) > 0 {
+			rules = append(rules, contract.RoomHostRule{Room: id, Name: name, Only: only})
+		}
+	}
+	return rules, rows.Err()
+}
+
 // SetRoomOnly replaces a room's rule. A shared node the rule now reaches serves the room. A room that stops naming a pool stays
 // on its nodes' limit, for the boxes it has there: admission takes no new box from it.
 func (s *Store) SetRoomOnly(ctx context.Context, room contract.RoomID, only []string) error {
