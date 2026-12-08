@@ -1,0 +1,349 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/resident-labs/dyna/contract"
+)
+
+// SessionReplay returns the response saved for a caller's session start key.
+func (s *Store) SessionReplay(ctx context.Context, caller contract.Principal, clientID string) (contract.SessionStartResponse, error) {
+	return sessionReplay(ctx, s.read, caller, clientID)
+}
+
+func sessionReplay(ctx context.Context, q sqlQuery, caller contract.Principal, clientID string) (contract.SessionStartResponse, error) {
+	var response contract.SessionStartResponse
+	err := q.QueryRowContext(ctx, "SELECT s.id,b.id FROM client_replays r JOIN sessions s ON s.id=r.ref JOIN boxes b ON b.session=s.id WHERE r.method=? AND r.caller_kind=? AND r.caller_id=? AND r.client_id=?", contract.MethodSessionStart, caller.Kind, caller.Session, clientID).Scan(&response.Session, &response.Box)
+	return response, err
+}
+
+func (s *Store) StartSession(ctx context.Context, session Session, parent contract.SessionID, size contract.BoxSizeName, goal string, event, boxEvent contract.Event, reason string, sameHost bool, pinnedHost contract.HostName, clientID string, maxDepth int) (contract.SessionStartResponse, error) {
+	response := contract.SessionStartResponse{Session: session.ID, Box: session.Box}
+	err := s.Write(ctx, func(tx *sql.Tx) error {
+		if err := refuseNewWork(ctx, tx, session.Room); err != nil {
+			return err
+		}
+		if clientID != "" {
+			previous, err := sessionReplay(ctx, tx, event.From, clientID)
+			if err == nil {
+				response = previous
+				return nil
+			}
+			if !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+		}
+		// The service picks the repository before this transaction. Removal may have won the race.
+		if session.Repo != "" {
+			var listed bool
+			if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM room_repos WHERE room=? AND repo=?)", session.Room, session.Repo).Scan(&listed); err != nil {
+				return err
+			}
+			if !listed {
+				return fmt.Errorf("%w: %s is not listed in this room", ErrRepoNotFound, session.Repo)
+			}
+		}
+		if parent != "" {
+			tree, err := loadTree(ctx, tx, session.Room)
+			if err != nil {
+				return err
+			}
+			actual, err := tree.ParentFor(event.From, parent)
+			if err != nil {
+				return &TreeError{Message: err.Error()}
+			}
+			if actual != parent {
+				return &TreeError{Message: "parent changed"}
+			}
+			if err := checkDepth(tree.Depth(parent)+1, maxDepth); err != nil {
+				return err
+			}
+		}
+		if clientID != "" {
+			if _, err := tx.ExecContext(ctx, "INSERT INTO client_replays(method,caller_kind,caller_id,client_id,ref,created_at) VALUES(?,?,?,?,?,?)", contract.MethodSessionStart, event.From.Kind, event.From.Session, clientID, session.ID, event.Time.UnixMilli()); err != nil {
+				return err
+			}
+		}
+		var host *contract.HostName
+		if pinnedHost != "" {
+			host = &pinnedHost
+		}
+		if sameHost {
+			if parent == "" {
+				return ErrParentHostAbsent
+			}
+			var assigned sql.NullString
+			if err := tx.QueryRowContext(ctx, "SELECT host FROM boxes WHERE session=?", parent).Scan(&assigned); err != nil {
+				return err
+			}
+			if !assigned.Valid || assigned.String == "" {
+				return ErrParentHostAbsent
+			}
+			name := contract.HostName(assigned.String)
+			host = &name
+		}
+		if parent != "" {
+			var state string
+			if err := tx.QueryRowContext(ctx, "SELECT state FROM sessions WHERE id=? AND room=?", parent, session.Room).Scan(&state); err != nil {
+				return err
+			}
+			if state == "closing" || state == "closed" {
+				return ErrParentClosing
+			}
+		}
+		if session.NewRoomName != "" {
+			if _, err := tx.ExecContext(ctx, "INSERT INTO rooms(id,name,created_at,cpus,mem_bytes,root_approves) VALUES(?,?,?,?,?,?)", session.Room, session.NewRoomName, event.Time.UnixMilli(), 0, 0, string(defaultRootApprovals)); err != nil {
+				return err
+			}
+		}
+		var parentID *contract.SessionID
+		if parent != "" {
+			parentID = &parent
+		}
+		var taken contract.SessionID
+		switch err := tx.QueryRowContext(ctx, "SELECT id FROM sessions WHERE room=? AND name=? AND closed_at IS NULL", session.Room, session.Name).Scan(&taken); {
+		case err == nil:
+			return fmt.Errorf("%w: session %s (%s) is already open in this room; send it the work, close it first, or start this one under another name", ErrNameTaken, session.Name, taken)
+		case !errors.Is(err, sql.ErrNoRows):
+			return err
+		}
+		_, err := tx.ExecContext(ctx, "INSERT INTO sessions(id,room,name,parent,repo,profile,state,goal,created_at,compose) VALUES(?,?,?,?,?,?,?,?,?,?)", session.ID, session.Room, session.Name, parentID, session.Repo, session.Profile, "open", goal, event.Time.UnixMilli(), session.Compose)
+		if err != nil {
+			return err
+		}
+		if session.Workflow != nil {
+			if err := insertWorkflow(ctx, tx, session.ID, *session.Workflow, event.Time); err != nil {
+				return err
+			}
+		}
+		if started, _ := event.Body.(contract.SessionStarted); goal != "" && parent != "" {
+			var number int64
+			if err := tx.QueryRowContext(ctx, "SELECT COALESCE(MAX(number),0)+1 FROM goals WHERE room=?", session.Room).Scan(&number); err != nil {
+				return err
+			}
+			at := event.Time.UnixMilli()
+			if _, err := tx.ExecContext(ctx, "INSERT INTO goals(room,number,session,text,done_when,state,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)", session.Room, number, session.ID, goal, started.DoneWhen, contract.GoalActive, at, at); err != nil {
+				return err
+			}
+		}
+		if session.NewRoomName != "" {
+			g := contract.Grant{ID: contract.GrantID("grant_" + string(session.ID)), Kind: contract.GrantHostExec, Room: session.Room, To: contract.Principal{Kind: contract.PrincipalSession, Session: session.ID}, Hosts: []contract.HostName{contract.AllHosts}, By: contract.Principal{Kind: contract.PrincipalEngine}, Created: event.Time}
+			if err := s.InsertGrant(tx, g); err != nil {
+				return err
+			}
+			g = contract.Grant{ID: contract.GrantID("grant_ask_" + string(session.ID)), Kind: contract.GrantAskOwner, Room: session.Room, To: g.To, Hosts: []contract.HostName{}, By: g.By, Created: event.Time}
+			if err := s.InsertGrant(tx, g); err != nil {
+				return err
+			}
+			if err := insertDefaultSubscription(ctx, tx, session.Room, session.ID, event.Time); err != nil {
+				return err
+			}
+		}
+		_, err = tx.ExecContext(ctx, "INSERT INTO boxes(id,session,host,image,size,state,reason,slice,created_at,updated_at,gpu_gib,agy) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", session.Box, session.ID, host, "", size, contract.BoxPending, reason, "", event.Time.UnixMilli(), event.Time.UnixMilli(), session.GPU, session.Agy)
+		if err != nil {
+			return err
+		}
+		seq, err := s.AppendEvent(tx, event)
+		if err != nil {
+			return err
+		}
+		reply := contract.ReplyChannel{Kind: contract.ReplyNone}
+		if parent != "" {
+			reply = contract.ReplyChannel{Kind: contract.ReplyFinal, Target: contract.Principal{Kind: contract.PrincipalSession, Session: parent}, Home: contract.Conversation{Kind: contract.ConversationFeed}}
+		}
+		// A workflow answers whoever ran it, and the owner's crew sits under root only because the owner has no session.
+		if session.Workflow != nil && event.From.Kind == contract.PrincipalOwner {
+			reply.Target = contract.Principal{Kind: contract.PrincipalOwner}
+		}
+		if started, _ := event.Body.(contract.SessionStarted); goal != "" || started.Brief != "" {
+			err = s.InsertDelivery(ctx, tx, seq, event.Body, contract.Delivery{To: contract.Principal{Kind: contract.PrincipalSession, Session: session.ID}, Surface: contract.SurfaceSession, Reply: reply, Wake: true})
+			if err != nil {
+				return err
+			}
+		}
+		if host != nil {
+			body := boxEvent.Body.(contract.BoxChanged)
+			body.Host = *host
+			boxEvent.Body = body
+		}
+		_, err = s.AppendEvent(tx, boxEvent)
+		return err
+	})
+	return response, err
+}
+
+// CloseSession ends a session and hands what its list owes to the parent, in one write.
+func (s *Store) CloseSession(ctx context.Context, id contract.SessionID, event contract.Event) error {
+	var turns []contract.TurnID
+	err := s.Write(ctx, func(tx *sql.Tx) error {
+		var err error
+		turns, err = listIDs[contract.TurnID](ctx, tx, "SELECT id FROM turns WHERE session=? AND ended_at IS NULL", id)
+		if err != nil {
+			return err
+		}
+		held, err := s.responsibilities(ctx, tx, []contract.SessionID{id}, nil) // A terminal ends with the box, so it needs no asking.
+		if err != nil {
+			return err
+		}
+		result, err := tx.ExecContext(ctx, "UPDATE sessions SET state='closed',closed_at=? WHERE id=? AND closed_at IS NULL", event.Time.UnixMilli(), id)
+		if err := noRows(result, err, sql.ErrNoRows); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE turns SET ended_at=?,outcome=? WHERE session=? AND ended_at IS NULL", event.Time.UnixMilli(), contract.TurnClosed, id); err != nil {
+			return err
+		}
+		// A closed session answers nobody, and the session that closed it is told of the close.
+		if _, err := tx.ExecContext(ctx, "DELETE FROM replies_owed WHERE session=?", id); err != nil {
+			return err
+		}
+		for _, table := range []string{"pr_owners", "issue_owners"} {
+			if _, err := tx.ExecContext(ctx, "UPDATE "+table+" SET session=(SELECT parent FROM sessions WHERE id=?) WHERE session=? AND EXISTS (SELECT 1 FROM sessions WHERE id=? AND parent IS NOT NULL)", id, id, id); err != nil {
+				return err
+			}
+		}
+		if err := dropSessionSubscriptions(ctx, tx, id); err != nil {
+			return err
+		}
+		var parent contract.SessionID
+		var parentClosing bool
+		var name, reason string
+		if err := tx.QueryRowContext(ctx, "SELECT COALESCE(s.parent,''),COALESCE(p.state='closing',0),s.name,s.close_reason FROM sessions s LEFT JOIN sessions p ON p.id=s.parent WHERE s.id=?", id).Scan(&parent, &parentClosing, &name, &reason); err != nil {
+			return err
+		}
+		var unheld []contract.GoalID
+		var handed []contract.Responsibility
+		var folded []contract.GoalFold
+		var goal goalClose
+		if parent != "" {
+			if goal, err = s.settleGoal(ctx, tx, event, id, name, reason == ""); err != nil {
+				return err
+			}
+			if goal.Unheld != "" {
+				unheld = append(unheld, goal.Unheld)
+			}
+			if goal.Folded != nil {
+				folded = append(folded, *goal.Folded)
+			}
+			all, _ := held[id].splitClose()
+			// Only a goal that moved whole is handed; one that ended, folded or went unheld is not.
+			handed = slices.DeleteFunc(all, func(item contract.Responsibility) bool {
+				return item.Kind == contract.ResponsibilityGoal && contract.GoalID(item.ID) != goal.Moved
+			})
+		}
+		if body, ok := event.Body.(contract.SessionClosed); ok {
+			body.Unheld, body.Handed, body.Folded = unheld, handed, folded
+			event.Body = body
+		}
+		seq, err := s.AppendEvent(tx, event)
+		if err != nil {
+			return err
+		}
+		if parent != "" {
+			if err := s.dropUndelivered(ctx, tx, id, event.Room, event.Time); err != nil {
+				return err
+			}
+		}
+		// A parent that is closing too names the rest in its own notice, but this goal's work skipped it for the ancestor
+		// that stays, so that ancestor hears of the goal itself.
+		if parentClosing && goal.Target != "" && (goal.Moved != "" || goal.Unheld != "" || goal.Folded != nil) {
+			return s.InsertDelivery(ctx, tx, seq, event.Body, contract.Delivery{To: contract.Principal{Kind: contract.PrincipalSession, Session: goal.Target}, Surface: contract.SurfaceEngine, Reply: contract.ReplyChannel{Kind: contract.ReplyNone}, Wake: true})
+		}
+		if parentClosing || len(unheld)+len(handed)+len(folded) == 0 {
+			return nil
+		}
+		return s.InsertDelivery(ctx, tx, seq, event.Body, contract.Delivery{To: contract.Principal{Kind: contract.PrincipalSession, Session: parent}, Surface: contract.SurfaceEngine, Reply: contract.ReplyChannel{Kind: contract.ReplyNone}, Wake: true})
+	})
+	if err == nil {
+		for _, turn := range turns {
+			s.stamped.Delete(turn)
+			s.logged.Delete(turn)
+		}
+	}
+	return err
+}
+
+func (s *Store) Session(ctx context.Context, id contract.SessionID) (Session, error) {
+	var session Session
+	err := s.Read().QueryRowContext(ctx, "SELECT s.id,s.room,s.name,s.repo,s.profile,b.id,s.close_reason,s.compose,s.parent IS NULL,s.state='closing',s.cleared_at,COALESCE((SELECT id FROM turns WHERE session=s.id AND ended_at IS NULL),''),s.handoff FROM sessions s JOIN boxes b ON b.session=s.id WHERE s.id=? AND s.closed_at IS NULL", id).Scan(&session.ID, &session.Room, &session.Name, &session.Repo, &session.Profile, &session.Box, &session.CloseReason, &session.Compose, &session.Root, &session.Closing, &session.ClearedAt, &session.Turn, &session.HandoffGen)
+	session.Handoff = session.HandoffGen > 0
+	return session, err
+}
+
+// ClearSession marks an open, idle session to start a fresh harness conversation on its next turn
+// and records the session.cleared event in the same transaction.
+func (s *Store) ClearSession(ctx context.Context, session contract.SessionID, event contract.Event) error {
+	return s.Write(ctx, func(tx *sql.Tx) error {
+		var state string
+		err := tx.QueryRowContext(ctx, "SELECT state FROM sessions WHERE id=? AND closed_at IS NULL", session).Scan(&state)
+		if err != nil {
+			return err
+		}
+		if state != "open" {
+			return ErrSessionClosing
+		}
+		var running bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM turns WHERE session=? AND ended_at IS NULL)", session).Scan(&running); err != nil {
+			return err
+		}
+		if running {
+			return ErrTurnRunning
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE sessions SET cleared_at=? WHERE id=?", event.Time.UnixMilli(), session); err != nil {
+			return err
+		}
+		_, err = s.AppendEvent(tx, event)
+		return err
+	})
+}
+
+// TurnCleared reports whether turn was dispatched with a pending clear.
+func (s *Store) TurnCleared(ctx context.Context, turn contract.TurnID) (bool, error) {
+	var cleared int64
+	err := s.Read().QueryRowContext(ctx, "SELECT cleared_at FROM turns WHERE id=?", turn).Scan(&cleared)
+	return cleared > 0, err
+}
+
+// PendingClearedAt returns the session's pending clear timestamp if cleared after its latest turn.
+func (s *Store) PendingClearedAt(ctx context.Context, session contract.SessionID) (*time.Time, error) {
+	var cleared int64
+	err := s.Read().QueryRowContext(ctx, "SELECT cleared_at FROM sessions WHERE id=?", session).Scan(&cleared)
+	if err != nil {
+		return nil, err
+	}
+	if cleared == 0 {
+		return nil, nil
+	}
+	t := time.UnixMilli(cleared).UTC()
+	return &t, nil
+}
+
+func (s *Store) RoomByName(ctx context.Context, name contract.RoomName) (contract.RoomID, error) {
+	var id contract.RoomID
+	err := s.Read().QueryRowContext(ctx, "SELECT id FROM rooms WHERE name=? AND state='open'", name).Scan(&id)
+	return id, err
+}
+
+func (s *Store) SessionByName(ctx context.Context, room contract.RoomID, name string) (Session, error) {
+	var session Session
+	err := s.Read().QueryRowContext(ctx, "SELECT s.id,s.room,s.name,s.repo,s.profile,b.id FROM sessions s JOIN boxes b ON b.session=s.id WHERE s.room=? AND s.name=? AND s.closed_at IS NULL", room, name).Scan(&session.ID, &session.Room, &session.Name, &session.Repo, &session.Profile, &session.Box)
+	return session, err
+}
+
+// SessionHasTurns reports whether a box ever ran a turn for the session. A session without turns has no work to archive.
+func (s *Store) SessionHasTurns(ctx context.Context, session contract.SessionID) (bool, error) {
+	var has bool
+	err := s.Read().QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM turns WHERE session=?)", session).Scan(&has)
+	return has, err
+}
+
+// SessionHasChildren reports whether the session ever started a child, closed or not.
+func (s *Store) SessionHasChildren(ctx context.Context, session contract.SessionID) (bool, error) {
+	var has bool
+	err := s.Read().QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM sessions WHERE parent=?)", session).Scan(&has)
+	return has, err
+}

@@ -20,7 +20,7 @@ import (
 func historyQueries(t testing.TB) []string {
 	t.Helper()
 	var queries []string
-	for _, file := range []string{"domain.go", "replies.go"} {
+	for _, file := range []string{"domain_turns.go", "replies.go"} {
 		f, err := parser.ParseFile(token.NewFileSet(), file, nil, 0)
 		if err != nil {
 			t.Fatal(err)
