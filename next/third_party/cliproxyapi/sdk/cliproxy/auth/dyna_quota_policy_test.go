@@ -230,6 +230,24 @@ func TestDynaCredentialPauseAndInvalidateQuotaReading(t *testing.T) {
 	if _, _, paused := DynaCredentialPause(auth, now); paused {
 		t.Fatal("disabled auth should not report paused")
 	}
+	expiredAccessToken := &Auth{
+		ID:       "cred-oauth-idle",
+		Provider: "claude",
+		Status:   StatusActive,
+		Metadata: map[string]any{
+			"type":          "claude",
+			"auth_kind":     "oauth",
+			"access_token":  "sk-ant-oat-expired",
+			"refresh_token": "refresh-still-valid",
+			"expired":       now.Add(-time.Hour).UTC().Format(time.RFC3339),
+		},
+	}
+	if exp, ok := expiredAccessToken.AccessTokenExpirationTime(); !ok || exp.After(now) {
+		t.Fatalf("expected expired access token test fixture, got (%v, %v)", exp, ok)
+	}
+	if reason, gotUntil, paused := DynaCredentialPause(expiredAccessToken, now); paused {
+		t.Fatalf("idle OAuth auth with expired access token reported paused: (%q, %v)", reason, gotUntil)
+	}
 
 	m, _ := newDynaQuotaManager(t, "spent")
 	var invalidated string

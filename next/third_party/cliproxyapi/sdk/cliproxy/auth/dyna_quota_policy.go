@@ -91,13 +91,25 @@ func IsDynaTerminalQuota(err error) bool {
 }
 
 // DynaCredentialPause reports whether a credential is currently paused by a
-// non-terminal cooldown or availability block (not disabled or signed out).
+// non-terminal cooldown or availability block (not disabled, signed out, or
+// merely awaiting a normal OAuth access-token refresh).
 func DynaCredentialPause(auth *Auth, now time.Time) (reason string, until time.Time, paused bool) {
-	if auth == nil || hasUnauthorizedAuthFailure(auth) {
+	if auth == nil || auth.Disabled || auth.Status == StatusDisabled || hasUnauthorizedAuthFailure(auth) {
 		return "", time.Time{}, false
 	}
-	blocked, block, next := isAuthBlockedForModel(auth, "", now)
-	if !blocked || block == blockReasonDisabled {
+	var blocked bool
+	var block blockReason
+	var next time.Time
+	if auth.Quota.Exceeded && auth.Quota.Reason == "credential_quota" && auth.Quota.NextRecoverAt.After(now) {
+		blocked, block, next = true, blockReasonCooldown, auth.Quota.NextRecoverAt
+	} else {
+		quotaExceeded := auth.Quota.Exceeded
+		if len(auth.ModelStates) > 0 && auth.Quota.Reason != "credential_quota" && !auth.Unavailable {
+			quotaExceeded = false
+		}
+		blocked, block, next = availabilityBlock(auth.Unavailable, quotaExceeded, auth.NextRetryAfter, auth.Quota.NextRecoverAt, now)
+	}
+	if !blocked {
 		return "", time.Time{}, false
 	}
 	switch {
