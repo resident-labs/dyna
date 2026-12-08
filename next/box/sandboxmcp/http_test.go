@@ -12,11 +12,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/resident-labs/dyna/box/mcphttp"
 	"github.com/resident-labs/dyna/box/shell"
 	"github.com/resident-labs/dyna/contract"
 )
 
-func postRPC(t *testing.T, h http.Handler, body map[string]any) response {
+func postRPC(t *testing.T, h http.Handler, body map[string]any) mcphttp.Response {
 	t.Helper()
 	raw, err := json.Marshal(body)
 	if err != nil {
@@ -28,7 +29,7 @@ func postRPC(t *testing.T, h http.Handler, body map[string]any) response {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
 	}
-	var resp response
+	var resp mcphttp.Response
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode response: %v (%s)", err, rec.Body.String())
 	}

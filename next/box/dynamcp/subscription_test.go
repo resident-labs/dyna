@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/resident-labs/dyna/box/mcphttp"
 	"github.com/resident-labs/dyna/box/post"
 	"github.com/resident-labs/dyna/contract"
 )
@@ -81,7 +82,7 @@ func TestSubscriptionFireDataHTTPBoundary(t *testing.T) {
 	rpc := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"subscription","arguments":{"action":"fire","id":"sub_a","data":` + data + `}}}`
 	w := httptest.NewRecorder()
 	server.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/dyna/", strings.NewReader(rpc)))
-	var got response
+	var got mcphttp.Response
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
