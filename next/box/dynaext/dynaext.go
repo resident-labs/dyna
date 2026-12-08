@@ -119,9 +119,9 @@ func bash(c Config, roots map[string]string) extension.ToolDefinition {
 	return extension.ToolDefinition{
 		Name:          "bash",
 		Label:         "bash",
-		Description:   "Run bash here or on a granted host. After 30 s or a message from the owner or an ancestor, the command continues as a job. A host job keeps running through a box refresh or harness switch, but its job handle is gone; the engine reports its result. Don't detach it (nohup, setsid, disown or trailing &): Dyna loses it. Sleep-only commands, even followed by echo or true, are refused. bash -c puts the command in the process list; pkill -f can kill that shell too.\nOutput shows up to the last 12 KiB and names a file with the full output when cut. Narrow searches (rg -l for paths, -n for lines, -c for counts) or page with read. After a failed commit hook, fix, stage and retry; don't amend. Never bypass hooks or signing without explicit owner approval.",
+		Description:   shell.BashDescription,
 		PromptSnippet: "Run bash commands, here or on a host",
-		Parameters:    json.RawMessage(`{"type":"object","properties":{"command":{"type":"string"},"description":{"type":"string","description":"What the command is for, as its title in the Jobs list"},"cwd":{"type":"string"},"host":{"type":"string"},"timeout":{"type":"integer","description":"Seconds, not milliseconds, before the command is stopped, at most 7200. A host run stops at 600 by default"}},"required":["command"]}`),
+		Parameters:    json.RawMessage(shell.BashParameters),
 		OutputSchema:  jobSchema,
 		Execute: func(ctx context.Context, id string, params json.RawMessage, _ extension.AgentToolUpdateCallback) (extension.AgentToolResult, error) {
 			var run shell.Run
@@ -149,9 +149,9 @@ func job(c Config, reader *shell.OutputReader) extension.ToolDefinition {
 	return extension.ToolDefinition{
 		Name:          "job",
 		Label:         "job",
-		Description:   "Dyna wakes you when a job ends, at 5, 15 and 30 minutes then hourly, and once after 5 minutes with no output or activity. Check output before judging progress.\noutput: new text since the last read (up to 12 KiB; full output saved to a file). Waits up to 30 s, or until completion or a message. After a still-running result, another check that turn doesn't wait or consume output; it works normally next turn or when finished.\nstop: stop the job's process group.",
+		Description:   shell.JobDescription,
 		PromptSnippet: "Read, stop or list background jobs",
-		Parameters:    json.RawMessage(`{"type":"object","properties":{"action":{"type":"string","enum":["output","stop","list"]},"job":{"type":"string"}},"required":["action"]}`),
+		Parameters:    json.RawMessage(shell.JobParameters),
 		OutputSchema:  jobSchema,
 		Execute: func(_ context.Context, _ string, params json.RawMessage, _ extension.AgentToolUpdateCallback) (extension.AgentToolResult, error) {
 			var call shell.JobCall

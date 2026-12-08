@@ -21,13 +21,6 @@ import (
 
 const callTimeout = 600 * time.Second
 
-const (
-	bashDescription = "Run bash here or on a granted host. After 30 s or a message from the owner or an ancestor, the command continues as a job. A host job keeps running through a box refresh or harness switch, but its job handle is gone; the engine reports its result. Don't detach it (nohup, setsid, disown or trailing &): Dyna loses it. Sleep-only commands, even followed by echo or true, are refused. bash -c puts the command in the process list; pkill -f can kill that shell too.\nOutput shows up to the last 12 KiB and names a file with the full output when cut. Narrow searches (rg -l for paths, -n for lines, -c for counts) or page with read. After a failed commit hook, fix, stage and retry; don't amend. Never bypass hooks or signing without explicit owner approval."
-	bashParameters  = `{"type":"object","properties":{"command":{"type":"string"},"description":{"type":"string","description":"What the command is for, as its title in the Jobs list"},"cwd":{"type":"string"},"host":{"type":"string"},"timeout":{"type":"integer","description":"Seconds, not milliseconds, before the command is stopped, at most 7200. A host run stops at 600 by default"}},"required":["command"]}`
-	jobDescription  = "Dyna wakes you when a job ends, at 5, 15 and 30 minutes then hourly, and once after 5 minutes with no output or activity. Check output before judging progress.\noutput: new text since the last read (up to 12 KiB; full output saved to a file). Waits up to 30 s, or until completion or a message. After a still-running result, another check that turn doesn't wait or consume output; it works normally next turn or when finished.\nstop: stop the job's process group."
-	jobParameters   = `{"type":"object","properties":{"action":{"type":"string","enum":["output","stop","list"]},"job":{"type":"string"}},"required":["action"]}`
-)
-
 type request struct {
 	JSONRPC string          `json:"jsonrpc"`
 	ID      json.RawMessage `json:"id"`
@@ -114,8 +107,8 @@ func New(dir string, jobs *shell.Server) *Server {
 		{Name: readDef.Name, Description: readDef.Description, InputSchema: readDef.Parameters},
 		{Name: writeDef.Name, Description: writeDef.Description, InputSchema: writeDef.Parameters},
 		{Name: editDef.Name, Description: editDef.Description, InputSchema: editDef.Parameters},
-		{Name: "bash", Description: bashDescription, InputSchema: json.RawMessage(bashParameters)},
-		{Name: "job", Description: jobDescription, InputSchema: json.RawMessage(jobParameters)},
+		{Name: "bash", Description: shell.BashDescription, InputSchema: json.RawMessage(shell.BashParameters)},
+		{Name: "job", Description: shell.JobDescription, InputSchema: json.RawMessage(shell.JobParameters)},
 	}
 	return &Server{
 		dir:     dir,
