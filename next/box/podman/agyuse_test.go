@@ -107,11 +107,12 @@ func TestInstallEndsOnlyTheBoxesAgyServer(t *testing.T) {
 		t.Cleanup(func() { syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); cmd.Wait() })
 		return cmd
 	}
-	server := start(box.AgyBinary, "acp", "--gemini-dir", contract.AgyGeminiDir, "--app-data-dir", "antigravity-acp")
+	serverNew := start(box.AgyBinary, "acp", "--gemini-dir", contract.AgyGeminiDir, "--app-data-dir", "antigravity-acp", "--include-default-customizations=false", "--disable-telemetry")
+	serverOld := start(box.AgyBinary, "acp", "--gemini-dir", contract.AgyGeminiDir, "--app-data-dir", "antigravity-acp")
 	survivors := map[string]*exec.Cmd{
-		"login":         start(box.AgyBinary, "acp", "--login", "--gemini-dir", "/data/agy/login-abc", "--app-data-dir", "antigravity-acp"),
+		"login":         start(box.AgyBinary, "acp", "--login", "--gemini-dir", "/data/agy/login-abc", "--app-data-dir", "antigravity-acp", "--include-default-customizations=false", "--disable-telemetry"),
 		"login on host": start("/data/agy/antigravity", "acp", "--login", "--gemini-dir", "/data/agy/login-def", "--app-data-dir", "antigravity-acp"),
-		"other account": start(box.AgyBinary, "acp", "--gemini-dir", "/opt/agy/other", "--app-data-dir", "antigravity-acp"),
+		"other account": start(box.AgyBinary, "acp", "--gemini-dir", "/opt/agy/other", "--app-data-dir", "antigravity-acp", "--include-default-customizations=false", "--disable-telemetry"),
 		"extra flag":    start(box.AgyBinary, "acp", "--gemini-dir", contract.AgyGeminiDir, "--app-data-dir", "antigravity-acp", "--login"),
 		"text in argv":  start("/bin/sh", "-c", "sleep 60 # antigravity acp --gemini-dir "+contract.AgyGeminiDir+" --app-data-dir antigravity-acp"),
 	}
@@ -120,15 +121,17 @@ func TestInstallEndsOnlyTheBoxesAgyServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(out), "dyna-agy-killed 1") {
+	if !strings.Contains(string(out), "dyna-agy-killed 2") {
 		t.Fatalf("output %q", out)
 	}
-	done := make(chan error, 1)
-	go func() { done <- server.Wait() }()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the box's agy server was not ended")
+	for name, server := range map[string]*exec.Cmd{"new": serverNew, "old": serverOld} {
+		done := make(chan error, 1)
+		go func(cmd *exec.Cmd) { done <- cmd.Wait() }(server)
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("the box's %s agy server was not ended", name)
+		}
 	}
 	for name, cmd := range survivors {
 		if err := syscall.Kill(cmd.Process.Pid, 0); err != nil {

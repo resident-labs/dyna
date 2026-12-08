@@ -51,6 +51,9 @@ type Config struct {
 	Instructions, ModelInstructions string
 	ProjectInstructions             []string
 	MCPServers                      []MCPServer
+	// HookCommand is the shell command run by agy's wildcard PreToolUse hook (e.g. "/opt/dyna/bin/current/dyna agy-hook").
+	// When empty, it defaults to HookCommandForBinary(os.Executable()).
+	HookCommand string
 	// Proxy is the loopback address of the HTTPS proxy agy reaches Google through (host:port). It is set in agy's environment, with every
 	// other proxy variable of the host dropped, and never left out by the caller that runs agy in a box.
 	Proxy         string
@@ -225,7 +228,7 @@ func Open(ctx context.Context, c Config) (*Harness, error) {
 var dropped = []string{
 	"GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION",
 	"GOOGLE_CLOUD_QUOTA_PROJECT", "GOOGLE_GENAI_USE_VERTEXAI", "GCLOUD_PROJECT", "CLOUDSDK_CORE_PROJECT", "AGY_ACP_CCPA_PROJECT",
-	"AGY_ACP_ENABLE_OAUTH", "GEMINI_HOME", "AGY_ACP_FORCE_FILE_STORAGE", "AGY_CLI_DISABLE_AUTO_UPDATE", "BROWSER",
+	"AGY_ACP_ENABLE_OAUTH", "GEMINI_HOME", "AGY_ACP_FORCE_FILE_STORAGE", "AGY_CLI_DISABLE_AUTO_UPDATE", AllowedMCPServersEnv, "BROWSER",
 	"PYTHONUNBUFFERED", "ELECTRON_RUN_AS_NODE", "CHROME_CRASHPAD_PIPE_NAME", "TMPDIR",
 }
 
@@ -242,7 +245,12 @@ const browserCommand = `'/bin/sh' '-c' 'exit 0' '--' '%s'`
 // AcpArgs is the command line of agy's ACP server: the login and agy's own data live under geminiDir, and extra flags (the login
 // flow's --login) follow the subcommand.
 func AcpArgs(geminiDir string, extra ...string) []string {
-	return append(append([]string{"acp"}, extra...), "--gemini-dir", geminiDir, "--app-data-dir", "antigravity-acp")
+	return append(append([]string{"acp"}, extra...),
+		"--gemini-dir", geminiDir,
+		"--app-data-dir", "antigravity-acp",
+		"--include-default-customizations=false",
+		"--disable-telemetry",
+	)
 }
 
 // Environment is T3's agent environment (ASUP:202-246). HOME and PATH come from base. T3's Electron-as-node variable is left
@@ -362,6 +370,18 @@ func (h *Harness) ensure(ctx context.Context) error {
 }
 
 func (h *Harness) spawn() (p *process, err error) {
+	allowed := allowedMCPServers(h.cfg.MCPServers)
+	hookCmd := h.cfg.HookCommand
+	if hookCmd == "" {
+		exe, exeErr := os.Executable()
+		if exeErr != nil {
+			return nil, fmt.Errorf("resolve agy hook binary: %w", exeErr)
+		}
+		hookCmd = HookCommandForBinary(exe)
+	}
+	if err := WriteAccountConfig(h.cfg.GeminiDir, hookCmd, allowed); err != nil {
+		return nil, err
+	}
 	tmp, err := os.MkdirTemp("", "agy-")
 	if err != nil {
 		return nil, err
@@ -373,7 +393,7 @@ func (h *Harness) spawn() (p *process, err error) {
 	}()
 	cmd := exec.Command(h.cfg.Binary, AcpArgs(h.cfg.GeminiDir)...)
 	cmd.Dir = h.cfg.Dir
-	cmd.Env = Environment(os.Environ(), h.cfg.GeminiDir, tmp, h.cfg.Proxy)
+	cmd.Env = append(Environment(os.Environ(), h.cfg.GeminiDir, tmp, h.cfg.Proxy), AllowedMCPServersEnv+"="+strings.Join(allowed, ","))
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
