@@ -68,7 +68,7 @@ jobs:
     needs: [changes]
     if: needs.changes.outputs.next == 'true'
     runs-on: ${{ needs.changes.outputs.self_hosted == 'true' && 'dyna-medium' || 'ubuntu-latest' }}
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-go@v6
