@@ -941,6 +941,11 @@ body{font:15px system-ui;margin:0;padding:24px;color:#e8e9eb;background:#0d0f13}
 	}
 	seedRuns(ctx, s, st, room.Room)
 	seedAgents(ctx, s, agents)
+	if paused, e := s.RoomCreate(ctx, owner, contract.RoomCreateRequest{Name: "archive-v1", RootProfile: "fake"}); e != nil {
+		log.Fatal(e.Message)
+	} else if _, e := s.RoomPause(ctx, owner, contract.RoomPauseRequest{Room: paused.Room, Paused: true}); e != nil {
+		log.Fatal(e.Message)
+	}
 	for i := range posts {
 		text := fmt.Sprintf("Long-list post %d of %d.", i+1, posts)
 		if i%5 == 0 { // every fifth post is taller, so rows have different heights

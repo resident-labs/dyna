@@ -6,6 +6,7 @@
   import SharingPane from "./SharingPane.svelte";
   import AccountsPane from "./AccountsPane.svelte";
   import ProfilesPane from "./ProfilesPane.svelte";
+  import RoomsPane from "./RoomsPane.svelte";
   import AddonsPane from "./AddonsPane.svelte";
   import ApprovalsPane from "./ApprovalsPane.svelte";
   import WorkflowsPane from "./WorkflowsPane.svelte";
@@ -14,12 +15,12 @@
   import ImagesPane from "./ImagesPane.svelte";
   import Icon from "./Icon.svelte";
   import { pathItem, settingsPanes } from "../routes.ts";
-  import type { Device } from "../contract.gen.ts";
+  import type { Device, RoomSummary } from "../contract.gen.ts";
   // The Settings page, in the feed's and the sidebar's place. It opens over the app, so the room behind keeps its feed,
   // its position and its draft. A wide page opens the first pane. A phone opens the pane list, and a pane's arrow returns to it.
   // moved tells the app that Settings changed the path itself, as a list page does when it opens an item.
   // counts are the item counts the nav shows beside list panes, from lists the app already holds.
-  let { path, phone, counts, navigate, moved, onmenu, signedout, thishost, element = $bindable(), menu = $bindable() }: { path: string; phone: boolean; counts: Partial<Record<string, number>>; navigate: (event: MouseEvent & { currentTarget: HTMLAnchorElement }) => void;
+  let { path, phone, counts, rooms, operate, navigate, moved, onmenu, signedout, thishost, element = $bindable(), menu = $bindable() }: { path: string; phone: boolean; counts: Partial<Record<string, number>>; rooms: readonly RoomSummary[] | undefined; operate: boolean; navigate: (event: MouseEvent & { currentTarget: HTMLAnchorElement }) => void;
     moved: () => void; onmenu: (event: MouseEvent) => void; signedout: () => void; thishost: (host?: string) => void; element?: HTMLElement; menu?: HTMLButtonElement } = $props();
 
   // device.list needs admin, so its refusal tells that this device has no Sharing & access pane (spec 7.8). reload
@@ -78,6 +79,7 @@
     {:else if shown?.id === "devices"}<SharingPane {bar} {phone} {devices} {failed} {reload} {signedout} selected={item} onselect={open} onclose={close} />
     {:else if shown?.id === "accounts"}<AccountsPane {bar} {phone} {signedout} selected={item} onselect={open} onclose={close} />
     {:else if shown?.id === "profiles"}<ProfilesPane {bar} {phone} {signedout} selected={item} onselect={open} onclose={close} />
+    {:else if shown?.id === "rooms"}<RoomsPane {bar} {rooms} {operate} {navigate} {signedout} selected={item} onselect={open} onclose={close} />
     {:else if shown?.id === "addons"}<AddonsPane {bar} {admin} {signedout} selected={item} onselect={open} onclose={close} />
     {:else if shown?.id === "approvals"}<ApprovalsPane {bar} {signedout} selected={item} onselect={open} onclose={close} />
     {:else if shown?.id === "workflows"}<WorkflowsPane {bar} {signedout} selected={item} onselect={open} onclose={close} />
