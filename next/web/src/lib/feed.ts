@@ -1,16 +1,14 @@
 import { sourceLabel } from "./source.ts";
-import { engineRestartText } from "./engine-restarted.ts";
 import { showsPost, type FeedDepthFilter } from "./feed-depth.ts";
-import type { JSONData, Attachment, BoxState, Card, Conversation, Event, FailureCause, PrChange, PrChanged, PrChangeKind, Principal, PrSummary, SessionCloseReason, WorkflowEnded, PostSource } from "./contract.gen.ts";
+import type { JSONData, Attachment, BoxState, Card, Conversation, Event, FailureCause, Principal, PrSummary, WorkflowEnded, PostSource } from "./contract.gen.ts";
 import type { BoxFailure } from "./status.ts";
 import type { PendingReason } from "./event.ts";
 import type { Request } from "./room.svelte.ts";
-import { endCause, failed } from "./jobs.ts";
+import { causes, countOrder, notice, type NoticeKind } from "./notices.ts";
 
 export type Row =
   | { kind: "post"; discordAuthor?: string; key: string; from: Principal; at: string; text: string; data?: JSONData; dataAttachment?: number | null; attachments: Attachment[]; first: boolean; to: Principal[]; source?: PostSource | null; target?: string; pending?: Pending }
-  | { kind: "restarted"; key: string; session: string; at: string }
-  // A plain line for what the owner did to a session or the room; describe gives its words.
+  // A plain line for what the owner did to a session or the room; notice gives its words.
   | { kind: "notice"; key: string; event: Event; resumedAt?: string }
   | { kind: "failed"; key: string; seq: number; session: string; at: string; label: "Turn failed" | "Failed" | "Could not start" | "Could not close" | "Stopped unexpectedly"; cause: string }
   | { kind: "more-failures"; key: string; failures: Extract<Row, { kind: "failed" }>[] }
@@ -26,6 +24,8 @@ export type Row =
 export type Pending = { id: number; at: string; text: string; data?: JSONData; attachments: Attachment[]; to: Principal[]; failed: boolean; seq?: number };
 
 type Name = (session: string) => string;
+// Rows hold events and word them when drawn, so building rows needs no session names.
+const unnamed = { name: (session: string) => session };
 
 // Why a box or a request failed, in the owner's words. Repeated start failures in the feed include the actual error.
 // Why a failed or lost box stopped, to follow "Failed". A box's cause is known from its event; without it, the state says what it can.
@@ -60,54 +60,8 @@ export const boxRow = (box: BoxState, cause?: FailureCause, reason?: string) => 
   cause: cause === "start_failed" && reason ? reason : cause ? causes[cause] : box === "failed" ? "Could not start" : "",
 });
 
-export const causes: Record<FailureCause, string> = {
-  create_failed: "Its workspace could not be created on the host",
-  start_failed: "Its workspace could not start on the host",
-  no_hello: "Its workspace did not connect in time",
-  engine_restarted: "Dyna restarted while it set up the workspace",
-  remove_failed: "Dyna could not remove its workspace",
-  archive_failed: "Dyna could not save the session's branch",
-  grant_inactive: "The host execution grant is no longer active",
-  host_lost: "The host stopped answering during the run",
-  run_timeout: "It reached its time limit",
-  host_busy: "host busy, try again later",
-  nested_device_missing: "The host lacks the TUN device needed for nested containers",
-  kvm_device_missing: "The host lacks the KVM device",
-  github_failed: "GitHub refused the request or did not answer",
-  stale: "Something it depended on changed before it ran",
-  interrupted: "Dyna stopped during the run, so the outcome is unknown",
-  internal: "Dyna had an internal error",
-  setup_failed: "Its workspace could not set up the repository",
-  model_failed: "The model provider refused or failed the request",
-  output_limit: "The reply reached the model's output limit",
-  bad_result: "A schema step's worker ended without a final text that matches the schema",
-  harness_failed: "The agent program stopped unexpectedly",
-  set_model_failed: "The session could not switch to its new model",
-  not_started: "It stopped before it began",
-  closed: "Its session was closing",
-  workflow_failed: "Its workflow script failed",
-};
-
 const sameHome = (a: Conversation, b: Conversation) => a.kind === b.kind && (a.session ?? "") === (b.session ?? "");
 const sameAuthor = (a: Principal, b: Principal) => a.kind === b.kind && a.session === b.session;
-
-// The session an event is about; events without one belong to the room feed only.
-export function subject(event: Event): string | undefined {
-  switch (event.type) {
-    case "discord.files_retrieved": case "discord.message": case "discord.member.joined": case "discord.member.left": case "discord.channel.created": case "discord.channel.updated": case "discord.channel.deleted": case "discord.role.created": case "discord.role.updated": case "discord.role.deleted": case "host.switches_changed": case "engine.restarted": return undefined;
-    case "post.sent": case "git.main_updated": case "git.main_ci_finished": case "transcript.changed": case "connect.connector": case "account.failed": case "account.quota_low": case "room.paused": case "room.resumed": case "room.limits_changed": case "room.deleting": case "room.deleted": case "host.disk_low": case "conversation.read": case "post.created": case "image.built": case "image.failed": case "box.pressure": case "grant.expired": case "session.profile_changed": case "session.failed": case "goal.set": case "goal.item_changed": case "goal.ended": case "checkin.due": return undefined;
-    case "service.changed": case "service.failed": case "service.message": case "hook.fired": case "hook.finished": case "hook.due": case "hook.digest": case "notice.posted": return undefined;
-    case "service.sent": return event.from.session;
-    case "op.requested": return event.body.by.session;
-    case "op.decided": case "op.ran": return event.from.session;
-    default: return event.body.session;
-  }
-}
-
-// Events with no row. Goals show in About and the session list; failures show on the box and turn events they report.
-// A pull request's rows come from github.pr.changed. The typed PR events, issue events, git.main_updated and git.main_ci_finished exist for subscribers and sessions.
-// A running job's status is for the session that owns the job.
-const unshown = new Set<Event["type"]>(["discord.member.joined", "discord.member.left", "discord.channel.created", "discord.channel.updated", "discord.channel.deleted", "discord.role.created", "discord.role.updated", "discord.role.deleted", "shell.job.running", "workflow.pause_changed", "workflow.step_changed", "workflow.status_changed", "session.profile_changed", "transcript.changed", "session.failed", "goal.set", "goal.item_changed", "goal.ended", "checkin.due", "github.pr.merged", "github.pr.closed", "github.ci.finished", "git.main_updated", "git.main_ci_finished", "github.issue.opened", "github.comment", "github.label", "github.mention", "github.issue.changed", "github.issue.closed", "service.changed", "service.failed"]);
 
 // Builds the rows of one conversation. Posts and final answers become post rows, a
 // failed turn and a request are each their own row, and all other events between them fold into one work row.
@@ -144,7 +98,7 @@ export function feedRows(events: Event[], home: Conversation, pending: Pending[]
     let more: Extract<Row, { kind: "more-failures" }> | undefined;
     for (const row of deferred) {
       if (row.kind === "notice") dated(row.event.at);
-      else if (row.kind === "request" || row.kind === "restarted" || row.kind === "run") dated(row.at);
+      else if (row.kind === "request" || row.kind === "run") dated(row.at);
       else if (row.kind === "failed") {
         dated(row.at); fresh(row.seq, { kind: "session", session: row.session });
         if (++failures > 5) {
@@ -179,12 +133,10 @@ export function feedRows(events: Event[], home: Conversation, pending: Pending[]
     }
   }
   for (const event of events) {
-    // Account alerts are owner-only and never belong to a room feed. Questions show in Needs you, Requests and the session's DM.
-    if (event.type === "account.failed" || event.type === "account.quota_low" || event.type === "host.disk_low" || event.type === "question.asked" || event.type === "question.answered" || event.type === "question.withdrawn") continue;
-    // A schedule that does its job quietly says nothing. A failure and any post of its own still show.
-    // Failed tool calls reach the feed only as a digest's row.
-    if (event.type === "hook.fired" || event.type === "hook.due" || event.type === "tool.failed" || event.type === "hook.finished" && event.body.result !== "failed") continue;
-    const firstAt = work[0]?.at ?? (deferred[0]?.kind === "notice" ? deferred[0].event.at : deferred[0]?.kind === "failed" || deferred[0]?.kind === "request" || deferred[0]?.kind === "restarted" || deferred[0]?.kind === "run" ? deferred[0].at : undefined);
+    // The notice catalog says which events the feed shows and which stand in a row of their own.
+    const said = notice(event, unnamed);
+    if (!said?.feed) continue;
+    const firstAt = work[0]?.at ?? (deferred[0]?.kind === "notice" ? deferred[0].event.at : deferred[0]?.kind === "failed" || deferred[0]?.kind === "request" || deferred[0]?.kind === "run" ? deferred[0].at : undefined);
     if (firstAt && new Date(firstAt).toDateString() !== new Date(event.at).toDateString()) flush();
     if (event.type === "discord.message") {
       if (home.kind === "feed") {
@@ -217,7 +169,7 @@ export function feedRows(events: Event[], home: Conversation, pending: Pending[]
       else if (event.type === "op.decided" && home.kind === "feed") work.push(event);
       continue;
     }
-    const session = subject(event);
+    const session = said.session;
     if (event.type === "turn.started") {
       if (home.kind !== "dm" || session === home.session) turns.set(event.body.turn, { session: event.body.session, at: event.at, posted: false, significant: false, events: [event] });
       continue;
@@ -238,9 +190,13 @@ export function feedRows(events: Event[], home: Conversation, pending: Pending[]
       // A job without an open turn stays in the work buffer below.
     }
     if (home.kind === "dm" && session !== home.session) continue;
-    if (event.type === "engine.restarted" || event.type === "room.paused" || event.type === "room.resumed" || event.type === "room.limits_changed" || event.type === "host.switches_changed" || event.type === "room.deleting" || event.type === "hook.digest" || event.type === "session.cleared") {
+    if (said.row) {
       const previous = deferred.at(-1);
-      if (event.type === "room.resumed" && previous?.kind === "notice" && previous.event.type === "room.paused" && sameAuthor(previous.event.from, event.from) && Date.parse(event.at) - Date.parse(previous.event.at) <= 300_000) previous.resumedAt = event.at;
+      // A failed or lost box shows as a failed row with its cause in the owner's words.
+      if (event.type === "box.changed") deferred.push({ kind: "failed", key: `f${event.seq}`, seq: event.seq, session: event.body.session, at: event.at, ...boxRow(event.body.to, event.body.cause, event.body.reason) });
+      // A crew has no DM of its own.
+      else if (event.type === "workflow.ended") { if (home.kind === "feed") deferred.push({ kind: "run", key: `run${event.seq}`, at: event.at, run: event.body }); }
+      else if (event.type === "room.resumed" && previous?.kind === "notice" && previous.event.type === "room.paused" && sameAuthor(previous.event.from, event.from) && Date.parse(event.at) - Date.parse(previous.event.at) <= 300_000) previous.resumedAt = event.at;
       else deferred.push({ kind: "notice", key: `n${event.seq}`, event });
       continue;
     }
@@ -249,25 +205,6 @@ export function feedRows(events: Event[], home: Conversation, pending: Pending[]
       const row = { kind: "request" as const, key: `r${event.seq}`, at: event.at, request: { ...event.body, state: "pending" as const } };
       requests.set(event.body.id, row);
       deferred.push(row);
-      continue;
-    }
-    if (event.type === "session.restarted") {
-      if (!event.body.imageUpdated && !event.body.stopped && !event.body.refreshed) deferred.push({ kind: "restarted", key: `restart${event.seq}`, session: event.body.session, at: event.at });
-      continue;
-    }
-    // A crew's closed session leaves the sessions panel, so its run leaves a line in the room. A crew has no DM of its own.
-    if (event.type === "workflow.ended") {
-      if (home.kind === "feed") deferred.push({ kind: "run", key: `run${event.seq}`, at: event.at, run: event.body });
-      continue;
-    }
-    // Box lifecycle stays out of the feed; only a failed or lost box, or a close that failed to remove its box,
-    // shows as a failed row with its cause in the owner's words.
-    if (event.type === "box.changed") {
-      const { to, cause } = event.body;
-      // A lost box that then fails has said why already.
-      if ((to === "failed" || to === "lost" || cause) && !(to === "failed" && event.body.from === "lost")) {
-        deferred.push({ kind: "failed", key: `f${event.seq}`, seq: event.seq, session: event.body.session, at: event.at, ...boxRow(to, cause, event.body.reason) });
-      }
       continue;
     }
     if (event.type === "turn.ended") {
@@ -296,11 +233,7 @@ export function feedRows(events: Event[], home: Conversation, pending: Pending[]
       }
       continue;
     }
-    // A PR that moved without news, such as CI starting, only updates its state on the rows that show it.
-    if (event.type === "github.pr.changed" && !wakingChanges(event.body).length) continue;
-    // A pull request opened on GitHub that no session tracks is for subscribers.
-    if (event.type === "github.pr.opened" && !event.body.session) continue;
-    if (!unshown.has(event.type)) work.push(event);
+    work.push(event);
   }
   for (const sent of pending) post(`n${sent.id}`, 0, { kind: "owner" }, sent.at, sent.text, sent.attachments, sent.to, sent, undefined, undefined, sent.data);
   flush();
@@ -422,25 +355,8 @@ export const shortPaths = (label: string) => label.replace(/\S+(?:\/\S+){4,}/g, 
 
 export const count = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
-// How long an image build took, such as "under a second", "12 s" or "3 min".
-const buildTime = (seconds: number) => seconds < 1 ? "under a second" : seconds < 60 ? `${Math.round(seconds)} s` : `${Math.round(seconds / 60)} min`;
-
 // A session the room no longer lists.
 export const closedSession = "A closed session";
-const list = (parts: string[]) => parts.length < 2 ? parts.join("") : `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`;
-
-// Why the engine closed a session, after "closed". The engine closes a session whose box stayed stopped for 7 days.
-const closeReasons: Record<SessionCloseReason, string> = { dormant: "after 7 quiet days", disk: "to free disk" };
-
-const changeWords: Record<PrChangeKind, string> = {
-  ci_failed: "CI failed", ci_cancelled: "CI cancelled", ci_passed: "CI passed", changes_requested: "changes requested", approved: "approved",
-  conflict: "conflicts with its base", merged: "merged", closed: "closed without merging", comment: "new comments", metadata: "details changed", pushed: "pushed",
-  opened: "opened", ready: "ready for review", draft: "converted to draft",
-};
-
-// The changes of a github.pr.changed event that say something; the rest only keep state current.
-export const wakingChanges = (body: PrChanged): PrChange[] => (body.changes ?? []).filter(change => change.kinds?.length);
-export const changeLine = ({ pr, kinds }: PrChange): string => `${pr.repo}#${pr.number} ${(kinds ?? []).map(kind => changeWords[kind]).join(", ")}`;
 
 // How the room store and a PR's row match a tracked PR.
 export const prKey = (repo: string, number: number): string => `${repo}#${number}`;
@@ -466,30 +382,22 @@ export function prWords(pr: PrSummary): { label: string; tone?: "failed" | "warn
 // "Worked for 20s"; without both ends the line says "lead-web worked · 2 turns". A DM's saved steps give the start
 // that a reloaded window lacks.
 export function workSummary(events: Event[], name: Name, until?: string, from?: string): string {
-  if (events.length === 1 && !until && events[0].type !== "turn.started" && events[0].type !== "turn.ended" && events[0].type !== "shell.job.ended" && events[0].type !== "computer.changed" && !(events[0].type === "session.closed" && events[0].body.reason)) return describe(events[0], name) || "Activity";
+  const notices = events.flatMap(event => notice(event, { name }) ?? []);
+  // One event that is not a turn's says its own line; a job and a computer open to more.
+  const [only] = notices;
+  if (notices.length === 1 && !until && only.kind !== "turn" && only.kind !== "stopped" && only.kind !== "job" && only.kind !== "computer") return only.line || "Activity";
   const turns = new Set<string>();
-  let stopped = 0, jobs = 0, images = 0, prs = 0, updates = 0, started = 0, closed = 0, memory = 0, feedMessages = 0, feedSent = 0;
-  const approvals = new Map<string, number>();
   let first = Infinity, last = -Infinity;
   for (const event of events) {
-    switch (event.type) {
-      case "turn.started": turns.add(event.body.session); first = Math.min(first, Date.parse(event.at)); break;
-      case "turn.ended":
-        turns.add(event.body.session);
-        last = Math.max(last, Date.parse(event.at));
-        if (event.body.outcome === "stopped") stopped++;
-        break;
-      case "session.started": started++; break;
-      case "session.closed": if (!event.body.reason) closed++; break;
-      case "shell.job.ended": jobs++; break;
-      case "image.built": images++; break;
-      case "github.pr.opened": prs++; break;
-      case "github.pr.changed": updates++; break;
-      case "box.pressure": memory++; break;
-      case "service.message": feedMessages++; break;
-      case "service.sent": feedSent++; break;
-      case "op.decided": if (event.body.decision.approved) { const by = event.body.decision.by.session ? name(event.body.decision.by.session) : "you"; approvals.set(by, (approvals.get(by) ?? 0) + 1); } break;
-    }
+    if (event.type === "turn.started") { turns.add(event.body.session); first = Math.min(first, Date.parse(event.at)); }
+    if (event.type === "turn.ended") { turns.add(event.body.session); last = Math.max(last, Date.parse(event.at)); }
+  }
+  const counts = new Map<string, { kind: NoticeKind; words: [string, string]; n: number }>();
+  for (const { kind, count: words } of notices) {
+    if (!words) continue;
+    const counted = counts.get(words[0]);
+    if (counted) counted.n++;
+    else counts.set(words[0], { kind, words, n: 1 });
   }
   if (until) last = Math.max(last, Date.parse(until));
   if (from) first = Math.min(first, Date.parse(from));
@@ -500,109 +408,17 @@ export function workSummary(events: Event[], name: Name, until?: string, from?: 
   const names = named.length < 2 ? named[0] : named.length === 2 ? named.join(" and ") : `${named.slice(0, -1).join(", ")} and ${named.at(-1)}`;
   const workers = sessions.length > 3 ? `${named.join(", ")} and ${sessions.length - 3} more` : names;
   const parts = [
-    sessions.length && `${workers} worked${sessions.length === 1 && last >= first ? ` for ${took}` : ""}`,
-    feedMessages && count(feedMessages, "feed message"),
-    feedSent && `${feedSent} sent to feed`,
-    stopped && `${count(stopped, "turn")} stopped`,
-    jobs && count(jobs, "job"),
-    images && `${count(images, "image")} built`,
-    prs && `${count(prs, "pull request")} opened`,
-    updates && count(updates, "pull request update"),
-    ...[...approvals].map(([by, amount]) => `${count(amount, "approval")} by ${by}`),
-    started && `${count(started, "session")} started`,
-    closed && `${closed} closed`,
-    memory && count(memory, "memory warning"),
-  ].filter((part): part is string => typeof part === "string").slice(0, 4);
-  return parts.join(" · ") || events.map(event => describe(event, name)).find(Boolean) || "Activity";
+    ...sessions.length ? [`${workers} worked${sessions.length === 1 && last >= first ? ` for ${took}` : ""}`] : [],
+    ...[...counts.values()].sort((a, b) => countOrder.indexOf(a.kind) - countOrder.indexOf(b.kind)).map(({ words, n }) => `${n} ${words[n === 1 ? 0 : 1]}`),
+  ].slice(0, 4);
+  return parts.join(" · ") || notices.map(notice => notice.line).find(Boolean) || "Activity";
 }
 
 // Whether a work row has nothing to open: one event, which its summary already says. A request opens to its details and
 // a PR to its link.
 export function workIsBare(events: Event[], name: Name, until?: string): boolean {
   const [only] = events;
-  return events.length === 1 && only.type !== "op.requested" && only.type !== "github.pr.opened" && only.type !== "github.pr.changed" && workSummary(events, name, until) === describe(only, name);
-}
-
-// One plain line for an event inside an opened work row.
-export function describe(event: Event, name: Name): string {
-  switch (event.type) {
- case "discord.files_retrieved": return `Files from Discord message ${event.body.message} in #${event.body.channelName}, sent by ${event.body.author}`;
- case "discord.message": return `Discord · ${event.body.author} · #${event.body.channelName}: ${event.body.text}`;
-    case "engine.restarted": return engineRestartText(event.body);
-    case "session.restarted": return event.body.imageUpdated ? `${name(event.body.session)}'s box image was updated.` : event.body.stopped || event.body.refreshed ?  `${name(event.body.session)}'s box restarted.` : `${name(event.body.session)}'s box was replaced. Unpushed work in the old volume is gone.`;
-    case "session.started": return `${name(event.body.session)} started`;
-    case "session.closed": return `${name(event.body.session)} closed${event.body.reason ? ` ${closeReasons[event.body.reason]}` : ""}`;
-    case "session.compacted": return event.body.error ? `${name(event.body.session)} could not compact its conversation` : `${name(event.body.session)} compacted its conversation`;
-    case "session.moved": return `${name(event.body.session)} moved under ${name(event.body.newParent)}`;
-    case "session.cleared": return `Cleared ${name(event.body.session)}'s conversation`;
-    case "computer.changed": return `${name(event.body.session)} ${event.body.to === "running" ? "opened" : "closed"} its computer`;
-    case "box.changed": return ""; // feedRows keeps box changes out of work rows.
-    case "turn.started": return "";
-    case "turn.ended": return event.body.outcome === "stopped" ? `${name(event.body.session)}'s turn stopped` : "";
-    // Live only: the room store keeps it out of every feed window.
-    case "transcript.changed": case "connect.connector": case "account.failed": case "account.quota_low": case "host.disk_low": case "conversation.read": return "";
-    case "turn.activity": return event.body.label;
-    case "shell.job.running": return "";
-    case "shell.job.ended": {
-      const who = name(event.body.session), job = event.body.description ? `job "${event.body.description}"` : "job";
-      if (event.body.end.kind === "stopped") return `${who} stopped its ${job}`;
-      return failed(event.body) ? `${who}'s ${job} failed: ${endCause(event.body, who)}` : `${who}'s ${job} finished`;
-    }
-    case "op.decided": return `${event.body.decision.by.session ? name(event.body.decision.by.session) : "You"} ${event.body.decision.approved ? "approved" : "denied"} a request`;
-    case "op.requested": return `${event.body.by.kind === "owner" ? "You" : event.body.by.session ? name(event.body.by.session) : "Dyna"} ${event.body.by.kind === "owner" ? event.body.card.title.replace(/^asks\b/, "ask") : event.body.card.title}${event.body.card.target.name ? ` · ${event.body.card.target.name}` : ""}`;
-    case "op.ran": case "question.asked": case "question.answered": case "question.withdrawn": return "";
-    case "image.built": return `Image for ${event.body.repo} built in ${buildTime(event.body.seconds)}`;
-    // The reason is raw build output (r8); the build log holds it.
-    case "image.failed": return `Image for ${event.body.repo} failed`;
-    case "github.pr.opened": return `${name(event.body.session ?? "")} opened pull request ${event.body.repo}#${event.body.number}`;
-    case "github.pr.changed": return wakingChanges(event.body).map(changeLine).join(" · ");
-    case "service.changed": case "service.failed": return "";
-    case "service.message": {
-      const line = event.body.text.replace(/\s+/g, " ").trim();
-      const preview = line.length > 140 ? `${line.slice(0, 139)}…` : line;
-      return `${event.body.service} · ${event.body.author}${preview ? `: ${preview}` : " (data)"}`;
-    }
-    case "service.sent": {
-      const who = event.from.kind === "owner" ? "You" : event.from.session ? name(event.from.session) : event.body.service;
-      const line = event.body.text.replace(/\s+/g, " ").trim();
-      const preview = line.length > 140 ? `${line.slice(0, 139)}…` : line;
-      return `${who} → ${event.body.to} · ${event.body.service}${preview ? `: ${preview}` : ""}`;
-    }
-    case "discord.member.joined": case "discord.member.left": case "discord.channel.created": case "discord.channel.updated": case "discord.channel.deleted": case "discord.role.created": case "discord.role.updated": case "discord.role.deleted": return ""; // subscribers hear of server events; no feed row shows them.
-    case "github.pr.merged": case "github.pr.closed": case "github.ci.finished": case "git.main_updated": case "git.main_ci_finished": case "github.issue.opened": case "github.comment": case "github.label": case "github.mention": case "github.issue.changed": case "github.issue.closed": return ""; // feedRows shows no row for them.
-    case "grant.expired": return "A host execution grant expired";
-    // The owner reads this feed; a room's root may also pause it.
-    case "room.paused": case "room.resumed": return `${event.from.session ? name(event.from.session) : "You"} ${event.type === "room.paused" ? "paused" : "resumed"} the room`;
-    case "host.switches_changed": {
-      const { host, agents, ci } = event.body;
-      const switches = [agents === undefined ? "" : `agents ${agents ? "on" : "off"}`, ci === undefined ? "" : `ci ${ci ? "on" : "off"}`].filter(Boolean);
-      return `You set host ${host}: ${switches.join(", ")}`;
-    }
-    case "room.deleting": return "You deleted the room";
-    case "room.deleted": return "";
-    // Only the owner sets room limits. Zero means no limit. GB and MB count 2^30 and 2^20 bytes, as the Home meters do;
-    // a limit under 1 GB shows in MB, rounded up to at least 1, so a real limit never reads as zero.
-    case "room.limits_changed": {
-      const { cpus, memBytes } = event.body, gb = memBytes / 2 ** 30;
-      if (!cpus && !memBytes) return "You removed the room limit";
-      const cpu = cpus ? `${cpus} CPU${cpus === 1 ? "" : "s"}` : "no CPU limit";
-      const mem = !memBytes ? "no memory limit" : gb < 1 ? `${Math.max(1, Math.round(memBytes / 2 ** 20))} MB` : `${Number.isInteger(gb) ? gb : gb.toFixed(1)} GB`;
-      return `You set the room limit to ${cpu} and ${mem}`;
-    }
-    case "workflow.ended": return ""; // feedRows gives it a row of its own.
-    case "workflow.pause_changed": case "workflow.step_changed": case "workflow.status_changed": case "session.profile_changed": case "session.failed": case "goal.set": case "goal.item_changed": case "goal.ended": case "checkin.due": return ""; // feedRows shows no row for them.
-    case "box.pressure": return event.body.kind === "max" ? "A session reached its memory limit" : "A session is short of memory";
-    case "post.sent": case "post.created": return event.body.text;
-    case "hook.finished": return `A subscription's run ${event.body.result}: ${event.body.cause ? causes[event.body.cause] : `exit code ${event.body.exitCode}`}`;
-    case "hook.due": return "A subscription woke a session";
-    case "hook.fired": return "A subscription received custom data";
-    case "hook.digest": {
-      const count = (event.body.events?.length ?? 0) + (event.body.more ?? 0);
-      return `Digest of ${count} ${count === 1 ? "event" : "events"} from subscription ${event.body.subscription}`;
-    }
-    case "tool.failed": return `${name(event.body.session)}'s ${event.body.tool} call failed`;
-    case "notice.posted": case "session.notice": return event.body.text;
-  }
+  return events.length === 1 && only.type !== "op.requested" && only.type !== "github.pr.opened" && only.type !== "github.pr.changed" && workSummary(events, name, until) === notice(only, { name })?.line;
 }
 
 // A request that never expires, such as host access, has no expiry; it waits for a decision.

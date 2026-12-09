@@ -2,20 +2,23 @@
 import type { ActivityKind, EngineRestarted, Event, JSONData, ToolFinished, TranscriptInput, TranscriptItem, TranscriptTurn } from "./contract.gen.ts";
 import { engineRestartText } from "./engine-restarted.ts";
 import { decodeEvent } from "./event.ts";
-import { causes, formatTime } from "./feed.ts";
+import { formatTime } from "./feed.ts";
+import { notice } from "./notices.ts";
 
 export function pendingStartBrief(brief: string | undefined, turns: TranscriptTurn[]): string | undefined {
   return brief && !turns.some(turn => turn.inputs?.some(input => input.type === "session.started")) ? brief : undefined;
 }
 
-// Dyna: Someone's words are a message, an incoming feed message carries its service/author as outside text, and an engine notice is one plain line.
+// Dyna: Someone's words are a message, an incoming feed message carries its service/author as outside text, and any
+// other event is one plain line in the notice catalog's words, the same the room feed uses. session is the session the
+// line names, so its row needs no sender of its own.
 export type TimelineFeed = { service: string; author: string; data?: JSONData };
 export type TimelineInput =
-  | { kind: "message" | "line" | "failed"; text: string; restart?: EngineRestarted }
+  | { kind: "message" | "line" | "failed"; text: string; restart?: EngineRestarted; session?: string }
   | { kind: "feed"; text: string; feed: TimelineFeed };
 const line = (text: string) => ({ kind: "line" as const, text });
 
-function eventInput(event: Event): TimelineInput | undefined {
+function eventInput(event: Event, name: (session: string) => string): TimelineInput | undefined {
   switch (event.type) {
     case "discord.message": return { kind: "message", text: `Discord · ${event.body.author} · #${event.body.channelName}\n${[event.body.history, event.body.text, event.body.richContent, ...(event.body.attachments ?? []).map(file => `${file.name} (${file.size} bytes): ${file.url}`)].filter(Boolean).join("\n\n")}` };
     case "service.message": return {
@@ -27,50 +30,27 @@ function eventInput(event: Event): TimelineInput | undefined {
         ...(event.body.data !== undefined && event.body.data !== null ? { data: JSON.stringify(event.body.data) } : {}),
       },
     };
-    case "session.started": return event.body.brief ? { kind: "message", text: event.body.brief } : line("Session started");
-    case "turn.ended": {
-      const { outcome, final, cause, error } = event.body;
-      if (outcome === "failed") return { kind: "failed", text: `Turn failed: ${cause ? causes[cause] : error || "no reason was given"}` };
-      if (final) return { kind: "message", text: final };
-      return line(outcome === "stopped" ? "Stopped with no reply" : "Finished with no reply");
-    }
-    case "checkin.due": return line(`Check-in on ${event.body.children?.length ?? 0} stalled ${event.body.children?.length === 1 ? "session" : "sessions"}`);
-    case "session.failed": return { kind: "failed", text: `${event.body.failures?.map(failure => failure.name).join(", ") || "A session"} failed` };
-    case "shell.job.ended": return line(`Background job ${event.body.description || event.body.job} ended`);
-    case "shell.job.running": return line(`Background job ${event.body.description || event.body.job} still running`);
-    case "github.pr.opened": return line(`PR opened: ${event.body.url}`);
-    case "goal.set": return line(`Goal ${event.body.goal} set: ${event.body.text}`);
-    case "session.profile_changed": return line(`Model changed to ${event.body.profile}`);
-    case "session.restarted": return line(event.body.imageUpdated ? "Box image updated" : event.body.stopped || event.body.refreshed ? "Box restarted" : "Box replaced");
-    case "session.closed": return line(`Session ${event.body.session} closed`);
+    case "session.started": if (event.body.brief) return { kind: "message", text: event.body.brief }; break;
+    case "turn.ended": if (event.body.final && event.body.outcome !== "failed") return { kind: "message", text: event.body.final }; break;
     case "engine.restarted": return { ...line(engineRestartText(event.body)), restart: event.body };
-    case "host.disk_low": return line(`Host ${event.body.host} is low on disk`);
-    case "account.failed": return line(`${event.body.name || "An account"} needs a new sign-in`);
-    case "op.decided": case "op.ran": return line(`Operation ${event.body.id}: ${event.body.state}`);
-    case "hook.due": return line(`Subscription ${event.body.subscription} is due`);
-    case "hook.digest": return line(`Subscription ${event.body.subscription} gathered ${(event.body.events?.length ?? 0) + (event.body.more ?? 0)} events`);
-    case "hook.finished": {
-      const { subscription, result, exitCode, cause } = event.body;
-      return { kind: result === "failed" ? "failed" : "line", text: `Subscription ${subscription} ${result}${cause ? `: ${causes[cause]}` : `, exit code ${exitCode}`}` };
-    }
-    case "notice.posted": case "session.notice": return line(event.body.text);
   }
-  return undefined;
+  const said = notice(event, { name });
+  return said && { kind: said.tone === "failed" ? "failed" : "line", text: said.line, ...said.session && { session: said.session } };
 }
 
 // Transcript inputs carry non-post event bodies as JSON. Decode the complete body once here. A long body waits for its
 // whole text, and any type this build does not know says what it is.
-export function timelineInput(input: TranscriptInput, full?: string): TimelineInput {
+export function timelineInput(input: TranscriptInput, name: (session: string) => string, full?: string): TimelineInput {
   if (input.type === "post.created" || input.type === "question.answered") return { kind: "message", text: full ?? input.text };
   const neutral = line(`Event: ${input.type}`);
   if (input.more && full === undefined) return input.type === "turn.ended" ? { kind: "message", text: "" } : input.type === "session.started" ? line("Session started") : input.type === "service.message" ? line("Loading feed message…") : neutral;
   try {
     const event = decodeEvent({ id: input.id, seq: input.seq, room: input.room, at: input.at, from: input.from, type: input.type, body: JSON.parse(full ?? input.text) });
-    return (event && eventInput(event)) ?? neutral;
+    return (event && eventInput(event, name)) ?? neutral;
   } catch { return neutral; }
 }
-export const timelineInputText = (input: TranscriptInput, full?: string): string => {
-  const shown = timelineInput(input, full);
+export const timelineInputText = (input: TranscriptInput, name: (session: string) => string, full?: string): string => {
+  const shown = timelineInput(input, name, full);
   return shown.kind === "feed" ? `${shown.feed.service} · ${shown.feed.author}${shown.text ? `: ${shown.text}` : ""}` : shown.text;
 };
 

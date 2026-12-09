@@ -218,65 +218,66 @@ test("a post names its destination only when it left this DM", () => {
 });
 
 const usage = { model: "m", inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
+const sessionName = (id: string) => ({ c: "api-lead", s: "lead" } as Record<string, string>)[id] ?? id;
 const wake = (type: string, body: unknown, from: TranscriptInput["from"] = { kind: "engine" }): TranscriptInput => ({ at: "2026-11-01T00:00:00Z", id: "e", seq: 1, room: "r", type, from, text: JSON.stringify(body) });
 
 test("a child's reply reads as what it said, and never as started work", () => {
   const child = { kind: "session", session: "c" } as const;
   const ended = { session: "c", turn: "t", usage };
-  assert.deepEqual(timelineInput(wake("turn.ended", { ...ended, outcome: "completed", final: "The API is merged." }, child)), { kind: "message", text: "The API is merged." });
-  assert.deepEqual(timelineInput(wake("turn.ended", { ...ended, outcome: "completed" }, child)), { kind: "line", text: "Finished with no reply" });
-  assert.deepEqual(timelineInput(wake("turn.ended", { ...ended, outcome: "stopped" }, child)), { kind: "line", text: "Stopped with no reply" });
-  assert.deepEqual(timelineInput(wake("turn.ended", { ...ended, outcome: "failed", cause: "model_failed", error: "raw" }, child)), { kind: "failed", text: "Turn failed: The model provider refused or failed the request" });
-  assert.deepEqual(timelineInput(wake("turn.ended", { ...ended, outcome: "failed", error: "box died" }, child)), { kind: "failed", text: "Turn failed: box died" });
+  assert.deepEqual(timelineInput(wake("turn.ended", { ...ended, outcome: "completed", final: "The API is merged." }, child), sessionName), { kind: "message", text: "The API is merged." });
+  assert.deepEqual(timelineInput(wake("turn.ended", { ...ended, outcome: "completed" }, child), sessionName), { kind: "line", text: "api-lead finished with no reply", session: "c" });
+  assert.deepEqual(timelineInput(wake("turn.ended", { ...ended, outcome: "stopped" }, child), sessionName), { kind: "line", text: "api-lead's turn stopped with no reply", session: "c" });
+  assert.deepEqual(timelineInput(wake("turn.ended", { ...ended, outcome: "failed", cause: "model_failed", error: "raw" }, child), sessionName), { kind: "failed", text: "api-lead's turn failed: the model provider refused or failed the request", session: "c" });
+  assert.deepEqual(timelineInput(wake("turn.ended", { ...ended, outcome: "failed", error: "box died" }, child), sessionName), { kind: "failed", text: "api-lead's turn failed: box died", session: "c" });
 });
 
 test("a long reply waits for its whole body, and an unreadable body stays neutral", () => {
   const body = { session: "c", turn: "t", usage, outcome: "completed", final: "x".repeat(600) };
   const whole = JSON.stringify(body);
   const clipped: TranscriptInput = { ...wake("turn.ended", body), text: whole.slice(0, 512), more: true };
-  assert.deepEqual(timelineInput(clipped), { kind: "message", text: "" });
-  assert.deepEqual(timelineInput(clipped, whole), { kind: "message", text: body.final });
-  assert.deepEqual(timelineInput({ ...clipped, type: "session.started" }), { kind: "line", text: "Session started" });
-  assert.deepEqual(timelineInput({ ...clipped, type: "checkin.due" }), { kind: "line", text: "Event: checkin.due" });
-  assert.deepEqual(timelineInput({ ...clipped, more: false }), { kind: "line", text: "Event: turn.ended" });
+  assert.deepEqual(timelineInput(clipped, sessionName), { kind: "message", text: "" });
+  assert.deepEqual(timelineInput(clipped, sessionName, whole), { kind: "message", text: body.final });
+  assert.deepEqual(timelineInput({ ...clipped, type: "session.started" }, sessionName), { kind: "line", text: "Session started" });
+  assert.deepEqual(timelineInput({ ...clipped, type: "checkin.due" }, sessionName), { kind: "line", text: "Event: checkin.due" });
+  assert.deepEqual(timelineInput({ ...clipped, more: false }, sessionName), { kind: "line", text: "Event: turn.ended" });
 });
 
 test("an engine notice is one plain line, and a type this build does not know says what it is", () => {
   const children = [{ session: "c", name: "api-lead", state: "idle", idle: 60000, goal: "g", text: "ship", open: 1 }];
   const failure = { to: "root", failures: [{ session: "c", name: "api-lead", cause: "model_failed" }] };
-  assert.deepEqual(timelineInput(wake("checkin.due", { session: "s", children })), { kind: "line", text: "Check-in on 1 stalled session" });
-  assert.deepEqual(timelineInput(wake("session.failed", failure)), { kind: "failed", text: "api-lead failed" });
-  assert.deepEqual(timelineInput(wake("github.pr.opened", { repo: "r", number: 7, session: "c", url: "https://x/7" })), { kind: "line", text: "PR opened: https://x/7" });
-  assert.deepEqual(timelineInput(wake("shell.job.ended", { session: "s", job: "j", end: { kind: "exit" }, tail: "", description: "Build" })), { kind: "line", text: "Background job Build ended" });
-  assert.deepEqual(timelineInput(wake("hook.due", { subscription: "ci" })), { kind: "line", text: "Subscription ci is due" });
-  assert.deepEqual(timelineInput(wake("hook.finished", { subscription: "ci", result: "passed", exitCode: 0 })), { kind: "line", text: "Subscription ci passed, exit code 0" });
-  assert.deepEqual(timelineInput(wake("hook.finished", { subscription: "ci", result: "failed", exitCode: 2 })), { kind: "failed", text: "Subscription ci failed, exit code 2" });
-  assert.deepEqual(timelineInput(wake("hook.finished", { subscription: "ci", result: "failed", exitCode: -1, cause: "run_timeout" })).kind, "failed");
-  assert.ok(!timelineInputText(wake("hook.finished", { subscription: "ci", result: "failed", exitCode: -1, cause: "run_timeout" })).includes("exit code"));
-  assert.deepEqual(timelineInput(wake("notice.posted", { text: "The room resumes at noon." })), { kind: "line", text: "The room resumes at noon." });
-  assert.deepEqual(timelineInput(wake("session.notice", { session: "ses_a", text: "package npm:x@1 did not load" })), { kind: "line", text: "package npm:x@1 did not load" });
-  assert.deepEqual(timelineInput(wake("future.kind", { any: "shape" })), { kind: "line", text: "Event: future.kind" });
-  assert.deepEqual(timelineInput(wake("hook.finished", { result: "unexpected" })), { kind: "line", text: "Event: hook.finished" });
+  assert.deepEqual(timelineInput(wake("checkin.due", { session: "s", children }), sessionName), { kind: "line", text: "Check-in on 1 stalled session" });
+  assert.deepEqual(timelineInput(wake("session.failed", failure), sessionName), { kind: "failed", text: "api-lead failed" });
+  assert.deepEqual(timelineInput(wake("github.pr.opened", { repo: "r", number: 7, session: "c", url: "https://x/7" }), sessionName), { kind: "line", text: "api-lead opened pull request r#7", session: "c" });
+  assert.deepEqual(timelineInput(wake("shell.job.ended", { session: "s", job: "j", end: { kind: "exit" }, tail: "", description: "Build" }), sessionName), { kind: "line", text: "lead's job \"Build\" finished", session: "s" });
+  assert.deepEqual(timelineInput(wake("hook.due", { subscription: "ci" }), sessionName), { kind: "line", text: "A subscription is due" });
+  assert.deepEqual(timelineInput(wake("hook.finished", { subscription: "ci", result: "passed", exitCode: 0 }), sessionName), { kind: "line", text: "A subscription's run passed, exit code 0" });
+  assert.deepEqual(timelineInput(wake("hook.finished", { subscription: "ci", result: "failed", exitCode: 2 }), sessionName), { kind: "failed", text: "A subscription's run failed, exit code 2" });
+  assert.deepEqual(timelineInput(wake("hook.finished", { subscription: "ci", result: "failed", exitCode: -1, cause: "run_timeout" }), sessionName).kind, "failed");
+  assert.ok(!timelineInputText(wake("hook.finished", { subscription: "ci", result: "failed", exitCode: -1, cause: "run_timeout" }), sessionName).includes("exit code"));
+  assert.deepEqual(timelineInput(wake("notice.posted", { text: "The room resumes at noon." }), sessionName), { kind: "line", text: "The room resumes at noon." });
+  assert.deepEqual(timelineInput(wake("session.notice", { session: "ses_a", text: "package npm:x@1 did not load" }), sessionName), { kind: "line", text: "package npm:x@1 did not load", session: "ses_a" });
+  assert.deepEqual(timelineInput(wake("future.kind", { any: "shape" }), sessionName), { kind: "line", text: "Event: future.kind" });
+  assert.deepEqual(timelineInput(wake("hook.finished", { result: "unexpected" }), sessionName), { kind: "line", text: "Event: hook.finished" });
 });
 
 test("a brief still reads as the start of the work", () => {
   const started = { session: "s", name: "n", profile: "p" };
-  assert.deepEqual(timelineInput(wake("session.started", { ...started, brief: "Do it" })), { kind: "message", text: "Do it" });
-  assert.deepEqual(timelineInput(wake("session.started", started)), { kind: "line", text: "Session started" });
-  assert.deepEqual(timelineInput(wake("session.started", { ...started, brief: "" })), { kind: "line", text: "Session started" });
+  assert.deepEqual(timelineInput(wake("session.started", { ...started, brief: "Do it" }), sessionName), { kind: "message", text: "Do it" });
+  assert.deepEqual(timelineInput(wake("session.started", started), sessionName), { kind: "line", text: "lead started", session: "s" });
+  assert.deepEqual(timelineInput(wake("session.started", { ...started, brief: "" }), sessionName), { kind: "line", text: "lead started", session: "s" });
 });
 
 test("a steered reply decodes as an input does", () => {
   const body = { session: "c", turn: "t", usage, outcome: "completed", final: "Done." };
   const item: TranscriptItem = { id: "steer:9", event: "e", seq: 9, room: "r", turn: "t", at: "2026-11-01T00:00:00Z", kind: "steer", type: "turn.ended", from: { kind: "session", session: "c" }, text: JSON.stringify(body) };
-  assert.deepEqual(timelineInput(steerInput(item)), { kind: "message", text: "Done." });
-  assert.deepEqual(timelineInput(steerInput({ ...item, type: "post.created", text: "words" })), { kind: "message", text: "words" });
+  assert.deepEqual(timelineInput(steerInput(item), sessionName), { kind: "message", text: "Done." });
+  assert.deepEqual(timelineInput(steerInput({ ...item, type: "post.created", text: "words" }), sessionName), { kind: "message", text: "words" });
 });
 
 test("an answered question reads in the thread as its text", () => {
   const input = { at: "", id: "e", seq: 1, room: "r", type: "question.answered", from: { kind: "owner" }, text: "Question: Which?" } as const;
-  assert.equal(timelineInputText(input), "Question: Which?");
-  assert.equal(timelineInputText({ ...input, more: true }, "Question: Which?\n\nAnswer: This"), "Question: Which?\n\nAnswer: This");
+  assert.equal(timelineInputText(input, sessionName), "Question: Which?");
+  assert.equal(timelineInputText({ ...input, more: true }, sessionName, "Question: Which?\n\nAnswer: This"), "Question: Which?\n\nAnswer: This");
 });
 
 test("a compaction is one line that says how large the conversation was", () => {
@@ -363,14 +364,14 @@ test("service.message decodes as an outside feed input with service, author, mar
     id: "ev_1", seq: 10, at: "2026-11-23T01:00:00Z", room: "r", type: "service.message", from: { kind: "engine" },
     text: JSON.stringify({ service: "agent-chat", id: "m1", author: "@x/y", text: "Check **worker-2**", data: { severity: "high" } }),
   };
-  assert.deepEqual(timelineInput(input), {
+  assert.deepEqual(timelineInput(input, sessionName), {
     kind: "feed",
     text: "Check **worker-2**",
     feed: { service: "agent-chat", author: "@x/y", data: '{"severity":"high"}' },
   });
-  assert.equal(timelineInputText(input), "agent-chat · @x/y: Check **worker-2**");
-  assert.deepEqual(timelineInput({ ...input, text: "{", more: true }), { kind: "line", text: "Loading feed message…" });
-  assert.deepEqual(timelineInput({ ...input, text: "{", more: true }, input.text), {
+  assert.equal(timelineInputText(input, sessionName), "agent-chat · @x/y: Check **worker-2**");
+  assert.deepEqual(timelineInput({ ...input, text: "{", more: true }, sessionName), { kind: "line", text: "Loading feed message…" });
+  assert.deepEqual(timelineInput({ ...input, text: "{", more: true }, sessionName, input.text), {
     kind: "feed",
     text: "Check **worker-2**",
     feed: { service: "agent-chat", author: "@x/y", data: '{"severity":"high"}' },
