@@ -7,7 +7,7 @@ import { endCause, failed } from "./jobs.ts";
 
 // What a notice is about, in owner terms. An opened work row picks its icon by kind.
 export type NoticeKind =
-  | "turn" | "stopped" | "job" | "tool" | "compaction" | "profile" | "restart" | "box" | "computer" | "memory"
+  | "turn" | "stopped" | "background" | "job" | "tool" | "compaction" | "profile" | "restart" | "box" | "computer" | "memory"
   | "started" | "closed" | "session" | "request" | "decision" | "pr" | "pr-update" | "image" | "feed" | "sent"
   | "post" | "discord" | "subscription" | "room" | "notice" | "goal" | "checkin" | "question" | "workflow" | "account";
 
@@ -22,16 +22,19 @@ export type Notice = {
   feed: boolean;
   // A notice that stands in a row of its own in the feed and never folds into work.
   row?: true;
-  // Raw detail behind the line, such as a tool's error, for an opened row.
+  // Raw detail behind the line, such as a tool's error, for a tooltip in an opened row.
   detail?: string;
-  // What a collapsed work row counts it as, singular and plural, such as ["job", "jobs"]. Uncounted notices have none.
-  count?: [string, string];
-  // Notices with one fold key are the same news, so a run shows them once.
-  foldKey?: string;
+  // The page the line names, such as an opened pull request.
+  url?: string;
+  // What a collapsed work row says for it: the words when it is the only one, and the plural that follows a number
+  // when there are more, such as ["1 job", "jobs"]. amount counts more than one, as jobs a turn left running.
+  // Notices with the same plural are counted together; uncounted notices have none.
+  count?: [one: string, many: string, amount?: number];
 };
 
-// The order a collapsed work row gives its counts in.
-export const countOrder: NoticeKind[] = ["feed", "sent", "stopped", "job", "image", "pr", "pr-update", "decision", "started", "closed", "memory"];
+// The order a collapsed work row tells its parts in, after anything in warning tone: how the agents are being steered,
+// then activity. The row's "worked" part goes before activity.
+export const summaryOrder: NoticeKind[] = ["tool", "stopped", "compaction", "profile", "restart", "background", "feed", "sent", "job", "image", "pr", "pr-update", "decision", "started", "closed", "memory"];
 
 export type NoticeContext = { name: (session: string) => string };
 
@@ -92,6 +95,8 @@ export const changeLine = ({ pr, kinds }: PrChange): string => `${pr.repo}#${pr.
 // How long an image build took, such as "under a second", "12 s" or "3 min".
 const buildTime = (seconds: number) => seconds < 1 ? "under a second" : seconds < 60 ? `${Math.round(seconds)} s` : `${Math.round(seconds / 60)} min`;
 
+// A token count as the owner reads it, such as "308k".
+const thousands = (tokens: number) => `${Math.round(tokens / 1000)}k`;
 // A cause in the middle of a sentence.
 const lower = (text: string) => text[0].toLowerCase() + text.slice(1);
 const preview = (text: string) => {
@@ -111,24 +116,31 @@ export function notice(event: Event, { name }: NoticeContext): Notice | undefine
     case "discord.message": return say("discord", `Discord · ${event.body.author} · #${event.body.channelName}: ${event.body.text}`);
     case "post.sent": case "post.created": return say("post", event.body.text);
     case "engine.restarted": return say("room", engineRestartText(event.body), { row: true });
-    // Only a replaced box loses work, so only it shows in the feed, in a row of its own.
+    // Only a replaced box loses work, so only it stands in a row of its own.
     case "session.restarted": {
       const who = name(event.body.session);
-      if (event.body.imageUpdated) return say("restart", `${who}'s box restarted on a new image`, quiet);
-      if (event.body.stopped || event.body.refreshed) return say("restart", `${who}'s box restarted`, quiet);
+      if (event.body.imageUpdated) return say("restart", `${who}'s box restarted on a new image`, { count: [`${who}'s box restarted`, "box restarts"] });
+      if (event.body.stopped || event.body.refreshed) return say("restart", `${who}'s box restarted`, { count: [`${who}'s box restarted`, "box restarts"] });
       return say("restart", `${who}'s box was replaced. Unpushed work in the old volume is gone.`, { tone: "warning", row: true });
     }
-    case "session.started": return say("started", `${name(event.body.session)} started`, { count: ["session started", "sessions started"] });
+    case "session.started": return say("started", `${name(event.body.session)} started`, { count: ["1 session started", "sessions started"] });
     // A close the engine made for its own reason says why, and is no news in the count.
     case "session.closed": return event.body.reason
       ? say("closed", `${name(event.body.session)} closed ${closeReasons[event.body.reason]}`)
-      : say("closed", `${name(event.body.session)} closed`, { count: ["closed", "closed"] });
-    case "session.compacted": return event.body.error
-      ? say("compaction", `${name(event.body.session)} could not compact its conversation`, { tone: "warning", detail: event.body.error })
-      : say("compaction", `${name(event.body.session)} compacted its conversation`);
+      : say("closed", `${name(event.body.session)} closed`, { count: ["1 closed", "closed"] });
+    case "session.compacted": {
+      const { error, tokensBefore, tokensAfter } = event.body, who = name(event.body.session);
+      if (error) return say("compaction", `${who} could not compact its conversation`, { tone: "warning", detail: error, count: [`${who} could not compact`, "failed compactions"] });
+      const line = tokensBefore && tokensAfter ? `${who} compacted ${thousands(tokensBefore)} → ${thousands(tokensAfter)}` : `${who} compacted its conversation`;
+      return say("compaction", line, { count: [line, "compactions"] });
+    }
     case "session.moved": return say("session", `${name(event.body.session)} moved under ${name(event.body.newParent)}`);
     case "session.cleared": return say("session", `Cleared ${name(event.body.session)}'s conversation`, { row: true });
-    case "session.profile_changed": return say("profile", `${name(event.body.session)} is now on ${event.body.profile}`, quiet);
+    // The engine records a profile change for the room, but it is about one session, whose lane shows it.
+    case "session.profile_changed": {
+      const line = `${name(event.body.session)} is now on ${event.body.profile}`;
+      return say("profile", line, { session: event.body.session, count: [line, "model changes"] });
+    }
     case "session.failed": return say("session", `${event.body.failures?.map(failure => failure.name).join(", ") || "A session"} failed`, { ...quiet, tone: "failed" });
     case "computer.changed": return say("computer", `${name(event.body.session)} ${event.body.to === "running" ? "opened" : "closed"} its computer`);
     // Box lifecycle stays out of the feed; only a failed or lost box, or a close that failed to remove its box, shows,
@@ -143,15 +155,18 @@ export function notice(event: Event, { name }: NoticeContext): Notice | undefine
     case "turn.ended": {
       const { outcome, final, cause, error } = event.body, who = name(event.body.session);
       if (outcome === "failed") return say("turn", `${who}'s turn failed: ${cause ? lower(causes[cause]) : error || "no reason was given"}`, { tone: "failed" });
-      if (outcome === "stopped") return say("stopped", `${who}'s turn stopped${final ? "" : " with no reply"}`, { tone: "warning", count: ["turn stopped", "turns stopped"] });
+      if (outcome === "stopped") return say("stopped", `${who}'s turn stopped${final ? "" : " with no reply"}`, { tone: "warning", count: ["1 turn stopped", "turns stopped"] });
+      // Jobs still running when a turn ends may finish later, so the words say only that they were left running.
+      const left = event.body.shellJobs ?? event.body.jobs?.length ?? 0;
+      if (left) return say("background", `${who} finished and left ${left === 1 ? "a job" : `${left} jobs`} running`, { count: [left === 1 ? "1 job left running" : `${left} jobs left running`, "jobs left running", left] });
       return say("turn", `${who} finished${final ? "" : " with no reply"}`);
     }
-    case "tool.failed": return say("tool", `${name(event.body.session)}'s ${event.body.tool} call failed`, { ...quiet, tone: "warning", detail: event.body.error });
+    case "tool.failed": return say("tool", `${name(event.body.session)}'s ${event.body.tool} call failed`, { tone: "warning", detail: event.body.error, count: ["1 tool error", "tool errors"] });
     case "shell.job.ended": {
       const who = name(event.body.session), job = event.body.description ? `job "${event.body.description}"` : "job";
-      const counted = { count: ["job", "jobs"] as [string, string] };
+      const counted = { count: ["1 job", "jobs"] as [string, string] };
       if (event.body.end.kind === "stopped") return say("job", `${who} stopped its ${job}`, counted);
-      return failed(event.body) ? say("job", `${who}'s ${job} failed: ${endCause(event.body, who)}`, { ...counted, tone: "warning" }) : say("job", `${who}'s ${job} finished`, counted);
+      return failed(event.body) ? say("job", `${who}'s ${job} failed: ${endCause(event.body, who)}`, { count: ["1 job failed", "jobs failed"], tone: "warning" }) : say("job", `${who}'s ${job} finished`, counted);
     }
     // A running job's check-in is for the session that owns the job.
     case "shell.job.running": return say("job", `${name(event.body.session)}'s ${event.body.description ? `job "${event.body.description}"` : "job"} is still running after ${event.body.ranMinutes} min`, quiet);
@@ -161,7 +176,7 @@ export function notice(event: Event, { name }: NoticeContext): Notice | undefine
     }
     case "op.decided": {
       const { by, approved } = event.body.decision, who = by.session ? name(by.session) : "you";
-      return say("decision", `${by.session ? who : "You"} ${approved ? "approved" : "denied"} a request`, approved ? { count: [`approval by ${who}`, `approvals by ${who}`] } : {});
+      return say("decision", `${by.session ? who : "You"} ${approved ? "approved" : "denied"} a request`, approved ? { count: [`1 approval by ${who}`, `approvals by ${who}`] } : {});
     }
     case "op.ran": return event.body.state === "failed"
       ? say("request", `A request failed${event.body.result.cause ? `: ${lower(causes[event.body.result.cause])}` : `, exit code ${event.body.result.exitCode}`}`, { tone: "failed" })
@@ -169,29 +184,30 @@ export function notice(event: Event, { name }: NoticeContext): Notice | undefine
     case "question.asked": return say("question", `${name(event.body.session)} asked you a question`, quiet);
     case "question.answered": return say("question", "You answered a question", quiet);
     case "question.withdrawn": return say("question", `${name(event.body.session)} withdrew a question`, quiet);
-    case "image.built": return say("image", `Image for ${event.body.repo} built in ${buildTime(event.body.seconds)}`, { count: ["image built", "images built"] });
+    case "image.built": return say("image", `Image for ${event.body.repo} built in ${buildTime(event.body.seconds)}`, { count: ["1 image built", "images built"] });
     // The reason is raw build output (r8); the build log holds it.
     case "image.failed": return say("image", `Image for ${event.body.repo} failed`, { tone: "failed" });
     // A pull request opened on GitHub that no session tracks is for subscribers.
     case "github.pr.opened": {
       const pr = `pull request ${event.body.repo}#${event.body.number}`;
-      return event.body.session ? say("pr", `${name(event.body.session)} opened ${pr}`, { count: ["pull request opened", "pull requests opened"] }) : say("pr", `Someone opened ${pr}`, quiet);
+      const url = event.body.url;
+      return event.body.session ? say("pr", `${name(event.body.session)} opened ${pr}`, { url, count: ["1 pull request opened", "pull requests opened"] }) : say("pr", `Someone opened ${pr}`, { ...quiet, url });
     }
     // A PR that moved without news, such as CI starting, only updates its state on the rows that show it.
     case "github.pr.changed": {
       const changes = wakingChanges(event.body);
-      return say("pr-update", changes.map(changeLine).join(" · "), { feed: changes.length > 0, count: ["pull request update", "pull request updates"] });
+      return say("pr-update", changes.map(changeLine).join(" · "), { feed: changes.length > 0, count: ["1 pull request update", "pull request updates"] });
     }
     // The typed PR events, issue events and default branch events exist for subscribers and sessions; a PR's rows come
     // from github.pr.changed.
     case "github.pr.merged": case "github.pr.closed": case "github.ci.finished": case "git.main_updated": case "git.main_ci_finished": case "github.issue.opened": case "github.comment": case "github.label": case "github.mention": case "github.issue.changed": case "github.issue.closed": return undefined;
     case "service.message": {
       const text = preview(event.body.text);
-      return say("feed", `${event.body.service} · ${event.body.author}${text ? `: ${text}` : " (data)"}`, { count: ["feed message", "feed messages"] });
+      return say("feed", `${event.body.service} · ${event.body.author}${text ? `: ${text}` : " (data)"}`, { count: ["1 feed message", "feed messages"] });
     }
     case "service.sent": {
       const who = event.from.kind === "owner" ? "You" : event.from.session ? name(event.from.session) : event.body.service, text = preview(event.body.text);
-      return say("sent", `${who} → ${event.body.to} · ${event.body.service}${text ? `: ${text}` : ""}`, { count: ["sent to feed", "sent to feed"] });
+      return say("sent", `${who} → ${event.body.to} · ${event.body.service}${text ? `: ${text}` : ""}`, { count: ["1 sent to feed", "sent to feed"] });
     }
     case "service.changed": case "service.failed": return undefined;
     // Subscribers hear of server events; no row shows them.
@@ -226,7 +242,7 @@ export function notice(event: Event, { name }: NoticeContext): Notice | undefine
       const stalled = event.body.children?.length ?? 0;
       return say("checkin", `Check-in on ${stalled} stalled ${stalled === 1 ? "session" : "sessions"}`, quiet);
     }
-    case "box.pressure": return say("memory", event.body.kind === "max" ? "A session reached its memory limit" : "A session is short of memory", { count: ["memory warning", "memory warnings"] });
+    case "box.pressure": return say("memory", event.body.kind === "max" ? "A session reached its memory limit" : "A session is short of memory", { count: ["1 memory warning", "memory warnings"] });
     // A schedule that does its job quietly says nothing in the feed. A failure and any post of its own still show.
     // Subscriptions have no names, only IDs, so their lines say "a subscription".
     case "hook.finished": {
@@ -244,5 +260,38 @@ export function notice(event: Event, { name }: NoticeContext): Notice | undefine
     case "host.disk_low": return say("room", `Host ${event.body.host} is low on disk`, quiet);
     // Live only: the room store keeps them out of every feed window.
     case "account.quota_low": case "transcript.changed": case "connect.connector": case "conversation.read": return undefined;
+  }
+}
+
+// What woke a session, after "woke on", such as "root's post", "your post" or "o/r#7 CI failed". A turn woken by several
+// events names the first and counts the rest.
+export function wake(inputs: Event[], { name }: NoticeContext): string {
+  const [first] = inputs;
+  const more = inputs.length > 1 ? ` and ${inputs.length - 1} more` : "";
+  const who = first.from.kind === "owner" ? "your" : first.from.session ? `${name(first.from.session)}'s` : "a";
+  switch (first.type) {
+    case "post.created": return `${who} post${more}`;
+    case "question.answered": return `your answer${more}`;
+    case "discord.message": return `a Discord message${more}`;
+    case "service.message": return `a ${first.body.service} message${more}`;
+    case "turn.ended": return `${name(first.body.session)}'s ${first.body.outcome === "failed" ? "failure" : "reply"}${more}`;
+    case "session.failed": return `a failure below it${more}`;
+    case "shell.job.ended": return `${failed(first.body) ? "a failed job" : "a finished job"}${more}`;
+    case "shell.job.running": return `a job check-in${more}`;
+    case "github.pr.changed": {
+      const [change] = wakingChanges(first.body);
+      return `${change ? changeLine(change) : "a pull request update"}${more}`;
+    }
+    case "github.pr.opened": return `${first.body.repo}#${first.body.number} opening${more}`;
+    case "hook.due": case "hook.fired": case "hook.digest": return `a subscription${more}`;
+    case "checkin.due": return `a check-in${more}`;
+    case "session.started": return `its brief${more}`;
+    case "session.restarted": return `a box restart${more}`;
+    case "engine.restarted": return `a Dyna restart${more}`;
+    case "session.profile_changed": return `a model change${more}`;
+    case "op.decided": return `a decision on its request${more}`;
+    case "op.ran": return `a request's result${more}`;
+    case "notice.posted": case "session.notice": return `a notice${more}`;
+    default: return `${inputs.length === 1 ? "an event" : `${inputs.length} events`}`;
   }
 }

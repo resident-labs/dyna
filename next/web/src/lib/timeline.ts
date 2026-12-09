@@ -14,7 +14,7 @@ export function pendingStartBrief(brief: string | undefined, turns: TranscriptTu
 // line names, so its row needs no sender of its own.
 export type TimelineFeed = { service: string; author: string; data?: JSONData };
 export type TimelineInput =
-  | { kind: "message" | "line" | "failed"; text: string; restart?: EngineRestarted; session?: string }
+  | { kind: "message" | "line" | "failed"; text: string; restart?: EngineRestarted; session?: string; url?: string }
   | { kind: "feed"; text: string; feed: TimelineFeed };
 const line = (text: string) => ({ kind: "line" as const, text });
 
@@ -35,7 +35,7 @@ function eventInput(event: Event, name: (session: string) => string): TimelineIn
     case "engine.restarted": return { ...line(engineRestartText(event.body)), restart: event.body };
   }
   const said = notice(event, { name });
-  return said && { kind: said.tone === "failed" ? "failed" : "line", text: said.line, ...said.session && { session: said.session } };
+  return said && { kind: said.tone === "failed" ? "failed" : "line", text: said.line, ...said.session && { session: said.session }, ...said.url && { url: said.url } };
 }
 
 // Transcript inputs carry non-post event bodies as JSON. Decode the complete body once here. A long body waits for its

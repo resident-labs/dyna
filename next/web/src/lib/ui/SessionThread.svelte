@@ -413,7 +413,7 @@
       <div class="muted turn-note input-line" class:failure={shown.kind === "failed"} title={formatTime(input.at)}>
         <span class="slot"><Icon name={shown.kind === "failed" ? "warning" : "inbox"} size={14} /></span>
         {#if name}<span class="agent-sender">{#if !input.source || hasRoom(input.source.room)}<a href={`/r/${encodeURIComponent(input.source?.room ?? store.room)}/s/${encodeURIComponent(input.from.session ?? "")}`} onclick={navigate} style:--hue={hue(name)}>{name}</a>{:else}<strong class={input.from.kind} style:--hue={hue(name)}>{name}</strong>{/if}</span>{/if}
-        <span>{#if shown.restart}<EngineRestartNotice event={shown.restart} />{:else}{shown.text}{/if}</span>
+        <span>{#if shown.restart}<EngineRestartNotice event={shown.restart} />{:else if shown.url}<a href={shown.url} target="_blank" rel="noopener noreferrer">{shown.text}</a>{:else}{shown.text}{/if}</span>
       </div>
     {/if}
     {@render textRetry(turn, part)}
