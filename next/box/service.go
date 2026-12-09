@@ -102,7 +102,7 @@ func AdmitService(hosts []Host, boxes []Box, request ServiceRequest, only ...str
 			reason = PendingCPU
 			continue
 		}
-		if serviceMem+request.Parts.MemBytes > memTotal/4 || mem > 4*memLeft || runnerMem > memLeft {
+		if serviceMem+request.Parts.MemBytes > memTotal/4 || mem > memLeft || runnerMem > memLeft {
 			reason = PendingMemory
 			continue
 		}
@@ -110,7 +110,7 @@ func AdmitService(hosts []Host, boxes []Box, request ServiceRequest, only ...str
 			reason = PendingDisk
 			continue
 		}
-		headroom := min(float64(4*cpuLeft-int64(cpu)*1000)/float64(4*cpuTotal), float64(4*memLeft-mem)/float64(4*memTotal))
+		headroom := min(float64(4*cpuLeft-int64(cpu)*1000)/float64(4*cpuTotal), float64(memLeft-mem)/float64(memTotal))
 		if chosen == "" || headroom > best || (headroom == best && h.Name < chosen) {
 			chosen, best = h.Name, headroom
 		}

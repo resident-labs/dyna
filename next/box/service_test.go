@@ -170,11 +170,11 @@ func TestServicesCountAtOneTimesAgainstRoomLimits(t *testing.T) {
 	}
 }
 
-// The memory budget drops with a service's memory as the CPU budget does: 4 x (121.7 - 30) GiB of boxes, not 4 x 121.7.
+// The memory budget drops with a service's memory as the CPU budget does: (121.7 - 30) GiB of boxes, not 121.7.
 func TestServicesComeOffTheTopOfBoxMemory(t *testing.T) {
 	h := ovh()
 	h.Services = []ServiceHold{{ID: "svc_a", Room: "x", CPUMilli: 1000, MemBytes: 30 * GiB}}
-	request := Box{ID: "box_big", Room: "r", Size: contract.BoxSize{Name: contract.BoxSizeSmall, CPUs: 1, MemBytes: 400 * GiB}, State: contract.BoxPending}
+	request := Box{ID: "box_big", Room: "r", Size: contract.BoxSize{Name: contract.BoxSizeSmall, CPUs: 1, MemBytes: 100 * GiB}, State: contract.BoxPending}
 	if p := Admit([]Host{h}, nil, request); p.Host != "" || p.Reason != PendingMemory {
 		t.Fatalf("placement %+v, want memory pending", p)
 	}

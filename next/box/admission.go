@@ -183,7 +183,7 @@ func Admit(hosts []Host, boxes []Box, request Box, only ...string) Placement {
 		}
 		// Earlier capacity guards reject hosts with zero CPUs or memory.
 		cpuFree := float64(4*cpuBudget-int64(cpu+request.Size.CPUs)*1000) / float64(4*cpuBudget)
-		memFree := float64(4*memBudget-mem-request.Size.MemBytes) / float64(4*memBudget)
+		memFree := float64(memBudget-mem-request.Size.MemBytes) / float64(memBudget)
 		headroom := min(cpuFree, memFree)
 		if request.Image == RunnerImage {
 			// A share of the host, not a count of cores, so a big host fills in step with the small ones, not ahead of them.
