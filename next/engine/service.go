@@ -121,7 +121,7 @@ type Service struct {
 	// transcriptMu serializes appends, so each offset check and write runs alone.
 	transcriptMu           sync.Mutex
 	servedMu               sync.Mutex
-	served                 map[string]string                          // affinity -> the proxy credential that answered its last request, under servedMu
+	served                 map[servedKey]store.ProxyAccount           // the account that answered an affinity's last request on a provider, under servedMu
 	toolCalls              map[contract.SessionID]map[string]seenCall // under transcriptMu
 	promptUpdates          map[contract.SessionID]promptUpdate        // under transcriptMu
 	agents                 agentRuns
@@ -231,6 +231,13 @@ func (s *Service) Reconciler() *lifecycle.Reconciler { return s.reconciler }
 
 // SessionClosed retires live session state after the close commits.
 func (s *Service) SessionClosed(id contract.SessionID) {
+	s.servedMu.Lock()
+	for key := range s.served {
+		if key.session == id {
+			delete(s.served, key)
+		}
+	}
+	s.servedMu.Unlock()
 	s.retireSession(s.live.RetireSession(id), id)
 }
 

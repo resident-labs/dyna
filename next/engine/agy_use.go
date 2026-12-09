@@ -176,8 +176,12 @@ func (s *AccountActions) AgyUse(ctx context.Context, caller contract.Principal, 
 	if err != nil {
 		return contract.AgyUseResponse{Hosts: done}, failure(err)
 	}
-	// Every agy session is on the new account now. The switch is done, so a failure to say so is only logged.
-	sessions, err := s.service.store.OpenAgySessions(ctx)
+	// Every agy session is on the new account now, unless a held switch went back to the active one. The switch is done, so
+	// a failure to say so is only logged.
+	var sessions []store.AgySession
+	if use.Active != target.ID {
+		sessions, err = s.service.store.OpenAgySessions(ctx)
+	}
 	if err != nil {
 		log.Printf("agy switch to %s: list the sessions it moved: %v", target.ID, err)
 	}

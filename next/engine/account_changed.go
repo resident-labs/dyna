@@ -5,33 +5,39 @@ import (
 	"log"
 
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/engine/store"
 )
 
-// AccountServed takes the proxy credential that answered one of a session's model requests, with the request's affinity
-// (the session, or the session and its worker). When another credential answered the affinity's last request, it records
-// session.account_changed in the background, so the response is not held up. The engine keeps the last credential in memory
-// only: the first request after it starts notes the credential and records nothing.
+// servedKey is one chain of accounts: a session's requests, or one of its workers' when the workers each keep their own
+// account (the affinity), on one provider. A session that also calls another provider, as root's advisor does, has a chain
+// on each, so moving between providers is no switch.
+type servedKey struct {
+	session  contract.SessionID
+	affinity string
+	provider contract.AccountProvider
+}
+
+// AccountServed takes the proxy credential that answered one of a session's model requests, with the request's affinity.
+// When another account of the same provider answered the chain's last request, it records session.account_changed. The
+// engine keeps the last account in memory only: the first request after it starts notes the account and records nothing.
+// A credential no account is bound to is not followed.
 func (s *Service) AccountServed(ctx context.Context, room contract.RoomID, session contract.SessionID, affinity, proxyID string) {
-	s.servedMu.Lock()
-	previous := s.served[affinity]
-	if s.served == nil {
-		s.served = map[string]string{}
-	}
-	s.served[affinity] = proxyID
-	s.servedMu.Unlock()
-	if previous == "" || previous == proxyID {
+	account, err := s.store.AccountOfProxyID(ctx, proxyID)
+	if err != nil {
 		return
 	}
-	go func() {
-		account, label, err := s.store.AccountOfProxyID(ctx, proxyID)
-		if err != nil {
-			log.Printf("session %s moved to credential %s: %v", session, proxyID, err)
-			return
-		}
-		// An account removed meanwhile is named by nobody.
-		was, wasLabel, _ := s.store.AccountOfProxyID(ctx, previous)
-		s.recordAccountChanged(ctx, room, contract.SessionAccountChanged{Session: session, Account: account, Label: label, Previous: was, PreviousLabel: wasLabel})
-	}()
+	key := servedKey{session: session, affinity: affinity, provider: account.Provider}
+	s.servedMu.Lock()
+	previous, seen := s.served[key]
+	if s.served == nil {
+		s.served = map[servedKey]store.ProxyAccount{}
+	}
+	s.served[key] = account
+	s.servedMu.Unlock()
+	if seen && previous.ID != account.ID {
+		// Recorded in the background, so the response is not held up.
+		go s.recordAccountChanged(ctx, room, contract.SessionAccountChanged{Session: session, Account: account.ID, Label: account.Label, Previous: previous.ID, PreviousLabel: previous.Label})
+	}
 }
 
 // recordAccountChanged records one session.account_changed, logging a failure: the move already happened.

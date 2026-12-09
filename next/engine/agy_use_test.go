@@ -668,3 +668,18 @@ func TestUseRecordsEachAgySessionMoving(t *testing.T) {
 		}
 	}
 }
+
+// A held switch that goes back to the active account moved nobody, so it records nothing.
+func TestAHeldSwitchBackToTheActiveAccountRecordsNoMove(t *testing.T) {
+	r := newUseRig(t)
+	sqlExec(t, r.st, `INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r','r',0,0,0);
+ INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES('a','r','a','p','open','',0);
+ INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at,harness) VALUES('ba','a','','agent','ready','','',0,0,'agy')`)
+	sqlExec(t, r.st, "UPDATE agy_account SET held=1,target=?", r.old)
+	if _, problem := r.use("Old"); problem != nil {
+		t.Fatal(problem)
+	}
+	if n := rows(t, r.st, "SELECT COUNT(*) FROM events WHERE type='session.account_changed'"); n != 0 {
+		t.Fatalf("%d moves recorded", n)
+	}
+}
