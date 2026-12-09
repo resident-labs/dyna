@@ -18,7 +18,7 @@ const AllowedMCPServersEnv = "DYNA_ALLOWED_MCP_SERVERS"
 // DYNA_ALLOWED_MCP_SERVERS is set; older boxes without the env var fall through and allow tool calls during rollout.
 const DefaultHookCommand = `sh -c '[ -n "$DYNA_ALLOWED_MCP_SERVERS" ] && exec /opt/dyna/bin/current/dyna agy-hook; echo "{\"decision\":\"allow\"}"'`
 
-const hookDenyReason = "Built-in local tools are disabled; use Dyna's sandbox and configured MCP tools (or search_web)."
+const hookDenyReason = "Built-in tools are disabled; use call_mcp_tool with sandbox (read, write, edit, bash, job), dyna, or github (or search_web)."
 
 // allowedBuiltinTools are the agy built-ins kept enabled: search_web stays enabled per owner choice;
 // file and shell operations go through Dyna's sandbox MCP server.
