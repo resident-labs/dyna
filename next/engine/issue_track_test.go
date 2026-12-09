@@ -117,10 +117,11 @@ func TestIssueAuthority(t *testing.T) {
 	if _, e := r.s.IssueTrack(r.ctx, child, contract.IssueTrackRequest{Repo: "stranger/repo", Number: 1}); e == nil || e.Code != contract.ErrForbidden {
 		t.Fatalf("outside repository: %+v", e)
 	}
-	if _, e := r.s.IssueTrack(r.ctx, child, contract.IssueTrackRequest{Number: 2, Session: sibling.Session}); e == nil || e.Code != contract.ErrForbidden {
+	const wantSelfTrack = "a session tracks only for itself; omit session and room"
+	if _, e := r.s.IssueTrack(r.ctx, child, contract.IssueTrackRequest{Number: 2, Session: sibling.Session}); e == nil || e.Code != contract.ErrForbidden || e.Message != wantSelfTrack {
 		t.Fatalf("for another session: %+v", e)
 	}
-	if _, e := r.s.IssueTrack(r.ctx, child, contract.IssueTrackRequest{Number: 2, Room: other.Room}); e == nil || e.Code != contract.ErrForbidden {
+	if _, e := r.s.IssueTrack(r.ctx, child, contract.IssueTrackRequest{Number: 2, Room: other.Room}); e == nil || e.Code != contract.ErrForbidden || e.Message != wantSelfTrack {
 		t.Fatalf("for another room: %+v", e)
 	}
 	if _, e := r.s.IssueTrack(r.ctx, child, contract.IssueTrackRequest{Repo: "owner/repo", Number: 404}); e == nil || e.Code != contract.ErrNotFound {
