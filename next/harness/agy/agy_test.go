@@ -622,7 +622,7 @@ func TestPromptCarriesInstructionsOnceAndContextWhenChanged(t *testing.T) {
 	if len(got[1]) != 1 || got[1][0] != "say b" {
 		t.Fatalf("second prompt = %q", got[1])
 	}
-	if len(got[2]) != 2 || got[2][0] != "<external_dyna_time>noon</external_dyna_time>" || got[2][1] != "say c" {
+	if len(got[2]) != 2 || got[2][0] != "[Context update]\nNew section dyna_time:\nnoon\n[/Context update]" || got[2][1] != "say c" {
 		t.Fatalf("third prompt = %q", got[2])
 	}
 	if len(got[3]) != 2 || got[3][0] != project("rule b") || got[3][1] != "say d" {
@@ -631,6 +631,41 @@ func TestPromptCarriesInstructionsOnceAndContextWhenChanged(t *testing.T) {
 	// agy is given nothing in its system prompt, and a slash command carries nothing.
 	if strings.Contains(string(r.calls(t, "session/new")[0].Params), "systemPrompt") {
 		t.Fatal("session/new appended to the system prompt")
+	}
+}
+
+func TestAChangedSectionGoesAsADiffAndIsMirroredAsPiGRecordsIt(t *testing.T) {
+	h, r, _ := open(t, nil, nil)
+	ctx := context.Background()
+	goal := "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine"
+	h.SetPromptSections(ctx, []contract.ContextSection{{Key: "project_context", Text: goal}, {Key: "dyna_time", Text: "noon"}})
+	start(t, h, "t1", input(1, "say a"))
+	h.SetPromptSections(ctx, []contract.ContextSection{{Key: "project_context", Text: strings.Replace(goal, "two", "2", 1) + "\nten"}, {Key: "dyna_goal", Text: "ship it"}})
+	start(t, h, "t2", input(2, "say b"))
+	got := r.prompts(t)
+	want := "[Context update]\nChanged section project_context:\n@@ -1,5 +1,5 @@\n one\n-two\n+2\n three\n four\n five\n@@ -7,3 +7,4 @@\n seven\n eight\n nine\n+ten\n\n" +
+		"New section dyna_goal:\nship it\n\nRemoved section dyna_time.\n[/Context update]"
+	if len(got[1]) != 2 || got[1][0] != want || got[1][1] != "say b" {
+		t.Fatalf("second prompt = %q", got[1])
+	}
+	// The mirror records the update before the input it went with, and the engine reads it as it reads PiG's.
+	data, err := os.ReadFile(h.SessionFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	at := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, `"custom_message"`) })
+	if at < 0 || strings.Count(string(data), `"custom_message"`) != 1 || !strings.Contains(lines[at+1], `"deliveryId":"2"`) {
+		t.Fatalf("mirror = %s", data)
+	}
+	_, changes, ok := pig.ParseContextUpdate([]byte(lines[at]))
+	if !ok || len(changes) != 3 || changes[0].Added != 2 || changes[0].Removed != 1 || changes[1].Change != contract.PromptSectionAdded || changes[2].Name != "dyna_time" {
+		t.Fatalf("changes = %+v", changes)
+	}
+	// What agy holds now carries on: the next prompt with the same sections has no update.
+	start(t, h, "t3", input(3, "say c"))
+	if got := r.prompts(t); len(got[2]) != 1 || got[2][0] != "say c" {
+		t.Fatalf("third prompt = %q", got[2])
 	}
 }
 
@@ -1115,7 +1150,7 @@ func TestAnOverlappingSteerCarriesOnlyWhatIsNew(t *testing.T) {
 	p := h.p
 	h.mu.Unlock()
 	tn := &turn{}
-	first, _, _, err := h.promptBlocks(tn, []contract.TurnInput{input(1, "go")}, p, false)
+	first, _, _, _, err := h.promptBlocks(tn, []contract.TurnInput{input(1, "go")}, p, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1124,7 +1159,7 @@ func TestAnOverlappingSteerCarriesOnlyWhatIsNew(t *testing.T) {
 	}
 	// The first prompt is still in flight: the steer repeats nothing it offered, and carries no instructions or runtime info.
 	h.SetPromptSections(ctx, []contract.ContextSection{{Key: "dyna_goal", Text: "ship it"}, {Key: "dyna_time", Text: "noon"}})
-	steer, _, _, err := h.promptBlocks(tn, []contract.TurnInput{input(2, "also")}, p, true)
+	steer, _, _, _, err := h.promptBlocks(tn, []contract.TurnInput{input(2, "also")}, p, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1222,12 +1257,12 @@ func TestAnOlderPromptsLateCommitDoesNotOverwriteANewerOne(t *testing.T) {
 	p := h.p
 	h.mu.Unlock()
 	tn := &turn{}
-	_, commitA, _, err := h.promptBlocks(tn, []contract.TurnInput{input(1, "go")}, p, false)
+	_, _, commitA, _, err := h.promptBlocks(tn, []contract.TurnInput{input(1, "go")}, p, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	h.SetPromptSections(ctx, []contract.ContextSection{{Key: "dyna_goal", Text: "v2"}})
-	_, commitB, _, err := h.promptBlocks(tn, []contract.TurnInput{input(2, "also")}, p, true)
+	_, _, commitB, _, err := h.promptBlocks(tn, []contract.TurnInput{input(2, "also")}, p, true)
 	if err != nil {
 		t.Fatal(err)
 	}
