@@ -587,26 +587,36 @@ func TestOpenRefusesAnUnlistedModel(t *testing.T) {
 }
 
 func TestPromptCarriesInstructionsOnceAndContextWhenChanged(t *testing.T) {
-	h, r, _ := open(t, nil, func(c *Config) {
-		c.ProjectInstructions = []string{`<project_instructions path="/a">rule a</project_instructions>`}
-	})
+	agents := filepath.Join(t.TempDir(), "AGENTS.md")
+	if err := os.WriteFile(agents, []byte("rule a"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h, r, _ := open(t, nil, func(c *Config) { c.ProjectFiles = []string{agents, filepath.Join(t.TempDir(), "missing.md")} })
+	project := func(rule string) string {
+		return "<external_project_context>Project-specific instructions and guidelines:\n\n<project_instructions path=\"" + agents + "\">\n" + rule + "\n</project_instructions></external_project_context>"
+	}
 	ctx := context.Background()
 	h.SetPromptSections(ctx, []contract.ContextSection{{Key: "dyna_goal", Text: "ship it"}})
 	start(t, h, "t1", input(1, "say a"))
 	start(t, h, "t2", input(2, "say b"))
 	h.SetPromptSections(ctx, []contract.ContextSection{{Key: "dyna_goal", Text: "ship it"}, {Key: "dyna_time", Text: "noon"}})
 	start(t, h, "t3", input(3, "say c"))
+	// An AGENTS.md edit reaches the running session at its next prompt.
+	if err := os.WriteFile(agents, []byte("rule b"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	start(t, h, "t4", input(4, "say d"))
 	got := r.prompts(t)
 	// first: context, wrapped request, runtime info
-	if len(got[0]) != 3 || got[0][0] != "<external_dyna_goal>ship it</external_dyna_goal>" ||
-		!strings.Contains(got[0][1], "be Dyna") || !strings.Contains(got[0][1], "rule a") || !strings.Contains(got[0][1], "<user_request>\nsay a") ||
-		!strings.HasPrefix(got[0][2], "<runtime_info>") {
+	if len(got[0]) != 4 || got[0][0] != project("rule a") || got[0][1] != "<external_dyna_goal>ship it</external_dyna_goal>" ||
+		!strings.Contains(got[0][2], "be Dyna") || strings.Contains(got[0][2], "rule a") || !strings.Contains(got[0][2], "<user_request>\nsay a") ||
+		!strings.HasPrefix(got[0][3], "<runtime_info>") {
 		t.Fatalf("first prompt = %q", got[0])
 	}
-	if strings.Count(got[0][1], helpLine) != 1 || strings.Contains(got[1][0], helpLine) {
+	if strings.Count(got[0][2], helpLine) != 1 || strings.Contains(got[1][0], helpLine) {
 		t.Fatalf("the help line is not in the first prompt exactly once: %q", got)
 	}
-	if strings.Count(got[0][1], sandboxLine) != 1 || strings.Contains(got[1][0], sandboxLine) {
+	if strings.Count(got[0][2], sandboxLine) != 1 || strings.Contains(got[1][0], sandboxLine) {
 		t.Fatalf("the sandbox line is not in the first prompt exactly once: %q", got)
 	}
 	if len(got[1]) != 1 || got[1][0] != "say b" {
@@ -614,6 +624,9 @@ func TestPromptCarriesInstructionsOnceAndContextWhenChanged(t *testing.T) {
 	}
 	if len(got[2]) != 2 || got[2][0] != "<external_dyna_time>noon</external_dyna_time>" || got[2][1] != "say c" {
 		t.Fatalf("third prompt = %q", got[2])
+	}
+	if len(got[3]) != 2 || got[3][0] != project("rule b") || got[3][1] != "say d" {
+		t.Fatalf("fourth prompt = %q", got[3])
 	}
 	// agy is given nothing in its system prompt, and a slash command carries nothing.
 	if strings.Contains(string(r.calls(t, "session/new")[0].Params), "systemPrompt") {

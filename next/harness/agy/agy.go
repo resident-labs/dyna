@@ -46,12 +46,14 @@ type Config struct {
 	Dir        string // cwd of the process and the session
 	SessionDir string // the mirror file, the agy session id
 	Model      contract.ModelChoice
-	// Instructions (Dyna's session instructions) and ProjectInstructions (one labelled entry per AGENTS.md) ride on the first
-	// prompt, as T3 puts its instructions (T3 orchestrationInstructions.ts t3AcpPromptWithInstructions, adapter.ts:10022).
-	// ModelInstructions are a context section, resent when TransferModel changes them.
+	// Instructions (Dyna's session instructions) ride on the first prompt, as T3 puts its instructions (T3
+	// orchestrationInstructions.ts t3AcpPromptWithInstructions, adapter.ts:10022). ModelInstructions are a context section,
+	// resent when TransferModel changes them.
 	Instructions, ModelInstructions string
-	ProjectInstructions             []string
-	MCPServers                      []MCPServer
+	// ProjectFiles are the AGENTS.md files read for every prompt into the project_context section, labelled as PiG labels
+	// them, so an edit reaches a running session at its next prompt, as pi's project_context does.
+	ProjectFiles []string
+	MCPServers   []MCPServer
 	// HookCommand is the shell command run by agy's wildcard PreToolUse hook.
 	// When empty, it defaults to DefaultHookCommand.
 	HookCommand string
@@ -640,6 +642,15 @@ func (h *Harness) current() []contract.ContextSection {
 	var all []contract.ContextSection
 	if h.modelText != "" {
 		all = append(all, contract.ContextSection{Key: "model_instructions", Text: h.modelText})
+	}
+	var project []string
+	for _, path := range h.cfg.ProjectFiles {
+		if data, err := os.ReadFile(path); err == nil && strings.TrimSpace(string(data)) != "" {
+			project = append(project, `<project_instructions path="`+path+`">`+"\n"+string(data)+"\n</project_instructions>")
+		}
+	}
+	if len(project) > 0 {
+		all = append(all, contract.ContextSection{Key: "project_context", Text: strings.Join(append([]string{"Project-specific instructions and guidelines:"}, project...), "\n\n")})
 	}
 	return append(all, h.sections...)
 }
