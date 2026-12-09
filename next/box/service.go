@@ -98,11 +98,12 @@ func AdmitService(hosts []Host, boxes []Box, request ServiceRequest, only ...str
 		serviceCPU, serviceMem, _ := h.serviceLoad(request.ID)
 		cpuTotal, memTotal := int64(h.CPUs)*1000, h.MemBytes
 		cpuLeft, memLeft := cpuTotal-serviceCPU-request.Parts.CPUMilli, memTotal-serviceMem-request.Parts.MemBytes
+		memCap := int64(BoxMemoryScale * float64(memLeft))
 		if serviceCPU+request.Parts.CPUMilli > cpuTotal/4 || int64(cpu)*1000 > 4*cpuLeft || int64(runnerCPU)*1000 > 2*cpuLeft {
 			reason = PendingCPU
 			continue
 		}
-		if serviceMem+request.Parts.MemBytes > memTotal/4 || mem > memLeft || runnerMem > memLeft {
+		if serviceMem+request.Parts.MemBytes > memTotal/4 || mem-runnerMem > memCap || mem > max(memCap, int64(h.CIScale)*memLeft) {
 			reason = PendingMemory
 			continue
 		}
@@ -110,7 +111,7 @@ func AdmitService(hosts []Host, boxes []Box, request ServiceRequest, only ...str
 			reason = PendingDisk
 			continue
 		}
-		headroom := min(float64(4*cpuLeft-int64(cpu)*1000)/float64(4*cpuTotal), float64(memLeft-mem)/float64(memTotal))
+		headroom := min(float64(4*cpuLeft-int64(cpu)*1000)/float64(4*cpuTotal), float64(memCap-mem)/(BoxMemoryScale*float64(memTotal)))
 		if chosen == "" || headroom > best || (headroom == best && h.Name < chosen) {
 			chosen, best = h.Name, headroom
 		}

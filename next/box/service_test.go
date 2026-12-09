@@ -184,6 +184,31 @@ func TestServicesComeOffTheTopOfBoxMemory(t *testing.T) {
 	}
 }
 
+// A placed service's set keeps its host while runners use the CI scale's share of memory: ovh at CI scale 2, 64 GiB of session
+// boxes and 64 GiB of runners against about 117 GiB left after the service.
+func TestServiceSetBesideRunnersPastTheHostsMemory(t *testing.T) {
+	h := ovh()
+	h.CIScale = 2
+	h.Services = []ServiceHold{{ID: "svc_a", Room: "r", CPUMilli: 1000, MemBytes: 4 * GiB}}
+	large, _ := Size(contract.BoxSizeLarge)
+	var boxes []Box
+	for i := 0; i < 4; i++ {
+		boxes = append(boxes, Box{ID: contract.BoxID(fmt.Sprint("s", i)), Host: h.Name, Image: "session", Size: large, State: contract.BoxReady})
+	}
+	for i := 0; i < 4; i++ {
+		runner := Box{ID: contract.BoxID(fmt.Sprint("r", i)), Image: RunnerImage, Size: large}
+		p := Admit([]Host{h}, boxes, runner)
+		if p.Host == "" {
+			t.Fatalf("runner %d: %+v", i, p)
+		}
+		runner.Host, runner.State = p.Host, contract.BoxReady
+		boxes = append(boxes, runner)
+	}
+	if p := AdmitService([]Host{h}, boxes, ServiceRequest{ID: "svc_a", Room: "r", Parts: contract.ServiceParts{CPUMilli: 1000, MemBytes: 4 * GiB}}); p.Host != h.Name {
+		t.Fatalf("set of the same service: %+v", p)
+	}
+}
+
 // ResetEngineHosts clears the engine-host flag at every engine start. A host whose flag is unknown may be the engine's own.
 func TestServiceNeverGoesOnAHostWhoseEngineFlagIsUnknown(t *testing.T) {
 	h := ovh()

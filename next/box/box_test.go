@@ -103,6 +103,19 @@ func TestBoxMemoryStopsAtTheHostsMemory(t *testing.T) {
 	if l := box.Reservations(h, []box.Box{first}, second); l.MemoryCap != 31*box.GiB {
 		t.Fatalf("memory cap %d, want the host's memory", l.MemoryCap)
 	}
+	// An xlarge box whose container is here outgrows the host but can go nowhere else: it wakes when it is alone, not beside
+	// another box, and a new xlarge box does not land.
+	xlarge, _ := box.Size(contract.BoxSizeXLarge)
+	waking := box.Box{ID: "waking", Host: h.Name, Image: "session", Size: xlarge, State: contract.BoxPending}
+	if p := box.Admit([]box.Host{h}, []box.Box{waking}, waking); p.Host != h.Name {
+		t.Fatalf("xlarge waking alone: %+v", p)
+	}
+	if p := box.Admit([]box.Host{h}, []box.Box{waking, first}, waking); p.Reason != box.PendingMemory {
+		t.Fatalf("xlarge waking beside a large box: %+v", p)
+	}
+	if p := box.Admit([]box.Host{h}, nil, box.Box{ID: "new", Image: "session", Size: xlarge}); p.Reason != box.PendingMemory {
+		t.Fatalf("new xlarge box: %+v", p)
+	}
 }
 
 func TestAdmissionHeadroom(t *testing.T) {

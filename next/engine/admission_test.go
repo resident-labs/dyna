@@ -48,7 +48,7 @@ func TestAdmissionNoticeOncePerPendingSpell(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Log("Rendered sample notice:\n" + text)
-	if !strings.Contains(text, "of 2.0 GiB reserved (its memory less services)") || !strings.Contains(text, "room/lead:") || strings.Contains(text, string(r.room)+"/lead") || !strings.Contains(text, "Pinned to desktop") {
+	if !strings.Contains(text, "of 2.0 GiB reserved (1× its memory less services)") || !strings.Contains(text, "room/lead:") || strings.Contains(text, string(r.room)+"/lead") || !strings.Contains(text, "Pinned to desktop") {
 		t.Fatalf("wrong explanation: %s", text)
 	}
 	r.exec("UPDATE boxes SET reason='cpu',updated_at=? WHERE id=?", r.now().UnixMilli(), b.ID)
@@ -104,7 +104,7 @@ func TestAdmissionHostSharedAccounting(t *testing.T) {
 	b := box.Box{ID: "wait", Size: size, Reason: "memory"}
 	held := box.Box{ID: "held", Host: h.Name, Size: contract.BoxSize{CPUs: 4, MemBytes: 92 * box.GiB}, State: contract.BoxReady}
 	got := admissionHost(h, []box.Box{held}, b)
-	if !strings.Contains(got, "92 GiB of 26 GiB reserved (its memory less services)") {
+	if !strings.Contains(got, "92 GiB of 26 GiB reserved (1× its memory less services)") {
 		t.Fatal(got)
 	}
 	fmt.Println(got)

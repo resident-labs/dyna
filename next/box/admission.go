@@ -167,12 +167,15 @@ func Admit(hosts []Host, boxes []Box, request Box, only ...string) Placement {
 		}
 		load := Reservations(h, boxes, request)
 		cpu, runnerCPU, mem, disk := load.CPU, load.RunnerCPU, load.Memory, load.DiskFree
-		cpuBudget, memBudget := load.CPUBudget, load.MemoryBudget
+		cpuBudget := load.CPUBudget
 		if int64(load.HeldCPU+request.Size.CPUs)*1000 > load.CPUCap || request.Image == RunnerImage && int64(runnerCPU+request.Size.CPUs)*1000 > load.RunnerCPUCap {
 			reason = PendingCPU
 			continue
 		}
-		if load.HeldMemory+request.Size.MemBytes > load.MemoryCap || request.Image == RunnerImage && load.RunnerMemory+request.Size.MemBytes > load.RunnerMemoryCap {
+		// A box whose container is here can wake on a host it alone outgrows, since it can go nowhere else; the measured backstop
+		// above still holds.
+		alone := existing != nil && existing.Image != "" && load.HeldMemory == 0
+		if !alone && load.HeldMemory+request.Size.MemBytes > load.MemoryCap || request.Image == RunnerImage && load.RunnerMemory+request.Size.MemBytes > load.RunnerMemoryCap {
 			reason = PendingMemory
 			continue
 		}
@@ -183,7 +186,7 @@ func Admit(hosts []Host, boxes []Box, request Box, only ...string) Placement {
 		}
 		// Earlier capacity guards reject hosts with zero CPUs or memory.
 		cpuFree := float64(4*cpuBudget-int64(cpu+request.Size.CPUs)*1000) / float64(4*cpuBudget)
-		memFree := float64(memBudget-mem-request.Size.MemBytes) / float64(memBudget)
+		memFree := float64(load.MemoryCap-mem-request.Size.MemBytes) / float64(load.MemoryCap)
 		headroom := min(cpuFree, memFree)
 		if request.Image == RunnerImage {
 			// A share of the host, not a count of cores, so a big host fills in step with the small ones, not ahead of them.
