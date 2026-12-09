@@ -625,7 +625,9 @@ func TestPromptCarriesInstructionsOnceAndContextWhenChanged(t *testing.T) {
 	if len(got[2]) != 2 || got[2][0] != "[Context update]\nNew section dyna_time:\nnoon\n[/Context update]" || got[2][1] != "say c" {
 		t.Fatalf("third prompt = %q", got[2])
 	}
-	if len(got[3]) != 2 || got[3][0] != project("rule b") || got[3][1] != "say d" {
+	// It goes as a diff of what agy holds.
+	edit := "[Context update]\nChanged section project_context:\n@@ -1,5 +1,5 @@\n Project-specific instructions and guidelines:\n \n <project_instructions path=\"" + agents + "\">\n-rule a\n+rule b\n </project_instructions>\n[/Context update]"
+	if len(got[3]) != 2 || got[3][0] != edit || got[3][1] != "say d" {
 		t.Fatalf("fourth prompt = %q", got[3])
 	}
 	// agy is given nothing in its system prompt, and a slash command carries nothing.

@@ -167,6 +167,8 @@ export function notice(event: Event, { name }: NoticeContext): Notice | undefine
       if (left) return say("background", `${who} finished and left ${left === 1 ? "a job" : `${left} jobs`} running`, { count: [left === 1 ? "1 job left running" : `${left} jobs left running`, "jobs left running", left, event.body.jobs ?? []] });
       return say("turn", `${who} finished${final ? "" : " with no reply"}`);
     }
+    // The feed's prompt diff view is its own change; until then the update shows on the session page only.
+    case "session.prompt_updated": return say("session", `${name(event.body.session)}'s prompt was updated`, quiet);
     case "tool.failed": return say("tool", `${name(event.body.session)}'s ${event.body.tool} call failed`, { tone: "warning", detail: event.body.error, count: ["1 tool error", "tool errors"] });
     case "shell.job.ended": {
       const who = name(event.body.session), job = event.body.description ? `job "${event.body.description}"` : "job";
