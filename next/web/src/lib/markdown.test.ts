@@ -109,4 +109,8 @@ test("raw HTML in a post shows as the text it is, so a placeholder such as <name
   assert.equal(parse("a <b>bold</b> b"), "<p>a &lt;b&gt;bold&lt;/b&gt; b</p>\n");
   assert.equal(parse("<div>\none\n</div>"), "<p>&lt;div&gt;<br>one<br>&lt;/div&gt;</p>\n");
   assert.equal(parse("<https://a.com/x>"), '<p><a href="https://a.com/x">https://a.com/x</a></p>\n');
+  assert.match(parse("| a |\n| - |\n| one<br>two |"), /<td>one<br>two<\/td>/);
+  assert.equal(parse("before <!-- note --> after"), "<p>before  after</p>\n");
+  assert.equal(parse("<!-- note -->\n\ntext"), "<p>text</p>\n");
+  assert.doesNotMatch(parse("one\n<br>\ntwo"), /&lt;br/);
 });
