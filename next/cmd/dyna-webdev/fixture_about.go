@@ -30,7 +30,7 @@ func seedAbout(ctx context.Context, s *engine.Service, room contract.RoomID, hot
 		return session.Session
 	}
 	long := start("launcher-port", "Port the launcher's native profile handling so that ATLAS_LAUNCHER_NATIVE_PROFILE_OVERRIDE and the matching path in src/launcher/profiles/nativeProfileResolver.ts agree on every platform, then remove the old fallback that reads the previous settings file and migrate anyone still on it.",
-		"ATLAS_LAUNCHER_NATIVE_PROFILE_OVERRIDE is honoured on Windows, macOS and Linux, the nativeProfileResolver tests cover a missing file, a corrupt file and a file from the previous version, a user on the old settings file keeps their profile after one launch, and nothing in the repository still reads legacy_launcher_settings_v2_path.")
+		"ATLAS_LAUNCHER_NATIVE_PROFILE_OVERRIDE is honoured on Windows, macOS and Linux, the nativeProfileResolver tests cover a missing file, a corrupt file and a file from the previous version, and nothing in the repository still reads legacy_launcher_settings_v2_path.")
 	goals, problem := s.GoalList(ctx, owner, contract.GoalListRequest{Room: room, Session: long})
 	if problem != nil {
 		log.Fatal(problem.Message)

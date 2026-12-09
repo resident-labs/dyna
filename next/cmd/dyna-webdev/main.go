@@ -712,6 +712,7 @@ func main() {
 	fixture := flag.String("fixture", "", "fixture: full or empty")
 	posts := flag.Int("posts", 0, "with -seed, add this many posts across the sessions for long-list checks")
 	agents := flag.Int("agents", 0, "with -seed, add this many sessions across six more rooms for crowded Home checks")
+	replay := flag.String("replay", "", "copy a room log saved from `room log` (JSON with names and events) into a room named replay")
 	var routes routeList
 	flag.Var(&routes, "web.route", "public web origin to offer when pairing, repeatable")
 	flag.Parse()
@@ -769,6 +770,9 @@ func main() {
 		if problem != nil {
 			fatal(fmt.Errorf("create empty fixture room: %s", problem.Message))
 		}
+	}
+	if *replay != "" {
+		seedReplay(ctx, svc, st, *replay)
 	}
 	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", filepath.Join(runtime, "owner.sock"))
