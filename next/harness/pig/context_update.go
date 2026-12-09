@@ -54,7 +54,7 @@ func ParseContextUpdate(line []byte) (time.Time, []contract.PromptSectionChange,
 				return time.Time{}, nil, false
 			}
 			diff := "@@ -0,0 +1," + strconv.Itoa(n) + " @@\n+" + strings.Join(lines[i:i+n], "\n+")
-			changes = append(changes, contract.PromptSectionChange{Name: name, Change: contract.PromptSectionAdded, Added: n, Diff: harness.Mask(diff)})
+			changes = append(changes, contract.PromptSectionChange{Name: name, Change: contract.PromptSectionAdded, Added: n, Diff: maskDiff(diff)})
 			i += n
 			continue
 		}
@@ -70,7 +70,7 @@ func ParseContextUpdate(line []byte) (time.Time, []contract.PromptSectionChange,
 					change.Removed++
 				}
 			}
-			change.Diff = harness.Mask(strings.Join(lines[start:i], "\n"))
+			change.Diff = maskDiff(strings.Join(lines[start:i], "\n"))
 			changes = append(changes, change)
 			continue
 		}
@@ -91,4 +91,16 @@ func CutPromptDiff(diff string) (string, bool) {
 		return diff[:at], true
 	}
 	return strings.ToValidUTF8(diff, ""), true
+}
+
+// maskDiff masks each line of a diff on its own, after its marker: a secret on a line is still hidden, but masking can
+// never take the line after a "key:" for its value, nor a line's marker with it.
+func maskDiff(diff string) string {
+	lines := strings.Split(diff, "\n")
+	for i, line := range lines {
+		if line != "" {
+			lines[i] = line[:1] + harness.Mask(line[1:])
+		}
+	}
+	return strings.Join(lines, "\n")
 }
