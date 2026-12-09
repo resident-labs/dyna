@@ -393,18 +393,30 @@ const took = (first: number, last: number) => {
 const trouble: Notice["kind"][] = ["tool", "job", "stopped", "compaction"];
 
 // The parts notices count, ranked: anything in warning tone first, then in the catalog's order. Notices with the same
-// plural count together; one alone says its own words.
+// plural count together, each thing they name once; one thing alone says its own words.
 function tally(notices: Notice[]): (SummaryPart & { rank: number })[] {
-  const groups = new Map<string, { one: string; many: string; tone: Notice["tone"]; kind: Notice["kind"]; n: number; total: number }>();
+  const groups = new Map<string, { one: string; many: string; tone: Notice["tone"]; kind: Notice["kind"]; keys: Set<string>; unnamed: number }>();
   for (const { count, tone, kind } of notices) {
     if (!count) continue;
-    const [one, many, amount = 1] = count, group = groups.get(many);
-    if (group) { group.n++; group.total += amount; }
-    else groups.set(many, { one, many, tone, kind, n: 1, total: amount });
+    const [one, many, amount = 1, keys = []] = count;
+    const group = groups.get(many) ?? groups.set(many, { one, many, tone, kind, keys: new Set(), unnamed: 0 }).get(many)!;
+    if (keys.length) for (const key of keys) group.keys.add(key);
+    else group.unnamed += amount;
   }
-  return [...groups.values()].map(({ one, many, tone, kind, n, total }) => ({
-    text: n === 1 ? one : `${total} ${many}`, ...tone === "warning" && { tone }, rank: tone === "warning" ? trouble.indexOf(kind) - trouble.length : summaryOrder.indexOf(kind),
+  return [...groups.values()].map(({ one, many, tone, kind, keys, unnamed }) => ({
+    text: keys.size + unnamed === 1 ? one : `${keys.size + unnamed} ${many}`, ...tone === "warning" && { tone }, rank: tone === "warning" ? trouble.indexOf(kind) - trouble.length : summaryOrder.indexOf(kind),
   })).sort((a, b) => a.rank - b.rank);
+}
+
+// Words about a session said inside its own lane, which already names it: "boxes-lead compacted 308k → 71k" reads
+// "compacted 308k → 71k", "boxes-lead's job failed" reads "job failed", "boxes-lead is now on opus" reads "now on opus",
+// and "2 compactions by boxes-lead" reads "2 compactions".
+export function ownWords(text: string, who: string): string {
+  if (text.startsWith(`${who}'s `)) return text.slice(who.length + 3);
+  if (text.startsWith(`${who} is `)) return text.slice(who.length + 4);
+  if (text.startsWith(`${who} `)) return text.slice(who.length + 1);
+  for (const tail of [` by ${who}`, ` for ${who}`]) if (text.endsWith(tail)) return text.slice(0, -tail.length);
+  return text;
 }
 
 // A collapsed work row's line in at most three parts, problems first: tool errors, failed jobs and stopped turns in
@@ -437,19 +449,20 @@ export function workParts(events: Event[], name: Name, until?: string, from?: st
 export const workSummary = (events: Event[], name: Name, until?: string, from?: string): string => workParts(events, name, until, from).map(part => part.text).join(" · ");
 
 // A lane's header in an opened work row: what woke the session, for how long it worked, and what its notices count,
-// such as "boxes-lead woke on root's post · 4 min · 1 turn stopped". own is the session's events in the row.
+// such as "boxes-lead woke on root's post · 4 min · 1 turn stopped". own is the events the row's notices say are about
+// the session. A session with no turn in the row, such as one that compacted after its turn ended, is named by its
+// notices alone: "boxes-lead · compacted 147k → 56k".
 export function laneParts(session: string, own: Event[], inputs: Event[], name: Name): SummaryPart[] {
   const starts = own.flatMap(event => event.type === "turn.started" ? [event] : []);
   const ends = own.flatMap(event => event.type === "turn.ended" ? [event] : []);
   const woke = (starts[0]?.body.inputs ?? []).flatMap(id => inputs.find(input => input.id === id) ?? []);
-  const header = `${name(session)} ${woke.length ? `woke on ${wake(woke, { name })}` : starts.length ? "woke" : "worked"}`;
+  const header = `${name(session)}${woke.length ? ` woke on ${wake(woke, { name })}` : starts.length ? " woke" : ends.length ? " worked" : ""}`;
   const turns = Math.max(starts.length, ends.length);
   return [
     { text: header },
     ...turns > 1 ? [{ text: `${turns} turns` }] : [],
     ...starts.length && ends.length ? [{ text: took(Date.parse(starts[0].at), Date.parse(ends[ends.length - 1].at)) }] : [],
-    // The lane names its session, so its parts drop the name.
-    ...tally(own.flatMap(event => notice(event, { name }) ?? [])).slice(0, 3).map(({ rank: _, text, ...part }) => ({ ...part, text: text.startsWith(`${name(session)} `) ? text.slice(name(session).length + 1) : text })),
+    ...tally(own.flatMap(event => notice(event, { name }) ?? [])).slice(0, 3).map(({ rank: _, text, ...part }) => ({ ...part, text: ownWords(text, name(session)) })),
   ];
 }
 

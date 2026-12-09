@@ -26,15 +26,19 @@ export type Notice = {
   detail?: string;
   // The page the line names, such as an opened pull request.
   url?: string;
-  // What a collapsed work row says for it: the words when it is the only one, and the plural that follows a number
-  // when there are more, such as ["1 job", "jobs"]. amount counts more than one, as jobs a turn left running.
+  // What a collapsed work row says for it: the words when it counts one thing, and the plural that follows a number
+  // when it counts more, such as ["1 job", "jobs"]. amount counts more than one, as jobs a turn left running, and keys
+  // name what it counts when the same thing can be counted twice, as a job each turn lists again while it runs.
   // Notices with the same plural are counted together; uncounted notices have none.
-  count?: [one: string, many: string, amount?: number];
+  count?: [one: string, many: string, amount?: number, keys?: string[]];
 };
 
 // The order a collapsed work row tells its parts in, after anything in warning tone: how the agents are being steered,
 // then activity. The row's "worked" part goes before activity.
-export const summaryOrder: NoticeKind[] = ["tool", "stopped", "compaction", "profile", "restart", "background", "feed", "sent", "job", "image", "pr", "pr-update", "decision", "started", "closed", "memory"];
+export const summaryOrder: NoticeKind[] = ["tool", "stopped", "compaction", "profile", "restart", "feed", "sent", "job", "background", "image", "pr", "pr-update", "decision", "started", "closed", "memory"];
+
+// The kinds of notice that tell what one session went through, so the session gets a lane of its own in a work row.
+export const laneKinds = new Set<NoticeKind>(["turn", "stopped", "background", "job", "tool", "compaction", "profile", "restart", "computer"]);
 
 export type NoticeContext = { name: (session: string) => string };
 
@@ -97,6 +101,8 @@ const buildTime = (seconds: number) => seconds < 1 ? "under a second" : seconds 
 
 // A token count as the owner reads it, such as "308k".
 const thousands = (tokens: number) => `${Math.round(tokens / 1000)}k`;
+// An arrow between two values that never wraps away from them.
+const arrow = "\u00a0→\u00a0";
 // A cause in the middle of a sentence.
 const lower = (text: string) => text[0].toLowerCase() + text.slice(1);
 const preview = (text: string) => {
@@ -119,8 +125,8 @@ export function notice(event: Event, { name }: NoticeContext): Notice | undefine
     // Only a replaced box loses work, so only it stands in a row of its own.
     case "session.restarted": {
       const who = name(event.body.session);
-      if (event.body.imageUpdated) return say("restart", `${who}'s box restarted on a new image`, { count: [`${who}'s box restarted`, "box restarts"] });
-      if (event.body.stopped || event.body.refreshed) return say("restart", `${who}'s box restarted`, { count: [`${who}'s box restarted`, "box restarts"] });
+      if (event.body.imageUpdated) return say("restart", `${who}'s box restarted on a new image`, { count: [`${who}'s box restarted`, `box restarts for ${who}`] });
+      if (event.body.stopped || event.body.refreshed) return say("restart", `${who}'s box restarted`, { count: [`${who}'s box restarted`, `box restarts for ${who}`] });
       return say("restart", `${who}'s box was replaced. Unpushed work in the old volume is gone.`, { tone: "warning", row: true });
     }
     case "session.started": return say("started", `${name(event.body.session)} started`, { count: ["1 session started", "sessions started"] });
@@ -130,16 +136,16 @@ export function notice(event: Event, { name }: NoticeContext): Notice | undefine
       : say("closed", `${name(event.body.session)} closed`, { count: ["1 closed", "closed"] });
     case "session.compacted": {
       const { error, tokensBefore, tokensAfter } = event.body, who = name(event.body.session);
-      if (error) return say("compaction", `${who} could not compact its conversation`, { tone: "warning", detail: error, count: [`${who} could not compact`, "failed compactions"] });
-      const line = tokensBefore && tokensAfter ? `${who} compacted ${thousands(tokensBefore)} → ${thousands(tokensAfter)}` : `${who} compacted its conversation`;
-      return say("compaction", line, { count: [line, "compactions"] });
+      if (error) return say("compaction", `${who} could not compact its conversation`, { tone: "warning", detail: error, count: [`${who} could not compact`, `failed compactions by ${who}`] });
+      const line = tokensBefore && tokensAfter ? `${who} compacted ${thousands(tokensBefore)}${arrow}${thousands(tokensAfter)}` : `${who} compacted its conversation`;
+      return say("compaction", line, { count: [line, `compactions by ${who}`] });
     }
     case "session.moved": return say("session", `${name(event.body.session)} moved under ${name(event.body.newParent)}`);
     case "session.cleared": return say("session", `Cleared ${name(event.body.session)}'s conversation`, { row: true });
     // The engine records a profile change for the room, but it is about one session, whose lane shows it.
     case "session.profile_changed": {
       const line = `${name(event.body.session)} is now on ${event.body.profile}`;
-      return say("profile", line, { session: event.body.session, count: [line, "model changes"] });
+      return say("profile", line, { session: event.body.session, count: [line, `model changes for ${name(event.body.session)}`] });
     }
     case "session.failed": return say("session", `${event.body.failures?.map(failure => failure.name).join(", ") || "A session"} failed`, { ...quiet, tone: "failed" });
     case "computer.changed": return say("computer", `${name(event.body.session)} ${event.body.to === "running" ? "opened" : "closed"} its computer`);
@@ -158,7 +164,7 @@ export function notice(event: Event, { name }: NoticeContext): Notice | undefine
       if (outcome === "stopped") return say("stopped", `${who}'s turn stopped${final ? "" : " with no reply"}`, { tone: "warning", count: ["1 turn stopped", "turns stopped"] });
       // Jobs still running when a turn ends may finish later, so the words say only that they were left running.
       const left = event.body.shellJobs ?? event.body.jobs?.length ?? 0;
-      if (left) return say("background", `${who} finished and left ${left === 1 ? "a job" : `${left} jobs`} running`, { count: [left === 1 ? "1 job left running" : `${left} jobs left running`, "jobs left running", left] });
+      if (left) return say("background", `${who} finished and left ${left === 1 ? "a job" : `${left} jobs`} running`, { count: [left === 1 ? "1 job left running" : `${left} jobs left running`, "jobs left running", left, event.body.jobs ?? []] });
       return say("turn", `${who} finished${final ? "" : " with no reply"}`);
     }
     case "tool.failed": return say("tool", `${name(event.body.session)}'s ${event.body.tool} call failed`, { tone: "warning", detail: event.body.error, count: ["1 tool error", "tool errors"] });

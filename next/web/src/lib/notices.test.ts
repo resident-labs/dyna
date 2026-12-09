@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Event, EventBody, Principal } from "./contract.gen.ts";
-import { feedRows, laneParts, workParts, workSummary } from "./feed.ts";
+import { feedRows, laneParts, ownWords, workParts, workSummary } from "./feed.ts";
 import { notice, wake } from "./notices.ts";
 import { timelineInput } from "./timeline.ts";
 
@@ -81,14 +81,14 @@ test("a collapsed work row puts trouble first in warning tone, then steering, th
     at(5, 50, { type: "shell.job.ended", body: { session: "ses_01WORKER", job: "j1", end: { kind: "exit" }, tail: "" } }),
     end(6, 240, "ses_01WORKER", "t1"),
   ];
-  assert.equal(text(workParts(events, name)), "⚠ 2 tool errors · api-worker compacted 308k → 71k · api-worker worked for 4 min");
+  assert.equal(text(workParts(events, name)), "⚠ 2 tool errors · api-worker compacted 308k\u00a0→\u00a071k · api-worker worked for 4 min");
   // Nothing stands out, so it reads as before.
   assert.equal(text(workParts([start(1, 0, "ses_01WORKER"), events[4], end(6, 240, "ses_01WORKER", "t1")], name)), "api-worker worked for 4 min · 1 job");
 });
 
 test("jobs left running, box restarts and model changes show; a failed job is trouble", () => {
   const left = [start(1, 0, "ses_01WORKER"), end(2, 60, "ses_01WORKER", "t1", { shellJobs: 2, jobs: ["j1", "j2"] })];
-  assert.equal(text(workParts(left, name)), "2 jobs left running · api-worker worked for 1 min");
+  assert.equal(text(workParts(left, name)), "api-worker worked for 1 min · 2 jobs left running");
   assert.equal(notice(left[1], { name })?.line, "api-worker finished and left 2 jobs running");
   const steered = [start(1, 0, "ses_01WORKER"),
     at(2, 10, { type: "session.profile_changed", body: { session: "ses_01WORKER", profile: "opus" } }, { kind: "owner" }),
@@ -109,6 +109,40 @@ test("a lane's header says what woke the session, how long it worked and how it 
   assert.equal(wake([post, ci], { name }), "root's post and 1 more");
   // A turn whose wake is outside the window still says it woke.
   assert.equal(text(laneParts("ses_01WORKER", [start(2, 1, "ses_01WORKER", ["gone"]), end(3, 61, "ses_01WORKER", "t2")], [], name)), "api-worker woke · 1 min");
+});
+
+test("a job each turn lists again while it runs counts once", () => {
+  const events = [start(1, 0, "ses_01ROOT"), end(2, 60, "ses_01ROOT", "t1", { shellJobs: 2, jobs: ["j1", "j2"] }),
+    start(3, 70, "ses_01ROOT"), end(4, 120, "ses_01ROOT", "t3", { shellJobs: 2, jobs: ["j1", "j2"] }),
+    start(5, 130, "ses_01ROOT"), end(6, 180, "ses_01ROOT", "t5", { shellJobs: 1, jobs: ["j2"] })];
+  assert.equal(workSummary(events, name), "root worked for 3 min · 2 jobs left running");
+  // An agent too old to name its jobs gives only a count.
+  const unnamed = [start(1, 0, "ses_01ROOT"), end(2, 60, "ses_01ROOT", "t1", { shellJobs: 1 }), start(3, 70, "ses_01ROOT"), end(4, 120, "ses_01ROOT", "t3", { shellJobs: 1 })];
+  assert.equal(workSummary(unnamed, name), "root worked for 2 min · 2 jobs left running");
+});
+
+test("a compaction after its session's turn names that session, on the row and in a lane of its own", () => {
+  const compacted = (seq: number, session: string, before: number, after: number) => at(seq, seq * 10, { type: "session.compacted", body: { session, turn: "t", tokensBefore: before, tokensAfter: after, usage } });
+  const events = [start(1, 0, "ses_01ROOT"), compacted(2, "ses_01WORKER", 147_000, 56_000), compacted(3, "ses_01REVIEW", 111_000, 54_000), end(4, 240, "ses_01ROOT", "t1")];
+  const named = (session: string) => ({ ses_01REVIEW: "reviewer" } as Record<string, string>)[session] ?? name(session);
+  assert.equal(workSummary(events, named), "api-worker compacted 147k\u00a0→\u00a056k · reviewer compacted 111k\u00a0→\u00a054k · root worked for 4 min");
+  assert.equal(text(laneParts("ses_01WORKER", [events[1]], [], named)), "api-worker · compacted 147k\u00a0→\u00a056k");
+  const twice = [events[1], compacted(5, "ses_01WORKER", 200_000, 60_000)];
+  assert.equal(workSummary([...twice, events[0], events[3]], named), "2 compactions by api-worker · root worked for 4 min");
+  assert.equal(text(laneParts("ses_01WORKER", twice, [], named)), "api-worker · 2 compactions");
+});
+
+test("words in a session's own lane drop its name", () => {
+  assert.equal(ownWords("boxes-lead compacted 308k → 71k", "boxes-lead"), "compacted 308k → 71k");
+  assert.equal(ownWords("boxes-lead's job failed: Exit 1", "boxes-lead"), "job failed: Exit 1");
+  assert.equal(ownWords("model changes for boxes-lead", "boxes-lead"), "model changes");
+  assert.equal(ownWords("root approved a request", "boxes-lead"), "root approved a request");
+});
+
+test("a model change counts in its session's lane", () => {
+  const changed = at(2, 10, { type: "session.profile_changed", body: { session: "ses_01WORKER", profile: "opus" } }, { kind: "owner" });
+  assert.equal(notice(changed, { name })?.session, "ses_01WORKER");
+  assert.equal(text(laneParts("ses_01WORKER", [start(1, 0, "ses_01WORKER"), changed, end(3, 60, "ses_01WORKER", "t1")], [], name)), "api-worker woke · 1 min · now on opus");
 });
 
 test("a work row knows what woke its turns, and a compaction after the session's post still joins its turn", () => {

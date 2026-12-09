@@ -3,8 +3,8 @@
   import Icon from "./Icon.svelte";
   import StatusPill from "./StatusPill.svelte";
   import StepList from "./StepList.svelte";
-  import { clock, commandLine, eventGroups, formatTime, laneParts, prKey, prWords, timeSpan, workIsBare, workParts, type Row, type SummaryPart } from "../feed.ts";
-  import { changeLine, notice, subject, wakingChanges, type NoticeKind } from "../notices.ts";
+  import { clock, commandLine, eventGroups, formatTime, laneParts, ownWords, prKey, prWords, timeSpan, workIsBare, workParts, type Row, type SummaryPart } from "../feed.ts";
+  import { changeLine, laneKinds, notice, wakingChanges, type NoticeKind } from "../notices.ts";
   import type { IconName } from "./Icon.svelte";
   import type { Event, PrSummary } from "../contract.gen.ts";
   import type { MediaRow } from "../media.ts";
@@ -20,13 +20,18 @@
   let said = $derived(new Map(events.map(event => [event, notice(event, { name })])));
   // One lane per session that worked, failed sessions first. A lane holds the session's own notices; the rest of the
   // row's notices follow the lanes.
-  let workers = $derived([...new Set(events.flatMap(event => event.type === "turn.started" || event.type === "turn.ended" ? [event.body.session] : []))].sort((a, b) => Number(row.failedSessions.includes(b)) - Number(row.failedSessions.includes(a))));
-  let lanes = $derived(workers.map(session => ({
-    session,
-    own: events.filter(event => subject(event) === session),
-    // Turns and computer use are the lane itself; a tool error is the failed step it names.
-    marks: events.filter(event => { const one = said.get(event); return one?.session === session && one.kind !== "turn" && one.kind !== "computer" && one.kind !== "tool"; }),
-  })));
+  // A session gets a lane for its turns and for any notice about what it went through, such as a compaction that came
+  // after its turn ended.
+  let workers = $derived([...new Set(events.flatMap(event => { const one = said.get(event); return one?.session && laneKinds.has(one.kind) ? [one.session] : []; }))].sort((a, b) => Number(row.failedSessions.includes(b)) - Number(row.failedSessions.includes(a))));
+  let lanes = $derived(workers.map(session => {
+    const turns = events.some(event => (event.type === "turn.started" || event.type === "turn.ended") && event.body.session === session);
+    return {
+      session, turns,
+      own: events.filter(event => said.get(event)?.session === session),
+      // Turns and computer use are the lane itself; a tool error is the failed step it names, when the lane has steps.
+      marks: events.filter(event => { const one = said.get(event); return one?.session === session && one.kind !== "turn" && one.kind !== "computer" && (one.kind !== "tool" || !turns); }),
+    };
+  }));
   let other = $derived(events.filter(event => { const one = said.get(event); return !(one?.session && workers.includes(one.session)) && event.type !== "turn.activity" && event.type !== "computer.changed"; }));
   let groups = $derived([...other.reduce((groups, event) => groups.set(event.type, [...groups.get(event.type) ?? [], event]), new Map<Event["type"], Event[]>()).values()]);
   let computerSessions = $derived([...new Set(events.flatMap(event => event.type === "computer.changed" ? [event.body.session] : []))]);
@@ -34,7 +39,7 @@
   const laneOpen = (session: string) => opened.has(`${row.key}-${session}`) !== (workers.length === 1);
   $effect(() => {
     if (!open) return;
-    for (const lane of lanes) if (laneOpen(lane.session)) untrack(() => transcriptOf(lane.session).read(lane.own));
+    for (const lane of lanes) if (lane.turns && laneOpen(lane.session)) untrack(() => transcriptOf(lane.session).read(lane.own));
   });
   function computerUsage(session: string): string {
     let start: number | undefined, total = 0, uses = 0;
@@ -68,14 +73,15 @@
 <!-- A collapsed line's parts after the same dot; trouble shows in warning tone with its sign. -->
 {#snippet parts(list: SummaryPart[])}{#each list as part, index (part.text)}{#if index}{" · "}{/if}{#if part.tone}<span class="warn"><Icon name="warning" size={13} />{part.text}</span>{:else}{part.text}{/if}{/each}{/snippet}
 
-<!-- One notice's words: a pull request links to it, a feed message names its feed, and a job offers the jobs list. -->
-{#snippet words(event: Event)}{@const one = said.get(event)}{#if event.type === "github.pr.opened"}{@const pr = prs.get(prKey(event.body.repo, event.body.number))}<a href={event.body.url} target="_blank" rel="noopener noreferrer">{one?.line}</a>{#if pr}{#each prWords(pr) as word (word.label)}{" · "}{#if word.tone}<StatusPill tone={word.tone} label={word.label} word />{:else}{word.label}{/if}{/each}{/if}{:else if event.type === "github.pr.changed"}{#each wakingChanges(event.body) as change, index (change.pr.url)}{#if index}{" · "}{/if}<a href={change.pr.url} target="_blank" rel="noopener noreferrer">{changeLine(change)}</a>{/each}{:else if event.type === "service.message"}{@render feedLine(event)}{:else}{one?.line}{/if}{#if event.type === "shell.job.ended" || one?.kind === "background"}{@const session = one?.session ?? ""}{" "}<button type="button" class="retry" onclick={() => onjobs(session)}>View jobs</button>{/if}{/snippet}
+<!-- One notice's words: a pull request links to it, a feed message names its feed, and a job offers the jobs list. In
+  its session's own lane (own), a line drops the session's name. -->
+{#snippet words(event: Event, own = false)}{@const one = said.get(event)}{@const text = own && one?.session ? ownWords(one.line, name(one.session)) : one?.line}{#if event.type === "github.pr.opened"}{@const pr = prs.get(prKey(event.body.repo, event.body.number))}<a href={event.body.url} target="_blank" rel="noopener noreferrer">{text}</a>{#if pr}{#each prWords(pr) as word (word.label)}{" · "}{#if word.tone}<StatusPill tone={word.tone} label={word.label} word />{:else}{word.label}{/if}{/each}{/if}{:else if event.type === "github.pr.changed"}{#each wakingChanges(event.body) as change, index (change.pr.url)}{#if index}{" · "}{/if}<a href={change.pr.url} target="_blank" rel="noopener noreferrer">{changeLine(change)}</a>{/each}{:else if event.type === "service.message"}{@render feedLine(event)}{:else}{text}{/if}{#if event.type === "shell.job.ended" || one?.kind === "background"}{@const session = one?.session ?? ""}{" "}<button type="button" class="retry" onclick={() => onjobs(session)}>View jobs</button>{/if}{/snippet}
 
 <!-- A notice in a session's lane, between the steps it came between. -->
 {#snippet mark(key: string)}{@const event = events.find(event => String(event.seq) === key)}{#if event}{@const one = said.get(event)}
   <div class="mark" class:warning={one?.tone === "warning"} class:failed={one?.tone === "failed"} title={one?.detail}>
     <Icon name={one?.tone ? "warning" : icons[one?.kind ?? "notice"] ?? "list"} size={14} />
-    <span>{@render words(event)}{#if event.type === "op.requested"}{@render requestDetails(event)}{/if}</span>
+    <span>{@render words(event, true)}{#if event.type === "op.requested"}{@render requestDetails(event)}{/if}</span>
     <time datetime={event.at}>{clock(event.at)}</time>
   </div>{/if}{/snippet}
 
@@ -97,7 +103,8 @@
         <li class="lane">
           <button class="detail lane-head" type="button" aria-expanded={shown} onclick={() => ontoggle(key)}><span>{@render parts(laneParts(lane.session, lane.own, row.inputs, name))}</span><span class="chevron" class:open={shown}><Icon name="chevron" size={14} /></span></button>
           {#if shown}<div class="lane-body">
-            {#if transcript === "loading" || !transcript}<p>Loading steps…</p>
+            {#if !lane.turns}<StepList steps={[]} truncated={false} id={key} {opened} {ontoggle} session={lane.session} {onmedia} {marks} {mark} />
+            {:else if transcript === "loading" || !transcript}<p>Loading steps…</p>
             {:else if transcript === "failed"}<p>The steps did not load. <button type="button" class="retry" onclick={() => transcriptOf(lane.session).read(lane.own, true)}>Retry</button></p>{#if marks.length}<StepList steps={[]} truncated={false} id={key} {opened} {ontoggle} session={lane.session} {onmedia} {marks} {mark} />{/if}
             {:else if transcript.steps.length || transcript.truncated || marks.length}<StepList steps={transcript.steps} truncated={transcript.truncated} id={key} {opened} {ontoggle} session={lane.session} {onmedia} {marks} {mark} />
             {:else}<p>No steps were recorded.</p>{/if}
@@ -135,7 +142,8 @@
   li span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
   p { margin: 0; padding: 2px 0; }
   .retry, .detail { all: unset; cursor: pointer; color: var(--focus); }
-  @media (hover: none) { .retry { display: inline-flex; align-items: center; min-height: 40px; } }
+  /* A touch target keeps 40 px without growing its line: the margins give back what the height adds. */
+  @media (hover: none) { .retry { display: inline-flex; align-items: center; min-height: 40px; margin-block: -10px; vertical-align: middle; } }
   .detail { display: inline-flex; align-items: center; gap: 6px; color: inherit; overflow-wrap: anywhere; }
   li > .detail { flex: 1; min-width: 0; }
   .detail:focus-visible { outline: 2px solid var(--focus); }
