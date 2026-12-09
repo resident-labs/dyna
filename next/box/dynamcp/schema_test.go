@@ -185,3 +185,20 @@ func TestPrStackActionAndGuidance(t *testing.T) {
 	}
 	t.Fatal("pr tool missing")
 }
+
+func TestHostexecGrantToSchemaIsString(t *testing.T) {
+	list, _, err := registry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range list {
+		if tool.Name != "hostexec" {
+			continue
+		}
+		if got := tool.InputSchema.Properties["to"].Type; got != "string" {
+			t.Fatalf("hostexec.to type = %q, want %q", got, "string")
+		}
+		return
+	}
+	t.Fatal("hostexec tool missing")
+}

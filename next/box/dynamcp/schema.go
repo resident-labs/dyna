@@ -56,6 +56,9 @@ func typeSchema(t reflect.Type) schema {
 	if t == reflect.TypeFor[time.Time]() {
 		return schema{Type: "string"}
 	}
+	if t == reflect.TypeFor[contract.Principal]() {
+		return schema{Type: "string"}
+	}
 	switch t.Kind() {
 	case reflect.Bool:
 		return schema{Type: "boolean"}
