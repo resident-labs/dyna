@@ -2,6 +2,8 @@ package engine
 
 import (
 	"database/sql"
+	"encoding/json"
+	"fmt"
 	"testing"
 
 	"github.com/resident-labs/dyna/contract"
@@ -57,5 +59,29 @@ func TestHostGrantRetryFindsItsOperationAfterTheTargetClosed(t *testing.T) {
 	again, p := r.s.OpSubmit(ctx, r.root, req)
 	if p != nil || again.Operation.ID != first.Operation.ID {
 		t.Fatalf("retry: %+v %v", again.Operation, p)
+	}
+}
+
+func TestHostGrantJSONStringToResolvesChildByName(t *testing.T) {
+	r := newGrantRig(t)
+	ctx := t.Context()
+	if err := r.s.store.CreateGrant(ctx, contract.Grant{ID: "grant_root", Kind: contract.GrantHostExec, Room: r.room, To: r.root, Hosts: []contract.HostName{"host"}, By: r.owner, Created: r.s.now()}); err != nil {
+		t.Fatal(err)
+	}
+	worker, err := r.s.store.Session(ctx, r.worker.Session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := fmt.Sprintf(`{"operation":{"room":%q,"kind":"hostexec.grant","args":{"room":%q,"to":%q,"hosts":["host"],"reason":"run tests"}}}`, r.room, r.room, worker.Name)
+	var req contract.OpSubmitRequest
+	if err := json.Unmarshal([]byte(raw), &req); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	res, p := r.s.OpSubmit(ctx, r.root, req)
+	if p != nil || res.Operation.State != contract.OpDone {
+		t.Fatalf("submit: %+v %v", res.Operation, p)
+	}
+	if r.grantsOfTest() != 1 {
+		t.Fatalf("child holds %d grants, want 1", r.grantsOfTest())
 	}
 }

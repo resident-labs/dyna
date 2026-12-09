@@ -31,16 +31,47 @@ func (a *HostexecGrantArgs) UnmarshalJSON(data []byte) error {
 	if !utf8.Valid(data) {
 		return errors.New("invalid hostexec grant")
 	}
-	type plain HostexecGrantArgs
-	var v plain
+	var v struct {
+		Room   RoomID          `json:"room"`
+		To     json.RawMessage `json:"to"`
+		Hosts  []HostName      `json:"hosts"`
+		Reason string          `json:"reason"`
+	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&v); err != nil {
 		return err
 	}
-	if (v.To.Kind != PrincipalSession && v.To.Kind != "") || len(v.Hosts) == 0 || v.Reason == "" || !utf8.ValidString(v.Reason) || utf8.RuneCountInString(v.Reason) > 300 || strings.ContainsAny(v.Reason, "\r\n") {
-		return errors.New("invalid hostexec grant")
+	var to Principal
+	if raw := bytes.TrimSpace(v.To); len(raw) > 0 && !bytes.Equal(raw, []byte("null")) {
+		if raw[0] == '"' {
+			var s string
+			if err := json.Unmarshal(raw, &s); err != nil {
+				return err
+			}
+			if s != "" {
+				to = Principal{Kind: PrincipalSession, Session: SessionID(s)}
+			}
+		} else {
+			pdec := json.NewDecoder(bytes.NewReader(raw))
+			pdec.DisallowUnknownFields()
+			if err := pdec.Decode(&to); err != nil {
+				return errors.New("to must be a session name, ID, or session principal")
+			}
+		}
 	}
-	*a = HostexecGrantArgs(v)
+	if to.Kind != PrincipalSession && to.Kind != "" {
+		return errors.New("to must be a session name, ID, or session principal")
+	}
+	if len(v.Hosts) == 0 {
+		return errors.New("hosts is required (a list of host names)")
+	}
+	if v.Reason == "" {
+		return errors.New("reason is required (one line, at most 300 characters)")
+	}
+	if !utf8.ValidString(v.Reason) || utf8.RuneCountInString(v.Reason) > 300 || strings.ContainsAny(v.Reason, "\r\n") {
+		return errors.New("reason must be one line of at most 300 characters")
+	}
+	*a = HostexecGrantArgs{Room: v.Room, To: to, Hosts: v.Hosts, Reason: v.Reason}
 	return nil
 }
