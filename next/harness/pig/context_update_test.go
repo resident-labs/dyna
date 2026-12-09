@@ -114,3 +114,14 @@ func TestTranscriptCutsALongPromptDiffUnlessItIsAskedFor(t *testing.T) {
 		t.Fatalf("full item: %d items, err=%v", len(items), err)
 	}
 }
+
+func TestTranscriptLeavesOutAnUpdateOfOnlyVolatileSections(t *testing.T) {
+	clock := contextUpdateLine(t, "cu1", "2026-11-04T12:57:59Z", "Changed section dyna_time:\n@@ -1,1 +1,1 @@\n-noon\n+one", map[string]string{"dyna_time": "one"})
+	records := clock + `{"type":"message","id":"u1","timestamp":"2026-11-04T12:58:00Z","message":{"role":"user","deliveryId":"1"}}
+{"type":"message","id":"a1","timestamp":"2026-11-04T12:58:01Z","message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}
+`
+	items, seen, _, err := ReadTranscript(strings.NewReader(records), map[contract.DeliverySeq]contract.TurnID{1: "t"}, "x", "", 0, 1)
+	if err != nil || seen != 1 || len(items) != 1 || items[0].Text != "done" {
+		t.Fatalf("seen=%d items=%+v err=%v", seen, items, err)
+	}
+}

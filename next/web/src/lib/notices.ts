@@ -1,4 +1,4 @@
-import type { Event, FailureCause, PrChange, PrChanged, PrChangeKind, SessionCloseReason } from "./contract.gen.ts";
+import type { Event, FailureCause, PrChange, PrChanged, PrChangeKind, PromptSectionChange, SessionCloseReason } from "./contract.gen.ts";
 import { engineRestartText } from "./engine-restarted.ts";
 import { endCause, failed } from "./jobs.ts";
 
@@ -9,7 +9,7 @@ import { endCause, failed } from "./jobs.ts";
 export type NoticeKind =
   | "turn" | "stopped" | "background" | "job" | "tool" | "compaction" | "profile" | "restart" | "box" | "computer" | "memory"
   | "started" | "closed" | "session" | "request" | "decision" | "pr" | "pr-update" | "image" | "feed" | "sent"
-  | "post" | "discord" | "subscription" | "room" | "notice" | "goal" | "checkin" | "question" | "workflow" | "account";
+  | "post" | "discord" | "subscription" | "room" | "notice" | "goal" | "checkin" | "question" | "workflow" | "account" | "prompt";
 
 export type Notice = {
   // The session the notice is about; room-wide notices have none.
@@ -31,11 +31,15 @@ export type Notice = {
   // name what it counts when the same thing can be counted twice, as a job each turn lists again while it runs.
   // Notices with the same plural are counted together; uncounted notices have none.
   count?: [one: string, many: string, amount?: number, keys?: string[]];
+  // Notices with one fold key are the same news for several sessions, such as one AGENTS.md edit reaching each of them, so
+  // a run says it once, in the words folded gives for that many sessions.
+  foldKey?: string;
+  folded?: (sessions: number) => string;
 };
 
 // The order a collapsed work row tells its parts in, after anything in warning tone: how the agents are being steered,
 // then activity. The row's "worked" part goes before activity.
-export const summaryOrder: NoticeKind[] = ["tool", "stopped", "compaction", "profile", "restart", "feed", "sent", "job", "background", "image", "pr", "pr-update", "decision", "started", "closed", "memory"];
+export const summaryOrder: NoticeKind[] = ["tool", "stopped", "compaction", "prompt", "profile", "restart", "feed", "sent", "job", "background", "image", "pr", "pr-update", "decision", "started", "closed", "memory"];
 
 // The kinds of notice that tell what one session went through, so the session gets a lane of its own in a work row.
 export const laneKinds = new Set<NoticeKind>(["turn", "stopped", "background", "job", "tool", "compaction", "profile", "restart", "computer"]);
@@ -110,6 +114,32 @@ const preview = (text: string) => {
   return line.length > 140 ? `${line.slice(0, 139)}…` : line;
 };
 
+// The prompt sections a session reads, in the owner's words; a section with no name here shows its key.
+const sectionNames: Record<string, string> = {
+  project_context: "AGENTS.md", dyna_goal: "Goal", dyna_profiles: "Profiles", dyna_room: "Room", dyna_contacts: "Contacts", dyna_discord: "Discord",
+  dyna_workflows: "Workflows", dyna_advisor: "Advisor", dyna_time: "Time", dyna_usage: "Usage", dyna_context: "Context size", dyna_holds: "Holds",
+  dyna_children: "Children", dyna_requests: "Requests", model_instructions: "Model guidance", skills: "Skills", deferred_tools: "Deferred tools",
+  tools: "Tools", rules: "Rules", preamble: "System prompt", cwd: "Working folder",
+};
+export const sectionName = (key: string): string => sectionNames[key] ?? key;
+
+// What a section's change counts, such as "+3 −1", or "removed" for a section the prompt no longer has.
+export const sectionChange = ({ change, added, removed }: PromptSectionChange): string =>
+  change === "removed" ? "removed" : [added && `+${added}`, removed && `−${removed}`].filter(Boolean).join(" ") || "changed";
+
+// The sections of a prompt update, such as "AGENTS.md and Goal" or "AGENTS.md, Goal and 2 more".
+const sectionList = (sections: PromptSectionChange[]): string => {
+  const names = sections.map(section => sectionName(section.name));
+  return names.length <= 2 ? names.join(" and ") : `${names.slice(0, 2).join(", ")} and ${names.length - 2} more`;
+};
+
+// A small stable hash, so two sessions given the same change fold together.
+const hash = (text: string): string => {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193);
+  return (h >>> 0).toString(36);
+};
+
 // One event in the owner's words. Events with nothing to say anywhere, such as read positions and Discord server
 // changes that only subscribers hear of, have no notice.
 export function notice(event: Event, { name }: NoticeContext): Notice | undefined {
@@ -167,8 +197,15 @@ export function notice(event: Event, { name }: NoticeContext): Notice | undefine
       if (left) return say("background", `${who} finished and left ${left === 1 ? "a job" : `${left} jobs`} running`, { count: [left === 1 ? "1 job left running" : `${left} jobs left running`, "jobs left running", left, event.body.jobs ?? []] });
       return say("turn", `${who} finished${final ? "" : " with no reply"}`);
     }
-    // The feed's prompt diff view is its own change; until then the update shows on the session page only.
-    case "session.prompt_updated": return say("session", `${name(event.body.session)}'s prompt was updated`, quiet);
+    // A lane names its session, so the line names only the sections; the row's count names whom it reached.
+    case "session.prompt_updated": {
+      const sections = event.body.sections ?? [], what = sectionList(sections);
+      return say("prompt", ["Prompt update", ...sections.map(section => `${sectionName(section.name)} ${sectionChange(section)}`)].join(" · "), {
+        count: [`${name(event.body.session)}'s ${what} updated`, "prompt updates"],
+        foldKey: hash(JSON.stringify(sections.map(({ name, change, diff }) => [name, change, diff]))),
+        folded: sessions => `${what} updated for ${sessions} sessions`,
+      });
+    }
     case "tool.failed": return say("tool", `${name(event.body.session)}'s ${event.body.tool} call failed`, { tone: "warning", detail: event.body.error, count: ["1 tool error", "tool errors"] });
     case "shell.job.ended": {
       const who = name(event.body.session), job = event.body.description ? `job "${event.body.description}"` : "job";

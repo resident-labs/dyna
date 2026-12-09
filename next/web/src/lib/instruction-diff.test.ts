@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { instructionDiff, instructionHunks } from "./instruction-diff.ts";
+import { instructionDiff, instructionHunks, unifiedHunks } from "./instruction-diff.ts";
 
 test("shows separate additions and removals in file order", () => {
   const changes = instructionDiff("one\ntwo\nthree", "one\nchanged\nthree\nfour").filter(line => line.kind !== "same");
@@ -36,4 +36,13 @@ test("groups changes with one nonblank context line on each side", () => {
     [3, ["top", "old", "new", "middle"]],
     [9, ["keep", "last", "changed", "end"]],
   ]);
+});
+
+test("a prompt update's unified diff reads as hunks at the new text's lines", () => {
+  const hunks = unifiedHunks("@@ -1,3 +1,3 @@\n # Rules\n-old\n+new\n \n@@ -9,1 +9,0 @@\n-gone\n\\ No newline at end of file");
+  assert.deepEqual(hunks, [
+    { line: 1, lines: [{ kind: "same", text: "# Rules", line: 1 }, { kind: "remove", text: "old", line: 2 }, { kind: "add", text: "new", line: 2 }, { kind: "same", text: "", line: 3 }] },
+    { line: 10, lines: [{ kind: "remove", text: "gone", line: 10 }] },
+  ]);
+  assert.deepEqual(unifiedHunks("@@ -0,0 +1,2 @@\n+a\n+b"), [{ line: 1, lines: [{ kind: "add", text: "a", line: 1 }, { kind: "add", text: "b", line: 2 }] }]);
 });
