@@ -111,6 +111,8 @@ const bodies: Record<string, Check> = {
   "hook.fired": object({ subscription: string, data: value => value !== undefined }),
   "hook.digest": object({ subscription: string, events: nullable(array(string)), more: optional(number) }),
   "tool.failed": object({ session: string, tool: string, model: optional(string), args: optional(string), error: string }),
+  "session.prompt_updated": object({ session: string, turn: optional(string),
+    sections: array(object({ name: string, change: oneOf("added", "changed", "removed"), added: number, removed: number, diff: optional(string) })) }),
   "notice.posted": object({ text: string }),
   "session.notice": object({ session: string, text: string }),
   "room.paused": object({}),

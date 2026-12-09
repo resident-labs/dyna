@@ -2,6 +2,9 @@ package engine
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -116,6 +119,64 @@ func TestTranscriptRecordsFailedToolCalls(t *testing.T) {
 	want := contract.ToolFailed{Session: caller.Session, Tool: "read", Model: "gpt-x", Args: `{"path":"gone.md"}`, Error: "ENOENT: gone.md"}
 	if len(got) != 1 || got[0] != want {
 		t.Fatalf("got %+v, want %+v", got, want)
+	}
+}
+
+// promptUpdateLine is a prompt update as PiG writes it to the session file.
+func promptUpdateLine(t *testing.T, at time.Time, content string, sections map[string]string) string {
+	t.Helper()
+	line, err := json.Marshal(map[string]any{"type": "custom_message", "id": "cu", "timestamp": at.UTC().Format(time.RFC3339Nano), "customType": "context_update",
+		"content": "[Context update]\n" + content + "\n[/Context update]", "display": false, "details": map[string]any{"sections": sections}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(line) + "\n"
+}
+
+func TestTranscriptRecordsPromptUpdates(t *testing.T) {
+	s, ctx, caller := transcriptCaller(t)
+	var seq int64
+	if err := s.store.Read().QueryRowContext(ctx, "SELECT seq FROM deliveries WHERE to_kind='session' AND to_id=? LIMIT 1", caller.Session).Scan(&seq); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, "UPDATE deliveries SET turn='turn_a' WHERE to_kind='session' AND to_id=? AND seq=?", caller.Session, seq)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	now := s.now()
+	other := `{"type":"message","timestamp":"` + now.UTC().Format(time.RFC3339Nano) + `","message":{"role":"user","deliveryId":"0"}}` + "\n"
+	// Neither an update sent again from long ago nor one of only volatile sections reports anything.
+	stale := promptUpdateLine(t, now.Add(-time.Hour), "Removed section dyna_room.", map[string]string{})
+	volatile := promptUpdateLine(t, now, "Changed section dyna_time:\n@@ -1,1 +1,1 @@\n-a\n+b", map[string]string{"dyna_time": "b"})
+	update := promptUpdateLine(t, now, "Changed section dyna_time:\n@@ -1,1 +1,1 @@\n-a\n+b\n\nChanged section project_context:\n@@ -1,2 +1,2 @@\n # Rules\n-old\n+new\n+more\n\nRemoved section dyna_room.",
+		map[string]string{"dyna_time": "b", "project_context": "# Rules\nnew\nmore"})
+	input := fmt.Sprintf(`{"type":"message","timestamp":"%s","message":{"role":"user","deliveryId":"%d"}}`+"\n", now.UTC().Format(time.RFC3339Nano), seq)
+	head := stale + other + volatile + other
+	// The update and the input it goes with arrive in separate appends.
+	if _, e := appendTranscript(s, ctx, caller, "s.jsonl", 0, head+update); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := appendTranscript(s, ctx, caller, "s.jsonl", int64(len(head+update)), input); e != nil {
+		t.Fatal(e)
+	}
+	session, err := s.store.Session(ctx, caller.Session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := eventsOf[contract.SessionPromptUpdated](t, s, ctx, session.Room)
+	want := []contract.PromptSectionChange{
+		{Name: "project_context", Change: contract.PromptSectionChanged, Added: 2, Removed: 1, Diff: "@@ -1,2 +1,2 @@\n # Rules\n-old\n+new\n+more"},
+		{Name: "dyna_room", Change: contract.PromptSectionRemoved},
+	}
+	if len(got) != 1 || got[0].Session != caller.Session || got[0].Turn != "turn_a" || len(got[0].Sections) != 2 || got[0].Sections[0] != want[0] || got[0].Sections[1] != want[1] {
+		t.Fatalf("got %+v", got)
+	}
+	// The turn starts at the update, so the turn's page shows it.
+	ranges, err := s.store.TranscriptTurnRanges(ctx, caller.Session, "turn_a")
+	if err != nil || len(ranges) != 1 || ranges[0].Start != int64(len(head)) {
+		t.Fatalf("ranges=%+v err=%v, want start %d", ranges, err, len(head))
 	}
 }
 

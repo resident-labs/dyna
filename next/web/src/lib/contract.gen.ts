@@ -213,11 +213,11 @@ export type SessionWorkResponse = { turns: Array<SessionWorkTurn> | null; more: 
 export type TranscriptReadRequest = { session: SessionID; step?: string; agent?: AgentID; turn?: TurnID; before?: TurnID; limit?: number; item?: string; part?: TranscriptPart; offset?: number; afterItem?: string; page?: TranscriptPage; cursor?: number; tail?: boolean; postIndex?: number; };
 export type TranscriptPage = "older_items" | "mandatory_items" | "mandatory_posts";
 export type TranscriptPart = "output" | "text" | "arguments" | "script" | "diff";
-export type TranscriptItemKind = "text" | "thinking" | "tool" | "post" | "too_large" | "steer" | "compaction" | "attempt_failed";
+export type TranscriptItemKind = "text" | "thinking" | "tool" | "post" | "too_large" | "steer" | "compaction" | "attempt_failed" | "context";
 export type TranscriptCallStatus = "running" | "ok" | "error" | "cancelled";
 export type TranscriptCall = { tool: string; target?: string; status: TranscriptCallStatus; durationMs?: number | null; error?: string; };
 export type PostDataRef = { file: Attachment; summary: string; };
-export type TranscriptItem = { dataAttachment?: number | null; dataRef?: PostDataRef | null; data?: JSONData; id: string; index?: number; turn: TurnID; kind: TranscriptItemKind; at: string; ended?: string | null; type?: EventType; text?: string; tool?: string; arguments?: string; script?: string; calls?: Array<TranscriptCall> | null; callsOmitted?: number; output?: string; diff?: string; failed?: boolean; more?: boolean; event?: EventID; room?: RoomID; from?: Principal | null; seq?: number; home?: Conversation | null; mentions?: Array<SessionID> | null; service?: ServiceName; to?: string; bytes?: number; tokens?: number; errorName?: string; attachments?: Array<Attachment> | null; image?: TranscriptImage | null; posts?: Array<TranscriptItem> | null; postsOmitted?: number; postsNext?: TranscriptPostLocation | null; };
+export type TranscriptItem = { dataAttachment?: number | null; dataRef?: PostDataRef | null; data?: JSONData; id: string; index?: number; turn: TurnID; kind: TranscriptItemKind; at: string; ended?: string | null; type?: EventType; text?: string; tool?: string; arguments?: string; script?: string; calls?: Array<TranscriptCall> | null; callsOmitted?: number; output?: string; diff?: string; failed?: boolean; more?: boolean; event?: EventID; room?: RoomID; from?: Principal | null; seq?: number; home?: Conversation | null; mentions?: Array<SessionID> | null; service?: ServiceName; to?: string; bytes?: number; tokens?: number; errorName?: string; attachments?: Array<Attachment> | null; image?: TranscriptImage | null; sections?: Array<PromptSectionChange> | null; posts?: Array<TranscriptItem> | null; postsOmitted?: number; postsNext?: TranscriptPostLocation | null; };
 export type TranscriptImage = { item: string; media: string; bytes: number; };
 export type TranscriptPostLocation = { room: RoomID; seq: number; };
 export type TranscriptInput = { dataAttachment?: number | null; dataRef?: PostDataRef | null; data?: JSONData; source?: PostSource | null; home?: Conversation | null; at: string; id: EventID; seq: number; room: RoomID; type: EventType; from: Principal; text: string; more?: boolean; attachments?: Array<Attachment> | null; };
@@ -390,6 +390,9 @@ export type ActivityKind = "tool" | "compaction" | "model" | "model_wait";
 export type TurnActivity = { session: SessionID; turn: TurnID; kind: ActivityKind; label: string; finished?: ToolFinished | null; };
 export type ToolFinished = { call: string; durationMs: number; failed?: boolean; };
 export type ToolFailed = { session: SessionID; tool: string; model?: string; args?: string; error: string; };
+export type SessionPromptUpdated = { session: SessionID; turn?: TurnID; sections: Array<PromptSectionChange> | null; };
+export type PromptChange = "added" | "changed" | "removed";
+export type PromptSectionChange = { name: string; change: PromptChange; added: number; removed: number; diff?: string; };
 export type TranscriptChanged = { session: SessionID; turn: TurnID; };
 export type FinalReply = { reply: ReplyChannel; posted?: EventID; };
 export type Usage = { model: string; inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number; };
@@ -846,6 +849,7 @@ export type EventBody =
   | { type: "session.moved"; body: SessionMoved }
   | { type: "session.notice"; body: SessionNotice }
   | { type: "session.profile_changed"; body: SessionProfileChanged }
+  | { type: "session.prompt_updated"; body: SessionPromptUpdated }
   | { type: "session.restarted"; body: SessionRestarted }
   | { type: "session.started"; body: SessionStarted }
   | { type: "shell.job.ended"; body: ShellJobEnded }
@@ -877,6 +881,7 @@ export type BoxMessageBody =
 export const MaxModelRetryAfterSeconds = 3600;
 export const MaxModelQuotaResetSeconds = 2678400;
 export const SessionListPage = 25;
+export const MaxPromptDiff = 8192;
 export const GoalTextLimit = 300;
 export const GoalItemTextLimit = 160;
 export const MaxGPUGiB = 1048576;

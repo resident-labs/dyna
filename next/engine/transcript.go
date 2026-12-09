@@ -9,6 +9,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -91,21 +92,21 @@ func (s *Service) TranscriptAppend(ctx context.Context, caller contract.Principa
 		return contract.TranscriptAppendResponse{}, failure(err)
 	}
 
-	var failed []contract.ToolFailed
-	if err := s.indexTranscript(ctx, caller.Session, req.Path, file, acked, end, &failed); err != nil {
+	var found []contract.EventBody
+	if err := s.indexTranscript(ctx, caller.Session, req.Path, file, acked, end, &found); err != nil {
 		return contract.TranscriptAppendResponse{}, failure(err)
 	}
 	if err := s.syncWorkflowProgress(ctx, caller.Session, req.Path, file, end); err != nil {
 		return contract.TranscriptAppendResponse{}, failure(err)
 	}
 	// The bytes are stored, so a failure here is logged: refusing the append would send them, and the events, again.
-	for _, body := range failed {
+	for _, body := range found {
 		event, err := s.event(room, caller, body)
 		if err == nil {
 			err = s.store.RecordEvent(ctx, event)
 		}
 		if err != nil {
-			log.Printf("transcript %s: record tool.failed: %v", caller.Session, err)
+			log.Printf("transcript %s: record %s: %v", caller.Session, body.EventType(), err)
 		}
 	}
 	turns, err := s.store.TranscriptTurnsIntersecting(ctx, caller.Session, req.Path, acked, end)
@@ -199,9 +200,11 @@ func (s *Service) TranscriptFetch(ctx context.Context, caller contract.Principal
 	return contract.TranscriptFetchResponse{Bytes: buf}, nil
 }
 
-// indexTranscript records complete user records and the file acknowledgment in one transaction.
-// Each append revisits only the record the last one split.
-func (s *Service) indexTranscript(ctx context.Context, session contract.SessionID, path string, file *os.File, acked, end int64, failed *[]contract.ToolFailed) error {
+// indexTranscript records complete user records and the file acknowledgment in one transaction, and adds to found the
+// tool.failed and session.prompt_updated bodies the new records show. A prompt update comes just before the input it went
+// with, so the turn of that input starts at the update, and the update's event names that turn. Each append revisits only the
+// record the last one split, so an update waits for its input in promptUpdates.
+func (s *Service) indexTranscript(ctx context.Context, session contract.SessionID, path string, file *os.File, acked, end int64, found *[]contract.EventBody) error {
 	start := int64(0)
 	if acked > 0 {
 		const window = 16 << 20
@@ -250,8 +253,28 @@ func (s *Service) indexTranscript(ctx context.Context, session contract.SessionI
 		if oversized {
 			continue
 		}
-		if (bytes.Contains(line, []byte(`"toolCall"`)) || bytes.Contains(line, []byte(`"isError":true`))) && !strings.HasPrefix(path, agentsFolder) {
-			s.noteToolCalls(session, line, failed)
+		agents := strings.HasPrefix(path, agentsFolder)
+		if (bytes.Contains(line, []byte(`"toolCall"`)) || bytes.Contains(line, []byte(`"isError":true`))) && !agents {
+			s.noteToolCalls(session, line, found)
+		}
+		if bytes.Contains(line, []byte(`"`+pig.ContextUpdateType+`"`)) && !agents {
+			if at, sections, ok := pig.ParseContextUpdate(line); ok {
+				update := promptUpdate{path: path, start: recordStart}
+				// An update older than ten minutes is a transcript sent again, as after a rewind, and reports nothing.
+				if s.now().Sub(at) <= 10*time.Minute {
+					for _, section := range sections {
+						if !slices.Contains(contract.VolatilePromptSections, section.Name) {
+							section.Diff, _ = pig.CutPromptDiff(section.Diff)
+							update.sections = append(update.sections, section)
+						}
+					}
+				}
+				if s.promptUpdates == nil {
+					s.promptUpdates = map[contract.SessionID]promptUpdate{}
+				}
+				s.promptUpdates[session] = update
+				continue
+			}
 		}
 		var entry struct {
 			Type    string `json:"type"`
@@ -260,17 +283,39 @@ func (s *Service) indexTranscript(ctx context.Context, session contract.SessionI
 				DeliveryID string `json:"deliveryId"`
 			} `json:"message"`
 		}
-		if json.Unmarshal(line, &entry) != nil || entry.Type != "message" || entry.Message.Role != "user" {
+		if json.Unmarshal(line, &entry) != nil {
 			continue
 		}
-		id, err := strconv.ParseInt(entry.Message.DeliveryID, 10, 64)
-		if err != nil {
-			continue
+		update, waiting := s.promptUpdates[session]
+		waiting = waiting && update.path == path
+		if waiting {
+			delete(s.promptUpdates, session)
 		}
-		if turn := deliveries[contract.DeliverySeq(id)]; turn != "" {
-			starts = append(starts, store.TranscriptTurnStart{Turn: turn, Start: recordStart})
+		var turn contract.TurnID
+		if entry.Type == "message" && entry.Message.Role == "user" {
+			if id, err := strconv.ParseInt(entry.Message.DeliveryID, 10, 64); err == nil {
+				turn = deliveries[contract.DeliverySeq(id)]
+			}
+		}
+		if waiting && len(update.sections) > 0 {
+			*found = append(*found, contract.SessionPromptUpdated{Session: session, Turn: turn, Sections: update.sections})
+		}
+		if turn != "" {
+			start := recordStart
+			if waiting {
+				start = update.start
+			}
+			starts = append(starts, store.TranscriptTurnStart{Turn: turn, Start: start})
 		}
 	}
+}
+
+// promptUpdate is a prompt update in a session's transcript waiting for the record after it: the input that names its turn.
+// Sections are the ones its event lists, none when it reports nothing.
+type promptUpdate struct {
+	path     string
+	start    int64
+	sections []contract.PromptSectionChange
 }
 
 // seenCall is a tool call waiting for its result, kept so a failure can name its arguments and model.
@@ -281,7 +326,7 @@ const maxSeenCalls = 256
 
 // noteToolCalls remembers an assistant record's tool calls and turns a failed tool result into a tool.failed body. A record
 // older than ten minutes is a transcript sent again, as after a rewind, and reports nothing. The caller holds transcriptMu.
-func (s *Service) noteToolCalls(session contract.SessionID, line []byte, failed *[]contract.ToolFailed) {
+func (s *Service) noteToolCalls(session contract.SessionID, line []byte, found *[]contract.EventBody) {
 	var entry struct {
 		Type      string    `json:"type"`
 		Timestamp time.Time `json:"timestamp"`
@@ -334,7 +379,7 @@ func (s *Service) noteToolCalls(session contract.SessionID, line []byte, failed 
 				text = append(text, part.Text)
 			}
 		}
-		*failed = append(*failed, contract.ToolFailed{Session: session, Tool: message.ToolName, Model: call.model, Args: call.args, Error: headTail(strings.Join(strings.Fields(strings.Join(text, " ")), " "), 300)})
+		*found = append(*found, contract.ToolFailed{Session: session, Tool: message.ToolName, Model: call.model, Args: call.args, Error: headTail(strings.Join(strings.Fields(strings.Join(text, " ")), " "), 300)})
 	}
 }
 
