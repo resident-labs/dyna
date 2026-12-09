@@ -622,6 +622,8 @@ func (h *BaseAPIHandler) GetContextWithCancel(handler interfaces.APIHandler, c *
 	if c != nil && c.Request != nil {
 		if values, present := c.Request.Header[http.CanonicalHeaderKey("X-Dyna-Eligible-Auth")]; present {
 			newCtx = coreauth.WithDynaEligibleAuth(newCtx, values)
+			// The engine reads which of its credentials served the request from the response.
+			newCtx = WithSelectedAuthIDCallback(newCtx, logging.DynaSelectedAuthCallback(c))
 			c.Request.Header.Del("X-Dyna-Eligible-Auth")
 		}
 		if values, present := c.Request.Header[http.CanonicalHeaderKey("X-Dyna-Pinned-Auth")]; present {
