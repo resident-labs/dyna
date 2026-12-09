@@ -167,3 +167,19 @@ test("a work row counts what its notices count, in the catalog's order", () => {
   ];
   assert.equal(workSummary(events, name), "1 turn stopped · api-worker worked for 2 min · 2 jobs");
 });
+
+test("a prompt update names its sections, and one edit reaching several sessions folds into one part", () => {
+  const sections = [{ name: "project_context", change: "changed" as const, added: 3, removed: 1, diff: "@@ -1,2 +1,4 @@\n a\n-b\n+c\n+d\n+e" }, { name: "dyna_profiles", change: "changed" as const, added: 1, removed: 1, diff: "@@ -1 +1 @@\n-x\n+y" }];
+  const update = (session: string, seq: number): Event => ({ ...event({ type: "session.prompt_updated", body: { session, sections } }), seq, id: `ev_${seq}` });
+  const said = notice(update("ses_01WORKER", 1), { name });
+  assert.equal(said?.line, "Prompt update · AGENTS.md +3 −1 · Profiles +1 −1");
+  assert.equal(said?.feed, true);
+  assert.equal(workSummary([update("ses_01WORKER", 1)], name), "api-worker's AGENTS.md and Profiles updated");
+  assert.equal(workSummary([update("ses_01WORKER", 1), update("ses_01ROOT", 2), update("ses_01OTHER", 3)], name), "AGENTS.md and Profiles updated for 3 sessions");
+  // Different changes count as prompt updates.
+  const other = { ...update("ses_01ROOT", 4), body: { session: "ses_01ROOT", sections: [{ name: "dyna_goal", change: "added" as const, added: 2, removed: 0, diff: "@@ -0,0 +1,2 @@\n+a\n+b" }] } } as Event;
+  assert.equal(workSummary([update("ses_01WORKER", 1), other], name), "2 prompt updates");
+  assert.equal(notice(other, { name })?.line, "Prompt update · Goal +2");
+  // A lane names its session, so its header drops the name.
+  assert.deepEqual(laneParts("ses_01WORKER", [update("ses_01WORKER", 1)], [], name).map(part => part.text), ["api-worker", "AGENTS.md and Profiles updated"]);
+});

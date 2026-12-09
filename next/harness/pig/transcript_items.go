@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -158,7 +159,10 @@ func readTranscriptMode(r io.ReadSeeker, deliveries map[contract.DeliverySeq]con
 			}
 		}
 		if entry.Type == "custom_message" && !history && bytes.Contains(line, []byte(`"`+ContextUpdateType+`"`)) {
-			if at, sections, ok := ParseContextUpdate(line); ok {
+			// An update of only volatile sections, which nearly every turn has, is not shown, so it takes no place on a page.
+			if at, sections, ok := ParseContextUpdate(line); ok && slices.ContainsFunc(sections, func(section contract.PromptSectionChange) bool {
+				return !slices.Contains(contract.VolatilePromptSections, section.Name)
+			}) {
 				update = &TranscriptItem{TranscriptItem: contract.TranscriptItem{ID: transcriptItemID(entry.ID), Kind: contract.TranscriptContext, At: at, Sections: sections}}
 			}
 			continue

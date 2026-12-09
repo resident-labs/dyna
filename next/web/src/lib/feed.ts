@@ -176,9 +176,9 @@ export function feedRows(events: Event[], home: Conversation, pending: Pending[]
       if (home.kind !== "dm" || session === home.session) turns.set(event.body.turn, { session: event.body.session, at: event.at, posted: false, significant: false, events: [event] });
       continue;
     }
-    // A job, a request, a tool error and a compaction belong to their session's open turn, so they show in its row even
-    // when the turn's post came first, and a turn that met them keeps its row.
-    if (event.type === "shell.job.ended" || event.type === "op.requested" || event.type === "tool.failed" || event.type === "session.compacted") {
+    // A job, a request, a tool error, a compaction and a prompt update belong to their session's open turn, so they show in
+    // its row even when the turn's post came first, and a turn that met them keeps its row.
+    if (event.type === "shell.job.ended" || event.type === "op.requested" || event.type === "tool.failed" || event.type === "session.compacted" || event.type === "session.prompt_updated") {
       const entry = [...turns].find(([, turn]) => turn.session === session);
       let claimed = false;
       if (entry) {
@@ -419,16 +419,31 @@ export function ownWords(text: string, who: string): string {
   return text;
 }
 
+// Notices with one fold key say their news once: in its own words for one session, in its folded words for several.
+export function foldNotices(notices: Notice[]): Notice[] {
+  const sessions = new Map<string, Set<string | undefined>>();
+  const kept = notices.filter(notice => {
+    if (!notice.foldKey) return true;
+    const seen = sessions.get(notice.foldKey);
+    sessions.set(notice.foldKey, (seen ?? new Set()).add(notice.session));
+    return !seen;
+  });
+  return kept.map(notice => {
+    const n = notice.foldKey ? sessions.get(notice.foldKey)?.size ?? 1 : 1;
+    return n > 1 && notice.count && notice.folded ? { ...notice, count: [notice.folded(n), notice.count[1]] } : notice;
+  });
+}
+
 // A collapsed work row's line in at most three parts, problems first: tool errors, failed jobs and stopped turns in
 // warning tone, then how the agents were steered (compaction, model changes, box restarts, jobs left running), then who
 // worked and for how long, such as "lead-web worked for 6 min", which always shows, then other activity. When nothing stands out it reads
 // "lead-web worked for 6 min · 1 job". The time runs from the first turn's start to the last turn's end in the row;
 // without both ends the line says "lead-web worked". A DM's saved steps give the start that a reloaded window lacks.
 export function workParts(events: Event[], name: Name, until?: string, from?: string): SummaryPart[] {
-  const notices = events.flatMap(event => notice(event, { name }) ?? []);
-  // One event that is not a turn's says its own line; a job and a computer open to more.
+  const notices = foldNotices(events.flatMap(event => notice(event, { name }) ?? []));
+  // One event that is not a turn's says its own line; a job, a computer and a prompt update open to more.
   const [only] = notices;
-  if (notices.length === 1 && !until && only.kind !== "turn" && only.kind !== "stopped" && only.kind !== "background" && only.kind !== "job" && only.kind !== "computer") return [{ text: only.line || "Activity", ...only.tone === "warning" && { tone: only.tone } }];
+  if (notices.length === 1 && !until && only.kind !== "turn" && only.kind !== "stopped" && only.kind !== "background" && only.kind !== "job" && only.kind !== "computer" && only.kind !== "prompt") return [{ text: only.line || "Activity", ...only.tone === "warning" && { tone: only.tone } }];
   const turns = new Set<string>();
   let first = Infinity, last = -Infinity;
   for (const event of events) {
@@ -466,11 +481,11 @@ export function laneParts(session: string, own: Event[], inputs: Event[], name: 
   ];
 }
 
-// Whether a work row has nothing to open: one event, which its summary already says. A request opens to its details and
-// a PR to its link.
+// Whether a work row has nothing to open: one event, which its summary already says. A request opens to its details, a
+// PR to its link and a prompt update to its diff.
 export function workIsBare(events: Event[], name: Name, until?: string): boolean {
   const [only] = events;
-  return events.length === 1 && only.type !== "op.requested" && only.type !== "github.pr.opened" && only.type !== "github.pr.changed" && workSummary(events, name, until) === notice(only, { name })?.line;
+  return events.length === 1 && only.type !== "op.requested" && only.type !== "github.pr.opened" && only.type !== "github.pr.changed" && only.type !== "session.prompt_updated" && workSummary(events, name, until) === notice(only, { name })?.line;
 }
 
 // A request that never expires, such as host access, has no expiry; it waits for a decision.

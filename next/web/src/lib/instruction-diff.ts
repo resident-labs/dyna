@@ -54,3 +54,25 @@ export function instructionHunks(lines: DiffLine[]): DiffHunk[] {
   }
   return ranges.map(({ start, end, line }) => ({ line, lines: lines.slice(start, end + 1).filter(item => item.kind !== "same" || item.text.trim()) }));
 }
+
+// The hunks of a unified diff without file headers, as a prompt update tells the model a changed section. Each hunk
+// starts at the new text's line its header names, and a removed line stands at the new line after it.
+export function unifiedHunks(diff: string): DiffHunk[] {
+  const hunks: DiffHunk[] = [];
+  let line = 0;
+  for (const text of diff.split("\n")) {
+    const header = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(text);
+    if (header) {
+      // A hunk that adds nothing starts at the line before it.
+      line = Number(header[1]) + (header[2] === "0" ? 1 : 0);
+      hunks.push({ line, lines: [] });
+      continue;
+    }
+    const hunk = hunks.at(-1);
+    if (!hunk || text.startsWith("\\")) continue;
+    if (text.startsWith("+")) hunk.lines.push({ kind: "add", text: text.slice(1), line: line++ });
+    else if (text.startsWith("-")) hunk.lines.push({ kind: "remove", text: text.slice(1), line });
+    else hunk.lines.push({ kind: "same", text: text.slice(1), line: line++ });
+  }
+  return hunks;
+}

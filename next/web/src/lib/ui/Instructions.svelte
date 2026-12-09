@@ -3,6 +3,7 @@
   import { APIError, call } from "../client.ts";
   import { instructionDiff, instructionHunks, type DiffLine } from "../instruction-diff.ts";
   import { recoverInstructionDraft } from "../instruction-draft.ts";
+  import DiffHunks from "./DiffHunks.svelte";
   import Icon from "./Icon.svelte";
   import StatusPill from "./StatusPill.svelte";
   import { count } from "../feed.ts";
@@ -165,14 +166,7 @@
       {#if unsaved[which]}<StatusPill tone="warning" label="Unsaved draft" />{/if}</span>
   </button>
 {/snippet}
-{#snippet diffView(lines: DiffLine[])}
-  {#each instructionHunks(lines) as hunk}
-    <button class="line-number" type="button" onclick={() => void jump(hunk.line)}>Line {hunk.line}</button>
-    {#each hunk.lines as line}
-      <div class:add={line.kind === "add"} class:remove={line.kind === "remove"} class:same={line.kind === "same"} class="diff"><span>{line.kind === "add" ? "+" : line.kind === "remove" ? "−" : ""}</span>{line.text}</div>
-    {/each}
-  {/each}
-{/snippet}
+{#snippet diffView(lines: DiffLine[])}<DiffHunks hunks={instructionHunks(lines)} onjump={line => void jump(line)} />{/snippet}
 <svelte:window onkeydown={keys} />
 <div class="instructions">
   <header>
@@ -290,12 +284,6 @@
   .review { flex: 1; overflow: auto; padding: 16px; font-size: 12.5px; }
   .review strong { display: block; margin-bottom: 12px; }
   .review p { margin: 0 0 12px; line-height: 1.45; font-variant-numeric: tabular-nums; }
-  .line-number { display: block; width: 100%; border-radius: 0; background: var(--hover); color: var(--muted); text-align: left; font-size: 11px; padding: 3px 10px; }
-  .diff { display: flex; gap: 8px; padding: 4px 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
-  .diff span { flex: none; width: 8px; }
-  .diff.same { color: var(--muted); }
-  .diff.add { background: color-mix(in srgb, var(--success) 12%, transparent); }
-  .diff.remove { background: color-mix(in srgb, var(--danger) 12%, transparent); }
   .overwrite-note { margin: 0; padding: 12px 16px 0; color: var(--muted); font-size: 12.5px; }
   .resolve { display: flex; justify-content: space-between; padding: 12px 16px; border-top: 1px solid var(--line); }
 
@@ -326,6 +314,6 @@
     .body aside { width: 100%; border: 0; }
     .mobile-save { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12.5px; }
     .mobile-save span { margin-right: auto; }
-    .mobile-save button, .line-number, .error button { min-height: 40px; }
+    .mobile-save button, .error button { min-height: 40px; }
   }
 </style>

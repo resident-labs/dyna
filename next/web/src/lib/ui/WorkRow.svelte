@@ -2,6 +2,7 @@
   import { untrack } from "svelte";
   import Icon from "./Icon.svelte";
   import StatusPill from "./StatusPill.svelte";
+  import PromptUpdate from "./PromptUpdate.svelte";
   import StepList from "./StepList.svelte";
   import { clock, commandLine, eventGroups, formatTime, laneParts, ownWords, prKey, prWords, timeSpan, workIsBare, workParts, type Row, type SummaryPart } from "../feed.ts";
   import { changeLine, laneKinds, notice, wakingChanges, type NoticeKind } from "../notices.ts";
@@ -20,6 +21,16 @@
   let said = $derived(new Map(events.map(event => [event, notice(event, { name })])));
   // One lane per session that worked, failed sessions first. A lane holds the session's own notices; the rest of the
   // row's notices follow the lanes.
+  // A prompt update that reached two or more sessions is said once for the row, with the sessions it reached, not in each lane.
+  let folds = $derived([...events.reduce((folds, event) => {
+    const one = said.get(event);
+    if (event.type === "session.prompt_updated" && one?.foldKey) folds.set(one.foldKey, [...folds.get(one.foldKey) ?? [], event]);
+    return folds;
+  }, new Map<string, Extract<Event, { type: "session.prompt_updated" }>[]>())].flatMap(([key, updates]) => {
+    const sessions = [...new Set(updates.map(update => update.body.session))];
+    return sessions.length > 1 ? [{ key, updates, sessions }] : [];
+  }));
+  let folded = $derived(new Set<Event>(folds.flatMap(fold => fold.updates)));
   // A session gets a lane for its turns and for any notice about what it went through, such as a compaction that came
   // after its turn ended.
   let workers = $derived([...new Set(events.flatMap(event => { const one = said.get(event); return one?.session && laneKinds.has(one.kind) ? [one.session] : []; }))].sort((a, b) => Number(row.failedSessions.includes(b)) - Number(row.failedSessions.includes(a))));
@@ -29,10 +40,10 @@
       session, turns,
       own: events.filter(event => said.get(event)?.session === session),
       // Turns and computer use are the lane itself; a tool error is the failed step it names, when the lane has steps.
-      marks: events.filter(event => { const one = said.get(event); return one?.session === session && one.kind !== "turn" && one.kind !== "computer" && (one.kind !== "tool" || !turns); }),
+      marks: events.filter(event => { const one = said.get(event); return one?.session === session && one.kind !== "turn" && one.kind !== "computer" && (one.kind !== "tool" || !turns) && !folded.has(event); }),
     };
   }));
-  let other = $derived(events.filter(event => { const one = said.get(event); return !(one?.session && workers.includes(one.session)) && event.type !== "turn.activity" && event.type !== "computer.changed"; }));
+  let other = $derived(events.filter(event => { const one = said.get(event); return !(one?.session && workers.includes(one.session)) && event.type !== "turn.activity" && event.type !== "computer.changed" && !folded.has(event); }));
   let groups = $derived([...other.reduce((groups, event) => groups.set(event.type, [...groups.get(event.type) ?? [], event]), new Map<Event["type"], Event[]>()).values()]);
   let computerSessions = $derived([...new Set(events.flatMap(event => event.type === "computer.changed" ? [event.body.session] : []))]);
   // A lone lane opens with its row; with several, each opens on its own.
@@ -54,7 +65,7 @@
   let allWorkers = $derived(opened.has(`${row.key}-all`));
   const line = (event: Event) => said.get(event)?.line ?? "";
   // An opened row's icon for each kind of notice; the rest are list items, and trouble shows a warning sign.
-  const icons: Partial<Record<NoticeKind, IconName>> = { closed: "close", started: "person", decision: "check", request: "shield", feed: "inbox", sent: "send", job: "terminal", background: "terminal", compaction: "stack", profile: "gear", restart: "restore", pr: "pr", "pr-update": "pr" };
+  const icons: Partial<Record<NoticeKind, IconName>> = { closed: "close", started: "person", decision: "check", request: "shield", feed: "inbox", sent: "send", job: "terminal", background: "terminal", compaction: "stack", prompt: "edit", profile: "gear", restart: "restore", pr: "pr", "pr-update": "pr" };
 </script>
 
 {#snippet requestDetails(event: Extract<Event, { type: "op.requested" }>)}<details><summary>Request details <span class="details-chevron"><Icon name="chevron" size={14} /></span></summary>
@@ -75,11 +86,11 @@
 
 <!-- One notice's words: a pull request links to it, a feed message names its feed, and a job offers the jobs list. In
   its session's own lane (own), a line drops the session's name. -->
-{#snippet words(event: Event, own = false)}{@const one = said.get(event)}{@const text = own && one?.session ? ownWords(one.line, name(one.session)) : one?.line}{#if event.type === "github.pr.opened"}{@const pr = prs.get(prKey(event.body.repo, event.body.number))}<a href={event.body.url} target="_blank" rel="noopener noreferrer">{text}</a>{#if pr}{#each prWords(pr) as word (word.label)}{" · "}{#if word.tone}<StatusPill tone={word.tone} label={word.label} word />{:else}{word.label}{/if}{/each}{/if}{:else if event.type === "github.pr.changed"}{#each wakingChanges(event.body) as change, index (change.pr.url)}{#if index}{" · "}{/if}<a href={change.pr.url} target="_blank" rel="noopener noreferrer">{changeLine(change)}</a>{/each}{:else if event.type === "service.message"}{@render feedLine(event)}{:else}{text}{/if}{#if event.type === "shell.job.ended" || one?.kind === "background"}{@const session = one?.session ?? ""}{" "}<button type="button" class="retry" onclick={() => onjobs(session)}>View jobs</button>{/if}{/snippet}
+{#snippet words(event: Event, own = false)}{@const one = said.get(event)}{@const text = own && one?.session ? ownWords(one.line, name(one.session)) : one?.line}{#if event.type === "github.pr.opened"}{@const pr = prs.get(prKey(event.body.repo, event.body.number))}<a href={event.body.url} target="_blank" rel="noopener noreferrer">{text}</a>{#if pr}{#each prWords(pr) as word (word.label)}{" · "}{#if word.tone}<StatusPill tone={word.tone} label={word.label} word />{:else}{word.label}{/if}{/each}{/if}{:else if event.type === "github.pr.changed"}{#each wakingChanges(event.body) as change, index (change.pr.url)}{#if index}{" · "}{/if}<a href={change.pr.url} target="_blank" rel="noopener noreferrer">{changeLine(change)}</a>{/each}{:else if event.type === "service.message"}{@render feedLine(event)}{:else if event.type === "session.prompt_updated"}<PromptUpdate sections={event.body.sections ?? []} lead={own ? "Prompt update" : `${name(event.body.session)}'s prompt update`} open={opened.has(`${row.key}-p${event.seq}`)} ontoggle={() => ontoggle(`${row.key}-p${event.seq}`)} />{:else}{text}{/if}{#if event.type === "shell.job.ended" || one?.kind === "background"}{@const session = one?.session ?? ""}{" "}<button type="button" class="retry" onclick={() => onjobs(session)}>View jobs</button>{/if}{/snippet}
 
 <!-- A notice in a session's lane, between the steps it came between. -->
 {#snippet mark(key: string)}{@const event = events.find(event => String(event.seq) === key)}{#if event}{@const one = said.get(event)}
-  <div class="mark" class:warning={one?.tone === "warning"} class:failed={one?.tone === "failed"} title={one?.detail}>
+  <div class="mark" class:prompt={event.type === "session.prompt_updated"} class:warning={one?.tone === "warning"} class:failed={one?.tone === "failed"} title={one?.detail}>
     <Icon name={one?.tone ? "warning" : icons[one?.kind ?? "notice"] ?? "list"} size={14} />
     <span>{@render words(event, true)}{#if event.type === "op.requested"}{@render requestDetails(event)}{/if}</span>
     <time datetime={event.at}>{clock(event.at)}</time>
@@ -111,7 +122,9 @@
           </div>{/if}
         </li>
       {/each}{#if !allWorkers && lanes.length > 6}<li><button class="detail" type="button" onclick={() => ontoggle(`${row.key}-all`)}>Show {lanes.length - 6} more sessions</button></li>{/if}</ul>{/if}
-      <ul>{#each computerSessions as session (session)}<li><Icon name="monitor" size={14} /><span>{computerUsage(session)}</span></li>{/each}{#each groups as group (group[0].type)}{@const one = said.get(group[0])}{#if one?.line}<li class:warning={one.tone === "warning"} class:failed={one.tone === "failed"} title={one.detail}><Icon name={one.tone ? "warning" : icons[one.kind] ?? "list"} size={14} />{#if group.length === 1}<span>{@render words(group[0])}</span>{:else}<button class="detail" type="button" aria-expanded={opened.has(`${row.key}-${group[0].type}`)} onclick={() => ontoggle(`${row.key}-${group[0].type}`)}>{group.length} {eventGroups[group[0].type]} <Icon name="chevron" size={14} /></button>{/if}<time datetime={group[0].at}>{formatTime(group[0].at)}</time></li>{#if group.length === 1 && group[0].type === "op.requested"}<li class="step">{@render requestDetails(group[0])}</li>{/if}{#if group.length > 1 && opened.has(`${row.key}-${group[0].type}`)}{#each group as event (event.seq)}<li class="step"><span>{@render words(event)}</span><time datetime={event.at}>{formatTime(event.at)}</time></li>{#if event.type === "op.requested"}<li class="step">{@render requestDetails(event)}</li>{/if}{/each}{/if}{/if}{/each}</ul>
+      <ul>{#each folds as fold (fold.key)}{@const first = fold.updates[0]}<li><Icon name="edit" size={14} /><span><PromptUpdate sections={first.body.sections ?? []} lead={`Prompt update for ${fold.sessions.length} sessions`} open={opened.has(`${row.key}-f${fold.key}`)} ontoggle={() => ontoggle(`${row.key}-f${fold.key}`)}>
+        <p>Reached {fold.sessions.map(name).join(", ")}</p>
+      </PromptUpdate></span><time datetime={first.at}>{formatTime(first.at)}</time></li>{/each}{#each computerSessions as session (session)}<li><Icon name="monitor" size={14} /><span>{computerUsage(session)}</span></li>{/each}{#each groups as group (group[0].type)}{@const one = said.get(group[0])}{#if one?.line}<li class:warning={one.tone === "warning"} class:failed={one.tone === "failed"} title={one.detail}><Icon name={one.tone ? "warning" : icons[one.kind] ?? "list"} size={14} />{#if group.length === 1}<span>{@render words(group[0])}</span>{:else}<button class="detail" type="button" aria-expanded={opened.has(`${row.key}-${group[0].type}`)} onclick={() => ontoggle(`${row.key}-${group[0].type}`)}>{group.length} {eventGroups[group[0].type]} <Icon name="chevron" size={14} /></button>{/if}<time datetime={group[0].at}>{formatTime(group[0].at)}</time></li>{#if group.length === 1 && group[0].type === "op.requested"}<li class="step">{@render requestDetails(group[0])}</li>{/if}{#if group.length > 1 && opened.has(`${row.key}-${group[0].type}`)}{#each group as event (event.seq)}<li class="step"><span>{@render words(event)}</span><time datetime={event.at}>{formatTime(event.at)}</time></li>{#if event.type === "op.requested"}<li class="step">{@render requestDetails(event)}</li>{/if}{/each}{/if}{/if}{/each}</ul>
     </div>{/if}
   </div>
 </div>
@@ -162,6 +175,10 @@
   .mark { display: flex; align-items: center; gap: 8px; min-height: 28px; }
   .mark > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
   .mark time { font-size: 11px; }
+  /* A prompt update opens to its diff below its line, so its icon and time stay with that line. */
+  .mark.prompt { align-items: flex-start; padding: 4px 0; }
+  .mark.prompt > :global(svg) { flex: none; margin-top: 3px; }
+  .mark.prompt time { margin-top: 2px; }
   /* Trouble reads in the attention color, with its sign, wherever it shows. */
   .warn { color: var(--attention); white-space: nowrap; }
   .warn :global(svg) { margin-right: 4px; vertical-align: -2px; }

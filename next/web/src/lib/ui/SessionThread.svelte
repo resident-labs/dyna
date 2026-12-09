@@ -13,6 +13,7 @@
   import type { Attachment, Principal, RoomID, PostRequest, TranscriptInput, TranscriptItem, TranscriptPart, TranscriptTurn, TranscriptPage } from "../contract.gen.ts";
   import type { RoomStore } from "../room.svelte.ts";
   import Icon from "./Icon.svelte";
+  import PromptUpdate from "./PromptUpdate.svelte";
   import Avatar from "./Avatar.svelte";
   import CollapsibleBody from "./CollapsibleBody.svelte";
   import Markdown from "./Markdown.svelte";
@@ -479,6 +480,7 @@
               {@render postItem(turn, group.item)}
             {:else if group.item.kind === "attempt_failed"}<p class="muted turn-note"><span class="slot"><Icon name="warning" size={14} /></span>{attemptFailedNote(group.item)}</p>
             {:else if group.item.kind === "compaction"}<p class="muted turn-note">{compactionNote(group.item)}</p>
+            {:else if group.item.kind === "context"}{@const id = group.item.id}<div class="muted turn-note prompt-update"><span class="slot"><Icon name="edit" size={14} /></span><span><PromptUpdate sections={group.item.sections ?? []} lead="Prompt update" open={!!expandedWork[`context:${id}`]} ontoggle={() => { expandedWork[`context:${id}`] = !expandedWork[`context:${id}`]; }} /></span></div>
             {:else if group.item.kind === "too_large"}<p class="muted">This item is too large to show.</p>{/if}
           {/each}
         {/each}
@@ -574,6 +576,9 @@
   .work-header span { display: inline-flex; transform: rotate(-90deg); }
   .work-header span.open { transform: none; }
   .turn-note { display: flex; align-items: center; gap: 6px; margin: 0; }
+  /* A prompt update opens to its diff below its line, so its icon stays with the first line. */
+  .prompt-update { align-items: flex-start; }
+  .prompt-update > span:last-child { flex: 1; min-width: 0; padding-top: 2px; }
   .failure { display: flex; gap: 6px; line-height: 24px; overflow-wrap: anywhere; }
   .failure .slot { color: var(--danger); }
   .again { margin-left: 12px; color: var(--text); font-weight: 500; text-decoration: underline; text-underline-offset: 3px; }

@@ -70,6 +70,14 @@ func fixtureTurns() []contract.TranscriptTurn {
 			wake(4, contract.Principal{Kind: contract.PrincipalEngine}, contract.HookFinished{Subscription: "format", Result: contract.HookPassed})
 			turn.Inputs = append(turn.Inputs, contract.TranscriptInput{ID: "fixture-wake-5", Seq: 6, At: start, Room: fixtureRoom, Type: "future.kind", From: contract.Principal{Kind: contract.PrincipalEngine}, Text: `{}`})
 		}
+		// The newest turn read a prompt update first: an AGENTS.md edit, a new goal and the clock.
+		if i == len(requests)-1 {
+			turn.Items = append(turn.Items, contract.TranscriptItem{ID: fmt.Sprintf("%s-context", id), Turn: id, Kind: contract.TranscriptContext, At: start, Sections: []contract.PromptSectionChange{
+				{Name: "project_context", Change: contract.PromptSectionChanged, Added: 2, Removed: 1, Diff: "@@ -12,5 +12,6 @@\n - Keep each banner to one line.\n-- Say what failed.\n+- Say what failed and that it is safe to try again.\n+- Name the file that failed to sync.\n \n ## Tests\n - Every banner state has a focused test."},
+				{Name: "dyna_goal", Change: contract.PromptSectionAdded, Added: 2, Diff: "@@ -0,0 +1,2 @@\n+g12: Ship the sync retry hint.\n+Done when: the hint shows on a failed sync and its test passes."},
+				{Name: "dyna_time", Change: contract.PromptSectionChanged, Added: 1, Removed: 1, Diff: "@@ -1,1 +1,1 @@\n-Turn started: 10:20 UTC.\n+Turn started: 11:28 UTC."},
+			}})
+		}
 		turn.Items = append(turn.Items, contract.TranscriptItem{ID: fmt.Sprintf("%s-text", id), Turn: id, Kind: contract.TranscriptText, At: start, Text: "I’ll trace the sync state and its current tests before changing the UI."})
 		turnTools := tools
 		if i == 0 {
