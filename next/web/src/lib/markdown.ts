@@ -30,7 +30,10 @@ const markdown = new Marked({
   renderer: {
     // Raw HTML shows as the text it is. The sanitizer would drop any tag it does not know, so a placeholder such as
     // <name> vanished from a post; agents and the owner write Markdown, not HTML. A block keeps its lines, as a paragraph does.
+    // A <br>, which agents write in table cells, still breaks the line, and a comment still shows nothing.
     html({ text, block }: Tokens.HTML | Tokens.Tag): string {
+      if (/^<br\s*\/?>$/i.test(text.trim())) return "<br>";
+      if (text.startsWith("<!--")) return "";
       return block ? `<p>${escapeHtml(text.trimEnd()).replace(/\n/g, "<br>")}</p>\n` : escapeHtml(text);
     },
     image({ href, text }: Tokens.Image): string {
