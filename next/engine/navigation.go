@@ -247,9 +247,6 @@ func (s *Service) HistoryRead(ctx context.Context, caller contract.Principal, re
 	var dm contract.SessionID
 	var anchor int64
 	if id := cmp.Or(req.Post, req.Around); id != "" {
-		if req.Room != "" || req.DM != "" {
-			return contract.HistoryReadResponse{}, invalid("a post names its own room and conversation")
-		}
 		place, err := s.store.PostPlaceOf(ctx, id)
 		if errors.Is(err, store.ErrNotFound) {
 			return contract.HistoryReadResponse{}, invalid("no post " + string(id))
