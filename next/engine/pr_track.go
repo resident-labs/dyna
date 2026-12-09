@@ -136,7 +136,7 @@ func (s *Service) prTracker(ctx context.Context, caller contract.Principal, req 
 	switch caller.Kind {
 	case contract.PrincipalSession:
 		if (id != "" && id != caller.Session) || req.Room != "" {
-			return store.Session{}, forbidden()
+			return store.Session{}, &contract.Error{Code: contract.ErrForbidden, Message: "a session tracks only for itself; omit session and room"}
 		}
 		id = caller.Session
 	case contract.PrincipalOwner:
