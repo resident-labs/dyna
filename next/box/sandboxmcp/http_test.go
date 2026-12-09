@@ -221,3 +221,104 @@ func TestBashStepsAsideAndOutputReaderResetsPerTurn(t *testing.T) {
 	}
 	srv.ResetTurn()
 }
+
+func TestInvalidToolInputHints(t *testing.T) {
+	_, _, srv := newTestServer(t)
+
+	out := callTool(t, srv, "write", map[string]any{
+		"path":    "file.txt",
+		"content": "hello world\n",
+	})
+	if out.IsError {
+		t.Fatalf("write failed: %+v", out)
+	}
+
+	wantEditHint := `Expected: {"path": "...", "edits": [{"oldText": "...", "newText": "..."}]}`
+
+	for _, tc := range []struct {
+		name       string
+		tool       string
+		args       map[string]any
+		wantPrefix string
+		wantHint   string
+	}{
+		{
+			name:       "edit flat old_string/new_string",
+			tool:       "edit",
+			args:       map[string]any{"path": "file.txt", "old_string": "hello", "new_string": "hi"},
+			wantPrefix: "edits must contain at least one replacement",
+			wantHint:   wantEditHint,
+		},
+		{
+			name:       "edit snake_case old_text/new_text",
+			tool:       "edit",
+			args:       map[string]any{"path": "file.txt", "edits": []map[string]any{{"old_text": "hello", "new_text": "hi"}}},
+			wantPrefix: "oldText must not be empty",
+			wantHint:   wantEditHint,
+		},
+		{
+			name:       "edit wrong edits element type",
+			tool:       "edit",
+			args:       map[string]any{"path": "file.txt", "edits": []any{false}},
+			wantPrefix: "invalid params: json: cannot unmarshal",
+			wantHint:   wantEditHint,
+		},
+		{
+			name:       "bash wrong field name",
+			tool:       "bash",
+			args:       map[string]any{"cmd": "echo hi"},
+			wantPrefix: "command is required (fields: command, cwd, host, description, timeout)",
+		},
+		{
+			name:       "job invalid action",
+			tool:       "job",
+			args:       map[string]any{"action": "kill", "id": "job_1"},
+			wantPrefix: "action is output, stop or list (fields: action, job)",
+		},
+		{
+			name:       "job missing job field",
+			tool:       "job",
+			args:       map[string]any{"action": "output", "id": "job_1"},
+			wantPrefix: "job is required for output and stop (fields: action, job)",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := callTool(t, srv, tc.tool, tc.args)
+			if !res.IsError || len(res.Content) == 0 {
+				t.Fatalf("got %+v, want error result", res)
+			}
+			text := res.Content[0].Text
+			if !strings.Contains(text, tc.wantPrefix) {
+				t.Fatalf("error %q missing %q", text, tc.wantPrefix)
+			}
+			if tc.wantHint != "" && !strings.HasSuffix(text, "\n"+tc.wantHint) {
+				t.Fatalf("error %q missing trailing hint %q", text, tc.wantHint)
+			}
+		})
+	}
+
+	// Non-shape edit errors (not found, ENOENT) keep their original message without the shape hint.
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+	}{
+		{
+			name: "edit oldText not found",
+			args: map[string]any{"path": "file.txt", "edits": []map[string]any{{"oldText": "missing", "newText": "x"}}},
+		},
+		{
+			name: "edit missing file",
+			args: map[string]any{"path": "nope.txt", "edits": []map[string]any{{"oldText": "hello", "newText": "x"}}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := callTool(t, srv, "edit", tc.args)
+			if !res.IsError || len(res.Content) == 0 {
+				t.Fatalf("got %+v, want error result", res)
+			}
+			if strings.Contains(res.Content[0].Text, wantEditHint) {
+				t.Fatalf("non-shape error unexpectedly got shape hint: %q", res.Content[0].Text)
+			}
+		})
+	}
+}

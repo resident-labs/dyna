@@ -312,7 +312,7 @@ func TestHandlerListsReadsAndStopsJobs(t *testing.T) {
 	if _, body := call(t, r.server.Handler(), "/job", `{"action":"stop","job":"job_1"}`); !strings.Contains(body, `"status":"stopped"`) {
 		t.Fatalf("stop = %s", body)
 	}
-	if _, body := call(t, r.server.Handler(), "/job", `{"action":"nothing"}`); !strings.Contains(body, "action is output") {
+	if _, body := call(t, r.server.Handler(), "/job", `{"action":"nothing"}`); !strings.Contains(body, "action is output, stop or list (fields: action, job)") {
 		t.Fatalf("unknown action = %s", body)
 	}
 }
