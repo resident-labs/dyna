@@ -1,11 +1,12 @@
 <script lang="ts">
+  import { causes } from "../notices.ts";
   import { needsOwner } from "../room.svelte.ts";
   import { onDestroy, onMount, tick, untrack, type Snippet } from "svelte";
   import { call } from "../client.ts";
   import { transcriptReader } from "../transcript-reader.ts";
   import { decodeEvent } from "../event.ts";
   import { hue } from "../identity.ts";
-  import { visibleAttachments, boxRow, causes, dayLabel, formatTime, fullTime, waits } from "../feed.ts";
+  import { visibleAttachments, boxRow, dayLabel, formatTime, fullTime, waits } from "../feed.ts";
   import BoxRestart from "./BoxRestart.svelte";
   import { watchTranscripts } from "../stream.ts";
   import { sourceLabel } from "../source.ts";
@@ -81,7 +82,7 @@
   let scroller: HTMLDivElement, content: HTMLDivElement;
   let frameWidth = $state(0), currentTurn = $state<string | null>(null);
   let visibleTurns: string[] = $state([]);
-  let minimapTurns = $derived(turns.map(turn => ({ id: turn.id, userText: turn.inputs?.[0] ? timelineInputText(turn.inputs[0], chunks["input:" + turn.inputs[0].id + "/text"]) : null, assistantText: finalTimelineItem(turn.items ?? [], session)?.text ?? null, visible: visibleTurns.includes(turn.id) })));
+  let minimapTurns = $derived(turns.map(turn => ({ id: turn.id, userText: turn.inputs?.[0] ? timelineInputText(turn.inputs[0], id => sender("session", id), chunks["input:" + turn.inputs[0].id + "/text"]) : null, assistantText: finalTimelineItem(turn.items ?? [], session)?.text ?? null, visible: visibleTurns.includes(turn.id) })));
   let positionFrame = 0;
   function updatePosition() {
     if (positionFrame) return;
@@ -119,7 +120,7 @@
   let pendingPosts = $derived(step ? [] : [...view.pendingPosts.values()]);
   // The owner's words a failed last turn read, so one press sends them again; only while nothing newer waits.
   let resendable = $derived(!operate || step || closed || tailPosts.length || pendingPosts.length || turns.at(-1)?.outcome !== "failed" ? []
-    : (turns.at(-1)?.inputs ?? []).filter(input => input.from.kind === "owner" && timelineInput(input).kind === "message"));
+    : (turns.at(-1)?.inputs ?? []).filter(input => input.from.kind === "owner" && timelineInput(input, id => sender("session", id)).kind === "message"));
   // A long message arrives cut, so its whole text loads first; if it cannot, nothing is sent and the text's own Try again shows.
   let resending = $state(false);
   async function resend() {
@@ -127,7 +128,7 @@
     resending = true;
     const loaded = await Promise.all(inputs.map(input => !input.more || chunks["input:" + input.id + "/text"] !== undefined || fetchPart(turn.id, "input:" + input.id, "text")));
     resending = false;
-    if (loaded.every(Boolean)) for (const input of inputs) void send({ room: store.room, home: { kind: "dm", session }, text: timelineInput(input, chunks["input:" + input.id + "/text"]).text, attachments: input.attachments?.length ? input.attachments : undefined });
+    if (loaded.every(Boolean)) for (const input of inputs) void send({ room: store.room, home: { kind: "dm", session }, text: timelineInput(input, id => sender("session", id), chunks["input:" + input.id + "/text"]).text, attachments: input.attachments?.length ? input.attachments : undefined });
   }
   let quiet = $derived(!turns.length && !tailPosts.length && !pendingPosts.length && !pendingBrief && !asking.length && !requesting.length && !clearedAt);
   // The first message after a turn may start a new day. It waits outside any turn, so its day mark is here too.
@@ -398,7 +399,7 @@
 
 <!-- What a session read, at the start of a turn or as a steer. Part names the item whose full text loads for it. -->
 {#snippet inputRow(turn: TranscriptTurn, key: string, part: string, input: TranscriptInput)}
-  {@const shown = timelineInput(input, chunks[part + "/text"])}
+  {@const shown = timelineInput(input, id => sender("session", id), chunks[part + "/text"])}
   {#snippet body()}
     {@render message(key, shown.text, input.attachments, input.id, input.at, input.data, input.dataRef, input.dataAttachment, input.from)}
     {@render textRetry(turn, part)}
@@ -407,7 +408,8 @@
     {@render feedMessage(key, shown.feed, shown.text, input.at, turn, part)}
   {:else if shown.kind !== "message"}
     {#if !(input.type === "service.message" && input.more && chunks[part + "/text"] === undefined && chunkFailed[part + "/text"])}
-      {@const name = input.source ? sourceLabel(input.source) : input.from.session ? sender("session", input.from.session) : undefined}
+      <!-- A line about its own sender already names it. -->
+      {@const name = input.source ? sourceLabel(input.source) : input.from.session && input.from.session !== shown.session ? sender("session", input.from.session) : undefined}
       <div class="muted turn-note input-line" class:failure={shown.kind === "failed"} title={formatTime(input.at)}>
         <span class="slot"><Icon name={shown.kind === "failed" ? "warning" : "inbox"} size={14} /></span>
         {#if name}<span class="agent-sender">{#if !input.source || hasRoom(input.source.room)}<a href={`/r/${encodeURIComponent(input.source?.room ?? store.room)}/s/${encodeURIComponent(input.from.session ?? "")}`} onclick={navigate} style:--hue={hue(name)}>{name}</a>{:else}<strong class={input.from.kind} style:--hue={hue(name)}>{name}</strong>{/if}</span>{/if}

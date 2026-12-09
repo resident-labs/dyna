@@ -2,8 +2,12 @@ import { test } from "node:test";
 import { decodeEvent } from "./event.ts";
 import { dmOf } from "./window.svelte.ts";
 import assert from "node:assert/strict";
-import { clause, commandLine, dayLabel, describe, feedRows as dayRows, fileSize, formatTime, fromNow, isImage, isThumb, prWords, quoted, requestLine, shortPaths, subject, timeSpan, workIsBare, workSummary } from "./feed.ts";
+import { clause, commandLine, dayLabel, feedRows as dayRows, fileSize, formatTime, fromNow, isImage, isThumb, prWords, quoted, requestLine, shortPaths, timeSpan, workIsBare, workSummary } from "./feed.ts";
+import { notice, subject } from "./notices.ts";
 import type { BoxState, Event, EventBody, FailureCause, Principal } from "./contract.gen.ts";
+
+// An event's words in the notice catalog, as an opened work row shows them.
+const line = (event: Event, name: (session: string) => string) => notice(event, { name })?.line;
 
 test("a forward quotes every line of the post under its label, then the owner's words", () => {
   const at = "2026-10-30T12:00:00Z";
@@ -43,7 +47,7 @@ test("a subscription shows in the feed only when it fails", () => {
   const due = decodeEvent({ seq: 2, id: "b", at: "2026-10-31T12:00:01Z", from: { kind: "engine" }, type: "hook.due", body: { subscription: "sub_a" } })!;
   const failing = decodeEvent({ seq: 3, id: "c", at: "2026-10-31T12:00:02Z", from: { kind: "engine" }, type: "hook.finished", body: { subscription: "sub_a", result: "failed", exitCode: 3, failures: 1 } })!;
   assert.equal(subject(passed), undefined);
-  assert.equal(describe(failing, id => id), "A subscription's run failed: exit code 3");
+  assert.equal(line(failing, id => id), "A subscription's run failed, exit code 3");
   assert.equal(dayRows([passed, due], { kind: "feed" }).length, 0);
   assert.ok(dayRows([failing], { kind: "feed" }).length > 0);
 });
@@ -54,7 +58,7 @@ test("manual subscription data decodes without adding a feed row", () => {
     assert.ok(fired);
     assert.deepEqual(fired.body, { subscription: "sub_a", data });
     assert.equal(subject(fired), undefined);
-    assert.equal(describe(fired, id => id), "A subscription received custom data");
+    assert.equal(line(fired, id => id), "A subscription received custom data");
     assert.equal(dayRows([fired], { kind: "feed" }).length, 0);
   }
 });
@@ -79,7 +83,7 @@ test("session.cleared decodes and renders as a quiet feed notice", () => {
   });
   assert.ok(cleared);
   assert.equal(subject(cleared), "l");
-  assert.equal(describe(cleared, id => names[id] ?? id), "Cleared lead-web's conversation");
+  assert.equal(line(cleared, id => names[id] ?? id), "Cleared lead-web's conversation");
   const rows = feedRows([cleared], { kind: "feed" });
   assert.equal(rows.length, 1);
   assert.equal(rows[0].kind, "notice");
@@ -154,10 +158,10 @@ test("keeps dormant closes out of the summary and explains them in detail", () =
   const plain = decodeEvent(event(2, { type: "session.closed", body: { session: "builder" } }));
   assert.ok(quiet && plain);
   assert.equal(workSummary([quiet, plain], id => id), "1 closed");
-  assert.equal(describe(quiet, id => id), "scout closed after 7 quiet days");
+  assert.equal(line(quiet, id => id), "scout closed after 7 quiet days");
   const evicted = decodeEvent(event(3, { type: "session.closed", body: { session: "worker", reason: "disk" } }));
   assert.ok(evicted);
-  assert.equal(describe(evicted, id => id), "worker closed to free disk");
+  assert.equal(line(evicted, id => id), "worker closed to free disk");
 });
 
 test("splits activity at midnight and caps failures", () => {
@@ -172,7 +176,7 @@ test("splits activity at midnight and caps failures", () => {
 
 test("host switch changes are plain room-log notices with only the changed switches", () => {
   const raw = { seq: 1, id: "1", at: "", room: "r", from: { kind: "owner", device: "web-device" }, type: "host.switches_changed" };
-  for (const [body, line] of [
+  for (const [body, words] of [
     [{ host: "build", ci: true }, "You set host build: ci on"],
     [{ host: "build", agents: false }, "You set host build: agents off"],
     [{ host: "build", agents: true, ci: false }, "You set host build: agents on, ci off"],
@@ -183,7 +187,7 @@ test("host switch changes are plain room-log notices with only the changed switc
     const rows = feedRows([changed], { kind: "feed" });
     assert.equal(rows.length, 1);
     assert.equal(rows[0].kind, "notice");
-    assert.equal(describe(changed, id => id), line);
+    assert.equal(line(changed, id => id), words);
     assert.deepEqual(feedRows([changed], { kind: "dm", session: "worker" }), []);
   }
   assert.equal(decodeEvent({ ...raw, body: { host: "build", ci: "on" } }), undefined);
@@ -193,7 +197,7 @@ test("host switch changes are plain room-log notices with only the changed switc
 test("a room limit change is one plain line, and zero means no limit", () => {
   const limits = (seq: number, cpus: number, memBytes: number) => event(seq, { type: "room.limits_changed", body: { cpus, memBytes } }, { kind: "owner" });
   const rows = feedRows([limits(1, 8, 16 * 2 ** 30), limits(2, 1, 0), limits(3, 0, 1.5 * 2 ** 30), limits(4, 0, 10 * 2 ** 20), limits(5, 0, 0)], { kind: "feed" });
-  assert.deepEqual(rows.flatMap(row => row.kind === "notice" ? [describe(row.event, id => id)] : []),
+  assert.deepEqual(rows.flatMap(row => row.kind === "notice" ? [line(row.event, id => id)] : []),
     ["You set the room limit to 8 CPUs and 16 GB", "You set the room limit to 1 CPU and no memory limit", "You set the room limit to no CPU limit and 1.5 GB",
       "You set the room limit to no CPU limit and 10 MB", "You removed the room limit"]);
   const raw = { seq: 6, id: "6", at: "", room: "r", from: { kind: "owner" }, type: "room.limits_changed" };
@@ -299,8 +303,8 @@ test("a decided request folds into the activity block", () => {
   assert.deepEqual(rows.map(row => row.kind), ["work"]);
   const work = rows[0];
   assert.equal(work.kind === "work" && workSummary(work.events, id => id), "l worked · 1 approval by you");
-  assert.equal(work.kind === "work" && describe(work.events[1], id => id), "l asks for host access · r");
-  assert.equal(describe(event(2, { type: "op.requested", body: { id: "op1", kind: "hostexec.grant", by: { kind: "owner" }, class: "owner", card, expires: "" } }), id => id), "You ask for host access · r");
+  assert.equal(work.kind === "work" && line(work.events[1], id => id), "l asks for host access · r");
+  assert.equal(line(event(2, { type: "op.requested", body: { id: "op1", kind: "hostexec.grant", by: { kind: "owner" }, class: "owner", card, expires: "" } }), id => id), "You ask for host access · r");
   const retained = dayRows([
     event(1, { type: "turn.started", body: { session: "l", turn: "t1", inputs: [] } }),
     event(2, { type: "op.requested", body: { id: "op1", kind: "hostexec.grant", by: lead, class: "owner", card, expires: "" } }, lead),
@@ -344,7 +348,7 @@ test("a restart warning remains visible beside other work in a session DM", () =
   assert.ok(notice);
   assert.equal(dmOf(notice), "l");
   const started = event(1, { type: "turn.started", body: { session: "l", turn: "t", inputs: [] } });
-  assert.deepEqual(feedRows([started, notice], { kind: "dm", session: "l" }, [], 1).map(row => row.kind), ["restarted"]);
+  assert.deepEqual(feedRows([started, notice], { kind: "dm", session: "l" }, [], 1).map(row => row.kind), ["notice"]);
 });
 
 test("an image update keeps the volume, so it shows no restart warning", () => {
@@ -378,7 +382,7 @@ test("a PR update with news is a work row that links its PR, and one without sta
   const news = decodeEvent(event(1, { type: "github.pr.changed", body: { session: "builder", changes: [{ pr: { ...summary, ci: "failure" }, kinds: ["ci_failed", "conflict"], outside: false }] } }));
   const quiet = decodeEvent(event(2, { type: "github.pr.changed", body: { session: "builder", changes: [{ pr: { ...summary, ci: "pending" }, outside: false }] } }));
   assert.ok(news && quiet);
-  assert.equal(describe(news, id => id), "o/r#7 CI failed, conflicts with its base");
+  assert.equal(line(news, id => id), "o/r#7 CI failed, conflicts with its base");
   assert.equal(workIsBare([news], id => id), false);
   const rows = feedRows([news, quiet], { kind: "feed" }).filter(row => row.kind === "work");
   assert.equal(rows.length, 1);
@@ -406,7 +410,7 @@ test("issue updates decode, carry metadata, and stay out of the feed", () => {
   const mixed = decodeEvent(event(4, { type: "github.pr.changed", body: { session: "builder", changes: [{ pr: summary, kinds: ["metadata"], outside: false, actions }], issues: [{ issue, kinds: ["closed"], outside: false }] } }));
   assert.ok(changed && closed && quiet && mixed);
   assert.equal(feedRows([changed, closed, quiet], { kind: "feed" }).filter(row => row.kind === "work").length, 0);
-  assert.equal(describe(mixed, id => id), "o/r#7 details changed");
+  assert.equal(line(mixed, id => id), "o/r#7 details changed");
 });
 
 test("a malformed PR update is skipped", () => {
@@ -459,7 +463,7 @@ test("a digest is one feed row naming its count; failed tool calls get none of t
   const digest = event(1, { type: "hook.digest", body: { subscription: "sub_a", events: ["one", "two"], more: 3 } }, engine);
   const failed = event(2, { type: "tool.failed", body: { session: "s", tool: "read", error: "gone" } }, engine);
   const rows = feedRows([digest, failed], { kind: "feed" });
-  assert.deepEqual(rows.flatMap(row => row.kind === "notice" ? [describe(row.event, id => id)] : []), ["Digest of 5 events from subscription sub_a"]);
+  assert.deepEqual(rows.flatMap(row => row.kind === "notice" ? [line(row.event, id => id)] : []), ["Digest of 5 events from a subscription"]);
   assert.equal(rows.length, 1);
   assert.deepEqual(feedRows([digest], { kind: "dm", session: "s" }), []);
 });
@@ -498,9 +502,9 @@ test("service.message and service.sent fold into the room feed work row with con
 
   assert.equal(subject(incoming), undefined);
   assert.equal(subject(outgoing), "l");
-  assert.equal(describe(incoming, id => names[id] ?? id), "agent-chat · @x/y: Line one Line two");
-  assert.equal(describe(outgoing, id => names[id] ?? id), "lead-web → @x/y · agent-chat: Checked and fixed");
-  assert.equal(describe(at(5, 70, { type: "service.message", body: { service: "alerts", id: "m2", author: "pager", text: "", data: { ok: false } } }), id => id), "alerts · pager (data)");
+  assert.equal(line(incoming, id => names[id] ?? id), "agent-chat · @x/y: Line one Line two");
+  assert.equal(line(outgoing, id => names[id] ?? id), "lead-web → @x/y · agent-chat: Checked and fixed");
+  assert.equal(line(at(5, 70, { type: "service.message", body: { service: "alerts", id: "m2", author: "pager", text: "", data: { ok: false } } }), id => id), "alerts · pager (data)");
 
   const rows = feedRows([incoming, start, outgoing, end], { kind: "feed" });
   assert.deepEqual(rows.map(row => row.kind), ["work"]);

@@ -1,6 +1,7 @@
 <script lang="ts">
+  import { causes } from "../notices.ts";
   import { APIError, call } from "../client.ts";
-  import { causes, clause, commandLine, expiryText, expiryTime, fromNow, requestLine } from "../feed.ts";
+  import { clause, commandLine, expiryText, expiryTime, fromNow, requestLine } from "../feed.ts";
   import { hue } from "../identity.ts";
   import Avatar from "./Avatar.svelte";
   import StatusPill from "./StatusPill.svelte";

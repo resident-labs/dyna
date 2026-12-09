@@ -2,7 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { engineRestartParts, engineRestartText } from "./engine-restarted.ts";
 import { decodeEvent } from "./event.ts";
-import { describe, feedRows, subject } from "./feed.ts";
+import { feedRows } from "./feed.ts";
+import { notice, subject } from "./notices.ts";
 import { timelineInput } from "./timeline.ts";
 import type { EngineRestarted } from "./contract.gen.ts";
 
@@ -30,9 +31,9 @@ test("a decoded engine restart has one plain notice in the room feed, not a post
     const rows = feedRows([event], { kind: "feed" }).filter(row => row.kind !== "day");
     assert.equal(rows.length, 1);
     assert.equal(rows[0].kind, "notice");
-    assert.equal(describe(event, id => id), text);
+    assert.equal(notice(event, { name: id => id })?.line, text);
     assert.deepEqual(feedRows([event], { kind: "dm", session: "worker" }), []);
-    assert.deepEqual(timelineInput({ id: event.id, seq: event.seq, at: event.at, room: "r", from: event.from, type: event.type, text: JSON.stringify(body) }), { kind: "line", text, restart: body });
+    assert.deepEqual(timelineInput({ id: event.id, seq: event.seq, at: event.at, room: "r", from: event.from, type: event.type, text: JSON.stringify(body) }, id => id), { kind: "line", text, restart: body });
   }
 });
 
