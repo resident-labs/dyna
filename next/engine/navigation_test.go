@@ -604,6 +604,54 @@ func TestHistoryPostIsCutByBytesAndCursorsStayInTheConversation(t *testing.T) {
 	}
 }
 
+func TestHistoryPostAndAroundIgnoreRoomAndDM(t *testing.T) {
+	r := newNavRig(t)
+
+	// With post or around, room and dm are ignored and the post's own conversation is returned.
+	for name, tc := range map[string]struct {
+		req      contract.HistoryReadRequest
+		wantRoom string
+		wantDM   bool
+		wantID   contract.EventID
+	}{
+		"post-ignores-mismatched-room-and-dm": {
+			req:      contract.HistoryReadRequest{Post: r.feedA, Room: "other", DM: "nobody"},
+			wantRoom: "room",
+			wantID:   r.feedA,
+		},
+		"around-ignores-mismatched-room": {
+			req:      contract.HistoryReadRequest{Around: r.feedB, Room: "here"},
+			wantRoom: "other",
+			wantID:   r.feedB,
+		},
+		"around-dm-ignores-mismatched-dm": {
+			req:      contract.HistoryReadRequest{Around: r.dmA, Room: "other", DM: "nobody"},
+			wantRoom: "room",
+			wantDM:   true,
+			wantID:   r.dmA,
+		},
+	} {
+		got, e := r.s.HistoryRead(r.ctx, r.a, tc.req)
+		homeOK := got.Home == "feed"
+		if tc.wantDM {
+			homeOK = strings.HasPrefix(got.Home, "dm:")
+		}
+		if e != nil || got.Room != tc.wantRoom || !homeOK || len(got.Posts) == 0 || got.Posts[0].ID != tc.wantID {
+			t.Fatalf("%s: got=%+v err=%v", name, got, e)
+		}
+	}
+
+	// Cross-room DM is still refused even when room or dm is supplied.
+	for name, req := range map[string]contract.HistoryReadRequest{
+		"post-other-dm":   {Post: r.dmB, Room: "here", DM: string(r.a.Session)},
+		"around-other-dm": {Around: r.dmB, Room: "other", DM: string(r.b.Session)},
+	} {
+		if _, e := r.s.HistoryRead(r.ctx, r.a, req); e == nil || e.Code != contract.ErrForbidden {
+			t.Fatalf("%s: error = %+v, want %s", name, e, contract.ErrForbidden)
+		}
+	}
+}
+
 func TestForwardOfACrossRoomPostIsOutsideTextEvenInItsOwnRoom(t *testing.T) {
 	r := newNavRig(t)
 	sent, e := r.s.Post(r.ctx, r.b, contract.PostRequest{Room: r.roomA, Text: "hello from b", Mentions: []string{"root"}})
