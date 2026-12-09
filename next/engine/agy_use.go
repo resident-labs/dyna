@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -174,6 +175,15 @@ func (s *AccountActions) AgyUse(ctx context.Context, caller contract.Principal, 
 	resumed, err := s.service.store.FinishAgySwitch(ctx, target.ID, time.Now())
 	if err != nil {
 		return contract.AgyUseResponse{Hosts: done}, failure(err)
+	}
+	// Every agy session is on the new account now. The switch is done, so a failure to say so is only logged.
+	sessions, err := s.service.store.OpenAgySessions(ctx)
+	if err != nil {
+		log.Printf("agy switch to %s: list the sessions it moved: %v", target.ID, err)
+	}
+	previous := s.agyLabel(ctx, use.Active)
+	for _, session := range sessions {
+		s.service.recordAccountChanged(ctx, session.Room, contract.SessionAccountChanged{Session: session.ID, Account: target.ID, Label: target.Label, Previous: use.Active, PreviousLabel: previous})
 	}
 	return contract.AgyUseResponse{Hosts: done, Resumed: resumed}, nil
 }

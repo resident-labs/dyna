@@ -318,7 +318,10 @@ func Run(ctx context.Context, cfg Config) error {
 			if err != nil {
 				preferred = nil
 			}
-			proxy.Handler(string(session.ID), allowed, eligible, pinned, preferred, crew, func(_ context.Context) error {
+			served := func(affinity, proxyID string) {
+				service.AccountServed(ctx, session.Room, session.ID, affinity, proxyID)
+			}
+			proxy.Handler(string(session.ID), allowed, eligible, pinned, preferred, crew, served, func(_ context.Context) error {
 				// Capture handoff time now; recording uses engine, not request, lifetime.
 				at := time.Now()
 				go st.MarkTurnModelSent(ctx, session.ID, session.Turn, at)

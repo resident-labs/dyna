@@ -177,6 +177,7 @@ export function notice(event: Event, { name }: NoticeContext): Notice | undefine
       const line = `${name(event.body.session)} is now on ${event.body.profile}`;
       return say("profile", line, { session: event.body.session, count: [line, `model changes for ${name(event.body.session)}`] });
     }
+    case "session.account_changed": return say("account", `${name(event.body.session)} switched to ${event.body.label}`, quiet);
     case "session.failed": return say("session", `${event.body.failures?.map(failure => failure.name).join(", ") || "A session"} failed`, { ...quiet, tone: "failed" });
     case "computer.changed": return say("computer", `${name(event.body.session)} ${event.body.to === "running" ? "opened" : "closed"} its computer`);
     // Box lifecycle stays out of the feed; only a failed or lost box, or a close that failed to remove its box, shows,

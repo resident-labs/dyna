@@ -120,6 +120,8 @@ type Service struct {
 	restarts          sync.Map   // BoxID -> *restartClaim; completion fences delayed API callers too
 	// transcriptMu serializes appends, so each offset check and write runs alone.
 	transcriptMu           sync.Mutex
+	servedMu               sync.Mutex
+	served                 map[string]string                          // affinity -> the proxy credential that answered its last request, under servedMu
 	toolCalls              map[contract.SessionID]map[string]seenCall // under transcriptMu
 	promptUpdates          map[contract.SessionID]promptUpdate        // under transcriptMu
 	agents                 agentRuns

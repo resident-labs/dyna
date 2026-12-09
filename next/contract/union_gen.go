@@ -417,6 +417,12 @@ func decodeEventBody(t EventType, data json.RawMessage) (EventBody, error) {
 			return nil, err
 		}
 		return v, nil
+	case "session.account_changed":
+		var v SessionAccountChanged
+		if err := json.Unmarshal(data, &v); err != nil {
+			return nil, err
+		}
+		return v, nil
 	case "session.cleared":
 		var v SessionCleared
 		if err := json.Unmarshal(data, &v); err != nil {
@@ -646,7 +652,7 @@ func decodeOpArgs(k OpKind, data json.RawMessage) (OpArgs, error) {
 	}
 }
 
-var eventBodyTypes = []EventType{"account.failed", "account.quota_low", "box.changed", "box.pressure", "checkin.due", "computer.changed", "connect.connector", "conversation.read", "discord.channel.created", "discord.channel.deleted", "discord.channel.updated", "discord.files_retrieved", "discord.member.joined", "discord.member.left", "discord.message", "discord.role.created", "discord.role.deleted", "discord.role.updated", "engine.restarted", "git.main_ci_finished", "git.main_updated", "github.ci.finished", "github.comment", "github.issue.changed", "github.issue.closed", "github.issue.opened", "github.label", "github.mention", "github.pr.changed", "github.pr.closed", "github.pr.merged", "github.pr.opened", "goal.ended", "goal.item_changed", "goal.set", "grant.expired", "hook.digest", "hook.due", "hook.finished", "hook.fired", "host.disk_low", "host.switches_changed", "image.built", "image.failed", "notice.posted", "op.decided", "op.ran", "op.requested", "post.created", "post.sent", "question.answered", "question.asked", "question.withdrawn", "room.deleted", "room.deleting", "room.limits_changed", "room.paused", "room.resumed", "service.changed", "service.failed", "service.message", "service.sent", "session.cleared", "session.closed", "session.compacted", "session.failed", "session.moved", "session.notice", "session.profile_changed", "session.prompt_updated", "session.restarted", "session.started", "shell.job.ended", "shell.job.running", "tool.failed", "transcript.changed", "turn.activity", "turn.ended", "turn.started", "workflow.ended", "workflow.pause_changed", "workflow.status_changed", "workflow.step_changed"}
+var eventBodyTypes = []EventType{"account.failed", "account.quota_low", "box.changed", "box.pressure", "checkin.due", "computer.changed", "connect.connector", "conversation.read", "discord.channel.created", "discord.channel.deleted", "discord.channel.updated", "discord.files_retrieved", "discord.member.joined", "discord.member.left", "discord.message", "discord.role.created", "discord.role.deleted", "discord.role.updated", "engine.restarted", "git.main_ci_finished", "git.main_updated", "github.ci.finished", "github.comment", "github.issue.changed", "github.issue.closed", "github.issue.opened", "github.label", "github.mention", "github.pr.changed", "github.pr.closed", "github.pr.merged", "github.pr.opened", "goal.ended", "goal.item_changed", "goal.set", "grant.expired", "hook.digest", "hook.due", "hook.finished", "hook.fired", "host.disk_low", "host.switches_changed", "image.built", "image.failed", "notice.posted", "op.decided", "op.ran", "op.requested", "post.created", "post.sent", "question.answered", "question.asked", "question.withdrawn", "room.deleted", "room.deleting", "room.limits_changed", "room.paused", "room.resumed", "service.changed", "service.failed", "service.message", "service.sent", "session.account_changed", "session.cleared", "session.closed", "session.compacted", "session.failed", "session.moved", "session.notice", "session.profile_changed", "session.prompt_updated", "session.restarted", "session.started", "shell.job.ended", "shell.job.running", "tool.failed", "transcript.changed", "turn.activity", "turn.ended", "turn.started", "workflow.ended", "workflow.pause_changed", "workflow.status_changed", "workflow.step_changed"}
 
 func (m BoxMessage) MarshalJSON() ([]byte, error) {
 	if m.Body == nil {
@@ -812,6 +818,7 @@ var eventDocs = map[EventType]string{"account.failed": "tells room roots that an
 	"service.failed":          "says a service entered crash_loop, rolled_back or failed, once for each time it did",
 	"service.message":         "an outside message posted by a feed service on its engine socket",
 	"service.sent":            "records an outbound message queued for a feed service via service.send",
+	"session.account_changed": "records a session moving to another account of its provider: the model proxy served its request from another account than its last one, or an Antigravity switch moved every agy session",
 	"session.cleared":         "records that the owner cleared the session's conversation so its next turn starts fresh",
 	"session.closed":          "a session closing, with what it handed on",
 	"session.compacted":       "records one compaction of a quiet box before its stop, or a failed try",

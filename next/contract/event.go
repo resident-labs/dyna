@@ -79,6 +79,20 @@ type SessionProfileChanged struct {
 func (SessionProfileChanged) EventType() EventType { return "session.profile_changed" }
 func (SessionProfileChanged) isEventBody()         {}
 
+// SessionAccountChanged records a session moving to another account of its provider: the model proxy served its request from
+// another account than its last one, or an Antigravity switch moved every agy session. The labels are the accounts' when it moved;
+// Previous is empty when that account was removed meanwhile.
+type SessionAccountChanged struct {
+	Session       SessionID `json:"session"`
+	Account       AccountID `json:"account"`
+	Label         string    `json:"label"`
+	Previous      AccountID `json:"previous,omitempty"`
+	PreviousLabel string    `json:"previousLabel,omitempty"`
+}
+
+func (SessionAccountChanged) EventType() EventType { return "session.account_changed" }
+func (SessionAccountChanged) isEventBody()         {}
+
 // PostSource identifies a cross-room post's author after its room is removed.
 type PostSource struct {
 	Room        RoomID   `json:"room"`

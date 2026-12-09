@@ -122,6 +122,7 @@ const bodies: Record<string, Check> = {
   "room.deleting": object({}),
   "room.deleted": object({}),
   "session.profile_changed": object({ session: string, profile: string }),
+  "session.account_changed": object({ session: string, account: string, label: string, previous: optional(string), previousLabel: optional(string) }),
   "session.failed": object({ to: string, failures: nullable(array(object({ session: string, name: string, parent: optional(string), box: optional(boxState), cause, reason: optional(string) }))) }),
   "goal.set": object({ goal: string, session: optional(string), text: string, doneWhen: optional(string) }),
   "goal.item_changed": object({ goal: string, item: number, parent: optional(number), text: string, state: oneOf("open", "done", "dropped") }),

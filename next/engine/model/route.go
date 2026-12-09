@@ -30,14 +30,14 @@ type RouteError struct {
 // the credentials the session's room tries first whenever one is usable. Both come from the
 // store, never from the request. crew says the session's workers each keep their own account.
 func Handler(socket string, clientKey, sessionID string, allowedModels, eligibleIDs []string, pinnedID string, preferredIDs []string, crew bool, sent ...func(context.Context) error) http.Handler {
-	return handler(unixClient(socket), clientKey, sessionID, allowedModels, eligibleIDs, pinnedID, preferredIDs, crew, sent...)
+	return handler(unixClient(socket), clientKey, sessionID, allowedModels, eligibleIDs, pinnedID, preferredIDs, crew, nil, sent...)
 }
 
 func unixClient(socket string) *http.Client {
 	return &http.Client{Transport: idleTransport(socket, contract.ModelWireIdleTimeout), Timeout: 30 * time.Second}
 }
 
-func handler(client *http.Client, clientKey, sessionID string, allowedModels, eligibleIDs []string, pinnedID string, preferredIDs []string, crew bool, sent ...func(context.Context) error) http.Handler {
+func handler(client *http.Client, clientKey, sessionID string, allowedModels, eligibleIDs []string, pinnedID string, preferredIDs []string, crew bool, served Served, sent ...func(context.Context) error) http.Handler {
 	allowed := make(map[string]struct{}, len(allowedModels))
 	for _, name := range allowedModels {
 		allowed[name] = struct{}{}
@@ -46,7 +46,7 @@ func handler(client *http.Client, clientKey, sessionID string, allowedModels, el
 		_, ok := allowed[model]
 		return ok
 	}
-	return serve(client, clientKey, sessionID, boxRoutes, allow, eligibleIDs, pinnedID, preferredIDs, crew, sent...)
+	return serve(client, clientKey, sessionID, boxRoutes, allow, eligibleIDs, pinnedID, preferredIDs, crew, served, sent...)
 }
 
 // boxRoutes maps each path to its method. A box needs only what Pi sends.
@@ -56,15 +56,30 @@ var boxRoutes = map[string]string{
 	"/model/v1/responses":        http.MethodPost,
 }
 
+// Served is told the proxy credential that answered a request, with the request's affinity: the session, or the session and
+// its worker when the session's workers each keep their own account.
+type Served func(affinity, proxyID string)
+
+// selectedAuthHeader is the vendored proxy's answer naming the credential that served a Dyna request (DYNA.md), base64url
+// encoded as the eligible IDs are. It stops here: a box never sees which account served it.
+const selectedAuthHeader = "X-Dyna-Selected-Auth"
+
 // serve applies the policy every caller shares: it checks the model in a POST, then
 // replaces the caller's credentials and affinity headers with the engine's.
-func serve(client *http.Client, clientKey, affinityID string, routes map[string]string, allow func(string) bool, eligibleIDs []string, pinnedID string, preferredIDs []string, crew bool, sent ...func(context.Context) error) http.Handler {
+func serve(client *http.Client, clientKey, affinityID string, routes map[string]string, allow func(string) bool, eligibleIDs []string, pinnedID string, preferredIDs []string, crew bool, served Served, sent ...func(context.Context) error) http.Handler {
 	proxy := httputil.NewSingleHostReverseProxy(&url.URL{Scheme: "http", Host: "cliproxy"})
 	// Use the wire idle timeout, not the client's management-call timeout.
 	proxy.Transport = client.Transport
 	proxy.FlushInterval = -1
 	if affinityID != contract.LocalClient {
-		proxy.ModifyResponse = preserveModelRetryHint
+		proxy.ModifyResponse = func(resp *http.Response) error {
+			encoded := resp.Header.Get(selectedAuthHeader)
+			resp.Header.Del(selectedAuthHeader)
+			if id, err := base64.RawURLEncoding.DecodeString(encoded); err == nil && len(id) > 0 && served != nil {
+				served(resp.Request.Header.Get("X-Claude-Code-Session-Id"), string(id))
+			}
+			return preserveModelRetryHint(resp)
+		}
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		method, ok := routes[r.URL.Path]

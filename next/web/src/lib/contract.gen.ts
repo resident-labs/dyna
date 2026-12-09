@@ -365,6 +365,7 @@ export type RoomResumed = { };
 export type RoomDeleting = { };
 export type RoomDeleted = { };
 export type SessionProfileChanged = { session: SessionID; profile: ProfileName; };
+export type SessionAccountChanged = { session: SessionID; account: AccountID; label: string; previous?: AccountID; previousLabel?: string; };
 export type PostSource = { room: RoomID; roomName: RoomName; sessionName: string; };
 export type PostSent = { text: string; target: PostSource; };
 export type PostCreated = { spoken?: boolean; dataAttachment?: number | null; source?: PostSource | null; text: string; data?: JSONData; turn?: TurnID; mentions?: Array<Principal> | null; workflowStep?: string; home: Conversation; replyTo?: EventID; attachments?: Array<Attachment> | null; clientId?: string; toolCallId?: string; context?: string; hook?: SubscriptionID; };
@@ -842,6 +843,7 @@ export type EventBody =
   | { type: "service.failed"; body: ServiceFailure }
   | { type: "service.message"; body: ServiceMessage }
   | { type: "service.sent"; body: ServiceSent }
+  | { type: "session.account_changed"; body: SessionAccountChanged }
   | { type: "session.cleared"; body: SessionCleared }
   | { type: "session.closed"; body: SessionClosed }
   | { type: "session.compacted"; body: SessionCompacted }
