@@ -103,3 +103,10 @@ test("a text renders once however often and wherever it shows", () => {
   assert.deepEqual(render("no name here"), ["<p>no name here</p>\n"]);
   assert.equal(renders, 2);
 });
+
+test("raw HTML in a post shows as the text it is, so a placeholder such as <name> stays", () => {
+  assert.equal(parse('"<name> woke." when claimed'), "<p>&quot;&lt;name&gt; woke.&quot; when claimed</p>\n");
+  assert.equal(parse("a <b>bold</b> b"), "<p>a &lt;b&gt;bold&lt;/b&gt; b</p>\n");
+  assert.equal(parse("<div>\none\n</div>"), "<p>&lt;div&gt;<br>one<br>&lt;/div&gt;</p>\n");
+  assert.equal(parse("<https://a.com/x>"), '<p><a href="https://a.com/x">https://a.com/x</a></p>\n');
+});
