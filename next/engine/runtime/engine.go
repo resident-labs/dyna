@@ -417,6 +417,10 @@ func Run(ctx context.Context, cfg Config) error {
 	}()
 	shutdown.cleanup("connect tunnel", func() { stopTunnel(); <-tunnelDone })
 	sockets := api.NewSockets(apiServer, cfg.Runtime, uint32(os.Getuid()), nil)
+	sockets.RoomName = func(id contract.RoomID) contract.RoomName {
+		name, _ := st.RoomNameOf(context.Background(), id)
+		return contract.RoomName(name)
+	}
 	boxes.Sockets = sockets
 	if err := sockets.OpenOwner(); err != nil {
 		return err

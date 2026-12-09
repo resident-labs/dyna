@@ -13,7 +13,7 @@ import (
 func TestARoomRefusalNamesTheCallersRoom(t *testing.T) {
 	s, room, root, ctx := setup(t)
 	_, problem := s.SessionList(ctx, sessionCaller(root), contract.SessionListRequest{Room: "horizon"})
-	if want := `room "horizon" is not your room; yours is ` + string(room); problem == nil || problem.Code != contract.ErrForbidden || problem.Message != want {
+	if want := `room "horizon" is not your room; yours is ` + string(room) + `; omit room to use yours`; problem == nil || problem.Code != contract.ErrForbidden || problem.Message != want {
 		t.Fatalf("%+v", problem)
 	}
 }

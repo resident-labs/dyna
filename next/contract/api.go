@@ -169,7 +169,7 @@ func ReadError(body io.Reader) Error {
 
 // ForeignRoom refuses a session that names a room other than its own.
 func ForeignRoom(room, own RoomID) *Error {
-	return &Error{Code: ErrForbidden, Message: fmt.Sprintf("room %q is not your room; yours is %s", room, own)}
+	return &Error{Code: ErrForbidden, Message: fmt.Sprintf("room %q is not your room; yours is %s; omit room to use yours", room, own)}
 }
 
 type VisualSuperseded struct {

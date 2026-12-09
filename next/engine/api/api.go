@@ -848,9 +848,9 @@ func allows(access tools.Access, c Caller) bool {
 	return false
 }
 
-// pinRoom holds a session to its own room: an omitted room becomes the caller's, and any other is refused.
+// pinRoom holds a session to its own room: an omitted room or its own room name becomes the caller's, and any other is refused.
 func pinRoom(room *contract.RoomID, c Caller) *contract.Error {
-	if *room == "" {
+	if *room == "" || (c.RoomName != "" && *room == contract.RoomID(c.RoomName)) {
 		*room = c.Room
 	}
 	if *room != c.Room {
