@@ -498,3 +498,101 @@ func workflowJobsAreFlat(t *testing.T, path string) {
 		t.Fatalf("result %s", body)
 	}
 }
+
+// get_file_contents rewrites a 7-39 char hex ref to sha before calling upstream, while passing 40-char SHAs, branch names,
+// non-hex refs, and calls with an explicit sha through unchanged.
+func TestRewriteShortSHAMiddleware(t *testing.T) {
+	run := func(t *testing.T, in map[string]any) map[string]any {
+		t.Helper()
+		var got map[string]any
+		upstream := func(_ context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			if err := json.Unmarshal(req.Params.Arguments, &got); err != nil {
+				t.Fatal(err)
+			}
+			return &mcp.CallToolResult{}, nil
+		}
+		raw, _ := json.Marshal(in)
+		if _, err := rewriteShortSHA(upstream)(context.Background(), &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: "get_file_contents", Arguments: raw}}); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+
+	for name, ref := range map[string]string{
+		"7-char hex":  "deadbee",
+		"12-char hex": "deadbeef1234",
+		"39-char hex": strings.Repeat("a", 39),
+	} {
+		t.Run("rewrites "+name, func(t *testing.T) {
+			got := run(t, map[string]any{"owner": "o", "repo": "r", "path": "a.go", "ref": ref})
+			if got["sha"] != ref || got["ref"] != nil || got["path"] != "a.go" {
+				t.Fatalf("got %v", got)
+			}
+		})
+	}
+
+	for name, args := range map[string]map[string]any{
+		"40-char sha":     {"owner": "o", "repo": "r", "path": "a.go", "ref": strings.Repeat("a", 40)},
+		"branch name":     {"owner": "o", "repo": "r", "path": "a.go", "ref": "main"},
+		"non-hex ref":     {"owner": "o", "repo": "r", "path": "a.go", "ref": "nonexistent"},
+		"6-char hex":      {"owner": "o", "repo": "r", "path": "a.go", "ref": "abcdef"},
+		"sha already set": {"owner": "o", "repo": "r", "path": "a.go", "ref": "deadbeef", "sha": "1234567"},
+	} {
+		t.Run("passes through "+name, func(t *testing.T) {
+			got := run(t, args)
+			if got["ref"] != args["ref"] || got["sha"] != args["sha"] {
+				t.Fatalf("got %v, want ref=%v sha=%v", got, args["ref"], args["sha"])
+			}
+		})
+	}
+}
+
+// Through both server endpoints, get_file_contents rewrites a short commit SHA in ref to sha before calling upstream.
+func TestGetFileContentsShortSHAThroughTheServer(t *testing.T) {
+	for _, path := range paths {
+		t.Run(path, func(t *testing.T) {
+			const shortSHA = "a1b2c3d4"
+			const blobSHA = "ce013625030ba8dba906f756967f9e9ca394464a"
+			fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case r.URL.Path == "/repos/o/r/contents/a.go" && r.URL.Query().Get("ref") == shortSHA:
+					fmt.Fprint(w, `{"type":"file","encoding":"base64","size":6,"name":"a.go","path":"a.go","content":"aGVsbG8K","sha":"`+blobSHA+`"}`)
+				case r.URL.Path == "/repos/o/r/git/blobs/"+blobSHA:
+					fmt.Fprint(w, `{"sha":"`+blobSHA+`","encoding":"base64","size":6,"content":"aGVsbG8K"}`)
+				default:
+					w.WriteHeader(http.StatusNotFound)
+					fmt.Fprint(w, `{"message":"Not Found","status":"404"}`)
+				}
+			}))
+			defer fake.Close()
+			target, _ := url.Parse(fake.URL)
+			ctx := context.Background()
+			handler, err := Handler(ctx, "fixture-token", &toFake{target: target}, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			server := httptest.NewServer(handler)
+			defer server.Close()
+			session, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "test"}, nil).Connect(ctx, &mcp.StreamableClientTransport{Endpoint: server.URL + path}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer session.Close()
+			if _, err := session.ListTools(ctx, nil); err != nil {
+				t.Fatal(err)
+			}
+			result, err := session.CallTool(ctx, &mcp.CallToolParams{
+				Name:      "get_file_contents",
+				Arguments: map[string]any{"owner": "o", "repo": "r", "path": "a.go", "ref": shortSHA},
+			})
+			if err != nil || result.IsError {
+				t.Fatalf("call: err=%v text=%q", err, text(result))
+			}
+			encoded, _ := json.Marshal(result)
+			if !strings.Contains(string(encoded), "hello") {
+				t.Fatalf("result = %s, want file contents", encoded)
+			}
+		})
+	}
+}
