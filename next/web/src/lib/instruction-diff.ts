@@ -72,7 +72,9 @@ export function unifiedHunks(diff: string): DiffHunk[] {
     if (!hunk || text.startsWith("\\")) continue;
     if (text.startsWith("+")) hunk.lines.push({ kind: "add", text: text.slice(1), line: line++ });
     else if (text.startsWith("-")) hunk.lines.push({ kind: "remove", text: text.slice(1), line });
-    else hunk.lines.push({ kind: "same", text: text.slice(1), line: line++ });
+    // Blank context lines are left out, as in instructionHunks; they still count.
+    else if (text.slice(1).trim()) hunk.lines.push({ kind: "same", text: text.slice(1), line: line++ });
+    else line++;
   }
   return hunks;
 }

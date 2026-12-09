@@ -122,7 +122,7 @@
           </div>{/if}
         </li>
       {/each}{#if !allWorkers && lanes.length > 6}<li><button class="detail" type="button" onclick={() => ontoggle(`${row.key}-all`)}>Show {lanes.length - 6} more sessions</button></li>{/if}</ul>{/if}
-      <ul>{#each folds as fold (fold.key)}{@const first = fold.updates[0]}<li><Icon name="edit" size={14} /><span><PromptUpdate sections={first.body.sections ?? []} lead={`Prompt update for ${fold.sessions.length} sessions`} open={opened.has(`${row.key}-f${fold.key}`)} ontoggle={() => ontoggle(`${row.key}-f${fold.key}`)}>
+      <ul>{#each folds as fold (fold.key)}{@const first = fold.updates[0]}<li class="prompt"><Icon name="edit" size={14} /><span><PromptUpdate sections={first.body.sections ?? []} lead={`Prompt update for ${fold.sessions.length} sessions`} open={opened.has(`${row.key}-f${fold.key}`)} ontoggle={() => ontoggle(`${row.key}-f${fold.key}`)}>
         <p>Reached {fold.sessions.map(name).join(", ")}</p>
       </PromptUpdate></span><time datetime={first.at}>{formatTime(first.at)}</time></li>{/each}{#each computerSessions as session (session)}<li><Icon name="monitor" size={14} /><span>{computerUsage(session)}</span></li>{/each}{#each groups as group (group[0].type)}{@const one = said.get(group[0])}{#if one?.line}<li class:warning={one.tone === "warning"} class:failed={one.tone === "failed"} title={one.detail}><Icon name={one.tone ? "warning" : icons[one.kind] ?? "list"} size={14} />{#if group.length === 1}<span>{@render words(group[0])}</span>{:else}<button class="detail" type="button" aria-expanded={opened.has(`${row.key}-${group[0].type}`)} onclick={() => ontoggle(`${row.key}-${group[0].type}`)}>{group.length} {eventGroups[group[0].type]} <Icon name="chevron" size={14} /></button>{/if}<time datetime={group[0].at}>{formatTime(group[0].at)}</time></li>{#if group.length === 1 && group[0].type === "op.requested"}<li class="step">{@render requestDetails(group[0])}</li>{/if}{#if group.length > 1 && opened.has(`${row.key}-${group[0].type}`)}{#each group as event (event.seq)}<li class="step"><span>{@render words(event)}</span><time datetime={event.at}>{formatTime(event.at)}</time></li>{#if event.type === "op.requested"}<li class="step">{@render requestDetails(event)}</li>{/if}{/each}{/if}{/if}{/each}</ul>
     </div>{/if}
@@ -179,6 +179,15 @@
   .mark.prompt { align-items: flex-start; padding: 4px 0; }
   .mark.prompt > :global(svg) { flex: none; margin-top: 3px; }
   .mark.prompt time { margin-top: 2px; }
+  /* On a phone an open prompt update's sections take the line's whole width, under its icon and its time, and a lane
+     indents less, so a diff has room to read. */
+  @media (max-width: 700px) {
+    .prompt { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; column-gap: 8px; }
+    .prompt > span { display: contents; }
+    .prompt > span > :global(.sections) { grid-column: 1 / -1; grid-row: 2; }
+    .prompt > time { grid-column: 3; grid-row: 1; }
+    .lane-body { margin-left: 2px; padding-left: 8px; }
+  }
   /* Trouble reads in the attention color, with its sign, wherever it shows. */
   .warn { color: var(--attention); white-space: nowrap; }
   .warn :global(svg) { margin-right: 4px; vertical-align: -2px; }
