@@ -38,7 +38,7 @@
     const turns = events.some(event => (event.type === "turn.started" || event.type === "turn.ended") && event.body.session === session);
     return {
       session, turns,
-      own: events.filter(event => said.get(event)?.session === session),
+      own: events.filter(event => said.get(event)?.session === session && !folded.has(event)),
       // Turns and computer use are the lane itself; a tool error is the failed step it names, when the lane has steps.
       marks: events.filter(event => { const one = said.get(event); return one?.session === session && one.kind !== "turn" && one.kind !== "computer" && (one.kind !== "tool" || !turns) && !folded.has(event); }),
     };
