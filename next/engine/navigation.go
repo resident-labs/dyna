@@ -416,9 +416,24 @@ func (s *Service) TranscriptDigest(ctx context.Context, caller contract.Principa
 	if e != nil {
 		return contract.TranscriptDigestResponse{}, e
 	}
+	if req.Session == "" && caller.Kind == contract.PrincipalSession {
+		req.Session = string(caller.Session)
+	}
+	if req.Session == "" {
+		return contract.TranscriptDigestResponse{}, invalid("session is required (a session name or ID)")
+	}
 	limit := req.Limit
-	if limit < 0 || limit > contract.TranscriptLimitMax || req.Offset < 0 || req.Session == "" || (req.Item != "" && req.Turn == "") || (req.Turn != "" && req.Before != "") {
-		return contract.TranscriptDigestResponse{}, invalid("invalid transcript request: limit is at most 5, and item needs turn")
+	if limit < 0 || limit > contract.TranscriptLimitMax {
+		return contract.TranscriptDigestResponse{}, invalid("limit is at most 5")
+	}
+	if req.Offset < 0 {
+		return contract.TranscriptDigestResponse{}, invalid("offset must be non-negative")
+	}
+	if req.Item != "" && req.Turn == "" {
+		return contract.TranscriptDigestResponse{}, invalid("item requires turn")
+	}
+	if req.Turn != "" && req.Before != "" {
+		return contract.TranscriptDigestResponse{}, invalid("turn and before cannot both be set")
 	}
 	if limit == 0 {
 		limit = contract.TranscriptLimitDef
