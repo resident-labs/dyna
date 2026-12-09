@@ -174,7 +174,7 @@ func withHelp(help map[string]string) mcp.Middleware {
 				return result, fmt.Errorf("%w\n%s", err, help[call.Params.Name])
 			}
 			if out, ok := result.(*mcp.CallToolResult); ok && err == nil && out.IsError && len(out.Content) == 1 {
-				if text, ok := out.Content[0].(*mcp.TextContent); ok && strings.HasPrefix(text.Text, "invalid arguments") {
+				if text, ok := out.Content[0].(*mcp.TextContent); ok && (strings.HasPrefix(text.Text, "invalid arguments") || strings.Contains(text.Text, "missing required parameter") || strings.Contains(text.Text, "is required when")) {
 					copied := *out
 					copied.Content = []mcp.Content{&mcp.TextContent{Text: text.Text + "\n" + help[call.Params.Name]}}
 					return &copied, nil

@@ -117,6 +117,19 @@ func Handler(ctx context.Context, token string, reads http.RoundTripper, owns fu
 				githubwrites.Describe(grant, tool)
 			}
 			switch schema, _ := tool.InputSchema.(*jsonschema.Schema); tool.Name {
+			case "get_file_contents":
+				tools[i].AddHandlerMiddleware(func(any) inventory.ToolHandlerMiddleware { return rewriteShortSHA })
+				first, rest, ok := strings.Cut(tool.Description, "\n")
+				tool.Description = strings.TrimRight(first, ".") + ". Pass commit SHAs in sha (ref is for branches and tags)."
+				if ok && rest != "" {
+					tool.Description += "\n" + rest
+				}
+			case "get_job_logs":
+				_, rest, ok := strings.Cut(tool.Description, "\n")
+				tool.Description = "Get logs for GitHub Actions workflow jobs: pass job_id for one job, or run_id with failed_only=true for failed jobs."
+				if ok && rest != "" {
+					tool.Description += "\n" + rest
+				}
 			case "actions_list":
 				tools[i].AddHandlerMiddleware(func(any) inventory.ToolHandlerMiddleware { return flattenJobs })
 				tool.Description += "\nlist_workflow_jobs returns {total_count, jobs: [...]}; jobs is the list itself."
@@ -190,6 +203,39 @@ func Handler(ctx context.Context, token string, reads http.RoundTripper, owns fu
 		}
 		return server
 	}, &mcp.StreamableHTTPOptions{Stateless: true}), nil
+}
+
+// rewriteShortSHA wraps get_file_contents so a 7-39 char hex ref (with sha absent or empty) is passed in sha.
+// Upstream only recognizes 40-char SHAs in ref.
+func rewriteShortSHA(handle mcp.ToolHandler) mcp.ToolHandler {
+	return func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		if req != nil && req.Params != nil {
+			var args map[string]json.RawMessage
+			var sha, ref string
+			if json.Unmarshal(req.Params.Arguments, &args) == nil && (args["sha"] == nil || json.Unmarshal(args["sha"], &sha) == nil && sha == "") && json.Unmarshal(args["ref"], &ref) == nil && len(ref) >= 7 && len(ref) <= 39 {
+				hex := true
+				for i := range len(ref) {
+					c := ref[i]
+					if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+						hex = false
+						break
+					}
+				}
+				if hex {
+					args["sha"] = args["ref"]
+					delete(args, "ref")
+					if encoded, err := json.Marshal(args); err == nil {
+						params := *req.Params
+						params.Arguments = encoded
+						copied := *req
+						copied.Params = &params
+						req = &copied
+					}
+				}
+			}
+		}
+		return handle(ctx, req)
+	}
 }
 
 // flattenJobs wraps actions_list so list_workflow_jobs answers {"total_count": n, "jobs": [...]}, as GitHub's API and the

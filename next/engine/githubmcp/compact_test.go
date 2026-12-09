@@ -275,6 +275,68 @@ func TestAgyCallsAreTheFullOnes(t *testing.T) {
 			t.Errorf("%v: the refusal carries no help: %.300s", bad, message)
 		}
 	}
+	// Missing conditional/required parameters from handlers also carry help on the agy path.
+	for _, tc := range []struct {
+		tool string
+		args map[string]any
+		want string
+	}{
+		{"get_job_logs", map[string]any{"owner": "o", "repo": "r", "failed_only": true}, "run_id"},
+		{"get_job_logs", map[string]any{"owner": "o", "repo": "r", "failed_only": false}, "job_id"},
+		{"actions_list", map[string]any{"owner": "o", "repo": "r", "method": "list_workflow_jobs"}, "resource_id"},
+	} {
+		message, isErr := call(agy, tc.tool, tc.args)
+		if !isErr || !strings.Contains(message, helpSchema) || !strings.Contains(message, tc.want) {
+			t.Errorf("%s %v: want help with %q, got err=%v: %.300s", tc.tool, tc.args, tc.want, isErr, message)
+		}
+	}
+	// Unrelated GitHub errors (such as 404) do not attach help.
+	notFound, isErr := call(agy, "pull_request_read", map[string]any{"owner": "o", "repo": "r", "pullNumber": 404, "method": "get_files"})
+	if !isErr || strings.Contains(notFound, helpSchema) {
+		t.Errorf("404 error should not carry help: err=%v %.300s", isErr, notFound)
+	}
+}
+
+func TestCompactDescriptionsKeepCriticalGuidance(t *testing.T) {
+	_, agy, _ := listings(t, false)
+	tools := listed(t, agy)
+	if desc := tools["get_job_logs"].Description; !strings.Contains(desc, "job_id") || !strings.Contains(desc, "run_id") || !strings.Contains(desc, "failed_only=true") {
+		t.Errorf("get_job_logs compact description lacks mode guidance: %q", desc)
+	}
+	if desc := tools["get_file_contents"].Description; !strings.Contains(desc, "sha") || !strings.Contains(desc, "ref") {
+		t.Errorf("get_file_contents compact description lacks sha/ref guidance: %q", desc)
+	}
+}
+
+func TestWithHelpTriggers(t *testing.T) {
+	const sampleHelp = "sample_tool: full help text"
+	mw := withHelp(map[string]string{"sample_tool": sampleHelp})
+	call := func(msg string) string {
+		t.Helper()
+		next := func(context.Context, string, mcp.Request) (mcp.Result, error) {
+			return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: msg}}}, nil
+		}
+		res, err := mw(next)(context.Background(), "tools/call", &mcp.CallToolRequest{
+			Params: &mcp.CallToolParamsRaw{Name: "sample_tool"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return text(res.(*mcp.CallToolResult))
+	}
+	for _, msg := range []string{
+		"invalid arguments: bad type",
+		"missing required parameter: method",
+		"run_id is required when failed_only is true",
+		"job_id is required when failed_only is false",
+	} {
+		if got := call(msg); !strings.Contains(got, sampleHelp) {
+			t.Errorf("%q did not attach help: %q", msg, got)
+		}
+	}
+	if got := call("GET https://api.github.com/repos/o/r: 404 Not Found"); strings.Contains(got, sampleHelp) {
+		t.Errorf("404 unexpectedly attached help: %q", got)
+	}
 }
 
 // withoutShapes keeps each property's name and type and nothing under it, which is all a terse listing promises.
