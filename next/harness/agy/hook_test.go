@@ -83,8 +83,8 @@ func TestEvaluateHookInput(t *testing.T) {
 	}
 	for _, tc := range denyCases {
 		got := EvaluateHookInput([]byte(tc.input), allowed)
-		if got.Decision != "deny" || got.Reason == "" {
-			t.Errorf("%s: got %+v, want deny with reason", tc.name, got)
+		if got.Decision != "deny" || got.Reason != hookDenyReason {
+			t.Errorf("%s: got %+v, want deny with reason %q", tc.name, got, hookDenyReason)
 		}
 	}
 

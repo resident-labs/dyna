@@ -23,6 +23,12 @@ const askOwnerLine = "You cannot ask the owner questions through Antigravity's o
 // helpLine is there because agy does not show its model the tools' field descriptions: each dyna tool lists its actions and fields in its help action.
 const helpLine = "Before first using a dyna tool, call its `help` action: it lists the actions and each field."
 
+// sandboxLine tells agy that its built-in local and orchestration tools are disabled and gives the exact sandbox MCP parameter shapes.
+const sandboxLine = "Antigravity's built-in local and orchestration tools (`read_file`, `write_file`, `edit_file`, `run_command`, `manage_task`, `schedule`, `update_steps`, subagents, `swarm`, `run_workflow`) are disabled; only `search_web` and the configured MCP servers work.\n" +
+	"Use `call_mcp_tool` with `ServerName: \"sandbox\"` for files and shell (including MCP schema files and `.system_generated` output files — use `sandbox` `read`, not `read_file`):\n" +
+	"- `read`: `{path, offset?, limit?}` | `write`: `{path, content}` | `edit`: `{path, edits: [{oldText, newText}]}`\n" +
+	"- `bash`: `{command, cwd?, host?, description?, timeout?}` | `job`: `{action: \"output\"|\"stop\"|\"list\", job?}` (`job` required for `output`/`stop`)"
+
 // told is what agy has been told in prompts since its process started or its conversation was compacted (T3 adapter.ts
 // promptInstructionStates, promptRuntimeInstructions, deliveredAppContext, compactionMarkers). gen changes on a reset, so a
 // prompt that was written before it does not mark what it carried as told.
@@ -77,7 +83,7 @@ func (h *Harness) promptBlocks(t *turn, inputs []contract.TurnInput, p *process,
 	instructions := ""
 	if !slash && !steer && !state.instructions {
 		parts := slices.DeleteFunc(append([]string{h.cfg.Instructions}, h.cfg.ProjectInstructions...), func(s string) bool { return s == "" })
-		parts = append(parts, askOwnerLine, helpLine)
+		parts = append(parts, askOwnerLine, helpLine, sandboxLine)
 		instructions = "<dyna_instructions>\n" + strings.Join(parts, "\n\n") + "\n</dyna_instructions>"
 		next.instructions = true
 	}
