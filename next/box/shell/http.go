@@ -61,7 +61,7 @@ func invalid(message string) refusal {
 // when ctx ends. A command still running then goes on as a background job.
 func (s *Server) Run(ctx context.Context, run Run) (Result, error) {
 	if strings.TrimSpace(run.Command) == "" {
-		return Result{}, invalid("command is required")
+		return Result{}, invalid("command is required (fields: command, cwd, host, description, timeout)")
 	}
 	if run.Timeout < 0 || run.Timeout > maxTimeout {
 		return Result{}, invalid(fmt.Sprintf("timeout is in seconds, at most %d", maxTimeout))
@@ -127,7 +127,7 @@ func (s *Server) Job(call JobCall) (any, error) {
 		return jobs, nil
 	}
 	if call.Action != "output" && call.Action != "stop" {
-		return nil, invalid("action is output, stop or list")
+		return nil, invalid("action is output, stop or list (fields: action, job)")
 	}
 	j, ok := s.find(call.Job)
 	if !ok {
@@ -176,7 +176,7 @@ var jobID = regexp.MustCompile(`^job_[0-9a-f]{12}$`)
 func unknownJob(id contract.ShellJobID) error {
 	switch {
 	case id == "":
-		return invalid("job is required for output and stop")
+		return invalid("job is required for output and stop (fields: action, job)")
 	case !jobID.MatchString(string(id)):
 		return invalid(fmt.Sprintf("no job %q: a job ID looks like job_1f3a9c0b7d42, and job list shows the current ones", id))
 	}

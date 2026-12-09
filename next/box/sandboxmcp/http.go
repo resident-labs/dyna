@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"path/filepath"
+	"strings"
 
 	"github.com/MichaelKinsy/PiG/ai"
 	"github.com/MichaelKinsy/PiG/coding"
@@ -75,6 +76,20 @@ func (s *Server) Tools() []Tool {
 	return append([]Tool(nil), s.tools...)
 }
 
+const editShapeHint = "\nExpected: {\"path\": \"...\", \"edits\": [{\"oldText\": \"...\", \"newText\": \"...\"}]}"
+
+func withEditShapeHint(name, msg string) string {
+	if name != "edit" {
+		return msg
+	}
+	if strings.Contains(msg, "edits must contain at least one replacement") ||
+		strings.Contains(msg, "oldText must not be empty") ||
+		strings.Contains(msg, "invalid params: json: cannot unmarshal") {
+		return msg + editShapeHint
+	}
+	return msg
+}
+
 func errResult(msg string) Result {
 	return Result{Content: []Content{{Type: "text", Text: msg}}, IsError: true}
 }
@@ -86,7 +101,7 @@ func (s *Server) call(ctx context.Context, name string, args json.RawMessage) Re
 	if def, ok := s.files[name]; ok {
 		res, err := def.Execute(ctx, "", args, nil)
 		if err != nil {
-			return errResult(err.Error())
+			return errResult(withEditShapeHint(name, err.Error()))
 		}
 		parts := make([]Content, 0, len(res.Content))
 		for _, block := range res.Content {
@@ -94,7 +109,11 @@ func (s *Server) call(ctx context.Context, name string, args json.RawMessage) Re
 			case ai.ImageContent:
 				parts = append(parts, Content{Type: "image", Data: c.Data, MimeType: c.MimeType})
 			case ai.TextContent:
-				parts = append(parts, Content{Type: "text", Text: c.Text})
+				text := c.Text
+				if res.IsError {
+					text = withEditShapeHint(name, text)
+				}
+				parts = append(parts, Content{Type: "text", Text: text})
 			}
 		}
 		if len(parts) == 0 {
