@@ -125,3 +125,13 @@ func TestTranscriptLeavesOutAnUpdateOfOnlyVolatileSections(t *testing.T) {
 		t.Fatalf("seen=%d items=%+v err=%v", seen, items, err)
 	}
 }
+
+// Each diff line is masked on its own: a line ending in "key:" keeps the next line, marker and all.
+func TestAPromptDiffIsMaskedLineByLine(t *testing.T) {
+	secret := "API_KEY=" + strings.Repeat("abcd1234", 3)
+	line := contextUpdateLine(t, "cu1", "2026-11-04T12:57:59Z", "Changed section project_context:\n@@ -1,2 +1,2 @@\n Signing key:\n-/box/shared/keys/old.pem\n+"+secret, map[string]string{"project_context": "Signing key:\n" + secret + "\n"})
+	_, changes, ok := ParseContextUpdate([]byte(line))
+	if want := "@@ -1,2 +1,2 @@\n Signing key:\n-/box/shared/keys/old.pem\n+API_KEY=[masked]"; !ok || len(changes) != 1 || changes[0].Diff != want || changes[0].Added != 1 || changes[0].Removed != 1 {
+		t.Fatalf("ok=%v changes=%+v, want diff %q", ok, changes, want)
+	}
+}
