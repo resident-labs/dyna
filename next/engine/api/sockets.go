@@ -78,6 +78,7 @@ type Sockets struct {
 	runtime  string
 	uid      uint32
 	peer     PeerUID
+	RoomName func(contract.RoomID) contract.RoomName
 	owner    *socket
 	lock     *os.File
 	boxes    map[contract.BoxID]*socket
@@ -130,7 +131,11 @@ func (s *Sockets) AddBox(id contract.BoxID, session contract.SessionID, room con
 	if err != nil {
 		return err
 	}
-	caller := Caller{Principal: contract.Principal{Kind: contract.PrincipalSession, Session: session}, Box: id, Room: room}
+	var roomName contract.RoomName
+	if s.RoomName != nil {
+		roomName = s.RoomName(room)
+	}
+	caller := Caller{Principal: contract.Principal{Kind: contract.PrincipalSession, Session: session}, Box: id, Room: room, RoomName: roomName}
 	server := &http.Server{Handler: s.api.handler(caller)}
 	s.boxes[id] = &socket{server: server, listener: l}
 	go server.Serve(l)

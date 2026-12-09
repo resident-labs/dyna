@@ -77,6 +77,34 @@ func TestAnOwnersOmittedRoomStaysOmitted(t *testing.T) {
 	}
 }
 
+func TestASessionsOwnRoomName(t *testing.T) {
+	c := boxCaller()
+	c.RoomName = "itasca"
+	for _, tc := range []struct {
+		method contract.Method
+		body   string
+	}{
+		{contract.MethodEventsList, `{"room":"itasca"}`},
+		{contract.MethodSessionList, `{"room":"itasca"}`},
+		{contract.MethodSessionStart, `{"room":"itasca","name":"child","profile":"test"}`},
+	} {
+		f := &roomService{rooms: map[contract.Method]contract.RoomID{}}
+		w := request(New(f, nil).handler(c), "/v1/"+string(tc.method), tc.body)
+		if got, called := f.rooms[tc.method]; w.Code != http.StatusOK || !called || got != "room-a" {
+			t.Errorf("%s %s: status %d, room %q, want %q", tc.method, tc.body, w.Code, got, "room-a")
+		}
+	}
+	f := &roomService{rooms: map[contract.Method]contract.RoomID{}}
+	w := request(New(f, nil).handler(c), "/v1/session.list", `{"room":"horizon"}`)
+	var got contract.Error
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if want := `room "horizon" is not your room; yours is room-a; omit room to use yours`; w.Code != http.StatusForbidden || got.Message != want {
+		t.Errorf("foreign room: status %d, %q, want %q", w.Code, got.Message, want)
+	}
+}
+
 func TestAnotherRoomNamesTheCallersOwn(t *testing.T) {
 	for _, tc := range []struct {
 		method contract.Method
@@ -92,7 +120,7 @@ func TestAnotherRoomNamesTheCallersOwn(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 			t.Fatal(err)
 		}
-		if want := `room "horizon" is not your room; yours is room-a`; w.Code != http.StatusForbidden || got.Message != want {
+		if want := `room "horizon" is not your room; yours is room-a; omit room to use yours`; w.Code != http.StatusForbidden || got.Message != want {
 			t.Errorf("%s: status %d, %q", tc.method, w.Code, got.Message)
 		}
 	}
