@@ -82,7 +82,7 @@ func (h *Harness) promptBlocks(t *turn, inputs []contract.TurnInput, p *process,
 	}
 	instructions := ""
 	if !slash && !steer && !state.instructions {
-		parts := slices.DeleteFunc(append([]string{h.cfg.Instructions}, h.cfg.ProjectInstructions...), func(s string) bool { return s == "" })
+		parts := slices.DeleteFunc([]string{h.cfg.Instructions}, func(s string) bool { return s == "" })
 		parts = append(parts, askOwnerLine, helpLine, sandboxLine)
 		instructions = "<dyna_instructions>\n" + strings.Join(parts, "\n\n") + "\n</dyna_instructions>"
 		next.instructions = true
