@@ -121,6 +121,7 @@ type Service struct {
 	// transcriptMu serializes appends, so each offset check and write runs alone.
 	transcriptMu           sync.Mutex
 	toolCalls              map[contract.SessionID]map[string]seenCall // under transcriptMu
+	promptUpdates          map[contract.SessionID]promptUpdate        // under transcriptMu
 	agents                 agentRuns
 	layout                 box.Layout
 	agyOps                 agyOps

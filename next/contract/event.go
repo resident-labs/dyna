@@ -323,6 +323,39 @@ type ToolFailed struct {
 	Error   string    `json:"error"`
 }
 
+// SessionPromptUpdated records a prompt update a session's transcript shows: the sections of its prompt that changed, as the
+// model was told them. Only an update that changes a section outside VolatilePromptSections is recorded, and it lists only those.
+type SessionPromptUpdated struct {
+	Session  SessionID             `json:"session"`
+	Turn     TurnID                `json:"turn,omitempty"` // the turn the update came before, when the transcript names it
+	Sections []PromptSectionChange `json:"sections"`
+}
+
+type PromptChange string // "added" | "changed" | "removed"
+
+const (
+	PromptSectionAdded   PromptChange = "added"
+	PromptSectionChanged PromptChange = "changed"
+	PromptSectionRemoved PromptChange = "removed"
+)
+
+// PromptSectionChange is one section of a prompt update. Diff is unified hunks without file headers, as the model read them; an
+// added section is one hunk of added lines, and a removed one has none, since the model is told only its name. Added and Removed
+// count the lines of the whole diff, which an event cuts at MaxPromptDiff.
+type PromptSectionChange struct {
+	Name    string       `json:"name"`
+	Change  PromptChange `json:"change"`
+	Added   int          `json:"added"`
+	Removed int          `json:"removed"`
+	Diff    string       `json:"diff,omitempty"`
+}
+
+// MaxPromptDiff bounds a section's diff in a session.prompt_updated event and on a transcript page, cut at a line.
+const MaxPromptDiff = 8 << 10
+
+// VolatilePromptSections change on their own nearly every turn, so an update of only these records no session.prompt_updated.
+var VolatilePromptSections = []string{"dyna_time", "dyna_usage", "dyna_context", "dyna_holds", "dyna_children", "dyna_requests"}
+
 // TranscriptChanged is an owner-only live notification; it contains no transcript text.
 type TranscriptChanged struct {
 	Session SessionID `json:"session"`
@@ -538,6 +571,9 @@ func (SessionCompacted) isEventBody()         {}
 
 func (ToolFailed) EventType() EventType { return "tool.failed" }
 func (ToolFailed) isEventBody()         {}
+
+func (SessionPromptUpdated) EventType() EventType { return "session.prompt_updated" }
+func (SessionPromptUpdated) isEventBody()         {}
 
 func (TurnStarted) EventType() EventType { return "turn.started" }
 func (TurnStarted) isEventBody()         {}

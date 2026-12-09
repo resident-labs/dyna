@@ -146,12 +146,18 @@ func (h *Harness) mirrorFiles() []string {
 
 // record appends one Pi message entry to the mirror.
 func (h *Harness) record(message map[string]any) error {
+	return h.appendEntry(map[string]any{"type": "message", "message": message})
+}
+
+// appendEntry appends one Pi session entry to the mirror, with its ID and time.
+func (h *Harness) appendEntry(entry map[string]any) error {
 	h.fm.Lock()
 	path := h.mirror
 	h.entries++
-	id := strconv.FormatInt(h.nonce, 36) + "-" + strconv.FormatInt(h.entries, 36)
+	entry["id"] = strconv.FormatInt(h.nonce, 36) + "-" + strconv.FormatInt(h.entries, 36)
 	h.fm.Unlock()
-	line, err := json.Marshal(map[string]any{"type": "message", "id": id, "timestamp": time.Now().UTC().Format(time.RFC3339Nano), "message": message})
+	entry["timestamp"] = time.Now().UTC().Format(time.RFC3339Nano)
+	line, err := json.Marshal(entry)
 	if err != nil {
 		return err
 	}

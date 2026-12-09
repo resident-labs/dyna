@@ -3,14 +3,18 @@ package agy
 import (
 	"context"
 	"errors"
+	"maps"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/pmezard/go-difflib/difflib"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/harness/agy/handoff"
 	"github.com/resident-labs/dyna/harness/agy/sessiondb"
+	"github.com/resident-labs/dyna/harness/pig"
 )
 
 // slashCommand is T3's test for a message that opens a native command (ContextHandoffDelivery.ts SLASH_COMMAND): a first word with a second slash is a path.
@@ -39,20 +43,22 @@ type told struct {
 	runtime      string
 }
 
-// promptBlocks builds the blocks of a prompt as T3's resolvePromptParts does (adapter.ts:9980-10075): context entries that
-// changed as <external_KEY> blocks before the prompt; the user text, wrapped with the instructions the first time; the
-// attachments; and the runtime info after, when its text changed. A native slash command is sent as it is, with nothing
-// around it. A steer carries only the changed context entries, its text and attachments, with no instructions and no runtime
-// info (adapter.ts:10875-10899), and counts what the turn's earlier prompts offered as seen, so overlapping prompts do not
-// repeat it. It returns what to mark as told once the prompt has been answered (adapter.ts:10185-10225).
-func (h *Harness) promptBlocks(t *turn, inputs []contract.TurnInput, p *process, steer bool) (blocks []map[string]any, commit func(bool), carried bool, err error) {
+// promptBlocks builds the blocks of a prompt as T3's resolvePromptParts does (adapter.ts:9980-10075): the context entries
+// before the prompt; the user text, wrapped with the instructions the first time; the attachments; and the runtime info after,
+// when its text changed. The prompt that carries the instructions carries every context entry whole, as <external_KEY> blocks;
+// after it, the entries that changed go as one context update in PiG's words (coding/session_context_updates.go), a changed
+// entry as unified hunks, a new one whole and a removed one by name, and update is that update's mirror record. A native slash
+// command is sent as it is, with nothing around it. A steer carries only the context update, its text and attachments, with no
+// instructions and no runtime info (adapter.ts:10875-10899), and counts what the turn's earlier prompts offered as seen, so
+// overlapping prompts do not repeat it. It returns what to mark as told once the prompt has been answered (adapter.ts:10185-10225).
+func (h *Harness) promptBlocks(t *turn, inputs []contract.TurnInput, p *process, steer bool) (blocks []map[string]any, update map[string]any, commit func(bool), carried bool, err error) {
 	// The attachments are read first, so that nothing is offered until the prompt can be built.
 	var attachments []map[string]any
 	var total int64
 	for _, input := range inputs {
 		attached, err := attachmentBlocks(input.Files, p, &total)
 		if err != nil {
-			return nil, nil, false, err
+			return nil, nil, nil, false, err
 		}
 		attachments = append(attachments, attached...)
 	}
@@ -71,13 +77,38 @@ func (h *Harness) promptBlocks(t *turn, inputs []contract.TurnInput, p *process,
 		next.context[k] = v
 	}
 	sent := map[string]string{}
+	var removed []string
 	if !slash {
+		var changes []string
+		current := map[string]bool{}
 		for _, s := range h.current() {
-			if state.context[string(s.Key)] != s.Text {
-				blocks = append(blocks, map[string]any{"type": "text", "text": "<external_" + string(s.Key) + ">" + s.Text + "</external_" + string(s.Key) + ">"})
-				next.context[string(s.Key)] = s.Text
-				sent[string(s.Key)] = s.Text
+			key := string(s.Key)
+			current[key] = true
+			told, held := state.context[key]
+			switch {
+			case held && told == s.Text:
+				continue
+			case !state.instructions:
+				blocks = append(blocks, map[string]any{"type": "text", "text": "<external_" + key + ">" + s.Text + "</external_" + key + ">"})
+			case !held:
+				changes = append(changes, "New section "+key+":\n"+s.Text)
+			default:
+				changes = append(changes, "Changed section "+key+":\n"+sectionHunks(told, s.Text))
 			}
+			next.context[key] = s.Text
+			sent[key] = s.Text
+		}
+		for _, key := range slices.Sorted(maps.Keys(state.context)) {
+			if !current[key] {
+				changes = append(changes, "Removed section "+key+".")
+				delete(next.context, key)
+				removed = append(removed, key)
+			}
+		}
+		if len(changes) > 0 {
+			content := "[Context update]\n" + strings.Join(changes, "\n\n") + "\n[/Context update]"
+			blocks = append(blocks, map[string]any{"type": "text", "text": content})
+			update = map[string]any{"type": "custom_message", "customType": pig.ContextUpdateType, "content": content, "display": false, "details": map[string]any{"sections": maps.Clone(next.context)}}
 		}
 	}
 	instructions := ""
@@ -144,13 +175,52 @@ func (h *Harness) promptBlocks(t *turn, inputs []contract.TurnInput, p *process,
 					h.told.context[k] = v
 				}
 			}
+			for _, k := range removed {
+				if t.committed[k] < seq {
+					t.committed[k] = seq
+					delete(h.told.context, k)
+				}
+			}
 		}
 		h.told.instructions = h.told.instructions || next.instructions
 		if next.runtime != "" {
 			h.told.runtime = next.runtime
 		}
 	}
-	return blocks, commit, carried, nil
+	return blocks, update, commit, carried, nil
+}
+
+// sectionHunks is the change from one text of a context entry to the next as PiG words it (tools.UnifiedHunks with three
+// lines of context): unified hunks without file headers, each range as start,length, and no final newline.
+func sectionHunks(before, after string) string {
+	a, b := strings.Split(before, "\n"), strings.Split(after, "\n")
+	span := func(start, stop int) string {
+		// A range of no lines starts at the line before it.
+		if stop == start {
+			return strconv.Itoa(start) + ",0"
+		}
+		return strconv.Itoa(start+1) + "," + strconv.Itoa(stop-start)
+	}
+	var lines []string
+	for _, group := range difflib.NewMatcherWithJunk(a, b, false, nil).GetGroupedOpCodes(3) {
+		first, last := group[0], group[len(group)-1]
+		lines = append(lines, "@@ -"+span(first.I1, last.I2)+" +"+span(first.J1, last.J2)+" @@")
+		for _, op := range group {
+			if op.Tag == 'e' {
+				for _, line := range a[op.I1:op.I2] {
+					lines = append(lines, " "+line)
+				}
+				continue
+			}
+			for _, line := range a[op.I1:op.I2] {
+				lines = append(lines, "-"+line)
+			}
+			for _, line := range b[op.J1:op.J2] {
+				lines = append(lines, "+"+line)
+			}
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 // resetTold makes the next prompt carry everything again: agy's process restarted, or its conversation was compacted or is new
@@ -172,7 +242,7 @@ func (h *Harness) begin(t *turn, inputs []contract.TurnInput, started func(), st
 	h.mu.Lock()
 	p, sid := h.p, h.sessionID
 	h.mu.Unlock()
-	blocks, commit, carried, err := h.promptBlocks(t, inputs, p, steer)
+	blocks, update, commit, carried, err := h.promptBlocks(t, inputs, p, steer)
 	if err != nil {
 		h.mu.Lock()
 		t.open--
@@ -221,7 +291,12 @@ func (h *Harness) begin(t *turn, inputs []contract.TurnInput, started func(), st
 		return h.exitError("session/prompt", err, p)
 	}
 	// agy has the prompt now. A mirror that cannot be written fails the turn when the prompt ends, but does not leave it running unseen.
-	if err := h.recordInputs(inputs); err != nil {
+	// The context update goes before the inputs, as PiG writes it, so the engine starts the turn at it.
+	var recordErr error
+	if update != nil {
+		recordErr = h.appendEntry(update)
+	}
+	if err := errors.Join(recordErr, h.recordInputs(inputs)); err != nil {
 		h.mu.Lock()
 		t.err = errors.Join(t.err, err)
 		h.mu.Unlock()

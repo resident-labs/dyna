@@ -1048,6 +1048,9 @@ const (
 	TranscriptCompaction TranscriptItemKind = "compaction"
 	// TranscriptAttemptFailed stands where a model call failed and Pi dropped its message from the model's context. ErrorName is the name of the failure Pi recorded, when it recorded one.
 	TranscriptAttemptFailed TranscriptItemKind = "attempt_failed"
+	// TranscriptContext is a prompt update the model read before the turn's input: Sections lists every section it changed,
+	// volatile ones included.
+	TranscriptContext TranscriptItemKind = "context"
 )
 
 type TranscriptCallStatus string
@@ -1107,6 +1110,7 @@ type TranscriptItem struct {
 	ErrorName      string                  `json:"errorName,omitempty"` // an attempt_failed item's failure, such as SocketError
 	Attachments    []Attachment            `json:"attachments,omitempty"`
 	Image          *TranscriptImage        `json:"image,omitempty"`
+	Sections       []PromptSectionChange   `json:"sections,omitempty"` // a context item's sections
 	Posts          []TranscriptItem        `json:"posts,omitempty"`
 	PostsOmitted   int                     `json:"postsOmitted,omitempty"`
 	PostsNext      *TranscriptPostLocation `json:"postsNext,omitempty"`

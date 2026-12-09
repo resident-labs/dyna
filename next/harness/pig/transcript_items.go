@@ -57,6 +57,8 @@ func readTranscriptMode(r io.ReadSeeker, deliveries map[contract.DeliverySeq]con
 	more := false
 	calls := map[string]*TranscriptItem{}
 	var latestText *TranscriptItem
+	// update is a prompt update waiting for the input it came before, which names its turn.
+	var update *TranscriptItem
 	var turn contract.TurnID
 	var lastAt time.Time
 	// keep counts the next item and makes room for it in the page.
@@ -155,11 +157,19 @@ func readTranscriptMode(r io.ReadSeeker, deliveries map[contract.DeliverySeq]con
 				items = append(items, &item)
 			}
 		}
+		if entry.Type == "custom_message" && !history && bytes.Contains(line, []byte(`"`+ContextUpdateType+`"`)) {
+			if at, sections, ok := ParseContextUpdate(line); ok {
+				update = &TranscriptItem{TranscriptItem: contract.TranscriptItem{ID: transcriptItemID(entry.ID), Kind: contract.TranscriptContext, At: at, Sections: sections}}
+			}
+			continue
+		}
 		if entry.Type != "message" {
 			continue
 		}
 		lastAt = entry.Timestamp
 		m := entry.Message
+		before := update
+		update = nil
 		if m.Role == "user" {
 			id, _ := strconv.ParseInt(m.DeliveryID, 10, 64)
 			delivery := contract.DeliverySeq(id)
@@ -174,6 +184,19 @@ func readTranscriptMode(r io.ReadSeeker, deliveries map[contract.DeliverySeq]con
 					}
 				}
 				continue
+			}
+			if before != nil && turn != "" {
+				before.Turn = turn
+				if keep(before) {
+					if before.ID != fullItem {
+						for i := range before.Sections {
+							var cut bool
+							before.Sections[i].Diff, cut = CutPromptDiff(before.Sections[i].Diff)
+							before.More = before.More || cut
+						}
+					}
+					items = append(items, before)
+				}
 			}
 			if turn != "" && steers[delivery] {
 				item := TranscriptItem{TranscriptItem: contract.TranscriptItem{ID: "steer:" + m.DeliveryID, Turn: turn, Kind: contract.TranscriptSteer, At: entry.Timestamp}, Delivery: delivery}
