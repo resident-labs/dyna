@@ -38,11 +38,12 @@ test("groups changes with one nonblank context line on each side", () => {
   ]);
 });
 
-test("a prompt update's unified diff reads as hunks at the new text's lines", () => {
+test("a prompt update's unified diff reads as hunks at the new text's lines, without blank context", () => {
   const hunks = unifiedHunks("@@ -1,3 +1,3 @@\n # Rules\n-old\n+new\n \n@@ -9,1 +9,0 @@\n-gone\n\\ No newline at end of file");
   assert.deepEqual(hunks, [
-    { line: 1, lines: [{ kind: "same", text: "# Rules", line: 1 }, { kind: "remove", text: "old", line: 2 }, { kind: "add", text: "new", line: 2 }, { kind: "same", text: "", line: 3 }] },
+    { line: 1, lines: [{ kind: "same", text: "# Rules", line: 1 }, { kind: "remove", text: "old", line: 2 }, { kind: "add", text: "new", line: 2 }] },
     { line: 10, lines: [{ kind: "remove", text: "gone", line: 10 }] },
   ]);
+  assert.deepEqual(unifiedHunks("@@ -1,3 +1,3 @@\n \n-x\n+y").map(hunk => hunk.lines.map(item => item.line)), [[2, 2]]);
   assert.deepEqual(unifiedHunks("@@ -0,0 +1,2 @@\n+a\n+b"), [{ line: 1, lines: [{ kind: "add", text: "a", line: 1 }, { kind: "add", text: "b", line: 2 }] }]);
 });
