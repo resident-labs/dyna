@@ -28,6 +28,11 @@ const markdown = new Marked({
     if (token.type === "link" && token.tokens) token.tokens = labelImages(token.tokens);
   },
   renderer: {
+    // Raw HTML shows as the text it is. The sanitizer would drop any tag it does not know, so a placeholder such as
+    // <name> vanished from a post; agents and the owner write Markdown, not HTML. A block keeps its lines, as a paragraph does.
+    html({ text, block }: Tokens.HTML | Tokens.Tag): string {
+      return block ? `<p>${escapeHtml(text.trimEnd()).replace(/\n/g, "<br>")}</p>\n` : escapeHtml(text);
+    },
     image({ href, text }: Tokens.Image): string {
       const label = escapeHtml(text || "Image");
       if (!/^https?:\/\//i.test(href)) return label;
