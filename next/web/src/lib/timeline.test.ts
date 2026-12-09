@@ -247,7 +247,7 @@ test("an engine notice is one plain line, and a type this build does not know sa
   const failure = { to: "root", failures: [{ session: "c", name: "api-lead", cause: "model_failed" }] };
   assert.deepEqual(timelineInput(wake("checkin.due", { session: "s", children }), sessionName), { kind: "line", text: "Check-in on 1 stalled session" });
   assert.deepEqual(timelineInput(wake("session.failed", failure), sessionName), { kind: "failed", text: "api-lead failed" });
-  assert.deepEqual(timelineInput(wake("github.pr.opened", { repo: "r", number: 7, session: "c", url: "https://x/7" }), sessionName), { kind: "line", text: "api-lead opened pull request r#7", session: "c" });
+  assert.deepEqual(timelineInput(wake("github.pr.opened", { repo: "r", number: 7, session: "c", url: "https://x/7" }), sessionName), { kind: "line", text: "api-lead opened pull request r#7", session: "c", url: "https://x/7" });
   assert.deepEqual(timelineInput(wake("shell.job.ended", { session: "s", job: "j", end: { kind: "exit" }, tail: "", description: "Build" }), sessionName), { kind: "line", text: "lead's job \"Build\" finished", session: "s" });
   assert.deepEqual(timelineInput(wake("hook.due", { subscription: "ci" }), sessionName), { kind: "line", text: "A subscription is due" });
   assert.deepEqual(timelineInput(wake("hook.finished", { subscription: "ci", result: "passed", exitCode: 0 }), sessionName), { kind: "line", text: "A subscription's run passed, exit code 0" });

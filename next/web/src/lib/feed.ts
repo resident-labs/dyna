@@ -4,7 +4,7 @@ import type { JSONData, Attachment, BoxState, Card, Conversation, Event, Failure
 import type { BoxFailure } from "./status.ts";
 import type { PendingReason } from "./event.ts";
 import type { Request } from "./room.svelte.ts";
-import { causes, countOrder, notice, type NoticeKind } from "./notices.ts";
+import { causes, notice, subject, summaryOrder, wake, type Notice } from "./notices.ts";
 
 export type Row =
   | { kind: "post"; discordAuthor?: string; key: string; from: Principal; at: string; text: string; data?: JSONData; dataAttachment?: number | null; attachments: Attachment[]; first: boolean; to: Principal[]; source?: PostSource | null; target?: string; pending?: Pending }
@@ -12,7 +12,8 @@ export type Row =
   | { kind: "notice"; key: string; event: Event; resumedAt?: string }
   | { kind: "failed"; key: string; seq: number; session: string; at: string; label: "Turn failed" | "Failed" | "Could not start" | "Could not close" | "Stopped unexpectedly"; cause: string }
   | { kind: "more-failures"; key: string; failures: Extract<Row, { kind: "failed" }>[] }
-  | { kind: "work"; key: string; events: Event[]; failedSessions: string[]; until?: string }
+  // inputs are the events that woke the row's turns, as far as the window holds them.
+  | { kind: "work"; key: string; events: Event[]; inputs: Event[]; failedSessions: string[]; until?: string }
   | { kind: "request"; key: string; at: string; request: Request }
   // A workflow run that ended, which links to its page.
   | { kind: "run"; key: string; at: string; run: WorkflowEnded }
@@ -80,6 +81,7 @@ export function feedRows(events: Event[], home: Conversation, pending: Pending[]
   // first row of a day not shown yet: a day row never repeats, and its key stays unique.
   const days = new Set<string>();
   const requests = new Map<string, Extract<Row, { kind: "request" }>>();
+  const byId = new Map(events.map(event => [event.id, event]));
   const decided = new Set(events.flatMap(event => event.type === "op.decided" ? [event.body.id] : []));
   const dated = (at: string) => {
     const day = new Date(at).toDateString();
@@ -92,7 +94,7 @@ export function feedRows(events: Event[], home: Conversation, pending: Pending[]
   };
   // until is the end of a turn that answers or fails in its own row, so the work row above it still knows when the work ended.
   const flush = (until?: string) => {
-    if (work.length) { dated(work[0].at); rows.push({ kind: "work", key: `w${work[0].seq}`, events: work, failedSessions: deferred.flatMap(row => row.kind === "failed" ? [row.session] : []), ...until && { until } }); }
+    if (work.length) { dated(work[0].at); rows.push({ kind: "work", key: `w${work[0].seq}`, events: work, inputs: work.flatMap(event => event.type === "turn.started" ? (event.body.inputs ?? []).flatMap(id => byId.get(id) ?? []) : []), failedSessions: deferred.flatMap(row => row.kind === "failed" ? [row.session] : []), ...until && { until } }); }
     work = [];
     let failures = 0;
     let more: Extract<Row, { kind: "more-failures" }> | undefined;
@@ -174,13 +176,15 @@ export function feedRows(events: Event[], home: Conversation, pending: Pending[]
       if (home.kind !== "dm" || session === home.session) turns.set(event.body.turn, { session: event.body.session, at: event.at, posted: false, significant: false, events: [event] });
       continue;
     }
-    if (event.type === "shell.job.ended" || event.type === "op.requested") {
+    // A job, a request, a tool error and a compaction belong to their session's open turn, so they show in its row even
+    // when the turn's post came first, and a turn that met them keeps its row.
+    if (event.type === "shell.job.ended" || event.type === "op.requested" || event.type === "tool.failed" || event.type === "session.compacted") {
       const entry = [...turns].find(([, turn]) => turn.session === session);
       let claimed = false;
       if (entry) {
         const [id, turn] = entry;
         turn.significant = true;
-        if (event.type === "shell.job.ended" || (decided.has(event.body.id) && !retainedRequests.has(event.body.id))) {
+        if (event.type !== "op.requested" || (decided.has(event.body.id) && !retainedRequests.has(event.body.id))) {
           turn.events.push(event);
           if (event.type === "op.requested") turnRequests.set(event.body.id, id);
           claimed = true;
@@ -189,7 +193,7 @@ export function feedRows(events: Event[], home: Conversation, pending: Pending[]
       if (claimed) continue;
       // A job without an open turn stays in the work buffer below.
     }
-    if (home.kind === "dm" && session !== home.session) continue;
+    if (home.kind === "dm" && subject(event) !== home.session) continue;
     if (said.row) {
       const previous = deferred.at(-1);
       // A failed or lost box shows as a failed row with its cause in the owner's words.
@@ -376,42 +380,90 @@ export function prWords(pr: PrSummary): { label: string; tone?: "failed" | "warn
   return words;
 }
 
-// One short line per work row in the owner's terms, such as "lead-web worked for 6 min · 2 turns · 1 job" or
-// "builder-feed started · 3 sessions worked for 12 min · 4 turns"; the opened row lists each event.
-// The time runs from the first turn's start to the last turn's end in the row, in whole minutes as T3 Code's
-// "Worked for 20s"; without both ends the line says "lead-web worked · 2 turns". A DM's saved steps give the start
-// that a reloaded window lacks.
-export function workSummary(events: Event[], name: Name, until?: string, from?: string): string {
+// A part of a work row's or a lane's collapsed line; trouble carries the warning tone.
+export type SummaryPart = { text: string; tone?: "warning" };
+
+// How long work took, in whole minutes as T3 Code's "Worked for 20s".
+const took = (first: number, last: number) => {
+  const minutes = Math.round((last - first) / 60_000);
+  return minutes < 1 ? "under a minute" : minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h${minutes % 60 ? ` ${minutes % 60} min` : ""}`;
+};
+
+// Trouble comes in this order, before anything else.
+const trouble: Notice["kind"][] = ["tool", "job", "stopped", "compaction"];
+
+// The parts notices count, ranked: anything in warning tone first, then in the catalog's order. Notices with the same
+// plural count together, each thing they name once; one thing alone says its own words.
+function tally(notices: Notice[]): (SummaryPart & { rank: number })[] {
+  const groups = new Map<string, { one: string; many: string; tone: Notice["tone"]; kind: Notice["kind"]; keys: Set<string>; unnamed: number }>();
+  for (const { count, tone, kind } of notices) {
+    if (!count) continue;
+    const [one, many, amount = 1, keys = []] = count;
+    const group = groups.get(many) ?? groups.set(many, { one, many, tone, kind, keys: new Set(), unnamed: 0 }).get(many)!;
+    if (keys.length) for (const key of keys) group.keys.add(key);
+    else group.unnamed += amount;
+  }
+  return [...groups.values()].map(({ one, many, tone, kind, keys, unnamed }) => ({
+    text: keys.size + unnamed === 1 ? one : `${keys.size + unnamed} ${many}`, ...tone === "warning" && { tone }, rank: tone === "warning" ? trouble.indexOf(kind) - trouble.length : summaryOrder.indexOf(kind),
+  })).sort((a, b) => a.rank - b.rank);
+}
+
+// Words about a session said inside its own lane, which already names it: "boxes-lead compacted 308k → 71k" reads
+// "compacted 308k → 71k", "boxes-lead's job failed" reads "job failed", "boxes-lead is now on opus" reads "now on opus",
+// and "2 compactions by boxes-lead" reads "2 compactions".
+export function ownWords(text: string, who: string): string {
+  if (text.startsWith(`${who}'s `)) return text.slice(who.length + 3);
+  if (text.startsWith(`${who} is `)) return text.slice(who.length + 4);
+  if (text.startsWith(`${who} `)) return text.slice(who.length + 1);
+  for (const tail of [` by ${who}`, ` for ${who}`]) if (text.endsWith(tail)) return text.slice(0, -tail.length);
+  return text;
+}
+
+// A collapsed work row's line in at most three parts, problems first: tool errors, failed jobs and stopped turns in
+// warning tone, then how the agents were steered (compaction, model changes, box restarts, jobs left running), then who
+// worked and for how long, such as "lead-web worked for 6 min", which always shows, then other activity. When nothing stands out it reads
+// "lead-web worked for 6 min · 1 job". The time runs from the first turn's start to the last turn's end in the row;
+// without both ends the line says "lead-web worked". A DM's saved steps give the start that a reloaded window lacks.
+export function workParts(events: Event[], name: Name, until?: string, from?: string): SummaryPart[] {
   const notices = events.flatMap(event => notice(event, { name }) ?? []);
   // One event that is not a turn's says its own line; a job and a computer open to more.
   const [only] = notices;
-  if (notices.length === 1 && !until && only.kind !== "turn" && only.kind !== "stopped" && only.kind !== "job" && only.kind !== "computer") return only.line || "Activity";
+  if (notices.length === 1 && !until && only.kind !== "turn" && only.kind !== "stopped" && only.kind !== "background" && only.kind !== "job" && only.kind !== "computer") return [{ text: only.line || "Activity", ...only.tone === "warning" && { tone: only.tone } }];
   const turns = new Set<string>();
   let first = Infinity, last = -Infinity;
   for (const event of events) {
     if (event.type === "turn.started") { turns.add(event.body.session); first = Math.min(first, Date.parse(event.at)); }
     if (event.type === "turn.ended") { turns.add(event.body.session); last = Math.max(last, Date.parse(event.at)); }
   }
-  const counts = new Map<string, { kind: NoticeKind; words: [string, string]; n: number }>();
-  for (const { kind, count: words } of notices) {
-    if (!words) continue;
-    const counted = counts.get(words[0]);
-    if (counted) counted.n++;
-    else counts.set(words[0], { kind, words, n: 1 });
-  }
   if (until) last = Math.max(last, Date.parse(until));
   if (from) first = Math.min(first, Date.parse(from));
-  const minutes = Math.round((last - first) / 60_000);
-  const took = minutes < 1 ? "under a minute" : minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h${minutes % 60 ? ` ${minutes % 60} min` : ""}`;
   const sessions = [...turns];
   const named = sessions.slice(0, 3).map(name);
   const names = named.length < 2 ? named[0] : named.length === 2 ? named.join(" and ") : `${named.slice(0, -1).join(", ")} and ${named.at(-1)}`;
   const workers = sessions.length > 3 ? `${named.join(", ")} and ${sessions.length - 3} more` : names;
-  const parts = [
-    ...sessions.length ? [`${workers} worked${sessions.length === 1 && last >= first ? ` for ${took}` : ""}`] : [],
-    ...[...counts.values()].sort((a, b) => countOrder.indexOf(a.kind) - countOrder.indexOf(b.kind)).map(({ words, n }) => `${n} ${words[n === 1 ? 0 : 1]}`),
-  ].slice(0, 4);
-  return parts.join(" · ") || notices.map(notice => notice.line).find(Boolean) || "Activity";
+  const worked = sessions.length ? [{ text: `${workers} worked${sessions.length === 1 && last >= first ? ` for ${took(first, last)}` : ""}`, rank: summaryOrder.indexOf("feed") - 0.5 }] : [];
+  // Who worked always shows, so the line names the sessions its trouble is about.
+  const parts = [...tally(notices).slice(0, 3 - worked.length), ...worked].sort((a, b) => a.rank - b.rank).map(({ rank: _, ...part }) => part);
+  return parts.length ? parts : [{ text: notices.map(notice => notice.line).find(Boolean) || "Activity" }];
+}
+export const workSummary = (events: Event[], name: Name, until?: string, from?: string): string => workParts(events, name, until, from).map(part => part.text).join(" · ");
+
+// A lane's header in an opened work row: what woke the session, for how long it worked, and what its notices count,
+// such as "boxes-lead woke on root's post · 4 min · 1 turn stopped". own is the events the row's notices say are about
+// the session. A session with no turn in the row, such as one that compacted after its turn ended, is named by its
+// notices alone: "boxes-lead · compacted 147k → 56k".
+export function laneParts(session: string, own: Event[], inputs: Event[], name: Name): SummaryPart[] {
+  const starts = own.flatMap(event => event.type === "turn.started" ? [event] : []);
+  const ends = own.flatMap(event => event.type === "turn.ended" ? [event] : []);
+  const woke = (starts[0]?.body.inputs ?? []).flatMap(id => inputs.find(input => input.id === id) ?? []);
+  const header = `${name(session)}${woke.length ? ` woke on ${wake(woke, { name })}` : starts.length ? " woke" : ends.length ? " worked" : ""}`;
+  const turns = Math.max(starts.length, ends.length);
+  return [
+    { text: header },
+    ...turns > 1 ? [{ text: `${turns} turns` }] : [],
+    ...starts.length && ends.length ? [{ text: took(Date.parse(starts[0].at), Date.parse(ends[ends.length - 1].at)) }] : [],
+    ...tally(own.flatMap(event => notice(event, { name }) ?? [])).slice(0, 3).map(({ rank: _, text, ...part }) => ({ ...part, text: ownWords(text, name(session)) })),
+  ];
 }
 
 // Whether a work row has nothing to open: one event, which its summary already says. A request opens to its details and

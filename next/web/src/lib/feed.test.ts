@@ -124,7 +124,7 @@ test("groups work, stopped turns and failures without letting dividers split the
   ], { kind: "feed" });
   assert.deepEqual(rows.map(row => row.kind), ["work", "notice", "failed", "post"]);
   const work = rows[0];
-  assert.equal(work.kind === "work" && workSummary(work.events, id => id), "l worked · 1 turn stopped");
+  assert.equal(work.kind === "work" && workSummary(work.events, id => id), "1 turn stopped · l worked");
 });
 
 test("places completed work after the last post and suppresses short quiet turns", () => {
@@ -351,10 +351,12 @@ test("a restart warning remains visible beside other work in a session DM", () =
   assert.deepEqual(feedRows([started, notice], { kind: "dm", session: "l" }, [], 1).map(row => row.kind), ["notice"]);
 });
 
-test("an image update keeps the volume, so it shows no restart warning", () => {
+test("an image update keeps the volume, so it shows no restart warning, only a line in the work", () => {
   const notice = decodeEvent(event(2, { type: "session.restarted", body: { session: "l", imageUpdated: true } }));
   assert.ok(notice);
-  assert.deepEqual(feedRows([notice], { kind: "dm", session: "l" }, [], 1), []);
+  const rows = feedRows([notice], { kind: "dm", session: "l" }, [], 1);
+  assert.deepEqual(rows.map(row => row.kind), ["work"]);
+  assert.equal(rows[0].kind === "work" && workSummary(rows[0].events, id => names[id] ?? id), "lead-web's box restarted on a new image");
 });
 
 test("an image that failed to load becomes a file card, and the others stay thumbnails", () => {
@@ -458,13 +460,13 @@ test("work that started before midnight and ends after a later post adds no seco
   assert.equal(new Set(keys).size, keys.length, keys.join(" "));
 });
 
-test("a digest is one feed row naming its count; failed tool calls get none of their own", () => {
+test("a digest is one feed row naming its count; failed tool calls fold into work", () => {
   const engine = { kind: "engine" } as const;
   const digest = event(1, { type: "hook.digest", body: { subscription: "sub_a", events: ["one", "two"], more: 3 } }, engine);
   const failed = event(2, { type: "tool.failed", body: { session: "s", tool: "read", error: "gone" } }, engine);
   const rows = feedRows([digest, failed], { kind: "feed" });
   assert.deepEqual(rows.flatMap(row => row.kind === "notice" ? [line(row.event, id => id)] : []), ["Digest of 5 events from a subscription"]);
-  assert.equal(rows.length, 1);
+  assert.deepEqual(rows.map(row => row.kind), ["work", "notice"]);
   assert.deepEqual(feedRows([digest], { kind: "dm", session: "s" }), []);
 });
 

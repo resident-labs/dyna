@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Snippet } from "svelte";
   import Icon, { type IconName } from "./Icon.svelte";
   import StatusPill from "./StatusPill.svelte";
   import { count } from "../feed.ts";
@@ -9,15 +10,28 @@
   // A past turn's steps, as in v1's timeline: an icon for what each step did, its target and time, and its output on
   // expand. A failed step opens by itself. Long lists show the last steps first, and the earlier ones open in place.
   // A toggled step differs from its default, so `opened` keeps one set of keys however a step starts.
-  let { steps, truncated, id, opened, ontoggle, session, onmedia }: {
+  // Marks are lines from outside the transcript, such as a compaction or a finished job, each drawn by mark before the
+  // first shown step that began after it, so they read in time order with the steps.
+  let { steps, truncated, id, opened, ontoggle, session, onmedia, marks = [], mark }: {
     steps: TranscriptStep[]; truncated: boolean; id: string; opened: ReadonlySet<string>; ontoggle: (key: string) => void;
-    session: string; onmedia: (row: MediaRow) => void;
+    session: string; onmedia: (row: MediaRow) => void; marks?: { at: string; key: string }[]; mark?: Snippet<[string]>;
   } = $props();
   const shown = 8;
   const icons: Record<StepKind, IconName> = { read: "file", edit: "edit", write: "write", search: "search", list: "list", run: "terminal", fetch: "globe", advisor: "chat", tool: "tool" };
   let all = $derived(opened.has(`${id}/all`));
   let hidden = $derived(Math.max(0, steps.length - shown));
   let hiddenFailures = $derived(steps.slice(0, hidden).filter(step => step.failed).length);
+  // The marks before each shown step, by its index, and those after the last. Marks among hidden steps come before the
+  // first shown one.
+  let placed = $derived.by(() => {
+    const first = all ? 0 : hidden, before = new Map<number, string[]>(), after: string[] = [];
+    for (const { at, key } of marks) {
+      const index = steps.findIndex((step, i) => i >= first && Date.parse(step.started) > Date.parse(at));
+      if (index < 0) after.push(key);
+      else before.set(index, [...before.get(index) ?? [], key]);
+    }
+    return { before, after };
+  });
 </script>
 
 {#if hidden}<button type="button" class="earlier" aria-expanded={all} onclick={() => ontoggle(`${id}/all`)}>
@@ -27,6 +41,7 @@
 <ol aria-label={count(steps.length, "step")}>
   {#each steps as step, i (i)}
     {#if all || i >= hidden}
+      {#if mark}{#each placed.before.get(i) ?? [] as key (key)}<li class="mark">{@render mark(key)}</li>{/each}{/if}
       {@const key = `${id}/${i}`}
       {@const title = stepTitle(step)}
       {@const time = stepTime(step)}
@@ -55,11 +70,13 @@
       </li>
     {/if}
   {/each}
+  {#if mark}{#each placed.after as key (key)}<li class="mark">{@render mark(key)}</li>{/each}{/if}
 </ol>
 {#if truncated}<p class="unavailable">Some step details are not available.</p>{/if}
 
 <style>
   .unavailable { margin: 0; padding: 4px 0; }
+  .mark { display: block; min-width: 0; }
   ol { margin: 0; padding: 0; list-style: none; width: 100%; min-width: 0; }
   button { all: unset; box-sizing: border-box; cursor: pointer; border-radius: 6px; }
   button:hover { background: var(--hover); color: var(--text); }
