@@ -123,3 +123,38 @@ func TestRootCrossRoomPostByName(t *testing.T) {
 		t.Fatalf("unknown room: %+v", problem)
 	}
 }
+
+func TestRootCrossRoomPostOmitsMentionsDefaultsToRoot(t *testing.T) {
+	s, source, root, ctx := setupRoot(t)
+	owner := contract.Principal{Kind: contract.PrincipalOwner}
+	other, problem := s.RoomCreate(ctx, owner, contract.RoomCreateRequest{Name: "other", RootProfile: "test"})
+	if problem != nil {
+		t.Fatal(problem)
+	}
+	tree, err := s.store.RoomTree(ctx, other.Room)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := tree.Root()
+	caller := contract.Principal{Kind: contract.PrincipalSession, Session: root}
+	sent, problem := s.Post(ctx, caller, contract.PostRequest{Room: "other", Text: "hello without mentions"})
+	if problem != nil {
+		t.Fatalf("omitted mentions: %v", problem)
+	}
+	events, err := s.store.Events(ctx, other.Room, sent.Seq-1, 10, []contract.EventType{"post.created"})
+	if err != nil || len(events) != 1 {
+		t.Fatalf("events: %v %v", events, err)
+	}
+	post := events[0].Body.(contract.PostCreated)
+	if post.Source == nil || post.Source.Room != source || len(post.Mentions) != 1 || post.Mentions[0].Session != target {
+		t.Fatalf("post: %+v", post)
+	}
+	var wake bool
+	if err := s.store.Read().QueryRowContext(ctx, "SELECT wake FROM deliveries WHERE seq=? AND to_id=?", sent.Seq, target).Scan(&wake); err != nil || !wake {
+		t.Fatalf("delivery to target root: wake=%v err=%v", wake, err)
+	}
+	// Non-root mentions are still rejected.
+	if _, problem = s.Post(ctx, caller, contract.PostRequest{Room: "other", Text: "hello", Mentions: []string{"parent"}}); problem == nil || problem.Code != contract.ErrForbidden {
+		t.Fatalf("non-root mention: %+v", problem)
+	}
+}

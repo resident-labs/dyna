@@ -86,6 +86,9 @@ func (s *Service) Post(ctx context.Context, caller contract.Principal, req contr
 			if len(req.Attachments) != 0 || len(req.Data) != 0 {
 				return contract.PostResponse{}, &contract.Error{Code: contract.ErrCrossRoomAttachment, Message: "cross-room posts cannot carry attachments"}
 			}
+			if len(req.Mentions) == 0 {
+				req.Mentions = []string{"root"}
+			}
 			if strings.TrimSpace(req.Text) == "" || len(req.Mentions) != 1 || (req.Mentions[0] != "root" && req.Mentions[0] != "@root") || req.Home.Session != "" || (req.Home.Kind != "" && req.Home.Kind != contract.ConversationFeed) || req.ReplyTo != "" || req.VisualUpdate != "" || req.VisualReply != "" || req.Forward != "" {
 				return contract.PostResponse{}, &contract.Error{Code: contract.ErrForbidden, Message: "a post to another room takes text and mentions [\"root\"] only: no home, reply, visual or forward"}
 			}
@@ -223,7 +226,7 @@ func (s *Service) Post(ctx context.Context, caller contract.Principal, req contr
 		}
 		surface = contract.SurfaceDM
 	} else if req.Home.Kind != contract.ConversationFeed || req.Home.Session != "" {
-		return contract.PostResponse{}, invalid("invalid conversation")
+		return contract.PostResponse{}, invalid(`invalid home: omit home and use mentions to message another session; home accepts only {kind: "feed"} or your own {kind: "dm"}`)
 	}
 	tree, err := s.store.RoomTree(ctx, req.Room)
 	if err != nil {

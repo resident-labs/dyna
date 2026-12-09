@@ -228,3 +228,19 @@ func TestASteerIsFramedForTheTurnItJoins(t *testing.T) {
 		}
 	}
 }
+
+func TestPostInvalidHomeMessage(t *testing.T) {
+	s, room, worker, ctx := setup(t)
+	_, problem := s.Post(ctx, boxCaller(worker), contract.PostRequest{
+		Room: room,
+		Text: "hi",
+		Home: contract.Conversation{Kind: "session", Session: worker},
+	})
+	if problem == nil || problem.Code != contract.ErrInvalid {
+		t.Fatalf("error = %+v, want ErrInvalid", problem)
+	}
+	want := `invalid home: omit home and use mentions to message another session; home accepts only {kind: "feed"} or your own {kind: "dm"}`
+	if problem.Message != want {
+		t.Fatalf("message = %q, want %q", problem.Message, want)
+	}
+}
