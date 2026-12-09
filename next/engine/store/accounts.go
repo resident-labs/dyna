@@ -58,6 +58,23 @@ func (s *Store) AccountProxyID(ctx context.Context, id contract.AccountID) (stri
 	return proxyID, err
 }
 
+// ProxyAccount is the account bound to a proxy credential.
+type ProxyAccount struct {
+	ID       contract.AccountID
+	Label    string
+	Provider contract.AccountProvider
+}
+
+// AccountOfProxyID is the account bound to a proxy credential.
+func (s *Store) AccountOfProxyID(ctx context.Context, proxyID string) (ProxyAccount, error) {
+	var account ProxyAccount
+	err := s.read.QueryRowContext(ctx, "SELECT id,label,provider FROM accounts WHERE proxy_id=?", proxyID).Scan(&account.ID, &account.Label, &account.Provider)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ProxyAccount{}, ErrNotFound
+	}
+	return account, err
+}
+
 // RemoveAccount deletes a row after its proxy credential is gone.
 func (s *Store) RemoveAccount(ctx context.Context, id contract.AccountID) error {
 	return s.Write(ctx, func(tx *sql.Tx) error {

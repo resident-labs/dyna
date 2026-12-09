@@ -644,3 +644,42 @@ func TestNoTokenTextReachesAnEventOrAResponse(t *testing.T) {
 func mainToken(l box.Layout) string {
 	return filepath.Join(l.HostAgyAccount(), "antigravity-acp", "antigravity-oauth-token")
 }
+
+// A finished switch tells the feed of every open agy session that it is on the new account.
+func TestUseRecordsEachAgySessionMoving(t *testing.T) {
+	r := newUseRig(t)
+	sqlExec(t, r.st, `INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r','r',0,0,0);
+ INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES('a','r','a','p','open','',0),('b','r','b','p','open','',0),('c','r','c','p','open','',0);
+ INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at,harness) VALUES('ba','a','','agent','ready','','',0,0,'agy'),('bb','b','','agent','ready','','',0,0,'agy'),('bc','c','','agent','ready','','',0,0,'pig')`)
+	if _, problem := r.use("New"); problem != nil {
+		t.Fatal(problem)
+	}
+	events, err := r.st.Events(r.ctx, "r", 0, 100, []contract.EventType{"session.account_changed"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 2 {
+		t.Fatalf("events = %+v", events)
+	}
+	for i, session := range []contract.SessionID{"a", "b"} {
+		want := contract.SessionAccountChanged{Session: session, Account: r.new, Label: "New", Previous: r.old, PreviousLabel: "Old"}
+		if events[i].Body != want {
+			t.Fatalf("event %d = %+v, want %+v", i, events[i].Body, want)
+		}
+	}
+}
+
+// A held switch that goes back to the active account moved nobody, so it records nothing.
+func TestAHeldSwitchBackToTheActiveAccountRecordsNoMove(t *testing.T) {
+	r := newUseRig(t)
+	sqlExec(t, r.st, `INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r','r',0,0,0);
+ INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES('a','r','a','p','open','',0);
+ INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at,harness) VALUES('ba','a','','agent','ready','','',0,0,'agy')`)
+	sqlExec(t, r.st, "UPDATE agy_account SET held=1,target=?", r.old)
+	if _, problem := r.use("Old"); problem != nil {
+		t.Fatal(problem)
+	}
+	if n := rows(t, r.st, "SELECT COUNT(*) FROM events WHERE type='session.account_changed'"); n != 0 {
+		t.Fatalf("%d moves recorded", n)
+	}
+}

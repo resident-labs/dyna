@@ -141,6 +141,20 @@ func (s *Store) ActivateAgyAccount(ctx context.Context, id contract.AccountID) e
 	})
 }
 
+// AgySession is an open session on an agy box.
+type AgySession struct {
+	ID   contract.SessionID
+	Room contract.RoomID
+}
+
+// OpenAgySessions are the open sessions on agy boxes: the sessions an Antigravity switch moves.
+func (s *Store) OpenAgySessions(ctx context.Context) ([]AgySession, error) {
+	return queryAll(ctx, s.read, func(rows scanner) (session AgySession, err error) {
+		err = rows.Scan(&session.ID, &session.Room)
+		return
+	}, "SELECT s.id,s.room FROM sessions s JOIN boxes b ON b.session=s.id WHERE s.state='open' AND s.closed_at IS NULL AND b.harness=? ORDER BY s.id", contract.HarnessAgy)
+}
+
 // AgyRunningTurns counts the turns that are open on agy boxes.
 func (s *Store) AgyRunningTurns(ctx context.Context) (n int, err error) {
 	err = s.read.QueryRowContext(ctx, "SELECT COUNT(*) FROM turns t JOIN boxes b ON b.session=t.session WHERE t.ended_at IS NULL AND b.harness=?", contract.HarnessAgy).Scan(&n)

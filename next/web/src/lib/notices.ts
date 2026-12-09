@@ -39,10 +39,10 @@ export type Notice = {
 
 // The order a collapsed work row tells its parts in, after anything in warning tone: how the agents are being steered,
 // then activity. The row's "worked" part goes before activity.
-export const summaryOrder: NoticeKind[] = ["tool", "stopped", "compaction", "prompt", "profile", "restart", "feed", "sent", "job", "background", "image", "pr", "pr-update", "decision", "started", "closed", "memory"];
+export const summaryOrder: NoticeKind[] = ["tool", "stopped", "compaction", "prompt", "profile", "account", "restart", "feed", "sent", "job", "background", "image", "pr", "pr-update", "decision", "started", "closed", "memory"];
 
 // The kinds of notice that tell what one session went through, so the session gets a lane of its own in a work row.
-export const laneKinds = new Set<NoticeKind>(["turn", "stopped", "background", "job", "tool", "compaction", "profile", "restart", "computer"]);
+export const laneKinds = new Set<NoticeKind>(["turn", "stopped", "background", "job", "tool", "compaction", "profile", "account", "restart", "computer"]);
 
 export type NoticeContext = { name: (session: string) => string };
 
@@ -172,10 +172,14 @@ export function notice(event: Event, { name }: NoticeContext): Notice | undefine
     }
     case "session.moved": return say("session", `${name(event.body.session)} moved under ${name(event.body.newParent)}`);
     case "session.cleared": return say("session", `Cleared ${name(event.body.session)}'s conversation`, { row: true });
-    // The engine records a profile change for the room, but it is about one session, whose lane shows it.
+    // The engine records a profile or account change for the room, but it is about one session, whose lane shows it.
     case "session.profile_changed": {
       const line = `${name(event.body.session)} is now on ${event.body.profile}`;
       return say("profile", line, { session: event.body.session, count: [line, `model changes for ${name(event.body.session)}`] });
+    }
+    case "session.account_changed": {
+      const line = `${name(event.body.session)} switched to ${event.body.label}`;
+      return say("account", line, { session: event.body.session, count: [line, `account switches for ${name(event.body.session)}`] });
     }
     case "session.failed": return say("session", `${event.body.failures?.map(failure => failure.name).join(", ") || "A session"} failed`, { ...quiet, tone: "failed" });
     case "computer.changed": return say("computer", `${name(event.body.session)} ${event.body.to === "running" ? "opened" : "closed"} its computer`);

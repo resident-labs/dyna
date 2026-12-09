@@ -52,6 +52,8 @@ test("the catalog says which events the feed shows and which stand in their own 
   assert.deepEqual(shown({ type: "session.profile_changed", body: { session: "ses_01WORKER", profile: "opus" } }), { feed: true, row: false });
   assert.deepEqual(shown({ type: "tool.failed", body: { session: "ses_01WORKER", tool: "bash", error: "exit 1" } }), { feed: true, row: false });
   assert.deepEqual(shown({ type: "shell.job.running", body: { session: "ses_01WORKER", job: "j", ranMinutes: 5, tail: "" } }), { feed: false, row: false });
+  assert.deepEqual(shown({ type: "session.account_changed", body: { session: "ses_01WORKER", account: "acc_b", label: "Claude 2", previous: "acc_a", previousLabel: "Claude 1" } }), { feed: true, row: false });
+  assert.equal(notice(event({ type: "session.account_changed", body: { session: "ses_01WORKER", account: "acc_b", label: "Claude 2" } }), { name })?.line, "api-worker switched to Claude 2");
   assert.equal(shown({ type: "conversation.read", body: { room: "r", conversation: { kind: "feed" }, seq: 1 } }), undefined);
   // A replaced box's row and its words come from the same notice.
   const replaced = event({ type: "session.restarted", body: { session: "ses_01WORKER" } });

@@ -515,3 +515,10 @@ test("service.message and service.sent fold into the room feed work row with con
   assert.equal(workSummary(work.events, id => names[id] ?? id), "lead-web worked for 1 min · 1 feed message · 1 sent to feed");
   assert.equal(workIsBare([incoming], id => id), true);
 });
+
+test("an account switch reaches the collapsed line beside a model change", () => {
+  const moved = decodeEvent(event(1, { type: "session.account_changed", body: { session: "builder", account: "acc_b", label: "Claude 2", previous: "acc_a", previousLabel: "Claude 1" } }));
+  const profile = decodeEvent(event(2, { type: "session.profile_changed", body: { session: "builder", profile: "opus" } }));
+  assert.ok(moved && profile);
+  assert.equal(workSummary([moved, profile], id => id), "builder is now on opus · builder switched to Claude 2");
+});

@@ -161,3 +161,5 @@ d=$(mktemp -d) && mkdir "$d/upstream" "$d/vendored" && git archive 250d598175db6
 ```
 
 The subtree squash commit that `git subtree add` created names the upstream commit in its message. Its tree equals the upstream commit's tree.
+
+- Selected credential header: 104 product lines added, plus a 61-line test. A request carrying Dyna's eligibility header is answered with `X-Dyna-Selected-Auth`, the base64url ID of the credential that served it, set just before the response headers commit, as upstream's `X-CPA-TRACE-ID` is; `engine/model`'s route reads and strips it, so the feed shows when a session moves to another account. Upstream's trace header carries only the credential's index, which the engine does not keep. Requests without Dyna's header are answered as upstream answers them.
