@@ -3,6 +3,7 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	_ "embed"
 	"encoding/json"
@@ -51,15 +52,12 @@ type boxHarness interface {
 func crewInstructions(core string, schema json.RawMessage, tree, main string) string {
 	text := core + "\n\n# Your role: workflow worker\n\nYou are a worker spawned by a workflow script. Use the tools available to complete the task.\n\n"
 	if len(schema) > 0 {
-		text += `Return your answer by calling StructuredOutput once, with the result matching the schema below: the script reads only that call, not a text response or a post. If the result does not validate, the tool error says why; call it again with a corrected one. A successful call ends the turn.
-
-Result schema:
-` + string(schema) + "\n"
+		text += schemaInstructions(schema)
 	} else {
 		text += `Your final text is returned verbatim to the calling script as its return value, and no person reads it, so it is the literal result (data, JSON or text) with no confirmation such as "Done."; asked for JSON, give the raw JSON alone, without fences or prose. A post does not reach the script.
 `
 	}
-	const jobs = " Nothing wakes a worker, and ending your turn ends the step. So wait for a job inside the turn with job output, despite the rule above."
+	const jobs = " Nothing wakes a worker, and ending your turn ends the step. So wait for a job inside the turn with job output, which waits until the job ends, despite the rule above."
 	if tree == "" {
 		return text + "\n---\nOther workers share this box and this working tree: stay within the work your prompt gives you." + jobs + "\n"
 	}
@@ -223,7 +221,7 @@ func Run(ctx context.Context) error {
 			if schema != nil {
 				c.ResultTool = structuredOutput(schema)
 			}
-			c.Extensions = []extension.InlineExtension{dynaext.Extension(dynaext.Config{Dir: dir, Shell: jobs, Dyna: dynaTools})}
+			c.Extensions = []extension.InlineExtension{dynaext.Extension(dynaext.Config{Dir: dir, Shell: jobs, Dyna: dynaTools, Worker: true})}
 			return pig.Open(ctx, c)
 		}
 		config := CrewConfig{Workflow: *hello.Workflow, Engine: client, Open: open, Transcript: transcript, Workdir: workdir, Sessions: sessions, State: piDir}
@@ -303,8 +301,27 @@ func Run(ctx context.Context) error {
 				return "Your parent's conversation is the file " + sessionFiles()[0] + ": it holds everything its agent has done and been asked, and you can read it.\n\nThe state of its working repository " + workdir + ":\n" + gitBlock(ctx, workdir)
 			},
 			Open: func(ctx context.Context, turn contract.AgentTurn, dir string, toolCall func()) (agentSession, error) {
-				return openAgent(ctx, piDir, workdir, hello.WorkerInstructions, Models(hello.TextOnlyModels...), func(text string) { go notice(text) }, turn, dir, toolCall)
+				models := Models(hello.TextOnlyModels...)
+				if turn.Run != "" {
+					// Each workflow agent keeps an account of its own, as a crew's workers do.
+					models = WorkerModels(agentKey(turn), hello.TextOnlyModels...)
+				}
+				return openAgent(ctx, piDir, workdir, hello.WorkerInstructions, models, func(text string) { go notice(text) }, func(ctx context.Context, id contract.AgentID, text string, paths []string) error {
+					req := contract.AgentPostRequest{ID: id, Text: text}
+					for _, path := range paths {
+						if !filepath.IsAbs(path) {
+							path = filepath.Join(cmp.Or(turn.Dir, workdir), path)
+						}
+						attachment, err := post.UploadHTTP(ctx, client.http, "", path)
+						if err != nil {
+							return err
+						}
+						req.Attachments = append(req.Attachments, attachment)
+					}
+					return client.AgentPost(ctx, req)
+				}, turn, dir, toolCall)
 			},
+			Slots: hello.AgentSlots,
 		})
 		files = func() []string { return append(sessionFiles(), agents.Files()...) }
 	}

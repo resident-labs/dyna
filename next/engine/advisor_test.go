@@ -532,3 +532,36 @@ func TestARoomSettingTakesTheRoomsNameOrID(t *testing.T) {
 		t.Fatalf("an unknown room: %v", e)
 	}
 }
+
+// An in-box agent's post reaches the session whose box it runs in as an input that starts its next turn. No other session may
+// post for the agent.
+func TestAnAgentsPostWakesItsParent(t *testing.T) {
+	r := newAdvisorRig(t)
+	turn := r.ask(r.ctx, "call_1")
+	r.boxEnds(turn.ID, contract.TurnCompleted, "use the shared cache")
+	if got := r.result(); got.problem != nil {
+		t.Fatal(got.problem)
+	}
+	r.end(r.root, r.turnID, contract.TurnCompleted, "", "done")
+	if _, e := r.s.AgentPost(r.ctx, asSession(r.lead), contract.AgentPostRequest{ID: turn.ID, Text: "forged"}); e == nil {
+		t.Fatal("another session posted for the agent")
+	}
+	if _, e := r.s.AgentPost(r.ctx, asSession(r.root), contract.AgentPostRequest{ID: turn.ID, Text: "one more thing: the cache is the slow part"}); e != nil {
+		t.Fatal(e)
+	}
+	r.begin(r.root)
+}
+
+// An agent's post may attach only files that are in its room.
+func TestAnAgentsPostChecksItsFiles(t *testing.T) {
+	r := newAdvisorRig(t)
+	turn := r.ask(r.ctx, "call_1")
+	if _, e := r.s.AgentPost(r.ctx, asSession(r.root), contract.AgentPostRequest{ID: turn.ID, Text: "see this", Attachments: []contract.Attachment{{SHA256: strings.Repeat("ab", 32), Name: "x.txt", Media: "text/plain"}}}); e == nil {
+		t.Fatal("an agent attached a file the room does not have")
+	}
+	if _, e := r.s.AgentPost(r.ctx, asSession(r.root), contract.AgentPostRequest{ID: turn.ID}); e == nil {
+		t.Fatal("an empty post was accepted")
+	}
+	r.boxEnds(turn.ID, contract.TurnCompleted, "done")
+	r.result()
+}

@@ -16,7 +16,7 @@ func TestRouteTellsWhichCredentialServedAndHidesIt(t *testing.T) {
 	}))
 	defer server.Close()
 	var affinity, served string
-	route := handler(&http.Client{Transport: quotaTestTransport{server.URL, http.DefaultTransport}}, "secret", "session", []string{"m"}, []string{"claude-a.json", "claude-b.json"}, "", nil, true, func(a, id string) { affinity, served = a, id })
+	route := handler(&http.Client{Transport: quotaTestTransport{server.URL, http.DefaultTransport}}, "secret", "session", []string{"m"}, []string{"claude-a.json", "claude-b.json"}, "", nil, func(a, id string) { affinity, served = a, id })
 	request := httptest.NewRequest(http.MethodPost, "/model/v1/messages", strings.NewReader(`{"model":"m"}`))
 	request.Header.Set(contract.WorkerHeader, "w1")
 	response := httptest.NewRecorder()

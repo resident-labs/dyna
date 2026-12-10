@@ -381,6 +381,7 @@ type PromptSectionChange struct {
 const MaxPromptDiff = 8 << 10
 
 // VolatilePromptSections change on their own nearly every turn, so an update of only these records no session.prompt_updated.
+// dyna_context is no longer sent, and stays so that older transcripts read as before.
 var VolatilePromptSections = []string{"dyna_time", "dyna_usage", "dyna_context", "dyna_holds", "dyna_children", "dyna_requests"}
 
 // TranscriptChanged is an owner-only live notification; it contains no transcript text.

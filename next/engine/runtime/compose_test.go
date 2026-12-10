@@ -256,13 +256,13 @@ func TestCurrentImageRefusesAFileThatChanged(t *testing.T) {
 	if err := os.WriteFile(path, []byte("services:\n  agent: {}\n  db:\n    image: a\n    privileged: true\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := b.CurrentImage(context.Background(), "ses_1", "host"); err == nil || !strings.Contains(err.Error(), "privileged is not allowed") {
+	if _, err := b.CurrentImage(context.Background(), "ses_1", "host", ""); err == nil || !strings.Contains(err.Error(), "privileged is not allowed") {
 		t.Fatalf("got %v", err)
 	}
 	if err := os.WriteFile(path, []byte("services:\n  agent: {}\n  db:\n    image: a\n    mem_limit: 100g\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := b.CurrentImage(context.Background(), "ses_1", "host"); err == nil || !strings.Contains(err.Error(), "over the session's") {
+	if _, err := b.CurrentImage(context.Background(), "ses_1", "host", ""); err == nil || !strings.Contains(err.Error(), "over the session's") {
 		t.Fatalf("got %v", err)
 	}
 }

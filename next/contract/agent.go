@@ -1,26 +1,43 @@
 package contract
 
+import "encoding/json"
+
 const (
 	MethodAgentStarted Method = "agent.started"
 	MethodAgentEnded   Method = "agent.ended"
+	MethodAgentPost    Method = "agent.post"
 )
 
 // AgentID names one turn of an in-box agent. A tool call that starts one uses its own call ID, so the transcript row of that call finds its agent.
 type AgentID string
 
-// AgentReadOnlyTools is the only tool list the engine asks an in-box agent to run with: it reads files and changes nothing.
+// AgentReadOnlyTools is the advisor's tool list, and a read-only workflow agent's: it reads files and changes nothing.
 var AgentReadOnlyTools = []string{"read", "grep", "find", "ls"}
+
+// AgentTools is a workflow agent's tool list: it reads and writes anywhere in the box and runs commands, as the session would.
+var AgentTools = []string{"read", "write", "edit", "bash", "grep", "find", "ls"}
 
 // AgentTurn asks a session's box to run one turn of an in-box agent: an agent with a conversation, a model and a tool list but no
 // identity, so anything it could do it would do as the session whose box it runs in. The tool list is therefore its whole authority.
 // The box runs it beside the session's own turn, and one turn per Name at a time: a second waits. It answers with agent.started and
-// agent.ended.
+// agent.ended. The advisor is one with an empty Run; a workflow agent belongs to a Run and Node.
 type AgentTurn struct {
 	ID           AgentID         `json:"id"`
 	Name         string          `json:"name"`
 	Profile      WorkflowProfile `json:"profile"`
-	Tools        []string        `json:"tools"`
+	Tools        []string        `json:"tools"` // PiG built-ins, from AgentTools
 	Instructions string          `json:"instructions"`
+	// Dir is the agent's working directory: a worktree the box made for it, or another folder. Empty is the box's working tree.
+	Dir string `json:"dir,omitempty"`
+	// Schema is a JSON Schema the agent's result must match. It adds the StructuredOutput tool, and the box gives the agent up to
+	// three turns to return a result that validates, which comes back in AgentEndedRequest.Result.
+	Schema json.RawMessage `json:"schema,omitempty"`
+	// Post adds the post tool, which reaches the session whose box this is through agent.post.
+	Post bool `json:"post,omitempty"`
+	// Run and Node name the workflow run and node the agent works for. A workflow agent takes one of the box's agent slots and has
+	// no cap on its tool calls; the advisor, with neither, takes no slot and has the cap.
+	Run  WorkflowRunID `json:"run,omitempty"`
+	Node string        `json:"node,omitempty"`
 	// Persist keeps the conversation between turns of the name, in the box and in the engine's transcript copy. Without it each turn is new.
 	Persist bool   `json:"persist,omitempty"`
 	Prompt  string `json:"prompt"`
@@ -59,8 +76,22 @@ type AgentEndedRequest struct {
 	Error   string      `json:"error,omitempty"`
 	Usage   Usage       `json:"usage"`
 	Fresh   bool        `json:"fresh,omitempty"`
+	// Result is the validated result of a turn with a Schema; RawText is the agent's latest text, for a result that failed.
+	Result    json.RawMessage `json:"result,omitempty"`
+	RawText   string          `json:"rawText,omitempty"`
+	ToolCalls int             `json:"toolCalls,omitempty"`
 }
 type AgentEndedResponse struct{}
+
+// AgentPostRequest is a post from an in-box agent to the session whose box it runs in, which reads it as an input. Attachments
+// are files the box uploaded from the paths the agent gave.
+type AgentPostRequest struct {
+	ID          AgentID      `json:"id"`
+	Text        string       `json:"text"`
+	Data        JSONData     `json:"data,omitempty"`
+	Attachments []Attachment `json:"attachments,omitempty"`
+}
+type AgentPostResponse struct{}
 
 func (AgentTurn) BoxMessageType() BoxMessageType { return "agent.turn" }
 func (AgentTurn) isBoxMessageBody()              {}

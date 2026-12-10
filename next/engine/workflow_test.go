@@ -94,29 +94,26 @@ func TestACrewReachesEveryModelOfItsProfilesAndNoOther(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		models, crew, err := w.AllowedModels(w.ctx, session)
+		models, err := w.AllowedModels(w.ctx, session)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !crew || !slices.Contains(models, crewDeepModel) || slices.Contains(models, crewFastModel) != c.allowed {
-			t.Fatalf("session %s: %v, crew %v", c.session, models, crew)
+		if !slices.Contains(models, crewDeepModel) || slices.Contains(models, crewFastModel) != c.allowed {
+			t.Fatalf("session %s: %v", c.session, models)
 		}
 	}
 	root, err := w.store.Session(w.ctx, w.root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, crew, err := w.AllowedModels(w.ctx, root); err == nil && crew {
-		t.Fatal("root is not a crew")
-	}
 	// p224: the advisor runs in root's box and calls its model through root's route.
-	if models, _, err := w.AllowedModels(w.ctx, root); err != nil || slices.Contains(models, crewDeepModel) {
+	if models, err := w.AllowedModels(w.ctx, root); err != nil || slices.Contains(models, crewDeepModel) {
 		t.Fatalf("root before an advisor: %v %v", models, err)
 	}
 	if err := w.store.SetRoomAdvisorProfile(w.ctx, root.Room, "deep"); err != nil {
 		t.Fatal(err)
 	}
-	if models, _, err := w.AllowedModels(w.ctx, root); err != nil || !slices.Contains(models, crewDeepModel) {
+	if models, err := w.AllowedModels(w.ctx, root); err != nil || !slices.Contains(models, crewDeepModel) {
 		t.Fatalf("root with an advisor may not call its model: %v %v", models, err)
 	}
 }

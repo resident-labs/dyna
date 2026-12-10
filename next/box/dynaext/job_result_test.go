@@ -52,12 +52,12 @@ func TestJobResult(t *testing.T) {
 		{
 			name:   "ordinary running job without output",
 			answer: shell.Result{Running: true},
-			want:   "[job job_test is still running. Do not check it again: Dyna wakes you with its result when it ends. Do other work now, or end your turn.]",
+			want:   "[job job_test is still running. Do not check it again: Dyna wakes you with its result when it ends. Do other work now.]",
 		},
 		{
 			name:   "ordinary running job with output",
 			answer: shell.Result{Output: "progress\n", Running: true},
-			want:   "progress\n[job job_test is still running. Do not check it again: Dyna wakes you with its result when it ends. Do other work now, or end your turn.]",
+			want:   "progress\n[job job_test is still running. Do not check it again: Dyna wakes you with its result when it ends. Do other work now.]",
 		},
 		{
 			name:   "successful job",
