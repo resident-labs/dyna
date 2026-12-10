@@ -242,7 +242,7 @@
       {#if outcome && info.state === "failed" && "text" in outcome}
         {@const [head, ...rest] = outcome.text.trim().split("\n")}
         <div class="failure"><span class="slot"><Icon name="warning" size={16} /></span><div class="why"><p>{head.replace(/^(Error: )?(exec failed: )?/, "")}</p>
-          {#if rest.some(line => line.trim())}<details><summary>Details</summary><pre>{rest.map(line => line.trim()).filter(Boolean).join("\n")}</pre></details>{/if}</div></div>
+          {#if rest.some(line => line.trim())}<details><summary><Icon name="chevron" size={12} />Details</summary><pre>{rest.map(line => line.trim()).filter(Boolean).join("\n")}</pre></details>{/if}</div></div>
       {:else if outcome}
         <div class="result">
           <button type="button" class="fold" aria-expanded={showResult} onclick={() => { showResult = !showResult; }}><Icon name="chevron" size={12} />Result
@@ -259,7 +259,7 @@
     <div class="viewport" class:dragging bind:this={viewport} bind:clientWidth={width} bind:clientHeight={height} {@attach wheel}
       onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={up} onclickcapture={swallow}
       style:background-position="{view.x}px {view.y}px" style:background-size="{grid}px {grid}px">
-      <div class="layer" class:far={view.scale < 0.3} style:transform="translate({view.x}px, {view.y}px) scale({view.scale})">
+      <div class="layer" class:far={view.scale < 0.45} style:transform="translate({view.x}px, {view.y}px) scale({view.scale})">
         <svg class="edges" style:left="{layout.bounds.x}px" style:top="{layout.bounds.y}px" width={layout.bounds.width} height={layout.bounds.height}
           viewBox="{layout.bounds.x} {layout.bounds.y} {layout.bounds.width} {layout.bounds.height}" aria-hidden="true">
           {#each layout.edges as edge (edge.from + ">" + edge.to)}
@@ -331,7 +331,10 @@
   .failure { display: flex; gap: 6px; max-width: 920px; font-size: 13.5px; line-height: 22px; }
   .why { min-width: 0; }
   .why p { margin: 0; overflow-wrap: anywhere; }
-  .why summary { color: var(--muted); font-size: 12.5px; cursor: pointer; }
+  .why summary { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: 12.5px; cursor: pointer; list-style: none; }
+  .why summary::-webkit-details-marker { display: none; }
+  .why summary :global(svg) { transform: rotate(-90deg); transition: transform 150ms ease-out; }
+  .why details[open] summary :global(svg) { transform: none; }
   .why pre { margin: 4px 0 0; max-height: 30vh; overflow: auto; color: var(--muted); font: 12px/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
   .slot { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 24px; height: 22px; color: var(--danger); }
   .problem { margin: 0; color: var(--danger); font-size: 12.5px; }
@@ -348,6 +351,7 @@
   .layer.far :global(.node[data-state="running"]) { background: color-mix(in oklab, var(--success) 55%, var(--sidebar)); }
   .layer.far :global(.node[data-state="failed"]) { background: color-mix(in oklab, var(--danger) 65%, var(--sidebar)); }
   .layer.far :global(.node[data-state="queued"]) { background: color-mix(in oklab, var(--text) 7%, var(--sidebar)); }
+  .layer.far :global(.node.selected) { background: var(--focus); }
   .edges path { fill: none; stroke: color-mix(in oklab, var(--text) 22%, transparent); stroke-width: 1.25; }
   .edges path.live { stroke: color-mix(in oklab, var(--success) 70%, transparent); stroke-dasharray: 5 5; animation: flow 1s linear infinite; }
   .edges path.lit { stroke: var(--focus); stroke-width: 2; }

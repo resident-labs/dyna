@@ -141,7 +141,7 @@
               onkeydown={event => { if (event.key === "Enter" && !event.shiftKey && !event.isComposing && matchMedia("(hover: hover)").matches) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }}></textarea>
             <button type="submit" class="btn" disabled={busy || !text.trim()}>{busy ? "Sending…" : "Send"}</button>
           </div>
-          <p class="help" role="status">{#if sent}<span class="sent"><Icon name="check" size={12} />{running ? "Sent" : "Queued for its next turn"}: {sent}</span>{:else}{running ? "Only this agent gets your message." : "Queued for its next turn."}<span class="keys">{" "}Enter to send · Shift+Enter for a new line</span>{/if}</p>
+          <p class="help" role="status">{#if sent}<span class="sent">{running ? "Sent" : "Queued for its next turn"}: {sent}</span>{:else}{running ? "Only this agent gets your message." : "Queued for its next turn."}<span class="keys">{" "}Enter to send · Shift+Enter for a new line</span>{/if}</p>
         </form>
       {/if}
       {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
@@ -198,7 +198,7 @@
   textarea:focus-visible { outline: 2px solid var(--focus); outline-offset: -1px; }
   .row .btn { height: 32px; min-width: 72px; }
   .help { margin-top: 6px; min-height: 16px; color: var(--muted); font-size: 12px; }
-  .sent { display: inline-flex; align-items: baseline; gap: 4px; color: var(--success); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .sent { white-space: pre-wrap; overflow-wrap: anywhere; }
   .problem { color: var(--danger); font-size: 12.5px; }
   .stop { align-self: flex-start; gap: 6px; }
   .stop :global(svg) { fill: currentColor; }
