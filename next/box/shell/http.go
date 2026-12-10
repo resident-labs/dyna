@@ -67,7 +67,7 @@ func (s *Server) Run(ctx context.Context, run Run) (Result, error) {
 		return Result{}, invalid(fmt.Sprintf("timeout is in seconds, at most %d", maxTimeout))
 	}
 	if waitOnly(run.Command) {
-		return Result{}, invalid("sleep only waits. End your turn: Dyna wakes you when a child reports, a job ends or CI finishes.")
+		return Result{}, invalid("sleep only waits. Dyna wakes you when a child reports, a job ends or CI finishes.")
 	}
 	j, err := s.run(ctx.Done(), run)
 	if err != nil {

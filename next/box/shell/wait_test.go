@@ -14,7 +14,7 @@ func TestWaitOnlyRefusedBeforeStarting(t *testing.T) {
 			started := false
 			s := New(Config{start: func(_, _, _ string, _ io.Writer) (process, error) { started = true; return nil, errors.New("started") }})
 			_, err := s.Run(context.Background(), Run{Command: command})
-			if err == nil || !strings.Contains(err.Error(), "sleep only waits. End your turn: Dyna wakes you when a child reports, a job ends or CI finishes.") || started {
+			if err == nil || !strings.Contains(err.Error(), "sleep only waits. Dyna wakes you when a child reports, a job ends or CI finishes.") || started {
 				t.Fatalf("started=%v err=%v", started, err)
 			}
 		})

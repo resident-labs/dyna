@@ -45,7 +45,7 @@ func TestJobOutputChecksBelongToTheInputRunNotModelRequests(t *testing.T) {
 	if waits.Load() != 2 {
 		t.Fatalf("foreground plus first output: %d waits", waits.Load())
 	}
-	if got := b.toolResult(t, 3); !strings.Contains(got, "is still running; you already checked it this turn. End your turn: Dyna wakes you when it ends.") {
+	if got := b.toolResult(t, 3); !strings.Contains(got, "is still running; you already checked it this turn. Dyna wakes you when it ends.") {
 		t.Fatal(got)
 	}
 	b.turn(t, "new turn")

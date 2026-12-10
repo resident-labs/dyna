@@ -528,7 +528,7 @@ return JSON.stringify({ box, host, refused, jobs: jobs.jobs.length });`)},
 		if took := time.Since(start); took < 29*time.Second || took > 33*time.Second+10*time.Second {
 			t.Fatalf("%s: the turn took %v, not the foreground limit", name, took)
 		}
-		if result.IsError || !strings.Contains(result.Text, "] The job is in the background. You can end your turn and Dyna will wake you when it completes.") {
+		if result.IsError || !strings.Contains(result.Text, "] The job is in the background; Dyna will wake you when it completes.") {
 			t.Fatalf("%s: %+v", name, result)
 		}
 		job := contract.ShellJobID(jobID.FindString(result.Text))

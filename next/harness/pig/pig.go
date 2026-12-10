@@ -471,40 +471,15 @@ func (h *Harness) Compact(ctx context.Context, over int64) (harness.Compaction, 
 	return compaction, nil
 }
 
-func formatContextUsage(usage *coding.SessionContextUsage, compactTokens int) string {
-	if usage == nil || usage.Tokens == nil || *usage.Tokens <= 0 {
-		return ""
-	}
-	limit, suffix := compactTokens, " before compaction"
-	if limit <= 0 {
-		limit, suffix = usage.ContextWindow, ""
-	}
-	if limit <= 0 {
-		return ""
-	}
-	pct := (*usage.Tokens * 100 / limit) / 10 * 10
-	if pct <= 0 {
-		return ""
-	}
-	limitStr := fmt.Sprintf("%d", limit)
-	if limit >= 1000 {
-		limitStr = fmt.Sprintf("%dk", limit/1000)
-	}
-	return fmt.Sprintf("Context: %d%% of %s%s.", pct, limitStr, suffix)
-}
-
 // SetPromptSections sets the turn's context sections, after the ones PiG builds. The first request holds them in its
 // system prompt, and a later change reaches the model as a context update before the next request (dyna patch P5).
 func (h *Harness) SetPromptSections(_ context.Context, sections []contract.ContextSection) error {
-	host := make(ai.OrderedSections, 0, len(sections)+2)
+	host := make(ai.OrderedSections, 0, len(sections)+1)
 	if h.modelInstructions != "" {
 		host = append(host, ai.PromptSection{Name: "model_instructions", Value: &h.modelInstructions})
 	}
 	for _, section := range sections {
 		host = append(host, ai.PromptSection{Name: string(section.Key), Value: &section.Text})
-	}
-	if line := formatContextUsage(h.session.ContextUsage(), h.compactTokens); line != "" {
-		host = append(host, ai.PromptSection{Name: "dyna_context", Value: &line})
 	}
 	if err := h.session.SetHostPromptSections(host); err != nil {
 		return err
