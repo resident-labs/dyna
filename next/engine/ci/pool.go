@@ -133,6 +133,7 @@ type Pool struct {
 	leased    map[contract.RepoName]time.Time
 	broken    map[scaleSet]bool // sets whose listener failed and has not polled since
 	reaped    map[contract.RepoName]time.Time
+	held      map[scaleSet]string // why each set last had less capacity than its bound, as logged
 
 	shown      sync.Mutex
 	placed     []box.Box
@@ -329,6 +330,7 @@ func (p *Pool) steer(ctx context.Context, wanted map[scaleSet]bool, group *sync.
 		if p.listeners[key] != nil || ctx.Err() != nil {
 			continue
 		}
+		log.Printf("ci pool: repository %s: %s: listening for jobs", key.repo, SetName(key.size))
 		listenCtx, cancel := context.WithCancel(ctx)
 		l := &listening{cancel: cancel, done: make(chan struct{}), polled: !p.broken[key]}
 		p.listeners[key] = l
@@ -611,16 +613,30 @@ func (p *Pool) place(ctx context.Context, key scaleSet, assigned int, view surve
 	for _, host := range view.hosts {
 		hosts = append(hosts, host.host)
 	}
+	// closed says why a ci host takes no runner now, before admission weighs it, or "" when it may take one.
+	closed := func(h box.Host) string {
+		if held[h.Name] >= box.RunnerSlots {
+			return "every runner slot is in use"
+		}
+		if p.Now().Before(p.retry[h.Name]) {
+			return "a runner failed to start there, so it is tried again at " + p.retry[h.Name].Format(time.TimeOnly)
+		}
+		if waiting := waitsForRoom(view.hosts[h.Name].host, view, p.Now()); waiting != "" {
+			return waiting + " waits for room there and comes first"
+		}
+		return ""
+	}
 	admit := func(id contract.BoxID) contract.HostName {
 		var open []box.Host
 		for _, host := range box.RunnerHosts(hosts) {
-			if held[host.Name] < box.RunnerSlots && !p.Now().Before(p.retry[host.Name]) && !waitsForRoom(view.hosts[host.Name].host, view) {
+			if closed(host) == "" {
 				open = append(open, host)
 			}
 		}
 		ready := slices.DeleteFunc(slices.Clone(open), func(h box.Host) bool { return p.imageFor(h.Name, view.layers[key.repo]) == "" })
 		return box.AdmitRunner(open, ready, boxes, runnerRequest(id, repo.Room, size), repo.Only...).Host
 	}
+	var reasons []string
 	var failures []error
 	var waiting []store.LifecycleBox
 	for job := running; job < min(assigned, allowed); {
@@ -631,8 +647,10 @@ func (p *Pool) place(ctx context.Context, key scaleSet, assigned int, view surve
 			job++
 			continue
 		}
-		if p.building[host] {
-			// Its image is being built ahead. A second build would race the first, so the job takes a later poll.
+		if p.building[host] && p.imageFor(host, view.layers[key.repo]) == "" {
+			// Its image is being built ahead. A second build would race the first, so the job takes a later poll. A host whose
+			// image is already known starts the job, since start builds nothing there.
+			reasons = append(reasons, fmt.Sprintf("%s: its runner image is being built", host))
 			break
 		}
 		name, err := p.start(ctx, key, view.hosts[host], size, view.layers[key.repo])
@@ -666,6 +684,42 @@ func (p *Pool) place(ctx context.Context, key scaleSet, assigned int, view surve
 		}
 		boxes = append(boxes, runnerBox(fmt.Sprintf("%sspare-%d", namePrefix, capacity), host, size))
 		held[host]++
+	}
+	if capacity < allowed {
+		// Each reason the hosts hold back is logged once, when it changes, so a pool that offers GitHub no capacity says why.
+		request := runnerRequest(namePrefix+"spare", repo.Room, size)
+		for _, name := range slices.Sorted(maps.Keys(view.hosts)) {
+			h := view.hosts[name].host
+			reason := closed(h)
+			switch {
+			case !h.CI:
+				continue
+			case h.Health == contract.HostDegraded:
+				reason = "degraded"
+			case reason == "":
+				reason = string(box.Admit(box.RunnerHosts([]box.Host{h}), boxes, request, repo.Only...).Reason)
+				if reason == string(box.PendingDisk) {
+					load := box.Reservations(h, boxes, request)
+					reason = fmt.Sprintf("disk: needs %.0f GiB, %.0f GiB above its floor", float64(load.DiskNeeded)/float64(box.GiB), float64(max(load.DiskFree-h.DiskFloor, 0))/float64(box.GiB))
+				}
+			}
+			if reason != "" {
+				reasons = append(reasons, fmt.Sprintf("%s: %s", name, reason))
+			}
+		}
+		if len(view.hosts) == 0 {
+			reasons = append(reasons, "no ready ci host answered the survey (unreachable, degraded or failing its probe)")
+		}
+	}
+	summary := strings.Join(reasons, "; ")
+	if summary != p.held[key] {
+		if summary != "" {
+			log.Printf("ci pool: repository %s: %s: capacity %d of %d: %s", key.repo, SetName(key.size), capacity, allowed, summary)
+		}
+		if p.held == nil {
+			p.held = make(map[scaleSet]string)
+		}
+		p.held[key] = summary
 	}
 	for _, pool := range view.pools {
 		if slices.Contains(repo.Only, pool.Name) {
@@ -1084,11 +1138,12 @@ func (p *Pool) reap(ctx context.Context, repo contract.RepoName, alive map[strin
 	return nil
 }
 
-// waitsForRoom says whether a session box or a service that waits for CPU or memory would take the host if its runners were gone. Such a
+// waitsForRoom names a session box or a service that waits for CPU or memory and would take the host if its runners were gone, or
+// returns "" when none would. Such a
 // box comes before a runner: a runner started in each slot that frees up would keep it waiting. A box that fits nowhere, that
 // its room's rule keeps off the host, or that other boxes keep out is not waiting on runners and holds none back. The
 // snapshot holds no runners, so Admit sees the host as it is without them.
-func waitsForRoom(h box.Host, view survey) bool {
+func waitsForRoom(h box.Host, view survey, now time.Time) string {
 	for _, row := range view.services {
 		if row.State != contract.ServicePending || (row.Reason != contract.ServiceNoCPU && row.Reason != contract.ServiceNoMemory) {
 			continue
@@ -1097,7 +1152,7 @@ func waitsForRoom(h box.Host, view survey) bool {
 			continue
 		}
 		if box.AdmitService([]box.Host{h}, view.boxes, box.ServiceRequest{ID: row.ID, Room: row.Room, Parts: row.Reservation(), ImageEstimate: max(row.ImageBytes, row.ImageEstimate)}, row.Only...).Host == h.Name {
-			return true
+			return fmt.Sprintf("service %s of room %s", row.ID, row.Room)
 		}
 	}
 	for _, row := range view.rows {
@@ -1107,9 +1162,14 @@ func waitsForRoom(h box.Host, view survey) bool {
 		if row.Host != "" && row.Host != h.Name {
 			continue
 		}
+		// Only a box the reconciler would place now holds runners back: not one of a paused or closing room, one that does not
+		// want to run, one due later, or a new box whose one retry excludes this host.
+		if row.Paused || row.Deleting || row.Want != store.WantRun || row.DueAt.After(now) || row.Image == "" && row.RetryHost == h.Name {
+			continue
+		}
 		if box.Admit([]box.Host{h}, view.boxes, row.Box, row.Only...).Host == h.Name {
-			return true
+			return fmt.Sprintf("box %s of room %s", row.ID, row.Room)
 		}
 	}
-	return false
+	return ""
 }
