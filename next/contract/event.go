@@ -283,7 +283,7 @@ type TurnEnded struct {
 	Turn           TurnID       `json:"turn"`
 	Outcome        TurnOutcome  `json:"outcome"`
 	Final          string       `json:"final,omitempty"`         // the final response
-	WaitingNotice  string       `json:"waitingNotice,omitempty"` // replaces Final for session recipients while waiting
+	WaitingNotice  string       `json:"waitingNotice,omitempty"` // shown before Final to session recipients while waiting
 	Replies        []FinalReply `json:"replies,omitempty"`       // where Final was delivered
 	Usage          Usage        `json:"usage"`
 	Error          string       `json:"error,omitempty"` // failed only
