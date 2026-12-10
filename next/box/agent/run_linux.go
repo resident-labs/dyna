@@ -51,10 +51,7 @@ type boxHarness interface {
 func crewInstructions(core string, schema json.RawMessage, tree, main string) string {
 	text := core + "\n\n# Your role: workflow worker\n\nYou are a worker spawned by a workflow script. Use the tools available to complete the task.\n\n"
 	if len(schema) > 0 {
-		text += `Return your answer by calling StructuredOutput once, with the result matching the schema below: the script reads only that call, not a text response or a post. If the result does not validate, the tool error says why; call it again with a corrected one. A successful call ends the turn.
-
-Result schema:
-` + string(schema) + "\n"
+		text += schemaInstructions(schema)
 	} else {
 		text += `Your final text is returned verbatim to the calling script as its return value, and no person reads it, so it is the literal result (data, JSON or text) with no confirmation such as "Done."; asked for JSON, give the raw JSON alone, without fences or prose. A post does not reach the script.
 `
