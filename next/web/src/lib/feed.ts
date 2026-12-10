@@ -1,13 +1,13 @@
 import { sourceLabel } from "./source.ts";
 import { showsPost, type FeedDepthFilter } from "./feed-depth.ts";
-import type { JSONData, Attachment, BoxState, Card, Conversation, Event, FailureCause, Principal, PrSummary, WorkflowEnded, PostSource } from "./contract.gen.ts";
+import type { JSONData, Attachment, BoxState, Card, Conversation, Event, FailureCause, Principal, PrSummary, WorkflowEnded, PostSource, WorkflowVia } from "./contract.gen.ts";
 import type { BoxFailure } from "./status.ts";
 import type { PendingReason } from "./event.ts";
 import type { Request } from "./room.svelte.ts";
 import { causes, notice, subject, summaryOrder, wake, type Notice } from "./notices.ts";
 
 export type Row =
-  | { kind: "post"; discordAuthor?: string; key: string; from: Principal; at: string; text: string; data?: JSONData; dataAttachment?: number | null; attachments: Attachment[]; first: boolean; to: Principal[]; source?: PostSource | null; target?: string; pending?: Pending }
+  | { kind: "post"; discordAuthor?: string; key: string; from: Principal; at: string; text: string; data?: JSONData; dataAttachment?: number | null; attachments: Attachment[]; first: boolean; to: Principal[]; source?: PostSource | null; target?: string; pending?: Pending; via?: WorkflowVia }
   // A plain line for what the owner did to a session or the room; notice gives its words.
   | { kind: "notice"; key: string; event: Event; resumedAt?: string }
   | { kind: "failed"; key: string; seq: number; session: string; at: string; label: "Turn failed" | "Failed" | "Could not start" | "Could not close" | "Stopped unexpectedly"; cause: string }
@@ -114,7 +114,7 @@ export function feedRows(events: Event[], home: Conversation, pending: Pending[]
     deferred = [];
   };
   // A post to other people, its mentions or a final reply's target, starts a new run with its own name line.
-  const post = (key: string, seq: number, from: Principal, at: string, text: string, attachments: Attachment[], to: Principal[] = [], pending?: Pending, source?: PostSource | null, target?: string, data?: JSONData, dataAttachment?: number | null) => {
+  const post = (key: string, seq: number, from: Principal, at: string, text: string, attachments: Attachment[], to: Principal[] = [], pending?: Pending, source?: PostSource | null, target?: string, data?: JSONData, dataAttachment?: number | null, via?: WorkflowVia | null) => {
     // Filter only posts, before grouping and dividers. Activity and other non-post rows always remain.
     if (home.kind === "feed" && !showsPost(from, to, depth)) return;
     flush();
@@ -122,8 +122,8 @@ export function feedRows(events: Event[], home: Conversation, pending: Pending[]
     fresh(seq, from);
     const previous = rows.at(-1);
     const first = previous?.kind !== "post" || !sameAuthor(previous.from, from) ||
-      previous.source?.room !== source?.room || previous.target !== target || previous.to.length !== to.length || previous.to.some((target, i) => !sameAuthor(target, to[i]));
-    rows.push({ kind: "post", key, from, at, text, data, dataAttachment, attachments, first, to, source, target, ...pending && { pending } });
+      previous.source?.room !== source?.room || previous.target !== target || previous.via?.run !== via?.run || previous.via?.label !== via?.label || previous.to.length !== to.length || previous.to.some((target, i) => !sameAuthor(target, to[i]));
+    rows.push({ kind: "post", key, from, at, text, data, dataAttachment, attachments, first, to, source, target, ...pending && { pending }, ...via && { via } });
   };
   // A post that carried a final reply goes to that reply's target too. The engine records this at the turn's end, later
   // than the post, so the targets are gathered first.
@@ -158,7 +158,7 @@ export function feedRows(events: Event[], home: Conversation, pending: Pending[]
       const replied = (carried.get(event.id) ?? []).filter(target => !mentions.some(mention => sameAuthor(mention, target)));
       if (sameHome(event.body.home, home)) {
         for (const turn of turns.values()) if (turn.session === event.from.session) turn.posted = true;
-        post(`p${event.seq}`, event.seq, event.from, event.at, event.body.text, event.body.attachments ?? [], [...mentions, ...replied], undefined, event.body.source, undefined, event.body.data, event.body.dataAttachment);
+        post(`p${event.seq}`, event.seq, event.from, event.at, event.body.text, event.body.attachments ?? [], [...mentions, ...replied], undefined, event.body.source, undefined, event.body.data, event.body.dataAttachment, event.body.via);
       }
       continue;
     }

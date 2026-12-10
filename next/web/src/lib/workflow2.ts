@@ -36,6 +36,7 @@ export function progress(run: Workflow2Run): string {
 // "42s", "28m", "2h 5m": short enough for a chip and a card.
 export function shortSpan(ms: number): string {
   const seconds = Math.max(0, Math.floor(ms / 1000));
+  if (ms < 1000) return "<1s";
   if (seconds < 60) return `${seconds}s`;
   const minutes = Math.floor(seconds / 60), hours = Math.floor(minutes / 60);
   return hours ? (minutes % 60 ? `${hours}h ${minutes % 60}m` : `${hours}h`) : `${minutes}m`;
@@ -68,21 +69,22 @@ export function applyItem(items: Workflow2Item[], item: Workflow2Item): Workflow
   return at < 0 ? [item, ...items] : items.with(at, item);
 }
 
-// What a JSON result reads as: a string is its text (Markdown), anything else is data for the JSON tree, and null is nothing.
-export function resultOf(json: string | undefined): { text: string } | { data: unknown } | undefined {
+// What a JSON result reads as: a string is its text (Markdown), anything else is data for the JSON tree (as its JSON text),
+// and null is nothing. Text that is not JSON is a run's reason, shown as it is.
+export function resultOf(json: string | undefined): { text: string } | { json: string; value: unknown } | undefined {
   if (!json) return undefined;
   let value: unknown;
   try { value = JSON.parse(json); } catch { return { text: json }; }
-  if (value === null || value === undefined || value === "") return undefined;
-  return typeof value === "string" ? { text: value } : { data: value };
+  if (value === null || value === "") return undefined;
+  return typeof value === "string" ? { text: value } : { json, value };
 }
 
 // An exec node's result: { code, stdout, stderr, durationMs }.
 export type ExecResult = { code: number; stdout: string; stderr: string; durationMs?: number };
 export function execResult(json: string | undefined): ExecResult | undefined {
   const read = resultOf(json);
-  if (!read || !("data" in read) || typeof read.data !== "object" || read.data === null) return undefined;
-  const value = read.data as Record<string, unknown>;
+  if (!read || !("value" in read) || typeof read.value !== "object" || read.value === null) return undefined;
+  const value = read.value as Record<string, unknown>;
   return typeof value.code === "number" ? { code: value.code, stdout: String(value.stdout ?? ""), stderr: String(value.stderr ?? ""), durationMs: typeof value.durationMs === "number" ? value.durationMs : undefined } : undefined;
 }
 // The exit code a failed exec's reason names ("exit code 1: …"), for its card.

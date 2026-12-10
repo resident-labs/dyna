@@ -9,7 +9,7 @@
 // meet at one join point instead of drawing every pair. An inbox run has an Inbox node in column 0 with an edge to each item's
 // first node, and shows the newest items only.
 
-export const NODE_W = 216, NODE_H = 64, COL_GAP = 88, ROW_GAP = 12;
+export const NODE_W = 216, NODE_H = 68, COL_GAP = 88, ROW_GAP = 12;
 export const INBOX = "\u0000inbox";
 export const ITEMS_SHOWN = 30;
 const JOIN = "\u0000join:";

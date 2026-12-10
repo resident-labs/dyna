@@ -1,0 +1,356 @@
+<script lang="ts">
+  import { onMount, tick, untrack } from "svelte";
+  import { call } from "../client.ts";
+  import type { Workflow2Item, Workflow2Node, Workflow2Run } from "../contract.gen.ts";
+  import type { RoomStore } from "../room.svelte.ts";
+  import { INBOX, ITEMS_SHOWN, NODE_H, NODE_W, fitView, layoutGraph, zoomAt } from "../graph-layout.ts";
+  import { tokenDetail, tokens } from "../workflow.ts";
+  import { applyItem, applyNode, live, resultOf, runWords, span } from "../workflow2.ts";
+  import AgentDrawer from "./AgentDrawer.svelte";
+  import Icon from "./Icon.svelte";
+  import Markdown from "./Markdown.svelte";
+  import PostData from "./PostData.svelte";
+  import RunNode from "./RunNode.svelte";
+  import StatusPill from "./StatusPill.svelte";
+  import WorkingDot from "./WorkingDot.svelte";
+
+  // A run as a full-screen graph over the app, at /r/<room>/w/<run>: phases are columns and lanes are rows (graph-layout.ts), drawn
+  // as one CSS-transformed layer of cards over one SVG layer of edges. Drag the background to pan (one finger on a touch screen),
+  // zoom with the wheel, a pinch or + and −, and 0 fits; it opens fitted, and keeps fitting a growing run until the viewer moves it.
+  // The header says how the run stands, with Stop; an inbox run has a Send box, and an ended run its result. A node opens its
+  // drawer, which the address keeps (?node=), so Back closes it first.
+  let { store, run: id, operate, onclose, clock = Date.now }: { store: RoomStore; run: string; operate: boolean; onclose: () => void; clock?: () => number } = $props();
+
+  let nodes = $state<Workflow2Node[]>([]);
+  let items = $state<Workflow2Item[]>([]);
+  let read = $state<Workflow2Run>();
+  let loaded = $state(false), failed = $state(false);
+  let shown = $state(ITEMS_SHOWN);
+  // The live summary from workflow2.changed, else the last read; only a read carries the result.
+  let info = $derived(store.runs2.get(id) ?? read);
+  let result = $derived(read && !live(read) ? read.result : undefined);
+  let reading = false, again = false;
+  async function load() {
+    if (reading) { again = true; return; }
+    reading = true;
+    try {
+      const status = await call("workflow2.status", { run: id, items: shown });
+      nodes = status.nodes ?? []; items = status.items ?? []; read = status.run; failed = false;
+      store.noteRun2(status.run);
+    } catch { failed = true; }
+    finally { loaded = true; reading = false; if (again) { again = false; void load(); } }
+  }
+  onMount(() => {
+    void load();
+    return store.watchGraph(id, { name: () => info?.name, node: node => { if (node) nodes = applyNode(nodes, node); else void load(); }, item: item => { items = applyItem(items, item); } });
+  });
+  // A run that ends reads once more, for its result and its last rows.
+  let ended = $derived(!!info && !live(info));
+  $effect(() => { if (ended && untrack(() => read && live(read))) void load(); });
+
+  // Everything that counts up shares one second. Tool calls and activity change between node events, so a live run reads again
+  // every 5 s, never two reads at once.
+  let now = $state(untrack(() => clock()));
+  $effect(() => {
+    if (!info || !live(info)) return;
+    const timer = setInterval(() => { now = clock(); }, 1000);
+    const poll = setInterval(() => void load(), 5000);
+    return () => { clearInterval(timer); clearInterval(poll); };
+  });
+
+  let layout = $derived(layoutGraph(nodes, info?.inbox ? { items, shown } : undefined));
+  let byKey = $derived(new Map(nodes.map(node => [node.key, node])));
+
+  // The view: scale, then offset in viewport pixels.
+  let width = $state(0), height = $state(0);
+  let view = $state({ scale: 1, x: 0, y: 0 });
+  let moved = $state(false);
+  const fit = () => { view = fitView(layout.bounds, { width, height: height }); };
+  // Fit on open and as the run grows, until the viewer pans or zooms. A phone that would show a big run as specks opens at a
+  // readable 30% on its first columns instead; Fit still shows it whole.
+  const PHONE_SCALE = 0.3;
+  $effect(() => {
+    void layout;
+    if (!width || !height || moved) return;
+    untrack(() => {
+      fit();
+      if (width <= 640 && view.scale < PHONE_SCALE) view = { scale: PHONE_SCALE, x: 16 - layout.bounds.x * PHONE_SCALE, y: height / 2 - (layout.bounds.y + layout.bounds.height / 2) * PHONE_SCALE };
+    });
+  });
+  function zoom(factor: number, at = { x: width / 2, y: height / 2 }) { moved = true; view = zoomAt(view, factor, at); }
+
+  // Pointers: one pans, two pinch. A press becomes a drag only after it moves, so a tap still opens a card.
+  let viewport: HTMLElement | undefined = $state();
+  const pointers = new Map<number, { x: number; y: number }>();
+  let dragging = $state(false), dragged = false, pinch = 0;
+  function down(event: PointerEvent) {
+    if (event.button !== 0 || (event.target instanceof Element && event.target.closest(".controls, .earlier"))) return;
+    pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    dragged = false;
+    if (pointers.size === 2) pinch = distance();
+  }
+  const distance = () => { const [a, b] = [...pointers.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
+  function move(event: PointerEvent) {
+    const last = pointers.get(event.pointerId);
+    if (!last) return;
+    const dx = event.clientX - last.x, dy = event.clientY - last.y;
+    if (!dragged && Math.hypot(dx, dy) < 4) return;
+    if (!dragged) { dragged = true; dragging = true; viewport?.setPointerCapture(event.pointerId); }
+    pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    moved = true;
+    if (pointers.size === 1) { view = { ...view, x: view.x + dx, y: view.y + dy }; return; }
+    const next = distance(), box = viewport!.getBoundingClientRect(), [a, b] = [...pointers.values()];
+    view = zoomAt({ ...view, x: view.x + dx / 2, y: view.y + dy / 2 }, next / (pinch || next), { x: (a.x + b.x) / 2 - box.left, y: (a.y + b.y) / 2 - box.top });
+    pinch = next;
+  }
+  function up(event: PointerEvent) {
+    pointers.delete(event.pointerId);
+    if (!pointers.size) dragging = false;
+  }
+  // A drag that ends on a card is not a click on it.
+  function swallow(event: MouseEvent) { if (dragged) { event.stopPropagation(); event.preventDefault(); dragged = false; } }
+  // The wheel zooms about the pointer; a trackpad pinch arrives as a wheel with Ctrl and zooms faster per pixel.
+  const wheel = (node: HTMLElement) => {
+    const listener = (event: WheelEvent) => {
+      event.preventDefault();
+      const box = node.getBoundingClientRect(), pixels = event.deltaMode === 1 ? event.deltaY * 16 : event.deltaY;
+      zoom(Math.exp(-pixels * (event.ctrlKey ? 0.01 : 0.0015)), { x: event.clientX - box.left, y: event.clientY - box.top });
+    };
+    node.addEventListener("wheel", listener, { passive: false });
+    return () => node.removeEventListener("wheel", listener);
+  };
+
+  // Past a few hundred cards, only those in sight render.
+  const CULL = 300;
+  let visible = $derived.by(() => {
+    if (layout.nodes.length <= CULL) return layout.nodes;
+    const margin = 200 / view.scale, left = -view.x / view.scale - margin, top = -view.y / view.scale - margin;
+    const right = left + width / view.scale + 2 * margin, bottom = top + height / view.scale + 2 * margin;
+    return layout.nodes.filter(p => p.x + NODE_W > left && p.x < right && p.y + NODE_H > top && p.y < bottom);
+  });
+
+  // The open node is in the address, so Back closes it and a link keeps it.
+  const nodeIn = () => new URLSearchParams(location.search).get("node") ?? undefined;
+  let open = $state(nodeIn());
+  let pushed = false;
+  let selected = $derived(open ? byKey.get(open) : undefined);
+  function select(key: string) {
+    if (key === open) return;
+    const url = `${location.pathname}?node=${encodeURIComponent(key)}`;
+    if (open) history.replaceState(history.state, "", url); else { history.pushState(history.state, "", url); pushed = true; }
+    open = key;
+    reveal(key);
+  }
+  // A node the drawer would cover moves into the room left of it (the drawer is 560 px and a 12 px inset; a phone's covers all).
+  function reveal(key: string) {
+    const place = layout.nodes.find(p => p.key === key);
+    if (!place || width <= 640) return;
+    const room = width - Math.min(560, width - 24) - 24, s = view.scale;
+    const left = view.x + place.x * s, right = left + NODE_W * s, top = view.y + place.y * s, bottom = top + NODE_H * s;
+    if (left >= 16 && right <= room - 16 && top >= 16 && bottom <= height - 16) return;
+    moved = true;
+    view = { ...view, x: left < 16 || right > room - 16 ? room / 2 - (place.x + NODE_W / 2) * s : view.x, y: top < 16 || bottom > height - 16 ? height / 2 - (place.y + NODE_H / 2) * s : view.y };
+  }
+  function deselect() {
+    const key = open;
+    if (pushed) history.back(); else history.replaceState(history.state, "", location.pathname);
+    pushed = false;
+    open = undefined;
+    void tick().then(() => viewport?.querySelector<HTMLElement>(`[data-key="${CSS.escape(key ?? "")}"]`)?.focus());
+  }
+  // Edges that touch the open node stand out.
+  let lit = $derived(new Set(open ? layout.edges.flatMap(edge => edge.from === open || edge.to === open ? [edge.from, edge.to] : []) : []));
+
+  function keys(event: KeyboardEvent) {
+    if (event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLInputElement || event.metaKey || event.ctrlKey || event.altKey) return;
+    if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); if (open) deselect(); else onclose(); return; }
+    if (event.target instanceof Element && event.target.closest(".drawer")) return;
+    const step = { ArrowLeft: [80, 0], ArrowRight: [-80, 0], ArrowUp: [0, 80], ArrowDown: [0, -80] }[event.key];
+    if (event.key === "+" || event.key === "=") zoom(1.25);
+    else if (event.key === "-" || event.key === "_") zoom(0.8);
+    else if (event.key === "0") { moved = false; fit(); }
+    else if (step) { moved = true; view = { ...view, x: view.x + step[0], y: view.y + step[1] }; }
+    else return;
+    event.preventDefault();
+  }
+
+  // Stop ends the whole run.
+  let stopping = $state(false), problem = $state("");
+  async function stop() {
+    if (!info) return;
+    stopping = true; problem = "";
+    await call("workflow2.stop", { run: info.run }).catch(() => { problem = "The stop did not reach the engine. Try again."; });
+    stopping = false;
+  }
+  // An inbox run takes items from here.
+  let item = $state(""), sending = $state(false), sent = $state("");
+  async function send(event: SubmitEvent) {
+    event.preventDefault();
+    const text = item.trim();
+    if (!info || !text || sending) return;
+    sending = true; problem = ""; sent = "";
+    try { await call("workflow2.send", { room: info.room, name: info.name, text }); item = ""; sent = text; }
+    catch { problem = "The item was not sent. Try again."; }
+    finally { sending = false; }
+  }
+  let showResult = $state(false);
+  let outcome = $derived(resultOf(result));
+  let words = $derived(info ? runWords[info.state] : undefined);
+  let counts = $derived(info ? [[info.done, "done"], [info.running, "running"], [info.queued, "queued"], [info.failed, "failed"]].filter(([n]) => n).map(([n, word]) => `${n} ${word}`) : []);
+
+  // The dot grid keeps at least 16 px between dots: zoomed out, it skips to every second, fourth… dot.
+  let grid = $derived(24 * view.scale * 2 ** Math.max(0, Math.ceil(Math.log2(16 / (24 * view.scale)))));
+  let root: HTMLElement | undefined = $state();
+  onMount(() => { root?.focus({ focusVisible: false } as FocusOptions); });
+  const edgePath = (e: { x1: number; y1: number; x2: number; y2: number }) => { const d = Math.max(24, (e.x2 - e.x1) / 2); return `M${e.x1} ${e.y1}C${e.x1 + d} ${e.y1} ${e.x2 - d} ${e.y2} ${e.x2} ${e.y2}`; };
+</script>
+
+<svelte:window onpopstate={() => { open = nodeIn(); pushed = false; }} />
+
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions (the dialog takes the graph's keys) -->
+<div class="graph" role="dialog" aria-modal="true" aria-label={info ? `Workflow ${info.name}` : "Workflow"} tabindex="-1" bind:this={root} onkeydown={keys}>
+  <header class="top">
+    <button type="button" class="icon" aria-label="Back" title="Back" onclick={() => { if (open) deselect(); else onclose(); }}><Icon name="back" /></button>
+    {#if info && words}
+      <div class="title">
+        <div class="name"><h1 title={info.name}>{info.name}</h1>
+          {#if info.state === "running"}<WorkingDot /><span class="state working">Running</span>{:else if words.tone}<StatusPill tone={words.tone} label={words.word} />{:else}<span class="state">{words.word}{info.inbox && info.state === "idle" ? " · inbox empty" : ""}</span>{/if}</div>
+        {#if info.status || info.description}<p class="line" class:said={!!info.status} title={info.status || info.description}>{info.status || info.description}</p>{/if}
+      </div>
+      <p class="facts">{#if info.inbox && info.waiting}<span>{info.waiting} waiting</span>{/if}{#each counts as part (part)}<span>{part}</span>{/each}
+        {#if tokens(info.usage)}<span title={tokenDetail(info.usage)}>{tokens(info.usage)} tokens</span>{/if}<span title="Elapsed">{span(info.started, info.ended, now)}</span></p>
+      {#if operate && live(info)}<button type="button" class="btn stop" disabled={stopping} onclick={stop}><Icon name="stop" size={14} />{stopping ? "Stopping…" : "Stop"}</button>{/if}
+    {:else}<div class="title"><h1>{failed ? "Workflow" : ""}</h1></div>{/if}
+  </header>
+
+  {#if info && ((info.inbox && live(info) && operate) || outcome || problem)}
+    <div class="sub">
+      {#if info.inbox && live(info) && operate}
+        <form class="send" onsubmit={send}>
+          <Icon name="inbox" size={16} />
+          <label class="sr" for="inbox-item">Send an item to {info.name}</label>
+          <input id="inbox-item" autocomplete="off" bind:value={item} placeholder={`Send an item to ${info.name}'s inbox`} readonly={sending} oninput={() => { sent = ""; problem = ""; }} />
+          <button type="submit" class="btn" disabled={sending || !item.trim()}>{sending ? "Sending…" : "Send"}</button>
+          {#if sent}<span class="sent" role="status"><Icon name="check" size={12} />Sent</span>{/if}
+        </form>
+      {/if}
+      {#if outcome && info.state === "failed" && "text" in outcome}
+        <div class="failure"><span class="slot"><Icon name="warning" size={16} /></span><p>{outcome.text}</p></div>
+      {:else if outcome}
+        <div class="result">
+          <button type="button" class="fold" aria-expanded={showResult} onclick={() => { showResult = !showResult; }}><Icon name="chevron" size={12} />Result
+            {#if !showResult && "text" in outcome}<span class="peek">{outcome.text.split("\n").find(line => line.trim())?.replace(/^[#>*\-\s]+/, "")}</span>{/if}</button>
+          {#if showResult}<div class="result-body">{#if "text" in outcome}<Markdown rhythm="thread" text={outcome.text} />{:else}<PostData value={outcome.json} />{/if}</div>{/if}
+        </div>
+      {/if}
+      {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
+    </div>
+  {/if}
+
+  <div class="stage">
+    <!-- svelte-ignore a11y_no_static_element_interactions (dragging pans; the keys are on the dialog) -->
+    <div class="viewport" class:dragging bind:this={viewport} bind:clientWidth={width} bind:clientHeight={height} {@attach wheel}
+      onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={up} onclickcapture={swallow}
+      style:background-position="{view.x}px {view.y}px" style:background-size="{grid}px {grid}px">
+      <div class="layer" style:transform="translate({view.x}px, {view.y}px) scale({view.scale})">
+        <svg class="edges" style:left="{layout.bounds.x}px" style:top="{layout.bounds.y}px" width={layout.bounds.width} height={layout.bounds.height}
+          viewBox="{layout.bounds.x} {layout.bounds.y} {layout.bounds.width} {layout.bounds.height}" aria-hidden="true">
+          {#each layout.edges as edge (edge.from + ">" + edge.to)}
+            <path d={edgePath(edge)} class:live={byKey.get(edge.to)?.state === "running"} class:lit={lit.has(edge.from) && lit.has(edge.to)} />
+          {/each}
+        </svg>
+        {#if layout.inbox}
+          <div class="inbox" style:left="{layout.inbox.x}px" style:top="{layout.inbox.y}px" style:width="{NODE_W}px" style:height="{NODE_H}px">
+            <span class="label"><Icon name="inbox" size={14} />Inbox</span>
+            <span class="sub-line">{info?.waiting ? `${info.waiting} waiting` : "Nothing waiting"}</span>
+          </div>
+          {#if layout.earlier}<button type="button" class="earlier" style:left="{layout.inbox.x}px" style:top="{layout.inbox.y - 44}px" style:width="{NODE_W}px"
+            onclick={() => { shown += ITEMS_SHOWN; void load(); }}>Show earlier · {layout.earlier} {layout.earlier === 1 ? "item" : "items"}</button>{/if}
+        {/if}
+        {#each visible as place (place.key)}{@const node = byKey.get(place.key)}
+          {#if node}<RunNode {node} x={place.x} y={place.y} {now} selected={place.key === open} onopen={select} />{/if}
+        {/each}
+      </div>
+      {#if !loaded}<div class="note" aria-busy="true"><span class="spinner" aria-hidden="true"></span>Loading the run…</div>
+      {:else if failed && !read}<div class="note" role="alert">The run did not load. <button type="button" class="retry" onclick={() => void load()}>Try again</button></div>
+      {:else if !nodes.length && !layout.inbox}<div class="note">{info && live(info) ? "The first node will appear here." : "This run ended before its first node."}</div>{/if}
+      <div class="controls" role="toolbar" aria-label="Zoom">
+        <button type="button" aria-label="Zoom out" title="Zoom out (−)" onclick={() => zoom(0.8)}><Icon name="minus" size={14} /></button>
+        <span class="zoom" aria-live="polite">{Math.round(view.scale * 100)}%</span>
+        <button type="button" aria-label="Zoom in" title="Zoom in (+)" onclick={() => zoom(1.25)}><Icon name="plus" size={14} /></button>
+        <span class="rule"></span>
+        <button type="button" class="text" title="Fit the graph (0)" onclick={() => { moved = false; fit(); }}>Fit</button>
+      </div>
+    </div>
+    {#if selected && info}<AgentDrawer run={info} node={selected} {now} {operate} onclose={deselect} />{/if}
+  </div>
+</div>
+
+<style>
+  /* Over everything, the app stays mounted behind it (as Settings does). */
+  .graph { position: fixed; inset: 0; z-index: 6; display: flex; flex-direction: column; background: var(--bg); outline: none;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+  .top { flex: none; display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 6px 16px 6px 8px; border-bottom: 1px solid var(--line); }
+  .icon { all: unset; flex: none; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 6px; color: var(--muted); cursor: pointer; }
+  .icon:hover { background: var(--hover); color: var(--text); }
+  .icon:focus-visible { outline: 2px solid var(--focus); }
+  .title { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+  .name { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  h1 { min-width: 0; margin: 0; overflow: hidden; font-size: 16px; font-weight: 600; line-height: 1.3; text-overflow: ellipsis; white-space: nowrap; }
+  .state { flex: none; color: var(--muted); font-size: 12.5px; font-weight: 500; }
+  .state.working { color: var(--success); }
+  .line { margin: 0; overflow: hidden; color: var(--muted); font-size: 12.5px; line-height: 1.4; text-overflow: ellipsis; white-space: nowrap; }
+  .line.said { color: var(--text); opacity: 0.85; }
+  .facts { flex: none; display: flex; gap: 12px; margin: 0; color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .stop { gap: 6px; }
+  .stop :global(svg) { fill: currentColor; }
+  @media (max-width: 760px) { .facts { display: none; } }
+  .sub { flex: none; display: flex; flex-direction: column; gap: 8px; padding: 8px 16px; border-bottom: 1px solid var(--line); }
+  .send { display: flex; align-items: center; gap: 8px; max-width: 760px; color: var(--muted); }
+  .send input { flex: 1; min-width: 0; height: 32px; padding: 0 10px; border: 1px solid var(--firm); border-radius: 6px; background: var(--raised); color: var(--text); font: inherit; font-size: 13.5px; }
+  .send input::placeholder { color: var(--muted); }
+  .send input:focus-visible { outline: 2px solid var(--focus); outline-offset: -1px; }
+  .sent { display: inline-flex; align-items: center; gap: 4px; color: var(--success); font-size: 12.5px; }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .result .fold { all: unset; display: flex; align-items: center; gap: 6px; max-width: 100%; min-height: 28px; padding: 0 6px 0 2px; border-radius: 6px; font-size: 13px; font-weight: 600; cursor: pointer; }
+  .result .fold:hover { background: var(--hover); }
+  .result .fold:focus-visible { outline: 2px solid var(--focus); }
+  .result .fold :global(svg) { flex: none; color: var(--muted); transform: rotate(-90deg); transition: transform 150ms ease-out; }
+  .result .fold[aria-expanded="true"] :global(svg) { transform: none; }
+  .peek { min-width: 0; overflow: hidden; color: var(--muted); font-weight: 400; text-overflow: ellipsis; white-space: nowrap; }
+  .result-body { max-width: 920px; max-height: 40vh; overflow-y: auto; padding: 4px 4px 8px 20px; font-size: 14px; }
+  .failure { display: flex; gap: 6px; max-width: 920px; font-size: 13.5px; line-height: 22px; }
+  .failure p { margin: 0; max-height: 30vh; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .slot { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 24px; height: 22px; color: var(--danger); }
+  .problem { margin: 0; color: var(--danger); font-size: 12.5px; }
+  .stage { position: relative; flex: 1; min-height: 0; }
+  /* The sunk surface with a dot grid that pans and zooms with the graph, so a move reads even where no card is. */
+  .viewport { position: absolute; inset: 0; overflow: hidden; cursor: grab; touch-action: none; user-select: none; background-color: var(--sidebar);
+    background-image: radial-gradient(circle, color-mix(in oklab, var(--text) 9%, transparent) 1px, transparent 1.2px); }
+  .viewport.dragging { cursor: grabbing; }
+  .layer { position: absolute; top: 0; left: 0; transform-origin: 0 0; will-change: transform; }
+  .edges { position: absolute; overflow: visible; pointer-events: none; }
+  .edges path { fill: none; stroke: color-mix(in oklab, var(--text) 22%, transparent); stroke-width: 1.25; }
+  .edges path.live { stroke: color-mix(in oklab, var(--success) 70%, transparent); stroke-dasharray: 5 5; animation: flow 1s linear infinite; }
+  .edges path.lit { stroke: var(--focus); stroke-width: 2; }
+  @keyframes flow { to { stroke-dashoffset: -10; } }
+  .inbox { position: absolute; box-sizing: border-box; display: flex; flex-direction: column; justify-content: center; gap: 2px; padding: 6px 12px;
+    border: 1px solid var(--firm); border-radius: 12px; background: var(--raised); }
+  .inbox .label { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; }
+  .inbox .sub-line { color: var(--muted); font-size: 11.5px; }
+  .earlier { all: unset; box-sizing: border-box; position: absolute; height: 32px; border: 1px dashed var(--firm); border-radius: 6px; color: var(--muted); font-size: 12.5px; font-weight: 500; text-align: center; cursor: pointer; }
+  .earlier:hover { color: var(--text); background: var(--hover); }
+  .earlier:focus-visible { outline: 2px solid var(--focus); }
+  .note { position: absolute; top: 40%; left: 50%; transform: translate(-50%, -50%); display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 14px; text-align: center; }
+  .spinner { width: 12px; height: 12px; border: 1.5px solid currentColor; border-top-color: transparent; border-radius: 50%; animation: spin 1s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .controls { position: absolute; left: 16px; bottom: 16px; display: flex; align-items: center; gap: 2px; padding: 3px; border: 1px solid var(--line); border-radius: 8px;
+    background: var(--raised); box-shadow: 0 6px 20px var(--shadow-md); cursor: default; }
+  .controls button { all: unset; display: grid; place-items: center; min-width: 28px; height: 28px; border-radius: 6px; color: var(--muted); cursor: pointer; }
+  .controls button.text { padding: 0 8px; font-size: 12.5px; font-weight: 500; }
+  .controls button:hover { background: var(--hover); color: var(--text); }
+  .controls button:focus-visible { outline: 2px solid var(--focus); }
+  .zoom { min-width: 40px; color: var(--muted); font-size: 12px; text-align: center; font-variant-numeric: tabular-nums; }
+  .controls .rule { width: 1px; height: 16px; margin: 0 2px; background: var(--line); }
+  @media (hover: none) { .controls button { min-width: 40px; height: 40px; } }
+</style>

@@ -34,6 +34,7 @@ test("a chip's progress says how far a run is", () => {
 });
 
 test("spans read short", () => {
+  assert.equal(shortSpan(900), "<1s");
   assert.deepEqual([shortSpan(42_000), shortSpan(28 * 60_000), shortSpan(125 * 60_000), shortSpan(120 * 60_000)], ["42s", "28m", "2h 5m", "2h"]);
 });
 
@@ -60,7 +61,7 @@ test("a new item leads the newest-first list and a changed one keeps its place",
 
 test("results read as text or data, and exec results give their code", () => {
   assert.deepEqual(resultOf('"## Done"'), { text: "## Done" });
-  assert.deepEqual(resultOf('{"fixed":4}'), { data: { fixed: 4 } });
+  assert.deepEqual(resultOf('{"fixed":4}'), { json: '{"fixed":4}', value: { fixed: 4 } });
   assert.equal(resultOf("null"), undefined);
   assert.deepEqual(execResult('{"code":1,"stdout":"","stderr":"boom","durationMs":30}'), { code: 1, stdout: "", stderr: "boom", durationMs: 30 });
   assert.equal(exitCode("exit code 2: tests failed"), 2);

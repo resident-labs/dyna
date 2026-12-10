@@ -50,6 +50,9 @@
   import JobsTool from "./lib/ui/JobsTool.svelte";
   import HeaderActions from "./lib/ui/HeaderActions.svelte";
   import TermDock from "./lib/ui/TermDock.svelte";
+  import RunStrip from "./lib/ui/RunStrip.svelte";
+  import RunGraph from "./lib/ui/RunGraph.svelte";
+  import { graphPath, graphRoute, live, stripRuns } from "./lib/workflow2.ts";
   import Home from "./lib/ui/Home.svelte";
   import Palette from "./lib/ui/Palette.svelte";
   import ConfirmHost from "./lib/ui/ConfirmHost.svelte";
@@ -140,7 +143,9 @@
   let path = $state(window.location.pathname);
   // Settings opens over the app, so the page behind it keeps its stream, its draft and its feed position.
   const isSettings = (where: string) => settingsRoute.test(where);
-  let behind = $state(isSettings(window.location.pathname) ? "/" : window.location.pathname);
+  // A run's graph opens over its room the same way; opened by its link, its room's feed is behind it.
+  const graphRoom = (where: string) => graphRoute.exec(where)?.[1];
+  let behind = $state(isSettings(window.location.pathname) ? "/" : graphRoom(window.location.pathname) ? `/r/${graphRoom(window.location.pathname)}` : window.location.pathname);
   let inSettings = $derived(isSettings(path));
   function follow() {
     const previousRoom = (isSettings(path) ? behind : path).match(/^\/r\/([^/]+)/)?.[1];
@@ -149,6 +154,8 @@
     path = window.location.pathname;
     if (/^\/r\/[^/]+/.test(path)) firstRoom = false;
     if (inSettings) return;
+    const over = graphRoom(path);
+    if (over) { if (behind.match(/^\/r\/([^/]+)/)?.[1] !== over) behind = `/r/${over}`; return; }
     behind = path;
     section = /\/instructions\/?$/.test(path) ? "instructions" : /\/r\/[^/]+\/new\/?$/.test(path) ? "new-session" : /^\/rooms\/new\/?$/.test(path) ? "new-room" : undefined;
   }
@@ -218,6 +225,23 @@
     return () => { opening.stop(); current.close(); };
   });
   // A room that failed to open is unavailable, for the same reasons as the page or its own; later load errors show inside the feed.
+  // The open graph's run, when its room is the one shown.
+  let graphRun = $derived.by(() => { const match = graphRoute.exec(path); return room && match && decodeURIComponent(match[1]) === room ? decodeURIComponent(match[2]) : undefined; });
+  function openRun(event: MouseEvent, run: string) {
+    if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || !room) return;
+    event.preventDefault();
+    history.pushState({ graphBack: true }, "", graphPath(room, run));
+    follow();
+  }
+  function closeGraph() {
+    if (history.state?.graphBack) history.back();
+    else { history.replaceState(null, "", behind); follow(); }
+  }
+  // The strip's runs: a session page's own, or the room's live runs and root's. Their elapsed times count while any is live.
+  let stripNow = $state(Date.now());
+  let strips = $derived(store ? stripRuns(store.runs2.values(), session ? { session } : { root: id => store.sessions.has(id) && !store.sessions.get(id)?.parent }, stripNow) : { recent: [], older: [] });
+  let anyRuns = $derived(strips.recent.length + strips.older.length > 0);
+  $effect(() => { if (!strips.recent.some(live)) return; const timer = setInterval(() => { stripNow = Date.now(); }, 1000); return () => clearInterval(timer); });
   let unavailable: BlockedState | "room" | undefined = $derived(!store || store.ready || store.error === undefined ? undefined : blockedBy(store.error) ?? "room");
   const navigate = (event: MouseEvent & { currentTarget: HTMLAnchorElement }) => go(event, event.currentTarget.href);
   function go(event: MouseEvent, href: string) {
@@ -779,9 +803,11 @@
     onpointerdown={drag} onclick={() => { if (!dragged) sheetFull = !sheetFull; dragged = false; }}></button>
 {/snippet}
 
+{#snippet runStrip()}{#if room}<RunStrip {room} runs={strips.recent} older={strips.older} now={stripNow} phone={phone.current} onopen={openRun} />{/if}{/snippet}
+
 {#if signedOut}<ConnectScreen code={pairCode} />
 {:else}<div class="shell" {@attach pinPage} data-app-ready={roomsLoaded && (!room || !!store?.ready)} class:open={room} class:drawer class:tucked={room && wide.current && tucked} class:settings={inSettings}>
-  <aside class="rail" aria-label="Rooms" tabindex="-1" bind:this={rail} inert={phone.current && !drawer} role={drawer ? "dialog" : undefined} aria-modal={drawer || undefined}
+  <aside class="rail" aria-label="Rooms" tabindex="-1" bind:this={rail} inert={(phone.current && !drawer) || !!graphRun} role={drawer ? "dialog" : undefined} aria-modal={drawer || undefined}
     onclick={event => { if (drawer && event.target instanceof Element && event.target.closest("a, button")) void showDrawer(false, false); }}>
     <nav aria-label="Rooms"><a class="home" href="/" onclick={navigate} aria-current={room || inSettings ? undefined : "page"} aria-label="Home" title="Home"><Icon name="home" /></a>
       <!-- A room with requests, or with sessions whose box waits for a host that takes the room, waits for the owner and
@@ -814,7 +840,7 @@
   </aside>
   {#if drawer || (panel && phone.current)}<button type="button" class="scrim" tabindex="-1" aria-label={drawer ? "Close the menu" : room ? "Close the sessions" : "Close the active rooms"}
     onclick={() => void (drawer ? showDrawer(false, true, true) : showPanel(false, true))}></button>{/if}
-  <main class:session-main={!!session} bind:clientWidth={mainWidth} class:header-tight={mainWidth <= 1000} class:header-narrow={mainWidth <= 600} class:dropping ondragover={dragOver} ondragleave={dragLeave} ondrop={drop} inert={drawer || (panel && phone.current) || covered || inSettings}>
+  <main class:session-main={!!session} bind:clientWidth={mainWidth} class:header-tight={mainWidth <= 1000} class:header-narrow={mainWidth <= 600} class:dropping ondragover={dragOver} ondragleave={dragLeave} ondrop={drop} inert={drawer || (panel && phone.current) || covered || inSettings || !!graphRun}>
     {#if dropping}<p class="drop-label">Drop files to attach</p>{/if}
     {#if (section === "new-room" || firstRoom)}<NewRoom {rooms} first={firstRoom} onclose={() => void closeSection()} oncreated={id => { void attention.created(id).then(() => { firstRoom = false; openLocation(id); }); }} />
     {:else if section === "new-session" && room && store && store.ready}<NewSession {room} {roomName} sessions={store.members} onclose={() => void closeSection()} onstarted={(id, brief) => { startingBriefs[id] = brief; openLocation(room!, id); }} />
@@ -871,13 +897,13 @@
     {/if}
     {/if}
     <div class="terminal-holder" hidden={section === "instructions"}>
-      <TermDock bind:this={terminals} terminal={attention.can("terminal")} bind:element={dock} onempty={() => composer?.focus()} phone={phone.current} strip={!!room && !session && !unavailable}
+      <TermDock bind:this={terminals} terminal={attention.can("terminal")} bind:element={dock} onempty={() => composer?.focus()} phone={phone.current} strip={!!room && !unavailable && (!session || anyRuns)} runs={room && !unavailable && anyRuns ? runStrip : undefined}
         sessions={[...store?.sessions.values() ?? []].filter(item => store?.boxes.get(item.session) === "ready").map(item => ({ id: item.session, name: item.name, root: !item.parent }))} />
     </div>
   </main>
   {#if sharedItems.length && room}<MediaViewer items={sharedItems} initial={sharedInitial} {room} name={id => store?.names.get(id) ?? "Session"} root={id => !!id && !store?.sessions.get(id)?.parent} loadVisual={async () => []} onclose={() => sharedItems = []} onjump={sharedJump ? key => { if (session) thread?.jumpMedia(key); else view?.jumpMedia(key); } : undefined} />{/if}
   {#if room}
-    <aside class="members" id="sessions" class:shown={panel} class:full={sheetFull} aria-label="Sessions" tabindex="-1" role={panel && phone.current && !covered ? "dialog" : undefined} aria-modal={(panel && phone.current && !covered) || undefined} bind:this={members} inert={drawer || covered || inSettings}>
+    <aside class="members" id="sessions" class:shown={panel} class:full={sheetFull} aria-label="Sessions" tabindex="-1" role={panel && phone.current && !covered ? "dialog" : undefined} aria-modal={(panel && phone.current && !covered) || undefined} bind:this={members} inert={drawer || covered || inSettings || !!graphRun}>
       {#if phone.current}{@render sheetHandle("sessions")}{/if}
       <header class="bar tabs" aria-label="Panel tabs">
         <button type="button" aria-pressed={selectedTab === "sessions"} onclick={() => tabs.set(key, "sessions")}>Sessions{#if !session && store?.ready}{" "}<span class="count">{store.members.length}</span>{/if}</button>
@@ -922,6 +948,7 @@
     </aside>
     {#if watching && !inSettings && section !== "instructions"}{@render computerView(watching)}{/if}
   {/if}
+  {#if graphRun && store}{#key graphRun}<RunGraph {store} run={graphRun} operate={attention.can("operate")} onclose={closeGraph} />{/key}{/if}
   {#if inSettings}<Settings {path} phone={phone.current} counts={paneCounts(roomsLoaded ? rooms : undefined)} rooms={roomsLoaded ? rooms : undefined} operate={attention.can("operate")} {navigate} moved={follow} onmenu={event => void showDrawer(true, true, event.detail > 0)} signedout={() => { revoked = true; }} thishost={host => attention.setHost(host)} bind:element={settings} bind:menu={settingsMenu} />{/if}
 </div>{/if}
 
