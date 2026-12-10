@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/resident-labs/dyna/engine/prompt"
@@ -439,9 +440,8 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 					return
 				}
 				if body, ok := event.Body.(contract.TurnEnded); ok && body.WaitingNotice != "" {
-					// Keep the stored event whole; a waiting turn is not a result.
-					body.Final = body.WaitingNotice
-					body.Attachments, body.Data, body.DataAttachment = nil, "", nil
+					// Keep the stored event whole. A waiting turn is not the result yet, but what it said still reaches the reader.
+					body.Final = strings.TrimSpace(body.WaitingNotice + "\n\n" + body.Final)
 					event.Body = body
 				}
 				text, err := room.RenderDelivery(event.Body)

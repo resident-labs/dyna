@@ -67,15 +67,13 @@ func TestWaitingTurnNoticeReachesParent(t *testing.T) {
 			if problem != nil {
 				t.Fatal(problem)
 			}
+			// A waiting turn's text still reaches the parent, after the notice that the result is still to come.
 			want := text
 			if jobs == 1 {
-				want = "worker's turn ended; it is waiting for 1 job."
+				want = "worker's turn ended; it is waiting for 1 job.\n\n" + text
 			}
 			for _, input := range (<-rootCh).Body.(contract.TurnStart).Inputs {
-				if strings.HasPrefix(inputBody(input.Text), want) {
-					if jobs == 1 && (inputBody(input.Text) != want || len(input.Files) != 0) {
-						t.Fatalf("waiting input: %+v", input)
-					}
+				if inputBody(input.Text) == want {
 					return
 				}
 			}

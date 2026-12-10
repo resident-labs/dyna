@@ -486,7 +486,7 @@ func (s *Store) fire(ctx context.Context, tx *sql.Tx, sub Subscription, event co
 		_, err := tx.ExecContext(ctx, "UPDATE deliveries SET immediate=1 WHERE to_kind='session' AND to_id=? AND seq=?", sub.Wake, event.Seq)
 		return err
 	}
-	reply, err := noticeReply(ctx, tx, sub.Wake)
+	reply, err := NoticeReply(ctx, tx, sub.Wake)
 	if err != nil {
 		return err
 	}
@@ -541,7 +541,7 @@ func (s *Store) FireScheduledWake(ctx context.Context, sub Subscription, event c
 		if err != nil {
 			return err
 		}
-		reply, err := noticeReply(ctx, tx, sub.Wake)
+		reply, err := NoticeReply(ctx, tx, sub.Wake)
 		if err != nil {
 			return err
 		}
@@ -612,7 +612,7 @@ func (s *Store) FireDigest(ctx context.Context, sub Subscription, event contract
 		if err != nil {
 			return err
 		}
-		reply, err := noticeReply(ctx, tx, sub.Wake)
+		reply, err := NoticeReply(ctx, tx, sub.Wake)
 		if err != nil {
 			return err
 		}

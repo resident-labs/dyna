@@ -8,7 +8,8 @@ import (
 )
 
 // ownerInput gives the owner session an input from one of its in-box agents or runs: a post from the session to its own DM that
-// is delivered to the session itself, waking it and owing no reply. via names where it comes from. The box uploaded the files.
+// is delivered to the session itself, waking it. The turn it starts answers the session's parent, as any notice about work it
+// holds does. via names where it comes from. The box uploaded the files.
 func (s *Service) ownerInput(ctx context.Context, owner store.Session, via contract.WorkflowVia, req contract.PostRequest) *contract.Error {
 	// A closing owner hears nothing: no turn of its will read it.
 	if owner.Closing {
@@ -24,7 +25,11 @@ func (s *Service) ownerInput(ctx context.Context, owner store.Session, via contr
 	if err != nil {
 		return failure(err)
 	}
-	if _, err := s.store.Post(ctx, event, []contract.Delivery{{To: from, Surface: contract.SurfaceDM, Reply: contract.ReplyChannel{Kind: contract.ReplyNone}, Wake: true}}); err != nil {
+	reply, err := store.NoticeReply(ctx, s.store.Read(), owner.ID)
+	if err != nil {
+		return failure(err)
+	}
+	if _, err := s.store.Post(ctx, event, []contract.Delivery{{To: from, Surface: contract.SurfaceDM, Reply: reply, Wake: true}}); err != nil {
 		return failure(err)
 	}
 	return nil
