@@ -749,3 +749,17 @@ func (s *Store) HoldWorkflow2Steer(ctx context.Context, run contract.WorkflowRun
 		return endedUnless(result, err)
 	})
 }
+
+// InboxWaiting is an inbox with items waiting and no live run to take them.
+type InboxWaiting struct {
+	Name    string
+	Waiting int
+}
+
+// InboxesWithNoRun lists a room's inboxes that have items waiting and no live run holding their name, by name.
+func (s *Store) InboxesWithNoRun(ctx context.Context, room contract.RoomID) ([]InboxWaiting, error) {
+	return queryAll(ctx, s.Read(), func(row scanner) (inbox InboxWaiting, err error) {
+		err = row.Scan(&inbox.Name, &inbox.Waiting)
+		return
+	}, "SELECT i.name,COUNT(*) FROM wf_inbox i WHERE i.room=? AND i.state='waiting' AND NOT EXISTS (SELECT 1 FROM wf_runs wr WHERE wr.room=i.room AND wr.name=i.name AND wr.inbox=1 AND wr.state IN ('running','idle')) GROUP BY i.name ORDER BY i.name", room)
+}

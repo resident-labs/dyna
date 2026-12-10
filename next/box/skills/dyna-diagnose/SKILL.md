@@ -50,8 +50,8 @@ set to the oldest seq returned. There is no session filter: filter bodies by ses
 | `box.pressure` | `kind` `high`: memory throttled; `max`: at its memory limit or a process OOM-killed |
 | `tool.failed`, `image.failed`, `host.disk_low`, `engine.restarted`, `checkin.due` | as named |
 
-`dyna subscription events` describes most types. For a workflow, `workflow status` gives its status
-lines and step journal; a step's own output is on the web, and reload or resume is in dyna-workflows.
+`dyna subscription events` describes most types. For a workflow, `workflow status` gives its nodes,
+inbox items and result, and `workflow node RUN KEY` one node's prompt and result; steering and `--continue` are in dyna-workflows.
 
 ## 4. Causes and what to do
 

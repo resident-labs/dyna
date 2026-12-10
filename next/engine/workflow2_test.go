@@ -959,3 +959,49 @@ func TestARunsPostAnswersItsOwnersParent(t *testing.T) {
 		t.Fatalf("reply %s to %s in %s", kind, target, home)
 	}
 }
+
+// dyna_workflows lists the session's live runs, and root's also names the inboxes whose items wait with no run.
+func TestTheWorkflowSectionListsLiveRunsAndRootsOrphanInboxes(t *testing.T) {
+	r := newWF2Rig(t)
+	section := func(who contract.SessionID) string {
+		t.Helper()
+		got, problem := r.s.ContextSnapshot(r.ctx, asSession(who), contract.ContextSnapshotRequest{Section: contract.ContextWorkflows})
+		if problem != nil {
+			t.Fatal(problem)
+		}
+		if len(got.Sections) == 0 {
+			return ""
+		}
+		return got.Sections[0].Text
+	}
+	if text := section(r.child); text != "" {
+		t.Fatalf("with no runs: %q", text)
+	}
+	oneShot := r.run(wf2OneShot)
+	r.nodeStart(oneShot.Run, "a1", contract.Workflow2Agent)
+	if _, problem := r.s.Workflow2StatusLine(r.ctx, r.owner, contract.Workflow2StatusLineRequest{Run: oneShot.Run, Text: "looking"}); problem != nil {
+		t.Fatal(problem)
+	}
+	inbox := r.run(wf2Inbox)
+	for _, text := range []string{"one", "two"} {
+		if _, problem := r.s.Workflow2Send(r.ctx, ownerCaller, contract.Workflow2SendRequest{Room: r.room, Name: "reviews", Text: text}); problem != nil {
+			t.Fatal(problem)
+		}
+	}
+	want := string(inbox.Run) + " reviews: running; nodes 0 running, 0 done, 0 failed; inbox 2 waiting\n" + string(oneShot.Run) + " sweep: running; nodes 1 running, 0 done, 0 failed; status: looking"
+	if text := section(r.child); text != want {
+		t.Fatalf("owner's section:\n%s\nwant:\n%s", text, want)
+	}
+	if text := section(r.root); text != "" {
+		t.Fatalf("root's section with no orphan inbox: %q", text)
+	}
+	if _, problem := r.s.Workflow2Stop(r.ctx, r.owner, contract.Workflow2StopRequest{Run: inbox.Run}); problem != nil {
+		t.Fatal(problem)
+	}
+	if text := section(r.root); text != "inbox reviews: 2 waiting, no run" {
+		t.Fatalf("root's section: %q", text)
+	}
+	if text := section(r.child); strings.Contains(text, "reviews") {
+		t.Fatalf("a stopped run is still listed: %q", text)
+	}
+}

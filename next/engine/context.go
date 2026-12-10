@@ -26,7 +26,7 @@ const holdsChars = 1000
 const roomChars = 400
 
 // workflowsChars is the budget of dyna_workflows.
-const workflowsChars = 300
+const workflowsChars = 1500
 
 // rootApprovalNames name the root-approves kinds as Settings > Approvals does.
 var rootApprovalNames = map[contract.RootApproval]string{
@@ -325,33 +325,33 @@ func (s *Service) ContextSnapshot(ctx context.Context, caller contract.Principal
 		}
 	}
 	add(contract.ContextDiscord, lines, 20000, 0)
-	// What the room's workflow settings change from the defaults, for every session; limits and defaults are named by the refusal that
-	// meets them.
-	effective, err := s.store.WorkflowEffective(ctx, session.Room)
+	// The session's live workflow runs, and for root the inboxes whose items wait with no run to take them.
+	runs, err := s.store.Workflow2List(ctx, session.Room, session.ID)
 	if err != nil {
 		return contract.ContextSnapshotResponse{}, failure(err)
 	}
 	lines = nil
-	switch effective.Start {
-	case contract.WorkflowStartLeads:
-		lines = append(lines, "Workflows: started by leads (root and sessions that have started a child)")
-	case contract.WorkflowStartRoot:
-		lines = append(lines, "Workflows: started by root")
-	case contract.WorkflowStartOff:
-		lines = append(lines, "Workflows: no session starts one; the owner does")
-	}
-	var off []string
-	for _, feature := range contract.AllWorkflowFeatures {
-		if !effective.Allows(feature) {
-			name := string(feature)
-			if feature != contract.WorkflowFeatureResume {
-				name += "()"
-			}
-			off = append(off, name)
+	for _, run := range runs {
+		if !run.State.Live() {
+			break // live runs come first
 		}
+		line := fmt.Sprintf("%s %s: %s; nodes %d running, %d done, %d failed", run.Run, run.Name, run.State, run.Running+run.Queued, run.Done, run.Failed)
+		if run.Inbox {
+			line += fmt.Sprintf("; inbox %d waiting", run.Waiting)
+		}
+		if run.Status != "" {
+			line += "; status: " + contextview.Excerpt(run.Status, 120)
+		}
+		lines = append(lines, line)
 	}
-	if len(off) > 0 {
-		lines = append(lines, "Off: "+strings.Join(off, ", "))
+	if session.Root {
+		inboxes, err := s.store.InboxesWithNoRun(ctx, session.Room)
+		if err != nil {
+			return contract.ContextSnapshotResponse{}, failure(err)
+		}
+		for _, inbox := range inboxes {
+			lines = append(lines, fmt.Sprintf("inbox %s: %d waiting, no run", inbox.Name, inbox.Waiting))
+		}
 	}
 	add(contract.ContextWorkflows, lines, workflowsChars, 0)
 	// Root's advisor, which its tool and prompt section name.

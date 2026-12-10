@@ -61,7 +61,7 @@ func (s *Service) workflow2Meta(script string) (workflowmeta.Meta, *contract.Err
 		set  bool
 	}{{"size", meta.Size != ""}, {"gpu", meta.GPU != 0}, {"host", meta.Host != ""}, {"repo", meta.Repo != ""}} {
 		if field.set {
-			return meta, invalid("meta." + field.name + " is not for workflows v2: a run uses its owner's box; to run in a bigger or other box, start a child session with that box and let it run the workflow")
+			return meta, invalid("meta." + field.name + " went with workflows v1: a run uses its owner's box; to run in a bigger or other box, start a child session with that box and let it run the workflow")
 		}
 	}
 	if !workflow2Name.MatchString(meta.Name) {
@@ -106,7 +106,7 @@ func (s *Service) Workflow2Run(ctx context.Context, caller contract.Principal, r
 	if req.Continue != "" {
 		run, err = s.store.Workflow2Run(ctx, req.Continue)
 		if errors.Is(err, store.ErrNotFound) || err == nil && run.Session != owner.ID {
-			return response, &contract.Error{Code: contract.ErrNotFound, Message: "no workflow run " + string(req.Continue) + " of yours; workflow2 list shows your runs"}
+			return response, &contract.Error{Code: contract.ErrNotFound, Message: "no workflow run " + string(req.Continue) + " of yours; workflow list shows your runs"}
 		}
 		if err != nil {
 			return response, failure(err)
@@ -147,7 +147,7 @@ func (s *Service) boxWorkflow2(run store.Workflow2Run) contract.BoxWorkflow2 {
 // stopped starts again, since the run now holds it.
 func (s *Service) startWorkflow2(ctx context.Context, run store.Workflow2Run) {
 	if !s.sendWorkflow2(run.Session, contract.Workflow2Start{Run: s.boxWorkflow2(run)}) {
-		slog.Info("workflow2 start waits for the box's hello", "run", run.ID, "session", run.Session)
+		slog.Info("workflow start waits for the box's hello", "run", run.ID, "session", run.Session)
 	}
 	s.reconciler.Kick()
 }
@@ -169,7 +169,7 @@ func (s *Service) boxWorkflows2(ctx context.Context, session contract.SessionID)
 func (s *Service) publishWorkflow2(ctx context.Context, id contract.WorkflowRunID) {
 	summary, err := s.store.Workflow2Summary(ctx, id)
 	if err != nil {
-		slog.Warn("workflow2 summary", "run", id, "err", err)
+		slog.Warn("workflow summary", "run", id, "err", err)
 		return
 	}
 	summary.Status, summary.Result = harness.Mask(summary.Status), ""
@@ -180,7 +180,7 @@ func (s *Service) publishWorkflow2(ctx context.Context, id contract.WorkflowRunI
 func (s *Service) publishWorkflow2Node(ctx context.Context, run store.Workflow2Run, key string) {
 	node, err := s.store.Workflow2Node(ctx, run.ID, key)
 	if err != nil {
-		slog.Warn("workflow2 node", "run", run.ID, "key", key, "err", err)
+		slog.Warn("workflow node", "run", run.ID, "key", key, "err", err)
 		return
 	}
 	maskNode(&node)
@@ -196,7 +196,7 @@ func (s *Service) publishWorkflow2Item(room contract.RoomID, item contract.Workf
 func (s *Service) publishLive(room contract.RoomID, body contract.EventBody) {
 	event, err := s.event(room, contract.Principal{Kind: contract.PrincipalEngine}, body)
 	if err != nil {
-		slog.Warn("workflow2 event", "type", body.EventType(), "err", err)
+		slog.Warn("workflow event", "type", body.EventType(), "err", err)
 		return
 	}
 	s.live.Publish(room, event, false)
@@ -218,7 +218,7 @@ func maskItem(item *contract.Workflow2Item) {
 func (s *Service) readWorkflow2(ctx context.Context, id contract.WorkflowRunID) (store.Workflow2Run, *contract.Error) {
 	run, err := s.store.Workflow2Run(ctx, id)
 	if errors.Is(err, store.ErrNotFound) {
-		return run, &contract.Error{Code: contract.ErrNotFound, Message: "no workflow run " + string(id) + "; workflow2 list shows run IDs"}
+		return run, &contract.Error{Code: contract.ErrNotFound, Message: "no workflow run " + string(id) + "; workflow list shows run IDs"}
 	}
 	if err != nil {
 		return run, failure(err)
@@ -236,7 +236,7 @@ func (s *Service) managedWorkflow2(ctx context.Context, caller contract.Principa
 		return run, problem
 	}
 	if !run.State.Live() {
-		return run, &contract.Error{Code: contract.ErrConflict, Message: "run " + string(run.ID) + " has ended (" + string(run.State) + "); workflow2 status shows its result, and workflow2 run with --continue opens it again"}
+		return run, &contract.Error{Code: contract.ErrConflict, Message: "run " + string(run.ID) + " has ended (" + string(run.State) + "); workflow status shows its result, and workflow run with continue opens it again"}
 	}
 	if problem := s.mayManageWorkflow2(ctx, caller, run.Room, run.Session); problem != nil {
 		return run, problem
@@ -303,7 +303,7 @@ func (s *Service) addWorkflow2Item(ctx context.Context, item store.Workflow2NewI
 		return added, failure(err)
 	}
 	if added.Dropped > 0 {
-		slog.Warn("workflow2 inbox full: dropped the oldest waiting items", "room", item.Room, "inbox", item.Name, "dropped", added.Dropped, "limit", store.Workflow2InboxLimit)
+		slog.Warn("workflow inbox full: dropped the oldest waiting items", "room", item.Room, "inbox", item.Name, "dropped", added.Dropped, "limit", store.Workflow2InboxLimit)
 	}
 	if stored, err := s.store.Workflow2Item(ctx, added.Item); err == nil {
 		s.publishWorkflow2Item(item.Room, stored)
@@ -861,7 +861,7 @@ func (s *Service) workflow2Input(ctx context.Context, run store.Workflow2Run, vi
 		}
 	}
 	if err != nil {
-		slog.Warn("workflow2 owner input", "run", run.ID, "err", err)
+		slog.Warn("workflow owner input", "run", run.ID, "err", err)
 	}
 }
 

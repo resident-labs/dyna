@@ -25,7 +25,7 @@ only the owner holds.
 
 - **Yours**: a setting of your own room. Make it, check it, and put the change and its undo command in
   your report.
-- **Every room**: hosts, profiles, model accounts, global add-ons, global workflow settings. Make it when
+- **Every room**: hosts, profiles, model accounts, global add-ons. Make it when
   the owner asked for it, or when your room is blocked and one command undoes it; say so in the report.
   Otherwise ask the owner with question ask and go on with other work.
 - **The owner's**: no command exists, or it needs a secret: connecting an account or setting its key,
@@ -45,10 +45,8 @@ unless a paragraph below says otherwise. Read again after the change. Rows marke
 | A repository is not in the room | `room repo add ROOM owner/repo`; for someone else's repository, first name the room's own in place of `*`: `room set ROOM --github-writes issues,pulls,projects,actions@owner/a,owner/b` | `room repo list ROOM` | yours |
 | A repository is no longer used by the room | `room repo remove ROOM owner/repo` | `room repo list ROOM` | yours |
 | `runs-on: dyna-…` jobs sit queued | `room repo ci owner/repo --on [--max N] [--hosts A,B]` | dyna_room | yours |
-| Generated workflow step branches accumulate | `room repo add ROOM owner/repo --step-branch-expiry on` (undo with `off`) | dyna_room | yours |
 | New boxes wait or go to the wrong host* | `room hosts ROOM --only [POOL,]HOST,…` | none | yours |
 | Boxes wait while hosts have room* | `room limit ROOM --cpus N --mem SIZE` | `room log` | yours |
-| Workflow refused, or runs capped* | `workflow set --room ROOM SETTING=VALUE` | `workflow settings` | yours |
 | A session's recorded branch is wrong | `session set-branch SESSION BRANCH` | its "Your branch" | yours |
 | A child needs a host (deploy, GPU) | `hostexec request_grant`, to the child | `host list` | yours |
 | A session needs another account* | `session set-account SESSION ACCOUNT` | none | yours |
@@ -115,9 +113,6 @@ before you change it, and undo with it or `--all`.
 
 **Discord.** `room discord ROOM` lists the mappings; save the one you change. Undo a new mapping with its
 `--server` (and `--channel`) and `--remove`; undo a change by mapping again with the saved session and instructions (`--session NAME --instructions-file FILE`). `--channel ID --bots` lets other bots into that channel (`--bots=false` undoes it); ask the owner first.
-
-**Workflow settings.** Without `--room`, `workflow set` changes every room that sets none of its own;
-`workflow set --help` lists the settings. Undo with `workflow set --room ROOM --clear SETTING`.
 
 ## Decide sessions' requests
 

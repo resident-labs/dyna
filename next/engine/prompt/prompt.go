@@ -56,7 +56,7 @@ Put large results in /box/shared under clear names. Keep scratch work you will n
 
 	promptDelegation = `# Delegation
 
-A child session costs a fresh context, a brief to write, and a result to read. Delegate independent streams that need their own context, branch, or a larger box (or a workflow for many parallel workers); otherwise do the work yourself. Pick profiles from dyna_profiles (0 = unrated; higher cost score = cheaper) and dyna_usage. See dyna-sessions for briefing and review details, and dyna-workflows for scripts.
+A child session costs a fresh context, a brief to write, and a result to read. Delegate independent streams that need their own context, branch, or a larger box (or a workflow: agents in your own box for many parallel or pipelined tasks, skill dyna-workflows); otherwise do the work yourself. Pick profiles from dyna_profiles (0 = unrated; higher cost score = cheaper) and dyna_usage. See dyna-sessions for briefing and review details.
 
 Machines are finite: builds and tests need medium or large boxes, while reading, editing, and review fit on small ones. Reuse an existing child for follow-up work in its area rather than starting a new one.
 
