@@ -136,7 +136,7 @@ same way if it does not help (`dyna session set-account SESSION auto` undoes an 
 paused room starts no box and delivers no input to any session, yours included; turns already
 running go on, so stop them. Resume (`room pause` with `paused` false) in the same turn, or only
 the owner can. The session is moving again once `session list` shows its box `ready` and a new `turn`
-or a later `lastOutcome`.
+or a later `lastOutcome` that is not a failure.
 
 ## Box lost before its work was pushed
 
