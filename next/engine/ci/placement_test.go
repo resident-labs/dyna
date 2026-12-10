@@ -170,3 +170,21 @@ func TestRunnerClaimRechecksServiceReservationsAfterItsSurvey(t *testing.T) {
 		t.Fatalf("refused runner was published: %+v", f.pool.placed)
 	}
 }
+
+// larp, 2026-12-10: a build-ahead on the only ci host held every job back, though the host already had the image the job
+// needed. A building host whose image for the job is known starts it, since start builds nothing there.
+func TestABuildingHostWithTheImageStartsTheJob(t *testing.T) {
+	f := newFixture(0)
+	release := make(chan struct{})
+	f.drivers["pve"].gate = release
+	f.tickNoWait(t)
+	f.pool.mu.Lock()
+	f.pool.images = map[imageKey]string{{"pve", ""}: "image"}
+	f.pool.mu.Unlock()
+	f.scale(1)
+	if len(f.drivers["pve"].runners) != 1 {
+		t.Fatalf("pve %d runners while its image was known", len(f.drivers["pve"].runners))
+	}
+	close(release)
+	f.stop()
+}

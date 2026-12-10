@@ -18,6 +18,9 @@ const boxDisconnectedReason = "box disconnected"
 // containerStoppedReason is the reason of a box whose container was found stopped after it was lost.
 const containerStoppedReason = "container stopped"
 
+// pausedReason is why a paused room's box waits stopped rather than pending.
+const pausedReason = "its room is paused"
+
 type eventFunc func(contract.RoomID, contract.Principal, contract.EventBody) (contract.Event, error)
 
 type activeStep struct {
@@ -313,6 +316,20 @@ func (r *Reconciler) Pass(ctx context.Context) error {
 			r.mu.Unlock()
 			if active == nil && (row.DueAt.IsZero() || !row.DueAt.After(r.now())) {
 				r.launch(ctx, row)
+			}
+			continue
+		}
+		// A paused room's box waits stopped, not pending: it holds nothing, claims no host and asks nobody for room; unpausing
+		// starts it like any stopped box that wants to run.
+		if row.Paused && b.State == contract.BoxPending {
+			next := b
+			next.State, next.Reason = contract.BoxStopped, pausedReason
+			changed, err := r.change(ctx, b, next, time.Time{}, row.Failures, "", "", false, false)
+			if err != nil {
+				return err
+			}
+			if changed {
+				rows[i].Box, all[i] = next, next
 			}
 			continue
 		}
