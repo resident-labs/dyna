@@ -699,8 +699,9 @@ func (p *Pool) place(ctx context.Context, key scaleSet, assigned int, view surve
 			case reason == "":
 				reason = string(box.Admit(box.RunnerHosts([]box.Host{h}), boxes, request, repo.Only...).Reason)
 				if reason == string(box.PendingDisk) {
-					load := box.Reservations(h, boxes, request)
-					reason = fmt.Sprintf("disk: needs %.0f GiB, %.0f GiB above its floor", float64(load.DiskNeeded)/float64(box.GiB), float64(max(load.DiskFree-h.DiskFloor, 0))/float64(box.GiB))
+					// A runner reserves no disk, so only the floor refuses it.
+					free := box.Reservations(h, boxes, request).DiskFree
+					reason = fmt.Sprintf("disk: %d GiB free, below its %d GiB floor", free/box.GiB, h.DiskFloor/box.GiB)
 				}
 			}
 			if reason != "" {
