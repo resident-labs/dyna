@@ -96,17 +96,17 @@ func checkRecipe(recipe, variable string) error {
 
 // Store keeps each room's images in folders beside its instructions.
 type Store struct {
-	Layout box.Layout
-	mu     sync.RWMutex
-	saved  map[contract.RoomID]bool // rooms an agent or the owner saved an image in since the engine started
+	Layout  box.Layout
+	mu      sync.RWMutex
+	changed map[contract.RoomID]bool // rooms whose images an agent or the owner saved or removed since the engine started
 }
 
-// SavedHere says whether an image of the room was saved since the engine started. A box then waits for its room's new image
-// rather than keeping the one it has, so a refresh after a save comes up on what was saved.
-func (s *Store) SavedHere(room contract.RoomID) bool {
+// ChangedHere says whether the room's images were saved or removed since the engine started. A box whose own image is still on
+// its host then does not keep it, so a refresh after a save or a remove comes up on the room's images as they are now.
+func (s *Store) ChangedHere(room contract.RoomID) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.saved[room]
+	return s.changed[room]
 }
 
 // scan reads an image folder: its content id, file count and size. The id hashes sorted paths, execute bits and contents.
@@ -189,10 +189,10 @@ func (s *Store) Save(room contract.RoomID, name string, archive []byte) (contrac
 	image, err := s.save(room, name, archive, true)
 	if err == nil {
 		s.mu.Lock()
-		if s.saved == nil {
-			s.saved = make(map[contract.RoomID]bool)
+		if s.changed == nil {
+			s.changed = make(map[contract.RoomID]bool)
 		}
-		s.saved[room] = true
+		s.changed[room] = true
 		s.mu.Unlock()
 	}
 	return image, err
@@ -350,7 +350,14 @@ func (s *Store) Remove(room contract.RoomID, name string) error {
 	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
 		return ErrMissing
 	}
-	return os.RemoveAll(dir)
+	if err := os.RemoveAll(dir); err != nil {
+		return err
+	}
+	if s.changed == nil {
+		s.changed = make(map[contract.RoomID]bool)
+	}
+	s.changed[room] = true
+	return nil
 }
 
 // ErrImageChoice is a room with several box images and nothing to say which. A compose file chooses one with build.

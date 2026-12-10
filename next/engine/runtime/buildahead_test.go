@@ -327,6 +327,24 @@ func TestAWakeDoesNotWaitForANewImage(t *testing.T) {
 		}
 		break
 	}
+	// With the saved image on the host, a wake in that room gets it at once, even while another build holds the host.
+	go b.hosts["one"].Build(context.Background(), "other:tag", "", nil)
+	time.Sleep(100 * time.Millisecond)
+	go func() {
+		image, _ := b.CurrentImage(context.Background(), "ses_1", "one", "dyna-img-toolchain:old")
+		got <- image
+	}()
+	select {
+	case image := <-got:
+		if image.Tag == "dyna-img-toolchain:old" {
+			t.Fatalf("a wake after the save got the old image")
+		}
+	case <-time.After(5 * time.Second):
+		t.Errorf("a wake in a room with a saved image waited behind another build, though its image was on the host")
+		r.hold <- struct{}{}
+		<-got
+	}
+	r.hold <- struct{}{}
 }
 
 // aheadLegacyTar is what git archive gives for a repository image folder holding just a Containerfile.

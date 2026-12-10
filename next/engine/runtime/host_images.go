@@ -184,8 +184,9 @@ var errNotBuilt = errors.New("image not built on this host yet")
 // CurrentImage is the image a session's box starts on. A box that has an image, current, which is still on its host keeps it
 // while a newer one is missing there: the newer one builds in the background and the box takes it at a later start, so a base
 // image change from a deploy never holds up a wake. A box with no usable image waits for the build, and so does a compose
-// session, since its sidecars' images move with its own, and a box in a room whose image was saved since the engine started,
-// so that a refresh after a save comes up on the saved image or fails on it.
+// session, since its sidecars' images move with its own, and a box in a room whose images were saved or removed since the
+// engine started, so that a refresh after a save comes up on the saved image or fails on it. Such a box whose image is already
+// on its host gets it at once, without waiting behind another build there.
 func (b *Boxes) CurrentImage(ctx context.Context, sessionID contract.SessionID, host contract.HostName, current string) (box.Image, error) {
 	ctx, cancel := context.WithTimeout(ctx, box.StartPreparationBudget)
 	defer cancel()
@@ -205,9 +206,11 @@ func (b *Boxes) CurrentImage(ctx context.Context, sessionID contract.SessionID, 
 		}
 		size = record.Size
 	}
-	image, err := b.image(ctx, h, host, session.Room, session.Repo, session.Compose, size, current == "" || session.Compose != "" || b.RoomImages.SavedHere(session.Room))
+	image, err := b.image(ctx, h, host, session.Room, session.Repo, session.Compose, size, current == "" || session.Compose != "")
 	if errors.Is(err, errNotBuilt) {
-		if has, hasErr := h.HasImage(ctx, current); hasErr == nil && has {
+		// A room whose images changed since the engine started does not keep the old one: the deploy that changed the base
+		// restarted the engine, so this change is the agent's or the owner's own, and a refresh must come up on it.
+		if has, hasErr := h.HasImage(ctx, current); hasErr == nil && has && !b.RoomImages.ChangedHere(session.Room) {
 			key := string(host) + "\x00" + string(session.Room) + "\x00" + string(session.Repo)
 			if _, building := b.building.LoadOrStore(key, true); !building {
 				go func() {
