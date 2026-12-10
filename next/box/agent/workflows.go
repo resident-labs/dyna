@@ -148,7 +148,7 @@ func (w *Workflows) Start(ctx context.Context, workflow contract.BoxWorkflow2) {
 		if workflow.Version <= old.workflow.Version {
 			return
 		}
-		if !old.done {
+		if !old.done && old.ctx.Err() == nil {
 			old.workflow = workflow
 			close(old.newer)
 			old.newer = make(chan struct{})

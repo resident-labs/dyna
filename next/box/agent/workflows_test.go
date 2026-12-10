@@ -727,6 +727,34 @@ return await agent('Try again')
 	}
 }
 
+// A --continue right after a stop must run its own version, not hand it to the run that is still stopping.
+func TestContinueRightAfterStopRunsTheNewVersion(t *testing.T) {
+	model := pigtest.NewModel()
+	model.Respond = func(*http.Request, pigtest.Request) []pigtest.Block {
+		return []pigtest.Block{{Text: "fixed"}}
+	}
+	engine := newFakeRunEngine()
+	box := newWorkflowBox(t, model, engine, t.TempDir())
+	box.start("wf_stopcont", `export const meta = { name: 's', profiles: ['test'] }
+await exec('sleep 30')
+`, false)
+	time.Sleep(200 * time.Millisecond)
+	box.workflows.Stop(contract.Workflow2Stop{Run: "wf_stopcont"})
+	box.workflows.Start(box.ctx, contract.BoxWorkflow2{Run: "wf_stopcont", Name: "test-run", Version: 2, Script: `export const meta = { name: 's', profiles: ['test'] }
+return await agent('Try again')
+`, Profiles: []contract.WorkflowProfile{{Name: "test", Model: contract.ModelChoice{Provider: contract.ModelProviderAnthropic, ID: "test-model", Thinking: contract.ThinkingLow}}}})
+	for {
+		ended := engine.wait(t)
+		if ended.Version != 2 {
+			continue
+		}
+		if ended.State != contract.Workflow2Done || ended.Result != `"fixed"` {
+			t.Fatalf("the new version ended %+v", ended)
+		}
+		break
+	}
+}
+
 // A call made after an await while two items are in flight must name its item; with {item} it runs under that item.
 func TestACallAfterAnAwaitNamesItsItem(t *testing.T) {
 	model := pigtest.NewModel()
