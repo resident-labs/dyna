@@ -44,7 +44,7 @@ func (s *Service) retireWorkflowsV1(ctx context.Context) error {
 			err = s.stopWorkflows(ctx, []contract.SessionID{run.Session})
 		}
 		if err == nil {
-			err = s.noticeRoot(ctx, run.Room, fmt.Sprintf("Workflow run %s (%s) was stopped: workflows v1 was removed. Its crew session is closed; agents can read its transcript with the transcript tool. Run the script again with v2 (skill dyna-workflows).", run.Name, run.ID))
+			err = s.noticeRoot(ctx, run.Room, fmt.Sprintf("Workflow run %s (%s) was stopped: workflows v1 was removed. Its crew session %s is closed; agents can read its transcript with the transcript tool. Run the script again with v2 (skill dyna-workflows).", run.Name, run.ID, run.Session))
 		}
 		failures = append(failures, err)
 	}

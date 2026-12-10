@@ -40,7 +40,7 @@ func TestTheSwitchRetiresWorkflowsV1(t *testing.T) {
 		texts = append(texts, notice.Text)
 	}
 	all := strings.Join(texts, "\n")
-	if !strings.Contains(all, "Workflow run sweep ("+string(started.Run)+") was stopped") || !strings.Contains(all, "Workflow subscription sub_v1 (service sweep) is disabled") || !strings.Contains(all, "--inbox NAME") {
+	if !strings.Contains(all, "Workflow run sweep ("+string(started.Run)+") was stopped: workflows v1 was removed. Its crew session "+string(started.Session)+" is closed") || !strings.Contains(all, "Workflow subscription sub_v1 (service sweep) is disabled") || !strings.Contains(all, "--inbox NAME") {
 		t.Fatalf("notices:\n%s", all)
 	}
 	if _, problem := w.SubscriptionSetEnabled(w.ctx, w.owner, contract.SubscriptionSetEnabledRequest{ID: sub.ID, Enabled: true}); problem == nil || !strings.Contains(problem.Message, "went with v1") {
