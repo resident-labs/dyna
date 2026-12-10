@@ -779,7 +779,7 @@ func (r *workflowRun) postCall(vm context.Context, exe *execution2, call scriptC
 	if err := json.Unmarshal(call.Payload, &body); err != nil {
 		return scriptReply{Error: "post: " + err.Error()}
 	}
-	req := contract.Workflow2PostRequest{Run: exe.workflow.Run, Text: body.Text, Data: contract.JSONData(body.Data)} // KEYTODO: Key: exe.key("post", call.Payload, nil, "", call.Item)
+	req := contract.Workflow2PostRequest{Run: exe.workflow.Run, Text: body.Text, Data: contract.JSONData(body.Data), Key: exe.key("post", call.Payload, nil, "", call.Item)}
 	for _, path := range body.Paths {
 		if !filepath.IsAbs(path) {
 			path = filepath.Join(r.w.config.Workdir, path)

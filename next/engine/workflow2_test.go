@@ -655,7 +655,7 @@ func TestARunHoldsItsOwnersBoxAndItsModelsWhileLive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	models, _, err := r.s.AllowedModels(r.ctx, session)
+	models, err := r.s.AllowedModels(r.ctx, session)
 	if err != nil || slices.Contains(models, crewDeepModel) {
 		t.Fatalf("models before a run: %v %v", models, err)
 	}
@@ -663,13 +663,13 @@ func TestARunHoldsItsOwnersBoxAndItsModelsWhileLive(t *testing.T) {
 	if held := r.held(r.child); held.Count(contract.ResponsibilityWorkflow) != 1 || !held.NeedsBox() {
 		t.Fatalf("a one-shot run does not hold its owner's box: %+v", held)
 	}
-	if models, _, err = r.s.AllowedModels(r.ctx, session); err != nil || !slices.Contains(models, crewDeepModel) {
+	if models, err = r.s.AllowedModels(r.ctx, session); err != nil || !slices.Contains(models, crewDeepModel) {
 		t.Fatalf("models with a run: %v %v", models, err)
 	}
 	if _, problem := r.s.Workflow2Ended(r.ctx, r.owner, contract.Workflow2EndedRequest{Run: started.Run, State: contract.Workflow2Done}); problem != nil {
 		t.Fatal(problem)
 	}
-	if models, _, err = r.s.AllowedModels(r.ctx, session); err != nil || slices.Contains(models, crewDeepModel) {
+	if models, err = r.s.AllowedModels(r.ctx, session); err != nil || slices.Contains(models, crewDeepModel) {
 		t.Fatalf("models after the run: %v %v", models, err)
 	}
 	if held := r.held(r.child); held.Count(contract.ResponsibilityWorkflow) != 0 {
