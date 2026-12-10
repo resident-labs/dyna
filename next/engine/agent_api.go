@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -212,6 +213,26 @@ func (s *Service) AgentEnded(ctx context.Context, caller contract.Principal, req
 	}
 	s.agentChanged(caller, session, agent)
 	return contract.AgentEndedResponse{}, nil
+}
+
+// AgentPost is an in-box agent's post, which reaches the session whose box it runs in as an input. The box uploaded its files.
+func (s *Service) AgentPost(ctx context.Context, caller contract.Principal, req contract.AgentPostRequest) (contract.AgentPostResponse, *contract.Error) {
+	_, session, problem := s.agentOf(ctx, caller, req.ID)
+	if problem != nil {
+		return contract.AgentPostResponse{}, problem
+	}
+	if strings.TrimSpace(req.Text) == "" && req.Data == "" && len(req.Attachments) == 0 {
+		return contract.AgentPostResponse{}, invalid("post text, data or a file is required")
+	}
+	if len(req.Attachments) > 16 {
+		return contract.AgentPostResponse{}, invalid("a post can carry at most 16 attachments")
+	}
+	for _, file := range req.Attachments {
+		if _, problem := s.postFile(ctx, caller, session.Room, file.SHA256, "attachment not found"); problem != nil {
+			return contract.AgentPostResponse{}, problem
+		}
+	}
+	return contract.AgentPostResponse{}, s.ownerInput(ctx, session, contract.WorkflowVia{}, contract.PostRequest{Text: req.Text, Data: req.Data, Attachments: req.Attachments})
 }
 
 // stopAgent tells the box to stop an agent no call waits for, and ends its row: the box's answer, if it comes, changes nothing.

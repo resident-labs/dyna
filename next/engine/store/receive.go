@@ -19,14 +19,15 @@ func (e *ChainError) Error() string { return e.Message }
 // receiver decides who receives for a session now, and the chain of command is its one rule. A session may address its
 // parent and any session under its parent: its siblings, its own children and theirs, and so on down. Root, with no
 // parent, may address any session under it. A crew may address only its parent. reach is false for anyone else, such as
-// a grandparent or another branch. The owner and the engine may address any session. What a session sends its parent goes, while the parent cannot receive, to the parent's nearest
+// a grandparent or another branch. The owner and the engine may address any session, and a session itself. What a session sends its parent goes, while the parent cannot receive, to the parent's nearest
 // ancestor that can, ending at root; why then says what stops the parent. Anything else goes where it was sent.
 //
 // A session cannot receive while it closes or after, or while its box is failed, lost, or pending for a reason that lasts
 // until someone acts: no host its room allows, its room's limit, a size no host has, or a pool that fails. A box that waits
 // for CPU, memory, disk or a pool's next node starts by itself, and the parent reads its messages then.
 func receiver(ctx context.Context, tx rowQuerier, from contract.Principal, to contract.SessionID) (got contract.SessionID, why string, reach bool, err error) {
-	if from.Kind != contract.PrincipalSession {
+	// The owner and the engine reach anyone, and a session reaches itself: the engine delivers its agents' and runs' posts to it.
+	if from.Kind != contract.PrincipalSession || from.Session == to {
 		return to, "", true, nil
 	}
 	var parent string

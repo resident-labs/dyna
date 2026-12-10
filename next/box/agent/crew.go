@@ -22,10 +22,6 @@ import (
 const (
 	// stepTimeout is how long a worker or command may run when the script sets no timeout, as in v1.
 	stepTimeout = 5 * time.Hour
-	// schemaAttempts is how many turns a schema worker gets if it stops without a result.
-	schemaAttempts = 3
-	// stepResultBytes bounds what one step stores. The rest of a long output belongs in a file in the tree.
-	stepResultBytes = 1 << 20
 	// stepDetailBytes bounds the prompt or command the journal keeps for the run page.
 	stepDetailBytes = 64 << 10
 	// commandOutputBytes is how much of each output stream run() returns.

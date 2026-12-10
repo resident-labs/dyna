@@ -124,6 +124,6 @@ func NewProxy(dir, authDir, managementKey string) (*Proxy, error) {
 }
 
 // Handler binds a route to a session and its permitted models.
-func (p *Proxy) Handler(sessionID string, allowedModels, eligibleIDs []string, pinnedID string, preferredIDs []string, crew bool, served Served, sent ...func(context.Context) error) http.Handler {
-	return handler(p.client, p.clientKey, sessionID, allowedModels, eligibleIDs, pinnedID, preferredIDs, crew, served, sent...)
+func (p *Proxy) Handler(sessionID string, allowedModels, eligibleIDs []string, pinnedID string, preferredIDs []string, served Served, sent ...func(context.Context) error) http.Handler {
+	return handler(p.client, p.clientKey, sessionID, allowedModels, eligibleIDs, pinnedID, preferredIDs, served, sent...)
 }

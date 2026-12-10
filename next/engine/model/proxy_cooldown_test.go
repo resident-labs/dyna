@@ -211,7 +211,7 @@ func TestProxySingleCodexCredentialCooldownPolicy(t *testing.T) {
 		server := &http.Server{Handler: adapter}
 		go func() { _ = server.Serve(p.Listener) }()
 		defer server.Close()
-		downstream := httptest.NewServer(p.Handler("fixture-session", []string{"gpt-5.1-codex"}, []string{"only-codex"}, "", nil, false, nil))
+		downstream := httptest.NewServer(p.Handler("fixture-session", []string{"gpt-5.1-codex"}, []string{"only-codex"}, "", nil, nil))
 		defer downstream.Close()
 		provider := ai.NewOpenAIResponsesProvider(ai.OpenAIResponsesConfig{BaseURL: downstream.URL + "/model/v1", APIKey: "fixture", Model: "gpt-5.1-codex"})
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -379,7 +379,7 @@ func TestProxyFreshSpentCodexReturnsResetToBox(t *testing.T) {
 	defer proxy.Close()
 	req := httptest.NewRequest(http.MethodPost, "/model/v1/responses", strings.NewReader(`{"model":"gpt-5.1-codex"}`))
 	resp := httptest.NewRecorder()
-	Handler(proxy.Listener.Addr().String(), "secret", "session", []string{model}, []string{id}, "", nil, false).ServeHTTP(resp, req)
+	Handler(proxy.Listener.Addr().String(), "secret", "session", []string{model}, []string{id}, "", nil).ServeHTTP(resp, req)
 	if resp.Code != http.StatusTooManyRequests || resp.Header().Get("Retry-After") != "259200" || resp.Header().Get("X-Should-Retry") != "false" || !strings.Contains(resp.Body.String(), `"reset_seconds":259200`) || calls.Load() != 0 {
 		t.Fatalf("status=%d headers=%v body=%s upstream calls=%d", resp.Code, resp.Header(), resp.Body, calls.Load())
 	}
@@ -416,7 +416,7 @@ func TestProxyManagedQuotaDoesNotReplayPoolThroughPiGRetries(t *testing.T) {
 			router.POST("/v1/messages", claude.NewClaudeCodeAPIHandler(base).ClaudeMessages)
 			unix := unixServer(t, router)
 			defer unix.Close()
-			boxRoute := Handler(unix.Listener.Addr().String(), "secret", "session", []string{tc.model}, ids, "", nil, false)
+			boxRoute := Handler(unix.Listener.Addr().String(), "secret", "session", []string{tc.model}, ids, "", nil)
 			downstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				rec := httptest.NewRecorder()
 				boxRoute.ServeHTTP(rec, r)

@@ -37,6 +37,7 @@ var methodTable = []MethodEntry{
 	method(contract.MethodDiffSaved, contract.ScopeRead, BoxAccess),
 	method(contract.MethodAgentStarted, contract.ScopeRead, BoxAccess),
 	method(contract.MethodAgentEnded, contract.ScopeRead, BoxAccess),
+	method(contract.MethodAgentPost, contract.ScopeRead, BoxAccess),
 	method(contract.MethodBoxCompacted, contract.ScopeRead, BoxAccess),
 	method(contract.MethodBoxHello, contract.ScopeRead, BoxAccess),
 	method(contract.MethodBoxNotice, contract.ScopeRead, BoxAccess),
@@ -427,6 +428,21 @@ var methodTable = []MethodEntry{
 	method(contract.MethodWorkflowState, contract.ScopeRead, BoxAccess),
 	method(contract.MethodWorkflowEvents, contract.ScopeRead, BoxAccess),
 	method(contract.MethodWorkflowEventDone, contract.ScopeRead, BoxAccess),
+	// Workflows v2 beside v1: the CLI's dyna workflow2 and the web reach these, and no tool action does until v2 replaces v1.
+	method(contract.MethodWorkflow2Run, contract.ScopeOperate, UserAccess),
+	method(contract.MethodWorkflow2Send, contract.ScopeOperate, UserAccess),
+	method(contract.MethodWorkflow2Steer, contract.ScopeOperate, UserAccess),
+	method(contract.MethodWorkflow2Stop, contract.ScopeOperate, UserAccess),
+	method(contract.MethodWorkflow2List, contract.ScopeRead, UserAccess),
+	method(contract.MethodWorkflow2Status, contract.ScopeRead, UserAccess),
+	method(contract.MethodWorkflow2Node, contract.ScopeRead, UserAccess),
+	method(contract.MethodWorkflow2NodeStart, contract.ScopeRead, BoxAccess),
+	method(contract.MethodWorkflow2NodeEnd, contract.ScopeRead, BoxAccess),
+	method(contract.MethodWorkflow2Take, contract.ScopeRead, BoxAccess),
+	method(contract.MethodWorkflow2ItemEnd, contract.ScopeRead, BoxAccess),
+	method(contract.MethodWorkflow2Post, contract.ScopeRead, BoxAccess),
+	method(contract.MethodWorkflow2StatusLine, contract.ScopeRead, BoxAccess),
+	method(contract.MethodWorkflow2Ended, contract.ScopeRead, BoxAccess),
 }
 
 const workflowHelp = "Start a workflow: a script that orchestrates many workers deterministically, in one box, as a child session. Workflows run in the background: this returns at once, and the run's end reaches the starter as a reply. Any session may start one unless the owner's workflow settings say otherwise (dyna_workflows). Use the dyna-workflows skill to write the script, and fan out wide: hundreds of workers are fine, and the box queues what it cannot run at once.\n\nEvery script must begin with `export const meta = {...}`: a plain object literal (no variables, calls or interpolation) giving the workflow's `name`, `profiles` (the profiles agent() may use, the first its default), and optionally `description`, `size`, `repo`, `gpu` (GiB of GPU memory for the run's box, as on session start; a worker has none) and `host` (pin the run's box to a named host). Optional `host` and `sameHost` on the request pin the run's box as on session start (choose only one; request wins over `meta.host`; `sameHost` places it on the parent's host — caller's, or root's when started by the owner). Pass the script inline via `script`; it is plain JavaScript, not TypeScript. `args` is JSON text, and the script reads it parsed as the global `args`.\n\nA two-stage example; pipeline() moves each item to its next stage as soon as its last one ends, with no wait for the other items:\n  export const meta = {\n    name: 'fix-issues',\n    profiles: ['<profile>'],\n    description: 'Reproduce each issue, then fix the ones that reproduce',\n  }\n  const REPRO = {type: 'object', required: ['reproduced', 'command'], properties: {reproduced: {type: 'boolean'}, command: {type: 'string'}}}\n  const results = await pipeline(\n    args.issues,\n    i => agent(`Reproduce ${i} and give the command that shows it`, {label: `repro:${i}`, lane: i, phase: 'Reproduce', schema: REPRO}),\n    (repro, i) => repro.reproduced ? agent(`Fix ${i}, which ${repro.command} shows`, {label: `fix:${i}`, lane: i, phase: 'Fix', worktree: true}) : repro,\n  )\n  return results.filter(r => !r.failed)\nA deterministic step in run() (list the items, run the tests) costs no model. A second agent that re-checks another's finding doubles that step's cost, so it pays only where a wrong result is expensive and the check is independent, such as another lens or a reproduction; the dyna-workflows skill has that and other shapes.\n\nGlobals: agent(prompt, {profile, schema, label, phase, lane, timeout, worktree}), run(command, {cwd, env, timeout, check, label, phase, lane}), parallel(thunks), pipeline(items, ...stages), merge(results, {base}), workflow(path, args), post(to, text, data, {lane}), phase(title), status(text), log(...) and serve(handler), which only a workflow subscription's script may call. post() reaches the run's parent alone, so to is parent or its name. phase is a step's stage and lane the subject it is about, such as lane: g.id; the run page draws each lane's path through the phases. status(text) sets the run's one-line status under its name on the run page and in the Runs list; it is not a step. resume names an ended run, whose finished steps with unchanged keys return their stored results and whose host pin is kept unless a new host, sameHost or meta.host is given; reload changes a running one. Post data stays separate from text, and large post data and final results reach agents as file attachments. The dyna-workflows skill gives encoding and delivery thresholds, every call's return and failure, concurrency, resume, worktrees and what a worker knows."
