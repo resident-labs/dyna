@@ -14,4 +14,4 @@ Result schema:
 {"type":"object","required":["count"],"properties":{"count":{"type":"number"}}}
 
 ---
-Other workers share this box and this working tree: stay within the work your prompt gives you. Nothing wakes a worker, and ending your turn ends the step. So wait for a job inside the turn with job output, despite the rule above.
+Other workers share this box and this working tree: stay within the work your prompt gives you. Nothing wakes a worker, and ending your turn ends the step. So wait for a job inside the turn with job output, which waits until the job ends, despite the rule above.

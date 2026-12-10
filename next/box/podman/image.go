@@ -33,7 +33,7 @@ const imagesKept = 2
 
 // BuildBase builds or reuses the base image from the exact Containerfile. Its hash is the tag.
 func (h *Host) BuildBase(ctx context.Context, containerfile []byte) (string, error) {
-	tag := fmt.Sprintf("dyna-base:%x", sha256.Sum256(containerfile))
+	tag := BaseTag(containerfile)
 	var contextTar bytes.Buffer
 	tw := tar.NewWriter(&contextTar)
 	if err := tw.WriteHeader(&tar.Header{Name: "Containerfile", Mode: 0644, Size: int64(len(containerfile))}); err != nil {
@@ -47,6 +47,11 @@ func (h *Host) BuildBase(ctx context.Context, containerfile []byte) (string, err
 	}
 	_, err := h.Build(ctx, tag, "", contextTar.Bytes())
 	return tag, err
+}
+
+// BaseTag is the base image's tag, the hash of its Containerfile.
+func BaseTag(containerfile []byte) string {
+	return fmt.Sprintf("dyna-base:%x", sha256.Sum256(containerfile))
 }
 
 // BuildError reports that podman build exited non-zero.

@@ -1,7 +1,9 @@
 package runtime
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"sync"
@@ -11,6 +13,7 @@ import (
 	"github.com/resident-labs/dyna/box/podman"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine/compose"
+	engineimages "github.com/resident-labs/dyna/engine/images"
 )
 
 func (b *Boxes) MaintainHost(ctx context.Context, name contract.HostName) error {
@@ -67,14 +70,14 @@ func (b *Boxes) prepareImages(ctx context.Context, h *podman.Host, name contract
 		log.Printf("host %s: build ahead: %v", name, err)
 		return
 	}
-	image, err := b.image(ctx, h, name, "", "", "", contract.BoxSize{})
+	image, err := b.image(ctx, h, name, "", "", "", contract.BoxSize{}, true)
 	if err != nil {
 		log.Printf("host %s: build ahead: %v", name, err)
 		return
 	}
 	keep := []string{image.Tag}
 	for _, pair := range rooms {
-		image, err := b.image(ctx, h, name, pair.room, pair.repo, "", contract.BoxSize{})
+		image, err := b.image(ctx, h, name, pair.room, pair.repo, "", contract.BoxSize{}, true)
 		if err != nil {
 			log.Printf("host %s: build ahead %s %s: %v", name, pair.room, pair.repo, err)
 			continue
@@ -123,7 +126,7 @@ func (b *Boxes) prepareCompose(ctx context.Context, h *podman.Host, name contrac
 			continue
 		}
 		for _, file := range names {
-			image, err := b.image(ctx, h, name, pair.room, pair.repo, file, contract.BoxSize{})
+			image, err := b.image(ctx, h, name, pair.room, pair.repo, file, contract.BoxSize{}, true)
 			if err != nil {
 				log.Printf("host %s: build ahead compose %s in %s: %v", name, file, pair.room, err)
 				continue
@@ -175,7 +178,16 @@ func (b *Boxes) hostRepos(ctx context.Context, name contract.HostName) ([]roomRe
 	return pairs, nil
 }
 
-func (b *Boxes) CurrentImage(ctx context.Context, sessionID contract.SessionID, host contract.HostName) (box.Image, error) {
+// errNotBuilt says an image a box would use is not on its host yet.
+var errNotBuilt = errors.New("image not built on this host yet")
+
+// CurrentImage is the image a session's box starts on. A box that has an image, current, which is still on its host keeps it
+// while a newer one is missing there: the newer one builds in the background and the box takes it at a later start, so a base
+// image change from a deploy never holds up a wake. A box with no usable image waits for the build, and so does a compose
+// session, since its sidecars' images move with its own, and a box in a room whose images were saved or removed since the
+// engine started, so that a refresh after a save comes up on the saved image or fails on it. Such a box whose image is already
+// on its host gets it at once, without waiting behind another build there.
+func (b *Boxes) CurrentImage(ctx context.Context, sessionID contract.SessionID, host contract.HostName, current string) (box.Image, error) {
 	ctx, cancel := context.WithTimeout(ctx, box.StartPreparationBudget)
 	defer cancel()
 	h, err := b.host(ctx, host)
@@ -194,7 +206,25 @@ func (b *Boxes) CurrentImage(ctx context.Context, sessionID contract.SessionID, 
 		}
 		size = record.Size
 	}
-	image, err := b.image(ctx, h, host, session.Room, session.Repo, session.Compose, size)
+	image, err := b.image(ctx, h, host, session.Room, session.Repo, session.Compose, size, current == "" || session.Compose != "")
+	if errors.Is(err, errNotBuilt) {
+		// A room whose images changed since the engine started does not keep the old one: the deploy that changed the base
+		// restarted the engine, so this change is the agent's or the owner's own, and a refresh must come up on it.
+		if has, hasErr := h.HasImage(ctx, current); hasErr == nil && has && !b.RoomImages.ChangedHere(session.Room) {
+			key := string(host) + "\x00" + string(session.Room) + "\x00" + string(session.Repo)
+			if _, building := b.building.LoadOrStore(key, true); !building {
+				go func() {
+					defer b.building.Delete(key)
+					if _, err := b.image(b.Context, h, host, session.Room, session.Repo, "", contract.BoxSize{}, true); err != nil {
+						log.Printf("host %s: build for %s: %v", host, session.Room, err)
+					}
+				}()
+			}
+			image.Tag, err = current, nil
+		} else {
+			image, err = b.image(ctx, h, host, session.Room, session.Repo, session.Compose, size, true)
+		}
+	}
 	pinned, pinErr := b.Store.PinWorkflowImage(ctx, sessionID, image.Tag)
 	if pinErr != nil {
 		return box.Image{}, pinErr
@@ -212,15 +242,25 @@ func (b *Boxes) CurrentImage(ctx context.Context, sessionID contract.SessionID, 
 
 // image selects and builds what a box uses. Every box takes its image from here, whether new, swapped or built ahead. A
 // compose name brings its file, which chooses the image and adds the sidecars; size checks the file's limits, and the zero
-// size of a build ahead skips that.
-func (b *Boxes) image(ctx context.Context, h *podman.Host, host contract.HostName, room contract.RoomID, repo contract.RepoName, composeName string, size contract.BoxSize) (box.Image, error) {
+// size of a build ahead skips that. Without build it only names the image, with its needs, and fails with errNotBuilt when
+// the base or the room's image is not on the host.
+func (b *Boxes) image(ctx context.Context, h *podman.Host, host contract.HostName, room contract.RoomID, repo contract.RepoName, composeName string, size contract.BoxSize, build bool) (box.Image, error) {
 	ctx, cancel := context.WithTimeout(ctx, box.StartPreparationBudget)
 	defer cancel()
 	steps := box.NewStepLog("host " + string(host))
-	base, err := h.BuildBase(ctx, images.BaseContainerfile)
-	if err != nil {
+	base := podman.BaseTag(images.BaseContainerfile)
+	// Without build a missing base is noted and the room's image still named, so a box that keeps its own image gets its needs.
+	var baseMissing error
+	if build {
+		if _, err := h.BuildBase(ctx, images.BaseContainerfile); err != nil {
+			return box.Image{}, err
+		}
+	} else if has, err := h.HasImage(ctx, base); err != nil {
 		return box.Image{}, err
+	} else if !has {
+		baseMissing = errNotBuilt
 	}
+	var err error
 	steps.Done("base image")
 	// A room's repository images move into the room before its image is chosen, so a late mirror loses nothing.
 	if room != "" && b.Migrator != nil {
@@ -240,11 +280,11 @@ func (b *Boxes) image(ctx context.Context, h *podman.Host, host contract.HostNam
 		folder = file.Agent.Build
 		steps.Done("compose file")
 	}
-	tag, needs, err := b.toolchain(ctx, h, host, room, folder, base)
-	if err != nil {
-		return box.Image{}, err
-	}
+	tag, needs, err := b.toolchain(ctx, h, host, room, folder, base, build)
 	image := box.Image{Tag: tag, Needs: needs}
+	if err = cmp.Or(err, baseMissing); err != nil {
+		return image, err
+	}
 	if file != nil {
 		if image.Stack, err = b.stack(ctx, h, host, room, repo, base, file); err != nil {
 			return box.Image{}, err
@@ -255,7 +295,7 @@ func (b *Boxes) image(ctx context.Context, h *podman.Host, host contract.HostNam
 }
 
 // toolchain builds one image of the room: the one called name, or its sole box image when name is empty. With neither it is base.
-func (b *Boxes) toolchain(ctx context.Context, h *podman.Host, host contract.HostName, room contract.RoomID, name, base string) (string, []box.Need, error) {
+func (b *Boxes) toolchain(ctx context.Context, h *podman.Host, host contract.HostName, room contract.RoomID, name, base string, build bool) (string, []box.Need, error) {
 	if room == "" {
 		return base, nil, nil
 	}
@@ -267,6 +307,13 @@ func (b *Boxes) toolchain(ctx context.Context, h *podman.Host, host contract.Hos
 	steps.Done("image context")
 	if name == "" {
 		return base, needs, nil
+	}
+	if !build {
+		tag := engineimages.Tag(name, base, tree)
+		if has, err := h.HasImage(ctx, tag); err != nil || !has {
+			return tag, needs, cmp.Or(err, errNotBuilt)
+		}
+		return tag, needs, nil
 	}
 	tag, err := b.Images.Build(ctx, h, room, host, "", name, base, tree, data)
 	if err != nil {
@@ -287,7 +334,7 @@ func (b *Boxes) stack(ctx context.Context, h *podman.Host, host contract.HostNam
 			tags[sidecar.Name] = sidecar.Image
 			continue
 		}
-		tag, needs, err := b.toolchain(ctx, h, host, room, sidecar.Build, base)
+		tag, needs, err := b.toolchain(ctx, h, host, room, sidecar.Build, base, true)
 		if err != nil {
 			return nil, err
 		}

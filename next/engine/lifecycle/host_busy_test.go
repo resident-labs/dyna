@@ -50,7 +50,7 @@ func (runningBoxes) ExecArgv(context.Context, contract.HostName, contract.BoxID,
 	return nil, nil
 }
 func (runningBoxes) Create(context.Context, BoxSpec) (string, error) { return "image", nil }
-func (runningBoxes) CurrentImage(context.Context, contract.SessionID, contract.HostName) (box.Image, error) {
+func (runningBoxes) CurrentImage(context.Context, contract.SessionID, contract.HostName, string) (box.Image, error) {
 	return box.Image{}, nil
 }
 func (runningBoxes) Remove(context.Context, contract.BoxID) error    { return nil }

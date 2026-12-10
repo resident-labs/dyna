@@ -28,6 +28,7 @@ type Config struct {
 	Shell      *shell.Server
 	Dyna       *dynamcp.Server
 	Interrupts *Interrupts
+	Worker     bool // a workflow worker: nothing wakes it, so job output waits for a job's end
 }
 
 // jobSchema is what bash and job give a script. A script reads the whole output here, and the model reads the text.
@@ -140,25 +141,36 @@ func bash(c Config, roots map[string]string) extension.ToolDefinition {
 			if err != nil {
 				return extension.AgentToolResult{}, err
 			}
+			answer.Waits = c.Worker
 			return jobResult(answer, true)
 		},
 	}
 }
 
 func job(c Config, reader *shell.OutputReader) extension.ToolDefinition {
+	description := shell.JobDescription
+	if c.Worker {
+		description = shell.WorkerJobDescription
+	}
 	return extension.ToolDefinition{
 		Name:          "job",
 		Label:         "job",
-		Description:   shell.JobDescription,
+		Description:   description,
 		PromptSnippet: "Read, stop or list background jobs",
 		Parameters:    json.RawMessage(shell.JobParameters),
 		OutputSchema:  jobSchema,
-		Execute: func(_ context.Context, _ string, params json.RawMessage, _ extension.AgentToolUpdateCallback) (extension.AgentToolResult, error) {
+		Execute: func(ctx context.Context, _ string, params json.RawMessage, _ extension.AgentToolUpdateCallback) (extension.AgentToolResult, error) {
 			var call shell.JobCall
 			if err := json.Unmarshal(params, &call); err != nil {
 				return extension.AgentToolResult{}, err
 			}
-			answer, err := reader.Job(c.Shell, call)
+			var answer any
+			var err error
+			if c.Worker && call.Action == "output" {
+				answer, err = c.Shell.AwaitEnd(ctx, call.Job)
+			} else {
+				answer, err = reader.Job(c.Shell, call)
+			}
 			if err != nil {
 				return extension.AgentToolResult{}, err
 			}

@@ -16,8 +16,10 @@ import (
 const (
 	// OutputLimit is what the model reads of a long output; the whole output goes to a file.
 	OutputLimit = 12 << 10
-	MovedNote   = "The job is in the background. You can end your turn and Dyna will wake you when it completes."
-	SteppedNote = " sent you a message, so this command moved to the background, where it keeps running. job output reads its new output, and Dyna will wake you when it completes."
+	MovedNote   = "The job is in the background; Dyna will wake you when it completes."
+	// WorkerMovedNote is MovedNote for a workflow worker, which nothing wakes.
+	WorkerMovedNote = "The job is in the background; job output waits for it to end."
+	SteppedNote     = " sent you a message, so this command moved to the background, where it keeps running. job output reads its new output, and Dyna will wake you when it completes."
 	// AbortedNote is bash's answer when the turn was stopped during the call. The job server keeps a command that had
 	// started, in the background, whether it runs in the box or on a host.
 	AbortedNote = "The turn was stopped while this call ran, so its answer was dropped. A command that had started keeps running in the background; job list shows it, and Dyna will wake you when it completes."
@@ -28,7 +30,9 @@ const (
 
 	// JobDescription and JobParameters define the job tool shared by PiG (dynaext) and agy (sandboxmcp).
 	JobDescription = "Dyna wakes you when a job ends, at 5, 15 and 30 minutes then hourly, and once after 5 minutes with no output or activity. Check output before judging progress.\noutput: new text since the last read (up to 12 KiB; full output saved to a file). Waits up to 30 s, or until completion or a message. After a still-running result, another check that turn doesn't wait or consume output; it works normally next turn or when finished.\nstop: stop the job's process group."
-	JobParameters  = `{"type":"object","properties":{"action":{"type":"string","enum":["output","stop","list"]},"job":{"type":"string"}},"required":["action"]}`
+	// WorkerJobDescription is the job tool of a workflow worker, which nothing wakes.
+	WorkerJobDescription = "output: new text since the last read (up to 12 KiB; full output saved to a file). Waits until the job ends.\nstop: stop the job's process group."
+	JobParameters        = `{"type":"object","properties":{"action":{"type":"string","enum":["output","stop","list"]},"job":{"type":"string"}},"required":["action"]}`
 )
 
 func jobTiming(elapsed, timeout int) string {
@@ -52,15 +56,19 @@ func FormatResult(answer Result, moved bool) (string, json.RawMessage, error) {
 	}
 	switch {
 	case answer.Repeated:
-		state = fmt.Sprintf("[job %s is still running; you already checked it this turn. End your turn: Dyna wakes you when it ends.]", label)
+		state = fmt.Sprintf("[job %s is still running; you already checked it this turn. Dyna wakes you when it ends.]", label)
 		answer.Output = state
 		return FormatText(state, answer)
 	case answer.Running && answer.MessageArrived:
 		state = fmt.Sprintf("[job %s] %s%s", label, answer.Interrupt.Sender(), SteppedNote)
+	case answer.Running && moved && answer.Waits:
+		state = fmt.Sprintf("[job %s] %s", label, WorkerMovedNote)
 	case answer.Running && moved:
 		state = fmt.Sprintf("[job %s] %s", label, MovedNote)
+	case answer.Running && answer.Waits:
+		state = fmt.Sprintf("[job %s is still running.]", label)
 	case answer.Running:
-		state = fmt.Sprintf("[job %s is still running. Do not check it again: Dyna wakes you with its result when it ends. Do other work now, or end your turn.]", label)
+		state = fmt.Sprintf("[job %s is still running. Do not check it again: Dyna wakes you with its result when it ends. Do other work now.]", label)
 	}
 	return FormatText(strings.TrimLeft(strings.TrimRight(answer.Output, " \t\r\n")+"\n"+state, " \t\r\n"), answer)
 }

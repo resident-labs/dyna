@@ -28,9 +28,9 @@ func (fakeBoxes) Inspect(_ context.Context, id contract.BoxID) (box.ContainerSta
 	return box.ContainerStatus{Box: id, Running: true}, true, nil
 }
 
-func (*recoveryBoxes) CurrentImage(context.Context, contract.SessionID, contract.HostName) (box.Image, error) {
+func (*recoveryBoxes) CurrentImage(context.Context, contract.SessionID, contract.HostName, string) (box.Image, error) {
 	return box.Image{Tag: "image"}, nil
 }
-func (fakeBoxes) CurrentImage(context.Context, contract.SessionID, contract.HostName) (box.Image, error) {
+func (fakeBoxes) CurrentImage(context.Context, contract.SessionID, contract.HostName, string) (box.Image, error) {
 	return box.Image{Tag: "image"}, nil
 }

@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -72,5 +73,44 @@ func TestOutputReaderTurnBoundaryAndCompletion(t *testing.T) {
 	j.mu.Unlock()
 	if a := check(&reader, j.id, false); a.Running || a.Repeated || a.Output != "last output\n" {
 		t.Fatalf("completion lost: %+v", a)
+	}
+}
+
+// Nothing wakes a workflow worker, so its job output waits until the job ends, however long, and a cancel ends the wait.
+func TestAwaitEndWaitsForTheJobsEnd(t *testing.T) {
+	s := New(Config{})
+	j := &job{id: "job_111111111111", done: make(chan struct{}), now: time.Now}
+	s.jobs = []*job{j}
+	done := make(chan Result, 1)
+	go func() {
+		a, err := s.AwaitEnd(context.Background(), j.id)
+		if err != nil {
+			t.Error(err)
+		}
+		done <- a
+	}()
+	select {
+	case a := <-done:
+		t.Fatalf("returned while the job ran: %+v", a)
+	case <-time.After(100 * time.Millisecond):
+	}
+	j.mu.Lock()
+	j.output, j.finished, j.end = []byte("done\n"), true, &contract.ShellJobEnd{Kind: contract.ShellJobExited}
+	j.mu.Unlock()
+	close(j.done)
+	select {
+	case a := <-done:
+		if a.Running || !a.Waits || a.Output != "done\n" {
+			t.Fatalf("end: %+v", a)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the job's end did not return")
+	}
+	running := &job{id: "job_222222222222", done: make(chan struct{}), now: time.Now}
+	s.jobs = append(s.jobs, running)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if a, err := s.AwaitEnd(ctx, running.id); err != nil || !a.Running {
+		t.Fatalf("cancelled: %+v, %v", a, err)
 	}
 }

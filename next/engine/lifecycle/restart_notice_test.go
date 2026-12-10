@@ -23,7 +23,7 @@ func (b restartedBoxes) Start(context.Context, contract.BoxID) error { return b.
 func (restartedBoxes) Inspect(context.Context, contract.BoxID) (box.ContainerStatus, bool, error) {
 	return box.ContainerStatus{}, true, nil
 }
-func (b restartedBoxes) CurrentImage(context.Context, contract.SessionID, contract.HostName) (box.Image, error) {
+func (b restartedBoxes) CurrentImage(context.Context, contract.SessionID, contract.HostName, string) (box.Image, error) {
 	return box.Image{Tag: b.image}, nil
 }
 

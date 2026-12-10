@@ -25,7 +25,7 @@ func (b *Boxes) ServiceRoomImage(ctx context.Context, name contract.HostName, ro
 	if err != nil {
 		return "", err
 	}
-	tag, _, err := b.toolchain(ctx, h, name, room, image, base)
+	tag, _, err := b.toolchain(ctx, h, name, room, image, base, true)
 	return tag, err
 }
 

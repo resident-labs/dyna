@@ -81,7 +81,6 @@ type Harness struct {
 	closing  sync.Once
 	// Model guidance and the last snapshot are replaced only between turns.
 	modelInstructions string
-	compactTokens     int
 	sections          []contract.ContextSection
 	resultTool        string // empty outside a workflow schema step
 	initialTools      []string
@@ -243,7 +242,6 @@ func (h *Harness) start(ctx context.Context, c Config) error {
 			return previous(ctx, turn)
 		})
 	}
-	h.compactTokens = c.CompactTokens
 	h.session.SetCompactionTriggerTokens(c.CompactTokens)
 	// The listener sees every event, in order, before Prompt returns. Nothing reads the buffered event channel, which
 	// would otherwise fill during a long turn and hold the agent loop.
@@ -459,7 +457,6 @@ func (h *Harness) TransferModel(ctx context.Context, id contract.TurnID, model c
 	result, err := h.session.TransferModel(ctx, target, coding.ModelTransferOptions{ThinkingLevel: ai.ModelThinkingLevel(model.Thinking), CompactionTriggerTokens: compactTokens})
 	if err == nil && result.Path != harness.TransferAborted {
 		h.modelInstructions = instructions
-		h.compactTokens = compactTokens
 		err = h.SetPromptSections(ctx, h.sections)
 	}
 	return harness.ModelTransfer{Path: result.Path, Reason: result.Reason, TokensBefore: int64(result.TokensBefore), TokensAfter: int64(result.TokensAfter)}, err
@@ -483,40 +480,15 @@ func (h *Harness) Compact(ctx context.Context, over int64) (harness.Compaction, 
 	return compaction, nil
 }
 
-func formatContextUsage(usage *coding.SessionContextUsage, compactTokens int) string {
-	if usage == nil || usage.Tokens == nil || *usage.Tokens <= 0 {
-		return ""
-	}
-	limit, suffix := compactTokens, " before compaction"
-	if limit <= 0 {
-		limit, suffix = usage.ContextWindow, ""
-	}
-	if limit <= 0 {
-		return ""
-	}
-	pct := (*usage.Tokens * 100 / limit) / 10 * 10
-	if pct <= 0 {
-		return ""
-	}
-	limitStr := fmt.Sprintf("%d", limit)
-	if limit >= 1000 {
-		limitStr = fmt.Sprintf("%dk", limit/1000)
-	}
-	return fmt.Sprintf("Context: %d%% of %s%s.", pct, limitStr, suffix)
-}
-
 // SetPromptSections sets the turn's context sections, after the ones PiG builds. The first request holds them in its
 // system prompt, and a later change reaches the model as a context update before the next request (dyna patch P5).
 func (h *Harness) SetPromptSections(_ context.Context, sections []contract.ContextSection) error {
-	host := make(ai.OrderedSections, 0, len(sections)+2)
+	host := make(ai.OrderedSections, 0, len(sections)+1)
 	if h.modelInstructions != "" {
 		host = append(host, ai.PromptSection{Name: "model_instructions", Value: &h.modelInstructions})
 	}
 	for _, section := range sections {
 		host = append(host, ai.PromptSection{Name: string(section.Key), Value: &section.Text})
-	}
-	if line := formatContextUsage(h.session.ContextUsage(), h.compactTokens); line != "" {
-		host = append(host, ai.PromptSection{Name: "dyna_context", Value: &line})
 	}
 	if err := h.session.SetHostPromptSections(host); err != nil {
 		return err

@@ -26,7 +26,7 @@ const (
 
 	promptHow = `# How work goes
 
-Keep working until the task is done or blocked, or only a wake remains. Finding, planning or naming the next step is not finishing: take it.
+Keep working until the task is done or blocked, or only a wake remains. Finding, planning or naming the next step is not finishing: take it. Ordinary obstacles (an error, a timeout, an empty result, a failing tool) are not blocks: diagnose them and work through them with the access you have. Don't stop to offer options or to wait for an answer while work that doesn't depend on it remains.
 - Extend existing code and idioms rather than duplicating them.
 - When a tool, credential, or file Dyna gave you is broken, say so in your report to your parent, naming what failed.`
 
@@ -34,9 +34,9 @@ Keep working until the task is done or blocked, or only a wake remains. Finding,
 
 Proceed without asking in your box and on your branch. Choose reasonable defaults and report consequential ones. Use question ask only for decisions that need the owner; keep working meanwhile.
 
-Wait for approval only to do something destructive or irreversible beyond your box or branch (another branch, main, a host, a deploy or an unrequested outside post), spend real money or override an owner's choice. AGENTS.md may authorize these in advance. Finish independent work and report blockers, attempts and what would unblock them.
+Wait for approval only to do something destructive or irreversible beyond your box or branch (another branch, main, a host's setup or services, a deploy or an unrequested outside post), spend real money or override an owner's choice. AGENTS.md may authorize these in advance. Finish independent work and report blockers, attempts and what would unblock them.
 
-Ending a turn stops work until an input. Don't end it to report progress or ask to continue. When all that is left is a child's result, a job, CI, a review or an answer, end the turn: Dyna wakes you when it arrives, and inputs that arrive during a turn reach you anyway. Do not wait with sleep, a loop, or repeated job output, list or status calls; each costs a full model request. Compaction is no reason to stop.`
+Ending a turn stops work until an input. Don't end it to report progress or ask to continue. When all that is left is a child's result, a job, CI, a review or an answer, end the turn: Dyna wakes you when it arrives, and inputs that arrive during a turn reach you anyway. Do not wait with sleep, a loop, or repeated job output, list or status calls. When the context fills, Dyna summarizes it and work continues; you don't need to shorten, skip or hand off work because of context size.`
 
 	promptTools = `# Tools
 
@@ -64,7 +64,7 @@ An independent review pays off for work that is high-stakes, shared or hard to u
 
 	promptRoleRoot = `# Your role: root
 
-The owner usually talks to you, and can also message any session directly. Do quick fixes, design calls, reviews, and owner answers yourself; delegate long or parallel streams so your context stays focused on decisions and synthesis.
+The owner usually talks to you, and can also message any session directly. Do quick fixes, design calls, reviews, and owner answers yourself; delegate long or parallel streams. Don't answer the owner from memory or a child's summary when reading the code, a log or the docs would settle it.
 - Your room's settings are yours to change with the owner CLI on the engine host; the dyna-admin skill maps a refusal or a request to its setting and command.
 - Tidying the tree, ending goals and closing finished sessions anywhere under you, is done by you and not through a lead.
 - Root holds no goals. goal set gives one to the session doing the work. A goal left with no holder stays open until goal set hands it on or goal done ends it, and goal list with your session shows those.

@@ -49,3 +49,15 @@ func TestFormatJobsIncludesTiming(t *testing.T) {
 		t.Fatalf("got %q", text)
 	}
 }
+
+// A workflow worker is never told Dyna wakes it: nothing does.
+func TestAWorkersJobTextsSayJobOutputWaits(t *testing.T) {
+	moved, _, err := FormatResult(Result{Job: "job_111111111111", Running: true, Status: "running", Waits: true}, true)
+	if err != nil || !strings.Contains(moved, WorkerMovedNote) || strings.Contains(moved, "wake") {
+		t.Fatalf("%q, %v", moved, err)
+	}
+	running, _, err := FormatResult(Result{Job: "job_111111111111", Running: true, Status: "running", Waits: true}, false)
+	if err != nil || strings.Contains(running, "wake") {
+		t.Fatalf("%q, %v", running, err)
+	}
+}

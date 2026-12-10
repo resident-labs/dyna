@@ -20,7 +20,7 @@ type repeatedStartFailure struct {
 	recovered bool
 }
 
-func (*repeatedStartFailure) CurrentImage(context.Context, contract.SessionID, contract.HostName) (box.Image, error) {
+func (*repeatedStartFailure) CurrentImage(context.Context, contract.SessionID, contract.HostName, string) (box.Image, error) {
 	return box.Image{Tag: "image"}, nil
 }
 func (b *repeatedStartFailure) Start(context.Context, contract.BoxID) error {
