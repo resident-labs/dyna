@@ -25,7 +25,6 @@
   import FeedDepthControl from "./lib/ui/FeedDepthControl.svelte";
   import { loadFeedDepth, saveFeedDepth, sessionDepths, type FeedDepth } from "./lib/feed-depth.ts";
   import SessionThread from "./lib/ui/SessionThread.svelte";
-  import WorkflowRun from "./lib/ui/WorkflowRun.svelte";
   import StatusPill from "./lib/ui/StatusPill.svelte";
   import Composer from "./lib/ui/Composer.svelte";
   import SessionRow from "./lib/ui/SessionRow.svelte";
@@ -52,7 +51,7 @@
   import TermDock from "./lib/ui/TermDock.svelte";
   import RunStrip from "./lib/ui/RunStrip.svelte";
   import RunGraph from "./lib/ui/RunGraph.svelte";
-  import { graphPath, graphRoute, live, stripRuns } from "./lib/workflow2.ts";
+  import { graphPath, graphRoute, live, stripRuns } from "./lib/workflow.ts";
   import Home from "./lib/ui/Home.svelte";
   import Palette from "./lib/ui/Palette.svelte";
   import ConfirmHost from "./lib/ui/ConfirmHost.svelte";
@@ -239,7 +238,7 @@
   }
   // The strip's runs: a session page's own, or the room's live runs and root's. Their elapsed times count while any is live.
   let stripNow = $state(Date.now());
-  let strips = $derived(store ? stripRuns(store.runs2.values(), session ? { session } : { root: id => store.sessions.has(id) && !store.sessions.get(id)?.parent }, stripNow) : { recent: [], older: [] });
+  let strips = $derived(store ? stripRuns(store.runs.values(), session ? { session } : { root: id => store.sessions.has(id) && !store.sessions.get(id)?.parent }, stripNow) : { recent: [], older: [] });
   let anyRuns = $derived(strips.recent.length + strips.older.length > 0);
   $effect(() => { if (!strips.recent.some(live)) return; const timer = setInterval(() => { stripNow = Date.now(); }, 1000); return () => clearInterval(timer); });
   let unavailable: BlockedState | "room" | undefined = $derived(!store || store.ready || store.error === undefined ? undefined : blockedBy(store.error) ?? "room");
@@ -614,7 +613,7 @@
       default: return reason ? waits[reason] : starting(id) ? store?.startLine(id) ?? "Starting" : store?.boxes.get(id) === "stopped" ? "Asleep" : "";
     }
   };
-  // A row's line: what needs the owner, else what the session works on. A crew has no row: Runs lists its run.
+  // A row's line: what needs the owner, else what the session works on.
   const rowLine = (id: string) => status(id) || goalLine(id);
   // What the session works on, for its row in the list: the first open item of its first goal, or that goal.
   const goalLine = (id: string) => {
@@ -739,9 +738,6 @@
   let closed = $derived(!!session && !!store?.ready && !store.sessions.has(session));
   // A closed session keeps its history to read, with no composer. One with no history at all never existed.
   let missing = $derived(closed && !!(session ? thread : view)?.empty());
-  // A crew's page is its run, and a crew takes no messages. A closed crew past workflow.list's newest runs says so when asked.
-  let crew = $derived(!!session && !!store?.workflows.has(session));
-  $effect(() => { if (closed && session && !crew) void store?.readWorkflow(session); });
   let selectedTab = $derived(panelTab(tabs, key, !!session && !closed));
   let about = $derived(selectedTab === "about");
   // room.list gives the feed's read position. Opening a session's DM shows the owner its failure, which clears the mark.
@@ -866,7 +862,7 @@
           bind:jobsTool bind:roomMenu bind:requestsButton bind:toggle
           onopen={(item, job) => terminals?.openJob(item, job)} onpause={pause} oninstructions={openInstructions} onrequests={() => { section = section === "requests" ? undefined : "requests"; }} onpanel={tapped => void showPanel(!panelShown, tapped)}
           onterminal={() => terminals?.shell(session!, title, !store?.sessions.get(session!)?.parent)}
-          oncomputer={() => watch(session!)} {navigate} />{/key}
+          oncomputer={() => watch(session!)} />{/key}
       {/if}</header>
     {#if routeNotice}<div class="route-notice"><Icon name="globe" size={18} /><span><strong>Moved to {routeNotice}</strong>{moveData.has("old") ? `: ${moveData.get("old")} stopped answering for 20 seconds.` : `, a nearer route to ${moveData.get("name") || "this machine"}. Same session, same room.`}</span><button type="button" aria-label="Dismiss route notice" onclick={() => { routeNotice = ""; sessionStorage.removeItem("dyna-connect-move"); }}>✕</button></div>{/if}
     {#if reloadPending}<p class="reload-notice" role="status">Dyna updated. Reload to use the new version. <button type="button" onclick={() => location.reload()}>Reload</button></p>{/if}
@@ -879,7 +875,7 @@
       {:else if !room}<Home {attention} {initials} loaded={roomsLoaded} {navigate} onrequests={() => { section = "requests"; }} covered={inSettings} />
       {:else if unavailable === "unreachable" || unavailable === "sign-in-unavailable" || unavailable === "renew-wait"}<Blocked kind={unavailable} onretry={reopen} />
       {:else if store && !unavailable}
-        {#if session}{#key session}{#if crew}<WorkflowRun {store} {hasRoom} {session} {roomName} {navigate} operate={attention.can("operate")} onpostlocation={(room, seq) => openLocation(room, undefined, seq)} />{:else}<SessionThread bind:this={thread} {store} {hasRoom} {session} {roomName} {navigate} admin={attention.can("admin")} operate={attention.can("operate")} startingBrief={startingBriefs[session]} unsent={unsent[key] ?? []} onunsent={keep} onsettled={settle} onpostlocation={(room, seq) => openLocation(room, undefined, seq)} />{/if}{/key}{:else}{#key key}<Feed bind:this={view} depth={{ mode: feedDepth, depths }} {store} {hasRoom} {home} {navigate} admin={attention.can("admin")} operate={attention.can("operate") && !closed} waiting={quotes[key]} target={jumpSeq} ontarget={() => jumpSeq = undefined} bind:element={feed} {intro} unsent={unsent[key] ?? []} onunsent={keep} onsettled={settle}
+        {#if session}{#key session}<SessionThread bind:this={thread} {store} {hasRoom} {session} {roomName} {navigate} admin={attention.can("admin")} operate={attention.can("operate")} startingBrief={startingBriefs[session]} unsent={unsent[key] ?? []} onunsent={keep} onsettled={settle} onpostlocation={(room, seq) => openLocation(room, undefined, seq)} />{/key}{:else}{#key key}<Feed bind:this={view} depth={{ mode: feedDepth, depths }} {store} {hasRoom} {home} {navigate} admin={attention.can("admin")} operate={attention.can("operate") && !closed} waiting={quotes[key]} target={jumpSeq} ontarget={() => jumpSeq = undefined} bind:element={feed} {intro} unsent={unsent[key] ?? []} onunsent={keep} onsettled={settle}
           onforward={forward} onclosed={() => composer?.focus()} onjobs={item => void jobsTool?.show(item)}
           />{/key}{/if}
         <!-- The open thread or feed stays mounted behind the error, as it tells the page the session has no history. -->
@@ -890,8 +886,7 @@
       {#if deleting}<p class="paused" role="status"><span>This room is being deleted.</span></p>
       {:else if paused || pauseFailed === room}<p class="paused" role="status"><span>{pauseFailed === room ? "The room did not change." : "Room paused. No session starts a new turn."}</span>
         {#if attention.can("operate")}<button type="button" class="retry" onclick={pause}>{pauseFailed === room ? "Try again" : "Resume"}</button>{/if}</p>{/if}
-      {#if crew}<!-- The run page has the stop. -->
-      {:else if attention.can("operate")}<Composer bind:this={composerBox} bind:element={composer} bind:value={() => savedDrafts.draft(key, drafts[key]),text => { editDraft(key, text); clearReplacement(); }} onsend={() => send()} commandContext={commandContext()} thread={!!session} placeholder={"Message " + title} host={attention.host()}
+      {#if attention.can("operate")}<Composer bind:this={composerBox} bind:element={composer} bind:value={() => savedDrafts.draft(key, drafts[key]),text => { editDraft(key, text); clearReplacement(); }} onsend={() => send()} commandContext={commandContext()} thread={!!session} placeholder={"Message " + title} host={attention.host()}
         quote={quotes[key]} replacement={replaced[key]} onundo={() => { quotes[key] = undoForward({ quote: quotes[key], previous: replaced[key] }).quote; clearReplacement(); }} onunquote={() => { quotes[key] = undefined; clearReplacement(); }} sessions={mentions} files={files(key)} {stop} />
       {:else}<p class="readonly" role="status">This device can read the room but not post in it.</p>{/if}
     {/if}

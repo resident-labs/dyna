@@ -10,7 +10,7 @@
   import StatusPill from "./StatusPill.svelte";
   import CodemodeScript from "./CodemodeScript.svelte";
   import ReadThumb from "./ReadThumb.svelte";
-  import RunFields from "./RunFields.svelte";
+  import Fields from "./Fields.svelte";
   import { readMedia } from "../media.ts";
   import AgentRead from "./AgentRead.svelte";
   import Self from "./TranscriptWorkRow.svelte";
@@ -140,7 +140,7 @@
             {@const part = toolPart(name, chunks[key(item, name)] ?? item[name] ?? "", title.kind, !!item.more && chunks[key(item, name)] === undefined)}
             {#if title.kind === "advisor" && name === "output"}<button type="button" class="advice-link" onclick={() => showAnswer(item.id)}>Read the answer below</button>
             {:else if part.text}{@const lines = part.text.split("\n")}<pre>{(expandedContent[key(item, name)] ? lines : lines.slice(0, 12)).join("\n")}</pre>{#if lines.length > 12 && !expandedContent[key(item, name)]}<button onclick={() => expandedContent[key(item, name)] = true}>Show all</button>{/if}{/if}
-            {#if part.fields.length}<div class="fields"><RunFields fields={part.fields} /></div>{/if}
+            {#if part.fields.length}<div class="fields"><Fields fields={part.fields} /></div>{/if}
           {/if}
           {#if item.more && chunks[key(item, name)] === undefined}
             <button disabled={loading[key(item, name)]} onclick={() => void load(item, name)}>{failures[key(item, name)] ? `Could not load ${name}. Try again` : `Show all ${name}`}</button>

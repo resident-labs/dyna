@@ -5,7 +5,7 @@
   import type { RoomStore } from "../room.svelte.ts";
   import { INBOX, ITEMS_SHOWN, NODE_H, NODE_W, fitView, focusView, layoutGraph, zoomAt } from "../graph-layout.ts";
   import { tokenDetail, tokens } from "../workflow.ts";
-  import { applyItem, applyNode, live, resultOf, runWords, span } from "../workflow2.ts";
+  import { applyItem, applyNode, live, resultOf, runWords, span } from "../workflow.ts";
   import AgentDrawer from "./AgentDrawer.svelte";
   import Icon from "./Icon.svelte";
   import Markdown from "./Markdown.svelte";
@@ -27,17 +27,17 @@
   let read = $state<Workflow2Run>();
   let loaded = $state(false), failed = $state(false);
   let shown = $state(ITEMS_SHOWN);
-  // The live summary from workflow2.changed, else the last read; only a read carries the result.
-  let info = $derived(store.runs2.get(id) ?? read);
+  // The live summary from workflow.changed, else the last read; only a read carries the result.
+  let info = $derived(store.runs.get(id) ?? read);
   let result = $derived(read && !live(read) ? read.result : undefined);
   let reading = false, again = false;
   async function load() {
     if (reading) { again = true; return; }
     reading = true;
     try {
-      const status = await call("workflow2.status", { run: id, items: shown });
+      const status = await call("workflow.status", { run: id, items: shown });
       nodes = status.nodes ?? []; items = status.items ?? []; read = status.run; failed = false;
-      store.noteRun2(status.run);
+      store.noteRun(status.run);
     } catch { failed = true; }
     finally { loaded = true; reading = false; if (again) { again = false; void load(); } }
   }
@@ -193,7 +193,7 @@
   async function stop() {
     if (!info) return;
     stopping = true; problem = "";
-    await call("workflow2.stop", { run: info.run }).catch((error: unknown) => { problem = error instanceof APIError ? error.detail.message : "The stop did not reach the engine. Try again."; });
+    await call("workflow.stop", { run: info.run }).catch((error: unknown) => { problem = error instanceof APIError ? error.detail.message : "The stop did not reach the engine. Try again."; });
     stopping = false;
   }
   // An inbox run takes items from here.
@@ -203,7 +203,7 @@
     const text = item.trim();
     if (!info || !text || sending) return;
     sending = true; problem = ""; sent = "";
-    try { await call("workflow2.send", { room: info.room, name: info.name, text }); item = ""; sent = text; }
+    try { await call("workflow.send", { room: info.room, name: info.name, text }); item = ""; sent = text; }
     catch (error) { problem = error instanceof APIError ? error.detail.message : "The item did not reach the engine. Try again."; }
     finally { sending = false; }
   }
