@@ -22,7 +22,7 @@ import (
 	"github.com/resident-labs/dyna/harness/pig"
 )
 
-// Workflows v2 (workflow2.*): a run's script runs in the box of the session that started it, its owner, and its agents are the
+// Workflows v2 (workflow.*): a run's script runs in the box of the session that started it, its owner, and its agents are the
 // owner's in-box agents. The engine keeps the record: runs, nodes (with agent results as the cache a restarted script reads) and
 // inboxes; it tells the box what to run and the owner what came of it.
 

@@ -204,22 +204,6 @@ func (a *API) handler(c Caller) http.Handler {
 	call(mux, contract.MethodGoalItem, c, a.service.GoalItem)
 	call(mux, contract.MethodGoalDone, c, a.service.GoalDone)
 	call(mux, contract.MethodGoalJournal, c, a.service.GoalJournal)
-	call(mux, contract.MethodWorkflowRun, c, a.service.WorkflowRun)
-	call(mux, contract.MethodWorkflowPause, c, a.service.WorkflowPause)
-	call(mux, contract.MethodWorkflowUnpause, c, a.service.WorkflowUnpause)
-	call(mux, contract.MethodWorkflowSteer, c, a.service.WorkflowSteer)
-	call(mux, contract.MethodWorkflowReload, c, a.service.WorkflowReload)
-	call(mux, contract.MethodWorkflowStatus, c, a.service.WorkflowStatus)
-	call(mux, contract.MethodWorkflowStep, c, a.service.WorkflowStep)
-	call(mux, contract.MethodWorkflowList, c, a.service.WorkflowList)
-	call(mux, contract.MethodWorkflowPin, c, a.service.WorkflowPin)
-	call(mux, contract.MethodWorkflowStepStart, c, a.service.WorkflowStepStart)
-	call(mux, contract.MethodWorkflowStepEnd, c, a.service.WorkflowStepEnd)
-	call(mux, contract.MethodWorkflowStepTranscript, c, a.service.WorkflowStepTranscript)
-	call(mux, contract.MethodWorkflowSetStatus, c, a.service.WorkflowSetStatus)
-	call(mux, contract.MethodWorkflowState, c, a.service.WorkflowState)
-	call(mux, contract.MethodWorkflowEvents, c, a.service.WorkflowEvents)
-	call(mux, contract.MethodWorkflowEventDone, c, a.service.WorkflowEventDone)
 	call(mux, contract.MethodWorkflow2Run, c, a.service.Workflow2Run)
 	call(mux, contract.MethodWorkflow2Send, c, a.service.Workflow2Send)
 	call(mux, contract.MethodWorkflow2Steer, c, a.service.Workflow2Steer)
@@ -234,19 +218,15 @@ func (a *API) handler(c Caller) http.Handler {
 	call(mux, contract.MethodWorkflow2Post, c, a.service.Workflow2Post)
 	call(mux, contract.MethodWorkflow2StatusLine, c, a.service.Workflow2StatusLine)
 	call(mux, contract.MethodWorkflow2Ended, c, a.service.Workflow2Ended)
-	// A box whose binary names workflows v2's box methods workflow.* (the switch from v1) reaches them by that name too, so it
-	// keeps its runs while boxes of both builds are up. None of these names is one of v1's. Removed with workflows v1.
-	for _, m := range []contract.Method{contract.MethodWorkflow2NodeStart, contract.MethodWorkflow2NodeEnd, contract.MethodWorkflow2Take, contract.MethodWorkflow2ItemEnd, contract.MethodWorkflow2Post, contract.MethodWorkflow2StatusLine, contract.MethodWorkflow2Ended} {
-		twin := "workflow." + strings.TrimPrefix(string(m), "workflow2.")
-		mux.HandleFunc("POST /v1/"+twin, func(w http.ResponseWriter, r *http.Request) {
+	// Workflows v2's methods answer under workflow2.* too, their name before the switch from v1: a box keeps the binary it
+	// started with until it restarts, and its runs and its agents' dyna command go on through the deploy. Removed with v1.
+	for _, m := range []contract.Method{contract.MethodWorkflow2Run, contract.MethodWorkflow2Send, contract.MethodWorkflow2Steer, contract.MethodWorkflow2Stop, contract.MethodWorkflow2List, contract.MethodWorkflow2Status, contract.MethodWorkflow2Node, contract.MethodWorkflow2NodeStart, contract.MethodWorkflow2NodeEnd, contract.MethodWorkflow2Take, contract.MethodWorkflow2ItemEnd, contract.MethodWorkflow2Post, contract.MethodWorkflow2StatusLine, contract.MethodWorkflow2Ended} {
+		mux.HandleFunc("POST /v1/workflow2."+strings.TrimPrefix(string(m), "workflow."), func(w http.ResponseWriter, r *http.Request) {
 			r = r.Clone(r.Context())
 			r.URL.Path, r.URL.RawPath = "/v1/"+string(m), ""
 			mux.ServeHTTP(w, r)
 		})
 	}
-	call(mux, contract.MethodSubscriptionFire, c, a.service.SubscriptionFire)
-	call(mux, contract.MethodSubscriptionUpdate, c, a.service.SubscriptionUpdate)
-	call(mux, contract.MethodSubscriptionState, c, a.service.SubscriptionState)
 	call(mux, contract.MethodSubscriptionAdd, c, a.service.SubscriptionAdd)
 	call(mux, contract.MethodSubscriptionList, c, a.service.SubscriptionList)
 	call(mux, contract.MethodSubscriptionRemove, c, a.service.SubscriptionRemove)
@@ -353,8 +333,6 @@ func (a *API) handler(c Caller) http.Handler {
 	call(mux, contract.MethodServiceRemove, c, a.service.ServiceRemove)
 	call(mux, contract.MethodServiceSecretSet, c, a.service.ServiceSecretSet)
 	call(mux, contract.MethodServiceSend, c, a.service.ServiceSend)
-	call(mux, contract.MethodWorkflowSettings, c, a.service.WorkflowSettings)
-	call(mux, contract.MethodWorkflowSet, c, a.service.WorkflowSet)
 	call(mux, contract.MethodRoomHosts, c, a.service.RoomHosts)
 	call(mux, contract.MethodProfileList, c, a.service.ProfileList)
 	call(mux, contract.MethodProfileSet, c, a.service.ProfileSet)
