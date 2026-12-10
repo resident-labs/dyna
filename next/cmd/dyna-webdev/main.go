@@ -368,10 +368,6 @@ var seeded = map[string]string{
 	"Exercise the failed turn view":                 "[fail]",
 	"Start the dev server and run the engine tests": "[jobs]",
 	"Then tidy the room menu":                       "[wait]",
-	"Run workflow site-audit.":                      "[wait]",
-	"Run workflow nightly-build.":                   "[wait]",
-	"Run workflow triage.":                          "[wait]",
-	"Run workflow docs-check.":                      "[lost]",
 }
 
 func marked(text, marker string) bool {
@@ -447,10 +443,7 @@ var devSteps = []struct {
 // TranscriptRead keeps the real checks, then answers with devSteps. Each turn picks a run of them from its ID, so turns
 // differ in length, and the longest say that their record is cut.
 func (d devService) TranscriptRead(ctx context.Context, p contract.Principal, req contract.TranscriptReadRequest) (contract.TranscriptReadResponse, *contract.Error) {
-	if req.Step != "" && p.Kind == contract.PrincipalOwner {
-		return fixtureWorker(ctx, d, p, req)
-	}
-	if read, ok := fixtureAgent2(req); ok {
+	if read, ok := fixtureAgent(req); ok {
 		return read, nil
 	}
 	if req.Session == fixtureSession && fixtureSession != "" && req.Turn == "" && req.Before == "" && p.Kind == contract.PrincipalOwner {
@@ -946,8 +939,7 @@ body{font:15px system-ui;margin:0;padding:24px;color:#e8e9eb;background:#0d0f13}
 			Body: contract.PostCreated{Text: text, Home: contract.Conversation{Kind: contract.ConversationFeed}, Mentions: []contract.Principal{owner}}}, nil)
 		fatal(err)
 	}
-	seedRuns(ctx, s, st, room.Room)
-	seedRuns2(ctx, room.Room, tree.Root(), lead.Session, fixture.Session)
+	seedRuns(ctx, room.Room, tree.Root(), lead.Session, fixture.Session)
 	seedAgents(ctx, s, agents)
 	if paused, e := s.RoomCreate(ctx, owner, contract.RoomCreateRequest{Name: "archive-v1", RootProfile: "fake"}); e != nil {
 		log.Fatal(e.Message)
