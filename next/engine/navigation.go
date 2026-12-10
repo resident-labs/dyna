@@ -520,6 +520,13 @@ func (s *Service) TranscriptDigest(ctx context.Context, caller contract.Principa
 					out.Cut = append(out.Cut, item.ID)
 				}
 			case contract.TranscriptTool:
+				// An agent reads a transcript to check what ran, so a command's line keeps the command, not its description.
+				var args map[string]json.RawMessage
+				if item.Tool == "bash" && json.Unmarshal([]byte(item.Arguments), &args) == nil && args["description"] != nil {
+					delete(args, "description")
+					raw, _ := json.Marshal(args)
+					item.Arguments = string(raw)
+				}
 				label := pig.TranscriptStep(item).Label
 				if label == "" {
 					label = item.Tool
