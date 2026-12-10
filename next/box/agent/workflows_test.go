@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -238,8 +239,26 @@ func newWorkflowBox(t *testing.T, model *pigtest.Model, engine workflowEngine, w
 			return openAgent(ctx, agentBox{AgentDir: agentDir, Workdir: work, Core: "core"}, models, turn, dir, toolCall)
 		},
 	})
-	workflows := NewWorkflows(WorkflowsConfig{Engine: engine, Agents: agents, Workdir: work, Trees: filepath.Join(t.TempDir(), "runs"), Slots: 4,
+	trees := filepath.Join(t.TempDir(), "runs")
+	if err := os.MkdirAll(trees, 0700); err != nil {
+		t.Fatal(err)
+	}
+	workflows := NewWorkflows(WorkflowsConfig{Engine: engine, Agents: agents, Workdir: work, Trees: trees, Slots: 4,
 		Upload: func(context.Context, string) (contract.Attachment, error) { return contract.Attachment{}, nil }})
+	// Cleanups run last first, so the box's runs have gone, trees cleared, before the folders they write in are removed.
+	t.Cleanup(func() {
+		cancel()
+		workflows.mu.Lock()
+		runs := slices.Collect(maps.Values(workflows.runs))
+		workflows.mu.Unlock()
+		for _, run := range runs {
+			select {
+			case <-run.gone:
+			case <-time.After(30 * time.Second):
+				t.Errorf("run %s did not end", run.workflow.Run)
+			}
+		}
+	})
 	return &workflowBox{workflows: workflows, ctx: ctx, cancel: cancel, work: work}
 }
 

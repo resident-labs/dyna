@@ -107,14 +107,15 @@ type workflowRun struct {
 
 // runningNode is one node this box runs. A call with its key waits for its reply.
 type runningNode struct {
-	done    chan struct{}
-	reply   scriptReply
-	agent   contract.AgentID
-	name    string
-	cancel  context.CancelFunc
-	stopped string   // who stopped it
-	started bool     // its agent's turn holds its slots: a steer reaches it from now on
-	held    []string // steers that came before, for the start of its prompt
+	done      chan struct{}
+	reply     scriptReply
+	agent     contract.AgentID
+	name      string
+	steerable bool // an agent node, which steers reach; an exec node has no one to read them
+	cancel    context.CancelFunc
+	stopped   string   // who stopped it
+	started   bool     // its agent's turn holds its slots: a steer reaches it from now on
+	held      []string // steers that came before, for the start of its prompt
 }
 
 // scriptCall is one call from a script.
@@ -171,7 +172,7 @@ func (w *Workflows) Steer(ctx context.Context, steer contract.Workflow2Steer) {
 	run.mu.Lock()
 	var targets []contract.AgentID
 	for key, node := range run.nodes {
-		if key != steer.Node && (steer.Name == "" || node.name != steer.Name) && (steer.Node != "" || steer.Name != "") {
+		if !node.steerable || key != steer.Node && (steer.Name == "" || node.name != steer.Name) && (steer.Node != "" || steer.Name != "") {
 			continue
 		}
 		// A node still starting holds the steer until its turn does, so it is never lost in between.
@@ -235,14 +236,18 @@ func (r *workflowRun) serve() {
 		r.mu.Unlock()
 		r.cancel()
 	}
+	// The run leaves the box's list only once its trees are cleared, and once the run it replaced has gone too.
 	defer func() {
 		leave()
+		r.clearTrees()
+		if r.prev != nil {
+			<-r.prev.gone
+		}
 		r.w.mu.Lock()
 		if r.w.runs[id] == r {
 			delete(r.w.runs, id)
 		}
 		r.w.mu.Unlock()
-		r.clearTrees()
 	}()
 	if r.prev != nil {
 		// The run it replaces has stopped; its trees go before this one adds the same ones again.
@@ -443,7 +448,7 @@ func (exe *execution2) key(kind contract.Workflow2NodeKind, payload, opts json.R
 
 // node runs a node once in this box: a call whose key a node of this box runs joins it, and any other runs work. Work runs on
 // the run's context, so it outlives the version that started it.
-func (r *workflowRun) node(vm context.Context, key, label, name string, work func(context.Context, *runningNode) scriptReply) scriptReply {
+func (r *workflowRun) node(vm context.Context, key, label, name string, steerable bool, work func(context.Context, *runningNode) scriptReply) scriptReply {
 	r.mu.Lock()
 	if joined, ok := r.nodes[key]; ok {
 		r.mu.Unlock()
@@ -455,7 +460,7 @@ func (r *workflowRun) node(vm context.Context, key, label, name string, work fun
 		}
 	}
 	ctx, cancel := context.WithCancel(r.ctx)
-	own := &runningNode{done: make(chan struct{}), name: name, cancel: cancel}
+	own := &runningNode{done: make(chan struct{}), name: name, steerable: steerable, cancel: cancel}
 	r.nodes[key] = own
 	r.mu.Unlock()
 	go func() {
@@ -543,7 +548,7 @@ func (r *workflowRun) agentCall(vm context.Context, exe *execution2, call script
 		return scriptReply{Error: fmt.Sprintf("profile %q is not available now", profile.Name), Label: label}
 	}
 	key := exe.key(contract.Workflow2Agent, call.Payload, call.Opts, profile.Name, call.Item)
-	return r.node(vm, key, label, opts.Name, func(ctx context.Context, own *runningNode) scriptReply {
+	return r.node(vm, key, label, opts.Name, true, func(ctx context.Context, own *runningNode) scriptReply {
 		run := exe.workflow
 		start := contract.Workflow2NodeStartRequest{Run: run.Run, Key: key, Kind: contract.Workflow2Agent, Label: label, Phase: call.Phase, Lane: call.Lane, Item: contract.WorkflowItemID(call.Item), Name: opts.Name, Profile: profile.Name, Detail: truncateBytes(prompt, detailBytes), Queued: !r.w.config.Agents.SlotFree(profile)}
 		started, err := r.w.config.Engine.Workflow2NodeStart(ctx, start)
@@ -757,7 +762,7 @@ func (r *workflowRun) execCall(vm context.Context, exe *execution2, call scriptC
 		return scriptReply{Error: "exec takes a string or a list of strings", Label: label}
 	}
 	key := exe.key(contract.Workflow2Exec, call.Payload, call.Opts, "", call.Item)
-	return r.node(vm, key, label, "", func(ctx context.Context, own *runningNode) scriptReply {
+	return r.node(vm, key, label, "", false, func(ctx context.Context, own *runningNode) scriptReply {
 		run := exe.workflow.Run
 		if _, err := r.w.config.Engine.Workflow2NodeStart(ctx, contract.Workflow2NodeStartRequest{Run: run, Key: key, Kind: contract.Workflow2Exec, Label: label, Phase: call.Phase, Lane: call.Lane, Item: contract.WorkflowItemID(call.Item), Detail: truncateBytes(detail, detailBytes)}); err != nil {
 			return scriptReply{Error: err.Error(), Label: label}
