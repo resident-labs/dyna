@@ -57,7 +57,8 @@ func (s *Store) feedInbox(ctx context.Context, tx *sql.Tx, sub Subscription, key
 	return nil
 }
 
-// QueueScheduledInbox records a schedule's tick and adds it to the subscription's inbox as an item, moving the schedule on.
+// QueueScheduledInbox records a schedule's tick and adds it to the subscription's inbox as an item, moving the schedule on. Ticks
+// always coalesce, keyed by the subscription's key or else its ID, so at most one waits while nobody takes them.
 func (s *Store) QueueScheduledInbox(ctx context.Context, sub Subscription, event contract.Event) error {
 	return s.Write(ctx, func(tx *sql.Tx) error {
 		result, err := tx.ExecContext(ctx, "UPDATE subscriptions SET due_at=? WHERE id=? AND enabled=1 AND due_at=?", nextDue(sub, event.Time), sub.ID, millis(sub.DueAt))
@@ -72,7 +73,12 @@ func (s *Store) QueueScheduledInbox(ctx context.Context, sub Subscription, event
 			return err
 		}
 		event.Seq = seq
-		return s.queueInbox(ctx, tx, sub, event)
+		key := sub.Key
+		if key == "" {
+			key = string(sub.ID)
+		}
+		sub.Latest = true
+		return s.feedInbox(ctx, tx, sub, key, event)
 	})
 }
 

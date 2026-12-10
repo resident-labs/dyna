@@ -96,7 +96,8 @@ func TestASubscriptionFeedsAnInboxWithKeysAndLatest(t *testing.T) {
 
 func TestEveryAloneGivesAnInboxScheduledItems(t *testing.T) {
 	r := newWF2Rig(t)
-	if _, problem := r.s.SubscriptionAdd(r.ctx, ownerCaller, contract.SubscriptionAddRequest{Scope: contract.ScopeRoom, Room: r.room, Every: "1h", Inbox: "nightly"}); problem != nil {
+	sub, problem := r.s.SubscriptionAdd(r.ctx, ownerCaller, contract.SubscriptionAddRequest{Scope: contract.ScopeRoom, Room: r.room, Every: "1h", Inbox: "nightly"})
+	if problem != nil {
 		t.Fatal(problem)
 	}
 	if err := r.s.subscriptionPass(r.ctx, false); err != nil {
@@ -118,12 +119,27 @@ func TestEveryAloneGivesAnInboxScheduledItems(t *testing.T) {
 	if err := r.s.subscriptionPass(r.ctx, false); err != nil {
 		t.Fatal(err)
 	}
+	// Nobody takes them, so the second tick replaces the first.
 	items := r.inboxItems("nightly")
-	if len(items) != 2 || items[1].Event == nil {
-		t.Fatalf("two ticks: %+v", items)
+	if len(items) != 1 || items[0].Event == nil || items[0].Key != string(sub.ID) {
+		t.Fatalf("two untaken ticks: %+v", items)
 	}
-	if due, ok := items[1].Event.Body.(contract.HookDue); !ok || due.Subscription == "" {
-		t.Fatalf("a scheduled item carries its tick: %+v", items[1].Event.Body)
+	if due, ok := items[0].Event.Body.(contract.HookDue); !ok || due.Subscription == "" {
+		t.Fatalf("a scheduled item carries its tick: %+v", items[0].Event.Body)
+	}
+	// Once a run takes the tick, the next one waits beside it.
+	started := r.run(strings.Replace(wf2Inbox, "'reviews'", "'nightly'", 1))
+	r.drain()
+	if _, problem := r.s.Workflow2Take(r.ctx, r.owner, contract.Workflow2TakeRequest{Run: started.Run, Max: 1}); problem != nil {
+		t.Fatal(problem)
+	}
+	r.advance(time.Hour)
+	if err := r.s.subscriptionPass(r.ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	items = r.inboxItems("nightly")
+	if len(items) != 2 || items[0].State != contract.Workflow2ItemTaken || items[1].State != contract.Workflow2ItemWaiting {
+		t.Fatalf("a tick after a taken one: %+v", items)
 	}
 }
 
