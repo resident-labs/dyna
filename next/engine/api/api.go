@@ -234,6 +234,16 @@ func (a *API) handler(c Caller) http.Handler {
 	call(mux, contract.MethodWorkflow2Post, c, a.service.Workflow2Post)
 	call(mux, contract.MethodWorkflow2StatusLine, c, a.service.Workflow2StatusLine)
 	call(mux, contract.MethodWorkflow2Ended, c, a.service.Workflow2Ended)
+	// A box whose binary names workflows v2's box methods workflow.* (the switch from v1) reaches them by that name too, so it
+	// keeps its runs while boxes of both builds are up. None of these names is one of v1's. Removed with workflows v1.
+	for _, m := range []contract.Method{contract.MethodWorkflow2NodeStart, contract.MethodWorkflow2NodeEnd, contract.MethodWorkflow2Take, contract.MethodWorkflow2ItemEnd, contract.MethodWorkflow2Post, contract.MethodWorkflow2StatusLine, contract.MethodWorkflow2Ended} {
+		twin := "workflow." + strings.TrimPrefix(string(m), "workflow2.")
+		mux.HandleFunc("POST /v1/"+twin, func(w http.ResponseWriter, r *http.Request) {
+			r = r.Clone(r.Context())
+			r.URL.Path, r.URL.RawPath = "/v1/"+string(m), ""
+			mux.ServeHTTP(w, r)
+		})
+	}
 	call(mux, contract.MethodSubscriptionFire, c, a.service.SubscriptionFire)
 	call(mux, contract.MethodSubscriptionUpdate, c, a.service.SubscriptionUpdate)
 	call(mux, contract.MethodSubscriptionState, c, a.service.SubscriptionState)
