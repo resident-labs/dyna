@@ -3,12 +3,24 @@
   // callHost asks it for one and resolves with its reply, and sendHost hands it a line that has no reply.
   //
   // A call's item, lane and phase come from where the script made it. A pipeline stage that calls agent() or exec() before its
-  // first await gets its item's; a call made later, while several items run at once, takes them from its options and phase().
-  // With one item in flight (a for await loop, or a pipeline with one item running) every call is that item's.
+  // first await gets its item's; with one item in flight (a for await loop, or one item running) every call is that item's. A call
+  // made after an await while several items run must name its item in {item}: guessing would file it under another item.
   let phase = "";
   let current = null; // {item, lane, phase} while a stage runs synchronously
   const inFlight = new Map(); // inbox item ID -> {item, lane}
-  const where = () => current ?? (inFlight.size === 1 ? inFlight.values().next().value : null);
+  const where = (named) => {
+    if (named !== undefined && named !== null) {
+      const id = typeof named === "string" ? named : String(named.id ?? "");
+      if (!id) throw new Error("{item} takes the inbox item a stage got, or its id");
+      return { item: id, lane: inFlight.get(id)?.lane ?? (typeof named === "object" && named.key ? String(named.key) : id) };
+    }
+    if (current) return current;
+    if (inFlight.size === 1) return inFlight.values().next().value;
+    if (inFlight.size > 1) {
+      throw new Error("several inbox items are in flight, so this call cannot tell which it belongs to: pass {item} from the stage's item argument, as agent(prompt, {item})");
+    }
+    return null;
+  };
 
   const fail = (reply) =>
     Object.assign(new Error(reply.error), { label: reply.label, reason: reply.error, rawText: reply.rawText });
@@ -19,8 +31,13 @@
   };
   // A node's label, phase and lane are for the graph, so they leave the options before the box hashes them.
   const node = (op, payload, opts) => {
-    const at = where();
-    const { label, phase: ownPhase, lane, ...rest } = opts ?? {};
+    const { label, phase: ownPhase, lane, item, ...rest } = opts ?? {};
+    let at;
+    try {
+      at = where(item);
+    } catch (error) {
+      return Promise.reject(error);
+    }
     return call({
       op,
       payload,
@@ -78,8 +95,9 @@
             inFlight.set(open.id, { item: open.id, lane: open.key || open.id });
             return { value: open, done: false };
           },
+          // A loop left by break or a throw leaves its item taken: it was not handled to the end.
           return: async () => {
-            if (open) await end(open, "done");
+            if (open) inFlight.delete(open.id);
             open = null;
             return { value: undefined, done: true };
           },
@@ -126,9 +144,14 @@
     agent: (prompt, opts) => node("agent", String(prompt), opts),
     exec: (command, opts) => node("exec", command, opts),
     post: (text, opts) => {
-      const { data, paths, ...rest } = opts ?? {};
-      if (Object.keys(rest).length) return Promise.reject(new Error("post takes {data, paths} as options"));
-      const at = where();
+      const { data, paths, item, ...rest } = opts ?? {};
+      if (Object.keys(rest).length) return Promise.reject(new Error("post takes {data, paths, item} as options"));
+      let at;
+      try {
+        at = where(item);
+      } catch (error) {
+        return Promise.reject(error);
+      }
       return call({ op: "post", payload: { text: String(text), data: data === undefined ? undefined : JSON.parse(JSON.stringify(data)), paths: paths ?? [] }, item: at?.item ?? "" });
     },
     inbox,

@@ -10,7 +10,9 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/contract/tools"
@@ -28,7 +30,8 @@ func runSocket(ctx context.Context, dir string, run contract.WorkflowRunID, forw
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return "", err
 	}
-	path := filepath.Join(dir, string(run)+".sock")
+	// A name of its own each time, so a replaced run's cleanup never removes the socket of the run that replaced it.
+	path := filepath.Join(dir, string(run)+"-"+strconv.FormatInt(time.Now().UnixNano(), 36)+".sock")
 	_ = os.Remove(path)
 	listener, err := net.Listen("unix", path)
 	if err != nil {

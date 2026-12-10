@@ -468,6 +468,10 @@ func (c *Client) Workflow2ItemEnd(ctx context.Context, req contract.Workflow2Ite
 	return err
 }
 
+func (c *Client) Workflow2List(ctx context.Context, req contract.Workflow2ListRequest) (contract.Workflow2ListResponse, error) {
+	return request[contract.Workflow2ListRequest, contract.Workflow2ListResponse](ctx, c, contract.MethodWorkflow2List, req)
+}
+
 func (c *Client) Workflow2Post(ctx context.Context, req contract.Workflow2PostRequest) error {
 	_, err := request[contract.Workflow2PostRequest, contract.Workflow2PostResponse](ctx, c, contract.MethodWorkflow2Post, req)
 	return err

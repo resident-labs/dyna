@@ -639,3 +639,207 @@ return await agent('anything')
 		t.Fatalf("ended %+v after %d model requests", ended, len(model.Requests()))
 	}
 }
+
+// waitGone waits until the box no longer serves the run.
+func (b *workflowBox) waitGone(t *testing.T, run contract.WorkflowRunID) {
+	t.Helper()
+	for deadline := time.Now().Add(30 * time.Second); b.workflows.run(run) != nil; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the box still serves %s", run)
+		}
+	}
+}
+
+// A script that fails stops the agents it left running, and a --continue after it runs the new version.
+func TestAFailedRunStopsItsAgentsAndContinueRunsTheNewVersion(t *testing.T) {
+	waiting := make(chan struct{})
+	stopped := make(chan struct{})
+	model := pigtest.NewModel()
+	model.Respond = func(r *http.Request, req pigtest.Request) []pigtest.Block {
+		if strings.Contains(req.LastUserText(), "Wait forever") {
+			close(waiting)
+			<-r.Context().Done()
+			close(stopped)
+			return []pigtest.Block{{Text: "too late"}}
+		}
+		return []pigtest.Block{{Text: "fixed"}}
+	}
+	engine := newFakeRunEngine()
+	box := newWorkflowBox(t, model, engine, t.TempDir())
+	box.start("wf_fail", `export const meta = { name: 'f', profiles: ['test'] }
+const waiter = agent('Wait forever')
+await exec('test -e `+filepath.Join(box.work, "go")+` || sleep 30')
+throw new Error('one side failed')
+`, false)
+	<-waiting
+	writeFile(t, filepath.Join(box.work, "go"), "")
+	if ended := engine.wait(t); ended.State != contract.Workflow2Failed || !strings.Contains(ended.Reason, "one side failed") {
+		t.Fatalf("ended %+v", ended)
+	}
+	select {
+	case <-stopped:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the agent the failed script left running was not stopped")
+	}
+	box.waitGone(t, "wf_fail")
+
+	box.workflows.Start(box.ctx, contract.BoxWorkflow2{Run: "wf_fail", Name: "test-run", Version: 2, Script: `export const meta = { name: 'f', profiles: ['test'] }
+return await agent('Try again')
+`, Profiles: []contract.WorkflowProfile{{Name: "test", Model: contract.ModelChoice{Provider: contract.ModelProviderAnthropic, ID: "test-model", Thinking: contract.ThinkingLow}}}})
+	if ended := engine.wait(t); ended.State != contract.Workflow2Done || ended.Result != `"fixed"` {
+		t.Fatalf("the new version ended %+v", ended)
+	}
+}
+
+// A call made after an await while two items are in flight must name its item; with {item} it runs under that item.
+func TestACallAfterAnAwaitNamesItsItem(t *testing.T) {
+	model := pigtest.NewModel()
+	model.Respond = func(_ *http.Request, r pigtest.Request) []pigtest.Block {
+		return []pigtest.Block{{Text: "handled " + strings.TrimPrefix(r.LastUserText(), "Handle ")}}
+	}
+	for _, named := range []bool{false, true} {
+		engine := newFakeRunEngine()
+		box := newWorkflowBox(t, model, engine, t.TempDir())
+		engine.send("wi_a", "", "a")
+		engine.send("wi_b", "", "b")
+		opts := ""
+		if named {
+			opts = ", { item: spec }"
+		}
+		box.start("wf_items", `export const meta = { name: 'items', profiles: ['test'], inbox: true }
+await pipeline(inbox(), async function handle(spec) {
+  await exec('sleep 0.3')
+  return agent('Handle ' + spec.text`+opts+`)
+})
+`, true)
+		for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			a, b := engine.item("wi_a"), engine.item("wi_b")
+			if a.State != contract.Workflow2ItemTaken && a.State != contract.Workflow2ItemWaiting && b.State != contract.Workflow2ItemTaken && b.State != contract.Workflow2ItemWaiting {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("items %+v %+v", a, b)
+			}
+		}
+		// Unnamed, the first call fails its item; the other item may then be alone in flight, which makes its call unambiguous.
+		failed := 0
+		for _, id := range []contract.WorkflowItemID{"wi_a", "wi_b"} {
+			item := engine.item(id)
+			_, node := engine.nodeWith("Handle " + strings.TrimPrefix(string(id), "wi_"))
+			switch {
+			case item.State == contract.Workflow2ItemDone && node.start.Item == id:
+			case !named && item.State == contract.Workflow2ItemFailed && strings.Contains(item.Reason, "pass {item}"):
+				failed++
+			default:
+				t.Fatalf("named %v: item %+v node %+v", named, item, node.start)
+			}
+		}
+		if !named && failed == 0 {
+			t.Fatal("two items in flight, and a call after an await guessed its item")
+		}
+		box.workflows.Stop(contract.Workflow2Stop{Run: "wf_items"})
+		box.waitGone(t, "wf_items")
+	}
+}
+
+// A for await loop left by a throw leaves its item taken: it was not handled to the end, so a later script takes it again.
+func TestAForAwaitThrowLeavesTheItemTaken(t *testing.T) {
+	engine := newFakeRunEngine()
+	box := newWorkflowBox(t, pigtest.NewModel(), engine, t.TempDir())
+	engine.send("wi_1", "", "boom")
+	box.start("wf_loop", `export const meta = { name: 'loop', profiles: ['test'], inbox: true }
+for await (const spec of inbox()) {
+  throw new Error('handling ' + spec.text + ' failed')
+}
+`, true)
+	if ended := engine.wait(t); ended.State != contract.Workflow2Failed || !strings.Contains(ended.Reason, "handling boom failed") {
+		t.Fatalf("ended %+v", ended)
+	}
+	if item := engine.item("wi_1"); item.State != contract.Workflow2ItemTaken {
+		t.Fatalf("item %+v", item)
+	}
+}
+
+// A worktree agent that restarts after its box died gets its tree back on its branch, with the commits it made before.
+func TestARestartedWorktreeAgentKeepsItsCommits(t *testing.T) {
+	t.Setenv("GIT_AUTHOR_NAME", "agent")
+	t.Setenv("GIT_AUTHOR_EMAIL", "agent@dyna.invalid")
+	t.Setenv("GIT_COMMITTER_NAME", "agent")
+	t.Setenv("GIT_COMMITTER_EMAIL", "agent@dyna.invalid")
+	repo := filepath.Join(t.TempDir(), "repo")
+	gitIn(t, filepath.Dir(repo), "init", "-b", "owner-branch", repo)
+	writeFile(t, filepath.Join(repo, "shared.txt"), "first\n")
+	gitIn(t, repo, "add", "-A")
+	gitIn(t, repo, "commit", "-m", "start")
+	committed := make(chan struct{})
+	model := pigtest.NewModel()
+	model.Respond = func(r *http.Request, req pigtest.Request) []pigtest.Block {
+		switch {
+		case strings.Contains(req.AllText(), "cut off when the box restarted"):
+			return []pigtest.Block{{Text: "carried on"}}
+		case strings.Contains(req.AllText(), "toolu_"):
+			close(committed)
+			<-r.Context().Done()
+			return []pigtest.Block{{Text: "too late"}}
+		}
+		return []pigtest.Block{{Tool: "bash", Input: `{"command":"echo one > one.txt && git add one.txt && git commit -qm 'first step'"}`}}
+	}
+	engine := newFakeRunEngine()
+	dying := &deadEngine{workflowEngine: engine}
+	script := `export const meta = { name: 'tree', profiles: ['test'] }
+return await agent('Add files', { worktree: true })
+`
+	first := newWorkflowBox(t, model, dying, repo)
+	first.workflows.config.Branch = "owner-branch"
+	first.start("wf_retree", script, false)
+	<-committed
+	dying.mu.Lock()
+	dying.dead = true
+	dying.mu.Unlock()
+	first.cancel()
+	first.waitGone(t, "wf_retree")
+
+	second := newWorkflowBox(t, model, engine, repo)
+	second.workflows.config.Branch = "owner-branch"
+	second.start("wf_retree", script, false)
+	ended := engine.wait(t)
+	var result struct {
+		Text, Branch string
+		Files        []string
+	}
+	if err := json.Unmarshal([]byte(ended.Result), &result); err != nil || ended.State != contract.Workflow2Done {
+		t.Fatalf("ended %+v %v", ended, err)
+	}
+	if result.Text != "carried on" || !slices.Equal(result.Files, []string{"one.txt"}) || !strings.Contains(gitIn(t, repo, "log", "--format=%s", result.Branch), "first step") {
+		t.Fatalf("result %+v", result)
+	}
+}
+
+// After a reconnect the box stops the runs the engine no longer lists as live, without reporting their end, and keeps the
+// ones it lists and those started after the list was asked for.
+func TestReconcileStopsRunsTheEngineEnded(t *testing.T) {
+	model := pigtest.NewModel()
+	model.Respond = func(r *http.Request, _ pigtest.Request) []pigtest.Block {
+		<-r.Context().Done()
+		return []pigtest.Block{{Text: "stopped"}}
+	}
+	engine := newFakeRunEngine()
+	box := newWorkflowBox(t, model, engine, t.TempDir())
+	script := `export const meta = { name: 'r', profiles: ['test'] }
+return await agent('Wait')
+`
+	box.start("wf_ended", script, false)
+	box.start("wf_live", script, false)
+	starts := box.workflows.Starts()
+	box.start("wf_new", script, false)
+	box.workflows.Reconcile([]contract.Workflow2Run{{Run: "wf_live", State: contract.Workflow2Running}, {Run: "wf_ended", State: contract.Workflow2Done}}, starts)
+	box.waitGone(t, "wf_ended")
+	if box.workflows.run("wf_live") == nil || box.workflows.run("wf_new") == nil {
+		t.Fatal("reconcile stopped a live run")
+	}
+	select {
+	case ended := <-engine.ended:
+		t.Fatalf("a stopped run reported its end: %+v", ended)
+	default:
+	}
+}

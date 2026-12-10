@@ -203,7 +203,7 @@ func (a *Agents) begin(parent context.Context, turn contract.AgentTurn) (context
 }
 
 // finish runs a registered turn and reports its answer to the engine, which outlives a stop, since that is what it reports.
-func (a *Agents) finish(ctx context.Context, running *agentRunning, started func()) contract.AgentEndedRequest {
+func (a *Agents) finish(ctx context.Context, running *agentRunning, started func() string) contract.AgentEndedRequest {
 	turn := running.turn
 	defer func() {
 		running.cancel()
@@ -228,8 +228,8 @@ func (a *Agents) Turn(turn contract.AgentTurn) {
 }
 
 // Do runs the turn until it ends, or ctx does, and returns its answer, which it also sends as agent.ended. started runs once the
-// turn holds its name and slots, before its session opens.
-func (a *Agents) Do(ctx context.Context, turn contract.AgentTurn, started func()) contract.AgentEndedRequest {
+// turn holds its name and slots, before its session opens, and returns text to put ahead of the prompt.
+func (a *Agents) Do(ctx context.Context, turn contract.AgentTurn, started func() string) contract.AgentEndedRequest {
 	ctx, running, ok := a.begin(ctx, turn)
 	if !ok {
 		return contract.AgentEndedRequest{ID: turn.ID, Outcome: contract.TurnFailed, Error: "an agent turn with this ID already runs"}
@@ -277,7 +277,7 @@ func (a *Agents) SlotFree(profile contract.WorkflowProfile) bool {
 	return len(a.box) < cap(a.box) && (slots == nil || len(slots) < cap(slots))
 }
 
-func (a *Agents) run(ctx context.Context, running *agentRunning, started func()) (ended contract.AgentEndedRequest) {
+func (a *Agents) run(ctx context.Context, running *agentRunning, started func() string) (ended contract.AgentEndedRequest) {
 	turn := running.turn
 	ended.Outcome = contract.TurnFailed
 	var schema *jsonschema.Schema
@@ -300,8 +300,9 @@ func (a *Agents) run(ctx context.Context, running *agentRunning, started func())
 			return ended
 		}
 	}
+	var ahead string
 	if started != nil {
-		started()
+		ahead = started()
 	}
 	dir := a.conversation(turn)
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -364,6 +365,9 @@ func (a *Agents) run(ctx context.Context, running *agentRunning, started func())
 	prompt := turn.Prompt
 	if ended.Fresh && turn.FreshPrompt != "" {
 		prompt = turn.FreshPrompt
+	}
+	if ahead != "" {
+		prompt = ahead + "\n\n" + prompt
 	}
 	if turn.Orient && a.config.Orient != nil {
 		prompt = a.config.Orient(ctx) + "\n\n" + prompt

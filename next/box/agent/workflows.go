@@ -77,8 +77,9 @@ type Workflows struct {
 	config WorkflowsConfig
 	repo   sync.Mutex // the changes to the repository that all worktrees share
 
-	mu   sync.Mutex
-	runs map[contract.WorkflowRunID]*workflowRun
+	mu     sync.Mutex
+	runs   map[contract.WorkflowRunID]*workflowRun
+	starts uint64 // runs started so far, which numbers each run
 }
 
 func NewWorkflows(config WorkflowsConfig) *Workflows {
@@ -92,12 +93,15 @@ type workflowRun struct {
 	cancel context.CancelFunc
 	shell  string // what runs ahead of its agents' commands
 	nudge  chan struct{}
+	seq    uint64        // its number among the box's runs
+	prev   *workflowRun  // a run of the same ID this one replaced, which it waits out
+	gone   chan struct{} // closed once its nodes have ended and its trees are cleared
 
 	mu       sync.Mutex
+	done     bool                  // its script has left its loop: a newer version needs a run of its own
 	workflow contract.BoxWorkflow2 // the newest version
 	newer    chan struct{}         // closed when a newer version replaces the one running
 	nodes    map[string]*runningNode
-	names    map[string][]string // steering for a named agent's next turn
 	trees    []string
 }
 
@@ -134,23 +138,28 @@ type scriptReply struct {
 func (w *Workflows) Start(ctx context.Context, workflow contract.BoxWorkflow2) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if run, ok := w.runs[workflow.Run]; ok {
-		run.mu.Lock()
-		defer run.mu.Unlock()
-		if workflow.Version > run.workflow.Version {
-			run.workflow = workflow
-			close(run.newer)
-			run.newer = make(chan struct{})
+	old := w.runs[workflow.Run]
+	if old != nil {
+		old.mu.Lock()
+		defer old.mu.Unlock()
+		if workflow.Version <= old.workflow.Version {
+			return
 		}
-		return
+		if !old.done {
+			old.workflow = workflow
+			close(old.newer)
+			old.newer = make(chan struct{})
+			return
+		}
 	}
 	runCtx, cancel := context.WithCancel(ctx)
-	run := &workflowRun{w: w, ctx: runCtx, cancel: cancel, nudge: make(chan struct{}, 1), workflow: workflow, newer: make(chan struct{}), nodes: make(map[string]*runningNode), names: make(map[string][]string)}
+	w.starts++
+	run := &workflowRun{w: w, ctx: runCtx, cancel: cancel, nudge: make(chan struct{}, 1), seq: w.starts, prev: old, gone: make(chan struct{}), workflow: workflow, newer: make(chan struct{}), nodes: make(map[string]*runningNode)}
 	w.runs[workflow.Run] = run
 	go run.serve()
 }
 
-// Steer gives text to the run's running node, a named agent (queued for its next turn when it has none running), or every
+// Steer gives text to the run's running node, its running agent of a name, or every
 // running agent of the run.
 func (w *Workflows) Steer(ctx context.Context, steer contract.Workflow2Steer) {
 	run := w.run(steer.Run)
@@ -163,9 +172,6 @@ func (w *Workflows) Steer(ctx context.Context, steer contract.Workflow2Steer) {
 		if node.agent != "" && (key == steer.Node || (steer.Name != "" && node.name == steer.Name) || (steer.Node == "" && steer.Name == "")) {
 			targets = append(targets, node.agent)
 		}
-	}
-	if len(targets) == 0 && steer.Name != "" {
-		run.names[steer.Name] = append(run.names[steer.Name], steer.Text)
 	}
 	run.mu.Unlock()
 	for _, agent := range targets {
@@ -213,13 +219,32 @@ func (w *Workflows) run(id contract.WorkflowRunID) *workflowRun {
 // serve runs the newest version of the run's script until it ends or the run stops, and then clears the run's trees.
 func (r *workflowRun) serve() {
 	id := r.workflow.Run
-	defer func() {
+	defer close(r.gone)
+	// Leaving the loop stops the run's agents at once, and marks it done, so a --continue starts a run of its own.
+	leave := func() {
+		r.mu.Lock()
+		r.done = true
+		r.mu.Unlock()
 		r.cancel()
+	}
+	defer func() {
+		leave()
 		r.w.mu.Lock()
-		delete(r.w.runs, id)
+		if r.w.runs[id] == r {
+			delete(r.w.runs, id)
+		}
 		r.w.mu.Unlock()
 		r.clearTrees()
 	}()
+	if r.prev != nil {
+		// The run it replaces has stopped; its trees go before this one adds the same ones again.
+		select {
+		case <-r.prev.gone:
+		case <-r.ctx.Done():
+			return
+		}
+		r.prev = nil
+	}
 	var env []string
 	if r.w.config.Socket != nil {
 		// Without its own socket an agent's dyna command would reach the session's, with all its authority: the run fails instead.
@@ -242,6 +267,7 @@ func (r *workflowRun) serve() {
 	}
 	var nodes sync.WaitGroup
 	defer nodes.Wait()
+	defer leave() // before the wait: an ended script stops the nodes it left running
 	for {
 		r.mu.Lock()
 		workflow, newer := r.workflow, r.newer
@@ -256,11 +282,14 @@ func (r *workflowRun) serve() {
 		}()
 		value, failure, err := r.execute(vm, &nodes, workflow)
 		stop()
-		select {
-		case <-newer:
+		// Done is set with the check for a newer version, so a version that Start gives this run is never dropped.
+		r.mu.Lock()
+		replaced := r.newer != newer
+		r.done = !replaced
+		r.mu.Unlock()
+		if replaced {
 			log.Printf("workflow %s: running version %d", id, r.current().Version)
 			continue
-		default:
 		}
 		if r.ctx.Err() != nil {
 			return // stopped: the engine has ended the run
@@ -566,7 +595,18 @@ func (r *workflowRun) runAgent(ctx context.Context, own *runningNode, run contra
 		dir = filepath.Join(r.w.config.Trees, string(run.Run), key[:12])
 		branch = cmp.Or(r.w.config.Branch, "workflow") + "-" + run.Name + "-" + key[:8]
 		r.w.repo.Lock()
-		err = addWorktree(ctx, r.w.config.Workdir, dir, branch, base)
+		_, inTree := os.Stat(filepath.Join(dir, ".git"))
+		_, onBranch := runGit(ctx, r.w.config.Workdir, "", "rev-parse", "--verify", "--quiet", "refs/heads/"+branch)
+		switch {
+		case started.Restarted && inTree == nil && onBranch == nil:
+			// A restarted agent carries on in its tree, with what the earlier attempt left there.
+		case started.Restarted && onBranch == nil:
+			// Its tree went but its branch stayed: the tree comes back on the branch, keeping its commits.
+			dropWorktree(ctx, r.w.config.Workdir, dir)
+			_, err = runGit(ctx, r.w.config.Workdir, "", "worktree", "add", dir, branch)
+		default:
+			err = addWorktree(ctx, r.w.config.Workdir, dir, branch, base)
+		}
 		r.w.repo.Unlock()
 		if err != nil {
 			return fail("worktree: " + err.Error())
@@ -593,26 +633,33 @@ func (r *workflowRun) runAgent(ctx context.Context, own *runningNode, run contra
 			notes = append(notes, "An earlier attempt at this task was cut off when the box restarted; files it changed may still be there.")
 		}
 	}
-	if opts.Name != "" {
-		r.mu.Lock()
-		for _, text := range r.names[opts.Name] {
-			notes = append(notes, "Your parent adds: "+text)
-		}
-		delete(r.names, opts.Name)
-		r.mu.Unlock()
-	}
 	if len(notes) > 0 {
 		prompt += "\n\n" + strings.Join(notes, "\n\n")
 	}
+	// What the parent sent the agent's name while it was idle goes ahead of the prompt. A queued node gets it when it starts.
+	idle := func(steers []string) string {
+		if len(steers) == 0 {
+			return ""
+		}
+		return "Your parent sent these while you were idle:\n\n" + strings.Join(steers, "\n\n")
+	}
+	if !start.Queued {
+		if ahead := idle(started.Steers); ahead != "" {
+			prompt = ahead + "\n\n" + prompt
+		}
+	}
 	turn := contract.AgentTurn{ID: started.Agent, Name: name, Profile: profile, Tools: slices.Clone(tools), Instructions: workflowAgentInstructions(run, opts, dir, branch, timeout), Persist: opts.Name != "", Prompt: prompt,
 		Dir: dir, Schema: opts.Schema, Post: true, Run: run.Run, Node: key, TimeoutMS: timeout.Milliseconds()}
-	ended := r.w.config.Agents.Do(ctx, turn, func() {
-		if start.Queued {
-			start.Queued = false
-			if _, err := r.w.config.Engine.Workflow2NodeStart(ctx, start); err != nil {
-				log.Printf("workflow %s node %s start: %v", run.Run, key[:12], err)
-			}
+	ended := r.w.config.Agents.Do(ctx, turn, func() string {
+		if !start.Queued {
+			return ""
 		}
+		start.Queued = false
+		now, err := r.w.config.Engine.Workflow2NodeStart(ctx, start)
+		if err != nil {
+			log.Printf("workflow %s node %s start: %v", run.Run, key[:12], err)
+		}
+		return idle(now.Steers)
 	})
 	end.Usage, end.ToolCalls = ended.Usage, ended.ToolCalls
 	r.mu.Lock()
@@ -811,6 +858,37 @@ func (r *workflowRun) clearTrees() {
 		dropWorktree(context.Background(), r.w.config.Workdir, dir)
 	}
 	_ = os.Remove(filepath.Join(r.w.config.Trees, string(r.workflow.Run)))
+}
+
+// Starts is how many runs the box has started, to pass to Reconcile with a list read after it.
+func (w *Workflows) Starts() uint64 {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.starts
+}
+
+// Reconcile stops the runs this box serves that live is missing: the engine ended them while the box was away, so no stop
+// reached it. They end without reporting, since the engine has already ended them. Only runs among the first starts are
+// checked, since a run started after the list was asked for may be missing from it.
+func (w *Workflows) Reconcile(live []contract.Workflow2Run, starts uint64) {
+	keep := make(map[contract.WorkflowRunID]bool)
+	for _, run := range live {
+		if run.State.Live() {
+			keep[run.Run] = true
+		}
+	}
+	w.mu.Lock()
+	stop := make(map[contract.WorkflowRunID]*workflowRun)
+	for id, run := range w.runs {
+		if !keep[id] && run.seq <= starts {
+			stop[id] = run
+		}
+	}
+	w.mu.Unlock()
+	for id, run := range stop {
+		log.Printf("workflow %s: ended while the box was away; stopping it", id)
+		run.cancel()
+	}
 }
 
 // Shell is what runs ahead of each command of the run's agents: its CLI socket and the build lock's shims.
