@@ -52,6 +52,7 @@ export function subject(event: Event): string | undefined {
     case "discord.files_retrieved": case "discord.message": case "discord.member.joined": case "discord.member.left": case "discord.channel.created": case "discord.channel.updated": case "discord.channel.deleted": case "discord.role.created": case "discord.role.updated": case "discord.role.deleted": case "host.switches_changed": case "engine.restarted": return undefined;
     case "post.sent": case "git.main_updated": case "git.main_ci_finished": case "transcript.changed": case "connect.connector": case "account.failed": case "account.quota_low": case "room.paused": case "room.resumed": case "room.limits_changed": case "room.deleting": case "room.deleted": case "host.disk_low": case "conversation.read": case "post.created": case "image.built": case "image.failed": case "box.pressure": case "grant.expired": case "session.profile_changed": case "session.failed": case "goal.set": case "goal.item_changed": case "goal.ended": case "checkin.due": return undefined;
     case "service.changed": case "service.failed": case "service.message": case "hook.fired": case "hook.finished": case "hook.due": case "hook.digest": case "notice.posted": return undefined;
+    case "workflow2.changed": case "workflow2.node": case "workflow2.item": return undefined;
     case "service.sent": return event.from.session;
     case "op.requested": return event.body.by.session;
     case "op.decided": case "op.ran": return event.from.session;
@@ -283,6 +284,7 @@ export function notice(event: Event, { name }: NoticeContext): Notice | undefine
     // A crew's closed session leaves the sessions panel, so its run leaves a row in the room.
     case "workflow.ended": return say("workflow", `Workflow ${event.body.name} ${event.body.state}`, { row: true });
     case "workflow.pause_changed": case "workflow.step_changed": case "workflow.status_changed": return undefined;
+    case "workflow2.changed": case "workflow2.node": case "workflow2.item": return undefined;
     // Goals show in About and the session list.
     case "goal.set": return say("goal", `New goal: ${event.body.text}`, quiet);
     case "goal.item_changed": return say("goal", `Goal item ${event.body.state}: ${event.body.text}`, quiet);
