@@ -21,6 +21,10 @@ test("summarizes adjacent tool kinds and shows a parsed target", () => {
   assert.equal(titleOf({ ...items[2], arguments: '{"path":"reader.ts"}' }).target, "reader.ts");
   assert.deepEqual(titleOf({ ...items[0], arguments: '{"command":"uptime","host":"hermeslab"}' }), { kind: "run", verb: "Ran", target: "on hermeslab: uptime", full: "on hermeslab: uptime" });
   assert.equal(titleOf({ ...items[0], tool: "job", arguments: '{"action":"output","job":"job_1"}' }).target, "job_1");
+  // A described command reads as its description, host kept; a blank one, or another tool's description, does not.
+  assert.equal(titleOf({ ...items[0], arguments: '{"command":"S=/box/shared/larp-vk; rm -rf $S/out","host":"hermeslab","description":"Bench: SSA-promoted giants (Vulkan)"}' }).target, "on hermeslab: Bench: SSA-promoted giants (Vulkan)");
+  assert.equal(titleOf({ ...items[0], arguments: '{"command":"uptime","description":" "}' }).target, "uptime");
+  assert.equal(titleOf({ ...items[0], tool: "read", arguments: '{"path":"a.ts","description":"notes"}' }).target, "a.ts");
 });
 
 test("a step reads as what it did, and no tool ID reaches the row", () => {
