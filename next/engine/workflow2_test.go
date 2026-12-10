@@ -253,10 +253,21 @@ func TestContinueGivesTheSameRunANewScriptAndKeepsItsCache(t *testing.T) {
 	if cached.State != contract.Workflow2NodeDone || cached.Result != `"found it"` || cached.Agent != first.Agent {
 		t.Fatalf("a finished node after continue: %+v", cached)
 	}
-	// An ended run opens again.
-	if _, problem := r.s.Workflow2Ended(r.ctx, r.owner, contract.Workflow2EndedRequest{Run: started.Run, State: contract.Workflow2Done, Result: `"ok"`}); problem != nil {
+	// Version 1's end, raced by the continue, is ignored; version 2's ends the run.
+	before := len(r.ownerInputs())
+	if _, problem := r.s.Workflow2Ended(r.ctx, r.owner, contract.Workflow2EndedRequest{Run: started.Run, Version: 1, State: contract.Workflow2Done, Result: `"old"`}); problem != nil {
 		t.Fatal(problem)
 	}
+	if got := r.status(started.Run).Run; got.State != contract.Workflow2Running || len(r.ownerInputs()) != before {
+		t.Fatalf("an older version's end: %+v", got)
+	}
+	if _, problem := r.s.Workflow2Ended(r.ctx, r.owner, contract.Workflow2EndedRequest{Run: started.Run, Version: 2, State: contract.Workflow2Done, Result: `"new"`}); problem != nil {
+		t.Fatal(problem)
+	}
+	if got := r.status(started.Run).Run; got.State != contract.Workflow2Done {
+		t.Fatalf("the current version's end: %+v", got)
+	}
+	// An ended run opens again.
 	reopened, problem := r.s.Workflow2Run(r.ctx, r.owner, contract.Workflow2RunRequest{Script: next, Continue: started.Run})
 	if problem != nil || reopened.Version != 3 || r.status(started.Run).Run.State != contract.Workflow2Running || r.status(started.Run).Run.Result != "" {
 		t.Fatalf("reopen: %v %+v %+v", problem, reopened, r.status(started.Run).Run)
@@ -631,7 +642,7 @@ func TestARunsEndReachesItsOwnerByV1sOutputRules(t *testing.T) {
 		started := r.run(wf2OneShot)
 		r.nodeStart(started.Run, "f", contract.Workflow2Agent, func(q *contract.Workflow2NodeStartRequest) { q.Label = "flaky" })
 		r.nodeEnd(started.Run, "f", contract.Workflow2NodeFailed, "")
-		if _, problem := r.s.Workflow2Ended(r.ctx, r.owner, contract.Workflow2EndedRequest{Run: started.Run, State: c.state, Result: c.result, Reason: c.reason}); problem != nil {
+		if _, problem := r.s.Workflow2Ended(r.ctx, r.owner, contract.Workflow2EndedRequest{Run: started.Run, Version: 1, State: c.state, Result: c.result, Reason: c.reason}); problem != nil {
 			t.Fatal(problem)
 		}
 		inputs := r.ownerInputs()
@@ -644,7 +655,7 @@ func TestARunsEndReachesItsOwnerByV1sOutputRules(t *testing.T) {
 		}
 		// A second end changes nothing and tells no one.
 		before := len(r.ownerInputs())
-		if _, problem := r.s.Workflow2Ended(r.ctx, r.owner, contract.Workflow2EndedRequest{Run: started.Run, State: contract.Workflow2Done}); problem != nil || len(r.ownerInputs()) != before {
+		if _, problem := r.s.Workflow2Ended(r.ctx, r.owner, contract.Workflow2EndedRequest{Run: started.Run, Version: 1, State: contract.Workflow2Done}); problem != nil || len(r.ownerInputs()) != before {
 			t.Errorf("a repeated end: %v", problem)
 		}
 	}
@@ -683,7 +694,7 @@ func TestARunHoldsItsOwnersBoxAndItsModelsWhileLive(t *testing.T) {
 	if models, err = r.s.AllowedModels(r.ctx, session); err != nil || !slices.Contains(models, crewDeepModel) {
 		t.Fatalf("models with a run: %v %v", models, err)
 	}
-	if _, problem := r.s.Workflow2Ended(r.ctx, r.owner, contract.Workflow2EndedRequest{Run: started.Run, State: contract.Workflow2Done}); problem != nil {
+	if _, problem := r.s.Workflow2Ended(r.ctx, r.owner, contract.Workflow2EndedRequest{Run: started.Run, Version: 1, State: contract.Workflow2Done}); problem != nil {
 		t.Fatal(problem)
 	}
 	if models, err = r.s.AllowedModels(r.ctx, session); err != nil || slices.Contains(models, crewDeepModel) {
@@ -784,7 +795,7 @@ func TestASteerForAnIdleNamedAgentWaitsForItsNextTurn(t *testing.T) {
 	if problem := steer("pr-1", "too late"); problem != nil {
 		t.Fatal(problem)
 	}
-	if _, problem := r.s.Workflow2Ended(r.ctx, r.owner, contract.Workflow2EndedRequest{Run: started.Run, State: contract.Workflow2Done}); problem != nil {
+	if _, problem := r.s.Workflow2Ended(r.ctx, r.owner, contract.Workflow2EndedRequest{Run: started.Run, Version: 1, State: contract.Workflow2Done}); problem != nil {
 		t.Fatal(problem)
 	}
 	var left int
