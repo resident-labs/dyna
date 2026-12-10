@@ -88,6 +88,7 @@ const (
 	MethodSessionStop             Method = "session.stop"
 	MethodAdvisor                 Method = "advisor"
 	MethodSessionSetProfile       Method = "session.set_profile"
+	MethodSessionSetSize          Method = "session.set_size"
 	MethodSessionAccount          Method = "session.account"
 	MethodSessionSetAccount       Method = "session.set_account"
 	MethodSessionSetBranch        Method = "session.set_branch"
@@ -596,7 +597,7 @@ type SessionStartRequest struct {
 	Goal     string      `json:"goal,omitempty"`
 	DoneWhen string      `json:"doneWhen,omitempty"`
 	Brief    string      `json:"brief,omitempty"`
-	Size     BoxSizeName `json:"size,omitempty"`
+	Size     BoxSizeName `json:"size,omitempty" desc:"What the box reserves on its host, as CPUs and memory; memory may burst to 1.5 times that. agent (1 CPU, 2 GiB) suits writing, review and coordination; small (2 CPUs, 4 GiB) a lead that runs tests; medium (4, 8 GiB), large (8, 16 GiB) and xlarge (16, 32 GiB) large builds such as a Rust workspace. A bigger box waits longer for a host with room. Without size, a child of the room's root gets small and any other child agent, unless the room's image has a size file. session set_size can shrink a box later, never grow it."`
 	SameHost bool        `json:"sameHost,omitempty"`
 	Host     HostName    `json:"host,omitempty"`
 	GPU      GPUGiB      `json:"gpu,omitempty" desc:"GiB of GPU memory the box needs on one card; true means 1. The session waits for a host with a card that has that much unclaimed. GPU memory is not limited per box, so a box that uses more makes other boxes on the card fail their CUDA allocations, and nothing stops it. Fails with no_gpu when no host reports a GPU and gpu_too_large when no card is big enough."`
@@ -656,6 +657,13 @@ type SessionSetProfileRequest struct {
 	Profile ProfileName `json:"profile"`
 }
 type SessionSetProfileResponse struct{}
+
+// SessionSetSizeRequest shrinks the box of a live session to Size.
+type SessionSetSizeRequest struct {
+	Session SessionID   `json:"session"`
+	Size    BoxSizeName `json:"size"`
+}
+type SessionSetSizeResponse struct{}
 
 // SessionSetBranchRequest makes Branch the session's branch on its repository, as the owner's way to move a live session to a
 // new name. It adds a record and renames nothing on GitHub. A box cannot call it.

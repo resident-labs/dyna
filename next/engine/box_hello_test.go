@@ -10,8 +10,8 @@ import (
 	"github.com/resident-labs/dyna/contract"
 )
 
-// sessionBox is the line of the tests' sessions, whose boxes are medium size.
-const sessionBox = "\nYour box has 4 CPUs and 8 GiB of memory; run heavy builds on a larger box or CI."
+// sessionBox is the line of the tests' sessions, children of root, whose boxes are small.
+const sessionBox = "\nYour box has 2 CPUs and 4 GiB of memory; run heavy builds on a larger box or CI."
 
 const helloBranch = "Your branch: named-branch on owner/repo.\n"
 
