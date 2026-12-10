@@ -177,7 +177,8 @@ func (offlineRestoreStore) Boxes(context.Context) ([]box.Box, error) {
 	return []box.Box{{ID: "b", Session: "s", Host: "h", State: contract.BoxStopped}}, nil
 }
 func (offlineRestoreStore) Box(_ context.Context, id contract.BoxID) (box.Box, error) {
-	return box.Box{ID: id, Session: "s", Host: "h", State: contract.BoxStopped}, nil
+	size, _ := box.Size(contract.BoxSizeAgent)
+	return box.Box{ID: id, Session: "s", Host: "h", State: contract.BoxStopped, Slice: "dyna-" + string(id) + ".slice", Size: size}, nil
 }
 func (offlineRestoreStore) Session(context.Context, contract.SessionID) (store.Session, error) {
 	return store.Session{Room: "r"}, nil

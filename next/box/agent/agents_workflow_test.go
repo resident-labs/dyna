@@ -1,0 +1,219 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/harness/pig/pigtest"
+)
+
+// pigAgents runs agents on real PiG sessions against the scripted model, working in work, with post going to posted.
+func pigAgents(t *testing.T, model *pigtest.Model, work string, post agentPost) (*Agents, *agentRecorder) {
+	t.Helper()
+	agentDir := pigtest.AgentDir(t, model, `{}`)
+	var models ModelsConfig
+	data, err := os.ReadFile(filepath.Join(agentDir, "models.json"))
+	if err != nil || json.Unmarshal(data, &models) != nil {
+		t.Fatal("no models", err)
+	}
+	sessions := filepath.Join(agentDir, "sessions")
+	engine := newAgentRecorder()
+	return NewAgents(context.Background(), AgentsConfig{
+		Engine: engine, Transcript: NewTranscript(&transcriptEngine{}, sessions), Sessions: sessions, Slots: 4,
+		Open: func(ctx context.Context, turn contract.AgentTurn, dir string, toolCall func()) (agentSession, error) {
+			return openAgent(ctx, agentDir, work, "core", models, nil, post, turn, dir, toolCall)
+		},
+	}), engine
+}
+
+func workflowTurn(id contract.AgentID, prompt string) contract.AgentTurn {
+	return contract.AgentTurn{ID: id, Name: "wf_1/" + string(id), Tools: contract.AgentTools, Instructions: "You work for a workflow.", Prompt: prompt, Run: "wf_1", Node: string(id),
+		Profile: contract.WorkflowProfile{Name: "test", Model: contract.ModelChoice{Provider: contract.ModelProviderAnthropic, ID: "test-model", Thinking: contract.ThinkingLow}}}
+}
+
+// A workflow agent works in a worktree the box made for it: it writes and runs commands there, and what it leaves uncommitted
+// is committed after it, on the worktree's branch, while the main tree stays as it was.
+func TestAWorkflowAgentWritesInItsWorktreeAndItsLeftoversAreCommitted(t *testing.T) {
+	t.Setenv("GIT_AUTHOR_NAME", "agent")
+	t.Setenv("GIT_AUTHOR_EMAIL", "agent@dyna.invalid")
+	t.Setenv("GIT_COMMITTER_NAME", "agent")
+	t.Setenv("GIT_COMMITTER_EMAIL", "agent@dyna.invalid")
+	repo := filepath.Join(t.TempDir(), "repo")
+	gitIn(t, filepath.Dir(repo), "init", "-b", "main", repo)
+	writeFile(t, filepath.Join(repo, "shared.txt"), "first\n")
+	gitIn(t, repo, "add", "-A")
+	gitIn(t, repo, "commit", "-m", "start")
+	base := gitIn(t, repo, "rev-parse", "HEAD")
+	tree := filepath.Join(t.TempDir(), "runs", "wf_1", "n1")
+	if err := addWorktree(context.Background(), repo, tree, "main-wf-1", base); err != nil {
+		t.Fatal(err)
+	}
+	model := pigtest.NewModel(
+		[]pigtest.Block{{Tool: "write", Input: `{"path":"new.txt","content":"written by the agent\n"}`}},
+		[]pigtest.Block{{Tool: "bash", Input: `{"command":"echo more >> shared.txt && pwd"}`}},
+		[]pigtest.Block{{Text: "done"}},
+	)
+	agents, engine := pigAgents(t, model, repo, nil)
+	turn := workflowTurn("n1", "add a file")
+	turn.Dir = tree
+	agents.Turn(turn)
+	ended := engine.wait(t)
+	if ended.Outcome != contract.TurnCompleted || ended.Final != "done" || ended.ToolCalls != 2 {
+		t.Fatalf("ended %+v", ended)
+	}
+	if want := slices.Clone(contract.AgentTools); !slices.Equal(requestTools(t, model.Requests()[0]), sorted(want)) {
+		t.Fatalf("offered %v", requestTools(t, model.Requests()[0]))
+	}
+	commit, files, err := commitLeftovers(context.Background(), tree, base, "n1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if commit == base || !slices.Equal(files, []string{"new.txt", "shared.txt"}) || gitIn(t, tree, "rev-parse", "--abbrev-ref", "HEAD") != "main-wf-1" {
+		t.Fatalf("commit %s files %v", commit, files)
+	}
+	if _, err := os.Stat(filepath.Join(repo, "new.txt")); err == nil || gitIn(t, repo, "status", "--porcelain") != "" {
+		t.Fatal("the agent changed the main tree")
+	}
+	if again, none, err := commitLeftovers(context.Background(), tree, commit, "n1"); err != nil || again != commit || none == nil || len(none) != 0 {
+		t.Fatalf("a clean tree: %s %v %v", again, none, err)
+	}
+	dropWorktree(context.Background(), repo, tree)
+	if _, err := os.Stat(tree); err == nil || gitIn(t, repo, "rev-parse", "main-wf-1") != commit {
+		t.Fatal("the tree stayed, or its branch went")
+	}
+}
+
+func sorted(names []string) []string {
+	slices.Sort(names)
+	return names
+}
+
+// A schema agent's StructuredOutput call is its result. One that answers in a closing message instead has the result read from it;
+// one whose answer does not validate is told why, and fails after three turns with its last text.
+func TestAWorkflowAgentWithASchemaReturnsAValidatedResult(t *testing.T) {
+	schema := json.RawMessage(`{"type":"object","properties":{"count":{"type":"integer"}},"required":["count"]}`)
+	for _, tc := range []struct {
+		name    string
+		script  [][]pigtest.Block
+		result  string
+		failure string
+	}{
+		{"tool", [][]pigtest.Block{{{Tool: "StructuredOutput", Input: `{"result":{"count":3}}`}}}, `{"count":3}`, ""},
+		{"closing text", [][]pigtest.Block{{{Text: "Here it is:\n```json\n{\"count\": 4}\n```"}}}, `{"count":4}`, ""},
+		{"never valid", [][]pigtest.Block{{{Text: `{"count":"many"}`}}, {{Text: "still many"}}, {{Text: `{"total":1}`}}}, "", "no valid structured result after 3 turns"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			model := pigtest.NewModel(tc.script...)
+			agents, engine := pigAgents(t, model, t.TempDir(), nil)
+			turn := workflowTurn("s", "count")
+			turn.Schema = schema
+			agents.Turn(turn)
+			ended := engine.wait(t)
+			if string(ended.Result) != tc.result || !strings.Contains(ended.Error, tc.failure) {
+				t.Fatalf("ended %+v", ended)
+			}
+			requests := model.Requests()
+			if tools := requestTools(t, requests[0]); !slices.Contains(tools, "StructuredOutput") || !strings.Contains(string(requests[0].System), `Result schema:\n{\"type\":\"object\"`) {
+				t.Fatalf("tools %v, system %s", tools, requests[0].System)
+			}
+			if tc.failure != "" && (len(requests) != 3 || ended.Outcome != contract.TurnFailed || ended.RawText != `{"total":1}`) {
+				t.Fatalf("%d requests, ended %+v", len(requests), ended)
+			}
+		})
+	}
+}
+
+// An agent with Post has a post tool that sends its text and files, its paths placed in its working folder, and names no recipient.
+func TestAWorkflowAgentPostsToItsParent(t *testing.T) {
+	work := t.TempDir()
+	model := pigtest.NewModel(
+		[]pigtest.Block{{Tool: "post", Input: `{"text":"halfway there","paths":["notes.md"]}`}},
+		[]pigtest.Block{{Text: "finished"}},
+	)
+	type sent struct {
+		id    contract.AgentID
+		text  string
+		paths []string
+	}
+	var mu sync.Mutex
+	var posts []sent
+	agents, engine := pigAgents(t, model, work, func(_ context.Context, id contract.AgentID, text string, paths []string) error {
+		mu.Lock()
+		defer mu.Unlock()
+		posts = append(posts, sent{id, text, paths})
+		return nil
+	})
+	turn := workflowTurn("p", "work and tell me")
+	turn.Post = true
+	agents.Turn(turn)
+	if ended := engine.wait(t); ended.Final != "finished" {
+		t.Fatalf("ended %+v", ended)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(posts) != 1 || posts[0].id != "p" || posts[0].text != "halfway there" || !slices.Equal(posts[0].paths, []string{"notes.md"}) {
+		t.Fatalf("posts %+v", posts)
+	}
+	var tool struct {
+		Name        string
+		InputSchema struct {
+			Properties map[string]any `json:"properties"`
+		} `json:"input_schema"`
+	}
+	for _, raw := range model.Requests()[0].Tools {
+		if json.Unmarshal(raw, &tool) == nil && tool.Name == "post" {
+			break
+		}
+	}
+	if tool.Name != "post" || tool.InputSchema.Properties["mentions"] != nil || tool.InputSchema.Properties["to"] != nil {
+		t.Fatalf("post tool %+v", tool)
+	}
+}
+
+// Workflow agents share the box's slots and the advisor takes none; a workflow agent is not capped at 40 tool calls.
+func TestWorkflowAgentsTakeTheBoxsSlotsAndTheAdvisorRunsBeside(t *testing.T) {
+	hold := make(chan struct{})
+	agents, engine := fakeAgents(t, func(f *fakeAgent) { f.hold = hold })
+	agents.config.Slots = 1
+	agents.box = make(chan struct{}, 1)
+	started := func() int {
+		engine.mu.Lock()
+		defer engine.mu.Unlock()
+		return len(engine.started)
+	}
+	waitFor := func(n int) {
+		t.Helper()
+		for deadline := time.Now().Add(10 * time.Second); started() < n; time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("%d agents started, want %d", started(), n)
+			}
+		}
+	}
+	agents.Turn(workflowTurn("w1", "one"))
+	waitFor(1)
+	agents.Turn(workflowTurn("w2", "two"))
+	agents.Turn(contract.AgentTurn{ID: "adv", Name: "advisor"})
+	waitFor(2)
+	time.Sleep(100 * time.Millisecond)
+	if n := started(); n != 2 {
+		t.Fatalf("%d agents run with one slot and the advisor", n)
+	}
+	close(hold)
+	for range 3 {
+		engine.wait(t)
+	}
+
+	uncapped, engine := fakeAgents(t, func(f *fakeAgent) { f.stopAfter = 60 })
+	uncapped.Turn(workflowTurn("long", "many calls"))
+	if ended := engine.wait(t); ended.Outcome != contract.TurnCompleted || ended.ToolCalls != 60 {
+		t.Fatalf("a workflow agent with 60 calls: %+v", ended)
+	}
+}

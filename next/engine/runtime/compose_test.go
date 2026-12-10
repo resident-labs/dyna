@@ -278,7 +278,8 @@ func (closingStore) PinWorkflowImage(context.Context, contract.SessionID, string
 func (closingStore) Hosts(context.Context) ([]box.Host, error) { return engineHosts("host"), nil }
 
 func (s closingStore) Box(_ context.Context, id contract.BoxID) (box.Box, error) {
-	return box.Box{ID: id, Session: "ses", Host: "host", State: s.state}, nil
+	size, _ := box.Size(contract.BoxSizeSmall)
+	return box.Box{ID: id, Session: "ses", Host: "host", State: s.state, Slice: "dyna-box_1.slice", Size: size}, nil
 }
 
 func (s closingStore) Session(context.Context, contract.SessionID) (store.Session, error) {
@@ -295,7 +296,8 @@ func (r *listingRunner) Run(_ context.Context, _ []byte, args ...string) ([]byte
 	return []byte(fmt.Sprintf("%sDYNA-END %020d 000\n", empty, len(empty))), nil
 }
 
-// A box that is closing starts only to archive, so a broken sidecar must not hold up the close.
+// A box that is closing starts only to archive, so a broken sidecar must not hold up the close. Any other start sets its slice
+// from the size in the store, which session set_size can have shrunk since the container was made.
 func TestABoxStartsItsSidecarsUnlessItIsClosing(t *testing.T) {
 	for state, want := range map[contract.BoxState]bool{contract.BoxStopped: true, contract.BoxClosing: false} {
 		r := &listingRunner{}
@@ -311,6 +313,12 @@ func TestABoxStartsItsSidecarsUnlessItIsClosing(t *testing.T) {
 		listed := slices.ContainsFunc(r.commands, func(command string) bool { return strings.Contains(command, "label=dyna.stack=box_1") })
 		if listed != want {
 			t.Errorf("%s: sidecars started %v, want %v", state, listed, want)
+		}
+		sliced := slices.ContainsFunc(r.commands, func(command string) bool {
+			return strings.Contains(command, "dyna-ensure-slice") && strings.Contains(command, fmt.Sprintf("'MemoryHigh=%d' 'MemoryMax=%d'", 4*box.GiB, 6*box.GiB))
+		})
+		if sliced != want {
+			t.Errorf("%s: slice set from the size %v, want %v: %v", state, sliced, want, r.commands)
 		}
 		if !strings.Contains(r.commands[len(r.commands)-1], "'start' 'box_1'") {
 			t.Errorf("%s: the box did not start: %v", state, r.commands)

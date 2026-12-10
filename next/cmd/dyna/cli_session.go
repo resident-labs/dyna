@@ -92,6 +92,10 @@ func sessionCommand(getClient func() client) *cobra.Command {
 		_, err := getClient().SessionSetProfile(cmd.Context(), contract.SessionSetProfileRequest{Session: contract.SessionID(args[0]), Profile: contract.ProfileName(args[1])})
 		return err
 	}}
+	setSize := &cobra.Command{Use: "set-size SESSION SIZE", Short: "Shrink a session's box to SIZE; its limits take it at the box's next start", Args: cobra.ExactArgs(2), RunE: func(cmd *cobra.Command, args []string) error {
+		_, err := getClient().SessionSetSize(cmd.Context(), contract.SessionSetSizeRequest{Session: contract.SessionID(args[0]), Size: contract.BoxSizeName(args[1])})
+		return err
+	}}
 	setBranch := &cobra.Command{Use: "set-branch SESSION BRANCH", Short: "Make BRANCH the session's branch on its repository (owner socket only; renames nothing on GitHub)", Args: cobra.ExactArgs(2), RunE: func(cmd *cobra.Command, args []string) error {
 		_, err := getClient().SessionSetBranch(cmd.Context(), contract.SessionSetBranchRequest{Session: contract.SessionID(args[0]), Branch: args[1]})
 		return err
@@ -135,6 +139,6 @@ func sessionCommand(getClient func() client) *cobra.Command {
 	}}
 	composeList.Flags().StringVar(&composeRoom, "room", "", "Room ID")
 	composeList.Flags().StringVar(&composeRepo, "repo", "", "Repository a child would use")
-	session.AddCommand(start, closeCmd, restart, refresh, setProfile, setBranch, clearCmd, composeList)
+	session.AddCommand(start, closeCmd, restart, refresh, setProfile, setSize, setBranch, clearCmd, composeList)
 	return session
 }

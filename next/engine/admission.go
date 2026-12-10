@@ -25,6 +25,8 @@ func (s *Service) AdmissionNotices(ctx context.Context) error {
 	for _, row := range rows {
 		boxes = append(boxes, row.Box)
 	}
+	// Admission counts the CI runners beside the boxes, so the explanation does too.
+	boxes = append(boxes, s.reconciler.RunnerBoxes()...)
 	hosts, err := s.reconciler.AdmissionHosts(ctx)
 	if err != nil {
 		return err
@@ -75,7 +77,7 @@ func (s *Service) AdmissionNotices(ctx context.Context) error {
 					lines = append(lines, admissionHost(h, boxes, b))
 				}
 				holders := slices.DeleteFunc(slices.Clone(boxes), func(v box.Box) bool {
-					return v.ID == b.ID || (b.Reason == string(box.PendingRoomLimit) && v.Room != b.Room) || (b.Reason != string(box.PendingRoomLimit) && v.Host != h.Name) || ((b.Reason == "cpu" || b.Reason == "memory") && b.Image != "" && b.Image != box.RunnerImage && v.Image == box.RunnerImage) || v.State == contract.BoxFailed || v.State == contract.BoxDeleted || (b.Reason == "disk" && !box.UnmeasuredDisk(h, v)) || (b.Reason == "gpu" && (!v.HoldsGPU() || v.GPU == 0)) || (b.Reason != "disk" && b.Reason != "gpu" && !box.HoldsCompute(v))
+					return v.ID == b.ID || (b.Reason == string(box.PendingRoomLimit) && v.Room != b.Room) || (b.Reason != string(box.PendingRoomLimit) && v.Host != h.Name) || v.Image == box.RunnerImage || v.State == contract.BoxFailed || v.State == contract.BoxDeleted || (b.Reason == "disk" && !box.UnmeasuredDisk(h, v)) || (b.Reason == "gpu" && (!v.HoldsGPU() || v.GPU == 0)) || (b.Reason != "disk" && b.Reason != "gpu" && !box.HoldsCompute(v))
 				})
 				weight := func(v box.Box) int64 {
 					switch b.Reason {
@@ -181,7 +183,17 @@ func admissionHost(h box.Host, boxes []box.Box, b box.Box) string {
 	case box.PendingCPU:
 		return fmt.Sprintf("%s: CPU %.1f of %.1f cores reserved; this box needs %d. CI runners: %d of %.1f cores (2× CI scale).", h.Name, float64(l.HeldCPU), float64(l.CPUCap)/1000, b.Size.CPUs, l.RunnerCPU, float64(l.RunnerCPUCap)/1000)
 	case box.PendingMemory:
-		return fmt.Sprintf("%s: memory %s of %s reserved (%g× its memory less services); this box needs %s. Measured use %s of %s (80%% backstop). CI runners: %s of %s reserved.", h.Name, admissionBytes(l.HeldMemory), admissionBytes(l.MemoryCap), box.BoxMemoryScale, admissionBytes(b.Size.MemBytes), admissionBytes(h.MemUsed), admissionBytes(h.MemBytes), admissionBytes(l.RunnerMemory), admissionBytes(l.RunnerMemoryCap))
+		// As in Admit: a box whose container is here and that is alone there is held back only by measured use.
+		alone := b.Image != "" && b.Host == h.Name && l.HeldMemory == 0
+		// A box whose container exists does not count the runners, which wait for it to wake; a new box counts them.
+		runnersPlace := "of it"
+		if b.Image != "" {
+			runnersPlace = "beside it"
+		}
+		if !alone && b.Size.MemBytes > l.MemoryBudget {
+			return fmt.Sprintf("%s: this box needs %s, more than the %s the host has after services, which is the most one box may take.", h.Name, admissionBytes(b.Size.MemBytes), admissionBytes(l.MemoryBudget))
+		}
+		return fmt.Sprintf("%s: memory %s of %s reserved (%g× its memory less services), CI runners holding %s %s (they may reserve up to %s); this box needs %s. Measured use %s of %s (80%% backstop).", h.Name, admissionBytes(l.HeldMemory), admissionBytes(l.MemoryCap), box.BoxMemoryScale, admissionBytes(l.RunnerMemory), runnersPlace, admissionBytes(l.RunnerMemoryCap), admissionBytes(b.Size.MemBytes), admissionBytes(h.MemUsed), admissionBytes(h.MemBytes))
 	case box.PendingDisk:
 		return fmt.Sprintf("%s: disk %s available after reservations, %s floor; this box adds %s before the next disk sample. Measured free %s of %s.", h.Name, admissionBytes(l.DiskFree), admissionBytes(h.DiskFloor), admissionBytes(l.DiskNeeded), admissionBytes(h.DiskBytes), admissionBytes(h.DiskTotal))
 	case box.PendingGPU:

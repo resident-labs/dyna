@@ -361,6 +361,10 @@ func (b *Boxes) Start(ctx context.Context, id contract.BoxID) error {
 	}
 	// A closing box starts only to archive, so neither a host's mount nor a broken sidecar can hold up its close.
 	if record.State != contract.BoxClosing {
+		// The size can have shrunk since the container was made (session set_size), and the slice is what holds a box to it.
+		if err := run(contract.StartSlice, func(ctx context.Context) error { return host.EnsureSlice(ctx, sizeSlice(record.Slice, record.Size)) }); err != nil {
+			return err
+		}
 		if err := run(contract.StartShared, func(ctx context.Context) error { _, e := b.shareReady(ctx, record.Host); return e }); err != nil {
 			return err
 		}
@@ -593,9 +597,13 @@ func (b *Boxes) agyMounts() []box.Mount {
 	}
 }
 
+// sizeSlice is the slice that holds a box of a size: it reserves the size's memory and caps it at half again.
+func sizeSlice(name string, size contract.BoxSize) box.Slice {
+	return box.Slice{Name: name, CPUs: size.CPUs, MemHigh: size.MemBytes, MemMax: size.MemBytes * 3 / 2, Pids: size.Pids}
+}
+
 func (b *Boxes) container(spec lifecycle.BoxSpec, image string, shared box.Mount) (box.Slice, box.ContainerSpec) {
-	size := spec.Size
-	slice := box.Slice{Name: spec.Slice, CPUs: size.CPUs, MemHigh: size.MemBytes, MemMax: size.MemBytes * 3 / 2, Pids: size.Pids}
+	slice := sizeSlice(spec.Slice, spec.Size)
 	c := box.ContainerSpec{Box: spec.Box, Image: image, Slice: spec.Slice, CPUs: slice.CPUs, MemBytes: slice.MemMax, Needs: spec.Needs, GPUCard: spec.GPUCard, Labels: []box.Label{{Key: "dyna.layout", Value: box.ContainerLayout}, {Key: "dyna.binary", Value: b.binSum}}, Mounts: []box.Mount{
 		{HostPath: b.Layout.HostSocketFolder(spec.Box), BoxPath: "/run/dyna/engine", ReadOnly: true},
 		{HostPath: filepath.Join(b.Layout.HostBin(), b.binSum), BoxPath: "/opt/dyna/bin/current", ReadOnly: true},

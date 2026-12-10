@@ -52,6 +52,8 @@ func (s *Service) HostListWithLoad(ctx context.Context, who contract.Principal, 
 		return contract.HostListResponse{}, failure(err)
 	}
 	runners := s.reconciler.RunnerCounts()
+	// Admission counts the CI runners beside the boxes, so the reservations shown do too.
+	boxes = append(boxes, s.reconciler.RunnerBoxes()...)
 	services, err := s.hostServices(ctx, room)
 	if err != nil {
 		return contract.HostListResponse{}, failure(err)
@@ -66,7 +68,7 @@ func (s *Service) HostListWithLoad(ctx context.Context, who contract.Principal, 
 	}
 	for _, host := range hosts {
 		l := box.Reservations(host, boxes, box.Box{})
-		reservations := &contract.HostReservations{CPUMilli: int64(l.CPU) * 1000, CPUCap: l.CPUCap, Memory: l.Memory, MemoryCap: l.MemoryCap, Disk: host.DiskBytes - l.DiskFree, DiskCap: max(0, host.DiskBytes-host.DiskFloor)}
+		reservations := &contract.HostReservations{CPUMilli: int64(l.CPU) * 1000, CPUCap: l.CPUCap, Memory: l.Memory, RunnerMemory: l.RunnerMemory, MemoryCap: l.MemoryCap, Disk: host.DiskBytes - l.DiskFree, DiskCap: max(0, host.DiskBytes-host.DiskFloor)}
 		if room != "" {
 			if host.ExecOnly || (host.Pool == "" && len(host.Rooms) > 0 && !slices.Contains(host.Rooms, room)) {
 				continue

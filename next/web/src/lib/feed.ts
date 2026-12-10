@@ -262,7 +262,7 @@ export const eventGroups: Record<Event["type"], string> = {
   "discord.member.joined": "Discord joins", "discord.member.left": "Discord leaves", "discord.channel.created": "Discord channels created", "discord.channel.updated": "Discord channels changed", "discord.channel.deleted": "Discord channels deleted", "discord.role.created": "Discord roles created", "discord.role.updated": "Discord roles changed", "discord.role.deleted": "Discord roles deleted",
   "connect.connector": "Connect connector changes", "account.failed": "account failures", "account.quota_low": "account quota alerts",
   "post.sent": "sent posts", "post.created": "posts", "session.started": "sessions started", "session.closed": "sessions closed", "session.compacted": "compactions",
-  "session.restarted": "boxes replaced", "session.moved": "sessions moved", "session.cleared": "conversations cleared", "session.profile_changed": "profiles changed", "session.account_changed": "account switches",
+  "session.restarted": "boxes replaced", "session.moved": "sessions moved", "session.cleared": "conversations cleared", "session.profile_changed": "profiles changed", "session.size_changed": "boxes shrunk", "session.account_changed": "account switches",
   "turn.started": "turns started", "turn.ended": "turns ended", "turn.activity": "turn updates", "transcript.changed": "transcript updates",
   "computer.changed": "computer changes", "box.changed": "box changes", "box.pressure": "memory warnings",
   "room.paused": "pauses", "room.resumed": "resumes", "room.limits_changed": "room limits changed", "room.deleting": "room deletions", "room.deleted": "room deletions",
