@@ -342,9 +342,11 @@ type Workflow2ItemEndRequest struct {
 type Workflow2ItemEndResponse struct{}
 
 // Workflow2PostRequest is a script's post(): it reaches the owner as an input. Data is JSON text; Attachments are files the box
-// uploaded first, as a session's post does.
+// uploaded first, as a session's post does. Key names the call within the run (as a node key does), so a script that starts
+// again posts it once: a repeat of a run's key is accepted and changes nothing.
 type Workflow2PostRequest struct {
 	Run         WorkflowRunID `json:"run"`
+	Key         string        `json:"key,omitempty"`
 	Text        string        `json:"text"`
 	Data        JSONData      `json:"data,omitempty"`
 	Attachments []Attachment  `json:"attachments,omitempty"`
