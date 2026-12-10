@@ -551,3 +551,17 @@ func TestAnAgentsPostWakesItsParent(t *testing.T) {
 	}
 	r.begin(r.root)
 }
+
+// An agent's post may attach only files that are in its room.
+func TestAnAgentsPostChecksItsFiles(t *testing.T) {
+	r := newAdvisorRig(t)
+	turn := r.ask(r.ctx, "call_1")
+	if _, e := r.s.AgentPost(r.ctx, asSession(r.root), contract.AgentPostRequest{ID: turn.ID, Text: "see this", Attachments: []contract.Attachment{{SHA256: strings.Repeat("ab", 32), Name: "x.txt", Media: "text/plain"}}}); e == nil {
+		t.Fatal("an agent attached a file the room does not have")
+	}
+	if _, e := r.s.AgentPost(r.ctx, asSession(r.root), contract.AgentPostRequest{ID: turn.ID}); e == nil {
+		t.Fatal("an empty post was accepted")
+	}
+	r.boxEnds(turn.ID, contract.TurnCompleted, "done")
+	r.result()
+}

@@ -5,9 +5,7 @@ package agent
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
 	_ "embed"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -306,8 +304,7 @@ func Run(ctx context.Context) error {
 				models := Models(hello.TextOnlyModels...)
 				if turn.Run != "" {
 					// Each workflow agent keeps an account of its own, as a crew's workers do.
-					sum := sha256.Sum256([]byte(turn.Name))
-					models = WorkerModels(hex.EncodeToString(sum[:8]), hello.TextOnlyModels...)
+					models = WorkerModels(agentKey(turn), hello.TextOnlyModels...)
 				}
 				return openAgent(ctx, piDir, workdir, hello.WorkerInstructions, models, func(text string) { go notice(text) }, func(ctx context.Context, id contract.AgentID, text string, paths []string) error {
 					req := contract.AgentPostRequest{ID: id, Text: text}

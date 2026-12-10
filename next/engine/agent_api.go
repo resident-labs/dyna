@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -219,6 +220,17 @@ func (s *Service) AgentPost(ctx context.Context, caller contract.Principal, req 
 	_, session, problem := s.agentOf(ctx, caller, req.ID)
 	if problem != nil {
 		return contract.AgentPostResponse{}, problem
+	}
+	if strings.TrimSpace(req.Text) == "" && req.Data == "" && len(req.Attachments) == 0 {
+		return contract.AgentPostResponse{}, invalid("post text, data or a file is required")
+	}
+	if len(req.Attachments) > 16 {
+		return contract.AgentPostResponse{}, invalid("a post can carry at most 16 attachments")
+	}
+	for _, file := range req.Attachments {
+		if _, problem := s.postFile(ctx, caller, session.Room, file.SHA256, "attachment not found"); problem != nil {
+			return contract.AgentPostResponse{}, problem
+		}
 	}
 	return contract.AgentPostResponse{}, s.ownerInput(ctx, session, contract.WorkflowVia{}, contract.PostRequest{Text: req.Text, Data: req.Data, Attachments: req.Attachments})
 }

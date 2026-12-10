@@ -21,7 +21,7 @@ type agentPost func(ctx context.Context, id contract.AgentID, text string, paths
 // MCP server or package. It works in the turn's Dir, or in workdir, the box's working tree. Its models.json is its own, in
 // agentDir/agents/<name>. A turn with a schema adds StructuredOutput, and one with Post adds post, which sends through post.
 func openAgent(ctx context.Context, agentDir, workdir, core string, models ModelsConfig, notice func(string), post agentPost, turn contract.AgentTurn, dir string, toolCall func()) (agentSession, error) {
-	folder := filepath.Join(agentDir, "agents", turn.Name)
+	folder := filepath.Join(agentDir, "agents", agentKey(turn))
 	if err := os.MkdirAll(folder, 0700); err != nil {
 		return nil, err
 	}

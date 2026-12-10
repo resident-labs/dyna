@@ -3,6 +3,8 @@ package agent
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
@@ -108,27 +110,38 @@ func NewAgents(ctx context.Context, config AgentsConfig) *Agents {
 	return &Agents{ctx: ctx, config: config, running: make(map[contract.AgentID]context.CancelFunc), names: make(map[string]chan struct{}), slots: make(map[contract.ProfileName]chan struct{}), box: make(chan struct{}, max(1, config.Slots)), current: make(map[string]string), abandoned: make(map[string]bool)}
 }
 
+// agentKey is what keys an agent's turn queue, conversation and folders: the advisor's name as it is, and for a workflow agent
+// a hash of its run and name, so runs never share a name, none shares the advisor's, and any name makes a safe folder name.
+func agentKey(turn contract.AgentTurn) string {
+	if turn.Run == "" {
+		return turn.Name
+	}
+	sum := sha256.Sum256([]byte(string(turn.Run) + "\x00" + turn.Name))
+	return "wf-" + hex.EncodeToString(sum[:8])
+}
+
 // conversation is the folder the turn's conversation lives in. A persisting turn continues its name's current generation, or on a
 // first turn since the box started the newest one on disk; otherwise it starts a new generation, named by the time so that they sort.
 func (a *Agents) conversation(turn contract.AgentTurn) string {
+	name := agentKey(turn)
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	folder := filepath.Join(a.config.Sessions, "agents", turn.Name)
+	folder := filepath.Join(a.config.Sessions, "agents", name)
 	if turn.Persist {
-		generation, known := a.current[turn.Name]
+		generation, known := a.current[name]
 		if !known {
 			if generations, _ := os.ReadDir(folder); len(generations) > 0 {
 				generation = generations[len(generations)-1].Name()
 			}
 		}
-		if generation != "" && !a.abandoned[turn.Name+"/"+generation] {
-			a.current[turn.Name] = generation
+		if generation != "" && !a.abandoned[name+"/"+generation] {
+			a.current[name] = generation
 			return filepath.Join(folder, generation)
 		}
 	}
 	generation := fmt.Sprintf("%020d", time.Now().UnixNano())
 	if turn.Persist {
-		a.current[turn.Name] = generation
+		a.current[name] = generation
 	}
 	return filepath.Join(folder, generation)
 }
@@ -163,10 +176,11 @@ func (a *Agents) Turn(turn contract.AgentTurn) {
 		return
 	}
 	a.running[turn.ID] = cancel
-	if a.names[turn.Name] == nil {
-		a.names[turn.Name] = make(chan struct{}, 1)
+	key := agentKey(turn)
+	if a.names[key] == nil {
+		a.names[key] = make(chan struct{}, 1)
 	}
-	name := a.names[turn.Name]
+	name := a.names[key]
 	if turn.Profile.MaxConcurrent > 0 && a.slots[turn.Profile.Name] == nil {
 		a.slots[turn.Profile.Name] = make(chan struct{}, turn.Profile.MaxConcurrent)
 	}
@@ -255,7 +269,7 @@ func (a *Agents) run(ctx context.Context, turn contract.AgentTurn, name, box, sl
 			abandoned.Store(true)
 		}
 		if abandoned.Load() {
-			a.abandon(turn.Name, dir)
+			a.abandon(agentKey(turn), dir)
 		}
 	}()
 	var offset int64
