@@ -690,7 +690,7 @@ throw new Error('one side failed')
 `, false)
 	<-waiting
 	writeFile(t, filepath.Join(box.work, "go"), "")
-	if ended := engine.wait(t); ended.State != contract.Workflow2Failed || !strings.Contains(ended.Reason, "one side failed") {
+	if ended := engine.wait(t); ended.State != contract.Workflow2Failed || ended.Version != 1 || !strings.Contains(ended.Reason, "one side failed") {
 		t.Fatalf("ended %+v", ended)
 	}
 	select {
@@ -703,7 +703,7 @@ throw new Error('one side failed')
 	box.workflows.Start(box.ctx, contract.BoxWorkflow2{Run: "wf_fail", Name: "test-run", Version: 2, Script: `export const meta = { name: 'f', profiles: ['test'] }
 return await agent('Try again')
 `, Profiles: []contract.WorkflowProfile{{Name: "test", Model: contract.ModelChoice{Provider: contract.ModelProviderAnthropic, ID: "test-model", Thinking: contract.ThinkingLow}}}})
-	if ended := engine.wait(t); ended.State != contract.Workflow2Done || ended.Result != `"fixed"` {
+	if ended := engine.wait(t); ended.State != contract.Workflow2Done || ended.Version != 2 || ended.Result != `"fixed"` {
 		t.Fatalf("the new version ended %+v", ended)
 	}
 }

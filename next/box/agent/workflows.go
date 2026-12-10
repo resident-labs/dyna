@@ -258,7 +258,7 @@ func (r *workflowRun) serve() {
 		// Without its own socket an agent's dyna command would reach the session's, with all its authority: the run fails instead.
 		path, err := r.w.config.Socket(r.ctx, id)
 		if err != nil {
-			if err := r.w.config.Engine.Workflow2Ended(context.WithoutCancel(r.ctx), contract.Workflow2EndedRequest{Run: id, State: contract.Workflow2Failed, Reason: "the run's CLI socket did not start: " + err.Error()}); err != nil {
+			if err := r.w.config.Engine.Workflow2Ended(context.WithoutCancel(r.ctx), contract.Workflow2EndedRequest{Run: id, Version: r.current().Version, State: contract.Workflow2Failed, Reason: "the run's CLI socket did not start: " + err.Error()}); err != nil {
 				log.Printf("workflow %s ended: %v", id, err)
 			}
 			return
@@ -302,7 +302,7 @@ func (r *workflowRun) serve() {
 		if r.ctx.Err() != nil {
 			return // stopped: the engine has ended the run
 		}
-		ended := contract.Workflow2EndedRequest{Run: id, State: contract.Workflow2Done, Result: value}
+		ended := contract.Workflow2EndedRequest{Run: id, Version: workflow.Version, State: contract.Workflow2Done, Result: value}
 		switch {
 		case err != nil:
 			ended.State, ended.Result, ended.Reason = contract.Workflow2Failed, "", err.Error()
