@@ -27,6 +27,7 @@ Keep a line only if an agent without it would do the wrong thing.
   Not: "After the incident on 11-03 we decided that…".
 - Change a rule by editing its line, and delete one that no longer applies rather than adding a second line
   that "replaces" the first.
+- No emphasis words (IMPORTANT, MUST, NEVER in capitals): they make agents apply a rule beyond its reason.
 - Pair each prohibition with what to do instead: "Do not print the token; read it into a variable
   with …". A list of bare don'ts makes agents timid.
 - Before adding a line, search both files for one it overlaps, and merge the two.

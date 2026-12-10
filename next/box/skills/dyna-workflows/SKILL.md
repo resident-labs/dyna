@@ -5,16 +5,16 @@ description: Use when you write, run, resume or reload a Dyna workflow script, o
 
 # Workflow authoring reference
 
-A workflow structures work across many agents — to be comprehensive (decompose and cover in parallel), to be confident (independent perspectives and adversarial checks before committing), or to take on scale one context can't hold (migrations, audits, broad sweeps). The script is where you encode that structure: what fans out, what verifies, what synthesizes. Fan out wide: a sweep over every file, every issue or every claim is hundreds of agents, one per item, and the script handles that as easily as five.
+A workflow structures work across many agents — to be comprehensive (decompose and cover in parallel), to be confident (independent perspectives where one view could be wrong), or to take on scale one context can't hold (migrations, audits, broad sweeps). The script is where you encode that structure: what fans out, what verifies, what synthesizes. Fan out wide: a sweep over every file, every issue or every claim is hundreds of agents, one per item, and the script handles that as easily as five.
 
 The right move is often **hybrid**: scout inline first (list the files, find the channels, scope the diff) to discover the work-list, then run a workflow that pipelines over it. You don't need to know the shape before the *task* — only before the *orchestration step*.
 
 Common single-phase workflows you can chain across turns:
 - **Understand** — parallel readers over relevant subsystems → structured map
 - **Design** — judge panel of N independent approaches → scored synthesis
-- **Review** — dimensions → find → adversarially verify (the review-changes example in the workflow tool's description)
+- **Review** — dimensions → find, with a check of each finding where a false one is costly
 - **Research** — multi-modal sweep → deep-read → synthesize
-- **Migrate** — discover sites → transform each (worktree) → verify → merge
+- **Migrate** — discover sites → transform each (worktree) → run the tests → merge
 
 For larger work, run several in sequence — read each result before deciding the next phase. You stay in the loop; each workflow is one well-scoped fan-out. A workflow is one box with many workers; a child session is for one stream of work that owns a branch or keeps its context across wakes.
 
@@ -36,7 +36,7 @@ const flaky = await agent('grep CI logs for retry markers', { schema: FLAKY_SCHE
 The `meta` object must be a plain object literal — no variables, function calls, spreads, or template interpolation. Only comments may come before it. Required fields: `name` (letters, digits, `.`, `_` or `-`, at most 57; the run's session is `<name>-<6 characters>`) and `profiles`. Optional: `description`, `size` (`agent`, `small`, `medium`, `large` or `xlarge`; table in dyna-images; else the room's `size` setting), `repo` (the room's default repository unless given; a run with none has no `worktree` or `merge()`), `gpu` (GiB of GPU memory for the run's box; a worker has none), `host` (pin the run's box to a named host, subject to the room host rule; `host` or `sameHost` on `workflow run` wins over `meta.host`, and `resume` keeps the previous run's host unless a new one is given). An unknown key refuses the start, and so does an unknown profile. A refused start names the setting; `dyna_workflows` lists what is off, root changes it with `dyna workflow set` (dyna-admin), others ask their parent.
 
 Script body hooks:
-- agent(prompt: string, opts?: {label?: string, phase?: string, lane?: string, schema?: object, profile?: string, worktree?: boolean, timeout?: number}): Promise<any> — spawn a worker. Without schema, returns its final text as a string. With schema (a JSON Schema), returns the worker's validated `StructuredOutput` result. If the worker doesn't use the tool, Dyna checks the turn's closing messages, newest first, for a whole JSON value, a last fenced block, or a last JSON object or array. If none matches, the worker has up to three turns to return a valid result. opts.label overrides the display label; give every step a distinct one, since `failedSteps`, `merged`, `conflicts` and `.step` name steps by label. opts.phase explicitly assigns this agent to a progress group (use this inside pipeline()/parallel() stages to avoid races on the global phase() state — same phase string → same group). opts.lane names the subject the step is about (`lane: g.id`); the run page draws each lane's path through the phases. opts.profile picks the model for this agent call: omit it to use the script's first profile; set it only when you're highly confident a different one fits; when unsure, omit. Use a cheaper profile from meta.profiles for mechanical stages and a stronger one for the hardest verify/judge stages — dyna_profiles rates each. opts.timeout is in seconds (default 5 hours unless the room sets it). opts.worktree: true runs the worker in its own git worktree and branch — use when workers write files in parallel and would otherwise conflict; its work, except ignored files, is committed. Dyna pushes the branch only if the final commit differs from the pinned base. The tree is removed either way, and agent() returns `{step, text, branch, commit, files}` (`output` in place of `text` with a schema), `files` being `[]` for no change. A result with `unpublished: true` ended at the pinned base and has no remote step branch; use its `commit`. Workers do not start workers. A failed call throws an `Error` with `.step` and `.reason`: an unlisted profile, a timeout, no final text, no matching result in three turns, a failed worktree push. If a failed worker produced text, `.rawText` holds its last assistant text (up to 1 MiB), separate from `.reason`.
+- agent(prompt: string, opts?: {label?: string, phase?: string, lane?: string, schema?: object, profile?: string, worktree?: boolean, timeout?: number}): Promise<any> — spawn a worker. Without schema, returns its final text as a string. With schema (a JSON Schema), returns the worker's validated `StructuredOutput` result. If the worker doesn't use the tool, Dyna checks the turn's closing messages, newest first, for a whole JSON value, a last fenced block, or a last JSON object or array. If none matches, the worker has up to three turns to return a valid result. opts.label overrides the display label; give every step a distinct one, since `failedSteps`, `merged`, `conflicts` and `.step` name steps by label. opts.phase explicitly assigns this agent to a progress group (use this inside pipeline()/parallel() stages to avoid races on the global phase() state — same phase string → same group). opts.lane names the subject the step is about (`lane: g.id`); the run page draws each lane's path through the phases. opts.profile picks the model for this agent call: omit it to use the script's first profile. A cheaper profile from meta.profiles suits mechanical stages and a stronger one the hardest judgment — dyna_profiles rates each. opts.timeout is in seconds (default 5 hours unless the room sets it). opts.worktree: true runs the worker in its own git worktree and branch — use when workers write files in parallel and would otherwise conflict; its work, except ignored files, is committed. Dyna pushes the branch only if the final commit differs from the pinned base. The tree is removed either way, and agent() returns `{step, text, branch, commit, files}` (`output` in place of `text` with a schema), `files` being `[]` for no change. A result with `unpublished: true` ended at the pinned base and has no remote step branch; use its `commit`. Workers do not start workers. A failed call throws an `Error` with `.step` and `.reason`: an unlisted profile, a timeout, no final text, no matching result in three turns, a failed worktree push. If a failed worker produced text, `.rawText` holds its last assistant text (up to 1 MiB), separate from `.reason`.
 - run(command: string | string[], opts?: {cwd?, env?, timeout?, check?, label?, phase?, lane?}): Promise<{code, stdout, stderr, durationMs}> — run a command in the box with no model: a string runs in `sh -c`, a list directly. It takes the build lock, `cwd` is relative to the main tree unless absolute, and stdout and stderr are the last 64 KiB each. `check` defaults to `true`: a nonzero exit throws `exit code N: <stderr>`; with `check: false` read `code`. Use it for the deterministic steps (list the files, run the tests) so no agent pays for them.
 - pipeline(items, stage1, stage2, ...): Promise<any[]> — run each item through all stages independently, with no barrier between stages. Item A can be in stage 3 while item B is still in stage 1. Prefer this for multi-stage work. Wall-clock = slowest single-item chain, not sum-of-slowest-per-stage. Every stage callback receives (prevResult, originalItem, index) — use originalItem/index in later stages to label work without threading context through stage 1's return value. A stage that throws drops that item to `{failed: true, step, reason, rawText?}` and skips its remaining stages.
 - parallel(thunks: Array<() => Promise<any>>): Promise<any[]> — run tasks concurrently behind a barrier that awaits all thunks before returning. A thunk that throws (or whose agent errors) resolves to `{failed: true, step, reason, rawText?}` in the result array — the call itself does not throw, so filter with `!r.failed` before using the results. Use when you need all results together.
@@ -54,16 +54,14 @@ Workers can reach MCP and GitHub tools through tool_search — schemas load on d
 
 Workers get the same AGENTS.md files that you did — don't tell them to re-read those or paste their rules into the prompt; name the specific rule a stage needs, if any. They do not get dyna_* sections, `args` or earlier steps, so pass paths, branches, commits and results in the prompt.
 
-Scripts are plain JavaScript, NOT TypeScript — type annotations (`: string[]`), interfaces, and generics fail to parse. The script body runs in an async context — use await directly. Standard JS built-ins (JSON, Math, Array, etc.) are available — EXCEPT `Date.now()`/`Math.random()`/argless `new Date()`, which throw (they would break resume); pass timestamps in via `args`, stamp results after the workflow returns, and for randomness vary the agent prompt/label by index. The VM has no timers, files or network. A step not awaited is cancelled when the script returns, and fails.
+Scripts are plain JavaScript, not TypeScript — type annotations (`: string[]`), interfaces, and generics fail to parse. The script body runs in an async context — use await directly. Standard JS built-ins (JSON, Math, Array, etc.) are available, except `Date.now()`/`Math.random()`/argless `new Date()`, which throw (they would break resume); pass timestamps in via `args`, stamp results after the workflow returns, and for randomness vary the agent prompt/label by index. The VM has no timers, files or network. A step not awaited is cancelled when the script returns, and fails.
 
-DEFAULT TO pipeline(). Only reach for a barrier (parallel between stages) when you genuinely need ALL prior-stage results together.
-
-A barrier is correct ONLY when stage N needs cross-item context from all of stage N-1:
+Prefer pipeline(): a barrier (parallel between stages) makes every item wait for the slowest, so it pays only when stage N needs cross-item context from all of stage N-1:
 - Dedup/merge across the full result set before expensive downstream work
-- Early-exit if the total count is zero ("0 bugs found → skip verification entirely")
+- Early-exit if the total count is zero ("0 bugs found → skip the next stage")
 - Stage N's prompt references "the other findings" for comparison
 
-A barrier is NOT justified by:
+These do not need one:
 - "I need to flatten/map/filter first" — do it inside a pipeline stage: pipeline(items, stageA, r => transform([r]).flat(), stageB)
 - "The stages are conceptually separate" — that's what pipeline() models. Separate stages ≠ synchronized stages.
 - "It's cleaner code" — barrier latency is real. If 5 finders run and the slowest takes 3× the fastest, a barrier wastes 2/3 of the fast finders' idle time.
@@ -83,11 +81,11 @@ Pass hundreds of items to pipeline() or parallel(): every call is accepted, the 
 
 A worker waits for a box slot, then its profile's slot; its `timeout` starts once it holds both, and waiting on a profile holds a box slot. One build runs at a time: `run()` and the workers' `cargo`, `go`, `npm`, `make` and similar share one lock, and time queued for it does not count against a timeout.
 
-When a barrier IS correct — dedup across all findings before expensive verification:
+When a barrier is right — dedup across all findings before an expensive next stage:
 
 ```js
 const all = await parallel(DIMENSIONS.map(d => () => agent(d.prompt, {schema: FINDINGS_SCHEMA})))
-const deduped = dedupeByFileAndLine(all.filter(r => !r.failed).flatMap(r => r.findings))  // <-- genuinely needs ALL at once
+const deduped = dedupeByFileAndLine(all.filter(r => !r.failed).flatMap(r => r.findings))  // <-- needs all of them at once
 const verified = await parallel(deduped.map(f => () => agent(verifyPrompt(f), {schema: VERDICT_SCHEMA})))
 ```
 
@@ -110,7 +108,7 @@ let dry = 0
 while (dry < 2) {                                              // loop-until-dry
   const found = (await parallel(FINDERS.map(f => () =>          // barrier: collect all finders this round
     agent(f.prompt, {phase: 'Find', schema: BUGS})))).filter(r => !r.failed).flatMap(r => r.bugs)
-  const fresh = found.filter(b => !seen.has(key(b)))           // dedup vs ALL seen — plain code, not an agent
+  const fresh = found.filter(b => !seen.has(key(b)))           // dedup vs all seen — plain code, not an agent
   if (!fresh.length) { dry++; continue }
   dry = 0; fresh.forEach(b => seen.add(key(b)))
   const judged = await parallel(fresh.map(b => () =>           // every fresh bug judged concurrently...
@@ -120,11 +118,11 @@ while (dry < 2) {                                              // loop-until-dry
   confirmed.push(...judged.filter(v => v.real).map(v => v.b))
 }
 return confirmed
-// dedup vs `seen`, NOT `confirmed` — else judge-rejected findings reappear every round and it does not converge.
+// dedup vs `seen`, not `confirmed` — else judge-rejected findings reappear every round and it does not converge.
 ```
 
 Quality patterns — common shapes; pick by task and compose freely:
-- Adversarial verify: spawn N independent skeptics per finding, each prompted to REFUTE. Kill if ≥majority refute. Prevents plausible-but-wrong findings from surviving.
+- Adversarial verify: N independent skeptics per finding, each prompted to refute it; a majority kills it. It multiplies a finding's cost by N, so it pays when a plausible-but-wrong finding is expensive (it would start real work or reach the owner), not for findings someone reads anyway.
   ```js
   const votes = await parallel(Array.from({length: 3}, () => () =>
     agent(`Try to refute: ${claim}. Default to refuted=true if uncertain.`, {schema: VERDICT})))
@@ -138,7 +136,7 @@ Quality patterns — common shapes; pick by task and compose freely:
 - Write, review and fix: a writer in a worktree, a reviewer whose prompt names the commit, and a fixer, for a fixed number of rounds.
 - No silent caps: if a workflow bounds coverage (top-N, no-retry, sampling), `log()` what was dropped — silent truncation reads as "covered everything" when it didn't.
 
-Scale to what the task asks for. "find any bugs" → a few finders, single-vote verify. "thoroughly audit this" or "be comprehensive" → one finder per file or per item, a 3–5 vote adversarial pass, a synthesis stage. When unsure, lean toward thoroughness for research/review/audit requests and toward brevity for quick checks.
+Scale to what the task asks for. "find any bugs" → a few finders and no separate verify. "thoroughly audit this" or "be comprehensive" → one finder per file or per item, a 3–5 vote adversarial pass, a synthesis stage. When unsure, lean toward thoroughness for research/review/audit requests and toward brevity for quick checks.
 
 These patterns aren't exhaustive — compose novel harnesses when the task calls for it (tournament brackets, self-repair loops, staged escalation, whatever fits).
 

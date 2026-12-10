@@ -142,11 +142,9 @@ Decide by reading what the card asks for, not only its reason:
   waiting for capacity, a GPU no host has) and `max` is no more than that need. Deny anything else.
   Name the pool and its `max` in your report to the owner. dyna-nodes describes what a pool script does.
 
-After you approve, the operation runs and the requester hears its result. Check what it changed: `host
-list`, `pool list`, `skill list`, or the requester's next box.
+After you approve, the operation runs and the requester hears its result.
 
 ## After a change
 
 - Retry the call that was refused, or post to the session that was refused that it can retry.
-- Read the setting again, or `context show dyna_room` for room lines.
 - In your report: what you changed, why, its undo command, and whether it reaches every room.
