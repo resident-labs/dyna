@@ -135,6 +135,9 @@ type PostCreated struct {
 	Context string `json:"context,omitempty"`
 	// Hook names the subscription whose Run wrote this post. The engine sends it, but the text is the script's.
 	Hook SubscriptionID `json:"hook,omitempty"`
+	// Via names the workflow run, and its node, that an owner's post to itself carries: a run's result, a script's post(), an
+	// agent's post or a failed item.
+	Via *WorkflowVia `json:"via,omitempty"`
 }
 
 type Attachment struct {
