@@ -47,7 +47,7 @@ to its own room, with the `image` tool or the `dyna image` CLI (`list`, `show NA
    USER node
    ```
    The base has git, Node, Python 3, `build-essential` and `sccache`. Install outside `/box`: the box's volume is mounted
-   there and hides what the image puts in it. Rust: run rustup with `CARGO_HOME=/usr/local/cargo` and `ENV RUSTUP_HOME=/usr/local/rustup PATH=/usr/local/cargo/bin:$PATH`, as a box's `CARGO_HOME` is the host's shared cache. Every stage
+   there and hides what the image puts in it. Rust: run `rustup-init -y --no-modify-path` with `CARGO_HOME=/usr/local/cargo` and `ENV RUSTUP_HOME=/usr/local/rustup PATH=/usr/local/cargo/bin:$PATH`, then `chown -R node:node` both folders, as a box's `CARGO_HOME` is the host's shared cache. Every stage
    starts `FROM ${DYNA_BASE}`. NAME is lowercase letters, digits, `_`, `.` and `-`. Only regular files are sent
    (links are dropped) and the folder packs to at most 3 MiB, within 16 images and 128 MiB per room, so download
    large toolchains in a `RUN` rather than copying them in.
