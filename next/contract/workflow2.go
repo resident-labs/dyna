@@ -301,6 +301,8 @@ type Workflow2NodeStartResponse struct {
 	Reason  string             `json:"reason,omitempty"`
 	RawText string             `json:"rawText,omitempty"`
 	Agent   AgentID            `json:"agent,omitempty"`
+	// Restarted says the node was already running: an earlier attempt began and may have left changes, or died with the box.
+	Restarted bool `json:"restarted,omitempty"`
 }
 
 // Workflow2NodeEndRequest records a node's outcome. Result is JSON text; RawText is a failed agent's last assistant text.
@@ -318,11 +320,12 @@ type Workflow2NodeEndRequest struct {
 }
 type Workflow2NodeEndResponse struct{}
 
-// Workflow2TakeRequest takes up to Max items from the run's inbox: items it already took and never ended first (after a box
-// restart), then waiting ones, oldest first.
+// Workflow2TakeRequest takes up to Max waiting items from the run's inbox, oldest first, and marks them taken. With Retake it
+// returns instead the items the run took and never ended, oldest first: a script that starts again asks for those once.
 type Workflow2TakeRequest struct {
-	Run WorkflowRunID `json:"run"`
-	Max int           `json:"max"`
+	Run    WorkflowRunID `json:"run"`
+	Max    int           `json:"max"`
+	Retake bool          `json:"retake,omitempty"`
 }
 type Workflow2TakeResponse struct {
 	Items []Workflow2Item `json:"items"`
