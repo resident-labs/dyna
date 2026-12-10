@@ -31,10 +31,10 @@ type Model struct {
 	// BeforeResponse runs after the request is recorded and before its response starts streaming.
 	BeforeResponse func(requestNumber int)
 	// Respond, when set, answers each request in place of the script, for requests whose order a test does not know.
-	Respond func(r *http.Request, request Request) []Block
-	mu             sync.Mutex
-	script         [][]Block
-	requests       []Request
+	Respond  func(r *http.Request, request Request) []Block
+	mu       sync.Mutex
+	script   [][]Block
+	requests []Request
 }
 
 // Request is the part of a request the tests read.

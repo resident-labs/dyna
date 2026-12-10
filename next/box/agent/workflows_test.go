@@ -231,8 +231,10 @@ func newWorkflowBox(t *testing.T, model *pigtest.Model, engine workflowEngine, w
 
 type discardAgentEngine struct{}
 
-func (discardAgentEngine) AgentStarted(context.Context, contract.AgentStartedRequest) error { return nil }
-func (discardAgentEngine) AgentEnded(context.Context, contract.AgentEndedRequest) error     { return nil }
+func (discardAgentEngine) AgentStarted(context.Context, contract.AgentStartedRequest) error {
+	return nil
+}
+func (discardAgentEngine) AgentEnded(context.Context, contract.AgentEndedRequest) error { return nil }
 
 func (b *workflowBox) start(run contract.WorkflowRunID, script string, inbox bool) {
 	b.workflows.Start(b.ctx, contract.BoxWorkflow2{Run: run, Name: "test-run", Script: script, Version: 1, Inbox: inbox, Args: `{"topics":["red","green","blue"]}`,
