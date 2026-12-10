@@ -450,6 +450,9 @@ func (d devService) TranscriptRead(ctx context.Context, p contract.Principal, re
 	if req.Step != "" && p.Kind == contract.PrincipalOwner {
 		return fixtureWorker(ctx, d, p, req)
 	}
+	if read, ok := fixtureAgent2(req); ok {
+		return read, nil
+	}
 	if req.Session == fixtureSession && fixtureSession != "" && req.Turn == "" && req.Before == "" && p.Kind == contract.PrincipalOwner {
 		return contract.TranscriptReadResponse{Turns: fixtureTurns()}, nil
 	}
@@ -944,6 +947,7 @@ body{font:15px system-ui;margin:0;padding:24px;color:#e8e9eb;background:#0d0f13}
 		fatal(err)
 	}
 	seedRuns(ctx, s, st, room.Room)
+	seedRuns2(ctx, room.Room, tree.Root(), lead.Session, fixture.Session)
 	seedAgents(ctx, s, agents)
 	if paused, e := s.RoomCreate(ctx, owner, contract.RoomCreateRequest{Name: "archive-v1", RootProfile: "fake"}); e != nil {
 		log.Fatal(e.Message)

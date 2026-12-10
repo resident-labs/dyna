@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from "svelte";
+  import { tick, type Snippet } from "svelte";
   import { call } from "../client.ts";
   import type { HostSummary } from "../contract.gen.ts";
   import { diskLow, hostLabel, machines } from "../hosts.ts";
@@ -21,9 +21,10 @@
   // ready, then the hosts. A job the header's Jobs tool opens is a tab too, named by its title, with the failed dot
   // when it failed; each job tab's session is watched while the page is visible. Only whole tabs show, the rest behind
   // "N more". On a phone the strip is 40 px with tabs that scroll sideways, and a tab opens full screen with Back and
-  // Close, and for a shell the key row (v1's Esc, Tab, Ctrl and arrows).
+  // Close, and for a shell the key row (v1's Esc, Tab, Ctrl and arrows). runs, when given, leads the strip: the conversation's
+  // workflow runs (RunStrip), left of "+ Terminal".
   type Session = { id: string; name: string; root: boolean };
-  let { sessions, terminal, phone, strip, element = $bindable(), onempty }: { sessions: Session[]; terminal: boolean; phone: boolean; strip: boolean; element?: HTMLElement; onempty: () => void } = $props();
+  let { sessions, terminal, phone, strip, runs, element = $bindable(), onempty }: { sessions: Session[]; terminal: boolean; phone: boolean; strip: boolean; runs?: Snippet; element?: HTMLElement; onempty: () => void } = $props();
   type Tab = { key: number; label: string; root: boolean; input?: boolean; exited?: { code?: number } } & ({ target: TerminalTarget } | { session: Session; job: string });
   type Pane = { focus(): void; key?: TermPane["key"] };
   let tabs: Tab[] = $state([]);
@@ -169,6 +170,7 @@
       <strong class="full-title">{shown.label}{"target" in shown ? " shell" : ""}</strong>
       <button type="button" aria-label={`Close ${shown.label}`} title="Close" onclick={() => void close(shown!.key)}><Icon name="close" /></button>
     {:else}
+    {#if runs}{@render runs()}<span class="rule"></span>{/if}
     <span class="menu">
       {#if terminal}<button type="button" class="add" bind:this={plus} aria-label="New terminal" title="New terminal" aria-haspopup="menu" aria-expanded={picking}
         onclick={() => { if (picking) picking = false; else void pick(); }}><Icon name="plus" size={14} />Terminal</button>{/if}

@@ -8,6 +8,7 @@
   import PostData from "./PostData.svelte";
   import PostAttachments from "./PostAttachments.svelte";
   import PostTarget from "./PostTarget.svelte";
+  import { graphPath } from "../workflow2.ts";
   import { visibleAttachments, clock, formatTime, fullTime, type Row } from "../feed.ts";
   import type { Attachment, EventID, VisualCard } from "../contract.gen.ts";
   import { hue } from "../identity.ts";
@@ -138,7 +139,7 @@
   {#if row.first}
     <Avatar kind={row.from.kind} name={author} {root} size={40} />
     <p class="name">{#if row.from.session && linked}<a href={`/r/${encodeURIComponent(row.source?.room ?? room)}/s/${encodeURIComponent(row.from.session)}`} onclick={navigate} style:--hue={hue(author)}>{author}</a>{:else}<strong class={row.from.kind} style:--hue={hue(author)}>{author}</strong>{/if}
-      <time datetime={row.at} title={fullTime(row.at)}>{formatTime(row.at)}</time>{#if to}<PostTarget {to} />{/if}</p>
+      <time datetime={row.at} title={fullTime(row.at)}>{formatTime(row.at)}</time>{#if to}<PostTarget {to} />{/if}{#if row.via}<a class="via" href={graphPath(row.source?.room ?? room, row.via.run)} onclick={navigate} title="Open the run">{[row.via.name, row.via.label].filter(Boolean).join(" › ")}</a>{/if}</p>
   {:else}
     <time class="follow-time" datetime={row.at} title={fullTime(row.at)}>{clock(row.at)}</time>
   {/if}
@@ -215,6 +216,9 @@
   .name a:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
   /* A name stays whole up to 60% of the line, so "you" never truncates; the recipient list takes the rest. */
   time { flex: none; }
+  /* A workflow's input to its owner names the run and node it came from, a link to the run's graph. */
+  .via { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 12.5px; text-decoration: none; }
+  .via:hover { color: var(--text); text-decoration: underline; }
   strong.owner { color: var(--focus); }
   strong.engine { color: var(--text); }
   time { color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
