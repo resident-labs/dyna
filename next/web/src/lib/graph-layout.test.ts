@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { COL_GAP, INBOX, ITEMS_SHOWN, NODE_H, NODE_W, ROW_GAP, fitView, layoutGraph, zoomAt, type LayoutNode } from "./graph-layout.ts";
+import { COL_GAP, INBOX, ITEMS_SHOWN, NODE_H, NODE_W, ROW_GAP, fitView, focusView, layoutGraph, zoomAt, type LayoutNode } from "./graph-layout.ts";
 
 let seq = 0;
 const node = (key: string, phase?: string, lane?: string, item?: string): LayoutNode => ({ key, seq: ++seq, phase, lane, item });
@@ -135,4 +135,24 @@ test("fit centres the graph and never zooms in past 1; zoom keeps the pointer's 
   assert.equal(big.scale, 0.25);
   const zoomed = zoomAt({ scale: 1, x: 0, y: 0 }, 2, { x: 100, y: 50 });
   assert.deepEqual(zoomed, { scale: 2, x: -100, y: -50 });
+});
+
+test("focus centres the nodes that matter, keeps the graph filling the viewport, and starts at the lead when they do not fit", () => {
+  const viewport = { width: 1000, height: 800 }, bounds = { x: 0, y: -2000, width: 3000, height: 4000 };
+  // One card in the middle of a big graph is centred.
+  const one = focusView(bounds, [{ x: 1500, y: 0 }], viewport, 1, 48);
+  assert.deepEqual(one, { scale: 1, x: 500 - 1500 - NODE_W / 2, y: 400 - NODE_H / 2 });
+  // A card at the graph's corner: the graph's edge stays a margin in, with no empty band past it.
+  const corner = focusView(bounds, [{ x: 3000 - NODE_W, y: 2000 - NODE_H }], viewport, 1, 48);
+  assert.deepEqual(corner, { scale: 1, x: 1000 - 48 - 3000, y: 800 - 48 - 2000 });
+  // A column of cards taller than the viewport starts with its topmost a margin from the top, centred across.
+  const column = Array.from({ length: 20 }, (_, i) => ({ x: 1000, y: i * 80 }));
+  const tall = focusView(bounds, column, viewport, 1, 48);
+  assert.deepEqual(tall, { scale: 1, x: 500 - 1000 - NODE_W / 2, y: 48 });
+  // Cards wider than the viewport start at the lead, the topmost, even when another lies further left.
+  const wide = focusView(bounds, [{ x: 200, y: 300 }, { x: 1600, y: 0 }], { width: 400, height: 800 }, 1, 16);
+  assert.equal(wide.x, 16 - 1600);
+  // A graph smaller than the viewport on an axis is centred on it.
+  const small = focusView({ x: 0, y: -100, width: 3000, height: 200 }, [{ x: 2000, y: -34 }], viewport, 1, 48);
+  assert.equal(small.y, 400);
 });

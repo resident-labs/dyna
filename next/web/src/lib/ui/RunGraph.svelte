@@ -3,7 +3,7 @@
   import { APIError, call } from "../client.ts";
   import type { Workflow2Item, Workflow2Node, Workflow2Run } from "../contract.gen.ts";
   import type { RoomStore } from "../room.svelte.ts";
-  import { INBOX, ITEMS_SHOWN, NODE_H, NODE_W, fitView, layoutGraph, zoomAt } from "../graph-layout.ts";
+  import { INBOX, ITEMS_SHOWN, NODE_H, NODE_W, fitView, focusView, layoutGraph, zoomAt } from "../graph-layout.ts";
   import { tokenDetail, tokens } from "../workflow.ts";
   import { applyItem, applyNode, live, resultOf, runWords, span } from "../workflow2.ts";
   import AgentDrawer from "./AgentDrawer.svelte";
@@ -16,7 +16,8 @@
 
   // A run as a full-screen graph over the app, at /r/<room>/w/<run>: phases are columns and lanes are rows (graph-layout.ts), drawn
   // as one CSS-transformed layer of cards over one SVG layer of edges. Drag the background to pan (one finger on a touch screen),
-  // zoom with the wheel, a pinch or + and −, and 0 fits; it opens fitted, and keeps fitting a growing run until the viewer moves it.
+  // zoom with the wheel, a pinch or + and −, and 0 fits; it opens fitted when it reads so, else at 100% on what matters, and keeps
+  // following a growing run until the viewer moves it.
   // The header says how the run stands, with Stop; an inbox run has a Send box, and an ended run its result. A node opens its
   // drawer, which the address keeps (?node=), so Back closes it first.
   let { store, run: id, operate, onclose, clock = Date.now }: { store: RoomStore; run: string; operate: boolean; onclose: () => void; clock?: () => number } = $props();
@@ -64,22 +65,27 @@
   // The view: scale, then offset in viewport pixels.
   let width = $state(0), height = $state(0);
   let view = $state({ scale: 1, x: 0, y: 0 });
-  let moved = $state(false);
-  const fit = () => { view = fitView(layout.bounds, { width, height: height }); };
-  // Fit on open and as the run grows, until the viewer pans or zooms. A run too big to read fitted opens at a readable 60%
-  // instead, on its running nodes, or on its first column once nothing runs; Fit still shows it whole.
-  const READABLE = 0.6;
+  let moved = $state(false), fitted = false, focused = false;
+  const fit = () => { moved = false; fitted = true; view = fitView(layout.bounds, { width, height }); };
+  // On open and as the run grows, until the viewer pans, zooms or fits: the whole run when it fits with a card's 13 px title at
+  // 12 px or more, else 100% on what matters: the running nodes, else the failed ones, else the newest. A growing run moves the
+  // view only when something to show has left it. Fit (0) shows it whole, and keeps it whole as it grows.
+  const READABLE = 12 / 13;
   $effect(() => {
     void layout;
     if (!width || !height || moved) return;
     untrack(() => {
-      fit();
-      if (view.scale >= READABLE) return;
-      const live = layout.nodes.filter(p => byKey.get(p.key)?.state === "running");
-      const first = live.length ? Math.min(...live.map(p => p.x)) : layout.bounds.x;
-      const ys = live.length ? live.map(p => p.y + NODE_H / 2) : [layout.bounds.y + layout.bounds.height / 2];
-      const middle = (Math.min(...ys) + Math.max(...ys)) / 2;
-      view = { scale: READABLE, x: (live.length ? width / 3 : 24) - first * READABLE, y: height / 2 - middle * READABLE };
+      const whole = fitView(layout.bounds, { width, height });
+      const state = (p: { key: string }) => byKey.get(p.key)?.state;
+      const running = layout.nodes.filter(p => state(p) === "running"), failed = layout.nodes.filter(p => state(p) === "failed");
+      const newest = nodes.reduce<Workflow2Node | undefined>((a, b) => a && a.seq > b.seq ? a : b, undefined);
+      const focus = running.length ? running : failed.length ? failed : layout.nodes.filter(p => p.key === newest?.key);
+      if (fitted || whole.scale >= READABLE || !focus.length) { view = whole; focused = false; return; }
+      // Above the zoom controls' band (64 px), so none hides under them.
+      const target = focusView(layout.bounds, focus, { width, height: height - 64 }, 1, width <= 640 ? 16 : 32);
+      const shows = (v: typeof view, p: { x: number; y: number }) => v.x + p.x * v.scale >= 0 && v.x + (p.x + NODE_W) * v.scale <= width && v.y + p.y * v.scale >= 0 && v.y + (p.y + NODE_H) * v.scale <= height - 64;
+      if (!focused || focus.some(p => shows(target, p) && !shows(view, p))) view = target;
+      focused = true;
     });
   });
   function zoom(factor: number, at = { x: width / 2, y: height / 2 }) { moved = true; view = zoomAt(view, factor, at); }
@@ -173,7 +179,7 @@
     const step = { ArrowLeft: [80, 0], ArrowRight: [-80, 0], ArrowUp: [0, 80], ArrowDown: [0, -80] }[event.key];
     if (event.key === "+" || event.key === "=") zoom(1.25);
     else if (event.key === "-" || event.key === "_") zoom(0.8);
-    else if (event.key === "0") { moved = false; fit(); }
+    else if (event.key === "0") fit();
     else if (step) { moved = true; view = { ...view, x: view.x + step[0], y: view.y + step[1] }; }
     else return;
     event.preventDefault();
@@ -286,7 +292,7 @@
         <span class="zoom" aria-live="polite">{Math.round(view.scale * 100)}%</span>
         <button type="button" aria-label="Zoom in" title="Zoom in (+)" onclick={() => zoom(1.25)}><Icon name="plus" size={14} /></button>
         <span class="rule"></span>
-        <button type="button" class="text" title="Fit the graph (0)" onclick={() => { moved = false; fit(); }}>Fit</button>
+        <button type="button" class="text" title="Fit the graph (0)" onclick={fit}>Fit</button>
       </div>
     </div>
     {#if selected && info}<AgentDrawer run={info} node={selected} {now} {operate} onclose={deselect} />{/if}
