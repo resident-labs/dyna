@@ -79,7 +79,6 @@ type Harness struct {
 	closing  sync.Once
 	// Model guidance and the last snapshot are replaced only between turns.
 	modelInstructions string
-	compactTokens     int
 	sections          []contract.ContextSection
 	resultTool        string // empty outside a workflow schema step
 	initialTools      []string
@@ -231,7 +230,6 @@ func (h *Harness) start(ctx context.Context, c Config) error {
 			return previous(ctx, turn)
 		})
 	}
-	h.compactTokens = c.CompactTokens
 	h.session.SetCompactionTriggerTokens(c.CompactTokens)
 	// The listener sees every event, in order, before Prompt returns. Nothing reads the buffered event channel, which
 	// would otherwise fill during a long turn and hold the agent loop.
@@ -447,7 +445,6 @@ func (h *Harness) TransferModel(ctx context.Context, id contract.TurnID, model c
 	result, err := h.session.TransferModel(ctx, target, coding.ModelTransferOptions{ThinkingLevel: ai.ModelThinkingLevel(model.Thinking), CompactionTriggerTokens: compactTokens})
 	if err == nil && result.Path != harness.TransferAborted {
 		h.modelInstructions = instructions
-		h.compactTokens = compactTokens
 		err = h.SetPromptSections(ctx, h.sections)
 	}
 	return harness.ModelTransfer{Path: result.Path, Reason: result.Reason, TokensBefore: int64(result.TokensBefore), TokensAfter: int64(result.TokensAfter)}, err
