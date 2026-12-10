@@ -160,7 +160,7 @@ func TestPlacedServiceUpdateCountsCIRunners(t *testing.T) {
 		t.Fatal(err)
 	}
 	runners := &fakeRunners{}
-	for i := range 7 {
+	for i := range 11 {
 		runners.placed = append(runners.placed, box.Box{ID: contract.BoxID(fmt.Sprintf("runner-%d", i)), Host: "h", Image: box.RunnerImage, State: contract.BoxReady, Size: contract.BoxSize{CPUs: 1, MemBytes: 16 << 30}})
 	}
 	r.s.reconciler.SetRunners(runners)

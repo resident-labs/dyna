@@ -105,7 +105,7 @@ func hostCommand(getClient func() client) *cobra.Command {
 	}}
 	limitHost.Flags().StringSliceVar(&limitRooms, "room", nil, "Room ID this host serves (repeatable)")
 	limitHost.Flags().BoolVar(&limitAll, "all", false, "Serve every room")
-	list := &cobra.Command{Use: "list", Args: cobra.NoArgs, Short: "Show free disk and admission reservations against caps", Long: "Show measured disk free of total and CPU, memory and disk admission reservations against their caps. Session boxes reserve 4× the CPU but only the memory left after services; CI runners go past memory as far as the host's CI scale. Measured free memory alone does not imply admission capacity. After 5 minutes pending, the parent and room root receive a system notice with the reason, numbers, holders and next steps.", RunE: func(cmd *cobra.Command, _ []string) error {
+	list := &cobra.Command{Use: "list", Args: cobra.NoArgs, Short: "Show free disk and admission reservations against caps", Long: "Show measured disk free of total and CPU, memory and disk admission reservations against their caps. Session boxes reserve 4× the CPU and 1.5× the memory left after services; CI runners go past memory as far as the host's CI scale. Measured free memory alone does not imply admission capacity. After 5 minutes pending, the parent and room root receive a system notice with the reason, numbers, holders and next steps.", RunE: func(cmd *cobra.Command, _ []string) error {
 		r, err := getClient().HostList(cmd.Context(), contract.HostListRequest{})
 		if err != nil {
 			return err
