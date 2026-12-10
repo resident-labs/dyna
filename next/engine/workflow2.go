@@ -3,6 +3,8 @@ package engine
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -723,7 +725,13 @@ func (s *Service) Workflow2Post(ctx context.Context, caller contract.Principal, 
 	if err != nil {
 		return response, failure(err)
 	}
-	return response, s.ownerInput(ctx, owner, contract.WorkflowVia{Run: run.ID, Name: run.Name}, contract.PostRequest{Text: req.Text, Data: req.Data, Attachments: req.Attachments})
+	post := contract.PostRequest{Text: req.Text, Data: req.Data, Attachments: req.Attachments}
+	if req.Key != "" {
+		// The owner's posts are deduplicated by client ID, so one per run and key reaches it.
+		sum := sha256.Sum256([]byte(string(run.ID) + "\x00" + req.Key))
+		post.ClientID = "wf2:" + hex.EncodeToString(sum[:30])
+	}
+	return response, s.ownerInput(ctx, owner, contract.WorkflowVia{Run: run.ID, Name: run.Name}, post)
 }
 
 // Workflow2StatusLine keeps a script's status() line.

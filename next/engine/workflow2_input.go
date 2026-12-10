@@ -16,7 +16,7 @@ func (s *Service) ownerInput(ctx context.Context, owner store.Session, via contr
 	}
 	from := contract.Principal{Kind: contract.PrincipalSession, Session: owner.ID}
 	home := contract.Conversation{Kind: contract.ConversationDM, Session: owner.ID}
-	event, err := s.event(owner.Room, from, contract.PostCreated{Text: req.Text, Data: data, DataAttachment: index, Attachments: files, Home: home, Via: &via})
+	event, err := s.event(owner.Room, from, contract.PostCreated{Text: req.Text, Data: data, DataAttachment: index, Attachments: files, Home: home, Via: &via, ClientID: req.ClientID})
 	if err != nil {
 		return failure(err)
 	}
