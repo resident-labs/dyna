@@ -27,6 +27,11 @@ case "$suite" in
     # Keep its two cookie tests out of the package workload and run them one at a time.
     chromium_tests='^(TestDevToolsCookieRoundTrip|TestReadV1ChromiumCookiesRealProfile)$'
     go test -count=1 -timeout 3m -skip "$chromium_tests" ./...
+    # A runner reads each file of its image slowly the first time: Chromium's first start took 6 to 47 s and its next
+    # under 1 s. Read its install folder first, so the tests' startup waits time Chromium, not the runner's disk.
+    if chromium=$(command -v chromium); then
+      time find "$(dirname "$(readlink -f "$chromium")")" -type f -exec cat {} + >/dev/null
+    fi
     go test -count=1 -timeout 3m -p 1 -v -run "$chromium_tests" ./box/computer ./engine/store
     # Join the vendored management handler and engine over private RPC.
     go test -count=1 -tags=dyna_integration ./engine/model -run '^TestKimiCompletionBindsAcrossProxyNotification$'
