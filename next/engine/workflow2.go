@@ -146,7 +146,7 @@ func (s *Service) boxWorkflow2(run store.Workflow2Run) contract.BoxWorkflow2 {
 // startWorkflow2 gives the owner's box the run's script. A box that is not connected reads it from its next hello, and one that is
 // stopped starts again, since the run now holds it.
 func (s *Service) startWorkflow2(ctx context.Context, run store.Workflow2Run) {
-	if !s.sendAgent(run.Session, contract.Workflow2Start{Run: s.boxWorkflow2(run)}) {
+	if !s.sendWorkflow2(run.Session, contract.Workflow2Start{Run: s.boxWorkflow2(run)}) {
 		slog.Info("workflow2 start waits for the box's hello", "run", run.ID, "session", run.Session)
 	}
 	s.reconciler.Kick()
@@ -311,7 +311,7 @@ func (s *Service) addWorkflow2Item(ctx context.Context, item store.Workflow2NewI
 	if added.Run != "" {
 		run, err := s.store.Workflow2Run(ctx, added.Run)
 		if err == nil {
-			s.sendAgent(run.Session, contract.Workflow2Items{Run: run.ID})
+			s.sendWorkflow2(run.Session, contract.Workflow2Items{Run: run.ID})
 			s.publishWorkflow2(ctx, run.ID)
 		}
 		s.reconciler.Kick()
@@ -391,7 +391,7 @@ func (s *Service) Workflow2Steer(ctx context.Context, caller contract.Principal,
 		// Several matches share a label: each gets it.
 		for _, node := range nodes {
 			steer.Node = node.Key
-			if !s.sendAgent(run.Session, steer) {
+			if !s.sendWorkflow2(run.Session, steer) {
 				return response, boxAway()
 			}
 		}
@@ -405,7 +405,7 @@ func (s *Service) Workflow2Steer(ctx context.Context, caller contract.Principal,
 		}
 		return response, nil
 	}
-	if !s.sendAgent(run.Session, steer) {
+	if !s.sendWorkflow2(run.Session, steer) {
 		return response, boxAway()
 	}
 	return response, keep()
@@ -435,13 +435,13 @@ func (s *Service) Workflow2Stop(ctx context.Context, caller contract.Principal, 
 			return response, invalid("named agent " + req.Node + " has no running node to stop")
 		}
 		for _, node := range nodes {
-			if !s.sendAgent(run.Session, contract.Workflow2Stop{Run: run.ID, Node: node.Key, By: by}) {
+			if !s.sendWorkflow2(run.Session, contract.Workflow2Stop{Run: run.ID, Node: node.Key, By: by}) {
 				return response, boxAway()
 			}
 		}
 		return response, nil
 	}
-	s.sendAgent(run.Session, contract.Workflow2Stop{Run: run.ID, By: by})
+	s.sendWorkflow2(run.Session, contract.Workflow2Stop{Run: run.ID, By: by})
 	reason := "stopped by " + by
 	if _, err := s.endWorkflow2(ctx, run, 0, contract.Workflow2Stopped, "", reason); err != nil {
 		return response, failure(err)
@@ -717,7 +717,7 @@ func (s *Service) Workflow2ItemEnd(ctx context.Context, caller contract.Principa
 		return response, failure(err)
 	}
 	for _, key := range stopped {
-		s.sendAgent(run.Session, contract.Workflow2Stop{Run: run.ID, Node: key, By: "its item's end"})
+		s.sendWorkflow2(run.Session, contract.Workflow2Stop{Run: run.ID, Node: key, By: "its item's end"})
 		s.publishWorkflow2Node(ctx, run, key)
 	}
 	s.publishWorkflow2Item(run.Room, item)
@@ -910,7 +910,7 @@ func (s *Service) announceWorkflow2Fed(ctx context.Context) {
 		}
 		nudged[item.Run] = true
 		if run, err := s.store.Workflow2Run(ctx, item.Run); err == nil && run.State.Live() {
-			s.sendAgent(run.Session, contract.Workflow2Items{Run: run.ID})
+			s.sendWorkflow2(run.Session, contract.Workflow2Items{Run: run.ID})
 			s.publishWorkflow2(ctx, run.ID)
 		}
 	}

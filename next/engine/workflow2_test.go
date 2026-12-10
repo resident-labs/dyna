@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine/live"
 	"github.com/resident-labs/dyna/engine/store"
@@ -28,6 +29,7 @@ type wf2Rig struct {
 func newWF2Rig(t *testing.T) *wf2Rig {
 	r := &wf2Rig{goalRig: newGoalRig(t)}
 	r.s.profiles = crewProfiles{}
+	r.s.SetLayout(box.Layout{Data: t.TempDir(), HostData: t.TempDir()}) // transcripts a test syncs stay out of the repository
 	r.owner = asSession(r.child)
 	handle, _ := r.s.live.CreateSession(r.child)
 	handle.Lock()
@@ -51,6 +53,15 @@ func (r *wf2Rig) boxGets() contract.BoxMessageBody {
 	r.t.Helper()
 	select {
 	case message := <-r.channel.Agents():
+		// The same message follows under its other name, for a box of the other build (removed with workflows v1).
+		select {
+		case twin := <-r.channel.Agents():
+			if want := twinName(string(message.Body.BoxMessageType())); string(twin.Body.BoxMessageType()) != want {
+				r.t.Fatalf("after %s came %s, want %s", message.Body.BoxMessageType(), twin.Body.BoxMessageType(), want)
+			}
+		case <-time.After(5 * time.Second):
+			r.t.Fatalf("%s came without its twin", message.Body.BoxMessageType())
+		}
 		return message.Body
 	case <-time.After(5 * time.Second):
 		r.t.Fatal("the box was sent nothing")
