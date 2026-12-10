@@ -907,3 +907,28 @@ func TestARestartedNodeGetsItsSteersAgain(t *testing.T) {
 		t.Fatalf("a node run again after it ended: %+v", got)
 	}
 }
+
+// The start of a node's key, as status shows it, names the node for node, steer and stop.
+func TestAKeysStartNamesItsNode(t *testing.T) {
+	r := newWF2Rig(t)
+	started := r.run(wf2OneShot)
+	long := strings.Repeat("0123456789abcdef", 4)
+	r.nodeStart(started.Run, long, contract.Workflow2Agent)
+	r.nodeStart(started.Run, "012345ffff", contract.Workflow2Exec)
+	r.drain()
+	if out, problem := r.s.Workflow2Node(r.ctx, ownerCaller, contract.Workflow2NodeRequest{Run: started.Run, Key: long[:10]}); problem != nil || out.Detail != "do "+long {
+		t.Fatalf("node by its key's start: %v %+v", problem, out)
+	}
+	if _, problem := r.s.Workflow2Node(r.ctx, ownerCaller, contract.Workflow2NodeRequest{Run: started.Run, Key: "012345"}); problem == nil || !strings.Contains(problem.Message, "give more of the key") {
+		t.Fatalf("a start two keys share: %v", problem)
+	}
+	if _, problem := r.s.Workflow2Node(r.ctx, ownerCaller, contract.Workflow2NodeRequest{Run: started.Run, Key: "fedcba98"}); problem == nil || problem.Code != contract.ErrNotFound {
+		t.Fatalf("a start no key has: %v", problem)
+	}
+	if _, problem := r.s.Workflow2Steer(r.ctx, ownerCaller, contract.Workflow2SteerRequest{Run: started.Run, Node: long[:10], Text: "hi"}); problem != nil {
+		t.Fatal(problem)
+	}
+	if got, ok := r.boxGets().(contract.Workflow2Steer); !ok || got.Node != long {
+		t.Fatalf("the box got %+v", got)
+	}
+}
