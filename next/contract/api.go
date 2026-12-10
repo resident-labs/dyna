@@ -923,6 +923,10 @@ type BoxHelloResponse struct {
 	Repos              []BoxRepo        `json:"repos,omitempty"`
 	Transcripts        []TranscriptFile `json:"transcripts,omitempty"`
 	Workflow           *BoxWorkflow     `json:"workflow,omitempty"` // a crew's box runs this script and no Pi of its own
+	// Workflows2 are the session's live v2 runs, whose scripts the box starts again.
+	Workflows2 []BoxWorkflow2 `json:"workflows2,omitempty"`
+	// AgentSlots is how many workflow agents the box runs at once: max(1, (memory - 1 GiB) / 512 MiB). The advisor takes none.
+	AgentSlots int `json:"agentSlots,omitempty"`
 	// GitHub says the engine serves GitHub's read-only MCP tools at /github/ on the box socket, with its own token.
 	GitHub bool `json:"github,omitempty"`
 	// Harness is the program that runs the session's turns. Agy says where its files are, and is set exactly when Harness is agy.

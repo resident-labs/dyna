@@ -549,6 +549,24 @@ func decodeEventBody(t EventType, data json.RawMessage) (EventBody, error) {
 			return nil, err
 		}
 		return v, nil
+	case "workflow2.changed":
+		var v Workflow2Changed
+		if err := json.Unmarshal(data, &v); err != nil {
+			return nil, err
+		}
+		return v, nil
+	case "workflow2.item":
+		var v Workflow2ItemChanged
+		if err := json.Unmarshal(data, &v); err != nil {
+			return nil, err
+		}
+		return v, nil
+	case "workflow2.node":
+		var v Workflow2NodeChanged
+		if err := json.Unmarshal(data, &v); err != nil {
+			return nil, err
+		}
+		return v, nil
 	default:
 		return nil, fmt.Errorf("unknown event type %q", t)
 	}
@@ -652,7 +670,7 @@ func decodeOpArgs(k OpKind, data json.RawMessage) (OpArgs, error) {
 	}
 }
 
-var eventBodyTypes = []EventType{"account.failed", "account.quota_low", "box.changed", "box.pressure", "checkin.due", "computer.changed", "connect.connector", "conversation.read", "discord.channel.created", "discord.channel.deleted", "discord.channel.updated", "discord.files_retrieved", "discord.member.joined", "discord.member.left", "discord.message", "discord.role.created", "discord.role.deleted", "discord.role.updated", "engine.restarted", "git.main_ci_finished", "git.main_updated", "github.ci.finished", "github.comment", "github.issue.changed", "github.issue.closed", "github.issue.opened", "github.label", "github.mention", "github.pr.changed", "github.pr.closed", "github.pr.merged", "github.pr.opened", "goal.ended", "goal.item_changed", "goal.set", "grant.expired", "hook.digest", "hook.due", "hook.finished", "hook.fired", "host.disk_low", "host.switches_changed", "image.built", "image.failed", "notice.posted", "op.decided", "op.ran", "op.requested", "post.created", "post.sent", "question.answered", "question.asked", "question.withdrawn", "room.deleted", "room.deleting", "room.limits_changed", "room.paused", "room.resumed", "service.changed", "service.failed", "service.message", "service.sent", "session.account_changed", "session.cleared", "session.closed", "session.compacted", "session.failed", "session.moved", "session.notice", "session.profile_changed", "session.prompt_updated", "session.restarted", "session.started", "shell.job.ended", "shell.job.running", "tool.failed", "transcript.changed", "turn.activity", "turn.ended", "turn.started", "workflow.ended", "workflow.pause_changed", "workflow.status_changed", "workflow.step_changed"}
+var eventBodyTypes = []EventType{"account.failed", "account.quota_low", "box.changed", "box.pressure", "checkin.due", "computer.changed", "connect.connector", "conversation.read", "discord.channel.created", "discord.channel.deleted", "discord.channel.updated", "discord.files_retrieved", "discord.member.joined", "discord.member.left", "discord.message", "discord.role.created", "discord.role.deleted", "discord.role.updated", "engine.restarted", "git.main_ci_finished", "git.main_updated", "github.ci.finished", "github.comment", "github.issue.changed", "github.issue.closed", "github.issue.opened", "github.label", "github.mention", "github.pr.changed", "github.pr.closed", "github.pr.merged", "github.pr.opened", "goal.ended", "goal.item_changed", "goal.set", "grant.expired", "hook.digest", "hook.due", "hook.finished", "hook.fired", "host.disk_low", "host.switches_changed", "image.built", "image.failed", "notice.posted", "op.decided", "op.ran", "op.requested", "post.created", "post.sent", "question.answered", "question.asked", "question.withdrawn", "room.deleted", "room.deleting", "room.limits_changed", "room.paused", "room.resumed", "service.changed", "service.failed", "service.message", "service.sent", "session.account_changed", "session.cleared", "session.closed", "session.compacted", "session.failed", "session.moved", "session.notice", "session.profile_changed", "session.prompt_updated", "session.restarted", "session.started", "shell.job.ended", "shell.job.running", "tool.failed", "transcript.changed", "turn.activity", "turn.ended", "turn.started", "workflow.ended", "workflow.pause_changed", "workflow.status_changed", "workflow.step_changed", "workflow2.changed", "workflow2.item", "workflow2.node"}
 
 func (m BoxMessage) MarshalJSON() ([]byte, error) {
 	if m.Body == nil {
@@ -749,12 +767,40 @@ func (m *BoxMessage) UnmarshalJSON(data []byte) error {
 		}
 		m.Body = v
 		return nil
+	case "workflow2.items":
+		var v Workflow2Items
+		if err := json.Unmarshal(w.Body, &v); err != nil {
+			return err
+		}
+		m.Body = v
+		return nil
+	case "workflow2.start":
+		var v Workflow2Start
+		if err := json.Unmarshal(w.Body, &v); err != nil {
+			return err
+		}
+		m.Body = v
+		return nil
+	case "workflow2.steer":
+		var v Workflow2Steer
+		if err := json.Unmarshal(w.Body, &v); err != nil {
+			return err
+		}
+		m.Body = v
+		return nil
+	case "workflow2.stop":
+		var v Workflow2Stop
+		if err := json.Unmarshal(w.Body, &v); err != nil {
+			return err
+		}
+		m.Body = v
+		return nil
 	default:
 		return fmt.Errorf("%w %q", ErrUnknownBoxMessage, w.Type)
 	}
 }
 
-var boxMessageTypes = []BoxMessageType{"agent.stop", "agent.turn", "box.stats.ask", "compact", "save_diff", "shell.watch.start", "shell.watch.stop", "turn.start", "turn.steer", "turn.stop", "workflow.reload"}
+var boxMessageTypes = []BoxMessageType{"agent.stop", "agent.turn", "box.stats.ask", "compact", "save_diff", "shell.watch.start", "shell.watch.stop", "turn.start", "turn.steer", "turn.stop", "workflow.reload", "workflow2.items", "workflow2.start", "workflow2.steer", "workflow2.stop"}
 
 var eventDocs = map[EventType]string{"account.failed": "tells room roots that an account needs the owner, once until it serves again",
 	"account.quota_low":       "",
@@ -840,10 +886,13 @@ var eventDocs = map[EventType]string{"account.failed": "tells room roots that an
 	"workflow.pause_changed":  "refreshes open run pages after a pause or unpause",
 	"workflow.status_changed": "carries a script's new status() line to the run page and the Runs list",
 	"workflow.step_changed":   "carries a journal row to the run page, with the run's counts after it for the Runs list",
+	"workflow2.changed":       "carries a run's summary when it starts, changes state, writes a status line or its counts change",
+	"workflow2.item":          "carries an inbox item when it changes",
+	"workflow2.node":          "carries a node row when it changes, for open graphs",
 }
 
 // AllOpKinds lists every operation kind.
 var AllOpKinds = []OpKind{"accounts.action", "addon.global", "hostexec.grant", "hostexec.run", "pool.add", "pr.open", "pr.stack", "room.hosts"}
 
 // AllMethods lists every Method constant.
-var AllMethods = []Method{"accounts.connect", "accounts.connect_callback", "accounts.connect_cancel", "accounts.connect_status", "accounts.import_oauth", "accounts.list", "accounts.quota", "accounts.reconnect", "accounts.remove", "accounts.rename", "accounts.resume", "accounts.set_key", "accounts.set_limits", "addon.list", "addon.set_enabled", "addon.set_hosts", "addon.set_root_only", "advisor", "agent.ended", "agent.started", "agy.import", "agy.use", "box.compacted", "box.hello", "box.notice", "box.stats", "box.stats.report", "browser.create", "browser.list", "browser.remove", "compose.list", "computer.changed", "computer.start", "connect.cancel", "connect.start", "connect.status", "connect.unlink", "context.snapshot", "conversation.read", "delivery.done", "device.list", "device.pair", "device.revoke", "device.scopes", "device.set_host", "device.set_scopes", "diff.saved", "discord.api", "discord.apply", "discord.check", "discord.configure", "discord.export", "discord.instructions", "discord.plan", "discord.policy", "discord.read", "discord.send", "events.list", "git.sign", "goal.done", "goal.item", "goal.journal", "goal.list", "goal.set", "history.read", "host.add", "host.agy_seed", "host.list", "host.remove", "host.set", "host.set_limits", "hostexec.list", "hostexec.run", "hostexec.stop", "image.list", "image.remove", "image.save", "image.show", "instructions.get", "instructions.set", "issue.list", "issue.status", "issue.track", "issue.untrack", "mcp.add", "mcp.list", "mcp.remove", "op.decide", "op.list", "op.submit", "op.withdraw", "owner.account_room", "owner.timezone", "package.add", "package.list", "package.remove", "pool.add", "pool.list", "pool.remove", "pool.set", "post", "post.search", "pr.list", "pr.status", "pr.track", "pr.untrack", "profile.list", "profile.remove", "profile.set", "proxy.key", "proxy.usage", "question.answer", "question.ask", "question.list", "repo.ci.set", "room.create", "room.delete", "room.discord", "room.github", "room.hosts", "room.list", "room.pause", "room.repo.add", "room.repo.remove", "room.repos", "room.set", "room.set_limits", "search.posts", "search.rooms", "search.sessions", "service.list", "service.logs", "service.remove", "service.restart", "service.rollback", "service.secret_set", "service.send", "service.set", "service.show", "service.start", "service.stop", "service.update", "session.account", "session.clear", "session.close", "session.list", "session.move", "session.refresh", "session.responsibilities", "session.restart", "session.search", "session.set_account", "session.set_branch", "session.set_profile", "session.start", "session.stop", "session.work", "shell.job.ended", "shell.job.running", "shell.output", "signing.key", "skill.list", "skill.remove", "skill.save", "subscription.add", "subscription.fire", "subscription.list", "subscription.remove", "subscription.set_enabled", "subscription.state", "subscription.update", "transcript.append", "transcript.digest", "transcript.fetch", "transcript.read", "turn.activity", "turn.output", "voice.status", "voice.stop", "web.login", "web.search", "websearch.remove_key", "websearch.set_key", "workflow.event_done", "workflow.events", "workflow.list", "workflow.pause", "workflow.pin", "workflow.reload", "workflow.run", "workflow.set", "workflow.set_status", "workflow.settings", "workflow.state", "workflow.status", "workflow.steer", "workflow.step", "workflow.step_end", "workflow.step_start", "workflow.step_transcript", "workflow.unpause"}
+var AllMethods = []Method{"accounts.connect", "accounts.connect_callback", "accounts.connect_cancel", "accounts.connect_status", "accounts.import_oauth", "accounts.list", "accounts.quota", "accounts.reconnect", "accounts.remove", "accounts.rename", "accounts.resume", "accounts.set_key", "accounts.set_limits", "addon.list", "addon.set_enabled", "addon.set_hosts", "addon.set_root_only", "advisor", "agent.ended", "agent.started", "agy.import", "agy.use", "box.compacted", "box.hello", "box.notice", "box.stats", "box.stats.report", "browser.create", "browser.list", "browser.remove", "compose.list", "computer.changed", "computer.start", "connect.cancel", "connect.start", "connect.status", "connect.unlink", "context.snapshot", "conversation.read", "delivery.done", "device.list", "device.pair", "device.revoke", "device.scopes", "device.set_host", "device.set_scopes", "diff.saved", "discord.api", "discord.apply", "discord.check", "discord.configure", "discord.export", "discord.instructions", "discord.plan", "discord.policy", "discord.read", "discord.send", "events.list", "git.sign", "goal.done", "goal.item", "goal.journal", "goal.list", "goal.set", "history.read", "host.add", "host.agy_seed", "host.list", "host.remove", "host.set", "host.set_limits", "hostexec.list", "hostexec.run", "hostexec.stop", "image.list", "image.remove", "image.save", "image.show", "instructions.get", "instructions.set", "issue.list", "issue.status", "issue.track", "issue.untrack", "mcp.add", "mcp.list", "mcp.remove", "op.decide", "op.list", "op.submit", "op.withdraw", "owner.account_room", "owner.timezone", "package.add", "package.list", "package.remove", "pool.add", "pool.list", "pool.remove", "pool.set", "post", "post.search", "pr.list", "pr.status", "pr.track", "pr.untrack", "profile.list", "profile.remove", "profile.set", "proxy.key", "proxy.usage", "question.answer", "question.ask", "question.list", "repo.ci.set", "room.create", "room.delete", "room.discord", "room.github", "room.hosts", "room.list", "room.pause", "room.repo.add", "room.repo.remove", "room.repos", "room.set", "room.set_limits", "search.posts", "search.rooms", "search.sessions", "service.list", "service.logs", "service.remove", "service.restart", "service.rollback", "service.secret_set", "service.send", "service.set", "service.show", "service.start", "service.stop", "service.update", "session.account", "session.clear", "session.close", "session.list", "session.move", "session.refresh", "session.responsibilities", "session.restart", "session.search", "session.set_account", "session.set_branch", "session.set_profile", "session.start", "session.stop", "session.work", "shell.job.ended", "shell.job.running", "shell.output", "signing.key", "skill.list", "skill.remove", "skill.save", "subscription.add", "subscription.fire", "subscription.list", "subscription.remove", "subscription.set_enabled", "subscription.state", "subscription.update", "transcript.append", "transcript.digest", "transcript.fetch", "transcript.read", "turn.activity", "turn.output", "voice.status", "voice.stop", "web.login", "web.search", "websearch.remove_key", "websearch.set_key", "workflow.event_done", "workflow.events", "workflow.list", "workflow.pause", "workflow.pin", "workflow.reload", "workflow.run", "workflow.set", "workflow.set_status", "workflow.settings", "workflow.state", "workflow.status", "workflow.steer", "workflow.step", "workflow.step_end", "workflow.step_start", "workflow.step_transcript", "workflow.unpause", "workflow2.ended", "workflow2.item_end", "workflow2.list", "workflow2.node", "workflow2.node_end", "workflow2.node_start", "workflow2.post", "workflow2.run", "workflow2.send", "workflow2.status", "workflow2.status_line", "workflow2.steer", "workflow2.stop", "workflow2.take"}
