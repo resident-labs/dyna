@@ -20,7 +20,9 @@ test("a subscription says what it does", () => {
   const name = (session: string) => session === "ses_root" ? "root" : "?";
   assert.equal(subscriptionAction(info({ run }), name), "Runs bash watch.sh");
   assert.equal(subscriptionAction(info({ wake: "ses_root" }), name), "Wakes root");
-  assert.equal(subscriptionAction(info({ workflow: { script: "// triage https://example.com/a/b\nserve(async () => {});" } }), name), "Runs workflow");
+  assert.equal(subscriptionAction(info({ inbox: "pr-review", on: ["github.pr.changed"] }), name), "Feeds inbox pr-review");
+  const [feeds, wakes] = subscriptionRows([info({ id: "sub_w", wake: "ses_root" }), info({ id: "sub_i", inbox: "pr-review" })], name);
+  assert.deepEqual([feeds.name, feeds.wake, wakes.name, wakes.wake], ["Feeds inbox pr-review", false, "Wakes root", true]);
 });
 
 test("a subscription's state puts the worst news first", () => {

@@ -10,7 +10,7 @@ import (
 )
 
 // retireWorkflowsV1 stops what is left of workflows v1, which nothing can start since v2 replaced it: it disables each v1
-// workflow subscription and stops each running v1 run, closing its crew session, whose transcript stays readable. Each tells
+// workflow subscription and stops each running v1 run, closing its crew session, whose transcript agents can still read. Each tells
 // the room's root what to do instead. It runs with every subscription pass and finds nothing after the first. Removed with v1
 // in PR 7.
 func (s *Service) retireWorkflowsV1(ctx context.Context) error {
@@ -25,7 +25,7 @@ func (s *Service) retireWorkflowsV1(ctx context.Context) error {
 			err = s.store.SetSubscriptionEnabled(ctx, id, false)
 		}
 		if err == nil {
-			err = s.noticeRoot(ctx, sub.Room, fmt.Sprintf("Workflow subscription %s (service %s) is disabled: workflows v1 was removed, and its events wait. To handle them with v2, give the script meta.inbox and pipeline(inbox(), …), start it once with dyna workflow run, then remove %s and add the subscription again with --inbox NAME (skill dyna-workflows).", id, serviceName(sub), id))
+			err = s.noticeRoot(ctx, sub.Room, fmt.Sprintf("Workflow subscription %s (service %s) is disabled: workflows v1 was removed. Events from now until an --inbox subscription replaces it are not kept; send any you need with dyna workflow send. To handle them with v2, give the script meta.inbox and pipeline(inbox(), …), start it once with dyna workflow run, then remove %s and add the subscription again with --inbox NAME (skill dyna-workflows).", id, serviceName(sub), id))
 		}
 		failures = append(failures, err)
 	}
@@ -44,7 +44,7 @@ func (s *Service) retireWorkflowsV1(ctx context.Context) error {
 			err = s.stopWorkflows(ctx, []contract.SessionID{run.Session})
 		}
 		if err == nil {
-			err = s.noticeRoot(ctx, run.Room, fmt.Sprintf("Workflow run %s (%s) was stopped: workflows v1 was removed. Its crew session is closed, and its transcript stays readable. Run the script again with v2 (skill dyna-workflows).", run.Name, run.ID))
+			err = s.noticeRoot(ctx, run.Room, fmt.Sprintf("Workflow run %s (%s) was stopped: workflows v1 was removed. Its crew session is closed; agents can read its transcript with the transcript tool. Run the script again with v2 (skill dyna-workflows).", run.Name, run.ID))
 		}
 		failures = append(failures, err)
 	}

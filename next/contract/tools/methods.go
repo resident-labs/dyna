@@ -412,7 +412,7 @@ var methodTable = []MethodEntry{
 		act("workflow", "run", typ[contract.Workflow2RunRequest](), workflowRunHelp, "workflow run"),
 	),
 	method(contract.MethodWorkflow2Send, contract.ScopeOperate, UserAccess,
-		act("workflow", "send", typ[contract.Workflow2SendRequest](), "Add an item to the inbox of the persistent run named name, in your room unless room names another: text, and optionally data (JSON text) and key. The run's owner, the sessions above it and the owner may send. Items wait while no run holds the name.", "workflow send"),
+		act("workflow", "send", typ[contract.Workflow2SendRequest](), "Add an item to the inbox of the persistent run named name, in your room unless room names another: text, and optionally data (JSON text) and key. The run's owner, the sessions above it and the owner may send; a name no live run holds is refused.", "workflow send"),
 	),
 	method(contract.MethodWorkflow2Steer, contract.ScopeOperate, UserAccess,
 		act("workflow", "steer", typ[contract.Workflow2SteerRequest](), "Give text to a run's agents: the one node names, or every running agent when node is omitted. A named agent with no running turn reads it at the start of its next one. The run's owner, the sessions above it and the owner may steer.", "workflow steer"),

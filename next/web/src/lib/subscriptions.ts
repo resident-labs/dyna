@@ -38,11 +38,11 @@ export const subscriptionWhen = ({ subscription }: SubscriptionInfo, whole = fal
   return subscription.every ? period(subscription.every) : on.length > 2 && !whole ? `On ${on.length} events${where}` : `On ${on.join(", ")}${where}`;
 };
 
-// What a subscription does. A Run reads as its command, a workflow as "Runs workflow" (script holds JS source, not a path),
-// and a wake as the session it wakes.
+// What a subscription does. A Run reads as its command, an inbox subscription as the workflow inbox it feeds, and a wake
+// as the session it wakes.
 export const subscriptionAction = ({ subscription }: SubscriptionInfo, name: (session: string) => string): string =>
   subscription.run ? `Runs ${subscription.run.command?.join(" ") ?? ""}` :
-    subscription.workflow ? "Runs workflow" :
+    subscription.inbox ? `Feeds inbox ${subscription.inbox}` :
       `Wakes ${subscription.wake ? name(subscription.wake) : "a session"}`;
 
 // Where a subscription stands, for the owner to read at a glance. Nothing to say reads as nothing.
@@ -108,7 +108,7 @@ export function subscriptionRows(list: readonly SubscriptionInfo[], name: (sessi
     const hook = run ? hookName(run.command) : { name: subscriptionAction(info, name), args: [] };
     const state = subscriptionState(info);
     return { id: info.subscription.id, name: hook.name, args: hook.args, kind: subscriptionKind(info), when: subscriptionWhen(info), fires: subscriptionWhen(info, true), command: run?.command?.join(" ") ?? "",
-      state: state === "Passing" ? "" : state, failing: failing(info), disabled: !!info.disabled, wake: !run,
+      state: state === "Passing" ? "" : state, failing: failing(info), disabled: !!info.disabled, wake: !run && !info.subscription.inbox,
       title: [run ? subscriptionAction(info, name) : "", info.subscription.on?.join(", ") ?? ""].filter(Boolean).join("\n") };
   });
   const rank = (row: typeof rows[number]) => row.failing ? 0 : row.disabled ? 3 : row.wake ? 2 : 1;
