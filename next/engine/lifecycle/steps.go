@@ -216,14 +216,13 @@ func (r *Reconciler) step(ctx context.Context, row store.LifecycleBox) error {
 		}
 	default:
 		status, found, inspectErr := r.boxes.Inspect(ctx, b.ID)
-		image, imageErr := r.boxes.CurrentImage(ctx, b.Session, b.Host)
+		image, imageErr := r.boxes.CurrentImage(ctx, b.Session, b.Host, b.Image)
 		if imageErr != nil {
 			next.Reason = imageErr.Error()
 		}
 		if inspectErr != nil {
 			workErr = inspectErr
 		} else if imageErr != nil {
-			// A box must not start on an old image: its Pi may not match the box agent, which comes from the host.
 			workErr = imageErr
 		} else if stale := image.Tag != b.Image || status.Stack != image.StackHash(); stale || !found || status.StaleLayout {
 			r.mu.Lock()

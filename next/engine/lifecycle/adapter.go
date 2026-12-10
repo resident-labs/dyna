@@ -31,7 +31,7 @@ type BoxAdapter interface {
 	// ExecArgv runs a command in a box with no terminal, so its stdin and stdout carry bytes as they are.
 	ExecArgv(context.Context, contract.HostName, contract.BoxID, ...string) ([]string, error)
 	Create(context.Context, BoxSpec) (string, error)
-	CurrentImage(context.Context, contract.SessionID, contract.HostName) (box.Image, error)
+	CurrentImage(ctx context.Context, session contract.SessionID, host contract.HostName, current string) (box.Image, error)
 	Remove(context.Context, contract.BoxID) error
 	Start(context.Context, contract.BoxID) error
 	Stop(context.Context, contract.BoxID) error
