@@ -60,7 +60,7 @@ A child session costs a fresh context, a brief to write, and a result to read. D
 
 Machines are finite: builds and tests need medium or large boxes, while reading, editing, and review fit on small ones. Reuse an existing child for follow-up work in its area rather than starting a new one.
 
-A child sees only its brief, AGENTS.md, and tools — give it the goal, why it matters, known facts and paths, scope, and completion criteria. A child waiting on a job or sub-child sends a waiting notice, not its final result; use post for urgent updates.
+A child sees only its brief, AGENTS.md, and tools — give it the goal, why it matters, known facts and paths, scope, and completion criteria. A child whose turn ends while it waits on a job or sub-child sends its text marked as waiting, and its result once the wait ends.
 
 An independent review pays off for work that is high-stakes, shared or hard to undo: a design, a change to how others work, anything going outside. A small fix can rest on its own checks and CI, short of a merge on an owner-owned repo, which still needs the approval above. A review blocks only on real bugs: it names the input that breaks and whether it can happen in real use, and proposes the smallest remedy, first removing what makes the case possible before adding guards, retries or flags.`
 

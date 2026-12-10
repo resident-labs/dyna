@@ -80,10 +80,10 @@ func cantReceive(state string, closed bool, boxState contract.BoxState, reason s
 	return ""
 }
 
-// noticeReply is the reply channel of an engine notice that wakes session about work it holds: a PR, an issue or its
-// subscription moves the job its parent gave it, so the parent gets the final response, as it does after a brief. Root
-// and crews answer nobody here, and a session that already owes its parent a reply settles both with one.
-func noticeReply(ctx context.Context, tx rowQuerier, session contract.SessionID) (contract.ReplyChannel, error) {
+// NoticeReply is the reply channel of an input that wakes session about work it holds: a PR, an issue, its subscription,
+// or its own workflow or in-box agent moves the job its parent gave it, so the parent gets the final response, as it does
+// after a brief. Root and crews answer nobody here, and a session that already owes its parent a reply settles both with one.
+func NoticeReply(ctx context.Context, tx rowQuerier, session contract.SessionID) (contract.ReplyChannel, error) {
 	var parent contract.SessionID
 	err := tx.QueryRowContext(ctx, "SELECT COALESCE(parent,'') FROM sessions WHERE id=?1 AND NOT EXISTS(SELECT 1 FROM workflow_runs WHERE session=?1)", session).Scan(&parent)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && parent == "" {

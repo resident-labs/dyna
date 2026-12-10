@@ -932,3 +932,19 @@ func TestAKeysStartNamesItsNode(t *testing.T) {
 		t.Fatalf("the box got %+v", got)
 	}
 }
+
+// A session woken by its own run's post answers its parent with that turn's final response, as after a brief.
+func TestARunsPostAnswersItsOwnersParent(t *testing.T) {
+	r := newWF2Rig(t)
+	started := r.run(wf2OneShot)
+	if _, problem := r.s.Workflow2Post(r.ctx, r.owner, contract.Workflow2PostRequest{Run: started.Run, Text: "review: no bugs"}); problem != nil {
+		t.Fatal(problem)
+	}
+	var kind, target, home string
+	if err := r.st.Read().QueryRowContext(r.ctx, "SELECT d.reply_kind,d.reply_target_id,d.reply_home FROM deliveries d JOIN events e ON e.seq=d.seq WHERE d.to_id=? AND e.type='post.created' ORDER BY d.seq DESC LIMIT 1", r.child).Scan(&kind, &target, &home); err != nil {
+		t.Fatal(err)
+	}
+	if kind != string(contract.ReplyFinal) || target != string(r.lead) || !strings.Contains(home, "feed") {
+		t.Fatalf("reply %s to %s in %s", kind, target, home)
+	}
+}

@@ -526,7 +526,7 @@ func (s *Store) ApplyPRPoll(ctx context.Context, pass GitHubPass, at time.Time) 
 				return err
 			}
 			if body.WakesOwner() {
-				reply, err := noticeReply(ctx, tx, group.session)
+				reply, err := NoticeReply(ctx, tx, group.session)
 				if err != nil {
 					return err
 				}
