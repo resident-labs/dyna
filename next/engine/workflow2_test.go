@@ -988,8 +988,9 @@ func TestTheWorkflowSectionListsLiveRunsAndRootsOrphanInboxes(t *testing.T) {
 			t.Fatal(problem)
 		}
 	}
-	want := string(inbox.Run) + " reviews: running; nodes 0 running, 0 done, 0 failed; inbox 2 waiting\n" + string(oneShot.Run) + " sweep: running; nodes 1 running, 0 done, 0 failed; status: looking"
-	if text := section(r.child); text != want {
+	// Both started in the same millisecond, so their order is the IDs', which are random.
+	want := []string{string(inbox.Run) + " reviews: running; nodes 0 running, 0 done, 0 failed; inbox 2 waiting", string(oneShot.Run) + " sweep: running; nodes 1 running, 0 done, 0 failed; status: looking"}
+	if text := section(r.child); !slices.Contains([]string{want[0] + "\n" + want[1], want[1] + "\n" + want[0]}, text) {
 		t.Fatalf("owner's section:\n%s\nwant:\n%s", text, want)
 	}
 	if text := section(r.root); text != "" {
