@@ -43,7 +43,10 @@ export function titleOf(item: TranscriptItem) {
         const field = entries.find(([name]) => name === key)?.[1];
         if (typeof field === "string") { target = field; break; }
       }
-      // A command that ran on another machine says which, as the box's own activity label does.
+      // A command's description is what it is for, as its Jobs list title is; one that ran on another machine says which, as
+      // the box's own activity label does. The opened row keeps the command.
+      const description = entries.find(([name]) => name === "description")?.[1];
+      if (item.tool === "bash" && typeof description === "string" && description.trim()) target = description.trim();
       const host = entries.find(([name]) => name === "host")?.[1];
       if (item.tool === "bash" && typeof host === "string" && host) target = `on ${host}: ${target}`;
     }

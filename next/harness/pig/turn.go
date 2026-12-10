@@ -188,12 +188,18 @@ func ActivityLabel(tool string, raw json.RawMessage) string {
 	if tool == "bash" && json.Unmarshal(args["host"], &host) == nil && host != "" {
 		label += " on " + host + ":"
 	}
-	// A computer action's status is what it is for, which the owner watching reads under the screen.
-	for _, key := range []string{"status", "path", "command", "pattern", "query", "url", "job"} {
+	// A computer action's status and a command's description are what they are for, which the owner reads before the
+	// command itself.
+	keys := []string{"status", "path", "command", "pattern", "query", "url", "job"}
+	if tool == "bash" {
+		keys = append([]string{"description"}, keys...)
+	}
+	for _, key := range keys {
 		var value string
-		if json.Unmarshal(args[key], &value) != nil || value == "" {
+		if json.Unmarshal(args[key], &value) != nil || strings.TrimSpace(value) == "" {
 			continue
 		}
+		value = strings.TrimSpace(value)
 		if key == "path" {
 			value = filepath.Base(value)
 		}

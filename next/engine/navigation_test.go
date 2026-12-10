@@ -462,7 +462,7 @@ func TestTranscriptDigestShowsTurnsAndReadsCutTextWhole(t *testing.T) {
 	}
 	final := strings.Repeat("f", contract.TranscriptTextChars+100)
 	data := fmt.Sprintf(`{"type":"message","id":"user","message":{"role":"user","deliveryId":"%d"}}
-{"type":"message","id":"a1","message":{"role":"assistant","content":[{"type":"toolCall","id":"c1","name":"bash","arguments":{"command":"go test ./engine %s"}}]}}
+{"type":"message","id":"a1","message":{"role":"assistant","content":[{"type":"toolCall","id":"c1","name":"bash","arguments":{"command":"go test ./engine %s","description":"Run the engine tests"}}]}}
 {"type":"message","id":"r1","message":{"role":"toolResult","toolCallId":"c1","content":[{"type":"text","text":"ok"}]}}
 {"type":"message","id":"a2","message":{"role":"assistant","content":[{"type":"text","text":%q}]}}
 `, wake.Seq, strings.Repeat("c", 300), final)
@@ -476,6 +476,10 @@ func TestTranscriptDigestShowsTurnsAndReadsCutTextWhole(t *testing.T) {
 	turn := got.Turns[0]
 	if turn.ID != "turn_d" || turn.Outcome != "running" || len(turn.In) != 1 || utf8.RuneCountInString(turn.In[0]) != contract.TranscriptInputChars || len(turn.Steps) != 2 || utf8.RuneCountInString(turn.Steps[1]) != contract.TranscriptStepChars || utf8.RuneCountInString(turn.Steps[0]) > contract.TranscriptStepChars || len(turn.Text) != contract.TranscriptTextChars || len(turn.Cut) != 2 {
 		t.Fatalf("turn: %+v", turn)
+	}
+	// A reader checking what ran sees the command, not the description the session gave it.
+	if !strings.HasPrefix(turn.Steps[0], "bash go test ./engine ccc") {
+		t.Fatalf("command line: %q", turn.Steps[0])
 	}
 	whole, e := s.TranscriptDigest(ctx, caller, contract.TranscriptDigestRequest{Session: string(caller.Session), Turn: "turn_d", Item: turn.Cut[1]})
 	if e != nil || whole.Chunk != final {
