@@ -15,6 +15,7 @@ import (
 // Result is what a call says about one job. Its field names are what codemode scripts read.
 type Result struct {
 	Repeated bool                `json:"-"` // the turn's reader already answered running for this job
+	Waits    bool                `json:"-"` // read by a workflow worker, which nothing wakes: its job output waits for the end
 	Output   string              `json:"output"`
 	Job      contract.ShellJobID `json:"job"`
 	Running  bool                `json:"running"`
@@ -138,6 +139,24 @@ func (s *Server) Job(call JobCall) (any, error) {
 		return result(j), nil
 	}
 	return s.awaitOutput(j), nil
+}
+
+// AwaitEnd is a workflow worker's job output. Nothing wakes a worker, so it waits until the job ends, a message arrives for the
+// session or the call is cancelled, gathering every line printed meanwhile.
+func (s *Server) AwaitEnd(ctx context.Context, id contract.ShellJobID) (Result, error) {
+	j, ok := s.find(id)
+	if !ok {
+		return Result{}, unknownJob(id)
+	}
+	var text strings.Builder
+	for {
+		out := s.awaitOutput(j)
+		text.WriteString(out.Output)
+		out.Output, out.Waits = text.String(), true
+		if !out.Running || out.MessageArrived || ctx.Err() != nil {
+			return out, nil
+		}
+	}
 }
 
 // awaitOutput returns a running job's output after waiting up to outputWait, gathering every line printed meanwhile. It
