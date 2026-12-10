@@ -365,10 +365,13 @@ type Workflow2StatusLineResponse struct{}
 // Workflow2EndedRequest ends a run: its script returned (done, Result its return value as JSON text) or threw (failed, with
 // Reason). The owner hears of it as an input.
 type Workflow2EndedRequest struct {
-	Run    WorkflowRunID  `json:"run"`
-	State  Workflow2State `json:"state"`
-	Result string         `json:"result,omitempty"`
-	Reason string         `json:"reason,omitempty"`
+	Run WorkflowRunID `json:"run"`
+	// Version is the script version that ended; the engine ignores an end from an older version than the run's, as when a continue
+	// lands just as the script ends.
+	Version int            `json:"version"`
+	State   Workflow2State `json:"state"`
+	Result  string         `json:"result,omitempty"`
+	Reason  string         `json:"reason,omitempty"`
 }
 type Workflow2EndedResponse struct{}
 

@@ -434,7 +434,7 @@ func (s *Service) Workflow2Stop(ctx context.Context, caller contract.Principal, 
 	}
 	s.sendAgent(run.Session, contract.Workflow2Stop{Run: run.ID, By: by})
 	reason := "stopped by " + by
-	if _, err := s.endWorkflow2(ctx, run, contract.Workflow2Stopped, "", reason); err != nil {
+	if _, err := s.endWorkflow2(ctx, run, 0, contract.Workflow2Stopped, "", reason); err != nil {
 		return response, failure(err)
 	}
 	if caller.Kind != contract.PrincipalSession || caller.Session != run.Session {
@@ -453,9 +453,9 @@ func (s *Service) principalName(ctx context.Context, caller contract.Principal) 
 }
 
 // endWorkflow2 ends a live run and tells pages. It reports false when the run had already ended.
-func (s *Service) endWorkflow2(ctx context.Context, run store.Workflow2Run, state contract.Workflow2State, result, reason string) (bool, error) {
+func (s *Service) endWorkflow2(ctx context.Context, run store.Workflow2Run, version int, state contract.Workflow2State, result, reason string) (bool, error) {
 	at := s.now()
-	ended, err := s.store.EndWorkflow2Run(ctx, run.ID, state, result, reason, at)
+	ended, err := s.store.EndWorkflow2Run(ctx, run.ID, version, state, result, reason, at)
 	if err != nil || !ended {
 		return ended, err
 	}
@@ -484,7 +484,7 @@ func (s *Service) stopWorkflows2(ctx context.Context, sessions []contract.Sessio
 		if err != nil {
 			return err
 		}
-		if _, err := s.endWorkflow2(ctx, run, contract.Workflow2Stopped, "", "its owner closed"); err != nil {
+		if _, err := s.endWorkflow2(ctx, run, 0, contract.Workflow2Stopped, "", "its owner closed"); err != nil {
 			return err
 		}
 	}
@@ -780,6 +780,9 @@ func (s *Service) Workflow2Ended(ctx context.Context, caller contract.Principal,
 	if req.State != contract.Workflow2Done && req.State != contract.Workflow2Failed {
 		return response, invalid("state is done or failed")
 	}
+	if req.Version < 1 {
+		return response, invalid("version is the script version that ended")
+	}
 	if req.Result != "" && !json.Valid([]byte(req.Result)) {
 		return response, invalid("result is not JSON")
 	}
@@ -787,7 +790,8 @@ func (s *Service) Workflow2Ended(ctx context.Context, caller contract.Principal,
 	if req.State == contract.Workflow2Failed {
 		result = req.Reason
 	}
-	ended, err := s.endWorkflow2(ctx, run, req.State, result, req.Reason)
+	// An older version's end, raced by a continue, is ignored: the new version runs on.
+	ended, err := s.endWorkflow2(ctx, run, req.Version, req.State, result, req.Reason)
 	if err != nil {
 		return response, failure(err)
 	}

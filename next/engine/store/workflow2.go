@@ -276,11 +276,12 @@ func refreshInboxRuns(ctx context.Context, tx *sql.Tx, room contract.RoomID, nam
 }
 
 // EndWorkflow2Run ends a live run: its unfinished nodes stop with reason, their agents' rows end, and the items it took wait again
-// for the next run of the name. It reports false when the run had already ended.
-func (s *Store) EndWorkflow2Run(ctx context.Context, id contract.WorkflowRunID, state contract.Workflow2State, result, reason string, at time.Time) (bool, error) {
+// for the next run of the name. A version above 0 ends only that version of the run's script. It reports false when the run had
+// already ended or runs another version.
+func (s *Store) EndWorkflow2Run(ctx context.Context, id contract.WorkflowRunID, version int, state contract.Workflow2State, result, reason string, at time.Time) (bool, error) {
 	ended := false
 	err := s.Write(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, "UPDATE wf_runs SET state=?,result=?,ended_at=? WHERE id=? AND state IN ('running','idle')", state, result, at.UnixMilli(), id)
+		res, err := tx.ExecContext(ctx, "UPDATE wf_runs SET state=?,result=?,ended_at=? WHERE id=? AND state IN ('running','idle') AND (?=0 OR version=?)", state, result, at.UnixMilli(), id, version, version)
 		if err := endedUnless(res, err); err != nil {
 			if errors.Is(err, ErrWorkflow2Ended) {
 				return nil
