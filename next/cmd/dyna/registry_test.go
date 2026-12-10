@@ -59,10 +59,20 @@ func TestDiscordPolicyAndCheckBindings(t *testing.T) {
 
 func TestWorkflowControlBindings(t *testing.T) {
 	root := newRootCmd()
-	for _, action := range []string{"steer", "pause", "unpause"} {
+	for _, action := range []string{"steer", "stop", "send", "node"} {
 		cmd, rest, err := root.Find([]string{"workflow", action})
 		if err != nil || len(rest) != 0 || cmd.Name() != action {
 			t.Fatalf("missing workflow %s: %v", action, err)
+		}
+	}
+}
+
+// workflows v1's controls left the CLI with it.
+func TestWorkflowV1CommandsAreGone(t *testing.T) {
+	root := newRootCmd()
+	for _, words := range [][]string{{"workflow", "pause"}, {"workflow", "unpause"}, {"workflow", "reload"}, {"workflow", "set"}, {"workflow", "settings"}, {"workflow2"}, {"subscription", "fire"}, {"subscription", "state"}, {"subscription", "update"}} {
+		if cmd, rest, err := root.Find(words); err == nil && len(rest) == 0 && cmd != root && cmd.Name() == words[len(words)-1] {
+			t.Errorf("dyna %s is still there", strings.Join(words, " "))
 		}
 	}
 }

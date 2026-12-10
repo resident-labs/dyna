@@ -155,10 +155,10 @@ type WorkflowVia struct {
 // session to give this script as its next version, keeping its ID, node cache, graph and inbox: a live run runs it in place
 // of the old one, an ended one opens again.
 type Workflow2RunRequest struct {
-	Script   string        `json:"script"`
-	Args     string        `json:"args,omitempty"`
-	Continue WorkflowRunID `json:"continue,omitempty"`
-	ClientID string        `json:"clientId,omitempty"`
+	Script   string        `json:"script" desc:"The script's JavaScript, starting with export const meta = {...}."`
+	Args     string        `json:"args,omitempty" desc:"JSON text the script reads as args."`
+	Continue WorkflowRunID `json:"continue,omitempty" desc:"A run of yours (wf_…) to give this script as its next version."`
+	ClientID string        `json:"clientId,omitempty" desc:"Retry key: the same key returns the first run."`
 }
 type Workflow2RunResponse struct {
 	Run     WorkflowRunID `json:"run"`
@@ -168,10 +168,10 @@ type Workflow2RunResponse struct {
 // Workflow2SendRequest adds an item to the inbox Name of a room. A session may omit the room for its own. Data is JSON text.
 type Workflow2SendRequest struct {
 	Room RoomID   `json:"room,omitempty"`
-	Name string   `json:"name"`
+	Name string   `json:"name" desc:"The inbox: a persistent run's meta.name."`
 	Text string   `json:"text"`
-	Data JSONData `json:"data,omitempty"`
-	Key  string   `json:"key,omitempty"`
+	Data JSONData `json:"data,omitempty" desc:"JSON text the item carries."`
+	Key  string   `json:"key,omitempty" desc:"The item's key, such as a PR."`
 }
 type Workflow2SendResponse struct {
 	Item WorkflowItemID `json:"item"`
@@ -181,7 +181,7 @@ type Workflow2SendResponse struct {
 // or every running agent when Node is empty. A named agent with no running turn reads it at the start of its next one.
 type Workflow2SteerRequest struct {
 	Run  WorkflowRunID `json:"run"`
-	Node string        `json:"node,omitempty"`
+	Node string        `json:"node,omitempty" desc:"A node's key (or its first 6 or more characters), its label, or a named agent's name."`
 	Text string        `json:"text"`
 }
 type Workflow2SteerResponse struct{}
@@ -189,14 +189,14 @@ type Workflow2SteerResponse struct{}
 // Workflow2StopRequest stops a whole run, or one running node (key, label or named agent's name) whose call then throws in the script.
 type Workflow2StopRequest struct {
 	Run  WorkflowRunID `json:"run"`
-	Node string        `json:"node,omitempty"`
+	Node string        `json:"node,omitempty" desc:"A running node's key (or its first 6 or more characters), its label, or a named agent's name."`
 }
 type Workflow2StopResponse struct{}
 
 // Workflow2ListRequest names a room, and optionally one owner session in it. A session may omit the room for its own.
 type Workflow2ListRequest struct {
 	Room    RoomID    `json:"room,omitempty"`
-	Session SessionID `json:"session,omitempty"`
+	Session SessionID `json:"session,omitempty" desc:"Only the runs this session owns."`
 }
 
 // Workflow2ListResponse lists live runs first, then ended ones, newest first within each.
@@ -207,8 +207,8 @@ type Workflow2ListResponse struct {
 // Workflow2StatusRequest reads one run with its nodes and its newest Items inbox items (30 when zero), or those older than Before.
 type Workflow2StatusRequest struct {
 	Run    WorkflowRunID  `json:"run"`
-	Items  int            `json:"items,omitempty"`
-	Before WorkflowItemID `json:"before,omitempty"`
+	Items  int            `json:"items,omitempty" desc:"How many recent inbox items: 30 by default, at most 200."`
+	Before WorkflowItemID `json:"before,omitempty" desc:"Only items older than this item (wi_…)."`
 }
 type Workflow2StatusResponse struct {
 	Run   Workflow2Run    `json:"run"`
