@@ -141,22 +141,19 @@ func (s *Server) Job(call JobCall) (any, error) {
 	return s.awaitOutput(j), nil
 }
 
-// AwaitEnd is a workflow worker's job output. Nothing wakes a worker, so it waits until the job ends, a message arrives for the
-// session or the call is cancelled, gathering every line printed meanwhile.
+// AwaitEnd is a workflow worker's job output. Nothing wakes a worker, so it waits until the job ends or the call is cancelled.
 func (s *Server) AwaitEnd(ctx context.Context, id contract.ShellJobID) (Result, error) {
 	j, ok := s.find(id)
 	if !ok {
 		return Result{}, unknownJob(id)
 	}
-	var text strings.Builder
-	for {
-		out := s.awaitOutput(j)
-		text.WriteString(out.Output)
-		out.Output, out.Waits = text.String(), true
-		if !out.Running || out.MessageArrived || ctx.Err() != nil {
-			return out, nil
-		}
+	select {
+	case <-j.done:
+	case <-ctx.Done():
 	}
+	out := result(j)
+	out.Waits = true
+	return out, nil
 }
 
 // awaitOutput returns a running job's output after waiting up to outputWait, gathering every line printed meanwhile. It

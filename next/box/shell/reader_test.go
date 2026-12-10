@@ -76,16 +76,9 @@ func TestOutputReaderTurnBoundaryAndCompletion(t *testing.T) {
 	}
 }
 
-// Nothing wakes a workflow worker, so its job output waits through every 30 s limit until the job ends.
+// Nothing wakes a workflow worker, so its job output waits until the job ends, however long, and a cancel ends the wait.
 func TestAwaitEndWaitsForTheJobsEnd(t *testing.T) {
-	limits := make(chan chan time.Time, 20)
-	s := New(Config{After: func(d time.Duration) <-chan time.Time {
-		ch := make(chan time.Time, 1)
-		if d == outputWait {
-			limits <- ch
-		}
-		return ch
-	}})
+	s := New(Config{})
 	j := &job{id: "job_111111111111", done: make(chan struct{}), now: time.Now}
 	s.jobs = []*job{j}
 	done := make(chan Result, 1)
@@ -96,17 +89,11 @@ func TestAwaitEndWaitsForTheJobsEnd(t *testing.T) {
 		}
 		done <- a
 	}()
-	for range 3 {
-		select {
-		case ch := <-limits:
-			ch <- time.Time{}
-		case a := <-done:
-			t.Fatalf("returned while the job ran: %+v", a)
-		case <-time.After(time.Second):
-			t.Fatal("no wait")
-		}
+	select {
+	case a := <-done:
+		t.Fatalf("returned while the job ran: %+v", a)
+	case <-time.After(100 * time.Millisecond):
 	}
-	<-limits
 	j.mu.Lock()
 	j.output, j.finished, j.end = []byte("done\n"), true, &contract.ShellJobEnd{Kind: contract.ShellJobExited}
 	j.mu.Unlock()
@@ -118,5 +105,12 @@ func TestAwaitEndWaitsForTheJobsEnd(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("the job's end did not return")
+	}
+	running := &job{id: "job_222222222222", done: make(chan struct{}), now: time.Now}
+	s.jobs = append(s.jobs, running)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if a, err := s.AwaitEnd(ctx, running.id); err != nil || !a.Running {
+		t.Fatalf("cancelled: %+v, %v", a, err)
 	}
 }
