@@ -11,7 +11,7 @@ import (
 	"github.com/resident-labs/dyna/contract"
 )
 
-// lowDisk reports a 1000 GiB disk with free GiB left, so the floor is 100 GiB.
+// lowDisk reports a 1000 GiB disk with free GiB left, so the floor is 40 GiB.
 func lowDisk(t *testing.T, s *Service, ctx context.Context, free int64) {
 	t.Helper()
 	free *= box.GiB
@@ -58,7 +58,7 @@ func TestEvictDiskSavesADiffBeforeRemoving(t *testing.T) {
 	if stateOf(t, s, ctx, sid) != contract.BoxStopped {
 		t.Fatal("evicted a box from a host with room")
 	}
-	holdLow(t, s, ctx, 99)
+	holdLow(t, s, ctx, 39)
 	if err := s.EvictDisk(ctx); err != nil {
 		t.Fatal(err)
 	}

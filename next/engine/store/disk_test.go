@@ -59,22 +59,22 @@ func diskAlerts(t *testing.T, s *Store) (events map[contract.RoomID]int, wakes m
 func TestDiskWarnWakesRoomRootsOncePerSpell(t *testing.T) {
 	ctx := context.Background()
 	s := diskStore(t)
-	const total = 1000 * box.GiB // Floor 100 GiB, spell ends at 110 GiB.
+	const total = 1000 * box.GiB // Floor 40 GiB, spell ends at 44 GiB.
 	for i, step := range []struct {
 		free   int64
 		alerts int
 	}{
 		{500 * box.GiB, 0},
-		{100*box.GiB + 1, 0},
-		{100 * box.GiB, 0},
-		{100*box.GiB - 1, 1},
-		{98 * box.GiB, 1},
-		{101 * box.GiB, 1},
-		{99 * box.GiB, 1}, // Hovering at the floor stays quiet.
-		{110*box.GiB - 1, 1},
-		{99 * box.GiB, 1},
-		{110 * box.GiB, 1},
-		{99 * box.GiB, 2},
+		{40*box.GiB + 1, 0},
+		{40 * box.GiB, 0},
+		{40*box.GiB - 1, 1},
+		{38 * box.GiB, 1},
+		{41 * box.GiB, 1},
+		{39 * box.GiB, 1}, // Hovering at the floor stays quiet.
+		{44*box.GiB - 1, 1},
+		{39 * box.GiB, 1},
+		{44 * box.GiB, 1},
+		{39 * box.GiB, 2},
 	} {
 		if err := s.RecordHostHeartbeat(ctx, "h", true, &step.free, total, time.Unix(int64(i)*3600, 0)); err != nil {
 			t.Fatal(err)
@@ -89,7 +89,7 @@ func TestDiskWarnWakesRoomRootsOncePerSpell(t *testing.T) {
 		t.Fatal(err)
 	}
 	low, ok := list[0].Body.(contract.HostDiskLow)
-	if !ok || low.Host != "h" || low.FreeBytes != 100*box.GiB-1 || low.FloorBytes != 100*box.GiB {
+	if !ok || low.Host != "h" || low.FreeBytes != 40*box.GiB-1 || low.FloorBytes != 40*box.GiB {
 		t.Fatalf("event: %#v", list[0].Body)
 	}
 	var want string
@@ -151,13 +151,13 @@ func TestHeartbeatRecordsFloorFromDiskSize(t *testing.T) {
 	if err := s.RecordHostHeartbeat(ctx, "h", true, &free, 1000*box.GiB, time.Unix(1, 0)); err != nil {
 		t.Fatal(err)
 	}
-	if got := floor(); got != 100*box.GiB {
+	if got := floor(); got != 40*box.GiB {
 		t.Fatalf("floor after a sample: %d", got)
 	}
 	if err := s.RecordHostHeartbeat(ctx, "h", true, nil, 0, time.Unix(2, 0)); err != nil {
 		t.Fatal(err)
 	}
-	if got := floor(); got != 100*box.GiB {
+	if got := floor(); got != 40*box.GiB {
 		t.Fatalf("a failed disk probe moved the floor: %d", got)
 	}
 }
@@ -206,7 +206,7 @@ func TestDiskLowSinceNeedsAnUnbrokenRun(t *testing.T) {
 	ctx := context.Background()
 	s := diskStore(t)
 	const total = 1000 * box.GiB
-	low, fine := 50*box.GiB, 500*box.GiB
+	low, fine := 30*box.GiB, 500*box.GiB
 	since := func() (at int64) {
 		t.Helper()
 		if err := s.Read().QueryRow("SELECT disk_low_since FROM hosts WHERE name='h'").Scan(&at); err != nil {
@@ -300,7 +300,7 @@ func TestDiskWarningPersistsAcrossRestart(t *testing.T) {
 	s := diskStore(t)
 	dir := filepath.Dir(s.lock.Name())
 	const total = 1000 * box.GiB
-	free := 99 * box.GiB
+	free := 39 * box.GiB
 	at := time.Unix(1000, 0)
 	for i := range 30 {
 		if err := s.RecordHostHeartbeat(ctx, "h", true, &free, total, at.Add(time.Duration(i)*time.Hour)); err != nil {
@@ -334,7 +334,7 @@ func TestDiskWarningPersistsAcrossRestart(t *testing.T) {
 		}
 	}
 	// A real recovery after the gap, then a new crossing, sends exactly one new notice.
-	for i, value := range []int64{110 * box.GiB, free, free} {
+	for i, value := range []int64{44 * box.GiB, free, free} {
 		at = at.Add(time.Second)
 		if err := s.RecordHostHeartbeat(ctx, "h", true, &value, total, at); err != nil {
 			t.Fatal(err)
@@ -375,11 +375,11 @@ func TestDiskWarningRecoveryRequiresFullGap(t *testing.T) {
 		elapsed time.Duration
 		alerts  int
 	}{
-		{99 * box.GiB, 0, 1},
-		{110 * box.GiB, time.Hour - time.Millisecond, 1},
-		{99 * box.GiB, time.Hour, 1},  // The early recovery did not rearm the crossing.
-		{110 * box.GiB, time.Hour, 1}, // Exactly one hour is enough to rearm.
-		{99 * box.GiB, time.Hour + time.Millisecond, 2},
+		{39 * box.GiB, 0, 1},
+		{44 * box.GiB, time.Hour - time.Millisecond, 1},
+		{39 * box.GiB, time.Hour, 1}, // The early recovery did not rearm the crossing.
+		{44 * box.GiB, time.Hour, 1}, // Exactly one hour is enough to rearm.
+		{39 * box.GiB, time.Hour + time.Millisecond, 2},
 	} {
 		if err := s.RecordHostHeartbeat(ctx, "h", true, &step.free, 1000*box.GiB, at.Add(step.elapsed)); err != nil {
 			t.Fatal(err)

@@ -246,8 +246,9 @@ func TestDiskFloorAndLow(t *testing.T) {
 		{100 * box.GiB, 20 * box.GiB},
 		{146 * box.GiB, 20 * box.GiB},
 		{400 * box.GiB, 40 * box.GiB},
-		{1000 * box.GiB, 100 * box.GiB},
-		{4000 * box.GiB, 400 * box.GiB},
+		{880 * box.GiB, 40 * box.GiB},
+		{1000 * box.GiB, 40 * box.GiB},
+		{4000 * box.GiB, 40 * box.GiB},
 	} {
 		floor := box.DiskFloor(tc.total)
 		if floor != tc.floor {
