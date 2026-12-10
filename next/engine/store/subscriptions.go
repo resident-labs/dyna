@@ -124,6 +124,11 @@ func insertSubscription(ctx context.Context, tx *sql.Tx, sub contract.Subscripti
 			return err
 		}
 	}
+	if sub.Inbox != "" {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO wf_inbox_subscriptions(sub,name,key,latest,include_own) VALUES(?,?,?,?,?)", sub.ID, sub.Inbox, sub.Key, sub.Latest, sub.IncludeOwn); err != nil {
+			return err
+		}
+	}
 	for _, kind := range sub.On {
 		if _, err := tx.ExecContext(ctx, "INSERT INTO subscription_events(sub,event_type) VALUES(?,?)", sub.ID, kind); err != nil {
 			return err
@@ -237,6 +242,12 @@ func loadSubscriptionParts(ctx context.Context, q sqlQuery, sub *Subscription) e
 	} else if !errors.Is(errSpec, sql.ErrNoRows) {
 		return errSpec
 	}
+	errInbox := q.QueryRowContext(ctx, "SELECT name,key,latest,include_own FROM wf_inbox_subscriptions WHERE sub=?", sub.ID).Scan(&sub.Inbox, &sub.Key, &sub.Latest, &sub.IncludeOwn)
+	if errInbox == nil {
+		sub.Run = nil
+	} else if !errors.Is(errInbox, sql.ErrNoRows) {
+		return errInbox
+	}
 	var err error
 	if sub.On, err = listIDs[contract.EventType](ctx, q, "SELECT event_type FROM subscription_events WHERE sub=? ORDER BY event_type", sub.ID); err != nil {
 		return err
@@ -292,6 +303,7 @@ func deleteSubscription(ctx context.Context, tx *sql.Tx, id contract.Subscriptio
 		"DELETE FROM subscription_queue WHERE sub=?",
 		"DELETE FROM subscription_args WHERE sub=?",
 		"DELETE FROM subscription_files WHERE sub=?",
+		"DELETE FROM wf_inbox_subscriptions WHERE sub=?",
 		"DELETE FROM subscriptions WHERE id=?",
 	} {
 		if _, err := tx.ExecContext(ctx, statement, id); err != nil {
@@ -450,6 +462,9 @@ func (s *Store) fire(ctx context.Context, tx *sql.Tx, sub Subscription, event co
 	if sub.Workflow != nil {
 		return s.queueWorkflow(ctx, tx, sub, event)
 	}
+	if sub.Inbox != "" {
+		return s.queueInbox(ctx, tx, sub, event)
+	}
 	// A digest gathers its events for the next tick of its schedule.
 	if sub.Period > 0 && len(sub.On) > 0 {
 		_, err := tx.ExecContext(ctx, "INSERT INTO subscription_queue(sub,seq) SELECT ?1,?2 WHERE (SELECT count(*) FROM subscription_queue WHERE sub=?1)<?3", sub.ID, event.Seq, maxQueuedRuns)
@@ -488,7 +503,7 @@ func (s *Store) DueSubscriptions(ctx context.Context, now time.Time) ([]Subscrip
 	}
 	var due []Subscription
 	for _, sub := range subs {
-		if !sub.Held && (!sub.Running || sub.Workflow != nil) { // a service always runs; its schedule only queues events
+		if !sub.Held && (!sub.Running || sub.Workflow != nil || sub.Inbox != "") { // a service always runs, and an inbox never does; their schedules only queue events
 			due = append(due, sub)
 		}
 	}

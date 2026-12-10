@@ -6,13 +6,15 @@ import (
 	"strconv"
 )
 
-const schemaVersion = 140
+const schemaVersion = 141
 
 const agentsTable = `CREATE TABLE agents (id TEXT PRIMARY KEY, session TEXT NOT NULL REFERENCES sessions(id), turn TEXT NOT NULL, name TEXT NOT NULL, state TEXT NOT NULL, transcript TEXT NOT NULL DEFAULT '', start_offset INTEGER NOT NULL DEFAULT 0, started_at INTEGER NOT NULL, ended_at INTEGER NOT NULL DEFAULT 0, model TEXT NOT NULL DEFAULT '', input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, cache_read_tokens INTEGER NOT NULL DEFAULT 0, cache_write_tokens INTEGER NOT NULL DEFAULT 0)`
 
 // Every schema change adds an entry here and updates schema.sql. A store below floorVersion stops at floorCommit, so
 // steps below the floor go when the floor moves. Later steps are ordinary.
 var steps = map[int][]string{
+	// A subscription can feed a workflows v2 inbox.
+	140: {`CREATE TABLE IF NOT EXISTS wf_inbox_subscriptions (sub TEXT PRIMARY KEY REFERENCES subscriptions(id) ON DELETE CASCADE, name TEXT NOT NULL, key TEXT NOT NULL, latest INTEGER NOT NULL, include_own INTEGER NOT NULL)`},
 	// Workflows v2: runs in their owner's box, their nodes and the inboxes of persistent runs; an agent may belong to a run and node, with no turn.
 	139: {
 		`CREATE TABLE IF NOT EXISTS wf_runs (id TEXT PRIMARY KEY, room TEXT NOT NULL REFERENCES rooms(id), session TEXT NOT NULL REFERENCES sessions(id), name TEXT NOT NULL, description TEXT NOT NULL, script TEXT NOT NULL, version INTEGER NOT NULL, args TEXT NOT NULL, profiles TEXT NOT NULL, inbox INTEGER NOT NULL, state TEXT NOT NULL, status TEXT NOT NULL DEFAULT '', status_at INTEGER NOT NULL DEFAULT 0, result TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, cache_read_tokens INTEGER NOT NULL DEFAULT 0, cache_write_tokens INTEGER NOT NULL DEFAULT 0, client_id TEXT NOT NULL DEFAULT '', started_at INTEGER NOT NULL, ended_at INTEGER NOT NULL DEFAULT 0)`,
