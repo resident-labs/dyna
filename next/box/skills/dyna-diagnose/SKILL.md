@@ -7,9 +7,9 @@ dyna-audience: root
 # Diagnose sessions, boxes and hosts
 
 Each session has a box, a container on one host, and runs turns in it. Something stuck is in one of
-three places: the box (not `ready`), the turn (running without progress, or failed) or the host. Read
-in the order below, cheapest first, and stop as soon as you know which; then take the cheapest
-action that fixes it, because the later actions lose work.
+three places: the box (not `ready`), the turn (running without progress, or failed) or the host. The
+sections below go from the cheapest read to the dearest, so you can stop once you know which; the
+actions in section 6 go the same way, and the later ones lose work.
 
 ## 1. Which part is stuck
 
@@ -96,7 +96,7 @@ blocked on a failed box or turn, the tables above; on an undecided request (`op.
 it (dyna-admin).
 
 A slow turn in a small box is often the box itself: an agent-size box has 1 CPU, and a build there
-starves the agent. Move heavy work to your team's integrator, or to a child started with a larger `size` when no session holds that job.
+starves the agent. Heavy work belongs in a box with a larger `size`: a session that already has one, or a new child.
 
 ## 5. The machine
 
@@ -135,8 +135,8 @@ an experiment: note the current `profile` and `parent` in `session list` first a
 same way if it does not help (`dyna session set-account SESSION auto` undoes an account pin). A
 paused room starts no box and delivers no input to any session, yours included; turns already
 running go on, so stop them. Resume (`room pause` with `paused` false) in the same turn, or only
-the owner can. After any action, check that `session list` shows the box `ready` and a new `turn`
-or later `lastOutcome`, and `transcript read` shows the kept input making progress.
+the owner can. The session is moving again once `session list` shows its box `ready` and a new `turn`
+or a later `lastOutcome` that is not a failure.
 
 ## Box lost before its work was pushed
 

@@ -65,7 +65,8 @@ Write it to the standard Dyna's own skills meet:
 3. Every command is exact and copied from a run or from `--help`.
 4. For each change: how to read the current value, change it, check it and undo it, and who may.
 5. Say only the non-obvious (defaults, limits, costs, silent failures), nothing a tool
-   description or the system prompt already says, in under 150 lines.
+   description or the system prompt already says, in under 150 lines. Give outcomes and reasons, and steps in
+   order only where the order matters; no emphasis words such as IMPORTANT or MUST, which make agents overdo a rule.
 
 Save it with `dyna skill save ./pdf-tools`. PATH is a folder, a single `SKILL.md` file (saved
 alone), or a link: a GitHub link to a repository or folder brings the whole folder, and any other

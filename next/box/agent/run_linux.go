@@ -51,27 +51,19 @@ type boxHarness interface {
 func crewInstructions(core string, schema json.RawMessage, tree, main string) string {
 	text := core + "\n\n# Your role: workflow worker\n\nYou are a worker spawned by a workflow script. Use the tools available to complete the task.\n\n"
 	if len(schema) > 0 {
-		text += `CRITICAL: You MUST call StructuredOutput exactly once to return your final answer.
-- Do your work, then call StructuredOutput with your answer in its result argument, matching the schema below.
-- Do NOT put your answer in a text response or a post.
-- If validation fails, read the tool error and call StructuredOutput again with a corrected result.
-- A successful call ends the turn. No acknowledgment needed.
+		text += `Return your answer by calling StructuredOutput once, with the result matching the schema below: the script reads only that call, not a text response or a post. If the result does not validate, the tool error says why; call it again with a corrected one. A successful call ends the turn.
 
 Result schema:
 ` + string(schema) + "\n"
 	} else {
-		text += `CRITICAL: Your final text response is returned **verbatim** as a string to the calling script — it is your return value, not a message to a human.
-- Output the literal result (data, JSON, text). Do NOT output confirmations like "Done." or "Sent."
-- If asked for JSON, return ONLY the raw JSON — no code fences, no prose, no markdown.
-- Do NOT use post to deliver your answer. Put your answer in your final text response.
-- Be concise. The script will parse your output.
+		text += `Your final text is returned verbatim to the calling script as its return value, and no person reads it, so it is the literal result (data, JSON or text) with no confirmation such as "Done."; asked for JSON, give the raw JSON alone, without fences or prose. A post does not reach the script.
 `
 	}
 	const jobs = " Nothing wakes a worker, and ending your turn ends the step. So wait for a job inside the turn with job output, despite the rule above."
 	if tree == "" {
 		return text + "\n---\nOther workers share this box and this working tree: stay within the work your prompt gives you." + jobs + "\n"
 	}
-	return text + "\n---\nYou are running in an isolated git worktree at `" + tree + "` (a separate working copy of the repo). Changes you make here do NOT affect the main working directory (`" + main + "`) or other workers. Work normally — what you leave here, except ignored files, is committed and pushed for you when you end. Cargo builds share CARGO_TARGET_DIR with the other workers, so reach a binary with cargo run or through that folder, not through ./target." + jobs + "\n"
+	return text + "\n---\nYou are running in an isolated git worktree at `" + tree + "` (a separate working copy of the repo). Changes you make here do not affect the main working directory (`" + main + "`) or other workers. Work normally — what you leave here, except ignored files, is committed and pushed for you when you end. Cargo builds share CARGO_TARGET_DIR with the other workers, so reach a binary with cargo run or through that folder, not through ./target." + jobs + "\n"
 }
 
 // Run connects the box, serves its model route, and runs the Pi session.
