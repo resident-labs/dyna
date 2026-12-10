@@ -697,7 +697,11 @@ func (p *Pool) place(ctx context.Context, key scaleSet, assigned int, view surve
 			case h.Health == contract.HostDegraded:
 				reason = "degraded"
 			case reason == "":
-				reason = string(box.Admit([]box.Host{h}, boxes, request, repo.Only...).Reason)
+				reason = string(box.Admit(box.RunnerHosts([]box.Host{h}), boxes, request, repo.Only...).Reason)
+				if reason == string(box.PendingDisk) {
+					load := box.Reservations(h, boxes, request)
+					reason = fmt.Sprintf("disk: needs %.0f GiB, %.0f GiB above its floor", float64(load.DiskNeeded)/float64(box.GiB), float64(max(load.DiskFree-h.DiskFloor, 0))/float64(box.GiB))
+				}
 			}
 			if reason != "" {
 				reasons = append(reasons, fmt.Sprintf("%s: %s", name, reason))
