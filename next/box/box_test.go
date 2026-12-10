@@ -88,20 +88,21 @@ func TestAdmissionFollowsARoomsRule(t *testing.T) {
 }
 
 // desktop, 2026-12-09: 32 GB of RAM showed a 106 GiB memory cap, so a 24 GiB box and a 12 GiB box both landed and the host
-// swapped. Memory is reserved once: what is left after one large box does not take a second.
+// swapped. Memory is reserved one and a half times over: two large boxes fit, a third does not.
 func TestBoxMemoryStopsAtTheHostsMemory(t *testing.T) {
 	h := box.Host{Name: "desktop", State: box.HostReady, CPUs: 16, MemBytes: 31 * box.GiB, DiskBytes: 1000 * box.GiB}
 	large, _ := box.Size(contract.BoxSizeLarge)
 	first := box.Box{ID: "first", Host: h.Name, Image: "session", Size: large, State: contract.BoxReady}
-	second := box.Box{ID: "second", Image: "session", Size: large}
-	if p := box.Admit([]box.Host{h}, nil, second); p.Host != h.Name {
-		t.Fatalf("alone: %+v", p)
-	}
-	if p := box.Admit([]box.Host{h}, []box.Box{first}, second); p.Reason != box.PendingMemory {
+	second := box.Box{ID: "second", Host: h.Name, Image: "session", Size: large, State: contract.BoxReady}
+	third := box.Box{ID: "third", Image: "session", Size: large}
+	if p := box.Admit([]box.Host{h}, []box.Box{first}, third); p.Host != h.Name {
 		t.Fatalf("beside a large box: %+v", p)
 	}
-	if l := box.Reservations(h, []box.Box{first}, second); l.MemoryCap != 31*box.GiB {
-		t.Fatalf("memory cap %d, want the host's memory", l.MemoryCap)
+	if p := box.Admit([]box.Host{h}, []box.Box{first, second}, third); p.Reason != box.PendingMemory {
+		t.Fatalf("beside two large boxes: %+v", p)
+	}
+	if l := box.Reservations(h, []box.Box{first}, third); l.MemoryCap != 31*box.GiB*3/2 {
+		t.Fatalf("memory cap %d, want one and a half times the host's memory", l.MemoryCap)
 	}
 	// An xlarge box whose container is here outgrows the host but can go nowhere else: it wakes when it is alone, not beside
 	// another box, and a new xlarge box does not land.

@@ -2,9 +2,9 @@ package box
 
 import "github.com/resident-labs/dyna/contract"
 
-// BoxMemoryScale is how many times over session boxes may reserve a host's memory after services. A box holds what it
-// reserves with no swap, so past 1 a host can run out of memory when its boxes are busy.
-const BoxMemoryScale = 1.0
+// BoxMemoryScale is how many times over session boxes may reserve a host's memory after services. Boxes seldom use their whole
+// size, and the measured backstop in Admit stops placement at 80% use, but a host whose boxes all get busy at once can run short.
+const BoxMemoryScale = 1.5
 
 // ReservationLoad is admission's accounting, excluding the request itself. CPU caps
 // are in thousandths of a core; memory and disk are bytes. DiskFree is measured

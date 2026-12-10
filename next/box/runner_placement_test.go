@@ -118,9 +118,10 @@ func TestRunnersDoNotHoldOutBoxOnItsHost(t *testing.T) {
 	if p := box.Admit([]box.Host{host}, placed, runner); p.Reason != box.PendingMemory {
 		t.Fatalf("runner past the shared ceiling: %+v", p)
 	}
-	// Session boxes stop at the host's memory among themselves: beside the woken large box and the two root boxes, a second
-	// large box does not fit.
-	if p := box.Admit([]box.Host{host}, placed[:sessionsOnly], box.Box{ID: "new", Image: "session", Size: large}); p.Reason != box.PendingMemory {
+	// Session boxes stop at one and a half times the host's memory among themselves: beside the woken large box and the two
+	// root boxes, an xlarge box does not fit.
+	xlarge, _ := box.Size(contract.BoxSizeXLarge)
+	if p := box.Admit([]box.Host{host}, placed[:sessionsOnly], box.Box{ID: "new", Image: "session", Size: xlarge}); p.Reason != box.PendingMemory {
 		t.Fatalf("session box past the host's memory: %+v", p)
 	}
 }

@@ -76,7 +76,7 @@ Each `set` redeploys, with a few seconds of downtime. Undo: `set` again with the
 set again the value of any secret the change dropped; the file restores only its name. Before dropping
 a secret, make sure whoever holds its value can set it again.
 
-**Cost.** A service reserves its full CPU and memory on its host. Boxes there lose four times its CPU and all its memory, and
+**Cost.** A service reserves its full CPU and memory on its host. Boxes there lose four times its CPU and one and a half times its memory, and
 it counts against the room's limits. A host gives services at most a quarter of its CPU and memory. A
 stopped service keeps its reservation; only `remove` frees it.
 
