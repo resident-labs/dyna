@@ -222,7 +222,7 @@ This table lists the current tables in `engine/store/schema.sql`, the authority 
 | `wf_runs` | one row per workflows v2 run: its owner session, script and version, args, profiles, whether it has an inbox, state, status line and result |
 | `wf_nodes` | a v2 run's `agent()` and `exec()` calls by cache key: graph order, label, phase, lane, item, state, agent, usage, and an agent's saved result |
 | `wf_inbox` | items of a room's inboxes, by a persistent run's name: key, sender, text, data or a subscription's event, state, and the run that took it |
-| `wf_steers` | steers for a live v2 run's named agents kept while its box was not connected, sent once when it connects |
+| `wf_steers` | steers for a live v2 run's named agents sent while none of their nodes ran, handed to the agent's next node start |
 | `workflow_settings` | the owner's workflow settings (9.2): one row for the global default (room `''`) and one for each room that overrides it; the `settings` column holds the JSON of the values that scope sets, so a value it leaves out is inherited |
 | `services` | a service's declaration and observed state (5.18) |
 | `service_secrets` | the owner's secret values for a service, write-only (5.18) |
