@@ -463,18 +463,7 @@ func Run(ctx context.Context) error {
 				default:
 				}
 			}
-			// The box says hello once, so after a reconnect the list is how it learns of runs the engine ended meanwhile.
-			if connected && channels.Add(1) > 1 && workflows != nil {
-				go func() {
-					starts := workflows.Starts()
-					list, err := client.Workflow2List(ctx, contract.Workflow2ListRequest{Session: hello.Session})
-					if err != nil {
-						log.Printf("workflows after reconnecting: %v", err)
-						return
-					}
-					workflows.Reconcile(list.Runs, starts)
-				}()
-			}
+			ReconcileOnReconnect(ctx, connected, &channels, workflows, hello.Session, client.Workflow2List)
 			if !connected {
 				stopShell()
 			}

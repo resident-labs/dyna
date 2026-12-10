@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -148,7 +149,7 @@ func (w *Workflows) Start(ctx context.Context, workflow contract.BoxWorkflow2) {
 		if workflow.Version <= old.workflow.Version {
 			return
 		}
-		if !old.done {
+		if !old.done && old.ctx.Err() == nil {
 			old.workflow = workflow
 			close(old.newer)
 			old.newer = make(chan struct{})
@@ -916,6 +917,27 @@ func (w *Workflows) Reconcile(live []contract.Workflow2Run, starts uint64) {
 		log.Printf("workflow %s: ended while the box was away; stopping it", id)
 		run.cancel()
 	}
+}
+
+// ReconcileOnReconnect is the engine channel's connect hook. The box says hello once, so after a reconnect (the second
+// connect on) the list is how it learns of runs the engine ended meanwhile. It returns a channel closed when that check is
+// done, or nil when connected is false, this is the first connect, or there are no workflows.
+func ReconcileOnReconnect(ctx context.Context, connected bool, channels *atomic.Int32, w *Workflows, session contract.SessionID, list func(context.Context, contract.Workflow2ListRequest) (contract.Workflow2ListResponse, error)) <-chan struct{} {
+	if !connected || channels.Add(1) <= 1 || w == nil {
+		return nil
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		starts := w.Starts()
+		resp, err := list(ctx, contract.Workflow2ListRequest{Session: session})
+		if err != nil {
+			log.Printf("workflows after reconnecting: %v", err)
+			return
+		}
+		w.Reconcile(resp.Runs, starts)
+	}()
+	return done
 }
 
 // Shell is what runs ahead of each command of the run's agents: its CLI socket and the build lock's shims.

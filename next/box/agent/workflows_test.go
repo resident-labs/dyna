@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -731,6 +732,34 @@ return await agent('Try again')
 	}
 }
 
+// A --continue right after a stop must run its own version, not hand it to the run that is still stopping.
+func TestContinueRightAfterStopRunsTheNewVersion(t *testing.T) {
+	model := pigtest.NewModel()
+	model.Respond = func(*http.Request, pigtest.Request) []pigtest.Block {
+		return []pigtest.Block{{Text: "fixed"}}
+	}
+	engine := newFakeRunEngine()
+	box := newWorkflowBox(t, model, engine, t.TempDir())
+	box.start("wf_stopcont", `export const meta = { name: 's', profiles: ['test'] }
+await exec('sleep 30')
+`, false)
+	time.Sleep(200 * time.Millisecond)
+	box.workflows.Stop(contract.Workflow2Stop{Run: "wf_stopcont"})
+	box.workflows.Start(box.ctx, contract.BoxWorkflow2{Run: "wf_stopcont", Name: "test-run", Version: 2, Script: `export const meta = { name: 's', profiles: ['test'] }
+return await agent('Try again')
+`, Profiles: []contract.WorkflowProfile{{Name: "test", Model: contract.ModelChoice{Provider: contract.ModelProviderAnthropic, ID: "test-model", Thinking: contract.ThinkingLow}}}})
+	for {
+		ended := engine.wait(t)
+		if ended.Version != 2 {
+			continue
+		}
+		if ended.State != contract.Workflow2Done || ended.Result != `"fixed"` {
+			t.Fatalf("the new version ended %+v", ended)
+		}
+		break
+	}
+}
+
 // A call made after an await while two items are in flight must name its item; with {item} it runs under that item.
 func TestACallAfterAnAwaitNamesItsItem(t *testing.T) {
 	model := pigtest.NewModel()
@@ -891,6 +920,54 @@ return await agent('Wait')
 	case ended := <-engine.ended:
 		t.Fatalf("a stopped run reported its end: %+v", ended)
 	default:
+	}
+}
+
+// The engine channel's connect hook asks for the session's list on a reconnect, not the first connect, and stops the run the
+// engine ended while the box was away but not the one it still lists.
+func TestReconnectHookStopsRunsTheEngineEnded(t *testing.T) {
+	model := pigtest.NewModel()
+	asking := make(chan struct{}, 2)
+	model.Respond = func(r *http.Request, _ pigtest.Request) []pigtest.Block {
+		asking <- struct{}{}
+		<-r.Context().Done()
+		return []pigtest.Block{{Text: "stopped"}}
+	}
+	engine := newFakeRunEngine()
+	box := newWorkflowBox(t, model, engine, t.TempDir())
+	script := `export const meta = { name: 'r', profiles: ['test'] }
+return await agent('Wait')
+`
+	box.start("wf_ended", script, false)
+	box.start("wf_live", script, false)
+	<-asking // both runs' agents are in their turns
+	<-asking
+	ended := box.workflows.run("wf_ended")
+	var asked []contract.Workflow2ListRequest
+	list := func(_ context.Context, req contract.Workflow2ListRequest) (contract.Workflow2ListResponse, error) {
+		asked = append(asked, req)
+		return contract.Workflow2ListResponse{Runs: []contract.Workflow2Run{{Run: "wf_live", State: contract.Workflow2Running}}}, nil
+	}
+	var channels atomic.Int32
+	ctx := context.Background()
+	if ReconcileOnReconnect(ctx, true, &channels, box.workflows, "s_1", list) != nil || ReconcileOnReconnect(ctx, false, &channels, box.workflows, "s_1", list) != nil {
+		t.Fatal("the first connect, or a disconnect, checked the list")
+	}
+	if box.workflows.run("wf_ended") == nil {
+		t.Fatal("the first connect stopped a run")
+	}
+	done := ReconcileOnReconnect(ctx, true, &channels, box.workflows, "s_1", list)
+	if done == nil {
+		t.Fatal("a reconnect did not check the list")
+	}
+	<-done
+	box.waitGone(t, "wf_ended")
+	<-ended.gone // its folders are cleared before the test's are removed
+	if box.workflows.run("wf_live") == nil {
+		t.Fatal("the reconnect stopped a run the engine lists")
+	}
+	if len(asked) != 1 || asked[0].Session != "s_1" {
+		t.Fatalf("asked %+v", asked)
 	}
 }
 
