@@ -32,8 +32,7 @@
   import EngineRestartNotice from "./EngineRestartNotice.svelte";
   import { attemptFailedNote, compactionNote, deriveTimelineGroups, engineEventsNote, finalTimelineItem, foldInputRuns, ownPost, postDestination, mergeTimelineInputs, mergeTimelineItems, timelineTailPosts, steerInput, timelineInput, timelineInputText, timelineItemRunning, timelineSegments, pendingStartBrief, workFoldLabel, workingLine, type TimelineFeed } from "../timeline.ts";
 
-  // With step, the thread reads one worker of a crew: its transcript alone, and nothing that was sent to the crew.
-  let { hasRoom, session, step, roomName, store, admin = false, operate, unsent, onunsent, onsettled, onpostlocation, navigate, startingBrief, clock = Date.now }: { hasRoom: (room: RoomID) => boolean; startingBrief?: string; session: string; step?: string; roomName: string; store: RoomStore; admin?: boolean; operate: boolean; unsent: PostRequest[]; onunsent: (request: PostRequest) => void; onsettled: (request: PostRequest) => void; onpostlocation: (room: string, seq: number) => void; navigate: (event: MouseEvent & { currentTarget: HTMLAnchorElement }) => void; clock?: () => number } = $props();
+  let { hasRoom, session, roomName, store, admin = false, operate, unsent, onunsent, onsettled, onpostlocation, navigate, startingBrief, clock = Date.now }: { hasRoom: (room: RoomID) => boolean; startingBrief?: string; session: string; roomName: string; store: RoomStore; admin?: boolean; operate: boolean; unsent: PostRequest[]; onunsent: (request: PostRequest) => void; onsettled: (request: PostRequest) => void; onpostlocation: (room: string, seq: number) => void; navigate: (event: MouseEvent & { currentTarget: HTMLAnchorElement }) => void; clock?: () => number } = $props();
   const view = untrack(() => store.window({ kind: "dm", session }));
   view.onunsent = request => onunsent(request);
   view.onsettled = request => onsettled(request);
@@ -46,9 +45,9 @@
   export async function send(request: PostRequest) { atBottom = true; await view.post(request); }
   // A closed session can have a transcript with no DM events, so the thread is empty only when neither has anything.
   export const empty = () => view.ready && !view.ordered.length && loaded && !turns.length;
-  let asking = $derived(step ? [] : store.pendingQuestions(session));
+  let asking = $derived(store.pendingQuestions(session));
   // What the session waits on the owner to approve: the header says Needs you, so the thread shows what for.
-  let requesting = $derived(step ? [] : [...store.requests.values()].filter(request => needsOwner(request) && request.by.session === session));
+  let requesting = $derived([...store.requests.values()].filter(request => needsOwner(request) && request.by.session === session));
   // A request decided while the thread is open stays as its one-line record, as in the feed; older ones are in the feed alone.
   const waited = new Set<string>();
   let decided = $derived.by(() => { for (const request of requesting) waited.add(request.id); return [...store.requests.values()].filter(request => request.state !== "pending" && waited.has(request.id)); });
@@ -60,7 +59,7 @@
   let now = $state(clock());
   // An open turn of a closed session or a failed box never ends, so it does not count as running.
   let closed = $derived(store.ready && !store.sessions.has(session));
-  let boxFailed = $derived(step || closed ? undefined : store.boxFailures.get(session));
+  let boxFailed = $derived(closed ? undefined : store.boxFailures.get(session));
   let stalled = $derived(closed || store.boxFailures.has(session));
   // The store hears turn.ended at once and a transcript read can lag it, so a turn the store no longer runs is over.
   let liveTurn = $derived(store.turns.get(session));
@@ -117,10 +116,10 @@
   let loaded = $state(false);
   let destroyed = false;
   const readTranscript = transcriptReader(() => !destroyed);
-  let tailPosts = $derived(step ? [] : timelineTailPosts(view.posts(), loaded ? turns : failed ? null : undefined, liveTurn));
-  let pendingPosts = $derived(step ? [] : [...view.pendingPosts.values()]);
+  let tailPosts = $derived(timelineTailPosts(view.posts(), loaded ? turns : failed ? null : undefined, liveTurn));
+  let pendingPosts = $derived([...view.pendingPosts.values()]);
   // The owner's words a failed last turn read, so one press sends them again; only while nothing newer waits.
-  let resendable = $derived(!operate || step || closed || tailPosts.length || pendingPosts.length || turns.at(-1)?.outcome !== "failed" ? []
+  let resendable = $derived(!operate || closed || tailPosts.length || pendingPosts.length || turns.at(-1)?.outcome !== "failed" ? []
     : (turns.at(-1)?.inputs ?? []).filter(input => input.from.kind === "owner" && timelineInput(input, id => sender("session", id)).kind === "message"));
   // A long message arrives cut, so its whole text loads first; if it cannot, nothing is sent and the text's own Try again shows.
   let resending = $state(false);
@@ -139,7 +138,7 @@
     if (loading) { if (!older) pending = true; return; }
     loading = true;
     try {
-      const page = await call("transcript.read", { session, step, before: older ? before : undefined });
+      const page = await call("transcript.read", { session, before: older ? before : undefined });
       if (destroyed) return;
       const incoming = page.turns ?? [];
       if (older) {
@@ -183,9 +182,9 @@
   // view.newest is a plain read, so the effect also follows the events themselves: what arrives while the owner watches is read.
   $effect(() => { void view.ordered.length; markRead(); });
   // Reload transcript when this session's conversation is cleared while the DM is open.
-  let seenCleared = untrack(() => step ? undefined : store.cleared.get(session));
+  let seenCleared = untrack(() => store.cleared.get(session));
   $effect(() => {
-    const at = step ? undefined : store.cleared.get(session);
+    const at = store.cleared.get(session);
     if (at && at !== seenCleared) {
       seenCleared = at;
       if (untrack(() => loaded)) void load();
@@ -215,7 +214,7 @@
     void (async () => {
       let cursor = pageKind.cursor(turn);
       for (;;) {
-        const page = await readTranscript({ session, step, turn: turn.id, page: pageKind.page, cursor });
+        const page = await readTranscript({ session, turn: turn.id, page: pageKind.page, cursor });
         if (!page) return;
         const next = page.turns?.[0];
         if (!next) throw new Error("Missing transcript page");
@@ -234,7 +233,7 @@
     void (async () => {
       let after = turn.after;
       while (after) {
-        const page = await readTranscript({ session, step, turn: turn.id, afterItem: after });
+        const page = await readTranscript({ session, turn: turn.id, afterItem: after });
         if (!page) return;
         const next = page.turns?.[0];
         if (!next || next.after === after) throw new Error("Transcript input cursor did not advance");
@@ -266,7 +265,7 @@
       let offset: number | undefined = 0, value = "";
       try {
         do {
-          const page = await readTranscript({ session, step, turn, item, part, offset });
+          const page = await readTranscript({ session, turn, item, part, offset });
           if (!page) return false;
           value += page.chunk ?? "";
           offset = page.nextOffset;
@@ -429,7 +428,7 @@
 {#if mediaIndex !== undefined}<MediaViewer room={store.room} {loadVisual} items={media} initial={mediaIndex} name={mediaName} root={mediaRoot} onclose={() => mediaIndex = undefined} onjump={jumpMedia} />{/if}
 
 <div class="thread-frame" bind:clientWidth={frameWidth}>
-{#if frameWidth >= 880 && !step && turns.length > 5}<TimelineMinimap turns={minimapTurns} current={currentTurn} onselect={(id) => scroller.querySelector<HTMLElement>(`article[data-turn="${CSS.escape(id)}"]`)?.scrollIntoView({ block: "start", behavior: "smooth" })} />{/if}
+{#if frameWidth >= 880 && turns.length > 5}<TimelineMinimap turns={minimapTurns} current={currentTurn} onselect={(id) => scroller.querySelector<HTMLElement>(`article[data-turn="${CSS.escape(id)}"]`)?.scrollIntoView({ block: "start", behavior: "smooth" })} />{/if}
 <div class="thread" bind:this={scroller} onscroll={scrolled}>
   <div class="body" bind:this={content} onclickcapture={() => { clicked = performance.now(); }}>
     {#if before && loaded}<div class="skeleton" aria-hidden="true"><i></i></div>{/if}
@@ -492,7 +491,7 @@
       </article>
     {/each}
     <!-- A box that failed or was lost ends the thread: the turn it held stopped there, and nothing runs until it is back. -->
-    {#if clearedAt && !step}<p class="cleared-divider" role="separator"><span>Conversation cleared · <time datetime={clearedAt} title={fullTime(clearedAt)}>{formatTime(clearedAt)}</time></span></p>{/if}
+    {#if clearedAt}<p class="cleared-divider" role="separator"><span>Conversation cleared · <time datetime={clearedAt} title={fullTime(clearedAt)}>{formatTime(clearedAt)}</time></span></p>{/if}
     {#if boxFailed}
       {@const row = boxRow(boxFailed.box, boxFailed.cause)}
       <div class="failure box-failed" role="status"><span class="slot"><Icon name="warning" size={16} /></span><span><strong>{row.label}</strong>{#if row.cause}{` · ${row.cause}`}{/if}</span>
@@ -516,7 +515,7 @@
       {#snippet slow()}<SlowSend at={post.at} />{/snippet}
       {@render ownerMessage(pendingKey(post.id), undefined, !post.failed && post.seq === undefined, body, post.failed ? unsent : post.seq === undefined ? slow : undefined)}
     {/each}
-    {#if loaded && !failed && quiet}<p class="muted empty">{step ? "The worker's transcript will appear here." : "The conversation will appear here."}</p>{/if}
+    {#if loaded && !failed && quiet}<p class="muted empty">The conversation will appear here.</p>{/if}
     {#if failed}<p class="muted" role="alert">The conversation did not load. <button class="retry" onclick={() => void load()}>Try again</button></p>{/if}
   </div>
   {#if !atBottom}<div class="latest-bar"><button class="latest" onclick={() => scroller.scrollTo({ top: scroller.scrollHeight, behavior: "smooth" })}>Jump to latest</button></div>{/if}

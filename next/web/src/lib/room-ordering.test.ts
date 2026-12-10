@@ -3,14 +3,15 @@ import assert from "node:assert/strict";
 import { RoomStore } from "./room.svelte.ts";
 import { stream, type EventConnection } from "./stream.ts";
 
-for (const failList of [false, true]) test(`snapshot-to-subscription gap, initial workflow list failure=${failList}`, async () => {
+for (const failList of [false, true]) test(`snapshot-to-subscription gap, initial run list failure=${failList}`, async () => {
   const original = globalThis.fetch;
   let feedRead = 0, dmRead = 2, listCalls = 0, serverReadAtSubscription = -1;
   const sources: EventConnection[] = [];
   const hellos: ((event: MessageEvent<string>) => void)[] = [];
   let reconnect = () => {};
   const session = () => ({ id: "s", name: "Agent", profile: "p", boxState: "ready", lastRead: dmRead, startedAt: "" });
-  const run = { run: "wf", room: "r", session: "crew", name: "Run", state: "done", profiles: [], steps: 0, failed: 0, started: "" };
+  const usage = { model: "", inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
+  const run = { run: "wr", room: "r", session: "s", name: "Run", profiles: [], version: 1, state: "done", queued: 0, running: 0, done: 1, failed: 0, usage, started: "" };
   globalThis.fetch = (async input => {
     const method = String(input).split("/").at(-1);
     let body: unknown = {};
@@ -41,8 +42,9 @@ for (const failList of [false, true]) test(`snapshot-to-subscription gap, initia
     hellos[0](new MessageEvent("hello", { data: '{"build":"b"}' }));
     await room.rereading; await room.waitingRead;
     await new Promise(resolve => setTimeout(resolve, 0));
-    assert.equal(room.workflows.size, 1, "failed initial list recovers without requiring a reconnect");
-    assert.equal(listCalls, failList ? 2 : 1, "healthy first hello does not repeat workflow.list");
+    // A failed list leaves the strip empty until the stream reconnects.
+    assert.equal(room.runs.size, failList ? 0 : 1);
+    assert.equal(listCalls, 1, "the first hello does not repeat workflow.list");
     assert.equal(room.readAt({ kind: "feed" }), 5);
     assert.equal(room.readAt({ kind: "dm", session: "s" }), 4);
     sources[0].onerror?.(new Event("error")); reconnect();
@@ -50,31 +52,10 @@ for (const failList of [false, true]) test(`snapshot-to-subscription gap, initia
     await room.rereading; await room.waitingRead;
     assert.equal(room.readAt({ kind: "feed" }), 5);
     assert.equal(room.readAt({ kind: "dm", session: "s" }), 4);
-    assert.equal(room.workflows.size, 1);
+    assert.equal(room.runs.size, 1);
+    assert.equal(listCalls, 2);
     room.close(); const calls = listCalls;
     hellos[1](new MessageEvent("hello", { data: '{"build":"b"}' }));
     await Promise.resolve(); assert.equal(listCalls, calls);
-  } finally { room.close(); globalThis.fetch = original; }
-});
-
-test("closing during a failed owning workflow read suppresses its recovery read", async () => {
-  const original = globalThis.fetch;
-  let listCalls = 0;
-  let reply!: (response: Response) => void;
-  let reading!: () => void;
-  const started = new Promise<void>(resolve => { reading = resolve; });
-  globalThis.fetch = (async input => {
-    const method = String(input).split("/").at(-1);
-    if (method === "workflow.list") {
-      listCalls++; reading();
-      return new Promise<Response>(resolve => { reply = resolve; });
-    }
-    return new Response(JSON.stringify(method === "session.list" ? { sessions: [], seq: 0 } : {}));
-  }) as typeof fetch;
-  const room = new RoomStore("r", () => { assert.fail("closed room must not subscribe"); });
-  try {
-    const opening = room.open(); await started;
-    room.close(); reply(new Response("unavailable", { status: 503 })); await opening;
-    assert.equal(listCalls, 1); assert.equal(room.workflows.size, 0);
   } finally { room.close(); globalThis.fetch = original; }
 });

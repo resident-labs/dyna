@@ -88,15 +88,15 @@ test("folds sessions, box, turns and pending operations", () => {
 test("a live v2 run from a list or read replaces the ended run an event stored only when reopened at a higher version", () => {
   const room = new RoomStore("r");
   const run = { run: "wr", room: "r", session: "s", name: "sweep", profiles: null, version: 1, queued: 0, running: 1, done: 0, failed: 0, usage, started: "" } as const;
-  room.apply(event(0, { type: "workflow2.changed", body: { run: { ...run, state: "done", running: 0, done: 1 } } }));
-  room.noteRun2({ ...run, state: "running" });
-  assert.equal(room.runs2.get("wr")?.state, "done");
-  room.noteRun2({ ...run, state: "running", run: "wr2" });
-  room.noteRun2({ ...run, state: "failed", run: "wr2" });
-  assert.equal(room.runs2.get("wr2")?.state, "failed");
+  room.apply(event(0, { type: "workflow.changed", body: { run: { ...run, state: "done", running: 0, done: 1 } } }));
+  room.noteRun({ ...run, state: "running" });
+  assert.equal(room.runs.get("wr")?.state, "done");
+  room.noteRun({ ...run, state: "running", run: "wr2" });
+  room.noteRun({ ...run, state: "failed", run: "wr2" });
+  assert.equal(room.runs.get("wr2")?.state, "failed");
   // Reopened with --continue while the stream was down: the list after the reconnect holds the next version.
-  room.noteRun2({ ...run, state: "running", version: 2 });
-  assert.deepEqual([room.runs2.get("wr")?.state, room.runs2.get("wr")?.version], ["running", 2]);
+  room.noteRun({ ...run, state: "running", version: 2 });
+  assert.deepEqual([room.runs.get("wr")?.state, room.runs.get("wr")?.version], ["running", 2]);
 });
 
 test("the waiting count holds pending owner-class operations from op.list and op events after the baseline", async () => {
@@ -650,89 +650,29 @@ test("a box that returns reads back the open turn session.list left out", async 
   } finally { server.restore(); }
 });
 
-test("step rows reach only the open run page, and the run's end and a new connection make it read again", async () => {
+test("a crew of the first workflows is an ordinary session, and their stored events apply harmlessly", async () => {
   const original = globalThis.fetch;
   const asked: string[] = [];
-  let hello: (reconnect?: boolean) => void = () => {};
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const method = String(input).split("/").at(-1) ?? "";
     asked.push(method);
-    const lists: Record<string, object> = { "session.list": { sessions: [{ id: "crew", name: "crew-1", parent: "", profile: "p", boxState: "ready", turn: "t", goal: "", startedAt: "", lastRead: 0 }], seq: 5 }, "room.list": { rooms: [] }, "workflow.list": { runs: [run] } };
+    const lists: Record<string, object> = { "session.list": { sessions: [{ id: "crew", name: "crew-1", parent: "", profile: "p", boxState: "ready", goal: "", startedAt: "", lastRead: 0 }], seq: 5 } };
     return new Response(JSON.stringify(lists[method] ?? {}));
   }) as typeof fetch;
   const usage = { model: "", inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
-  const run = { run: "wf", room: "r", session: "crew", name: "crew", profiles: ["p"], state: "running" as const, failed: 0, usage, started: "" };
   const step = { toolCalls: 0, key: "a", kind: "agent" as const, name: "a", state: "running" as const, usage, started: "" };
   try {
-    const store = new RoomStore("r", (_room, _after, _apply, _factory, _schedule, opened) => { hello = opened ?? (() => {}); return () => {}; });
+    const store = new RoomStore("r", () => () => {});
     await store.open();
-    assert.equal(store.workflows.get("crew")?.state, "running");
     const window = store.window({ kind: "feed" });
     await new Promise(done => setTimeout(done));
-    const seen: unknown[] = [], said: unknown[] = [];
-    const stop = store.watchRun("crew", row => seen.push(row), line => said.push(line));
-    // A crew stands for its run: it has no row, no status and no count among the sessions.
-    assert.deepEqual([store.sessions.has("crew"), store.members.length, store.statuses().has("crew"), store.counts.working], [true, 0, false, 0]);
+    store.apply(event(6, { type: "session.started", body: { session: "crew2", name: "crew-2", profile: "p", workflow: true } }));
+    assert.deepEqual(store.members.map(item => item.session), ["crew", "crew2"]);
     store.apply({ seq: 0, id: "s", at: "", from: { kind: "engine" }, type: "workflow.step_changed", body: { run: "wf", session: "crew", step, steps: 4, running: 1, failed: 1 } });
-    store.apply({ seq: 0, id: "o", at: "", from: { kind: "engine" }, type: "workflow.step_changed", body: { run: "wf2", session: "other", step, steps: 1, running: 1, failed: 0 } });
-    assert.deepEqual(seen, [step]);
-    assert.deepEqual([store.workflows.get("crew")?.steps, store.workflows.get("crew")?.running, store.workflows.get("crew")?.failed], [4, 1, 1]);
-    store.apply({ seq: 0, id: "l", at: "2026-01-01T00:01:00Z", from: { kind: "engine" }, type: "workflow.status_changed", body: { run: "wf", session: "crew", status: "Wave 3: 6 of 7 landed" } });
-    assert.deepEqual(said, [{ text: "Wave 3: 6 of 7 landed", at: "2026-01-01T00:01:00Z" }]);
-    assert.deepEqual([store.workflows.get("crew")?.status, store.workflows.get("crew")?.statusAt], ["Wave 3: 6 of 7 landed", "2026-01-01T00:01:00Z"]);
-    assert.equal(window.ordered.length, 0);
-    store.apply(event(6, { type: "workflow.ended", body: { run: "wf", session: "crew", name: "crew", state: "failed", failed: 2, failedSteps: ["a", "b"], usage } }));
-    assert.deepEqual(seen, [step, undefined]);
-    assert.equal(store.workflows.get("crew")?.state, "failed");
-    assert.equal(store.workflows.get("crew")?.running, 0);
-    // The run outlives its crew's close, so a closed crew's page keeps its place.
-    store.apply(event(7, { type: "session.closed", body: { session: "crew" } }));
-    assert.equal(store.workflows.has("crew"), true);
-    // A new crew has no row from its start, before workflow.list names its run.
-    store.apply(event(8, { type: "session.started", body: { session: "crew2", name: "crew-2", profile: "p", workflow: true } }));
-    store.apply(event(9, { type: "session.started", body: { session: "s2", name: "worker", profile: "p" } }));
-    assert.deepEqual(store.members.map(item => item.session), ["s2"]);
-    hello(); // Initial hello does not reread the open page.
-    assert.deepEqual(seen, [step, undefined]);
-    hello(true); // Reconnect repairs its status.
-    assert.deepEqual(seen, [step, undefined, undefined]);
-    stop();
-    store.apply({ seq: 0, id: "s2", at: "", from: { kind: "engine" }, type: "workflow.step_changed", body: { run: "wf", session: "crew", step, steps: 1, running: 1, failed: 0 } });
-    assert.equal(seen.length, 3);
-  } finally { globalThis.fetch = original; }
-});
-
-test("a run that ends keeps its place in the list with its end and its step count", async () => {
-  const original = globalThis.fetch;
-  const usage = { model: "", inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
-  globalThis.fetch = (async () => new Response(JSON.stringify({ run: { run: "wf", room: "r", session: "crew", name: "sweep", profiles: [], state: "running", failed: 0, usage, started: "2026-01-01T00:00:00Z" }, steps: [] }))) as typeof fetch;
-  try {
-    const store = new RoomStore("r", () => () => {});
-    await store.readWorkflow("crew");
-    store.apply({ seq: 5, id: "e", at: "2026-01-01T00:04:00Z", from: { kind: "engine" }, type: "workflow.ended", body: { run: "wf", session: "crew", name: "sweep", state: "done", steps: 12, failed: 2, usage } });
-    const { state, steps, failed, ended } = store.workflows.get("crew") ?? {};
-    assert.deepEqual({ state, steps, failed, ended }, { state: "done", steps: 12, failed: 2, ended: "2026-01-01T00:04:00Z" });
-  } finally { globalThis.fetch = original; }
-});
-
-test("a closed crew past the list asks for itself once, and a plain session stays a thread", async () => {
-  const original = globalThis.fetch;
-  const calls: string[] = [];
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    const method = String(input).split("/").at(-1) ?? "";
-    if (method !== "workflow.status") return new Response("{}");
-    const { session } = JSON.parse(String(init?.body)) as { session: string };
-    calls.push(session);
-    if (session === "plain") return new Response(JSON.stringify({ code: "not_found", message: "no" }), { status: 404 });
-    return new Response(JSON.stringify({ run: { run: "wf", room: "r", session, name: "old-run", profiles: [], state: "done", failed: 0, usage: {}, started: "" }, steps: [] }));
-  }) as typeof fetch;
-  try {
-    const store = new RoomStore("r", () => () => {});
-    await store.readWorkflow("plain");
-    await store.readWorkflow("plain");
-    await store.readWorkflow("old");
-    assert.deepEqual(calls, ["plain", "old"]);
-    assert.deepEqual([store.workflows.has("plain"), store.workflows.get("old")?.state, store.names.get("old")], [false, "done", "old-run"]);
+    store.apply({ seq: 0, id: "l", at: "", from: { kind: "engine" }, type: "workflow.status_changed", body: { run: "wf", session: "crew", status: "Wave 3" } });
+    store.apply(event(7, { type: "workflow.ended", body: { run: "wf", session: "crew", name: "sweep", state: "failed", failed: 2, usage } }));
+    assert.deepEqual(window.ordered.map(item => item.type), ["session.started", "workflow.ended"]);
+    assert.ok(asked.every(method => !method.startsWith("workflow1.")), "nothing asks the first workflows' methods");
   } finally { globalThis.fetch = original; }
 });
 

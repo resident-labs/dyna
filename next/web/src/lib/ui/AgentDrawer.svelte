@@ -4,7 +4,7 @@
   import type { TranscriptItem, TranscriptPart, Workflow2Node, Workflow2NodeResponse, Workflow2Run } from "../contract.gen.ts";
   import { deriveTimelineGroups } from "../timeline.ts";
   import { tokenDetail, tokens } from "../workflow.ts";
-  import { execResult, live, nodeWords, resultOf, span } from "../workflow2.ts";
+  import { execResult, live, nodeWords, resultOf, span } from "../workflow.ts";
   import AgentRead from "./AgentRead.svelte";
   import Icon from "./Icon.svelte";
   import Markdown from "./Markdown.svelte";
@@ -24,7 +24,7 @@
     const { run: id, key, state } = node;
     void state;
     detailFailed = false;
-    call("workflow2.node", { run: id, key }).then(answer => { if (node.key === key) detail = answer; }, () => { if (node.key === key) detailFailed = true; });
+    call("workflow.node", { run: id, key }).then(answer => { if (node.key === key) detail = answer; }, () => { if (node.key === key) detailFailed = true; });
   });
   let exec = $derived(node.kind === "exec");
   let output = $derived(exec ? execResult(detail?.result) : undefined);
@@ -46,7 +46,7 @@
     if (!message || busy) return;
     busy = true; problem = ""; sent = "";
     try {
-      await call("workflow2.steer", { run: run.run, node: running ? node.key : node.name, text: message });
+      await call("workflow.steer", { run: run.run, node: running ? node.key : node.name, text: message });
       text = ""; sent = message;
     } catch (error) { problem = error instanceof APIError ? error.detail.message : "Your message did not reach the engine. Try again."; }
     finally { busy = false; }
@@ -54,7 +54,7 @@
   let stopping = $state(false);
   async function stop() {
     stopping = true; problem = "";
-    await call("workflow2.stop", { run: run.run, node: node.key }).catch((error: unknown) => { problem = error instanceof APIError ? error.detail.message : "The stop did not reach the engine. Try again."; });
+    await call("workflow.stop", { run: run.run, node: node.key }).catch((error: unknown) => { problem = error instanceof APIError ? error.detail.message : "The stop did not reach the engine. Try again."; });
     stopping = false;
   }
   $effect(() => { if (!running && node.state !== "queued") stopping = false; });

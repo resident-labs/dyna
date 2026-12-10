@@ -8,7 +8,7 @@
   import PostData from "./PostData.svelte";
   import PostAttachments from "./PostAttachments.svelte";
   import PostTarget from "./PostTarget.svelte";
-  import { graphPath } from "../workflow2.ts";
+  import { graphPath } from "../workflow.ts";
   import { visibleAttachments, clock, formatTime, fullTime, type Row } from "../feed.ts";
   import type { Attachment, EventID, VisualCard } from "../contract.gen.ts";
   import { hue } from "../identity.ts";
