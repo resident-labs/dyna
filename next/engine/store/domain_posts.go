@@ -204,7 +204,7 @@ func (s *Store) PostOnce(ctx context.Context, event contract.Event, deliveries [
 				return err
 			}
 			if event.From.Kind != contract.PrincipalSession || parent.Valid || sourceRoom == event.Room || len(deliveries) != 1 || deliveries[0].To.Session != target || deliveries[0].To.Kind != contract.PrincipalSession || deliveries[0].Surface != contract.SurfaceFeed || deliveries[0].Reply.Kind != contract.ReplyPost || len(post.Mentions) != 1 || post.Mentions[0] != deliveries[0].To || post.Home.Kind != contract.ConversationFeed || post.Home.Session != "" || post.ReplyTo != "" || len(post.Attachments) != 0 || strings.TrimSpace(post.Text) == "" || visualUpdate != "" || visualReply != "" {
-				return &ChainError{Message: "cross-room posts may only address another room's root in its feed"}
+				return &ChainError{Message: "only a room's root posts to another room, and only to that room's root in its feed"}
 			}
 			var targetName contract.RoomName
 			if err := tx.QueryRowContext(ctx, "SELECT name FROM rooms WHERE id=? AND state='open'", event.Room).Scan(&targetName); err != nil {
