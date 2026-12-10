@@ -25,7 +25,7 @@ func (m *missingMount) Start(context.Context, contract.BoxID) error {
 	m.starts++
 	return box.MissingMount{Text: missingMountText}
 }
-func (*missingMount) CurrentImage(context.Context, contract.SessionID, contract.HostName) (box.Image, error) {
+func (*missingMount) CurrentImage(context.Context, contract.SessionID, contract.HostName, string) (box.Image, error) {
 	return box.Image{Tag: "image"}, nil
 }
 

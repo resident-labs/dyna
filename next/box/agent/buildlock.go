@@ -15,10 +15,10 @@ import (
 	"time"
 )
 
-//go:embed crew_build.sh
+//go:embed buildlock.sh
 var buildShim string
 
-// buildTools are the commands a crew's box puts behind the build lock.
+// buildTools are the commands the build lock covers.
 var buildTools = []string{"cargo", "go", "npm", "npx", "pnpm", "yarn", "bun", "make", "ninja", "cmake", "gradle", "mvn", "bazel"}
 
 // buildLockHold is how long a command may keep others waiting. A server started with npm run dev looks like a build, and a

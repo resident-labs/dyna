@@ -96,8 +96,17 @@ func checkRecipe(recipe, variable string) error {
 
 // Store keeps each room's images in folders beside its instructions.
 type Store struct {
-	Layout box.Layout
-	mu     sync.RWMutex
+	Layout  box.Layout
+	mu      sync.RWMutex
+	changed map[contract.RoomID]bool // rooms whose images an agent or the owner saved or removed since the engine started
+}
+
+// ChangedHere says whether the room's images were saved or removed since the engine started. A box whose own image is still on
+// its host then does not keep it, so a refresh after a save or a remove comes up on the room's images as they are now.
+func (s *Store) ChangedHere(room contract.RoomID) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.changed[room]
 }
 
 // scan reads an image folder: its content id, file count and size. The id hashes sorted paths, execute bits and contents.
@@ -177,7 +186,16 @@ func recoverSaves(dir string) error {
 // Save puts a folder's archive in place of the room's image of that name. It checks the name, the Containerfile's base and
 // box-needs first, and keeps the old image when any of it fails.
 func (s *Store) Save(room contract.RoomID, name string, archive []byte) (contract.RoomImage, error) {
-	return s.save(room, name, archive, true)
+	image, err := s.save(room, name, archive, true)
+	if err == nil {
+		s.mu.Lock()
+		if s.changed == nil {
+			s.changed = make(map[contract.RoomID]bool)
+		}
+		s.changed[room] = true
+		s.mu.Unlock()
+	}
+	return image, err
 }
 
 // save is Save, and with check false it leaves the Containerfile unchecked, as migration does for a file that has built so far.
@@ -332,7 +350,14 @@ func (s *Store) Remove(room contract.RoomID, name string) error {
 	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
 		return ErrMissing
 	}
-	return os.RemoveAll(dir)
+	if err := os.RemoveAll(dir); err != nil {
+		return err
+	}
+	if s.changed == nil {
+		s.changed = make(map[contract.RoomID]bool)
+	}
+	s.changed[room] = true
+	return nil
 }
 
 // ErrImageChoice is a room with several box images and nothing to say which. A compose file chooses one with build.

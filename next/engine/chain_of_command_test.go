@@ -49,7 +49,7 @@ func TestMentionOutsideChainIsRefused(t *testing.T) {
 	posts := func() int { return countRows(t, s, ctx, "SELECT COUNT(*) FROM events WHERE type='post.created'") }
 	deliveries := func() int { return countRows(t, s, ctx, "SELECT COUNT(*) FROM deliveries") }
 	beforePosts, beforeDeliveries := posts(), deliveries()
-	kidLine := "you can message your parent (worker) and sessions under it; your parent passes anything else on."
+	kidLine := "you can message your parent (worker), your siblings and your own children, and everyone below them; your parent passes anything else on."
 	for _, c := range []struct {
 		from    contract.SessionID
 		beside  string // a mention in reach

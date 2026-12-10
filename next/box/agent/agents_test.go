@@ -90,7 +90,7 @@ func TestAnInBoxAgentReadsTheParentsFilesAndOnlyReads(t *testing.T) {
 	agents := NewAgents(context.Background(), AgentsConfig{
 		Engine: engine, Transcript: NewTranscript(&transcriptEngine{}, sessions), Sessions: sessions,
 		Open: func(ctx context.Context, turn contract.AgentTurn, dir string, toolCall func()) (agentSession, error) {
-			return openAgent(ctx, agentDir, work, "core", models, nil, turn, dir, toolCall)
+			return openAgent(ctx, agentDir, work, "core", models, nil, nil, turn, dir, toolCall)
 		},
 	})
 	turn := contract.AgentTurn{ID: "call_1", Name: "advisor", Tools: contract.AgentReadOnlyTools, Persist: true, Instructions: "You advise.", Prompt: "what is in uncommitted.txt?", Turn: "turn_a", Delivery: 1,
@@ -132,6 +132,7 @@ type fakeAgent struct {
 	toolCall  func()
 	before    func(context.Context) error
 	obey      bool // answers when told to
+	stopAfter int  // when set, answers after this many tool calls
 	mu        sync.Mutex
 	steers    []string
 	aborted   chan struct{}
@@ -148,8 +149,14 @@ func (f *fakeAgent) Start(ctx context.Context, _ contract.TurnID, _ []contract.T
 		}
 		return contract.TurnEnded{Outcome: contract.TurnCompleted, Final: "held"}, nil
 	}
-	for {
+	for calls := 1; ; calls++ {
 		f.toolCall()
+		if f.stopAfter > 0 && calls >= f.stopAfter {
+			return contract.TurnEnded{Outcome: contract.TurnCompleted, Final: "done"}, nil
+		}
+		if f.before == nil {
+			continue
+		}
 		if err := f.before(ctx); err != nil {
 			return contract.TurnEnded{Outcome: contract.TurnFailed, Error: err.Error(), Final: "partial text"}, nil
 		}
@@ -284,7 +291,7 @@ func TestStoppingAStreamingAgentKeepsItsPartialAnswer(t *testing.T) {
 	agents := NewAgents(context.Background(), AgentsConfig{
 		Engine: engine, Transcript: NewTranscript(&transcriptEngine{}, sessions), Sessions: sessions,
 		Open: func(ctx context.Context, turn contract.AgentTurn, dir string, toolCall func()) (agentSession, error) {
-			return openAgent(ctx, agentDir, t.TempDir(), "core", models, nil, turn, dir, toolCall)
+			return openAgent(ctx, agentDir, t.TempDir(), "core", models, nil, nil, turn, dir, toolCall)
 		},
 	})
 	agents.Turn(contract.AgentTurn{ID: "call_1", Name: "advisor", Tools: contract.AgentReadOnlyTools, Prompt: "hi", Turn: "turn_a", Delivery: 1,

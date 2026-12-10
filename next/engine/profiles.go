@@ -191,17 +191,16 @@ func (s *Service) ProfileList(ctx context.Context, who contract.Principal, _ con
 // AllowedModels returns the models a session may call: its profile's, and the ones its last turns ran on. A session
 // that changed profile needs the old model until it has moved: its running turn keeps that model, and its next turn
 // compacts on it. The old model stays reachable after its profile is removed. A crew may also call every model of its
-// script's profiles, and the second result says the session is one.
-func (s *Service) AllowedModels(ctx context.Context, session store.Session) ([]string, bool, error) {
+// script's profiles.
+func (s *Service) AllowedModels(ctx context.Context, session store.Session) ([]string, error) {
 	_, allowed, err := s.profiles.Model(session.Profile)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	run, err := s.store.SessionWorkflow(ctx, session.ID)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		return nil, false, err
+		return nil, err
 	}
-	crew := err == nil
 	for _, name := range run.Profiles {
 		// A profile removed during a run has no models left, so its workers fail like any refused call.
 		if _, models, err := s.profiles.Model(name); err == nil {
@@ -211,7 +210,7 @@ func (s *Service) AllowedModels(ctx context.Context, session store.Session) ([]s
 	// The agents of the session's workflows v2 runs run in its box and call the models of their runs' profiles.
 	names, err := s.store.LiveWorkflow2Profiles(ctx, session.ID)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	for _, name := range names {
 		if _, models, err := s.profiles.Model(name); err == nil {
@@ -222,7 +221,7 @@ func (s *Service) AllowedModels(ctx context.Context, session store.Session) ([]s
 	if session.Root {
 		advisor, err := s.store.RoomAdvisorProfile(ctx, session.Room)
 		if err != nil {
-			return nil, false, err
+			return nil, err
 		}
 		if advisor != "" {
 			if _, models, err := s.profiles.Model(advisor); err == nil {
@@ -232,9 +231,9 @@ func (s *Service) AllowedModels(ctx context.Context, session store.Session) ([]s
 	}
 	recent, err := s.store.RecentTurnModels(ctx, session.ID)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	return append(allowed, recent...), crew, nil
+	return append(allowed, recent...), nil
 }
 
 func (p *ProfileConfig) CompactionTokens(name contract.ProfileName) int {

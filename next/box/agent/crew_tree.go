@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
@@ -36,25 +35,17 @@ type treeResult struct {
 // treeDir is a step's folder, beside the main tree so that git status there never sees it.
 func (c *Crew) treeDir(name string) string { return c.config.Workdir + ".worktrees/" + name }
 
-// addTree gives a step a new tree, and clears what a lost attempt at it left.
-func (c *Crew) addTree(ctx context.Context, dir string, args ...string) error {
+// addTree gives a step a new tree, on branch or detached, and clears what a lost attempt at it left.
+func (c *Crew) addTree(ctx context.Context, dir, branch, base string) error {
 	c.repo.Lock()
 	defer c.repo.Unlock()
-	c.dropTree(ctx, dir)
-	_, err := runGit(ctx, c.config.Workdir, "", append([]string{"worktree", "add"}, args...)...)
-	return err
-}
-
-func (c *Crew) dropTree(ctx context.Context, dir string) {
-	_, _ = runGit(ctx, c.config.Workdir, "", "worktree", "remove", "--force", dir)
-	_ = os.RemoveAll(dir)
-	_, _ = runGit(ctx, c.config.Workdir, "", "worktree", "prune")
+	return addWorktree(ctx, c.config.Workdir, dir, branch, base)
 }
 
 func (c *Crew) removeTree(ctx context.Context, dir string) {
 	c.repo.Lock()
 	defer c.repo.Unlock()
-	c.dropTree(context.WithoutCancel(ctx), dir)
+	dropWorktree(context.WithoutCancel(ctx), c.config.Workdir, dir)
 }
 
 // treeWorker runs a worker in its own tree and saves any new commits before storing the step.
@@ -64,7 +55,7 @@ func (c *Crew) treeWorker(ctx context.Context, key, name string, profile contrac
 		return stepOutcome{reason: "worktree: true needs a repository, and this run has none"}
 	}
 	dir, branch := c.treeDir(key[:12]), c.config.Branch+"-"+key[:12]
-	if err := c.addTree(ctx, dir, "-B", branch, dir, c.config.Base); err != nil {
+	if err := c.addTree(ctx, dir, branch, c.config.Base); err != nil {
 		return stepOutcome{reason: err.Error()}
 	}
 	defer c.removeTree(ctx, dir)
@@ -90,20 +81,7 @@ func (c *Crew) treeWorker(ctx context.Context, key, name string, profile contrac
 
 // saveTree commits what a worker left and pushes its branch if it ends at a commit other than the run base.
 func (c *Crew) saveTree(ctx context.Context, dir, name, branch string) (string, []string, error) {
-	git := func(args ...string) (string, error) { return runGit(ctx, dir, "", args...) }
-	if _, err := git("add", "-A"); err != nil {
-		return "", nil, err
-	}
-	status, err := git("status", "--porcelain")
-	if err != nil {
-		return "", nil, err
-	}
-	if status != "" {
-		if _, err := git("commit", "--no-verify", "-m", name); err != nil {
-			return "", nil, err
-		}
-	}
-	commit, err := git("rev-parse", "HEAD")
+	commit, files, err := commitLeftovers(ctx, dir, c.config.Base, name)
 	if err != nil {
 		return "", nil, err
 	}
@@ -120,18 +98,10 @@ func (c *Crew) saveTree(ctx context.Context, dir, name, branch string) (string, 
 				return "", nil, err
 			}
 		}
-		return commit, []string{}, nil
-	}
-	changed, err := git("diff", "--name-only", "--no-renames", "-z", c.config.Base, commit)
-	if err != nil {
-		return "", nil, err
+		return commit, files, nil
 	}
 	if err := c.push(ctx, dir, commit, branch); err != nil {
 		return "", nil, err
-	}
-	files := strings.FieldsFunc(changed, func(r rune) bool { return r == 0 })
-	if files == nil {
-		files = []string{}
 	}
 	return commit, files, nil
 }
@@ -253,7 +223,7 @@ func (c *Crew) merge(ctx context.Context, key string, entries []mergeEntry, opts
 		return stepOutcome{reason: "merge needs a repository, and this run has none"}
 	}
 	dir := c.treeDir("merge-" + key[:12])
-	if err := c.addTree(ctx, dir, "--detach", dir, base); err != nil {
+	if err := c.addTree(ctx, dir, "", base); err != nil {
 		return stepOutcome{reason: err.Error()}
 	}
 	defer c.removeTree(ctx, dir)
