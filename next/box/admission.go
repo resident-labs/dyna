@@ -173,9 +173,10 @@ func Admit(hosts []Host, boxes []Box, request Box, only ...string) Placement {
 			continue
 		}
 		// A box whose container is here can wake on a host it alone outgrows, since it can go nowhere else; the measured backstop
-		// above still holds. Any other box larger than the host's memory after services waits, whatever the scale allows.
+		// above still holds. Any other session box larger than the host's memory after services waits, whatever the scale allows; runners keep to their
+		// CI scale.
 		alone := existing != nil && existing.Image != "" && load.HeldMemory == 0
-		if !alone && (load.HeldMemory+request.Size.MemBytes > load.MemoryCap || request.Size.MemBytes > load.MemoryBudget) || request.Image == RunnerImage && load.RunnerMemory+request.Size.MemBytes > load.RunnerMemoryCap {
+		if !alone && (load.HeldMemory+request.Size.MemBytes > load.MemoryCap || request.Image != RunnerImage && request.Size.MemBytes > load.MemoryBudget) || request.Image == RunnerImage && load.RunnerMemory+request.Size.MemBytes > load.RunnerMemoryCap {
 			reason = PendingMemory
 			continue
 		}

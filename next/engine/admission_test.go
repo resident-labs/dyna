@@ -128,3 +128,23 @@ func TestHostListReservationsAndFreeDisk(t *testing.T) {
 		}
 	}
 }
+
+// ovh-rise5, 2026-12-10: host list showed 100 of 122 GiB reserved while a medium box waited for memory, because admission
+// counted the host's CI runners and host list did not. Both now count them, and say how much the runners hold.
+func TestHostListCountsCIRunners(t *testing.T) {
+	r := newGoalRig(t)
+	runners := &fakeRunners{}
+	for i := range 3 {
+		runners.placed = append(runners.placed, box.Box{ID: contract.BoxID(fmt.Sprintf("runner-%d", i)), Host: "host", Image: box.RunnerImage, State: contract.BoxReady, Size: contract.BoxSize{CPUs: 8, MemBytes: 16 * box.GiB}})
+	}
+	r.s.reconciler.SetRunners(runners)
+	list, p := r.s.HostList(r.ctx, ownerCaller, contract.HostListRequest{})
+	if p != nil {
+		t.Fatal(p)
+	}
+	for _, h := range list.Hosts {
+		if h.Name == "host" && (h.Reservations == nil || h.Reservations.RunnerMemory != 48*box.GiB || h.Reservations.Memory < 48*box.GiB) {
+			t.Fatalf("runners not counted: %+v", h.Reservations)
+		}
+	}
+}
