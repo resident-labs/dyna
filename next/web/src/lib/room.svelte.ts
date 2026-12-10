@@ -6,6 +6,7 @@ import { pendingReason, type PendingReason } from "./event.ts";
 import { boxFailures, countOf, statusOf, turnFailures, type BoxFailure, type Counts, type Status } from "./status.ts";
 import { prKey } from "./feed.ts";
 import { startLabel } from "./start.ts";
+import { live } from "./workflow2.ts";
 import type { BoxStartStatus } from "./contract.gen.ts";
 import type { ActivityKind, BoxState, ToolFinished, Conversation, FailureCause, Decision, Event, Goal, OpRequested, OpResult, OpState, PrSummary, Question, SessionStarted, SessionWaiting, WorkflowInfo, WorkflowStatusLine, WorkflowStep, Workflow2Item, Workflow2Node, Workflow2Run } from "./contract.gen.ts";
 
@@ -332,11 +333,16 @@ export class RoomStore {
   private async readRuns2(): Promise<void> {
     const list = await call("workflow2.list", { room: this.room }).catch(() => undefined);
     if (!list || this.closed) return;
-    for (const run of list.runs ?? []) this.runs2.set(run.run, run);
+    for (const run of list.runs ?? []) this.noteRun2(run);
   }
 
-  // A run the list did not hold, such as one opened by its link: the graph's read adds it, so the strip knows it too.
-  noteRun2(run: Workflow2Run): void { this.runs2.set(run.run, run); }
+  // A run the list did not hold, such as one opened by its link: the graph's read adds it, so the strip knows it too. A read
+  // can start before the run's end arrives as an event, so a live row never replaces an ended one: ended is final.
+  noteRun2(run: Workflow2Run): void {
+    const stored = this.runs2.get(run.run);
+    if (stored && !live(stored) && live(run)) return;
+    this.runs2.set(run.run, run);
+  }
 
   watchGraph(run: string, watcher: { name: () => string | undefined; node: (node?: Workflow2Node) => void; item: (item: Workflow2Item) => void }): () => void {
     this.graphs.set(run, watcher);

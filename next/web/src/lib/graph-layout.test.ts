@@ -97,6 +97,18 @@ test("an inbox run counts items its nodes name but the read did not return as ea
   assert.deepEqual(layout.nodes.map(p => p.key), ["new"]);
 });
 
+test("two items with one key, a PR pushed twice, are two chains on their own rows", () => {
+  const layout = layoutGraph([
+    node("review-1", "Review", "acme/api#58", "wi_1"), node("review-2", "Review", "acme/api#58", "wi_2"),
+    node("fix-1", "Fix", "acme/api#58", "wi_1"), node("fix-2", "Fix", "acme/api#58", "wi_2"),
+  ], { items: [{ id: "wi_2" }, { id: "wi_1" }] });
+  assert.deepEqual(pairs(layout), [`${INBOX}>review-1`, `${INBOX}>review-2`, "review-1>fix-1", "review-2>fix-2"].sort());
+  const placed = at(layout);
+  assert.equal(placed.get("review-1")!.y, placed.get("fix-1")!.y);
+  assert.equal(placed.get("review-2")!.y, placed.get("fix-2")!.y);
+  assert.notEqual(placed.get("review-1")!.y, placed.get("review-2")!.y);
+});
+
 test("an empty run has nothing to draw", () => {
   const layout = layoutGraph([]);
   assert.deepEqual([layout.nodes.length, layout.edges.length], [0, 0]);

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, tick, untrack } from "svelte";
-  import { call } from "../client.ts";
+  import { APIError, call } from "../client.ts";
   import type { Workflow2Item, Workflow2Node, Workflow2Run } from "../contract.gen.ts";
   import type { RoomStore } from "../room.svelte.ts";
   import { INBOX, ITEMS_SHOWN, NODE_H, NODE_W, fitView, layoutGraph, zoomAt } from "../graph-layout.ts";
@@ -48,13 +48,13 @@
   let ended = $derived(!!info && !live(info));
   $effect(() => { if (ended && untrack(() => read && live(read))) void load(); });
 
-  // Everything that counts up shares one second. Tool calls and activity change between node events, so a live run reads again
-  // every 5 s, never two reads at once.
+  // Everything that counts up shares one second. Node events carry the progress, so a live run reads again only every 30 s as
+  // a backstop, and once after the stream reconnects; never two reads at once.
   let now = $state(untrack(() => clock()));
   $effect(() => {
     if (!info || !live(info)) return;
     const timer = setInterval(() => { now = clock(); }, 1000);
-    const poll = setInterval(() => void load(), 5000);
+    const poll = setInterval(() => void load(), 30_000);
     return () => { clearInterval(timer); clearInterval(poll); };
   });
 
@@ -184,7 +184,7 @@
   async function stop() {
     if (!info) return;
     stopping = true; problem = "";
-    await call("workflow2.stop", { run: info.run }).catch(() => { problem = "The stop did not reach the engine. Try again."; });
+    await call("workflow2.stop", { run: info.run }).catch((error: unknown) => { problem = error instanceof APIError ? error.detail.message : "The stop did not reach the engine. Try again."; });
     stopping = false;
   }
   // An inbox run takes items from here.
@@ -195,7 +195,7 @@
     if (!info || !text || sending) return;
     sending = true; problem = ""; sent = "";
     try { await call("workflow2.send", { room: info.room, name: info.name, text }); item = ""; sent = text; }
-    catch { problem = "The item was not sent. Try again."; }
+    catch (error) { problem = error instanceof APIError ? error.detail.message : "The item did not reach the engine. Try again."; }
     finally { sending = false; }
   }
   let showResult = $state(false);

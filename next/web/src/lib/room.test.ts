@@ -85,6 +85,17 @@ test("folds sessions, box, turns and pending operations", () => {
   assert.equal(room.sessions.get("p")?.profile, "deep");
 });
 
+test("a live v2 run from a list or read never replaces the ended run an event stored", () => {
+  const room = new RoomStore("r");
+  const run = { run: "wr", room: "r", session: "s", name: "sweep", profiles: null, version: 1, queued: 0, running: 1, done: 0, failed: 0, usage, started: "" } as const;
+  room.apply(event(0, { type: "workflow2.changed", body: { run: { ...run, state: "done", running: 0, done: 1 } } }));
+  room.noteRun2({ ...run, state: "running" });
+  assert.equal(room.runs2.get("wr")?.state, "done");
+  room.noteRun2({ ...run, state: "running", run: "wr2" });
+  room.noteRun2({ ...run, state: "failed", run: "wr2" });
+  assert.equal(room.runs2.get("wr2")?.state, "failed");
+});
+
 test("the waiting count holds pending owner-class operations from op.list and op events after the baseline", async () => {
   const card = { title: "asks to open a pull request", target: { kind: "repo", name: "web" } } as const;
   const listed = { id: "a", kind: "pr.open", room: "r", by: { kind: "session", session: "s" }, class: "owner", card, args: { title: "", body: "", base: "main", draft: false },

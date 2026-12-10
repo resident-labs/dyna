@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick, untrack } from "svelte";
-  import { call } from "../client.ts";
+  import { APIError, call } from "../client.ts";
   import type { TranscriptItem, TranscriptPart, Workflow2Node, Workflow2NodeResponse, Workflow2Run } from "../contract.gen.ts";
   import { deriveTimelineGroups } from "../timeline.ts";
   import { tokenDetail, tokens } from "../workflow.ts";
@@ -48,13 +48,13 @@
     try {
       await call("workflow2.steer", { run: run.run, node: running ? node.key : node.name, text: message });
       text = ""; sent = message;
-    } catch { problem = "Your message was not sent. Try again."; }
+    } catch (error) { problem = error instanceof APIError ? error.detail.message : "Your message did not reach the engine. Try again."; }
     finally { busy = false; }
   }
   let stopping = $state(false);
   async function stop() {
     stopping = true; problem = "";
-    await call("workflow2.stop", { run: run.run, node: node.key }).catch(() => { problem = "The stop did not reach the engine. Try again."; });
+    await call("workflow2.stop", { run: run.run, node: node.key }).catch((error: unknown) => { problem = error instanceof APIError ? error.detail.message : "The stop did not reach the engine. Try again."; });
     stopping = false;
   }
   $effect(() => { if (!running && node.state !== "queued") stopping = false; });

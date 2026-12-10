@@ -2,7 +2,7 @@
 // Columns are phases in the order they first ran, and rows are lanes in the order they first ran. Columns that share a lane share
 // their rows, so an item's chain through a pipeline stays on one line even while later stages are half full; a column that shares
 // no lane with another is centred on its own. A lane-less node sits centred in its column, below any laned ones. A lane with two
-// nodes in one column (a retry, a named agent's next turn) takes two rows.
+// nodes in one column (a retry, a named agent's next turn) takes two rows. In an inbox run a lane belongs to its item.
 //
 // Edges: a node takes edges from the previous column's nodes in its lane, or from all of them when it has no lane or none
 // share it. That yields chains, fan-outs, fan-ins and per-item pipelines. Many nodes taking edges from all of a many-node column
@@ -36,6 +36,8 @@ export function layoutGraph(all: readonly LayoutNode[], inbox?: { items: readonl
     earlier = left.size;
     nodes = sorted.filter(node => !node.item || shown.has(node.item));
   }
+  // An item's lane is its own: two items with one key (a PR pushed twice) are two chains, never one lane with crossed edges.
+  nodes = nodes.map(node => node.item && node.lane ? { ...node, lane: `${node.item}\u0000${node.lane}` } : node);
 
   // Columns in order of first appearance; the inbox, when there is one, is column 0.
   const phases = [...new Set(nodes.map(node => node.phase ?? ""))];
