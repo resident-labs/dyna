@@ -35,7 +35,7 @@
   .node.selected { border-color: var(--focus); box-shadow: 0 0 0 1px var(--focus); }
   .node[data-state="running"] { border-color: color-mix(in oklab, var(--success) 45%, transparent); }
   .node[data-state="failed"] { border-color: color-mix(in oklab, var(--danger) 45%, transparent); }
-  .node[data-state="queued"] { opacity: 0.55; border-style: dashed; }
+  .node[data-state="queued"] { opacity: 0.7; border-style: dashed; border-color: var(--firm); }
   .node[data-state="stopped"] .label { color: var(--muted); }
   .node.exec { background: var(--sidebar); }
   .node.exec .label { font-family: var(--mono); font-size: 12px; font-weight: 500; }

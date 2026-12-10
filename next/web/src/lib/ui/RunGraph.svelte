@@ -66,15 +66,20 @@
   let view = $state({ scale: 1, x: 0, y: 0 });
   let moved = $state(false);
   const fit = () => { view = fitView(layout.bounds, { width, height: height }); };
-  // Fit on open and as the run grows, until the viewer pans or zooms. A phone that would show a big run as specks opens at a
-  // readable 30% on its first columns instead; Fit still shows it whole.
-  const PHONE_SCALE = 0.3;
+  // Fit on open and as the run grows, until the viewer pans or zooms. A run too big to read fitted opens at a readable 60%
+  // instead, on its running nodes, or on its first column once nothing runs; Fit still shows it whole.
+  const READABLE = 0.6;
   $effect(() => {
     void layout;
     if (!width || !height || moved) return;
     untrack(() => {
       fit();
-      if (width <= 640 && view.scale < PHONE_SCALE) view = { scale: PHONE_SCALE, x: 16 - layout.bounds.x * PHONE_SCALE, y: height / 2 - (layout.bounds.y + layout.bounds.height / 2) * PHONE_SCALE };
+      if (view.scale >= READABLE) return;
+      const live = layout.nodes.filter(p => byKey.get(p.key)?.state === "running");
+      const first = live.length ? Math.min(...live.map(p => p.x)) : layout.bounds.x;
+      const ys = live.length ? live.map(p => p.y + NODE_H / 2) : [layout.bounds.y + layout.bounds.height / 2];
+      const middle = (Math.min(...ys) + Math.max(...ys)) / 2;
+      view = { scale: READABLE, x: (live.length ? width / 3 : 24) - first * READABLE, y: height / 2 - middle * READABLE };
     });
   });
   function zoom(factor: number, at = { x: width / 2, y: height / 2 }) { moved = true; view = zoomAt(view, factor, at); }
@@ -217,7 +222,7 @@
           {#if info.state === "running"}<WorkingDot /><span class="state working">Running</span>{:else if words.tone}<StatusPill tone={words.tone} label={words.word} />{:else}<span class="state">{words.word}{info.inbox && info.state === "idle" ? " · inbox empty" : ""}</span>{/if}</div>
         {#if info.status || info.description}<p class="line" class:said={!!info.status} title={info.status || info.description}>{info.status || info.description}</p>{/if}
       </div>
-      <p class="facts">{#if info.inbox && info.waiting}<span>{info.waiting} waiting</span>{/if}{#each counts as part (part)}<span>{part}</span>{/each}
+      <p class="facts">{#if info.inbox && info.waiting}<span>{info.waiting} waiting</span>{/if}{#each counts as part (part)}<span class:failed={part.endsWith(" failed")}>{part}</span>{/each}
         {#if tokens(info.usage)}<span title={tokenDetail(info.usage)}>{tokens(info.usage)} tokens</span>{/if}<span title="Elapsed">{span(info.started, info.ended, now)}</span></p>
       {#if operate && live(info)}<button type="button" class="btn stop" disabled={stopping} onclick={stop}><Icon name="stop" size={14} />{stopping ? "Stopping…" : "Stop"}</button>{/if}
     {:else}<div class="title"><h1>{failed ? "Workflow" : ""}</h1></div>{/if}
@@ -235,7 +240,9 @@
         </form>
       {/if}
       {#if outcome && info.state === "failed" && "text" in outcome}
-        <div class="failure"><span class="slot"><Icon name="warning" size={16} /></span><p>{outcome.text}</p></div>
+        {@const [head, ...rest] = outcome.text.trim().split("\n")}
+        <div class="failure"><span class="slot"><Icon name="warning" size={16} /></span><div class="why"><p>{head.replace(/^(Error: )?(exec failed: )?/, "")}</p>
+          {#if rest.some(line => line.trim())}<details><summary>Details</summary><pre>{rest.map(line => line.trim()).filter(Boolean).join("\n")}</pre></details>{/if}</div></div>
       {:else if outcome}
         <div class="result">
           <button type="button" class="fold" aria-expanded={showResult} onclick={() => { showResult = !showResult; }}><Icon name="chevron" size={12} />Result
@@ -252,7 +259,7 @@
     <div class="viewport" class:dragging bind:this={viewport} bind:clientWidth={width} bind:clientHeight={height} {@attach wheel}
       onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={up} onclickcapture={swallow}
       style:background-position="{view.x}px {view.y}px" style:background-size="{grid}px {grid}px">
-      <div class="layer" style:transform="translate({view.x}px, {view.y}px) scale({view.scale})">
+      <div class="layer" class:far={view.scale < 0.3} style:transform="translate({view.x}px, {view.y}px) scale({view.scale})">
         <svg class="edges" style:left="{layout.bounds.x}px" style:top="{layout.bounds.y}px" width={layout.bounds.width} height={layout.bounds.height}
           viewBox="{layout.bounds.x} {layout.bounds.y} {layout.bounds.width} {layout.bounds.height}" aria-hidden="true">
           {#each layout.edges as edge (edge.from + ">" + edge.to)}
@@ -304,7 +311,9 @@
   .facts { flex: none; display: flex; gap: 12px; margin: 0; color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
   .stop { gap: 6px; }
   .stop :global(svg) { fill: currentColor; }
-  @media (max-width: 760px) { .facts { display: none; } }
+  .facts .failed { color: var(--danger); }
+  /* A narrow header wraps its facts onto a line of their own. */
+  @media (max-width: 760px) { .top { flex-wrap: wrap; } .title { flex-basis: calc(100% - 140px); } .facts { order: 3; flex-basis: 100%; flex-wrap: wrap; gap: 2px 12px; padding: 0 0 4px 44px; } }
   .sub { flex: none; display: flex; flex-direction: column; gap: 8px; padding: 8px 16px; border-bottom: 1px solid var(--line); }
   .send { display: flex; align-items: center; gap: 8px; max-width: 760px; color: var(--muted); }
   .send input { flex: 1; min-width: 0; height: 32px; padding: 0 10px; border: 1px solid var(--firm); border-radius: 6px; background: var(--raised); color: var(--text); font: inherit; font-size: 13.5px; }
@@ -320,7 +329,10 @@
   .peek { min-width: 0; overflow: hidden; color: var(--muted); font-weight: 400; text-overflow: ellipsis; white-space: nowrap; }
   .result-body { max-width: 920px; max-height: 40vh; overflow-y: auto; padding: 4px 4px 8px 20px; font-size: 14px; }
   .failure { display: flex; gap: 6px; max-width: 920px; font-size: 13.5px; line-height: 22px; }
-  .failure p { margin: 0; max-height: 30vh; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .why { min-width: 0; }
+  .why p { margin: 0; overflow-wrap: anywhere; }
+  .why summary { color: var(--muted); font-size: 12.5px; cursor: pointer; }
+  .why pre { margin: 4px 0 0; max-height: 30vh; overflow: auto; color: var(--muted); font: 12px/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
   .slot { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 24px; height: 22px; color: var(--danger); }
   .problem { margin: 0; color: var(--danger); font-size: 12.5px; }
   .stage { position: relative; flex: 1; min-height: 0; }
@@ -330,6 +342,12 @@
   .viewport.dragging { cursor: grabbing; }
   .layer { position: absolute; top: 0; left: 0; transform-origin: 0 0; will-change: transform; }
   .edges { position: absolute; overflow: visible; pointer-events: none; }
+  /* Zoomed far out, a card is a block in its state's tone, so the run's shape and its failures still read. */
+  .layer.far :global(.node > *) { visibility: hidden; }
+  .layer.far :global(.node) { background: color-mix(in oklab, var(--text) 16%, var(--sidebar)); border-color: transparent; }
+  .layer.far :global(.node[data-state="running"]) { background: color-mix(in oklab, var(--success) 55%, var(--sidebar)); }
+  .layer.far :global(.node[data-state="failed"]) { background: color-mix(in oklab, var(--danger) 65%, var(--sidebar)); }
+  .layer.far :global(.node[data-state="queued"]) { background: color-mix(in oklab, var(--text) 7%, var(--sidebar)); }
   .edges path { fill: none; stroke: color-mix(in oklab, var(--text) 22%, transparent); stroke-width: 1.25; }
   .edges path.live { stroke: color-mix(in oklab, var(--success) 70%, transparent); stroke-dasharray: 5 5; animation: flow 1s linear infinite; }
   .edges path.lit { stroke: var(--focus); stroke-width: 2; }

@@ -65,11 +65,12 @@
 <style>
   .runs { position: relative; flex: 0 1 auto; display: flex; align-items: center; gap: 2px; min-width: 0; overflow: hidden; }
   /* A phone's chips scroll sideways; the right edge fades, so a cut-off chip reads as more to scroll to. */
-  .runs.phone { overflow-x: auto; scrollbar-width: none; mask-image: linear-gradient(to right, var(--text) calc(100% - 24px), transparent); }
+  .runs.phone { overflow-x: auto; scrollbar-width: none; mask-image: linear-gradient(to right, var(--text) calc(100% - 48px), transparent); }
   /* A chip is a terminal tab's size: 26 px (32 on a phone), the 6 px radius, the selected wash on hover. */
   .chip { flex: none; display: flex; align-items: center; gap: 6px; height: 26px; max-width: 280px; padding: 0 8px; border-radius: 6px; color: var(--text);
     font-size: 12.5px; font-weight: 500; text-decoration: none; white-space: nowrap; }
   .phone .chip { height: 32px; }
+  @media (hover: none) { .chip, .more { height: auto; min-height: 40px; } }
   .chip:hover { background: var(--selected); }
   .chip:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
   .chip.off { visibility: hidden; }

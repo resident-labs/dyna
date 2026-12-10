@@ -49,7 +49,8 @@ export const runWords: Record<Workflow2State, { word: string; tone?: "working" |
 export const nodeWords: Record<Workflow2NodeState, string> = { queued: "Queued", running: "Running", done: "Done", failed: "Failed", stopped: "Stopped" };
 
 // A card's second line: where it sits in the run and who runs it. A pipeline's lane is the item's key, which can be long.
-export const nodeSub = (node: Pick<Workflow2Node, "phase" | "lane" | "profile" | "name">): string => [node.phase, node.lane, node.profile].filter(Boolean).join(" · ");
+export const nodeSub = (node: Pick<Workflow2Node, "label" | "phase" | "lane" | "profile">): string =>
+  [node.phase, node.lane && !node.label.includes(node.lane) ? node.lane : "", node.profile].filter(Boolean).join(" · ");
 
 const ended = (state: Workflow2NodeState) => state === "done" || state === "failed" || state === "stopped";
 

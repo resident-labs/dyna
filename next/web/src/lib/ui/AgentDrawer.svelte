@@ -4,7 +4,7 @@
   import type { TranscriptItem, TranscriptPart, Workflow2Node, Workflow2NodeResponse, Workflow2Run } from "../contract.gen.ts";
   import { deriveTimelineGroups } from "../timeline.ts";
   import { tokenDetail, tokens } from "../workflow.ts";
-  import { execResult, live, nodeWords, resultOf, shortSpan, span } from "../workflow2.ts";
+  import { execResult, live, nodeWords, resultOf, span } from "../workflow2.ts";
   import AgentRead from "./AgentRead.svelte";
   import Icon from "./Icon.svelte";
   import Markdown from "./Markdown.svelte";
@@ -33,7 +33,7 @@
   let time = $derived(node.state === "queued" ? "" : span(node.started, node.ended, now));
   // A running agent takes steering now; a named one of a live run that waits reads it at its next turn.
   let steerable = $derived(operate && node.kind === "agent" && live(run) && (running || (!!node.name && node.state !== "queued")));
-  let stoppable = $derived(operate && running);
+  let stoppable = $derived(operate && (running || node.state === "queued"));
 
   let text = $state("");
   let busy = $state(false);
@@ -57,7 +57,7 @@
     await call("workflow2.stop", { run: run.run, node: node.key }).catch(() => { problem = "The stop did not reach the engine. Try again."; });
     stopping = false;
   }
-  $effect(() => { if (!running) stopping = false; });
+  $effect(() => { if (!running && node.state !== "queued") stopping = false; });
 
   let panel: HTMLElement | undefined = $state();
   // Focus moves into the drawer when it opens on a node, so Escape and the keyboard act in it.
@@ -88,17 +88,15 @@
   </header>
 
   <div class="body">
-    {#if node.state === "failed" && node.reason}<div class="failure" role="status"><span class="slot"><Icon name="warning" size={16} /></span><p>{node.reason}</p></div>
+    {#if node.state === "failed" && node.reason}<div class="failure" role="status"><span class="slot"><Icon name="warning" size={16} /></span><p>{node.reason[0].toUpperCase() + node.reason.slice(1)}</p></div>
     {:else if node.state === "stopped"}<p class="muted">{node.reason || "Stopped."}</p>{/if}
 
     {#if exec}
-      <section>
-        <h3>Command</h3>
-        {#if detail?.detail}<pre class="block">{detail.detail}</pre>{:else if detailFailed}<p class="muted">The command did not load.</p>{:else}<pre class="block">{node.label}</pre>{/if}
-      </section>
+      <!-- The title is the command; a longer one, or a script, shows whole here. -->
+      {#if detail?.detail && detail.detail !== node.label}<section><h3>Command</h3><pre class="block">{detail.detail}</pre></section>{/if}
       {#if output}
         <section>
-          <h3>Output <span class="count">exit {output.code}{output.durationMs !== undefined ? ` · ${shortSpan(output.durationMs)}` : ""}</span></h3>
+          <h3>Output <span class="count">exit {output.code}</span></h3>
           {#if output.stdout}<pre class="block out">{output.stdout}</pre>{/if}
           {#if output.stderr}<pre class="block err">{output.stderr}</pre>{/if}
           {#if !output.stdout && !output.stderr}<p class="muted">No output.</p>{/if}
@@ -108,10 +106,11 @@
       {#if detail?.detail}
         <details class="prompt"><summary><Icon name="chevron" size={12} />Prompt</summary><pre class="block">{detail.detail}</pre></details>
       {/if}
+      {#if node.state === "queued"}<p class="muted">It waits for a free agent slot in the box.</p>
+      {:else}
       <section>
         <h3>Transcript</h3>
-        {#if node.state === "queued"}<p class="muted">Waits for a free agent slot in the box.</p>
-        {:else if node.agent}
+        {#if node.agent}
           {#key node.agent}<AgentRead session={run.session} id={node.agent} {running} oncount={() => {}}>
             {#snippet children(turn, chunks, load)}
               <!-- The thread's own rows: work folds into the tool list, and what the agent wrote reads as a message. -->
@@ -124,6 +123,7 @@
           </AgentRead>{/key}
         {:else}<p class="muted">No transcript yet.</p>{/if}
       </section>
+      {/if}
       {#if result && "text" in result}<section><h3>Result</h3><div class="result"><Markdown rhythm="thread" text={result.text} /></div></section>
       {:else if result}<section><h3>Result</h3><PostData value={result.json} /></section>{/if}
       {#if node.state === "failed" && detail?.rawText}<section><h3>Last reply</h3><pre class="block">{detail.rawText}</pre></section>{/if}
@@ -136,16 +136,16 @@
         <form class="steer" onsubmit={steer}>
           <label for="agent-steer">{running ? "Steer this agent" : `Message ${node.name}`}</label>
           <div class="row">
-            <textarea id="agent-steer" rows="1" bind:value={text} readonly={busy} placeholder={running ? "Tell it what to do differently" : "It reads this at the start of its next turn"}
+            <textarea id="agent-steer" rows="1" bind:value={text} readonly={busy} placeholder={running ? "Tell it what to do differently" : "Tell it what to do next"}
               oninput={() => { sent = ""; problem = ""; }}
               onkeydown={event => { if (event.key === "Enter" && !event.shiftKey && !event.isComposing && matchMedia("(hover: hover)").matches) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }}></textarea>
             <button type="submit" class="btn" disabled={busy || !text.trim()}>{busy ? "Sending…" : "Send"}</button>
           </div>
-          <p class="help" role="status">{#if sent}<span class="sent"><Icon name="check" size={12} />Sent: {sent}</span>{:else}{running ? "Only this agent gets your message." : "Queued for its next turn."}<span class="keys">{" "}Enter to send · Shift+Enter for a new line</span>{/if}</p>
+          <p class="help" role="status">{#if sent}<span class="sent"><Icon name="check" size={12} />{running ? "Sent" : "Queued for its next turn"}: {sent}</span>{:else}{running ? "Only this agent gets your message." : "Queued for its next turn."}<span class="keys">{" "}Enter to send · Shift+Enter for a new line</span>{/if}</p>
         </form>
       {/if}
       {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
-      {#if stoppable}<button type="button" class="btn stop" disabled={stopping} onclick={stop}><Icon name="stop" size={14} />{stopping ? "Stopping…" : "Stop this agent"}</button>{/if}
+      {#if stoppable}<button type="button" class="btn stop" disabled={stopping} onclick={stop}><Icon name="stop" size={14} />{stopping ? "Stopping…" : running ? "Stop this agent" : "Cancel this agent"}</button>{/if}
     </footer>
   {/if}
 </aside>

@@ -275,24 +275,29 @@ func seedRuns2(ctx context.Context, room contract.RoomID, root, lead, reviewer c
 
 	// The inbox run: one remembering reviewer per PR.
 	inbox := d.create(room, reviewer, "pr-review", "Review each PR head as it changes", []contract.ProfileName{"sonnet"}, true, now.Add(-26*time.Hour))
-	prs := []string{"acme/site#41", "acme/site#43", "acme/api#118", "acme/site#44", "acme/api#121", "acme/site#47", "acme/docs#9", "acme/site#48", "acme/api#122", "acme/site#50", "acme/api#125", "acme/site#51"}
+	// 36 items, so the graph shows the newest 30 and offers the rest behind Show earlier.
+	prs := make([]string, 36)
+	for i := range prs {
+		prs[i] = fmt.Sprintf("acme/%s#%d", []string{"site", "api", "site", "docs"}[i%4], 40+i*2)
+	}
+	taken := len(prs) - 3
 	for i, pr := range prs {
-		created := now.Add(-time.Duration(len(prs)-i) * 95 * time.Minute)
+		created := now.Add(-time.Duration(len(prs)-i) * 40 * time.Minute)
 		id := contract.WorkflowItemID(fmt.Sprintf("wi_dev%02d", i))
 		item := contract.Workflow2Item{ID: id, Name: "pr-review", Key: pr, From: contract.Principal{Kind: contract.PrincipalEngine}, Subscription: "sub_pr", Text: pr + " was pushed", State: contract.Workflow2ItemDone, Run: inbox.run.Run, Created: created, Ended: created.Add(6 * time.Minute)}
 		review := devNode{label: "Review " + pr, phase: "Review", lane: pr, name: pr, profile: "sonnet", item: id, took: time.Duration(3+i%5) * time.Minute}
 		switch {
-		case i == 6:
+		case i%11 == 6:
 			item.State, item.Stage, item.Reason = contract.Workflow2ItemFailed, "Review", "the agent's turn failed: the provider returned 529 three times"
 			review.state, review.reason = contract.Workflow2NodeFailed, item.Reason
-		case i == 9:
+		case i == taken:
 			item.State, item.Ended = contract.Workflow2ItemTaken, time.Time{}
 			review.state, review.took = contract.Workflow2NodeRunning, 0
-		case i > 9:
+		case i > taken:
 			item.State, item.Ended, item.Run = contract.Workflow2ItemWaiting, time.Time{}, ""
 		}
 		inbox.items = append([]contract.Workflow2Item{item}, inbox.items...)
-		if i > 9 {
+		if i > taken {
 			continue
 		}
 		inbox.add(created.Add(time.Minute), review)
@@ -300,7 +305,7 @@ func seedRuns2(ctx context.Context, room contract.RoomID, root, lead, reviewer c
 			inbox.add(created.Add(5*time.Minute), devNode{label: "Re-check " + pr + " after the fix", phase: "Re-check", lane: pr, profile: "sonnet", item: id, took: 2 * time.Minute})
 		}
 	}
-	inbox.run.Status = "Reviewing acme/site#50 · 2 waiting"
+	inbox.run.Status = "Reviewing " + prs[taken]
 	inbox.usage()
 	for _, r := range d.runs {
 		r.count()

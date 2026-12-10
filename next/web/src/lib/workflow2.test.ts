@@ -65,5 +65,6 @@ test("results read as text or data, and exec results give their code", () => {
   assert.equal(resultOf("null"), undefined);
   assert.deepEqual(execResult('{"code":1,"stdout":"","stderr":"boom","durationMs":30}'), { code: 1, stdout: "", stderr: "boom", durationMs: 30 });
   assert.equal(exitCode("exit code 2: tests failed"), 2);
-  assert.equal(nodeSub({ phase: "Review", lane: "pr-12", profile: "sonnet" }), "Review · pr-12 · sonnet");
+  assert.equal(nodeSub({ label: "Check it", phase: "Review", lane: "pr-12", profile: "sonnet" }), "Review · pr-12 · sonnet");
+  assert.equal(nodeSub({ label: "Review pr-12", phase: "Review", lane: "pr-12", profile: "sonnet" }), "Review · sonnet");
 });
