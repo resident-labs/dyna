@@ -60,6 +60,7 @@ SELECT session,kind,id,blocked FROM (
 	UNION ALL SELECT j.session,'shell_job',e.value,0 FROM jobs j,json_each(j.body,'$.jobs') e WHERE NOT EXISTS (SELECT 1 FROM shell_jobs x WHERE x.session=j.session AND x.job=e.value) AND NOT EXISTS (SELECT 1 FROM json_each(j.body,'$.hostJobs') h WHERE h.value=e.value)
 	UNION ALL SELECT session,'shell_job','',0 FROM jobs WHERE json_extract(body,'$.jobs') IS NULL
 	UNION ALL SELECT r.session,'workflow',r.id,0 FROM workflow_runs r JOIN wanted w ON w.id=r.session JOIN turns t ON t.session=r.session AND t.ended_at IS NULL WHERE r.state='running' AND NOT (` + idleService + `)
+	UNION ALL SELECT wr.session,'workflow',wr.id,0 FROM wf_runs wr JOIN wanted w ON w.id=wr.session WHERE ` + workflow2Holds + `
 	UNION ALL SELECT g.session,'goal','g'||g.number,0 FROM goals g JOIN wanted w ON w.id=g.session WHERE g.state='active'
 	UNION ALL SELECT p.session,'pr',p.repo||'#'||p.number,0 FROM pr_owners p JOIN wanted w ON w.id=p.session WHERE p.state='open'
 	UNION ALL SELECT i.session,'issue',i.repo||'#'||i.number,0 FROM issue_owners i JOIN wanted w ON w.id=i.session WHERE i.state='open'
@@ -230,5 +231,14 @@ func (s *Store) ClosePlan(ctx context.Context, order []contract.SessionID, to co
 		}
 		plan.Ended = append(plan.Ended, ended...)
 	}
-	return plan, nil
+	// An idle persistent run holds nothing, but a close stops it too.
+	data, err := json.Marshal(order)
+	if err != nil {
+		return plan, err
+	}
+	idle, err := listIDs[string](ctx, s.Read(), "SELECT id FROM wf_runs WHERE session IN (SELECT value FROM json_each(?)) AND state='idle' ORDER BY started_at,id", string(data))
+	for _, id := range idle {
+		plan.Ended = append(plan.Ended, contract.Responsibility{Kind: contract.ResponsibilityWorkflow, ID: id, Group: contract.ResponsibilityNeedsBox})
+	}
+	return plan, err
 }

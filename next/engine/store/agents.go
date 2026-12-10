@@ -11,12 +11,14 @@ import (
 // AgentRunning is the state of an agent turn that has not ended. An ended one has its turn's outcome.
 const AgentRunning = "running"
 
-// Agent is one turn of an in-box agent, filed under the parent turn that asked. Its steps lie in Transcript, from byte
-// Offset, in the parent session's transcript files.
+// Agent is one turn of an in-box agent, filed under the parent turn that asked, or under the workflow run and node it runs
+// for, which need no turn of the session. Its steps lie in Transcript, from byte Offset, in the parent session's transcript files.
 type Agent struct {
 	ID         contract.AgentID
 	Session    contract.SessionID
-	Turn       contract.TurnID
+	Turn       contract.TurnID // empty for a run's agent
+	Run        contract.WorkflowRunID
+	Node       string
 	Name       string
 	State      string
 	Transcript string
@@ -26,12 +28,12 @@ type Agent struct {
 	Usage      contract.Usage
 }
 
-const agentColumns = "id,session,turn,name,state,transcript,start_offset,started_at,ended_at,model,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens"
+const agentColumns = "id,session,turn,run,node,name,state,transcript,start_offset,started_at,ended_at,model,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens"
 
 func scanAgent(row interface{ Scan(...any) error }) (Agent, error) {
 	var a Agent
 	var started, ended int64
-	err := row.Scan(&a.ID, &a.Session, &a.Turn, &a.Name, &a.State, &a.Transcript, &a.Offset, &started, &ended, &a.Usage.Model, &a.Usage.InputTokens, &a.Usage.OutputTokens, &a.Usage.CacheReadTokens, &a.Usage.CacheWriteTokens)
+	err := row.Scan(&a.ID, &a.Session, &a.Turn, &a.Run, &a.Node, &a.Name, &a.State, &a.Transcript, &a.Offset, &started, &ended, &a.Usage.Model, &a.Usage.InputTokens, &a.Usage.OutputTokens, &a.Usage.CacheReadTokens, &a.Usage.CacheWriteTokens)
 	a.Started = time.UnixMilli(started)
 	if ended != 0 {
 		a.Ended = time.UnixMilli(ended)

@@ -6,13 +6,28 @@ import (
 	"strconv"
 )
 
-const schemaVersion = 139
+const schemaVersion = 140
 
 const agentsTable = `CREATE TABLE agents (id TEXT PRIMARY KEY, session TEXT NOT NULL REFERENCES sessions(id), turn TEXT NOT NULL, name TEXT NOT NULL, state TEXT NOT NULL, transcript TEXT NOT NULL DEFAULT '', start_offset INTEGER NOT NULL DEFAULT 0, started_at INTEGER NOT NULL, ended_at INTEGER NOT NULL DEFAULT 0, model TEXT NOT NULL DEFAULT '', input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, cache_read_tokens INTEGER NOT NULL DEFAULT 0, cache_write_tokens INTEGER NOT NULL DEFAULT 0)`
 
 // Every schema change adds an entry here and updates schema.sql. A store below floorVersion stops at floorCommit, so
 // steps below the floor go when the floor moves. Later steps are ordinary.
 var steps = map[int][]string{
+	// Workflows v2: runs in their owner's box, their nodes and the inboxes of persistent runs; an agent may belong to a run and node, with no turn.
+	139: {
+		`CREATE TABLE IF NOT EXISTS wf_runs (id TEXT PRIMARY KEY, room TEXT NOT NULL REFERENCES rooms(id), session TEXT NOT NULL REFERENCES sessions(id), name TEXT NOT NULL, description TEXT NOT NULL, script TEXT NOT NULL, version INTEGER NOT NULL, args TEXT NOT NULL, profiles TEXT NOT NULL, inbox INTEGER NOT NULL, state TEXT NOT NULL, status TEXT NOT NULL DEFAULT '', status_at INTEGER NOT NULL DEFAULT 0, result TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, cache_read_tokens INTEGER NOT NULL DEFAULT 0, cache_write_tokens INTEGER NOT NULL DEFAULT 0, client_id TEXT NOT NULL DEFAULT '', started_at INTEGER NOT NULL, ended_at INTEGER NOT NULL DEFAULT 0)`,
+		`CREATE INDEX IF NOT EXISTS wf_runs_room ON wf_runs(room, started_at)`,
+		`CREATE INDEX IF NOT EXISTS wf_runs_session ON wf_runs(session, state)`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS wf_runs_inbox ON wf_runs(room, name) WHERE inbox=1 AND state IN ('running','idle')`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS wf_runs_client ON wf_runs(session, client_id) WHERE client_id!=''`,
+		`CREATE TABLE IF NOT EXISTS wf_nodes (run TEXT NOT NULL REFERENCES wf_runs(id), key TEXT NOT NULL, seq INTEGER NOT NULL, kind TEXT NOT NULL, label TEXT NOT NULL, phase TEXT NOT NULL, lane TEXT NOT NULL, item TEXT NOT NULL, name TEXT NOT NULL, profile TEXT NOT NULL, detail TEXT NOT NULL, state TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', result TEXT NOT NULL DEFAULT '', raw_text TEXT NOT NULL DEFAULT '', agent TEXT NOT NULL DEFAULT '', branch TEXT NOT NULL DEFAULT '', commit_sha TEXT NOT NULL DEFAULT '', tool_calls INTEGER NOT NULL DEFAULT 0, last_activity INTEGER NOT NULL DEFAULT 0, progress_offset INTEGER NOT NULL DEFAULT 0, model TEXT NOT NULL DEFAULT '', input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, cache_read_tokens INTEGER NOT NULL DEFAULT 0, cache_write_tokens INTEGER NOT NULL DEFAULT 0, started_at INTEGER NOT NULL, ended_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(run, key))`,
+		`CREATE TABLE IF NOT EXISTS wf_inbox (id TEXT PRIMARY KEY, room TEXT NOT NULL REFERENCES rooms(id), name TEXT NOT NULL, key TEXT NOT NULL, from_kind TEXT NOT NULL, from_id TEXT NOT NULL, sub TEXT NOT NULL, text TEXT NOT NULL, data TEXT NOT NULL, event_seq INTEGER NOT NULL, state TEXT NOT NULL, run TEXT NOT NULL DEFAULT '', stage TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, taken_at INTEGER NOT NULL DEFAULT 0, ended_at INTEGER NOT NULL DEFAULT 0)`,
+		`CREATE INDEX IF NOT EXISTS wf_inbox_name ON wf_inbox(room, name, state)`,
+		`CREATE INDEX IF NOT EXISTS wf_inbox_run ON wf_inbox(run, state)`,
+		`ALTER TABLE agents ADD COLUMN run TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE agents ADD COLUMN node TEXT NOT NULL DEFAULT ''`,
+		`CREATE INDEX IF NOT EXISTS agents_run ON agents(run) WHERE run!=''`,
+	},
 	// An account whose sign-in renewal was refused alerts roots once, until it serves again; account_alerts was never used.
 	137: {`DROP TABLE IF EXISTS account_alerts`, `CREATE TABLE IF NOT EXISTS signin_warnings (account TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE)`},
 	// A channel mapping may accept other bots' messages.
