@@ -388,7 +388,8 @@ func TestSteerAndStopNameNodesAndFollowV1Authority(t *testing.T) {
 	if problem := steer(ownerCaller, "pr-2"); problem != nil {
 		t.Fatal(problem)
 	}
-	if got := r.boxGets().(contract.Workflow2Steer); got.Name != "pr-2" || got.Node != "" {
+	// An idle named agent's steer waits for its next node start, so the box hears nothing now.
+	if got := r.nodeStart(started.Run, "pr-2-next", contract.Workflow2Agent, func(q *contract.Workflow2NodeStartRequest) { q.Name = "pr-2" }); !slices.Equal(got.Steers, []string{"focus"}) {
 		t.Fatalf("steer an idle named agent: %+v", got)
 	}
 	if problem := steer(r.owner, "nobody"); problem == nil || !strings.Contains(problem.Message, "running:") {
@@ -738,62 +739,57 @@ func (r *wf2Rig) disconnect() {
 	handle.Unlock()
 }
 
-// reconnect gives the owner a new box channel and delivers what the engine held for it.
-func (r *wf2Rig) reconnect() {
-	handle, _ := r.s.live.LookupSession(r.child)
-	handle.Lock()
-	r.channel = live.NewChannel(func() {})
-	handle.SetChannel(r.channel)
-	handle.Unlock()
-	r.s.deliverWorkflow2Steers(r.ctx, r.child)
-}
-
-func TestASteerForANamedAgentWaitsForItsBox(t *testing.T) {
+func TestASteerForAnIdleNamedAgentWaitsForItsNextTurn(t *testing.T) {
 	r := newWF2Rig(t)
 	started := r.run(wf2OneShot)
 	r.nodeStart(started.Run, "idle-key", contract.Workflow2Agent, func(q *contract.Workflow2NodeStartRequest) { q.Name = "pr-1" })
 	r.nodeEnd(started.Run, "idle-key", contract.Workflow2NodeDone, `"ok"`)
 	r.nodeStart(started.Run, "busy-key", contract.Workflow2Agent, func(q *contract.Workflow2NodeStartRequest) { q.Name = "pr-2" })
-	r.nodeStart(started.Run, "anon-key", contract.Workflow2Agent)
-	r.disconnect()
+	r.drain()
 	steer := func(node, text string) *contract.Error {
 		_, problem := r.s.Workflow2Steer(r.ctx, ownerCaller, contract.Workflow2SteerRequest{Run: started.Run, Node: node, Text: text})
 		return problem
 	}
-	if problem := steer("pr-1", "for the idle one"); problem != nil {
+	// Connected or not, the idle name's steers wait in the engine; the box hears nothing.
+	if problem := steer("pr-1", "first"); problem != nil {
+		t.Fatal(problem)
+	}
+	r.disconnect()
+	if problem := steer("pr-1", "second"); problem != nil {
 		t.Fatalf("steer an idle named agent with no box: %v", problem)
 	}
-	if problem := steer("pr-2", "for the busy one"); problem != nil {
-		t.Fatalf("steer a running named agent with no box: %v", problem)
+	// A running node, by name or key, and every agent are live-only.
+	for _, node := range []string{"pr-2", "busy-key", ""} {
+		if problem := steer(node, "lost"); problem == nil || problem.Code != contract.ErrUnavailable {
+			t.Fatalf("steer %q with no box: %v", node, problem)
+		}
 	}
-	if problem := steer("anon-key", "lost"); problem == nil || problem.Code != contract.ErrUnavailable {
-		t.Fatalf("steer a node by key with no box: %v", problem)
+	start := func(key string, queued bool) contract.Workflow2NodeStartResponse {
+		t.Helper()
+		return r.nodeStart(started.Run, key, contract.Workflow2Agent, func(q *contract.Workflow2NodeStartRequest) { q.Name, q.Queued = "pr-1", queued })
 	}
-	if problem := steer("", "everyone"); problem == nil || problem.Code != contract.ErrUnavailable {
-		t.Fatalf("steer every agent with no box: %v", problem)
+	// A queued start is no turn yet; the start that runs takes them, oldest first, once.
+	if got := start("next-key", true); len(got.Steers) != 0 {
+		t.Fatalf("a queued start took %v", got.Steers)
 	}
-	r.reconnect()
-	first, second := r.boxGets().(contract.Workflow2Steer), r.boxGets().(contract.Workflow2Steer)
-	if first.Name != "pr-1" || first.Text != "for the idle one" || first.Node != "" || second.Name != "pr-2" || second.Text != "for the busy one" {
-		t.Fatalf("held steers: %+v %+v", first, second)
+	if got := start("next-key", false); !slices.Equal(got.Steers, []string{"first", "second"}) {
+		t.Fatalf("the next turn's steers: %v", got.Steers)
 	}
-	// Delivered once.
-	r.reconnect()
-	select {
-	case message := <-r.channel.Agents():
-		t.Fatalf("a held steer came twice: %+v", message.Body)
-	default:
+	if got := start("other-key", false); len(got.Steers) != 0 {
+		t.Fatalf("steers came twice: %v", got.Steers)
 	}
 	// A run's end drops what it still holds.
-	r.disconnect()
+	r.nodeEnd(started.Run, "next-key", contract.Workflow2NodeDone, `"ok"`)
+	r.nodeEnd(started.Run, "other-key", contract.Workflow2NodeDone, `"ok"`)
 	if problem := steer("pr-1", "too late"); problem != nil {
 		t.Fatal(problem)
 	}
 	if _, problem := r.s.Workflow2Ended(r.ctx, r.owner, contract.Workflow2EndedRequest{Run: started.Run, State: contract.Workflow2Done}); problem != nil {
 		t.Fatal(problem)
 	}
-	if held, err := r.st.HeldWorkflow2Steers(r.ctx, r.child); err != nil || len(held) != 0 {
-		t.Fatalf("an ended run's steers: %v %+v", err, held)
+	var left int
+	if err := r.st.Read().QueryRowContext(r.ctx, "SELECT COUNT(*) FROM wf_steers").Scan(&left); err != nil || left != 0 {
+		t.Fatalf("an ended run's steers: %v %d", err, left)
 	}
 }
 

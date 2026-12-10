@@ -230,7 +230,6 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 	slog.Info("box channel connected", "session", session.ID, "box", session.Box, "stale", stale)
 	s.reconciler.Connected(session.Box)
 	s.stopOrphanedAgents(ctx, session.ID)
-	go s.deliverWorkflow2Steers(ctx, session.ID)
 	out := make(chan contract.BoxMessage)
 	go func() {
 		defer func() {
