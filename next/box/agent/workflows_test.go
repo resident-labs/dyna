@@ -28,6 +28,7 @@ type fakeRunEngine struct {
 	status []string
 	ended  chan contract.Workflow2EndedRequest
 	agents int
+	steers map[string][]string // sent to a name while it was idle
 }
 
 type fakeNode struct {
@@ -39,7 +40,7 @@ type fakeNode struct {
 }
 
 func newFakeRunEngine() *fakeRunEngine {
-	return &fakeRunEngine{nodes: make(map[string]*fakeNode), ended: make(chan contract.Workflow2EndedRequest, 4)}
+	return &fakeRunEngine{nodes: make(map[string]*fakeNode), ended: make(chan contract.Workflow2EndedRequest, 4), steers: make(map[string][]string)}
 }
 
 func (e *fakeRunEngine) Workflow2NodeStart(_ context.Context, req contract.Workflow2NodeStartRequest) (contract.Workflow2NodeStartResponse, error) {
@@ -66,6 +67,10 @@ func (e *fakeRunEngine) Workflow2NodeStart(_ context.Context, req contract.Workf
 		node.state = contract.Workflow2NodeQueued
 	}
 	response.Agent = node.agent
+	if req.Kind == contract.Workflow2Agent && req.Name != "" && !req.Queued {
+		response.Steers = e.steers[req.Name]
+		delete(e.steers, req.Name)
+	}
 	return response, nil
 }
 
@@ -548,8 +553,8 @@ return await agent('Add a file', { worktree: true })
 	}
 }
 
-// A named agent keeps its conversation from one call to the next within the run, and steering for a name with no running turn
-// waits for its next one.
+// A named agent keeps its conversation from one call to the next within the run, and what its parent sent the name while it was
+// idle, which the engine keeps, goes ahead of its next prompt.
 func TestANamedAgentRemembersAndReadsQueuedSteering(t *testing.T) {
 	model := pigtest.NewModel()
 	model.Respond = func(_ *http.Request, r pigtest.Request) []pigtest.Block {
@@ -563,20 +568,23 @@ func TestANamedAgentRemembersAndReadsQueuedSteering(t *testing.T) {
 		return []pigtest.Block{{Text: "first answer"}}
 	}
 	engine := newFakeRunEngine()
+	engine.steers["reviewer"] = []string{"be brief"}
 	box := newWorkflowBox(t, model, engine, t.TempDir())
 	box.start("wf_named", `export const meta = { name: 'named', profiles: ['test'] }
 const first = await agent('First question', { name: 'reviewer' })
 const second = await agent('Second question', { name: 'reviewer' })
 return [first, second]
 `, false)
-	box.workflows.Steer(context.Background(), contract.Workflow2Steer{Run: "wf_named", Name: "reviewer", Text: "be brief"})
 	ended := engine.wait(t)
 	var result []string
 	if err := json.Unmarshal([]byte(ended.Result), &result); err != nil || !slices.Equal(result, []string{"first answer", "I remember the first"}) {
 		t.Fatalf("ended %+v", ended)
 	}
-	if !strings.Contains(model.Requests()[0].AllText(), "be brief") {
-		t.Fatal("the queued steer did not reach the named agent")
+	if first := model.Requests()[0].LastUserText(); !strings.HasPrefix(first, "Your parent sent these while you were idle:\n\nbe brief\n\nFirst question") {
+		t.Fatalf("the first prompt: %q", first)
+	}
+	if strings.Contains(model.Requests()[1].LastUserText(), "be brief") {
+		t.Fatal("a stored steer was given twice")
 	}
 	if _, node := engine.nodeWith("Second question"); node.start.Name != "reviewer" {
 		t.Fatalf("node %+v", node.start)
