@@ -30,6 +30,7 @@ type fakeRunEngine struct {
 	ended  chan contract.Workflow2EndedRequest
 	agents int
 	steers map[string][]string // sent to a name while it was idle
+	kept   map[string][]string // sent to a running node, by key, for its restart
 	// starting runs as a node start returns, outside the lock
 	starting func(contract.Workflow2NodeStartRequest)
 }
@@ -43,7 +44,7 @@ type fakeNode struct {
 }
 
 func newFakeRunEngine() *fakeRunEngine {
-	return &fakeRunEngine{nodes: make(map[string]*fakeNode), ended: make(chan contract.Workflow2EndedRequest, 4), steers: make(map[string][]string)}
+	return &fakeRunEngine{nodes: make(map[string]*fakeNode), ended: make(chan contract.Workflow2EndedRequest, 4), steers: make(map[string][]string), kept: make(map[string][]string)}
 }
 
 func (e *fakeRunEngine) Workflow2NodeStart(_ context.Context, req contract.Workflow2NodeStartRequest) (contract.Workflow2NodeStartResponse, error) {
@@ -77,6 +78,9 @@ func (e *fakeRunEngine) Workflow2NodeStart(_ context.Context, req contract.Workf
 		node.state = contract.Workflow2NodeQueued
 	}
 	response.Agent = node.agent
+	if response.Restarted && !req.Queued {
+		response.Steers = e.kept[req.Key]
+	}
 	if req.Kind == contract.Workflow2Agent && req.Name != "" && !req.Queued {
 		response.Steers = e.steers[req.Name]
 		delete(e.steers, req.Name)
@@ -796,7 +800,8 @@ for await (const spec of inbox()) {
 	}
 }
 
-// A worktree agent that restarts after its box died gets its tree back on its branch, with the commits it made before.
+// A worktree agent that restarts after its box died gets its tree back on its branch, with the commits it made before, and
+// what its parent sent it before.
 func TestARestartedWorktreeAgentKeepsItsCommits(t *testing.T) {
 	t.Setenv("GIT_AUTHOR_NAME", "agent")
 	t.Setenv("GIT_AUTHOR_EMAIL", "agent@dyna.invalid")
@@ -812,6 +817,9 @@ func TestARestartedWorktreeAgentKeepsItsCommits(t *testing.T) {
 	model.Respond = func(r *http.Request, req pigtest.Request) []pigtest.Block {
 		switch {
 		case strings.Contains(req.AllText(), "cut off when the box restarted"):
+			if !strings.HasPrefix(req.LastUserText(), "Your parent sent these while you worked on this before the box restarted:\n\nuse tabs\n\nAdd files") {
+				return []pigtest.Block{{Text: "lost the steer: " + req.LastUserText()}}
+			}
 			return []pigtest.Block{{Text: "carried on"}}
 		case strings.Contains(req.AllText(), "toolu_"):
 			close(committed)
@@ -834,6 +842,12 @@ return await agent('Add files', { worktree: true })
 	dying.mu.Unlock()
 	first.cancel()
 	first.waitGone(t, "wf_retree")
+	// The engine kept what the first box's agent was sent, and gives it to the restart.
+	engine.mu.Lock()
+	for key := range engine.nodes {
+		engine.kept[key] = []string{"use tabs"}
+	}
+	engine.mu.Unlock()
 
 	second := newWorkflowBox(t, model, engine, repo)
 	second.workflows.config.Branch = "owner-branch"

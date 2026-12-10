@@ -815,3 +815,95 @@ func TestAClosingOwnerHearsNothingFromItsRuns(t *testing.T) {
 		t.Fatalf("a closing owner got %+v", inputs)
 	}
 }
+
+// A box restart starts a running agent again in a new session file, and the node's progress then comes from that file.
+func TestARestartedAgentsProgressComesFromItsNewFile(t *testing.T) {
+	r := newWF2Rig(t)
+	started := r.run(wf2OneShot)
+	agent := r.nodeStart(started.Run, "a1", contract.Workflow2Agent)
+	line := `{"type":"message","timestamp":"2026-12-10T21:36:00Z","message":{"role":"assistant","usage":{"input":12,"output":5},"content":[{"type":"toolCall","id":"c1","name":"bash","arguments":{}}]}}` + "\n"
+	write := func(path string, offset int64, lines int) {
+		t.Helper()
+		if _, problem := appendTranscript(r.s, r.ctx, r.owner, path, offset, strings.Repeat(line, lines)); problem != nil {
+			t.Fatal(problem)
+		}
+	}
+	calls := func() int {
+		t.Helper()
+		for _, node := range r.status(started.Run).Nodes {
+			if node.Key == "a1" {
+				return node.ToolCalls
+			}
+		}
+		t.Fatal("no node a1")
+		return 0
+	}
+	if err := r.st.AgentFile(r.ctx, r.child, agent.Agent, "agents/wf-1/a.jsonl", 0); err != nil {
+		t.Fatal(err)
+	}
+	write("agents/wf-1/a.jsonl", 0, 3)
+	if got := calls(); got != 3 {
+		t.Fatalf("tool calls before the restart: %d", got)
+	}
+	again := r.nodeStart(started.Run, "a1", contract.Workflow2Agent)
+	if !again.Restarted || again.Agent != agent.Agent {
+		t.Fatalf("the restart: %+v", again)
+	}
+	if err := r.st.AgentFile(r.ctx, r.child, agent.Agent, "agents/wf-1/b.jsonl", 0); err != nil {
+		t.Fatal(err)
+	}
+	write("agents/wf-1/b.jsonl", 0, 1)
+	if got := calls(); got != 4 {
+		t.Fatalf("tool calls after the restart: %d", got)
+	}
+	// The same start sent again changes nothing.
+	if err := r.st.AgentFile(r.ctx, r.child, agent.Agent, "agents/wf-1/b.jsonl", 0); err != nil {
+		t.Fatal(err)
+	}
+	write("agents/wf-1/b.jsonl", 0, 1)
+	if got := calls(); got != 4 {
+		t.Fatalf("tool calls after a repeated start: %d", got)
+	}
+}
+
+// What a running node was sent comes back with its node_start when the box restarts it, until the node ends.
+func TestARestartedNodeGetsItsSteersAgain(t *testing.T) {
+	r := newWF2Rig(t)
+	started := r.run(wf2OneShot)
+	r.nodeStart(started.Run, "a1", contract.Workflow2Agent)
+	r.nodeStart(started.Run, "a2", contract.Workflow2Agent)
+	r.drain()
+	steer := func(node, text string) {
+		t.Helper()
+		if _, problem := r.s.Workflow2Steer(r.ctx, ownerCaller, contract.Workflow2SteerRequest{Run: started.Run, Node: node, Text: text}); problem != nil {
+			t.Fatal(problem)
+		}
+	}
+	steer("a1", "only a1")
+	steer("", "everyone")
+	if got := r.nodeStart(started.Run, "a1", contract.Workflow2Agent); !got.Restarted || !slices.Equal(got.Steers, []string{"only a1", "everyone"}) {
+		t.Fatalf("a1 restarted with %+v", got)
+	}
+	// A queued restart is no turn yet; the start that runs gets them, and so does a second restart.
+	if got := r.nodeStart(started.Run, "a2", contract.Workflow2Agent, func(q *contract.Workflow2NodeStartRequest) { q.Queued = true }); len(got.Steers) != 0 {
+		t.Fatalf("a queued restart got %v", got.Steers)
+	}
+	for range 2 {
+		if got := r.nodeStart(started.Run, "a2", contract.Workflow2Agent); !slices.Equal(got.Steers, []string{"everyone"}) {
+			t.Fatalf("a2 restarted with %+v", got)
+		}
+	}
+	// A steer the box never got is not kept.
+	r.disconnect()
+	if _, problem := r.s.Workflow2Steer(r.ctx, ownerCaller, contract.Workflow2SteerRequest{Run: started.Run, Node: "a1", Text: "lost"}); problem == nil {
+		t.Fatal("a steer with no box was taken")
+	}
+	r.nodeEnd(started.Run, "a1", contract.Workflow2NodeDone, `"ok"`)
+	var left int
+	if err := r.st.Read().QueryRowContext(r.ctx, "SELECT COUNT(*) FROM wf_node_steers WHERE node='a1'").Scan(&left); err != nil || left != 0 {
+		t.Fatalf("an ended node's steers: %v %d", err, left)
+	}
+	if got := r.nodeStart(started.Run, "a1", contract.Workflow2Agent); got.Restarted || len(got.Steers) != 0 {
+		t.Fatalf("a node run again after it ended: %+v", got)
+	}
+}

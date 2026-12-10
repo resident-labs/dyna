@@ -49,9 +49,13 @@ func (s *Store) StartAgent(ctx context.Context, a Agent) error {
 	})
 }
 
-// AgentFile records where the agent's turn begins in its session's transcript, once the box has opened it.
+// AgentFile records where the agent's turn begins in its session's transcript, once the box has opened it. A workflow agent that
+// a box restart moved to another place reads its progress from there.
 func (s *Store) AgentFile(ctx context.Context, session contract.SessionID, id contract.AgentID, transcript string, offset int64) error {
 	return s.Write(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, "UPDATE wf_nodes SET progress_offset=0 WHERE agent=?1 AND (run,key)=(SELECT run,node FROM agents WHERE id=?1 AND session=?2 AND run!='' AND (transcript!=?3 OR start_offset!=?4))", id, session, transcript, offset); err != nil {
+			return err
+		}
 		_, err := tx.ExecContext(ctx, "UPDATE agents SET transcript=?,start_offset=? WHERE id=? AND session=?", transcript, offset, id, session)
 		return err
 	})

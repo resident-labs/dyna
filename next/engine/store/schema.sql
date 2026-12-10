@@ -164,3 +164,5 @@ CREATE INDEX wf_inbox_name ON wf_inbox(room, name, state);
 CREATE INDEX wf_inbox_run ON wf_inbox(run, state);
 CREATE INDEX agents_run ON agents(run) WHERE run!='';
 CREATE TABLE wf_inbox_subscriptions (sub TEXT PRIMARY KEY REFERENCES subscriptions(id) ON DELETE CASCADE, name TEXT NOT NULL, key TEXT NOT NULL, latest INTEGER NOT NULL, include_own INTEGER NOT NULL);
+CREATE TABLE wf_node_steers (id INTEGER PRIMARY KEY AUTOINCREMENT, run TEXT NOT NULL REFERENCES wf_runs(id), node TEXT NOT NULL, text TEXT NOT NULL, created_at INTEGER NOT NULL);
+CREATE INDEX wf_node_steers_node ON wf_node_steers(run, node);

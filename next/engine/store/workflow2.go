@@ -295,8 +295,10 @@ func (s *Store) EndWorkflow2Run(ctx context.Context, id contract.WorkflowRunID, 
 		if _, err := tx.ExecContext(ctx, "UPDATE wf_nodes SET state=?,reason=?,ended_at=? WHERE run=? AND state IN ('queued','running')", contract.Workflow2NodeStopped, reason, at.UnixMilli(), id); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, "DELETE FROM wf_steers WHERE run=?", id); err != nil {
-			return err
+		for _, table := range []string{"wf_steers", "wf_node_steers"} {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE run=?", id); err != nil {
+				return err
+			}
 		}
 		_, err = tx.ExecContext(ctx, "UPDATE wf_inbox SET state=?,run='',taken_at=0 WHERE run=? AND state=?", contract.Workflow2ItemWaiting, id, contract.Workflow2ItemTaken)
 		return err
@@ -412,16 +414,24 @@ func (s *Store) StartWorkflow2Node(ctx context.Context, run Workflow2Run, req co
 				if _, err := tx.ExecContext(ctx, "INSERT INTO agents(id,session,turn,name,state,started_at,run,node) VALUES(?,?,'',?,?,?,?,?)", agent, run.Session, name, AgentRunning, at.UnixMilli(), run.ID, req.Key); err != nil {
 					return err
 				}
-				if _, err := tx.ExecContext(ctx, "UPDATE wf_nodes SET agent=? WHERE run=? AND key=?", agent, run.ID, req.Key); err != nil {
+				if _, err := tx.ExecContext(ctx, "UPDATE wf_nodes SET agent=?,progress_offset=0 WHERE run=? AND key=?", agent, run.ID, req.Key); err != nil {
 					return err
 				}
 			}
 			response.Agent = agent
-			// A named agent's turn begins: it takes the steers held for its name, once.
-			if req.Name != "" && !req.Queued {
-				if response.Steers, err = listIDs[string](ctx, tx, "SELECT text FROM wf_steers WHERE run=? AND name=? ORDER BY id", run.ID, req.Name); err != nil {
+			// A node the box restarts gets again what its parent sent it while it ran, which its new turn has not seen.
+			if response.Restarted && !req.Queued {
+				if response.Steers, err = listIDs[string](ctx, tx, "SELECT text FROM wf_node_steers WHERE run=? AND node=? ORDER BY id", run.ID, req.Key); err != nil {
 					return err
 				}
+			}
+			// A named agent's turn begins: it takes the steers held for its name, once.
+			if req.Name != "" && !req.Queued {
+				held, err := listIDs[string](ctx, tx, "SELECT text FROM wf_steers WHERE run=? AND name=? ORDER BY id", run.ID, req.Name)
+				if err != nil {
+					return err
+				}
+				response.Steers = append(response.Steers, held...)
 				if _, err := tx.ExecContext(ctx, "DELETE FROM wf_steers WHERE run=? AND name=?", run.ID, req.Name); err != nil {
 					return err
 				}
@@ -451,6 +461,9 @@ func (s *Store) EndWorkflow2Node(ctx context.Context, run contract.WorkflowRunID
 			return ErrWorkflow2Ended
 		}
 		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM wf_node_steers WHERE run=? AND node=?", run, req.Key); err != nil {
 			return err
 		}
 		outcome := contract.TurnCompleted
@@ -701,6 +714,14 @@ func (s *Store) Workflow2Items(ctx context.Context, run Workflow2Run, limit int,
 		return []contract.Workflow2Item{}, nil
 	}
 	return queryAll(ctx, s.Read(), scanWorkflow2Item, "SELECT "+workflow2ItemColumns+" FROM wf_inbox WHERE room=? AND name=? AND (run=? OR state='waiting') AND (?='' OR rowid<(SELECT rowid FROM wf_inbox WHERE id=?)) ORDER BY rowid DESC LIMIT ?", run.Room, run.Name, run.ID, before, before, limit)
+}
+
+// KeepWorkflow2Steer records a steer the box was given for a running node, which a restart of the node gives again.
+func (s *Store) KeepWorkflow2Steer(ctx context.Context, run contract.WorkflowRunID, key, text string, at time.Time) error {
+	return s.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, "INSERT INTO wf_node_steers(run,node,text,created_at) SELECT run,key,?,? FROM wf_nodes WHERE run=? AND key=? AND state IN ('queued','running')", text, at.UnixMilli(), run, key)
+		return err
+	})
 }
 
 // HoldWorkflow2Steer keeps a steer for a live run's named agent with no node running, until that agent's next node starts.
