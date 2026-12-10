@@ -71,10 +71,10 @@ func (s *Store) Agent(ctx context.Context, id contract.AgentID) (Agent, error) {
 	return scanAgent(s.Read().QueryRowContext(ctx, "SELECT "+agentColumns+" FROM agents WHERE id=?", id))
 }
 
-// LastAgentEnd returns when the session's latest turn of the named agent ended, or the zero time when it has none.
+// LastAgentEnd returns when the session's latest turn of the named agent ended (a workflow run's agents aside), or the zero time when it has none.
 func (s *Store) LastAgentEnd(ctx context.Context, session contract.SessionID, name string) (time.Time, error) {
 	var at sql.NullInt64
-	err := s.Read().QueryRowContext(ctx, "SELECT MAX(ended_at) FROM agents WHERE session=? AND name=? AND ended_at>0", session, name).Scan(&at)
+	err := s.Read().QueryRowContext(ctx, "SELECT MAX(ended_at) FROM agents WHERE session=? AND name=? AND ended_at>0 AND run=''", session, name).Scan(&at)
 	if !at.Valid {
 		return time.Time{}, err
 	}
