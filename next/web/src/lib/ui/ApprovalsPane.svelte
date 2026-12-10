@@ -86,7 +86,7 @@
 
 {#snippet detail()}
   {#if room}
-    <p class="small muted">Each switch is off until you turn it on. With one on, this room's root decides that kind of request, and you still can.</p>
+    <p class="small muted">A new room starts with every switch on. With one on, this room's root decides that kind of request, and you still can.</p>
     <div class="stack">{#each rootApprovals as { kind, label, note }, index (kind)}
       <label class="set"><span class="name">{label} <kbd title={`Press ${index + 1} on the room's row in the list`}>{index + 1}</kbd></span>{@render toggle(room, kind, label, false)}<span class="help">{note}</span></label>{/each}</div>
     <div class="section"><div class="actions"><button type="button" class="btn" aria-pressed={autopilotOn(room)} disabled={busy} onclick={() => void autopilot(room!)}>Autopilot</button></div>
