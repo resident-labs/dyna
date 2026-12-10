@@ -3,6 +3,7 @@ package ci
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/contract"
@@ -98,8 +99,18 @@ func TestARunnerSkipsAHostWhereASessionBoxWaitsForRoom(t *testing.T) {
 		if host != "" {
 			image = "img"
 		}
-		return store.LifecycleBox{Box: box.Box{ID: "b", Room: "r2", Host: host, Image: image, Size: size, State: contract.BoxPending, Reason: string(reason)}, Only: only}
+		return store.LifecycleBox{Box: box.Box{ID: "b", Room: "r2", Host: host, Image: image, Size: size, State: contract.BoxPending, Reason: string(reason)}, Want: store.WantRun, Only: only}
 	}
+	// fl-rea, 2026-12-10: a paused room's box sat pending on ovh-rise5, which the reconciler never places, and kept every runner
+	// off the host. Only a box the reconciler would place now holds runners back.
+	paused := waiting(box.PendingMemory, "pve", small)
+	paused.Paused = true
+	stopping := waiting(box.PendingCPU, "", small)
+	stopping.Want = store.WantStop
+	later := waiting(box.PendingCPU, "", small)
+	later.DueAt = time.Now().Add(time.Hour)
+	retried := waiting(box.PendingCPU, "", small)
+	retried.RetryHost = "pve"
 	full := store.LifecycleBox{Box: box.Box{ID: "full", Host: "pve", Image: "img", Size: contract.BoxSize{Name: contract.BoxSizeAgent, CPUs: 240, MemBytes: small.MemBytes}, State: contract.BoxReady}}
 	// arch is busier, so a runner prefers pve unless pve is skipped.
 	busyArch := store.LifecycleBox{Box: box.Box{ID: "busy", Host: "arch", Image: "img", Size: contract.BoxSize{Name: contract.BoxSizeAgent, CPUs: 248, MemBytes: small.MemBytes}, State: contract.BoxReady}}
@@ -112,6 +123,10 @@ func TestARunnerSkipsAHostWhereASessionBoxWaitsForRoom(t *testing.T) {
 		{"memory, on its host", []store.LifecycleBox{waiting(box.PendingMemory, "pve", small)}, 0},
 		{"disk", []store.LifecycleBox{waiting(box.PendingDisk, "", small)}, 1},
 		{"too big for any host", []store.LifecycleBox{waiting(box.PendingCPU, "", huge)}, 1},
+		{"its room is paused", []store.LifecycleBox{paused}, 1},
+		{"it wants to stop", []store.LifecycleBox{stopping}, 1},
+		{"it is due later", []store.LifecycleBox{later}, 1},
+		{"its one retry excludes the host", []store.LifecycleBox{retried}, 1},
 		{"its rule names another host", []store.LifecycleBox{waiting(box.PendingCPU, "", small, "elsewhere")}, 1},
 		{"other boxes keep it out", []store.LifecycleBox{full, busyArch, waiting(box.PendingCPU, "", contract.BoxSize{Name: contract.BoxSizeLarge, CPUs: 20, MemBytes: small.MemBytes})}, 1},
 	} {

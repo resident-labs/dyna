@@ -614,7 +614,7 @@ func (p *Pool) place(ctx context.Context, key scaleSet, assigned int, view surve
 	admit := func(id contract.BoxID) contract.HostName {
 		var open []box.Host
 		for _, host := range box.RunnerHosts(hosts) {
-			if held[host.Name] < box.RunnerSlots && !p.Now().Before(p.retry[host.Name]) && !waitsForRoom(view.hosts[host.Name].host, view) {
+			if held[host.Name] < box.RunnerSlots && !p.Now().Before(p.retry[host.Name]) && !waitsForRoom(view.hosts[host.Name].host, view, p.Now()) {
 				open = append(open, host)
 			}
 		}
@@ -1088,7 +1088,7 @@ func (p *Pool) reap(ctx context.Context, repo contract.RepoName, alive map[strin
 // box comes before a runner: a runner started in each slot that frees up would keep it waiting. A box that fits nowhere, that
 // its room's rule keeps off the host, or that other boxes keep out is not waiting on runners and holds none back. The
 // snapshot holds no runners, so Admit sees the host as it is without them.
-func waitsForRoom(h box.Host, view survey) bool {
+func waitsForRoom(h box.Host, view survey, now time.Time) bool {
 	for _, row := range view.services {
 		if row.State != contract.ServicePending || (row.Reason != contract.ServiceNoCPU && row.Reason != contract.ServiceNoMemory) {
 			continue
@@ -1105,6 +1105,11 @@ func waitsForRoom(h box.Host, view survey) bool {
 			continue
 		}
 		if row.Host != "" && row.Host != h.Name {
+			continue
+		}
+		// Only a box the reconciler would place now holds runners back: not one of a paused or closing room, one that does not
+		// want to run, one due later, or a new box whose one retry excludes this host.
+		if row.Paused || row.Deleting || row.Want != store.WantRun || row.DueAt.After(now) || row.Image == "" && row.RetryHost == h.Name {
 			continue
 		}
 		if box.Admit([]box.Host{h}, view.boxes, row.Box, row.Only...).Host == h.Name {
