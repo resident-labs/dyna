@@ -26,10 +26,42 @@ type agentBox struct {
 	Post     agentPost
 	// Shell is what runs ahead of each of the agent's commands: its environment. Empty sets none.
 	Shell string
+	// MCP and ReadMCP are the folders of a workflow agent's MCP servers, from writeWorkflowMCP: a read-only agent's are in ReadMCP.
+	// Empty gives none.
+	MCP, ReadMCP string
 }
 
-// openAgent opens an in-box agent's PiG session in dir, with the tools of its turn and nothing else: no codemode, tool search,
-// MCP server or package. It works in the turn's Dir, or in the box's working tree. Its models.json is its own, in
+// writeWorkflowMCP writes the MCP servers of the box's workflow agents under dir and returns their folders, for agentBox's MCP and
+// ReadMCP. An agent gets the room's servers and GitHub's reads, never the dyna server, whose actions are the session's, nor
+// GitHub's writes; a read-only agent gets GitHub's reads only. A folder with no server is empty.
+func writeWorkflowMCP(dir string, added map[string]pig.MCPServer) (all, read string, err error) {
+	servers, reads := map[string]pig.MCPServer{}, map[string]pig.MCPServer{}
+	for name, server := range added {
+		if server.URL == pig.GitHubMCPURL {
+			server.URL = pig.GitHubReadMCPURL
+			reads[name] = server
+		}
+		servers[name] = server
+	}
+	write := func(name string, servers map[string]pig.MCPServer) (string, error) {
+		if len(servers) == 0 {
+			return "", nil
+		}
+		folder := filepath.Join(dir, name)
+		if err := os.MkdirAll(folder, 0700); err != nil {
+			return "", err
+		}
+		return folder, pig.WriteMCPConfig(filepath.Join(folder, "mcp.json"), servers)
+	}
+	if all, err = write("workflow-mcp", servers); err != nil {
+		return "", "", err
+	}
+	read, err = write("workflow-mcp-read", reads)
+	return all, read, err
+}
+
+// openAgent opens an in-box agent's PiG session in dir, with the tools of its turn and nothing else: no codemode or package, and
+// no MCP server but a workflow agent's, which tool_search finds. It works in the turn's Dir, or in the box's working tree. Its models.json is its own, in
 // agentDir/agents/<name>. A turn with a schema adds StructuredOutput, and one with Post adds post, which sends through box.Post.
 func openAgent(ctx context.Context, box agentBox, models ModelsConfig, turn contract.AgentTurn, dir string, toolCall func()) (agentSession, error) {
 	agentDir, workdir, core, notice, post := box.AgentDir, box.Workdir, box.Core, box.Notice, box.Post
@@ -49,6 +81,15 @@ func openAgent(ctx context.Context, box agentBox, models ModelsConfig, turn cont
 	}
 	c := workerConfig(pig.Config{AgentDir: agentDir, SessionDir: dir, Notice: notice}, turn.Profile, folder, workdir)
 	c.New, c.Instructions, c.Tools, c.Bare, c.ShellPrefix = !turn.Persist, core+"\n\n"+turn.Instructions, slices.Clone(turn.Tools), true, box.Shell
+	if turn.Run != "" {
+		c.MCPDir = box.MCP
+		if slices.Equal(turn.Tools, contract.AgentReadOnlyTools) {
+			c.MCPDir = box.ReadMCP
+		}
+		if c.MCPDir != "" {
+			c.Tools = append(c.Tools, "tool_search")
+		}
+	}
 	if len(turn.Schema) > 0 {
 		schema, err := compileSchema(turn.Schema)
 		if err != nil {

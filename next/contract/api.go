@@ -867,6 +867,10 @@ func AgyExitHost(host string) (string, bool) {
 // GitHubAgyPath is where the box socket serves GitHub's tools as agy declares them (short descriptions, help behind github_help); /github/ is the full listing.
 const GitHubAgyPath = "/github-agy/"
 
+// GitHubReadPath is where the box socket serves GitHub's read tools only, whatever the room's githubWrites setting: a workflow
+// agent's GitHub server.
+const GitHubReadPath = "/github-read/"
+
 // BoxAgy says where the agy harness's files are in the box: the program, and the host's signed-in account directory, mounted read-only for its token.
 type BoxAgy struct {
 	Binary    string `json:"binary"`

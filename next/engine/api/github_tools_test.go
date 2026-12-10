@@ -72,7 +72,7 @@ func (s *githubWritesService) GitHubWritesOf(_ context.Context, room contract.Ro
 }
 
 // The writes a box's request may make are those of the room its socket was opened for. A room named in the request's headers,
-// query or body changes nothing, and a room with none gets none.
+// query or body changes nothing, a room with none gets none, and the read path gets none.
 func TestGitHubToolsGetTheSocketsRoomWrites(t *testing.T) {
 	var seen []contract.GitHubWrites
 	service := &githubWritesService{byRoom: map[contract.RoomID]contract.GitHubWrites{
@@ -84,10 +84,10 @@ func TestGitHubToolsGetTheSocketsRoomWrites(t *testing.T) {
 			t.Errorf("socket caller = %q", caller)
 		}
 	})
-	call := func(room contract.RoomID) {
+	call := func(room contract.RoomID, path string) {
 		server := httptest.NewServer(New(service, nil).handler(Caller{Principal: contract.Principal{Kind: contract.PrincipalSession, Session: "ses"}, Box: "box", Room: room}))
 		defer server.Close()
-		request, _ := http.NewRequest("POST", server.URL+"/github/?room=room_a", strings.NewReader(`{"room":"room_a","session":"other"}`))
+		request, _ := http.NewRequest("POST", server.URL+path+"?room=room_a", strings.NewReader(`{"room":"room_a","session":"other"}`))
 		request.Header.Set("X-Dyna-Room", "room_a")
 		request.Header.Set("X-Dyna-Session", "other")
 		response, err := http.DefaultClient.Do(request)
@@ -96,9 +96,11 @@ func TestGitHubToolsGetTheSocketsRoomWrites(t *testing.T) {
 		}
 		response.Body.Close()
 	}
-	call("room_a")
-	call("room_b")
-	if len(seen) != 2 || !seen[0].On() || !seen[0].Allows("acme/app") || seen[1].On() {
+	call("room_a", "/github/")
+	call("room_b", "/github/")
+	// A workflow agent's path reads only, whatever its room allows.
+	call("room_a", contract.GitHubReadPath)
+	if len(seen) != 3 || !seen[0].On() || !seen[0].Allows("acme/app") || seen[1].On() || seen[2].On() {
 		t.Fatalf("grants seen: %+v", seen)
 	}
 }

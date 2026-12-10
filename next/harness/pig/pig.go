@@ -57,6 +57,9 @@ type Config struct {
 	// agent with a fixed tool list does not need.
 	Tools []string
 	Bare  bool
+	// MCPDir is a folder whose mcp.json a Bare session loads its MCP servers from, beside tool_search for their deferred tools;
+	// the session's Tools must name tool_search. Empty loads none.
+	MCPDir string
 	// NoSkills leaves the skills index out of the prompt: a workflow worker's prompt is its own, and it still reads the AGENTS.md files.
 	NoSkills bool
 	// ResultTool is a workflow step's return tool. On success its JSON details end the turn and become the result.
@@ -110,6 +113,15 @@ func Open(ctx context.Context, c Config) (*Harness, error) {
 			api.RegisterTool(*c.ResultTool)
 			return nil
 		}})
+	}
+	if c.Bare && c.MCPDir != "" {
+		load := func(context.Context) mcpext.LoadedMcpConfig {
+			return mcpext.LoadMcpConfig(mcpext.LoadOptions{AgentDir: c.MCPDir})
+		}
+		extensions = append(extensions,
+			extension.NamedInlineExtension{Name: "tool-search", Replaceable: true, Factory: toolsearch.CreateToolSearchExtensionWith(toolsearch.Options{DeferredToolsSection: true, DefaultLimit: 3})},
+			extension.NamedInlineExtension{Name: "mcp", Replaceable: true, Factory: mcpext.CreateMcpExtension(mcpext.Options{AgentDir: c.AgentDir, ConfigDirName: ".pi", DeferredToolsSection: true, LoadConfig: load})},
+		)
 	}
 	if !c.Bare {
 		extensions = append(extensions,

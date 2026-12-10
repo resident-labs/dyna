@@ -64,16 +64,16 @@ func (a *API) SetGitHubRead(route http.Handler) { a.github = route }
 
 func (a *API) SetGitHubRoomRead(route func(contract.RoomID) http.Handler) { a.githubRoom = route }
 
-// githubTools serves GitHub's read-only MCP tools to a box. The service holds them, because a box's hello says whether they are
-// there; a service without them, such as a test's, has none.
-func (a *API) githubTools(c Caller, w http.ResponseWriter, r *http.Request) {
+// githubTools serves GitHub's MCP tools to a box: the reads, and the writes the room's githubWrites setting allows unless readOnly.
+// The service holds them, because a box's hello says whether they are there; a service without them, such as a test's, has none.
+func (a *API) githubTools(c Caller, w http.ResponseWriter, r *http.Request, readOnly bool) {
 	if held, ok := a.service.(interface{ GitHubTools() http.Handler }); ok {
 		if tools := held.GitHubTools(); tools != nil {
 			// The room is the socket's: the engine fixed it when it opened this socket for the box, and the request has no say.
 			var grant contract.GitHubWrites
 			if writes, ok := a.service.(interface {
 				GitHubWritesOf(context.Context, contract.RoomID) (contract.GitHubWrites, error)
-			}); ok {
+			}); ok && !readOnly {
 				var err error
 				if grant, err = writes.GitHubWritesOf(r.Context(), c.Room); err != nil {
 					writeError(w, &contract.Error{Code: contract.ErrUnavailable, Message: "the room's githubWrites setting could not be read"})
@@ -811,8 +811,8 @@ func (a *API) handler(c Caller) http.Handler {
 		mux.HandleFunc("/model/", func(w http.ResponseWriter, r *http.Request) { a.model(c).ServeHTTP(w, r) })
 	}
 	if box(c) {
-		for _, path := range []string{"/github/", contract.GitHubAgyPath} {
-			mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) { a.githubTools(c, w, r) })
+		for _, path := range []string{"/github/", contract.GitHubAgyPath, contract.GitHubReadPath} {
+			mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) { a.githubTools(c, w, r, path == contract.GitHubReadPath) })
 		}
 		exit := agyexit.Handler((&net.Dialer{}).DialContext)
 		mux.HandleFunc(contract.AgyExitPath, func(w http.ResponseWriter, r *http.Request) {
