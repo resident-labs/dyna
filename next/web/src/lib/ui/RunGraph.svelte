@@ -89,6 +89,9 @@
     });
   });
   function zoom(factor: number, at = { x: width / 2, y: height / 2 }) { moved = true; view = zoomAt(view, factor, at); }
+  // Zoomed far out, cards are blocks; "Show earlier" then moves from above the Inbox into the zoom controls, where it stays readable.
+  let far = $derived(view.scale < 0.45);
+  const earlier = () => { shown += ITEMS_SHOWN; void load(); };
 
   // Pointers: one pans, two pinch. A press becomes a drag only after it moves, so a tap still opens a card.
   let viewport: HTMLElement | undefined = $state();
@@ -265,7 +268,7 @@
     <div class="viewport" class:dragging bind:this={viewport} bind:clientWidth={width} bind:clientHeight={height} {@attach wheel}
       onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={up} onclickcapture={swallow}
       style:background-position="{view.x}px {view.y}px" style:background-size="{grid}px {grid}px">
-      <div class="layer" class:far={view.scale < 0.45} style:transform="translate({view.x}px, {view.y}px) scale({view.scale})">
+      <div class="layer" class:far style:transform="translate({view.x}px, {view.y}px) scale({view.scale})">
         <svg class="edges" style:left="{layout.bounds.x}px" style:top="{layout.bounds.y}px" width={layout.bounds.width} height={layout.bounds.height}
           viewBox="{layout.bounds.x} {layout.bounds.y} {layout.bounds.width} {layout.bounds.height}" aria-hidden="true">
           {#each layout.edges as edge (edge.from + ">" + edge.to)}
@@ -277,8 +280,8 @@
             <span class="label"><Icon name="inbox" size={14} />Inbox</span>
             <span class="sub-line">{info?.waiting ? `${info.waiting} waiting` : "Nothing waiting"}</span>
           </div>
-          {#if layout.earlier}<button type="button" class="earlier" style:left="{layout.inbox.x}px" style:top="{layout.inbox.y - 44}px" style:width="{NODE_W}px"
-            onclick={() => { shown += ITEMS_SHOWN; void load(); }}>Show earlier · {layout.earlier} {layout.earlier === 1 ? "item" : "items"}</button>{/if}
+          {#if layout.earlier && !far}<button type="button" class="earlier" style:left="{layout.inbox.x}px" style:top="{layout.inbox.y - 44}px" style:width="{NODE_W}px"
+            onclick={earlier}>Show earlier · {layout.earlier} {layout.earlier === 1 ? "item" : "items"}</button>{/if}
         {/if}
         {#each visible as place (place.key)}{@const node = byKey.get(place.key)}
           {#if node}<RunNode {node} x={place.x} y={place.y} {now} selected={place.key === open} onopen={select} />{/if}
@@ -287,12 +290,13 @@
       {#if !loaded}<div class="note" aria-busy="true"><span class="spinner" aria-hidden="true"></span>Loading the run…</div>
       {:else if failed && !read}<div class="note" role="alert">The run did not load. <button type="button" class="retry" onclick={() => void load()}>Try again</button></div>
       {:else if !nodes.length && !layout.inbox}<div class="note">{info && live(info) ? "The first node will appear here." : "This run ended before its first node."}</div>{/if}
-      <div class="controls" role="toolbar" aria-label="Zoom">
+      <div class="controls" role="toolbar" aria-label="View">
         <button type="button" aria-label="Zoom out" title="Zoom out (−)" onclick={() => zoom(0.8)}><Icon name="minus" size={14} /></button>
         <span class="zoom" aria-live="polite">{Math.round(view.scale * 100)}%</span>
         <button type="button" aria-label="Zoom in" title="Zoom in (+)" onclick={() => zoom(1.25)}><Icon name="plus" size={14} /></button>
         <span class="rule"></span>
         <button type="button" class="text" title="Fit the graph (0)" onclick={fit}>Fit</button>
+        {#if layout.inbox && layout.earlier && far}<span class="rule"></span><button type="button" class="text" onclick={earlier}>Show {layout.earlier} earlier</button>{/if}
       </div>
     </div>
     {#if selected && info}<AgentDrawer run={info} node={selected} {now} {operate} onclose={deselect} />{/if}
@@ -375,7 +379,7 @@
   .controls { position: absolute; left: 16px; bottom: 16px; display: flex; align-items: center; gap: 2px; padding: 3px; border: 1px solid var(--line); border-radius: 8px;
     background: var(--raised); box-shadow: 0 6px 20px var(--shadow-md); cursor: default; }
   .controls button { all: unset; display: grid; place-items: center; min-width: 28px; height: 28px; border-radius: 6px; color: var(--muted); cursor: pointer; }
-  .controls button.text { padding: 0 8px; font-size: 12.5px; font-weight: 500; }
+  .controls button.text { padding: 0 8px; font-size: 12.5px; font-weight: 500; white-space: nowrap; }
   .controls button:hover { background: var(--hover); color: var(--text); }
   .controls button:focus-visible { outline: 2px solid var(--focus); }
   .zoom { min-width: 40px; color: var(--muted); font-size: 12px; text-align: center; font-variant-numeric: tabular-nums; }
