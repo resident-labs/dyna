@@ -294,6 +294,9 @@ func (s *Store) EndWorkflow2Run(ctx context.Context, id contract.WorkflowRunID, 
 		if _, err := tx.ExecContext(ctx, "UPDATE wf_nodes SET state=?,reason=?,ended_at=? WHERE run=? AND state IN ('queued','running')", contract.Workflow2NodeStopped, reason, at.UnixMilli(), id); err != nil {
 			return err
 		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM wf_steers WHERE run=?", id); err != nil {
+			return err
+		}
 		_, err = tx.ExecContext(ctx, "UPDATE wf_inbox SET state=?,run='',taken_at=0 WHERE run=? AND state=?", contract.Workflow2ItemWaiting, id, contract.Workflow2ItemTaken)
 		return err
 	})
@@ -688,4 +691,37 @@ func (s *Store) Workflow2Items(ctx context.Context, run Workflow2Run, limit int,
 		return []contract.Workflow2Item{}, nil
 	}
 	return queryAll(ctx, s.Read(), scanWorkflow2Item, "SELECT "+workflow2ItemColumns+" FROM wf_inbox WHERE room=? AND name=? AND (run=? OR state='waiting') AND (?='' OR rowid<(SELECT rowid FROM wf_inbox WHERE id=?)) ORDER BY rowid DESC LIMIT ?", run.Room, run.Name, run.ID, before, before, limit)
+}
+
+// Workflow2HeldSteer is a steer for a named agent of a live run, kept while the run's box was not connected.
+type Workflow2HeldSteer struct {
+	ID   int64
+	Run  contract.WorkflowRunID
+	Name string
+	Text string
+}
+
+// HoldWorkflow2Steer keeps a steer for a live run's named agent until its box connects.
+func (s *Store) HoldWorkflow2Steer(ctx context.Context, run contract.WorkflowRunID, name, text string, at time.Time) error {
+	return s.Write(ctx, func(tx *sql.Tx) error {
+		result, err := tx.ExecContext(ctx, "INSERT INTO wf_steers(run,name,text,created_at) SELECT id,?,?,? FROM wf_runs WHERE id=? AND state IN ('running','idle')", name, text, at.UnixMilli(), run)
+		return endedUnless(result, err)
+	})
+}
+
+// HeldWorkflow2Steers lists the steers kept for the session's live runs, oldest first.
+func (s *Store) HeldWorkflow2Steers(ctx context.Context, session contract.SessionID) ([]Workflow2HeldSteer, error) {
+	return queryAll(ctx, s.Read(), func(row scanner) (Workflow2HeldSteer, error) {
+		var h Workflow2HeldSteer
+		err := row.Scan(&h.ID, &h.Run, &h.Name, &h.Text)
+		return h, err
+	}, "SELECT st.id,st.run,st.name,st.text FROM wf_steers st JOIN wf_runs wr ON wr.id=st.run WHERE wr.session=? AND wr.state IN ('running','idle') ORDER BY st.id", session)
+}
+
+// DropWorkflow2Steer forgets a steer once its box has it.
+func (s *Store) DropWorkflow2Steer(ctx context.Context, id int64) error {
+	return s.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, "DELETE FROM wf_steers WHERE id=?", id)
+		return err
+	})
 }
