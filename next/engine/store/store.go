@@ -71,6 +71,7 @@ type Store struct {
 	currentTx     *sql.Tx
 	pending       []contract.Event
 	wakePending   []contract.SessionID
+	fed           fedItems // what subscriptions fed workflows v2 inboxes, for the engine to announce
 	// volumeRemovals owns physical namespaces while removal or its remote join is outstanding.
 	// Access only in Write, alongside admission/readiness/dispatch. No write spans host I/O.
 	volumeRemovals map[contract.BoxID]map[*boxVolumeRemoval]struct{}
