@@ -17,6 +17,9 @@ const (
 	CheckinEscalate = time.Hour
 	// CheckinStuck is how long a turn or a box start may last before its goal holder counts as blocked.
 	CheckinStuck = 2 * time.Hour
+	// CheckinHung is how long a running turn may go without a tool call or a model request before its goal holder counts as
+	// blocked: a live turn makes one far sooner, since a tool call moves to the background after 30 s.
+	CheckinHung = 30 * time.Minute
 	// CheckinRows caps the rows one check-in shows.
 	CheckinRows = 12
 )
@@ -104,6 +107,9 @@ func (s CheckinSession) stillness(now time.Time) (state contract.CheckinState, r
 	switch {
 	case s.Serving:
 		return contract.CheckinIdle, "", s.Last, false
+	// A model retry or a usage limit's wait is the engine's own, so it is not a hang.
+	case s.Turn && !s.Retrying && now.Sub(s.Last) >= CheckinHung:
+		return contract.CheckinBlocked, "its turn has made no tool call or model request in that time and may be hung; stop the session, and close it if a stop does not clear it", s.Last, false
 	case s.Turn:
 		return contract.CheckinBlocked, "its turn has run a long time", s.Last, !stuck(s.Last)
 	case s.Pending, s.Retrying, s.Blocked, s.Jobs > 0:
