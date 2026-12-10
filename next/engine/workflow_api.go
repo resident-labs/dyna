@@ -51,6 +51,9 @@ func (s *Service) workflowScript(ctx context.Context, roomID contract.RoomID, sc
 	if err != nil {
 		return meta, "", invalid(err.Error())
 	}
+	if meta.Inbox {
+		return meta, "", invalid("meta.inbox is for workflows v2 (dyna workflow2 run); workflows v1 has no inbox")
+	}
 	for _, name := range meta.Profiles {
 		if _, _, err := s.profiles.Model(name); err != nil {
 			return meta, "", invalid("unknown profile " + string(name))

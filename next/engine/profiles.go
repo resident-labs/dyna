@@ -208,6 +208,16 @@ func (s *Service) AllowedModels(ctx context.Context, session store.Session) ([]s
 			allowed = append(allowed, models...)
 		}
 	}
+	// The agents of the session's workflows v2 runs run in its box and call the models of their runs' profiles.
+	names, err := s.store.LiveWorkflow2Profiles(ctx, session.ID)
+	if err != nil {
+		return nil, false, err
+	}
+	for _, name := range names {
+		if _, models, err := s.profiles.Model(name); err == nil {
+			allowed = append(allowed, models...)
+		}
+	}
 	// Root's advisor runs in root's box and calls the model through root's route.
 	if session.Root {
 		advisor, err := s.store.RoomAdvisorProfile(ctx, session.Room)

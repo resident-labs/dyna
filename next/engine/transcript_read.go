@@ -87,7 +87,13 @@ func (s *Service) TranscriptRead(ctx context.Context, caller contract.Principal,
 	if req.Agent != "" {
 		exact = agent.Turn
 	}
-	work, err := s.store.TranscriptTurnMetadata(ctx, req.Session, req.Before, exact, limit+1)
+	var work []contract.SessionWorkTurn
+	if req.Agent != "" && agent.Turn == "" {
+		// A workflow run's agent files under no turn of the session: its one turn is its own.
+		work = []contract.SessionWorkTurn{{Started: contract.Event{Time: agent.Started, Body: contract.TurnStarted{Turn: agentTurnID(agent)}}}}
+	} else {
+		work, err = s.store.TranscriptTurnMetadata(ctx, req.Session, req.Before, exact, limit+1)
+	}
 	if errors.Is(err, store.ErrInvalidWorkCursor) {
 		return response, invalid("invalid turn cursor")
 	}

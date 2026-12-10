@@ -348,6 +348,7 @@ func (s *Store) StartWorkflow2Node(ctx context.Context, run Workflow2Run, req co
 			started = 0
 		}
 		if exists && (state == contract.Workflow2NodeQueued || state == contract.Workflow2NodeRunning) {
+			response.Restarted = state == contract.Workflow2NodeRunning
 			if state == contract.Workflow2NodeQueued && !req.Queued {
 				changed = true
 				if _, err := tx.ExecContext(ctx, "UPDATE wf_nodes SET state=?,started_at=? WHERE run=? AND key=?", next, started, run.ID, req.Key); err != nil {
@@ -572,9 +573,9 @@ func (s *Store) AddWorkflow2Item(ctx context.Context, item Workflow2NewItem) (Wo
 	return added, err
 }
 
-// TakeWorkflow2Items hands a live persistent run up to max items: those it took and never ended first, then waiting ones, oldest
-// first. changed says the run's state changed.
-func (s *Store) TakeWorkflow2Items(ctx context.Context, run Workflow2Run, max int, at time.Time) ([]contract.Workflow2Item, bool, error) {
+// TakeWorkflow2Items hands a live persistent run up to max waiting items, oldest first, or with retake the items it took and never
+// ended. changed says the run's state changed.
+func (s *Store) TakeWorkflow2Items(ctx context.Context, run Workflow2Run, max int, retake bool, at time.Time) ([]contract.Workflow2Item, bool, error) {
 	var rows []workflow2ItemRow
 	changed := false
 	err := s.Write(ctx, func(tx *sql.Tx) error {
@@ -585,20 +586,18 @@ func (s *Store) TakeWorkflow2Items(ctx context.Context, run Workflow2Run, max in
 		if !live {
 			return ErrWorkflow2Ended
 		}
-		taken, err := queryAll(ctx, tx, scanWorkflow2Item, "SELECT "+workflow2ItemColumns+" FROM wf_inbox WHERE run=? AND state='taken' ORDER BY id LIMIT ?", run.ID, max)
-		if err != nil {
+		var err error
+		if retake {
+			rows, err = queryAll(ctx, tx, scanWorkflow2Item, "SELECT "+workflow2ItemColumns+" FROM wf_inbox WHERE run=? AND state='taken' ORDER BY id LIMIT ?", run.ID, max)
 			return err
 		}
-		waiting, err := queryAll(ctx, tx, scanWorkflow2Item, "UPDATE wf_inbox SET state='taken',run=?,taken_at=? WHERE id IN (SELECT id FROM wf_inbox WHERE room=? AND name=? AND state='waiting' ORDER BY id LIMIT ?) RETURNING "+workflow2ItemColumns, run.ID, at.UnixMilli(), run.Room, run.Name, max-len(taken))
-		if err != nil {
+		rows, err = queryAll(ctx, tx, scanWorkflow2Item, "UPDATE wf_inbox SET state='taken',run=?,taken_at=? WHERE id IN (SELECT id FROM wf_inbox WHERE room=? AND name=? AND state='waiting' ORDER BY id LIMIT ?) RETURNING "+workflow2ItemColumns, run.ID, at.UnixMilli(), run.Room, run.Name, max)
+		if err != nil || len(rows) == 0 {
 			return err
 		}
 		// RETURNING gives no order.
-		slices.SortFunc(waiting, func(a, b workflow2ItemRow) int { return strings.Compare(string(a.item.ID), string(b.item.ID)) })
-		rows = append(taken, waiting...)
-		if len(waiting) > 0 {
-			changed, err = refreshWorkflow2State(ctx, tx, run.ID)
-		}
+		slices.SortFunc(rows, func(a, b workflow2ItemRow) int { return strings.Compare(string(a.item.ID), string(b.item.ID)) })
+		changed, err = refreshWorkflow2State(ctx, tx, run.ID)
 		return err
 	})
 	if err != nil {

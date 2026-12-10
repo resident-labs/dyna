@@ -99,6 +99,9 @@ func (s *Service) TranscriptAppend(ctx context.Context, caller contract.Principa
 	if err := s.syncWorkflowProgress(ctx, caller.Session, req.Path, file, end); err != nil {
 		return contract.TranscriptAppendResponse{}, failure(err)
 	}
+	if err := s.syncWorkflow2Progress(ctx, caller, req.Path, file, end); err != nil {
+		return contract.TranscriptAppendResponse{}, failure(err)
+	}
 	// The bytes are stored, so a failure here is logged: refusing the append would send them, and the events, again.
 	for _, body := range found {
 		event, err := s.event(room, caller, body)

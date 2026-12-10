@@ -1,0 +1,27 @@
+package engine
+
+import (
+	"context"
+
+	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/engine/store"
+)
+
+// ownerInput gives the owner session an input from one of its in-box agents or runs: a post from the session to its own DM that
+// is delivered to the session itself, waking it and owing no reply. via names where it comes from. The box uploaded the files.
+func (s *Service) ownerInput(ctx context.Context, owner store.Session, via contract.WorkflowVia, req contract.PostRequest) *contract.Error {
+	data, files, index, err := s.preparePostData(ctx, owner.Room, req.Data, req.Attachments)
+	if err != nil {
+		return invalid(err.Error())
+	}
+	from := contract.Principal{Kind: contract.PrincipalSession, Session: owner.ID}
+	home := contract.Conversation{Kind: contract.ConversationDM, Session: owner.ID}
+	event, err := s.event(owner.Room, from, contract.PostCreated{Text: req.Text, Data: data, DataAttachment: index, Attachments: files, Home: home, Via: &via})
+	if err != nil {
+		return failure(err)
+	}
+	if _, err := s.store.Post(ctx, event, []contract.Delivery{{To: from, Surface: contract.SurfaceDM, Reply: contract.ReplyChannel{Kind: contract.ReplyNone}, Wake: true}}); err != nil {
+		return failure(err)
+	}
+	return nil
+}
