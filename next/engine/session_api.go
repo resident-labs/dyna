@@ -404,6 +404,9 @@ func (s *Service) closeSession(ctx context.Context, session store.Session, disca
 	if err := s.stopWorkflows(ctx, order); err != nil {
 		return plan, failure(err)
 	}
+	if err := s.stopWorkflows2(ctx, order); err != nil {
+		return plan, failure(err)
+	}
 	if err := s.StopHostexecs(ctx); err != nil {
 		return plan, failure(err)
 	}

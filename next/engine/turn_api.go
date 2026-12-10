@@ -162,6 +162,10 @@ func (s *Service) BoxHello(ctx context.Context, caller contract.Principal, req c
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return contract.BoxHelloResponse{}, failure(err)
 	}
+	workflows2, err := s.boxWorkflows2(ctx, session.ID)
+	if err != nil {
+		return contract.BoxHelloResponse{}, failure(err)
+	}
 	account, err := s.store.GitHubAccount(ctx, session.Room)
 	if err != nil {
 		return contract.BoxHelloResponse{}, failure(err)
@@ -184,7 +188,7 @@ func (s *Service) BoxHello(ctx context.Context, caller contract.Principal, req c
 	if err := s.store.NoteBoxHello(ctx, session.Box, req.LaunchGen, harness, req.CanHandoff); err != nil {
 		return contract.BoxHelloResponse{}, failure(err)
 	}
-	return contract.BoxHelloResponse{Harness: harness, Agy: agy, Discord: discordProblem == nil, Room: session.Room, GitName: gitName, GitEmail: gitEmail, GitSigningKey: signingKey, Session: session.ID, Box: session.Box, Model: model, ModelInstructions: prompt.ModelInstructions(model), TextOnlyModels: s.profiles.TextOnlyModels(), CompactTokens: s.profiles.CompactionTokens(session.Profile), Repos: repos, Transcripts: files, Instructions: prompt.Session(vars), WorkerInstructions: prompt.Core, Root: vars.Role == prompt.Root, Advisor: vars.Advisor, Workflow: workflow, GitHub: githubAvailable, Fresh: session.ClearedAt > 0, Handoff: session.Handoff, HandoffGen: handoffGen(session)}, nil
+	return contract.BoxHelloResponse{Harness: harness, Agy: agy, Discord: discordProblem == nil, Room: session.Room, GitName: gitName, GitEmail: gitEmail, GitSigningKey: signingKey, Session: session.ID, Box: session.Box, Model: model, ModelInstructions: prompt.ModelInstructions(model), TextOnlyModels: s.profiles.TextOnlyModels(), CompactTokens: s.profiles.CompactionTokens(session.Profile), Repos: repos, Transcripts: files, Instructions: prompt.Session(vars), WorkerInstructions: prompt.Core, Root: vars.Role == prompt.Root, Advisor: vars.Advisor, Workflow: workflow, Workflows2: workflows2, AgentSlots: agentSlots(current.Size.MemBytes), GitHub: githubAvailable, Fresh: session.ClearedAt > 0, Handoff: session.Handoff, HandoffGen: handoffGen(session)}, nil
 }
 
 func (s *Service) DeliveryDone(ctx context.Context, caller contract.Principal, req contract.DeliveryDoneRequest) (contract.DeliveryDoneResponse, *contract.Error) {

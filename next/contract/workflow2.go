@@ -301,6 +301,10 @@ type Workflow2NodeStartResponse struct {
 	Reason  string             `json:"reason,omitempty"`
 	RawText string             `json:"rawText,omitempty"`
 	Agent   AgentID            `json:"agent,omitempty"`
+	// Restarted says the node was already running: an earlier attempt began and may have left changes, or died with the box.
+	Restarted bool `json:"restarted,omitempty"`
+	// Steers are what the parent sent a named agent while none of its nodes ran, oldest first, for the start of its prompt.
+	Steers []string `json:"steers,omitempty"`
 }
 
 // Workflow2NodeEndRequest records a node's outcome. Result is JSON text; RawText is a failed agent's last assistant text.
@@ -318,11 +322,12 @@ type Workflow2NodeEndRequest struct {
 }
 type Workflow2NodeEndResponse struct{}
 
-// Workflow2TakeRequest takes up to Max items from the run's inbox: items it already took and never ended first (after a box
-// restart), then waiting ones, oldest first.
+// Workflow2TakeRequest takes up to Max waiting items from the run's inbox, oldest first, and marks them taken. With Retake it
+// returns instead the items the run took and never ended, oldest first: a script that starts again asks for those once.
 type Workflow2TakeRequest struct {
-	Run WorkflowRunID `json:"run"`
-	Max int           `json:"max"`
+	Run    WorkflowRunID `json:"run"`
+	Max    int           `json:"max"`
+	Retake bool          `json:"retake,omitempty"`
 }
 type Workflow2TakeResponse struct {
 	Items []Workflow2Item `json:"items"`
@@ -339,9 +344,11 @@ type Workflow2ItemEndRequest struct {
 type Workflow2ItemEndResponse struct{}
 
 // Workflow2PostRequest is a script's post(): it reaches the owner as an input. Data is JSON text; Attachments are files the box
-// uploaded first, as a session's post does.
+// uploaded first, as a session's post does. Key names the call within the run (as a node key does), so a script that starts
+// again posts it once: a repeat of a run's key is accepted and changes nothing.
 type Workflow2PostRequest struct {
 	Run         WorkflowRunID `json:"run"`
+	Key         string        `json:"key,omitempty"`
 	Text        string        `json:"text"`
 	Data        JSONData      `json:"data,omitempty"`
 	Attachments []Attachment  `json:"attachments,omitempty"`
@@ -358,10 +365,13 @@ type Workflow2StatusLineResponse struct{}
 // Workflow2EndedRequest ends a run: its script returned (done, Result its return value as JSON text) or threw (failed, with
 // Reason). The owner hears of it as an input.
 type Workflow2EndedRequest struct {
-	Run    WorkflowRunID  `json:"run"`
-	State  Workflow2State `json:"state"`
-	Result string         `json:"result,omitempty"`
-	Reason string         `json:"reason,omitempty"`
+	Run WorkflowRunID `json:"run"`
+	// Version is the script version that ended; the engine ignores an end from an older version than the run's, as when a continue
+	// lands just as the script ends.
+	Version int            `json:"version"`
+	State   Workflow2State `json:"state"`
+	Result  string         `json:"result,omitempty"`
+	Reason  string         `json:"reason,omitempty"`
 }
 type Workflow2EndedResponse struct{}
 

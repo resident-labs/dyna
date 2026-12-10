@@ -173,9 +173,10 @@ func (s *Service) agentOf(ctx context.Context, caller contract.Principal, id con
 	return agent, session, problem
 }
 
-// agentChanged tells the pages reading the parent turn that its agent's steps changed.
+// agentChanged tells the pages reading the parent turn that its agent's steps changed. A workflow run's agent has no turn, so its
+// change names the agent's ID as the turn, which transcript.read {session, agent} gives as its one turn's ID.
 func (s *Service) agentChanged(caller contract.Principal, session store.Session, agent store.Agent) {
-	if event, err := s.event(session.Room, caller, contract.TranscriptChanged{Session: session.ID, Turn: agent.Turn}); err == nil {
+	if event, err := s.event(session.Room, caller, contract.TranscriptChanged{Session: session.ID, Turn: agentTurnID(agent)}); err == nil {
 		s.live.Publish(session.Room, event, true)
 	}
 }
@@ -250,11 +251,20 @@ func (s *Service) stopOrphanedAgents(ctx context.Context, session contract.Sessi
 		return
 	}
 	for _, agent := range running {
-		if s.agents.get(agent.ID) != nil {
+		// A workflow run's agent has no call waiting: its run's script joins it again, or the run's end stops it.
+		if agent.Run != "" || s.agents.get(agent.ID) != nil {
 			continue
 		}
 		if err := s.stopAgent(ctx, agent); err != nil {
 			slog.Warn("stop orphaned agent", "agent", agent.ID, "err", err)
 		}
 	}
+}
+
+// agentTurnID is the turn an agent's steps show under: its parent's turn, or, for a run's agent, a turn named by the agent's ID.
+func agentTurnID(agent store.Agent) contract.TurnID {
+	if agent.Turn == "" {
+		return contract.TurnID(agent.ID)
+	}
+	return agent.Turn
 }
