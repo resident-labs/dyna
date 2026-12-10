@@ -10,21 +10,16 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"math"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/MichaelKinsy/PiG/codemode"
-	"github.com/resident-labs/dyna/box/shell"
 	"github.com/resident-labs/dyna/contract"
 )
 
@@ -164,16 +159,11 @@ const (
 //go:embed crew_prelude.js
 var crewPrelude string
 
-// metaDeclaration is the start of a script's `export const meta`, which the engine reads and the script only needs as a value.
-var metaDeclaration = regexp.MustCompile(`^((?:\s|//[^\n]*\n|/\*[\s\S]*?\*/)*)export\s+const\s+meta\b`)
-
 // runScript runs source in a VM of its own on PiG's codemode sandbox and serves the calls it makes, with args as the script's
 // `args`. A child script, at depth 1, is one level down from the run's own, under the key of the step that started it.
 // It returns an error only when the VM could not finish: the run stopped, or the sandbox failed.
 func (c *Crew) runScript(work context.Context, run *execution, source, args, parent string, depth int, service *serviceMode) (scriptEnd, error) {
-	// A script waits hours for its workers, so the VM has no deadline: every step has its own timeout, and the run's turn
-	// ends it when it is stopped.
-	sandbox, err := codemode.NewSandbox(codemode.SandboxOptions{TimeoutMs: math.Inf(1), MemoryLimitBytes: crewScriptMemory, Globals: []codemode.Tool{
+	globals := []codemode.Tool{
 		{Name: "dyna.call", Execute: func(ctx context.Context, raw json.RawMessage) (json.RawMessage, error) {
 			var call crewCall
 			if err := json.Unmarshal(raw, &call); err != nil {
@@ -214,40 +204,16 @@ func (c *Crew) runScript(work context.Context, run *execution, source, args, par
 			}
 			return nil, nil
 		}},
-	}})
-	if err != nil {
-		return scriptEnd{}, err
 	}
-	defer sandbox.Close()
 	argsLiteral, _ := json.Marshal(args)
 	parentLiteral, _ := json.Marshal(parent)
 	serviceLiteral, _ := json.Marshal(service)
-	// The script is the body of a function that names the API, with its own block inside, so its declarations may reuse those
-	// names. It starts on the first line, so the line numbers of its errors are its own.
-	code := "async function script({" + crewAPI + "}) {{" + metaDeclaration.ReplaceAllString(source, "${1}const meta") + "\n}}\n" +
-		"return await (" + crewPrelude + ")(dyna.call, dyna.send, " + string(argsLiteral) + ", " + string(parentLiteral) + ", " + strconv.Itoa(depth) + ", " + strconv.Quote(string(serviceLiteral)) + ")(script)"
-	result, err := sandbox.Execute(run.ctx, code, codemode.ExecuteOptions{})
-	if err != nil {
-		return scriptEnd{}, err
-	}
-	if !result.OK {
-		if result.Error.Kind != codemode.ErrorScript {
-			return scriptEnd{}, errors.New(result.Error.Message)
-		}
-		// The script did not parse, so it never ran.
-		return scriptEnd{Failure: &scriptFailure{Reason: result.Error.Message, Report: result.Error.Name + ": " + result.Error.Message}}, nil
+	value, failure, err := runScriptVM(run.ctx, source, crewAPI, crewPrelude, []string{"dyna.call", "dyna.send", string(argsLiteral), string(parentLiteral), strconv.Itoa(depth), strconv.Quote(string(serviceLiteral))}, crewScriptMemory, globals)
+	if err != nil || failure != nil {
+		return scriptEnd{Failure: failure}, err
 	}
 	var end scriptEnd
-	return end, json.Unmarshal(result.Value, &end)
-}
-
-// finalText is a run's result as a reply reads: a string as it is, anything else as JSON, and no result as nothing.
-func finalText(value json.RawMessage) string {
-	var text string
-	if json.Unmarshal(value, &text) == nil {
-		return text
-	}
-	return string(value)
+	return end, json.Unmarshal(value, &end)
 }
 
 func (c *Crew) handle(ctx context.Context, call crewCall) crewReply {
@@ -497,45 +463,8 @@ func (c *Crew) timeout(seconds int) time.Duration {
 }
 
 func (c *Crew) command(ctx context.Context, argv []string, opts commandOpts) stepOutcome {
-	limit := c.timeout(opts.Timeout)
-	ctx, cancel := context.WithTimeout(ctx, limit)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	cmd.Dir = c.config.Workdir
-	if opts.Cwd != "" {
-		cmd.Dir = filepath.Join(c.config.Workdir, opts.Cwd)
-		if filepath.IsAbs(opts.Cwd) {
-			cmd.Dir = opts.Cwd
-		}
-	}
-	cmd.Env = append(os.Environ(), "DYNA_BUILD_LOCK=held") // The caller holds it, so a build in this command must not queue.
-	for name, value := range opts.Env {
-		cmd.Env = append(cmd.Env, name+"="+value)
-	}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	cmd.WaitDelay = 5 * time.Second
-	var stdout, stderr tail
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	started := time.Now()
-	// Low priority, like a command of the shell tool: the box agent keeps its CPU while a build uses the cap.
-	err := shell.StartLowPriority(cmd)
-	if err == nil {
-		err = cmd.Wait()
-	}
-	result := commandResult{Code: cmd.ProcessState.ExitCode(), Stdout: stdout.String(), Stderr: stderr.String(), DurationMS: time.Since(started).Milliseconds()}
-	out := stepOutcome{value: result}
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		out.reason = fmt.Sprintf("timed out after %s", limit)
-		return out
-	}
-	var exit *exec.ExitError
-	if err != nil && !errors.As(err, &exit) {
-		out.reason = err.Error()
-	} else if err != nil && (opts.Check == nil || *opts.Check) {
-		out.reason = fmt.Sprintf("exit code %d: %s", result.Code, strings.TrimSpace(result.Stderr))
-	}
-	return out
+	result, reason := runCommand(ctx, c.config.Workdir, argv, opts, c.timeout(opts.Timeout))
+	return stepOutcome{value: result, reason: reason}
 }
 
 func (c *Crew) postCall(ctx context.Context, call crewCall) crewReply {
@@ -612,28 +541,6 @@ func (c *Crew) workflowCall(ctx context.Context, call crewCall) crewReply {
 		return crewReply{Error: end.Failure.Reason, Step: end.Failure.Step, RawText: end.Failure.RawText}
 	}
 	return crewReply{Value: json.RawMessage(end.Value)}
-}
-
-// tail keeps the last bytes of a stream.
-type tail struct {
-	mu   sync.Mutex
-	data []byte
-}
-
-func (t *tail) Write(p []byte) (int, error) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.data = append(t.data, p...)
-	if extra := len(t.data) - commandOutputBytes; extra > 0 {
-		t.data = t.data[extra:]
-	}
-	return len(p), nil
-}
-
-func (t *tail) String() string {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return strings.ToValidUTF8(string(t.data), "")
 }
 
 // waitUnpaused holds new calls and each worker before its next request.

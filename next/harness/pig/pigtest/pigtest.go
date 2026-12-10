@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -29,6 +30,8 @@ type Model struct {
 	InputTokens int
 	// BeforeResponse runs after the request is recorded and before its response starts streaming.
 	BeforeResponse func(requestNumber int)
+	// Respond, when set, answers each request in place of the script, for requests whose order a test does not know.
+	Respond func(r *http.Request, request Request) []Block
 	mu             sync.Mutex
 	script         [][]Block
 	requests       []Request
@@ -57,8 +60,11 @@ func (m *Model) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if len(m.script) > 0 {
 		blocks, m.script = m.script[0], m.script[1:]
 	}
-	n, input := len(m.requests), m.InputTokens
+	n, input, respond := len(m.requests), m.InputTokens, m.Respond
 	m.mu.Unlock()
+	if respond != nil {
+		blocks = respond(r, request)
+	}
 	if m.BeforeResponse != nil {
 		m.BeforeResponse(n)
 	}
@@ -85,6 +91,47 @@ func (m *Model) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	send("message_delta", map[string]any{"type": "message_delta", "delta": map[string]any{"stop_reason": stop}, "usage": map[string]int{"output_tokens": 5}})
 	send("message_stop", map[string]any{"type": "message_stop"})
+}
+
+// LastUserText is the text of the request's last user message, tool results left out.
+func (r Request) LastUserText() string {
+	for i := len(r.Messages) - 1; i >= 0; i-- {
+		var message struct {
+			Role    string          `json:"role"`
+			Content json.RawMessage `json:"content"`
+		}
+		if json.Unmarshal(r.Messages[i], &message) != nil || message.Role != "user" {
+			continue
+		}
+		var text string
+		if json.Unmarshal(message.Content, &text) == nil {
+			return text
+		}
+		var blocks []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}
+		_ = json.Unmarshal(message.Content, &blocks)
+		var parts []string
+		for _, block := range blocks {
+			if block.Type == "text" {
+				parts = append(parts, block.Text)
+			}
+		}
+		if len(parts) > 0 {
+			return strings.Join(parts, "\n")
+		}
+	}
+	return ""
+}
+
+// AllText is every message of the request as JSON text, for a test that looks for what an agent was told.
+func (r Request) AllText() string {
+	var b strings.Builder
+	for _, message := range r.Messages {
+		b.Write(message)
+	}
+	return b.String()
 }
 
 // Requests returns the requests the model received so far.

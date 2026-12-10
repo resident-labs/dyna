@@ -1,0 +1,494 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/harness/pig/pigtest"
+)
+
+// fakeRunEngine keeps a run's nodes and inbox as the engine's store does, for one run.
+type fakeRunEngine struct {
+	mu     sync.Mutex
+	nodes  map[string]*fakeNode
+	order  []string
+	items  []*contract.Workflow2Item
+	posts  []contract.Workflow2PostRequest
+	status []string
+	ended  chan contract.Workflow2EndedRequest
+	agents int
+}
+
+type fakeNode struct {
+	start  contract.Workflow2NodeStartRequest
+	state  contract.Workflow2NodeState
+	result string
+	agent  contract.AgentID
+	starts int
+}
+
+func newFakeRunEngine() *fakeRunEngine {
+	return &fakeRunEngine{nodes: make(map[string]*fakeNode), ended: make(chan contract.Workflow2EndedRequest, 4)}
+}
+
+func (e *fakeRunEngine) Workflow2NodeStart(_ context.Context, req contract.Workflow2NodeStartRequest) (contract.Workflow2NodeStartResponse, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	node, ok := e.nodes[req.Key]
+	if ok && node.state == contract.Workflow2NodeDone && req.Kind == contract.Workflow2Agent {
+		return contract.Workflow2NodeStartResponse{State: node.state, Result: node.result, Agent: node.agent}, nil
+	}
+	var response contract.Workflow2NodeStartResponse
+	if !ok {
+		node = &fakeNode{}
+		e.nodes[req.Key] = node
+		e.order = append(e.order, req.Key)
+	}
+	response.Restarted = ok && node.state == contract.Workflow2NodeRunning && !(node.start.Queued && !req.Queued)
+	if !ok || node.state != contract.Workflow2NodeQueued || req.Queued {
+		node.starts++
+		e.agents++
+		node.agent = contract.AgentID(fmt.Sprintf("agent_%d", e.agents))
+	}
+	node.start, node.state = req, contract.Workflow2NodeRunning
+	if req.Queued {
+		node.state = contract.Workflow2NodeQueued
+	}
+	response.Agent = node.agent
+	return response, nil
+}
+
+func (e *fakeRunEngine) Workflow2NodeEnd(_ context.Context, req contract.Workflow2NodeEndRequest) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	node := e.nodes[req.Key]
+	node.state, node.result = req.State, req.Result
+	return nil
+}
+
+func (e *fakeRunEngine) Workflow2Take(_ context.Context, req contract.Workflow2TakeRequest) (contract.Workflow2TakeResponse, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var out []contract.Workflow2Item
+	for _, item := range e.items {
+		switch {
+		case req.Retake && item.State == contract.Workflow2ItemTaken:
+			out = append(out, *item)
+		case !req.Retake && item.State == contract.Workflow2ItemWaiting && len(out) < req.Max:
+			item.State = contract.Workflow2ItemTaken
+			out = append(out, *item)
+		}
+	}
+	return contract.Workflow2TakeResponse{Items: out}, nil
+}
+
+func (e *fakeRunEngine) Workflow2ItemEnd(_ context.Context, req contract.Workflow2ItemEndRequest) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, item := range e.items {
+		if item.ID == req.Item {
+			item.State, item.Stage, item.Reason = req.State, req.Stage, req.Reason
+		}
+	}
+	return nil
+}
+
+func (e *fakeRunEngine) Workflow2Post(_ context.Context, req contract.Workflow2PostRequest) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.posts = append(e.posts, req)
+	return nil
+}
+
+func (e *fakeRunEngine) Workflow2StatusLine(_ context.Context, req contract.Workflow2StatusLineRequest) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.status = append(e.status, req.Text)
+	return nil
+}
+
+func (e *fakeRunEngine) Workflow2Ended(_ context.Context, req contract.Workflow2EndedRequest) error {
+	e.ended <- req
+	return nil
+}
+
+func (e *fakeRunEngine) send(id contract.WorkflowItemID, key, text string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.items = append(e.items, &contract.Workflow2Item{ID: id, Key: key, Text: text, State: contract.Workflow2ItemWaiting})
+}
+
+func (e *fakeRunEngine) item(id contract.WorkflowItemID) contract.Workflow2Item {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, item := range e.items {
+		if item.ID == id {
+			return *item
+		}
+	}
+	return contract.Workflow2Item{}
+}
+
+// nodeWith finds the node whose prompt or command has text, and says what it is now.
+func (e *fakeRunEngine) nodeWith(text string) (string, fakeNode) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, key := range e.order {
+		if strings.Contains(e.nodes[key].start.Detail, text) {
+			return key, *e.nodes[key]
+		}
+	}
+	return "", fakeNode{}
+}
+
+func (e *fakeRunEngine) wait(t *testing.T) contract.Workflow2EndedRequest {
+	t.Helper()
+	select {
+	case ended := <-e.ended:
+		return ended
+	case <-time.After(60 * time.Second):
+		t.Fatal("the run never ended")
+		return contract.Workflow2EndedRequest{}
+	}
+}
+
+// deadEngine is the engine as a box that died sees it: nothing it sends arrives.
+type deadEngine struct {
+	workflowEngine
+	mu   sync.Mutex
+	dead bool
+}
+
+var errBoxGone = errors.New("the box is gone")
+
+func (d *deadEngine) gone() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.dead
+}
+
+func (d *deadEngine) Workflow2NodeStart(ctx context.Context, req contract.Workflow2NodeStartRequest) (contract.Workflow2NodeStartResponse, error) {
+	if d.gone() {
+		return contract.Workflow2NodeStartResponse{}, errBoxGone
+	}
+	return d.workflowEngine.Workflow2NodeStart(ctx, req)
+}
+
+func (d *deadEngine) Workflow2NodeEnd(ctx context.Context, req contract.Workflow2NodeEndRequest) error {
+	if d.gone() {
+		return errBoxGone
+	}
+	return d.workflowEngine.Workflow2NodeEnd(ctx, req)
+}
+
+func (d *deadEngine) Workflow2Ended(ctx context.Context, req contract.Workflow2EndedRequest) error {
+	if d.gone() {
+		return errBoxGone
+	}
+	return d.workflowEngine.Workflow2Ended(ctx, req)
+}
+
+// workflowBox is one box running runs: its agents on real PiG sessions against the model, and its workflows.
+type workflowBox struct {
+	workflows *Workflows
+	ctx       context.Context
+	cancel    context.CancelFunc
+	work      string
+}
+
+func newWorkflowBox(t *testing.T, model *pigtest.Model, engine workflowEngine, work string) *workflowBox {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	agentDir := pigtest.AgentDir(t, model, `{}`)
+	var models ModelsConfig
+	data, err := os.ReadFile(filepath.Join(agentDir, "models.json"))
+	if err != nil || json.Unmarshal(data, &models) != nil {
+		t.Fatal("no models", err)
+	}
+	sessions := filepath.Join(agentDir, "sessions")
+	agents := NewAgents(ctx, AgentsConfig{
+		Engine: discardAgentEngine{}, Transcript: NewTranscript(&transcriptEngine{}, sessions), Sessions: sessions, Slots: 4,
+		Open: func(ctx context.Context, turn contract.AgentTurn, dir string, toolCall func()) (agentSession, error) {
+			return openAgent(ctx, agentBox{AgentDir: agentDir, Workdir: work, Core: "core"}, models, turn, dir, toolCall)
+		},
+	})
+	workflows := NewWorkflows(WorkflowsConfig{Engine: engine, Agents: agents, Workdir: work, Trees: filepath.Join(t.TempDir(), "runs"), Slots: 4,
+		Upload: func(context.Context, string) (contract.Attachment, error) { return contract.Attachment{}, nil }})
+	return &workflowBox{workflows: workflows, ctx: ctx, cancel: cancel, work: work}
+}
+
+type discardAgentEngine struct{}
+
+func (discardAgentEngine) AgentStarted(context.Context, contract.AgentStartedRequest) error { return nil }
+func (discardAgentEngine) AgentEnded(context.Context, contract.AgentEndedRequest) error     { return nil }
+
+func (b *workflowBox) start(run contract.WorkflowRunID, script string, inbox bool) {
+	b.workflows.Start(b.ctx, contract.BoxWorkflow2{Run: run, Name: "test-run", Script: script, Version: 1, Inbox: inbox, Args: `{"topics":["red","green","blue"]}`,
+		Profiles: []contract.WorkflowProfile{{Name: "test", Model: contract.ModelChoice{Provider: contract.ModelProviderAnthropic, ID: "test-model", Thinking: contract.ThinkingLow}}}})
+}
+
+// A one-shot run fans out to an agent per topic and a command beside them, then reduces their answers with one more agent, and
+// its result reaches the engine.
+func TestAWorkflowFansOutAndReduces(t *testing.T) {
+	model := pigtest.NewModel()
+	model.Respond = func(_ *http.Request, r pigtest.Request) []pigtest.Block {
+		prompt := r.LastUserText()
+		if topic, ok := strings.CutPrefix(prompt, "Describe "); ok {
+			return []pigtest.Block{{Text: topic + " is a colour"}}
+		}
+		if rest, ok := strings.CutPrefix(prompt, "Combine:\n"); ok {
+			return []pigtest.Block{{Text: fmt.Sprintf("combined %d answers", strings.Count(rest, "colour"))}}
+		}
+		return []pigtest.Block{{Text: "unexpected prompt: " + prompt}}
+	}
+	engine := newFakeRunEngine()
+	box := newWorkflowBox(t, model, engine, t.TempDir())
+	box.start("wf_fan", `export const meta = { name: 'fan', profiles: ['test'] }
+phase('Describe')
+const [answers, listed] = await Promise.all([
+  parallel(args.topics.map(topic => () => agent('Describe ' + topic, { label: topic }))),
+  exec('echo hello from exec'),
+])
+status('reducing')
+phase('Reduce')
+const summary = await agent('Combine:\n' + answers.join('\n'), { label: 'reduce' })
+return { summary, exec: listed.stdout.trim(), answers }
+`, false)
+	ended := engine.wait(t)
+	if ended.State != contract.Workflow2Done {
+		t.Fatalf("ended %+v", ended)
+	}
+	var result struct {
+		Summary string
+		Exec    string
+		Answers []string
+	}
+	if err := json.Unmarshal([]byte(ended.Result), &result); err != nil {
+		t.Fatal(err, ended.Result)
+	}
+	if result.Summary != "combined 3 answers" || result.Exec != "hello from exec" || !slices.Equal(result.Answers, []string{"red is a colour", "green is a colour", "blue is a colour"}) {
+		t.Fatalf("result %+v", result)
+	}
+	key, node := engine.nodeWith("Combine:")
+	if key == "" || node.start.Phase != "Reduce" || node.start.Label != "reduce" || node.state != contract.Workflow2NodeDone {
+		t.Fatalf("reduce node %+v", node)
+	}
+	if _, node := engine.nodeWith("echo hello"); node.start.Kind != contract.Workflow2Exec || node.state != contract.Workflow2NodeDone || node.start.Phase != "Describe" {
+		t.Fatalf("exec node %+v", node)
+	}
+	engine.mu.Lock()
+	defer engine.mu.Unlock()
+	if len(engine.nodes) != 5 || !slices.Equal(engine.status, []string{"reducing"}) {
+		t.Fatalf("%d nodes, status %q", len(engine.nodes), engine.status)
+	}
+}
+
+// A persistent run handles each item that reaches its inbox through a pipeline, posts its result, and ends the item; a stage
+// that throws fails only its item. It goes on until stopped.
+func TestAPersistentPipelineHandlesItemsAsTheyArrive(t *testing.T) {
+	model := pigtest.NewModel()
+	model.Respond = func(_ *http.Request, r pigtest.Request) []pigtest.Block {
+		return []pigtest.Block{{Text: "built: " + strings.TrimPrefix(r.LastUserText(), "Build ")}}
+	}
+	engine := newFakeRunEngine()
+	box := newWorkflowBox(t, model, engine, t.TempDir())
+	engine.send("wi_1", "first-key", "a flag")
+	box.start("wf_pipe", `export const meta = { name: 'builder', profiles: ['test'], inbox: true }
+await pipeline(inbox(),
+  async function build(spec) {
+    if (spec.text === 'explode') throw new Error('cannot build that')
+    return agent('Build ' + spec.text)
+  },
+  (built, spec) => post((spec.key ?? spec.id) + ': ' + built),
+)
+`, true)
+	waitItem := func(id contract.WorkflowItemID, state contract.Workflow2ItemState) contract.Workflow2Item {
+		t.Helper()
+		for deadline := time.Now().Add(60 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			if item := engine.item(id); item.State == state {
+				return item
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("item %s is %+v, want %s", id, engine.item(id), state)
+			}
+		}
+	}
+	waitItem("wi_1", contract.Workflow2ItemDone)
+	engine.send("wi_2", "", "explode")
+	engine.send("wi_3", "", "a second flag")
+	box.workflows.Items("wf_pipe")
+	failed := waitItem("wi_2", contract.Workflow2ItemFailed)
+	waitItem("wi_3", contract.Workflow2ItemDone)
+	if failed.Stage != "build" || !strings.Contains(failed.Reason, "cannot build that") {
+		t.Fatalf("failed item %+v", failed)
+	}
+	engine.mu.Lock()
+	var posts []string
+	for _, post := range engine.posts {
+		posts = append(posts, post.Text)
+	}
+	engine.mu.Unlock()
+	slices.Sort(posts)
+	if !slices.Equal(posts, []string{"first-key: built: a flag", "wi_3: built: a second flag"}) {
+		t.Fatalf("posts %q", posts)
+	}
+	if _, node := engine.nodeWith("Build a flag"); node.start.Item != "wi_1" || node.start.Lane != "first-key" || node.start.Phase != "build" {
+		t.Fatalf("node %+v", node.start)
+	}
+	box.workflows.Stop(contract.Workflow2Stop{Run: "wf_pipe"})
+	for deadline := time.Now().Add(10 * time.Second); box.workflows.run("wf_pipe") != nil; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the stopped run is still running")
+		}
+	}
+	select {
+	case ended := <-engine.ended:
+		t.Fatalf("a stopped run reported its end: %+v", ended)
+	default:
+	}
+}
+
+// When the box restarts mid-run, the new box runs the script again: the agents that finished return their saved results without
+// a model call, and the one that was running starts again, told that its first attempt was cut off.
+func TestABoxRestartReusesFinishedNodesAndRestartsTheRunningOne(t *testing.T) {
+	release := make(chan struct{})
+	var mu sync.Mutex
+	asked := map[string]int{}
+	model := pigtest.NewModel()
+	model.Respond = func(r *http.Request, req pigtest.Request) []pigtest.Block {
+		prompt := req.LastUserText()
+		topic, _, _ := strings.Cut(strings.TrimPrefix(prompt, "Describe "), "\n")
+		mu.Lock()
+		asked[topic]++
+		first := asked[topic] == 1
+		mu.Unlock()
+		if topic == "slow" && first {
+			select {
+			case <-release:
+			case <-r.Context().Done():
+			}
+			return []pigtest.Block{{Text: "too late"}}
+		}
+		if strings.Contains(prompt, "cut off when the box restarted") {
+			return []pigtest.Block{{Text: topic + " again"}}
+		}
+		return []pigtest.Block{{Text: topic + " done"}}
+	}
+	defer close(release)
+	engine := newFakeRunEngine()
+	dying := &deadEngine{workflowEngine: engine}
+	work := t.TempDir()
+	script := `export const meta = { name: 'restart', profiles: ['test'] }
+return await parallel(['one', 'two', 'slow'].map(topic => () => agent('Describe ' + topic)))
+`
+	first := newWorkflowBox(t, model, dying, work)
+	first.start("wf_restart", script, false)
+	for deadline := time.Now().Add(60 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		_, one := engine.nodeWith("Describe one")
+		_, two := engine.nodeWith("Describe two")
+		mu.Lock()
+		slowAsked := asked["slow"]
+		mu.Unlock()
+		if one.state == contract.Workflow2NodeDone && two.state == contract.Workflow2NodeDone && slowAsked == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the first box never got its quick nodes done")
+		}
+	}
+	dying.mu.Lock()
+	dying.dead = true
+	dying.mu.Unlock()
+	first.cancel()
+
+	second := newWorkflowBox(t, model, engine, work)
+	second.start("wf_restart", script, false)
+	ended := engine.wait(t)
+	var result []string
+	if err := json.Unmarshal([]byte(ended.Result), &result); ended.State != contract.Workflow2Done || err != nil {
+		t.Fatalf("ended %+v %v", ended, err)
+	}
+	if !slices.Equal(result, []string{"one done", "two done", "slow again"}) {
+		t.Fatalf("result %q", result)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if asked["one"] != 1 || asked["two"] != 1 || asked["slow"] != 2 {
+		t.Fatalf("the model was asked %v", asked)
+	}
+	if _, slow := engine.nodeWith("Describe slow"); slow.starts != 2 {
+		t.Fatalf("the slow node started %d times", slow.starts)
+	}
+}
+
+// Steering reaches a running agent at its next model request, and an agent's stop throws in the script with who stopped it.
+func TestSteeringReachesARunningAgentAndAStopThrows(t *testing.T) {
+	working := make(chan struct{})
+	steered := make(chan struct{})
+	model := pigtest.NewModel()
+	var once sync.Once
+	model.Respond = func(r *http.Request, req pigtest.Request) []pigtest.Block {
+		all := req.AllText()
+		switch {
+		case strings.Contains(req.LastUserText(), "Wait forever"):
+			if strings.Contains(all, "toolu_") {
+				<-r.Context().Done()
+				return []pigtest.Block{{Text: "stopped"}}
+			}
+			return []pigtest.Block{{Tool: "bash", Input: `{"command":"true"}`}}
+		case strings.Contains(all, "use the blue one"):
+			return []pigtest.Block{{Text: "heard: use the blue one"}}
+		case strings.Contains(all, "toolu_"):
+			// The first call's result: wait here until the steer is queued, so it comes with the next request.
+			once.Do(func() { close(working) })
+			<-steered
+			return []pigtest.Block{{Tool: "bash", Input: `{"command":"true"}`}}
+		}
+		return []pigtest.Block{{Tool: "bash", Input: `{"command":"true"}`}}
+	}
+	engine := newFakeRunEngine()
+	box := newWorkflowBox(t, model, engine, t.TempDir())
+	box.start("wf_steer", `export const meta = { name: 'steer', profiles: ['test'] }
+const heard = await agent('Pick a colour', { label: 'picker' })
+let stopped
+try { await agent('Wait forever', { label: 'waiter' }) } catch (error) { stopped = error.reason }
+return { heard, stopped }
+`, false)
+	select {
+	case <-working:
+	case <-time.After(60 * time.Second):
+		t.Fatal("the agent never worked")
+	}
+	key, _ := engine.nodeWith("Pick a colour")
+	box.workflows.Steer(context.Background(), contract.Workflow2Steer{Run: "wf_steer", Node: key, Text: "use the blue one"})
+	close(steered)
+	for deadline := time.Now().Add(60 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if key, node := engine.nodeWith("Wait forever"); key != "" && node.state == contract.Workflow2NodeRunning && len(model.Requests()) >= 5 {
+			box.workflows.Stop(contract.Workflow2Stop{Run: "wf_steer", Node: key, By: "Ari"})
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the waiter never ran")
+		}
+	}
+	ended := engine.wait(t)
+	var result struct{ Heard, Stopped string }
+	if err := json.Unmarshal([]byte(ended.Result), &result); err != nil || result.Heard != "heard: use the blue one" || result.Stopped != "stopped by Ari" {
+		t.Fatalf("ended %+v", ended)
+	}
+	if _, node := engine.nodeWith("Wait forever"); node.state != contract.Workflow2NodeStopped {
+		t.Fatalf("waiter %+v", node)
+	}
+}

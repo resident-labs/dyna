@@ -293,6 +293,7 @@ func Run(ctx context.Context) error {
 	defer h.Close()
 	// In-box agents run beside the session's own turn, in this process. A crew's box runs none yet.
 	var agents *Agents
+	var workflows *Workflows
 	if crew == nil {
 		sessionFiles := files
 		agents = NewAgents(ctx, AgentsConfig{
@@ -309,7 +310,11 @@ func Run(ctx context.Context) error {
 					sum := sha256.Sum256([]byte(turn.Name))
 					models = WorkerModels(hex.EncodeToString(sum[:8]), hello.TextOnlyModels...)
 				}
-				return openAgent(ctx, piDir, workdir, hello.WorkerInstructions, models, func(text string) { go notice(text) }, func(ctx context.Context, id contract.AgentID, text string, paths []string) error {
+				box := agentBox{AgentDir: piDir, Workdir: workdir, Core: hello.WorkerInstructions, Notice: func(text string) { go notice(text) }}
+				if turn.Run != "" {
+					box.Shell = workflows.Shell(turn.Run)
+				}
+				box.Post = func(ctx context.Context, id contract.AgentID, text string, paths []string) error {
 					req := contract.AgentPostRequest{ID: id, Text: text}
 					for _, path := range paths {
 						if !filepath.IsAbs(path) {
@@ -322,11 +327,31 @@ func Run(ctx context.Context) error {
 						req.Attachments = append(req.Attachments, attachment)
 					}
 					return client.AgentPost(ctx, req)
-				}, turn, dir, toolCall)
+				}
+				return openAgent(ctx, box, models, turn, dir, toolCall)
 			},
 			Slots: hello.AgentSlots,
 		})
 		files = func() []string { return append(sessionFiles(), agents.Files()...) }
+		// Workflows v2: the session's runs, whose scripts run here and whose agents are in-box agents.
+		shims := filepath.Join(piDir, "build-lock")
+		builds, err := newBuildLock(shims, buildLockHold)
+		if err != nil {
+			return err
+		}
+		upload := func(ctx context.Context, path string) (contract.Attachment, error) {
+			return post.UploadHTTP(ctx, client.http, "", path)
+		}
+		workflows = NewWorkflows(WorkflowsConfig{Engine: client, Agents: agents, Workdir: workdir, Trees: "/box/work/.runs", Upload: upload, Builds: builds, Shims: shims, Slots: hello.AgentSlots,
+			Socket: func(ctx context.Context, run contract.WorkflowRunID) (string, error) {
+				return runSocket(ctx, "/run/dyna/runs", run, client.forward, client.http.Transport, client.Workflow2Post)
+			}})
+		if len(hello.Repos) > 0 {
+			workflows.config.Branch = hello.Repos[0].Branch
+		}
+		for _, run := range hello.Workflows2 {
+			workflows.Start(ctx, run)
+		}
 	}
 	steps.Done("session start")
 	activityTicks := time.NewTicker(time.Second)
@@ -386,6 +411,26 @@ func Run(ctx context.Context) error {
 			case contract.AgentStop:
 				if agents != nil {
 					agents.Stop(body.ID)
+				}
+				return nil
+			case contract.Workflow2Start:
+				if workflows != nil {
+					workflows.Start(ctx, body.Run)
+				}
+				return nil
+			case contract.Workflow2Steer:
+				if workflows != nil {
+					go workflows.Steer(ctx, body)
+				}
+				return nil
+			case contract.Workflow2Stop:
+				if workflows != nil {
+					workflows.Stop(body)
+				}
+				return nil
+			case contract.Workflow2Items:
+				if workflows != nil {
+					workflows.Items(body.Run)
 				}
 				return nil
 			case contract.WorkflowReload:

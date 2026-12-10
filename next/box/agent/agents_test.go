@@ -90,7 +90,7 @@ func TestAnInBoxAgentReadsTheParentsFilesAndOnlyReads(t *testing.T) {
 	agents := NewAgents(context.Background(), AgentsConfig{
 		Engine: engine, Transcript: NewTranscript(&transcriptEngine{}, sessions), Sessions: sessions,
 		Open: func(ctx context.Context, turn contract.AgentTurn, dir string, toolCall func()) (agentSession, error) {
-			return openAgent(ctx, agentDir, work, "core", models, nil, nil, turn, dir, toolCall)
+			return openAgent(ctx, agentBox{AgentDir: agentDir, Workdir: work, Core: "core"}, models, turn, dir, toolCall)
 		},
 	})
 	turn := contract.AgentTurn{ID: "call_1", Name: "advisor", Tools: contract.AgentReadOnlyTools, Persist: true, Instructions: "You advise.", Prompt: "what is in uncommitted.txt?", Turn: "turn_a", Delivery: 1,
@@ -291,7 +291,7 @@ func TestStoppingAStreamingAgentKeepsItsPartialAnswer(t *testing.T) {
 	agents := NewAgents(context.Background(), AgentsConfig{
 		Engine: engine, Transcript: NewTranscript(&transcriptEngine{}, sessions), Sessions: sessions,
 		Open: func(ctx context.Context, turn contract.AgentTurn, dir string, toolCall func()) (agentSession, error) {
-			return openAgent(ctx, agentDir, t.TempDir(), "core", models, nil, nil, turn, dir, toolCall)
+			return openAgent(ctx, agentBox{AgentDir: agentDir, Workdir: t.TempDir(), Core: "core"}, models, turn, dir, toolCall)
 		},
 	})
 	agents.Turn(contract.AgentTurn{ID: "call_1", Name: "advisor", Tools: contract.AgentReadOnlyTools, Prompt: "hi", Turn: "turn_a", Delivery: 1,

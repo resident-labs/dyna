@@ -449,3 +449,36 @@ func launchGen() int64 {
 	gen, _ := strconv.ParseInt(os.Getenv("DYNA_LAUNCH_GEN"), 10, 64)
 	return gen
 }
+
+func (c *Client) Workflow2NodeStart(ctx context.Context, req contract.Workflow2NodeStartRequest) (contract.Workflow2NodeStartResponse, error) {
+	return request[contract.Workflow2NodeStartRequest, contract.Workflow2NodeStartResponse](ctx, c, contract.MethodWorkflow2NodeStart, req)
+}
+
+func (c *Client) Workflow2NodeEnd(ctx context.Context, req contract.Workflow2NodeEndRequest) error {
+	_, err := request[contract.Workflow2NodeEndRequest, contract.Workflow2NodeEndResponse](ctx, c, contract.MethodWorkflow2NodeEnd, req)
+	return err
+}
+
+func (c *Client) Workflow2Take(ctx context.Context, req contract.Workflow2TakeRequest) (contract.Workflow2TakeResponse, error) {
+	return request[contract.Workflow2TakeRequest, contract.Workflow2TakeResponse](ctx, c, contract.MethodWorkflow2Take, req)
+}
+
+func (c *Client) Workflow2ItemEnd(ctx context.Context, req contract.Workflow2ItemEndRequest) error {
+	_, err := request[contract.Workflow2ItemEndRequest, contract.Workflow2ItemEndResponse](ctx, c, contract.MethodWorkflow2ItemEnd, req)
+	return err
+}
+
+func (c *Client) Workflow2Post(ctx context.Context, req contract.Workflow2PostRequest) error {
+	_, err := request[contract.Workflow2PostRequest, contract.Workflow2PostResponse](ctx, c, contract.MethodWorkflow2Post, req)
+	return err
+}
+
+func (c *Client) Workflow2StatusLine(ctx context.Context, req contract.Workflow2StatusLineRequest) error {
+	_, err := request[contract.Workflow2StatusLineRequest, contract.Workflow2StatusLineResponse](ctx, c, contract.MethodWorkflow2StatusLine, req)
+	return err
+}
+
+func (c *Client) Workflow2Ended(ctx context.Context, req contract.Workflow2EndedRequest) error {
+	_, err := request[contract.Workflow2EndedRequest, contract.Workflow2EndedResponse](ctx, c, contract.MethodWorkflow2Ended, req)
+	return err
+}

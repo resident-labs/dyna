@@ -29,7 +29,7 @@ func pigAgents(t *testing.T, model *pigtest.Model, work string, post agentPost) 
 	return NewAgents(context.Background(), AgentsConfig{
 		Engine: engine, Transcript: NewTranscript(&transcriptEngine{}, sessions), Sessions: sessions, Slots: 4,
 		Open: func(ctx context.Context, turn contract.AgentTurn, dir string, toolCall func()) (agentSession, error) {
-			return openAgent(ctx, agentDir, work, "core", models, nil, post, turn, dir, toolCall)
+			return openAgent(ctx, agentBox{AgentDir: agentDir, Workdir: work, Core: "core", Post: post}, models, turn, dir, toolCall)
 		},
 	}), engine
 }
