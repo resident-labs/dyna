@@ -265,6 +265,8 @@ func TestAWakeDoesNotWaitForANewImage(t *testing.T) {
 	r := &aheadHost{have: map[string]bool{"dyna-img-toolchain:old": true}, hold: make(chan struct{})}
 	b := newAheadBoxes(t, r, []box.Host{{Name: "one", State: box.HostReady}}, map[contract.RoomID][]contract.RepoName{"room_1": {"owner/repo"}})
 	b.Context = context.Background()
+	// The deploy restarted the engine: the room's image was saved before it, not since.
+	b.RoomImages = &engineimages.Store{Layout: b.RoomImages.Layout}
 	image, err := b.CurrentImage(context.Background(), "ses_1", "one", "dyna-img-toolchain:old")
 	if err != nil || image.Tag != "dyna-img-toolchain:old" {
 		t.Fatalf("waking box got %+v, %v; want its own image at once", image, err)
@@ -281,7 +283,7 @@ func TestAWakeDoesNotWaitForANewImage(t *testing.T) {
 	if err != nil || !strings.HasPrefix(image.Tag, "dyna-img-toolchain:") || image.Tag == "dyna-img-toolchain:old" {
 		t.Fatalf("next start got %+v, %v; want the new image", image, err)
 	}
-	// A box whose image was pruned builds and waits, as a new box does; with the image there it gets it straight away.
+	// A box whose image was pruned builds and waits, as a new box does, and so does a box in a room whose image was just saved.
 	r.mu.Lock()
 	r.have = map[string]bool{}
 	r.mu.Unlock()
@@ -294,6 +296,36 @@ func TestAWakeDoesNotWaitForANewImage(t *testing.T) {
 	r.hold <- struct{}{}
 	if image := <-got; image.Tag == "dyna-img-toolchain:gone" || image.Tag == "" {
 		t.Fatalf("box with no image got %+v", image)
+	}
+	r.mu.Lock()
+	r.have = map[string]bool{podman.BaseTag(images.BaseContainerfile): true, "dyna-img-toolchain:old": true}
+	r.mu.Unlock()
+	archive := skills.NewArchive()
+	if err := archive.Add("Containerfile", 0o600, []byte("ARG DYNA_BASE\nFROM ${DYNA_BASE}\nRUN true\n")); err != nil {
+		t.Fatal(err)
+	}
+	packed, err := archive.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.RoomImages.Save("room_1", "toolchain", packed); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		image, _ := b.CurrentImage(context.Background(), "ses_1", "one", "dyna-img-toolchain:old")
+		got <- image
+	}()
+	// It waits for however many builds the saved image takes.
+	for {
+		select {
+		case r.hold <- struct{}{}:
+			continue
+		case image := <-got:
+			if image.Tag == "dyna-img-toolchain:old" || image.Tag == "" {
+				t.Fatalf("a refresh after an image save got %+v; want the saved image", image)
+			}
+		}
+		break
 	}
 }
 
