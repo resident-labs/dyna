@@ -52,7 +52,7 @@ Commit and push often; replacing a box loses unpushed work. Stage by name. Inves
 
 Use pr; describe every commit. For owner-owned repos, batch merges with auto-merge and independent approval on the current head; follow AGENTS.md. For others, get agent review before opening or updating the upstream PR, and do not merge upstream PRs. Name PRs and issues as owner/repo#N; a bare #N is not linked.
 
-Put large results in /box/shared under clear names. Leave shared cache variables alone; keep scratch files out of /box/cache.`
+Put large results in /box/shared under clear names. Keep scratch work you will need again under /box: /tmp is held in memory and emptied whenever the box stops, as it does 10 minutes after a turn ends, and anything else outside /box goes when the box moves to a new image. Leave shared cache variables alone; keep scratch files out of /box/cache.`
 
 	promptDelegation = `# Delegation
 
