@@ -551,6 +551,16 @@ type Workflow2Added struct {
 
 // AddWorkflow2Item adds an item to an inbox, which keeps at most Workflow2InboxLimit waiting.
 func (s *Store) AddWorkflow2Item(ctx context.Context, item Workflow2NewItem) (Workflow2Added, error) {
+	var added Workflow2Added
+	err := s.Write(ctx, func(tx *sql.Tx) error {
+		var err error
+		added, err = addWorkflow2Item(ctx, tx, item)
+		return err
+	})
+	return added, err
+}
+
+func addWorkflow2Item(ctx context.Context, tx *sql.Tx, item Workflow2NewItem) (Workflow2Added, error) {
 	added := Workflow2Added{Item: item.ID}
 	var event []byte
 	if item.Event != nil {
@@ -566,7 +576,7 @@ func (s *Store) AddWorkflow2Item(ctx context.Context, item Workflow2NewItem) (Wo
 	case contract.PrincipalOwner:
 		fromID = string(item.From.Device)
 	}
-	err := s.Write(ctx, func(tx *sql.Tx) error {
+	err := func() error {
 		if item.Latest && item.Key != "" {
 			err := tx.QueryRowContext(ctx, "UPDATE wf_inbox SET from_kind=?,from_id=?,sub=?,text=?,data=?,event=? WHERE id=(SELECT id FROM wf_inbox WHERE room=? AND name=? AND key=? AND state='waiting' ORDER BY rowid LIMIT 1) RETURNING id",
 				item.From.Kind, fromID, item.Subscription, item.Text, item.Data, string(event), item.Room, item.Name, item.Key).Scan(&added.Item)
@@ -594,7 +604,7 @@ func (s *Store) AddWorkflow2Item(ctx context.Context, item Workflow2NewItem) (Wo
 		var err error
 		added.Run, err = refreshInboxRuns(ctx, tx, item.Room, item.Name)
 		return err
-	})
+	}()
 	return added, err
 }
 

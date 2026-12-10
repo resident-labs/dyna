@@ -110,7 +110,7 @@ func printEventTypes(out io.Writer) error {
 func subscriptionCommand(get func() *socketClient) *cobra.Command {
 	root := &cobra.Command{Use: "subscription", Short: "Typed subscriptions: wake a session or run a small box on events or on a schedule"}
 	var machine, latest, includeOwn bool
-	var workflow, workflowArgs, key, parent string
+	var workflow, workflowArgs, key, parent, inbox string
 	var room, session, image, size, host, wake, every string
 	var on, where, files []string
 	add := &cobra.Command{Use: "add (--machine | --room ROOM | [--room ROOM] --session SESSION) (--on TYPE [--where FILTER] | --every DURATION) (--wake SESSION | [--image NAME] [--size SIZE] [--host HOST] [--file BOXPATH=LOCALPATH] -- COMMAND [ARG...])", Short: "Add a subscription",
@@ -142,7 +142,7 @@ dyna subscription events lists the event types.`,
 			if err != nil {
 				return err
 			}
-			req := contract.SubscriptionAddRequest{Scope: scope, Room: contract.RoomID(room), Session: session, Where: where, Every: contract.Duration(every), Wake: wake, Key: key, Latest: latest, Parent: contract.SessionID(parent), IncludeOwn: includeOwn}
+			req := contract.SubscriptionAddRequest{Scope: scope, Room: contract.RoomID(room), Session: session, Where: where, Every: contract.Duration(every), Wake: wake, Inbox: inbox, Key: key, Latest: latest, Parent: contract.SessionID(parent), IncludeOwn: includeOwn}
 			if workflow == "" && workflowArgs != "" {
 				return fmt.Errorf("--args needs --workflow")
 			}
@@ -179,6 +179,9 @@ dyna subscription events lists the event types.`,
 	add.Flags().BoolVar(&machine, "machine", false, "Machine scope")
 	add.Flags().StringVar(&workflow, "workflow", "", "Service script path in the repository or shared folder: it starts one run that calls serve(handler) for each event")
 	add.Flags().StringVar(&workflowArgs, "args", "", "Workflow args as a JSON object")
+	add.Flags().StringVar(&inbox, "inbox", "", "A workflows v2 inbox name: each matching event, or each tick of --every alone, becomes an item there (with --key, --latest)")
+	// Workflows v2 stays out of sight until it replaces v1.
+	_ = add.Flags().MarkHidden("inbox")
 	add.Flags().StringVar(&key, "key", "", "Key of a service's events, handled in order, keys at once: literal, or template with {repo} and {number}")
 	add.Flags().StringVar(&parent, "parent", "", "Service parent session, which it reports to; root by default")
 	add.Flags().BoolVar(&latest, "latest", false, "Keep only the newest waiting event for a key; an event in a handler is never replaced")

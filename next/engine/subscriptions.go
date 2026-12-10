@@ -82,10 +82,13 @@ func checkSubscriptionShape(req contract.SubscriptionAddRequest) *contract.Error
 	if req.Workflow != nil {
 		actions++
 	}
-	if actions != 1 {
-		return invalid("set exactly one of wake, run and workflow")
+	if req.Inbox != "" {
+		actions++
 	}
-	if len(req.On) > 0 && req.Every != "" && (req.Run != nil || req.Workflow != nil) {
+	if actions != 1 {
+		return invalid("set exactly one of wake, run, workflow and inbox")
+	}
+	if len(req.On) > 0 && req.Every != "" && (req.Run != nil || req.Workflow != nil || req.Inbox != "") {
 		return invalid("on and every together make a digest, which only wakes a session: set wake, or drop every")
 	}
 	if req.Every != "" {
@@ -112,16 +115,22 @@ func checkSubscriptionShape(req contract.SubscriptionAddRequest) *contract.Error
 	})) {
 		return invalid("where filters github.*, git.* and service.* events: dyna subscription events lists them")
 	}
-	if req.Workflow != nil {
+	if req.Workflow != nil || req.Inbox != "" {
 		if req.Scope != contract.ScopeRoom {
-			return invalid("workflow subscriptions belong to a room")
+			return invalid("workflow and inbox subscriptions belong to a room")
 		}
 		key := strings.NewReplacer("{repo}", "", "{number}", "").Replace(req.Key)
 		if strings.ContainsAny(key, "{}") || len(req.Key) > 200 {
 			return invalid("key uses only {repo} and {number}, at most 200 characters")
 		}
-	} else if req.Key != "" || req.Latest || req.Parent != "" || req.IncludeOwn {
-		return invalid("key, latest, parent and includeOwn need workflow")
+	} else if req.Key != "" || req.Latest || req.IncludeOwn {
+		return invalid("key, latest and includeOwn need workflow or inbox")
+	}
+	if req.Parent != "" && req.Workflow == nil {
+		return invalid("parent needs workflow; an inbox's run reports to the session that runs it")
+	}
+	if req.Inbox != "" && !workflow2Name.MatchString(req.Inbox) {
+		return invalid("inbox is a workflow's meta.name: letters, digits, dots, underscores or hyphens, at most 64 of them, starting with a letter or digit")
 	}
 	if req.Run != nil {
 		return checkRun(req.Run)
@@ -196,8 +205,8 @@ func (s *Service) subscriptionAccess(ctx context.Context, caller contract.Princi
 		return forbidden()
 	}
 	root := tree.Root() == caller.Session
-	if !root && (sub.Workflow != nil || sub.Run != nil || sub.Scope == contract.ScopeRoom) {
-		return &contract.Error{Code: contract.ErrForbidden, Message: "only root or the owner adds a room, run or workflow subscription; ask root"}
+	if !root && (sub.Workflow != nil || sub.Inbox != "" || sub.Run != nil || sub.Scope == contract.ScopeRoom) {
+		return &contract.Error{Code: contract.ErrForbidden, Message: "only root or the owner adds a room, run, workflow or inbox subscription; ask root"}
 	}
 	if sub.Scope == contract.ScopeSession && sub.Session != caller.Session && !tree.CanManage(caller, sub.Session) {
 		return forbidden()
@@ -227,7 +236,7 @@ func (s *Service) SubscriptionAdd(ctx context.Context, caller contract.Principal
 			return contract.SubscriptionAddResponse{}, invalid("unknown host")
 		}
 	}
-	sub := contract.Subscription{Scope: req.Scope, Room: req.Room, On: req.On, Where: req.Where, Run: req.Run, Workflow: req.Workflow, Key: req.Key, Latest: req.Latest, Parent: req.Parent, IncludeOwn: req.IncludeOwn}
+	sub := contract.Subscription{Scope: req.Scope, Room: req.Room, On: req.On, Where: req.Where, Run: req.Run, Workflow: req.Workflow, Inbox: req.Inbox, Key: req.Key, Latest: req.Latest, Parent: req.Parent, IncludeOwn: req.IncludeOwn}
 	if req.Every != "" {
 		period, _ := checkEvery(req.Every)
 		sub.Every = contract.DurationOf(period)

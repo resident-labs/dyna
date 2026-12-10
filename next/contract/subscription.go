@@ -26,7 +26,7 @@ const (
 )
 
 // Subscription is a hook as a typed event subscription (spec 8.5). Exactly
-// one of On and Every, and exactly one of Wake, Run and Workflow, is set. Wake is the ID of the session it wakes.
+// one of On and Every, and exactly one of Wake, Run, Workflow and Inbox, is set. Wake is the ID of the session it wakes.
 type Subscription struct {
 	ID         SubscriptionID        `json:"id"`
 	Scope      SubscriptionScope     `json:"scope"`
@@ -38,6 +38,7 @@ type Subscription struct {
 	Wake       SessionID             `json:"wake,omitempty"`
 	Run        *RunSpec              `json:"run,omitempty"`
 	Workflow   *WorkflowSubscription `json:"workflow,omitempty" desc:"{script, args}: starts a service, one run that handles each matching event through serve(handler) in its script. Root or owner, room scope."`
+	Inbox      string                `json:"inbox,omitempty" desc:"The name of a workflows v2 inbox in the room: each matching event, or each tick of every alone, becomes an item there. Root or owner, room scope."`
 	Key        string                `json:"key,omitempty" desc:"A key's events are handled one at a time, keys at once: a literal, or a template with {repo} and {number}, such as {repo}#{number}."`
 	Latest     bool                  `json:"latest,omitempty" desc:"Keep only the newest waiting event per key; an event in a handler is never replaced."`
 	Parent     SessionID             `json:"parent,omitempty" desc:"The session the service reports to and that may steer it; root by default, or when it has closed."`
@@ -63,7 +64,7 @@ type RunFile struct {
 }
 
 // SubscriptionAddRequest creates one subscription (spec 8.5). The engine picks its ID. Exactly one of
-// On and Every, and exactly one of Wake, Run and Workflow, is set. Scope room names Room, scope session names
+// On and Every, and exactly one of Wake, Run, Workflow and Inbox, is set. Scope room names Room, scope session names
 // Session, and scope machine names neither room nor session. Session and Wake each take a session's name in Room, or in the
 // caller's room with no Room, or its ID. Where filters On, as key=value, key!=value and text~value, all of which must hold.
 type SubscriptionAddRequest struct {
@@ -76,6 +77,7 @@ type SubscriptionAddRequest struct {
 	Wake       string                `json:"wake,omitempty" desc:"The session to wake: a name in the room, such as upstream-sync, or a ses_… ID. Give wake, run or workflow."`
 	Run        *RunSpec              `json:"run,omitempty" desc:"A command for a small box: command, image (base, or an image folder of the room's default repository), size (small or agent), and optional host and files. Owner or root only. Give wake, run or workflow."`
 	Workflow   *WorkflowSubscription `json:"workflow,omitempty" desc:"{script, args}: starts a service, one run that handles each matching event through serve(handler) in its script. Root or owner, room scope."`
+	Inbox      string                `json:"inbox,omitempty" desc:"The name of a workflows v2 inbox in the room: each matching event, or each tick of every alone, becomes an item there. Root or owner, room scope."`
 	Key        string                `json:"key,omitempty" desc:"A key's events are handled one at a time, keys at once: a literal, or a template with {repo} and {number}, such as {repo}#{number}."`
 	Latest     bool                  `json:"latest,omitempty" desc:"Keep only the newest waiting event per key; an event in a handler is never replaced."`
 	Parent     SessionID             `json:"parent,omitempty" desc:"The session the service reports to and that may steer it; root by default, or when it has closed."`
