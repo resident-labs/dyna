@@ -6,24 +6,24 @@ import (
 )
 
 // Workflows v2 run a script in the box of the session that starts it, its owner, with the owner's in-box agents as workers.
-// Until it replaces v1 it lives beside it as workflow2: these methods, the CLI's dyna workflow2, and no tool action.
+// Its Go names keep the 2 until v1, which still holds the names without it, is deleted.
 
 const (
-	MethodWorkflow2Run    Method = "workflow2.run"
-	MethodWorkflow2Send   Method = "workflow2.send"
-	MethodWorkflow2Steer  Method = "workflow2.steer"
-	MethodWorkflow2Stop   Method = "workflow2.stop"
-	MethodWorkflow2List   Method = "workflow2.list"
-	MethodWorkflow2Status Method = "workflow2.status"
-	MethodWorkflow2Node   Method = "workflow2.node"
+	MethodWorkflow2Run    Method = "workflow.run"
+	MethodWorkflow2Send   Method = "workflow.send"
+	MethodWorkflow2Steer  Method = "workflow.steer"
+	MethodWorkflow2Stop   Method = "workflow.stop"
+	MethodWorkflow2List   Method = "workflow.list"
+	MethodWorkflow2Status Method = "workflow.status"
+	MethodWorkflow2Node   Method = "workflow.node"
 
-	MethodWorkflow2NodeStart  Method = "workflow2.node_start"
-	MethodWorkflow2NodeEnd    Method = "workflow2.node_end"
-	MethodWorkflow2Take       Method = "workflow2.take"
-	MethodWorkflow2ItemEnd    Method = "workflow2.item_end"
-	MethodWorkflow2Post       Method = "workflow2.post"
-	MethodWorkflow2StatusLine Method = "workflow2.status_line"
-	MethodWorkflow2Ended      Method = "workflow2.ended"
+	MethodWorkflow2NodeStart  Method = "workflow.node_start"
+	MethodWorkflow2NodeEnd    Method = "workflow.node_end"
+	MethodWorkflow2Take       Method = "workflow.take"
+	MethodWorkflow2ItemEnd    Method = "workflow.item_end"
+	MethodWorkflow2Post       Method = "workflow.post"
+	MethodWorkflow2StatusLine Method = "workflow.status_line"
+	MethodWorkflow2Ended      Method = "workflow.ended"
 )
 
 // WorkflowItemID names one inbox item: "wi_<ulid>".
@@ -268,13 +268,13 @@ type Workflow2Items struct {
 	Run WorkflowRunID `json:"run"`
 }
 
-func (Workflow2Start) BoxMessageType() BoxMessageType { return "workflow2.start" }
+func (Workflow2Start) BoxMessageType() BoxMessageType { return "workflow.start" }
 func (Workflow2Start) isBoxMessageBody()              {}
-func (Workflow2Steer) BoxMessageType() BoxMessageType { return "workflow2.steer" }
+func (Workflow2Steer) BoxMessageType() BoxMessageType { return "workflow.steer" }
 func (Workflow2Steer) isBoxMessageBody()              {}
-func (Workflow2Stop) BoxMessageType() BoxMessageType  { return "workflow2.stop" }
+func (Workflow2Stop) BoxMessageType() BoxMessageType  { return "workflow.stop" }
 func (Workflow2Stop) isBoxMessageBody()               {}
-func (Workflow2Items) BoxMessageType() BoxMessageType { return "workflow2.items" }
+func (Workflow2Items) BoxMessageType() BoxMessageType { return "workflow.items" }
 func (Workflow2Items) isBoxMessageBody()              {}
 
 // Workflow2NodeStartRequest looks a node up and records its start. Detail is the prompt or command. Queued records a node the
@@ -391,9 +391,9 @@ type Workflow2ItemChanged struct {
 	Item Workflow2Item `json:"item"`
 }
 
-func (Workflow2Changed) EventType() EventType     { return "workflow2.changed" }
+func (Workflow2Changed) EventType() EventType     { return "workflow.changed" }
 func (Workflow2Changed) isEventBody()             {}
-func (Workflow2NodeChanged) EventType() EventType { return "workflow2.node" }
+func (Workflow2NodeChanged) EventType() EventType { return "workflow.node" }
 func (Workflow2NodeChanged) isEventBody()         {}
-func (Workflow2ItemChanged) EventType() EventType { return "workflow2.item" }
+func (Workflow2ItemChanged) EventType() EventType { return "workflow.item" }
 func (Workflow2ItemChanged) isEventBody()         {}

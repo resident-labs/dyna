@@ -2,9 +2,9 @@ package contract
 
 const (
 	// MethodWorkflowSettings reads the built-in defaults, the global values and each room's overrides. It is the owner's.
-	MethodWorkflowSettings Method = "workflow.settings"
+	MethodWorkflowSettings Method = "workflow1.settings"
 	// MethodWorkflowSet changes the global values or one room's overrides. It is the owner's.
-	MethodWorkflowSet Method = "workflow.set"
+	MethodWorkflowSet Method = "workflow1.set"
 )
 
 // WorkflowStarters says who may start a workflow in a room. The owner starts one whatever it says.
