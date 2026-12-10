@@ -135,6 +135,7 @@ type Service interface {
 	SessionMove(context.Context, contract.Principal, contract.SessionMoveRequest) (contract.SessionMoveResponse, *contract.Error)
 	SessionClose(context.Context, contract.Principal, contract.SessionCloseRequest) (contract.SessionCloseResponse, *contract.Error)
 	SessionSetProfile(context.Context, contract.Principal, contract.SessionSetProfileRequest) (contract.SessionSetProfileResponse, *contract.Error)
+	SessionSetSize(context.Context, contract.Principal, contract.SessionSetSizeRequest) (contract.SessionSetSizeResponse, *contract.Error)
 	SessionAccount(context.Context, contract.Principal, contract.SessionAccountRequest) (contract.SessionAccountResponse, *contract.Error)
 	SessionResponsibilities(context.Context, contract.Principal, contract.SessionResponsibilitiesRequest) (contract.SessionResponsibilitiesResponse, *contract.Error)
 	BoxCompacted(context.Context, contract.Principal, contract.BoxCompactedRequest) (contract.BoxCompactedResponse, *contract.Error)

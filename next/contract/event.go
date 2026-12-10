@@ -79,6 +79,16 @@ type SessionProfileChanged struct {
 func (SessionProfileChanged) EventType() EventType { return "session.profile_changed" }
 func (SessionProfileChanged) isEventBody()         {}
 
+// SessionSizeChanged records a session's box shrinking to Size: admission counts the new size at once, and the box's limits
+// take it at its next start.
+type SessionSizeChanged struct {
+	Session SessionID   `json:"session"`
+	Size    BoxSizeName `json:"size"`
+}
+
+func (SessionSizeChanged) EventType() EventType { return "session.size_changed" }
+func (SessionSizeChanged) isEventBody()         {}
+
 // SessionAccountChanged records a session moving to another account of its provider: the model proxy served its request from
 // another account than its last one, or an Antigravity switch moved every agy session. The labels are the accounts' when it moved;
 // Previous is empty when that account was removed meanwhile.

@@ -478,6 +478,7 @@ func (a *API) handler(c Caller) http.Handler {
 	call(mux, contract.MethodSessionMove, c, a.service.SessionMove)
 	call(mux, contract.MethodSessionClose, c, a.service.SessionClose)
 	call(mux, contract.MethodSessionSetProfile, c, a.service.SessionSetProfile)
+	call(mux, contract.MethodSessionSetSize, c, a.service.SessionSetSize)
 	call(mux, contract.MethodSessionAccount, c, a.service.SessionAccount)
 	call(mux, contract.MethodSessionResponsibilities, c, a.service.SessionResponsibilities)
 	call(mux, contract.MethodSessionSetAccount, c, a.service.SessionSetAccount)

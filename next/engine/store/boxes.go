@@ -110,7 +110,34 @@ func (s *Store) Box(ctx context.Context, id contract.BoxID) (box.Box, error) {
 	return box.Box{}, sql.ErrNoRows
 }
 
-// TransitionBox changes the record and publishes its event in one transaction.
+// ErrSizeChanged says the box's size changed after the caller read it, so what it decided is stale.
+var ErrSizeChanged = errors.New("box size changed meanwhile")
+
+// SetBoxSize changes the size of a session's box from the size the caller decided on, records the change and tells the
+// session, in one transaction. Admission reads the size on its next pass; the box's slice takes it at the next start.
+func (s *Store) SetBoxSize(ctx context.Context, target contract.SessionID, from, size contract.BoxSizeName, event contract.Event) error {
+	return s.Write(ctx, func(tx *sql.Tx) error {
+		tree, err := loadTree(ctx, tx, event.Room)
+		if err != nil {
+			return err
+		}
+		if !tree.CanManage(event.From, target) {
+			return ErrTreeForbidden
+		}
+		result, err := tx.ExecContext(ctx, "UPDATE boxes SET size=? WHERE session=? AND size=?", size, target, from)
+		if err := noRows(result, err, ErrSizeChanged); err != nil {
+			return err
+		}
+		seq, err := s.AppendEvent(tx, event)
+		if err != nil {
+			return err
+		}
+		return s.InsertDelivery(ctx, tx, seq, event.Body, contract.Delivery{To: contract.Principal{Kind: contract.PrincipalSession, Session: target}, Surface: contract.SurfaceSession, Reply: contract.ReplyChannel{Kind: contract.ReplyNone}})
+	})
+}
+
+// TransitionBox changes the record and publishes its event in one transaction. Only SetBoxSize writes a box's size, so a
+// transition decided on an older read cannot put an old size back.
 func (s *Store) TransitionBox(ctx context.Context, b box.Box, to contract.BoxState, reason string, event contract.Event) (box.Box, error) {
 	next, body, err := box.Transition(b, to, reason, event.Time)
 	if err != nil {
@@ -127,7 +154,7 @@ func (s *Store) TransitionBox(ctx context.Context, b box.Box, to contract.BoxSta
 		if next.Host != "" {
 			host = &next.Host
 		}
-		result, err := tx.ExecContext(ctx, "UPDATE boxes SET host=?,image=?,size=?,state=?,reason=?,slice=?,updated_at=?,due_at=CASE WHEN ?='ready' THEN 0 ELSE due_at END WHERE id=? AND state=? AND (want='run' OR ?!='ready') AND (?!='ready' OR ? NOT IN ('creating','starting') OR due_at=0 OR due_at>?) AND (?!='lost' OR ?!='ready' OR EXISTS (SELECT 1 FROM hosts WHERE name=boxes.host AND state!='unreachable' AND state!='removed'))", host, next.Image, next.Size.Name, next.State, next.Reason, next.Slice, event.Time.UnixMilli(), next.State, next.ID, b.State, next.State, next.State, b.State, event.Time.UnixMilli(), b.State, next.State)
+		result, err := tx.ExecContext(ctx, "UPDATE boxes SET host=?,image=?,state=?,reason=?,slice=?,updated_at=?,due_at=CASE WHEN ?='ready' THEN 0 ELSE due_at END WHERE id=? AND state=? AND (want='run' OR ?!='ready') AND (?!='ready' OR ? NOT IN ('creating','starting') OR due_at=0 OR due_at>?) AND (?!='lost' OR ?!='ready' OR EXISTS (SELECT 1 FROM hosts WHERE name=boxes.host AND state!='unreachable' AND state!='removed'))", host, next.Image, next.State, next.Reason, next.Slice, event.Time.UnixMilli(), next.State, next.ID, b.State, next.State, next.State, b.State, event.Time.UnixMilli(), b.State, next.State)
 		if err := noRows(result, err, sql.ErrNoRows); err != nil {
 			return err
 		}
@@ -180,7 +207,7 @@ func (s *Store) SetBoxLifecycle(ctx context.Context, old, next box.Box, due time
 		}
 		// created_at is the allocation time for disk accounting, not the waiter's enqueue time.
 		// A stored Stop is not host loss, even when an old run snapshot races it.
-		result, err := tx.ExecContext(ctx, `UPDATE boxes SET host=?,image=?,size=?,state=?,reason=?,slice=?,gpu_index=?,created_at=CASE WHEN state='pending' AND ?='creating' AND image='' THEN ? ELSE created_at END,updated_at=?,due_at=?,failures=?,create_generation=CASE WHEN ?='creating' THEN coalesce((SELECT create_generation FROM hosts WHERE name=?),0) ELSE create_generation END WHERE id=? AND state=? AND (? NOT IN ('starting','ready') OR want='run') AND (NOT ? OR (want='run' AND due_at<=?)) AND (?!='creating' OR image!='' OR EXISTS (SELECT 1 FROM hosts WHERE name=? AND create_problem='')) AND (?!='lost' OR ?='closing' OR EXISTS (SELECT 1 FROM hosts WHERE name=boxes.host AND state='ready')) AND (?!='lost' OR ?!='ready' OR want IN ('run','stop')) AND (?!='ready' OR ?!='lost' OR want!='stop')`, host, next.Image, next.Size.Name, next.State, next.Reason, next.Slice, next.GPUCard, next.State, event.Time.UnixMilli(), event.Time.UnixMilli(), dueMS, failures, next.State, host, old.ID, old.State, next.State, admission, event.Time.UnixMilli(), next.State, host, old.State, next.State, old.State, next.State, old.State, next.State)
+		result, err := tx.ExecContext(ctx, `UPDATE boxes SET host=?,image=?,state=?,reason=?,slice=?,gpu_index=?,created_at=CASE WHEN state='pending' AND ?='creating' AND image='' THEN ? ELSE created_at END,updated_at=?,due_at=?,failures=?,create_generation=CASE WHEN ?='creating' THEN coalesce((SELECT create_generation FROM hosts WHERE name=?),0) ELSE create_generation END WHERE id=? AND state=? AND (? NOT IN ('starting','ready') OR want='run') AND (NOT ? OR (want='run' AND due_at<=?)) AND (?!='creating' OR image!='' OR EXISTS (SELECT 1 FROM hosts WHERE name=? AND create_problem='')) AND (?!='lost' OR ?='closing' OR EXISTS (SELECT 1 FROM hosts WHERE name=boxes.host AND state='ready')) AND (?!='lost' OR ?!='ready' OR want IN ('run','stop')) AND (?!='ready' OR ?!='lost' OR want!='stop')`, host, next.Image, next.State, next.Reason, next.Slice, next.GPUCard, next.State, event.Time.UnixMilli(), event.Time.UnixMilli(), dueMS, failures, next.State, host, old.ID, old.State, next.State, admission, event.Time.UnixMilli(), next.State, host, old.State, next.State, old.State, next.State, old.State, next.State)
 		if err != nil {
 			return err
 		}
