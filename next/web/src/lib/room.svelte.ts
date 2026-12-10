@@ -337,10 +337,11 @@ export class RoomStore {
   }
 
   // A run the list did not hold, such as one opened by its link: the graph's read adds it, so the strip knows it too. A read
-  // can start before the run's end arrives as an event, so a live row never replaces an ended one: ended is final.
+  // can start before the run's end arrives as an event, so at one version a live row never replaces an ended one; a run
+  // reopened with --continue has a higher version and always does.
   noteRun2(run: Workflow2Run): void {
     const stored = this.runs2.get(run.run);
-    if (stored && !live(stored) && live(run)) return;
+    if (stored && run.version === stored.version && !live(stored) && live(run)) return;
     this.runs2.set(run.run, run);
   }
 

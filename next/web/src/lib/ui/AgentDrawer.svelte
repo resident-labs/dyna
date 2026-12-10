@@ -31,8 +31,8 @@
   let result = $derived(!exec && node.state === "done" ? resultOf(detail?.result) : undefined);
   let running = $derived(node.state === "running");
   let time = $derived(node.state === "queued" ? "" : span(node.started, node.ended, now));
-  // A running agent takes steering now; a named one of a live run that waits reads it at its next turn.
-  let steerable = $derived(operate && node.kind === "agent" && live(run) && (running || (!!node.name && node.state !== "queued")));
+  // A running agent takes steering now; a named one of a live run that waits or is queued reads it at its next turn.
+  let steerable = $derived(operate && node.kind === "agent" && live(run) && (running || !!node.name));
   let stoppable = $derived(operate && (running || node.state === "queued"));
 
   let text = $state("");
