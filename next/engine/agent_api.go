@@ -214,6 +214,15 @@ func (s *Service) AgentEnded(ctx context.Context, caller contract.Principal, req
 	return contract.AgentEndedResponse{}, nil
 }
 
+// AgentPost is an in-box agent's post, which reaches the session whose box it runs in as an input. The box uploaded its files.
+func (s *Service) AgentPost(ctx context.Context, caller contract.Principal, req contract.AgentPostRequest) (contract.AgentPostResponse, *contract.Error) {
+	_, session, problem := s.agentOf(ctx, caller, req.ID)
+	if problem != nil {
+		return contract.AgentPostResponse{}, problem
+	}
+	return contract.AgentPostResponse{}, s.ownerInput(ctx, session, contract.WorkflowVia{}, contract.PostRequest{Text: req.Text, Data: req.Data, Attachments: req.Attachments})
+}
+
 // stopAgent tells the box to stop an agent no call waits for, and ends its row: the box's answer, if it comes, changes nothing.
 func (s *Service) stopAgent(ctx context.Context, agent store.Agent) error {
 	s.sendAgent(agent.Session, contract.AgentStop{ID: agent.ID})

@@ -37,7 +37,7 @@ func TestModelRouteCarriesRetryHintInPiGError(t *testing.T) {
 				_, _ = io.WriteString(w, tc.body)
 			}))
 			defer up.Close()
-			down := httptest.NewServer(Handler(up.Listener.Addr().String(), "secret", "session", []string{"fixture"}, []string{"account"}, "", nil, false))
+			down := httptest.NewServer(Handler(up.Listener.Addr().String(), "secret", "session", []string{"fixture"}, []string{"account"}, "", nil))
 			defer down.Close()
 			var provider ai.Provider
 			switch tc.name {

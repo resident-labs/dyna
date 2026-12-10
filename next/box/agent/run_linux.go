@@ -3,8 +3,11 @@
 package agent
 
 import (
+	"cmp"
 	"context"
+	"crypto/sha256"
 	_ "embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -300,8 +303,28 @@ func Run(ctx context.Context) error {
 				return "Your parent's conversation is the file " + sessionFiles()[0] + ": it holds everything its agent has done and been asked, and you can read it.\n\nThe state of its working repository " + workdir + ":\n" + gitBlock(ctx, workdir)
 			},
 			Open: func(ctx context.Context, turn contract.AgentTurn, dir string, toolCall func()) (agentSession, error) {
-				return openAgent(ctx, piDir, workdir, hello.WorkerInstructions, Models(hello.TextOnlyModels...), func(text string) { go notice(text) }, turn, dir, toolCall)
+				models := Models(hello.TextOnlyModels...)
+				if turn.Run != "" {
+					// Each workflow agent keeps an account of its own, as a crew's workers do.
+					sum := sha256.Sum256([]byte(turn.Name))
+					models = WorkerModels(hex.EncodeToString(sum[:8]), hello.TextOnlyModels...)
+				}
+				return openAgent(ctx, piDir, workdir, hello.WorkerInstructions, models, func(text string) { go notice(text) }, func(ctx context.Context, id contract.AgentID, text string, paths []string) error {
+					req := contract.AgentPostRequest{ID: id, Text: text}
+					for _, path := range paths {
+						if !filepath.IsAbs(path) {
+							path = filepath.Join(cmp.Or(turn.Dir, workdir), path)
+						}
+						attachment, err := post.UploadHTTP(ctx, client.http, "", path)
+						if err != nil {
+							return err
+						}
+						req.Attachments = append(req.Attachments, attachment)
+					}
+					return client.AgentPost(ctx, req)
+				}, turn, dir, toolCall)
 			},
+			Slots: hello.AgentSlots,
 		})
 		files = func() []string { return append(sessionFiles(), agents.Files()...) }
 	}
