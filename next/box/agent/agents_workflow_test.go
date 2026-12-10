@@ -3,6 +3,8 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -242,5 +244,48 @@ func TestAWorkflowAgentsShellHasItsRunsEnvironment(t *testing.T) {
 	engine.wait(t)
 	if got := model.Requests()[1].AllText(); !strings.Contains(got, "socket=/run/dyna/runs/wf_1.sock") {
 		t.Fatalf("the command's output: %s", got)
+	}
+}
+
+// A workflow agent's name is its run's: two runs with the same name, and a run agent named like the advisor, keep conversations
+// of their own, and a name with a slash (a PR's key) makes one folder, which a restarted box keeps.
+func TestAWorkflowAgentsNameBelongsToItsRun(t *testing.T) {
+	model := pigtest.NewModel()
+	model.Respond = func(_ *http.Request, r pigtest.Request) []pigtest.Block {
+		return []pigtest.Block{{Text: fmt.Sprintf("seen %d messages", len(r.Messages))}}
+	}
+	agents, engine := pigAgents(t, model, t.TempDir(), nil)
+	ask := func(run contract.WorkflowRunID, name string) contract.AgentEndedRequest {
+		turn := workflowTurn(contract.AgentID(fmt.Sprintf("%s-%s-%d", run, name, len(model.Requests()))), "hello")
+		turn.Run, turn.Name, turn.Persist = run, name, true
+		if run == "" {
+			turn.Tools = contract.AgentReadOnlyTools
+		}
+		agents.Turn(turn)
+		return engine.wait(t)
+	}
+	for _, step := range []struct {
+		run  contract.WorkflowRunID
+		name string
+		want string
+	}{
+		{"", "advisor", "seen 1 messages"},
+		{"wf_1", "advisor", "seen 1 messages"},
+		{"wf_1", "resident-labs/dyna#2639", "seen 1 messages"},
+		{"wf_2", "resident-labs/dyna#2639", "seen 1 messages"},
+		{"wf_1", "resident-labs/dyna#2639", "seen 3 messages"},
+		{"", "advisor", "seen 3 messages"},
+	} {
+		if got := ask(step.run, step.name); got.Final != step.want {
+			t.Fatalf("%s/%s: %+v, want %q", step.run, step.name, got, step.want)
+		}
+	}
+	files := agents.Files()
+	if len(files) != 4 {
+		t.Fatalf("files %v", files)
+	}
+	again := NewAgents(context.Background(), agents.config)
+	if kept := again.Files(); !slices.Equal(kept, files) {
+		t.Fatalf("a restarted box kept %v of %v", kept, files)
 	}
 }

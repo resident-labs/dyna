@@ -222,12 +222,15 @@ func (r *workflowRun) serve() {
 	}()
 	var env []string
 	if r.w.config.Socket != nil {
+		// Without its own socket an agent's dyna command would reach the session's, with all its authority: the run fails instead.
 		path, err := r.w.config.Socket(r.ctx, id)
 		if err != nil {
-			log.Printf("workflow %s: its CLI socket: %v", id, err)
-		} else {
-			env = append(env, "DYNA_SOCKET="+shellQuote(path))
+			if err := r.w.config.Engine.Workflow2Ended(context.WithoutCancel(r.ctx), contract.Workflow2EndedRequest{Run: id, State: contract.Workflow2Failed, Reason: "the run's CLI socket did not start: " + err.Error()}); err != nil {
+				log.Printf("workflow %s ended: %v", id, err)
+			}
+			return
 		}
+		env = append(env, "DYNA_SOCKET="+shellQuote(path))
 	}
 	if r.w.config.Builds != nil {
 		env = append(env, `PATH=`+shellQuote(r.w.config.Shims)+`:"$PATH"`)
@@ -572,11 +575,8 @@ func (r *workflowRun) runAgent(ctx context.Context, own *runningNode, run contra
 		r.trees = append(r.trees, dir)
 		r.mu.Unlock()
 	}
-	name := string(run.Run) + "-" + key[:16]
-	if opts.Name != "" {
-		sum := sha256.Sum256([]byte(opts.Name))
-		name = string(run.Run) + "-" + hex.EncodeToString(sum[:8])
-	}
+	// The runner keys an agent by its run and name, so a name needs no run in it.
+	name := cmp.Or(opts.Name, "node-"+key[:16])
 	tools := contract.AgentTools
 	if opts.ReadOnly {
 		tools = contract.AgentReadOnlyTools

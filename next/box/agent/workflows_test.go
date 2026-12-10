@@ -624,3 +624,18 @@ return 'v2: ' + await agent('Describe slow')
 		t.Fatalf("the model was asked %d times", asked)
 	}
 }
+
+// A run whose CLI socket does not start fails before any agent runs: an agent must never reach the session's own socket.
+func TestARunWithoutItsSocketFailsBeforeAnyAgent(t *testing.T) {
+	model := pigtest.NewModel()
+	engine := newFakeRunEngine()
+	box := newWorkflowBox(t, model, engine, t.TempDir())
+	box.workflows.config.Socket = func(context.Context, contract.WorkflowRunID) (string, error) { return "", errors.New("no room for it") }
+	box.start("wf_nosocket", `export const meta = { name: 'n', profiles: ['test'] }
+return await agent('anything')
+`, false)
+	ended := engine.wait(t)
+	if ended.State != contract.Workflow2Failed || !strings.Contains(ended.Reason, "CLI socket") || len(model.Requests()) != 0 {
+		t.Fatalf("ended %+v after %d model requests", ended, len(model.Requests()))
+	}
+}

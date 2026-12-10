@@ -33,7 +33,7 @@ type agentBox struct {
 // agentDir/agents/<name>. A turn with a schema adds StructuredOutput, and one with Post adds post, which sends through box.Post.
 func openAgent(ctx context.Context, box agentBox, models ModelsConfig, turn contract.AgentTurn, dir string, toolCall func()) (agentSession, error) {
 	agentDir, workdir, core, notice, post := box.AgentDir, box.Workdir, box.Core, box.Notice, box.Post
-	folder := filepath.Join(agentDir, "agents", turn.Name)
+	folder := filepath.Join(agentDir, "agents", agentKey(turn))
 	if err := os.MkdirAll(folder, 0700); err != nil {
 		return nil, err
 	}

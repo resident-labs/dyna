@@ -5,9 +5,7 @@ package agent
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
 	_ "embed"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -307,12 +306,14 @@ func Run(ctx context.Context) error {
 				models := Models(hello.TextOnlyModels...)
 				if turn.Run != "" {
 					// Each workflow agent keeps an account of its own, as a crew's workers do.
-					sum := sha256.Sum256([]byte(turn.Name))
-					models = WorkerModels(hex.EncodeToString(sum[:8]), hello.TextOnlyModels...)
+					models = WorkerModels(agentKey(turn), hello.TextOnlyModels...)
 				}
 				box := agentBox{AgentDir: piDir, Workdir: workdir, Core: hello.WorkerInstructions, Notice: func(text string) { go notice(text) }}
 				if turn.Run != "" {
-					box.Shell = workflows.Shell(turn.Run)
+					// A workflow agent's shell reaches its run's socket, which allows only post and reads, never the session's.
+					if box.Shell = workflows.Shell(turn.Run); !strings.Contains(box.Shell, "DYNA_SOCKET=") {
+						return nil, fmt.Errorf("run %s has no CLI socket for its agents", turn.Run)
+					}
 				}
 				box.Post = func(ctx context.Context, id contract.AgentID, text string, paths []string) error {
 					req := contract.AgentPostRequest{ID: id, Text: text}
