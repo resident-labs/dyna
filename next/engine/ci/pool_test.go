@@ -1,8 +1,10 @@
 package ci
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log"
 	"runtime"
 	"slices"
 	"strings"
@@ -453,14 +455,24 @@ func TestBelowTheDiskFloorCapacityFallsToWhatIsRunning(t *testing.T) {
 	f := newFixture(3)
 	size, _ := box.Size(large)
 	f.drivers["pve"].runners = []box.Runner{{Name: "dyna-ci-pve-working", Repo: repo, ID: 7, Size: size, Running: true}}
-	f.store.hosts[0].DiskBytes = 20*box.GiB + 40*box.GiB - 1 // the floor plus a large request, less one byte
-	if capacity := f.scale(3); capacity != 1 {
+	f.store.hosts[0].DiskBytes = 20*box.GiB - 1 // the floor, less one byte
+	var logs bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&logs)
+	capacity := f.scale(3)
+	log.SetOutput(previous)
+	if capacity != 1 {
 		t.Fatalf("capacity %d, want only the working runner", capacity)
+	}
+	// larp, 2026-12-10: capacity fell to 0 for disk and nothing said so.
+	if !strings.Contains(logs.String(), "capacity 1 of 3: pve: disk: 19 GiB free, below its 20 GiB floor") {
+		t.Fatalf("no reason logged: %q", logs.String())
 	}
 	if len(f.sets.names) != 0 || f.drivers["pve"].builds != 0 || len(f.drivers["pve"].removed) != 0 {
 		t.Fatalf("registered %v, removed %v", f.sets.names, f.drivers["pve"].removed)
 	}
-	f.store.hosts[0].DiskBytes = 20*box.GiB + 40*box.GiB
+	// A runner reserves no disk, so at the floor every job gets one, whatever its size's disk request.
+	f.store.hosts[0].DiskBytes = 20 * box.GiB
 	if capacity := f.scale(3); capacity != 3 || len(f.sets.names) != 2 {
 		t.Fatalf("at the floor: capacity %d, registered %v", capacity, f.sets.names)
 	}

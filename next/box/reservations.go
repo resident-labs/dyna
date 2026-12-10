@@ -30,6 +30,11 @@ func Reservations(h Host, boxes []Box, request Box) ReservationLoad {
 	}
 	l.CPUCap, l.MemoryCap = scale*l.CPUBudget, memCap
 	l.RunnerCPUCap, l.RunnerMemoryCap = 2*int64(h.CIScale)*l.CPUBudget, int64(h.CIScale)*l.MemoryBudget
+	if request.Image == RunnerImage {
+		// A runner writes to tmpfs and to its slot's build folder and its repository's keep cache, which outlive it and are in
+		// the host's measured free space, so it needs only the host above its floor.
+		return l
+	}
 	l.DiskNeeded = diskRequest(request.Size.Name)
 	for _, b := range boxes {
 		if b.ID != request.ID || b.Host == "" {

@@ -98,12 +98,12 @@ func TestDiskNoticeAndHostFlagsAgree(t *testing.T) {
 		total, free int64
 		low         bool
 	}{
-		// Notices truncate GiB: these floors render as 187 and 92, while the old warn levels exceed 281 and 172.
+		// Both floors are capped at 40 GiB, well under the old warn levels of 281 and 172.
 		{"control-plane report", 1879 * box.GiB, 281 * box.GiB, false},
 		{"desktop report", 929 * box.GiB, 172 * box.GiB, false},
-		{"above", 1000 * box.GiB, 100*box.GiB + 1, false},
-		{"equal", 1000 * box.GiB, 100 * box.GiB, false},
-		{"below", 1000 * box.GiB, 100*box.GiB - 1, true},
+		{"above", 1000 * box.GiB, 40*box.GiB + 1, false},
+		{"equal", 1000 * box.GiB, 40 * box.GiB, false},
+		{"below", 1000 * box.GiB, 40*box.GiB - 1, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()

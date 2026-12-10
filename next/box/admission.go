@@ -43,8 +43,9 @@ func SliceName(id contract.BoxID) (string, error) {
 	return "dyna-" + string(id) + ".slice", nil
 }
 
-// DiskFloor is the free space a host keeps: 20 GiB, or a tenth of its disk if that is more.
-func DiskFloor(total int64) int64 { return max(20*GiB, total/10) }
+// DiskFloor is the free space a host keeps: a tenth of its disk, at least 20 GiB and at most 40 GiB. What fills a host is a
+// box or a build, not a share of its size, so a big disk keeps no more than a small one needs.
+func DiskFloor(total int64) int64 { return max(20*GiB, min(total/10, 40*GiB)) }
 
 // DiskLow is the shared rule for host disk notices and status. Admission also accounts for a box's request;
 // a host may refuse that request above the floor without being low on disk.
