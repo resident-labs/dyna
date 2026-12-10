@@ -473,51 +473,37 @@ func (s *Store) RunningWorkflow2Agents(ctx context.Context, session contract.Ses
 	}, "SELECT n.run,n.key,n.agent,r.room,a.start_offset,n.progress_offset FROM agents a JOIN wf_nodes n ON n.run=a.run AND n.key=a.node AND n.agent=a.id JOIN wf_runs r ON r.id=n.run WHERE a.session=? AND a.transcript=? AND a.run!='' AND n.state='running'", session, path)
 }
 
-const workflow2ItemColumns = "id,name,key,from_kind,from_id,sub,text,data,event_seq,state,run,stage,reason,created_at,ended_at"
+const workflow2ItemColumns = "id,name,key,from_kind,from_id,sub,text,data,event,state,run,stage,reason,created_at,ended_at"
 
-func (s *Store) scanWorkflow2Items(ctx context.Context, rows []workflow2ItemRow) ([]contract.Workflow2Item, error) {
-	items := make([]contract.Workflow2Item, 0, len(rows))
-	for _, row := range rows {
-		item := row.item
-		if row.seq != 0 {
-			event, err := s.Event(ctx, row.seq)
-			if err != nil && !errors.Is(err, ErrNotFound) {
-				return nil, err
-			}
-			if err == nil {
-				item.Event = &event
-			}
-		}
-		items = append(items, item)
-	}
-	return items, nil
-}
-
-type workflow2ItemRow struct {
-	item contract.Workflow2Item
-	seq  int64
-}
-
-func scanWorkflow2Item(row scanner) (workflow2ItemRow, error) {
-	var r workflow2ItemRow
-	var fromID, data string
+func scanWorkflow2Item(row scanner) (contract.Workflow2Item, error) {
+	var item contract.Workflow2Item
+	var fromID, data, event string
 	var created, ended int64
-	err := row.Scan(&r.item.ID, &r.item.Name, &r.item.Key, &r.item.From.Kind, &fromID, &r.item.Subscription, &r.item.Text, &data, &r.seq, &r.item.State, &r.item.Run, &r.item.Stage, &r.item.Reason, &created, &ended)
-	switch r.item.From.Kind {
+	err := row.Scan(&item.ID, &item.Name, &item.Key, &item.From.Kind, &fromID, &item.Subscription, &item.Text, &data, &event, &item.State, &item.Run, &item.Stage, &item.Reason, &created, &ended)
+	if err != nil {
+		return item, err
+	}
+	switch item.From.Kind {
 	case contract.PrincipalSession:
-		r.item.From.Session = contract.SessionID(fromID)
+		item.From.Session = contract.SessionID(fromID)
 	case contract.PrincipalOwner:
-		r.item.From.Device = contract.DeviceID(fromID)
+		item.From.Device = contract.DeviceID(fromID)
 	}
 	if data != "" {
-		r.item.Data = json.RawMessage(data)
+		item.Data = json.RawMessage(data)
 	}
-	r.item.Created, r.item.Ended = time.UnixMilli(created).UTC(), fromMillis(ended)
-	return r, err
+	if event != "" {
+		item.Event = new(contract.Event)
+		if err := json.Unmarshal([]byte(event), item.Event); err != nil {
+			return item, err
+		}
+	}
+	item.Created, item.Ended = time.UnixMilli(created).UTC(), fromMillis(ended)
+	return item, nil
 }
 
-// Workflow2NewItem is an item to add to an inbox. Event is the seq of a subscription's event, 0 for none. Latest replaces a waiting
-// item of the same key rather than adding one.
+// Workflow2NewItem is an item to add to an inbox. Event is a subscription's event, as the item carries it. Latest replaces a
+// waiting item of the same key rather than adding one.
 type Workflow2NewItem struct {
 	ID           contract.WorkflowItemID
 	Room         contract.RoomID
@@ -527,7 +513,7 @@ type Workflow2NewItem struct {
 	Subscription contract.SubscriptionID
 	Text         string
 	Data         string
-	Event        int64
+	Event        *contract.Event
 	Latest       bool
 	At           time.Time
 }
@@ -544,6 +530,13 @@ type Workflow2Added struct {
 // AddWorkflow2Item adds an item to an inbox, which keeps at most Workflow2InboxLimit waiting.
 func (s *Store) AddWorkflow2Item(ctx context.Context, item Workflow2NewItem) (Workflow2Added, error) {
 	added := Workflow2Added{Item: item.ID}
+	var event []byte
+	if item.Event != nil {
+		var err error
+		if event, err = json.Marshal(item.Event); err != nil {
+			return added, err
+		}
+	}
 	var fromID string
 	switch item.From.Kind {
 	case contract.PrincipalSession:
@@ -553,8 +546,8 @@ func (s *Store) AddWorkflow2Item(ctx context.Context, item Workflow2NewItem) (Wo
 	}
 	err := s.Write(ctx, func(tx *sql.Tx) error {
 		if item.Latest && item.Key != "" {
-			err := tx.QueryRowContext(ctx, "UPDATE wf_inbox SET from_kind=?,from_id=?,sub=?,text=?,data=?,event_seq=? WHERE id=(SELECT id FROM wf_inbox WHERE room=? AND name=? AND key=? AND state='waiting' ORDER BY rowid LIMIT 1) RETURNING id",
-				item.From.Kind, fromID, item.Subscription, item.Text, item.Data, item.Event, item.Room, item.Name, item.Key).Scan(&added.Item)
+			err := tx.QueryRowContext(ctx, "UPDATE wf_inbox SET from_kind=?,from_id=?,sub=?,text=?,data=?,event=? WHERE id=(SELECT id FROM wf_inbox WHERE room=? AND name=? AND key=? AND state='waiting' ORDER BY rowid LIMIT 1) RETURNING id",
+				item.From.Kind, fromID, item.Subscription, item.Text, item.Data, string(event), item.Room, item.Name, item.Key).Scan(&added.Item)
 			if err == nil {
 				added.Replaced = true
 			} else if !errors.Is(err, sql.ErrNoRows) {
@@ -562,8 +555,8 @@ func (s *Store) AddWorkflow2Item(ctx context.Context, item Workflow2NewItem) (Wo
 			}
 		}
 		if !added.Replaced {
-			if _, err := tx.ExecContext(ctx, "INSERT INTO wf_inbox(id,room,name,key,from_kind,from_id,sub,text,data,event_seq,state,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-				item.ID, item.Room, item.Name, item.Key, item.From.Kind, fromID, item.Subscription, item.Text, item.Data, item.Event, contract.Workflow2ItemWaiting, item.At.UnixMilli()); err != nil {
+			if _, err := tx.ExecContext(ctx, "INSERT INTO wf_inbox(id,room,name,key,from_kind,from_id,sub,text,data,event,state,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+				item.ID, item.Room, item.Name, item.Key, item.From.Kind, fromID, item.Subscription, item.Text, item.Data, string(event), contract.Workflow2ItemWaiting, item.At.UnixMilli()); err != nil {
 				return err
 			}
 			result, err := tx.ExecContext(ctx, "DELETE FROM wf_inbox WHERE id IN (SELECT id FROM wf_inbox WHERE room=? AND name=? AND state='waiting' ORDER BY rowid DESC LIMIT -1 OFFSET ?)", item.Room, item.Name, Workflow2InboxLimit)
@@ -586,7 +579,7 @@ func (s *Store) AddWorkflow2Item(ctx context.Context, item Workflow2NewItem) (Wo
 // TakeWorkflow2Items hands a live persistent run up to max waiting items, oldest first, or with retake the items it took and never
 // ended. changed says the run's state changed.
 func (s *Store) TakeWorkflow2Items(ctx context.Context, run Workflow2Run, max int, retake bool, at time.Time) ([]contract.Workflow2Item, bool, error) {
-	var rows []workflow2ItemRow
+	var items []contract.Workflow2Item
 	changed := false
 	err := s.Write(ctx, func(tx *sql.Tx) error {
 		var live bool
@@ -598,7 +591,7 @@ func (s *Store) TakeWorkflow2Items(ctx context.Context, run Workflow2Run, max in
 		}
 		var err error
 		if retake {
-			rows, err = queryAll(ctx, tx, scanWorkflow2Item, "SELECT "+workflow2ItemColumns+" FROM wf_inbox WHERE run=? AND state='taken' ORDER BY rowid LIMIT ?", run.ID, max)
+			items, err = queryAll(ctx, tx, scanWorkflow2Item, "SELECT "+workflow2ItemColumns+" FROM wf_inbox WHERE run=? AND state='taken' ORDER BY rowid LIMIT ?", run.ID, max)
 			return err
 		}
 		ids, err := listIDs[contract.WorkflowItemID](ctx, tx, "SELECT id FROM wf_inbox WHERE room=? AND name=? AND state='waiting' ORDER BY rowid LIMIT ?", run.Room, run.Name, max)
@@ -616,26 +609,22 @@ func (s *Store) TakeWorkflow2Items(ctx context.Context, run Workflow2Run, max in
 		if _, err := tx.ExecContext(ctx, "UPDATE wf_inbox SET state='taken',run=?,taken_at=? WHERE id IN (SELECT value FROM json_each(?))", run.ID, at.UnixMilli(), string(data)); err != nil {
 			return err
 		}
-		if rows, err = queryAll(ctx, tx, scanWorkflow2Item, "SELECT "+workflow2ItemColumns+" FROM wf_inbox WHERE id IN (SELECT value FROM json_each(?)) ORDER BY rowid", string(data)); err != nil {
+		if items, err = queryAll(ctx, tx, scanWorkflow2Item, "SELECT "+workflow2ItemColumns+" FROM wf_inbox WHERE id IN (SELECT value FROM json_each(?)) ORDER BY rowid", string(data)); err != nil {
 			return err
 		}
 		changed, err = refreshWorkflow2State(ctx, tx, run.ID)
 		return err
 	})
-	if err != nil {
-		return nil, false, err
-	}
-	items, err := s.scanWorkflow2Items(ctx, rows)
 	return items, changed, err
 }
 
 // EndWorkflow2Item ends an item the run took. Its nodes' saved results go, since a later item never asks for them, and a run keeps
 // the nodes of its newest workflow2KeptItems ended items only: the older ones' usage stays the run's.
 func (s *Store) EndWorkflow2Item(ctx context.Context, run contract.WorkflowRunID, id contract.WorkflowItemID, state contract.Workflow2ItemState, stage, reason string, at time.Time) (contract.Workflow2Item, error) {
-	var row workflow2ItemRow
+	var item contract.Workflow2Item
 	err := s.Write(ctx, func(tx *sql.Tx) error {
 		var err error
-		row, err = scanWorkflow2Item(tx.QueryRowContext(ctx, "UPDATE wf_inbox SET state=?,stage=?,reason=?,ended_at=? WHERE id=? AND run=? AND state='taken' RETURNING "+workflow2ItemColumns, state, stage, reason, at.UnixMilli(), id, run))
+		item, err = scanWorkflow2Item(tx.QueryRowContext(ctx, "UPDATE wf_inbox SET state=?,stage=?,reason=?,ended_at=? WHERE id=? AND run=? AND state='taken' RETURNING "+workflow2ItemColumns, state, stage, reason, at.UnixMilli(), id, run))
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrWorkflow2Ended
 		}
@@ -658,27 +647,12 @@ func (s *Store) EndWorkflow2Item(ctx context.Context, run contract.WorkflowRunID
 		_, err = refreshWorkflow2State(ctx, tx, run)
 		return err
 	})
-	if err != nil {
-		return contract.Workflow2Item{}, err
-	}
-	items, err := s.scanWorkflow2Items(ctx, []workflow2ItemRow{row})
-	if err != nil {
-		return contract.Workflow2Item{}, err
-	}
-	return items[0], nil
+	return item, err
 }
 
 // Workflow2Item reads one item.
 func (s *Store) Workflow2Item(ctx context.Context, id contract.WorkflowItemID) (contract.Workflow2Item, error) {
-	row, err := scanWorkflow2Item(s.Read().QueryRowContext(ctx, "SELECT "+workflow2ItemColumns+" FROM wf_inbox WHERE id=?", id))
-	if err != nil {
-		return contract.Workflow2Item{}, err
-	}
-	items, err := s.scanWorkflow2Items(ctx, []workflow2ItemRow{row})
-	if err != nil {
-		return contract.Workflow2Item{}, err
-	}
-	return items[0], nil
+	return scanWorkflow2Item(s.Read().QueryRowContext(ctx, "SELECT "+workflow2ItemColumns+" FROM wf_inbox WHERE id=?", id))
 }
 
 // Workflow2Items reads a persistent run's newest limit items, or those older than before: the ones it took and the ones waiting
@@ -687,9 +661,5 @@ func (s *Store) Workflow2Items(ctx context.Context, run Workflow2Run, limit int,
 	if !run.Inbox {
 		return []contract.Workflow2Item{}, nil
 	}
-	rows, err := queryAll(ctx, s.Read(), scanWorkflow2Item, "SELECT "+workflow2ItemColumns+" FROM wf_inbox WHERE room=? AND name=? AND (run=? OR state='waiting') AND (?='' OR rowid<(SELECT rowid FROM wf_inbox WHERE id=?)) ORDER BY rowid DESC LIMIT ?", run.Room, run.Name, run.ID, before, before, limit)
-	if err != nil {
-		return nil, err
-	}
-	return s.scanWorkflow2Items(ctx, rows)
+	return queryAll(ctx, s.Read(), scanWorkflow2Item, "SELECT "+workflow2ItemColumns+" FROM wf_inbox WHERE room=? AND name=? AND (run=? OR state='waiting') AND (?='' OR rowid<(SELECT rowid FROM wf_inbox WHERE id=?)) ORDER BY rowid DESC LIMIT ?", run.Room, run.Name, run.ID, before, before, limit)
 }
