@@ -74,7 +74,7 @@ type Agents struct {
 	config AgentsConfig
 
 	mu      sync.Mutex
-	running map[contract.AgentID]context.CancelFunc
+	running map[contract.AgentID]*agentRunning
 	names   map[string]chan struct{}
 	slots   map[contract.ProfileName]chan struct{}
 	box     chan struct{} // the box's slots for workflow agents
@@ -107,7 +107,7 @@ func NewAgents(ctx context.Context, config AgentsConfig) *Agents {
 			kept = generation.Name()
 		}
 	}
-	return &Agents{ctx: ctx, config: config, running: make(map[contract.AgentID]context.CancelFunc), names: make(map[string]chan struct{}), slots: make(map[contract.ProfileName]chan struct{}), box: make(chan struct{}, max(1, config.Slots)), current: make(map[string]string), abandoned: make(map[string]bool)}
+	return &Agents{ctx: ctx, config: config, running: make(map[contract.AgentID]*agentRunning), names: make(map[string]chan struct{}), slots: make(map[contract.ProfileName]chan struct{}), box: make(chan struct{}, max(1, config.Slots)), current: make(map[string]string), abandoned: make(map[string]bool)}
 }
 
 // agentKey is what keys an agent's turn queue, conversation and folders: the advisor's name as it is, and for a workflow agent
@@ -162,61 +162,123 @@ func (a *Agents) Files() []string {
 	return files
 }
 
-// Turn starts the turn and returns at once. The answer is agent.ended, which every turn sends, however it ends.
-func (a *Agents) Turn(turn contract.AgentTurn) {
-	ctx, cancel := context.WithCancel(a.ctx)
+// agentRunning is one turn the box runs. Its session is set once it is open; steers sent before that wait in pending and are
+// added to the prompt.
+type agentRunning struct {
+	cancel   context.CancelFunc
+	turn     contract.AgentTurn
+	session  agentSession
+	pending  []string
+	name     chan struct{}
+	box      chan struct{}
+	profiles chan struct{}
+}
+
+// begin registers the turn, on a context its timeout and Stop end. It is false for a turn of an ID that already runs.
+func (a *Agents) begin(parent context.Context, turn contract.AgentTurn) (context.Context, *agentRunning, bool) {
+	ctx, cancel := context.WithCancel(parent)
 	if turn.TimeoutMS > 0 {
 		cancel()
-		ctx, cancel = context.WithTimeout(a.ctx, time.Duration(turn.TimeoutMS)*time.Millisecond)
+		ctx, cancel = context.WithTimeout(parent, time.Duration(turn.TimeoutMS)*time.Millisecond)
 	}
 	a.mu.Lock()
+	defer a.mu.Unlock()
 	if _, ok := a.running[turn.ID]; ok {
-		a.mu.Unlock()
 		cancel()
-		return
+		return nil, nil, false
 	}
-	a.running[turn.ID] = cancel
 	key := agentKey(turn)
 	if a.names[key] == nil {
 		a.names[key] = make(chan struct{}, 1)
 	}
-	name := a.names[key]
 	if turn.Profile.MaxConcurrent > 0 && a.slots[turn.Profile.Name] == nil {
 		a.slots[turn.Profile.Name] = make(chan struct{}, turn.Profile.MaxConcurrent)
 	}
-	slots := a.slots[turn.Profile.Name]
-	var box chan struct{}
+	running := &agentRunning{cancel: cancel, turn: turn, name: a.names[key], profiles: a.slots[turn.Profile.Name]}
 	if turn.Run != "" {
-		box = a.box
+		running.box = a.box
 	}
-	a.mu.Unlock()
-	go func() {
-		defer func() {
-			cancel()
-			a.mu.Lock()
-			delete(a.running, turn.ID)
-			a.mu.Unlock()
-		}()
-		ended := a.run(ctx, turn, name, box, slots)
-		ended.ID = turn.ID
-		// The report outlives a stop, which is what it reports.
-		if err := a.config.Engine.AgentEnded(context.WithoutCancel(ctx), ended); err != nil {
-			log.Printf("agent %s ended: %v", turn.ID, err)
-		}
+	a.running[turn.ID] = running
+	return ctx, running, true
+}
+
+// finish runs a registered turn and reports its answer to the engine, which outlives a stop, since that is what it reports.
+func (a *Agents) finish(ctx context.Context, running *agentRunning, started func() string) contract.AgentEndedRequest {
+	turn := running.turn
+	defer func() {
+		running.cancel()
+		a.mu.Lock()
+		delete(a.running, turn.ID)
+		a.mu.Unlock()
 	}()
+	ended := a.run(ctx, running, started)
+	ended.ID = turn.ID
+	if err := a.config.Engine.AgentEnded(context.WithoutCancel(ctx), ended); err != nil {
+		log.Printf("agent %s ended: %v", turn.ID, err)
+	}
+	return ended
+}
+
+// Turn starts the turn and returns at once. The answer is agent.ended, which every turn sends, however it ends.
+func (a *Agents) Turn(turn contract.AgentTurn) {
+	ctx, running, ok := a.begin(a.ctx, turn)
+	if ok {
+		go a.finish(ctx, running, nil)
+	}
+}
+
+// Do runs the turn until it ends, or ctx does, and returns its answer, which it also sends as agent.ended. started runs once the
+// turn holds its name and slots, before its session opens, and returns text to put ahead of the prompt.
+func (a *Agents) Do(ctx context.Context, turn contract.AgentTurn, started func() string) contract.AgentEndedRequest {
+	ctx, running, ok := a.begin(ctx, turn)
+	if !ok {
+		return contract.AgentEndedRequest{ID: turn.ID, Outcome: contract.TurnFailed, Error: "an agent turn with this ID already runs"}
+	}
+	return a.finish(ctx, running, started)
 }
 
 // Stop ends the turn. Its answer still comes, with the text the agent had.
 func (a *Agents) Stop(id contract.AgentID) {
 	a.mu.Lock()
-	cancel := a.running[id]
+	running := a.running[id]
 	a.mu.Unlock()
-	if cancel != nil {
-		cancel()
+	if running != nil {
+		running.cancel()
 	}
 }
 
-func (a *Agents) run(ctx context.Context, turn contract.AgentTurn, name, box, slots chan struct{}) (ended contract.AgentEndedRequest) {
+// Steer gives a running turn more input: at its next model request, or ahead of its prompt when its session is not open yet. It
+// is false when no turn of the ID runs.
+func (a *Agents) Steer(ctx context.Context, id contract.AgentID, text string) bool {
+	a.mu.Lock()
+	running := a.running[id]
+	if running == nil {
+		a.mu.Unlock()
+		return false
+	}
+	session := running.session
+	if session == nil {
+		running.pending = append(running.pending, text)
+	}
+	a.mu.Unlock()
+	if session != nil {
+		if err := session.Steer(ctx, contract.TurnInput{Delivery: running.turn.Delivery, Text: text}); err != nil {
+			log.Printf("agent %s: steer: %v", id, err)
+		}
+	}
+	return true
+}
+
+// SlotFree says a workflow agent of the profile would start now, with no wait for a slot of the box or of the profile.
+func (a *Agents) SlotFree(profile contract.WorkflowProfile) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	slots := a.slots[profile.Name]
+	return len(a.box) < cap(a.box) && (slots == nil || len(slots) < cap(slots))
+}
+
+func (a *Agents) run(ctx context.Context, running *agentRunning, started func() string) (ended contract.AgentEndedRequest) {
+	turn := running.turn
 	ended.Outcome = contract.TurnFailed
 	var schema *jsonschema.Schema
 	if len(turn.Schema) > 0 {
@@ -226,7 +288,7 @@ func (a *Agents) run(ctx context.Context, turn contract.AgentTurn, name, box, sl
 			return ended
 		}
 	}
-	for _, held := range []chan struct{}{name, box, slots} {
+	for _, held := range []chan struct{}{running.name, running.box, running.profiles} {
 		if held == nil {
 			continue
 		}
@@ -237,6 +299,10 @@ func (a *Agents) run(ctx context.Context, turn contract.AgentTurn, name, box, sl
 			ended.Outcome = contract.TurnStopped
 			return ended
 		}
+	}
+	var ahead string
+	if started != nil {
+		ahead = started()
 	}
 	dir := a.conversation(turn)
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -300,9 +366,19 @@ func (a *Agents) run(ctx context.Context, turn contract.AgentTurn, name, box, sl
 	if ended.Fresh && turn.FreshPrompt != "" {
 		prompt = turn.FreshPrompt
 	}
+	if ahead != "" {
+		prompt = ahead + "\n\n" + prompt
+	}
 	if turn.Orient && a.config.Orient != nil {
 		prompt = a.config.Orient(ctx) + "\n\n" + prompt
 	}
+	// From here a steer reaches the session; one sent while the turn waited for its slots goes after the prompt.
+	a.mu.Lock()
+	for _, text := range running.pending {
+		prompt += "\n\nYour parent adds: " + text
+	}
+	running.pending, running.session = nil, session
+	a.mu.Unlock()
 	// Each turn runs on a context a stop cannot cancel: a cancelled one would return the turn before Abort has settled the message
 	// it was streaming, and the text so far would be lost. A stop aborts instead, and the turn settles with that text.
 	start := func(text string) (contract.TurnEnded, error) {

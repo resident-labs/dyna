@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -291,6 +292,7 @@ func Run(ctx context.Context) error {
 	defer h.Close()
 	// In-box agents run beside the session's own turn, in this process. A crew's box runs none yet.
 	var agents *Agents
+	var workflows *Workflows
 	if crew == nil {
 		sessionFiles := files
 		agents = NewAgents(ctx, AgentsConfig{
@@ -306,7 +308,14 @@ func Run(ctx context.Context) error {
 					// Each workflow agent keeps an account of its own, as a crew's workers do.
 					models = WorkerModels(agentKey(turn), hello.TextOnlyModels...)
 				}
-				return openAgent(ctx, piDir, workdir, hello.WorkerInstructions, models, func(text string) { go notice(text) }, func(ctx context.Context, id contract.AgentID, text string, paths []string) error {
+				box := agentBox{AgentDir: piDir, Workdir: workdir, Core: hello.WorkerInstructions, Notice: func(text string) { go notice(text) }}
+				if turn.Run != "" {
+					// A workflow agent's shell reaches its run's socket, which allows only post and reads, never the session's.
+					if box.Shell = workflows.Shell(turn.Run); !strings.Contains(box.Shell, "DYNA_SOCKET=") {
+						return nil, fmt.Errorf("run %s has no CLI socket for its agents", turn.Run)
+					}
+				}
+				box.Post = func(ctx context.Context, id contract.AgentID, text string, paths []string) error {
 					req := contract.AgentPostRequest{ID: id, Text: text}
 					for _, path := range paths {
 						if !filepath.IsAbs(path) {
@@ -319,11 +328,31 @@ func Run(ctx context.Context) error {
 						req.Attachments = append(req.Attachments, attachment)
 					}
 					return client.AgentPost(ctx, req)
-				}, turn, dir, toolCall)
+				}
+				return openAgent(ctx, box, models, turn, dir, toolCall)
 			},
 			Slots: hello.AgentSlots,
 		})
 		files = func() []string { return append(sessionFiles(), agents.Files()...) }
+		// Workflows v2: the session's runs, whose scripts run here and whose agents are in-box agents.
+		shims := filepath.Join(piDir, "build-lock")
+		builds, err := newBuildLock(shims, buildLockHold)
+		if err != nil {
+			return err
+		}
+		upload := func(ctx context.Context, path string) (contract.Attachment, error) {
+			return post.UploadHTTP(ctx, client.http, "", path)
+		}
+		workflows = NewWorkflows(WorkflowsConfig{Engine: client, Agents: agents, Workdir: workdir, Trees: "/box/work/.runs", Upload: upload, Builds: builds, Shims: shims, Slots: hello.AgentSlots,
+			Socket: func(ctx context.Context, run contract.WorkflowRunID) (string, error) {
+				return runSocket(ctx, "/run/dyna/runs", run, client.forward, client.http.Transport, client.Workflow2Post)
+			}})
+		if len(hello.Repos) > 0 {
+			workflows.config.Branch = hello.Repos[0].Branch
+		}
+		for _, run := range hello.Workflows2 {
+			workflows.Start(ctx, run)
+		}
 	}
 	steps.Done("session start")
 	activityTicks := time.NewTicker(time.Second)
@@ -353,6 +382,7 @@ func Run(ctx context.Context) error {
 	if err != nil {
 		log.Printf("binary checksum: %v", err)
 	}
+	var channels atomic.Int32
 	go func() {
 		errs <- client.Channel(ctx, binary, func(message contract.BoxMessage) error {
 			switch body := message.Body.(type) {
@@ -385,6 +415,26 @@ func Run(ctx context.Context) error {
 					agents.Stop(body.ID)
 				}
 				return nil
+			case contract.Workflow2Start:
+				if workflows != nil {
+					workflows.Start(ctx, body.Run)
+				}
+				return nil
+			case contract.Workflow2Steer:
+				if workflows != nil {
+					go workflows.Steer(ctx, body)
+				}
+				return nil
+			case contract.Workflow2Stop:
+				if workflows != nil {
+					workflows.Stop(body)
+				}
+				return nil
+			case contract.Workflow2Items:
+				if workflows != nil {
+					workflows.Items(body.Run)
+				}
+				return nil
 			case contract.WorkflowReload:
 				if crew != nil {
 					crew.Reload(body.Workflow)
@@ -412,6 +462,18 @@ func Run(ctx context.Context) error {
 				case states <- struct{}{}:
 				default:
 				}
+			}
+			// The box says hello once, so after a reconnect the list is how it learns of runs the engine ended meanwhile.
+			if connected && channels.Add(1) > 1 && workflows != nil {
+				go func() {
+					starts := workflows.Starts()
+					list, err := client.Workflow2List(ctx, contract.Workflow2ListRequest{Session: hello.Session})
+					if err != nil {
+						log.Printf("workflows after reconnecting: %v", err)
+						return
+					}
+					workflows.Reconcile(list.Runs, starts)
+				}()
 			}
 			if !connected {
 				stopShell()

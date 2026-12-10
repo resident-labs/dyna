@@ -17,10 +17,22 @@ import (
 // agentPost sends an agent's post, with the files at paths, to the session whose box it runs in.
 type agentPost func(ctx context.Context, id contract.AgentID, text string, paths []string) error
 
+// agentBox is what an in-box agent's session opens with, from its box.
+type agentBox struct {
+	AgentDir string // PiG's agent folder
+	Workdir  string // the box's working tree
+	Core     string // the prompt every agent shares, ahead of its own instructions
+	Notice   func(string)
+	Post     agentPost
+	// Shell is what runs ahead of each of the agent's commands: its environment. Empty sets none.
+	Shell string
+}
+
 // openAgent opens an in-box agent's PiG session in dir, with the tools of its turn and nothing else: no codemode, tool search,
-// MCP server or package. It works in the turn's Dir, or in workdir, the box's working tree. Its models.json is its own, in
-// agentDir/agents/<name>. A turn with a schema adds StructuredOutput, and one with Post adds post, which sends through post.
-func openAgent(ctx context.Context, agentDir, workdir, core string, models ModelsConfig, notice func(string), post agentPost, turn contract.AgentTurn, dir string, toolCall func()) (agentSession, error) {
+// MCP server or package. It works in the turn's Dir, or in the box's working tree. Its models.json is its own, in
+// agentDir/agents/<name>. A turn with a schema adds StructuredOutput, and one with Post adds post, which sends through box.Post.
+func openAgent(ctx context.Context, box agentBox, models ModelsConfig, turn contract.AgentTurn, dir string, toolCall func()) (agentSession, error) {
+	agentDir, workdir, core, notice, post := box.AgentDir, box.Workdir, box.Core, box.Notice, box.Post
 	folder := filepath.Join(agentDir, "agents", agentKey(turn))
 	if err := os.MkdirAll(folder, 0700); err != nil {
 		return nil, err
@@ -36,7 +48,7 @@ func openAgent(ctx context.Context, agentDir, workdir, core string, models Model
 		workdir = turn.Dir
 	}
 	c := workerConfig(pig.Config{AgentDir: agentDir, SessionDir: dir, Notice: notice}, turn.Profile, folder, workdir)
-	c.New, c.Instructions, c.Tools, c.Bare = !turn.Persist, core+"\n\n"+turn.Instructions, slices.Clone(turn.Tools), true
+	c.New, c.Instructions, c.Tools, c.Bare, c.ShellPrefix = !turn.Persist, core+"\n\n"+turn.Instructions, slices.Clone(turn.Tools), true, box.Shell
 	if len(turn.Schema) > 0 {
 		schema, err := compileSchema(turn.Schema)
 		if err != nil {

@@ -62,6 +62,8 @@ type Config struct {
 	// ResultTool is a workflow step's return tool. On success its JSON details end the turn and become the result.
 	// Workers with a result tool also retain the individual closing messages for a text fallback.
 	ResultTool *extension.ToolDefinition
+	// ShellPrefix runs ahead of every command of PiG's built-in bash tool, in the same shell, as an agent's environment.
+	ShellPrefix string
 }
 
 // Harness drives one retained PiG session.
@@ -149,6 +151,16 @@ func Open(ctx context.Context, c Config) (*Harness, error) {
 		services.Close()
 		models.Close()
 		return nil, err
+	}
+	if c.ShellPrefix != "" {
+		var override coding.Settings
+		data, _ := json.Marshal(map[string]string{"shellCommandPrefix": c.ShellPrefix})
+		if err := json.Unmarshal(data, &override); err != nil {
+			services.Close()
+			models.Close()
+			return nil, err
+		}
+		services.SettingsManager().ApplyOverrides(override)
 	}
 	if c.Notice != nil {
 		for _, failed := range services.ResourceLoader().GetExtensions().Errors {

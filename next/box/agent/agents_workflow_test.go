@@ -31,7 +31,7 @@ func pigAgents(t *testing.T, model *pigtest.Model, work string, post agentPost) 
 	return NewAgents(context.Background(), AgentsConfig{
 		Engine: engine, Transcript: NewTranscript(&transcriptEngine{}, sessions), Sessions: sessions, Slots: 4,
 		Open: func(ctx context.Context, turn contract.AgentTurn, dir string, toolCall func()) (agentSession, error) {
-			return openAgent(ctx, agentDir, work, "core", models, nil, post, turn, dir, toolCall)
+			return openAgent(ctx, agentBox{AgentDir: agentDir, Workdir: work, Core: "core", Post: post}, models, turn, dir, toolCall)
 		},
 	}), engine
 }
@@ -217,6 +217,33 @@ func TestWorkflowAgentsTakeTheBoxsSlotsAndTheAdvisorRunsBeside(t *testing.T) {
 	uncapped.Turn(workflowTurn("long", "many calls"))
 	if ended := engine.wait(t); ended.Outcome != contract.TurnCompleted || ended.ToolCalls != 60 {
 		t.Fatalf("a workflow agent with 60 calls: %+v", ended)
+	}
+}
+
+// What the box puts ahead of an agent's commands, its run's socket and the build lock's shims, is in the agent's shell.
+func TestAWorkflowAgentsShellHasItsRunsEnvironment(t *testing.T) {
+	model := pigtest.NewModel(
+		[]pigtest.Block{{Tool: "bash", Input: `{"command":"echo socket=$DYNA_SOCKET"}`}},
+		[]pigtest.Block{{Text: "done"}},
+	)
+	agentDir := pigtest.AgentDir(t, model, `{}`)
+	var models ModelsConfig
+	data, err := os.ReadFile(filepath.Join(agentDir, "models.json"))
+	if err != nil || json.Unmarshal(data, &models) != nil {
+		t.Fatal("no models", err)
+	}
+	sessions := filepath.Join(agentDir, "sessions")
+	engine := newAgentRecorder()
+	agents := NewAgents(context.Background(), AgentsConfig{
+		Engine: engine, Transcript: NewTranscript(&transcriptEngine{}, sessions), Sessions: sessions,
+		Open: func(ctx context.Context, turn contract.AgentTurn, dir string, toolCall func()) (agentSession, error) {
+			return openAgent(ctx, agentBox{AgentDir: agentDir, Workdir: t.TempDir(), Core: "core", Shell: "export DYNA_SOCKET='/run/dyna/runs/wf_1.sock'"}, models, turn, dir, toolCall)
+		},
+	})
+	agents.Turn(workflowTurn("env", "where is your socket?"))
+	engine.wait(t)
+	if got := model.Requests()[1].AllText(); !strings.Contains(got, "socket=/run/dyna/runs/wf_1.sock") {
+		t.Fatalf("the command's output: %s", got)
 	}
 }
 
