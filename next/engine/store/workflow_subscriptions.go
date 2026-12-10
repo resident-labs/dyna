@@ -16,6 +16,15 @@ import (
 // queueWorkflow splits a batched PR notification at the key boundary before
 // applying filters. Different PRs in one poll must never share a state key.
 func (s *Store) queueWorkflow(ctx context.Context, tx *sql.Tx, sub Subscription, event contract.Event) error {
+	return keyedEvents(sub, event, func(key string, event contract.Event) error {
+		_, err := s.queueWorkflowEvent(ctx, tx, sub, key, event)
+		return err
+	})
+}
+
+// keyedEvents gives each one-PR or one-issue part of an event that passes the subscription's filters to queue, with its key. A
+// batched notification splits first, so different PRs in one poll never share a key.
+func keyedEvents(sub Subscription, event contract.Event, queue func(key string, event contract.Event) error) error {
 	events := []contract.Event{event}
 	if changed, ok := event.Body.(contract.PrChanged); ok {
 		events = nil
@@ -103,7 +112,7 @@ func (s *Store) queueWorkflow(ctx context.Context, tx *sql.Tx, sub Subscription,
 			continue
 		}
 		key := strings.NewReplacer("{repo}", string(repo), "{number}", strconv.Itoa(number)).Replace(sub.Key)
-		if _, err := s.queueWorkflowEvent(ctx, tx, sub, key, event); err != nil {
+		if err := queue(key, event); err != nil {
 			return err
 		}
 	}

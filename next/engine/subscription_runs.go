@@ -119,6 +119,7 @@ func (s *Service) subscriptionPass(ctx context.Context, watch bool) error {
 		}
 	}
 	failures = append(failures, s.fireDue(ctx))
+	s.announceWorkflow2Fed(ctx)
 	if watch {
 		failures = append(failures, s.watchRuns(ctx))
 	}
@@ -163,6 +164,14 @@ func (s *Service) fireDue(ctx context.Context) error {
 			event, err := s.event(sub.Room, engineSender, contract.HookDue{Subscription: sub.ID})
 			if err == nil {
 				err = s.store.QueueScheduledWorkflow(ctx, sub, event)
+			}
+			failures = append(failures, err)
+			continue
+		}
+		if sub.Inbox != "" {
+			event, err := s.event(sub.Room, engineSender, contract.HookDue{Subscription: sub.ID})
+			if err == nil {
+				err = s.store.QueueScheduledInbox(ctx, sub, event)
 			}
 			failures = append(failures, err)
 			continue

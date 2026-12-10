@@ -881,3 +881,26 @@ func (s *Service) syncWorkflow2Progress(ctx context.Context, caller contract.Pri
 	}
 	return nil
 }
+
+// announceWorkflow2Fed tells pages of the items subscriptions fed inboxes, and each live run that holds such an inbox that items
+// wait; the reconciler wakes a stopped box.
+func (s *Service) announceWorkflow2Fed(ctx context.Context) {
+	fed := s.store.TakeWorkflow2Fed()
+	nudged := map[contract.WorkflowRunID]bool{}
+	for _, item := range fed {
+		if stored, err := s.store.Workflow2Item(ctx, item.Item); err == nil {
+			s.publishWorkflow2Item(item.Room, stored)
+		}
+		if item.Run == "" || nudged[item.Run] {
+			continue
+		}
+		nudged[item.Run] = true
+		if run, err := s.store.Workflow2Run(ctx, item.Run); err == nil && run.State.Live() {
+			s.sendAgent(run.Session, contract.Workflow2Items{Run: run.ID})
+			s.publishWorkflow2(ctx, run.ID)
+		}
+	}
+	if len(nudged) > 0 {
+		s.reconciler.Kick()
+	}
+}

@@ -148,6 +148,7 @@ var deleteRoom = []string{
 	`DELETE FROM subscription_args WHERE sub IN (SELECT id FROM subscriptions WHERE ` + roomSubscriptions + `)`,
 	`DELETE FROM subscription_files WHERE sub IN (SELECT id FROM subscriptions WHERE ` + roomSubscriptions + `)`,
 	`DELETE FROM workflow_subscriptions WHERE sub IN (SELECT id FROM subscriptions WHERE ` + roomSubscriptions + `)`,
+	`DELETE FROM wf_inbox_subscriptions WHERE sub IN (SELECT id FROM subscriptions WHERE ` + roomSubscriptions + `)`,
 	`DELETE FROM workflow_queue WHERE sub IN (SELECT id FROM subscriptions WHERE ` + roomSubscriptions + `)`,
 	`DELETE FROM workflow_state WHERE sub IN (SELECT id FROM subscriptions WHERE ` + roomSubscriptions + `)`,
 	`DELETE FROM workflow_streaks WHERE sub IN (SELECT id FROM subscriptions WHERE ` + roomSubscriptions + `)`,
