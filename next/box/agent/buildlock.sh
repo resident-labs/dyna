@@ -1,8 +1,8 @@
 #!/bin/bash
-# A crew's build lock. Links to this script lead PATH in a crew's box, so a worker's builds queue without the worker knowing.
+# The box's build lock. Links to this script lead PATH for workflow agents and commands, so their builds queue without them knowing.
 # A command that only reads goes straight to the real tool. The box agent keeps the queue, and the lock is the connection on
 # fd 9, so it ends with this script however that goes. Whoever holds the lock sets DYNA_BUILD_LOCK, so its children never wait
-# for it. See crew_build.go.
+# for it. See buildlock.go.
 tool=${0##*/}
 plain=:$PATH:
 plain=${plain//:${0%/*}:/:}

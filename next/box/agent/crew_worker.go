@@ -2,7 +2,6 @@ package agent
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/santhosh-tekuri/jsonschema/v6"
@@ -179,55 +177,18 @@ func (c *Crew) worker(ctx context.Context, key string, profileName contract.Prof
 	c.mu.Lock()
 	turn, delivery := c.turn, c.delivery
 	c.mu.Unlock()
-	inputs := prompt
-	var ended contract.TurnEnded
-	var usage contract.Usage
-	var value json.RawMessage
-	var problem string
-	for turns := 1; ; turns++ {
-		ended, err = worker.Start(ctx, turn, []contract.TurnInput{{Delivery: delivery, Text: inputs}}, func() {})
+	r := runForResult(ctx, schema, prompt, func(text string) (contract.TurnEnded, error) {
+		ended, err := worker.Start(ctx, turn, []contract.TurnInput{{Delivery: delivery, Text: text}}, func() {})
 		c.settle(context.WithoutCancel(ctx), worker)
-		usage.InputTokens, usage.OutputTokens, usage.CacheReadTokens, usage.CacheWriteTokens = usage.InputTokens+ended.Usage.InputTokens, usage.OutputTokens+ended.Usage.OutputTokens, usage.CacheReadTokens+ended.Usage.CacheReadTokens, usage.CacheWriteTokens+ended.Usage.CacheWriteTokens
-		out.rawText = cmp.Or(ended.LastText, out.rawText)
-		tooLarge := ended.Outcome == contract.TurnFailed && ended.Cause == contract.CauseOutputLimit
-		if schema == nil || ended.ToolResult != nil || err != nil || context.Cause(ctx) != nil || (ended.Outcome != contract.TurnCompleted && ended.Outcome != contract.TurnFailed) {
-			break
-		}
-		problem = "the worker ended without a StructuredOutput call or a closing message"
-		// Don't read the combined Final or truncated text. A steer can follow a complete reply, so check those replies
-		// even when the last model request failed or hit its output limit.
-		for i, text := range slices.Backward(ended.ClosingTexts) {
-			data, mismatch := readResult(schema, text)
-			if mismatch == "" {
-				value = data
-				break
-			}
-			if i == len(ended.ClosingTexts)-1 {
-				problem = mismatch
-			}
-		}
-		if tooLarge {
-			problem = "the reply reached the output limit before it ended"
-		}
-		if value != nil || (ended.Outcome == contract.TurnFailed && !tooLarge) || turns >= schemaAttempts {
-			break
-		}
-		inputs = "Your result was not accepted: " + problem + ".\n\n"
-		if tooLarge {
-			inputs += "The result is too large to return directly. Write it to a file in your working folder and return its path with StructuredOutput, in the shape the schema allows."
-		} else {
-			inputs += "Call StructuredOutput with a result matching the schema."
-		}
-	}
-	out.usage = usage
-	out.usage.Model = ended.Usage.Model
+		return ended, err
+	})
+	ended, err := r.ended, r.err
+	out.usage, out.rawText = r.usage, r.rawText
 	switch {
 	case errors.Is(context.Cause(ctx), context.DeadlineExceeded):
 		out.reason = fmt.Sprintf("timed out after %s", limit)
-	case ended.ToolResult != nil:
-		out.value = ended.ToolResult
-	case value != nil:
-		out.value = value
+	case r.value != nil:
+		out.value = r.value
 	case err != nil:
 		out.reason = err.Error()
 	case ended.Outcome != contract.TurnCompleted && !(schema != nil && ended.Cause == contract.CauseOutputLimit):
@@ -236,155 +197,11 @@ func (c *Crew) worker(ctx context.Context, key string, profileName contract.Prof
 			out.reason = "the worker's turn " + string(ended.Outcome)
 		}
 	case schema != nil:
-		out.cause, out.reason = contract.CauseBadResult, fmt.Sprintf("no valid structured result after %d turns: %s", schemaAttempts, problem)
+		out.cause, out.reason = contract.CauseBadResult, fmt.Sprintf("no valid structured result after %d turns: %s", schemaAttempts, r.problem)
 	case ended.Final == "":
 		out.reason = "the worker ended with no text"
 	default:
 		out.value = ended.Final
 	}
 	return out
-}
-
-// readResult reads a schema step's final text as its result: first the whole text,
-// then the last fenced block, then the last balanced top-level JSON object or array.
-// What is wrong comes back as the problem to tell the worker.
-func readResult(schema *jsonschema.Schema, text string) (json.RawMessage, string) {
-	text = strings.TrimSpace(text)
-	raw := []byte(text)
-	value, err := validateResult(schema, raw)
-	if err == nil {
-		return value, ""
-	}
-	problem := err
-	block, hasBlock := lastFencedBlock(text)
-	if hasBlock {
-		if value, err := validateResult(schema, []byte(block)); err == nil {
-			return value, ""
-		} else {
-			problem = err
-		}
-	}
-	if candidate, ok := lastJSONContainer(raw); ok && len(candidate) != len(raw) && (!hasBlock || string(candidate) != block) {
-		if value, err := validateResult(schema, candidate); err == nil {
-			return value, ""
-		} else {
-			problem = err
-		}
-	}
-	return nil, problem.Error()
-}
-
-// lastFencedBlock returns the trimmed body of the last closed backtick-fenced block in text.
-func lastFencedBlock(text string) (string, bool) {
-	lines := strings.Split(text, "\n")
-	var last string
-	var found bool
-	fenceLen := 0
-	startLine := 0
-	for i, raw := range lines {
-		line := strings.TrimRight(raw, "\r")
-		trimmed := strings.TrimLeft(line, " \t")
-		ticks := 0
-		for ticks < len(trimmed) && trimmed[ticks] == '`' {
-			ticks++
-		}
-		if fenceLen == 0 {
-			if ticks >= 3 && !strings.ContainsRune(trimmed[ticks:], '`') {
-				fenceLen = ticks
-				startLine = i + 1
-			}
-			continue
-		}
-		if ticks >= fenceLen && strings.TrimSpace(trimmed[ticks:]) == "" {
-			last = strings.TrimSpace(strings.Join(lines[startLine:i], "\n"))
-			found = true
-			fenceLen = 0
-		}
-	}
-	return last, found
-}
-
-// lastJSONContainer scans from the end for the last balanced top-level JSON object or array in raw.
-// Work is bounded linearly so adversarial input (unmatched quotes or nested non-JSON brackets)
-// cannot go quadratic in the shared box agent process.
-func lastJSONContainer(raw []byte) ([]byte, bool) {
-	firstOpen := bytes.IndexAny(raw, "{[")
-	if firstOpen < 0 {
-		return nil, false
-	}
-	totalOpens := bytes.Count(raw[firstOpen:], []byte{'{'}) + bytes.Count(raw[firstOpen:], []byte{'['})
-	budget := min(max(len(raw)*4, 4096), 8<<20)
-	var stack []byte
-	for end := len(raw) - 1; end > firstOpen && budget > 0; end-- {
-		if raw[end] != '}' && raw[end] != ']' {
-			continue
-		}
-		stack = stack[:0]
-		inString := false
-		start := -1
-	scan:
-		for i := end; i >= firstOpen; i-- {
-			budget--
-			if budget <= 0 {
-				break scan
-			}
-			c := raw[i]
-			if c == '"' {
-				slashes := 0
-				for j := i - 1; j >= firstOpen && raw[j] == '\\'; j-- {
-					slashes++
-				}
-				if slashes%2 == 0 {
-					inString = !inString
-				}
-				i -= slashes
-				budget -= slashes
-				continue
-			}
-			if inString {
-				continue
-			}
-			switch c {
-			case '}':
-				stack = append(stack, '{')
-				if len(stack) > totalOpens {
-					break scan
-				}
-			case ']':
-				stack = append(stack, '[')
-				if len(stack) > totalOpens {
-					break scan
-				}
-			case '{', '[':
-				if len(stack) == 0 || stack[len(stack)-1] != c {
-					break scan
-				}
-				stack = stack[:len(stack)-1]
-				if len(stack) == 0 {
-					start = i
-					break scan
-				}
-			}
-		}
-		if start >= 0 {
-			candidate := raw[start : end+1]
-			budget -= len(candidate)
-			if json.Valid(candidate) {
-				return candidate, true
-			}
-		}
-	}
-	return nil, false
-}
-
-func compileSchema(raw json.RawMessage) (*jsonschema.Schema, error) {
-	document, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
-	if err != nil {
-		return nil, err
-	}
-	compiler := jsonschema.NewCompiler()
-	if err := compiler.AddResource("schema.json", document); err != nil {
-		return nil, err
-	}
-	return compiler.Compile("schema.json")
 }
