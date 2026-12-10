@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/harness/pig"
 	"github.com/resident-labs/dyna/harness/pig/pigtest"
 )
 
@@ -287,5 +288,42 @@ func TestAWorkflowAgentsNameBelongsToItsRun(t *testing.T) {
 	again := NewAgents(context.Background(), agents.config)
 	if kept := again.Files(); !slices.Equal(kept, files) {
 		t.Fatalf("a restarted box kept %v of %v", kept, files)
+	}
+}
+
+// A workflow agent's MCP servers are the room's and GitHub's reads, never the dyna server or GitHub's writes; a read-only agent's
+// are GitHub's reads only.
+func TestWorkflowAgentsGetTheRoomsServersAndGitHubReads(t *testing.T) {
+	read := func(folder string) map[string]pig.MCPServer {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(folder, "mcp.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var config struct {
+			Servers map[string]pig.MCPServer `json:"mcpServers"`
+		}
+		if err := json.Unmarshal(data, &config); err != nil {
+			t.Fatal(err)
+		}
+		return config.Servers
+	}
+	dir := t.TempDir()
+	all, reads, err := writeWorkflowMCP(dir, map[string]pig.MCPServer{"github": pig.GitHubServer(), "linear": {URL: "http://linear.invalid/mcp", Exposure: "deferred"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := read(all); len(got) != 2 || got["github"].URL != "http://127.0.0.1:7781/github-read/" || got["linear"].URL != "http://linear.invalid/mcp" {
+		t.Fatalf("an agent's servers: %+v", got)
+	}
+	if got := read(reads); len(got) != 1 || got["github"].URL != "http://127.0.0.1:7781/github-read/" {
+		t.Fatalf("a read-only agent's servers: %+v", got)
+	}
+	// An owner's own server named github is a room server like any other.
+	if all, reads, err = writeWorkflowMCP(t.TempDir(), map[string]pig.MCPServer{"github": {URL: "http://own.invalid/mcp"}}); err != nil || reads != "" || read(all)["github"].URL != "http://own.invalid/mcp" {
+		t.Fatalf("an owner's github: %v %q", err, reads)
+	}
+	if all, reads, err = writeWorkflowMCP(t.TempDir(), nil); err != nil || all != "" || reads != "" {
+		t.Fatalf("no servers: %q %q %v", all, reads, err)
 	}
 }

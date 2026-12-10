@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"maps"
 	"os"
+
+	"github.com/resident-labs/dyna/contract"
 )
 
 // DynaMCPURL is where the box agent serves the dyna MCP server.
@@ -11,6 +13,10 @@ const DynaMCPURL = "http://127.0.0.1:7781/dyna/"
 
 // GitHubMCPURL is where the box agent passes GitHub's read-only MCP server through to the engine.
 const GitHubMCPURL = "http://127.0.0.1:7781/github/"
+
+// GitHubReadMCPURL is where the box agent passes GitHub's read tools through to the engine, whatever the room's githubWrites
+// setting: a workflow agent's GitHub server.
+const GitHubReadMCPURL = "http://127.0.0.1:7781" + contract.GitHubReadPath
 
 // GitHubServer is the github server's entry: deferred like dyna's tools. Pi names its tools in the system prompt's
 // deferred_tools section; the description ranks them in tool_search and answers describeNamespace().
@@ -51,6 +57,11 @@ func WriteAgentMCPConfig(path, description string, goals, advisor bool, added ma
 		"dyna": {URL: DynaMCPURL, Exposure: "deferred", ToolExposure: direct, Description: description, Timeout: timeout},
 	}
 	maps.Insert(servers, maps.All(added))
+	return WriteMCPConfig(path, servers)
+}
+
+// WriteMCPConfig writes an mcp.json of exactly these servers.
+func WriteMCPConfig(path string, servers map[string]MCPServer) error {
 	data, err := json.Marshal(struct {
 		Servers map[string]MCPServer `json:"mcpServers"`
 	}{servers})

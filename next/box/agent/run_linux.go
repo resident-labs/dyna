@@ -144,6 +144,10 @@ func Run(ctx context.Context) error {
 	if _, taken := addedServers["github"]; hello.GitHub && !taken {
 		addedServers["github"] = pig.GitHubServer()
 	}
+	workflowMCP, workflowReadMCP, err := writeWorkflowMCP(piDir, addedServers)
+	if err != nil {
+		return err
+	}
 	steps.Done("add-ons")
 	notice := func(text string) {
 		if err := client.Notice(ctx, text); err != nil {
@@ -308,7 +312,7 @@ func Run(ctx context.Context) error {
 					// Each workflow agent keeps an account of its own, as a crew's workers do.
 					models = WorkerModels(agentKey(turn), hello.TextOnlyModels...)
 				}
-				box := agentBox{AgentDir: piDir, Workdir: workdir, Core: hello.WorkerInstructions, Notice: func(text string) { go notice(text) }}
+				box := agentBox{AgentDir: piDir, Workdir: workdir, Core: hello.WorkerInstructions, Notice: func(text string) { go notice(text) }, MCP: workflowMCP, ReadMCP: workflowReadMCP}
 				if turn.Run != "" {
 					// A workflow agent's shell reaches its run's socket, which allows only post and reads, never the session's.
 					if box.Shell = workflows.Shell(turn.Run); !strings.Contains(box.Shell, "DYNA_SOCKET=") {
