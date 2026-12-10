@@ -172,6 +172,7 @@ export function notice(event: Event, { name }: NoticeContext): Notice | undefine
     }
     case "session.moved": return say("session", `${name(event.body.session)} moved under ${name(event.body.newParent)}`);
     case "session.cleared": return say("session", `Cleared ${name(event.body.session)}'s conversation`, { row: true });
+    case "session.size_changed": return say("session", `${name(event.body.session)}'s box is now ${event.body.size}`);
     // The engine records a profile or account change for the room, but it is about one session, whose lane shows it.
     case "session.profile_changed": {
       const line = `${name(event.body.session)} is now on ${event.body.profile}`;

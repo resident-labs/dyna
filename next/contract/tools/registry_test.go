@@ -181,15 +181,15 @@ func TestSessionActionsSayAnyDepth(t *testing.T) {
 			continue
 		}
 		switch a.Name {
-		case "close", "move", "stop", "restart", "set_profile", "refresh":
+		case "close", "move", "stop", "restart", "set_profile", "set_size", "refresh":
 			seen++
 			if !strings.Contains(a.Help, "any session under you at any depth") {
 				t.Errorf("session %s help does not say any depth: %s", a.Name, a.Help)
 			}
 		}
 	}
-	if seen != 6 {
-		t.Fatalf("checked %d session actions, want 6", seen)
+	if seen != 7 {
+		t.Fatalf("checked %d session actions, want 7", seen)
 	}
 }
 

@@ -72,17 +72,18 @@ The CI runner image (`ci-runner`) is in dyna-ci.
 
 ## Start a child with a bigger box or a GPU
 
-`session start` takes `size` and `gpu`. A box's size cannot change later; start a new session for more.
+`session start` takes `size` and `gpu`. A box reserves its CPUs and memory on its host and may burst to the memory limit.
+`session set_size` shrinks a live session's box; nothing grows one, so start a new session for more.
 
-| Size | CPUs | Memory limit | Disk request |
-|---|---:|---:|---:|
-| agent | 1 | 3 GiB | 5 GiB |
-| small | 2 | 6 GiB | 10 GiB |
-| medium | 4 | 12 GiB | 20 GiB |
-| large | 8 | 24 GiB | 40 GiB |
-| xlarge | 16 | 48 GiB | 80 GiB |
+| Size | CPUs | Memory reserved | Memory limit | Disk request |
+|---|---:|---:|---:|---:|
+| agent | 1 | 2 GiB | 3 GiB | 5 GiB |
+| small | 2 | 4 GiB | 6 GiB | 10 GiB |
+| medium | 4 | 8 GiB | 12 GiB | 20 GiB |
+| large | 8 | 16 GiB | 24 GiB | 40 GiB |
+| xlarge | 16 | 32 GiB | 48 GiB | 80 GiB |
 
-Without `size`, a child of the root gets `medium` and any other child `agent`, unless its image has a `size` file.
+Without `size`, a child of the root gets `small` and any other child `agent`, unless its image has a `size` file.
 A larger box waits longer for a host with room.
 
 ## Give a child another image or a database: compose files

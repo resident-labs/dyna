@@ -90,6 +90,7 @@ type fakeClient struct {
 	close          contract.SessionCloseRequest
 	closed         contract.SessionCloseResponse
 	setProfile     contract.SessionSetProfileRequest
+	setSize        contract.SessionSetSizeRequest
 	setBranch      contract.SessionSetBranchRequest
 	clear          contract.SessionClearRequest
 	restart        contract.SessionRestartRequest
@@ -295,6 +296,10 @@ func (f *fakeClient) SessionClear(_ context.Context, q contract.SessionClearRequ
 func (f *fakeClient) SessionSetProfile(_ context.Context, q contract.SessionSetProfileRequest) (contract.SessionSetProfileResponse, error) {
 	f.setProfile = q
 	return contract.SessionSetProfileResponse{}, nil
+}
+func (f *fakeClient) SessionSetSize(_ context.Context, q contract.SessionSetSizeRequest) (contract.SessionSetSizeResponse, error) {
+	f.setSize = q
+	return contract.SessionSetSizeResponse{}, nil
 }
 func (f *fakeClient) SessionClose(_ context.Context, q contract.SessionCloseRequest) (contract.SessionCloseResponse, error) {
 	f.close = q
@@ -533,6 +538,13 @@ func TestSessionSetProfileMapsArgs(t *testing.T) {
 	runCLI(t, f, "session", "set-profile", "ses_1", "gpt")
 	if f.setProfile.Session != "ses_1" || f.setProfile.Profile != "gpt" {
 		t.Fatalf("%+v", f.setProfile)
+	}
+}
+func TestSessionSetSizeMapsArgs(t *testing.T) {
+	f := &fakeClient{}
+	runCLI(t, f, "session", "set-size", "ses_1", "agent")
+	if f.setSize.Session != "ses_1" || f.setSize.Size != contract.BoxSizeAgent {
+		t.Fatalf("%+v", f.setSize)
 	}
 }
 func TestSessionSetBranchMapsArgs(t *testing.T) {

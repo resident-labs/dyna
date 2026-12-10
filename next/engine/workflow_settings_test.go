@@ -384,7 +384,7 @@ func TestTheDefaultSizeAndTimeoutApplyWhereTheScriptSetsNone(t *testing.T) {
 		}
 		return got, r.boxFor(started.Session).Timeout
 	}
-	if got, timeout := size(workflowScript); got != contract.BoxSizeMedium && got != contract.BoxSizeAgent || timeout != contract.DefaultWorkflowTimeout {
+	if got, timeout := size(workflowScript); got != contract.BoxSizeSmall && got != contract.BoxSizeAgent || timeout != contract.DefaultWorkflowTimeout {
 		t.Fatalf("with no settings: size %q, timeout %d", got, timeout)
 	}
 	seconds := 90

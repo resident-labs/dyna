@@ -26,7 +26,8 @@ import (
 type instructionStore struct{ boxStore }
 
 func (instructionStore) Box(_ context.Context, id contract.BoxID) (box.Box, error) {
-	return box.Box{ID: id, Host: "host", Session: "session"}, nil
+	size, _ := box.Size(contract.BoxSizeAgent)
+	return box.Box{ID: id, Host: "host", Session: "session", Slice: "dyna-" + string(id) + ".slice", Size: size}, nil
 }
 func (instructionStore) Hosts(context.Context) ([]box.Host, error) {
 	return engineHosts("host"), nil
@@ -56,7 +57,7 @@ func (r *instructionTransport) Run(ctx context.Context, input []byte, args ...st
 	if r.offline {
 		return nil, errors.New("offline")
 	}
-	if strings.Contains(args[len(args)-1], "'podman'") {
+	if command := args[len(args)-1]; strings.Contains(command, "'podman'") || strings.Contains(command, "dyna-ensure-slice") {
 		return []byte("DYNA-END 00000000000000000000 000\n"), nil
 	}
 	cmd := exec.CommandContext(ctx, "bash", "-c", args[len(args)-1])

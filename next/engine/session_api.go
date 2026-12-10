@@ -162,9 +162,10 @@ func (s *Service) startSession(ctx context.Context, caller contract.Principal, r
 	if err != nil {
 		return contract.SessionStartResponse{}, failure(err)
 	}
+	// Root's children are mostly leads, which coordinate and sometimes run a test suite.
 	sizeName := contract.BoxSizeAgent
 	if parent != "" && parent == tree.Root() {
-		sizeName = contract.BoxSizeMedium
+		sizeName = contract.BoxSizeSmall
 	}
 	if req.Size != "" {
 		sizeName = req.Size
@@ -753,6 +754,54 @@ func (s *Service) SessionClear(ctx context.Context, caller contract.Principal, r
 		}
 		if errors.Is(err, store.ErrNotFound) {
 			return response, &contract.Error{Code: contract.ErrNotFound, Message: fmt.Sprintf("session %s is closed or does not exist", req.Session)}
+		}
+		return response, failure(err)
+	}
+	return response, nil
+}
+
+// SessionSetSize shrinks a live session's box. Admission reads sizes from the store on every pass, so the reservation drops at
+// once, and the slice takes the size at the box's next start. A container keeps the --cpus and --memory it was made with, so a
+// larger size could not be held to and is refused.
+func (s *Service) SessionSetSize(ctx context.Context, caller contract.Principal, req contract.SessionSetSizeRequest) (contract.SessionSetSizeResponse, *contract.Error) {
+	var response contract.SessionSetSizeResponse
+	target, problem := s.managedSession(ctx, caller, req.Session)
+	if problem != nil {
+		return response, problem
+	}
+	size, ok := box.Size(req.Size)
+	if !ok {
+		return response, invalid("size must be agent, small, medium, large or xlarge")
+	}
+	current, err := s.store.Box(ctx, target.Box)
+	if err != nil {
+		return response, failure(err)
+	}
+	if size.Name == current.Size.Name {
+		return response, invalid(fmt.Sprintf("session %s already has size %s", target.Name, size.Name))
+	}
+	if size.MemBytes > current.Size.MemBytes {
+		return response, invalid(fmt.Sprintf("session %s has size %s, and a box cannot grow: its container keeps the limits it was made with. Start a new session with size %s for the work that needs it.", target.Name, current.Size.Name, size.Name))
+	}
+	if target.Compose != "" && s.compose != nil {
+		file, err := s.compose.Load(ctx, target.Room, target.Repo, target.Compose)
+		if err == nil {
+			err = file.CheckLimits(size)
+		}
+		if err != nil {
+			return response, composeProblem(err)
+		}
+	}
+	event, err := s.event(target.Room, caller, contract.SessionSizeChanged{Session: target.ID, Size: size.Name})
+	if err != nil {
+		return response, failure(err)
+	}
+	if err := s.store.SetBoxSize(ctx, target.ID, current.Size.Name, size.Name, event); err != nil {
+		if errors.Is(err, store.ErrSizeChanged) {
+			return response, &contract.Error{Code: contract.ErrConflict, Message: fmt.Sprintf("session %s changed size while this request was being made; read its size again and decide from that", target.Name)}
+		}
+		if errors.Is(err, store.ErrTreeForbidden) {
+			return response, &contract.Error{Code: contract.ErrForbidden, Message: fmt.Sprintf("session %s is not under you; you manage only sessions below you, so ask your parent", target.Name)}
 		}
 		return response, failure(err)
 	}
