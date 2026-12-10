@@ -126,7 +126,7 @@ func chainRefusal(ctx context.Context, q rowQuerier, session contract.SessionID)
 	case parent == "":
 		return &ChainError{Message: "you can message sessions under you; a post that mentions no session goes to the owner."}
 	}
-	return &ChainError{Message: fmt.Sprintf("you can message your parent (%s) and sessions under it; your parent passes anything else on.", parent)}
+	return &ChainError{Message: fmt.Sprintf("you can message your parent (%s), your siblings and your own children, and everyone below them; your parent passes anything else on.", parent)}
 }
 
 // OutsideChain refuses a session's mention that by its form names no one in the session's chain of command: a session in
