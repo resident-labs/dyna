@@ -486,10 +486,14 @@ func (s *Store) fire(ctx context.Context, tx *sql.Tx, sub Subscription, event co
 		_, err := tx.ExecContext(ctx, "UPDATE deliveries SET immediate=1 WHERE to_kind='session' AND to_id=? AND seq=?", sub.Wake, event.Seq)
 		return err
 	}
-	if err := s.InsertDelivery(ctx, tx, event.Seq, event.Body, contract.Delivery{To: wakePrincipal(sub), Surface: contract.SurfaceEngine, Reply: contract.ReplyChannel{Kind: contract.ReplyNone}, Wake: true}); err != nil {
+	reply, err := noticeReply(ctx, tx, sub.Wake)
+	if err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, "UPDATE deliveries SET immediate=1 WHERE to_kind='session' AND to_id=? AND seq=?", sub.Wake, event.Seq)
+	if err := s.InsertDelivery(ctx, tx, event.Seq, event.Body, contract.Delivery{To: wakePrincipal(sub), Surface: contract.SurfaceEngine, Reply: reply, Wake: true}); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, "UPDATE deliveries SET immediate=1 WHERE to_kind='session' AND to_id=? AND seq=?", sub.Wake, event.Seq)
 	return err
 }
 
@@ -537,7 +541,11 @@ func (s *Store) FireScheduledWake(ctx context.Context, sub Subscription, event c
 		if err != nil {
 			return err
 		}
-		if err := s.InsertDelivery(ctx, tx, seq, event.Body, contract.Delivery{To: wakePrincipal(sub), Surface: contract.SurfaceEngine, Reply: contract.ReplyChannel{Kind: contract.ReplyNone}, Wake: true}); err != nil {
+		reply, err := noticeReply(ctx, tx, sub.Wake)
+		if err != nil {
+			return err
+		}
+		if err := s.InsertDelivery(ctx, tx, seq, event.Body, contract.Delivery{To: wakePrincipal(sub), Surface: contract.SurfaceEngine, Reply: reply, Wake: true}); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, "UPDATE deliveries SET immediate=1 WHERE to_kind='session' AND to_id=? AND seq=?", sub.Wake, seq); err != nil {
@@ -604,7 +612,11 @@ func (s *Store) FireDigest(ctx context.Context, sub Subscription, event contract
 		if err != nil {
 			return err
 		}
-		if err := s.InsertDelivery(ctx, tx, seq, event.Body, contract.Delivery{To: wakePrincipal(sub), Surface: contract.SurfaceEngine, Reply: contract.ReplyChannel{Kind: contract.ReplyNone}, Wake: true}); err != nil {
+		reply, err := noticeReply(ctx, tx, sub.Wake)
+		if err != nil {
+			return err
+		}
+		if err := s.InsertDelivery(ctx, tx, seq, event.Body, contract.Delivery{To: wakePrincipal(sub), Surface: contract.SurfaceEngine, Reply: reply, Wake: true}); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, "UPDATE deliveries SET immediate=1 WHERE to_kind='session' AND to_id=? AND seq=?", sub.Wake, seq); err != nil {

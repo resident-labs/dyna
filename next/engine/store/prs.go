@@ -526,7 +526,11 @@ func (s *Store) ApplyPRPoll(ctx context.Context, pass GitHubPass, at time.Time) 
 				return err
 			}
 			if body.WakesOwner() {
-				if err := s.InsertDelivery(ctx, tx, seq, body, contract.Delivery{To: contract.Principal{Kind: contract.PrincipalSession, Session: group.session}, Surface: contract.SurfaceEngine, Reply: contract.ReplyChannel{Kind: contract.ReplyNone}, Wake: true}); err != nil {
+				reply, err := noticeReply(ctx, tx, group.session)
+				if err != nil {
+					return err
+				}
+				if err := s.InsertDelivery(ctx, tx, seq, body, contract.Delivery{To: contract.Principal{Kind: contract.PrincipalSession, Session: group.session}, Surface: contract.SurfaceEngine, Reply: reply, Wake: true}); err != nil {
 					return err
 				}
 			}
