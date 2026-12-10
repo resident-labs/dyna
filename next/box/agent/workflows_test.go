@@ -494,3 +494,133 @@ return { heard, stopped }
 		t.Fatalf("waiter %+v", node)
 	}
 }
+
+// A worktree agent writes in a tree of its own on a branch named for the owner's branch and the run; what it left is committed
+// and the call returns the branch, commit and files, while the owner's tree stays clean. The tree goes when the run ends and its
+// branch stays.
+func TestAWorktreeAgentReturnsItsCommittedWork(t *testing.T) {
+	t.Setenv("GIT_AUTHOR_NAME", "agent")
+	t.Setenv("GIT_AUTHOR_EMAIL", "agent@dyna.invalid")
+	t.Setenv("GIT_COMMITTER_NAME", "agent")
+	t.Setenv("GIT_COMMITTER_EMAIL", "agent@dyna.invalid")
+	repo := filepath.Join(t.TempDir(), "repo")
+	gitIn(t, filepath.Dir(repo), "init", "-b", "owner-branch", repo)
+	writeFile(t, filepath.Join(repo, "shared.txt"), "first\n")
+	gitIn(t, repo, "add", "-A")
+	gitIn(t, repo, "commit", "-m", "start")
+	model := pigtest.NewModel()
+	model.Respond = func(_ *http.Request, r pigtest.Request) []pigtest.Block {
+		if strings.Contains(r.AllText(), "toolu_") {
+			return []pigtest.Block{{Text: "wrote it"}}
+		}
+		return []pigtest.Block{{Tool: "write", Input: `{"path":"new.txt","content":"from the agent\n"}`}}
+	}
+	engine := newFakeRunEngine()
+	box := newWorkflowBox(t, model, engine, repo)
+	box.workflows.config.Branch = "owner-branch"
+	box.start("wf_tree", `export const meta = { name: 'tree', profiles: ['test'] }
+return await agent('Add a file', { worktree: true })
+`, false)
+	ended := engine.wait(t)
+	var result struct {
+		Text, Branch, Commit, Dir string
+		Files                     []string
+	}
+	if err := json.Unmarshal([]byte(ended.Result), &result); err != nil || ended.State != contract.Workflow2Done {
+		t.Fatalf("ended %+v %v", ended, err)
+	}
+	if result.Text != "wrote it" || !strings.HasPrefix(result.Branch, "owner-branch-test-run-") || !slices.Equal(result.Files, []string{"new.txt"}) || gitIn(t, repo, "rev-parse", result.Branch) != result.Commit {
+		t.Fatalf("result %+v", result)
+	}
+	if gitIn(t, repo, "status", "--porcelain") != "" {
+		t.Fatal("the agent changed the owner's tree")
+	}
+	if _, node := engine.nodeWith("Add a file"); node.start.Kind != contract.Workflow2Agent || node.state != contract.Workflow2NodeDone {
+		t.Fatalf("node %+v", node)
+	}
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(result.Dir); errors.Is(err, os.ErrNotExist) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the worktree stayed after the run ended")
+		}
+	}
+}
+
+// A named agent keeps its conversation from one call to the next within the run, and steering for a name with no running turn
+// waits for its next one.
+func TestANamedAgentRemembersAndReadsQueuedSteering(t *testing.T) {
+	model := pigtest.NewModel()
+	model.Respond = func(_ *http.Request, r pigtest.Request) []pigtest.Block {
+		all := r.AllText()
+		switch {
+		case strings.Contains(r.LastUserText(), "Second") && strings.Contains(all, "First"):
+			return []pigtest.Block{{Text: "I remember the first"}}
+		case strings.Contains(r.LastUserText(), "Second"):
+			return []pigtest.Block{{Text: "no memory"}}
+		}
+		return []pigtest.Block{{Text: "first answer"}}
+	}
+	engine := newFakeRunEngine()
+	box := newWorkflowBox(t, model, engine, t.TempDir())
+	box.start("wf_named", `export const meta = { name: 'named', profiles: ['test'] }
+const first = await agent('First question', { name: 'reviewer' })
+const second = await agent('Second question', { name: 'reviewer' })
+return [first, second]
+`, false)
+	box.workflows.Steer(context.Background(), contract.Workflow2Steer{Run: "wf_named", Name: "reviewer", Text: "be brief"})
+	ended := engine.wait(t)
+	var result []string
+	if err := json.Unmarshal([]byte(ended.Result), &result); err != nil || !slices.Equal(result, []string{"first answer", "I remember the first"}) {
+		t.Fatalf("ended %+v", ended)
+	}
+	if !strings.Contains(model.Requests()[0].AllText(), "be brief") {
+		t.Fatal("the queued steer did not reach the named agent")
+	}
+	if _, node := engine.nodeWith("Second question"); node.start.Name != "reviewer" {
+		t.Fatalf("node %+v", node.start)
+	}
+}
+
+// A newer version replaces the script in place: its call of an agent the old version started joins that agent.
+func TestANewVersionJoinsTheRunningAgent(t *testing.T) {
+	release := make(chan struct{})
+	var mu sync.Mutex
+	asked := 0
+	model := pigtest.NewModel()
+	model.Respond = func(r *http.Request, _ pigtest.Request) []pigtest.Block {
+		mu.Lock()
+		asked++
+		mu.Unlock()
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+		return []pigtest.Block{{Text: "slow answer"}}
+	}
+	engine := newFakeRunEngine()
+	box := newWorkflowBox(t, model, engine, t.TempDir())
+	box.start("wf_version", `export const meta = { name: 'v', profiles: ['test'] }
+return 'v1: ' + await agent('Describe slow')
+`, false)
+	for deadline := time.Now().Add(60 * time.Second); len(model.Requests()) == 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the agent never started")
+		}
+	}
+	box.workflows.Start(box.ctx, contract.BoxWorkflow2{Run: "wf_version", Name: "test-run", Version: 2, Script: `export const meta = { name: 'v', profiles: ['test'] }
+return 'v2: ' + await agent('Describe slow')
+`, Profiles: []contract.WorkflowProfile{{Name: "test", Model: contract.ModelChoice{Provider: contract.ModelProviderAnthropic, ID: "test-model", Thinking: contract.ThinkingLow}}}})
+	time.Sleep(100 * time.Millisecond)
+	close(release)
+	ended := engine.wait(t)
+	if ended.Result != `"v2: slow answer"` {
+		t.Fatalf("ended %+v", ended)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if asked != 1 {
+		t.Fatalf("the model was asked %d times", asked)
+	}
+}
