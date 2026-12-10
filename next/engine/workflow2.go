@@ -122,6 +122,9 @@ func (s *Service) Workflow2Run(ctx context.Context, caller contract.Principal, r
 		}
 		run, err = s.store.InsertWorkflow2Run(ctx, store.Workflow2Run{ID: contract.WorkflowRunID(value), Room: owner.Room, Session: owner.ID, Name: meta.Name, Description: meta.Description, Script: req.Script, Args: req.Args, Profiles: meta.Profiles, Inbox: meta.Inbox, ClientID: req.ClientID, Started: s.now()})
 	}
+	if errors.Is(err, store.ErrWorkflow2InboxChange) {
+		return response, invalid("a live run keeps its meta.inbox; stop it and start a new run, or continue it once it has ended")
+	}
 	var taken *store.Workflow2NameTaken
 	if errors.As(err, &taken) {
 		return response, &contract.Error{Code: contract.ErrConflict, Message: fmt.Sprintf("run %s already takes the items of inbox %s in this room; continue it with --continue %s, or stop it", taken.Run, meta.Name, taken.Run)}
@@ -211,14 +214,23 @@ func maskItem(item *contract.Workflow2Item) {
 	}
 }
 
-// managedWorkflow2 applies v1's authority boundary to a live run: the owner (human), the run's owner session and any session above it.
-func (s *Service) managedWorkflow2(ctx context.Context, caller contract.Principal, id contract.WorkflowRunID) (store.Workflow2Run, *contract.Error) {
+// readWorkflow2 reads a run for a reader, naming the next step for an unknown one.
+func (s *Service) readWorkflow2(ctx context.Context, id contract.WorkflowRunID) (store.Workflow2Run, *contract.Error) {
 	run, err := s.store.Workflow2Run(ctx, id)
 	if errors.Is(err, store.ErrNotFound) {
 		return run, &contract.Error{Code: contract.ErrNotFound, Message: "no workflow run " + string(id) + "; workflow2 list shows run IDs"}
 	}
 	if err != nil {
 		return run, failure(err)
+	}
+	return run, nil
+}
+
+// managedWorkflow2 applies v1's authority boundary to a live run: the owner (human), the run's owner session and any session above it.
+func (s *Service) managedWorkflow2(ctx context.Context, caller contract.Principal, id contract.WorkflowRunID) (store.Workflow2Run, *contract.Error) {
+	run, problem := s.readWorkflow2(ctx, id)
+	if problem != nil {
+		return run, problem
 	}
 	if problem := s.roomAccess(ctx, caller, run.Room); problem != nil {
 		return run, problem
@@ -262,22 +274,16 @@ func (s *Service) Workflow2Send(ctx context.Context, caller contract.Principal, 
 	if len(req.Key) > workflow2KeyBytes {
 		return response, invalid("key is longer than 256 bytes")
 	}
-	runs, err := s.store.Workflow2List(ctx, roomID, "")
+	run, err := s.store.LiveInboxRun(ctx, roomID, req.Name)
+	if errors.Is(err, store.ErrNotFound) {
+		return response, &contract.Error{Code: contract.ErrNotFound, Message: "no run named " + req.Name + " takes items in this room; start one with meta.inbox (skill dyna-workflows)"}
+	}
 	if err != nil {
 		return response, failure(err)
 	}
-	index := slices.IndexFunc(runs, func(r contract.Workflow2Run) bool { return r.Inbox && r.Name == req.Name && r.State.Live() })
-	if index < 0 {
-		return response, &contract.Error{Code: contract.ErrNotFound, Message: "no run named " + req.Name + " takes items in this room; start one with meta.inbox (skill dyna-workflows)"}
-	}
-	if problem := s.mayManageWorkflow2(ctx, caller, roomID, runs[index].Session); problem != nil {
-		tree, err := s.store.RoomTree(ctx, roomID)
-		if err != nil {
-			return response, failure(err)
-		}
-		if caller.Kind != contract.PrincipalSession || caller.Session != tree.Root() {
-			return response, &contract.Error{Code: contract.ErrForbidden, Message: "only the run's owner, a session above it, root and the owner send to its inbox"}
-		}
+	// Root is above every session, so this admits it too.
+	if problem := s.mayManageWorkflow2(ctx, caller, roomID, run.Session); problem != nil {
+		return response, problem
 	}
 	value, err := id("wi_", s.now())
 	if err != nil {
@@ -498,9 +504,9 @@ func (s *Service) Workflow2List(ctx context.Context, caller contract.Principal, 
 // Workflow2Status reads one run, its nodes without results, and its recent items.
 func (s *Service) Workflow2Status(ctx context.Context, caller contract.Principal, req contract.Workflow2StatusRequest) (contract.Workflow2StatusResponse, *contract.Error) {
 	var response contract.Workflow2StatusResponse
-	run, err := s.store.Workflow2Run(ctx, req.Run)
-	if err != nil {
-		return response, failure(err)
+	run, problem := s.readWorkflow2(ctx, req.Run)
+	if problem != nil {
+		return response, problem
 	}
 	if problem := s.roomAccess(ctx, caller, run.Room); problem != nil {
 		return response, problem
@@ -535,9 +541,9 @@ func (s *Service) Workflow2Status(ctx context.Context, caller contract.Principal
 
 // Workflow2Node reads what a node row leaves out, for the drawer.
 func (s *Service) Workflow2Node(ctx context.Context, caller contract.Principal, req contract.Workflow2NodeRequest) (contract.Workflow2NodeResponse, *contract.Error) {
-	run, err := s.store.Workflow2Run(ctx, req.Run)
-	if err != nil {
-		return contract.Workflow2NodeResponse{}, failure(err)
+	run, problem := s.readWorkflow2(ctx, req.Run)
+	if problem != nil {
+		return contract.Workflow2NodeResponse{}, problem
 	}
 	if problem := s.roomAccess(ctx, caller, run.Room); problem != nil {
 		return contract.Workflow2NodeResponse{}, problem
@@ -649,7 +655,7 @@ func (s *Service) Workflow2Take(ctx context.Context, caller contract.Principal, 
 	if !run.Inbox {
 		return response, invalid("this run has no inbox: its script's meta has no inbox: true")
 	}
-	if req.Max < 1 || req.Max > 100 {
+	if !req.Retake && (req.Max < 1 || req.Max > 100) {
 		return response, invalid("max is 1 to 100")
 	}
 	items, changed, err := s.store.TakeWorkflow2Items(ctx, run, req.Max, req.Retake, s.now())
@@ -680,12 +686,16 @@ func (s *Service) Workflow2ItemEnd(ctx context.Context, caller contract.Principa
 	if req.State != contract.Workflow2ItemDone && req.State != contract.Workflow2ItemFailed {
 		return response, invalid("state is done or failed")
 	}
-	item, err := s.store.EndWorkflow2Item(ctx, run.ID, req.Item, req.State, statusLine(req.Stage), req.Reason, s.now())
+	item, stopped, err := s.store.EndWorkflow2Item(ctx, run.ID, req.Item, req.State, statusLine(req.Stage), req.Reason, s.now())
 	if errors.Is(err, store.ErrWorkflow2Ended) {
 		return response, &contract.Error{Code: contract.ErrConflict, Message: "item " + string(req.Item) + " is not taken by this run"}
 	}
 	if err != nil {
 		return response, failure(err)
+	}
+	for _, key := range stopped {
+		s.sendAgent(run.Session, contract.Workflow2Stop{Run: run.ID, Node: key, By: "its item's end"})
+		s.publishWorkflow2Node(ctx, run, key)
 	}
 	s.publishWorkflow2Item(run.Room, item)
 	s.publishWorkflow2(ctx, run.ID)

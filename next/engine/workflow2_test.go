@@ -240,6 +240,15 @@ func TestContinueGivesTheSameRunANewScriptAndKeepsItsCache(t *testing.T) {
 	if start := r.boxGets().(contract.Workflow2Start); start.Run.Version != 2 || start.Run.Script != next {
 		t.Fatalf("the box was told %+v", start)
 	}
+	// A retried continue with the same script is no new version, and a live run keeps meta.inbox.
+	if again, problem := r.s.Workflow2Run(r.ctx, r.owner, contract.Workflow2RunRequest{Script: next, Continue: started.Run}); problem != nil || again.Version != 2 {
+		t.Fatalf("a repeated continue: %v %+v", problem, again)
+	}
+	r.drain()
+	withInbox := strings.Replace(next, "profiles: ['fast', 'deep'] }", "profiles: ['fast', 'deep'], inbox: true }", 1)
+	if _, problem := r.s.Workflow2Run(r.ctx, r.owner, contract.Workflow2RunRequest{Script: withInbox, Continue: started.Run}); problem == nil || !strings.Contains(problem.Message, "meta.inbox") {
+		t.Fatalf("continue a live run with inbox added: %v", problem)
+	}
 	cached := r.nodeStart(started.Run, "k1", contract.Workflow2Agent)
 	if cached.State != contract.Workflow2NodeDone || cached.Result != `"found it"` || cached.Agent != first.Agent {
 		t.Fatalf("a finished node after continue: %+v", cached)
@@ -336,6 +345,13 @@ func TestAReconnectingBoxLeavesItsRunsAgentsRunning(t *testing.T) {
 	r.s.stopOrphanedAgents(r.ctx, r.child)
 	if row, err := r.st.Agent(r.ctx, agent.Agent); err != nil || row.State != store.AgentRunning {
 		t.Fatalf("a run's agent was stopped as an orphan: %v %+v", err, row)
+	}
+	// The advisor's catch-up reads its own turns' ends, not a run agent's of the same name.
+	if _, problem := r.s.Workflow2NodeEnd(r.ctx, r.owner, contract.Workflow2NodeEndRequest{Run: started.Run, Key: "a1", State: contract.Workflow2NodeDone, Result: `"x"`}); problem != nil {
+		t.Fatal(problem)
+	}
+	if at, err := r.st.LastAgentEnd(r.ctx, r.child, "a1"); err != nil || !at.IsZero() {
+		t.Fatalf("a run agent's end counts as the advisor's: %v %v", at, err)
 	}
 }
 
