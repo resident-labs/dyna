@@ -96,6 +96,8 @@ type workflowRun struct {
 	seq    uint64        // its number among the box's runs
 	prev   *workflowRun  // a run of the same ID this one replaced, which it waits out
 	gone   chan struct{} // closed once its nodes have ended and its trees are cleared
+	// working counts its nodes' work, which a call that stops waiting for (its script stopped) leaves running until it ends.
+	working sync.WaitGroup
 
 	mu       sync.Mutex
 	done     bool                  // its script has left its loop: a newer version needs a run of its own
@@ -239,6 +241,7 @@ func (r *workflowRun) serve() {
 	// The run leaves the box's list only once its trees are cleared, and once the run it replaced has gone too.
 	defer func() {
 		leave()
+		r.working.Wait() // an agent still ending writes in its tree and session folder
 		r.clearTrees()
 		if r.prev != nil {
 			<-r.prev.gone
@@ -463,14 +466,14 @@ func (r *workflowRun) node(vm context.Context, key, label, name string, steerabl
 	own := &runningNode{done: make(chan struct{}), name: name, steerable: steerable, cancel: cancel}
 	r.nodes[key] = own
 	r.mu.Unlock()
-	go func() {
+	r.working.Go(func() {
 		own.reply = work(ctx, own)
 		cancel()
 		r.mu.Lock()
 		delete(r.nodes, key)
 		r.mu.Unlock()
 		close(own.done)
-	}()
+	})
 	select {
 	case <-own.done:
 		return own.reply

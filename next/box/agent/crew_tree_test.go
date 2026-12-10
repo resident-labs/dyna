@@ -531,6 +531,9 @@ func lockedCrew(t *testing.T, tools map[string]string) (*Crew, string) {
 	}
 	t.Setenv("PATH", folder+":"+os.Getenv("PATH"))
 	t.Setenv("CARGO_TARGET_DIR", "")
+	// A test run by a box's own build, as a workflow agent's go test is, holds that box's lock and says so to its children; these
+	// shims would then never queue.
+	t.Setenv("DYNA_BUILD_LOCK", "")
 	state, sessions := t.TempDir(), t.TempDir()
 	crew, err := NewCrew(CrewConfig{Workflow: contract.BoxWorkflow{Workers: 4}, Engine: newFakeJournal(), Transcript: NewTranscript(&transcriptEngine{}, sessions), Workdir: t.TempDir(), Sessions: sessions, State: state})
 	if err != nil {

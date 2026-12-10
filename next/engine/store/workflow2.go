@@ -334,12 +334,30 @@ func (s *Store) Workflow2Node(ctx context.Context, run contract.WorkflowRunID, k
 	return scanWorkflow2Node(s.Read().QueryRowContext(ctx, "SELECT "+workflow2NodeColumns+" FROM wf_nodes WHERE run=? AND key=?", run, key))
 }
 
-// Workflow2NodeOutput reads what a node row leaves out.
+// Workflow2NodeOutput reads what a node row leaves out, for the node whose key is key, or else the one whose key starts with a
+// key of 6 characters or more. It is ErrNotFound when there is none, and ErrWorkflow2Ambiguous when several keys start with it.
 func (s *Store) Workflow2NodeOutput(ctx context.Context, run contract.WorkflowRunID, key string) (contract.Workflow2NodeResponse, error) {
-	var out contract.Workflow2NodeResponse
-	err := s.Read().QueryRowContext(ctx, "SELECT detail,result,raw_text FROM wf_nodes WHERE run=? AND key=?", run, key).Scan(&out.Detail, &out.Result, &out.RawText)
-	return out, err
+	type found struct {
+		exact bool
+		out   contract.Workflow2NodeResponse
+	}
+	rows, err := queryAll(ctx, s.Read(), func(row scanner) (found, error) {
+		var f found
+		return f, row.Scan(&f.exact, &f.out.Detail, &f.out.Result, &f.out.RawText)
+	}, "SELECT key=?,detail,result,raw_text FROM wf_nodes WHERE run=? AND (key=? OR ?>=6 AND substr(key,1,?)=?) ORDER BY key=? DESC LIMIT 2", key, run, key, len(key), len(key), key, key)
+	switch {
+	case err != nil:
+		return contract.Workflow2NodeResponse{}, err
+	case len(rows) == 0:
+		return contract.Workflow2NodeResponse{}, ErrNotFound
+	case len(rows) > 1 && !rows[0].exact:
+		return contract.Workflow2NodeResponse{}, ErrWorkflow2Ambiguous
+	}
+	return rows[0].out, nil
 }
+
+// ErrWorkflow2Ambiguous is a key prefix that several of a run's nodes share.
+var ErrWorkflow2Ambiguous = errors.New("several nodes' keys start with that")
 
 // StartWorkflow2Node looks a node up and records its start. A done agent node answers with its saved result. A queued or running
 // node stays as it is (a queued one starts unless the box still queues it), and keeps its agent while that agent's row runs. Any

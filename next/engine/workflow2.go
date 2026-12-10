@@ -567,7 +567,12 @@ func (s *Service) Workflow2Node(ctx context.Context, caller contract.Principal, 
 		return contract.Workflow2NodeResponse{}, problem
 	}
 	out, err := s.store.Workflow2NodeOutput(ctx, run.ID, req.Key)
-	if err != nil {
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return contract.Workflow2NodeResponse{}, &contract.Error{Code: contract.ErrNotFound, Message: "no node of run " + string(run.ID) + " has a key starting " + req.Key}
+	case errors.Is(err, store.ErrWorkflow2Ambiguous):
+		return contract.Workflow2NodeResponse{}, invalid("several nodes' keys start with " + req.Key + "; give more of the key")
+	case err != nil:
 		return contract.Workflow2NodeResponse{}, failure(err)
 	}
 	out.Detail, out.Result, out.RawText = harness.Mask(out.Detail), harness.Mask(out.Result), harness.Mask(out.RawText)
