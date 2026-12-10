@@ -382,15 +382,49 @@ func (s *Service) Workflow2Steer(ctx context.Context, caller contract.Principal,
 		for _, node := range nodes {
 			steer.Node = node.Key
 			if !s.sendAgent(run.Session, steer) {
+				// A named agent's conversation outlives its box: it reads the steer at its next turn.
+				if node.Name == req.Node {
+					return response, s.holdWorkflow2Steer(ctx, run, req.Node, req.Text)
+				}
 				return response, boxAway()
 			}
 		}
 		return response, nil
 	}
 	if !s.sendAgent(run.Session, steer) {
+		if name != "" {
+			return response, s.holdWorkflow2Steer(ctx, run, name, req.Text)
+		}
 		return response, boxAway()
 	}
 	return response, nil
+}
+
+// holdWorkflow2Steer keeps a steer for a named agent while its run's box is not connected, for the box's next connection. It wakes
+// no box: the next item or the owner does.
+func (s *Service) holdWorkflow2Steer(ctx context.Context, run store.Workflow2Run, name, text string) *contract.Error {
+	if err := s.store.HoldWorkflow2Steer(ctx, run.ID, name, text, s.now()); err != nil {
+		return failure(err)
+	}
+	return nil
+}
+
+// deliverWorkflow2Steers sends a connecting box the steers held for its live runs' named agents, each once.
+func (s *Service) deliverWorkflow2Steers(ctx context.Context, session contract.SessionID) {
+	held, err := s.store.HeldWorkflow2Steers(ctx, session)
+	if err != nil {
+		slog.Warn("held workflow2 steers", "session", session, "err", err)
+		return
+	}
+	for _, steer := range held {
+		if !s.sendAgent(session, contract.Workflow2Steer{Run: steer.Run, Name: steer.Name, Text: steer.Text}) {
+			return // the rest wait for the next connection
+		}
+		if err := s.store.DropWorkflow2Steer(ctx, steer.ID); err != nil {
+			slog.Warn("drop workflow2 steer", "steer", steer.ID, "err", err)
+			return
+		}
+	}
 }
 
 func boxAway() *contract.Error {
