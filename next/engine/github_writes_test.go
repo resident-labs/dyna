@@ -37,9 +37,14 @@ func TestRoomGitHubWritesSetting(t *testing.T) {
 			t.Fatalf("a session set it: %+v", problem)
 		}
 	}
-	if got, _ := r.s.GitHubWritesOf(ctx, r.room); got.On() {
-		t.Fatalf("on by default or after refusals: %+v", got)
+	// A new room starts with every group on `*`, which covers the room's repositories; the refusals changed nothing.
+	unchanged := func(when string) {
+		t.Helper()
+		if got, _ := r.s.GitHubWritesOf(ctx, r.room); !slices.Equal(got.Groups, contract.AllGitHubWriteGroups) || !slices.Equal(got.Repos, []contract.RepoName{"acme/app", "acme/lib"}) {
+			t.Fatalf("%s: %+v", when, got)
+		}
 	}
+	unchanged("not on by default, or changed by refusals")
 
 	// Checked at the boundary: a repository outside the room, a group that does not exist, groups and no repositories.
 	if problem := set(r.owner, contract.GitHubWrites{Repos: []contract.RepoName{"acme/secret"}, Groups: groups(contract.GitHubWriteIssues)}); reasonOf(problem) != contract.GitHubWriteRepoNotInRoom {
@@ -54,9 +59,7 @@ func TestRoomGitHubWritesSetting(t *testing.T) {
 	if problem := set(r.owner, contract.GitHubWrites{Groups: groups(contract.GitHubWriteIssues)}); problem == nil || problem.Code != contract.ErrInvalid {
 		t.Fatalf("groups without repos: %+v", problem)
 	}
-	if got, _ := r.s.GitHubWritesOf(ctx, r.room); got.On() {
-		t.Fatalf("a refused value was stored: %+v", got)
-	}
+	unchanged("a refused value was stored")
 
 	// Set, it reaches the room's boxes and dyna_room; another room has none.
 	if problem := set(r.owner, contract.GitHubWrites{Repos: []contract.RepoName{"ACME/App"}, Groups: groups(contract.GitHubWriteProjects, contract.GitHubWriteIssues)}); problem != nil {

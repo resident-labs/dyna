@@ -26,6 +26,24 @@ func writesStore(t *testing.T) (*Store, context.Context) {
 
 var issuesOnApp = contract.GitHubWrites{Repos: []contract.RepoName{"acme/app"}, Groups: []contract.GitHubWriteGroup{contract.GitHubWriteIssues}}
 
+// A new room starts with every group on `*`; a room made before that default stored `{}`, which stays off.
+func TestNewRoomStartsWithEveryGitHubWriteGroup(t *testing.T) {
+	s, ctx := writesStore(t)
+	if err := s.CreateRoom(ctx, "room_new", "new", time.Unix(1, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.writer.ExecContext(ctx, "INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('room_old','old',1,0,0)"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.RoomGitHubWrites(ctx, "room_new")
+	if err != nil || !slices.Equal(got.Repos, contract.DefaultGitHubWrites.Repos) || !slices.Equal(got.Groups, contract.AllGitHubWriteGroups) {
+		t.Fatalf("a new room has %+v %v", got, err)
+	}
+	if got, err := s.RoomGitHubWrites(ctx, "room_old"); err != nil || got.On() {
+		t.Fatalf("an older room has %+v %v", got, err)
+	}
+}
+
 // room.list shows a room's githubWrites only when it is on, which the web reads as "nil means off"; a room with the setting
 // cleared, or one that never had it, shows none.
 func TestRoomListShowsGitHubWritesOnlyWhenOn(t *testing.T) {

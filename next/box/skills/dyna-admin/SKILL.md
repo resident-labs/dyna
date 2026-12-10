@@ -68,8 +68,10 @@ are dyna-images; a local harness on Dyna's accounts is dyna-local-proxy; stuck s
 
 ## What the table cannot hold
 
-**GitHub writes.** The groups are `issues`, `pulls`, `projects` and `actions`; REPOS are the room's
-repositories or `*` (every repository the room lists, later ones too), as in `issues,pulls@owner/repo`.
+**GitHub writes.** A new room starts with every group on `*`. The groups are `issues`, `pulls`,
+`projects` and `actions`; REPOS are the room's repositories or `*` (every repository the room lists, later
+ones too), as in `issues,pulls@owner/repo`. Keep other people's repositories out of the list, naming the
+room's own instead of `*` when it lists one: anything posted there reads as the owner's.
 The command replaces the whole setting, so give every group and repository you keep. The refusal names the
 stored value; dyna_room has a GitHub writes line only while it is on, with `*` expanded, so keep `*` from
 the refusal. A repository must be in the room first. Undo with the saved value or `--github-writes off`.

@@ -215,7 +215,7 @@ type RoomSetLimitsResponse struct{}
 
 // RoomSetRequest changes a room's settings, each on its own; a nil one stays as it is. Only the owner calls it.
 // RootApproves says per kind whether the room's root decides that kind's operations as the owner can; a kind left out stays.
-// Every kind is off by default.
+// Every kind is on for a new room.
 type RoomSetRequest struct {
 	Room         RoomID                `json:"room"`
 	RootApproves map[RootApproval]bool `json:"rootApproves,omitempty"`

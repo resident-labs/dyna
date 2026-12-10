@@ -97,7 +97,7 @@ func (s *Store) StartSession(ctx context.Context, session Session, parent contra
 			}
 		}
 		if session.NewRoomName != "" {
-			if _, err := tx.ExecContext(ctx, "INSERT INTO rooms(id,name,created_at,cpus,mem_bytes,root_approves) VALUES(?,?,?,?,?,?)", session.Room, session.NewRoomName, event.Time.UnixMilli(), 0, 0, string(defaultRootApprovals)); err != nil {
+			if _, err := tx.ExecContext(ctx, "INSERT INTO rooms(id,name,created_at,cpus,mem_bytes,root_approves,github_writes) VALUES(?,?,?,?,?,?,?)", session.Room, session.NewRoomName, event.Time.UnixMilli(), 0, 0, string(defaultRootApprovals), string(defaultGitHubWrites)); err != nil {
 				return err
 			}
 		}
