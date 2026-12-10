@@ -29,6 +29,8 @@ type fakeRunEngine struct {
 	ended  chan contract.Workflow2EndedRequest
 	agents int
 	steers map[string][]string // sent to a name while it was idle
+	// starting runs as a node start returns, outside the lock
+	starting func(contract.Workflow2NodeStartRequest)
 }
 
 type fakeNode struct {
@@ -46,6 +48,13 @@ func newFakeRunEngine() *fakeRunEngine {
 func (e *fakeRunEngine) Workflow2NodeStart(_ context.Context, req contract.Workflow2NodeStartRequest) (contract.Workflow2NodeStartResponse, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.starting != nil {
+		defer func() {
+			e.mu.Unlock()
+			e.starting(req)
+			e.mu.Lock()
+		}()
+	}
 	node, ok := e.nodes[req.Key]
 	if ok && node.state == contract.Workflow2NodeDone && req.Kind == contract.Workflow2Agent {
 		return contract.Workflow2NodeStartResponse{State: node.state, Result: node.result, Agent: node.agent}, nil
@@ -850,4 +859,49 @@ return await agent('Wait')
 		t.Fatalf("a stopped run reported its end: %+v", ended)
 	default:
 	}
+}
+
+// A steer that comes while a node is starting, before its agent's turn holds its slots, goes ahead of the agent's prompt.
+func TestASteerWhileANodeStartsReachesItsAgent(t *testing.T) {
+	model := pigtest.NewModel()
+	model.Respond = func(_ *http.Request, r pigtest.Request) []pigtest.Block {
+		return []pigtest.Block{{Text: "heard: " + r.LastUserText()}}
+	}
+	engine := newFakeRunEngine()
+	box := newWorkflowBox(t, model, engine, t.TempDir())
+	var once sync.Once
+	engine.starting = func(req contract.Workflow2NodeStartRequest) {
+		once.Do(func() {
+			box.workflows.Steer(context.Background(), contract.Workflow2Steer{Run: "wf_early", Node: req.Key, Text: "use the blue one"})
+		})
+	}
+	box.start("wf_early", `export const meta = { name: 'early', profiles: ['test'] }
+return await agent('Pick a colour')
+`, false)
+	ended := engine.wait(t)
+	if ended.State != contract.Workflow2Done || !strings.Contains(ended.Result, "Your parent adds: use the blue one") {
+		t.Fatalf("ended %+v", ended)
+	}
+}
+
+// An {item} that is not in flight is refused, so a call is never filed under an item that has ended or never came.
+func TestAnItemNotInFlightIsRefused(t *testing.T) {
+	engine := newFakeRunEngine()
+	box := newWorkflowBox(t, pigtest.NewModel(), engine, t.TempDir())
+	engine.send("wi_1", "", "a")
+	box.start("wf_stray", `export const meta = { name: 'stray', profiles: ['test'], inbox: true }
+await pipeline(inbox(), async function handle(spec) {
+  return agent('Handle ' + spec.text, { item: 'wi_gone' })
+})
+`, true)
+	for deadline := time.Now().Add(30 * time.Second); engine.item("wi_1").State != contract.Workflow2ItemFailed; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("item %+v", engine.item("wi_1"))
+		}
+	}
+	if item := engine.item("wi_1"); !strings.Contains(item.Reason, "wi_gone, which is not in flight") {
+		t.Fatalf("item %+v", item)
+	}
+	box.workflows.Stop(contract.Workflow2Stop{Run: "wf_stray"})
+	box.waitGone(t, "wf_stray")
 }

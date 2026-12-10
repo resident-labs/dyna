@@ -112,7 +112,9 @@ type runningNode struct {
 	agent   contract.AgentID
 	name    string
 	cancel  context.CancelFunc
-	stopped string // who stopped it
+	stopped string   // who stopped it
+	started bool     // its agent's turn holds its slots: a steer reaches it from now on
+	held    []string // steers that came before, for the start of its prompt
 }
 
 // scriptCall is one call from a script.
@@ -169,8 +171,14 @@ func (w *Workflows) Steer(ctx context.Context, steer contract.Workflow2Steer) {
 	run.mu.Lock()
 	var targets []contract.AgentID
 	for key, node := range run.nodes {
-		if node.agent != "" && (key == steer.Node || (steer.Name != "" && node.name == steer.Name) || (steer.Node == "" && steer.Name == "")) {
+		if key != steer.Node && (steer.Name == "" || node.name != steer.Name) && (steer.Node != "" || steer.Name != "") {
+			continue
+		}
+		// A node still starting holds the steer until its turn does, so it is never lost in between.
+		if node.started {
 			targets = append(targets, node.agent)
+		} else {
+			node.held = append(node.held, steer.Text)
 		}
 	}
 	run.mu.Unlock()
@@ -651,15 +659,25 @@ func (r *workflowRun) runAgent(ctx context.Context, own *runningNode, run contra
 	turn := contract.AgentTurn{ID: started.Agent, Name: name, Profile: profile, Tools: slices.Clone(tools), Instructions: workflowAgentInstructions(run, opts, dir, branch, timeout), Persist: opts.Name != "", Prompt: prompt,
 		Dir: dir, Schema: opts.Schema, Post: true, Run: run.Run, Node: key, TimeoutMS: timeout.Milliseconds()}
 	ended := r.w.config.Agents.Do(ctx, turn, func() string {
-		if !start.Queued {
-			return ""
+		var ahead []string
+		if start.Queued {
+			start.Queued = false
+			now, err := r.w.config.Engine.Workflow2NodeStart(ctx, start)
+			if err != nil {
+				log.Printf("workflow %s node %s start: %v", run.Run, key[:12], err)
+			}
+			if text := idle(now.Steers); text != "" {
+				ahead = append(ahead, text)
+			}
 		}
-		start.Queued = false
-		now, err := r.w.config.Engine.Workflow2NodeStart(ctx, start)
-		if err != nil {
-			log.Printf("workflow %s node %s start: %v", run.Run, key[:12], err)
+		r.mu.Lock()
+		own.started = true
+		for _, text := range own.held {
+			ahead = append(ahead, "Your parent adds: "+text)
 		}
-		return idle(now.Steers)
+		own.held = nil
+		r.mu.Unlock()
+		return strings.Join(ahead, "\n\n")
 	})
 	end.Usage, end.ToolCalls = ended.Usage, ended.ToolCalls
 	r.mu.Lock()

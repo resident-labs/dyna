@@ -12,7 +12,9 @@
     if (named !== undefined && named !== null) {
       const id = typeof named === "string" ? named : String(named.id ?? "");
       if (!id) throw new Error("{item} takes the inbox item a stage got, or its id");
-      return { item: id, lane: inFlight.get(id)?.lane ?? (typeof named === "object" && named.key ? String(named.key) : id) };
+      const at = inFlight.get(id);
+      if (!at) throw new Error(`{item} names ${id}, which is not in flight: pass the item of the stage making the call, while its chain runs`);
+      return at;
     }
     if (current) return current;
     if (inFlight.size === 1) return inFlight.values().next().value;
