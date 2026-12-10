@@ -137,7 +137,7 @@ test("fit centres the graph and never zooms in past 1; zoom keeps the pointer's 
   assert.deepEqual(zoomed, { scale: 2, x: -100, y: -50 });
 });
 
-test("focus centres the nodes that matter, keeps the graph filling the viewport, and starts at the lead when they do not fit", () => {
+test("focus centres the nodes that matter, keeps the graph filling the viewport, and shows the most of them when they do not fit", () => {
   const viewport = { width: 1000, height: 800 }, bounds = { x: 0, y: -2000, width: 3000, height: 4000 };
   // One card in the middle of a big graph is centred.
   const one = focusView(bounds, [{ x: 1500, y: 0 }], viewport, 1, 48);
@@ -145,13 +145,14 @@ test("focus centres the nodes that matter, keeps the graph filling the viewport,
   // A card at the graph's corner: the graph's edge stays a margin in, with no empty band past it.
   const corner = focusView(bounds, [{ x: 3000 - NODE_W, y: 2000 - NODE_H }], viewport, 1, 48);
   assert.deepEqual(corner, { scale: 1, x: 1000 - 48 - 3000, y: 800 - 48 - 2000 });
-  // A column of cards taller than the viewport starts with its topmost a margin from the top, centred across.
-  const column = Array.from({ length: 20 }, (_, i) => ({ x: 1000, y: i * 80 }));
+  // A column taller than the viewport shows its densest stretch: a lone card on top loses to a run of cards below it, and of
+  // equal stretches the lowest (the newest) wins. The column stays centred across.
+  const column = [{ x: 1000, y: -1000 }, ...Array.from({ length: 12 }, (_, i) => ({ x: 1000, y: i * 80 }))];
   const tall = focusView(bounds, column, viewport, 1, 48);
-  assert.deepEqual(tall, { scale: 1, x: 500 - 1000 - NODE_W / 2, y: 48 });
-  // Cards wider than the viewport start at the lead, the topmost, even when another lies further left.
-  const wide = focusView(bounds, [{ x: 200, y: 300 }, { x: 1600, y: 0 }], { width: 400, height: 800 }, 1, 16);
-  assert.equal(wide.x, 16 - 1600);
+  assert.deepEqual(tall, { scale: 1, x: 500 - 1000 - NODE_W / 2, y: 48 - 3 * 80 });
+  // Cards wider than the viewport: the column with more of them wins over a lone card further up and right.
+  const wide = focusView(bounds, [{ x: 200, y: 300 }, { x: 200, y: 380 }, { x: 1600, y: 0 }], { width: 400, height: 800 }, 1, 16);
+  assert.equal(wide.x, 16 - 200);
   // A graph smaller than the viewport on an axis is centred on it.
   const small = focusView({ x: 0, y: -100, width: 3000, height: 200 }, [{ x: 2000, y: -34 }], viewport, 1, 48);
   assert.equal(small.y, 400);

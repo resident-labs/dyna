@@ -141,20 +141,22 @@ export function fitView(bounds: Layout["bounds"], viewport: { width: number; hei
 export const MIN_SCALE = 0.05, MAX_SCALE = 2;
 
 // The view at a scale that shows the nodes in focus (cards at their top-left points): on each axis their box is centred when it
-// fits, else the lead card (the topmost, then leftmost) starts a margin in. Then the graph is pulled in to fill the viewport where
-// it is bigger, so no empty band shows past its edge, or centred where it is smaller.
+// fits, else a card starts a margin in, the one whose window shows the most focus cards whole (the lowest, then rightmost, of
+// equals: the newest work). Then the graph is pulled in to fill the viewport where it is bigger, so no empty band shows past its
+// edge, or centred where it is smaller.
 export function focusView(bounds: Layout["bounds"], focus: readonly { x: number; y: number }[], viewport: { width: number; height: number }, scale: number, margin: number): { scale: number; x: number; y: number } {
-  const lead = focus.reduce((a, b) => b.y < a.y || (b.y === a.y && b.x < a.x) ? b : a);
-  const axis = (start: number, size: number, from: number, to: number, first: number, room: number) => {
-    const at = (to - from) * scale <= room - 2 * margin ? (room - (from + to) * scale) / 2 : margin - first * scale;
-    if (size * scale <= room - 2 * margin) return (room - size * scale) / 2 - start * scale;
-    return Math.min(margin - start * scale, Math.max(room - margin - (start + size) * scale, at));
-  };
-  return {
-    scale,
-    x: axis(bounds.x, bounds.width, Math.min(...focus.map(p => p.x)), Math.max(...focus.map(p => p.x + NODE_W)), lead.x, viewport.width),
-    y: axis(bounds.y, bounds.height, Math.min(...focus.map(p => p.y)), Math.max(...focus.map(p => p.y + NODE_H)), lead.y, viewport.height),
-  };
+  const box = { x: Math.min(...focus.map(p => p.x)), y: Math.min(...focus.map(p => p.y)), right: Math.max(...focus.map(p => p.x + NODE_W)), bottom: Math.max(...focus.map(p => p.y + NODE_H)) };
+  const at = (from: number, to: number, first: number, room: number) => (to - from) * scale <= room - 2 * margin ? (room - (from + to) * scale) / 2 : margin - first * scale;
+  const shows = (v: { x: number; y: number }, p: { x: number; y: number }) => v.x + p.x * scale >= 0 && v.x + (p.x + NODE_W) * scale <= viewport.width && v.y + p.y * scale >= 0 && v.y + (p.y + NODE_H) * scale <= viewport.height;
+  let best = { x: 0, y: 0 }, most = -1, lead = focus[0];
+  for (const card of focus) {
+    const view = { x: at(box.x, box.right, card.x, viewport.width), y: at(box.y, box.bottom, card.y, viewport.height) };
+    const count = focus.filter(p => shows(view, p)).length;
+    if (count > most || (count === most && (card.y > lead.y || (card.y === lead.y && card.x > lead.x)))) { best = view; most = count; lead = card; }
+  }
+  const pull = (offset: number, start: number, size: number, room: number) => size * scale <= room - 2 * margin
+    ? (room - size * scale) / 2 - start * scale : Math.min(margin - start * scale, Math.max(room - margin - (start + size) * scale, offset));
+  return { scale, x: pull(best.x, bounds.x, bounds.width, viewport.width), y: pull(best.y, bounds.y, bounds.height, viewport.height) };
 }
 
 // Zooms by factor about a point of the viewport, keeping that point still.
