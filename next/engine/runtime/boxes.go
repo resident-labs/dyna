@@ -77,6 +77,7 @@ type Boxes struct {
 	recovering        sync.WaitGroup
 	retryDelay        time.Duration // retryDelay is the first wait between recovery tries; zero means restoreRetryMin.
 	loads             map[contract.HostName]hostLoad
+	building          sync.Map                                 // a background build of a room's images per host, keyed host, room and repository
 	beats             map[contract.HostName]context.CancelFunc // each host's heartbeat
 	heartbeatTicks    <-chan time.Time                         // nil uses the normal ticker; tests can drive one complete survey.
 	cpuPrev           *cpuTimes                                // cpuPrev is the last /proc/stat sample of this machine, nil before the first.
@@ -209,7 +210,7 @@ func (b *Boxes) Create(ctx context.Context, spec lifecycle.BoxSpec) (string, err
 	var image box.Image
 	err = run(contract.StartImage, "image", func(ctx context.Context) error {
 		var e error
-		image, e = b.CurrentImage(ctx, spec.Session, spec.Host)
+		image, e = b.CurrentImage(ctx, spec.Session, spec.Host, "")
 		return e
 	})
 	if err != nil {

@@ -61,6 +61,8 @@ func (s aheadStore) Session(context.Context, contract.SessionID) (store.Session,
 type aheadHost struct {
 	mu       sync.Mutex
 	commands []string
+	have     map[string]bool // images on the host, when the test tracks them; nil means none
+	hold     chan struct{}   // when set, each podman build waits for a receive from it
 }
 
 func (r *aheadHost) Run(_ context.Context, _ []byte, args ...string) ([]byte, error) {
@@ -75,6 +77,22 @@ func (r *aheadHost) Run(_ context.Context, _ []byte, args ...string) ([]byte, er
 	switch {
 	case strings.Contains(command, "'image' 'exists'"):
 		status = 1
+		r.mu.Lock()
+		for tag := range r.have {
+			if strings.HasSuffix(command, "'"+tag+"'") {
+				status = 0
+			}
+		}
+		r.mu.Unlock()
+	case strings.Contains(command, "'podman' 'build'") && r.have != nil:
+		if r.hold != nil {
+			<-r.hold
+		}
+		_, rest, _ := strings.Cut(command, "'-t' '")
+		tag, _, _ := strings.Cut(rest, "'")
+		r.mu.Lock()
+		r.have[tag] = true
+		r.mu.Unlock()
 	case strings.Contains(command, "'podman' 'images'"):
 		body = "[]"
 	}
@@ -228,7 +246,7 @@ func TestBuildAheadMakesTheTagABoxWillAskFor(t *testing.T) {
 	r := &aheadHost{}
 	b := newAheadBoxes(t, r, []box.Host{{Name: "one", State: box.HostReady}}, map[contract.RoomID][]contract.RepoName{"room_1": {"owner/repo"}})
 	b.BuildAhead(context.Background())
-	image, err := b.CurrentImage(context.Background(), "ses_1", "one")
+	image, err := b.CurrentImage(context.Background(), "ses_1", "one", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -238,6 +256,44 @@ func TestBuildAheadMakesTheTagABoxWillAskFor(t *testing.T) {
 	base, err := b.hosts["one"].BuildBase(context.Background(), images.BaseContainerfile)
 	if err != nil || r.count("'-t' '"+base+"'") == 0 {
 		t.Fatalf("base %s: %v", base, err)
+	}
+}
+
+// A deploy that changes dyna-base, as resident-labs/dyna#2630 did, must not hold up the wake of a box that has an image: it starts
+// on that image while the new one builds, and takes the new one at its next start. A new box, or one whose image is gone, waits.
+func TestAWakeDoesNotWaitForANewImage(t *testing.T) {
+	r := &aheadHost{have: map[string]bool{"dyna-img-toolchain:old": true}, hold: make(chan struct{})}
+	b := newAheadBoxes(t, r, []box.Host{{Name: "one", State: box.HostReady}}, map[contract.RoomID][]contract.RepoName{"room_1": {"owner/repo"}})
+	b.Context = context.Background()
+	image, err := b.CurrentImage(context.Background(), "ses_1", "one", "dyna-img-toolchain:old")
+	if err != nil || image.Tag != "dyna-img-toolchain:old" {
+		t.Fatalf("waking box got %+v, %v; want its own image at once", image, err)
+	}
+	// The new images build in the background, base then the room's, and the wake did not wait for them.
+	r.hold <- struct{}{}
+	r.hold <- struct{}{}
+	for building := true; building; {
+		building = false
+		b.building.Range(func(any, any) bool { building = true; return false })
+		time.Sleep(time.Millisecond)
+	}
+	image, err = b.CurrentImage(context.Background(), "ses_1", "one", "dyna-img-toolchain:old")
+	if err != nil || !strings.HasPrefix(image.Tag, "dyna-img-toolchain:") || image.Tag == "dyna-img-toolchain:old" {
+		t.Fatalf("next start got %+v, %v; want the new image", image, err)
+	}
+	// A box whose image was pruned builds and waits, as a new box does; with the image there it gets it straight away.
+	r.mu.Lock()
+	r.have = map[string]bool{}
+	r.mu.Unlock()
+	got := make(chan box.Image)
+	go func() {
+		image, _ := b.CurrentImage(context.Background(), "ses_1", "one", "dyna-img-toolchain:gone")
+		got <- image
+	}()
+	r.hold <- struct{}{}
+	r.hold <- struct{}{}
+	if image := <-got; image.Tag == "dyna-img-toolchain:gone" || image.Tag == "" {
+		t.Fatalf("box with no image got %+v", image)
 	}
 }
 
