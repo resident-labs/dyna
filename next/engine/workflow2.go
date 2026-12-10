@@ -378,6 +378,15 @@ func (s *Service) Workflow2Steer(ctx context.Context, caller contract.Principal,
 		return response, problem
 	}
 	steer := contract.Workflow2Steer{Run: run.ID, Name: name, Text: req.Text}
+	// Each node keeps what it was sent, so a box restart, which starts its agent again, can give it again.
+	keep := func() *contract.Error {
+		for _, node := range nodes {
+			if err := s.store.KeepWorkflow2Steer(ctx, run.ID, node.Key, req.Text, s.now()); err != nil {
+				return failure(err)
+			}
+		}
+		return nil
+	}
 	if req.Node != "" && name == "" {
 		// Several matches share a label: each gets it.
 		for _, node := range nodes {
@@ -386,7 +395,7 @@ func (s *Service) Workflow2Steer(ctx context.Context, caller contract.Principal,
 				return response, boxAway()
 			}
 		}
-		return response, nil
+		return response, keep()
 	}
 	// A named agent with no node running keeps the steer in the engine until its next turn starts, so a box that stops meanwhile
 	// loses nothing; holding one wakes no box.
@@ -399,7 +408,7 @@ func (s *Service) Workflow2Steer(ctx context.Context, caller contract.Principal,
 	if !s.sendAgent(run.Session, steer) {
 		return response, boxAway()
 	}
-	return response, nil
+	return response, keep()
 }
 
 func boxAway() *contract.Error {

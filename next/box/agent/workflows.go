@@ -649,15 +649,19 @@ func (r *workflowRun) runAgent(ctx context.Context, own *runningNode, run contra
 	if len(notes) > 0 {
 		prompt += "\n\n" + strings.Join(notes, "\n\n")
 	}
-	// What the parent sent the agent's name while it was idle goes ahead of the prompt. A queued node gets it when it starts.
-	idle := func(steers []string) string {
-		if len(steers) == 0 {
+	// What the parent sent goes ahead of the prompt: to a restarted node, what it was sent before the restart; to a named agent,
+	// what its name was sent while it was idle. A queued node gets them when it starts.
+	idle := func(now contract.Workflow2NodeStartResponse) string {
+		switch {
+		case len(now.Steers) == 0:
 			return ""
+		case now.Restarted:
+			return "Your parent sent these while you worked on this before the box restarted:\n\n" + strings.Join(now.Steers, "\n\n")
 		}
-		return "Your parent sent these while you were idle:\n\n" + strings.Join(steers, "\n\n")
+		return "Your parent sent these while you were idle:\n\n" + strings.Join(now.Steers, "\n\n")
 	}
 	if !start.Queued {
-		if ahead := idle(started.Steers); ahead != "" {
+		if ahead := idle(started); ahead != "" {
 			prompt = ahead + "\n\n" + prompt
 		}
 	}
@@ -671,7 +675,7 @@ func (r *workflowRun) runAgent(ctx context.Context, own *runningNode, run contra
 			if err != nil {
 				log.Printf("workflow %s node %s start: %v", run.Run, key[:12], err)
 			}
-			if text := idle(now.Steers); text != "" {
+			if text := idle(now); text != "" {
 				ahead = append(ahead, text)
 			}
 		}
