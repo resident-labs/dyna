@@ -373,6 +373,11 @@ func (c *Client) AgentEnded(ctx context.Context, req contract.AgentEndedRequest)
 	return err
 }
 
+func (c *Client) AgentPost(ctx context.Context, req contract.AgentPostRequest) error {
+	_, err := request[contract.AgentPostRequest, contract.AgentPostResponse](ctx, c, contract.MethodAgentPost, req)
+	return err
+}
+
 func (c *Client) WorkflowPin(ctx context.Context, commit string) error {
 	_, err := request[contract.WorkflowPinRequest, contract.WorkflowPinResponse](ctx, c, contract.MethodWorkflowPin, contract.WorkflowPinRequest{Commit: commit})
 	return err

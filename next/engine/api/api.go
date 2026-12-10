@@ -272,6 +272,7 @@ func (a *API) handler(c Caller) http.Handler {
 	call(mux, contract.MethodAdvisor, c, a.service.Advisor)
 	call(mux, contract.MethodAgentStarted, c, a.service.AgentStarted)
 	call(mux, contract.MethodAgentEnded, c, a.service.AgentEnded)
+	call(mux, contract.MethodAgentPost, c, a.service.AgentPost)
 	call(mux, contract.MethodRoomList, c, a.service.RoomList)
 	call(mux, contract.MethodSessionList, c, a.service.SessionList)
 	call(mux, contract.MethodHostexecRun, c, a.service.HostexecRun)

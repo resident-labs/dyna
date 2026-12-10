@@ -266,12 +266,12 @@ func newRealCrew(t *testing.T, files map[string]string) *realCrew {
 				http.Error(w, err.Error(), http.StatusServiceUnavailable)
 				return
 			}
-			allowed, crew, err := s.AllowedModels(r.Context(), session)
+			allowed, err := s.AllowedModels(r.Context(), session)
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusServiceUnavailable)
 				return
 			}
-			model.Handler(proxySocket, "client-key", string(session.ID), allowed, []string{"account"}, "", nil, crew).ServeHTTP(w, r)
+			model.Handler(proxySocket, "client-key", string(session.ID), allowed, []string{"account"}, "", nil).ServeHTTP(w, r)
 		})
 	})
 	server.SetFilesRoute(func(c api.Caller) http.Handler { return s.Files(c.Principal, c.Room) })
