@@ -1,0 +1,92 @@
+import type { Workflow2Item, Workflow2Node, Workflow2NodeState, Workflow2Run, Workflow2State } from "./contract.gen.ts";
+
+// Workflows v2 as the web shows them: chips in the strip under the composer, a run's graph at /r/<room>/w/<run>, and a node's
+// drawer. Runs live in their owner's box; the room lists them through workflow2.list and keeps them current with
+// workflow2.changed. An open graph also takes workflow2.node and workflow2.item.
+
+export const graphRoute = /^\/r\/([^/]+)\/w\/([^/]+)\/?$/;
+export const graphPath = (room: string, run: string): string => `/r/${encodeURIComponent(room)}/w/${encodeURIComponent(run)}`;
+
+// A live run is running, or idle: a persistent run waiting on an empty inbox. Both stay in the strip.
+export const live = (run: Pick<Workflow2Run, "state">): boolean => run.state === "running" || run.state === "idle";
+export const nodeCount = (run: Pick<Workflow2Run, "queued" | "running" | "done" | "failed">): number => run.queued + run.running + run.done + run.failed;
+
+const DAY = 24 * 60 * 60 * 1000;
+
+// The strip's runs. A session's page: that session's runs. The room's feed: every live run in the room, and root's ended ones
+// too. Live runs lead, newest first, then ended ones, the latest to end first. Runs that ended over a day ago go behind "more".
+export function stripRuns(runs: Iterable<Workflow2Run>, scope: { session: string } | { root: (session: string) => boolean }, now: number): { recent: Workflow2Run[]; older: Workflow2Run[] } {
+  const own = [...runs].filter(run => "session" in scope ? run.session === scope.session : live(run) || scope.root(run.session));
+  const at = (run: Workflow2Run) => Date.parse(run.ended ?? run.started);
+  const running = own.filter(live).sort((a, b) => Date.parse(b.started) - Date.parse(a.started));
+  const ended = own.filter(run => !live(run)).sort((a, b) => at(b) - at(a));
+  return { recent: [...running, ...ended.filter(run => now - at(run) < DAY)], older: ended.filter(run => now - at(run) >= DAY) };
+}
+
+// A chip's progress: settled of all nodes while a one-shot run works, what waits in a persistent run's inbox, and what failed
+// once a run ended badly.
+export function progress(run: Workflow2Run): string {
+  const total = nodeCount(run), settled = run.done + run.failed;
+  if (run.inbox && live(run)) return run.waiting ? `${run.waiting} waiting` : run.running ? `${run.running} running` : "";
+  if (run.state === "running") return total ? `${settled}/${total}` : "";
+  if (run.failed) return `${run.failed} failed`;
+  return total ? `${total} ${total === 1 ? "node" : "nodes"}` : "";
+}
+
+// "42s", "28m", "2h 5m": short enough for a chip and a card.
+export function shortSpan(ms: number): string {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60), hours = Math.floor(minutes / 60);
+  return hours ? (minutes % 60 ? `${hours}h ${minutes % 60}m` : `${hours}h`) : `${minutes}m`;
+}
+export const span = (from: string | undefined, to: string | undefined, now: number): string => from ? shortSpan((to ? Date.parse(to) : now) - Date.parse(from)) : "";
+
+export const runWords: Record<Workflow2State, { word: string; tone?: "working" | "failed" }> = {
+  running: { word: "Running", tone: "working" }, idle: { word: "Idle" }, done: { word: "Done" }, failed: { word: "Failed", tone: "failed" }, stopped: { word: "Stopped" },
+};
+export const nodeWords: Record<Workflow2NodeState, string> = { queued: "Queued", running: "Running", done: "Done", failed: "Failed", stopped: "Stopped" };
+
+// A card's second line: where it sits in the run and who runs it. A pipeline's lane is the item's key, which can be long.
+export const nodeSub = (node: Pick<Workflow2Node, "phase" | "lane" | "profile" | "name">): string => [node.phase, node.lane, node.profile].filter(Boolean).join(" · ");
+
+const ended = (state: Workflow2NodeState) => state === "done" || state === "failed" || state === "stopped";
+
+// One node row into the graph's list. A read and the stream can cross, so a late row of the same start never undoes an end; a
+// node that runs again (its box restarted) has a later start and replaces it whole.
+export function applyNode(nodes: Workflow2Node[], node: Workflow2Node): Workflow2Node[] {
+  const at = nodes.findIndex(item => item.key === node.key);
+  if (at < 0) return [...nodes, node];
+  const old = nodes[at];
+  if (ended(old.state) && !ended(node.state) && node.started === old.started) return nodes;
+  return nodes.with(at, node.started === old.started ? { ...node, toolCalls: Math.max(old.toolCalls, node.toolCalls) } : node);
+}
+
+// One item into the newest-first list the graph holds.
+export function applyItem(items: Workflow2Item[], item: Workflow2Item): Workflow2Item[] {
+  const at = items.findIndex(old => old.id === item.id);
+  return at < 0 ? [item, ...items] : items.with(at, item);
+}
+
+// What a JSON result reads as: a string is its text (Markdown), anything else is data for the JSON tree, and null is nothing.
+export function resultOf(json: string | undefined): { text: string } | { data: unknown } | undefined {
+  if (!json) return undefined;
+  let value: unknown;
+  try { value = JSON.parse(json); } catch { return { text: json }; }
+  if (value === null || value === undefined || value === "") return undefined;
+  return typeof value === "string" ? { text: value } : { data: value };
+}
+
+// An exec node's result: { code, stdout, stderr, durationMs }.
+export type ExecResult = { code: number; stdout: string; stderr: string; durationMs?: number };
+export function execResult(json: string | undefined): ExecResult | undefined {
+  const read = resultOf(json);
+  if (!read || !("data" in read) || typeof read.data !== "object" || read.data === null) return undefined;
+  const value = read.data as Record<string, unknown>;
+  return typeof value.code === "number" ? { code: value.code, stdout: String(value.stdout ?? ""), stderr: String(value.stderr ?? ""), durationMs: typeof value.durationMs === "number" ? value.durationMs : undefined } : undefined;
+}
+// The exit code a failed exec's reason names ("exit code 1: …"), for its card.
+export const exitCode = (reason: string | undefined): number | undefined => {
+  const match = reason?.match(/exit code (\d+)/);
+  return match ? Number(match[1]) : undefined;
+};

@@ -45,6 +45,16 @@ const issueChanges = nullable(array(object({ issue: object({ repo: string, numbe
   kinds: optional(nullable(array(prChangeKind))), outside: boolean, comments: changeComments, moreComments: optional(number), actions })));
 const prSummary = object({ repo: string, number: number, url: string, title: string, author: string, session: string, draft: boolean, state: oneOf("open", "merged", "closed"), head: string,
   review: oneOf("", "approved", "changes_requested", "review_required"), cancelledChecks: optional(array(string)), ci: oneOf("", "none", "pending", "success", "failure", "cancelled"), merge: oneOf("", "clean", "blocked", "behind", "conflict") });
+const workflow2Run = object({ run: string, room: string, session: string, name: string, description: optional(string), profiles: nullable(array(string)), inbox: optional(boolean), version: number,
+  state: oneOf("running", "idle", "done", "failed", "stopped"), status: optional(string), queued: number, running: number, done: number, failed: number, waiting: optional(number), usage,
+  started: string, ended: optional(string), result: optional(string) });
+const workflow2Node = object({ run: string, key: string, seq: number, kind: oneOf("agent", "exec"), label: string, phase: optional(string), lane: optional(string), item: optional(string), name: optional(string),
+  profile: optional(string), state: oneOf("queued", "running", "done", "failed", "stopped"), reason: optional(string), agent: optional(string), branch: optional(string), commit: optional(string),
+  toolCalls: number, lastActivity: optional(string), usage, started: optional(string), ended: optional(string) });
+// An item's data and event are shown, never read field by field, so they pass as they are.
+const workflow2Item = object({ id: string, name: string, key: optional(string), from: principal, subscription: optional(string), text: optional(string), state: oneOf("waiting", "taken", "done", "failed"),
+  run: optional(string), stage: optional(string), reason: optional(string), created: string, ended: optional(string) });
+const via = object({ run: string, name: string, node: optional(string), label: optional(string), item: optional(string) });
 const bodies: Record<string, Check> = {
   "connect.connector": object({ missing: boolean }),
   "account.failed": object({ accountId: string, reason: oneOf("sign_in_rejected", "refresh_failed"), name: optional(string), signInBy: optional(nullable(string)),
@@ -52,7 +62,7 @@ const bodies: Record<string, Check> = {
   "account.quota_low": object({ accountId: string, window: string, remainingPercent: number, floor: number }),
   "post.sent": object({ text: string, target: object({ room: string, roomName: string, sessionName: string }) }),
   "post.created": object({ data: optional(string), dataAttachment: optional(nullable(number)), text: string, home: conversation, source: optional(nullable(object({ room: string, roomName: string, sessionName: string }))), turn: optional(string), mentions: optional(nullable(array(principal))), replyTo: optional(string), clientId: optional(string),
-    attachments: optional(nullable(array(attachment))) }),
+    attachments: optional(nullable(array(attachment))), via: optional(nullable(via)) }),
   "session.restarted": object({ session: string, imageUpdated: optional(boolean), stopped: optional(boolean), refreshed: optional(boolean), openGoal: optional(boolean), clientId: optional(string) }),
   "session.started": object({ session: string, name: string, parent: optional(string), profile: string, goal: optional(string), doneWhen: optional(string), brief: optional(string), workflow: optional(boolean) }),
   "session.moved": object({ session: string, newParent: string }),
@@ -132,6 +142,9 @@ const bodies: Record<string, Check> = {
   "workflow.step_changed": object({ run: string, session: string, step: object({ key: string, parent: optional(string), kind: oneOf("agent", "run", "post", "workflow", "log"), name: string, phase: optional(string), lane: optional(string), profile: optional(string), more: optional(boolean),
     state: oneOf("running", "done", "failed"), reason: optional(string), transcript: optional(string), usage, started: string, ended: optional(string) }), steps: number, running: number, failed: number }),
   "workflow.status_changed": object({ run: string, session: string, status: string }),
+  "workflow2.changed": object({ run: workflow2Run }),
+  "workflow2.node": object({ node: workflow2Node }),
+  "workflow2.item": object({ item: workflow2Item }),
   "checkin.due": object({ session: string, children: nullable(array(object({ session: string, name: string, parent: optional(string), state: oneOf("idle", "stopped", "blocked"), reason: optional(string),
     idle: number, silent: optional(boolean), asking: optional(boolean), goal: string, text: string, open: number }))) }),
   "image.built": object({ host: string, repo: string, name: string, tag: string, seconds: number }),
@@ -146,7 +159,7 @@ export function decodeEvent(value: unknown): Event | undefined {
   const record = value as Record<string, unknown>;
   const body = typeof record.type === "string" && Object.hasOwn(bodies, record.type) ? bodies[record.type] : undefined;
   // Live-only events are never stored and have seq 0.
-  if (!Number.isSafeInteger(record.seq) || Number(record.seq) < (record.type === "turn.activity" || record.type === "conversation.read" || record.type === "transcript.changed" || record.type === "workflow.step_changed" || record.type === "workflow.status_changed" ? 0 : 1) || !string(record.id) ||
+  if (!Number.isSafeInteger(record.seq) || Number(record.seq) < (record.type === "turn.activity" || record.type === "conversation.read" || record.type === "transcript.changed" || record.type === "workflow.step_changed" || record.type === "workflow.status_changed" || (typeof record.type === "string" && record.type.startsWith("workflow2.")) ? 0 : 1) || !string(record.id) ||
       !string(record.at) || !optional(string)(record.room) || !principal(record.from) || !body?.(record.body)) {
     return skip(value);
   }

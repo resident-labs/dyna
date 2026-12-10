@@ -7,7 +7,7 @@ import { boxFailures, countOf, statusOf, turnFailures, type BoxFailure, type Cou
 import { prKey } from "./feed.ts";
 import { startLabel } from "./start.ts";
 import type { BoxStartStatus } from "./contract.gen.ts";
-import type { ActivityKind, BoxState, ToolFinished, Conversation, FailureCause, Decision, Event, Goal, OpRequested, OpResult, OpState, PrSummary, Question, SessionStarted, SessionWaiting, WorkflowInfo, WorkflowStatusLine, WorkflowStep } from "./contract.gen.ts";
+import type { ActivityKind, BoxState, ToolFinished, Conversation, FailureCause, Decision, Event, Goal, OpRequested, OpResult, OpState, PrSummary, Question, SessionStarted, SessionWaiting, WorkflowInfo, WorkflowStatusLine, WorkflowStep, Workflow2Item, Workflow2Node, Workflow2Run } from "./contract.gen.ts";
 
 
 // An operation of the room as the Requests panel shows it: its card, then its decision and run.
@@ -109,6 +109,11 @@ export class RoomStore {
   // The open run page, which takes each step row. With no row, it has lost track and reads again.
   private readonly runPages = new Map<string, { step: (step?: WorkflowStep) => void; status?: (line: WorkflowStatusLine) => void }>();
   private readonly runsAsked = new Set<string>();
+  // Workflows v2 runs by run ID: workflow2.list once, then workflow2.changed. They live in their owner's box, so no session stands
+  // for them. An open graph takes its run's node and item rows; with none, it has lost track and reads again.
+  readonly runs2 = new SvelteMap<string, Workflow2Run>();
+  // An item names its inbox, and a waiting one no run yet, so a graph takes the items of its run's name.
+  private readonly graphs = new Map<string, { name: () => string | undefined; node: (node?: Workflow2Node) => void; item: (item: Workflow2Item) => void }>();
   // Names outlive closed sessions, so old posts still show who wrote them.
   readonly names = new SvelteMap<string, string>();
   private readonly windows = new Set<EventWindow>();
@@ -217,6 +222,8 @@ export class RoomStore {
       // load owns workflows and waits; persisted changes replay after head.
       if (!reconnect) return;
       void this.readWorkflows();
+      void this.readRuns2();
+      for (const graph of this.graphs.values()) graph.node();
       this.refreshWaits();
       for (const page of this.runPages.values()) page.step();
     });
@@ -250,6 +257,7 @@ export class RoomStore {
     // These snapshots all begin after list.seq, but do not depend on one another.
     // Start the optional workflow list here too instead of adding another round trip.
     const workflows = this.readWorkflows();
+    void this.readRuns2();
     const [listed, asked] = await Promise.all([
       call("op.list", { room: this.room }),
       call("question.list", { room: this.room }),
@@ -318,6 +326,21 @@ export class RoomStore {
     this.runsAsked.add(session);
     const status = await call("workflow.status", { session }).catch(() => undefined);
     if (status) this.noteRun(status.run);
+  }
+
+  // A failed list leaves the strip empty until the stream reconnects; the runs' own events still add them.
+  private async readRuns2(): Promise<void> {
+    const list = await call("workflow2.list", { room: this.room }).catch(() => undefined);
+    if (!list || this.closed) return;
+    for (const run of list.runs ?? []) this.runs2.set(run.run, run);
+  }
+
+  // A run the list did not hold, such as one opened by its link: the graph's read adds it, so the strip knows it too.
+  noteRun2(run: Workflow2Run): void { this.runs2.set(run.run, run); }
+
+  watchGraph(run: string, watcher: { name: () => string | undefined; node: (node?: Workflow2Node) => void; item: (item: Workflow2Item) => void }): () => void {
+    this.graphs.set(run, watcher);
+    return () => { if (this.graphs.get(run) === watcher) this.graphs.delete(run); };
   }
 
   watchRun(session: string, page: (step?: WorkflowStep) => void, status?: (line: WorkflowStatusLine) => void): () => void {
@@ -389,6 +412,10 @@ export class RoomStore {
       this.runPages.get(session)?.status?.({ text: status, at: event.at });
       return;
     }
+    // Workflows v2 rows replace what they name, so they apply whatever their seq, and never reach a window.
+    if (event.type === "workflow2.changed") { this.runs2.set(event.body.run.run, event.body.run); return; }
+    if (event.type === "workflow2.node") { this.graphs.get(event.body.node.run)?.node(event.body.node); return; }
+    if (event.type === "workflow2.item") { for (const graph of this.graphs.values()) if (graph.name() === event.body.item.name) graph.item(event.body.item); return; }
     if (event.seq <= this.head) return;
     this.head = event.seq;
     this.step(event);
