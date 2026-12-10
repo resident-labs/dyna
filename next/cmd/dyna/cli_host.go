@@ -162,7 +162,11 @@ func hostCommand(getClient func() client) *cobra.Command {
 				}
 			}
 			if r := h.Reservations; r != nil {
-				state += fmt.Sprintf("\tcpu %.1f/%.1f reserved, mem %s/%s reserved, %s free, disk %s/%s reserved", float64(r.CPUMilli)/1000, float64(r.CPUCap)/1000, humanize.IBytes(uint64(max(0, r.Memory))), humanize.IBytes(uint64(max(0, r.MemoryCap))), humanize.IBytes(uint64(max(0, h.MemFree))), humanize.IBytes(uint64(max(0, r.Disk))), humanize.IBytes(uint64(max(0, r.DiskCap))))
+				state += fmt.Sprintf("\tcpu %.1f/%.1f reserved, mem %s/%s reserved", float64(r.CPUMilli)/1000, float64(r.CPUCap)/1000, humanize.IBytes(uint64(max(0, r.Memory))), humanize.IBytes(uint64(max(0, r.MemoryCap))))
+				if r.RunnerMemory > 0 {
+					state += fmt.Sprintf(" (CI runners %s)", humanize.IBytes(uint64(r.RunnerMemory)))
+				}
+				state += fmt.Sprintf(", %s free, disk %s/%s reserved", humanize.IBytes(uint64(max(0, h.MemFree))), humanize.IBytes(uint64(max(0, r.Disk))), humanize.IBytes(uint64(max(0, r.DiskCap))))
 			}
 			for _, gpu := range h.GPUs {
 				state += fmt.Sprintf("\tGPU %d %s: %s memory, %s free", gpu.Index, gpu.Name, humanize.IBytes(uint64(gpu.MemBytes)), humanize.IBytes(uint64(gpu.FreeBytes)))

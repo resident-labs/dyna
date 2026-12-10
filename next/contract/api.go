@@ -1500,12 +1500,14 @@ type SigningKeyResponse struct {
 
 // HostReservations exposes aggregate admission holds without holder identities.
 type HostReservations struct {
-	CPUMilli  int64 `json:"cpuMilli"`
-	CPUCap    int64 `json:"cpuCap"`
-	Memory    int64 `json:"memory"`
-	MemoryCap int64 `json:"memoryCap"`
-	Disk      int64 `json:"disk"`
-	DiskCap   int64 `json:"diskCap"`
+	CPUMilli int64 `json:"cpuMilli"`
+	CPUCap   int64 `json:"cpuCap"`
+	Memory   int64 `json:"memory"`
+	// RunnerMemory is the part of Memory that CI runners hold.
+	RunnerMemory int64 `json:"runnerMemory"`
+	MemoryCap    int64 `json:"memoryCap"`
+	Disk         int64 `json:"disk"`
+	DiskCap      int64 `json:"diskCap"`
 }
 
 // OwnerTimezoneRequest reads the install-wide zone, or sets it when Zone is present. Empty clears it.
