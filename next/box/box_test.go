@@ -87,6 +87,37 @@ func TestAdmissionFollowsARoomsRule(t *testing.T) {
 	}
 }
 
+// desktop, 2026-12-09: 32 GB of RAM showed a 106 GiB memory cap, so a 24 GiB box and a 12 GiB box both landed and the host
+// swapped. Memory is reserved once: what is left after one large box does not take a second.
+func TestBoxMemoryStopsAtTheHostsMemory(t *testing.T) {
+	h := box.Host{Name: "desktop", State: box.HostReady, CPUs: 16, MemBytes: 31 * box.GiB, DiskBytes: 1000 * box.GiB}
+	large, _ := box.Size(contract.BoxSizeLarge)
+	first := box.Box{ID: "first", Host: h.Name, Image: "session", Size: large, State: contract.BoxReady}
+	second := box.Box{ID: "second", Image: "session", Size: large}
+	if p := box.Admit([]box.Host{h}, nil, second); p.Host != h.Name {
+		t.Fatalf("alone: %+v", p)
+	}
+	if p := box.Admit([]box.Host{h}, []box.Box{first}, second); p.Reason != box.PendingMemory {
+		t.Fatalf("beside a large box: %+v", p)
+	}
+	if l := box.Reservations(h, []box.Box{first}, second); l.MemoryCap != 31*box.GiB {
+		t.Fatalf("memory cap %d, want the host's memory", l.MemoryCap)
+	}
+	// An xlarge box whose container is here outgrows the host but can go nowhere else: it wakes when it is alone, not beside
+	// another box, and a new xlarge box does not land.
+	xlarge, _ := box.Size(contract.BoxSizeXLarge)
+	waking := box.Box{ID: "waking", Host: h.Name, Image: "session", Size: xlarge, State: contract.BoxPending}
+	if p := box.Admit([]box.Host{h}, []box.Box{waking}, waking); p.Host != h.Name {
+		t.Fatalf("xlarge waking alone: %+v", p)
+	}
+	if p := box.Admit([]box.Host{h}, []box.Box{waking, first}, waking); p.Reason != box.PendingMemory {
+		t.Fatalf("xlarge waking beside a large box: %+v", p)
+	}
+	if p := box.Admit([]box.Host{h}, nil, box.Box{ID: "new", Image: "session", Size: xlarge}); p.Reason != box.PendingMemory {
+		t.Fatalf("new xlarge box: %+v", p)
+	}
+}
+
 func TestAdmissionHeadroom(t *testing.T) {
 	size, _ := box.Size(contract.BoxSizeSmall)
 	large := box.Host{Name: "b", State: box.HostReady, CPUs: 8, MemBytes: 128 * box.GiB, DiskBytes: 200 * box.GiB}
@@ -100,7 +131,7 @@ func TestAdmissionHeadroom(t *testing.T) {
 		want  contract.HostName
 	}{
 		{"CPU busy large host", []box.Host{large, small}, []box.Box{{ID: "busy", Host: large.Name, Size: busySize, State: contract.BoxReady}}, small.Name},
-		{"equal headroom chooses smaller name", []box.Host{large, small}, nil, small.Name},
+		{"equal headroom chooses smaller name", []box.Host{large, {Name: "a", State: box.HostReady, CPUs: 8, MemBytes: 128 * box.GiB, DiskBytes: 200 * box.GiB}}, nil, small.Name},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := box.Admit(tc.hosts, tc.boxes, request); got.Host != tc.want {

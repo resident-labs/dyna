@@ -48,7 +48,7 @@ func TestAdmissionNoticeOncePerPendingSpell(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Log("Rendered sample notice:\n" + text)
-	if !strings.Contains(text, "of 8.0 GiB reserved (4× 2.0 GiB") || !strings.Contains(text, "room/lead:") || strings.Contains(text, string(r.room)+"/lead") || !strings.Contains(text, "Pinned to desktop") {
+	if !strings.Contains(text, "of 2.0 GiB reserved (1× its memory less services)") || !strings.Contains(text, "room/lead:") || strings.Contains(text, string(r.room)+"/lead") || !strings.Contains(text, "Pinned to desktop") {
 		t.Fatalf("wrong explanation: %s", text)
 	}
 	r.exec("UPDATE boxes SET reason='cpu',updated_at=? WHERE id=?", r.now().UnixMilli(), b.ID)
@@ -104,7 +104,7 @@ func TestAdmissionHostSharedAccounting(t *testing.T) {
 	b := box.Box{ID: "wait", Size: size, Reason: "memory"}
 	held := box.Box{ID: "held", Host: h.Name, Size: contract.BoxSize{CPUs: 4, MemBytes: 92 * box.GiB}, State: contract.BoxReady}
 	got := admissionHost(h, []box.Box{held}, b)
-	if !strings.Contains(got, "92 GiB of 104 GiB reserved (4× 26 GiB") {
+	if !strings.Contains(got, "92 GiB of 26 GiB reserved (1× its memory less services)") {
 		t.Fatal(got)
 	}
 	fmt.Println(got)
@@ -122,7 +122,7 @@ func TestHostListReservationsAndFreeDisk(t *testing.T) {
 			if h.Name != "host" {
 				continue
 			}
-			if h.DiskFree != 111*box.GiB || h.DiskBytes != 930*box.GiB || h.Reservations == nil || h.Reservations.MemoryCap != 256*box.GiB {
+			if h.DiskFree != 111*box.GiB || h.DiskBytes != 930*box.GiB || h.Reservations == nil || h.Reservations.MemoryCap != 64*box.GiB {
 				t.Fatalf("%+v", h)
 			}
 		}

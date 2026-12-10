@@ -181,7 +181,7 @@ func admissionHost(h box.Host, boxes []box.Box, b box.Box) string {
 	case box.PendingCPU:
 		return fmt.Sprintf("%s: CPU %.1f of %.1f cores reserved; this box needs %d. CI runners: %d of %.1f cores (2× CI scale).", h.Name, float64(l.HeldCPU), float64(l.CPUCap)/1000, b.Size.CPUs, l.RunnerCPU, float64(l.RunnerCPUCap)/1000)
 	case box.PendingMemory:
-		return fmt.Sprintf("%s: memory %s of %s reserved (4× %s after services); this box needs %s. Measured use %s of %s (80%% backstop). CI runners: %s of %s reserved.", h.Name, admissionBytes(l.HeldMemory), admissionBytes(l.MemoryCap), admissionBytes(l.MemoryBudget), admissionBytes(b.Size.MemBytes), admissionBytes(h.MemUsed), admissionBytes(h.MemBytes), admissionBytes(l.RunnerMemory), admissionBytes(l.RunnerMemoryCap))
+		return fmt.Sprintf("%s: memory %s of %s reserved (%g× its memory less services); this box needs %s. Measured use %s of %s (80%% backstop). CI runners: %s of %s reserved.", h.Name, admissionBytes(l.HeldMemory), admissionBytes(l.MemoryCap), box.BoxMemoryScale, admissionBytes(b.Size.MemBytes), admissionBytes(h.MemUsed), admissionBytes(h.MemBytes), admissionBytes(l.RunnerMemory), admissionBytes(l.RunnerMemoryCap))
 	case box.PendingDisk:
 		return fmt.Sprintf("%s: disk %s available after reservations, %s floor; this box adds %s before the next disk sample. Measured free %s of %s.", h.Name, admissionBytes(l.DiskFree), admissionBytes(h.DiskFloor), admissionBytes(l.DiskNeeded), admissionBytes(h.DiskBytes), admissionBytes(h.DiskTotal))
 	case box.PendingGPU:

@@ -2,6 +2,10 @@ package box
 
 import "github.com/resident-labs/dyna/contract"
 
+// BoxMemoryScale is how many times over session boxes may reserve a host's memory after services. A box holds what it
+// reserves with no swap, so past 1 a host can run out of memory when its boxes are busy.
+const BoxMemoryScale = 1.0
+
 // ReservationLoad is admission's accounting, excluding the request itself. CPU caps
 // are in thousandths of a core; memory and disk are bytes. DiskFree is measured
 // available space less allocations not yet reflected in the heartbeat and services.
@@ -18,11 +22,13 @@ func Reservations(h Host, boxes []Box, request Box) ReservationLoad {
 	cpu, runners, mem, runnerMem, disk := hostLoad(h, boxes, request.ID)
 	serviceCPU, serviceMem, serviceDisk := h.serviceLoad("")
 	l := ReservationLoad{CPU: cpu, RunnerCPU: runners, HeldCPU: cpu, Memory: mem, RunnerMemory: runnerMem, HeldMemory: mem, CPUBudget: int64(h.CPUs)*1000 - serviceCPU, MemoryBudget: h.MemBytes - serviceMem, DiskFree: disk - serviceDisk}
-	scale := int64(4)
+	// CPU is shared out four times over, since a busy box only slows. Memory goes out BoxMemoryScale times, and runners go
+	// further as far as the owner's CI scale allows.
+	scale, memCap := int64(4), int64(BoxMemoryScale*float64(l.MemoryBudget))
 	if request.Image == RunnerImage {
-		scale = max(scale, 2*int64(h.CIScale))
+		scale, memCap = max(scale, 2*int64(h.CIScale)), max(memCap, int64(h.CIScale)*l.MemoryBudget)
 	}
-	l.CPUCap, l.MemoryCap = scale*l.CPUBudget, 4*l.MemoryBudget
+	l.CPUCap, l.MemoryCap = scale*l.CPUBudget, memCap
 	l.RunnerCPUCap, l.RunnerMemoryCap = 2*int64(h.CIScale)*l.CPUBudget, int64(h.CIScale)*l.MemoryBudget
 	l.DiskNeeded = diskRequest(request.Size.Name)
 	for _, b := range boxes {

@@ -84,15 +84,15 @@ func TestRunnerBurstPlacement(t *testing.T) {
 	}
 }
 
-// A box that lives on a host wakes there while CI runners hold reservations: hermeslab, 2026-11-13, 26 GiB and 19 CPUs for
-// boxes, three large boxes and two root boxes running, three runners reserving 40 GiB.
+// A box that lives on a host wakes there while CI runners hold reservations: hermeslab, 26 GiB and 19 CPUs for boxes, two root
+// boxes running, three runners reserving 40 GiB.
 func TestRunnersDoNotHoldOutBoxOnItsHost(t *testing.T) {
 	large, _ := box.Size(contract.BoxSizeLarge)
 	medium, _ := box.Size(contract.BoxSizeMedium)
 	agent, _ := box.Size(contract.BoxSizeAgent)
 	host := box.Host{Name: "host", State: box.HostReady, CPUs: 19, CIScale: 2, MemBytes: 26 * box.GiB, DiskBytes: 1000 * box.GiB}
 	placed := []box.Box{{ID: "waking", Host: host.Name, Image: "session", Size: large, State: contract.BoxPending}}
-	for i, size := range []contract.BoxSize{large, large, large, agent, agent} {
+	for i, size := range []contract.BoxSize{agent, agent} {
 		placed = append(placed, box.Box{ID: contract.BoxID(fmt.Sprint("session-", i)), Host: host.Name, Image: "session", Size: size, State: contract.BoxReady})
 	}
 	sessionsOnly := len(placed)
@@ -118,12 +118,9 @@ func TestRunnersDoNotHoldOutBoxOnItsHost(t *testing.T) {
 	if p := box.Admit([]box.Host{host}, placed, runner); p.Reason != box.PendingMemory {
 		t.Fatalf("runner past the shared ceiling: %+v", p)
 	}
-	// Session boxes still stop at four times the host among themselves.
-	sessions := placed[:sessionsOnly]
-	for i := 0; i < 3; i++ {
-		sessions = append(sessions, box.Box{ID: contract.BoxID(fmt.Sprint("more-", i)), Host: host.Name, Image: "session", Size: large, State: contract.BoxReady})
-	}
-	if p := box.Admit([]box.Host{host}, sessions, box.Box{ID: "new", Image: "session", Size: large}); p.Reason != box.PendingMemory {
-		t.Fatalf("session box past four times the host: %+v", p)
+	// Session boxes stop at the host's memory among themselves: beside the woken large box and the two root boxes, a second
+	// large box does not fit.
+	if p := box.Admit([]box.Host{host}, placed[:sessionsOnly], box.Box{ID: "new", Image: "session", Size: large}); p.Reason != box.PendingMemory {
+		t.Fatalf("session box past the host's memory: %+v", p)
 	}
 }

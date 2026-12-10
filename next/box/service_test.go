@@ -170,17 +170,42 @@ func TestServicesCountAtOneTimesAgainstRoomLimits(t *testing.T) {
 	}
 }
 
-// The memory budget drops with a service's memory as the CPU budget does: 4 x (121.7 - 30) GiB of boxes, not 4 x 121.7.
+// The memory budget drops with a service's memory as the CPU budget does: (121.7 - 30) GiB of boxes, not 121.7.
 func TestServicesComeOffTheTopOfBoxMemory(t *testing.T) {
 	h := ovh()
 	h.Services = []ServiceHold{{ID: "svc_a", Room: "x", CPUMilli: 1000, MemBytes: 30 * GiB}}
-	request := Box{ID: "box_big", Room: "r", Size: contract.BoxSize{Name: contract.BoxSizeSmall, CPUs: 1, MemBytes: 400 * GiB}, State: contract.BoxPending}
+	request := Box{ID: "box_big", Room: "r", Size: contract.BoxSize{Name: contract.BoxSizeSmall, CPUs: 1, MemBytes: 100 * GiB}, State: contract.BoxPending}
 	if p := Admit([]Host{h}, nil, request); p.Host != "" || p.Reason != PendingMemory {
 		t.Fatalf("placement %+v, want memory pending", p)
 	}
 	h.Services = nil
 	if p := Admit([]Host{h}, nil, request); p.Host != h.Name {
 		t.Fatalf("without the service %+v, want a placement", p)
+	}
+}
+
+// A placed service's set keeps its host while runners use the CI scale's share of memory: ovh at CI scale 2, 64 GiB of session
+// boxes and 64 GiB of runners against about 117 GiB left after the service.
+func TestServiceSetBesideRunnersPastTheHostsMemory(t *testing.T) {
+	h := ovh()
+	h.CIScale = 2
+	h.Services = []ServiceHold{{ID: "svc_a", Room: "r", CPUMilli: 1000, MemBytes: 4 * GiB}}
+	large, _ := Size(contract.BoxSizeLarge)
+	var boxes []Box
+	for i := 0; i < 4; i++ {
+		boxes = append(boxes, Box{ID: contract.BoxID(fmt.Sprint("s", i)), Host: h.Name, Image: "session", Size: large, State: contract.BoxReady})
+	}
+	for i := 0; i < 4; i++ {
+		runner := Box{ID: contract.BoxID(fmt.Sprint("r", i)), Image: RunnerImage, Size: large}
+		p := Admit([]Host{h}, boxes, runner)
+		if p.Host == "" {
+			t.Fatalf("runner %d: %+v", i, p)
+		}
+		runner.Host, runner.State = p.Host, contract.BoxReady
+		boxes = append(boxes, runner)
+	}
+	if p := AdmitService([]Host{h}, boxes, ServiceRequest{ID: "svc_a", Room: "r", Parts: contract.ServiceParts{CPUMilli: 1000, MemBytes: 4 * GiB}}); p.Host != h.Name {
+		t.Fatalf("set of the same service: %+v", p)
 	}
 }
 
