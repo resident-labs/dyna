@@ -43,6 +43,9 @@ type Workflow2NameTaken struct {
 
 func (e *Workflow2NameTaken) Error() string { return "inbox name taken by " + string(e.Run) }
 
+// ErrWorkflow2InboxChange refuses a new script for a live run that adds or drops meta.inbox.
+var ErrWorkflow2InboxChange = errors.New("a live run keeps meta.inbox")
+
 // ErrWorkflow2Ended says the run has ended, or the item or node is no longer the run's to change.
 var ErrWorkflow2Ended = errors.New("workflow run has ended")
 
@@ -131,6 +134,13 @@ func (s *Store) ContinueWorkflow2Run(ctx context.Context, id contract.WorkflowRu
 		if run, err = scanWorkflow2Run(tx.QueryRowContext(ctx, "SELECT "+workflow2RunColumns+" FROM wf_runs WHERE id=?", id)); err != nil {
 			return err
 		}
+		if run.State.Live() && inbox != run.Inbox {
+			return ErrWorkflow2InboxChange
+		}
+		// A retried continue of a live run gives it the same script again, which is no new version.
+		if run.State.Live() && script == run.Script {
+			return nil
+		}
 		if err := workflow2NameFree(ctx, tx, run.Room, run.Name, inbox, run.ID); err != nil {
 			return err
 		}
@@ -149,6 +159,11 @@ func (s *Store) ContinueWorkflow2Run(ctx context.Context, id contract.WorkflowRu
 
 func (s *Store) Workflow2Run(ctx context.Context, id contract.WorkflowRunID) (Workflow2Run, error) {
 	return scanWorkflow2Run(s.Read().QueryRowContext(ctx, "SELECT "+workflow2RunColumns+" FROM wf_runs WHERE id=?", id))
+}
+
+// LiveInboxRun finds the live run that holds an inbox name in a room.
+func (s *Store) LiveInboxRun(ctx context.Context, room contract.RoomID, name string) (Workflow2Run, error) {
+	return scanWorkflow2Run(s.Read().QueryRowContext(ctx, "SELECT "+workflow2RunColumns+" FROM wf_runs WHERE room=? AND name=? AND inbox=1 AND state IN ('running','idle')", room, name))
 }
 
 // LiveWorkflow2Runs lists the session's runs that have not ended, oldest first: the scripts its box runs.
@@ -221,17 +236,11 @@ func endedUnless(result sql.Result, err error) error {
 	if err != nil {
 		return err
 	}
-	if n, err := result.RowsAffected(); err != nil || n == 0 {
-		return cmpErr(err, ErrWorkflow2Ended)
+	n, err := result.RowsAffected()
+	if err == nil && n == 0 {
+		err = ErrWorkflow2Ended
 	}
-	return nil
-}
-
-func cmpErr(err, otherwise error) error {
-	if err != nil {
-		return err
-	}
-	return otherwise
+	return err
 }
 
 // refreshWorkflow2State sets a live persistent run idle when it has no work in hand and running when it has. It reports a change.
@@ -586,8 +595,8 @@ func addWorkflow2Item(ctx context.Context, tx *sql.Tx, item Workflow2NewItem) (W
 	return added, err
 }
 
-// TakeWorkflow2Items hands a live persistent run up to max waiting items, oldest first, or with retake the items it took and never
-// ended. changed says the run's state changed.
+// TakeWorkflow2Items hands a live persistent run up to max waiting items, oldest first, or with retake every item it took and
+// never ended, whatever max says. changed says the run's state changed.
 func (s *Store) TakeWorkflow2Items(ctx context.Context, run Workflow2Run, max int, retake bool, at time.Time) ([]contract.Workflow2Item, bool, error) {
 	var items []contract.Workflow2Item
 	changed := false
@@ -601,7 +610,7 @@ func (s *Store) TakeWorkflow2Items(ctx context.Context, run Workflow2Run, max in
 		}
 		var err error
 		if retake {
-			items, err = queryAll(ctx, tx, scanWorkflow2Item, "SELECT "+workflow2ItemColumns+" FROM wf_inbox WHERE run=? AND state='taken' ORDER BY rowid LIMIT ?", run.ID, max)
+			items, err = queryAll(ctx, tx, scanWorkflow2Item, "SELECT "+workflow2ItemColumns+" FROM wf_inbox WHERE run=? AND state='taken' ORDER BY rowid", run.ID)
 			return err
 		}
 		ids, err := listIDs[contract.WorkflowItemID](ctx, tx, "SELECT id FROM wf_inbox WHERE room=? AND name=? AND state='waiting' ORDER BY rowid LIMIT ?", run.Room, run.Name, max)
@@ -628,17 +637,24 @@ func (s *Store) TakeWorkflow2Items(ctx context.Context, run Workflow2Run, max in
 	return items, changed, err
 }
 
-// EndWorkflow2Item ends an item the run took. Its nodes' saved results go, since a later item never asks for them, and a run keeps
-// the nodes of its newest workflow2KeptItems ended items only: the older ones' usage stays the run's.
-func (s *Store) EndWorkflow2Item(ctx context.Context, run contract.WorkflowRunID, id contract.WorkflowItemID, state contract.Workflow2ItemState, stage, reason string, at time.Time) (contract.Workflow2Item, error) {
-	var item contract.Workflow2Item
-	err := s.Write(ctx, func(tx *sql.Tx) error {
+// EndWorkflow2Item ends an item the run took. Its nodes still queued or running stop, with their agents' rows: nothing waits on them
+// once the item's chain has ended, as when a restarted script never asked for a key again; stopped lists their keys. Its nodes'
+// saved results go, since a later item never asks for them, and a run keeps the nodes of its newest workflow2KeptItems ended items
+// only: the older ones' usage stays the run's.
+func (s *Store) EndWorkflow2Item(ctx context.Context, run contract.WorkflowRunID, id contract.WorkflowItemID, state contract.Workflow2ItemState, stage, reason string, at time.Time) (item contract.Workflow2Item, stopped []string, err error) {
+	err = s.Write(ctx, func(tx *sql.Tx) error {
 		var err error
 		item, err = scanWorkflow2Item(tx.QueryRowContext(ctx, "UPDATE wf_inbox SET state=?,stage=?,reason=?,ended_at=? WHERE id=? AND run=? AND state='taken' RETURNING "+workflow2ItemColumns, state, stage, reason, at.UnixMilli(), id, run))
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrWorkflow2Ended
 		}
 		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE agents SET state=?,ended_at=? WHERE state=? AND id IN (SELECT agent FROM wf_nodes WHERE run=? AND item=? AND state IN ('queued','running') AND agent!='')", contract.TurnStopped, at.UnixMilli(), AgentRunning, run, id); err != nil {
+			return err
+		}
+		if stopped, err = listIDs[string](ctx, tx, "UPDATE wf_nodes SET state=?,reason=?,ended_at=? WHERE run=? AND item=? AND state IN ('queued','running') RETURNING key", contract.Workflow2NodeStopped, "its item ended", at.UnixMilli(), run, id); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, "UPDATE wf_nodes SET result='',raw_text='' WHERE run=? AND item=?", run, id); err != nil {
@@ -657,7 +673,7 @@ func (s *Store) EndWorkflow2Item(ctx context.Context, run contract.WorkflowRunID
 		_, err = refreshWorkflow2State(ctx, tx, run)
 		return err
 	})
-	return item, err
+	return item, stopped, err
 }
 
 // Workflow2Item reads one item.
