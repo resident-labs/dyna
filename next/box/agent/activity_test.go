@@ -55,3 +55,45 @@ func TestActivitySendsEveryFinishedCall(t *testing.T) {
 		t.Fatalf("got %+v, want the latest label", req)
 	}
 }
+
+func TestActivityResendsALabelStillInUse(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ticks := make(chan time.Time)
+	got := make(chan contract.TurnActivityRequest, 1)
+	a := &activity{}
+	go a.run(ctx, ticks, func(_ context.Context, req contract.TurnActivityRequest) error {
+		got <- req
+		return nil
+	})
+	tick := func() bool {
+		ticks <- time.Time{}
+		ticks <- time.Time{} // the second tick returns only after the first one's send
+		select {
+		case <-got:
+			return true
+		default:
+			return false
+		}
+	}
+	a.set("turn_1", contract.ActivityModelWait, "waiting for model")
+	if !tick() {
+		t.Fatal("first label not sent")
+	}
+	// Quick calls between model steps leave the same label each tick; a hung turn sets nothing.
+	for i := 2; i < activityResend; i += 2 {
+		a.set("turn_1", contract.ActivityModelWait, "waiting for model")
+		if tick() {
+			t.Fatalf("resent after %d ticks", i)
+		}
+	}
+	a.set("turn_1", contract.ActivityModelWait, "waiting for model")
+	if !tick() {
+		t.Fatal("a label still in use was not resent")
+	}
+	for range activityResend {
+		if tick() {
+			t.Fatal("a label nobody set again was resent")
+		}
+	}
+}
