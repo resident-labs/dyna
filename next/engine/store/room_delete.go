@@ -167,6 +167,7 @@ var deleteRoom = []string{
 	`DELETE FROM transcript_turns WHERE session IN (SELECT id FROM sessions WHERE room=?1)`,
 	`DELETE FROM session_accounts WHERE session IN (SELECT id FROM sessions WHERE room=?1)`,
 	`DELETE FROM wf_nodes WHERE run IN (SELECT id FROM wf_runs WHERE room=?1)`,
+	`DELETE FROM wf_steers WHERE run IN (SELECT id FROM wf_runs WHERE room=?1)`,
 	`DELETE FROM wf_runs WHERE room=?1`,
 	`DELETE FROM wf_inbox WHERE room=?1`,
 	`DELETE FROM workflow_steps WHERE run IN (SELECT id FROM workflow_runs WHERE room=?1)`,

@@ -10,6 +10,10 @@ import (
 // ownerInput gives the owner session an input from one of its in-box agents or runs: a post from the session to its own DM that
 // is delivered to the session itself, waking it and owing no reply. via names where it comes from. The box uploaded the files.
 func (s *Service) ownerInput(ctx context.Context, owner store.Session, via contract.WorkflowVia, req contract.PostRequest) *contract.Error {
+	// A closing owner hears nothing: no turn of its will read it.
+	if owner.Closing {
+		return nil
+	}
 	data, files, index, err := s.preparePostData(ctx, owner.Room, req.Data, req.Attachments)
 	if err != nil {
 		return invalid(err.Error())

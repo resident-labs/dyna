@@ -303,6 +303,8 @@ type Workflow2NodeStartResponse struct {
 	Agent   AgentID            `json:"agent,omitempty"`
 	// Restarted says the node was already running: an earlier attempt began and may have left changes, or died with the box.
 	Restarted bool `json:"restarted,omitempty"`
+	// Steers are what the parent sent a named agent while none of its nodes ran, oldest first, for the start of its prompt.
+	Steers []string `json:"steers,omitempty"`
 }
 
 // Workflow2NodeEndRequest records a node's outcome. Result is JSON text; RawText is a failed agent's last assistant text.

@@ -388,7 +388,8 @@ func TestSteerAndStopNameNodesAndFollowV1Authority(t *testing.T) {
 	if problem := steer(ownerCaller, "pr-2"); problem != nil {
 		t.Fatal(problem)
 	}
-	if got := r.boxGets().(contract.Workflow2Steer); got.Name != "pr-2" || got.Node != "" {
+	// An idle named agent's steer waits for its next node start, so the box hears nothing now.
+	if got := r.nodeStart(started.Run, "pr-2-next", contract.Workflow2Agent, func(q *contract.Workflow2NodeStartRequest) { q.Name = "pr-2" }); !slices.Equal(got.Steers, []string{"focus"}) {
 		t.Fatalf("steer an idle named agent: %+v", got)
 	}
 	if problem := steer(r.owner, "nobody"); problem == nil || !strings.Contains(problem.Message, "running:") {
@@ -724,5 +725,82 @@ func TestClosingTheOwnerStopsItsRuns(t *testing.T) {
 	}
 	if row, err := r.st.Agent(r.ctx, agent.Agent); err != nil || row.State != string(contract.TurnStopped) {
 		t.Fatalf("the agent after its owner closed: %v %+v", err, row)
+	}
+}
+
+// disconnect is the owner's box going away: its channel is gone.
+func (r *wf2Rig) disconnect() {
+	handle, ok := r.s.live.LookupSession(r.child)
+	if !ok {
+		r.t.Fatal("no session handle")
+	}
+	handle.Lock()
+	handle.SetChannel(nil)
+	handle.Unlock()
+}
+
+func TestASteerForAnIdleNamedAgentWaitsForItsNextTurn(t *testing.T) {
+	r := newWF2Rig(t)
+	started := r.run(wf2OneShot)
+	r.nodeStart(started.Run, "idle-key", contract.Workflow2Agent, func(q *contract.Workflow2NodeStartRequest) { q.Name = "pr-1" })
+	r.nodeEnd(started.Run, "idle-key", contract.Workflow2NodeDone, `"ok"`)
+	r.nodeStart(started.Run, "busy-key", contract.Workflow2Agent, func(q *contract.Workflow2NodeStartRequest) { q.Name = "pr-2" })
+	r.drain()
+	steer := func(node, text string) *contract.Error {
+		_, problem := r.s.Workflow2Steer(r.ctx, ownerCaller, contract.Workflow2SteerRequest{Run: started.Run, Node: node, Text: text})
+		return problem
+	}
+	// Connected or not, the idle name's steers wait in the engine; the box hears nothing.
+	if problem := steer("pr-1", "first"); problem != nil {
+		t.Fatal(problem)
+	}
+	r.disconnect()
+	if problem := steer("pr-1", "second"); problem != nil {
+		t.Fatalf("steer an idle named agent with no box: %v", problem)
+	}
+	// A running node, by name or key, and every agent are live-only.
+	for _, node := range []string{"pr-2", "busy-key", ""} {
+		if problem := steer(node, "lost"); problem == nil || problem.Code != contract.ErrUnavailable {
+			t.Fatalf("steer %q with no box: %v", node, problem)
+		}
+	}
+	start := func(key string, queued bool) contract.Workflow2NodeStartResponse {
+		t.Helper()
+		return r.nodeStart(started.Run, key, contract.Workflow2Agent, func(q *contract.Workflow2NodeStartRequest) { q.Name, q.Queued = "pr-1", queued })
+	}
+	// A queued start is no turn yet; the start that runs takes them, oldest first, once.
+	if got := start("next-key", true); len(got.Steers) != 0 {
+		t.Fatalf("a queued start took %v", got.Steers)
+	}
+	if got := start("next-key", false); !slices.Equal(got.Steers, []string{"first", "second"}) {
+		t.Fatalf("the next turn's steers: %v", got.Steers)
+	}
+	if got := start("other-key", false); len(got.Steers) != 0 {
+		t.Fatalf("steers came twice: %v", got.Steers)
+	}
+	// A run's end drops what it still holds.
+	r.nodeEnd(started.Run, "next-key", contract.Workflow2NodeDone, `"ok"`)
+	r.nodeEnd(started.Run, "other-key", contract.Workflow2NodeDone, `"ok"`)
+	if problem := steer("pr-1", "too late"); problem != nil {
+		t.Fatal(problem)
+	}
+	if _, problem := r.s.Workflow2Ended(r.ctx, r.owner, contract.Workflow2EndedRequest{Run: started.Run, State: contract.Workflow2Done}); problem != nil {
+		t.Fatal(problem)
+	}
+	var left int
+	if err := r.st.Read().QueryRowContext(r.ctx, "SELECT COUNT(*) FROM wf_steers").Scan(&left); err != nil || left != 0 {
+		t.Fatalf("an ended run's steers: %v %d", err, left)
+	}
+}
+
+func TestAClosingOwnerHearsNothingFromItsRuns(t *testing.T) {
+	r := newWF2Rig(t)
+	started := r.run(wf2OneShot)
+	r.exec("UPDATE sessions SET state='closing' WHERE id=?", r.child)
+	if _, problem := r.s.Workflow2Post(r.ctx, r.owner, contract.Workflow2PostRequest{Run: started.Run, Text: "anyone?"}); problem != nil {
+		t.Fatal(problem)
+	}
+	if inputs := r.ownerInputs(); len(inputs) != 0 {
+		t.Fatalf("a closing owner got %+v", inputs)
 	}
 }

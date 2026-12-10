@@ -362,7 +362,8 @@ func (s *Service) workflow2Target(ctx context.Context, run store.Workflow2Run, r
 	return nil, "", invalid("node must name a running node by key, label or agent name; running: " + strings.Join(labels, ", "))
 }
 
-// Workflow2Steer sends text to a run's agents: one node, a named agent (for its next turn when it is idle), or every running agent.
+// Workflow2Steer sends text to a run's agents: one running node, every running agent, or a named agent with no node running, which
+// reads it when its next turn starts (node_start returns it).
 func (s *Service) Workflow2Steer(ctx context.Context, caller contract.Principal, req contract.Workflow2SteerRequest) (contract.Workflow2SteerResponse, *contract.Error) {
 	var response contract.Workflow2SteerResponse
 	run, problem := s.managedWorkflow2(ctx, caller, req.Run)
@@ -384,6 +385,14 @@ func (s *Service) Workflow2Steer(ctx context.Context, caller contract.Principal,
 			if !s.sendAgent(run.Session, steer) {
 				return response, boxAway()
 			}
+		}
+		return response, nil
+	}
+	// A named agent with no node running keeps the steer in the engine until its next turn starts, so a box that stops meanwhile
+	// loses nothing; holding one wakes no box.
+	if name != "" {
+		if err := s.store.HoldWorkflow2Steer(ctx, run.ID, name, req.Text, s.now()); err != nil {
+			return response, failure(err)
 		}
 		return response, nil
 	}
