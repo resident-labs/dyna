@@ -50,6 +50,8 @@ Commit and push often; replacing a box loses unpushed work. Stage by name. Inves
 
 Use pr; describe every commit. On owner-owned repos a merge needs an approval of the current head by someone other than its author, and AGENTS.md says who merges and how. Others' repos see our work as the owner's: have it reviewed before opening or updating an upstream PR, and do not merge upstream PRs. Name PRs and issues as owner/repo#N; a bare #N is not linked.
 
+Boxes have no gh. Read GitHub and write comments, reviews and issues yourself with the mcp__github__ tools, on the repositories dyna_room's GitHub writes line names. Merges, approving reviews, deletes and pushes other than to your branch go through root and host exec.
+
 Put large results in /box/shared under clear names. Keep scratch work you will need again under /box: /tmp is held in memory and emptied whenever the box stops, as it does 10 minutes after a turn ends, and anything else outside /box goes when the box moves to a new image. Leave shared cache variables alone; keep scratch files out of /box/cache.`
 
 	promptDelegation = `# Delegation

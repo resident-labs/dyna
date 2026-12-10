@@ -92,7 +92,7 @@
     <div class="section"><div class="actions"><button type="button" class="btn" aria-pressed={autopilotOn(room)} disabled={busy} onclick={() => void autopilot(room!)}>Autopilot</button></div>
       <p class="small muted">Turns all three on, or all off when all are on. Turning on asks first.</p></div>
     <div class="section"><h3 class="small">GitHub writes</h3>
-      <p class="small muted">Off until you turn a group on. Lets this room's sessions write to GitHub without a host grant, on {writesRepos(room)}; merging, deleting and everything else stay refused.</p>
+      <p class="small muted">Every group is on for a new room. Lets this room's sessions write to GitHub without a host grant, on {writesRepos(room)}; merging, deleting and everything else stay refused.</p>
       <div class="stack">{#each writeGroups as { group, label, note } (group)}
         <label class="set"><span class="name">{label}</span><input type="checkbox" role="switch" checked={writeOn(room, group)} disabled={busy} aria-label={writeLabel(group, room)}
           onchange={event => { const box = event.currentTarget; void change(room!, writeRequest(room!, group, box.checked)).then(done => { if (!done) box.checked = !box.checked; }); }} /><span class="help">{note}</span></label>{/each}</div></div>

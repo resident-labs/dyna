@@ -13,6 +13,9 @@ import (
 // AllRootApprovals is a slice of strings, which JSON marshaling cannot fail to encode.
 var defaultRootApprovals, _ = json.Marshal(contract.AllRootApprovals)
 
+// defaultGitHubWrites is a new room's githubWrites setting as stored. A room made before it was the default keeps what it stored.
+var defaultGitHubWrites, _ = json.Marshal(contract.DefaultGitHubWrites)
+
 var ErrParentClosing = errors.New("parent session is closing")
 
 // ErrNameTaken is a session start whose name an open session in the room already has.
@@ -63,7 +66,7 @@ func (s *Store) RoomExists(ctx context.Context, room contract.RoomID) error {
 
 func (s *Store) CreateRoom(ctx context.Context, id contract.RoomID, name string, at time.Time) error {
 	return s.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, "INSERT INTO rooms(id,name,created_at,cpus,mem_bytes,root_approves) VALUES(?,?,?,?,?,?)", id, name, at.UnixMilli(), 0, 0, string(defaultRootApprovals))
+		_, err := tx.ExecContext(ctx, "INSERT INTO rooms(id,name,created_at,cpus,mem_bytes,root_approves,github_writes) VALUES(?,?,?,?,?,?,?)", id, name, at.UnixMilli(), 0, 0, string(defaultRootApprovals), string(defaultGitHubWrites))
 		return err
 	})
 }

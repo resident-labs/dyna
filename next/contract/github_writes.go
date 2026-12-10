@@ -21,6 +21,9 @@ var AllGitHubWriteGroups = []GitHubWriteGroup{GitHubWriteIssues, GitHubWritePull
 // GitHubWriteAllRepos stands in a setting's repos for every repository the room lists when a request is made.
 const GitHubWriteAllRepos = "*"
 
+// DefaultGitHubWrites is the setting a new room starts with: every group on every repository it lists.
+var DefaultGitHubWrites = GitHubWrites{Repos: []RepoName{GitHubWriteAllRepos}, Groups: AllGitHubWriteGroups}
+
 // GitHubWrites is a room's githubWrites setting, or what it comes to once `*` is replaced by the room's repositories. No
 // groups means the setting is off. Repos hold repositories of the room, or `*`, in the order the owner gave.
 type GitHubWrites struct {

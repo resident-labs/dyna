@@ -36,6 +36,10 @@ func TestContextRoomCI(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// This test is about the CI line, so the room's GitHub writes, on by default, are off.
+	if err := r.s.store.SetRoomGitHubWrites(ctx, r.room, contract.GitHubWrites{}); err != nil {
+		t.Fatal(err)
+	}
 	if got := snapshot(r.worker); got != "" {
 		t.Fatalf("no CI: %q", got)
 	}
