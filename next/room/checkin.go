@@ -15,8 +15,11 @@ const (
 	CheckinIdle = 30 * time.Minute
 	// CheckinEscalate is how long one ancestor has with a stall before the next one up hears of it.
 	CheckinEscalate = time.Hour
-	// CheckinStuck is how long a turn or a box start may last before its goal holder counts as blocked.
+	// CheckinStuck is how long a box start may last before its goal holder counts as blocked.
 	CheckinStuck = 2 * time.Hour
+	// CheckinHung is how long a running turn may go without a tool call or a model request before its goal holder counts as
+	// blocked: a live turn makes one far sooner, since a tool call moves to the background after 30 s.
+	CheckinHung = 30 * time.Minute
 	// CheckinRows caps the rows one check-in shows.
 	CheckinRows = 12
 )
@@ -92,7 +95,7 @@ type CheckinPlan struct {
 }
 
 // stillness says how a session that is not moving sits: a state, why, and since when. moving is true while something will
-// still move it. Past CheckinStuck a turn or a box start no longer counts as moving.
+// still move it. Past CheckinStuck a box start, and past CheckinHung a quiet turn, no longer counts as moving.
 func (s CheckinSession) stillness(now time.Time) (state contract.CheckinState, reason string, since time.Time, moving bool) {
 	stuck := func(from time.Time) bool { return now.Sub(from) >= CheckinStuck }
 	switch s.Box {
@@ -105,7 +108,7 @@ func (s CheckinSession) stillness(now time.Time) (state contract.CheckinState, r
 	case s.Serving:
 		return contract.CheckinIdle, "", s.Last, false
 	case s.Turn:
-		return contract.CheckinBlocked, "its turn has run a long time", s.Last, !stuck(s.Last)
+		return contract.CheckinBlocked, "its turn has made no tool call or model request in that time and may be hung; stop the session, and close it if a stop does not clear it", s.Last, now.Sub(s.Last) < CheckinHung
 	case s.Pending, s.Retrying, s.Blocked, s.Jobs > 0:
 		return "", "", time.Time{}, true
 	case s.Failed:

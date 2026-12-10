@@ -65,12 +65,16 @@ func TestPlanCheckins(t *testing.T) {
 			c := childOf(s)
 			c.Last, c.Silent, c.Progress = ago(2*time.Minute), true, ago(time.Minute)
 		}, nil},
-		{"running turn", func(s []CheckinSession) { c := childOf(s); c.Turn, c.Last = true, ago(time.Hour) }, nil},
+		{"running turn", func(s []CheckinSession) { c := childOf(s); c.Turn, c.Last = true, ago(CheckinHung-time.Second) }, nil},
+		{"running turn quiet past the hang limit", func(s []CheckinSession) { c := childOf(s); c.Turn, c.Last = true, ago(CheckinHung) }, []contract.SessionID{"lead"}},
+		{"a retry turn quiet past the hang limit", func(s []CheckinSession) {
+			c := childOf(s)
+			c.Turn, c.Retrying, c.Last = true, true, ago(CheckinHung)
+		}, []contract.SessionID{"lead"}},
 		{"a serving turn is never stalled", func(s []CheckinSession) {
 			c := childOf(s)
 			c.Turn, c.Serving, c.Last = true, true, ago(100*CheckinStuck)
 		}, nil},
-		{"turn past the stuck limit", func(s []CheckinSession) { c := childOf(s); c.Turn, c.Last = true, ago(CheckinStuck) }, []contract.SessionID{"lead"}},
 		{"background job", func(s []CheckinSession) { c := childOf(s); c.Jobs, c.Last = 1, ago(time.Hour) }, nil},
 		{"background job past the stuck limit", func(s []CheckinSession) { c := childOf(s); c.Jobs, c.Last = 1, ago(10*CheckinStuck) }, nil},
 		{"pending input", func(s []CheckinSession) { childOf(s).Pending = true }, nil},
@@ -185,6 +189,20 @@ func TestPlanCheckinsMentionsAnOpenQuestion(t *testing.T) {
 		t.Fatalf("plan: %+v", got)
 	}
 	if text := renderCheckin(contract.CheckinDue{Session: got[0].To, Children: got[0].Children}); !strings.Contains(text, "has an open question for the owner") {
+		t.Fatalf("report: %s", text)
+	}
+}
+
+func TestPlanCheckinsSaysAQuietTurnMayBeHung(t *testing.T) {
+	sessions := family()
+	child := childOf(sessions)
+	child.Name, child.Turn, child.Last = "vk-spirv", true, ago(CheckinHung+time.Minute)
+	got := PlanCheckins(sessions, checkinNow)
+	if len(got) != 1 || got[0].Children[0].State != contract.CheckinBlocked {
+		t.Fatalf("plan: %+v", got)
+	}
+	text := renderCheckin(contract.CheckinDue{Session: got[0].To, Children: got[0].Children})
+	if !strings.Contains(text, "- vk-spirv: blocked for 31m, its turn has made no tool call or model request in that time and may be hung; stop the session, and close it if a stop does not clear it.") {
 		t.Fatalf("report: %s", text)
 	}
 }
