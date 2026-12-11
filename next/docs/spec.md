@@ -713,7 +713,7 @@ Host exec runs one command outside boxes on a capacity host or the control plane
 
 ### 6.1 Grants
 
-A grant names hosts and reason, and permits any command until the session closes (owner, 2026-10-31, msg_64eccb5e3dff2300). There are no command rules or per-run approvals. An agent runs a command with `bash` and its `host` option. A missing grant returns `no_grant`. `hostexec.run` is class `auto`; every run is recorded and emits `op.ran`.
+A grant names hosts and reason, and permits any command until the session closes (owner, 2026-10-31, msg_64eccb5e3dff2300). Each host is a registered host, `control-plane` or `*`: a request, a decision or a run on any other name, such as an SSH alias or a host removed since, is refused with `host X is not a Dyna host` and the registered hosts other than pool and per-box nodes, plus how to reach another machine (ssh from a granted host, or an exec-only `host add`). There are no command rules or per-run approvals. An agent runs a command with `bash` and its `host` option. A missing grant returns `no_grant`. `hostexec.run` is class `auto`; every run is recorded and emits `op.ran`.
 
 ### 6.2 Default grant, owner grants and session close
 

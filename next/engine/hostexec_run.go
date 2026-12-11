@@ -55,6 +55,10 @@ func (s *Service) HostexecRun(ctx context.Context, who contract.Principal, req c
 	if n := boxhostexec.QuotedLen([]string{"bash", "-c", req.Command}); n > boxhostexec.MaxQuoted {
 		return contract.HostexecRunResponse{}, &contract.Error{Code: contract.ErrCommandTooLong, Message: fmt.Sprintf("the command takes %d bytes once quoted for the host; one environment string holds at most %d", n, boxhostexec.MaxQuoted)}
 	}
+	// A grant can outlive its host, and one on every host names none, so the host itself must still be Dyna's.
+	if err := s.dynaHost(ctx, req.Host); err != nil {
+		return contract.HostexecRunResponse{}, failure(err)
+	}
 	grant, err := s.matchHostexec(ctx, session.Room, who, req.Host)
 	if errors.Is(err, hostexec.ErrNoGrant) {
 		return contract.HostexecRunResponse{}, &contract.Error{Code: contract.ErrNoGrant, Message: fmt.Sprintf("no host-exec grant for %s; ask with hostexec request_grant, then run it again once approved", req.Host)}

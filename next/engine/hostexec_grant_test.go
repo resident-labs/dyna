@@ -100,3 +100,27 @@ func TestHostexecList(t *testing.T) {
 		t.Fatalf("grants: %+v, %v", got, problem)
 	}
 }
+
+// Host access names one of Dyna's hosts: a grant on any other name is refused with the ones there are, and a run on a host
+// that is gone, under its old grant or a grant on every host, says so rather than failing inside.
+func TestHostAccessNamesOnlyDynaHosts(t *testing.T) {
+	s, room, worker, ctx := setup(t)
+	if err := s.ConfigureOperations(ctx, map[contract.OpKind]approve.Entry{"hostexec.grant": s.HostexecGrant()}, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	who := contract.Principal{Kind: contract.PrincipalSession, Session: worker}
+	args := contract.HostexecGrantArgs{Room: room, To: who, Hosts: []contract.HostName{"host", "netherite"}, Reason: "reach TJ's PC"}
+	_, problem := s.OpSubmit(ctx, who, contract.OpSubmitRequest{Operation: contract.Operation{Room: room, Kind: "hostexec.grant", Args: args}})
+	if problem == nil || problem.Code != contract.ErrInvalid || !strings.Contains(problem.Message, "host netherite is not a Dyna host. Dyna's hosts are host, control-plane (the engine's host).") {
+		t.Fatalf("grant on an unknown host: %+v", problem)
+	}
+	for _, hosts := range [][]contract.HostName{{"gone"}, {contract.AllHosts}} {
+		if err := s.store.CreateGrant(ctx, contract.Grant{ID: contract.GrantID("grant_" + string(hosts[0])), Kind: contract.GrantHostExec, Room: room, To: who, Hosts: hosts, By: contract.Principal{Kind: contract.PrincipalOwner}, Created: s.now()}); err != nil {
+			t.Fatal(err)
+		}
+		_, problem := s.HostexecRun(ctx, who, contract.HostexecRunRequest{Host: "gone", Command: "true"})
+		if problem == nil || !strings.Contains(problem.Message, "host gone is not a Dyna host.") {
+			t.Fatalf("run under %v on a host that is gone: %+v", hosts, problem)
+		}
+	}
+}

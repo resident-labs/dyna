@@ -2,6 +2,7 @@ package engine
 
 import (
 	"database/sql"
+	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/room"
 	"os"
@@ -13,6 +14,11 @@ func TestAuthorityTree(t *testing.T) {
 		t.Run(coverage, func(t *testing.T) {
 			r := newGrantRig(t)
 			ctx := t.Context()
+			for _, name := range []contract.HostName{"a", "b"} {
+				if err := r.s.store.AddHost(ctx, box.Host{Name: name, State: box.HostReady}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			child, problem := r.s.SessionStart(ctx, r.owner, contract.SessionStartRequest{Room: r.room, Name: "fork-review", Profile: "test", Parent: r.worker.Session})
 			if problem != nil {
 				t.Fatal(problem)

@@ -7,6 +7,7 @@ import (
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine/approve"
 	"github.com/resident-labs/dyna/engine/hostexec"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -79,6 +80,14 @@ func (s *Service) HostexecGrant() approve.Entry {
 		},
 		Check: func(ctx context.Context, args contract.OpArgs, who contract.Principal) error {
 			a := args.(contract.HostexecGrantArgs)
+			for _, host := range a.Hosts {
+				if host == contract.AllHosts {
+					continue
+				}
+				if err := s.dynaHost(ctx, host); err != nil {
+					return err
+				}
+			}
 			target, err := s.store.Session(ctx, a.To.Session)
 			if err != nil || target.Room != a.Room {
 				return approve.ErrInvalid
@@ -154,6 +163,30 @@ func (s *Service) HostexecGrant() approve.Entry {
 			return contract.OpResult{}
 		},
 	}
+}
+
+// dynaHost refuses a host Dyna does not have, naming the ones it has: no grant or run on another name can reach a machine.
+// Per-box and pool nodes come and go, so the list leaves them out.
+func (s *Service) dynaHost(ctx context.Context, name contract.HostName) error {
+	if name == contract.ControlPlane {
+		return nil
+	}
+	hosts, err := s.store.Hosts(ctx)
+	if err != nil {
+		return err
+	}
+	var known []string
+	for _, h := range hosts {
+		if h.Name == name {
+			return nil
+		}
+		if h.Box == "" && h.Pool == "" {
+			known = append(known, string(h.Name))
+		}
+	}
+	slices.Sort(known)
+	known = append(known, string(contract.ControlPlane)+" (the engine's host)")
+	return fmt.Errorf("%w: host %s is not a Dyna host. Dyna's hosts are %s. To reach another machine, ask for one of these and ssh from there, or have root add it with `dyna host add NAME --ssh user@address --agents off --ci off`", approve.ErrInvalid, quoteHostexec(string(name)), strings.Join(known, ", "))
 }
 
 func quoteHostexec(value string) string {
