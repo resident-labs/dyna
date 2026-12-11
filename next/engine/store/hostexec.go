@@ -88,9 +88,14 @@ func (s *Store) StopHostexecRun(ctx context.Context, id contract.OpID) (Hostexec
 	})
 	return run, ok, err
 }
+
+// HostexecStops ends every run whose time is up, as its scope's RuntimeMaxSec has ended it on the host by then, and lists the
+// runs still to stop. The time counts from the run's start, or from when it was lost, since a launch in flight then can still
+// start its scope up to 30 seconds later. A run with a live runner records its own end before this; one without, such as a run
+// a restarted engine found stale or a closed session's run after a restart, would otherwise hold its host and room forever.
 func (s *Store) HostexecStops(ctx context.Context, now time.Time) ([]HostexecRun, error) {
 	if err := s.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.Exec("UPDATE hostexec_runs SET ended_at=? WHERE ended_at IS NULL AND lost_at IS NOT NULL AND lost_at+30000+timeout_ms+10000<=?", now.UnixMilli(), now.UnixMilli())
+		_, err := tx.Exec("UPDATE hostexec_runs SET ended_at=? WHERE ended_at IS NULL AND COALESCE(lost_at,started_at)+30000+timeout_ms+10000<=?", now.UnixMilli(), now.UnixMilli())
 		return err
 	}); err != nil {
 		return nil, err

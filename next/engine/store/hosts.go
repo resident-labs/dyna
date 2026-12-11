@@ -116,6 +116,7 @@ func hostHeld(ctx context.Context, tx *sql.Tx, host contract.HostName, boxes boo
 	held, err := listIDs[string](ctx, tx, `SELECT 'session '||s.name||' ('||b.state||')' FROM boxes b JOIN sessions s ON s.id=b.session WHERE ?2 AND b.host=?1 AND b.state!='deleted'
 		UNION ALL SELECT 'service '||json_extract(spec,'$.name') FROM services WHERE ?2 AND host=?1 AND NOT (state='failed' AND reason='host_removed')
 		UNION ALL SELECT 'a subscription run' FROM subscription_runs WHERE host=?1
+		UNION ALL SELECT 'host-exec run '||op FROM hostexec_runs WHERE host=?1 AND ended_at IS NULL
 		UNION ALL SELECT 'the --only rule of room '||r.id FROM rooms r, json_each(r.only_hosts) j WHERE j.value=?1`, host, boxes)
 	if err != nil {
 		return err

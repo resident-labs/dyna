@@ -117,9 +117,11 @@ dyna host list                                              # NAME is listed, wi
   runs only and needs just SSH, bash and `pgrep`.
 - A failed add names the check that failed. Without FUSE the host serves CI runners only.
 - Undo: `dyna host remove NAME`, then `dyna host list` no longer shows it. It refuses, naming what
-  holds the host, while a box, CI runner, service or subscription run is on it or a room's rule
-  names it. Drain first: `dyna host set NAME --agents off --ci off` (running jobs finish), a rule
-  without it in each such room, services moved or removed (dyna-services), runs ended.
+  holds the host, while a box, CI runner, service, subscription run or host-exec run is on it or a
+  room's rule names it. Drain first: `dyna host set NAME --agents off --ci off` (running jobs
+  finish), a rule without it in each such room, services moved or removed (dyna-services), runs
+  ended (a host-exec run lets go by its timeout plus 40 s, counted from its start, or from when
+  it was lost).
   `--discard-boxes` is only for a machine gone for good, and gets past none of the others.
 - Removal leaves the machine's host data folder, user units and Podman images. Files CI runners
   wrote belong to mapped IDs: `podman unshare rm -rf PATH` removes them where `rm` fails.
