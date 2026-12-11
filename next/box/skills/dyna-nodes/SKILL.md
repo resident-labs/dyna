@@ -120,7 +120,8 @@ dyna host list                                              # NAME is listed, wi
   holds the host, while a box, CI runner, service, subscription run or host-exec run is on it or a
   room's rule names it. Drain first: `dyna host set NAME --agents off --ci off` (running jobs
   finish), a rule without it in each such room, services moved or removed (dyna-services), runs
-  ended (a host-exec run ends by its own timeout at the latest).
+  ended (a host-exec run lets go by its timeout plus 40 s, counted from its start, or from when
+  it was lost).
   `--discard-boxes` is only for a machine gone for good, and gets past none of the others.
 - Removal leaves the machine's host data folder, user units and Podman images. Files CI runners
   wrote belong to mapped IDs: `podman unshare rm -rf PATH` removes them where `rm` fails.
