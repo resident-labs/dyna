@@ -1,4 +1,4 @@
-package engine
+package websearch
 
 import (
 	"slices"
@@ -6,6 +6,39 @@ import (
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine/store"
 )
+
+type searchCandidate struct {
+	provider Provider
+	headroom float64
+	recent   bool
+}
+
+func (s *Search) orderSearchCandidates(room contract.RoomID, candidates []searchCandidate, attempts []contract.WebSearchAttempt) []contract.WebSearchAttempt {
+	s.mu.Lock()
+	now := s.now()
+	for i := range candidates {
+		name := string(room) + "/" + candidates[i].provider.Name()
+		if until, ok := s.failures[name]; ok {
+			if now.Before(until) {
+				candidates[i].recent = true
+				attempts = append(attempts, contract.WebSearchAttempt{Provider: contract.WebSearchProvider(candidates[i].provider.Name()), Reason: contract.WebSearchRecentFailure})
+			} else {
+				delete(s.failures, name)
+			}
+		}
+	}
+	s.mu.Unlock()
+	slices.SortStableFunc(candidates, func(a, b searchCandidate) int {
+		if a.recent == b.recent {
+			return 0
+		}
+		if a.recent {
+			return 1
+		}
+		return -1
+	})
+	return attempts
+}
 
 // searchAccounts keeps usable room-eligible credentials and finds the best
 // cached headroom. Missing cache entries remain usable.

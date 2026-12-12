@@ -17,7 +17,6 @@ import (
 	"github.com/resident-labs/dyna/box/podman"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine"
-	"github.com/resident-labs/dyna/engine/api"
 	"github.com/resident-labs/dyna/engine/store"
 )
 
@@ -199,8 +198,7 @@ func startEngine(t *testing.T, ctx context.Context, r podman.Runner, st restoreS
 	b.binCacheOnce.Do(func() {
 		b.binCache = podman.NewBinaryCache(func() ([]byte, error) { return []byte("fixture executable"), nil })
 	})
-	b.Sockets = api.NewSockets(api.New(&serviceWithHosts{Service: engine.New(state, nil, nil, time.Now)}, nil), dir, uint32(os.Getuid()), nil)
-	t.Cleanup(func() { _ = b.Sockets.Close() })
+	b.Sockets = testSockets(t, dir, state, engine.New(state, nil, nil, time.Now))
 	b.hosts = make(map[contract.HostName]*podman.Host)
 	for _, host := range st.hosts {
 		h, err := podman.New("user@host", dir, string(host.Name), r, t.TempDir())

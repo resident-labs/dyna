@@ -20,7 +20,6 @@ import (
 	"github.com/resident-labs/dyna/box/podman"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine"
-	"github.com/resident-labs/dyna/engine/api"
 	"github.com/resident-labs/dyna/engine/compose"
 	"github.com/resident-labs/dyna/engine/lifecycle"
 	"github.com/resident-labs/dyna/engine/store"
@@ -405,8 +404,7 @@ func TestAComposeSessionFromStartToClose(t *testing.T) {
 	b.binCacheOnce.Do(func() { b.binCache = podman.NewBinaryCache(func() ([]byte, error) { return script, nil }) })
 	service := engine.New(st, b, stackProfiles{}, time.Now)
 	service.SetCompose(files)
-	sockets := api.NewSockets(api.New(&serviceWithHosts{Service: service}, nil), runtimeDir, uint32(os.Getuid()), nil)
-	t.Cleanup(func() { _ = sockets.Close() })
+	sockets := testSockets(t, runtimeDir, st, service)
 	b.Sockets = sockets
 	pass := func() {
 		t.Helper()

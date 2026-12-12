@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -9,11 +10,20 @@ import (
 
 	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/box/podman"
-	"github.com/resident-labs/dyna/engine"
-	"github.com/resident-labs/dyna/engine/store"
-
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/engine"
+	"github.com/resident-labs/dyna/engine/api"
+	"github.com/resident-labs/dyna/engine/store"
+	"github.com/resident-labs/dyna/engine/websearch"
 )
+
+func testSockets(t *testing.T, dir string, st *store.Store, service *engine.Service) *api.Sockets {
+	t.Helper()
+	s := &serviceWithHosts{Service: service, Search: websearch.New(st, time.Now, nil, nil)}
+	sockets := api.NewSockets(api.New(s, nil), dir, uint32(os.Getuid()), nil)
+	t.Cleanup(func() { _ = sockets.Close() })
+	return sockets
+}
 
 type fakeRegistrar struct{ called bool }
 

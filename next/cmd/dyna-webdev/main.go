@@ -33,6 +33,7 @@ import (
 	"github.com/resident-labs/dyna/engine/lifecycle"
 	"github.com/resident-labs/dyna/engine/model"
 	"github.com/resident-labs/dyna/engine/store"
+	"github.com/resident-labs/dyna/engine/websearch"
 	"github.com/resident-labs/dyna/harness/fakeharness"
 	"github.com/resident-labs/dyna/web"
 )
@@ -48,6 +49,7 @@ var (
 
 type devService struct {
 	*engine.Service
+	*websearch.Search
 	empty   bool
 	renames *devRenames
 } // api.Service needs HostAdd and HostAgySeed; engine/runtime adds the real one.
@@ -729,7 +731,10 @@ func main() {
 	svc := engine.New(st, b, profiles{empty: *fixture == "empty"}, time.Now)
 	fatal(svc.ConfigureOperations(ctx, map[contract.OpKind]approve.Entry{"hostexec.grant": svc.HostexecGrant(), "addon.global": svc.AddonGlobal()}, time.Hour))
 	svc.SetLayout(box.Layout{Data: data})
-	a := api.New(devService{Service: svc, empty: *fixture == "empty", renames: &devRenames{labels: map[contract.AccountID]string{}}}, nil)
+	a := api.New(devService{
+		Service: svc, Search: websearch.New(st, time.Now, nil, nil),
+		empty: *fixture == "empty", renames: &devRenames{labels: map[contract.AccountID]string{}},
+	}, nil)
 	a.SetConnectOperations(devConnect{empty: *fixture == "empty"})
 	a.SetFilesRoute(func(c api.Caller) http.Handler { return devFiles(svc.Files(c.Principal, c.Room)) })
 	a.SetSharedRoute(func(c api.Caller) http.Handler { return svc.Shared(c.Principal) })

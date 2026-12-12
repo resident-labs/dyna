@@ -27,6 +27,7 @@ import (
 	"github.com/resident-labs/dyna/box/podman"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine/api"
+	"github.com/resident-labs/dyna/engine/websearch"
 	"github.com/resident-labs/dyna/harness/testutil"
 )
 
@@ -36,10 +37,15 @@ func (boxProfiles) Model(contract.ProfileName) (contract.ModelChoice, []string, 
 	return contract.ModelChoice{Provider: contract.ModelProviderAnthropic, ID: "claude-opus-4-5", Thinking: contract.ThinkingLow}, []string{"claude-opus-4-5"}, nil
 }
 
-// boxService adds what the runtime adds to the service. Boxes call none of it.
+// boxService adds the runtime methods to the service used by test boxes.
 type boxService struct {
 	*Service
 	*AccountActions
+	*websearch.Search
+}
+
+func newBoxService(s *Service) boxService {
+	return boxService{Service: s, Search: websearch.New(s.store, s.now, nil, nil)}
 }
 
 func (boxService) AccountsQuota(context.Context, contract.Principal, contract.AccountsQuotaRequest) (contract.AccountsQuotaResponse, *contract.Error) {
@@ -235,7 +241,7 @@ func TestAttachmentsInARealBox(t *testing.T) {
 	id := record.Box
 
 	model := &scriptedModel{changed: make(chan struct{}, 1)}
-	server := api.New(boxService{Service: s}, func(api.Caller) http.Handler { return model })
+	server := api.New(newBoxService(s), func(api.Caller) http.Handler { return model })
 	server.SetFilesRoute(func(c api.Caller) http.Handler { return s.Files(c.Principal, c.Room) })
 	runtimeDir := filepath.Join(data, "rt")
 	sockets := api.NewSockets(server, runtimeDir, uint32(os.Getuid()), nil)
