@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -278,9 +279,7 @@ func (p *ProfileConfig) updateLocked(name contract.ProfileName, value *profile, 
 		return &contract.Error{Code: contract.ErrProfileExists, Message: "profile already exists"}
 	}
 	next := make(map[contract.ProfileName]profile, len(p.entries)+1)
-	for k, v := range p.entries {
-		next[k] = v
-	}
+	maps.Copy(next, p.entries)
 	if value == nil {
 		if _, ok := next[name]; !ok {
 			return &contract.Error{Code: contract.ErrNotFound, Message: "profile not found"}

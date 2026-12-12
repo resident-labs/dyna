@@ -73,9 +73,7 @@ func (h *Harness) promptBlocks(t *turn, inputs []contract.TurnInput, p *process,
 		state = *offeredBefore
 	}
 	next := told{gen: state.gen, instructions: state.instructions, context: map[string]string{}, runtime: state.runtime}
-	for k, v := range state.context {
-		next.context[k] = v
-	}
+	maps.Copy(next.context, state.context)
 	sent := map[string]string{}
 	var removed []string
 	if !slash {
