@@ -23,6 +23,7 @@
   // foot, a running agent takes steering and can be stopped; a named agent that waits reads steering at its next turn.
   let { run, node, now, operate, onclose }: { run: Workflow2Run; node: Workflow2Node; now: number; operate: boolean; onclose: () => void } = $props();
 
+  const source = $derived({ key: node.key, from: { kind: "session" as const, session: run.session }, at: node.started ?? run.started });
   let detail = $state<Workflow2NodeResponse>();
   let detailFailed = $state(false);
   // A fresh drawer per node. Progress events update the header, not the prompt. Don't let a slow
@@ -78,7 +79,7 @@
 </script>
 
 {#snippet said(item: TranscriptItem, chunks: Record<string, string>, load: (item: TranscriptItem, part: TranscriptPart) => Promise<void>)}
-  <Markdown rhythm="thread" text={chunks[item.id + "/text"] ?? item.text ?? ""} />
+  <Markdown rhythm="thread" {source} text={chunks[item.id + "/text"] ?? item.text ?? ""} />
   {#if item.more && chunks[item.id + "/text"] === undefined}
     <button class="more" onclick={() => void load(item, "text").catch(() => { loadFailed[item.id] = true; })}>{loadFailed[item.id] ? "Text did not load. Try again" : "Show all"}</button>
   {/if}
@@ -132,7 +133,7 @@
             {#if prompt || detail?.detail}
               <div class="bubble prompt">
                 <div class="who">Prompt</div>
-                <CollapsibleBody>{#if prompt}{@render said(prompt, chunks, load)}{:else}<Markdown rhythm="thread" text={detail?.detail ?? ""} />{/if}</CollapsibleBody>
+                <CollapsibleBody>{#if prompt}{@render said(prompt, chunks, load)}{:else}<Markdown rhythm="thread" {source} text={detail?.detail ?? ""} />{/if}</CollapsibleBody>
               </div>
             {/if}
             {@const media = conversationMedia(items.flatMap(item => item.image ? [readMedia(run.session, item.turn, item.at, titleOf(item).full, item.image)] : []))}
@@ -150,12 +151,12 @@
               {:else if group.item.kind === "too_large"}<p class="muted">This item is too large to show.</p>{/if}
             {/each}
             {#if mediaIndex !== undefined && media[mediaIndex]}<MediaViewer items={media} initial={mediaIndex} name={() => node.label} root={() => false} room={run.room} loadVisual={async () => []} onclose={() => mediaIndex = undefined} />{/if}
-            {#if fallback}<Markdown rhythm="thread" text={fallback} />{/if}
+            {#if fallback}<Markdown rhythm="thread" {source} text={fallback} />{/if}
             {#if result && "json" in result}<section><h3>Result</h3><PostData value={result.json} /></section>{/if}
             {@render failure()}
             {@const receipt = sent}
             {#if receipt && !items.some(item => item.kind === "steer" && (item.text === receipt.text || item.text?.includes(`Your parent adds: ${receipt.text}`)))}
-              <div class="bubble" role="status"><div class="who">{receipt.queued ? "Queued for next turn" : "Sent"}</div><Markdown rhythm="thread" text={receipt.text} /></div>
+              <div class="bubble" role="status"><div class="who">{receipt.queued ? "Queued for next turn" : "Sent"}</div><Markdown rhythm="thread" {source} text={receipt.text} /></div>
             {/if}
             {#if node.state === "queued"}<p class="muted">Waiting for a free agent slot.</p>
             {:else if running && !items.some(item => timelineItemRunning(item, false))}<p class="muted">{node.started ? workingLine(node.started, now) : "Working…"}</p>

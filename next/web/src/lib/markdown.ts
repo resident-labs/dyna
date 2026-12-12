@@ -1,6 +1,7 @@
 import { Marked, type Token, type TokenizerAndRendererExtension, type Tokens } from "marked";
 import { mentionName, mentionStart } from "./mentions.ts";
-import { sharedURL, sharedPaths } from "./shared.ts";
+import { sharedURL } from "./shared.ts";
+import { sharedPaths, sharedPathToken } from "./files/links.ts";
 
 // A candidate @name passes through parsing and sanitizing as text between two Unicode noncharacters. Parse removes those
 // from the source, so no author can write one. Parsing knows no room and its result is cached by text, so showMentions
@@ -23,7 +24,7 @@ const mention: TokenizerAndRendererExtension = {
 // An image without a web address keeps its label as plain text. An image inside a link, at any depth, becomes its
 // label, so the link does not nest another link.
 const markdown = new Marked({
-  extensions: [mention],
+  extensions: [mention, sharedPathToken],
   walkTokens(token) {
     if (token.type === "link" && token.tokens) token.tokens = labelImages(token.tokens);
   },
@@ -109,7 +110,7 @@ export function showTextLinks(html: string, { room, references }: { room?: strin
     if (node.parentElement?.closest("pre, a, script, style")) continue;
     const text = node.data;
     const matches: TextLink[] = [
-      ...(room ? sharedPaths(text).map(match => ({ ...match, href: sharedURL(room, match.path) })) : []),
+      ...(room ? sharedPaths(text, node.parentElement?.tagName === "CODE").map(match => ({ ...match, href: sharedURL(room, match.path) })) : []),
       ...(linkReferences ? githubReferences(text) : []),
     ].sort((a, b) => a.start - b.start);
     if (!matches.length) continue;
@@ -121,7 +122,7 @@ export function showTextLinks(html: string, { room, references }: { room?: strin
       const link = document.createElement("a");
       link.textContent = match.text;
       link.href = match.href;
-      if (match.path) link.dataset.sharedPath = match.path;
+      if (match.path !== undefined) link.dataset.sharedPath = match.path;
       else { link.target = "_blank"; link.rel = "noopener noreferrer"; }
       replacement.append(link);
       end = match.start + match.text.length;

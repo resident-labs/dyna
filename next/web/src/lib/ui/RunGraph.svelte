@@ -146,12 +146,13 @@
   // The open node is in the address, so Back closes it and a link keeps it.
   const nodeIn = () => new URLSearchParams(location.search).get("node") ?? undefined;
   let open = $state(nodeIn());
-  let pushed = false;
   let selected = $derived(open ? byKey.get(open) : undefined);
   function select(key: string) {
     if (key === open) return;
     const url = `${location.pathname}?node=${encodeURIComponent(key)}`;
-    if (open) history.replaceState(history.state, "", url); else { history.pushState(history.state, "", url); pushed = true; }
+    // The entry outlives the graph when Show in folder opens the room over it.
+    if (open) history.replaceState(history.state, "", url);
+    else history.pushState({ ...history.state, nodeBack: true }, "", url);
     open = key;
     reveal(key);
   }
@@ -167,8 +168,7 @@
   }
   function deselect() {
     const key = open;
-    if (pushed) history.back(); else history.replaceState(history.state, "", location.pathname);
-    pushed = false;
+    if (history.state?.nodeBack) history.back(); else history.replaceState(history.state, "", location.pathname);
     open = undefined;
     void tick().then(() => viewport?.querySelector<HTMLElement>(`[data-key="${CSS.escape(key ?? "")}"]`)?.focus());
   }
@@ -220,7 +220,7 @@
   const edgePath = (e: { x1: number; y1: number; x2: number; y2: number }) => { const d = Math.max(24, (e.x2 - e.x1) / 2); return `M${e.x1} ${e.y1}C${e.x1 + d} ${e.y1} ${e.x2 - d} ${e.y2} ${e.x2} ${e.y2}`; };
 </script>
 
-<svelte:window onpopstate={() => { open = nodeIn(); pushed = false; }} />
+<svelte:window onpopstate={() => open = nodeIn()} />
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions (the dialog takes the graph's keys) -->
 <div class="graph" role="dialog" aria-modal="true" aria-label={info ? `Workflow ${info.name}` : "Workflow"} tabindex="-1" bind:this={root} onkeydown={keys}>
