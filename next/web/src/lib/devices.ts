@@ -5,7 +5,7 @@ export const scopes: readonly { scope: Scope; label: string; about: string }[] =
   { scope: "read", label: "Read", about: "See rooms, transcripts and sessions." },
   { scope: "operate", label: "Operate", about: "Post, answer, stop work and steer sessions." },
   { scope: "files", label: "Files", about: "Read workspace files and browse paths." },
-  { scope: "terminal", label: "Terminal", about: "Open a shell and type into it." },
+  { scope: "terminal", label: "Terminal", about: "Use a shell and edit workflow scripts." },
   { scope: "computers", label: "Computers", about: "Watch computers and control their screens." },
   { scope: "admin", label: "Admin", about: "Change settings and pair or revoke devices." },
 ];

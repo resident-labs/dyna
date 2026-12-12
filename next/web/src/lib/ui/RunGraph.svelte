@@ -12,6 +12,7 @@
   import PostData from "./PostData.svelte";
   import RunNode from "./RunNode.svelte";
   import StatusPill from "./StatusPill.svelte";
+  import WorkflowEditor from "./WorkflowEditor.svelte";
   import WorkingDot from "./WorkingDot.svelte";
 
   // A run as a full-screen graph over the app, at /r/<room>/w/<run>: phases are columns and lanes are rows (graph-layout.ts), drawn
@@ -20,7 +21,7 @@
   // following a growing run until the viewer moves it.
   // The header says how the run stands, with Stop; an inbox run has a Send box, and an ended run its result. A node opens its
   // drawer, which the address keeps (?node=), so Back closes it first.
-  let { store, run: id, operate, onclose, clock = Date.now }: { store: RoomStore; run: string; operate: boolean; onclose: () => void; clock?: () => number } = $props();
+  let { store, run: id, operate, terminal, onclose, clock = Date.now }: { store: RoomStore; run: string; operate: boolean; terminal: boolean; onclose: () => void; clock?: () => number } = $props();
 
   let nodes = $state<Workflow2Node[]>([]);
   let items = $state<Workflow2Item[]>([]);
@@ -29,13 +30,17 @@
   let shown = $state(ITEMS_SHOWN);
   // The live summary from workflow.changed, else the last read; only a read carries the result.
   let info = $derived(store.runs.get(id) ?? read);
-  let result = $derived(read && !live(read) ? read.result : undefined);
+  let applied = $state(0);
+  let current = $derived(Math.max(applied, info?.version ?? 0));
+  let result = $derived(read && read.version === current && !live(read) ? read.result : undefined);
   let reading = false, again = false;
   async function load() {
     if (reading) { again = true; return; }
     reading = true;
     try {
       const status = await call("workflow.status", { run: id, items: shown });
+      // A status read started before Apply or a newer stream event can finish after it.
+      if (read && status.run.version < current) return;
       nodes = status.nodes ?? []; items = status.items ?? []; read = status.run; failed = false;
       store.noteRun(status.run);
     } catch { failed = true; }
@@ -45,9 +50,11 @@
     void load();
     return store.watchGraph(id, { name: () => info?.name, node: node => { if (node) nodes = applyNode(nodes, node); else void load(); }, item: item => { items = applyItem(items, item); } });
   });
-  // A run that ends reads once more, for its result and its last rows.
-  let ended = $derived(!!info && !live(info));
-  $effect(() => { if (ended && untrack(() => read && live(read))) void load(); });
+  // Read the last rows and result on end, and replace them promptly on a new version, even if it already ended.
+  let missing = $derived(info && read && (info.version > read.version || (!live(info) && live(read))) ? info.version : undefined);
+  $effect(() => { if (missing) void load(); });
+  let editing = $state(false);
+  let editButton: HTMLButtonElement | undefined = $state();
 
   // Everything that counts up shares one second. Node events carry the progress, so a live run reads again only every 30 s as
   // a backstop, and once after the stream reconnects; never two reads at once.
@@ -229,15 +236,22 @@
     {#if info && words}
       <div class="title">
         <div class="name"><h1 title={info.name}>{info.name}</h1>
-          {#if info.state === "running"}<WorkingDot /><span class="state working">Running</span>{:else if words.tone}<StatusPill tone={words.tone} label={words.word} />{:else}<span class="state">{words.word}{info.inbox && info.state === "idle" ? " · inbox empty" : ""}</span>{/if}</div>
+          {#if info.state === "running"}<span class="state working"><WorkingDot />Running</span>{:else if words.tone}<StatusPill tone={words.tone} label={words.word} />{:else}<span class="state">{words.word}{info.inbox && info.state === "idle" ? " · inbox empty" : ""}</span>{/if}</div>
         {#if info.status || info.description}<p class="line" class:said={!!info.status} title={info.status || info.description}>{info.status || info.description}</p>{/if}
       </div>
       <p class="facts">{#if info.inbox && info.waiting}<span>{info.waiting} waiting</span>{/if}{#each counts as part (part)}<span class:failed={part.endsWith(" failed")}>{part}</span>{/each}
         {#if tokens(info.usage)}<span title={tokenDetail(info.usage)}>{tokens(info.usage)} tokens</span>{/if}<span title="Elapsed">{span(info.started, info.ended, now)}</span></p>
+      {#if terminal}<button type="button" class="btn edit" bind:this={editButton} onclick={() => editing = true}><Icon name="edit" />Edit script</button>{/if}
       {#if operate && live(info)}<button type="button" class="btn stop" disabled={stopping} onclick={stop}><Icon name="stop" size={14} />{stopping ? "Stopping…" : "Stop"}</button>{/if}
     {:else}<div class="title"><h1>{failed ? "Workflow" : ""}</h1></div>{/if}
   </header>
 
+  {#if terminal && editing && info}
+    <WorkflowEditor run={info} opener={editButton} onclose={() => editing = false} onapply={version => { applied = version; showResult = false; void load(); }} />
+  {/if}
+  {#if failed && read && read.version < current}
+    <div class="sub"><p class="problem" role="alert">The updated run did not load. <button type="button" class="retry" onclick={() => void load()}>Try again</button></p></div>
+  {/if}
   {#if info && ((info.inbox && live(info) && operate) || outcome || problem)}
     <div class="sub">
       {#if info.inbox && live(info) && operate}
@@ -316,15 +330,24 @@
   .name { display: flex; align-items: center; gap: 8px; min-width: 0; }
   h1 { min-width: 0; margin: 0; overflow: hidden; font-size: 16px; font-weight: 600; line-height: 1.3; text-overflow: ellipsis; white-space: nowrap; }
   .state { flex: none; color: var(--muted); font-size: 12.5px; font-weight: 500; }
-  .state.working { color: var(--success); }
+  .state.working { display: inline-flex; align-items: center; gap: 6px; color: var(--success); }
   .line { margin: 0; overflow: hidden; color: var(--muted); font-size: 12.5px; line-height: 1.4; text-overflow: ellipsis; white-space: nowrap; }
   .line.said { color: var(--text); opacity: 0.85; }
   .facts { flex: none; display: flex; gap: 12px; margin: 0; color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .stop { gap: 6px; }
+  .edit, .stop { gap: 6px; }
   .stop :global(svg) { fill: currentColor; }
   .facts .failed { color: var(--danger); }
   /* A narrow header wraps its facts onto a line of their own. */
-  @media (max-width: 760px) { .top { flex-wrap: wrap; } .title { flex-basis: calc(100% - 140px); } .facts { order: 3; flex-basis: 100%; flex-wrap: wrap; gap: 2px 12px; padding: 0 0 4px 44px; } }
+  @media (max-width: 960px) {
+    .top { flex-wrap: wrap; gap: 8px; }
+    .title { flex-basis: 0; }
+    .facts { order: 3; flex-basis: 100%; flex-wrap: wrap; gap: 2px 12px; padding: 0 0 4px 40px; }
+    .btn { padding-inline: 8px; min-height: 36px; }
+  }
+  @media (max-width: 520px) {
+    .edit :global(svg), .stop :global(svg) { display: none; }
+    .name { flex-wrap: wrap; gap: 1px 6px; }
+  }
   .sub { flex: none; display: flex; flex-direction: column; gap: 8px; padding: 8px 16px; border-bottom: 1px solid var(--line); }
   .send { display: flex; align-items: center; gap: 8px; max-width: 760px; color: var(--muted); }
   .send input { flex: 1; min-width: 0; height: 32px; padding: 0 10px; border: 1px solid var(--firm); border-radius: 6px; background: var(--raised); color: var(--text); font: inherit; font-size: 13.5px; }

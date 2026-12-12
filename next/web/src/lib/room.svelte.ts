@@ -306,7 +306,7 @@ export class RoomStore {
   // reopened with --continue has a higher version and always does.
   noteRun(run: Workflow2Run): void {
     const stored = this.runs.get(run.run);
-    if (stored && run.version === stored.version && !live(stored) && live(run)) return;
+    if (stored && (run.version < stored.version || (run.version === stored.version && !live(stored) && live(run)))) return;
     this.runs.set(run.run, run);
   }
 
@@ -360,7 +360,7 @@ export class RoomStore {
       return;
     }
     // Workflow rows replace what they name, so they apply whatever their seq, and never reach a window.
-    if (event.type === "workflow.changed") { this.runs.set(event.body.run.run, event.body.run); return; }
+    if (event.type === "workflow.changed") { this.noteRun(event.body.run); return; }
     if (event.type === "workflow.node") { this.graphs.get(event.body.node.run)?.node(event.body.node); return; }
     if (event.type === "workflow.item") { for (const graph of this.graphs.values()) if (graph.name() === event.body.item.name) graph.item(event.body.item); return; }
     if (event.seq <= this.head) return;
