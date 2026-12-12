@@ -21,7 +21,7 @@
   let loading = $state(true), failed = $state(false), saveFailed = $state(false), saving = $state(false);
   let mobile = $state<"edit" | "changes">("edit");
   let search = $state("");
-  let editor: HTMLTextAreaElement, finder: HTMLInputElement;
+  let editor: HTMLTextAreaElement | undefined = $state(), finder: HTMLInputElement | undefined = $state();
   let generation = 0;
   const prefixOf = (which: Scope) => `dyna.instructions.${which === "room" ? room : "global"}.`;
   const prefix = () => prefixOf(selected ?? "global");
@@ -135,6 +135,7 @@
   }
   async function jump(line: number) {
     mobile = "edit"; await tick();
+    if (!editor) return;
     const offset = draft.split("\n").slice(0, line - 1).reduce((sum, part) => sum + part.length + 1, 0);
     editor.focus(); editor.setSelectionRange(offset, offset);
     editor.scrollTop = Math.max(0, (line - 3) * 20);
