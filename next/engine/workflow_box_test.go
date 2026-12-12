@@ -210,13 +210,9 @@ func (r crewRepos) Seed(ctx context.Context, session contract.SessionID, host co
 	return repos, "", err
 }
 
-func (crewRepos) DefaultBranch(context.Context, contract.RepoName, bool) (string, error) {
-	return "main", nil
-}
-
-func (r crewRepos) Ref(ctx context.Context, _ contract.RepoName, ref string) (string, error) {
-	out, err := exec.CommandContext(ctx, "git", "-C", r.origin, "rev-parse", ref).Output()
-	return strings.TrimSpace(string(out)), err
+func (r crewRepos) RemoteBranch(ctx context.Context, _ contract.RepoName, branch string) (bool, string, error) {
+	out, err := exec.CommandContext(ctx, "git", "-C", r.origin, "for-each-ref", "--format=%(refname)", "refs/heads/"+branch).Output()
+	return strings.TrimSpace(string(out)) == "refs/heads/"+branch, "main", err
 }
 
 func (crewRepos) DeleteArchiveRef(context.Context, contract.RepoName, string, string) error {
@@ -352,7 +348,7 @@ func (c *realCrew) addRepo(server *api.API, root string, files map[string]string
 		c.t.Fatal(err)
 	}
 	server.SetGitRoute(func(caller api.Caller) http.Handler {
-		return enginegit.Handler(upstream, http.DefaultTransport, "test-token", caller.Principal.Session, caller.Room, c.s.store, c.s.repos.DefaultBranch)
+		return enginegit.Handler(upstream, http.DefaultTransport, "test-token", caller.Principal.Session, caller.Room, c.s.store, defaultMain)
 	})
 	if err := c.s.store.AddRoomRepo(c.ctx, c.room, "owner/repo", true); err != nil {
 		c.t.Fatal(err)

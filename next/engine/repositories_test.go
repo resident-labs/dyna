@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 
 	"github.com/resident-labs/dyna/contract"
@@ -9,8 +10,8 @@ import (
 type fakeRepos struct {
 	prepared bool
 	err      error
-	calls    int
-	commits  map[contract.RepoName]string
+	missing  bool
+	base     string
 	size     contract.BoxSizeName
 	deleted  string
 	stale    string // the notice Seed returns
@@ -26,16 +27,12 @@ func (r *fakeRepos) DeleteArchiveRef(_ context.Context, _ contract.RepoName, ref
 	return r.err
 }
 
-func (*fakeRepos) DefaultBranch(context.Context, contract.RepoName, bool) (string, error) {
+func defaultMain(context.Context, contract.RepoName, bool) (string, error) {
 	return "main", nil
 }
 
-func (r *fakeRepos) Ref(_ context.Context, repo contract.RepoName, _ string) (string, error) {
-	r.calls++
-	if hash := r.commits[repo]; hash != "" {
-		return hash, r.err
-	}
-	return "abc", r.err
+func (r *fakeRepos) RemoteBranch(context.Context, contract.RepoName, string) (bool, string, error) {
+	return !r.missing, cmp.Or(r.base, "main"), r.err
 }
 
 func (r *fakeRepos) Get(_ context.Context, _ contract.SessionID, _ contract.HostName, fetch bool) ([]contract.BoxRepo, error) {

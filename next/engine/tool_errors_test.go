@@ -71,15 +71,20 @@ func TestPrOpenNamesTheMissingBranch(t *testing.T) {
 	if _, err := s.store.ClaimBranch(ctx, record.Repo, session, "pr-worker", nil, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	s.SetRepositories(&fakeRepos{err: errors.New("no such ref")})
+	s.SetRepositories(&fakeRepos{missing: true})
 	_, problem := s.OpSubmit(ctx, sessionCaller(session), contract.OpSubmitRequest{Operation: contract.Operation{Room: record.Room, Kind: "pr.open", Args: contract.PrOpenArgs{Title: "Trial", Base: "main"}}})
-	want := "invalid operation: branch pr-worker not found on owner/repo; head defaulted to it; set head if you pushed another branch; wait for the push to succeed before opening the PR"
+	want := "invalid operation: branch pr-worker not found on owner/repo; head defaulted to it; set head to name another branch; wait for the push to succeed before opening the PR"
 	if problem == nil || problem.Code != contract.ErrInvalid || problem.Message != want {
 		t.Fatalf("%+v", problem)
 	}
 	_, problem = s.OpSubmit(ctx, sessionCaller(session), contract.OpSubmitRequest{Operation: contract.Operation{Room: record.Room, Kind: "pr.open", Args: contract.PrOpenArgs{Title: "Trial", Base: "main", Head: "pr-worker-docs"}}})
 	if want := "invalid operation: branch pr-worker-docs not found on owner/repo; wait for the push to succeed before opening the PR"; problem == nil || problem.Code != contract.ErrInvalid || problem.Message != want {
 		t.Fatalf("explicit head: %+v", problem)
+	}
+	s.SetRepositories(&fakeRepos{err: errors.New("private upstream detail")})
+	_, problem = s.OpSubmit(ctx, sessionCaller(session), contract.OpSubmitRequest{Operation: contract.Operation{Room: record.Room, Kind: "pr.open", Args: contract.PrOpenArgs{Title: "Trial", Base: "main"}}})
+	if want := "invalid operation: cannot read remote branches on owner/repo to verify head pr-worker"; problem == nil || problem.Code != contract.ErrInvalid || problem.Message != want {
+		t.Fatalf("remote failure: %+v", problem)
 	}
 	_, problem = s.OpSubmit(ctx, sessionCaller(session), contract.OpSubmitRequest{Operation: contract.Operation{Room: record.Room, Kind: "pr.open", Args: contract.PrOpenArgs{Title: "Trial"}}})
 	if want := "invalid operation: base is required, such as main"; problem == nil || problem.Code != contract.ErrInvalid || problem.Message != want {
