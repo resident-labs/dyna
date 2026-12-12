@@ -1,6 +1,6 @@
 <!-- Ported from T3 Code (apps/web/src/components/chat/WorkLog.tsx), MIT License, Copyright (c) 2026 T3 Tools Inc. See next/third_party/t3code/LICENSE. -->
 <script lang="ts">
-  import { onMount, untrack } from "svelte";
+  import { untrack } from "svelte";
   import type { ActivityKind, ToolFinished, TranscriptItem, TranscriptPart } from "../contract.gen.ts";
   import { activeVerb, elapsed, stepTime, titleOf, toolPart, type StepKind } from "../steps.ts";
   import { formatTimelineDuration, summarizeWork, timelineItemRunning, withFinished, workingLine, workLayout } from "../timeline.ts";
@@ -82,8 +82,6 @@
     observer.observe(node);
     return () => observer.disconnect();
   };
-  // A live turn shows its work without a click, so its older items load now.
-  onMount(() => { if (!ended) onopen(); });
 </script>
 
 {#snippet thought(item: TranscriptItem, whole: boolean)}

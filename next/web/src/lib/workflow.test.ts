@@ -98,7 +98,6 @@ test("today's run, node and item rows decode with seq 0 and add no row to a conv
   assert.deepEqual(feedRows([{ ...changed, seq: 1 }, { ...moved, seq: 2 }], { kind: "feed" }).filter(row => row.kind !== "day"), []);
 });
 
-
 test("an agent thread uses its real first input and keeps posts readable without repeating the final", () => {
   const prompt: TranscriptItem = { id: "ask", kind: "steer", text: "Check it. Your parent adds: read notes", turn: "a", at: "" };
   const steer: TranscriptItem = { ...prompt, id: "later", index: 5, text: "More context" };
@@ -115,4 +114,17 @@ test("an agent thread uses its real first input and keeps posts readable without
   const clipped = agentConversation([{ ...text, more: true }], "Looks good to me");
   assert.equal(clipped.messages[0].text, "Looks good to me");
   assert.equal(clipped.fallback, undefined);
+});
+
+
+test("a final joined across a steer is only a fallback if some answer is missing or out of order", () => {
+  const first: TranscriptItem = { id: "1", kind: "text", text: "First reply", turn: "a", at: "" };
+  const steer: TranscriptItem = { ...first, id: "2", kind: "steer", text: "Second question" };
+  const second: TranscriptItem = { ...first, id: "3", text: "Second reply" };
+  const reply = "First reply\n\nSecond reply";
+  assert.equal(agentConversation([first, steer, second], reply).fallback, undefined);
+  assert.equal(agentConversation([first, steer, { ...first, text: "Working on it" }, second], reply).fallback, undefined);
+  assert.equal(agentConversation([first, steer], reply).fallback, reply);
+  assert.equal(agentConversation([steer, second], reply).fallback, reply);
+  assert.equal(agentConversation([second, steer, first], reply).fallback, reply);
 });

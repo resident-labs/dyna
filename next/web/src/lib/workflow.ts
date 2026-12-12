@@ -124,5 +124,15 @@ export function agentConversation(items: TranscriptItem[], reply?: string) {
     const post: TranscriptItem = { id: "post:" + item.id, turn: item.turn, kind: "post", at: item.at, text: args.text };
     return { ...item, posts: [post] };
   });
-  return { prompt, messages, fallback: reply && reply.trim() !== messages.findLast(item => item.kind === "text")?.text?.trim() ? reply : undefined };
+  // Pi joins the answers before and after a steer with a blank line. Match whole text
+  // blocks in order, skipping tool narration. A missing block keeps the complete fallback.
+  let remaining = reply?.trim();
+  for (let i = messages.length - 1; remaining && i >= 0; i--) {
+    const item = messages[i];
+    const text = item.kind === "text" && item.text?.trim();
+    if (!text) continue;
+    if (remaining === text) remaining = "";
+    else if (remaining.endsWith("\n" + text)) remaining = remaining.slice(0, -text.length).trimEnd();
+  }
+  return { prompt, messages, fallback: remaining ? reply : undefined };
 }
