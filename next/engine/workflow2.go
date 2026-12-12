@@ -244,7 +244,7 @@ func (s *Service) publishWorkflow2Item(room contract.RoomID, item contract.Workf
 
 // publishLive sends a live-only event: never stored, delivered to nobody, like workflow.step_changed.
 func (s *Service) publishLive(room contract.RoomID, body contract.EventBody) {
-	event, err := s.event(room, contract.Principal{Kind: contract.PrincipalEngine}, body)
+	event, err := s.engineEvent(room, body)
 	if err != nil {
 		slog.Warn("workflow event", "type", body.EventType(), "err", err)
 		return

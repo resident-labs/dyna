@@ -7,6 +7,6 @@
 // goal_api.go resolves the caller and checks the request. The store applies
 // the tree rules and records the events in the same transaction in store/goals.go.
 //
-// Events from a request use the caller's identity. Background work such as
-// the check-in pass in checkin.go uses engineEvent for the engine's own events.
+// GoalItem uses event to attribute the change to its caller. For events the
+// engine sends itself, such as notices from checkin.go, use engineEvent.
 package engine

@@ -271,7 +271,7 @@ func (s *Service) SetLayout(layout box.Layout) {
 }
 
 func (s *Service) transition(ctx context.Context, room contract.RoomID, b box.Box, state contract.BoxState, reason string, cause contract.FailureCause) (box.Box, error) {
-	event, err := s.event(room, contract.Principal{Kind: contract.PrincipalEngine}, contract.BoxChanged{Cause: cause})
+	event, err := s.engineEvent(room, contract.BoxChanged{Cause: cause})
 	if err != nil {
 		return box.Box{}, err
 	}

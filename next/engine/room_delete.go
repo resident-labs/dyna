@@ -174,7 +174,7 @@ func (s *Service) RemoveRoomData(room contract.RoomID) error {
 
 // RoomDeleted tells the owner's stream that the room is gone. No row can hold this event, so it goes out live.
 func (s *Service) RoomDeleted(room contract.RoomID) {
-	event, err := s.event(room, contract.Principal{Kind: contract.PrincipalEngine}, contract.RoomDeleted{})
+	event, err := s.engineEvent(room, contract.RoomDeleted{})
 	if err == nil {
 		s.live.Publish(room, event, true)
 	}

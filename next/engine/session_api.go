@@ -195,7 +195,7 @@ func (s *Service) startSession(ctx context.Context, caller contract.Principal, r
 			return contract.SessionStartResponse{}, composeProblem(err)
 		}
 	}
-	initial, err := s.event(req.Room, contract.Principal{Kind: contract.PrincipalEngine}, contract.BoxChanged{Box: session.Box, Session: session.ID, To: contract.BoxPending})
+	initial, err := s.engineEvent(req.Room, contract.BoxChanged{Box: session.Box, Session: session.ID, To: contract.BoxPending})
 	if err != nil {
 		return contract.SessionStartResponse{}, failure(err)
 	}
@@ -552,7 +552,7 @@ func (s *Service) SessionRestart(ctx context.Context, caller contract.Principal,
 	if err != nil {
 		return contract.SessionRestartResponse{}, failure(err)
 	}
-	notice, err := s.event(session.Room, contract.Principal{Kind: contract.PrincipalEngine}, contract.SessionRestarted{Session: session.ID})
+	notice, err := s.engineEvent(session.Room, contract.SessionRestarted{Session: session.ID})
 	if err != nil {
 		return contract.SessionRestartResponse{}, failure(err)
 	}
