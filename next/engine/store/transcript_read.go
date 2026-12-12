@@ -130,9 +130,11 @@ func (s *Store) TranscriptTurnMetadata(ctx context.Context, session contract.Ses
 	return result, nil
 }
 
+// A workflow posts to its own session as that session. It belongs among inputs or steers, not also among sent posts.
 const transcriptPostsQuery = ` FROM events e JOIN turns t ON t.session=? AND t.id=?
 WHERE e.type IN ('post.created','service.sent') AND e.from_kind='session' AND e.from_id=t.session
 AND e.seq>t.started_seq
+AND coalesce(json_extract(CAST(e.body AS TEXT),'$.via.run'),'')=''
 AND NOT EXISTS (SELECT 1 FROM turns n WHERE n.session=t.session AND n.started_seq>t.started_seq AND n.started_seq<=e.seq)
 AND NOT EXISTS (SELECT 1 FROM events ended WHERE ended.room=(SELECT room FROM sessions WHERE id=t.session) AND ended.type='turn.ended' AND ended.from_kind='session' AND ended.from_id=t.session AND json_extract(CAST(ended.body AS TEXT),'$.turn')=t.id AND ended.seq>t.started_seq AND ended.seq<=e.seq)`
 

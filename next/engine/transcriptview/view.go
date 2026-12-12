@@ -119,6 +119,9 @@ func ApplySteer(item *pig.TranscriptItem, event contract.Event, full bool) error
 	}
 	from := event.From
 	item.Event, item.Type, item.Room, item.Seq, item.At, item.From, item.Home, item.Attachments = event.ID, event.Body.EventType(), event.Room, event.Seq, event.Time, &from, home, attachments
+	if post, ok := event.Body.(contract.PostCreated); ok {
+		item.Via = post.Via
+	}
 	item.DataAttachment = dataAttachment
 	item.Data, item.DataRef = Data(postData, attachments, dataAttachment)
 	item.Text, item.More = value, false

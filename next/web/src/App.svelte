@@ -231,10 +231,7 @@
   // The open graph's run, when its room is the one shown.
   let graphRun = $derived.by(() => { const match = graphRoute.exec(path); return room && match && decodeURIComponent(match[1]) === room ? decodeURIComponent(match[2]) : undefined; });
   function openRun(event: MouseEvent, run: string) {
-    if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || !room) return;
-    event.preventDefault();
-    history.pushState({ graphBack: true }, "", graphPath(room, run));
-    follow();
+    if (room) go(event, graphPath(room, run));
   }
   function closeGraph() {
     if (history.state?.graphBack) history.back();
@@ -250,7 +247,8 @@
   function go(event: MouseEvent, href: string) {
     if (event.button || event.metaKey || event.ctrlKey || event.shiftKey) return;
     event.preventDefault();
-    history.pushState(null, "", href);
+    // Strip and message links both open a graph over the current history entry. A direct visit has no such entry.
+    history.pushState(graphRoom(new URL(href, location.href).pathname) ? { graphBack: true } : null, "", href);
     follow();
   }
   let mentioned = $derived(store ? mentionTargets(store.names, store.sessions) : new Map<string, string>());

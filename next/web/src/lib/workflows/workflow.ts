@@ -1,5 +1,5 @@
 import { parsedJson } from "../json.ts";
-import type { TranscriptItem, Usage, Workflow2Item, Workflow2Node, Workflow2NodeState, Workflow2Run, Workflow2State } from "../contract.gen.ts";
+import type { PostCreated, TranscriptItem, Usage, Workflow2Item, Workflow2Node, Workflow2NodeState, Workflow2Run, Workflow2State } from "../contract.gen.ts";
 
 // Workflows as the web shows them: chips in the strip under the composer, a run's graph at /r/<room>/w/<run>, and a node's
 // drawer. Runs live in their owner's box; the room lists them through workflow.list and keeps them current with
@@ -7,6 +7,13 @@ import type { TranscriptItem, Usage, Workflow2Item, Workflow2Node, Workflow2Node
 
 export const graphRoute = /^\/r\/([^/]+)\/w\/([^/]+)\/?$/;
 export const graphPath = (room: string, run: string): string => `/r/${encodeURIComponent(room)}/w/${encodeURIComponent(run)}`;
+
+// A workflow writes to its own session. Labels can repeat across lanes, so link by the full key.
+export function workflowLink(room: string, { source, via }: Pick<PostCreated, "source" | "via">) {
+  if (source || !via?.run) return;
+  const href = graphPath(room, via.run) + (via.node ? `?node=${encodeURIComponent(via.node)}` : "");
+  return { href, name: via.name, label: [via.name, via.label].filter(Boolean).join(" › ") };
+}
 
 // A live run is running, or idle: a persistent run waiting on an empty inbox. Both stay in the strip.
 export const live = (run: Pick<Workflow2Run, "state">): boolean => run.state === "running" || run.state === "idle";

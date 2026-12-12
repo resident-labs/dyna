@@ -1095,6 +1095,7 @@ type PostDataRef struct {
 }
 
 type TranscriptItem struct {
+	Via            *WorkflowVia            `json:"via,omitempty"` // the workflow that sent a steer
 	DataAttachment *int                    `json:"dataAttachment,omitempty"`
 	DataRef        *PostDataRef            `json:"dataRef,omitempty"`
 	Data           JSONData                `json:"data,omitempty"`
@@ -1147,6 +1148,7 @@ type TranscriptPostLocation struct {
 	Seq  int64  `json:"seq"`
 }
 type TranscriptInput struct {
+	Via            *WorkflowVia  `json:"via,omitempty"`
 	DataAttachment *int          `json:"dataAttachment,omitempty"`
 	DataRef        *PostDataRef  `json:"dataRef,omitempty"`
 	Data           JSONData      `json:"data,omitempty"`

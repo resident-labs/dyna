@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import type { Event, TranscriptItem, Workflow2Node, Workflow2Run } from "../contract.gen.ts";
 import { decodeEvent } from "../event.ts";
 import { feedRows } from "../feed.ts";
+import { steerInput } from "../timeline.ts";
 import { notice } from "../notices.ts";
-import { agentConversation, applyItem, applyNode, execResult, exitCode, graphPath, graphRoute, nodeSub, progress, resultOf, shortSpan, stripRuns, tokens } from "./workflow.ts";
+import { agentConversation, applyItem, applyNode, execResult, exitCode, graphPath, graphRoute, nodeSub, progress, resultOf, shortSpan, stripRuns, tokens, workflowLink } from "./workflow.ts";
 
 const usage = { model: "", inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
 const run = (id: string, fields: Partial<Workflow2Run> = {}): Workflow2Run => ({ run: id, room: "r", session: "s", name: id, profiles: ["p"], version: 1, state: "running",
@@ -44,6 +45,22 @@ test("spans read short", () => {
 test("a graph path round-trips through its route", () => {
   const match = graphRoute.exec(graphPath("room 1", "wf_abc"));
   assert.deepEqual([decodeURIComponent(match![1]), match![2]], ["room 1", "wf_abc"]);
+});
+
+test("a steer links to the exact worker, a script to its run, and legacy and cross-room posts to neither", () => {
+  const via = { run: "wf_review", name: "review", label: "Check (mobile)", node: "same-prefix/2+3&4" };
+  const steer = steerInput({ id: "s", turn: "t", kind: "steer", at: "", via });
+  assert.deepEqual(workflowLink("room 1", steer), { href: "/r/room%201/w/wf_review?node=same-prefix%2F2%2B3%264", name: "review", label: "review › Check (mobile)" });
+  assert.equal(workflowLink("r", { via: { run: via.run, name: via.name } })?.href, "/r/r/w/wf_review");
+  assert.equal(workflowLink("r", { via: { run: "", name: "" } }), undefined);
+  assert.equal(workflowLink("r", { via, source: { room: "other", roomName: "Other", sessionName: "root" } }), undefined);
+});
+
+test("consecutive posts from workers with the same label group by node", () => {
+  const home = { kind: "dm", session: "s" } as const;
+  const posts = ["a", "a", "b"].map((node, i): Event => ({ id: String(i), seq: i + 1, at: "2026-12-10T10:00:00Z", from: { kind: "session", session: "s" },
+    type: "post.created", body: { home, text: "hello", via: { run: "wf", name: "review", label: "Check", node } } }));
+  assert.deepEqual(feedRows(posts, home).filter(row => row.kind === "post").map(row => row.first), [true, false, true]);
 });
 
 test("a late running row never undoes an end, and a restarted node replaces it", () => {
