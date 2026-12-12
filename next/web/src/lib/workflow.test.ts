@@ -1,10 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import type { Event, Workflow2Node, Workflow2Run } from "./contract.gen.ts";
+import type { Event, TranscriptItem, Workflow2Node, Workflow2Run } from "./contract.gen.ts";
 import { decodeEvent } from "./event.ts";
 import { feedRows } from "./feed.ts";
 import { notice } from "./notices.ts";
-import { applyItem, applyNode, execResult, exitCode, graphPath, graphRoute, nodeSub, progress, resultOf, shortSpan, stripRuns, tokens } from "./workflow.ts";
+import { agentConversation, applyItem, applyNode, execResult, exitCode, graphPath, graphRoute, nodeSub, progress, resultOf, shortSpan, stripRuns, tokens } from "./workflow.ts";
 
 const usage = { model: "", inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
 const run = (id: string, fields: Partial<Workflow2Run> = {}): Workflow2Run => ({ run: id, room: "r", session: "s", name: id, profiles: ["p"], version: 1, state: "running",
@@ -96,4 +96,23 @@ test("today's run, node and item rows decode with seq 0 and add no row to a conv
   assert.ok(changed && moved);
   assert.equal(decodeEvent({ seq: 0, id: "e", at: "", from: { kind: "engine" }, type: "workflow.ended", body: { run: "wf", session: "crew", name: "sweep", state: "done", failed: 0, usage } }), undefined, "a stored end has a seq");
   assert.deepEqual(feedRows([{ ...changed, seq: 1 }, { ...moved, seq: 2 }], { kind: "feed" }).filter(row => row.kind !== "day"), []);
+});
+
+
+test("an agent thread uses its real first input and keeps posts readable without repeating the final", () => {
+  const prompt: TranscriptItem = { id: "ask", kind: "steer", text: "Check it. Your parent adds: read notes", turn: "a", at: "" };
+  const steer: TranscriptItem = { ...prompt, id: "later", index: 5, text: "More context" };
+  const call: TranscriptItem = { ...prompt, kind: "tool", id: "call", index: 1, tool: "post", arguments: '{"text":"Good so far"}', ended: "done" };
+  const text: TranscriptItem = { ...prompt, id: "reply", index: 6, kind: "text", text: "Looks good" };
+  const turn = agentConversation([prompt, call, steer, text], "Looks good\n");
+  assert.equal(turn.prompt, prompt);
+  assert.equal(turn.messages[0].posts?.[0].text, "Good so far");
+  assert.equal(turn.messages[1], steer);
+  assert.equal(turn.fallback, undefined);
+  assert.equal(agentConversation([steer]).prompt, undefined, "a page may start at a later steer");
+  assert.equal(agentConversation([{ ...call, failed: true }]).messages[0].posts, undefined);
+  assert.equal(agentConversation([text], "Different").fallback, "Different");
+  const clipped = agentConversation([{ ...text, more: true }], "Looks good to me");
+  assert.equal(clipped.messages[0].text, "Looks good to me");
+  assert.equal(clipped.fallback, undefined);
 });

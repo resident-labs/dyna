@@ -132,7 +132,7 @@
           {#if title.kind === "advisor" && name === "output"}
             <AgentRead {session} id={item.id} {running} oncount={count => { agentSteps[item.id] = count; }}>
               {#snippet children(turn, agentChunks, agentLoad)}
-                <div class="agent"><Self items={turn.items ?? []} ended={!running} started={turn.started} {now} chunks={agentChunks} onload={agentLoad} onopen={() => {}} {session} {onmedia} bare /></div>
+                {#if turn?.items?.length}<div class="agent"><Self items={turn.items ?? []} ended={!running} started={turn.started} {now} chunks={agentChunks} onload={agentLoad} onopen={() => {}} {session} {onmedia} bare /></div>{/if}
               {/snippet}
             </AgentRead>
           {/if}

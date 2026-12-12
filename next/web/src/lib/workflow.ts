@@ -1,4 +1,5 @@
-import type { Usage, Workflow2Item, Workflow2Node, Workflow2NodeState, Workflow2Run, Workflow2State } from "./contract.gen.ts";
+import { parsedJson } from "./json.ts";
+import type { TranscriptItem, Usage, Workflow2Item, Workflow2Node, Workflow2NodeState, Workflow2Run, Workflow2State } from "./contract.gen.ts";
 
 // Workflows as the web shows them: chips in the strip under the composer, a run's graph at /r/<room>/w/<run>, and a node's
 // drawer. Runs live in their owner's box; the room lists them through workflow.list and keeps them current with
@@ -106,3 +107,22 @@ export const exitCode = (reason: string | undefined): number | undefined => {
   const match = reason?.match(/exit code (\d+)/);
   return match ? Number(match[1]) : undefined;
 };
+
+// A workflow agent's first input includes the prompt and anything queued for it. A later input can be
+// a steer from either the parent or owner, or a retry instruction. Don't guess who sent it.
+export function agentConversation(items: TranscriptItem[], reply?: string) {
+  const first = items[0];
+  const prompt = first?.kind === "steer" && !first.index ? first : undefined;
+  const last = items.findLast(item => item.kind === "text");
+  const messages = (prompt ? items.slice(1) : items).map(item => {
+    // A final answer also arrives via workflow.node. Use it to complete a clipped preview in place.
+    if (item === last && item.more && item.text && reply?.startsWith(item.text)) return { ...item, text: reply, more: false };
+    // Agents post to their parent through a tool. Keep the actual call (including any paths) inspectable.
+    if (item.kind !== "tool" || item.tool !== "post" || !item.ended || item.failed || item.posts?.length) return item;
+    const args = parsedJson(item.arguments ?? "");
+    if (!args || typeof args !== "object" || Array.isArray(args) || typeof args.text !== "string" || !args.text) return item;
+    const post: TranscriptItem = { id: "post:" + item.id, turn: item.turn, kind: "post", at: item.at, text: args.text };
+    return { ...item, posts: [post] };
+  });
+  return { prompt, messages, fallback: reply && reply.trim() !== messages.findLast(item => item.kind === "text")?.text?.trim() ? reply : undefined };
+}
