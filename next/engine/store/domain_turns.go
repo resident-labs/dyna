@@ -23,7 +23,7 @@ func (s *Store) DeliveryDone(ctx context.Context, session contract.SessionID, se
 
 var ErrTurnConflict = errors.New("turn output differs from the committed result")
 
-func (s *Store) EndTurn(ctx context.Context, session contract.SessionID, output contract.TurnOutputRequest, event contract.Event, also ...func(*sql.Tx) error) error {
+func (s *Store) EndTurn(ctx context.Context, session contract.SessionID, output contract.TurnOutputRequest, event contract.Event) error {
 	err := s.Write(ctx, func(tx *sql.Tx) error {
 		result, err := tx.ExecContext(ctx, "UPDATE turns SET ended_at=?,outcome=?,model=?,input_tokens=?,output_tokens=?,cache_read_tokens=?,cache_write_tokens=?,sections=NULL WHERE id=? AND session=? AND ended_at IS NULL", event.Time.UnixMilli(), output.Outcome, output.Model, output.Usage.InputTokens, output.Usage.OutputTokens, output.Usage.CacheReadTokens, output.Usage.CacheWriteTokens, output.Turn, session)
 		if err != nil {
@@ -133,8 +133,7 @@ func (s *Store) EndTurn(ctx context.Context, session contract.SessionID, output 
 		if err != nil {
 			return err
 		}
-		// A workflow's failure is its result, and running the script again would end the same way.
-		if (output.Outcome == contract.TurnFailed && output.Cause != contract.CauseOutputLimit && output.Cause != contract.CauseWorkflowFailed) || output.Cause == contract.CauseNotStarted {
+		if (output.Outcome == contract.TurnFailed && output.Cause != contract.CauseOutputLimit) || output.Cause == contract.CauseNotStarted {
 			if _, err := tx.ExecContext(ctx, "UPDATE deliveries SET state='pending',turn=NULL,queue=NULL,wake=0 WHERE to_kind=? AND to_id=? AND turn=? AND state IN ('taken','read')", contract.PrincipalSession, session, output.Turn); err != nil {
 				return err
 			}
@@ -169,14 +168,6 @@ func (s *Store) EndTurn(ctx context.Context, session contract.SessionID, output 
 		}
 		body := event.Body.(contract.TurnEnded)
 		replyPosts := room.PostsForReplies(inputs, posts, session)
-		// A crew's posts are its script's and its workers'. None of them answers the run.
-		var crew bool
-		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM workflow_runs WHERE session=?)", session).Scan(&crew); err != nil {
-			return err
-		}
-		if crew {
-			replyPosts = nil
-		}
 		body.Replies = room.FinalReplies(inputs, replyPosts, endIDs)
 		// A channel is one destination; reply to its newest input in this turn.
 		for i := range body.Replies {
@@ -312,18 +303,8 @@ func (s *Store) EndTurn(ctx context.Context, session contract.SessionID, output 
 				return err
 			}
 		}
-		// Empty subscription runs settle their reply debt without waking the parent.
-		silentWorkflow := false
-		if output.Outcome == contract.TurnCompleted && output.Final == "" && len(output.Data) == 0 {
-			if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM workflow_runs WHERE session=? AND sub!='')", session).Scan(&silentWorkflow); err != nil {
-				return err
-			}
-		}
 		emptyFinal := body.Outcome == contract.TurnCompleted && body.Final == "" && len(body.Data) == 0 && body.DataAttachment == nil && len(body.Attachments) == 0
 		for _, reply := range body.Replies {
-			if silentWorkflow {
-				continue
-			}
 			if reply.Reply.Home.Kind == contract.ConversationDiscord {
 				if text := discordText(reply); text != "" {
 					var message string
@@ -364,11 +345,6 @@ func (s *Store) EndTurn(ctx context.Context, session contract.SessionID, output 
 				continue
 			}
 			if err := s.InsertDelivery(ctx, tx, seq, event.Body, d); err != nil {
-				return err
-			}
-		}
-		for _, step := range also {
-			if err := step(tx); err != nil {
 				return err
 			}
 		}

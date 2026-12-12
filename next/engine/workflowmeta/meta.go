@@ -21,7 +21,7 @@ type Meta struct {
 	Repo        contract.RepoName      `json:"repo"`
 	GPU         contract.GPUGiB        `json:"gpu"`
 	Host        contract.HostName      `json:"host"`
-	// Inbox makes a workflows v2 run persistent, fed through its inbox; v1 refuses it.
+	// Inbox makes a workflows v2 run persistent, fed through its inbox.
 	Inbox bool `json:"inbox"`
 }
 

@@ -16,11 +16,85 @@ import (
 	"strings"
 
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/engine/prompt"
 	"github.com/resident-labs/dyna/engine/store"
 	"github.com/resident-labs/dyna/engine/workflowmeta"
 	"github.com/resident-labs/dyna/harness"
 	"github.com/resident-labs/dyna/harness/pig"
 )
+
+const workflowScriptBytes = 1 << 20
+
+func (s *Service) workflowRoom(ctx context.Context, caller contract.Principal, room contract.RoomID) (contract.RoomID, *contract.Error) {
+	if room == "" && caller.Kind == contract.PrincipalSession {
+		session, err := s.store.Session(ctx, caller.Session)
+		if err != nil {
+			return "", failure(err)
+		}
+		room = session.Room
+	}
+	if room == "" {
+		return "", invalid("room is required")
+	}
+	return room, s.roomAccess(ctx, caller, room)
+}
+
+// statusLineRunes bounds a status() line: one line that the web shows whole or nearly.
+const statusLineRunes = 200
+
+// statusLine is a script's status() text as one line.
+func statusLine(text string) string {
+	line := strings.Join(strings.Fields(text), " ")
+	if runes := []rune(line); len(runes) > statusLineRunes {
+		line = string(runes[:statusLineRunes-1]) + "…"
+	}
+	return line
+}
+
+// workflowProfiles reads worker choices, caps and model definitions from one revision. Keep the declared
+// order even if a profile was removed, so a bare agent() call does not silently switch defaults.
+func (s *Service) workflowProfiles(names []contract.ProfileName) ([]contract.WorkflowProfile, []contract.TextOnlyModel) {
+	profiles := make([]contract.WorkflowProfile, 0, len(names))
+	if config, ok := s.profiles.(*ProfileConfig); ok {
+		config.mu.RLock()
+		// An edit replaces these values instead of modifying them in place.
+		entries, models := config.entries, config.textOnly
+		config.mu.RUnlock()
+		for _, name := range names {
+			if p, ok := entries[name]; ok {
+				model := p.modelChoice()
+				profiles = append(profiles, contract.WorkflowProfile{Name: name, Model: model, ModelInstructions: prompt.ModelInstructions(model), CompactTokens: p.CompactTokens, MaxConcurrent: p.MaxConcurrent})
+			} else {
+				profiles = append(profiles, contract.WorkflowProfile{Name: name, Unavailable: true})
+			}
+		}
+		return profiles, slices.Clone(models)
+	}
+	// Read-only resolvers have no edits to serialize.
+	for _, name := range names {
+		profile, err := s.workflowProfile(name)
+		if err != nil {
+			profile = contract.WorkflowProfile{Name: name, Unavailable: true}
+		}
+		profiles = append(profiles, profile)
+	}
+	return profiles, s.profiles.TextOnlyModels()
+}
+
+// workflowProfile is a profile as an agent in a box needs it: its model, compaction trigger and concurrency limit.
+func (s *Service) workflowProfile(name contract.ProfileName) (contract.WorkflowProfile, error) {
+	model, _, err := s.profiles.Model(name)
+	if err != nil {
+		return contract.WorkflowProfile{}, err
+	}
+	profile := contract.WorkflowProfile{Name: name, Model: model, ModelInstructions: prompt.ModelInstructions(model), CompactTokens: s.profiles.CompactionTokens(name)}
+	for _, summary := range s.profiles.List() {
+		if summary.Name == name {
+			profile.MaxConcurrent = summary.MaxConcurrent
+		}
+	}
+	return profile, nil
+}
 
 // Workflows v2 (workflow.*): a run's script runs in the box of the session that started it, its owner, and its agents are the
 // owner's in-box agents. The engine keeps the record: runs, nodes (with agent results as the cache a restarted script reads) and
@@ -47,7 +121,7 @@ func agentSlots(memory int64) int {
 	return int(max(1, (memory-agentSlotReserve)/agentSlotMemory))
 }
 
-// workflow2Meta reads a v2 script's meta: v1's rules, with inbox, and without the box settings a run in its owner's box has no use for.
+// workflow2Meta reads a script’s meta, refusing settings that try to select another box.
 func (s *Service) workflow2Meta(script string) (workflowmeta.Meta, *contract.Error) {
 	if len(script) > workflowScriptBytes {
 		return workflowmeta.Meta{}, invalid("the script is over 1 MiB")
@@ -192,7 +266,7 @@ func (s *Service) publishWorkflow2Item(room contract.RoomID, item contract.Workf
 	s.publishLive(room, contract.Workflow2ItemChanged{Item: item})
 }
 
-// publishLive sends a live-only event: never stored, delivered to nobody, like workflow.step_changed.
+// publishLive sends a live-only event: never stored, delivered to nobody.
 func (s *Service) publishLive(room contract.RoomID, body contract.EventBody) {
 	event, err := s.event(room, contract.Principal{Kind: contract.PrincipalEngine}, body)
 	if err != nil {
@@ -226,7 +300,7 @@ func (s *Service) readWorkflow2(ctx context.Context, id contract.WorkflowRunID) 
 	return run, nil
 }
 
-// managedWorkflow2 applies v1's authority boundary to a live run: the owner (human), the run's owner session and any session above it.
+// managedWorkflow2 checks who manages a live run: the owner (human), the run's owner session and any session above it.
 func (s *Service) managedWorkflow2(ctx context.Context, caller contract.Principal, id contract.WorkflowRunID) (store.Workflow2Run, *contract.Error) {
 	run, problem := s.readWorkflow2(ctx, id)
 	if problem != nil {
@@ -783,7 +857,7 @@ func (s *Service) Workflow2StatusLine(ctx context.Context, caller contract.Princ
 	return response, nil
 }
 
-// Workflow2Ended ends a run whose script returned or threw, and gives the owner its result by v1's output rules: a string is the
+// Workflow2Ended ends a run whose script returned or threw, and gives the owner its result: a string is the
 // reply, another value is data (attached as data.json when large), and what failed is named.
 func (s *Service) Workflow2Ended(ctx context.Context, caller contract.Principal, req contract.Workflow2EndedRequest) (contract.Workflow2EndedResponse, *contract.Error) {
 	var response contract.Workflow2EndedResponse
@@ -821,7 +895,7 @@ func (s *Service) Workflow2Ended(ctx context.Context, caller contract.Principal,
 	return response, nil
 }
 
-// workflow2Output is v1's workflowOutput for a v2 run's end: the post the owner reads.
+// workflow2Output is the post the owner reads when a run ends.
 func workflow2Output(name string, req contract.Workflow2EndedRequest, nodes []contract.Workflow2Node) contract.PostRequest {
 	var failed []string
 	count := 0

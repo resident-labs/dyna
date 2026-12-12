@@ -272,28 +272,3 @@ func TestSubscriptionWakesStayInTheChain(t *testing.T) {
 		}
 	}
 }
-
-// A crew reports only to its parent, the session that started it, by parent, name or ID.
-func TestCrewPostsOnlyToItsStarter(t *testing.T) {
-	w := setupWorkflow(t)
-	var rootName string
-	if err := w.store.Read().QueryRowContext(w.ctx, "SELECT name FROM sessions WHERE id=?", w.root).Scan(&rootName); err != nil {
-		t.Fatal(err)
-	}
-	_, crew := w.start(asSession(w.root), workflowScript)
-	if _, problem := w.SessionStart(w.ctx, w.owner, contract.SessionStartRequest{Room: w.room, Name: "peer", Profile: "fast", Goal: "goal"}); problem != nil {
-		t.Fatal(problem)
-	}
-	for _, mention := range []string{"parent", rootName, string(w.root)} {
-		if _, problem := w.Post(w.ctx, crew, contract.PostRequest{Room: w.room, Text: "report", Mentions: []string{mention}}); problem != nil {
-			t.Fatalf("crew mentions %s: %+v", mention, problem)
-		}
-	}
-	want := "a workflow can message only its parent (" + rootName + ")."
-	for _, mention := range []string{"peer", "siblings"} {
-		_, problem := w.Post(w.ctx, crew, contract.PostRequest{Room: w.room, Text: "report", Mentions: []string{mention}})
-		if problem == nil || problem.Code != contract.ErrForbidden || problem.Message != want {
-			t.Fatalf("crew mentions %s: %+v", mention, problem)
-		}
-	}
-}

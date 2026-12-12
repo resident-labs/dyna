@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine/githubmcp"
 	"github.com/resident-labs/dyna/engine/prs"
 )
@@ -65,26 +64,6 @@ for (const [, id] of runs.matchAll(/"id":\s*(\d+),\s*"name"/g)) {
 }
 await step("log", "mcp__github__get_job_logs", { job_id: job, return_content: true, tail_lines: 15 });
 out.ids = { pr, run, job };
-return JSON.stringify(out);`
-}
-
-// githubIssue is a codemode script that finds an issue with comments by search and reads it and its comments.
-func githubIssue(owner, repo string) string {
-	return `const repo = { owner: "` + owner + `", repo: "` + repo + `" };
-const text = (r) => (r.content ?? []).map((c) => c.text ?? c.resource?.text ?? "").join("\n");
-const out = {};
-const step = async (name, tool, args) => {
-	const r = await tools[tool](args);
-	out[name] = { error: r.isError === true, size: text(r).length, text: text(r).slice(0, 300) };
-	return text(r);
-};
-await step("code", "mcp__github__search_code", { query: "fn main repo:` + owner + `/` + repo + `", perPage: 3, fields: ["path"] });
-const issues = await step("issues", "mcp__github__list_issues", { ...repo, state: "CLOSED", perPage: 20 });
-const numbers = [...issues.matchAll(/"number":\s*(\d+)[^{}]*?"comments":\s*([1-9]\d*)/g)].map((m) => Number(m[1]));
-const number = numbers[0] ?? Number(/"number":\s*(\d+)/.exec(issues)?.[1]);
-await step("issue", "mcp__github__issue_read", { ...repo, method: "get", issue_number: number });
-await step("comments", "mcp__github__issue_read", { ...repo, method: "get_comments", issue_number: number, perPage: 3 });
-out.number = number;
 return JSON.stringify(out);`
 }
 
@@ -168,67 +147,4 @@ func TestGitHubReadsInARealBox(t *testing.T) {
 	if until, low := pulls.Low(); low {
 		t.Logf("the quota is low until %v", until)
 	}
-}
-
-// A crew worker gets the same tools through the same path: a one-worker workflow searches code and reads an issue with its
-// comments.
-func TestGitHubReadsInARealCrew(t *testing.T) {
-	c := newRealCrew(t, nil)
-	owner, repo, _ := liveGitHub(t, c.s)
-	c.upstream.tools["task-gh"] = []crewTool{{"tool_search", jsonOf(t, map[string]string{"query": "github issue comments"})}, {"codemode", jsonOf(t, map[string]string{"code": githubIssue(owner, repo)})}}
-	script := `export const meta = {
-	name: 'github-reads',
-	description: 'One worker reads GitHub',
-	profiles: ['fast'],
-	size: 'medium',
-}
-phase('read')
-const found = await agent('Work on task-gh', { profile: 'fast', label: 'task-gh' })
-return { found }
-`
-	run := c.start(contract.Principal{Kind: contract.PrincipalSession, Session: c.root}, script, "")
-	c.wait("the run's end", func() bool { return c.status(run.Run).Run.State != contract.WorkflowRunning })
-	final := c.status(run.Run)
-	if final.Run.State != contract.WorkflowDone || final.Run.Failed != 0 {
-		t.Fatalf("run %+v", final.Run)
-	}
-	system, messages := c.upstream.lastBody("task-gh")
-	if !strings.Contains(system+messages, "Read-only GitHub through the engine") {
-		t.Fatal("the worker's prompt does not name the github server")
-	}
-	if !strings.Contains(messages, "mcp__github__issue_read") {
-		t.Fatalf("tool_search did not load issue_read: %.2000s", messages)
-	}
-	var history []struct {
-		Content json.RawMessage `json:"content"`
-	}
-	if err := json.Unmarshal([]byte(messages), &history); err != nil {
-		t.Fatal(err)
-	}
-	var blocks []struct {
-		Type    string          `json:"type"`
-		Content json.RawMessage `json:"content"`
-	}
-	if err := json.Unmarshal(history[len(history)-1].Content, &blocks); err != nil {
-		t.Fatal(err)
-	}
-	var last string
-	for _, block := range blocks {
-		var parts []struct {
-			Text string `json:"text"`
-		}
-		if block.Type != "tool_result" {
-			continue
-		}
-		if json.Unmarshal(block.Content, &parts) == nil {
-			for _, part := range parts {
-				last += part.Text
-			}
-		} else {
-			_ = json.Unmarshal(block.Content, &last)
-		}
-	}
-	steps := stepsOf(t, last)
-	checkSteps(t, steps, "code", "issues", "issue", "comments")
-	t.Logf("issue: %s", steps["number"])
 }

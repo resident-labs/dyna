@@ -1,7 +1,6 @@
 package git
 
 import (
-	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -9,20 +8,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
-
-	"github.com/resident-labs/dyna/contract"
 )
-
-func (fakeAccess) ResumedSessions(context.Context, contract.RepoName, contract.SessionID) ([]contract.SessionID, error) {
-	return nil, nil
-}
-
-// resumedAccess is a session whose run resumes the run of ses_0.
-type resumedAccess struct{ fakeAccess }
-
-func (resumedAccess) ResumedSessions(context.Context, contract.RepoName, contract.SessionID) ([]contract.SessionID, error) {
-	return []contract.SessionID{"ses_0"}, nil
-}
 
 func pushTo(t *testing.T, rooms RoomRepositories, branch string) (string, bool) {
 	t.Helper()
@@ -39,38 +25,11 @@ func pushTo(t *testing.T, rooms RoomRepositories, branch string) (string, bool) 
 	return w.Body.String(), forwarded
 }
 
-func TestAResumedSessionPushesTheBranchesOfTheRunItResumes(t *testing.T) {
-	access := resumedAccess{routeAccess()}
-	for _, branch := range []string{"earlier", "earlier-0123456789ab", "earlier-run"} {
-		if report, forwarded := pushTo(t, access, branch); !forwarded {
-			t.Errorf("%s: %q", branch, report)
-		}
-	}
-	for _, branch := range []string{"other-0123456789ab", "earlier/topic", "main"} {
-		if report, forwarded := pushTo(t, access, branch); forwarded || !strings.Contains(report, "ng refs/heads/"+branch) {
-			t.Errorf("%s: forwarded %v, %q", branch, forwarded, report)
-		}
-	}
-	if report, forwarded := pushTo(t, routeAccess(), "earlier-0123456789ab"); forwarded || !strings.Contains(report, "not owned by this session") {
-		t.Errorf("a session that resumes nothing: forwarded %v, %q", forwarded, report)
-	}
-}
-
 func TestARefusedPushSaysTheRule(t *testing.T) {
 	report, _ := pushTo(t, routeAccess(), "earlier-0123456789ab")
-	for _, want := range []string{"not owned by this session", "work,", "work-<topic>", "a workflow run it resumes", "branches shared by open PRs in its parent's team (its own team for root) or by ancestors"} {
+	for _, want := range []string{"not owned by this session", "work,", "work-<topic>", "branches shared by open PRs in its parent's team (its own team for root) or by ancestors"} {
 		if !strings.Contains(report, want) {
 			t.Errorf("the refusal does not say %q: %q", want, report)
-		}
-	}
-}
-
-func TestAResumedSessionPushesAnEarlierRunsBranchWhileThatRunIsLive(t *testing.T) {
-	access := resumedAccess{routeAccess()}
-	access.holders = map[string]contract.SessionID{"earlier": "ses_0", "earlier-0123456789ab": "ses_0"}
-	for _, branch := range []string{"earlier", "earlier-0123456789ab"} {
-		if report, forwarded := pushTo(t, access, branch); !forwarded {
-			t.Errorf("%s: %q", branch, report)
 		}
 	}
 }

@@ -10,7 +10,7 @@ import (
 // Workflows v2's box messages and box methods are known by two names, workflow2.* and workflow.*, while boxes of both builds
 // may be up: the switch to v2 renames them, and a box keeps the binary it started with until it restarts, before or after the
 // engine's deploy (or its revert). So each box message goes under both names, and each box skips the one it does not know
-// (contract.ErrUnknownBoxMessage); the API serves the box methods under both names likewise. Removed with workflows v1.
+// (contract.ErrUnknownBoxMessage); the API serves the box methods under both names likewise. Remove only when every old box has been refreshed.
 
 // twinMessage is a v2 box message under its other name.
 type twinMessage struct{ contract.BoxMessageBody }

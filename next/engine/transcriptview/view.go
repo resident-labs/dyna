@@ -14,14 +14,13 @@ import (
 )
 
 // ApplyWorkerTurn makes a crew's turn read as one worker: its times, and its prompt as what it read. The crew's turn is the
-// script's, so its outcome says nothing about this worker. The run page shows the step's own.
-func ApplyWorkerTurn(t *contract.TranscriptTurn, worker store.WorkerTranscript, started contract.Event) {
-	step := worker.Step
+// script's, so its outcome says nothing about this worker.
+func ApplyWorkerTurn(t *contract.TranscriptTurn, step store.WorkerTranscript, started contract.Event) {
 	t.Started, t.Ended, t.DurationMS, t.Outcome, t.Cause = step.Started, nil, 0, "", ""
 	if !step.Ended.IsZero() {
 		t.Ended, t.DurationMS = &step.Ended, step.Ended.Sub(step.Started).Milliseconds()
 	}
-	t.Inputs = []contract.TranscriptInput{{ID: contract.EventID("step:" + step.Key), At: step.Started, Room: started.Room, Type: contract.PostCreated{}.EventType(), From: contract.Principal{Kind: contract.PrincipalSession, Session: worker.Session}, Text: harness.Mask(worker.Prompt)}}
+	t.Inputs = []contract.TranscriptInput{{ID: contract.EventID("step:" + step.Key), At: step.Started, Room: started.Room, Type: contract.PostCreated{}.EventType(), From: contract.Principal{Kind: contract.PrincipalSession, Session: step.Session}, Text: harness.Mask(step.Prompt)}}
 }
 
 // ApplyAgentTurn makes the parent's turn read as one turn of an in-box agent: its times and outcome, and no inputs, since its prompt

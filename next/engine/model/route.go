@@ -28,7 +28,7 @@ type RouteError struct {
 // socket is the proxy listener; clientKey never leaves the engine. pinnedID is the
 // credential the owner chose for this session, or empty for Automatic. preferredIDs are
 // the credentials the session's room tries first whenever one is usable. Both come from the
-// store, never from the request. Each in-box agent or crew worker that names itself in WorkerHeader keeps an account of its own.
+// store, never from the request. Each in-box agent that names itself in WorkerHeader keeps an account of its own.
 func Handler(socket string, clientKey, sessionID string, allowedModels, eligibleIDs []string, pinnedID string, preferredIDs []string, sent ...func(context.Context) error) http.Handler {
 	return handler(unixClient(socket), clientKey, sessionID, allowedModels, eligibleIDs, pinnedID, preferredIDs, nil, sent...)
 }

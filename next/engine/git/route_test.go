@@ -29,9 +29,9 @@ type claim struct {
 	unavailable map[string]bool
 }
 
-// routeAccess is session ses_1 on branch work, whose run resumes ses_0, which had branch earlier; ses_2 holds work-taken.
+// routeAccess is session ses_1 on branch work; ses_2 holds work-taken.
 func routeAccess() fakeAccess {
-	return fakeAccess{allowed: true, recorded: map[contract.SessionID][]string{"ses_1": {"work"}, "ses_0": {"earlier"}}, holders: map[string]contract.SessionID{"work-taken": "ses_2"}}
+	return fakeAccess{allowed: true, recorded: map[contract.SessionID][]string{"ses_1": {"work"}}, holders: map[string]contract.SessionID{"work-taken": "ses_2"}}
 }
 
 func (a fakeAccess) SessionBranches(_ context.Context, _ contract.RepoName, session contract.SessionID) ([]string, error) {

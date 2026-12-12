@@ -131,9 +131,6 @@ type composeStore struct {
 	boxStore
 }
 
-func (composeStore) PinWorkflowImage(context.Context, contract.SessionID, string) (string, error) {
-	return "", nil
-}
 func (composeStore) Hosts(context.Context) ([]box.Host, error) { return engineHosts("host"), nil }
 
 func (composeStore) Box(_ context.Context, id contract.BoxID) (box.Box, error) {
@@ -272,9 +269,6 @@ type closingStore struct {
 	state contract.BoxState
 }
 
-func (closingStore) PinWorkflowImage(context.Context, contract.SessionID, string) (string, error) {
-	return "", nil
-}
 func (closingStore) Hosts(context.Context) ([]box.Host, error) { return engineHosts("host"), nil }
 
 func (s closingStore) Box(_ context.Context, id contract.BoxID) (box.Box, error) {

@@ -43,7 +43,6 @@ type boxStore interface {
 	OpenRooms(context.Context) ([]contract.RoomID, error)
 	RoomRepos(context.Context, contract.RoomID) ([]contract.RoomRepo, error)
 	ActiveRuns(context.Context) ([]store.HookRun, error)
-	PinWorkflowImage(context.Context, contract.SessionID, string) (string, error)
 }
 
 type Boxes struct {

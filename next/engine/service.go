@@ -301,9 +301,6 @@ func id(prefix string, now time.Time) (string, error) {
 }
 
 func failure(err error) *contract.Error {
-	if errors.Is(err, store.ErrWorkflowRunLimit) {
-		return workflowRefusal(contract.WorkflowSettingMaxRuns, err.Error())
-	}
 	code := contract.ErrUnavailable
 	var held *store.HostHeldError
 	var used *store.PoolInUseError
@@ -311,7 +308,7 @@ func failure(err error) *contract.Error {
 		code = contract.ErrForbidden
 	} else if errors.Is(err, approve.ErrInvalid) {
 		code = contract.ErrInvalid
-	} else if errors.Is(err, approve.ErrConflict) || errors.Is(err, store.ErrWorkflowEnded) {
+	} else if errors.Is(err, approve.ErrConflict) {
 		code = contract.ErrConflict
 	} else if errors.Is(err, store.ErrNotFound) {
 		code = contract.ErrNotFound

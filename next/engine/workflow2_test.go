@@ -53,7 +53,7 @@ func (r *wf2Rig) boxGets() contract.BoxMessageBody {
 	r.t.Helper()
 	select {
 	case message := <-r.channel.Agents():
-		// The same message follows under its other name, for a box of the other build (removed with workflows v1).
+		// The same message follows under its other name, for a box of the other build (until all old boxes have been refreshed).
 		select {
 		case twin := <-r.channel.Agents():
 			if want := twinName(string(message.Body.BoxMessageType())); string(twin.Body.BoxMessageType()) != want {
@@ -213,10 +213,6 @@ func TestWorkflow2MetaRefusesWhatARunInItsOwnersBoxCannotUse(t *testing.T) {
 	}
 	if _, problem := r.s.Workflow2Run(r.ctx, r.owner, contract.Workflow2RunRequest{Script: wf2OneShot, Args: "{"}); problem == nil {
 		t.Error("args that are not JSON started a run")
-	}
-	// v1 refuses meta.inbox, which only v2 has.
-	if _, _, problem := r.s.workflowScript(r.ctx, r.room, wf2Inbox); problem == nil || !strings.Contains(problem.Message, "workflows v2") {
-		t.Errorf("v1 with meta.inbox: %v", problem)
 	}
 }
 

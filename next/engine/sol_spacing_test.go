@@ -40,10 +40,7 @@ func TestSolSpacingUsesTheResolvedModelEverywhere(t *testing.T) {
 			if problem != nil {
 				t.Fatal(problem)
 			}
-			workflow, err := s.boxWorkflow(ctx, store.WorkflowRun{Room: room, Profiles: []contract.ProfileName{"test"}}, 0)
-			if err != nil {
-				t.Fatal(err)
-			}
+			workflow := s.boxWorkflow2(store.Workflow2Run{Room: room, Profiles: []contract.ProfileName{"test"}})
 			turn := nextTurn(t, s, ctx, sid)
 			for name, got := range map[string]string{"hello": hello.ModelInstructions, "turn": turn.ModelInstructions, "workflow": workflow.Profiles[0].ModelInstructions} {
 				if (got != "") != tc.want {

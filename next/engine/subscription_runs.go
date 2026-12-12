@@ -107,7 +107,7 @@ func (s *Service) RunSubscriptions(ctx context.Context) {
 }
 
 func (s *Service) subscriptionPass(ctx context.Context, watch bool) error {
-	failures := []error{s.retireWorkflowsV1(ctx)}
+	var failures []error
 	for {
 		count, err := s.store.DispatchEvents(ctx, dispatchBatch)
 		if err != nil {
@@ -159,14 +159,6 @@ func (s *Service) fireDue(ctx context.Context) error {
 				continue
 			}
 			room = woken.Room
-		}
-		if sub.Workflow != nil {
-			event, err := s.event(sub.Room, engineSender, contract.HookDue{Subscription: sub.ID})
-			if err == nil {
-				err = s.store.QueueScheduledWorkflow(ctx, sub, event)
-			}
-			failures = append(failures, err)
-			continue
 		}
 		if sub.Inbox != "" {
 			event, err := s.event(sub.Room, engineSender, contract.HookDue{Subscription: sub.ID})
