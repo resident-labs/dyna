@@ -270,7 +270,7 @@ func (s *Service) TurnOutput(ctx context.Context, caller contract.Principal, req
 	}
 	if crew && run.State == contract.WorkflowRunning {
 		var ended contract.Event
-		if ended, err = s.engineEvent(session.Room, summary); err == nil {
+		if ended, err = s.event(session.Room, contract.Principal{Kind: contract.PrincipalEngine}, summary); err == nil {
 			err = s.store.EndWorkflowTurn(ctx, session.ID, req, event, run.ID, summary.State, result, ended)
 		}
 	} else {
