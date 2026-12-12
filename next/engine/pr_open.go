@@ -23,7 +23,7 @@ func (s *Service) PrOpen(token string, endpoint *url.URL, transport http.RoundTr
 	return s.accountEntry(token, func(credential string) approve.Entry { return s.prOpen(credential, endpoint, transport) })
 }
 func (s *Service) prOpen(token string, endpoint *url.URL, transport http.RoundTripper) approve.Entry {
-	const handoff = "ask the session that pushed the branch to open the PR"
+	const handoff = "ask a session that can push this branch to open the PR"
 	lookup := func(ctx context.Context, who contract.Principal, input contract.PrOpenArgs) (store.Session, contract.RepoName, string, error) {
 		if who.Kind != contract.PrincipalSession {
 			return store.Session{}, "", "", approve.ErrForbidden

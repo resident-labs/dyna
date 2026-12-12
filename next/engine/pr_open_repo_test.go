@@ -47,7 +47,7 @@ func TestPrOpenHandoffFromBranchlessRoot(t *testing.T) {
 	if err := r.s.store.AddBranch(r.ctx, args.Repo, r.child, "build", time.Unix(1, 0)); err != nil {
 		t.Fatal(err)
 	}
-	check("the session that pushed the branch") // A topic prefix doesn't identify who pushed it.
+	check("a session that can push this branch") // A topic prefix alone does not establish a holder.
 	if err := r.s.store.AddBranch(r.ctx, args.Repo, r.child, args.Head, time.Unix(2, 0)); err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +77,7 @@ func TestPrOpenSkipsHolderThatLostPushAccess(t *testing.T) {
 	}
 	open := r.s.PrOpen(fakegithub.Token, r.github.Endpoint(), http.DefaultTransport)
 	err := open.Check(r.ctx, args, sessionCaller(other.Session))
-	if !errors.Is(err, approve.ErrForbidden) || err.Error() != "forbidden: this session can't push branch build-docs on owner/secondary; ask the session that pushed the branch to open the PR; your recorded branch on owner/repo is build-docs" {
+	if !errors.Is(err, approve.ErrForbidden) || err.Error() != "forbidden: this session can't push branch build-docs on owner/secondary; ask a session that can push this branch to open the PR; your recorded branch on owner/repo is build-docs" {
 		t.Fatalf("conflicting holders: %v", err)
 	}
 }
@@ -101,7 +101,7 @@ func TestPrOpenDoesNotNameAnotherRoomsHolder(t *testing.T) {
 	}
 	open := r.s.PrOpen(fakegithub.Token, r.github.Endpoint(), http.DefaultTransport)
 	err := open.Check(r.ctx, args, sessionCaller(r.root))
-	if !errors.Is(err, approve.ErrForbidden) || err.Error() != "forbidden: this session can't push branch build on owner/repo; ask the session that pushed the branch to open the PR" {
+	if !errors.Is(err, approve.ErrForbidden) || err.Error() != "forbidden: this session can't push branch build on owner/repo; ask a session that can push this branch to open the PR" {
 		t.Fatalf("cross-room holder: %v", err)
 	}
 }

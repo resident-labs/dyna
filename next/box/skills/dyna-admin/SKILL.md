@@ -43,7 +43,7 @@ unless a paragraph below says otherwise. Read again after the change. Rows marke
 | `runs-on: dyna-…` jobs sit queued | `room repo ci owner/repo --on [--max N] [--hosts A,B]` | dyna_room | yours |
 | New boxes wait or go to the wrong host* | `room hosts ROOM --only [POOL,]HOST,…` | none | yours |
 | Boxes wait while hosts have room* | `room limit ROOM --cpus N --mem SIZE` | `room log` | yours |
-| Another session pushed the PR branch | Ask it to open the PR. `set-branch` can't transfer its branch, and changing the room default doesn't change existing sessions. | `session list` | no setting |
+| You can't push the PR branch | Ask a session that can push it to open the PR. `set-branch` can't transfer another session's branch, and changing the room default doesn't change existing sessions. | `session list` | no setting |
 | A session needs a new branch name | `session set-branch SESSION BRANCH` | `session list` | yours |
 | A child needs a host (deploy, GPU) | `hostexec request_grant`, to the child | `host list` | yours |
 | A session needs another account* | `session set-account SESSION ACCOUNT` | none | yours |
