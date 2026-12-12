@@ -2,6 +2,7 @@ package apply
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -42,7 +43,7 @@ func (r *run) addPrune() error {
 			return forget(owned)
 		}}
 	}
-	for _, id := range slices.Sorted(mapKeys(doomed)) {
+	for _, id := range slices.Sorted(maps.Keys(doomed)) {
 		owned := doomed[id]
 		switch folder.Kind(owned.Kind) {
 		case folder.RoleKind:

@@ -5,8 +5,9 @@ package dynamcp
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -123,14 +124,9 @@ func registry() ([]Tool, map[string]map[string]action, error) {
 	for _, a := range tools.BoxActions() {
 		add(a.Tool, a.Name, action{local: a.Handler, request: a.Request, help: a.Help})
 	}
-	var names []string
-	for name := range actions {
-		names = append(names, name)
-	}
-	sort.Strings(names)
 	var result []Tool
-	for _, name := range names {
-		var verbs, help []string
+	for _, name := range slices.Sorted(maps.Keys(actions)) {
+		var help []string
 		metadata, ok := tools.ToolkitFor(name)
 		if !ok {
 			return nil, nil, fmt.Errorf("missing toolkit metadata for %s", name)
@@ -139,10 +135,7 @@ func registry() ([]Tool, map[string]map[string]action, error) {
 		props := map[string]schema{}
 		descriptions := map[string][]string{}
 		takers := map[string][]string{} // the actions that take each property
-		for verb := range actions[name] {
-			verbs = append(verbs, verb)
-		}
-		sort.Strings(verbs)
+		verbs := slices.Sorted(maps.Keys(actions[name]))
 		for _, verb := range verbs {
 			a := actions[name][verb]
 			readOnly = readOnly && a.readOnly

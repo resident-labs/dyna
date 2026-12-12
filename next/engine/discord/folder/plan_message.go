@@ -1,6 +1,7 @@
 package folder
 
 import (
+	"maps"
 	"reflect"
 	"slices"
 )
@@ -8,12 +9,7 @@ import (
 // Live messages are supplied by the ownership record, never by reading history.
 // The filename is the stable record key; ID is the existing Discord message.
 func planMessages(plan *Plan, desired, current Entry) {
-	names := make([]string, 0, len(desired.Messages))
-	for name := range desired.Messages {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-	for _, name := range names {
+	for _, name := range slices.Sorted(maps.Keys(desired.Messages)) {
 		message := desired.Messages[name]
 		before, exists := current.Messages[name]
 		id := before.ID
