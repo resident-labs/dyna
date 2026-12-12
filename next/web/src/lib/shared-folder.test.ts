@@ -14,10 +14,10 @@ test("Show in folder waits for the panel before revealing the target", async () 
   const tabs = new Map<string, string>();
   // The callback is JavaScript; these are the surrounding reactive bindings it owns in App.
   const state = new Function("setSharedFolder", "showPanel", "tabs", `
-    let key = "room-a/", sharedItems = ["open viewer"], folderTarget;
+    let key = "room-a/", fileRequest = {}, graphRun, folderTarget;
     ${callback}
     return {
-      current: () => ({ sharedItems, folderTarget }),
+      current: () => ({ fileRequest, folderTarget }),
       navigate: value => { key = value; },
     };
   `)((handler: typeof showFolder) => { showFolder = handler; }, (open: boolean, _tapped: boolean, options?: { focus?: boolean }) => {
@@ -26,13 +26,13 @@ test("Show in folder waits for the panel before revealing the target", async () 
     opened = true;
     return opening;
   }, tabs) as {
-    current(): { sharedItems: unknown[]; folderTarget?: { path: string; conversation: string; request: number } };
+    current(): { fileRequest?: unknown; folderTarget?: { path: string; conversation: string; request: number } };
     navigate(key: string): void;
   };
 
   showFolder("design/notes.md");
   assert.equal(opened, true, "opens the sheet");
-  assert.deepEqual(state.current().sharedItems, [], "closes the viewer");
+  assert.deepEqual(state.current().fileRequest, undefined, "closes the viewer");
   assert.equal(tabs.get("room-a/"), "files", "switches to Files before opening");
   assert.equal(state.current().folderTarget, undefined, "does not reveal in a hidden virtual list");
 

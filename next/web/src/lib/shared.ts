@@ -30,10 +30,3 @@ export function sharedFileSize(response: Pick<Response, "headers" | "status">): 
   const bytes = Number(total);
   return Number.isSafeInteger(bytes) && bytes >= 0 ? bytes : undefined;
 }
-
-export function sharedPaths(text: string): { start: number; text: string; path: string }[] {
-  return [...text.matchAll(/\/box\/shared\/[^\s`\])\}>"']+/g)].flatMap(match => {
-    const value = match[0].replace(/[.,:;]+$/, "");
-    return value.length > 12 ? [{ start: match.index!, text: value, path: value.slice(12) }] : [];
-  });
-}

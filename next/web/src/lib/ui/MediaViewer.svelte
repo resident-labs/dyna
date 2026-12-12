@@ -12,9 +12,9 @@
   import type { Point, Size, View } from "../zoom.ts";
   import { hasSource, mediaKind, mediaSrc, mediaStep, sourceToggle, type MediaItem } from "../media.ts";
 
-  let { items, initial, name, root, room, loadVisual, onclose, onjump }: {
+  let { items, initial, name, root, room, loadVisual, onclose, onjump, onback }: {
     items: MediaItem[]; initial: number; name: (session: string) => string;
-    root: (session?: string) => boolean; room: string; loadVisual: (item: MediaItem) => Promise<VisualVersion[]>; onclose: () => void; onjump?: (key: string) => void;
+    root: (session?: string) => boolean; room: string; loadVisual: (item: MediaItem) => Promise<VisualVersion[]>; onclose: () => void; onjump?: (key: string) => void; onback?: (path: string) => void;
   } = $props();
   const showFolder = sharedFolder();
   let imageFailed = $state(false);
@@ -111,6 +111,7 @@
         <span class="identity"><strong>{author}</strong><time datetime={item.at}>{formatTime(item.at)}</time></span>
       {/snippet}
       {#if item.sharedPath !== undefined}
+        {#if onback}<button class="tool" onclick={() => onback?.(item.sharedPath!)} aria-label="Back to files" title="Back to files"><Icon name="back" /></button>{/if}
         <div class="shared-identity">
           <nav aria-label="File path" title={item.sharedPath}>{#each item.sharedPath.split("/") as part, index}{#if index}<span class="separator">/</span>{/if}<span class="segment" class:filename={index === item.sharedPath.split("/").length - 1}>{part}</span>{/each}</nav>
           {#if item.modified}<span class="modified">modified <time datetime={new Date(item.modified).toISOString()}>{formatTime(item.modified)}</time></span>{/if}

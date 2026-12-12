@@ -36,10 +36,9 @@
   import Avatar, { setSessionLabels } from "./lib/ui/Avatar.svelte";
   import { setMentionLinks, setPathLinks } from "./lib/ui/Markdown.svelte";
   import FilesTree from "./lib/ui/FilesTree.svelte";
-  import MediaViewer from "./lib/ui/MediaViewer.svelte";
-  import { sharedMedia, sharedFileSize, setSharedFolder } from "./lib/shared.ts";
+  import FileBrowser, { type FileRequest } from "./lib/files/FileBrowser.svelte";
+  import { setSharedFolder } from "./lib/shared.ts";
   import { panelTab, type PanelTab } from "./lib/panel-tabs.ts";
-  import type { MediaItem } from "./lib/media.ts";
   import RoomIntro from "./lib/ui/RoomIntro.svelte";
   import { boxReason, count, quoted, turnReason, waits, type Quote } from "./lib/feed.ts";
   import { sessionActions, sessionTree, type TreeRow } from "./lib/session-tree.ts";
@@ -147,6 +146,7 @@
   let behind = $state(isSettings(window.location.pathname) ? "/" : graphRoom(window.location.pathname) ? `/r/${graphRoom(window.location.pathname)}` : window.location.pathname);
   let inSettings = $derived(isSettings(path));
   function follow() {
+    fileRequest = undefined;
     const previousRoom = (isSettings(path) ? behind : path).match(/^\/r\/([^/]+)/)?.[1];
     const nextRoom = window.location.pathname.match(/^\/r\/([^/]+)/)?.[1];
     if (nextRoom && nextRoom !== previousRoom) { routeNotice = ""; sessionStorage.removeItem("dyna-connect-move"); }
@@ -250,22 +250,14 @@
     follow();
   }
   let mentioned = $derived(store ? mentionTargets(store.names, store.sessions) : new Map<string, string>());
-  let sharedItems = $state<MediaItem[]>([]), sharedInitial = $state(0), sharedJump = $state(false);
+  let fileRequest = $state.raw<FileRequest>();
   let folderTarget = $state<{ path: string; conversation: string; request: number }>();
-  setPathLinks((path, source) => {
-    if (!room) return;
-    const item = sharedMedia(room, path, source);
-    sharedInitial = 0; sharedJump = true; sharedItems = [item];
-    // A message has no tree metadata. The one-byte Range response supplies its real size.
-    void fetch(item.src!, { headers: { Range: "bytes=0-0" } }).then(response => {
-      const bytes = sharedFileSize(response);
-      void response.body?.cancel();
-      if (sharedJump && sharedItems[0]?.key === item.key && sharedItems[0]?.src === item.src && bytes !== undefined) sharedItems = [{ ...item, sizeKnown: true, modified: response.headers.get("Last-Modified") ?? undefined, file: { ...item.file, bytes } }];
-    }, () => {});
-  });
+  setPathLinks((path, source) => { fileRequest = { path, source }; });
   setSharedFolder(path => {
     const conversation = key;
-    sharedItems = [];
+    fileRequest = undefined;
+    // Files is behind the graph. Back should return to the agent's conversation.
+    if (graphRun) { history.pushState(null, "", behind); follow(); }
     tabs.set(conversation, "files");
     // Reveal after the sheet is visible; the file row takes focus once it renders, not the sheet.
     void showPanel(true, false, { focus: false }).then(() => {
@@ -896,7 +888,9 @@
         sessions={[...store?.sessions.values() ?? []].filter(item => store?.boxes.get(item.session) === "ready").map(item => ({ id: item.session, name: item.name, root: !item.parent }))} />
     </div>
   </main>
-  {#if sharedItems.length && room}<MediaViewer items={sharedItems} initial={sharedInitial} {room} name={id => store?.names.get(id) ?? "Session"} root={id => !!id && !store?.sessions.get(id)?.parent} loadVisual={async () => []} onclose={() => sharedItems = []} onjump={sharedJump ? key => { if (session) thread?.jumpMedia(key); else view?.jumpMedia(key); } : undefined} />{/if}
+  {#if fileRequest && room}{#key fileRequest}
+    <FileBrowser request={fileRequest} {room} onclose={() => fileRequest = undefined} onjump={graphRun ? undefined : key => { if (session) thread?.jumpMedia(key); else view?.jumpMedia(key); }} />
+  {/key}{/if}
   {#if room}
     <aside class="members" id="sessions" class:shown={panel} class:full={sheetFull} aria-label="Sessions" tabindex="-1" role={panel && phone.current && !covered ? "dialog" : undefined} aria-modal={(panel && phone.current && !covered) || undefined} bind:this={members} inert={drawer || covered || inSettings || !!graphRun}>
       {#if phone.current}{@render sheetHandle("sessions")}{/if}
@@ -906,7 +900,7 @@
         <button type="button" aria-pressed={selectedTab === "files"} onclick={() => tabs.set(key, "files")}>Files</button>
       </header>
       <!-- A long tree renders only its visible rows, through the feed's shared list (spec: long lists are virtual). -->
-      {#if selectedTab === "files"}{#key room}<FilesTree {room} target={folderTarget?.conversation === key ? folderTarget : undefined} onopen={(items, initial) => { sharedItems = items; sharedInitial = initial; sharedJump = false; }} />{/key}
+      {#if selectedTab === "files"}{#key room}<FilesTree {room} target={folderTarget?.conversation === key ? folderTarget : undefined} onopen={preview => fileRequest = preview} />{/key}
       {:else if about && session && store}<AboutPanel {store} room={room} {session} switchable={attention.can("operate")} shown={panelShown} navigate={openSession} onclosed={() => openLocation(room!)} />
       {:else if store?.ready}
       {#if !tree.length}<p class="hint">No sessions yet.</p>{/if}
