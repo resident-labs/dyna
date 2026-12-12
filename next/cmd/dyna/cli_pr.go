@@ -60,7 +60,7 @@ func prCommand(getClient func() client) *cobra.Command {
 		return err
 	}
 	prList := &cobra.Command{Use: "list", Args: cobra.NoArgs, Short: "List tracked pull requests", RunE: func(cmd *cobra.Command, _ []string) error {
-		r, err := getClient().PrList(cmd.Context(), contract.PrListRequest{Room: contract.RoomID(prRoom), All: prAll})
+		r, err := getClient().PrList(cmd.Context(), contract.PrListRequest{Room: contract.RoomID(prRoom), Repo: contract.RepoName(prRepo), All: prAll})
 		if err != nil {
 			return err
 		}
@@ -72,6 +72,7 @@ func prCommand(getClient func() client) *cobra.Command {
 		return nil
 	}}
 	prList.Flags().StringVar(&prRoom, "room", "", "Room id (default: the session's room, or every room for the owner)")
+	prList.Flags().StringVar(&prRepo, "repo", "", "Filter by base repository (owner/name)")
 	prList.Flags().BoolVar(&prAll, "all", false, "Also list merged and closed pull requests")
 	prStatus := &cobra.Command{Use: "status NUMBER", Args: cobra.ExactArgs(1), Short: "Show a tracked pull request as of the last poll", RunE: func(cmd *cobra.Command, args []string) error {
 		number, err := prNumber(args[0])

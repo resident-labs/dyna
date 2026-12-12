@@ -99,8 +99,9 @@ type PrSummary struct {
 }
 
 type PrListRequest struct {
-	Room RoomID `json:"room,omitempty"` // a session's own room when empty; the owner's empty room means every room
-	All  bool   `json:"all,omitempty"`  // also merged and closed PRs
+	Repo RepoName `json:"repo,omitempty"` // filter by base repository; empty keeps every repository in scope
+	Room RoomID   `json:"room,omitempty"` // a session's own room when empty; the owner's empty room means every room
+	All  bool     `json:"all,omitempty"`  // also merged and closed PRs
 }
 
 type PrListResponse struct {

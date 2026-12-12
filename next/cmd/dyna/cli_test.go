@@ -876,8 +876,8 @@ func TestIssueTrackingCommands(t *testing.T) {
 
 func TestPrTrackingCommands(t *testing.T) {
 	f := &fakeClient{}
-	out := runCLI(t, f, "pr", "list", "--all", "--room", "room_a")
-	if !f.prList.All || f.prList.Room != "room_a" || !strings.Contains(out, "owner/repo#7") || !strings.Contains(out, "ci=failure") {
+	out := runCLI(t, f, "pr", "list", "--all", "--room", "room_a", "--repo", "owner/repo")
+	if !f.prList.All || f.prList.Room != "room_a" || f.prList.Repo != "owner/repo" || !strings.Contains(out, "owner/repo#7") || !strings.Contains(out, "ci=failure") {
 		t.Fatalf("list %+v printed %q", f.prList, out)
 	}
 	runCLI(t, f, "pr", "status", "12", "--repo", "owner/repo")

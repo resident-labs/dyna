@@ -153,7 +153,7 @@ func TestAPropertySomeActionsTakeNamesThem(t *testing.T) {
 			continue
 		}
 		repo := tool.InputSchema.Properties["repo"].Description
-		if !strings.HasSuffix(repo, "For open, status, track and untrack.") {
+		if !strings.HasSuffix(repo, "For list, open, status, track and untrack.") {
 			t.Fatalf("repo says %q", repo)
 		}
 		if title := tool.InputSchema.Properties["title"].Description; !strings.HasSuffix(title, "For open.") {

@@ -215,7 +215,7 @@ var methodTable = []MethodEntry{
 	),
 	method(contract.MethodPostSearch, contract.ScopeRead, OwnerAccess),
 	method(contract.MethodPrList, contract.ScopeRead, UserAccess,
-		act("pr", "list", typ[contract.PrListRequest](), "List the tracked open PRs in room with their review, CI and merge state. Set all to add merged and closed ones.", "pr list"),
+		act("pr", "list", typ[contract.PrListRequest](), "List tracked open PRs in the room with their review, CI and merge state. Filter by base repo (owner/name); omit repo for all repositories. Set all to include merged and closed PRs.", "pr list"),
 	),
 	method(contract.MethodPrStatus, contract.ScopeRead, UserAccess,
 		act("pr", "status", typ[contract.PrStatusRequest](), "Show one tracked PR as of the last poll. CI fails at the first failed check, even while other contexts or suites run; otherwise it stays pending until all finish. Failure wins over cancellation, cancelled means at least one unreplaced cancelled check (a later pull_request run of its workflow for this PR finished it) and no failures, and only success passes CI. A head whose checks were all skipped, as on a conflicting PR, reads none: no CI ran. An incomplete read stays pending unless a visible failure settles it. CancelledChecks names cancelled checks. Omit repo to use your session repository.", "pr status"),

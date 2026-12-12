@@ -107,7 +107,10 @@ func (s *Service) PrList(ctx context.Context, caller contract.Principal, req con
 	if e != nil {
 		return contract.PrListResponse{}, e
 	}
-	rows, err := s.store.RoomPRs(ctx, target, req.All)
+	if req.Repo != "" && !prs.ValidRepo(req.Repo) {
+		return contract.PrListResponse{}, invalid("repo must be owner/name")
+	}
+	rows, err := s.store.RoomPRs(ctx, target, req.Repo, req.All)
 	if err != nil {
 		return contract.PrListResponse{}, failure(err)
 	}
