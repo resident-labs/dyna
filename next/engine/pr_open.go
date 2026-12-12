@@ -77,14 +77,12 @@ func (s *Service) prOpen(token string, endpoint *url.URL, transport http.RoundTr
 			}
 			if !allowed {
 				denied := fmt.Errorf("%w: this session can't push branch %s on %s", approve.ErrForbidden, head, repo)
-				if holder, err := s.store.BranchHolder(ctx, repo, head); err == nil && holder != "" && holder != who.Session {
-					if other, err := s.store.Session(ctx, holder); err == nil && other.Room == session.Room && !other.Closing {
-						return fmt.Errorf("%w; ask %s (the recorded holder) to open the PR", denied, other.Name)
-					}
+				if name := s.prHeadHolder(ctx, session, repo, head); name != "" {
+					return fmt.Errorf("%w; ask %s (the recorded holder) to open the PR", denied, name)
 				}
 				hint := handoff
 				if own, err := s.store.SessionBranches(ctx, session.Repo, who.Session); err == nil && len(own) != 0 {
-					hint += fmt.Sprintf("; for your own work, push to %s, or to a name that starts with %s-", own[0], own[0])
+					hint += fmt.Sprintf("; your recorded branch on %s is %s", session.Repo, own[0])
 				}
 				return fmt.Errorf("%w; %s", denied, hint)
 			}
@@ -178,4 +176,20 @@ func (s *Service) prOpen(token string, endpoint *url.URL, transport http.RoundTr
 			return result
 		},
 	}
+}
+
+// A reservation on a secondary repository can outlast the holder's push right on its selected repo.
+func (s *Service) prHeadHolder(ctx context.Context, caller store.Session, repo contract.RepoName, head string) string {
+	holder, err := s.store.BranchHolder(ctx, repo, head)
+	if err != nil || holder == "" || holder == caller.ID {
+		return ""
+	}
+	other, err := s.store.Session(ctx, holder)
+	if err != nil || other.Room != caller.Room || other.Closing {
+		return ""
+	}
+	if allowed, err := enginegit.CanPushBranch(ctx, s.store, repo, holder, head); err != nil || !allowed {
+		return ""
+	}
+	return other.Name
 }

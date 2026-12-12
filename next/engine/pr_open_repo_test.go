@@ -54,6 +54,34 @@ func TestPrOpenHandoffFromBranchlessRoot(t *testing.T) {
 	check("pr-child (the recorded holder)")
 }
 
+func TestPrOpenSkipsHolderThatLostPushAccess(t *testing.T) {
+	r := newPRRig(t)
+	const source, target = "owner/repo", "owner/secondary"
+	args := contract.PrOpenArgs{Repo: target, Head: "build-docs", Base: "main", Title: "Docs"}
+	if err := r.s.store.AddRoomRepo(r.ctx, r.room, target, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.s.store.AddBranch(r.ctx, source, r.child, "build", time.Unix(1, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.s.store.RecordPushedBranches(r.ctx, source, target, r.child, []string{args.Head}, time.Unix(2, 0)); err != nil {
+		t.Fatal(err)
+	}
+	// A new holder on the source prevents either session from pushing this head to the destination.
+	other, problem := r.s.SessionStart(r.ctx, prOwner, contract.SessionStartRequest{Room: r.room, Name: "writer", Profile: "test", Goal: "goal", Repo: source})
+	if problem != nil {
+		t.Fatal(problem)
+	}
+	if err := r.s.store.AddBranch(r.ctx, source, other.Session, args.Head, time.Unix(3, 0)); err != nil {
+		t.Fatal(err)
+	}
+	open := r.s.PrOpen(fakegithub.Token, r.github.Endpoint(), http.DefaultTransport)
+	err := open.Check(r.ctx, args, sessionCaller(other.Session))
+	if !errors.Is(err, approve.ErrForbidden) || err.Error() != "forbidden: this session can't push branch build-docs on owner/secondary; ask the session that pushed the branch to open the PR; your recorded branch on owner/repo is build-docs" {
+		t.Fatalf("conflicting holders: %v", err)
+	}
+}
+
 func TestPrOpenDoesNotNameAnotherRoomsHolder(t *testing.T) {
 	r := newPRRig(t)
 	other, problem := r.s.RoomCreate(r.ctx, prOwner, contract.RoomCreateRequest{Name: "elsewhere", RootProfile: "test"})
