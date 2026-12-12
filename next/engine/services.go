@@ -106,9 +106,7 @@ func (s *Service) ServiceSet(ctx context.Context, who contract.Principal, req co
 	if err != nil {
 		return contract.ServiceSetResponse{}, failure(err)
 	}
-	row, err := s.store.SetService(ctx, req.Room, parts, contract.ServiceID(value), who, s.now(), func(room contract.RoomID, body contract.EventBody) (contract.Event, error) {
-		return s.event(room, contract.Principal{Kind: contract.PrincipalEngine}, body)
-	})
+	row, err := s.store.SetService(ctx, req.Room, parts, contract.ServiceID(value), who, s.now(), s.engineEvent)
 	if err != nil {
 		return contract.ServiceSetResponse{}, serviceFailure(err)
 	}
