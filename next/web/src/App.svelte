@@ -138,13 +138,17 @@
   const connect = retrying(() => attention.open().then(() => { blocked = undefined; roomsLoaded = true; if (!attention.rooms.size) firstRoom = true; return undefined; },
     (error: unknown) => (blocked = blockedBy(error) ?? "unreachable"))).run;
   connect();
-  let path = $state(window.location.pathname);
+  const initialPath = window.location.pathname;
+  let path = $state(initialPath);
   // Settings opens over the app, so the page behind it keeps its stream, its draft and its feed position.
   const isSettings = (where: string) => settingsRoute.test(where);
   // A run's graph opens over its room the same way; opened by its link, its room's feed is behind it.
   const graphRoom = (where: string) => graphRoute.exec(where)?.[1];
-  let behind = $state(isSettings(window.location.pathname) ? "/" : graphRoom(window.location.pathname) ? `/r/${graphRoom(window.location.pathname)}` : window.location.pathname);
+  const initialGraphRoom = graphRoom(initialPath);
+  const initialBehind = isSettings(initialPath) ? "/" : initialGraphRoom ? `/r/${initialGraphRoom}` : initialPath;
+  let behind = $state(initialBehind);
   let inSettings = $derived(isSettings(path));
+  const sectionFor = (path: string) => /\/instructions\/?$/.test(path) ? "instructions" : /\/r\/[^/]+\/new\/?$/.test(path) ? "new-session" : /^\/rooms\/new\/?$/.test(path) ? "new-room" : undefined;
   function follow() {
     fileRequest = undefined;
     const previousRoom = (isSettings(path) ? behind : path).match(/^\/r\/([^/]+)/)?.[1];
@@ -156,14 +160,14 @@
     const over = graphRoom(path);
     if (over) { if (behind.match(/^\/r\/([^/]+)/)?.[1] !== over) behind = `/r/${over}`; return; }
     behind = path;
-    section = /\/instructions\/?$/.test(path) ? "instructions" : /\/r\/[^/]+\/new\/?$/.test(path) ? "new-session" : /^\/rooms\/new\/?$/.test(path) ? "new-room" : undefined;
+    section = sectionFor(path);
   }
   window.addEventListener("popstate", follow);
   function dismissRequests(event: MouseEvent) {
     if (section === "requests" && event.target instanceof Node && !page?.contains(event.target) && !requestsButton?.contains(event.target)) section = undefined;
   }
   // The requests view shows in place of the conversation until Back, Escape or the control that opened it.
-  let section: "requests" | "instructions" | "new-session" | "new-room" | undefined = $state(/\/instructions\/?$/.test(behind) ? "instructions" : /\/r\/[^/]+\/new\/?$/.test(behind) ? "new-session" : /^\/rooms\/new\/?$/.test(behind) ? "new-room" : undefined);
+  let section: "requests" | "instructions" | "new-session" | "new-room" | undefined = $state(sectionFor(initialBehind));
   let requestsButton: HTMLButtonElement | undefined = $state();
   function openInstructions() {
     history.pushState({ instructionsBack: behind }, "", `/r/${encodeURIComponent(room!)}/instructions`);
@@ -950,8 +954,6 @@
   .reload-notice button { margin-left: 4px; padding: 8px 4px; border: 0; background: none; color: inherit; font: inherit; text-decoration: underline; cursor: pointer; }
   /* Two-line rows around the 28 px avatar, as in the chosen mockup: the name, then what the session does. */
   a.member { min-height: 48px; color: var(--text); text-decoration: none; }
-  /* The title keeps the total; the second line separates work, background waits and owner-needed sessions. */
-  aside.members > header strong { font-size: 16px; }
   /* The header's face rings its dot in the header's color. */
   main > header { --ring: var(--bg); }
   .feed:has(> :global(.blocked)) > :global(:not(.blocked)) { display: none; }

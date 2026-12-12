@@ -57,7 +57,7 @@
   let pendingBrief = $derived(pendingStartBrief(startingBrief, turns));
   let expandedWork: Record<string, boolean> = $state({});
   let before: string | undefined = $state();
-  let now = $state(clock());
+  let now = $state(untrack(() => clock()));
   // An open turn of a closed session or a failed box never ends, so it does not count as running.
   let closed = $derived(store.ready && !store.sessions.has(session));
   let boxFailed = $derived(closed ? undefined : store.boxFailures.get(session));
