@@ -178,12 +178,19 @@ func readTranscriptMode(r io.ReadSeeker, deliveries map[contract.DeliverySeq]con
 			id, _ := strconv.ParseInt(m.DeliveryID, 10, 64)
 			delivery := contract.DeliverySeq(id)
 			turn = deliveries[delivery]
-			if history {
-				// A handoff reads the conversation whole, so the user's words are items and one turn covers the file.
-				turn = historyTurn
+			// Handoffs and workflow agents read inputs from the file itself. Only
+			// workflow agents map delivery zero; each input has its own Pi entry ID.
+			if history || (delivery == 0 && turn != "") {
+				kind := contract.TranscriptSteer
+				if history {
+					turn, kind = historyTurn, TranscriptUser
+				}
 				if text := userText(m.Content); text != "" {
-					item := TranscriptItem{TranscriptItem: contract.TranscriptItem{ID: transcriptItemID(entry.ID), Turn: turn, Kind: TranscriptUser, At: entry.Timestamp, Text: harness.Mask(text)}}
+					item := TranscriptItem{TranscriptItem: contract.TranscriptItem{ID: transcriptItemID(entry.ID), Turn: turn, Kind: kind, At: entry.Timestamp, Text: harness.Mask(text)}}
 					if keep(&item) {
+						if !history && item.ID != fullItem && len(item.Text) > 8192 {
+							item.Text, item.More = strings.ToValidUTF8(item.Text[:8192], ""), true
+						}
 						items = append(items, &item)
 					}
 				}
