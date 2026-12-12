@@ -360,6 +360,70 @@ func TestNodeStartSavesAgentResultsAndNeverExecResults(t *testing.T) {
 	}
 }
 
+// Unlike the advisor, a run's agent has no parent delivery. Its prompt and later
+// inputs all carry deliveryId "0", even for another turn in the same named file.
+func TestWorkflowAgentConversation(t *testing.T) {
+	r := newWF2Rig(t)
+	run := r.run(wf2OneShot).Run
+	const path = "agents/wf-1/a.jsonl"
+	start := func(key string, offset int64) contract.AgentID {
+		t.Helper()
+		agent := r.nodeStart(run, key, contract.Workflow2Agent, func(q *contract.Workflow2NodeStartRequest) { q.Name = "reader" })
+		if err := r.st.AgentFile(r.ctx, r.child, agent.Agent, path, offset); err != nil {
+			t.Fatal(err)
+		}
+		return agent.Agent
+	}
+	id := start("first", 0)
+	read := func() []contract.TranscriptItem {
+		t.Helper()
+		page, problem := r.s.TranscriptRead(r.ctx, ownerCaller, contract.TranscriptReadRequest{Session: r.child, Agent: id})
+		if problem != nil || len(page.Turns) != 1 || page.Turns[0].ID != contract.TurnID(id) {
+			t.Fatalf("agent turn: %v %+v", problem, page.Turns)
+		}
+		return page.Turns[0].Items
+	}
+	prompt := strings.Repeat("a", 8200)
+	first := `{"type":"message","id":"p","message":{"role":"user","deliveryId":"0","content":[{"type":"text","text":"` + prompt + `"}]}}
+{"type":"message","id":"a","message":{"role":"assistant","content":[{"type":"toolCall","id":"c","name":"read","arguments":{}}]}}
+{"type":"message","id":"r","message":{"role":"toolResult","toolCallId":"c","content":[{"type":"text","text":"hello"}]}}
+`
+	if _, problem := appendTranscript(r.s, r.ctx, r.owner, path, 0, first); problem != nil {
+		t.Fatal(problem)
+	}
+	items := read()
+	if len(items) != 2 || items[0].Kind != contract.TranscriptSteer || !items[0].More || items[1].Tool != "read" || items[1].Output != "hello" {
+		t.Fatalf("running agent: %+v", items)
+	}
+	chunk, problem := r.s.TranscriptRead(r.ctx, ownerCaller, contract.TranscriptReadRequest{Session: r.child, Agent: id, Turn: contract.TurnID(id), Item: items[0].ID, Part: contract.TranscriptPartText})
+	if problem != nil || chunk.Chunk != prompt {
+		t.Fatalf("full prompt: %v, %d bytes", problem, len(chunk.Chunk))
+	}
+	last := `{"type":"message","id":"s","message":{"role":"user","deliveryId":"0","content":"use blue"}}
+{"type":"message","id":"b","message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}
+`
+	if _, problem := appendTranscript(r.s, r.ctx, r.owner, path, int64(len(first)), last); problem != nil {
+		t.Fatal(problem)
+	}
+	r.nodeEnd(run, "first", contract.Workflow2NodeDone, `"done"`)
+	offset := int64(len(first) + len(last))
+	second := start("second", offset)
+	next := `{"type":"message","id":"p2","message":{"role":"user","deliveryId":"0","content":"next prompt"}}
+{"type":"message","id":"a2","message":{"role":"assistant","content":[{"type":"text","text":"next reply"}]}}
+`
+	if _, problem := appendTranscript(r.s, r.ctx, r.owner, path, offset, next); problem != nil {
+		t.Fatal(problem)
+	}
+	items = read()
+	if len(items) != 4 || items[2].Kind != contract.TranscriptSteer || items[2].Text != "use blue" || items[2].ID == items[0].ID || items[3].Text != "done" {
+		t.Fatalf("finished agent: %+v", items)
+	}
+	id = second
+	if items = read(); len(items) != 2 || items[0].Text != "next prompt" || items[1].Text != "next reply" || items[1].Turn != contract.TurnID(second) {
+		t.Fatalf("next agent: %+v", items)
+	}
+}
+
 func TestAReconnectingBoxLeavesItsRunsAgentsRunning(t *testing.T) {
 	r := newWF2Rig(t)
 	started := r.run(wf2OneShot)

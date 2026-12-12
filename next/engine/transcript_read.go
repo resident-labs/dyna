@@ -75,7 +75,6 @@ func (s *Service) TranscriptRead(ctx context.Context, caller contract.Principal,
 		reader.Acked[f.Path] = f.Acked
 	}
 	var deliveries map[contract.DeliverySeq]contract.TurnID
-	mapsLoaded := false
 	limit := req.Limit
 	if limit == 0 {
 		limit = 6
@@ -89,8 +88,11 @@ func (s *Service) TranscriptRead(ctx context.Context, caller contract.Principal,
 	}
 	var work []contract.SessionWorkTurn
 	if req.Agent != "" && agent.Turn == "" {
-		// A workflow run's agent files under no turn of the session: its one turn is its own.
-		work = []contract.SessionWorkTurn{{Started: contract.Event{Time: agent.Started, Body: contract.TurnStarted{Turn: agentTurnID(agent)}}}}
+		// A workflow agent has its own turn, not a delivery to its parent. Pi records
+		// delivery zero for every input within this agent's file range.
+		turn := agentTurnID(agent)
+		deliveries = map[contract.DeliverySeq]contract.TurnID{0: turn}
+		work = []contract.SessionWorkTurn{{Started: contract.Event{Time: agent.Started, Body: contract.TurnStarted{Turn: turn}}}}
 	} else {
 		work, err = s.store.TranscriptTurnMetadata(ctx, req.Session, req.Before, exact, limit+1)
 	}
@@ -212,7 +214,7 @@ func (s *Service) TranscriptRead(ctx context.Context, caller contract.Principal,
 			readerMore := false
 			for _, r := range ranges {
 				// Load attribution only when a Pi range is actually read, once per request.
-				if !mapsLoaded {
+				if deliveries == nil {
 					deliveries, err = s.store.TranscriptDeliveries(ctx, req.Session)
 					if err != nil {
 						return response, failure(err)
@@ -221,7 +223,6 @@ func (s *Service) TranscriptRead(ctx context.Context, caller contract.Principal,
 					if err != nil {
 						return response, failure(err)
 					}
-					mapsLoaded = true
 				}
 				var items []pig.TranscriptItem
 				var seen int
