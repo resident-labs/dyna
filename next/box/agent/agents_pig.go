@@ -123,7 +123,7 @@ func postTool(send func(ctx context.Context, text string, paths []string) error)
 	return extension.ToolDefinition{
 		Name:          "post",
 		Label:         "post",
-		Description:   "Post to your parent, the session whose box you run in: it reads the text as an input that wakes it. paths attaches files from the box. Use it for what your parent needs before you finish; your final answer reaches it anyway.",
+		Description:   "Post to your parent, the session whose box you run in: it reads the text as an input that wakes it. paths attaches individual files from the box, not folders or patterns. Use it for what your parent needs before you finish; your final answer reaches it anyway.",
 		PromptSnippet: "Post to your parent",
 		Parameters:    json.RawMessage(`{"type":"object","properties":{"text":{"type":"string"},"paths":{"type":"array","items":{"type":"string"}}},"required":["text"],"additionalProperties":false}`),
 		Execute: func(ctx context.Context, _ string, args json.RawMessage, _ extension.AgentToolUpdateCallback) (extension.AgentToolResult, error) {
