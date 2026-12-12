@@ -385,10 +385,11 @@ func pushRule(ctx context.Context, rooms RoomRepositories, source, repo contract
 	if err != nil {
 		return "", err
 	}
+	const shared = "branches shared by open PRs in its parent's team (its own team for root) or by ancestors"
 	if len(recorded) == 0 {
-		return "not owned by this session: it has no branch yet, and can push the branch of an open PR it owns, or an open PR owned by a session in its parent's team (its own team for root) or above it", nil
+		return "not owned by this session: it has no branch yet, and can push " + shared, nil
 	}
-	rule := fmt.Sprintf("not owned by this session: it can push %s, %s-<topic>, those branches of a workflow run it resumes, and the branch of an open PR it owns, or an open PR owned by a session in its parent's team (its own team for root) or above it", recorded[0], recorded[0])
+	rule := fmt.Sprintf("not owned by this session: it can push %s, %s-<topic>, those branches of a workflow run it resumes, and %s", recorded[0], recorded[0], shared)
 	if repo != source {
 		rule += fmt.Sprintf("; to push its own names on %s, they must not be held by another open session there or on %s", repo, source)
 	}
@@ -403,6 +404,11 @@ func refSafe(s string) bool {
 // ValidBranch reports whether name is one the engine records as a branch: refSafe and starting with a letter or digit.
 func ValidBranch(name string) bool {
 	return refSafe(name) && name[0] != '.' && name[0] != '-' && name[0] != '_'
+}
+
+// ProtectedBranchName reports names protected regardless of the repository's default branch.
+func ProtectedBranchName(branch string) bool {
+	return branch == "main" || branch == "master" || branch == "HEAD"
 }
 
 // CanPushBranch checks branch ownership on a room repository without recording a claim or consulting GitHub.
@@ -448,7 +454,7 @@ func CanRunActionsOnBranch(ctx context.Context, rooms RoomRepositories, repo con
 // Only its selected repository supplies names: recording work-topic on a second repository must not make
 // work-topic a new base there. PR grants and branch holders are checked on the destination repository.
 func pushAccess(ctx context.Context, rooms RoomRepositories, source, repo contract.RepoName, session contract.SessionID, branch string) (allowed, own bool, err error) {
-	if branch == "main" || branch == "master" || branch == "HEAD" {
+	if ProtectedBranchName(branch) {
 		return false, false, nil
 	}
 	bases, err := rooms.SessionBranches(ctx, source, session)

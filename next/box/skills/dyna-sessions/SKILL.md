@@ -13,7 +13,7 @@ Taste is design, wording and UI judgment; diagnostics is finding the cause of a 
 
 # Review and integrate
 
-When opening a PR from reviewed work, use a topic branch per PR based on the target branch and apply the exact reviewed commit (`git fetch origin <branch>`, then merge the reviewed SHA) or an attached patch (`git format-patch --base=<sha>` and `git am`, which needs no push access). Reusing one branch updates the previous PR, and before a PR exists a session cannot push to a sibling's branch or open a PR from it. The approval that counts is on the integrated head. PR events go to the session that opened the PR.
+If the reviewed branch is ready, open the PR directly with `pr open` and that `head`; you don't need to copy it to your branch. PR events go to the opener. If you need to combine work, use a fresh topic branch per PR based on the target and merge the reviewed SHA (`git fetch origin <branch>` first) or apply an attached patch with `git am`. Reusing a branch updates its existing PR. The approval that counts is on the integrated head.
 
 # Delivery and troubleshooting
 

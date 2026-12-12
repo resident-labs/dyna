@@ -11,7 +11,7 @@ type GitHubWriteGroup string
 const (
 	GitHubWriteActions  GitHubWriteGroup = "actions"  // dispatch, rerun and cancel on pushable branches
 	GitHubWriteIssues   GitHubWriteGroup = "issues"   // create and edit issues, comments, labels
-	GitHubWritePulls    GitHubWriteGroup = "pulls"    // PR comments, reviews, and edits of a PR's title, body and labels
+	GitHubWritePulls    GitHubWriteGroup = "pulls"    // open PRs, comment, review and edit
 	GitHubWriteProjects GitHubWriteGroup = "projects" // add items to a project and set an item's fields
 )
 

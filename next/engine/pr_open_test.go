@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -67,15 +68,57 @@ func TestPrOpenGitHubErrorIsRedacted(t *testing.T) {
 	}
 }
 
-func TestPrOpenRejectsUnownedHead(t *testing.T) {
-	s, session, ctx := prFixture(t, func(http.ResponseWriter, *http.Request) { t.Error("unowned head reached GitHub") })
-	record, err := s.store.Session(ctx, session)
-	if err != nil {
+func TestPrOpenRequiresRoomPulls(t *testing.T) {
+	r := newPRRig(t)
+	r.s.SetRepositories(&fakeRepos{})
+	if err := r.s.store.AddRoomRepo(r.ctx, r.room, "owner/other", false); err != nil {
 		t.Fatal(err)
 	}
-	_, failure := s.OpSubmit(ctx, contract.Principal{Kind: contract.PrincipalSession, Session: session}, contract.OpSubmitRequest{Operation: contract.Operation{Room: record.Room, Kind: "pr.open", Args: contract.PrOpenArgs{Title: "Trial", Base: "main", Head: "v2/another"}}})
-	if failure == nil || failure.Code != contract.ErrForbidden || !strings.Contains(failure.Message, "ask a session that can push this branch to open the PR; your recorded branch on owner/repo is pr-worker") {
-		t.Fatalf("unowned head: %+v", failure)
+	if err := r.s.store.AddBranch(r.ctx, "owner/repo", r.child, "work", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	entry := r.s.PrOpen("token", r.github.Endpoint(), http.DefaultTransport)
+	args := contract.PrOpenArgs{Repo: "owner/repo", Head: "work", Title: "Trial", Base: "main"}
+	for _, writes := range []contract.GitHubWrites{
+		{},
+		{Repos: []contract.RepoName{"*"}, Groups: []contract.GitHubWriteGroup{contract.GitHubWriteIssues}},
+		{Repos: []contract.RepoName{"owner/other"}, Groups: []contract.GitHubWriteGroup{contract.GitHubWritePulls}},
+	} {
+		if err := r.s.store.SetRoomGitHubWrites(r.ctx, r.room, writes); err != nil {
+			t.Fatal(err)
+		}
+		// Neither being root nor owning the branch overrides the room setting.
+		for _, session := range []contract.SessionID{r.root, r.child} {
+			if err := entry.Check(r.ctx, args, sessionCaller(session)); !errors.Is(err, approve.ErrForbidden) || !strings.Contains(err.Error(), "pulls on owner/repo") {
+				t.Errorf("writes %+v, session %s: %v", writes, session, err)
+			}
+		}
+	}
+}
+
+type prDefaultRefs struct{ fakeRepos }
+
+func (*prDefaultRefs) DefaultBranch(_ context.Context, _ contract.RepoName, remote bool) (string, error) {
+	if !remote {
+		return "", nil
+	}
+	return "team/main", nil
+}
+
+func TestPrOpenRejectsProtectedAndForkHeads(t *testing.T) {
+	r := newPRRig(t)
+	r.s.SetRepositories(&prDefaultRefs{})
+	if err := r.s.store.AddRoomRepo(r.ctx, r.room, "owner/other", false); err != nil {
+		t.Fatal(err)
+	}
+	entry := r.s.PrOpen("token", r.github.Endpoint(), http.DefaultTransport)
+	for _, repo := range []contract.RepoName{"owner/repo", "owner/other"} {
+		for head, want := range map[string]error{"main": approve.ErrForbidden, "master": approve.ErrForbidden, "HEAD": approve.ErrForbidden, "team/main": approve.ErrForbidden, "fork:feature": approve.ErrInvalid} {
+			args := contract.PrOpenArgs{Repo: repo, Title: "Trial", Base: "release", Head: head}
+			if err := entry.Check(r.ctx, args, sessionCaller(r.child)); !errors.Is(err, want) {
+				t.Errorf("%s head %q: %v, want %v", repo, head, err, want)
+			}
+		}
 	}
 }
 

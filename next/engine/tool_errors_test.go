@@ -73,7 +73,7 @@ func TestPrOpenNamesTheMissingBranch(t *testing.T) {
 	}
 	s.SetRepositories(&fakeRepos{err: errors.New("no such ref")})
 	_, problem := s.OpSubmit(ctx, sessionCaller(session), contract.OpSubmitRequest{Operation: contract.Operation{Room: record.Room, Kind: "pr.open", Args: contract.PrOpenArgs{Title: "Trial", Base: "main"}}})
-	want := "invalid operation: branch pr-worker not found on owner/repo; head defaulted to it; set head if you pushed another branch; wait for the push to succeed before opening the PR"
+	want := "invalid operation: branch pr-worker not found on owner/repo; head defaulted to it; set head to name another branch; wait for the push to succeed before opening the PR"
 	if problem == nil || problem.Code != contract.ErrInvalid || problem.Message != want {
 		t.Fatalf("%+v", problem)
 	}
