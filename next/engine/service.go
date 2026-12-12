@@ -23,7 +23,6 @@ import (
 	"github.com/resident-labs/dyna/engine/images"
 	"github.com/resident-labs/dyna/engine/lifecycle"
 	"github.com/resident-labs/dyna/engine/live"
-	"github.com/resident-labs/dyna/engine/model"
 	"github.com/resident-labs/dyna/engine/prs"
 	"github.com/resident-labs/dyna/engine/store"
 	"github.com/resident-labs/dyna/engine/voice"
@@ -63,7 +62,8 @@ type restartClaim struct {
 }
 
 type Service struct {
-	voice voice.Manager
+	voice        voice.Manager
+	dialRealtime voiceDialer
 	// profileMoved runs after sessions change model, so their account choices can follow.
 	profileMoved      func(context.Context, []store.Session, contract.ProfileName)
 	gitName, gitEmail string
@@ -73,12 +73,7 @@ type Service struct {
 	}
 	maxDepth          int
 	store             *store.Store
-	searchBraveURL    string
-	searchProxy       *model.Proxy
-	searchQuota       *model.Quotas
 	usage             Usage
-	searchMu          sync.Mutex
-	searchFailures    map[string]time.Time
 	boxes             lifecycle.BoxAdapter
 	reconciler        *lifecycle.Reconciler
 	binary            string

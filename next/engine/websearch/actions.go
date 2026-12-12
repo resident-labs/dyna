@@ -1,19 +1,36 @@
-package engine
+package websearch
 
 import (
 	"context"
 	"errors"
+	"net/http"
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/contract/outside"
-	"github.com/resident-labs/dyna/engine/model"
 	"github.com/resident-labs/dyna/engine/store"
-	"github.com/resident-labs/dyna/engine/websearch"
 )
+
+// Search serves the engine's search requests and remembers recent provider failures by room.
+type Search struct {
+	store       *store.Store
+	now         func() time.Time
+	proxyClient func([]string) *http.Client
+	cachedUsage func(contract.AccountID) (contract.AccountUsage, bool)
+	braveURL    string
+
+	mu       sync.Mutex
+	failures map[string]time.Time
+}
+
+// New creates one search service per engine. Without a proxy client, only saved keys are used.
+func New(st *store.Store, now func() time.Time, proxyClient func([]string) *http.Client, cachedUsage func(contract.AccountID) (contract.AccountUsage, bool)) *Search {
+	return &Search{store: st, now: now, proxyClient: proxyClient, cachedUsage: cachedUsage, failures: make(map[string]time.Time)}
+}
 
 func searchKeyProvider(provider contract.WebSearchProvider) bool {
 	switch provider {
@@ -23,7 +40,7 @@ func searchKeyProvider(provider contract.WebSearchProvider) bool {
 	return false
 }
 
-func (s *Service) WebsearchSetKey(ctx context.Context, caller contract.Principal, req contract.WebsearchSetKeyRequest) (contract.WebsearchSetKeyResponse, *contract.Error) {
+func (s *Search) WebsearchSetKey(ctx context.Context, caller contract.Principal, req contract.WebsearchSetKeyRequest) (contract.WebsearchSetKeyResponse, *contract.Error) {
 	if caller.Kind != contract.PrincipalOwner {
 		return contract.WebsearchSetKeyResponse{}, &contract.Error{Code: contract.ErrForbidden, Message: "owner access required"}
 	}
@@ -36,7 +53,7 @@ func (s *Service) WebsearchSetKey(ctx context.Context, caller contract.Principal
 	return contract.WebsearchSetKeyResponse{}, nil
 }
 
-func (s *Service) WebsearchRemoveKey(ctx context.Context, caller contract.Principal, req contract.WebsearchRemoveKeyRequest) (contract.WebsearchRemoveKeyResponse, *contract.Error) {
+func (s *Search) WebsearchRemoveKey(ctx context.Context, caller contract.Principal, req contract.WebsearchRemoveKeyRequest) (contract.WebsearchRemoveKeyResponse, *contract.Error) {
 	if caller.Kind != contract.PrincipalOwner {
 		return contract.WebsearchRemoveKeyResponse{}, &contract.Error{Code: contract.ErrForbidden, Message: "owner access required"}
 	}
@@ -49,53 +66,15 @@ func (s *Service) WebsearchRemoveKey(ctx context.Context, caller contract.Princi
 	return contract.WebsearchRemoveKeyResponse{}, nil
 }
 
-type searchCandidate struct {
-	provider websearch.Provider
-	headroom float64
-	recent   bool
-}
-
-// SetWebSearchProxy configures proxy-backed search without reading model tokens.
-func (s *Service) SetWebSearchProxy(proxy *model.Proxy, quota *model.Quotas) {
-	s.searchProxy, s.searchQuota = proxy, quota
-}
-
-func (s *Service) orderSearchCandidates(room contract.RoomID, candidates []searchCandidate, attempts []contract.WebSearchAttempt) []contract.WebSearchAttempt {
-	s.searchMu.Lock()
-	now := s.now()
-	for i := range candidates {
-		name := string(room) + "/" + candidates[i].provider.Name()
-		if until, ok := s.searchFailures[name]; ok {
-			if now.Before(until) {
-				candidates[i].recent = true
-				attempts = append(attempts, contract.WebSearchAttempt{Provider: contract.WebSearchProvider(candidates[i].provider.Name()), Reason: contract.WebSearchRecentFailure})
-			} else {
-				delete(s.searchFailures, name)
-			}
-		}
-	}
-	s.searchMu.Unlock()
-	slices.SortStableFunc(candidates, func(a, b searchCandidate) int {
-		if a.recent == b.recent {
-			return 0
-		}
-		if a.recent {
-			return 1
-		}
-		return -1
-	})
-	return attempts
-}
-
-func (s *Service) WebSearch(ctx context.Context, caller contract.Principal, req contract.WebSearchRequest) (contract.WebSearchResponse, *contract.Error) {
-	if strings.TrimSpace(req.Query) == "" || req.Limit < 0 || req.Limit > websearch.MaxLimit {
+func (s *Search) WebSearch(ctx context.Context, caller contract.Principal, req contract.WebSearchRequest) (contract.WebSearchResponse, *contract.Error) {
+	if strings.TrimSpace(req.Query) == "" || req.Limit < 0 || req.Limit > MaxLimit {
 		return contract.WebSearchResponse{}, &contract.Error{Code: contract.ErrInvalid, Message: "query is required and limit must be between 1 and 10"}
 	}
 	key := func(provider string) func(context.Context) (string, error) {
 		return func(ctx context.Context) (string, error) {
 			value, err := s.store.SearchKey(ctx, provider)
 			if errors.Is(err, store.ErrNotFound) {
-				return "", websearch.ErrNotSignedIn
+				return "", ErrNotSignedIn
 			}
 			return value, err
 		}
@@ -113,7 +92,7 @@ func (s *Service) WebSearch(ctx context.Context, caller contract.Principal, req 
 		}
 		roomID = session.Room
 	}
-	if s.searchProxy != nil {
+	if s.proxyClient != nil {
 		accounts, err := s.store.Accounts(ctx)
 		if err != nil {
 			return out, &contract.Error{Code: contract.ErrUnavailable, Message: "search accounts unavailable"}
@@ -129,22 +108,22 @@ func (s *Service) WebSearch(ctx context.Context, caller contract.Principal, req 
 			{"chatgpt", contract.ProviderOpenAI}, {"claude", contract.ProviderAnthropic}, {"kimi", contract.ProviderKimi}, {"zai", contract.ProviderZAI}, {"xai", contract.ProviderXAI},
 		}
 		for _, spec := range specs {
-			ids, headroom, reason := searchAccounts(accounts, eligible, spec.provider, s.searchQuota.CachedUsage)
+			ids, headroom, reason := searchAccounts(accounts, eligible, spec.provider, s.cachedUsage)
 			if reason != "" {
 				out.Attempts = append(out.Attempts, contract.WebSearchAttempt{Provider: spec.name, Reason: reason})
 				continue
 			}
-			client := s.searchProxy.SearchClient(ids)
-			var provider websearch.Provider
+			client := s.proxyClient(ids)
+			var provider Provider
 			switch spec.name {
 			case "chatgpt":
-				provider = websearch.ChatGPT{BaseURL: "http://cliproxy/v1", Client: client}
+				provider = ChatGPT{BaseURL: "http://cliproxy/v1", Client: client}
 			case "claude":
-				provider = websearch.Claude{BaseURL: "http://cliproxy/v1", Client: client}
+				provider = Claude{BaseURL: "http://cliproxy/v1", Client: client}
 			case "xai":
-				provider = websearch.XAI{BaseURL: "http://cliproxy/v1", Client: client}
+				provider = XAI{BaseURL: "http://cliproxy/v1", Client: client}
 			case "kimi", "zai":
-				provider = websearch.ProxySearch{Provider: string(spec.name), Client: client}
+				provider = ProxySearch{Provider: string(spec.name), Client: client}
 			}
 			candidates = append(candidates, searchCandidate{provider: provider, headroom: headroom})
 		}
@@ -158,12 +137,12 @@ func (s *Service) WebSearch(ctx context.Context, caller contract.Principal, req 
 			return 0
 		})
 	}
-	for _, provider := range []websearch.Provider{websearch.Muse{Key: key("muse")}, websearch.Brave{BaseURL: s.searchBraveURL, Key: key("brave")}, websearch.Exa{Key: key("exa")}, websearch.Tavily{Key: key("tavily")}} {
+	for _, provider := range []Provider{Muse{Key: key("muse")}, Brave{BaseURL: s.braveURL, Key: key("brave")}, Exa{Key: key("exa")}, Tavily{Key: key("tavily")}} {
 		candidates = append(candidates, searchCandidate{provider: provider})
 	}
 	out.Attempts = s.orderSearchCandidates(roomID, candidates, out.Attempts)
 	for _, candidate := range candidates {
-		results, err := websearch.Attempt(ctx, candidate.provider, websearch.Query{Text: req.Query, Limit: req.Limit})
+		results, err := Attempt(ctx, candidate.provider, Query{Text: req.Query, Limit: req.Limit})
 		if err == nil {
 			out.Provider = contract.WebSearchProvider(candidate.provider.Name())
 			for _, r := range results {
@@ -181,20 +160,18 @@ func (s *Service) WebSearch(ctx context.Context, caller contract.Principal, req 
 			return out, &contract.Error{Code: contract.ErrUnavailable, Message: "search deadline reached"}
 		}
 		reason := contract.WebSearchFailed
-		message := websearch.SafeMessage(err)
-		if errors.Is(err, websearch.ErrNotSignedIn) {
+		message := SafeMessage(err)
+		if errors.Is(err, ErrNotSignedIn) {
 			reason, message = contract.WebSearchNotSignedIn, ""
-		} else if websearch.AuthFailure(err) {
+		} else if AuthFailure(err) {
 			reason = contract.WebSearchNotSignedIn
 		} else {
-			s.searchMu.Lock()
-			if s.searchFailures == nil {
-				s.searchFailures = make(map[string]time.Time)
-			} else if len(s.searchFailures) >= 256 {
-				clear(s.searchFailures)
+			s.mu.Lock()
+			if len(s.failures) >= 256 {
+				clear(s.failures)
 			}
-			s.searchFailures[string(roomID)+"/"+candidate.provider.Name()] = s.now().Add(5 * time.Minute)
-			s.searchMu.Unlock()
+			s.failures[string(roomID)+"/"+candidate.provider.Name()] = s.now().Add(5 * time.Minute)
+			s.mu.Unlock()
 		}
 		out.Attempts = append(out.Attempts, contract.WebSearchAttempt{Provider: contract.WebSearchProvider(candidate.provider.Name()), Reason: reason, Message: message})
 	}

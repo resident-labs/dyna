@@ -37,6 +37,7 @@ import (
 	"github.com/resident-labs/dyna/engine/model"
 	"github.com/resident-labs/dyna/engine/prs"
 	"github.com/resident-labs/dyna/engine/store"
+	"github.com/resident-labs/dyna/engine/websearch"
 	"github.com/resident-labs/dyna/web"
 )
 
@@ -51,6 +52,7 @@ type serviceWithHosts struct {
 	boxes  hostRegistrar
 	quotas *model.Quotas
 	*engine.AccountActions
+	*websearch.Search
 }
 
 func (s *serviceWithHosts) AccountsQuota(ctx context.Context, caller contract.Principal, _ contract.AccountsQuotaRequest) (contract.AccountsQuotaResponse, *contract.Error) {
@@ -275,7 +277,8 @@ func Run(ctx context.Context, cfg Config) error {
 			log.Printf("model quota recovery: release retries: %v", err)
 		}
 	})
-	service.SetWebSearchProxy(proxy, quotas)
+	service.SetVoiceDialer(proxy.DialRealtime)
+	search := websearch.New(st, time.Now, proxy.SearchClient, quotas.CachedUsage)
 	service.SetUsage(quotas)
 	connections := proxy.Connections(managementKey, st, time.Now)
 	accounts := engine.NewAccountActions(service, connections, quotas)
@@ -291,7 +294,10 @@ func Run(ctx context.Context, cfg Config) error {
 	shutdown.cleanup("model proxy", func() { stopProxy(); <-done })
 	boxes.Mirror = mirror
 	boxes.Images = &images.Builder{Recorder: service, Now: time.Now}
-	apiServer := api.New(&serviceWithHosts{Service: service, boxes: boxes, quotas: quotas, AccountActions: accounts}, func(c api.Caller) http.Handler {
+	apiServer := api.New(&serviceWithHosts{
+		Service: service, boxes: boxes, quotas: quotas,
+		AccountActions: accounts, Search: search,
+	}, func(c api.Caller) http.Handler {
 		return drain.Wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			session, err := st.Session(r.Context(), c.Principal.Session)
 			if err != nil {

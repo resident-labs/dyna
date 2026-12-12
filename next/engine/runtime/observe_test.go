@@ -18,7 +18,6 @@ import (
 	"github.com/resident-labs/dyna/box/podman"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine"
-	"github.com/resident-labs/dyna/engine/api"
 	"github.com/resident-labs/dyna/engine/store"
 )
 
@@ -233,8 +232,7 @@ func TestRestoreToleratesOfflineHost(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	sockets := api.NewSockets(api.New(&serviceWithHosts{Service: engine.New(st, nil, nil, time.Now)}, nil), runtimeDir, uint32(os.Getuid()), nil)
-	t.Cleanup(func() { _ = sockets.Close() })
+	sockets := testSockets(t, runtimeDir, st, engine.New(st, nil, nil, time.Now))
 	b := &Boxes{Store: offlineRestoreStore{}, Sockets: sockets, Runtime: runtimeDir, Layout: box.Layout{HostData: filepath.Join(runtimeDir, "host")}, Version: "v1", hosts: map[contract.HostName]*podman.Host{"h": host}}
 	b.binOnce.Do(func() { b.binSum = strings.Repeat("a", 64) })
 	ctx, cancel := context.WithCancel(context.Background())

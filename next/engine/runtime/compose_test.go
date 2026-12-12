@@ -17,7 +17,6 @@ import (
 	"github.com/resident-labs/dyna/box/podman"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine"
-	"github.com/resident-labs/dyna/engine/api"
 	"github.com/resident-labs/dyna/engine/compose"
 	"github.com/resident-labs/dyna/engine/lifecycle"
 	"github.com/resident-labs/dyna/engine/store"
@@ -157,8 +156,7 @@ func creatingBoxes(t *testing.T, r *stackRunner) (*Boxes, lifecycle.BoxSpec) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	sockets := api.NewSockets(api.New(&serviceWithHosts{Service: engine.New(st, nil, nil, time.Now)}, nil), runtimeDir, uint32(os.Getuid()), nil)
-	t.Cleanup(func() { _ = sockets.Close() })
+	sockets := testSockets(t, runtimeDir, st, engine.New(st, nil, nil, time.Now))
 	files := &compose.Files{Layout: box.Layout{Data: t.TempDir()}}
 	files.Images = &engineimages.Store{Layout: files.Layout}
 	dir := files.Layout.Compose("")

@@ -19,7 +19,7 @@ func TestWorkflowEditorRequiresTerminalScopeAndReadsSourceOnDemand(t *testing.T)
 	r := newWF2Rig(t)
 	const script = wf2OneShot + "// private-source-marker  \r\n"
 	started := r.run(script)
-	web, err := api.NewWeb(api.New(boxService{Service: r.s}, nil), "127.0.0.1:7790", nil, r.now, r.st)
+	web, err := api.NewWeb(api.New(newBoxService(r.s), nil), "127.0.0.1:7790", nil, r.now, r.st)
 	if err != nil {
 		t.Fatal(err)
 	}
