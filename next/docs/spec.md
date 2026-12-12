@@ -212,6 +212,14 @@ This table lists the current tables in `engine/store/schema.sql`, the authority 
 | `subscription_files` |
 | `subscription_runs` | one row for each Run in progress, which is what stops a subscription overlapping itself |
 | `agents` | one row per turn of an in-box agent: its session and parent turn (none for a workflow v2 agent, which names its run and node instead), name, state, the transcript file and offset its steps begin at, and usage (the advisor, workflow v2 agents) |
+| `workflow_runs` | archived v1 runs and their crew sessions (9.2) |
+| `workflow_steps` | archived v1 step results and worker transcript paths |
+| `workflow_scripts` | archived v1 script versions |
+| `workflow_settings` | archived global and room settings for v1 |
+| `workflow_subscriptions` | disabled v1 services: saved scripts, arguments and key policies |
+| `workflow_queue` | archived v1 events by subscription and key |
+| `workflow_state` | archived v1 state by subscription and key |
+| `workflow_streaks` | archived v1 failure notifications by subscription and key |
 | `wf_runs` | one row per workflows v2 run: its owner session, script and version, args, profiles, whether it has an inbox, state, status line and result |
 | `wf_nodes` | a v2 run's `agent()` and `exec()` calls by cache key: graph order, label, phase, lane, item, state, agent, usage, and an agent's saved result |
 | `wf_inbox` | items of a room's inboxes, by a persistent run's name: key, sender, text, data or a subscription's event, state, and the run that took it |
@@ -1115,15 +1123,15 @@ reads the detail of one node.
 The web renders typed post data separately from its text. At or below 300 UTF-8 encoded bytes it shows one quiet monospace `data: <JSON>` line, with Copy revealed on hover or keyboard focus and no Download. A non-string inline value may ellipsize to fit, without changing its complete text or copied value. Above that a collapsed `data · size · keys/items/type` chip opens a foldable JSON tree, with Copy and Download inside the expanded view. The feed suppresses only the attachment identified by the typed data-file index, leaving unrelated files (even another `data.json`) visible and preserving their media-viewer positions; agents still receive every attachment normally. Objects and arrays initially show counts, with children created only on expansion and paged for wide collections; no recursive initial expansion. The web keeps the canonical source text for size, Copy, Download and forwarding. An iterative range scanner counts immediate children and indexes only a requested page; it neither converts number tokens to JavaScript numbers nor recursively parses or reserializes a folded value. Valid JSON nested 7,000 levels deep remains folded without a stack overflow. Array positions are unquoted and muted; object keys retain their quoted styling. Single strings start capped at three lines, with keyboard-accessible Show all/Show less controls. Copy and a safe `data.json` JSON download preserve the complete encoded value independently of clipping; a fetched reference preserves its original bytes. Controls work with keyboard and screen readers, in light/dark themes and narrow layouts. The owning data-file index survives transcript items, inputs, post and steer adapters, and the transcript UI. The transcript uses that index for file references and duplicate-card suppression, preserving unrelated same-name files and their original media positions. Transcript pages carry values over 32 KiB as a typed file reference with size and root summary, so a complete JSON value cannot consume the page budget and make its post disappear. Expanding it fetches the complete JSON through the existing authenticated file route, with loading, failure and Retry states. Feed events retain their typed value. Older untyped posts and JSON-looking message text remain text.
 
 **Retirement.** The
-[switch release](https://github.com/resident-labs/dyna/commit/973985324a0e248e1096857d79f3b045b8998472) stopped
-active legacy runs, closed their crew sessions and disabled legacy workflow subscriptions. Before the retired
-engine can start, no legacy run may still be active, no legacy workflow subscription may be enabled, and every
-legacy crew session must be closing or closed. If any of these checks would fail, run the switch release first
-and use it to close any crew sessions left open after their runs ended. There is no data migration for a rollback
-to the switch release. Old transcripts and events remain readable; the legacy tables (`workflow_runs`,
-`workflow_steps`, `workflow_scripts`, `workflow_subscriptions`, `workflow_queue`, `workflow_state`,
-`workflow_streaks`, `workflow_settings`) are retained. The box protocol keeps both `workflow.*` and `workflow2.*`
-names for v2 messages and methods so boxes from either build still work.
+[switch release](https://github.com/resident-labs/dyna/commit/973985324a0e248e1096857d79f3b045b8998472) stops
+active v1 runs, starts closing their crews and disables v1 workflow subscriptions. Before upgrading from v1,
+run that release and **wait for every crew to finish closing**. Close any crew left open after its run ended.
+A closing crew can still have a ready box and an open turn. The new engine checks these prerequisites at
+startup: no active v1 runs, no enabled v1 workflow subscriptions and every crew fully closed (`closed_at` set).
+
+The v1 tables (4.2) stay intact. Old transcripts and events remain readable. Rolling back to the switch release
+needs no data migration. The box protocol keeps both `workflow.*` and `workflow2.*` names for v2 messages
+and methods so boxes from either build still work.
 
 **Archived step branches.** The sweeper only considers published step branches in repositories with step branch
 expiry enabled (`step_branch_expiry=1`), at least 14 days after the last run referencing the branch ended. It
