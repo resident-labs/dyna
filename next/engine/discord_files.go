@@ -133,7 +133,7 @@ func (s *Service) discordReadFiles(ctx context.Context, caller contract.Principa
 		return "", nil
 	}
 	b.Files, b.Attachments = s.downloadDiscordFiles(ctx, session.Room, b.Attachments)
-	event, err := s.event(session.Room, contract.Principal{Kind: contract.PrincipalEngine}, b)
+	event, err := s.engineEvent(session.Room, b)
 	if err != nil {
 		return "", failure(err)
 	}

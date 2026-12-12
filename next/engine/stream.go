@@ -412,7 +412,7 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 				reason, cause = streamIDFailed, err
 				return
 			}
-			started, err := s.event(session.Room, contract.Principal{Kind: contract.PrincipalEngine}, contract.TurnStarted{})
+			started, err := s.engineEvent(session.Room, contract.TurnStarted{})
 			if err != nil {
 				reason, cause = streamEventFailed, err
 				return

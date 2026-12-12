@@ -42,7 +42,7 @@ func (s *Service) AccountServed(ctx context.Context, room contract.RoomID, sessi
 
 // recordAccountChanged records one session.account_changed, logging a failure: the move already happened.
 func (s *Service) recordAccountChanged(ctx context.Context, room contract.RoomID, body contract.SessionAccountChanged) {
-	event, err := s.event(room, contract.Principal{Kind: contract.PrincipalEngine}, body)
+	event, err := s.engineEvent(room, body)
 	if err == nil {
 		err = s.store.RecordEvent(ctx, event)
 	}

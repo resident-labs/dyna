@@ -1,4 +1,3 @@
-// Package engine implements the control-plane service.
 package engine
 
 import (
@@ -272,7 +271,7 @@ func (s *Service) SetLayout(layout box.Layout) {
 }
 
 func (s *Service) transition(ctx context.Context, room contract.RoomID, b box.Box, state contract.BoxState, reason string, cause contract.FailureCause) (box.Box, error) {
-	event, err := s.event(room, contract.Principal{Kind: contract.PrincipalEngine}, contract.BoxChanged{Cause: cause})
+	event, err := s.engineEvent(room, contract.BoxChanged{Cause: cause})
 	if err != nil {
 		return box.Box{}, err
 	}
@@ -339,6 +338,10 @@ func (s *Service) event(room contract.RoomID, from contract.Principal, body cont
 	now := s.now()
 	value, err := id("ev_", now)
 	return contract.Event{ID: contract.EventID(value), Time: now, Room: room, From: from, Body: body}, err
+}
+
+func (s *Service) engineEvent(room contract.RoomID, body contract.EventBody) (contract.Event, error) {
+	return s.event(room, contract.Principal{Kind: contract.PrincipalEngine}, body)
 }
 
 func (s *Service) roomAccess(ctx context.Context, caller contract.Principal, room contract.RoomID) *contract.Error {
