@@ -62,13 +62,7 @@ type WorkflowsConfig struct {
 	Branch  string // the owner's branch, which names worktree branches
 	Trees   string // where worktrees go, a folder per run: /box/work/.runs
 	Upload  func(context.Context, string) (contract.Attachment, error)
-	// Builds is the box's build lock, which exec() takes, and Shims the folder of its shims, which leads agents' PATH. Nil
-	// leaves both out.
-	Builds *buildLock
-	Shims  string
-	// Socket serves the run's CLI socket, for the dyna command in its agents' shells, until ctx ends, and returns its path. Nil
-	// serves none.
-	Socket func(ctx context.Context, run contract.WorkflowRunID) (string, error)
+	Builds  *buildLock // the box's build lock, which exec() takes when set
 	// Slots is how many inbox items a pipeline handles at once: the box's agent slots.
 	Slots int
 }
@@ -92,7 +86,6 @@ type workflowRun struct {
 	w      *Workflows
 	ctx    context.Context // ends with the run
 	cancel context.CancelFunc
-	shell  string // what runs ahead of its agents' commands
 	nudge  chan struct{}
 	seq    uint64        // its number among the box's runs
 	prev   *workflowRun  // a run of the same ID this one replaced, which it waits out
@@ -261,26 +254,6 @@ func (r *workflowRun) serve() {
 			return
 		}
 		r.prev = nil
-	}
-	var env []string
-	if r.w.config.Socket != nil {
-		// Without its own socket an agent's dyna command would reach the session's, with all its authority: the run fails instead.
-		path, err := r.w.config.Socket(r.ctx, id)
-		if err != nil {
-			if err := r.w.config.Engine.Workflow2Ended(context.WithoutCancel(r.ctx), contract.Workflow2EndedRequest{Run: id, Version: r.current().Version, State: contract.Workflow2Failed, Reason: "the run's CLI socket did not start: " + err.Error()}); err != nil {
-				log.Printf("workflow %s ended: %v", id, err)
-			}
-			return
-		}
-		env = append(env, "DYNA_SOCKET="+shellQuote(path))
-	}
-	if r.w.config.Builds != nil {
-		env = append(env, `PATH=`+shellQuote(r.w.config.Shims)+`:"$PATH"`)
-	}
-	if len(env) > 0 {
-		r.mu.Lock()
-		r.shell = "export " + strings.Join(env, " ")
-		r.mu.Unlock()
 	}
 	var nodes sync.WaitGroup
 	defer nodes.Wait()
@@ -943,24 +916,9 @@ func ReconcileOnReconnect(ctx context.Context, connected bool, channels *atomic.
 	return done
 }
 
-// Shell is what runs ahead of each command of the run's agents: its CLI socket and the build lock's shims.
-func (w *Workflows) Shell(id contract.WorkflowRunID) string {
-	if run := w.run(id); run != nil {
-		run.mu.Lock()
-		defer run.mu.Unlock()
-		return run.shell
-	}
-	return ""
-}
-
 func orEmpty(opts json.RawMessage) json.RawMessage {
 	if len(opts) == 0 || string(opts) == "null" {
 		return json.RawMessage("{}")
 	}
 	return opts
-}
-
-// shellQuote quotes text for sh.
-func shellQuote(text string) string {
-	return "'" + strings.ReplaceAll(text, "'", `'\''`) + "'"
 }

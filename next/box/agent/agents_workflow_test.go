@@ -16,6 +16,7 @@ import (
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/harness/pig"
 	"github.com/resident-labs/dyna/harness/pig/pigtest"
+	"github.com/resident-labs/dyna/harness/testutil"
 )
 
 // pigAgents runs agents on real PiG sessions against the scripted model, working in work, with post going to posted.
@@ -221,12 +222,45 @@ func TestWorkflowAgentsTakeTheBoxsSlotsAndTheAdvisorRunsBeside(t *testing.T) {
 	}
 }
 
-// What the box puts ahead of an agent's commands, its run's socket and the build lock's shims, is in the agent's shell.
-func TestAWorkflowAgentsShellHasItsRunsEnvironment(t *testing.T) {
+// The built-in tool and the CLI request sent through the shell's DYNA_SOCKET reach agent.post for the same turn.
+func TestAgentShellAndToolPostAsTheSameTurn(t *testing.T) {
+	work, sockets := t.TempDir(), t.TempDir()
+	t.Setenv("DYNA_SOCKET", filepath.Join(work, "parent.sock"))
+	shims := filepath.Join(work, "build lock's shims")
+	posts := make(chan contract.AgentPostRequest, 2)
+	client := fileClient(t, func(w http.ResponseWriter, r *http.Request) {
+		var req contract.AgentPostRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || r.URL.Path != "/v1/"+string(contract.MethodAgentPost) {
+			t.Errorf("%s: %+v, %v", r.URL, req, err)
+		}
+		posts <- req
+		fmt.Fprint(w, `{}`)
+	})
+	go client.Run(t.Context())
 	model := pigtest.NewModel(
-		[]pigtest.Block{{Tool: "bash", Input: `{"command":"echo socket=$DYNA_SOCKET"}`}},
+		[]pigtest.Block{{Tool: "post", Input: `{"text":"tool"}`}},
+		[]pigtest.Block{{Tool: "bash", Input: `{"command":"echo $DYNA_SOCKET > socket; echo shims=${PATH%%:*}"}`}},
 		[]pigtest.Block{{Text: "done"}},
 	)
+	model.BeforeResponse = func(n int) {
+		if n != 3 {
+			return
+		}
+		data, err := os.ReadFile(filepath.Join(work, "socket"))
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		path := strings.TrimSpace(string(data))
+		if filepath.Dir(path) != sockets {
+			t.Errorf("expected a turn socket in %s, got %s", sockets, path)
+			return
+		}
+		cli := NewClient(path)
+		if _, err := cli.post(t.Context(), contract.MethodPost, []byte(`{"text":"cli"}`)); err != nil {
+			t.Error(err)
+		}
+	}
 	agentDir := pigtest.AgentDir(t, model, `{}`)
 	var models ModelsConfig
 	data, err := os.ReadFile(filepath.Join(agentDir, "models.json"))
@@ -235,15 +269,35 @@ func TestAWorkflowAgentsShellHasItsRunsEnvironment(t *testing.T) {
 	}
 	sessions := filepath.Join(agentDir, "sessions")
 	engine := newAgentRecorder()
-	agents := NewAgents(context.Background(), AgentsConfig{
+	agents := NewAgents(t.Context(), AgentsConfig{
 		Engine: engine, Transcript: NewTranscript(&transcriptEngine{}, sessions), Sessions: sessions,
 		Open: func(ctx context.Context, turn contract.AgentTurn, dir string, toolCall func()) (agentSession, error) {
-			return openAgent(ctx, agentBox{AgentDir: agentDir, Workdir: t.TempDir(), Core: "core", Shell: "export DYNA_SOCKET='/run/dyna/runs/wf_1.sock'"}, models, turn, dir, toolCall)
+			shell, err := client.agentShell(ctx, turn, sockets, shims)
+			if err != nil {
+				return nil, err
+			}
+			box := agentBox{AgentDir: agentDir, Workdir: work, Core: "core", Shell: shell, Post: func(ctx context.Context, id contract.AgentID, text string, paths []string) error {
+				return client.AgentPost(ctx, contract.AgentPostRequest{ID: id, Text: text})
+			}}
+			return openAgent(ctx, box, models, turn, dir, toolCall)
 		},
 	})
-	agents.Turn(workflowTurn("env", "where is your socket?"))
-	engine.wait(t)
-	if got := model.Requests()[1].AllText(); !strings.Contains(got, "socket=/run/dyna/runs/wf_1.sock") {
+	turn := workflowTurn("turn-1", "post twice")
+	turn.Post = true
+	agents.Turn(turn)
+	if ended := engine.wait(t); ended.Final != "done" || len(posts) != 2 {
+		t.Fatalf("ended %+v with %d posts", ended, len(posts))
+	}
+	for _, text := range []string{"tool", "cli"} {
+		if req := <-posts; req.ID != turn.ID || req.Text != text {
+			t.Fatalf("%s posted %+v", text, req)
+		}
+	}
+	testutil.Eventually(t, 5*time.Second, "socket gone after the turn", func() bool {
+		entries, err := os.ReadDir(sockets)
+		return err == nil && len(entries) == 0
+	})
+	if got := model.Requests()[2].AllText(); !strings.Contains(got, "shims="+shims) {
 		t.Fatalf("the command's output: %s", got)
 	}
 }
