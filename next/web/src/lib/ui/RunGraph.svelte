@@ -50,8 +50,9 @@
     void load();
     return store.watchGraph(id, { name: () => info?.name, node: node => { if (node) nodes = applyNode(nodes, node); else void load(); }, item: item => { items = applyItem(items, item); } });
   });
-  // Read the last rows and result on end, and replace them promptly on a new version, even if it already ended.
-  let missing = $derived(info && read && (info.version > read.version || (!live(info) && live(read))) ? info.version : undefined);
+  // A new version can end while its first status read is still in flight. Queue its final read separately.
+  let missing = $derived(info && read && (info.version > read.version || (!live(info) && live(read)))
+    ? `${info.version}:${live(info) ? "live" : "final"}` : undefined);
   $effect(() => { if (missing) void load(); });
   let editing = $state(false);
   let editButton: HTMLButtonElement | undefined = $state();

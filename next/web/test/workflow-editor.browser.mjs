@@ -63,8 +63,11 @@ for (const width of [1280, 390]) {
   assert.ok(await apply.isDisabled());
   assert.ok(modules.length > 0);
   assert.equal(await page.locator(".cm-lineNumbers").count(), 1);
-  assert.equal(await page.locator(".cm-scroller").evaluate(element => getComputedStyle(element).display), "flex");
-  assert.ok(await code.evaluate(element => getComputedStyle(element.querySelector(".cm-line span")).color !== getComputedStyle(element).color));
+  async function checkStyles() {
+    assert.equal(await page.locator(".cm-scroller").evaluate(element => getComputedStyle(element).display), "flex");
+    assert.ok(await code.evaluate(element => getComputedStyle(element.querySelector(".cm-line span")).color !== getComputedStyle(element).color));
+  }
+  await checkStyles();
   const zoom = await page.locator(".zoom").textContent();
   await code.press("Control+End");
   await page.keyboard.press("Enter");
@@ -129,6 +132,7 @@ for (const width of [1280, 390]) {
   await button("Discard and open").click();
   await page.getByText("v5").waitFor();
   assert.equal(await code.textContent(), source);
+  await checkStyles(); // Reopening on the same shadow root must keep CodeMirror’s rules.
   await code.press("Control+End");
   await page.keyboard.type(";");
   await button("Close").click();
@@ -146,6 +150,22 @@ for (const width of [1280, 390]) {
   await Promise.all([page.waitForResponse("**/v1/workflow.status"), apply.click()]);
   await code.waitFor({ state: "detached" });
   assert.deepEqual(requests("workflow.apply").at(-1), { run: run.run, version: 5, restart: false, script: "return 'another version';" });
+  // Another tab restarts a finished run and it ends before the first status response gets here.
+  run = { ...run, state: "done", running: 0, ended: at, result: "First guide" };
+  await changed();
+  await page.getByText("First guide").waitFor();
+  const held = Promise.withResolvers();
+  const running = { ...initial, version: run.version + 1 };
+  await page.route("**/v1/workflow.status", async route => {
+    await held.promise;
+    await route.fulfill({ json: { run: running, nodes: [] } });
+  }, { times: 1 });
+  run = running;
+  await Promise.all([page.waitForRequest("**/v1/workflow.status"), changed()]);
+  run = { ...running, state: "done", running: 0, ended: at, result: "Final guide" };
+  await changed();
+  held.resolve();
+  await page.getByText("Final guide").waitFor();
   assert.deepEqual(errors, []);
   await page.close();
 }
