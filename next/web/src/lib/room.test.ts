@@ -96,6 +96,9 @@ test("a live v2 run from a list or read replaces the ended run an event stored o
   assert.equal(room.runs.get("wr2")?.state, "failed");
   // Reopened with --continue while the stream was down: the list after the reconnect holds the next version.
   room.noteRun({ ...run, state: "running", version: 2 });
+  // Neither a status read nor an event from before the restart can bring the previous result back.
+  room.noteRun({ ...run, state: "failed" });
+  room.apply(event(0, { type: "workflow.changed", body: { run: { ...run, state: "done" } } }));
   assert.deepEqual([room.runs.get("wr")?.state, room.runs.get("wr")?.version], ["running", 2]);
 });
 

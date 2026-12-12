@@ -937,7 +937,7 @@
     </aside>
     {#if watching && !inSettings && section !== "instructions"}{@render computerView(watching)}{/if}
   {/if}
-  {#if graphRun && store}{#key graphRun}<RunGraph {store} run={graphRun} operate={attention.can("operate")} onclose={closeGraph} />{/key}{/if}
+  {#if graphRun && store}{#key graphRun}<RunGraph {store} run={graphRun} operate={attention.can("operate")} terminal={attention.can("terminal")} onclose={closeGraph} />{/key}{/if}
   {#if inSettings}<Settings {path} phone={phone.current} counts={paneCounts(roomsLoaded ? rooms : undefined)} rooms={roomsLoaded ? rooms : undefined} operate={attention.can("operate")} {navigate} moved={follow} onmenu={event => void showDrawer(true, true, event.detail > 0)} signedout={() => { revoked = true; }} thishost={host => attention.setHost(host)} bind:element={settings} bind:menu={settingsMenu} />{/if}
 </div>{/if}
 
