@@ -23,6 +23,7 @@ func (s *Service) PrOpen(token string, endpoint *url.URL, transport http.RoundTr
 	return s.accountEntry(token, func(credential string) approve.Entry { return s.prOpen(credential, endpoint, transport) })
 }
 func (s *Service) prOpen(token string, endpoint *url.URL, transport http.RoundTripper) approve.Entry {
+	const handoff = "ask the session that pushed the branch to open the PR"
 	lookup := func(ctx context.Context, who contract.Principal, input contract.PrOpenArgs) (store.Session, contract.RepoName, string, error) {
 		if who.Kind != contract.PrincipalSession {
 			return store.Session{}, "", "", approve.ErrForbidden
@@ -36,7 +37,7 @@ func (s *Service) prOpen(token string, endpoint *url.URL, transport http.RoundTr
 			repo = session.Repo
 		}
 		if repo == "" {
-			return session, "", "", fmt.Errorf("%w: the session has no repository; specify repo", approve.ErrInvalid)
+			return session, "", "", fmt.Errorf("%w: this session has no selected repository; specify repo and a head you can push to, or %s", approve.ErrInvalid, handoff)
 		}
 		repos, err := s.store.RoomRepos(ctx, session.Room)
 		if err != nil {
@@ -52,7 +53,7 @@ func (s *Service) prOpen(token string, endpoint *url.URL, transport http.RoundTr
 				return session, "", "", err
 			}
 			if len(recorded) == 0 {
-				return session, "", "", fmt.Errorf("%w: the session has no branch recorded yet; head was not given", approve.ErrInvalid)
+				return session, "", "", fmt.Errorf("%w: this session has no branch recorded yet; specify a head you can push to, or %s", approve.ErrInvalid, handoff)
 			}
 			head = recorded[0]
 		}
@@ -75,14 +76,17 @@ func (s *Service) prOpen(token string, endpoint *url.URL, transport http.RoundTr
 				return err
 			}
 			if !allowed {
-				own, err := s.store.SessionBranches(ctx, session.Repo, who.Session)
-				if err != nil {
-					return err
+				denied := fmt.Errorf("%w: this session can't push branch %s on %s", approve.ErrForbidden, head, repo)
+				if holder, err := s.store.BranchHolder(ctx, repo, head); err == nil && holder != "" && holder != who.Session {
+					if other, err := s.store.Session(ctx, holder); err == nil && other.Room == session.Room && !other.Closing {
+						return fmt.Errorf("%w; ask %s (the recorded holder) to open the PR", denied, other.Name)
+					}
 				}
-				if len(own) == 0 {
-					return fmt.Errorf("%w: branch %s is not recorded for this session or a session under it, and this session has no branch yet; a session's branch is recorded when its box is set up with the repository, so open the PR from a session that has one", approve.ErrForbidden, head)
+				hint := handoff
+				if own, err := s.store.SessionBranches(ctx, session.Repo, who.Session); err == nil && len(own) != 0 {
+					hint += fmt.Sprintf("; for your own work, push to %s, or to a name that starts with %s-", own[0], own[0])
 				}
-				return fmt.Errorf("%w: branch %s is not owned by this session on %s; push to %s, or to a name that starts with %s-, and open the PR from that", approve.ErrForbidden, head, repo, strings.Join(own, " or "), own[0])
+				return fmt.Errorf("%w; %s", denied, hint)
 			}
 			switch {
 			case strings.TrimSpace(input.Title) == "":
@@ -91,10 +95,11 @@ func (s *Service) prOpen(token string, endpoint *url.URL, transport http.RoundTr
 				return fmt.Errorf("%w: base is required, such as main", approve.ErrInvalid)
 			}
 			if _, err := s.repos.Ref(ctx, repo, "refs/heads/"+head); err != nil {
+				hint := ""
 				if input.Head == "" {
-					return fmt.Errorf("%w: branch %s not found on %s; head was not given and defaulted to it; head names another branch", approve.ErrInvalid, head, repo)
+					hint = "; head defaulted to it; set head if you pushed another branch"
 				}
-				return fmt.Errorf("%w: branch %s not found on %s; push it first", approve.ErrInvalid, head, repo)
+				return fmt.Errorf("%w: branch %s not found on %s%s; wait for the push to succeed before opening the PR", approve.ErrInvalid, head, repo, hint)
 			}
 			if repo != session.Repo {
 				base, err := s.repos.DefaultBranch(ctx, repo, true)

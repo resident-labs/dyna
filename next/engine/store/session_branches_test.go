@@ -7,6 +7,8 @@ import (
 	"reflect"
 	"testing"
 	"time"
+
+	"github.com/resident-labs/dyna/contract"
 )
 
 func branchStore(t *testing.T) (*Store, context.Context) {
@@ -26,6 +28,26 @@ func branchStore(t *testing.T) (*Store, context.Context) {
 		}
 	}
 	return s, ctx
+}
+
+func TestSessionListShowsTheCurrentBranchOnTheSelectedRepo(t *testing.T) {
+	s, ctx := branchStore(t)
+	if _, err := s.writer.Exec(`UPDATE sessions SET repo='' WHERE id='a';
+		INSERT INTO session_branches(repo,branch,session,created_at) VALUES
+		('owner/repo','old','c',1),('owner/repo','current','c',1),('owner/other','topic','c',2)`); err != nil {
+		t.Fatal(err)
+	}
+	list, err := s.SessionList(ctx, contract.SessionListRequest{Room: "room"}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Sessions) != 3 {
+		t.Fatalf("sessions: %+v", list.Sessions)
+	}
+	none, pending, ready := list.Sessions[0], list.Sessions[1], list.Sessions[2]
+	if none.Repo != "" || none.Branch != "" || pending.Repo != "owner/repo" || pending.Branch != "" || ready.Repo != "owner/repo" || ready.Branch != "current" {
+		t.Fatalf("sessions: %+v", list.Sessions)
+	}
 }
 
 func TestClaimBranchGivesTheWantedNameAndKeepsIt(t *testing.T) {

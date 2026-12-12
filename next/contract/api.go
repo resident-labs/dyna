@@ -313,6 +313,8 @@ type SessionSummary struct {
 	Name         string          `json:"name"`
 	Parent       SessionID       `json:"parent"`
 	Profile      ProfileName     `json:"profile"`
+	Repo         RepoName        `json:"repo,omitempty"`   // the session's selected repository, if any
+	Branch       string          `json:"branch,omitempty"` // its newest recorded branch on Repo, once assigned
 	Box          BoxID           `json:"box"`
 	BoxState     BoxState        `json:"boxState"`
 	BoxReason    BoxReason       `json:"boxReason,omitempty"`
