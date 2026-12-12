@@ -84,12 +84,11 @@ func TestBoxHelloRendersTheFourPrompts(t *testing.T) {
 			if hello.Instructions != want {
 				t.Fatalf("instructions:\n%s\nwant:\n%s", hello.Instructions, want)
 			}
-			// The worker's core is the rendering's start up to the role, which the crew's box continues with its own.
-			crew, err := os.ReadFile("testdata/prompt/render-worker.txt")
+			approved, err := os.ReadFile("prompt/testdata/core.txt")
 			if err != nil {
 				t.Fatal(err)
 			}
-			core, _, _ := strings.Cut(string(crew), "\n\n# Your role: workflow worker")
+			core := strings.TrimSuffix(string(approved), "\n")
 			if hello.WorkerInstructions != core {
 				t.Fatalf("worker instructions:\n%s\nwant:\n%s", hello.WorkerInstructions, core)
 			}
