@@ -23,14 +23,15 @@
   import MediaViewer from "./MediaViewer.svelte";
   import { conversationMedia, readMedia, type MediaItem, type MediaRow } from "../media.ts";
   import { titleOf } from "../steps.ts";
-  import TranscriptWorkRow from "./TranscriptWorkRow.svelte";
+  import ThreadViewport from "./ThreadViewport.svelte";
+  import ThreadWork from "./ThreadWork.svelte";
   import AdvisorAnswer from "./AdvisorAnswer.svelte";
   import TimelineMinimap from "./TimelineMinimap.svelte";
   import PostTarget from "./PostTarget.svelte";
   import QuestionCard from "./QuestionCard.svelte";
   import RequestCard from "./RequestCard.svelte";
   import EngineRestartNotice from "./EngineRestartNotice.svelte";
-  import { attemptFailedNote, compactionNote, deriveTimelineGroups, engineEventsNote, finalTimelineItem, foldInputRuns, ownPost, postDestination, mergeTimelineInputs, mergeTimelineItems, timelineTailPosts, steerInput, timelineInput, timelineInputText, timelineItemRunning, timelineSegments, pendingStartBrief, workFoldLabel, workingLine, type TimelineFeed } from "../timeline.ts";
+  import { attemptFailedNote, compactionNote, deriveTimelineGroups, engineEventsNote, finalTimelineItem, foldInputRuns, ownPost, postDestination, mergeTimelineInputs, mergeTimelineItems, timelineTailPosts, steerInput, timelineInput, timelineInputText, timelineItemRunning, timelineSegments, pendingStartBrief, workingLine, type TimelineFeed } from "../timeline.ts";
 
   let { hasRoom, session, roomName, store, admin = false, operate, unsent, onunsent, onsettled, onpostlocation, navigate, startingBrief, clock = Date.now }: { hasRoom: (room: RoomID) => boolean; startingBrief?: string; session: string; roomName: string; store: RoomStore; admin?: boolean; operate: boolean; unsent: PostRequest[]; onunsent: (request: PostRequest) => void; onsettled: (request: PostRequest) => void; onpostlocation: (room: string, seq: number) => void; navigate: (event: MouseEvent & { currentTarget: HTMLAnchorElement }) => void; clock?: () => number } = $props();
   const view = untrack(() => store.window({ kind: "dm", session }));
@@ -79,7 +80,7 @@
   });
   let loading = $state(false), failed = $state(false);
   let pending = false;
-  let scroller: HTMLDivElement, content: HTMLDivElement;
+  let scroller: HTMLDivElement;
   let frameWidth = $state(0), currentTurn = $state<string | null>(null);
   let visibleTurns: string[] = $state([]);
   let minimapTurns = $derived(turns.map(turn => ({ id: turn.id, userText: turn.inputs?.[0] ? timelineInputText(turn.inputs[0], id => sender("session", id), chunks["input:" + turn.inputs[0].id + "/text"]) : null, assistantText: finalTimelineItem(turn.items ?? [], session)?.text ?? null, visible: visibleTurns.includes(turn.id) })));
@@ -95,23 +96,9 @@
     });
   }
   let atBottom = $state(true);
-  let lastTop = 0, clicked = -Infinity;
-  const gap = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
-  // Scrolling up leaves the end at once, so new content never pulls the owner back; coming near it again follows it.
-  // Only a move up leaves it: a scroll event reports the thread's own move to the end a frame late, and what was added
-  // in that frame (a sent message and its Working line are over 80 px) is a gap the owner did not make.
   function scrolled() {
-    if (scroller.scrollTop < lastTop) atBottom = gap() < 2;
-    else if (gap() < 80) atBottom = true;
-    lastTop = scroller.scrollTop;
     updatePosition();
     if (loaded && before && !loading && scroller.scrollTop < 100) void load(true);
-  }
-  // The thread stays at its end as it grows or the composer resizes. A fold the owner opens stays where it was clicked.
-  function resized() {
-    if (atBottom && performance.now() - clicked > 200) scroller.scrollTop = scroller.scrollHeight;
-    else if (atBottom) atBottom = gap() < 80;
-    updatePosition();
   }
   let loaded = $state(false);
   let destroyed = false;
@@ -193,11 +180,8 @@
   onMount(() => {
     document.addEventListener("visibilitychange", markRead);
     const stop = watchTranscripts(id => { if (!id || id === session) void load(); });
-    const sizes = new ResizeObserver(resized);
-    sizes.observe(scroller);
-    sizes.observe(content);
     void load();
-    return () => { destroyed = true; cancelAnimationFrame(positionFrame); stop(); sizes.disconnect(); document.removeEventListener("visibilitychange", markRead); };
+    return () => { destroyed = true; cancelAnimationFrame(positionFrame); stop(); document.removeEventListener("visibilitychange", markRead); };
   });
   const paging = new Set<string>();
   type PageKind = "items" | "posts" | "older";
@@ -429,8 +413,7 @@
 
 <div class="thread-frame" bind:clientWidth={frameWidth}>
 {#if frameWidth >= 880 && turns.length > 5}<TimelineMinimap turns={minimapTurns} current={currentTurn} onselect={(id) => scroller.querySelector<HTMLElement>(`article[data-turn="${CSS.escape(id)}"]`)?.scrollIntoView({ block: "start", behavior: "smooth" })} />{/if}
-<div class="thread" bind:this={scroller} onscroll={scrolled}>
-  <div class="body" bind:this={content} onclickcapture={() => { clicked = performance.now(); }}>
+<ThreadViewport onmount={node => scroller = node} bind:atBottom onscroll={scrolled} onresize={updatePosition}>
     {#if before && loaded}<div class="skeleton" aria-hidden="true"><i></i></div>{/if}
     {#if !loaded && !failed && !pendingBrief}<div class="skeleton first" aria-hidden="true"><i></i><i></i><i></i></div>{/if}
     {#if pendingBrief}
@@ -455,20 +438,9 @@
           {/if}
           {#each deriveTimelineGroups(segment.items) as group (group.id)}
             {#if group.kind === "work"}
-              {#if turn.ended}
-                <div class="work-fold">
-                  <button class="work-header" aria-expanded={!!expandedWork[group.id]} onclick={() => { expandedWork[group.id] = !expandedWork[group.id]; if (expandedWork[group.id] && turn.olderItems) void readContinuation(turn, "older"); }}>{workFoldLabel(group.items)}<span class:open={expandedWork[group.id]}><Icon name="chevron" size={14} /></span></button>
-                  {#if expandedWork[group.id]}
-                    <TranscriptWorkRow items={group.items} finished={store.finished.get(session)} ended={!running(turn)} started={turn.started} {now} activity={store.activityKinds.get(session)} {chunks} {session} onmedia={key => openMedia(key, 0)}
-                      onopen={() => { if (turn.olderItems) void readContinuation(turn, "older"); }}
-                      onload={async (item, part) => { if (!await fetchPart(turn.id, item.id, part)) throw new Error("Part did not load"); }} />
-                  {/if}
-                </div>
-              {:else}
-                <TranscriptWorkRow items={group.items} finished={store.finished.get(session)} ended={!running(turn)} started={turn.started} {now} activity={store.activityKinds.get(session)} {chunks} {session} onmedia={key => openMedia(key, 0)}
-                  onopen={() => { if (turn.olderItems) void readContinuation(turn, "older"); }}
-                  onload={async (item, part) => { if (!await fetchPart(turn.id, item.id, part)) throw new Error("Part did not load"); }} />
-              {/if}
+              <ThreadWork fold={!!turn.ended} items={group.items} finished={store.finished.get(session)} ended={!running(turn)} started={turn.started} {now} activity={store.activityKinds.get(session)} {chunks} {session} onmedia={key => openMedia(key, 0)}
+                onopen={() => { if (turn.olderItems) void readContinuation(turn, "older"); }}
+                onload={async (item, part) => { if (!await fetchPart(turn.id, item.id, part)) throw new Error("Part did not load"); }} />
             {:else if group.kind === "advice"}
               <AdvisorAnswer item={group.item} {chunks} {session} onload={async (item, part) => { if (!await fetchPart(turn.id, item.id, part)) throw new Error("Part did not load"); }} />
             {:else if group.kind === "posts"}
@@ -517,16 +489,11 @@
     {/each}
     {#if loaded && !failed && quiet}<p class="muted empty">The conversation will appear here.</p>{/if}
     {#if failed}<p class="muted" role="alert">The conversation did not load. <button class="retry" onclick={() => void load()}>Try again</button></p>{/if}
-  </div>
-  {#if !atBottom}<div class="latest-bar"><button class="latest" onclick={() => scroller.scrollTo({ top: scroller.scrollHeight, behavior: "smooth" })}>Jump to latest</button></div>{/if}
-</div>
+</ThreadViewport>
 </div>
 
 <style>
   .thread-frame { position: relative; display: flex; flex-direction: column; height: 100%; min-height: 0; }
-  /* The gutter on both edges keeps the column centered over the composer, with or without a classic scrollbar. */
-  .thread { flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable both-edges; }
-  .body { display: flex; flex-direction: column; gap: 12px; max-width: 784px; margin: auto; padding: 16px 24px; }
   article { display: flex; flex-direction: column; gap: 12px; min-width: 0; scroll-margin-top: 16px; }
   /* Turns part by space alone: a rule under each boxed a one-line exchange. */
   article.ended:not(:last-child) { margin-bottom: 16px; }
@@ -568,12 +535,10 @@
   .agent-sender strong { color: var(--text); }
   .agent-sender a:hover { text-decoration: underline; }
   .agent-sender time { flex: none; color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; }
-  .work-fold { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
   /* These rows share the work rows' grid: a 24 px icon slot and a 6 px gap, at their size. */
   .work-header, .turn-note, .failure { min-height: 24px; font-size: 14px; }
   .work-header { display: flex; align-items: center; align-self: flex-start; gap: 4px; color: var(--muted); }
   .work-header span { display: inline-flex; transform: rotate(-90deg); }
-  .work-header span.open { transform: none; }
   .turn-note { display: flex; align-items: center; gap: 6px; margin: 0; }
   /* A prompt update opens to its diff below its line, so its icon stays with the first line. */
   .prompt-update { align-items: flex-start; }
@@ -599,11 +564,8 @@
   button { padding: 0; border: 0; background: none; color: var(--muted); font: inherit; cursor: pointer; }
   button:hover { color: var(--text); }
   button:focus-visible { outline: 2px solid var(--focus); }
-  /* Sticky inside the scroller and without height, so it centers on the column and changes no scroll length. */
-  .latest-bar { position: sticky; bottom: 8px; display: flex; justify-content: center; height: 0; }
-  .latest { flex: none; height: 28px; padding: 0 12px; transform: translateY(-100%); border: 1px solid var(--line); border-radius: 6px; background: var(--raised); color: var(--text); font-size: 13px; font-weight: 500; }
-  @media (max-width: 600px) { .thread { scrollbar-gutter: stable; } .body { padding: 12px 16px; } .feed-input { max-width: 94%; } }
-  @media (pointer: coarse) { button { min-height: 40px; } .latest { height: 40px; } }
+  @media (max-width: 600px) { .feed-input { max-width: 94%; } }
+  @media (pointer: coarse) { button { min-height: 40px; } }
   @media (prefers-reduced-motion: reduce) {
     .spinner { animation: none; }
     .queued { animation-duration: 1ms; }

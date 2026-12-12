@@ -18,7 +18,7 @@ for (const width of [1280, 390]) {
  await page.route("**/v1/**", route => {
   const method = new URL(route.request().url()).pathname.split("/").at(-1);
   let response = {};
-  if (method === "workflow2.status") {
+  if (method === "workflow.status") {
    const shown = route.request().postDataJSON().items;
    asked.push(shown);
    response = { run: { run: "wf-inbox", room: "r", session: "s", name: "pr-review", profiles: ["sol"], inbox: true, version: 1, state: "idle", queued: 0, running: 0, done: 80, failed: 0, usage, started: at }, nodes, items };
