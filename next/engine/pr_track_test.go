@@ -242,6 +242,23 @@ func TestPRAuthority(t *testing.T) {
 	}
 }
 
+func TestPrListFiltersByBaseRepository(t *testing.T) {
+	r := newPRRig(t)
+	caller := sessionCaller(r.child)
+	r.open(t, fakegithub.Pull{Repo: "owner/repo", Number: 7})
+	r.github.Add(fakegithub.Pull{Repo: "upstream/repo", HeadRepo: "owner/repo", Number: 7})
+	if _, e := r.s.PrTrack(r.ctx, caller, contract.PrTrackRequest{Repo: "upstream/repo", Number: 7}); e != nil {
+		t.Fatal(e)
+	}
+	list, e := r.s.PrList(r.ctx, caller, contract.PrListRequest{Repo: "Owner/Repo"})
+	if e != nil || len(list.PRs) != 1 || list.PRs[0].Repo != "owner/repo" {
+		t.Fatalf("list by base, not fork: %+v, %v", list.PRs, e)
+	}
+	if _, e := r.s.PrList(r.ctx, caller, contract.PrListRequest{Repo: "missing-owner"}); e == nil || e.Code != contract.ErrInvalid {
+		t.Fatalf("malformed repo: %v", e)
+	}
+}
+
 func TestTrackingAPRGivesNoPushRight(t *testing.T) {
 	r := newPRRig(t)
 	r.github.Add(fakegithub.Pull{Repo: "owner/repo", Number: 2})
