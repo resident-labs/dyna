@@ -32,10 +32,10 @@ func workflowCommand(get func() *socketClient) *cobra.Command {
 	send.Flags().StringVar(&data, "data", "", "JSON the item carries")
 	send.Flags().StringVar(&key, "key", "", "The item's key, such as a PR")
 	var node string
-	steer := &cobra.Command{Use: "steer RUN TEXT", Short: "Steer a run's running agents, or one with --node (key, label or agent name; an idle named agent reads it at its next turn)", Args: cobra.ExactArgs(2), RunE: func(cmd *cobra.Command, a []string) error {
+	steer := &cobra.Command{Use: "steer RUN TEXT", Short: "Reply to one worker with --node KEY, or steer all running agents without it", Args: cobra.ExactArgs(2), RunE: func(cmd *cobra.Command, a []string) error {
 		return printCall[contract.Workflow2SteerResponse](cmd, get(), contract.MethodWorkflow2Steer, contract.Workflow2SteerRequest{Run: contract.WorkflowRunID(a[0]), Node: node, Text: a[1]})
 	}}
-	steer.Flags().StringVar(&node, "node", "", "Node key, label or named agent")
+	steer.Flags().StringVar(&node, "node", "", "Full node key from the worker's message, shared label, or agent name (an idle agent reads it next turn)")
 	stop := &cobra.Command{Use: "stop RUN", Short: "Stop a run, or one running node with --node, whose call then throws in the script", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, a []string) error {
 		return printCall[contract.Workflow2StopResponse](cmd, get(), contract.MethodWorkflow2Stop, contract.Workflow2StopRequest{Run: contract.WorkflowRunID(a[0]), Node: node})
 	}}
