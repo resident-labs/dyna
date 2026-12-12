@@ -64,7 +64,8 @@ type restartClaim struct {
 }
 
 type Service struct {
-	voice voice.Manager
+	voice        voice.Manager
+	dialRealtime voiceDialer
 	// profileMoved runs after sessions change model, so their account choices can follow.
 	profileMoved      func(context.Context, []store.Session, contract.ProfileName)
 	gitName, gitEmail string

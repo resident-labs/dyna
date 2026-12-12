@@ -275,6 +275,7 @@ func Run(ctx context.Context, cfg Config) error {
 			log.Printf("model quota recovery: release retries: %v", err)
 		}
 	})
+	service.SetVoiceDialer(proxy.DialRealtime)
 	service.SetWebSearchProxy(proxy, quotas)
 	service.SetUsage(quotas)
 	connections := proxy.Connections(managementKey, st, time.Now)
