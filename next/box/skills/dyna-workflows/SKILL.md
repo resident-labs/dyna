@@ -118,7 +118,7 @@ await pipeline(inbox(), async function review(item) {
 })
 ```
 
-A subscription feeds it (root or the owner adds it): `dyna subscription add --room ROOM --on github.pr.changed --where repo=OWNER/REPO --where kind=pushed,opened,ready --inbox pr-review --key '{repo}#{number}' --latest --include-own`. Without `--include-own`, PRs the room's own sessions open do not arrive.
+A subscription feeds it (root or the owner adds it): `dyna subscription add --room ROOM --on github.pr.changed --where repo=OWNER/REPO --where kind=pushed,opened,ready --inbox pr-review --key '{repo}#{number}' --latest --include-own`. `--include-own` also lets in comments, reviews and metadata by the room's GitHub account. PR openings arrive either way.
 
 **Named agents** keep a conversation across calls within the run, one turn at a time: `agent(prompt, {name: 'owner/repo#12'})`
 reaches the same reviewer every time that PR comes back.

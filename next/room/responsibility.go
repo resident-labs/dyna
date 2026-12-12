@@ -38,7 +38,7 @@ func withContinue(facts string, openGoal bool) string {
 }
 
 // BoxUpdateNotice tells a session what holds its box on an old binary. It is empty when nothing outlasts the turn: the box then
-// stops as the turn ends, before anything could read this. A crew's run ends with its turn, so it counts as that turn.
+// stops as the turn ends, before anything could read this.
 func BoxUpdateNotice(held []contract.Responsibility) string {
 	var names []string
 	turn := false

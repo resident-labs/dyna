@@ -193,22 +193,6 @@ func TestSessionActionsSayAnyDepth(t *testing.T) {
 	}
 }
 
-// The workflow settings are the owner's alone, for the CLI and Settings > Workflows; agents' workflow tool has no action for them.
-func TestWorkflowSettingsMethodsAreOwnerOnlyWithNoAgentAction(t *testing.T) {
-	seen := map[contract.Method]bool{}
-	for _, row := range Methods() {
-		if row.Method == contract.MethodWorkflowSet || row.Method == contract.MethodWorkflowSettings {
-			seen[row.Method] = true
-			if row.Access != OwnerAccess || len(row.Actions) != 0 {
-				t.Errorf("%s row: %+v", row.Method, row)
-			}
-		}
-	}
-	if len(seen) != 2 {
-		t.Fatalf("rows found for %v", seen)
-	}
-}
-
 // room.set, which carries rootApproves and githubWrites, is the owner's alone: the room tool agents have keeps log, hosts, pause and
 // repos and never gains set.
 func TestRoomSetIsOwnerOnlyAndAgentsRoomToolIsUnchanged(t *testing.T) {
@@ -252,7 +236,7 @@ func TestOwnerOnlyMethodsWithoutTheirOwnCheck(t *testing.T) {
 		contract.MethodBoxStats, contract.MethodComputerStart, contract.MethodHostexecList, contract.MethodInstructionsGet, contract.MethodInstructionsSet,
 		contract.MethodPostSearch, contract.MethodProfileList, contract.MethodProfileSet, contract.MethodProfileRemove,
 		contract.MethodSessionAccount, contract.MethodSessionSetAccount, contract.MethodSessionSetBranch, contract.MethodSessionSearch, contract.MethodSessionWork,
-		contract.MethodTranscriptRead, contract.MethodWorkflowSettings, contract.MethodWorkflowSet,
+		contract.MethodTranscriptRead,
 		contract.MethodServiceSet, contract.MethodServiceList, contract.MethodServiceShow, contract.MethodServiceLogs, contract.MethodServiceRestart, contract.MethodServiceStop,
 		contract.MethodServiceStart, contract.MethodServiceUpdate, contract.MethodServiceRollback, contract.MethodServiceRemove, contract.MethodServiceSecretSet,
 	} {

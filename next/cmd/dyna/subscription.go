@@ -117,7 +117,7 @@ func printEventTypes(out io.Writer) error {
 func subscriptionCommand(get func() *socketClient) *cobra.Command {
 	root := &cobra.Command{Use: "subscription", Short: "Typed subscriptions: wake a session, run a small box or feed a workflow inbox, on events or on a schedule"}
 	var machine, latest, includeOwn bool
-	var workflow, key, parent, inbox string
+	var key, inbox string
 	var room, session, image, size, host, wake, every string
 	var on, where, files []string
 	add := &cobra.Command{Use: "add (--machine | --room ROOM | [--room ROOM] --session SESSION) (--on TYPE [--where FILTER] | --every DURATION) (--wake SESSION | --inbox NAME [--key KEY] [--latest] | [--image NAME] [--size SIZE] [--host HOST] [--file BOXPATH=LOCALPATH] -- COMMAND [ARG...])", Short: "Add a subscription",
@@ -150,11 +150,7 @@ dyna subscription events lists the event types.`,
 			if err != nil {
 				return err
 			}
-			req := contract.SubscriptionAddRequest{Scope: scope, Room: contract.RoomID(room), Session: session, Where: where, Every: contract.Duration(every), Wake: wake, Inbox: inbox, Key: key, Latest: latest, Parent: contract.SessionID(parent), IncludeOwn: includeOwn}
-			// The engine refuses workflows v1's --workflow, naming the step to take instead.
-			if workflow != "" {
-				req.Workflow = &contract.WorkflowSubscription{}
-			}
+			req := contract.SubscriptionAddRequest{Scope: scope, Room: contract.RoomID(room), Session: session, Where: where, Every: contract.Duration(every), Wake: wake, Inbox: inbox, Key: key, Latest: latest, IncludeOwn: includeOwn}
 			for _, kind := range on {
 				req.On = append(req.On, contract.EventType(kind))
 			}
@@ -175,12 +171,7 @@ dyna subscription events lists the event types.`,
 	add.Flags().StringVar(&inbox, "inbox", "", "Workflow inbox: the name of a persistent run, whose inbox gets each event, or each tick of --every alone, as an item")
 	add.Flags().StringVar(&key, "key", "", "Inbox item key: literal, or template with {repo} and {number}")
 	add.Flags().BoolVar(&latest, "latest", false, "With --key: a new item replaces a waiting item of the same key, never one being handled")
-	add.Flags().BoolVar(&includeOwn, "include-own", false, "Let in comments, reviews and metadata by the GitHub account Dyna acts as in this room, and PRs the room's own sessions open")
-	// Workflows v1's, which the engine refuses with the step to take instead.
-	add.Flags().StringVar(&workflow, "workflow", "", "")
-	add.Flags().StringVar(&parent, "parent", "", "")
-	_ = add.Flags().MarkHidden("workflow")
-	_ = add.Flags().MarkHidden("parent")
+	add.Flags().BoolVar(&includeOwn, "include-own", false, "Let in comments, reviews and metadata by the GitHub account Dyna acts as in this room")
 	add.Flags().StringVar(&room, "room", "", "Room scope, or with --session the session's room")
 	add.Flags().StringVar(&session, "session", "", "Session scope: a session name in --room, or a ses_… ID")
 	add.Flags().StringArrayVar(&on, "on", nil, "Event type (repeatable); dyna subscription events lists them")

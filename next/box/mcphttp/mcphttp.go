@@ -136,8 +136,7 @@ func (t *Transport) Serve(w http.ResponseWriter, r *http.Request, ep Endpoint) {
 		return
 	}
 	var req request
-	// A subscription.fire payload may itself be 1 MiB; leave room for the
-	// JSON-RPC envelope. The engine enforces each field's own limit.
+	// Leave room for the JSON-RPC envelope. The engine enforces each field's own limit.
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20))
 	if err := dec.Decode(&req); err != nil {
 		w.Header().Set("Content-Type", "application/json")

@@ -151,7 +151,6 @@ type Error struct {
 	Message      string               `json:"message"`
 	Visual       *VisualSuperseded    `json:"visual,omitempty"`
 	Limited      *RoomLimited         `json:"limited,omitempty"`
-	Workflow     *WorkflowRefused     `json:"workflow,omitempty"`
 	GitHubWrites *GitHubWritesRefused `json:"githubWrites,omitempty"`
 }
 
@@ -722,7 +721,6 @@ type PostRequest struct {
 	Room           RoomID       `json:"room"`
 	Text           string       `json:"text"`
 	Mentions       []string     `json:"mentions,omitempty"`
-	WorkflowStep   string       `json:"-"`
 	Home           Conversation `json:"home,omitempty"`
 	ReplyTo        EventID      `json:"replyTo,omitempty"`
 	Attachments    []Attachment `json:"attachments,omitempty"`
@@ -905,7 +903,6 @@ type BoxRepo struct {
 	Cache  string   `json:"cache"`
 	Branch string   `json:"branch"`
 	Base   string   `json:"base"`
-	Commit string   `json:"commit,omitempty"` // a crew's fixed commit: a new branch starts here, not at Base
 }
 
 // TextOnlyModel is a model the box defines in its models.json for Pi. Images marks one that Pi's catalog lacks and that
@@ -928,7 +925,7 @@ type BoxHelloResponse struct {
 	Instructions  string `json:"instructions"`
 	// ModelInstructions is the model-specific prompt part, replaced with the model at a turn boundary.
 	ModelInstructions string `json:"modelInstructions,omitempty"`
-	// WorkerInstructions is the part of the prompt a workflow worker shares with every agent. A crew's box puts it before the crew paragraph.
+	// WorkerInstructions is the part of the prompt a workflow worker shares with every agent.
 	WorkerInstructions string           `json:"workerInstructions,omitempty"`
 	Session            SessionID        `json:"session"`
 	Box                BoxID            `json:"box"`
@@ -936,7 +933,6 @@ type BoxHelloResponse struct {
 	TextOnlyModels     []TextOnlyModel  `json:"textOnlyModels,omitempty"`
 	Repos              []BoxRepo        `json:"repos,omitempty"`
 	Transcripts        []TranscriptFile `json:"transcripts,omitempty"`
-	Workflow           *BoxWorkflow     `json:"workflow,omitempty"` // a crew's box runs this script and no Pi of its own
 	// Workflows2 are the session's live v2 runs, whose scripts the box starts again.
 	Workflows2 []BoxWorkflow2 `json:"workflows2,omitempty"`
 	// AgentSlots is how many workflow agents the box runs at once: max(1, (memory - 1 GiB) / 512 MiB). The advisor takes none.
@@ -1250,12 +1246,11 @@ type ShellJobRunningRequest struct {
 }
 type ShellJobRunningResponse struct{}
 type TurnInput struct {
-	Delivery     DeliverySeq  `json:"delivery"`
-	Surface      Surface      `json:"surface"`
-	Reply        ReplyChannel `json:"reply"`
-	WorkflowStep string       `json:"workflowStep,omitempty"`
-	Text         string       `json:"text"`
-	Files        []TurnFile   `json:"files,omitempty"` // the attachments the frame names
+	Delivery DeliverySeq  `json:"delivery"`
+	Surface  Surface      `json:"surface"`
+	Reply    ReplyChannel `json:"reply"`
+	Text     string       `json:"text"`
+	Files    []TurnFile   `json:"files,omitempty"` // the attachments the frame names
 }
 
 // TurnFile is one attachment of an input. The box fetches it by hash and stores it at Path before Pi reads the input.

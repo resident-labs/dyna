@@ -15,7 +15,6 @@ const (
 	WaitOwner    WaitKind = "owner"
 	WaitJobs     WaitKind = "jobs"
 	WaitChildren WaitKind = "children"
-	WaitWorkflow WaitKind = "workflow"
 )
 
 func (w SessionWaiting) Label() string {
@@ -32,10 +31,6 @@ func (w SessionWaiting) Label() string {
 			return "child " + w.Name
 		}
 		return fmt.Sprintf("%d children", w.Count)
-	default:
-		if w.Count == 1 {
-			return "workflow " + w.Name
-		}
-		return fmt.Sprintf("%d workflows", w.Count)
 	}
+	return string(w.Kind)
 }
