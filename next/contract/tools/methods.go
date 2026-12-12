@@ -411,6 +411,8 @@ var methodTable = []MethodEntry{
 	method(contract.MethodWorkflow2Run, contract.ScopeOperate, UserAccess,
 		act("workflow", "run", typ[contract.Workflow2RunRequest](), workflowRunHelp, "workflow run"),
 	),
+	method(contract.MethodWorkflow2Script, contract.ScopeTerminal, OwnerAccess),
+	method(contract.MethodWorkflow2Apply, contract.ScopeTerminal, OwnerAccess),
 	method(contract.MethodWorkflow2Send, contract.ScopeOperate, UserAccess,
 		act("workflow", "send", typ[contract.Workflow2SendRequest](), "Add an item to the inbox of the persistent run named name, in your room unless room names another: text, and optionally data (JSON text) and key. The run's owner, the sessions above it and the owner may send; a name no live run holds is refused.", "workflow send"),
 	),
