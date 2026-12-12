@@ -17,7 +17,11 @@ const tree = {
 };
 const extra = ['workflow-mini-chat', `${folder}/*.png`, `${folder}/*absent*.png`, 'empty/', 'literal/*.md', 'large/', 'retry/', 'slow/'].map(path => `/box/shared/${path}`).join(' ') + ` \`/box/shared/${folder}/Print notes.md\``;
 const turn = { id: 'turn', started: at, ended: at, outcome: 'completed', inputs: [], items: [{ id: 'item', turn: 'turn', kind: 'text', at, text }] };
+const run = { run: 'export', room, session: 'root', name: 'Print review', running: 1, failed: 0, done: 0, queued: 0, usage: {}, state: 'running', started: at };
+const node = { run: run.run, key: 'render', seq: 1, label: 'Export layouts', agent: turn.id, kind: 'agent', usage: {}, state: 'running', started: at };
 const fixture = {
+  'workflow.status': { run, nodes: [node] },
+  'workflow.node': { detail: `Export each desktop layout in /box/shared/${folder}/.` },
   'transcript.read': { turns: [turn] },
   'room.list': { rooms: [{ id: room, name: 'Studio', paused: false, created: at, lastRead: 1, waiting: [], questions: [], working: [], failed: 0, hostless: 0 }], seq: 1 },
   'device.scopes': { scopes: ['read', 'operate', 'admin'] },
@@ -174,6 +178,21 @@ try {
     await button('Jump to post', preview).waitFor();
     await button('Show in folder', preview).click();
     await page.locator(`[data-shared-row="${folder}/${files[2]}"][aria-pressed=true]`).waitFor();
+    await page.goto(`http://localhost/r/${room}/w/${run.run}?node=${node.key}`);
+    const drawer = page.locator('.drawer');
+    await drawer.getByText('Ready for review.', {exact:true}).waitFor();
+    const agentLink = drawer.locator(`a[data-shared-path="${pattern}"]`);
+    await agentLink.waitFor();
+    await shot('after-agent');
+    await agentLink.click();
+    await row(files[0]).click();
+    if (phone) await button('More options', preview).click();
+    assert.equal(await button('Jump to post', preview).count(), 0, 'an agent message is not a post in the underlying thread');
+    await button('Show in folder', preview).click();
+    await page.locator(`[data-shared-row="${folder}/${files[0]}"][aria-pressed=true]`).waitFor();
+    await drawer.waitFor({state:'detached'});
+    await page.goBack();
+    await agentLink.waitFor();
     assert.deepEqual(errors, []);
     await page.close();
   }
