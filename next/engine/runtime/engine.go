@@ -150,6 +150,9 @@ func Run(ctx context.Context, cfg Config) error {
 		return err
 	}
 	shutdown.cleanup("store", func() { _ = st.Close() })
+	if err := st.CheckWorkflowArchive(ctx); err != nil {
+		return err
+	}
 	layout := box.Layout{Data: cfg.Data, HostData: cfg.HostData}
 	if err := st.ResetEngineHosts(ctx); err != nil {
 		return fmt.Errorf("reset host identity: %w", err)
