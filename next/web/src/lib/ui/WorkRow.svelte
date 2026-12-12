@@ -160,8 +160,6 @@
   .detail { display: inline-flex; align-items: center; gap: 6px; color: inherit; overflow-wrap: anywhere; }
   li > .detail { flex: 1; min-width: 0; }
   .detail:focus-visible { outline: 2px solid var(--focus); }
-  .opened > .detail { display: flex; width: 100%; }
-  .opened > .detail time { margin-left: auto; }
   /* Each session that worked has a lane: its header says what woke it and how it went, and it opens to its steps with its
      notices between them. */
   .lanes { display: flex; flex-direction: column; }
