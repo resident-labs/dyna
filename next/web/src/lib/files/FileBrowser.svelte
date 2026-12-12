@@ -43,7 +43,7 @@
     onjump={onjump && "source" in request ? () => onjump(request.source.key) : undefined}
     onback={listing ? path => { restore = path; preview = undefined; } : undefined} />
 {:else if failed || showList}
-  <FileList {listing} {failed} {restore} {onclose} onretry={() => attempt++}
+  <FileList {listing} {failed} {restore} path={folder ?? ("path" in request ? request.path : "")} {onclose} onretry={() => attempt++}
     onnavigate={path => { restore = undefined; folder = path; }}
     onpreview={path => { preview = previewFiles(room, listing!.folder, listing!.entries, path); }} />
 {/if}

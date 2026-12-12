@@ -1,7 +1,7 @@
 import type { TokenizerAndRendererExtension } from "marked";
 
 const root = "/box/shared";
-const pathText = /\/box\/shared(?:\/[^\s`\])<>"']*|(?=$|[\s`\])}>"'.,:;!]))/g;
+const pathText = /\/box\/shared(?:\/[^\s`\])<>"']*|(?=[.,:;!]*(?:$|[\s`\])}>"'])))/g;
 
 // Keep wildcards in prose from becoming Markdown emphasis (even across two paths).
 // This only reserves plain text. Linking still happens after sanitizing, outside existing links and fences.

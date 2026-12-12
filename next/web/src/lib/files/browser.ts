@@ -21,7 +21,7 @@ export function filePattern(name: string) {
   if (!group && !name.includes("*")) return;
   const choices = group ? group[2].split(",") : [name];
   if (choices.length > 32) return;
-  const alternatives = choices.map(choice => (group ? group[1] + choice + group[3] : choice).split("*"));
+  const alternatives = choices.map(choice => (group ? group[1] + choice + group[3] : choice).split(/\*+/));
   return (file: string) => alternatives.some(parts => {
     if (parts.length === 1) return file === parts[0];
     if (!file.startsWith(parts[0]) || !file.endsWith(parts.at(-1)!)) return false;

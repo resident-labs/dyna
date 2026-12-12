@@ -7,14 +7,14 @@
   import VirtualList from "../ui/VirtualList.svelte";
   import type { Listing } from "./browser.ts";
 
-  let { listing, failed, restore, onretry, onnavigate, onpreview, onclose }: {
-    listing?: Listing; failed: boolean; restore?: string; onretry: () => void;
+  let { listing, failed, path, restore, onretry, onnavigate, onpreview, onclose }: {
+    listing?: Listing; failed: boolean; path: string; restore?: string; onretry: () => void;
     onnavigate: (folder: string) => void; onpreview: (path: string) => void; onclose: () => void;
   } = $props();
   let dialog: HTMLDialogElement, close: HTMLButtonElement;
   let list: VirtualList<SharedEntry> | undefined = $state();
   let entries = $derived(listing?.entries ?? []);
-  let crumbs = $derived(listing?.folder ? ["Shared", ...listing.folder.split("/")] : ["Shared"]);
+  let crumbs = $derived(["Shared", ...(listing?.folder ?? path).split("/").filter(Boolean)]);
   let focusTarget = $state(untrack(() => restore));
   let outside = false;
   onMount(() => {
