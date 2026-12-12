@@ -107,7 +107,7 @@ func (s *Service) RunSubscriptions(ctx context.Context) {
 }
 
 func (s *Service) subscriptionPass(ctx context.Context, watch bool) error {
-	var failures []error
+	failures := []error{s.retireWorkflowsV1(ctx)}
 	for {
 		count, err := s.store.DispatchEvents(ctx, dispatchBatch)
 		if err != nil {
@@ -196,7 +196,6 @@ func (s *Service) fireDue(ctx context.Context) error {
 			failures = append(failures, s.beginRun(ctx, sub, now))
 		}
 	}
-	failures = append(failures, s.serveSubscriptions(ctx))
 	return errors.Join(failures...)
 }
 

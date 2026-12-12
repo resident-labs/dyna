@@ -260,51 +260,6 @@ func TestWorkflowResumeKeepsHostUnlessOverridden(t *testing.T) {
 	}
 }
 
-func boolPtr(v bool) *bool { return &v }
-
-func TestWorkflowSubscriptionMetaHost(t *testing.T) {
-	w := setupWorkflowHosts(t)
-	badScript := "export const meta = { name: 'svc', profiles: ['fast'], host: 'exec' }\nserve(async () => {})\n"
-	if _, problem := w.SubscriptionAdd(w.ctx, w.owner, contract.SubscriptionAddRequest{
-		Scope:    contract.ScopeRoom,
-		Room:     w.room,
-		On:       []contract.EventType{"notice.posted"},
-		Workflow: &contract.WorkflowSubscription{Script: badScript},
-	}); problem == nil || !strings.Contains(problem.Message, "exec-only") {
-		t.Fatalf("SubscriptionAdd with exec-only meta.host: %v", problem)
-	}
-
-	goodScript := "export const meta = { name: 'svc', profiles: ['fast'], host: 'alpha' }\nserve(async () => {})\n"
-	added, problem := w.SubscriptionAdd(w.ctx, w.owner, contract.SubscriptionAddRequest{
-		Scope:    contract.ScopeRoom,
-		Room:     w.room,
-		On:       []contract.EventType{"notice.posted"},
-		Workflow: &contract.WorkflowSubscription{Script: goodScript},
-	})
-	if problem != nil {
-		t.Fatalf("SubscriptionAdd with valid meta.host: %v", problem)
-	}
-
-	if _, problem := w.SubscriptionUpdate(w.ctx, w.owner, contract.SubscriptionUpdateRequest{
-		ID:       added.ID,
-		Workflow: &contract.WorkflowSubscription{Script: badScript},
-	}); problem == nil || !strings.Contains(problem.Message, "exec-only") {
-		t.Fatalf("SubscriptionUpdate with exec-only meta.host: %v", problem)
-	}
-
-	// Starting the service pins its run box to meta.host.
-	if err := w.serveSubscriptions(w.ctx); err != nil {
-		t.Fatalf("serveSubscriptions: %v", err)
-	}
-	run, err := w.store.ServiceRun(w.ctx, added.ID)
-	if err != nil {
-		t.Fatalf("ServiceRun: %v", err)
-	}
-	if pin, err := w.store.SessionPinnedHost(w.ctx, w.room, run.Session); err != nil || pin != "alpha" {
-		t.Fatalf("service run pin = %q, want alpha (err=%v)", pin, err)
-	}
-}
-
 func TestWorkflowReloadKeepsTheRunsHost(t *testing.T) {
 	w := setupWorkflowHosts(t)
 	metaAlpha := "export const meta = { name: 'sweep', profiles: ['fast'], host: 'alpha' }\nreturn 1\n"
@@ -320,3 +275,5 @@ func TestWorkflowReloadKeepsTheRunsHost(t *testing.T) {
 		t.Fatalf("reload keeping meta.host: %v", problem)
 	}
 }
+
+func boolPtr(v bool) *bool { return &v }

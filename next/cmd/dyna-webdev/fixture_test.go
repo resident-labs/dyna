@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -35,27 +36,22 @@ func TestLongFixture(t *testing.T) {
 }
 
 func TestRunFixtures(t *testing.T) {
-	audit := auditSteps("ses_1")
-	phases, failed := map[string]int{}, 0
-	for _, step := range audit {
-		phases[step.phase]++
-		if step.reason != "" {
-			failed++
-		}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // advanceRuns stops at once, so the seeded state holds.
+	seedRuns(ctx, "room_test", "ses_root", "ses_lead", "ses_review")
+	list, problem := devService{}.Workflow2List(ctx, contract.Principal{Kind: contract.PrincipalOwner}, contract.Workflow2ListRequest{Room: "room_test"})
+	if problem != nil {
+		t.Fatal(problem.Message)
 	}
-	if len(audit) != 149 || phases["Review pages"] != 120 || failed < 3 {
-		t.Fatalf("audit %d steps, phases %v, %d failed", len(audit), phases, failed)
+	byName := map[string]contract.Workflow2Run{}
+	for _, run := range list.Runs {
+		byName[run.Name] = run
 	}
-	running, waiting := 0, 0
-	for _, step := range triageSteps() {
-		if step.took == 0 {
-			running++
-		}
-		if step.waiting {
-			waiting++
-		}
+	port, inbox := byName["engine-port"], byName["pr-review"]
+	if nodes := port.Queued + port.Running + port.Done + port.Failed; nodes < 140 || port.State != contract.Workflow2Done {
+		t.Fatalf("engine-port has %d nodes, state %s", nodes, port.State)
 	}
-	if running != 3 || waiting != 1 {
-		t.Fatalf("triage has %d running, %d waiting", running, waiting)
+	if !inbox.Inbox || inbox.Waiting == 0 || (inbox.State != contract.Workflow2Running && inbox.State != contract.Workflow2Idle) {
+		t.Fatalf("pr-review: inbox %v, %d waiting, state %s", inbox.Inbox, inbox.Waiting, inbox.State)
 	}
 }

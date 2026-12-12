@@ -38,11 +38,12 @@ export const subscriptionWhen = ({ subscription }: SubscriptionInfo, whole = fal
   return subscription.every ? period(subscription.every) : on.length > 2 && !whole ? `On ${on.length} events${where}` : `On ${on.join(", ")}${where}`;
 };
 
-// What a subscription does. A Run reads as its command, a workflow as "Runs workflow" (script holds JS source, not a path),
-// and a wake as the session it wakes.
+// What a subscription does. A Run reads as its command, an inbox subscription as the workflow inbox it feeds, a workflows v1
+// one (disabled since v1 was removed) as "Runs workflow", and a wake as the session it wakes.
 export const subscriptionAction = ({ subscription }: SubscriptionInfo, name: (session: string) => string): string =>
   subscription.run ? `Runs ${subscription.run.command?.join(" ") ?? ""}` :
-    subscription.workflow ? "Runs workflow" :
+    subscription.inbox ? `Feeds inbox ${subscription.inbox}` :
+      subscription.workflow ? "Runs workflow" :
       `Wakes ${subscription.wake ? name(subscription.wake) : "a session"}`;
 
 // Where a subscription stands, for the owner to read at a glance. Nothing to say reads as nothing.
@@ -85,8 +86,9 @@ export function hookName(command: readonly string[] | null | undefined): { name:
 
 const failing = (info: SubscriptionInfo) => !info.disabled && (!!info.failures || info.last === "failed");
 
-// What the list shows: every hook, and every wake that is on. A disabled wake does nothing and has nothing to tell.
-const listed = (info: SubscriptionInfo) => !!info.subscription.run || !info.disabled;
+// What the list shows: every hook, inbox feed and v1 workflow subscription, and every wake that is on. A disabled wake does
+// nothing and has nothing to tell, but a paused feed or a v1 subscription the switch disabled is something root should see.
+const listed = ({ subscription, disabled }: SubscriptionInfo) => !!(subscription.run || subscription.inbox || subscription.workflow) || !disabled;
 
 // The room's subscriptions as one line, "Hooks 11", then how they stand. The count is the rows the list shows, so it
 // never disagrees with them. Hooks are the ones that run something, so only those can pass or fail, and a disabled one
@@ -99,8 +101,8 @@ export function subscriptionSummary(list: readonly SubscriptionInfo[]): { count:
   return { count: shown.length, health, failing: failed > 0 };
 }
 
-// The opened list: failures first, then hooks, then wakes, and disabled hooks last. A disabled wake does nothing and has
-// nothing to tell, so it stays out. A row is a name, what fires it and what is wrong, with nothing for a healthy hook. Two
+// The opened list: failures first, then hooks and feeds, then wakes, and disabled ones last. A disabled wake does nothing
+// and has nothing to tell, so it stays out. A row is a name, what fires it and what is wrong, with nothing for a healthy hook. Two
 // hooks from one script show the first argument that tells them apart.
 export function subscriptionRows(list: readonly SubscriptionInfo[], name: (session: string) => string) {
   const rows = list.filter(listed).map(info => {
@@ -108,7 +110,7 @@ export function subscriptionRows(list: readonly SubscriptionInfo[], name: (sessi
     const hook = run ? hookName(run.command) : { name: subscriptionAction(info, name), args: [] };
     const state = subscriptionState(info);
     return { id: info.subscription.id, name: hook.name, args: hook.args, kind: subscriptionKind(info), when: subscriptionWhen(info), fires: subscriptionWhen(info, true), command: run?.command?.join(" ") ?? "",
-      state: state === "Passing" ? "" : state, failing: failing(info), disabled: !!info.disabled, wake: !run,
+      state: state === "Passing" ? "" : state, failing: failing(info), disabled: !!info.disabled, wake: !run && !info.subscription.inbox && !info.subscription.workflow,
       title: [run ? subscriptionAction(info, name) : "", info.subscription.on?.join(", ") ?? ""].filter(Boolean).join("\n") };
   });
   const rank = (row: typeof rows[number]) => row.failing ? 0 : row.disabled ? 3 : row.wake ? 2 : 1;

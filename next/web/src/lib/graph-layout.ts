@@ -26,7 +26,7 @@ export type Layout = {
   earlier: number;
 };
 
-// items: the inbox run's items, newest first, as workflow2.status gives them; shown: how many of the newest to draw.
+// items: the inbox run's items, newest first, as workflow.status gives them; shown: how many of the newest to draw.
 export function layoutGraph(all: readonly LayoutNode[], inbox?: { items: readonly LayoutItem[]; shown?: number }): Layout {
   const sorted = [...all].sort((a, b) => a.seq - b.seq);
   let earlier = 0, nodes = sorted;

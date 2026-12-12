@@ -1,6 +1,6 @@
 import { sourceLabel } from "./source.ts";
 import { showsPost, type FeedDepthFilter } from "./feed-depth.ts";
-import type { JSONData, Attachment, BoxState, Card, Conversation, Event, FailureCause, Principal, PrSummary, WorkflowEnded, PostSource, WorkflowVia } from "./contract.gen.ts";
+import type { JSONData, Attachment, BoxState, Card, Conversation, Event, FailureCause, Principal, PrSummary, PostSource, WorkflowVia } from "./contract.gen.ts";
 import type { BoxFailure } from "./status.ts";
 import type { PendingReason } from "./event.ts";
 import type { Request } from "./room.svelte.ts";
@@ -15,8 +15,6 @@ export type Row =
   // inputs are the events that woke the row's turns, as far as the window holds them.
   | { kind: "work"; key: string; events: Event[]; inputs: Event[]; failedSessions: string[]; until?: string }
   | { kind: "request"; key: string; at: string; request: Request }
-  // A workflow run that ended, which links to its page.
-  | { kind: "run"; key: string; at: string; run: WorkflowEnded }
   | { kind: "day"; key: string; at: string }
   | { kind: "new"; key: string };
 
@@ -100,7 +98,7 @@ export function feedRows(events: Event[], home: Conversation, pending: Pending[]
     let more: Extract<Row, { kind: "more-failures" }> | undefined;
     for (const row of deferred) {
       if (row.kind === "notice") dated(row.event.at);
-      else if (row.kind === "request" || row.kind === "run") dated(row.at);
+      else if (row.kind === "request") dated(row.at);
       else if (row.kind === "failed") {
         dated(row.at); fresh(row.seq, { kind: "session", session: row.session });
         if (++failures > 5) {
@@ -138,7 +136,7 @@ export function feedRows(events: Event[], home: Conversation, pending: Pending[]
     // The notice catalog says which events the feed shows and which stand in a row of their own.
     const said = notice(event, unnamed);
     if (!said?.feed) continue;
-    const firstAt = work[0]?.at ?? (deferred[0]?.kind === "notice" ? deferred[0].event.at : deferred[0]?.kind === "failed" || deferred[0]?.kind === "request" || deferred[0]?.kind === "run" ? deferred[0].at : undefined);
+    const firstAt = work[0]?.at ?? (deferred[0]?.kind === "notice" ? deferred[0].event.at : deferred[0]?.kind === "failed" || deferred[0]?.kind === "request" ? deferred[0].at : undefined);
     if (firstAt && new Date(firstAt).toDateString() !== new Date(event.at).toDateString()) flush();
     if (event.type === "discord.message") {
       if (home.kind === "feed") {
@@ -198,8 +196,6 @@ export function feedRows(events: Event[], home: Conversation, pending: Pending[]
       const previous = deferred.at(-1);
       // A failed or lost box shows as a failed row with its cause in the owner's words.
       if (event.type === "box.changed") deferred.push({ kind: "failed", key: `f${event.seq}`, seq: event.seq, session: event.body.session, at: event.at, ...boxRow(event.body.to, event.body.cause, event.body.reason) });
-      // A crew has no DM of its own.
-      else if (event.type === "workflow.ended") { if (home.kind === "feed") deferred.push({ kind: "run", key: `run${event.seq}`, at: event.at, run: event.body }); }
       else if (event.type === "room.resumed" && previous?.kind === "notice" && previous.event.type === "room.paused" && sameAuthor(previous.event.from, event.from) && Date.parse(event.at) - Date.parse(previous.event.at) <= 300_000) previous.resumedAt = event.at;
       else deferred.push({ kind: "notice", key: `n${event.seq}`, event });
       continue;
@@ -272,7 +268,7 @@ export const eventGroups: Record<Event["type"], string> = {
   "github.pr.merged": "pull requests merged", "github.pr.closed": "pull requests closed", "github.ci.finished": "CI results", "git.main_updated": "default branch moves", "git.main_ci_finished": "default branch CI results", "github.issue.opened": "issues opened", "github.comment": "GitHub comments", "github.label": "GitHub labels", "github.mention": "GitHub mentions", "github.issue.changed": "issue updates", "github.issue.closed": "issues closed",
   "hook.fired": "manual subscription events", "hook.finished": "subscription runs", "hook.due": "subscription wakes", "hook.digest": "subscription digests", "tool.failed": "failed tool calls", "session.prompt_updated": "prompt updates", "notice.posted": "notices", "session.notice": "box notices",
   "shell.job.ended": "jobs finished", "shell.job.running": "job status", "grant.expired": "host grants expired",
-  "host.switches_changed": "host switch changes", "host.disk_low": "disk warnings", "conversation.read": "read positions", "workflow.ended": "workflow runs", "workflow.step_changed": "workflow steps", "workflow.status_changed": "workflow status lines", "workflow.pause_changed": "workflow pauses", "workflow2.changed": "workflow runs", "workflow2.node": "workflow nodes", "workflow2.item": "inbox items",
+  "host.switches_changed": "host switch changes", "host.disk_low": "disk warnings", "conversation.read": "read positions", "workflow.ended": "workflow runs", "workflow.step_changed": "workflow steps", "workflow.status_changed": "workflow status lines", "workflow.pause_changed": "workflow pauses", "workflow.changed": "workflow runs", "workflow.node": "workflow nodes", "workflow.item": "inbox items",
   "engine.restarted": "engine restarts",
   "service.changed": "service changes", "service.failed": "service failures", "service.message": "feed messages", "service.sent": "messages sent to feed",
   "session.failed": "failure notices", "goal.set": "goals set", "goal.item_changed": "goal items changed", "goal.ended": "goals ended", "checkin.due": "check-ins",

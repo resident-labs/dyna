@@ -98,7 +98,7 @@ export type InstructionsGetRequest = { room?: RoomID; };
 export type InstructionsGetResponse = { text: string; hash: string; savedAt?: string | null; };
 export type InstructionsSetRequest = { room?: RoomID; text: string; base: string; };
 export type InstructionsSetResponse = { hash: string; };
-export type Method = "addon.list" | "addon.set_enabled" | "addon.set_root_only" | "addon.set_hosts" | "box.notice" | "mcp.add" | "mcp.list" | "mcp.remove" | "package.add" | "package.list" | "package.remove" | "skill.list" | "skill.remove" | "skill.save" | "agent.started" | "agent.ended" | "agent.post" | "instructions.get" | "instructions.set" | "web.login" | "web.search" | "git.sign" | "signing.key" | "websearch.set_key" | "websearch.remove_key" | "proxy.key" | "proxy.usage" | "conversation.read" | "room.list" | "session.list" | "diff.saved" | "delivery.done" | "host.add" | "host.set_limits" | "host.agy_seed" | "agy.use" | "agy.import" | "host.set" | "host.list" | "accounts.list" | "accounts.connect" | "accounts.reconnect" | "accounts.connect_callback" | "accounts.connect_status" | "accounts.connect_cancel" | "accounts.set_key" | "accounts.import_oauth" | "accounts.remove" | "accounts.set_limits" | "accounts.rename" | "accounts.resume" | "profile.set" | "profile.remove" | "profile.list" | "accounts.quota" | "room.pause" | "room.set_limits" | "owner.timezone" | "owner.account_room" | "room.set" | "room.create" | "room.delete" | "room.repo.add" | "room.repo.remove" | "room.repos" | "repo.ci.set" | "session.start" | "compose.list" | "session.close" | "session.stop" | "advisor" | "session.set_profile" | "session.set_size" | "session.account" | "session.set_account" | "session.set_branch" | "session.clear" | "session.restart" | "session.refresh" | "session.move" | "post" | "post.search" | "session.search" | "events.list" | "box.compacted" | "box.hello" | "computer.changed" | "computer.start" | "browser.create" | "browser.list" | "browser.remove" | "turn.output" | "turn.activity" | "transcript.fetch" | "transcript.append" | "transcript.read" | "session.work" | "shell.job.ended" | "shell.job.running" | "shell.output" | "box.stats" | "box.stats.report" | "connect.start" | "connect.status" | "connect.cancel" | "connect.unlink" | "context.snapshot" | "device.pair" | "device.list" | "device.scopes" | "device.revoke" | "device.set_scopes" | "device.set_host" | "room.discord" | "discord.api" | "discord.send" | "discord.configure" | "discord.instructions" | "discord.read" | "discord.export" | "discord.plan" | "discord.apply" | "discord.policy" | "discord.check" | "goal.set" | "goal.list" | "goal.item" | "goal.done" | "goal.journal" | "hostexec.list" | "hostexec.run" | "hostexec.stop" | "image.list" | "image.remove" | "image.save" | "image.show" | "issue.list" | "issue.status" | "issue.track" | "issue.untrack" | "search.posts" | "search.sessions" | "search.rooms" | "history.read" | "transcript.digest" | "op.submit" | "op.decide" | "op.withdraw" | "op.list" | "pool.add" | "pool.list" | "pool.remove" | "pool.set" | "room.hosts" | "host.remove" | "pr.list" | "pr.status" | "pr.track" | "pr.untrack" | "question.ask" | "question.answer" | "question.list" | "session.responsibilities" | "room.github" | "service.set" | "service.list" | "service.show" | "service.logs" | "service.restart" | "service.stop" | "service.start" | "service.update" | "service.rollback" | "service.remove" | "service.secret_set" | "service.send" | "subscription.fire" | "subscription.update" | "subscription.state" | "subscription.add" | "subscription.list" | "subscription.remove" | "subscription.set_enabled" | "voice.status" | "voice.stop" | "workflow.run" | "workflow.reload" | "workflow.status" | "workflow.step" | "workflow.list" | "workflow.pin" | "workflow.step_start" | "workflow.step_end" | "workflow.step_transcript" | "workflow.set_status" | "workflow.pause" | "workflow.unpause" | "workflow.steer" | "workflow.state" | "workflow.events" | "workflow.event_done" | "workflow2.run" | "workflow2.send" | "workflow2.steer" | "workflow2.stop" | "workflow2.list" | "workflow2.status" | "workflow2.node" | "workflow2.node_start" | "workflow2.node_end" | "workflow2.take" | "workflow2.item_end" | "workflow2.post" | "workflow2.status_line" | "workflow2.ended" | "workflow.settings" | "workflow.set";
+export type Method = "addon.list" | "addon.set_enabled" | "addon.set_root_only" | "addon.set_hosts" | "box.notice" | "mcp.add" | "mcp.list" | "mcp.remove" | "package.add" | "package.list" | "package.remove" | "skill.list" | "skill.remove" | "skill.save" | "agent.started" | "agent.ended" | "agent.post" | "instructions.get" | "instructions.set" | "web.login" | "web.search" | "git.sign" | "signing.key" | "websearch.set_key" | "websearch.remove_key" | "proxy.key" | "proxy.usage" | "conversation.read" | "room.list" | "session.list" | "diff.saved" | "delivery.done" | "host.add" | "host.set_limits" | "host.agy_seed" | "agy.use" | "agy.import" | "host.set" | "host.list" | "accounts.list" | "accounts.connect" | "accounts.reconnect" | "accounts.connect_callback" | "accounts.connect_status" | "accounts.connect_cancel" | "accounts.set_key" | "accounts.import_oauth" | "accounts.remove" | "accounts.set_limits" | "accounts.rename" | "accounts.resume" | "profile.set" | "profile.remove" | "profile.list" | "accounts.quota" | "room.pause" | "room.set_limits" | "owner.timezone" | "owner.account_room" | "room.set" | "room.create" | "room.delete" | "room.repo.add" | "room.repo.remove" | "room.repos" | "repo.ci.set" | "session.start" | "compose.list" | "session.close" | "session.stop" | "advisor" | "session.set_profile" | "session.set_size" | "session.account" | "session.set_account" | "session.set_branch" | "session.clear" | "session.restart" | "session.refresh" | "session.move" | "post" | "post.search" | "session.search" | "events.list" | "box.compacted" | "box.hello" | "computer.changed" | "computer.start" | "browser.create" | "browser.list" | "browser.remove" | "turn.output" | "turn.activity" | "transcript.fetch" | "transcript.append" | "transcript.read" | "session.work" | "shell.job.ended" | "shell.job.running" | "shell.output" | "box.stats" | "box.stats.report" | "connect.start" | "connect.status" | "connect.cancel" | "connect.unlink" | "context.snapshot" | "device.pair" | "device.list" | "device.scopes" | "device.revoke" | "device.set_scopes" | "device.set_host" | "room.discord" | "discord.api" | "discord.send" | "discord.configure" | "discord.instructions" | "discord.read" | "discord.export" | "discord.plan" | "discord.apply" | "discord.policy" | "discord.check" | "goal.set" | "goal.list" | "goal.item" | "goal.done" | "goal.journal" | "hostexec.list" | "hostexec.run" | "hostexec.stop" | "image.list" | "image.remove" | "image.save" | "image.show" | "issue.list" | "issue.status" | "issue.track" | "issue.untrack" | "search.posts" | "search.sessions" | "search.rooms" | "history.read" | "transcript.digest" | "op.submit" | "op.decide" | "op.withdraw" | "op.list" | "pool.add" | "pool.list" | "pool.remove" | "pool.set" | "room.hosts" | "host.remove" | "pr.list" | "pr.status" | "pr.track" | "pr.untrack" | "question.ask" | "question.answer" | "question.list" | "session.responsibilities" | "room.github" | "service.set" | "service.list" | "service.show" | "service.logs" | "service.restart" | "service.stop" | "service.start" | "service.update" | "service.rollback" | "service.remove" | "service.secret_set" | "service.send" | "subscription.fire" | "subscription.update" | "subscription.state" | "subscription.add" | "subscription.list" | "subscription.remove" | "subscription.set_enabled" | "voice.status" | "voice.stop" | "workflow1.run" | "workflow1.reload" | "workflow1.status" | "workflow1.step" | "workflow1.list" | "workflow1.pin" | "workflow1.step_start" | "workflow1.step_end" | "workflow1.step_transcript" | "workflow1.set_status" | "workflow1.pause" | "workflow1.unpause" | "workflow1.steer" | "workflow1.state" | "workflow1.events" | "workflow1.event_done" | "workflow.run" | "workflow.send" | "workflow.steer" | "workflow.stop" | "workflow.list" | "workflow.status" | "workflow.node" | "workflow.node_start" | "workflow.node_end" | "workflow.take" | "workflow.item_end" | "workflow.post" | "workflow.status_line" | "workflow.ended" | "workflow1.settings" | "workflow1.set";
 export type ErrorCode = "podman_required" | "invalid" | "unknown_action" | "not_found" | "forbidden" | "cross_room_attachment" | "conflict" | "room_limited" | "profile_exists" | "move_busy" | "has_children" | "parent_closing" | "session_closing" | "stale" | "github_quota" | "visual_superseded" | "unavailable" | "reconnect_unavailable" | "models_unavailable" | "store_from_v1" | "store_too_old" | "no_gpu" | "gpu_too_large" | "no_grant" | "command_too_long" | "port_taken" | "port_privileged" | "rate_limited" | "too_large";
 export type Error = { code: ErrorCode; message: string; visual?: VisualSuperseded | null; limited?: RoomLimited | null; workflow?: WorkflowRefused | null; githubWrites?: GitHubWritesRefused | null; };
 export type VisualSuperseded = { event: EventID; version: number; seq: number; };
@@ -912,13 +912,13 @@ export type EventBody =
   | { type: "turn.activity"; body: TurnActivity }
   | { type: "turn.ended"; body: TurnEnded }
   | { type: "turn.started"; body: TurnStarted }
+  | { type: "workflow.changed"; body: Workflow2Changed }
   | { type: "workflow.ended"; body: WorkflowEnded }
+  | { type: "workflow.item"; body: Workflow2ItemChanged }
+  | { type: "workflow.node"; body: Workflow2NodeChanged }
   | { type: "workflow.pause_changed"; body: WorkflowPauseChanged }
   | { type: "workflow.status_changed"; body: WorkflowStatusChanged }
   | { type: "workflow.step_changed"; body: WorkflowStepChanged }
-  | { type: "workflow2.changed"; body: Workflow2Changed }
-  | { type: "workflow2.item"; body: Workflow2ItemChanged }
-  | { type: "workflow2.node"; body: Workflow2NodeChanged }
 ;
 export type OpArgs = AccountsActionArgs | AddonGlobalArgs | HostexecGrantArgs | HostexecRunArgs | PoolAddRequest | PrOpenArgs | PrStackArgs | RoomHostsRequest;
 export type BoxMessageBody =
@@ -932,11 +932,11 @@ export type BoxMessageBody =
   | { type: "turn.start"; body: TurnStart }
   | { type: "turn.steer"; body: TurnSteer }
   | { type: "turn.stop"; body: TurnStop }
-  | { type: "workflow.reload"; body: WorkflowReload }
-  | { type: "workflow2.items"; body: Workflow2Items }
-  | { type: "workflow2.start"; body: Workflow2Start }
-  | { type: "workflow2.steer"; body: Workflow2Steer }
-  | { type: "workflow2.stop"; body: Workflow2Stop }
+  | { type: "workflow.items"; body: Workflow2Items }
+  | { type: "workflow.start"; body: Workflow2Start }
+  | { type: "workflow.steer"; body: Workflow2Steer }
+  | { type: "workflow.stop"; body: Workflow2Stop }
+  | { type: "workflow1.reload"; body: WorkflowReload }
 ;
 export const MaxModelRetryAfterSeconds = 3600;
 export const MaxModelQuotaResetSeconds = 2678400;
@@ -1166,36 +1166,36 @@ export interface MethodMap {
   "subscription.set_enabled": { request: SubscriptionSetEnabledRequest; response: SubscriptionSetEnabledResponse };
   "voice.status": { request: VoiceStatusRequest; response: VoiceStatusResponse };
   "voice.stop": { request: VoiceStopRequest; response: VoiceStopResponse };
-  "workflow.run": { request: WorkflowRunRequest; response: WorkflowRunResponse };
-  "workflow.reload": { request: WorkflowReloadRequest; response: WorkflowReloadResponse };
-  "workflow.status": { request: WorkflowStatusRequest; response: WorkflowStatusResponse };
-  "workflow.step": { request: WorkflowStepRequest; response: WorkflowStepResponse };
-  "workflow.list": { request: WorkflowListRequest; response: WorkflowListResponse };
-  "workflow.pin": { request: WorkflowPinRequest; response: WorkflowPinResponse };
-  "workflow.step_start": { request: WorkflowStepStartRequest; response: WorkflowStepStartResponse };
-  "workflow.step_end": { request: WorkflowStepEndRequest; response: WorkflowStepEndResponse };
-  "workflow.step_transcript": { request: WorkflowStepTranscriptRequest; response: WorkflowStepTranscriptResponse };
-  "workflow.set_status": { request: WorkflowSetStatusRequest; response: WorkflowSetStatusResponse };
-  "workflow.pause": { request: WorkflowPauseRequest; response: WorkflowPauseResponse };
-  "workflow.unpause": { request: WorkflowUnpauseRequest; response: WorkflowUnpauseResponse };
-  "workflow.steer": { request: WorkflowSteerRequest; response: WorkflowSteerResponse };
-  "workflow.state": { request: WorkflowStateRequest; response: WorkflowStateResponse };
-  "workflow.events": { request: WorkflowEventsRequest; response: WorkflowEventsResponse };
-  "workflow.event_done": { request: WorkflowEventDoneRequest; response: WorkflowEventDoneResponse };
-  "workflow2.run": { request: Workflow2RunRequest; response: Workflow2RunResponse };
-  "workflow2.send": { request: Workflow2SendRequest; response: Workflow2SendResponse };
-  "workflow2.steer": { request: Workflow2SteerRequest; response: Workflow2SteerResponse };
-  "workflow2.stop": { request: Workflow2StopRequest; response: Workflow2StopResponse };
-  "workflow2.list": { request: Workflow2ListRequest; response: Workflow2ListResponse };
-  "workflow2.status": { request: Workflow2StatusRequest; response: Workflow2StatusResponse };
-  "workflow2.node": { request: Workflow2NodeRequest; response: Workflow2NodeResponse };
-  "workflow2.node_start": { request: Workflow2NodeStartRequest; response: Workflow2NodeStartResponse };
-  "workflow2.node_end": { request: Workflow2NodeEndRequest; response: Workflow2NodeEndResponse };
-  "workflow2.take": { request: Workflow2TakeRequest; response: Workflow2TakeResponse };
-  "workflow2.item_end": { request: Workflow2ItemEndRequest; response: Workflow2ItemEndResponse };
-  "workflow2.post": { request: Workflow2PostRequest; response: Workflow2PostResponse };
-  "workflow2.status_line": { request: Workflow2StatusLineRequest; response: Workflow2StatusLineResponse };
-  "workflow2.ended": { request: Workflow2EndedRequest; response: Workflow2EndedResponse };
-  "workflow.settings": { request: WorkflowSettingsRequest; response: WorkflowSettingsResponse };
-  "workflow.set": { request: WorkflowSetRequest; response: WorkflowSetResponse };
+  "workflow1.run": { request: WorkflowRunRequest; response: WorkflowRunResponse };
+  "workflow1.reload": { request: WorkflowReloadRequest; response: WorkflowReloadResponse };
+  "workflow1.status": { request: WorkflowStatusRequest; response: WorkflowStatusResponse };
+  "workflow1.step": { request: WorkflowStepRequest; response: WorkflowStepResponse };
+  "workflow1.list": { request: WorkflowListRequest; response: WorkflowListResponse };
+  "workflow1.pin": { request: WorkflowPinRequest; response: WorkflowPinResponse };
+  "workflow1.step_start": { request: WorkflowStepStartRequest; response: WorkflowStepStartResponse };
+  "workflow1.step_end": { request: WorkflowStepEndRequest; response: WorkflowStepEndResponse };
+  "workflow1.step_transcript": { request: WorkflowStepTranscriptRequest; response: WorkflowStepTranscriptResponse };
+  "workflow1.set_status": { request: WorkflowSetStatusRequest; response: WorkflowSetStatusResponse };
+  "workflow1.pause": { request: WorkflowPauseRequest; response: WorkflowPauseResponse };
+  "workflow1.unpause": { request: WorkflowUnpauseRequest; response: WorkflowUnpauseResponse };
+  "workflow1.steer": { request: WorkflowSteerRequest; response: WorkflowSteerResponse };
+  "workflow1.state": { request: WorkflowStateRequest; response: WorkflowStateResponse };
+  "workflow1.events": { request: WorkflowEventsRequest; response: WorkflowEventsResponse };
+  "workflow1.event_done": { request: WorkflowEventDoneRequest; response: WorkflowEventDoneResponse };
+  "workflow.run": { request: Workflow2RunRequest; response: Workflow2RunResponse };
+  "workflow.send": { request: Workflow2SendRequest; response: Workflow2SendResponse };
+  "workflow.steer": { request: Workflow2SteerRequest; response: Workflow2SteerResponse };
+  "workflow.stop": { request: Workflow2StopRequest; response: Workflow2StopResponse };
+  "workflow.list": { request: Workflow2ListRequest; response: Workflow2ListResponse };
+  "workflow.status": { request: Workflow2StatusRequest; response: Workflow2StatusResponse };
+  "workflow.node": { request: Workflow2NodeRequest; response: Workflow2NodeResponse };
+  "workflow.node_start": { request: Workflow2NodeStartRequest; response: Workflow2NodeStartResponse };
+  "workflow.node_end": { request: Workflow2NodeEndRequest; response: Workflow2NodeEndResponse };
+  "workflow.take": { request: Workflow2TakeRequest; response: Workflow2TakeResponse };
+  "workflow.item_end": { request: Workflow2ItemEndRequest; response: Workflow2ItemEndResponse };
+  "workflow.post": { request: Workflow2PostRequest; response: Workflow2PostResponse };
+  "workflow.status_line": { request: Workflow2StatusLineRequest; response: Workflow2StatusLineResponse };
+  "workflow.ended": { request: Workflow2EndedRequest; response: Workflow2EndedResponse };
+  "workflow1.settings": { request: WorkflowSettingsRequest; response: WorkflowSettingsResponse };
+  "workflow1.set": { request: WorkflowSetRequest; response: WorkflowSetResponse };
 }

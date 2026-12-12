@@ -289,8 +289,19 @@ func TestDiscordPolicyAndCheckActions(t *testing.T) {
 	}
 }
 
-func TestWorkflowControlActions(t *testing.T) {
-	for _, action := range []string{"steer", "pause", "unpause"} {
+// The workflow tool is workflows v2's, and v1's actions are gone from it.
+func TestWorkflowActionsAreV2s(t *testing.T) {
+	var got []string
+	for _, a := range AgentActions() {
+		if a.Tool == "workflow" {
+			got = append(got, a.Name)
+		}
+	}
+	slices.Sort(got)
+	if want := []string{"list", "run", "send", "status", "steer", "stop"}; !slices.Equal(got, want) {
+		t.Fatalf("workflow actions %v, want %v", got, want)
+	}
+	for _, action := range []string{"run", "send", "steer", "stop", "list", "status"} {
 		found := false
 		for _, row := range Methods() {
 			for _, a := range row.Actions {

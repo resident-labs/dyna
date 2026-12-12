@@ -198,7 +198,7 @@
         }),
       );
     },
-    run: notIn("run()", "exec() runs a command, and a workflow run starts with dyna workflow2 run"),
+    run: notIn("run()", "exec() runs a command, and a workflow run starts with dyna workflow run"),
     merge: notIn("merge()", "an agent or the owner merges branches with git"),
     serve: notIn("serve()", "use meta.inbox and inbox()"),
     workflow: notIn("workflow()", "call the other script's steps from this one"),

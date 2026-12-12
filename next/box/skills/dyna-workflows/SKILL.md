@@ -1,182 +1,150 @@
 ---
 name: dyna-workflows
-description: Use when you write, run, resume or reload a Dyna workflow script, or a task needs many agents coordinated in code.
+description: Use when many agents should work together in code (independent items, a stream of specs, events), or you write or run a workflow script.
 ---
 
-# Workflow authoring reference
+# Workflows
 
-A workflow structures work across many agents — to be comprehensive (decompose and cover in parallel), to be confident (independent perspectives where one view could be wrong), or to take on scale one context can't hold (migrations, audits, broad sweeps). The script is where you encode that structure: what fans out, what verifies, what synthesizes. Fan out wide: a sweep over every file, every issue or every claim is hundreds of agents, one per item, and the script handles that as easily as five.
+A workflow is a script that runs **in your own box**. Its agents are in-box agents: they share your box's files, git and accounts,
+work as you, and report to you. You own the run; its result, its `post()`s and its agents' posts reach you as inputs.
+The `workflow` tool takes the same actions as `dyna workflow` below, except `node`.
 
-The right move is often **hybrid**: scout inline first (list the files, find the channels, scope the diff) to discover the work-list, then run a workflow that pipelines over it. You don't need to know the shape before the *task* — only before the *orchestration step*.
+**When it pays:** many independent items (review 40 files, port 12 modules), a stream of specs to build, or events to handle.
+**When it doesn't:** one stream of work: do it yourself, or start a child. Agents share your box: an `agent` box runs 2 at
+once, `small` 6, `medium` 14, `large` 30, and more calls queue; for a wider run, start a child with a bigger box to run it.
 
-Common single-phase workflows you can chain across turns:
-- **Understand** — parallel readers over relevant subsystems → structured map
-- **Design** — judge panel of N independent approaches → scored synthesis
-- **Review** — dimensions → find, with a check of each finding where a false one is costly
-- **Research** — multi-modal sweep → deep-read → synthesize
-- **Migrate** — discover sites → transform each (worktree) → run the tests → merge
+## Run one
 
-For larger work, run several in sequence — read each result before deciding the next phase. You stay in the loop; each workflow is one well-scoped fan-out. A workflow is one box with many workers; a child session is for one stream of work that owns a branch or keeps its context across wakes.
-
-Pass the script inline, as `script`, or as a file to `dyna workflow run FILE`; each run keeps its script, and `workflow reload` and `--resume` take a file again (see Resume).
-
-Every script must begin with `export const meta = {...}`:
+```sh
+dyna workflow run review.js --args '{"files":["a.go","b.go"]}'   # prints the run ID; the result comes as an input
+dyna workflow status RUN         # nodes, items, result
+dyna workflow node RUN KEY       # one node's prompt and result (KEY: the start status shows)
+dyna workflow run review.js --continue RUN   # new version: replaces a live script in place, or reopens an ended run
+```
 
 ```js
 export const meta = {
-  name: 'find-flaky-tests',
-  description: 'Find flaky tests and propose fixes',    // one line
-  profiles: ['<profile>'],                              // from dyna_profiles; the first is the default
+  name: 'review',               // letters, digits, . _ -
+  description: 'Review each file',
+  profiles: ['sonnet', 'opus'], // from dyna_profiles; the first is the default
+  // inbox: true                // a persistent run fed through its inbox (below)
 }
-// script body starts here — use agent()/run()/parallel()/pipeline()/merge()/phase()/status()/log()
-phase('Scan')
-const flaky = await agent('grep CI logs for retry markers', { schema: FLAKY_SCHEMA })
+const reviews = await parallel(args.files.map(f => () => agent(`Review ${f} for bugs. Answer in one paragraph.`, { label: f, readOnly: true })))
+return await agent(`Merge these reviews into one list, most serious first:\n\n${reviews.join('\n\n')}`, { profile: 'opus' })
 ```
 
-The `meta` object must be a plain object literal — no variables, function calls, spreads, or template interpolation. Only comments may come before it. Required fields: `name` (letters, digits, `.`, `_` or `-`, at most 57; the run's session is `<name>-<6 characters>`) and `profiles`. Optional: `description`, `size` (`agent`, `small`, `medium`, `large` or `xlarge`; table in dyna-images; else the room's `size` setting), `repo` (the room's default repository unless given; a run with none has no `worktree` or `merge()`), `gpu` (GiB of GPU memory for the run's box; a worker has none), `host` (pin the run's box to a named host, subject to the room host rule; `host` or `sameHost` on `workflow run` wins over `meta.host`, and `resume` keeps the previous run's host unless a new one is given). An unknown key refuses the start, and so does an unknown profile. A refused start names the setting; `dyna_workflows` lists what is off, root changes it with `dyna workflow set` (dyna-admin), others ask their parent.
+Plain JavaScript with top-level `await` and `return`. `Date.now()` and `Math.random()` work.
 
-Script body hooks:
-- agent(prompt: string, opts?: {label?: string, phase?: string, lane?: string, schema?: object, profile?: string, worktree?: boolean, timeout?: number}): Promise<any> — spawn a worker. Without schema, returns its final text as a string. With schema (a JSON Schema), returns the worker's validated `StructuredOutput` result. If the worker doesn't use the tool, Dyna checks the turn's closing messages, newest first, for a whole JSON value, a last fenced block, or a last JSON object or array. If none matches, the worker has up to three turns to return a valid result. opts.label overrides the display label; give every step a distinct one, since `failedSteps`, `merged`, `conflicts` and `.step` name steps by label. opts.phase explicitly assigns this agent to a progress group (use this inside pipeline()/parallel() stages to avoid races on the global phase() state — same phase string → same group). opts.lane names the subject the step is about (`lane: g.id`); the run page draws each lane's path through the phases. opts.profile picks the model for this agent call: omit it to use the script's first profile. A cheaper profile from meta.profiles suits mechanical stages and a stronger one the hardest judgment — dyna_profiles rates each. opts.timeout is in seconds (default 5 hours unless the room sets it). opts.worktree: true runs the worker in its own git worktree and branch — use when workers write files in parallel and would otherwise conflict; its work, except ignored files, is committed. Dyna pushes the branch only if the final commit differs from the pinned base. The tree is removed either way, and agent() returns `{step, text, branch, commit, files}` (`output` in place of `text` with a schema), `files` being `[]` for no change. A result with `unpublished: true` ended at the pinned base and has no remote step branch; use its `commit`. Workers do not start workers. A failed call throws an `Error` with `.step` and `.reason`: an unlisted profile, a timeout, no final text, no matching result in three turns, a failed worktree push. If a failed worker produced text, `.rawText` holds its last assistant text (up to 1 MiB), separate from `.reason`.
-- run(command: string | string[], opts?: {cwd?, env?, timeout?, check?, label?, phase?, lane?}): Promise<{code, stdout, stderr, durationMs}> — run a command in the box with no model: a string runs in `sh -c`, a list directly. It takes the build lock, `cwd` is relative to the main tree unless absolute, and stdout and stderr are the last 64 KiB each. `check` defaults to `true`: a nonzero exit throws `exit code N: <stderr>`; with `check: false` read `code`. Use it for the deterministic steps (list the files, run the tests) so no agent pays for them.
-- pipeline(items, stage1, stage2, ...): Promise<any[]> — run each item through all stages independently, with no barrier between stages. Item A can be in stage 3 while item B is still in stage 1. Prefer this for multi-stage work. Wall-clock = slowest single-item chain, not sum-of-slowest-per-stage. Every stage callback receives (prevResult, originalItem, index) — use originalItem/index in later stages to label work without threading context through stage 1's return value. A stage that throws drops that item to `{failed: true, step, reason, rawText?}` and skips its remaining stages.
-- parallel(thunks: Array<() => Promise<any>>): Promise<any[]> — run tasks concurrently behind a barrier that awaits all thunks before returning. A thunk that throws (or whose agent errors) resolves to `{failed: true, step, reason, rawText?}` in the result array — the call itself does not throw, so filter with `!r.failed` before using the results. Use when you need all results together.
-- merge(results, opts?: {base?, label?}): Promise<{branch, commit, merged, conflicts}> — merge the worktree results (each `commit`, in order) from `base` (the pinned commit by default) into `<run session branch>-run`. A conflict or failed `parallel` entry lands in `conflicts`; misuse or git failure throws. See Worktrees.
-- workflow(path: string, args?: any): Promise<any> — run another script inline as a sub-step and return what it returns. Nests one level; the child's `meta` is ignored, and it reruns on every call.
-- post(to, text, data?, opts?: {lane?}): Promise<{event, seq}> — post to the run's parent (`to` is `parent` or its name; any other mention fails the step), once however often the script replays.
-- serve(handler: async (event, key, state) => void): void — only in a script attached to a subscription (events.md): the body is setup that runs at each box start, and once it ends the run stays up and calls `handler` for each event, with the event envelope, its key and that key's `state` (`get()`, `set(v)`). Keys run concurrently in one box; a key's events run in order. Call it once, in the script itself. A subscription's script whose body ends without it is refused; `workflow run` refuses it.
-- status(text: string): void — set the run's one-line status under its name on the run page and in the Runs list. It is not a step and does not replay.
-- log(message: string): void — emit a progress message into the run's journal. phase(title: string): void — start a new phase; subsequent agent() calls are grouped under this title.
-- args: any — the JSON text passed as `--args` or the tool's `args`, already parsed (`null` without it): `JSON.parse(args)` throws on an object. Use it to parameterize a script — a research question, target path or config object — instead of a side-channel file.
+## The API
 
-Workers get the shared base prompt, the AGENTS.md files and their tools; not the session's own prompt or the skills index. A result too large to type out (a long list, a document) belongs in a file in the worker's tree: tell it to write the file and return the path, and read the file with `run()`. A worker whose reply hits the output limit is told so.
+- `agent(prompt, opts)` runs one agent and resolves to its final text. With `schema` (JSON Schema) it resolves to the validated
+  object, and with `worktree` to `{text | output, branch, commit, files, dir}`. A failure throws an Error with `.label`, `.reason` and
+  `.rawText`. opts: `label`, `phase`, `lane`, `profile`, `schema`, `name`, `worktree` (`true` or `{base: COMMIT}`), `cwd`,
+  `readOnly` (read, grep, find, ls only), `timeout` (seconds; 5 h by default), `item`.
+- `exec(command, opts)` runs a command with no model (a string through `sh -c`, an array as argv), behind the box's build lock, and
+  resolves to `{code, stdout, stderr, durationMs}`. opts: `cwd`, `env`, `timeout`, `check` (default true: non-zero throws), `label`,
+  `phase`, `lane`, `item`.
+- `parallel(thunks)` runs them all at once and waits for all; a thunk that throws becomes `{failed: true, label, reason, rawText}`.
+- `pipeline(items, ...stages)` streams each item through the stages with no barrier: item A can be in stage 3 while B is in stage 1.
+  Each stage gets `(prev, item, index)`; a throw drops that item to `{failed: true, …}`. `items` is an array or `inbox()`. In a
+  pipeline, a call's `lane` defaults to the item's `key` (or index) and its `phase` to the stage function's name (`async function
+  build(spec) {…}`) or "Stage N".
+- **Which inbox item a call belongs to.** A stage's calls before its first `await` know their item, and so does every call while
+  only one item is in flight. A call after an `await` while several items run throws "pass {item}": give it the stage's item,
+  `agent(prompt, {item})`, and `post(text, {item})` likewise. The item goes into the call's cache key, so items do not share results.
+- `post(text, {data, paths, item})` posts to you, waking you. `status(text)` sets the run's one-line status; `phase(title)` starts a graph
+  column; `log(text)` goes to the box log. `args` is the run's `--args`, parsed.
 
-Workers can reach MCP and GitHub tools through tool_search — schemas load on demand per worker. There is no `gh` in a box.
+Agents get the shared prompt, AGENTS.md, and a role that says you are their parent; not your context. Through tool_search they
+also get GitHub's read tools (PR bodies, diffs, reviews, CI logs) and the room's MCP servers; a `readOnly` agent gets GitHub's
+reads only, and none gets Dyna's tools or GitHub writes. Put paths, branches,
+commits and the exact question in the prompt. Ask for large outputs as files and return the path.
 
-Workers get the same AGENTS.md files that you did — don't tell them to re-read those or paste their rules into the prompt; name the specific rule a stage needs, if any. They do not get dyna_* sections, `args` or earlier steps, so pass paths, branches, commits and results in the prompt.
+## Writers: one worktree each
 
-Scripts are plain JavaScript, not TypeScript — type annotations (`: string[]`), interfaces, and generics fail to parse. The script body runs in an async context — use await directly. Standard JS built-ins (JSON, Math, Array, etc.) are available, except `Date.now()`/`Math.random()`/argless `new Date()`, which throw (they would break resume); pass timestamps in via `args`, stamp results after the workflow returns, and for randomness vary the agent prompt/label by index. The VM has no timers, files or network. A step not awaited is cancelled when the script returns, and fails.
-
-Prefer pipeline(): a barrier (parallel between stages) makes every item wait for the slowest, so it pays only when stage N needs cross-item context from all of stage N-1:
-- Dedup/merge across the full result set before expensive downstream work
-- Early-exit if the total count is zero ("0 bugs found → skip the next stage")
-- Stage N's prompt references "the other findings" for comparison
-
-These do not need one:
-- "I need to flatten/map/filter first" — do it inside a pipeline stage: pipeline(items, stageA, r => transform([r]).flat(), stageB)
-- "The stages are conceptually separate" — that's what pipeline() models. Separate stages ≠ synchronized stages.
-- "It's cleaner code" — barrier latency is real. If 5 finders run and the slowest takes 3× the fastest, a barrier wastes 2/3 of the fast finders' idle time.
-
-Smell test: if you wrote
-  const a = await parallel(...)
-  const b = transform(a)        // flatten, map, filter — no cross-item dependency
-  const c = await parallel(b.map(...))
-that middle transform doesn't need the barrier. Rewrite as a pipeline with the transform inside a stage. When in doubt: pipeline.
-
-## Concurrency
-
-Pass hundreds of items to pipeline() or parallel(): every call is accepted, the box runs only so many workers at once and queues the rest as slots free up, and all of them complete. There is no cap on the items of one call or on a run's total agents. The limits on how many run at once:
-- the box: one worker per 512 MiB of its memory, 4 to 64 by `size` (the run's box is one box, so a larger `size` in `meta` is how a wide fan-out gets faster);
-- each profile's `maxConcurrent` in dyna_profiles, where it has one;
-- the room's `maxWorkers`, which can cap a run lower, read when its box starts (root changes it, others ask their parent).
-
-A worker waits for a box slot, then its profile's slot; its `timeout` starts once it holds both, and waiting on a profile holds a box slot. One build runs at a time: `run()` and the workers' `cargo`, `go`, `npm`, `make` and similar share one lock, and time queued for it does not count against a timeout.
-
-When a barrier is right — dedup across all findings before an expensive next stage:
+By default every agent works in **your working tree**, as the advisor reads it. That is right for readers and for one writer.
+**Parallel writers collide in one tree** (one agent's `git add -A` commits another's half-written file; two edit the same line), so
+give each `worktree: true`:
 
 ```js
-const all = await parallel(DIMENSIONS.map(d => () => agent(d.prompt, {schema: FINDINGS_SCHEMA})))
-const deduped = dedupeByFileAndLine(all.filter(r => !r.failed).flatMap(r => r.findings))  // <-- needs all of them at once
-const verified = await parallel(deduped.map(f => () => agent(verifyPrompt(f), {schema: VERDICT_SCHEMA})))
+const built = await parallel(modules.map(m => () =>
+  agent(`Port ${m} to the new API and run its tests. Commit when they pass.`, { worktree: true, label: m })))
+// each: { text, branch, commit, files, dir }. Nothing is pushed: merge the branches yourself, or ask an agent to.
 ```
 
-Loop-until-count pattern — accumulate to a target:
+The tree is `/box/work/.runs/<run>/<node>` on a new branch `<your-branch>-<run-name>-<id>` from your `HEAD`; when the agent ends,
+the box commits what it left. Trees go when the run ends; branches stay local. Work that must survive a box replacement is pushed
+by an agent or by you.
+
+## After a restart
+
+If your box restarts, the script runs again from the top. Every `agent()` that finished returns its saved result at once, and one
+that was running starts again (a named agent continues its conversation). **`exec()` runs again**, so a command with side
+effects (a push, opening a PR, a post through the CLI) repeats: make it safe to repeat (`git push` of the same commit, check
+before creating) or do it in an agent whose result is saved. `post()` is sent once. A changed prompt is simply a new node.
+
+## Persistent runs: the inbox
+
+`meta.inbox: true` makes the run persistent: it handles items as they arrive and idles while the inbox is empty. One run per name
+per room holds the inbox; items wait while none does.
 
 ```js
-const bugs = []
-while (bugs.length < 10) {
-  const result = await agent("Find bugs in this codebase.", {schema: BUGS_SCHEMA})
-  bugs.push(...result.bugs)
-  log(`${bugs.length}/10 found`)
-}
+export const meta = { name: 'builder', profiles: ['sonnet', 'opus'], inbox: true }
+await pipeline(inbox(),
+  spec => agent(`Implement this spec, commit, and say what you changed:\n\n${spec.text}`, { worktree: true }),
+  (built, spec) => agent(`Check commit ${built.commit} on ${built.branch} against this spec; fix what falls short and push the branch.\n\n${spec.text}`,
+    { profile: 'opus', worktree: { base: built.commit } }),
+  (checked, spec) => post(`${spec.key ?? spec.id}: ready on ${checked.branch} at ${checked.commit}`))
 ```
 
-Composing patterns — exhaustive review (find → dedup vs seen → diverse-lens panel → loop-until-dry):
+```sh
+dyna workflow send builder "Add a --json flag to dyna room list" --key room-list-json
+```
+
+An item is `{id, key, text, data, event, from, at}`. It ends when its chain ends; a chain that throws fails the item and you get
+one input naming the stage and reason. `for await (const item of inbox()) {…}` works too: an item ends when the loop asks for the
+next; a loop left by a throw leaves its item taken, so the next start handles it again. `dyna workflow stop RUN` ends the run.
+
+A stage that awaits more than once names its item on every later call:
 
 ```js
-const seen = new Set(), confirmed = []
-let dry = 0
-while (dry < 2) {                                              // loop-until-dry
-  const found = (await parallel(FINDERS.map(f => () =>          // barrier: collect all finders this round
-    agent(f.prompt, {phase: 'Find', schema: BUGS})))).filter(r => !r.failed).flatMap(r => r.bugs)
-  const fresh = found.filter(b => !seen.has(key(b)))           // dedup vs all seen — plain code, not an agent
-  if (!fresh.length) { dry++; continue }
-  dry = 0; fresh.forEach(b => seen.add(key(b)))
-  const judged = await parallel(fresh.map(b => () =>           // every fresh bug judged concurrently...
-    parallel(['correctness','security','repro'].map(lens => () =>   // ...each by 3 distinct lenses
-      agent(`Judge "${b.desc}" via the ${lens} lens — real?`, {phase: 'Verify', schema: VERDICT})))
-      .then(vs => ({ b, real: vs.filter(v => !v.failed).filter(v => v.real).length >= 2 }))))
-  confirmed.push(...judged.filter(v => v.real).map(v => v.b))
-}
-return confirmed
-// dedup vs `seen`, not `confirmed` — else judge-rejected findings reappear every round and it does not converge.
+export const meta = { name: 'pr-review', profiles: ['opus'], inbox: true }
+await pipeline(inbox(), async function review(item) {
+  const { number } = item.event.body.changes[0].pr       // a subscription item carries the event envelope
+  const file = `/tmp/pr-${number}.diff`
+  await exec(`git fetch -q origin main pull/${number}/head:refs/pr/${number} && git diff origin/main...refs/pr/${number} > ${file}`)
+  const verdict = await agent(`Review ${item.key} for real bugs only; its diff is ${file}.`, { item, name: item.key, readOnly: true })
+  await post(`${item.key}: ${verdict}`, { item })
+})
 ```
 
-Quality patterns — common shapes; pick by task and compose freely:
-- Adversarial verify: N independent skeptics per finding, each prompted to refute it; a majority kills it. It multiplies a finding's cost by N, so it pays when a plausible-but-wrong finding is expensive (it would start real work or reach the owner), not for findings someone reads anyway.
-  ```js
-  const votes = await parallel(Array.from({length: 3}, () => () =>
-    agent(`Try to refute: ${claim}. Default to refuted=true if uncertain.`, {schema: VERDICT})))
-  const survives = votes.filter(v => !v.failed).filter(v => !v.refuted).length >= 2
-  ```
-- Perspective-diverse verify: when a finding can fail in more than one way, give each verifier a distinct lens (correctness, security, perf, does-it-reproduce) instead of N identical refuters — diversity catches failure modes redundancy can't.
-- Judge panel: generate N independent attempts from different angles (e.g. MVP-first, risk-first, user-first), score with parallel judges, synthesize from the winner while grafting the best ideas from runners-up. Beats one-attempt-iterated when the solution space is wide.
-- Loop-until-dry: for unknown-size discovery (bugs, issues, edge cases), keep spawning finders until K consecutive rounds return nothing new. Simple counters (while count < N) miss the tail.
-- Multi-modal sweep: parallel agents each searching a different way (by-container, by-content, by-entity, by-time). Each is blind to what the others surface; useful when one search angle won't find everything.
-- Completeness critic: a final agent that asks "what's missing — modality not run, claim unverified, source unread?" What it finds becomes the next round of work.
-- Write, review and fix: a writer in a worktree, a reviewer whose prompt names the commit, and a fixer, for a fixed number of rounds.
-- No silent caps: if a workflow bounds coverage (top-N, no-retry, sampling), `log()` what was dropped — silent truncation reads as "covered everything" when it didn't.
+A subscription feeds it (root or the owner adds it): `dyna subscription add --room ROOM --on github.pr.changed --where repo=OWNER/REPO --where kind=pushed,opened,ready --inbox pr-review --key '{repo}#{number}' --latest --include-own`. Without `--include-own`, PRs the room's own sessions open do not arrive.
 
-Scale to what the task asks for. "find any bugs" → a few finders and no separate verify. "thoroughly audit this" or "be comprehensive" → one finder per file or per item, a 3–5 vote adversarial pass, a synthesis stage. When unsure, lean toward thoroughness for research/review/audit requests and toward brevity for quick checks.
+**Named agents** keep a conversation across calls within the run, one turn at a time: `agent(prompt, {name: 'owner/repo#12'})`
+reaches the same reviewer every time that PR comes back.
 
-These patterns aren't exhaustive — compose novel harnesses when the task calls for it (tournament brackets, self-repair loops, staged escalation, whatever fits).
+## Steering
 
-Use a workflow for multi-step orchestration where control flow should be deterministic (loops, conditionals, fan-out) rather than model-driven. A worker that skips everything still reports done, and a `done` run is not proof of finished work: check `files.length`, a schema field, `conflicts`, `merged` and the failed steps. Don't prohibit the tools a worker needs to build and verify its change. Give writers separate files.
-
-## Worktrees and merge
-
-- `worktree: true` gives a worker its own tree and branch `<run session branch>-<12 hex>` from the pinned commit (`commit` in `workflow list`). Without it, workers share the main tree, whose uncommitted files are lost on replacement or resume.
-- `merge(results)` takes the worktree results in order. A later merge replaces the run branch; `{base: earlier.commit}` builds on an earlier one. It reads `commit`, not the tip of `branch`: after a push, pass `{...result, commit: pushed}`. There is no rebase or repair: hand a conflict to an `agent()` in a worktree whose prompt names both branches.
-- The main tree stays pinned. Test the merge in a temporary worktree, in one `run()` a replay cannot split; `test.code` is 0 when the merge passes:
-
-```js
-const dir = `/tmp/check-${merged.commit}`
-const test = await run(`git fetch origin ${merged.branch} && git worktree add --detach ${dir} ${merged.commit} &&
-  (cd ${dir} && go test ./...); s=$?; git worktree remove --force ${dir}; exit $s`, { check: false, label: 'test merge' })
+```sh
+dyna workflow steer RUN "Skip the generated files"                # every running agent
+dyna workflow steer RUN "Use the v2 client" --node port-auth      # one node (label, key or agent name)
+dyna workflow stop RUN --node port-auth                           # its call throws "stopped by …" in the script
 ```
 
-## How a run ends
+A named agent with no running turn reads the steer at the start of its next one. Agents can `post` to you mid-task; answer by
+steering them.
 
-An uncaught throw ends the run `failed`; a return ends it `done`, however many steps failed. A return value or step result over 1 MiB as JSON fails it.
-- A returned string is the starter's reply, plus `Failed steps (N): <names>` when any failed.
-- Other values are reply data with `Workflow <name> finished.`: compact UTF-8 JSON. Up to 1024 bytes appears in the input; above, `data.json` is attached at `/box/attachments/<seq>/data.json`. `post()` data arrives the same way. Nothing is truncated.
-- A throw gives `workflow <name>: <reason>`, a stop `Workflow <name> stopped.`.
-- `dyna workflow status RUN` shows result, step states, failure reason and script version, and the newest merge; `dyna workflow list` gives run IDs, sessions and pinned commits. Return the worker output the caller needs.
+## Checking the result
 
-## Steer, pause, stop
+Check the finished result once, against clear criteria, and send specific failures back with a bounded retry (one fix round per
+item), rather than verifying every step. An extra checking agent per step roughly doubles the cost and rarely changes the answer.
 
-- A post mentioning the run's session reaches every worker running then, before its next model request. The script reads nothing; with no worker running the post stays undelivered.
-- One worker: `dyna workflow steer RUN STEP TEXT`, or the workflow tool's steer with run, step and text. STEP is a label or unique key prefix; status lists steps. Steering changes neither its key nor replay.
-- `dyna workflow pause RUN [STEP]` holds the run, or one worker, before its next model request; `dyna workflow unpause RUN [STEP]` lets it go on; without STEP it clears all holds. A run-wide pause also holds new agent() and run() calls. Steering waits for release. Pause survives restarts. RUN is a run ID or session name; the starter, its ancestors and the owner control the run.
-- Stop: session stop on the run's session, or `dyna session stop SESSION`; status then says `stopped`, and running steps fail with `the run ended first`.
+## Shapes to compose
 
-## Resume and reload
+- **Fan out and reduce**: `parallel` over items, one agent merges. Pays when items are independent.
+- **Pipeline**: per-item chains with no barrier. Pays when stages differ (find, then fix, then check) and items vary in time.
+- **Judge panel**: 3 agents answer independently, one picks or merges. Pays when one view could be wrong and it matters.
+- **Loop until dry**: repeat find → fix while the finder still finds something, with a cap. Pays on sweeps (lint, flaky tests).
 
-Every call is a keyed step. A key hashes kind, prompt or command, options other than `lane`, effective profile and enclosing `workflow()` step. A finished key returns its stored result: the same script and args give a full cache hit, changed prompts or options rerun that step, changing `meta.profiles[0]` reruns default-profile steps, and two identical calls are two steps. Name the commit in a reviewer's prompt so its verdict matches the code. Before diagnosing why a finished run returned an empty or unexpected result, read `dyna workflow status RUN`: its step journal records each worker's actual return value.
-
-- `dyna workflow reload RUN FILE` (reload is for a running run) fixes a prompt or adds steps while finished work stays. A running step the new script calls keeps its worker: no second one starts; one it drops runs on until the run ends.
-- `dyna workflow run FILE --resume RUN` (resume is for an ended run of the same room and repository) is a new session with the same pinned commit. Failed, cut-off and `workflow()` steps rerun; main-tree files are lost. It can push through any chain of resumes. Pushed worktree branches are fetched back on resume, but a step fails if its branch was deleted 14 days after the last run that used it ended. Dyna owns step branch names; to keep the work, push it to a branch with a different name.
-- Editing a profile changes the model and cap for workers that start afterward, including in a running service. It does not reload the script or switch a running worker's model. If a declared profile is removed, new calls to it fail; a removed default does not fall back to another profile.
-
-## Start a script from events
-
-Root can attach a script to room events as a service: one run that stays up in one box, handles each event with `serve()` and keeps saved state per key. Read [events.md](events.md).
+Agents have no Dyna tools beyond `post`: they cannot start sessions, runs or agents, and their `dyna` command can only post to you
+and read. Only PiG profiles can be workflow agents.

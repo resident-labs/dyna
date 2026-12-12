@@ -90,25 +90,26 @@ func TestTheWorkflowSkillSaysWhatTheCodeDoes(t *testing.T) {
 		t.Fatal(err)
 	}
 	meta, err := Parse(data)
-	if err != nil || meta.Name != "dyna-workflows" || !strings.HasPrefix(meta.Description, "Use when you write, run, resume or reload a Dyna workflow script") {
+	if err != nil || meta.Name != "dyna-workflows" || !strings.HasPrefix(meta.Description, "Use when many agents should work together in code") {
 		t.Fatalf("%+v %v", meta, err)
 	}
 	text := string(data)
 	for _, want := range []string{
-		"`JSON.parse(args)`", "{code, stdout, stderr, durationMs}", "`check` defaults to `true`", "`{failed: true, step, reason, rawText?}`",
-		"`{step, text, branch, commit, files}`", "`output` in place of `text` with a schema", "{branch, commit, merged, conflicts}",
-		"reads `commit`, not the tip of `branch`", "is a new session", "through any chain of resumes",
-		"the run ended first", "`Failed steps (N): <names>`", "`data.json`", "Up to 1024 bytes", "one worker per 512 MiB", "holds a box slot",
-		"Don't prohibit the tools a worker needs", "still reports done", "validated `StructuredOutput` result", "`.rawText` holds its last assistant text",
-		"`cwd` is relative to the main tree unless absolute", "`maxWorkers`", "git worktree remove --force", "`dyna session stop SESSION`",
-		"reload is for a running run", "resume is for an ended run", "`dyna workflow reload RUN FILE`", "no second one starts", "dyna workflow steer RUN STEP TEXT", "dyna workflow pause RUN", "dyna workflow unpause RUN", "runs on until the run ends",
-		"script version", "[events.md](events.md)", "status(text: string)", "It is not a step", "options other than `lane`",
+		"dyna workflow run review.js --args", "--continue RUN", "dyna workflow node RUN KEY", "{code, stdout, stderr, durationMs}",
+		"{text | output, branch, commit, files, dir}", "`{failed: true, …}`", "worktree: true", "inbox: true", "pipeline(inbox()",
+		"dyna workflow send builder", "--inbox pr-review", "--include-own", "dyna workflow steer RUN", "dyna workflow stop RUN --node",
+		"`exec()` runs again", "`agent` box runs 2", "Only PiG profiles",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the skill does not say %q", want)
 		}
 	}
-	if lines := strings.Count(text, "\n"); lines > 190 {
+	for _, gone := range []string{"workflow2", "serve(", "merge(", "reload", "--resume", "pause", "events.md", "subscription fire", "subscription state"} {
+		if strings.Contains(text, gone) {
+			t.Errorf("the skill still says %q, which went with workflows v1", gone)
+		}
+	}
+	if lines := strings.Count(text, "\n"); lines > 150 {
 		t.Errorf("the skill is %d lines", lines)
 	}
 	for _, word := range []string{"you must", "always", "never"} {
@@ -116,36 +117,8 @@ func TestTheWorkflowSkillSaysWhatTheCodeDoes(t *testing.T) {
 			t.Errorf("the skill says %q: it states facts", word)
 		}
 	}
-}
-
-func TestWorkflowEventsGuideIsInstalled(t *testing.T) {
-	guide, err := builtIn.ReadFile("dyna-workflows/events.md")
-	if err != nil {
-		t.Fatal(err)
-	}
-	text := string(guide)
-	for _, want := range []string{"```js\nexport const meta", "```sh\ndyna room repo add ROOM OWNER/REPO --pr-events on", "dyna subscription add", "args.event", "await state.get()", "await state.set({ head })", "kind=pushed,opened", "subscription fire", "subscription update", "subscription state"} {
-		if !strings.Contains(text, want) {
-			t.Errorf("events guide does not say %q", want)
-		}
-	}
-	for _, line := range strings.Split(text, "\n") {
-		if len(line) > 120 {
-			t.Errorf("events guide line is %d characters: %s", len(line), line)
-		}
-	}
-	for _, root := range []bool{true, false} {
-		dir := t.TempDir()
-		if err := Install(dir, root); err != nil {
-			t.Fatal(err)
-		}
-		copied, err := os.ReadFile(filepath.Join(dir, "dyna-workflows", "events.md"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if string(copied) != text {
-			t.Fatalf("events guide changed during install (root=%v)", root)
-		}
+	if _, err := builtIn.ReadFile("dyna-workflows/events.md"); err == nil {
+		t.Error("events.md is still built in")
 	}
 }
 
@@ -298,7 +271,7 @@ func TestAdminSkill(t *testing.T) {
 		t.Fatalf("%+v %v", meta, err)
 	}
 	text := string(data)
-	for _, want := range []string{"dyna-audience: root", "--github-writes GROUPS@REPOS", "`actions`", "room repo add ROOM", "room repo ci", "room hosts ROOM --only", "room limit ROOM --cpus N --mem SIZE", "workflow set --room ROOM", "session set-account SESSION", "account limit ACCOUNT", "addon set KIND NAME", "host set NAME", "profile set NAME", "op decide", "op list ROOM", "24 hours", "full owner\n  power", "**Yours**", "**Every room**", "**The owner's**"} {
+	for _, want := range []string{"dyna-audience: root", "--github-writes GROUPS@REPOS", "`actions`", "room repo add ROOM", "room repo ci", "room hosts ROOM --only", "room limit ROOM --cpus N --mem SIZE", "session set-account SESSION", "account limit ACCOUNT", "addon set KIND NAME", "host set NAME", "profile set NAME", "op decide", "op list ROOM", "24 hours", "full owner\n  power", "**Yours**", "**Every room**", "**The owner's**"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the skill does not say %q", want)
 		}

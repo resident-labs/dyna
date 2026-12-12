@@ -20,7 +20,18 @@ test("a subscription says what it does", () => {
   const name = (session: string) => session === "ses_root" ? "root" : "?";
   assert.equal(subscriptionAction(info({ run }), name), "Runs bash watch.sh");
   assert.equal(subscriptionAction(info({ wake: "ses_root" }), name), "Wakes root");
-  assert.equal(subscriptionAction(info({ workflow: { script: "// triage https://example.com/a/b\nserve(async () => {});" } }), name), "Runs workflow");
+  assert.equal(subscriptionAction(info({ inbox: "pr-review", on: ["github.pr.changed"] }), name), "Feeds inbox pr-review");
+  const [feeds, wakes] = subscriptionRows([info({ id: "sub_w", wake: "ses_root" }), info({ id: "sub_i", inbox: "pr-review" })], name);
+  assert.deepEqual([feeds.name, feeds.wake, wakes.name, wakes.wake], ["Feeds inbox pr-review", false, "Wakes root", true]);
+  assert.equal(subscriptionAction(info({ workflow: { script: "serve(async () => {});" } }), name), "Runs workflow");
+});
+
+test("a paused inbox feed and a disabled v1 workflow subscription stay listed, and a disabled wake does not", () => {
+  const name = (session: string) => session === "ses_root" ? "root" : "?";
+  const list = [info({ id: "sub_w", wake: "ses_root" }, { disabled: true }), info({ id: "sub_i", inbox: "pr-review" }, { disabled: true }),
+    info({ id: "sub_v1", workflow: { script: "serve(async () => {});" } }, { disabled: true })];
+  assert.deepEqual(subscriptionRows(list, name).map(row => [row.name, row.state]), [["Feeds inbox pr-review", "Disabled"], ["Runs workflow", "Disabled"]]);
+  assert.equal(subscriptionSummary(list).count, 2);
 });
 
 test("a subscription's state puts the worst news first", () => {

@@ -1,6 +1,6 @@
 import { shortPaths } from "./feed.ts";
 import { parsedJson } from "./json.ts";
-import { jsonFields, reading, type Field } from "./workflow.ts";
+import { jsonFields, reading, type Field } from "./fields.ts";
 import type { Event, TranscriptItem, TranscriptPart, TranscriptStep } from "./contract.gen.ts";
 
 export type StepKind = "read" | "edit" | "write" | "search" | "list" | "run" | "fetch" | "advisor" | "tool";
