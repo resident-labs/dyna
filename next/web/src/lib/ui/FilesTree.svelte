@@ -5,11 +5,11 @@
   import MenuList from "./MenuList.svelte";
   import VirtualList from "./VirtualList.svelte";
   import { fileSize } from "../feed.ts";
-  import { sharedMedia, sharedURL, type SharedEntry } from "../shared.ts";
+  import { previewFiles, readDirectory, type Preview } from "../files/browser.ts";
+  import { sharedURL, type SharedEntry } from "../shared.ts";
   import { sharedChild, sharedRowKey, sharedRows, type SharedRow } from "../shared-tree.ts";
-  import type { MediaItem } from "../media.ts";
 
-  let { room, target, onopen }: { room: string; target?: { path: string; request: number }; onopen: (items: MediaItem[], initial: number) => void } = $props();
+  let { room, target, onopen }: { room: string; target?: { path: string; request: number }; onopen: (preview: Preview) => void } = $props();
   const listings = new SvelteMap<string, SharedEntry[]>(), expanded = new SvelteSet<string>(), failures = new SvelteSet<string>();
   const pending = new Map<string, Promise<SharedEntry[] | undefined>>();
   let rows = $derived(sharedRows(listings, expanded, failures));
@@ -25,13 +25,10 @@
     const existing = pending.get(path);
     if (existing) return existing;
     failures.delete(path);
-    const task = fetch(`/v1/rooms/${encodeURIComponent(room)}/shared/tree?${new URLSearchParams({ path })}`)
-      .then(response => response.ok ? response.json() as Promise<{ entries: SharedEntry[] }> : undefined)
-      .then(result => {
-        if (!result) { failures.add(path); return; }
-        listings.set(path, result.entries);
-        return result.entries;
-      }, () => { failures.add(path); return undefined; });
+    const task = readDirectory(room, path).then(entries => {
+      listings.set(path, entries);
+      return entries;
+    }, () => { failures.add(path); return undefined; });
     pending.set(path, task);
     void task.then(() => pending.delete(path));
     return task;
@@ -45,11 +42,7 @@
     if (Date.now() < suppressUntil) return;
     selected = row.path;
     if (row.entry.dir) { void toggle(row.path); return; }
-    const items = (listings.get(row.parent) ?? []).filter(entry => !entry.dir).map(entry => {
-      const path = sharedChild(row.parent, entry.name);
-      return sharedMedia(room, path, { key: `shared:${path}`, from: { kind: "owner" }, at: entry.modified }, entry.size, entry.modified);
-    });
-    onopen(items, items.findIndex(item => item.sharedPath === row.path));
+    onopen(previewFiles(room, row.parent, listings.get(row.parent)!, row.path));
   }
   // The modal can point at a file not yet in the tree. Load just its ancestors, then reveal it.
   async function reveal(path: string) {
