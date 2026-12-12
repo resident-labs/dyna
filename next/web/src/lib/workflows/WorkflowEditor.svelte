@@ -3,10 +3,10 @@
   import { APIError, call } from "../client.ts";
   import type { Workflow2Run, Workflow2ScriptResponse } from "../contract.gen.ts";
   import { confirm, confirmations } from "../modal.ts";
-  import { live } from "../workflow.ts";
-  import type { createEditor } from "../workflow-editor.ts";
-  import Icon from "./Icon.svelte";
-  import Modal from "./Modal.svelte";
+  import { live } from "./workflow.ts";
+  import type { createEditor } from "./workflow-editor.ts";
+  import Icon from "../ui/Icon.svelte";
+  import Modal from "../ui/Modal.svelte";
 
   let { run, opener, onclose, onapply }: {
     run: Workflow2Run; opener: HTMLElement | undefined; onclose: () => void; onapply: (version: number) => void;
@@ -28,7 +28,7 @@
   async function load() {
     loading = true; problem = "";
     try {
-      const [next, module] = await Promise.all([call("workflow.script", { run: run.run }), import("../workflow-editor.ts")]);
+      const [next, module] = await Promise.all([call("workflow.script", { run: run.run }), import("./workflow-editor.ts")]);
       if (disposed) return;
       // A state-only refresh keeps the very same document, selection and undo stack. Never rebase a draft onto a newer script.
       if (source?.version !== next.version) {

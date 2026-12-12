@@ -3,17 +3,17 @@
   import { APIError, call } from "../client.ts";
   import type { Workflow2Item, Workflow2Node, Workflow2Run } from "../contract.gen.ts";
   import type { RoomStore } from "../room.svelte.ts";
-  import { INBOX, ITEMS_SHOWN, NODE_H, NODE_W, fitView, focusView, layoutGraph, zoomAt } from "../graph-layout.ts";
-  import { tokenDetail, tokens } from "../workflow.ts";
-  import { applyItem, applyNode, live, resultOf, runWords, span } from "../workflow.ts";
+  import { INBOX, ITEMS_SHOWN, NODE_H, NODE_W, fitView, focusView, layoutGraph, zoomAt } from "./graph-layout.ts";
+  import { tokenDetail, tokens } from "./workflow.ts";
+  import { applyItem, applyNode, live, resultOf, runWords, span } from "./workflow.ts";
   import AgentDrawer from "./AgentDrawer.svelte";
-  import Icon from "./Icon.svelte";
-  import Markdown from "./Markdown.svelte";
-  import PostData from "./PostData.svelte";
+  import Icon from "../ui/Icon.svelte";
+  import Markdown from "../ui/Markdown.svelte";
+  import PostData from "../ui/PostData.svelte";
   import RunNode from "./RunNode.svelte";
-  import StatusPill from "./StatusPill.svelte";
+  import StatusPill from "../ui/StatusPill.svelte";
   import WorkflowEditor from "./WorkflowEditor.svelte";
-  import WorkingDot from "./WorkingDot.svelte";
+  import WorkingDot from "../ui/WorkingDot.svelte";
 
   // A run as a full-screen graph over the app, at /r/<room>/w/<run>: phases are columns and lanes are rows (graph-layout.ts), drawn
   // as one CSS-transformed layer of cards over one SVG layer of edges. Drag the background to pan (one finger on a touch screen),

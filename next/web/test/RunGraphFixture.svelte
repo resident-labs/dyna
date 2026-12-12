@@ -4,7 +4,7 @@
  import { setSessionLabels } from "../src/lib/ui/Avatar.svelte";
  import { setSharedFolder } from "../src/lib/shared.ts";
  import ConfirmHost from "../src/lib/ui/ConfirmHost.svelte";
- import RunGraph from "../src/lib/ui/RunGraph.svelte";
+ import RunGraph from "../src/lib/workflows/RunGraph.svelte";
  import { RoomStore } from "../src/lib/room.svelte.ts";
  import { setMentionLinks, setPathLinks } from "../src/lib/ui/Markdown.svelte";
  const store = new RoomStore("r");

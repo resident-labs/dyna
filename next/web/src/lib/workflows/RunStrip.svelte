@@ -1,8 +1,8 @@
 <script lang="ts">
   import { tick } from "svelte";
   import type { Workflow2Run } from "../contract.gen.ts";
-  import { graphPath, live, progress, runWords, span } from "../workflow.ts";
-  import Icon from "./Icon.svelte";
+  import { graphPath, live, progress, runWords, span } from "./workflow.ts";
+  import Icon from "../ui/Icon.svelte";
 
   // A conversation's workflow runs as chips in the strip under the composer, left of the terminal tabs. A chip is a link to the
   // run's graph: its state dot (running pulses, an idle inbox run is hollow, failed is red), name, progress and elapsed time. The

@@ -1,5 +1,5 @@
-import { parsedJson } from "./json.ts";
-import type { TranscriptItem, Usage, Workflow2Item, Workflow2Node, Workflow2NodeState, Workflow2Run, Workflow2State } from "./contract.gen.ts";
+import { parsedJson } from "../json.ts";
+import type { TranscriptItem, Usage, Workflow2Item, Workflow2Node, Workflow2NodeState, Workflow2Run, Workflow2State } from "../contract.gen.ts";
 
 // Workflows as the web shows them: chips in the strip under the composer, a run's graph at /r/<room>/w/<run>, and a node's
 // drawer. Runs live in their owner's box; the room lists them through workflow.list and keeps them current with

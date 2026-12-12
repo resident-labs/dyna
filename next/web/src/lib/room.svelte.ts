@@ -6,7 +6,7 @@ import { pendingReason, type PendingReason } from "./event.ts";
 import { boxFailures, countOf, statusOf, turnFailures, type BoxFailure, type Counts, type Status } from "./status.ts";
 import { prKey } from "./feed.ts";
 import { startLabel } from "./start.ts";
-import { live } from "./workflow.ts";
+import { live } from "./workflows/workflow.ts";
 import type { BoxStartStatus } from "./contract.gen.ts";
 import type { ActivityKind, BoxState, ToolFinished, Conversation, FailureCause, Decision, Event, Goal, OpRequested, OpResult, OpState, PrSummary, Question, SessionStarted, SessionWaiting, Workflow2Item, Workflow2Node, Workflow2Run } from "./contract.gen.ts";
 
