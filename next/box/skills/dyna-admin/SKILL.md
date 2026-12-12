@@ -6,15 +6,11 @@ dyna-audience: root
 
 # Run your room's settings
 
-Most of what blocks a session is a setting, and the owner CLI changes it. Under host exec on the engine
-host, plain `dyna …` reaches the owner socket and acts as the owner, so its commands run at once with no
-approval. Your room's settings are yours to keep right; some reach every room, and a few need a secret
-only the owner holds.
+Run the owner CLI (`dyna …`) with bash, host set to the engine host named in your prompt (its Files
+line). It reaches the owner socket and acts as the owner, so commands run at once with no approval.
 
 ## Run an owner command
 
-- The owner CLI is `dyna …` run with bash, host set to the engine host named in your prompt (its Files
-  line).
 - ROOM is your room's ID from your prompt's "This session" line; not every command takes the name.
 - `dyna COMMAND --help` is the reference for flags.
 - A refusal of the form "`room.set` is the owner's …" names the method: `room.set` is `dyna room set`.
@@ -47,7 +43,8 @@ unless a paragraph below says otherwise. Read again after the change. Rows marke
 | `runs-on: dyna-…` jobs sit queued | `room repo ci owner/repo --on [--max N] [--hosts A,B]` | dyna_room | yours |
 | New boxes wait or go to the wrong host* | `room hosts ROOM --only [POOL,]HOST,…` | none | yours |
 | Boxes wait while hosts have room* | `room limit ROOM --cpus N --mem SIZE` | `room log` | yours |
-| A session's recorded branch is wrong | `session set-branch SESSION BRANCH` | its "Your branch" | yours |
+| You can't push the PR branch | Ask a session that can push it to open the PR. `set-branch` can't transfer another session's branch, and changing the room default doesn't change existing sessions. | `session list` | no setting |
+| A session needs a new branch name | `session set-branch SESSION BRANCH` | `session list` | yours |
 | A child needs a host (deploy, GPU) | `hostexec request_grant`, to the child | `host list` | yours |
 | A session needs another account* | `session set-account SESSION ACCOUNT` | none | yours |
 | Out of quota, or the wrong account* | `account limit ACCOUNT …` | `account list` | every room |
