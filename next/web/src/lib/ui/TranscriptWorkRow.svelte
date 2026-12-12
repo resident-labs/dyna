@@ -34,6 +34,8 @@
 
   const icons: Record<StepKind, IconName> = { read: "file", edit: "edit", write: "write", search: "search", list: "list", run: "terminal", fetch: "globe", advisor: "chat", tool: "tool" };
   const parts = ["arguments", "output"] as const;
+  const toolParts = [...parts, "diff"] as const;
+  const scriptParts = ["script", "output"] as const;
   // The advisor's answer is a message after the call, in the thread: the row links to it instead of repeating it.
   const showAnswer = (id: string) => document.getElementById("advice-" + id)?.scrollIntoView({ block: "center" });
   let failures: Record<string, boolean> = $state({});
@@ -55,6 +57,21 @@
   let summary = $derived(active ? workingLine(started, now, activity) : summarizeWork(items));
   let thoughts = $derived(items.filter(item => item.kind === "thinking"));
   let tools = $derived(items.filter(item => item.kind !== "thinking"));
+  // `more` can mean only the input is clipped. Fetch each part of an open tool when
+  // its preview arrives, never an empty output while the tool is still running.
+  let opened: Record<string, boolean> = $state({});
+  function toggle(item: TranscriptItem, open: boolean) {
+    opened[item.id] = open;
+    if (open) onopen();
+  }
+  $effect(() => {
+    for (const item of tools) {
+      if (!opened[item.id] || !item.more) continue;
+      for (const part of item.tool === "codemode" ? scriptParts : toolParts) {
+        if (item[part] && !failures[key(item, part)]) untrack(() => void load(item, part));
+      }
+    }
+  });
   // A failed call usually fails its script too, and that is one failure.
   let failedCount = $derived(tools.reduce((count, item) => count + Math.max(Number(!!item.failed), (item.calls ?? []).filter(call => call.status === "error").length), 0));
   let layout = $derived(workLayout(items));
@@ -103,9 +120,15 @@
   {@const title = titleOf(item)}
   {@const running = timelineItemRunning(item, ended)}
   {#if item.tool === "codemode"}
-    <CodemodeScript {item} {ended} {now} {chunks} {onload} {onopen} />
+    <CodemodeScript {item} {ended} {now} {chunks} ontoggle={open => toggle(item, open)}>
+      {#snippet retry()}
+        {#each scriptParts as part}
+          {#if failures[key(item, part)]}<button disabled={loading[key(item, part)]} onclick={() => void load(item, part)}>Could not load {part}. Try again</button>{/if}
+        {/each}
+      {/snippet}
+    </CodemodeScript>
   {:else}
-  <details class="entry" data-media-key={item.image?.item} {@attach (node: HTMLDetailsElement) => { if (running && title.kind === "advisor") node.open = true; }} ontoggle={(event) => { if (event.currentTarget.open) { onopen(); if (item.more) { void load(item, "arguments"); void load(item, "output"); if (item.diff) void load(item, "diff"); } } }}>
+  <details class="entry" data-media-key={item.image?.item} {@attach (node: HTMLDetailsElement) => { if (running && title.kind === "advisor") node.open = true; }} ontoggle={event => toggle(item, event.currentTarget.open)}>
     <summary>
       <span class="slot">{#if running}<span class="spinner" aria-label="Working" role="img"></span>{:else}{#if ["run", "search", "read", "edit", "write"].includes(title.kind)}<TranscriptIcon kind={title.kind} />{:else}<Icon name={icons[title.kind]} size={16} />{/if}{/if}</span>
       {#if running}<span class="target" title={title.full}>{activeVerb(title.kind, title.verb)} {title.target}</span>{:else if title.kind === "run" || title.kind === "edit" || title.kind === "write"}<span class="target" title={title.full}>{title.target || title.verb}</span>{:else}<span class="target" title={title.full}>{title.verb} {title.target}</span>{/if}
@@ -140,7 +163,7 @@
             {:else if part.text}{@const lines = part.text.split("\n")}<pre>{(expandedContent[key(item, name)] ? lines : lines.slice(0, 12)).join("\n")}</pre>{#if lines.length > 12 && !expandedContent[key(item, name)]}<button onclick={() => expandedContent[key(item, name)] = true}>Show all</button>{/if}{/if}
             {#if part.fields.length}<div class="fields"><Fields fields={part.fields} /></div>{/if}
           {/if}
-          {#if item.more && chunks[key(item, name)] === undefined}
+          {#if item.more && item[name] && chunks[key(item, name)] === undefined}
             <button disabled={loading[key(item, name)]} onclick={() => void load(item, name)}>{failures[key(item, name)] ? `Could not load ${name}. Try again` : `Show all ${name}`}</button>
           {/if}
         {/each}
