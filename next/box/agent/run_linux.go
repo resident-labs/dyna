@@ -32,7 +32,6 @@ import (
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/harness"
 	"github.com/resident-labs/dyna/harness/pig"
-	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
 const (
@@ -42,27 +41,10 @@ const (
 	buildCacheSocket = "/run/dyna/build-cache/cache.sock"
 )
 
-// boxHarness is what runs a box's turns: the session's Pi, or a crew.
+// boxHarness is what runs a box's turns: the session's PiG or agy harness.
 type boxHarness interface {
 	harness.Harness
 	Done() <-chan struct{}
-}
-
-// crewInstructions follows the shared core with Claude Code's workflow worker instructions, adapted for Dyna.
-// The step's schema goes in the prompt because providers don't support arbitrary JSON Schemas as tool parameters.
-func crewInstructions(core string, schema json.RawMessage, tree, main string) string {
-	text := core + "\n\n# Your role: workflow worker\n\nYou are a worker spawned by a workflow script. Use the tools available to complete the task.\n\n"
-	if len(schema) > 0 {
-		text += schemaInstructions(schema)
-	} else {
-		text += `Your final text is returned verbatim to the calling script as its return value, and no person reads it, so it is the literal result (data, JSON or text) with no confirmation such as "Done."; asked for JSON, give the raw JSON alone, without fences or prose. A post does not reach the script.
-`
-	}
-	const jobs = " Nothing wakes a worker, and ending your turn ends the step. So wait for a job inside the turn with job output, which waits until the job ends, despite the rule above."
-	if tree == "" {
-		return text + "\n---\nOther workers share this box and this working tree: stay within the work your prompt gives you." + jobs + "\n"
-	}
-	return text + "\n---\nYou are running in an isolated git worktree at `" + tree + "` (a separate working copy of the repo). Changes you make here do not affect the main working directory (`" + main + "`) or other workers. Work normally — what you leave here, except ignored files, is committed and pushed for you when you end. Cargo builds share CARGO_TARGET_DIR with the other workers, so reach a binary with cargo run or through that folder, not through ./target." + jobs + "\n"
 }
 
 // Run connects the box, serves its model route, and runs the Pi session.
@@ -140,7 +122,7 @@ func Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	// The session's Pi and every crew worker take the same servers. An owner's own server named github comes first.
+	// An owner's own server named github comes first.
 	if _, taken := addedServers["github"]; hello.GitHub && !taken {
 		addedServers["github"] = pig.GitHubServer()
 	}
@@ -201,7 +183,7 @@ func Run(ctx context.Context) error {
 	mux.Handle(agyDynaPath, dynaTools.Agy())
 	sandboxTools := sandboxmcp.New(workdir, jobs)
 	mux.Handle(agySandboxPath, sandboxTools)
-	err = pig.WriteAgentMCPConfig(mcpPath, dynaTools.Description(), !hello.Root && hello.Workflow == nil, hello.Advisor, addedServers)
+	err = pig.WriteAgentMCPConfig(mcpPath, dynaTools.Description(), !hello.Root, hello.Advisor, addedServers)
 	if err != nil {
 		return err
 	}
@@ -211,152 +193,120 @@ func Run(ctx context.Context) error {
 	activity := &activity{}
 	transcript := NewTranscript(client, sessions)
 	var h boxHarness
-	var crew *Crew                       // a crew's box runs a script, which a reload replaces
-	var files func() []string            // the session files to keep sending
-	var steered func(contract.Interrupt) // a crew's script takes no input, so its workers' commands never step aside
+	var files func() []string
+	var steered func(contract.Interrupt)
 	var onTurnStart func()
-	if hello.Workflow != nil {
-		open := func(ctx context.Context, profile contract.WorkflowProfile, folder, dir string, document json.RawMessage, schema *jsonschema.Schema) (crewWorker, error) {
-			tree := dir
-			if dir == workdir {
-				tree = ""
-			}
-			c := workerConfig(pig.Config{AgentDir: piDir, SessionDir: sessions, Notice: func(text string) { go notice(text) }}, profile, folder, dir)
-			c.Instructions, c.NoSkills = crewInstructions(hello.WorkerInstructions, document, tree, workdir), true
-			if schema != nil {
-				c.ResultTool = structuredOutput(schema)
-			}
-			c.Extensions = []extension.InlineExtension{dynaext.Extension(dynaext.Config{Dir: dir, Shell: jobs, Dyna: dynaTools, Worker: true})}
-			return pig.Open(ctx, c)
+	if hello.Harness == contract.HarnessAgy {
+		if err := ListenAgyExit(ctx, engineSocket); err != nil {
+			return fmt.Errorf("agy is not started: the box cannot listen on %s for its exit: %w", contract.AgyExitAddr, err)
 		}
-		config := CrewConfig{Workflow: *hello.Workflow, Engine: client, Open: open, Transcript: transcript, Workdir: workdir, Sessions: sessions, State: piDir}
-		if len(hello.Repos) > 0 {
-			config.Branch, config.Base = hello.Repos[0].Branch, hello.Repos[0].Commit
-		}
-		crew, err = NewCrew(config)
+		session, err := openAgy(ctx, hello, contract.AgyExitAddr, workdir, sessions, contract.AgyStateDir, agyContextFiles, activity, func(text string) { go notice(text) })
 		if err != nil {
 			return err
 		}
-		if err := crew.Export(); err != nil {
+		h, files = session, func() []string { return []string{session.SessionFile()} }
+		steered = func(sender contract.Interrupt) { jobs.StepAside(sender) }
+		onTurnStart = sandboxTools.ResetTurn
+	} else {
+		rec, err := adoptHandoff(hello, handoffMarker)
+		if err != nil {
 			return err
 		}
-		h, files = crew, crew.Files
-	} else {
-		if hello.Harness == contract.HarnessAgy {
-			if err := ListenAgyExit(ctx, engineSocket); err != nil {
-				return fmt.Errorf("agy is not started: the box cannot listen on %s for its exit: %w", contract.AgyExitAddr, err)
-			}
-			session, err := openAgy(ctx, hello, contract.AgyExitAddr, workdir, sessions, contract.AgyStateDir, agyContextFiles, activity, func(text string) { go notice(text) })
-			if err != nil {
-				return err
-			}
-			h, files = session, func() []string { return []string{session.SessionFile()} }
-			steered = func(sender contract.Interrupt) { jobs.StepAside(sender) }
-			onTurnStart = sandboxTools.ResetTurn
-		} else {
-			rec, err := adoptHandoff(hello, handoffMarker)
-			if err != nil {
-				return err
-			}
-			open, next, err := planOpen(rec, sessions, hello.Fresh)
-			if err != nil {
-				return err
-			}
-			interrupts := dynaext.NewInterrupts()
-			session, err := pig.Open(ctx, pig.Config{
-				Dir:               workdir,
-				AgentDir:          piDir,
-				SessionDir:        sessions,
-				Model:             hello.Model,
-				CompactTokens:     hello.CompactTokens,
-				Instructions:      hello.Instructions,
-				ModelInstructions: hello.ModelInstructions,
-				New:               open.New,
-				Resume:            open.Resume,
-				Extensions:        []extension.InlineExtension{dynaext.Extension(dynaext.Config{Dir: workdir, Shell: jobs, Dyna: dynaTools, Interrupts: interrupts})},
-				Notice:            func(text string) { go notice(text) },
-			})
-			if err != nil {
-				return err
-			}
-			session.Activity = activity.set
-			session.Finished = activity.finish
-			piHarness := &handoffStart{boxHarness: session, file: session.SessionFile, sessions: sessions, path: handoffMarker, rec: rec}
-			if next != rec {
-				if err := piHarness.move(next); err != nil {
-					return err
-				}
-			}
-			if err := piHarness.attach(ctx); err != nil {
-				return err
-			}
-			h, files, steered = piHarness, func() []string { return []string{session.SessionFile()} }, func(sender contract.Interrupt) { jobs.StepAside(sender); interrupts.Send(sender) }
+		open, next, err := planOpen(rec, sessions, hello.Fresh)
+		if err != nil {
+			return err
 		}
+		interrupts := dynaext.NewInterrupts()
+		session, err := pig.Open(ctx, pig.Config{
+			Dir:               workdir,
+			AgentDir:          piDir,
+			SessionDir:        sessions,
+			Model:             hello.Model,
+			CompactTokens:     hello.CompactTokens,
+			Instructions:      hello.Instructions,
+			ModelInstructions: hello.ModelInstructions,
+			New:               open.New,
+			Resume:            open.Resume,
+			Extensions:        []extension.InlineExtension{dynaext.Extension(dynaext.Config{Dir: workdir, Shell: jobs, Dyna: dynaTools, Interrupts: interrupts})},
+			Notice:            func(text string) { go notice(text) },
+		})
+		if err != nil {
+			return err
+		}
+		session.Activity = activity.set
+		session.Finished = activity.finish
+		piHarness := &handoffStart{boxHarness: session, file: session.SessionFile, sessions: sessions, path: handoffMarker, rec: rec}
+		if next != rec {
+			if err := piHarness.move(next); err != nil {
+				return err
+			}
+		}
+		if err := piHarness.attach(ctx); err != nil {
+			return err
+		}
+		h, files, steered = piHarness, func() []string { return []string{session.SessionFile()} }, func(sender contract.Interrupt) { jobs.StepAside(sender); interrupts.Send(sender) }
 	}
 	defer h.Close()
-	// In-box agents run beside the session's own turn, in this process. A crew's box runs none yet.
-	var agents *Agents
+	// In-box agents run beside the session's own turn.
 	var workflows *Workflows
-	if crew == nil {
-		sessionFiles := files
-		agents = NewAgents(ctx, AgentsConfig{
-			Engine:     client,
-			Transcript: transcript,
-			Sessions:   sessions,
-			Orient: func(ctx context.Context) string {
-				return "Your parent's conversation is the file " + sessionFiles()[0] + ": it holds everything its agent has done and been asked, and you can read it.\n\nThe state of its working repository " + workdir + ":\n" + gitBlock(ctx, workdir)
-			},
-			Open: func(ctx context.Context, turn contract.AgentTurn, dir string, toolCall func()) (agentSession, error) {
-				models := Models(hello.TextOnlyModels...)
-				if turn.Run != "" {
-					// Each workflow agent keeps an account of its own, as a crew's workers do.
-					models = WorkerModels(agentKey(turn), hello.TextOnlyModels...)
+	sessionFiles := files
+	agents := NewAgents(ctx, AgentsConfig{
+		Engine:     client,
+		Transcript: transcript,
+		Sessions:   sessions,
+		Orient: func(ctx context.Context) string {
+			return "Your parent's conversation is the file " + sessionFiles()[0] + ": it holds everything its agent has done and been asked, and you can read it.\n\nThe state of its working repository " + workdir + ":\n" + gitBlock(ctx, workdir)
+		},
+		Open: func(ctx context.Context, turn contract.AgentTurn, dir string, toolCall func()) (agentSession, error) {
+			models := Models(hello.TextOnlyModels...)
+			if turn.Run != "" {
+				// Each workflow agent keeps an account of its own.
+				models = WorkerModels(agentKey(turn), hello.TextOnlyModels...)
+			}
+			box := agentBox{AgentDir: piDir, Workdir: workdir, Core: hello.WorkerInstructions, Notice: func(text string) { go notice(text) }, MCP: workflowMCP, ReadMCP: workflowReadMCP}
+			if turn.Run != "" {
+				// A workflow agent's shell reaches its run's socket, which allows only post and reads, never the session's.
+				if box.Shell = workflows.Shell(turn.Run); !strings.Contains(box.Shell, "DYNA_SOCKET=") {
+					return nil, fmt.Errorf("run %s has no CLI socket for its agents", turn.Run)
 				}
-				box := agentBox{AgentDir: piDir, Workdir: workdir, Core: hello.WorkerInstructions, Notice: func(text string) { go notice(text) }, MCP: workflowMCP, ReadMCP: workflowReadMCP}
-				if turn.Run != "" {
-					// A workflow agent's shell reaches its run's socket, which allows only post and reads, never the session's.
-					if box.Shell = workflows.Shell(turn.Run); !strings.Contains(box.Shell, "DYNA_SOCKET=") {
-						return nil, fmt.Errorf("run %s has no CLI socket for its agents", turn.Run)
+			}
+			box.Post = func(ctx context.Context, id contract.AgentID, text string, paths []string) error {
+				req := contract.AgentPostRequest{ID: id, Text: text}
+				for _, path := range paths {
+					if !filepath.IsAbs(path) {
+						path = filepath.Join(cmp.Or(turn.Dir, workdir), path)
 					}
-				}
-				box.Post = func(ctx context.Context, id contract.AgentID, text string, paths []string) error {
-					req := contract.AgentPostRequest{ID: id, Text: text}
-					for _, path := range paths {
-						if !filepath.IsAbs(path) {
-							path = filepath.Join(cmp.Or(turn.Dir, workdir), path)
-						}
-						attachment, err := post.UploadHTTP(ctx, client.http, "", path)
-						if err != nil {
-							return err
-						}
-						req.Attachments = append(req.Attachments, attachment)
+					attachment, err := post.UploadHTTP(ctx, client.http, "", path)
+					if err != nil {
+						return err
 					}
-					return client.AgentPost(ctx, req)
+					req.Attachments = append(req.Attachments, attachment)
 				}
-				return openAgent(ctx, box, models, turn, dir, toolCall)
-			},
-			Slots: hello.AgentSlots,
-		})
-		files = func() []string { return append(sessionFiles(), agents.Files()...) }
-		// Workflows v2: the session's runs, whose scripts run here and whose agents are in-box agents.
-		shims := filepath.Join(piDir, "build-lock")
-		builds, err := newBuildLock(shims, buildLockHold)
-		if err != nil {
-			return err
-		}
-		upload := func(ctx context.Context, path string) (contract.Attachment, error) {
-			return post.UploadHTTP(ctx, client.http, "", path)
-		}
-		workflows = NewWorkflows(WorkflowsConfig{Engine: client, Agents: agents, Workdir: workdir, Trees: "/box/work/.runs", Upload: upload, Builds: builds, Shims: shims, Slots: hello.AgentSlots,
-			Socket: func(ctx context.Context, run contract.WorkflowRunID) (string, error) {
-				return runSocket(ctx, "/run/dyna/runs", run, client.forward, client.http.Transport, client.Workflow2Post)
-			}})
-		if len(hello.Repos) > 0 {
-			workflows.config.Branch = hello.Repos[0].Branch
-		}
-		for _, run := range hello.Workflows2 {
-			workflows.Start(ctx, run)
-		}
+				return client.AgentPost(ctx, req)
+			}
+			return openAgent(ctx, box, models, turn, dir, toolCall)
+		},
+		Slots: hello.AgentSlots,
+	})
+	files = func() []string { return append(sessionFiles(), agents.Files()...) }
+	// Workflows v2: the session's runs, whose scripts run here and whose agents are in-box agents.
+	shims := filepath.Join(piDir, "build-lock")
+	builds, err := newBuildLock(shims, buildLockHold)
+	if err != nil {
+		return err
+	}
+	upload := func(ctx context.Context, path string) (contract.Attachment, error) {
+		return post.UploadHTTP(ctx, client.http, "", path)
+	}
+	workflows = NewWorkflows(WorkflowsConfig{Engine: client, Agents: agents, Workdir: workdir, Trees: "/box/work/.runs", Upload: upload, Builds: builds, Shims: shims, Slots: hello.AgentSlots,
+		Socket: func(ctx context.Context, run contract.WorkflowRunID) (string, error) {
+			return runSocket(ctx, "/run/dyna/runs", run, client.forward, client.http.Transport, client.Workflow2Post)
+		}})
+	if len(hello.Repos) > 0 {
+		workflows.config.Branch = hello.Repos[0].Branch
+	}
+	for _, run := range hello.Workflows2 {
+		workflows.Start(ctx, run)
 	}
 	steps.Done("session start")
 	activityTicks := time.NewTicker(time.Second)
@@ -366,11 +316,7 @@ func Run(ctx context.Context) error {
 	ticks := time.NewTicker(transcriptInterval)
 	defer ticks.Stop()
 	go transcript.Run(ctx, ticks.C, files)
-	runner := &Runner{Harness: h, Sink: endedSink{turnSink: client, transcript: transcript, files: files}, Setup: setup, Attach: client.Attach, Steered: steered, OnTurnStart: onTurnStart}
-	if crew == nil {
-		// A crew's workers each read their own models.json, written when the worker opens.
-		runner.Models = writeModels
-	}
+	runner := &Runner{Harness: h, Sink: endedSink{turnSink: client, transcript: transcript, files: files}, Setup: setup, Attach: client.Attach, Steered: steered, OnTurnStart: onTurnStart, Models: writeModels}
 	var closing atomic.Bool
 	var stopShellWatch context.CancelFunc
 	var shellDone chan struct{}
@@ -408,41 +354,22 @@ func Run(ctx context.Context) error {
 				go client.reportStats(ctx, stats, body.Ask)
 				return nil
 			case contract.AgentTurn:
-				if agents == nil {
-					go client.AgentEnded(ctx, contract.AgentEndedRequest{ID: body.ID, Outcome: contract.TurnFailed, Error: "this box runs no agents"})
-					return nil
-				}
 				agents.Turn(body)
 				return nil
 			case contract.AgentStop:
-				if agents != nil {
-					agents.Stop(body.ID)
-				}
+				agents.Stop(body.ID)
 				return nil
 			case contract.Workflow2Start:
-				if workflows != nil {
-					workflows.Start(ctx, body.Run)
-				}
+				workflows.Start(ctx, body.Run)
 				return nil
 			case contract.Workflow2Steer:
-				if workflows != nil {
-					go workflows.Steer(ctx, body)
-				}
+				go workflows.Steer(ctx, body)
 				return nil
 			case contract.Workflow2Stop:
-				if workflows != nil {
-					workflows.Stop(body)
-				}
+				workflows.Stop(body)
 				return nil
 			case contract.Workflow2Items:
-				if workflows != nil {
-					workflows.Items(body.Run)
-				}
-				return nil
-			case contract.WorkflowReload:
-				if crew != nil {
-					crew.Reload(body.Workflow)
-				}
+				workflows.Items(body.Run)
 				return nil
 			}
 			if save, ok := message.Body.(contract.SaveDiff); ok {

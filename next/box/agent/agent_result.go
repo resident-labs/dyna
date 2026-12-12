@@ -17,7 +17,7 @@ import (
 )
 
 // The result of an agent with a schema: the StructuredOutput tool, its validation, and the reading of a closing message that
-// carries the result instead. Workflow agents and crew workers share it.
+// carries the result instead.
 
 const (
 	// schemaAttempts is how many turns an agent with a schema gets if it stops without a result.

@@ -7,7 +7,6 @@ import (
 	"net"
 	"net/http"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/resident-labs/dyna/contract"
@@ -36,12 +35,9 @@ func TestAQueuedCallCarriesTheEnginesReason(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go c.Run(ctx)
-	_, err := c.WorkflowPost(ctx, contract.PostRequest{Text: "x", Mentions: []string{"ses_1"}})
+	err := c.Workflow2Post(ctx, contract.Workflow2PostRequest{Run: "wf_1", Text: "x"})
 	var api apiError
-	if !errors.As(err, &api) || api.code != contract.ErrInvalid || err.Error() != "box API post: 400 Bad Request: unknown session @ses_1" {
-		t.Fatalf("%v", err)
-	}
-	if err := c.WorkflowStepEnd(ctx, contract.WorkflowStepEndRequest{Key: "k"}); err == nil || !strings.Contains(err.Error(), "box API workflow1.step_end: 400 Bad Request: unknown session @ses_1") {
+	if !errors.As(err, &api) || api.code != contract.ErrInvalid || err.Error() != "box API workflow.post: 400 Bad Request: unknown session @ses_1" {
 		t.Fatalf("%v", err)
 	}
 }

@@ -24,11 +24,10 @@ import (
 
 // Config is what the tools reach.
 type Config struct {
-	Dir        string // where a relative cwd starts: the session's checkout, or a worker's tree
+	Dir        string // where a relative cwd starts: the session's checkout
 	Shell      *shell.Server
 	Dyna       *dynamcp.Server
 	Interrupts *Interrupts
-	Worker     bool // a workflow worker: nothing wakes it, so job output waits for a job's end
 }
 
 // jobSchema is what bash and job give a script. A script reads the whole output here, and the model reads the text.
@@ -130,7 +129,7 @@ func bash(c Config, roots map[string]string) extension.ToolDefinition {
 				return extension.AgentToolResult{}, err
 			}
 			run.CallID = roots[id]
-			// A host starts from its login folder; in the box a relative cwd starts from the session's or worker's tree.
+			// A host starts from its login folder; in the box a relative cwd starts from the session's checkout.
 			if run.Host == "" && !filepath.IsAbs(run.Cwd) {
 				run.Cwd = filepath.Join(c.Dir, run.Cwd)
 			}
@@ -141,21 +140,16 @@ func bash(c Config, roots map[string]string) extension.ToolDefinition {
 			if err != nil {
 				return extension.AgentToolResult{}, err
 			}
-			answer.Waits = c.Worker
 			return jobResult(answer, true)
 		},
 	}
 }
 
 func job(c Config, reader *shell.OutputReader) extension.ToolDefinition {
-	description := shell.JobDescription
-	if c.Worker {
-		description = shell.WorkerJobDescription
-	}
 	return extension.ToolDefinition{
 		Name:          "job",
 		Label:         "job",
-		Description:   description,
+		Description:   shell.JobDescription,
 		PromptSnippet: "Read, stop or list background jobs",
 		Parameters:    json.RawMessage(shell.JobParameters),
 		OutputSchema:  jobSchema,
@@ -164,13 +158,7 @@ func job(c Config, reader *shell.OutputReader) extension.ToolDefinition {
 			if err := json.Unmarshal(params, &call); err != nil {
 				return extension.AgentToolResult{}, err
 			}
-			var answer any
-			var err error
-			if c.Worker && call.Action == "output" {
-				answer, err = c.Shell.AwaitEnd(ctx, call.Job)
-			} else {
-				answer, err = reader.Job(c.Shell, call)
-			}
+			answer, err := reader.Job(c.Shell, call)
 			if err != nil {
 				return extension.AgentToolResult{}, err
 			}

@@ -75,7 +75,7 @@ jobs:
         with:
           go-version-file: next/go.mod
           cache-dependency-path: next/go.sum
-      # box/agent's crew and extension tests skip without node, and the self-hosted image has none.
+      # the extension tests skip without node, and the self-hosted image has none.
       - uses: actions/setup-node@v6
         with:
           node-version: 22

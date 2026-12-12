@@ -30,6 +30,8 @@ import (
 // whose agent still runs in this box is joined.
 
 const (
+	stepTimeout   = 5 * time.Hour // default for agents and commands
+	stepNameRunes = 80
 	// workflowScriptMemory bounds one script's VM. A script holds the results of its calls, which are at most a megabyte each.
 	workflowScriptMemory = 256 << 20
 	// workflowAPI is the names of the script API, which workflows_prelude.js builds and the script's own scope declares.

@@ -37,7 +37,7 @@ type Config struct {
 	Instructions      string // the invariant system prompt
 	ModelInstructions string // the current model's host prompt section
 	// New starts a session file of its own. Without it the session continues the newest file in SessionDir, as a
-	// restarted box does; a crew's workers share one folder, and none may take another's.
+	// restarted box does.
 	New bool
 	// Resume is the session file to continue, in place of the newest in SessionDir. It is for a caller that knows which file holds the
 	// conversation; New wins over it.
@@ -60,8 +60,6 @@ type Config struct {
 	// MCPDir is a folder whose mcp.json a Bare session loads its MCP servers from, beside tool_search for their deferred tools;
 	// the session's Tools must name tool_search. Empty loads none.
 	MCPDir string
-	// NoSkills leaves the skills index out of the prompt: a workflow worker's prompt is its own, and it still reads the AGENTS.md files.
-	NoSkills bool
 	// ResultTool is a workflow step's return tool. On success its JSON details end the turn and become the result.
 	// Workers with a result tool also retain the individual closing messages for a text fallback.
 	ResultTool *extension.ToolDefinition
@@ -150,7 +148,7 @@ func Open(ctx context.Context, c Config) (*Harness, error) {
 			SystemPrompt:       &c.Instructions,
 			AppendSystemPrompt: []string{},
 			NoExtensions:       c.Bare,
-			NoSkills:           c.Bare || c.NoSkills,
+			NoSkills:           c.Bare,
 			NoPromptTemplates:  c.Bare,
 			NoContextFiles:     c.Bare,
 		},
