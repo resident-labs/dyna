@@ -219,7 +219,7 @@ This table lists the current tables in `engine/store/schema.sql`, the authority 
 | `workflow_subscriptions` | disabled v1 services: saved scripts, arguments and key policies |
 | `workflow_queue` | archived v1 events by subscription and key |
 | `workflow_state` | archived v1 state by subscription and key |
-| `workflow_streaks` | archived v1 failure notifications by subscription and key |
+| `workflow_streaks` | archived v1 failure-streak markers by subscription and key |
 | `wf_runs` | one row per workflows v2 run: its owner session, script and version, args, profiles, whether it has an inbox, state, status line and result |
 | `wf_nodes` | a v2 run's `agent()` and `exec()` calls by cache key: graph order, label, phase, lane, item, state, agent, usage, and an agent's saved result |
 | `wf_inbox` | items of a room's inboxes, by a persistent run's name: key, sender, text, data or a subscription's event, state, and the run that took it |
