@@ -1116,14 +1116,19 @@ The web renders typed post data separately from its text. At or below 300 UTF-8 
 
 **Retirement.** The
 [switch release](https://github.com/resident-labs/dyna/commit/973985324a0e248e1096857d79f3b045b8998472) stopped
-active legacy runs, closed their crew sessions and disabled legacy workflow subscriptions. An upgrade that would
-skip this release with any such runs active or subscriptions enabled must run the switch release first. There is
-no data migration for a rollback to the switch release. Old transcripts and events remain readable; the legacy
-tables (`workflow_runs`, `workflow_steps`, `workflow_scripts`, `workflow_subscriptions`, `workflow_queue`,
-`workflow_state`, `workflow_streaks`, `workflow_settings`) are retained. Archived step branches still expire 14
-days after the last run referencing them ends; the sweeper only deletes them if they still point at the recorded
-tip. The box protocol keeps both `workflow.*` and `workflow2.*` names for v2 messages and methods so boxes from
-either build still work.
+active legacy runs, closed their crew sessions and disabled legacy workflow subscriptions. Before the retired
+engine can start, no legacy run may still be active, no legacy workflow subscription may be enabled, and every
+legacy crew session must be closing or closed. If any of these checks would fail, run the switch release first
+and use it to close any crew sessions left open after their runs ended. There is no data migration for a rollback
+to the switch release. Old transcripts and events remain readable; the legacy tables (`workflow_runs`,
+`workflow_steps`, `workflow_scripts`, `workflow_subscriptions`, `workflow_queue`, `workflow_state`,
+`workflow_streaks`, `workflow_settings`) are retained. The box protocol keeps both `workflow.*` and `workflow2.*`
+names for v2 messages and methods so boxes from either build still work.
+
+**Archived step branches.** The sweeper only considers published step branches in repositories with step branch
+expiry enabled (`step_branch_expiry=1`), at least 14 days after the last run referencing the branch ended. It
+skips session-owned branches and branches used by open PRs tracked by Dyna. The journal entries must agree on
+the recorded commit, and the remote branch must still point at that commit for deletion.
 
 ## 10. Test strategy
 
