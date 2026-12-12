@@ -178,21 +178,35 @@ try {
     await button('Jump to post', preview).waitFor();
     await button('Show in folder', preview).click();
     await page.locator(`[data-shared-row="${folder}/${files[2]}"][aria-pressed=true]`).waitFor();
-    await page.goto(`http://localhost/r/${room}/w/${run.run}?node=${node.key}`);
-    const drawer = page.locator('.drawer');
-    await drawer.getByText('Ready for review.', {exact:true}).waitFor();
-    const agentLink = drawer.locator(`a[data-shared-path="${pattern}"]`);
-    await agentLink.waitFor();
-    await shot('after-agent');
-    await agentLink.click();
-    await row(files[0]).click();
-    if (phone) await button('More options', preview).click();
-    assert.equal(await button('Jump to post', preview).count(), 0, 'an agent message is not a post in the underlying thread');
-    await button('Show in folder', preview).click();
-    await page.locator(`[data-shared-row="${folder}/${files[0]}"][aria-pressed=true]`).waitFor();
-    await drawer.waitFor({state:'detached'});
-    await page.goBack();
-    await agentLink.waitFor();
+    const feed = `http://localhost/r/${room}`, graph = `${feed}/w/${run.run}`;
+    for (const viaChip of [false, true]) {
+      if (viaChip) {
+        await page.route('**/v1/workflow.list', route => route.fulfill({ json: { runs: [run] } }));
+        await page.goto(feed);
+        await page.locator(`a.chip[href="/r/${room}/w/${run.run}"]`).click();
+        await page.locator(`[data-key="${node.key}"]`).click();
+      } else await page.goto(`${graph}?node=${node.key}`);
+      const drawer = page.locator('.drawer');
+      await drawer.getByText('Ready for review.', {exact:true}).waitFor();
+      const agentLink = drawer.locator(`a[data-shared-path="${pattern}"]`);
+      await agentLink.waitFor();
+      if (!viaChip) await shot('after-agent');
+      await agentLink.click();
+      await row(files[0]).click();
+      if (phone) await button('More options', preview).click();
+      assert.equal(await button('Jump to post', preview).count(), 0, 'an agent message is not a post in the underlying thread');
+      await button('Show in folder', preview).click();
+      await page.locator(`[data-shared-row="${folder}/${files[0]}"][aria-pressed=true]`).waitFor();
+      await drawer.waitFor({state:'detached'});
+      await page.goBack();
+      await agentLink.waitFor();
+      // After Show in folder remounts the graph, Back still closes the node, then the graph.
+      const back = page.locator('.graph').getByRole('button', { name: 'Back', exact: true });
+      await back.click();
+      await page.waitForURL(graph);
+      await back.click();
+      await page.waitForURL(feed);
+    }
     assert.deepEqual(errors, []);
     await page.close();
   }
