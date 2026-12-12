@@ -380,15 +380,24 @@ func (s *Service) workflow2Target(ctx context.Context, run store.Workflow2Run, r
 	var labels []string
 	named := false
 	for _, node := range nodes {
-		if agentsOnly && node.Kind != contract.Workflow2Agent {
+		active := node.State == contract.Workflow2NodeRunning || node.State == contract.Workflow2NodeQueued
+		eligible := !agentsOnly || node.Kind == contract.Workflow2Agent
+		// An exact address never falls through to another worker's label, name or key prefix.
+		if node.Key == ref {
+			if !active {
+				return nil, "", invalid("that node has already ended")
+			}
+			if !eligible {
+				return nil, "", invalid("only agent nodes can be steered")
+			}
+			return []contract.Workflow2Node{node}, "", nil
+		}
+		if !eligible {
 			continue
 		}
 		named = named || ref != "" && node.Name == ref
-		if node.State != contract.Workflow2NodeRunning && node.State != contract.Workflow2NodeQueued {
+		if !active {
 			continue
-		}
-		if node.Key == ref {
-			return []contract.Workflow2Node{node}, "", nil
 		}
 		running = append(running, node)
 		labels = append(labels, harness.Mask(node.Label)+" ("+node.Key[:min(len(node.Key), 12)]+")")
