@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -22,20 +21,14 @@ var buildShim string
 var buildTools = []string{"cargo", "go", "npm", "npx", "pnpm", "yarn", "bun", "make", "ninja", "cmake", "gradle", "mvn", "bazel"}
 
 // buildLockHold is how long a command may keep others waiting. A server started with npm run dev looks like a build, and a
-// job outlives its worker, so without this one forgotten job would hold every build for good.
+// job outlives its agent, so without this one forgotten job would hold every build for good.
 const buildLockHold = time.Hour
 
-// buildLock lets one build run in a box at a time: run() takes it in-process and the shims take it over a local connection.
-// It also adds up the time anything has waited, which a worker's timeout does not count.
+// buildLock lets one build run in a box at a time: exec() takes it in-process and the shims take it over a local connection.
 type buildLock struct {
 	slot     chan struct{}
 	listener net.Listener
 	hold     time.Duration
-
-	mu      sync.Mutex
-	waiters int
-	since   time.Time
-	total   time.Duration
 }
 
 // newBuildLock listens for the shims and writes one for each tool the box has, into folder.
@@ -104,60 +97,10 @@ func (l *buildLock) acquire(ctx context.Context, queued func()) (func(), error) 
 	if queued != nil {
 		queued()
 	}
-	l.queue(1)
-	defer l.queue(-1)
 	select {
 	case l.slot <- struct{}{}:
 		return release, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
-}
-
-func (l *buildLock) queue(change int) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.waiters > 0 {
-		l.total += time.Since(l.since)
-	}
-	l.since = time.Now()
-	l.waiters += change
-}
-
-// waited is how long at least one command has been waiting, up to now.
-func (l *buildLock) waited() time.Duration {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.waiters > 0 {
-		return l.total + time.Since(l.since)
-	}
-	return l.total
-}
-
-// timeout ends ctx with DeadlineExceeded as its cause after limit, leaving out build-lock waits and worker holds. Any worker may
-// be the one waiting, so all of them get that time, and none can fail for its place in the queue.
-func (l *buildLock) timeout(ctx context.Context, limit time.Duration, held func() time.Duration) (context.Context, context.CancelFunc) {
-	ctx, cancel := context.WithCancelCause(ctx)
-	credited := func() time.Duration {
-		if held != nil {
-			return l.waited() + held()
-		}
-		return l.waited()
-	}
-	started, waited := time.Now(), credited()
-	go func() {
-		for {
-			left := limit - time.Since(started) + credited() - waited
-			if left <= 0 {
-				cancel(context.DeadlineExceeded)
-				return
-			}
-			select {
-			case <-time.After(left):
-			case <-ctx.Done():
-				return
-			}
-		}
-	}()
-	return ctx, func() { cancel(nil) }
 }
