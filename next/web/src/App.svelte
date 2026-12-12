@@ -48,9 +48,9 @@
   import JobsTool from "./lib/ui/JobsTool.svelte";
   import HeaderActions from "./lib/ui/HeaderActions.svelte";
   import TermDock from "./lib/ui/TermDock.svelte";
-  import RunStrip from "./lib/ui/RunStrip.svelte";
-  import RunGraph from "./lib/ui/RunGraph.svelte";
-  import { graphPath, graphRoute, live, stripRuns } from "./lib/workflow.ts";
+  import RunStrip from "./lib/workflows/RunStrip.svelte";
+  import RunGraph from "./lib/workflows/RunGraph.svelte";
+  import { graphPath, graphRoute, live, stripRuns } from "./lib/workflows/workflow.ts";
   import Home from "./lib/ui/Home.svelte";
   import Palette from "./lib/ui/Palette.svelte";
   import ConfirmHost from "./lib/ui/ConfirmHost.svelte";

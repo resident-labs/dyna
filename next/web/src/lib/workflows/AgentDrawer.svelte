@@ -6,17 +6,17 @@
   import { formatTime } from "../feed.ts";
   import { conversationMedia, readMedia } from "../media.ts";
   import { titleOf } from "../steps.ts";
-  import { agentConversation, execResult, live, nodeWords, resultOf, span, tokenDetail, tokens } from "../workflow.ts";
-  import AgentRead from "./AgentRead.svelte";
-  import Icon from "./Icon.svelte";
-  import Markdown from "./Markdown.svelte";
-  import PostData from "./PostData.svelte";
-  import StatusPill from "./StatusPill.svelte";
-  import CollapsibleBody from "./CollapsibleBody.svelte";
-  import Composer from "./Composer.svelte";
-  import MediaViewer from "./MediaViewer.svelte";
-  import ThreadViewport from "./ThreadViewport.svelte";
-  import ThreadWork from "./ThreadWork.svelte";
+  import { agentConversation, execResult, live, nodeWords, resultOf, span, tokenDetail, tokens } from "./workflow.ts";
+  import AgentRead from "../ui/AgentRead.svelte";
+  import Icon from "../ui/Icon.svelte";
+  import Markdown from "../ui/Markdown.svelte";
+  import PostData from "../ui/PostData.svelte";
+  import StatusPill from "../ui/StatusPill.svelte";
+  import CollapsibleBody from "../ui/CollapsibleBody.svelte";
+  import Composer from "../ui/Composer.svelte";
+  import MediaViewer from "../ui/MediaViewer.svelte";
+  import ThreadViewport from "../ui/ThreadViewport.svelte";
+  import ThreadWork from "../ui/ThreadWork.svelte";
 
   // A node's drawer over the graph: who it is and how it stands, what it was asked, its live transcript (the thread's own rows, read
   // by its agent's ID as the advisor's are), and what it returned or why it failed. A command shows its command and output. At the

@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import type { Event, TranscriptItem, Workflow2Node, Workflow2Run } from "./contract.gen.ts";
-import { decodeEvent } from "./event.ts";
-import { feedRows } from "./feed.ts";
-import { notice } from "./notices.ts";
+import type { Event, TranscriptItem, Workflow2Node, Workflow2Run } from "../contract.gen.ts";
+import { decodeEvent } from "../event.ts";
+import { feedRows } from "../feed.ts";
+import { notice } from "../notices.ts";
 import { agentConversation, applyItem, applyNode, execResult, exitCode, graphPath, graphRoute, nodeSub, progress, resultOf, shortSpan, stripRuns, tokens } from "./workflow.ts";
 
 const usage = { model: "", inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };

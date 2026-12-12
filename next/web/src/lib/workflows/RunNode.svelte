@@ -1,8 +1,8 @@
 <script lang="ts">
   import type { Workflow2Node } from "../contract.gen.ts";
-  import { NODE_H, NODE_W } from "../graph-layout.ts";
-  import { exitCode, nodeSub, nodeWords, span } from "../workflow.ts";
-  import StatusPill from "./StatusPill.svelte";
+  import { NODE_H, NODE_W } from "./graph-layout.ts";
+  import { exitCode, nodeSub, nodeWords, span } from "./workflow.ts";
+  import StatusPill from "../ui/StatusPill.svelte";
 
   // One node of a run's graph, as a card in Ari's reference: its label, where it sits (phase · lane · profile), and its state with
   // its time or tool calls. A command is terminal-styled with its exit code; a queued node waits dimmed; a running one is ringed in
