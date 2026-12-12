@@ -14,7 +14,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync/atomic"
 	"time"
 
@@ -298,6 +297,7 @@ func Run(ctx context.Context) error {
 	var agents *Agents
 	var workflows *Workflows
 	if crew == nil {
+		shims := filepath.Join(piDir, "build-lock")
 		sessionFiles := files
 		agents = NewAgents(ctx, AgentsConfig{
 			Engine:     client,
@@ -312,13 +312,11 @@ func Run(ctx context.Context) error {
 					// Each workflow agent keeps an account of its own, as a crew's workers do.
 					models = WorkerModels(agentKey(turn), hello.TextOnlyModels...)
 				}
-				box := agentBox{AgentDir: piDir, Workdir: workdir, Core: hello.WorkerInstructions, Notice: func(text string) { go notice(text) }, MCP: workflowMCP, ReadMCP: workflowReadMCP}
-				if turn.Run != "" {
-					// A workflow agent's shell reaches its run's socket, which allows only post and reads, never the session's.
-					if box.Shell = workflows.Shell(turn.Run); !strings.Contains(box.Shell, "DYNA_SOCKET=") {
-						return nil, fmt.Errorf("run %s has no CLI socket for its agents", turn.Run)
-					}
+				shell, err := client.agentShell(ctx, turn, "/run/dyna/runs", shims)
+				if err != nil {
+					return nil, err
 				}
+				box := agentBox{Shell: shell, AgentDir: piDir, Workdir: workdir, Core: hello.WorkerInstructions, Notice: func(text string) { go notice(text) }, MCP: workflowMCP, ReadMCP: workflowReadMCP}
 				box.Post = func(ctx context.Context, id contract.AgentID, text string, paths []string) error {
 					req := contract.AgentPostRequest{ID: id, Text: text}
 					for _, path := range paths {
@@ -339,7 +337,6 @@ func Run(ctx context.Context) error {
 		})
 		files = func() []string { return append(sessionFiles(), agents.Files()...) }
 		// Workflows v2: the session's runs, whose scripts run here and whose agents are in-box agents.
-		shims := filepath.Join(piDir, "build-lock")
 		builds, err := newBuildLock(shims, buildLockHold)
 		if err != nil {
 			return err
@@ -347,10 +344,7 @@ func Run(ctx context.Context) error {
 		upload := func(ctx context.Context, path string) (contract.Attachment, error) {
 			return post.UploadHTTP(ctx, client.http, "", path)
 		}
-		workflows = NewWorkflows(WorkflowsConfig{Engine: client, Agents: agents, Workdir: workdir, Trees: "/box/work/.runs", Upload: upload, Builds: builds, Shims: shims, Slots: hello.AgentSlots,
-			Socket: func(ctx context.Context, run contract.WorkflowRunID) (string, error) {
-				return runSocket(ctx, "/run/dyna/runs", run, client.forward, client.http.Transport, client.Workflow2Post)
-			}})
+		workflows = NewWorkflows(WorkflowsConfig{Engine: client, Agents: agents, Workdir: workdir, Trees: "/box/work/.runs", Upload: upload, Builds: builds, Slots: hello.AgentSlots})
 		if len(hello.Repos) > 0 {
 			workflows.config.Branch = hello.Repos[0].Branch
 		}
