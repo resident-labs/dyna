@@ -39,4 +39,3 @@ test("Pools is an admin list page between Hosts and Images, under the line above
   assert.deepEqual(settingsPanes.slice(-3).map(pane => [pane.id, pane.label, pane.icon, pane.admin, !!pane.list, !!pane.sep]),
     [["hosts", "Hosts", "monitor", true, true, true], ["pools", "Pools", "stack", true, true, false], ["images", "Images", "box", true, true, false]]);
 });
-

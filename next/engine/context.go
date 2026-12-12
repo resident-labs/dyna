@@ -14,6 +14,7 @@ import (
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine/discord/policy"
 	"github.com/resident-labs/dyna/engine/store"
+	"github.com/resident-labs/dyna/harness"
 )
 
 // requestChars keeps a question's line short enough for several in the section's budget.
@@ -340,7 +341,7 @@ func (s *Service) ContextSnapshot(ctx context.Context, caller contract.Principal
 			line += fmt.Sprintf("; inbox %d waiting", run.Waiting)
 		}
 		if run.Status != "" {
-			line += "; status: " + contextview.Excerpt(run.Status, 120)
+			line += "; status: " + contextview.Excerpt(harness.Mask(run.Status), 120)
 		}
 		lines = append(lines, line)
 	}

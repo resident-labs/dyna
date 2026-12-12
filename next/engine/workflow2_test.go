@@ -979,7 +979,7 @@ func TestTheWorkflowSectionListsLiveRunsAndRootsOrphanInboxes(t *testing.T) {
 	}
 	oneShot := r.run(wf2OneShot)
 	r.nodeStart(oneShot.Run, "a1", contract.Workflow2Agent)
-	if _, problem := r.s.Workflow2StatusLine(r.ctx, r.owner, contract.Workflow2StatusLineRequest{Run: oneShot.Run, Text: "looking"}); problem != nil {
+	if _, problem := r.s.Workflow2StatusLine(r.ctx, r.owner, contract.Workflow2StatusLineRequest{Run: oneShot.Run, Text: "looking token=" + strings.Repeat("a1", 12)}); problem != nil {
 		t.Fatal(problem)
 	}
 	inbox := r.run(wf2Inbox)
@@ -989,7 +989,7 @@ func TestTheWorkflowSectionListsLiveRunsAndRootsOrphanInboxes(t *testing.T) {
 		}
 	}
 	// Both started in the same millisecond, so their order is the IDs', which are random.
-	want := []string{string(inbox.Run) + " reviews: running; nodes 0 running, 0 done, 0 failed; inbox 2 waiting", string(oneShot.Run) + " sweep: running; nodes 1 running, 0 done, 0 failed; status: looking"}
+	want := []string{string(inbox.Run) + " reviews: running; nodes 0 running, 0 done, 0 failed; inbox 2 waiting", string(oneShot.Run) + " sweep: running; nodes 1 running, 0 done, 0 failed; status: looking token=[masked]"}
 	if text := section(r.child); !slices.Contains([]string{want[0] + "\n" + want[1], want[1] + "\n" + want[0]}, text) {
 		t.Fatalf("owner's section:\n%s\nwant:\n%s", text, want)
 	}
