@@ -96,18 +96,9 @@ func TestPrOpenRequiresRoomPulls(t *testing.T) {
 	}
 }
 
-type prDefaultRefs struct{ fakeRepos }
-
-func (*prDefaultRefs) DefaultBranch(_ context.Context, _ contract.RepoName, remote bool) (string, error) {
-	if !remote {
-		return "", nil
-	}
-	return "team/main", nil
-}
-
 func TestPrOpenRejectsProtectedAndForkHeads(t *testing.T) {
 	r := newPRRig(t)
-	r.s.SetRepositories(&prDefaultRefs{})
+	r.s.SetRepositories(&fakeRepos{base: "team/main"})
 	if err := r.s.store.AddRoomRepo(r.ctx, r.room, "owner/other", false); err != nil {
 		t.Fatal(err)
 	}
@@ -115,8 +106,10 @@ func TestPrOpenRejectsProtectedAndForkHeads(t *testing.T) {
 	for _, repo := range []contract.RepoName{"owner/repo", "owner/other"} {
 		for head, want := range map[string]error{"main": approve.ErrForbidden, "master": approve.ErrForbidden, "HEAD": approve.ErrForbidden, "team/main": approve.ErrForbidden, "fork:feature": approve.ErrInvalid} {
 			args := contract.PrOpenArgs{Repo: repo, Title: "Trial", Base: "release", Head: head}
-			if err := entry.Check(r.ctx, args, sessionCaller(r.child)); !errors.Is(err, want) {
-				t.Errorf("%s head %q: %v, want %v", repo, head, err, want)
+			for _, session := range []contract.SessionID{r.root, r.child} {
+				if err := entry.Check(r.ctx, args, sessionCaller(session)); !errors.Is(err, want) {
+					t.Errorf("%s head %q, session %s: %v, want %v", repo, head, session, err, want)
+				}
 			}
 		}
 	}
@@ -277,7 +270,7 @@ func TestDraftOpenCloseParentPush(t *testing.T) {
 			line := strings.Repeat("0", 40) + " " + strings.Repeat("1", 40) + " refs/heads/pr-worker\x00report-status\n"
 			body := fmt.Sprintf("%04x%s0000PACK", len(line)+4, line)
 			w := httptest.NewRecorder()
-			enginegit.Handler(target, transport, "secret", parent, record.Room, s.store, s.repos.DefaultBranch).ServeHTTP(w, httptest.NewRequest("POST", "/git/owner/repo.git/git-receive-pack", strings.NewReader(body)))
+			enginegit.Handler(target, transport, "secret", parent, record.Room, s.store, defaultMain).ServeHTTP(w, httptest.NewRequest("POST", "/git/owner/repo.git/git-receive-pack", strings.NewReader(body)))
 			if !forwarded {
 				t.Fatalf("receive-pack rejected parent: %d %s", w.Code, w.Body.String())
 			}

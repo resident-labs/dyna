@@ -42,8 +42,8 @@ type Profiles interface {
 // Repositories reads room repositories and prepares their host caches.
 type Repositories interface {
 	Get(context.Context, contract.SessionID, contract.HostName, bool) ([]contract.BoxRepo, error)
-	Ref(context.Context, contract.RepoName, string) (string, error)
-	DefaultBranch(context.Context, contract.RepoName, bool) (string, error)
+	// RemoteBranch checks an exact branch and reads the current default from the same remote response.
+	RemoteBranch(context.Context, contract.RepoName, string) (exists bool, defaultBranch string, err error)
 	// Unavailable is the branch names no session may have on a repository: protected names, its default and the mirror's.
 	Unavailable(context.Context, contract.RepoName) (map[string]bool, error)
 	// Seed is Get with a bounded refresh from GitHub; the string is a notice for the session when the refresh did not happen.

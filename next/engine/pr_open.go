@@ -85,16 +85,16 @@ func (s *Service) prOpen(token string, endpoint *url.URL, transport http.RoundTr
 			case enginegit.ProtectedBranchName(head):
 				return fmt.Errorf("%w: branch %s is protected", approve.ErrForbidden, head)
 			}
-			if _, err := s.repos.Ref(ctx, repo, "refs/heads/"+head); err != nil {
+			exists, base, err := s.repos.RemoteBranch(ctx, repo, head)
+			if err != nil {
+				return fmt.Errorf("%w: cannot read remote branches on %s to verify head %s", approve.ErrInvalid, repo, head)
+			}
+			if !exists {
 				hint := ""
 				if input.Head == "" {
 					hint = "; head defaulted to it; set head to name another branch"
 				}
 				return fmt.Errorf("%w: branch %s not found on %s%s; wait for the push to succeed before opening the PR", approve.ErrInvalid, head, repo, hint)
-			}
-			base, err := s.repos.DefaultBranch(ctx, repo, true)
-			if err != nil || base == "" {
-				return fmt.Errorf("%w: cannot read the default branch on %s", approve.ErrInvalid, repo)
 			}
 			if head == base {
 				return fmt.Errorf("%w: branch %s is the protected default branch on %s", approve.ErrForbidden, head, repo)

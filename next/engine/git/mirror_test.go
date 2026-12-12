@@ -107,12 +107,19 @@ func TestPrepareRefreshesDefaultBranch(t *testing.T) {
 	}
 }
 
-func TestRefReadsTheRequestedRemoteReference(t *testing.T) {
-	r := &fakeRunner{remote: "abc\trefs/dyna/archive/ses_1\n"}
-	m := &Mirror{Token: "secret", Runner: r}
-	hash, err := m.Ref(context.Background(), "owner/repo", "refs/dyna/archive/ses_1")
-	if err != nil || hash != "abc" {
-		t.Fatalf("hash %q, error %v", hash, err)
+func TestRemoteBranchReadsExactRefAndDefaultTogether(t *testing.T) {
+	r := &fakeRunner{remote: "ref: refs/heads/team/main\tHEAD\nabc\tHEAD\nabc\trefs/heads/other/refs/heads/helper/feature\n"}
+	repos := &Repositories{Mirror: &Mirror{Token: "secret", Runner: r}}
+	exists, base, err := repos.RemoteBranch(t.Context(), "owner/repo", "helper/feature")
+	if err != nil || exists || base != "team/main" {
+		t.Fatalf("suffix match: exists %v, base %q, err %v", exists, base, err)
+	}
+	if len(r.calls) != 1 || strings.Join(r.calls[0], " ") != "ls-remote --symref https://github.com/owner/repo.git HEAD refs/heads/helper/feature" {
+		t.Fatalf("calls %v", r.calls)
+	}
+	r.remote = "abc\tHEAD\nabc\trefs/heads/helper/feature\n"
+	if _, _, err := repos.RemoteBranch(t.Context(), "owner/repo", "helper/feature"); err == nil {
+		t.Error("accepted a head without a known default")
 	}
 }
 

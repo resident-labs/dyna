@@ -3,7 +3,6 @@ package engine
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -22,11 +21,8 @@ type secondaryPRRefs struct {
 	available bool
 }
 
-func (r secondaryPRRefs) Ref(_ context.Context, repo contract.RepoName, ref string) (string, error) {
-	if !r.available || repo != "owner/secondary" || ref != "refs/heads/pr-child" {
-		return "", errors.New("ref not found")
-	}
-	return "abc", nil
+func (r secondaryPRRefs) RemoteBranch(_ context.Context, repo contract.RepoName, branch string) (bool, string, error) {
+	return r.available && repo == "owner/secondary" && branch == "pr-child", "main", nil
 }
 
 // Intercept creation, then let the real poller read the new PR and wake the opener.

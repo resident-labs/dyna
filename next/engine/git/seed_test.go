@@ -93,6 +93,11 @@ func TestDefaultBranchUsesTheMirrorWhenPresent(t *testing.T) {
 	if got, err := f.mirror.DefaultBranch(t.Context(), "owner/repo", true); err != nil || got != "main" {
 		t.Fatalf("mirror default %q: %v", got, err)
 	}
+	// Push checks may use the mirror, but PRs must see GitHub's new default even before the next fetch.
+	repos := &Repositories{Mirror: f.mirror}
+	if exists, base, err := repos.RemoteBranch(t.Context(), "owner/repo", "develop"); err != nil || !exists || base != "develop" {
+		t.Fatalf("remote develop: exists %v, default %q, err %v", exists, base, err)
+	}
 }
 
 // seedFixture has a mirror that already fetched once, and a remote that moved on after.

@@ -33,12 +33,10 @@ type Repositories struct {
 	Mirror *Mirror
 }
 
-func (r *Repositories) Ref(ctx context.Context, repo contract.RepoName, ref string) (string, error) {
-	return r.Mirror.Ref(ctx, repo, ref)
-}
-
-func (r *Repositories) DefaultBranch(ctx context.Context, repo contract.RepoName, remote bool) (string, error) {
-	return r.Mirror.DefaultBranch(ctx, repo, remote)
+func (r *Repositories) RemoteBranch(ctx context.Context, repo contract.RepoName, branch string) (bool, string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	return r.Mirror.remoteBranch(ctx, repo, branch)
 }
 
 // Seed is Get for a session's first setup: it refreshes from GitHub first, and the notice says when that did not happen.
