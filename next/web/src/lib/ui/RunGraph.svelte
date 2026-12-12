@@ -176,6 +176,7 @@
   let lit = $derived(new Set(open ? layout.edges.flatMap(edge => edge.from === open || edge.to === open ? [edge.from, edge.to] : []) : []));
 
   function keys(event: KeyboardEvent) {
+    if (event.target instanceof Element && event.target.closest("dialog")) return;
     if (event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLInputElement || event.metaKey || event.ctrlKey || event.altKey) return;
     if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); if (open) deselect(); else onclose(); return; }
     if (event.target instanceof Element && event.target.closest(".drawer")) return;
@@ -299,14 +300,14 @@
         {#if layout.inbox && layout.earlier && far}<span class="rule"></span><button type="button" class="text" onclick={earlier}>Show {layout.earlier} earlier</button>{/if}
       </div>
     </div>
-    {#if selected && info}<AgentDrawer run={info} node={selected} {now} {operate} onclose={deselect} />{/if}
+    {#if selected && info}{#key selected.key}<AgentDrawer run={info} node={selected} {now} {operate} onclose={deselect} />{/key}{/if}
   </div>
 </div>
 
 <style>
   /* Over everything, the app stays mounted behind it (as Settings does). */
-  .graph { position: fixed; inset: 0; z-index: 6; display: flex; flex-direction: column; background: var(--bg); outline: none;
-    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+  .graph { position: fixed; inset: 0 0 auto; height: var(--app-height, 100dvh); z-index: 6; display: flex; flex-direction: column; background: var(--bg); outline: none;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) max(0px, env(safe-area-inset-bottom) - var(--keyboard, 0px)) env(safe-area-inset-left); }
   .top { flex: none; display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 6px 16px 6px 8px; border-bottom: 1px solid var(--line); }
   .icon { all: unset; flex: none; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 6px; color: var(--muted); cursor: pointer; }
   .icon:hover { background: var(--hover); color: var(--text); }
