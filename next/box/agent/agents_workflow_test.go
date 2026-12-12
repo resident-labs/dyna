@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/resident-labs/dyna/contract"
@@ -179,6 +180,63 @@ func TestAWorkflowAgentPostsToItsParent(t *testing.T) {
 	if tool.Name != "post" || tool.InputSchema.Properties["mentions"] != nil || tool.InputSchema.Properties["to"] != nil {
 		t.Fatalf("post tool %+v", tool)
 	}
+}
+
+// A fast parent can answer before the post returns. PiG should see the steer exactly once on the very next request.
+func TestWorkerWaitsForSteerDuringPost(t *testing.T) {
+	model := pigtest.NewModel(
+		[]pigtest.Block{{Tool: "post", Input: `{"text":"Which client?","waitForSteer":true}`}},
+		[]pigtest.Block{{Text: "finished"}},
+	)
+	var agents *Agents
+	var engine *agentRecorder
+	agents, engine = pigAgents(t, model, t.TempDir(), func(ctx context.Context, id contract.AgentID, text string, _ []string) error {
+		if !strings.Contains(text, "Waiting up to two minutes") || !strings.Contains(text, "Which client?") {
+			t.Errorf("parent got %q", text)
+		}
+		if !agents.Steer(ctx, id, "Use the v2 client") {
+			t.Error("worker already gone")
+		}
+		return nil
+	})
+	turn := workflowTurn("answer", "ask your parent")
+	turn.Post = true
+	agents.Turn(turn)
+	if ended := engine.wait(t); ended.Final != "finished" {
+		t.Fatalf("ended %+v", ended)
+	}
+	requests := model.Requests()
+	if len(requests) != 2 {
+		t.Fatalf("got %d requests", len(requests))
+	}
+	messages, err := json.Marshal(requests[1].Messages)
+	if err != nil || strings.Count(string(messages), "Use the v2 client") != 1 || !strings.Contains(string(messages), "A steer is queued") {
+		t.Fatalf("after post: %s (%v)", messages, err)
+	}
+}
+
+func TestWorkerPostWaitIsBounded(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		worker := &postingAgent{agentSession: &fakeAgent{}, next: make(chan struct{})}
+		// Input from before the question doesn't satisfy a new wait.
+		if err := worker.Steer(t.Context(), contract.TurnInput{Text: "old guidance"}); err != nil {
+			t.Fatal(err)
+		}
+		turn, stop := context.WithCancel(t.Context())
+		defer stop()
+		tool := worker.postTool(turn, func(context.Context, string, []string) error { return nil })
+		args := json.RawMessage(`{"text":"Need a decision","waitForSteer":true}`)
+		start := time.Now()
+		result, err := tool.Execute(t.Context(), "ask", args, nil)
+		if err != nil || time.Since(start) != 2*time.Minute || !strings.Contains(fmt.Sprint(result.Content), "not approval") {
+			t.Fatalf("timeout after %v: %+v %v", time.Since(start), result, err)
+		}
+		time.AfterFunc(time.Second, stop)
+		start = time.Now()
+		if _, err := tool.Execute(t.Context(), "again", args, nil); err != context.Canceled || time.Since(start) != time.Second {
+			t.Fatalf("stop after %v: %v", time.Since(start), err)
+		}
+	})
 }
 
 // Workflow agents share the box's slots and the advisor takes none; a workflow agent is not capped at 40 tool calls.

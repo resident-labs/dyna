@@ -417,7 +417,7 @@ var methodTable = []MethodEntry{
 		act("workflow", "send", typ[contract.Workflow2SendRequest](), "Add an item to the inbox of the persistent run named name, in your room unless room names another: text, and optionally data (JSON text) and key. The run's owner, the sessions above it and the owner may send; a name no live run holds is refused.", "workflow send"),
 	),
 	method(contract.MethodWorkflow2Steer, contract.ScopeOperate, UserAccess,
-		act("workflow", "steer", typ[contract.Workflow2SteerRequest](), "Give text to a run's agents: the one node names, or every running agent when node is omitted. A named agent with no running turn reads it at the start of its next one. The run's owner, the sessions above it and the owner may steer.", "workflow steer"),
+		act("workflow", "steer", typ[contract.Workflow2SteerRequest](), "Reply to a worker with run and the full node from its [Dyna] line, and text. A label can reach several agents; omitting node broadcasts to all running agents. An idle named agent reads a steer to its name on its next turn. The session that started the run, its ancestors and the owner may steer.", "workflow steer"),
 	),
 	method(contract.MethodWorkflow2Stop, contract.ScopeOperate, UserAccess,
 		act("workflow", "stop", typ[contract.Workflow2StopRequest](), "Stop a run, or only the running node that node names, whose call then throws \"stopped by\" you in the script. continue on run opens a stopped run again. The run's owner, the sessions above it and the owner may stop it.", "workflow stop"),

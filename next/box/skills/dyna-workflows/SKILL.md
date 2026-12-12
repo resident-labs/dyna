@@ -6,7 +6,7 @@ description: Use when many agents should work together in code (independent item
 # Workflows
 
 A workflow is a script that runs **in your own box**. Its agents are in-box agents: they share your box's files, git and accounts,
-work as you, and report to you. You own the run; its result, its `post()`s and its agents' posts reach you as inputs.
+work as you, and report to you. Only PiG profiles can be workflow agents. You get the run's result, script posts and agent posts.
 The `workflow` tool takes the same actions as `dyna workflow` below, except `node`.
 
 **When it pays:** many independent items (review 40 files, port 12 modules), a stream of specs to build, or events to handle.
@@ -55,10 +55,9 @@ Plain JavaScript with top-level `await` and `return`. `Date.now()` and `Math.ran
 - `post(text, {data, paths, item})` posts to you, waking you. `status(text)` sets the run's one-line status; `phase(title)` starts a graph
   column; `log(text)` goes to the box log. `args` is the run's `--args`, parsed.
 
-Agents get the shared prompt, AGENTS.md, and a role that says you are their parent; not your context. Through tool_search they
-also get GitHub's read tools (PR bodies, diffs, reviews, CI logs) and the room's MCP servers; a `readOnly` agent gets GitHub's
-reads only, and none gets Dyna's tools or GitHub writes. Put paths, branches,
-commits and the exact question in the prompt. Ask for large outputs as files and return the path.
+Agents get the shared prompt, AGENTS.md and their role, not your context. Give paths, branches, commits and the exact question;
+ask for large outputs as files. `tool_search` finds GitHub reads and the room's MCP servers (GitHub reads only for `readOnly`).
+Agents can `post` to you but have no other Dyna tools or GitHub writes. Their `dyna` command can only post to you and read.
 
 ## Writers: one worktree each
 
@@ -123,16 +122,20 @@ A subscription feeds it (root or the owner adds it): `dyna subscription add --ro
 **Named agents** keep a conversation across calls within the run, one turn at a time: `agent(prompt, {name: 'owner/repo#12'})`
 reaches the same reviewer every time that PR comes back.
 
-## Steering
+## Answer a worker
+
+Copy `run` and the full `node` from the `[Dyna]` line into `workflow` with `action: "steer"` and your answer as `text`.
+An agent's `post` with `waitForSteer: true` holds its slot for up to two minutes for the next steer; answer promptly.
+Your final text and `post` don't go to the agent. `send` adds a new inbox item, not a reply.
 
 ```sh
-dyna workflow steer RUN "Skip the generated files"                # every running agent
-dyna workflow steer RUN "Use the v2 client" --node port-auth      # one node (label, key or agent name)
-dyna workflow stop RUN --node port-auth                           # its call throws "stopped by …" in the script
+dyna workflow steer RUN "Use the v2 client" --node KEY   # just the agent that posted
+dyna workflow steer RUN "Skip generated files"           # every running agent
+dyna workflow stop RUN --node KEY                        # its call throws "stopped by …" in the script
 ```
 
-A named agent with no running turn reads the steer at the start of its next one. Agents can `post` to you mid-task; answer by
-steering them.
+A label can match several agents. If the node finished, check `status` rather than broadcasting. In a live run a steer to an
+idle agent's `name` waits for its next call; it doesn't start one. A script's `post()` and a run result have no worker to answer.
 
 ## Checking the result
 
@@ -145,6 +148,3 @@ item), rather than verifying every step. An extra checking agent per step roughl
 - **Pipeline**: per-item chains with no barrier. Pays when stages differ (find, then fix, then check) and items vary in time.
 - **Judge panel**: 3 agents answer independently, one picks or merges. Pays when one view could be wrong and it matters.
 - **Loop until dry**: repeat find → fix while the finder still finds something, with a cap. Pays on sweeps (lint, flaky tests).
-
-Agents have no Dyna tools beyond `post`: they cannot start sessions, runs or agents, and their `dyna` command can only post to you
-and read. Only PiG profiles can be workflow agents.
