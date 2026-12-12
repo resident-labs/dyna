@@ -11,6 +11,7 @@ import (
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine/store"
+	"github.com/resident-labs/dyna/harness"
 )
 
 var (
@@ -218,7 +219,7 @@ func (s *Service) AgentEnded(ctx context.Context, caller contract.Principal, req
 
 // AgentPost is an in-box agent's post, which reaches the session whose box it runs in as an input. The box uploaded its files.
 func (s *Service) AgentPost(ctx context.Context, caller contract.Principal, req contract.AgentPostRequest) (contract.AgentPostResponse, *contract.Error) {
-	_, session, problem := s.agentOf(ctx, caller, req.ID)
+	agent, session, problem := s.agentOf(ctx, caller, req.ID)
 	if problem != nil {
 		return contract.AgentPostResponse{}, problem
 	}
@@ -233,7 +234,24 @@ func (s *Service) AgentPost(ctx context.Context, caller contract.Principal, req 
 			return contract.AgentPostResponse{}, problem
 		}
 	}
-	return contract.AgentPostResponse{}, s.ownerInput(ctx, session, contract.WorkflowVia{}, contract.PostRequest{Text: req.Text, Data: req.Data, Attachments: req.Attachments})
+	var via contract.WorkflowVia
+	if agent.Run != "" {
+		var err error
+		via, err = s.store.WorkflowAgentVia(ctx, agent)
+		if errors.Is(err, store.ErrNotFound) {
+			return contract.AgentPostResponse{}, &contract.Error{Code: contract.ErrNotFound, Message: "agent no longer owns this node"}
+		}
+		if err != nil {
+			return contract.AgentPostResponse{}, failure(err)
+		}
+		via.Label = harness.Mask(via.Label)
+		if name := harness.Mask(agent.Name); via.Label == "" {
+			via.Label = name
+		} else if name != via.Label {
+			via.Label += " (" + name + ")"
+		}
+	}
+	return contract.AgentPostResponse{}, s.ownerInput(ctx, session, via, contract.PostRequest{Text: req.Text, Data: req.Data, Attachments: req.Attachments})
 }
 
 // stopAgent tells the box to stop an agent no call waits for, and ends its row: the box's answer, if it comes, changes nothing.

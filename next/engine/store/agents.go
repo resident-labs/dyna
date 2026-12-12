@@ -75,6 +75,14 @@ func (s *Store) Agent(ctx context.Context, id contract.AgentID) (Agent, error) {
 	return scanAgent(s.Read().QueryRowContext(ctx, "SELECT "+agentColumns+" FROM agents WHERE id=?", id))
 }
 
+// WorkflowAgentVia reads a worker's post address only if the node still belongs to this agent attempt.
+func (s *Store) WorkflowAgentVia(ctx context.Context, a Agent) (contract.WorkflowVia, error) {
+	via := contract.WorkflowVia{Run: a.Run, Node: a.Node}
+	err := s.Read().QueryRowContext(ctx, `SELECT r.name,n.label,n.item FROM wf_nodes n JOIN wf_runs r ON r.id=n.run
+ WHERE n.run=? AND n.key=? AND n.agent=? AND r.session=?`, a.Run, a.Node, a.ID, a.Session).Scan(&via.Name, &via.Label, &via.Item)
+	return via, err
+}
+
 // LastAgentEnd returns when the session's latest turn of the named agent ended (a workflow run's agents aside), or the zero time when it has none.
 func (s *Store) LastAgentEnd(ctx context.Context, session contract.SessionID, name string) (time.Time, error) {
 	var at sql.NullInt64

@@ -34,6 +34,8 @@ func (s *Store) InsertDelivery(ctx context.Context, tx *sql.Tx, seq int64, body 
 		case contract.DiscordMessage:
 			immediate = true
 		case contract.PostCreated:
+			// A workflow worker may need an answer before it finishes. Its post is a self-delivery, even at root.
+			worker := body.Via != nil && body.Via.Run != "" && body.Via.Node != ""
 			// Non-null common parents identify siblings. Roots are siblings
 			// only across rooms, never merely because both parent fields are null.
 			if err := tx.QueryRowContext(ctx, `WITH RECURSIVE ancestors(id) AS (
@@ -45,8 +47,9 @@ func (s *Store) InsertDelivery(ctx context.Context, tx *sql.Tx, seq int64, body 
  WHERE e.seq=?2 AND e.from_kind='session' AND sender.state='open' AND sender.closed_at IS NULL
  AND recipient.state='open' AND recipient.closed_at IS NULL AND sr.state!='deleting' AND rr.state!='deleting'
  AND ((sender.room=recipient.room AND (sender.id IN (SELECT id FROM ancestors)
+ OR (?3 AND sender.id=recipient.id)
  OR (sender.parent IS NOT NULL AND sender.parent=recipient.parent)))
- OR (sender.room!=recipient.room AND sender.parent IS NULL AND recipient.parent IS NULL)))`, d.To.Session, seq).Scan(&immediate); err != nil {
+ OR (sender.room!=recipient.room AND sender.parent IS NULL AND recipient.parent IS NULL)))`, d.To.Session, seq, worker).Scan(&immediate); err != nil {
 				return err
 			}
 		case contract.ShellJobEnded:
