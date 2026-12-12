@@ -10,6 +10,8 @@ import (
 
 const (
 	MethodWorkflow2Run    Method = "workflow.run"
+	MethodWorkflow2Script Method = "workflow.script"
+	MethodWorkflow2Apply  Method = "workflow.apply"
 	MethodWorkflow2Send   Method = "workflow.send"
 	MethodWorkflow2Steer  Method = "workflow.steer"
 	MethodWorkflow2Stop   Method = "workflow.stop"
@@ -164,6 +166,26 @@ type Workflow2RunResponse struct {
 	Run     WorkflowRunID `json:"run"`
 	Version int           `json:"version"`
 }
+
+// Workflow2ScriptRequest reads the exact source on demand for the owner's editor.
+type Workflow2ScriptRequest struct {
+	Run WorkflowRunID `json:"run"`
+}
+type Workflow2ScriptResponse struct {
+	Script  string         `json:"script"`
+	Version int            `json:"version"`
+	State   Workflow2State `json:"state"`
+}
+
+// Workflow2ApplyRequest edits a live run, or reopens an ended one when Restart is true.
+// Version and Restart must still match the run when the edit lands.
+type Workflow2ApplyRequest struct {
+	Run     WorkflowRunID `json:"run"`
+	Script  string        `json:"script"`
+	Version int           `json:"version"`
+	Restart bool          `json:"restart"`
+}
+type Workflow2ApplyResponse = Workflow2RunResponse
 
 // Workflow2SendRequest adds an item to the inbox Name of a room. A session may omit the room for its own. Data is JSON text.
 type Workflow2SendRequest struct {

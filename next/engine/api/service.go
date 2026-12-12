@@ -191,6 +191,8 @@ type Service interface {
 	WorkflowEvents(context.Context, contract.Principal, contract.WorkflowEventsRequest) (contract.WorkflowEventsResponse, *contract.Error)
 	WorkflowEventDone(context.Context, contract.Principal, contract.WorkflowEventDoneRequest) (contract.WorkflowEventDoneResponse, *contract.Error)
 	Workflow2Run(context.Context, contract.Principal, contract.Workflow2RunRequest) (contract.Workflow2RunResponse, *contract.Error)
+	Workflow2Script(context.Context, contract.Principal, contract.Workflow2ScriptRequest) (contract.Workflow2ScriptResponse, *contract.Error)
+	Workflow2Apply(context.Context, contract.Principal, contract.Workflow2ApplyRequest) (contract.Workflow2ApplyResponse, *contract.Error)
 	Workflow2Send(context.Context, contract.Principal, contract.Workflow2SendRequest) (contract.Workflow2SendResponse, *contract.Error)
 	Workflow2Steer(context.Context, contract.Principal, contract.Workflow2SteerRequest) (contract.Workflow2SteerResponse, *contract.Error)
 	Workflow2Stop(context.Context, contract.Principal, contract.Workflow2StopRequest) (contract.Workflow2StopResponse, *contract.Error)

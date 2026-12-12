@@ -121,9 +121,19 @@ func workflow2NameFree(ctx context.Context, tx *sql.Tx, room contract.RoomID, na
 	return &Workflow2NameTaken{Run: holder}
 }
 
+// Workflow2Edit is the snapshot the owner agreed to edit. Session continues need no snapshot.
+type Workflow2Edit struct {
+	Version int
+	Restart bool
+}
+
+var ErrWorkflow2Stale = errors.New("the script version has changed; reload it before applying an edit")
+var ErrWorkflow2Changed = errors.New("the run is no longer in the expected state; check whether to edit or restart it")
+var ErrWorkflow2Paused = errors.New("resume the room before editing its workflow")
+
 // ContinueWorkflow2Run gives a run its next script version. A live run keeps going; an ended one opens again, keeping its nodes
 // and inbox.
-func (s *Store) ContinueWorkflow2Run(ctx context.Context, id contract.WorkflowRunID, script, description string, profiles []contract.ProfileName, inbox bool) (Workflow2Run, error) {
+func (s *Store) ContinueWorkflow2Run(ctx context.Context, id contract.WorkflowRunID, script, description string, profiles []contract.ProfileName, inbox bool, edit *Workflow2Edit) (Workflow2Run, error) {
 	encoded, err := json.Marshal(profiles)
 	if err != nil {
 		return Workflow2Run{}, err
@@ -133,6 +143,29 @@ func (s *Store) ContinueWorkflow2Run(ctx context.Context, id contract.WorkflowRu
 		var err error
 		if run, err = scanWorkflow2Run(tx.QueryRowContext(ctx, "SELECT "+workflow2RunColumns+" FROM wf_runs WHERE id=?", id)); err != nil {
 			return err
+		}
+		if edit != nil {
+			// Ending changes state without advancing the version. Check both under the same write as the restart.
+			if run.Version != edit.Version {
+				return ErrWorkflow2Stale
+			}
+			if restart := !run.State.Live(); restart != edit.Restart {
+				return ErrWorkflow2Changed
+			}
+			var open, paused, deleting bool
+			if err := tx.QueryRowContext(ctx, `SELECT s.state='open' AND s.closed_at IS NULL,r.paused_at IS NOT NULL,r.state!='open'
+				FROM sessions s JOIN rooms r ON r.id=s.room WHERE s.id=?`, run.Session).Scan(&open, &paused, &deleting); err != nil {
+				return err
+			}
+			if !open {
+				return ErrSessionClosing
+			}
+			if deleting {
+				return ErrRoomDeleting
+			}
+			if paused {
+				return ErrWorkflow2Paused
+			}
 		}
 		if run.State.Live() && inbox != run.Inbox {
 			return ErrWorkflow2InboxChange

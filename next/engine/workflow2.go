@@ -101,33 +101,83 @@ func (s *Service) Workflow2Run(ctx context.Context, caller contract.Principal, r
 	if problem != nil {
 		return response, problem
 	}
-	var run store.Workflow2Run
-	var err error
 	if req.Continue != "" {
-		run, err = s.store.Workflow2Run(ctx, req.Continue)
+		run, err := s.store.Workflow2Run(ctx, req.Continue)
 		if errors.Is(err, store.ErrNotFound) || err == nil && run.Session != owner.ID {
 			return response, &contract.Error{Code: contract.ErrNotFound, Message: "no workflow run " + string(req.Continue) + " of yours; workflow list shows your runs"}
 		}
 		if err != nil {
 			return response, failure(err)
 		}
-		if meta.Name != run.Name {
-			return response, invalid(fmt.Sprintf("a continued run keeps its meta.name, %q, and this script has %q; a different name is a new run", run.Name, meta.Name))
-		}
-		run, err = s.store.ContinueWorkflow2Run(ctx, run.ID, req.Script, meta.Description, meta.Profiles, meta.Inbox)
-	} else {
-		var value string
-		if value, err = id("wf_", s.now()); err != nil {
-			return response, failure(err)
-		}
-		run, err = s.store.InsertWorkflow2Run(ctx, store.Workflow2Run{ID: contract.WorkflowRunID(value), Room: owner.Room, Session: owner.ID, Name: meta.Name, Description: meta.Description, Script: req.Script, Args: req.Args, Profiles: meta.Profiles, Inbox: meta.Inbox, ClientID: req.ClientID, Started: s.now()})
+		return s.continueWorkflow2(ctx, run, req.Script, meta, nil)
+	}
+	value, err := id("wf_", s.now())
+	if err != nil {
+		return response, failure(err)
+	}
+	run, err := s.store.InsertWorkflow2Run(ctx, store.Workflow2Run{ID: contract.WorkflowRunID(value), Room: owner.Room, Session: owner.ID, Name: meta.Name, Description: meta.Description, Script: req.Script, Args: req.Args, Profiles: meta.Profiles, Inbox: meta.Inbox, ClientID: req.ClientID, Started: s.now()})
+	return s.dispatchWorkflow2(ctx, run, err)
+}
+
+// Workflow2Script reads the source only for the owner's editor, not the graph or its live updates.
+func (s *Service) Workflow2Script(ctx context.Context, caller contract.Principal, req contract.Workflow2ScriptRequest) (contract.Workflow2ScriptResponse, *contract.Error) {
+	if caller.Kind != contract.PrincipalOwner {
+		return contract.Workflow2ScriptResponse{}, forbidden()
+	}
+	run, problem := s.readWorkflow2(ctx, req.Run)
+	if problem != nil {
+		return contract.Workflow2ScriptResponse{}, problem
+	}
+	return contract.Workflow2ScriptResponse{Script: run.Script, Version: run.Version, State: run.State}, nil
+}
+
+// Workflow2Apply can only continue an existing run. It acts as the human, not as a turn of the session that owns the box.
+func (s *Service) Workflow2Apply(ctx context.Context, caller contract.Principal, req contract.Workflow2ApplyRequest) (contract.Workflow2ApplyResponse, *contract.Error) {
+	var response contract.Workflow2ApplyResponse
+	if caller.Kind != contract.PrincipalOwner {
+		return response, forbidden()
+	}
+	if req.Version < 1 {
+		return response, invalid("a workflow edit requires the current script version")
+	}
+	run, problem := s.readWorkflow2(ctx, req.Run)
+	if problem != nil {
+		return response, problem
+	}
+	meta, problem := s.workflow2Meta(req.Script)
+	if problem != nil {
+		return response, problem
+	}
+	return s.continueWorkflow2(ctx, run, req.Script, meta, &store.Workflow2Edit{Version: req.Version, Restart: req.Restart})
+}
+
+func (s *Service) continueWorkflow2(ctx context.Context, run store.Workflow2Run, script string, meta workflowmeta.Meta, edit *store.Workflow2Edit) (contract.Workflow2RunResponse, *contract.Error) {
+	var response contract.Workflow2RunResponse
+	if meta.Name != run.Name {
+		return response, invalid(fmt.Sprintf("a continued run keeps its meta.name, %q, and this script has %q; a different name is a new run", run.Name, meta.Name))
+	}
+	run, err := s.store.ContinueWorkflow2Run(ctx, run.ID, script, meta.Description, meta.Profiles, meta.Inbox, edit)
+	if err == nil && edit != nil && run.Version == edit.Version {
+		// An unchanged live script needs no start: the box could finish that version before it arrives.
+		return contract.Workflow2RunResponse{Run: run.ID, Version: run.Version}, nil
+	}
+	if errors.Is(err, store.ErrWorkflow2Stale) {
+		return response, &contract.Error{Code: contract.ErrStale, Message: err.Error()}
+	}
+	if errors.Is(err, store.ErrWorkflow2Changed) || errors.Is(err, store.ErrWorkflow2Paused) {
+		return response, &contract.Error{Code: contract.ErrConflict, Message: err.Error()}
 	}
 	if errors.Is(err, store.ErrWorkflow2InboxChange) {
 		return response, invalid("a live run keeps its meta.inbox; stop it and start a new run, or continue it once it has ended")
 	}
+	return s.dispatchWorkflow2(ctx, run, err)
+}
+
+func (s *Service) dispatchWorkflow2(ctx context.Context, run store.Workflow2Run, err error) (contract.Workflow2RunResponse, *contract.Error) {
+	var response contract.Workflow2RunResponse
 	var taken *store.Workflow2NameTaken
 	if errors.As(err, &taken) {
-		return response, &contract.Error{Code: contract.ErrConflict, Message: fmt.Sprintf("run %s already takes the items of inbox %s in this room; continue it with --continue %s, or stop it", taken.Run, meta.Name, taken.Run)}
+		return response, &contract.Error{Code: contract.ErrConflict, Message: fmt.Sprintf("run %s already takes the items of inbox %s in this room; continue it with --continue %s, or stop it", taken.Run, run.Name, taken.Run)}
 	}
 	if err != nil {
 		return response, failure(err)
