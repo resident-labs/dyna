@@ -21,7 +21,7 @@ func (s *Store) ExpiredWorkflowStepBranches(ctx context.Context, cutoff time.Tim
     SELECT w.room, w.repo, w.session, w.state, w.ended_at, substr(j.key,1,12) AS suffix,
            json_extract(j.result,'$.branch') AS branch, json_extract(j.result,'$.commit') AS commit_sha
       FROM workflow_steps j JOIN workflow_runs w ON w.id=j.run
-     WHERE j.kind=? AND j.state=? AND w.repo!='' AND length(j.key)>=12
+     WHERE j.kind='agent' AND j.state='done' AND w.repo!='' AND length(j.key)>=12
        AND substr(j.key,1,12) NOT GLOB '*[^0-9a-f]*'
        AND CASE WHEN json_valid(j.result) THEN json_type(j.result,'$.branch')='text'
            AND json_type(j.result,'$.commit')='text' AND coalesce(json_extract(j.result,'$.unpublished'),0)=0 END
@@ -37,7 +37,7 @@ func (s *Store) ExpiredWorkflowStepBranches(ctx context.Context, cutoff time.Tim
 SELECT room,repo,branch,commit_sha FROM candidates c WHERE room IS NOT NULL
  AND NOT EXISTS (SELECT 1 FROM session_branches b WHERE b.repo=c.repo COLLATE NOCASE AND b.branch=c.branch)
  AND NOT EXISTS (SELECT 1 FROM pr_owners p WHERE p.repo=c.repo COLLATE NOCASE AND p.branch=c.branch AND p.state='open')
- ORDER BY room, repo COLLATE NOCASE, branch`, contract.WorkflowStepAgent, contract.WorkflowStepDone, contract.WorkflowRunning, cutoff.UnixMilli())
+ ORDER BY room, repo COLLATE NOCASE, branch`, contract.WorkflowRunning, cutoff.UnixMilli())
 	if err != nil {
 		return nil, err
 	}

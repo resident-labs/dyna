@@ -139,9 +139,6 @@ const bodies: Record<string, Check> = {
   "goal.item_changed": object({ goal: string, item: number, parent: optional(number), text: string, state: oneOf("open", "done", "dropped") }),
   "goal.ended": object({ goal: string, session: optional(string), state: oneOf("active", "done", "dropped"), summary: string }),
   "workflow.ended": object({ run: string, session: string, name: string, state: oneOf("running", "done", "failed", "stopped"), steps: optional(number), failed: number, failedSteps: optional(nullable(array(string))), usage }),
-  "workflow.step_changed": object({ run: string, session: string, step: object({ key: string, parent: optional(string), kind: oneOf("agent", "run", "post", "workflow", "log"), name: string, phase: optional(string), lane: optional(string), profile: optional(string), more: optional(boolean),
-    state: oneOf("running", "done", "failed"), reason: optional(string), transcript: optional(string), usage, started: string, ended: optional(string) }), steps: number, running: number, failed: number }),
-  "workflow.status_changed": object({ run: string, session: string, status: string }),
   "workflow.changed": object({ run: workflowRun }),
   "workflow.node": object({ node: workflowNode }),
   "workflow.item": object({ item: workflowItem }),
@@ -159,7 +156,7 @@ export function decodeEvent(value: unknown): Event | undefined {
   const record = value as Record<string, unknown>;
   const body = typeof record.type === "string" && Object.hasOwn(bodies, record.type) ? bodies[record.type] : undefined;
   // Live-only events are never stored and have seq 0.
-  if (!Number.isSafeInteger(record.seq) || Number(record.seq) < (record.type === "turn.activity" || record.type === "conversation.read" || record.type === "transcript.changed" || record.type === "workflow.step_changed" || record.type === "workflow.status_changed" || record.type === "workflow.changed" || record.type === "workflow.node" || record.type === "workflow.item" ? 0 : 1) || !string(record.id) ||
+  if (!Number.isSafeInteger(record.seq) || Number(record.seq) < (record.type === "turn.activity" || record.type === "conversation.read" || record.type === "transcript.changed" || record.type === "workflow.changed" || record.type === "workflow.node" || record.type === "workflow.item" ? 0 : 1) || !string(record.id) ||
       !string(record.at) || !optional(string)(record.room) || !principal(record.from) || !body?.(record.body)) {
     return skip(value);
   }

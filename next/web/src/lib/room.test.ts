@@ -650,7 +650,7 @@ test("a box that returns reads back the open turn session.list left out", async 
   } finally { server.restore(); }
 });
 
-test("a crew of the first workflows is an ordinary session, and their stored events apply harmlessly", async () => {
+test("archived crew events apply without a v1 workflow lookup", async () => {
   const original = globalThis.fetch;
   const asked: string[] = [];
   globalThis.fetch = (async (input: RequestInfo | URL) => {
@@ -660,7 +660,6 @@ test("a crew of the first workflows is an ordinary session, and their stored eve
     return new Response(JSON.stringify(lists[method] ?? {}));
   }) as typeof fetch;
   const usage = { model: "", inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
-  const step = { toolCalls: 0, key: "a", kind: "agent" as const, name: "a", state: "running" as const, usage, started: "" };
   try {
     const store = new RoomStore("r", () => () => {});
     await store.open();
@@ -668,8 +667,6 @@ test("a crew of the first workflows is an ordinary session, and their stored eve
     await new Promise(done => setTimeout(done));
     store.apply(event(6, { type: "session.started", body: { session: "crew2", name: "crew-2", profile: "p", workflow: true } }));
     assert.deepEqual(store.members.map(item => item.session), ["crew", "crew2"]);
-    store.apply({ seq: 0, id: "s", at: "", from: { kind: "engine" }, type: "workflow.step_changed", body: { run: "wf", session: "crew", step, steps: 4, running: 1, failed: 1 } });
-    store.apply({ seq: 0, id: "l", at: "", from: { kind: "engine" }, type: "workflow.status_changed", body: { run: "wf", session: "crew", status: "Wave 3" } });
     store.apply(event(7, { type: "workflow.ended", body: { run: "wf", session: "crew", name: "sweep", state: "failed", failed: 2, usage } }));
     assert.deepEqual(window.ordered.map(item => item.type), ["session.started", "workflow.ended"]);
     assert.ok(asked.every(method => !method.startsWith("workflow1.")), "nothing asks the first workflows' methods");

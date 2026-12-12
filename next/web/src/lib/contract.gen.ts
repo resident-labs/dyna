@@ -717,13 +717,7 @@ export type WebsearchRemoveKeyRequest = { provider: WebSearchProvider; };
 export type WebsearchRemoveKeyResponse = { };
 export type WorkflowProfile = { name: ProfileName; model: ModelChoice; unavailable?: boolean; compactTokens?: number; maxConcurrent?: number; modelInstructions?: string; };
 export type WorkflowState = "running" | "done" | "failed" | "stopped";
-export type WorkflowStepKind = "agent" | "run" | "post" | "workflow" | "log";
-export type WorkflowStepState = "running" | "done" | "failed";
-export type WorkflowStep = { key: string; parent?: string; kind: WorkflowStepKind; name: string; phase?: string; lane?: string; profile?: ProfileName; version?: number; state: WorkflowStepState; reason?: string; transcript?: string; toolCalls: number; lastActivity?: string; more?: boolean; usage: Usage; started: string; ended?: string; };
 export type WorkflowEnded = { run: WorkflowRunID; session: SessionID; name: string; state: WorkflowState; steps?: number; failed: number; failedSteps?: Array<string> | null; usage: Usage; };
-export type WorkflowStepChanged = { run: WorkflowRunID; session: SessionID; step: WorkflowStep; steps: number; running: number; failed: number; };
-export type WorkflowStatusChanged = { run: WorkflowRunID; session: SessionID; status: string; };
-export type WorkflowPauseChanged = { run: WorkflowRunID; session: SessionID; paused: boolean; step?: string; };
 export type WorkflowItemID = string;
 export type Workflow2State = "running" | "idle" | "done" | "failed" | "stopped";
 export type Workflow2NodeState = "queued" | "running" | "done" | "failed" | "stopped";
@@ -855,9 +849,6 @@ export type EventBody =
   | { type: "workflow.ended"; body: WorkflowEnded }
   | { type: "workflow.item"; body: Workflow2ItemChanged }
   | { type: "workflow.node"; body: Workflow2NodeChanged }
-  | { type: "workflow.pause_changed"; body: WorkflowPauseChanged }
-  | { type: "workflow.status_changed"; body: WorkflowStatusChanged }
-  | { type: "workflow.step_changed"; body: WorkflowStepChanged }
 ;
 export type OpArgs = AccountsActionArgs | AddonGlobalArgs | HostexecGrantArgs | HostexecRunArgs | PoolAddRequest | PrOpenArgs | PrStackArgs | RoomHostsRequest;
 export type BoxMessageBody =

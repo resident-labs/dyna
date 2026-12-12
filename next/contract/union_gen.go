@@ -555,24 +555,6 @@ func decodeEventBody(t EventType, data json.RawMessage) (EventBody, error) {
 			return nil, err
 		}
 		return v, nil
-	case "workflow.pause_changed":
-		var v WorkflowPauseChanged
-		if err := json.Unmarshal(data, &v); err != nil {
-			return nil, err
-		}
-		return v, nil
-	case "workflow.status_changed":
-		var v WorkflowStatusChanged
-		if err := json.Unmarshal(data, &v); err != nil {
-			return nil, err
-		}
-		return v, nil
-	case "workflow.step_changed":
-		var v WorkflowStepChanged
-		if err := json.Unmarshal(data, &v); err != nil {
-			return nil, err
-		}
-		return v, nil
 	default:
 		return nil, fmt.Errorf("unknown event type %q", t)
 	}
@@ -676,7 +658,7 @@ func decodeOpArgs(k OpKind, data json.RawMessage) (OpArgs, error) {
 	}
 }
 
-var eventBodyTypes = []EventType{"account.failed", "account.quota_low", "box.changed", "box.pressure", "checkin.due", "computer.changed", "connect.connector", "conversation.read", "discord.channel.created", "discord.channel.deleted", "discord.channel.updated", "discord.files_retrieved", "discord.member.joined", "discord.member.left", "discord.message", "discord.role.created", "discord.role.deleted", "discord.role.updated", "engine.restarted", "git.main_ci_finished", "git.main_updated", "github.ci.finished", "github.comment", "github.issue.changed", "github.issue.closed", "github.issue.opened", "github.label", "github.mention", "github.pr.changed", "github.pr.closed", "github.pr.merged", "github.pr.opened", "goal.ended", "goal.item_changed", "goal.set", "grant.expired", "hook.digest", "hook.due", "hook.finished", "hook.fired", "host.disk_low", "host.switches_changed", "image.built", "image.failed", "notice.posted", "op.decided", "op.ran", "op.requested", "post.created", "post.sent", "question.answered", "question.asked", "question.withdrawn", "room.deleted", "room.deleting", "room.limits_changed", "room.paused", "room.resumed", "service.changed", "service.failed", "service.message", "service.sent", "session.account_changed", "session.cleared", "session.closed", "session.compacted", "session.failed", "session.moved", "session.notice", "session.profile_changed", "session.prompt_updated", "session.restarted", "session.size_changed", "session.started", "shell.job.ended", "shell.job.running", "tool.failed", "transcript.changed", "turn.activity", "turn.ended", "turn.started", "workflow.changed", "workflow.ended", "workflow.item", "workflow.node", "workflow.pause_changed", "workflow.status_changed", "workflow.step_changed"}
+var eventBodyTypes = []EventType{"account.failed", "account.quota_low", "box.changed", "box.pressure", "checkin.due", "computer.changed", "connect.connector", "conversation.read", "discord.channel.created", "discord.channel.deleted", "discord.channel.updated", "discord.files_retrieved", "discord.member.joined", "discord.member.left", "discord.message", "discord.role.created", "discord.role.deleted", "discord.role.updated", "engine.restarted", "git.main_ci_finished", "git.main_updated", "github.ci.finished", "github.comment", "github.issue.changed", "github.issue.closed", "github.issue.opened", "github.label", "github.mention", "github.pr.changed", "github.pr.closed", "github.pr.merged", "github.pr.opened", "goal.ended", "goal.item_changed", "goal.set", "grant.expired", "hook.digest", "hook.due", "hook.finished", "hook.fired", "host.disk_low", "host.switches_changed", "image.built", "image.failed", "notice.posted", "op.decided", "op.ran", "op.requested", "post.created", "post.sent", "question.answered", "question.asked", "question.withdrawn", "room.deleted", "room.deleting", "room.limits_changed", "room.paused", "room.resumed", "service.changed", "service.failed", "service.message", "service.sent", "session.account_changed", "session.cleared", "session.closed", "session.compacted", "session.failed", "session.moved", "session.notice", "session.profile_changed", "session.prompt_updated", "session.restarted", "session.size_changed", "session.started", "shell.job.ended", "shell.job.running", "tool.failed", "transcript.changed", "turn.activity", "turn.ended", "turn.started", "workflow.changed", "workflow.ended", "workflow.item", "workflow.node"}
 
 func (m BoxMessage) MarshalJSON() ([]byte, error) {
 	if m.Body == nil {
@@ -886,9 +868,6 @@ var eventDocs = map[EventType]string{"account.failed": "tells room roots that an
 	"workflow.ended":          "the room's record of a v1 run's outcome",
 	"workflow.item":           "carries an inbox item when it changes",
 	"workflow.node":           "carries a node row when it changes, for open graphs",
-	"workflow.pause_changed":  "a pause or unpause from the v1 live stream",
-	"workflow.status_changed": "a script status line from the v1 live stream",
-	"workflow.step_changed":   "a journal update from the v1 live stream",
 }
 
 // AllOpKinds lists every operation kind.
