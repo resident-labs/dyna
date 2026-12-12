@@ -324,3 +324,11 @@ func TestHostListServesTheOwnerAndSessions(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkflowEditorIsNotAnAgentTool(t *testing.T) {
+	for _, m := range []contract.Method{contract.MethodWorkflow2Script, contract.MethodWorkflow2Apply} {
+		if rule, ok := MethodRule(m); !ok || rule.Access != OwnerAccess || rule.Scope != contract.ScopeTerminal || len(rule.Actions) != 0 {
+			t.Errorf("%s: want owner terminal access and no action, got %+v", m, rule)
+		}
+	}
+}

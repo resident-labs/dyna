@@ -205,6 +205,8 @@ func (a *API) handler(c Caller) http.Handler {
 	call(mux, contract.MethodGoalDone, c, a.service.GoalDone)
 	call(mux, contract.MethodGoalJournal, c, a.service.GoalJournal)
 	call(mux, contract.MethodWorkflow2Run, c, a.service.Workflow2Run)
+	call(mux, contract.MethodWorkflow2Script, c, a.service.Workflow2Script)
+	call(mux, contract.MethodWorkflow2Apply, c, a.service.Workflow2Apply)
 	call(mux, contract.MethodWorkflow2Send, c, a.service.Workflow2Send)
 	call(mux, contract.MethodWorkflow2Steer, c, a.service.Workflow2Steer)
 	call(mux, contract.MethodWorkflow2Stop, c, a.service.Workflow2Stop)
@@ -937,7 +939,7 @@ func call[Req, Resp any](mux *http.ServeMux, m contract.Method, c Caller, fn fun
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		if m == contract.MethodConnectStatus {
+		if m == contract.MethodConnectStatus || m == contract.MethodWorkflow2Script {
 			w.Header().Set("Cache-Control", "no-store")
 		}
 		_ = json.NewEncoder(w).Encode(result)
