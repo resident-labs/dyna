@@ -8,7 +8,7 @@
   import PostData from "./PostData.svelte";
   import PostAttachments from "./PostAttachments.svelte";
   import PostTarget from "./PostTarget.svelte";
-  import { graphPath } from "../workflows/workflow.ts";
+  import { workflowLink } from "../workflows/workflow.ts";
   import { visibleAttachments, clock, formatTime, fullTime, type Row } from "../feed.ts";
   import type { Attachment, EventID, VisualCard } from "../contract.gen.ts";
   import { hue } from "../identity.ts";
@@ -137,9 +137,10 @@
     {#if onforward}<button type="button" onclick={event => { event.currentTarget.closest("dialog")?.close(); onforward(); }}><Icon name="forward" />Forward</button>{/if}
     <button type="button" onclick={event => { event.currentTarget.closest("dialog")?.close(); copy(); }}><Icon name="copy" />Copy text</button></dialog>{/if}
   {#if row.first}
+    {@const workflow = workflowLink(room, row)}
     <Avatar kind={row.from.kind} name={author} {root} size={40} />
     <p class="name">{#if row.from.session && linked}<a href={`/r/${encodeURIComponent(row.source?.room ?? room)}/s/${encodeURIComponent(row.from.session)}`} onclick={navigate} style:--hue={hue(author)}>{author}</a>{:else}<strong class={row.from.kind} style:--hue={hue(author)}>{author}</strong>{/if}
-      <time datetime={row.at} title={fullTime(row.at)}>{formatTime(row.at)}</time>{#if to}<PostTarget {to} />{/if}{#if row.via}<a class="via" href={graphPath(row.source?.room ?? room, row.via.run)} onclick={navigate} title="Open the run">{[row.via.name, row.via.label].filter(Boolean).join(" › ")}</a>{/if}</p>
+      <time datetime={row.at} title={fullTime(row.at)}>{formatTime(row.at)}</time>{#if to}<PostTarget {to} />{/if}{#if workflow}<a class="via" href={workflow.href} onclick={navigate} title={workflow.label}>{workflow.label}</a>{/if}</p>
   {:else}
     <time class="follow-time" datetime={row.at} title={fullTime(row.at)}>{clock(row.at)}</time>
   {/if}

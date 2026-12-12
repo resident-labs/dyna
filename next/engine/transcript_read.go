@@ -167,11 +167,10 @@ func (s *Service) TranscriptRead(ctx context.Context, caller contract.Principal,
 				t.More = true
 				break
 			}
-			var source *contract.PostSource
+			read := contract.TranscriptInput{Data: postData, DataAttachment: dataAttachment, Home: home, At: input.Time, ID: input.ID, Seq: input.Seq, Room: input.Room, Type: input.Body.EventType(), From: input.From, Text: transcriptview.Clip(value, 512), More: len(value) > 512, Attachments: attachments}
 			if post, ok := input.Body.(contract.PostCreated); ok {
-				source = post.Source
+				read.Source, read.Via = post.Source, post.Via
 			}
-			read := contract.TranscriptInput{Data: postData, DataAttachment: dataAttachment, Source: source, Home: home, At: input.Time, ID: input.ID, Seq: input.Seq, Room: input.Room, Type: input.Body.EventType(), From: input.From, Text: transcriptview.Clip(value, 512), More: len(value) > 512, Attachments: attachments}
 			read.Data, read.DataRef = transcriptview.Data(read.Data, read.Attachments, read.DataAttachment)
 			encoded, _ := json.Marshal(read)
 			if inputBytes+len(encoded)+1 > maxTranscriptInputBytes && len(t.Inputs) > 0 {

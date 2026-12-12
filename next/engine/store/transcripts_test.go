@@ -39,7 +39,7 @@ func TestTranscriptSentPosts(t *testing.T) {
 		if _, err = tx.Exec("INSERT INTO turns(id,session,started_at,outcome,model,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,started_seq) VALUES('t','s',0,'','',0,0,0,0,?)", seq); err != nil {
 			return err
 		}
-		if _, err = appendEvent("later", "r", 3, session, contract.PostCreated{Text: "later"}); err != nil {
+		if _, err = appendEvent("later", "r", 3, session, contract.PostCreated{Text: "later", Via: &contract.WorkflowVia{}}); err != nil {
 			return err
 		}
 		if _, err = appendEvent("cross", "other", 2, session, contract.PostCreated{Text: "cross"}); err != nil {
