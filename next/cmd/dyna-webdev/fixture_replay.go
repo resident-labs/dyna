@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -75,12 +76,7 @@ func seedReplay(ctx context.Context, s *engine.Service, st *store.Store, path st
 		ids[string(real)] = string(started.Session)
 		return started.Session
 	}
-	names := make([]contract.SessionID, 0, len(log.Names))
-	for id := range log.Names {
-		names = append(names, id)
-	}
-	slices.Sort(names)
-	for _, id := range names {
+	for _, id := range slices.Sorted(maps.Keys(log.Names)) {
 		start(id)
 	}
 	pairs := make([]string, 0, 2*len(ids))
