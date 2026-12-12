@@ -386,7 +386,7 @@ func TestWorkflowAgentConversation(t *testing.T) {
 	prompt := strings.Repeat("a", 8200)
 	first := `{"type":"message","id":"p","message":{"role":"user","deliveryId":"0","content":[{"type":"text","text":"` + prompt + `"}]}}
 {"type":"message","id":"a","message":{"role":"assistant","content":[{"type":"toolCall","id":"c","name":"read","arguments":{}}]}}
-{"type":"message","id":"r","message":{"role":"toolResult","toolCallId":"c","content":[{"type":"text","text":"hello"}]}}
+{"type":"message","id":"r","message":{"role":"toolResult","toolCallId":"c","content":[{"type":"text","text":"hello"},{"type":"image","mimeType":"image/png","data":"iVBORw0KGgo="}]}}
 `
 	if _, problem := appendTranscript(r.s, r.ctx, r.owner, path, 0, first); problem != nil {
 		t.Fatal(problem)
@@ -394,6 +394,13 @@ func TestWorkflowAgentConversation(t *testing.T) {
 	items := read()
 	if len(items) != 2 || items[0].Kind != contract.TranscriptSteer || !items[0].More || items[1].Tool != "read" || items[1].Output != "hello" {
 		t.Fatalf("running agent: %+v", items)
+	}
+	media, data, problem := r.s.TranscriptImage(r.ctx, ownerCaller, r.child, items[1].Turn, items[1].ID)
+	if problem != nil || media != "image/png" || string(data) != "\x89PNG\r\n\x1a\n" {
+		t.Fatalf("agent image: %s %q %v", media, data, problem)
+	}
+	if _, _, problem := r.s.TranscriptImage(r.ctx, ownerCaller, r.root, items[1].Turn, items[1].ID); problem == nil || problem.Code != contract.ErrNotFound {
+		t.Fatalf("wrong session: %v", problem)
 	}
 	chunk, problem := r.s.TranscriptRead(r.ctx, ownerCaller, contract.TranscriptReadRequest{Session: r.child, Agent: id, Turn: contract.TurnID(id), Item: items[0].ID, Part: contract.TranscriptPartText})
 	if problem != nil || chunk.Chunk != prompt {
