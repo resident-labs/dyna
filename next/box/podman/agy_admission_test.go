@@ -40,6 +40,12 @@ func TestAgyProofPinnedToOneMaster(t *testing.T) {
 	if socket == h.socket || !slices.Contains(terminal, socket) || !slices.Contains(delayed, "ProxyCommand=false") || !slices.Contains(terminal, "ProxyCommand=false") {
 		t.Fatal("exec may follow a moved registration")
 	}
+	for _, op := range []string{"cancel", "forward"} {
+		i := slices.IndexFunc(r.calls, func(args []string) bool { return slices.Contains(args, op) })
+		if i < 0 || !slices.Contains(r.calls[i], socket) || !slices.Contains(r.calls[i], "ProxyCommand=false") {
+			t.Fatalf("%s escaped the proven master", op)
+		}
+	}
 	if slices.Contains(h.TerminalArgv(""), socket) {
 		t.Fatal("ordinary host terminal changed")
 	}
@@ -186,12 +192,17 @@ esac`, 0700)
 
 type movedMaster struct {
 	runner
-	stable string
+	stable  string
+	control string
 }
 
 func (r *movedMaster) Run(ctx context.Context, in []byte, args ...string) ([]byte, error) {
 	out, err := r.runner.Run(ctx, in, args...)
-	if err == nil && (strings.HasSuffix(args[len(args)-1], "'read'") || strings.Contains(args[len(args)-1], "dyna-agy-retained")) {
+	swap := strings.HasSuffix(args[len(args)-1], "'read'") || strings.Contains(args[len(args)-1], "dyna-agy-retained")
+	if r.control != "" {
+		swap = slices.Contains(args, r.control)
+	}
+	if err == nil && swap {
 		if err = os.Remove(r.stable); err == nil {
 			err = os.WriteFile(r.stable, []byte("replacement"), 0600)
 		}
@@ -224,5 +235,34 @@ func TestRetainBoxBeforeCutoverNeverFollowsAnotherMaster(t *testing.T) {
 	}
 	if _, err := os.Lstat(pinned); !os.IsNotExist(err) {
 		t.Fatal("retention pin leaked")
+	}
+}
+
+func TestAgyForwardNeverFollowsReplacement(t *testing.T) {
+	for _, op := range []string{"cancel", "forward"} {
+		t.Run(op, func(t *testing.T) {
+			r := &movedMaster{runner: runner{dead: true, body: "root /volumes\ncomplete held\n"}, control: op}
+			h, err := New("user@host", t.TempDir(), "host", r, t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.stable = h.socket
+			a := box.AgyAdmission{Registration: 2, Destination: h.destination, Cutover: "held"}
+			h.SetAgyAdmission(func(context.Context, bool) (box.AgyAdmission, func(), error) { return a, func() {}, nil })
+			f := box.Forward{Box: "box_1", HostPath: "/remote/sock/box_1/engine.sock", EnginePath: "/local/s"}
+			if err := h.AddForward(t.Context(), f); !errors.Is(err, errUnproven) || h.AgyProven(a) {
+				t.Fatalf("accepted master replaced during %s: %v", op, err)
+			}
+			last := r.calls[len(r.calls)-1]
+			if !slices.Contains(last, op) || slices.Contains(last, h.socket) || !slices.Contains(last, "ProxyCommand=false") {
+				t.Fatalf("continued on a changed master after %s", op)
+			}
+			if _, err := os.Lstat(last[slices.Index(last, "-S")+1]); !os.IsNotExist(err) {
+				t.Fatal("stale pin survived master change")
+			}
+			if err := h.control(t.Context(), "check"); err != nil || !slices.Contains(r.calls[len(r.calls)-1], h.socket) {
+				t.Fatal("lifecycle check lost the primary path")
+			}
+		})
 	}
 }
