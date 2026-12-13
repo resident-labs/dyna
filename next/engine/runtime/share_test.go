@@ -43,6 +43,9 @@ func (r *shareHost) Run(_ context.Context, _ []byte, args ...string) ([]byte, er
 	}
 	command := args[len(args)-1]
 	r.commands = append(r.commands, command)
+	if strings.HasSuffix(command, "'read'") {
+		return []byte("0\nDYNA-END 00000000000000000002 000\n"), nil
+	}
 	if strings.Contains(command, "'dyna-share'") && r.refuse != "" {
 		return []byte(fmt.Sprintf("%sDYNA-END %020d 001\n", r.refuse, len(r.refuse))), nil
 	}

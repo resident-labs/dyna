@@ -150,7 +150,7 @@ func (h *Host) StartSidecars(ctx context.Context, id contract.BoxID) error {
 	}
 	for _, sidecar := range sidecars {
 		name := sidecar.Names[0]
-		if _, err := h.namespace(ctx, id, "use", "podman", "--cgroup-manager=systemd", "start", name); err != nil {
+		if _, err := h.atEpoch(ctx, id, "launch", "podman", "--cgroup-manager=systemd", "start", name); err != nil {
 			return err
 		}
 		if wait, _ := strconv.Atoi(sidecar.Labels[waitLabel]); wait > 0 {

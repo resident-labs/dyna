@@ -19,6 +19,10 @@ import (
 
 type beforeCutoverStore struct{ boxStore }
 
+func (beforeCutoverStore) CheckBoxAccess(context.Context, contract.HostName, contract.BoxID) error {
+	return nil
+}
+
 func (beforeCutoverStore) BoxCutover(context.Context) (string, func(), error) {
 	return "", func() {}, nil
 }

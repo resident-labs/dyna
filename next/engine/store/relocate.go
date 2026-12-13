@@ -80,6 +80,13 @@ func RelocateEngine(ctx context.Context, dir string, move EngineRelocation) erro
 	if format != "dyna-v2" || version != strconv.Itoa(schemaVersion) {
 		return fmt.Errorf("offline relocation requires dyna-v2 schema %d; use the matching binary, without migrating the copy", schemaVersion)
 	}
+	var reserved bool
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM retained_boxes b JOIN hosts h ON h.name=b.host WHERE b.host=? AND h.ssh!=?)", move.from, move.fromSSH).Scan(&reserved); err != nil {
+		return err
+	}
+	if reserved {
+		return fmt.Errorf("cannot change the route of host %s while it holds retained boxes", move.from)
+	}
 	var verifying bool
 	if err := tx.QueryRowContext(ctx, "SELECT "+agyVerifying).Scan(&verifying); err != nil {
 		return err
