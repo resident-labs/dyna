@@ -57,6 +57,19 @@ func TestAgentRuntimeBoundToItsAttempt(t *testing.T) {
 		if p := r.s.CheckConversation(r.ctx, c, pin); p != nil {
 			t.Fatal(p)
 		}
+		// A room MCP call is the grant's alone: a reader has none, and a writer never the root's. Neither reaches the box.
+		refused := []string{"root"}
+		if readOnly {
+			refused = append(refused, "shared")
+		}
+		for _, server := range refused {
+			if _, p := r.s.Compute(r.ctx, c, contract.ComputeCall{Turn: pin.Turn, MCP: &contract.ComputeMCP{Server: server, Body: []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)}}); p == nil || p.Code != contract.ErrForbidden {
+				t.Fatalf("%s MCP: %v", server, p)
+			}
+		}
+		if n := r.s.computePending(r.child); n != 0 {
+			t.Fatalf("%d MCP calls went to compute", n)
+		}
 		for _, other := range []private.Pin{{Turn: "parent"}, {Turn: pin.Turn, Delivery: 1}, {Output: pin.Turn}, {Handoff: "handoff"}} {
 			if p := r.s.CheckConversation(r.ctx, c, other); p == nil {
 				t.Fatalf("accepted %+v", other)

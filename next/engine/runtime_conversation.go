@@ -115,7 +115,7 @@ func (s *Service) RuntimeHello(ctx context.Context, c private.Conversation) (con
 	if problem != nil {
 		return hello, problem
 	}
-	servers, err := s.runtimeMCP(ctx, session, current)
+	servers, err := s.runtimeMCP(session, current)
 	if err != nil {
 		return hello, failure(err)
 	}

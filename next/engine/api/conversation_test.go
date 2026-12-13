@@ -121,7 +121,13 @@ func (e *conversationEngine) RuntimeDeliveryDone(ctx context.Context, c Conversa
 }
 
 // Compute answers as a box would: a tool call with its name, files with their paths, an attached input as it came.
-func (e *conversationEngine) Compute(_ context.Context, c Conversation, call contract.ComputeCall) (contract.ComputeAnswerRequest, *contract.Error) {
+func (e *conversationEngine) Compute(ctx context.Context, c Conversation, call contract.ComputeCall) (contract.ComputeAnswerRequest, *contract.Error) {
+	// The engine checks a room MCP call's pin itself, with the grant.
+	if call.MCP != nil {
+		if problem := e.CheckConversation(ctx, c, Pin{Turn: call.Turn}); problem != nil {
+			return contract.ComputeAnswerRequest{}, problem
+		}
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if c != testConversation {

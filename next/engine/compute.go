@@ -283,10 +283,24 @@ func (s *Service) computeJobs(ctx context.Context, session contract.SessionID, w
 }
 
 // Compute hands one call of a runtime conversation's turn to the session's box: the conversation's workspace, so a replaced box
-// refuses it, and the session's own checkout. An agent gets only its frozen workspace grant.
+// refuses it, and the session's own checkout. An agent gets only its frozen workspace grant. A room MCP call is checked here,
+// against the conversation's grant of servers, and takes no workspace grant: the box runs the server, not a tool.
 func (s *Service) Compute(ctx context.Context, c private.Conversation, call contract.ComputeCall) (contract.ComputeAnswerRequest, *contract.Error) {
 	call.Workspace, call.Scope = c.Workspace, contract.ToolScope{}
-	if c.Agent != "" {
+	switch {
+	case call.MCP != nil:
+		session, current, problem := s.currentConversation(ctx, c, private.Pin{Turn: call.Turn})
+		if problem != nil {
+			return contract.ComputeAnswerRequest{}, problem
+		}
+		servers, err := s.runtimeMCP(session, current)
+		if err != nil {
+			return contract.ComputeAnswerRequest{}, failure(err)
+		}
+		if !slices.Contains(servers, call.MCP.Server) {
+			return contract.ComputeAnswerRequest{}, forbidden()
+		}
+	case c.Agent != "":
 		scope, problem := s.agentToolScope(ctx, c, call.Turn)
 		if problem != nil {
 			return contract.ComputeAnswerRequest{}, problem

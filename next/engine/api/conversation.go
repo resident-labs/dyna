@@ -305,9 +305,7 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 				return
 			}
 		}
-		if !check(w, r, Pin{Turn: call.Turn}) {
-			return
-		}
+		// The engine checks the pin with the conversation's grant of servers, in one read.
 		answer, problem := a.conversations.Compute(r.Context(), c, call)
 		if problem != nil {
 			writeError(w, problem)
