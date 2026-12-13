@@ -53,7 +53,8 @@
   // A request decided while the thread is open stays as its one-line record, as in the feed; older ones are in the feed alone.
   const waited = new Set<string>();
   let decided = $derived.by(() => { for (const request of requesting) waited.add(request.id); return [...store.requests.values()].filter(request => request.state !== "pending" && waited.has(request.id)); });
-  let turns: TranscriptTurn[] = $state([]);
+  // Every read replaces the snapshot. Don't build reactive proxies for each tool, input and post in its history.
+  let turns: TranscriptTurn[] = $state.raw([]);
   let clearedAt: string | undefined = $state();
   let pendingBrief = $derived(pendingStartBrief(startingBrief, turns));
   let expandedWork: Record<string, boolean> = $state({});
