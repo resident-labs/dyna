@@ -217,6 +217,11 @@ func (h *Harness) endTurn(t *turn, err error) (contract.TurnEnded, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	t.closing = true
+	// After a forced cancel, Kill can join the process before the pending
+	// prompt's reader observes EOF. Publish the loss before returning.
+	if t.aborted && t.open > 0 && !h.cfg.LegacyBox {
+		h.lost.Store(true)
+	}
 	h.turn, h.held = nil, nil
 	// Work agy still runs is left to run: a later message does not cancel it, Stop does (T3 Adapter:265-269, quirk 3).
 	h.detached = !t.aborted && t.holding()

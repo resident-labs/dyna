@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/engine/prompt"
 	"github.com/resident-labs/dyna/engine/store"
 	"github.com/resident-labs/dyna/harness"
 )
@@ -48,24 +49,22 @@ func (s *Service) AgentDispatch(ctx context.Context, caller contract.Principal, 
 	if problem != nil {
 		return response, problem
 	}
-	name := req.Turn.Profile.Name
-	if problem := s.pigOnly(name, "agents"); problem != nil {
-		return response, problem
-	}
-	profile, err := s.workflowProfile(name)
-	if err != nil {
-		return response, invalid("unknown profile " + string(name))
-	}
 	generation, err := id("agent_", s.now())
 	if err != nil {
 		return response, failure(err)
 	}
-	binding := store.ConversationBinding{Model: profile.Model, Harness: contract.HarnessPig, CompactTokens: profile.CompactTokens}
-	c, err := s.store.DispatchAgent(ctx, session.ID, req, generation, binding)
-	if err != nil {
-		return response, failure(err)
+	bound, problem := s.admitAgent(ctx, session, req, generation)
+	if problem != nil {
+		return response, problem
 	}
-	return contract.AgentDispatchResponse{Conversation: c.ConversationStart, Profile: profile}, nil
+	turn := req.Turn
+	turn.Conversation = &bound.ConversationStart
+	turn.Profile = contract.WorkflowProfile{Name: req.Turn.Profile.Name, Model: bound.Model, ModelInstructions: prompt.ModelInstructions(bound.Model), CompactTokens: bound.CompactTokens}
+	if bound.Activation.Provider == "" {
+		return contract.AgentDispatchResponse{Conversation: bound.ConversationStart, Profile: turn.Profile}, nil
+	}
+	result := s.runRemoteAgent(ctx, caller, turn, s.runtimeTarget(session, turn.Key(), bound))
+	return contract.AgentDispatchResponse{Result: &result}, nil
 }
 
 // agentChanged tells the pages reading the parent turn that its agent's steps changed. A workflow run's agent has no turn, so its
@@ -98,8 +97,36 @@ func (s *Service) AgentEnded(ctx context.Context, caller contract.Principal, req
 	if problem != nil {
 		return contract.AgentEndedResponse{}, problem
 	}
+	// The jobs barrier seals this attempt and joins its outstanding calls. The
+	// agent never owns the session's job list. An abandoned dispatch can arrive
+	// after the engine restarted, with no in-memory relay to tell us its workspace.
+	workspace, err := s.store.AgentComputeWorkspace(ctx, session.ID, req.ID)
+	if err != nil && !errors.Is(err, store.ErrWorkspaceChanged) {
+		return contract.AgentEndedResponse{}, failure(err)
+	}
+	if workspace != "" {
+		_, _, err = s.computeJobs(ctx, session.ID, workspace, contract.TurnID(req.ID))
+	}
+	if err != nil {
+		// Refuse a clean result. After a lost link the attempt must still be
+		// retired, never resumed or retried as if compute had done nothing.
+		if !req.Abandoned {
+			return contract.AgentEndedResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "the agent's compute calls did not settle"}
+		}
+		req.Outcome, req.Error = contract.TurnFailed, "the agent's compute result is unknown; check the workspace before repeating work"
+	}
 	if err := s.store.EndAgent(ctx, caller.Session, req, s.now()); err != nil {
 		return contract.AgentEndedResponse{}, failure(err)
+	}
+	if relay := s.relays.relay(req.ID); relay != nil {
+		select {
+		case relay.ended <- req:
+		default:
+		}
+	} else if req.Abandoned {
+		// The compute box can still report a lost dispatch after the engine
+		// that owned its provider link is gone.
+		s.reapWorkers()
 	}
 	s.agentChanged(caller, session, agent)
 	return contract.AgentEndedResponse{}, nil

@@ -6,13 +6,50 @@ import (
 	"strconv"
 )
 
-const schemaVersion = 147
+const schemaVersion = 150
 
 const agentsTable = `CREATE TABLE agents (id TEXT PRIMARY KEY, session TEXT NOT NULL REFERENCES sessions(id), turn TEXT NOT NULL, name TEXT NOT NULL, state TEXT NOT NULL, transcript TEXT NOT NULL DEFAULT '', start_offset INTEGER NOT NULL DEFAULT 0, started_at INTEGER NOT NULL, ended_at INTEGER NOT NULL DEFAULT 0, model TEXT NOT NULL DEFAULT '', input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, cache_read_tokens INTEGER NOT NULL DEFAULT 0, cache_write_tokens INTEGER NOT NULL DEFAULT 0)`
 
 // Every schema change adds an entry here and updates schema.sql. A store below floorVersion stops at floorCommit, so
 // steps below the floor go when the floor moves. Later steps are ordinary.
 var steps = map[int][]string{
+	// Retained allocations are never cleanup debts, even after their room goes away.
+	149: {`CREATE TABLE IF NOT EXISTS retained_boxes (host TEXT NOT NULL REFERENCES hosts(name), registration INTEGER NOT NULL REFERENCES host_registrations(id), box TEXT NOT NULL, room TEXT NOT NULL, session TEXT NOT NULL, slice TEXT NOT NULL, replacement TEXT NOT NULL, retired_at INTEGER NOT NULL, PRIMARY KEY(host, box))`},
+	// The previous session timer belonged to the last failed turn. Recover its
+	// original inputs and any acknowledged steers, never unrelated pending work.
+	148: {
+		// Only the last non-stopped result contributes to the failure view. Preserve
+		// the old decision for parked, cancelled and already running retries.
+		`CREATE TABLE IF NOT EXISTS deferred_model_turns (turn TEXT PRIMARY KEY REFERENCES turns(id))`,
+		`INSERT OR IGNORE INTO deferred_model_turns(turn)
+ SELECT t.id FROM sessions s JOIN turns t ON t.id=(SELECT id FROM turns WHERE session=s.id AND ended_at IS NOT NULL AND outcome!='stopped' ORDER BY ended_at DESC,rowid DESC LIMIT 1)
+ WHERE t.outcome='failed' AND (s.model_retry_at!=0 OR ` + modelRetrying + `)`,
+		`CREATE TABLE IF NOT EXISTS model_retry_inputs (session TEXT NOT NULL REFERENCES sessions(id), seq INTEGER NOT NULL, due INTEGER NOT NULL, attempts INTEGER NOT NULL, agy INTEGER NOT NULL, PRIMARY KEY(session, seq))`,
+		`INSERT OR IGNORE INTO model_retry_inputs(session,seq,due,attempts,agy)
+ SELECT s.id,d.seq,s.model_retry_at,s.model_retries,coalesce(nullif(t.harness,''),(SELECT harness FROM boxes WHERE session=s.id),'')='agy' FROM sessions s
+ JOIN turns t ON t.id=(SELECT id FROM turns WHERE session=s.id ORDER BY started_seq DESC LIMIT 1)
+ JOIN events e ON e.seq=t.started_seq
+ JOIN deliveries d ON d.to_kind='session' AND d.to_id=s.id AND d.state='pending' AND d.state IN ('pending','taken')
+ WHERE s.model_retry_at>0 AND t.outcome='failed' AND (
+   EXISTS (SELECT 1 FROM json_each(CAST(e.body AS TEXT),'$.inputs') i JOIN events input ON input.id=i.value WHERE input.seq=d.seq)
+   OR (d.seq>t.started_seq AND EXISTS (SELECT 1 FROM conversation_receipts WHERE session=s.id AND seq=d.seq)))`,
+	},
+	// Antigravity moves out of boxes once, for good, behind a verification on every registration of every host the
+	// installation ever had. The ledger opens a registration when a host is added or its SSH target changes from one machine
+	// to another, closes it on removal or that change, and never removes one; a store upgraded to it says its history before
+	// is unknown.
+	147: {
+		`CREATE TABLE IF NOT EXISTS agy_cutover (one INTEGER PRIMARY KEY CHECK (one=1), id TEXT NOT NULL, state TEXT NOT NULL, started_at INTEGER NOT NULL, verified_at INTEGER NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS agy_cutover_hosts (cutover TEXT NOT NULL, registration INTEGER NOT NULL, host TEXT NOT NULL, verified INTEGER NOT NULL, detail TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(cutover, registration))`,
+		`CREATE TABLE IF NOT EXISTS host_registrations (id INTEGER PRIMARY KEY AUTOINCREMENT, host TEXT NOT NULL, ssh TEXT NOT NULL, origin TEXT NOT NULL, closed_at INTEGER NOT NULL DEFAULT 0)`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS host_registrations_open ON host_registrations(host) WHERE closed_at=0`,
+		`CREATE TRIGGER IF NOT EXISTS host_registration_add AFTER INSERT ON hosts BEGIN INSERT INTO host_registrations(host,ssh,origin) VALUES(new.name,new.ssh,'live'); END`,
+		`CREATE TRIGGER IF NOT EXISTS host_registration_remove AFTER DELETE ON hosts BEGIN UPDATE host_registrations SET closed_at=max(1,CAST(unixepoch('subsec')*1000 AS INTEGER)) WHERE host=old.name AND closed_at=0; END`,
+		`CREATE TRIGGER IF NOT EXISTS host_registration_move AFTER UPDATE OF ssh ON hosts WHEN old.ssh!='' AND new.ssh!=old.ssh BEGIN UPDATE host_registrations SET closed_at=max(1,CAST(unixepoch('subsec')*1000 AS INTEGER)) WHERE host=old.name AND closed_at=0; INSERT INTO host_registrations(host,ssh,origin) VALUES(new.name,new.ssh,'live'); END`,
+		`CREATE TRIGGER IF NOT EXISTS host_registration_provisioned AFTER UPDATE OF ssh ON hosts WHEN old.ssh='' AND new.ssh!='' BEGIN UPDATE host_registrations SET ssh=new.ssh WHERE host=new.name AND closed_at=0; END`,
+		`INSERT INTO host_registrations(host,ssh,origin) SELECT name,ssh,'seeded' FROM hosts h WHERE NOT EXISTS (SELECT 1 FROM host_registrations r WHERE r.host=h.name AND r.closed_at=0) ORDER BY name`,
+		`INSERT OR IGNORE INTO meta(key,value) VALUES('host_ledger','partial')`,
+	},
 	// Attempted native workers, retained until the host confirms their retirement.
 	146: {`CREATE TABLE IF NOT EXISTS runtime_workers (session TEXT NOT NULL, agent TEXT NOT NULL, generation TEXT NOT NULL, provider TEXT NOT NULL, account TEXT NOT NULL, activation INTEGER NOT NULL, PRIMARY KEY(session, agent, generation))`},
 	// A provider the owner activates an account for serves with that one account everywhere; one sequence numbers its activations.

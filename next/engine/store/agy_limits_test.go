@@ -558,3 +558,39 @@ func TestGovernedAgyQuotaFollowsTheServingAccount(t *testing.T) {
 		})
 	}
 }
+
+// An agy activation's publication makes the retries parked for the old account's limit due now when the new account has
+// none of its own, and leaves the old account's limit as it was: A to B, then back to A, still finds A limited.
+func TestAgyPublishReleasesRetriesParkedOnTheOldAccount(t *testing.T) {
+	r := newHandoffRig(t)
+	r.computeHello("compute")
+	activate := func(account contract.AccountID) ConversationBinding {
+		t.Helper()
+		return ConversationBinding{Harness: contract.HarnessAgy, Activation: r.s.activateForTurn(t, contract.ProviderAgy, account, r.now)}
+	}
+	a := activate("acct_a")
+	r.owner("work")
+	first, initial := r.dispatch("first", a, false)
+	reset := r.now.Add(time.Hour)
+	r.end(first.Turn, contract.TurnOutputRequest{Outcome: contract.TurnFailed, Cause: contract.CauseModelFailed, OneWake: true, ModelRetryAfterSeconds: 3600})
+	r.now = r.now.Add(time.Minute)
+	b := activate("acct_b")
+	if err := r.s.WakeModelRetries(r.ctx, r.now); err != nil {
+		t.Fatal(err)
+	}
+	second, work := r.dispatch("second", b, false)
+	if len(work) != 1 || work[0].Seq != initial[0].Seq {
+		t.Fatalf("wrong work on new account: %+v", work)
+	}
+	limits, err := r.s.AgyLimits(r.ctx, r.now)
+	if err != nil || !limits["acct_a"].Equal(reset) {
+		t.Fatalf("the old account's limit changed: %v %v", limits, err)
+	}
+	// A still has its own limit. Returning must not accelerate B's retry.
+	r.end(second.Turn, contract.TurnOutputRequest{Outcome: contract.TurnFailed, Cause: contract.CauseModelFailed, OneWake: true, ModelRetryAfterSeconds: 3600})
+	activate("acct_a")
+	var timer, due int64
+	if err := r.s.Read().QueryRowContext(r.ctx, "SELECT model_retry_at,due FROM sessions JOIN model_retry_inputs ON session=id WHERE id='s'").Scan(&timer, &due); err != nil || timer != r.now.Add(time.Hour).UnixMilli() || due != timer {
+		t.Fatalf("a limited account released the retry: %d %d %v", timer, due, err)
+	}
+}

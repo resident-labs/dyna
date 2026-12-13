@@ -544,16 +544,6 @@ func (p conversationProfile) workflowProfile() contract.WorkflowProfile {
 	return contract.WorkflowProfile{Name: p.Profile, Model: p.Model, ModelInstructions: prompt.ModelInstructions(p.Model), CompactTokens: p.CompactTokens, MaxConcurrent: p.MaxConcurrent}
 }
 
-func (s *Service) workflowProfile(name contract.ProfileName) (contract.WorkflowProfile, error) {
-	view, _, release := s.readProfiles()
-	defer release()
-	p, err := view(name)
-	if err != nil {
-		return contract.WorkflowProfile{}, err
-	}
-	return p.workflowProfile(), nil
-}
-
 // workflowSummary closes a run's journal, failing what its script left running, and totals it.
 func (s *Service) workflowSummary(ctx context.Context, run store.WorkflowRun, state contract.WorkflowState) (contract.WorkflowEnded, error) {
 	if err := s.store.AbandonWorkflowSteps(ctx, run.ID, s.now()); err != nil {

@@ -404,6 +404,7 @@ func (h *Harness) sendPrompt(t *turn, p *process, sid string, blocks []map[strin
 	}
 	pending, err := p.client.Start("session/prompt", map[string]any{"sessionId": sid, "prompt": blocks})
 	if err != nil {
+		h.notePromptLoss(err)
 		return nil, err
 	}
 	return func(carried bool, commit func(bool)) {
@@ -417,6 +418,7 @@ func (h *Harness) sendPrompt(t *turn, p *process, sid string, blocks []map[strin
 			} `json:"usage"`
 		}
 		err := pending.Wait(context.Background(), &raw)
+		h.notePromptLoss(err)
 		if carried {
 			h.handoffResult(err)
 		}

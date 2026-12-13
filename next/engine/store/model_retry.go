@@ -19,6 +19,20 @@ const legacyModelRetryPending = `(s.model_retry_at=0 AND s.model_retries>0
   AND e.seq>COALESCE((SELECT MAX(c.seq) FROM events c WHERE c.room=s.room AND c.type='turn.ended'
    AND json_extract(c.body,'$.session')=s.id AND json_extract(c.body,'$.outcome')='completed'),0)))`
 
+// The session timer describes the running turn, or the earliest retry when
+// idle. Pending retries belong to deliveries, not to the next turn to start.
+func nextModelRetry(ctx context.Context, tx *sql.Tx, session contract.SessionID) error {
+	// A clear or superseding notice can retire an input without running it.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM model_retry_inputs WHERE session=?1 AND NOT EXISTS (
+ SELECT 1 FROM deliveries INDEXED BY deliveries_open WHERE to_kind='session' AND to_id=?1 AND seq=model_retry_inputs.seq AND state='pending' AND state IN ('pending','taken'))`, session); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE sessions SET (model_retry_at,model_retries)=(
+ SELECT due,attempts FROM model_retry_inputs WHERE session=?1 ORDER BY due,seq LIMIT 1)
+ WHERE id=?1 AND EXISTS (SELECT 1 FROM model_retry_inputs WHERE session=?1)`, session)
+	return err
+}
+
 // ReleaseModelRetries makes future proxy-model retries due on the next sweep. Antigravity has its own quota gate.
 func (s *Store) ReleaseModelRetries(ctx context.Context, now time.Time) error {
 	return s.Write(ctx, func(tx *sql.Tx) error {
@@ -26,12 +40,17 @@ func (s *Store) ReleaseModelRetries(ctx context.Context, now time.Time) error {
 	})
 }
 
-// A compute-only box has no harness. The turn that failed does.
+// A session can owe two retries on different harnesses. Neither the current
+// box nor the most recent turn identifies which held input to release.
 func releaseModelRetries(ctx context.Context, tx *sql.Tx, now time.Time, agy bool) error {
-	_, err := tx.ExecContext(ctx, `UPDATE sessions AS s SET model_retry_at=?1
- WHERE s.state='open' AND s.closed_at IS NULL AND s.model_retry_at>?1 AND EXISTS (
- SELECT 1 FROM boxes b WHERE b.session=s.id AND (coalesce(nullif(b.harness,''),
- (SELECT harness FROM turns WHERE session=s.id ORDER BY started_seq DESC LIMIT 1),'')=?2)=?3)`, now.UnixMilli(), contract.HarnessAgy, agy)
+	if _, err := tx.ExecContext(ctx, `UPDATE model_retry_inputs SET due=?1 WHERE due>?1 AND agy=?2`, now.UnixMilli(), agy); err != nil {
+		return err
+	}
+	// While a turn runs the timer describes that turn. EndTurn will restore
+	// the earliest pending deadline, including any release made here.
+	_, err := tx.ExecContext(ctx, `UPDATE sessions AS s SET (model_retry_at,model_retries)=(
+ SELECT due,attempts FROM model_retry_inputs WHERE session=s.id ORDER BY due,seq LIMIT 1)
+ WHERE s.model_retry_at>?1 AND EXISTS (SELECT 1 FROM model_retry_inputs WHERE session=s.id AND due=?1 AND agy=?2)`, now.UnixMilli(), agy)
 	return err
 }
 
@@ -76,7 +95,8 @@ func (s *Store) WakeModelRetries(ctx context.Context, now time.Time) error {
 		for _, id := range ids {
 			// Keep the deadline until Dispatch consumes the wake. The failure
 			// remains retrying even if the box cannot start immediately.
-			result, err := tx.ExecContext(ctx, "UPDATE deliveries SET wake=1,immediate=1 WHERE to_kind='session' AND to_id=? AND state='pending' AND state IN ('pending','taken')", id)
+			result, err := tx.ExecContext(ctx, `UPDATE deliveries SET wake=1,immediate=1 WHERE to_kind='session' AND to_id=?1 AND state='pending' AND state IN ('pending','taken')
+ AND seq IN (SELECT seq FROM model_retry_inputs WHERE session=?1 AND due<=?2)`, id, now.UnixMilli())
 			if err != nil {
 				return err
 			}
@@ -86,6 +106,9 @@ func (s *Store) WakeModelRetries(ctx context.Context, now time.Time) error {
 			}
 			if count == 0 {
 				if _, err := tx.ExecContext(ctx, "UPDATE sessions SET model_retry_at=-1 WHERE id=?", id); err != nil {
+					return err
+				}
+				if err := nextModelRetry(ctx, tx, id); err != nil {
 					return err
 				}
 				continue

@@ -267,7 +267,23 @@ func (s *Store) HoldProviderSwitch(ctx context.Context, attempt private.Activati
 
 // PublishProviderActivation makes the started attempt the provider's activation and wakes the sessions that wait with work.
 func (s *Store) PublishProviderActivation(ctx context.Context, attempt private.Activation, now time.Time) error {
-	return s.switchStep(ctx, attempt, s.wakeWaitingSessions, "state=:switching AND live_account=:target AND live_generation=:attempt",
+	return s.switchStep(ctx, attempt, func(ctx context.Context, tx *sql.Tx) error {
+		// The agy usage limits follow the account agy sessions use.
+		if attempt.Provider == contract.ProviderAgy {
+			if err := agyRow(ctx, tx); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, "UPDATE agy_account SET active=? WHERE one=1", attempt.Account); err != nil {
+				return err
+			}
+			// Work parked for the old account's limit is due now unless the new account's own limit holds it; the old
+			// account's limit stays its own.
+			if err := s.releaseAgyRetries(ctx, tx, now); err != nil {
+				return err
+			}
+		}
+		return s.wakeWaitingSessions(ctx, tx)
+	}, "state=:switching AND live_account=:target AND live_generation=:attempt",
 		"account=:target,generation=:attempt,state=:active,target='',attempt=0,detail='',updated_at=:now",
 		sql.Named("switching", contract.ProviderSwitching), sql.Named("active", contract.ProviderActive), sql.Named("now", now.UnixMilli()))
 }
@@ -307,6 +323,13 @@ func (s *Store) UnclosedSessions(ctx context.Context) ([]Session, error) {
 		err = rows.Scan(&session.ID, &session.Room, &session.Name, &session.Profile)
 		return
 	}, "SELECT id,room,name,profile FROM sessions WHERE closed_at IS NULL ORDER BY created_at,id")
+}
+
+// LegacyBoxSessions are the open sessions whose box is laid out for the legacy harness: an agent harness in the box, or no
+// workspace that takes conversations. Governed work never runs there; it waits until the box is replaced compute-only.
+func (s *Store) LegacyBoxSessions(ctx context.Context) ([]contract.SessionID, error) {
+	return listIDs[contract.SessionID](ctx, s.Read(), `SELECT s.id FROM sessions s JOIN boxes b ON b.session=s.id LEFT JOIN box_workspaces w ON w.box=b.id
+	WHERE s.closed_at IS NULL AND b.state!=? AND NOT (coalesce(w.conversations,0)=1 AND b.harness='') ORDER BY s.id`, contract.BoxDeleted)
 }
 
 // ActivationServes says whether a conversation bound to activation may still act: its provider's row has exactly that

@@ -30,6 +30,9 @@ func (s *Store) RequestTurnStop(ctx context.Context, session contract.SessionID,
 			return err
 		}
 		stopping = n > 0
+		if _, err := tx.ExecContext(ctx, "DELETE FROM model_retry_inputs WHERE session=?", session); err != nil {
+			return err
+		}
 		// Stop cancels existing non-owner work, not owner messages. Fence that
 		// cancellation here: inputs arriving later must keep their wake even
 		// while the old turn is still ending.
