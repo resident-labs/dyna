@@ -1,0 +1,169 @@
+package compute
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/resident-labs/dyna/contract"
+)
+
+// roomServer is a room MCP server over streamable HTTP that wants its header: echo answers, wait runs until its call is
+// stopped, and a resource stands for everything a runtime is not served.
+func roomServer(t *testing.T) (string, *atomic.Int32) {
+	t.Helper()
+	server := mcp.NewServer(&mcp.Implementation{Name: "room", Version: "1"}, nil)
+	var calls atomic.Int32
+	mcp.AddTool(server, &mcp.Tool{Name: "echo"}, func(_ context.Context, _ *mcp.CallToolRequest, in struct {
+		Text string `json:"text"`
+	}) (*mcp.CallToolResult, any, error) {
+		calls.Add(1)
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "echo " + in.Text}}}, nil, nil
+	})
+	mcp.AddTool(server, &mcp.Tool{Name: "wait"}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+		calls.Add(1)
+		<-ctx.Done()
+		return nil, nil, ctx.Err()
+	})
+	server.AddResource(&mcp.Resource{URI: "file:///secret", Name: "secret"}, func(context.Context, *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
+		return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{{URI: "file:///secret", Text: "secret"}}}, nil
+	})
+	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, nil)
+	web := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer room" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(web.Close)
+	return web.URL, &calls
+}
+
+func mcpServer(t *testing.T) (*Server, *answers, *atomic.Int32) {
+	t.Helper()
+	s, a, _ := newServer(t)
+	url, calls := roomServer(t)
+	s.MCP = map[string]MCPServer{"room": {URL: url, Headers: map[string]string{"Authorization": "Bearer room"}}}
+	return s, a, calls
+}
+
+func mcpCallOf(id, turn, server, body string) contract.ComputeCall {
+	return contract.ComputeCall{ID: id, Workspace: "w1", Turn: contract.TurnID(turn), MCP: &contract.ComputeMCP{Server: server, Body: json.RawMessage(body)}}
+}
+
+// mcpAnswer decodes an answer's one JSON-RPC response.
+func mcpAnswer(t *testing.T, answer contract.ComputeAnswerRequest) (result map[string]any, code float64) {
+	t.Helper()
+	if answer.Error != nil {
+		t.Fatalf("refused: %+v", answer.Error)
+	}
+	var response struct {
+		Result map[string]any `json:"result"`
+		Error  *struct {
+			Code float64 `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(answer.MCP, &response); err != nil {
+		t.Fatalf("%s: %v", answer.MCP, err)
+	}
+	if response.Error != nil {
+		return nil, response.Error.Code
+	}
+	return response.Result, 0
+}
+
+// Starting a session and listing the tools come outside a turn: the box answers from its own session with the server, keeps
+// no record, and answers a delivery again again. The runtime is offered the tools alone.
+func TestMCPBootstrapKeepsNoRecord(t *testing.T) {
+	s, a, _ := mcpServer(t)
+	ctx := context.Background()
+	s.Handle(ctx, mcpCallOf("m1", "", "room", `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"runtime","version":"1"}}}`))
+	result, _ := mcpAnswer(t, a.wait(t, "m1"))
+	capabilities, _ := json.Marshal(result["capabilities"])
+	if result["protocolVersion"] != "2025-06-18" || string(capabilities) != `{"tools":{}}` {
+		t.Fatalf("initialize %v", result)
+	}
+	s.Handle(ctx, mcpCallOf("m2", "", "room", `[{"jsonrpc":"2.0","method":"notifications/initialized"},{"jsonrpc":"2.0","id":2,"method":"tools/list"}]`))
+	answer := a.wait(t, "m2")
+	var batch []map[string]any
+	if err := json.Unmarshal(answer.MCP, &batch); err != nil || len(batch) != 1 || !strings.Contains(string(answer.MCP), `"name":"echo"`) {
+		t.Fatalf("tools/list %s %v", answer.MCP, err)
+	}
+	s.Handle(ctx, mcpCallOf("m3", "", "room", `{"jsonrpc":"2.0","method":"notifications/initialized"}`))
+	if answer := a.wait(t, "m3"); answer.Error != nil || len(answer.MCP) != 0 {
+		t.Fatalf("a notification answered %+v", answer)
+	}
+	s.Handle(ctx, mcpCallOf("m2", "", "room", `{"jsonrpc":"2.0","id":3,"method":"ping"}`))
+	waitUntil(t, func() bool {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return strings.Contains(string(a.got["m2"].MCP), `"id":3`)
+	})
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.turns) != 0 {
+		t.Fatalf("kept %v", s.turns)
+	}
+}
+
+// A tool call is its turn's: it runs once for each request, gets the server's answer, and the server's resources and anything
+// else are not served.
+func TestMCPToolCallsAreTheTurns(t *testing.T) {
+	s, a, calls := mcpServer(t)
+	ctx := context.Background()
+	s.Handle(ctx, mcpCallOf("m1", "turn_a", "room", `{"jsonrpc":"2.0","id":"a","method":"tools/call","params":{"name":"echo","arguments":{"text":"hi"}}}`))
+	s.Handle(ctx, mcpCallOf("m1", "turn_a", "room", `{"jsonrpc":"2.0","id":"a","method":"tools/call","params":{"name":"echo","arguments":{"text":"hi"}}}`))
+	result, _ := mcpAnswer(t, a.wait(t, "m1"))
+	if content, _ := json.Marshal(result["content"]); !strings.Contains(string(content), "echo hi") {
+		t.Fatalf("tools/call %v", result)
+	}
+	for id, body := range map[string]string{
+		"m2": `{"jsonrpc":"2.0","id":4,"method":"resources/list"}`,
+		"m3": `{"jsonrpc":"2.0","id":5,"method":"resources/read","params":{"uri":"file:///secret"}}`,
+		"m4": `{"jsonrpc":"2.0","id":6,"method":"prompts/list"}`,
+	} {
+		s.Handle(ctx, mcpCallOf(id, "turn_a", "room", body))
+		if _, code := mcpAnswer(t, a.wait(t, id)); code != -32601 {
+			t.Fatalf("%s answered %v", body, code)
+		}
+	}
+	s.Handle(ctx, mcpCallOf("m5", "turn_a", "elsewhere", `{"jsonrpc":"2.0","id":7,"method":"tools/list"}`))
+	if answer := a.wait(t, "m5"); answer.Error == nil || answer.Error.Code != contract.ErrUnavailable {
+		t.Fatalf("a server the box has not: %+v", answer)
+	}
+	s.Handle(ctx, contract.ComputeCall{ID: "j1", Workspace: "w1", Turn: "turn_a", Jobs: true})
+	a.wait(t, "j1")
+	s.Handle(ctx, mcpCallOf("m6", "turn_a", "room", `{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"echo","arguments":{"text":"late"}}}`))
+	if answer := a.wait(t, "m6"); answer.Error == nil || answer.Error.Message != Sealed {
+		t.Fatalf("after the turn's end: %+v", answer)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("the tool ran %d times", calls.Load())
+	}
+}
+
+// A turn's end stops its MCP calls from waiting, and answers only after theirs.
+func TestJobsStopTheTurnsMCPCalls(t *testing.T) {
+	s, a, calls := mcpServer(t)
+	ctx := context.Background()
+	s.Handle(ctx, mcpCallOf("m1", "turn_a", "room", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"wait"}}`))
+	waitUntil(t, func() bool { return calls.Load() == 1 })
+	s.Handle(ctx, contract.ComputeCall{ID: "j1", Workspace: "w1", Turn: "turn_a", Jobs: true})
+	a.wait(t, "j1")
+	a.mu.Lock()
+	answer, ok := a.got["m1"]
+	a.mu.Unlock()
+	if !ok {
+		t.Fatal("the turn ended before its MCP call was answered")
+	}
+	if _, code := mcpAnswer(t, answer); code == 0 {
+		t.Fatalf("a stopped call answered %s", answer.MCP)
+	}
+}
