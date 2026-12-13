@@ -4,6 +4,7 @@ package provider
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -30,8 +31,11 @@ const (
 // Run checks the actual mounts, not the host paths they came from, before
 // opening the control socket. The CLI itself is never run by a readiness check.
 func Run(ctx context.Context, adapter string) error {
+	if err := checkLimits("/sys/fs/cgroup"); err != nil {
+		return err
+	}
 	switch adapter {
-	case "pig":
+	case "pig", "smoke":
 	case "agy":
 		if err := checkAgy(box.AgyBinary, TokenPath); err != nil {
 			return err
@@ -43,7 +47,7 @@ func Run(ctx context.Context, adapter string) error {
 	if err != nil {
 		return err
 	}
-	return supervise(ctx, control, binary)
+	return supervise(ctx, control, binary, adapter == "smoke")
 }
 
 func checkAgy(binary, token string) error {
@@ -63,19 +67,41 @@ func checkAgy(binary, token string) error {
 	return nil
 }
 
-type request struct{ Operation, Key string }
+type request struct{ Operation, Key, Boot string }
+
+// The first byte on an attach stream distinguishes a definitive loss from an
+// interrupted transport. No response means unknown, never permission to replay.
+const (
+	LinkReady        = "+"
+	ConversationLost = "-"
+	RuntimeLost      = "!"
+	AtCapacity       = "~"
+	Unconfirmed      = "?"
+)
+
+type manager struct {
+	ctx     context.Context
+	binary  string
+	smoke   bool
+	slots   chan struct{}
+	mu      sync.Mutex
+	workers map[string]*worker // nil is a tombstone; the key can never start again
+}
 
 type worker struct {
-	socket string
-	cancel context.CancelFunc
-	done   chan struct{}
-	clean  bool // published by done; includes the adapter joining its native children
+	home     string
+	retiring bool // manager.mu
+	cancel   context.CancelFunc
+	done     chan struct{}
+	clean    bool      // published by done; includes the adapter joining its native children
+	parked   bool      // published by done; same HOME is safe to resume
+	expires  time.Time // published by done; set only for a settled park
 }
 
 // The manager owns conversation lifetimes. Disconnecting a link does not tear
 // down the worker or any operation it has already sent. A dead generation stays
 // retired for the rest of this activation; it must never silently start over.
-func supervise(ctx context.Context, socket, binary string) error {
+func supervise(ctx context.Context, socket, binary string, smoke bool) error {
 	listener, err := net.Listen("unix", socket)
 	if err != nil {
 		return err
@@ -84,13 +110,25 @@ func supervise(ctx context.Context, socket, binary string) error {
 	ctx, cancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(ctx, func() { listener.Close() })
 	defer stop()
-	workers := map[string]*worker{}
-	var mu sync.Mutex
+	boot := rand.Text()
+	m := manager{ctx: ctx, binary: binary, smoke: smoke, slots: make(chan struct{}, 16), workers: make(map[string]*worker)}
 	var group sync.WaitGroup
+	group.Go(func() {
+		tick := time.NewTicker(time.Hour)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case now := <-tick.C:
+				m.expire(now)
+			}
+		}
+	})
 	defer func() {
 		cancel()
 		group.Wait()
-		for _, w := range workers {
+		for _, w := range m.workers {
 			if w != nil {
 				<-w.done
 			}
@@ -98,6 +136,9 @@ func supervise(ctx context.Context, socket, binary string) error {
 	}()
 	for {
 		c, err := listener.Accept()
+		if ctx.Err() != nil && errors.Is(err, net.ErrClosed) {
+			return nil
+		}
 		if err != nil {
 			return err
 		}
@@ -109,87 +150,153 @@ func supervise(ctx context.Context, socket, binary string) error {
 				return
 			}
 			if req.Operation == "probe" {
-				json.NewEncoder(c).Encode("ready")
+				json.NewEncoder(c).Encode(boot)
 				return
 			}
 			if key, err := hex.DecodeString(req.Key); err != nil || len(key) != 32 {
 				return
 			}
-			mu.Lock()
-			w, seen := workers[req.Key]
+			if req.Boot != boot {
+				json.NewEncoder(c).Encode(RuntimeLost)
+				return
+			}
 			switch req.Operation {
 			case "attach":
-				if !seen {
-					w, err = startWorker(ctx, binary)
-					if err != nil {
-						mu.Unlock()
-						return
-					}
-					workers[req.Key] = w
-				}
-				if w == nil || w.socket == "" {
-					mu.Unlock()
-					return
-				}
-				path := w.socket
-				mu.Unlock()
-				select {
-				case <-w.done:
-					return
-				default:
-					json.NewEncoder(c).Encode(path)
+				if response := m.attach(req.Key); response != "" {
+					json.NewEncoder(c).Encode(response)
 				}
 			case "retire":
-				// A second retire must wait for the same exit, not report
-				// success while the original worker is still shutting down.
-				if w != nil {
-					w.socket = ""
-				} else {
-					workers[req.Key] = nil
+				if m.retire(req.Key) {
+					json.NewEncoder(c).Encode("retired")
 				}
-				mu.Unlock()
-				if w != nil {
-					w.cancel()
-					<-w.done
-					if !w.clean {
-						// A killed worker may have left a CLI in a separate process
-						// group. Only a verified container stop resolves that hold.
-						return
-					}
-					mu.Lock()
-					workers[req.Key] = nil
-					mu.Unlock()
-				}
-				json.NewEncoder(c).Encode("retired")
-			default:
-				mu.Unlock()
 			}
 		})
 	}
 }
 
+func (m *manager) attach(key string) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var home string
+	if w, seen := m.workers[key]; seen {
+		if w == nil {
+			return ConversationLost
+		}
+		if w.retiring {
+			return Unconfirmed
+		}
+		select {
+		case <-w.done:
+			if !w.clean {
+				return Unconfirmed
+			}
+			if !w.parked || !time.Now().Before(w.expires) {
+				return ConversationLost
+			}
+			if info, err := os.Lstat(w.home); err != nil || !info.IsDir() {
+				return ConversationLost
+			}
+			home = w.home
+		default:
+			return filepath.Join(w.home, "link")
+		}
+	}
+	select {
+	case m.slots <- struct{}{}:
+	default:
+		return AtCapacity
+	}
+	w, err := m.startWorker(home)
+	if err != nil {
+		<-m.slots
+		return ""
+	}
+	m.workers[key] = w
+	go func() {
+		<-w.done
+		<-m.slots
+	}()
+	return filepath.Join(w.home, "link")
+}
+
+// A parked HOME is bounded both by the activation tmpfs and an idle lifetime.
+// Only a confirmed park is eligible. Never sweep a resumed or unjoined worker.
+func (m *manager) expire(now time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for key, w := range m.workers {
+		if w == nil || w.retiring {
+			continue
+		}
+		select {
+		case <-w.done:
+			if w.parked && !now.Before(w.expires) && os.RemoveAll(w.home) == nil {
+				m.workers[key] = nil
+			}
+		default:
+		}
+	}
+}
+
+func (m *manager) retire(key string) bool {
+	m.mu.Lock()
+	w := m.workers[key]
+	if w == nil {
+		m.workers[key] = nil
+		m.mu.Unlock()
+		return true
+	}
+	w.retiring = true
+	m.mu.Unlock()
+	// A second retire waits for the same exit. A killed worker may have left
+	// separate process groups: only a verified container stop resolves that hold.
+	w.cancel()
+	<-w.done
+	if !w.clean {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if w.parked && os.RemoveAll(w.home) != nil {
+		return false
+	}
+	m.workers[key] = nil
+	return true
+}
+
 // Each worker gets a private empty cwd and home, fresh native state and a
 // listener passed by descriptor, so no other worker can race it for its port.
-func startWorker(ctx context.Context, binary string) (*worker, error) {
-	home, err := os.MkdirTemp("", "conversation-")
-	if err != nil {
-		return nil, err
+func (m *manager) startWorker(home string) (*worker, error) {
+	resume := home != ""
+	if !resume {
+		dir, err := os.MkdirTemp("", "conversation-")
+		if err != nil {
+			return nil, err
+		}
+		home = dir
 	}
 	started := false
 	defer func() {
-		if !started {
+		if !started && !resume {
 			os.RemoveAll(home)
 		}
 	}()
 	cwd := filepath.Join(home, "cwd")
-	if err := os.Mkdir(cwd, 0700); err != nil {
-		return nil, err
+	if !resume {
+		if err := os.Mkdir(cwd, 0700); err != nil {
+			return nil, err
+		}
 	}
 	socket := filepath.Join(home, "link")
 	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
 	if err != nil {
 		return nil, err
 	}
+	defer func() {
+		if !started {
+			os.Remove(socket)
+		}
+	}()
 	listener.SetUnlinkOnClose(false)
 	defer listener.Close()
 	file, err := listener.File()
@@ -197,11 +304,17 @@ func startWorker(ctx context.Context, binary string) (*worker, error) {
 		return nil, err
 	}
 	defer file.Close()
-	ctx, cancel := context.WithCancel(ctx)
-	cmd := exec.CommandContext(ctx, binary, "provider-worker")
+	ctx, cancel := context.WithCancel(m.ctx)
+	cmd := exec.CommandContext(ctx, m.binary, "provider-worker")
+	if m.smoke {
+		cmd.Args = append(cmd.Args, "smoke")
+	}
 	cmd.ExtraFiles = []*os.File{file}
 	cmd.Dir = cwd
 	cmd.Env = []string{"HOME=" + home, "TMPDIR=" + home, "PI_CODING_AGENT_DIR=" + filepath.Join(home, "pi"), "PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8"}
+	if resume {
+		cmd.Env = append(cmd.Env, "DYNA_RESUME=1")
+	}
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 5 * time.Second
 	if err := cmd.Start(); err != nil {
@@ -209,16 +322,21 @@ func startWorker(ctx context.Context, binary string) (*worker, error) {
 		return nil, err
 	}
 	started = true
-	w := &worker{socket: socket, cancel: cancel, done: make(chan struct{})}
+	w := &worker{home: home, cancel: cancel, done: make(chan struct{})}
 	go func() {
 		defer close(w.done)
 		defer cancel()
 		_ = cmd.Wait()
+		if cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == ParkedExit && os.Remove(socket) == nil {
+			w.expires = time.Now().Add(24 * time.Hour)
+			w.parked, w.clean = true, true
+			return
+		}
 		// CommandContext can return ctx.Err even after a graceful exit.
 		// The worker exits zero only after joining its native children.
 		w.clean = cmd.ProcessState != nil && cmd.ProcessState.Success()
-		if err := os.RemoveAll(home); err != nil {
-			w.clean = false
+		if w.clean {
+			w.clean = os.RemoveAll(home) == nil
 		}
 	}()
 	return w, nil
@@ -231,8 +349,8 @@ func Link(ctx context.Context, args []string, in io.Reader, out io.Writer) error
 	switch {
 	case len(args) == 1 && args[0] == "probe":
 		req.Operation = "probe"
-	case len(args) == 2 && (args[0] == "retire" || args[0] == "attach"):
-		req = request{args[0], args[1]}
+	case len(args) == 3 && (args[0] == "retire" || args[0] == "attach"):
+		req = request{args[0], args[1], args[2]}
 	default:
 		return errors.New("invalid provider link request")
 	}
@@ -267,17 +385,29 @@ func link(ctx context.Context, socket string, req request, in io.Reader, out io.
 	if err := json.NewDecoder(c).Decode(&response); err != nil {
 		return err
 	}
-	if req.Operation != "attach" {
-		if req.Operation == "probe" && response == "ready" || req.Operation == "retire" && response == "retired" {
-			return nil
+	switch req.Operation {
+	case "probe":
+		_, err := io.WriteString(out, response)
+		return err
+	case "retire":
+		if response != "retired" {
+			return fmt.Errorf("provider %s refused", req.Operation)
 		}
-		return fmt.Errorf("provider %s refused", req.Operation)
+		return nil
+	}
+	switch response {
+	case RuntimeLost, ConversationLost, AtCapacity, Unconfirmed:
+		_, err := io.WriteString(out, response)
+		return err
 	}
 	conn, err := dial.DialContext(ctx, "unix", response)
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
+	if _, err := io.WriteString(out, LinkReady); err != nil {
+		return err
+	}
 	result := make(chan error, 2)
 	go func() { _, err := io.Copy(conn, in); result <- err }()
 	go func() { _, err := io.Copy(out, conn); result <- err }()

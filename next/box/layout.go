@@ -482,3 +482,9 @@ func (l Layout) HostShareSocket() string { return filepath.Join(l.HostData, "soc
 func (l Layout) HostShared(room contract.RoomID) string {
 	return filepath.Join(l.HostShareMount(), string(room), sharedFolder)
 }
+
+// ProviderBoot stores the immutable container and boot IDs first verified for
+// this activation digest. A retired generation's receipt is never rebound.
+func (l Layout) ProviderBoot(digest string) string {
+	return filepath.Join(l.Data, "provider-boots", digest)
+}

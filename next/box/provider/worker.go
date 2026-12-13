@@ -2,11 +2,40 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"os"
 	"sync/atomic"
+	"time"
 )
+
+// ParkedExit is the worker's explicit acknowledgement of both settlement and
+// successful adapter shutdown. Any other exit permanently ends this worker.
+const ParkedExit = 78
+
+var ErrParked = errors.New("provider worker parked")
+
+type workerKey struct{}
+type lifecycle struct {
+	resume bool
+	idle   atomic.Pointer[func() bool]
+}
+
+// SetIdleCheck registers the adapter's settlement proof. No callback means no
+// eviction: a closed link is not evidence of a quiet turn or a synced transcript.
+func SetIdleCheck(ctx context.Context, check func() bool) {
+	if life, ok := ctx.Value(workerKey{}).(*lifecycle); ok && check != nil {
+		life.idle.Store(&check)
+	}
+}
+
+// Resuming requires the adapter to open this exact worker's settled state.
+// Missing state must fail, not start a new conversation under the same key.
+func Resuming(ctx context.Context) bool {
+	life, ok := ctx.Value(workerKey{}).(*lifecycle)
+	return ok && life.resume
+}
 
 // Worker keeps one Runner alive across successive engine connections. A
 // replacement link supersedes the previous one, not the conversation itself.
@@ -17,7 +46,12 @@ func Worker(ctx context.Context, run func(context.Context, *http.Client) error) 
 	if err != nil {
 		return err
 	}
-	return serveWorker(ctx, listener, run)
+	local, ok := listener.(*net.UnixListener)
+	if !ok {
+		listener.Close()
+		return errors.New("worker requires a private local listener")
+	}
+	return serveWorker(ctx, local, run, 10*time.Minute)
 }
 
 type transport struct {
@@ -30,7 +64,9 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return t.active.Load().RoundTrip(req)
 }
 
-func serveWorker(ctx context.Context, listener net.Listener, run func(context.Context, *http.Client) error) error {
+func serveWorker(ctx context.Context, listener *net.UnixListener, run func(context.Context, *http.Client) error, idle time.Duration) error {
+	life := &lifecycle{resume: os.Getenv("DYNA_RESUME") == "1"}
+	ctx = context.WithValue(ctx, workerKey{}, life)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stop := context.AfterFunc(ctx, func() { listener.Close() })
@@ -43,8 +79,44 @@ func serveWorker(ctx context.Context, listener net.Listener, run func(context.Co
 		}
 	}()
 	result := make(chan error, 1)
+	var disconnected time.Time
 	for {
+		// Only this loop accepts a new link. An eviction can never race a
+		// message from a freshly reconnected engine.
+		listener.SetDeadline(time.Now().Add(min(time.Minute, idle)))
 		conn, err := listener.Accept()
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			active := t.active.Load()
+			if active == nil {
+				// The link process disappeared before the first connection.
+				// No adapter ran; an existing park is still intact.
+				if life.resume {
+					return ErrParked
+				}
+				return nil
+			}
+			if active.Err() == nil {
+				continue
+			}
+			if disconnected.IsZero() {
+				disconnected = time.Now()
+				continue
+			}
+			check := life.idle.Load()
+			if time.Since(disconnected) < idle || check == nil || !(*check)() {
+				continue
+			}
+			cancel()
+			select {
+			case err := <-result:
+				if err != nil {
+					return err
+				}
+				return ErrParked
+			case <-time.After(5 * time.Second):
+				return errors.New("worker did not confirm idle shutdown")
+			}
+		}
 		if err != nil {
 			if ctx.Err() != nil && t.active.Load() != nil {
 				return <-result
@@ -56,6 +128,7 @@ func serveWorker(ctx context.Context, listener net.Listener, run func(context.Co
 			conn.Close()
 			continue
 		}
+		disconnected = time.Time{}
 		if old := t.active.Swap(session); old != nil {
 			old.Close()
 		} else {

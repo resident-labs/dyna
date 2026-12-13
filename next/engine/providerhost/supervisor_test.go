@@ -34,6 +34,10 @@ case "$1" in
     test ! -e bad-inspect || exit 125
     cat "$5";;
   esac;;
+ ps)
+  test "$3" = --filter
+  test "$4" = label=dyna.provider.activation
+  for f in dyna-provider-*; do if test -f "$f" && test "${#f}" = 78; then echo "$f"; fi; done;;
  run)
   test ! -f "$5" || exit 125
   id=$(printf '%s' "$7" | sha256sum | cut -d' ' -f1)
@@ -46,9 +50,14 @@ case "$1" in
  exec)
   if test "$2" = '-i'; then
    test -f "$3"
-   test "$6" = retire || exec "$TEST_BINARY" fixture-link "$7"
+   test "$8" = "fixture-runtime-boot"
+   if test -e status; then cat status; exit; fi
+   if test "$6" = retire; then touch "$3-$7.retired"; exit; fi
+   if test -e "$3-$7.retired"; then printf '%s' '-'; exit; fi
+   exec "$TEST_BINARY" fixture-link "$7"
   else
    test -f "$2"; test "$5" = probe; test ! -e unready
+   if test -e rebooted; then printf replacement-boot-id; else printf fixture-runtime-boot; fi
   fi;;
  *) exit 125;;
 esac
@@ -67,7 +76,8 @@ func fixture(t *testing.T) (*Supervisor, private.Activation) {
 	t.Setenv("TEST_BINARY", binary)
 	t.Setenv("PATH", root+":"+os.Getenv("PATH"))
 	t.Setenv("FAKE_PODMAN", root)
-	return &Supervisor{Layout: box.Layout{HostData: root}, Binary: binary}, private.Activation{Provider: contract.ProviderOpenAI, Account: "A-private-id", Generation: 11}
+	t.Setenv("XDG_RUNTIME_DIR", root)
+	return &Supervisor{Layout: box.Layout{HostData: root, Data: root}, Binary: binary}, private.Activation{Provider: contract.ProviderOpenAI, Account: "A-private-id", Generation: 11}
 }
 
 func logCalls(t *testing.T) string {
@@ -210,11 +220,16 @@ func TestMain(m *testing.M) {
 	if err != nil {
 		os.Exit(1)
 	}
+	io.WriteString(conn, provider.LinkReady)
 	link, err := provider.ClientLink(context.Background(), conn)
 	if err != nil {
 		os.Exit(2)
 	}
-	req, _ := http.NewRequest("POST", "http://dyna/operation", strings.NewReader(os.Args[2]))
+	path := "http://dyna/operation"
+	if os.Getenv("FAKE_SMOKE") != "" {
+		path = "http://dyna/fixture"
+	}
+	req, _ := http.NewRequest("POST", path, strings.NewReader(os.Args[2]))
 	resp, err := link.RoundTrip(req)
 	if err != nil {
 		os.Exit(3)
@@ -286,5 +301,90 @@ func TestServeScopesConversationAndCancelsInflightCall(t *testing.T) {
 	}
 	if got := strings.Count(logCalls(t), "provider-link attach"); got != 3 {
 		t.Fatalf("unexpected attach count: %d", got)
+	}
+}
+
+func TestBootReceiptSurvivesDeployButCannotBindRestartedRuntime(t *testing.T) {
+	s, a := fixture(t)
+	ctx := t.Context()
+	if err := s.Start(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	s = &Supervisor{Layout: s.Layout, Binary: s.Binary}
+	if err := s.Start(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(s.Layout.HostData, "rebooted"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Start(ctx, a); !errors.Is(err, ErrRuntimeLost) {
+		t.Fatalf("different boot: %v", err)
+	}
+	for status, want := range map[string]error{provider.RuntimeLost: ErrRuntimeLost, provider.ConversationLost: ErrConversationLost, provider.AtCapacity: ErrCapacity, provider.Unconfirmed: ErrRetirementUnconfirmed} {
+		if err := os.WriteFile(filepath.Join(s.Layout.HostData, "status"), []byte(status), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Serve(ctx, a, "session", "generation", http.NotFoundHandler()); !errors.Is(err, want) {
+			t.Fatalf("status %q: %v, want %v", status, err, want)
+		}
+	}
+	if err := s.Stop(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Start(ctx, a); !errors.Is(err, ErrRuntimeLost) {
+		t.Fatalf("absent container relaunched for old generation: %v", err)
+	}
+	if err := s.Serve(ctx, a, "session", "generation", http.NotFoundHandler()); !errors.Is(err, ErrRuntimeLost) {
+		t.Fatalf("missing runtime: %v", err)
+	}
+	if strings.Count(logCalls(t), "run --detach") != 1 {
+		t.Fatal("attempted replacement with stale activation")
+	}
+}
+
+func TestConcurrentProviderBudgetIncludesIdleContainers(t *testing.T) {
+	s, a := fixture(t)
+	results := make(chan error, 6)
+	for _, p := range []contract.AccountProvider{"a", "b", "c", "d", "e", "f"} {
+		target := a
+		target.Provider = p
+		go func() { results <- s.Start(t.Context(), target) }()
+	}
+	denied := 0
+	for range 6 {
+		err := <-results
+		if errors.Is(err, ErrCapacity) {
+			denied++
+		} else if err != nil {
+			t.Fatal(err)
+		}
+	}
+	commands := logCalls(t)
+	if denied != 1 || strings.Count(commands, "run --detach") != 5 {
+		t.Fatalf("concurrent provider budget: denied %d", denied)
+	}
+	for _, flag := range []string{"--cpus=4", "--memory=4g", "--memory-swap=4g", "--pids-limit=1024", "size=1g"} {
+		if strings.Count(commands, flag) != 5 {
+			t.Errorf("missing %s", flag)
+		}
+	}
+}
+
+func TestSmokeUsesNoVendorOrWorkspaceAndVerifiesRemoval(t *testing.T) {
+	fixture(t)
+	t.Setenv("FAKE_SMOKE", "1")
+	var report strings.Builder
+	if err := Smoke(t.Context(), &report); err != nil {
+		t.Fatal(err)
+	}
+	commands := logCalls(t)
+	if !strings.Contains(commands, "provider-runtime smoke") || strings.Contains(commands, "agy") || strings.Count(commands, "--volume") != 1 || !strings.Contains(report.String(), "Same worker reconnected") || !strings.Contains(commands, "rm --force") {
+		t.Fatalf("unexpected probe: %s", commands)
+	}
+	if err := os.WriteFile(filepath.Join(os.Getenv("FAKE_PODMAN"), "stuck"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Smoke(t.Context(), io.Discard); err == nil || !strings.Contains(err.Error(), "smoke cleanup") {
+		t.Fatalf("unverified cleanup: %v", err)
 	}
 }
