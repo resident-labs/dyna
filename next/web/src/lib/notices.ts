@@ -156,6 +156,7 @@ export function notice(event: Event, { name }: NoticeContext): Notice | undefine
     // Only a replaced box loses work, so only it stands in a row of its own.
     case "session.restarted": {
       const who = name(event.body.session);
+      if (event.body.previousBox) return say("restart", `${who} got a fresh box. The old workspace stayed on ${event.body.previousHost}. Jobs and unpushed files did not move.`, { tone: "warning", row: true });
       if (event.body.imageUpdated) return say("restart", `${who}'s box restarted on a new image`, { count: [`${who}'s box restarted`, `box restarts for ${who}`] });
       if (event.body.stopped || event.body.refreshed) return say("restart", `${who}'s box restarted`, { count: [`${who}'s box restarted`, `box restarts for ${who}`] });
       return say("restart", `${who}'s box was replaced. Unpushed work in the old volume is gone.`, { tone: "warning", row: true });

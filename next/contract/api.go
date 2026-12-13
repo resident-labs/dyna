@@ -93,6 +93,7 @@ const (
 	MethodSessionSetAccount       Method = "session.set_account"
 	MethodSessionSetBranch        Method = "session.set_branch"
 	MethodSessionClear            Method = "session.clear"
+	MethodSessionReplaceBox       Method = "session.replace_box"
 	MethodSessionRestart          Method = "session.restart"
 	MethodSessionRefresh          Method = "session.refresh"
 	MethodSessionMove             Method = "session.move"
@@ -677,6 +678,18 @@ type SessionClearRequest struct {
 	Session SessionID `json:"session"`
 }
 type SessionClearResponse struct{}
+
+// SessionReplaceBoxRequest names the exact box being left behind. A retry
+// cannot replace a successor, even if that box has also failed.
+type SessionReplaceBoxRequest struct {
+	Session SessionID `json:"session"`
+	Box     BoxID     `json:"box"`
+	Host    HostName  `json:"host"`
+}
+type SessionReplaceBoxResponse struct {
+	Box BoxID `json:"box"`
+}
+
 type SessionRestartRequest struct {
 	Session SessionID `json:"session"`
 	// Host replaces a placement pin, within the room host rule. Omit to keep the pin.

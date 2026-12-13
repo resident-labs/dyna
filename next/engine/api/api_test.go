@@ -31,6 +31,7 @@ type fakeService struct {
 	Service
 	caller     contract.Principal
 	request    contract.SessionCloseRequest
+	replaceBox contract.SessionReplaceBoxRequest
 	restart    contract.SessionRestartRequest
 	refresh    contract.SessionRefreshRequest
 	post       contract.PostRequest
@@ -53,6 +54,10 @@ func (f *fakeService) SessionClose(_ context.Context, c contract.Principal, r co
 func (f *fakeService) SessionRefresh(_ context.Context, c contract.Principal, r contract.SessionRefreshRequest) (contract.SessionRefreshResponse, *contract.Error) {
 	f.caller, f.refresh = c, r
 	return contract.SessionRefreshResponse{}, nil
+}
+func (f *fakeService) SessionReplaceBox(_ context.Context, c contract.Principal, r contract.SessionReplaceBoxRequest) (contract.SessionReplaceBoxResponse, *contract.Error) {
+	f.caller, f.replaceBox = c, r
+	return contract.SessionReplaceBoxResponse{Box: "fresh"}, nil
 }
 func (f *fakeService) SessionRestart(_ context.Context, c contract.Principal, r contract.SessionRestartRequest) (contract.SessionRestartResponse, *contract.Error) {
 	f.caller, f.restart = c, r
@@ -156,6 +161,14 @@ func TestSessionRefreshPassesCaller(t *testing.T) {
 	w := request(a.handler(boxCaller()), "/v1/session.refresh", `{"room":"room-a"}`)
 	if w.Code != http.StatusOK || f.caller.Session != "session-a" || f.refresh.Room != "room-a" {
 		t.Fatalf("status=%d caller=%+v request=%+v", w.Code, f.caller, f.refresh)
+	}
+}
+
+func TestSessionReplaceBoxPassesCallerAndExpectedBox(t *testing.T) {
+	f := &fakeService{}
+	w := request(New(f, nil).handler(boxCaller()), "/v1/session.replace_box", `{"session":"worker","box":"old","host":"elsewhere"}`)
+	if w.Code != http.StatusOK || f.caller.Session != "session-a" || f.replaceBox != (contract.SessionReplaceBoxRequest{Session: "worker", Box: "old", Host: "elsewhere"}) || strings.TrimSpace(w.Body.String()) != `{"box":"fresh"}` {
+		t.Fatalf("status %d, caller %+v request %+v response %s", w.Code, f.caller, f.replaceBox, w.Body)
 	}
 }
 
