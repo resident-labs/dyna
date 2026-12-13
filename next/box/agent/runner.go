@@ -16,9 +16,6 @@ import (
 // compactLimit bounds a compaction before a quiet stop, as Pi bounds the one in a model transfer.
 const compactLimit = 10 * time.Minute
 
-// handoffAskLimit bounds the summary a conversation gives before it is left; the switch goes on without one after it. A test shortens it.
-var handoffAskLimit = 30 * time.Second
-
 var (
 	errTurnSettling = errors.New("turn is settling")
 	errStopped      = errors.New("stopped before Pi took the turn")
@@ -263,12 +260,12 @@ func (r *Runner) handoffAsk(ctx context.Context, ask contract.HandoffAsk) error 
 	r.answering++
 	r.mu.Unlock()
 	go func() {
-		limited, cancel := context.WithTimeout(ctx, handoffAskLimit)
+		limited, cancel := context.WithTimeout(ctx, contract.HandoffTimeout)
 		defer cancel()
 		summary, err := source.HandoffSummary(limited, ask)
-		if limited.Err() != nil && ctx.Err() == nil {
-			// Pi is still summarizing, and it refuses a prompt until it stops.
-			err = errors.Join(err, r.Harness.Abort(ctx))
+		if limited.Err() != nil {
+			// Pi is still summarizing, past the limit or after the channel ended, and it refuses a prompt until it stops.
+			err = errors.Join(err, r.Harness.Abort(context.WithoutCancel(ctx)))
 		}
 		r.mu.Lock()
 		r.compacting, r.asking = nil, ""

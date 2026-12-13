@@ -383,21 +383,21 @@ func TestHandoffAskAnswersNoneItCannotGive(t *testing.T) {
 	}
 }
 
-// A summary that outruns its limit is stopped and answered empty, and a turn in a new conversation that arrives during one stops it.
+// A summary whose time runs out is stopped and answered empty, and a turn in a new conversation that arrives during one stops it.
 func TestHandoffAskIsBoundedAndANewConversationStopsIt(t *testing.T) {
-	limit := handoffAskLimit
-	handoffAskLimit = 50 * time.Millisecond
-	t.Cleanup(func() { handoffAskLimit = limit })
 	pi := &summarizingPi{ledgerPi: ledgerPi{ledger: map[contract.DeliverySeq]bool{}, aborted: make(chan struct{})}, summary: "next step", release: make(chan struct{})}
 	runner, _, sink := askRunner(t, pi, handoffRecord{Gen: "g1", Bound: true, Status: handoffAccepted})
-	if err := runner.Handle(t.Context(), contract.BoxMessage{Body: contract.HandoffAsk{Generation: "g1", Request: "slow"}}); err != nil {
+	// The summary's time is the shorter of HandoffTimeout and what the channel has left.
+	short, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if err := runner.Handle(short, contract.BoxMessage{Body: contract.HandoffAsk{Generation: "g1", Request: "slow"}}); err != nil {
 		t.Fatal(err)
 	}
 	<-sink.answered
+	<-pi.ledgerPi.aborted
 	if sink.handoffs[0].Summary != "" {
 		t.Fatalf("answer %+v", sink.handoffs)
 	}
-	handoffAskLimit = time.Minute
 	pi.ledgerPi.aborted, pi.ledgerPi.abort = make(chan struct{}), sync.Once{}
 	if err := runner.Handle(t.Context(), contract.BoxMessage{Body: contract.HandoffAsk{Generation: "g1", Request: "second"}}); err != nil {
 		t.Fatal(err)
