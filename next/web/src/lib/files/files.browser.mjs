@@ -15,7 +15,7 @@ const tree = {
   empty: [], literal: [entry('*.md'), entry('other.md')],
   large: Array.from({ length: 200 }, (_, i) => entry(`note-${i}.md`)),
 };
-const extra = ['workflow-mini-chat', `${folder}/*.png`, `${folder}/*absent*.png`, 'empty/', 'literal/*.md', 'large/', 'retry/', 'slow/'].map(path => `/box/shared/${path}`).join(' ') + ` \`/box/shared/${folder}/Print notes.md\``;
+const extra = ['workflow-mini-chat', `${folder}/*.png`, `${folder}/*absent*.png`, 'empty/', 'literal/*.md', 'large/', 'retry/', 'slow/'].map(path => `/box/shared/${path}`).join(' ') + ` \`/box/shared/${folder}/Print notes.md\` [the readme](file:///box/shared/${folder}/archive/readme.md) [passwords](file:///etc/passwd)`;
 const turn = { id: 'turn', started: at, ended: at, outcome: 'completed', inputs: [], items: [{ id: 'item', turn: 'turn', kind: 'text', at, text }] };
 const run = { run: 'export', room, session: 'root', name: 'Print review', running: 1, failed: 0, done: 0, queued: 0, usage: {}, state: 'running', started: at };
 const node = { run: run.run, key: 'render', seq: 1, label: 'Export layouts', agent: turn.id, kind: 'agent', usage: {}, state: 'running', started: at };
@@ -139,7 +139,8 @@ try {
     await link('empty/').click();
     await list.getByText('This folder is empty.').waitFor();
     await button('Close').click();
-    for (const path of ['literal/*.md', `${folder}/Print notes.md`]) {
+    assert.equal(await page.getByText('passwords', { exact: true }).getAttribute('href'), null, 'a file URL outside the shared folder goes nowhere');
+    for (const path of ['literal/*.md', `${folder}/Print notes.md`, `${folder}/archive/readme.md`]) {
       await link(path).click();
       await preview.getByRole('heading', {name:'Print notes'}).waitFor();
       assert.equal(await button('Back to files', preview).count(), 0, 'exact names open directly, including a literal star');

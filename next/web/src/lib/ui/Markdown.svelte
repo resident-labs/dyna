@@ -116,6 +116,8 @@
   .markdown :global(code) { font: 13px var(--mono); font-variant-ligatures: none; }
   .markdown :global(blockquote) { padding-left: 10px; border-left: 2px solid var(--line); color: var(--muted); }
   .markdown :global(a) { color: var(--focus); }
+  /* A link without an address, one the sanitizer or showTextLinks refused, goes nowhere, so it reads as its text. */
+  .markdown :global(a:not([href])) { color: inherit; }
   .markdown :global(a[data-shared-path]) { font: inherit; text-decoration: none; }
   .markdown :global(a[data-shared-path]:hover) { text-decoration: underline; }
   /* A name in the text, as in Discord: its session's color on a soft tint. It stays inline, so it wraps with the text and never changes a line's height. */
