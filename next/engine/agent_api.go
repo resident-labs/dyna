@@ -113,7 +113,7 @@ func (s *Service) askAgent(ctx context.Context, session store.Session, spec agen
 	}
 	finish := func(ended contract.AgentEndedRequest, cause agentCause) (agentResult, error) {
 		// Whatever ended the wait, the record ends too. A turn the box answered has ended already, and keeps its own end.
-		if err := s.store.EndAgent(context.WithoutCancel(ctx), session.ID, spec.ID, ended.Outcome, ended.Usage, s.now()); err != nil {
+		if err := s.store.EndAgent(context.WithoutCancel(ctx), session.ID, ended, s.now()); err != nil {
 			return agentResult{}, err
 		}
 		return agentResult{AgentEndedRequest: ended, Cause: cause}, nil
@@ -155,7 +155,7 @@ func (s *Service) askAgent(ctx context.Context, session store.Session, spec agen
 		case <-time.After(agentStopWait):
 		}
 	}
-	return finish(contract.AgentEndedRequest{ID: spec.ID, Outcome: contract.TurnStopped}, cause)
+	return finish(contract.AgentEndedRequest{ID: spec.ID, Outcome: contract.TurnStopped, Abandoned: true}, cause)
 }
 
 // agentOf finds the agent turn a box calls about, which must be its own.
@@ -172,6 +172,35 @@ func (s *Service) agentOf(ctx context.Context, caller contract.Principal, id con
 	}
 	session, problem := s.callerSession(ctx, caller)
 	return agent, session, problem
+}
+
+// AgentDispatch binds a turn only after the box has reserved its name and slots.
+// Resolve the current profile here: the one a long-lived script got on startup
+// can be stale by the time a queued node actually starts.
+func (s *Service) AgentDispatch(ctx context.Context, caller contract.Principal, req contract.AgentDispatchRequest) (contract.AgentDispatchResponse, *contract.Error) {
+	var response contract.AgentDispatchResponse
+	_, session, problem := s.agentOf(ctx, caller, req.Turn.ID)
+	if problem != nil {
+		return response, problem
+	}
+	name := req.Turn.Profile.Name
+	if problem := s.pigOnly(name, "agents"); problem != nil {
+		return response, problem
+	}
+	profile, err := s.workflowProfile(name)
+	if err != nil {
+		return response, invalid("unknown profile " + string(name))
+	}
+	generation, err := id("agent_", s.now())
+	if err != nil {
+		return response, failure(err)
+	}
+	binding := store.ConversationBinding{Model: profile.Model, Harness: contract.HarnessPig, CompactTokens: profile.CompactTokens}
+	c, err := s.store.DispatchAgent(ctx, session.ID, req, generation, binding)
+	if err != nil {
+		return response, failure(err)
+	}
+	return contract.AgentDispatchResponse{Conversation: c.ConversationStart, Profile: profile}, nil
 }
 
 // agentChanged tells the pages reading the parent turn that its agent's steps changed. A workflow run's agent has no turn, so its
@@ -204,7 +233,7 @@ func (s *Service) AgentEnded(ctx context.Context, caller contract.Principal, req
 	if problem != nil {
 		return contract.AgentEndedResponse{}, problem
 	}
-	if err := s.store.EndAgent(ctx, caller.Session, req.ID, req.Outcome, req.Usage, s.now()); err != nil {
+	if err := s.store.EndAgent(ctx, caller.Session, req, s.now()); err != nil {
 		return contract.AgentEndedResponse{}, failure(err)
 	}
 	if run := s.agents.get(req.ID); run != nil {
@@ -257,7 +286,7 @@ func (s *Service) AgentPost(ctx context.Context, caller contract.Principal, req 
 // stopAgent tells the box to stop an agent no call waits for, and ends its row: the box's answer, if it comes, changes nothing.
 func (s *Service) stopAgent(ctx context.Context, agent store.Agent) error {
 	s.sendAgent(agent.Session, contract.AgentStop{ID: agent.ID})
-	return s.store.EndAgent(ctx, agent.Session, agent.ID, contract.TurnStopped, contract.Usage{}, s.now())
+	return s.store.EndAgent(ctx, agent.Session, contract.AgentEndedRequest{ID: agent.ID, Outcome: contract.TurnStopped, Abandoned: true}, s.now())
 }
 
 // stopOrphanedAgents stops the session's agent turns that still run in its box with no call waiting: the call died with the engine.

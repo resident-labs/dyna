@@ -105,6 +105,12 @@ var _ harness.Harness = (*Harness)(nil)
 // CodemodeOutputTokens is the default budget for model-facing script output.
 const CodemodeOutputTokens = 3000
 
+// ReadMaxLines and ReadMaxBytes cap what one read returns, here and in the box's tool executor.
+const (
+	ReadMaxLines = 1000
+	ReadMaxBytes = 25 << 10
+)
+
 // Open starts the session, continuing the newest one in the session folder if there is one.
 func Open(ctx context.Context, c Config) (*Harness, error) {
 	extensions := append([]extension.InlineExtension{}, c.Extensions...)
@@ -219,7 +225,7 @@ func (h *Harness) start(ctx context.Context, c Config) error {
 	}
 	created, err := coding.CreateAgentSessionFromServices(coding.CreateAgentSessionFromServicesOptions{
 		Services: h.services, SessionManager: manager, Model: model, ThinkingLevel: ai.ModelThinkingLevel(c.Model.Thinking),
-		Tools: tools, ContextUpdates: true, ActiveEffortAtTopLevel: true, ReadMaxLines: 1000, ReadMaxBytes: 25 << 10,
+		Tools: tools, ContextUpdates: true, ActiveEffortAtTopLevel: true, ReadMaxLines: ReadMaxLines, ReadMaxBytes: ReadMaxBytes,
 	})
 	if err != nil {
 		return err

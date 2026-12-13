@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/resident-labs/dyna/box/compute"
 	"github.com/resident-labs/dyna/box/sandboxmcp"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/harness/agy"
@@ -55,7 +56,7 @@ func TestAgySandboxImage(t *testing.T) {
 			case "refused":
 				t.Setenv("FAKE_AGY_IMAGE_ERROR", "1")
 			}
-			sandbox := sandboxmcp.New(dir, nil)
+			sandbox := sandboxmcp.New(compute.New(nil).Bind(contract.ToolScope{Dir: dir}), func() contract.TurnID { return "" })
 			srv := httptest.NewServer(sandbox)
 			defer srv.Close()
 			ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)

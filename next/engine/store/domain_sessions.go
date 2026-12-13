@@ -197,6 +197,9 @@ func (s *Store) CloseSession(ctx context.Context, id contract.SessionID, event c
 		if _, err := tx.ExecContext(ctx, "UPDATE turns SET ended_at=?,outcome=? WHERE session=? AND ended_at IS NULL", event.Time.UnixMilli(), contract.TurnClosed, id); err != nil {
 			return err
 		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM agent_conversations WHERE session=?", id); err != nil {
+			return err
+		}
 		// A closed session answers nobody, and the session that closed it is told of the close.
 		if _, err := tx.ExecContext(ctx, "DELETE FROM replies_owed WHERE session=?", id); err != nil {
 			return err
@@ -299,6 +302,10 @@ func (s *Store) ClearSession(ctx context.Context, session contract.SessionID, ev
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM conversation_receipts WHERE session=?`, session); err != nil {
+			return err
+		}
+		// A clear also retires the advisor that saw the parent's earlier inputs.
+		if _, err := tx.ExecContext(ctx, "DELETE FROM agent_conversations WHERE session=? AND name='advisor'", session); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, "DELETE FROM session_conversations WHERE session=?", session); err != nil {

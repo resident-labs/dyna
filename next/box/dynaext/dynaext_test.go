@@ -3,6 +3,7 @@ package dynaext
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -10,11 +11,13 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/MichaelKinsy/PiG/coding/extension"
 
+	"github.com/resident-labs/dyna/box/compute"
 	"github.com/resident-labs/dyna/box/dynamcp"
 	"github.com/resident-labs/dyna/box/post"
 	"github.com/resident-labs/dyna/box/shell"
@@ -32,6 +35,39 @@ type session struct {
 	posts      []json.RawMessage
 	interrupts *Interrupts
 	shell      *shell.Server
+	tools      *recorder
+	turns      atomic.Int32 // the turns run, each with an ID of its own
+}
+
+// recorder records each workspace call the session makes and the executor's result.
+type recorder struct {
+	compute.Dispatcher
+	mu    sync.Mutex
+	calls []recorded
+}
+
+type recorded struct {
+	req    contract.ToolRequest
+	result contract.ToolResult
+}
+
+func (r *recorder) Call(ctx context.Context, req contract.ToolRequest) contract.ToolResult {
+	result := r.Dispatcher.Call(ctx, req)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls = append(r.calls, recorded{req, result})
+	return result
+}
+
+func (r *recorder) recorded() []recorded {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.calls)
+}
+
+// turnID is the ID of the turn running now, as the box's runner gives it.
+func (b *session) turnID() contract.TurnID {
+	return contract.TurnID(fmt.Sprintf("turn_%d", b.turns.Load()))
 }
 
 func newSession(t *testing.T, script ...[]pigtest.Block) *session {
@@ -61,6 +97,7 @@ func newSessionShell(t *testing.T, model string, extra []extension.InlineExtensi
 	}
 	server := shell.New(config)
 	b.shell = server
+	b.tools = &recorder{Dispatcher: compute.New(server).Bind(contract.ToolScope{Dir: b.dir})}
 	t.Cleanup(func() { server.Close() })
 	// The dyna server is listed as a box lists it: deferred, with post direct.
 	mcp := httptest.NewServer(dyna)
@@ -73,7 +110,7 @@ func newSessionShell(t *testing.T, model string, extra []extension.InlineExtensi
 		AgentDir:   agentDir,
 		SessionDir: filepath.Join(agentDir, "sessions"),
 		Model:      contract.ModelChoice{Provider: contract.ModelProviderAnthropic, ID: model, Thinking: contract.ThinkingLow},
-		Extensions: append([]extension.InlineExtension{Extension(Config{Dir: b.dir, Shell: server, Dyna: dyna, Interrupts: b.interrupts})}, extra...),
+		Extensions: append([]extension.InlineExtension{Extension(Config{Tools: b.tools, Turn: b.turnID, Dyna: dyna, Interrupts: b.interrupts})}, extra...),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -91,7 +128,8 @@ func (b *session) turn(t *testing.T, texts ...string) contract.TurnEnded {
 	for i, text := range texts {
 		inputs[i] = contract.TurnInput{Delivery: contract.DeliverySeq(i + 1), Text: text}
 	}
-	result, err := b.harness.Start(ctx, "turn_a", inputs, func() {})
+	b.turns.Add(1)
+	result, err := b.harness.Start(ctx, b.turnID(), inputs, func() {})
 	if err != nil {
 		t.Fatal(err)
 	}
