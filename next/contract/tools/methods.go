@@ -30,6 +30,7 @@ var methodTable = []MethodEntry{
 	method(contract.MethodAccountsSetKey, contract.ScopeAdmin, OwnerAccess),
 	method(contract.MethodAccountsImportOAuth, contract.ScopeAdmin, OwnerAccess),
 	method(contract.MethodAccountsSetLimits, contract.ScopeAdmin, OwnerAccess),
+	method(contract.MethodAccountsActivate, contract.ScopeAdmin, OwnerAccess),
 	method(contract.MethodAddonList, contract.ScopeRead, OwnerAccess),
 	method(contract.MethodAddonSetEnabled, contract.ScopeAdmin, OwnerAccess),
 	method(contract.MethodAddonSetRootOnly, contract.ScopeAdmin, OwnerAccess),

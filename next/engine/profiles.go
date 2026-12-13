@@ -17,6 +17,7 @@ import (
 	"github.com/MichaelKinsy/PiG/ai"
 	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/engine/model"
 	"github.com/resident-labs/dyna/engine/store"
 )
 
@@ -34,6 +35,8 @@ type profile struct {
 	CompactTokens int                    `json:"compactTokens,omitempty"`
 	MaxConcurrent int                    `json:"maxConcurrent,omitempty"`
 	Harness       contract.Harness       `json:"harness,omitempty"`
+	// AccountProvider settles which provider serves the profile's models when more than one serves them.
+	AccountProvider contract.AccountProvider `json:"accountProvider,omitempty"`
 }
 
 func (p profile) modelChoice() contract.ModelChoice {
@@ -118,8 +121,43 @@ func validateProfiles(profiles map[contract.ProfileName]profile) error {
 		default:
 			return fmt.Errorf("profile %q: invalid thinking level", name)
 		}
+		if p.AccountProvider != "" && (p.Harness != contract.HarnessPig || !model.KnownProvider(p.AccountProvider)) {
+			return fmt.Errorf("profile %q: accountProvider must name a model proxy provider", name)
+		}
+	}
+	// A model has one provider: profiles that name its provider agree on it.
+	named := map[string]contract.AccountProvider{}
+	for _, name := range slices.Sorted(maps.Keys(profiles)) {
+		p := profiles[name]
+		if p.AccountProvider == "" {
+			continue
+		}
+		for _, id := range p.AllowedModels {
+			if other, ok := named[id]; ok && other != p.AccountProvider {
+				return fmt.Errorf("profile %q: model %s is already served by %s in another profile", name, id, other)
+			}
+			named[id] = p.AccountProvider
+		}
 	}
 	return nil
+}
+
+// ModelProvider is the account provider a profile names for a model, or none.
+func (p *ProfileConfig) ModelProvider(id string) contract.AccountProvider {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return modelProvider(p.entries, id)
+}
+
+// modelProvider is the account provider one of profiles names for a model, or none. A caller holding the registry's write
+// lock passes the profiles it is about to write.
+func modelProvider(profiles map[contract.ProfileName]profile, id string) contract.AccountProvider {
+	for _, profile := range profiles {
+		if profile.AccountProvider != "" && slices.Contains(profile.AllowedModels, id) {
+			return profile.AccountProvider
+		}
+	}
+	return ""
 }
 
 func (p *ProfileConfig) List() []contract.Profile {
@@ -127,7 +165,7 @@ func (p *ProfileConfig) List() []contract.Profile {
 	defer p.mu.RUnlock()
 	result := make([]contract.Profile, 0, len(p.entries))
 	for name, profile := range p.entries {
-		result = append(result, contract.Profile{Name: name, Provider: profile.Provider, Model: profile.Model, Images: &profile.Images, Thinking: profile.Thinking, Description: profile.Description, Taste: profile.Taste, Diagnostics: profile.Diagnostics, Intelligence: profile.Intelligence, Cost: profile.Cost, AllowedModels: slices.Clone(profile.AllowedModels), CompactTokens: profile.CompactTokens, MaxConcurrent: profile.MaxConcurrent, Harness: profile.Harness})
+		result = append(result, contract.Profile{Name: name, Provider: profile.Provider, Model: profile.Model, Images: &profile.Images, Thinking: profile.Thinking, Description: profile.Description, Taste: profile.Taste, Diagnostics: profile.Diagnostics, Intelligence: profile.Intelligence, Cost: profile.Cost, AllowedModels: slices.Clone(profile.AllowedModels), CompactTokens: profile.CompactTokens, MaxConcurrent: profile.MaxConcurrent, Harness: profile.Harness, AccountProvider: profile.AccountProvider})
 	}
 	slices.SortFunc(result, func(a, b contract.Profile) int { return strings.Compare(string(a.Name), string(b.Name)) })
 	return result
@@ -326,7 +364,7 @@ func (s *Service) ProfileSet(ctx context.Context, who contract.Principal, req co
 	images := v.Images == nil || *v.Images
 	// A change of harness is refused while sessions use the profile, checked under the registry's write lock: an assignment holds the
 	// read lock from its decision to its commit, so none can land on the old harness meanwhile.
-	err := p.Set(v.Name, &profile{Description: v.Description, Taste: v.Taste, Diagnostics: v.Diagnostics, Intelligence: v.Intelligence, Cost: v.Cost, Provider: v.Provider, Model: v.Model, Images: images, AllowedModels: slices.Clone(v.AllowedModels), Thinking: v.Thinking, CompactTokens: v.CompactTokens, MaxConcurrent: v.MaxConcurrent, Harness: v.Harness}, req.Create, func(old profile) *contract.Error {
+	err := p.Set(v.Name, &profile{Description: v.Description, Taste: v.Taste, Diagnostics: v.Diagnostics, Intelligence: v.Intelligence, Cost: v.Cost, Provider: v.Provider, Model: v.Model, Images: images, AllowedModels: slices.Clone(v.AllowedModels), Thinking: v.Thinking, CompactTokens: v.CompactTokens, MaxConcurrent: v.MaxConcurrent, Harness: v.Harness, AccountProvider: v.AccountProvider}, req.Create, func(old profile) *contract.Error {
 		if old.Harness == v.Harness {
 			return nil
 		}
