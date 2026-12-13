@@ -12,7 +12,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -273,6 +275,29 @@ func Environment(base []string, geminiDir, tmp, proxy string) []string {
 // release needs a new review of the hook, built-ins and bundled skills.
 const supportedVersion = "1.5.26"
 
+// parseVersion reads agy's version as T3 does, tolerating the historical agy_acp_server_ prefix (ASUP:62-66, quirk 32).
+var versionPattern = regexp.MustCompile(`^(?:v|agy_acp_server_)?(\d+)\.(\d+)\.(\d+)`)
+
+// minVersion is the first agy that offers every model to every ACP client. T3 refuses older ones (ASUP:70-88, AntigravityDriver.ts:
+// 340-356) and its model manifest marks below 1.5.0 broken; there is no withdrawn build listed. The steering that 1.5.0 added
+// (ASUP:77-85) is therefore always there. An agent that gives no parseable version is not refused, as in T3.
+var minVersion = [3]int{1, 5, 1}
+
+func versionRefused(version string) error {
+	m := versionPattern.FindStringSubmatch(strings.TrimSpace(version))
+	if m == nil {
+		return nil
+	}
+	var v [3]int
+	for i := range v {
+		v[i], _ = strconv.Atoi(m[i+1])
+	}
+	if slices.Compare(v[:], minVersion[:]) < 0 {
+		return fmt.Errorf("agy %s only serves allowlisted editors, not Dyna; use 1.5.1 or newer", version)
+	}
+	return nil
+}
+
 // ensure runs a live process with the conversation open on it, starting one if the last has gone.
 func (h *Harness) ensure(ctx context.Context) error {
 	h.starting.Lock()
@@ -392,7 +417,7 @@ func syncToken(accountDir, geminiDir string) error {
 
 func (h *Harness) spawn(ctx context.Context) (*process, error) {
 	allowed := allowedMCPServers(h.cfg.MCPServers)
-	policy, err := writeAccountConfig(h.cfg.GeminiDir, allowed)
+	policy, err := writeAccountConfig(h.cfg.GeminiDir, allowed, h.cfg.LegacyBox)
 	if err != nil {
 		return nil, err
 	}
@@ -414,7 +439,12 @@ func (h *Harness) spawn(ctx context.Context) (*process, error) {
 			return cmd
 		},
 	}
-	client, err := adapter.Launch(ctx, h.handler())
+	var client *acp.Process
+	if h.cfg.LegacyBox {
+		client, err = adapter.LaunchLegacyBox(ctx, h.handler(), versionRefused)
+	} else {
+		client, err = adapter.Launch(ctx, h.handler())
+	}
 	if err != nil {
 		return nil, err
 	}

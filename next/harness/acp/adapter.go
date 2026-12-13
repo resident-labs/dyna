@@ -103,6 +103,17 @@ func servers(list []MCPServer) ([]map[string]any, error) {
 // Launch verifies the policy before exec and again after initialize. Only
 // then may the provider authenticate or open a new or authorized session.
 func (a Adapter) Launch(ctx context.Context, handler Handler) (*Process, error) {
+	return a.launch(ctx, handler, nil)
+}
+
+// LaunchLegacyBox keeps the pre-migration in-box CLI's version rule. It may
+// update its own settings after launch. Remove this entry point with that
+// caller; provider runtimes must always use Launch.
+func (a Adapter) LaunchLegacyBox(ctx context.Context, handler Handler, checkVersion func(string) error) (*Process, error) {
+	return a.launch(ctx, handler, checkVersion)
+}
+
+func (a Adapter) launch(ctx context.Context, handler Handler, legacyVersion func(string) error) (*Process, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -137,6 +148,16 @@ func (a Adapter) Launch(ctx context.Context, handler Handler) (*Process, error) 
 		}
 		return nil, errors.New("ACP initialization failed")
 	}
+	p.Servers = wire
+	if init.Caps != nil {
+		p.Capabilities = *init.Caps
+	}
+	if legacyVersion != nil {
+		if err := legacyVersion(init.Info.Version); err != nil {
+			return nil, errors.Join(err, p.Kill())
+		}
+		return p, nil
+	}
 	if init.Version != 1 || init.Info.Name != a.Agent || init.Info.Version != a.Version || init.Caps == nil {
 		p.Kill()
 		return nil, fmt.Errorf("unsupported ACP agent: expected %s %s (protocol 1)", a.Agent, a.Version)
@@ -145,7 +166,6 @@ func (a Adapter) Launch(ctx context.Context, handler Handler) (*Process, error) 
 		p.Kill()
 		return nil, err
 	}
-	p.Servers, p.Capabilities = wire, *init.Caps
 	// A long-lived agent may reload its files. Do not dispatch another call
 	// (including a prompt, resume or compaction) after the policy disappears.
 	p.Client.beforeCall = func() error {

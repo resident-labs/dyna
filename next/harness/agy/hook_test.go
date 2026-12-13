@@ -140,7 +140,7 @@ func TestWriteAccountConfig(t *testing.T) {
 	}
 
 	binary, _ := os.Executable()
-	if _, err := writeAccountConfig(dir, []string{"dyna", "github"}); err != nil {
+	if _, err := writeAccountConfig(dir, []string{"dyna", "github"}, false); err != nil {
 		t.Fatal(err)
 	}
 
@@ -235,7 +235,7 @@ func TestWriteAccountConfigConcurrent(t *testing.T) {
 			if n%2 == 0 {
 				servers = append(servers, "github")
 			}
-			if _, err := writeAccountConfig(dir, servers); err != nil {
+			if _, err := writeAccountConfig(dir, servers, false); err != nil {
 				errs <- err
 			}
 		}(i)
@@ -408,7 +408,7 @@ func TestLegacyWebIsExplicitAndFailsClosedWithoutPolicy(t *testing.T) {
 func TestPromptCannotOutlivePolicy(t *testing.T) {
 	for _, rel := range []string{"config/hooks.json", "config/skills.json", "antigravity-acp/settings.json"} {
 		t.Run(rel, func(t *testing.T) {
-			h, r, c := open(t, nil, nil)
+			h, r, c := open(t, nil, func(c *Config) { c.LegacyBox = false })
 			if err := os.Remove(filepath.Join(c.GeminiDir, rel)); err != nil {
 				t.Fatal(err)
 			}
@@ -427,7 +427,30 @@ func TestRejectAmbientConfig(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "config", "mcp.json"), []byte("{}"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := writeAccountConfig(dir, []string{"dyna"}); err == nil {
+	if _, err := writeAccountConfig(dir, []string{"dyna"}, false); err == nil {
 		t.Fatal("ambient config allowed")
+	}
+}
+
+func TestLegacyBoxStillAcceptsItsInstalledCLIAndWritableSettings(t *testing.T) {
+	state := t.TempDir()
+	if err := os.Mkdir(filepath.Join(state, "config"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(state, "config", "existing.json"), []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	h, _, _ := open(t, map[string]string{"FAKE_AGY_VERSION": "agy_acp_server_1.5.18"}, func(c *Config) { c.GeminiDir = state; c.LegacyBox = true })
+	path := filepath.Join(state, "antigravity-acp", "settings.json")
+	settings, err := os.ReadFile(path)
+	if err != nil || !bytes.Contains(settings, []byte(`"allowNonWorkspaceAccess": true`)) {
+		t.Fatal(string(settings), err)
+	}
+	// An older CLI can persist its own model/auth settings after launch.
+	if err := os.WriteFile(path, []byte(`{"auth":{"type":"oauth-personal"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if res := start(t, h, "t", input(1, "say hi")); res.Final != "hi" {
+		t.Fatal(res)
 	}
 }

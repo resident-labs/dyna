@@ -314,6 +314,20 @@ func TestSteerSendsSecondPrompt(t *testing.T) {
 	}
 }
 
+func TestLegacyBoxVersionBelow151IsRefused(t *testing.T) {
+	t.Setenv(fakeagent.EnvVar, "1")
+	t.Setenv("FAKE_AGY_VERSION", "agy_acp_server_1.4.5")
+	exe, _ := os.Executable()
+	if _, err := Open(context.Background(), Config{Binary: exe, GeminiDir: t.TempDir(), Dir: t.TempDir(), SessionDir: t.TempDir(), LegacyBox: true, MCPServers: []MCPServer{{Name: "dyna", URL: "http://127.0.0.1:7781/"}}}); err == nil || !strings.Contains(err.Error(), "1.5.1") {
+		t.Fatalf("err = %v", err)
+	}
+	for v, refused := range map[string]bool{"1.5.0": true, "v1.5.1": false, "1.6.0-beta": false, "agy_acp_server_1.5.18": false, "": false, "weird": false} {
+		if (versionRefused(v) != nil) != refused {
+			t.Errorf("%q refused = %v", v, !refused)
+		}
+	}
+}
+
 func TestUnverifiedAgyVersionsCannotAuthenticate(t *testing.T) {
 	for _, version := range []string{"agy_acp_server_1.4.5", "weird", "1.5.26-beta", "1.5.27"} {
 		t.Run(version, func(t *testing.T) {

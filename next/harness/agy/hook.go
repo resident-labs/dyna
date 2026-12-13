@@ -211,8 +211,8 @@ func RunHook(in io.Reader, out io.Writer, allowedServersEnv string) {
 }
 
 // writeAccountConfig returns the exact policy bytes that the ACP launcher
-// must find before and after initialize. The token is never part of this set.
-func writeAccountConfig(geminiDir string, allowedServers []string) (map[string][]byte, error) {
+// checks before launch. The token is never part of this set.
+func writeAccountConfig(geminiDir string, allowedServers []string, legacyBox bool) (map[string][]byte, error) {
 	binary, err := os.Executable()
 	if err != nil {
 		return nil, err
@@ -227,13 +227,15 @@ func writeAccountConfig(geminiDir string, allowedServers []string) (map[string][
 			return nil, fmt.Errorf("invalid agy private directory: %s", filepath.Base(dir))
 		}
 	}
-	entries, err := os.ReadDir(configDir)
-	if err != nil {
-		return nil, err
-	}
-	for _, entry := range entries {
-		if name := entry.Name(); name != "hooks.json" && name != "skills.json" && !strings.HasPrefix(name, ".dyna-config-") {
-			return nil, fmt.Errorf("agy has unexpected configuration in its private config directory")
+	if !legacyBox {
+		entries, err := os.ReadDir(configDir)
+		if err != nil {
+			return nil, err
+		}
+		for _, entry := range entries {
+			if name := entry.Name(); name != "hooks.json" && name != "skills.json" && !strings.HasPrefix(name, ".dyna-config-") {
+				return nil, fmt.Errorf("agy has unexpected configuration in its private config directory")
+			}
 		}
 	}
 	hooks := map[string]any{
@@ -261,7 +263,7 @@ func writeAccountConfig(geminiDir string, allowedServers []string) (map[string][
 	settings := map[string]any{
 		"agentMode":               "",
 		"toolPermission":          "strict",
-		"allowNonWorkspaceAccess": false,
+		"allowNonWorkspaceAccess": legacyBox,
 		"disableSlashCommands":    true,
 		"permissions": map[string]any{
 			"deny": []string{
