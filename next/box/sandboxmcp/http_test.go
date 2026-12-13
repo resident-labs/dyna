@@ -68,7 +68,7 @@ func newTestServer(t *testing.T) (string, *shell.Server, *Server) {
 		Running: func(contract.ShellJobRunningRequest) error { return nil },
 	})
 	t.Cleanup(jobs.Close)
-	return dir, jobs, New(compute.New(jobs).Bind(contract.ToolScope{Dir: dir}), func() contract.TurnID { return "turn_a" })
+	return dir, jobs, New(compute.New(jobs).Bind(contract.ToolScope{Dir: dir}), func() contract.TurnID { return "turn_a" }, nil)
 }
 
 func TestInitializeAndToolsListWithinAgyLimit(t *testing.T) {
@@ -344,7 +344,7 @@ func TestInvalidToolInputHints(t *testing.T) {
 // Each MCP call reaches the executor as the model's own call with an ID of its own, which a command it runs carries.
 func TestEachCallHasItsOwnID(t *testing.T) {
 	var calls []contract.ToolRequest
-	srv := New(recordCalls(func(req contract.ToolRequest) { calls = append(calls, req) }), func() contract.TurnID { return "turn_a" })
+	srv := New(recordCalls(func(req contract.ToolRequest) { calls = append(calls, req) }), func() contract.TurnID { return "turn_a" }, nil)
 	callTool(t, srv, "read", map[string]any{"path": "a.txt"})
 	callTool(t, srv, "read", map[string]any{"path": "a.txt"})
 	if len(calls) != 2 || calls[0].Call == "" || calls[0].Root != calls[0].Call || calls[1].Call == calls[0].Call || calls[0].Turn != "turn_a" {
@@ -357,4 +357,26 @@ type recordCalls func(contract.ToolRequest)
 func (r recordCalls) Call(_ context.Context, req contract.ToolRequest) contract.ToolResult {
 	r(req)
 	return contract.ToolResult{Content: []contract.ToolContent{{Type: "text", Text: "ok"}}}
+}
+
+// An agent's server declares only the tools its grant names, says so, and runs no other: a call of another never reaches
+// its dispatcher.
+func TestAnAgentsServerDeclaresItsGrant(t *testing.T) {
+	var calls []contract.ToolRequest
+	srv := New(recordCalls(func(req contract.ToolRequest) { calls = append(calls, req) }), func() contract.TurnID { return "turn_a" }, contract.AgentReadOnlyTools)
+	for _, tool := range []string{"write", "bash", "post"} {
+		if out := callTool(t, srv, tool, map[string]any{}); !out.IsError || out.Content[0].Text != "Unknown tool. Valid tools: read, grep, find, ls" {
+			t.Fatalf("%s: %+v", tool, out)
+		}
+	}
+	if len(calls) != 0 {
+		t.Fatalf("ungranted calls reached the dispatcher: %+v", calls)
+	}
+	var names []string
+	for _, tool := range srv.Tools() {
+		names = append(names, tool.Name)
+	}
+	if !slices.Equal(names, contract.AgentReadOnlyTools) {
+		t.Fatalf("declared %v", names)
+	}
 }

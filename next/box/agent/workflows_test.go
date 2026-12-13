@@ -250,7 +250,7 @@ func newWorkflowBox(t *testing.T, model *pigtest.Model, engine workflowEngine, w
 	agents := NewAgents(ctx, AgentsConfig{
 		Engine: discardAgentEngine{}, Transcript: NewTranscript(&transcriptEngine{}, sessions), Sessions: sessions, Slots: 4,
 		Open: func(ctx context.Context, turn contract.AgentTurn, dir string, toolCall func()) (agentSession, error) {
-			shell, err := client.agentShell(ctx, turn, box.sockets, filepath.Join(agentDir, "build-lock"))
+			shell, err := client.agentShell(ctx, turn.ID, box.sockets, filepath.Join(agentDir, "build-lock"))
 			if err != nil {
 				return nil, err
 			}

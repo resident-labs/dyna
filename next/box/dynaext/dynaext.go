@@ -24,9 +24,12 @@ import (
 	"github.com/resident-labs/dyna/harness/pig"
 )
 
-// Config is what the tools reach.
+// Config is what the tools reach. Workspace takes only Tools, ToolNames, Turn and Worker: an agent's requests show no images
+// of its inputs.
 type Config struct {
-	Tools compute.Dispatcher // runs read, write, edit, bash and job in the session's or worker's folder
+	Tools compute.Dispatcher // runs the workspace tools in the session's or worker's folder
+	// ToolNames are the workspace tools to declare, such as an agent's AgentTools; nil declares a session's own.
+	ToolNames []string
 	// Turn is the engine turn the session runs now. Nil makes each run of the agent a turn of its own, as a workflow
 	// worker's step is.
 	Turn       func() contract.TurnID
@@ -48,24 +51,11 @@ func Extension(c Config) extension.InlineExtension {
 		if !hasPost || !hasVisual {
 			return errors.New("the dyna server declares no post or visual tool")
 		}
-		// roots maps each call of the turn to the call the model made, which a nested call's post is linked to.
-		roots := &callRoots{roots: map[string]string{}}
+		api.OnContext(imageContext(c.ReadImage))
+		turn, roots := wire(api, c)
 		// used holds the tools called since the session started or last compacted, nested calls of a script included.
 		var usedMu sync.Mutex
 		used := map[string]bool{}
-		api.OnContext(imageContext(c.ReadImage))
-		api.OnTurnStart(func(context.Context, extension.TurnStartEvent) error { roots.clear(); return nil })
-		turn := c.Turn
-		if turn == nil {
-			var run atomic.Value
-			run.Store(newRun())
-			turn = func() contract.TurnID { return run.Load().(contract.TurnID) }
-			// PiG's turn_start is each model request; agent_start owns the whole input run.
-			api.OnAgentStart(func(context.Context, extension.AgentStartEvent) error {
-				run.Store(newRun())
-				return nil
-			})
-		}
 		api.OnToolCall(func(_ context.Context, e extension.ToolCallEvent) (extension.ToolCallEventResult, error) {
 			call := e.(extension.CustomToolCallEvent)
 			root := roots.link(call.ToolCallID, call.ParentToolCallID)
@@ -92,10 +82,6 @@ func Extension(c Config) extension.InlineExtension {
 			clear(used)
 			return extension.SessionBeforeCompactResult{}, nil
 		})
-
-		// What a server other than dyna returns is outside text: github's as itself, any other by its name. Its author is each
-		// item's own and unknown here.
-		api.OnToolResult(outsideResult)
 		postDefinition, err := postTool(c, post, roots)
 		if err != nil {
 			return err
@@ -109,20 +95,62 @@ func Extension(c Config) extension.InlineExtension {
 			interrupts = NewInterrupts()
 		}
 		api.RegisterTool(codemodeTool(interrupts, api.GetSettings))
-		// A batch's calls run in parallel, and an edit can depend on the text an earlier write or edit of the batch left, so
-		// those run in call order, as PiG's own file tools do.
-		order := &callOrder{}
-		for _, definition := range compute.Tools(c.Worker) {
-			if definition.Name == "write" || definition.Name == "edit" {
-				definition.ReserveCallOrder = order.reserve
-			}
-			definition.Execute = workspaceCall(c.Tools, definition.Name, turn, roots)
-			api.RegisterTool(definition)
-		}
+		registerWorkspace(api, c, turn, roots)
 		api.RegisterTool(postDefinition)
 		api.RegisterTool(visualDefinition)
 		return nil
 	}}
+}
+
+// Workspace returns the extension of an agent's workspace tools alone: those c.ToolNames names, run through c.Tools. It
+// reaches no dyna server and adds no codemode, post or visual.
+func Workspace(c Config) extension.InlineExtension {
+	return extension.NamedInlineExtension{Name: "workspace", Factory: func(api extension.API) error {
+		turn, roots := wire(api, c)
+		registerWorkspace(api, c, turn, roots)
+		return nil
+	}}
+}
+
+// wire hooks what every workspace call needs: the turn it runs in, the model's call it is under, and outside marking of what
+// another server returns. It returns the turn and the calls' roots.
+func wire(api extension.API, c Config) (func() contract.TurnID, *callRoots) {
+	// roots maps each call of the turn to the call the model made, which a nested call's post is linked to.
+	roots := &callRoots{roots: map[string]string{}}
+	api.OnTurnStart(func(context.Context, extension.TurnStartEvent) error { roots.clear(); return nil })
+	turn := c.Turn
+	if turn == nil {
+		var run atomic.Value
+		run.Store(newRun())
+		turn = func() contract.TurnID { return run.Load().(contract.TurnID) }
+		// PiG's turn_start is each model request; agent_start owns the whole input run.
+		api.OnAgentStart(func(context.Context, extension.AgentStartEvent) error {
+			run.Store(newRun())
+			return nil
+		})
+	}
+	api.OnToolCall(func(_ context.Context, e extension.ToolCallEvent) (extension.ToolCallEventResult, error) {
+		call := e.(extension.CustomToolCallEvent)
+		roots.link(call.ToolCallID, call.ParentToolCallID)
+		return extension.ToolCallEventResult{}, nil
+	})
+	// What a server other than dyna returns is outside text: github's as itself, any other by its name. Its author is each
+	// item's own and unknown here.
+	api.OnToolResult(outsideResult)
+	return turn, roots
+}
+
+// registerWorkspace declares the workspace tools c.ToolNames names. A batch's calls run in parallel, and an edit can depend
+// on the text an earlier write or edit of the batch left, so those run in call order, as PiG's own file tools do.
+func registerWorkspace(api extension.API, c Config, turn func() contract.TurnID, roots *callRoots) {
+	order := &callOrder{}
+	for _, definition := range compute.Tools(c.Worker, c.ToolNames) {
+		if definition.Name == "write" || definition.Name == "edit" {
+			definition.ReserveCallOrder = order.reserve
+		}
+		definition.Execute = workspaceCall(c.Tools, definition.Name, turn, roots)
+		api.RegisterTool(definition)
+	}
 }
 
 // newRun names one run of an agent that runs no engine turn.

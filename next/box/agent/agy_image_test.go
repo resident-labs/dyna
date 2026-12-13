@@ -56,7 +56,7 @@ func TestAgySandboxImage(t *testing.T) {
 			case "refused":
 				t.Setenv("FAKE_AGY_IMAGE_ERROR", "1")
 			}
-			sandbox := sandboxmcp.New(compute.New(nil).Bind(contract.ToolScope{Dir: dir}), func() contract.TurnID { return "" })
+			sandbox := sandboxmcp.New(compute.New(nil).Bind(contract.ToolScope{Dir: dir}), func() contract.TurnID { return "" }, nil)
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Header.Get("X-Dyna-Conversation") != "scoped" {
 					http.Error(w, "missing conversation scope", http.StatusForbidden)
