@@ -71,7 +71,7 @@ func fixture(t *testing.T, mode string) Adapter {
 	}
 	return Adapter{Agent: "test-agent", Version: "1", Protocol: 1,
 		Policy:  map[string][]byte{path: data},
-		Servers: []MCPServer{{Name: "dyna", URL: "http://127.0.0.1:4444/", Headers: map[string]string{"X-Dyna": "scope"}}},
+		Servers: []MCPServer{{Name: "dyna", URL: "http://127.0.0.1:4444/", Headers: map[string]string{"X-Dyna-Conversation": "scope"}}},
 		Command: func(tmp string) *exec.Cmd {
 			cmd := exec.Command(exe, "-test.run=^TestACPScript$")
 			cmd.Dir = dir
@@ -96,11 +96,17 @@ func TestNoExecWithoutPinnedAgentPolicyAndScopedTransport(t *testing.T) {
 			}
 		},
 		"no transport": func(a *Adapter) { a.Servers = nil },
-		"unsafe MCP":   func(a *Adapter) { a.Servers[0].Name = "foo) *"; a.Servers[0].Headers["X-Dyna-Conversation"] = "scope" },
-		"unscoped MCP": func(a *Adapter) { a.Servers[0].Name = "other" },
-		"duplicate":    func(a *Adapter) { a.Servers = append(a.Servers, a.Servers[0]) },
-		"off-host":     func(a *Adapter) { a.Servers[0].URL = "http://example.invalid:1234" },
-		"unscoped":     func(a *Adapter) { a.Servers[0].URL = "http://127.0.0.1/" },
+		"unsafe MCP":   func(a *Adapter) { a.Servers[0].Name = "foo) *" },
+		"unscoped MCP": func(a *Adapter) { a.Servers[0].Headers = nil },
+		"foreign scope": func(a *Adapter) {
+			a.Servers = append(a.Servers, MCPServer{Name: "github", URL: a.Servers[0].URL, Headers: map[string]string{"X-Dyna-Conversation": "other"}})
+		},
+		"foreign port": func(a *Adapter) {
+			a.Servers = append(a.Servers, MCPServer{Name: "my_fixture", URL: "http://127.0.0.1:4445/", Headers: a.Servers[0].Headers})
+		},
+		"duplicate": func(a *Adapter) { a.Servers = append(a.Servers, a.Servers[0]) },
+		"off-host":  func(a *Adapter) { a.Servers[0].URL = "http://example.invalid:1234" },
+		"unscoped":  func(a *Adapter) { a.Servers[0].URL = "http://127.0.0.1/" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			a := fixture(t, "ok")
