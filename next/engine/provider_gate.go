@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"slices"
 	"sync"
@@ -38,33 +39,89 @@ type accountCatalog struct {
 // catalog moves, which needs no effect within seconds; a credential the cache has never seen makes it read again.
 const modelsTTL = 15 * time.Second
 
-// catalog reads the accounts, with their rooms, from the store on every call, and the credentials' models from the proxy at
-// most once per modelsTTL.
+// errCatalogLoading refuses an admission while the credentials' models were never read since the engine started; the read
+// runs in the background and wakes the sessions that wait with work when it ends.
+var errCatalogLoading = errors.New("the accounts' models are being read")
+
+// catalog is the accounts, read from the store, and the providers that serve each model. Models older than modelsTTL, or a
+// credential they lack, are read again from the proxy first.
 func (a *AccountActions) catalog(ctx context.Context) (accountCatalog, error) {
 	bindings, err := a.service.store.Accounts(ctx)
 	if err != nil {
 		return accountCatalog{}, err
 	}
+	if a.modelsStale(bindings) {
+		if err := a.loadModels(ctx); err != nil {
+			return accountCatalog{}, err
+		}
+	}
+	return a.serving(bindings), nil
+}
+
+// cachedCatalog is catalog without reading the proxy, for a caller that holds the profile lock: stale models are read again
+// in the background, and none read yet refuse with errCatalogLoading.
+func (a *AccountActions) cachedCatalog(ctx context.Context) (accountCatalog, error) {
+	bindings, err := a.service.store.Accounts(ctx)
+	if err != nil {
+		return accountCatalog{}, err
+	}
+	if a.modelsStale(bindings) && a.loading.CompareAndSwap(false, true) {
+		go func() {
+			defer a.loading.Store(false)
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			defer cancel()
+			a.modelsMu.Lock()
+			cold := a.models == nil
+			a.modelsMu.Unlock()
+			if err := a.loadModels(ctx); err != nil {
+				log.Printf("accounts: read the credentials' models: %v", err)
+			} else if cold {
+				if err := a.service.store.WakeWaitingSessions(ctx); err != nil {
+					log.Printf("accounts: wake the sessions waiting for the models: %v", err)
+				}
+			}
+		}()
+	}
+	a.modelsMu.Lock()
+	cold := a.models == nil
+	a.modelsMu.Unlock()
+	if cold {
+		return accountCatalog{}, errCatalogLoading
+	}
+	return a.serving(bindings), nil
+}
+
+func (a *AccountActions) modelsStale(bindings []private.AccountBinding) bool {
 	a.modelsMu.Lock()
 	defer a.modelsMu.Unlock()
-	stale := a.models == nil || time.Since(a.modelsAt) >= modelsTTL || slices.ContainsFunc(bindings, func(b private.AccountBinding) bool {
+	return a.models == nil || time.Since(a.modelsAt) >= modelsTTL || slices.ContainsFunc(bindings, func(b private.AccountBinding) bool {
 		_, ok := a.models[b.ProxyID]
 		return !ok
 	})
-	if stale {
-		if a.credentials == nil {
-			return accountCatalog{}, errors.New("the model proxy is not available")
-		}
-		credentials, err := a.credentials(ctx)
-		if err != nil {
-			return accountCatalog{}, err
-		}
-		a.models = make(map[string][]string, len(credentials))
-		for _, credential := range credentials {
-			a.models[credential.ID] = credential.Models
-		}
-		a.modelsAt = time.Now()
+}
+
+func (a *AccountActions) loadModels(ctx context.Context) error {
+	if a.credentials == nil {
+		return errors.New("the model proxy is not available")
 	}
+	credentials, err := a.credentials(ctx)
+	if err != nil {
+		return err
+	}
+	models := make(map[string][]string, len(credentials))
+	for _, credential := range credentials {
+		models[credential.ID] = credential.Models
+	}
+	a.modelsMu.Lock()
+	a.models, a.modelsAt = models, time.Now()
+	a.modelsMu.Unlock()
+	return nil
+}
+
+// serving joins the accounts to the models their credentials list.
+func (a *AccountActions) serving(bindings []private.AccountBinding) accountCatalog {
+	a.modelsMu.Lock()
+	defer a.modelsMu.Unlock()
 	catalog := accountCatalog{bindings: bindings, serving: map[string][]contract.AccountProvider{}}
 	for _, binding := range bindings {
 		for _, id := range a.models[binding.ProxyID] {
@@ -73,7 +130,7 @@ func (a *AccountActions) catalog(ctx context.Context) (accountCatalog, error) {
 			}
 		}
 	}
-	return catalog, nil
+	return catalog
 }
 
 // namedProvider is the account provider the profiles name for a model, read when a model needs it.
@@ -97,7 +154,7 @@ type resolution struct {
 // resolve settles which provider serves model for a session in room with pin. A model that no governed provider serves
 // resolves as it always did. Where a governed provider is among several that serve it, the profiles' accountProvider
 // decides, and without one the model is held: Dyna never picks between them.
-func (a *AccountActions) resolve(ctx context.Context, snapshot store.ProviderActivations, room contract.RoomID, pin contract.AccountID, id string, harness contract.Harness, named func(string) contract.AccountProvider) (resolution, error) {
+func (a *AccountActions) resolve(ctx context.Context, read func(context.Context) (accountCatalog, error), snapshot store.ProviderActivations, room contract.RoomID, pin contract.AccountID, id string, harness contract.Harness, named func(string) contract.AccountProvider) (resolution, error) {
 	if harness == contract.HarnessAgy {
 		row, ok := snapshot.Providers[contract.ProviderAgy]
 		return resolution{provider: contract.ProviderAgy, governed: ok, row: row}, nil
@@ -105,7 +162,7 @@ func (a *AccountActions) resolve(ctx context.Context, snapshot store.ProviderAct
 	if len(snapshot.Providers) == 0 {
 		return resolution{}, nil
 	}
-	catalog, err := a.catalog(ctx)
+	catalog, err := read(ctx)
 	if err != nil {
 		return resolution{}, err
 	}
@@ -148,31 +205,22 @@ func sessionHold(catalog accountCatalog, account private.AccountBinding, room co
 	return ""
 }
 
-// AdmitTarget is the model a conversation's new work would run: the profile it resolved from, the effective model, the
+// admitTarget is the model a conversation's new work would run: the profile it resolved from, the effective model, the
 // profile's harness, and the account provider the profiles name for the model, if any.
-type AdmitTarget struct {
+type admitTarget struct {
 	Profile         contract.ProfileName
 	Model           contract.ModelChoice
 	Harness         contract.Harness
 	AccountProvider contract.AccountProvider
 }
 
-// Admit decides whether new work of a session's conversation on profile may start, and on which activation: the main
-// conversation passes the session's profile, an agent its own. It reads the profile registry; AdmitModel is the same
-// decision for a caller that holds the registry's lock and resolved the target itself.
-func (a *AccountActions) Admit(ctx context.Context, session store.Session, profile contract.ProfileName) (store.Admission, error) {
-	choice, _, err := a.service.profiles.Model(profile)
-	if err != nil {
-		return store.Admission{}, err
-	}
-	return a.AdmitModel(ctx, session, AdmitTarget{Profile: profile, Model: choice, Harness: a.service.profiles.Harness(profile), AccountProvider: a.service.profiles.ModelProvider(choice.ID)})
-}
-
-// AdmitModel decides whether new work on target may start for session. A provider whose switch is under way, a room the
-// active account does not serve, an owner's choice of another account and a model two providers serve with none named
-// hold the work. The caller records the admission with the work and checks it with store.CheckAdmission in the same
-// transaction. It never takes the profile registry's lock.
-func (a *AccountActions) AdmitModel(ctx context.Context, session store.Session, target AdmitTarget) (store.Admission, error) {
+// admitModel decides whether new work of a session's conversation on target may start, and on which activation: the main
+// conversation's target is the session's profile, an agent's its own, resolved from one snapshot of the profile registry. A
+// provider whose switch is under way, a room the active account does not serve, an owner's choice of another account and a
+// model two providers serve with none named hold the work. The caller records the admission with the work and checks it with
+// store.CheckAdmission in the same transaction. It takes no profile lock and reads nothing but the store, so a caller may
+// hold the registry's lock; errCatalogLoading says to try again once the engine has read the accounts' models.
+func (a *AccountActions) admitModel(ctx context.Context, session store.Session, target admitTarget) (store.Admission, error) {
 	snapshot, err := a.service.store.ProviderActivations(ctx)
 	if err != nil {
 		return store.Admission{}, err
@@ -182,7 +230,7 @@ func (a *AccountActions) AdmitModel(ctx context.Context, session store.Session, 
 	if err != nil {
 		return admission, err
 	}
-	r, err := a.resolve(ctx, snapshot, session.Room, pin, target.Model.ID, target.Harness, func(string) contract.AccountProvider { return target.AccountProvider })
+	r, err := a.resolve(ctx, a.cachedCatalog, snapshot, session.Room, pin, target.Model.ID, target.Harness, func(string) contract.AccountProvider { return target.AccountProvider })
 	if err != nil {
 		return admission, err
 	}
@@ -214,7 +262,7 @@ func (a *AccountActions) ModelPolicy(session store.Session, bound *private.Activ
 			// A choice that cannot be read is Automatic: it must never fail the turn.
 			pin = ""
 		}
-		r, err := a.resolve(ctx, snapshot, session.Room, pin, id, contract.HarnessPig, a.namedProvider)
+		r, err := a.resolve(ctx, a.catalog, snapshot, session.Room, pin, id, contract.HarnessPig, a.namedProvider)
 		if err != nil {
 			return model.Grant{}, unavailableRoute()
 		}
@@ -312,6 +360,29 @@ func (a *AccountActions) countIDs(ctx context.Context, ids []string) (context.Co
 	return flight, done, nil
 }
 
+// ConversationModel is the model route of a runtime conversation, which the engine bound to generation and activation when it
+// opened the conversation's stream: it serves only the binding's effective model, only while the binding is still the
+// session's, and only on that activation's account. turn is the active turn a call acts for, none for a handoff's summary.
+func (a *AccountActions) ConversationModel(proxy *model.Proxy, session contract.SessionID, generation string, activation private.Activation, turn contract.TurnID) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		current, err := a.service.store.Session(r.Context(), session)
+		if err != nil {
+			http.Error(w, "session unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		bound, err := a.service.store.SessionConversation(r.Context(), session)
+		if err != nil || bound.Generation != generation || bound.Activation != activation {
+			http.Error(w, "this conversation is no longer the session's", http.StatusConflict)
+			return
+		}
+		proxy.Handler(string(session), []string{bound.Model.ID}, a.ModelPolicy(current, &activation), nil, func(ctx context.Context) error {
+			// Recorded beyond the request's lifetime, as the box route records it.
+			go a.service.store.MarkTurnModelSent(context.WithoutCancel(ctx), session, turn, time.Now())
+			return nil
+		}).ServeHTTP(w, r)
+	})
+}
+
 // LocalPolicy is the owner's own route's: no room, no choice, no binding. A governed provider's model goes to its active
 // account only while it is active, and its requests count among the ones a switch waits for.
 func (a *AccountActions) LocalPolicy() model.Policy {
@@ -320,7 +391,7 @@ func (a *AccountActions) LocalPolicy() model.Policy {
 		if err != nil {
 			return model.Grant{}, unavailableRoute()
 		}
-		r, err := a.resolve(ctx, snapshot, "", "", id, contract.HarnessPig, a.namedProvider)
+		r, err := a.resolve(ctx, a.catalog, snapshot, "", "", id, contract.HarnessPig, a.namedProvider)
 		if err != nil {
 			return model.Grant{}, unavailableRoute()
 		}
