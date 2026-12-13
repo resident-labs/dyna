@@ -139,11 +139,9 @@ const (
 	streamDeliveryReadFailed   streamStopReason = "delivery_read_failed"
 	streamDeliveryRenderFailed streamStopReason = "delivery_render_failed"
 	streamFrameFailed          streamStopReason = "frame_failed"
-	streamProfileFailed        streamStopReason = "profile_failed"
 	streamSectionsReadFailed   streamStopReason = "sections_read_failed"
 	streamSnapshotFailed       streamStopReason = "snapshot_failed"
 	streamSectionsSaveFailed   streamStopReason = "sections_save_failed"
-	streamModelSaveFailed      streamStopReason = "model_save_failed"
 	streamStopReadFailed       streamStopReason = "stop_read_failed"
 	streamWorkflowReadFailed   streamStopReason = "workflow_read_failed"
 )
@@ -357,13 +355,11 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 					update = "handoff-" + strconv.FormatInt(fence, 10)
 				}
 			}
-			dispatch := s.store.Dispatch
 			if update != "" {
 				if err := s.applyUpdate(ctx, session, update); err != nil {
 					reason, cause = streamAdmissionFailed, err
 					return
 				}
-				dispatch = s.store.DispatchStale
 			}
 			if crew {
 				run, err := s.store.SessionWorkflow(ctx, session.ID)
@@ -415,7 +411,7 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 				reason, cause = streamEventFailed, err
 				return
 			}
-			turn, deliveries, profile, err := dispatch(ctx, session.ID, contract.TurnID(turnID), started, replay)
+			turn, deliveries, conversation, err := s.dispatchConversation(ctx, session.ID, contract.TurnID(turnID), started, replay, update != "")
 			if err != nil {
 				reason, cause = streamDispatchFailed, err
 				return
@@ -432,6 +428,10 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 			var start []contract.TurnInput
 			var steer []contract.TurnSteer
 			for _, delivery := range deliveries {
+				if delivery.Consumed {
+					start = append(start, contract.TurnInput{Delivery: delivery.Seq, Surface: delivery.Surface, Reply: delivery.Reply, Text: "[Dyna] The earlier conversation received this input. Check its result before continuing unfinished work."})
+					continue
+				}
 				event, err := s.store.Event(ctx, int64(delivery.Seq))
 				if err != nil {
 					reason, cause = streamDeliveryReadFailed, err
@@ -472,21 +472,14 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 			}
 			if len(start) != 0 {
 				message := contract.TurnStart{Turn: turn, Inputs: start}
-				// A replay during a harness handoff must not apply the next turn's profile.
-				if profile != "" {
-					model, _, err := s.profiles.Model(profile)
-					if err != nil {
-						reason, cause = streamProfileFailed, err
-						return
-					}
-					if err = s.store.DispatchTurnModel(ctx, turn, model.ID); err != nil {
-						reason, cause = streamModelSaveFailed, err
-						return
-					}
-					message.Model = model
-					message.ModelInstructions = prompt.ModelInstructions(model)
-					message.CompactTokens = s.profiles.CompactionTokens(profile)
+				if conversation.Turn == turn {
+					message.Model = conversation.Model
+					message.ModelInstructions = prompt.ModelInstructions(conversation.Model)
+					message.CompactTokens = conversation.CompactTokens
 					message.TextOnlyModels = s.profiles.TextOnlyModels()
+					if conversation.Generation != "" {
+						message.Conversation = &conversation.ConversationStart
+					}
 				}
 				sections, saved, err := s.store.SavedTurnSections(ctx, turn)
 				if err != nil {

@@ -5,6 +5,7 @@ package agent
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -105,7 +106,8 @@ func Run(ctx context.Context) error {
 			}
 		}
 	}()
-	hello, err := client.Hello(ctx)
+	workspace := rand.Text()
+	hello, err := client.Hello(ctx, workspace)
 	if err != nil {
 		return err
 	}
@@ -304,6 +306,7 @@ func Run(ctx context.Context) error {
 		shims := filepath.Join(piDir, "build-lock")
 		sessionFiles := files
 		agents = NewAgents(ctx, AgentsConfig{
+			Workspace:  workspace,
 			Engine:     client,
 			Transcript: transcript,
 			Sessions:   sessions,
@@ -314,7 +317,7 @@ func Run(ctx context.Context) error {
 				models := Models(hello.TextOnlyModels...)
 				if turn.Run != "" {
 					// Each workflow agent keeps an account of its own, as a crew's workers do.
-					models = WorkerModels(agentKey(turn), hello.TextOnlyModels...)
+					models = WorkerModels(turn.Key(), hello.TextOnlyModels...)
 				}
 				shell, err := client.agentShell(ctx, turn, "/run/dyna/runs", shims)
 				if err != nil {
@@ -351,9 +354,6 @@ func Run(ctx context.Context) error {
 		workflows = NewWorkflows(WorkflowsConfig{Engine: client, Agents: agents, Workdir: workdir, Trees: "/box/work/.runs", Upload: upload, Builds: builds, Slots: hello.AgentSlots})
 		if len(hello.Repos) > 0 {
 			workflows.config.Branch = hello.Repos[0].Branch
-		}
-		for _, run := range hello.Workflows2 {
-			workflows.Start(ctx, run)
 		}
 	}
 	steps.Done("session start")
@@ -460,6 +460,12 @@ func Run(ctx context.Context) error {
 			return runner.Handle(ctx, message)
 		}, func(connected bool) {
 			if connected {
+				// The channel marks the workspace ready before a restored agent can dispatch.
+				if workflows != nil && channels.Load() == 0 {
+					for _, run := range hello.Workflows2 {
+						workflows.Start(ctx, run)
+					}
+				}
 				select {
 				case states <- struct{}{}:
 				default:

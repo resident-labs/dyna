@@ -1,0 +1,127 @@
+package store
+
+import (
+	"database/sql"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/contract/private"
+)
+
+func (r *handoffRig) hello(workspace string) {
+	r.t.Helper()
+	if err := r.s.NoteBoxHello(r.ctx, "b", contract.BoxHelloRequest{Conversations: true, Workspace: workspace}, contract.HarnessPig); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func (r *handoffRig) dispatch(turn contract.TurnID, binding ConversationBinding, replay bool) (Conversation, []FeedInput) {
+	r.t.Helper()
+	started := contract.Event{ID: contract.EventID("start" + string(turn)), Room: "r", Time: r.now, From: contract.Principal{Kind: contract.PrincipalEngine}, Body: contract.TurnStarted{}}
+	id, inputs, c, err := r.s.DispatchConversation(r.ctx, "s", turn, started, replay, false, func(contract.ProfileName) (ConversationBinding, error) { return binding, nil })
+	if err != nil || id != c.Turn || c.Generation == "" {
+		r.t.Fatalf("dispatch %s: id %s, conversation %+v, err %v", turn, id, c, err)
+	}
+	return c, inputs
+}
+
+func TestConversationReuseNeedsAnExactOwner(t *testing.T) {
+	r := newHandoffRig(t)
+	r.hello("workspace")
+	b := ConversationBinding{Model: contract.ModelChoice{Provider: contract.ModelProviderOpenAI, ID: "m"}, Harness: contract.HarnessPig, ToolPolicy: "tools", Activation: private.Activation{Provider: contract.ProviderOpenAI, Account: "a", Generation: 1}}
+	var previous Conversation
+	for i, change := range []struct {
+		name  string
+		apply func()
+		fresh bool
+	}{
+		{"first", func() {}, true},
+		{"effort", func() { b.Model.Thinking = contract.ThinkingHigh }, false},
+		{"compact", func() { b.CompactTokens = 42 }, false},
+		{"model", func() { b.Model.ID = "n" }, true},
+		{"return", func() { b.Model.ID = "m" }, true},
+		{"activation", func() { b.Activation.Generation = 3 }, true},
+		{"account", func() { b.Activation.Account = "b" }, true},
+		{"provider", func() { b.Model.Provider = contract.ModelProviderAnthropic }, true},
+		{"harness", func() { b.Harness = contract.HarnessAgy }, true},
+		{"policy", func() { b.ToolPolicy = "other" }, true},
+	} {
+		change.apply()
+		r.now = r.now.Add(time.Second)
+		r.owner(change.name)
+		c, _ := r.dispatch(contract.TurnID(change.name), b, false)
+		if (c.Generation != previous.Generation) != change.fresh || c.ConversationBinding != b || (c.Recovery != "") != (i != 0 && change.fresh) {
+			t.Fatalf("%s: previous %+v, next %+v", change.name, previous, c)
+		}
+		if change.fresh && c.Generation != change.name {
+			t.Fatalf("%s resumed %q", change.name, c.Generation)
+		}
+		stored, err := r.s.SessionConversation(r.ctx, "s")
+		if err != nil || stored != c {
+			t.Fatalf("recorded %+v, wanted %+v: %v", stored, c, err)
+		}
+		r.end(c.Turn, contract.TurnOutputRequest{Outcome: contract.TurnCompleted})
+		previous = c
+	}
+}
+
+func TestChangingConversationQueuesWorkAndFencesOldOperations(t *testing.T) {
+	r := newHandoffRig(t)
+	r.hello("first")
+	a := ConversationBinding{Model: contract.ModelChoice{ID: "old"}, Harness: contract.HarnessPig}
+	b := a
+	b.Model.ID = "next"
+	r.owner("old input")
+	c, old := r.dispatch("first", a, false)
+	if err := r.s.CheckConversation(r.ctx, "s", c.Turn, c.Generation, c.Workspace); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.s.CheckTurnDelivery(r.ctx, "s", c.Turn, old[0].Seq); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.s.CheckTurnDelivery(r.ctx, "s", "other", old[0].Seq); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("wrong turn accepted receipt: %v", err)
+	}
+	r.owner("new input")
+	if got, inputs := r.dispatch("ignored", b, false); got != c || len(inputs) != 0 {
+		t.Fatalf("steered during switch: %+v %+v", got, inputs)
+	}
+	if got, inputs := r.dispatch("replay", b, true); got != c || len(inputs) != 1 || inputs[0].Seq != old[0].Seq {
+		t.Fatalf("replay changed: %+v %+v", got, inputs)
+	}
+	r.hello("replacement")
+	if err := r.s.CheckConversation(r.ctx, "s", c.Turn, c.Generation, c.Workspace); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("old workspace allowed: %v", err)
+	}
+	r.end(c.Turn, contract.TurnOutputRequest{Outcome: contract.TurnCompleted})
+	r.now = r.now.Add(time.Second)
+	fresh, inputs := r.dispatch("second", b, false)
+	if len(inputs) != 1 || inputs[0].Seq == old[0].Seq || !strings.Contains(fresh.Recovery, "restarted") || !strings.Contains(fresh.Recovery, "Last turn: first") {
+		t.Fatalf("new dispatch %+v inputs %+v", fresh, inputs)
+	}
+	if err := r.s.CheckConversation(r.ctx, "s", c.Turn, fresh.Generation, fresh.Workspace); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("old turn allowed: %v", err)
+	}
+	if err := r.s.CheckConversation(r.ctx, "s", fresh.Turn, c.Generation, fresh.Workspace); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("old generation allowed: %v", err)
+	}
+	if got, _ := r.dispatch("replay", b, true); got != fresh {
+		t.Fatalf("replay lost recovery: %+v", got)
+	}
+	r.end(fresh.Turn, contract.TurnOutputRequest{Outcome: contract.TurnCompleted})
+	if err := r.s.CheckConversation(r.ctx, "s", fresh.Turn, fresh.Generation, fresh.Workspace); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("ended turn allowed: %v", err)
+	}
+	if err := r.s.ClearSession(r.ctx, "s", contract.Event{ID: "clear", Room: "r", From: contract.Principal{Kind: contract.PrincipalOwner}, Time: r.now, Body: contract.SessionCleared{Session: "s"}}); err != nil {
+		t.Fatal(err)
+	}
+	r.owner("after clear")
+	r.now = r.now.Add(time.Second)
+	cleared, _ := r.dispatch("after-clear", b, false)
+	if cleared.Generation == fresh.Generation || cleared.Recovery != "" {
+		t.Fatalf("clear resumed or handed off old context: %+v", cleared)
+	}
+}

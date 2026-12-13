@@ -86,11 +86,13 @@ export type BoxNoticeResponse = { };
 export type SessionNotice = { session: SessionID; text: string; clientId?: string; };
 export type AddonGlobalArgs = { remove?: boolean; addon: AddonKind; name: string; source?: string; hosts?: Array<HostName> | null; description?: string; bundle?: string; rootOnly?: boolean; url?: string; command?: string; args?: Array<string> | null; };
 export type AgentID = string;
-export type AgentTurn = { id: AgentID; name: string; profile: WorkflowProfile; tools: Array<string> | null; instructions: string; dir?: string; schema?: JSONValue; post?: boolean; run?: WorkflowRunID; node?: string; persist?: boolean; prompt: string; freshPrompt?: string; orient?: boolean; timeoutMs?: number; turn: TurnID; delivery: DeliverySeq; };
+export type AgentTurn = { conversation?: ConversationStart | null; id: AgentID; name: string; profile: WorkflowProfile; tools: Array<string> | null; instructions: string; dir?: string; schema?: JSONValue; post?: boolean; run?: WorkflowRunID; node?: string; persist?: boolean; prompt: string; freshPrompt?: string; orient?: boolean; timeoutMs?: number; turn: TurnID; delivery: DeliverySeq; };
+export type AgentDispatchRequest = { workspace: string; turn: AgentTurn; };
+export type AgentDispatchResponse = { conversation: ConversationStart; profile: WorkflowProfile; };
 export type AgentStop = { id: AgentID; };
 export type AgentStartedRequest = { id: AgentID; transcript: string; offset: number; };
 export type AgentStartedResponse = { };
-export type AgentEndedRequest = { id: AgentID; final?: string; outcome: TurnOutcome; error?: string; usage: Usage; fresh?: boolean; result?: JSONValue; rawText?: string; toolCalls?: number; };
+export type AgentEndedRequest = { abandoned?: boolean; id: AgentID; final?: string; outcome: TurnOutcome; error?: string; usage: Usage; fresh?: boolean; result?: JSONValue; rawText?: string; toolCalls?: number; };
 export type AgentEndedResponse = { };
 export type AgentPostRequest = { id: AgentID; text: string; data?: JSONData; attachments?: Array<Attachment> | null; };
 export type AgentPostResponse = { };
@@ -98,7 +100,7 @@ export type InstructionsGetRequest = { room?: RoomID; };
 export type InstructionsGetResponse = { text: string; hash: string; savedAt?: string | null; };
 export type InstructionsSetRequest = { room?: RoomID; text: string; base: string; };
 export type InstructionsSetResponse = { hash: string; };
-export type Method = "addon.list" | "addon.set_enabled" | "addon.set_root_only" | "addon.set_hosts" | "box.notice" | "mcp.add" | "mcp.list" | "mcp.remove" | "package.add" | "package.list" | "package.remove" | "skill.list" | "skill.remove" | "skill.save" | "agent.started" | "agent.ended" | "agent.post" | "instructions.get" | "instructions.set" | "web.login" | "web.search" | "git.sign" | "signing.key" | "websearch.set_key" | "websearch.remove_key" | "proxy.key" | "proxy.usage" | "conversation.read" | "room.list" | "session.list" | "diff.saved" | "delivery.done" | "host.add" | "host.set_limits" | "host.agy_seed" | "agy.use" | "agy.import" | "host.set" | "host.list" | "accounts.list" | "accounts.connect" | "accounts.reconnect" | "accounts.connect_callback" | "accounts.connect_status" | "accounts.connect_cancel" | "accounts.set_key" | "accounts.import_oauth" | "accounts.remove" | "accounts.set_limits" | "accounts.rename" | "accounts.resume" | "profile.set" | "profile.remove" | "profile.list" | "accounts.quota" | "room.pause" | "room.set_limits" | "owner.timezone" | "owner.account_room" | "room.set" | "room.create" | "room.delete" | "room.repo.add" | "room.repo.remove" | "room.repos" | "repo.ci.set" | "session.start" | "compose.list" | "session.close" | "session.stop" | "advisor" | "session.set_profile" | "session.set_size" | "session.account" | "session.set_account" | "session.set_branch" | "session.clear" | "session.restart" | "session.refresh" | "session.move" | "post" | "post.search" | "session.search" | "events.list" | "box.compacted" | "box.hello" | "computer.changed" | "computer.start" | "browser.create" | "browser.list" | "browser.remove" | "turn.output" | "turn.activity" | "transcript.fetch" | "transcript.append" | "transcript.read" | "session.work" | "shell.job.ended" | "shell.job.running" | "shell.output" | "box.stats" | "box.stats.report" | "connect.start" | "connect.status" | "connect.cancel" | "connect.unlink" | "context.snapshot" | "device.pair" | "device.list" | "device.scopes" | "device.revoke" | "device.set_scopes" | "device.set_host" | "room.discord" | "discord.api" | "discord.send" | "discord.configure" | "discord.instructions" | "discord.read" | "discord.export" | "discord.plan" | "discord.apply" | "discord.policy" | "discord.check" | "goal.set" | "goal.list" | "goal.item" | "goal.done" | "goal.journal" | "hostexec.list" | "hostexec.run" | "hostexec.stop" | "image.list" | "image.remove" | "image.save" | "image.show" | "issue.list" | "issue.status" | "issue.track" | "issue.untrack" | "search.posts" | "search.sessions" | "search.rooms" | "history.read" | "transcript.digest" | "op.submit" | "op.decide" | "op.withdraw" | "op.list" | "pool.add" | "pool.list" | "pool.remove" | "pool.set" | "room.hosts" | "host.remove" | "pr.list" | "pr.status" | "pr.track" | "pr.untrack" | "question.ask" | "question.answer" | "question.list" | "session.responsibilities" | "room.github" | "service.set" | "service.list" | "service.show" | "service.logs" | "service.restart" | "service.stop" | "service.start" | "service.update" | "service.rollback" | "service.remove" | "service.secret_set" | "service.send" | "subscription.fire" | "subscription.update" | "subscription.state" | "subscription.add" | "subscription.list" | "subscription.remove" | "subscription.set_enabled" | "voice.status" | "voice.stop" | "workflow1.run" | "workflow1.reload" | "workflow1.status" | "workflow1.step" | "workflow1.list" | "workflow1.pin" | "workflow1.step_start" | "workflow1.step_end" | "workflow1.step_transcript" | "workflow1.set_status" | "workflow1.pause" | "workflow1.unpause" | "workflow1.steer" | "workflow1.state" | "workflow1.events" | "workflow1.event_done" | "workflow.run" | "workflow.script" | "workflow.apply" | "workflow.send" | "workflow.steer" | "workflow.stop" | "workflow.list" | "workflow.status" | "workflow.node" | "workflow.node_start" | "workflow.node_end" | "workflow.take" | "workflow.item_end" | "workflow.post" | "workflow.status_line" | "workflow.ended" | "workflow1.settings" | "workflow1.set";
+export type Method = "addon.list" | "addon.set_enabled" | "addon.set_root_only" | "addon.set_hosts" | "box.notice" | "mcp.add" | "mcp.list" | "mcp.remove" | "package.add" | "package.list" | "package.remove" | "skill.list" | "skill.remove" | "skill.save" | "agent.dispatch" | "agent.started" | "agent.ended" | "agent.post" | "instructions.get" | "instructions.set" | "web.login" | "web.search" | "git.sign" | "signing.key" | "websearch.set_key" | "websearch.remove_key" | "proxy.key" | "proxy.usage" | "conversation.read" | "room.list" | "session.list" | "diff.saved" | "delivery.done" | "host.add" | "host.set_limits" | "host.agy_seed" | "agy.use" | "agy.import" | "host.set" | "host.list" | "accounts.list" | "accounts.connect" | "accounts.reconnect" | "accounts.connect_callback" | "accounts.connect_status" | "accounts.connect_cancel" | "accounts.set_key" | "accounts.import_oauth" | "accounts.remove" | "accounts.set_limits" | "accounts.rename" | "accounts.resume" | "profile.set" | "profile.remove" | "profile.list" | "accounts.quota" | "room.pause" | "room.set_limits" | "owner.timezone" | "owner.account_room" | "room.set" | "room.create" | "room.delete" | "room.repo.add" | "room.repo.remove" | "room.repos" | "repo.ci.set" | "session.start" | "compose.list" | "session.close" | "session.stop" | "advisor" | "session.set_profile" | "session.set_size" | "session.account" | "session.set_account" | "session.set_branch" | "session.clear" | "session.restart" | "session.refresh" | "session.move" | "post" | "post.search" | "session.search" | "events.list" | "box.compacted" | "handoff.result" | "box.hello" | "computer.changed" | "computer.start" | "browser.create" | "browser.list" | "browser.remove" | "turn.output" | "turn.activity" | "transcript.fetch" | "transcript.append" | "transcript.read" | "session.work" | "shell.job.ended" | "shell.job.running" | "shell.output" | "box.stats" | "box.stats.report" | "connect.start" | "connect.status" | "connect.cancel" | "connect.unlink" | "context.snapshot" | "device.pair" | "device.list" | "device.scopes" | "device.revoke" | "device.set_scopes" | "device.set_host" | "room.discord" | "discord.api" | "discord.send" | "discord.configure" | "discord.instructions" | "discord.read" | "discord.export" | "discord.plan" | "discord.apply" | "discord.policy" | "discord.check" | "goal.set" | "goal.list" | "goal.item" | "goal.done" | "goal.journal" | "hostexec.list" | "hostexec.run" | "hostexec.stop" | "image.list" | "image.remove" | "image.save" | "image.show" | "issue.list" | "issue.status" | "issue.track" | "issue.untrack" | "search.posts" | "search.sessions" | "search.rooms" | "history.read" | "transcript.digest" | "op.submit" | "op.decide" | "op.withdraw" | "op.list" | "pool.add" | "pool.list" | "pool.remove" | "pool.set" | "room.hosts" | "host.remove" | "pr.list" | "pr.status" | "pr.track" | "pr.untrack" | "question.ask" | "question.answer" | "question.list" | "session.responsibilities" | "room.github" | "service.set" | "service.list" | "service.show" | "service.logs" | "service.restart" | "service.stop" | "service.start" | "service.update" | "service.rollback" | "service.remove" | "service.secret_set" | "service.send" | "subscription.fire" | "subscription.update" | "subscription.state" | "subscription.add" | "subscription.list" | "subscription.remove" | "subscription.set_enabled" | "voice.status" | "voice.stop" | "workflow1.run" | "workflow1.reload" | "workflow1.status" | "workflow1.step" | "workflow1.list" | "workflow1.pin" | "workflow1.step_start" | "workflow1.step_end" | "workflow1.step_transcript" | "workflow1.set_status" | "workflow1.pause" | "workflow1.unpause" | "workflow1.steer" | "workflow1.state" | "workflow1.events" | "workflow1.event_done" | "workflow.run" | "workflow.script" | "workflow.apply" | "workflow.send" | "workflow.steer" | "workflow.stop" | "workflow.list" | "workflow.status" | "workflow.node" | "workflow.node_start" | "workflow.node_end" | "workflow.take" | "workflow.item_end" | "workflow.post" | "workflow.status_line" | "workflow.ended" | "workflow1.settings" | "workflow1.set";
 export type ErrorCode = "podman_required" | "invalid" | "unknown_action" | "not_found" | "forbidden" | "cross_room_attachment" | "conflict" | "room_limited" | "profile_exists" | "move_busy" | "has_children" | "parent_closing" | "session_closing" | "stale" | "github_quota" | "visual_superseded" | "unavailable" | "reconnect_unavailable" | "models_unavailable" | "store_from_v1" | "store_too_old" | "no_gpu" | "gpu_too_large" | "no_grant" | "command_too_long" | "port_taken" | "port_privileged" | "rate_limited" | "too_large";
 export type Error = { code: ErrorCode; message: string; visual?: VisualSuperseded | null; limited?: RoomLimited | null; workflow?: WorkflowRefused | null; githubWrites?: GitHubWritesRefused | null; };
 export type VisualSuperseded = { event: EventID; version: number; seq: number; };
@@ -198,7 +200,7 @@ export type PostSearchResponse = { names: Record<SessionID, string> | null; post
 export type EventsListRequest = { receiptSeqs?: Array<number> | null; event?: EventID; room: RoomID; afterSeq: number; beforeSeq?: number; limit: number; types?: Array<EventType> | null; home?: Conversation | null; };
 export type PostReceipt = { closed?: boolean; session: SessionID; name: string; state: string; batchDeadline?: string | null; };
 export type EventsListResponse = { receipts?: Record<number, Array<PostReceipt> | null> | null; events: Array<Event> | null; names: Record<SessionID, string> | null; next: number; };
-export type BoxHelloRequest = { waitForChannel?: boolean; canHandoff?: boolean; launchGen?: number; };
+export type BoxHelloRequest = { workspace?: string; conversations?: boolean; waitForChannel?: boolean; canHandoff?: boolean; launchGen?: number; };
 export type ModelProvider = "anthropic" | "openai" | "google";
 export type Harness = "pig" | "agy";
 export type BoxAgy = { binary: string; geminiDir: string; exit?: string; };
@@ -238,7 +240,8 @@ export type ShellJobRunningRequest = { description?: string; job: ShellJobID; ra
 export type ShellJobRunningResponse = { };
 export type TurnInput = { delivery: DeliverySeq; surface: Surface; reply: ReplyChannel; workflowStep?: string; text: string; files?: Array<TurnFile> | null; };
 export type TurnFile = { path: string; sha256: string; bytes: number; };
-export type TurnStart = { sections: Array<ContextSection> | null; turn: TurnID; inputs: Array<TurnInput> | null; model: ModelChoice; modelInstructions?: string; compactTokens?: number; textOnlyModels?: Array<TextOnlyModel> | null; fresh?: boolean; };
+export type ConversationStart = { generation: string; recovery?: string; summary?: string; };
+export type TurnStart = { conversation?: ConversationStart | null; sections: Array<ContextSection> | null; turn: TurnID; inputs: Array<TurnInput> | null; model: ModelChoice; modelInstructions?: string; compactTokens?: number; textOnlyModels?: Array<TextOnlyModel> | null; fresh?: boolean; };
 export type TurnQueue = "steer" | "follow_up";
 export type TurnSteer = { input: TurnInput; queue: TurnQueue; interrupt?: Interrupt | null; };
 export type TurnStop = { turn: TurnID; reason: string; };
@@ -263,6 +266,9 @@ export type ComputerChangedResponse = { };
 export type SaveDiff = { name: string; };
 export type DiffSavedRequest = { file?: string; commits: number; files: number; capped?: boolean; failed?: Array<string> | null; stale?: Array<string> | null; error?: string; };
 export type DiffSavedResponse = { };
+export type HandoffAsk = { generation: string; request: string; };
+export type HandoffResultRequest = { generation: string; request: string; summary?: string; };
+export type HandoffResultResponse = { };
 export type Compact = { turn: TurnID; overTokens: number; };
 export type BoxCompactedRequest = { turn: TurnID; compacted?: boolean; error?: string; tokensBefore?: number; tokensAfter?: number; usage: Usage; };
 export type BoxCompactedResponse = { };
@@ -810,7 +816,8 @@ export type Workflow2Start = { run: BoxWorkflow2; };
 export type Workflow2Steer = { run: WorkflowRunID; node?: string; name?: string; text: string; };
 export type Workflow2Stop = { run: WorkflowRunID; node?: string; by?: string; };
 export type Workflow2Items = { run: WorkflowRunID; };
-export type Workflow2NodeStartRequest = { run: WorkflowRunID; key: string; kind: Workflow2NodeKind; label: string; phase?: string; lane?: string; item?: WorkflowItemID; name?: string; profile?: ProfileName; detail: string; queued?: boolean; };
+export type Workflow2AgentGrant = { cwd?: string; worktree?: boolean; readOnly?: boolean; };
+export type Workflow2NodeStartRequest = { grant?: Workflow2AgentGrant | null; run: WorkflowRunID; key: string; kind: Workflow2NodeKind; label: string; phase?: string; lane?: string; item?: WorkflowItemID; name?: string; profile?: ProfileName; detail: string; queued?: boolean; };
 export type Workflow2NodeStartResponse = { state?: Workflow2NodeState; result?: string; reason?: string; rawText?: string; agent?: AgentID; restarted?: boolean; steers?: Array<string> | null; };
 export type Workflow2NodeEndRequest = { run: WorkflowRunID; key: string; state: Workflow2NodeState; result?: string; reason?: string; rawText?: string; usage: Usage; branch?: string; commit?: string; toolCalls?: number; };
 export type Workflow2NodeEndResponse = { };
@@ -935,6 +942,7 @@ export type BoxMessageBody =
   | { type: "agent.turn"; body: AgentTurn }
   | { type: "box.stats.ask"; body: BoxStatsAsk }
   | { type: "compact"; body: Compact }
+  | { type: "handoff.ask"; body: HandoffAsk }
   | { type: "save_diff"; body: SaveDiff }
   | { type: "shell.watch.start"; body: ShellWatchStart }
   | { type: "shell.watch.stop"; body: ShellWatchStop }
@@ -1004,6 +1012,7 @@ export interface MethodMap {
   "skill.list": { request: SkillListRequest; response: SkillListResponse };
   "skill.remove": { request: SkillRemoveRequest; response: SkillRemoveResponse };
   "skill.save": { request: SkillSaveRequest; response: SkillSaveResponse };
+  "agent.dispatch": { request: AgentDispatchRequest; response: AgentDispatchResponse };
   "agent.started": { request: AgentStartedRequest; response: AgentStartedResponse };
   "agent.ended": { request: AgentEndedRequest; response: AgentEndedResponse };
   "agent.post": { request: AgentPostRequest; response: AgentPostResponse };
@@ -1075,6 +1084,7 @@ export interface MethodMap {
   "session.search": { request: SessionSearchRequest; response: SessionSearchResponse };
   "events.list": { request: EventsListRequest; response: EventsListResponse };
   "box.compacted": { request: BoxCompactedRequest; response: BoxCompactedResponse };
+  "handoff.result": { request: HandoffResultRequest; response: HandoffResultResponse };
   "box.hello": { request: BoxHelloRequest; response: BoxHelloResponse };
   "computer.changed": { request: ComputerChangedRequest; response: ComputerChangedResponse };
   "computer.start": { request: ComputerStartRequest; response: ComputerStartResponse };

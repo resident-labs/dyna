@@ -86,6 +86,12 @@ CREATE TABLE account_rooms (account TEXT NOT NULL REFERENCES accounts(id) ON DEL
 CREATE TABLE account_prefs (account TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, room TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE, PRIMARY KEY(account, room));
 CREATE TABLE signin_warnings (account TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE);
 
+CREATE TABLE box_workspaces (box TEXT PRIMARY KEY REFERENCES boxes(id), generation TEXT NOT NULL, conversations INTEGER NOT NULL);
+CREATE TABLE conversation_receipts (session TEXT NOT NULL REFERENCES sessions(id), seq INTEGER NOT NULL, generation TEXT NOT NULL, PRIMARY KEY(session, seq));
+CREATE TABLE agent_grants (agent TEXT PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE, dir TEXT NOT NULL, read_only INTEGER NOT NULL);
+CREATE TABLE agent_conversations (session TEXT NOT NULL REFERENCES sessions(id), name TEXT NOT NULL, agent TEXT NOT NULL, generation TEXT NOT NULL, binding BLOB NOT NULL, workspace TEXT NOT NULL, provider TEXT NOT NULL, PRIMARY KEY(session, name));
+CREATE INDEX agent_conversations_agent ON agent_conversations(agent);
+CREATE TABLE session_conversations (session TEXT PRIMARY KEY REFERENCES sessions(id), turn TEXT NOT NULL, generation TEXT NOT NULL, binding BLOB NOT NULL, recovery TEXT NOT NULL, workspace TEXT NOT NULL);
 CREATE TABLE session_accounts (session TEXT PRIMARY KEY REFERENCES sessions(id), account TEXT NOT NULL);
 
 CREATE TABLE client_replays (method TEXT NOT NULL, caller_kind TEXT NOT NULL, caller_id TEXT NOT NULL, client_id TEXT NOT NULL, ref TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(method, caller_kind, caller_id, client_id));

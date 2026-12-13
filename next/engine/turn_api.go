@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -113,6 +114,8 @@ func (s *Service) BoxHello(ctx context.Context, caller contract.Principal, req c
 	if err != nil {
 		return contract.BoxHelloResponse{}, failure(err)
 	}
+	// Unnamed workflow agents are never resumed. Their transcript stays in the engine for inspection.
+	files = slices.DeleteFunc(files, func(file contract.TranscriptFile) bool { return strings.HasPrefix(file.Path, agentsFolder+"once-") })
 	vars, err := s.sessionPrompt(ctx, session, current.Size, repos)
 	if err != nil {
 		return contract.BoxHelloResponse{}, failure(err)
@@ -153,7 +156,7 @@ func (s *Service) BoxHello(ctx context.Context, caller contract.Principal, req c
 	if harness == contract.HarnessAgy {
 		agy = &agyMount
 	}
-	if err := s.store.NoteBoxHello(ctx, session.Box, req.LaunchGen, harness, req.CanHandoff); err != nil {
+	if err := s.store.NoteBoxHello(ctx, session.Box, req, harness); err != nil {
 		return contract.BoxHelloResponse{}, failure(err)
 	}
 	return contract.BoxHelloResponse{Harness: harness, Agy: agy, Discord: discordProblem == nil, Room: session.Room, GitName: gitName, GitEmail: gitEmail, GitSigningKey: signingKey, Session: session.ID, Box: session.Box, Model: model, ModelInstructions: prompt.ModelInstructions(model), TextOnlyModels: s.profiles.TextOnlyModels(), CompactTokens: s.profiles.CompactionTokens(session.Profile), Repos: repos, Transcripts: files, Instructions: prompt.Session(vars), WorkerInstructions: prompt.Core, Root: vars.Role == prompt.Root, Advisor: vars.Advisor, Workflow: workflow, Workflows2: workflows2, AgentSlots: agentSlots(current.Size.MemBytes), GitHub: githubAvailable, Fresh: session.ClearedAt > 0, Handoff: session.Handoff, HandoffGen: handoffGen(session)}, nil

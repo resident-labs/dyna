@@ -1,11 +1,16 @@
 package contract
 
-import "encoding/json"
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+)
 
 const (
-	MethodAgentStarted Method = "agent.started"
-	MethodAgentEnded   Method = "agent.ended"
-	MethodAgentPost    Method = "agent.post"
+	MethodAgentDispatch Method = "agent.dispatch"
+	MethodAgentStarted  Method = "agent.started"
+	MethodAgentEnded    Method = "agent.ended"
+	MethodAgentPost     Method = "agent.post"
 )
 
 // AgentID names one turn of an in-box agent. A tool call that starts one uses its own call ID, so the transcript row of that call finds its agent.
@@ -22,11 +27,12 @@ var AgentTools = []string{"read", "write", "edit", "bash", "grep", "find", "ls"}
 // The box runs it beside the session's own turn, and one turn per Name at a time: a second waits. It answers with agent.started and
 // agent.ended. The advisor is one with an empty Run; a workflow agent belongs to a Run and Node.
 type AgentTurn struct {
-	ID           AgentID         `json:"id"`
-	Name         string          `json:"name"`
-	Profile      WorkflowProfile `json:"profile"`
-	Tools        []string        `json:"tools"` // PiG built-ins, from AgentTools
-	Instructions string          `json:"instructions"`
+	Conversation *ConversationStart `json:"conversation,omitempty"`
+	ID           AgentID            `json:"id"`
+	Name         string             `json:"name"`
+	Profile      WorkflowProfile    `json:"profile"`
+	Tools        []string           `json:"tools"` // PiG built-ins, from AgentTools
+	Instructions string             `json:"instructions"`
 	// Dir is the agent's working directory: a worktree the box made for it, or another folder. Empty is the box's working tree.
 	Dir string `json:"dir,omitempty"`
 	// Schema is a JSON Schema the agent's result must match. It adds the StructuredOutput tool, and the box gives the agent up to
@@ -53,6 +59,31 @@ type AgentTurn struct {
 	Delivery DeliverySeq `json:"delivery"`
 }
 
+// Key is what keys an agent's turn queue, conversation and folders: the advisor's name as it is, and for a workflow agent
+// a hash of its run and name, so runs never share a name, none shares the advisor's, and any name makes a safe folder name.
+func (turn AgentTurn) Key() string {
+	if turn.Run == "" {
+		return turn.Name
+	}
+	if !turn.Persist {
+		sum := sha256.Sum256([]byte(turn.ID))
+		return "once-" + hex.EncodeToString(sum[:8])
+	}
+	sum := sha256.Sum256([]byte(string(turn.Run) + "\x00" + turn.Name))
+	return "wf-" + hex.EncodeToString(sum[:8])
+}
+
+// AgentDispatchRequest is made after the turn holds its name and slots. The
+// engine checks the assignment and chooses the conversation, never the caller.
+type AgentDispatchRequest struct {
+	Workspace string    `json:"workspace"`
+	Turn      AgentTurn `json:"turn"`
+}
+type AgentDispatchResponse struct {
+	Conversation ConversationStart `json:"conversation"`
+	Profile      WorkflowProfile   `json:"profile"`
+}
+
 // AgentStop ends the agent's running turn. It answers with agent.ended and the text it had.
 type AgentStop struct {
 	ID AgentID `json:"id"`
@@ -70,12 +101,13 @@ type AgentStartedResponse struct{}
 // AgentEndedRequest is the agent's answer. Final is the turn's last text, or the text it had when it stopped. Fresh says the
 // conversation began with this turn, whether it is new or the box lost the old one.
 type AgentEndedRequest struct {
-	ID      AgentID     `json:"id"`
-	Final   string      `json:"final,omitempty"`
-	Outcome TurnOutcome `json:"outcome"`
-	Error   string      `json:"error,omitempty"`
-	Usage   Usage       `json:"usage"`
-	Fresh   bool        `json:"fresh,omitempty"`
+	Abandoned bool        `json:"abandoned,omitempty"` // the native session did not settle; never resume it
+	ID        AgentID     `json:"id"`
+	Final     string      `json:"final,omitempty"`
+	Outcome   TurnOutcome `json:"outcome"`
+	Error     string      `json:"error,omitempty"`
+	Usage     Usage       `json:"usage"`
+	Fresh     bool        `json:"fresh,omitempty"`
 	// Result is the validated result of a turn with a Schema; RawText is the agent's latest text, for a result that failed.
 	Result    json.RawMessage `json:"result,omitempty"`
 	RawText   string          `json:"rawText,omitempty"`

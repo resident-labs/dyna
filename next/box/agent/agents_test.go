@@ -20,13 +20,20 @@ import (
 )
 
 type agentRecorder struct {
-	mu      sync.Mutex
-	started []contract.AgentStartedRequest
-	ended   chan contract.AgentEndedRequest
+	mu         sync.Mutex
+	generation int
+	started    []contract.AgentStartedRequest
+	ended      chan contract.AgentEndedRequest
 }
 
 func newAgentRecorder() *agentRecorder {
 	return &agentRecorder{ended: make(chan contract.AgentEndedRequest, 8)}
+}
+
+func (r *agentRecorder) AgentDispatch(_ context.Context, req contract.AgentDispatchRequest) (contract.AgentDispatchResponse, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return contract.AgentDispatchResponse{Conversation: contract.ConversationStart{Generation: fmt.Sprintf("%020d", r.generation+1)}, Profile: req.Turn.Profile}, nil
 }
 
 func (r *agentRecorder) AgentStarted(_ context.Context, req contract.AgentStartedRequest) error {
@@ -37,6 +44,11 @@ func (r *agentRecorder) AgentStarted(_ context.Context, req contract.AgentStarte
 }
 
 func (r *agentRecorder) AgentEnded(_ context.Context, req contract.AgentEndedRequest) error {
+	if req.Abandoned {
+		r.mu.Lock()
+		r.generation++
+		r.mu.Unlock()
+	}
 	r.ended <- req
 	return nil
 }
@@ -446,9 +458,7 @@ func TestAnAbandonedConversationIsNotResumedByTheNextTurn(t *testing.T) {
 	}
 }
 
-// A restarted box clears the conversations a run gave up on, and every generation older than a name's newest; with the newest marked
-// abandoned, the one before it is the newest that counts.
-func TestARestartedBoxClearsAbandonedAndOldConversations(t *testing.T) {
+func TestARestartedBoxKeepsEveryGenerationButAbandonedOnes(t *testing.T) {
 	sessions := t.TempDir()
 	for _, generation := range []string{"01", "02", "03", "04"} {
 		if err := os.MkdirAll(filepath.Join(sessions, "agents", "advisor", generation), 0o700); err != nil {
@@ -463,7 +473,23 @@ func TestARestartedBoxClearsAbandonedAndOldConversations(t *testing.T) {
 	}
 	NewAgents(context.Background(), AgentsConfig{Sessions: sessions})
 	kept, _ := filepath.Glob(filepath.Join(sessions, "agents", "advisor", "*"))
-	if len(kept) != 1 || filepath.Base(kept[0]) != "03" {
-		t.Fatalf("kept %v, want only generation 03", kept)
+	if len(kept) != 3 || filepath.Base(kept[0]) != "01" || filepath.Base(kept[2]) != "03" {
+		t.Fatalf("kept %v, want generations 01, 02 and 03", kept)
+	}
+}
+
+func TestOneShotAgentReleasesItsFolderAndNameAfterSync(t *testing.T) {
+	a, _ := fakeAgents(t, func(f *fakeAgent) {
+		f.stopAfter = 1
+		if err := os.WriteFile(f.file, []byte("x\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	})
+	turn := contract.AgentTurn{ID: "a", Run: "run"}
+	if result := a.Do(context.Background(), turn, nil); result.Outcome != contract.TurnCompleted {
+		t.Fatal(result)
+	}
+	if files, err := os.ReadDir(filepath.Join(a.config.Sessions, "agents")); err != nil || len(files) != 0 || len(a.names) != 0 {
+		t.Fatalf("left %v %v: %v", files, a.names, err)
 	}
 }

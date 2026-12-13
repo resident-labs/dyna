@@ -3,13 +3,12 @@ package agent
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -49,13 +48,15 @@ type agentSession interface {
 
 // agentEngine is what in-box agents need from the box socket.
 type agentEngine interface {
+	AgentDispatch(context.Context, contract.AgentDispatchRequest) (contract.AgentDispatchResponse, error)
 	AgentStarted(context.Context, contract.AgentStartedRequest) error
 	AgentEnded(context.Context, contract.AgentEndedRequest) error
 }
 
 // AgentsConfig is what a box hands its in-box agents.
 type AgentsConfig struct {
-	Engine agentEngine
+	Workspace string
+	Engine    agentEngine
 	// Open opens the conversation in dir, a folder of its own that holds its session files: it continues the newest one there, or
 	// starts one. toolCall is told each tool call the session starts.
 	Open       func(ctx context.Context, turn contract.AgentTurn, dir string, toolCall func()) (agentSession, error)
@@ -73,77 +74,44 @@ type Agents struct {
 	ctx    context.Context
 	config AgentsConfig
 
-	mu      sync.Mutex
-	running map[contract.AgentID]*agentRunning
-	names   map[string]chan struct{}
-	slots   map[contract.ProfileName]chan struct{}
-	box     chan struct{} // the box's slots for workflow agents
-	// current is each name's conversation, a generation folder. A generation that a turn gave up on is in abandoned, and its
-	// session may still be writing, so nothing resumes it and the next turn of its name starts a new one.
-	current   map[string]string
+	mu        sync.Mutex
+	running   map[contract.AgentID]*agentRunning
+	names     map[string]chan struct{}
+	slots     map[contract.ProfileName]chan struct{}
+	box       chan struct{}   // the box's slots for workflow agents
 	abandoned map[string]bool // by name and generation
 }
 
 // abandonedMarker is the file a turn leaves in the folder of a conversation it gave up on, so that a restarted box does not resume it.
 const abandonedMarker = "abandoned"
 
-// NewAgents starts the box's agents. It first clears what an earlier run left: the conversations it gave up on, and every generation older
-// than a name's newest. Nothing of those is still writing, since the process that wrote them is gone.
+// NewAgents keeps every resumable generation. Only the engine knows which one
+// is current; its ID need not sort after a retired or a pre-migration folder.
 func NewAgents(ctx context.Context, config AgentsConfig) *Agents {
 	root := filepath.Join(config.Sessions, "agents")
 	names, _ := os.ReadDir(root)
 	for _, name := range names {
-		kept := ""
-		generations, _ := os.ReadDir(filepath.Join(root, name.Name())) // oldest first
+		if !name.IsDir() {
+			continue
+		}
+		path := filepath.Join(root, name.Name())
+		if strings.HasPrefix(name.Name(), "once-") {
+			// A crash can leave an unsent tail. Only drop the local copy once the engine has it.
+			files, _ := filepath.Glob(filepath.Join(path, "*", "*.jsonl"))
+			if !slices.ContainsFunc(files, func(file string) bool { return config.Transcript.Sync(ctx, file) != nil }) {
+				_ = os.RemoveAll(path)
+			}
+			continue
+		}
+		generations, _ := os.ReadDir(path)
 		for _, generation := range generations {
-			folder := filepath.Join(root, name.Name(), generation.Name())
+			folder := filepath.Join(path, generation.Name())
 			if _, err := os.Stat(filepath.Join(folder, abandonedMarker)); err == nil {
 				_ = os.RemoveAll(folder)
-				continue
-			}
-			if kept != "" {
-				_ = os.RemoveAll(filepath.Join(root, name.Name(), kept))
-			}
-			kept = generation.Name()
-		}
-	}
-	return &Agents{ctx: ctx, config: config, running: make(map[contract.AgentID]*agentRunning), names: make(map[string]chan struct{}), slots: make(map[contract.ProfileName]chan struct{}), box: make(chan struct{}, max(1, config.Slots)), current: make(map[string]string), abandoned: make(map[string]bool)}
-}
-
-// agentKey is what keys an agent's turn queue, conversation and folders: the advisor's name as it is, and for a workflow agent
-// a hash of its run and name, so runs never share a name, none shares the advisor's, and any name makes a safe folder name.
-func agentKey(turn contract.AgentTurn) string {
-	if turn.Run == "" {
-		return turn.Name
-	}
-	sum := sha256.Sum256([]byte(string(turn.Run) + "\x00" + turn.Name))
-	return "wf-" + hex.EncodeToString(sum[:8])
-}
-
-// conversation is the folder the turn's conversation lives in. A persisting turn continues its name's current generation, or on a
-// first turn since the box started the newest one on disk; otherwise it starts a new generation, named by the time so that they sort.
-func (a *Agents) conversation(turn contract.AgentTurn) string {
-	name := agentKey(turn)
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	folder := filepath.Join(a.config.Sessions, "agents", name)
-	if turn.Persist {
-		generation, known := a.current[name]
-		if !known {
-			if generations, _ := os.ReadDir(folder); len(generations) > 0 {
-				generation = generations[len(generations)-1].Name()
 			}
 		}
-		if generation != "" && !a.abandoned[name+"/"+generation] {
-			a.current[name] = generation
-			return filepath.Join(folder, generation)
-		}
 	}
-	generation := fmt.Sprintf("%020d", time.Now().UnixNano())
-	if turn.Persist {
-		a.current[name] = generation
-	}
-	return filepath.Join(folder, generation)
+	return &Agents{ctx: ctx, config: config, running: make(map[contract.AgentID]*agentRunning), names: make(map[string]chan struct{}), slots: make(map[contract.ProfileName]chan struct{}), box: make(chan struct{}, max(1, config.Slots)), abandoned: make(map[string]bool)}
 }
 
 // abandon marks the conversation as given up on, in memory first, which cannot fail, and then with a file in its folder.
@@ -187,7 +155,7 @@ func (a *Agents) begin(parent context.Context, turn contract.AgentTurn) (context
 		cancel()
 		return nil, nil, false
 	}
-	key := agentKey(turn)
+	key := turn.Key()
 	if a.names[key] == nil {
 		a.names[key] = make(chan struct{}, 1)
 	}
@@ -209,8 +177,17 @@ func (a *Agents) finish(ctx context.Context, running *agentRunning, started func
 		running.cancel()
 		a.mu.Lock()
 		delete(a.running, turn.ID)
+		if turn.Run != "" && !turn.Persist {
+			delete(a.names, turn.Key())
+		}
 		a.mu.Unlock()
 	}()
+	// The next name-holder must not race the previous turn's end record.
+	select {
+	case running.name <- struct{}{}:
+		defer func() { <-running.name }()
+	case <-ctx.Done():
+	}
 	ended := a.run(ctx, running, started)
 	ended.ID = turn.ID
 	if err := a.config.Engine.AgentEnded(context.WithoutCancel(ctx), ended); err != nil {
@@ -288,7 +265,11 @@ func (a *Agents) run(ctx context.Context, running *agentRunning, started func() 
 			return ended
 		}
 	}
-	for _, held := range []chan struct{}{running.name, running.box, running.profiles} {
+	if ctx.Err() != nil {
+		ended.Outcome = contract.TurnStopped
+		return ended
+	}
+	for _, held := range []chan struct{}{running.box, running.profiles} {
 		if held == nil {
 			continue
 		}
@@ -304,7 +285,26 @@ func (a *Agents) run(ctx context.Context, running *agentRunning, started func() 
 	if started != nil {
 		ahead = started()
 	}
-	dir := a.conversation(turn)
+	dispatch, err := a.config.Engine.AgentDispatch(ctx, contract.AgentDispatchRequest{Workspace: a.config.Workspace, Turn: turn})
+	if err != nil {
+		if ctx.Err() != nil {
+			ended.Outcome = contract.TurnStopped
+		} else {
+			ended.Error = err.Error()
+		}
+		return ended
+	}
+	turn.Conversation, turn.Profile = &dispatch.Conversation, dispatch.Profile
+	generation := turn.Conversation.Generation
+	a.mu.Lock()
+	abandonedBefore := a.abandoned[turn.Key()+"/"+generation]
+	a.mu.Unlock()
+	if abandonedBefore || generation == "" {
+		ended.Abandoned = true
+		ended.Error = "the agent conversation is unavailable"
+		return ended
+	}
+	dir := filepath.Join(a.config.Sessions, "agents", turn.Key(), generation)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		ended.Error = err.Error()
 		return ended
@@ -324,8 +324,13 @@ func (a *Agents) run(ctx context.Context, running *agentRunning, started func() 
 	defer func() {
 		closed := make(chan struct{})
 		go func() {
-			_ = session.Close()
-			a.config.Transcript.syncLogged(context.WithoutCancel(ctx), file)
+			closeErr := session.Close()
+			if err := a.config.Transcript.Sync(context.WithoutCancel(ctx), file); err != nil {
+				log.Printf("transcript sync %s: %v", file, err)
+			} else if turn.Run != "" && !turn.Persist && closeErr == nil && !abandoned.Load() {
+				_ = os.RemoveAll(dir)
+				_ = os.Remove(filepath.Dir(dir))
+			}
 			close(closed)
 		}()
 		select {
@@ -335,7 +340,8 @@ func (a *Agents) run(ctx context.Context, running *agentRunning, started func() 
 			abandoned.Store(true)
 		}
 		if abandoned.Load() {
-			a.abandon(agentKey(turn), dir)
+			ended.Abandoned = true
+			a.abandon(turn.Key(), dir)
 		}
 	}()
 	var offset int64
@@ -365,6 +371,9 @@ func (a *Agents) run(ctx context.Context, running *agentRunning, started func() 
 	prompt := turn.Prompt
 	if ended.Fresh && turn.FreshPrompt != "" {
 		prompt = turn.FreshPrompt
+	}
+	if ended.Fresh && turn.Conversation.Recovery != "" {
+		prompt = turn.Conversation.Recovery + "\n\n" + prompt
 	}
 	if ahead != "" {
 		prompt = ahead + "\n\n" + prompt
