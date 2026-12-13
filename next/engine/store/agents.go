@@ -41,14 +41,6 @@ func scanAgent(row interface{ Scan(...any) error }) (Agent, error) {
 	return a, err
 }
 
-// StartAgent records a turn the engine asked a box to run.
-func (s *Store) StartAgent(ctx context.Context, a Agent) error {
-	return s.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, "INSERT INTO agents(id,session,turn,name,state,started_at) VALUES(?,?,?,?,?,?)", a.ID, a.Session, a.Turn, a.Name, AgentRunning, a.Started.UnixMilli())
-		return err
-	})
-}
-
 // AgentFile records where the agent's turn begins in its session's transcript, once the box has opened it. A workflow agent that
 // a box restart moved to another place reads its progress from there.
 func (s *Store) AgentFile(ctx context.Context, session contract.SessionID, id contract.AgentID, transcript string, offset int64) error {
@@ -87,41 +79,6 @@ func (s *Store) WorkflowAgentVia(ctx context.Context, a Agent) (contract.Workflo
 	return via, err
 }
 
-// LastAgentEnd returns when the session's latest turn of the named agent ended (a workflow run's agents aside), or the zero time when it has none.
-func (s *Store) LastAgentEnd(ctx context.Context, session contract.SessionID, name string) (time.Time, error) {
-	var at sql.NullInt64
-	err := s.Read().QueryRowContext(ctx, "SELECT MAX(ended_at) FROM agents WHERE session=? AND name=? AND ended_at>0 AND run=''", session, name).Scan(&at)
-	if !at.Valid {
-		return time.Time{}, err
-	}
-	return time.UnixMilli(at.Int64), err
-}
-
-// TurnDelivery returns one delivery that a turn took, which files an agent's transcript under that turn.
-func (s *Store) TurnDelivery(ctx context.Context, session contract.SessionID, turn contract.TurnID) (contract.DeliverySeq, error) {
-	var seq contract.DeliverySeq
-	err := s.Read().QueryRowContext(ctx, "SELECT seq FROM deliveries WHERE to_kind='session' AND to_id=? AND turn=? ORDER BY seq LIMIT 1", session, turn).Scan(&seq)
-	return seq, err
-}
-
-// RoomAdvisorProfile is the room's advisor setting: a profile, or none. A room that is not open has none.
-func (s *Store) RoomAdvisorProfile(ctx context.Context, room contract.RoomID) (contract.ProfileName, error) {
-	var profile contract.ProfileName
-	err := s.Read().QueryRowContext(ctx, "SELECT advisor_profile FROM rooms WHERE id=? AND state='open'", room).Scan(&profile)
-	if err == sql.ErrNoRows {
-		return "", nil
-	}
-	return profile, err
-}
-
-// SetRoomAdvisorProfile sets the room's advisor setting.
-func (s *Store) SetRoomAdvisorProfile(ctx context.Context, room contract.RoomID, profile contract.ProfileName) error {
-	return s.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, "UPDATE rooms SET advisor_profile=? WHERE id=? AND state='open'", profile, room)
-		return err
-	})
-}
-
 // AgentRange is where the agent's turn lies in its transcript file: from its start to the start of the next agent turn in the same file, or to
 // the end of what the engine holds (nil).
 func (s *Store) AgentRange(ctx context.Context, a Agent) (TranscriptTurnRange, error) {
@@ -134,7 +91,7 @@ func (s *Store) AgentRange(ctx context.Context, a Agent) (TranscriptTurnRange, e
 	return r, err
 }
 
-// RunningAgents lists the session's agent turns that have not ended.
-func (s *Store) RunningAgents(ctx context.Context, session contract.SessionID) ([]Agent, error) {
-	return queryAll(ctx, s.Read(), func(rows scanner) (Agent, error) { return scanAgent(rows) }, "SELECT "+agentColumns+" FROM agents WHERE session=? AND state=? ORDER BY started_at", session, AgentRunning)
+// RunningLegacyAgents lists unfinished calls from older boxes, never a workflow run's agents.
+func (s *Store) RunningLegacyAgents(ctx context.Context, session contract.SessionID) ([]Agent, error) {
+	return queryAll(ctx, s.Read(), func(rows scanner) (Agent, error) { return scanAgent(rows) }, "SELECT "+agentColumns+" FROM agents WHERE session=? AND run='' AND state=? ORDER BY started_at", session, AgentRunning)
 }

@@ -218,18 +218,6 @@ func (s *Service) AllowedModels(ctx context.Context, session store.Session) ([]s
 			allowed = append(allowed, models...)
 		}
 	}
-	// Root's advisor runs in root's box and calls the model through root's route.
-	if session.Root {
-		advisor, err := s.store.RoomAdvisorProfile(ctx, session.Room)
-		if err != nil {
-			return nil, err
-		}
-		if advisor != "" {
-			if _, models, err := s.profiles.Model(advisor); err == nil {
-				allowed = append(allowed, models...)
-			}
-		}
-	}
 	recent, err := s.store.RecentTurnModels(ctx, session.ID)
 	if err != nil {
 		return nil, err
@@ -493,7 +481,7 @@ func (s *Service) wakeWorkflowsOnProfile(ctx context.Context, name contract.Prof
 	s.live.Wake(sessions, nil)
 }
 
-// pigOnly refuses an agy profile where only PiG runs: a workflow's workers and the room's advisor.
+// pigOnly refuses an agy profile where only PiG runs: a workflow's workers.
 func (s *Service) pigOnly(name contract.ProfileName, what string) *contract.Error {
 	if s.profiles.Harness(name) == contract.HarnessAgy {
 		return invalid(fmt.Sprintf("profile %s runs on agy, and %s run only on PiG profiles; pick a profile whose harness is pig", name, what))

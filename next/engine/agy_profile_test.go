@@ -154,16 +154,6 @@ func TestProfileEditsKeepSessionsOnTheirHarness(t *testing.T) {
 	}
 }
 
-func TestAgyProfilesStayOutOfWorkflowsAndAdvisor(t *testing.T) {
-	s, room, _, _ := agySetup(t)
-	if e := s.setAdvisor(t.Context(), room, "gem"); e == nil || !strings.Contains(e.Message, "only on PiG profiles") {
-		t.Fatalf("advisor: %v", e)
-	}
-	if e := s.setAdvisor(t.Context(), room, "other"); e != nil {
-		t.Fatal(e)
-	}
-}
-
 func TestAgyProfileSkipsProxyAccounts(t *testing.T) {
 	s, room, _, _ := agySetup(t)
 	a := &AccountActions{service: s}

@@ -497,7 +497,7 @@ func TestConversationChannelHasOneReader(t *testing.T) {
 func TestConversationOfAnAgentIsServedNothingYet(t *testing.T) {
 	a, _, engine := conversationAPI(t)
 	agent := testConversation
-	agent.Agent = "advisor"
+	agent.Agent = "wf-reader"
 	h := a.Conversation(agent, make(chan contract.BoxMessage), keep(t))
 	for _, tc := range []struct{ method, path string }{{"GET", contract.RuntimeHelloPath}, {"GET", "/v1/box/channel"}, {"POST", "/v1/turn.activity"}, {"POST", "/model/v1/messages"}, {"POST", "/github/"}, {"POST", "/v1/tool.call"}} {
 		if w := send(h, tc.method, tc.path, map[string]string{contract.TurnHeader: "turn-1"}, `{}`); w.Code != http.StatusForbidden {

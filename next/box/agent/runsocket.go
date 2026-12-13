@@ -25,7 +25,7 @@ const agentSocketRefusal = "a workflow agent's dyna command can only post to its
 // agentShell gives each workflow agent's bash tool the build lock's shims and its own restricted socket.
 // Without that socket the dyna command would reach the session's, so fail the turn instead.
 func (c *Client) agentShell(ctx context.Context, turn contract.AgentTurn, dir, shims string) (string, error) {
-	if turn.Run == "" || !slices.Contains(turn.Tools, "bash") {
+	if !slices.Contains(turn.Tools, "bash") {
 		return "", nil
 	}
 	socket, err := c.agentSocket(ctx, dir, turn.ID)

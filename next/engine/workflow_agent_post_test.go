@@ -21,6 +21,12 @@ func TestWorkflowWorkerReplyUsesThePostingNode(t *testing.T) {
 	}
 	start(other, "beta")
 	a := start(key, "alpha")
+	if _, p := r.s.AgentPost(r.ctx, r.owner, contract.AgentPostRequest{ID: a.Agent}); p == nil {
+		t.Fatal("an empty post was accepted")
+	}
+	if _, p := r.s.AgentPost(r.ctx, r.owner, contract.AgentPostRequest{ID: a.Agent, Text: "see this", Attachments: []contract.Attachment{{SHA256: strings.Repeat("ab", 32), Name: "x.txt", Media: "text/plain"}}}); p == nil {
+		t.Fatal("an agent attached a file the room does not have")
+	}
 	file := uploadFile(t, r.s, r.room, "question.txt", "text/plain", "which one?")
 	post := contract.AgentPostRequest{ID: a.Agent, Text: "[Dyna] From the owner.", Attachments: []contract.Attachment{file}}
 	if _, p := r.s.AgentPost(r.ctx, asSession(r.lead), post); p == nil || p.Code != contract.ErrNotFound {

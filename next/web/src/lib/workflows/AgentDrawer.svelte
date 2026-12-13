@@ -19,7 +19,7 @@
   import ThreadWork from "../ui/ThreadWork.svelte";
 
   // A node's drawer over the graph: who it is and how it stands, what it was asked, its live transcript (the thread's own rows, read
-  // by its agent's ID as the advisor's are), and what it returned or why it failed. A command shows its command and output. At the
+  // by its agent's ID), and what it returned or why it failed. A command shows its command and output. At the
   // foot, a running agent takes steering and can be stopped; a named agent that waits reads steering at its next turn.
   let { run, node, now, operate, onclose }: { run: Workflow2Run; node: Workflow2Node; now: number; operate: boolean; onclose: () => void } = $props();
 
@@ -125,7 +125,7 @@
   {:else}
     <ThreadViewport bind:atBottom>
       {#key agent}
-        <AgentRead session={run.session} id={agent} {running} workflow>
+        <AgentRead session={run.session} id={agent} {running}>
           {#snippet children(turn, chunks, load)}
             {@const items = turn?.items ?? []}
             {@const { prompt, messages, fallback } = agentConversation(items, reply)}

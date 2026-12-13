@@ -159,7 +159,7 @@ func (s *Service) BoxHello(ctx context.Context, caller contract.Principal, req c
 	if err := s.store.NoteBoxHello(ctx, session.Box, req, harness); err != nil {
 		return contract.BoxHelloResponse{}, failure(err)
 	}
-	return contract.BoxHelloResponse{Harness: harness, Agy: agy, Discord: discordProblem == nil, Room: session.Room, GitName: gitName, GitEmail: gitEmail, GitSigningKey: signingKey, Session: session.ID, Box: session.Box, Model: model, ModelInstructions: prompt.ModelInstructions(model), TextOnlyModels: s.profiles.TextOnlyModels(), CompactTokens: s.profiles.CompactionTokens(session.Profile), Repos: repos, Transcripts: files, Instructions: prompt.Session(vars), WorkerInstructions: prompt.Core, Root: vars.Role == prompt.Root, Advisor: vars.Advisor, Workflow: workflow, Workflows2: workflows2, AgentSlots: agentSlots(current.Size.MemBytes), GitHub: githubAvailable, Fresh: session.ClearedAt > 0, Handoff: session.Handoff, HandoffGen: handoffGen(session)}, nil
+	return contract.BoxHelloResponse{Harness: harness, Agy: agy, Discord: discordProblem == nil, Room: session.Room, GitName: gitName, GitEmail: gitEmail, GitSigningKey: signingKey, Session: session.ID, Box: session.Box, Model: model, ModelInstructions: prompt.ModelInstructions(model), TextOnlyModels: s.profiles.TextOnlyModels(), CompactTokens: s.profiles.CompactionTokens(session.Profile), Repos: repos, Transcripts: files, Instructions: prompt.Session(vars), WorkerInstructions: prompt.Core, Root: vars.Role == prompt.Root, Workflow: workflow, Workflows2: workflows2, AgentSlots: agentSlots(current.Size.MemBytes), GitHub: githubAvailable, Fresh: session.ClearedAt > 0, Handoff: session.Handoff, HandoffGen: handoffGen(session)}, nil
 }
 
 // sessionPrompt describes the session and its compute, independent of where the model runs.
@@ -187,11 +187,6 @@ func (s *Service) sessionPrompt(ctx context.Context, session store.Session, size
 			}
 		}
 		vars.Shared, vars.GlobalRules, vars.RoomRules = s.layout.Shared(session.Room), s.layout.Instructions(""), s.layout.Instructions(session.Room)
-		advisor, err := s.store.RoomAdvisorProfile(ctx, session.Room)
-		if err != nil {
-			return prompt.Vars{}, err
-		}
-		vars.Advisor = advisor != ""
 	} else {
 		hasChildren, err := s.store.SessionHasChildren(ctx, session.ID)
 		if err != nil {

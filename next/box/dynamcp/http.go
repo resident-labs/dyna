@@ -243,10 +243,6 @@ func (s *Server) callVerb(ctx context.Context, p callParams, verb *string) Resul
 		data = marshal(req)
 	}
 
-	if a.method == contract.MethodAdvisor {
-		data = marshal(contract.AdvisorRequest{Prompt: decoded.(*tools.AdvisorInput).Prompt, ToolCallID: callID})
-	}
-
 	if a.method == contract.MethodServiceSend {
 		in := decoded.(*tools.ServiceSendInput)
 		data = marshal(contract.ServiceSendRequest{Room: in.Room, Service: in.Service, To: in.To, Text: in.Text, ToolCallID: callID})

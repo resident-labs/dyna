@@ -41,7 +41,7 @@ func (s *Service) ContextSnapshot(ctx context.Context, caller contract.Principal
 		return contract.ContextSnapshotResponse{}, forbidden()
 	}
 	switch req.Section {
-	case "", contract.ContextGoal, contract.ContextChildren, contract.ContextContacts, contract.ContextRequests, contract.ContextHolds, contract.ContextProfiles, contract.ContextUsage, contract.ContextRoom, contract.ContextDiscord, contract.ContextWorkflows, contract.ContextAdvisor:
+	case "", contract.ContextGoal, contract.ContextChildren, contract.ContextContacts, contract.ContextRequests, contract.ContextHolds, contract.ContextProfiles, contract.ContextUsage, contract.ContextRoom, contract.ContextDiscord, contract.ContextWorkflows:
 	default:
 		return contract.ContextSnapshotResponse{}, invalid("unknown context section")
 	}
@@ -355,11 +355,5 @@ func (s *Service) ContextSnapshot(ctx context.Context, caller contract.Principal
 		}
 	}
 	add(contract.ContextWorkflows, lines, workflowsChars, 0)
-	// Root's advisor, which its tool and prompt section name.
-	lines = nil
-	if advisor, err := s.store.RoomAdvisorProfile(ctx, session.Room); err == nil && advisor != "" && session.Root {
-		lines = append(lines, fmt.Sprintf("%s: %s", advisorName, advisor))
-	}
-	add(contract.ContextAdvisor, lines, 200, 0)
 	return result, nil
 }

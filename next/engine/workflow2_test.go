@@ -360,7 +360,7 @@ func TestNodeStartSavesAgentResultsAndNeverExecResults(t *testing.T) {
 	}
 }
 
-// Unlike the advisor, a run's agent has no parent delivery. Its prompt and later
+// A run's agent has no parent delivery. Its prompt and later
 // inputs all carry deliveryId "0", even for another turn in the same named file.
 func TestWorkflowAgentConversation(t *testing.T) {
 	r := newWF2Rig(t)
@@ -438,13 +438,6 @@ func TestAReconnectingBoxLeavesItsRunsAgentsRunning(t *testing.T) {
 	r.s.stopOrphanedAgents(r.ctx, r.child)
 	if row, err := r.st.Agent(r.ctx, agent.Agent); err != nil || row.State != store.AgentRunning {
 		t.Fatalf("a run's agent was stopped as an orphan: %v %+v", err, row)
-	}
-	// The advisor's catch-up reads its own turns' ends, not a run agent's of the same name.
-	if _, problem := r.s.Workflow2NodeEnd(r.ctx, r.owner, contract.Workflow2NodeEndRequest{Run: started.Run, Key: "a1", State: contract.Workflow2NodeDone, Result: `"x"`}); problem != nil {
-		t.Fatal(problem)
-	}
-	if at, err := r.st.LastAgentEnd(r.ctx, r.child, "a1"); err != nil || !at.IsZero() {
-		t.Fatalf("a run agent's end counts as the advisor's: %v %v", at, err)
 	}
 }
 

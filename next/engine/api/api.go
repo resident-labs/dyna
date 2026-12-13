@@ -279,7 +279,6 @@ func (a *API) handler(c Caller) http.Handler {
 	call(mux, contract.MethodRoomSetLimits, c, a.service.RoomSetLimits)
 	call(mux, contract.MethodRoomPause, c, a.service.RoomPause)
 	call(mux, contract.MethodSessionStop, c, a.service.SessionStop)
-	call(mux, contract.MethodAdvisor, c, a.service.Advisor)
 	call(mux, contract.MethodAgentDispatch, c, a.service.AgentDispatch)
 	call(mux, contract.MethodAgentStarted, c, a.service.AgentStarted)
 	call(mux, contract.MethodAgentEnded, c, a.service.AgentEnded)

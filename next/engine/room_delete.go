@@ -87,8 +87,8 @@ func (s *Service) RoomSet(ctx context.Context, caller contract.Principal, req co
 		}
 		return contract.RoomSetResponse{}, forbidden()
 	}
-	if len(req.RootApproves) == 0 && req.GitHubWrites == nil && req.Advisor == nil && req.GitSigning == nil && req.Browser == nil {
-		return contract.RoomSetResponse{}, invalid("set rootApproves, githubWrites, advisor, gitSigning or browser")
+	if len(req.RootApproves) == 0 && req.GitHubWrites == nil && req.GitSigning == nil && req.Browser == nil {
+		return contract.RoomSetResponse{}, invalid("set rootApproves, githubWrites, gitSigning or browser")
 	}
 	room, _, err := s.store.ResolveRoom(ctx, string(req.Room)) // the CLI passes a name or an ID
 	if err != nil {
@@ -120,11 +120,6 @@ func (s *Service) RoomSet(ctx context.Context, caller contract.Principal, req co
 	if req.GitSigning != nil {
 		if err := s.store.SetRoomGitSigning(ctx, req.Room, *req.GitSigning); err != nil {
 			return contract.RoomSetResponse{}, failure(err)
-		}
-	}
-	if req.Advisor != nil {
-		if problem := s.setAdvisor(ctx, req.Room, *req.Advisor); problem != nil {
-			return contract.RoomSetResponse{}, problem
 		}
 	}
 	if req.Browser != nil {

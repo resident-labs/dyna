@@ -83,14 +83,12 @@ func openAgent(ctx context.Context, box agentBox, models ModelsConfig, turn cont
 	}
 	c := workerConfig(pig.Config{AgentDir: agentDir, SessionDir: dir, Notice: notice}, turn.Profile, folder, workdir)
 	c.New, c.Instructions, c.Tools, c.Bare, c.ShellPrefix = !turn.Persist, core+"\n\n"+turn.Instructions, slices.Clone(turn.Tools), true, box.Shell
-	if turn.Run != "" {
-		c.MCPDir = box.MCP
-		if slices.Equal(turn.Tools, contract.AgentReadOnlyTools) {
-			c.MCPDir = box.ReadMCP
-		}
-		if c.MCPDir != "" {
-			c.Tools = append(c.Tools, "tool_search")
-		}
+	c.MCPDir = box.MCP
+	if slices.Equal(turn.Tools, contract.AgentReadOnlyTools) {
+		c.MCPDir = box.ReadMCP
+	}
+	if c.MCPDir != "" {
+		c.Tools = append(c.Tools, "tool_search")
 	}
 	if len(turn.Schema) > 0 {
 		schema, err := compileSchema(turn.Schema)

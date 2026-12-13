@@ -119,7 +119,6 @@ type Service struct {
 	served                 map[servedKey]store.ProxyAccount           // the account that answered an affinity's last request on a provider, under servedMu
 	toolCalls              map[contract.SessionID]map[string]seenCall // under transcriptMu
 	promptUpdates          map[contract.SessionID]promptUpdate        // under transcriptMu
-	agents                 agentRuns
 	layout                 box.Layout
 	agyOps                 agyOps
 	browserMu              sync.Mutex

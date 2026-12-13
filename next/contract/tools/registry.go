@@ -154,11 +154,6 @@ func AgentActions() []Action {
 	return result
 }
 
-// AdvisorInput is what root names when it asks the advisor.
-type AdvisorInput struct {
-	Prompt string `json:"prompt" desc:"What the advisor needs: the task, what you found so far and what you want judged. Point to files it can read. Include earlier decisions it may need beyond your recent work."`
-}
-
 // ServiceSendInput is what a session names when sending to a feed service; toolCallId is injected by the box.
 type ServiceSendInput struct {
 	Room    contract.RoomID      `json:"room,omitempty" desc:"Room ID; omitted means your room."`

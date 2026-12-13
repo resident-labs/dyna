@@ -86,7 +86,6 @@ const (
 	MethodComposeList             Method = "compose.list"
 	MethodSessionClose            Method = "session.close"
 	MethodSessionStop             Method = "session.stop"
-	MethodAdvisor                 Method = "advisor"
 	MethodSessionSetProfile       Method = "session.set_profile"
 	MethodSessionSetSize          Method = "session.set_size"
 	MethodSessionAccount          Method = "session.account"
@@ -223,9 +222,6 @@ type RoomSetRequest struct {
 	// GitHubWrites sets the room's githubWrites setting whole (spec 7.9): the groups to allow on repositories of the room, or `*`. No groups
 	// turns it off. Nil leaves it as it is.
 	GitHubWrites *GitHubWrites `json:"githubWrites,omitempty"`
-	// Advisor sets the room's advisor profile: an agent on that profile that runs in root's box with read-only tools. Empty turns it
-	// off. Nil leaves it as it is.
-	Advisor *ProfileName `json:"advisor,omitempty"`
 	// GitSigning switches the signing of the room's commits and tags with the engine's key, as the owner. Nil leaves it as it is.
 	GitSigning *bool `json:"gitSigning,omitempty"`
 	// Browser sets the room's shared browser profile. Empty turns it off. Nil leaves it as it is.
@@ -268,8 +264,6 @@ type RoomSummary struct {
 	Waiting  []OpID    `json:"waiting"` // pending owner-class operations, which the owner decides, and the root for the kinds RootApproves names
 	// RootApproves lists the kinds the room's root may decide.
 	RootApproves []RootApproval `json:"rootApproves,omitempty"`
-	// Advisor is the room's advisor profile; empty when it has none.
-	Advisor ProfileName `json:"advisor,omitempty"`
 	// GitSigning is whether the room's boxes sign their commits and tags with the engine's key.
 	GitSigning bool `json:"gitSigning,omitempty"`
 	// Browser is the room's shared browser profile; empty when it has none.
@@ -689,21 +683,6 @@ type SessionRestartRequest struct {
 }
 type SessionRestartResponse struct{}
 
-// AdvisorRequest is root's prompt for the room's advisor.
-type AdvisorRequest struct {
-	Prompt string `json:"prompt"`
-	// ToolCallID is the call that carries the request, which the box fills in: the advisor's steps show under that call.
-	ToolCallID string `json:"toolCallId,omitempty"`
-}
-
-// AdvisorResponse is the advisor's answer: the final text of its turn, or what it had said when something ended the turn early, in which
-// case Note says what ended it. The owner reads both in root's DM.
-type AdvisorResponse struct {
-	Answer  string      `json:"answer"`
-	Note    string      `json:"note,omitempty"`
-	Advisor ProfileName `json:"advisor"` // the profile that answered, which the DM names the message by
-}
-
 // SessionRefreshRequest names one session, or a room for every open session in it that the caller may manage.
 type SessionRefreshRequest struct {
 	Session SessionID `json:"session,omitempty"`
@@ -716,8 +695,7 @@ type SessionRefreshResponse struct {
 }
 type PostRequest struct {
 	Spoken         bool         `json:"-"` // set only by the voice dispatch boundary
-	Awaited        bool         `json:"-"` // set only by the advisor call, which waits for the reply itself, so the post owes none
-	Context        string       `json:"-"` // what the one recipient reads before Text, which the feed does not show; set only by the advisor call
+	Context        string       `json:"-"` // voice context the recipient reads before Text, not shown in the feed
 	DataAttachment *int         `json:"-"` // filled by the owning post boundary, never trusted from a caller
 	Data           JSONData     `json:"data,omitempty"`
 	Room           RoomID       `json:"room"`
@@ -928,8 +906,7 @@ type BoxHelloResponse struct {
 	ComputeOnly   bool   `json:"computeOnly,omitempty"`
 	Discord       bool   `json:"discord,omitempty"` // this room has a connection
 	Room          RoomID `json:"room"`
-	Root          bool   `json:"root,omitempty"`    // the session has no parent, so add-ons marked root-only reach its box
-	Advisor       bool   `json:"advisor,omitempty"` // root's room has an advisor, so root's advisor tool is direct
+	Root          bool   `json:"root,omitempty"` // the session has no parent, so add-ons marked root-only reach its box
 	GitName       string `json:"gitName,omitempty"`
 	GitEmail      string `json:"gitEmail,omitempty"`
 	GitSigningKey string `json:"gitSigningKey,omitempty"` // the engine's public signing key line; the box's git signs through the engine
@@ -948,7 +925,7 @@ type BoxHelloResponse struct {
 	Workflow           *BoxWorkflow     `json:"workflow,omitempty"` // a crew's box runs this script and no Pi of its own
 	// Workflows2 are the session's live v2 runs, whose scripts the box starts again.
 	Workflows2 []BoxWorkflow2 `json:"workflows2,omitempty"`
-	// AgentSlots is how many workflow agents the box runs at once: max(1, (memory - 1 GiB) / 512 MiB). The advisor takes none.
+	// AgentSlots is how many workflow agents the box runs at once: max(1, (memory - 1 GiB) / 512 MiB).
 	AgentSlots int `json:"agentSlots,omitempty"`
 	// GitHub says the engine serves GitHub's read-only MCP tools at /github/ on the box socket, with its own token.
 	GitHub bool `json:"github,omitempty"`

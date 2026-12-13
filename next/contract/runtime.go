@@ -29,7 +29,6 @@ type RuntimeHello struct {
 	TextOnlyModels    []TextOnlyModel `json:"textOnlyModels,omitempty"`
 	CompactTokens     int             `json:"compactTokens,omitempty"`
 	Root              bool            `json:"root,omitempty"`
-	Advisor           bool            `json:"advisor,omitempty"`
 	GitHub            bool            `json:"github,omitempty"`
 	Discord           bool            `json:"discord,omitempty"`
 	// Workdir is the compute checkout's path, for the prompt alone: the runtime has no workspace and never opens it.
@@ -38,8 +37,8 @@ type RuntimeHello struct {
 	// the worker receives no command, credentials or upstream server address.
 	MCP []string `json:"mcp,omitempty"`
 	// SearchWeb opts an ordinary agy session into its approved native search.
-	// It is never a grant for a workflow, advisor or another harness.
+	// It is never a grant for a workflow or another harness.
 	SearchWeb bool `json:"searchWeb,omitempty"`
-	// Agent says the conversation is an in-box agent's, such as the advisor's or a workflow node's, rather than the session's own.
+	// Agent says the conversation is an in-box agent's, rather than the session's own.
 	Agent bool `json:"agent,omitempty"`
 }

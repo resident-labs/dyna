@@ -207,7 +207,7 @@ func Run(ctx context.Context) error {
 	turn := runner.Turn
 	sandboxTools := sandboxmcp.New(tools.Bind(contract.ToolScope{Dir: workdir}), turn)
 	mux.Handle(agySandboxPath, sandboxTools)
-	err = pig.WriteAgentMCPConfig(mcpPath, dynaTools.Description(), !hello.Root && hello.Workflow == nil, hello.Advisor, addedServers)
+	err = pig.WriteAgentMCPConfig(mcpPath, dynaTools.Description(), !hello.Root && hello.Workflow == nil, addedServers)
 	if err != nil {
 		return err
 	}
@@ -310,15 +310,8 @@ func Run(ctx context.Context) error {
 			Engine:     client,
 			Transcript: transcript,
 			Sessions:   sessions,
-			Orient: func(ctx context.Context) string {
-				return "The state of root's working repository " + workdir + ":\n" + gitBlock(ctx, workdir)
-			},
 			Open: func(ctx context.Context, turn contract.AgentTurn, dir string, toolCall func()) (agentSession, error) {
-				models := Models(hello.TextOnlyModels...)
-				if turn.Run != "" {
-					// Each workflow agent keeps an account of its own, as a crew's workers do.
-					models = WorkerModels(turn.Key(), hello.TextOnlyModels...)
-				}
+				models := WorkerModels(turn.Key(), hello.TextOnlyModels...)
 				shell, err := client.agentShell(ctx, turn, "/run/dyna/runs", shims)
 				if err != nil {
 					return nil, err
@@ -404,13 +397,6 @@ func Run(ctx context.Context) error {
 			case contract.BoxStatsAsk:
 				// A first reading takes a moment, and the channel keeps reading meanwhile.
 				go client.reportStats(ctx, stats, body.Ask)
-				return nil
-			case contract.AgentTurn:
-				if agents == nil {
-					go client.AgentEnded(ctx, contract.AgentEndedRequest{ID: body.ID, Outcome: contract.TurnFailed, Error: "this box runs no agents"})
-					return nil
-				}
-				agents.Turn(body)
 				return nil
 			case contract.AgentStop:
 				if agents != nil {

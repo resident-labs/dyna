@@ -21,67 +21,6 @@ func (r *goalRig) agentWorkspace(session contract.SessionID, workspace string) {
 	}
 }
 
-func TestAdvisorDispatchOwnsOnlyItsParentTurn(t *testing.T) {
-	r := newAdvisorRig(t)
-	r.agentWorkspace(r.root, "box-a")
-	turn := r.ask(r.ctx, "advisor-turn")
-	dispatch := func(turn contract.AgentTurn) (contract.AgentDispatchResponse, *contract.Error) {
-		return r.s.AgentDispatch(r.ctx, asSession(r.root), contract.AgentDispatchRequest{Workspace: "box-a", Turn: turn})
-	}
-	for _, change := range []func(*contract.AgentTurn){
-		func(t *contract.AgentTurn) { t.Post = true },
-		func(t *contract.AgentTurn) { t.Tools = contract.AgentTools },
-		func(t *contract.AgentTurn) { t.Turn = "other" },
-		func(t *contract.AgentTurn) { t.Delivery = 0 },
-		func(t *contract.AgentTurn) { t.Dir = "/tmp" },
-		func(t *contract.AgentTurn) { t.Conversation = &contract.ConversationStart{Generation: "old"} },
-	} {
-		other := turn
-		change(&other)
-		if _, problem := dispatch(other); problem == nil {
-			t.Fatalf("accepted %+v", other)
-		}
-	}
-	turn.Profile.Model.ID = "from compute"
-	answer, problem := dispatch(turn)
-	if problem != nil || answer.Conversation.Generation == "" || answer.Profile.Model.ID == "from compute" {
-		t.Fatalf("wrong binding: %+v %v", answer, problem)
-	}
-	check := func() error {
-		return r.st.CheckAgentConversation(r.ctx, r.root, turn.Key(), answer.Conversation.Generation, "box-a", turn.ID)
-	}
-	if err := check(); err != nil {
-		t.Fatal(err)
-	}
-	r.boxEnds(turn.ID, contract.TurnCompleted, "OK")
-	r.result()
-	if check() == nil {
-		t.Fatal("old turn remains authorized")
-	}
-	again := r.ask(r.ctx, "advisor-next")
-	next, problem := dispatch(again)
-	if problem != nil || next.Conversation.Generation != answer.Conversation.Generation {
-		t.Fatalf("advisor did not resume: %+v %v", next, problem)
-	}
-	r.agentWorkspace(r.root, "box-b")
-	if _, problem := dispatch(again); problem == nil {
-		t.Fatal("stale box dispatched")
-	}
-	r.boxEnds(again.ID, contract.TurnCompleted, "OK")
-	r.result()
-	r.end(r.root, r.turnID, contract.TurnCompleted, "", "done")
-	event, err := r.s.event(r.room, ownerCaller, contract.SessionCleared{Session: r.root})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := r.st.ClearSession(r.ctx, r.root, event); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.st.AgentConversation(r.ctx, r.root, "advisor"); !errors.Is(err, sql.ErrNoRows) {
-		t.Fatalf("advisor survived clear: %v", err)
-	}
-}
-
 func TestWorkflowAgentDispatchUsesRegisteredRightsAndOwnActivation(t *testing.T) {
 	r := newWF2Rig(t)
 	r.agentWorkspace(r.child, "box")
@@ -103,10 +42,10 @@ func TestWorkflowAgentDispatchUsesRegisteredRightsAndOwnActivation(t *testing.T)
 	} {
 		step.change()
 		started := r.nodeStart(run, step.key, contract.Workflow2Agent, func(req *contract.Workflow2NodeStartRequest) {
-			req.Name = "advisor"
+			req.Name = "reader"
 			req.Grant = &contract.Workflow2AgentGrant{ReadOnly: step.readOnly, Cwd: "/tmp/test"}
 		})
-		turn := contract.AgentTurn{ID: started.Agent, Name: "advisor", Run: run, Node: step.key, Tools: contract.AgentTools, Post: true, Persist: true, Dir: "/tmp/test", Profile: contract.WorkflowProfile{Name: "fast"}}
+		turn := contract.AgentTurn{ID: started.Agent, Name: "reader", Run: run, Node: step.key, Tools: contract.AgentTools, Post: true, Persist: true, Dir: "/tmp/test", Profile: contract.WorkflowProfile{Name: "fast"}}
 		if step.readOnly {
 			turn.Tools = contract.AgentReadOnlyTools
 		}
@@ -116,6 +55,10 @@ func TestWorkflowAgentDispatchUsesRegisteredRightsAndOwnActivation(t *testing.T)
 		if i == 0 {
 			for _, change := range []func(*contract.AgentTurn){func(t *contract.AgentTurn) { t.Tools = contract.AgentTools },
 				func(t *contract.AgentTurn) { t.Run = "other" },
+				func(t *contract.AgentTurn) { t.Post = false },
+				func(t *contract.AgentTurn) { t.Turn = "other" },
+				func(t *contract.AgentTurn) { t.Delivery = 1 },
+				func(t *contract.AgentTurn) { t.Conversation = &contract.ConversationStart{Generation: "old"} },
 				func(t *contract.AgentTurn) { t.Dir = "/tmp/other" },
 				func(t *contract.AgentTurn) { t.Profile.Name = "deep" },
 				func(t *contract.AgentTurn) { t.Node = "other" },
@@ -128,7 +71,7 @@ func TestWorkflowAgentDispatchUsesRegisteredRightsAndOwnActivation(t *testing.T)
 			}
 		}
 		c, err := dispatch(turn)
-		if err != nil || (previous != c.Generation) != step.fresh || (c.Recovery != "") != (i != 0 && step.fresh) || c.Turn != contract.TurnID(turn.ID) || turn.Key() == "advisor" {
+		if err != nil || (previous != c.Generation) != step.fresh || (c.Recovery != "") != (i != 0 && step.fresh) || c.Turn != contract.TurnID(turn.ID) || turn.Key() == "reader" {
 			t.Fatalf("%s: %+v %v", step.key, c, err)
 		}
 		if n, err := r.st.AgentWorkOn(r.ctx, contract.ProviderOpenAI); n != 1 || err != nil {
