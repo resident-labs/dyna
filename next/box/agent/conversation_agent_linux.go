@@ -112,6 +112,16 @@ func (w conversationWorker) openACPAgent(client *Client, hello contract.RuntimeH
 	}
 }
 
+// Only the native harness knows whether the CLI was lost mid-prompt.
+// An ordinary failed model reply still leaves a reusable conversation.
+func (a *acpAgent) Close() error {
+	err := a.Harness.Close()
+	if a.StateLost() {
+		return provider.ErrStateLost
+	}
+	return err
+}
+
 func (a *acpAgent) Start(ctx context.Context, _ contract.TurnID, inputs []contract.TurnInput, started func()) (contract.TurnEnded, error) {
 	// Cancel only this prompt on acceptance. Start joins the ACP cancel
 	// handshake (or kills the CLI after CancelTimeout) before returning.

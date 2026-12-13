@@ -7,10 +7,13 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/resident-labs/dyna/box/provider"
 	"github.com/resident-labs/dyna/contract"
 )
 
@@ -43,7 +46,7 @@ func TestACPAgentGrantsAndNativeSessions(t *testing.T) {
 				Tools: contract.AgentReadOnlyTools, Prompt: "role-check", Dir: "/box/work/checkout", Post: tc.post,
 			}
 			if tc.writer {
-				turn.Tools = contract.AgentTools
+				turn.Tools, turn.Persist = contract.AgentTools, true
 				hello.MCP = []string{"fixture"}
 			}
 			if tc.schemaPrompt != "" {
@@ -56,8 +59,10 @@ func TestACPAgentGrantsAndNativeSessions(t *testing.T) {
 			addon := fixtureMCP(t, contract.TurnID(turn.ID), func() { mu.Lock(); called = true; mu.Unlock() })
 			pending := make(chan contract.AgentTurn, 1)
 			pending <- turn
-			ended := make(chan contract.AgentEndedRequest, 1)
+			ended := make(chan contract.AgentEndedRequest)
 			var transcript string
+			var links atomic.Int32
+			reset, reconnected := make(chan struct{}), make(chan struct{})
 			link := conversationClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case contract.RuntimeHelloPath:
@@ -65,6 +70,12 @@ func TestACPAgentGrantsAndNativeSessions(t *testing.T) {
 				case "/v1/mcp/fixture/":
 					addon.ServeHTTP(w, r)
 				case "/v1/box/channel":
+					n := links.Add(1)
+					if tc.writer && n == 2 {
+						close(reconnected)
+						<-r.Context().Done()
+						return
+					}
 					select {
 					case start := <-pending:
 						json.NewEncoder(w).Encode(contract.BoxMessage{Body: start})
@@ -72,6 +83,13 @@ func TestACPAgentGrantsAndNativeSessions(t *testing.T) {
 						return
 					}
 					http.NewResponseController(w).Flush()
+					if tc.writer && n == 1 {
+						select {
+						case <-reset:
+							panic(http.ErrAbortHandler)
+						case <-r.Context().Done():
+						}
+					}
 					<-r.Context().Done()
 				case "/v1/agent.started":
 					var req contract.AgentStartedRequest
@@ -97,6 +115,15 @@ func TestACPAgentGrantsAndNativeSessions(t *testing.T) {
 					if string(req.Turn) != string(turn.ID) || r.Header.Get(contract.TurnHeader) != string(turn.ID) || req.Call == "" {
 						t.Errorf("agent call lost pin: %+v", req)
 					}
+					if tc.writer && req.Tool == "read" {
+						// A channel reset while ACP waits on compute is not native loss.
+						close(reset)
+						select {
+						case <-reconnected:
+						case <-r.Context().Done():
+							return
+						}
+					}
 					mu.Lock()
 					calls = append(calls, req.Tool)
 					mu.Unlock()
@@ -106,8 +133,11 @@ func TestACPAgentGrantsAndNativeSessions(t *testing.T) {
 					if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 						t.Error(err)
 					}
-					json.NewEncoder(w).Encode(contract.AgentEndedResponse{})
-					ended <- req
+					select {
+					case ended <- req:
+						json.NewEncoder(w).Encode(contract.AgentEndedResponse{})
+					case <-r.Context().Done():
+					}
 				default:
 					t.Errorf("unexpected route: %s", r.URL.Path)
 					w.WriteHeader(403)
@@ -117,6 +147,8 @@ func TestACPAgentGrantsAndNativeSessions(t *testing.T) {
 			defer cancel()
 			home := t.TempDir()
 			t.Setenv("HOME", home)
+			log := filepath.Join(home, "fake.log")
+			t.Setenv("FAKE_AGY_LOG", log)
 			cwd := filepath.Join(home, "cwd")
 			if err := os.Mkdir(cwd, 0700); err != nil {
 				t.Fatal(err)
@@ -141,6 +173,12 @@ func TestACPAgentGrantsAndNativeSessions(t *testing.T) {
 			result := wait()
 			if tc.writer {
 				again := turn
+				// A model refusal leaves the native conversation intact.
+				again.ID, again.Prompt = "call-refused", "refusal"
+				pending <- again
+				if refused := wait(); refused.ID != again.ID || refused.Outcome != contract.TurnFailed || refused.Abandoned || refused.Fresh {
+					t.Fatalf("refusal: %+v", refused)
+				}
 				again.ID, again.Prompt, again.Dir = "call-next", "role-tools", "/box/work/next"
 				pending <- again
 				next := wait()
@@ -165,10 +203,25 @@ func TestACPAgentGrantsAndNativeSessions(t *testing.T) {
 				if !slices.Equal(names, turn.Tools) {
 					t.Errorf("writer saw %v, granted %v", names, turn.Tools)
 				}
-			}
-			cancel()
-			if err := <-done; err != nil {
-				t.Fatal(err)
+				// In contrast, killing the CLI mid-prompt must retire this generation
+				// after reporting the interrupted attempt, without replaying it.
+				again.ID, again.Prompt = "call-lost", "crash"
+				pending <- again
+				if lost := wait(); lost.ID != again.ID || lost.Outcome != contract.TurnFailed || !lost.Abandoned || lost.Fresh {
+					t.Fatalf("native loss: %+v", lost)
+				}
+				if err := <-done; err != provider.ErrStateLost {
+					t.Fatalf("worker did not retire: %v", err)
+				}
+				rpc := read(t, log)
+				if strings.Count(rpc, `"session/new"`) != 1 || strings.Count(rpc, `"session/resume"`) != 3 || strings.Count(rpc, `"session/prompt"`) != 4 {
+					t.Fatal("expected exactly one session and four prompts")
+				}
+			} else {
+				cancel()
+				if err := <-done; err != nil {
+					t.Fatal(err)
+				}
 			}
 			if result.Outcome != contract.TurnCompleted {
 				t.Fatalf("agent: %+v", result)
