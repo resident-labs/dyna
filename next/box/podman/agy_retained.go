@@ -112,6 +112,10 @@ func (h *Host) InspectAgy(ctx context.Context, destination, cutover string) ([]b
 	if err != nil {
 		return nil, err
 	}
+	return h.inspectAgy(ctx, ssh, cutover)
+}
+
+func (h *Host) inspectAgy(ctx context.Context, ssh []string, cutover string) ([]box.RetainedNamespace, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	ctx = context.WithValue(ctx, remoteCancelKey{}, false)

@@ -74,6 +74,10 @@ func (ExecRunner) RunProgress(ctx context.Context, in []byte, progress func(int)
 const masterStart = 2 * time.Minute
 
 type Host struct {
+	agyAdmission        func(context.Context, bool) (box.AgyAdmission, func(), error)
+	agyProof            atomic.Pointer[agyProof]
+	agyHeld             atomic.Bool
+	registration        atomic.Int64
 	agyRetired          atomic.Pointer[string] // current SSH master; a failed namespace guard also invalidates it
 	boxCutover          func(context.Context) (string, func(), error)
 	checkBoxAccess      func(context.Context, contract.BoxID) error
@@ -162,6 +166,7 @@ func (h *Host) TrustNewKey() {
 
 // Close ends the master, and with it the forwards, for a host that is leaving.
 func (h *Host) Close(ctx context.Context) {
+	h.clearProof()
 	_ = h.control(ctx, "exit")
 	_ = os.Remove(h.socket)
 	_ = os.Remove(h.socket + ".known")
@@ -169,7 +174,11 @@ func (h *Host) Close(ctx context.Context) {
 
 // TerminalArgv uses the same SSH transport as other host operations.
 func (h *Host) TerminalArgv(id contract.BoxID) []string {
-	args := append(h.base(), "-tt", h.destination)
+	ssh := h.base()
+	if id != "" && h.agyHeld.Load() {
+		ssh = h.provenSSH()
+	}
+	args := append(ssh, "-tt", h.destination)
 	if id != "" {
 		args = append(args, "podman", "exec", "-it", "-e", "TERM=xterm-256color", string(id), "bash", "-l")
 	}
@@ -179,7 +188,11 @@ func (h *Host) TerminalArgv(id contract.BoxID) []string {
 // ExecArgv runs argv in a box over an SSH connection of its own, as a session command does. It has no terminal, so its
 // stdin and stdout carry bytes as they are, such as a computer's VNC stream.
 func (h *Host) ExecArgv(id contract.BoxID, argv ...string) []string {
-	args := append(h.direct(), "-T", h.destination, "podman", "exec", "-i", string(id))
+	ssh := h.direct()
+	if h.agyHeld.Load() {
+		ssh = h.provenSSH()
+	}
+	args := append(ssh, "-T", h.destination, "podman", "exec", "-i", string(id))
 	return append(args, argv...)
 }
 
@@ -190,7 +203,7 @@ func (h *Host) control(ctx context.Context, op string, extra ...string) error {
 	_, err := h.runner.Run(ctx, nil, args...)
 	return err
 }
-func (h *Host) ensure(ctx context.Context) error {
+func (h *Host) ensure(ctx context.Context, a box.AgyAdmission) error {
 	if !h.masterReset {
 		_ = h.control(ctx, "exit")
 		if err := ctx.Err(); err != nil {
@@ -205,6 +218,7 @@ func (h *Host) ensure(ctx context.Context) error {
 		}
 		h.restored = false
 		h.agyRetired.Store(nil)
+		h.clearProof()
 		clear(h.bound)
 		// A master killed without cleanup leaves its socket. A new master keeps that socket and runs
 		// without multiplexing, so every later check fails and starts one more master.
@@ -220,11 +234,18 @@ func (h *Host) ensure(ctx context.Context) error {
 			return err
 		}
 	}
+	if err := h.proveAgy(ctx, a); err != nil {
+		return err
+	}
 	if h.restored {
 		return nil
 	}
 	fs := make([]box.Forward, 0, len(h.forwards))
 	for f := range h.forwards {
+		if a.Holds(f.Box) {
+			delete(h.forwards, f)
+			continue
+		}
 		fs = append(fs, f)
 	}
 	sort.Slice(fs, func(i, j int) bool { return fs[i].HostPath < fs[j].HostPath })
@@ -261,7 +282,16 @@ func (h *Host) ensure(ctx context.Context) error {
 func (h *Host) bind(ctx context.Context, f box.Forward) error {
 	// A heartbeat can rebind existing box sockets on a new master without
 	// going through runtime.Restore or a new box launch.
-	if f.Box != "" && h.boxCutover != nil {
+	if h.agyAdmission != nil {
+		a, release, err := h.admit(ctx, f.Box, true)
+		if err != nil {
+			return err
+		}
+		defer release()
+		if !h.AgyProven(a) {
+			return errUnproven
+		}
+	} else if f.Box != "" && h.boxCutover != nil {
 		cutover, release, err := h.boxCutover(ctx)
 		if err != nil {
 			return err
@@ -328,7 +358,12 @@ func (h *Host) AddForward(ctx context.Context, f box.Forward) error {
 			return err
 		}
 	}
-	if err := h.ensure(ctx); err != nil {
+	a, release, err := h.admit(ctx, f.Box, false)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if err := h.ensure(ctx, a); err != nil {
 		return err
 	}
 	if _, ok := h.forwards[f]; ok {
@@ -356,7 +391,12 @@ func (h *Host) RemoveForward(ctx context.Context, f box.Forward) error {
 		return err
 	}
 	defer h.unlock()
-	if err := h.ensure(ctx); err != nil {
+	a, release, err := h.admit(ctx, "", true)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if err := h.ensure(ctx, a); err != nil {
 		return err
 	}
 	if _, ok := h.forwards[f]; ok {
@@ -499,18 +539,32 @@ func (h *Host) runUnbounded(ctx context.Context, input []byte, argv ...string) (
 	if err := h.lock(ctx); err != nil {
 		return nil, err
 	}
-	err := h.ensure(ctx)
+	a, release, err := h.admit(ctx, "", false)
+	if err != nil {
+		h.unlock()
+		return nil, err
+	}
+	defer release()
+	err = h.ensure(ctx, a)
+	ssh := h.base()
+	if a.Cutover != "" {
+		ssh = h.provenSSH()
+	}
 	h.unlock()
 	if err != nil {
 		return nil, err
 	}
-	return h.executeInput(ctx, input, argv...)
+	return h.executeOver(ctx, ssh, input, argv...)
 }
 func (h *Host) execute(ctx context.Context, argv ...string) ([]byte, error) {
 	return h.executeInput(ctx, nil, argv...)
 }
 func (h *Host) executeInput(ctx context.Context, input []byte, argv ...string) ([]byte, error) {
-	return h.executeOver(ctx, h.base(), input, argv...)
+	ssh := h.base()
+	if h.agyHeld.Load() {
+		ssh = h.provenSSH()
+	}
+	return h.executeOver(ctx, ssh, input, argv...)
 }
 func (h *Host) executeOver(ctx context.Context, ssh []string, input []byte, argv ...string) ([]byte, error) {
 	if ctx.Err() != nil {
@@ -623,6 +677,18 @@ func (h *Host) RemoveSlice(ctx context.Context, name string) error {
 	return err
 }
 func (h *Host) containerCommand(ctx context.Context, c box.ContainerSpec) ([]string, error) {
+	a, release, err := h.admit(ctx, c.Box, true)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	if a.Cutover != "" {
+		for _, m := range c.Mounts {
+			if overlaps(m.HostPath, filepath.Join(h.dataDir, "agy")) || overlaps(m.BoxPath, "/opt/agy") || overlaps(m.BoxPath, "/box/state/agy") {
+				return nil, errUnproven
+			}
+		}
+	}
 	userns := []string{boxUserNS}
 	if c.Pod != "" {
 		// The pod sets the mapping, and Podman refuses --userns beside --pod.

@@ -65,7 +65,14 @@ func (h *Host) StopHostexec(ctx context.Context, scope string) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	out, err := h.runUnbounded(ctx, nil, "systemctl", "--user", "stop", scope)
+	// A host-exec scope is independent of managed compute admission.
+	var out []byte
+	var err error
+	if h.agyHeld.Load() {
+		out, err = h.executeOver(ctx, h.direct(), nil, "systemctl", "--user", "stop", scope)
+	} else {
+		out, err = h.runUnbounded(ctx, nil, "systemctl", "--user", "stop", scope)
+	}
 	var exit remoteExit
 	if errors.As(err, &exit) && strings.Contains(string(out), "not loaded") {
 		return nil
