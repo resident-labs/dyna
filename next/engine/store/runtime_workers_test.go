@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"errors"
 	"testing"
 	"time"
@@ -53,7 +54,7 @@ func TestWorkerClaimOutlivesClearAndReplacement(t *testing.T) {
 	binding.Model.ID = "second"
 	second := start("second")
 	check(first.Generation)
-	if _, err := r.s.ClaimWorker(r.ctx, first); !errors.Is(err, ErrTurnConflict) {
+	if _, err := r.s.ClaimWorker(r.ctx, first); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("claimed retired generation: %v", err)
 	}
 	if fresh, err := r.s.ClaimWorker(r.ctx, second); err != nil || !fresh {

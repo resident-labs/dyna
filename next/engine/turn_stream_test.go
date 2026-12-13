@@ -62,7 +62,7 @@ func TestRuntimeTurnsStayOffTheComputeChannel(t *testing.T) {
 	s, room, _, owner := agySetup(t)
 	s.now = time.Now
 	ctx := t.Context()
-	sid := startOn(t, s, room, "worker", "other", "host")
+	sid := startOn(t, s, room, "split", "other", "host")
 	readySession(t, s, sid)
 	caller := boxCaller(sid)
 	actions := NewAccountActions(s, nil, nil)
@@ -121,7 +121,7 @@ func TestRuntimeTurnsStayOffTheComputeChannel(t *testing.T) {
 	if _, problem := s.DeliveryDone(ctx, caller, contract.DeliveryDoneRequest{Delivery: start.Inputs[0].Delivery}); problem != nil {
 		t.Fatal(problem)
 	}
-	if _, problem := s.Post(ctx, owner, contract.PostRequest{Room: room, Text: "again", Mentions: []string{"worker"}}); problem != nil {
+	if _, problem := s.Post(ctx, owner, contract.PostRequest{Room: room, Text: "again", Mentions: []string{"split"}}); problem != nil {
 		t.Fatal(problem)
 	}
 	steer := model().(contract.TurnSteer)

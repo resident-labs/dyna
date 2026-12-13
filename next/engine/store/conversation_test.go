@@ -52,7 +52,7 @@ func (r *handoffRig) activate(provider contract.AccountProvider, account contrac
 // check asks whether the runtime conversation bound to c, on c's workspace, may act for pin.
 func (r *handoffRig) check(c Conversation, pin private.Pin) error {
 	r.t.Helper()
-	_, _, err := r.s.CheckConversation(r.ctx, private.Conversation{Session: "s", Room: "r", Generation: c.Generation, Workspace: c.Workspace, Activation: c.Activation, Model: c.Model}, pin, r.now)
+	_, _, err := r.s.CheckConversation(r.ctx, private.Conversation{Session: "s", Room: "r", Generation: c.Generation, Workspace: c.Workspace, Activation: c.Activation, Model: c.Model}, pin)
 	return err
 }
 
@@ -237,7 +237,7 @@ func TestRuntimeConversationCheckReadsOneSnapshot(t *testing.T) {
 	b := ConversationBinding{Model: contract.ModelChoice{Provider: contract.ModelProviderOpenAI, ID: "m"}, Harness: contract.HarnessPig, Activation: activation}
 	r.owner("work")
 	c, _ := r.dispatch("first", b, false)
-	session, current, err := r.s.CheckConversation(r.ctx, private.Conversation{Session: "s", Room: "r", Generation: c.Generation, Workspace: c.Workspace, Activation: activation, Model: b.Model}, private.Pin{Turn: c.Turn}, r.now)
+	session, current, err := r.s.CheckConversation(r.ctx, private.Conversation{Session: "s", Room: "r", Generation: c.Generation, Workspace: c.Workspace, Activation: activation, Model: b.Model}, private.Pin{Turn: c.Turn})
 	if err != nil || session.ID != "s" || session.Turn != c.Turn || current != c {
 		t.Fatalf("session %+v, conversation %+v: %v", session, current, err)
 	}
@@ -246,7 +246,7 @@ func TestRuntimeConversationCheckReadsOneSnapshot(t *testing.T) {
 	if err := r.check(thinking, private.Pin{Turn: c.Turn}); err != nil {
 		t.Fatalf("an effort change is the same conversation: %v", err)
 	}
-	if _, _, err := r.s.CheckConversation(r.ctx, private.Conversation{Session: "s", Room: "other", Generation: c.Generation, Workspace: c.Workspace, Activation: activation, Model: b.Model}, private.Pin{}, r.now); !errors.Is(err, sql.ErrNoRows) {
+	if _, _, err := r.s.CheckConversation(r.ctx, private.Conversation{Session: "s", Room: "other", Generation: c.Generation, Workspace: c.Workspace, Activation: activation, Model: b.Model}, private.Pin{}); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("another room allowed: %v", err)
 	}
 	if _, err := r.s.writer.Exec(`INSERT INTO session_handoffs(session,generation,request,target,expires) VALUES('s',?,'ask','{}',?)`, c.Generation, r.now.Add(time.Minute).UnixMilli()); err != nil {
@@ -272,13 +272,13 @@ func TestRuntimeConversationCheckReadsOneSnapshot(t *testing.T) {
 	if err := r.s.CloseProviderRoute(r.ctx, attempt, r.now); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.check(c, private.Pin{Turn: c.Turn}); !errors.Is(err, ErrAdmissionStale) {
+	if err := r.check(c, private.Pin{Turn: c.Turn}); !errors.Is(err, ErrConversationHeld) {
 		t.Fatalf("switching activation allowed: %v", err)
 	}
 	if err := r.s.HoldProviderSwitch(r.ctx, attempt, "held", r.now); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.check(c, private.Pin{}); !errors.Is(err, ErrAdmissionStale) {
+	if err := r.check(c, private.Pin{}); !errors.Is(err, ErrConversationHeld) {
 		t.Fatalf("held activation allowed: %v", err)
 	}
 }
@@ -309,7 +309,7 @@ func TestRuntimeConversationCheckRefusesAnAgentForNow(t *testing.T) {
 	b := ConversationBinding{Model: contract.ModelChoice{Provider: contract.ModelProviderOpenAI, ID: "m"}, Harness: contract.HarnessPig, Activation: r.activate(contract.ProviderOpenAI, "acct")}
 	r.owner("work")
 	c, _ := r.dispatch("first", b, false)
-	if _, _, err := r.s.CheckConversation(r.ctx, private.Conversation{Session: "s", Room: "r", Generation: c.Generation, Workspace: c.Workspace, Activation: c.Activation, Model: c.Model, Agent: "agent"}, private.Pin{Turn: c.Turn}, r.now); !errors.Is(err, sql.ErrNoRows) {
+	if _, _, err := r.s.CheckConversation(r.ctx, private.Conversation{Session: "s", Room: "r", Generation: c.Generation, Workspace: c.Workspace, Activation: c.Activation, Model: c.Model, Agent: "agent"}, private.Pin{Turn: c.Turn}); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("agent took the session's conversation: %v", err)
 	}
 }

@@ -74,83 +74,41 @@ func staleConversation() *contract.Error {
 	return &contract.Error{Code: contract.ErrConflict, Message: "the conversation or its compute workspace is no longer current"}
 }
 
-// currentConversation verifies even unpinned calls (hello, transcript and the
-// message stream). A workspace replacement fences the old link before the next
-// turn rebinds it, independently of the provider process lifetime.
-func (s *Service) currentConversation(ctx context.Context, c private.Conversation) (store.Session, store.Conversation, *contract.Error) {
-	session, open, err := s.store.OpenSession(ctx, c.Session)
-	if err != nil {
-		return session, store.Conversation{}, failure(err)
+// currentConversation is the one check of a runtime conversation's request, read in one snapshot: the activation still
+// serves, the session is open in the binding's room, the binding's generation, workspace, activation and model are its
+// current conversation on the box's current workspace, and pin is live on them. It returns what it checked, so a caller
+// acts on that snapshot and never reads the session or conversation again.
+func (s *Service) currentConversation(ctx context.Context, c private.Conversation, pin private.Pin) (store.Session, store.Conversation, *contract.Error) {
+	session, current, err := s.store.CheckConversation(ctx, c, pin)
+	return session, current, conversationProblem(err)
+}
+
+// conversationProblem is how a runtime sees a refused conversation check.
+func conversationProblem(err error) *contract.Error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, store.ErrConversationHeld):
+		return &contract.Error{Code: contract.ErrConflict, Message: "activation_changed"}
+	case errors.Is(err, sql.ErrNoRows):
+		return staleConversation()
 	}
-	if !open || session.Room != c.Room || session.Closing {
-		return session, store.Conversation{}, staleConversation()
-	}
-	current, err := s.store.SessionConversation(ctx, c.Session)
-	if errors.Is(err, sql.ErrNoRows) {
-		return session, current, staleConversation()
-	}
-	if err != nil {
-		return session, current, failure(err)
-	}
-	if current.Generation != c.Generation || current.Activation != c.Activation || current.Workspace != c.Workspace {
-		return session, current, staleConversation()
-	}
-	workspace, err := s.store.BoxWorkspace(ctx, session.Box)
-	if errors.Is(err, sql.ErrNoRows) || err == nil && workspace != c.Workspace {
-		return session, current, staleConversation()
-	}
-	if err != nil {
-		return session, current, failure(err)
-	}
-	return session, current, nil
+	return failure(err)
 }
 
 func (s *Service) CheckConversation(ctx context.Context, c private.Conversation, p private.Pin) *contract.Error {
-	serves, err := s.store.ActivationServes(ctx, c.Activation)
-	if err != nil {
-		return failure(err)
-	}
-	if !serves {
-		return &contract.Error{Code: contract.ErrConflict, Message: "activation_changed"}
-	}
-	if c.Agent != "" {
-		return s.checkAgentConversation(ctx, c, p)
-	}
-	_, current, problem := s.currentConversation(ctx, c)
-	if problem != nil {
-		return problem
-	}
-	switch {
-	case p.Output != "":
-		err = s.store.CheckTurnConversation(ctx, c.Session, p.Output, c.Generation, c.Workspace)
-	case p.Handoff != "":
-		err = s.store.CheckHandoff(ctx, c.Session, c.Generation, p.Handoff)
-	case p.Turn != "" || p.Delivery != 0:
-		if p.Turn != "" && p.Turn != current.Turn {
-			return staleConversation()
-		}
-		err = s.store.CheckConversation(ctx, c.Session, current.Turn, c.Generation, c.Workspace)
-		if err == nil && p.Delivery != 0 {
-			err = s.store.CheckTurnDelivery(ctx, c.Session, current.Turn, p.Delivery)
-		}
-	}
-	if errors.Is(err, sql.ErrNoRows) {
-		return staleConversation()
-	}
-	if err != nil {
-		return failure(err)
-	}
-	return nil
+	_, _, problem := s.currentConversation(ctx, c, p)
+	return problem
 }
 
 func (s *Service) RuntimeHello(ctx context.Context, c private.Conversation) (contract.RuntimeHello, *contract.Error) {
 	var hello contract.RuntimeHello
-	if c.Agent != "" {
-		return s.agentRuntimeHello(ctx, c)
-	}
-	session, current, problem := s.currentConversation(ctx, c)
+	session, current, problem := s.currentConversation(ctx, c, private.Pin{})
 	if problem != nil {
 		return hello, problem
+	}
+	if c.Agent != "" {
+		return s.agentRuntimeHello(ctx, c, current)
 	}
 	compute, err := s.store.Box(ctx, session.Box)
 	if err != nil {
@@ -197,9 +155,9 @@ func (s *Service) RuntimeTurnOutput(ctx context.Context, c private.Conversation,
 	if c.Agent != "" {
 		return contract.TurnOutputResponse{}, forbidden()
 	}
-	session, err := s.store.Session(ctx, c.Session)
-	if err != nil {
-		return contract.TurnOutputResponse{}, failure(err)
+	session, _, problem := s.currentConversation(ctx, c, private.Pin{Output: out.Turn})
+	if problem != nil {
+		return contract.TurnOutputResponse{}, problem
 	}
 	// Idempotent settlement after a lost acknowledgment goes to EndTurn's
 	// existing result comparison. Never ask a later turn for the earlier jobs.
@@ -218,12 +176,8 @@ func (s *Service) RuntimeDeliveryDone(ctx context.Context, c private.Conversatio
 	if c.Agent != "" {
 		return response, forbidden()
 	}
-	err := s.store.RuntimeDeliveryDone(ctx, c.Session, turn, c.Generation, c.Workspace, req.Delivery)
-	if errors.Is(err, sql.ErrNoRows) {
-		return response, staleConversation()
-	}
-	if err != nil {
-		return response, failure(err)
+	if problem := conversationProblem(s.store.RuntimeDeliveryDone(ctx, c, turn, req.Delivery)); problem != nil {
+		return response, problem
 	}
 	return response, nil
 }

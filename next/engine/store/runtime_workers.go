@@ -15,27 +15,7 @@ import (
 func (s *Store) ClaimWorker(ctx context.Context, c private.Conversation) (bool, error) {
 	var created bool
 	err := s.Write(ctx, func(tx *sql.Tx) error {
-		serves, err := s.ActivationServesTx(ctx, tx, c.Activation)
-		if err != nil {
-			return err
-		}
-		if !serves {
-			return ErrConversationHeld
-		}
-		var current Conversation
-		if c.Agent == "" {
-			current, err = sessionConversation(ctx, tx, c.Session)
-		} else {
-			current, err = agentConversation(ctx, tx, c.Session, c.Agent)
-		}
-		if err != nil {
-			return err
-		}
-		if current.Generation != c.Generation || current.Activation != c.Activation || current.Workspace != c.Workspace {
-			return ErrTurnConflict
-		}
-		var one int
-		if err := tx.QueryRowContext(ctx, `SELECT 1 FROM sessions s JOIN boxes b ON b.session=s.id JOIN box_workspaces w ON w.box=b.id WHERE s.id=? AND s.state='open' AND s.closed_at IS NULL AND b.state='ready' AND w.generation=?`, c.Session, c.Workspace).Scan(&one); err != nil {
+		if _, _, err := checkConversation(ctx, tx, c, private.Pin{}); err != nil {
 			return err
 		}
 		result, err := tx.ExecContext(ctx, `INSERT INTO runtime_workers(session,agent,generation,provider,account,activation) VALUES(?,?,?,?,?,?) ON CONFLICT(session,agent,generation) DO NOTHING`, c.Session, c.Agent, c.Generation, c.Activation.Provider, c.Activation.Account, c.Activation.Generation)

@@ -59,21 +59,26 @@ func sessionConversation(ctx context.Context, q sqlQuery, session contract.Sessi
 // adds what it acts for: a turn must be the active one on a box ready for conversations, and a delivery needs its turn and
 // an input that turn took; an output needs a turn this generation and workspace received, ended or not; a handoff needs
 // the generation's outstanding, unexpired request in a room that is not paused. A stale conversation or pin is
-// sql.ErrNoRows, and an activation that no longer serves is ErrAdmissionStale.
-func (s *Store) CheckConversation(ctx context.Context, c private.Conversation, pin private.Pin, now time.Time) (Session, Conversation, error) {
+// sql.ErrNoRows, and an activation that no longer serves is ErrConversationHeld.
+func (s *Store) CheckConversation(ctx context.Context, c private.Conversation, pin private.Pin) (Session, Conversation, error) {
 	tx, err := s.read.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return Session{}, Conversation{}, err
 	}
 	defer tx.Rollback()
-	serves, err := activationServes(ctx, tx, c.Activation)
+	return checkConversation(ctx, tx, c, pin)
+}
+
+// checkConversation is CheckConversation inside the caller's transaction, for a write that must act on what it checked.
+func checkConversation(ctx context.Context, q sqlQuery, c private.Conversation, pin private.Pin) (Session, Conversation, error) {
+	serves, err := activationServes(ctx, q, c.Activation)
 	if err != nil {
 		return Session{}, Conversation{}, err
 	}
 	if !serves {
-		return Session{}, Conversation{}, ErrAdmissionStale
+		return Session{}, Conversation{}, ErrConversationHeld
 	}
-	session, err := readSession(ctx, tx, c.Session)
+	session, err := readSession(ctx, q, c.Session)
 	if err != nil {
 		return session, Conversation{}, err
 	}
@@ -84,13 +89,13 @@ func (s *Store) CheckConversation(ctx context.Context, c private.Conversation, p
 	if c.Agent != "" {
 		return session, Conversation{}, sql.ErrNoRows
 	}
-	current, err := sessionConversation(ctx, tx, c.Session)
+	current, err := sessionConversation(ctx, q, c.Session)
 	if err != nil {
 		return session, current, err
 	}
 	var workspace string
 	var ready bool
-	if err := tx.QueryRowContext(ctx, "SELECT w.generation,w.conversations AND b.state='ready' FROM box_workspaces w JOIN boxes b ON b.id=w.box WHERE w.box=?", session.Box).Scan(&workspace, &ready); err != nil {
+	if err := q.QueryRowContext(ctx, "SELECT w.generation,w.conversations AND b.state='ready' FROM box_workspaces w JOIN boxes b ON b.id=w.box WHERE w.box=?", session.Box).Scan(&workspace, &ready); err != nil {
 		return session, current, err
 	}
 	if current.Generation != c.Generation || current.Workspace != c.Workspace || workspace != c.Workspace || current.Activation != c.Activation || current.Model.Provider != c.Model.Provider || current.Model.ID != c.Model.ID {
@@ -99,15 +104,15 @@ func (s *Store) CheckConversation(ctx context.Context, c private.Conversation, p
 	var one int
 	switch {
 	case pin.Output != "":
-		err = tx.QueryRowContext(ctx, `SELECT 1 FROM turn_conversations c JOIN turns t ON t.id=c.turn WHERE t.session=? AND c.turn=? AND c.generation=? AND c.workspace=?`, c.Session, pin.Output, c.Generation, c.Workspace).Scan(&one)
+		err = q.QueryRowContext(ctx, `SELECT 1 FROM turn_conversations c JOIN turns t ON t.id=c.turn WHERE t.session=? AND c.turn=? AND c.generation=? AND c.workspace=?`, c.Session, pin.Output, c.Generation, c.Workspace).Scan(&one)
 	case pin.Handoff != "":
-		err = tx.QueryRowContext(ctx, `SELECT 1 FROM session_handoffs h JOIN rooms r ON r.id=? WHERE h.session=? AND h.generation=? AND h.request=? AND h.summary IS NULL AND h.expires>? AND h.carrier='' AND r.paused_at IS NULL`, c.Room, c.Session, c.Generation, pin.Handoff, now.UnixMilli()).Scan(&one)
+		err = q.QueryRowContext(ctx, `SELECT 1 FROM session_handoffs h JOIN rooms r ON r.id=? WHERE h.session=? AND h.generation=? AND h.request=? AND h.summary IS NULL AND h.expires>? AND h.carrier='' AND r.paused_at IS NULL`, c.Room, c.Session, c.Generation, pin.Handoff, time.Now().UnixMilli()).Scan(&one)
 	case pin.Turn != "" || pin.Delivery != 0:
 		if pin.Turn == "" || pin.Turn != session.Turn || pin.Turn != current.Turn || !ready {
 			return session, current, sql.ErrNoRows
 		}
 		if pin.Delivery != 0 {
-			err = tx.QueryRowContext(ctx, `SELECT 1 FROM deliveries WHERE to_kind='session' AND to_id=? AND turn=? AND seq=? AND state IN ('taken','read')`, c.Session, pin.Turn, pin.Delivery).Scan(&one)
+			err = q.QueryRowContext(ctx, `SELECT 1 FROM deliveries WHERE to_kind='session' AND to_id=? AND turn=? AND seq=? AND state IN ('taken','read')`, c.Session, pin.Turn, pin.Delivery).Scan(&one)
 		}
 	}
 	return session, current, err

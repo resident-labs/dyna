@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/contract/private"
 	"github.com/resident-labs/dyna/engine/model"
 	"github.com/resident-labs/dyna/engine/store"
 )
@@ -93,8 +94,8 @@ func TestGovernedProfileChangeKeepsComputeAndSummarizesPrivately(t *testing.T) {
 	if ask == nil || ask.Generation != old.Conversation.Generation {
 		t.Fatalf("ask: %+v", ask)
 	}
-	if err := s.store.CheckHandoff(ctx, sid, ask.Generation, ask.Request); err != nil {
-		t.Fatal(err)
+	if p := s.CheckConversation(ctx, private.Conversation{Session: sid, Room: room, Generation: old.Conversation.Generation, Workspace: old.Conversation.Workspace, Activation: old.Conversation.Activation, Model: old.Conversation.Model}, private.Pin{Handoff: ask.Request}); p != nil {
+		t.Fatal(p)
 	}
 	wakeSession(t, s, ctx, room, sid)
 	if _, p := s.HandoffResult(ctx, caller, contract.HandoffResultRequest{Generation: ask.Generation, Request: ask.Request, Summary: "progress; token=abc123abc123abc123"}); p != nil {

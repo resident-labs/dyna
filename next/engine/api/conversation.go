@@ -23,14 +23,16 @@ type (
 
 // Conversations is the engine side of a runtime conversation's stream.
 type Conversations interface {
+	// RuntimeHello is what the runtime needs to start the conversation, read in the same snapshot as its CheckConversation.
 	RuntimeHello(context.Context, Conversation) (contract.RuntimeHello, *contract.Error)
 	// CheckConversation refuses unless the conversation's generation, workspace and activation are still the session's current
 	// ones and the session is open, and then whatever the pin names is live on that generation.
 	CheckConversation(context.Context, Conversation, Pin) *contract.Error
 	// RuntimeTurnOutput ends a turn whose runtime knows no shell jobs: the engine reads them from compute. A repeat of an output
-	// already recorded is answered as the first was.
+	// already recorded is answered as the first was. It checks the conversation and the pin {output} as CheckConversation does.
 	RuntimeTurnOutput(context.Context, Conversation, contract.TurnOutputRequest) (contract.TurnOutputResponse, *contract.Error)
-	// RuntimeDeliveryDone marks an input read by the turn that took it, and by no later turn it was given to again.
+	// RuntimeDeliveryDone marks an input read by the turn that took it, and by no later turn it was given to again, checking
+	// the conversation and the pin {turn, delivery} as CheckConversation does in the write that marks it.
 	RuntimeDeliveryDone(context.Context, Conversation, contract.TurnID, contract.DeliveryDoneRequest) (contract.DeliveryDoneResponse, *contract.Error)
 	// Compute hands one call of the conversation's turn to its box and returns the box's answer. The engine adds the
 	// conversation's workspace and rights; the call names only its turn and what to do.
@@ -73,9 +75,6 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 		return true
 	}
 	mux.HandleFunc("GET "+contract.RuntimeHelloPath, func(w http.ResponseWriter, r *http.Request) {
-		if !check(w, r, Pin{}) {
-			return
-		}
 		hello, problem := a.conversations.RuntimeHello(r.Context(), c)
 		if problem != nil {
 			writeError(w, problem)
@@ -99,7 +98,9 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 			lost()
 		}
 	})
-	conversationCall(mux, contract.MethodTurnOutput, check, func(req contract.TurnOutputRequest) (Pin, *contract.Error) {
+	// The engine checks a turn's output in the snapshot it settles the turn from.
+	engineChecks := func(http.ResponseWriter, *http.Request, Pin) bool { return true }
+	conversationCall(mux, contract.MethodTurnOutput, engineChecks, func(req contract.TurnOutputRequest) (Pin, *contract.Error) {
 		return Pin{Output: req.Turn}, namesTurn(req.Turn)
 	}, func(ctx context.Context, req contract.TurnOutputRequest) (contract.TurnOutputResponse, *contract.Error) {
 		if req.ShellJobs != 0 || len(req.Jobs) > 0 || len(req.HostJobs) > 0 {
@@ -124,10 +125,6 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 			writeError(w, problem)
 			return
 		}
-		pin := Pin{Turn: turn, Delivery: req.Delivery}
-		if !check(w, r, pin) {
-			return
-		}
 		result, problem := a.conversations.RuntimeDeliveryDone(r.Context(), c, turn, *req)
 		if problem != nil {
 			writeError(w, problem)
@@ -135,6 +132,18 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(result)
+	})
+	// The outgoing conversation's private summary answers one outstanding HandoffAsk of its own generation.
+	conversationCall(mux, contract.MethodHandoffResult, check, func(req contract.HandoffResultRequest) (Pin, *contract.Error) {
+		if req.Request == "" {
+			return Pin{}, &contract.Error{Code: contract.ErrInvalid, Message: "the result names no handoff request"}
+		}
+		if req.Generation != c.Generation {
+			return Pin{}, &contract.Error{Code: contract.ErrStale, Message: "the handoff request is another conversation's"}
+		}
+		return Pin{Handoff: req.Request}, nil
+	}, func(ctx context.Context, req contract.HandoffResultRequest) (contract.HandoffResultResponse, *contract.Error) {
+		return a.service.HandoffResult(ctx, caller, req)
 	})
 	conversationCall(mux, contract.MethodBoxNotice, check, func(contract.BoxNoticeRequest) (Pin, *contract.Error) { return Pin{}, nil }, func(ctx context.Context, req contract.BoxNoticeRequest) (contract.BoxNoticeResponse, *contract.Error) {
 		return a.service.BoxNotice(ctx, caller, req)
