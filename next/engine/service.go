@@ -64,6 +64,7 @@ type restartClaim struct {
 }
 
 type Service struct {
+	computeCalls      computeCalls
 	voice             voice.Manager
 	dialRealtime      voiceDialer
 	gitName, gitEmail string
@@ -247,6 +248,7 @@ func (s *Service) retireSession(handle *live.Session, id contract.SessionID) {
 	room, stopped := handle.ClearComputer()
 	handle.ClearShell()
 	channel.Close()
+	s.closeCompute(id)
 	if stopped {
 		_ = s.computerEvent(context.Background(), id, room, contract.ComputerStopped)
 	}

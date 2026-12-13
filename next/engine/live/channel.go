@@ -13,6 +13,7 @@ type Channel struct {
 	wake          chan struct{}
 	asks          chan uint64
 	agents        chan contract.BoxMessage
+	computeWake   chan struct{}
 	asked         uint64
 	answers       map[uint64]chan contract.BoxReading
 	shellWatching uint64
@@ -102,7 +103,7 @@ func (s *Session) SetChannel(channel *Channel) { s.channel = channel }
 
 // NewChannel makes a box channel. The caller holds its session lock.
 func NewChannel(stop context.CancelFunc) *Channel {
-	return &Channel{stop: stop, wake: make(chan struct{}, 1), asks: make(chan uint64, 8), agents: make(chan contract.BoxMessage, 16), answers: make(map[uint64]chan contract.BoxReading)}
+	return &Channel{stop: stop, wake: make(chan struct{}, 1), asks: make(chan uint64, 8), agents: make(chan contract.BoxMessage, 16), computeWake: make(chan struct{}, 1), answers: make(map[uint64]chan contract.BoxReading)}
 }
 
 // Wake notifies a box loop. The caller holds the session lock.
@@ -135,6 +136,17 @@ func (c *Channel) SendAgent(body contract.BoxMessageBody) bool {
 		return false
 	}
 }
+
+// WakeCompute tells the box loop that compute calls wait to go out. The engine's queue holds them, so a wake never drops one.
+func (c *Channel) WakeCompute() {
+	select {
+	case c.computeWake <- struct{}{}:
+	default:
+	}
+}
+
+// ComputeWake is where the box loop hears that compute calls wait to go out.
+func (c *Channel) ComputeWake() <-chan struct{} { return c.computeWake }
 
 // AskStats queues a question for the box and returns where its answer arrives. A full queue means the box stopped
 // reading, so nothing arrives and the wait runs out. The caller holds the session lock, and later calls ForgetStats.

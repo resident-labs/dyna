@@ -8,6 +8,7 @@ import (
 	"github.com/resident-labs/dyna/box/compute"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/harness/agy"
+	"github.com/resident-labs/dyna/harness/agy/handoff"
 )
 
 // agyContextFiles are the two instruction files PiG loads from its agent folder and from the parent of the work folder. agy reads
@@ -60,13 +61,10 @@ func openAgy(ctx context.Context, hello contract.BoxHelloResponse, proxy, workdi
 	if hello.Agy.Exit == "" || proxy == "" {
 		return nil, errors.New("agy is not started: the engine serves no agy exit, so agy's Google traffic would leave from this host; update the engine")
 	}
-	// Read before agy opens, which adds its own mirror file to the folder.
+	// A handoff from an engine that binds no conversation starts from the recovery notice; one that binds sends its own with the turn.
 	var history string
 	if hello.Handoff {
-		var err error
-		if history, err = handoffHistory(sessions); err != nil {
-			return nil, err
-		}
+		history = handoff.Recovery
 	}
 	servers := []agy.MCPServer{
 		{Name: "dyna", URL: "http://127.0.0.1:7781" + agyDynaPath},

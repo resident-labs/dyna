@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"sync"
 
 	"github.com/resident-labs/dyna/contract"
@@ -18,35 +17,6 @@ import (
 
 // handoffMarker is the file of Pi's handoff record; agy keeps its own (agy-session.json).
 const handoffMarker = "/box/state/handoff-gen"
-
-// handoffHistory renders the conversation files (.jsonl) in sessions, oldest first, as the history a new native conversation starts from.
-func handoffHistory(sessions string) (string, error) {
-	entries, err := os.ReadDir(sessions)
-	if err != nil {
-		return "", err
-	}
-	cleared, err := agy.ClearedFiles(sessions)
-	if err != nil {
-		return "", err
-	}
-	type file struct {
-		path string
-		mod  int64
-	}
-	var files []file
-	for _, entry := range entries {
-		// A /clear, Pi's or agy's, left earlier files behind: they stay for the transcript and are no history.
-		if info, err := entry.Info(); err == nil && info.Mode().IsRegular() && filepath.Ext(entry.Name()) == ".jsonl" && !slices.Contains(cleared, entry.Name()) {
-			files = append(files, file{filepath.Join(sessions, entry.Name()), info.ModTime().UnixNano()})
-		}
-	}
-	sort.Slice(files, func(i, j int) bool { return files[i].mod < files[j].mod })
-	paths := make([]string, len(files))
-	for i, f := range files {
-		paths[i] = f.path
-	}
-	return handoff.Build(paths, 0)
-}
 
 // Pi's handoff is a record like agy's (harness/agy/handoffstate.go): one persisted record, one function that plans the open from it
 // (planOpen), and one that performs every change of it and writes it before anything acts on it (handoffStart.move). Start, a
@@ -215,20 +185,18 @@ func (h *handoffStart) observe(ctx context.Context) error {
 	return h.move(h.rec.to(handoffAccepted))
 }
 
-// attach is for a restart: what the ledger already shows, and the history of a hello's handoff while it is owed. A bound generation's
-// text comes with its next turn (Bind).
+// attach is for a restart: what the ledger already shows, and the recovery notice of a hello's handoff while it is owed. A bound
+// generation's text comes with its next turn (Bind).
 func (h *handoffStart) attach(ctx context.Context) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if err := h.observe(ctx); err != nil {
 		return err
 	}
-	if !h.rec.owed() || h.rec.Bound {
-		return nil
+	if h.rec.owed() && !h.rec.Bound {
+		h.history = handoff.Recovery
 	}
-	var err error
-	h.history, err = handoffHistory(h.sessions)
-	return err
+	return nil
 }
 
 func (h *handoffStart) Generation() string {
@@ -248,10 +216,14 @@ func (h *handoffStart) Bind(ctx context.Context, binding contract.ConversationSt
 		return err
 	}
 	if binding.Generation != h.rec.Gen {
+		// The record is saved first, so a restart in between opens a new conversation too. A conversation that cannot open leaves the one
+		// it would have replaced in memory, and the same generation again tries anew.
+		prev := h.rec
 		if err := h.move(handoffRecord{Gen: binding.Generation, Bound: true, Status: handoffPending}); err != nil {
 			return err
 		}
 		if err := h.boxHarness.NewConversation(ctx); err != nil {
+			h.rec = prev
 			return err
 		}
 	}

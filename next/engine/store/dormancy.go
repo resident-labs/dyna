@@ -267,7 +267,7 @@ func (s *Store) NoteBoxHello(ctx context.Context, box contract.BoxID, req contra
 	})
 }
 
-// BoxHarness is the harness the box's agent said it serves at its last hello.
+// BoxHarness is the harness assigned at the last hello, empty before hello or for compute only.
 func (s *Store) BoxHarness(ctx context.Context, box contract.BoxID) (contract.Harness, error) {
 	var harness contract.Harness
 	err := s.Read().QueryRowContext(ctx, "SELECT harness FROM boxes WHERE id=?", box).Scan(&harness)
