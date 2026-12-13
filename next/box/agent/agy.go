@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/resident-labs/dyna/box/compute"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/harness/agy"
 )
@@ -56,6 +57,7 @@ func openAgy(ctx context.Context, hello contract.BoxHelloResponse, proxy, workdi
 		Model:             hello.Model,
 		Instructions:      hello.Instructions,
 		ProjectFiles:      contextFiles,
+		ReadFiles:         compute.ReadFiles,
 		ModelInstructions: hello.ModelInstructions,
 		MCPServers:        servers,
 		Proxy:             proxy,

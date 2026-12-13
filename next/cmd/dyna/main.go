@@ -85,6 +85,7 @@ func newRootCmd() *cobra.Command {
 	root.AddCommand(navigationCommands(func() *socketClient { return newClient(socket) })...)
 	root.AddCommand(buildCacheCommand(), stageBinaryCommand())
 	addEngine(root)
+	addProviderCommands(root, nil)
 	for _, a := range tools.Actions() {
 		for _, binding := range a.CLI {
 			cmd, rest, err := root.Find(strings.Fields(binding))

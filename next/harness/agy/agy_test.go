@@ -591,7 +591,13 @@ func TestPromptCarriesInstructionsOnceAndContextWhenChanged(t *testing.T) {
 	if err := os.WriteFile(agents, []byte("rule a"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	h, r, _ := open(t, nil, func(c *Config) { c.ProjectFiles = []string{agents, filepath.Join(t.TempDir(), "missing.md")} })
+	h, r, _ := open(t, nil, func(c *Config) {
+		c.ProjectFiles = []string{agents, filepath.Join(t.TempDir(), "missing.md")}
+		c.ReadFiles = func(_ context.Context, _ contract.TurnID, paths []string) (map[string][]byte, error) {
+			data, err := os.ReadFile(agents)
+			return map[string][]byte{paths[0]: data}, err
+		}
+	})
 	project := func(rule string) string {
 		return "<external_project_context>Project-specific instructions and guidelines:\n\n<project_instructions path=\"" + agents + "\">\n" + rule + "\n</project_instructions></external_project_context>"
 	}
@@ -830,16 +836,19 @@ func TestEnvironmentCAHandling(t *testing.T) {
 }
 
 func TestAttachments(t *testing.T) {
-	dir := t.TempDir()
-	write := func(name string, data []byte) contract.TurnFile {
-		path := filepath.Join(dir, name)
-		os.WriteFile(path, data, 0o600)
-		return contract.TurnFile{Path: path, Bytes: int64(len(data))}
-	}
+	files := map[string][]byte{"a.png": []byte("png"), "b.go": []byte("package x"), "c.pdf": []byte("pdf"), "d.bin": {0, 1}, "e.mp3": []byte("mp3"), "f.txt": {0xff, 0xfe, 0x00}}
 	p := &process{image: true, embedded: true}
-	var total int64
-	blocks, err := attachmentBlocks([]contract.TurnFile{write("a.png", []byte("png")), write("b.go", []byte("package x")), write("c.pdf", []byte("pdf")),
-		write("d.bin", []byte("\x00\x01")), write("e.mp3", []byte("mp3")), write("f.txt", []byte{0xff, 0xfe, 0x00})}, p, &total)
+	var attachments []attachment
+	for _, path := range []string{"a.png", "b.go", "c.pdf", "d.bin", "e.mp3", "f.txt"} {
+		a, err := nativeAttachment(contract.TurnFile{Path: path}, p, maxTotalBytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if a.path != "" {
+			attachments = append(attachments, a)
+		}
+	}
+	blocks, err := attachmentBlocks(attachments, files)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -847,15 +856,18 @@ func TestAttachments(t *testing.T) {
 	for _, b := range blocks {
 		kinds = append(kinds, b["type"].(string))
 	}
-	// the png, the Go file and the pdf; the binary, the unadvertised audio and the invalid text stay path-only
-	if !slices.Equal(kinds, []string{"image", "resource", "resource_link"}) {
-		t.Fatalf("kinds = %v", kinds)
+	if !slices.Equal(kinds, []string{"image", "resource", "resource"}) || blocks[2]["resource"].(map[string]any)["blob"] != "cGRm" {
+		t.Fatalf("blocks = %v", blocks)
 	}
-	if _, err := attachmentBlocks([]contract.TurnFile{write("big.png", make([]byte, maxImageBytes+1))}, p, new(int64)); err == nil {
+	if _, err := nativeAttachment(contract.TurnFile{Path: "big.png", Bytes: maxImageBytes + 1}, p, maxTotalBytes); err == nil {
 		t.Fatal("an image over 10 MiB must fail")
 	}
-	if blocks, _ := attachmentBlocks([]contract.TurnFile{write("a.png", []byte("png"))}, &process{}, new(int64)); len(blocks) != 0 {
+	if a, _ := nativeAttachment(contract.TurnFile{Path: "a.png"}, &process{}, maxTotalBytes); a.path != "" {
 		t.Fatal("no image capability: path only")
+	}
+	files["a.png"] = make([]byte, maxImageBytes+1)
+	if _, err := attachmentBlocks(attachments, files); err == nil {
+		t.Fatal("actual bytes must also fit")
 	}
 }
 

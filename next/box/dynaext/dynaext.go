@@ -29,6 +29,8 @@ type Config struct {
 	Dyna       *dynamcp.Server
 	Interrupts *Interrupts
 	Worker     bool // a workflow worker: nothing wakes it, so job output waits for a job's end
+	// ReadImage reads one attachment from compute. Only the in-box harness leaves it nil.
+	ReadImage func(context.Context, string) ([]byte, error)
 }
 
 // jobSchema is what bash and job give a script. A script reads the whole output here, and the model reads the text.
@@ -50,7 +52,7 @@ func Extension(c Config) extension.InlineExtension {
 		// used holds the tools called since the session started or last compacted, nested calls of a script included.
 		var usedMu sync.Mutex
 		used := map[string]bool{}
-		api.OnContext(imageContext())
+		api.OnContext(imageContext(c.ReadImage))
 		reader := &shell.OutputReader{}
 		api.OnTurnStart(func(context.Context, extension.TurnStartEvent) error { clear(roots); return nil })
 		// PiG's turn_start is each model request; agent_start owns the whole input run.

@@ -51,13 +51,14 @@ func (s *Service) Advisor(ctx context.Context, caller contract.Principal, req co
 		return contract.AdvisorResponse{}, problem
 	}
 	// A conversation the box lost or never had begins with the first call's record, which the box knows only when it opens it.
-	spec := agentSpec{ID: contract.AgentID(req.ToolCallID), Name: advisorName, Profile: profile, Instructions: prompt.AdvisorInstructions, Persist: true, Orient: true, Prompt: delta + "\n\n" + req.Prompt}
+	cursor := fmt.Sprintf("Root's transcript: turn %s.\n\n", self.Turn)
+	spec := agentSpec{ID: contract.AgentID(req.ToolCallID), Name: advisorName, Profile: profile, Instructions: prompt.AdvisorInstructions, Persist: true, Orient: true, Prompt: cursor + delta + "\n\n" + req.Prompt}
 	if !since.IsZero() {
 		first, problem := s.advisorDelta(ctx, self.ID, time.Time{})
 		if problem != nil {
 			return contract.AdvisorResponse{}, problem
 		}
-		spec.FreshPrompt = first + "\n\n" + req.Prompt
+		spec.FreshPrompt = cursor + first + "\n\n" + req.Prompt
 	}
 	if spec.ID == "" {
 		generated, err := id("agent_", s.now())
@@ -158,6 +159,10 @@ func (s *Service) advisorDelta(ctx context.Context, root contract.SessionID, sin
 				turn.OlderItems, cursor = page.Turns[0].OlderItems, page.Turns[0].NextItem
 			}
 			turns = append(turns, turn)
+			if turn.ClearedAt != nil {
+				done = true
+				break
+			}
 		}
 		if done || read.Before == "" {
 			break

@@ -78,6 +78,7 @@ type Service struct {
 	reconciler        *lifecycle.Reconciler
 	binary            string
 	startStatus       func(contract.BoxID) *contract.BoxStartStatus
+	runtimeFor        runtimeLookup
 	profiles          Profiles
 	repos             Repositories
 	compose           *compose.Files

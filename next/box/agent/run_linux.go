@@ -308,7 +308,7 @@ func Run(ctx context.Context) error {
 			Transcript: transcript,
 			Sessions:   sessions,
 			Orient: func(ctx context.Context) string {
-				return "Your parent's conversation is the file " + sessionFiles()[0] + ": it holds everything its agent has done and been asked, and you can read it.\n\nThe state of its working repository " + workdir + ":\n" + gitBlock(ctx, workdir)
+				return "The state of root's working repository " + workdir + ":\n" + gitBlock(ctx, workdir)
 			},
 			Open: func(ctx context.Context, turn contract.AgentTurn, dir string, toolCall func()) (agentSession, error) {
 				models := Models(hello.TextOnlyModels...)
@@ -361,7 +361,7 @@ func Run(ctx context.Context) error {
 	ticks := time.NewTicker(transcriptInterval)
 	defer ticks.Stop()
 	go transcript.Run(ctx, ticks.C, files)
-	runner := &Runner{Harness: h, Sink: endedSink{turnSink: client, transcript: transcript, files: files}, Setup: setup, Attach: client.Attach, Steered: steered, OnTurnStart: onTurnStart}
+	runner := &Runner{Harness: h, Sink: endedSink{turnReporter: client, transcript: transcript, files: files}, Setup: setup, Attach: client.Attach, Steered: steered, OnTurnStart: onTurnStart}
 	if crew == nil {
 		// A crew's workers each read their own models.json, written when the worker opens.
 		runner.Models = writeModels
