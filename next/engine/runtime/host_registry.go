@@ -42,6 +42,7 @@ func (b *Boxes) cache(name contract.HostName, h *podman.Host) {
 		last = slices.ContainsFunc(hosts, func(record box.Host) bool { return record.Name == name && record.ExecOnly })
 		return last
 	})
+	h.SetProviderProof(b.providerProof)
 	h.SetAgyAdmission(func(ctx context.Context, mutate bool) (box.AgyAdmission, func(), error) {
 		return b.Store.AgyAdmission(ctx, name, mutate)
 	})

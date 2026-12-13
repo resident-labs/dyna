@@ -58,6 +58,7 @@ type Boxes struct {
 	Runtime           string
 	Layout            box.Layout
 	instructionsMu    sync.Mutex
+	providerProof     func(context.Context, box.AgyAdmission) (podman.ProviderProof, func() error, error)
 	hostRunner        podman.Runner
 	machineIDFile     string
 	instructionSaves  atomic.Uint64

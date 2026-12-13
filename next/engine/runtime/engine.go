@@ -203,7 +203,9 @@ func Run(ctx context.Context, cfg Config) error {
 	drain := model.NewDrain()
 	boxCtx, stopBoxes := context.WithCancel(ctx)
 	defer stopBoxes()
-	boxes := &Boxes{Store: st, HeartbeatStore: st, Runtime: cfg.Runtime, Layout: layout, Version: cfg.Version, Context: boxCtx}
+	supervisor := &providerhost.Supervisor{Layout: layout, Binary: executable, ActivationServes: st.ActivationServes}
+	reproof := providerReproof{snapshot: st.AgyReproof, boot: supervisor.AgyProof}
+	boxes := &Boxes{Store: st, HeartbeatStore: st, Runtime: cfg.Runtime, Layout: layout, Version: cfg.Version, Context: boxCtx, providerProof: reproof.begin}
 	service := engine.New(st, boxes, profiles, time.Now)
 	service.SetLayout(layout)
 	service.MigrateBrowsers(ctx)
@@ -334,7 +336,6 @@ func Run(ctx context.Context, cfg Config) error {
 		}))
 	})
 	apiServer.SetLocalModelRoute(drain.Wrap(proxy.Local(st, accounts.LocalPolicy())))
-	supervisor := &providerhost.Supervisor{Layout: layout, Binary: executable, ActivationServes: st.ActivationServes}
 	service.SetRuntime(ctx, supervisor, apiServer.Conversation)
 	apiServer.SetConversations(service)
 	apiServer.SetConversationModelRoute(func(c api.Conversation, pin api.Pin) http.Handler { return accounts.ConversationModel(proxy, c, pin) })
