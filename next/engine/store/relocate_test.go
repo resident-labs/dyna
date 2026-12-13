@@ -49,7 +49,8 @@ INSERT INTO subscription_runs VALUES('run','sub','r','other','agent',1);
 	return dir, s
 }
 
-// relocationSnapshot covers every table, ignoring only the three cells the command may change.
+// relocationSnapshot covers every table, ignoring only the three cells the command may change and the host ledger, which
+// records the former engine's move to another address as a new registration.
 func relocationSnapshot(t *testing.T, s *Store, allowRelocation bool) map[string][]string {
 	t.Helper()
 	rows, err := s.Read().Query("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
@@ -69,6 +70,9 @@ func relocationSnapshot(t *testing.T, s *Store, allowRelocation bool) map[string
 	}
 	out := map[string][]string{}
 	for _, table := range tables {
+		if allowRelocation && table == "host_registrations" {
+			continue
+		}
 		rows, err := s.Read().Query(fmt.Sprintf(`SELECT * FROM "%s"`, table))
 		if err != nil {
 			t.Fatal(err)
@@ -123,6 +127,24 @@ func relocationRequest(t *testing.T, from, endpoint, to string) EngineRelocation
 func TestRelocateEnginePreservesDataAndReplaysAndReverses(t *testing.T) {
 	dir, s := relocationFixture(t)
 	before := relocationSnapshot(t, s, true)
+	// The former engine at another address is another registration in the host ledger: nothing proves the same machine
+	// answers there. Replaying the move or reversing it, which leaves every address as it is, records nothing more.
+	moved := []HostRegistration{
+		{ID: 1, Host: "old", SSH: "pip@localhost", Origin: "live", Closed: true},
+		{ID: 2, Host: "new", SSH: "pip@100.106.214.124", Origin: "live"},
+		{ID: 3, Host: "other", SSH: "pip@other", Origin: "live"},
+		{ID: 4, Host: "old", SSH: "pip@100.122.131.34", Origin: "live"},
+	}
+	ledger := func(s *Store) {
+		t.Helper()
+		got, err := s.HostRegistrations(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got.Registrations, moved) || got.Revision != 5 {
+			t.Fatalf("host ledger after the move: %+v", got)
+		}
+	}
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -150,6 +172,7 @@ func TestRelocateEnginePreservesDataAndReplaysAndReverses(t *testing.T) {
 				t.Fatalf("old address: %+v", h)
 			}
 		}
+		ledger(s)
 		if err := s.Close(); err != nil {
 			t.Fatal(err)
 		}
@@ -165,6 +188,7 @@ func TestRelocateEnginePreservesDataAndReplaysAndReverses(t *testing.T) {
 	if got := relocationSnapshot(t, s, true); !reflect.DeepEqual(got, before) {
 		t.Fatal("reverse changed unrelated data")
 	}
+	ledger(s)
 	hosts, err := s.Hosts(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -194,11 +218,15 @@ func TestRelocateEngineValidatesBoundary(t *testing.T) {
 }
 
 func TestRelocateEngineRefusesWithoutWrites(t *testing.T) {
-	for _, kind := range []string{"live", "absent-from", "absent-to", "old-schema", "new-schema", "active-former-box", "active-former-run", "active-local-run", "pending-local-op", "approved-local-op", "running-local-op", "rollback"} {
+	for _, kind := range []string{"live", "agy-inventory", "absent-from", "absent-to", "old-schema", "new-schema", "active-former-box", "active-former-run", "active-local-run", "pending-local-op", "approved-local-op", "running-local-op", "rollback"} {
 		t.Run(kind, func(t *testing.T) {
 			dir, s := relocationFixture(t)
 			from, to := "old", "new"
 			switch kind {
+			case "agy-inventory":
+				if _, err := s.writer.Exec("INSERT INTO agy_cutover VALUES(1,'cutover','held',1,0)"); err != nil {
+					t.Fatal(err)
+				}
 			case "absent-from":
 				from = "absent"
 			case "absent-to":

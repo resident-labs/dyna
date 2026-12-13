@@ -127,7 +127,7 @@ func (r *stackRunner) index(t *testing.T, part string) int {
 }
 
 type composeStore struct {
-	boxStore
+	beforeCutoverStore
 }
 
 func (composeStore) PinWorkflowImage(context.Context, contract.SessionID, string) (string, error) {
@@ -266,7 +266,7 @@ func TestCurrentImageRefusesAFileThatChanged(t *testing.T) {
 }
 
 type closingStore struct {
-	boxStore
+	beforeCutoverStore
 	state contract.BoxState
 }
 

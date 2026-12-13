@@ -594,10 +594,15 @@ func TestConversationRoomMCPCallsNeedTheTurn(t *testing.T) {
 	if got := call(); got.Turn != "turn-1" || !strings.Contains(string(got.MCP.Body), `"method":"tools/call"`) || engine.lastPin() != (Pin{Turn: "turn-1"}) {
 		t.Fatalf("the tool call went as %+v", got)
 	}
-	for _, bad := range []string{``, `[]`, `{"jsonrpc":"2.0","id":3,"method":"ping","Method":"tools/call"}`} {
+	// One message a request: a batch, of bootstrap methods too, never reaches compute.
+	sent := len(engine.compute)
+	for _, bad := range []string{``, `[]`, `{"jsonrpc":"2.0","id":3,"method":"ping","Method":"tools/call"}`, `[{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"echo"}}]`, `[{"jsonrpc":"2.0","id":3,"method":"ping"}]`} {
 		if w := send(h, "POST", path, turn, bad); w.Code != http.StatusBadRequest {
 			t.Fatalf("%q: %d %s", bad, w.Code, w.Body)
 		}
+	}
+	if len(engine.compute) != sent {
+		t.Fatal("a refused body reached compute")
 	}
 	for _, method := range []string{"GET", "DELETE"} {
 		if w := send(h, method, path, turn, ""); w.Code != http.StatusMethodNotAllowed {
