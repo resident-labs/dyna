@@ -95,6 +95,13 @@ func newSessionShell(t *testing.T, model string, extra []extension.InlineExtensi
 	if err != nil {
 		t.Fatal(err)
 	}
+	b.open(t, dyna, model, extra, config)
+	return b
+}
+
+// open starts the session's harness with dyna as its Dyna server.
+func (b *session) open(t *testing.T, dyna *dynamcp.Server, model string, extra []extension.InlineExtension, config shell.Config) {
+	t.Helper()
 	server := shell.New(config)
 	b.shell = server
 	b.tools = &recorder{Dispatcher: compute.New(server).Bind(contract.ToolScope{Dir: b.dir})}
@@ -105,6 +112,7 @@ func newSessionShell(t *testing.T, model string, extra []extension.InlineExtensi
 	// github and docs stand for the box's other servers: here they serve the same tools under their own names.
 	server1 := `"url":"` + mcp.URL + `","exposure":"deferred","toolExposure":{"post":"direct"}`
 	agentDir := pigtest.AgentDir(t, b.model, `{"dyna":{`+server1+`},"github":{`+server1+`},"docs":{`+server1+`}}`)
+	var err error
 	b.harness, err = pig.Open(context.Background(), pig.Config{
 		Dir:        b.dir,
 		AgentDir:   agentDir,
@@ -116,7 +124,6 @@ func newSessionShell(t *testing.T, model string, extra []extension.InlineExtensi
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = b.harness.Close() })
-	return b
 }
 
 // turn runs a turn with the texts as its inputs, in order.
@@ -182,6 +189,43 @@ func TestAPostFromAScriptDoesNotEndTheTurn(t *testing.T) {
 	}
 	if got := b.toolResult(t, 1); !strings.Contains(got, `turnContinues`) {
 		t.Fatalf("tool result %s", got)
+	}
+}
+
+// A Dyna server outside the box hears each call under the harness's own ID, and a script's nested call under the script's:
+// a direct call through the extension, a deferred one through MCP, and a script's.
+func TestARemoteDynaCallCarriesItsOwnIDAndItsRoot(t *testing.T) {
+	script, _ := json.Marshal(map[string]string{"code": `await tools.mcp__dyna__post({action: "send", text: "progress"}); return "ok";`})
+	b := &session{model: pigtest.NewModel(
+		[]pigtest.Block{{Tool: "tool_search", Input: `{"query":"mcp__dyna__goal"}`}},
+		[]pigtest.Block{{Tool: "mcp__dyna__goal", Input: `{"action":"list"}`}},
+		[]pigtest.Block{{Tool: "codemode", Input: string(script)}},
+		[]pigtest.Block{{Tool: "mcp__dyna__post", Input: `{"text":"the reply"}`}},
+		[]pigtest.Block{{Text: "done"}},
+	), dir: t.TempDir(), interrupts: NewInterrupts()}
+	var mu sync.Mutex
+	var got [][3]string
+	dyna, err := dynamcp.NewRemote(func(_ context.Context, name, call, root string, args map[string]json.RawMessage) dynamcp.Result {
+		mu.Lock()
+		defer mu.Unlock()
+		if _, ok := args[contract.ToolCallIDArgument]; ok {
+			t.Errorf("%s went on with its root in the arguments", name)
+		}
+		got = append(got, [3]string{name, call, root})
+		return dynamcp.Result{Content: []dynamcp.Content{{Type: "text", Text: `{"event":"ev_1"}`}}, StructuredContent: json.RawMessage(`{"event":"ev_1"}`)}
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.open(t, dyna, "test-model", nil, shell.Config{After: time.After})
+	if result := b.turn(t, "use dyna"); result.Final != "done" {
+		t.Fatalf("result %+v", result)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	want := [][3]string{{"goal", "toolu_2_0", "toolu_2_0"}, {"post", got[1][1], "toolu_3_0"}, {"post", "toolu_4_0", "toolu_4_0"}}
+	if !reflect.DeepEqual(got, want) || got[1][1] == "toolu_3_0" || got[1][1] == "" {
+		t.Fatalf("got %v", got)
 	}
 }
 
