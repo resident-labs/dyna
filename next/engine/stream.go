@@ -219,6 +219,7 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 	}
 	channel := live.NewChannel(stop)
 	handle.SetChannel(channel)
+	s.sendCompute(session.ID, channel)
 	stale := binary != "" && s.binary != "" && binary != s.binary
 	handle.SetStale(stale)
 	previous.Close()
@@ -263,6 +264,12 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 				case message := <-channel.Agents():
 					select {
 					case out <- message:
+					case <-ctx.Done():
+						return
+					}
+				case call := <-channel.Computes():
+					select {
+					case out <- contract.BoxMessage{Body: call}:
 					case <-ctx.Done():
 						return
 					}

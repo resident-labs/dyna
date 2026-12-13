@@ -56,3 +56,61 @@ type ToolContent struct {
 	Data     string `json:"data,omitempty"`
 	MimeType string `json:"mimeType,omitempty"`
 }
+
+// MethodComputeAnswer is a box's answer to a ComputeCall.
+const MethodComputeAnswer Method = "compute.answer"
+
+// ComputeCall asks a box's compute to do one thing for a model harness that runs elsewhere: exactly one of Tool, Cancel,
+// StepAside, Files, Attach, Jobs and Context. The engine sets every field from the conversation's binding; the box answers with
+// compute.answer naming ID.
+type ComputeCall struct {
+	ID        string    `json:"id"`
+	Workspace string    `json:"workspace"` // the compute process the call is for; another refuses it, as replaced
+	Scope     ToolScope `json:"scope"`     // an empty Dir is the session's own checkout
+	Turn      TurnID    `json:"turn"`
+	// Tool runs a workspace tool. A box runs one (Turn, Call) once: a call sent again gets the result of the first.
+	Tool *ToolRequest `json:"tool,omitempty"`
+	// Cancel stops waiting for the turn's tool call of that Call, as a stopped turn does: a command it started goes on as a job.
+	Cancel string `json:"cancel,omitempty"`
+	// StepAside moves the box's foreground commands to the background for a message the harness took.
+	StepAside *Interrupt `json:"stepAside,omitempty"`
+	Files     []string   `json:"files,omitempty"` // the paths whose bytes a model's prompt shows
+	// Attach stores an input's files in compute, where the tools read them.
+	Attach *TurnInput `json:"attach,omitempty"`
+	Jobs   bool       `json:"jobs,omitempty"` // the jobs running in compute, for the turn's end
+	// Context reads the checkout's prompt sections: its AGENTS.md files, the box's skills and the folder tools start in.
+	Context bool `json:"context,omitempty"`
+}
+
+// ComputeAnswerRequest answers one ComputeCall. Error is a call the box refused; otherwise the field of the call's kind holds
+// the answer.
+type ComputeAnswerRequest struct {
+	ID        string            `json:"id"`
+	Workspace string            `json:"workspace"`
+	Error     *Error            `json:"error,omitempty"`
+	Tool      *ToolResult       `json:"tool,omitempty"`
+	Files     map[string][]byte `json:"files,omitempty"`
+	Attach    *TurnInput        `json:"attach,omitempty"`
+	Jobs      []ShellJobID      `json:"jobs,omitempty"`
+	HostJobs  []ShellJobID      `json:"hostJobs,omitempty"`
+	Context   []ContextSection  `json:"context,omitempty"`
+}
+type ComputeAnswerResponse struct{}
+
+func (ComputeCall) BoxMessageType() BoxMessageType { return "compute.call" }
+func (ComputeCall) isBoxMessageBody()              {}
+
+// ComputeFilesRequest asks for the bytes of compute files a prompt shows, for the turn its route is pinned to.
+type ComputeFilesRequest struct {
+	Paths []string `json:"paths"`
+}
+
+// ComputeFilesResponse holds each file that could be read. A missing or unreadable one is left out.
+type ComputeFilesResponse struct {
+	Files map[string][]byte `json:"files"`
+}
+
+// ComputeContextResponse is the compute checkout's prompt sections, in PiG's names and text, which replace a runtime's own.
+type ComputeContextResponse struct {
+	Sections []ContextSection `json:"sections"`
+}

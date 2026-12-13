@@ -32,6 +32,9 @@ type Conversations interface {
 	RuntimeTurnOutput(context.Context, Conversation, contract.TurnOutputRequest) (contract.TurnOutputResponse, *contract.Error)
 	// RuntimeDeliveryDone marks an input read by the turn that took it, and by no later turn it was given to again.
 	RuntimeDeliveryDone(context.Context, Conversation, contract.TurnID, contract.DeliveryDoneRequest) (contract.DeliveryDoneResponse, *contract.Error)
+	// Compute hands one call of the conversation's turn to its box and returns the box's answer. The engine adds the
+	// conversation's workspace and rights; the call names only its turn and what to do.
+	Compute(context.Context, Conversation, contract.ComputeCall) (contract.ComputeAnswerRequest, *contract.Error)
 }
 
 func (a *API) SetConversations(engine Conversations) { a.conversations = engine }
@@ -41,15 +44,8 @@ func (a *API) SetConversationModelRoute(route func(Conversation, Pin) http.Handl
 	a.conversationModel = route
 }
 
-// SetConversationComputeRoute configures where a runtime's checked tool and compute calls go, pinned to their turn.
-func (a *API) SetConversationComputeRoute(route func(Conversation, contract.TurnID) http.Handler) {
-	a.conversationCompute = route
-}
-
-// conversationComputePaths are the compute paths a runtime reaches, each pinned to the active turn: a tool call, the step aside after
-// a steer, the bytes of compute files a frame shows, the files of an input stored in compute, and the project context of the
-// compute checkout.
-var conversationComputePaths = []string{"/v1/tool.call", "/v1/tool.step_aside", "/v1/compute.files", "/v1/compute.attach", "/v1/compute.context"}
+// computeBodyLimit bounds a runtime's tool call: a write's content is the largest.
+const computeBodyLimit = 16 << 20
 
 // Conversation serves one runtime conversation's stream, opened by the engine host, with messages as the only box channel it
 // reads. It serves only what that conversation needs; every request is checked against the binding first, and every other route
@@ -173,23 +169,69 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 		}
 		a.conversationModel(c, pin).ServeHTTP(w, r)
 	})
-	for _, path := range conversationComputePaths {
+	// Compute: each call is the X-Dyna-Turn pin's, checked live, and goes to the box as one typed call.
+	compute := func(path string, op func(http.ResponseWriter, *http.Request, *contract.ComputeCall) *contract.Error, answer func(contract.ComputeAnswerRequest) any) {
 		mux.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) {
-			turn := contract.TurnID(r.Header.Get(contract.TurnHeader))
-			if turn == "" {
+			call := contract.ComputeCall{Turn: contract.TurnID(r.Header.Get(contract.TurnHeader))}
+			if call.Turn == "" {
 				writeError(w, &contract.Error{Code: contract.ErrInvalid, Message: "a compute call names its turn"})
 				return
 			}
-			if !check(w, r, Pin{Turn: turn}) {
+			if !check(w, r, Pin{Turn: call.Turn}) {
 				return
 			}
-			if a.conversationCompute == nil {
-				writeError(w, &contract.Error{Code: contract.ErrUnavailable, Message: "no compute route for conversations"})
+			if problem := op(w, r, &call); problem != nil {
+				writeError(w, problem)
 				return
 			}
-			a.conversationCompute(c, turn).ServeHTTP(w, r)
+			result, problem := a.conversations.Compute(r.Context(), c, call)
+			if problem != nil {
+				writeError(w, problem)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(answer(result))
 		})
 	}
+	compute("/v1/tool.call", func(w http.ResponseWriter, r *http.Request, call *contract.ComputeCall) *contract.Error {
+		req, problem := decodeBody[contract.ToolRequest](w, r, computeBodyLimit)
+		if problem != nil {
+			return problem
+		}
+		if req.Turn != call.Turn || req.Call == "" {
+			return &contract.Error{Code: contract.ErrInvalid, Message: "a tool call names its turn and a call ID"}
+		}
+		call.Tool = req
+		return nil
+	}, func(answer contract.ComputeAnswerRequest) any { return answer.Tool })
+	compute("/v1/tool.step_aside", func(w http.ResponseWriter, r *http.Request, call *contract.ComputeCall) *contract.Error {
+		sender, problem := decodeBody[contract.Interrupt](w, r, 4<<10)
+		call.StepAside = sender
+		return problem
+	}, func(contract.ComputeAnswerRequest) any { return struct{}{} })
+	compute("/v1/compute.files", func(w http.ResponseWriter, r *http.Request, call *contract.ComputeCall) *contract.Error {
+		req, problem := decodeBody[contract.ComputeFilesRequest](w, r, 1<<20)
+		if problem == nil && len(req.Paths) == 0 {
+			problem = &contract.Error{Code: contract.ErrInvalid, Message: "name the files to read"}
+		}
+		if problem != nil {
+			return problem
+		}
+		call.Files = req.Paths
+		return nil
+	}, func(answer contract.ComputeAnswerRequest) any {
+		return contract.ComputeFilesResponse{Files: answer.Files}
+	})
+	compute("/v1/compute.attach", func(w http.ResponseWriter, r *http.Request, call *contract.ComputeCall) *contract.Error {
+		input, problem := decodeBody[contract.TurnInput](w, r, 1<<20)
+		call.Attach = input
+		return problem
+	}, func(answer contract.ComputeAnswerRequest) any { return answer.Attach })
+	compute("/v1/compute.context", func(w http.ResponseWriter, r *http.Request, call *contract.ComputeCall) *contract.Error {
+		_, problem := decodeBody[struct{}](w, r, 1<<10)
+		call.Context = true
+		return problem
+	}, func(answer contract.ComputeAnswerRequest) any { return contract.ComputeContextResponse{Sections: answer.Context} })
 	// GitHub's tools as the room allows them. Starting a session and listing them is the conversation's; anything else, a tool
 	// call above all, is the active turn's.
 	githubCaller := Caller{Principal: caller, Room: c.Room}

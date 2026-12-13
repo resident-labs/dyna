@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/resident-labs/dyna/box/compute"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/contract/private"
 )
@@ -70,6 +71,7 @@ type conversationEngine struct {
 	handoff string
 	pins    []Pin
 	outputs []contract.TurnOutputRequest
+	compute []contract.ComputeCall
 }
 
 func (e *conversationEngine) RuntimeHello(_ context.Context, c Conversation) (contract.RuntimeHello, *contract.Error) {
@@ -98,6 +100,30 @@ func (e *conversationEngine) RuntimeDeliveryDone(_ context.Context, _ Conversati
 	defer e.mu.Unlock()
 	e.dones = append(e.dones, turn)
 	return contract.DeliveryDoneResponse{}, nil
+}
+
+// Compute answers as a box would: a tool call with its name, files with their paths, an attached input as it came.
+func (e *conversationEngine) Compute(_ context.Context, c Conversation, call contract.ComputeCall) (contract.ComputeAnswerRequest, *contract.Error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if c != testConversation {
+		return contract.ComputeAnswerRequest{}, &contract.Error{Code: contract.ErrInvalid, Message: "another conversation"}
+	}
+	e.compute = append(e.compute, call)
+	answer := contract.ComputeAnswerRequest{Attach: call.Attach, Files: map[string][]byte{}}
+	if call.Context {
+		answer.Context = []contract.ContextSection{{Key: contract.ContextCwd, Text: "/box/work/repo"}}
+	}
+	if call.Tool != nil {
+		if call.Tool.Tool == "stale" {
+			return answer, &contract.Error{Code: contract.ErrStale, Message: "compute was replaced"}
+		}
+		answer.Tool = &contract.ToolResult{Content: []contract.ToolContent{{Type: "text", Text: "ran " + call.Tool.Tool}}}
+	}
+	for _, path := range call.Files {
+		answer.Files[path] = []byte(path)
+	}
+	return answer, nil
 }
 
 func (e *conversationEngine) lastPin() Pin {
@@ -358,28 +384,67 @@ func TestConversationModelCallsNameTheirTurnOrHandoff(t *testing.T) {
 	}
 }
 
+// serve is a conversation's link to its stream in the test.
+type serve struct{ h http.Handler }
+
+func (s serve) RoundTrip(r *http.Request) (*http.Response, error) {
+	w := httptest.NewRecorder()
+	s.h.ServeHTTP(w, r)
+	return w.Result(), nil
+}
+
 func TestConversationComputeCallsArePinnedToTheTurn(t *testing.T) {
-	a, _, _ := conversationAPI(t)
-	var routed []string
-	a.SetConversationComputeRoute(func(c Conversation, turn contract.TurnID) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			routed = append(routed, r.URL.Path+" "+string(turn)+" "+c.Workspace)
-		})
-	})
+	a, _, engine := conversationAPI(t)
 	h := a.Conversation(testConversation, make(chan contract.BoxMessage), keep(t))
-	for _, path := range conversationComputePaths {
+	remote := compute.NewRemote(&http.Client{Transport: serve{h}})
+	ctx := context.Background()
+	call := func(turn contract.TurnID, tool string) contract.ToolResult {
+		return remote.Call(ctx, contract.ToolRequest{Turn: turn, Call: "toolu_1", Root: "toolu_1", Tool: tool, Args: json.RawMessage(`{}`)})
+	}
+	if result := call("turn-1", "bash"); result.Error != "" || result.Content[0].Text != "ran bash" {
+		t.Fatalf("call %+v", result)
+	}
+	if err := remote.StepAside(ctx, "turn-1", contract.Interrupt{Name: "ari"}); err != nil {
+		t.Fatal(err)
+	}
+	if files, err := remote.ReadFiles(ctx, "turn-1", []string{"/box/a.png"}); err != nil || string(files["/box/a.png"]) != "/box/a.png" {
+		t.Fatalf("files %v, %v", files, err)
+	}
+	if stored, err := remote.Attach(ctx, "turn-1", contract.TurnInput{Text: "hi"}); err != nil || stored.Text != "hi" {
+		t.Fatalf("attach %+v, %v", stored, err)
+	}
+	if sections, err := remote.Context(ctx, "turn-1"); err != nil || len(sections) != 1 || sections[0].Key != contract.ContextCwd {
+		t.Fatalf("context %+v, %v", sections, err)
+	}
+	// The engine's refusal reaches the harness as its message.
+	if result := call("turn-1", "stale"); result.Error != "compute was replaced" {
+		t.Fatalf("refusal %+v", result)
+	}
+	if len(engine.compute) != 6 || engine.compute[1].StepAside.Name != "ari" || engine.compute[2].Files[0] != "/box/a.png" || engine.compute[3].Attach.Text != "hi" || !engine.compute[4].Context {
+		t.Fatalf("calls %+v", engine.compute)
+	}
+	for _, c := range engine.compute {
+		if c.Turn != "turn-1" || c.Workspace != "" || c.ID != "" {
+			t.Fatalf("call %+v", c)
+		}
+	}
+	// A call for another turn, without one, or naming another than its pin never reaches compute.
+	if result := call("turn-0", "bash"); !strings.Contains(result.Error, "stale") {
+		t.Fatalf("another turn: %+v", result)
+	}
+	for _, path := range []string{"/v1/tool.call", "/v1/tool.step_aside", "/v1/compute.files", "/v1/compute.attach", "/v1/compute.context"} {
 		if w := send(h, "POST", path, nil, `{}`); w.Code != http.StatusBadRequest {
 			t.Fatalf("%s without a turn: %d", path, w.Code)
 		}
-		if w := send(h, "POST", path, map[string]string{contract.TurnHeader: "turn-0"}, `{}`); w.Code != http.StatusConflict {
-			t.Fatalf("%s for another turn: %d", path, w.Code)
-		}
-		if w := send(h, "POST", path, map[string]string{contract.TurnHeader: "turn-1"}, `{}`); w.Code != http.StatusOK {
-			t.Fatalf("%s: %d %s", path, w.Code, w.Body)
+	}
+	turn := map[string]string{contract.TurnHeader: "turn-1"}
+	for path, body := range map[string]string{"/v1/tool.call": `{"turn":"turn-0","call":"toolu_2","tool":"bash"}`, "/v1/compute.files": `{"paths":[]}`, "/v1/compute.context": `{"section":"x"}`} {
+		if w := send(h, "POST", path, turn, body); w.Code == http.StatusOK {
+			t.Fatalf("%s %s: %d", path, body, w.Code)
 		}
 	}
-	if len(routed) != len(conversationComputePaths) || routed[0] != "/v1/tool.call turn-1 ws-1" {
-		t.Fatalf("routed %v", routed)
+	if len(engine.compute) != 6 {
+		t.Fatalf("refused calls reached compute: %+v", engine.compute[6:])
 	}
 }
 
