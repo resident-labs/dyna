@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -492,11 +493,24 @@ func (h *Host) RetainBox(ctx context.Context, destination string, id contract.Bo
 		}
 		script = guardedNamespaceScript
 		ssh = h.provenSSH()
+	} else {
+		socket, err := h.pinMaster(ssh)
+		if err != nil {
+			return err
+		}
+		defer os.Remove(socket)
 	}
 	ctx = context.WithValue(ctx, remoteCancelKey{}, false)
 	run := func(args ...string) ([]byte, error) {
 		prefix := []string{"bash", "-c", script, "dyna-box-namespace", h.dataDir, string(id)}
-		return h.executeFrame(ctx, ssh, nil, append(prefix, args...)...)
+		if !h.sameMaster(ssh[2]) {
+			return nil, errUnproven
+		}
+		out, err := h.executeFrame(ctx, ssh, nil, append(prefix, args...)...)
+		if err == nil && !h.sameMaster(ssh[2]) {
+			return nil, errUnproven
+		}
+		return out, err
 	}
 	out, err := run("read")
 	if err != nil {
