@@ -61,7 +61,8 @@ func (q *computeQueue) retire(p *computePending) {
 	}
 }
 
-// queue is the session's queue. The caller holds mu.
+// queue is the session's queue, made when the session has none: only a call made for a live session makes one. The caller
+// holds mu.
 func (c *computeCalls) queue(session contract.SessionID) *computeQueue {
 	if c.sessions == nil {
 		c.sessions = map[contract.SessionID]*computeQueue{}
@@ -78,7 +79,10 @@ func (c *computeCalls) queue(session contract.SessionID) *computeQueue {
 func (s *Service) computePending(session contract.SessionID) int {
 	s.computeCalls.mu.Lock()
 	defer s.computeCalls.mu.Unlock()
-	return len(s.computeCalls.queue(session).pending)
+	if q := s.computeCalls.sessions[session]; q != nil {
+		return len(q.pending)
+	}
+	return 0
 }
 
 // takeCompute hands a box channel's loop the session's calls that have not gone out on channel, in the order they were made,
@@ -86,7 +90,10 @@ func (s *Service) computePending(session contract.SessionID) int {
 func (s *Service) takeCompute(session contract.SessionID, channel *live.Channel) []contract.ComputeCall {
 	s.computeCalls.mu.Lock()
 	defer s.computeCalls.mu.Unlock()
-	q := s.computeCalls.queue(session)
+	q := s.computeCalls.sessions[session]
+	if q == nil {
+		return nil
+	}
 	var taken []*computePending
 	for _, p := range q.pending {
 		if p.sent == channel || p.ended {
@@ -142,9 +149,7 @@ func (s *Service) compute(ctx context.Context, session contract.SessionID, call 
 			}
 			return contract.ComputeAnswerRequest{}, &contract.Error{Code: contract.ErrUnavailable, Message: "the call was abandoned: " + ctx.Err().Error()}
 		case now := <-ticks.C:
-			if connected, open := handle.Connected(); !open {
-				return contract.ComputeAnswerRequest{}, &contract.Error{Code: contract.ErrNotFound, Message: "session is closed"}
-			} else if connected {
+			if connected, _ := handle.Connected(); connected {
 				away = time.Time{}
 				continue
 			}
@@ -190,7 +195,10 @@ func (q *computeQueue) settle(turn contract.TurnID) {
 func (s *Service) endCompute(session contract.SessionID, turn contract.TurnID) {
 	s.computeCalls.mu.Lock()
 	defer s.computeCalls.mu.Unlock()
-	q := s.computeCalls.queue(session)
+	q := s.computeCalls.sessions[session]
+	if q == nil {
+		return
+	}
 	for _, p := range q.pending {
 		if p.call.Turn == turn && p.ended {
 			delete(q.pending, p.call.ID)
@@ -203,8 +211,8 @@ func (s *Service) endCompute(session contract.SessionID, turn contract.TurnID) {
 // otherwise whether the call went out. A cancel it leaves goes to the connected box now, or to the next.
 func (s *Service) retireCompute(session contract.SessionID, p *computePending) (answer contract.ComputeAnswerRequest, answered, sent bool) {
 	s.computeCalls.mu.Lock()
-	q := s.computeCalls.queue(session)
-	if _, ok := q.pending[p.call.ID]; !ok {
+	q := s.computeCalls.sessions[session]
+	if q == nil || q.pending[p.call.ID] != p {
 		s.computeCalls.mu.Unlock()
 		return <-p.answer, true, true
 	}
@@ -220,6 +228,28 @@ func (s *Service) retireCompute(session contract.SessionID, p *computePending) (
 	return contract.ComputeAnswerRequest{}, false, sent
 }
 
+// closeCompute retires a closed session's queue: no call of it goes out after. A caller whose call never went out hears it
+// did not run, and one whose call did that its outcome is unknown.
+func (s *Service) closeCompute(session contract.SessionID) {
+	s.computeCalls.mu.Lock()
+	defer s.computeCalls.mu.Unlock()
+	q := s.computeCalls.sessions[session]
+	delete(s.computeCalls.sessions, session)
+	if q == nil {
+		return
+	}
+	for _, p := range q.pending {
+		if p.answer == nil {
+			continue
+		}
+		message := "the session closed before this call went out, so it did not run"
+		if p.sent != nil {
+			message = "the session closed while this call was out in compute, so its outcome is unknown"
+		}
+		p.answer <- contract.ComputeAnswerRequest{ID: p.call.ID, Error: &contract.Error{Code: contract.ErrNotFound, Message: message}}
+	}
+}
+
 // ComputeAnswer hands a box's answer to the call waiting for it. An answer no call waits for, a late one, is dropped.
 func (s *Service) ComputeAnswer(_ context.Context, caller contract.Principal, req contract.ComputeAnswerRequest) (contract.ComputeAnswerResponse, *contract.Error) {
 	if caller.Kind != contract.PrincipalSession {
@@ -227,11 +257,12 @@ func (s *Service) ComputeAnswer(_ context.Context, caller contract.Principal, re
 	}
 	s.computeCalls.mu.Lock()
 	defer s.computeCalls.mu.Unlock()
-	q := s.computeCalls.queue(caller.Session)
-	if p, ok := q.pending[req.ID]; ok {
-		delete(q.pending, req.ID)
-		if p.answer != nil {
-			p.answer <- req
+	if q := s.computeCalls.sessions[caller.Session]; q != nil {
+		if p, ok := q.pending[req.ID]; ok {
+			delete(q.pending, req.ID)
+			if p.answer != nil {
+				p.answer <- req
+			}
 		}
 	}
 	return contract.ComputeAnswerResponse{}, nil

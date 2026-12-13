@@ -250,6 +250,7 @@ func (s *Service) retireSession(handle *live.Session, id contract.SessionID) {
 	room, stopped := handle.ClearComputer()
 	handle.ClearShell()
 	channel.Close()
+	s.closeCompute(id)
 	if stopped {
 		_ = s.computerEvent(context.Background(), id, room, contract.ComputerStopped)
 	}

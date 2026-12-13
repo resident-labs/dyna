@@ -442,6 +442,40 @@ func TestATurnsEndWaitsForAnAnswerOnItsWay(t *testing.T) {
 	}
 }
 
+// A session's close retires its queue at once: a caller whose call never went out hears it did not run, one whose call went
+// out hears its outcome is unknown, and nothing is left queued.
+func TestASessionsCloseRetiresItsCalls(t *testing.T) {
+	s, _, session, ctx := setup(t)
+	caller := contract.Principal{Kind: contract.PrincipalSession, Session: session}
+	c := conversation(session, "w1")
+	sent := make(chan *contract.Error, 1)
+	go func() {
+		_, problem := tool(ctx, s, c, toolRequest("turn_a", "toolu_1", "write", map[string]string{"path": "a.txt", "content": "x"}))
+		sent <- problem
+	}()
+	dropFirstCompute(t, s, ctx, caller)
+	queued := make(chan *contract.Error, 1)
+	go func() {
+		_, problem := tool(ctx, s, c, toolRequest("turn_a", "toolu_2", "write", map[string]string{"path": "b.txt", "content": "x"}))
+		queued <- problem
+	}()
+	waitFor(t, func() bool { return s.computePending(session) == 2 })
+	s.SessionClosed(session)
+	for name, got := range map[string]chan *contract.Error{"outcome is unknown": sent, "did not run": queued} {
+		select {
+		case problem := <-got:
+			if problem == nil || !strings.Contains(problem.Message, name) {
+				t.Fatalf("want %q: %v", name, problem)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("a caller waited past the close (%s)", name)
+		}
+	}
+	if n := s.computePending(session); n != 0 {
+		t.Fatalf("%d calls left queued", n)
+	}
+}
+
 func waitFor(t *testing.T, ok func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
