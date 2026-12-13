@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"strings"
@@ -10,6 +11,12 @@ import (
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/contract/private"
 )
+
+// Historical delivery fixtures care only about the selected turn and its inputs.
+func (s *Store) Dispatch(ctx context.Context, session contract.SessionID, turn contract.TurnID, started contract.Event, replay bool) (contract.TurnID, []FeedInput, contract.ProfileName, error) {
+	d, err := s.DispatchConversation(ctx, session, turn, started, replay, false, ConversationPlan{})
+	return d.Turn, d.Inputs, "", err
+}
 
 func (r *handoffRig) hello(workspace string) {
 	r.t.Helper()
@@ -21,7 +28,7 @@ func (r *handoffRig) hello(workspace string) {
 func (r *handoffRig) dispatch(turn contract.TurnID, binding ConversationBinding, replay bool) (Conversation, []FeedInput) {
 	r.t.Helper()
 	started := contract.Event{ID: contract.EventID("start" + string(turn)), Room: "r", Time: r.now, From: contract.Principal{Kind: contract.PrincipalEngine}, Body: contract.TurnStarted{}}
-	d, err := r.s.DispatchConversation(r.ctx, "s", turn, started, replay, false, "", func(contract.ProfileName) (ConversationBinding, error) { return binding, nil })
+	d, err := r.s.DispatchConversation(r.ctx, "s", turn, started, replay, false, ConversationPlan{Binding: binding})
 	id, inputs, c := d.Turn, d.Inputs, d.Conversation
 	if err != nil || id != c.Turn || c.Generation == "" {
 		r.t.Fatalf("dispatch %s: id %s, conversation %+v, err %v", turn, id, c, err)

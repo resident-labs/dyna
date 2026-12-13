@@ -13,28 +13,25 @@ import (
 // handoff runs before opening the next turn, even if a profile edit was the only
 // reason the idle stream woke. One outgoing generation gets at most one request.
 // Once claimed it must retire, even if the destination changes back before use.
-func (d *conversationDispatch) handoff(ctx context.Context, tx *sql.Tx, session contract.SessionID, profile contract.ProfileName, request contract.TurnID, now time.Time) error {
-	prev, err := sessionConversation(ctx, tx, session)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
+func (d *conversationDispatch) handoff(ctx context.Context, s *Store, tx *sql.Tx, session contract.SessionID, prev Conversation, request contract.TurnID, now time.Time) error {
 	if prev.Generation == "" || prev.Activation.Account == "" || prev.Harness != contract.HarnessPig {
 		return nil
 	}
-	next, err := d.resolve(profile)
-	if err != nil {
-		return err
-	}
+	next := d.Binding
 	// Account changes have no outgoing call. The old identity must not be
 	// consulted, including after an A -> B -> A on one account provider.
 	eligible := next.Activation.Account != "" && (prev.Activation == next.Activation || prev.Activation.Provider != next.Activation.Provider)
+	if eligible && !prev.Compatible(next) {
+		if err := s.CheckActivation(ctx, tx, prev.Activation); errors.Is(err, ErrAdmissionStale) {
+			eligible = false
+		} else if err != nil {
+			return err
+		}
+	}
 	var target []byte
 	var answer sql.NullString
 	var expires int64
-	err = tx.QueryRowContext(ctx, `SELECT target,summary,expires FROM session_handoffs WHERE session=? AND generation=?`, session, prev.Generation).Scan(&target, &answer, &expires)
+	err := tx.QueryRowContext(ctx, `SELECT target,summary,expires FROM session_handoffs WHERE session=? AND generation=?`, session, prev.Generation).Scan(&target, &answer, &expires)
 	if err == nil {
 		d.retiring = true
 		var claimed ConversationBinding
@@ -46,7 +43,7 @@ func (d *conversationDispatch) handoff(ctx context.Context, tx *sql.Tx, session 
 				d.summary = answer.String
 				return nil
 			}
-			if now.UnixMilli() < expires && d.live == prev.Generation {
+			if now.UnixMilli() < expires && d.Live == prev.Generation {
 				d.WaitUntil = time.UnixMilli(expires)
 				return nil
 			}
@@ -59,7 +56,7 @@ func (d *conversationDispatch) handoff(ctx context.Context, tx *sql.Tx, session 
 	if !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	if !eligible || prev.Compatible(next) || d.live != prev.Generation {
+	if !eligible || prev.Compatible(next) || d.Live != prev.Generation {
 		return nil
 	}
 	var completed bool

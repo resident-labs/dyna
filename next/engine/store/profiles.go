@@ -38,13 +38,14 @@ func (s *Store) ProfileUsage(ctx context.Context) (map[contract.ProfileName]int,
 // SessionsOnProfile returns the open sessions that use a profile. The caller holds the profile write lock.
 func (s *Store) SessionsOnProfile(ctx context.Context, name contract.ProfileName) ([]Session, error) {
 	return queryAll(ctx, s.Read(), func(rows scanner) (session Session, err error) {
+		session.Profile = name
 		err = rows.Scan(&session.ID, &session.Room)
 		return
 	}, "SELECT id,room FROM sessions WHERE profile=? AND closed_at IS NULL ORDER BY created_at,id", name)
 }
 
 // SetSessionProfile changes the profile and delivers the change atomically.
-func (s *Store) SetSessionProfile(ctx context.Context, target contract.SessionID, from, profile contract.ProfileName, event contract.Event, harness *HarnessSwitch) error {
+func (s *Store) SetSessionProfile(ctx context.Context, target contract.SessionID, from, profile contract.ProfileName, event contract.Event, harness *HarnessSwitch, admission *Admission) error {
 	return s.Write(ctx, func(tx *sql.Tx) error {
 		tree, err := loadTree(ctx, tx, event.Room)
 		if err != nil {
@@ -60,6 +61,11 @@ func (s *Store) SetSessionProfile(ctx context.Context, target contract.SessionID
 		}
 		if current != from {
 			return ErrProfileChanged
+		}
+		if admission != nil {
+			if err := s.CheckAdmission(ctx, tx, *admission); err != nil {
+				return err
+			}
 		}
 		if harness != nil {
 			var state string
@@ -89,14 +95,20 @@ func (s *Store) SetSessionProfile(ctx context.Context, target contract.SessionID
 
 // ProfileMove is one session's profile change and the event that records it.
 type ProfileMove struct {
-	Session contract.SessionID
-	Event   contract.Event
+	Admission *Admission
+	Session   contract.SessionID
+	Event     contract.Event
 }
 
 // MoveProfile moves sessions to a profile in one transaction.
 func (s *Store) MoveProfile(ctx context.Context, profile contract.ProfileName, moves []ProfileMove) error {
 	return s.Write(ctx, func(tx *sql.Tx) error {
 		for _, move := range moves {
+			if move.Admission != nil {
+				if err := s.CheckAdmission(ctx, tx, *move.Admission); err != nil {
+					return err
+				}
+			}
 			if err := s.setProfile(ctx, tx, move.Session, profile, move.Event, false); err != nil {
 				return err
 			}

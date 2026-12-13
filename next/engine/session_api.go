@@ -830,13 +830,24 @@ func (s *Service) SessionSetProfile(ctx context.Context, caller contract.Princip
 	// either profile cannot land between the decision and the write.
 	problem = s.withProfile(req.Profile, func(harnessOf func(contract.ProfileName) contract.Harness) *contract.Error {
 		var harness *store.HarnessSwitch
-		if switching = harnessOf(target.Profile) != harnessOf(req.Profile); switching {
-			if problem := s.checkHarnessSwitch(ctx, target, req.Profile, harnessOf(req.Profile)); problem != nil {
+		admission, problem := s.profileAdmission(ctx, target, req.Profile, nil)
+		if problem != nil {
+			return problem
+		}
+		split := admission != nil && admission.Activation.Account != ""
+		if harnessOf(target.Profile) != harnessOf(req.Profile) {
+			if problem := s.checkHarnessSwitch(ctx, target, req.Profile, harnessOf(req.Profile), split); problem != nil {
 				return problem
 			}
-			harness = &store.HarnessSwitch{RequireHandoff: true}
+			if !split {
+				switching = true
+				harness = &store.HarnessSwitch{RequireHandoff: true}
+			}
 		}
-		if err := s.store.SetSessionProfile(ctx, target.ID, target.Profile, req.Profile, event, harness); err != nil {
+		if err := s.store.SetSessionProfile(ctx, target.ID, target.Profile, req.Profile, event, harness, admission); err != nil {
+			if errors.Is(err, store.ErrAdmissionStale) {
+				return &contract.Error{Code: contract.ErrConflict, Message: "provider activation changed; retry the profile change"}
+			}
 			if harness != nil && errors.Is(err, store.ErrSessionClosing) {
 				return &contract.Error{Code: contract.ErrConflict, Message: "session is closing"}
 			}

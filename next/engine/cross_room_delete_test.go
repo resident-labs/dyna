@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/engine/store"
 )
 
 func TestCrossRoomDeliverySurvivesSourceDeletion(t *testing.T) {
@@ -23,7 +24,8 @@ func TestCrossRoomDeliverySurvivesSourceDeletion(t *testing.T) {
 	}
 	start := contract.Event{ID: "turn-start-test", Time: time.Unix(1000, 0), Room: target, From: contract.Principal{Kind: contract.PrincipalEngine}, Body: contract.TurnStarted{}}
 	for _, replay := range []bool{false, true} {
-		_, inputs, _, err := r.st.Dispatch(ctx, targetRoot, "cross-room-turn", start, replay)
+		d, err := r.st.DispatchConversation(ctx, targetRoot, "cross-room-turn", start, replay, false, store.ConversationPlan{})
+		inputs := d.Inputs
 		if err != nil {
 			t.Fatal(err)
 		}

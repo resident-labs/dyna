@@ -361,6 +361,55 @@ func (p *ProfileConfig) updateLocked(name contract.ProfileName, value *profile, 
 	return nil
 }
 
+// profileAdmission runs under the registry lock. For an edit, resolve the
+// destination against the proposed registry, not the one still on disk.
+func (s *Service) profileAdmission(ctx context.Context, session store.Session, name contract.ProfileName, next map[contract.ProfileName]profile) (*store.Admission, *contract.Error) {
+	if s.providerGate == nil {
+		return nil, nil
+	}
+	admit := func(name contract.ProfileName, entries map[contract.ProfileName]profile) (store.Admission, error) {
+		if entries == nil {
+			var a store.Admission
+			err := s.withConversationProfile(name, func(p conversationProfile) error {
+				var err error
+				a, err = s.providerGate.admitModel(ctx, session, p.admitTarget)
+				return err
+			})
+			return a, err
+		}
+		target, err := profileTarget(entries, name)
+		if err != nil {
+			return store.Admission{}, err
+		}
+		return s.providerGate.admitModel(ctx, session, target)
+	}
+	var current map[contract.ProfileName]profile
+	if cfg, ok := s.profiles.(*ProfileConfig); ok {
+		current = cfg.entries
+		if next == nil {
+			next = current
+		}
+	}
+	target, err := admit(name, next)
+	if err != nil {
+		return nil, failure(err)
+	}
+	if target.Hold != "" {
+		return nil, &contract.Error{Code: contract.ErrConflict, Message: fmt.Sprintf("profile %s is unavailable for this session: %s", name, target.Hold)}
+	}
+	previous, err := admit(session.Profile, current)
+	if err != nil {
+		return nil, failure(err)
+	}
+	if (target.Activation.Account != "") != (previous.Activation.Account != "" || previous.Hold != "") {
+		return nil, &contract.Error{Code: contract.ErrConflict, Message: "both profiles must use the same runtime layout; wait until both providers have migrated"}
+	}
+	if target.Revision != previous.Revision {
+		return nil, &contract.Error{Code: contract.ErrConflict, Message: "provider activation changed; retry the profile change"}
+	}
+	return &target, nil
+}
+
 func (s *Service) ProfileSet(ctx context.Context, who contract.Principal, req contract.ProfileSetRequest) (contract.ProfileSetResponse, *contract.Error) {
 	p, ok := s.profiles.(*ProfileConfig)
 	if !ok {
@@ -376,8 +425,23 @@ func (s *Service) ProfileSet(ctx context.Context, who contract.Principal, req co
 	images := v.Images == nil || *v.Images
 	// A change of harness is refused while sessions use the profile, checked under the registry's write lock: an assignment holds the
 	// read lock from its decision to its commit, so none can land on the old harness meanwhile.
-	err := p.Set(v.Name, &profile{Description: v.Description, Taste: v.Taste, Diagnostics: v.Diagnostics, Intelligence: v.Intelligence, Cost: v.Cost, Provider: v.Provider, Model: v.Model, Images: images, AllowedModels: slices.Clone(v.AllowedModels), Thinking: v.Thinking, CompactTokens: v.CompactTokens, MaxConcurrent: v.MaxConcurrent, Harness: v.Harness, AccountProvider: v.AccountProvider}, req.Create, func(old profile) *contract.Error {
+	value := profile{Description: v.Description, Taste: v.Taste, Diagnostics: v.Diagnostics, Intelligence: v.Intelligence, Cost: v.Cost, Provider: v.Provider, Model: v.Model, Images: images, AllowedModels: slices.Clone(v.AllowedModels), Thinking: v.Thinking, CompactTokens: v.CompactTokens, MaxConcurrent: v.MaxConcurrent, Harness: v.Harness, AccountProvider: v.AccountProvider}
+	err := p.Set(v.Name, &value, req.Create, func(old profile) *contract.Error {
 		if old.Harness == v.Harness {
+			if s.providerGate == nil || old.Provider == v.Provider && old.Model == v.Model && old.AccountProvider == v.AccountProvider {
+				return nil
+			}
+			sessions, err := s.store.SessionsOnProfile(ctx, v.Name)
+			if err != nil {
+				return failure(err)
+			}
+			next := maps.Clone(p.entries)
+			next[v.Name] = value
+			for _, session := range sessions {
+				if _, problem := s.profileAdmission(ctx, session, v.Name, next); problem != nil {
+					return problem
+				}
+			}
 			return nil
 		}
 		if used, err := s.store.ProfileInUse(ctx, v.Name); err != nil {
@@ -451,7 +515,7 @@ func (p *ProfileConfig) Remove(name contract.ProfileName, inUse func() (bool, er
 // Replace moves every open session off name, then removes it. Assignments hold the read lock until they commit, so
 // none can land on name between the move and the removal. If the removal fails the sessions stay moved, and the
 // profile can be removed again.
-func (p *ProfileConfig) Replace(name, replacement contract.ProfileName, move func() error) *contract.Error {
+func (p *ProfileConfig) Replace(name, replacement contract.ProfileName, move func() *contract.Error) *contract.Error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if _, ok := p.entries[name]; !ok {
@@ -463,8 +527,8 @@ func (p *ProfileConfig) Replace(name, replacement contract.ProfileName, move fun
 	if p.entries[name].Harness != p.entries[replacement].Harness {
 		return &contract.Error{Code: contract.ErrConflict, Message: fmt.Sprintf("profile %s runs on %s and %s on %s, and a session cannot move between pig and agy; name a replacement on the same harness", name, p.entries[name].Harness, replacement, p.entries[replacement].Harness)}
 	}
-	if err := move(); err != nil {
-		return failure(err)
+	if problem := move(); problem != nil {
+		return problem
 	}
 	return p.updateLocked(name, nil, false)
 }
@@ -486,21 +550,27 @@ func (s *Service) ProfileRemove(ctx context.Context, who contract.Principal, req
 	}
 	if req.Replacement != "" {
 		var moved []store.Session
-		problem := p.Replace(req.Name, req.Replacement, func() error {
+		problem := p.Replace(req.Name, req.Replacement, func() *contract.Error {
 			sessions, err := s.store.SessionsOnProfile(ctx, req.Name)
 			if err != nil {
-				return err
+				return failure(err)
 			}
+			next := maps.Clone(p.entries)
+			delete(next, req.Name)
 			moves := make([]store.ProfileMove, 0, len(sessions))
 			for _, session := range sessions {
+				admission, problem := s.profileAdmission(ctx, session, req.Replacement, next)
+				if problem != nil {
+					return problem
+				}
 				event, err := s.event(session.Room, who, contract.SessionProfileChanged{Session: session.ID, Profile: req.Replacement})
 				if err != nil {
-					return err
+					return failure(err)
 				}
-				moves = append(moves, store.ProfileMove{Session: session.ID, Event: event})
+				moves = append(moves, store.ProfileMove{Session: session.ID, Event: event, Admission: admission})
 			}
 			if err := s.store.MoveProfile(ctx, req.Replacement, moves); err != nil {
-				return err
+				return failure(err)
 			}
 			moved = sessions
 			return nil
@@ -546,7 +616,7 @@ const AgySource contract.HostName = "hermeslab"
 // agyPlacement places a session on an agy profile: on a host that reports agy installed and signed in. host is what the caller asked for,
 // or empty for the placement to choose among the eligible hosts that have it; sameHost leaves the check to the parent's host.
 func (s *Service) agyPlacement(ctx context.Context, room contract.RoomID, profile contract.ProfileName, host contract.HostName, sameHost bool) (contract.HostName, *contract.Error) {
-	if s.profiles.Harness(profile) != contract.HarnessAgy {
+	if !s.AgyProfile(profile) {
 		return host, nil
 	}
 	if host != "" {
@@ -590,18 +660,30 @@ func (s *Service) AgyExitAllowed(ctx context.Context, id contract.BoxID) (bool, 
 	return harness == contract.HarnessAgy, err
 }
 
-// AgyProfile says a profile runs on the agy harness.
+// AgyProfile says this profile still needs the legacy host placement and sign-in
+// mount. An unavailable gate is never an instruction to mount credentials.
 func (s *Service) AgyProfile(name contract.ProfileName) bool {
-	return s.profiles.Harness(name) == contract.HarnessAgy
+	if s.profiles.Harness(name) != contract.HarnessAgy {
+		return false
+	}
+	if s.providerGate == nil {
+		return true
+	}
+	snapshot, err := s.store.ProviderActivations(context.Background())
+	_, governed := snapshot.Providers[contract.ProviderAgy]
+	return err == nil && !governed
 }
 
 // checkHarnessSwitch refuses a live session's move between pig and agy that cannot be made, with the next step. The session keeps
 // its volume, so its earlier files carry over to the new harness as a handoff; what cannot move is the host, and a workflow's crew.
-func (s *Service) checkHarnessSwitch(ctx context.Context, target store.Session, profile contract.ProfileName, to contract.Harness) *contract.Error {
+func (s *Service) checkHarnessSwitch(ctx context.Context, target store.Session, profile contract.ProfileName, to contract.Harness, split bool) *contract.Error {
 	if _, err := s.store.SessionWorkflow(ctx, target.ID); err == nil {
 		return invalid(fmt.Sprintf("session %s is a workflow's crew, and a crew runs only on PiG profiles; a profile whose harness is pig is the only one it can use", target.Name))
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return failure(err)
+	}
+	if split {
+		return nil
 	}
 	current, err := s.store.Box(ctx, target.Box)
 	if err != nil {
