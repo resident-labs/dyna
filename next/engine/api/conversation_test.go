@@ -4,13 +4,16 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/resident-labs/dyna/box/compute"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/contract/private"
 )
@@ -68,6 +71,7 @@ type conversationEngine struct {
 	handoff string
 	pins    []Pin
 	outputs []contract.TurnOutputRequest
+	compute []contract.ComputeCall
 }
 
 func (e *conversationEngine) RuntimeHello(_ context.Context, c Conversation) (contract.RuntimeHello, *contract.Error) {
@@ -98,6 +102,27 @@ func (e *conversationEngine) RuntimeDeliveryDone(_ context.Context, _ Conversati
 	return contract.DeliveryDoneResponse{}, nil
 }
 
+// Compute answers as a box would: a tool call with its name, files with their paths, an attached input as it came.
+func (e *conversationEngine) Compute(_ context.Context, c Conversation, call contract.ComputeCall) (contract.ComputeAnswerRequest, *contract.Error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if c != testConversation {
+		return contract.ComputeAnswerRequest{}, &contract.Error{Code: contract.ErrInvalid, Message: "another conversation"}
+	}
+	e.compute = append(e.compute, call)
+	answer := contract.ComputeAnswerRequest{Attach: call.Attach, Files: map[string][]byte{}}
+	if call.Tool != nil {
+		if call.Tool.Tool == "stale" {
+			return answer, &contract.Error{Code: contract.ErrStale, Message: "compute was replaced"}
+		}
+		answer.Tool = &contract.ToolResult{Content: []contract.ToolContent{{Type: "text", Text: "ran " + call.Tool.Tool}}}
+	}
+	for _, path := range call.Files {
+		answer.Files[path] = []byte(path)
+	}
+	return answer, nil
+}
+
 func (e *conversationEngine) lastPin() Pin {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -118,6 +143,11 @@ func conversationAPI(t *testing.T) (*API, *conversationService, *conversationEng
 	return a, service, engine
 }
 
+// keep is the lost callback of a stream whose channel reader never goes.
+func keep(t *testing.T) func() {
+	return func() { t.Error("the channel's reader went") }
+}
+
 func send(h http.Handler, method, path string, header map[string]string, body string) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(method, path, strings.NewReader(body))
@@ -130,7 +160,7 @@ func send(h http.Handler, method, path string, header map[string]string, body st
 
 func TestConversationServesOnlyItsRoutes(t *testing.T) {
 	a, _, engine := conversationAPI(t)
-	h := a.Conversation(testConversation, make(chan contract.BoxMessage))
+	h := a.Conversation(testConversation, make(chan contract.BoxMessage), keep(t))
 	// A box's and an owner's routes are not a runtime's: none reaches the service (which would panic) or the binding check.
 	for _, path := range []string{"/v1/box.hello", "/v1/box.compacted", "/v1/transcript.fetch", "/v1/transcript.read", "/v1/post", "/v1/goal.set", "/v1/session.start", "/v1/shell.output", "/v1/shell.job.ended", "/v1/op.submit", "/v1/hostexec.run", "/v1/agent.started", "/v1/workflow.run", "/v1/files", "/git/info/refs", contract.GitHubReadPath, "/v1/browser/sync"} {
 		if w := send(h, "POST", path, nil, `{}`); w.Code != http.StatusNotFound {
@@ -158,20 +188,23 @@ func TestConversationNeedsACompleteBinding(t *testing.T) {
 		"path":          {Session: "session-a", Room: "room-a", Generation: "a/gen", Workspace: "ws-1", Activation: testConversation.Activation},
 		"parent":        {Session: "session-a", Room: "room-a", Generation: "..", Workspace: "ws-1", Activation: testConversation.Activation},
 	} {
-		h := a.Conversation(c, make(chan contract.BoxMessage))
+		h := a.Conversation(c, make(chan contract.BoxMessage), keep(t))
 		if w := send(h, "GET", contract.RuntimeHelloPath, nil, ""); w.Code != http.StatusServiceUnavailable {
 			t.Errorf("%s: %d", name, w.Code)
 		}
 	}
+	if w := send(a.Conversation(testConversation, nil, nil), "GET", contract.RuntimeHelloPath, nil, ""); w.Code != http.StatusServiceUnavailable {
+		t.Errorf("without a lost callback: %d", w.Code)
+	}
 	unbound := New(&conversationService{}, nil)
-	if w := send(unbound.Conversation(testConversation, nil), "GET", contract.RuntimeHelloPath, nil, ""); w.Code != http.StatusServiceUnavailable {
+	if w := send(unbound.Conversation(testConversation, nil, keep(t)), "GET", contract.RuntimeHelloPath, nil, ""); w.Code != http.StatusServiceUnavailable {
 		t.Errorf("without an engine: %d", w.Code)
 	}
 }
 
 func TestConversationHello(t *testing.T) {
 	a, _, engine := conversationAPI(t)
-	h := a.Conversation(testConversation, make(chan contract.BoxMessage))
+	h := a.Conversation(testConversation, make(chan contract.BoxMessage), keep(t))
 	w := send(h, "GET", contract.RuntimeHelloPath, nil, "")
 	var hello contract.RuntimeHello
 	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &hello) != nil || hello.Session != "session-a" || hello.Generation != "gen-1" {
@@ -185,7 +218,7 @@ func TestConversationHello(t *testing.T) {
 
 func TestConversationCallsArePinnedToTheBinding(t *testing.T) {
 	a, service, engine := conversationAPI(t)
-	h := a.Conversation(testConversation, make(chan contract.BoxMessage))
+	h := a.Conversation(testConversation, make(chan contract.BoxMessage), keep(t))
 	for _, tc := range []struct {
 		path, body string
 		header     map[string]string
@@ -222,7 +255,7 @@ func TestConversationCallsArePinnedToTheBinding(t *testing.T) {
 
 func TestConversationRefusesStaleAndForeignCalls(t *testing.T) {
 	a, service, engine := conversationAPI(t)
-	h := a.Conversation(testConversation, make(chan contract.BoxMessage))
+	h := a.Conversation(testConversation, make(chan contract.BoxMessage), keep(t))
 	// Another turn than the live one never reaches the engine's handlers.
 	for _, tc := range []struct {
 		path, body string
@@ -284,7 +317,7 @@ func TestConversationRefusesStaleAndForeignCalls(t *testing.T) {
 
 func TestConversationTranscriptStaysInItsGeneration(t *testing.T) {
 	a, service, _ := conversationAPI(t)
-	h := a.Conversation(testConversation, make(chan contract.BoxMessage))
+	h := a.Conversation(testConversation, make(chan contract.BoxMessage), keep(t))
 	if w := send(h, "POST", "/v1/transcript.append", nil, `{"path":"main/a.jsonl","offset":0,"bytes":"eA=="}`); w.Code != http.StatusOK {
 		t.Fatalf("append: %d %s", w.Code, w.Body)
 	}
@@ -310,7 +343,7 @@ func TestConversationModelCallsNameTheirTurnOrHandoff(t *testing.T) {
 			routed, headers = append(routed, pin), append(headers, r.Header.Clone())
 		})
 	})
-	h := a.Conversation(testConversation, make(chan contract.BoxMessage))
+	h := a.Conversation(testConversation, make(chan contract.BoxMessage), keep(t))
 	for _, header := range []map[string]string{nil, {contract.TurnHeader: "turn-1", contract.HandoffHeader: "ask-1"}} {
 		if w := send(h, "POST", "/model/v1/messages", header, `{}`); w.Code != http.StatusBadRequest {
 			t.Fatalf("%v: %d", header, w.Code)
@@ -344,34 +377,70 @@ func TestConversationModelCallsNameTheirTurnOrHandoff(t *testing.T) {
 	}
 }
 
+// serve is a conversation's link to its stream in the test.
+type serve struct{ h http.Handler }
+
+func (s serve) RoundTrip(r *http.Request) (*http.Response, error) {
+	w := httptest.NewRecorder()
+	s.h.ServeHTTP(w, r)
+	return w.Result(), nil
+}
+
 func TestConversationComputeCallsArePinnedToTheTurn(t *testing.T) {
-	a, _, _ := conversationAPI(t)
-	var routed []string
-	a.SetConversationComputeRoute(func(c Conversation, turn contract.TurnID) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			routed = append(routed, r.URL.Path+" "+string(turn)+" "+c.Workspace)
-		})
-	})
-	h := a.Conversation(testConversation, make(chan contract.BoxMessage))
-	for _, path := range conversationComputePaths {
+	a, _, engine := conversationAPI(t)
+	h := a.Conversation(testConversation, make(chan contract.BoxMessage), keep(t))
+	remote := compute.NewRemote(&http.Client{Transport: serve{h}})
+	ctx := context.Background()
+	call := func(turn contract.TurnID, tool string) contract.ToolResult {
+		return remote.Call(ctx, contract.ToolRequest{Turn: turn, Call: "toolu_1", Root: "toolu_1", Tool: tool, Args: json.RawMessage(`{}`)})
+	}
+	if result := call("turn-1", "bash"); result.Error != "" || result.Content[0].Text != "ran bash" {
+		t.Fatalf("call %+v", result)
+	}
+	if err := remote.StepAside(ctx, "turn-1", contract.Interrupt{Name: "ari"}); err != nil {
+		t.Fatal(err)
+	}
+	if files, err := remote.ReadFiles(ctx, "turn-1", []string{"/box/a.png"}); err != nil || string(files["/box/a.png"]) != "/box/a.png" {
+		t.Fatalf("files %v, %v", files, err)
+	}
+	if stored, err := remote.Attach(ctx, "turn-1", contract.TurnInput{Text: "hi"}); err != nil || stored.Text != "hi" {
+		t.Fatalf("attach %+v, %v", stored, err)
+	}
+	// The engine's refusal reaches the harness as its message.
+	if result := call("turn-1", "stale"); result.Error != "compute was replaced" {
+		t.Fatalf("refusal %+v", result)
+	}
+	if len(engine.compute) != 5 || engine.compute[1].StepAside.Name != "ari" || engine.compute[2].Files[0] != "/box/a.png" || engine.compute[3].Attach.Text != "hi" {
+		t.Fatalf("calls %+v", engine.compute)
+	}
+	for _, c := range engine.compute {
+		if c.Turn != "turn-1" || c.Workspace != "" || c.ID != "" {
+			t.Fatalf("call %+v", c)
+		}
+	}
+	// A call for another turn, without one, or naming another than its pin never reaches compute.
+	if result := call("turn-0", "bash"); !strings.Contains(result.Error, "stale") {
+		t.Fatalf("another turn: %+v", result)
+	}
+	for _, path := range []string{"/v1/tool.call", "/v1/tool.step_aside", "/v1/compute.files", "/v1/compute.attach"} {
 		if w := send(h, "POST", path, nil, `{}`); w.Code != http.StatusBadRequest {
 			t.Fatalf("%s without a turn: %d", path, w.Code)
 		}
-		if w := send(h, "POST", path, map[string]string{contract.TurnHeader: "turn-0"}, `{}`); w.Code != http.StatusConflict {
-			t.Fatalf("%s for another turn: %d", path, w.Code)
-		}
-		if w := send(h, "POST", path, map[string]string{contract.TurnHeader: "turn-1"}, `{}`); w.Code != http.StatusOK {
-			t.Fatalf("%s: %d %s", path, w.Code, w.Body)
+	}
+	turn := map[string]string{contract.TurnHeader: "turn-1"}
+	for path, body := range map[string]string{"/v1/tool.call": `{"turn":"turn-0","call":"toolu_2","tool":"bash"}`, "/v1/compute.files": `{"paths":[]}`, "/v1/compute.context": `{}`} {
+		if w := send(h, "POST", path, turn, body); w.Code == http.StatusOK {
+			t.Fatalf("%s %s: %d", path, body, w.Code)
 		}
 	}
-	if len(routed) != len(conversationComputePaths) || routed[0] != "/v1/tool.call turn-1 ws-1" {
-		t.Fatalf("routed %v", routed)
+	if len(engine.compute) != 5 {
+		t.Fatalf("refused calls reached compute: %+v", engine.compute[5:])
 	}
 }
 
 func TestConversationGitHubToolCallsNeedTheTurn(t *testing.T) {
 	a, service, engine := conversationAPI(t)
-	h := a.Conversation(testConversation, make(chan contract.BoxMessage))
+	h := a.Conversation(testConversation, make(chan contract.BoxMessage), keep(t))
 	turn := map[string]string{contract.TurnHeader: "turn-1"}
 	// Starting a session and listing tools need only the live conversation.
 	for _, body := range []string{`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`, `{"jsonrpc":"2.0","method":"notifications/initialized"}`, `[{"jsonrpc":"2.0","id":2,"method":"tools/list"},{"jsonrpc":"2.0","id":3,"method":"ping"}]`} {
@@ -421,7 +490,7 @@ func TestConversationHasNoAgyExitYet(t *testing.T) {
 	a, _, engine := conversationAPI(t)
 	agy := testConversation
 	agy.Activation.Provider = contract.ProviderAgy
-	if w := send(a.Conversation(agy, nil), "POST", contract.AgyExitPath+"oauth2.googleapis.com:443", nil, ""); w.Code != http.StatusNotFound {
+	if w := send(a.Conversation(agy, nil, keep(t)), "POST", contract.AgyExitPath+"oauth2.googleapis.com:443", nil, ""); w.Code != http.StatusNotFound {
 		t.Fatalf("agy exit: %d %s", w.Code, w.Body)
 	}
 	if len(engine.pins) != 0 {
@@ -432,13 +501,13 @@ func TestConversationHasNoAgyExitYet(t *testing.T) {
 func TestConversationChannelHasOneReader(t *testing.T) {
 	a, _, engine := conversationAPI(t)
 	messages := make(chan contract.BoxMessage, 1)
-	server := httptest.NewServer(a.Conversation(testConversation, messages))
+	gone := make(chan struct{}, 2)
+	server := httptest.NewServer(a.Conversation(testConversation, messages, func() { gone <- struct{}{} }))
 	defer server.Close()
 	first, err := http.Get(server.URL + "/v1/box/channel")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer first.Body.Close()
 	messages <- contract.BoxMessage{Body: contract.TurnStop{Reason: "stop"}}
 	line, err := bufio.NewReader(first.Body).ReadBytes('\n')
 	if err != nil {
@@ -466,13 +535,25 @@ func TestConversationChannelHasOneReader(t *testing.T) {
 	if stale.StatusCode != http.StatusConflict || json.NewDecoder(stale.Body).Decode(&problem) != nil || problem.Code != contract.ErrStale {
 		t.Fatalf("stale reader: %d %+v", stale.StatusCode, problem)
 	}
+	// Refused readers went nowhere; the reader that had the channel going is what tells the engine to start over.
+	select {
+	case <-gone:
+		t.Fatal("a refused reader ended the link")
+	default:
+	}
+	first.Body.Close()
+	select {
+	case <-gone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the reader's disconnect did not end the link")
+	}
 }
 
 func TestConversationOfAnAgentIsServedNothingYet(t *testing.T) {
 	a, _, engine := conversationAPI(t)
 	agent := testConversation
 	agent.Agent = "advisor"
-	h := a.Conversation(agent, make(chan contract.BoxMessage))
+	h := a.Conversation(agent, make(chan contract.BoxMessage), keep(t))
 	for _, tc := range []struct{ method, path string }{{"GET", contract.RuntimeHelloPath}, {"GET", "/v1/box/channel"}, {"POST", "/v1/turn.activity"}, {"POST", "/model/v1/messages"}, {"POST", "/github/"}, {"POST", "/v1/tool.call"}} {
 		if w := send(h, tc.method, tc.path, map[string]string{contract.TurnHeader: "turn-1"}, `{}`); w.Code != http.StatusForbidden {
 			t.Fatalf("%s %s: %d %s", tc.method, tc.path, w.Code, w.Body)
@@ -480,5 +561,28 @@ func TestConversationOfAnAgentIsServedNothingYet(t *testing.T) {
 	}
 	if len(engine.pins) != 0 {
 		t.Fatalf("an agent's requests were checked as the session's: %v", engine.pins)
+	}
+}
+
+// brokenWriter is a runtime's channel whose link has gone: every write after the header fails.
+type brokenWriter struct{ *httptest.ResponseRecorder }
+
+func (brokenWriter) Write([]byte) (int, error) { return 0, errors.New("stream reset") }
+
+func TestConversationChannelEndsTheLinkOnAFailedWrite(t *testing.T) {
+	a, _, _ := conversationAPI(t)
+	messages := make(chan contract.BoxMessage, 1)
+	lost := 0
+	h := a.Conversation(testConversation, messages, func() { lost++ })
+	messages <- contract.BoxMessage{Body: contract.TurnStop{Reason: "stop"}}
+	h.ServeHTTP(brokenWriter{httptest.NewRecorder()}, httptest.NewRequest("GET", "/v1/box/channel", nil))
+	if lost != 1 {
+		t.Fatalf("lost %d", lost)
+	}
+	// The engine closing the channel is no loss.
+	close(messages)
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/v1/box/channel", nil))
+	if lost != 1 {
+		t.Fatalf("lost %d after the engine closed the channel", lost)
 	}
 }

@@ -38,9 +38,8 @@ type API struct {
 	browser    func(Caller) http.Handler
 	connect    ConnectOperations
 
-	conversations       Conversations
-	conversationModel   func(Conversation, Pin) http.Handler
-	conversationCompute func(Conversation, contract.TurnID) http.Handler
+	conversations     Conversations
+	conversationModel func(Conversation, Pin) http.Handler
 }
 
 type ConnectOperations interface {
@@ -502,6 +501,7 @@ func (a *API) handler(c Caller) http.Handler {
 	call(mux, contract.MethodShellOutput, c, a.service.ShellOutput)
 	call(mux, contract.MethodBoxStats, c, a.service.BoxStats)
 	call(mux, contract.MethodBoxStatsReport, c, a.service.BoxStatsReport)
+	call(mux, contract.MethodComputeAnswer, c, a.service.ComputeAnswer)
 	mux.HandleFunc("GET /v1/shell/watch", func(w http.ResponseWriter, r *http.Request) {
 		c := requestCaller(r.Context(), c)
 		w.Header().Set("Cache-Control", "no-store")
@@ -740,7 +740,8 @@ func (a *API) handler(c Caller) http.Handler {
 			writeError(w, err)
 			return
 		}
-		streamBoxMessages(w, r, ch)
+		// A box's channel resumes from the engine's durable state on the box's next connection.
+		_ = streamBoxMessages(w, r, ch)
 	})
 	if user(c) && a.files != nil {
 		files := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -889,9 +890,13 @@ func call[Req, Resp any](mux *http.ServeMux, m contract.Method, c Caller, fn fun
 			return
 		}
 		var limit int64 = 4 << 20
-		if m == contract.MethodWorkflowStepEnd {
+		switch m {
+		case contract.MethodWorkflowStepEnd:
 			// A failed worker's raw text is capped at 1 MiB before JSON can expand it to 6 MiB with escapes.
 			limit = 8 << 20
+		case contract.MethodComputeAnswer:
+			// The files a prompt shows come to 52 MiB at most, which base64 makes 70.
+			limit = 80 << 20
 		}
 		req, problem := decodeBody[Req](w, r, limit)
 		if problem != nil {
@@ -937,28 +942,31 @@ func decodeBody[Req any](w http.ResponseWriter, r *http.Request, limit int64) (*
 	return req, nil
 }
 
-// streamBoxMessages writes each message as one NDJSON line, flushed, until the channel closes or the reader goes.
-func streamBoxMessages(w http.ResponseWriter, r *http.Request, ch <-chan contract.BoxMessage) {
+// streamBoxMessages writes each message as one NDJSON line, flushed, until the channel closes, which returns nil, or the reader
+// goes, by a disconnect, a reset or a failed write, which returns why.
+func streamBoxMessages(w http.ResponseWriter, r *http.Request, ch <-chan contract.BoxMessage) error {
 	w.Header().Set("Content-Type", "application/x-ndjson")
 	w.WriteHeader(http.StatusOK)
-	f, ok := w.(http.Flusher)
-	if !ok {
-		return
+	flusher := http.NewResponseController(w)
+	if err := flusher.Flush(); err != nil {
+		return err
 	}
-	f.Flush()
 	enc := json.NewEncoder(w)
 	for {
 		select {
 		case <-r.Context().Done():
-			return
+			return r.Context().Err()
 		case message, ok := <-ch:
 			if !ok {
-				return
+				return nil
 			}
-			if enc.Encode(message) != nil {
-				return
+			err := enc.Encode(message)
+			if err == nil {
+				err = flusher.Flush()
 			}
-			f.Flush()
+			if err != nil {
+				return err
+			}
 		}
 	}
 }
