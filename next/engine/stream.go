@@ -514,7 +514,7 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 					message.Model = conversation.Model
 					message.ModelInstructions = prompt.ModelInstructions(conversation.Model)
 					message.CompactTokens = conversation.CompactTokens
-					message.TextOnlyModels = s.profiles.TextOnlyModels()
+					message.TextOnlyModels = dispatch.TextOnlyModels
 					if conversation.Generation != "" {
 						message.Conversation = &conversation.ConversationStart
 					}
@@ -543,12 +543,16 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 						return
 					}
 				}
-				fresh, err := s.store.TurnCleared(ctx, turn)
-				if err != nil {
-					reason, cause = streamDispatchFailed, err
-					return
+				message.Sections = sections
+				// A new generation already starts empty. Only a legacy harness
+				// needs an explicit reset of its existing conversation.
+				if message.Conversation == nil {
+					message.Fresh, err = s.store.TurnCleared(ctx, turn)
+					if err != nil {
+						reason, cause = streamDispatchFailed, err
+						return
+					}
 				}
-				message.Sections, message.Fresh = sections, fresh
 				if err := turns.bind(ctx, turn); err != nil {
 					reason, cause = streamAdmissionFailed, err
 					return

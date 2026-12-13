@@ -64,7 +64,7 @@ func newAgyRig(t *testing.T) *agyRig {
 	proxy.Listener.Close()
 	core := New(st, nil, nil, time.Now)
 	core.SetLayout(layout)
-	actions := NewAccountActions(core, proxy.Connections("k", st, time.Now), proxy.Quotas("k", st, time.Now))
+	actions := core.ConfigureAccounts(proxy.Connections("k", st, time.Now), proxy.Quotas("k", st, time.Now))
 	logins := agylogin.New(agylogin.Config{Layout: layout, NewID: store.NewAgyAccountID, Publish: actions.PublishAgy})
 	actions.SetAgyLogin(logins)
 	if err := core.ConfigureOperations(ctx, map[contract.OpKind]approve.Entry{"accounts.action": actions.Entry()}, time.Minute); err != nil {

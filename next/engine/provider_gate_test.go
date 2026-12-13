@@ -157,7 +157,7 @@ func newGateRig(t *testing.T, profiles string) *gateRig {
 		t.Fatal(err)
 	}
 	service := New(st, nil, config, time.Now)
-	actions := NewAccountActions(service, nil, nil)
+	actions := service.providerGate
 	actions.credentials = func(context.Context) ([]model.Credential, error) {
 		return []model.Credential{
 			{ID: "pa", State: model.CredentialConnected, Models: []string{"claude-opus"}},

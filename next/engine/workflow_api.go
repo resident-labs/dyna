@@ -526,45 +526,32 @@ func (s *Service) boxWorkflowWithProfiles(ctx context.Context, run store.Workflo
 // order even if a profile was removed, so a bare agent() call does not silently switch defaults.
 func (s *Service) workflowProfiles(names []contract.ProfileName) ([]contract.WorkflowProfile, []contract.TextOnlyModel) {
 	profiles := make([]contract.WorkflowProfile, 0, len(names))
-	if config, ok := s.profiles.(*ProfileConfig); ok {
-		config.mu.RLock()
-		// An edit replaces these values instead of modifying them in place.
-		entries, models := config.entries, config.textOnly
-		config.mu.RUnlock()
-		for _, name := range names {
-			if p, ok := entries[name]; ok {
-				model := p.modelChoice()
-				profiles = append(profiles, contract.WorkflowProfile{Name: name, Model: model, ModelInstructions: prompt.ModelInstructions(model), CompactTokens: p.CompactTokens, MaxConcurrent: p.MaxConcurrent})
-			} else {
-				profiles = append(profiles, contract.WorkflowProfile{Name: name, Unavailable: true})
-			}
-		}
-		return profiles, slices.Clone(models)
-	}
-	// Read-only resolvers have no edits to serialize.
+	view, models, release := s.readProfiles()
+	defer release()
 	for _, name := range names {
-		profile, err := s.workflowProfile(name)
+		p, err := view(name)
 		if err != nil {
-			profile = contract.WorkflowProfile{Name: name, Unavailable: true}
+			profiles = append(profiles, contract.WorkflowProfile{Name: name, Unavailable: true})
+			continue
 		}
-		profiles = append(profiles, profile)
+		profiles = append(profiles, p.workflowProfile())
 	}
-	return profiles, s.profiles.TextOnlyModels()
+	return profiles, slices.Clone(models)
 }
 
 // workflowProfile is a profile as an agent in a box needs it: its model, compaction trigger and concurrency limit.
+func (p conversationProfile) workflowProfile() contract.WorkflowProfile {
+	return contract.WorkflowProfile{Name: p.Profile, Model: p.Model, ModelInstructions: prompt.ModelInstructions(p.Model), CompactTokens: p.CompactTokens, MaxConcurrent: p.MaxConcurrent}
+}
+
 func (s *Service) workflowProfile(name contract.ProfileName) (contract.WorkflowProfile, error) {
-	model, _, err := s.profiles.Model(name)
+	view, _, release := s.readProfiles()
+	defer release()
+	p, err := view(name)
 	if err != nil {
 		return contract.WorkflowProfile{}, err
 	}
-	profile := contract.WorkflowProfile{Name: name, Model: model, ModelInstructions: prompt.ModelInstructions(model), CompactTokens: s.profiles.CompactionTokens(name)}
-	for _, summary := range s.profiles.List() {
-		if summary.Name == name {
-			profile.MaxConcurrent = summary.MaxConcurrent
-		}
-	}
-	return profile, nil
+	return p.workflowProfile(), nil
 }
 
 // workflowSummary closes a run's journal, failing what its script left running, and totals it.

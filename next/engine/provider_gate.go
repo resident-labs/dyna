@@ -41,7 +41,7 @@ const modelsTTL = 15 * time.Second
 
 // errCatalogLoading refuses an admission while the credentials' models were never read since the engine started; the read
 // runs in the background and wakes the sessions that wait with work when it ends.
-var errCatalogLoading = errors.New("the accounts' models are being read")
+var errCatalogLoading = errors.New("the account list is loading; wait a moment and retry")
 
 // catalog is the accounts, read from the store, and the providers that serve each model. Models older than modelsTTL, or a
 // credential they lack, are read again from the proxy first.
@@ -101,9 +101,6 @@ func (a *AccountActions) modelsStale(bindings []private.AccountBinding) bool {
 }
 
 func (a *AccountActions) loadModels(ctx context.Context) error {
-	if a.credentials == nil {
-		return errors.New("the model proxy is not available")
-	}
 	credentials, err := a.credentials(ctx)
 	if err != nil {
 		return err
@@ -225,12 +222,17 @@ func (a *AccountActions) admitModel(ctx context.Context, session store.Session, 
 	if err != nil {
 		return store.Admission{}, err
 	}
-	admission := store.Admission{Model: target.Model, Profile: target.Profile, Revision: snapshot.Revision}
 	pin, err := a.service.store.SessionAccountPin(ctx, session.ID)
 	if err != nil {
-		return admission, err
+		return store.Admission{}, err
 	}
-	r, err := a.resolve(ctx, a.cachedCatalog, snapshot, session.Room, pin, target.Model.ID, target.Harness, func(string) contract.AccountProvider { return target.AccountProvider })
+	return a.admission(ctx, a.cachedCatalog, snapshot, session.Room, pin, target)
+}
+
+// Status uses the same decision with a read-only snapshot of the catalog.
+func (a *AccountActions) admission(ctx context.Context, read func(context.Context) (accountCatalog, error), snapshot store.ProviderActivations, room contract.RoomID, pin contract.AccountID, target admitTarget) (store.Admission, error) {
+	admission := store.Admission{Model: target.Model, Profile: target.Profile, Revision: snapshot.Revision}
+	r, err := a.resolve(ctx, read, snapshot, room, pin, target.Model.ID, target.Harness, func(string) contract.AccountProvider { return target.AccountProvider })
 	if err != nil {
 		return admission, err
 	}

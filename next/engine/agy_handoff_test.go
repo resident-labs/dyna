@@ -388,14 +388,14 @@ func TestProfileEditWaitsForAnAssignmentInFlight(t *testing.T) {
 		t.Fatal(err)
 	}
 	inside, release, done := make(chan struct{}), make(chan struct{}), make(chan *contract.Error)
-	go config.WithProfile("test", func(func(contract.ProfileName) contract.Harness) *contract.Error {
+	go (&Service{profiles: config}).withProfile("test", func(profileView, conversationProfile) *contract.Error {
 		close(inside)
 		<-release
 		return nil
 	})
 	<-inside
 	go func() {
-		done <- config.Set("test", &profile{Provider: "google", Model: "gemini-3.8-flash", AllowedModels: []string{"gemini-3.8-flash"}, Thinking: "low", MaxConcurrent: 1, Harness: contract.HarnessAgy}, false, func(profile) *contract.Error { return nil })
+		done <- config.update("test", &profile{Provider: "google", Model: "gemini-3.8-flash", AllowedModels: []string{"gemini-3.8-flash"}, Thinking: "low", MaxConcurrent: 1, Harness: contract.HarnessAgy}, false, func(map[contract.ProfileName]profile) *contract.Error { return nil })
 	}()
 	select {
 	case <-done:
@@ -420,16 +420,20 @@ func TestHarnessReadUnderTheHeldLockCompletesWithAnEditQueued(t *testing.T) {
 	}
 	finished, edited := make(chan contract.Harness, 1), make(chan struct{})
 	go func() {
-		config.WithProfile("gem", func(harnessOf func(contract.ProfileName) contract.Harness) *contract.Error {
+		(&Service{profiles: config}).withProfile("gem", func(view profileView, _ conversationProfile) *contract.Error {
 			queued := make(chan struct{})
 			go func() {
 				close(queued)
-				config.Set("other", &profile{Provider: "openai", Model: "m", AllowedModels: []string{"m"}, Thinking: "low", Harness: contract.HarnessPig}, false, func(profile) *contract.Error { return nil })
+				config.update("other", &profile{Provider: "openai", Model: "m", AllowedModels: []string{"m"}, Thinking: "low", Harness: contract.HarnessPig}, false, func(map[contract.ProfileName]profile) *contract.Error { return nil })
 				close(edited)
 			}()
 			<-queued
 			time.Sleep(100 * time.Millisecond)
-			finished <- harnessOf("other")
+			other, err := view("other")
+			if err != nil {
+				t.Error(err)
+			}
+			finished <- other.Harness
 			return nil
 		})
 	}()

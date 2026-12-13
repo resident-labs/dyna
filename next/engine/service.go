@@ -64,13 +64,9 @@ type restartClaim struct {
 }
 
 type Service struct {
-	computeCalls computeCalls
-	voice        voice.Manager
-	dialRealtime voiceDialer
-	// voiceFlight counts a voice call among its accounts' providers' running requests, so a switch waits for it and ends it.
-	voiceFlight func(context.Context, []string) (context.Context, func(), error)
-	// profileMoved runs after sessions change model, so their account choices can follow.
-	profileMoved      func(context.Context, []store.Session, contract.ProfileName)
+	computeCalls      computeCalls
+	voice             voice.Manager
+	dialRealtime      voiceDialer
 	gitName, gitEmail string
 	signing           struct {
 		sync.Mutex
@@ -84,6 +80,7 @@ type Service struct {
 	binary            string
 	startStatus       func(contract.BoxID) *contract.BoxStartStatus
 	runtimeFor        runtimeLookup
+	providerGate      *AccountActions
 	profiles          Profiles
 	repos             Repositories
 	compose           *compose.Files
@@ -192,6 +189,7 @@ func (s *Service) SetStartStatus(read func(contract.BoxID) *contract.BoxStartSta
 
 func New(st *store.Store, boxes lifecycle.BoxAdapter, profiles Profiles, now func() time.Time) *Service {
 	s := &Service{hostexecTimeout: context.WithTimeout, store: st, boxes: boxes, profiles: profiles, now: now, hookPoke: make(chan struct{}, 1), addonSources: addons.NewSources()}
+	s.providerGate = newAccountActions(s)
 	s.reconciler = lifecycle.New(st, boxes, s, nil, s.event, now)
 	s.reconciler.SetRoomData(s)
 	s.live = live.New(s.deliverWakes)

@@ -333,7 +333,7 @@ func TestDiscordGatewayToFinalReply(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := f.s.store.Dispatch(f.ctx, f.root, "discord-turn", start, false); err != nil {
+	if _, err := f.s.store.DispatchConversation(f.ctx, f.root, "discord-turn", start, false, false, store.ConversationPlan{}); err != nil {
 		t.Fatal(err)
 	}
 	output := contract.TurnOutputRequest{Turn: "discord-turn", Outcome: contract.TurnCompleted, Final: "final answer"}

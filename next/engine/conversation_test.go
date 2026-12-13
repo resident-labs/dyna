@@ -17,7 +17,8 @@ func TestConversationProviderSwitchOnTheTurnStream(t *testing.T) {
 	sid := startOn(t, s, room, "bound", "other", "hermeslab")
 	readySession(t, s, sid)
 	caller := boxCaller(sid)
-	if _, p := s.BoxHello(ctx, caller, contract.BoxHelloRequest{Workspace: "workspace", Conversations: true}); p != nil {
+	activateTestModel(t, s)
+	if _, p := s.BoxHello(ctx, caller, contract.BoxHelloRequest{Workspace: "workspace", Conversations: true, ComputeOnly: true}); p != nil {
 		t.Fatal(p)
 	}
 	turns, disconnect := connectBox(t, s, ctx, sid, "")
@@ -88,7 +89,8 @@ func TestClearKeepsAcknowledgedReplyWithoutReplayingItsContents(t *testing.T) {
 			readySession(t, s, sid)
 			caller := boxCaller(sid)
 			if mode == "conversation" {
-				if _, p := s.BoxHello(ctx, caller, contract.BoxHelloRequest{Workspace: "workspace", Conversations: true}); p != nil {
+				activateTestModel(t, s)
+				if _, p := s.BoxHello(ctx, caller, contract.BoxHelloRequest{Workspace: "workspace", Conversations: true, ComputeOnly: true}); p != nil {
 					t.Fatal(p)
 				}
 			}
@@ -122,10 +124,16 @@ func TestClearKeepsAcknowledgedReplyWithoutReplayingItsContents(t *testing.T) {
 				t.Fatal(p)
 			}
 			fresh := start()
-			if !fresh.Fresh || len(fresh.Inputs) != 2 || fresh.Inputs[1].Reply == first.Inputs[0].Reply || fresh.Inputs[0].Reply != first.Inputs[0].Reply || fresh.Inputs[0].Delivery != contract.DeliverySeq(post.Seq) || fresh.Inputs[0].Text != "[Dyna] Reply target retained after clear. No task attached." || len(fresh.Inputs[0].Files) > 0 {
+			if fresh.Fresh != (mode == "legacy") {
+				t.Fatalf("legacy clear signal for %s: %v", mode, fresh.Fresh)
+			}
+			if mode == "conversation" && (fresh.Conversation == nil || *fresh.Conversation != (contract.ConversationStart{Generation: string(fresh.Turn)})) {
+				t.Fatalf("clear did not select an empty, fresh generation: %+v", fresh.Conversation)
+			}
+			if len(fresh.Inputs) != 2 || fresh.Inputs[1].Reply == first.Inputs[0].Reply || fresh.Inputs[0].Reply != first.Inputs[0].Reply || fresh.Inputs[0].Delivery != contract.DeliverySeq(post.Seq) || fresh.Inputs[0].Text != "[Dyna] Reply target retained after clear. No task attached." || len(fresh.Inputs[0].Files) > 0 {
 				t.Fatalf("lost routing or leaked cleared input: %+v", fresh)
 			}
-			if again := start(); again.Turn != fresh.Turn || again.Inputs[0].Text != fresh.Inputs[0].Text {
+			if again := start(); again.Turn != fresh.Turn || again.Fresh != fresh.Fresh || again.Inputs[0].Text != fresh.Inputs[0].Text {
 				t.Fatalf("changed on reconnect: %+v", again)
 			}
 			got, e := s.TranscriptDigest(ctx, caller, contract.TranscriptDigestRequest{})

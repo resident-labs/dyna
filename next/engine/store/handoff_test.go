@@ -14,11 +14,14 @@ func TestPrivateHandoffDoesNotTakeWorkOrRetry(t *testing.T) {
 	for _, scenario := range []string{"success", "close", "clear", "supersede", "timeout", "disconnect", "account", "activation", "failed turn", "unavailable", "legacy"} {
 		t.Run(scenario, func(t *testing.T) {
 			r := newHandoffRig(t)
-			r.hello("workspace")
 			r.now = time.Now()
 			a := ConversationBinding{Model: contract.ModelChoice{Provider: contract.ModelProviderOpenAI, ID: "m"}, Harness: contract.HarnessPig, Activation: private.Activation{Provider: contract.ProviderOpenAI, Account: "a", Generation: 1}}
 			if scenario == "legacy" {
+				r.hello("workspace")
 				a.Activation = private.Activation{}
+			} else {
+				r.computeHello("workspace")
+				a.Activation = r.s.activateForTurn(t, a.Activation.Provider, a.Activation.Account, r.now)
 			}
 			r.owner("work")
 			old, _ := r.dispatch("old", a, false)
@@ -34,7 +37,7 @@ func TestPrivateHandoffDoesNotTakeWorkOrRetry(t *testing.T) {
 			dispatch := func(turn contract.TurnID, replay bool) SessionDispatch {
 				t.Helper()
 				started := contract.Event{ID: contract.EventID("start" + string(turn)), Room: "r", Time: r.now, From: contract.Principal{Kind: contract.PrincipalEngine}, Body: contract.TurnStarted{}}
-				result, err := r.s.DispatchConversation(r.ctx, "s", turn, started, replay, false, live, func(contract.ProfileName) (ConversationBinding, error) { return target, nil })
+				result, err := r.s.DispatchConversation(r.ctx, "s", turn, started, replay, false, r.plan(target, live))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -60,7 +63,7 @@ func TestPrivateHandoffDoesNotTakeWorkOrRetry(t *testing.T) {
 				}
 				return
 			}
-			if first.Ask == nil || first.Ask.Generation != old.Generation || first.WaitUntil != r.now.Add(35*time.Second) || first.Turn != "" {
+			if first.Ask == nil || first.Ask.Generation != old.Generation || first.WaitUntil != r.now.Add(contract.HandoffTimeout+contract.HandoffGrace) || first.Turn != "" {
 				t.Fatalf("idle ask: %+v", first)
 			}
 			ask := *first.Ask

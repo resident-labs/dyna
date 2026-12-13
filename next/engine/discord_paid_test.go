@@ -8,6 +8,7 @@ import (
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine/discord"
+	"github.com/resident-labs/dyna/engine/store"
 )
 
 func TestDiscordExplicitReplyPaysInput(t *testing.T) {
@@ -56,8 +57,8 @@ func TestDiscordExplicitReplyPaysInput(t *testing.T) {
 					t.Fatal(err)
 				}
 				e.Time = e.Time.Add(time.Hour)
-				if active, _, _, err := f.s.store.Dispatch(f.ctx, f.root, turn, e, false); err != nil || active != turn {
-					t.Fatalf("dispatch %s: %s %v", turn, active, err)
+				if d, err := f.s.store.DispatchConversation(f.ctx, f.root, turn, e, false, false, store.ConversationPlan{}); err != nil || d.Turn != turn {
+					t.Fatalf("dispatch %s: %s %v", turn, d.Turn, err)
 				}
 			}
 			end := func(turn contract.TurnID, jobs int) {

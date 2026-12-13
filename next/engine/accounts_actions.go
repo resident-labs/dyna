@@ -65,14 +65,21 @@ type AccountActions struct {
 	loading  atomic.Bool
 }
 
-func NewAccountActions(service *Service, connections *model.Connections, quotas *model.Quotas) *AccountActions {
-	actions := &AccountActions{service: service, connections: connections, quotas: quotas}
+// A service owns the gate even when it has no model proxy, as in webdev.
+func newAccountActions(s *Service) *AccountActions {
+	return &AccountActions{service: s, credentials: func(context.Context) ([]model.Credential, error) {
+		return nil, errors.New("the model proxy is not available")
+	}}
+}
+
+// ConfigureAccounts connects the service's account gate to its proxy before startup.
+func (s *Service) ConfigureAccounts(connections *model.Connections, quotas *model.Quotas) *AccountActions {
+	a := s.providerGate
+	a.connections, a.quotas = connections, quotas
 	if connections != nil {
-		actions.credentials = connections.Credentials
+		a.credentials = connections.Credentials
 	}
-	service.profileMoved = actions.dropUnservedPins
-	service.voiceFlight = actions.countIDs
-	return actions
+	return a
 }
 
 // SetAgyLogin turns on adding Antigravity accounts, which have no model proxy behind them.

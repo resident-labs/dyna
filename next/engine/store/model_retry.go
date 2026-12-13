@@ -22,11 +22,17 @@ const legacyModelRetryPending = `(s.model_retry_at=0 AND s.model_retries>0
 // ReleaseModelRetries makes future proxy-model retries due on the next sweep. Antigravity has its own quota gate.
 func (s *Store) ReleaseModelRetries(ctx context.Context, now time.Time) error {
 	return s.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE sessions AS s SET model_retry_at=?1
-WHERE s.state='open' AND s.closed_at IS NULL AND s.model_retry_at>0 AND s.model_retry_at>?1
-AND EXISTS (SELECT 1 FROM boxes b WHERE b.session=s.id AND b.harness!=?2)`, now.UnixMilli(), contract.HarnessAgy)
-		return err
+		return releaseModelRetries(ctx, tx, now, false)
 	})
+}
+
+// A compute-only box has no harness. The turn that failed does.
+func releaseModelRetries(ctx context.Context, tx *sql.Tx, now time.Time, agy bool) error {
+	_, err := tx.ExecContext(ctx, `UPDATE sessions AS s SET model_retry_at=?1
+ WHERE s.state='open' AND s.closed_at IS NULL AND s.model_retry_at>?1 AND EXISTS (
+ SELECT 1 FROM boxes b WHERE b.session=s.id AND (coalesce(nullif(b.harness,''),
+ (SELECT harness FROM turns WHERE session=s.id ORDER BY started_seq DESC LIMIT 1),'')=?2)=?3)`, now.UnixMilli(), contract.HarnessAgy, agy)
+	return err
 }
 
 // model_retry_at is a positive deadline, -1 for a deferred failure with no
