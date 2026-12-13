@@ -184,6 +184,8 @@ func TestRunnerFailsATurnWhoseConversationCannotOpen(t *testing.T) {
 			if name == "bind fails" && ended.Error != "agy is not signed in on this host" {
 				t.Fatalf("the refusal was reworded: %q", ended.Error)
 			}
+			// The turn clears after the engine has its ending.
+			runner.turns.Wait()
 			runner.mu.Lock()
 			active := runner.active
 			runner.mu.Unlock()
