@@ -282,7 +282,12 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 			if !check(w, r, pin) {
 				return
 			}
-			a.githubTools(githubCaller, w, r, path == contract.GitHubReadPath)
+			// The binding chooses compact descriptions, never the write grant.
+			readOnly := path == contract.GitHubReadPath
+			if readOnly && c.Activation.Provider == contract.ProviderAgy {
+				r.URL.Path = contract.GitHubAgyPath
+			}
+			a.githubTools(githubCaller, w, r, readOnly)
 		})
 	}
 	// The room's MCP servers, which compute runs: like GitHub's, starting a session and listing the tools is the conversation's,
