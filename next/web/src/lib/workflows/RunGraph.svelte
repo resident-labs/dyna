@@ -37,23 +37,39 @@
   let applied = $state(0);
   let current = $derived(Math.max(applied, info?.version ?? 0));
   let result = $derived(read && read.version === current && !live(read) ? read.result : undefined);
-  let reading = false, again = false;
+  // Remember the previous row only for keys touched during a status read, before their first event.
+  let reading: Map<string, Workflow2Node | undefined> | undefined;
+  let again = false;
   async function load() {
     if (reading) { again = true; return; }
-    reading = true;
+    reading = new Map();
+    const version = current, order = store.beginRunRead();
     try {
       const status = await call("workflow.status", { run: id, items: shown });
       // A status read started before Apply or a newer stream event can finish after it.
-      if (read && status.run.version < current) return;
-      nodes = status.nodes ?? [];
-      byKey = new SvelteMap(status.nodes?.map(node => [node.key, node]));
+      if (status.run.version < current) {
+        if (version < current) again = true; // Retry only if the version advanced during this read.
+        else failed = true;
+        return;
+      }
+      const snapshot = new SvelteMap(status.nodes?.map(node => [node.key, node] as const));
+      if (live(status.run)) for (const [key, before] of reading) {
+        const row = snapshot.get(key), latest = byKey.get(key)!;
+        if (before && !row) continue; // Pruned, not a new key that arrived after the snapshot.
+        // A retry can replace an agent even if one of them never got a start time.
+        if (before?.agent && latest.agent === before.agent && row?.agent !== before.agent) continue;
+        applyNode(snapshot, latest);
+      }
+      byKey = snapshot;
+      nodes = [...snapshot.values()];
       items = status.items ?? []; read = status.run; failed = false;
-      store.noteRun(status.run);
+      store.noteRun(status.run, order);
     } catch { failed = true; }
-    finally { loaded = true; reading = false; if (again) { again = false; void load(); } }
+    finally { loaded = true; reading = undefined; if (again) { again = false; void load(); } }
   }
   function updateNode(node?: Workflow2Node) {
     if (!node) { void load(); return; }
+    if (reading && !reading.has(node.key)) reading.set(node.key, byKey.get(node.key));
     const change = applyNode(byKey, node);
     if (change === "layout") nodes = [...byKey.values()];
     else if (change === "focus") focusRevision++;

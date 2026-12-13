@@ -78,6 +78,19 @@ test("progress stays local to a node; only state changes need to reconsider focu
   assert.equal(nodes.get("a"), again, "a new attempt resets the tool count");
 });
 
+test("a delayed row from a previous attempt cannot replace a newer start or put it back in its queue", () => {
+  const running = node("a", { agent: "worker", started: "2026-12-10T11:00:00Z" });
+  const nodes = new Map([["a", running]]);
+  applyNode(nodes, node("a", { state: "failed", toolCalls: 8 }));
+  assert.equal(nodes.get("a"), running);
+  const queued = node("a", { state: "queued", started: undefined, agent: "worker" });
+  applyNode(nodes, queued);
+  assert.equal(nodes.get("a"), running);
+  const next = { ...queued, agent: "next" };
+  applyNode(nodes, next);
+  assert.equal(nodes.get("a"), next, "a new queued attempt has its own agent");
+});
+
 test("even a known key needs a new layout when its placement changes", () => {
   for (const change of [{ phase: "Build" }, { lane: "web" }, { item: "pr" }, { seq: 2 }]) {
     const nodes = new Map([["a", node("a", { state: "failed" })]]);
