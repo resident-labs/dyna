@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/resident-labs/dyna/box/compute"
 	"github.com/resident-labs/dyna/box/mcphttp"
 	"github.com/resident-labs/dyna/box/shell"
 	"github.com/resident-labs/dyna/contract"
@@ -66,7 +67,7 @@ func newTestServer(t *testing.T) (string, *shell.Server, *Server) {
 		Running: func(contract.ShellJobRunningRequest) error { return nil },
 	})
 	t.Cleanup(jobs.Close)
-	return dir, jobs, New(dir, jobs)
+	return dir, jobs, New(compute.New(jobs).Bind(contract.ToolScope{Dir: dir}), func() contract.TurnID { return "turn_a" })
 }
 
 func TestInitializeAndToolsListWithinAgyLimit(t *testing.T) {
@@ -205,15 +206,8 @@ func TestBashAndJobTools(t *testing.T) {
 	}
 }
 
-func TestBashStepsAsideAndOutputReaderResetsPerTurn(t *testing.T) {
-	dir := t.TempDir()
-	jobs := shell.New(shell.Config{
-		After:   time.After,
-		Report:  func(contract.ShellJobEndedRequest) error { return nil },
-		Running: func(contract.ShellJobRunningRequest) error { return nil },
-	})
-	defer jobs.Close()
-	srv := New(dir, jobs)
+func TestBashStepsAside(t *testing.T) {
+	_, jobs, srv := newTestServer(t)
 
 	// Start a long command and step aside on an owner interrupt.
 	done := make(chan Result, 1)
@@ -243,7 +237,6 @@ func TestBashStepsAsideAndOutputReaderResetsPerTurn(t *testing.T) {
 	if stopOut.IsError {
 		t.Fatalf("job stop failed: %+v", stopOut)
 	}
-	srv.ResetTurn()
 }
 
 func TestInvalidToolInputHints(t *testing.T) {

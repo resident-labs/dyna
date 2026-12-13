@@ -21,6 +21,7 @@ import (
 	"github.com/MichaelKinsy/PiG/coding/extension"
 	"github.com/resident-labs/dyna/box"
 
+	"github.com/resident-labs/dyna/box/compute"
 	"github.com/resident-labs/dyna/box/computer"
 	"github.com/resident-labs/dyna/box/dynaext"
 	"github.com/resident-labs/dyna/box/dynamcp"
@@ -198,7 +199,11 @@ func Run(ctx context.Context) error {
 	}
 	mux.Handle("/dyna/", dynaTools)
 	mux.Handle(agyDynaPath, dynaTools.Agy())
-	sandboxTools := sandboxmcp.New(workdir, jobs)
+	// Every harness runs read, write, edit, bash and job through the executor. The session's calls belong to the runner's turn.
+	tools := compute.New(jobs)
+	runner := &Runner{}
+	turn := runner.Turn
+	sandboxTools := sandboxmcp.New(tools.Bind(contract.ToolScope{Dir: workdir}), turn)
 	mux.Handle(agySandboxPath, sandboxTools)
 	err = pig.WriteAgentMCPConfig(mcpPath, dynaTools.Description(), !hello.Root && hello.Workflow == nil, hello.Advisor, addedServers)
 	if err != nil {
@@ -213,7 +218,6 @@ func Run(ctx context.Context) error {
 	var crew *Crew                       // a crew's box runs a script, which a reload replaces
 	var files func() []string            // the session files to keep sending
 	var steered func(contract.Interrupt) // a crew's script takes no input, so its workers' commands never step aside
-	var onTurnStart func()
 	if hello.Workflow != nil {
 		open := func(ctx context.Context, profile contract.WorkflowProfile, folder, dir string, document json.RawMessage, schema *jsonschema.Schema) (crewWorker, error) {
 			tree := dir
@@ -225,7 +229,7 @@ func Run(ctx context.Context) error {
 			if schema != nil {
 				c.ResultTool = structuredOutput(schema)
 			}
-			c.Extensions = []extension.InlineExtension{dynaext.Extension(dynaext.Config{Dir: dir, Shell: jobs, Dyna: dynaTools, Worker: true})}
+			c.Extensions = []extension.InlineExtension{dynaext.Extension(dynaext.Config{Tools: tools.Bind(contract.ToolScope{Dir: dir, Worker: true}), Dyna: dynaTools, Worker: true})}
 			return pig.Open(ctx, c)
 		}
 		config := CrewConfig{Workflow: *hello.Workflow, Engine: client, Open: open, Transcript: transcript, Workdir: workdir, Sessions: sessions, State: piDir}
@@ -252,7 +256,6 @@ func Run(ctx context.Context) error {
 			h, files = session, func() []string { return []string{session.SessionFile()} }
 			steered = func(sender contract.Interrupt) { jobs.StepAside(sender) }
 			sandboxTools.BindAgy(session)
-			onTurnStart = sandboxTools.ResetTurn
 		} else {
 			rec, err := adoptHandoff(hello, handoffMarker)
 			if err != nil {
@@ -273,7 +276,7 @@ func Run(ctx context.Context) error {
 				ModelInstructions: hello.ModelInstructions,
 				New:               open.New,
 				Resume:            open.Resume,
-				Extensions:        []extension.InlineExtension{dynaext.Extension(dynaext.Config{Dir: workdir, Shell: jobs, Dyna: dynaTools, Interrupts: interrupts})},
+				Extensions:        []extension.InlineExtension{dynaext.Extension(dynaext.Config{Tools: tools.Bind(contract.ToolScope{Dir: workdir}), Turn: turn, Dyna: dynaTools, Interrupts: interrupts})},
 				Notice:            func(text string) { go notice(text) },
 			})
 			if err != nil {
@@ -361,7 +364,7 @@ func Run(ctx context.Context) error {
 	ticks := time.NewTicker(transcriptInterval)
 	defer ticks.Stop()
 	go transcript.Run(ctx, ticks.C, files)
-	runner := &Runner{Harness: h, Sink: endedSink{turnReporter: client, transcript: transcript, files: files}, Setup: setup, Attach: client.Attach, Steered: steered, OnTurnStart: onTurnStart}
+	runner.Harness, runner.Sink, runner.Setup, runner.Attach, runner.Steered = h, endedSink{turnReporter: client, transcript: transcript, files: files}, setup, client.Attach, steered
 	if crew == nil {
 		// A crew's workers each read their own models.json, written when the worker opens.
 		runner.Models = writeModels

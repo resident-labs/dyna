@@ -1,0 +1,239 @@
+// Package compute runs a box's workspace tools: its files (read, write, edit) and its shell (bash, job). Every model
+// harness reaches them through a Dispatcher, so PiG and an ACP agent's MCP server make the same calls with the same
+// results, and a call names no folder of its own: the scope it runs in is bound outside it.
+package compute
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"sync"
+
+	"github.com/MichaelKinsy/PiG/agent"
+	"github.com/MichaelKinsy/PiG/ai"
+	"github.com/MichaelKinsy/PiG/coding"
+	"github.com/MichaelKinsy/PiG/coding/extension"
+
+	"github.com/resident-labs/dyna/box/shell"
+	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/harness/pig"
+)
+
+// Dispatcher runs one tool user's workspace tool calls: a harness's side of the executor, in this box or across a
+// transport.
+type Dispatcher interface {
+	Call(context.Context, contract.ToolRequest) contract.ToolResult
+}
+
+// Executor runs the workspace tool calls of every tool user in its box on the box's one job server.
+type Executor struct {
+	shell *shell.Server
+
+	mu sync.Mutex
+	// files holds read, write and edit for each folder a scope starts relative paths from.
+	files map[string]map[string]extension.ToolDefinition
+	// readers remember, for each recent turn, the running jobs whose output it already read.
+	readers map[contract.TurnID]*shell.OutputReader
+	turns   []contract.TurnID // the readers' turns, oldest first
+}
+
+// keptTurns bounds the turns whose job reads an executor remembers. A forgotten turn's next output check waits again.
+const keptTurns = 64
+
+// New returns the executor of the box whose job server is jobs.
+func New(jobs *shell.Server) *Executor {
+	return &Executor{shell: jobs, files: map[string]map[string]extension.ToolDefinition{}, readers: map[contract.TurnID]*shell.OutputReader{}}
+}
+
+// Bind is the dispatcher of the tool user whose calls run in scope.
+func (e *Executor) Bind(scope contract.ToolScope) Dispatcher { return bound{e, scope} }
+
+type bound struct {
+	e     *Executor
+	scope contract.ToolScope
+}
+
+func (b bound) Call(ctx context.Context, req contract.ToolRequest) contract.ToolResult {
+	return b.e.Call(ctx, b.scope, req)
+}
+
+// Call runs one call in scope. It takes only the cancellation of ctx, as a call that crossed a transport would: what the
+// caller's context carries, such as its harness's working folder, does not reach the tool.
+func (e *Executor) Call(ctx context.Context, scope contract.ToolScope, req contract.ToolRequest) contract.ToolResult {
+	detached, cancel := context.WithCancel(context.Background())
+	defer context.AfterFunc(ctx, cancel)()
+	defer cancel()
+	ctx = detached
+	args := req.Args
+	if len(args) == 0 || string(args) == "null" {
+		args = json.RawMessage("{}")
+	}
+	switch req.Tool {
+	case "read", "write", "edit":
+		return e.file(ctx, scope, req, args)
+	case "bash":
+		var run shell.Run
+		if err := json.Unmarshal(args, &run); err != nil {
+			return contract.ToolResult{Error: err.Error()}
+		}
+		run.CallID = req.Root
+		// A host starts from its login folder; in the box a relative cwd starts from the scope's folder.
+		if run.Host == "" && !filepath.IsAbs(run.Cwd) {
+			run.Cwd = filepath.Join(scope.Dir, run.Cwd)
+		}
+		answer, err := e.shell.Run(ctx, run)
+		if err != nil && ctx.Err() != nil {
+			return contract.ToolResult{Error: shell.AbortedNote}
+		}
+		if err != nil {
+			return contract.ToolResult{Error: err.Error()}
+		}
+		answer.Waits = scope.Worker
+		return jobResult(answer, true)
+	case "job":
+		var call shell.JobCall
+		if err := json.Unmarshal(args, &call); err != nil {
+			return contract.ToolResult{Error: err.Error()}
+		}
+		var answer any
+		var err error
+		if scope.Worker && call.Action == "output" {
+			answer, err = e.shell.AwaitEnd(ctx, call.Job)
+		} else {
+			answer, err = e.reader(req.Turn).Job(e.shell, call)
+		}
+		if err != nil {
+			return contract.ToolResult{Error: err.Error()}
+		}
+		if result, ok := answer.(shell.Result); ok {
+			return jobResult(result, false)
+		}
+		text, structured, err := shell.FormatJobs(answer.(shell.Jobs))
+		if err != nil {
+			return contract.ToolResult{Error: err.Error()}
+		}
+		return contract.ToolResult{Content: []contract.ToolContent{{Type: "text", Text: text}}, Structured: structured}
+	}
+	return contract.ToolResult{Error: "Unknown tool. Valid tools: read, write, edit, bash, job"}
+}
+
+// file runs PiG's read, write or edit tool rooted at the scope's folder.
+func (e *Executor) file(ctx context.Context, scope contract.ToolScope, req contract.ToolRequest, args json.RawMessage) contract.ToolResult {
+	e.mu.Lock()
+	tools, ok := e.files[scope.Dir]
+	if !ok {
+		tools = fileTools(scope.Dir)
+		e.files[scope.Dir] = tools
+	}
+	e.mu.Unlock()
+	tool := tools[req.Tool]
+	// Edit takes the shapes models send besides its own, as PiG's agent loop prepares them before a call.
+	if tool.PrepareArguments != nil {
+		prepared, err := tool.PrepareArguments(args)
+		if err != nil {
+			return contract.ToolResult{Error: err.Error()}
+		}
+		args = prepared
+	}
+	// Read shrinks an image to the model's limit, and says when the model will not see it.
+	var env agent.ToolEnvironment
+	if r := req.ImageResize; r != nil {
+		resize := &ai.ModelImageResizeOptions{MaxWidth: r.MaxWidth, MaxHeight: r.MaxHeight, MaxBytes: r.MaxBytes, JPEGQuality: r.JPEGQuality}
+		env.InputLimits = &ai.ModelInputLimits{Images: &ai.ModelImageInputLimits{Resize: resize}}
+	}
+	if req.TextOnly {
+		env.SupportsImages = new(false)
+	}
+	ctx = agent.WithToolEnvironment(ctx, env)
+	res, err := tool.Execute(ctx, req.Call, args, nil)
+	if err != nil {
+		return contract.ToolResult{Error: err.Error()}
+	}
+	out := contract.ToolResult{Structured: res.StructuredContent, IsError: res.IsError}
+	if res.Details != nil {
+		if out.Details, err = json.Marshal(res.Details); err != nil {
+			return contract.ToolResult{Error: err.Error()}
+		}
+	}
+	for _, block := range res.Content {
+		switch c := block.(type) {
+		case ai.TextContent:
+			out.Content = append(out.Content, contract.ToolContent{Type: "text", Text: c.Text})
+		case ai.ImageContent:
+			out.Content = append(out.Content, contract.ToolContent{Type: "image", Data: c.Data, MimeType: c.MimeType})
+		default:
+			return contract.ToolResult{Error: fmt.Sprintf("%s returned a %T block", req.Tool, block)}
+		}
+	}
+	return out
+}
+
+// reader is the turn's job output reader. A new turn's reader replaces the oldest once keptTurns are held.
+func (e *Executor) reader(turn contract.TurnID) *shell.OutputReader {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if r, ok := e.readers[turn]; ok {
+		return r
+	}
+	if len(e.turns) == keptTurns {
+		delete(e.readers, e.turns[0])
+		e.turns = e.turns[1:]
+	}
+	r := &shell.OutputReader{}
+	r.Reset()
+	e.readers[turn] = r
+	e.turns = append(e.turns, turn)
+	return r
+}
+
+// jobResult is one job's state. A nonzero exit is not a tool error, since grep finding nothing is one: the text says the code.
+func jobResult(answer shell.Result, moved bool) contract.ToolResult {
+	text, structured, err := shell.FormatResult(answer, moved)
+	if err != nil {
+		return contract.ToolResult{Error: err.Error()}
+	}
+	return contract.ToolResult{Content: []contract.ToolContent{{Type: "text", Text: text}}, Structured: structured}
+}
+
+// jobSchema is what bash and job give a script. A script reads the whole output here, and the model reads the text.
+var jobSchema = json.RawMessage(`{"type":"object","properties":{"output":{"type":"string"},"job":{"type":"string"},"running":{"type":"boolean"},"status":{"type":"string"},"exit_code":{"type":"number"},"message_arrived":{"type":"boolean"},"interrupt":{"type":"object","properties":{"kind":{"type":"string"},"name":{"type":"string"}}},"jobs":{"type":"array","items":{}}},"additionalProperties":false}`)
+
+// Tools are the definitions every harness declares for the workspace tools, in the order read, write, edit, bash, job.
+// Their Execute is nil: a harness runs each through its Dispatcher. A workflow worker's job tool says that output waits
+// for the job's end.
+func Tools(worker bool) []extension.ToolDefinition {
+	files := fileTools(".")
+	jobDescription := shell.JobDescription
+	if worker {
+		jobDescription = shell.WorkerJobDescription
+	}
+	definitions := []extension.ToolDefinition{files["read"], files["write"], files["edit"],
+		{Name: "bash", Label: "bash", Description: shell.BashDescription, PromptSnippet: "Run bash commands, here or on a host", Parameters: json.RawMessage(shell.BashParameters), OutputSchema: jobSchema},
+		{Name: "job", Label: "job", Description: jobDescription, PromptSnippet: "Read, stop or list background jobs", Parameters: json.RawMessage(shell.JobParameters), OutputSchema: jobSchema},
+	}
+	for i := range definitions {
+		definitions[i].Execute = nil
+	}
+	return definitions
+}
+
+// fileTools are PiG's read, write and edit tools rooted at dir, read capped as a PiG session caps it.
+func fileTools(dir string) map[string]extension.ToolDefinition {
+	read := limitedRead(coding.CreateReadToolDefinition, dir)
+	write := coding.CreateWriteToolDefinition(dir, nil)
+	edit := coding.CreateEditToolDefinition(dir, nil)
+	return map[string]extension.ToolDefinition{read.Name: read, write.Name: write, edit.Name: edit}
+}
+
+// limitedRead makes PiG's read tool with the session's line and byte caps. PiG keeps the options type internal, so it is
+// inferred from create and its MaxLines and MaxBytes fields set by name.
+func limitedRead[O any](create func(string, *O) extension.ToolDefinition, dir string) extension.ToolDefinition {
+	var options O
+	limits, _ := json.Marshal(map[string]int{"MaxLines": pig.ReadMaxLines, "MaxBytes": pig.ReadMaxBytes})
+	if err := json.Unmarshal(limits, &options); err != nil {
+		panic(errors.Join(errors.New("compute: PiG's read options take no limits"), err))
+	}
+	return create(dir, &options)
+}

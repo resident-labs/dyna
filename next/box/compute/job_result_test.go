@@ -1,11 +1,9 @@
-package dynaext
+package compute
 
 import (
 	"encoding/json"
 	"reflect"
 	"testing"
-
-	"github.com/MichaelKinsy/PiG/ai"
 
 	"github.com/resident-labs/dyna/box/shell"
 	"github.com/resident-labs/dyna/contract"
@@ -78,25 +76,22 @@ func TestJobResult(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			tt.answer.Job = "job_test"
-			result, err := jobResult(tt.answer, tt.moved)
-			if err != nil {
-				t.Fatal(err)
+			result := jobResult(tt.answer, tt.moved)
+			if result.Error != "" || len(result.Content) != 1 {
+				t.Fatalf("result: %+v", result)
 			}
-			if len(result.Content) != 1 {
-				t.Fatalf("content: %+v", result.Content)
-			}
-			if got := result.Content[0].(ai.TextContent).Text; got != tt.want {
+			if got := result.Content[0].Text; got != tt.want {
 				t.Errorf("text = %q, want %q", got, tt.want)
 			}
 			var structured shell.Result
-			if err := json.Unmarshal(result.StructuredContent, &structured); err != nil {
+			if err := json.Unmarshal(result.Structured, &structured); err != nil {
 				t.Fatal(err)
 			}
 			if !reflect.DeepEqual(structured, tt.answer) {
 				t.Errorf("structured = %+v, want %+v", structured, tt.answer)
 			}
-			if result.IsError || result.Terminate {
-				t.Fatalf("unexpected error or termination: %+v", result)
+			if result.IsError {
+				t.Fatalf("unexpected error: %+v", result)
 			}
 		})
 	}
