@@ -361,7 +361,7 @@ func Run(ctx context.Context) error {
 	ticks := time.NewTicker(transcriptInterval)
 	defer ticks.Stop()
 	go transcript.Run(ctx, ticks.C, files)
-	runner := &Runner{Harness: h, Sink: endedSink{turnSink: client, transcript: transcript, files: files}, Setup: setup, Attach: client.Attach, Steered: steered, OnTurnStart: onTurnStart}
+	runner := &Runner{Harness: h, Sink: endedSink{turnReporter: client, transcript: transcript, files: files}, Setup: setup, Attach: client.Attach, Steered: steered, OnTurnStart: onTurnStart}
 	if crew == nil {
 		// A crew's workers each read their own models.json, written when the worker opens.
 		runner.Models = writeModels
