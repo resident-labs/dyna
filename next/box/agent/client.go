@@ -22,6 +22,7 @@ import (
 const outgoingLimit = 64 << 20
 
 type outgoing struct {
+	turn   contract.TurnID
 	method contract.Method
 	body   []byte
 	result chan response
@@ -64,7 +65,11 @@ func NewClient(socket string) *Client {
 	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
 	}}
-	return &Client{shellJobs: func() ([]contract.ShellJobID, []contract.ShellJobID) { return nil, nil }, http: &http.Client{Transport: transport}, space: make(chan struct{}), queue: make(chan outgoing, 128)}
+	return newClient(&http.Client{Transport: transport})
+}
+
+func newClient(client *http.Client) *Client {
+	return &Client{shellJobs: func() ([]contract.ShellJobID, []contract.ShellJobID) { return nil, nil }, http: client, space: make(chan struct{}), queue: make(chan outgoing, 128)}
 }
 
 // backoff spaces attempts to reach the engine: half a second at first, doubling to ten seconds. The call queue, the channel
@@ -94,7 +99,7 @@ func (c *Client) Run(ctx context.Context) {
 		case item := <-c.queue:
 			var delay backoff
 			for {
-				body, err := c.post(ctx, item.method, item.body)
+				body, err := c.postPinned(ctx, item.method, item.body, item.turn)
 				var rejected apiError
 				if err == nil || errors.As(err, &rejected) || ctx.Err() != nil {
 					item.result <- response{body, err}
@@ -114,11 +119,18 @@ func (c *Client) Run(ctx context.Context) {
 }
 
 func (c *Client) post(ctx context.Context, method contract.Method, body []byte) ([]byte, error) {
+	return c.postPinned(ctx, method, body, "")
+}
+
+func (c *Client) postPinned(ctx context.Context, method contract.Method, body []byte, turn contract.TurnID) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://dyna/v1/"+string(method), bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if turn != "" {
+		req.Header.Set(contract.TurnHeader, string(turn))
+	}
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return nil, err
@@ -252,6 +264,10 @@ func (c *Client) file(ctx context.Context, hash string, out io.Writer) error {
 }
 
 func (c *Client) call(ctx context.Context, method contract.Method, body []byte) ([]byte, error) {
+	return c.callPinned(ctx, method, body, "")
+}
+
+func (c *Client) callPinned(ctx context.Context, method contract.Method, body []byte, turn contract.TurnID) ([]byte, error) {
 	if len(body) > outgoingLimit {
 		return nil, fmt.Errorf("box API request exceeds outgoing buffer")
 	}
@@ -270,7 +286,7 @@ func (c *Client) call(ctx context.Context, method contract.Method, body []byte) 
 			return nil, ctx.Err()
 		}
 	}
-	item := outgoing{method: method, body: body, result: make(chan response, 1)}
+	item := outgoing{method: method, body: body, turn: turn, result: make(chan response, 1)}
 	select {
 	case c.queue <- item:
 	case <-ctx.Done():
@@ -324,9 +340,21 @@ func (c *Client) Notice(ctx context.Context, text string) error {
 	return err
 }
 
-func (c *Client) DeliveryDone(ctx context.Context, id contract.DeliverySeq) error {
-	_, err := request[contract.DeliveryDoneRequest, contract.DeliveryDoneResponse](ctx, c, contract.MethodDeliveryDone, contract.DeliveryDoneRequest{Delivery: id})
-	return err
+// Pin the acknowledgment when the runner observes a delivery, not later when
+// the queue can send it. A replay may find it before Runner.active is set.
+func (c *Client) DeliveryDone(ctx context.Context, turn contract.TurnID, id contract.DeliverySeq) error {
+	if turn == "" {
+		return errTurnSettling
+	}
+	body, err := json.Marshal(contract.DeliveryDoneRequest{Delivery: id})
+	if err != nil {
+		return err
+	}
+	data, err := c.callPinned(ctx, contract.MethodDeliveryDone, body, turn)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(data, &contract.DeliveryDoneResponse{})
 }
 
 func (c *Client) TranscriptAppend(ctx context.Context, req contract.TranscriptAppendRequest) (contract.TranscriptAppendResponse, error) {
