@@ -1,0 +1,478 @@
+package engine
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/contract/private"
+	"github.com/resident-labs/dyna/engine/model"
+	"github.com/resident-labs/dyna/engine/store"
+)
+
+// fakeRuntimes records the provider runtimes a switch starts and stops, and fails the steps a test names.
+type fakeRuntimes struct {
+	mu        sync.Mutex
+	calls     []string
+	running   map[private.Activation]bool
+	failStart bool
+	failStop  bool
+	revoked   []private.Activation
+}
+
+func (f *fakeRuntimes) Start(_ context.Context, a private.Activation) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, "start "+string(a.Account))
+	if f.failStart {
+		return errors.New("fixture start failure")
+	}
+	for other := range f.running {
+		if other.Provider == a.Provider {
+			return errors.New("two runtimes of one provider")
+		}
+	}
+	f.running[a] = true
+	return nil
+}
+
+func (f *fakeRuntimes) Revoke(a private.Activation) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.revoked = append(f.revoked, a)
+}
+
+func (f *fakeRuntimes) Stop(_ context.Context, a private.Activation) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, "stop "+string(a.Account))
+	if f.failStop {
+		return errors.New("fixture stop failure")
+	}
+	delete(f.running, a)
+	return nil
+}
+
+type gateRig struct {
+	t        *testing.T
+	ctx      context.Context
+	st       *store.Store
+	actions  *AccountActions
+	runtimes *fakeRuntimes
+	sessions map[contract.SessionID]store.Session
+}
+
+const gateProfiles = `{
+  "opus": {"provider": "anthropic", "model": "claude-opus", "allowedModels": ["claude-opus"], "thinking": "high"},
+  "glm": {"provider": "openai", "model": "glm-5.3", "allowedModels": ["glm-5.3"], "thinking": "high"}
+}`
+
+// newGateRig has two Claude accounts (b serves only room "other"), a z.ai and an OpenCode Go key that both serve glm-5.3,
+// and sessions: s1 and s3 in room r, s2 in room other.
+func newGateRig(t *testing.T, profiles string) *gateRig {
+	t.Helper()
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	path := filepath.Join(t.TempDir(), "profiles.json")
+	if err := os.WriteFile(path, []byte(profiles), 0600); err != nil {
+		t.Fatal(err)
+	}
+	config, err := LoadProfiles(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := st.Read().ExecContext(ctx, "SELECT 1"); err != nil {
+		t.Fatal(err)
+	}
+	for _, auth := range []store.ProxyAuth{{ID: "pa", Provider: "claude"}, {ID: "pb", Provider: "claude"}, {ID: "pz", Provider: "openai-compatible-zai"}, {ID: "po", Provider: "openai-compatible-opencode-go"}} {
+		auth.Record = []byte("{}")
+		if err := st.SaveProxyAuth(ctx, auth, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, bind := range []struct {
+		id, proxy string
+		provider  contract.AccountProvider
+	}{{"a", "pa", contract.ProviderAnthropic}, {"b", "pb", contract.ProviderAnthropic}, {"z", "pz", contract.ProviderZAI}, {"o", "po", contract.ProviderOpencodeGo}} {
+		if err := st.BindAccount(ctx, contract.AccountID(bind.id), bind.proxy, bind.provider, "label "+bind.id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r','r',0,1,1),('other','other',0,1,1);
+ INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES('s1','r','one','opus','open','',1),('s2','other','two','opus','open','',2),('s3','r','three','glm','open','',3);
+ INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at,harness) VALUES('b1','s1','','agent','ready','','',0,0,'pig'),('b2','s2','','agent','ready','','',0,0,'pig'),('b3','s3','','agent','ready','','',0,0,'pig')`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetAccountRooms(ctx, "b", []contract.RoomID{"other"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	service := New(st, nil, config, time.Now)
+	actions := NewAccountActions(service, nil, nil)
+	actions.credentials = func(context.Context) ([]model.Credential, error) {
+		return []model.Credential{
+			{ID: "pa", State: model.CredentialConnected, Models: []string{"claude-opus"}},
+			{ID: "pb", State: model.CredentialConnected, Models: []string{"claude-opus"}},
+			{ID: "pz", State: model.CredentialConnected, Models: []string{"glm-5.3"}},
+			{ID: "po", State: model.CredentialConnected, Models: []string{"glm-5.3"}},
+		}, nil
+	}
+	runtimes := &fakeRuntimes{running: map[private.Activation]bool{}}
+	actions.SetProviderRuntimes(runtimes)
+	actions.switchWait, actions.switchPoll = 200*time.Millisecond, 10*time.Millisecond
+	r := &gateRig{t: t, ctx: ctx, st: st, actions: actions, runtimes: runtimes, sessions: map[contract.SessionID]store.Session{}}
+	for _, id := range []contract.SessionID{"s1", "s2", "s3"} {
+		session, err := st.Session(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.sessions[id] = session
+	}
+	return r
+}
+
+func (r *gateRig) activate(account contract.AccountID) (contract.AccountsActivateResponse, *contract.Error) {
+	r.t.Helper()
+	return r.actions.AccountsActivate(r.ctx, contract.Principal{Kind: contract.PrincipalOwner}, contract.AccountsActivateRequest{Account: account, Confirm: true})
+}
+
+func (r *gateRig) admit(session contract.SessionID) store.Admission {
+	r.t.Helper()
+	admission, err := r.actions.Admit(r.ctx, r.sessions[session], r.sessions[session].Profile)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return admission
+}
+
+// grant asks the session's route for model's credentials, bound to bound.
+func (r *gateRig) grant(session contract.SessionID, bound *private.Activation, id string) (model.Grant, *model.RouteError) {
+	grant, refusal := r.actions.ModelPolicy(r.sessions[session], bound)(r.ctx, id)
+	if grant.Done != nil {
+		grant.Done()
+	}
+	return grant, refusal
+}
+
+func refused(t *testing.T, refusal *model.RouteError, code string) {
+	t.Helper()
+	if refusal == nil || refusal.Code != code {
+		t.Fatalf("want refusal %s, got %+v", code, refusal)
+	}
+}
+
+// Before any activation nothing changes: no admission is held or bound, and the route offers the room's accounts as before.
+func TestLegacyProvidersKeepTheirRoute(t *testing.T) {
+	r := newGateRig(t, gateProfiles)
+	if a := r.admit("s1"); a.Hold != "" || a.Activation != (private.Activation{}) || a.Model.ID != "claude-opus" {
+		t.Fatalf("legacy admission: %+v", a)
+	}
+	grant, refusal := r.grant("s1", nil, "claude-opus")
+	if refusal != nil || !slices.Equal(grant.Eligible, []string{"pa", "po", "pz"}) {
+		t.Fatalf("legacy route changed: %+v %+v", grant, refusal)
+	}
+	if err := r.st.SetSessionAccountPin(r.ctx, "s1", "a"); err != nil {
+		t.Fatal(err)
+	}
+	if grant, _ := r.grant("s1", nil, "claude-opus"); grant.Pinned != "pa" {
+		t.Fatalf("the owner's choice no longer reaches a legacy provider: %+v", grant)
+	}
+}
+
+// Activating a provider routes its models to exactly the active account and only for conversations bound to the current
+// activation. A switch stops the old runtime before it starts the new one; A → B → A gets a third generation, and nothing
+// bound to an older one is served. A room the new account does not serve is held, not given another account.
+func TestActivationRoutesOneAccountAndSwitchesInOrder(t *testing.T) {
+	r := newGateRig(t, gateProfiles)
+	out, problem := r.actions.AccountsActivate(r.ctx, contract.Principal{Kind: contract.PrincipalOwner}, contract.AccountsActivateRequest{Account: "b"})
+	if problem != nil || len(out.Sessions) != 2 || out.Sessions[0].Hold != contract.ProviderHoldRoomDenied || out.Sessions[1].Hold != "" || len(r.runtimes.calls) != 0 {
+		t.Fatalf("preview: %+v %v, runtimes %v", out, problem, r.runtimes.calls)
+	}
+	if a := r.admit("s1"); a.Activation != (private.Activation{}) {
+		t.Fatalf("a preview changed the activation: %+v", a)
+	}
+	if _, problem := r.activate("a"); problem != nil {
+		t.Fatal(problem)
+	}
+	first := r.admit("s1")
+	if first.Hold != "" || first.Activation.Account != "a" || first.Activation.Provider != contract.ProviderAnthropic {
+		t.Fatalf("admission after activation: %+v", first)
+	}
+	refused(t, second(r.grant("s1", nil, "claude-opus")), "unbound_conversation")
+	grant, refusal := r.grant("s1", &first.Activation, "claude-opus")
+	if refusal != nil || !slices.Equal(grant.Eligible, []string{"pa"}) || grant.Pinned != "" || grant.Preferred != nil {
+		t.Fatalf("the governed route offers more than the active account: %+v %+v", grant, refusal)
+	}
+	// glm-5.3 has no governed provider: it keeps choosing among the providers not governed, never a Claude account.
+	if grant, refusal := r.grant("s3", nil, "glm-5.3"); refusal != nil || !slices.Equal(grant.Eligible, []string{"po", "pz"}) {
+		t.Fatalf("legacy model: %+v %+v", grant, refusal)
+	}
+
+	if _, problem := r.activate("b"); problem != nil {
+		t.Fatal(problem)
+	}
+	if !slices.Equal(r.runtimes.calls, []string{"start a", "stop a", "start b"}) {
+		t.Fatalf("runtime order: %v", r.runtimes.calls)
+	}
+	refused(t, second(r.grant("s1", &first.Activation, "claude-opus")), "activation_changed")
+	if a := r.admit("s1"); a.Hold != contract.ProviderHoldRoomDenied {
+		t.Fatalf("room r is not served by b, so s1 must wait: %+v", a)
+	}
+	toB := r.admit("s2")
+	if grant, refusal := r.grant("s2", &toB.Activation, "claude-opus"); refusal != nil || !slices.Equal(grant.Eligible, []string{"pb"}) {
+		t.Fatalf("after the switch: %+v %+v", grant, refusal)
+	}
+
+	if _, problem := r.activate("a"); problem != nil {
+		t.Fatal(problem)
+	}
+	back := r.admit("s1")
+	if back.Activation.Account != "a" || back.Activation.Generation <= toB.Activation.Generation || back.Activation == first.Activation {
+		t.Fatalf("A again must be a new generation: %+v after %+v", back.Activation, first.Activation)
+	}
+	refused(t, second(r.grant("s1", &first.Activation, "claude-opus")), "activation_changed")
+	if len(r.runtimes.running) != 1 || !r.runtimes.running[back.Activation] {
+		t.Fatalf("runtimes left running: %v", r.runtimes.running)
+	}
+}
+
+// A runtime that does not start holds the provider: nothing is admitted or served until a run of the switch finishes it,
+// which stops what the held run may have started and the old activation's runtime before it starts again.
+func TestFailedStartHoldsTheProvider(t *testing.T) {
+	r := newGateRig(t, gateProfiles)
+	if _, problem := r.activate("a"); problem != nil {
+		t.Fatal(problem)
+	}
+	old := r.admit("s1").Activation
+	r.runtimes.failStart = true
+	out, problem := r.activate("b")
+	if problem == nil || out.Activation == nil || out.Activation.State != contract.ProviderHeld || out.Activation.Detail == "" {
+		t.Fatalf("a failed start did not hold: %+v %v", out.Activation, problem)
+	}
+	if a := r.admit("s2"); a.Hold != contract.ProviderHoldSwitching {
+		t.Fatalf("a held provider admitted work: %+v", a)
+	}
+	refused(t, second(r.grant("s2", &old, "claude-opus")), "provider_switching")
+	listed, problem := r.actions.AccountsList(r.ctx, contract.Principal{Kind: contract.PrincipalOwner}, contract.AccountsListRequest{})
+	if problem != nil || len(listed.Activations) != 1 || listed.Activations[0].State != contract.ProviderHeld || listed.Activations[0].Target != "b" {
+		t.Fatalf("the owner cannot see the held switch: %+v %v", listed.Activations, problem)
+	}
+	r.runtimes.failStart = false
+	r.runtimes.calls = nil
+	if _, problem := r.activate("b"); problem != nil {
+		t.Fatal(problem)
+	}
+	if !slices.Equal(r.runtimes.calls, []string{"stop a", "stop b", "start b"}) {
+		t.Fatalf("a rerun must stop the old and the held attempt first: %v", r.runtimes.calls)
+	}
+}
+
+// A runtime the engine cannot vouch for holds its provider until the owner switches again, even to the same account, which
+// stops it and starts a fresh generation. A hold for a stale activation changes nothing.
+func TestHoldActivationUntilTheOwnerSwitchesAgain(t *testing.T) {
+	r := newGateRig(t, gateProfiles)
+	if _, problem := r.activate("a"); problem != nil {
+		t.Fatal(problem)
+	}
+	bound := r.admit("s1").Activation
+	stale := bound
+	stale.Generation--
+	if err := r.actions.HoldActivation(r.ctx, stale, "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	if a := r.admit("s1"); a.Hold != "" {
+		t.Fatalf("a stale hold held: %+v", a)
+	}
+	if err := r.actions.HoldActivation(r.ctx, bound, "conversation retirement unconfirmed"); err != nil {
+		t.Fatal(err)
+	}
+	if a := r.admit("s1"); a.Hold != contract.ProviderHoldSwitching {
+		t.Fatalf("held provider admitted: %+v", a)
+	}
+	refused(t, second(r.grant("s1", &bound, "claude-opus")), "provider_switching")
+	if !slices.Equal(r.runtimes.revoked, []private.Activation{bound}) {
+		t.Fatalf("a hold must revoke the runtime's open links: %v", r.runtimes.revoked)
+	}
+	r.runtimes.calls = nil
+	if _, problem := r.activate("a"); problem != nil {
+		t.Fatal(problem)
+	}
+	fresh := r.admit("s1").Activation
+	if !slices.Equal(r.runtimes.calls, []string{"stop a", "start a"}) || fresh.Generation <= bound.Generation {
+		t.Fatalf("rerun: %v, generation %d after %d", r.runtimes.calls, fresh.Generation, bound.Generation)
+	}
+}
+
+// A runtime that cannot be verified gone holds the provider and never starts the new one: two never run at once.
+func TestUnverifiedStopNeverStartsTheNewAccount(t *testing.T) {
+	r := newGateRig(t, gateProfiles)
+	if _, problem := r.activate("a"); problem != nil {
+		t.Fatal(problem)
+	}
+	r.runtimes.failStop = true
+	if _, problem := r.activate("b"); problem == nil {
+		t.Fatal("a switch whose old runtime did not stop succeeded")
+	}
+	if slices.Contains(r.runtimes.calls, "start b") {
+		t.Fatalf("the new runtime started beside the old: %v", r.runtimes.calls)
+	}
+}
+
+// The owner's choice of another account of a governed provider holds the session; Dyna never overrides it.
+func TestPinOnAnotherAccountHolds(t *testing.T) {
+	r := newGateRig(t, gateProfiles)
+	if err := r.st.SetSessionAccountPin(r.ctx, "s2", "b"); err != nil {
+		t.Fatal(err)
+	}
+	if _, problem := r.activate("a"); problem != nil {
+		t.Fatal(problem)
+	}
+	a := r.admit("s2")
+	if a.Hold != contract.ProviderHoldPinConflict {
+		t.Fatalf("pin overridden: %+v", a)
+	}
+	bound := r.admit("s1").Activation
+	refused(t, second(r.grant("s2", &bound, "claude-opus")), "account_pinned")
+}
+
+// A model two providers serve is held once either is governed, until a profile names its provider.
+func TestAmbiguousModelIsHeldUntilAProfileNamesItsProvider(t *testing.T) {
+	r := newGateRig(t, gateProfiles)
+	out, problem := r.activate("z")
+	if problem != nil || !slices.Equal(out.Ambiguous, []string{"glm-5.3"}) || len(out.Sessions) != 1 || out.Sessions[0].Hold != contract.ProviderHoldAmbiguous {
+		t.Fatalf("activation preview: %+v %v", out, problem)
+	}
+	if a := r.admit("s3"); a.Hold != contract.ProviderHoldAmbiguous {
+		t.Fatalf("ambiguous model admitted: %+v", a)
+	}
+	refused(t, second(r.grant("s3", nil, "glm-5.3")), "model_ambiguous")
+	refused(t, second(r.actions.LocalPolicy()(r.ctx, "glm-5.3")), "model_ambiguous")
+
+	named := newGateRig(t, `{
+  "glm": {"provider": "openai", "model": "glm-5.3", "allowedModels": ["glm-5.3"], "thinking": "high", "accountProvider": "zai"}
+}`)
+	if _, problem := named.activate("z"); problem != nil {
+		t.Fatal(problem)
+	}
+	a := named.admit("s3")
+	if a.Hold != "" || a.Activation.Account != "z" {
+		t.Fatalf("named provider: %+v", a)
+	}
+	if grant, refusal := named.grant("s3", &a.Activation, "glm-5.3"); refusal != nil || !slices.Equal(grant.Eligible, []string{"pz"}) {
+		t.Fatalf("named provider route: %+v %+v", grant, refusal)
+	}
+}
+
+// A request running on the old account holds the switch for up to its bound; then the switch ends it before it stops the
+// old runtime. While the provider drains, its bound conversations go on and nothing new is admitted.
+func TestSwitchDrainsThenEndsRunningRequests(t *testing.T) {
+	r := newGateRig(t, gateProfiles)
+	if _, problem := r.activate("a"); problem != nil {
+		t.Fatal(problem)
+	}
+	bound := r.admit("s1").Activation
+	grant, refusal := r.actions.ModelPolicy(r.sessions["s1"], &bound)(r.ctx, "claude-opus")
+	if refusal != nil {
+		t.Fatal(refusal)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		r.activate("b")
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for r.admit("s2").Hold != contract.ProviderHoldSwitching {
+		if time.Now().After(deadline) {
+			t.Fatal("the switch never closed admission")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if _, refusal := r.grant("s1", &bound, "claude-opus"); refusal != nil && refusal.Code != "provider_switching" {
+		t.Fatalf("a running conversation was refused while draining: %+v", refusal)
+	}
+	select {
+	case <-grant.Context.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the running request was never ended")
+	}
+	if slices.Contains(r.runtimes.calls, "stop a") && grant.Context.Err() == nil {
+		t.Fatal("the old runtime stopped under a running request")
+	}
+	grant.Done()
+	<-done
+	if !slices.Equal(r.runtimes.calls, []string{"start a", "stop a", "start b"}) {
+		t.Fatalf("runtime order: %v", r.runtimes.calls)
+	}
+}
+
+// A provider's first activation waits for the legacy requests that may run on its accounts, then ends them before it starts
+// the new runtime; a request on another provider is left alone.
+func TestFirstActivationEndsLegacyRequests(t *testing.T) {
+	r := newGateRig(t, gateProfiles)
+	claude, refusal := r.actions.ModelPolicy(r.sessions["s1"], nil)(r.ctx, "claude-opus")
+	if refusal != nil {
+		t.Fatal(refusal)
+	}
+	glm, refusal := r.actions.ModelPolicy(r.sessions["s3"], nil)(r.ctx, "glm-5.3")
+	if refusal != nil {
+		t.Fatal(refusal)
+	}
+	defer glm.Done()
+	done := make(chan *contract.Error)
+	go func() {
+		_, problem := r.activate("a")
+		done <- problem
+	}()
+	select {
+	case <-claude.Context.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the legacy request on the provider was never ended")
+	}
+	if slices.Contains(r.runtimes.calls, "start a") {
+		t.Fatal("the runtime started under a running legacy request")
+	}
+	claude.Done()
+	if problem := <-done; problem != nil {
+		t.Fatal(problem)
+	}
+	if glm.Context.Err() != nil {
+		t.Fatal("a request on another provider was ended")
+	}
+}
+
+// A switch leaves other providers alone, and the owner's own route serves a governed provider's active account only.
+func TestOtherProvidersAndTheLocalRoute(t *testing.T) {
+	r := newGateRig(t, `{
+  "opus": {"provider": "anthropic", "model": "claude-opus", "allowedModels": ["claude-opus"], "thinking": "high"}
+}`)
+	if _, problem := r.activate("a"); problem != nil {
+		t.Fatal(problem)
+	}
+	local := r.actions.LocalPolicy()
+	if grant, refusal := local(r.ctx, "claude-opus"); refusal != nil || !slices.Equal(grant.Eligible, []string{"pa"}) {
+		t.Fatalf("local governed: %+v %+v", grant, refusal)
+	} else {
+		grant.Done()
+	}
+	if grant, refusal := local(r.ctx, "glm-5.3"); refusal != nil || !slices.Equal(grant.Eligible, []string{"po", "pz"}) {
+		t.Fatalf("local legacy: %+v %+v", grant, refusal)
+	}
+	if grant, refusal := local(r.ctx, ""); refusal != nil || !slices.Equal(grant.Eligible, []string{"pa", "po", "pz"}) {
+		t.Fatalf("local with no model: %+v %+v", grant, refusal)
+	}
+}
+
+func second[T any](_ T, refusal *model.RouteError) *model.RouteError { return refusal }

@@ -35,6 +35,8 @@ type Profiles interface {
 	Harness(contract.ProfileName) contract.Harness
 	MaxConcurrent(contract.ProfileName) int
 	Model(contract.ProfileName) (contract.ModelChoice, []string, error)
+	// ModelProvider is the account provider a profile names for a model, or none.
+	ModelProvider(model string) contract.AccountProvider
 }
 
 // Repositories reads room repositories and prepares their host caches.
@@ -64,6 +66,8 @@ type restartClaim struct {
 type Service struct {
 	voice        voice.Manager
 	dialRealtime voiceDialer
+	// voiceFlight counts a voice call among its accounts' providers' running requests, so a switch waits for it and ends it.
+	voiceFlight func(context.Context, []string) (context.Context, func(), error)
 	// profileMoved runs after sessions change model, so their account choices can follow.
 	profileMoved      func(context.Context, []store.Session, contract.ProfileName)
 	gitName, gitEmail string

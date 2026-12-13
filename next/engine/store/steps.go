@@ -6,13 +6,18 @@ import (
 	"strconv"
 )
 
-const schemaVersion = 142
+const schemaVersion = 143
 
 const agentsTable = `CREATE TABLE agents (id TEXT PRIMARY KEY, session TEXT NOT NULL REFERENCES sessions(id), turn TEXT NOT NULL, name TEXT NOT NULL, state TEXT NOT NULL, transcript TEXT NOT NULL DEFAULT '', start_offset INTEGER NOT NULL DEFAULT 0, started_at INTEGER NOT NULL, ended_at INTEGER NOT NULL DEFAULT 0, model TEXT NOT NULL DEFAULT '', input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, cache_read_tokens INTEGER NOT NULL DEFAULT 0, cache_write_tokens INTEGER NOT NULL DEFAULT 0)`
 
 // Every schema change adds an entry here and updates schema.sql. A store below floorVersion stops at floorCommit, so
 // steps below the floor go when the floor moves. Later steps are ordinary.
 var steps = map[int][]string{
+	// A provider the owner activates an account for serves with that one account everywhere; one sequence numbers its activations.
+	142: {
+		`CREATE TABLE IF NOT EXISTS provider_activations (provider TEXT PRIMARY KEY, account TEXT NOT NULL, generation INTEGER NOT NULL, state TEXT NOT NULL, target TEXT NOT NULL, attempt INTEGER NOT NULL, detail TEXT NOT NULL, updated_at INTEGER NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS provider_activation_seq (one INTEGER PRIMARY KEY CHECK (one=1), generation INTEGER NOT NULL, revision INTEGER NOT NULL)`,
+	},
 	// A workflows v2 steer delivered to a running node stays with the node until it ends, so a box restart can give it again.
 	141: {`CREATE TABLE IF NOT EXISTS wf_node_steers (id INTEGER PRIMARY KEY AUTOINCREMENT, run TEXT NOT NULL REFERENCES wf_runs(id), node TEXT NOT NULL, text TEXT NOT NULL, created_at INTEGER NOT NULL)`, `CREATE INDEX IF NOT EXISTS wf_node_steers_node ON wf_node_steers(run, node)`},
 	// A subscription can feed a workflows v2 inbox.

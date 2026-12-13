@@ -65,6 +65,7 @@ const (
 	MethodAccountsImportOAuth     Method = "accounts.import_oauth"
 	MethodAccountsRemove          Method = "accounts.remove"
 	MethodAccountsSetLimits       Method = "accounts.set_limits"
+	MethodAccountsActivate        Method = "accounts.activate"
 	MethodAccountsRename          Method = "accounts.rename"
 	MethodAccountsResume          Method = "accounts.resume"
 	MethodProfileSet              Method = "profile.set"

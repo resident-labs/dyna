@@ -110,6 +110,73 @@ type AccountsListResponse struct {
 	Accounts  []Account             `json:"accounts"`
 	// AgySwitch is set while an Antigravity account switch is held, in progress or left unfinished.
 	AgySwitch *AgySwitch `json:"agySwitch,omitempty"`
+	// Activations lists the providers that serve with one account the owner activated, and any switch of theirs. A provider
+	// not listed still chooses among its accounts per request.
+	Activations []ProviderActivation `json:"activations,omitempty"`
+}
+
+// ProviderSwitchState is where a governed provider stands: serving, or in the owner's switch to another account.
+type ProviderSwitchState string
+
+const (
+	ProviderActive ProviderSwitchState = "active"
+	// ProviderDraining admits no new work while the work already running on the old account settles.
+	ProviderDraining ProviderSwitchState = "draining"
+	// ProviderSwitching serves nothing while the old runtime stops and the new one starts.
+	ProviderSwitching ProviderSwitchState = "switching"
+	// ProviderHeld serves nothing: a switch stopped short, and Detail says why. Running the switch again finishes it.
+	ProviderHeld ProviderSwitchState = "held"
+)
+
+// ProviderActivation is a governed provider's active account and switch, as the owner sees them.
+type ProviderActivation struct {
+	Provider AccountProvider     `json:"provider"`
+	Account  AccountID           `json:"account,omitempty"`
+	State    ProviderSwitchState `json:"state"`
+	Target   AccountID           `json:"target,omitempty"`
+	Detail   string              `json:"detail,omitempty"`
+}
+
+// ProviderHold says why a provider admits no work for a session now.
+type ProviderHold string
+
+const (
+	// ProviderHoldSwitching: the provider's account switch is under way or held.
+	ProviderHoldSwitching ProviderHold = "switching"
+	// ProviderHoldRoomDenied: the active account does not serve the session's room. Dyna never widens a room's accounts.
+	ProviderHoldRoomDenied ProviderHold = "room_denied"
+	// ProviderHoldPinConflict: the owner chose another account of the provider for the session. Dyna never overrides it.
+	ProviderHoldPinConflict ProviderHold = "pin_conflict"
+	// ProviderHoldAmbiguous: more than one provider serves the model, one of them governed, and no profile names its provider.
+	ProviderHoldAmbiguous ProviderHold = "ambiguous"
+)
+
+// AccountsActivateRequest makes an account the one its provider serves every room with. Without Confirm it changes nothing
+// and says what the switch would hold. With Confirm it admits no new work for the provider, lets running work settle within
+// a bound, stops the old runtime and makes sure it is gone, starts the new one, and only then publishes it. A switch that
+// stops short holds the provider and names why; running it again finishes it. Other providers are untouched. The owner only.
+type AccountsActivateRequest struct {
+	Account AccountID `json:"account"`
+	Confirm bool      `json:"confirm,omitempty"`
+}
+
+// ActivationSession is an open session whose model the provider serves. Hold is what keeps it waiting once the account is
+// active, if anything does.
+type ActivationSession struct {
+	Session SessionID    `json:"session"`
+	Room    RoomID       `json:"room"`
+	Name    string       `json:"name"`
+	Profile ProfileName  `json:"profile"`
+	Hold    ProviderHold `json:"hold,omitempty"`
+}
+
+type AccountsActivateResponse struct {
+	Provider AccountProvider     `json:"provider"`
+	Sessions []ActivationSession `json:"sessions"`
+	// Ambiguous lists the models the provider serves along with another provider that no profile assigns: they are held.
+	Ambiguous []string `json:"ambiguous"`
+	// Activation is the provider as the confirmed switch left it.
+	Activation *ProviderActivation `json:"activation,omitempty"`
 }
 
 // AgySwitch is a held switch of the active Antigravity account: the account it moves to, and the host it stopped at, when it did.
@@ -287,6 +354,10 @@ type Profile struct {
 	MaxConcurrent int           `json:"maxConcurrent"`
 	// Harness is empty for pig in a request; profile.list always names it.
 	Harness Harness `json:"harness,omitempty"`
+	// AccountProvider names the account provider that serves the profile's models where more than one provider serves the
+	// same model and one of them is governed. Dyna never picks between such providers itself. Profiles that name a model
+	// must agree on its provider.
+	AccountProvider AccountProvider `json:"accountProvider,omitempty"`
 }
 type ProfileSetRequest struct {
 	Create  bool    `json:"create"`

@@ -1,0 +1,213 @@
+package engine
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"slices"
+	"time"
+
+	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/contract/private"
+	"github.com/resident-labs/dyna/engine/model"
+	"github.com/resident-labs/dyna/engine/store"
+)
+
+// AccountsActivate is the owner's switch of a provider to one account for every room: `dyna accounts activate`. Without
+// Confirm it changes nothing and lists the sessions the provider serves and what would hold each. With Confirm:
+//
+//  1. The provider admits no new work (Admit holds it); work already running on the old account goes on.
+//  2. That work settles for up to a bound: the provider's model requests and the turns and agents of its sessions.
+//  3. The provider serves nothing; requests still running on the old account are ended.
+//  4. The old runtime is stopped and verified gone, and so is any a held switch started.
+//  5. The new account's runtime starts, from a generation no activation has had.
+//  6. Only then is the new activation published, and the sessions waiting with work are woken.
+//
+// A step that fails holds the provider, which then serves nothing, and says what failed; running the switch again finishes
+// it. The steps are durable: an engine that stops mid-switch holds it too. Other providers are untouched, and no switch is
+// ever automatic. The owner only.
+func (a *AccountActions) AccountsActivate(ctx context.Context, caller contract.Principal, req contract.AccountsActivateRequest) (contract.AccountsActivateResponse, *contract.Error) {
+	if caller.Kind != contract.PrincipalOwner {
+		return contract.AccountsActivateResponse{}, forbidden()
+	}
+	if agy, err := a.service.store.AgyAccountExists(ctx, req.Account); err != nil {
+		return contract.AccountsActivateResponse{}, failure(err)
+	} else if agy {
+		return contract.AccountsActivateResponse{}, invalid("an Antigravity account switches with `dyna agy use`")
+	}
+	a.modelsMu.Lock()
+	a.models = nil
+	a.modelsMu.Unlock()
+	catalog, err := a.catalog(ctx)
+	if err != nil {
+		return contract.AccountsActivateResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "accounts unavailable"}
+	}
+	index := slices.IndexFunc(catalog.bindings, func(b private.AccountBinding) bool { return b.Account.ID == req.Account })
+	if index < 0 {
+		return contract.AccountsActivateResponse{}, &contract.Error{Code: contract.ErrNotFound, Message: "account not found"}
+	}
+	target := catalog.bindings[index]
+	provider := target.Account.Provider
+	out, problem := a.activationPreview(ctx, catalog, target)
+	if problem != nil || !req.Confirm {
+		return out, problem
+	}
+	if a.runtimes == nil {
+		return out, &contract.Error{Code: contract.ErrUnavailable, Message: "provider runtimes are not available on this engine; nothing was changed"}
+	}
+	credentials, err := a.credentials(ctx)
+	if err != nil {
+		return out, &contract.Error{Code: contract.ErrUnavailable, Message: "accounts unavailable"}
+	}
+	if credential := slices.IndexFunc(credentials, func(c model.Credential) bool { return c.ID == target.ProxyID }); credential < 0 || !a.signedIn(credentials[credential]) {
+		return out, &contract.Error{Code: contract.ErrConflict, Message: errAccountSignedOut.Error()}
+	}
+	if !a.switchMu.TryLock() {
+		return out, &contract.Error{Code: contract.ErrConflict, Message: "another account switch is running; wait for it to end"}
+	}
+	defer a.switchMu.Unlock()
+	snapshot, err := a.service.store.ProviderActivations(ctx)
+	if err != nil {
+		return out, failure(err)
+	}
+	if row, ok := snapshot.Providers[provider]; ok && row.State == contract.ProviderActive && row.Account == target.Account.ID {
+		return out, &contract.Error{Code: contract.ErrConflict, Message: fmt.Sprintf("%s is the active account already", target.Account.Label)}
+	}
+	before, attempt, err := a.service.store.BeginProviderSwitch(ctx, provider, target.Account.ID, a.service.now())
+	if err != nil {
+		return out, failure(err)
+	}
+	// Admission is closed from here: the switch runs to its end or its hold even if the caller goes away.
+	ctx = context.WithoutCancel(ctx)
+	sessions := make([]contract.SessionID, len(out.Sessions))
+	for i, session := range out.Sessions {
+		sessions[i] = session.Session
+	}
+	row, problem := a.runSwitch(ctx, before, attempt, sessions)
+	out.Activation = &contract.ProviderActivation{Provider: provider, Account: row.Account, State: row.State, Target: row.Attempt.Account, Detail: row.Detail}
+	return out, problem
+}
+
+// activationPreview lists the open sessions whose model the provider would serve with target active, and what would hold
+// each, and the provider's models that another provider also serves with no profile naming either.
+func (a *AccountActions) activationPreview(ctx context.Context, catalog accountCatalog, target private.AccountBinding) (contract.AccountsActivateResponse, *contract.Error) {
+	provider := target.Account.Provider
+	out := contract.AccountsActivateResponse{Provider: provider, Sessions: []contract.ActivationSession{}, Ambiguous: []string{}}
+	for id, serving := range catalog.serving {
+		if len(serving) > 1 && slices.Contains(serving, provider) && !slices.Contains(serving, a.service.profiles.ModelProvider(id)) {
+			out.Ambiguous = append(out.Ambiguous, id)
+		}
+	}
+	slices.Sort(out.Ambiguous)
+	sessions, err := a.service.store.UnclosedSessions(ctx)
+	if err != nil {
+		return out, failure(err)
+	}
+	for _, session := range sessions {
+		if a.service.profiles.Harness(session.Profile) != contract.HarnessPig {
+			continue
+		}
+		choice, _, err := a.service.profiles.Model(session.Profile)
+		if err != nil {
+			continue
+		}
+		serving := catalog.serving[choice.ID]
+		if !slices.Contains(serving, provider) {
+			continue
+		}
+		affected := contract.ActivationSession{Session: session.ID, Room: session.Room, Name: session.Name, Profile: session.Profile}
+		if slices.Contains(out.Ambiguous, choice.ID) {
+			affected.Hold = contract.ProviderHoldAmbiguous
+		} else if len(serving) > 1 && a.service.profiles.ModelProvider(choice.ID) != provider {
+			continue
+		} else {
+			pin, err := a.service.store.SessionAccountPin(ctx, session.ID)
+			if err != nil {
+				return out, failure(err)
+			}
+			affected.Hold = sessionHold(catalog, target, session.Room, pin)
+		}
+		out.Sessions = append(out.Sessions, affected)
+	}
+	return out, nil
+}
+
+// runSwitch carries a begun switch through steps 2 to 6. It returns the provider's row as the switch left it.
+func (a *AccountActions) runSwitch(ctx context.Context, before store.ProviderActivation, attempt private.Activation, sessions []contract.SessionID) (store.ProviderActivation, *contract.Error) {
+	provider := attempt.Provider
+	hold := func(detail string) (store.ProviderActivation, *contract.Error) {
+		if err := a.service.store.HoldProviderSwitch(ctx, attempt, detail, a.service.now()); err != nil {
+			log.Printf("provider %s: hold the switch to %s: %v", provider, attempt.Account, err)
+		}
+		row := before
+		row.State, row.Attempt, row.Detail = contract.ProviderHeld, attempt, detail
+		return row, &contract.Error{Code: contract.ErrUnavailable, Message: fmt.Sprintf("%s; the provider is held and serves nothing: run the same switch again to finish it", detail)}
+	}
+	wait, every := a.switchWait, a.switchPoll
+	if wait == 0 {
+		wait = 5 * time.Minute
+	}
+	if every == 0 {
+		every = time.Second
+	}
+	deadline := time.Now().Add(wait)
+	for {
+		running, err := a.service.store.ProviderWork(ctx, sessions)
+		if err != nil {
+			return hold(fmt.Sprintf("counting the work running on the old account failed: %v", err))
+		}
+		if running+a.flights.count(provider) == 0 || !time.Now().Before(deadline) {
+			break
+		}
+		time.Sleep(every)
+	}
+	if err := a.service.store.CloseProviderRoute(ctx, attempt, a.service.now()); err != nil {
+		return hold(fmt.Sprintf("closing the provider's route failed: %v", err))
+	}
+	a.flights.end(provider)
+	if before.Account != "" {
+		a.runtimes.Revoke(before.Activation)
+	}
+	// An ended request returns as soon as its proxied call sees the cancel.
+	for deadline := time.Now().Add(10 * time.Second); a.flights.count(provider) > 0; time.Sleep(every / 10) {
+		if !time.Now().Before(deadline) {
+			return hold(fmt.Sprintf("%d model requests on the old account did not end", a.flights.count(provider)))
+		}
+	}
+	for _, old := range []private.Activation{before.Activation, before.Attempt} {
+		if old.Account == "" {
+			continue
+		}
+		if err := a.runtimes.Stop(ctx, old); err != nil {
+			return hold(fmt.Sprintf("stopping the runtime of %s (generation %d) failed: %v", old.Account, old.Generation, err))
+		}
+	}
+	if err := a.runtimes.Start(ctx, attempt); err != nil {
+		detail := fmt.Sprintf("starting the runtime of %s failed: %v", attempt.Account, err)
+		if stop := a.runtimes.Stop(ctx, attempt); stop != nil {
+			detail += fmt.Sprintf(", and stopping what it started failed: %v", stop)
+		}
+		return hold(detail)
+	}
+	if err := a.service.store.PublishProviderActivation(ctx, attempt, a.service.now()); err != nil {
+		return hold(fmt.Sprintf("publishing the new account failed: %v", err))
+	}
+	a.flights.open(provider)
+	return store.ProviderActivation{Activation: attempt, State: contract.ProviderActive}, nil
+}
+
+// HoldActivation holds a governed provider whose runtime the engine cannot vouch for any more: a conversation whose retirement
+// was not confirmed, or a runtime that was lost. Nothing of the provider is admitted or served until the owner runs a switch,
+// to the same account or another, which stops the runtime and verifies it gone before it starts a fresh generation. A
+// stale activation changes nothing. The owner sees the detail in the accounts list.
+func (a *AccountActions) HoldActivation(ctx context.Context, activation private.Activation, detail string) error {
+	held, err := a.service.store.HoldActivation(ctx, activation, detail, a.service.now())
+	if err == nil && held {
+		a.flights.end(activation.Provider)
+		if a.runtimes != nil {
+			a.runtimes.Revoke(activation)
+		}
+		log.Printf("provider %s: held at generation %d: %s", activation.Provider, activation.Generation, detail)
+	}
+	return err
+}

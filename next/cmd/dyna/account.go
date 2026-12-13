@@ -74,6 +74,30 @@ func accountCommand(get func() client) *cobra.Command {
 	limit.Flags().StringVar(&rooms, "rooms", "", "rooms served, or all")
 	limit.Flags().StringVar(&prefer, "prefer", "", "rooms that prefer this account, or none")
 	root.AddCommand(limit)
+	var confirm bool
+	activate := &cobra.Command{Use: "activate ACCOUNT [--confirm]", Short: "Make an account the one its provider serves every room with", Long: "Without --confirm, lists the open sessions the provider serves and what would hold each, and changes nothing. With --confirm the provider admits no new work, lets running work settle for up to 5 minutes, ends what is left, stops the old account's runtime, starts the new one and only then serves with it. A step that fails holds the provider, which serves nothing until the same switch is run again.", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		a, err := findAccount(cmd, get(), args[0])
+		if err != nil {
+			return err
+		}
+		r, err := get().AccountsActivate(cmd.Context(), contract.AccountsActivateRequest{Account: a.ID, Confirm: confirm})
+		for _, session := range r.Sessions {
+			hold := "serves"
+			if session.Hold != "" {
+				hold = "held: " + string(session.Hold)
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\t%s\n", session.Room, session.Name, session.Profile, hold)
+		}
+		for _, model := range r.Ambiguous {
+			fmt.Fprintf(cmd.OutOrStdout(), "model %s is served by another provider too; profiles must name its accountProvider, or its sessions are held\n", model)
+		}
+		if r.Activation != nil {
+			fmt.Fprintf(cmd.OutOrStdout(), "%s: %s %s %s\n", r.Provider, r.Activation.State, r.Activation.Account, r.Activation.Detail)
+		}
+		return err
+	}}
+	activate.Flags().BoolVar(&confirm, "confirm", false, "switch now; without it only the preview is shown")
+	root.AddCommand(activate)
 	root.AddCommand(&cobra.Command{Use: "resume ACCOUNT", Short: "Clear a paused or limited account's cooldown and try it again", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		a, err := findAccount(cmd, get(), args[0])
 		if err != nil {
@@ -169,6 +193,10 @@ func (c *socketClient) AccountsQuota(ctx context.Context, q contract.AccountsQuo
 
 func (c *socketClient) AccountsSetLimits(ctx context.Context, q contract.AccountsSetLimitsRequest) (contract.AccountsSetLimitsResponse, error) {
 	return call[contract.AccountsSetLimitsRequest, contract.AccountsSetLimitsResponse](ctx, c, contract.MethodAccountsSetLimits, q)
+}
+
+func (c *socketClient) AccountsActivate(ctx context.Context, q contract.AccountsActivateRequest) (contract.AccountsActivateResponse, error) {
+	return call[contract.AccountsActivateRequest, contract.AccountsActivateResponse](ctx, c, contract.MethodAccountsActivate, q)
 }
 
 func (c *socketClient) AccountsResume(ctx context.Context, q contract.AccountsResumeRequest) (contract.AccountsResumeResponse, error) {
