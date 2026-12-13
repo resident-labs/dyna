@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-func TestLinkReplacedWakesReaderOnlyOnNewTransport(t *testing.T) {
+func TestCurrentLinkWakesReaderOnlyOnNewTransport(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	socket := filepath.Join(t.TempDir(), "w")
@@ -23,9 +23,9 @@ func TestLinkReplacedWakesReaderOnlyOnNewTransport(t *testing.T) {
 	go func() {
 		done <- serveWorker(ctx, listener, func(ctx context.Context, client *http.Client) error {
 			for want := range 2 {
-				next := LinkReplaced(ctx)
+				link, next := client.Transport.(*transport).CurrentLink()
 				req, _ := http.NewRequestWithContext(ctx, "GET", "http://dyna/channel", nil)
-				resp, err := client.Do(req)
+				resp, err := link.RoundTrip(req)
 				if err != nil {
 					return err
 				}

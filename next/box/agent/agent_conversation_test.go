@@ -1,9 +1,11 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -11,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/resident-labs/dyna/box/compute"
@@ -287,7 +290,7 @@ func TestWorkflowWorkerRefusesAnUnsettledResult(t *testing.T) {
 					transcript.offsets["expected.jsonl"] = 3
 				}
 			}
-			_, err := run.serveBound(ctx, client, transcript, resume, func(context.Context, contract.AgentTurn, string, string, *jsonschema.Schema, func()) (agentSession, error) {
+			_, _, err := run.serveBound(ctx, client, transcript, resume, func(context.Context, contract.AgentTurn, string, string, *jsonschema.Schema, func()) (agentSession, error) {
 				if reason == "missing resume" {
 					t.Fatal("tried to open a missing transcript")
 				}
@@ -302,4 +305,109 @@ func TestWorkflowWorkerRefusesAnUnsettledResult(t *testing.T) {
 			}
 		})
 	}
+}
+
+type workflowLinks struct {
+	mu       sync.Mutex
+	link     http.RoundTripper
+	replaced chan struct{}
+}
+
+func (l *workflowLinks) CurrentLink() (http.RoundTripper, <-chan struct{}) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.link, l.replaced
+}
+
+func (l *workflowLinks) RoundTrip(req *http.Request) (*http.Response, error) {
+	link, _ := l.CurrentLink()
+	return link.RoundTrip(req)
+}
+
+// The channel loses A during the first turn. Its replacement B carries the
+// terminal acknowledgement but no new turn. C must get the next reader.
+func TestWorkflowWorkerWaitsForTheTerminalLink(t *testing.T) {
+	home := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		hello := workerHello()
+		hello.Agent = true
+		var readers, answers []string
+		bReady := make(chan struct{})
+		links := &workflowLinks{}
+		connect := func(name string) {
+			links.mu.Lock()
+			defer links.mu.Unlock()
+			if links.replaced != nil {
+				close(links.replaced)
+			}
+			links.replaced = make(chan struct{})
+			links.link = transportFunc(func(req *http.Request) (*http.Response, error) {
+				var body any = struct{}{}
+				switch req.URL.Path {
+				case "/v1/box/channel":
+					readers = append(readers, name)
+					if name == "B" {
+						if len(readers) != 2 {
+							return &http.Response{StatusCode: http.StatusConflict, Body: http.NoBody}, nil
+						}
+						close(bReady)
+						<-req.Context().Done()
+						return nil, req.Context().Err()
+					}
+					body = contract.BoxMessage{Body: contract.AgentTurn{ID: contract.AgentID(name), Persist: true, Tools: contract.AgentReadOnlyTools, Profile: contract.WorkflowProfile{Model: hello.Model}, Conversation: &contract.ConversationStart{Generation: hello.Generation}}}
+				case "/v1/agent.started":
+				case "/v1/transcript.append":
+					body = contract.TranscriptAppendResponse{AckedOffset: 1}
+				case "/v1/agent.ended":
+					var ended contract.AgentEndedRequest
+					if err := json.NewDecoder(req.Body).Decode(&ended); err != nil || ended.Outcome != contract.TurnCompleted {
+						t.Errorf("ended %+v (%v)", ended, err)
+					}
+					answers = append(answers, name+":"+string(ended.ID))
+				default:
+					t.Errorf("unexpected route %s", req.URL.Path)
+				}
+				data, _ := json.Marshal(body)
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(data))}, nil
+			})
+		}
+		connect("A")
+		client := newClient(&http.Client{Transport: links})
+		go client.Run(ctx)
+		done := make(chan error, 1)
+		go func() {
+			done <- serveAgentTurns(ctx, client, hello, home, func(ctx context.Context, turn contract.AgentTurn, dir, resume string, _ *jsonschema.Schema, _ func()) (agentSession, error) {
+				if _, limited := ctx.Deadline(); limited {
+					return nil, errors.New("zero timeout should be unlimited")
+				}
+				if turn.ID == "A" {
+					<-bReady
+					resume = filepath.Join(dir, "native.jsonl")
+					if err := os.WriteFile(resume, []byte("x"), 0600); err != nil {
+						return nil, err
+					}
+				}
+				return unsettledAgent{file: resume}, nil
+			})
+		}()
+		synctest.Wait() // A delivered its prompt, then its reader hit EOF.
+		connect("B")
+		select {
+		case <-bReady:
+		case err := <-done:
+			t.Fatalf("worker stopped before B: %v", err)
+		}
+		synctest.Wait()
+		if !slices.Equal(readers, []string{"A", "B"}) || !slices.Equal(answers, []string{"B:A"}) {
+			t.Fatalf("readers %v, answers %v", readers, answers)
+		}
+		connect("C")
+		synctest.Wait()
+		cancel()
+		if err := <-done; err != nil || !slices.Equal(readers, []string{"A", "B", "C"}) || !slices.Equal(answers, []string{"B:A", "C:C"}) {
+			t.Fatalf("readers %v, answers %v, err %v", readers, answers, err)
+		}
+	})
 }
