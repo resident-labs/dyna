@@ -276,6 +276,11 @@ func (s *Store) PublishProviderActivation(ctx context.Context, attempt private.A
 			if _, err := tx.ExecContext(ctx, "UPDATE agy_account SET active=? WHERE one=1", attempt.Account); err != nil {
 				return err
 			}
+			// Work parked for the old account's limit is due now unless the new account's own limit holds it; the old
+			// account's limit stays its own.
+			if err := s.releaseAgyRetries(ctx, tx, now); err != nil {
+				return err
+			}
 		}
 		return s.wakeWaitingSessions(ctx, tx)
 	}, "state=:switching AND live_account=:target AND live_generation=:attempt",
