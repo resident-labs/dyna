@@ -497,6 +497,11 @@ func (h *Host) executeOver(ctx context.Context, ssh []string, input []byte, argv
 	if err := h.joinPending(ctx); err != nil {
 		return nil, err
 	}
+	return h.executeFrame(ctx, ssh, input, argv...)
+}
+
+// executeFrame carries one command without starting a master or recovering a previous command.
+func (h *Host) executeFrame(ctx context.Context, ssh []string, input []byte, argv ...string) ([]byte, error) {
 	// Do not retry a mutation after an uncertain reply; reconcile containers instead.
 	parts := []string{"bash", "-c", frameScript, "dyna-frame"}
 	var token string

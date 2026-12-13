@@ -109,6 +109,9 @@ func (h *Host) requireAgyRetired(ctx context.Context, cutover string) error {
 		return nil
 	}
 	_, err := h.verifyAgyRetired(ctx, cutover, nil)
+	if err == nil {
+		h.agyRetired.Store(&cutover)
+	}
 	return err
 }
 
@@ -130,12 +133,16 @@ check_volume "dyna-box-$id"
 }
 
 // VerifyAgyRetired inspects every local box volume and container, including
-// stopped and orphaned ones. Only a complete framed response is evidence.
-func (h *Host) VerifyAgyRetired(ctx context.Context, cutover string, history []contract.BoxID) (string, error) {
+// stopped and orphaned ones. A preflight or global proof must use the
+// registered destination's existing master and never populate the launch cache.
+func (h *Host) VerifyAgyRetired(ctx context.Context, destination, cutover string, history []contract.BoxID) (string, error) {
 	if err := h.lock(ctx); err != nil {
 		return "", err
 	}
 	defer h.unlock()
+	if h.destination != destination || !h.restored {
+		return "", errors.New("registered host has no matching live SSH master")
+	}
 	return h.verifyAgyRetired(ctx, cutover, history)
 }
 
@@ -147,7 +154,18 @@ func (h *Host) verifyAgyRetired(ctx context.Context, cutover string, history []c
 	for _, id := range history {
 		fmt.Fprintln(&input, id)
 	}
-	out, err := h.executeOver(ctx, h.direct(), input.Bytes(), "bash", "-c", agyInventoryScript, "dyna-agy-inventory", h.dataDir, cutover)
+	// Never reconnect to a new machine behind the same name or recover an
+	// uncertain start as a side effect of read-only verification. With no
+	// control socket, SSH's fallback connection must fail.
+	h.pendingMu.Lock()
+	pending := len(h.pendingCancels) != 0
+	h.pendingMu.Unlock()
+	if pending {
+		return "", errors.New("a previous host operation is unconfirmed")
+	}
+	ssh := append(h.base(), "-o", "ProxyCommand=false")
+	ctx = context.WithValue(ctx, remoteCancelKey{}, false)
+	out, err := h.executeFrame(ctx, ssh, input.Bytes(), "bash", "-c", agyInventoryScript, "dyna-agy-inventory", h.dataDir, cutover)
 	var exit remoteExit
 	if errors.As(err, &exit) {
 		switch exit {
@@ -166,6 +184,5 @@ func (h *Host) verifyAgyRetired(ctx context.Context, cutover string, history []c
 	if err != nil || bytes.Count(out, []byte("history ")) != len(history) || !bytes.HasSuffix(out, []byte("complete "+cutover+"\n")) {
 		return "", errors.New("could not verify the complete host inventory")
 	}
-	h.agyRetired.Store(&cutover)
 	return fmt.Sprintf("%d historical boxes, %d volumes, inventory %x", len(history), bytes.Count(out, []byte("volume ")), sha256.Sum256(out)), nil
 }

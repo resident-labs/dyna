@@ -133,3 +133,27 @@ func TestAgyQuarantineFollowsTheSSHMaster(t *testing.T) {
 		t.Fatal("clean host did not recover")
 	}
 }
+
+func TestAgyInventoryOnlyUsesTheRegisteredMaster(t *testing.T) {
+	ctx := WithRemoteCancellation(t.Context())
+	r := &runner{body: "complete proof\n"}
+	h := newTestHost(t, r)
+	if _, err := h.VerifyAgyRetired(ctx, "user@host", "proof", nil); err == nil {
+		t.Fatal("created a master to verify a detached host")
+	}
+	h.restored = true
+	if _, err := h.VerifyAgyRetired(ctx, "user@other", "proof", nil); err == nil {
+		t.Fatal("verified a different registration's destination")
+	}
+	h.pendingCancels["pending"] = struct{}{}
+	if _, err := h.VerifyAgyRetired(ctx, "user@host", "proof", nil); err == nil || len(r.calls) != 0 {
+		t.Fatalf("ran recovery during an inventory: %v %v", err, r.calls)
+	}
+	delete(h.pendingCancels, "pending")
+	if _, err := h.VerifyAgyRetired(ctx, "user@host", "proof", nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.calls) != 1 || !slices.Contains(r.calls[0], h.socket) || !slices.Contains(r.calls[0], "ProxyCommand=false") || h.agyRetired.Load() != nil {
+		t.Fatalf("inventory did not stay on the registered master or populated the launch cache: %v", r.calls)
+	}
+}
