@@ -45,8 +45,6 @@ type Runner struct {
 	Attach func(context.Context, contract.TurnInput) (contract.TurnInput, error)
 	// Steered hears an engine-checked interrupt only after Pi successfully queues the input.
 	Steered func(contract.Interrupt)
-	// OnTurnStart runs when a new turn begins (used by agy's sandbox MCP to reset per-turn job output tracking).
-	OnTurnStart func()
 	// Models rewrites the box's models.json before a transfer whose turn brought a changed list. Nil: the file stays.
 	Models func([]contract.TextOnlyModel) error
 	// textOnly is the list the file holds, once a turn has brought one.
@@ -71,6 +69,13 @@ type Runner struct {
 	attaching    context.Context // ends with the turn, so a download cannot outlive it
 	stopAttach   context.CancelFunc
 	compacting   chan struct{} // set during a compaction before a quiet stop; closes when it ends
+}
+
+// Turn is the turn running now, empty between turns. The session's tool calls belong to it.
+func (r *Runner) Turn() contract.TurnID {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.active
 }
 
 func (r *Runner) Errors() <-chan error {
@@ -231,9 +236,6 @@ func (r *Runner) start(ctx context.Context, start contract.TurnStart) error {
 		r.sent[input.Delivery] = struct{}{}
 	}
 	r.mu.Unlock()
-	if r.OnTurnStart != nil {
-		r.OnTurnStart()
-	}
 	transferring := make(chan struct{})
 	preparing := sync.OnceFunc(func() {
 		r.mu.Lock()

@@ -2,6 +2,7 @@ package sandboxmcp
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"image"
@@ -15,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/resident-labs/dyna/box/compute"
 	"github.com/resident-labs/dyna/box/mcphttp"
 	"github.com/resident-labs/dyna/box/shell"
 	"github.com/resident-labs/dyna/contract"
@@ -66,7 +68,7 @@ func newTestServer(t *testing.T) (string, *shell.Server, *Server) {
 		Running: func(contract.ShellJobRunningRequest) error { return nil },
 	})
 	t.Cleanup(jobs.Close)
-	return dir, jobs, New(dir, jobs)
+	return dir, jobs, New(compute.New(jobs).Bind(contract.ToolScope{Dir: dir}), func() contract.TurnID { return "turn_a" })
 }
 
 func TestInitializeAndToolsListWithinAgyLimit(t *testing.T) {
@@ -205,15 +207,8 @@ func TestBashAndJobTools(t *testing.T) {
 	}
 }
 
-func TestBashStepsAsideAndOutputReaderResetsPerTurn(t *testing.T) {
-	dir := t.TempDir()
-	jobs := shell.New(shell.Config{
-		After:   time.After,
-		Report:  func(contract.ShellJobEndedRequest) error { return nil },
-		Running: func(contract.ShellJobRunningRequest) error { return nil },
-	})
-	defer jobs.Close()
-	srv := New(dir, jobs)
+func TestBashStepsAside(t *testing.T) {
+	_, jobs, srv := newTestServer(t)
 
 	// Start a long command and step aside on an owner interrupt.
 	done := make(chan Result, 1)
@@ -243,7 +238,6 @@ func TestBashStepsAsideAndOutputReaderResetsPerTurn(t *testing.T) {
 	if stopOut.IsError {
 		t.Fatalf("job stop failed: %+v", stopOut)
 	}
-	srv.ResetTurn()
 }
 
 func TestInvalidToolInputHints(t *testing.T) {
@@ -345,4 +339,22 @@ func TestInvalidToolInputHints(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Each MCP call reaches the executor as the model's own call with an ID of its own, which a command it runs carries.
+func TestEachCallHasItsOwnID(t *testing.T) {
+	var calls []contract.ToolRequest
+	srv := New(recordCalls(func(req contract.ToolRequest) { calls = append(calls, req) }), func() contract.TurnID { return "turn_a" })
+	callTool(t, srv, "read", map[string]any{"path": "a.txt"})
+	callTool(t, srv, "read", map[string]any{"path": "a.txt"})
+	if len(calls) != 2 || calls[0].Call == "" || calls[0].Root != calls[0].Call || calls[1].Call == calls[0].Call || calls[0].Turn != "turn_a" {
+		t.Fatalf("calls %+v", calls)
+	}
+}
+
+type recordCalls func(contract.ToolRequest)
+
+func (r recordCalls) Call(_ context.Context, req contract.ToolRequest) contract.ToolResult {
+	r(req)
+	return contract.ToolResult{Content: []contract.ToolContent{{Type: "text", Text: "ok"}}}
 }

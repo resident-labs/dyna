@@ -16,7 +16,7 @@ import (
 	"github.com/resident-labs/dyna/harness/pig/pigtest"
 )
 
-func TestJobOutputChecksBelongToTheInputRunNotModelRequests(t *testing.T) {
+func TestJobOutputChecksBelongToTheTurnNotModelRequests(t *testing.T) {
 	pipe := filepath.Join(t.TempDir(), "release")
 	if err := syscall.Mkfifo(pipe, 0600); err != nil {
 		t.Fatal(err)
