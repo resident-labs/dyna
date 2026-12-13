@@ -512,7 +512,7 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 					message.Model = conversation.Model
 					message.ModelInstructions = prompt.ModelInstructions(conversation.Model)
 					message.CompactTokens = conversation.CompactTokens
-					message.TextOnlyModels = s.profiles.TextOnlyModels()
+					message.TextOnlyModels = dispatch.TextOnlyModels
 					if conversation.Generation != "" {
 						message.Conversation = &conversation.ConversationStart
 					}

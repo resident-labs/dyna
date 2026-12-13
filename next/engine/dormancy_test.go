@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/engine/store"
 )
 
 type dormantHost struct {
@@ -36,7 +37,8 @@ func quietSession(t *testing.T, jobs int) (*Service, *dormantHost, contract.Room
 	if err != nil {
 		t.Fatal(err)
 	}
-	turn, _, _, err := s.store.Dispatch(ctx, sid, "turn_quiet", event, false)
+	d, err := s.store.DispatchConversation(ctx, sid, "turn_quiet", event, false, false, store.ConversationPlan{})
+	turn := d.Turn
 	if err != nil {
 		t.Fatal(err)
 	}

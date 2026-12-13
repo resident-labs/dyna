@@ -203,7 +203,9 @@ func epochProbeHelloTurn(t *testing.T, svc *engine.Service, st *store.Store, at 
 	if _, problem := svc.BoxHello(context.Background(), contract.Principal{Kind: contract.PrincipalSession, Session: "s"}, contract.BoxHelloRequest{}); problem != nil {
 		t.Fatalf("actual Hello: %v", problem)
 	}
-	active, inputs, _, err := st.Dispatch(context.Background(), "s", contract.TurnID(label), contract.Event{ID: contract.EventID(label), Room: "r", Time: at, From: contract.Principal{Kind: contract.PrincipalEngine}}, false)
+	d, err := st.DispatchConversation(context.Background(), "s", contract.TurnID(label), contract.Event{ID: contract.EventID(label), Room: "r", Time: at, From: contract.Principal{Kind: contract.PrincipalEngine}}, false, false, store.ConversationPlan{})
+	active := d.Turn
+	inputs := d.Inputs
 	if err != nil || active != contract.TurnID(label) || len(inputs) == 0 {
 		t.Fatalf("actual Dispatch: active=%s inputs=%v err=%v", active, inputs, err)
 	}

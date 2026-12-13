@@ -84,6 +84,7 @@ type Service struct {
 	binary            string
 	startStatus       func(contract.BoxID) *contract.BoxStartStatus
 	runtimeFor        runtimeLookup
+	providerGate      *AccountActions
 	profiles          Profiles
 	repos             Repositories
 	compose           *compose.Files

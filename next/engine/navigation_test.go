@@ -12,6 +12,7 @@ import (
 
 	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/engine/store"
 )
 
 // navRig is two rooms: "room" with the session a, and "other" with its root b. Each has a feed post and an owner DM
@@ -769,8 +770,8 @@ func TestTranscriptDigestSinceClear(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, _, _, err := s.store.Dispatch(ctx, a.Session, turn, start, false); err != nil || got != turn {
-			t.Fatalf("dispatch %q: %q %v", turn, got, err)
+		if d, err := s.store.DispatchConversation(ctx, a.Session, turn, start, false, false, store.ConversationPlan{}); err != nil || d.Turn != turn {
+			t.Fatalf("dispatch %q: %q %v", turn, d.Turn, err)
 		}
 		data := fmt.Sprintf(`{"type":"message","id":"u","message":{"role":"user","deliveryId":"%d"}}
 {"type":"message","id":"a","message":{"role":"assistant","content":[{"type":"text","text":%q}]}}

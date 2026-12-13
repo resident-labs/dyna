@@ -85,50 +85,40 @@ func (s *Store) CheckConversation(ctx context.Context, session contract.SessionI
  AND c.generation<>'' AND c.workspace<>'' AND w.conversations AND b.state='ready' AND t.ended_at IS NULL`, session, turn, generation, workspace).Scan(&one)
 }
 
-// ResolveConversation runs under the dispatch transaction. It must not acquire
-// the profile registry lock or perform IO: the caller holds a registry snapshot.
-type ResolveConversation func(contract.ProfileName) (ConversationBinding, error)
+var (
+	ErrWorkspaceChanged = errors.New("workspace changed while a conversation turn was open")
+	ErrConversationHeld = errors.New("the active turn's provider no longer serves this conversation")
+)
+
+// ConversationPlan is the registry snapshot for the next turn. The store
+// checks the session profile and activation in the write that takes its inputs.
+type ConversationPlan struct {
+	Profile   contract.ProfileName
+	Binding   ConversationBinding
+	Live      string
+	Admission *Admission
+}
 
 // SessionDispatch is either a turn, an idle wait for the retiring conversation,
 // or no work. Only the transaction that claims a summary returns Ask.
 type SessionDispatch struct {
-	Turn         contract.TurnID
-	Inputs       []FeedInput
-	Conversation Conversation
-	Ask          *contract.HandoffAsk
-	WaitUntil    time.Time
+	TextOnlyModels []contract.TextOnlyModel
+	Turn           contract.TurnID
+	Inputs         []FeedInput
+	Conversation   Conversation
+	Ask            *contract.HandoffAsk
+	WaitUntil      time.Time
 }
 
 type conversationDispatch struct {
 	SessionDispatch
-	resolve  ResolveConversation
-	live     string
+	ConversationPlan
 	retiring bool
 	summary  string
 }
 
-// DispatchConversation binds a turn and takes its inputs in the same commit.
-// A replay uses the decision already made, even if that profile is now gone.
-func (s *Store) DispatchConversation(ctx context.Context, session contract.SessionID, turn contract.TurnID, started contract.Event, replay, stale bool, live string, resolve ResolveConversation) (SessionDispatch, error) {
-	var terminals map[contract.SessionID]bool
-	if stale {
-		terminals = s.openTerminals([]contract.SessionID{session})
-	}
-	d := conversationDispatch{resolve: resolve, live: live}
-	active, inputs, _, err := s.dispatch(ctx, session, turn, started, replay, terminals, &d)
-	d.Turn, d.Inputs = active, inputs
-	return d.SessionDispatch, err
-}
-
-func (d *conversationDispatch) start(ctx context.Context, tx *sql.Tx, session contract.SessionID, turn contract.TurnID, profile contract.ProfileName, clear bool) error {
-	next, err := d.resolve(profile)
-	if err != nil {
-		return err
-	}
-	prev, err := sessionConversation(ctx, tx, session)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
+func (d *conversationDispatch) start(ctx context.Context, tx *sql.Tx, session contract.SessionID, turn contract.TurnID, prev Conversation, clear bool) error {
+	next := d.Binding
 	c := Conversation{ConversationBinding: next, Turn: turn}
 	var capable bool
 	var jobs int

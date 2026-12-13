@@ -72,6 +72,7 @@ func NewAccountActions(service *Service, connections *model.Connections, quotas 
 	}
 	service.profileMoved = actions.dropUnservedPins
 	service.voiceFlight = actions.countIDs
+	service.providerGate = actions
 	return actions
 }
 
