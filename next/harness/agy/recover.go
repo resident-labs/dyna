@@ -12,6 +12,7 @@ import (
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/harness"
+	"github.com/resident-labs/dyna/harness/agy/handoff"
 )
 
 // Continue runs a turn the box agent stopped in the middle of, as T3 resumes a thread with no new user text: agy's session is
@@ -204,6 +205,23 @@ func (h *Harness) NewConversation(ctx context.Context) error {
 		}
 	}
 	return h.markCleared()
+}
+
+// Generation is the engine generation of the handoff the session holds, "" before any.
+func (h *Harness) Generation() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.gen
+}
+
+// Bind opens the conversation the engine binds a turn to. A new generation is a new agy session that starts from the binding's recovery
+// and summary, kept in agy-session.json until agy takes the prompt that carries them; the same generation again is the session opened
+// for it.
+func (h *Harness) Bind(ctx context.Context, binding contract.ConversationStart) error {
+	if binding.Generation == h.Generation() {
+		return nil
+	}
+	return h.freshConversation(ctx, handoff.Carried(binding), binding.Generation, false)
 }
 
 // NewConversationForce opens a new session even when the conversation has entries.
