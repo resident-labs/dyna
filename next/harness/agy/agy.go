@@ -41,6 +41,8 @@ type Config struct {
 	// orchestrationInstructions.ts t3AcpPromptWithInstructions, adapter.ts:10022). ModelInstructions are a context section,
 	// resent when TransferModel changes them.
 	Instructions, ModelInstructions string
+	// ToolInstructions replaces main-session tool guidance for scoped workers.
+	ToolInstructions string
 	// ProjectFiles are the AGENTS.md files read for every prompt into the project_context section, labelled as PiG labels
 	// them, so an edit reaches a running session at its next prompt, as pi's project_context does.
 	ProjectFiles []string

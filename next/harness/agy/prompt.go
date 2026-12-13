@@ -142,9 +142,13 @@ func (h *Harness) promptBlocks(t *turn, inputs []contract.TurnInput, p *process,
 	instructions := ""
 	if !slash && !steer && !state.instructions {
 		parts := slices.DeleteFunc([]string{h.cfg.Instructions}, func(s string) bool { return s == "" })
-		parts = append(parts, askOwnerLine, helpLine, sandboxLine)
-		if h.cfg.LegacyBox {
-			parts = append(parts, "The sole built-in exception is `search_web`.")
+		if h.cfg.ToolInstructions != "" {
+			parts = append(parts, h.cfg.ToolInstructions)
+		} else {
+			parts = append(parts, askOwnerLine, helpLine, sandboxLine)
+			if h.cfg.LegacyBox {
+				parts = append(parts, "The sole built-in exception is `search_web`.")
+			}
 		}
 		instructions = "<dyna_instructions>\n" + strings.Join(parts, "\n\n") + "\n</dyna_instructions>"
 		next.instructions = true
