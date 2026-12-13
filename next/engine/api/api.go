@@ -154,6 +154,10 @@ func requestCaller(ctx context.Context, fallback Caller) Caller {
 }
 
 func (a *API) handler(c Caller) http.Handler {
+	if box(c) {
+		// A listener can predate hello or be recreated after it. Read the assignment at admission.
+		c.boxHarness = a.service.BoxHarness
+	}
 	mux := http.NewServeMux()
 	call(mux, contract.MethodWebSearch, c, a.service.WebSearch)
 	call(mux, contract.MethodGitSign, c, a.service.GitSign)
@@ -783,7 +787,13 @@ func (a *API) handler(c Caller) http.Handler {
 		mux.Handle("/git/", a.git(c))
 	}
 	if box(c) && a.model != nil {
-		mux.HandleFunc("/model/", func(w http.ResponseWriter, r *http.Request) { a.model(c).ServeHTTP(w, r) })
+		mux.HandleFunc("/model/", func(w http.ResponseWriter, r *http.Request) {
+			if !allows(r.Context(), tools.LegacyHarnessAccess, c) {
+				writeError(w, forbidden())
+				return
+			}
+			a.model(c).ServeHTTP(w, r)
+		})
 	}
 	if box(c) {
 		for _, path := range []string{"/github/", contract.GitHubAgyPath, contract.GitHubReadPath} {
@@ -791,14 +801,9 @@ func (a *API) handler(c Caller) http.Handler {
 		}
 		exit := agyexit.Handler((&net.Dialer{}).DialContext)
 		mux.HandleFunc(contract.AgyExitPath, func(w http.ResponseWriter, r *http.Request) {
-			// Only a box whose agent serves agy, by what the engine stored at its hello. A service that cannot say refuses.
-			if held, ok := a.service.(interface {
-				AgyExitAllowed(context.Context, contract.BoxID) (bool, error)
-			}); ok {
-				if allowed, err := held.AgyExitAllowed(r.Context(), c.Box); err == nil && allowed {
-					exit.ServeHTTP(w, r)
-					return
-				}
+			if harness, err := c.boxHarness(r.Context(), c.Box); err == nil && harness == contract.HarnessAgy {
+				exit.ServeHTTP(w, r)
+				return
 			}
 			w.Header().Set("X-Dyna-Exit", "this box does not serve agy, so it has no agy exit")
 			w.WriteHeader(http.StatusForbidden)
@@ -825,7 +830,7 @@ func box(c Caller) bool {
 func user(c Caller) bool { return owner(c) || box(c) }
 
 // allows checks a method's access rule from the registry table.
-func allows(access tools.Access, c Caller) bool {
+func allows(ctx context.Context, access tools.Access, c Caller) bool {
 	switch access {
 	case tools.OwnerAccess:
 		return owner(c)
@@ -833,6 +838,12 @@ func allows(access tools.Access, c Caller) bool {
 		return user(c)
 	case tools.BoxAccess:
 		return box(c)
+	case tools.LegacyHarnessAccess:
+		if !box(c) {
+			return false
+		}
+		harness, err := c.boxHarness(ctx, c.Box)
+		return err == nil && (harness == contract.HarnessPig || harness == contract.HarnessAgy)
 	case tools.OwnerLocalAccess:
 		return owner(c) && !c.Web
 	}
@@ -885,7 +896,7 @@ func call[Req, Resp any](mux *http.ServeMux, m contract.Method, c Caller, fn fun
 			writeError(w, &contract.Error{Code: contract.ErrForbidden, Message: string(m) + " is the owner's. The room's root can run it with the owner CLI on the engine host (skill dyna-admin); ask your parent."})
 			return
 		}
-		if !allows(rule.Access, c) || rule.Scope != "" && !hasScope(c, rule.Scope) {
+		if !allows(r.Context(), rule.Access, c) || rule.Scope != "" && !hasScope(c, rule.Scope) {
 			writeError(w, forbidden())
 			return
 		}

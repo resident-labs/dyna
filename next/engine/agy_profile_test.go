@@ -193,12 +193,18 @@ func TestAgyProfileShownInContext(t *testing.T) {
 func TestBoxHelloCarriesTheHarness(t *testing.T) {
 	s, room, worker, owner := agySetup(t)
 	ctx := t.Context()
-	pig, problem := s.BoxHello(ctx, boxCaller(worker), contract.BoxHelloRequest{})
-	if problem != nil {
-		t.Fatal(problem)
-	}
-	if pig.Harness != contract.HarnessPig || pig.Agy != nil {
-		t.Fatalf("pig hello: %q %v", pig.Harness, pig.Agy)
+	// Both an old agent and one advertising compute support can be assigned an in-box harness.
+	for _, req := range []contract.BoxHelloRequest{{}, {ComputeOnly: true, Conversations: true, Workspace: "workspace"}} {
+		pig, problem := s.BoxHello(ctx, boxCaller(worker), req)
+		if problem != nil {
+			t.Fatal(problem)
+		}
+		if pig.ComputeOnly || pig.Harness != contract.HarnessPig || pig.Agy != nil {
+			t.Fatalf("pig hello: %q %v", pig.Harness, pig.Agy)
+		}
+		if got, err := s.BoxHarness(ctx, pig.Box); err != nil || got != pig.Harness {
+			t.Fatalf("box assignment after %+v: %q, %v", req, got, err)
+		}
 	}
 	started, e := s.SessionStart(ctx, owner, contract.SessionStartRequest{Room: room, Name: "gemini", Profile: "gem"})
 	if e != nil {
