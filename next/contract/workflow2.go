@@ -302,17 +302,20 @@ func (Workflow2Items) isBoxMessageBody()              {}
 // Workflow2NodeStartRequest looks a node up and records its start. Detail is the prompt or command. Queued records a node the
 // box has no agent slot for yet; the box asks again without it when the node starts.
 type Workflow2NodeStartRequest struct {
-	Run     WorkflowRunID     `json:"run"`
-	Key     string            `json:"key"`
-	Kind    Workflow2NodeKind `json:"kind"`
-	Label   string            `json:"label"`
-	Phase   string            `json:"phase,omitempty"`
-	Lane    string            `json:"lane,omitempty"`
-	Item    WorkflowItemID    `json:"item,omitempty"`
-	Name    string            `json:"name,omitempty"`
-	Profile ProfileName       `json:"profile,omitempty"`
-	Detail  string            `json:"detail"`
-	Queued  bool              `json:"queued,omitempty"`
+	Cwd      string            `json:"cwd,omitempty"`
+	Worktree bool              `json:"worktree,omitempty"`
+	ReadOnly bool              `json:"readOnly,omitempty"`
+	Run      WorkflowRunID     `json:"run"`
+	Key      string            `json:"key"`
+	Kind     Workflow2NodeKind `json:"kind"`
+	Label    string            `json:"label"`
+	Phase    string            `json:"phase,omitempty"`
+	Lane     string            `json:"lane,omitempty"`
+	Item     WorkflowItemID    `json:"item,omitempty"`
+	Name     string            `json:"name,omitempty"`
+	Profile  ProfileName       `json:"profile,omitempty"`
+	Detail   string            `json:"detail"`
+	Queued   bool              `json:"queued,omitempty"`
 }
 
 // Workflow2NodeStartResponse carries a done agent node's saved result. An empty State means run it now (or join the agent the

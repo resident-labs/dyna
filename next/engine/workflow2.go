@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -673,8 +674,28 @@ func (s *Service) Workflow2NodeStart(ctx context.Context, caller contract.Princi
 	if req.Key == "" || len(req.Key) > workflow2KeyBytes || len(req.Label) > workflow2KeyBytes || len(req.Phase) > workflow2KeyBytes || len(req.Lane) > workflow2KeyBytes || len(req.Name) > workflow2KeyBytes {
 		return response, invalid("key is required, and key, label, phase, lane and name are at most 256 bytes")
 	}
-	if req.Kind == contract.Workflow2Agent && !slices.Contains(run.Profiles, req.Profile) {
-		return response, invalid("profile " + string(req.Profile) + " is not in the run's meta.profiles")
+	if req.Kind == contract.Workflow2Agent {
+		if !slices.Contains(run.Profiles, req.Profile) {
+			return response, invalid("profile " + string(req.Profile) + " is not in the run's meta.profiles")
+		}
+		session, problem := s.callerSession(ctx, caller)
+		if problem != nil {
+			return response, problem
+		}
+		switch {
+		case req.Worktree:
+			if len(req.Key) < 12 || strings.Trim(req.Key, "0123456789abcdef") != "" {
+				return response, invalid("invalid worktree key")
+			}
+			req.Cwd = filepath.Join("/box/work/.runs", string(run.ID), req.Key[:12])
+		case !filepath.IsAbs(req.Cwd):
+			req.Cwd = filepath.Join("/box/work", string(session.Repo), req.Cwd)
+		default:
+			req.Cwd = filepath.Clean(req.Cwd)
+		}
+		if !strings.HasPrefix(req.Cwd, "/box/") && !strings.HasPrefix(req.Cwd, "/tmp/") && req.Cwd != "/tmp" && req.Cwd != "/box" {
+			return response, invalid("agent cwd must be in /box or /tmp")
+		}
 	}
 	agent, err := id("agent_", s.now())
 	if err != nil {

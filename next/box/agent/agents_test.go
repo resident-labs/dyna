@@ -20,13 +20,20 @@ import (
 )
 
 type agentRecorder struct {
-	mu      sync.Mutex
-	started []contract.AgentStartedRequest
-	ended   chan contract.AgentEndedRequest
+	mu         sync.Mutex
+	generation int
+	started    []contract.AgentStartedRequest
+	ended      chan contract.AgentEndedRequest
 }
 
 func newAgentRecorder() *agentRecorder {
 	return &agentRecorder{ended: make(chan contract.AgentEndedRequest, 8)}
+}
+
+func (r *agentRecorder) AgentDispatch(_ context.Context, req contract.AgentDispatchRequest) (contract.AgentDispatchResponse, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return contract.AgentDispatchResponse{Conversation: contract.ConversationStart{Generation: fmt.Sprintf("%020d", r.generation+1)}, Profile: req.Turn.Profile}, nil
 }
 
 func (r *agentRecorder) AgentStarted(_ context.Context, req contract.AgentStartedRequest) error {
@@ -37,6 +44,11 @@ func (r *agentRecorder) AgentStarted(_ context.Context, req contract.AgentStarte
 }
 
 func (r *agentRecorder) AgentEnded(_ context.Context, req contract.AgentEndedRequest) error {
+	if req.Abandoned {
+		r.mu.Lock()
+		r.generation++
+		r.mu.Unlock()
+	}
 	r.ended <- req
 	return nil
 }

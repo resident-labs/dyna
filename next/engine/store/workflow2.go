@@ -469,6 +469,11 @@ func (s *Store) StartWorkflow2Node(ctx context.Context, run Workflow2Run, req co
 					return err
 				}
 			}
+			// A retried registration can fill in a pre-migration attempt but cannot
+			// widen the original grant, even when a queued node takes its slot.
+			if _, err := tx.ExecContext(ctx, "INSERT INTO agent_grants(agent,dir,read_only) VALUES(?,?,?) ON CONFLICT(agent) DO NOTHING", agent, req.Cwd, req.ReadOnly); err != nil {
+				return err
+			}
 			response.Agent = agent
 			// A node the box restarts gets again what its parent sent it while it ran, which its new turn has not seen.
 			if response.Restarted && !req.Queued {

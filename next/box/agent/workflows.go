@@ -527,7 +527,7 @@ func (r *workflowRun) agentCall(vm context.Context, exe *execution2, call script
 	key := exe.key(contract.Workflow2Agent, call.Payload, call.Opts, profile.Name, call.Item)
 	return r.node(vm, key, label, opts.Name, true, func(ctx context.Context, own *runningNode) scriptReply {
 		run := exe.workflow
-		start := contract.Workflow2NodeStartRequest{Run: run.Run, Key: key, Kind: contract.Workflow2Agent, Label: label, Phase: call.Phase, Lane: call.Lane, Item: contract.WorkflowItemID(call.Item), Name: opts.Name, Profile: profile.Name, Detail: truncateBytes(prompt, detailBytes), Queued: !r.w.config.Agents.SlotFree(profile)}
+		start := contract.Workflow2NodeStartRequest{Run: run.Run, Key: key, Kind: contract.Workflow2Agent, Label: label, Phase: call.Phase, Lane: call.Lane, Item: contract.WorkflowItemID(call.Item), Name: opts.Name, Profile: profile.Name, Cwd: opts.Cwd, Worktree: worktree, ReadOnly: opts.ReadOnly, Detail: truncateBytes(prompt, detailBytes), Queued: !r.w.config.Agents.SlotFree(profile)}
 		started, err := r.w.config.Engine.Workflow2NodeStart(ctx, start)
 		if err != nil {
 			return scriptReply{Error: err.Error(), Label: label}
@@ -569,7 +569,7 @@ func (r *workflowRun) runAgent(ctx context.Context, own *runningNode, run contra
 	fail := func(reason string) scriptReply { return scriptReply{Error: reason, Label: label} }
 	dir := r.w.config.Workdir
 	if opts.Cwd != "" {
-		dir = opts.Cwd
+		dir = filepath.Clean(opts.Cwd)
 		if !filepath.IsAbs(dir) {
 			dir = filepath.Join(r.w.config.Workdir, dir)
 		}
@@ -618,7 +618,7 @@ func (r *workflowRun) runAgent(ctx context.Context, own *runningNode, run contra
 	var notes []string
 	if started.Restarted {
 		if opts.Name != "" {
-			notes = append(notes, "Your box restarted while you worked on this; your conversation is as it was. Carry on from where it ends.")
+			notes = append(notes, "Your box restarted while you worked on this. Check what survived before continuing; do not repeat completed work.")
 		} else {
 			notes = append(notes, "An earlier attempt at this task was cut off when the box restarted; files it changed may still be there.")
 		}
