@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,12 +18,22 @@ type inventoryRunner struct {
 	cutover string
 	seen    string
 	state   int
+	during  func()
 }
 
 func (r *inventoryRunner) Run(_ context.Context, in []byte, args ...string) ([]byte, error) {
 	cmd := args[len(args)-1]
+	if slices.Contains(args, "-O") {
+		return nil, nil
+	}
+	if strings.Contains(cmd, "/etc/machine-id") {
+		return []byte("0123456789abcdef0123456789abcdefDYNA-END 00000000000000000032 000\n"), nil
+	}
 	if !strings.Contains(cmd, "dyna-agy-inventory") || !strings.Contains(cmd, r.cutover) {
 		return nil, fmt.Errorf("unexpected command")
+	}
+	if r.during != nil {
+		r.during()
 	}
 	r.seen = string(in)
 	body := "complete " + r.cutover + "\n"
@@ -61,14 +72,47 @@ func TestVerifyAgyRetirementCoversEveryOpenRegistration(t *testing.T) {
 		t.Fatal("verified without a hold")
 	}
 	probe := &inventoryRunner{}
-	h, err := podman.New("host", t.TempDir(), "host", probe, "/data")
-	if err != nil {
-		t.Fatal(err)
+	for _, r := range snapshot.Open() {
+		h, err := podman.New(r.SSH, t.TempDir(), string(r.Host), probe, "/data")
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Have the scripted master ready before read-only preflight.
+		if _, err := h.MachineID(ctx); err != nil {
+			t.Fatal(err)
+		}
+		b.hosts[r.Host] = h
 	}
-	b.hosts["a"], b.hosts["b"] = h, h
-	hold, err := s.BeginAgyCutover(ctx, func(ctx context.Context, snapshot store.HostRegistrationSnapshot) ([]store.AgyHostEvidence, error) {
+	inspect := func(ctx context.Context, snapshot store.HostRegistrationSnapshot) ([]store.AgyHostEvidence, error) {
 		return b.Verify(ctx, "", snapshot)
-	}, time.Now())
+	}
+	refuse := func() {
+		t.Helper()
+		if _, err := s.BeginAgyCutover(ctx, inspect, time.Now()); err == nil {
+			t.Fatal("began cutover with an unverified registration")
+		}
+		if _, begun, err := s.AgyCutover(ctx); err != nil || begun {
+			t.Fatal("preflight changed dispatch", err)
+		}
+	}
+	a := b.hosts["a"]
+	b.hosts["a"] = b.hosts["b"]
+	refuse() // stale cached route
+	b.hosts["a"] = a
+	calls := 0
+	probe.during = func() {
+		calls++
+		if calls == 2 {
+			delete(b.hosts, "a")
+		}
+	}
+	refuse() // The first driver left while inspecting the second.
+	probe.during = nil
+	b.hosts["a"] = a
+	probe.state = 35
+	refuse() // retained state
+	probe.state = 0
+	hold, err := s.BeginAgyCutover(ctx, inspect, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,6 +123,11 @@ func TestVerifyAgyRetirementCoversEveryOpenRegistration(t *testing.T) {
 		t.Fatal("verified a different cutover")
 	}
 	probe.cutover = hold.ID
+	probe.during = func() {
+		if err := s.RemoveHost(ctx, "a"); err == nil {
+			t.Fatal("removed host during inspection")
+		}
+	}
 	got, err := b.Verify(ctx, hold.ID, snapshot)
 	if err != nil || len(got) != 2 || got[0].Host != "a" || got[0].Registration != 1 || !got[0].Verified || !got[1].Verified || !strings.HasSuffix(probe.seen, "\nbox_1\n") {
 		t.Fatal(got, err, probe.seen)

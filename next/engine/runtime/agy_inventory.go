@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/box/podman"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine/store"
@@ -28,40 +27,48 @@ func (b *Boxes) Verify(ctx context.Context, cutover string, snapshot store.HostR
 	if err != nil {
 		return nil, err
 	}
-	hosts, err := b.Store.Hosts(ctx)
-	if err != nil {
-		return nil, err
+	type binding struct {
+		host       *podman.Host
+		generation uint64
 	}
-	registered := make(map[contract.HostName]box.HostState)
-	for _, h := range hosts {
-		registered[h.Name] = h.State
-	}
-	var evidence []store.AgyHostEvidence
-	for _, registration := range snapshot.Open() {
+	open := snapshot.Open()
+	bindings := make([]binding, len(open))
+	evidence := make([]store.AgyHostEvidence, len(open))
+	for i, registration := range open {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		name := registration.Host
-		e := store.AgyHostEvidence{Registration: registration.ID, Host: name}
-		switch registered[name] {
-		case box.HostReady, box.HostDraining:
-			host, err := b.host(ctx, name)
-			if err != nil {
-				e.Detail = "host connection unavailable"
-				break
-			}
-			probe, cancel := context.WithTimeout(ctx, time.Minute)
-			e.Detail, err = host.VerifyAgyRetired(probe, cutover, inventory[name])
-			cancel()
-			if err != nil {
-				e.Detail = err.Error()
-			} else {
-				e.Verified = true
-			}
-		default:
-			e.Detail = "historical host missing, removed or unavailable"
+		e := &evidence[i]
+		e.Registration, e.Host = registration.ID, name
+		history, found := inventory[registration.ID]
+		// b.host can start a heartbeat and recover a lost route. A read-only
+		// inspection must not do either, or follow a replacement by name.
+		b.mu.Lock()
+		host := b.hosts[name]
+		b.mu.Unlock()
+		if !found || host == nil {
+			e.Detail = "registered host is unavailable"
+			continue
 		}
-		evidence = append(evidence, e)
+		bindings[i] = binding{host, host.Generation()}
+		probe, cancel := context.WithTimeout(ctx, time.Minute)
+		e.Detail, err = host.VerifyAgyRetired(probe, registration.SSH, cutover, history)
+		cancel()
+		if err != nil {
+			e.Detail = err.Error()
+		} else {
+			e.Verified = true
+		}
+	}
+	// A master may have changed while a later host was being inspected.
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for i, binding := range bindings {
+		e := &evidence[i]
+		if e.Verified && (b.hosts[e.Host] != binding.host || binding.host.Generation() != binding.generation) {
+			e.Verified, e.Detail = false, "host connection changed during inventory"
+		}
 	}
 	return evidence, nil
 }
