@@ -54,17 +54,43 @@ type told struct {
 // instructions and no runtime info (adapter.ts:10875-10899), and counts what the turn's earlier prompts offered as seen, so
 // overlapping prompts do not repeat it. It returns what to mark as told once the prompt has been answered (adapter.ts:10185-10225).
 func (h *Harness) promptBlocks(t *turn, inputs []contract.TurnInput, p *process, steer bool) (blocks []map[string]any, update map[string]any, commit func(bool), carried bool, err error) {
-	// The attachments are read first, so that nothing is offered until the prompt can be built.
-	var attachments []map[string]any
-	var total int64
+	// Read outside the lock: an aborted turn must be able to cancel a pending
+	// compute read. A failed read offers no context and consumes no handoff.
+	slash := slashCommand.MatchString(inputs[0].Text)
+	var paths []string
+	if !slash {
+		paths = append(paths, h.cfg.ProjectFiles...)
+	}
+	var attachments []attachment
 	for _, input := range inputs {
-		attached, err := attachmentBlocks(input.Files, p, &total)
+		for _, file := range input.Files {
+			a, err := nativeAttachment(file, p)
+			if err != nil {
+				return nil, nil, nil, false, err
+			}
+			if a.path != "" {
+				paths = append(paths, file.Path)
+				attachments = append(attachments, a)
+			}
+		}
+	}
+	var files map[string][]byte
+	if len(paths) != 0 {
+		if h.cfg.ReadFiles == nil {
+			return nil, nil, nil, false, errors.New("agy has no compute file reader")
+		}
+		files, err = h.cfg.ReadFiles(t.readCtx, t.id, paths)
 		if err != nil {
 			return nil, nil, nil, false, err
 		}
-		attachments = append(attachments, attached...)
+		if err := t.readCtx.Err(); err != nil {
+			return nil, nil, nil, false, err
+		}
 	}
-	slash := slashCommand.MatchString(inputs[0].Text)
+	attached, err := attachmentBlocks(attachments, files)
+	if err != nil {
+		return nil, nil, nil, false, err
+	}
 	// What the prompt offers is read, built and recorded as offered in one scope, so a prompt built meanwhile sees it and neither
 	// overwrites the other's state (T3 does this in one step of the turn's run, adapter.ts:10867-10899).
 	h.mu.Lock()
@@ -81,7 +107,7 @@ func (h *Harness) promptBlocks(t *turn, inputs []contract.TurnInput, p *process,
 	if !slash {
 		var changes []string
 		current := map[string]bool{}
-		for _, s := range h.current() {
+		for _, s := range h.current(files) {
 			key := string(s.Key)
 			current[key] = true
 			told, held := state.context[key]
@@ -135,7 +161,7 @@ func (h *Harness) promptBlocks(t *turn, inputs []contract.TurnInput, p *process,
 		}
 		blocks = append(blocks, map[string]any{"type": "text", "text": text})
 	}
-	blocks = append(blocks, attachments...)
+	blocks = append(blocks, attached...)
 	if !slash && !steer {
 		model := h.cfg.Model
 		info := "<runtime_info>In case you're asked: you are running in Dyna through the agy harness, as " + model.ID

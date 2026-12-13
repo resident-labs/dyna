@@ -40,6 +40,8 @@ type call struct {
 
 // turn is what a turn's updates build up while it runs. Every field is guarded by Harness.mu.
 type turn struct {
+	readCtx    context.Context // Start through Abort/end of turn, including steers
+	stopReads  context.CancelFunc
 	id         contract.TurnID
 	open       int // prompts sent and not answered
 	closing    bool
@@ -120,6 +122,8 @@ func (h *Harness) Start(ctx context.Context, id contract.TurnID, inputs []contra
 		id: id, lastUpdate: time.Now(), calls: map[string]*call{}, idled: map[string]bool{}, queued: make(chan struct{}), finished: make(chan struct{}), idle: make(chan struct{}),
 		wake: make(chan struct{}, 1), activity: func(contract.TurnID, contract.ActivityKind, string) {}, toolFinish: h.Finished,
 	}
+	t.readCtx, t.stopReads = context.WithCancel(ctx)
+	defer t.stopReads()
 	if h.Activity != nil {
 		t.activity = h.Activity
 	}
@@ -385,6 +389,7 @@ func (h *Harness) cancel(ctx context.Context, t *turn) error {
 	h.mu.Lock()
 	p, sid := h.p, h.sessionID
 	t.aborted = true
+	t.stopReads()
 	written := t.lastSteer
 	if written == nil {
 		written = t.queued
