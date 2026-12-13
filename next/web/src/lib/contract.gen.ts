@@ -198,7 +198,7 @@ export type PostSearchResponse = { names: Record<SessionID, string> | null; post
 export type EventsListRequest = { receiptSeqs?: Array<number> | null; event?: EventID; room: RoomID; afterSeq: number; beforeSeq?: number; limit: number; types?: Array<EventType> | null; home?: Conversation | null; };
 export type PostReceipt = { closed?: boolean; session: SessionID; name: string; state: string; batchDeadline?: string | null; };
 export type EventsListResponse = { receipts?: Record<number, Array<PostReceipt> | null> | null; events: Array<Event> | null; names: Record<SessionID, string> | null; next: number; };
-export type BoxHelloRequest = { waitForChannel?: boolean; canHandoff?: boolean; launchGen?: number; };
+export type BoxHelloRequest = { workspace?: string; conversations?: boolean; waitForChannel?: boolean; canHandoff?: boolean; launchGen?: number; };
 export type ModelProvider = "anthropic" | "openai" | "google";
 export type Harness = "pig" | "agy";
 export type BoxAgy = { binary: string; geminiDir: string; exit?: string; };
@@ -238,7 +238,8 @@ export type ShellJobRunningRequest = { description?: string; job: ShellJobID; ra
 export type ShellJobRunningResponse = { };
 export type TurnInput = { delivery: DeliverySeq; surface: Surface; reply: ReplyChannel; workflowStep?: string; text: string; files?: Array<TurnFile> | null; };
 export type TurnFile = { path: string; sha256: string; bytes: number; };
-export type TurnStart = { sections: Array<ContextSection> | null; turn: TurnID; inputs: Array<TurnInput> | null; model: ModelChoice; modelInstructions?: string; compactTokens?: number; textOnlyModels?: Array<TextOnlyModel> | null; fresh?: boolean; };
+export type ConversationStart = { generation: string; recovery?: string; summary?: string; };
+export type TurnStart = { conversation?: ConversationStart | null; sections: Array<ContextSection> | null; turn: TurnID; inputs: Array<TurnInput> | null; model: ModelChoice; modelInstructions?: string; compactTokens?: number; textOnlyModels?: Array<TextOnlyModel> | null; fresh?: boolean; };
 export type TurnQueue = "steer" | "follow_up";
 export type TurnSteer = { input: TurnInput; queue: TurnQueue; interrupt?: Interrupt | null; };
 export type TurnStop = { turn: TurnID; reason: string; };
@@ -263,6 +264,9 @@ export type ComputerChangedResponse = { };
 export type SaveDiff = { name: string; };
 export type DiffSavedRequest = { file?: string; commits: number; files: number; capped?: boolean; failed?: Array<string> | null; stale?: Array<string> | null; error?: string; };
 export type DiffSavedResponse = { };
+export type HandoffAsk = { generation: string; request: string; };
+export type HandoffResultRequest = { generation: string; request: string; summary?: string; };
+export type HandoffResultResponse = { };
 export type Compact = { turn: TurnID; overTokens: number; };
 export type BoxCompactedRequest = { turn: TurnID; compacted?: boolean; error?: string; tokensBefore?: number; tokensAfter?: number; usage: Usage; };
 export type BoxCompactedResponse = { };
@@ -930,6 +934,7 @@ export type BoxMessageBody =
   | { type: "agent.turn"; body: AgentTurn }
   | { type: "box.stats.ask"; body: BoxStatsAsk }
   | { type: "compact"; body: Compact }
+  | { type: "handoff.ask"; body: HandoffAsk }
   | { type: "save_diff"; body: SaveDiff }
   | { type: "shell.watch.start"; body: ShellWatchStart }
   | { type: "shell.watch.stop"; body: ShellWatchStop }

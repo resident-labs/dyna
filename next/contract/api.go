@@ -807,6 +807,10 @@ type EventsListResponse struct {
 // WaitForChannel keeps startup visible until the agent has initialized its harness.
 // Older agents omit it and retain the ready-on-hello handshake.
 type BoxHelloRequest struct {
+	// Workspace identifies one running compute process. Its job handles and in-flight tools do not survive a restart.
+	Workspace string `json:"workspace,omitempty"`
+	// Conversations means the agent binds a generation before checking the input ledger.
+	Conversations  bool `json:"conversations,omitempty"`
 	WaitForChannel bool `json:"waitForChannel,omitempty"`
 	// CanHandoff says the box starts a new native conversation from a handoff of the session's earlier files when the hello carries
 	// one. Until a box says so, the engine neither switches its session between pig and agy nor moves it between agy accounts.
@@ -1266,12 +1270,23 @@ type TurnFile struct {
 	SHA256 string `json:"sha256"`
 	Bytes  int64  `json:"bytes"`
 }
+
+// ConversationStart identifies the engine-owned generation, never a provider's native
+// session ID. Open this generation before checking any input's delivery ledger. A
+// replay carries the same generation; recovery is context, not a new input.
+type ConversationStart struct {
+	Generation string `json:"generation"`
+	Recovery   string `json:"recovery,omitempty"`
+	Summary    string `json:"summary,omitempty"`
+}
+
 type TurnStart struct {
-	Sections          []ContextSection `json:"sections"`
-	Turn              TurnID           `json:"turn"`
-	Inputs            []TurnInput      `json:"inputs"`
-	Model             ModelChoice      `json:"model"` // the session profile's model when the turn was dispatched
-	ModelInstructions string           `json:"modelInstructions,omitempty"`
+	Conversation      *ConversationStart `json:"conversation,omitempty"`
+	Sections          []ContextSection   `json:"sections"`
+	Turn              TurnID             `json:"turn"`
+	Inputs            []TurnInput        `json:"inputs"`
+	Model             ModelChoice        `json:"model"` // the session profile's model when the turn was dispatched
+	ModelInstructions string             `json:"modelInstructions,omitempty"`
 	// CompactTokens is the profile's compaction trigger, which applies with Model. 0: Pi's default.
 	CompactTokens int `json:"compactTokens,omitempty"`
 	// TextOnlyModels is the list box.hello gave, as it is now: a profile made since the box started can name a model the
@@ -1422,6 +1437,24 @@ func (saved *DiffSavedRequest) CloseNotice(session string) string {
 	}
 	return text
 }
+
+// HandoffAsk requests a private, tool-free summary from an idle conversation.
+// A request belongs to this generation only and must never be retried.
+type HandoffAsk struct {
+	Generation string `json:"generation"`
+	Request    string `json:"request"`
+}
+
+func (HandoffAsk) BoxMessageType() BoxMessageType { return "handoff.ask" }
+func (HandoffAsk) isBoxMessageBody()              {}
+
+// HandoffResultRequest returns an empty Summary when no safe summary is available.
+type HandoffResultRequest struct {
+	Generation string `json:"generation"`
+	Request    string `json:"request"`
+	Summary    string `json:"summary,omitempty"`
+}
+type HandoffResultResponse struct{}
 
 // Compact asks a quiet box to compact before it stops, if its context is over OverTokens. Turn is the session's last
 // turn: it names the quiet period, and comes back in BoxCompactedRequest.

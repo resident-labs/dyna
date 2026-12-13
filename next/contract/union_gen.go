@@ -724,6 +724,13 @@ func (m *BoxMessage) UnmarshalJSON(data []byte) error {
 		}
 		m.Body = v
 		return nil
+	case "handoff.ask":
+		var v HandoffAsk
+		if err := json.Unmarshal(w.Body, &v); err != nil {
+			return err
+		}
+		m.Body = v
+		return nil
 	case "save_diff":
 		var v SaveDiff
 		if err := json.Unmarshal(w.Body, &v); err != nil {
@@ -806,7 +813,7 @@ func (m *BoxMessage) UnmarshalJSON(data []byte) error {
 	}
 }
 
-var boxMessageTypes = []BoxMessageType{"agent.stop", "agent.turn", "box.stats.ask", "compact", "save_diff", "shell.watch.start", "shell.watch.stop", "turn.start", "turn.steer", "turn.stop", "workflow.items", "workflow.start", "workflow.steer", "workflow.stop", "workflow1.reload"}
+var boxMessageTypes = []BoxMessageType{"agent.stop", "agent.turn", "box.stats.ask", "compact", "handoff.ask", "save_diff", "shell.watch.start", "shell.watch.stop", "turn.start", "turn.steer", "turn.stop", "workflow.items", "workflow.start", "workflow.steer", "workflow.stop", "workflow1.reload"}
 
 var eventDocs = map[EventType]string{"account.failed": "tells room roots that an account needs the owner, once until it serves again",
 	"account.quota_low":       "",
