@@ -502,6 +502,7 @@ func (a *API) handler(c Caller) http.Handler {
 	call(mux, contract.MethodShellOutput, c, a.service.ShellOutput)
 	call(mux, contract.MethodBoxStats, c, a.service.BoxStats)
 	call(mux, contract.MethodBoxStatsReport, c, a.service.BoxStatsReport)
+	call(mux, contract.MethodComputeAnswer, c, a.service.ComputeAnswer)
 	mux.HandleFunc("GET /v1/shell/watch", func(w http.ResponseWriter, r *http.Request) {
 		c := requestCaller(r.Context(), c)
 		w.Header().Set("Cache-Control", "no-store")
@@ -889,9 +890,13 @@ func call[Req, Resp any](mux *http.ServeMux, m contract.Method, c Caller, fn fun
 			return
 		}
 		var limit int64 = 4 << 20
-		if m == contract.MethodWorkflowStepEnd {
+		switch m {
+		case contract.MethodWorkflowStepEnd:
 			// A failed worker's raw text is capped at 1 MiB before JSON can expand it to 6 MiB with escapes.
 			limit = 8 << 20
+		case contract.MethodComputeAnswer:
+			// The files a prompt shows come to 52 MiB at most, which base64 makes 70.
+			limit = 80 << 20
 		}
 		req, problem := decodeBody[Req](w, r, limit)
 		if problem != nil {
