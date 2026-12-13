@@ -7,19 +7,21 @@
   import StatusPill from "./StatusPill.svelte";
   import { endCause, failed, jobGroups, jobTime, jobTitle } from "../jobs.ts";
   import { ShellWatches, type ShellJob } from "../shell.ts";
-  // The room header's Jobs tool (dock design C). Its slot never moves; only its counts change: the running jobs as a
-  // muted count. A failed job shows in the list, not on the button, since the owner has nothing to do about it. A click opens a popover under
-  // it, or a sheet on a phone, with the jobs grouped by session; a job opens as a dock tab (onopen), or on a phone as
-  // a full-height sheet. The lists watch each session's jobs only while they are open and the page is visible.
+  import type { RoomStore } from "../room.svelte.ts";
+  // Show only this conversation's jobs, but let a sidebar shortcut reach any ready box.
   type JobSession = { id: string; name: string; root: boolean; running: number };
-  let { sessions, allSessions, phone, onopen }: {
-    sessions: JobSession[]; allSessions: JobSession[]; phone: boolean;
+  let { store, session, phone, onopen }: {
+    store: RoomStore; session?: string; phone: boolean;
     onopen: (session: JobSession, job: ShellJob) => void;
   } = $props();
 
+  let allSessions = $derived([...store.sessions.values()].filter(item => store.hadJobs.has(item.session) && store.boxes.get(item.session) === "ready")
+    .map(item => ({ id: item.session, name: item.name, root: !item.parent, running: store.shellJobs.get(item.session) ?? 0 })));
+  let sessions = $derived(session ? allSessions.filter(item => item.id === session) : allSessions);
   let open = $state(false);
   let only: string | undefined = $state();
   let shown: { session: JobSession; job: string } | undefined = $state();
+  let output: JobOutput | undefined = $state();
   let button: HTMLButtonElement | undefined = $state();
   let opener: HTMLElement | undefined;
   let list: HTMLElement | undefined = $state();
@@ -40,12 +42,15 @@
   let counts = $derived([listedRunning && `${listedRunning} running`, listedFailed && `${listedFailed} failed`].filter(Boolean).join(" · "));
   const older = new SvelteSet<string>();
 
-  // A session row, About's Jobs row or a work row's jobs open the list on that session's jobs.
+  // The sidebar and feed work rows jump straight to a session's jobs.
   export async function show(session?: string) {
     opener = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
     only = session;
     shown = undefined;
     open = true;
+    await focusList();
+  }
+  async function focusList() {
     await tick();
     (list?.querySelector<HTMLElement>("button.job") ?? list)?.focus();
   }
@@ -55,14 +60,15 @@
     await tick();
     (opener?.isConnected ? opener : button)?.focus();
   }
-  function pick(session: JobSession, job: ShellJob) {
-    if (phone) { shown = { session, job: job.job }; return; }
+  async function pick(session: JobSession, job: ShellJob) {
+    if (phone) { shown = { session, job: job.job }; await tick(); output?.focus(); return; }
     open = false;
     onopen(session, job);
   }
+  function back() { shown = undefined; void focusList(); }
   // Up and Down move between the rows, Escape closes and returns to the button.
   function keys(event: KeyboardEvent) {
-    if (event.key === "Escape") { event.stopPropagation(); void (shown ? (shown = undefined) : close()); return; }
+    if (event.key === "Escape") { event.stopPropagation(); void (shown ? back() : close()); return; }
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp" || !list) return;
     event.preventDefault();
     const rows = Array.from(list.querySelectorAll<HTMLElement>("button.job, button.older"));
@@ -82,17 +88,18 @@
 {/snippet}
 
 <svelte:document onvisibilitychange={() => { visible = document.visibilityState === "visible"; }}
+  onfocusin={event => { if (open && event.target instanceof Node && !root?.contains(event.target)) open = false; }}
   onpointerdown={event => { if (open && !phone && event.target instanceof Node && !root?.contains(event.target)) open = false; }} />
 <span class="jobs" bind:this={root}>
-  <button type="button" class="open" class:live={running > 0} class:phone bind:this={button} aria-haspopup="dialog" aria-expanded={open}
+  <button type="button" class="work-action" class:live={running > 0} bind:this={button} aria-haspopup="dialog" aria-expanded={open}
     aria-label={`Jobs, ${summary}`} title={summary} onclick={() => { if (open) void close(); else void show(); }}>
-    <Icon name="briefcase" />{#if !phone && running}<span class="n">{running}</span>{/if}</button>
+    <Icon name="briefcase" /><span class="caption">Jobs</span>{#if running}<span class="n">{running}</span>{/if}</button>
   {#if open}
     {#if phone}<button type="button" class="scrim" tabindex="-1" aria-label="Close the jobs" onclick={() => void close()}></button>{/if}
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions (the arrow keys and Escape act on the whole list) -->
     <div class="pop" class:sheet={phone} class:full={shown} role="dialog" tabindex="-1" aria-label="Jobs" onkeydown={keys}>
       {#if shown}{@const session = shown.session}{@const job = watches.jobs.get(session.id)?.get(shown.job)}
-        <JobOutput {session} {job} label={job ? jobTitle(job) : "Job"} onback={() => { shown = undefined; }} />
+        <JobOutput bind:this={output} {session} {job} label={job ? jobTitle(job) : "Job"} onback={back} />
       {:else}
         {#if phone}<span class="grab"></span>{/if}
         <div class="head"><strong>Jobs</strong>{#if counts}<span class="counts">{counts}</span>{/if}<span class="space"></span>
@@ -114,13 +121,8 @@
 </span>
 
 <style>
-  .jobs { position: relative; margin-left: auto; display: flex; }
-  .open { all: unset; display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 7px; border-radius: 6px; color: var(--muted);
-    font-size: 13px; font-weight: 500; cursor: pointer; }
-  .open.live { color: var(--text); }
-  .open:hover, .open[aria-expanded="true"] { background: var(--selected); color: var(--text); }
-  .open:focus-visible { outline: 2px solid var(--focus); outline-offset: 0; }
-  .open.phone { justify-content: center; width: 44px; height: 44px; padding: 0; }
+  .jobs { display: flex; flex: none; }
+  .pop:not(.sheet) { top: auto; bottom: calc(100% + 4px); right: 6px; width: min(460px, 100% - 12px); }
   .n { font-variant-numeric: tabular-nums; }
   .sheet.full { top: 0; max-height: none; border: 0; border-radius: 0; padding-top: env(safe-area-inset-top); }
   .scrim { all: unset; position: fixed; inset: 0; z-index: 5; background: var(--scrim); }

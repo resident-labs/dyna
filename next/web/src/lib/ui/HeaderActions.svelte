@@ -3,27 +3,21 @@
   import { requestsFor } from "../request-groups.ts";
   import type { Attention } from "../attention.svelte.ts";
   import type { RoomStore } from "../room.svelte.ts";
-  import type { ShellJob } from "../shell.ts";
   import { confirmClear } from "../session-confirms.ts";
   import Avatar from "./Avatar.svelte";
   import Icon from "./Icon.svelte";
-  import JobsTool from "./JobsTool.svelte";
   import RoomMenu from "./RoomMenu.svelte";
   import StatusPill from "./StatusPill.svelte";
 
-  type JobSession = { id: string; name: string; root: boolean; running: number };
   let { store, session, attention, closed, phone, paused, panelShown, requestsOpen,
-    jobsTool = $bindable(), roomMenu = $bindable(), requestsButton = $bindable(), toggle = $bindable(),
-    onopen, onpause, oninstructions, onrequests, onpanel, onterminal, oncomputer }: {
+    roomMenu = $bindable(), requestsButton = $bindable(), toggle = $bindable(),
+    onpause, oninstructions, onrequests, onpanel, oncomputer }: {
     store: RoomStore; session?: string; attention: Attention; closed: boolean;
     phone: boolean; paused: boolean; panelShown: boolean; requestsOpen: boolean;
-    jobsTool?: JobsTool; roomMenu?: RoomMenu; requestsButton?: HTMLButtonElement; toggle?: HTMLButtonElement;
-    onopen: (session: JobSession, job: ShellJob) => void; onpause: () => void; oninstructions: () => void;
-    onrequests: () => void; onpanel: (tapped: boolean) => void; onterminal?: () => void; oncomputer?: () => void;
+    roomMenu?: RoomMenu; requestsButton?: HTMLButtonElement; toggle?: HTMLButtonElement;
+    onpause: () => void; oninstructions: () => void;
+    onrequests: () => void; onpanel: (tapped: boolean) => void; oncomputer?: () => void;
   } = $props();
-  let allSessions = $derived([...store.sessions.values()].filter(item => store.hadJobs.has(item.session) && store.boxes.get(item.session) === "ready")
-    .map(item => ({ id: item.session, name: item.name, root: !item.parent, running: store.shellJobs.get(item.session) ?? 0 })));
-  let sessions = $derived(session ? allSessions.filter(item => item.id === session) : allSessions);
   let waiting = $derived(session ? requestsFor(store.requests.values(), session).filter(needsOwner).length + store.pendingQuestions(session).length : store.waiting);
   let working = $derived(store.counts.working);
   let busy = $derived(store.members.filter(item => store.status(item.session) === "working"));
@@ -33,15 +27,14 @@
 </script>
 
 <div class="actions" class:session={!!session}>
-  <JobsTool bind:this={jobsTool} {sessions} {allSessions} {phone} {onopen} />
   <button type="button" class="requests" class:waiting={waiting > 0} bind:this={requestsButton} aria-pressed={requestsOpen}
     aria-label={waiting ? `${waiting} requests wait for you` : "Requests"} title="Requests" onclick={onrequests}>
     <Icon name="inbox" />{#if waiting}<StatusPill tone="warning" label="Waiting" count={waiting} />{/if}
   </button>
   <RoomMenu bind:this={roomMenu} {phone} {paused} operate={attention.can("operate")} admin={attention.can("admin")} {onpause} {oninstructions}
     onclear={canClear && session ? trigger => void confirmClear(session, sessionName, trigger) : undefined}
-    onrequests={phone ? onrequests : undefined} onjobs={phone ? () => void jobsTool?.show() : undefined}
-    onterminal={phone && session && !closed && attention.can("terminal") && store.boxes.get(session) === "ready" ? onterminal : undefined} oncomputer={phone && session && !closed && attention.can("computers") && store.boxes.get(session) === "ready" ? oncomputer : undefined} waiting={phone ? waiting : 0} />
+    onrequests={phone ? onrequests : undefined}
+    oncomputer={phone && session && !closed && attention.can("computers") && store.boxes.get(session) === "ready" ? oncomputer : undefined} waiting={phone ? waiting : 0} />
   <button type="button" class="panel-toggle" bind:this={toggle} aria-label={"Sessions" + (faces ? `, ${working} working` : "") + (store.counts.failed ? ", a session failed" : "")}
     title={faces ? busy.map(item => item.name).join(", ") : "Sessions"} aria-controls="sessions" aria-keyshortcuts="Control+B" aria-pressed={panelShown} onclick={event => onpanel(event.detail > 0)}>
     {#if faces}<span class="faces">{#each busy.slice(0, 3) as item (item.session)}<Avatar kind="session" name={item.name} root={!item.parent} size={24} />{/each}</span>
@@ -63,9 +56,9 @@
   .more, .count { color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; }
   .phone { display: none; }
   @media (max-width: 640px) {
-    /* A phone header keeps the room's name: Jobs lives in the ⋯ menu. Requests shows only while something waits
+    /* A phone header keeps the room's name: Requests shows only while something waits
        for the owner, as the inbox with its count, so the count never reads as part of the menu. */
-    :global(.jobs > .open), .requests:not(.waiting) { display: none; }
+    .requests:not(.waiting) { display: none; }
     .requests { min-width: 44px; min-height: 44px; }
     .panel-toggle { gap: 4px; min-width: 44px; min-height: 44px; padding: 0 4px; }
     .phone { display: inline; }

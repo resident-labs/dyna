@@ -102,7 +102,7 @@ export class RoomStore {
   readonly questions = new SvelteMap<string, Question>();
   // Tracked PRs by prKey: pr.list once, then github.pr.changed. A room opens without them if that read fails.
   readonly prs = new SvelteMap<string, PrSummary>();
-  // Workflow runs by run ID: workflow.list once, then workflow.changed. They live in their owner's box, so no session stands
+  // Workflow runs by run ID: room and scoped history reads, plus workflow.changed. They live in their owner's box, so no session stands
   // for them. An open graph takes its run's node and item rows; with none, it has lost track and reads again.
   readonly runs = new SvelteMap<string, Workflow2Run>();
   // An item names its inbox, and a waiting one no run yet, so a graph takes the items of its run's name.
@@ -208,12 +208,11 @@ export class RoomStore {
     void this.loadPRs();
     this.stopStream = this.connect(this.room, () => this.head, event => this.apply(event), undefined, undefined, (reconnect = false) => {
       if (this.closed) return;
-      // Positions are live-only: another device may read between load's snapshots
-      // and subscription. Repair that gap on every hello, including the first.
+      // Read positions and workflow.changed are live-only. Read after subscribing, including on
+      // the first hello, so a run that stopped during load cannot linger as active.
       this.rereading = this.rereadPositions().catch(() => {});
-      // load owns runs and waits; persisted changes replay after head.
-      if (!reconnect) return;
       void this.readRuns();
+      if (!reconnect) return;
       for (const graph of this.graphs.values()) graph.node();
       this.refreshWaits();
     });
@@ -245,8 +244,6 @@ export class RoomStore {
     const list = await call("session.list", { room: this.room });
     // op.list reads after the seq, so an operation it misses arrives as a live event.
     // These snapshots all begin after list.seq, but do not depend on one another.
-    // Start the optional run list here too instead of adding another round trip.
-    void this.readRuns();
     const [listed, asked] = await Promise.all([
       call("op.list", { room: this.room }),
       call("question.list", { room: this.room }),
@@ -294,19 +291,40 @@ export class RoomStore {
     for (const question of asked.questions ?? []) this.questions.set(question.id, question);
   }
 
-  // A failed list leaves the strip empty until the stream reconnects; the runs' own events still add them.
-  private async readRuns(): Promise<void> {
-    const list = await call("workflow.list", { room: this.room }).catch(() => undefined);
-    if (!list || this.closed) return;
-    for (const run of list.runs ?? []) this.noteRun(run);
+  // Order a snapshot at request time and a live update at arrival. The room and DM lists can
+  // overlap, so accept fresh progress independently for each run, regardless of response order.
+  private runClock = 0;
+  private readonly runUpdates = new Map<string, number>();
+  private roomRead = 0;
+  private runStatus: "loading" | "ready" | "failed" = "loading";
+  get runLoad() { this.subscribe(); return this.runStatus; }
+
+  // workflow.list is capped and live-first. History asks again with the DM's session, then uses the
+  // same map as the room and graphs so a completion or a continuation moves between the two lists.
+  async readRuns(session?: string): Promise<boolean> {
+    const read = ++this.runClock;
+    if (!session) {
+      this.roomRead = read;
+      if (this.runStatus === "failed") { this.runStatus = "loading"; this.changed(); }
+    }
+    const list = await call("workflow.list", { room: this.room, session }).catch(() => undefined);
+    if (this.closed) return false;
+    for (const run of list?.runs ?? []) this.noteRun(run, read);
+    if (read === this.roomRead) {
+      this.runStatus = list ? "ready" : "failed";
+      this.changed();
+    }
+    return !!list;
   }
 
   // A run the list did not hold, such as one opened by its link: the graph's read adds it, so the strip knows it too. A read
   // can start before the run's end arrives as an event, so at one version a live row never replaces an ended one; a run
   // reopened with --continue has a higher version and always does.
-  noteRun(run: Workflow2Run): void {
+  noteRun(run: Workflow2Run, order = ++this.runClock): void {
     const stored = this.runs.get(run.run);
-    if (stored && (run.version < stored.version || (run.version === stored.version && !live(stored) && live(run)))) return;
+    if (stored && run.version < stored.version) return;
+    if (stored?.version === run.version && live(run) && (!live(stored) || order < this.runUpdates.get(run.run)!)) return;
+    this.runUpdates.set(run.run, order);
     this.runs.set(run.run, run);
   }
 
