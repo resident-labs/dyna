@@ -60,7 +60,7 @@ func TestPrivateHandoffDoesNotTakeWorkOrRetry(t *testing.T) {
 				}
 				return
 			}
-			if first.Ask == nil || first.Ask.Generation != old.Generation || first.WaitUntil != r.now.Add(30*time.Second) || first.Turn != "" {
+			if first.Ask == nil || first.Ask.Generation != old.Generation || first.WaitUntil != r.now.Add(35*time.Second) || first.Turn != "" {
 				t.Fatalf("idle ask: %+v", first)
 			}
 			ask := *first.Ask

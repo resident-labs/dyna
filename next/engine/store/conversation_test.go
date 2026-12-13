@@ -135,3 +135,54 @@ func TestChangingConversationQueuesWorkAndFencesOldOperations(t *testing.T) {
 		t.Fatalf("clear resumed or handed off old context: %+v", cleared)
 	}
 }
+
+func TestClearRetiresDiscordRepliesBeforeInternalWork(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		message contract.DiscordMessage
+		waiting bool
+	}{
+		{"confined", contract.DiscordMessage{Confined: true}, false},
+		{"legacy direct", contract.DiscordMessage{Direct: true}, false},
+		{"channel", contract.DiscordMessage{}, false},
+		{"waiting on job", contract.DiscordMessage{}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newHandoffRig(t)
+			r.hello("workspace")
+			tc.message.Channel, tc.message.Message = "100", "old"
+			if err := r.s.DiscordInput(r.ctx, contract.Event{ID: "discord", Room: "r", Time: r.now, From: contract.Principal{Kind: contract.PrincipalEngine}, Body: tc.message}, "s"); err != nil {
+				t.Fatal(err)
+			}
+			b := ConversationBinding{Harness: contract.HarnessPig}
+			first, inputs := r.dispatch("first", b, false)
+			if len(inputs) != 1 || inputs[0].Surface != contract.SurfaceDiscord {
+				t.Fatal(inputs)
+			}
+			if err := r.s.DeliveryDone(r.ctx, "s", inputs[0].Seq); err != nil {
+				t.Fatal(err)
+			}
+			if tc.waiting {
+				r.end(first.Turn, contract.TurnOutputRequest{Outcome: contract.TurnCompleted, ShellJobs: 1})
+				if owed, err := r.s.RepliesOwed(r.ctx, "s"); err != nil || len(owed) != 1 {
+					t.Fatalf("missing waiting reply: %+v %v", owed, err)
+				}
+			} else {
+				r.end(first.Turn, contract.TurnOutputRequest{Outcome: contract.TurnFailed, Cause: contract.CauseHarnessFailed})
+			}
+			if err := r.s.ClearSession(r.ctx, "s", contract.Event{ID: "clear", Room: "r", From: contract.Principal{Kind: contract.PrincipalOwner}, Time: r.now, Body: contract.SessionCleared{Session: "s"}}); err != nil {
+				t.Fatal(err)
+			}
+			r.now = r.now.Add(time.Second)
+			r.owner("private task")
+			fresh, work := r.dispatch("fresh", b, false)
+			if len(work) != 1 || work[0].Surface == contract.SurfaceDiscord || work[0].Reply.Home.Kind == contract.ConversationDiscord {
+				t.Fatalf("cross-surface input: %+v", work)
+			}
+			r.end(fresh.Turn, contract.TurnOutputRequest{Outcome: contract.TurnCompleted, Final: "private answer"})
+			if out, ok, err := r.s.NextDiscordReply(r.ctx); err != nil || ok {
+				t.Fatalf("leaked answer: %+v %v", out, err)
+			}
+		})
+	}
+}
