@@ -119,6 +119,10 @@ func (s *recordingTurnSink) Notice(_ context.Context, text string) error {
 	return nil
 }
 
+func (recordingTurnSink) HandoffResult(context.Context, contract.HandoffResultRequest) error {
+	return nil
+}
+
 func (s *recordingTurnSink) TurnOutput(context.Context, contract.TurnEnded) error {
 	s.appendsAtEnd = len(s.engine.requests)
 	s.noticeAtEnd = s.notice

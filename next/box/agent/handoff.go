@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/harness"
 	"github.com/resident-labs/dyna/harness/agy"
 	"github.com/resident-labs/dyna/harness/agy/handoff"
 )
@@ -74,13 +75,15 @@ type handoffRecord struct {
 	Status  string               `json:"status,omitempty"`
 	Carrier contract.DeliverySeq `json:"carrier,omitempty"` // the input whose prompt carried the history (sending)
 	File    string               `json:"file,omitempty"`    // the Pi session file it was sent on (sending)
+	// Asked is the last handoff request this generation's conversation was asked to summarize for, recorded before the model is.
+	Asked string `json:"asked,omitempty"`
 }
 
 func (r handoffRecord) owed() bool { return r.Status == handoffPending || r.Status == handoffSending }
 
 // to is the record of the same generation in another status, with no carrier.
 func (r handoffRecord) to(status string) handoffRecord {
-	return handoffRecord{Gen: r.Gen, Bound: r.Bound, Status: status}
+	return handoffRecord{Gen: r.Gen, Bound: r.Bound, Status: status, Asked: r.Asked}
 }
 
 // save replaces the record with an atomic rename, creating its folder.
@@ -183,6 +186,7 @@ type handoffStart struct {
 	sessions, path string
 	file           func() string // the file the harness writes now
 	history        string        // what a prompt carries while the record says it is owed
+	summary        string        // the answer to rec.Asked this process gave
 	rec            handoffRecord
 	mu             sync.Mutex
 }
@@ -255,6 +259,44 @@ func (h *handoffStart) Bind(ctx context.Context, binding contract.ConversationSt
 		h.history = handoff.Carried(binding)
 	}
 	return nil
+}
+
+// handoffInstructions say what Pi's compaction keeps in a summary for the conversation after this one.
+const handoffInstructions = "This summary is a private handoff to a fresh conversation that continues this session's work, perhaps on another model. " +
+	"Keep only the goal, the decisions made, the actual results, the unfinished action, the references of running jobs and the next step."
+
+// HandoffSummary is Pi's tool-free summary of the whole conversation, with instructions for the one after it; a Pi without one gives none.
+// The request is recorded before the model is asked, so a repeat never asks it again: a repeat in this process gets the same answer, and
+// one after a restart gets none. A request for another generation gets none.
+func (h *handoffStart) HandoffSummary(ctx context.Context, ask contract.HandoffAsk) (string, error) {
+	pi, ok := h.boxHarness.(interface {
+		Summarize(context.Context, string) (string, error)
+	})
+	h.mu.Lock()
+	if !ok || ask.Generation != h.rec.Gen {
+		h.mu.Unlock()
+		return "", nil
+	}
+	if h.rec.Asked == ask.Request {
+		defer h.mu.Unlock()
+		return h.summary, nil
+	}
+	next := h.rec
+	next.Asked = ask.Request
+	err := h.move(next)
+	h.summary = ""
+	h.mu.Unlock()
+	if err != nil {
+		return "", err
+	}
+	summary, err := pi.Summarize(ctx, handoffInstructions)
+	if err != nil {
+		return "", err
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.summary = harness.Mask(summary)
+	return h.summary, nil
 }
 
 func (h *handoffStart) Start(ctx context.Context, turn contract.TurnID, inputs []contract.TurnInput, accepted func()) (contract.TurnEnded, error) {

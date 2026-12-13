@@ -377,6 +377,12 @@ func (c *Client) Compacted(ctx context.Context, answer contract.BoxCompactedRequ
 	return err
 }
 
+// HandoffResult answers a HandoffAsk through the queue, so it waits out an engine restart.
+func (c *Client) HandoffResult(ctx context.Context, answer contract.HandoffResultRequest) error {
+	_, err := request[contract.HandoffResultRequest, contract.HandoffResultResponse](ctx, c, contract.MethodHandoffResult, answer)
+	return err
+}
+
 // request sends one typed call through the queue, so it waits out an engine restart.
 func request[Req, Res any](ctx context.Context, c *Client, method contract.Method, req Req) (Res, error) {
 	var result Res

@@ -78,13 +78,16 @@ func (h *harnessFake) Delivered(_ context.Context, id contract.DeliverySeq) (boo
 func (*harnessFake) Close() error { return nil }
 
 type sinkFake struct {
-	mu        sync.Mutex
-	acked     map[contract.DeliverySeq]bool
-	done      chan contract.TurnEnded
-	entered   chan struct{}
-	release   chan struct{}
-	calls     int
-	compacted []contract.BoxCompactedRequest
+	mu         sync.Mutex
+	acked      map[contract.DeliverySeq]bool
+	done       chan contract.TurnEnded
+	entered    chan struct{}
+	release    chan struct{}
+	calls      int
+	compacted  []contract.BoxCompactedRequest
+	handoffs   []contract.HandoffResultRequest
+	answered   chan struct{} // gets a value for each handoff answer, if set
+	holdAnswer chan struct{} // a handoff answer waits for it to close before it returns, if set
 }
 
 func (s *sinkFake) DeliveryDone(_ context.Context, _ contract.TurnID, id contract.DeliverySeq) error {
@@ -97,6 +100,19 @@ func (s *sinkFake) Compacted(_ context.Context, answer contract.BoxCompactedRequ
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.compacted = append(s.compacted, answer)
+	return nil
+}
+func (s *sinkFake) HandoffResult(_ context.Context, answer contract.HandoffResultRequest) error {
+	s.mu.Lock()
+	s.handoffs = append(s.handoffs, answer)
+	answered, hold := s.answered, s.holdAnswer
+	s.mu.Unlock()
+	if answered != nil {
+		answered <- struct{}{}
+	}
+	if hold != nil {
+		<-hold
+	}
 	return nil
 }
 func (s *sinkFake) TurnOutput(_ context.Context, result contract.TurnEnded) error {

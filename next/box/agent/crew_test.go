@@ -744,6 +744,9 @@ func (recordingTurnOutput) DeliveryDone(context.Context, contract.TurnID, contra
 func (recordingTurnOutput) Compacted(context.Context, contract.BoxCompactedRequest) error {
 	return nil
 }
+func (recordingTurnOutput) HandoffResult(context.Context, contract.HandoffResultRequest) error {
+	return nil
+}
 func (r *recordingTurnOutput) TurnOutput(_ context.Context, result contract.TurnEnded) error {
 	r.ended <- result
 	return nil

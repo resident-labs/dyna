@@ -119,6 +119,9 @@ func (k *clearTestSink) TurnOutput(ctx context.Context, result contract.TurnEnde
 }
 
 func (k *clearTestSink) Compacted(context.Context, contract.BoxCompactedRequest) error { return nil }
+func (k *clearTestSink) HandoffResult(context.Context, contract.HandoffResultRequest) error {
+	return nil
+}
 
 type clearTranscriptSink struct {
 	s      *Service

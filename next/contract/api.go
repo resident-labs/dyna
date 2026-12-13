@@ -1422,10 +1422,17 @@ func (saved *DiffSavedRequest) CloseNotice(session string) string {
 
 // HandoffAsk requests a private, tool-free summary from an idle conversation.
 // A request belongs to this generation only and must never be retried.
+// The box answers within HandoffTimeout, empty if the summary is not done by then; the engine waits HandoffGrace longer for the answer
+// to arrive, and the switch goes on without one after that. Both sides count durations, as their clocks need not agree.
 type HandoffAsk struct {
 	Generation string `json:"generation"`
 	Request    string `json:"request"`
 }
+
+const (
+	HandoffTimeout = 30 * time.Second
+	HandoffGrace   = 5 * time.Second
+)
 
 func (HandoffAsk) BoxMessageType() BoxMessageType { return "handoff.ask" }
 func (HandoffAsk) isBoxMessageBody()              {}
