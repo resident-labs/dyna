@@ -40,10 +40,18 @@ func ReadTranscript(r io.ReadSeeker, deliveries map[contract.DeliverySeq]contrac
 }
 
 func readTranscript(r io.ReadSeeker, deliveries map[contract.DeliverySeq]contract.TurnID, source, fullItem string, skip, limit int, maxRecord int64) ([]TranscriptItem, int, bool, error) {
-	return readTranscriptMode(r, deliveries, nil, source, fullItem, skip, limit, maxRecord, false)
+	return readTranscriptMode(r, deliveries, nil, source, fullItem, skip, limit, maxRecord, pageItems)
 }
 
-func readTranscriptMode(r io.ReadSeeker, deliveries map[contract.DeliverySeq]contract.TurnID, steers map[contract.DeliverySeq]bool, source, fullItem string, skip, limit int, maxRecord int64, recent bool) ([]TranscriptItem, int, bool, error) {
+type transcriptMode uint8
+
+const (
+	pageItems transcriptMode = iota
+	recentItems
+	recentPositions
+)
+
+func readTranscriptMode(r io.ReadSeeker, deliveries map[contract.DeliverySeq]contract.TurnID, steers map[contract.DeliverySeq]bool, source, fullItem string, skip, limit int, maxRecord int64, mode transcriptMode) ([]TranscriptItem, int, bool, error) {
 	removed, err := transcriptRemovedMessages(r)
 	if err != nil {
 		return nil, 0, false, err
@@ -74,7 +82,7 @@ func readTranscriptMode(r io.ReadSeeker, deliveries map[contract.DeliverySeq]con
 		item.Index = seen - 1
 		if len(items) >= limit {
 			more = true
-			if !recent {
+			if mode == pageItems {
 				return false
 			}
 			drop := 0
@@ -105,7 +113,11 @@ func readTranscriptMode(r io.ReadSeeker, deliveries map[contract.DeliverySeq]con
 			if err == io.EOF {
 				result := make([]TranscriptItem, len(items))
 				for i, item := range items {
-					result[i] = *item
+					if mode == recentPositions {
+						result[i].Index, result[i].Kind, result[i].At = item.Index, item.Kind, item.At
+					} else {
+						result[i] = *item
+					}
 				}
 				return result, seen, more, nil
 			}
@@ -240,14 +252,37 @@ func readTranscriptMode(r io.ReadSeeker, deliveries map[contract.DeliverySeq]con
 					if b.Text == "" {
 						continue
 					}
-					item.Kind, item.Text = contract.TranscriptText, harness.Mask(b.Text)
+					item.Kind = contract.TranscriptText
 				case "thinking":
 					if b.Thinking == "" {
 						continue
 					}
-					item.Kind, item.Text = contract.TranscriptThinking, harness.Mask(b.Thinking)
+					item.Kind = contract.TranscriptThinking
 				case "toolCall":
-					item.Kind, item.ID, item.Tool, item.Arguments = contract.TranscriptTool, transcriptItemID(b.ID), clipToolName(harness.Mask(b.Name)), harness.Mask(string(b.Arguments))
+					item.Kind, item.ID = contract.TranscriptTool, transcriptItemID(b.ID)
+				default:
+					continue
+				}
+				if !keep(&item) {
+					continue
+				}
+				items = append(items, &item)
+				if item.Kind == contract.TranscriptText {
+					latestText = &item
+				}
+				// Posts need only this window's original indexes and times. Don't render
+				// assistant content or register calls whose results will never be shown.
+				if mode == recentPositions {
+					continue
+				}
+				switch item.Kind {
+				case contract.TranscriptText:
+					item.Text = harness.Mask(b.Text)
+				case contract.TranscriptThinking:
+					item.Text = harness.Mask(b.Thinking)
+				case contract.TranscriptTool:
+					calls[item.ID] = &item
+					item.Tool, item.Arguments = clipToolName(harness.Mask(b.Name)), harness.Mask(string(b.Arguments))
 					if b.Name == "codemode" {
 						var args struct{ Code string }
 						if json.Unmarshal(b.Arguments, &args) == nil {
@@ -257,11 +292,6 @@ func readTranscriptMode(r io.ReadSeeker, deliveries map[contract.DeliverySeq]con
 					if len(b.ID) <= 4096 {
 						item.CallID = b.ID
 					}
-				default:
-					continue
-				}
-				if !keep(&item) {
-					continue
 				}
 				if item.ID != fullItem {
 					item.More = len(item.Text) > 8192 || len(item.Arguments) > 8192 || len(item.Script) > 8192
@@ -274,13 +304,6 @@ func readTranscriptMode(r io.ReadSeeker, deliveries map[contract.DeliverySeq]con
 					if len(item.Arguments) > 8192 {
 						item.Arguments = strings.ToValidUTF8(item.Arguments[:8192], "")
 					}
-				}
-				items = append(items, &item)
-				if item.Kind == contract.TranscriptTool {
-					calls[item.ID] = &item
-				}
-				if item.Kind == contract.TranscriptText {
-					latestText = &item
 				}
 			}
 		} else if m.Role == "toolResult" {
