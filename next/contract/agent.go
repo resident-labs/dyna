@@ -43,7 +43,7 @@ type AgentTurn struct {
 	Prompt  string `json:"prompt"`
 	// FreshPrompt is what a conversation that begins with this turn reads instead of Prompt, which assumes the earlier turns. Empty keeps Prompt.
 	FreshPrompt string `json:"freshPrompt,omitempty"`
-	// Orient puts the parent's session file and the state of its working repository ahead of the prompt.
+	// Orient puts the state of the parent's working repository ahead of the prompt.
 	Orient bool `json:"orient,omitempty"`
 	// TimeoutMS is how long after it receives the turn the box ends it itself, whether or not the engine is still there to stop it. A
 	// duration, not a time, so a box clock that differs from the engine's changes nothing. Zero sets none.
