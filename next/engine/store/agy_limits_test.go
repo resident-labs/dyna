@@ -468,3 +468,93 @@ func TestClearAgyLimitLiftsGateReleasesRetriesAndWakesSessions(t *testing.T) {
 		t.Fatal("b did not dispatch after ClearAgyLimit")
 	}
 }
+
+// Quota follows an account through A→B→A, not the box or a particular
+// worker generation. Only a new turn may use the newly admitted account.
+func TestGovernedAgyQuotaFollowsTheServingAccount(t *testing.T) {
+	for _, release := range []string{"deadline", "owner"} {
+		t.Run(release, func(t *testing.T) {
+			r := newLimitRig(t)
+			for _, id := range []contract.BoxID{"ba", "bb"} {
+				if err := r.s.NoteBoxHello(r.ctx, id, contract.BoxHelloRequest{Workspace: "compute", Conversations: true, ComputeOnly: true}, ""); err != nil {
+					t.Fatal(err)
+				}
+			}
+			activate := func(account contract.AccountID) {
+				t.Helper()
+				r.s.activateForTurn(t, contract.ProviderAgy, account, r.now)
+				if err := r.s.ActivateAgyAccount(r.ctx, account); err != nil {
+					t.Fatal(err)
+				}
+			}
+			dispatch := func(id contract.SessionID) SessionDispatch {
+				t.Helper()
+				snap, err := r.s.ProviderActivations(r.ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				a := Admission{Activation: snap.Providers[contract.ProviderAgy].Activation, Revision: snap.Revision, Profile: "p"}
+				r.n++
+				started := contract.Event{ID: contract.EventID(fmt.Sprintf("start%d", r.n)), Room: "r", Time: r.now, From: engine, Body: contract.TurnStarted{}}
+				d, err := r.s.DispatchConversation(r.ctx, id, contract.TurnID(fmt.Sprintf("turn%d", r.n)), started, false, false, ConversationPlan{Binding: ConversationBinding{Harness: contract.HarnessAgy, Activation: a.Activation}, Admission: a})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return d
+			}
+			activate("A")
+			r.post("a")
+			first := dispatch("a")
+			if first.Turn == "" {
+				t.Fatal("missing A turn")
+			}
+			activate("B")
+			r.fail("a", first.Turn, 3600, true)
+			limits, err := r.s.AgyLimits(r.ctx, r.now)
+			if err != nil || len(limits) != 1 || !limits["A"].Equal(r.now.Add(time.Hour)) {
+				t.Fatalf("late result transferred quota: %v %v", limits, err)
+			}
+			r.now = r.now.Add(time.Second)
+			r.sweep()
+			second := dispatch("a")
+			if second.Turn == "" || second.Conversation.Activation.Account != "B" {
+				t.Fatalf("B inherited A's quota: %+v", second)
+			}
+			activate("A")
+			r.post("b")
+			if d := dispatch("b"); d.Turn != "" || len(d.Inputs) != 0 {
+				t.Fatalf("return to A bypassed quota: %+v", d)
+			}
+			r.kicked = nil
+			if release == "deadline" {
+				r.now = r.now.Add(time.Hour)
+				r.sweep()
+			} else {
+				if err := r.s.ClearAgyLimit(r.ctx, "A", r.now); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !slices.Contains(r.kicked, contract.SessionID("b")) {
+				t.Fatalf("no wake on %s: %v", release, r.kicked)
+			}
+			fresh := dispatch("b")
+			if fresh.Turn == "" || fresh.Conversation.Activation.Account != "A" || fresh.Conversation.Activation == first.Conversation.Activation {
+				t.Fatalf("wrong activation on release: %+v", fresh)
+			}
+			r.fail("b", fresh.Turn, 3600, true)
+			r.now = r.now.Add(time.Second)
+			if err := r.s.ReleaseModelRetries(r.ctx, r.now); err != nil {
+				t.Fatal(err)
+			}
+			if r.retryAt("b") <= r.now.UnixMilli() {
+				t.Fatal("proxy retry released a governed agy reset")
+			}
+			if err := r.s.ClearAgyLimit(r.ctx, "A", r.now); err != nil {
+				t.Fatal(err)
+			}
+			if r.retryAt("b") > r.now.UnixMilli() {
+				t.Fatal("clear did not release a governed agy reset")
+			}
+		})
+	}
+}

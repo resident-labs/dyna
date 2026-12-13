@@ -225,12 +225,17 @@ func (a *AccountActions) admitModel(ctx context.Context, session store.Session, 
 	if err != nil {
 		return store.Admission{}, err
 	}
-	admission := store.Admission{Model: target.Model, Profile: target.Profile, Revision: snapshot.Revision}
 	pin, err := a.service.store.SessionAccountPin(ctx, session.ID)
 	if err != nil {
-		return admission, err
+		return store.Admission{}, err
 	}
-	r, err := a.resolve(ctx, a.cachedCatalog, snapshot, session.Room, pin, target.Model.ID, target.Harness, func(string) contract.AccountProvider { return target.AccountProvider })
+	return a.admission(ctx, a.cachedCatalog, snapshot, session.Room, pin, target)
+}
+
+// Status uses the same decision with a read-only snapshot of the catalog.
+func (a *AccountActions) admission(ctx context.Context, read func(context.Context) (accountCatalog, error), snapshot store.ProviderActivations, room contract.RoomID, pin contract.AccountID, target admitTarget) (store.Admission, error) {
+	admission := store.Admission{Model: target.Model, Profile: target.Profile, Revision: snapshot.Revision}
+	r, err := a.resolve(ctx, read, snapshot, room, pin, target.Model.ID, target.Harness, func(string) contract.AccountProvider { return target.AccountProvider })
 	if err != nil {
 		return admission, err
 	}

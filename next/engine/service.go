@@ -83,6 +83,7 @@ type Service struct {
 	binary            string
 	startStatus       func(contract.BoxID) *contract.BoxStartStatus
 	runtimeFor        runtimeLookup
+	providerGate      *AccountActions
 	profiles          Profiles
 	repos             Repositories
 	compose           *compose.Files
@@ -191,6 +192,7 @@ func (s *Service) SetStartStatus(read func(contract.BoxID) *contract.BoxStartSta
 
 func New(st *store.Store, boxes lifecycle.BoxAdapter, profiles Profiles, now func() time.Time) *Service {
 	s := &Service{hostexecTimeout: context.WithTimeout, store: st, boxes: boxes, profiles: profiles, now: now, hookPoke: make(chan struct{}, 1), addonSources: addons.NewSources()}
+	s.providerGate = &AccountActions{service: s}
 	s.reconciler = lifecycle.New(st, boxes, s, nil, s.event, now)
 	s.reconciler.SetRoomData(s)
 	s.live = live.New(s.deliverWakes)

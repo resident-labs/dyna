@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/engine/store"
 )
 
 // The box loop looks and then dispatches. This is the write after a wake or a job's end landed between the two, with no box
@@ -17,7 +18,8 @@ func TestStaleDispatchOpensTurnOnlyForBoxSomethingNeeds(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		turn, _, _, err := s.store.DispatchStale(ctx, sid, "turn_late", started, false)
+		d, err := s.store.DispatchConversation(ctx, sid, "turn_late", started, false, true, store.ConversationPlan{})
+		turn := d.Turn
 		if err != nil {
 			t.Fatal(err)
 		}

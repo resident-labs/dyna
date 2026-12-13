@@ -2,33 +2,39 @@ package engine
 
 import (
 	"context"
-	"fmt"
+	"errors"
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine/store"
 	"github.com/resident-labs/dyna/harness"
 )
 
-// Take the registry read lock before the writer, in the same order as profile
-// assignments. Resolve on the name read inside Dispatch, not an earlier poll.
+// A provider switch can commit while admission is being read. The dispatch
+// transaction detects that race before taking any deliveries.
 func (s *Service) dispatchConversation(ctx context.Context, session contract.SessionID, turn contract.TurnID, started contract.Event, replay, stale bool, live string) (store.SessionDispatch, error) {
-	const policy = "dyna-v1"
-	resolve := func(name contract.ProfileName) (store.ConversationBinding, error) {
-		model, _, err := s.profiles.Model(name)
-		return store.ConversationBinding{Model: model, Harness: s.profiles.Harness(name), CompactTokens: s.profiles.CompactionTokens(name), ToolPolicy: policy}, err
-	}
-	if p, ok := s.profiles.(*ProfileConfig); ok {
-		p.mu.RLock()
-		defer p.mu.RUnlock()
-		resolve = func(name contract.ProfileName) (store.ConversationBinding, error) {
-			v, ok := p.entries[name]
-			if !ok {
-				return store.ConversationBinding{}, fmt.Errorf("unknown profile %q", name)
+	for {
+		current, err := s.store.Session(ctx, session)
+		if err != nil {
+			return store.SessionDispatch{}, err
+		}
+		var result store.SessionDispatch
+		err = s.withConversationProfile(current.Profile, func(p conversationProfile) error {
+			admission, err := s.providerGate.admitModel(ctx, current, p.admitTarget)
+			if errors.Is(err, errCatalogLoading) {
+				return nil
+			} // Catalog refresh wakes waiting sessions.
+			if err != nil {
+				return err
 			}
-			return store.ConversationBinding{Model: v.modelChoice(), Harness: v.Harness, CompactTokens: v.CompactTokens, ToolPolicy: policy}, nil
+			plan := store.ConversationPlan{Admission: admission, Live: live, Binding: store.ConversationBinding{Model: p.Model, Harness: p.Harness, Activation: admission.Activation, CompactTokens: p.CompactTokens, ToolPolicy: "dyna-v1"}}
+			result, err = s.store.DispatchConversation(ctx, session, turn, started, replay, stale, plan)
+			result.TextOnlyModels = p.TextOnlyModels
+			return err
+		})
+		if !errors.Is(err, store.ErrAdmissionStale) {
+			return result, err
 		}
 	}
-	return s.store.DispatchConversation(ctx, session, turn, started, replay, stale, live, resolve)
 }
 
 // HandoffResult is private runtime context, never a post or a new input. Missing,

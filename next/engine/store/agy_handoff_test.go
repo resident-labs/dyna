@@ -65,7 +65,7 @@ func (r *handoffRig) end(turn contract.TurnID, out contract.TurnOutputRequest) {
 
 func (r *handoffRig) switchTo(profile contract.ProfileName, harness *HarnessSwitch) error {
 	event := contract.Event{ID: contract.EventID("switch" + string(profile)), Room: "r", Time: r.now, From: contract.Principal{Kind: contract.PrincipalOwner}, Body: contract.SessionProfileChanged{Session: "s", Profile: profile}}
-	err := r.s.SetSessionProfile(r.ctx, "s", r.profile, profile, event, harness)
+	err := r.s.SetSessionProfile(r.ctx, "s", r.profile, profile, event, harness, Admission{})
 	if err == nil {
 		r.profile = profile
 	}
@@ -169,7 +169,7 @@ func TestDispatchHonoursTheFenceInItsOwnWrite(t *testing.T) {
 func TestHarnessSwitchChecksTheProfileItDecidedFrom(t *testing.T) {
 	r := newHandoffRig(t)
 	event := contract.Event{ID: "stale", Room: "r", Time: r.now, From: contract.Principal{Kind: contract.PrincipalOwner}, Body: contract.SessionProfileChanged{Session: "s", Profile: "g"}}
-	if err := r.s.SetSessionProfile(r.ctx, "s", "old", "g", event, &HarnessSwitch{}); err != ErrProfileChanged {
+	if err := r.s.SetSessionProfile(r.ctx, "s", "old", "g", event, &HarnessSwitch{}, Admission{}); err != ErrProfileChanged {
 		t.Fatalf("err = %v", err)
 	}
 	if r.handoff() != 0 {

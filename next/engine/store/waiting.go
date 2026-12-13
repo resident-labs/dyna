@@ -87,3 +87,32 @@ func sessionWaits(ctx context.Context, q sqlQuery, room contract.RoomID) (map[co
 	}
 	return out, nil
 }
+
+// ProviderWait records the inputs to the admission decision that vary by session.
+type ProviderWait struct {
+	Pin         contract.AccountID
+	ComputeOnly bool
+}
+
+// ProviderWaits reads only sessions with work due or held for a model retry.
+// A dormant delivery alone does not mean the provider is holding anything.
+func (s *Store) ProviderWaits(ctx context.Context, room contract.RoomID) (map[contract.SessionID]ProviderWait, error) {
+	rows, err := s.read.QueryContext(ctx, `SELECT s.id,coalesce(p.account,''),b.harness='' AND coalesce(w.conversations,0)
+ FROM sessions s JOIN boxes b ON b.session=s.id LEFT JOIN box_workspaces w ON w.box=b.id LEFT JOIN session_accounts p ON p.session=s.id
+ WHERE s.room=? AND s.state='open' AND s.closed_at IS NULL AND (s.model_retry_at>0 OR EXISTS (
+ SELECT 1 FROM deliveries WHERE to_kind='session' AND to_id=s.id AND state='pending' AND state IN ('pending','taken') AND wake=1))`, room)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[contract.SessionID]ProviderWait{}
+	for rows.Next() {
+		var id contract.SessionID
+		var wait ProviderWait
+		if err := rows.Scan(&id, &wait.Pin, &wait.ComputeOnly); err != nil {
+			return nil, err
+		}
+		out[id] = wait
+	}
+	return out, rows.Err()
+}

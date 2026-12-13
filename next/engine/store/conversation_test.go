@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"strings"
@@ -11,6 +12,12 @@ import (
 	"github.com/resident-labs/dyna/contract/private"
 )
 
+// Historical delivery fixtures care only about the selected turn and its inputs.
+func (s *Store) Dispatch(ctx context.Context, session contract.SessionID, turn contract.TurnID, started contract.Event, replay bool) (contract.TurnID, []FeedInput, contract.ProfileName, error) {
+	d, err := s.DispatchConversation(ctx, session, turn, started, replay, false, ConversationPlan{})
+	return d.Turn, d.Inputs, "", err
+}
+
 func (r *handoffRig) hello(workspace string) {
 	r.t.Helper()
 	if err := r.s.NoteBoxHello(r.ctx, "b", contract.BoxHelloRequest{Conversations: true, Workspace: workspace}, contract.HarnessPig); err != nil {
@@ -18,10 +25,51 @@ func (r *handoffRig) hello(workspace string) {
 	}
 }
 
+// Store-internal fixtures cannot import storetest. Run an uninterrupted switch.
+func (s *Store) activateForTurn(t *testing.T, provider contract.AccountProvider, account contract.AccountID, now time.Time) private.Activation {
+	t.Helper()
+	ctx := t.Context()
+	before, attempt, err := s.BeginProviderSwitch(ctx, provider, account, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CloseProviderRoute(ctx, attempt, now); err != nil {
+		t.Fatal(err)
+	}
+	if before.Live.Account != "" {
+		if err := s.ProviderRuntimeStopped(ctx, before.Live, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.ProviderRuntimeStarting(ctx, attempt, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PublishProviderActivation(ctx, attempt, now); err != nil {
+		t.Fatal(err)
+	}
+	return attempt
+}
+
+func (r *handoffRig) computeHello(workspace string) {
+	r.t.Helper()
+	if err := r.s.NoteBoxHello(r.ctx, "b", contract.BoxHelloRequest{ComputeOnly: true, Conversations: true, Workspace: workspace}, ""); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func (r *handoffRig) plan(binding ConversationBinding, live string) ConversationPlan {
+	r.t.Helper()
+	snap, err := r.s.ProviderActivations(r.ctx)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return ConversationPlan{Live: live, Binding: binding, Admission: Admission{Profile: r.profile, Model: binding.Model, Activation: binding.Activation, Revision: snap.Revision}}
+}
+
 func (r *handoffRig) dispatch(turn contract.TurnID, binding ConversationBinding, replay bool) (Conversation, []FeedInput) {
 	r.t.Helper()
 	started := contract.Event{ID: contract.EventID("start" + string(turn)), Room: "r", Time: r.now, From: contract.Principal{Kind: contract.PrincipalEngine}, Body: contract.TurnStarted{}}
-	d, err := r.s.DispatchConversation(r.ctx, "s", turn, started, replay, false, "", func(contract.ProfileName) (ConversationBinding, error) { return binding, nil })
+	d, err := r.s.DispatchConversation(r.ctx, "s", turn, started, replay, false, r.plan(binding, ""))
 	id, inputs, c := d.Turn, d.Inputs, d.Conversation
 	if err != nil || id != c.Turn || c.Generation == "" {
 		r.t.Fatalf("dispatch %s: id %s, conversation %+v, err %v", turn, id, c, err)
@@ -31,7 +79,7 @@ func (r *handoffRig) dispatch(turn contract.TurnID, binding ConversationBinding,
 
 func TestConversationReuseNeedsAnExactOwner(t *testing.T) {
 	r := newHandoffRig(t)
-	r.hello("workspace")
+	r.computeHello("workspace")
 	b := ConversationBinding{Model: contract.ModelChoice{Provider: contract.ModelProviderOpenAI, ID: "m"}, Harness: contract.HarnessPig, ToolPolicy: "tools", Activation: private.Activation{Provider: contract.ProviderOpenAI, Account: "a", Generation: 1}}
 	var previous Conversation
 	for i, change := range []struct {

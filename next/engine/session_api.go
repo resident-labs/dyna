@@ -57,11 +57,10 @@ func (s *Service) startSession(ctx context.Context, caller contract.Principal, r
 		}
 	}
 
-	host, problem := s.agyPlacement(ctx, req.Room, req.Profile, req.Host, req.SameHost)
+	legacyAgy, problem := s.agyPlacement(ctx, req.Room, req.Profile, req.Host, req.SameHost)
 	if problem != nil {
 		return contract.SessionStartResponse{}, problem
 	}
-	req.Host = host
 	if req.Host != "" {
 		if req.SameHost {
 			return contract.SessionStartResponse{}, invalid("host and sameHost cannot be used together")
@@ -119,7 +118,7 @@ func (s *Service) startSession(ctx context.Context, caller contract.Principal, r
 		if err != nil {
 			return contract.SessionStartResponse{}, invalid(err.Error())
 		}
-		if req.SameHost && s.AgyProfile(req.Profile) && parent != "" {
+		if req.SameHost && legacyAgy && parent != "" {
 			if problem := s.sameHostAgy(ctx, req.Profile, parent); problem != nil {
 				return contract.SessionStartResponse{}, problem
 			}
@@ -157,7 +156,7 @@ func (s *Service) startSession(ctx context.Context, caller contract.Principal, r
 			return contract.SessionStartResponse{}, problem
 		}
 	}
-	session := store.Session{ID: contract.SessionID(sid), Room: req.Room, Name: req.Name, Repo: repo, Profile: req.Profile, Box: contract.BoxID(bid), NewRoomName: roomName, Compose: composeName, GPU: req.GPU, Agy: s.AgyProfile(req.Profile), Workflow: run}
+	session := store.Session{ID: contract.SessionID(sid), Room: req.Room, Name: req.Name, Repo: repo, Profile: req.Profile, Box: contract.BoxID(bid), NewRoomName: roomName, Compose: composeName, GPU: req.GPU, Agy: legacyAgy, Workflow: run}
 	event, err := s.event(req.Room, caller, contract.SessionStarted{Session: session.ID, Name: req.Name, Parent: parent, Profile: req.Profile, Goal: req.Goal, DoneWhen: req.DoneWhen, Brief: req.Brief, Workflow: run != nil})
 	if err != nil {
 		return contract.SessionStartResponse{}, failure(err)
@@ -200,7 +199,7 @@ func (s *Service) startSession(ctx context.Context, caller contract.Principal, r
 		return contract.SessionStartResponse{}, failure(err)
 	}
 	var response contract.SessionStartResponse
-	problem = s.withProfile(req.Profile, func(_ func(contract.ProfileName) contract.Harness) *contract.Error {
+	problem = s.withProfile(req.Profile, func(_ map[contract.ProfileName]profile) *contract.Error {
 		var err error
 		response, err = s.store.StartSession(ctx, session, parent, sizeName, req.Goal, event, initial, "", req.SameHost, req.Host, req.ClientID, s.maxDepth)
 		if err != nil {
@@ -470,11 +469,9 @@ func (s *Service) SessionRestart(ctx context.Context, caller contract.Principal,
 	if old.State != contract.BoxFailed && old.State != contract.BoxPending {
 		return contract.SessionRestartResponse{}, conflict
 	}
-	host, problem := s.agyPlacement(ctx, session.Room, session.Profile, req.Host, false)
-	if problem != nil {
+	if _, problem := s.agyPlacement(ctx, session.Room, session.Profile, req.Host, false); problem != nil {
 		return contract.SessionRestartResponse{}, problem
 	}
-	req.Host = host
 	if req.Host != "" {
 		if problem := s.validateSessionHost(ctx, session.Room, req.Host); problem != nil {
 			return contract.SessionRestartResponse{}, problem
@@ -828,15 +825,32 @@ func (s *Service) SessionSetProfile(ctx context.Context, caller contract.Princip
 	switching := false
 	// The harnesses are compared, the target checked and the write committed under one hold of the profile registry, so an edit of
 	// either profile cannot land between the decision and the write.
-	problem = s.withProfile(req.Profile, func(harnessOf func(contract.ProfileName) contract.Harness) *contract.Error {
+	problem = s.withProfile(req.Profile, func(entries map[contract.ProfileName]profile) *contract.Error {
 		var harness *store.HarnessSwitch
-		if switching = harnessOf(target.Profile) != harnessOf(req.Profile); switching {
-			if problem := s.checkHarnessSwitch(ctx, target, req.Profile, harnessOf(req.Profile)); problem != nil {
+		admission, problem := s.profileAdmission(ctx, target, req.Profile, entries, entries)
+		if problem != nil {
+			return problem
+		}
+		split := admission.Activation.Account != ""
+		harnessOf := func(name contract.ProfileName) contract.Harness {
+			if entries == nil {
+				return s.profiles.Harness(name)
+			}
+			return entries[name].Harness
+		}
+		if harnessOf(target.Profile) != harnessOf(req.Profile) {
+			if problem := s.checkHarnessSwitch(ctx, target, req.Profile, harnessOf(req.Profile), split); problem != nil {
 				return problem
 			}
-			harness = &store.HarnessSwitch{RequireHandoff: true}
+			if !split {
+				switching = true
+				harness = &store.HarnessSwitch{RequireHandoff: true}
+			}
 		}
-		if err := s.store.SetSessionProfile(ctx, target.ID, target.Profile, req.Profile, event, harness); err != nil {
+		if err := s.store.SetSessionProfile(ctx, target.ID, target.Profile, req.Profile, event, harness, admission); err != nil {
+			if errors.Is(err, store.ErrAdmissionStale) {
+				return &contract.Error{Code: contract.ErrConflict, Message: "provider activation changed; retry the profile change"}
+			}
 			if harness != nil && errors.Is(err, store.ErrSessionClosing) {
 				return &contract.Error{Code: contract.ErrConflict, Message: "session is closing"}
 			}

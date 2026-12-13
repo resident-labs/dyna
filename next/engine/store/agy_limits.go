@@ -20,22 +20,35 @@ const agyKey = `COALESCE(NULLIF((SELECT active FROM agy_account),''),'main')`
 // resets. It tells the room once per limit: a limit that was already in force is not told again, whatever the turns still ending on it
 // say, since each of them states its own reset a second or two apart. The notice wakes root through the default subscription, so the owner
 // hears of it once, whatever the number of sessions the limit holds.
-func (s *Store) limitAgy(ctx context.Context, tx *sql.Tx, event contract.Event, seconds int64) error {
+func (s *Store) limitAgy(ctx context.Context, tx *sql.Tx, event contract.Event, seconds int64) (contract.AccountID, error) {
 	until := event.Time.Add(time.Duration(seconds) * time.Second)
-	var previous int64
-	err := tx.QueryRowContext(ctx, "SELECT until FROM agy_limits WHERE account="+agyKey).Scan(&previous)
+	ended := event.Body.(contract.TurnEnded)
+	// A legacy box has no activation; only then does its signed-in account
+	// identify the turn. A switched runtime never inherits the old quota.
+	served, err := sessionConversation(ctx, tx, ended.Session)
 	if err != nil && err != sql.ErrNoRows {
-		return err
+		return "", err
 	}
-	if _, err := tx.ExecContext(ctx, "INSERT INTO agy_limits(account,until) SELECT "+agyKey+",?1 WHERE true ON CONFLICT(account) DO UPDATE SET until=MAX(until,?1)", until.UnixMilli()); err != nil {
-		return err
+	var account contract.AccountID
+	if served.Turn == ended.Turn && served.Activation.Provider == contract.ProviderAgy {
+		account = served.Activation.Account
+	} else if err := tx.QueryRowContext(ctx, "SELECT "+agyKey).Scan(&account); err != nil {
+		return "", err
+	}
+	var previous int64
+	err = tx.QueryRowContext(ctx, "SELECT until FROM agy_limits WHERE account=?", account).Scan(&previous)
+	if err != nil && err != sql.ErrNoRows {
+		return "", err
+	}
+	if _, err := tx.ExecContext(ctx, "INSERT INTO agy_limits(account,until) VALUES(?,?) ON CONFLICT(account) DO UPDATE SET until=MAX(until,excluded.until)", account, until.UnixMilli()); err != nil {
+		return "", err
 	}
 	if previous > event.Time.UnixMilli() {
-		return nil
+		return account, nil
 	}
 	var id [16]byte
 	if _, err := rand.Read(id[:]); err != nil {
-		return err
+		return account, err
 	}
 	format := "15:04"
 	if until.UTC().Format("2006-01-02") != event.Time.UTC().Format("2006-01-02") {
@@ -43,7 +56,7 @@ func (s *Store) limitAgy(ctx context.Context, tx *sql.Tx, event contract.Event, 
 	}
 	notice := contract.NoticePosted{Text: fmt.Sprintf("Antigravity quota reached; neon sessions resume at %s UTC", until.UTC().Format(format))}
 	_, err = s.AppendEvent(tx, contract.Event{ID: contract.EventID("ev_" + hex.EncodeToString(id[:])), Room: event.Room, Time: event.Time, From: contract.Principal{Kind: contract.PrincipalEngine}, Body: notice})
-	return err
+	return account, err
 }
 
 // agyLimited says no agy turn or compaction may go out now: the active account's usage limit stands at now (asking Google again before
@@ -119,15 +132,34 @@ func (s *Store) ClearAgyLimit(ctx context.Context, id contract.AccountID, now ti
 		if !isActive || held {
 			return nil
 		}
-		if _, err := tx.ExecContext(ctx, "UPDATE sessions SET model_retry_at=?1 WHERE model_retry_at>?1 AND state='open' AND closed_at IS NULL AND id IN (SELECT session FROM boxes WHERE harness=?2)", now.UnixMilli(), contract.HarnessAgy); err != nil {
+		if err := s.releaseAgyRetries(ctx, tx, now); err != nil {
 			return err
 		}
 		return s.wakeAgySessions(ctx, tx)
 	})
 }
 
+// A newly published agy account can take pending work immediately unless
+// its own quota still holds. A→B→A never erases A's limit.
+func (s *Store) releaseAgyRetries(ctx context.Context, tx *sql.Tx, now time.Time) error {
+	var limited bool
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM agy_limits WHERE account="+agyKey+" AND until>?)", now.UnixMilli()).Scan(&limited); err != nil || limited {
+		return err
+	}
+	return releaseModelRetries(ctx, tx, now, true)
+}
+
 // wakeAgySessions queues a dispatch for every open agy session, for the streams that are connected, when what held them ends.
 func (s *Store) wakeAgySessions(ctx context.Context, tx *sql.Tx) error {
+	// A session waiting for its first governed turn has no binding yet;
+	// the profile registry, not the compute box, knows its provider.
+	var governed bool
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM provider_activations WHERE provider=?)", contract.ProviderAgy).Scan(&governed); err != nil {
+		return err
+	}
+	if governed {
+		return s.wakeWaitingSessions(ctx, tx)
+	}
 	rows, err := tx.QueryContext(ctx, "SELECT s.id FROM sessions s JOIN boxes b ON b.session=s.id WHERE s.state='open' AND s.closed_at IS NULL AND b.harness=?", contract.HarnessAgy)
 	if err != nil {
 		return err
