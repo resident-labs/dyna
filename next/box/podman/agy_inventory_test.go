@@ -13,7 +13,7 @@ import (
 )
 
 func TestAgyInventoryIsReadOnlyAndFailsClosed(t *testing.T) {
-	for _, scenario := range []string{"clean", "missing epoch", "busy", "process", "stopped mount", "orphan", "changed", "broken link", "linked state", "private state", "probe failure"} {
+	for _, scenario := range []string{"clean", "compose", "wrong owner", "compose state", "missing epoch", "busy", "process", "stopped mount", "orphan", "changed", "broken link", "linked state", "private state", "probe failure"} {
 		t.Run(scenario, func(t *testing.T) {
 			root := t.TempDir()
 			t.Setenv("ROOT", root)
@@ -28,8 +28,13 @@ case "$1 $2" in
  'volume ls')
   [[ $SCENARIO != 'probe failure' ]] || exit 125
   echo dyna-box-box_1
+  if [[ -d $ROOT/volumes/dyna-box-box_1-db_cache-1 ]]; then echo dyna-box-box_1-db_cache-1; fi
   if [[ $SCENARIO == changed && -e $ROOT/inspected ]]; then echo dyna-box-box_2; fi;;
- 'volume inspect') touch "$ROOT/inspected"; echo "local 0 $ROOT/volumes/dyna-box-box_1/_data";;
+ 'volume inspect')
+  touch "$ROOT/inspected"
+  if [[ $4 == *dyna.stack* ]]; then
+   if [[ $SCENARIO == 'wrong owner' ]]; then echo box_2; else echo box_1; fi
+  else echo "local 0 $ROOT/volumes/$5/_data"; fi;;
  'info --format') echo "$ROOT/volumes";;
  'unshare perl') shift; exec "$@";;
  *) exit 125;;
@@ -42,6 +47,12 @@ esac`, 0700)
 			write(t, filepath.Dir(state)+"/work/keep", "work", 0600)
 			history := []byte("box_1\n")
 			switch scenario {
+			case "compose", "wrong owner", "compose state":
+				stack := root + "/volumes/dyna-box-box_1-db_cache-1/_data/"
+				write(t, stack+"data/keep", "work", 0600)
+				if scenario == "compose state" {
+					write(t, stack+"state/agy/sentinel", "PRIVATE SENTINEL", 0600)
+				}
 			case "missing epoch":
 				history = []byte("box_2\n")
 			case "orphan":
@@ -70,10 +81,14 @@ esac`, 0700)
 				write(t, state+"/agy/sentinel", "PRIVATE SENTINEL", 0600)
 			}
 			out, err := shell(t, history, agyInventoryScript, root, "hold")
-			if (scenario == "clean") != (err == nil) || bytes.Contains(out, []byte("PRIVATE SENTINEL")) {
+			if (scenario == "clean" || scenario == "compose") != (err == nil) || bytes.Contains(out, []byte("PRIVATE SENTINEL")) {
 				t.Fatalf("%v, output %q", err, out)
 			}
-			if err == nil && string(out) != "history box_1 12\nvolume box_1 12\ncomplete hold\n" {
+			want := "history box_1 12\nvolume box_1 12\n"
+			if scenario == "compose" {
+				want += "volume box_1-db_cache-1 12\n"
+			}
+			if err == nil && string(out) != want+"complete hold\n" {
 				t.Fatal(string(out))
 			}
 			for path, want := range map[string]string{base + ".lock": "unchanged", base + ".epoch": "12\n", filepath.Dir(state) + "/work/keep": "work"} {
