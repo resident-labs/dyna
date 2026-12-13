@@ -126,10 +126,10 @@ func lookup(ctx context.Context, a private.Activation) (id string, running bool,
 // start leaves the provider held until Stop confirms cleanup. Only the CLI needs
 // a local sign-in: PiG uses the activation-bound engine proxy over the link.
 func (s *Supervisor) Start(ctx context.Context, a private.Activation) error {
-	return s.start(ctx, a, false)
+	return s.start(ctx, a, noSmoke)
 }
 
-func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke bool) (result error) {
+func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke smokeMode) (result error) {
 	// Reserve an unproven boot before any I/O. Revoke must be able to
 	// invalidate it without waiting for Podman or the receipt sync.
 	var pending *agyBoot
@@ -162,7 +162,8 @@ func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke bool
 	}
 	fresh := original == ""
 	// A persisted receipt alone cannot re-establish an agy process tree.
-	if original != id || pending != nil && !fresh {
+	verify := pending != nil || smoke == proofSmoke
+	if original != id || verify && !fresh {
 		return ErrRuntimeLost
 	}
 	var expected podman.ProviderSpec
@@ -204,7 +205,7 @@ func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke bool
 		return ErrRuntimeLost
 	}
 	var proof podman.ProviderProof
-	if pending != nil {
+	if verify {
 		proof, err = podman.CaptureProvider(ctx, expected)
 		if err != nil {
 			return ErrRuntimeLost
@@ -220,7 +221,7 @@ func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke bool
 		}
 		return nil
 	}
-	if pending != nil {
+	if verify {
 		if after, err := podman.CaptureProvider(ctx, expected); err != nil || after != proof {
 			return ErrRuntimeLost
 		}
@@ -241,7 +242,7 @@ func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke bool
 
 // launch returns exactly the identity and mounts used for this activation.
 // Never rediscover expected paths from a later binary or from Podman inspect.
-func (s *Supervisor) launch(ctx context.Context, a private.Activation, smoke bool) (podman.ProviderSpec, error) {
+func (s *Supervisor) launch(ctx context.Context, a private.Activation, smoke smokeMode) (podman.ProviderSpec, error) {
 	if !filepath.IsAbs(s.Binary) || strings.Contains(s.Binary, ":") {
 		return podman.ProviderSpec{}, errors.New("invalid runtime binary mount")
 	}
@@ -251,8 +252,13 @@ func (s *Supervisor) launch(ctx context.Context, a private.Activation, smoke boo
 		"--network=none", "--http-proxy=false", "--read-only", "--cap-drop=all", "--security-opt=no-new-privileges",
 		"--userns=keep-id:uid=1000,gid=1000", "--user=1000:1000", "--workdir=/tmp", "--log-driver=none"}
 	adapter := "pig"
-	if smoke {
+	if smoke != noSmoke {
 		adapter = "smoke"
+		if smoke == proofSmoke {
+			if err := s.addProofFixtures(spec.ReadOnlyBinds); err != nil {
+				return podman.ProviderSpec{}, err
+			}
+		}
 	} else if a.Provider == contract.ProviderAgy {
 		account := string(a.Account)
 		if !filepath.IsAbs(s.Layout.HostData) || strings.Contains(s.Layout.HostData, ":") || !filepath.IsLocal(account) || filepath.Base(account) != account || account == "." || strings.Contains(account, ":") {
