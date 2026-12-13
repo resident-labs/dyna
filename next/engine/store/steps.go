@@ -6,13 +6,20 @@ import (
 	"strconv"
 )
 
-const schemaVersion = 151
+const schemaVersion = 152
 
 const agentsTable = `CREATE TABLE agents (id TEXT PRIMARY KEY, session TEXT NOT NULL REFERENCES sessions(id), turn TEXT NOT NULL, name TEXT NOT NULL, state TEXT NOT NULL, transcript TEXT NOT NULL DEFAULT '', start_offset INTEGER NOT NULL DEFAULT 0, started_at INTEGER NOT NULL, ended_at INTEGER NOT NULL DEFAULT 0, model TEXT NOT NULL DEFAULT '', input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, cache_read_tokens INTEGER NOT NULL DEFAULT 0, cache_write_tokens INTEGER NOT NULL DEFAULT 0)`
 
 // Every schema change adds an entry here and updates schema.sql. A store below floorVersion stops at floorCommit, so
 // steps below the floor go when the floor moves. Later steps are ordinary.
 var steps = map[int][]string{
+	// The Antigravity cutover reserves each box namespace that still holds legacy agy state, whole and inert, as it found
+	// it, for good.
+	151: {
+		`ALTER TABLE retained_boxes ADD COLUMN epoch INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE retained_boxes ADD COLUMN digest TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE retained_boxes ADD COLUMN cutover TEXT NOT NULL DEFAULT ''`,
+	},
 	// The Dyna tool invocations a runtime's turn had the engine run, kept only while the turn or agent attempt is open. A turn
 	// is deleted only with its room, after its session closed and ended it; an agent may still run then.
 	150: {

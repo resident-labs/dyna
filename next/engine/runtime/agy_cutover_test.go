@@ -59,7 +59,7 @@ func TestLegacyAgyMountsEndAtTheCutover(t *testing.T) {
 	if err != nil || !agy.legacyAgy {
 		t.Fatal(agy, err)
 	}
-	if _, err := st.BeginAgyCutover(ctx, nil, time.Now()); !errors.Is(err, store.ErrAgyCutoverImpossible) || !strings.Contains(err.Error(), "a box is starting") {
+	if _, err := st.PlanAgyCutover(ctx, nil); !errors.Is(err, store.ErrAgyCutoverImpossible) || !strings.Contains(err.Error(), "a box is starting") {
 		t.Fatal("cutover raced an in-flight legacy launch", err)
 	}
 	agy.release()

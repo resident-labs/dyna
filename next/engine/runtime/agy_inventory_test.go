@@ -88,7 +88,7 @@ func TestVerifyAgyRetirementCoversEveryOpenRegistration(t *testing.T) {
 	}
 	refuse := func() {
 		t.Helper()
-		if _, err := s.BeginAgyCutover(ctx, inspect, time.Now()); err == nil {
+		if _, err := s.PlanAgyCutover(ctx, inspect); err == nil {
 			t.Fatal("began cutover with an unverified registration")
 		}
 		if _, begun, err := s.AgyCutover(ctx); err != nil || begun {
@@ -112,7 +112,11 @@ func TestVerifyAgyRetirementCoversEveryOpenRegistration(t *testing.T) {
 	probe.state = 35
 	refuse() // retained state
 	probe.state = 0
-	hold, err := s.BeginAgyCutover(ctx, inspect, time.Now())
+	plan, err := s.PlanAgyCutover(ctx, inspect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hold, err := s.BeginAgyCutover(ctx, plan, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}

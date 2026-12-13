@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -25,6 +26,7 @@ const agyGateProfiles = `{
 // told are not; it inspects nothing. during runs inside each inspection, with the cutover it names.
 type fakeAgyVerifier struct {
 	unverified map[contract.HostName]string
+	retained   map[contract.HostName][]box.RetainedNamespace
 	cutovers   []string
 	during     func(cutover string)
 }
@@ -37,7 +39,7 @@ func (f *fakeAgyVerifier) Verify(_ context.Context, cutover string, snapshot sto
 	var out []store.AgyHostEvidence
 	for _, r := range snapshot.Open() {
 		detail, unverified := f.unverified[r.Host]
-		out = append(out, store.AgyHostEvidence{Registration: r.ID, Host: r.Host, Verified: !unverified, Detail: detail})
+		out = append(out, store.AgyHostEvidence{Registration: r.ID, Host: r.Host, Verified: !unverified, Detail: detail, Retained: f.retained[r.Host]})
 	}
 	return out, nil
 }
@@ -145,7 +147,8 @@ func TestAgyActivationBehindTheCutover(t *testing.T) {
 	if err != nil || !held.Verified {
 		t.Fatalf("the cutover: %+v, %v", held, err)
 	}
-	if !slices.Equal(verifier.cutovers, []string{"", "", held.ID, held.ID}) {
+	// The preview and each activation that began inspect before the cutover; each attempt after it inspects for it.
+	if !slices.Equal(verifier.cutovers, []string{"", "", "", held.ID, held.ID}) {
 		t.Fatalf("inspections: %v", verifier.cutovers)
 	}
 	if !slices.Equal(r.runtimes.calls, []string{"start " + string(id)}) {
@@ -178,7 +181,7 @@ func TestAgyActivationBehindTheCutover(t *testing.T) {
 	if _, problem := r.activate(id); problem == nil || !strings.Contains(problem.Message, "active account already") {
 		t.Fatalf("activating the active account again: %v", problem)
 	}
-	if len(verifier.cutovers) != 4 {
+	if len(verifier.cutovers) != 5 {
 		t.Fatalf("a verified cutover was verified again: %v", verifier.cutovers)
 	}
 }
@@ -309,23 +312,41 @@ func TestAgyActivationTakesItsAdmissionFirst(t *testing.T) {
 	<-used
 }
 
-// An installation whose host ledger began after its first hosts refuses the activation before anything changes, in the
-// preview too, however clean every host it knows is: a host it had before the ledger may still give a legacy agy program a
-// sign-in.
-func TestAgyActivationRefusesAPreLedgerInstallation(t *testing.T) {
+// A workspace that holds legacy agy state is reserved by the cutover, untouched for good, and the cutover never takes one
+// that a session still works in: an open session's current workspace refuses it before anything changes, with what to do.
+// Hosts outside reach, such as those an installation had before its ledger began, are recorded unproven, not refused.
+func TestAgyActivationReservesLegacyWorkspaces(t *testing.T) {
 	r, id, verifier := newAgyGateRig(t)
-	sqlExec(t, r.st, "UPDATE boxes SET state='stopped' WHERE id='b4'")
+	sqlExec(t, r.st, "UPDATE boxes SET state='stopped',host='node' WHERE id='b4'")
 	sqlExec(t, r.st, "INSERT INTO meta(key,value) VALUES('host_ledger','partial')")
-	for _, confirm := range []bool{false, true} {
-		if _, problem := r.actions.AccountsActivate(r.ctx, owner, contract.AccountsActivateRequest{Account: id, Confirm: confirm}); problem == nil || !strings.Contains(problem.Message, "explicit reconciliation") || !strings.Contains(problem.Message, "nothing was changed") {
-			t.Fatalf("a pre-ledger installation (confirm %v): %v", confirm, problem)
-		}
+	verifier.retained = map[contract.HostName][]box.RetainedNamespace{"node": {{Box: "b4", Epoch: 3, Digest: "d4"}}}
+	if _, problem := r.activate(id); problem == nil || !strings.Contains(problem.Message, "session four's workspace b4 on host node holds legacy agy state") || !strings.Contains(problem.Message, "nothing was changed") {
+		t.Fatalf("activated over an open session's legacy workspace: %v", problem)
 	}
 	if _, begun, err := r.st.AgyCutover(r.ctx); err != nil || begun {
 		t.Fatalf("the cutover began: %v", err)
 	}
-	if len(verifier.cutovers) != 0 || len(r.runtimes.calls) != 0 {
-		t.Fatalf("a refused activation went on: %v %v", verifier.cutovers, r.runtimes.calls)
+	// The session's box is gone, its workspace left on the host as a cleanup debt.
+	sqlExec(t, r.st, "UPDATE boxes SET state='deleted' WHERE id='b4'; INSERT INTO room_leftovers(host,room,box,slice) VALUES('node','r','b4','slice-b4')")
+	preview, problem := r.actions.AccountsActivate(r.ctx, owner, contract.AccountsActivateRequest{Account: id})
+	if problem != nil || preview.AgyCutover == nil || !preview.AgyCutover.PreLedger || !slices.Equal(preview.AgyCutover.Retained, []contract.RetainedWorkspace{{Host: "node", Box: "b4", Room: "r", Session: "s4"}}) {
+		t.Fatalf("preview: %+v, %v", preview.AgyCutover, problem)
+	}
+	if _, begun, err := r.st.AgyCutover(r.ctx); err != nil || begun {
+		t.Fatalf("the preview began the cutover: %v", err)
+	}
+	out, problem := r.activate(id)
+	if problem != nil || out.Activation == nil || out.Activation.State != contract.ProviderActive {
+		t.Fatalf("activation: %+v, %v", out.Activation, problem)
+	}
+	if err := r.st.CheckBoxAccess(r.ctx, "node", "b4"); !errors.Is(err, box.ErrRetained) {
+		t.Fatalf("the legacy workspace is not retained: %v", err)
+	}
+	if debts, err := r.st.BoxLeftovers(r.ctx, "b4"); err != nil || len(debts) != 0 {
+		t.Fatalf("the legacy workspace is still a cleanup debt: %+v, %v", debts, err)
+	}
+	if len(r.runtimes.calls) != 1 {
+		t.Fatalf("runtimes: %v", r.runtimes.calls)
 	}
 }
 

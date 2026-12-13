@@ -38,8 +38,17 @@ func clean(_ context.Context, snapshot HostRegistrationSnapshot) ([]AgyHostEvide
 	return out, nil
 }
 
+// begin plans the cutover on inspect and begins it.
+func begin(ctx context.Context, s *Store, inspect func(context.Context, HostRegistrationSnapshot) ([]AgyHostEvidence, error)) (AgyCutover, error) {
+	plan, err := s.PlanAgyCutover(ctx, inspect)
+	if err != nil {
+		return AgyCutover{}, err
+	}
+	return s.BeginAgyCutover(ctx, plan, time.UnixMilli(1))
+}
+
 // The cutover begins once and for good: it governs Antigravity with a held row that serves nothing, moving the revision so
-// any admission read before it is stale; beginning it again inspects and changes nothing.
+// any admission read before it is stale; beginning it again changes nothing.
 func TestBeginAgyCutoverHoldsAntigravity(t *testing.T) {
 	ctx := t.Context()
 	s := agyStore(t, "one")
@@ -47,7 +56,11 @@ func TestBeginAgyCutoverHoldsAntigravity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	first, err := s.BeginAgyCutover(ctx, clean, time.UnixMilli(1))
+	plan, err := s.PlanAgyCutover(ctx, clean)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := s.BeginAgyCutover(ctx, plan, time.UnixMilli(1))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,10 +75,7 @@ func TestBeginAgyCutoverHoldsAntigravity(t *testing.T) {
 	if err := s.Write(ctx, func(tx *sql.Tx) error { return s.CheckAdmission(ctx, tx, Admission{Revision: before.Revision}) }); !errors.Is(err, ErrAdmissionStale) {
 		t.Fatalf("an admission read before the cutover: %v", err)
 	}
-	again, err := s.BeginAgyCutover(ctx, func(context.Context, HostRegistrationSnapshot) ([]AgyHostEvidence, error) {
-		t.Fatal("a begun cutover was inspected again before it began")
-		return nil, nil
-	}, time.UnixMilli(2))
+	again, err := s.BeginAgyCutover(ctx, plan, time.UnixMilli(2))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,21 +99,6 @@ func TestBeginAgyCutoverRefusesBeforeAnyChange(t *testing.T) {
 		reason  string
 	}{
 		{name: "no hosts", bare: true, reason: "there is no host to inspect"},
-		{name: "replaced before inspection", setup: func(t *testing.T, s *Store) {
-			// A is added, removed before it was ever ready, and another machine is added under its name.
-			removeHost(t, s, "one")
-			if err := s.AddHost(t.Context(), box.Host{Name: "one", SSH: "ssh://clean", State: box.HostReady, EngineHost: new(bool)}); err != nil {
-				t.Fatal(err)
-			}
-		}, reason: "registration 1 of host one ended"},
-		{name: "moved to another machine", setup: func(t *testing.T, s *Store) {
-			if err := s.Write(t.Context(), func(tx *sql.Tx) error {
-				_, err := tx.Exec("UPDATE hosts SET ssh='ssh://elsewhere' WHERE name='one'")
-				return err
-			}); err != nil {
-				t.Fatal(err)
-			}
-		}, reason: "registration 1 of host one ended"},
 		{name: "provisioning", setup: func(t *testing.T, s *Store) {
 			if _, err := s.StartPoolNode(t.Context(), Pool{Name: "p", Max: 1}, box.Host{Name: "node"}); err != nil {
 				t.Fatal(err)
@@ -167,7 +162,7 @@ func TestBeginAgyCutoverRefusesBeforeAnyChange(t *testing.T) {
 				}
 				return clean(ctx, snapshot)
 			}
-		}, reason: "registration 1 of host one ended"},
+		}, reason: "hosts changed during the inspection"},
 		{name: "box launched during inspection", inspect: func(s *Store) inspect {
 			return func(ctx context.Context, snapshot HostRegistrationSnapshot) ([]AgyHostEvidence, error) {
 				_, release, err := s.BoxCutover(ctx)
@@ -203,7 +198,7 @@ func TestBeginAgyCutoverRefusesBeforeAnyChange(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, err = s.BeginAgyCutover(ctx, inspect, time.UnixMilli(1))
+			_, err = begin(ctx, s, inspect)
 			if !errors.Is(err, ErrAgyCutoverImpossible) || !strings.Contains(err.Error(), c.reason) {
 				t.Fatalf("begin: %v, want a refusal naming %q", err, c.reason)
 			}
@@ -266,6 +261,7 @@ func TestHostRegistrations(t *testing.T) {
 func TestRecordAgyEvidence(t *testing.T) {
 	for _, c := range []struct {
 		name    string
+		before  bool
 		change  func(t *testing.T, s *Store)
 		inspect func(HostRegistrationSnapshot) []AgyHostEvidence
 		problem string
@@ -290,6 +286,11 @@ func TestRecordAgyEvidence(t *testing.T) {
 			}
 		}, problem: "hosts changed during the verification"},
 		// No engine path closes a registration while the cutover is unverified; the recheck holds even so.
+		{name: "moved since the begin, before the snapshot", before: true, change: func(t *testing.T, s *Store) {
+			if _, err := s.writer.Exec("UPDATE hosts SET ssh='ssh://elsewhere' WHERE name='two'"); err != nil {
+				t.Fatal(err)
+			}
+		}, problem: "registration 2 of host two ended during the cutover"},
 		{name: "moved since the begin", change: func(t *testing.T, s *Store) {
 			if _, err := s.writer.Exec("UPDATE hosts SET ssh='ssh://elsewhere' WHERE name='two'"); err != nil {
 				t.Fatal(err)
@@ -299,9 +300,12 @@ func TestRecordAgyEvidence(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			ctx := t.Context()
 			s := agyStore(t, "one", "two")
-			cutover, err := s.BeginAgyCutover(ctx, clean, time.UnixMilli(1))
+			cutover, err := begin(ctx, s, clean)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if c.before {
+				c.change(t, s)
 			}
 			snapshot, err := s.HostRegistrations(ctx)
 			if err != nil {
@@ -311,7 +315,7 @@ func TestRecordAgyEvidence(t *testing.T) {
 			if c.inspect != nil {
 				evidence = c.inspect(snapshot)
 			}
-			if c.change != nil {
+			if c.change != nil && !c.before {
 				c.change(t, s)
 			}
 			problems, err := s.RecordAgyEvidence(ctx, cutover.ID, snapshot.Revision, evidence, time.UnixMilli(2))
@@ -335,11 +339,11 @@ func TestRecordAgyEvidence(t *testing.T) {
 	}
 }
 
-// A store upgraded to the host ledger has no record of the hosts it had before: the cutover never begins on it, however
-// clean every host it knows is, and the preview says so too.
-func TestPreLedgerStoreNeverBegins(t *testing.T) {
+// Hosts outside Dyna's reach never refuse the cutover and are never counted verified: a store upgraded to the ledger, and
+// a host replaced under its name before it was ever inspected, begin with each recorded unproven.
+func TestBeginAgyCutoverRecordsHostsOutsideReach(t *testing.T) {
 	dir := floorStore(t, func(db *sql.DB) {
-		if _, err := db.Exec("INSERT INTO hosts(name,ssh,state,cpus,mem_bytes,disk_bytes,checked_at) VALUES('one','ssh://one','ready',1,1,1,1)"); err != nil {
+		if _, err := db.Exec("INSERT INTO hosts(name,ssh,state,cpus,mem_bytes,disk_bytes,checked_at,engine_host) VALUES('one','ssh://one','ready',1,1,1,1,0)"); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -356,13 +360,147 @@ func TestPreLedgerStoreNeverBegins(t *testing.T) {
 	if want := []HostRegistration{{ID: 1, Host: "one", SSH: "ssh://one", Origin: "seeded"}}; !slices.Equal(got.Registrations, want) {
 		t.Fatalf("seeded ledger: %+v", got)
 	}
-	if err := s.AgyCutoverPossible(ctx); !errors.Is(err, ErrAgyCutoverImpossible) || !strings.Contains(err.Error(), "reconciliation") {
-		t.Fatalf("preview on a pre-ledger store: %v", err)
+	// One is removed before it was ever ready and another machine added under its name.
+	removeHost(t, s, "one")
+	if err := s.AddHost(ctx, box.Host{Name: "one", SSH: "ssh://clean", State: box.HostReady, EngineHost: new(bool)}); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := s.BeginAgyCutover(ctx, clean, time.UnixMilli(1)); !errors.Is(err, ErrAgyCutoverImpossible) {
-		t.Fatalf("a pre-ledger store began the cutover: %v", err)
+	if err := s.AgyCutoverPossible(ctx); err != nil {
+		t.Fatalf("hosts outside reach refused the cutover: %v", err)
 	}
-	if _, begun, err := s.AgyCutover(ctx); err != nil || begun {
-		t.Fatalf("a refused cutover began: %v, %v", begun, err)
+	cutover, err := begin(ctx, s, clean)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type row struct {
+		registration int64
+		host         contract.HostName
+		verified     bool
+		detail       string
+	}
+	rows, err := queryAll(ctx, s.Read(), func(r scanner) (out row, err error) {
+		err = r.Scan(&out.registration, &out.host, &out.verified, &out.detail)
+		return
+	}, "SELECT registration,host,verified,detail FROM agy_cutover_hosts WHERE cutover=? ORDER BY registration", cutover.ID)
+	if want := []row{{0, "", false, agyOutsideReach}, {1, "one", false, agyOutsideReach}}; err != nil || !slices.Equal(rows, want) {
+		t.Fatalf("hosts outside reach: %+v, %v", rows, err)
+	}
+	snapshot, err := s.HostRegistrations(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidence, _ := clean(ctx, snapshot)
+	if problems, err := s.RecordAgyEvidence(ctx, cutover.ID, snapshot.Revision, evidence, time.UnixMilli(2)); err != nil || len(problems) > 0 {
+		t.Fatalf("verification on today's hosts: %v, %v", problems, err)
+	}
+	if rows, err := queryAll(ctx, s.Read(), func(r scanner) (out row, err error) {
+		err = r.Scan(&out.registration, &out.host, &out.verified, &out.detail)
+		return
+	}, "SELECT registration,host,verified,detail FROM agy_cutover_hosts WHERE cutover=? AND verified=1", cutover.ID); err != nil || len(rows) != 1 || rows[0].registration != 2 {
+		t.Fatalf("verified hosts: %+v, %v", rows, err)
+	}
+}
+
+// retaining inspects every open registration clean, with one host retaining the given namespaces.
+func retaining(host contract.HostName, namespaces ...box.RetainedNamespace) func(context.Context, HostRegistrationSnapshot) ([]AgyHostEvidence, error) {
+	return func(ctx context.Context, snapshot HostRegistrationSnapshot) ([]AgyHostEvidence, error) {
+		out, _ := clean(ctx, snapshot)
+		for i := range out {
+			if out[i].Host == host {
+				out[i].Retained = namespaces
+			}
+		}
+		return out, nil
+	}
+}
+
+// The cutover reserves a workspace holding legacy agy state only when nothing could need it again: not a session's current
+// box, nor one still closing, owned by a record of its host, and not on a pool node. Otherwise it refuses with nothing
+// changed.
+func TestPlanAgyCutoverRefusesWorkspacesItCannotReserve(t *testing.T) {
+	legacy := box.RetainedNamespace{Box: "b", Epoch: 2, Digest: "d"}
+	for _, c := range []struct {
+		name, setup, reason string
+	}{
+		{"current", `INSERT INTO boxes(id,session,host,image,size,state,reason,slice,created_at,updated_at) VALUES('b','s','one','','agent','stopped','','',1,1)`, "session s's workspace b on host one holds legacy agy state; move the session to a non-agy profile"},
+		{"failed", `INSERT INTO boxes(id,session,host,image,size,state,reason,slice,created_at,updated_at) VALUES('b','s','one','','agent','failed','','',1,1)`, "session s's workspace b"},
+		{"closing", `UPDATE sessions SET closed_at=1 WHERE id='s'; INSERT INTO boxes(id,session,host,image,size,state,reason,slice,created_at,updated_at) VALUES('b','s','one','','agent','stopped','','',1,1)`, "still being closed"},
+		{"unowned", ``, "no record of Dyna's owns it"},
+		{"pool", `INSERT INTO room_leftovers(host,room,box,slice) VALUES('one','r','b','x'); UPDATE hosts SET pool='p' WHERE name='one'`, "would keep the node, and its charges, for good"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ctx := t.Context()
+			s := agyStore(t, "one")
+			if _, err := s.writer.Exec(`INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r','r',0,1,1); INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES('s','r','s','p','open','',1);` + c.setup); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.PlanAgyCutover(ctx, retaining("one", legacy)); !errors.Is(err, ErrAgyCutoverImpossible) || !strings.Contains(err.Error(), c.reason) {
+				t.Fatalf("plan: %v, want %q", err, c.reason)
+			}
+		})
+	}
+}
+
+// Begin reserves each legacy workspace for good, as it found it, in the same write as the hold: its cleanup debt goes, and
+// no path touches it again. The verification after the drain needs exactly that set on each host, nothing new, missing
+// or changed, and a host's admission carries it.
+func TestBeginAgyCutoverReservesLegacyWorkspaces(t *testing.T) {
+	ctx := t.Context()
+	s := agyStore(t, "one", "two")
+	if _, err := s.writer.Exec(`INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r','r',0,1,1); INSERT INTO sessions(id,room,name,profile,state,goal,created_at,closed_at) VALUES('s','r','s','p','closed','',1,2);
+		INSERT INTO boxes(id,session,host,image,size,state,reason,slice,created_at,updated_at) VALUES('b','s','one','','agent','deleted','','slice-b',1,1);
+		INSERT INTO room_leftovers(host,room,box,slice) VALUES('one','gone','c','slice-c')`); err != nil {
+		t.Fatal(err)
+	}
+	b := box.RetainedNamespace{Box: "b", Epoch: 2, Digest: "db"}
+	c := box.RetainedNamespace{Box: "c", Epoch: 5, Digest: "dc"}
+	plan, err := s.PlanAgyCutover(ctx, retaining("one", b, c))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A workspace that appears between the inspection and the begin refuses the begin.
+	stale := plan
+	stale.Evidence = slices.Clone(plan.Evidence)
+	stale.Evidence[0].Retained = []box.RetainedNamespace{b}
+	if _, err := s.BeginAgyCutover(ctx, stale, time.UnixMilli(1)); !errors.Is(err, ErrAgyCutoverImpossible) {
+		t.Fatalf("begin on a changed plan: %v", err)
+	}
+	cutover, err := s.BeginAgyCutover(ctx, plan, time.UnixMilli(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []contract.BoxID{"b", "c"} {
+		if err := s.CheckBoxAccess(ctx, "one", id); !errors.Is(err, box.ErrRetained) {
+			t.Fatalf("%s is not retained: %v", id, err)
+		}
+	}
+	if debts, err := s.BoxLeftovers(ctx, "c"); err != nil || len(debts) != 0 {
+		t.Fatalf("the reserved workspace is still a cleanup debt: %+v, %v", debts, err)
+	}
+	admission, release, err := s.AgyAdmission(ctx, "one", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+	if admission.Registration != 1 || admission.Destination != "ssh://one" || admission.Cutover != cutover.ID || !slices.Equal(admission.Retained, []box.RetainedNamespace{b, c}) {
+		t.Fatalf("admission: %+v", admission)
+	}
+	snapshot, err := s.HostRegistrations(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, changed := range [][]box.RetainedNamespace{{b}, {b, c, {Box: "d", Epoch: 1, Digest: "dd"}}, {b, {Box: "c", Epoch: 6, Digest: "dc"}}} {
+		evidence, _ := retaining("one", changed...)(ctx, snapshot)
+		if problems, err := s.RecordAgyEvidence(ctx, cutover.ID, snapshot.Revision, evidence, time.UnixMilli(2)); err != nil || !slices.ContainsFunc(problems, func(p string) bool { return strings.Contains(p, "not exactly those the cutover reserved") }) {
+			t.Fatalf("verification with %+v: %v, %v", changed, problems, err)
+		}
+	}
+	evidence, _ := retaining("one", b, c)(ctx, snapshot)
+	if problems, err := s.RecordAgyEvidence(ctx, cutover.ID, snapshot.Revision, evidence, time.UnixMilli(3)); err != nil || len(problems) > 0 {
+		t.Fatalf("verification on the reserved set: %v, %v", problems, err)
+	}
+	// Nothing removes a host that holds a reserved workspace.
+	if err := s.RemoveHost(ctx, "one"); err == nil {
+		t.Fatal("removed a host holding a reserved workspace")
 	}
 }

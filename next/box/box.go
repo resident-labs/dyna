@@ -74,6 +74,16 @@ type RetainedNamespace struct {
 	Digest string
 }
 
+// AgyAdmission is what a managed operation on a host may rely on while it runs: the host's one open registration and the
+// SSH destination registered for it, the Antigravity cutover if it began, and every namespace retained on the host, sorted
+// by box, which nothing touches. A retained namespace with no digest was retained for another reason than legacy agy state.
+type AgyAdmission struct {
+	Registration int64
+	Destination  string
+	Cutover      string
+	Retained     []RetainedNamespace
+}
+
 type Box struct {
 	ID      contract.BoxID
 	Session contract.SessionID

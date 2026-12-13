@@ -49,13 +49,16 @@ func (s HostRegistrationSnapshot) Open() []HostRegistration {
 	return slices.DeleteFunc(slices.Clone(s.Registrations), func(r HostRegistration) bool { return r.Closed })
 }
 
-// AgyHostEvidence is what a read-only inspection of one open registration found: verified, or not and why. Host and SSH
-// are the registration's, for the owner to read.
+// AgyHostEvidence is what a read-only inspection of one open registration found: verified, or not and why. Verified says no
+// legacy agy program there has access to a sign-in; Retained are the box namespaces there that still hold legacy agy state,
+// each whole and inert, which the cutover reserves and nothing touches again. Host is the registration's, for the owner to
+// read.
 type AgyHostEvidence struct {
 	Registration int64
 	Host         contract.HostName
 	Verified     bool
 	Detail       string
+	Retained     []box.RetainedNamespace
 }
 
 // HostRegistrations reads the ledger.
@@ -105,13 +108,51 @@ func (s *Store) BoxCutover(ctx context.Context) (string, func(), error) {
 	return held.ID, s.agyStarts.RUnlock, nil
 }
 
+// AgyAdmission pins, until release, what a managed operation on host may touch: the host's one open registration and its
+// SSH destination, the cutover if begun, and every namespace retained there, which nothing touches. mutate counts the
+// operation as a launch, which a cutover's inspection may not have crossed; a read that only places or checks does not.
+// A host with no open registration is an error.
+func (s *Store) AgyAdmission(ctx context.Context, host contract.HostName, mutate bool) (box.AgyAdmission, func(), error) {
+	s.agyStarts.RLock()
+	if mutate {
+		s.agyLaunches.Add(1)
+	}
+	admission, err := agyAdmission(ctx, s.Read(), host)
+	if err != nil {
+		s.agyStarts.RUnlock()
+		return box.AgyAdmission{}, nil, err
+	}
+	return admission, s.agyStarts.RUnlock, nil
+}
+
+func agyAdmission(ctx context.Context, read *sql.DB, host contract.HostName) (out box.AgyAdmission, err error) {
+	tx, err := read.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return out, err
+	}
+	defer tx.Rollback()
+	err = tx.QueryRowContext(ctx, "SELECT r.id,r.ssh,coalesce((SELECT id FROM agy_cutover WHERE one=1),'') FROM host_registrations r WHERE r.host=? AND r.closed_at=0", host).Scan(&out.Registration, &out.Destination, &out.Cutover)
+	if errors.Is(err, sql.ErrNoRows) {
+		return out, fmt.Errorf("host %s: %w", host, ErrNotFound)
+	}
+	if err != nil {
+		return out, err
+	}
+	out.Retained, err = queryAll(ctx, tx, func(rows scanner) (ns box.RetainedNamespace, err error) {
+		err = rows.Scan(&ns.Box, &ns.Epoch, &ns.Digest)
+		return
+	}, "SELECT box,epoch,digest FROM retained_boxes WHERE host=? ORDER BY box", host)
+	return out, err
+}
+
 // ErrAgyCutoverImpossible says the cutover cannot be verified now, so it is not begun: nothing was changed.
 var ErrAgyCutoverImpossible = errors.New("the Antigravity cutover cannot be verified")
 
-// AgyCutoverPossible is the store's half of the check before the cutover begins, read-only: the ledger reaches back to the
-// store's creation, no registration was ever closed (nothing can account for a closed one yet), every registered host is
-// ready, so none is mid-provisioning, draining or out of reach, and none is the engine's own host. It answers nil once the cutover is verified. A refusal
-// wraps ErrAgyCutoverImpossible and names each reason.
+// AgyCutoverPossible is the store's half of the check before the cutover begins, read-only: every registered host is ready,
+// so none is mid-provisioning, draining or out of reach, and none is the engine's own host. It answers nil once the
+// cutover is verified. A refusal wraps ErrAgyCutoverImpossible and names each reason. Hosts the installation had before
+// its ledger began, and registrations since ended, are outside Dyna's reach: they never refuse the cutover, and it never
+// counts them verified (AgyUnproven).
 func (s *Store) AgyCutoverPossible(ctx context.Context) error {
 	tx, err := s.Read().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
@@ -127,22 +168,6 @@ func (s *Store) AgyCutoverPossible(ctx context.Context) error {
 
 func agyCutoverPossible(ctx context.Context, q sqlQuery) error {
 	var reasons []string
-	var partial bool
-	if err := q.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM meta WHERE key='host_ledger' AND value='partial')").Scan(&partial); err != nil {
-		return err
-	}
-	if partial {
-		reasons = append(reasons, "this installation's host ledger began after its first hosts, so a host it had before then may still give a legacy agy program a sign-in, and no check of today's hosts can rule that out: the host history needs an explicit reconciliation, which Dyna cannot record yet")
-	}
-	snapshot, err := hostRegistrations(ctx, q)
-	if err != nil {
-		return err
-	}
-	for _, r := range snapshot.Registrations {
-		if r.Closed {
-			reasons = append(reasons, fmt.Sprintf("registration %d of host %s ended, and nothing can account for what its machine kept yet", r.ID, r.Host))
-		}
-	}
 	unready, err := listIDs[contract.HostName](ctx, q, "SELECT name FROM hosts WHERE state!=? ORDER BY name", box.HostReady)
 	if err != nil {
 		return err
@@ -166,43 +191,122 @@ func agyCutoverPossible(ctx context.Context, q sqlQuery) error {
 	return nil
 }
 
-// BeginAgyCutover starts the cutover under a fresh id, or returns the one already started. Before a first start, once
-// AgyCutoverPossible holds, inspect takes read-only evidence on a snapshot of the ledger, with no transaction open, and the evidence must be exactly one
-// verified entry for each open registration. No box launch may be under way when the inspection starts or when the cutover
-// starts, nor begin in between, so none can give a legacy agy program a sign-in unseen. The start then checks again, in
-// its own transaction, that the cutover is possible and the ledger is still at the snapshot's revision. Any refusal wraps
-// ErrAgyCutoverImpossible and changes nothing. Starting it governs Antigravity: its row in provider_activations holds every
-// agy session's work until an account is activated, and the revision moves, so an admission read before the cutover is
-// stale after it.
-func (s *Store) BeginAgyCutover(ctx context.Context, inspect func(context.Context, HostRegistrationSnapshot) ([]AgyHostEvidence, error), now time.Time) (AgyCutover, error) {
-	if current, begun, err := s.AgyCutover(ctx); err != nil || begun {
-		return current, err
+// AgyUnproven are the hosts outside Dyna's reach, which the cutover records unproven: each ended registration, and the hosts
+// before the ledger began on a store that predates it. Their machines may still hold a legacy sign-in copy or run a legacy
+// agy program; Dyna places nothing there, and a machine that comes back is a new registration, inspected before any use.
+func (s *Store) AgyUnproven(ctx context.Context) ([]HostRegistration, bool, error) {
+	return agyUnproven(ctx, s.Read())
+}
+
+func agyUnproven(ctx context.Context, q sqlQuery) (closed []HostRegistration, partial bool, err error) {
+	if err := q.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM meta WHERE key='host_ledger' AND value='partial')").Scan(&partial); err != nil {
+		return nil, false, err
 	}
-	launching := fmt.Errorf("%w: a box is starting; run the activation again once it has started", ErrAgyCutoverImpossible)
+	snapshot, err := hostRegistrations(ctx, q)
+	return slices.DeleteFunc(snapshot.Registrations, func(r HostRegistration) bool { return !r.Closed }), partial, err
+}
+
+// AgyRetained is a box namespace the cutover reserves: legacy agy state, whole and inert, on an open registration, with the
+// room and session it belonged to.
+type AgyRetained struct {
+	Host         contract.HostName
+	Registration int64
+	Namespace    box.RetainedNamespace
+	Room         contract.RoomID
+	Session      contract.SessionID
+	Slice        string
+}
+
+// AgyCutoverPlan is the read-only inspection the cutover begins on: the ledger snapshot it was made on, its evidence, and
+// the namespaces it reserves. Only PlanAgyCutover makes one.
+type AgyCutoverPlan struct {
+	Snapshot HostRegistrationSnapshot
+	Evidence []AgyHostEvidence
+	Retained []AgyRetained
+	launches int64
+}
+
+// PlanAgyCutover is everything before the cutover begins, read-only, for the preview and for BeginAgyCutover. Once
+// AgyCutoverPossible holds, inspect takes evidence on a snapshot of the ledger with no transaction open; it must be exactly
+// one verified entry for each open registration, and every namespace it retains must belong to no session's current box,
+// be owned by a record of its host, and be on a host that is no pool node, which would then be kept, and charged for,
+// for good. No box launch may be under way when the inspection starts. A refusal wraps ErrAgyCutoverImpossible.
+func (s *Store) PlanAgyCutover(ctx context.Context, inspect func(context.Context, HostRegistrationSnapshot) ([]AgyHostEvidence, error)) (AgyCutoverPlan, error) {
 	if !s.agyStarts.TryLock() {
-		return AgyCutover{}, launching
+		return AgyCutoverPlan{}, fmt.Errorf("%w: a box is starting; run the activation again once it has started", ErrAgyCutoverImpossible)
 	}
-	launches := s.agyLaunches.Load()
+	plan := AgyCutoverPlan{launches: s.agyLaunches.Load()}
 	s.agyStarts.Unlock()
 	if err := s.AgyCutoverPossible(ctx); err != nil {
-		return AgyCutover{}, err
+		return AgyCutoverPlan{}, err
 	}
-	snapshot, err := s.HostRegistrations(ctx)
-	if err != nil {
-		return AgyCutover{}, err
+	var err error
+	if plan.Snapshot, err = s.HostRegistrations(ctx); err != nil {
+		return AgyCutoverPlan{}, err
 	}
-	evidence, err := inspect(ctx, snapshot)
-	if err != nil {
-		return AgyCutover{}, fmt.Errorf("%w: the read-only inspection failed: %v", ErrAgyCutoverImpossible, err)
+	if plan.Evidence, err = inspect(ctx, plan.Snapshot); err != nil {
+		return AgyCutoverPlan{}, fmt.Errorf("%w: the read-only inspection failed: %v", ErrAgyCutoverImpossible, err)
 	}
-	if problems := agyEvidenceProblems(snapshot.Open(), evidence); len(problems) > 0 {
-		return AgyCutover{}, fmt.Errorf("%w: a legacy agy program may still have access to a sign-in: %s", ErrAgyCutoverImpossible, strings.Join(problems, "; "))
+	if problems := agyEvidenceProblems(plan.Snapshot.Open(), plan.Evidence); len(problems) > 0 {
+		return AgyCutoverPlan{}, fmt.Errorf("%w: a legacy agy program may still have access to a sign-in: %s", ErrAgyCutoverImpossible, strings.Join(problems, "; "))
 	}
+	plan.Retained, err = agyRetained(ctx, s.Read(), plan.Evidence)
+	return plan, err
+}
+
+// agyRetained resolves each retained namespace of evidence to the record that owns it on its host: a retained box, a
+// cleanup debt, or a deleted box. One that is a box's current workspace, has no owner, or is on a pool node refuses.
+func agyRetained(ctx context.Context, q sqlQuery, evidence []AgyHostEvidence) ([]AgyRetained, error) {
+	var out []AgyRetained
+	var problems []string
+	for _, e := range evidence {
+		for _, ns := range e.Retained {
+			r := AgyRetained{Host: e.Host, Registration: e.Registration, Namespace: ns}
+			var pool, current, closing string
+			err := q.QueryRowContext(ctx, `SELECT h.pool,
+				coalesce((SELECT s.name FROM boxes b JOIN sessions s ON s.id=b.session WHERE b.id=?2 AND b.host=h.name AND b.state!='deleted' AND s.closed_at IS NULL),''),
+				coalesce((SELECT s.name FROM boxes b JOIN sessions s ON s.id=b.session WHERE b.id=?2 AND b.host=h.name AND b.state!='deleted' AND s.closed_at IS NOT NULL),''),
+				coalesce((SELECT room FROM retained_boxes WHERE host=h.name AND box=?2),(SELECT room FROM room_leftovers WHERE host=h.name AND box=?2 LIMIT 1),(SELECT s.room FROM boxes b JOIN sessions s ON s.id=b.session WHERE b.id=?2 AND b.host=h.name AND b.state='deleted'),''),
+				coalesce((SELECT session FROM retained_boxes WHERE host=h.name AND box=?2),(SELECT session FROM boxes WHERE id=?2 AND host=h.name AND state='deleted'),''),
+				coalesce((SELECT slice FROM retained_boxes WHERE host=h.name AND box=?2),(SELECT slice FROM room_leftovers WHERE host=h.name AND box=?2 LIMIT 1),(SELECT slice FROM boxes WHERE id=?2 AND host=h.name AND state='deleted'),'')
+				FROM hosts h WHERE h.name=?1`, e.Host, ns.Box).Scan(&pool, &current, &closing, &r.Room, &r.Session, &r.Slice)
+			switch {
+			case errors.Is(err, sql.ErrNoRows):
+				problems = append(problems, fmt.Sprintf("host %s is no longer registered", e.Host))
+			case err != nil:
+				return nil, err
+			case current != "":
+				problems = append(problems, fmt.Sprintf("session %s's workspace %s on host %s holds legacy agy state; move the session to a non-agy profile and replace its box with a fresh one first, which keeps the old workspace untouched", current, ns.Box, e.Host))
+			case closing != "":
+				problems = append(problems, fmt.Sprintf("closed session %s's workspace %s on host %s holds legacy agy state and is still being closed; run the activation again once its close ends", closing, ns.Box, e.Host))
+			case r.Room == "":
+				problems = append(problems, fmt.Sprintf("workspace %s on host %s holds legacy agy state, and no record of Dyna's owns it", ns.Box, e.Host))
+			case pool != "":
+				problems = append(problems, fmt.Sprintf("workspace %s on pool node %s holds legacy agy state, which would keep the node, and its charges, for good", ns.Box, e.Host))
+			default:
+				out = append(out, r)
+			}
+		}
+	}
+	if len(problems) > 0 {
+		return nil, fmt.Errorf("%w: %s", ErrAgyCutoverImpossible, strings.Join(problems, "; "))
+	}
+	return out, nil
+}
+
+// BeginAgyCutover starts the cutover on plan under a fresh id, or returns the one already started. No box launch may have
+// begun since the plan's inspection started, nor be under way, so none can give a legacy agy program a sign-in unseen. In
+// its own transaction it checks again that the cutover is possible, the ledger is still at the plan's revision and each
+// retained namespace still resolves as planned; it then reserves each for good in retained_boxes, records every host
+// outside reach as unproven, and holds Antigravity: its row in provider_activations holds every agy session's work until
+// an account is activated, and the revision moves, so an admission read before the cutover is stale after it. Any refusal
+// wraps ErrAgyCutoverImpossible and changes nothing.
+func (s *Store) BeginAgyCutover(ctx context.Context, plan AgyCutoverPlan, now time.Time) (AgyCutover, error) {
 	if !s.agyStarts.TryLock() {
-		return AgyCutover{}, launching
+		return AgyCutover{}, fmt.Errorf("%w: a box is starting; run the activation again once it has started", ErrAgyCutoverImpossible)
 	}
 	defer s.agyStarts.Unlock()
-	if s.agyLaunches.Load() != launches {
+	if s.agyLaunches.Load() != plan.launches {
 		return AgyCutover{}, fmt.Errorf("%w: a box started during the inspection; run the activation again", ErrAgyCutoverImpossible)
 	}
 	var raw [12]byte
@@ -210,7 +314,7 @@ func (s *Store) BeginAgyCutover(ctx context.Context, inspect func(context.Contex
 		return AgyCutover{}, err
 	}
 	var cutover AgyCutover
-	err = s.Write(ctx, func(tx *sql.Tx) error {
+	err := s.Write(ctx, func(tx *sql.Tx) error {
 		err := tx.QueryRowContext(ctx, "SELECT id,state='verified' FROM agy_cutover WHERE one=1").Scan(&cutover.ID, &cutover.Verified)
 		if err == nil || !errors.Is(err, sql.ErrNoRows) {
 			return err
@@ -220,14 +324,42 @@ func (s *Store) BeginAgyCutover(ctx context.Context, inspect func(context.Contex
 		}
 		if current, err := hostRegistrations(ctx, tx); err != nil {
 			return err
-		} else if current.Revision != snapshot.Revision {
+		} else if current.Revision != plan.Snapshot.Revision {
 			return fmt.Errorf("%w: hosts changed during the inspection; run the activation again", ErrAgyCutoverImpossible)
 		}
+		if retained, err := agyRetained(ctx, tx, plan.Evidence); err != nil {
+			return err
+		} else if !slices.Equal(retained, plan.Retained) {
+			return fmt.Errorf("%w: the workspaces that hold legacy agy state changed during the inspection; run the activation again", ErrAgyCutoverImpossible)
+		}
 		cutover = AgyCutover{ID: "agycut_" + hex.EncodeToString(raw[:])}
-		if _, err := tx.ExecContext(ctx, "INSERT INTO agy_cutover(one,id,state,started_at,verified_at) VALUES(1,?,'held',?,0)", cutover.ID, now.UnixMilli()); err != nil {
+		at := now.UnixMilli()
+		if _, err := tx.ExecContext(ctx, "INSERT INTO agy_cutover(one,id,state,started_at,verified_at) VALUES(1,?,'held',?,0)", cutover.ID, at); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, "INSERT INTO provider_activations(provider,account,generation,state,target,attempt,live_account,live_generation,detail,updated_at) VALUES(?,'',0,?,'',0,'',0,?,?) ON CONFLICT(provider) DO NOTHING", contract.ProviderAgy, contract.ProviderHeld, "Antigravity moved out of boxes; it serves nothing until an account is activated", now.UnixMilli()); err != nil {
+		for _, r := range plan.Retained {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO retained_boxes(host,registration,box,room,session,slice,replacement,retired_at,epoch,digest,cutover) VALUES(?,?,?,?,?,?,'',?,?,?,?)
+				ON CONFLICT(host,box) DO UPDATE SET epoch=excluded.epoch,digest=excluded.digest,cutover=excluded.cutover`, r.Host, r.Registration, r.Namespace.Box, r.Room, r.Session, r.Slice, at, r.Namespace.Epoch, r.Namespace.Digest, cutover.ID); err != nil {
+				return err
+			}
+			// The reservation takes over the debt: nothing cleans the namespace up again.
+			if _, err := tx.ExecContext(ctx, "DELETE FROM room_leftovers WHERE host=? AND box=?", r.Host, r.Namespace.Box); err != nil {
+				return err
+			}
+		}
+		closed, partial, err := agyUnproven(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if partial {
+			closed = append(closed, HostRegistration{})
+		}
+		for _, r := range closed {
+			if _, err := tx.ExecContext(ctx, "INSERT INTO agy_cutover_hosts(cutover,registration,host,verified,detail,at) VALUES(?,?,?,0,?,?)", cutover.ID, r.ID, r.Host, agyOutsideReach, at); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, "INSERT INTO provider_activations(provider,account,generation,state,target,attempt,live_account,live_generation,detail,updated_at) VALUES(?,'',0,?,'',0,'',0,?,?) ON CONFLICT(provider) DO NOTHING", contract.ProviderAgy, contract.ProviderHeld, "Antigravity moved out of boxes; it serves nothing until an account is activated", at); err != nil {
 			return err
 		}
 		_, err = bumpActivation(ctx, tx, false)
@@ -235,6 +367,9 @@ func (s *Store) BeginAgyCutover(ctx context.Context, inspect func(context.Contex
 	})
 	return cutover, err
 }
+
+// agyOutsideReach is the verdict the cutover records for a host outside Dyna's reach.
+const agyOutsideReach = "outside reach: unproven"
 
 // agyEvidenceProblems says why evidence does not verify the open registrations: an entry missing, repeated, unverified or
 // for a registration not open. None when it does.
@@ -263,9 +398,10 @@ func agyEvidenceProblems(open []HostRegistration, evidence []AgyHostEvidence) (p
 }
 
 // RecordAgyEvidence records one verification of the held cutover and marks it verified when it holds, in one transaction:
-// the ledger is still at revision, the snapshot the inspection was made on; the cutover is still possible; and the evidence
-// is exactly one verified entry for each open registration. It returns the reasons it was not verified, none when it was.
-// The evidence is kept for the owner either way.
+// the ledger is still at revision, the snapshot the inspection was made on; the cutover is still possible; no registration
+// open when it began has ended; the evidence is exactly one verified entry for each open registration; and each retains
+// exactly the namespaces the cutover reserved there, nothing new, missing or changed. It returns the reasons it was not
+// verified, none when it was. The evidence is kept for the owner either way.
 func (s *Store) RecordAgyEvidence(ctx context.Context, cutover string, revision int64, evidence []AgyHostEvidence, now time.Time) (problems []string, err error) {
 	err = s.Write(ctx, func(tx *sql.Tx) error {
 		problems = nil
@@ -280,6 +416,27 @@ func (s *Store) RecordAgyEvidence(ctx context.Context, cutover string, revision 
 			problems = append(problems, err.Error())
 		}
 		problems = append(problems, agyEvidenceProblems(snapshot.Open(), evidence)...)
+		for _, r := range snapshot.Registrations {
+			var recorded bool
+			if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM agy_cutover_hosts WHERE cutover=? AND registration=?)", cutover, r.ID).Scan(&recorded); err != nil {
+				return err
+			}
+			if r.Closed && !recorded {
+				problems = append(problems, fmt.Sprintf("registration %d of host %s ended during the cutover", r.ID, r.Host))
+			}
+		}
+		for _, e := range evidence {
+			reserved, err := queryAll(ctx, tx, func(rows scanner) (ns box.RetainedNamespace, err error) {
+				err = rows.Scan(&ns.Box, &ns.Epoch, &ns.Digest)
+				return
+			}, "SELECT box,epoch,digest FROM retained_boxes WHERE host=? AND cutover=? ORDER BY box", e.Host, cutover)
+			if err != nil {
+				return err
+			}
+			if !slices.Equal(reserved, e.Retained) {
+				problems = append(problems, fmt.Sprintf("host %s (registration %d): the workspaces holding legacy agy state are not exactly those the cutover reserved", e.Host, e.Registration))
+			}
+		}
 		for _, e := range evidence {
 			if _, err := tx.ExecContext(ctx, "INSERT INTO agy_cutover_hosts(cutover,registration,host,verified,detail,at) VALUES(?,?,?,?,?,?) ON CONFLICT(cutover,registration) DO UPDATE SET verified=excluded.verified,detail=excluded.detail,at=excluded.at", cutover, e.Registration, e.Host, e.Verified, e.Detail, now.UnixMilli()); err != nil {
 				return err
