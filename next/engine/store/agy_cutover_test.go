@@ -22,7 +22,7 @@ func agyStore(t *testing.T, hosts ...contract.HostName) *Store {
 	}
 	t.Cleanup(func() { _ = s.Close() })
 	for _, name := range hosts {
-		if err := s.AddHost(t.Context(), box.Host{Name: name, SSH: "ssh://" + string(name), State: box.HostReady}); err != nil {
+		if err := s.AddHost(t.Context(), box.Host{Name: name, SSH: "ssh://" + string(name), State: box.HostReady, EngineHost: new(bool)}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -92,7 +92,7 @@ func TestBeginAgyCutoverRefusesBeforeAnyChange(t *testing.T) {
 		{name: "replaced before inspection", setup: func(t *testing.T, s *Store) {
 			// A is added, removed before it was ever ready, and another machine is added under its name.
 			removeHost(t, s, "one")
-			if err := s.AddHost(t.Context(), box.Host{Name: "one", SSH: "ssh://clean", State: box.HostReady}); err != nil {
+			if err := s.AddHost(t.Context(), box.Host{Name: "one", SSH: "ssh://clean", State: box.HostReady, EngineHost: new(bool)}); err != nil {
 				t.Fatal(err)
 			}
 		}, reason: "registration 1 of host one ended"},
@@ -109,6 +109,16 @@ func TestBeginAgyCutoverRefusesBeforeAnyChange(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, reason: "host node is not ready"},
+		{name: "engine host", setup: func(t *testing.T, s *Store) {
+			if err := s.SetEngineHost(t.Context(), "one", true); err != nil {
+				t.Fatal(err)
+			}
+		}, reason: "host one is the engine's own host"},
+		{name: "engine host unknown", setup: func(t *testing.T, s *Store) {
+			if err := s.AddHost(t.Context(), box.Host{Name: "two", SSH: "ssh://two", State: box.HostReady}); err != nil {
+				t.Fatal(err)
+			}
+		}, reason: "host two is the engine's own host, or not known not to be"},
 		{name: "draining", setup: func(t *testing.T, s *Store) {
 			if err := s.Write(t.Context(), func(tx *sql.Tx) error {
 				_, err := tx.Exec("UPDATE hosts SET state='draining' WHERE name='one'")
@@ -144,7 +154,7 @@ func TestBeginAgyCutoverRefusesBeforeAnyChange(t *testing.T) {
 		}, reason: "host unreachable"},
 		{name: "host added during inspection", inspect: func(s *Store) inspect {
 			return func(ctx context.Context, snapshot HostRegistrationSnapshot) ([]AgyHostEvidence, error) {
-				if err := s.AddHost(ctx, box.Host{Name: "two", SSH: "ssh://two", State: box.HostReady}); err != nil {
+				if err := s.AddHost(ctx, box.Host{Name: "two", SSH: "ssh://two", State: box.HostReady, EngineHost: new(bool)}); err != nil {
 					return nil, err
 				}
 				return clean(ctx, snapshot)
@@ -231,7 +241,7 @@ func TestHostRegistrations(t *testing.T) {
 		t.Fatal(err)
 	}
 	removeHost(t, s, "one")
-	if err := s.AddHost(ctx, box.Host{Name: "one", SSH: "ssh://one", State: box.HostReady}); err != nil {
+	if err := s.AddHost(ctx, box.Host{Name: "one", SSH: "ssh://one", State: box.HostReady, EngineHost: new(bool)}); err != nil {
 		t.Fatal(err)
 	}
 	got, err := s.HostRegistrations(ctx)
@@ -275,7 +285,7 @@ func TestRecordAgyEvidence(t *testing.T) {
 			return append(out, out[0])
 		}, problem: "reported twice"},
 		{name: "added since the snapshot", change: func(t *testing.T, s *Store) {
-			if err := s.AddHost(t.Context(), box.Host{Name: "three", SSH: "ssh://three", State: box.HostReady}); err != nil {
+			if err := s.AddHost(t.Context(), box.Host{Name: "three", SSH: "ssh://three", State: box.HostReady, EngineHost: new(bool)}); err != nil {
 				t.Fatal(err)
 			}
 		}, problem: "hosts changed during the verification"},
