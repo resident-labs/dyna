@@ -64,6 +64,7 @@ func Extension(c Config) extension.InlineExtension {
 			usedMu.Unlock()
 			if strings.HasPrefix(call.ToolName, "mcp__dyna__") {
 				call.Input[contract.ToolCallIDArgument] = root
+				call.Input[contract.ToolInvocationArgument] = call.ToolCallID
 			}
 			return extension.ToolCallEventResult{}, nil
 		})
