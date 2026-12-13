@@ -111,6 +111,9 @@ func (e *conversationEngine) Compute(_ context.Context, c Conversation, call con
 	}
 	e.compute = append(e.compute, call)
 	answer := contract.ComputeAnswerRequest{Attach: call.Attach, Files: map[string][]byte{}}
+	if call.Context {
+		answer.Context = []contract.ContextSection{{Key: contract.ContextCwd, Text: "/box/work/repo"}}
+	}
 	if call.Tool != nil {
 		if call.Tool.Tool == "stale" {
 			return answer, &contract.Error{Code: contract.ErrStale, Message: "compute was replaced"}
@@ -410,11 +413,14 @@ func TestConversationComputeCallsArePinnedToTheTurn(t *testing.T) {
 	if stored, err := remote.Attach(ctx, "turn-1", contract.TurnInput{Text: "hi"}); err != nil || stored.Text != "hi" {
 		t.Fatalf("attach %+v, %v", stored, err)
 	}
+	if sections, err := remote.Context(ctx, "turn-1"); err != nil || len(sections) != 1 || sections[0].Key != contract.ContextCwd {
+		t.Fatalf("context %+v, %v", sections, err)
+	}
 	// The engine's refusal reaches the harness as its message.
 	if result := call("turn-1", "stale"); result.Error != "compute was replaced" {
 		t.Fatalf("refusal %+v", result)
 	}
-	if len(engine.compute) != 5 || engine.compute[1].StepAside.Name != "ari" || engine.compute[2].Files[0] != "/box/a.png" || engine.compute[3].Attach.Text != "hi" {
+	if len(engine.compute) != 6 || engine.compute[1].StepAside.Name != "ari" || engine.compute[2].Files[0] != "/box/a.png" || engine.compute[3].Attach.Text != "hi" || !engine.compute[4].Context {
 		t.Fatalf("calls %+v", engine.compute)
 	}
 	for _, c := range engine.compute {
@@ -426,19 +432,19 @@ func TestConversationComputeCallsArePinnedToTheTurn(t *testing.T) {
 	if result := call("turn-0", "bash"); !strings.Contains(result.Error, "stale") {
 		t.Fatalf("another turn: %+v", result)
 	}
-	for _, path := range []string{"/v1/tool.call", "/v1/tool.step_aside", "/v1/compute.files", "/v1/compute.attach"} {
+	for _, path := range []string{"/v1/tool.call", "/v1/tool.step_aside", "/v1/compute.files", "/v1/compute.attach", "/v1/compute.context"} {
 		if w := send(h, "POST", path, nil, `{}`); w.Code != http.StatusBadRequest {
 			t.Fatalf("%s without a turn: %d", path, w.Code)
 		}
 	}
 	turn := map[string]string{contract.TurnHeader: "turn-1"}
-	for path, body := range map[string]string{"/v1/tool.call": `{"turn":"turn-0","call":"toolu_2","tool":"bash"}`, "/v1/compute.files": `{"paths":[]}`, "/v1/compute.context": `{}`} {
+	for path, body := range map[string]string{"/v1/tool.call": `{"turn":"turn-0","call":"toolu_2","tool":"bash"}`, "/v1/compute.files": `{"paths":[]}`, "/v1/compute.context": `{"section":"x"}`} {
 		if w := send(h, "POST", path, turn, body); w.Code == http.StatusOK {
 			t.Fatalf("%s %s: %d", path, body, w.Code)
 		}
 	}
-	if len(engine.compute) != 5 {
-		t.Fatalf("refused calls reached compute: %+v", engine.compute[5:])
+	if len(engine.compute) != 6 {
+		t.Fatalf("refused calls reached compute: %+v", engine.compute[6:])
 	}
 }
 

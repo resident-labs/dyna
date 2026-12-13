@@ -56,6 +56,13 @@ func (r *Remote) Attach(ctx context.Context, turn contract.TurnID, input contrac
 	return stored, nil
 }
 
+// Context reads the compute checkout's prompt sections for the turn: its AGENTS.md files, the box's skills and its folder.
+func (r *Remote) Context(ctx context.Context, turn contract.TurnID) ([]contract.ContextSection, error) {
+	var answer contract.ComputeContextResponse
+	err := r.post(ctx, "/v1/compute.context", turn, struct{}{}, &answer)
+	return answer.Sections, err
+}
+
 // post sends one call pinned to the turn and decodes its answer. A refusal comes back as its message, a lost answer as an
 // unknown outcome.
 func (r *Remote) post(ctx context.Context, path string, turn contract.TurnID, body, answer any) error {

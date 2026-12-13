@@ -24,6 +24,7 @@ type Server struct {
 	Executor  *Executor
 	Workspace string
 	Dir       string // the session's checkout, where a call with no folder of its own runs
+	AgentDir  string // PiG's agent folder, whose AGENTS.md and skills a session's prompt shows
 	// Attach stores an input's files in the box, where the tools read them.
 	Attach func(context.Context, contract.TurnInput) (contract.TurnInput, error)
 	// Answer sends one answer to the engine, waiting out an engine restart. One it refuses is answered with its refusal.
@@ -88,8 +89,17 @@ func (s *Server) Handle(ctx context.Context, call contract.ComputeCall) {
 	case call.Jobs:
 		answer.Jobs, answer.HostJobs = s.Executor.shell.Running()
 		go s.answer(ctx, answer)
+	case call.Context:
+		go func() {
+			sections, err := promptContext(ctx, s.AgentDir, scope.Dir)
+			if err != nil {
+				answer.Error = &contract.Error{Code: contract.ErrUnavailable, Message: err.Error()}
+			}
+			answer.Context = sections
+			s.answer(ctx, answer)
+		}()
 	default:
-		answer.Error = &contract.Error{Code: contract.ErrInvalid, Message: "a compute call names one of tool, cancel, stepAside, files, attach and jobs"}
+		answer.Error = &contract.Error{Code: contract.ErrInvalid, Message: "a compute call names one of tool, cancel, stepAside, files, attach, jobs and context"}
 		go s.answer(ctx, answer)
 	}
 }
