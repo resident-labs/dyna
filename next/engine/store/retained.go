@@ -2,8 +2,8 @@ package store
 
 import (
 	"context"
-	"errors"
 
+	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/contract"
 )
 
@@ -15,8 +15,6 @@ func retained(ctx context.Context, q sqlQuery, host contract.HostName, id contra
 	return held, err
 }
 
-var ErrBoxRetained = errors.New("box is retained; leave its containers and storage untouched")
-
 // CheckBoxAccess also protects container-only cleanup, which cannot infer
 // permission from a refusal to remove volumes.
 func (s *Store) CheckBoxAccess(ctx context.Context, host contract.HostName, id contract.BoxID) error {
@@ -25,7 +23,7 @@ func (s *Store) CheckBoxAccess(ctx context.Context, host contract.HostName, id c
 		return err
 	}
 	if held {
-		return ErrBoxRetained
+		return box.ErrRetained
 	}
 	return nil
 }

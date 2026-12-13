@@ -1,11 +1,14 @@
 package box
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/resident-labs/dyna/contract"
 )
+
+var ErrRetained = errors.New("box is retained; leave its containers and storage untouched")
 
 // ImageCreateError is a create failure that names a missing or invalid image, which says nothing about the host.
 type ImageCreateError struct{ Err error }

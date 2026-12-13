@@ -76,6 +76,7 @@ const masterStart = 2 * time.Minute
 type Host struct {
 	agyRetired          atomic.Pointer[string] // current SSH master; a failed namespace guard also invalidates it
 	boxCutover          func(context.Context) (string, func(), error)
+	checkBoxAccess      func(context.Context, contract.BoxID) error
 	runnerMu            sync.Mutex // serializes slot preparation and orphan cleanup
 	pendingMu           sync.Mutex
 	pendingCancels      map[string]struct{}
@@ -233,6 +234,16 @@ func (h *Host) ensure(ctx context.Context) error {
 		}
 		// A heartbeat's short deadline can end this loop, and each forward kept here shortens the next try, so a host
 		// with many boxes finishes however slow it is.
+		if f.Box != "" && h.checkBoxAccess != nil {
+			err := h.checkBoxAccess(ctx, f.Box)
+			if errors.Is(err, box.ErrRetained) {
+				delete(h.forwards, f)
+				continue
+			}
+			if err != nil {
+				return err
+			}
+		}
 		if err := h.bind(ctx, f); err != nil {
 			return err
 		}
@@ -297,6 +308,13 @@ func validateForward(f box.Forward) error {
 	}
 	return nil
 }
+
+// SetBoxAccess installs the durable veto before caching a host driver. Check
+// both new box forwards and replay from an earlier SSH master.
+func (h *Host) SetBoxAccess(check func(context.Context, contract.BoxID) error) {
+	h.checkBoxAccess = check
+}
+
 func (h *Host) AddForward(ctx context.Context, f box.Forward) error {
 	if err := validateForward(f); err != nil {
 		return err
@@ -305,6 +323,11 @@ func (h *Host) AddForward(ctx context.Context, f box.Forward) error {
 		return err
 	}
 	defer h.unlock()
+	if f.Box != "" && h.checkBoxAccess != nil {
+		if err := h.checkBoxAccess(ctx, f.Box); err != nil {
+			return err
+		}
+	}
 	if err := h.ensure(ctx); err != nil {
 		return err
 	}

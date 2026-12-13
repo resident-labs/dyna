@@ -83,7 +83,7 @@ type Sockets struct {
 	lock     *os.File
 	boxes    map[contract.BoxID]*socket
 	services map[contract.ServiceID]*socket
-	requests map[contract.BoxID]int // in flight across all listener generations; -1 during replacement
+	requests map[contract.BoxID]int // in flight across all listener generations, or a negative fence
 }
 
 func NewSockets(api *API, runtime string, ownerUID uint32, peer PeerUID) *Sockets {
@@ -114,6 +114,14 @@ func (s *Sockets) OpenOwner() error {
 	return nil
 }
 
+const (
+	boxFenced  = -1
+	boxRetired = -2
+)
+
+// ErrBoxRetired tells startup restoration to skip a stale snapshot.
+var ErrBoxRetired = errors.New("box socket permanently retired")
+
 // AddBox binds a fresh box to its immutable session and room.
 func (s *Sockets) AddBox(id contract.BoxID, session contract.SessionID, room contract.RoomID) error {
 	if id == "" || session == "" || room == "" || string(id) == "." || string(id) == ".." || strings.ContainsAny(string(id), "/\\") {
@@ -121,8 +129,13 @@ func (s *Sockets) AddBox(id contract.BoxID, session contract.SessionID, room con
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, ok := s.boxes[id]; ok || s.requests[id] < 0 {
-		return fmt.Errorf("box socket already open or fenced")
+	// A listener restored during a tentative stop is still fenced by
+	// boxHandler. Rollback can release it; commit irrevocably retires it.
+	if s.requests[id] == boxRetired {
+		return ErrBoxRetired
+	}
+	if _, ok := s.boxes[id]; ok {
+		return fmt.Errorf("box socket already open")
 	}
 	if err := s.acquire(); err != nil {
 		return err
@@ -169,22 +182,26 @@ func (s *Sockets) boxHandler(id contract.BoxID, entry *socket, next http.Handler
 }
 
 // FenceBox refuses rather than racing an admitted RPC. Keep the old socket on
-// rollback; on commit revoke it before releasing the admission fence.
+// rollback; on commit never let a stale restore reopen that ID.
 func (s *Sockets) FenceBox(id contract.BoxID) (finish func(bool), ok bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.requests[id] != 0 {
 		return nil, false
 	}
-	s.requests[id] = -1
+	s.requests[id] = boxFenced
 	return func(commit bool) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if entry := s.boxes[id]; commit && entry != nil {
+		if !commit {
+			delete(s.requests, id)
+			return
+		}
+		s.requests[id] = boxRetired
+		if entry := s.boxes[id]; entry != nil {
 			delete(s.boxes, id)
 			_ = closeSocket(entry)
 		}
-		delete(s.requests, id)
 	}, true
 }
 

@@ -589,3 +589,35 @@ func TestContainerLimitsAreSetOnTheContainerToo(t *testing.T) {
 		}
 	}
 }
+
+func TestRetainedForwardSkippedWhenTheMasterReturns(t *testing.T) {
+	r := &runner{}
+	h := newTestHost(t, r)
+	ctx := t.Context()
+	f := box.Forward{Box: "retired", HostPath: "/remote/sock/retired/engine.sock", EnginePath: "/local/s"}
+	if err := h.AddForward(ctx, f); err != nil {
+		t.Fatal(err)
+	}
+	h.SetBoxAccess(func(_ context.Context, id contract.BoxID) error {
+		if id == f.Box {
+			return box.ErrRetained
+		}
+		return nil
+	})
+	r.calls = nil
+	if err := h.AddForward(ctx, f); !errors.Is(err, box.ErrRetained) || len(r.calls) != 0 {
+		t.Fatalf("reused old forward: %v, %v", err, r.calls)
+	}
+	r.dead = true
+	if err := h.AddForward(ctx, box.Forward{Box: "live", HostPath: "/remote/sock/live/engine.sock", EnginePath: "/local/l"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range r.calls {
+		if strings.Contains(strings.Join(args, " "), "/retired/") {
+			t.Fatalf("replayed old endpoint: %v", args)
+		}
+	}
+	if _, ok := h.forwards[f]; ok {
+		t.Fatal("kept retired forward")
+	}
+}
