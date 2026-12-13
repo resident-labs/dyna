@@ -55,11 +55,14 @@ func (s *Store) AgentWorkOn(ctx context.Context, provider contract.AccountProvid
 
 // DispatchAgent verifies the grant from registration and binds the conversation
 // after the caller acquires the name. A queued turn cannot replace a busy one.
-func (s *Store) DispatchAgent(ctx context.Context, session contract.SessionID, req contract.AgentDispatchRequest, generation string, binding ConversationBinding) (Conversation, error) {
+func (s *Store) DispatchAgent(ctx context.Context, session contract.SessionID, req contract.AgentDispatchRequest, generation string, admission Admission, compactTokens int) (Conversation, error) {
 	turn := req.Turn
 	key := turn.Key()
-	c := Conversation{ConversationBinding: binding, Turn: contract.TurnID(turn.ID), Workspace: req.Workspace}
+	c := Conversation{ConversationBinding: ConversationBinding{Model: admission.Model, Activation: admission.Activation, CompactTokens: compactTokens, Harness: contract.HarnessPig}, Turn: contract.TurnID(turn.ID), Workspace: req.Workspace}
 	err := s.Write(ctx, func(tx *sql.Tx) error {
+		if err := s.CheckAdmission(ctx, tx, admission); err != nil {
+			return err
+		}
 		var parent contract.TurnID
 		var run contract.WorkflowRunID
 		var node, name string
@@ -67,7 +70,7 @@ func (s *Store) DispatchAgent(ctx context.Context, session contract.SessionID, r
 		if err := tx.QueryRowContext(ctx, `SELECT a.turn,a.run,a.node,coalesce(n.name,a.name),coalesce(n.profile,(SELECT advisor_profile FROM rooms WHERE id=s.room AND s.parent IS NULL))`+activeAgent, session, turn.ID, req.Workspace).Scan(&parent, &run, &node, &name, &profile); err != nil {
 			return err
 		}
-		if parent != turn.Turn || run != turn.Run || node != turn.Node || profile != turn.Profile.Name || profile == "" || turn.Conversation != nil {
+		if parent != turn.Turn || run != turn.Run || node != turn.Node || profile != turn.Profile.Name || profile != admission.Profile || profile == "" || turn.Conversation != nil {
 			return ErrTurnConflict
 		}
 		readOnly := true
@@ -109,6 +112,11 @@ func (s *Store) DispatchAgent(ctx context.Context, session contract.SessionID, r
 		prev, err := agentConversation(ctx, tx, session, key)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
+		}
+		// A second dispatch for the same provider turn is ambiguous, even if
+		// compute reconnected. Do not replay a prompt that may have taken effect.
+		if prev.Turn == c.Turn && prev.Activation.Provider != "" {
+			return ErrTurnConflict
 		}
 		if prev.Turn != "" && prev.Turn != c.Turn && prev.Workspace == c.Workspace {
 			var busy bool

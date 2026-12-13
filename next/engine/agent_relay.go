@@ -1,0 +1,138 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/engine/store"
+)
+
+// Resolve under the same profile lock as session dispatch. Retry only the
+// admission transaction, never a prompt, if a switch won the race.
+func (s *Service) admitAgent(ctx context.Context, session store.Session, req contract.AgentDispatchRequest, generation string) (store.Conversation, *contract.Error) {
+	var zero store.Conversation
+	name := req.Turn.Profile.Name
+	for {
+		var bound store.Conversation
+		var problem *contract.Error
+		err := s.withConversationProfile(name, func(snapshot conversationProfile) error {
+			if snapshot.Harness == contract.HarnessAgy {
+				problem = invalid("agent profiles must use PiG")
+				return nil
+			}
+			admission := store.Admission{Profile: name, Model: snapshot.Model}
+			var err error
+			if s.providerGate != nil {
+				admission, err = s.providerGate.AdmitModel(ctx, session, snapshot.AdmitTarget)
+				if err != nil {
+					return err
+				}
+				if admission.Hold != "" {
+					problem = &contract.Error{Code: contract.ErrUnavailable, Message: "agent provider held: " + string(admission.Hold)}
+					return nil
+				}
+			}
+			bound, err = s.store.DispatchAgent(ctx, session.ID, req, generation, admission, snapshot.CompactTokens)
+			return err
+		})
+		if problem != nil {
+			return zero, problem
+		}
+		if errors.Is(err, store.ErrAdmissionStale) && s.providerGate != nil {
+			continue
+		}
+		if err != nil {
+			return zero, failure(err)
+		}
+		return bound, nil
+	}
+}
+
+// One relay lives for exactly one waiting dispatch. The compute process keeps
+// the workflow, name and slots. Only the agent's bound provider sees its prompt.
+type agentRelay struct {
+	session  contract.SessionID
+	messages chan contract.BoxMessage
+	ended    chan contract.AgentEndedRequest
+	done     chan struct{}
+}
+
+func (r *agentRuns) relay(id contract.AgentID) *agentRelay {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.remote[id]
+}
+
+func (s *Service) AgentControl(ctx context.Context, caller contract.Principal, req contract.AgentControlRequest) (contract.AgentControlResponse, *contract.Error) {
+	var out contract.AgentControlResponse
+	relay := s.agents.relay(req.ID)
+	if caller.Kind != contract.PrincipalSession || relay == nil || relay.session != caller.Session {
+		return out, forbidden()
+	}
+	var body contract.BoxMessageBody = contract.Workflow2Steer{Text: req.Text}
+	if req.Stop {
+		body = contract.AgentStop{ID: req.ID}
+	}
+	select {
+	case relay.messages <- contract.BoxMessage{Body: body}:
+		return out, nil
+	case <-ctx.Done():
+		return out, failure(ctx.Err())
+	case <-relay.done:
+		return out, &contract.Error{Code: contract.ErrConflict, Message: "agent turn ended"}
+	}
+}
+
+func (s *Service) runRemoteAgent(ctx context.Context, caller contract.Principal, turn contract.AgentTurn, target runtimeTarget) contract.AgentEndedRequest {
+	relay := &agentRelay{session: caller.Session, messages: make(chan contract.BoxMessage, 1), ended: make(chan contract.AgentEndedRequest, 1), done: make(chan struct{})}
+	relay.messages <- contract.BoxMessage{Body: turn}
+	s.agents.mu.Lock()
+	if s.agents.remote == nil {
+		s.agents.remote = make(map[contract.AgentID]*agentRelay)
+	}
+	s.agents.remote[turn.ID] = relay
+	s.agents.mu.Unlock()
+	defer func() {
+		s.agents.mu.Lock()
+		delete(s.agents.remote, turn.ID)
+		close(relay.done)
+		s.agents.mu.Unlock()
+	}()
+	result := contract.AgentEndedRequest{ID: turn.ID, Outcome: contract.TurnFailed, Abandoned: true, Error: "the agent's provider stream is unavailable"}
+	if target.serve != nil && s.sendAgent(caller.Session, contract.AgentReady{ID: turn.ID}) {
+		link, cancel := context.WithCancel(ctx)
+		gone := make(chan struct{})
+		go func() {
+			defer close(gone)
+			_ = target.serve(link, relay.messages)
+		}()
+		timeout := time.NewTimer(time.Duration(turn.TimeoutMS)*time.Millisecond + agentStopWait)
+		defer timeout.Stop()
+		select {
+		case answer := <-relay.ended:
+			cancel()
+			<-gone
+			return answer
+		case <-ctx.Done():
+			result.Outcome = contract.TurnStopped
+		case <-timeout.C:
+			result.Error = "the agent's provider did not settle"
+		case <-gone:
+			result.Error = "the agent's provider disconnected; its result is unknown"
+		}
+		cancel()
+		<-gone
+		// A completed report racing stream teardown is still authoritative.
+		select {
+		case answer := <-relay.ended:
+			return answer
+		default:
+		}
+	}
+	// Never replay on an ambiguous disconnect. Deleting this exact binding
+	// obliges the runtime host to retire it before the next agent can start.
+	_, _ = s.AgentEnded(context.WithoutCancel(ctx), caller, result)
+	return result
+}

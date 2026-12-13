@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/engine/prompt"
 	"github.com/resident-labs/dyna/engine/store"
 	"github.com/resident-labs/dyna/harness"
 )
@@ -58,8 +59,9 @@ type agentRun struct {
 
 // agentRuns are the calls waiting, by agent ID.
 type agentRuns struct {
-	mu   sync.Mutex
-	runs map[contract.AgentID]*agentRun
+	mu     sync.Mutex
+	runs   map[contract.AgentID]*agentRun
+	remote map[contract.AgentID]*agentRelay
 }
 
 func (r *agentRuns) add(id contract.AgentID, run *agentRun) {
@@ -183,24 +185,22 @@ func (s *Service) AgentDispatch(ctx context.Context, caller contract.Principal, 
 	if problem != nil {
 		return response, problem
 	}
-	name := req.Turn.Profile.Name
-	if problem := s.pigOnly(name, "agents"); problem != nil {
-		return response, problem
-	}
-	profile, err := s.workflowProfile(name)
-	if err != nil {
-		return response, invalid("unknown profile " + string(name))
-	}
 	generation, err := id("agent_", s.now())
 	if err != nil {
 		return response, failure(err)
 	}
-	binding := store.ConversationBinding{Model: profile.Model, Harness: contract.HarnessPig, CompactTokens: profile.CompactTokens}
-	c, err := s.store.DispatchAgent(ctx, session.ID, req, generation, binding)
-	if err != nil {
-		return response, failure(err)
+	bound, problem := s.admitAgent(ctx, session, req, generation)
+	if problem != nil {
+		return response, problem
 	}
-	return contract.AgentDispatchResponse{Conversation: c.ConversationStart, Profile: profile}, nil
+	turn := req.Turn
+	turn.Conversation = &bound.ConversationStart
+	turn.Profile = contract.WorkflowProfile{Name: req.Turn.Profile.Name, Model: bound.Model, ModelInstructions: prompt.ModelInstructions(bound.Model), CompactTokens: bound.CompactTokens}
+	if bound.Activation.Provider == "" {
+		return contract.AgentDispatchResponse{Conversation: bound.ConversationStart, Profile: turn.Profile}, nil
+	}
+	result := s.runRemoteAgent(ctx, caller, turn, s.runtimeTarget(session, turn.Key(), bound))
+	return contract.AgentDispatchResponse{Result: &result}, nil
 }
 
 // agentChanged tells the pages reading the parent turn that its agent's steps changed. A workflow run's agent has no turn, so its
@@ -235,6 +235,12 @@ func (s *Service) AgentEnded(ctx context.Context, caller contract.Principal, req
 	}
 	if err := s.store.EndAgent(ctx, caller.Session, req, s.now()); err != nil {
 		return contract.AgentEndedResponse{}, failure(err)
+	}
+	if relay := s.agents.relay(req.ID); relay != nil {
+		select {
+		case relay.ended <- req:
+		default:
+		}
 	}
 	if run := s.agents.get(req.ID); run != nil {
 		select {

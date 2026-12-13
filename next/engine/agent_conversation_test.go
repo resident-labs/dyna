@@ -86,7 +86,7 @@ func TestWorkflowAgentDispatchUsesRegisteredRightsAndOwnActivation(t *testing.T)
 	r := newWF2Rig(t)
 	r.agentWorkspace(r.child, "box")
 	run := r.run(wf2OneShot).Run
-	binding := store.ConversationBinding{Harness: contract.HarnessPig, Model: contract.ModelChoice{Provider: contract.ModelProviderOpenAI, ID: "fast"}, Activation: private.Activation{Provider: contract.ProviderOpenAI, Account: "one", Generation: 1}}
+	binding := store.Admission{Profile: "fast", Model: contract.ModelChoice{Provider: contract.ModelProviderOpenAI, ID: "fast"}, Activation: private.Activation{Provider: contract.ProviderOpenAI, Account: "one", Generation: 1}}
 	var previous string
 	for i, step := range []struct {
 		key      string
@@ -111,7 +111,7 @@ func TestWorkflowAgentDispatchUsesRegisteredRightsAndOwnActivation(t *testing.T)
 			turn.Tools = contract.AgentReadOnlyTools
 		}
 		dispatch := func(turn contract.AgentTurn) (store.Conversation, error) {
-			return r.st.DispatchAgent(r.ctx, r.child, contract.AgentDispatchRequest{Workspace: "box", Turn: turn}, step.key, binding)
+			return r.st.DispatchAgent(r.ctx, r.child, contract.AgentDispatchRequest{Workspace: "box", Turn: turn}, step.key, binding, 0)
 		}
 		if i == 0 {
 			for _, change := range []func(*contract.AgentTurn){func(t *contract.AgentTurn) { t.Tools = contract.AgentTools },
@@ -155,7 +155,7 @@ func TestAWorkflowAttemptRegisteredByALegacyBoxGetsItsFirstGrantOnce(t *testing.
 	agent := register(nil)
 	turn := contract.AgentTurn{ID: agent, Name: "reader", Run: run, Node: "legacy", Tools: contract.AgentReadOnlyTools, Post: true, Persist: true, Dir: "/tmp/test", Profile: contract.WorkflowProfile{Name: "fast"}}
 	dispatch := func() error {
-		_, err := r.st.DispatchAgent(r.ctx, r.child, contract.AgentDispatchRequest{Workspace: "box", Turn: turn}, "test", store.ConversationBinding{})
+		_, err := r.st.DispatchAgent(r.ctx, r.child, contract.AgentDispatchRequest{Workspace: "box", Turn: turn}, "test", store.Admission{Profile: "fast"}, 0)
 		return err
 	}
 	if err := dispatch(); !errors.Is(err, sql.ErrNoRows) {
