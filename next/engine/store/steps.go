@@ -20,6 +20,7 @@ var steps = map[int][]string{
 		`CREATE TRIGGER IF NOT EXISTS runtime_tool_claims_turn_end AFTER UPDATE OF ended_at ON turns WHEN new.ended_at IS NOT NULL BEGIN DELETE FROM runtime_tool_claims WHERE turn=new.id; END`,
 		`CREATE TRIGGER IF NOT EXISTS runtime_tool_claims_agent_end AFTER UPDATE OF state ON agents WHEN new.state<>'running' BEGIN DELETE FROM runtime_tool_claims WHERE turn=new.id; END`,
 		`CREATE TRIGGER IF NOT EXISTS runtime_tool_claims_agent_delete AFTER DELETE ON agents BEGIN DELETE FROM runtime_tool_claims WHERE turn=old.id; END`,
+	},
 	// Antigravity moves out of boxes once, for good, behind a verification on every registration of every host the
 	// installation ever had. The ledger opens a registration when a host is added or its SSH target changes from one machine
 	// to another, closes it on removal or that change, and never removes one; a store upgraded to it says its history before
