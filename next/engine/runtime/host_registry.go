@@ -43,6 +43,7 @@ func (b *Boxes) cache(name contract.HostName, h *podman.Host) {
 		return last
 	})
 	h.SetBoxCutover(b.Store.BoxCutover)
+	h.SetBoxAccess(func(ctx context.Context, id contract.BoxID) error { return b.Store.CheckBoxAccess(ctx, name, id) })
 	h.SetServices(func() []contract.ServiceID { return b.Pressure.Reconciler().ServiceIDs(ctx, name) })
 	ticker := time.NewTicker(10 * time.Second)
 	ticks := ticker.C

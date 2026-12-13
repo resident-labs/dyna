@@ -290,6 +290,9 @@ func (r *listingRunner) Run(_ context.Context, _ []byte, args ...string) ([]byte
 	if !slices.Contains(args, "-O") {
 		r.commands = append(r.commands, args[len(args)-1])
 	}
+	if strings.HasSuffix(args[len(args)-1], "'read'") {
+		return []byte("0\nDYNA-END 00000000000000000002 000\n"), nil
+	}
 	const empty = "[]"
 	return []byte(fmt.Sprintf("%sDYNA-END %020d 000\n", empty, len(empty))), nil
 }
