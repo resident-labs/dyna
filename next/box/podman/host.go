@@ -74,6 +74,7 @@ func (ExecRunner) RunProgress(ctx context.Context, in []byte, progress func(int)
 const masterStart = 2 * time.Minute
 
 type Host struct {
+	providerProof       func(context.Context, box.AgyAdmission) (ProviderProof, func() error, error)
 	agyAdmission        func(context.Context, bool) (box.AgyAdmission, func(), error)
 	agyProof            atomic.Pointer[agyProof]
 	agyHeld             atomic.Bool
@@ -288,8 +289,8 @@ func (h *Host) bind(ctx context.Context, f box.Forward) error {
 			return err
 		}
 		defer release()
-		if !h.AgyProven(a) {
-			return errUnproven
+		if err := h.proveAgy(ctx, a); err != nil {
+			return err
 		}
 	} else if f.Box != "" && h.boxCutover != nil {
 		cutover, release, err := h.boxCutover(ctx)
