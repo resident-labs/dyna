@@ -183,3 +183,46 @@ esac`, 0700)
 		})
 	}
 }
+
+type movedMaster struct {
+	runner
+	stable string
+}
+
+func (r *movedMaster) Run(ctx context.Context, in []byte, args ...string) ([]byte, error) {
+	out, err := r.runner.Run(ctx, in, args...)
+	if err == nil && strings.HasSuffix(args[len(args)-1], "'read'") {
+		if err = os.Remove(r.stable); err == nil {
+			err = os.WriteFile(r.stable, []byte("replacement"), 0600)
+		}
+	}
+	return out, err
+}
+
+func TestRetainBoxBeforeCutoverNeverFollowsAnotherMaster(t *testing.T) {
+	r := &movedMaster{}
+	h, err := New("user@host", t.TempDir(), "host", r, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.SetAgyAdmission(func(context.Context, bool) (box.AgyAdmission, func(), error) {
+		return box.AgyAdmission{Destination: h.destination, Registration: 1}, func() {}, nil
+	})
+	h.restored = true
+	r.stable = h.socket
+	if err := h.RetainBox(t.Context(), h.destination, "box_1"); !errors.Is(err, errUnproven) || len(r.calls) != 0 {
+		t.Fatal("missing socket must fail closed")
+	}
+	write(t, h.socket, "original", 0600)
+	if err := h.RetainBox(t.Context(), h.destination, "box_1"); !errors.Is(err, errUnproven) || len(r.calls) != 1 {
+		t.Fatalf("stop followed a changed socket: %v, %d calls", err, len(r.calls))
+	}
+	ssh := r.calls[0]
+	pinned := ssh[slices.Index(ssh, "-S")+1]
+	if pinned == h.socket || !slices.Contains(ssh, "ProxyCommand=false") {
+		t.Fatal("read did not use a pinned master")
+	}
+	if _, err := os.Lstat(pinned); !os.IsNotExist(err) {
+		t.Fatal("retention pin leaked")
+	}
+}

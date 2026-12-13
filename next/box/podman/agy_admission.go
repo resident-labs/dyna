@@ -77,12 +77,31 @@ func (h *Host) AgyProven(a box.AgyAdmission) bool {
 	if p == nil || p.admission.Registration != a.Registration || p.admission.Destination != a.Destination || p.admission.Cutover != a.Cutover || !slices.Equal(p.admission.Retained, a.Retained) {
 		return false
 	}
+	return h.sameMaster(p.socket)
+}
+
+func (h *Host) sameMaster(socket string) bool {
 	primary, err := os.Lstat(h.socket)
 	if err != nil {
 		return false
 	}
-	pinned, err := os.Lstat(p.socket)
+	pinned, err := os.Lstat(socket)
 	return err == nil && os.SameFile(primary, pinned)
+}
+
+// Pin both the inventory and a pre-cutover retaining stop to one control
+// socket inode. SSH's fallback must already have been disabled by masterOnly.
+func (h *Host) pinMaster(ssh []string) (string, error) {
+	var nonce [12]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return "", err
+	}
+	socket := filepath.Join(filepath.Dir(h.socket), hex.EncodeToString(nonce[:]))
+	if err := os.Link(h.socket, socket); err != nil {
+		return "", errUnproven
+	}
+	ssh[2] = socket
+	return socket, nil
 }
 
 // Called under the master gate, before replaying even the first forward.
@@ -95,22 +114,17 @@ func (h *Host) proveAgy(ctx context.Context, a box.AgyAdmission) error {
 	if err != nil {
 		return err
 	}
-	var nonce [12]byte
-	if _, err := rand.Read(nonce[:]); err != nil {
+	socket, err := h.pinMaster(ssh)
+	if err != nil {
 		return err
 	}
-	socket := filepath.Join(filepath.Dir(h.socket), hex.EncodeToString(nonce[:]))
-	if err := os.Link(h.socket, socket); err != nil {
-		return errUnproven
-	}
-	ssh[2] = socket
 	observed, err := h.inspectAgy(ctx, ssh, a.Cutover)
 	if err != nil {
 		_ = os.Remove(socket)
 		return err
 	}
 	expected := slices.DeleteFunc(slices.Clone(a.Retained), func(r box.RetainedNamespace) bool { return r.Digest == "" })
-	if !slices.Equal(observed, expected) {
+	if !slices.Equal(observed, expected) || !h.sameMaster(socket) {
 		_ = os.Remove(socket)
 		return errUnproven
 	}
