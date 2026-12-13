@@ -117,6 +117,12 @@ func (s *Store) EndTurn(ctx context.Context, session contract.SessionID, output 
 					}
 				}
 			}
+			// Stop or another dispatch can change the timer, not the result of this attempt.
+			if deferred {
+				if _, err := tx.ExecContext(ctx, "INSERT INTO deferred_model_turns(turn) VALUES(?)", output.Turn); err != nil {
+					return err
+				}
+			}
 			if _, err := tx.ExecContext(ctx, "UPDATE sessions SET model_retry_at=?,model_retries=? WHERE id=?", retryAt, retries, session); err != nil {
 				return err
 			}

@@ -152,19 +152,6 @@ func TestFailedConfinedDMDoesNotBlockFreshWork(t *testing.T) {
 	}
 }
 
-// Recreate the v148 timer-only layout, then apply the production migration.
-func (r *handoffRig) upgradeModelRetries() {
-	r.t.Helper()
-	if _, err := r.s.writer.Exec("DROP TABLE model_retry_inputs"); err != nil {
-		r.t.Fatal(err)
-	}
-	for _, stmt := range steps[148] {
-		if _, err := r.s.writer.Exec(stmt); err != nil {
-			r.t.Fatal(err)
-		}
-	}
-}
-
 func TestRetryBelongsToItsFailedTurn(t *testing.T) {
 	for _, scenario := range []string{"dormant DM", "scheduled DM", "two schedules", "upgrade", "cancelled", "exhausted"} {
 		t.Run(scenario, func(t *testing.T) {
@@ -221,7 +208,7 @@ func TestRetryBelongsToItsFailedTurn(t *testing.T) {
 			if scenario == "upgrade" {
 				// A pre-upgrade session had only its timer and the event record
 				// of the last turn. Rebuild its delivery ownership from those.
-				r.upgradeModelRetries()
+				r.s.upgradeModelRetries(t)
 			}
 			r.now = r.now.Add(4 * time.Minute)
 			sweep()
@@ -257,7 +244,7 @@ func TestRetryReleaseFollowsFailedDeliveryAcrossHarnessChanges(t *testing.T) {
 			first, _ := r.dispatch("first", agy, false)
 			r.end(first.Turn, contract.TurnOutputRequest{Outcome: contract.TurnFailed, Cause: contract.CauseModelFailed, OneWake: true, ModelRetryAfterSeconds: 3600})
 			if upgrade {
-				r.upgradeModelRetries()
+				r.s.upgradeModelRetries(t)
 			}
 			r.now = r.now.Add(time.Minute)
 			r.owner("owner")
@@ -289,6 +276,60 @@ func TestRetryReleaseFollowsFailedDeliveryAcrossHarnessChanges(t *testing.T) {
 			if len(work) != 1 || work[0].Reply.ReplyTo != "dm" {
 				t.Fatalf("agy retry missing: %+v", work)
 			}
+		})
+	}
+}
+
+func TestDeferredDMDoesNotReportOrMaskAnOwnerFailure(t *testing.T) {
+	for _, upgrade := range []bool{false, true} {
+		t.Run(fmt.Sprintf("upgrade=%t", upgrade), func(t *testing.T) {
+			r := newHandoffRig(t)
+			if _, err := r.s.writer.Exec(`INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES('parent','r','parent','p','open','',0);
+ INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at) VALUES('parent-box','parent','','agent','ready','','',0,0);
+ UPDATE sessions SET parent='parent' WHERE id='s'`); err != nil {
+				t.Fatal(err)
+			}
+			f := &failureRig{t: t, ctx: r.ctx, s: r.s}
+			check := func(phase string, want int) {
+				t.Helper()
+				f.now = r.now
+				f.tick()
+				f.tick()
+				rooms, _, err := r.s.RoomList(r.ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := f.notices("parent"); len(got) != want || rooms.Rooms[0].Failed != want {
+					t.Errorf("%s: notices=%v failed=%d, want %d", phase, got, rooms.Rooms[0].Failed, want)
+				}
+			}
+			if err := r.s.DiscordInput(r.ctx, contract.Event{ID: "dm", Room: "r", Time: r.now, From: contract.Principal{Kind: contract.PrincipalEngine}, Body: contract.DiscordMessage{Channel: "500", Message: "dm", Confined: true}}, "s"); err != nil {
+				t.Fatal(err)
+			}
+			if r.start("dm-attempt") == "" {
+				t.Fatal("no DM turn")
+			}
+			r.end("dm-attempt", contract.TurnOutputRequest{Outcome: contract.TurnFailed, Cause: contract.CauseModelFailed})
+			if upgrade {
+				r.s.upgradeModelRetries(t)
+			}
+			check("DM awaiting retry", 0)
+			r.now = r.now.Add(time.Minute)
+			r.owner("private work")
+			if r.start("owner") == "" {
+				t.Fatal("no owner turn")
+			}
+			check("owner active", 0)
+			r.end("owner", contract.TurnOutputRequest{Outcome: contract.TurnFailed, Cause: contract.CauseHarnessFailed})
+			check("terminal owner failure", 1)
+			r.now = r.now.Add(4 * time.Minute)
+			if err := r.s.WakeModelRetries(r.ctx, r.now); err != nil {
+				t.Fatal(err)
+			}
+			if r.start("retry") == "" {
+				t.Fatal("DM lost its retry")
+			}
+			check("DM retry active", 1)
 		})
 	}
 }
