@@ -73,7 +73,8 @@ func (d *conversationDispatch) handoff(ctx context.Context, tx *sql.Tx, session 
 	if err != nil {
 		return err
 	}
-	d.WaitUntil = now.Add(30 * time.Second)
+	// Allow a 30-second model call to finish and report its result.
+	d.WaitUntil = now.Add(35 * time.Second)
 	d.Ask = &contract.HandoffAsk{Generation: prev.Generation, Request: string(request)}
 	_, err = tx.ExecContext(ctx, `INSERT INTO session_handoffs(session,generation,request,target,expires) VALUES(?,?,?,?,?)
  ON CONFLICT(session) DO UPDATE SET generation=excluded.generation,request=excluded.request,target=excluded.target,expires=excluded.expires,summary=NULL,carrier=''`, session, prev.Generation, d.Ask.Request, raw, d.WaitUntil.UnixMilli())
