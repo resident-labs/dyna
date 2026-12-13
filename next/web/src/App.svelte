@@ -732,6 +732,8 @@
   let closed = $derived(!!session && !!store?.ready && !store.sessions.has(session));
   // A closed session keeps its history to read, with no composer. One with no history at all never existed.
   let missing = $derived(closed && !!(session ? thread : view)?.empty());
+  // Drive the shell from page state: a :has() on a changing thread can restyle every descendant on each new message.
+  let instructionsStore = $derived(section === "instructions" && !firstRoom && !unavailable ? store : undefined);
   let selectedTab = $derived(panelTab(tabs, key, !!session && !closed));
   let about = $derived(selectedTab === "about");
   // room.list gives the feed's read position. Opening a session's DM shows the owner its failure, which clears the mark.
@@ -795,7 +797,7 @@
 
 
 {#if signedOut}<ConnectScreen code={pairCode} />
-{:else}<div class="shell" {@attach pinPage} data-app-ready={roomsLoaded && (!room || !!store?.ready)} class:open={room} class:drawer class:tucked={room && wide.current && tucked} class:settings={inSettings}>
+{:else}<div class="shell" {@attach pinPage} data-app-ready={roomsLoaded && (!room || !!store?.ready)} class:open={room} class:drawer class:tucked={room && (!!instructionsStore || (wide.current && tucked))} class:settings={inSettings}>
   <aside class="rail" aria-label="Rooms" tabindex="-1" bind:this={rail} inert={(phone.current && !drawer) || !!graphRun} role={drawer ? "dialog" : undefined} aria-modal={drawer || undefined}
     onclick={event => { if (drawer && event.target instanceof Element && event.target.closest("a, button")) void showDrawer(false, false); }}>
     <nav aria-label="Rooms"><a class="home" href="/" onclick={navigate} aria-current={room || inSettings ? undefined : "page"} aria-label="Home" title="Home"><Icon name="home" /></a>
@@ -833,7 +835,7 @@
     {#if dropping}<p class="drop-label">Drop files to attach</p>{/if}
     {#if (section === "new-room" || firstRoom)}<NewRoom {rooms} first={firstRoom} onclose={() => void closeSection()} oncreated={id => { void attention.created(id).then(() => { firstRoom = false; openLocation(id); }); }} />
     {:else if section === "new-session" && room && store && store.ready}<NewSession {room} {roomName} sessions={store.members} onclose={() => void closeSection()} onstarted={(id, brief) => { startingBriefs[id] = brief; openLocation(room!, id); }} />
-    {:else if section === "instructions" && room && store && !unavailable}<Instructions {room} {roomName} rooms={rooms.length} sessions={store.sessions.size} onclose={() => void closeSection()} />
+    {:else if room && instructionsStore}<Instructions {room} {roomName} rooms={rooms.length} sessions={instructionsStore.sessions.size} onclose={() => void closeSection()} />
     {:else}
     <header class="bar" class:session-bar={!!session}>{#if room && session && phone.current}<a class="menu-toggle" href={"/r/" + encodeURIComponent(room)} aria-label={`Back to ${roomName}`} title={`Back to ${roomName}`}
         onclick={event => { const tapped = event.detail > 0; navigate(event); void tick().then(() => menuButton?.focus({ focusVisible: !tapped })); }}><Icon name="back" /></a>
@@ -859,7 +861,7 @@
     {#if reloadPending}<p class="reload-notice" role="status">Dyna updated. Reload to use the new version. <button type="button" onclick={() => location.reload()}>Reload</button></p>{/if}
     {#if reconnecting}<p class="reconnect-notice" role="status">Reconnecting to Dyna…</p>{/if}
     {#if section === "requests" && store && !unavailable}<RequestsPanel bind:element={page} {store} {session} admin={attention.can("admin")} operate={attention.can("operate")} anchor={requestsButton} onclose={() => void closeSection()} />{/if}
-    <div class="feed">
+    <div class="feed" class:missing>
       {#if blocked}<Blocked kind={(blocked === "sign-in-unavailable" || blocked === "renew-wait") ? blocked : "unreachable"} onretry={connect} />
       {:else if lost === "room"}<Blocked kind="no-room" back={{ href: "/", label: "Go to Home" }} {navigate} />
       {:else if lost === "page"}<Blocked kind="no-page" back={{ href: "/", label: "Go to Home" }} {navigate} />
@@ -962,7 +964,7 @@
   a.member { min-height: 48px; color: var(--text); text-decoration: none; }
   /* The header's face rings its dot in the header's color. */
   main > header { --ring: var(--bg); }
-  .feed:has(> :global(.blocked)) > :global(:not(.blocked)) { display: none; }
+  .feed.missing > :global(:not(.blocked)) { display: none; }
   .tabs { gap: 4px; }
   .tabs button { padding: 4px 10px; border: 0; border-radius: 6px; background: none; color: var(--muted); font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; }
   .tabs button:hover { background: var(--hover); color: var(--text); }
@@ -1000,10 +1002,9 @@
   .paused span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .paused button { flex: none; }
   .readonly { flex: none; margin: 0; padding: 12px 16px 14px 30px; color: var(--muted); font-size: 12.5px; }
-  .shell.open.tucked, .shell.open:has(:global(.instructions)) { grid-template-columns: 64px 1fr; }
-  .shell.open:has(:global(.instructions)) aside.members { display: none; }
-  @media (max-width: 640px) { .shell.open:has(:global(.instructions)) { grid-template-columns: minmax(0, 1fr); } }
-  .shell.tucked > aside.members { display: none; }
+  .shell.open.tucked { grid-template-columns: 64px 1fr; }
+  .shell.open.tucked > aside.members { display: none; }
+  @media (max-width: 640px) { .shell.open.tucked { grid-template-columns: minmax(0, 1fr); } }
   .narrow, .menu-toggle { display: none; }
   @media (max-width: 760px) { .narrow { display: inline; } }
   .heading { display: contents; }
