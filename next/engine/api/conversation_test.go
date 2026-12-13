@@ -512,7 +512,7 @@ func TestConversationDynaToolsRunInTheEngine(t *testing.T) {
 	if want := (contract.Principal{Kind: contract.PrincipalSession, Session: testConversation.Session}); len(service.callers) != 1 || service.callers[0] != want {
 		t.Fatalf("ran as %+v, want %+v", service.callers, want)
 	}
-	if result := call("turn-0", "mcp__dyna__session", `{"action":"list"}`); !strings.Contains(result.Error, "stale") || len(service.callers) != 1 {
+	if result := call("turn-0", "mcp__dyna__session", `{"action":"list"}`); !result.IsError || len(result.Content) == 0 || !strings.Contains(result.Content[0].Text, "stale") || len(service.callers) != 1 {
 		t.Fatalf("another turn: %+v, callers %+v", result, service.callers)
 	}
 	if len(engine.compute) != 0 {

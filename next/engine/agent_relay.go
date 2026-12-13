@@ -168,6 +168,11 @@ func (s *Service) runRemoteAgent(ctx context.Context, caller contract.Principal,
 	}
 	// Never replay on an ambiguous disconnect. Deleting this exact binding
 	// obliges the runtime host to retire it before the next agent can start.
-	_, _ = s.AgentEnded(context.WithoutCancel(ctx), caller, result)
+	settle, cancel := context.WithTimeout(context.WithoutCancel(ctx), computeLost+5*time.Second)
+	defer cancel()
+	if _, problem := s.AgentEnded(settle, caller, result); problem != nil {
+		result.Outcome = contract.TurnFailed
+		result.Error = "the agent could not settle; its result is unknown: " + problem.Message
+	}
 	return result
 }

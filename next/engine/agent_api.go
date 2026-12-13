@@ -104,6 +104,13 @@ func (s *Service) AgentEnded(ctx context.Context, caller contract.Principal, req
 	if err != nil && !errors.Is(err, store.ErrWorkspaceChanged) {
 		return contract.AgentEndedResponse{}, failure(err)
 	}
+	// A lost workspace still has to join a post already executing in the
+	// engine. Even abandonment cannot race that post past the result.
+	if workspace != "" || errors.Is(err, store.ErrWorkspaceChanged) {
+		if e := s.sealRuntimeTools(ctx, session.ID, contract.TurnID(req.ID)); e != nil {
+			return contract.AgentEndedResponse{}, failure(e)
+		}
+	}
 	if workspace != "" {
 		_, _, err = s.computeJobs(ctx, session.ID, workspace, contract.TurnID(req.ID))
 	}
