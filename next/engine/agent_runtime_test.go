@@ -10,6 +10,7 @@ import (
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/contract/private"
+	"github.com/resident-labs/dyna/engine/providerhost"
 	"github.com/resident-labs/dyna/engine/store"
 	"github.com/resident-labs/dyna/engine/store/storetest"
 )
@@ -116,7 +117,7 @@ func TestAgentRuntimeBoundToItsAttempt(t *testing.T) {
 	}
 }
 
-func TestAgentRelayReturnsOnlyItsOwnResultAndStopsOnDisconnect(t *testing.T) {
+func TestAgentRelayReturnsOnlyItsOwnResultAndStopsOnNativeLoss(t *testing.T) {
 	for _, drop := range []bool{false, true} {
 		r := newWF2Rig(t)
 		run := r.run(wf2OneShot).Run
@@ -124,12 +125,20 @@ func TestAgentRelayReturnsOnlyItsOwnResultAndStopsOnDisconnect(t *testing.T) {
 		r.boxGets()
 		turn := contract.AgentTurn{ID: started.Agent, Run: run, Node: "task", TimeoutMS: 1000}
 		answered := make(chan contract.AgentEndedRequest, 1)
+		links := 0
 		target := runtimeTarget{serve: func(ctx context.Context, in <-chan contract.BoxMessage) error {
+			links++
+			if links == 1 {
+				return errors.New("could not confirm provider container presence")
+			}
+			if links > 2 {
+				return providerhost.ErrConversationLost
+			}
 			if got := (<-in).Body.(contract.AgentTurn); got.ID != turn.ID {
 				t.Errorf("turn %+v", got)
 			}
 			if drop {
-				return errors.New("disconnected")
+				return providerhost.ErrDisconnected
 			}
 			select {
 			case <-ctx.Done():
@@ -179,8 +188,8 @@ func TestAgentRelayReturnsOnlyItsOwnResultAndStopsOnDisconnect(t *testing.T) {
 		got := <-answered
 		cancel()
 
-		if got.Abandoned != drop || !drop && got.Final != "partial" || r.s.relays.relay(turn.ID) != nil {
-			t.Fatalf("relay %+v", got)
+		if got.Abandoned != drop || !drop && (got.Final != "partial" || links != 2) || drop && links != 3 || r.s.relays.relay(turn.ID) != nil {
+			t.Fatalf("relay %+v after %d links", got, links)
 		}
 	}
 }
@@ -355,6 +364,33 @@ return await agent('read')`).Run
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
 		}
+		if i == 0 {
+			// Lose two links during the same attempt. A queued steer can
+			// cross the gap; no prior prompt or steer may come back.
+			for _, text := range []string{"first steer", "second steer"} {
+				select {
+				case host.disconnect <- struct{}{}:
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				}
+				if _, p := r.s.AgentControl(ctx, r.owner, contract.AgentControlRequest{ID: turn.ID, Text: text}); p != nil {
+					t.Fatal(p)
+				}
+				select {
+				case m := <-host.messages:
+					if steer, ok := m.Body.(contract.Workflow2Steer); !ok || steer.Text != text {
+						t.Fatalf("replayed or missing message: %T %+v", m.Body, m.Body)
+					}
+					if c := <-binding; c.Generation != generation || c.Agent != turn.Key() || c.Activation != activation {
+						t.Fatalf("changed worker on reconnect: %+v", c)
+					}
+				case answer := <-response:
+					t.Fatalf("transient disconnect ended the attempt: %+v", answer)
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				}
+			}
+		}
 		r.joinAgentCompute(ctx, contract.AgentEndedRequest{ID: turn.ID, Outcome: contract.TurnCompleted, Final: key}, "compute")
 		select {
 		case host.disconnect <- struct{}{}:
@@ -371,7 +407,7 @@ return await agent('read')`).Run
 		}
 		r.nodeEnd(run, key, contract.Workflow2NodeDone, `"ok"`)
 	}
-	if host.links.Load() != 2 || host.resume.Load() != 1 {
+	if host.links.Load() != 4 || host.resume.Load() != 3 {
 		t.Fatalf("links %d resumes %d", host.links.Load(), host.resume.Load())
 	}
 }

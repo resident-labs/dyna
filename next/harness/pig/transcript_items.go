@@ -304,7 +304,15 @@ func readTranscriptMode(r io.ReadSeeker, deliveries map[contract.DeliverySeq]con
 					}
 				}
 			}
-			item.Output, item.Failed = harness.Mask(strings.Join(text, "\n")), m.IsError
+			item.Failed = m.IsError
+			output := strings.Join(text, "\n")
+			if item.ID == fullItem {
+				item.Output = harness.Mask(output)
+			} else {
+				var clipped bool
+				item.Output, clipped = harness.MaskPreview(output, 1024)
+				item.More = item.More || clipped
+			}
 			if item.Tool == "codemode" {
 				// Bound JSON bytes, including escaped control characters, for older-item pages.
 				callBytes := 0
@@ -346,10 +354,6 @@ func readTranscriptMode(r io.ReadSeeker, deliveries map[contract.DeliverySeq]con
 			item.Ended = &entry.Timestamp
 			if item.ID != fullItem && len(item.Diff) > 8192 {
 				item.Diff = strings.ToValidUTF8(item.Diff[:8192], "")
-				item.More = true
-			}
-			if item.ID != fullItem && len(item.Output) > 1024 {
-				item.Output = strings.ToValidUTF8(item.Output[:1024], "")
 				item.More = true
 			}
 		}

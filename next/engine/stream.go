@@ -299,8 +299,8 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 		turns := turnStream{handle: handle, channel: channel, compute: out}
 		replay := true
 		diffAsked := false
-		var stopSent, retried contract.TurnID
-		var err error
+		var stopSent contract.TurnID
+		var retry runtimeLinkRetry
 		var sent *contract.BoxWorkflow // A new channel sends the current script, pauses and profiles again.
 	dispatchLoop:
 		for ctx.Err() == nil {
@@ -321,8 +321,7 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 				if ctx.Err() != nil || s.runtime.ctx.Err() != nil {
 					return
 				}
-				retried, err = s.recoverLink(ctx, session, turns.link, retried)
-				if err != nil {
+				if err := s.recoverLink(ctx, session, turns.link, &retry); err != nil {
 					reason, cause = streamDispatchFailed, err
 					return
 				}
