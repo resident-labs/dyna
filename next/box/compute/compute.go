@@ -6,7 +6,6 @@ package compute
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"path/filepath"
 	"sync"
@@ -228,19 +227,8 @@ func Tools(worker bool) []extension.ToolDefinition {
 
 // fileTools are PiG's read, write and edit tools rooted at dir, read capped as a PiG session caps it.
 func fileTools(dir string) map[string]extension.ToolDefinition {
-	read := limitedRead(coding.CreateReadToolDefinition, dir)
+	read := coding.CreateReadToolDefinition(dir, &coding.ReadToolOptions{MaxLines: pig.ReadMaxLines, MaxBytes: pig.ReadMaxBytes})
 	write := coding.CreateWriteToolDefinition(dir, nil)
 	edit := coding.CreateEditToolDefinition(dir, nil)
 	return map[string]extension.ToolDefinition{read.Name: read, write.Name: write, edit.Name: edit}
-}
-
-// limitedRead makes PiG's read tool with the session's line and byte caps. PiG keeps the options type internal, so it is
-// inferred from create and its MaxLines and MaxBytes fields set by name.
-func limitedRead[O any](create func(string, *O) extension.ToolDefinition, dir string) extension.ToolDefinition {
-	var options O
-	limits, _ := json.Marshal(map[string]int{"MaxLines": pig.ReadMaxLines, "MaxBytes": pig.ReadMaxBytes})
-	if err := json.Unmarshal(limits, &options); err != nil {
-		panic(errors.Join(errors.New("compute: PiG's read options take no limits"), err))
-	}
-	return create(dir, &options)
 }
