@@ -3,12 +3,14 @@ package engine
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -153,7 +155,16 @@ func (r *gateRig) activate(account contract.AccountID) (contract.AccountsActivat
 
 func (r *gateRig) admit(session contract.SessionID) store.Admission {
 	r.t.Helper()
-	admission, err := r.actions.Admit(r.ctx, r.sessions[session], r.sessions[session].Profile)
+	profile := r.sessions[session].Profile
+	choice, _, err := r.actions.service.profiles.Model(profile)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	// The catalog is warm in the engine by the time anything is governed; the cold case has its own test.
+	if _, err := r.actions.catalog(r.ctx); err != nil {
+		r.t.Fatal(err)
+	}
+	admission, err := r.actions.admitModel(r.ctx, r.sessions[session], admitTarget{Profile: profile, Model: choice, Harness: r.actions.service.profiles.Harness(profile), AccountProvider: r.actions.service.profiles.ModelProvider(choice.ID)})
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -512,5 +523,95 @@ func TestCountedClientsJoinTheDrain(t *testing.T) {
 	}
 	if !slices.Equal(r.runtimes.calls, []string{"start a", "stop a", "start b"}) {
 		t.Fatalf("runtime order: %v", r.runtimes.calls)
+	}
+}
+
+// A runtime conversation's model route serves only its binding's effective model, on its activation's account, and only
+// while the binding is still the session's.
+func TestConversationModelRoute(t *testing.T) {
+	r := newGateRig(t, gateProfiles)
+	if _, problem := r.activate("a"); problem != nil {
+		t.Fatal(problem)
+	}
+	bound := r.admit("s1").Activation
+	binding, err := json.Marshal(store.ConversationBinding{Model: contract.ModelChoice{Provider: contract.ModelProviderAnthropic, ID: "claude-opus"}, Harness: contract.HarnessPig, Activation: bound})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.st.Read().ExecContext(r.ctx, "SELECT 1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.st.Write(r.ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(r.ctx, "INSERT INTO session_conversations(session,turn,generation,binding,recovery,workspace) VALUES('s1','','g1',?,'','w1')", binding)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sockDir, err := os.MkdirTemp("/tmp", "dyna-proxy-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(sockDir) })
+	proxy, err := model.NewProxy(sockDir, t.TempDir(), "invented-management-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var eligible string
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		eligible = req.Header.Get("X-Dyna-Eligible-Auth")
+		w.WriteHeader(http.StatusNoContent)
+	})}
+	go server.Serve(proxy.Listener)
+	t.Cleanup(func() { server.Close() })
+	send := func(generation string, activation private.Activation, id string) int {
+		w := httptest.NewRecorder()
+		r.actions.ConversationModel(proxy, "s1", generation, activation, "").ServeHTTP(w, httptest.NewRequest("POST", "/model/v1/messages", strings.NewReader(`{"model":"`+id+`"}`)))
+		return w.Code
+	}
+	if code := send("g1", bound, "claude-opus"); code != http.StatusNoContent || eligible != "cGE" {
+		t.Fatalf("bound model: %d, eligible %q", code, eligible)
+	}
+	if code := send("g1", bound, "glm-5.3"); code != http.StatusForbidden {
+		t.Fatalf("a model outside the binding: %d", code)
+	}
+	if code := send("g0", bound, "claude-opus"); code != http.StatusConflict {
+		t.Fatalf("a superseded generation: %d", code)
+	}
+	if _, problem := r.activate("b"); problem != nil {
+		t.Fatal(problem)
+	}
+	if code := send("g1", bound, "claude-opus"); code != http.StatusConflict {
+		t.Fatalf("a stale activation: %d", code)
+	}
+}
+
+// Right after a restart the models were never read: an admission for a governed provider is refused until a background read
+// ends, which wakes the sessions with waiting work; it reads nothing on the caller's path.
+func TestColdCatalogRefusesAdmissionAndLoadsInTheBackground(t *testing.T) {
+	r := newGateRig(t, gateProfiles)
+	if _, problem := r.activate("a"); problem != nil {
+		t.Fatal(problem)
+	}
+	r.actions.modelsMu.Lock()
+	r.actions.models = nil
+	r.actions.modelsMu.Unlock()
+	choice, _, _ := r.actions.service.profiles.Model("opus")
+	target := admitTarget{Profile: "opus", Model: choice, Harness: contract.HarnessPig}
+	if _, err := r.actions.admitModel(r.ctx, r.sessions["s1"], target); !errors.Is(err, errCatalogLoading) {
+		t.Fatalf("a cold catalog admitted: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		admission, err := r.actions.admitModel(r.ctx, r.sessions["s1"], target)
+		if err == nil {
+			if admission.Activation.Account != "a" {
+				t.Fatalf("after the load: %+v", admission)
+			}
+			break
+		}
+		if !errors.Is(err, errCatalogLoading) || time.Now().After(deadline) {
+			t.Fatalf("the background load never ended: %v", err)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }

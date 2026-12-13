@@ -230,6 +230,11 @@ func (s *Store) PublishProviderActivation(ctx context.Context, attempt private.A
 		"UPDATE provider_activations SET account=?,generation=?,state=?,target='',attempt=0,detail='',updated_at=? WHERE provider=?", attempt.Account, attempt.Generation, contract.ProviderActive, now.UnixMilli(), attempt.Provider)
 }
 
+// WakeWaitingSessions queues a dispatch for every open session with work waiting, as the end of a switch does.
+func (s *Store) WakeWaitingSessions(ctx context.Context) error {
+	return s.Write(ctx, func(tx *sql.Tx) error { return s.wakeWaitingSessions(ctx, tx) })
+}
+
 // wakeWaitingSessions queues a dispatch for every open session with a waking input or a model retry waiting, for the streams
 // that are connected, when a provider's switch ends. A session whose provider did not change takes nothing new from it.
 func (s *Store) wakeWaitingSessions(ctx context.Context, tx *sql.Tx) error {
