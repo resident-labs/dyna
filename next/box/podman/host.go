@@ -74,6 +74,8 @@ func (ExecRunner) RunProgress(ctx context.Context, in []byte, progress func(int)
 const masterStart = 2 * time.Minute
 
 type Host struct {
+	agyRetired          atomic.Pointer[string] // current SSH master; a failed namespace guard also invalidates it
+	boxCutover          func(context.Context) (string, func(), error)
 	runnerMu            sync.Mutex // serializes slot preparation and orphan cleanup
 	pendingMu           sync.Mutex
 	pendingCancels      map[string]struct{}
@@ -201,6 +203,7 @@ func (h *Host) ensure(ctx context.Context) error {
 			return err
 		}
 		h.restored = false
+		h.agyRetired.Store(nil)
 		clear(h.bound)
 		// A master killed without cleanup leaves its socket. A new master keeps that socket and runs
 		// without multiplexing, so every later check fails and starts one more master.
@@ -245,6 +248,18 @@ func (h *Host) ensure(ctx context.Context) error {
 // forward with no socket. sshd keeps a socket from an earlier master, as after an engine restart, and then refuses the
 // forward, because its StreamLocalBindUnlink defaults to no.
 func (h *Host) bind(ctx context.Context, f box.Forward) error {
+	// A heartbeat can rebind existing box sockets on a new master without
+	// going through runtime.Restore or a new box launch.
+	if f.Box != "" && h.boxCutover != nil {
+		cutover, release, err := h.boxCutover(ctx)
+		if err != nil {
+			return err
+		}
+		defer release()
+		if err := h.requireAgyRetired(ctx, cutover); err != nil {
+			return err
+		}
+	}
 	spec := f.HostPath + ":" + f.EnginePath
 	_ = h.control(ctx, "cancel", "-R", spec) // It fails when the master holds no such forward, the usual case.
 	var err error
@@ -482,6 +497,11 @@ func (h *Host) executeOver(ctx context.Context, ssh []string, input []byte, argv
 	if err := h.joinPending(ctx); err != nil {
 		return nil, err
 	}
+	return h.executeFrame(ctx, ssh, input, argv...)
+}
+
+// executeFrame carries one command without starting a master or recovering a previous command.
+func (h *Host) executeFrame(ctx context.Context, ssh []string, input []byte, argv ...string) ([]byte, error) {
 	// Do not retry a mutation after an uncertain reply; reconcile containers instead.
 	parts := []string{"bash", "-c", frameScript, "dyna-frame"}
 	var token string
@@ -685,11 +705,15 @@ func imageFailure(err error) error {
 	return err
 }
 func (h *Host) StartContainer(ctx context.Context, id contract.BoxID) error {
+	return h.startContainer(ctx, id, "")
+}
+
+func (h *Host) startContainer(ctx context.Context, id contract.BoxID, guard string) error {
 	// A warm start has no creation spec. If recovery removes an orphan, retain
 	// this failure: the next reconciliation observes absence and recreates it
 	// with the workspace and stack volumes intact.
 	script := recoverRemoving + `id=$1; shift
-status=0
+` + guard + `status=0
 "$@" || status=$?
 if [ "$status" = 125 ]; then
  recover_removing "$id" || true

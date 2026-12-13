@@ -60,9 +60,11 @@ type Store struct {
 	done          chan struct{}
 	checkDone     chan struct{}
 	mu            sync.Mutex
-	admission     sync.Mutex // capacity reads through reservation writes: boxes, services and runner claims
-	prPollStatus  sync.Map   // repository poll failures, for the live room context
-	unreadable    sync.Map   // rooms whose stored githubWrites did not decode, which room.list has logged
+	admission     sync.Mutex   // capacity reads through reservation writes: boxes, services and runner claims
+	prPollStatus  sync.Map     // repository poll failures, for the live room context
+	unreadable    sync.Map     // rooms whose stored githubWrites did not decode, which room.list has logged
+	agyStarts     sync.RWMutex // the one-time retirement cannot cross an in-flight box launch
+	agyLaunches   atomic.Int64 // box launches that took the agy decision, so the cutover sees one began during its inspection
 	dispatchMu    sync.RWMutex
 	draining      bool
 	errMu         sync.Mutex
