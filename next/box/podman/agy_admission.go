@@ -73,14 +73,45 @@ func (h *Host) Registered(registration int64, destination string) bool {
 	return registration > 0 && registration == h.registration.Load() && destination == h.destination
 }
 
+// SetProviderProof supplies the engine's activation-bound witness. A zero
+// value means no exception: inspect every process and container normally.
+func (h *Host) SetProviderProof(read func(context.Context, box.AgyAdmission) (ProviderProof, func() error, error)) {
+	h.providerProof = read
+}
+
+// ProvePlacement must run off the scheduler lock on an already-established
+// master. Never create a new connection or restore forwards to answer it.
+func (h *Host) ProvePlacement(ctx context.Context, a box.AgyAdmission) error {
+	if err := h.lock(ctx); err != nil {
+		return err
+	}
+	defer h.unlock()
+	if h.agyAdmission == nil || !h.restored {
+		return errUnproven
+	}
+	current, release, err := h.admit(ctx, "", false)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if !a.Equal(current) {
+		return errUnproven
+	}
+	return h.proveAgy(ctx, current)
+}
+
 // AgyProven projects eligibility for placement. Actual commands recheck
 // under the master's gate; this read alone never authorizes a host operation.
 func (h *Host) AgyProven(a box.AgyAdmission) bool {
 	if a.Cutover == "" {
 		return !h.agyHeld.Load() && (a.Registration == 0 || h.Registered(a.Registration, a.Destination))
 	}
+	// A pinned route is not cached authority for the engine's supervisor.
+	if a.Engine {
+		return false
+	}
 	p := h.agyProof.Load()
-	if p == nil || p.admission.Registration != a.Registration || p.admission.Destination != a.Destination || p.admission.Cutover != a.Cutover || !slices.Equal(p.admission.Retained, a.Retained) {
+	if p == nil || !p.admission.Equal(a) {
 		return false
 	}
 	return h.sameMaster(p.socket)
@@ -115,28 +146,63 @@ func (h *Host) pinMaster(ssh []string) (string, error) {
 }
 
 // Called under the master gate, before replaying even the first forward.
-func (h *Host) proveAgy(ctx context.Context, a box.AgyAdmission) error {
+// On engine registrations keep only the socket link, not a reusable proof:
+// every caller must bracket a fresh observation with the live owner check.
+func (h *Host) proveAgy(ctx context.Context, a box.AgyAdmission) (err error) {
 	if h.AgyProven(a) {
 		return nil
 	}
-	h.clearProof()
+	defer func() {
+		if err != nil {
+			h.clearProof()
+		}
+	}()
 	ssh, err := h.masterOnly()
 	if err != nil {
 		return err
 	}
-	socket, err := h.pinMaster(ssh)
-	if err != nil {
-		return err
+	var witness ProviderProof
+	var check func() error
+	if a.Engine {
+		if h.providerProof == nil {
+			return errUnproven
+		}
+		witness, check, err = h.providerProof(ctx, a)
+		if err != nil {
+			return err
+		}
+		if witness != (ProviderProof{}) && check == nil {
+			return errProviderProof
+		}
 	}
-	observed, err := h.inspectAgy(ctx, ssh, a.Cutover)
+	var socket string
+	if old := h.agyProof.Load(); old != nil && h.sameMaster(old.socket) {
+		socket = old.socket
+		ssh[2] = socket
+	} else {
+		h.clearProof()
+		socket, err = h.pinMaster(ssh)
+		if err != nil {
+			return err
+		}
+		defer func() {
+			if err != nil {
+				_ = os.Remove(socket)
+			}
+		}()
+	}
+	observed, err := h.inspectAgy(ctx, ssh, a.Cutover, witness)
 	if err != nil {
-		_ = os.Remove(socket)
 		return err
 	}
 	expected := slices.DeleteFunc(slices.Clone(a.Retained), func(r box.RetainedNamespace) bool { return r.Digest == "" })
 	if !slices.Equal(observed, expected) || !h.sameMaster(socket) {
-		_ = os.Remove(socket)
 		return errUnproven
+	}
+	if check != nil {
+		if err = check(); err != nil {
+			return err
+		}
 	}
 	a.Retained = slices.Clone(a.Retained)
 	h.agyProof.Store(&agyProof{admission: a, socket: socket})
