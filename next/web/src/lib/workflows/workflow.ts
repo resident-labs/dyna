@@ -73,14 +73,17 @@ export function tokens(usage: Usage): string {
 export const tokenDetail = (usage: Usage): string => used(usage)
   ? `${usage.inputTokens.toLocaleString()} in, ${usage.outputTokens.toLocaleString()} out, ${usage.cacheReadTokens.toLocaleString()} cache read, ${usage.cacheWriteTokens.toLocaleString()} cache write` : "";
 
-// One node row into the graph's list. A read and the stream can cross, so a late row of the same start never undoes an end; a
-// node that runs again (its box restarted) has a later start and replaces it whole.
-export function applyNode(nodes: Workflow2Node[], node: Workflow2Node): Workflow2Node[] {
-  const at = nodes.findIndex(item => item.key === node.key);
-  if (at < 0) return [...nodes, node];
-  const old = nodes[at];
-  if (ended(old.state) && !ended(node.state) && node.started === old.started) return nodes;
-  return nodes.with(at, node.started === old.started ? { ...node, toolCalls: Math.max(old.toolCalls, node.toolCalls) } : node);
+// Progress updates just one row. A state transition can move the view; a new node or a restart
+// in a different position changes the graph itself. A late row of the same attempt never undoes an end.
+export function applyNode(nodes: Map<string, Workflow2Node>, node: Workflow2Node): "layout" | "focus" | undefined {
+  const old = nodes.get(node.key);
+  if (old && node.started === old.started) {
+    if (ended(old.state) && !ended(node.state)) return;
+    if (node.toolCalls < old.toolCalls) node = { ...node, toolCalls: old.toolCalls };
+  }
+  nodes.set(node.key, node);
+  if (!old || old.seq !== node.seq || old.phase !== node.phase || old.lane !== node.lane || old.item !== node.item) return "layout";
+  if (old.state !== node.state) return "focus";
 }
 
 // One item into the newest-first list the graph holds.

@@ -38,7 +38,11 @@ await page.keyboard.press("Escape");
 await Promise.all([page.waitForResponse("**/v1/workflow.stop"), drawer.getByRole("button", { name: "Stop this agent" }).click()]);
 assert.deepEqual(requests("workflow.stop"), [{ run: run.run, node: "route" }]);
 await changed("other");
-await emit("workflow.node", { node: { ...agent, toolCalls: 2 } });
+for (const toolCalls of [2, 5]) {
+  await emit("workflow.node", { node: { ...agent, toolCalls } });
+  await page.locator('[data-key="route"]').getByText(`${toolCalls} tools`, { exact: true }).waitFor();
+  await drawer.getByText(`${toolCalls} tool calls`, { exact: true }).waitFor();
+}
 add("tool", { tool: "post", arguments: '{"text":"Found the trail"}', ended: at });
 await changed();
 await drawer.getByText("Found the trail", { exact: true }).waitFor();
@@ -76,6 +80,7 @@ node = { ...agent, state: "done", ended: at };
 detail = { ...detail, result: JSON.stringify("Final report") };
 await emit("workflow.node", { node });
 await message.waitFor({ state: "detached" });
+assert.equal(await drawer.getByText("5 tool calls").count(), 1, "a late count with the end does not roll back progress");
 assert.equal(await drawer.getByText("Final report").count(), 1);
 node = { ...agent, state: "queued", name: "mapper", agent: undefined };
 await open();

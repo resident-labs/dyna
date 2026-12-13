@@ -64,13 +64,27 @@ test("consecutive posts from workers with the same label group by node", () => {
   assert.deepEqual(feedRows(posts, home).filter(row => row.kind === "post").map(row => row.first), [true, false, true]);
 });
 
-test("a late running row never undoes an end, and a restarted node replaces it", () => {
-  const done = [node("a", { state: "done", toolCalls: 9 })];
-  assert.equal(applyNode(done, node("a", { toolCalls: 3 })), done);
-  const again = applyNode(done, node("a", { started: "2026-12-10T11:00:00Z" }));
-  assert.equal(again[0].state, "running");
-  assert.equal(applyNode([node("a", { toolCalls: 5 })], node("a", { toolCalls: 2 }))[0].toolCalls, 5);
-  assert.deepEqual(applyNode(done, node("b")).map(item => item.key), ["a", "b"]);
+test("progress stays local to a node; only state changes need to reconsider focus", () => {
+  const nodes = new Map<string, Workflow2Node>();
+  assert.equal(applyNode(nodes, node("a")), "layout");
+  for (const toolCalls of [2, 5, 3]) assert.equal(applyNode(nodes, node("a", { toolCalls })), undefined);
+  assert.equal(nodes.get("a")?.toolCalls, 5);
+  const done = node("a", { state: "done", toolCalls: 9 });
+  assert.equal(applyNode(nodes, done), "focus");
+  assert.equal(applyNode(nodes, node("a", { toolCalls: 3 })), undefined);
+  assert.equal(nodes.get("a"), done, "a late running row never undoes an end");
+  const again = node("a", { started: "2026-12-10T11:00:00Z" });
+  assert.equal(applyNode(nodes, again), "focus");
+  assert.equal(nodes.get("a"), again, "a new attempt resets the tool count");
+});
+
+test("even a known key needs a new layout when its placement changes", () => {
+  for (const change of [{ phase: "Build" }, { lane: "web" }, { item: "pr" }, { seq: 2 }]) {
+    const nodes = new Map([["a", node("a", { state: "failed" })]]);
+    const again = node("a", { started: "2026-12-10T11:00:00Z", ...change });
+    assert.equal(applyNode(nodes, again), "layout");
+    assert.equal(nodes.get("a"), again);
+  }
 });
 
 test("a new item leads the newest-first list and a changed one keeps its place", () => {
