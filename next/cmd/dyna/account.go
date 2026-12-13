@@ -86,6 +86,12 @@ func accountCommand(get func() client) *cobra.Command {
 			if session.Hold != "" {
 				hold = "held: " + string(session.Hold)
 			}
+			if len(session.Workflows) > 0 {
+				hold += fmt.Sprintf(" (workflow agents on %v)", session.Workflows)
+			}
+			if session.Stranded {
+				hold += "; stranded: it mixes governed and legacy models, which never share a box"
+			}
 			fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\t%s\n", session.Room, session.Name, session.Profile, hold)
 		}
 		for _, model := range r.Ambiguous {

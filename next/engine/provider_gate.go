@@ -156,8 +156,26 @@ type resolution struct {
 // decides, and without one the model is held: Dyna never picks between them.
 func (a *AccountActions) resolve(ctx context.Context, read func(context.Context) (accountCatalog, error), snapshot store.ProviderActivations, room contract.RoomID, pin contract.AccountID, id string, harness contract.Harness, named func(string) contract.AccountProvider) (resolution, error) {
 	if harness == contract.HarnessAgy {
-		row, ok := snapshot.Providers[contract.ProviderAgy]
-		return resolution{provider: contract.ProviderAgy, governed: ok, row: row}, nil
+		row, governed := snapshot.Providers[contract.ProviderAgy]
+		r := resolution{provider: contract.ProviderAgy, governed: governed, row: row}
+		if !governed || row.Account == "" {
+			return r, nil
+		}
+		// Antigravity accounts have no credential in the proxy's catalog; the same decision holds a session from one.
+		accounts, err := a.service.store.AgyAccounts(ctx)
+		if err != nil {
+			return r, err
+		}
+		catalog := accountCatalog{bindings: make([]private.AccountBinding, len(accounts))}
+		for i, account := range accounts {
+			catalog.bindings[i] = private.AccountBinding{Account: contract.Account{ID: account.ID, Provider: contract.ProviderAgy, Label: account.Label}}
+		}
+		index := slices.IndexFunc(catalog.bindings, func(b private.AccountBinding) bool { return b.Account.ID == row.Account })
+		if index < 0 {
+			return r, errors.New("the provider's active account is gone")
+		}
+		r.hold = sessionHold(catalog, catalog.bindings[index], room, pin)
+		return r, nil
 	}
 	if len(snapshot.Providers) == 0 {
 		return resolution{}, nil

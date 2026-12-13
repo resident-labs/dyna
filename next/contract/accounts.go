@@ -168,6 +168,11 @@ type ActivationSession struct {
 	Name    string       `json:"name"`
 	Profile ProfileName  `json:"profile"`
 	Hold    ProviderHold `json:"hold,omitempty"`
+	// Workflows are the profiles of the session's live workflow agents the provider would serve.
+	Workflows []ProfileName `json:"workflows,omitempty"`
+	// Stranded says the session's conversations would split between governed providers, which run only in compute-only
+	// boxes, and legacy ones, which never share a box with them: the side its box does not run waits.
+	Stranded bool `json:"stranded,omitempty"`
 }
 
 type AccountsActivateResponse struct {
