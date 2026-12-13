@@ -140,6 +140,7 @@ type Service interface {
 	SessionSetSize(context.Context, contract.Principal, contract.SessionSetSizeRequest) (contract.SessionSetSizeResponse, *contract.Error)
 	SessionAccount(context.Context, contract.Principal, contract.SessionAccountRequest) (contract.SessionAccountResponse, *contract.Error)
 	SessionResponsibilities(context.Context, contract.Principal, contract.SessionResponsibilitiesRequest) (contract.SessionResponsibilitiesResponse, *contract.Error)
+	HandoffResult(context.Context, contract.Principal, contract.HandoffResultRequest) (contract.HandoffResultResponse, *contract.Error)
 	BoxCompacted(context.Context, contract.Principal, contract.BoxCompactedRequest) (contract.BoxCompactedResponse, *contract.Error)
 	SessionSetAccount(context.Context, contract.Principal, contract.SessionSetAccountRequest) (contract.SessionSetAccountResponse, *contract.Error)
 	SessionSetBranch(context.Context, contract.Principal, contract.SessionSetBranchRequest) (contract.SessionSetBranchResponse, *contract.Error)

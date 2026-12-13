@@ -355,6 +355,13 @@ func (s *Service) ProfileSet(ctx context.Context, who contract.Principal, req co
 			// An edit can move every session on the profile to another model at its next turn.
 			if sessions, readErr := s.store.SessionsOnProfile(ctx, v.Name); readErr == nil {
 				s.sessionsMoved(ctx, sessions, v.Name)
+				// Editing a profile has no delivery, unlike moving a session. Signal
+				// only connected streams; never launch an idle session to summarize.
+				ids := make([]contract.SessionID, len(sessions))
+				for i, session := range sessions {
+					ids[i] = session.ID
+				}
+				s.live.Wake(ids, nil)
 			}
 		}
 	}

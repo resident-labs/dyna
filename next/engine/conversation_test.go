@@ -78,3 +78,78 @@ func TestConversationProviderSwitchOnTheTurnStream(t *testing.T) {
 		t.Fatal("provider change scheduled a compute replacement")
 	}
 }
+
+func TestClearKeepsAcknowledgedReplyWithoutReplayingItsContents(t *testing.T) {
+	for _, mode := range []string{"legacy", "conversation"} {
+		t.Run(mode, func(t *testing.T) {
+			s, room, _, owner := agySetup(t)
+			ctx := t.Context()
+			sid := startOn(t, s, room, "cleared", "other", "hermeslab")
+			readySession(t, s, sid)
+			caller := boxCaller(sid)
+			if mode == "conversation" {
+				if _, p := s.BoxHello(ctx, caller, contract.BoxHelloRequest{Workspace: "workspace", Conversations: true}); p != nil {
+					t.Fatal(p)
+				}
+			}
+			post, p := s.Post(ctx, owner, contract.PostRequest{Room: room, Home: contract.Conversation{Kind: contract.ConversationDM, Session: sid}, Text: "pre-clear command"})
+			if p != nil {
+				t.Fatal(p)
+			}
+			start := func() contract.TurnStart {
+				t.Helper()
+				turns, disconnect := connectBox(t, s, ctx, sid, "")
+				defer disconnect()
+				select {
+				case v := <-turns:
+					return v
+				case <-time.After(3 * time.Second):
+					t.Fatal("missing turn")
+					return contract.TurnStart{}
+				}
+			}
+			first := start()
+			if _, p := s.DeliveryDone(ctx, caller, contract.DeliveryDoneRequest{Delivery: contract.DeliverySeq(post.Seq)}); p != nil {
+				t.Fatal(p)
+			}
+			if _, p := s.TurnOutput(ctx, caller, contract.TurnOutputRequest{Turn: first.Turn, Outcome: contract.TurnFailed, Cause: contract.CauseHarnessFailed}); p != nil {
+				t.Fatal(p)
+			}
+			if _, p := s.SessionClear(ctx, owner, contract.SessionClearRequest{Session: sid}); p != nil {
+				t.Fatal(p)
+			}
+			if _, p := s.Post(ctx, owner, contract.PostRequest{Room: room, Text: "new work", Mentions: []string{"cleared"}}); p != nil {
+				t.Fatal(p)
+			}
+			fresh := start()
+			if !fresh.Fresh || len(fresh.Inputs) != 2 || fresh.Inputs[1].Reply == first.Inputs[0].Reply || fresh.Inputs[0].Reply != first.Inputs[0].Reply || fresh.Inputs[0].Delivery != contract.DeliverySeq(post.Seq) || fresh.Inputs[0].Text != "[Dyna] Reply target retained after clear. No task attached." || len(fresh.Inputs[0].Files) > 0 {
+				t.Fatalf("lost routing or leaked cleared input: %+v", fresh)
+			}
+			if again := start(); again.Turn != fresh.Turn || again.Inputs[0].Text != fresh.Inputs[0].Text {
+				t.Fatalf("changed on reconnect: %+v", again)
+			}
+			got, e := s.TranscriptDigest(ctx, caller, contract.TranscriptDigestRequest{})
+			if e != nil || len(got.Turns) != 1 || len(got.Turns[0].In) != 1 || strings.Contains(got.Turns[0].In[0], "pre-clear command") {
+				t.Fatalf("digest: %+v %v", got, e)
+			}
+			if _, p := s.TurnOutput(ctx, caller, contract.TurnOutputRequest{Turn: fresh.Turn, Outcome: contract.TurnCompleted, Final: "done"}); p != nil {
+				t.Fatal(p)
+			}
+			events, e := s.EventsList(ctx, owner, contract.EventsListRequest{Room: room, Types: []contract.EventType{"turn.ended"}})
+			if e != nil {
+				t.Fatal(e)
+			}
+			for _, event := range events.Events {
+				end := event.Body.(contract.TurnEnded)
+				if end.Turn == fresh.Turn {
+					for _, reply := range end.Replies {
+						if reply.Reply == first.Inputs[0].Reply {
+							return
+						}
+					}
+				}
+			}
+			t.Fatal("final missed original reply target")
+		})
+	}
+}
