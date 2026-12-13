@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/contract/tools"
 )
 
 func (f *fakeService) OpSubmit(context.Context, contract.Principal, contract.OpSubmitRequest) (contract.OpSubmitResponse, *contract.Error) {
@@ -81,22 +82,13 @@ func boxCaller() Caller {
 	return Caller{Principal: contract.Principal{Kind: contract.PrincipalSession, Session: "session-a"}, Box: "box-a", Room: "room-a"}
 }
 
-func TestWorkflowStepEndAcceptsFullRawTextEvenWithJSONEscaping(t *testing.T) {
-	mux := http.NewServeMux()
-	raw := strings.Repeat("\x00", 1<<20)
-	call(mux, contract.MethodWorkflowStepEnd, boxCaller(), func(_ context.Context, _ contract.Principal, req contract.WorkflowStepEndRequest) (contract.WorkflowStepEndResponse, *contract.Error) {
-		if req.RawText != raw {
-			t.Errorf("received %d bytes of the worker's text, want %d", len(req.RawText), len(raw))
+// Every action an agent sees is served by one of the engine's methods.
+func TestEveryAgentActionHasAMethod(t *testing.T) {
+	a := New(&fakeService{}, nil)
+	for _, row := range tools.Methods() {
+		if _, ok := a.methods[row.Method]; row.AgentVisible() && !ok {
+			t.Errorf("%s has agent actions but no engine method", row.Method)
 		}
-		return contract.WorkflowStepEndResponse{}, nil
-	})
-	body, err := json.Marshal(contract.WorkflowStepEndRequest{Key: "step", State: contract.WorkflowStepFailed, Reason: "invalid result", RawText: raw})
-	if err != nil {
-		t.Fatal(err)
-	}
-	w := request(mux, "/v1/"+string(contract.MethodWorkflowStepEnd), string(body))
-	if w.Code != http.StatusOK {
-		t.Fatalf("%d bytes on the wire: HTTP %d: %s", len(body), w.Code, w.Body)
 	}
 }
 

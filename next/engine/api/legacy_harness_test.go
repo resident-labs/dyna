@@ -15,7 +15,10 @@ type harnessService struct {
 	harness  contract.Harness
 	err      error
 	lookedUp contract.BoxID
+	cutover  bool
 }
+
+func (s *harnessService) AgyCutoverBegun(context.Context) (bool, error) { return s.cutover, nil }
 
 func (s *harnessService) BoxHarness(_ context.Context, id contract.BoxID) (contract.Harness, error) {
 	s.lookedUp = id

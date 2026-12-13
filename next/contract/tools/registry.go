@@ -142,13 +142,17 @@ func BoxActions() []BoxAction {
 	return append(visualActions(), computerActions()...)
 }
 
-// AgentActions returns the actions an agent may see: actions on methods a
-// session may call. Owner-only methods stay hidden until their authorization
-// opens; box-local actions are separate.
+// AgentVisible says an agent sees the method: it has actions, and a session may call it. Owner-only methods stay hidden
+// until their authorization opens, and the box's own and a harness's methods are never an agent's.
+func (row MethodEntry) AgentVisible() bool {
+	return len(row.Actions) > 0 && (row.Access == UserAccess || row.Access == BoxAccess)
+}
+
+// AgentActions returns the actions an agent may see; box-local actions are separate.
 func AgentActions() []Action {
 	var result []Action
 	for _, row := range Methods() {
-		if row.Access == UserAccess || row.Access == BoxAccess {
+		if row.AgentVisible() {
 			result = append(result, row.Actions...)
 		}
 	}

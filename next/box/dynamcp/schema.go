@@ -114,7 +114,7 @@ func registry() ([]Tool, map[string]map[string]action, error) {
 		actions[name][verb] = a
 	}
 	for _, row := range tools.Methods() {
-		if row.Access != tools.UserAccess && row.Access != tools.BoxAccess {
+		if !row.AgentVisible() {
 			continue
 		}
 		for _, a := range row.Actions {
