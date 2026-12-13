@@ -14,6 +14,12 @@ func TestSessionReplaceBoxRootKeepsSessionAndOldWork(t *testing.T) {
  INSERT INTO boxes(id,session,host,image,size,state,reason,slice,created_at,updated_at) VALUES('rootbox','root','old','image','agent','ready','','',0,0);
  UPDATE sessions SET parent='root' WHERE id='s';`)
 	workspace, stack, _, _ := f.priorHost(t)
+	f.exec(t, `UPDATE hosts SET ssh='user@host' WHERE name='old'; UPDATE hosts SET ssh='user@prior' WHERE name='prior'`)
+	for _, name := range []contract.HostName{"old", "prior"} {
+		if _, err := f.runtime.hosts[name].HoldsBox(ctx, "b"); err != nil {
+			t.Fatal(err)
+		}
+	}
 	root := contract.Principal{Kind: contract.PrincipalSession, Session: "root"}
 	req := contract.SessionReplaceBoxRequest{Session: "s", Box: "b", Host: "new"}
 	result, problem := f.svc.SessionReplaceBox(ctx, root, req)

@@ -539,7 +539,7 @@ func renderFailures(b contract.SessionFailed) string {
 		lines = append(lines, line)
 	}
 	if boxes {
-		lines = append(lines, "Room root: check session list and host list. Protect unpushed work; ask the owner for help if safe recovery needs access you lack.")
+		lines = append(lines, "Room root: check session list and host list. Protect unpushed work; ask the owner for help if safe recovery needs access you lack. If the old box can be stopped safely, session replace_box starts a fresh checkout on another host. Local changes, jobs and the desktop do not move.")
 	}
 	return strings.Join(lines, "\n")
 }
