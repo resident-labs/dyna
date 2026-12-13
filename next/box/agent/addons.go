@@ -38,18 +38,18 @@ type addonStart struct {
 	Install  func(ctx context.Context, dir, source string) error
 }
 
-func roomAddons(root bool) addonStart {
-	bundles := []string{"/run/dyna/instructions/global/" + box.AddonBundle, "/run/dyna/instructions/room/" + box.AddonBundle}
+func roomAddons(root bool, home, runDir string) addonStart {
+	bundles := []string{runDir + "/instructions/global/" + box.AddonBundle, runDir + "/instructions/room/" + box.AddonBundle}
 	if root {
 		// Only a root session's box has these folders; the engine never puts root-only items in the others.
-		bundles = []string{"/run/dyna/instructions/global/" + box.AddonBundle, "/run/dyna/root-addons/global/" + box.AddonBundle, "/run/dyna/instructions/room/" + box.AddonBundle, "/run/dyna/root-addons/room/" + box.AddonBundle}
+		bundles = []string{runDir + "/instructions/global/" + box.AddonBundle, runDir + "/root-addons/global/" + box.AddonBundle, runDir + "/instructions/room/" + box.AddonBundle, runDir + "/root-addons/room/" + box.AddonBundle}
 	}
 	return addonStart{
 		Root:     root,
 		Bundles:  bundles,
-		Skills:   "/box/pi/skills",
-		Settings: "/box/pi/settings.json",
-		Cache:    "/box/cache/pi-packages",
+		Skills:   filepath.Join(home, "pi/skills"),
+		Settings: filepath.Join(home, "pi/settings.json"),
+		Cache:    filepath.Join(home, "cache/pi-packages"),
 		Install:  piInstall,
 	}
 }

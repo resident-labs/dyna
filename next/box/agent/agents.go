@@ -77,6 +77,11 @@ const abandonedMarker = "abandoned"
 // NewAgents keeps every resumable generation. Only the engine knows which one
 // is current; its ID need not sort after a retired or a pre-migration folder.
 func NewAgents(ctx context.Context, config AgentsConfig) *Agents {
+	agents := &Agents{config: config, running: make(map[contract.AgentID]*agentRunning), names: make(map[string]chan struct{}), slots: make(map[contract.ProfileName]chan struct{}), box: make(chan struct{}, max(1, config.Slots)), abandoned: make(map[string]bool)}
+	if config.Sessions == "" {
+		// A compute-only box owns the slots and names, but no native files.
+		return agents
+	}
 	root := filepath.Join(config.Sessions, "agents")
 	names, _ := os.ReadDir(root)
 	for _, name := range names {
@@ -100,7 +105,7 @@ func NewAgents(ctx context.Context, config AgentsConfig) *Agents {
 			}
 		}
 	}
-	return &Agents{config: config, running: make(map[contract.AgentID]*agentRunning), names: make(map[string]chan struct{}), slots: make(map[contract.ProfileName]chan struct{}), box: make(chan struct{}, max(1, config.Slots)), abandoned: make(map[string]bool)}
+	return agents
 }
 
 // abandon marks the conversation as given up on, in memory first, which cannot fail, and then with a file in its folder.
@@ -290,6 +295,11 @@ func (a *Agents) run(ctx context.Context, running *agentRunning, started func() 
 	if dispatch.Result != nil {
 		running.remote = true
 		return *dispatch.Result
+	}
+	if a.config.Open == nil {
+		ended.Abandoned = true
+		ended.Error = "the engine assigned a local workflow agent to a compute-only box"
+		return ended
 	}
 	turn.Conversation, turn.Profile = &dispatch.Conversation, dispatch.Profile
 	generation := turn.Conversation.Generation
