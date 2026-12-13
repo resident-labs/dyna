@@ -9,7 +9,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/contract"
 )
 
@@ -22,11 +21,36 @@ type AgyCutover struct {
 	Verified bool
 }
 
-// AgyHostEvidence is what the verification of one host found: verified, or not and why.
+// AgyHostEvidence is what the verification of one host found: verified, or not and why. Registration is the host's
+// registration, from HostRegistrations, read before the host was inspected: evidence of a registration that is no longer
+// the host's current one verifies nothing, since another machine may answer to its name now.
 type AgyHostEvidence struct {
-	Host     contract.HostName
-	Verified bool
-	Detail   string
+	Host         contract.HostName
+	Registration int64
+	Verified     bool
+	Detail       string
+}
+
+// HostRegistrations is each registered host's current registration in the host ledger. A host removed and added again
+// under the same name has a new one.
+func (s *Store) HostRegistrations(ctx context.Context) (map[contract.HostName]int64, error) {
+	return hostRegistrations(ctx, s.Read())
+}
+
+func hostRegistrations(ctx context.Context, q sqlQuery) (map[contract.HostName]int64, error) {
+	type registration struct {
+		host contract.HostName
+		n    int64
+	}
+	rows, err := queryAll(ctx, q, func(rows scanner) (r registration, err error) {
+		err = rows.Scan(&r.host, &r.n)
+		return
+	}, "SELECT h.name, max(l.registration) FROM hosts h JOIN host_ledger l ON l.host=h.name GROUP BY h.name")
+	out := make(map[contract.HostName]int64, len(rows))
+	for _, r := range rows {
+		out[r.host] = r.n
+	}
+	return out, err
 }
 
 // AgyCutover reads the cutover; ok is false before it starts.
@@ -74,7 +98,7 @@ func (s *Store) BeginAgyCutover(ctx context.Context, now time.Time) (AgyCutover,
 		if n, err := result.RowsAffected(); err != nil {
 			return err
 		} else if n == 1 {
-			if _, err := tx.ExecContext(ctx, "INSERT INTO provider_activations(provider,account,generation,state,target,attempt,detail,updated_at) VALUES(?,'',0,?,'',0,?,?) ON CONFLICT(provider) DO NOTHING", contract.ProviderAgy, contract.ProviderHeld, "Antigravity moved out of boxes; it serves nothing until an account is activated", now.UnixMilli()); err != nil {
+			if _, err := tx.ExecContext(ctx, "INSERT INTO provider_activations(provider,account,generation,state,target,attempt,live_account,live_generation,detail,updated_at) VALUES(?,'',0,?,'',0,'',0,?,?) ON CONFLICT(provider) DO NOTHING", contract.ProviderAgy, contract.ProviderHeld, "Antigravity moved out of boxes; it serves nothing until an account is activated", now.UnixMilli()); err != nil {
 				return err
 			}
 			if _, err := bumpActivation(ctx, tx, false); err != nil {
@@ -86,36 +110,62 @@ func (s *Store) BeginAgyCutover(ctx context.Context, now time.Time) (AgyCutover,
 	return cutover, err
 }
 
-// RecordAgyEvidence records one verification of the cutover, host by host, with every host registered now that the
-// verification left out recorded unverified, read in the same transaction so no host registered meanwhile escapes it. It
-// marks the cutover verified when the evidence named at least one host and every recorded host is verified, and returns
-// what it recorded.
-func (s *Store) RecordAgyEvidence(ctx context.Context, cutover string, evidence []AgyHostEvidence, now time.Time) (recorded []AgyHostEvidence, verified bool, err error) {
+// AgyVerification is what one verification of the cutover recorded: each host's evidence, with every host the ledger holds
+// that the verifier left out recorded unverified, and evidence of a registration no longer current recorded unverified too.
+// PartialHistory says the store's host ledger does not reach back to its creation, so a host removed before the ledger
+// began may have held a legacy agy program or sign-in that no verification of today's hosts can find: the cutover is then
+// never verified, however clean every recorded host is.
+type AgyVerification struct {
+	Hosts          []AgyHostEvidence
+	Verified       bool
+	PartialHistory bool
+}
+
+// RecordAgyEvidence records one verification of the cutover, host by host, against every host name the ledger holds and
+// each host's current registration, read in the same transaction, so no host registered or replaced meanwhile escapes it.
+// It marks the cutover verified only when the ledger is complete, the evidence named at least one host, and every recorded
+// host is verified on its current registration.
+func (s *Store) RecordAgyEvidence(ctx context.Context, cutover string, evidence []AgyHostEvidence, now time.Time) (out AgyVerification, err error) {
 	err = s.Write(ctx, func(tx *sql.Tx) error {
-		recorded = slices.Clone(evidence)
-		registered, err := listIDs[contract.HostName](ctx, tx, "SELECT name FROM hosts WHERE state!=? ORDER BY name", box.HostRemoved)
+		out = AgyVerification{}
+		var partial int
+		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM meta WHERE key='host_ledger' AND value='partial'").Scan(&partial); err != nil {
+			return err
+		}
+		out.PartialHistory = partial > 0
+		ledger, err := listIDs[contract.HostName](ctx, tx, "SELECT DISTINCT host FROM host_ledger ORDER BY host")
 		if err != nil {
 			return err
 		}
-		for _, host := range registered {
+		current, err := hostRegistrations(ctx, tx)
+		if err != nil {
+			return err
+		}
+		for _, host := range evidence {
+			if registration, ok := current[host.Host]; host.Verified && (!ok || host.Registration != registration) {
+				host.Verified, host.Detail = false, "registered again since it was inspected"
+			}
+			out.Hosts = append(out.Hosts, host)
+		}
+		for _, host := range ledger {
 			if !slices.ContainsFunc(evidence, func(e AgyHostEvidence) bool { return e.Host == host }) {
-				recorded = append(recorded, AgyHostEvidence{Host: host, Detail: "registered, but the verification did not cover it"})
+				out.Hosts = append(out.Hosts, AgyHostEvidence{Host: host, Detail: "registered, but the verification did not cover it"})
 			}
 		}
-		verified = len(recorded) > 0
-		for _, host := range recorded {
+		out.Verified = !out.PartialHistory && len(out.Hosts) > 0
+		for _, host := range out.Hosts {
 			if _, err := tx.ExecContext(ctx, "INSERT INTO agy_cutover_hosts(cutover,host,verified,detail,at) VALUES(?,?,?,?,?) ON CONFLICT(cutover,host) DO UPDATE SET verified=excluded.verified,detail=excluded.detail,at=excluded.at", cutover, host.Host, host.Verified, host.Detail, now.UnixMilli()); err != nil {
 				return err
 			}
-			verified = verified && host.Verified
+			out.Verified = out.Verified && host.Verified
 		}
-		if !verified {
+		if !out.Verified {
 			return nil
 		}
 		result, err := tx.ExecContext(ctx, "UPDATE agy_cutover SET state='verified',verified_at=? WHERE one=1 AND id=?", now.UnixMilli(), cutover)
 		return noRows(result, err, ErrNotFound)
 	})
-	return recorded, verified, err
+	return out, err
 }
 
 // AgyVerifiedHosts are the hosts the cutover's verification verified.

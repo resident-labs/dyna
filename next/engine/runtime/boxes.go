@@ -47,6 +47,7 @@ type boxStore interface {
 	BoxCutover(context.Context) (string, func(), error)
 	AgyCutover(context.Context) (store.AgyCutover, bool, error)
 	AgyInventory(context.Context) (map[contract.HostName][]contract.BoxID, error)
+	HostRegistrations(context.Context) (map[contract.HostName]int64, error)
 }
 
 type Boxes struct {

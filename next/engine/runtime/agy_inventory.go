@@ -24,6 +24,12 @@ func (b *Boxes) Verify(ctx context.Context, cutover string) ([]store.AgyHostEvid
 	if !begun || held.Verified || held.ID != cutover {
 		return nil, errors.New("no matching agy cutover hold")
 	}
+	// Read before any host is inspected: a host registered again meanwhile has a newer registration, and its evidence then
+	// verifies nothing.
+	registrations, err := b.Store.HostRegistrations(ctx)
+	if err != nil {
+		return nil, err
+	}
 	inventory, err := b.Store.AgyInventory(ctx)
 	if err != nil {
 		return nil, err
@@ -41,7 +47,7 @@ func (b *Boxes) Verify(ctx context.Context, cutover string) ([]store.AgyHostEvid
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		e := store.AgyHostEvidence{Host: name}
+		e := store.AgyHostEvidence{Host: name, Registration: registrations[name]}
 		switch registered[name] {
 		case box.HostReady, box.HostDraining:
 			host, err := b.host(ctx, name)

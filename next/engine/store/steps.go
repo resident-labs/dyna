@@ -13,10 +13,17 @@ const agentsTable = `CREATE TABLE agents (id TEXT PRIMARY KEY, session TEXT NOT 
 // Every schema change adds an entry here and updates schema.sql. A store below floorVersion stops at floorCommit, so
 // steps below the floor go when the floor moves. Later steps are ordinary.
 var steps = map[int][]string{
-	// Antigravity moves out of boxes once, for good, behind a recorded host-by-host verification.
+	// Antigravity moves out of boxes once, for good, behind a recorded host-by-host verification. The host ledger keeps every
+	// registration of a host ever made, each under its own number; a store upgraded to it has none from before, which the
+	// meta row says.
 	147: {
 		`CREATE TABLE IF NOT EXISTS agy_cutover (one INTEGER PRIMARY KEY CHECK (one=1), id TEXT NOT NULL, state TEXT NOT NULL, started_at INTEGER NOT NULL, verified_at INTEGER NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS agy_cutover_hosts (cutover TEXT NOT NULL, host TEXT NOT NULL, verified INTEGER NOT NULL, detail TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(cutover, host))`,
+		`CREATE TABLE IF NOT EXISTS host_ledger (registration INTEGER PRIMARY KEY AUTOINCREMENT, host TEXT NOT NULL)`,
+		`CREATE INDEX IF NOT EXISTS host_ledger_host ON host_ledger(host)`,
+		`CREATE TRIGGER IF NOT EXISTS host_ledger_insert AFTER INSERT ON hosts BEGIN INSERT INTO host_ledger(host) VALUES(new.name); END`,
+		`INSERT INTO host_ledger(host) SELECT name FROM hosts ORDER BY name`,
+		`INSERT OR IGNORE INTO meta(key,value) VALUES('host_ledger','partial')`,
 	},
 	// Attempted native workers, retained until the host confirms their retirement.
 	146: {`CREATE TABLE IF NOT EXISTS runtime_workers (session TEXT NOT NULL, agent TEXT NOT NULL, generation TEXT NOT NULL, provider TEXT NOT NULL, account TEXT NOT NULL, activation INTEGER NOT NULL, PRIMARY KEY(session, agent, generation))`},

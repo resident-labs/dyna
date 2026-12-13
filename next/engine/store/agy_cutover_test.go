@@ -51,9 +51,10 @@ func TestBeginAgyCutoverHoldsAntigravity(t *testing.T) {
 	}
 }
 
-// Evidence is recorded with every host registered when it is recorded: one the verifier left out is unverified, and the
-// cutover is verified only when every recorded host is.
-func TestRecordAgyEvidenceCoversRegisteredHosts(t *testing.T) {
+// Evidence is recorded against every host the ledger ever held and each host's current registration: a host the verifier
+// left out is unverified, and so is evidence for a host registered again since it was inspected. The cutover is verified
+// only when every recorded host is.
+func TestRecordAgyEvidenceCoversTheLedger(t *testing.T) {
 	ctx := t.Context()
 	s, err := Open(t.TempDir())
 	if err != nil {
@@ -64,32 +65,116 @@ func TestRecordAgyEvidenceCoversRegisteredHosts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, verified, err := s.RecordAgyEvidence(ctx, cutover.ID, nil, time.UnixMilli(2)); err != nil || verified {
-		t.Fatalf("no evidence verified the cutover: %v", err)
+	if got, err := s.RecordAgyEvidence(ctx, cutover.ID, nil, time.UnixMilli(2)); err != nil || got.Verified || got.PartialHistory {
+		t.Fatalf("no evidence: %+v, %v", got, err)
 	}
 	for _, name := range []contract.HostName{"one", "late"} {
 		if err := s.AddHost(ctx, box.Host{Name: name, SSH: "ssh://" + string(name), State: box.HostReady}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	recorded, verified, err := s.RecordAgyEvidence(ctx, cutover.ID, []AgyHostEvidence{{Host: "one", Verified: true}}, time.UnixMilli(3))
+	registrations, err := s.HostRegistrations(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if verified || !slices.ContainsFunc(recorded, func(e AgyHostEvidence) bool { return e.Host == "late" && !e.Verified }) {
-		t.Fatalf("a registered host the verification left out did not block it: %+v", recorded)
+	one := AgyHostEvidence{Host: "one", Registration: registrations["one"], Verified: true}
+	late := AgyHostEvidence{Host: "late", Registration: registrations["late"], Verified: true}
+	got, err := s.RecordAgyEvidence(ctx, cutover.ID, []AgyHostEvidence{one}, time.UnixMilli(3))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Verified || !slices.ContainsFunc(got.Hosts, func(e AgyHostEvidence) bool { return e.Host == "late" && !e.Verified }) {
+		t.Fatalf("a registered host the verification left out did not block it: %+v", got)
+	}
+	// "late" is removed and another machine registered under its name after it was inspected.
+	if err := s.RemoveHost(ctx, "late"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddHost(ctx, box.Host{Name: "late", SSH: "ssh://other", State: box.HostReady}); err != nil {
+		t.Fatal(err)
+	}
+	got, err = s.RecordAgyEvidence(ctx, cutover.ID, []AgyHostEvidence{one, late}, time.UnixMilli(4))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Verified || !slices.ContainsFunc(got.Hosts, func(e AgyHostEvidence) bool { return e.Host == "late" && !e.Verified }) {
+		t.Fatalf("evidence of a replaced registration verified it: %+v", got)
+	}
+	// A host removed for good stays in the ledger: nothing verifies it.
+	if err := s.RemoveHost(ctx, "late"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err = s.RecordAgyEvidence(ctx, cutover.ID, []AgyHostEvidence{one}, time.UnixMilli(5)); err != nil || got.Verified {
+		t.Fatalf("a removed host left the ledger: %+v, %v", got, err)
 	}
 	if held, _, err := s.AgyCutover(ctx); err != nil || held.Verified {
 		t.Fatalf("the cutover was verified: %+v, %v", held, err)
 	}
-	if _, verified, err := s.RecordAgyEvidence(ctx, cutover.ID, []AgyHostEvidence{{Host: "one", Verified: true}, {Host: "late", Verified: true}}, time.UnixMilli(4)); err != nil || !verified {
-		t.Fatalf("full evidence did not verify the cutover: %v", err)
+}
+
+// With every ledger host verified on its current registration, the cutover is verified.
+func TestRecordAgyEvidenceVerifies(t *testing.T) {
+	ctx := t.Context()
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	cutover, err := s.BeginAgyCutover(ctx, time.UnixMilli(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []contract.HostName{"one", "two"} {
+		if err := s.AddHost(ctx, box.Host{Name: name, SSH: "ssh://" + string(name), State: box.HostReady}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	registrations, err := s.HostRegistrations(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.RecordAgyEvidence(ctx, cutover.ID, []AgyHostEvidence{{Host: "one", Registration: registrations["one"], Verified: true}, {Host: "two", Registration: registrations["two"], Verified: true}}, time.UnixMilli(2))
+	if err != nil || !got.Verified {
+		t.Fatalf("full evidence did not verify the cutover: %+v, %v", got, err)
 	}
 	hosts, err := s.AgyVerifiedHosts(ctx, cutover.ID)
-	if err != nil || !slices.Equal(hosts, []contract.HostName{"late", "one"}) {
+	if err != nil || !slices.Equal(hosts, []contract.HostName{"one", "two"}) {
 		t.Fatalf("verified hosts: %v, %v", hosts, err)
 	}
 	if held, _, err := s.AgyCutover(ctx); err != nil || !held.Verified {
 		t.Fatalf("the cutover is not verified: %+v, %v", held, err)
+	}
+}
+
+// A store upgraded to the host ledger has no record of the hosts it had before: the cutover never verifies on it, however
+// clean every host it knows is.
+func TestPreLedgerStoreNeverVerifies(t *testing.T) {
+	dir := floorStore(t, nil)
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := t.Context()
+	if err := s.AddHost(ctx, box.Host{Name: "one", SSH: "ssh://one", State: box.HostReady}); err != nil {
+		t.Fatal(err)
+	}
+	cutover, err := s.BeginAgyCutover(ctx, time.UnixMilli(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	registrations, err := s.HostRegistrations(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.RecordAgyEvidence(ctx, cutover.ID, []AgyHostEvidence{{Host: "one", Registration: registrations["one"], Verified: true}}, time.UnixMilli(2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Verified || !got.PartialHistory {
+		t.Fatalf("a pre-ledger store verified the cutover: %+v", got)
+	}
+	if held, _, err := s.AgyCutover(ctx); err != nil || held.Verified {
+		t.Fatalf("the cutover was verified: %+v, %v", held, err)
 	}
 }

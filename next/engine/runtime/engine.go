@@ -73,14 +73,15 @@ func (s *serviceWithHosts) HostList(ctx context.Context, caller contract.Princip
 // HostAgySeed is the owner's `dyna agy seed`: the service says whether the host may be seeded at all, the boxes do the copy, which refuses a
 // host that has an account folder.
 func (s *serviceWithHosts) HostAgySeed(ctx context.Context, caller contract.Principal, req contract.HostAgySeedRequest) (contract.HostAgySeedResponse, *contract.Error) {
-	if problem := s.Service.AgySeedProblem(ctx, caller, req.Host); problem != nil {
-		return contract.HostAgySeedResponse{}, problem
-	}
 	end, ok := s.Service.AgyExclusive()
 	if !ok {
 		return contract.HostAgySeedResponse{}, &contract.Error{Code: contract.ErrConflict, Message: "an agy seed, switch or import is already running"}
 	}
 	defer end()
+	// Checked under the exclusion the Antigravity cutover takes too, so a seed never crosses it.
+	if problem := s.Service.AgySeedProblem(ctx, caller, req.Host); problem != nil {
+		return contract.HostAgySeedResponse{}, problem
+	}
 	if held, err := s.Service.AgySwitchHeld(ctx); err != nil {
 		return contract.HostAgySeedResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "account state unavailable"}
 	} else if held {
