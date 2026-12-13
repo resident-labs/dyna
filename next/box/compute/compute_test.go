@@ -242,19 +242,30 @@ func TestJobOutputChecksBelongToTheirTurn(t *testing.T) {
 func TestStepAsideAndCancel(t *testing.T) {
 	jobs := shell.New(shell.Config{After: time.After, Report: func(contract.ShellJobEndedRequest) error { return nil }})
 	t.Cleanup(jobs.Close)
-	d := New(jobs).Bind(contract.ToolScope{Dir: t.TempDir()})
+	dir := t.TempDir()
+	d := New(jobs).Bind(contract.ToolScope{Dir: dir})
+	// The command says it started through a fifo, whose read waits for it.
+	started := filepath.Join(dir, "started")
+	if err := syscall.Mkfifo(started, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	command := map[string]string{"command": "echo start > started; sleep 30"}
 	done := make(chan contract.ToolResult, 1)
-	go func() { done <- call(t, d, "turn_a", "bash", map[string]string{"command": "echo start; sleep 30"}) }()
-	time.Sleep(100 * time.Millisecond)
+	go func() { done <- call(t, d, "turn_a", "bash", command) }()
+	if _, err := os.ReadFile(started); err != nil {
+		t.Fatal(err)
+	}
 	jobs.StepAside(contract.Interrupt{Kind: contract.InterruptOwner})
 	if got := text(<-done); !strings.Contains(got, shell.SteppedNote) {
 		t.Fatalf("stepped aside: %q", got)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	raw, _ := json.Marshal(map[string]string{"command": "echo start; sleep 30"})
+	raw, _ := json.Marshal(command)
 	cancelled := make(chan contract.ToolResult, 1)
 	go func() { cancelled <- d.Call(ctx, contract.ToolRequest{Turn: "turn_a", Tool: "bash", Args: raw}) }()
-	time.Sleep(100 * time.Millisecond)
+	if _, err := os.ReadFile(started); err != nil {
+		t.Fatal(err)
+	}
 	cancel()
 	select {
 	case r := <-cancelled:
