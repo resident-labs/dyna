@@ -888,7 +888,7 @@ var eventDocs = map[EventType]string{"account.failed": "tells room roots that an
 	"session.cleared":         "records that the owner cleared the session's conversation so its next turn starts fresh",
 	"session.closed":          "a session closing, with what it handed on",
 	"session.compacted":       "records one compaction of a quiet box before its stop, or a failed try",
-	"session.failed":          "a session or a box failing, told to To as soon as the engine sees it",
+	"session.failed":          "a failed turn, failed box or lasting loss of contact, reported by the engine",
 	"session.moved":           "",
 	"session.notice":          "tells a session and the owner what its box could not set up, or what holds up its update",
 	"session.profile_changed": "tells a session that its profile, and so its model, changed",
