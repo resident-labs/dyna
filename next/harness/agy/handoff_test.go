@@ -420,10 +420,11 @@ func TestAHandoffMarkThatCannotBeSavedStopsTheSend(t *testing.T) {
 	}
 }
 
-// A replacement session after a /clear carries nothing: no earlier text and no recovery notice, whose transcript could show what the clear
-// left behind. The earlier files stay.
+// A replacement session after a /clear and the work that followed it starts from the recovery notice and carries no earlier text, from
+// before the clear or after it. The earlier files stay.
 func TestAReplacementAfterAClearCarriesNoEarlierText(t *testing.T) {
-	h, r, c := open(t, nil, nil)
+	// A generation the clear leaves cleared, as a box's is.
+	h, r, c := open(t, nil, func(c *Config) { c.HandoffGen = "7" })
 	start(t, h, "t1", input(1, "say before the clear"))
 	if err := h.NewConversation(context.Background()); err != nil {
 		t.Fatal(err)
@@ -439,8 +440,12 @@ func TestAReplacementAfterAClearCarriesNoEarlierText(t *testing.T) {
 	defer h2.Close()
 	start(t, h2, "t3", input(3, "say more"))
 	got := lastPrompt(t, r)
-	if strings.Contains(got, handoff.Recovery) || strings.Contains(got, "say after the clear") || strings.Contains(got, "say before the clear") {
+	if !strings.Contains(got, handoff.Recovery) || strings.Contains(got, "say after the clear") || strings.Contains(got, "say before the clear") {
 		t.Fatalf("prompt = %s", got)
+	}
+	start(t, h2, "t4", input(4, "say again"))
+	if strings.Contains(lastPrompt(t, r), handoff.Recovery) {
+		t.Fatal("the recovery was carried twice")
 	}
 	// The earlier files are still there for the transcript.
 	if _, err := os.Stat(filepath.Join(c.SessionDir, "agy-1.jsonl")); err != nil {
@@ -504,11 +509,11 @@ func TestAClearedGenerationStaysClearedAcrossAReplacementAndARestart(t *testing.
 	}
 	defer h3.Close()
 	start(t, h3, "t1", input(1, "say hello"))
-	// Neither the cleared history nor a recovery notice: the conversation a /clear began started empty.
-	if got := lastPrompt(t, r); strings.Contains(got, "CLEARED HISTORY") || strings.Contains(got, handoff.Recovery) {
+	// The replacement starts from the recovery notice, whose transcript begins at the clear, and never from the cleared history.
+	if got := lastPrompt(t, r); strings.Contains(got, "CLEARED HISTORY") || !strings.Contains(got, handoff.Recovery) {
 		t.Fatalf("prompt = %s", got)
 	}
-	if meta, _ := readMeta(c.SessionDir); meta.Gen != "7" || meta.Status != handoffCleared {
+	if meta, _ := readMeta(c.SessionDir); meta.Gen != "7" {
 		t.Fatalf("meta = %+v", meta)
 	}
 }

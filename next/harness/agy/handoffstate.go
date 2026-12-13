@@ -14,7 +14,7 @@ import (
 //	pending   the history waits for the first prompt that can carry it
 //	sending   a prompt carrying it was built, and written to agy or about to be; agy has not answered it
 //	accepted  agy took it (or there was nothing to carry): never given again
-//	cleared   /clear dropped it, and the conversation began empty: never given again, and no recovery notice in its place
+//	cleared   /clear dropped it: never given again
 //
 // A generation seen again is the session already opened for it, never a second one (T3 keeps one handoff record per transfer).
 const (

@@ -531,16 +531,13 @@ func (h *Harness) resumeFailed(ctx context.Context, p *process) error {
 }
 
 // replacementHandoff is what a session that replaces one agy cannot go on with starts from, in the same generation: the handoff the
-// generation still owes, else the recovery notice. After a /clear it is nothing: the conversation being replaced began empty, and the
-// transcript the notice points to may still show what the clear left behind.
+// generation still owes, else the recovery notice. After a /clear the notice is safe too: an agent reads its transcript only from the
+// latest clear.
 func (h *Harness) replacementHandoff() (text, gen string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	switch {
-	case h.handoff != "":
+	if h.handoff != "" {
 		return h.handoff, h.gen
-	case h.hstatus == handoffCleared:
-		return "", h.gen
 	}
 	return handoff.Recovery, h.gen
 }

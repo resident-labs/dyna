@@ -189,12 +189,16 @@ func (h *Harness) NewConversation(ctx context.Context) error {
 	h.mu.Lock()
 	p := h.p
 	h.mu.Unlock()
-	// /clear drops a handoff that was not delivered, whatever the mirror holds, and marks the conversation as one that began empty; the
-	// generation stays, so the same one replayed does not bring it back.
-	if err := h.handoffMove(handoffCleared); err != nil {
-		return err
+	// /clear drops a handoff that was not delivered, whatever the mirror holds; the generation stays, so the same one replayed does not
+	// bring it back.
+	h.mu.Lock()
+	gen, pending := h.gen, h.handoff != ""
+	h.mu.Unlock()
+	if gen != "" || pending {
+		if err := h.handoffMove(handoffCleared); err != nil {
+			return err
+		}
 	}
-	gen := h.Generation()
 	if info, err := os.Stat(h.mirrorPath()); err == nil && info.Size() > 0 {
 		if err := h.newSession(ctx, p, "", gen); err != nil {
 			return err
