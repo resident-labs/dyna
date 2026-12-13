@@ -58,8 +58,9 @@ func (a *API) SetConversationComputeRoute(route func(Conversation, contract.Turn
 }
 
 // conversationComputePaths are the compute paths a runtime reaches, each pinned to the active turn: a tool call, the step aside after
-// a steer, the bytes of compute files a frame shows, and the files of an input stored in compute.
-var conversationComputePaths = []string{"/v1/tool.call", "/v1/tool.step_aside", "/v1/compute.files", "/v1/compute.attach"}
+// a steer, the bytes of compute files a frame shows, the files of an input stored in compute, and the project context of the
+// compute checkout.
+var conversationComputePaths = []string{"/v1/tool.call", "/v1/tool.step_aside", "/v1/compute.files", "/v1/compute.attach", "/v1/compute.context"}
 
 // Conversation serves one runtime conversation's stream, opened by the engine host, with messages as the only box channel it
 // reads. It serves only what that conversation needs; every request is checked against the binding first, and every other route
