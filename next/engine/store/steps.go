@@ -18,6 +18,12 @@ var steps = map[int][]string{
 	// The previous session timer belonged to the last failed turn. Recover its
 	// original inputs and any acknowledged steers, never unrelated pending work.
 	148: {
+		// Only the last non-stopped result contributes to the failure view. Preserve
+		// the old decision for parked, cancelled and already running retries.
+		`CREATE TABLE IF NOT EXISTS deferred_model_turns (turn TEXT PRIMARY KEY REFERENCES turns(id))`,
+		`INSERT OR IGNORE INTO deferred_model_turns(turn)
+ SELECT t.id FROM sessions s JOIN turns t ON t.id=(SELECT id FROM turns WHERE session=s.id AND ended_at IS NOT NULL AND outcome!='stopped' ORDER BY ended_at DESC,rowid DESC LIMIT 1)
+ WHERE t.outcome='failed' AND (s.model_retry_at!=0 OR ` + modelRetrying + `)`,
 		`CREATE TABLE IF NOT EXISTS model_retry_inputs (session TEXT NOT NULL REFERENCES sessions(id), seq INTEGER NOT NULL, due INTEGER NOT NULL, attempts INTEGER NOT NULL, agy INTEGER NOT NULL, PRIMARY KEY(session, seq))`,
 		`INSERT OR IGNORE INTO model_retry_inputs(session,seq,due,attempts,agy)
  SELECT s.id,d.seq,s.model_retry_at,s.model_retries,coalesce(nullif(t.harness,''),(SELECT harness FROM boxes WHERE session=s.id),'')='agy' FROM sessions s

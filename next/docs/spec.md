@@ -157,6 +157,7 @@ This table lists the current tables in `engine/store/schema.sql`, the authority 
 | `turn_conversations` | The conversation and workspace that produced a turn, for checking a repeated output even after the next turn starts. |
 | `session_handoffs` | A bounded, private summary attempt by the retiring conversation and the successor that can carry its answer. |
 | `session_conversations` | Current native conversation generation, immutable turn binding and outstanding recovery context. No provider session IDs or credentials. |
+| `deferred_model_turns` | Failed attempts that did not settle their input. A later dispatch or cancelled timer cannot make them terminal. |
 | `model_retry_inputs` | Deadline, attempt count and quota type for each input awaiting a scheduled model retry. A different turn cannot spend or cancel the retry. |
 | `conversation_receipts` | Inputs acknowledged by a failed conversation. Keep the original reply targets without replaying their contents across generations. |
 | `runtime_workers` | A claim before each first native launch. A claimed generation without a current binding is owed a verified retirement even after a clear, close or engine restart. |
