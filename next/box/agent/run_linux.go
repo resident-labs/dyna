@@ -219,7 +219,7 @@ func Run(ctx context.Context) error {
 		}
 		return client.AgentPost(ctx, req)
 	}
-	computeCalls := &compute.Server{Executor: tools, Workspace: workspace, Dir: workdir, AgentDir: piDir, Attach: client.Attach, Post: agentPost, Answer: client.ComputeAnswer}
+	computeCalls := &compute.Server{Executor: tools, Workspace: workspace, Dir: workdir, AgentDir: piDir, Attach: client.Attach, Post: agentPost, Dyna: dynaTools.Call, Answer: client.ComputeAnswer}
 	runner := &Runner{}
 	turn := runner.Turn
 	sandboxTools := sandboxmcp.New(tools.Bind(contract.ToolScope{Dir: workdir}), turn, nil)

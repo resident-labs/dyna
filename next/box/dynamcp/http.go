@@ -4,6 +4,7 @@ package dynamcp
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -40,10 +41,16 @@ type Server struct {
 	actions   map[string]map[string]action
 	forward   Forward
 	local     Local
+	remote    Remote // set on a server whose calls run in a box elsewhere; forward, local and preparer are then unused
 	transport mcphttp.Transport
 	preparer  post.Preparer
 	agy       surface
 }
+
+// Remote runs one call of a Dyna tool in the session's box, from a harness that runs elsewhere. args name the action and
+// carry no reserved argument. call is the harness's ID of this invocation, which the box runs once; root is the model's
+// call it runs under, empty when the harness gave none.
+type Remote func(ctx context.Context, name, call, root string, args map[string]json.RawMessage) Result
 
 func New(forward Forward, local Local, preparer post.Preparer, discordEnabled ...bool) (*Server, error) {
 	list, actions, err := registry()
@@ -66,6 +73,17 @@ func New(forward Forward, local Local, preparer post.Preparer, discordEnabled ..
 	}
 	s := &Server{list: list, names: strings.Join(names, ", "), actions: actions, forward: forward, local: local, preparer: preparer}
 	s.agy = s.agySurface()
+	return s, nil
+}
+
+// NewRemote returns the Dyna server of a harness that runs outside the session's box: it declares the same tools and agy
+// listing and answers the agy help itself, and every call runs through remote.
+func NewRemote(remote Remote, discordEnabled bool) (*Server, error) {
+	s, err := New(nil, nil, post.Preparer{}, discordEnabled)
+	if err != nil {
+		return nil, err
+	}
+	s.remote = remote
 	return s, nil
 }
 
@@ -151,6 +169,21 @@ func (s *Server) callVerb(ctx context.Context, p callParams, verb *string) Resul
 	if _, real := verbs[agyHelp]; p.compact && *verb == agyHelp && !real {
 		return s.helpResult(p.Name)
 	}
+	if s.remote != nil {
+		// The harness that set the reserved arguments ran this call; agy sets none, and each of its calls is its own.
+		var call, root string
+		if !p.compact {
+			_ = json.Unmarshal(p.Arguments[contract.ToolInvocationArgument], &call)
+			_ = json.Unmarshal(p.Arguments[contract.ToolCallIDArgument], &root)
+		}
+		if call == "" {
+			call = "mcp_" + rand.Text()
+		}
+		delete(p.Arguments, contract.ToolInvocationArgument)
+		delete(p.Arguments, contract.ToolCallIDArgument)
+		p.Arguments["action"] = marshal(*verb)
+		return s.remote(ctx, p.Name, call, root, p.Arguments)
+	}
 	a, ok := verbs[*verb]
 	if !ok {
 		return failure(contract.ErrUnknownAction, "Unknown action. Valid actions: "+strings.Join(names, ", "))
@@ -163,6 +196,7 @@ func (s *Server) callVerb(ctx context.Context, p callParams, verb *string) Resul
 		}
 		delete(p.Arguments, contract.ToolCallIDArgument)
 	}
+	delete(p.Arguments, contract.ToolInvocationArgument)
 	var clientID json.RawMessage
 	if a.op != "" {
 		clientID = p.Arguments["clientId"]
