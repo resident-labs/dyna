@@ -469,3 +469,59 @@ func TestComputerMCPCancelReleasesActionSlot(t *testing.T) {
 		t.Fatalf("second computer call = %s", w2.Body.String())
 	}
 }
+
+// A remote server answers what its listing says itself, and sends each call on with its action named and the harness's IDs
+// taken out of the arguments. An agy call carries none, so each gets an ID of its own.
+func TestARemoteServerRunsEachCallInTheBox(t *testing.T) {
+	type sent struct {
+		name, call, root string
+		args             map[string]json.RawMessage
+	}
+	var got []sent
+	server, err := NewRemote(func(_ context.Context, name, call, root string, args map[string]json.RawMessage) Result {
+		got = append(got, sent{name, call, root, args})
+		return Result{Content: []Content{{Type: "text", Text: `{"listed":true}`}}, StructuredContent: json.RawMessage(`{"listed":true}`)}
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := func(h http.Handler, name, arguments string) Result {
+		t.Helper()
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/dyna/", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"`+name+`","arguments":`+arguments+`}}`)))
+		var resp struct {
+			Result Result `json:"result"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("%s: %v", w.Body, err)
+		}
+		return resp.Result
+	}
+	if out := call(server, "goal", `{"action":"list","_dynaCallId":"script","_dynaInvocationId":"nested"}`); out.IsError {
+		t.Fatalf("%+v", out)
+	}
+	if out := call(server, "web", `{"query":"dyna"}`); out.IsError {
+		t.Fatalf("%+v", out)
+	}
+	if out := call(server, "nothing", `{}`); !out.IsError || !strings.Contains(out.Content[0].Text, "Unknown tool") {
+		t.Fatalf("%+v", out)
+	}
+	if out := call(server.Agy(), "goal", `{"action":"help"}`); out.IsError || !strings.Contains(out.Content[0].Text, "list") {
+		t.Fatalf("%+v", out)
+	}
+	for range 2 {
+		call(server.Agy(), "goal", `{"action":"list","_dynaInvocationId":"chosen"}`)
+	}
+	if len(got) != 4 {
+		t.Fatalf("%d calls went on: %+v", len(got), got)
+	}
+	if g := got[0]; g.name != "goal" || g.call != "nested" || g.root != "script" || len(g.args) != 1 || string(g.args["action"]) != `"list"` {
+		t.Fatalf("%+v", g)
+	}
+	if g := got[1]; g.name != "web" || !strings.HasPrefix(g.call, "mcp_") || g.root != "" || string(g.args["action"]) != `"search"` {
+		t.Fatalf("%+v", g)
+	}
+	if a, b := got[2], got[3]; !strings.HasPrefix(a.call, "mcp_") || a.call == b.call || a.root != "" || len(a.args) != 1 {
+		t.Fatalf("%+v %+v", a, b)
+	}
+}

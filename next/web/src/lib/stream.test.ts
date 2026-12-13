@@ -10,6 +10,18 @@ test("skips malformed event bodies at the stream boundary", () => {
   }), undefined);
 });
 
+test("failure notices accept optional compute identity and reject malformed identifiers", () => {
+  const failure = { session: "s", name: "worker", box: "lost" };
+  const decode = (fields: object) => decodeEvent({
+    seq: 1, id: "e", at: "", from: { kind: "engine" }, type: "session.failed",
+    body: { to: "root", failures: [{ ...failure, ...fields }] },
+  });
+  assert.equal(decode({})?.type, "session.failed");
+  assert.equal(decode({ boxId: "b", host: "desk" })?.type, "session.failed");
+  assert.equal(decode({ boxId: 42 }), undefined);
+  assert.equal(decode({ host: false }), undefined);
+});
+
 test("delivers the build hello", () => {
   let listener: (event: MessageEvent<string>) => void = () => {};
   let build = "";

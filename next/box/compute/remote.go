@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 
+	"github.com/resident-labs/dyna/box/dynamcp"
 	"github.com/resident-labs/dyna/contract"
 )
 
@@ -61,6 +62,27 @@ func (r *Remote) Context(ctx context.Context, turn contract.TurnID) ([]contract.
 	var answer contract.ComputeContextResponse
 	err := r.post(ctx, "/v1/compute.context", turn, struct{}{}, &answer)
 	return answer.Sections, err
+}
+
+// Dyna is the Dyna server of a harness that runs outside the box: each call is a tool call named mcp__dyna__<tool> in the
+// turn turn names, which the box runs once through its own Dyna server. A call the box did not answer says why, its
+// outcome unknown when the answer was lost; it is never sent again.
+func (r *Remote) Dyna(discord bool, turn func() contract.TurnID) (*dynamcp.Server, error) {
+	return dynamcp.NewRemote(func(ctx context.Context, name, call, root string, args map[string]json.RawMessage) dynamcp.Result {
+		data, err := json.Marshal(args)
+		if err != nil {
+			return dynamcp.Result{Content: []dynamcp.Content{{Type: "text", Text: err.Error()}}, IsError: true}
+		}
+		result := r.Call(ctx, contract.ToolRequest{Turn: turn(), Call: call, Root: root, Tool: "mcp__dyna__" + name, Args: data})
+		if result.Error != "" {
+			return dynamcp.Result{Content: []dynamcp.Content{{Type: "text", Text: result.Error}}, IsError: true}
+		}
+		out := dynamcp.Result{IsError: result.IsError, StructuredContent: result.Structured}
+		for _, block := range result.Content {
+			out.Content = append(out.Content, dynamcp.Content(block))
+		}
+		return out
+	}, discord)
 }
 
 // post sends one call pinned to the turn and decodes its answer. A refusal comes back as its message, a lost answer as an

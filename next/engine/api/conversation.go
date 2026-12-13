@@ -117,7 +117,7 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 	// later turn it was given to again.
 	mux.HandleFunc("POST /v1/"+string(contract.MethodDeliveryDone), func(w http.ResponseWriter, r *http.Request) {
 		turn := contract.TurnID(r.Header.Get(contract.TurnHeader))
-		req, problem := decodeBody[contract.DeliveryDoneRequest](w, r, 4<<20)
+		req, problem := decodeBody[contract.DeliveryDoneRequest](http.MaxBytesReader(w, r.Body, 4<<20))
 		if problem == nil && (turn == "" || req.Delivery <= 0) {
 			problem = &contract.Error{Code: contract.ErrInvalid, Message: "a delivery is done in the turn that took it"}
 		}
@@ -196,7 +196,7 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 		})
 	}
 	compute("/v1/tool.call", func(w http.ResponseWriter, r *http.Request, call *contract.ComputeCall) *contract.Error {
-		req, problem := decodeBody[contract.ToolRequest](w, r, computeBodyLimit)
+		req, problem := decodeBody[contract.ToolRequest](http.MaxBytesReader(w, r.Body, computeBodyLimit))
 		if problem != nil {
 			return problem
 		}
@@ -207,12 +207,12 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 		return nil
 	}, func(answer contract.ComputeAnswerRequest) any { return answer.Tool })
 	compute("/v1/tool.step_aside", func(w http.ResponseWriter, r *http.Request, call *contract.ComputeCall) *contract.Error {
-		sender, problem := decodeBody[contract.Interrupt](w, r, 4<<10)
+		sender, problem := decodeBody[contract.Interrupt](http.MaxBytesReader(w, r.Body, 4<<10))
 		call.StepAside = sender
 		return problem
 	}, func(contract.ComputeAnswerRequest) any { return struct{}{} })
 	compute("/v1/compute.files", func(w http.ResponseWriter, r *http.Request, call *contract.ComputeCall) *contract.Error {
-		req, problem := decodeBody[contract.ComputeFilesRequest](w, r, 1<<20)
+		req, problem := decodeBody[contract.ComputeFilesRequest](http.MaxBytesReader(w, r.Body, 1<<20))
 		if problem == nil && len(req.Paths) == 0 {
 			problem = &contract.Error{Code: contract.ErrInvalid, Message: "name the files to read"}
 		}
@@ -225,12 +225,12 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 		return contract.ComputeFilesResponse{Files: answer.Files}
 	})
 	compute("/v1/compute.attach", func(w http.ResponseWriter, r *http.Request, call *contract.ComputeCall) *contract.Error {
-		input, problem := decodeBody[contract.TurnInput](w, r, 1<<20)
+		input, problem := decodeBody[contract.TurnInput](http.MaxBytesReader(w, r.Body, 1<<20))
 		call.Attach = input
 		return problem
 	}, func(answer contract.ComputeAnswerRequest) any { return answer.Attach })
 	compute("/v1/compute.context", func(w http.ResponseWriter, r *http.Request, call *contract.ComputeCall) *contract.Error {
-		_, problem := decodeBody[struct{}](w, r, 1<<10)
+		_, problem := decodeBody[struct{}](http.MaxBytesReader(w, r.Body, 1<<10))
 		call.Context = true
 		return problem
 	}, func(answer contract.ComputeAnswerRequest) any {
@@ -275,6 +275,12 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 			writeError(w, invalid())
 			return
 		}
+		// One message a request, as MCP has been since 2025-06-18: a batch's answers would add up past any bound. mcpBody
+		// writes a batch again as an array.
+		if bytes.HasPrefix(body, []byte("[")) {
+			writeError(w, &contract.Error{Code: contract.ErrInvalid, Message: "a room MCP server takes one JSON-RPC message a request, never a batch"})
+			return
+		}
 		call := contract.ComputeCall{MCP: &contract.ComputeMCP{Server: r.PathValue("server"), Body: body}}
 		if !bootstrap {
 			if call.Turn = contract.TurnID(r.Header.Get(contract.TurnHeader)); call.Turn == "" {
@@ -307,7 +313,7 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 // binding before the engine sees it.
 func conversationCall[Req, Res any](mux *http.ServeMux, m contract.Method, check func(http.ResponseWriter, *http.Request, Pin) bool, pin func(Req) (Pin, *contract.Error), fn func(context.Context, Req) (Res, *contract.Error)) {
 	mux.HandleFunc("POST /v1/"+string(m), func(w http.ResponseWriter, r *http.Request) {
-		req, problem := decodeBody[Req](w, r, 4<<20)
+		req, problem := decodeBody[Req](http.MaxBytesReader(w, r.Body, 4<<20))
 		if problem != nil {
 			writeError(w, problem)
 			return

@@ -73,7 +73,7 @@ func openAgy(ctx context.Context, hello contract.BoxHelloResponse, proxy, workdi
 	if hello.GitHub {
 		servers = append(servers, agy.MCPServer{Name: "github", URL: "http://127.0.0.1:7781" + contract.GitHubAgyPath})
 	}
-	h, err := agy.Prepare(agy.Config{
+	return startAgySession(ctx, agy.Config{
 		Binary:            hello.Agy.Binary,
 		GeminiDir:         stateDir,
 		AccountDir:        hello.Agy.GeminiDir,
@@ -92,7 +92,13 @@ func openAgy(ctx context.Context, hello contract.BoxHelloResponse, proxy, workdi
 		Handoff:           history,
 		HandoffGen:        hello.HandoffGen,
 		Notice:            notice,
-	})
+	}, activity)
+}
+
+// A refusal keeps both an in-box session and a provider conversation available
+// to report the failure without consuming input. Only a new turn can retry.
+func startAgySession(ctx context.Context, cfg agy.Config, activity *activity) (*agySession, error) {
+	h, err := agy.Prepare(cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -100,7 +106,7 @@ func openAgy(ctx context.Context, hello contract.BoxHelloResponse, proxy, workdi
 	switch err {
 	case agy.ErrSignInRequired, agy.ErrSubscriptionRequired:
 		// A box can start with no turn waiting. This notice does not wake it.
-		notice(err.Error())
+		cfg.Notice(err.Error())
 	case nil:
 	default:
 		return nil, err

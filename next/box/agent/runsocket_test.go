@@ -8,11 +8,15 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/resident-labs/dyna/box/compute"
 	"github.com/resident-labs/dyna/box/post"
+	"github.com/resident-labs/dyna/box/shell"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/contract/tools"
 	"github.com/resident-labs/dyna/harness/testutil"
@@ -116,4 +120,46 @@ func TestAgentSocketsFollowTheirTurns(t *testing.T) {
 	if err := send(b, "two"); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// A workflow agent's command that runs in compute for a harness elsewhere has the agent's own socket and the build lock's
+// shims, as one in the box does: its CLI post reaches the agent's parent as that agent, and the socket closes with the call.
+func TestAnAgentsCommandInComputePostsAsTheAgent(t *testing.T) {
+	if _, err := exec.LookPath("curl"); err != nil {
+		t.Skip("no curl")
+	}
+	posts := make(chan contract.AgentPostRequest, 1)
+	client := fileClient(t, func(w http.ResponseWriter, r *http.Request) {
+		var req contract.AgentPostRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || r.URL.Path != "/v1/"+string(contract.MethodAgentPost) {
+			t.Errorf("%s: %+v, %v", r.URL, req, err)
+		}
+		posts <- req
+		fmt.Fprint(w, `{}`)
+	})
+	go client.Run(t.Context())
+	sockets, shims := t.TempDir(), filepath.Join(t.TempDir(), "build-lock")
+	jobs := shell.New(shell.Config{After: time.After})
+	t.Cleanup(jobs.Close)
+	tools := compute.New(jobs)
+	tools.AgentShell = func(ctx context.Context, id contract.AgentID) (string, error) {
+		return client.agentShell(ctx, id, sockets, shims)
+	}
+	args, _ := json.Marshal(map[string]string{"command": `curl -sf --unix-socket "$DYNA_SOCKET" -d '{"text":"from the shell"}' http://dyna/v1/post && echo; echo shims=${PATH%%:*}`})
+	scope := contract.ToolScope{Dir: t.TempDir(), Worker: true, Tools: contract.AgentTools, Agent: "agent_1"}
+	result := tools.Call(t.Context(), scope, contract.ToolRequest{Turn: "agent_1", Call: "toolu_1", Root: "toolu_1", Tool: "bash", Args: args})
+	var out strings.Builder
+	for _, block := range result.Content {
+		out.WriteString(block.Text)
+	}
+	if result.Error != "" || result.IsError || !strings.Contains(out.String(), "shims="+shims) {
+		t.Fatalf("%+v", result)
+	}
+	if req := <-posts; req.ID != "agent_1" || req.Text != "from the shell" {
+		t.Fatalf("posted %+v", req)
+	}
+	testutil.Eventually(t, 5*time.Second, "socket gone after the call", func() bool {
+		entries, err := os.ReadDir(sockets)
+		return err == nil && len(entries) == 0
+	})
 }

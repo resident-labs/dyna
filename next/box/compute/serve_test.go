@@ -434,3 +434,41 @@ func TestJobsWaitForEveryAnswerOnItsWay(t *testing.T) {
 		t.Fatalf("ran %q", data)
 	}
 }
+
+// A workflow agent's post goes to its own turn, from its own folder, once however often it is sent; a scope with no agent
+// has no post tool.
+func TestAnAgentsPostGoesToItsTurnOnce(t *testing.T) {
+	s, a, dir := newServer(t)
+	var mu sync.Mutex
+	var posts []string
+	s.Post = func(_ context.Context, agent contract.AgentID, from, text string, paths []string) error {
+		mu.Lock()
+		defer mu.Unlock()
+		posts = append(posts, fmt.Sprintf("%s %s %s %v", agent, from, text, paths))
+		return nil
+	}
+	ctx := context.Background()
+	scope := contract.ToolScope{Dir: dir, Worker: true, Tools: contract.AgentReadOnlyTools, Agent: "toolu_agent"}
+	postCall := func(id string, scope contract.ToolScope) contract.ComputeCall {
+		call := computeTool(id, "turn_a", "toolu_post", "post", map[string]any{"text": "found it", "paths": []string{"notes.md"}})
+		call.Scope = scope
+		return call
+	}
+	s.Handle(ctx, postCall("p1", scope))
+	s.Handle(ctx, postCall("p2", scope))
+	for _, id := range []string{"p1", "p2"} {
+		if answer := a.wait(t, id); answer.Error != nil || answer.Tool == nil || answer.Tool.Content[0].Text != "Posted." {
+			t.Fatalf("%s: %+v", id, answer)
+		}
+	}
+	scope.Agent = ""
+	s.Handle(ctx, computeTool("p3", "turn_b", "toolu_post", "post", map[string]any{"text": "x"}))
+	if answer := a.wait(t, "p3"); answer.Tool == nil || !strings.HasPrefix(answer.Tool.Error, "Unknown tool") {
+		t.Fatalf("a session's post: %+v", answer)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(posts) != 1 || posts[0] != "toolu_agent "+dir+" found it [notes.md]" {
+		t.Fatalf("posts %v", posts)
+	}
+}

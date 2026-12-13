@@ -21,7 +21,7 @@ func markSilent(ctx context.Context, tx *sql.Tx, session contract.SessionID, tur
 // markFailureTold records that a failed turn's own reply already told the parent, unless the parent cannot read it.
 func markFailureTold(ctx context.Context, tx *sql.Tx, session contract.SessionID) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO checkins(session,failure) SELECT ?1,'turn' WHERE EXISTS (SELECT 1 FROM sessions s JOIN boxes b ON b.session=s.parent WHERE s.id=?1 AND b.state NOT IN ('failed','lost'))
-		ON CONFLICT(session) DO UPDATE SET failure='turn'`, session)
+		ON CONFLICT(session) DO UPDATE SET failure='turn' WHERE checkins.failure!='box'`, session)
 	return err
 }
 
@@ -35,12 +35,22 @@ const failureKey = `CASE WHEN b.state IN ('failed','lost') THEN 'box'
  WHEN (SELECT t.outcome='failed' AND NOT EXISTS (SELECT 1 FROM deferred_model_turns WHERE turn=t.id)
  FROM turns t WHERE t.session=s.id AND t.ended_at IS NOT NULL AND t.outcome!='stopped' ORDER BY t.ended_at DESC,t.rowid DESC LIMIT 1) THEN 'turn' ELSE '' END`
 
+// A sleeping root can wake on a report, and explicit host removal also fails dormant boxes.
+// Leave in-flight stops and closes alone.
+const boxCanReport = `(b.want='run' OR (b.want='stop' AND (b.state='stopped' OR (b.state='failed' AND b.reason='` + HostRemovedReason + `'))))`
+
 // failureRooms lists the rooms with a failure nobody has heard of, or a recovery not yet recorded. A box back from a told
 // failure for less than room.FailureSettle has not recovered yet, so it does not bring its room here on every tick.
 func failureRooms(ctx context.Context, q sqlQuery, now time.Time) ([]contract.RoomID, error) {
 	return listIDs[contract.RoomID](ctx, q, `SELECT DISTINCT s.room FROM sessions s JOIN rooms r ON r.id=s.room JOIN boxes b ON b.session=s.id LEFT JOIN checkins c ON c.session=s.id
 		WHERE s.closed_at IS NULL AND s.state='open' AND s.parent IS NOT NULL AND r.paused_at IS NULL AND r.state='open' AND `+failureKey+`!=COALESCE(c.failure,'')
-		AND NOT (COALESCE(c.failure,'')='box' AND b.updated_at>?) ORDER BY s.room`, now.Add(-room.FailureSettle).UnixMilli())
+		AND NOT (COALESCE(c.failure,'')='box' AND b.updated_at>?)
+		AND (b.state!='lost' OR b.updated_at<=?)
+		AND (b.state NOT IN ('failed','lost') OR (`+boxCanReport+` AND EXISTS (
+			SELECT 1 FROM sessions root JOIN boxes rb ON rb.session=root.id WHERE root.room=s.room AND root.parent IS NULL
+			AND root.closed_at IS NULL AND root.state='open' AND rb.state NOT IN ('failed','lost')
+			AND (rb.want='run' OR (rb.want='stop' AND rb.state='stopped')))))
+		ORDER BY s.room`, now.Add(-room.FailureSettle).UnixMilli(), now.Add(-room.FailureLostWait).UnixMilli())
 }
 
 // checkinRooms lists the rooms a pass looks at: open, not paused, with a held goal.
@@ -56,7 +66,7 @@ const checkinFacts = `SELECT s.id,COALESCE(s.parent,''),s.name,s.state='closing'
 	COALESCE((SELECT MIN(o.created_at) FROM operations o WHERE o.by_kind='session' AND o.by_id=s.id AND o.state='pending'),0),
 	COALESCE(c.silent_turn,''),COALESCE(c.progress,0),COALESCE(c.told,0),COALESCE(c.told_at,0),COALESCE(c.reported_at,0),
 	EXISTS (SELECT 1 FROM deliveries d WHERE d.to_kind='session' AND d.to_id=s.id AND d.seq=c.report_seq AND d.state IN ('pending','taken')),
-	` + failureKey + `,COALESCE(c.failure,''),b.reason
+	` + failureKey + `,COALESCE(c.failure,''),b.id,COALESCE(b.host,''),NOT ` + boxCanReport + `
 	FROM sessions s JOIN boxes b ON b.session=s.id
 	LEFT JOIN turns t ON t.id=(SELECT id FROM turns WHERE session=s.id ORDER BY started_at DESC, rowid DESC LIMIT 1)
 	LEFT JOIN checkins c ON c.session=s.id
@@ -86,7 +96,7 @@ func (s *Store) readCheckinRoom(ctx context.Context, tx *sql.Tx, id contract.Roo
 		var created, boxChanged, started, ended, waiting, progress, told, reported int64
 		var turn, silent, outcome string
 		if err := rows.Scan(&s.ID, &s.Parent, &s.Name, &s.Closing, &created, &s.Retrying, &s.Box, &boxChanged,
-			&turn, &started, &ended, &outcome, &s.Pending, &waiting, &silent, &progress, &s.Told, &told, &reported, &s.Unread, &s.Failure, &s.FailureTold, &s.Reason); err != nil {
+			&turn, &started, &ended, &outcome, &s.Pending, &waiting, &silent, &progress, &s.Told, &told, &reported, &s.Unread, &s.Failure, &s.FailureTold, &s.BoxID, &s.Host, &s.BoxQuiet); err != nil {
 			return nil, nil, err
 		}
 		s.BoxChanged, s.Waiting, s.ToldAt, s.Reported = millis(boxChanged), millis(waiting), millis(told), millis(reported)
@@ -247,6 +257,15 @@ func (s *Store) SendFailureNotices(ctx context.Context, now time.Time, newEvent 
 				for i := range plan.Failures {
 					failure := &plan.Failures[i]
 					if failure.Box != "" {
+						// Host removal unlinks the box before this pass. The transition still names its host.
+						if failure.Host == "" {
+							err := tx.QueryRowContext(ctx, `SELECT COALESCE(json_extract(body,'$.host'),'') FROM events
+								WHERE room=? AND type='box.changed' AND json_extract(body,'$.box')=? AND json_extract(body,'$.to')=?
+								ORDER BY seq DESC LIMIT 1`, id, failure.BoxID, failure.Box).Scan(&failure.Host)
+							if err != nil && !errors.Is(err, sql.ErrNoRows) {
+								return err
+							}
+						}
 						continue
 					}
 					if failure.Cause, failure.Reason, err = turnFailure(ctx, tx, id, failure.Session); err != nil {

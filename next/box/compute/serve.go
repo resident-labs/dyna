@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"log"
+	"strings"
 	"sync"
 
+	"github.com/resident-labs/dyna/box/mcphttp"
 	"github.com/resident-labs/dyna/contract"
 )
 
@@ -35,6 +37,10 @@ type Server struct {
 	AgentDir  string // PiG's agent folder, whose AGENTS.md and skills a session's prompt shows
 	// Attach stores an input's files in the box, where the tools read them.
 	Attach func(context.Context, contract.TurnInput) (contract.TurnInput, error)
+	// Post sends a workflow agent's post to its parent, its paths read from dir.
+	Post func(ctx context.Context, agent contract.AgentID, dir, text string, paths []string) error
+	// Dyna runs a session's own call of a Dyna tool in the box's Dyna server, as an in-box harness's call does.
+	Dyna func(ctx context.Context, name string, args map[string]json.RawMessage) mcphttp.Result
 	// Answer sends one answer to the engine, waiting out an engine restart. One it refuses is answered with its refusal.
 	Answer func(context.Context, contract.ComputeAnswerRequest) error
 	// MCP holds the room MCP servers this box installed, by name, which MCP calls reach.
@@ -122,7 +128,16 @@ func (s *Server) Handle(ctx context.Context, call contract.ComputeCall) {
 			t.tools[call.Tool.Call] = run
 			go func() {
 				defer cancel()
-				result := s.Executor.Call(runCtx, scope, *call.Tool)
+				var result contract.ToolResult
+				name, dyna := strings.CutPrefix(call.Tool.Tool, "mcp__dyna__")
+				switch {
+				case call.Tool.Tool == "post" && scope.Agent != "":
+					result = s.post(runCtx, scope, *call.Tool)
+				case dyna && scope.Tools == nil: // the session's own conversation; an agent's grant names no Dyna tool
+					result = s.dyna(runCtx, name, *call.Tool)
+				default:
+					result = s.Executor.Call(runCtx, scope, *call.Tool)
+				}
 				data, _ := json.Marshal(result)
 				s.mu.Lock()
 				run.result, run.size = &result, len(data)
@@ -224,6 +239,42 @@ func (s *Server) Handle(ctx context.Context, call contract.ComputeCall) {
 			sent()
 		}
 	}()
+}
+
+// post sends an agent's post, as its in-box post tool does.
+func (s *Server) post(ctx context.Context, scope contract.ToolScope, req contract.ToolRequest) contract.ToolResult {
+	var input struct {
+		Text  string   `json:"text"`
+		Paths []string `json:"paths"`
+	}
+	if err := json.Unmarshal(req.Args, &input); err != nil {
+		return contract.ToolResult{Error: err.Error()}
+	}
+	if input.Text == "" && len(input.Paths) == 0 {
+		return contract.ToolResult{Error: "give text or paths"}
+	}
+	if err := s.Post(ctx, scope.Agent, scope.Dir, input.Text, input.Paths); err != nil {
+		return contract.ToolResult{Error: err.Error()}
+	}
+	return contract.ToolResult{Content: []contract.ToolContent{{Type: "text", Text: "Posted."}}}
+}
+
+// dyna runs a session's call of a Dyna tool, linked to the model's call it runs under.
+func (s *Server) dyna(ctx context.Context, name string, req contract.ToolRequest) contract.ToolResult {
+	var args map[string]json.RawMessage
+	if err := json.Unmarshal(req.Args, &args); err != nil || args == nil {
+		return contract.ToolResult{Error: "the arguments of a Dyna tool are an object"}
+	}
+	delete(args, contract.ToolCallIDArgument)
+	if req.Root != "" {
+		args[contract.ToolCallIDArgument], _ = json.Marshal(req.Root)
+	}
+	out := s.Dyna(ctx, name, args)
+	result := contract.ToolResult{IsError: out.IsError, Structured: out.StructuredContent}
+	for _, block := range out.Content {
+		result.Content = append(result.Content, contract.ToolContent(block))
+	}
+	return result
 }
 
 // delivered notes a tool result sent: once no request needs it, it is held for one naming the call again, within
