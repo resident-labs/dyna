@@ -192,7 +192,7 @@ func (h *Harness) NewConversation(ctx context.Context) error {
 	// /clear drops a handoff that was not delivered, whatever the mirror holds; the generation stays, so the same one replayed does not
 	// bring it back.
 	h.mu.Lock()
-	gen, pending := h.gen, h.handoff != "" || h.fbText != ""
+	gen, pending := h.gen, h.handoff != ""
 	h.mu.Unlock()
 	if gen != "" || pending {
 		if err := h.handoffMove(handoffCleared); err != nil {
@@ -200,7 +200,7 @@ func (h *Harness) NewConversation(ctx context.Context) error {
 		}
 	}
 	if info, err := os.Stat(h.mirrorPath()); err == nil && info.Size() > 0 {
-		if err := h.newSession(ctx, p, "", gen, false); err != nil {
+		if err := h.newSession(ctx, p, "", gen); err != nil {
 			return err
 		}
 	}
@@ -221,7 +221,7 @@ func (h *Harness) Bind(ctx context.Context, binding contract.ConversationStart) 
 	if binding.Generation == h.Generation() {
 		return nil
 	}
-	return h.freshConversation(ctx, handoff.Carried(binding), binding.Generation, false)
+	return h.freshConversation(ctx, handoff.Carried(binding), binding.Generation)
 }
 
 // NewConversationForce opens a new session even when the conversation has entries.
@@ -229,57 +229,59 @@ func (h *Harness) NewConversationForce(ctx context.Context) error {
 	h.mu.Lock()
 	gen := h.gen
 	h.mu.Unlock()
-	return h.freshConversation(ctx, "", gen, false)
+	return h.freshConversation(ctx, "", gen)
 }
 
 // freshConversation opens a new session that starts from the handoff, if there is one.
-func (h *Harness) freshConversation(ctx context.Context, carried, gen string, local bool) error {
+func (h *Harness) freshConversation(ctx context.Context, carried, gen string) error {
 	if err := h.Connect(ctx); err != nil {
 		return err
 	}
 	h.mu.Lock()
 	p := h.p
 	h.mu.Unlock()
-	return h.newSession(ctx, p, carried, gen, local)
+	return h.newSession(ctx, p, carried, gen)
 }
 
-func (h *Harness) newSession(ctx context.Context, p *process, carried, gen string, local bool) error {
+// newSession opens a new agy session for gen that starts from carried. With nothing to carry, a conversation a /clear began stays
+// cleared.
+func (h *Harness) newSession(ctx context.Context, p *process, carried, gen string) error {
+	mirror := h.mirrorPath()
 	h.mu.Lock()
 	// Open already started a fresh runtime session. Its first binding only
 	// has to persist the generation and context before Start can use it.
 	first := !h.cfg.LegacyBox && h.gen == "" && gen != ""
-	h.carryKind = ""
-	if local {
-		// A history built from the mirrors goes to the fallback record; the engine's generation and status stay.
-		h.fbText, h.fbStatus = carried, handoffAccepted
-		if carried != "" {
-			h.fbStatus = handoffPending
-		}
-	} else {
-		h.fbText, h.fbStatus = "", ""
-		h.handoff, h.gen = carried, gen
-		switch {
-		case carried != "":
-			h.hstatus = handoffPending
-		case gen != "" && h.hstatus != handoffCleared:
-			h.hstatus = handoffAccepted
-		case gen == "":
-			h.hstatus = ""
-		}
+	// A session that cannot open, or whose state cannot be saved, leaves the conversation it would have replaced, in memory and in
+	// agy-session.json: the generation is not taken until its session is, so the same generation again tries anew.
+	prevGen, prevHandoff, prevStatus, prevID := h.gen, h.handoff, h.hstatus, h.sessionID
+	restore := func(err error) error {
+		h.mu.Lock()
+		h.gen, h.handoff, h.hstatus, h.sessionID = prevGen, prevHandoff, prevStatus, prevID
+		h.mu.Unlock()
+		h.fm.Lock()
+		h.mirror = mirror
+		h.fm.Unlock()
+		return errors.Join(err, h.writeState())
+	}
+	h.handoff, h.gen = carried, gen
+	switch {
+	case carried != "":
+		h.hstatus = handoffPending
+	case h.hstatus == handoffCleared:
+	case gen != "":
+		h.hstatus = handoffAccepted
+	default:
+		h.hstatus = ""
 	}
 	h.mu.Unlock()
 	if first {
 		if err := h.writeState(); err != nil {
-			// A retry must bind again, never use an uncommitted generation.
-			h.mu.Lock()
-			h.gen, h.handoff, h.hstatus = "", "", ""
-			h.mu.Unlock()
-			return err
+			return restore(err)
 		}
 		return nil
 	}
 	if err := h.openSession(ctx, p, ""); err != nil {
-		return err
+		return restore(err)
 	}
 	h.delivered.mu.Lock()
 	h.delivered.path, h.delivered.read, h.delivered.seen = "", 0, nil

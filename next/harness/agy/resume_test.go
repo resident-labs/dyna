@@ -53,7 +53,7 @@ func TestRuntimeResumesOnlyAnExactConversation(t *testing.T) {
 }
 
 func TestRuntimeInvalidBindingFailsBeforeLaunch(t *testing.T) {
-	for _, reason := range []string{"no metadata", "no session", "no mirror", "wrong mirror", "wrong generation", "missing generation", "no explicit resume", "foreign path", "new and resume", "caller history", "cleared mirror", "local fallback", "ambiguous delivery", "partial marker", "old marker"} {
+	for _, reason := range []string{"no metadata", "no session", "no mirror", "wrong mirror", "wrong generation", "missing generation", "no explicit resume", "foreign path", "new and resume", "caller history", "cleared mirror", "ambiguous delivery", "partial marker", "old marker"} {
 		t.Run(reason, func(t *testing.T) {
 			c, meta, r := savedRuntime(t)
 			marker := `{"type":"handoff","kind":"engine","gen":"generation-1"}`
@@ -81,8 +81,6 @@ func TestRuntimeInvalidBindingFailsBeforeLaunch(t *testing.T) {
 				c.Handoff = "stale"
 			case "cleared mirror":
 				meta.Cleared = []string{meta.Mirror}
-			case "local fallback":
-				meta.Fallback = "previous history"
 			case "ambiguous delivery", "partial marker", "old marker":
 				meta.Handoff, meta.Status = "pending context", handoffSending
 				if reason == "partial marker" {

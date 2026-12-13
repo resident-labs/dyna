@@ -37,6 +37,10 @@ type fakeService struct {
 	repoRemove contract.RoomRepoRemoveRequest
 }
 
+func (f *fakeService) BoxHarness(context.Context, contract.BoxID) (contract.Harness, error) {
+	return contract.HarnessPig, nil
+}
+
 func (f *fakeService) SessionStart(_ context.Context, c contract.Principal, r contract.SessionStartRequest) (contract.SessionStartResponse, *contract.Error) {
 	f.caller = c
 	return contract.SessionStartResponse{}, nil

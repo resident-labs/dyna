@@ -567,11 +567,9 @@ func (s *Service) agyHostProblem(ctx context.Context, profile contract.ProfileNa
 // Dyna never reads or copies a file in it.
 var agyMount = contract.BoxAgy{Binary: box.AgyBinary, GeminiDir: contract.AgyGeminiDir, Exit: contract.AgyExitPath}
 
-// AgyExitAllowed says a box may use the agy exit: the harness it reported at its last hello is agy. That is stored, not asked of the
-// request, so no other box, whatever its session says, reaches Google through the engine.
-func (s *Service) AgyExitAllowed(ctx context.Context, id contract.BoxID) (bool, error) {
-	harness, err := s.store.BoxHarness(ctx, id)
-	return harness == contract.HarnessAgy, err
+// BoxHarness is the harness the engine assigned at the box's last hello, empty for compute only.
+func (s *Service) BoxHarness(ctx context.Context, id contract.BoxID) (contract.Harness, error) {
+	return s.store.BoxHarness(ctx, id)
 }
 
 // AgyProfile says a profile runs on the agy harness.

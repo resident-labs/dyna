@@ -137,15 +137,6 @@ func TestBoxSocketServesTheAgyGitHubListing(t *testing.T) {
 	}
 }
 
-type agyExitService struct {
-	fakeService
-	agy bool
-}
-
-func (s *agyExitService) AgyExitAllowed(context.Context, contract.BoxID) (bool, error) {
-	return s.agy, nil
-}
-
 // A box socket serves the agy exit only to a box whose agent the engine stored as serving agy; a service that cannot say refuses too.
 // An allowed box still gets a refusal of a host that is not Google's before anything is dialled.
 func TestBoxSocketServesTheAgyExitOnlyToAnAgyBox(t *testing.T) {
@@ -153,9 +144,10 @@ func TestBoxSocketServesTheAgyExitOnlyToAnAgyBox(t *testing.T) {
 		service Service
 		reason  string
 	}{
-		"not an agy box":      {&agyExitService{}, "does not serve agy"},
-		"service cannot say":  {&githubToolsService{}, "does not serve agy"},
-		"agy box, other host": {&agyExitService{agy: true}, "does not serve example.com"},
+		"not an agy box":      {&fakeService{}, "does not serve agy"},
+		"compute only":        {&harnessService{}, "does not serve agy"},
+		"service cannot say":  {&harnessService{harness: contract.HarnessAgy, err: errors.New("unavailable")}, "does not serve agy"},
+		"agy box, other host": {&harnessService{harness: contract.HarnessAgy}, "does not serve example.com"},
 	} {
 		server := httptest.NewServer(New(c.service, nil).handler(Caller{Principal: contract.Principal{Kind: contract.PrincipalSession, Session: "ses_a"}, Box: "box_a", Room: "room_a"}))
 		response, err := http.Post(server.URL+contract.AgyExitPath+"example.com:443", "", nil)
