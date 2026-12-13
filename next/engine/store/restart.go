@@ -43,6 +43,9 @@ func (s *Store) CanRestartSession(ctx context.Context, old box.Box) (current boo
 		return false, nil
 	}
 	err = s.Write(ctx, func(tx *sql.Tx) error {
+		if held, err := retained(ctx, tx, "", old.ID); err != nil || held {
+			return err
+		}
 		if err := tx.QueryRowContext(ctx, restartSnapshotSQL, old.ID, old.Session, old.Host, old.Image, old.Updated.UnixMilli(), old.Reason, old.Slice, old.PlacedAt.UnixMilli(), old.State).Scan(&current); err != nil || !current || old.State != contract.BoxPending {
 			return err
 		}
@@ -83,6 +86,9 @@ func (s *Store) RestartSession(ctx context.Context, old box.Box, event, notice c
 	}
 	var restarted bool
 	err := s.Write(ctx, func(tx *sql.Tx) error {
+		if held, err := retained(ctx, tx, "", old.ID); err != nil || held {
+			return err
+		}
 		if s.volumeRemovals[old.ID] != nil {
 			return nil
 		}

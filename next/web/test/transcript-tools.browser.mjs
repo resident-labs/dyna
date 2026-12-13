@@ -21,10 +21,14 @@ for (const workflow of [true, false]) {
     { turn: id, kind: "tool", at, more: true, id: "count", index: 1, tool: "codemode", script: script.slice(0, 8192) },
   ];
   const output = { measure: "Total distance: 224.75 km", count: "500 routes checked" };
-  const turn = { id, started: at, items: tools };
+  const turn = { id, started: at, items: tools, olderItems: !workflow };
   await page.route("**/v1/**", route => {
     const method = new URL(route.request().url()).pathname.slice(4);
-    const { item, part } = route.request().postDataJSON();
+    const { item, part, page: kind } = route.request().postDataJSON();
+    if (kind === "older_items") {
+      calls.push([kind]);
+      return route.fulfill({ json: { turns: [{ id, started: at, items: [] }] } });
+    }
     if (method === "transcript.read" && item) {
       calls.push([item, part]);
       const chunk = part === "script" ? script : part === "arguments" ? args : tools.find(t => t.id === item).ended ? output[item] : "";
@@ -54,7 +58,40 @@ for (const workflow of [true, false]) {
       await row.getByText("End of " + item, { exact: false }).waitFor();
     }
   }
+  assert.ok(!calls.some(([name]) => name === "older_items"), "opening live details and refreshing must not fetch earlier work");
   assert.deepEqual(errors, []);
+  await page.close();
+}
+// Live turns may not have a visible tool to expand. Earlier work is still available;
+// on a finished turn, opening a folded work group also asks for its earlier tools.
+for (const finished of [false, true]) {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  const calls = [];
+  const older = { turn: "dm", kind: "tool", at, id: "older", tool: "bash", arguments: '{"command":"ls"}', ended };
+  const message = { turn: "dm", kind: "text", at, id: "note", index: 1, text: "Checking the directory." };
+  const thoughts = [2, 3].map(index => ({ turn: "dm", kind: "thinking", at, id: `thought-${index}`, index, text: `Plan ${index}` }));
+  await page.route("**/v1/**", route => {
+    if (!route.request().url().endsWith("/transcript.read")) return route.fulfill({ json: {} });
+    const { page: kind } = route.request().postDataJSON();
+    if (kind) calls.push(kind);
+    const turn = kind === "mandatory_items" ? { items: [message] } : kind === "older_items" ? { items: [older] }
+      : { items: thoughts, olderItems: true, mandatoryItems: true, ended: finished ? ended : undefined };
+    return route.fulfill({ json: { turns: [{ id: "dm", started: at, ...turn }] } });
+  });
+  await page.goto("http://localhost:5173/test/workflow-data.html?transcript");
+  await page.getByText(message.text).waitFor();
+  assert.deepEqual(calls, ["mandatory_items"]);
+  await page.getByRole("button", { name: /2 thoughts/ }).click();
+  await page.getByText(thoughts[0].text).waitFor();
+  if (!finished) {
+    assert.deepEqual(calls, ["mandatory_items"]);
+    await page.getByRole("button", { name: "Earlier work" }).press("Enter");
+  }
+  await page.getByRole("button", { name: "Earlier work" }).waitFor({ state: "detached" });
+  assert.deepEqual(calls, ["mandatory_items", "older_items"]);
+  if (finished) await page.getByRole("button", { name: /1 tool call/ }).click();
+  await page.locator("details.entry summary").filter({ hasText: "ls" }).waitFor();
   await page.close();
 }
 await browser.close();

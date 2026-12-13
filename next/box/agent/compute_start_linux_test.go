@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -65,6 +66,12 @@ func boot(t *testing.T) *bootFixture {
 		switch r.URL.Path {
 		case "/git/test":
 			w.WriteHeader(http.StatusAccepted)
+		case "/v1/files":
+			data, err := io.ReadAll(r.Body)
+			if err != nil || string(data) != "from compute" || r.URL.Query().Get("name") != "new.txt" {
+				t.Errorf("unexpected workspace upload: %q, %v", data, err)
+			}
+			_ = json.NewEncoder(w).Encode(contract.Attachment{Name: "new.txt"})
 		case "/v1/box/channel":
 			if connected.Swap(true) {
 				http.Error(w, "closed", http.StatusForbidden)
@@ -229,6 +236,17 @@ return await agent('do work')`, Profiles: []contract.WorkflowProfile{{Name: "tes
 	b.take(contract.MethodComputeAnswer, &command) <- contract.ComputeAnswerResponse{}
 	if command.Tool == nil || !strings.Contains(string(command.Tool.Structured), "from compute") {
 		t.Fatalf("session bash: %v, tool %+v", command.Error, command.Tool)
+	}
+	// A session attachment needs the checkout, but not a local harness or MCP loopback.
+	b.send <- contract.ComputeCall{Workspace: req.Workspace, Turn: "main", ID: "post", Tool: &contract.ToolRequest{
+		Turn: "main", Call: "post", Root: "script", Tool: "mcp__dyna__post", Args: json.RawMessage(`{"text":"done","paths":["new.txt"]}`),
+	}}
+	var sent contract.PostRequest
+	b.take(contract.MethodPost, &sent) <- contract.PostResponse{Event: "posted"}
+	var posted contract.ComputeAnswerRequest
+	b.take(contract.MethodComputeAnswer, &posted) <- contract.ComputeAnswerResponse{}
+	if sent.ToolCallID != "script" || len(sent.Attachments) != 1 || sent.Attachments[0].Name != "new.txt" || posted.Tool == nil || !strings.Contains(string(posted.Tool.Structured), "posted") {
+		t.Fatalf("attachment post: %+v, tool %+v", sent, posted.Tool)
 	}
 	result <- contract.AgentDispatchResponse{Result: &contract.AgentEndedRequest{ID: "a", Outcome: contract.TurnCompleted, Final: "done"}}
 	b.take(contract.MethodWorkflow2NodeEnd, nil) <- contract.Workflow2NodeEndResponse{}

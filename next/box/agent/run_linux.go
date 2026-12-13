@@ -214,7 +214,14 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 		}
 		return client.AgentPost(ctx, req)
 	}
-	computeCalls := &compute.Server{Executor: tools, Workspace: workspace, Dir: workdir, AgentDir: piDir, Attach: client.Attach, Post: agentPost, Answer: client.ComputeAnswer, MCP: roomMCP}
+	// The engine sends Dyna calls that need workspace files or the desktop here.
+	dynaTools, err := dynamcp.New(client.forward, dynamcp.BoxTools(filepath.Join(b.RunDir, "agent.sock")), post.Preparer{Room: hello.Room, Dir: workdir, Render: visual.Preview, Upload: func(ctx context.Context, path string) (contract.Attachment, error) {
+		return post.UploadHTTP(ctx, client.http, "", path)
+	}}, hello.Discord)
+	if err != nil {
+		return err
+	}
+	computeCalls := &compute.Server{Executor: tools, Workspace: workspace, Dir: workdir, AgentDir: piDir, Attach: client.Attach, Post: agentPost, Dyna: dynaTools.ToolCall, Answer: client.ComputeAnswer, MCP: roomMCP}
 
 	mux := http.NewServeMux()
 	// The checkout's git remote and sccache use these routes in both modes.
@@ -224,7 +231,6 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 	agentConfig := AgentsConfig{Workspace: workspace, Engine: client, Slots: hello.AgentSlots}
 	var runner *Runner
 	var sandboxTools *sandboxmcp.Server
-	var dynaTools *dynamcp.Server
 	var runnerErrs <-chan error
 	var done <-chan struct{}
 	var h boxHarness
@@ -235,12 +241,6 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 		mux.Handle("/git/", gitRoute(filepath.Join(b.RunDir, "engine/engine.sock")))
 	} else {
 		if err := ai.ConfigureHTTPDispatcher(int(contract.ModelWireIdleTimeout.Milliseconds())); err != nil {
-			return err
-		}
-		dynaTools, err = dynamcp.New(client.forward, dynamcp.BoxTools(filepath.Join(b.RunDir, "agent.sock")), post.Preparer{Room: hello.Room, Dir: workdir, Render: visual.Preview, Upload: func(ctx context.Context, path string) (contract.Attachment, error) {
-			return post.UploadHTTP(ctx, client.http, "", path)
-		}}, hello.Discord)
-		if err != nil {
 			return err
 		}
 		mux.Handle("/shell/", http.StripPrefix("/shell", jobs.Handler()))

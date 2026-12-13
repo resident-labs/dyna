@@ -4,6 +4,7 @@ package dynamcp
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -12,6 +13,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/resident-labs/dyna/box/mcphttp"
 	"github.com/resident-labs/dyna/box/post"
@@ -38,12 +40,26 @@ type Server struct {
 	list      []Tool
 	names     string
 	actions   map[string]map[string]action
-	forward   Forward
-	local     Local
+	route     route
+	remote    Remote // set on a server whose calls run elsewhere; its route is then unused
 	transport mcphttp.Transport
-	preparer  post.Preparer
 	agy       surface
 }
+
+// route is where a call's work goes: the session's API, the box's own tools, and the files a call names.
+type route struct {
+	forward  Forward
+	local    Local
+	preparer post.Preparer
+	// workspace, in the engine, runs a call that reads the box's files or drives its desktop in the session's box, as it
+	// came. Nil runs every call here.
+	workspace func(context.Context) Result
+}
+
+// Remote runs one call of a Dyna tool for a harness outside the box. req names the tool mcp__dyna__<tool>, the harness's
+// ID of this invocation as Call and the model's call it runs under as Root, empty when the harness gave none; its args
+// name the action and carry no reserved argument. Its Turn is the caller's to set.
+type Remote func(ctx context.Context, req contract.ToolRequest) contract.ToolResult
 
 func New(forward Forward, local Local, preparer post.Preparer, discordEnabled ...bool) (*Server, error) {
 	list, actions, err := registry()
@@ -64,8 +80,19 @@ func New(forward Forward, local Local, preparer post.Preparer, discordEnabled ..
 	for _, tool := range list {
 		names = append(names, tool.Name)
 	}
-	s := &Server{list: list, names: strings.Join(names, ", "), actions: actions, forward: forward, local: local, preparer: preparer}
+	s := &Server{list: list, names: strings.Join(names, ", "), actions: actions, route: route{forward: forward, local: local, preparer: preparer}}
 	s.agy = s.agySurface()
+	return s, nil
+}
+
+// NewRemote returns the Dyna server of a harness that runs outside the session's box: it declares the same tools and agy
+// listing and answers the agy help itself, and every call runs through remote.
+func NewRemote(remote Remote, discordEnabled bool) (*Server, error) {
+	s, err := New(nil, nil, post.Preparer{}, discordEnabled)
+	if err != nil {
+		return nil, err
+	}
+	s.remote = remote
 	return s, nil
 }
 
@@ -90,6 +117,66 @@ func (s *Server) Call(ctx context.Context, name string, arguments map[string]jso
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
 	return s.call(ctx, callParams{Name: name, Arguments: arguments})
+}
+
+// ToolCall runs a harness's call of a Dyna tool, named mcp__dyna__<tool>, as Call does: a post or service send is linked to
+// the model's call it runs under.
+func (s *Server) ToolCall(ctx context.Context, req contract.ToolRequest) contract.ToolResult {
+	return s.toolCall(ctx, s.route, req)
+}
+
+// engine is the server RunInEngine decodes with: the one registry, Discord's tool included, as the session's API refuses a
+// room's send that has no connection.
+var engine = sync.OnceValues(func() (*Server, error) { return New(nil, nil, post.Preparer{}, true) })
+
+// RunInEngine runs a call of a Dyna tool, named mcp__dyna__<tool>, from a harness outside the box of the session in room,
+// with the same decode and checks as its box. A call that reads the box's files or drives its desktop runs through
+// workspace, in the session's box, as it came: a post or Discord send with paths or html, a skill or image save, visual
+// and computer. Every other call goes through forward, the session's API.
+func RunInEngine(ctx context.Context, req contract.ToolRequest, room contract.RoomID, forward Forward, workspace func(context.Context) contract.ToolResult) contract.ToolResult {
+	s, err := engine()
+	if err != nil {
+		return contract.ToolResult{Error: err.Error()}
+	}
+	return s.toolCall(ctx, route{forward: forward, preparer: post.Preparer{Room: room}, workspace: func(ctx context.Context) Result {
+		return fromToolResult(workspace(ctx))
+	}}, req)
+}
+
+func (s *Server) toolCall(ctx context.Context, r route, req contract.ToolRequest) contract.ToolResult {
+	name, ok := strings.CutPrefix(req.Tool, "mcp__dyna__")
+	if !ok {
+		return contract.ToolResult{Error: "Unknown tool. Valid tools: " + s.names}
+	}
+	var args map[string]json.RawMessage
+	if err := json.Unmarshal(req.Args, &args); err != nil || args == nil {
+		return contract.ToolResult{Error: "the arguments of a Dyna tool are an object"}
+	}
+	delete(args, contract.ToolInvocationArgument)
+	delete(args, contract.ToolCallIDArgument)
+	if req.Root != "" {
+		args[contract.ToolCallIDArgument] = marshal(req.Root)
+	}
+	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+	out := s.callVerb(ctx, r, callParams{Name: name, Arguments: args}, nil)
+	result := contract.ToolResult{IsError: out.IsError, Structured: out.StructuredContent}
+	for _, block := range out.Content {
+		result.Content = append(result.Content, contract.ToolContent(block))
+	}
+	return result
+}
+
+// fromToolResult is a tool result as MCP's. A call that failed with no result is an error result saying why.
+func fromToolResult(result contract.ToolResult) Result {
+	if result.Error != "" {
+		return Result{Content: []Content{{Type: "text", Text: result.Error}}, IsError: true}
+	}
+	out := Result{IsError: result.IsError, StructuredContent: result.Structured}
+	for _, block := range result.Content {
+		out.Content = append(out.Content, Content(block))
+	}
+	return out
 }
 
 // callTimeout bounds one call. Longer work returns an operation at once and wakes the session when it ran.
@@ -120,11 +207,11 @@ func decodeProblem(err error, name string, a action) string {
 }
 
 func (s *Server) call(ctx context.Context, p callParams) Result {
-	return s.callVerb(ctx, p, nil)
+	return s.callVerb(ctx, s.route, p, nil)
 }
 
-// callVerb is call, and says the action it ran, or the one it was asked for if it refused, through verb.
-func (s *Server) callVerb(ctx context.Context, p callParams, verb *string) Result {
+// callVerb is call on route r, and says the action it ran, or the one it was asked for if it refused, through verb.
+func (s *Server) callVerb(ctx context.Context, r route, p callParams, verb *string) Result {
 	if verb == nil {
 		verb = new(string)
 	}
@@ -151,6 +238,21 @@ func (s *Server) callVerb(ctx context.Context, p callParams, verb *string) Resul
 	if _, real := verbs[agyHelp]; p.compact && *verb == agyHelp && !real {
 		return s.helpResult(p.Name)
 	}
+	if s.remote != nil {
+		// The harness that set the reserved arguments ran this call; agy sets none, and each of its calls is its own.
+		var call, root string
+		if !p.compact {
+			_ = json.Unmarshal(p.Arguments[contract.ToolInvocationArgument], &call)
+			_ = json.Unmarshal(p.Arguments[contract.ToolCallIDArgument], &root)
+		}
+		if call == "" {
+			call = "mcp_" + rand.Text()
+		}
+		delete(p.Arguments, contract.ToolInvocationArgument)
+		delete(p.Arguments, contract.ToolCallIDArgument)
+		p.Arguments["action"] = marshal(*verb)
+		return fromToolResult(s.remote(ctx, contract.ToolRequest{Call: call, Root: root, Tool: "mcp__dyna__" + p.Name, Args: marshal(p.Arguments)}))
+	}
 	a, ok := verbs[*verb]
 	if !ok {
 		return failure(contract.ErrUnknownAction, "Unknown action. Valid actions: "+strings.Join(names, ", "))
@@ -163,6 +265,7 @@ func (s *Server) callVerb(ctx context.Context, p callParams, verb *string) Resul
 		}
 		delete(p.Arguments, contract.ToolCallIDArgument)
 	}
+	delete(p.Arguments, contract.ToolInvocationArgument)
 	var clientID json.RawMessage
 	if a.op != "" {
 		clientID = p.Arguments["clientId"]
@@ -182,16 +285,30 @@ func (s *Server) callVerb(ctx context.Context, p callParams, verb *string) Resul
 		}
 		return failure(contract.ErrInvalid, decodeProblem(err, name, a))
 	}
+	// In the engine, a call that reads the box's files or drives its desktop runs in the box, as it came.
+	if r.workspace != nil {
+		inBox := a.local != tools.NoBoxHandler || a.method == contract.MethodSkillSave || a.method == contract.MethodImageSave
+		switch a.method {
+		case contract.MethodPost:
+			input := decoded.(*tools.PostInput)
+			inBox = len(input.Paths) > 0 || input.HTML != ""
+		case contract.MethodDiscordSend:
+			inBox = len(decoded.(*contract.DiscordSendRequest).Paths) > 0
+		}
+		if inBox {
+			return r.workspace(ctx)
+		}
+	}
 	if a.method == contract.MethodDiscordSend {
 		input := decoded.(*contract.DiscordSendRequest)
 		if len(input.Paths) > 10 {
 			return failure(contract.ErrInvalid, "at most 10 files")
 		}
 		for _, path := range input.Paths {
-			if s.preparer.Upload == nil {
+			if r.preparer.Upload == nil {
 				return failure(contract.ErrUnavailable, "file upload unavailable")
 			}
-			file, err := s.preparer.Upload(ctx, s.preparer.Path(path))
+			file, err := r.preparer.Upload(ctx, r.preparer.Path(path))
 			if err != nil {
 				return failure(contract.ErrInvalid, err.Error())
 			}
@@ -201,11 +318,11 @@ func (s *Server) callVerb(ctx context.Context, p callParams, verb *string) Resul
 		data = marshal(input)
 	}
 	if a.method == contract.MethodPost {
-		if s.preparer.Upload == nil {
+		input := decoded.(*tools.PostInput)
+		if r.preparer.Upload == nil && (len(input.Paths) > 0 || input.HTML != "") {
 			return failure(contract.ErrUnavailable, "Post preparation is unavailable.")
 		}
-		input := decoded.(*tools.PostInput)
-		if input.Room != "" && s.preparer.Room != "" && input.Room != s.preparer.Room {
+		if input.Room != "" && r.preparer.Room != "" && input.Room != r.preparer.Room {
 			if len(input.Paths) != 0 || input.HTML != "" {
 				return failure(contract.ErrCrossRoomAttachment, "cross-room posts cannot carry attachments")
 			}
@@ -213,12 +330,12 @@ func (s *Server) callVerb(ctx context.Context, p callParams, verb *string) Resul
 				return failure(contract.ErrForbidden, "cross-room posts cannot end a turn")
 			}
 		}
-		req, checks, err := s.preparer.Prepare(ctx, *input)
+		req, checks, err := r.preparer.Prepare(ctx, *input)
 		if err != nil {
 			return failure(contract.ErrInvalid, err.Error())
 		}
 		req.ToolCallID = callID
-		out, problem := s.forward(ctx, a.method, marshal(req))
+		out, problem := r.forward(ctx, a.method, marshal(req))
 		if problem != nil {
 			return failed(*problem)
 		}
@@ -235,7 +352,7 @@ func (s *Server) callVerb(ctx context.Context, p callParams, verb *string) Resul
 
 	if a.method == contract.MethodSkillSave {
 		in := decoded.(*tools.SkillSaveInput)
-		req, err := skills.Request(in.Path, s.preparer.Dir, in.Room, in.Global)
+		req, err := skills.Request(in.Path, r.preparer.Dir, in.Room, in.Global)
 		if err != nil {
 			return failure(contract.ErrInvalid, err.Error())
 		}
@@ -250,7 +367,7 @@ func (s *Server) callVerb(ctx context.Context, p callParams, verb *string) Resul
 
 	if a.method == contract.MethodImageSave {
 		in := decoded.(*tools.ImageSaveInput)
-		archive, err := skills.PackFolder(in.Path, s.preparer.Dir)
+		archive, err := skills.PackFolder(in.Path, r.preparer.Dir)
 		if err != nil {
 			return failure(contract.ErrInvalid, err.Error())
 		}
@@ -259,15 +376,15 @@ func (s *Server) callVerb(ctx context.Context, p callParams, verb *string) Resul
 
 	if a.local == tools.VisualCheck {
 		in := decoded.(*tools.FileRequest)
-		in.File = s.preparer.Path(in.File)
+		in.File = r.preparer.Path(in.File)
 		data = marshal(in)
 	}
 
 	if a.local != tools.NoBoxHandler {
-		if s.local == nil {
+		if r.local == nil {
 			return failure(contract.ErrUnavailable, "Box tool is unavailable.")
 		}
-		out, problem := s.local(ctx, a.local, data)
+		out, problem := r.local(ctx, a.local, data)
 		if problem != nil {
 			return failed(*problem)
 		}
@@ -285,7 +402,7 @@ func (s *Server) callVerb(ctx context.Context, p callParams, verb *string) Resul
 		}
 		data = marshal(submit{Operation: op{Kind: a.op, Args: data}, ClientID: clientID})
 	}
-	out, problem := s.forward(ctx, a.method, data)
+	out, problem := r.forward(ctx, a.method, data)
 	if problem != nil {
 		return failed(*problem)
 	}
@@ -317,7 +434,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, surf surface) {
 			return func(ctx context.Context) Result {
 				var verb string
 				p.compact = surf.compact
-				out := s.callVerb(ctx, p, &verb)
+				out := s.callVerb(ctx, s.route, p, &verb)
 				if surf.compact && out.IsError {
 					out = s.withHelp(out, p.Name, verb)
 				}
