@@ -59,7 +59,7 @@ func lookup(ctx context.Context, a private.Activation) (id string, running bool,
 		}
 		return "", false, errors.New("could not confirm provider container presence")
 	}
-	out, err := exec.CommandContext(ctx, "podman", "container", "inspect", "--format", `{{.Id}} {{.State.Running}} {{index .Config.Labels "`+activationLabel+`"}}`, name(a)).Output()
+	out, err := exec.CommandContext(ctx, "podman", "container", "inspect", "--format", `{{.ID}} {{.State.Running}} {{index .Config.Labels "`+activationLabel+`"}}`, name(a)).Output()
 	fields := strings.Fields(string(out))
 	if err != nil || len(fields) != 3 || fields[2] != identity(a) || (fields[1] != "true" && fields[1] != "false") {
 		return "", false, errors.New("could not verify provider container ownership")

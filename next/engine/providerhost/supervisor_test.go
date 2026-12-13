@@ -29,7 +29,11 @@ case "$1" in
  container)
   case "$2" in
    exists) test ! -e unknown || exit 125; test -f "$3";;
-   inspect) test ! -e bad-inspect || exit 125; cat "$5";;
+   inspect)
+    test "$3" = --format
+    test "$4" = '{{.ID}} {{.State.Running}} {{index .Config.Labels "dyna.provider.activation"}}'
+    test ! -e bad-inspect || exit 125
+    cat "$5";;
   esac;;
  run)
   test ! -f "$5" || exit 125
