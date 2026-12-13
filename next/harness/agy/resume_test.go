@@ -104,6 +104,11 @@ func TestRuntimeInvalidBindingFailsBeforeLaunch(t *testing.T) {
 			if h, err := Open(t.Context(), c); err == nil {
 				h.Close()
 				t.Fatal("resumed")
+			} else {
+				validRequest := !c.New && c.Handoff == "" && c.Resume != "" && c.HandoffGen != ""
+				if (err == ErrStateLost) != validRequest {
+					t.Fatalf("wrong resume error: %v", err)
+				}
 			}
 			if len(r.calls(t, "initialize")) != 1 {
 				t.Fatal("invalid binding launched provider")
@@ -148,7 +153,7 @@ func TestRuntimeRefusedResumeDoesNotCreateAnotherConversation(t *testing.T) {
 		t.Run(key, func(t *testing.T) {
 			c, meta, r := savedRuntime(t)
 			t.Setenv(key, meta.SessionID)
-			if _, err := Open(t.Context(), c); !errors.Is(err, errResumeRejected) {
+			if _, err := Open(t.Context(), c); err != ErrStateLost {
 				t.Fatal(err)
 			}
 			if len(r.calls(t, "session/new")) != 2 || len(r.calls(t, "session/prompt")) != 1 {
@@ -219,5 +224,17 @@ func TestCanParkRequiresSettledRuntime(t *testing.T) {
 	h.mu.Unlock()
 	if h.CanPark() {
 		t.Fatal("park with detached work")
+	}
+}
+
+func TestRuntimeResumeFailureIsNotStateLoss(t *testing.T) {
+	for _, key := range []string{"FAKE_AGY_RESUME_RESTRICTION", "FAKE_AGY_RESUME_UNKNOWN", "FAKE_AGY_AUTH_FAIL", "FAKE_AGY_AUTH_SUBSCRIPTION", "FAKE_AGY_VERSION"} {
+		t.Run(key, func(t *testing.T) {
+			c, _, _ := savedRuntime(t)
+			t.Setenv(key, "1")
+			if _, err := Open(t.Context(), c); err == nil || errors.Is(err, ErrStateLost) {
+				t.Fatal(err)
+			}
+		})
 	}
 }

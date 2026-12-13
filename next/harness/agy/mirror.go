@@ -80,17 +80,18 @@ func clearedWith(dir, keep string, cleared []string) []string {
 // verifyResume checks the binding before any provider process starts. Refuse
 // a mirror left behind by /clear, or any legacy locally generated handoff.
 func verifyResume(c Config, meta sessionMeta) error {
-	if c.Handoff != "" || c.HandoffGen == "" || c.HandoffGen != meta.Gen || strings.TrimSpace(meta.SessionID) == "" ||
-		!mirrorName.MatchString(meta.Mirror) || !filepath.IsAbs(c.Resume) || c.Resume != filepath.Join(c.SessionDir, meta.Mirror) || slices.Contains(meta.Cleared, meta.Mirror) {
-		return fmt.Errorf("%w: mirror or generation mismatch", errResumeRejected)
+	if c.HandoffGen != meta.Gen || strings.TrimSpace(meta.SessionID) == "" ||
+		!mirrorName.MatchString(meta.Mirror) || c.Resume != filepath.Join(c.SessionDir, meta.Mirror) || slices.Contains(meta.Cleared, meta.Mirror) {
+		return ErrStateLost
 	}
 	if !slices.Contains([]string{handoffAccepted, handoffCleared, handoffPending, handoffSending}, meta.Status) || meta.Fallback != "" || meta.FallbackStatus == handoffSending || meta.FallbackStatus == handoffPending {
-		return fmt.Errorf("%w: invalid handoff state", errResumeRejected)
+		return ErrStateLost
 	}
-	if info, err := os.Lstat(c.Resume); err != nil || !info.Mode().IsRegular() {
-		return fmt.Errorf("%w: missing agy mirror", errResumeRejected)
+	info, err := os.Lstat(c.Resume)
+	if errors.Is(err, os.ErrNotExist) || err == nil && !info.Mode().IsRegular() {
+		return ErrStateLost
 	}
-	return nil
+	return err
 }
 
 func readMeta(dir string) (sessionMeta, error) {

@@ -151,6 +151,11 @@ func (o configOption) lists(value string) bool {
 	return false
 }
 
+// ErrStateLost from Open means the requested runtime conversation cannot be
+// resumed and no CLI was started or it was successfully stopped. Only an
+// exact match permits the worker to report state loss to the engine.
+var ErrStateLost = errors.New("agy runtime conversation is no longer available")
+
 // Open starts agy only after checking the caller's conversation choice. A
 // runtime requests a fresh conversation or supplies an exact mirror and
 // generation for a clean restart. Only old boxes infer a session from disk.
@@ -194,6 +199,9 @@ func Prepare(c Config) (*Harness, error) {
 			return nil, errors.New("a fresh agy runtime binds context on its first turn")
 		}
 	default:
+		if c.Handoff != "" || c.HandoffGen == "" || !filepath.IsAbs(c.Resume) {
+			return nil, errors.New("agy runtime resume requires an exact mirror and generation, not history")
+		}
 		if err := verifyResume(c, meta); err != nil {
 			return nil, err
 		}
@@ -203,7 +211,7 @@ func Prepare(c Config) (*Harness, error) {
 		promptInactivity: defaultPromptInactivity, holdMax: defaultHoldMax, watchEvery: defaultWatchEvery}
 	delivered := meta.Status == handoffSending && handoffDelivered(mirror, meta.Gen, "engine")
 	if !c.LegacyBox && meta.Status == handoffSending && !delivered {
-		return nil, fmt.Errorf("%w: uncertain handoff delivery", errResumeRejected)
+		return nil, ErrStateLost
 	}
 	plan := planOpen(c, meta, delivered, meta.FallbackStatus == handoffSending && handoffDelivered(mirror, "", "fallback"))
 	if plan.notice != "" {
@@ -379,6 +387,9 @@ func (h *Harness) Connect(ctx context.Context) error {
 	if err := h.setup(ctx, p); err != nil {
 		if stopErr := p.client.Kill(); stopErr != nil {
 			return errors.Join(err, stopErr)
+		}
+		if !h.cfg.LegacyBox && errors.Is(err, errResumeRejected) {
+			return ErrStateLost
 		}
 		return err
 	}
@@ -635,10 +646,13 @@ func (h *Harness) openSession(ctx context.Context, p *process, resume string) er
 		if err := p.client.Call(ctx, "session/resume", params, &res); err != nil {
 			failed := h.exitError("session/resume", err, p)
 			var rpc *acp.Error
-			// Only a conversation agy does not have is replaced. A refusal that is an account, limit or verification failure is the failure
-			// it is, and ends the open once, as T3's does.
-			if errors.As(err, &rpc) && !errors.Is(failed, ErrSignInRequired) && classify(rpc.Message, time.Now(), true) == nil {
-				return fmt.Errorf("%w: %w", errResumeRejected, failed)
+			// A runtime needs positive evidence of a missing conversation.
+			// Never interpret an unknown RPC or account failure as state loss.
+			if errors.As(err, &rpc) {
+				missing := rpc.Code == -32602 && rpc.Message == "session not found"
+				if missing || h.cfg.LegacyBox && !errors.Is(failed, ErrSignInRequired) && classify(rpc.Message, time.Now(), true) == nil {
+					return fmt.Errorf("%w: %w", errResumeRejected, failed)
+				}
 			}
 			return failed
 		}
