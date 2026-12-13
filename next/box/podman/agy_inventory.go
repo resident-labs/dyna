@@ -108,7 +108,11 @@ func (h *Host) requireAgyRetired(ctx context.Context, cutover string) error {
 	if proof := h.agyRetired.Load(); cutover == "" || proof != nil && *proof == cutover {
 		return nil
 	}
-	_, err := h.verifyAgyRetired(ctx, cutover, nil)
+	ssh, err := h.masterOnly()
+	if err != nil {
+		return err
+	}
+	_, err = h.verifyAgyRetired(ctx, ssh, cutover, nil)
 	if err == nil {
 		h.agyRetired.Store(&cutover)
 	}
@@ -140,13 +144,34 @@ func (h *Host) VerifyAgyRetired(ctx context.Context, destination, cutover string
 		return "", err
 	}
 	defer h.unlock()
-	if h.destination != destination || !h.restored {
-		return "", errors.New("registered host has no matching live SSH master")
+	ssh, err := h.registeredMaster(destination)
+	if err != nil {
+		return "", err
 	}
-	return h.verifyAgyRetired(ctx, cutover, history)
+	return h.verifyAgyRetired(ctx, ssh, cutover, history)
 }
 
-func (h *Host) verifyAgyRetired(ctx context.Context, cutover string, history []contract.BoxID) (string, error) {
+// Callers hold h.lock through the last command on this connection. They never
+// open a new connection, replay forwards or recover a previous operation.
+func (h *Host) registeredMaster(destination string) ([]string, error) {
+	if h.destination != destination || !h.restored {
+		return nil, errors.New("registered host has no matching live SSH master")
+	}
+	return h.masterOnly()
+}
+
+// During initial forward restoration the master exists but h.restored is not
+// set yet. Its verification must also refuse fallback or an uncertain command.
+func (h *Host) masterOnly() ([]string, error) {
+	h.pendingMu.Lock()
+	defer h.pendingMu.Unlock()
+	if len(h.pendingCancels) != 0 {
+		return nil, errors.New("a previous host operation is unconfirmed")
+	}
+	return append(h.base(), "-o", "ProxyCommand=false"), nil
+}
+
+func (h *Host) verifyAgyRetired(ctx context.Context, ssh []string, cutover string, history []contract.BoxID) (string, error) {
 	h.agyRetired.Store(nil)
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
@@ -154,16 +179,6 @@ func (h *Host) verifyAgyRetired(ctx context.Context, cutover string, history []c
 	for _, id := range history {
 		fmt.Fprintln(&input, id)
 	}
-	// Never reconnect to a new machine behind the same name or recover an
-	// uncertain start as a side effect of read-only verification. With no
-	// control socket, SSH's fallback connection must fail.
-	h.pendingMu.Lock()
-	pending := len(h.pendingCancels) != 0
-	h.pendingMu.Unlock()
-	if pending {
-		return "", errors.New("a previous host operation is unconfirmed")
-	}
-	ssh := append(h.base(), "-o", "ProxyCommand=false")
 	ctx = context.WithValue(ctx, remoteCancelKey{}, false)
 	out, err := h.executeFrame(ctx, ssh, input.Bytes(), "bash", "-c", agyInventoryScript, "dyna-agy-inventory", h.dataDir, cutover)
 	var exit remoteExit

@@ -10,6 +10,7 @@ import (
 
 	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/engine/api"
 	"github.com/resident-labs/dyna/engine/store"
 )
 
@@ -46,11 +47,16 @@ func (b *Boxes) Restore(ctx context.Context) error {
 		if record.Host == "" || record.State == contract.BoxDeleted || record.State == contract.BoxFailed {
 			continue
 		}
+		if err := b.Store.CheckBoxAccess(ctx, record.Host, record.ID); errors.Is(err, box.ErrRetained) {
+			continue
+		} else if err != nil {
+			return err
+		}
 		session, err := b.Store.Session(ctx, record.Session)
 		if err != nil {
 			return err
 		}
-		if err := b.Sockets.AddBox(record.ID, record.Session, session.Room); err != nil {
+		if err := b.Sockets.AddBox(record.ID, record.Session, session.Room); err != nil && !errors.Is(err, api.ErrBoxRetired) {
 			return err
 		}
 	}
@@ -228,7 +234,7 @@ func (b *Boxes) restoreHost(ctx context.Context, name contract.HostName) error {
 		if record.Host != name || record.State == contract.BoxDeleted || record.State == contract.BoxFailed {
 			continue
 		}
-		if err := host.AddForward(ctx, b.forward(record.ID)); err != nil {
+		if err := host.AddForward(ctx, b.forward(record.ID)); err != nil && !errors.Is(err, box.ErrRetained) {
 			failed = append(failed, fmt.Errorf("box %s: %w", record.ID, err))
 			if ctx.Err() != nil {
 				break
