@@ -733,6 +733,33 @@ func (h *Harness) mirrorPath() string {
 	return h.mirror
 }
 
+// CanPark reports whether the worker can close this idle runtime for exact
+// resume. The worker must exclude new operations through Close and check its
+// result; this only checks work and handoff state private to the harness.
+func (h *Harness) CanPark() bool {
+	if !h.starting.TryLock() {
+		return false
+	}
+	defer h.starting.Unlock()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed || h.broken || h.restart || h.p == nil || !h.p.resume || h.gen == "" || h.sessionID == "" {
+		return false
+	}
+	if h.turn != nil || len(h.held) != 0 || h.detached || h.hstatus == handoffSending || h.fbStatus == handoffSending {
+		return false
+	}
+	if t := h.idle; t != nil && (t.holding() || t.openCalls != 0 || len(t.blocks) != 0 || t.err != nil) {
+		return false
+	}
+	select {
+	case <-h.p.client.Done():
+		return false
+	default:
+		return true
+	}
+}
+
 // Close serializes with a possible restart so it cannot leave a new CLI behind.
 func (h *Harness) Close() error {
 	h.mu.Lock()

@@ -168,3 +168,56 @@ func TestBrokenRuntimeWaitsForEngineRecovery(t *testing.T) {
 		t.Fatal("locally replaced a broken native session")
 	}
 }
+
+func TestCanParkRequiresSettledRuntime(t *testing.T) {
+	c, _, _ := savedRuntime(t)
+	h, err := Open(t.Context(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	if !h.CanPark() {
+		t.Fatal("idle resume refused")
+	}
+	h.starting.Lock()
+	busy := h.CanPark()
+	h.starting.Unlock()
+	if busy {
+		t.Fatal("park during setup")
+	}
+	running := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		_, err := h.Start(t.Context(), "t2", []contract.TurnInput{input(2, "hold")}, func() { close(running) })
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		t.Fatal("turn ended early", err)
+	case <-running:
+	}
+	if err := h.FollowUp(t.Context(), input(3, "say after")); err != nil {
+		t.Fatal(err)
+	}
+	if h.CanPark() {
+		t.Fatal("park during turn")
+	}
+	if err := h.Steer(t.Context(), input(4, "change course")); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil || !h.CanPark() {
+		t.Fatal("settled turn", err)
+	}
+	h.mu.Lock()
+	h.hstatus = handoffSending
+	h.mu.Unlock()
+	if h.CanPark() {
+		t.Fatal("park with uncertain handoff")
+	}
+	h.mu.Lock()
+	h.hstatus, h.detached = handoffAccepted, true
+	h.mu.Unlock()
+	if h.CanPark() {
+		t.Fatal("park with detached work")
+	}
+}
