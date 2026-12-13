@@ -13,7 +13,7 @@ import (
 
 func TestAgentRuntimeBoundToItsAttempt(t *testing.T) {
 	r := newWF2Rig(t)
-	r.agentWorkspace(r.child, "box")
+	r.agentWorkspace(r.child, "box", "")
 	run := r.run(wf2OneShot).Run
 	for _, server := range []contract.MCPAddRequest{{Name: "shared", Command: "server", Room: r.room}, {Name: "root", Command: "server", Room: r.room, RootOnly: true}} {
 		if _, p := r.s.MCPAdd(r.ctx, ownerCaller, server); p != nil {
@@ -35,7 +35,7 @@ func TestAgentRuntimeBoundToItsAttempt(t *testing.T) {
 		}
 		c := private.Conversation{Session: r.child, Room: r.room, Workspace: "box", Generation: key, Agent: turn.Key(), Activation: private.Activation{Provider: contract.ProviderOpenAI, Account: "acct", Generation: 2}}
 		binding := store.Admission{Profile: "fast", Model: contract.ModelChoice{Provider: contract.ModelProviderOpenAI, ID: "m"}, Activation: c.Activation}
-		if _, err := r.st.DispatchAgent(r.ctx, r.child, contract.AgentDispatchRequest{Workspace: c.Workspace, Turn: turn}, key, binding, 0); err != nil {
+		if _, err := r.st.DispatchAgent(r.ctx, r.child, contract.AgentDispatchRequest{Workspace: c.Workspace, Turn: turn}, key, binding, contract.HarnessPig, 0); err != nil {
 			t.Fatal(err)
 		}
 		hello, p := r.s.agentRuntimeHello(r.ctx, c)
@@ -134,5 +134,65 @@ func TestAgentRelayReturnsOnlyItsOwnResultAndStopsOnDisconnect(t *testing.T) {
 		if got.Abandoned != drop || !drop && got.Final != "partial" || r.s.agents.relay(turn.ID) != nil {
 			t.Fatalf("relay %+v", got)
 		}
+	}
+}
+
+func TestAgyRolesRequireAnActiveRuntimeAndComputeOnlyWorkspace(t *testing.T) {
+	r := newWF2Rig(t)
+	profiles, err := loadAgyProfiles(t, agyProfilesJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.s.profiles = profiles
+	NewAccountActions(r.s, nil, nil)
+	script := `export const meta={name:'isolate',profiles:['gem']}
+return await agent('read')`
+	if _, p := r.s.workflow2Meta(r.ctx, script); p == nil {
+		t.Fatal("an agy host enabled a workflow")
+	}
+	_, activation, err := r.st.BeginProviderSwitch(r.ctx, contract.ProviderAgy, "test-account", r.now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.st.PublishProviderActivation(r.ctx, activation, r.now()); err != nil {
+		t.Fatal(err)
+	}
+	if p := r.s.setAdvisor(r.ctx, r.room, "gem"); p != nil {
+		t.Fatal(p)
+	}
+	if p := r.s.pigOnly("gem", "workflow workers"); p == nil {
+		t.Fatal("enabled an agy v1 worker")
+	}
+	run := r.run(script).Run
+	started := r.nodeStart(run, "test", contract.Workflow2Agent, func(req *contract.Workflow2NodeStartRequest) {
+		req.Profile = "gem"
+		req.Name = "agent"
+		req.Grant = &contract.Workflow2AgentGrant{Cwd: "/tmp/tree", ReadOnly: true}
+	})
+	turn := contract.AgentTurn{ID: started.Agent, Run: run, Node: "test", Profile: contract.WorkflowProfile{Name: "gem"}, Post: true, Name: "agent", Persist: true, Tools: contract.AgentReadOnlyTools, Dir: "/tmp/tree"}
+	session, err := r.st.Session(r.ctx, r.child)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admit := func() (store.Conversation, *contract.Error) {
+		return r.s.admitAgent(r.ctx, session, contract.AgentDispatchRequest{Workspace: "ws", Turn: turn}, "gen")
+	}
+	r.agentWorkspace(r.child, "ws", contract.HarnessPig)
+	if _, p := admit(); p == nil {
+		t.Fatal("governed role in a legacy box")
+	}
+	r.agentWorkspace(r.child, "ws", "")
+	bound, p := admit()
+	if p != nil || bound.Activation != activation || bound.Harness != contract.HarnessAgy || bound.ToolPolicy != "workflow-read" {
+		t.Fatalf("binding %+v %v", bound, p)
+	}
+	if _, p := admit(); p == nil {
+		t.Fatal("replayed a dispatched agent turn")
+	}
+	if _, err := r.st.HoldActivation(r.ctx, activation, "test", r.now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, p := r.s.workflow2Meta(r.ctx, script); p == nil {
+		t.Fatal("offered a held ACP role")
 	}
 }

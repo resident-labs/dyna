@@ -108,10 +108,7 @@ func advisorAnswer(result agentResult) contract.AdvisorResponse {
 // setAdvisor sets the room's advisor: a profile, or none.
 func (s *Service) setAdvisor(ctx context.Context, room contract.RoomID, profile contract.ProfileName) *contract.Error {
 	if profile != "" {
-		if _, _, err := s.profiles.Model(profile); err != nil {
-			return invalid("unknown profile " + string(profile))
-		}
-		if problem := s.pigOnly(profile, "the advisor"); problem != nil {
+		if problem := s.agentProfile(ctx, profile); problem != nil {
 			return problem
 		}
 	}

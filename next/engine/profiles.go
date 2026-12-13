@@ -601,7 +601,7 @@ func (s *Service) wakeWorkflowsOnProfile(ctx context.Context, name contract.Prof
 	s.live.Wake(sessions, nil)
 }
 
-// pigOnly refuses an agy profile where only PiG runs: a workflow's workers and the room's advisor.
+// pigOnly applies only to the retiring v1 workflow crews.
 func (s *Service) pigOnly(name contract.ProfileName, what string) *contract.Error {
 	if s.profiles.Harness(name) == contract.HarnessAgy {
 		return invalid(fmt.Sprintf("profile %s runs on agy, and %s run only on PiG profiles; pick a profile whose harness is pig", name, what))

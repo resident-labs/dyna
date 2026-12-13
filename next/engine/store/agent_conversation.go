@@ -53,12 +53,14 @@ func (s *Store) AgentWorkOn(ctx context.Context, provider contract.AccountProvid
 	return count, err
 }
 
+var ErrAgentPlacement = errors.New("the agent and its parent require different compute placements; choose a profile on the same side of the provider migration")
+
 // DispatchAgent verifies the grant from registration and binds the conversation
 // after the caller acquires the name. A queued turn cannot replace a busy one.
-func (s *Store) DispatchAgent(ctx context.Context, session contract.SessionID, req contract.AgentDispatchRequest, generation string, admission Admission, compactTokens int) (Conversation, error) {
+func (s *Store) DispatchAgent(ctx context.Context, session contract.SessionID, req contract.AgentDispatchRequest, generation string, admission Admission, harness contract.Harness, compactTokens int) (Conversation, error) {
 	turn := req.Turn
 	key := turn.Key()
-	c := Conversation{ConversationBinding: ConversationBinding{Model: admission.Model, Activation: admission.Activation, CompactTokens: compactTokens, Harness: contract.HarnessPig}, Turn: contract.TurnID(turn.ID), Workspace: req.Workspace}
+	c := Conversation{ConversationBinding: ConversationBinding{Model: admission.Model, Activation: admission.Activation, CompactTokens: compactTokens, Harness: harness}, Turn: contract.TurnID(turn.ID), Workspace: req.Workspace}
 	err := s.Write(ctx, func(tx *sql.Tx) error {
 		if err := s.CheckAdmission(ctx, tx, admission); err != nil {
 			return err
@@ -67,8 +69,12 @@ func (s *Store) DispatchAgent(ctx context.Context, session contract.SessionID, r
 		var run contract.WorkflowRunID
 		var node, name string
 		var profile contract.ProfileName
-		if err := tx.QueryRowContext(ctx, `SELECT a.turn,a.run,a.node,coalesce(n.name,a.name),coalesce(n.profile,(SELECT advisor_profile FROM rooms WHERE id=s.room AND s.parent IS NULL))`+activeAgent, session, turn.ID, req.Workspace).Scan(&parent, &run, &node, &name, &profile); err != nil {
+		var computeOnly bool
+		if err := tx.QueryRowContext(ctx, `SELECT (w.conversations AND b.harness=''),a.turn,a.run,a.node,coalesce(n.name,a.name),coalesce(n.profile,(SELECT advisor_profile FROM rooms WHERE id=s.room AND s.parent IS NULL))`+activeAgent, session, turn.ID, req.Workspace).Scan(&computeOnly, &parent, &run, &node, &name, &profile); err != nil {
 			return err
+		}
+		if computeOnly != (admission.Activation.Provider != "") {
+			return ErrAgentPlacement
 		}
 		if parent != turn.Turn || run != turn.Run || node != turn.Node || profile != turn.Profile.Name || profile != admission.Profile || profile == "" || turn.Conversation != nil {
 			return ErrTurnConflict

@@ -154,9 +154,9 @@ func TestProfileEditsKeepSessionsOnTheirHarness(t *testing.T) {
 	}
 }
 
-func TestAgyProfilesStayOutOfWorkflowsAndAdvisor(t *testing.T) {
+func TestLegacyAgyProfilesStayOutOfWorkflowsAndAdvisor(t *testing.T) {
 	s, room, _, _ := agySetup(t)
-	if e := s.setAdvisor(t.Context(), room, "gem"); e == nil || !strings.Contains(e.Message, "only on PiG profiles") {
+	if e := s.setAdvisor(t.Context(), room, "gem"); e == nil || !strings.Contains(e.Message, "isolated Antigravity") {
 		t.Fatalf("advisor: %v", e)
 	}
 	if e := s.setAdvisor(t.Context(), room, "other"); e != nil {

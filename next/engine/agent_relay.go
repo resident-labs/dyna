@@ -9,6 +9,26 @@ import (
 	"github.com/resident-labs/dyna/engine/store"
 )
 
+// ACP agents need an isolated provider worker and compute-only workspace.
+// A legacy host sign-in does not enable them.
+func (s *Service) agentAgyAvailable(ctx context.Context) bool {
+	if s.providerGate == nil {
+		return false
+	}
+	snapshot, err := s.store.ProviderActivations(ctx)
+	return err == nil && snapshot.Providers[contract.ProviderAgy].State == contract.ProviderActive
+}
+
+func (s *Service) agentProfile(ctx context.Context, name contract.ProfileName) *contract.Error {
+	if _, _, err := s.profiles.Model(name); err != nil {
+		return invalid("unknown profile " + string(name))
+	}
+	if s.profiles.Harness(name) == contract.HarnessAgy && !s.agentAgyAvailable(ctx) {
+		return invalid("profile " + string(name) + " needs an active isolated Antigravity runtime for advisor or workflow use; choose a PiG profile")
+	}
+	return nil
+}
+
 // Resolve under the same profile lock as session dispatch. Retry only the
 // admission transaction, never a prompt, if a switch won the race.
 func (s *Service) admitAgent(ctx context.Context, session store.Session, req contract.AgentDispatchRequest, generation string) (store.Conversation, *contract.Error) {
@@ -18,14 +38,10 @@ func (s *Service) admitAgent(ctx context.Context, session store.Session, req con
 		var bound store.Conversation
 		var problem *contract.Error
 		err := s.withConversationProfile(name, func(snapshot conversationProfile) error {
-			if snapshot.Harness == contract.HarnessAgy {
-				problem = invalid("agent profiles must use PiG")
-				return nil
-			}
 			admission := store.Admission{Profile: name, Model: snapshot.Model}
 			var err error
 			if s.providerGate != nil {
-				admission, err = s.providerGate.AdmitModel(ctx, session, snapshot.AdmitTarget)
+				admission, err = s.providerGate.admitModel(ctx, session, snapshot.admitTarget)
 				if err != nil {
 					return err
 				}
@@ -34,7 +50,11 @@ func (s *Service) admitAgent(ctx context.Context, session store.Session, req con
 					return nil
 				}
 			}
-			bound, err = s.store.DispatchAgent(ctx, session.ID, req, generation, admission, snapshot.CompactTokens)
+			if snapshot.Harness == contract.HarnessAgy && admission.Activation.Provider != contract.ProviderAgy {
+				problem = invalid("the isolated Antigravity runtime is not active")
+				return nil
+			}
+			bound, err = s.store.DispatchAgent(ctx, session.ID, req, generation, admission, snapshot.Harness, snapshot.CompactTokens)
 			return err
 		})
 		if problem != nil {
@@ -42,6 +62,9 @@ func (s *Service) admitAgent(ctx context.Context, session store.Session, req con
 		}
 		if errors.Is(err, store.ErrAdmissionStale) && s.providerGate != nil {
 			continue
+		}
+		if errors.Is(err, store.ErrAgentPlacement) {
+			return zero, invalid(err.Error())
 		}
 		if err != nil {
 			return zero, failure(err)
