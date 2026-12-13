@@ -60,7 +60,7 @@ volumes:
 
 // stackStore serves the one box and session the real test drives.
 type stackStore struct {
-	boxStore
+	beforeCutoverStore
 	id      contract.BoxID
 	session contract.SessionID
 }

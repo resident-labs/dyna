@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -109,7 +110,7 @@ func (r *failureRig) advance(d time.Duration) { r.now = r.now.Add(d) }
 func TestFlappingBoxesAreToldOnce(t *testing.T) {
 	r := newFailureRig(t)
 	r.setBoxes(contract.BoxLost, "host unreachable", "lead", "worker")
-	r.advance(5 * time.Second)
+	r.advance(room.FailureLostWait)
 	r.tick()
 	if got := r.notices("root"); len(got) != 1 || len(got[0]) != 2 {
 		t.Fatalf("first loss: %v", got)
@@ -139,8 +140,9 @@ func TestFlappingBoxesAreToldOnce(t *testing.T) {
 func TestRecoveryIsQuietAndSettles(t *testing.T) {
 	r := newFailureRig(t)
 	r.setBoxes(contract.BoxLost, "host unreachable", "worker")
+	r.advance(room.FailureLostWait)
 	r.tick()
-	if got := r.notices("lead"); len(got) != 1 {
+	if got := r.notices("root"); len(got) != 1 {
 		t.Fatalf("loss: %v", got)
 	}
 	r.advance(time.Minute)
@@ -157,10 +159,11 @@ func TestRecoveryIsQuietAndSettles(t *testing.T) {
 	}
 }
 
-// A box that stayed up past room.FailureSettle and then fails again is a new failure, and its parent hears of it.
+// A box that stayed up past room.FailureSettle and then fails again is a new failure, and root hears of it.
 func TestNewFailureAfterRecoveryIsTold(t *testing.T) {
 	r := newFailureRig(t)
 	r.setBoxes(contract.BoxLost, "host unreachable", "worker")
+	r.advance(room.FailureLostWait)
 	r.tick()
 	r.advance(time.Minute)
 	r.setBoxes(contract.BoxReady, "", "worker")
@@ -178,7 +181,133 @@ func TestNewFailureAfterRecoveryIsTold(t *testing.T) {
 	r.setBoxes(contract.BoxFailed, "container missing", "worker")
 	r.tick()
 	r.tick()
-	if got := r.notices("lead"); len(got) != 2 || got[1][0] != "worker" {
-		t.Fatalf("lead notices %v, want the first failure and the new one", got)
+	if got := r.notices("root"); len(got) != 2 || got[1][0] != "worker" {
+		t.Fatalf("root notices %v, want the first failure and the new one", got)
+	}
+}
+
+func TestFailureNoticeWaitsThroughLostInspections(t *testing.T) {
+	r, _ := newCreateRetryRig(t, nil)
+	r.setBoxes(contract.BoxLost, "disconnected", "worker")
+	r.advance(time.Minute)
+	r.tick()
+	r.setBoxes(contract.BoxReady, "", "worker")
+	r.advance(time.Minute)
+	r.tick()
+	if r.events != 0 || r.record("worker") != "" {
+		t.Fatal("brief disconnect reported")
+	}
+	r.setBoxes(contract.BoxLost, "disconnected", "worker")
+	lost, err := r.s.Box(r.ctx, "b-worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.advance(time.Minute)
+	if updated, err := r.s.SetBoxLifecycle(r.ctx, lost, lost, r.now.Add(time.Minute), 0, contract.Event{Time: r.now}); err != nil || !updated {
+		t.Fatalf("inventory retry: %t, %v", updated, err)
+	}
+	r.advance(time.Minute - time.Millisecond)
+	r.tick()
+	if r.events != 0 {
+		t.Fatal("reported before two minutes lost")
+	}
+	r.advance(time.Millisecond)
+	r.tick()
+	if got := r.notices("root"); len(got) != 1 || got[0][0] != "worker" {
+		t.Fatalf("failure clock restarted by inspection: %v", got)
+	}
+}
+
+func TestComputeHelpWakesRootOnce(t *testing.T) {
+	r, _ := newCreateRetryRig(t, nil)
+	sub := contract.Subscription{ID: "watch", Scope: contract.ScopeRoom, Room: "r", On: []contract.EventType{"session.failed"}, Wake: "root"}
+	if err := r.s.AddSubscription(r.ctx, sub, r.now); err != nil {
+		t.Fatal(err)
+	}
+	// A sleeping root should wake on the report itself, without waiting for a separate lifecycle pass.
+	if _, err := r.s.writer.Exec("UPDATE boxes SET state='stopped',want='stop' WHERE session='root'"); err != nil {
+		t.Fatal(err)
+	}
+	r.setBoxes(contract.BoxFailed, "private host diagnostics", "worker")
+	r.tick()
+	var wantRoot BoxWant
+	if err := r.s.Read().QueryRow("SELECT want FROM boxes WHERE session='root'").Scan(&wantRoot); err != nil || wantRoot != WantRun {
+		t.Fatalf("sleeping root was not woken: want=%q err=%v", wantRoot, err)
+	}
+	var body []byte
+	if err := r.s.Read().QueryRow(`SELECT e.body FROM events e JOIN deliveries d ON d.seq=e.seq WHERE e.type='session.failed'
+		AND e.from_kind='engine' AND d.surface='engine' AND d.to_id='root' AND d.wake=1 AND d.reply_kind='none'`).Scan(&body); err != nil {
+		t.Fatal(err)
+	}
+	var notice contract.SessionFailed
+	if err := json.Unmarshal(body, &notice); err != nil {
+		t.Fatal(err)
+	}
+	want := contract.SessionFailure{Session: "worker", Name: "worker", Parent: "lead", BoxID: "b-worker", Host: "arch", Box: contract.BoxFailed}
+	if notice.To != "root" || len(notice.Failures) != 1 || notice.Failures[0] != want {
+		t.Fatalf("wrong compute help: %+v", notice)
+	}
+	if _, _, err := r.s.RequestTurnStop(r.ctx, "root", r.now); err != nil {
+		t.Fatal(err)
+	}
+	// Restart between the stopped wake and the subscription dispatcher seeing the same event.
+	dir := filepath.Dir(r.s.lock.Name())
+	if err := r.s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.s = reopened
+	t.Cleanup(func() { reopened.Close() })
+	if _, err := r.s.DispatchEvents(r.ctx, 10); err != nil {
+		t.Fatal(err)
+	}
+	// A late failed turn reply to lead must not clear the durable box marker.
+	if err := r.s.Write(r.ctx, func(tx *sql.Tx) error { return markFailureTold(r.ctx, tx, "worker") }); err != nil {
+		t.Fatal(err)
+	}
+	r.tick()
+	var count, wakes int
+	if err := r.s.Read().QueryRow(`SELECT count(*),sum(wake) FROM deliveries`).Scan(&count, &wakes); err != nil || count != 1 || wakes != 0 {
+		t.Fatalf("after owner stop: deliveries=%d wakes=%d err=%v", count, wakes, err)
+	}
+}
+
+func TestComputeHelpDefersUntilActionable(t *testing.T) {
+	for _, tc := range []struct{ name, block, resume string }{
+		{"paused", "UPDATE rooms SET paused_at=10", "UPDATE rooms SET paused_at=NULL"},
+		{"root lost", "UPDATE boxes SET state='lost' WHERE session='root'", "UPDATE boxes SET state='ready' WHERE session='root'"},
+		{"root failed", "UPDATE boxes SET state='failed' WHERE session='root'", "UPDATE boxes SET state='ready' WHERE session='root'"},
+		{"root stopping", "UPDATE boxes SET want='stop' WHERE session='root'", "UPDATE boxes SET want='run' WHERE session='root'"},
+		{"root closed", "UPDATE sessions SET closed_at=10 WHERE id='root'", ""},
+		{"root discarded", "UPDATE boxes SET want='discard',state='stopped' WHERE session='root'", ""},
+		{"worker stopping", "UPDATE boxes SET want='stop' WHERE session='worker'", ""},
+		{"worker discarded", "UPDATE boxes SET want='discard' WHERE session='worker'", ""},
+		{"worker closing", "UPDATE sessions SET state='closing' WHERE id='worker'", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newFailureRig(t)
+			r.setBoxes(contract.BoxFailed, "", "worker")
+			if _, err := r.s.writer.Exec(tc.block); err != nil {
+				t.Fatal(err)
+			}
+			r.advance(time.Hour)
+			r.tick()
+			if r.events != 0 || r.record("root") != "" || r.record("worker") != "" {
+				t.Fatal("reported or marked told while blocked")
+			}
+			if tc.resume == "" {
+				return
+			}
+			if _, err := r.s.writer.Exec(tc.resume); err != nil {
+				t.Fatal(err)
+			}
+			r.tick()
+			if got := r.notices("root"); len(got) != 1 || len(got[0]) != 1 || got[0][0] != "worker" {
+				t.Fatalf("on resume: %v", got)
+			}
+		})
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/contract/private"
 )
 
 // AgentConversation looks up the agent's own generation. A workflow name is scoped
@@ -27,6 +28,24 @@ func agentConversation(ctx context.Context, q sqlQuery, session contract.Session
 	return c, err
 }
 
+// AgentComputeWorkspace is the compute process holding the effects of this
+// provider attempt. It survives an engine restart. Never join another attempt,
+// a local agent, or a replacement box that cannot know what the old one ran.
+func (s *Store) AgentComputeWorkspace(ctx context.Context, session contract.SessionID, id contract.AgentID) (string, error) {
+	var workspace string
+	var current bool
+	err := s.Read().QueryRowContext(ctx, `SELECT c.workspace, EXISTS(SELECT 1 FROM boxes b
+ JOIN box_workspaces w ON w.box=b.id WHERE b.session=c.session AND w.generation=c.workspace)
+ FROM agent_conversations c WHERE c.session=? AND c.agent=? AND c.provider<>''`, session, id).Scan(&workspace, &current)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err == nil && !current {
+		return "", ErrWorkspaceChanged
+	}
+	return workspace, err
+}
+
 // Only a running workflow node can hold an agent conversation.
 const activeAgent = ` FROM agents a JOIN sessions s ON s.id=a.session
  JOIN boxes b ON b.session=s.id JOIN box_workspaces w ON w.box=b.id
@@ -36,12 +55,6 @@ const activeAgent = ` FROM agents a JOIN sessions s ON s.id=a.session
  AND b.state='ready' AND w.generation=? AND w.generation<>''
  AND r.state IN ('running','idle') AND n.kind='agent' AND n.state='running'`
 
-func (s *Store) CheckAgentConversation(ctx context.Context, session contract.SessionID, key, generation, workspace string, agent contract.AgentID) error {
-	var one int
-	return s.Read().QueryRowContext(ctx, `SELECT 1`+activeAgent+` AND EXISTS (
- SELECT 1 FROM agent_conversations c WHERE c.session=a.session AND c.name=? AND c.agent=a.id AND c.generation=? AND c.workspace=w.generation)`, session, agent, workspace, key, generation).Scan(&one)
-}
-
 // AgentWorkOn counts the provider the agent actually uses, independently of its
 // parent. A persistent workflow waiting for inbox items is not in-flight work.
 func (s *Store) AgentWorkOn(ctx context.Context, provider contract.AccountProvider) (int, error) {
@@ -50,21 +63,30 @@ func (s *Store) AgentWorkOn(ctx context.Context, provider contract.AccountProvid
 	return count, err
 }
 
+var ErrAgentPlacement = errors.New("the agent and its parent require different compute placements; choose a profile on the same side of the provider migration")
+
 // DispatchAgent verifies the grant from registration and binds the conversation
 // after the caller acquires the name. A queued turn cannot replace a busy one.
-func (s *Store) DispatchAgent(ctx context.Context, session contract.SessionID, req contract.AgentDispatchRequest, generation string, binding ConversationBinding) (Conversation, error) {
+func (s *Store) DispatchAgent(ctx context.Context, session contract.SessionID, req contract.AgentDispatchRequest, generation string, admission Admission, harness contract.Harness, compactTokens int) (Conversation, error) {
 	turn := req.Turn
 	key := turn.Key()
-	c := Conversation{ConversationBinding: binding, Turn: contract.TurnID(turn.ID), Workspace: req.Workspace}
+	c := Conversation{ConversationBinding: ConversationBinding{Model: admission.Model, Activation: admission.Activation, CompactTokens: compactTokens, Harness: harness}, Turn: contract.TurnID(turn.ID), Workspace: req.Workspace}
 	err := s.Write(ctx, func(tx *sql.Tx) error {
+		if err := s.CheckAdmission(ctx, tx, admission); err != nil {
+			return err
+		}
 		var parent contract.TurnID
 		var run contract.WorkflowRunID
 		var node, name string
 		var profile contract.ProfileName
-		if err := tx.QueryRowContext(ctx, `SELECT a.turn,a.run,a.node,n.name,n.profile`+activeAgent, session, turn.ID, req.Workspace).Scan(&parent, &run, &node, &name, &profile); err != nil {
+		var computeOnly bool
+		if err := tx.QueryRowContext(ctx, `SELECT (w.conversations AND b.harness=''),a.turn,a.run,a.node,n.name,n.profile`+activeAgent, session, turn.ID, req.Workspace).Scan(&computeOnly, &parent, &run, &node, &name, &profile); err != nil {
 			return err
 		}
-		if parent != turn.Turn || run != turn.Run || node != turn.Node || profile != turn.Profile.Name || profile == "" || turn.Conversation != nil {
+		if computeOnly != (admission.Activation.Provider != "") {
+			return ErrAgentPlacement
+		}
+		if parent != turn.Turn || run != turn.Run || node != turn.Node || profile != turn.Profile.Name || profile != admission.Profile || profile == "" || turn.Conversation != nil {
 			return ErrTurnConflict
 		}
 		var readOnly bool
@@ -94,6 +116,11 @@ func (s *Store) DispatchAgent(ctx context.Context, session contract.SessionID, r
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
+		// A second dispatch for the same provider turn is ambiguous, even if
+		// compute reconnected. Do not replay a prompt that may have taken effect.
+		if prev.Turn == c.Turn && prev.Activation.Provider != "" {
+			return ErrTurnConflict
+		}
 		if prev.Turn != "" && prev.Turn != c.Turn && prev.Workspace == c.Workspace {
 			var busy bool
 			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM agents WHERE id=? AND state='running')`, prev.Turn).Scan(&busy); err != nil {
@@ -120,4 +147,22 @@ func (s *Store) DispatchAgent(ctx context.Context, session contract.SessionID, r
 		return err
 	})
 	return c, err
+}
+
+// A workflow agent's turn is its own attempt ID, never its session's turn.
+// The session and activation were checked in this same transaction. Even the
+// channel and transcript must still belong to the running attempt.
+func checkAgentConversation(ctx context.Context, q sqlQuery, session Session, c private.Conversation, pin private.Pin) (Conversation, error) {
+	current, err := agentConversation(ctx, q, session.ID, c.Agent)
+	if err != nil {
+		return current, err
+	}
+	if pin.Handoff != "" || pin.Output != "" || pin.Delivery != 0 || pin.Turn != "" && pin.Turn != current.Turn ||
+		current.Generation != c.Generation || current.Workspace != c.Workspace || current.Activation != c.Activation ||
+		current.Model.Provider != c.Model.Provider || current.Model.ID != c.Model.ID {
+		return current, sql.ErrNoRows
+	}
+	err = q.QueryRowContext(ctx, `SELECT g.dir FROM agent_grants g WHERE g.agent=? AND EXISTS (SELECT 1`+activeAgent+`
+ AND b.id=? AND w.conversations AND b.harness='')`, current.Turn, session.ID, current.Turn, c.Workspace, session.Box).Scan(&current.AgentDir)
+	return current, err
 }

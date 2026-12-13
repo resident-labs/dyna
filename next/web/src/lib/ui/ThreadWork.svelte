@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, type ComponentProps } from "svelte";
+  import type { ComponentProps } from "svelte";
   import { workFoldLabel } from "../timeline.ts";
   import Icon from "./Icon.svelte";
   import TranscriptWorkRow from "./TranscriptWorkRow.svelte";
@@ -7,10 +7,8 @@
   // Keep narration in place. Completed work shrinks to a count and duration between messages;
   // a live group shows each step without a click.
   let { fold, ...row }: ComponentProps<typeof TranscriptWorkRow> & { fold: boolean } = $props();
+  // Keep an explicitly opened row mounted when narration adds a fold header.
   let open = $state(false);
-  // Loading earlier work for a live group is not a request to keep it open. An explicit
-  // disclosure is: keep the same row mounted when more narration adds the fold header.
-  onMount(() => { if (!fold && !row.ended) row.onopen(); });
 </script>
 
 <div class="work-fold">

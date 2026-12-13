@@ -23,7 +23,7 @@ import (
 	"github.com/resident-labs/dyna/engine/store"
 )
 
-type instructionStore struct{ boxStore }
+type instructionStore struct{ beforeCutoverStore }
 
 func (instructionStore) Box(_ context.Context, id contract.BoxID) (box.Box, error) {
 	size, _ := box.Size(contract.BoxSizeAgent)

@@ -79,6 +79,13 @@ func TestAdmissionFollowsARoomsRule(t *testing.T) {
 	if p := box.Admit([]box.Host{listed}, nil, request); p.Host != "shared" {
 		t.Fatalf("no rule, node listing another room: %+v", p)
 	}
+	// A pin alone is not a placement. A replacement still waiting for
+	// capacity cannot bypass a room rule changed after its request.
+	pinned := request
+	pinned.Host, pinned.State = "plain", contract.BoxPending
+	if p := box.Admit([]box.Host{plain, shared}, []box.Box{pinned}, pinned, "boats"); p.Host != "" || p.Reason != box.PendingRoomHost {
+		t.Fatalf("new pin bypassed room rule: %+v", p)
+	}
 	// A box already on a host stays there, whatever the rule says now.
 	placed := request
 	placed.Host, placed.State, placed.Image = "plain", contract.BoxStopped, "image"

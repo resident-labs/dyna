@@ -95,11 +95,15 @@ func TestARemoteHarnessRunsToolsInTheBox(t *testing.T) {
 	if problem != nil || len(files.Files) != 1 || string(files.Files[notes]) != "from afar\n" {
 		t.Fatalf("files %+v, %v", files.Files, problem)
 	}
-	// An agent's conversation reaches no compute yet.
+	// An agent's conversation reaches compute only through a dispatched agent bound to a serving activation; this one has neither,
+	// so the engine refuses it before anything goes to the box.
 	agent := c
-	agent.Agent = "advisor"
-	if _, problem := tool(ctx, s, agent, toolRequest("turn_a", "toolu_3", "write", map[string]string{"path": "agent.txt", "content": "x"})); problem == nil || problem.Code != contract.ErrForbidden {
+	agent.Agent = "unbound"
+	if _, problem := tool(ctx, s, agent, toolRequest("turn_a", "toolu_3", "write", map[string]string{"path": "agent.txt", "content": "x"})); problem == nil || problem.Code != contract.ErrConflict {
 		t.Fatalf("agent call: %v", problem)
+	}
+	if _, err := os.Stat(filepath.Join(box.dir, "agent.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the refused agent call reached the box: %v", err)
 	}
 	jobs, hostJobs, err := s.computeJobs(ctx, session, "w1", "turn_a")
 	if err != nil || len(jobs) != 0 || len(hostJobs) != 0 {
