@@ -36,11 +36,6 @@ func (s *conversationService) TurnActivity(_ context.Context, c contract.Princip
 	return contract.TurnActivityResponse{}, nil
 }
 
-func (s *conversationService) DeliveryDone(_ context.Context, c contract.Principal, _ contract.DeliveryDoneRequest) (contract.DeliveryDoneResponse, *contract.Error) {
-	s.record(c)
-	return contract.DeliveryDoneResponse{}, nil
-}
-
 func (s *conversationService) BoxNotice(_ context.Context, c contract.Principal, _ contract.BoxNoticeRequest) (contract.BoxNoticeResponse, *contract.Error) {
 	s.record(c)
 	return contract.BoxNoticeResponse{}, nil
@@ -68,6 +63,8 @@ type conversationEngine struct {
 	mu      sync.Mutex
 	stale   bool
 	turn    contract.TurnID
+	ended   contract.TurnID // a turn that already ended on the generation
+	dones   []contract.TurnID
 	handoff string
 	pins    []Pin
 	outputs []contract.TurnOutputRequest
@@ -81,7 +78,7 @@ func (e *conversationEngine) CheckConversation(_ context.Context, c Conversation
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.pins = append(e.pins, pin)
-	if e.stale || pin.Turn != "" && pin.Turn != e.turn || pin.Handoff != "" && pin.Handoff != e.handoff {
+	if e.stale || pin.Turn != "" && pin.Turn != e.turn || pin.Handoff != "" && pin.Handoff != e.handoff || pin.Output != "" && pin.Output != e.turn && pin.Output != e.ended {
 		return &contract.Error{Code: contract.ErrStale, Message: "stale conversation"}
 	}
 	return nil
@@ -92,6 +89,13 @@ func (e *conversationEngine) RuntimeTurnOutput(_ context.Context, _ Conversation
 	defer e.mu.Unlock()
 	e.outputs = append(e.outputs, req)
 	return contract.TurnOutputResponse{}, nil
+}
+
+func (e *conversationEngine) RuntimeDeliveryDone(_ context.Context, _ Conversation, turn contract.TurnID, _ contract.DeliveryDoneRequest) (contract.DeliveryDoneResponse, *contract.Error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.dones = append(e.dones, turn)
+	return contract.DeliveryDoneResponse{}, nil
 }
 
 func (e *conversationEngine) lastPin() Pin {
@@ -108,7 +112,7 @@ var testConversation = Conversation{Session: "session-a", Room: "room-a", Genera
 func conversationAPI(t *testing.T) (*API, *conversationService, *conversationEngine) {
 	t.Helper()
 	service := &conversationService{}
-	engine := &conversationEngine{turn: "turn-1", handoff: "ask-1"}
+	engine := &conversationEngine{turn: "turn-1", ended: "turn-0", handoff: "ask-1"}
 	a := New(service, nil)
 	a.SetConversations(engine)
 	return a, service, engine
@@ -150,6 +154,7 @@ func TestConversationNeedsACompleteBinding(t *testing.T) {
 		"no generation": {Session: "session-a", Room: "room-a", Workspace: "ws-1", Activation: testConversation.Activation},
 		"no workspace":  {Session: "session-a", Room: "room-a", Generation: "gen-1", Activation: testConversation.Activation},
 		"ungoverned":    {Session: "session-a", Room: "room-a", Generation: "gen-1", Workspace: "ws-1"},
+		"no account":    {Session: "session-a", Room: "room-a", Generation: "gen-1", Workspace: "ws-1", Activation: private.Activation{Provider: contract.ProviderAnthropic, Generation: 3}},
 		"path":          {Session: "session-a", Room: "room-a", Generation: "a/gen", Workspace: "ws-1", Activation: testConversation.Activation},
 		"parent":        {Session: "session-a", Room: "room-a", Generation: "..", Workspace: "ws-1", Activation: testConversation.Activation},
 	} {
@@ -183,15 +188,18 @@ func TestConversationCallsArePinnedToTheBinding(t *testing.T) {
 	h := a.Conversation(testConversation, make(chan contract.BoxMessage))
 	for _, tc := range []struct {
 		path, body string
+		header     map[string]string
 		pin        Pin
 	}{
-		{"/v1/turn.activity", `{"turn":"turn-1","label":"read"}`, Pin{Turn: "turn-1"}},
-		{"/v1/delivery.done", `{"delivery":7}`, Pin{Delivery: 7}},
-		{"/v1/box.notice", `{"text":"no add-on"}`, Pin{}},
-		{"/v1/transcript.append", `{"path":"a.jsonl","offset":0,"bytes":"eA=="}`, Pin{}},
-		{"/v1/turn.output", `{"turn":"turn-1","outcome":"completed","model":"m","usage":{}}`, Pin{Turn: "turn-1"}},
+		{"/v1/turn.activity", `{"turn":"turn-1","label":"read"}`, nil, Pin{Turn: "turn-1"}},
+		{"/v1/delivery.done", `{"delivery":7}`, map[string]string{contract.TurnHeader: "turn-1"}, Pin{Turn: "turn-1", Delivery: 7}},
+		{"/v1/box.notice", `{"text":"no add-on"}`, nil, Pin{}},
+		{"/v1/transcript.append", `{"path":"a.jsonl","offset":0,"bytes":"eA=="}`, nil, Pin{}},
+		{"/v1/turn.output", `{"turn":"turn-1","outcome":"completed","model":"m","usage":{}}`, nil, Pin{Output: "turn-1"}},
+		// The runtime lost the answer to a turn's output and sends it again after the turn ended.
+		{"/v1/turn.output", `{"turn":"turn-0","outcome":"completed","model":"m","usage":{}}`, nil, Pin{Output: "turn-0"}},
 	} {
-		if w := send(h, "POST", tc.path, nil, tc.body); w.Code != http.StatusOK {
+		if w := send(h, "POST", tc.path, tc.header, tc.body); w.Code != http.StatusOK {
 			t.Fatalf("%s: %d %s", tc.path, w.Code, w.Body)
 		}
 		if got := engine.lastPin(); got != tc.pin {
@@ -204,8 +212,11 @@ func TestConversationCallsArePinnedToTheBinding(t *testing.T) {
 			t.Fatalf("caller %+v", c)
 		}
 	}
-	if len(engine.outputs) != 1 || engine.outputs[0].Turn != "turn-1" {
+	if len(engine.outputs) != 2 || engine.outputs[0].Turn != "turn-1" || engine.outputs[1].Turn != "turn-0" {
 		t.Fatalf("turn outputs %+v", engine.outputs)
+	}
+	if len(engine.dones) != 1 || engine.dones[0] != "turn-1" {
+		t.Fatalf("deliveries done %v", engine.dones)
 	}
 }
 
@@ -213,11 +224,15 @@ func TestConversationRefusesStaleAndForeignCalls(t *testing.T) {
 	a, service, engine := conversationAPI(t)
 	h := a.Conversation(testConversation, make(chan contract.BoxMessage))
 	// Another turn than the live one never reaches the engine's handlers.
-	for _, tc := range []struct{ path, body string }{
-		{"/v1/turn.activity", `{"turn":"turn-0","label":"read"}`},
-		{"/v1/turn.output", `{"turn":"turn-0","outcome":"completed","model":"m","usage":{}}`},
+	for _, tc := range []struct {
+		path, body string
+		header     map[string]string
+	}{
+		{"/v1/turn.activity", `{"turn":"turn-0","label":"read"}`, nil},
+		{"/v1/turn.output", `{"turn":"turn-9","outcome":"completed","model":"m","usage":{}}`, nil},
+		{"/v1/delivery.done", `{"delivery":7}`, map[string]string{contract.TurnHeader: "turn-0"}},
 	} {
-		if w := send(h, "POST", tc.path, nil, tc.body); w.Code != http.StatusConflict {
+		if w := send(h, "POST", tc.path, tc.header, tc.body); w.Code != http.StatusConflict {
 			t.Fatalf("%s for another turn: %d %s", tc.path, w.Code, w.Body)
 		}
 	}
@@ -228,16 +243,29 @@ func TestConversationRefusesStaleAndForeignCalls(t *testing.T) {
 		{"/v1/transcript.append", `{"path":"a.jsonl","offset":0,"bytes":"eA=="}`},
 		{"/v1/delivery.done", `{"delivery":7}`},
 	} {
-		if w := send(h, "POST", tc.path, nil, tc.body); w.Code != http.StatusConflict {
+		if w := send(h, "POST", tc.path, map[string]string{contract.TurnHeader: "turn-1"}, tc.body); w.Code != http.StatusConflict {
 			t.Fatalf("stale %s: %d %s", tc.path, w.Code, w.Body)
 		}
 	}
 	engine.stale = false
-	// A field the method does not have, such as a session or a room, is refused before any check.
+	// A field the method does not have, such as a session or a room, is refused before any check, as is a call that names no turn
+	// or delivery: an empty pin would be the conversation alone.
 	before := len(engine.pins)
-	for _, body := range []string{`{"turn":"turn-1","label":"x","session":"session-b"}`, `{"turn":"turn-1","label":"x"}{}`, `null`} {
-		if w := send(h, "POST", "/v1/turn.activity", nil, body); w.Code != http.StatusBadRequest {
-			t.Fatalf("%s: %d %s", body, w.Code, w.Body)
+	for _, tc := range []struct {
+		path, body string
+		header     map[string]string
+	}{
+		{"/v1/turn.activity", `{"turn":"turn-1","label":"x","session":"session-b"}`, nil},
+		{"/v1/turn.activity", `{"turn":"turn-1","label":"x"}{}`, nil},
+		{"/v1/turn.activity", `null`, nil},
+		{"/v1/turn.activity", `{"label":"x"}`, nil},
+		{"/v1/turn.output", `{"outcome":"completed","model":"m","usage":{}}`, nil},
+		{"/v1/delivery.done", `{"delivery":7}`, nil},
+		{"/v1/delivery.done", `{"delivery":0}`, map[string]string{contract.TurnHeader: "turn-1"}},
+		{"/v1/delivery.done", `{"delivery":-1}`, map[string]string{contract.TurnHeader: "turn-1"}},
+	} {
+		if w := send(h, "POST", tc.path, tc.header, tc.body); w.Code != http.StatusBadRequest {
+			t.Fatalf("%s %s: %d %s", tc.path, tc.body, w.Code, w.Body)
 		}
 	}
 	// A runtime has no shell jobs to report: compute's are the engine's to read.
@@ -246,8 +274,8 @@ func TestConversationRefusesStaleAndForeignCalls(t *testing.T) {
 			t.Fatalf("jobs %s: %d %s", body, w.Code, w.Body)
 		}
 	}
-	if len(service.callers) != 0 || len(engine.outputs) != 0 {
-		t.Fatalf("refused calls reached the engine: %v %v", service.callers, engine.outputs)
+	if len(service.callers) != 0 || len(engine.outputs) != 0 || len(engine.dones) != 0 {
+		t.Fatalf("refused calls reached the engine: %v %v %v", service.callers, engine.outputs, engine.dones)
 	}
 	if len(engine.pins) != before+3 {
 		t.Fatalf("checks %d, want %d: a malformed body must not reach the check", len(engine.pins), before+3)
@@ -389,25 +417,15 @@ func TestConversationGitHubToolCallsNeedTheTurn(t *testing.T) {
 	}
 }
 
-func TestConversationAgyExitIsAgyOnly(t *testing.T) {
+func TestConversationHasNoAgyExitYet(t *testing.T) {
 	a, _, engine := conversationAPI(t)
-	h := a.Conversation(testConversation, make(chan contract.BoxMessage))
-	if w := send(h, "POST", contract.AgyExitPath+"oauth2.googleapis.com:443", nil, ""); w.Code != http.StatusForbidden {
-		t.Fatalf("non-agy exit: %d", w.Code)
+	agy := testConversation
+	agy.Activation.Provider = contract.ProviderAgy
+	if w := send(a.Conversation(agy, nil), "POST", contract.AgyExitPath+"oauth2.googleapis.com:443", nil, ""); w.Code != http.StatusNotFound {
+		t.Fatalf("agy exit: %d %s", w.Code, w.Body)
 	}
 	if len(engine.pins) != 0 {
 		t.Fatalf("checked %v", engine.pins)
-	}
-	agy := testConversation
-	agy.Activation.Provider = contract.ProviderAgy
-	engine.stale = true
-	if w := send(a.Conversation(agy, nil), "POST", contract.AgyExitPath+"oauth2.googleapis.com:443", nil, ""); w.Code != http.StatusConflict {
-		t.Fatalf("stale agy exit: %d", w.Code)
-	}
-	engine.stale = false
-	// A live agy conversation reaches the exit, which refuses a host outside Google's.
-	if w := send(a.Conversation(agy, nil), "POST", contract.AgyExitPath+"example.com:443", nil, ""); w.Code != http.StatusForbidden || w.Header().Get("X-Dyna-Exit") == "" {
-		t.Fatalf("agy exit: %d %v", w.Code, w.Header())
 	}
 }
 
