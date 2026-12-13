@@ -59,7 +59,8 @@ func testConversationDynaTools(t *testing.T, adapter contract.Harness) {
 			calls = append(calls, req)
 			mu.Unlock()
 			var args map[string]json.RawMessage
-			if json.Unmarshal(req.Args, &args) != nil || args[contract.ToolCallIDArgument] != nil || req.Turn != "turn" || r.Header.Get(contract.TurnHeader) != "turn" {
+			if json.Unmarshal(req.Args, &args) != nil || args[contract.ToolCallIDArgument] != nil || args[contract.ToolInvocationArgument] != nil ||
+				req.Turn != "turn" || r.Header.Get(contract.TurnHeader) != "turn" {
 				t.Errorf("bad Dyna call: %+v", req)
 			}
 			var data string
@@ -127,6 +128,9 @@ func testConversationDynaTools(t *testing.T, adapter contract.Harness) {
 		if req.Call == "" || seen[req.Call] {
 			t.Fatalf("empty or repeated execution ID: %+v", req)
 		}
+		if adapter == contract.HarnessAgy && (req.Root != "" || !strings.HasPrefix(req.Call, "mcp_")) {
+			t.Errorf("ACP execution had a model call ID: %+v", req)
+		}
 		seen[req.Call] = true
 	}
 	if adapter == contract.HarnessAgy {
@@ -139,8 +143,8 @@ func testConversationDynaTools(t *testing.T, adapter contract.Harness) {
 		t.Fatalf("only the acknowledged direct post may finish: %+v calls=%+v", got, calls)
 	}
 	for i, root := range []string{"toolu_2_0", "toolu_4_0", "toolu_5_0", "toolu_5_0", "toolu_6_0", "toolu_7_0"} {
-		nested := i == 2 || i == 3
-		if calls[i].Root != root || (calls[i].Call == root) == nested {
+		wantNested := i == 2 || i == 3
+		if calls[i].Root != root || (calls[i].Call != root) != wantNested {
 			t.Errorf("wrong logical ID or root %s: %+v", root, calls[i])
 		}
 	}
