@@ -204,7 +204,7 @@ func Run(ctx context.Context) error {
 	// Every harness runs read, write, edit, bash and job through the executor. The session's calls belong to the runner's turn.
 	tools := compute.New(jobs)
 	// A harness that runs elsewhere reaches the same executor through the engine, in this box's workspace only.
-	computeCalls := &compute.Server{Executor: tools, Workspace: workspace, Dir: workdir, Attach: client.Attach, Answer: client.ComputeAnswer}
+	computeCalls := &compute.Server{Executor: tools, Workspace: workspace, Dir: workdir, AgentDir: piDir, Attach: client.Attach, Answer: client.ComputeAnswer}
 	runner := &Runner{}
 	turn := runner.Turn
 	sandboxTools := sandboxmcp.New(tools.Bind(contract.ToolScope{Dir: workdir}), turn)

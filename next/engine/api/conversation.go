@@ -227,6 +227,11 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 		call.Attach = input
 		return problem
 	}, func(answer contract.ComputeAnswerRequest) any { return answer.Attach })
+	compute("/v1/compute.context", func(w http.ResponseWriter, r *http.Request, call *contract.ComputeCall) *contract.Error {
+		_, problem := decodeBody[struct{}](w, r, 1<<10)
+		call.Context = true
+		return problem
+	}, func(answer contract.ComputeAnswerRequest) any { return contract.ComputeContextResponse{Sections: answer.Context} })
 	// GitHub's tools as the room allows them. Starting a session and listing them is the conversation's; anything else, a tool
 	// call above all, is the active turn's.
 	githubCaller := Caller{Principal: caller, Room: c.Room}
