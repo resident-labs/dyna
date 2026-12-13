@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/resident-labs/dyna/contract"
@@ -57,10 +58,11 @@ type AccountActions struct {
 	// switchPoll is how often it looks. Tests shorten them.
 	switchMu               sync.Mutex
 	switchWait, switchPoll time.Duration
-	// models is each credential's models as the proxy listed them at modelsAt.
+	// models is each credential's models as the proxy listed them at modelsAt; loading is set while a background read runs.
 	modelsMu sync.Mutex
 	models   map[string][]string
 	modelsAt time.Time
+	loading  atomic.Bool
 }
 
 func NewAccountActions(service *Service, connections *model.Connections, quotas *model.Quotas) *AccountActions {
