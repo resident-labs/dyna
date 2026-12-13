@@ -2,21 +2,29 @@ package compute
 
 import (
 	"context"
+	"encoding/json"
 	"log"
 	"sync"
 
 	"github.com/resident-labs/dyna/contract"
 )
 
-// keptResults bounds the delivered results a server holds to answer a call sent again: a harness sends one again only when its
-// answer was lost on the way, within seconds. A call whose result was let go is not run again: it is answered with Forgotten.
-const keptResults = 64
+// keptEnded bounds the ended turns a server remembers, whose requests delivered again are still fenced. A turn is let go only
+// once its end was joined and answered; an active one never is.
+const keptEnded = 64
 
-// Forgotten answers a call sent again after its result was let go.
+// keptResultBytes bounds the delivered tool results a server holds for a request naming a call again, across every turn.
+// Past it the oldest is let go, and a request naming its call is answered with Forgotten: never run again.
+const keptResultBytes = 32 << 20
+
+// Forgotten answers a request naming a call whose delivered result was let go.
 const Forgotten = "this call already ran in this box, and its result is no longer held: check what it did before doing it again"
 
 // Replaced is the refusal of a call meant for another compute process: the box restarted or was replaced since.
 const Replaced = "compute was replaced: this call did not run in the current box, and whether it ran in the old one is unknown"
+
+// Sealed is the refusal of a call that came after its turn's end in compute.
+const Sealed = "the turn already ended in compute; no new operation started"
 
 // Server answers the compute calls the engine sends this box for model harnesses that run elsewhere. Its box is the one
 // compute process its Workspace names; a call for any other is refused, so nothing meant for a replaced box runs here.
@@ -30,42 +38,34 @@ type Server struct {
 	// Answer sends one answer to the engine, waiting out an engine restart. One it refuses is answered with its refusal.
 	Answer func(context.Context, contract.ComputeAnswerRequest) error
 
-	mu sync.Mutex
-	// turns holds each recent turn's executions: its tool calls by call ID, and each other call by its ID until its answer
-	// returns. A turn's Jobs call joins them all.
-	turns map[contract.TurnID]map[string]*execution
-	order []contract.TurnID // the turns, oldest first, at most keptTurns
-	held  []*execution      // the tool calls whose answers the engine took, oldest first
+	mu        sync.Mutex
+	turns     map[contract.TurnID]*turn
+	ended     []contract.TurnID // the turns whose end was joined and answered, oldest first: only these are let go
+	held      []*toolRun        // the delivered tool results held, oldest first
+	heldBytes int
 }
 
-// execution is one call the box runs or answers. Its one completion signal, ended, closes only once its answers returned.
-type execution struct {
-	cancel  context.CancelFunc // a tool call's, which stops waiting for it
-	ended   chan struct{}
-	answers []string // the IDs waiting for a tool call's result
-	done    bool     // the tool call ended; its result is nil once let go
-	result  *contract.ToolResult
+// turn is what a server keeps of one turn: the engine's requests and the harness's tool calls, two identities kept apart.
+type turn struct {
+	sealed bool // a Jobs request came: no later work begins
+	// requests holds every request delivered, by the engine's ID: open while its answer is on its way, closed once it
+	// returned. One delivered again is never run again.
+	requests map[string]chan struct{}
+	// tools holds the tool calls run, by the harness's call ID: each request naming one joins it.
+	tools map[string]*toolRun
 }
 
-// calls is the turn's executions, made when the turn is new. The caller holds mu.
-func (s *Server) calls(turn contract.TurnID) map[string]*execution {
-	if s.turns == nil {
-		s.turns = map[contract.TurnID]map[string]*execution{}
-	}
-	calls, ok := s.turns[turn]
-	if !ok {
-		calls = map[string]*execution{}
-		s.turns[turn] = calls
-		if s.order = append(s.order, turn); len(s.order) > keptTurns {
-			delete(s.turns, s.order[0])
-			s.order = s.order[1:]
-		}
-	}
-	return calls
+type toolRun struct {
+	cancel  context.CancelFunc
+	ended   chan struct{}        // closes once the tool returned, with result set
+	result  *contract.ToolResult // nil once let go
+	size    int                  // the result's encoded size
+	waiting int                  // the requests that need its result and have not sent it
+	kept    bool                 // in the server's held results
 }
 
-// Handle starts on one call and returns; ctx is the box's, which ends what still runs. Each call but a tool call is answered
-// once, as an execution of its turn that ends when its answer returns.
+// Handle starts on one request and returns; ctx is the box's, which ends what still runs. Each request is answered once: a
+// request delivered again joins or follows its first delivery.
 func (s *Server) Handle(ctx context.Context, call contract.ComputeCall) {
 	answer := contract.ComputeAnswerRequest{ID: call.ID, Workspace: s.Workspace}
 	if call.Workspace != s.Workspace {
@@ -77,148 +77,177 @@ func (s *Server) Handle(ctx context.Context, call contract.ComputeCall) {
 	if scope.Dir == "" {
 		scope.Dir = s.Dir
 	}
-	if call.Tool != nil {
-		s.tool(ctx, call.ID, scope, *call.Tool)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.turns == nil {
+		s.turns = map[contract.TurnID]*turn{}
+	}
+	t := s.turns[call.Turn]
+	if t == nil {
+		t = &turn{requests: map[string]chan struct{}{}, tools: map[string]*toolRun{}}
+		s.turns[call.Turn] = t
+	}
+	if _, ok := t.requests[call.ID]; ok {
 		return
 	}
-	s.mu.Lock()
-	calls := s.calls(call.Turn)
-	var prior []*execution
+	answered := make(chan struct{})
+	t.requests[call.ID] = answered
+	// work makes the answer outside the lock and reports whether to send it: not once the box is going. sent runs once
+	// the answer returned.
+	work, sent := func() bool { return true }, func() {}
 	switch {
-	case call.Cancel != "":
-		if e, ok := calls[call.Cancel]; ok && !e.done {
-			e.cancel()
+	case t.sealed && !call.Jobs:
+		answer.Error = &contract.Error{Code: contract.ErrStale, Message: Sealed}
+	case call.Tool != nil:
+		run := t.tools[call.Tool.Call]
+		if run == nil {
+			runCtx, cancel := context.WithCancel(ctx)
+			run = &toolRun{cancel: cancel, ended: make(chan struct{})}
+			t.tools[call.Tool.Call] = run
+			go func() {
+				defer cancel()
+				result := s.Executor.Call(runCtx, scope, *call.Tool)
+				data, _ := json.Marshal(result)
+				s.mu.Lock()
+				run.result, run.size = &result, len(data)
+				close(run.ended)
+				s.mu.Unlock()
+			}()
 		}
-	case call.Jobs:
-		// The turn ends here: its tool calls still running stop waiting, as a stopped turn's do, and the answer follows
-		// every answer the turn's calls have on their way, a Jobs call's sent before it included.
-		for _, e := range calls {
-			if e.cancel != nil && !e.done {
-				e.cancel()
+		run.waiting++
+		work = func() bool {
+			select {
+			case <-run.ended:
+			case <-ctx.Done():
+				return false
 			}
-			prior = append(prior, e)
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if answer.Tool = run.result; run.result == nil {
+				answer.Error = &contract.Error{Code: contract.ErrConflict, Message: Forgotten}
+			}
+			return true
 		}
-	}
-	e := &execution{ended: make(chan struct{})}
-	calls[call.ID] = e
-	s.mu.Unlock()
-	if call.StepAside != nil {
+		sent = func() { s.delivered(run) }
+	case call.Cancel != "":
+		if run := t.tools[call.Cancel]; run != nil {
+			run.cancel()
+		}
+	case call.StepAside != nil:
 		s.Executor.shell.StepAside(*call.StepAside)
-	}
-	go func() {
-		defer s.ended(call.Turn, call.ID, e)
-		switch {
-		case call.Cancel != "", call.StepAside != nil:
-		case call.Files != nil:
+	case call.Files != nil:
+		work = func() bool {
 			files, err := ReadFiles(ctx, call.Turn, call.Files)
 			if err != nil {
 				answer.Error = &contract.Error{Code: contract.ErrInvalid, Message: err.Error()}
 			}
 			answer.Files = files
-		case call.Attach != nil:
+			return true
+		}
+	case call.Attach != nil:
+		work = func() bool {
 			input, err := s.Attach(ctx, *call.Attach)
 			if err != nil {
 				answer.Error = &contract.Error{Code: contract.ErrUnavailable, Message: err.Error()}
 			}
 			answer.Attach = &input
-		case call.Jobs:
-			for _, e := range prior {
-				select {
-				case <-e.ended:
-				case <-ctx.Done():
-					return
-				}
-			}
-			answer.Jobs, answer.HostJobs = s.Executor.shell.Running()
-		case call.Context:
+			return true
+		}
+	case call.Context:
+		work = func() bool {
 			sections, err := promptContext(ctx, s.AgentDir, scope.Dir)
 			if err != nil {
 				answer.Error = &contract.Error{Code: contract.ErrUnavailable, Message: err.Error()}
 			}
 			answer.Context = sections
-		default:
-			answer.Error = &contract.Error{Code: contract.ErrInvalid, Message: "a compute call names one of tool, cancel, stepAside, files, attach, jobs and context"}
+			return true
 		}
-		s.answer(ctx, answer)
+	case call.Jobs:
+		// The turn ends here: no later work begins, its tools still running stop waiting, as a stopped turn's do, and the
+		// answer follows every answer of the turn on its way, an earlier Jobs request's included.
+		t.sealed = true
+		for _, run := range t.tools {
+			run.cancel()
+		}
+		var prior []chan struct{}
+		for id, other := range t.requests {
+			if id != call.ID {
+				prior = append(prior, other)
+			}
+		}
+		work = func() bool {
+			for _, other := range prior {
+				select {
+				case <-other:
+				case <-ctx.Done():
+					return false
+				}
+			}
+			answer.Jobs, answer.HostJobs = s.Executor.shell.Running()
+			return true
+		}
+		sent = func() { s.end(call.Turn, t) }
+	default:
+		answer.Error = &contract.Error{Code: contract.ErrInvalid, Message: "a compute call names one of tool, cancel, stepAside, files, attach, jobs and context"}
+	}
+	go func() {
+		defer close(answered)
+		if work() {
+			s.answer(ctx, answer)
+			sent()
+		}
 	}()
 }
 
-// ended closes an answered execution's signal and lets it go: a later Jobs call has nothing of it to wait for.
-func (s *Server) ended(turn contract.TurnID, id string, e *execution) {
+// delivered notes a tool result sent: once no request needs it, it is held for one naming the call again, within
+// keptResultBytes across every turn.
+func (s *Server) delivered(run *toolRun) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.turns[turn][id] == e {
-		delete(s.turns[turn], id)
-	}
-	close(e.ended)
-}
-
-// tool runs a turn's call once. A call sent again while it runs waits for the same result, one sent after it ended gets the
-// result it had, and one sent after that result was let go is refused rather than run again.
-func (s *Server) tool(ctx context.Context, id string, scope contract.ToolScope, req contract.ToolRequest) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	calls := s.calls(req.Turn)
-	if e, ok := calls[req.Call]; ok {
-		if !e.done {
-			e.answers = append(e.answers, id)
-			return
-		}
-		// Its answer again, as an execution of its own the turn's Jobs call waits for.
-		answer := contract.ComputeAnswerRequest{ID: id, Workspace: s.Workspace, Tool: e.result}
-		if e.result == nil {
-			answer.Error = &contract.Error{Code: contract.ErrConflict, Message: Forgotten}
-		}
-		again := &execution{ended: make(chan struct{})}
-		calls[id] = again
-		go func() {
-			defer s.ended(req.Turn, id, again)
-			s.answer(ctx, answer)
-		}()
+	if run.waiting--; run.waiting > 0 || run.result == nil || run.kept {
 		return
 	}
-	run, cancel := context.WithCancel(ctx)
-	e := &execution{cancel: cancel, ended: make(chan struct{}), answers: []string{id}}
-	calls[req.Call] = e
-	go func() {
-		defer cancel()
-		result := s.Executor.Call(run, scope, req)
-		s.mu.Lock()
-		e.done, e.result = true, &result
-		answers := e.answers
-		e.answers = nil
-		s.mu.Unlock()
-		delivered := true
-		for _, id := range answers {
-			delivered = s.answer(ctx, contract.ComputeAnswerRequest{ID: id, Workspace: s.Workspace, Tool: &result}) && delivered
+	run.kept = true
+	s.held, s.heldBytes = append(s.held, run), s.heldBytes+run.size
+	for s.heldBytes > keptResultBytes && len(s.held) > 1 {
+		oldest := s.held[0]
+		s.held, s.heldBytes = s.held[1:], s.heldBytes-oldest.size
+		oldest.kept = false
+		// A request that joined it reads it still, and holds it again once sent.
+		if oldest.waiting == 0 {
+			oldest.result = nil
 		}
-		close(e.ended)
-		if !delivered {
-			return // held until its turn is forgotten, for a harness that asks again
-		}
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		if s.held = append(s.held, e); len(s.held) > keptResults {
-			s.held[0].result = nil
-			s.held = s.held[1:]
-		}
-	}()
+	}
 }
 
-// answer sends one answer and reports whether the engine took it. An answer the engine cannot take, such as one too large, is
-// answered with why, so nothing waits on it.
-func (s *Server) answer(ctx context.Context, answer contract.ComputeAnswerRequest) bool {
-	err := s.Answer(ctx, answer)
-	if err == nil {
-		return true
+// end notes a turn's end joined and answered: the turn can be let go, the oldest such past keptEnded.
+func (s *Server) end(id contract.TurnID, t *turn) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.turns[id] != t {
+		return
 	}
-	if ctx.Err() != nil {
-		return false
+	for _, ended := range s.ended {
+		if ended == id {
+			return
+		}
+	}
+	if s.ended = append(s.ended, id); len(s.ended) > keptEnded {
+		delete(s.turns, s.ended[0])
+		s.ended = s.ended[1:]
+	}
+}
+
+// answer sends one answer. An answer the engine cannot take, such as one too large, is answered with why, so nothing waits
+// on it.
+func (s *Server) answer(ctx context.Context, answer contract.ComputeAnswerRequest) {
+	err := s.Answer(ctx, answer)
+	if err == nil || ctx.Err() != nil {
+		return
 	}
 	log.Printf("compute answer %s: %v", answer.ID, err)
 	refused := contract.ComputeAnswerRequest{ID: answer.ID, Workspace: answer.Workspace, Error: &contract.Error{Code: contract.ErrUnavailable, Message: "the box could not send its answer: " + err.Error()}}
 	if err := s.Answer(ctx, refused); err != nil {
 		log.Printf("compute answer %s: %v", answer.ID, err)
 	}
-	return false
 }
