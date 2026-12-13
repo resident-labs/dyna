@@ -1,0 +1,172 @@
+package provider
+
+import (
+	"context"
+	"errors"
+
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestIdleWorkerRequiresDisconnectedSettledStateAndCleanShutdown(t *testing.T) {
+	for _, refuse := range []bool{false, true} {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		socket := filepath.Join(t.TempDir(), "w")
+		listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		connected := make(chan struct{})
+		check := make(chan struct{}, 1)
+		var settled atomic.Bool
+		done := make(chan error, 1)
+		go func() {
+			done <- serveWorker(ctx, listener, func(ctx context.Context, client *http.Client) error {
+				SetIdleCheck(ctx, func() bool {
+					select {
+					case check <- struct{}{}:
+					default:
+					}
+					return settled.Load()
+				})
+				req, _ := http.NewRequestWithContext(ctx, "POST", "http://dyna/test", nil)
+				resp, err := client.Do(req)
+				if err != nil {
+					return err
+				}
+				resp.Body.Close()
+				close(connected)
+				<-ctx.Done()
+				if refuse {
+					return errors.New("adapter not joined")
+				}
+				return nil
+			}, 5*time.Millisecond)
+		}()
+		c, err := net.Dial("unix", socket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		go ServeLink(ctx, c, http.NotFoundHandler())
+		select {
+		case <-connected:
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		select {
+		case <-check:
+			t.Fatal("checked for parking while connected")
+		default:
+		}
+		c.Close()
+		select {
+		case <-check:
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		select {
+		case <-done:
+			t.Fatal("parked while unsettled")
+		default:
+		}
+		settled.Store(true)
+		select {
+		case err := <-done:
+			if err == nil || errors.Is(err, ErrParked) == refuse {
+				t.Fatalf("refuse=%v: %v", refuse, err)
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		cancel()
+	}
+}
+
+func TestOnlyParkedWorkerReusesItsExactHome(t *testing.T) {
+	// The process signals an explicit clean park, then requires its original file
+	// and a resume indication. A fresh process may never invent a replacement.
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	binary := filepath.Join(t.TempDir(), "fake-worker")
+	const fixture = `#!/bin/sh
+set -eu
+if [ "${DYNA_RESUME:-}" = 1 ]; then
+ [ "$(cat "$HOME/native")" = settled ] || exit 1
+ echo resumed > "$HOME/native"
+else
+ echo settled > "$HOME/native"
+fi
+exit 78
+`
+	if err := os.WriteFile(binary, []byte(fixture), 0700); err != nil {
+		t.Fatal(err)
+	}
+	m := manager{ctx: ctx, binary: binary, slots: make(chan struct{}, 2), workers: make(map[string]*worker)}
+	if m.attach("late", true) != ConversationLost || m.attach("late", false) != ConversationLost {
+		t.Fatal("strict reconnect allowed an unproven worker")
+	}
+	path := m.attach("first", false)
+	w := m.workers["first"]
+	if w == nil {
+		t.Fatal("no worker")
+	}
+	<-w.done
+	if !w.parked || !w.clean {
+		t.Fatal("clean parking failed")
+	}
+	if got := m.attach("first", true); got != path {
+		t.Fatalf("wrong home %q != %q", got, path)
+	}
+	resumed := m.workers["first"]
+	<-resumed.done
+	if resumed == w || !resumed.parked {
+		t.Fatal("worker did not resume")
+	}
+	data, err := os.ReadFile(filepath.Join(w.home, "native"))
+	if err != nil || string(data) != "resumed\n" {
+		t.Fatal("lost native state")
+	}
+	m.expire(time.Now())
+	if m.workers["first"] != resumed {
+		t.Fatal("removed unexpired parked state")
+	}
+	m.expire(time.Now().Add(25 * time.Hour))
+	if m.workers["first"] != nil || m.attach("first", true) != ConversationLost {
+		t.Fatal("reopened expired generation")
+	}
+	if !m.retire("first") || m.attach("first", true) != ConversationLost {
+		t.Fatal("retired state reopened")
+	}
+	if _, err := os.Stat(w.home); !os.IsNotExist(err) {
+		t.Fatal("retired HOME remains")
+	}
+}
+
+func TestIgnoredRootlessLimitsPreventReadiness(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, value string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(value), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	limits := map[string]string{"cpu.max": "400000 100000\n", "memory.max": "4294967296\n", "memory.swap.max": "0\n", "pids.max": "1024\n"}
+	for name, value := range limits {
+		write(name, value)
+	}
+	if err := checkLimits(dir); err != nil {
+		t.Fatal(err)
+	}
+	for name, value := range limits {
+		write(name, "max\n")
+		if err := checkLimits(dir); err == nil {
+			t.Errorf("missing %s accepted", name)
+		}
+		write(name, value)
+	}
+}

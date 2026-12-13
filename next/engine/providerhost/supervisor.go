@@ -8,12 +8,14 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -25,8 +27,20 @@ import (
 	"github.com/resident-labs/dyna/contract/private"
 )
 
-// Supervisor is stateless across engine deploys. The account gate serializes
-// activation changes; a fixed Podman name also excludes overlapping runtimes.
+var (
+	ErrDisconnected          = errors.New("provider link disconnected")
+	ErrRuntimeLost           = errors.New("provider runtime identity lost: hold for a new activation")
+	ErrConversationLost      = errors.New("provider conversation lost: reconcile before a fresh generation")
+	ErrRetirementUnconfirmed = errors.New("provider conversation retirement unconfirmed")
+	ErrCapacity              = errors.New("provider runtime capacity exhausted")
+)
+
+// The installation has one engine. Serialize the count and reservation across
+// providers: five 4 GiB ceilings leave 10 GiB of the 30 GiB host for other work.
+var startLock sync.Mutex
+
+// Supervisor records one immutable boot receipt per activation. The account
+// gate serializes changes and a fixed name excludes overlapping runtimes.
 type Supervisor struct {
 	Layout box.Layout
 	Binary string
@@ -45,18 +59,42 @@ func identity(a private.Activation) string {
 	return fmt.Sprintf("%x", sha256.Sum256(fmt.Appendf(nil, "%q:%q:%d", a.Provider, a.Account, a.Generation)))
 }
 
+// An interrupted start may not have published a receipt. A damaged receipt
+// is different: we cannot establish which immutable container must be gone.
+func (s *Supervisor) receipt(a private.Activation) (id, boot string, err error) {
+	if !filepath.IsAbs(s.Layout.Data) {
+		return "", "", errors.New("missing provider boot directory")
+	}
+	record, err := os.ReadFile(s.Layout.ProviderBoot(identity(a)))
+	if errors.Is(err, os.ErrNotExist) {
+		return "", "", nil
+	}
+	id, boot, ok := strings.Cut(string(record), " ")
+	if b, decodeErr := hex.DecodeString(id); err != nil || !ok || decodeErr != nil || len(b) != 32 || boot == "" {
+		return "", "", ErrRuntimeLost
+	}
+	return id, boot, nil
+}
+
+func exists(ctx context.Context, ref string) (bool, error) {
+	if err := exec.CommandContext(ctx, "podman", "container", "exists", ref).Run(); err != nil {
+		var exit *exec.ExitError
+		if ctx.Err() == nil && errors.As(err, &exit) && exit.ExitCode() == 1 {
+			return false, nil
+		}
+		return false, errors.New("could not confirm provider container presence")
+	}
+	return true, nil
+}
+
 // lookup returns an immutable container ID. A name is never enough authority to
 // attach to (or remove) a container; it can be reused while the engine is down.
 func lookup(ctx context.Context, a private.Activation) (id string, running bool, err error) {
 	if a.Provider == "" || a.Account == "" || a.Generation <= 0 {
 		return "", false, errors.New("missing provider activation")
 	}
-	if err := exec.CommandContext(ctx, "podman", "container", "exists", name(a)).Run(); err != nil {
-		var exit *exec.ExitError
-		if ctx.Err() == nil && errors.As(err, &exit) && exit.ExitCode() == 1 {
-			return "", false, nil
-		}
-		return "", false, errors.New("could not confirm provider container presence")
+	if present, err := exists(ctx, name(a)); err != nil || !present {
+		return "", false, err
 	}
 	out, err := exec.CommandContext(ctx, "podman", "container", "inspect", "--format", `{{.ID}} {{.State.Running}} {{index .Config.Labels "`+activationLabel+`"}}`, name(a)).Output()
 	fields := strings.Fields(string(out))
@@ -73,22 +111,60 @@ func lookup(ctx context.Context, a private.Activation) (id string, running bool,
 // start leaves the provider held until Stop confirms cleanup. Only the CLI needs
 // a local sign-in: PiG uses the activation-bound engine proxy over the link.
 func (s *Supervisor) Start(ctx context.Context, a private.Activation) error {
+	return s.start(ctx, a, false)
+}
+
+func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke bool) error {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
+	startLock.Lock()
+	defer startLock.Unlock()
 	id, running, err := lookup(ctx, a)
 	if err != nil {
 		return err
 	}
-	if id == "" {
+	original, previous, err := s.receipt(a)
+	if err != nil {
+		return err
+	}
+	fresh := original == ""
+	if original != id {
+		return ErrRuntimeLost
+	}
+	if fresh {
+		// A standalone smoke run uses the same rootless Podman store as the
+		// engine, so it must also take part in the count-and-launch exclusion.
+		runtimeDir := os.Getenv("XDG_RUNTIME_DIR")
+		if !filepath.IsAbs(runtimeDir) {
+			return errors.New("missing rootless runtime directory")
+		}
+		lock, err := os.OpenFile(filepath.Join(runtimeDir, "dyna-provider-start.lock"), os.O_CREATE|os.O_RDWR, 0600)
+		if err != nil {
+			return err
+		}
+		defer lock.Close()
+		if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+			return errors.New("another provider start is in progress")
+		}
+		out, err := exec.CommandContext(ctx, "podman", "ps", "--all", "--filter", "label="+activationLabel, "--quiet").Output()
+		if err != nil {
+			return errors.New("could not verify runtime capacity")
+		}
+		if len(strings.Fields(string(out))) >= 5 {
+			return ErrCapacity
+		}
 		if !filepath.IsAbs(s.Binary) || strings.Contains(s.Binary, ":") {
 			return errors.New("invalid runtime binary mount")
 		}
 		args := []string{"run", "--detach", "--pull=never", "--name", name(a), "--label", activationLabel + "=" + identity(a),
+			"--cgroupns=private", "--cpus=4", "--memory=4g", "--memory-swap=4g", "--pids-limit=1024", "--tmpfs=/tmp:rw,nosuid,nodev,size=1g,mode=1777",
 			"--network=none", "--http-proxy=false", "--read-only", "--cap-drop=all", "--security-opt=no-new-privileges",
 			"--userns=keep-id:uid=1000,gid=1000", "--user=1000:1000", "--workdir=/tmp", "--log-driver=none",
 			"--volume", s.Binary + ":" + runtimeBinary + ":ro"}
 		adapter := "pig"
-		if a.Provider == contract.ProviderAgy {
+		if smoke {
+			adapter = "smoke"
+		} else if a.Provider == contract.ProviderAgy {
 			account := string(a.Account)
 			if !filepath.IsAbs(s.Layout.HostData) || strings.Contains(s.Layout.HostData, ":") || !filepath.IsLocal(account) || filepath.Base(account) != account || account == "." || strings.Contains(account, ":") {
 				return errors.New("invalid agy account mount")
@@ -110,10 +186,40 @@ func (s *Supervisor) Start(ctx context.Context, a private.Activation) error {
 			return err
 		}
 	}
-	if !running || exec.CommandContext(ctx, "podman", "exec", id, runtimeBinary, "provider-link", "probe").Run() != nil {
+	if !running {
+		return ErrRuntimeLost
+	}
+	boot, err := exec.CommandContext(ctx, "podman", "exec", id, runtimeBinary, "provider-link", "probe").Output()
+	if err != nil || len(boot) < 16 || len(boot) > 80 || strings.ContainsAny(string(boot), " \t\r\n") {
 		return errors.New("provider runtime not ready")
 	}
-	return nil
+	if !fresh {
+		if previous != string(boot) {
+			return ErrRuntimeLost
+		}
+		return nil
+	}
+	claim := s.Layout.ProviderBoot(identity(a))
+	if err := os.MkdirAll(filepath.Dir(claim), 0700); err != nil {
+		return err
+	}
+	file, err := os.OpenFile(claim, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	if _, err := io.WriteString(file, id+" "+string(boot)); err != nil {
+		return err
+	}
+	if err := file.Sync(); err != nil {
+		return err
+	}
+	dir, err := os.Open(filepath.Dir(claim))
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.Sync()
 }
 
 // Stop is idempotent, including after a crash between podman rm and publishing
@@ -122,23 +228,36 @@ func (s *Supervisor) Stop(ctx context.Context, a private.Activation) error {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	id, _, err := lookup(ctx, a)
-	if err != nil || id == "" {
+	if err != nil {
 		return err
 	}
-	if exec.CommandContext(ctx, "podman", "rm", "--force", "--time=5", id).Run() != nil {
-		return errors.New("could not remove provider container")
-	}
-	id, _, err = lookup(ctx, a)
+	original, _, err := s.receipt(a)
 	if err != nil {
 		return err
 	}
 	if id != "" {
-		return errors.New("provider container still present")
+		if original != "" && original != id {
+			return ErrRuntimeLost
+		}
+		if exec.CommandContext(ctx, "podman", "rm", "--force", "--time=5", id).Run() != nil {
+			return errors.New("could not remove provider container")
+		}
+		original = id
+		if present, err := exists(ctx, name(a)); err != nil || present {
+			return errors.New("provider container name not confirmed absent")
+		}
+	}
+	// A rename makes the fixed name available without stopping the old
+	// account. Never remove a renamed container; hold until its ID is gone.
+	if original != "" {
+		if present, err := exists(ctx, original); err != nil || present {
+			return errors.New("provider container ID not confirmed absent")
+		}
 	}
 	return nil
 }
 
-func link(ctx context.Context, a private.Activation, session contract.SessionID, generation, op string) (*exec.Cmd, error) {
+func (s *Supervisor) link(ctx context.Context, a private.Activation, session contract.SessionID, generation, op string) (*exec.Cmd, error) {
 	if session == "" || generation == "" {
 		return nil, errors.New("missing runtime conversation binding")
 	}
@@ -148,11 +267,12 @@ func link(ctx context.Context, a private.Activation, session contract.SessionID,
 	if err != nil {
 		return nil, err
 	}
-	if !running {
-		return nil, errors.New("provider runtime not running")
+	original, boot, err := s.receipt(a)
+	if !running || err != nil || original != id {
+		return nil, ErrRuntimeLost
 	}
 	key := fmt.Sprintf("%x", sha256.Sum256(fmt.Appendf(nil, "%q:%q", session, generation)))
-	return exec.CommandContext(ctx, "podman", "exec", "-i", id, runtimeBinary, "provider-link", op, key), nil
+	return exec.CommandContext(ctx, "podman", "exec", "-i", id, runtimeBinary, "provider-link", op, key, boot), nil
 }
 
 // Retire permanently ends one native conversation, never its compute or the
@@ -160,12 +280,12 @@ func link(ctx context.Context, a private.Activation, session contract.SessionID,
 func (s *Supervisor) Retire(ctx context.Context, a private.Activation, session contract.SessionID, generation string) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	cmd, err := link(ctx, a, session, generation, "retire")
+	cmd, err := s.link(ctx, a, session, generation, "retire")
 	if err != nil {
 		return err
 	}
 	if cmd.Run() != nil {
-		return errors.New("provider conversation retirement unconfirmed")
+		return ErrRetirementUnconfirmed
 	}
 	return nil
 }
@@ -174,12 +294,22 @@ func (s *Supervisor) Retire(ctx context.Context, a private.Activation, session c
 // receive requests on it; the worker cannot name an engine principal or a box.
 // No request is retried here, including one interrupted during an engine deploy.
 func (s *Supervisor) Serve(ctx context.Context, a private.Activation, session contract.SessionID, generation string, handler http.Handler) error {
+	return s.serve(ctx, a, session, generation, handler, "attach")
+}
+
+// Resume attaches only to a known live or cleanly parked worker. Use it for
+// reconnects and after engine restart whenever first creation isn't certain.
+func (s *Supervisor) Resume(ctx context.Context, a private.Activation, session contract.SessionID, generation string, handler http.Handler) error {
+	return s.serve(ctx, a, session, generation, handler, "resume")
+}
+
+func (s *Supervisor) serve(ctx context.Context, a private.Activation, session contract.SessionID, generation string, handler http.Handler, op string) error {
 	if handler == nil {
 		return errors.New("missing runtime handler")
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	cmd, err := link(ctx, a, session, generation, "attach")
+	cmd, err := s.link(ctx, a, session, generation, op)
 	if err != nil {
 		return err
 	}
@@ -203,12 +333,32 @@ func (s *Supervisor) Serve(ctx context.Context, a private.Activation, session co
 	}
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
-	provider.ServeLink(ctx, conn, handler)
-	err = ctx.Err()
-	cancel()
-	_ = cmd.Wait()
-	if err != nil {
-		return err
+	defer func() { cancel(); _ = cmd.Wait() }()
+	conn.SetReadDeadline(time.Now().Add(30 * time.Second))
+	var status [1]byte
+	if _, err := io.ReadFull(conn, status[:]); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return ErrDisconnected
 	}
-	return errors.New("provider link disconnected")
+	switch string(status[:]) {
+	case provider.LinkReady:
+	case provider.ConversationLost:
+		return ErrConversationLost
+	case provider.RuntimeLost:
+		return ErrRuntimeLost
+	case provider.AtCapacity:
+		return ErrCapacity
+	case provider.Unconfirmed:
+		return ErrRetirementUnconfirmed
+	default:
+		return errors.New("unsupported provider link")
+	}
+	conn.SetReadDeadline(time.Time{})
+	provider.ServeLink(ctx, conn, handler)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return ErrDisconnected
 }
