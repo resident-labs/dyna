@@ -206,6 +206,9 @@ func (s *Store) CloseSession(ctx context.Context, id contract.SessionID, event c
 		if _, err := tx.ExecContext(ctx, "DELETE FROM session_conversations WHERE session=?", id); err != nil {
 			return err
 		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM model_retry_inputs WHERE session=?", id); err != nil {
+			return err
+		}
 		// A closed session answers nobody, and the session that closed it is told of the close.
 		if _, err := tx.ExecContext(ctx, "DELETE FROM replies_owed WHERE session=?", id); err != nil {
 			return err
@@ -314,6 +317,12 @@ func (s *Store) ClearSession(ctx context.Context, session contract.SessionID, ev
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM conversation_receipts WHERE session=?1 AND EXISTS
  (SELECT 1 FROM deliveries WHERE to_kind='session' AND to_id=?1 AND seq=conversation_receipts.seq AND surface='discord')`, session); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE sessions SET model_retry_at=0,model_retries=0 WHERE id=? AND model_retry_at>0`, session); err != nil {
+			return err
+		}
+		if err := nextModelRetry(ctx, tx, session); err != nil {
 			return err
 		}
 		// A completed, silent turn waiting on a job can also owe a Discord reply.

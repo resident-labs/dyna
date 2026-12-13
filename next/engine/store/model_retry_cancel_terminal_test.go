@@ -9,6 +9,19 @@ import (
 	"github.com/resident-labs/dyna/contract"
 )
 
+// Recreate the v148 timer-only layout, then apply the production migration.
+func (s *Store) upgradeModelRetries(t *testing.T) {
+	t.Helper()
+	if _, err := s.writer.Exec("DROP TABLE model_retry_inputs; DROP TABLE deferred_model_turns"); err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range steps[148] {
+		if _, err := s.writer.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestCancelledModelRetryIsNotTerminal(t *testing.T) {
 	for _, reply := range []contract.ReplyKind{contract.ReplyNone, contract.ReplyFinal} {
 		for _, phase := range []string{"before due", "queued", "active stopped", "legacy active stopped", "active failure races Stop", "active non-model failure after Stop", "non-model failure after cancellation", "exhaustion remains terminal"} {
@@ -122,6 +135,7 @@ func TestCancelledModelRetryIsNotTerminal(t *testing.T) {
 					now = now.Add(time.Minute)
 					post("work-after-exhaustion", contract.ReplyNone)
 					dispatch(9)
+					s.upgradeModelRetries(t)
 					terminal("new active work does not hide exhaustion", 1)
 					if stopping, _, err := s.RequestTurnStop(ctx, "s", now); err != nil || !stopping {
 						t.Fatalf("stop new work: %v %v", stopping, err)
@@ -148,6 +162,7 @@ func TestCancelledModelRetryIsNotTerminal(t *testing.T) {
 					if _, err := s.writer.Exec("UPDATE sessions SET model_retry_at=0 WHERE id='s'"); err != nil {
 						t.Fatal(err)
 					}
+					s.upgradeModelRetries(t)
 					if err := s.Close(); err != nil {
 						t.Fatal(err)
 					}
@@ -172,6 +187,9 @@ func TestCancelledModelRetryIsNotTerminal(t *testing.T) {
 					wantTerminal = 1
 				}
 				terminal("cancelled model attempt or genuine non-model failure", wantTerminal)
+				if phase == "before due" || phase == "active stopped" || phase == "active non-model failure after Stop" {
+					s.upgradeModelRetries(t)
+				}
 				if err := s.Close(); err != nil {
 					t.Fatal(err)
 				}
