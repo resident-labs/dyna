@@ -8,6 +8,7 @@
 //	tool           a tool call that asks permission, completes, then "tool done"
 //	sandbox-image  read sample.jpg from the sandbox without reading stdin until MCP answers
 //	addon-check    ping only the scoped fixture MCP server
+//	dyna-check     read compact action help, then call the same Dyna tool twice
 //	role-check     report scoped MCP calls and native session ID
 //	role-result    submit a structured workflow result through MCP
 //	hold           run until cancelled, or until another prompt steers it
@@ -448,6 +449,20 @@ func (a *agent) prompt(id json.RawMessage, text string, steered, held chan strin
 			return
 		}
 		a.text("addon OK")
+		a.end(id, "end_turn")
+		return
+	}
+	if strings.Contains(text, "dyna-check") {
+		for _, action := range []string{"help", "list", "list"} {
+			result, err := a.servers["dyna"].call("goal", map[string]any{"action": action})
+			if err != nil || result.IsError || len(result.Content) == 0 {
+				a.fail(id, -32603, "Dyna call refused: "+action)
+				return
+			}
+			if action != "help" {
+				a.text(result.Content[0].Text)
+			}
+		}
 		a.end(id, "end_turn")
 		return
 	}

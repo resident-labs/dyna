@@ -53,10 +53,13 @@ type Config struct {
 	// package extension that failed to load, which leaves the session running without it.
 	Notice func(string)
 	// Tools is the exact list of tools the session has, and no others, in a resumed conversation too. Empty keeps the
-	// box's usual set. Bare loads no codemode, tool-search, MCP or package extension and no package skill or prompt, which an
-	// agent with a fixed tool list does not need.
+	// box's usual set. Bare loads no ambient extensions, skills, instructions or prompts.
+	// A bare provider session with the usual (not fixed) tools still gets codemode.
 	Tools []string
 	Bare  bool
+	// SkipBuiltinTools removes PiG’s native workspace tools from the registry.
+	// Provider workers accept only tools registered by their remote extensions.
+	SkipBuiltinTools bool
 	// MCPDir is a folder whose mcp.json a Bare session loads its MCP servers from, beside tool_search for their deferred tools;
 	// the session's Tools must name tool_search. Empty loads none.
 	MCPDir string
@@ -120,20 +123,21 @@ func Open(ctx context.Context, c Config) (*Harness, error) {
 			return nil
 		}})
 	}
-	if c.Bare && c.MCPDir != "" {
-		load := func(context.Context) mcpext.LoadedMcpConfig {
-			return mcpext.LoadMcpConfig(mcpext.LoadOptions{AgentDir: c.MCPDir})
+	// Main conversations keep codemode even without native workspace tools.
+	// Agents that name a fixed tool set do not get a script runner.
+	if !c.Bare || (c.SkipBuiltinTools && len(c.Tools) == 0) {
+		extensions = append(extensions, extension.NamedInlineExtension{Name: "codemode", Replaceable: true, Factory: codemode.CreateCodemodeExtension(codemode.Options{DefaultMaxOutputTokens: CodemodeOutputTokens})})
+	}
+	if !c.Bare || c.MCPDir != "" {
+		opts := mcpext.Options{AgentDir: c.AgentDir, ConfigDirName: ".pi", DeferredToolsSection: true}
+		if c.Bare {
+			opts.LoadConfig = func(context.Context) mcpext.LoadedMcpConfig {
+				return mcpext.LoadMcpConfig(mcpext.LoadOptions{AgentDir: c.MCPDir})
+			}
 		}
 		extensions = append(extensions,
 			extension.NamedInlineExtension{Name: "tool-search", Replaceable: true, Factory: toolsearch.CreateToolSearchExtensionWith(toolsearch.Options{DeferredToolsSection: true, DefaultLimit: 3})},
-			extension.NamedInlineExtension{Name: "mcp", Replaceable: true, Factory: mcpext.CreateMcpExtension(mcpext.Options{AgentDir: c.AgentDir, ConfigDirName: ".pi", DeferredToolsSection: true, LoadConfig: load})},
-		)
-	}
-	if !c.Bare {
-		extensions = append(extensions,
-			extension.NamedInlineExtension{Name: "codemode", Replaceable: true, Factory: codemode.CreateCodemodeExtension(codemode.Options{DefaultMaxOutputTokens: CodemodeOutputTokens})},
-			extension.NamedInlineExtension{Name: "tool-search", Replaceable: true, Factory: toolsearch.CreateToolSearchExtensionWith(toolsearch.Options{DeferredToolsSection: true, DefaultLimit: 3})},
-			extension.NamedInlineExtension{Name: "mcp", Replaceable: true, Factory: mcpext.CreateMcpExtension(mcpext.Options{AgentDir: c.AgentDir, ConfigDirName: ".pi", DeferredToolsSection: true})},
+			extension.NamedInlineExtension{Name: "mcp", Replaceable: true, Factory: mcpext.CreateMcpExtension(opts)},
 		)
 	}
 	var models *coding.ModelRuntime
@@ -225,7 +229,7 @@ func (h *Harness) start(ctx context.Context, c Config) error {
 	}
 	created, err := coding.CreateAgentSessionFromServices(coding.CreateAgentSessionFromServicesOptions{
 		Services: h.services, SessionManager: manager, Model: model, ThinkingLevel: ai.ModelThinkingLevel(c.Model.Thinking),
-		Tools: tools, ContextUpdates: true, ActiveEffortAtTopLevel: true, ReadMaxLines: ReadMaxLines, ReadMaxBytes: ReadMaxBytes,
+		Tools: tools, SkipBuiltinTools: c.SkipBuiltinTools, ContextUpdates: true, ActiveEffortAtTopLevel: true, ReadMaxLines: ReadMaxLines, ReadMaxBytes: ReadMaxBytes,
 	})
 	if err != nil {
 		return err
