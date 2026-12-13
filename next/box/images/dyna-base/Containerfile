@@ -5,14 +5,29 @@ FROM node:22.23.4-bookworm-slim@sha256:4b150b48b4116e2a22f2c39cc27025fbf4f153e20
 RUN apt-get update && apt-get install -y --no-install-recommends \
     bash build-essential ca-certificates chromium coreutils curl findutils fonts-liberation fonts-noto-color-emoji git grep jwm openssh-client procps python3 sed \
     tigervnc-standalone-server tini unzip xdotool x11-utils \
-    bc dnsutils fd-find file iproute2 iputils-ping jq less lsof netcat-openbsd psmisc ripgrep rsync shellcheck sqlite3 time tree wget xz-utils zip zstd \
+    bc dnsutils file iproute2 iputils-ping jq less lsof netcat-openbsd psmisc ripgrep rsync shellcheck sqlite3 time tree wget xz-utils zip zstd \
     libvulkan1 vulkan-tools mesa-utils libxkbcommon-x11-0 \
     && echo 'deb http://deb.debian.org/debian bookworm-backports main' > /etc/apt/sources.list.d/backports.list \
     && apt-get update \
     && apt-get install -y --no-install-recommends mesa-vulkan-drivers=25.0.7-2~bpo12+1 \
         libdrm2/bookworm-backports libdrm-amdgpu1/bookworm-backports \
-    && rm -rf /var/lib/apt/lists/* \
-    && ln -s /usr/bin/fdfind /usr/local/bin/fd
+    && rm -rf /var/lib/apt/lists/*
+# PiG's find runs fd with --no-require-git outside a git repository (fd 8.7.0 and later), and Debian bookworm ships fd 8.6.0, so
+# fd is the pinned release. The build fails unless fd, outside any repository, skips what a .gitignore there names. fdfind is
+# Debian's name for it.
+RUN case "$(dpkg --print-architecture)" in \
+    amd64) arch=x86_64 sha=7e2d07fa2b8807642aaec67b7e2972a9fbe4db26fcb340a7372392db42b26694 ;; \
+    arm64) arch=aarch64 sha=63ea52cb31586e6d98efa2f06d73d542f16c7d0c4af0f07b579aaf9714cf907a ;; \
+    *) exit 1 ;; esac \
+    && name="fd-v10.5.2-${arch}-unknown-linux-musl" \
+    && curl -fsSL -o /tmp/fd.tgz "https://github.com/sharkdp/fd/releases/download/v10.5.2/${name}.tar.gz" \
+    && echo "${sha}  /tmp/fd.tgz" | sha256sum -c - \
+    && tar -xzf /tmp/fd.tgz -C /usr/local/bin --strip-components=1 --no-same-owner "${name}/fd" \
+    && ln -s fd /usr/local/bin/fdfind \
+    && rm /tmp/fd.tgz \
+    && dir=$(mktemp -d) && printf 'ignored.txt\n' >"$dir/.gitignore" && touch "$dir/kept.txt" "$dir/ignored.txt" \
+    && test "$(fd --glob --color=never --hidden --no-require-git '*.txt' "$dir")" = "$dir/kept.txt" \
+    && rm -r "$dir"
 RUN case "$(dpkg --print-architecture)" in \
     amd64) arch=x86_64 sha=45f1447fbe231e3037bde351ef70677dd212216c8d62ae7ca409fecc4d6acc89 ;; \
     arm64) arch=aarch64 sha=2b3284d5da3b46a47dc4229e75bb7b88ac4aa99c8d754fb7d2f84997e5a4354a ;; \
