@@ -10,6 +10,7 @@
 //	addon-check    ping only the scoped fixture MCP server
 //	dyna-check     read compact action help, then call the same Dyna tool twice
 //	role-check     report scoped MCP calls and native session ID
+//	role-tools     list sandbox tools after an unlisted job call is refused
 //	role-result    submit a structured workflow result through MCP
 //	hold           run until cancelled, or until another prompt steers it
 //	stubborn       run forever and ignore session/cancel
@@ -354,6 +355,7 @@ type mcpServer struct {
 }
 
 type mcpResult struct {
+	Tools             json.RawMessage
 	Content           []struct{ Type, Text string }
 	StructuredContent json.RawMessage
 	IsError           bool
@@ -362,10 +364,14 @@ type mcpResult struct {
 var mcpID atomic.Int64
 
 func (s mcpServer) call(name string, args map[string]any) (*mcpResult, error) {
+	return s.request("tools/call", map[string]any{"name": name, "arguments": args})
+}
+
+func (s mcpServer) request(method string, params map[string]any) (*mcpResult, error) {
 	if s.url == "" {
-		return nil, fmt.Errorf("no MCP server for %s", name)
+		return nil, fmt.Errorf("no MCP server for %s", method)
 	}
-	body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": mcpID.Add(1), "method": "tools/call", "params": map[string]any{"name": name, "arguments": args}})
+	body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": mcpID.Add(1), "method": method, "params": params})
 	req, err := http.NewRequest(http.MethodPost, s.url, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
@@ -380,7 +386,7 @@ func (s mcpServer) call(name string, args map[string]any) (*mcpResult, error) {
 	defer resp.Body.Close()
 	var rpc struct{ Result *mcpResult }
 	if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&rpc) != nil || rpc.Result == nil {
-		return nil, fmt.Errorf("MCP rejected %s", name)
+		return nil, fmt.Errorf("MCP rejected %s", method)
 	}
 	return rpc.Result, nil
 }
@@ -472,6 +478,21 @@ func (a *agent) prompt(id json.RawMessage, text string, steered, held chan strin
 			a.fail(id, -32603, "structured output refused")
 			return
 		}
+		a.end(id, "end_turn")
+		return
+	}
+	if strings.Contains(text, "role-tools") {
+		sandbox := a.servers["sandbox"]
+		if result, err := sandbox.call("job", map[string]any{"action": "list"}); err != nil || !result.IsError {
+			a.fail(id, -32603, "expected refusal of session jobs")
+			return
+		}
+		result, err := sandbox.request("tools/list", map[string]any{})
+		if err != nil || len(result.Tools) == 0 {
+			a.fail(id, -32603, "sandbox tool list unavailable")
+			return
+		}
+		a.text(string(result.Tools))
 		a.end(id, "end_turn")
 		return
 	}

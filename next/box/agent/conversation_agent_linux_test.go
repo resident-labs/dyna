@@ -12,21 +12,12 @@ import (
 	"time"
 
 	"github.com/resident-labs/dyna/contract"
-	"github.com/resident-labs/dyna/harness/agy/fakeagent"
 )
 
 // The scripted CLI attempts every operation, even ones that were not on
 // tools/list. No unauthorized request may reach the engine link.
 func TestACPAgentGrantsAndNativeSessions(t *testing.T) {
-	t.Setenv(fakeagent.EnvVar, "1")
 	t.Setenv("FAKE_AGY_UNIQUE_SESSIONS", "1")
-	binary, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	account := t.TempDir()
-	writeFakeAgyToken(t, account)
-	worker := conversationWorker{agyBinary: binary, accountDir: account, agyProxy: "127.0.0.1:1"}
 	sessions := map[string]bool{}
 	for _, tc := range []struct {
 		name                 string
@@ -37,8 +28,7 @@ func TestACPAgentGrantsAndNativeSessions(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			hello := workerHello()
 			hello.Agent = true
-			hello.Harness = contract.HarnessAgy
-			hello.Model = contract.ModelChoice{ID: "gemini-3.8-flash", Provider: contract.ModelProviderGoogle, Thinking: contract.ThinkingLow}
+			worker := fakeAgyWorker(t, &hello)
 			hello.Generation = "gen-" + tc.name
 			turn := contract.AgentTurn{
 				ID: contract.AgentID("call-" + tc.name), Run: "wf_test", Node: tc.name, Name: tc.name, TimeoutMS: 12000,
@@ -144,10 +134,29 @@ func TestACPAgentGrantsAndNativeSessions(t *testing.T) {
 			result := wait()
 			if tc.writer {
 				again := turn
-				again.ID, again.Prompt, again.Dir = "call-next", "next prompt", "/box/work/next"
+				again.ID, again.Prompt, again.Dir = "call-next", "role-tools", "/box/work/next"
 				pending <- again
-				if next := wait(); next.Fresh || next.ID != again.ID || next.Outcome != contract.TurnCompleted || next.Final != "ok" {
+				next := wait()
+				if next.Fresh || next.ID != again.ID || next.Outcome != contract.TurnCompleted {
 					t.Fatalf("next turn: %+v", next)
+				}
+				var tools []struct {
+					Name        string
+					InputSchema struct{ Properties map[string]json.RawMessage }
+				}
+				if err := json.Unmarshal([]byte(next.Final), &tools); err != nil {
+					t.Fatalf("workspace declarations: %v", err)
+				}
+				var names []string
+				for _, tool := range tools {
+					names = append(names, tool.Name)
+					p := tool.InputSchema.Properties
+					if tool.Name == "bash" && (len(p) != 2 || p["command"] == nil || p["timeout"] == nil) {
+						t.Errorf("writer did not get synchronous bash: %v", p)
+					}
+				}
+				if !slices.Equal(names, turn.Tools) {
+					t.Errorf("writer saw %v, granted %v", names, turn.Tools)
 				}
 			}
 			cancel()
