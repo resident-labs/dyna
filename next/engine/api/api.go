@@ -37,6 +37,10 @@ type API struct {
 	shared     func(Caller) http.Handler
 	browser    func(Caller) http.Handler
 	connect    ConnectOperations
+
+	conversations       Conversations
+	conversationModel   func(Conversation, Pin) http.Handler
+	conversationCompute func(Conversation, contract.TurnID) http.Handler
 }
 
 type ConnectOperations interface {
@@ -735,28 +739,7 @@ func (a *API) handler(c Caller) http.Handler {
 			writeError(w, err)
 			return
 		}
-		w.Header().Set("Content-Type", "application/x-ndjson")
-		w.WriteHeader(http.StatusOK)
-		f, ok := w.(http.Flusher)
-		if !ok {
-			return
-		}
-		f.Flush()
-		enc := json.NewEncoder(w)
-		for {
-			select {
-			case <-r.Context().Done():
-				return
-			case message, ok := <-ch:
-				if !ok {
-					return
-				}
-				if enc.Encode(message) != nil {
-					return
-				}
-				f.Flush()
-			}
-		}
+		streamBoxMessages(w, r, ch)
 	})
 	if user(c) && a.files != nil {
 		files := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -904,25 +887,14 @@ func call[Req, Resp any](mux *http.ServeMux, m contract.Method, c Caller, fn fun
 			writeError(w, forbidden())
 			return
 		}
-		var req *Req
 		var limit int64 = 4 << 20
 		if m == contract.MethodWorkflowStepEnd {
 			// A failed worker's raw text is capped at 1 MiB before JSON can expand it to 6 MiB with escapes.
 			limit = 8 << 20
 		}
-		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&req); err != nil {
-			writeError(w, badBody(err))
-			return
-		}
-		if req == nil {
-			writeError(w, invalid())
-			return
-		}
-		var extra json.RawMessage
-		if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
-			writeError(w, invalid())
+		req, problem := decodeBody[Req](w, r, limit)
+		if problem != nil {
+			writeError(w, problem)
 			return
 		}
 		if room := roomOf(req); room != nil && box(c) {
@@ -944,6 +916,50 @@ func call[Req, Resp any](mux *http.ServeMux, m contract.Method, c Caller, fn fun
 		}
 		_ = json.NewEncoder(w).Encode(result)
 	})
+}
+
+// decodeBody reads a request body as exactly one JSON value of Req: an unknown field, a null or anything after the value is refused.
+func decodeBody[Req any](w http.ResponseWriter, r *http.Request, limit int64) (*Req, *contract.Error) {
+	var req *Req
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		return nil, badBody(err)
+	}
+	if req == nil {
+		return nil, invalid()
+	}
+	var extra json.RawMessage
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		return nil, invalid()
+	}
+	return req, nil
+}
+
+// streamBoxMessages writes each message as one NDJSON line, flushed, until the channel closes or the reader goes.
+func streamBoxMessages(w http.ResponseWriter, r *http.Request, ch <-chan contract.BoxMessage) {
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	w.WriteHeader(http.StatusOK)
+	f, ok := w.(http.Flusher)
+	if !ok {
+		return
+	}
+	f.Flush()
+	enc := json.NewEncoder(w)
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case message, ok := <-ch:
+			if !ok {
+				return
+			}
+			if enc.Encode(message) != nil {
+				return
+			}
+			f.Flush()
+		}
+	}
 }
 
 // badBody refuses a request body. The decode error, if any, names an unknown field the way the dyna tool does, so a
