@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -41,10 +40,10 @@ func ReadTranscript(r io.ReadSeeker, deliveries map[contract.DeliverySeq]contrac
 }
 
 func readTranscript(r io.ReadSeeker, deliveries map[contract.DeliverySeq]contract.TurnID, source, fullItem string, skip, limit int, maxRecord int64) ([]TranscriptItem, int, bool, error) {
-	return readTranscriptMode(r, deliveries, nil, source, fullItem, skip, limit, maxRecord, false, false)
+	return readTranscriptMode(r, deliveries, nil, source, fullItem, skip, limit, maxRecord, false)
 }
 
-func readTranscriptMode(r io.ReadSeeker, deliveries map[contract.DeliverySeq]contract.TurnID, steers map[contract.DeliverySeq]bool, source, fullItem string, skip, limit int, maxRecord int64, recent, history bool) ([]TranscriptItem, int, bool, error) {
+func readTranscriptMode(r io.ReadSeeker, deliveries map[contract.DeliverySeq]contract.TurnID, steers map[contract.DeliverySeq]bool, source, fullItem string, skip, limit int, maxRecord int64, recent bool) ([]TranscriptItem, int, bool, error) {
 	removed, err := transcriptRemovedMessages(r)
 	if err != nil {
 		return nil, 0, false, err
@@ -158,7 +157,7 @@ func readTranscriptMode(r io.ReadSeeker, deliveries map[contract.DeliverySeq]con
 				items = append(items, &item)
 			}
 		}
-		if entry.Type == "custom_message" && !history && bytes.Contains(line, []byte(`"`+ContextUpdateType+`"`)) {
+		if entry.Type == "custom_message" && bytes.Contains(line, []byte(`"`+ContextUpdateType+`"`)) {
 			// An update of only volatile sections, which nearly every turn has, is not shown, so it takes no place on a page.
 			if at, sections, ok := ParseContextUpdate(line); ok && slices.ContainsFunc(sections, func(section contract.PromptSectionChange) bool {
 				return !slices.Contains(contract.VolatilePromptSections, section.Name)
@@ -178,17 +177,12 @@ func readTranscriptMode(r io.ReadSeeker, deliveries map[contract.DeliverySeq]con
 			id, _ := strconv.ParseInt(m.DeliveryID, 10, 64)
 			delivery := contract.DeliverySeq(id)
 			turn = deliveries[delivery]
-			// Handoffs and workflow agents read inputs from the file itself. Only
-			// workflow agents map delivery zero; each input has its own Pi entry ID.
-			if history || (delivery == 0 && turn != "") {
-				kind := contract.TranscriptSteer
-				if history {
-					turn, kind = historyTurn, TranscriptUser
-				}
+			// Workflow agents read inputs from the file itself: only they map delivery zero, and each input has its own Pi entry ID.
+			if delivery == 0 && turn != "" {
 				if text := userText(m.Content); text != "" {
-					item := TranscriptItem{TranscriptItem: contract.TranscriptItem{ID: transcriptItemID(entry.ID), Turn: turn, Kind: kind, At: entry.Timestamp, Text: harness.Mask(text)}}
+					item := TranscriptItem{TranscriptItem: contract.TranscriptItem{ID: transcriptItemID(entry.ID), Turn: turn, Kind: contract.TranscriptSteer, At: entry.Timestamp, Text: harness.Mask(text)}}
 					if keep(&item) {
-						if !history && item.ID != fullItem && len(item.Text) > 8192 {
+						if item.ID != fullItem && len(item.Text) > 8192 {
 							item.Text, item.More = strings.ToValidUTF8(item.Text[:8192], ""), true
 						}
 						items = append(items, &item)
@@ -269,7 +263,7 @@ func readTranscriptMode(r io.ReadSeeker, deliveries map[contract.DeliverySeq]con
 				if !keep(&item) {
 					continue
 				}
-				if item.ID != fullItem && !history {
+				if item.ID != fullItem {
 					item.More = len(item.Text) > 8192 || len(item.Arguments) > 8192 || len(item.Script) > 8192
 					if len(item.Script) > 8192 {
 						item.Script = strings.ToValidUTF8(item.Script[:8192], "")
@@ -350,9 +344,6 @@ func readTranscriptMode(r io.ReadSeeker, deliveries map[contract.DeliverySeq]con
 				item.Diff = harness.Mask(m.Details.Diff)
 			}
 			item.Ended = &entry.Timestamp
-			if history {
-				continue
-			}
 			if item.ID != fullItem && len(item.Diff) > 8192 {
 				item.Diff = strings.ToValidUTF8(item.Diff[:8192], "")
 				item.More = true
@@ -416,20 +407,6 @@ func clipToolName(name string) string {
 		return name
 	}
 	return strings.ToValidUTF8(name[:256], "")
-}
-
-// TranscriptUser is a user message. Only ReadConversation produces it, so it is not part of the wire contract: a turn lists its inputs separately.
-const TranscriptUser contract.TranscriptItemKind = "user"
-
-// historyTurn is the one turn ReadConversation puts every item in.
-const historyTurn contract.TurnID = "history"
-
-// ReadConversation decodes a whole session file for a context handoff, with the decoding every transcript reader uses: the
-// user's messages as TranscriptUser items, the assistant's text, thinking and tool calls with their results, in file order. Text
-// is masked and not clipped; the caller bounds what it keeps.
-func ReadConversation(r io.ReadSeeker, source string) ([]TranscriptItem, error) {
-	items, _, _, err := readTranscriptMode(r, nil, nil, source, "", 0, math.MaxInt, 16<<20, false, true)
-	return items, err
 }
 
 // userText is the text of a user message: Pi records a string or a list of blocks.

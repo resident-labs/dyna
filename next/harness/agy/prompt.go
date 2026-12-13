@@ -155,15 +155,10 @@ func (h *Harness) promptBlocks(t *turn, inputs []contract.TurnInput, p *process,
 	}
 	for i, input := range inputs {
 		text := input.Text
-		if i == 0 && !slash && !steer && (h.handoff != "" && h.hstatus == handoffPending || h.fbText != "" && h.fbStatus == handoffPending) {
+		if i == 0 && !slash && !steer && h.handoff != "" && h.hstatus == handoffPending {
 			// T3 puts the history ahead of the user's text in the same message (ContextHandoffDelivery.ts withInlineContext); a slash command is
 			// not given it, as T3 defers the context to the turn after (isSlashCommandMessage).
-			if h.handoff != "" && h.hstatus == handoffPending {
-				text, h.hstatus, h.carryKind = handoff.Prompt(h.handoff, text), handoffSending, "engine"
-			} else {
-				text, h.fbStatus, h.carryKind = handoff.Prompt(h.fbText, text), handoffSending, "fallback"
-			}
-			carried = true
+			text, h.hstatus, carried = handoff.Prompt(h.handoff, text), handoffSending, true
 		}
 		if i == 0 && instructions != "" {
 			text = instructions + "\n\n<user_request>\n" + text + "\n</user_request>"
@@ -352,12 +347,7 @@ func (h *Harness) begin(t *turn, inputs []contract.TurnInput, started func(), st
 		// delivery as pending around the injection, ContextHandoffDelivery.ts). A mark that cannot be saved stops the send.
 		if err := h.writeState(); err != nil {
 			h.mu.Lock()
-			if h.carryKind == "fallback" {
-				h.fbStatus = handoffPending
-			} else {
-				h.hstatus = handoffPending
-			}
-			h.carryKind = ""
+			h.hstatus = handoffPending
 			t.open--
 			t.settle()
 			h.mu.Unlock()

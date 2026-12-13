@@ -17,6 +17,7 @@ import (
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/harness"
 	"github.com/resident-labs/dyna/harness/agy/fakeagent"
+	"github.com/resident-labs/dyna/harness/agy/handoff"
 	"github.com/resident-labs/dyna/harness/pig"
 )
 
@@ -788,10 +789,10 @@ func TestInvalidThinkingSignatureBreaksTheConversation(t *testing.T) {
 	if len(r.calls(t, "session/new")) != 2 {
 		t.Fatalf("the next turn opens a new session: %d", len(r.calls(t, "session/new")))
 	}
-	// The new session starts from what the old one said.
+	// The new session starts from the recovery notice, not a replay of what the old one said.
 	prompts := r.prompts(t)
-	if last := strings.Join(prompts[len(prompts)-1], "\n"); !strings.Contains(last, "[Historical user; user_message") || !strings.Contains(last, "signature") {
-		t.Fatalf("the prompt carries no handoff: %s", last)
+	if last := strings.Join(prompts[len(prompts)-1], "\n"); !strings.Contains(last, handoff.Recovery) || strings.Contains(last, "signature") {
+		t.Fatalf("the prompt carries no recovery, or replays the old conversation: %s", last)
 	}
 }
 
@@ -1771,14 +1772,8 @@ func TestExistingSessionMovesToPerBoxGeminiDirViaHandoff(t *testing.T) {
 	if second.Final != "after isolation" {
 		t.Fatalf("second turn final = %q", second.Final)
 	}
-	var sawHandoff bool
-	for _, m := range r2.messages(t) {
-		if m.Method == "session/prompt" && strings.Contains(string(m.Params), "before isolation") {
-			sawHandoff = true
-		}
-	}
-	if !sawHandoff {
-		t.Fatal("post-upgrade prompt did not carry the mirror handoff from before isolation")
+	if got := lastPrompt(t, r2); !strings.Contains(got, handoff.Recovery) || strings.Contains(got, "before isolation") {
+		t.Fatalf("post-upgrade prompt carries no recovery, or replays the conversation before isolation: %s", got)
 	}
 	meta2, err := readMeta(sessions)
 	if err != nil || meta2.SessionID == "" {
