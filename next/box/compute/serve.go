@@ -200,7 +200,7 @@ func (s *Server) Handle(ctx context.Context, call contract.ComputeCall) {
 }
 
 // delivered notes a tool result sent: once no request needs it, it is held for one naming the call again, within
-// keptResultBytes across every turn.
+// keptResultBytes across every turn. One larger than that alone is let go at once.
 func (s *Server) delivered(run *toolRun) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -209,7 +209,7 @@ func (s *Server) delivered(run *toolRun) {
 	}
 	run.kept = true
 	s.held, s.heldBytes = append(s.held, run), s.heldBytes+run.size
-	for s.heldBytes > keptResultBytes && len(s.held) > 1 {
+	for s.heldBytes > keptResultBytes {
 		oldest := s.held[0]
 		s.held, s.heldBytes = s.held[1:], s.heldBytes-oldest.size
 		oldest.kept = false
