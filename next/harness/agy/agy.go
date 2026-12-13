@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -78,6 +79,7 @@ type Harness struct {
 	promptInactivity, holdMax, watchEvery time.Duration
 	done                                  chan struct{}
 	doneOnce                              sync.Once
+	lost                                  atomic.Bool
 	starting                              sync.Mutex         // serializes spawning a process
 	cancelSetup                           context.CancelFunc // guarded by mu; Close interrupts a stalled restart
 
@@ -346,6 +348,9 @@ func (h *Harness) Connect(ctx context.Context) error {
 	h.mu.Unlock()
 	if closed {
 		return errors.New("agy harness is closed")
+	}
+	if h.StateLost() {
+		return ErrStateLost
 	}
 	if broken && !h.cfg.LegacyBox {
 		return errResumeRejected
@@ -712,6 +717,17 @@ func (h *Harness) applyModel(ctx context.Context, p *process) error {
 	return nil
 }
 
+// StateLost reports a runtime whose ACP process disappeared with a prompt
+// outstanding. Never resume that session: the CLI can continue it on its own
+// before attaching MCP. Normal Close and answered refusals do not set it.
+func (h *Harness) StateLost() bool { return h.lost.Load() }
+
+func (h *Harness) notePromptLoss(err error) {
+	if !h.cfg.LegacyBox && (errors.Is(err, acp.ErrClosed) || errors.Is(err, syscall.EPIPE) || errors.Is(err, os.ErrClosed)) {
+		h.lost.Store(true)
+	}
+}
+
 // Done closes when the harness is closed, or when agy exited and could not be started again.
 func (h *Harness) Done() <-chan struct{} { return h.done }
 
@@ -734,7 +750,7 @@ func (h *Harness) CanPark() bool {
 	defer h.starting.Unlock()
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.closed || h.broken || h.restart || h.p == nil || !h.p.resume || h.gen == "" || h.sessionID == "" {
+	if h.closed || h.StateLost() || h.broken || h.restart || h.p == nil || !h.p.resume || h.gen == "" || h.sessionID == "" {
 		return false
 	}
 	if h.turn != nil || len(h.held) != 0 || h.detached || h.hstatus == handoffSending {
