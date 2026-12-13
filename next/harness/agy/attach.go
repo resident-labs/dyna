@@ -45,7 +45,7 @@ type attachment struct {
 
 // nativeAttachment skips unsupported and path-only files before fetching any
 // bytes. An over-limit image is a turn error, as in T3 (ACPS:413-539).
-func nativeAttachment(f contract.TurnFile, p *process) (attachment, error) {
+func nativeAttachment(f contract.TurnFile, p *process, remaining int64) (attachment, error) {
 	ext := strings.ToLower(filepath.Ext(f.Path))
 	mt := extraTypes[ext]
 	if mt == "" {
@@ -67,7 +67,7 @@ func nativeAttachment(f contract.TurnFile, p *process) (attachment, error) {
 	default:
 		return attachment{}, nil
 	}
-	if f.Bytes > a.limit {
+	if f.Bytes > a.limit || f.Bytes > remaining {
 		return attachment{}, a.tooLarge()
 	}
 	return a, nil

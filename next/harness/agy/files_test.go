@@ -76,3 +76,28 @@ func TestNoPromptWhenComputeReadFails(t *testing.T) {
 		})
 	}
 }
+
+func TestNativeBudgetAppliesAcrossInputsBeforeComputeRead(t *testing.T) {
+	first := input(1, "say one")
+	first.Files = []contract.TurnFile{{Path: "a.pdf", Bytes: 20 << 20}, {Path: "b.pdf", Bytes: 20 << 20}}
+	second := input(2, "say two")
+	second.Files = []contract.TurnFile{{Path: "c.pdf", Bytes: 20 << 20}, {Path: "d.png", Bytes: 10 << 20}}
+	reads := 0
+	h, r, _ := open(t, nil, func(c *Config) {
+		c.ReadFiles = func(_ context.Context, _ contract.TurnID, paths []string) (map[string][]byte, error) {
+			reads++
+			if !slices.Equal(paths, []string{"a.pdf", "b.pdf", "d.png"}) {
+				t.Fatalf("fetched %v", paths)
+			}
+			return map[string][]byte{"a.pdf": []byte("a"), "b.pdf": []byte("b"), "d.png": []byte("d")}, nil
+		}
+	})
+	start(t, h, "t", first, second)
+	// The two PDFs and the first image fill the budget exactly. Another
+	// image, unlike another PDF, must fail the prompt before any read.
+	second.Files = append(second.Files, contract.TurnFile{Path: "e.png", Bytes: 1})
+	_, err := h.Start(t.Context(), "t2", []contract.TurnInput{first, second}, func() {})
+	if err == nil || !strings.Contains(err.Error(), "e.png") || reads != 1 || len(r.prompts(t)) != 1 {
+		t.Fatalf("err=%v reads=%d prompts=%d", err, reads, len(r.prompts(t)))
+	}
+}

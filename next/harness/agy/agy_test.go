@@ -840,7 +840,7 @@ func TestAttachments(t *testing.T) {
 	p := &process{image: true, embedded: true}
 	var attachments []attachment
 	for _, path := range []string{"a.png", "b.go", "c.pdf", "d.bin", "e.mp3", "f.txt"} {
-		a, err := nativeAttachment(contract.TurnFile{Path: path}, p)
+		a, err := nativeAttachment(contract.TurnFile{Path: path}, p, maxTotalBytes)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -859,10 +859,10 @@ func TestAttachments(t *testing.T) {
 	if !slices.Equal(kinds, []string{"image", "resource", "resource"}) || blocks[2]["resource"].(map[string]any)["blob"] != "cGRm" {
 		t.Fatalf("blocks = %v", blocks)
 	}
-	if _, err := nativeAttachment(contract.TurnFile{Path: "big.png", Bytes: maxImageBytes + 1}, p); err == nil {
+	if _, err := nativeAttachment(contract.TurnFile{Path: "big.png", Bytes: maxImageBytes + 1}, p, maxTotalBytes); err == nil {
 		t.Fatal("an image over 10 MiB must fail")
 	}
-	if a, _ := nativeAttachment(contract.TurnFile{Path: "a.png"}, &process{}); a.path != "" {
+	if a, _ := nativeAttachment(contract.TurnFile{Path: "a.png"}, &process{}, maxTotalBytes); a.path != "" {
 		t.Fatal("no image capability: path only")
 	}
 	files["a.png"] = make([]byte, maxImageBytes+1)

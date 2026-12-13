@@ -62,15 +62,17 @@ func (h *Harness) promptBlocks(t *turn, inputs []contract.TurnInput, p *process,
 		paths = append(paths, h.cfg.ProjectFiles...)
 	}
 	var attachments []attachment
+	remaining := int64(maxTotalBytes)
 	for _, input := range inputs {
 		for _, file := range input.Files {
-			a, err := nativeAttachment(file, p)
+			a, err := nativeAttachment(file, p, remaining)
 			if err != nil {
 				return nil, nil, nil, false, err
 			}
 			if a.path != "" {
 				paths = append(paths, file.Path)
 				attachments = append(attachments, a)
+				remaining -= file.Bytes
 			}
 		}
 	}
