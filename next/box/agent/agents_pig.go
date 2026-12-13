@@ -88,9 +88,17 @@ func openAgent(ctx context.Context, box agentBox, models ModelsConfig, turn cont
 		if slices.Equal(turn.Tools, contract.AgentReadOnlyTools) {
 			c.MCPDir = box.ReadMCP
 		}
-		if c.MCPDir != "" {
-			c.Tools = append(c.Tools, "tool_search")
-		}
+	}
+	return openAgentSession(ctx, c, turn, toolCall, func(ctx context.Context, _ string, text string, paths []string) error {
+		return post(ctx, turn.ID, text, paths)
+	})
+}
+
+type sendAgentPost func(context.Context, string, string, []string) error
+
+func openAgentSession(ctx context.Context, c pig.Config, turn contract.AgentTurn, toolCall func(), post sendAgentPost) (agentSession, error) {
+	if c.MCPDir != "" {
+		c.Tools = append(c.Tools, "tool_search")
 	}
 	if len(turn.Schema) > 0 {
 		schema, err := compileSchema(turn.Schema)
@@ -105,7 +113,7 @@ func openAgent(ctx context.Context, box agentBox, models ModelsConfig, turn cont
 	if turn.Post {
 		worker = &postingAgent{next: make(chan struct{})}
 		c.Extensions = append(c.Extensions, extension.NamedInlineExtension{Name: "agent-post", Factory: func(api extension.API) error {
-			api.RegisterTool(worker.postTool(ctx, func(ctx context.Context, text string, paths []string) error { return post(ctx, turn.ID, text, paths) }))
+			api.RegisterTool(worker.postTool(ctx, post))
 			return nil
 		}})
 		c.Tools = append(c.Tools, "post")
@@ -113,6 +121,11 @@ func openAgent(ctx context.Context, box agentBox, models ModelsConfig, turn cont
 	session, err := pig.Open(ctx, c)
 	if err != nil {
 		return nil, err
+	}
+	if c.SkipBuiltinTools {
+		if err := session.SetPromptSections(ctx, []contract.ContextSection{{Key: "cwd", Text: turn.Dir}}); err != nil {
+			return nil, errors.Join(err, session.Close())
+		}
 	}
 	session.Activity = func(_ contract.TurnID, kind contract.ActivityKind, _ string) {
 		if kind == contract.ActivityTool {
@@ -145,14 +158,14 @@ func (a *postingAgent) Steer(ctx context.Context, input contract.TurnInput) erro
 }
 
 // postTool is an agent's post tool: text and files, to its parent only, so it has no recipient.
-func (a *postingAgent) postTool(turn context.Context, send func(ctx context.Context, text string, paths []string) error) extension.ToolDefinition {
+func (a *postingAgent) postTool(turn context.Context, send sendAgentPost) extension.ToolDefinition {
 	return extension.ToolDefinition{
 		Name:          "post",
 		Label:         "post",
 		Description:   "Wake your parent with text and optional individual file paths. Your final answer goes to the script. If blocked on a decision, call post alone with waitForSteer: true to wait up to two minutes for the next steer, including a broadcast. Otherwise post returns immediately.",
 		PromptSnippet: "Post to your parent",
 		Parameters:    json.RawMessage(`{"type":"object","properties":{"text":{"type":"string"},"paths":{"type":"array","items":{"type":"string"}},"waitForSteer":{"type":"boolean"}},"required":["text"],"additionalProperties":false}`),
-		Execute: func(ctx context.Context, _ string, args json.RawMessage, _ extension.AgentToolUpdateCallback) (extension.AgentToolResult, error) {
+		Execute: func(ctx context.Context, call string, args json.RawMessage, _ extension.AgentToolUpdateCallback) (extension.AgentToolResult, error) {
 			var input struct {
 				Text         string   `json:"text"`
 				Paths        []string `json:"paths"`
@@ -172,7 +185,7 @@ func (a *postingAgent) postTool(turn context.Context, send func(ctx context.Cont
 				a.mu.Unlock()
 				input.Text = "Waiting up to two minutes for a steer.\n\n" + input.Text
 			}
-			if err := send(ctx, input.Text, input.Paths); err != nil {
+			if err := send(ctx, call, input.Text, input.Paths); err != nil {
 				return extension.AgentToolResult{}, err
 			}
 			result := "Posted."

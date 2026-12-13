@@ -225,7 +225,7 @@ func TestWorkerPostWaitIsBounded(t *testing.T) {
 		}
 		turn, stop := context.WithCancel(t.Context())
 		defer stop()
-		tool := worker.postTool(turn, func(context.Context, string, []string) error { return nil })
+		tool := worker.postTool(turn, func(context.Context, string, string, []string) error { return nil })
 		args := json.RawMessage(`{"text":"Need a decision","waitForSteer":true}`)
 		start := time.Now()
 		result, err := tool.Execute(t.Context(), "ask", args, nil)

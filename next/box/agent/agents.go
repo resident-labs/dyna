@@ -134,6 +134,7 @@ func (a *Agents) Files() []string {
 // agentRunning is one turn the box runs. Its session is set once it is open; steers sent before that wait in pending and are
 // added to the prompt.
 type agentRunning struct {
+	mu       sync.Mutex    // session and pending, including the opening interval
 	ready    chan struct{} // closed when the engine accepts controls
 	steer    chan struct{} // wake the sole control sender
 	remote   bool          // engine already recorded the result
@@ -240,6 +241,13 @@ func (a *Agents) Steer(ctx context.Context, id contract.AgentID, text string) bo
 		a.mu.Unlock()
 		return false
 	}
+	a.mu.Unlock()
+	running.addInput(ctx, text)
+	return true
+}
+
+func (running *agentRunning) addInput(ctx context.Context, text string) {
+	running.mu.Lock()
 	session := running.session
 	if session == nil {
 		running.pending = append(running.pending, text)
@@ -248,13 +256,12 @@ func (a *Agents) Steer(ctx context.Context, id contract.AgentID, text string) bo
 		default:
 		}
 	}
-	a.mu.Unlock()
+	running.mu.Unlock()
 	if session != nil {
 		if err := session.Steer(ctx, contract.TurnInput{Delivery: running.turn.Delivery, Text: text}); err != nil {
-			log.Printf("agent %s: steer: %v", id, err)
+			log.Printf("agent %s: steer: %v", running.turn.ID, err)
 		}
 	}
-	return true
 }
 
 // SlotFree says a workflow agent of the profile would start now, with no wait for a slot of the box or of the profile.
@@ -376,6 +383,14 @@ func (a *Agents) run(ctx context.Context, running *agentRunning, started func() 
 	if err := a.config.Engine.AgentStarted(ctx, contract.AgentStartedRequest{ID: turn.ID, Transcript: path, Offset: offset}); err != nil {
 		log.Printf("agent %s started: %v", turn.ID, err) // only the live view needs it
 	}
+	return running.play(ctx, session, turn, schema, &calls, ended.Fresh, &abandoned)
+}
+
+// play is the model-facing half of an agent turn, shared by the legacy box
+// and the private runtime. It owns the tool cap, steers, schema and abort;
+// the caller owns dispatch, durable transcript sync and native shutdown.
+func (running *agentRunning) play(ctx context.Context, session agentSession, turn contract.AgentTurn, schema *jsonschema.Schema, calls *atomic.Int32, fresh bool, abandoned *atomic.Bool) contract.AgentEndedRequest {
+	ended := contract.AgentEndedRequest{ID: turn.ID, Outcome: contract.TurnFailed, Fresh: fresh}
 	// Only the advisor has the cap on tool calls.
 	var told atomic.Int32 // the call count when the agent was told to answer, or 0
 	var capped atomic.Bool
@@ -400,12 +415,12 @@ func (a *Agents) run(ctx context.Context, running *agentRunning, started func() 
 		prompt = turn.Conversation.Recovery + "\n\n" + prompt
 	}
 	// From here a steer reaches the session; one sent while the turn waited for its slots goes after the prompt.
-	a.mu.Lock()
+	running.mu.Lock()
 	for _, text := range running.pending {
 		prompt += "\n\nYour parent adds: " + text
 	}
 	running.pending, running.session = nil, session
-	a.mu.Unlock()
+	running.mu.Unlock()
 	// Each turn runs on a context a stop cannot cancel: a cancelled one would return the turn before Abort has settled the message
 	// it was streaming, and the text so far would be lost. A stop aborts instead, and the turn settles with that text.
 	start := func(text string) (contract.TurnEnded, error) {
