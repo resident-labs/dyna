@@ -170,6 +170,9 @@ func (devService) AccountsConnectCallback(context.Context, contract.Principal, c
 func (devService) AccountsSetKey(context.Context, contract.Principal, contract.AccountsSetKeyRequest) (contract.AccountsSetKeyResponse, *contract.Error) {
 	return contract.AccountsSetKeyResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "accounts unavailable in webdev"}
 }
+func (devService) AccountsActivate(context.Context, contract.Principal, contract.AccountsActivateRequest) (contract.AccountsActivateResponse, *contract.Error) {
+	return contract.AccountsActivateResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "accounts unavailable in webdev"}
+}
 func (devService) AccountsSetLimits(context.Context, contract.Principal, contract.AccountsSetLimitsRequest) (contract.AccountsSetLimitsResponse, *contract.Error) {
 	return contract.AccountsSetLimitsResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "accounts unavailable in webdev"}
 }
@@ -501,7 +504,8 @@ func (devService) ComputerStart(context.Context, contract.Principal, contract.Co
 
 type profiles struct{ empty bool }
 
-func (p profiles) TextOnlyModels() []contract.TextOnlyModel { return nil }
+func (p profiles) TextOnlyModels() []contract.TextOnlyModel      { return nil }
+func (p profiles) ModelProvider(string) contract.AccountProvider { return "" }
 
 func (p profiles) List() []contract.Profile {
 	// Invented models, so the session profile menu has choices. Model still runs every profile on the fake harness.

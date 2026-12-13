@@ -35,7 +35,7 @@ func (s *AccountActions) accountsForProfile(ctx context.Context, room contract.R
 	if err != nil {
 		return sessionAccounts{}, err
 	}
-	credentials, err := s.connections.Credentials(ctx)
+	credentials, err := s.credentials(ctx)
 	if err != nil {
 		return sessionAccounts{}, err
 	}
@@ -56,7 +56,7 @@ func (a sessionAccounts) serves(binding private.AccountBinding) bool {
 
 func (s *AccountActions) signedIn(credential model.Credential) bool {
 	state := credential.State
-	if state == model.CredentialUnknown {
+	if state == model.CredentialUnknown && s.quotas != nil {
 		state = s.quotas.ObservedState(credential.Index)
 	}
 	return state == model.CredentialConnected || state == model.CredentialUnknown

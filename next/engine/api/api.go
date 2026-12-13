@@ -347,6 +347,7 @@ func (a *API) handler(c Caller) http.Handler {
 	call(mux, contract.MethodProfileRemove, c, a.service.ProfileRemove)
 	call(mux, contract.MethodAccountsList, c, a.service.AccountsList)
 	call(mux, contract.MethodAccountsSetLimits, c, a.service.AccountsSetLimits)
+	call(mux, contract.MethodAccountsActivate, c, a.service.AccountsActivate)
 	call(mux, contract.MethodAccountsRemove, c, a.service.AccountsRemove)
 	call(mux, contract.MethodAccountsRename, c, a.service.AccountsRename)
 	call(mux, contract.MethodAccountsResume, c, a.service.AccountsResume)

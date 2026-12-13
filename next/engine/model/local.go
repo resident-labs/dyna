@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/resident-labs/dyna/contract"
-	"github.com/resident-labs/dyna/contract/private"
 )
 
 // localRoutes adds what Claude Code and Codex ask for besides a model call.
@@ -20,16 +19,15 @@ var localRoutes = map[string]string{
 	"/model/v1/models":                http.MethodGet,
 }
 
-// LocalStore gives the route the key and accounts as they are now, so a reset or a new account applies to the next request.
+// LocalStore gives the route the key as it is now, so a reset applies to the next request.
 type LocalStore interface {
 	LocalProxyKey(context.Context) (string, error)
-	Accounts(context.Context) ([]private.AccountBinding, error)
 }
 
-// Local returns the route for the owner's own harnesses. It takes any model and every
-// account, because the owner holds no profile or room, and the proxy refuses a model no
-// account serves. It is the box route's policy with one fixed affinity and no pin.
-func (p *Proxy) Local(st LocalStore) http.Handler {
+// Local returns the route for the owner's own harnesses. It takes any model, because the owner holds no profile or room,
+// and the proxy refuses a model no account serves. policy is the engine's, with no room and no pin: every serving account
+// of a provider not governed yet, and of a governed provider only its active one.
+func (p *Proxy) Local(st LocalStore, policy Policy) http.Handler {
 	anyModel := func(string) bool { return true }
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		key, err := st.LocalProxyKey(r.Context())
@@ -41,20 +39,7 @@ func (p *Proxy) Local(st LocalStore) http.Handler {
 			refuse(w, http.StatusUnauthorized, "invalid_key", "The proxy key is not valid. Run dyna proxy env for the current one.")
 			return
 		}
-		accounts, err := st.Accounts(r.Context())
-		if err != nil {
-			refuse(w, http.StatusServiceUnavailable, "unavailable", "Accounts could not be read.")
-			return
-		}
-		if len(accounts) == 0 {
-			refuse(w, http.StatusServiceUnavailable, "no_account", "No account is connected to Dyna.")
-			return
-		}
-		ids := make([]string, len(accounts))
-		for i, account := range accounts {
-			ids[i] = account.ProxyID
-		}
-		serve(p.client, p.clientKey, contract.LocalClient, localRoutes, anyModel, ids, "", nil, nil).ServeHTTP(w, r)
+		serve(p.client, p.clientKey, contract.LocalClient, localRoutes, anyModel, policy, nil).ServeHTTP(w, r)
 	})
 }
 
