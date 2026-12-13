@@ -145,20 +145,21 @@ function* sessions(room) {
     after = page.next;
   } while (after);
 }
+// Match store.Held.RunsInBox: a child survives an update, but work running
+// in the box defers its stop. The last turn's shellJobs count can be stale.
+function runsInBox(session) {
+  const { items } = call("session.responsibilities", { session });
+  return items.some(item => item.group === "needs_box" && item.kind !== "child");
+}
 function select(rooms) {
-  let fallback;
   for (const room of rooms) {
     // WakeStopped leaves a paused room's boxes asleep even with a refresh wake pending.
     if (room.paused || room.deleting) continue;
     for (const { session: s, seq } of sessions(room.id)) {
       if (!s.box || s.boxState !== "ready" || s.turn || s.computer !== "stopped" || skip.includes(s.id)) continue;
-      const candidate = { room: room.id, session: s.id, box: s.box, seq };
-      // shellJobs counts jobs left running at the last turn's end and may be stale.
-      if (!s.shellJobs) return candidate;
-      fallback ??= candidate;
+      if (!runsInBox(s.id)) return { room: room.id, session: s.id, box: s.box, seq };
     }
   }
-  return fallback;
 }
 // A persisted ready transition after selection plus current ready proves completion.
 // An unmarked target may instead finish its stale-stop without a wake: its persisted
@@ -194,14 +195,14 @@ for (;;) {
     }
   }
   const room = target && rooms.find(r => r.id === target.room);
-  // A new turn can defer the refresh. Keep watching until another candidate is
-  // available, but never abandon a refresh in flight just because its wake started a turn.
-  if (!target || room?.paused || (!target.changed && room?.working?.includes(target.session))) {
+  // New work can defer the stop. Once the box has begun transitioning,
+  // keep watching it even if the wake starts work.
+  if (!target || room?.paused || (!target.changed && runsInBox(target.session))) {
     const candidate = select(rooms);
     if (candidate) {
       if (target) {
         journal();
-        console.log(`Box lifecycle smoke replacing ${target.box}: ${room.paused ? "room paused" : "turn started"}`);
+        console.log(`Box lifecycle smoke replacing ${target.box}: ${room?.paused ? "room paused" : "work started"}`);
       }
       target = candidate;
       skip.push(target.session);
