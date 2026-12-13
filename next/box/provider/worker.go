@@ -16,6 +16,10 @@ const ParkedExit = 78
 
 var ErrParked = errors.New("provider worker parked")
 
+// ErrStateLost is a clean terminal refusal: the adapter could not reopen the
+// exact state and knows no child remains. A joined shutdown error is not clean.
+var ErrStateLost = errors.New("provider conversation state lost")
+
 type workerKey struct{}
 type lifecycle struct {
 	resume bool

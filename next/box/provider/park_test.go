@@ -107,7 +107,10 @@ exit 78
 		t.Fatal(err)
 	}
 	m := manager{ctx: ctx, binary: binary, slots: make(chan struct{}, 2), workers: make(map[string]*worker)}
-	path := m.attach("first")
+	if m.attach("late", true) != ConversationLost || m.attach("late", false) != ConversationLost {
+		t.Fatal("strict reconnect allowed an unproven worker")
+	}
+	path := m.attach("first", false)
 	w := m.workers["first"]
 	if w == nil {
 		t.Fatal("no worker")
@@ -116,7 +119,7 @@ exit 78
 	if !w.parked || !w.clean {
 		t.Fatal("clean parking failed")
 	}
-	if got := m.attach("first"); got != path {
+	if got := m.attach("first", true); got != path {
 		t.Fatalf("wrong home %q != %q", got, path)
 	}
 	resumed := m.workers["first"]
@@ -133,10 +136,10 @@ exit 78
 		t.Fatal("removed unexpired parked state")
 	}
 	m.expire(time.Now().Add(25 * time.Hour))
-	if m.workers["first"] != nil || m.attach("first") != ConversationLost {
+	if m.workers["first"] != nil || m.attach("first", true) != ConversationLost {
 		t.Fatal("reopened expired generation")
 	}
-	if !m.retire("first") || m.attach("first") != ConversationLost {
+	if !m.retire("first") || m.attach("first", true) != ConversationLost {
 		t.Fatal("retired state reopened")
 	}
 	if _, err := os.Stat(w.home); !os.IsNotExist(err) {

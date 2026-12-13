@@ -28,6 +28,7 @@ import (
 )
 
 var (
+	ErrDisconnected          = errors.New("provider link disconnected")
 	ErrRuntimeLost           = errors.New("provider runtime identity lost: hold for a new activation")
 	ErrConversationLost      = errors.New("provider conversation lost: reconcile before a fresh generation")
 	ErrRetirementUnconfirmed = errors.New("provider conversation retirement unconfirmed")
@@ -258,12 +259,22 @@ func (s *Supervisor) Retire(ctx context.Context, a private.Activation, session c
 // receive requests on it; the worker cannot name an engine principal or a box.
 // No request is retried here, including one interrupted during an engine deploy.
 func (s *Supervisor) Serve(ctx context.Context, a private.Activation, session contract.SessionID, generation string, handler http.Handler) error {
+	return s.serve(ctx, a, session, generation, handler, "attach")
+}
+
+// Resume attaches only to a known live or cleanly parked worker. Use it for
+// reconnects and after engine restart whenever first creation isn't certain.
+func (s *Supervisor) Resume(ctx context.Context, a private.Activation, session contract.SessionID, generation string, handler http.Handler) error {
+	return s.serve(ctx, a, session, generation, handler, "resume")
+}
+
+func (s *Supervisor) serve(ctx context.Context, a private.Activation, session contract.SessionID, generation string, handler http.Handler, op string) error {
 	if handler == nil {
 		return errors.New("missing runtime handler")
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	cmd, err := s.link(ctx, a, session, generation, "attach")
+	cmd, err := s.link(ctx, a, session, generation, op)
 	if err != nil {
 		return err
 	}
@@ -291,7 +302,10 @@ func (s *Supervisor) Serve(ctx context.Context, a private.Activation, session co
 	conn.SetReadDeadline(time.Now().Add(30 * time.Second))
 	var status [1]byte
 	if _, err := io.ReadFull(conn, status[:]); err != nil {
-		return errors.New("provider link interrupted")
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return ErrDisconnected
 	}
 	switch string(status[:]) {
 	case provider.LinkReady:
@@ -311,5 +325,5 @@ func (s *Supervisor) Serve(ctx context.Context, a private.Activation, session co
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	return errors.New("provider link disconnected")
+	return ErrDisconnected
 }

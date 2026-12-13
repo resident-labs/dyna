@@ -42,11 +42,15 @@ func Smoke(ctx context.Context, out io.Writer) (result error) {
 		return err
 	}
 	fmt.Fprintf(out, "Provider ready in %s\n", time.Since(start))
-	attach := func(gen string) (string, error) {
+	attach := func(gen string, resume bool) (string, error) {
 		work, stop := context.WithCancel(ctx)
 		defer stop()
 		identity := make(chan string, 1)
-		err := s.Serve(work, a, "session", gen, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		serve := s.Serve
+		if resume {
+			serve = s.Resume
+		}
+		err := serve(work, a, "session", gen, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			id, err := io.ReadAll(io.LimitReader(r.Body, 128))
 			if err != nil || len(id) == 0 || r.ProtoMajor != 2 || r.URL.Path != "/fixture" {
 				http.Error(w, "invalid probe", http.StatusBadRequest)
@@ -66,13 +70,13 @@ func Smoke(ctx context.Context, out io.Writer) (result error) {
 		}
 	}
 	start = time.Now()
-	first, err := attach("first")
+	first, err := attach("first", false)
 	if err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "Cold worker in %s\n", time.Since(start))
 	start = time.Now()
-	again, err := attach("first")
+	again, err := attach("first", true)
 	if err != nil {
 		return err
 	}
@@ -83,10 +87,10 @@ func Smoke(ctx context.Context, out io.Writer) (result error) {
 	if err := s.Retire(ctx, a, "session", "first"); err != nil {
 		return err
 	}
-	if err := s.Serve(ctx, a, "session", "first", http.NotFoundHandler()); !errors.Is(err, ErrConversationLost) {
+	if err := s.Resume(ctx, a, "session", "first", http.NotFoundHandler()); !errors.Is(err, ErrConversationLost) {
 		return fmt.Errorf("unexpected retired worker result: %v", err)
 	}
-	second, err := attach("second")
+	second, err := attach("second", false)
 	if err != nil {
 		return err
 	}

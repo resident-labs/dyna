@@ -161,8 +161,8 @@ func supervise(ctx context.Context, socket, binary string, smoke bool) error {
 				return
 			}
 			switch req.Operation {
-			case "attach":
-				if response := m.attach(req.Key); response != "" {
+			case "attach", "resume":
+				if response := m.attach(req.Key, req.Operation == "resume"); response != "" {
 					json.NewEncoder(c).Encode(response)
 				}
 			case "retire":
@@ -174,7 +174,7 @@ func supervise(ctx context.Context, socket, binary string, smoke bool) error {
 	}
 }
 
-func (m *manager) attach(key string) string {
+func (m *manager) attach(key string, strict bool) string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var home string
@@ -200,6 +200,11 @@ func (m *manager) attach(key string) string {
 		default:
 			return filepath.Join(w.home, "link")
 		}
+	} else if strict {
+		// A reconnect cannot create an unproven worker, even if a delayed
+		// initial attach reaches the manager after this request.
+		m.workers[key] = nil
+		return ConversationLost
 	}
 	select {
 	case m.slots <- struct{}{}:
@@ -349,7 +354,7 @@ func Link(ctx context.Context, args []string, in io.Reader, out io.Writer) error
 	switch {
 	case len(args) == 1 && args[0] == "probe":
 		req.Operation = "probe"
-	case len(args) == 3 && (args[0] == "retire" || args[0] == "attach"):
+	case len(args) == 3 && (args[0] == "retire" || args[0] == "attach" || args[0] == "resume"):
 		req = request{args[0], args[1], args[2]}
 	default:
 		return errors.New("invalid provider link request")

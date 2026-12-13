@@ -43,7 +43,10 @@ func addProviderCommands(root *cobra.Command, worker func(context.Context, *http
 		ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
 		err := provider.Worker(ctx, run)
-		if errors.Is(err, provider.ErrParked) {
+		if err == provider.ErrStateLost {
+			return nil
+		}
+		if err == provider.ErrParked {
 			return commandExit(provider.ParkedExit)
 		}
 		return err

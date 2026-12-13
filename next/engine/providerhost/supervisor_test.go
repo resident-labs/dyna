@@ -378,7 +378,7 @@ func TestSmokeUsesNoVendorOrWorkspaceAndVerifiesRemoval(t *testing.T) {
 		t.Fatal(err)
 	}
 	commands := logCalls(t)
-	if !strings.Contains(commands, "provider-runtime smoke") || strings.Contains(commands, "agy") || strings.Count(commands, "--volume") != 1 || !strings.Contains(report.String(), "Same worker reconnected") || !strings.Contains(commands, "rm --force") {
+	if !strings.Contains(commands, "provider-runtime smoke") || strings.Contains(commands, "agy") || strings.Count(commands, "--volume") != 1 || !strings.Contains(report.String(), "Same worker reconnected") || strings.Count(commands, "provider-link resume") != 2 || !strings.Contains(commands, "rm --force") {
 		t.Fatalf("unexpected probe: %s", commands)
 	}
 	if err := os.WriteFile(filepath.Join(os.Getenv("FAKE_PODMAN"), "stuck"), nil, 0600); err != nil {
