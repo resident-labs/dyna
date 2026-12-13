@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -125,6 +126,11 @@ func conversationAPI(t *testing.T) (*API, *conversationService, *conversationEng
 	return a, service, engine
 }
 
+// keep is the lost callback of a stream that must lose nothing.
+func keep(t *testing.T) func(contract.BoxMessage, error) {
+	return func(m contract.BoxMessage, err error) { t.Errorf("lost %+v: %v", m, err) }
+}
+
 func send(h http.Handler, method, path string, header map[string]string, body string) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(method, path, strings.NewReader(body))
@@ -137,7 +143,7 @@ func send(h http.Handler, method, path string, header map[string]string, body st
 
 func TestConversationServesOnlyItsRoutes(t *testing.T) {
 	a, _, engine := conversationAPI(t)
-	h := a.Conversation(testConversation, make(chan contract.BoxMessage))
+	h := a.Conversation(testConversation, make(chan contract.BoxMessage), keep(t))
 	// A box's and an owner's routes are not a runtime's: none reaches the service (which would panic) or the binding check.
 	for _, path := range []string{"/v1/box.hello", "/v1/box.compacted", "/v1/transcript.fetch", "/v1/transcript.read", "/v1/post", "/v1/goal.set", "/v1/session.start", "/v1/shell.output", "/v1/shell.job.ended", "/v1/op.submit", "/v1/hostexec.run", "/v1/agent.started", "/v1/workflow.run", "/v1/files", "/git/info/refs", contract.GitHubReadPath, "/v1/browser/sync"} {
 		if w := send(h, "POST", path, nil, `{}`); w.Code != http.StatusNotFound {
@@ -165,20 +171,23 @@ func TestConversationNeedsACompleteBinding(t *testing.T) {
 		"path":          {Session: "session-a", Room: "room-a", Generation: "a/gen", Workspace: "ws-1", Activation: testConversation.Activation},
 		"parent":        {Session: "session-a", Room: "room-a", Generation: "..", Workspace: "ws-1", Activation: testConversation.Activation},
 	} {
-		h := a.Conversation(c, make(chan contract.BoxMessage))
+		h := a.Conversation(c, make(chan contract.BoxMessage), keep(t))
 		if w := send(h, "GET", contract.RuntimeHelloPath, nil, ""); w.Code != http.StatusServiceUnavailable {
 			t.Errorf("%s: %d", name, w.Code)
 		}
 	}
+	if w := send(a.Conversation(testConversation, nil, nil), "GET", contract.RuntimeHelloPath, nil, ""); w.Code != http.StatusServiceUnavailable {
+		t.Errorf("without a lost callback: %d", w.Code)
+	}
 	unbound := New(&conversationService{}, nil)
-	if w := send(unbound.Conversation(testConversation, nil), "GET", contract.RuntimeHelloPath, nil, ""); w.Code != http.StatusServiceUnavailable {
+	if w := send(unbound.Conversation(testConversation, nil, keep(t)), "GET", contract.RuntimeHelloPath, nil, ""); w.Code != http.StatusServiceUnavailable {
 		t.Errorf("without an engine: %d", w.Code)
 	}
 }
 
 func TestConversationHello(t *testing.T) {
 	a, _, engine := conversationAPI(t)
-	h := a.Conversation(testConversation, make(chan contract.BoxMessage))
+	h := a.Conversation(testConversation, make(chan contract.BoxMessage), keep(t))
 	w := send(h, "GET", contract.RuntimeHelloPath, nil, "")
 	var hello contract.RuntimeHello
 	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &hello) != nil || hello.Session != "session-a" || hello.Generation != "gen-1" {
@@ -192,7 +201,7 @@ func TestConversationHello(t *testing.T) {
 
 func TestConversationCallsArePinnedToTheBinding(t *testing.T) {
 	a, service, engine := conversationAPI(t)
-	h := a.Conversation(testConversation, make(chan contract.BoxMessage))
+	h := a.Conversation(testConversation, make(chan contract.BoxMessage), keep(t))
 	for _, tc := range []struct {
 		path, body string
 		header     map[string]string
@@ -229,7 +238,7 @@ func TestConversationCallsArePinnedToTheBinding(t *testing.T) {
 
 func TestConversationRefusesStaleAndForeignCalls(t *testing.T) {
 	a, service, engine := conversationAPI(t)
-	h := a.Conversation(testConversation, make(chan contract.BoxMessage))
+	h := a.Conversation(testConversation, make(chan contract.BoxMessage), keep(t))
 	// Another turn than the live one never reaches the engine's handlers.
 	for _, tc := range []struct {
 		path, body string
@@ -291,7 +300,7 @@ func TestConversationRefusesStaleAndForeignCalls(t *testing.T) {
 
 func TestConversationTranscriptStaysInItsGeneration(t *testing.T) {
 	a, service, _ := conversationAPI(t)
-	h := a.Conversation(testConversation, make(chan contract.BoxMessage))
+	h := a.Conversation(testConversation, make(chan contract.BoxMessage), keep(t))
 	if w := send(h, "POST", "/v1/transcript.append", nil, `{"path":"main/a.jsonl","offset":0,"bytes":"eA=="}`); w.Code != http.StatusOK {
 		t.Fatalf("append: %d %s", w.Code, w.Body)
 	}
@@ -317,7 +326,7 @@ func TestConversationModelCallsNameTheirTurnOrHandoff(t *testing.T) {
 			routed, headers = append(routed, pin), append(headers, r.Header.Clone())
 		})
 	})
-	h := a.Conversation(testConversation, make(chan contract.BoxMessage))
+	h := a.Conversation(testConversation, make(chan contract.BoxMessage), keep(t))
 	for _, header := range []map[string]string{nil, {contract.TurnHeader: "turn-1", contract.HandoffHeader: "ask-1"}} {
 		if w := send(h, "POST", "/model/v1/messages", header, `{}`); w.Code != http.StatusBadRequest {
 			t.Fatalf("%v: %d", header, w.Code)
@@ -359,7 +368,7 @@ func TestConversationComputeCallsArePinnedToTheTurn(t *testing.T) {
 			routed = append(routed, r.URL.Path+" "+string(turn)+" "+c.Workspace)
 		})
 	})
-	h := a.Conversation(testConversation, make(chan contract.BoxMessage))
+	h := a.Conversation(testConversation, make(chan contract.BoxMessage), keep(t))
 	for _, path := range conversationComputePaths {
 		if w := send(h, "POST", path, nil, `{}`); w.Code != http.StatusBadRequest {
 			t.Fatalf("%s without a turn: %d", path, w.Code)
@@ -378,7 +387,7 @@ func TestConversationComputeCallsArePinnedToTheTurn(t *testing.T) {
 
 func TestConversationGitHubToolCallsNeedTheTurn(t *testing.T) {
 	a, service, engine := conversationAPI(t)
-	h := a.Conversation(testConversation, make(chan contract.BoxMessage))
+	h := a.Conversation(testConversation, make(chan contract.BoxMessage), keep(t))
 	turn := map[string]string{contract.TurnHeader: "turn-1"}
 	// Starting a session and listing tools need only the live conversation.
 	for _, body := range []string{`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`, `{"jsonrpc":"2.0","method":"notifications/initialized"}`, `[{"jsonrpc":"2.0","id":2,"method":"tools/list"},{"jsonrpc":"2.0","id":3,"method":"ping"}]`} {
@@ -428,7 +437,7 @@ func TestConversationHasNoAgyExitYet(t *testing.T) {
 	a, _, engine := conversationAPI(t)
 	agy := testConversation
 	agy.Activation.Provider = contract.ProviderAgy
-	if w := send(a.Conversation(agy, nil), "POST", contract.AgyExitPath+"oauth2.googleapis.com:443", nil, ""); w.Code != http.StatusNotFound {
+	if w := send(a.Conversation(agy, nil, keep(t)), "POST", contract.AgyExitPath+"oauth2.googleapis.com:443", nil, ""); w.Code != http.StatusNotFound {
 		t.Fatalf("agy exit: %d %s", w.Code, w.Body)
 	}
 	if len(engine.pins) != 0 {
@@ -439,7 +448,7 @@ func TestConversationHasNoAgyExitYet(t *testing.T) {
 func TestConversationChannelHasOneReader(t *testing.T) {
 	a, _, engine := conversationAPI(t)
 	messages := make(chan contract.BoxMessage, 1)
-	server := httptest.NewServer(a.Conversation(testConversation, messages))
+	server := httptest.NewServer(a.Conversation(testConversation, messages, keep(t)))
 	defer server.Close()
 	first, err := http.Get(server.URL + "/v1/box/channel")
 	if err != nil {
@@ -479,7 +488,7 @@ func TestConversationOfAnAgentIsServedNothingYet(t *testing.T) {
 	a, _, engine := conversationAPI(t)
 	agent := testConversation
 	agent.Agent = "advisor"
-	h := a.Conversation(agent, make(chan contract.BoxMessage))
+	h := a.Conversation(agent, make(chan contract.BoxMessage), keep(t))
 	for _, tc := range []struct{ method, path string }{{"GET", contract.RuntimeHelloPath}, {"GET", "/v1/box/channel"}, {"POST", "/v1/turn.activity"}, {"POST", "/model/v1/messages"}, {"POST", "/github/"}, {"POST", "/v1/tool.call"}} {
 		if w := send(h, tc.method, tc.path, map[string]string{contract.TurnHeader: "turn-1"}, `{}`); w.Code != http.StatusForbidden {
 			t.Fatalf("%s %s: %d %s", tc.method, tc.path, w.Code, w.Body)
@@ -500,7 +509,7 @@ func TestConversationRoomMCPIsGrantedAndPinned(t *testing.T) {
 			routed = append(routed, server+" "+string(turn)+" "+string(body))
 		})
 	})
-	h := a.Conversation(testConversation, make(chan contract.BoxMessage))
+	h := a.Conversation(testConversation, make(chan contract.BoxMessage), keep(t))
 	list := `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`
 	call := `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"issues"}}`
 	turn := map[string]string{contract.TurnHeader: "turn-1"}
@@ -535,5 +544,33 @@ func TestConversationRoomMCPIsGrantedAndPinned(t *testing.T) {
 	engine.stale = true
 	if w := send(h, "POST", "/v1/mcp/linear/", nil, list); w.Code != http.StatusConflict {
 		t.Fatalf("stale list: %d", w.Code)
+	}
+}
+
+// brokenWriter is a runtime's channel whose link has gone: every write after the header fails.
+type brokenWriter struct{ *httptest.ResponseRecorder }
+
+func (brokenWriter) Write([]byte) (int, error) { return 0, errors.New("stream reset") }
+
+func TestConversationHandsBackAMessageItCouldNotWrite(t *testing.T) {
+	a, _, _ := conversationAPI(t)
+	messages := make(chan contract.BoxMessage, 1)
+	messages <- contract.BoxMessage{Body: contract.TurnStop{Reason: "stop"}}
+	var lost []contract.BoxMessage
+	h := a.Conversation(testConversation, messages, func(m contract.BoxMessage, err error) {
+		if err == nil {
+			t.Error("lost without an error")
+		}
+		lost = append(lost, m)
+	})
+	h.ServeHTTP(brokenWriter{httptest.NewRecorder()}, httptest.NewRequest("GET", "/v1/box/channel", nil))
+	if len(lost) != 1 || lost[0].Body != (contract.TurnStop{Reason: "stop"}) {
+		t.Fatalf("lost %+v", lost)
+	}
+	// The reader is free again for the next link.
+	messages <- contract.BoxMessage{Body: contract.TurnStop{Reason: "again"}}
+	h.ServeHTTP(brokenWriter{httptest.NewRecorder()}, httptest.NewRequest("GET", "/v1/box/channel", nil))
+	if len(lost) != 2 || lost[1].Body != (contract.TurnStop{Reason: "again"}) {
+		t.Fatalf("lost %+v", lost)
 	}
 }
