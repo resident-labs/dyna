@@ -224,8 +224,16 @@ func TestComputeHelpWakesRootOnce(t *testing.T) {
 	if err := r.s.AddSubscription(r.ctx, sub, r.now); err != nil {
 		t.Fatal(err)
 	}
+	// A sleeping root should wake on the report itself, without waiting for a separate lifecycle pass.
+	if _, err := r.s.writer.Exec("UPDATE boxes SET state='stopped',want='stop' WHERE session='root'"); err != nil {
+		t.Fatal(err)
+	}
 	r.setBoxes(contract.BoxFailed, "private host diagnostics", "worker")
 	r.tick()
+	var wantRoot BoxWant
+	if err := r.s.Read().QueryRow("SELECT want FROM boxes WHERE session='root'").Scan(&wantRoot); err != nil || wantRoot != WantRun {
+		t.Fatalf("sleeping root was not woken: want=%q err=%v", wantRoot, err)
+	}
 	var body []byte
 	if err := r.s.Read().QueryRow(`SELECT e.body FROM events e JOIN deliveries d ON d.seq=e.seq WHERE e.type='session.failed'
 		AND e.from_kind='engine' AND d.surface='engine' AND d.to_id='root' AND d.wake=1 AND d.reply_kind='none'`).Scan(&body); err != nil {
@@ -273,6 +281,8 @@ func TestComputeHelpDefersUntilActionable(t *testing.T) {
 		{"root lost", "UPDATE boxes SET state='lost' WHERE session='root'", "UPDATE boxes SET state='ready' WHERE session='root'"},
 		{"root failed", "UPDATE boxes SET state='failed' WHERE session='root'", "UPDATE boxes SET state='ready' WHERE session='root'"},
 		{"root stopping", "UPDATE boxes SET want='stop' WHERE session='root'", "UPDATE boxes SET want='run' WHERE session='root'"},
+		{"root closed", "UPDATE sessions SET closed_at=10 WHERE id='root'", ""},
+		{"root discarded", "UPDATE boxes SET want='discard',state='stopped' WHERE session='root'", ""},
 		{"worker stopping", "UPDATE boxes SET want='stop' WHERE session='worker'", ""},
 		{"worker discarded", "UPDATE boxes SET want='discard' WHERE session='worker'", ""},
 		{"worker closing", "UPDATE sessions SET state='closing' WHERE id='worker'", ""},

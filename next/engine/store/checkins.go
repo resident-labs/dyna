@@ -35,8 +35,9 @@ const modelRetrying = `(s.model_retry_at>0 OR (EXISTS (SELECT 1 FROM turns WHERE
 // genuine exhaustion/non-model failures settle deferral, and a box failure wins.
 const failureKey = `CASE WHEN b.state IN ('failed','lost') THEN 'box' WHEN s.model_retry_at!=0 OR ` + modelRetrying + ` THEN '' WHEN (SELECT outcome FROM turns WHERE session=s.id AND ended_at IS NOT NULL AND outcome!='stopped' ORDER BY ended_at DESC LIMIT 1)='failed' THEN 'turn' ELSE '' END`
 
-// Explicit host removal also fails dormant boxes. Otherwise a requested stop or close is not a call for help.
-const boxNeedsHelp = `(b.want='run' OR (b.want='stop' AND b.state='failed' AND b.reason='` + HostRemovedReason + `'))`
+// A sleeping root can wake on a report, and explicit host removal also fails dormant boxes.
+// Leave in-flight stops and closes alone.
+const boxCanReport = `(b.want='run' OR (b.want='stop' AND (b.state='stopped' OR (b.state='failed' AND b.reason='` + HostRemovedReason + `'))))`
 
 // failureRooms lists the rooms with a failure nobody has heard of, or a recovery not yet recorded. A box back from a told
 // failure for less than room.FailureSettle has not recovered yet, so it does not bring its room here on every tick.
@@ -45,9 +46,10 @@ func failureRooms(ctx context.Context, q sqlQuery, now time.Time) ([]contract.Ro
 		WHERE s.closed_at IS NULL AND s.state='open' AND s.parent IS NOT NULL AND r.paused_at IS NULL AND r.state='open' AND `+failureKey+`!=COALESCE(c.failure,'')
 		AND NOT (COALESCE(c.failure,'')='box' AND b.updated_at>?)
 		AND (b.state!='lost' OR b.updated_at<=?)
-		AND (b.state NOT IN ('failed','lost') OR (`+boxNeedsHelp+` AND EXISTS (
+		AND (b.state NOT IN ('failed','lost') OR (`+boxCanReport+` AND EXISTS (
 			SELECT 1 FROM sessions root JOIN boxes rb ON rb.session=root.id WHERE root.room=s.room AND root.parent IS NULL
-			AND root.closed_at IS NULL AND root.state='open' AND rb.want='run' AND rb.state NOT IN ('failed','lost'))))
+			AND root.closed_at IS NULL AND root.state='open' AND rb.state NOT IN ('failed','lost')
+			AND (rb.want='run' OR (rb.want='stop' AND rb.state='stopped')))))
 		ORDER BY s.room`, now.Add(-room.FailureSettle).UnixMilli(), now.Add(-room.FailureLostWait).UnixMilli())
 }
 
@@ -64,7 +66,7 @@ const checkinFacts = `SELECT s.id,COALESCE(s.parent,''),s.name,s.state='closing'
 	COALESCE((SELECT MIN(o.created_at) FROM operations o WHERE o.by_kind='session' AND o.by_id=s.id AND o.state='pending'),0),
 	COALESCE(c.silent_turn,''),COALESCE(c.progress,0),COALESCE(c.told,0),COALESCE(c.told_at,0),COALESCE(c.reported_at,0),
 	EXISTS (SELECT 1 FROM deliveries d WHERE d.to_kind='session' AND d.to_id=s.id AND d.seq=c.report_seq AND d.state IN ('pending','taken')),
-	` + failureKey + `,COALESCE(c.failure,''),b.id,COALESCE(b.host,''),NOT ` + boxNeedsHelp + `
+	` + failureKey + `,COALESCE(c.failure,''),b.id,COALESCE(b.host,''),NOT ` + boxCanReport + `
 	FROM sessions s JOIN boxes b ON b.session=s.id
 	LEFT JOIN turns t ON t.id=(SELECT id FROM turns WHERE session=s.id ORDER BY started_at DESC, rowid DESC LIMIT 1)
 	LEFT JOIN checkins c ON c.session=s.id
