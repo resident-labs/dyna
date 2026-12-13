@@ -57,14 +57,20 @@ func TestAgySandboxImage(t *testing.T) {
 				t.Setenv("FAKE_AGY_IMAGE_ERROR", "1")
 			}
 			sandbox := sandboxmcp.New(compute.New(nil).Bind(contract.ToolScope{Dir: dir}), func() contract.TurnID { return "" })
-			srv := httptest.NewServer(sandbox)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("X-Dyna-Conversation") != "scoped" {
+					http.Error(w, "missing conversation scope", http.StatusForbidden)
+					return
+				}
+				sandbox.ServeHTTP(w, r)
+			}))
 			defer srv.Close()
 			ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
 			defer cancel()
 			h, err := agy.Open(ctx, agy.Config{
 				Binary: exe, Dir: dir, GeminiDir: t.TempDir(), SessionDir: t.TempDir(), New: true,
 				Model: contract.ModelChoice{ID: "gemini-3.8-flash"}, CancelTimeout: time.Second,
-				MCPServers: []agy.MCPServer{{Name: "sandbox", URL: srv.URL}},
+				MCPServers: []agy.MCPServer{{Name: "sandbox", URL: srv.URL, Headers: map[string]string{"X-Dyna-Conversation": "scoped"}}},
 			})
 			if err != nil {
 				t.Fatal(err)
