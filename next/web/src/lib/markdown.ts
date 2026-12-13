@@ -1,7 +1,7 @@
 import { Marked, type Token, type TokenizerAndRendererExtension, type Tokens } from "marked";
 import { mentionName, mentionStart } from "./mentions.ts";
 import { sharedURL } from "./shared.ts";
-import { sharedPaths, sharedPathToken } from "./files/links.ts";
+import { sharedLinkPath, sharedPaths, sharedPathToken } from "./files/links.ts";
 
 // A candidate @name passes through parsing and sanitizing as text between two Unicode noncharacters. Parse removes those
 // from the source, so no author can write one. Parsing knows no room and its result is cached by text, so showMentions
@@ -22,11 +22,14 @@ const mention: TokenizerAndRendererExtension = {
 
 // Post images wait for the files view, so each one becomes a link to its web address, labeled with its alt text.
 // An image without a web address keeps its label as plain text. An image inside a link, at any depth, becomes its
-// label, so the link does not nest another link.
+// label, so the link does not nest another link. A link to a file:///box/ URL, which the sanitizer would strip, keeps
+// its path, so showTextLinks can open it as a shared file.
 const markdown = new Marked({
   extensions: [mention, sharedPathToken],
   walkTokens(token) {
-    if (token.type === "link" && token.tokens) token.tokens = labelImages(token.tokens);
+    if (token.type !== "link") return;
+    token.href = token.href.replace(/^file:\/\/(?=\/box\/)/, "");
+    if (token.tokens) token.tokens = labelImages(token.tokens);
   },
   renderer: {
     // Raw HTML shows as the text it is. The sanitizer would drop any tag it does not know, so a placeholder such as
@@ -97,12 +100,22 @@ export function githubReferences(text: string): TextLink[] {
   });
 }
 
-// Link only text nodes after sanitizing, including inline code but never code blocks or existing links.
+// Link only text nodes after sanitizing, including inline code but never code blocks or existing links. A Markdown link
+// to a box path opens as a shared file of this room, as its path written as text would; without a room, or outside
+// the shared folder, it loses its address and reads as text, as does any link the sanitizer stripped.
 export function showTextLinks(html: string, { room, references }: { room?: string; references?: boolean }): string {
   const linkReferences = Boolean(references && /#\d/.test(html));
-  if (!room && !linkReferences) return html;
+  if (!room && !linkReferences && !html.includes('href="/box/')) return html;
   const template = document.createElement("template");
   template.innerHTML = html;
+  for (const link of template.content.querySelectorAll<HTMLAnchorElement>('a[href^="/box/"]')) {
+    const path = sharedLinkPath(link.getAttribute("href")!);
+    if (room === undefined || path === undefined) { link.removeAttribute("href"); continue; }
+    link.href = sharedURL(room, path);
+    link.dataset.sharedPath = path;
+    link.removeAttribute("target");
+    link.removeAttribute("rel");
+  }
   const walker = document.createTreeWalker(template.content, NodeFilter.SHOW_TEXT);
   const nodes: Text[] = [];
   while (walker.nextNode()) nodes.push(walker.currentNode as Text);
