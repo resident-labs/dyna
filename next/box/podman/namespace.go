@@ -286,10 +286,13 @@ fi
 case "$mode" in
  read) printf '%s\n' "$epoch"; exit 0;;
  create) epoch=$((epoch + 1)); printf '%s\n' "$epoch" > "$epoch_file";;
- delete)
+ delete|retain|launch)
  test "$1" = --expect-epoch || exit 251
  expected=$2; shift 2
- test "$epoch" = "$expected" || exit 250;;
+ test "$epoch" = "$expected" || exit 250
+ if test "$mode" != delete; then
+  epoch=$((epoch + 1)); printf '%s\n' "$epoch" > "$epoch_file"
+ fi;;
  use) epoch=$((epoch + 1)); printf '%s\n' "$epoch" > "$epoch_file";;
  *) exit 251;;
 esac
@@ -304,12 +307,12 @@ exit "$status"`
 func (h *Host) namespace(ctx context.Context, id contract.BoxID, mode string, command ...string) ([]byte, error) {
 	args := []string{"bash", "-c", namespaceScript, "dyna-box-namespace", h.dataDir, string(id), mode}
 	run := func(args []string) ([]byte, error) {
-		if mode == "read" || mode == "delete" {
+		if mode == "read" || mode == "delete" || mode == "retain" {
 			return h.executeOver(ctx, h.direct(), nil, args...)
 		}
 		return h.run(ctx, args...)
 	}
-	if mode == "read" || mode == "delete" {
+	if mode == "read" || mode == "delete" || mode == "retain" {
 		// Restoring the mux's forwards can unlink a box socket. Read/delete must
 		// reach the host epoch check without that implicit mutation as well.
 		select {
@@ -341,12 +344,20 @@ func (h *Host) namespace(ctx context.Context, id contract.BoxID, mode string, co
 }
 
 func (h *Host) namespaceDelete(ctx context.Context, id contract.BoxID, args ...string) ([]byte, error) {
+	return h.atEpoch(ctx, id, "delete", args...)
+}
+
+// A launch can be delayed before it takes the host lock, even beyond an
+// engine restart. A retaining stop advances the epoch and invalidates that
+// launch (and outstanding deletes); a later authorized start after an aborted
+// replacement can still read and use the new epoch.
+func (h *Host) atEpoch(ctx context.Context, id contract.BoxID, mode string, args ...string) ([]byte, error) {
 	epoch, err := h.BoxEpoch(ctx, id)
 	if err != nil {
 		return nil, err
 	}
 	command := append([]string{"--expect-epoch", strconv.FormatUint(epoch, 10)}, args...)
-	return h.namespace(ctx, id, "delete", command...)
+	return h.namespace(ctx, id, mode, command...)
 }
 
 // BoxEpoch captures the deletion decision's host epoch, never engine state.
@@ -385,7 +396,7 @@ func (h *Host) CreateBox(ctx context.Context, c box.ContainerSpec, stack *box.St
 		script += "(set -eu\n" + stackCommands(c.Box, c.Slice, stack) + "\n) || exit 253\n"
 	}
 	script += shellCommand(recoverCreateCommand(c.Box, args)...)
-	out, err := h.namespace(ctx, c.Box, "create", "bash", "-c", script, "dyna-create-box", string(c.Box))
+	out, err := h.atEpoch(ctx, c.Box, "launch", "bash", "-c", script, "dyna-create-box", string(c.Box))
 	var exit remoteExit
 	if errors.As(err, &exit) && exit == 253 {
 		return box.StackError{Reason: err.Error()}
@@ -410,8 +421,17 @@ func removeVolumesCommand(id contract.BoxID) string {
 // destructive body repeats this stop under its own whole-command lock, carrying
 // the original epoch throughout; no delete or create is split across locks.
 func (h *Host) StopBox(ctx context.Context, id contract.BoxID, epoch uint64) error {
-	script := "set -eu\n" + shellCommand("podman", "--cgroup-manager=systemd", "stop", "--ignore", string(id)) + "\n" + shellCommand("podman", "--cgroup-manager=systemd", "pod", "stop", "--ignore", box.PodName(id))
+	script := stopBoxCommand(id)
 	_, err := h.namespace(ctx, id, "delete", "--expect-epoch", strconv.FormatUint(epoch, 10), "bash", "-c", script, "dyna-stop-box")
+	return err
+}
+
+func stopBoxCommand(id contract.BoxID) string {
+	return "set -eu\n" + shellCommand("podman", "--cgroup-manager=systemd", "stop", "--ignore", string(id)) + "\n" + shellCommand("podman", "--cgroup-manager=systemd", "pod", "stop", "--ignore", box.PodName(id))
+}
+
+func (h *Host) RetainBox(ctx context.Context, id contract.BoxID) error {
+	_, err := h.atEpoch(ctx, id, "retain", "bash", "-c", stopBoxCommand(id), "dyna-retain-box")
 	return err
 }
 

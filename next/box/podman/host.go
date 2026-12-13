@@ -695,7 +695,7 @@ if [ "$status" = 125 ]; then
  recover_removing "$id" || true
 fi
 exit "$status"`
-	_, err := h.namespace(ctx, id, "use", "bash", "-c", script, "dyna-recover-start", string(id), "podman", "--cgroup-manager=systemd", "start", string(id))
+	_, err := h.atEpoch(ctx, id, "launch", "bash", "-c", script, "dyna-recover-start", string(id), "podman", "--cgroup-manager=systemd", "start", string(id))
 	return err
 }
 func (h *Host) StopContainer(ctx context.Context, id contract.BoxID) error {

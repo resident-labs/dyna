@@ -650,3 +650,17 @@ func (b *Boxes) container(spec lifecycle.BoxSpec, image string, shared box.Mount
 	}
 	return slice, c
 }
+
+func (b *Boxes) FenceBox(id contract.BoxID) (func(bool), bool) {
+	return b.Sockets.FenceBox(id)
+}
+
+// RetainBox stops this exact allocation without removing the container, its
+// stack or any volumes. A newer epoch is a refusal, not a successful stop.
+func (b *Boxes) RetainBox(ctx context.Context, name contract.HostName, id contract.BoxID) error {
+	h, err := b.host(ctx, name)
+	if err != nil {
+		return err
+	}
+	return h.RetainBox(podman.WithRemoteCancellation(ctx), id)
+}

@@ -24,7 +24,18 @@ func (s *Store) DeliveryDone(ctx context.Context, session contract.SessionID, se
 var ErrTurnConflict = errors.New("turn output differs from the committed result")
 
 func (s *Store) EndTurn(ctx context.Context, session contract.SessionID, output contract.TurnOutputRequest, event contract.Event, also ...func(*sql.Tx) error) error {
+	return s.endTurn(ctx, session, output, event, nil, also...)
+}
+
+// before validates an external stop against the still-open turn in the same
+// transaction that settles it. No host work can run inside either callback.
+func (s *Store) endTurn(ctx context.Context, session contract.SessionID, output contract.TurnOutputRequest, event contract.Event, before func(*sql.Tx) error, also ...func(*sql.Tx) error) error {
 	err := s.Write(ctx, func(tx *sql.Tx) error {
+		if before != nil {
+			if err := before(tx); err != nil {
+				return err
+			}
+		}
 		result, err := tx.ExecContext(ctx, "UPDATE turns SET ended_at=?,outcome=?,model=?,input_tokens=?,output_tokens=?,cache_read_tokens=?,cache_write_tokens=?,sections=NULL WHERE id=? AND session=? AND ended_at IS NULL", event.Time.UnixMilli(), output.Outcome, output.Model, output.Usage.InputTokens, output.Usage.OutputTokens, output.Usage.CacheReadTokens, output.Usage.CacheWriteTokens, output.Turn, session)
 		if err != nil {
 			return err
