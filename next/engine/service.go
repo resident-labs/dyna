@@ -62,6 +62,7 @@ type restartClaim struct {
 }
 
 type Service struct {
+	computeCalls computeCalls
 	voice        voice.Manager
 	dialRealtime voiceDialer
 	// profileMoved runs after sessions change model, so their account choices can follow.
