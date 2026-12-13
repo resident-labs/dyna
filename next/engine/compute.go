@@ -274,6 +274,9 @@ func (s *Service) ComputeAnswer(_ context.Context, caller contract.Principal, re
 // a caller reporting over HTTP keeps it short and retries, one settling a failure lets the compute channel's lifetime bound
 // it. It fails when ctx ends first or the box is not the workspace's, and then the turn is not settled.
 func (s *Service) computeJobs(ctx context.Context, session contract.SessionID, workspace string, turn contract.TurnID) (jobs, hostJobs []contract.ShellJobID, err error) {
+	if err := s.sealRuntimeTools(ctx, session, turn); err != nil {
+		return nil, nil, err
+	}
 	answer, problem := s.compute(ctx, session, contract.ComputeCall{Workspace: workspace, Turn: turn, Jobs: true})
 	s.endCompute(session, turn)
 	if problem != nil {

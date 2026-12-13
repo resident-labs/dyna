@@ -35,6 +35,9 @@ type Conversations interface {
 	// RuntimeDeliveryDone marks an input read by the turn that took it, and by no later turn it was given to again, checking
 	// the conversation and the pin {turn, delivery} as CheckConversation does in the write that marks it.
 	RuntimeDeliveryDone(context.Context, Conversation, contract.TurnID, contract.DeliveryDoneRequest) (contract.DeliveryDoneResponse, *contract.Error)
+	// RuntimeTool pins and claims one engine-side invocation. It never retries
+	// an operation whose result was lost, including across engine restarts.
+	RuntimeTool(context.Context, Conversation, contract.ToolRequest, func() ([]byte, *contract.Error)) ([]byte, *contract.Error)
 	// Compute hands one call of the conversation's turn to its box and returns the box's answer: or, for a room MCP server's
 	// bootstrap alone, a call of no turn. The engine adds the conversation's workspace and rights; the call names only its turn
 	// and what to do.
