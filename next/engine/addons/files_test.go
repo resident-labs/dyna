@@ -174,6 +174,35 @@ func TestRootOnlyItemsAreBundledApartFromTheOthers(t *testing.T) {
 	}
 }
 
+// A session's packages are the ones its box's bundles carry: global and its room's, enabled, and root-only ones for root.
+func TestPackagesAreTheOnesASessionsBoxGets(t *testing.T) {
+	f := &Files{Layout: box.Layout{Data: t.TempDir()}}
+	for _, put := range []struct {
+		room contract.RoomID
+		item contract.Addon
+	}{
+		{"", contract.Addon{Kind: contract.AddonPackage, Name: "everywhere", Source: "npm:everywhere@1.0.0"}},
+		{"", contract.Addon{Kind: contract.AddonPackage, Name: "root-tools", Source: "npm:root-tools@1.0.0", RootOnly: true}},
+		{"r", contract.Addon{Kind: contract.AddonPackage, Name: "lint", Source: "npm:lint@1.0.0"}},
+		{"r", contract.Addon{Kind: contract.AddonPackage, Name: "off", Source: "npm:off@1.0.0", Disabled: true}},
+		{"r", contract.Addon{Kind: contract.AddonMCP, Name: "docs", URL: "https://docs.test/mcp"}},
+		{"other", contract.Addon{Kind: contract.AddonPackage, Name: "elsewhere", Source: "npm:elsewhere@1.0.0"}},
+	} {
+		if err := f.Put(put.room, put.item); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if names, err := f.Packages("r", false); err != nil || !slices.Equal(names, []string{"everywhere", "lint"}) {
+		t.Fatal(names, err)
+	}
+	if names, err := f.Packages("r", true); err != nil || !slices.Equal(names, []string{"everywhere", "lint", "root-tools"}) {
+		t.Fatal(names, err)
+	}
+	if names, err := f.Packages("empty", false); err != nil || !slices.Equal(names, []string{"everywhere"}) {
+		t.Fatal(names, err)
+	}
+}
+
 func TestAReplacementKeepsTheRootOnlyMark(t *testing.T) {
 	f := &Files{Layout: box.Layout{Data: t.TempDir()}}
 	skill := contract.Addon{Kind: contract.AddonSkill, Name: "one", RootOnly: true}

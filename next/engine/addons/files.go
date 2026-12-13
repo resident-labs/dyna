@@ -213,6 +213,32 @@ func (f *Files) SetEnabled(room contract.RoomID, kind contract.AddonKind, name s
 	return f.write(room, items)
 }
 
+// bundled says whether the scope's root-only bundle, or its other one, carries item.
+func bundled(item contract.Addon, rootOnly bool) bool {
+	return !item.Disabled && item.RootOnly == rootOnly
+}
+
+// Packages names the Pi packages a session's box in room gets from the global scope and the room's, as their bundles
+// carry them: enabled ones, and root-only ones only for a root session. It reads the lists and no skill folder.
+func (f *Files) Packages(room contract.RoomID, root bool) ([]string, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	var names []string
+	for _, scope := range []contract.RoomID{"", room} {
+		items, _, err := f.read(scope)
+		if err != nil {
+			return nil, err
+		}
+		for _, item := range items {
+			if item.Kind == contract.AddonPackage && (bundled(item, false) || root && bundled(item, true)) {
+				names = append(names, item.Name)
+			}
+		}
+	}
+	slices.Sort(names)
+	return slices.Compact(names), nil
+}
+
 // Bundle packs what a box of this scope gets: the list of enabled items and their skill folders. Root-only items go in
 // the root bundle and never in the other, which every box mounts. It is nil for a scope that has never held anything,
 // so such a scope mirrors nothing, and a scope emptied later mirrors an empty list.
@@ -224,7 +250,7 @@ func (f *Files) Bundle(room contract.RoomID, rootOnly bool) ([]byte, error) {
 		return nil, err
 	}
 	archive := skills.NewArchive()
-	enabled := slices.DeleteFunc(items, func(item contract.Addon) bool { return item.Disabled || item.RootOnly != rootOnly })
+	enabled := slices.DeleteFunc(items, func(item contract.Addon) bool { return !bundled(item, rootOnly) })
 	list, err := json.Marshal(skills.List{Items: enabled})
 	if err != nil {
 		return nil, err

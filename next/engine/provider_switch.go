@@ -56,6 +56,9 @@ func (a *AccountActions) AccountsActivate(ctx context.Context, caller contract.P
 	if problem != nil || !req.Confirm {
 		return out, problem
 	}
+	if problem := a.packagesRefusal(ctx, out); problem != nil {
+		return out, problem
+	}
 	if a.runtimes == nil {
 		return out, &contract.Error{Code: contract.ErrUnavailable, Message: "provider runtimes are not available on this engine; nothing was changed"}
 	}
@@ -93,6 +96,10 @@ func (a *AccountActions) activateAgy(ctx context.Context, req contract.AccountsA
 	}
 	if !req.Confirm {
 		return out, nil
+	}
+	// Before the cutover, which holds Antigravity once it begins.
+	if problem := a.packagesRefusal(ctx, out); problem != nil {
+		return out, problem
 	}
 	if a.runtimes == nil {
 		return out, &contract.Error{Code: contract.ErrUnavailable, Message: "provider runtimes are not available on this engine; nothing was changed"}
@@ -233,6 +240,14 @@ func (a *AccountActions) activationPreview(ctx context.Context, target contract.
 			}
 			if i > 0 {
 				entry.Workflows = append(entry.Workflows, profile)
+			} else if entry.Hold == "" {
+				packages, err := a.packages(session.Room, session.Root, a.service.profiles.Harness(profile))
+				if err != nil {
+					return out, failure(err)
+				}
+				if len(packages) > 0 {
+					entry.Hold = contract.ProviderHoldPiPackages
+				}
 			}
 		}
 		if affected {
@@ -242,6 +257,30 @@ func (a *AccountActions) activationPreview(ctx context.Context, target contract.
 		}
 	}
 	return out, nil
+}
+
+// packagesRefusal refuses a provider's first activation while a PiG session it would serve has Pi packages, before anything
+// is held: their extensions run only in the session's box, and the provider's conversations run elsewhere. The sessions
+// keep their boxes and nothing changes. Once a provider is governed, admission holds such a session's work instead, so an
+// account switch goes on.
+func (a *AccountActions) packagesRefusal(ctx context.Context, out contract.AccountsActivateResponse) *contract.Error {
+	snapshot, err := a.service.store.ProviderActivations(ctx)
+	if err != nil {
+		return failure(err)
+	}
+	if _, governed := snapshot.Providers[out.Provider]; governed {
+		return nil
+	}
+	var held []string
+	for _, session := range out.Sessions {
+		if session.Hold == contract.ProviderHoldPiPackages {
+			held = append(held, fmt.Sprintf("%s in %s", session.Name, session.Room))
+		}
+	}
+	if len(held) == 0 {
+		return nil
+	}
+	return &contract.Error{Code: contract.ErrConflict, Message: fmt.Sprintf("Pi packages' extensions do not run in a provider's conversations, and these sessions have some: %s; disable or remove those packages first (package list names them); nothing was changed", strings.Join(held, ", "))}
 }
 
 // AgyLegacyVerifier inspects, read-only, the hosts of a registration snapshot for any legacy agy program with access to a

@@ -231,9 +231,9 @@ type admitTarget struct {
 
 // admitModel decides whether new work of a session's conversation on target may start, and on which activation: the main
 // conversation's target is the session's profile, an agent's its own, resolved from one snapshot of the profile registry. A
-// provider whose switch is under way, a room the active account does not serve, an owner's choice of another account and a
-// model two providers serve with none named hold the work. The caller records the admission with the work and checks it with
-// store.CheckAdmission in the same transaction. It takes no profile lock and reads nothing but the store, so a caller may
+// provider whose switch is under way, a room the active account does not serve, an owner's choice of another account, a
+// model two providers serve with none named, and Pi packages in the box of a PiG session hold the work. The caller records
+// the admission with the work and checks it with store.CheckAdmission in the same transaction. It takes no profile lock and reads nothing but the store, so a caller may
 // hold the registry's lock; errCatalogLoading says to try again once the engine has read the accounts' models.
 func (a *AccountActions) admitModel(ctx context.Context, session store.Session, target admitTarget) (store.Admission, error) {
 	snapshot, err := a.service.store.ProviderActivations(ctx)
@@ -244,11 +244,11 @@ func (a *AccountActions) admitModel(ctx context.Context, session store.Session, 
 	if err != nil {
 		return store.Admission{}, err
 	}
-	return a.admission(ctx, a.cachedCatalog, snapshot, session.Room, pin, target)
+	return a.admission(ctx, a.cachedCatalog, snapshot, session.Room, session.Root, pin, target)
 }
 
 // Status uses the same decision with a read-only snapshot of the catalog.
-func (a *AccountActions) admission(ctx context.Context, read func(context.Context) (accountCatalog, error), snapshot store.ProviderActivations, room contract.RoomID, pin contract.AccountID, target admitTarget) (store.Admission, error) {
+func (a *AccountActions) admission(ctx context.Context, read func(context.Context) (accountCatalog, error), snapshot store.ProviderActivations, room contract.RoomID, root bool, pin contract.AccountID, target admitTarget) (store.Admission, error) {
 	admission := store.Admission{Model: target.Model, Profile: target.Profile, Revision: snapshot.Revision}
 	r, err := a.resolve(ctx, read, snapshot, room, pin, target.Model.ID, target.Harness, func(string) contract.AccountProvider { return target.AccountProvider })
 	if err != nil {
@@ -261,9 +261,26 @@ func (a *AccountActions) admission(ctx context.Context, read func(context.Contex
 	case r.row.State != contract.ProviderActive:
 		admission.Hold = contract.ProviderHoldSwitching
 	default:
-		admission.Activation = r.row.Activation
+		packages, err := a.packages(room, root, target.Harness)
+		if err != nil {
+			return admission, err
+		}
+		if len(packages) > 0 {
+			admission.Hold = contract.ProviderHoldPiPackages
+		} else {
+			admission.Activation = r.row.Activation
+		}
 	}
 	return admission, nil
+}
+
+// packages names the Pi packages a session in room would lose on a provider's conversation. A PiG session's box loads
+// their extensions, which no provider's conversation runs yet; agy loads none.
+func (a *AccountActions) packages(room contract.RoomID, root bool, harness contract.Harness) ([]string, error) {
+	if harness == contract.HarnessAgy {
+		return nil, nil
+	}
+	return a.service.addons.Packages(room, root)
 }
 
 // ModelPolicy is the credential policy of a session's model requests in room. bound is the activation the conversation was
