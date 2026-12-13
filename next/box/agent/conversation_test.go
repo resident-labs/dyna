@@ -253,8 +253,8 @@ func TestRealPiStartsEachBoundGenerationFresh(t *testing.T) {
 	}
 }
 
-// summarizingPi is Pi with a summary the test controls: it holds until release closes or Abort, and counts the model calls. called
-// gets a value as each call begins, if set.
+// summarizingPi is Pi with a summary the test controls: it holds until release closes or its context ends, which is the only way PiG's
+// summary stops, and counts the model calls. called gets a value as each call begins, if set.
 type summarizingPi struct {
 	ledgerPi
 	calls   atomic.Int32
@@ -274,8 +274,6 @@ func (p *summarizingPi) Summarize(ctx context.Context, instructions string) (str
 	if p.release != nil {
 		select {
 		case <-p.release:
-		case <-p.aborted:
-			return "", context.Canceled
 		case <-ctx.Done():
 			return "", ctx.Err()
 		}
@@ -383,7 +381,8 @@ func TestHandoffAskAnswersNoneItCannotGive(t *testing.T) {
 	}
 }
 
-// A summary whose time runs out is stopped and answered empty, and a turn in a new conversation that arrives during one stops it.
+// A summary whose time runs out is stopped and answered empty, and a turn in a new conversation that arrives during one stops it, each by
+// ending the summary's context: Pi's Abort does not reach a summary.
 func TestHandoffAskIsBoundedAndANewConversationStopsIt(t *testing.T) {
 	pi := &summarizingPi{ledgerPi: ledgerPi{ledger: map[contract.DeliverySeq]bool{}, aborted: make(chan struct{})}, summary: "next step", release: make(chan struct{})}
 	runner, _, sink := askRunner(t, pi, handoffRecord{Gen: "g1", Bound: true, Status: handoffAccepted})
@@ -394,11 +393,9 @@ func TestHandoffAskIsBoundedAndANewConversationStopsIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	<-sink.answered
-	<-pi.ledgerPi.aborted
 	if sink.handoffs[0].Summary != "" {
 		t.Fatalf("answer %+v", sink.handoffs)
 	}
-	pi.ledgerPi.aborted, pi.ledgerPi.abort = make(chan struct{}), sync.Once{}
 	if err := runner.Handle(t.Context(), contract.BoxMessage{Body: contract.HandoffAsk{Generation: "g1", Request: "second"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -410,6 +407,11 @@ func TestHandoffAskIsBoundedAndANewConversationStopsIt(t *testing.T) {
 	runner.turns.Wait()
 	if sink.handoffs[1].Summary != "" || pi.conversations != 1 || !strings.HasPrefix(pi.texts[0], "RECOVERY") {
 		t.Fatalf("answers %+v, conversations %d, prompts %q", sink.handoffs, pi.conversations, pi.texts)
+	}
+	select {
+	case <-pi.ledgerPi.aborted:
+		t.Fatal("a summary was stopped with Abort")
+	default:
 	}
 }
 

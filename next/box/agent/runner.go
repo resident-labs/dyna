@@ -83,6 +83,7 @@ type Runner struct {
 	stopAttach   context.CancelFunc
 	compacting   chan struct{} // set during a compaction before a quiet stop or a handoff summary; closes when it ends
 	asking       string        // the handoff request whose summary is being made
+	endAsk       func()        // ends that summary: it stops with its context, which Pi's Abort does not reach
 	answering    int           // handoff answers not yet acknowledged by the engine; the conversation is not idle while any is
 }
 
@@ -256,19 +257,15 @@ func (r *Runner) handoffAsk(ctx context.Context, ask contract.HandoffAsk) error 
 		return err
 	}
 	done := make(chan struct{})
-	r.compacting, r.asking = done, ask.Request
+	limited, cancel := context.WithTimeout(ctx, contract.HandoffTimeout)
+	r.compacting, r.asking, r.endAsk = done, ask.Request, cancel
 	r.answering++
 	r.mu.Unlock()
 	go func() {
-		limited, cancel := context.WithTimeout(ctx, contract.HandoffTimeout)
 		defer cancel()
 		summary, err := source.HandoffSummary(limited, ask)
-		if limited.Err() != nil {
-			// Pi is still summarizing, past the limit or after the channel ended, and it refuses a prompt until it stops.
-			err = errors.Join(err, r.Harness.Abort(context.WithoutCancel(ctx)))
-		}
 		r.mu.Lock()
-		r.compacting, r.asking = nil, ""
+		r.compacting, r.asking, r.endAsk = nil, "", nil
 		r.mu.Unlock()
 		close(done)
 		if err != nil {
@@ -505,15 +502,17 @@ func (r *Runner) start(ctx context.Context, start contract.TurnStart) error {
 	}
 }
 
-// stopCompaction aborts a compaction that is running and waits for it to end.
+// stopCompaction stops a compaction or a handoff summary that is running and waits for it to end.
 func (r *Runner) stopCompaction(ctx context.Context) error {
 	r.mu.Lock()
-	compacting := r.compacting
+	compacting, endAsk := r.compacting, r.endAsk
 	r.mu.Unlock()
 	if compacting == nil {
 		return nil
 	}
-	if err := r.Harness.Abort(ctx); err != nil {
+	if endAsk != nil {
+		endAsk()
+	} else if err := r.Harness.Abort(ctx); err != nil {
 		return err
 	}
 	select {
