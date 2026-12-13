@@ -19,6 +19,15 @@ func TestPrivateHandoffDoesNotTakeWorkOrRetry(t *testing.T) {
 			a := ConversationBinding{Model: contract.ModelChoice{Provider: contract.ModelProviderOpenAI, ID: "m"}, Harness: contract.HarnessPig, Activation: private.Activation{Provider: contract.ProviderOpenAI, Account: "a", Generation: 1}}
 			if scenario == "legacy" {
 				a.Activation = private.Activation{}
+			} else {
+				_, attempt, err := r.s.BeginProviderSwitch(r.ctx, a.Activation.Provider, a.Activation.Account, r.now)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := r.s.PublishProviderActivation(r.ctx, attempt, r.now); err != nil {
+					t.Fatal(err)
+				}
+				a.Activation = attempt
 			}
 			r.owner("work")
 			old, _ := r.dispatch("old", a, false)
@@ -64,10 +73,10 @@ func TestPrivateHandoffDoesNotTakeWorkOrRetry(t *testing.T) {
 				t.Fatalf("idle ask: %+v", first)
 			}
 			ask := *first.Ask
-			if err := r.s.CheckHandoff(r.ctx, "s", ask.Generation, ask.Request); err != nil {
+			if err := r.check(old, private.Pin{Handoff: ask.Request}); err != nil {
 				t.Fatal(err)
 			}
-			if err := r.s.CheckHandoff(r.ctx, "s", ask.Generation, "stale"); !errors.Is(err, sql.ErrNoRows) {
+			if err := r.check(old, private.Pin{Handoff: "stale"}); !errors.Is(err, sql.ErrNoRows) {
 				t.Fatalf("wrong request allowed: %v", err)
 			}
 			finish := func(summary string) {
@@ -112,7 +121,7 @@ func TestPrivateHandoffDoesNotTakeWorkOrRetry(t *testing.T) {
 			if d.Turn != "new" || d.Ask != nil || d.Conversation.Generation == old.Generation || len(d.Inputs) != 1 || (d.Conversation.Recovery == "") != (scenario == "clear") {
 				t.Fatalf("destination: %+v", d)
 			}
-			if err := r.s.CheckHandoff(r.ctx, "s", ask.Generation, ask.Request); !errors.Is(err, sql.ErrNoRows) {
+			if err := r.check(old, private.Pin{Handoff: ask.Request}); !errors.Is(err, sql.ErrNoRows) {
 				t.Fatalf("stale summary call authorized: %v", err)
 			}
 			finish("late")

@@ -81,15 +81,6 @@ func (d *conversationDispatch) handoff(ctx context.Context, tx *sql.Tx, session 
 	return err
 }
 
-// CheckHandoff is the only non-turn model permission: a private, unexpired
-// summary on the generation being retired, never a tool call.
-func (s *Store) CheckHandoff(ctx context.Context, session contract.SessionID, generation, request string) error {
-	var one int
-	return s.Read().QueryRowContext(ctx, `SELECT 1 FROM session_handoffs h JOIN session_conversations c ON c.session=h.session AND c.generation=h.generation
- JOIN sessions s ON s.id=h.session JOIN rooms r ON s.room=r.id
- WHERE h.session=? AND h.generation=? AND h.request=? AND h.summary IS NULL AND h.expires>? AND h.carrier='' AND s.state='open' AND r.paused_at IS NULL`, session, generation, request, time.Now().UnixMilli()).Scan(&one)
-}
-
 // FinishHandoff never posts a reply or schedules an idle session. Duplicates and
 // late results are harmless: a clear removes the pending row in its transaction.
 func (s *Store) FinishHandoff(ctx context.Context, session contract.SessionID, result contract.HandoffResultRequest, now time.Time) error {
