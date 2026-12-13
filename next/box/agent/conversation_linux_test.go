@@ -433,7 +433,7 @@ func TestConversationRetriesOnlyUnavailableTurnReports(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	go client.Run(ctx)
-	reporter := conversationReporter{client}
+	reporter := conversationReporter{Client: client}
 	var problem apiError
 	if err := reporter.TurnOutput(ctx, contract.TurnEnded{Turn: "turn", Outcome: contract.TurnCompleted}); !errors.As(err, &problem) || problem.code != contract.ErrStale {
 		t.Fatalf("report: %v", err)
