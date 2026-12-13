@@ -2,6 +2,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -25,9 +26,11 @@ import (
 )
 
 type API struct {
-	service    Service
-	methods    map[contract.Method]method
-	Build      string
+	service Service
+	methods map[contract.Method]method
+	Build   string
+	// RoomName names a room, so a session that names its own room by name acts in it.
+	RoomName   func(contract.RoomID) contract.RoomName
 	model      func(Caller) http.Handler
 	localModel http.Handler
 	git        func(Caller) http.Handler
@@ -481,7 +484,10 @@ func owner(c Caller) bool { return c.Principal.Kind == contract.PrincipalOwner }
 func box(c Caller) bool {
 	return c.Principal.Kind == contract.PrincipalSession && c.Box != "" && c.Principal.Session != ""
 }
-func user(c Caller) bool { return owner(c) || box(c) }
+
+// session says the caller acts for a session in its own room: its box socket, or a tool call the engine runs for it.
+func session(c Caller) bool { return box(c) || c.toolCall }
+func user(c Caller) bool    { return owner(c) || box(c) }
 
 // allows checks a method's access rule from the registry table.
 func allows(ctx context.Context, access tools.Access, c Caller) bool {
@@ -675,10 +681,10 @@ func (a *API) table() map[contract.Method]method {
 				return contract.OpSubmitResponse{}, forbidden()
 			}
 		}
-		if req.Operation.Kind == (contract.HostexecRunArgs{}).OpKind() {
+		if req.Operation.Kind == (contract.HostexecRunArgs{}).OpKind() || c.toolCall && !tools.AgentOperation(req.Operation.Kind) {
 			return contract.OpSubmitResponse{}, forbidden()
 		}
-		if box(c) {
+		if session(c) {
 			if problem := pinRoom(&req.Operation.Room, c); problem != nil {
 				return contract.OpSubmitResponse{}, problem
 			}
@@ -924,7 +930,7 @@ func callAs[Req, Resp any](t map[contract.Method]method, m contract.Method, fn f
 		if problem != nil {
 			return nil, problem
 		}
-		if room := roomOf(req); room != nil && box(c) {
+		if room := roomOf(req); room != nil && session(c) {
 			if m == contract.MethodPost && *room != "" {
 				// Post alone authorizes its narrow cross-room exception in the service and store.
 			} else if problem := pinRoom(room, c); problem != nil {
@@ -945,10 +951,47 @@ func (a *API) invoke(ctx context.Context, c Caller, m contract.Method, body io.R
 	if rule.Access == tools.OwnerAccess && !owner(c) {
 		return nil, &contract.Error{Code: contract.ErrForbidden, Message: string(m) + " is the owner's. The room's root can run it with the owner CLI on the engine host (skill dyna-admin); ask your parent."}
 	}
-	if !allows(ctx, rule.Access, c) || rule.Scope != "" && !hasScope(c, rule.Scope) {
+	allowed := allows(ctx, rule.Access, c) && (rule.Scope == "" || hasScope(c, rule.Scope))
+	if c.toolCall {
+		// A session's tool call reaches what its agent sees, and never a method of its box or its harness.
+		allowed = rule.AgentVisible()
+	}
+	if !allowed {
 		return nil, forbidden()
 	}
 	return a.methods[m](ctx, c, body)
+}
+
+// roomName is the room's name, or none when the engine has no lookup.
+func (a *API) roomName(room contract.RoomID) contract.RoomName {
+	if a.RoomName == nil {
+		return ""
+	}
+	return a.RoomName(room)
+}
+
+// sessionForward runs a runtime's Dyna tool calls for its conversation's session through invoke, as the session's box socket
+// runs them: in the session's room, and only the methods and operations its agent sees. An in-box agent's conversation runs
+// none. The engine checks the conversation and its turn before it calls.
+func (a *API) sessionForward(c Conversation) func(context.Context, contract.Method, []byte) ([]byte, *contract.Error) {
+	caller := Caller{Principal: contract.Principal{Kind: contract.PrincipalSession, Session: c.Session}, Room: c.Room, RoomName: a.roomName(c.Room), toolCall: true}
+	return func(ctx context.Context, m contract.Method, body []byte) ([]byte, *contract.Error) {
+		if c.Agent != "" {
+			return nil, forbidden()
+		}
+		if int64(len(body)) > bodyLimit(m) {
+			return nil, &contract.Error{Code: contract.ErrTooLarge, Message: string(m) + " request is too large"}
+		}
+		result, problem := a.invoke(ctx, caller, m, bytes.NewReader(body))
+		if problem != nil {
+			return nil, problem
+		}
+		data, err := json.Marshal(result)
+		if err != nil {
+			return nil, &contract.Error{Code: contract.ErrUnavailable, Message: "invalid " + string(m) + " response"}
+		}
+		return data, nil
+	}
 }
 
 // bodyLimit bounds a method's request body.

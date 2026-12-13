@@ -18,6 +18,9 @@ type Caller struct {
 	Host       contract.HostName // the host the owner says a paired device is on
 	Web        bool
 	boxHarness func(context.Context, contract.BoxID) (contract.Harness, error)
+	// toolCall is a session's Dyna tool call that the engine runs for the session's conversation: it has no box, and calls
+	// only what the session's agent sees.
+	toolCall bool
 }
 
 // Service implements the engine operations. It must authorize resource targets

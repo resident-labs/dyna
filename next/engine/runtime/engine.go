@@ -416,11 +416,11 @@ func Run(ctx context.Context, cfg Config) error {
 		connect.SuperviseTunnel(tunnelCtx, files, st, appPort, card.Addr().(*net.TCPAddr).Port, webRoutes, connectOps.Wake())
 	}()
 	shutdown.cleanup("connect tunnel", func() { stopTunnel(); <-tunnelDone })
-	sockets := api.NewSockets(apiServer, cfg.Runtime, uint32(os.Getuid()), nil)
-	sockets.RoomName = func(id contract.RoomID) contract.RoomName {
+	apiServer.RoomName = func(id contract.RoomID) contract.RoomName {
 		name, _ := st.RoomNameOf(context.Background(), id)
 		return contract.RoomName(name)
 	}
+	sockets := api.NewSockets(apiServer, cfg.Runtime, uint32(os.Getuid()), nil)
 	boxes.Sockets = sockets
 	if err := sockets.OpenOwner(); err != nil {
 		return err
