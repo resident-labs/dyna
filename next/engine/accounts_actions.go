@@ -51,9 +51,11 @@ type AccountActions struct {
 
 	// credentials reads the proxy's credentials: the connections' unless a test replaces it.
 	credentials func(context.Context) ([]model.Credential, error)
-	// runtimes starts and stops governed providers' runtimes; flights counts and ends their model requests.
-	runtimes ProviderRuntimes
-	flights  providerFlights
+	// runtimes starts and stops governed providers' runtimes; flights counts and ends their model requests. agyVerifier
+	// verifies the Antigravity cutover.
+	runtimes    ProviderRuntimes
+	agyVerifier AgyLegacyVerifier
+	flights     providerFlights
 	// switchMu runs one account switch at a time; switchWait bounds how long it lets running work settle (5 minutes), and
 	// switchPoll is how often it looks. Tests shorten them.
 	switchMu               sync.Mutex
@@ -315,12 +317,6 @@ func (s *AccountActions) AccountsRemove(ctx context.Context, caller contract.Pri
 	_, problem := s.runAccountAction(ctx, caller, contract.AccountActionRemove, req.AccountID, func(ctx context.Context) accountActionResult {
 		s.removeMu.Lock()
 		defer s.removeMu.Unlock()
-		if added, err := s.service.store.AgyAccountExists(ctx, req.AccountID); err != nil || added {
-			if err == nil {
-				err = s.removeAgy(ctx, req.AccountID)
-			}
-			return accountActionResult{err: err}
-		}
 		activations, err := s.service.store.ProviderActivations(ctx)
 		if err != nil {
 			return accountActionResult{err: err}
@@ -329,6 +325,12 @@ func (s *AccountActions) AccountsRemove(ctx context.Context, caller contract.Pri
 			if row.Account == req.AccountID || row.Attempt.Account == req.AccountID || row.Live.Account == req.AccountID {
 				return accountActionResult{err: errAccountActive}
 			}
+		}
+		if added, err := s.service.store.AgyAccountExists(ctx, req.AccountID); err != nil || added {
+			if err == nil {
+				err = s.removeAgy(ctx, req.AccountID)
+			}
+			return accountActionResult{err: err}
 		}
 		s.connections.CancelReconnect(req.AccountID)
 		id, err := s.service.store.AccountProxyID(ctx, req.AccountID)
@@ -464,6 +466,15 @@ func (s *AccountActions) AccountsResume(ctx context.Context, caller contract.Pri
 	_, problem := s.runAccountAction(ctx, caller, contract.AccountActionResume, req.AccountID, func(ctx context.Context) accountActionResult {
 		s.removeMu.Lock()
 		defer s.removeMu.Unlock()
+		activations, err := s.service.store.ProviderActivations(ctx)
+		if err != nil {
+			return accountActionResult{err: err}
+		}
+		for _, row := range activations.Providers {
+			if row.Account == req.AccountID || row.Attempt.Account == req.AccountID {
+				return accountActionResult{err: errAccountActive}
+			}
+		}
 		if added, err := s.service.store.AgyAccountExists(ctx, req.AccountID); err != nil || added {
 			if err != nil {
 				return accountActionResult{err: err}
