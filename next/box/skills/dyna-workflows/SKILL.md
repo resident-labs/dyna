@@ -61,7 +61,7 @@ Agents can `post` to you but have no other Dyna tools or GitHub writes. Their `d
 
 ## Writers: one worktree each
 
-By default every agent works in **your working tree**, as the advisor reads it. That is right for readers and for one writer.
+By default every agent works in **your working tree**. That is right for readers and for one writer.
 **Parallel writers collide in one tree** (one agent's `git add -A` commits another's half-written file; two edit the same line), so
 give each `worktree: true`:
 

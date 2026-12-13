@@ -58,7 +58,6 @@ type Service interface {
 	RoomSetLimits(context.Context, contract.Principal, contract.RoomSetLimitsRequest) (contract.RoomSetLimitsResponse, *contract.Error)
 	RoomPause(context.Context, contract.Principal, contract.RoomPauseRequest) (contract.RoomPauseResponse, *contract.Error)
 	SessionStop(context.Context, contract.Principal, contract.SessionStopRequest) (contract.SessionStopResponse, *contract.Error)
-	Advisor(context.Context, contract.Principal, contract.AdvisorRequest) (contract.AdvisorResponse, *contract.Error)
 	AgentDispatch(context.Context, contract.Principal, contract.AgentDispatchRequest) (contract.AgentDispatchResponse, *contract.Error)
 	AgentStarted(context.Context, contract.Principal, contract.AgentStartedRequest) (contract.AgentStartedResponse, *contract.Error)
 	AgentEnded(context.Context, contract.Principal, contract.AgentEndedRequest) (contract.AgentEndedResponse, *contract.Error)

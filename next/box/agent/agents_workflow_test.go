@@ -240,36 +240,23 @@ func TestWorkerPostWaitIsBounded(t *testing.T) {
 	})
 }
 
-// Workflow agents share the box's slots and the advisor takes none; a workflow agent is not capped at 40 tool calls.
-func TestWorkflowAgentsTakeTheBoxsSlotsAndTheAdvisorRunsBeside(t *testing.T) {
+func TestWorkflowAgentsShareBoxSlots(t *testing.T) {
 	hold := make(chan struct{})
 	agents, engine := fakeAgents(t, func(f *fakeAgent) { f.hold = hold })
 	agents.config.Slots = 1
 	agents.box = make(chan struct{}, 1)
-	started := func() int {
+	agents.Turn(workflowTurn("w1", "one"))
+	testutil.Eventually(t, 5*time.Second, "first agent started", func() bool {
 		engine.mu.Lock()
 		defer engine.mu.Unlock()
-		return len(engine.started)
-	}
-	waitFor := func(n int) {
-		t.Helper()
-		for deadline := time.Now().Add(10 * time.Second); started() < n; time.Sleep(5 * time.Millisecond) {
-			if time.Now().After(deadline) {
-				t.Fatalf("%d agents started, want %d", started(), n)
-			}
-		}
-	}
-	agents.Turn(workflowTurn("w1", "one"))
-	waitFor(1)
+		return len(engine.started) == 1
+	})
 	agents.Turn(workflowTurn("w2", "two"))
-	agents.Turn(contract.AgentTurn{ID: "adv", Name: "advisor"})
-	waitFor(2)
-	time.Sleep(100 * time.Millisecond)
-	if n := started(); n != 2 {
-		t.Fatalf("%d agents run with one slot and the advisor", n)
+	if agents.SlotFree(contract.WorkflowProfile{}) {
+		t.Fatal("second agent should wait for the only slot")
 	}
 	close(hold)
-	for range 3 {
+	for range 2 {
 		engine.wait(t)
 	}
 
@@ -360,7 +347,7 @@ func TestAgentShellAndToolPostAsTheSameTurn(t *testing.T) {
 	}
 }
 
-// A workflow agent's name is its run's: two runs with the same name, and a run agent named like the advisor, keep conversations
+// A workflow agent's name is its run's: two runs with the same name keep conversations
 // of their own, and a name with a slash (a PR's key) makes one folder, which a restarted box keeps.
 func TestAWorkflowAgentsNameBelongsToItsRun(t *testing.T) {
 	model := pigtest.NewModel()
@@ -371,9 +358,6 @@ func TestAWorkflowAgentsNameBelongsToItsRun(t *testing.T) {
 	ask := func(run contract.WorkflowRunID, name string) contract.AgentEndedRequest {
 		turn := workflowTurn(contract.AgentID(fmt.Sprintf("%s-%s-%d", run, name, len(model.Requests()))), "hello")
 		turn.Run, turn.Name, turn.Persist = run, name, true
-		if run == "" {
-			turn.Tools = contract.AgentReadOnlyTools
-		}
 		agents.Turn(turn)
 		return engine.wait(t)
 	}
@@ -382,12 +366,12 @@ func TestAWorkflowAgentsNameBelongsToItsRun(t *testing.T) {
 		name string
 		want string
 	}{
-		{"", "advisor", "seen 1 messages"},
-		{"wf_1", "advisor", "seen 1 messages"},
+		{"wf_2", "worker", "seen 1 messages"},
+		{"wf_1", "worker", "seen 1 messages"},
 		{"wf_1", "resident-labs/dyna#2639", "seen 1 messages"},
 		{"wf_2", "resident-labs/dyna#2639", "seen 1 messages"},
 		{"wf_1", "resident-labs/dyna#2639", "seen 3 messages"},
-		{"", "advisor", "seen 3 messages"},
+		{"wf_2", "worker", "seen 3 messages"},
 	} {
 		if got := ask(step.run, step.name); got.Final != step.want {
 			t.Fatalf("%s/%s: %+v, want %q", step.run, step.name, got, step.want)

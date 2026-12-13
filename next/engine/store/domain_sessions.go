@@ -326,10 +326,6 @@ func (s *Store) ClearSession(ctx context.Context, session contract.SessionID, ev
 		if _, err := tx.ExecContext(ctx, "DELETE FROM session_handoffs WHERE session=?", session); err != nil {
 			return err
 		}
-		// A clear also retires the advisor that saw the parent's earlier inputs.
-		if _, err := tx.ExecContext(ctx, "DELETE FROM agent_conversations WHERE session=? AND name='advisor'", session); err != nil {
-			return err
-		}
 		if _, err := tx.ExecContext(ctx, "DELETE FROM session_conversations WHERE session=?", session); err != nil {
 			return err
 		}

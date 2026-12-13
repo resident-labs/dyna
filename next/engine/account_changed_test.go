@@ -23,7 +23,7 @@ func TestASessionServedByAnotherAccountRecordsTheMove(t *testing.T) {
 	}
 	affinity := string(session)
 	// The first answer since the engine started only notes the account; the same account again is no move, a worker keeps its
-	// own, and another provider, as root's advisor calls, keeps its own chain.
+	// own, and another provider keeps its own chain.
 	for _, proxy := range []string{"claude-a.json", "codex-c.json", "claude-a.json", "codex-c.json", "claude-a.json"} {
 		s.AccountServed(ctx, room, session, affinity, proxy)
 	}

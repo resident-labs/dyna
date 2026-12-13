@@ -537,3 +537,24 @@ func TestRoomDeleteResumesAfterACrashAtEachStep(t *testing.T) {
 		})
 	}
 }
+
+func TestARoomSettingTakesTheRoomsNameOrID(t *testing.T) {
+	r := newGoalRig(t)
+	name, err := r.st.RoomNameOf(r.ctx, r.room)
+	if err != nil {
+		t.Fatal(err)
+	}
+	on := true
+	for _, ref := range []contract.RoomID{contract.RoomID(name), r.room} {
+		if _, e := r.s.RoomSet(r.ctx, ownerCaller, contract.RoomSetRequest{Room: ref, GitSigning: &on}); e != nil {
+			t.Fatalf("room %q: %v", ref, e)
+		}
+		if got, err := r.st.RoomGitSigning(r.ctx, r.room); err != nil || got != on {
+			t.Fatalf("room %q: signing %v (%v)", ref, got, err)
+		}
+		on = !on
+	}
+	if _, e := r.s.RoomSet(r.ctx, ownerCaller, contract.RoomSetRequest{Room: "nowhere", GitSigning: &on}); e == nil || !strings.Contains(e.Message, "unknown room") {
+		t.Fatalf("an unknown room: %v", e)
+	}
+}

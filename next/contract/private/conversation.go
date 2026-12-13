@@ -14,7 +14,7 @@ type Conversation struct {
 	// Model is the effective model the conversation runs, fixed for its generation: a change of model hands off to a fresh
 	// conversation.
 	Model contract.ModelChoice
-	// Agent is an in-box agent's opaque key, such as the advisor's, or empty for the session's own conversation.
+	// Agent is an in-box agent's opaque key, or empty for the session's own conversation.
 	Agent string
 }
 

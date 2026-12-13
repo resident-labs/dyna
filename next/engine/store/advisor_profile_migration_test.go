@@ -1,11 +1,6 @@
 package store
 
-import (
-	"context"
-	"testing"
-
-	"github.com/resident-labs/dyna/contract"
-)
+import "testing"
 
 // The advisor setting moved from a session to a room column: an upgrade copies each open advisor session's profile into it, and leaves a room
 // with a closed one, or none, on no advisor.
@@ -32,8 +27,9 @@ ALTER TABLE sessions ADD COLUMN advisor INTEGER NOT NULL DEFAULT 0;
 	}
 	defer s.Close()
 	for room, want := range map[string]string{"with": "deep", "closed": "", "none": ""} {
-		got, err := s.RoomAdvisorProfile(context.Background(), contract.RoomID(room))
-		if err != nil || string(got) != want {
+		var got string
+		err := s.Read().QueryRow("SELECT advisor_profile FROM rooms WHERE id=?", room).Scan(&got)
+		if err != nil || got != want {
 			t.Fatalf("room %s: advisor %q (%v), want %q", room, got, err, want)
 		}
 	}

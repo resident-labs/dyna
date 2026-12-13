@@ -9,7 +9,7 @@ import (
 )
 
 // servedKey is one chain of accounts: a session's requests, or one of its workers' when the workers each keep their own
-// account (the affinity), on one provider. A session that also calls another provider, as root's advisor does, has a chain
+// account (the affinity), on one provider. A session that also calls another provider has a chain
 // on each, so moving between providers is no switch.
 type servedKey struct {
 	session  contract.SessionID

@@ -18,12 +18,6 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
-// agentToolCalls is how many tool calls one turn of the advisor may make. At the cap it is told to answer, and one more request
-// is allowed for it. Workflow agents have no cap: their timeout bounds them.
-const agentToolCalls = 40
-
-const agentCapNotice = "You have used all 40 of your tool calls. Do not call another tool: answer now with what you have found, and say what you did not get to."
-
 // agentSettle is how long a stopped agent has to settle its streaming message before its turn is given up.
 var agentSettle = 5 * time.Second
 
@@ -34,15 +28,12 @@ func agentSettleFor(d time.Duration) time.Duration {
 	return old
 }
 
-var errAgentCap = errors.New("the agent kept calling tools after it was told to answer")
-
 // agentSession is one open conversation of an in-box agent. harness/pig's Harness is one.
 type agentSession interface {
 	Start(context.Context, contract.TurnID, []contract.TurnInput, func()) (contract.TurnEnded, error)
 	Steer(context.Context, contract.TurnInput) error
 	Abort(context.Context) error
 	SessionFile() string
-	SetBeforeRequest(func(context.Context) error)
 	Close() error
 }
 
@@ -62,16 +53,13 @@ type AgentsConfig struct {
 	Open       func(ctx context.Context, turn contract.AgentTurn, dir string, toolCall func()) (agentSession, error)
 	Transcript *Transcript
 	Sessions   string // PiG's session folder, which holds each agent's conversations under agents/<name>/<generation>/
-	// Orient reports the current state of the working repository.
-	Orient func(context.Context) string
-	// Slots is how many workflow agents run at once in the box; fewer than one is one. The advisor takes none.
+	// Slots is how many workflow agents run at once in the box; fewer than one is one.
 	Slots int
 }
 
 // Agents runs in-box agents beside the session's own turn. An agent has no identity: whatever it does, it does as the session
 // whose box this is, so its tool list is all its authority. One turn per name runs at a time, and a second waits.
 type Agents struct {
-	ctx    context.Context
 	config AgentsConfig
 
 	mu        sync.Mutex
@@ -111,7 +99,7 @@ func NewAgents(ctx context.Context, config AgentsConfig) *Agents {
 			}
 		}
 	}
-	return &Agents{ctx: ctx, config: config, running: make(map[contract.AgentID]*agentRunning), names: make(map[string]chan struct{}), slots: make(map[contract.ProfileName]chan struct{}), box: make(chan struct{}, max(1, config.Slots)), abandoned: make(map[string]bool)}
+	return &Agents{config: config, running: make(map[contract.AgentID]*agentRunning), names: make(map[string]chan struct{}), slots: make(map[contract.ProfileName]chan struct{}), box: make(chan struct{}, max(1, config.Slots)), abandoned: make(map[string]bool)}
 }
 
 // abandon marks the conversation as given up on, in memory first, which cannot fail, and then with a file in its folder.
@@ -138,7 +126,6 @@ type agentRunning struct {
 	session  agentSession
 	pending  []string
 	name     chan struct{}
-	box      chan struct{}
 	profiles chan struct{}
 }
 
@@ -163,9 +150,6 @@ func (a *Agents) begin(parent context.Context, turn contract.AgentTurn) (context
 		a.slots[turn.Profile.Name] = make(chan struct{}, turn.Profile.MaxConcurrent)
 	}
 	running := &agentRunning{cancel: cancel, turn: turn, name: a.names[key], profiles: a.slots[turn.Profile.Name]}
-	if turn.Run != "" {
-		running.box = a.box
-	}
 	a.running[turn.ID] = running
 	return ctx, running, true
 }
@@ -177,7 +161,7 @@ func (a *Agents) finish(ctx context.Context, running *agentRunning, started func
 		running.cancel()
 		a.mu.Lock()
 		delete(a.running, turn.ID)
-		if turn.Run != "" && !turn.Persist {
+		if !turn.Persist {
 			delete(a.names, turn.Key())
 		}
 		a.mu.Unlock()
@@ -194,14 +178,6 @@ func (a *Agents) finish(ctx context.Context, running *agentRunning, started func
 		log.Printf("agent %s ended: %v", turn.ID, err)
 	}
 	return ended
-}
-
-// Turn starts the turn and returns at once. The answer is agent.ended, which every turn sends, however it ends.
-func (a *Agents) Turn(turn contract.AgentTurn) {
-	ctx, running, ok := a.begin(a.ctx, turn)
-	if ok {
-		go a.finish(ctx, running, nil)
-	}
 }
 
 // Do runs the turn until it ends, or ctx does, and returns its answer, which it also sends as agent.ended. started runs once the
@@ -269,7 +245,7 @@ func (a *Agents) run(ctx context.Context, running *agentRunning, started func() 
 		ended.Outcome = contract.TurnStopped
 		return ended
 	}
-	for _, held := range []chan struct{}{running.box, running.profiles} {
+	for _, held := range []chan struct{}{a.box, running.profiles} {
 		if held == nil {
 			continue
 		}
@@ -327,7 +303,7 @@ func (a *Agents) run(ctx context.Context, running *agentRunning, started func() 
 			closeErr := session.Close()
 			if err := a.config.Transcript.Sync(context.WithoutCancel(ctx), file); err != nil {
 				log.Printf("transcript sync %s: %v", file, err)
-			} else if turn.Run != "" && !turn.Persist && closeErr == nil && !abandoned.Load() {
+			} else if !turn.Persist && closeErr == nil && !abandoned.Load() {
 				_ = os.RemoveAll(dir)
 				_ = os.Remove(filepath.Dir(dir))
 			}
@@ -352,34 +328,12 @@ func (a *Agents) run(ctx context.Context, running *agentRunning, started func() 
 	if err := a.config.Engine.AgentStarted(ctx, contract.AgentStartedRequest{ID: turn.ID, Transcript: path, Offset: offset}); err != nil {
 		log.Printf("agent %s started: %v", turn.ID, err) // only the live view needs it
 	}
-	// Only the advisor has the cap on tool calls.
-	var told atomic.Int32 // the call count when the agent was told to answer, or 0
-	var capped atomic.Bool
-	if turn.Run == "" {
-		session.SetBeforeRequest(func(ctx context.Context) error {
-			switch n := calls.Load(); {
-			case told.Load() > 0 && n > told.Load():
-				capped.Store(true)
-				return errAgentCap
-			case n >= agentToolCalls && told.Load() == 0:
-				told.Store(n)
-				return session.Steer(ctx, contract.TurnInput{Delivery: turn.Delivery, Text: agentCapNotice})
-			}
-			return nil
-		})
-	}
 	prompt := turn.Prompt
-	if ended.Fresh && turn.FreshPrompt != "" {
-		prompt = turn.FreshPrompt
-	}
 	if ended.Fresh && turn.Conversation.Recovery != "" {
 		prompt = turn.Conversation.Recovery + "\n\n" + prompt
 	}
 	if ahead != "" {
 		prompt = ahead + "\n\n" + prompt
-	}
-	if turn.Orient && a.config.Orient != nil {
-		prompt = a.config.Orient(ctx) + "\n\n" + prompt
 	}
 	// From here a steer reaches the session; one sent while the turn waited for its slots goes after the prompt.
 	a.mu.Lock()
@@ -427,8 +381,6 @@ func (a *Agents) run(ctx context.Context, running *agentRunning, started func() 
 		if errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
 			ended.Error = "the agent ran out of time"
 		}
-	case capped.Load():
-		ended.Outcome, ended.Error = contract.TurnStopped, fmt.Sprintf("it used %d tool calls and was told to answer, and called more", agentToolCalls)
 	case result.err != nil:
 		ended.Error = result.err.Error()
 	case schema == nil:
@@ -441,17 +393,4 @@ func (a *Agents) run(ctx context.Context, running *agentRunning, started func() 
 		ended.Error = fmt.Sprintf("no valid structured result after %d turns: %s", schemaAttempts, result.problem)
 	}
 	return ended
-}
-
-// gitBlock is the state of the working repository, as the parent's box has it, which an agent that asks for it reads first.
-func gitBlock(ctx context.Context, dir string) string {
-	var out strings.Builder
-	for _, args := range [][]string{{"rev-parse", "--abbrev-ref", "HEAD"}, {"rev-parse", "HEAD"}, {"status", "--short"}, {"diff", "--stat"}} {
-		text, err := runGit(ctx, dir, "", args...)
-		if err != nil {
-			return ""
-		}
-		fmt.Fprintf(&out, "$ git %s\n%s\n", strings.Join(args, " "), text)
-	}
-	return out.String()
 }

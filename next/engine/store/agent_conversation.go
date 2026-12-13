@@ -12,7 +12,7 @@ import (
 )
 
 // AgentConversation looks up the agent's own generation. A workflow name is scoped
-// to its run by AgentTurn.Key; it can never address another run or the advisor.
+// to its run by AgentTurn.Key; it can never address another run.
 func (s *Store) AgentConversation(ctx context.Context, session contract.SessionID, key string) (Conversation, error) {
 	return agentConversation(ctx, s.Read(), session, key)
 }
@@ -27,17 +27,14 @@ func agentConversation(ctx context.Context, q sqlQuery, session contract.Session
 	return c, err
 }
 
-// An agent runs under a live parent turn OR a current workflow attempt. Its own
-// turn pin is the agent ID, never the parent turn (which can have many agents).
+// Only a running workflow node can hold an agent conversation.
 const activeAgent = ` FROM agents a JOIN sessions s ON s.id=a.session
  JOIN boxes b ON b.session=s.id JOIN box_workspaces w ON w.box=b.id
- LEFT JOIN turns t ON t.id=a.turn AND t.session=a.session
- LEFT JOIN wf_runs r ON r.id=a.run AND r.session=a.session
- LEFT JOIN wf_nodes n ON n.run=r.id AND n.key=a.node AND n.agent=a.id
+ JOIN wf_runs r ON r.id=a.run AND r.session=a.session
+ JOIN wf_nodes n ON n.run=r.id AND n.key=a.node AND n.agent=a.id
  WHERE a.session=? AND a.id=? AND a.state='running' AND s.state='open'
  AND b.state='ready' AND w.generation=? AND w.generation<>''
- AND ((a.run='' AND t.id IS NOT NULL AND t.ended_at IS NULL) OR
- (r.state IN ('running','idle') AND n.kind='agent' AND n.state='running'))`
+ AND r.state IN ('running','idle') AND n.kind='agent' AND n.state='running'`
 
 func (s *Store) CheckAgentConversation(ctx context.Context, session contract.SessionID, key, generation, workspace string, agent contract.AgentID) error {
 	var one int
@@ -49,7 +46,7 @@ func (s *Store) CheckAgentConversation(ctx context.Context, session contract.Ses
 // parent. A persistent workflow waiting for inbox items is not in-flight work.
 func (s *Store) AgentWorkOn(ctx context.Context, provider contract.AccountProvider) (int, error) {
 	var count int
-	err := s.Read().QueryRowContext(ctx, `SELECT count(*) FROM agent_conversations c JOIN agents a ON c.agent=a.id WHERE c.provider=? AND a.state='running'`, provider).Scan(&count)
+	err := s.Read().QueryRowContext(ctx, `SELECT count(*) FROM agent_conversations c JOIN agents a ON c.agent=a.id WHERE c.provider=? AND a.run<>'' AND a.state='running'`, provider).Scan(&count)
 	return count, err
 }
 
@@ -64,43 +61,30 @@ func (s *Store) DispatchAgent(ctx context.Context, session contract.SessionID, r
 		var run contract.WorkflowRunID
 		var node, name string
 		var profile contract.ProfileName
-		if err := tx.QueryRowContext(ctx, `SELECT a.turn,a.run,a.node,coalesce(n.name,a.name),coalesce(n.profile,(SELECT advisor_profile FROM rooms WHERE id=s.room AND s.parent IS NULL))`+activeAgent, session, turn.ID, req.Workspace).Scan(&parent, &run, &node, &name, &profile); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT a.turn,a.run,a.node,n.name,n.profile`+activeAgent, session, turn.ID, req.Workspace).Scan(&parent, &run, &node, &name, &profile); err != nil {
 			return err
 		}
 		if parent != turn.Turn || run != turn.Run || node != turn.Node || profile != turn.Profile.Name || profile == "" || turn.Conversation != nil {
 			return ErrTurnConflict
 		}
-		readOnly := true
-		dir := ""
-		if run == "" {
-			if name != "advisor" || turn.Name != name || !turn.Persist || turn.Post || len(turn.Schema) != 0 {
-				return ErrTurnConflict
-			}
-			var one int
-			if err := tx.QueryRowContext(ctx, `SELECT 1 FROM deliveries WHERE to_kind='session' AND to_id=? AND turn=? AND seq=?`, session, parent, turn.Delivery).Scan(&one); err != nil {
-				return err
-			}
-			c.ToolPolicy = "advisor"
-		} else {
-			if err := tx.QueryRowContext(ctx, `SELECT dir,read_only FROM agent_grants WHERE agent=?`, turn.ID).Scan(&dir, &readOnly); err != nil {
-				return err
-			}
-			if turn.Persist != (name != "") || !turn.Post || turn.Delivery != 0 || turn.Orient {
-				return ErrTurnConflict
-			}
-			if name == "" {
-				name = "node-" + node[:min(16, len(node))]
-			}
-			if name != turn.Name {
-				return ErrTurnConflict
-			}
-			c.ToolPolicy = "workflow"
-			if readOnly {
-				c.ToolPolicy = "workflow-read"
-			}
+		var readOnly bool
+		var dir string
+		if err := tx.QueryRowContext(ctx, `SELECT dir,read_only FROM agent_grants WHERE agent=?`, turn.ID).Scan(&dir, &readOnly); err != nil {
+			return err
 		}
+		if turn.Persist != (name != "") || !turn.Post || turn.Delivery != 0 {
+			return ErrTurnConflict
+		}
+		if name == "" {
+			name = "node-" + node[:min(16, len(node))]
+		}
+		if name != turn.Name {
+			return ErrTurnConflict
+		}
+		c.ToolPolicy = "workflow"
 		tools := contract.AgentTools
 		if readOnly {
+			c.ToolPolicy = "workflow-read"
 			tools = contract.AgentReadOnlyTools
 		}
 		if !slices.Equal(turn.Tools, tools) || turn.Dir != dir {
