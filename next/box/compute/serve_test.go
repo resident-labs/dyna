@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -269,5 +270,59 @@ func TestJobsAnswersAfterTheTurnsCallsEnd(t *testing.T) {
 	}
 	if jobs.Error != nil || len(jobs.Jobs) != 1 {
 		t.Fatalf("jobs %+v", jobs)
+	}
+}
+
+// An answer on its way is not settled: Jobs, and a Jobs sent again, wait for a write's answer the engine has not yet taken,
+// as they wait for an attach's and for the write's answer to a copy of it sent again. The write runs once.
+func TestJobsWaitForEveryAnswerOnItsWay(t *testing.T) {
+	s, a, dir := newServer(t)
+	release := make(chan struct{})
+	var order []string
+	var mu sync.Mutex
+	s.Answer = func(ctx context.Context, answer contract.ComputeAnswerRequest) error {
+		if answer.ID == "write" || answer.ID == "attach" {
+			<-release
+		}
+		mu.Lock()
+		order = append(order, answer.ID)
+		mu.Unlock()
+		return a.send(ctx, answer)
+	}
+	s.Attach = func(_ context.Context, input contract.TurnInput) (contract.TurnInput, error) { return input, nil }
+	ctx := context.Background()
+	write := computeTool("write", "turn_a", "toolu_1", "bash", map[string]string{"command": "echo ran >> count.txt"})
+	s.Handle(ctx, write)
+	s.Handle(ctx, contract.ComputeCall{ID: "attach", Workspace: "w1", Turn: "turn_a", Attach: &contract.TurnInput{Text: "hi"}})
+	deadline := time.Now().Add(5 * time.Second)
+	for data, _ := os.ReadFile(filepath.Join(dir, "count.txt")); string(data) != "ran\n"; data, _ = os.ReadFile(filepath.Join(dir, "count.txt")) {
+		if time.Now().After(deadline) {
+			t.Fatal("the write did not run")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	again := write
+	again.ID = "write again"
+	s.Handle(ctx, again)
+	s.Handle(ctx, contract.ComputeCall{ID: "jobs", Workspace: "w1", Turn: "turn_a", Jobs: true})
+	s.Handle(ctx, contract.ComputeCall{ID: "jobs again", Workspace: "w1", Turn: "turn_a", Jobs: true})
+	time.Sleep(100 * time.Millisecond) // what would answer early has had its chance
+	mu.Lock()
+	early := slices.Clone(order)
+	mu.Unlock()
+	if slices.Contains(early, "jobs") || slices.Contains(early, "jobs again") {
+		t.Fatalf("jobs answered while answers were on their way: %v", early)
+	}
+	close(release)
+	a.wait(t, "jobs again")
+	a.wait(t, "jobs")
+	mu.Lock()
+	defer mu.Unlock()
+	last := max(slices.Index(order, "write"), slices.Index(order, "attach"), slices.Index(order, "write again"))
+	if last < 0 || slices.Index(order, "jobs") < last || slices.Index(order, "jobs again") < last || slices.Index(order, "jobs again") < slices.Index(order, "jobs") {
+		t.Fatalf("answers in order %v", order)
+	}
+	if data, _ := os.ReadFile(filepath.Join(dir, "count.txt")); string(data) != "ran\n" {
+		t.Fatalf("ran %q", data)
 	}
 }

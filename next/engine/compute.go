@@ -18,9 +18,6 @@ import (
 // within seconds of an engine deploy or a reconnect.
 const computeLost = 2 * time.Minute
 
-// computeJobsWait bounds the read of a box's running jobs at a turn's end.
-const computeJobsWait = 5 * time.Second
-
 // keptSettled bounds the turns a session remembers as ended in compute, whose late calls are refused.
 const keptSettled = 64
 
@@ -170,7 +167,7 @@ func (s *Service) compute(ctx context.Context, session contract.SessionID, call 
 }
 
 // settle ends a turn in compute: none of its calls goes out after. One that never went out is retired and its caller told
-// it did not run; one that did waits for the box, which answers it before the turn's jobs.
+// it did not run; one that did waits for its answer, which the box sends before the turn's jobs.
 func (q *computeQueue) settle(turn contract.TurnID) {
 	if q.settled = append(q.settled, turn); len(q.settled) > keptSettled {
 		q.settled = q.settled[1:]
@@ -188,20 +185,16 @@ func (q *computeQueue) settle(turn contract.TurnID) {
 	}
 }
 
-// endCompute answers the turn's calls still waiting once its jobs were read or could not be: with the box's answer to the
-// jobs, every call of the turn that reached it was answered first, so one still waiting never did.
-func (s *Service) endCompute(session contract.SessionID, turn contract.TurnID, read bool) {
-	message := "compute did not answer at the turn's end, so this call's outcome is unknown"
-	if read {
-		message = "this call never reached compute before its turn ended, so it did not run"
-	}
+// endCompute answers the turn's calls that went out and are still waiting once its Jobs call is answered or given up: their
+// outcome is unknown. The box answers every call it got before the turn's jobs, so with an answer to them none is expected.
+func (s *Service) endCompute(session contract.SessionID, turn contract.TurnID) {
 	s.computeCalls.mu.Lock()
 	defer s.computeCalls.mu.Unlock()
 	q := s.computeCalls.queue(session)
 	for _, p := range q.pending {
 		if p.call.Turn == turn && p.ended {
 			delete(q.pending, p.call.ID)
-			p.answer <- contract.ComputeAnswerRequest{ID: p.call.ID, Error: &contract.Error{Code: contract.ErrStale, Message: message}}
+			p.answer <- contract.ComputeAnswerRequest{ID: p.call.ID, Error: &contract.Error{Code: contract.ErrStale, Message: "the turn ended with no answer to this call from compute, so its outcome is unknown"}}
 		}
 	}
 }
@@ -245,14 +238,13 @@ func (s *Service) ComputeAnswer(_ context.Context, caller contract.Principal, re
 }
 
 // computeJobs ends a turn whose harness runs elsewhere in its compute and reads the jobs still running there. None of the
-// turn's calls goes out after: one still queued did not run. The box stops waiting for the turn's calls it runs and answers
-// them first, so the jobs it names are all the turn left, and a call of the turn still waiting then never reached it. It
-// fails when the box does not answer in time or is not the workspace's.
+// turn's calls goes out after: one still queued did not run. The box stops waiting for the turn's calls it runs, and answers
+// only once every answer of the turn's calls has returned, so the jobs it names are all the turn left. ctx bounds the wait:
+// a caller reporting over HTTP keeps it short and retries, one settling a failure lets the compute channel's lifetime bound
+// it. It fails when ctx ends first or the box is not the workspace's, and then the turn is not settled.
 func (s *Service) computeJobs(ctx context.Context, session contract.SessionID, workspace string, turn contract.TurnID) (jobs, hostJobs []contract.ShellJobID, err error) {
-	ctx, cancel := context.WithTimeout(ctx, computeJobsWait)
-	defer cancel()
 	answer, problem := s.compute(ctx, session, contract.ComputeCall{Workspace: workspace, Turn: turn, Jobs: true})
-	s.endCompute(session, turn, problem == nil)
+	s.endCompute(session, turn)
 	if problem != nil {
 		return nil, nil, errors.New(problem.Message)
 	}
