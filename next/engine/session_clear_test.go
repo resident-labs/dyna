@@ -90,7 +90,7 @@ type clearTestSink struct {
 	done   chan contract.TurnEnded
 }
 
-func (k *clearTestSink) DeliveryDone(ctx context.Context, seq contract.DeliverySeq) error {
+func (k *clearTestSink) DeliveryDone(ctx context.Context, _ contract.TurnID, seq contract.DeliverySeq) error {
 	_, problem := k.s.DeliveryDone(ctx, k.caller, contract.DeliveryDoneRequest{Delivery: seq})
 	if problem != nil {
 		return errors.New(problem.Message)

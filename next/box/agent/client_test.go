@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -9,8 +10,10 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/resident-labs/dyna/contract"
 )
@@ -52,5 +55,50 @@ func TestForwardReportsASocketClosedDuringTheCall(t *testing.T) {
 	_, problem := NewClient(socket).forward(context.Background(), contract.MethodPost, []byte(`{}`))
 	if problem == nil || problem.Message != engineClosed {
 		t.Fatalf("%+v", problem)
+	}
+}
+
+// The native ledger already contains this input when the worker reconnects.
+// Its first acknowledgment loses the HTTP/2 stream after the engine reads it.
+func TestReplayedDeliveryKeepsItsTurnAcrossAReset(t *testing.T) {
+	var attempts atomic.Int32
+	ended := make(chan struct{}, 1)
+	client := newClient(conversationClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/delivery.done":
+			var req contract.DeliveryDoneRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Delivery != 42 || r.Header.Get(contract.TurnHeader) != "turn_replayed" {
+				t.Errorf("delivery %+v (%v), turn %q", req, err, r.Header.Get(contract.TurnHeader))
+			}
+			if attempts.Add(1) == 1 {
+				panic(http.ErrAbortHandler)
+			}
+			json.NewEncoder(w).Encode(contract.DeliveryDoneResponse{})
+		case "/v1/turn.output":
+			json.NewEncoder(w).Encode(contract.TurnOutputResponse{})
+			ended <- struct{}{}
+		default:
+			t.Errorf("unexpected route: %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})))
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	go client.Run(ctx)
+	h := &harnessFake{delivered: map[contract.DeliverySeq]bool{42: true}}
+	runner := &Runner{Harness: h, Sink: client}
+	start := contract.TurnStart{Turn: "turn_replayed", Inputs: []contract.TurnInput{{Delivery: 42}}}
+	if err := runner.Handle(ctx, contract.BoxMessage{Body: start}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ended:
+		if attempts.Load() != 2 {
+			t.Fatalf("got %d attempts", attempts.Load())
+		}
+	case err := <-runner.Errors():
+		t.Fatal(err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
 	}
 }

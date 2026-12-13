@@ -22,7 +22,7 @@ var (
 )
 
 type turnSink interface {
-	DeliveryDone(context.Context, contract.DeliverySeq) error
+	DeliveryDone(context.Context, contract.TurnID, contract.DeliverySeq) error
 	TurnOutput(context.Context, contract.TurnEnded) error
 	Compacted(context.Context, contract.BoxCompactedRequest) error
 }
@@ -207,7 +207,7 @@ func (r *Runner) pending(ctx context.Context, start contract.TurnStart, active c
 			return nil, err
 		}
 		if delivered {
-			if err := r.Sink.DeliveryDone(ctx, input.Delivery); err != nil {
+			if err := r.Sink.DeliveryDone(ctx, start.Turn, input.Delivery); err != nil {
 				return nil, err
 			}
 			continue
@@ -496,7 +496,7 @@ func (r *Runner) steer(ctx context.Context, input contract.TurnSteer) error {
 			return err
 		}
 		if delivered {
-			return r.Sink.DeliveryDone(ctx, input.Input.Delivery)
+			return r.Sink.DeliveryDone(ctx, r.Turn(), input.Input.Delivery)
 		}
 	}
 	r.mu.Lock()
@@ -570,7 +570,7 @@ func (r *Runner) finish(ctx context.Context, result contract.TurnEnded) error {
 			return err
 		}
 		if delivered {
-			if err := r.Sink.DeliveryDone(ctx, id); err != nil {
+			if err := r.Sink.DeliveryDone(ctx, result.Turn, id); err != nil {
 				return err
 			}
 		}
