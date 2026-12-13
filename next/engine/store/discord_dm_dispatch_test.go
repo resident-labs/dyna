@@ -2,9 +2,11 @@ package store
 
 import (
 	"context"
-	"github.com/resident-labs/dyna/contract"
+	"fmt"
 	"testing"
 	"time"
+
+	"github.com/resident-labs/dyna/contract"
 )
 
 func TestDiscordDMTakesATurnAlone(t *testing.T) {
@@ -84,6 +86,208 @@ func TestDiscordDMTakesATurnAlone(t *testing.T) {
 				if v.Reply.ReplyTo == "dm" {
 					t.Fatal("DM reused", inputs)
 				}
+			}
+		})
+	}
+}
+
+func TestFailedConfinedDMDoesNotBlockFreshWork(t *testing.T) {
+	for _, name := range []string{"owner", "channel", "another DM", "scheduled retry"} {
+		t.Run(name, func(t *testing.T) {
+			r := newHandoffRig(t)
+			r.hello("workspace")
+			b := ConversationBinding{Harness: contract.HarnessPig}
+			discord := func(id, channel string, confined bool) {
+				t.Helper()
+				if err := r.s.DiscordInput(r.ctx, contract.Event{ID: contract.EventID(id), Room: "r", Time: r.now, From: contract.Principal{Kind: contract.PrincipalEngine}, Body: contract.DiscordMessage{Channel: channel, Message: id, Confined: confined}}, "s"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			discord("failed", "500", true)
+			first, inputs := r.dispatch("first", b, false)
+			if len(inputs) != 1 || inputs[0].Reply.ReplyTo != "failed" {
+				t.Fatal(inputs)
+			}
+			if err := r.s.DeliveryDone(r.ctx, "s", inputs[0].Seq); err != nil {
+				t.Fatal(err)
+			}
+			cause := contract.CauseHarnessFailed
+			if name == "scheduled retry" {
+				cause = contract.CauseModelFailed
+			}
+			r.end(first.Turn, contract.TurnOutputRequest{Outcome: contract.TurnFailed, Cause: cause})
+			r.now = r.now.Add(time.Hour)
+			if got := r.start("unscheduled"); got != "" {
+				t.Fatalf("started an unscheduled retry: %s", got)
+			}
+			var want contract.EventID
+			switch name {
+			case "owner":
+				r.owner("private work")
+			case "scheduled retry":
+				if err := r.s.WakeModelRetries(r.ctx, r.now); err != nil {
+					t.Fatal(err)
+				}
+				want = "failed"
+			default:
+				discord("fresh", "200", name == "another DM")
+				want = "fresh"
+			}
+			fresh, work := r.dispatch("next", b, false)
+			if len(work) != 1 || work[0].Reply.ReplyTo != want {
+				t.Fatalf("mixed reply targets: %+v", work)
+			}
+			r.end(fresh.Turn, contract.TurnOutputRequest{Outcome: contract.TurnCompleted, Final: "answer"})
+			if out, ok, err := r.s.NextDiscordReply(r.ctx); err != nil || ok != (want != "") || ok && out.Message != string(want) {
+				t.Fatalf("wrong destination: %+v %v", out, err)
+			}
+			r.now = r.now.Add(time.Hour)
+			if err := r.s.WakeModelRetries(r.ctx, r.now); err != nil {
+				t.Fatal(err)
+			}
+			if got := r.start("again"); got != "" {
+				t.Fatalf("retried without a new wake: %s", got)
+			}
+		})
+	}
+}
+
+// Recreate the v148 timer-only layout, then apply the production migration.
+func (r *handoffRig) upgradeModelRetries() {
+	r.t.Helper()
+	if _, err := r.s.writer.Exec("DROP TABLE model_retry_inputs"); err != nil {
+		r.t.Fatal(err)
+	}
+	for _, stmt := range steps[148] {
+		if _, err := r.s.writer.Exec(stmt); err != nil {
+			r.t.Fatal(err)
+		}
+	}
+}
+
+func TestRetryBelongsToItsFailedTurn(t *testing.T) {
+	for _, scenario := range []string{"dormant DM", "scheduled DM", "two schedules", "upgrade", "cancelled", "exhausted"} {
+		t.Run(scenario, func(t *testing.T) {
+			r := newHandoffRig(t)
+			r.hello("workspace")
+			b := ConversationBinding{Harness: contract.HarnessPig}
+			take := func(id contract.TurnID, want contract.EventID) {
+				t.Helper()
+				_, work := r.dispatch(id, b, false)
+				if len(work) != 1 || work[0].Reply.ReplyTo != want {
+					t.Fatalf("%s: wrong input: %+v", id, work)
+				}
+				if err := r.s.DeliveryDone(r.ctx, "s", work[0].Seq); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := r.s.DiscordInput(r.ctx, contract.Event{ID: "dm", Room: "r", Time: r.now, From: contract.Principal{Kind: contract.PrincipalEngine}, Body: contract.DiscordMessage{Channel: "500", Message: "dm", Confined: true}}, "s"); err != nil {
+				t.Fatal(err)
+			}
+			take("first", "dm")
+			cause := contract.CauseModelFailed
+			if scenario == "dormant DM" || scenario == "upgrade" {
+				cause = contract.CauseHarnessFailed
+			}
+			r.end("first", contract.TurnOutputRequest{Outcome: contract.TurnFailed, Cause: cause})
+			sweep := func() {
+				t.Helper()
+				if err := r.s.WakeModelRetries(r.ctx, r.now); err != nil {
+					t.Fatal(err)
+				}
+			}
+			switch scenario {
+			case "cancelled":
+				if stopping, running, err := r.s.RequestTurnStop(r.ctx, "s", r.now); err != nil || !stopping || running {
+					t.Fatalf("stop: %v %v %v", stopping, running, err)
+				}
+			case "exhausted":
+				for i := range 8 {
+					r.now = r.now.Add(time.Hour)
+					sweep()
+					id := contract.TurnID(fmt.Sprintf("attempt-%d", i))
+					take(id, "dm")
+					r.end(id, contract.TurnOutputRequest{Outcome: contract.TurnFailed, Cause: contract.CauseModelFailed})
+				}
+			}
+			r.now = r.now.Add(time.Minute)
+			r.owner("private work")
+			take("second", "")
+			if scenario == "scheduled DM" {
+				r.end("second", contract.TurnOutputRequest{Outcome: contract.TurnCompleted, Final: "private"})
+			} else {
+				r.end("second", contract.TurnOutputRequest{Outcome: contract.TurnFailed, Cause: contract.CauseModelFailed})
+			}
+			if scenario == "upgrade" {
+				// A pre-upgrade session had only its timer and the event record
+				// of the last turn. Rebuild its delivery ownership from those.
+				r.upgradeModelRetries()
+			}
+			r.now = r.now.Add(4 * time.Minute)
+			sweep()
+			if scenario == "scheduled DM" || scenario == "two schedules" {
+				take("dm-retry", "dm")
+				r.end("dm-retry", contract.TurnOutputRequest{Outcome: contract.TurnCompleted, Final: "dm answer"})
+			}
+			r.now = r.now.Add(time.Minute)
+			sweep()
+			if scenario != "scheduled DM" {
+				take("owner-retry", "")
+				r.end("owner-retry", contract.TurnOutputRequest{Outcome: contract.TurnCompleted, Final: "private answer"})
+			}
+			r.now = r.now.Add(time.Hour)
+			sweep()
+			if got := r.start("again"); got != "" {
+				t.Fatalf("unexpected retry: %s", got)
+			}
+		})
+	}
+}
+
+func TestRetryReleaseFollowsFailedDeliveryAcrossHarnessChanges(t *testing.T) {
+	for _, upgrade := range []bool{false, true} {
+		t.Run(fmt.Sprintf("upgrade=%t", upgrade), func(t *testing.T) {
+			r := newHandoffRig(t)
+			r.computeHello("compute")
+			agy := ConversationBinding{Harness: contract.HarnessAgy, Activation: r.s.activateForTurn(t, contract.ProviderAgy, "A", r.now)}
+			pig := ConversationBinding{Harness: contract.HarnessPig, Activation: r.s.activateForTurn(t, contract.ProviderOpenAI, "P", r.now)}
+			if err := r.s.DiscordInput(r.ctx, contract.Event{ID: "dm", Room: "r", Time: r.now, From: contract.Principal{Kind: contract.PrincipalEngine}, Body: contract.DiscordMessage{Channel: "500", Message: "dm", Confined: true}}, "s"); err != nil {
+				t.Fatal(err)
+			}
+			first, _ := r.dispatch("first", agy, false)
+			r.end(first.Turn, contract.TurnOutputRequest{Outcome: contract.TurnFailed, Cause: contract.CauseModelFailed, OneWake: true, ModelRetryAfterSeconds: 3600})
+			if upgrade {
+				r.upgradeModelRetries()
+			}
+			r.now = r.now.Add(time.Minute)
+			r.owner("owner")
+			second, work := r.dispatch("second", pig, false)
+			if len(work) != 1 || work[0].Reply.ReplyTo != "" {
+				t.Fatalf("mixed DM: %+v", work)
+			}
+			r.end(second.Turn, contract.TurnOutputRequest{Outcome: contract.TurnFailed, Cause: contract.CauseModelFailed})
+			r.now = r.now.Add(time.Minute)
+			if err := r.s.ReleaseModelRetries(r.ctx, r.now); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.s.WakeModelRetries(r.ctx, r.now); err != nil {
+				t.Fatal(err)
+			}
+			third, work := r.dispatch("retry-owner", pig, false)
+			if len(work) != 1 || work[0].Reply.ReplyTo != "" {
+				t.Fatalf("proxy release took DM: %+v", work)
+			}
+			r.end(third.Turn, contract.TurnOutputRequest{Outcome: contract.TurnCompleted})
+			r.now = r.now.Add(time.Minute)
+			if err := r.s.ClearAgyLimit(r.ctx, "A", r.now); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.s.WakeModelRetries(r.ctx, r.now); err != nil {
+				t.Fatal(err)
+			}
+			_, work = r.dispatch("retry-dm", agy, false)
+			if len(work) != 1 || work[0].Reply.ReplyTo != "dm" {
+				t.Fatalf("agy retry missing: %+v", work)
 			}
 		})
 	}

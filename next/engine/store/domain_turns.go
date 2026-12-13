@@ -177,6 +177,14 @@ func (s *Store) EndTurn(ctx context.Context, session contract.SessionID, output 
 		}
 		// A workflow's failure is its result, and running the script again would end the same way.
 		if retry {
+			// Steers the model never consumed have already been returned to the queue.
+			if output.Cause == contract.CauseModelFailed && deferred {
+				if _, err := tx.ExecContext(ctx, `INSERT INTO model_retry_inputs(session,seq,due,attempts,agy)
+ SELECT s.id,d.seq,s.model_retry_at,s.model_retries,? FROM sessions s JOIN deliveries d ON d.to_kind='session' AND d.to_id=s.id
+ WHERE s.id=? AND s.model_retry_at>0 AND d.turn=?`, output.OneWake, session, output.Turn); err != nil {
+					return err
+				}
+			}
 			if _, err := tx.ExecContext(ctx, "UPDATE deliveries SET state='pending',turn=NULL,queue=NULL,wake=0 WHERE to_kind=? AND to_id=? AND turn=? AND state IN ('taken','read')", contract.PrincipalSession, session, output.Turn); err != nil {
 				return err
 			}
@@ -200,6 +208,9 @@ func (s *Store) EndTurn(ctx context.Context, session contract.SessionID, output 
 					}
 				}
 			}
+		}
+		if err := nextModelRetry(ctx, tx, session); err != nil {
+			return err
 		}
 		ended, err := s.endPosts(ctx, tx, event.Room, session, output)
 		if err != nil {
@@ -447,7 +458,7 @@ type FeedInput struct {
 const dispatchHasInputs = `SELECT EXISTS (SELECT 1 FROM deliveries WHERE to_kind=?1 AND to_id=?2 AND state IN ('pending','taken'))
  OR CASE WHEN ?3 THEN EXISTS (SELECT 1 FROM deliveries WHERE to_kind=?1 AND to_id=?2 AND state='read' AND queue IS NULL) ELSE 0 END`
 
-const dispatchProjection = `SELECT d.seq,d.surface,d.state,d.queue,e.id,d.turn,d.reply_kind,d.reply_target_kind,d.reply_target_id,d.reply_home,d.reply_to,d.wake,COALESCE(d.meant_for,''),d.meant_why,d.immediate,(SELECT generation FROM conversation_receipts WHERE session=d.to_id AND seq=d.seq) FROM deliveries d JOIN events e ON e.seq=d.seq `
+const dispatchProjection = `SELECT d.seq,d.surface,d.state,d.queue,e.id,d.turn,d.reply_kind,d.reply_target_kind,d.reply_target_id,d.reply_home,d.reply_to,d.wake,COALESCE(d.meant_for,''),d.meant_why,d.immediate,(SELECT generation FROM conversation_receipts WHERE session=d.to_id AND seq=d.seq),(SELECT attempts FROM model_retry_inputs WHERE session=d.to_id AND seq=d.seq) FROM deliveries d JOIN events e ON e.seq=d.seq `
 const dispatchInputs = dispatchProjection + `WHERE d.to_kind=?1 AND d.to_id=?2 AND d.state IN ('pending','taken')
  UNION ALL ` + dispatchProjection + `WHERE ?4 AND d.to_kind=?1 AND d.to_id=?2 AND d.state='read' AND d.turn=?3 AND d.queue IS NULL ORDER BY d.seq`
 
@@ -572,6 +583,7 @@ func (s *Store) DispatchConversation(ctx context.Context, session contract.Sessi
 			input     FeedInput
 			state     string
 			receipt   sql.NullString
+			attempts  sql.NullInt64
 			queue     sql.NullString
 			event     contract.EventID
 			turn      sql.NullString
@@ -583,7 +595,7 @@ func (s *Store) DispatchConversation(ctx context.Context, session contract.Sessi
 		discordTaken := false
 		for rows.Next() {
 			var v item
-			if err := rows.Scan(&v.input.Seq, &v.input.Surface, &v.state, &v.queue, &v.event, &v.turn, &v.input.Reply.Kind, &v.input.Reply.Target.Kind, &v.input.Reply.Target.Session, &v.home, &v.input.Reply.ReplyTo, &v.wake, &v.input.MeantFor, &v.input.Why, &v.immediate, &v.receipt); err != nil {
+			if err := rows.Scan(&v.input.Seq, &v.input.Surface, &v.state, &v.queue, &v.event, &v.turn, &v.input.Reply.Kind, &v.input.Reply.Target.Kind, &v.input.Reply.Target.Session, &v.home, &v.input.Reply.ReplyTo, &v.wake, &v.input.MeantFor, &v.input.Why, &v.immediate, &v.receipt, &v.attempts); err != nil {
 				rows.Close()
 				return err
 			}
@@ -641,15 +653,12 @@ func (s *Store) DispatchConversation(ctx context.Context, session contract.Sessi
 		if activeConfined {
 			items = slices.DeleteFunc(items, func(v item) bool { return !v.turn.Valid || v.turn.String != string(active) })
 		} else if active == "" {
-			priorWake := false
-			for _, v := range items {
-				if confinedSeqs[v.input.Seq] && !priorWake {
-					items = []item{v}
-					break
-				}
-				priorWake = priorWake || v.wake
-			}
-			if len(items) != 1 || !confinedSeqs[items[0].input.Seq] {
+			// A failed DM stays pending without a wake. It may take its own
+			// scheduled retry, but cannot borrow the next input's wake.
+			first := slices.IndexFunc(items, func(v item) bool { return v.wake })
+			if first >= 0 && confinedSeqs[items[first].input.Seq] {
+				items = items[first : first+1]
+			} else {
 				items = slices.DeleteFunc(items, func(v item) bool { return confinedSeqs[v.input.Seq] })
 			}
 		}
@@ -701,7 +710,18 @@ func (s *Store) DispatchConversation(ctx context.Context, session contract.Sessi
 			if err := tx.QueryRowContext(ctx, "SELECT cleared_at FROM sessions WHERE id=?", session).Scan(&clearedAt); err != nil {
 				return err
 			}
-			if _, err := tx.ExecContext(ctx, "UPDATE sessions SET model_retry_at=CASE WHEN model_retry_at!=0 THEN -1 ELSE 0 END, cleared_at=0 WHERE id=?", session); err != nil {
+			// Only this turn's own retries count towards its backoff. The
+			// remaining deadlines will be restored when the turn ends.
+			var attempts sql.NullInt64
+			for _, v := range items {
+				if v.attempts.Valid {
+					attempts.Valid = true
+					attempts.Int64 = max(attempts.Int64, v.attempts.Int64)
+				}
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE sessions SET cleared_at=0,
+ model_retry_at=CASE WHEN ?1 IS NOT NULL OR model_retry_at<0 THEN -1 ELSE 0 END,
+ model_retries=coalesce(?1,0) WHERE id=?2`, attempts, session); err != nil {
 				return err
 			}
 			if err := decision.start(ctx, tx, session, active, prev, clearedAt > 0); err != nil {
@@ -747,6 +767,11 @@ func (s *Store) DispatchConversation(ctx context.Context, session contract.Sessi
 				_, err := tx.ExecContext(ctx, "UPDATE deliveries SET state='taken',turn=?,queue=?,taken_at=? WHERE to_kind=? AND to_id=? AND seq=? AND state IN ('pending','taken')", active, queue, started.Time.UnixMilli(), contract.PrincipalSession, session, v.input.Seq)
 				if err != nil {
 					return err
+				}
+				if v.attempts.Valid {
+					if _, err := tx.ExecContext(ctx, "DELETE FROM model_retry_inputs WHERE session=? AND seq=?", session, v.input.Seq); err != nil {
+						return err
+					}
 				}
 				v.input.Queue = queue
 			} else if v.queue.Valid {
