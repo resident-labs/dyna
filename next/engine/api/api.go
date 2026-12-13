@@ -26,6 +26,7 @@ import (
 
 type API struct {
 	service    Service
+	methods    map[contract.Method]method
 	Build      string
 	model      func(Caller) http.Handler
 	localModel http.Handler
@@ -52,7 +53,9 @@ type ConnectOperations interface {
 func (a *API) SetConnectOperations(ops ConnectOperations) { a.connect = ops }
 
 func New(service Service, model func(Caller) http.Handler) *API {
-	return &API{service: service, model: model}
+	a := &API{service: service, model: model}
+	a.methods = a.table()
+	return a
 }
 
 func (a *API) SetFilesRoute(route func(Caller) http.Handler)   { a.files = route }
@@ -158,75 +161,20 @@ func (a *API) handler(c Caller) http.Handler {
 		c.boxHarness = a.service.BoxHarness
 	}
 	mux := http.NewServeMux()
-	call(mux, contract.MethodWebSearch, c, a.service.WebSearch)
-	call(mux, contract.MethodGitSign, c, a.service.GitSign)
-	call(mux, contract.MethodSigningKey, c, a.service.SigningKey)
-	call(mux, contract.MethodWebsearchSetKey, c, a.service.WebsearchSetKey)
-	call(mux, contract.MethodWebsearchRemoveKey, c, a.service.WebsearchRemoveKey)
-	call(mux, contract.MethodConnectStart, c, func(ctx context.Context, _ contract.Principal, req contract.ConnectStartRequest) (contract.ConnectStartResponse, *contract.Error) {
-		if a.connect == nil {
-			return contract.ConnectStartResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "Connect unavailable"}
-		}
-		if err := a.connect.Start(ctx, req); err != nil {
-			return contract.ConnectStartResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "Connect start failed"}
-		}
-		return contract.ConnectStartResponse{}, nil
-	})
-	call(mux, contract.MethodConnectStatus, c, func(ctx context.Context, _ contract.Principal, _ contract.ConnectStatusRequest) (contract.ConnectStatusResponse, *contract.Error) {
-		if a.connect == nil {
-			return contract.ConnectStatusResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "Connect unavailable"}
-		}
-		out, err := a.connect.Status(ctx)
-		if err != nil {
-			return contract.ConnectStatusResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "Connect status unavailable"}
-		}
-		if a.web != nil {
-			routes, tunnel := a.web.routeOrigins(ctx)
-			out.Routes = connect.RankedRoutes(routes, tunnel)
-			out.Tunnel = tunnel
-		}
-		return out, nil
-	})
-	call(mux, contract.MethodConnectCancel, c, func(ctx context.Context, _ contract.Principal, _ contract.ConnectCancelRequest) (contract.ConnectCancelResponse, *contract.Error) {
-		if a.connect == nil || a.connect.Cancel(ctx) != nil {
-			return contract.ConnectCancelResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "Connect cancel failed"}
-		}
-		return contract.ConnectCancelResponse{}, nil
-	})
-	call(mux, contract.MethodConnectUnlink, c, func(ctx context.Context, _ contract.Principal, _ contract.ConnectUnlinkRequest) (contract.ConnectUnlinkResponse, *contract.Error) {
-		if a.connect == nil || a.connect.Unlink(ctx) != nil {
-			return contract.ConnectUnlinkResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "Connect unlink failed"}
-		}
-		return contract.ConnectUnlinkResponse{}, nil
-	})
-	call(mux, contract.MethodWebLogin, c, func(ctx context.Context, p contract.Principal, req contract.WebLoginRequest) (contract.WebLoginResponse, *contract.Error) {
-		if a.web == nil {
-			return contract.WebLoginResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "the engine was started without --web.listen"}
-		}
-		return a.web.login(ctx, p, req)
-	})
-	call(mux, contract.MethodContextSnapshot, c, a.service.ContextSnapshot)
-	call(mux, contract.MethodGoalSet, c, a.service.GoalSet)
-	call(mux, contract.MethodGoalList, c, a.service.GoalList)
-	call(mux, contract.MethodGoalItem, c, a.service.GoalItem)
-	call(mux, contract.MethodGoalDone, c, a.service.GoalDone)
-	call(mux, contract.MethodGoalJournal, c, a.service.GoalJournal)
-	call(mux, contract.MethodWorkflow2Run, c, a.service.Workflow2Run)
-	call(mux, contract.MethodWorkflow2Script, c, a.service.Workflow2Script)
-	call(mux, contract.MethodWorkflow2Apply, c, a.service.Workflow2Apply)
-	call(mux, contract.MethodWorkflow2Send, c, a.service.Workflow2Send)
-	call(mux, contract.MethodWorkflow2Steer, c, a.service.Workflow2Steer)
-	call(mux, contract.MethodWorkflow2Stop, c, a.service.Workflow2Stop)
-	call(mux, contract.MethodWorkflow2List, c, a.service.Workflow2List)
-	call(mux, contract.MethodWorkflow2Status, c, a.service.Workflow2Status)
-	call(mux, contract.MethodWorkflow2Node, c, a.service.Workflow2Node)
-	call(mux, contract.MethodWorkflow2NodeStart, c, a.service.Workflow2NodeStart)
-	call(mux, contract.MethodWorkflow2NodeEnd, c, a.service.Workflow2NodeEnd)
-	call(mux, contract.MethodWorkflow2Take, c, a.service.Workflow2Take)
-	call(mux, contract.MethodWorkflow2ItemEnd, c, a.service.Workflow2ItemEnd)
-	call(mux, contract.MethodWorkflow2Post, c, a.service.Workflow2Post)
-	call(mux, contract.MethodWorkflow2StatusLine, c, a.service.Workflow2StatusLine)
-	call(mux, contract.MethodWorkflow2Ended, c, a.service.Workflow2Ended)
+	for m := range a.methods {
+		mux.HandleFunc("POST /v1/"+string(m), func(w http.ResponseWriter, r *http.Request) {
+			result, problem := a.invoke(r.Context(), requestCaller(r.Context(), c), m, http.MaxBytesReader(w, r.Body, bodyLimit(m)))
+			if problem != nil {
+				writeError(w, problem)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			if m == contract.MethodConnectStatus || m == contract.MethodWorkflow2Script {
+				w.Header().Set("Cache-Control", "no-store")
+			}
+			_ = json.NewEncoder(w).Encode(result)
+		})
+	}
 	// Workflows v2's methods answer under workflow2.* too, their name before the switch from v1: a box keeps the binary it
 	// started with until it restarts, and its runs and its agents' dyna command go on through the deploy. Removed with v1.
 	for _, m := range []contract.Method{contract.MethodWorkflow2Run, contract.MethodWorkflow2Send, contract.MethodWorkflow2Steer, contract.MethodWorkflow2Stop, contract.MethodWorkflow2List, contract.MethodWorkflow2Status, contract.MethodWorkflow2Node, contract.MethodWorkflow2NodeStart, contract.MethodWorkflow2NodeEnd, contract.MethodWorkflow2Take, contract.MethodWorkflow2ItemEnd, contract.MethodWorkflow2Post, contract.MethodWorkflow2StatusLine, contract.MethodWorkflow2Ended} {
@@ -236,276 +184,6 @@ func (a *API) handler(c Caller) http.Handler {
 			mux.ServeHTTP(w, r)
 		})
 	}
-	call(mux, contract.MethodSubscriptionAdd, c, a.service.SubscriptionAdd)
-	call(mux, contract.MethodSubscriptionList, c, a.service.SubscriptionList)
-	call(mux, contract.MethodSubscriptionRemove, c, a.service.SubscriptionRemove)
-	call(mux, contract.MethodSubscriptionSetEnabled, c, a.service.SubscriptionSetEnabled)
-	call(mux, contract.MethodAddonList, c, a.service.AddonList)
-	call(mux, contract.MethodAddonSetEnabled, c, a.service.AddonSetEnabled)
-	call(mux, contract.MethodAddonSetRootOnly, c, a.service.AddonSetRootOnly)
-	call(mux, contract.MethodAddonSetHosts, c, a.service.AddonSetHosts)
-	call(mux, contract.MethodBoxNotice, c, a.service.BoxNotice)
-	call(mux, contract.MethodMCPAdd, c, a.service.MCPAdd)
-	call(mux, contract.MethodMCPList, c, a.service.MCPList)
-	call(mux, contract.MethodMCPRemove, c, a.service.MCPRemove)
-	call(mux, contract.MethodPackageAdd, c, a.service.PackageAdd)
-	call(mux, contract.MethodPackageList, c, a.service.PackageList)
-	call(mux, contract.MethodPackageRemove, c, a.service.PackageRemove)
-	call(mux, contract.MethodSkillList, c, a.service.SkillList)
-	call(mux, contract.MethodSkillRemove, c, a.service.SkillRemove)
-	call(mux, contract.MethodSkillSave, c, a.service.SkillSave)
-	call(mux, contract.MethodImageList, c, a.service.ImageList)
-	call(mux, contract.MethodImageRemove, c, a.service.ImageRemove)
-	call(mux, contract.MethodImageSave, c, a.service.ImageSave)
-	call(mux, contract.MethodImageShow, c, a.service.ImageShow)
-	call(mux, contract.MethodInstructionsGet, c, a.service.InstructionsGet)
-	call(mux, contract.MethodInstructionsSet, c, a.service.InstructionsSet)
-	call(mux, contract.MethodDevicePair, c, func(ctx context.Context, p contract.Principal, req contract.DevicePairRequest) (contract.DevicePairResponse, *contract.Error) {
-		out, problem := a.service.DevicePair(ctx, p, req)
-		if a.web != nil {
-			out.Routes = a.web.PublicRoutes()
-		}
-		return out, problem
-	})
-	call(mux, contract.MethodDeviceList, c, a.service.DeviceList)
-	call(mux, contract.MethodDeviceScopes, c, func(ctx context.Context, _ contract.Principal, _ contract.DeviceScopesRequest) (contract.DeviceScopesResponse, *contract.Error) {
-		c := requestCaller(ctx, c)
-		if c.Web {
-			return contract.DeviceScopesResponse{Scopes: c.Scopes, Host: c.Host}, nil
-		}
-		return contract.DeviceScopesResponse{Scopes: store.FullDeviceScopes}, nil
-	})
-	call(mux, contract.MethodDeviceRevoke, c, a.service.DeviceRevoke)
-	call(mux, contract.MethodDeviceSetScopes, c, a.service.DeviceSetScopes)
-	call(mux, contract.MethodDeviceSetHost, c, a.service.DeviceSetHost)
-	call(mux, contract.MethodConversationRead, c, a.service.ConversationRead)
-	call(mux, contract.MethodRoomSetLimits, c, a.service.RoomSetLimits)
-	call(mux, contract.MethodRoomPause, c, a.service.RoomPause)
-	call(mux, contract.MethodSessionStop, c, a.service.SessionStop)
-	call(mux, contract.MethodAgentDispatch, c, a.service.AgentDispatch)
-	call(mux, contract.MethodAgentStarted, c, a.service.AgentStarted)
-	call(mux, contract.MethodAgentEnded, c, a.service.AgentEnded)
-	call(mux, contract.MethodAgentPost, c, a.service.AgentPost)
-	call(mux, contract.MethodRoomList, c, a.service.RoomList)
-	call(mux, contract.MethodSessionList, c, a.service.SessionList)
-	call(mux, contract.MethodHostexecRun, c, a.service.HostexecRun)
-	call(mux, contract.MethodHostexecStop, c, a.service.HostexecStop)
-	call(mux, contract.MethodHostexecList, c, a.service.HostexecList)
-	call(mux, contract.MethodOpSubmit, c, func(ctx context.Context, p contract.Principal, req contract.OpSubmitRequest) (contract.OpSubmitResponse, *contract.Error) {
-		c := requestCaller(ctx, c)
-		if c.Web {
-			scope := a.service.OperationScope(req.Operation.Kind)
-			if scope == "" || !hasScope(c, scope) {
-				return contract.OpSubmitResponse{}, forbidden()
-			}
-		}
-		if req.Operation.Kind == (contract.HostexecRunArgs{}).OpKind() {
-			return contract.OpSubmitResponse{}, forbidden()
-		}
-		if box(c) {
-			if problem := pinRoom(&req.Operation.Room, c); problem != nil {
-				return contract.OpSubmitResponse{}, problem
-			}
-			if grant, ok := req.Operation.Args.(contract.HostexecGrantArgs); ok {
-				grant.Room = c.Room
-				// A to with a session and no kind names that session; only an empty to means the caller.
-				if grant.To == (contract.Principal{}) {
-					grant.To = c.Principal
-				}
-				req.Operation.Args = grant
-			}
-		}
-		return a.service.OpSubmit(ctx, p, req)
-	})
-	call(mux, contract.MethodOpDecide, c, a.service.OpDecide)
-	call(mux, contract.MethodOpWithdraw, c, a.service.OpWithdraw)
-	call(mux, contract.MethodOpList, c, a.service.OpList)
-	call(mux, contract.MethodQuestionAsk, c, a.service.QuestionAsk)
-	call(mux, contract.MethodQuestionAnswer, c, a.service.QuestionAnswer)
-	call(mux, contract.MethodQuestionList, c, a.service.QuestionList)
-	call(mux, contract.MethodHostAdd, c, a.service.HostAdd)
-	call(mux, contract.MethodHostList, c, a.service.HostList)
-	call(mux, contract.MethodHostRemove, c, a.service.HostRemove)
-	call(mux, contract.MethodPoolAdd, c, a.service.PoolAdd)
-	call(mux, contract.MethodPoolList, c, a.service.PoolList)
-	call(mux, contract.MethodPoolRemove, c, a.service.PoolRemove)
-	call(mux, contract.MethodPoolSet, c, a.service.PoolSet)
-	call(mux, contract.MethodServiceSet, c, a.service.ServiceSet)
-	call(mux, contract.MethodServiceList, c, a.service.ServiceList)
-	call(mux, contract.MethodServiceShow, c, a.service.ServiceShow)
-	call(mux, contract.MethodServiceLogs, c, a.service.ServiceLogs)
-	call(mux, contract.MethodServiceRestart, c, a.service.ServiceRestart)
-	call(mux, contract.MethodServiceStop, c, a.service.ServiceStop)
-	call(mux, contract.MethodServiceStart, c, a.service.ServiceStart)
-	call(mux, contract.MethodServiceUpdate, c, a.service.ServiceUpdate)
-	call(mux, contract.MethodServiceRollback, c, a.service.ServiceRollback)
-	call(mux, contract.MethodServiceRemove, c, a.service.ServiceRemove)
-	call(mux, contract.MethodServiceSecretSet, c, a.service.ServiceSecretSet)
-	call(mux, contract.MethodServiceSend, c, a.service.ServiceSend)
-	call(mux, contract.MethodRoomHosts, c, a.service.RoomHosts)
-	call(mux, contract.MethodProfileList, c, a.service.ProfileList)
-	call(mux, contract.MethodProfileSet, c, a.service.ProfileSet)
-	call(mux, contract.MethodProfileRemove, c, a.service.ProfileRemove)
-	call(mux, contract.MethodAccountsList, c, a.service.AccountsList)
-	call(mux, contract.MethodAccountsSetLimits, c, a.service.AccountsSetLimits)
-	call(mux, contract.MethodAccountsActivate, c, a.service.AccountsActivate)
-	call(mux, contract.MethodAccountsRemove, c, a.service.AccountsRemove)
-	call(mux, contract.MethodAccountsRename, c, a.service.AccountsRename)
-	call(mux, contract.MethodAccountsResume, c, a.service.AccountsResume)
-	call(mux, contract.MethodAccountsConnect, c, a.service.AccountsConnect)
-	call(mux, contract.MethodAccountsReconnect, c, a.service.AccountsReconnect)
-	call(mux, contract.MethodAccountsConnectCallback, c, a.service.AccountsConnectCallback)
-	call(mux, contract.MethodAccountsConnectStatus, c, a.service.AccountsConnectStatus)
-	call(mux, contract.MethodAccountsConnectCancel, c, a.service.AccountsConnectCancel)
-	call(mux, contract.MethodAgyUse, c, a.service.AgyUse)
-	call(mux, contract.MethodAgyImport, c, a.service.AgyImport)
-	call(mux, contract.MethodAccountsSetKey, c, a.service.AccountsSetKey)
-	call(mux, contract.MethodAccountsImportOAuth, c, a.service.AccountsImportOAuth)
-	call(mux, contract.MethodAccountsQuota, c, a.service.AccountsQuota)
-	call(mux, contract.MethodProxyKey, c, a.service.ProxyKey)
-	call(mux, contract.MethodProxyUsage, c, a.service.ProxyUsage)
-	call(mux, contract.MethodRoomCreate, c, a.service.RoomCreate)
-	call(mux, contract.MethodRoomDelete, c, a.service.RoomDelete)
-	call(mux, contract.MethodHostSetLimits, c, a.service.HostSetLimits)
-	call(mux, contract.MethodHostAgySeed, c, a.service.HostAgySeed)
-	call(mux, contract.MethodHostSet, c, a.service.HostSet)
-	call(mux, contract.MethodRoomGitHub, c, func(ctx context.Context, who contract.Principal, req contract.RoomGitHubRequest) (contract.RoomGitHubResponse, *contract.Error) {
-		if service, ok := a.service.(interface {
-			RoomGitHub(context.Context, contract.Principal, contract.RoomGitHubRequest) (contract.RoomGitHubResponse, *contract.Error)
-		}); ok {
-			return service.RoomGitHub(ctx, who, req)
-		}
-		return contract.RoomGitHubResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "GitHub accounts unavailable"}
-	})
-	call(mux, contract.MethodDiscordConfigure, c, func(ctx context.Context, who contract.Principal, req contract.DiscordConfigureRequest) (contract.DiscordConfigureResponse, *contract.Error) {
-		if service, ok := a.service.(interface {
-			DiscordConfigure(context.Context, contract.Principal, contract.DiscordConfigureRequest) (contract.DiscordConfigureResponse, *contract.Error)
-		}); ok {
-			return service.DiscordConfigure(ctx, who, req)
-		}
-		return contract.DiscordConfigureResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "Discord unavailable"}
-	})
-	call(mux, contract.MethodRoomDiscord, c, func(ctx context.Context, who contract.Principal, req contract.RoomDiscordRequest) (contract.RoomDiscordResponse, *contract.Error) {
-		if service, ok := a.service.(interface {
-			RoomDiscord(context.Context, contract.Principal, contract.RoomDiscordRequest) (contract.RoomDiscordResponse, *contract.Error)
-		}); ok {
-			return service.RoomDiscord(ctx, who, req)
-		}
-		return contract.RoomDiscordResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "Discord unavailable"}
-	})
-	call(mux, contract.MethodDiscordAPI, c, func(ctx context.Context, who contract.Principal, req contract.DiscordAPIRequest) (contract.DiscordAPIResponse, *contract.Error) {
-		if service, ok := a.service.(interface {
-			DiscordAPI(context.Context, contract.Principal, contract.DiscordAPIRequest) (contract.DiscordAPIResponse, *contract.Error)
-		}); ok {
-			return service.DiscordAPI(ctx, who, req)
-		}
-		return contract.DiscordAPIResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "Discord unavailable"}
-	})
-	call(mux, contract.MethodDiscordExport, c, func(ctx context.Context, who contract.Principal, req contract.DiscordExportRequest) (contract.DiscordFolderResponse, *contract.Error) {
-		if service, ok := a.service.(interface {
-			DiscordExport(context.Context, contract.Principal, contract.DiscordExportRequest) (contract.DiscordFolderResponse, *contract.Error)
-		}); ok {
-			return service.DiscordExport(ctx, who, req)
-		}
-		return contract.DiscordFolderResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "Discord unavailable"}
-	})
-	call(mux, contract.MethodDiscordPlan, c, func(ctx context.Context, who contract.Principal, req contract.DiscordPlanRequest) (contract.DiscordFolderResponse, *contract.Error) {
-		if service, ok := a.service.(interface {
-			DiscordPlan(context.Context, contract.Principal, contract.DiscordPlanRequest) (contract.DiscordFolderResponse, *contract.Error)
-		}); ok {
-			return service.DiscordPlan(ctx, who, req)
-		}
-		return contract.DiscordFolderResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "Discord unavailable"}
-	})
-	call(mux, contract.MethodDiscordApply, c, func(ctx context.Context, who contract.Principal, req contract.DiscordApplyRequest) (contract.DiscordFolderResponse, *contract.Error) {
-		if service, ok := a.service.(interface {
-			DiscordApply(context.Context, contract.Principal, contract.DiscordApplyRequest) (contract.DiscordFolderResponse, *contract.Error)
-		}); ok {
-			return service.DiscordApply(ctx, who, req)
-		}
-		return contract.DiscordFolderResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "Discord unavailable"}
-	})
-	call(mux, contract.MethodDiscordCheck, c, func(ctx context.Context, who contract.Principal, req contract.DiscordCheckRequest) (contract.DiscordCheckResponse, *contract.Error) {
-		if service, ok := a.service.(interface {
-			DiscordCheck(context.Context, contract.Principal, contract.DiscordCheckRequest) (contract.DiscordCheckResponse, *contract.Error)
-		}); ok {
-			return service.DiscordCheck(ctx, who, req)
-		}
-		return contract.DiscordCheckResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "Discord unavailable"}
-	})
-	call(mux, contract.MethodDiscordPolicy, c, func(ctx context.Context, who contract.Principal, req contract.DiscordPolicyRequest) (contract.DiscordPolicyResponse, *contract.Error) {
-		if service, ok := a.service.(interface {
-			DiscordPolicy(context.Context, contract.Principal, contract.DiscordPolicyRequest) (contract.DiscordPolicyResponse, *contract.Error)
-		}); ok {
-			return service.DiscordPolicy(ctx, who, req)
-		}
-		return contract.DiscordPolicyResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "Discord unavailable"}
-	})
-	call(mux, contract.MethodDiscordInstructions, c, func(ctx context.Context, who contract.Principal, req contract.DiscordInstructionsRequest) (contract.DiscordInstructionsResponse, *contract.Error) {
-		if service, ok := a.service.(interface {
-			DiscordInstructions(context.Context, contract.Principal, contract.DiscordInstructionsRequest) (contract.DiscordInstructionsResponse, *contract.Error)
-		}); ok {
-			return service.DiscordInstructions(ctx, who, req)
-		}
-		return contract.DiscordInstructionsResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "Discord unavailable"}
-	})
-	call(mux, contract.MethodDiscordRead, c, func(ctx context.Context, who contract.Principal, req contract.DiscordReadRequest) (contract.DiscordReadResponse, *contract.Error) {
-		if service, ok := a.service.(interface {
-			DiscordRead(context.Context, contract.Principal, contract.DiscordReadRequest) (contract.DiscordReadResponse, *contract.Error)
-		}); ok {
-			return service.DiscordRead(ctx, who, req)
-		}
-		return contract.DiscordReadResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "Discord unavailable"}
-	})
-	call(mux, contract.MethodDiscordSend, c, func(ctx context.Context, who contract.Principal, req contract.DiscordSendRequest) (contract.DiscordSendResponse, *contract.Error) {
-		if service, ok := a.service.(interface {
-			DiscordSend(context.Context, contract.Principal, contract.DiscordSendRequest) (contract.DiscordSendResponse, *contract.Error)
-		}); ok {
-			return service.DiscordSend(ctx, who, req)
-		}
-		return contract.DiscordSendResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "Discord unavailable"}
-	})
-	call(mux, contract.MethodOwnerTimezone, c, a.service.OwnerTimezone)
-	call(mux, contract.MethodOwnerAccountRoom, c, a.service.OwnerAccountRoom)
-	call(mux, contract.MethodRoomSet, c, a.service.RoomSet)
-	call(mux, contract.MethodRoomRepoAdd, c, a.service.RoomRepoAdd)
-	call(mux, contract.MethodRoomRepoRemove, c, a.service.RoomRepoRemove)
-	call(mux, contract.MethodRoomRepos, c, a.service.RoomRepos)
-	call(mux, contract.MethodRepoCISet, c, a.service.RepoCISet)
-	call(mux, contract.MethodSessionStart, c, a.service.SessionStart)
-	call(mux, contract.MethodComposeList, c, a.service.ComposeList)
-	call(mux, contract.MethodSessionMove, c, a.service.SessionMove)
-	call(mux, contract.MethodSessionClose, c, a.service.SessionClose)
-	call(mux, contract.MethodSessionSetProfile, c, a.service.SessionSetProfile)
-	call(mux, contract.MethodSessionSetSize, c, a.service.SessionSetSize)
-	call(mux, contract.MethodSessionAccount, c, a.service.SessionAccount)
-	call(mux, contract.MethodSessionResponsibilities, c, a.service.SessionResponsibilities)
-	call(mux, contract.MethodSessionSetAccount, c, a.service.SessionSetAccount)
-	call(mux, contract.MethodSessionSetBranch, c, a.service.SessionSetBranch)
-	call(mux, contract.MethodSessionClear, c, a.service.SessionClear)
-	call(mux, contract.MethodSessionRestart, c, a.service.SessionRestart)
-	call(mux, contract.MethodSessionRefresh, c, a.service.SessionRefresh)
-	call(mux, contract.MethodSessionSearch, c, a.service.SessionSearch)
-	call(mux, contract.MethodPostSearch, c, a.service.PostSearch)
-	call(mux, contract.MethodSearchPosts, c, a.service.SearchPosts)
-	call(mux, contract.MethodSearchSessions, c, a.service.SearchSessions)
-	call(mux, contract.MethodSearchRooms, c, a.service.SearchRooms)
-	call(mux, contract.MethodHistoryRead, c, a.service.HistoryRead)
-	call(mux, contract.MethodTranscriptDigest, c, a.service.TranscriptDigest)
-	call(mux, contract.MethodPrList, c, a.service.PrList)
-	call(mux, contract.MethodPrStatus, c, a.service.PrStatus)
-	call(mux, contract.MethodPrTrack, c, a.service.PrTrack)
-	call(mux, contract.MethodPrUntrack, c, a.service.PrUntrack)
-	call(mux, contract.MethodIssueList, c, a.service.IssueList)
-	call(mux, contract.MethodIssueStatus, c, a.service.IssueStatus)
-	call(mux, contract.MethodIssueTrack, c, a.service.IssueTrack)
-	call(mux, contract.MethodIssueUntrack, c, a.service.IssueUntrack)
-	call(mux, contract.MethodPost, c, a.service.Post)
-	call(mux, contract.MethodEventsList, c, a.service.EventsList)
-	call(mux, contract.MethodShellOutput, c, a.service.ShellOutput)
-	call(mux, contract.MethodBoxStats, c, a.service.BoxStats)
-	call(mux, contract.MethodBoxStatsReport, c, a.service.BoxStatsReport)
-	call(mux, contract.MethodComputeAnswer, c, a.service.ComputeAnswer)
 	mux.HandleFunc("GET /v1/shell/watch", func(w http.ResponseWriter, r *http.Request) {
 		c := requestCaller(r.Context(), c)
 		w.Header().Set("Cache-Control", "no-store")
@@ -541,18 +219,6 @@ func (a *API) handler(c Caller) http.Handler {
 			f.Flush()
 		}
 	})
-	call(mux, contract.MethodComputerChanged, c, a.service.ComputerChanged)
-	call(mux, contract.MethodComputerStart, c, func(ctx context.Context, p contract.Principal, req contract.ComputerStartRequest) (contract.ComputerStartResponse, *contract.Error) {
-		if req.Session == "" {
-			return contract.ComputerStartResponse{}, invalid()
-		}
-		return a.service.ComputerStart(ctx, p, req)
-	})
-	call(mux, contract.MethodBrowserCreate, c, a.service.BrowserCreate)
-	call(mux, contract.MethodBrowserList, c, a.service.BrowserList)
-	call(mux, contract.MethodBrowserRemove, c, a.service.BrowserRemove)
-	call(mux, contract.MethodVoiceStatus, c, a.service.VoiceStatus)
-	call(mux, contract.MethodVoiceStop, c, a.service.VoiceStop)
 	mux.HandleFunc("GET /v1/voice", func(w http.ResponseWriter, r *http.Request) {
 		caller := requestCaller(r.Context(), c)
 		if !owner(caller) || !hasScope(caller, contract.ScopeOperate) {
@@ -619,18 +285,6 @@ func (a *API) handler(c Caller) http.Handler {
 		defer release()
 		computerStream(w, r, argv)
 	})
-	call(mux, contract.MethodBoxHello, c, a.service.BoxHello)
-	call(mux, contract.MethodBoxCompacted, c, a.service.BoxCompacted)
-	call(mux, contract.MethodTurnOutput, c, a.service.TurnOutput)
-	call(mux, contract.MethodTurnActivity, c, a.service.TurnActivity)
-	call(mux, contract.MethodDeliveryDone, c, a.service.DeliveryDone)
-	call(mux, contract.MethodDiffSaved, c, a.service.DiffSaved)
-	call(mux, contract.MethodTranscriptAppend, c, a.service.TranscriptAppend)
-	call(mux, contract.MethodTranscriptFetch, c, a.service.TranscriptFetch)
-	call(mux, contract.MethodTranscriptRead, c, a.service.TranscriptRead)
-	call(mux, contract.MethodSessionWork, c, a.service.SessionWork)
-	call(mux, contract.MethodShellJobEnded, c, a.service.ShellJobEnded)
-	call(mux, contract.MethodShellJobRunning, c, a.service.ShellJobRunning)
 	mux.HandleFunc("GET /v1/events", func(w http.ResponseWriter, r *http.Request) {
 		c := requestCaller(r.Context(), c)
 		if !user(c) || !hasScope(c, contract.ScopeRead) {
@@ -888,63 +542,434 @@ func roomOf(req any) *contract.RoomID {
 	return room
 }
 
-// call registers one method route. The registry's method table is the one
-// authorization source; op.submit and device.scopes name no scope because
-// their handlers check it themselves, by operation kind or for any owner device.
-func call[Req, Resp any](mux *http.ServeMux, m contract.Method, c Caller, fn func(context.Context, contract.Principal, Req) (Resp, *contract.Error)) {
-	rule, ok := tools.MethodRule(m)
-	if !ok {
+// method is one engine method in the table: it decodes its body strictly as the method's request, holds a session to its
+// own room and acts for the caller.
+type method func(ctx context.Context, c Caller, body io.Reader) (any, *contract.Error)
+
+// table registers every engine method once. The registry's method table is the one authorization source, which invoke
+// applies; op.submit and device.scopes name no scope there because their handlers check it themselves, by operation kind
+// or for any owner device.
+func (a *API) table() map[contract.Method]method {
+	t := map[contract.Method]method{}
+	call(t, contract.MethodWebSearch, a.service.WebSearch)
+	call(t, contract.MethodGitSign, a.service.GitSign)
+	call(t, contract.MethodSigningKey, a.service.SigningKey)
+	call(t, contract.MethodWebsearchSetKey, a.service.WebsearchSetKey)
+	call(t, contract.MethodWebsearchRemoveKey, a.service.WebsearchRemoveKey)
+	call(t, contract.MethodConnectStart, func(ctx context.Context, _ contract.Principal, req contract.ConnectStartRequest) (contract.ConnectStartResponse, *contract.Error) {
+		if a.connect == nil {
+			return contract.ConnectStartResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "Connect unavailable"}
+		}
+		if err := a.connect.Start(ctx, req); err != nil {
+			return contract.ConnectStartResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "Connect start failed"}
+		}
+		return contract.ConnectStartResponse{}, nil
+	})
+	call(t, contract.MethodConnectStatus, func(ctx context.Context, _ contract.Principal, _ contract.ConnectStatusRequest) (contract.ConnectStatusResponse, *contract.Error) {
+		if a.connect == nil {
+			return contract.ConnectStatusResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "Connect unavailable"}
+		}
+		out, err := a.connect.Status(ctx)
+		if err != nil {
+			return contract.ConnectStatusResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "Connect status unavailable"}
+		}
+		if a.web != nil {
+			routes, tunnel := a.web.routeOrigins(ctx)
+			out.Routes = connect.RankedRoutes(routes, tunnel)
+			out.Tunnel = tunnel
+		}
+		return out, nil
+	})
+	call(t, contract.MethodConnectCancel, func(ctx context.Context, _ contract.Principal, _ contract.ConnectCancelRequest) (contract.ConnectCancelResponse, *contract.Error) {
+		if a.connect == nil || a.connect.Cancel(ctx) != nil {
+			return contract.ConnectCancelResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "Connect cancel failed"}
+		}
+		return contract.ConnectCancelResponse{}, nil
+	})
+	call(t, contract.MethodConnectUnlink, func(ctx context.Context, _ contract.Principal, _ contract.ConnectUnlinkRequest) (contract.ConnectUnlinkResponse, *contract.Error) {
+		if a.connect == nil || a.connect.Unlink(ctx) != nil {
+			return contract.ConnectUnlinkResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "Connect unlink failed"}
+		}
+		return contract.ConnectUnlinkResponse{}, nil
+	})
+	call(t, contract.MethodWebLogin, func(ctx context.Context, p contract.Principal, req contract.WebLoginRequest) (contract.WebLoginResponse, *contract.Error) {
+		if a.web == nil {
+			return contract.WebLoginResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "the engine was started without --web.listen"}
+		}
+		return a.web.login(ctx, p, req)
+	})
+	call(t, contract.MethodContextSnapshot, a.service.ContextSnapshot)
+	call(t, contract.MethodGoalSet, a.service.GoalSet)
+	call(t, contract.MethodGoalList, a.service.GoalList)
+	call(t, contract.MethodGoalItem, a.service.GoalItem)
+	call(t, contract.MethodGoalDone, a.service.GoalDone)
+	call(t, contract.MethodGoalJournal, a.service.GoalJournal)
+	call(t, contract.MethodWorkflow2Run, a.service.Workflow2Run)
+	call(t, contract.MethodWorkflow2Script, a.service.Workflow2Script)
+	call(t, contract.MethodWorkflow2Apply, a.service.Workflow2Apply)
+	call(t, contract.MethodWorkflow2Send, a.service.Workflow2Send)
+	call(t, contract.MethodWorkflow2Steer, a.service.Workflow2Steer)
+	call(t, contract.MethodWorkflow2Stop, a.service.Workflow2Stop)
+	call(t, contract.MethodWorkflow2List, a.service.Workflow2List)
+	call(t, contract.MethodWorkflow2Status, a.service.Workflow2Status)
+	call(t, contract.MethodWorkflow2Node, a.service.Workflow2Node)
+	call(t, contract.MethodWorkflow2NodeStart, a.service.Workflow2NodeStart)
+	call(t, contract.MethodWorkflow2NodeEnd, a.service.Workflow2NodeEnd)
+	call(t, contract.MethodWorkflow2Take, a.service.Workflow2Take)
+	call(t, contract.MethodWorkflow2ItemEnd, a.service.Workflow2ItemEnd)
+	call(t, contract.MethodWorkflow2Post, a.service.Workflow2Post)
+	call(t, contract.MethodWorkflow2StatusLine, a.service.Workflow2StatusLine)
+	call(t, contract.MethodWorkflow2Ended, a.service.Workflow2Ended)
+	call(t, contract.MethodSubscriptionAdd, a.service.SubscriptionAdd)
+	call(t, contract.MethodSubscriptionList, a.service.SubscriptionList)
+	call(t, contract.MethodSubscriptionRemove, a.service.SubscriptionRemove)
+	call(t, contract.MethodSubscriptionSetEnabled, a.service.SubscriptionSetEnabled)
+	call(t, contract.MethodAddonList, a.service.AddonList)
+	call(t, contract.MethodAddonSetEnabled, a.service.AddonSetEnabled)
+	call(t, contract.MethodAddonSetRootOnly, a.service.AddonSetRootOnly)
+	call(t, contract.MethodAddonSetHosts, a.service.AddonSetHosts)
+	call(t, contract.MethodBoxNotice, a.service.BoxNotice)
+	call(t, contract.MethodMCPAdd, a.service.MCPAdd)
+	call(t, contract.MethodMCPList, a.service.MCPList)
+	call(t, contract.MethodMCPRemove, a.service.MCPRemove)
+	call(t, contract.MethodPackageAdd, a.service.PackageAdd)
+	call(t, contract.MethodPackageList, a.service.PackageList)
+	call(t, contract.MethodPackageRemove, a.service.PackageRemove)
+	call(t, contract.MethodSkillList, a.service.SkillList)
+	call(t, contract.MethodSkillRemove, a.service.SkillRemove)
+	call(t, contract.MethodSkillSave, a.service.SkillSave)
+	call(t, contract.MethodImageList, a.service.ImageList)
+	call(t, contract.MethodImageRemove, a.service.ImageRemove)
+	call(t, contract.MethodImageSave, a.service.ImageSave)
+	call(t, contract.MethodImageShow, a.service.ImageShow)
+	call(t, contract.MethodInstructionsGet, a.service.InstructionsGet)
+	call(t, contract.MethodInstructionsSet, a.service.InstructionsSet)
+	call(t, contract.MethodDevicePair, func(ctx context.Context, p contract.Principal, req contract.DevicePairRequest) (contract.DevicePairResponse, *contract.Error) {
+		out, problem := a.service.DevicePair(ctx, p, req)
+		if a.web != nil {
+			out.Routes = a.web.PublicRoutes()
+		}
+		return out, problem
+	})
+	call(t, contract.MethodDeviceList, a.service.DeviceList)
+	callAs(t, contract.MethodDeviceScopes, func(_ context.Context, c Caller, _ contract.DeviceScopesRequest) (contract.DeviceScopesResponse, *contract.Error) {
+		if c.Web {
+			return contract.DeviceScopesResponse{Scopes: c.Scopes, Host: c.Host}, nil
+		}
+		return contract.DeviceScopesResponse{Scopes: store.FullDeviceScopes}, nil
+	})
+	call(t, contract.MethodDeviceRevoke, a.service.DeviceRevoke)
+	call(t, contract.MethodDeviceSetScopes, a.service.DeviceSetScopes)
+	call(t, contract.MethodDeviceSetHost, a.service.DeviceSetHost)
+	call(t, contract.MethodConversationRead, a.service.ConversationRead)
+	call(t, contract.MethodRoomSetLimits, a.service.RoomSetLimits)
+	call(t, contract.MethodRoomPause, a.service.RoomPause)
+	call(t, contract.MethodSessionStop, a.service.SessionStop)
+	call(t, contract.MethodAgentDispatch, a.service.AgentDispatch)
+	call(t, contract.MethodAgentStarted, a.service.AgentStarted)
+	call(t, contract.MethodAgentEnded, a.service.AgentEnded)
+	call(t, contract.MethodAgentPost, a.service.AgentPost)
+	call(t, contract.MethodRoomList, a.service.RoomList)
+	call(t, contract.MethodSessionList, a.service.SessionList)
+	call(t, contract.MethodHostexecRun, a.service.HostexecRun)
+	call(t, contract.MethodHostexecStop, a.service.HostexecStop)
+	call(t, contract.MethodHostexecList, a.service.HostexecList)
+	callAs(t, contract.MethodOpSubmit, func(ctx context.Context, c Caller, req contract.OpSubmitRequest) (contract.OpSubmitResponse, *contract.Error) {
+		if c.Web {
+			scope := a.service.OperationScope(req.Operation.Kind)
+			if scope == "" || !hasScope(c, scope) {
+				return contract.OpSubmitResponse{}, forbidden()
+			}
+		}
+		if req.Operation.Kind == (contract.HostexecRunArgs{}).OpKind() {
+			return contract.OpSubmitResponse{}, forbidden()
+		}
+		if box(c) {
+			if problem := pinRoom(&req.Operation.Room, c); problem != nil {
+				return contract.OpSubmitResponse{}, problem
+			}
+			if grant, ok := req.Operation.Args.(contract.HostexecGrantArgs); ok {
+				grant.Room = c.Room
+				// A to with a session and no kind names that session; only an empty to means the caller.
+				if grant.To == (contract.Principal{}) {
+					grant.To = c.Principal
+				}
+				req.Operation.Args = grant
+			}
+		}
+		return a.service.OpSubmit(ctx, c.Principal, req)
+	})
+	call(t, contract.MethodOpDecide, a.service.OpDecide)
+	call(t, contract.MethodOpWithdraw, a.service.OpWithdraw)
+	call(t, contract.MethodOpList, a.service.OpList)
+	call(t, contract.MethodQuestionAsk, a.service.QuestionAsk)
+	call(t, contract.MethodQuestionAnswer, a.service.QuestionAnswer)
+	call(t, contract.MethodQuestionList, a.service.QuestionList)
+	call(t, contract.MethodHostAdd, a.service.HostAdd)
+	call(t, contract.MethodHostList, a.service.HostList)
+	call(t, contract.MethodHostRemove, a.service.HostRemove)
+	call(t, contract.MethodPoolAdd, a.service.PoolAdd)
+	call(t, contract.MethodPoolList, a.service.PoolList)
+	call(t, contract.MethodPoolRemove, a.service.PoolRemove)
+	call(t, contract.MethodPoolSet, a.service.PoolSet)
+	call(t, contract.MethodServiceSet, a.service.ServiceSet)
+	call(t, contract.MethodServiceList, a.service.ServiceList)
+	call(t, contract.MethodServiceShow, a.service.ServiceShow)
+	call(t, contract.MethodServiceLogs, a.service.ServiceLogs)
+	call(t, contract.MethodServiceRestart, a.service.ServiceRestart)
+	call(t, contract.MethodServiceStop, a.service.ServiceStop)
+	call(t, contract.MethodServiceStart, a.service.ServiceStart)
+	call(t, contract.MethodServiceUpdate, a.service.ServiceUpdate)
+	call(t, contract.MethodServiceRollback, a.service.ServiceRollback)
+	call(t, contract.MethodServiceRemove, a.service.ServiceRemove)
+	call(t, contract.MethodServiceSecretSet, a.service.ServiceSecretSet)
+	call(t, contract.MethodServiceSend, a.service.ServiceSend)
+	call(t, contract.MethodRoomHosts, a.service.RoomHosts)
+	call(t, contract.MethodProfileList, a.service.ProfileList)
+	call(t, contract.MethodProfileSet, a.service.ProfileSet)
+	call(t, contract.MethodProfileRemove, a.service.ProfileRemove)
+	call(t, contract.MethodAccountsList, a.service.AccountsList)
+	call(t, contract.MethodAccountsSetLimits, a.service.AccountsSetLimits)
+	call(t, contract.MethodAccountsActivate, a.service.AccountsActivate)
+	call(t, contract.MethodAccountsRemove, a.service.AccountsRemove)
+	call(t, contract.MethodAccountsRename, a.service.AccountsRename)
+	call(t, contract.MethodAccountsResume, a.service.AccountsResume)
+	call(t, contract.MethodAccountsConnect, a.service.AccountsConnect)
+	call(t, contract.MethodAccountsReconnect, a.service.AccountsReconnect)
+	call(t, contract.MethodAccountsConnectCallback, a.service.AccountsConnectCallback)
+	call(t, contract.MethodAccountsConnectStatus, a.service.AccountsConnectStatus)
+	call(t, contract.MethodAccountsConnectCancel, a.service.AccountsConnectCancel)
+	call(t, contract.MethodAgyUse, a.service.AgyUse)
+	call(t, contract.MethodAgyImport, a.service.AgyImport)
+	call(t, contract.MethodAccountsSetKey, a.service.AccountsSetKey)
+	call(t, contract.MethodAccountsImportOAuth, a.service.AccountsImportOAuth)
+	call(t, contract.MethodAccountsQuota, a.service.AccountsQuota)
+	call(t, contract.MethodProxyKey, a.service.ProxyKey)
+	call(t, contract.MethodProxyUsage, a.service.ProxyUsage)
+	call(t, contract.MethodRoomCreate, a.service.RoomCreate)
+	call(t, contract.MethodRoomDelete, a.service.RoomDelete)
+	call(t, contract.MethodHostSetLimits, a.service.HostSetLimits)
+	call(t, contract.MethodHostAgySeed, a.service.HostAgySeed)
+	call(t, contract.MethodHostSet, a.service.HostSet)
+	call(t, contract.MethodRoomGitHub, func(ctx context.Context, who contract.Principal, req contract.RoomGitHubRequest) (contract.RoomGitHubResponse, *contract.Error) {
+		if service, ok := a.service.(interface {
+			RoomGitHub(context.Context, contract.Principal, contract.RoomGitHubRequest) (contract.RoomGitHubResponse, *contract.Error)
+		}); ok {
+			return service.RoomGitHub(ctx, who, req)
+		}
+		return contract.RoomGitHubResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "GitHub accounts unavailable"}
+	})
+	call(t, contract.MethodDiscordConfigure, func(ctx context.Context, who contract.Principal, req contract.DiscordConfigureRequest) (contract.DiscordConfigureResponse, *contract.Error) {
+		if service, ok := a.service.(interface {
+			DiscordConfigure(context.Context, contract.Principal, contract.DiscordConfigureRequest) (contract.DiscordConfigureResponse, *contract.Error)
+		}); ok {
+			return service.DiscordConfigure(ctx, who, req)
+		}
+		return contract.DiscordConfigureResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "Discord unavailable"}
+	})
+	call(t, contract.MethodRoomDiscord, func(ctx context.Context, who contract.Principal, req contract.RoomDiscordRequest) (contract.RoomDiscordResponse, *contract.Error) {
+		if service, ok := a.service.(interface {
+			RoomDiscord(context.Context, contract.Principal, contract.RoomDiscordRequest) (contract.RoomDiscordResponse, *contract.Error)
+		}); ok {
+			return service.RoomDiscord(ctx, who, req)
+		}
+		return contract.RoomDiscordResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "Discord unavailable"}
+	})
+	call(t, contract.MethodDiscordAPI, func(ctx context.Context, who contract.Principal, req contract.DiscordAPIRequest) (contract.DiscordAPIResponse, *contract.Error) {
+		if service, ok := a.service.(interface {
+			DiscordAPI(context.Context, contract.Principal, contract.DiscordAPIRequest) (contract.DiscordAPIResponse, *contract.Error)
+		}); ok {
+			return service.DiscordAPI(ctx, who, req)
+		}
+		return contract.DiscordAPIResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "Discord unavailable"}
+	})
+	call(t, contract.MethodDiscordExport, func(ctx context.Context, who contract.Principal, req contract.DiscordExportRequest) (contract.DiscordFolderResponse, *contract.Error) {
+		if service, ok := a.service.(interface {
+			DiscordExport(context.Context, contract.Principal, contract.DiscordExportRequest) (contract.DiscordFolderResponse, *contract.Error)
+		}); ok {
+			return service.DiscordExport(ctx, who, req)
+		}
+		return contract.DiscordFolderResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "Discord unavailable"}
+	})
+	call(t, contract.MethodDiscordPlan, func(ctx context.Context, who contract.Principal, req contract.DiscordPlanRequest) (contract.DiscordFolderResponse, *contract.Error) {
+		if service, ok := a.service.(interface {
+			DiscordPlan(context.Context, contract.Principal, contract.DiscordPlanRequest) (contract.DiscordFolderResponse, *contract.Error)
+		}); ok {
+			return service.DiscordPlan(ctx, who, req)
+		}
+		return contract.DiscordFolderResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "Discord unavailable"}
+	})
+	call(t, contract.MethodDiscordApply, func(ctx context.Context, who contract.Principal, req contract.DiscordApplyRequest) (contract.DiscordFolderResponse, *contract.Error) {
+		if service, ok := a.service.(interface {
+			DiscordApply(context.Context, contract.Principal, contract.DiscordApplyRequest) (contract.DiscordFolderResponse, *contract.Error)
+		}); ok {
+			return service.DiscordApply(ctx, who, req)
+		}
+		return contract.DiscordFolderResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "Discord unavailable"}
+	})
+	call(t, contract.MethodDiscordCheck, func(ctx context.Context, who contract.Principal, req contract.DiscordCheckRequest) (contract.DiscordCheckResponse, *contract.Error) {
+		if service, ok := a.service.(interface {
+			DiscordCheck(context.Context, contract.Principal, contract.DiscordCheckRequest) (contract.DiscordCheckResponse, *contract.Error)
+		}); ok {
+			return service.DiscordCheck(ctx, who, req)
+		}
+		return contract.DiscordCheckResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "Discord unavailable"}
+	})
+	call(t, contract.MethodDiscordPolicy, func(ctx context.Context, who contract.Principal, req contract.DiscordPolicyRequest) (contract.DiscordPolicyResponse, *contract.Error) {
+		if service, ok := a.service.(interface {
+			DiscordPolicy(context.Context, contract.Principal, contract.DiscordPolicyRequest) (contract.DiscordPolicyResponse, *contract.Error)
+		}); ok {
+			return service.DiscordPolicy(ctx, who, req)
+		}
+		return contract.DiscordPolicyResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "Discord unavailable"}
+	})
+	call(t, contract.MethodDiscordInstructions, func(ctx context.Context, who contract.Principal, req contract.DiscordInstructionsRequest) (contract.DiscordInstructionsResponse, *contract.Error) {
+		if service, ok := a.service.(interface {
+			DiscordInstructions(context.Context, contract.Principal, contract.DiscordInstructionsRequest) (contract.DiscordInstructionsResponse, *contract.Error)
+		}); ok {
+			return service.DiscordInstructions(ctx, who, req)
+		}
+		return contract.DiscordInstructionsResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "Discord unavailable"}
+	})
+	call(t, contract.MethodDiscordRead, func(ctx context.Context, who contract.Principal, req contract.DiscordReadRequest) (contract.DiscordReadResponse, *contract.Error) {
+		if service, ok := a.service.(interface {
+			DiscordRead(context.Context, contract.Principal, contract.DiscordReadRequest) (contract.DiscordReadResponse, *contract.Error)
+		}); ok {
+			return service.DiscordRead(ctx, who, req)
+		}
+		return contract.DiscordReadResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "Discord unavailable"}
+	})
+	call(t, contract.MethodDiscordSend, func(ctx context.Context, who contract.Principal, req contract.DiscordSendRequest) (contract.DiscordSendResponse, *contract.Error) {
+		if service, ok := a.service.(interface {
+			DiscordSend(context.Context, contract.Principal, contract.DiscordSendRequest) (contract.DiscordSendResponse, *contract.Error)
+		}); ok {
+			return service.DiscordSend(ctx, who, req)
+		}
+		return contract.DiscordSendResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "Discord unavailable"}
+	})
+	call(t, contract.MethodOwnerTimezone, a.service.OwnerTimezone)
+	call(t, contract.MethodOwnerAccountRoom, a.service.OwnerAccountRoom)
+	call(t, contract.MethodRoomSet, a.service.RoomSet)
+	call(t, contract.MethodRoomRepoAdd, a.service.RoomRepoAdd)
+	call(t, contract.MethodRoomRepoRemove, a.service.RoomRepoRemove)
+	call(t, contract.MethodRoomRepos, a.service.RoomRepos)
+	call(t, contract.MethodRepoCISet, a.service.RepoCISet)
+	call(t, contract.MethodSessionStart, a.service.SessionStart)
+	call(t, contract.MethodComposeList, a.service.ComposeList)
+	call(t, contract.MethodSessionMove, a.service.SessionMove)
+	call(t, contract.MethodSessionClose, a.service.SessionClose)
+	call(t, contract.MethodSessionSetProfile, a.service.SessionSetProfile)
+	call(t, contract.MethodSessionSetSize, a.service.SessionSetSize)
+	call(t, contract.MethodSessionAccount, a.service.SessionAccount)
+	call(t, contract.MethodSessionResponsibilities, a.service.SessionResponsibilities)
+	call(t, contract.MethodSessionSetAccount, a.service.SessionSetAccount)
+	call(t, contract.MethodSessionSetBranch, a.service.SessionSetBranch)
+	call(t, contract.MethodSessionClear, a.service.SessionClear)
+	call(t, contract.MethodSessionRestart, a.service.SessionRestart)
+	call(t, contract.MethodSessionRefresh, a.service.SessionRefresh)
+	call(t, contract.MethodSessionSearch, a.service.SessionSearch)
+	call(t, contract.MethodPostSearch, a.service.PostSearch)
+	call(t, contract.MethodSearchPosts, a.service.SearchPosts)
+	call(t, contract.MethodSearchSessions, a.service.SearchSessions)
+	call(t, contract.MethodSearchRooms, a.service.SearchRooms)
+	call(t, contract.MethodHistoryRead, a.service.HistoryRead)
+	call(t, contract.MethodTranscriptDigest, a.service.TranscriptDigest)
+	call(t, contract.MethodPrList, a.service.PrList)
+	call(t, contract.MethodPrStatus, a.service.PrStatus)
+	call(t, contract.MethodPrTrack, a.service.PrTrack)
+	call(t, contract.MethodPrUntrack, a.service.PrUntrack)
+	call(t, contract.MethodIssueList, a.service.IssueList)
+	call(t, contract.MethodIssueStatus, a.service.IssueStatus)
+	call(t, contract.MethodIssueTrack, a.service.IssueTrack)
+	call(t, contract.MethodIssueUntrack, a.service.IssueUntrack)
+	call(t, contract.MethodPost, a.service.Post)
+	call(t, contract.MethodEventsList, a.service.EventsList)
+	call(t, contract.MethodShellOutput, a.service.ShellOutput)
+	call(t, contract.MethodBoxStats, a.service.BoxStats)
+	call(t, contract.MethodBoxStatsReport, a.service.BoxStatsReport)
+	call(t, contract.MethodComputeAnswer, a.service.ComputeAnswer)
+	call(t, contract.MethodComputerChanged, a.service.ComputerChanged)
+	call(t, contract.MethodComputerStart, func(ctx context.Context, p contract.Principal, req contract.ComputerStartRequest) (contract.ComputerStartResponse, *contract.Error) {
+		if req.Session == "" {
+			return contract.ComputerStartResponse{}, invalid()
+		}
+		return a.service.ComputerStart(ctx, p, req)
+	})
+	call(t, contract.MethodBrowserCreate, a.service.BrowserCreate)
+	call(t, contract.MethodBrowserList, a.service.BrowserList)
+	call(t, contract.MethodBrowserRemove, a.service.BrowserRemove)
+	call(t, contract.MethodVoiceStatus, a.service.VoiceStatus)
+	call(t, contract.MethodVoiceStop, a.service.VoiceStop)
+	call(t, contract.MethodBoxHello, a.service.BoxHello)
+	call(t, contract.MethodBoxCompacted, a.service.BoxCompacted)
+	call(t, contract.MethodTurnOutput, a.service.TurnOutput)
+	call(t, contract.MethodTurnActivity, a.service.TurnActivity)
+	call(t, contract.MethodDeliveryDone, a.service.DeliveryDone)
+	call(t, contract.MethodDiffSaved, a.service.DiffSaved)
+	call(t, contract.MethodTranscriptAppend, a.service.TranscriptAppend)
+	call(t, contract.MethodTranscriptFetch, a.service.TranscriptFetch)
+	call(t, contract.MethodTranscriptRead, a.service.TranscriptRead)
+	call(t, contract.MethodSessionWork, a.service.SessionWork)
+	call(t, contract.MethodShellJobEnded, a.service.ShellJobEnded)
+	call(t, contract.MethodShellJobRunning, a.service.ShellJobRunning)
+	return t
+}
+
+// call registers a method that acts as the caller's principal.
+func call[Req, Resp any](t map[contract.Method]method, m contract.Method, fn func(context.Context, contract.Principal, Req) (Resp, *contract.Error)) {
+	callAs(t, m, func(ctx context.Context, c Caller, req Req) (Resp, *contract.Error) { return fn(ctx, c.Principal, req) })
+}
+
+// callAs registers a method that needs the whole caller.
+func callAs[Req, Resp any](t map[contract.Method]method, m contract.Method, fn func(context.Context, Caller, Req) (Resp, *contract.Error)) {
+	if _, ok := tools.MethodRule(m); !ok {
 		panic("no method table entry for " + string(m))
 	}
-	mux.HandleFunc("POST /v1/"+string(m), func(w http.ResponseWriter, r *http.Request) {
-		c := requestCaller(r.Context(), c)
-		if rule.Access == tools.OwnerAccess && !owner(c) {
-			writeError(w, &contract.Error{Code: contract.ErrForbidden, Message: string(m) + " is the owner's. The room's root can run it with the owner CLI on the engine host (skill dyna-admin); ask your parent."})
-			return
-		}
-		if !allows(r.Context(), rule.Access, c) || rule.Scope != "" && !hasScope(c, rule.Scope) {
-			writeError(w, forbidden())
-			return
-		}
-		var limit int64 = 4 << 20
-		switch m {
-		case contract.MethodWorkflowStepEnd:
-			// A failed worker's raw text is capped at 1 MiB before JSON can expand it to 6 MiB with escapes.
-			limit = 8 << 20
-		case contract.MethodComputeAnswer:
-			// The files a prompt shows come to 52 MiB at most, which base64 makes 70.
-			limit = 80 << 20
-		}
-		req, problem := decodeBody[Req](w, r, limit)
+	t[m] = func(ctx context.Context, c Caller, body io.Reader) (any, *contract.Error) {
+		req, problem := decodeBody[Req](body)
 		if problem != nil {
-			writeError(w, problem)
-			return
+			return nil, problem
 		}
 		if room := roomOf(req); room != nil && box(c) {
 			if m == contract.MethodPost && *room != "" {
 				// Post alone authorizes its narrow cross-room exception in the service and store.
 			} else if problem := pinRoom(room, c); problem != nil {
-				writeError(w, problem)
-				return
+				return nil, problem
 			}
 		}
-		result, err := fn(r.Context(), c.Principal, *req)
-		if err != nil {
-			writeError(w, err)
-			return
+		result, problem := fn(ctx, c, *req)
+		if problem != nil {
+			return nil, problem
 		}
-		w.Header().Set("Content-Type", "application/json")
-		if m == contract.MethodConnectStatus || m == contract.MethodWorkflow2Script {
-			w.Header().Set("Cache-Control", "no-store")
-		}
-		_ = json.NewEncoder(w).Encode(result)
-	})
+		return result, nil
+	}
+}
+
+// invoke runs one method of the table for a caller: the method's access rule and scope first, then the method itself.
+func (a *API) invoke(ctx context.Context, c Caller, m contract.Method, body io.Reader) (any, *contract.Error) {
+	rule, _ := tools.MethodRule(m)
+	if rule.Access == tools.OwnerAccess && !owner(c) {
+		return nil, &contract.Error{Code: contract.ErrForbidden, Message: string(m) + " is the owner's. The room's root can run it with the owner CLI on the engine host (skill dyna-admin); ask your parent."}
+	}
+	if !allows(ctx, rule.Access, c) || rule.Scope != "" && !hasScope(c, rule.Scope) {
+		return nil, forbidden()
+	}
+	return a.methods[m](ctx, c, body)
+}
+
+// bodyLimit bounds a method's request body.
+func bodyLimit(m contract.Method) int64 {
+	if m == contract.MethodComputeAnswer {
+		// The files a prompt shows come to 52 MiB at most, which base64 makes 70.
+		return 80 << 20
+	}
+	return 4 << 20
 }
 
 // decodeBody reads a request body as exactly one JSON value of Req: an unknown field, a null or anything after the value is refused.
-func decodeBody[Req any](w http.ResponseWriter, r *http.Request, limit int64) (*Req, *contract.Error) {
+func decodeBody[Req any](body io.Reader) (*Req, *contract.Error) {
 	var req *Req
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
+	dec := json.NewDecoder(body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
 		return nil, badBody(err)
