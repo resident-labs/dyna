@@ -259,9 +259,7 @@ func maskNode(node *contract.Workflow2Node) {
 
 func maskItem(item *contract.Workflow2Item) {
 	item.Text, item.Reason = harness.Mask(item.Text), harness.Mask(item.Reason)
-	if len(item.Data) > 0 {
-		item.Data = json.RawMessage(harness.Mask(string(item.Data)))
-	}
+	item.Data = harness.MaskJSON(item.Data)
 }
 
 // readWorkflow2 reads a run for a reader, naming the next step for an unknown one.
