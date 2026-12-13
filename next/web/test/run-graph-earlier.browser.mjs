@@ -44,6 +44,8 @@ for (const width of [1280, 390]) {
  // Fit: 30 lanes of cards in 800 px is block zoom, where every card is a block.
  await page.keyboard.press("0");
  assert.ok(await page.locator(".layer.far").count(), "fitted, the graph is at block zoom");
+ const transitioning = await page.locator(".node:not(:hover)").evaluateAll(cards => cards.filter(card => card.getAnimations().some(a => a instanceof CSSTransition)).length);
+ assert.equal(transitioning, 0, "Fit does not animate the cards switching to blocks");
  await page.screenshot({ path: `${out}/${width}-far.png` });
  const box = await earlier.boundingBox();
  assert.ok(box && box.height >= 24 && box.width >= 100, `Show earlier is readable at block zoom: ${JSON.stringify(box)}`);
