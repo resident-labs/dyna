@@ -217,7 +217,7 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 		})
 	}
 	compute("/v1/tool.call", func(w http.ResponseWriter, r *http.Request, call *contract.ComputeCall) *contract.Error {
-		req, problem := decodeBody[contract.ToolRequest](w, r, computeBodyLimit)
+		req, problem := decodeBody[contract.ToolRequest](http.MaxBytesReader(w, r.Body, computeBodyLimit))
 		if problem != nil {
 			return problem
 		}
@@ -229,12 +229,12 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 	}, func(answer contract.ComputeAnswerRequest) any { return answer.Tool })
 	if c.Agent == "" {
 		compute("/v1/tool.step_aside", func(w http.ResponseWriter, r *http.Request, call *contract.ComputeCall) *contract.Error {
-			sender, problem := decodeBody[contract.Interrupt](w, r, 4<<10)
+			sender, problem := decodeBody[contract.Interrupt](http.MaxBytesReader(w, r.Body, 4<<10))
 			call.StepAside = sender
 			return problem
 		}, func(contract.ComputeAnswerRequest) any { return struct{}{} })
 		compute("/v1/compute.files", func(w http.ResponseWriter, r *http.Request, call *contract.ComputeCall) *contract.Error {
-			req, problem := decodeBody[contract.ComputeFilesRequest](w, r, 1<<20)
+			req, problem := decodeBody[contract.ComputeFilesRequest](http.MaxBytesReader(w, r.Body, 1<<20))
 			if problem == nil && len(req.Paths) == 0 {
 				problem = &contract.Error{Code: contract.ErrInvalid, Message: "name the files to read"}
 			}
@@ -247,12 +247,12 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 			return contract.ComputeFilesResponse{Files: answer.Files}
 		})
 		compute("/v1/compute.attach", func(w http.ResponseWriter, r *http.Request, call *contract.ComputeCall) *contract.Error {
-			input, problem := decodeBody[contract.TurnInput](w, r, 1<<20)
+			input, problem := decodeBody[contract.TurnInput](http.MaxBytesReader(w, r.Body, 1<<20))
 			call.Attach = input
 			return problem
 		}, func(answer contract.ComputeAnswerRequest) any { return answer.Attach })
 		compute("/v1/compute.context", func(w http.ResponseWriter, r *http.Request, call *contract.ComputeCall) *contract.Error {
-			_, problem := decodeBody[struct{}](w, r, 1<<10)
+			_, problem := decodeBody[struct{}](http.MaxBytesReader(w, r.Body, 1<<10))
 			call.Context = true
 			return problem
 		}, func(answer contract.ComputeAnswerRequest) any {
@@ -342,7 +342,7 @@ func conversationCall[Req, Res any](mux *http.ServeMux, m contract.Method, check
 
 func runtimePost[Req, Res any](mux *http.ServeMux, m contract.Method, fn func(*http.Request, Req) (Res, *contract.Error)) {
 	mux.HandleFunc("POST /v1/"+string(m), func(w http.ResponseWriter, r *http.Request) {
-		req, problem := decodeBody[Req](w, r, 4<<20)
+		req, problem := decodeBody[Req](http.MaxBytesReader(w, r.Body, 4<<20))
 		if problem != nil {
 			writeError(w, problem)
 			return
