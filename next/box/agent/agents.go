@@ -61,7 +61,7 @@ type AgentsConfig struct {
 	Open       func(ctx context.Context, turn contract.AgentTurn, dir string, toolCall func()) (agentSession, error)
 	Transcript *Transcript
 	Sessions   string // PiG's session folder, which holds each agent's conversations under agents/<name>/<generation>/
-	// Orient is the text an agent that asks for it reads ahead of its prompt: where its parent's work is.
+	// Orient reports the current state of the working repository.
 	Orient func(context.Context) string
 	// Slots is how many workflow agents run at once in the box; fewer than one is one. The advisor takes none.
 	Slots int

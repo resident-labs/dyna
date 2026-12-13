@@ -113,41 +113,9 @@ func (s *Service) BoxHello(ctx context.Context, caller contract.Principal, req c
 	if err != nil {
 		return contract.BoxHelloResponse{}, failure(err)
 	}
-	roomName, parentName, err := s.store.SessionContextNames(ctx, session.ID)
+	vars, err := s.sessionPrompt(ctx, session, current.Size, repos)
 	if err != nil {
 		return contract.BoxHelloResponse{}, failure(err)
-	}
-	vars := prompt.Vars{Role: prompt.Worker, Name: session.Name, ID: session.ID, Room: roomName, RoomID: session.Room, Parent: parentName, CPUs: current.Size.CPUs, MemBytes: current.Size.MemBytes}
-	if len(repos) > 0 {
-		vars.Repo = &repos[0]
-	}
-	if parentName == "" {
-		vars.Role = prompt.Root
-		hosts, err := s.store.Hosts(ctx)
-		if err != nil {
-			return contract.BoxHelloResponse{}, failure(err)
-		}
-		vars.Host = "the engine host"
-		for _, h := range hosts {
-			if h.EngineHost != nil && *h.EngineHost {
-				vars.Host = string(h.Name)
-				break
-			}
-		}
-		vars.Shared, vars.GlobalRules, vars.RoomRules = s.layout.Shared(session.Room), s.layout.Instructions(""), s.layout.Instructions(session.Room)
-		advisor, err := s.store.RoomAdvisorProfile(ctx, session.Room)
-		if err != nil {
-			return contract.BoxHelloResponse{}, failure(err)
-		}
-		vars.Advisor = advisor != ""
-	} else {
-		hasChildren, err := s.store.SessionHasChildren(ctx, session.ID)
-		if err != nil {
-			return contract.BoxHelloResponse{}, failure(err)
-		}
-		if hasChildren {
-			vars.Role = prompt.Lead
-		}
 	}
 	var workflow *contract.BoxWorkflow
 	run, err := s.store.SessionWorkflow(ctx, session.ID)
@@ -189,6 +157,48 @@ func (s *Service) BoxHello(ctx context.Context, caller contract.Principal, req c
 		return contract.BoxHelloResponse{}, failure(err)
 	}
 	return contract.BoxHelloResponse{Harness: harness, Agy: agy, Discord: discordProblem == nil, Room: session.Room, GitName: gitName, GitEmail: gitEmail, GitSigningKey: signingKey, Session: session.ID, Box: session.Box, Model: model, ModelInstructions: prompt.ModelInstructions(model), TextOnlyModels: s.profiles.TextOnlyModels(), CompactTokens: s.profiles.CompactionTokens(session.Profile), Repos: repos, Transcripts: files, Instructions: prompt.Session(vars), WorkerInstructions: prompt.Core, Root: vars.Role == prompt.Root, Advisor: vars.Advisor, Workflow: workflow, Workflows2: workflows2, AgentSlots: agentSlots(current.Size.MemBytes), GitHub: githubAvailable, Fresh: session.ClearedAt > 0, Handoff: session.Handoff, HandoffGen: handoffGen(session)}, nil
+}
+
+// sessionPrompt describes the session and its compute, independent of where the model runs.
+// Unlike BoxHello it never acknowledges startup, seeds a checkout or forgets running jobs.
+func (s *Service) sessionPrompt(ctx context.Context, session store.Session, size contract.BoxSize, repos []contract.BoxRepo) (prompt.Vars, error) {
+	roomName, parentName, err := s.store.SessionContextNames(ctx, session.ID)
+	if err != nil {
+		return prompt.Vars{}, err
+	}
+	vars := prompt.Vars{Role: prompt.Worker, Name: session.Name, ID: session.ID, Room: roomName, RoomID: session.Room, Parent: parentName, CPUs: size.CPUs, MemBytes: size.MemBytes}
+	if len(repos) > 0 {
+		vars.Repo = &repos[0]
+	}
+	if parentName == "" {
+		vars.Role = prompt.Root
+		hosts, err := s.store.Hosts(ctx)
+		if err != nil {
+			return prompt.Vars{}, err
+		}
+		vars.Host = "the engine host"
+		for _, h := range hosts {
+			if h.EngineHost != nil && *h.EngineHost {
+				vars.Host = string(h.Name)
+				break
+			}
+		}
+		vars.Shared, vars.GlobalRules, vars.RoomRules = s.layout.Shared(session.Room), s.layout.Instructions(""), s.layout.Instructions(session.Room)
+		advisor, err := s.store.RoomAdvisorProfile(ctx, session.Room)
+		if err != nil {
+			return prompt.Vars{}, err
+		}
+		vars.Advisor = advisor != ""
+	} else {
+		hasChildren, err := s.store.SessionHasChildren(ctx, session.ID)
+		if err != nil {
+			return prompt.Vars{}, err
+		}
+		if hasChildren {
+			vars.Role = prompt.Lead
+		}
+	}
+	return vars, nil
 }
 
 func (s *Service) DeliveryDone(ctx context.Context, caller contract.Principal, req contract.DeliveryDoneRequest) (contract.DeliveryDoneResponse, *contract.Error) {
