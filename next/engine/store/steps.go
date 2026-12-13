@@ -14,7 +14,7 @@ const agentsTable = `CREATE TABLE agents (id TEXT PRIMARY KEY, session TEXT NOT 
 // steps below the floor go when the floor moves. Later steps are ordinary.
 var steps = map[int][]string{
 	// Retained allocations are never cleanup debts, even after their room goes away.
-	149: {`CREATE TABLE IF NOT EXISTS retained_boxes (host TEXT NOT NULL REFERENCES hosts(name), box TEXT NOT NULL, room TEXT NOT NULL, session TEXT NOT NULL, slice TEXT NOT NULL, replacement TEXT NOT NULL, retired_at INTEGER NOT NULL, PRIMARY KEY(host, box))`},
+	149: {`CREATE TABLE IF NOT EXISTS retained_boxes (host TEXT NOT NULL REFERENCES hosts(name), registration INTEGER NOT NULL REFERENCES host_registrations(id), box TEXT NOT NULL, room TEXT NOT NULL, session TEXT NOT NULL, slice TEXT NOT NULL, replacement TEXT NOT NULL, retired_at INTEGER NOT NULL, PRIMARY KEY(host, box))`},
 	// The previous session timer belonged to the last failed turn. Recover its
 	// original inputs and any acknowledged steers, never unrelated pending work.
 	148: {

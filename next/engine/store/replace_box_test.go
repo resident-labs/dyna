@@ -34,7 +34,7 @@ func TestReplacementRetainsAllAllocationsAcrossReopen(t *testing.T) {
  INSERT INTO sessions(id,room,name,profile,state,goal,created_at,repo,model_retry_at,model_retries) VALUES('s','r','s','p','open','goal',0,'o/repo',123,2);
  INSERT INTO session_branches(repo,branch,session,created_at) VALUES('o/repo','work','s',0);
  INSERT INTO turns(id,session,started_at,ended_at,outcome,model,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens) VALUES('previous','s',1,2,'completed','m',0,0,0,0);
- INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at,want) VALUES('b','s','','agent','failed','','',0,0,'stop');` + replacementHosts); err != nil {
+ INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at,want) VALUES('b','s','','agent','failed','','',0,0,'stop');` + replacementHosts + `UPDATE turns SET harness='agy'; UPDATE boxes SET harness='agy',agy=1`); err != nil {
 		t.Fatal(err)
 	}
 	plan, ok, err := s.PlanBoxReplacement(ctx, restartSnapshot(t, s, "s"), "new")
@@ -76,6 +76,12 @@ func TestReplacementRetainsAllAllocationsAcrossReopen(t *testing.T) {
 		if err := s.DrainHost(ctx, host); err == nil {
 			t.Fatalf("retained host %s was drainable", host)
 		}
+		if err := s.CheckBoxAccess(ctx, host, "b"); !errors.Is(err, ErrBoxRetained) {
+			t.Fatalf("retired namespace accessible: %v", err)
+		}
+		if err := s.AddBoxLeftover(ctx, host, "r", "b", ""); err != nil {
+			t.Fatal(err)
+		}
 		if debts, err := s.Leftovers(ctx, host); err != nil || len(debts) > 0 {
 			t.Fatalf("cleanup debt %+v %v", debts, err)
 		}
@@ -97,20 +103,23 @@ func TestReplacementRetainsAllAllocationsAcrossReopen(t *testing.T) {
 
 func TestReplacementCASRefusesChangesDuringHostStop(t *testing.T) {
 	for name, change := range map[string]string{
-		"close":          `UPDATE sessions SET state='closing'`,
-		"pause":          `UPDATE rooms SET paused_at=1`,
-		"stop":           `UPDATE boxes SET want='stop'`,
-		"reconnect":      `UPDATE boxes SET state='ready'`,
-		"room rule":      `UPDATE rooms SET only_hosts='["old"]'`,
-		"host rule":      `INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('other','other',0,0,0); INSERT INTO host_rooms VALUES('new','other')`,
-		"host disabled":  `UPDATE hosts SET agents=0 WHERE name='new'`,
-		"source lost":    `UPDATE hosts SET state='unreachable' WHERE name='prior'`,
-		"ephemeral":      `UPDATE hosts SET pool='paid' WHERE name='old'`,
-		"create problem": `UPDATE hosts SET create_problem='create_failed' WHERE name='new'`,
-		"job":            `UPDATE sessions SET shell_jobs=1`,
-		"legacy":         `UPDATE boxes SET harness='agy'`,
-		"new debt":       `INSERT INTO room_leftovers(host,room,box,slice) VALUES('new','r','b','')`,
-		"profile":        `UPDATE sessions SET profile='another'`,
+		"close":               `UPDATE sessions SET state='closing'`,
+		"pause":               `UPDATE rooms SET paused_at=1`,
+		"stop":                `UPDATE boxes SET want='stop'`,
+		"reconnect":           `UPDATE boxes SET state='ready'`,
+		"room rule":           `UPDATE rooms SET only_hosts='["old"]'`,
+		"host rule":           `INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('other','other',0,0,0); INSERT INTO host_rooms VALUES('new','other')`,
+		"host disabled":       `UPDATE hosts SET agents=0 WHERE name='new'`,
+		"source lost":         `UPDATE hosts SET state='unreachable' WHERE name='prior'`,
+		"ephemeral":           `UPDATE hosts SET pool='paid' WHERE name='old'`,
+		"create problem":      `UPDATE hosts SET create_problem='create_failed' WHERE name='new'`,
+		"job":                 `UPDATE sessions SET shell_jobs=1`,
+		"handoff":             `UPDATE sessions SET handoff=1`,
+		"worker":              `INSERT INTO runtime_workers VALUES('s','','fresh','fake','a',1)`,
+		"prior route":         `UPDATE hosts SET ssh='another' WHERE name='prior'`,
+		"target registration": `UPDATE hosts SET ssh='one' WHERE name='new'; UPDATE hosts SET ssh='two' WHERE name='new'`,
+		"new debt":            `INSERT INTO room_leftovers(host,room,box,slice) VALUES('new','r','b','')`,
+		"profile":             `UPDATE sessions SET profile='another'`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newHandoffRig(t)
@@ -152,7 +161,7 @@ func TestReplacementSettlesOnlyExplicitlyStoppedLegacyAttemptWithoutReplay(t *te
 	if got := r.start("steer"); got != "first" {
 		t.Fatal(got)
 	}
-	exec(`UPDATE boxes SET state='failed'`)
+	exec(`UPDATE boxes SET state='failed'; INSERT INTO conversation_receipts(session,seq,generation) SELECT to_id,seq,'' FROM deliveries WHERE queue IS NOT NULL`)
 	old := restartSnapshot(t, r.s, "s")
 	plan := func() (BoxReplacement, error) { p, _, err := r.s.PlanBoxReplacement(r.ctx, old, "new"); return p, err }
 	if _, err := plan(); !errors.Is(err, ErrReplacementStop) {

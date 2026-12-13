@@ -943,7 +943,14 @@ func TestRetainingStopFencesDelayedLaunchAndDelete(t *testing.T) {
 	if entered.read(t) != "entered" {
 		t.Fatal("launch not submitted")
 	}
-	if err := h.RetainBox(ctx, "b"); err != nil {
+	if err := h.RetainBox(ctx, "user@host", "b"); err == nil {
+		t.Fatal("opened a cold master")
+	}
+	h.restored = true
+	if err := h.RetainBox(ctx, "user@other", "b"); err == nil {
+		t.Fatal("used another registration")
+	}
+	if err := h.RetainBox(ctx, "user@host", "b"); err != nil {
 		t.Fatal(err)
 	}
 	release.write(t, "go")

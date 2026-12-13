@@ -146,8 +146,9 @@ func (s *Store) endTurn(ctx context.Context, session contract.SessionID, output 
 		// unacknowledged start or steer may already have produced side effects.
 		// Preserve routing and the wake of a later steer, never replay its body.
 		if output.Cause == contract.CauseInterrupted {
-			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO conversation_receipts(session,seq,generation)
- SELECT to_id,seq,?3 FROM deliveries WHERE to_kind='session' AND to_id=?1 AND turn=?2 AND state='taken'`, session, output.Turn, uncertainReceipt); err != nil {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO conversation_receipts(session,seq,generation)
+ SELECT to_id,seq,?3 FROM deliveries WHERE to_kind='session' AND to_id=?1 AND turn=?2 AND state='taken'
+ ON CONFLICT(session,seq) DO UPDATE SET generation=excluded.generation WHERE generation=''`, session, output.Turn, uncertainReceipt); err != nil {
 				return err
 			}
 		}

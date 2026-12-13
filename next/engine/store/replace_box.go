@@ -13,13 +13,22 @@ import (
 // BoxReplacement is a snapshot, not permission to remove anything. A host must
 // confirm the stop of every allocation in the snapshot before commit.
 type BoxReplacement struct {
-	Old         box.Box
-	Target      contract.HostName
-	Profile     contract.ProfileName
-	Want        BoxWant
-	Interrupted contract.TurnID
-	Model       string
-	Allocations []Leftover
+	TargetRegistration int64
+	Old                box.Box
+	Target             contract.HostName
+	Profile            contract.ProfileName
+	Want               BoxWant
+	Interrupted        contract.TurnID
+	Model              string
+	Allocations        []RetainedAllocation
+}
+
+// RetainedAllocation identifies the original route and its ledger entry, not
+// just a host name that another machine could inherit.
+type RetainedAllocation struct {
+	Host         contract.HostName
+	Registration int64
+	SSH, Slice   string
 }
 
 var (
@@ -27,7 +36,7 @@ var (
 	ErrReplacementRuntime = errors.New("the unfinished turn is not a confirmed legacy PiG turn; the runtime must settle it before replacing the box")
 	errReplacementChanged = errors.New("replacement snapshot changed")
 	ErrReplacementBusy    = errors.New("a turn, job, workflow or operation is still active")
-	ErrReplacementLegacy  = errors.New("this box may hold legacy agy state or a pending handoff; leave it in place")
+	ErrReplacementLegacy  = errors.New("switch to a non-agy profile and finish any pending handoff before replacing the box")
 	ErrReplacementHost    = errors.New("the target must be a different ready host allowed by the room, with agents enabled and no create problem")
 	ErrReplacementSource  = errors.New("the old box needs a known, reachable, non-pool host for every allocation; restore host access and retry")
 )
@@ -45,10 +54,13 @@ func (s *Store) PlanBoxReplacement(ctx context.Context, old box.Box, target cont
 // re-check the room rule and host switches after asynchronous host operations.
 func (s *Store) replacement(ctx context.Context, tx *sql.Tx, old box.Box, target contract.HostName) (BoxReplacement, bool, error) {
 	p := BoxReplacement{Old: old, Target: target}
+	if held, err := retained(ctx, tx, "", old.ID); err != nil || held {
+		return p, false, err
+	}
 	if s.volumeRemovals[old.ID] != nil || old.State != contract.BoxFailed && old.State != contract.BoxStopped && old.State != contract.BoxLost {
 		return p, false, nil
 	}
-	var busy, legacy, eligible bool
+	var busy, legacy, worker bool
 	err := tx.QueryRowContext(ctx, `SELECT s.profile,b.want,
  s.shell_jobs>0
  OR EXISTS(SELECT 1 FROM agents WHERE session=s.id AND state='running')
@@ -56,13 +68,14 @@ func (s *Store) replacement(ctx context.Context, tx *sql.Tx, old box.Box, target
  OR EXISTS(SELECT 1 FROM wf_runs WHERE session=s.id AND state IN ('running','idle'))
  OR EXISTS(SELECT 1 FROM operations WHERE by_kind='session' AND by_id=s.id AND state IN ('approved','running'))
  OR EXISTS(SELECT 1 FROM hostexec_runs x JOIN grants g ON g.id=x.grant_id WHERE g.to_kind='session' AND g.to_id=s.id AND x.ended_at IS NULL),
- b.agy OR b.harness='agy' OR s.handoff<>0 OR EXISTS(SELECT 1 FROM turns WHERE session=s.id AND harness='agy'),
- EXISTS(SELECT 1 FROM hosts h WHERE h.name=? AND h.name<>b.host AND h.state='ready' AND h.create_problem='' AND h.box='' AND h.agents AND NOT h.exec_only
+ s.handoff<>0 OR EXISTS(SELECT 1 FROM session_handoffs WHERE session=s.id),
+ EXISTS(SELECT 1 FROM runtime_workers WHERE session=s.id),
+ coalesce((SELECT reg.id FROM hosts h JOIN host_registrations reg ON reg.host=h.name AND reg.ssh=h.ssh AND reg.closed_at=0 WHERE h.name=? AND h.name<>b.host AND h.state='ready' AND h.create_problem='' AND h.box='' AND h.agents AND NOT h.exec_only
  AND (h.pool<>'' OR NOT EXISTS(SELECT 1 FROM host_rooms WHERE host=h.name) OR EXISTS(SELECT 1 FROM host_rooms WHERE host=h.name AND room=s.room))
- AND (json_array_length(r.only_hosts)=0 OR EXISTS(SELECT 1 FROM json_each(r.only_hosts) WHERE value=coalesce(nullif(h.pool,''),h.name))))
+ AND (json_array_length(r.only_hosts)=0 OR EXISTS(SELECT 1 FROM json_each(r.only_hosts) WHERE value=coalesce(nullif(h.pool,''),h.name)))),0)
  FROM boxes b JOIN sessions s ON s.id=b.session JOIN rooms r ON r.id=s.room
  WHERE b.id=? AND b.session=? AND s.room=? AND coalesce(b.host,'')=? AND b.image=? AND b.updated_at=? AND b.reason=? AND b.slice=? AND b.created_at=? AND b.state=? AND b.size=? AND b.gpu_gib=? AND b.want IN ('run','stop')
- AND s.state='open' AND s.closed_at IS NULL AND r.state='open' AND r.paused_at IS NULL`, target, old.ID, old.Session, old.Room, old.Host, old.Image, old.Updated.UnixMilli(), old.Reason, old.Slice, old.PlacedAt.UnixMilli(), old.State, old.Size.Name, old.GPU).Scan(&p.Profile, &p.Want, &busy, &legacy, &eligible)
+ AND s.state='open' AND s.closed_at IS NULL AND r.state='open' AND r.paused_at IS NULL`, target, old.ID, old.Session, old.Room, old.Host, old.Image, old.Updated.UnixMilli(), old.Reason, old.Slice, old.PlacedAt.UnixMilli(), old.State, old.Size.Name, old.GPU).Scan(&p.Profile, &p.Want, &busy, &legacy, &worker, &p.TargetRegistration)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return p, false, nil
@@ -74,7 +87,9 @@ func (s *Store) replacement(ctx context.Context, tx *sql.Tx, old box.Box, target
 		return p, false, ErrReplacementLegacy
 	case old.Host == "":
 		return p, false, ErrReplacementSource
-	case !eligible:
+	case worker:
+		return p, false, ErrReplacementRuntime
+	case p.TargetRegistration == 0:
 		return p, false, ErrReplacementHost
 	}
 	// Only an explicit stop can abandon a stranded turn. A stopped compute
@@ -83,7 +98,6 @@ func (s *Store) replacement(ctx context.Context, tx *sql.Tx, old box.Box, target
 	err = tx.QueryRowContext(ctx, `SELECT t.id,t.dispatched_model,t.stop_requested_at IS NOT NULL,
  t.harness='pig' AND b.harness='pig'
  AND NOT EXISTS(SELECT 1 FROM turn_conversations WHERE turn=t.id)
- AND NOT EXISTS(SELECT 1 FROM runtime_workers WHERE session=t.session)
  AND NOT EXISTS(SELECT 1 FROM box_workspaces WHERE box=b.id AND conversations)
  FROM turns t JOIN boxes b ON b.session=t.session WHERE b.id=? AND t.ended_at IS NULL`, old.ID).Scan(&p.Interrupted, &p.Model, &stopped, &local)
 	switch {
@@ -97,16 +111,16 @@ func (s *Store) replacement(ctx context.Context, tx *sql.Tx, old box.Box, target
 	}
 	// Keep the current slice when a debt names the same host. Never drop a
 	// prior retry host from the proof or silently abandon its workspace.
-	p.Allocations, err = queryAll(ctx, tx, func(r scanner) (l Leftover, err error) {
-		l.Box, l.Room = old.ID, old.Room
-		var available bool
-		if err = r.Scan(&l.Host, &l.Slice, &available); err == nil && !available {
+	p.Allocations, err = queryAll(ctx, tx, func(r scanner) (l RetainedAllocation, err error) {
+		if err = r.Scan(&l.Host, &l.Slice, &l.Registration, &l.SSH); err == nil && l.Registration == 0 {
 			err = ErrReplacementSource
 		}
 		return
 	}, `WITH allocations(host,slice) AS (
  SELECT host,slice FROM boxes WHERE id=?1 UNION ALL SELECT host,slice FROM room_leftovers WHERE box=?1 AND host<>?2)
- SELECT a.host,a.slice,EXISTS(SELECT 1 FROM hosts h WHERE h.name=a.host AND h.state='ready' AND h.pool='') FROM allocations a ORDER BY a.host`, old.ID, old.Host)
+ SELECT a.host,a.slice,coalesce(reg.id,0),coalesce(reg.ssh,'') FROM allocations a
+ LEFT JOIN hosts h ON h.name=a.host AND h.state='ready' AND h.pool=''
+ LEFT JOIN host_registrations reg ON reg.host=h.name AND reg.ssh=h.ssh AND reg.closed_at=0 ORDER BY a.host`, old.ID, old.Host)
 	return p, err == nil, err
 }
 
@@ -121,14 +135,14 @@ func (s *Store) ReplaceBox(ctx context.Context, p BoxReplacement, fresh contract
 		if err != nil {
 			return err
 		}
-		if !ok || current.Interrupted != p.Interrupted || current.Profile != p.Profile || current.Want != p.Want || !slices.Equal(current.Allocations, p.Allocations) {
+		if !ok || current.TargetRegistration != p.TargetRegistration || current.Interrupted != p.Interrupted || current.Profile != p.Profile || current.Want != p.Want || !slices.Equal(current.Allocations, p.Allocations) {
 			return errReplacementChanged
 		}
 		return nil
 	}
 	commit := func(tx *sql.Tx) error {
-		var retired bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM retained_boxes WHERE box=?)`, fresh).Scan(&retired); err != nil {
+		retired, err := retained(ctx, tx, "", fresh)
+		if err != nil {
 			return err
 		}
 		if retired || fresh == old.ID || fresh == "" {
@@ -136,7 +150,7 @@ func (s *Store) ReplaceBox(ctx context.Context, p BoxReplacement, fresh contract
 		}
 		at := event.Time.UnixMilli()
 		for _, a := range p.Allocations {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO retained_boxes(host,box,room,session,slice,replacement,retired_at) VALUES(?,?,?,?,?,?,?)`, a.Host, old.ID, old.Room, old.Session, a.Slice, fresh, at); err != nil {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO retained_boxes(host,registration,box,room,session,slice,replacement,retired_at) VALUES(?,?,?,?,?,?,?,?)`, a.Host, a.Registration, old.ID, old.Room, old.Session, a.Slice, fresh, at); err != nil {
 				return err
 			}
 		}
