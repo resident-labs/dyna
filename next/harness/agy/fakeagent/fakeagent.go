@@ -191,6 +191,10 @@ func (a *agent) handle(id json.RawMessage, method string, raw json.RawMessage) {
 		}
 		a.reply(id, map[string]any{"_meta": map[string]any{"antigravity": map[string]any{"tier": map[string]any{"name": "fake"}}}})
 	case "session/new", "session/resume":
+		if method == "session/resume" && os.Getenv("FAKE_AGY_RESUME_UNKNOWN") != "" {
+			a.fail(id, -32602, "unexpected options")
+			return
+		}
 		if method == "session/resume" && os.Getenv("FAKE_AGY_RESUME_RESTRICTION") != "" {
 			a.fail(id, -32603, "Error 403, Message: Your account is restricted (TOS_VIOLATION), Status: PERMISSION_DENIED")
 			return

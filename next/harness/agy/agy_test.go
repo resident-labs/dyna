@@ -48,7 +48,7 @@ func open(t *testing.T, env map[string]string, edit func(*Config)) (*Harness, *r
 		t.Fatal(err)
 	}
 	c := Config{
-		Binary: exe, GeminiDir: t.TempDir(), Dir: t.TempDir(), SessionDir: t.TempDir(), New: true,
+		Binary: exe, GeminiDir: t.TempDir(), Dir: t.TempDir(), SessionDir: t.TempDir(), New: true, LegacyBox: true,
 		Model:         contract.ModelChoice{ID: "gemini-3.8-flash", Thinking: contract.ThinkingLow},
 		Instructions:  "be Dyna",
 		MCPServers:    []MCPServer{{Name: "dyna", URL: "http://127.0.0.1:7781/dyna/", Headers: map[string]string{"Authorization": "Bearer x"}}},
@@ -336,7 +336,7 @@ func TestUnverifiedAgyVersionsCannotAuthenticate(t *testing.T) {
 			r := &rig{log: filepath.Join(t.TempDir(), "agent.log")}
 			t.Setenv("FAKE_AGY_LOG", r.log)
 			exe, _ := os.Executable()
-			_, err := Open(t.Context(), Config{Binary: exe, GeminiDir: t.TempDir(), Dir: t.TempDir(), SessionDir: t.TempDir(), MCPServers: []MCPServer{{Name: "dyna", URL: "http://127.0.0.1:7781/"}}})
+			_, err := Open(t.Context(), Config{Binary: exe, GeminiDir: t.TempDir(), Dir: t.TempDir(), SessionDir: t.TempDir(), New: true, MCPServers: []MCPServer{{Name: "dyna", URL: "http://127.0.0.1:7781/"}}})
 			if err == nil || !strings.Contains(err.Error(), supportedVersion) || len(r.calls(t, "initialize")) != 1 || len(r.calls(t, "authenticate")) != 0 {
 				t.Fatal(err, r.messages(t))
 			}
@@ -562,7 +562,7 @@ func TestSignInRequired(t *testing.T) {
 	exe, _ := os.Executable()
 	for env, want := range map[string]error{"FAKE_AGY_AUTH_FAIL": ErrSignInRequired, "FAKE_AGY_AUTH_SUBSCRIPTION": ErrSubscriptionRequired} {
 		t.Setenv(env, "1")
-		_, err := Open(context.Background(), Config{Binary: exe, GeminiDir: t.TempDir(), Dir: t.TempDir(), SessionDir: t.TempDir(), MCPServers: []MCPServer{{Name: "dyna", URL: "http://127.0.0.1:7781/"}}})
+		_, err := Open(context.Background(), Config{Binary: exe, GeminiDir: t.TempDir(), Dir: t.TempDir(), SessionDir: t.TempDir(), New: true, MCPServers: []MCPServer{{Name: "dyna", URL: "http://127.0.0.1:7781/"}}})
 		if !errors.Is(err, want) {
 			t.Fatalf("%s: err = %v", env, err)
 		}
@@ -596,7 +596,7 @@ func TestOpenRefusesAnUnlistedModel(t *testing.T) {
 	_ = r
 	t.Setenv(fakeagent.EnvVar, "1")
 	exe, _ := os.Executable()
-	_, err := Open(context.Background(), Config{Binary: exe, GeminiDir: t.TempDir(), Dir: t.TempDir(), SessionDir: t.TempDir(), MCPServers: []MCPServer{{Name: "dyna", URL: "http://127.0.0.1:7781/"}}, Model: contract.ModelChoice{ID: "nope"}})
+	_, err := Open(context.Background(), Config{Binary: exe, GeminiDir: t.TempDir(), Dir: t.TempDir(), SessionDir: t.TempDir(), New: true, MCPServers: []MCPServer{{Name: "dyna", URL: "http://127.0.0.1:7781/"}}, Model: contract.ModelChoice{ID: "nope"}})
 	if !errors.Is(err, harness.ErrRefused) {
 		t.Fatalf("err = %v", err)
 	}

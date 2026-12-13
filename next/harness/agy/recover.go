@@ -245,6 +245,9 @@ func (h *Harness) freshConversation(ctx context.Context, carried, gen string, lo
 
 func (h *Harness) newSession(ctx context.Context, p *process, carried, gen string, local bool) error {
 	h.mu.Lock()
+	// Open already started a fresh runtime session. Its first binding only
+	// has to persist the generation and context before Start can use it.
+	first := !h.cfg.LegacyBox && h.gen == "" && gen != ""
 	h.carryKind = ""
 	if local {
 		// A history built from the mirrors goes to the fallback record; the engine's generation and status stay.
@@ -265,6 +268,16 @@ func (h *Harness) newSession(ctx context.Context, p *process, carried, gen strin
 		}
 	}
 	h.mu.Unlock()
+	if first {
+		if err := h.writeState(); err != nil {
+			// A retry must bind again, never use an uncommitted generation.
+			h.mu.Lock()
+			h.gen, h.handoff, h.hstatus = "", "", ""
+			h.mu.Unlock()
+			return err
+		}
+		return nil
+	}
 	if err := h.openSession(ctx, p, ""); err != nil {
 		return err
 	}

@@ -46,11 +46,12 @@ type Config struct {
 	ProjectFiles []string
 	ReadFiles    harness.ReadFiles // fetch project files and input attachments from compute
 	MCPServers   []MCPServer
-	LegacyBox    bool // pre-migration box policy only (search_web); never set in a runtime
+	LegacyBox    bool // old box handoff and search_web policy; never set in a runtime
 	// Proxy is the loopback address of the HTTPS proxy agy reaches Google through (host:port). It is set in agy's environment, with every
 	// other proxy variable of the host dropped, and never left out by the caller that runs agy in a box.
 	Proxy         string
 	New           bool          // a fresh conversation instead of resuming the stored one
+	Resume        string        // runtime only: exact mirror path to reopen with HandoffGen
 	CancelTimeout time.Duration // wait for the prompt's response after session/cancel, then kill; default 15s as T3 (ARUN:92)
 	Notice        func(string)  // out-of-turn warnings
 	// Handoff is the earlier conversation as handoff.Build renders it. It starts a fresh agy session (New, or one agy could not resume)
@@ -150,7 +151,14 @@ func (o configOption) lists(value string) bool {
 	return false
 }
 
-// Open starts agy, signs in and opens the conversation: the stored one unless Config.New.
+// ErrStateLost from Open means the requested runtime conversation cannot be
+// resumed and no CLI was started or it was successfully stopped. Only an
+// exact match permits the worker to report state loss to the engine.
+var ErrStateLost = errors.New("agy runtime conversation is no longer available")
+
+// Open starts agy only after checking the caller's conversation choice. A
+// runtime requests a fresh conversation or supplies an exact mirror and
+// generation for a clean restart. Only old boxes infer a session from disk.
 func Open(ctx context.Context, c Config) (*Harness, error) {
 	h, err := Prepare(c)
 	if err != nil {
@@ -174,14 +182,38 @@ func Prepare(c Config) (*Harness, error) {
 	if err := os.MkdirAll(c.SessionDir, 0o700); err != nil {
 		return nil, err
 	}
-	meta, err := readMeta(c.SessionDir)
-	if err != nil {
-		return nil, err
+	var meta sessionMeta
+	var err error
+	if c.LegacyBox || !c.New {
+		if meta, err = readMeta(c.SessionDir); err != nil {
+			return nil, err
+		}
 	}
+	switch {
+	case c.LegacyBox:
+		if c.Resume != "" {
+			return nil, errors.New("a legacy agy box cannot request an exact runtime resume")
+		}
+	case c.New:
+		if c.Resume != "" || c.Handoff != "" || c.HandoffGen != "" {
+			return nil, errors.New("a fresh agy runtime binds context on its first turn")
+		}
+	default:
+		if c.Handoff != "" || c.HandoffGen == "" || !filepath.IsAbs(c.Resume) {
+			return nil, errors.New("agy runtime resume requires an exact mirror and generation, not history")
+		}
+		if err := verifyResume(c, meta); err != nil {
+			return nil, err
+		}
+	}
+	mirror := filepath.Join(c.SessionDir, meta.Mirror)
 	h := &Harness{cfg: c, done: make(chan struct{}), modelText: c.ModelInstructions, nonce: time.Now().UnixNano(),
 		promptInactivity: defaultPromptInactivity, holdMax: defaultHoldMax, watchEvery: defaultWatchEvery}
-	mirror := filepath.Join(c.SessionDir, meta.Mirror)
-	plan := planOpen(c, meta, meta.Mirror != "" && handoffDelivered(mirror, meta.Gen, "engine"), meta.Mirror != "" && handoffDelivered(mirror, "", "fallback"))
+	delivered := meta.Status == handoffSending && handoffDelivered(mirror, meta.Gen, "engine")
+	if !c.LegacyBox && meta.Status == handoffSending && !delivered {
+		return nil, ErrStateLost
+	}
+	plan := planOpen(c, meta, delivered, meta.FallbackStatus == handoffSending && handoffDelivered(mirror, "", "fallback"))
 	if plan.notice != "" {
 		h.notice(plan.notice)
 	}
@@ -313,11 +345,14 @@ func (h *Harness) Connect(ctx context.Context) error {
 	h.starting.Lock()
 	defer h.starting.Unlock()
 	h.mu.Lock()
-	p, closed, restart := h.p, h.closed, h.restart
+	p, closed, restart, broken := h.p, h.closed, h.restart, h.broken
 	h.restart = false
 	h.mu.Unlock()
 	if closed {
 		return errors.New("agy harness is closed")
+	}
+	if broken && !h.cfg.LegacyBox {
+		return errResumeRejected
 	}
 	if p != nil {
 		if !restart {
@@ -352,6 +387,9 @@ func (h *Harness) Connect(ctx context.Context) error {
 	if err := h.setup(ctx, p); err != nil {
 		if stopErr := p.client.Kill(); stopErr != nil {
 			return errors.Join(err, stopErr)
+		}
+		if !h.cfg.LegacyBox && errors.Is(err, errResumeRejected) {
+			return ErrStateLost
 		}
 		return err
 	}
@@ -478,7 +516,7 @@ func (h *Harness) setup(ctx context.Context, p *process) error {
 			err = h.openSession(ctx, p, h.sessionID)
 		}
 	}
-	if errors.Is(err, errResumeRejected) {
+	if h.cfg.LegacyBox && errors.Is(err, errResumeRejected) {
 		return h.resumeFailed(ctx, p)
 	}
 	return err
@@ -608,10 +646,13 @@ func (h *Harness) openSession(ctx context.Context, p *process, resume string) er
 		if err := p.client.Call(ctx, "session/resume", params, &res); err != nil {
 			failed := h.exitError("session/resume", err, p)
 			var rpc *acp.Error
-			// Only a conversation agy does not have is replaced. A refusal that is an account, limit or verification failure is the failure
-			// it is, and ends the open once, as T3's does.
-			if errors.As(err, &rpc) && !errors.Is(failed, ErrSignInRequired) && classify(rpc.Message, time.Now(), true) == nil {
-				return fmt.Errorf("%w: %w", errResumeRejected, failed)
+			// A runtime needs positive evidence of a missing conversation.
+			// Never interpret an unknown RPC or account failure as state loss.
+			if errors.As(err, &rpc) {
+				missing := rpc.Code == -32602 && rpc.Message == "session not found"
+				if missing || h.cfg.LegacyBox && !errors.Is(failed, ErrSignInRequired) && classify(rpc.Message, time.Now(), true) == nil {
+					return fmt.Errorf("%w: %w", errResumeRejected, failed)
+				}
 			}
 			return failed
 		}
@@ -620,6 +661,9 @@ func (h *Harness) openSession(ctx context.Context, p *process, resume string) er
 			return h.exitError("session/new", err, p)
 		}
 		id = res.SessionID
+	}
+	if strings.TrimSpace(id) == "" || (resume != "" && res.SessionID != "" && res.SessionID != resume) {
+		return errors.New("agy returned an invalid conversation identity")
 	}
 	p.options = res.ConfigOptions
 	// A new conversation gets a new mirror file.
@@ -701,6 +745,33 @@ func (h *Harness) mirrorPath() string {
 	h.fm.Lock()
 	defer h.fm.Unlock()
 	return h.mirror
+}
+
+// CanPark reports whether the worker can close this idle runtime for exact
+// resume. The worker must exclude new operations through Close and check its
+// result; this only checks work and handoff state private to the harness.
+func (h *Harness) CanPark() bool {
+	if !h.starting.TryLock() {
+		return false
+	}
+	defer h.starting.Unlock()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed || h.broken || h.restart || h.p == nil || !h.p.resume || h.gen == "" || h.sessionID == "" {
+		return false
+	}
+	if h.turn != nil || len(h.held) != 0 || h.detached || h.hstatus == handoffSending || h.fbStatus == handoffSending {
+		return false
+	}
+	if t := h.idle; t != nil && (t.holding() || t.openCalls != 0 || len(t.blocks) != 0 || t.err != nil) {
+		return false
+	}
+	select {
+	case <-h.p.client.Done():
+		return false
+	default:
+		return true
+	}
 }
 
 // Close serializes with a possible restart so it cannot leave a new CLI behind.

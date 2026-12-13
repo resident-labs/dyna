@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -76,12 +77,37 @@ func clearedWith(dir, keep string, cleared []string) []string {
 	return cleared
 }
 
+// verifyResume checks the binding before any provider process starts. Refuse
+// a mirror left behind by /clear, or any legacy locally generated handoff.
+func verifyResume(c Config, meta sessionMeta) error {
+	if c.HandoffGen != meta.Gen || strings.TrimSpace(meta.SessionID) == "" ||
+		!mirrorName.MatchString(meta.Mirror) || c.Resume != filepath.Join(c.SessionDir, meta.Mirror) || slices.Contains(meta.Cleared, meta.Mirror) {
+		return ErrStateLost
+	}
+	if !slices.Contains([]string{handoffAccepted, handoffCleared, handoffPending, handoffSending}, meta.Status) || meta.Fallback != "" || meta.FallbackStatus == handoffSending || meta.FallbackStatus == handoffPending {
+		return ErrStateLost
+	}
+	info, err := os.Lstat(c.Resume)
+	if errors.Is(err, os.ErrNotExist) || err == nil && !info.Mode().IsRegular() {
+		return ErrStateLost
+	}
+	return err
+}
+
 func readMeta(dir string) (sessionMeta, error) {
 	var meta sessionMeta
-	data, err := os.ReadFile(filepath.Join(dir, "agy-session.json"))
+	path := filepath.Join(dir, "agy-session.json")
+	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return meta, nil
 	}
+	if err != nil {
+		return meta, err
+	}
+	if !info.Mode().IsRegular() {
+		return meta, errors.New("invalid agy session metadata")
+	}
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return meta, err
 	}
@@ -260,17 +286,28 @@ func handoffDelivered(path, gen, kind string) bool {
 		return false
 	}
 	defer file.Close()
-	reader := bufio.NewReaderSize(file, 1<<20)
+	// Acceptance is written immediately before the metadata transition. If
+	// its complete record isn't in this tail, the outcome remains unknown.
+	info, err := file.Stat()
+	if err != nil {
+		return false
+	}
+	const limit = 64 << 10
+	offset := max(0, info.Size()-limit)
+	reader := bufio.NewReader(io.NewSectionReader(file, offset, limit))
+	if offset != 0 {
+		reader.ReadBytes('\n') // discard a possibly partial first line
+	}
 	for {
 		line, err := reader.ReadBytes('\n')
+		if err != nil {
+			return false
+		}
 		if bytes.Contains(line, []byte(`"type":"handoff"`)) {
 			var entry struct{ Type, Gen, Kind string }
 			if json.Unmarshal(line, &entry) == nil && entry.Type == "handoff" && entry.Gen == gen && entry.Kind == kind {
 				return true
 			}
-		}
-		if err != nil {
-			return false
 		}
 	}
 }
