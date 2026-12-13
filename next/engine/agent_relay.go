@@ -17,16 +17,6 @@ func (s *Service) agentAgyAvailable(ctx context.Context) bool {
 	return err == nil && snapshot.Providers[contract.ProviderAgy].State == contract.ProviderActive
 }
 
-func (s *Service) agentProfile(ctx context.Context, name contract.ProfileName) *contract.Error {
-	if _, _, err := s.profiles.Model(name); err != nil {
-		return invalid("unknown profile " + string(name))
-	}
-	if s.profiles.Harness(name) == contract.HarnessAgy && !s.agentAgyAvailable(ctx) {
-		return invalid("profile " + string(name) + " needs an active isolated Antigravity runtime for workflow use; choose a PiG profile")
-	}
-	return nil
-}
-
 // Resolve under the same profile lock as session dispatch. Retry only the
 // admission transaction, never a prompt, if a switch won the race.
 func (s *Service) admitAgent(ctx context.Context, session store.Session, req contract.AgentDispatchRequest, generation string) (store.Conversation, *contract.Error) {

@@ -2,14 +2,11 @@ package engine
 
 import (
 	"context"
-	"errors"
 	"log"
 	"time"
 
-	"github.com/resident-labs/dyna/engine/contextview"
-	"github.com/resident-labs/dyna/engine/store"
-
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/engine/contextview"
 )
 
 const (
@@ -28,12 +25,17 @@ func (s *Service) CompactBeforeStop(ctx context.Context, id contract.SessionID) 
 	if s.Stale(id) {
 		return false // This stop is for an update and a wake may be waiting on it, and an older box agent would not answer.
 	}
-	// A compute stop is not a model lifecycle event. Never wake an idle
-	// runtime to compact, or send a model command to a compute-only channel.
-	if bound, err := s.store.SessionConversation(ctx, id); err == nil && bound.Activation.Account != "" || err != nil && !errors.Is(err, store.ErrNotFound) {
+	// Only the harness assigned at hello can answer a compact request. A
+	// compute-only box may still have a previous legacy turn in the store.
+	session, err := s.store.Session(ctx, id)
+	if err != nil {
 		return false
 	}
-	turn, due, err := s.store.CompactionDue(ctx, id, s.onAgy(ctx, id), s.now())
+	harness, err := s.store.BoxHarness(ctx, session.Box)
+	if err != nil || harness == "" {
+		return false
+	}
+	turn, due, err := s.store.CompactionDue(ctx, id, harness == contract.HarnessAgy, s.now())
 	if err != nil {
 		log.Printf("session %s: compaction before stop: %v", id, err)
 		return false
@@ -81,10 +83,4 @@ func (s *Service) BoxCompacted(ctx context.Context, caller contract.Principal, r
 	}
 	s.reconciler.Kick()
 	return response, nil
-}
-
-// onAgy says the session runs on the agy harness, whose failed turn may be a limit that an idle compaction prompt would hit again.
-func (s *Service) onAgy(ctx context.Context, id contract.SessionID) bool {
-	session, err := s.store.Session(ctx, id)
-	return err == nil && s.profiles.Harness(session.Profile) == contract.HarnessAgy
 }

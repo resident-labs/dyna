@@ -68,10 +68,20 @@ func (s *Service) workflow2Meta(ctx context.Context, script string) (workflowmet
 	if !workflow2Name.MatchString(meta.Name) {
 		return meta, invalid("meta.name must be letters, digits, dots, underscores or hyphens, at most 64 of them, and start with a letter or digit")
 	}
+	view, _, release := s.readProfiles()
+	defer release()
+	var agy contract.ProfileName
 	for _, name := range meta.Profiles {
-		if problem := s.agentProfile(ctx, name); problem != nil {
-			return meta, problem
+		p, err := view(name)
+		if err != nil {
+			return meta, invalid("unknown profile " + string(name))
 		}
+		if p.Harness == contract.HarnessAgy {
+			agy = name
+		}
+	}
+	if agy != "" && !s.agentAgyAvailable(ctx) {
+		return meta, invalid("profile " + string(agy) + " needs an active isolated Antigravity runtime for workflow use; choose a PiG profile")
 	}
 	return meta, nil
 }
