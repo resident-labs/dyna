@@ -68,6 +68,7 @@ try {
     const visit = async path => {
       await page.goto(`http://localhost${path}`);
       await page.getByText(answer, { exact: false }).first().waitFor();
+      await bar.getByText("Loading workflows…").waitFor({ state: "hidden" });
     };
     const bar = page.getByRole("region", { name: "Work", exact: true });
     const action = name => bar.getByRole("button", { name, exact: true });
@@ -221,6 +222,26 @@ try {
     await page.waitForFunction(() => window.sockets.includes("reviewer"));
     assert.deepEqual(await page.evaluate(() => window.sockets), ["root", "reviewer"]);
 
+    // The feed's first subscribed list is still at 4/6. A later History request needs its own
+    // snapshot, not the in-flight response from before a 7/9 progress event.
+    hold = new Promise(resolve => release = resolve);
+    const started = page.waitForRequest("**/v1/workflow.list");
+    const opening = visit(`/r/${room}`);
+    await started;
+    await bar.getByText("Loading workflows…").waitFor();
+    const advanced = { ...active[0], done: 7 };
+    await emit(advanced);
+    await opening;
+    runs = [advanced, ...runs.slice(1)];
+    hold = undefined;
+    await history.click();
+    await dialog.getByText("style-review").waitFor();
+    const slow = page.waitForResponse("**/v1/workflow.list");
+    release();
+    await (await slow).finished();
+    await escape(history);
+    assert.match(await links.first().innerText(), /7\/9/);
+    runs = [...active, ...ended, feedOnly];
     await visit(`/r/${room}`);
     await fits();
     await shot("after-feed");

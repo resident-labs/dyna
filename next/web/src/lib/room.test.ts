@@ -712,7 +712,7 @@ test("typed engine waits load and refresh once for a batch, clear, and never ove
   } finally { store.close(); globalThis.fetch = original; }
 });
 
-test("one owner loads workflows and waits; first hello repairs only positions", async () => {
+test("each hello reads workflows and positions; only reconnect refreshes waits", async () => {
   const original = globalThis.fetch;
   const counts = new Map<string, number>();
   let hello: (reconnect?: boolean) => void = () => {};
@@ -725,7 +725,7 @@ test("one owner loads workflows and waits; first hello repairs only positions", 
   try {
     await room.open();
     const reads = () => ["workflow.list", "room.list", "session.list"].map(method => counts.get(method) ?? 0);
-    assert.deepEqual(reads(), [1, 0, 1]);
+    assert.deepEqual(reads(), [0, 0, 1]);
     hello();
     await room.rereading; await room.waitingRead;
     assert.deepEqual(reads(), [1, 1, 2]);
@@ -747,7 +747,7 @@ test("room snapshots share a round trip after the session baseline", async () =>
   globalThis.fetch = async input => {
     const method = String(input).split("/").at(-1)!;
     requested.push(method);
-    if (["session.list", "op.list", "question.list", "workflow.list"].includes(method)) {
+    if (["session.list", "op.list", "question.list"].includes(method)) {
       await new Promise<void>(resolve => pending.set(method, resolve));
     }
     return new Response(JSON.stringify({ rooms: [], sessions: [], operations: [], questions: [], runs: [], seq: 10 }));
@@ -759,8 +759,8 @@ test("room snapshots share a round trip after the session baseline", async () =>
     assert.deepEqual(requested, ["session.list"]);
     pending.get("session.list")!();
     await new Promise(resolve => setImmediate(resolve));
-    for (const method of ["op.list", "question.list", "workflow.list"]) assert.ok(pending.has(method), method);
-    for (const method of ["op.list", "question.list", "workflow.list"]) pending.get(method)!();
+    for (const method of ["op.list", "question.list"]) assert.ok(pending.has(method), method);
+    for (const method of ["op.list", "question.list"]) pending.get(method)!();
     await opening;
   } finally { room.close(); globalThis.fetch = original; }
 });
