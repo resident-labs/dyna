@@ -15,29 +15,11 @@ import (
 	"github.com/resident-labs/dyna/contract/private"
 )
 
-// Conversation binds the stream the engine host opened to a provider runtime for one conversation. The engine fixes every field
-// when it opens the stream, from the session's current conversation; nothing the runtime sends names a session, room, generation
-// or compute placement.
-type Conversation struct {
-	Session    contract.SessionID
-	Room       contract.RoomID
-	Generation string // the engine's conversation generation, never a provider's native session ID
-	Workspace  string // the compute process the conversation's tool calls go to
-	Activation private.Activation
-	// Agent is an in-box agent's opaque key, such as the advisor's, or empty for the session's own conversation. An agent's
-	// conversation is served nothing yet: its routes and checks are its own, not the session's.
-	Agent string
-}
-
-// Pin is what one runtime request acts for. A zero Pin is the conversation alone.
-type Pin struct {
-	Turn     contract.TurnID      // the active turn on the conversation's generation
-	Handoff  string               // an outstanding HandoffAsk request of the generation, for a model call outside any turn
-	Delivery contract.DeliverySeq // with Turn: an input that turn took
-	// Output is the turn a turn.output ends: the active turn on the generation, or one that already ended on it, so a runtime that
-	// lost the answer can send the same output again. It never admits a model, tool or compute call.
-	Output contract.TurnID
-}
+// Conversation and Pin are the engine's, in contract/private, so the engine names them without importing this package.
+type (
+	Conversation = private.Conversation
+	Pin          = private.Pin
+)
 
 // Conversations is the engine side of a runtime conversation's stream.
 type Conversations interface {
@@ -71,14 +53,16 @@ var conversationComputePaths = []string{"/v1/tool.call", "/v1/tool.step_aside", 
 
 // Conversation serves one runtime conversation's stream, opened by the engine host, with messages as the only box channel it
 // reads. It serves only what that conversation needs; every request is checked against the binding first, and every other route
-// is not found. The engine opens one for each stream it serves.
-func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage) http.Handler {
+// is not found. The engine opens one for each stream it serves. lost runs when the channel's reader goes, by a disconnect, a
+// reset or a failed write, with messages still open: what it read last may not have arrived, so the engine ends the link and
+// starts the next one from its committed turn state.
+func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, lost func()) http.Handler {
 	mux := http.NewServeMux()
 	if c.Agent != "" {
 		mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { writeError(w, forbidden()) })
 		return mux
 	}
-	if c.Session == "" || c.Room == "" || c.Workspace == "" || c.Activation.Provider == "" || c.Activation.Account == "" || c.Activation.Generation <= 0 || c.Generation == "" || c.Generation == "." || c.Generation == ".." || strings.ContainsAny(c.Generation, `/\`) || a.conversations == nil {
+	if c.Session == "" || c.Room == "" || c.Workspace == "" || c.Activation.Provider == "" || c.Activation.Account == "" || c.Activation.Generation <= 0 || c.Model.ID == "" || c.Generation == "" || c.Generation == "." || c.Generation == ".." || strings.ContainsAny(c.Generation, `/\`) || a.conversations == nil || lost == nil {
 		mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 			writeError(w, &contract.Error{Code: contract.ErrUnavailable, Message: "this conversation's binding is incomplete"})
 		})
@@ -115,7 +99,9 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage) 
 			return
 		}
 		defer reading.Store(false)
-		streamBoxMessages(w, r, messages)
+		if streamBoxMessages(w, r, messages) != nil {
+			lost()
+		}
 	})
 	conversationCall(mux, contract.MethodTurnOutput, check, func(req contract.TurnOutputRequest) (Pin, *contract.Error) {
 		return Pin{Output: req.Turn}, namesTurn(req.Turn)
