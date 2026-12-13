@@ -327,7 +327,7 @@ func (a *AccountActions) LocalPolicy() model.Policy {
 			if r.row.Account == "" || r.row.State != contract.ProviderActive {
 				return model.Grant{}, switchingRoute()
 			}
-			return a.counted(ctx, snapshot, model.Grant{Eligible: []string{r.proxyID}}, id)
+			return a.counted(ctx, snapshot, model.Grant{Eligible: []string{r.proxyID}})
 		}
 		ids, err := a.service.store.ServingAccountProxyIDs(ctx)
 		if err != nil {
@@ -347,7 +347,7 @@ func (a *AccountActions) LocalPolicy() model.Policy {
 		if len(ids) == 0 {
 			return model.Grant{}, noAccountRoute()
 		}
-		return a.counted(ctx, snapshot, model.Grant{Eligible: ids}, id)
+		return a.counted(ctx, snapshot, model.Grant{Eligible: ids})
 	}
 }
 
@@ -376,35 +376,29 @@ func (a *AccountActions) legacyGrant(ctx context.Context, session contract.Sessi
 	if refusal != nil {
 		return grant, refusal
 	}
-	return a.counted(ctx, snapshot, grant, id)
+	return a.counted(ctx, snapshot, grant)
 }
 
-// counted registers a request for model id, granted under snapshot, on the providers that may serve it: those of the
-// credentials it was granted that list the model, or of all of them while the models were never read or none is named. It
-// keeps the request only while each of those providers' activations is still the one the grant read, and each credential
-// still serves new work: one of a provider not governed, or a governed provider's active account.
-func (a *AccountActions) counted(ctx context.Context, snapshot store.ProviderActivations, grant model.Grant, id string) (model.Grant, *model.RouteError) {
+// counted registers a request, granted under snapshot, on the providers of every credential it was granted, never on none:
+// any of them may serve it. It keeps the request only while each of those providers' activations is still the one the grant
+// read, and each credential still serves new work: one of a provider not governed, or a governed provider's active account.
+func (a *AccountActions) counted(ctx context.Context, snapshot store.ProviderActivations, grant model.Grant) (model.Grant, *model.RouteError) {
 	bindings, err := a.service.store.Accounts(ctx)
 	if err != nil {
 		return model.Grant{}, unavailableRoute()
 	}
-	a.modelsMu.Lock()
-	known := a.models != nil && id != ""
-	var serving []private.AccountBinding
-	for _, binding := range bindings {
-		if slices.Contains(grant.Eligible, binding.ProxyID) && (!known || slices.Contains(a.models[binding.ProxyID], id)) {
-			serving = append(serving, binding)
-		}
-	}
-	a.modelsMu.Unlock()
+	bindings = slices.DeleteFunc(bindings, func(b private.AccountBinding) bool { return !slices.Contains(grant.Eligible, b.ProxyID) })
 	var providers []contract.AccountProvider
-	for _, binding := range serving {
+	for _, binding := range bindings {
 		if !slices.Contains(providers, binding.Account.Provider) {
 			providers = append(providers, binding.Account.Provider)
 		}
 	}
+	if len(providers) == 0 {
+		return model.Grant{}, unavailableRoute()
+	}
 	return a.register(ctx, grant, providers, func(now store.ProviderActivations) bool {
-		return !slices.ContainsFunc(serving, func(binding private.AccountBinding) bool {
+		return !slices.ContainsFunc(bindings, func(binding private.AccountBinding) bool {
 			read, wasGoverned := snapshot.Providers[binding.Account.Provider]
 			row, governed := now.Providers[binding.Account.Provider]
 			return governed != wasGoverned || row != read || governed && (row.Account != binding.Account.ID || row.State != contract.ProviderActive)
@@ -468,7 +462,7 @@ type countedTransport struct {
 }
 
 func (t countedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	flight, done, err := t.actions.countIDs(r.Context(), t.ids, "")
+	flight, done, err := t.actions.countIDs(r.Context(), t.ids)
 	if err != nil {
 		return nil, err
 	}
@@ -494,14 +488,13 @@ func (b *doneBody) Close() error {
 	return err
 }
 
-// countIDs counts one use of credentials ids for model id, such as a voice call's for as long as it lasts, as counted does a
-// request's. With no model it counts under every provider of ids.
-func (a *AccountActions) countIDs(ctx context.Context, ids []string, id string) (context.Context, func(), error) {
+// countIDs counts one use of credentials ids, such as a voice call's for as long as it lasts, as counted does a request's.
+func (a *AccountActions) countIDs(ctx context.Context, ids []string) (context.Context, func(), error) {
 	snapshot, err := a.service.store.ProviderActivations(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
-	grant, refusal := a.counted(ctx, snapshot, model.Grant{Eligible: ids}, id)
+	grant, refusal := a.counted(ctx, snapshot, model.Grant{Eligible: ids})
 	if refusal != nil {
 		return nil, nil, errors.New(refusal.Message)
 	}

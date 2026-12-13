@@ -430,15 +430,15 @@ func TestSwitchDrainsThenEndsRunningRequests(t *testing.T) {
 	}
 }
 
-// A provider's first activation waits for the legacy requests that may run on its accounts, then ends them before it starts
-// the new runtime; a request on another provider is left alone.
+// A provider's first activation waits for the legacy requests granted one of its accounts, then ends them before it starts
+// the new runtime; a request granted none of them is left alone. Account a serves only room "other" here, so the glm session
+// in room r is granted the z.ai and OpenCode Go keys alone.
 func TestFirstActivationEndsLegacyRequests(t *testing.T) {
 	r := newGateRig(t, gateProfiles)
-	// With the accounts' models read, a request counts only on the providers whose accounts list its model.
-	if _, err := r.actions.catalog(r.ctx); err != nil {
+	if err := r.st.SetAccountRooms(r.ctx, "a", []contract.RoomID{"other"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	claude, refusal := r.actions.ModelPolicy(r.sessions["s1"].ID, r.sessions["s1"].Room, nil)(r.ctx, "claude-opus")
+	claude, refusal := r.actions.ModelPolicy(r.sessions["s2"].ID, r.sessions["s2"].Room, nil)(r.ctx, "claude-opus")
 	if refusal != nil {
 		t.Fatal(refusal)
 	}
@@ -466,6 +466,27 @@ func TestFirstActivationEndsLegacyRequests(t *testing.T) {
 	}
 	if glm.Context.Err() != nil {
 		t.Fatal("a request on another provider was ended")
+	}
+}
+
+// A use of credentials counts on the provider of every credential it was granted, whatever models the proxy lists for them:
+// a voice call's model is listed for no credential. Credentials the engine does not know are refused, never counted on no
+// provider.
+func TestCountedOnEveryGrantedProvider(t *testing.T) {
+	r := newGateRig(t, gateProfiles)
+	if _, err := r.actions.catalog(r.ctx); err != nil {
+		t.Fatal(err)
+	}
+	_, done, err := r.actions.countIDs(r.ctx, []string{"pa", "pz"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.actions.flights.count(contract.ProviderAnthropic) != 1 || r.actions.flights.count(contract.ProviderZAI) != 1 || r.actions.flights.count(contract.ProviderOpencodeGo) != 0 {
+		t.Fatal("the use did not count on exactly its credentials' providers")
+	}
+	done()
+	if _, _, err := r.actions.countIDs(r.ctx, []string{"unknown"}); err == nil {
+		t.Fatal("credentials of no provider were counted")
 	}
 }
 
@@ -637,8 +658,8 @@ func TestSwitchBetweenReadAndRegistrationRefuses(t *testing.T) {
 		}
 		refused(t, refusal, "provider_switching")
 	})
-	// A legacy request granted before the provider's first activation registers after it: its provider is governed now, and
-	// its credential is the new active account's, which serves only bound conversations.
+	// A legacy request granted before the provider's first activation registers after it: one of its credentials' providers
+	// is governed now, and serves only conversations bound to its active account.
 	t.Run("legacy", func(t *testing.T) {
 		r := newGateRig(t, gateProfiles)
 		snapshot, err := r.st.ProviderActivations(r.ctx)
@@ -652,7 +673,7 @@ func TestSwitchBetweenReadAndRegistrationRefuses(t *testing.T) {
 		if _, problem := r.activate("a"); problem != nil {
 			t.Fatal(problem)
 		}
-		grant, refusal := r.actions.counted(r.ctx, snapshot, model.Grant{Eligible: eligible}, "claude-opus")
+		grant, refusal := r.actions.counted(r.ctx, snapshot, model.Grant{Eligible: eligible})
 		if refusal == nil {
 			grant.Done()
 			t.Fatalf("granted %v after the first activation", grant.Eligible)
@@ -661,8 +682,8 @@ func TestSwitchBetweenReadAndRegistrationRefuses(t *testing.T) {
 		if n := r.actions.flights.count(contract.ProviderAnthropic); n != 0 {
 			t.Fatalf("%d requests left counted", n)
 		}
-		// A legacy request for another provider's model is not refused by it.
-		grant, refusal = r.actions.counted(r.ctx, snapshot, model.Grant{Eligible: eligible}, "glm-5.3")
+		// A legacy request granted none of the provider's accounts is not refused by it.
+		grant, refusal = r.actions.counted(r.ctx, snapshot, model.Grant{Eligible: []string{"pz", "po"}})
 		if refusal != nil {
 			t.Fatal(refusal)
 		}
