@@ -133,7 +133,8 @@ await page.route("**/v1/workflow.status", async route => {
 }, { times: 1 });
 await Promise.all([page.waitForRequest("**/v1/workflow.status"), open()]);
 await emit("workflow.node", { node: { ...agent, state: "done", ended: at, toolCalls: 8 } });
-await emit("workflow.node", { node: { ...agent, key: "added", seq: 3 } });
+const queued = { ...agent, key: "added", seq: 3, agent: "waiting", state: "queued", started: undefined, toolCalls: 0 };
+await emit("workflow.node", { node: queued });
 await emit("workflow.changed", { run: { ...run, done: 1, status: "Checking the next route" } });
 held.resolve();
 await page.locator('[data-key="snapshot"]').waitFor();
@@ -141,6 +142,15 @@ assert.equal(await page.locator('[data-key="added"]').count(), 1);
 assert.equal(await page.locator('[data-key="route"]').getAttribute("data-state"), "done");
 assert.equal(await drawer.getByText("8 tool calls").count(), 1);
 assert.equal(await page.getByText("Checking the next route").count(), 1);
+// An agent stopped before its first slot has no start time. The new run version already retried it.
+const continued = { ...run, version: 2 };
+await page.route("**/v1/workflow.status", async route => {
+  await emit("workflow.node", { node: { ...queued, state: "stopped", ended: at } });
+  await route.fulfill({ json: { run: continued, nodes: [{ ...agent, key: queued.key, seq: queued.seq, agent: "retry" }] } });
+}, { times: 1 });
+await emit("workflow.changed", { run: continued });
+await page.locator('[data-key="snapshot"]').waitFor({ state: "detached" });
+assert.equal(await page.locator('[data-key="added"]').getAttribute("data-state"), "running");
 assert.deepEqual(errors, []);
 // A touch keyboard's Enter adds a line. The composer stays inside the visible viewport as the keyboard opens.
 const phone = await browser.newPage({ viewport: { width: 320, height: 640 }, hasTouch: true, isMobile: true });

@@ -56,8 +56,8 @@
       if (live(status.run)) for (const [key, before] of reading) {
         const row = snapshot.get(key), latest = byKey.get(key)!;
         if (before && !row) continue; // Pruned, not a new key that arrived after the snapshot.
-        // A queued retry has no start time yet. Don't replay its previous agent over it.
-        if (row?.state === "queued" && before?.agent && latest.agent === before.agent && row.agent !== before.agent) continue;
+        // A retry can replace an agent even if one of them never got a start time.
+        if (before?.agent && latest.agent === before.agent && row?.agent !== before.agent) continue;
         applyNode(snapshot, latest);
       }
       byKey = snapshot;
