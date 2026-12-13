@@ -205,6 +205,12 @@ export class RoomStore {
     await this.opening.then(() => { this.loaded = true; }, (error: unknown) => { this.failure = error; });
     this.changed();
     if (this.closed || !this.loaded) return;
+    this.startTimer = setInterval(() => {
+      if ([...this.boxes.values()].some(state => state === "creating" || state === "starting")) {
+        this.startNow = Date.now(); this.changed(); this.refreshWaits();
+      }
+    }, 10_000);
+    this.startTimer.unref?.();
     void this.loadPRs();
     this.stopStream = this.connect(this.room, () => this.head, event => this.apply(event), undefined, undefined, (reconnect = false) => {
       if (this.closed) return;
@@ -251,12 +257,6 @@ export class RoomStore {
     // The shell owns the initial room list and forwards its feed position via
     // noteRead. Status reads that monotonic position even if it arrives after load.
     this.head = list.seq;
-    this.startTimer = setInterval(() => {
-      if ([...this.boxes.values()].some(state => state === "creating" || state === "starting")) {
-        this.startNow = Date.now(); this.changed(); this.refreshWaits();
-      }
-    }, 10_000);
-    this.startTimer.unref?.();
     void this.readGoals();
     for (const session of list.sessions ?? []) {
       this.sessions.set(session.id, {
