@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -27,7 +29,7 @@ func newComputeBox(t *testing.T, s *Service, session contract.SessionID, workspa
 	t.Helper()
 	jobs := shell.New(shell.Config{After: time.After, Report: func(contract.ShellJobEndedRequest) error { return nil }})
 	t.Cleanup(jobs.Close)
-	b := &computeBox{dir: t.TempDir(), calls: make(chan contract.ComputeCall, 64)}
+	b := &computeBox{dir: t.TempDir(), calls: make(chan contract.ComputeCall, 256)}
 	caller := contract.Principal{Kind: contract.PrincipalSession, Session: session}
 	b.server = &compute.Server{Executor: compute.New(jobs), Workspace: workspace, Dir: b.dir, Answer: func(ctx context.Context, answer contract.ComputeAnswerRequest) error {
 		if _, problem := s.ComputeAnswer(ctx, caller, answer); problem != nil {
@@ -185,13 +187,21 @@ func TestAnAbandonedCallIsCancelledInTheBox(t *testing.T) {
 		t.Fatal(problem)
 	}
 	box.serve(ctx, messages)
+	// The command says it started through a fifo, whose read waits for it: a call cancelled before it starts never runs.
+	started := filepath.Join(box.dir, "started")
+	if err := syscall.Mkfifo(started, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	callCtx, cancel := context.WithCancel(ctx)
 	done := make(chan *contract.Error, 1)
 	go func() {
-		_, problem := tool(callCtx, s, conversation(session, "w1"), toolRequest("turn_a", "toolu_1", "bash", map[string]string{"command": "echo start; sleep 30"}))
+		_, problem := tool(callCtx, s, conversation(session, "w1"), toolRequest("turn_a", "toolu_1", "bash", map[string]string{"command": "echo go > started; sleep 30"}))
 		done <- problem
 	}()
 	<-box.calls
+	if _, err := os.ReadFile(started); err != nil {
+		t.Fatal(err)
+	}
 	cancel()
 	<-done
 	select {
@@ -206,6 +216,183 @@ func TestAnAbandonedCallIsCancelledInTheBox(t *testing.T) {
 		jobs, _, err := s.computeJobs(ctx, session, "w1", "turn_a")
 		return err == nil && len(jobs) == 1
 	})
+}
+
+// dropFirstCompute connects a box channel that takes one compute call and drops before the box answers it.
+func dropFirstCompute(t *testing.T, s *Service, ctx context.Context, caller contract.Principal) contract.ComputeCall {
+	t.Helper()
+	first, cancel := context.WithCancel(ctx)
+	messages, problem := testChannel(t, s, first, caller)
+	if problem != nil {
+		t.Fatal(problem)
+	}
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case message := <-messages:
+			if call, ok := message.Body.(contract.ComputeCall); ok {
+				cancel()
+				for range messages {
+				}
+				return call
+			}
+		case <-deadline:
+			t.Fatal("the call did not go out")
+		}
+	}
+}
+
+// More calls than any channel holds, made while the box is away, all go out when it connects, and each runs once.
+func TestManyCallsWaitForTheBoxAndRunOnce(t *testing.T) {
+	s, _, session, ctx := setup(t)
+	caller := contract.Principal{Kind: contract.PrincipalSession, Session: session}
+	box := newComputeBox(t, s, session, "w1")
+	const n = 100
+	done := make(chan *contract.Error, n)
+	for i := range n {
+		go func() {
+			_, problem := tool(ctx, s, conversation(session, "w1"), toolRequest("turn_a", fmt.Sprintf("toolu_%d", i), "bash", map[string]string{"command": "echo ran >> count.txt"}))
+			done <- problem
+		}()
+	}
+	waitFor(t, func() bool { return s.computePending(session) == n })
+	messages, problem := testChannel(t, s, ctx, caller)
+	if problem != nil {
+		t.Fatal(problem)
+	}
+	box.serve(ctx, messages)
+	for range n {
+		select {
+		case problem := <-done:
+			if problem != nil {
+				t.Fatal(problem)
+			}
+		case <-time.After(20 * time.Second):
+			t.Fatal("a call waited after the box came back")
+		}
+	}
+	if data, _ := os.ReadFile(filepath.Join(box.dir, "count.txt")); strings.Count(string(data), "ran\n") != n {
+		t.Fatalf("ran %d times", strings.Count(string(data), "ran\n"))
+	}
+}
+
+// A call given up while the box is away never goes out again: the box that comes back hears only to stop waiting for it.
+func TestACallGivenUpWhileTheBoxIsAwayNeverGoesOutAgain(t *testing.T) {
+	s, _, session, ctx := setup(t)
+	caller := contract.Principal{Kind: contract.PrincipalSession, Session: session}
+	box := newComputeBox(t, s, session, "w1")
+	callCtx, cancel := context.WithCancel(ctx)
+	done := make(chan *contract.Error, 1)
+	go func() {
+		_, problem := tool(callCtx, s, conversation(session, "w1"), toolRequest("turn_a", "toolu_1", "write", map[string]string{"path": "late.txt", "content": "x"}))
+		done <- problem
+	}()
+	if call := dropFirstCompute(t, s, ctx, caller); call.Tool == nil || call.Tool.Call != "toolu_1" {
+		t.Fatalf("first call %+v", call)
+	}
+	cancel()
+	if problem := <-done; problem == nil {
+		t.Fatal("an abandoned call answered")
+	}
+	messages, problem := testChannel(t, s, ctx, caller)
+	if problem != nil {
+		t.Fatal(problem)
+	}
+	box.serve(ctx, messages)
+	select {
+	case call := <-box.calls:
+		if call.Tool != nil || call.Cancel != "toolu_1" {
+			t.Fatalf("the box got %+v", call)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the box was not told to stop waiting")
+	}
+	waitFor(t, func() bool { return s.computePending(session) == 0 })
+	if _, err := os.Stat(filepath.Join(box.dir, "late.txt")); !os.IsNotExist(err) {
+		t.Fatalf("an abandoned write ran: %v", err)
+	}
+}
+
+// A turn's end in compute retires its calls still queued, and refuses any it makes after: none goes out once it ended.
+func TestATurnsEndRetiresItsQueuedCalls(t *testing.T) {
+	s, _, session, ctx := setup(t)
+	caller := contract.Principal{Kind: contract.PrincipalSession, Session: session}
+	box := newComputeBox(t, s, session, "w1")
+	c := conversation(session, "w1")
+	queued := make(chan *contract.Error, 1)
+	go func() {
+		_, problem := tool(ctx, s, c, toolRequest("turn_a", "toolu_1", "write", map[string]string{"path": "queued.txt", "content": "x"}))
+		queued <- problem
+	}()
+	waitFor(t, func() bool { return s.computePending(session) == 1 })
+	type jobs struct {
+		jobs []contract.ShellJobID
+		err  error
+	}
+	ended := make(chan jobs, 1)
+	go func() {
+		running, _, err := s.computeJobs(ctx, session, "w1", "turn_a")
+		ended <- jobs{running, err}
+	}()
+	if problem := <-queued; problem == nil || problem.Code != contract.ErrStale || !strings.Contains(problem.Message, "did not run") {
+		t.Fatalf("queued call: %v", problem)
+	}
+	if _, problem := tool(ctx, s, c, toolRequest("turn_a", "toolu_2", "write", map[string]string{"path": "after.txt", "content": "x"})); problem == nil || problem.Code != contract.ErrStale {
+		t.Fatalf("a call after the turn's end: %v", problem)
+	}
+	messages, problem := testChannel(t, s, ctx, caller)
+	if problem != nil {
+		t.Fatal(problem)
+	}
+	box.serve(ctx, messages)
+	if got := <-ended; got.err != nil || len(got.jobs) != 0 {
+		t.Fatalf("jobs %v, %v", got.jobs, got.err)
+	}
+	if call := <-box.calls; !call.Jobs {
+		t.Fatalf("the box got %+v", call)
+	}
+	for _, name := range []string{"queued.txt", "after.txt"} {
+		if _, err := os.Stat(filepath.Join(box.dir, name)); !os.IsNotExist(err) {
+			t.Fatalf("%s was written: %v", name, err)
+		}
+	}
+}
+
+// A call that went out on a channel that dropped is not sent again once its turn ended: the box's answer to the turn's jobs
+// follows its answer to every call of the turn it got, so one still waiting then never reached it and did not run.
+func TestACallLostWhenItsTurnEndsDidNotRun(t *testing.T) {
+	s, _, session, ctx := setup(t)
+	caller := contract.Principal{Kind: contract.PrincipalSession, Session: session}
+	box := newComputeBox(t, s, session, "w1")
+	lost := make(chan *contract.Error, 1)
+	go func() {
+		_, problem := tool(ctx, s, conversation(session, "w1"), toolRequest("turn_a", "toolu_1", "write", map[string]string{"path": "lost.txt", "content": "x"}))
+		lost <- problem
+	}()
+	dropFirstCompute(t, s, ctx, caller)
+	ended := make(chan error, 1)
+	go func() {
+		_, _, err := s.computeJobs(ctx, session, "w1", "turn_a")
+		ended <- err
+	}()
+	waitFor(t, func() bool { return s.computePending(session) == 2 })
+	messages, problem := testChannel(t, s, ctx, caller)
+	if problem != nil {
+		t.Fatal(problem)
+	}
+	box.serve(ctx, messages)
+	if err := <-ended; err != nil {
+		t.Fatal(err)
+	}
+	if problem := <-lost; problem == nil || problem.Code != contract.ErrStale || !strings.Contains(problem.Message, "did not run") {
+		t.Fatalf("lost call: %v", problem)
+	}
+	if call := <-box.calls; !call.Jobs {
+		t.Fatalf("the box got %+v", call)
+	}
+	if _, err := os.Stat(filepath.Join(box.dir, "lost.txt")); !os.IsNotExist(err) {
+		t.Fatalf("the lost write ran after its turn: %v", err)
+	}
 }
 
 func waitFor(t *testing.T, ok func() bool) {

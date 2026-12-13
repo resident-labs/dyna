@@ -448,6 +448,38 @@ func TestConversationComputeCallsArePinnedToTheTurn(t *testing.T) {
 	}
 }
 
+// A call is checked once its body is read: a write whose upload outlasts its turn never reaches compute.
+func TestConversationComputeIsCheckedAfterTheBodyArrives(t *testing.T) {
+	a, _, engine := conversationAPI(t)
+	h := a.Conversation(testConversation, make(chan contract.BoxMessage), keep(t))
+	body, upload := io.Pipe()
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		r := httptest.NewRequest("POST", "/v1/tool.call", body)
+		r.Header.Set(contract.TurnHeader, "turn-1")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		done <- w
+	}()
+	if _, err := upload.Write([]byte(`{"turn":"turn-1","call":"toolu_1","tool":"write","args":{"path":"a","content":"`)); err != nil {
+		t.Fatal(err)
+	}
+	// The turn ends while the body is on its way.
+	engine.mu.Lock()
+	engine.turn = "turn-2"
+	engine.mu.Unlock()
+	if _, err := upload.Write([]byte(`x"}}`)); err != nil {
+		t.Fatal(err)
+	}
+	upload.Close()
+	if w := <-done; w.Code != http.StatusConflict {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if len(engine.compute) != 0 {
+		t.Fatalf("a call of an ended turn reached compute: %+v", engine.compute)
+	}
+}
+
 func TestConversationGitHubToolCallsNeedTheTurn(t *testing.T) {
 	a, service, engine := conversationAPI(t)
 	h := a.Conversation(testConversation, make(chan contract.BoxMessage), keep(t))

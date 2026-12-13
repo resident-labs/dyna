@@ -177,11 +177,12 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 				writeError(w, &contract.Error{Code: contract.ErrInvalid, Message: "a compute call names its turn"})
 				return
 			}
-			if !check(w, r, Pin{Turn: call.Turn}) {
-				return
-			}
+			// The body is read before the check, so a call whose upload outlasts its turn never reaches compute.
 			if problem := op(w, r, &call); problem != nil {
 				writeError(w, problem)
+				return
+			}
+			if !check(w, r, Pin{Turn: call.Turn}) {
 				return
 			}
 			result, problem := a.conversations.Compute(r.Context(), c, call)
@@ -231,7 +232,9 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 		_, problem := decodeBody[struct{}](w, r, 1<<10)
 		call.Context = true
 		return problem
-	}, func(answer contract.ComputeAnswerRequest) any { return contract.ComputeContextResponse{Sections: answer.Context} })
+	}, func(answer contract.ComputeAnswerRequest) any {
+		return contract.ComputeContextResponse{Sections: answer.Context}
+	})
 	// GitHub's tools as the room allows them. Starting a session and listing them is the conversation's; anything else, a tool
 	// call above all, is the active turn's.
 	githubCaller := Caller{Principal: caller, Room: c.Room}

@@ -38,8 +38,9 @@ type Server struct {
 
 type started struct {
 	cancel  context.CancelFunc
-	answers []string // the IDs waiting for the result
-	done    bool     // the call ended; its result is nil once let go
+	ended   chan struct{} // closes once the call ended and its answers went
+	answers []string      // the IDs waiting for the result
+	done    bool          // the call ended; its result is nil once let go
 	result  *contract.ToolResult
 }
 
@@ -87,8 +88,27 @@ func (s *Server) Handle(ctx context.Context, call contract.ComputeCall) {
 			s.answer(ctx, answer)
 		}()
 	case call.Jobs:
-		answer.Jobs, answer.HostJobs = s.Executor.shell.Running()
-		go s.answer(ctx, answer)
+		// The turn ends here: its calls still running stop waiting, as a stopped turn's do, and the answer follows theirs.
+		s.mu.Lock()
+		var running []*started
+		for _, c := range s.turns[call.Turn] {
+			if !c.done {
+				c.cancel()
+				running = append(running, c)
+			}
+		}
+		s.mu.Unlock()
+		go func() {
+			for _, c := range running {
+				select {
+				case <-c.ended:
+				case <-ctx.Done():
+					return
+				}
+			}
+			answer.Jobs, answer.HostJobs = s.Executor.shell.Running()
+			s.answer(ctx, answer)
+		}()
 	case call.Context:
 		go func() {
 			sections, err := promptContext(ctx, s.AgentDir, scope.Dir)
@@ -134,7 +154,7 @@ func (s *Server) tool(ctx context.Context, id string, scope contract.ToolScope, 
 		return
 	}
 	run, cancel := context.WithCancel(ctx)
-	c := &started{cancel: cancel, answers: []string{id}}
+	c := &started{cancel: cancel, ended: make(chan struct{}), answers: []string{id}}
 	calls[req.Call] = c
 	go func() {
 		defer cancel()
@@ -148,6 +168,7 @@ func (s *Server) tool(ctx context.Context, id string, scope contract.ToolScope, 
 		for _, id := range answers {
 			delivered = s.answer(ctx, contract.ComputeAnswerRequest{ID: id, Workspace: s.Workspace, Tool: &result}) && delivered
 		}
+		close(c.ended) // after its answers, which the turn's jobs follow
 		if !delivered {
 			return // held until its turn is forgotten, for a harness that asks again
 		}

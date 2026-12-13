@@ -1,9 +1,11 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 
@@ -19,76 +21,127 @@ const computeLost = 2 * time.Minute
 // computeJobsWait bounds the read of a box's running jobs at a turn's end.
 const computeJobsWait = 5 * time.Second
 
-// computeCalls are the compute calls the engine has asked of boxes and not yet had answered, by session and call ID. A call
-// outlives the box channel it went out on: a new channel of the same session sends it again, and the box runs a tool call
-// once, so a reconnect neither loses it nor runs it twice. A box of another workspace refuses it.
+// keptSettled bounds the turns a session remembers as ended in compute, whose late calls are refused.
+const keptSettled = 64
+
+// computeCalls are the compute calls the engine has asked of boxes and not yet had answered: the only queue. A box channel's
+// loop takes from it, in the order the calls were made, each call it has not sent, so a call outlives the channel it went out
+// on and goes out again on the next one until the box answers, and the box runs a tool call once. A box of another workspace
+// refuses it.
 type computeCalls struct {
-	mu      sync.Mutex
-	pending map[contract.SessionID]map[string]*computePending
+	mu       sync.Mutex
+	sessions map[contract.SessionID]*computeQueue
+}
+
+// computeQueue is one session's compute calls.
+type computeQueue struct {
+	made    uint64
+	pending map[string]*computePending
+	settled []contract.TurnID // the latest turns that ended in compute, oldest first: none of their calls goes out again
 }
 
 type computePending struct {
-	call    contract.ComputeCall
-	sent    *live.Channel // the channel it last went out on, nil while unsent
-	answer  chan contract.ComputeAnswerRequest
-	waiting bool // a caller still waits for the answer
+	call   contract.ComputeCall
+	made   uint64                             // its place in the session's order
+	sent   *live.Channel                      // the channel it last went out on, nil while unsent
+	answer chan contract.ComputeAnswerRequest // nil for a cancel, which nothing waits for
+	ended  bool                               // its turn ended in compute: it goes out no more
+}
+
+// add queues a call in the session's order.
+func (q *computeQueue) add(p *computePending) {
+	q.made++
+	p.made = q.made
+	q.pending[p.call.ID] = p
+}
+
+// retire takes a call out of the queue, so it never goes out again. A tool call that may have reached the box is followed
+// by a cancel: it stops waiting there, as a stopped turn's does, and one that never arrived never runs.
+func (q *computeQueue) retire(p *computePending) {
+	delete(q.pending, p.call.ID)
+	if p.sent != nil && p.call.Tool != nil {
+		q.add(&computePending{call: contract.ComputeCall{ID: "compute_" + rand.Text(), Workspace: p.call.Workspace, Scope: p.call.Scope, Turn: p.call.Turn, Cancel: p.call.Tool.Call}})
+	}
+}
+
+// queue is the session's queue. The caller holds mu.
+func (c *computeCalls) queue(session contract.SessionID) *computeQueue {
+	if c.sessions == nil {
+		c.sessions = map[contract.SessionID]*computeQueue{}
+	}
+	q := c.sessions[session]
+	if q == nil {
+		q = &computeQueue{pending: map[string]*computePending{}}
+		c.sessions[session] = q
+	}
+	return q
 }
 
 // computePending counts the session's compute calls that have no answer yet.
 func (s *Service) computePending(session contract.SessionID) int {
 	s.computeCalls.mu.Lock()
 	defer s.computeCalls.mu.Unlock()
-	return len(s.computeCalls.pending[session])
+	return len(s.computeCalls.queue(session).pending)
 }
 
-// sendCompute sends the session's unanswered calls that have not gone out on channel. The caller holds the session lock and
-// has made channel the session's.
-func (s *Service) sendCompute(session contract.SessionID, channel *live.Channel) {
+// takeCompute hands a box channel's loop the session's calls that have not gone out on channel, in the order they were made,
+// and marks them sent there.
+func (s *Service) takeCompute(session contract.SessionID, channel *live.Channel) []contract.ComputeCall {
 	s.computeCalls.mu.Lock()
 	defer s.computeCalls.mu.Unlock()
-	for _, p := range s.computeCalls.pending[session] {
-		if p.sent != channel && channel.SendCompute(p.call) {
-			p.sent = channel
+	q := s.computeCalls.queue(session)
+	var taken []*computePending
+	for _, p := range q.pending {
+		if p.sent == channel || p.ended {
+			continue
 		}
+		taken = append(taken, p)
+		p.sent = channel
 	}
+	slices.SortFunc(taken, func(a, b *computePending) int { return cmp.Compare(a.made, b.made) })
+	calls := make([]contract.ComputeCall, len(taken))
+	for i, p := range taken {
+		calls[i] = p.call
+	}
+	return calls
 }
 
-// compute asks the session's box to do one thing and waits for its answer. It sends no call to a box of another workspace,
-// and a box refuses one itself. When ctx ends first, a tool call still running in the box is cancelled there.
+// compute asks the session's box to do one thing and waits for its answer. A call of a turn that ended in compute is refused,
+// and a Jobs call ends its turn there. A call the caller gives up on, or that waits out a disconnect, is retired before it
+// returns: it never goes out after.
 func (s *Service) compute(ctx context.Context, session contract.SessionID, call contract.ComputeCall) (contract.ComputeAnswerRequest, *contract.Error) {
 	call.ID = "compute_" + rand.Text()
-	p := &computePending{call: call, answer: make(chan contract.ComputeAnswerRequest, 1), waiting: true}
+	p := &computePending{call: call, answer: make(chan contract.ComputeAnswerRequest, 1)}
 	handle, problem := s.lockSession(ctx, session)
 	if problem != nil {
 		return contract.ComputeAnswerRequest{}, problem
 	}
 	s.computeCalls.mu.Lock()
-	if s.computeCalls.pending == nil {
-		s.computeCalls.pending = map[contract.SessionID]map[string]*computePending{}
+	q := s.computeCalls.queue(session)
+	if !call.Jobs && slices.Contains(q.settled, call.Turn) {
+		s.computeCalls.mu.Unlock()
+		handle.Unlock()
+		return contract.ComputeAnswerRequest{}, &contract.Error{Code: contract.ErrStale, Message: "the turn ended, so this call did not run"}
 	}
-	if s.computeCalls.pending[session] == nil {
-		s.computeCalls.pending[session] = map[string]*computePending{}
+	if call.Jobs && !slices.Contains(q.settled, call.Turn) {
+		q.settle(call.Turn)
 	}
-	s.computeCalls.pending[session][call.ID] = p
-	if channel := handle.Channel(); channel != nil && channel.SendCompute(call) {
-		p.sent = channel
-	}
+	q.add(p)
 	s.computeCalls.mu.Unlock()
+	if channel := handle.Channel(); channel != nil {
+		channel.WakeCompute()
+	}
 	handle.Unlock()
-	defer s.forgetCompute(session, call.ID)
 	ticks := time.NewTicker(5 * time.Second)
 	defer ticks.Stop()
 	var away time.Time // since when no box channel has been connected, zero while one is
 	for {
 		select {
 		case answer := <-p.answer:
-			if answer.Error != nil {
-				return answer, answer.Error
-			}
-			return answer, nil
+			return answer, answer.Error
 		case <-ctx.Done():
-			if call.Tool != nil {
-				s.cancelCompute(session, call)
+			if answer, answered, _ := s.retireCompute(session, p); answered {
+				return answer, answer.Error
 			}
 			return contract.ComputeAnswerRequest{}, &contract.Error{Code: contract.ErrUnavailable, Message: "the call was abandoned: " + ctx.Err().Error()}
 		case now := <-ticks.C:
@@ -104,37 +157,74 @@ func (s *Service) compute(ctx context.Context, session contract.SessionID, call 
 			if now.Sub(away) < computeLost {
 				continue
 			}
-			s.computeCalls.mu.Lock()
-			sent := p.sent != nil
-			s.computeCalls.mu.Unlock()
-			if !sent {
-				return contract.ComputeAnswerRequest{}, &contract.Error{Code: contract.ErrUnavailable, Message: "compute is not connected, so the call did not run"}
+			answer, answered, sent := s.retireCompute(session, p)
+			switch {
+			case answered:
+				return answer, answer.Error
+			case sent:
+				return contract.ComputeAnswerRequest{}, &contract.Error{Code: contract.ErrUnavailable, Message: "compute disconnected while the call ran, so its outcome is unknown"}
 			}
-			return contract.ComputeAnswerRequest{}, &contract.Error{Code: contract.ErrUnavailable, Message: "compute disconnected while the call ran, so its outcome is unknown"}
+			return contract.ComputeAnswerRequest{}, &contract.Error{Code: contract.ErrUnavailable, Message: "compute is not connected, so the call did not run"}
 		}
 	}
 }
 
-func (s *Service) forgetCompute(session contract.SessionID, id string) {
-	s.computeCalls.mu.Lock()
-	defer s.computeCalls.mu.Unlock()
-	delete(s.computeCalls.pending[session], id)
-	if len(s.computeCalls.pending[session]) == 0 {
-		delete(s.computeCalls.pending, session)
+// settle ends a turn in compute: none of its calls goes out after. One that never went out is retired and its caller told
+// it did not run; one that did waits for the box, which answers it before the turn's jobs.
+func (q *computeQueue) settle(turn contract.TurnID) {
+	if q.settled = append(q.settled, turn); len(q.settled) > keptSettled {
+		q.settled = q.settled[1:]
+	}
+	for _, p := range q.pending {
+		if p.call.Turn != turn || p.answer == nil || p.call.Jobs {
+			continue
+		}
+		if p.sent != nil {
+			p.ended = true
+			continue
+		}
+		delete(q.pending, p.call.ID)
+		p.answer <- contract.ComputeAnswerRequest{ID: p.call.ID, Error: &contract.Error{Code: contract.ErrStale, Message: "the turn ended before this call went out, so it did not run"}}
 	}
 }
 
-// cancelCompute asks the box to stop waiting for a tool call its caller gave up on. Nothing waits for the answer.
-func (s *Service) cancelCompute(session contract.SessionID, call contract.ComputeCall) {
-	cancel := contract.ComputeCall{ID: "compute_" + rand.Text(), Workspace: call.Workspace, Scope: call.Scope, Turn: call.Turn, Cancel: call.Tool.Call}
-	handle, ok := s.lookupSession(session)
-	if !ok {
-		return
+// endCompute answers the turn's calls still waiting once its jobs were read or could not be: with the box's answer to the
+// jobs, every call of the turn that reached it was answered first, so one still waiting never did.
+func (s *Service) endCompute(session contract.SessionID, turn contract.TurnID, read bool) {
+	message := "compute did not answer at the turn's end, so this call's outcome is unknown"
+	if read {
+		message = "this call never reached compute before its turn ended, so it did not run"
 	}
-	defer handle.Unlock()
-	if channel := handle.Channel(); channel != nil {
-		channel.SendCompute(cancel)
+	s.computeCalls.mu.Lock()
+	defer s.computeCalls.mu.Unlock()
+	q := s.computeCalls.queue(session)
+	for _, p := range q.pending {
+		if p.call.Turn == turn && p.ended {
+			delete(q.pending, p.call.ID)
+			p.answer <- contract.ComputeAnswerRequest{ID: p.call.ID, Error: &contract.Error{Code: contract.ErrStale, Message: message}}
+		}
 	}
+}
+
+// retireCompute takes a call its caller stops waiting for out of the queue. It reports the answer when one came first, and
+// otherwise whether the call went out. A cancel it leaves goes to the connected box now, or to the next.
+func (s *Service) retireCompute(session contract.SessionID, p *computePending) (answer contract.ComputeAnswerRequest, answered, sent bool) {
+	s.computeCalls.mu.Lock()
+	q := s.computeCalls.queue(session)
+	if _, ok := q.pending[p.call.ID]; !ok {
+		s.computeCalls.mu.Unlock()
+		return <-p.answer, true, true
+	}
+	sent = p.sent != nil
+	q.retire(p)
+	s.computeCalls.mu.Unlock()
+	if handle, ok := s.lookupSession(session); ok {
+		if channel := handle.Channel(); channel != nil {
+			channel.WakeCompute()
+		}
+		handle.Unlock()
+	}
+	return contract.ComputeAnswerRequest{}, false, sent
 }
 
 // ComputeAnswer hands a box's answer to the call waiting for it. An answer no call waits for, a late one, is dropped.
@@ -144,19 +234,25 @@ func (s *Service) ComputeAnswer(_ context.Context, caller contract.Principal, re
 	}
 	s.computeCalls.mu.Lock()
 	defer s.computeCalls.mu.Unlock()
-	if p, ok := s.computeCalls.pending[caller.Session][req.ID]; ok && p.waiting {
-		p.waiting = false
-		p.answer <- req
+	q := s.computeCalls.queue(caller.Session)
+	if p, ok := q.pending[req.ID]; ok {
+		delete(q.pending, req.ID)
+		if p.answer != nil {
+			p.answer <- req
+		}
 	}
 	return contract.ComputeAnswerResponse{}, nil
 }
 
-// computeJobs reads the jobs running in the session's compute, for the end of a turn whose harness runs elsewhere. It fails
-// when the box does not answer in time or is not the workspace's.
+// computeJobs ends a turn whose harness runs elsewhere in its compute and reads the jobs still running there. None of the
+// turn's calls goes out after: one still queued did not run. The box stops waiting for the turn's calls it runs and answers
+// them first, so the jobs it names are all the turn left, and a call of the turn still waiting then never reached it. It
+// fails when the box does not answer in time or is not the workspace's.
 func (s *Service) computeJobs(ctx context.Context, session contract.SessionID, workspace string, turn contract.TurnID) (jobs, hostJobs []contract.ShellJobID, err error) {
 	ctx, cancel := context.WithTimeout(ctx, computeJobsWait)
 	defer cancel()
 	answer, problem := s.compute(ctx, session, contract.ComputeCall{Workspace: workspace, Turn: turn, Jobs: true})
+	s.endCompute(session, turn, problem == nil)
 	if problem != nil {
 		return nil, nil, errors.New(problem.Message)
 	}

@@ -77,7 +77,9 @@ type ComputeCall struct {
 	Files     []string   `json:"files,omitempty"` // the paths whose bytes a model's prompt shows
 	// Attach stores an input's files in compute, where the tools read them.
 	Attach *TurnInput `json:"attach,omitempty"`
-	Jobs   bool       `json:"jobs,omitempty"` // the jobs running in compute, for the turn's end
+	// Jobs ends the turn in compute: the turn's calls still running stop waiting, as a stopped turn's do, and the answer names
+	// the jobs running once they have ended. Every call that went out before it has then ended or become a job.
+	Jobs bool `json:"jobs,omitempty"`
 	// Context reads the checkout's prompt sections: its AGENTS.md files, the box's skills and the folder tools start in.
 	Context bool `json:"context,omitempty"`
 }

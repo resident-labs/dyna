@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -242,5 +243,31 @@ func TestRememberedTurnsAreBounded(t *testing.T) {
 	defer s.mu.Unlock()
 	if len(s.turns) != keptTurns || len(s.order) != keptTurns || s.order[0] != "turn_c5" {
 		t.Fatalf("%d turns, oldest %s", len(s.turns), s.order[0])
+	}
+}
+
+// A Jobs call ends its turn here: a call of the turn still running stops waiting and is answered first, and the answer names
+// the job it left, so nothing the turn sent is still on its way.
+func TestJobsAnswersAfterTheTurnsCallsEnd(t *testing.T) {
+	s, a, dir := newServer(t)
+	ctx := context.Background()
+	started := filepath.Join(dir, "started")
+	if err := syscall.Mkfifo(started, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.Handle(ctx, computeTool("run", "turn_a", "toolu_1", "bash", map[string]string{"command": "echo go > started; sleep 30"}))
+	if _, err := os.ReadFile(started); err != nil {
+		t.Fatal(err)
+	}
+	s.Handle(ctx, contract.ComputeCall{ID: "jobs", Workspace: "w1", Turn: "turn_a", Jobs: true})
+	jobs := a.wait(t, "jobs")
+	a.mu.Lock()
+	run, ran := a.got["run"]
+	a.mu.Unlock()
+	if !ran || run.Tool == nil || !strings.Contains(run.Tool.Content[0].Text, "job_") {
+		t.Fatalf("the turn's call was not answered before its jobs: %+v", run)
+	}
+	if jobs.Error != nil || len(jobs.Jobs) != 1 {
+		t.Fatalf("jobs %+v", jobs)
 	}
 }
