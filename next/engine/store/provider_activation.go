@@ -19,7 +19,10 @@ type ProviderActivation struct {
 	State contract.ProviderSwitchState
 	// Attempt is the activation a switch is starting or left behind, with the generation the switch drew for it.
 	Attempt private.Activation
-	Detail  string
+	// Live is the one runtime of the provider that may be running: recorded before it is started, cleared only once its stop
+	// was confirmed. A switch stops it, and nothing else, before it starts another.
+	Live   private.Activation
+	Detail string
 }
 
 // ProviderActivations is every governed provider and the installation-wide revision, read in one snapshot.
@@ -46,6 +49,28 @@ var ErrAdmissionStale = errors.New("provider activation changed since the admiss
 // ErrSwitchLost refuses a switch step whose attempt is no longer the provider's: another run took the switch over.
 var ErrSwitchLost = errors.New("the provider's switch is no longer this one")
 
+// ErrRuntimeLive refuses to begin a switch of a held provider whose recorded runtime may still run: it must be stopped first.
+var ErrRuntimeLive = errors.New("the provider's last runtime may still run; stop it first")
+
+// ErrSwitchUnderWay refuses to begin a switch while another is draining or switching the provider.
+var ErrSwitchUnderWay = errors.New("the provider's switch is under way")
+
+const activationColumns = "provider,account,generation,state,target,attempt,live_account,live_generation,detail"
+
+func scanActivation(row scanner) (ProviderActivation, error) {
+	var a ProviderActivation
+	if err := row.Scan(&a.Provider, &a.Account, &a.Generation, &a.State, &a.Attempt.Account, &a.Attempt.Generation, &a.Live.Account, &a.Live.Generation, &a.Detail); err != nil {
+		return a, err
+	}
+	if a.Attempt.Account != "" {
+		a.Attempt.Provider = a.Provider
+	}
+	if a.Live.Account != "" {
+		a.Live.Provider = a.Provider
+	}
+	return a, nil
+}
+
 // ProviderActivations reads every governed provider's row and the revision in one snapshot.
 func (s *Store) ProviderActivations(ctx context.Context) (ProviderActivations, error) {
 	out := ProviderActivations{Providers: map[contract.AccountProvider]ProviderActivation{}}
@@ -57,22 +82,11 @@ func (s *Store) ProviderActivations(ctx context.Context) (ProviderActivations, e
 	if out.Revision, err = activationRevision(ctx, tx); err != nil {
 		return out, err
 	}
-	rows, err := tx.QueryContext(ctx, "SELECT provider,account,generation,state,target,attempt,detail FROM provider_activations ORDER BY provider")
-	if err != nil {
-		return out, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var row ProviderActivation
-		if err := rows.Scan(&row.Provider, &row.Account, &row.Generation, &row.State, &row.Attempt.Account, &row.Attempt.Generation, &row.Detail); err != nil {
-			return out, err
-		}
-		if row.Attempt.Account != "" {
-			row.Attempt.Provider = row.Provider
-		}
+	rows, err := queryAll(ctx, tx, scanActivation, "SELECT "+activationColumns+" FROM provider_activations ORDER BY provider")
+	for _, row := range rows {
 		out.Providers[row.Provider] = row
 	}
-	return out, rows.Err()
+	return out, err
 }
 
 func activationRevision(ctx context.Context, q sqlQuery) (int64, error) {
@@ -143,46 +157,52 @@ func bumpActivation(ctx context.Context, tx *sql.Tx, draw bool) (int64, error) {
 	return generation, err
 }
 
-// BeginProviderSwitch starts the owner's switch of provider to account: the provider admits no new work from here, and the
-// switch draws a generation no activation has had. It returns the row as it was (none for a provider not governed yet),
-// whose Attempt, if a held switch left one, the caller must make sure is stopped too, and the attempt to start.
+// BeginProviderSwitch starts the owner's switch of provider to account and draws a generation no activation has had. It
+// returns the row as it was (none for a provider not governed yet) and the attempt to start. From an active provider, or
+// one not governed yet, the switch drains: the provider admits no new work, and work already running on its account goes on
+// for a bound. A held provider's account is not trusted to serve again, so its switch starts with the route closed; and while
+// a runtime it recorded may still run, the switch does not begin at all: the caller stops that runtime first.
 func (s *Store) BeginProviderSwitch(ctx context.Context, provider contract.AccountProvider, account contract.AccountID, now time.Time) (before ProviderActivation, attempt private.Activation, err error) {
 	err = s.Write(ctx, func(tx *sql.Tx) error {
-		before = ProviderActivation{}
-		err := tx.QueryRowContext(ctx, "SELECT provider,account,generation,state,target,attempt,detail FROM provider_activations WHERE provider=?", provider).Scan(&before.Provider, &before.Account, &before.Generation, &before.State, &before.Attempt.Account, &before.Attempt.Generation, &before.Detail)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		row, err := scanActivation(tx.QueryRowContext(ctx, "SELECT "+activationColumns+" FROM provider_activations WHERE provider=?", provider))
+		if errors.Is(err, sql.ErrNoRows) {
+			row, err = ProviderActivation{}, nil
+		}
+		if err != nil {
 			return err
 		}
-		if before.Attempt.Account != "" {
-			before.Attempt.Provider = provider
+		before = row
+		state := contract.ProviderDraining
+		switch {
+		case row.Provider == "" || row.State == contract.ProviderActive:
+		case row.State == contract.ProviderHeld && row.Live.Account == "":
+			state = contract.ProviderSwitching
+		case row.State == contract.ProviderHeld:
+			return ErrRuntimeLive
+		default:
+			return ErrSwitchUnderWay
 		}
 		generation, err := bumpActivation(ctx, tx, true)
 		if err != nil {
 			return err
 		}
 		attempt = private.Activation{Provider: provider, Account: account, Generation: generation}
-		_, err = tx.ExecContext(ctx, `INSERT INTO provider_activations(provider,account,generation,state,target,attempt,detail,updated_at) VALUES(?1,'',0,?2,?3,?4,'',?5)
-	ON CONFLICT(provider) DO UPDATE SET state=?2,target=?3,attempt=?4,detail='',updated_at=?5`, provider, contract.ProviderDraining, account, generation, now.UnixMilli())
+		_, err = tx.ExecContext(ctx, `INSERT INTO provider_activations(provider,account,generation,state,target,attempt,live_account,live_generation,detail,updated_at) VALUES(?1,'',0,?2,?3,?4,'',0,'',?5)
+	ON CONFLICT(provider) DO UPDATE SET state=?2,target=?3,attempt=?4,detail='',updated_at=?5`, provider, state, account, generation, now.UnixMilli())
 		return err
 	})
 	return before, attempt, err
 }
 
-// switchStep changes the row of attempt's provider while attempt is still its switch.
-func (s *Store) switchStep(ctx context.Context, attempt private.Activation, also func(context.Context, *sql.Tx) error, query string, args ...any) error {
+// switchStep changes the row of attempt's provider while attempt is still its switch and the row is as from says.
+func (s *Store) switchStep(ctx context.Context, attempt private.Activation, also func(context.Context, *sql.Tx) error, from, set string, args ...any) error {
 	return s.Write(ctx, func(tx *sql.Tx) error {
-		var current int64
-		err := tx.QueryRowContext(ctx, "SELECT attempt FROM provider_activations WHERE provider=? AND target=?", attempt.Provider, attempt.Account).Scan(&current)
-		if errors.Is(err, sql.ErrNoRows) || err == nil && current != attempt.Generation {
-			return ErrSwitchLost
-		}
-		if err != nil {
+		result, err := tx.ExecContext(ctx, "UPDATE provider_activations SET "+set+" WHERE provider=:provider AND target=:target AND attempt=:attempt AND "+from,
+			append(args, sql.Named("provider", attempt.Provider), sql.Named("target", attempt.Account), sql.Named("attempt", attempt.Generation))...)
+		if err := noRows(result, err, ErrSwitchLost); err != nil {
 			return err
 		}
 		if _, err := bumpActivation(ctx, tx, false); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, query, args...); err != nil {
 			return err
 		}
 		if also != nil {
@@ -215,19 +235,41 @@ func (s *Store) HoldActivation(ctx context.Context, activation private.Activatio
 
 // CloseProviderRoute ends the drain: from here the provider serves no request at all, the old account's included.
 func (s *Store) CloseProviderRoute(ctx context.Context, attempt private.Activation, now time.Time) error {
-	return s.switchStep(ctx, attempt, nil, "UPDATE provider_activations SET state=?,updated_at=? WHERE provider=?", contract.ProviderSwitching, now.UnixMilli(), attempt.Provider)
+	return s.switchStep(ctx, attempt, nil, "state=:draining", "state=:switching,updated_at=:now",
+		sql.Named("draining", contract.ProviderDraining), sql.Named("switching", contract.ProviderSwitching), sql.Named("now", now.UnixMilli()))
 }
 
-// HoldProviderSwitch leaves a switch that stopped short held, with what failed for the owner. Nothing serves the provider
-// until a run of the switch finishes it.
+// ProviderRuntimeStopped records that the provider's live runtime was confirmed stopped, while the provider serves nothing.
+func (s *Store) ProviderRuntimeStopped(ctx context.Context, live private.Activation, now time.Time) error {
+	return s.Write(ctx, func(tx *sql.Tx) error {
+		result, err := tx.ExecContext(ctx, "UPDATE provider_activations SET live_account='',live_generation=0,updated_at=? WHERE provider=? AND live_account=? AND live_generation=? AND live_account!='' AND state IN (?,?)",
+			now.UnixMilli(), live.Provider, live.Account, live.Generation, contract.ProviderHeld, contract.ProviderSwitching)
+		if err := noRows(result, err, ErrSwitchLost); err != nil {
+			return err
+		}
+		_, err = bumpActivation(ctx, tx, false)
+		return err
+	})
+}
+
+// ProviderRuntimeStarting records attempt as the provider's live runtime before it is started, once no other may run.
+func (s *Store) ProviderRuntimeStarting(ctx context.Context, attempt private.Activation, now time.Time) error {
+	return s.switchStep(ctx, attempt, nil, "state=:switching AND live_account=''", "live_account=:target,live_generation=:attempt,updated_at=:now",
+		sql.Named("switching", contract.ProviderSwitching), sql.Named("now", now.UnixMilli()))
+}
+
+// HoldProviderSwitch leaves a switch that stopped short held, with what failed for the owner, and the live runtime as it was
+// recorded. Nothing serves the provider until a run of the switch finishes it.
 func (s *Store) HoldProviderSwitch(ctx context.Context, attempt private.Activation, detail string, now time.Time) error {
-	return s.switchStep(ctx, attempt, nil, "UPDATE provider_activations SET state=?,detail=?,updated_at=? WHERE provider=?", contract.ProviderHeld, detail, now.UnixMilli(), attempt.Provider)
+	return s.switchStep(ctx, attempt, nil, "state IN (:draining,:switching)", "state=:held,detail=:detail,updated_at=:now",
+		sql.Named("draining", contract.ProviderDraining), sql.Named("switching", contract.ProviderSwitching), sql.Named("held", contract.ProviderHeld), sql.Named("detail", detail), sql.Named("now", now.UnixMilli()))
 }
 
 // PublishProviderActivation makes the started attempt the provider's activation and wakes the sessions that wait with work.
 func (s *Store) PublishProviderActivation(ctx context.Context, attempt private.Activation, now time.Time) error {
-	return s.switchStep(ctx, attempt, s.wakeWaitingSessions,
-		"UPDATE provider_activations SET account=?,generation=?,state=?,target='',attempt=0,detail='',updated_at=? WHERE provider=?", attempt.Account, attempt.Generation, contract.ProviderActive, now.UnixMilli(), attempt.Provider)
+	return s.switchStep(ctx, attempt, s.wakeWaitingSessions, "state=:switching AND live_account=:target AND live_generation=:attempt",
+		"account=:target,generation=:attempt,state=:active,target='',attempt=0,detail='',updated_at=:now",
+		sql.Named("switching", contract.ProviderSwitching), sql.Named("active", contract.ProviderActive), sql.Named("now", now.UnixMilli()))
 }
 
 // WakeWaitingSessions queues a dispatch for every open session with work waiting, as the end of a switch does.

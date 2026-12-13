@@ -325,7 +325,7 @@ func (s *AccountActions) AccountsRemove(ctx context.Context, caller contract.Pri
 			return accountActionResult{err: err}
 		}
 		for _, row := range activations.Providers {
-			if row.Account == req.AccountID || row.Attempt.Account == req.AccountID {
+			if row.Account == req.AccountID || row.Attempt.Account == req.AccountID || row.Live.Account == req.AccountID {
 				return accountActionResult{err: errAccountActive}
 			}
 		}

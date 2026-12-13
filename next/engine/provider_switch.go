@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"slices"
@@ -19,8 +20,9 @@ import (
 //  1. The provider admits no new work (Admit holds it); work already running on the old account goes on.
 //  2. That work settles for up to a bound: the provider's model requests and the turns and agents of its sessions.
 //  3. The provider serves nothing; requests still running on the old account are ended.
-//  4. The old runtime is stopped and verified gone, and so is any a held switch started.
-//  5. The new account's runtime starts, from a generation no activation has had.
+//  4. The old runtime is stopped and verified gone. The row records the one runtime that may run, and only it is ever stopped:
+//     a held provider's is stopped first, while it stays held.
+//  5. The new account's runtime is recorded, then started, from a generation no activation has had; it is never started twice.
 //  6. Only then is the new activation published, and the sessions waiting with work are woken.
 //
 // A step that fails holds the provider, which then serves nothing, and says what failed; running the switch again finishes
@@ -74,12 +76,23 @@ func (a *AccountActions) AccountsActivate(ctx context.Context, caller contract.P
 	if row, ok := snapshot.Providers[provider]; ok && row.State == contract.ProviderActive && row.Account == target.Account.ID {
 		return out, &contract.Error{Code: contract.ErrConflict, Message: fmt.Sprintf("%s is the active account already", target.Account.Label)}
 	}
+	// From here the switch runs to its end or its hold even if the caller goes away.
+	ctx = context.WithoutCancel(ctx)
+	// A held provider's runtime that may still run is stopped first, while the provider stays held and before anything is
+	// drawn or replaced: it is the one runtime that may hold the provider's name.
+	if row, ok := snapshot.Providers[provider]; ok && row.State == contract.ProviderHeld && row.Live.Account != "" {
+		if err := a.stopLive(ctx, row.Live); err != nil {
+			out.Activation = &contract.ProviderActivation{Provider: provider, Account: row.Account, State: row.State, Target: row.Attempt.Account, Detail: row.Detail}
+			return out, &contract.Error{Code: contract.ErrUnavailable, Message: fmt.Sprintf("%v; the provider stays held and nothing was changed: run the switch again", err)}
+		}
+	}
 	before, attempt, err := a.service.store.BeginProviderSwitch(ctx, provider, target.Account.ID, a.service.now())
+	if errors.Is(err, store.ErrRuntimeLive) || errors.Is(err, store.ErrSwitchUnderWay) {
+		return out, &contract.Error{Code: contract.ErrConflict, Message: fmt.Sprintf("%v: the provider changed meanwhile; run the switch again", err)}
+	}
 	if err != nil {
 		return out, failure(err)
 	}
-	// Admission is closed from here: the switch runs to its end or its hold even if the caller goes away.
-	ctx = context.WithoutCancel(ctx)
 	sessions := make([]contract.SessionID, len(out.Sessions))
 	for i, session := range out.Sessions {
 		sessions[i] = session.Session
@@ -137,47 +150,59 @@ func (a *AccountActions) activationPreview(ctx context.Context, catalog accountC
 // never waits for it: once the store closes it stops where it is, and the next start holds the provider for the owner.
 func (a *AccountActions) runSwitch(ctx context.Context, before store.ProviderActivation, attempt private.Activation, sessions []contract.SessionID) (store.ProviderActivation, *contract.Error) {
 	provider := attempt.Provider
+	live := before.Live
+	left := func(state contract.ProviderSwitchState, detail string) store.ProviderActivation {
+		row := before
+		row.State, row.Attempt, row.Live, row.Detail = state, attempt, live, detail
+		return row
+	}
+	// A hold also ends whatever still runs on the old account: a held provider serves nothing.
 	hold := func(detail string) (store.ProviderActivation, *contract.Error) {
 		if err := a.service.store.HoldProviderSwitch(ctx, attempt, detail, a.service.now()); err != nil {
 			log.Printf("provider %s: hold the switch to %s: %v", provider, attempt.Account, err)
 		}
-		row := before
-		row.State, row.Attempt, row.Detail = contract.ProviderHeld, attempt, detail
-		return row, &contract.Error{Code: contract.ErrUnavailable, Message: fmt.Sprintf("%s; the provider is held and serves nothing: run the same switch again to finish it", detail)}
+		a.flights.end(provider)
+		if live.Account != "" {
+			a.runtimes.Revoke(live)
+		}
+		return left(contract.ProviderHeld, detail), &contract.Error{Code: contract.ErrUnavailable, Message: fmt.Sprintf("%s; the provider is held and serves nothing: run the switch again to finish it", detail)}
 	}
-	wait, every := a.switchWait, a.switchPoll
-	if wait == 0 {
-		wait = 5 * time.Minute
+	stopped := func(state contract.ProviderSwitchState) (store.ProviderActivation, *contract.Error) {
+		row := left(state, "the engine stopped during the switch; it holds the provider when it starts again")
+		return row, &contract.Error{Code: contract.ErrUnavailable, Message: row.Detail}
 	}
+	every := a.switchPoll
 	if every == 0 {
 		every = time.Second
 	}
-	stopped := func(state contract.ProviderSwitchState) (store.ProviderActivation, *contract.Error) {
-		row := before
-		row.State, row.Attempt, row.Detail = state, attempt, "the engine stopped during the switch; it holds the provider when it starts again"
-		return row, &contract.Error{Code: contract.ErrUnavailable, Message: row.Detail}
-	}
-	deadline := time.Now().Add(wait)
-	for {
-		running, err := a.service.store.ProviderWork(ctx, sessions)
-		if err != nil {
-			return hold(fmt.Sprintf("counting the work running on the old account failed: %v", err))
+	// Only a provider that was serving drains; a held one's route stayed closed.
+	if before.State != contract.ProviderHeld {
+		wait := a.switchWait
+		if wait == 0 {
+			wait = 5 * time.Minute
 		}
-		if running+a.flights.count(provider) == 0 || !time.Now().Before(deadline) {
-			break
+		deadline := time.Now().Add(wait)
+		for {
+			running, err := a.service.store.ProviderWork(ctx, sessions)
+			if err != nil {
+				return hold(fmt.Sprintf("counting the work running on the old account failed: %v", err))
+			}
+			if running+a.flights.count(provider) == 0 || !time.Now().Before(deadline) {
+				break
+			}
+			select {
+			case <-time.After(every):
+			case <-a.service.store.Done():
+				return stopped(contract.ProviderDraining)
+			}
 		}
-		select {
-		case <-time.After(every):
-		case <-a.service.store.Done():
-			return stopped(contract.ProviderDraining)
+		if err := a.service.store.CloseProviderRoute(ctx, attempt, a.service.now()); err != nil {
+			return hold(fmt.Sprintf("closing the provider's route failed: %v", err))
 		}
-	}
-	if err := a.service.store.CloseProviderRoute(ctx, attempt, a.service.now()); err != nil {
-		return hold(fmt.Sprintf("closing the provider's route failed: %v", err))
 	}
 	a.flights.end(provider)
-	if before.Account != "" {
-		a.runtimes.Revoke(before.Activation)
+	if live.Account != "" {
+		a.runtimes.Revoke(live)
 	}
 	// An ended request returns as soon as its proxied call sees the cancel.
 	for deadline := time.Now().Add(10 * time.Second); a.flights.count(provider) > 0; {
@@ -190,25 +215,43 @@ func (a *AccountActions) runSwitch(ctx context.Context, before store.ProviderAct
 			return stopped(contract.ProviderSwitching)
 		}
 	}
-	for _, old := range []private.Activation{before.Activation, before.Attempt} {
-		if old.Account == "" {
-			continue
+	if live.Account != "" {
+		if err := a.stopLive(ctx, live); err != nil {
+			return hold(err.Error())
 		}
-		if err := a.runtimes.Stop(ctx, old); err != nil {
-			return hold(fmt.Sprintf("stopping the runtime of %s (generation %d) failed: %v", old.Account, old.Generation, err))
-		}
+		live = private.Activation{}
 	}
+	// The attempt is recorded as the live runtime before it may run, so whatever happens to this run, the next one stops it.
+	if err := a.service.store.ProviderRuntimeStarting(ctx, attempt, a.service.now()); err != nil {
+		return hold(fmt.Sprintf("recording the new runtime failed: %v", err))
+	}
+	live = attempt
 	if err := a.runtimes.Start(ctx, attempt); err != nil {
 		detail := fmt.Sprintf("starting the runtime of %s failed: %v", attempt.Account, err)
-		if stop := a.runtimes.Stop(ctx, attempt); stop != nil {
-			detail += fmt.Sprintf(", and stopping what it started failed: %v", stop)
+		if stop := a.stopLive(ctx, attempt); stop != nil {
+			detail += ", and " + stop.Error()
+		} else {
+			live = private.Activation{}
 		}
 		return hold(detail)
 	}
 	if err := a.service.store.PublishProviderActivation(ctx, attempt, a.service.now()); err != nil {
 		return hold(fmt.Sprintf("publishing the new account failed: %v", err))
 	}
-	return store.ProviderActivation{Activation: attempt, State: contract.ProviderActive}, nil
+	return store.ProviderActivation{Activation: attempt, State: contract.ProviderActive, Live: attempt}, nil
+}
+
+// stopLive stops the provider's recorded live runtime, ending its links first, and records it stopped once the stop is
+// confirmed. The provider serves nothing meanwhile.
+func (a *AccountActions) stopLive(ctx context.Context, live private.Activation) error {
+	a.runtimes.Revoke(live)
+	if err := a.runtimes.Stop(ctx, live); err != nil {
+		return fmt.Errorf("stopping the runtime of %s (generation %d) failed: %w", live.Account, live.Generation, err)
+	}
+	if err := a.service.store.ProviderRuntimeStopped(ctx, live, a.service.now()); err != nil {
+		return fmt.Errorf("recording the runtime of %s (generation %d) stopped failed: %w", live.Account, live.Generation, err)
+	}
+	return nil
 }
 
 // HoldActivation holds a governed provider whose runtime the engine cannot vouch for any more: a conversation whose retirement

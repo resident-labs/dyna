@@ -4,10 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -20,30 +22,58 @@ import (
 	"github.com/resident-labs/dyna/engine/store"
 )
 
-// fakeRuntimes records the provider runtimes a switch starts and stops, and fails the steps a test names.
+// fakeRuntimes is a supervisor with one fixed runtime name per provider, as runtime-host's: Start refuses while the name is
+// taken, and Stop of an activation succeeds when the name is empty or holds it, and refuses while another holds it. It records
+// the calls, fails the steps a test names, and at crashAt ("before start b", "after stop a") ends the calling goroutine there,
+// as an engine that stopped at that point. probe, if set, runs at every Start and Stop.
 type fakeRuntimes struct {
 	mu        sync.Mutex
 	calls     []string
-	running   map[private.Activation]bool
+	names     map[contract.AccountProvider]private.Activation
+	started   []private.Activation
 	failStart bool
 	failStop  bool
 	revoked   []private.Activation
+	crashAt   string
+	crashed   bool
+	probe     func(call string)
+}
+
+// call records one call and ends the goroutine if the test crashes it before or after it.
+func (f *fakeRuntimes) call(name string, effect func() error) error {
+	if f.probe != nil {
+		f.probe(name)
+	}
+	f.mu.Lock()
+	f.calls = append(f.calls, name)
+	crash := f.crashAt
+	f.mu.Unlock()
+	if crash == "before "+name {
+		f.crashed = true
+		runtime.Goexit()
+	}
+	f.mu.Lock()
+	err := effect()
+	f.mu.Unlock()
+	if crash == "after "+name {
+		f.crashed = true
+		runtime.Goexit()
+	}
+	return err
 }
 
 func (f *fakeRuntimes) Start(_ context.Context, a private.Activation) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.calls = append(f.calls, "start "+string(a.Account))
-	if f.failStart {
-		return errors.New("fixture start failure")
-	}
-	for other := range f.running {
-		if other.Provider == a.Provider {
-			return errors.New("two runtimes of one provider")
+	return f.call("start "+string(a.Account), func() error {
+		if f.failStart {
+			return errors.New("fixture start failure")
 		}
-	}
-	f.running[a] = true
-	return nil
+		if taken, ok := f.names[a.Provider]; ok {
+			return fmt.Errorf("the provider's runtime name is taken by %s generation %d", taken.Account, taken.Generation)
+		}
+		f.names[a.Provider] = a
+		f.started = append(f.started, a)
+		return nil
+	})
 }
 
 func (f *fakeRuntimes) Revoke(a private.Activation) {
@@ -53,14 +83,17 @@ func (f *fakeRuntimes) Revoke(a private.Activation) {
 }
 
 func (f *fakeRuntimes) Stop(_ context.Context, a private.Activation) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.calls = append(f.calls, "stop "+string(a.Account))
-	if f.failStop {
-		return errors.New("fixture stop failure")
-	}
-	delete(f.running, a)
-	return nil
+	return f.call("stop "+string(a.Account), func() error {
+		if f.failStop {
+			return errors.New("fixture stop failure")
+		}
+		taken, ok := f.names[a.Provider]
+		if ok && taken != a {
+			return fmt.Errorf("the provider's runtime name is taken by %s generation %d", taken.Account, taken.Generation)
+		}
+		delete(f.names, a.Provider)
+		return nil
+	})
 }
 
 type gateRig struct {
@@ -133,7 +166,7 @@ func newGateRig(t *testing.T, profiles string) *gateRig {
 			{ID: "po", State: model.CredentialConnected, Models: []string{"glm-5.3"}},
 		}, nil
 	}
-	runtimes := &fakeRuntimes{running: map[private.Activation]bool{}}
+	runtimes := &fakeRuntimes{names: map[contract.AccountProvider]private.Activation{}}
 	actions.SetProviderRuntimes(runtimes)
 	actions.switchWait, actions.switchPoll = 200*time.Millisecond, 10*time.Millisecond
 	r := &gateRig{t: t, ctx: ctx, st: st, actions: actions, runtimes: runtimes, sessions: map[contract.SessionID]store.Session{}}
@@ -256,8 +289,8 @@ func TestActivationRoutesOneAccountAndSwitchesInOrder(t *testing.T) {
 		t.Fatalf("A again must be a new generation: %+v after %+v", back.Activation, first.Activation)
 	}
 	refused(t, second(r.grant("s1", &first.Activation, "claude-opus")), "activation_changed")
-	if len(r.runtimes.running) != 1 || !r.runtimes.running[back.Activation] {
-		t.Fatalf("runtimes left running: %v", r.runtimes.running)
+	if len(r.runtimes.names) != 1 || r.runtimes.names[contract.ProviderAnthropic] != back.Activation {
+		t.Fatalf("runtimes left running: %v", r.runtimes.names)
 	}
 }
 
@@ -287,8 +320,9 @@ func TestFailedStartHoldsTheProvider(t *testing.T) {
 	if _, problem := r.activate("b"); problem != nil {
 		t.Fatal(problem)
 	}
-	if !slices.Equal(r.runtimes.calls, []string{"stop a", "stop b", "start b"}) {
-		t.Fatalf("a rerun must stop the old and the held attempt first: %v", r.runtimes.calls)
+	// The old runtime was stopped before the failed start, and the failed one confirmed gone after it: nothing is left to stop.
+	if !slices.Equal(r.runtimes.calls, []string{"start b"}) {
+		t.Fatalf("a rerun after a confirmed stop: %v", r.runtimes.calls)
 	}
 }
 
@@ -319,9 +353,11 @@ func TestHoldActivationUntilTheOwnerSwitchesAgain(t *testing.T) {
 		t.Fatalf("a hold must revoke the runtime's open links: %v", r.runtimes.revoked)
 	}
 	r.runtimes.calls = nil
+	r.heldThroughout(bound)
 	if _, problem := r.activate("a"); problem != nil {
 		t.Fatal(problem)
 	}
+	r.runtimes.probe = nil
 	fresh := r.admit("s1").Activation
 	if !slices.Equal(r.runtimes.calls, []string{"stop a", "start a"}) || fresh.Generation <= bound.Generation {
 		t.Fatalf("rerun: %v, generation %d after %d", r.runtimes.calls, fresh.Generation, bound.Generation)
@@ -340,6 +376,163 @@ func TestUnverifiedStopNeverStartsTheNewAccount(t *testing.T) {
 	}
 	if slices.Contains(r.runtimes.calls, "start b") {
 		t.Fatalf("the new runtime started beside the old: %v", r.runtimes.calls)
+	}
+	// The next switch stops the old runtime first, and while it still cannot, changes nothing.
+	read, err := r.st.ProviderActivations(r.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := read.Providers[contract.ProviderAnthropic]
+	r.runtimes.calls = nil
+	if _, problem := r.activate("b"); problem == nil {
+		t.Fatal("a switch began over a runtime that may still run")
+	}
+	if now, err := r.st.ProviderActivations(r.ctx); err != nil || now.Providers[contract.ProviderAnthropic] != held {
+		t.Fatalf("a refused reconcile changed the row: %+v, was %+v (%v)", now.Providers[contract.ProviderAnthropic], held, err)
+	}
+	r.runtimes.failStop = false
+	r.runtimes.calls = nil
+	if _, problem := r.activate("b"); problem != nil {
+		t.Fatal(problem)
+	}
+	if !slices.Equal(r.runtimes.calls, []string{"stop a", "start b"}) {
+		t.Fatalf("after the stop could be confirmed: %v", r.runtimes.calls)
+	}
+}
+
+// crashActivate runs a switch to account that ends at the supervisor call at, as an engine that stopped there, and the
+// engine's next start: recovery over the same store, with the supervisor's runtimes as the crash left them.
+func (r *gateRig) crashActivate(account contract.AccountID, at string) {
+	r.t.Helper()
+	r.runtimes.crashAt = at
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		r.activate(account)
+	}()
+	<-done
+	r.runtimes.crashAt = ""
+	if !r.runtimes.crashed {
+		r.t.Fatalf("the switch never reached %s", at)
+	}
+	r.runtimes.crashed = false
+	if err := r.st.RecoverProviderSwitches(r.ctx, time.Now()); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+// heldThroughout makes every supervisor call check that the provider's old activation serves nothing: not bound, not on the
+// owner's route, not to the runtime's egress.
+func (r *gateRig) heldThroughout(old private.Activation) {
+	r.runtimes.probe = func(call string) {
+		if serves, err := r.st.ActivationServes(r.ctx, old); err != nil || serves {
+			r.t.Errorf("at %s the old activation serves: %v %v", call, serves, err)
+		}
+		if _, refusal := r.grant("s1", &old, "claude-opus"); refusal == nil {
+			r.t.Errorf("at %s a conversation bound to the old activation was served", call)
+		}
+		if grant, refusal := r.actions.LocalPolicy()(r.ctx, "claude-opus"); refusal == nil {
+			grant.Done()
+			r.t.Errorf("at %s the owner's route was served", call)
+		}
+	}
+}
+
+// An engine that stops anywhere in a switch leaves the provider held with the one runtime that may still run recorded. The
+// next switch stops that runtime, and only it, before anything else; it never starts a generation twice, and the held
+// account serves nothing throughout. A second stop inside that reconcile leaves it to the switch after.
+func TestCrashedSwitchStopsOnlyTheRecordedRuntime(t *testing.T) {
+	for _, c := range []struct {
+		name, crash, again string
+	}{
+		{name: "after the new runtime started", crash: "after start b"},
+		{name: "after the new runtime was recorded, before it started", crash: "before start b"},
+		{name: "after the old runtime stopped, before it was recorded stopped", crash: "after stop a"},
+		{name: "again inside the reconcile's stop", crash: "after start b", again: "before stop b"},
+		{name: "again after the reconcile's stop took effect", crash: "after start b", again: "after stop b"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newGateRig(t, gateProfiles)
+			if _, problem := r.activate("a"); problem != nil {
+				t.Fatal(problem)
+			}
+			old := r.admit("s1").Activation
+			r.crashActivate("b", c.crash)
+			read, err := r.st.ProviderActivations(r.ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			row := read.Providers[contract.ProviderAnthropic]
+			if row.State != contract.ProviderHeld || row.Live.Account == "" {
+				t.Fatalf("the crash left %+v", row)
+			}
+			live := row.Live
+			r.heldThroughout(old)
+			if c.again != "" {
+				r.crashActivate("a", c.again)
+				if now, err := r.st.ProviderActivations(r.ctx); err != nil || now.Providers[contract.ProviderAnthropic].Live != live {
+					t.Fatalf("a crash inside the reconcile lost the runtime to stop: %+v (%v)", now.Providers[contract.ProviderAnthropic], err)
+				}
+			}
+			r.runtimes.calls = nil
+			r.runtimes.started = nil
+			if _, problem := r.activate("b"); problem != nil {
+				t.Fatal(problem)
+			}
+			if want := []string{"stop " + string(live.Account), "start b"}; !slices.Equal(r.runtimes.calls, want) {
+				t.Fatalf("calls %v, want %v", r.runtimes.calls, want)
+			}
+			if len(r.runtimes.started) != 1 || r.runtimes.started[0].Generation <= live.Generation {
+				t.Fatalf("a generation started twice: %+v after %+v", r.runtimes.started, live)
+			}
+			r.runtimes.probe = nil
+			if got := r.admit("s2").Activation; got != r.runtimes.started[0] {
+				t.Fatalf("published %+v, started %+v", got, r.runtimes.started[0])
+			}
+		})
+	}
+}
+
+// A start that fails and whose stop fails too leaves the attempt recorded: the next switch stops it first, and while it
+// cannot, changes nothing.
+func TestFailedStartAndStopKeepTheAttemptToStop(t *testing.T) {
+	r := newGateRig(t, gateProfiles)
+	if _, problem := r.activate("a"); problem != nil {
+		t.Fatal(problem)
+	}
+	r.runtimes.failStart = true
+	r.activate("b")
+	r.runtimes.failStart = false
+	read, err := r.st.ProviderActivations(r.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row := read.Providers[contract.ProviderAnthropic]; row.State != contract.ProviderHeld || row.Live.Account != "" {
+		t.Fatalf("a failed start confirmed gone: %+v", row)
+	}
+	// Now the start fails and the stop after it cannot confirm it gone.
+	r.runtimes.failStart, r.runtimes.failStop = true, true
+	r.activate("b")
+	r.runtimes.failStart = false
+	read, err = r.st.ProviderActivations(r.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt := read.Providers[contract.ProviderAnthropic].Live
+	if attempt.Account != "b" {
+		t.Fatalf("the unconfirmed attempt is not recorded: %+v", read.Providers[contract.ProviderAnthropic])
+	}
+	r.runtimes.calls = nil
+	if _, problem := r.activate("a"); problem == nil || !slices.Equal(r.runtimes.calls, []string{"stop b"}) {
+		t.Fatalf("a switch went on past an unconfirmed attempt: %v, calls %v", problem, r.runtimes.calls)
+	}
+	r.runtimes.failStop = false
+	r.runtimes.calls = nil
+	if _, problem := r.activate("a"); problem != nil {
+		t.Fatal(problem)
+	}
+	if !slices.Equal(r.runtimes.calls, []string{"stop b", "start a"}) {
+		t.Fatalf("calls %v", r.runtimes.calls)
 	}
 }
 

@@ -1,4 +1,4 @@
-package store
+package store_test
 
 import (
 	"context"
@@ -10,6 +10,8 @@ import (
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/contract/private"
+	. "github.com/resident-labs/dyna/engine/store"
+	"github.com/resident-labs/dyna/engine/store/storetest"
 )
 
 func activationStore(t *testing.T) (*Store, context.Context) {
@@ -20,10 +22,13 @@ func activationStore(t *testing.T) (*Store, context.Context) {
 	}
 	t.Cleanup(func() { s.Close() })
 	ctx := context.Background()
-	_, err = s.writer.Exec(`INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r','r',0,1,1),('other','other',0,1,1);
+	err = s.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r','r',0,1,1),('other','other',0,1,1);
  INSERT INTO proxy_auths(id,provider,record,updated_at) VALUES('pa','claude','',0),('pb','claude','',0),('pz','openai-compatible-zai','',0);
  INSERT INTO accounts(id,proxy_id,provider,label) VALUES('a','pa','anthropic','A'),('b','pb','anthropic','B'),('z','pz','zai','Z');
  INSERT INTO account_rooms(account,room) VALUES('b','other')`)
+		return err
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,6 +63,9 @@ func TestActivationNarrowsEligibilityToTheActiveAccount(t *testing.T) {
 	if err := s.CloseProviderRoute(ctx, first, now); err != nil {
 		t.Fatal(err)
 	}
+	if err := s.ProviderRuntimeStarting(ctx, first, now); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.PublishProviderActivation(ctx, first, now); err != nil {
 		t.Fatal(err)
 	}
@@ -82,6 +90,12 @@ func TestActivationNarrowsEligibilityToTheActiveAccount(t *testing.T) {
 	if got := eligible(t, s, ctx, "other"); !slices.Equal(got, []string{"pz"}) {
 		t.Fatalf("switching serves the provider: %v", got)
 	}
+	if err := s.ProviderRuntimeStopped(ctx, first, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ProviderRuntimeStarting(ctx, second, now); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.PublishProviderActivation(ctx, second, now); err != nil {
 		t.Fatal(err)
 	}
@@ -100,17 +114,7 @@ func TestActivationGenerationsAreNeverReused(t *testing.T) {
 	now := time.Unix(1000, 0)
 	var seen []int64
 	for _, account := range []contract.AccountID{"a", "b", "a"} {
-		_, attempt, err := s.BeginProviderSwitch(ctx, contract.ProviderAnthropic, account, now)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := s.CloseProviderRoute(ctx, attempt, now); err != nil {
-			t.Fatal(err)
-		}
-		if err := s.PublishProviderActivation(ctx, attempt, now); err != nil {
-			t.Fatal(err)
-		}
-		seen = append(seen, attempt.Generation)
+		seen = append(seen, storetest.Activate(t, s, contract.ProviderAnthropic, account).Generation)
 	}
 	// A held attempt spends its generation too.
 	_, held, err := s.BeginProviderSwitch(ctx, contract.ProviderZAI, "z", now)
@@ -137,44 +141,92 @@ func TestActivationGenerationsAreNeverReused(t *testing.T) {
 	}
 }
 
-// A held switch keeps its attempt and detail for the next run, which must stop it too; the held run's own steps are refused.
-// An engine that stops mid-switch leaves it held.
+// A held switch keeps its attempt, its detail and the runtime that may still run. While that runtime is recorded the next
+// switch does not begin; once it is recorded stopped, the switch begins with the route still closed, never draining, so the
+// held account serves nothing again. The held run's own steps are refused. An engine that stops mid-switch leaves it held,
+// with the runtime it recorded.
 func TestHoldAndRecover(t *testing.T) {
 	s, ctx := activationStore(t)
 	now := time.Unix(1000, 0)
-	_, first, _ := s.BeginProviderSwitch(ctx, contract.ProviderAnthropic, "a", now)
-	s.CloseProviderRoute(ctx, first, now)
-	if err := s.PublishProviderActivation(ctx, first, now); err != nil {
-		t.Fatal(err)
-	}
+	first := storetest.Activate(t, s, contract.ProviderAnthropic, "a")
 	_, second, _ := s.BeginProviderSwitch(ctx, contract.ProviderAnthropic, "b", now)
+	if _, _, err := s.BeginProviderSwitch(ctx, contract.ProviderAnthropic, "b", now); !errors.Is(err, ErrSwitchUnderWay) {
+		t.Fatalf("a second switch began over a draining one: %v", err)
+	}
 	s.CloseProviderRoute(ctx, second, now)
 	if err := s.HoldProviderSwitch(ctx, second, "old runtime did not stop", now); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.BeginProviderSwitch(ctx, contract.ProviderAnthropic, "b", now); !errors.Is(err, ErrRuntimeLive) {
+		t.Fatalf("a switch began while the held runtime may run: %v", err)
+	}
+	if err := s.ProviderRuntimeStarting(ctx, second, now); !errors.Is(err, ErrSwitchLost) {
+		t.Fatalf("a held switch recorded a runtime to start: %v", err)
+	}
+	if err := s.ProviderRuntimeStopped(ctx, first, now); err != nil {
 		t.Fatal(err)
 	}
 	before, third, err := s.BeginProviderSwitch(ctx, contract.ProviderAnthropic, "b", now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if before.State != contract.ProviderHeld || before.Attempt != second || before.Detail != "old runtime did not stop" || before.Activation != first {
+	if before.State != contract.ProviderHeld || before.Attempt != second || before.Detail != "old runtime did not stop" || before.Activation != first || before.Live.Account != "" {
 		t.Fatalf("the held row lost what the next run needs: %+v", before)
+	}
+	read, _ := s.ProviderActivations(ctx)
+	if row := read.Providers[contract.ProviderAnthropic]; row.State != contract.ProviderSwitching {
+		t.Fatalf("a switch from held drains, so the held account serves again: %+v", row)
+	}
+	if serves, err := s.ActivationServes(ctx, first); err != nil || serves {
+		t.Fatalf("the held account serves again: %v %v", serves, err)
 	}
 	if err := s.PublishProviderActivation(ctx, second, now); !errors.Is(err, ErrSwitchLost) {
 		t.Fatalf("a superseded attempt published: %v", err)
 	}
+	if err := s.PublishProviderActivation(ctx, third, now); !errors.Is(err, ErrSwitchLost) {
+		t.Fatalf("an attempt published with no runtime recorded: %v", err)
+	}
 	if third.Generation <= second.Generation {
 		t.Fatalf("a rerun reused a generation: %d after %d", third.Generation, second.Generation)
 	}
-	read, _ := s.ProviderActivations(ctx)
+	if err := s.ProviderRuntimeStarting(ctx, third, now); err != nil {
+		t.Fatal(err)
+	}
+	read, _ = s.ProviderActivations(ctx)
 	if err := s.RecoverProviderSwitches(ctx, now); err != nil {
 		t.Fatal(err)
 	}
 	after, _ := s.ProviderActivations(ctx)
-	if row := after.Providers[contract.ProviderAnthropic]; row.State != contract.ProviderHeld || row.Attempt != third || row.Activation != first || after.Revision == read.Revision {
+	if row := after.Providers[contract.ProviderAnthropic]; row.State != contract.ProviderHeld || row.Attempt != third || row.Live != third || row.Activation != first || after.Revision == read.Revision {
 		t.Fatalf("recovery: %+v (revision %d → %d)", row, read.Revision, after.Revision)
 	}
 	if got := eligible(t, s, ctx, "other"); !slices.Equal(got, []string{"pz"}) {
 		t.Fatalf("a held provider serves: %v", got)
+	}
+	if err := s.ProviderRuntimeStopped(ctx, second, now); !errors.Is(err, ErrSwitchLost) {
+		t.Fatalf("a runtime that is not the recorded one was recorded stopped: %v", err)
+	}
+}
+
+// A provider held from serving, its runtime unvouched for, keeps that runtime recorded; the next switch, to the same
+// account included, stops it before it begins, and never drains.
+func TestHeldActivationSwitchesWithoutServing(t *testing.T) {
+	s, ctx := activationStore(t)
+	now := time.Unix(1000, 0)
+	first := storetest.Activate(t, s, contract.ProviderAnthropic, "a")
+	if held, err := s.HoldActivation(ctx, first, "retirement unconfirmed", now); err != nil || !held {
+		t.Fatalf("hold: %v %v", held, err)
+	}
+	read, _ := s.ProviderActivations(ctx)
+	if row := read.Providers[contract.ProviderAnthropic]; row.Live != first {
+		t.Fatalf("the held runtime is not recorded: %+v", row)
+	}
+	again := storetest.Activate(t, s, contract.ProviderAnthropic, "a")
+	if again == first || again.Generation <= first.Generation {
+		t.Fatalf("the same account came back on its old activation: %+v", again)
+	}
+	if serves, err := s.ActivationServes(ctx, first); err != nil || serves {
+		t.Fatalf("the held activation serves: %v %v", serves, err)
 	}
 }
 
@@ -206,6 +258,7 @@ func TestCheckAdmissionFailsClosedOnAnyChange(t *testing.T) {
 	if err := check(during); !errors.Is(err, ErrAdmissionStale) {
 		t.Fatalf("an admission survived the route closing: %v", err)
 	}
+	s.ProviderRuntimeStarting(ctx, attempt, now)
 	s.PublishProviderActivation(ctx, attempt, now)
 	read, _ = s.ProviderActivations(ctx)
 	if err := check(Admission{Activation: attempt, Revision: read.Revision}); err != nil {
@@ -229,6 +282,7 @@ func TestCheckActivation(t *testing.T) {
 		t.Fatalf("legacy still current once a switch began: %v", err)
 	}
 	s.CloseProviderRoute(ctx, a, now)
+	s.ProviderRuntimeStarting(ctx, a, now)
 	s.PublishProviderActivation(ctx, a, now)
 	if err := check(a); err != nil {
 		t.Fatal(err)
@@ -241,29 +295,13 @@ func TestCheckActivation(t *testing.T) {
 	if err := check(a); !errors.Is(err, ErrAdmissionStale) {
 		t.Fatalf("a switching provider's old activation passed: %v", err)
 	}
+	s.ProviderRuntimeStopped(ctx, a, now)
+	s.ProviderRuntimeStarting(ctx, b, now)
 	s.PublishProviderActivation(ctx, b, now)
 	if err := check(a); !errors.Is(err, ErrAdmissionStale) {
 		t.Fatalf("the old account passed after the switch: %v", err)
 	}
 	if err := check(private.Activation{Provider: contract.ProviderZAI}); err != nil {
 		t.Fatalf("another provider changed: %v", err)
-	}
-}
-
-// The end of a switch wakes the open sessions that wait with work, and only those.
-func TestSwitchEndWakesWaitingSessions(t *testing.T) {
-	r := newLimitRig(t)
-	r.post("a")
-	r.kicked = nil
-	_, attempt, err := r.s.BeginProviderSwitch(r.ctx, contract.ProviderAnthropic, "x", r.now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.s.CloseProviderRoute(r.ctx, attempt, r.now)
-	if err := r.s.PublishProviderActivation(r.ctx, attempt, r.now); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(r.kicked, []contract.SessionID{"a"}) {
-		t.Fatalf("woke %v, want only the session with waiting work", r.kicked)
 	}
 }
