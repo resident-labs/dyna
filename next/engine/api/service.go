@@ -10,13 +10,14 @@ import (
 
 // Caller is fixed by the listener, not by a request body.
 type Caller struct {
-	Principal contract.Principal
-	Box       contract.BoxID
-	Room      contract.RoomID
-	RoomName  contract.RoomName
-	Scopes    []contract.Scope
-	Host      contract.HostName // the host the owner says a paired device is on
-	Web       bool
+	Principal  contract.Principal
+	Box        contract.BoxID
+	Room       contract.RoomID
+	RoomName   contract.RoomName
+	Scopes     []contract.Scope
+	Host       contract.HostName // the host the owner says a paired device is on
+	Web        bool
+	boxHarness func(context.Context, contract.BoxID) (contract.Harness, error)
 }
 
 // Service implements the engine operations. It must authorize resource targets
@@ -163,6 +164,7 @@ type Service interface {
 	IssueUntrack(context.Context, contract.Principal, contract.IssueUntrackRequest) (contract.IssueUntrackResponse, *contract.Error)
 	Post(context.Context, contract.Principal, contract.PostRequest) (contract.PostResponse, *contract.Error)
 	EventsList(context.Context, contract.Principal, contract.EventsListRequest) (contract.EventsListResponse, *contract.Error)
+	BoxHarness(context.Context, contract.BoxID) (contract.Harness, error)
 	BoxHello(context.Context, contract.Principal, contract.BoxHelloRequest) (contract.BoxHelloResponse, *contract.Error)
 	ConversationRead(context.Context, contract.Principal, contract.ConversationReadRequest) (contract.ConversationReadResponse, *contract.Error)
 	TurnActivity(context.Context, contract.Principal, contract.TurnActivityRequest) (contract.TurnActivityResponse, *contract.Error)

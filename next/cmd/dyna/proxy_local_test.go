@@ -47,6 +47,11 @@ type proxyKeyAPI struct {
 	real *engine.Service
 }
 
+// The synthetic box socket stands in for a PiG box that has already said hello.
+func (proxyKeyAPI) BoxHarness(context.Context, contract.BoxID) (contract.Harness, error) {
+	return contract.HarnessPig, nil
+}
+
 func (s proxyKeyAPI) ProxyKey(ctx context.Context, p contract.Principal, r contract.ProxyKeyRequest) (contract.ProxyKeyResponse, *contract.Error) {
 	return s.real.ProxyKey(ctx, p, r)
 }

@@ -15,10 +15,11 @@ import (
 type Access uint8
 
 const (
-	OwnerAccess      Access = iota + 1 // the owner only
-	UserAccess                         // the owner or a session
-	BoxAccess                          // a box socket only
-	OwnerLocalAccess                   // the owner, not through the web
+	OwnerAccess         Access = iota + 1 // the owner only
+	UserAccess                            // the owner or a session
+	BoxAccess                             // a box socket only
+	LegacyHarnessAccess                   // a box assigned an in-box harness at hello
+	OwnerLocalAccess                      // the owner, not through the web
 )
 
 // BoxHandler names an action the box agent serves itself, without the engine.
