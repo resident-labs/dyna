@@ -64,6 +64,7 @@ type restartClaim struct {
 }
 
 type Service struct {
+	computeCalls computeCalls
 	voice        voice.Manager
 	dialRealtime voiceDialer
 	// voiceFlight counts a voice call among its accounts' providers' running requests, so a switch waits for it and ends it.
@@ -249,6 +250,7 @@ func (s *Service) retireSession(handle *live.Session, id contract.SessionID) {
 	room, stopped := handle.ClearComputer()
 	handle.ClearShell()
 	channel.Close()
+	s.closeCompute(id)
 	if stopped {
 		_ = s.computerEvent(context.Background(), id, room, contract.ComputerStopped)
 	}
