@@ -22,7 +22,6 @@ var ErrStateLost = errors.New("provider conversation state lost")
 
 type workerKey struct{}
 type lifecycle struct {
-	links  transport
 	resume bool
 	proxy  string
 	idle   atomic.Pointer[func() bool]
@@ -51,16 +50,6 @@ func Resuming(ctx context.Context) bool {
 	return ok && life.resume
 }
 
-// LinkReplaced returns a signal closed when a new engine link replaces
-// this one. A worker that detaches its reader after a terminal acknowledgement
-// must not start its next turn on the link it just left.
-func LinkReplaced(ctx context.Context) <-chan struct{} {
-	if life, ok := ctx.Value(workerKey{}).(*lifecycle); ok {
-		return life.links.active.Load().replaced
-	}
-	return nil
-}
-
 // Worker keeps one Runner alive across successive engine connections. A
 // replacement link supersedes the previous one, not the conversation itself.
 func Worker(ctx context.Context, run func(context.Context, *http.Client) error) error {
@@ -87,6 +76,13 @@ type transport struct {
 	active atomic.Pointer[workerLink]
 }
 
+// CurrentLink binds a terminal request and its replacement signal to the
+// same connection. A swap cannot move that request onto the next link.
+func (t *transport) CurrentLink() (http.RoundTripper, <-chan struct{}) {
+	link := t.active.Load()
+	return link, link.replaced
+}
+
 // RoundTrip sends exactly once. On disconnect the caller owns any recovery;
 // only it can know whether a request is safe to issue again.
 func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -101,7 +97,7 @@ func serveWorker(ctx context.Context, listener *net.UnixListener, run func(conte
 	stop := context.AfterFunc(ctx, func() { listener.Close() })
 	defer stop()
 	defer listener.Close()
-	t := &life.links
+	var t transport
 	defer func() {
 		if last := t.active.Load(); last != nil {
 			last.Close()
@@ -163,7 +159,7 @@ func serveWorker(ctx context.Context, listener *net.UnixListener, run func(conte
 			old.Close()
 		} else {
 			go func() {
-				result <- run(ctx, &http.Client{Transport: t, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }})
+				result <- run(ctx, &http.Client{Transport: &t, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }})
 				cancel()
 			}()
 		}

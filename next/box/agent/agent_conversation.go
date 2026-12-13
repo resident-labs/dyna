@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sync"
@@ -72,17 +73,16 @@ func serveAgentTurns(ctx context.Context, client *Client, hello contract.Runtime
 					return errors.New("agent turn overlaps a running turn")
 				}
 				last = m.ID
-				replaced = provider.LinkReplaced(ctx)
-				turnCtx, stop := context.WithTimeout(ctx, time.Duration(m.TimeoutMS)*time.Millisecond)
+				turnCtx, stop := agentContext(ctx, m)
 				run := &agentRunning{turn: m, cancel: stop}
 				active = run
 				turns.Add(1)
 				go func() {
 					defer turns.Done()
 					defer stop()
-					file, err := run.serveBound(turnCtx, client, transcript, resume, open)
+					file, next, err := run.serveBound(turnCtx, client, transcript, resume, open)
 					mu.Lock()
-					resume = file
+					resume, replaced = file, next
 					active = nil
 					failed = err
 					// Detach only after the engine has acknowledged our terminal result.
@@ -123,34 +123,34 @@ func serveAgentTurns(ctx context.Context, client *Client, hello contract.Runtime
 	return nil
 }
 
-func (run *agentRunning) serveBound(ctx context.Context, client *Client, t *Transcript, resume string, open openBoundAgent) (string, error) {
+func (run *agentRunning) serveBound(ctx context.Context, client *Client, t *Transcript, resume string, open openBoundAgent) (string, <-chan struct{}, error) {
 	turn := run.turn
 	var schema *jsonschema.Schema
 	if len(turn.Schema) > 0 {
 		var err error
 		schema, err = compileSchema(turn.Schema)
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
 	}
 	if resume != "" && !t.agentFileSettled(resume) {
-		return "", provider.ErrStateLost
+		return "", nil, provider.ErrStateLost
 	}
 	var calls atomic.Int32
 	session, err := open(ctx, turn, t.dir, resume, schema, func() { calls.Add(1) })
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	file := session.SessionFile()
 	if filepath.Dir(file) != t.dir || resume != "" && resume != file {
-		return "", errors.Join(errors.New("agent opened a different native file"), session.Close())
+		return "", nil, errors.Join(errors.New("agent opened a different native file"), session.Close())
 	}
 	started := contract.AgentStartedRequest{ID: turn.ID, Transcript: filepath.Base(file)}
 	if info, err := os.Stat(file); err == nil {
 		started.Offset = info.Size()
 	}
 	if err := client.AgentStarted(ctx, started); err != nil {
-		return "", errors.Join(err, session.Close())
+		return "", nil, errors.Join(err, session.Close())
 	}
 	ticks := time.NewTicker(transcriptInterval)
 	defer ticks.Stop()
@@ -162,28 +162,38 @@ func (run *agentRunning) serveBound(ctx context.Context, client *Client, t *Tran
 	stop()
 	<-synced
 	if err := session.Close(); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if abandoned.Load() {
-		return "", errors.New("agent did not settle after abort")
+		return "", nil, errors.New("agent did not settle after abort")
 	}
 	// Deliver the last bytes before the terminal result can retire the worker.
 	report, cancel := context.WithTimeout(context.WithoutCancel(ctx), agentSettle)
 	defer cancel()
 	if err := t.Sync(report, file); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if !t.agentFileSettled(file) {
-		return "", errors.New("agent transcript did not settle")
+		return "", nil, errors.New("agent transcript did not settle")
 	}
 	body, err := json.Marshal(ended)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
-	if _, err := client.post(report, contract.MethodAgentEnded, body); err != nil {
-		return "", err
+	// Channel may have reconnected during this turn. Wait on the link that
+	// actually carries the terminal POST, not the one that delivered the turn
+	// or a successor that may already be connected when the POST returns.
+	terminal := *client.http
+	var replaced <-chan struct{}
+	if links, ok := terminal.Transport.(interface {
+		CurrentLink() (http.RoundTripper, <-chan struct{})
+	}); ok {
+		terminal.Transport, replaced = links.CurrentLink()
 	}
-	return file, nil
+	if _, err := postPinned(report, &terminal, contract.MethodAgentEnded, body, ""); err != nil {
+		return "", nil, err
+	}
+	return file, replaced, nil
 }
 
 // Only between turns, after the native session and periodic sync have joined.

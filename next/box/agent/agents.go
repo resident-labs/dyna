@@ -130,13 +130,16 @@ type agentRunning struct {
 	profiles chan struct{}
 }
 
+func agentContext(parent context.Context, turn contract.AgentTurn) (context.Context, context.CancelFunc) {
+	if turn.TimeoutMS > 0 {
+		return context.WithTimeout(parent, time.Duration(turn.TimeoutMS)*time.Millisecond)
+	}
+	return context.WithCancel(parent)
+}
+
 // begin registers the turn, on a context its timeout and Stop end. It is false for a turn of an ID that already runs.
 func (a *Agents) begin(parent context.Context, turn contract.AgentTurn) (context.Context, *agentRunning, bool) {
-	ctx, cancel := context.WithCancel(parent)
-	if turn.TimeoutMS > 0 {
-		cancel()
-		ctx, cancel = context.WithTimeout(parent, time.Duration(turn.TimeoutMS)*time.Millisecond)
-	}
+	ctx, cancel := agentContext(parent, turn)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if _, ok := a.running[turn.ID]; ok {
