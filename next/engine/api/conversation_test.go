@@ -65,6 +65,7 @@ type conversationEngine struct {
 	turn    contract.TurnID
 	ended   contract.TurnID // a turn that already ended on the generation
 	dones   []contract.TurnID
+	mcp     []string
 	handoff string
 	pins    []Pin
 	outputs []contract.TurnOutputRequest
@@ -89,6 +90,12 @@ func (e *conversationEngine) RuntimeTurnOutput(_ context.Context, _ Conversation
 	defer e.mu.Unlock()
 	e.outputs = append(e.outputs, req)
 	return contract.TurnOutputResponse{}, nil
+}
+
+func (e *conversationEngine) RuntimeMCP(context.Context, Conversation) ([]string, *contract.Error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.mcp, nil
 }
 
 func (e *conversationEngine) RuntimeDeliveryDone(_ context.Context, _ Conversation, turn contract.TurnID, _ contract.DeliveryDoneRequest) (contract.DeliveryDoneResponse, *contract.Error) {
@@ -480,5 +487,53 @@ func TestConversationOfAnAgentIsServedNothingYet(t *testing.T) {
 	}
 	if len(engine.pins) != 0 {
 		t.Fatalf("an agent's requests were checked as the session's: %v", engine.pins)
+	}
+}
+
+func TestConversationRoomMCPIsGrantedAndPinned(t *testing.T) {
+	a, _, engine := conversationAPI(t)
+	engine.mcp = []string{"linear"}
+	var routed []string
+	a.SetConversationMCPRoute(func(c Conversation, server string, turn contract.TurnID) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			routed = append(routed, server+" "+string(turn)+" "+string(body))
+		})
+	})
+	h := a.Conversation(testConversation, make(chan contract.BoxMessage))
+	list := `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`
+	call := `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"issues"}}`
+	turn := map[string]string{contract.TurnHeader: "turn-1"}
+	// A server the engine did not grant, whatever the runtime asks, and a call outside the live turn, reach nothing.
+	for _, tc := range []struct {
+		path, body string
+		header     map[string]string
+		code       int
+	}{
+		{"/v1/mcp/other/", list, nil, http.StatusForbidden},
+		{"/v1/mcp/other/", call, turn, http.StatusForbidden},
+		{"/v1/mcp/linear/", call, nil, http.StatusBadRequest},
+		{"/v1/mcp/linear/", call, map[string]string{contract.TurnHeader: "turn-0"}, http.StatusConflict},
+		{"/v1/mcp/linear/", `{"jsonrpc":"2.0","id":3,"method":"ping","Method":"tools/call"}`, nil, http.StatusBadRequest},
+	} {
+		if w := send(h, "POST", tc.path, tc.header, tc.body); w.Code != tc.code {
+			t.Fatalf("%s %s: %d %s", tc.path, tc.body, w.Code, w.Body)
+		}
+	}
+	if len(routed) != 0 {
+		t.Fatalf("routed %v", routed)
+	}
+	if w := send(h, "POST", "/v1/mcp/linear/", nil, list); w.Code != http.StatusOK {
+		t.Fatalf("list: %d %s", w.Code, w.Body)
+	}
+	if w := send(h, "POST", "/v1/mcp/linear/", turn, call); w.Code != http.StatusOK {
+		t.Fatalf("call: %d %s", w.Code, w.Body)
+	}
+	if len(routed) != 2 || !strings.HasPrefix(routed[0], "linear  {") || !strings.HasPrefix(routed[1], "linear turn-1 {") {
+		t.Fatalf("routed %q", routed)
+	}
+	engine.stale = true
+	if w := send(h, "POST", "/v1/mcp/linear/", nil, list); w.Code != http.StatusConflict {
+		t.Fatalf("stale list: %d", w.Code)
 	}
 }

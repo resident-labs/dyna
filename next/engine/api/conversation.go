@@ -30,6 +30,8 @@ type Conversations interface {
 	// RuntimeTurnOutput ends a turn whose runtime knows no shell jobs: the engine reads them from compute. A repeat of an output
 	// already recorded is answered as the first was.
 	RuntimeTurnOutput(context.Context, Conversation, contract.TurnOutputRequest) (contract.TurnOutputResponse, *contract.Error)
+	// RuntimeMCP names the room MCP servers the conversation may call, as its RuntimeHello does.
+	RuntimeMCP(context.Context, Conversation) ([]string, *contract.Error)
 	// RuntimeDeliveryDone marks an input read by the turn that took it, and by no later turn it was given to again.
 	RuntimeDeliveryDone(context.Context, Conversation, contract.TurnID, contract.DeliveryDoneRequest) (contract.DeliveryDoneResponse, *contract.Error)
 }
@@ -44,6 +46,12 @@ func (a *API) SetConversationModelRoute(route func(Conversation, Pin) http.Handl
 // SetConversationComputeRoute configures where a runtime's checked tool and compute calls go, pinned to their turn.
 func (a *API) SetConversationComputeRoute(route func(Conversation, contract.TurnID) http.Handler) {
 	a.conversationCompute = route
+}
+
+// SetConversationMCPRoute configures where a runtime's checked call to a granted room MCP server goes. turn is empty for a
+// request that only starts a session or lists tools.
+func (a *API) SetConversationMCPRoute(route func(c Conversation, server string, turn contract.TurnID) http.Handler) {
+	a.conversationMCP = route
 }
 
 // conversationComputePaths are the compute paths a runtime reaches, each pinned to the active turn: a tool call, the step aside after
@@ -192,19 +200,8 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage) 
 	for _, path := range []string{"/github/", contract.GitHubAgyPath} {
 		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
 			var pin Pin
-			if r.Method == http.MethodPost {
-				body, bootstrap, ok := mcpBody(w, r)
-				if !ok {
-					writeError(w, invalid())
-					return
-				}
-				r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
-				if !bootstrap {
-					if pin.Turn = contract.TurnID(r.Header.Get(contract.TurnHeader)); pin.Turn == "" {
-						writeError(w, &contract.Error{Code: contract.ErrInvalid, Message: "a tool call names its turn"})
-						return
-					}
-				}
+			if r.Method == http.MethodPost && !mcpPin(w, r, &pin) {
+				return
 			}
 			if !check(w, r, pin) {
 				return
@@ -212,6 +209,28 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage) 
 			a.githubTools(githubCaller, w, r, false)
 		})
 	}
+	// A room MCP server the engine granted the conversation, by the same rule as GitHub's tools.
+	mux.HandleFunc("POST "+contract.RuntimeMCPPath+"{server}/", func(w http.ResponseWriter, r *http.Request) {
+		var pin Pin
+		if !mcpPin(w, r, &pin) || !check(w, r, pin) {
+			return
+		}
+		granted, problem := a.conversations.RuntimeMCP(r.Context(), c)
+		if problem != nil {
+			writeError(w, problem)
+			return
+		}
+		server := r.PathValue("server")
+		if !slices.Contains(granted, server) {
+			writeError(w, &contract.Error{Code: contract.ErrForbidden, Message: "this conversation has no MCP server named " + server})
+			return
+		}
+		if a.conversationMCP == nil {
+			writeError(w, &contract.Error{Code: contract.ErrUnavailable, Message: "no MCP route for conversations"})
+			return
+		}
+		a.conversationMCP(c, server, pin.Turn).ServeHTTP(w, r)
+	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, &contract.Error{Code: contract.ErrNotFound, Message: "route not found"})
 	})
@@ -243,6 +262,24 @@ func conversationCall[Req, Res any](mux *http.ServeMux, m contract.Method, check
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(result)
 	})
+}
+
+// mcpPin reads an MCP POST body in place of the request's and sets the pin it needs: none to start a session or list tools,
+// the turn in X-Dyna-Turn for anything else. It writes the refusal itself.
+func mcpPin(w http.ResponseWriter, r *http.Request, pin *Pin) bool {
+	body, bootstrap, ok := mcpBody(w, r)
+	if !ok {
+		writeError(w, invalid())
+		return false
+	}
+	r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
+	if !bootstrap {
+		if pin.Turn = contract.TurnID(r.Header.Get(contract.TurnHeader)); pin.Turn == "" {
+			writeError(w, &contract.Error{Code: contract.ErrInvalid, Message: "a tool call names its turn"})
+			return false
+		}
+	}
+	return true
 }
 
 // namesTurn refuses a request that does not name the turn it acts for: an empty pin would be the conversation alone.

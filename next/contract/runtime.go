@@ -4,6 +4,10 @@ package contract
 // for that one conversation. The engine fixes the session and generation when it opens the stream; nothing the worker sends names them.
 const RuntimeHelloPath = "/v1/runtime/hello"
 
+// RuntimeMCPPath is where a runtime calls a room MCP server its RuntimeHello grants, as /v1/mcp/<server>/: streamable HTTP MCP,
+// which the engine forwards to the server the session's compute runs.
+const RuntimeMCPPath = "/v1/mcp/"
+
 // TurnHeader pins a runtime's model, tool or GitHub tool call to the turn it serves. The engine refuses the call unless that turn is
 // the session's active turn on the stream's conversation generation.
 const TurnHeader = "X-Dyna-Turn"
@@ -30,6 +34,9 @@ type RuntimeHello struct {
 	Discord           bool            `json:"discord,omitempty"`
 	// Workdir is the compute checkout's path, for the prompt alone: the runtime has no workspace and never opens it.
 	Workdir string `json:"workdir,omitempty"`
+	// MCP names the room MCP servers the conversation may call at RuntimeMCPPath: the add-ons the session's box would give its own
+	// PiG. A server named github here is the room's own, which takes the place of the engine's GitHub tools, as in a box.
+	MCP []string `json:"mcp,omitempty"`
 	// Agent says the conversation is an in-box agent's, such as the advisor's or a workflow node's, rather than the session's own.
 	Agent bool `json:"agent,omitempty"`
 }
