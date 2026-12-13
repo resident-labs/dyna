@@ -67,8 +67,14 @@ disk=$(find "$volume_root" -mindepth 1 -maxdepth 1 -name 'dyna-box-*' -printf '%
 [[ $names == "$disk" ]] || exit 33
 while IFS= read -r name; do
  [[ -n $name ]] || continue
- id=${name#dyna-box-}
- [[ $id =~ ^box_[A-Za-z0-9]+$ ]] || exit 33
+ # Compose volumes use the owning box's namespace. A suffix alone is
+ # not ownership: require the label stackCommands put on the volume.
+ [[ $name =~ ^dyna-box-(box_[A-Za-z0-9]+)(-[a-z0-9][a-z0-9_-]{0,63})?$ ]] || exit 33
+ id=${BASH_REMATCH[1]}
+ if [[ -n ${BASH_REMATCH[2]} ]]; then
+  owner=$(podman volume inspect --format '{{index .Labels "dyna.stack"}}' "$name" </dev/null) || exit 33
+  [[ $owner == "$id" ]] || exit 33
+ fi
  base=$root/locks/box-$id
  for path in "$base.lock" "$base.rotate" "$base.epoch"; do [[ -f $path && ! -L $path ]] || exit 34; done
  exec 8< "$base.lock" 9< "$base.rotate"
@@ -76,7 +82,7 @@ while IFS= read -r name; do
  IFS= read -r value < "$base.epoch" || exit 34
  [[ $value =~ ^[1-9][0-9]*$ ]] || exit 34
  check_volume "$name"
- printf 'volume %s %s\n' "$id" "$value"
+ printf 'volume %s %s\n' "${name#dyna-box-}" "$value"
  exec 9<&- 8<&-
 done <<< "$names"
 end_ids=$(containers)
