@@ -417,6 +417,11 @@ func Run(ctx context.Context) error {
 				}
 				agents.Turn(body)
 				return nil
+			case contract.AgentReady:
+				if agents != nil {
+					agents.RemoteReady(body.ID)
+				}
+				return nil
 			case contract.AgentStop:
 				if agents != nil {
 					agents.Stop(body.ID)

@@ -49,7 +49,7 @@ func agentSlots(memory int64) int {
 }
 
 // workflow2Meta reads a v2 script's meta: v1's rules, with inbox, and without the box settings a run in its owner's box has no use for.
-func (s *Service) workflow2Meta(script string) (workflowmeta.Meta, *contract.Error) {
+func (s *Service) workflow2Meta(ctx context.Context, script string) (workflowmeta.Meta, *contract.Error) {
 	if len(script) > workflowScriptBytes {
 		return workflowmeta.Meta{}, invalid("the script is over 1 MiB")
 	}
@@ -69,10 +69,7 @@ func (s *Service) workflow2Meta(script string) (workflowmeta.Meta, *contract.Err
 		return meta, invalid("meta.name must be letters, digits, dots, underscores or hyphens, at most 64 of them, and start with a letter or digit")
 	}
 	for _, name := range meta.Profiles {
-		if _, _, err := s.profiles.Model(name); err != nil {
-			return meta, invalid("unknown profile " + string(name))
-		}
-		if problem := s.pigOnly(name, "workflow agents"); problem != nil {
+		if problem := s.agentProfile(ctx, name); problem != nil {
 			return meta, problem
 		}
 	}
@@ -98,7 +95,7 @@ func (s *Service) Workflow2Run(ctx context.Context, caller contract.Principal, r
 	if req.Args != "" && !json.Valid([]byte(req.Args)) {
 		return response, invalid("args is not JSON")
 	}
-	meta, problem := s.workflow2Meta(req.Script)
+	meta, problem := s.workflow2Meta(ctx, req.Script)
 	if problem != nil {
 		return response, problem
 	}
@@ -145,7 +142,7 @@ func (s *Service) Workflow2Apply(ctx context.Context, caller contract.Principal,
 	if problem != nil {
 		return response, problem
 	}
-	meta, problem := s.workflow2Meta(req.Script)
+	meta, problem := s.workflow2Meta(ctx, req.Script)
 	if problem != nil {
 		return response, problem
 	}

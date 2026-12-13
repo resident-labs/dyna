@@ -493,3 +493,69 @@ func TestOneShotAgentReleasesItsFolderAndNameAfterSync(t *testing.T) {
 		t.Fatalf("left %v %v: %v", files, a.names, err)
 	}
 }
+
+func (*agentRecorder) AgentControl(context.Context, contract.AgentControlRequest) error { return nil }
+
+type remoteAgentEngine struct {
+	*agentRecorder
+	dispatched chan contract.AgentTurn
+	controls   chan contract.AgentControlRequest
+	done       chan struct{}
+}
+
+func (e *remoteAgentEngine) AgentDispatch(ctx context.Context, req contract.AgentDispatchRequest) (contract.AgentDispatchResponse, error) {
+	e.dispatched <- req.Turn
+	select {
+	case <-ctx.Done():
+		return contract.AgentDispatchResponse{}, ctx.Err()
+	case <-e.done:
+		return contract.AgentDispatchResponse{Result: &contract.AgentEndedRequest{ID: req.Turn.ID, Outcome: contract.TurnStopped, Final: "partial"}}, nil
+	}
+}
+func (e *remoteAgentEngine) AgentControl(ctx context.Context, req contract.AgentControlRequest) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case e.controls <- req:
+		return nil
+	}
+}
+func TestRemoteAgentHoldsSteersAndNeverOpensALocalModel(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	engine := &remoteAgentEngine{agentRecorder: newAgentRecorder(), dispatched: make(chan contract.AgentTurn, 1), controls: make(chan contract.AgentControlRequest), done: make(chan struct{})}
+	agents := NewAgents(ctx, AgentsConfig{Engine: engine, Sessions: t.TempDir()})
+	turn := contract.AgentTurn{ID: "node-1", Name: "research", Run: "run", Prompt: "question"}
+	result := make(chan contract.AgentEndedRequest, 1)
+	go func() { result <- agents.Do(ctx, turn, func() string { return "held steer" }) }()
+	select {
+	case sent := <-engine.dispatched:
+		if !strings.Contains(sent.Prompt, "held steer") {
+			t.Fatal(sent)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	agents.Steer(ctx, turn.ID, "early")
+	agents.RemoteReady(turn.ID)
+	receive := func() contract.AgentControlRequest {
+		select {
+		case control := <-engine.controls:
+			return control
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+			return contract.AgentControlRequest{}
+		}
+	}
+	if got := receive(); got.Text != "early" {
+		t.Fatal(got)
+	}
+	agents.Stop(turn.ID)
+	if got := receive(); !got.Stop {
+		t.Fatal(got)
+	}
+	close(engine.done)
+	if got := <-result; got.Final != "partial" || len(engine.ended) != 0 {
+		t.Fatalf("result %+v extra ends %d", got, len(engine.ended))
+	}
+}

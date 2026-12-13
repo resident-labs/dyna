@@ -53,21 +53,30 @@ func (s *Store) AgentWorkOn(ctx context.Context, provider contract.AccountProvid
 	return count, err
 }
 
+var ErrAgentPlacement = errors.New("the agent and its parent require different compute placements; choose a profile on the same side of the provider migration")
+
 // DispatchAgent verifies the grant from registration and binds the conversation
 // after the caller acquires the name. A queued turn cannot replace a busy one.
-func (s *Store) DispatchAgent(ctx context.Context, session contract.SessionID, req contract.AgentDispatchRequest, generation string, binding ConversationBinding) (Conversation, error) {
+func (s *Store) DispatchAgent(ctx context.Context, session contract.SessionID, req contract.AgentDispatchRequest, generation string, admission Admission, harness contract.Harness, compactTokens int) (Conversation, error) {
 	turn := req.Turn
 	key := turn.Key()
-	c := Conversation{ConversationBinding: binding, Turn: contract.TurnID(turn.ID), Workspace: req.Workspace}
+	c := Conversation{ConversationBinding: ConversationBinding{Model: admission.Model, Activation: admission.Activation, CompactTokens: compactTokens, Harness: harness}, Turn: contract.TurnID(turn.ID), Workspace: req.Workspace}
 	err := s.Write(ctx, func(tx *sql.Tx) error {
+		if err := s.CheckAdmission(ctx, tx, admission); err != nil {
+			return err
+		}
 		var parent contract.TurnID
 		var run contract.WorkflowRunID
 		var node, name string
 		var profile contract.ProfileName
-		if err := tx.QueryRowContext(ctx, `SELECT a.turn,a.run,a.node,coalesce(n.name,a.name),coalesce(n.profile,(SELECT advisor_profile FROM rooms WHERE id=s.room AND s.parent IS NULL))`+activeAgent, session, turn.ID, req.Workspace).Scan(&parent, &run, &node, &name, &profile); err != nil {
+		var computeOnly bool
+		if err := tx.QueryRowContext(ctx, `SELECT (w.conversations AND b.harness=''),a.turn,a.run,a.node,coalesce(n.name,a.name),coalesce(n.profile,(SELECT advisor_profile FROM rooms WHERE id=s.room AND s.parent IS NULL))`+activeAgent, session, turn.ID, req.Workspace).Scan(&computeOnly, &parent, &run, &node, &name, &profile); err != nil {
 			return err
 		}
-		if parent != turn.Turn || run != turn.Run || node != turn.Node || profile != turn.Profile.Name || profile == "" || turn.Conversation != nil {
+		if computeOnly != (admission.Activation.Provider != "") {
+			return ErrAgentPlacement
+		}
+		if parent != turn.Turn || run != turn.Run || node != turn.Node || profile != turn.Profile.Name || profile != admission.Profile || profile == "" || turn.Conversation != nil {
 			return ErrTurnConflict
 		}
 		readOnly := true
@@ -110,6 +119,11 @@ func (s *Store) DispatchAgent(ctx context.Context, session contract.SessionID, r
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
+		// A second dispatch for the same provider turn is ambiguous, even if
+		// compute reconnected. Do not replay a prompt that may have taken effect.
+		if prev.Turn == c.Turn && prev.Activation.Provider != "" {
+			return ErrTurnConflict
+		}
 		if prev.Turn != "" && prev.Turn != c.Turn && prev.Workspace == c.Workspace {
 			var busy bool
 			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM agents WHERE id=? AND state='running')`, prev.Turn).Scan(&busy); err != nil {
@@ -136,4 +150,11 @@ func (s *Store) DispatchAgent(ctx context.Context, session contract.SessionID, r
 		return err
 	})
 	return c, err
+}
+
+// AgentWorkdir returns the frozen workflow grant’s directory.
+func (s *Store) AgentWorkdir(ctx context.Context, session contract.SessionID, id contract.AgentID) (string, error) {
+	var dir string
+	err := s.Read().QueryRowContext(ctx, `SELECT g.dir FROM agents a JOIN agent_grants g ON g.agent=a.id WHERE a.session=? AND a.id=?`, session, id).Scan(&dir)
+	return dir, err
 }

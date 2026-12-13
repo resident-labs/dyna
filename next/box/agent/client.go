@@ -379,8 +379,30 @@ func (c *Client) ComputeAnswer(ctx context.Context, answer contract.ComputeAnswe
 	}
 }
 
+// A dispatch can wait for a model. Bypass the retrying outbox: duplicating
+// the prompt after an uncertain result could repeat external work. The worker
+// also needs the outbox free for compute results while this request is open.
 func (c *Client) AgentDispatch(ctx context.Context, req contract.AgentDispatchRequest) (contract.AgentDispatchResponse, error) {
-	return request[contract.AgentDispatchRequest, contract.AgentDispatchResponse](ctx, c, contract.MethodAgentDispatch, req)
+	var out contract.AgentDispatchResponse
+	body, err := json.Marshal(req)
+	if err != nil {
+		return out, err
+	}
+	data, p := c.forward(ctx, contract.MethodAgentDispatch, body)
+	if p != nil {
+		return out, errors.New(p.Message)
+	}
+	return out, json.Unmarshal(data, &out)
+}
+func (c *Client) AgentControl(ctx context.Context, req contract.AgentControlRequest) error {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return err
+	}
+	if _, p := c.forward(ctx, contract.MethodAgentControl, body); p != nil {
+		return errors.New(p.Message)
+	}
+	return nil
 }
 
 func (c *Client) AgentStarted(ctx context.Context, req contract.AgentStartedRequest) error {

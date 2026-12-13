@@ -48,6 +48,7 @@ type agentSession interface {
 
 // agentEngine is what in-box agents need from the box socket.
 type agentEngine interface {
+	AgentControl(context.Context, contract.AgentControlRequest) error
 	AgentDispatch(context.Context, contract.AgentDispatchRequest) (contract.AgentDispatchResponse, error)
 	AgentStarted(context.Context, contract.AgentStartedRequest) error
 	AgentEnded(context.Context, contract.AgentEndedRequest) error
@@ -133,6 +134,9 @@ func (a *Agents) Files() []string {
 // agentRunning is one turn the box runs. Its session is set once it is open; steers sent before that wait in pending and are
 // added to the prompt.
 type agentRunning struct {
+	ready    chan struct{} // closed when the engine accepts controls
+	steer    chan struct{} // wake the sole control sender
+	remote   bool          // engine already recorded the result
 	cancel   context.CancelFunc
 	turn     contract.AgentTurn
 	session  agentSession
@@ -162,7 +166,7 @@ func (a *Agents) begin(parent context.Context, turn contract.AgentTurn) (context
 	if turn.Profile.MaxConcurrent > 0 && a.slots[turn.Profile.Name] == nil {
 		a.slots[turn.Profile.Name] = make(chan struct{}, turn.Profile.MaxConcurrent)
 	}
-	running := &agentRunning{cancel: cancel, turn: turn, name: a.names[key], profiles: a.slots[turn.Profile.Name]}
+	running := &agentRunning{ready: make(chan struct{}), steer: make(chan struct{}, 1), cancel: cancel, turn: turn, name: a.names[key], profiles: a.slots[turn.Profile.Name]}
 	if turn.Run != "" {
 		running.box = a.box
 	}
@@ -190,6 +194,9 @@ func (a *Agents) finish(ctx context.Context, running *agentRunning, started func
 	}
 	ended := a.run(ctx, running, started)
 	ended.ID = turn.ID
+	if running.remote {
+		return ended
+	}
 	if err := a.config.Engine.AgentEnded(context.WithoutCancel(ctx), ended); err != nil {
 		log.Printf("agent %s ended: %v", turn.ID, err)
 	}
@@ -236,6 +243,10 @@ func (a *Agents) Steer(ctx context.Context, id contract.AgentID, text string) bo
 	session := running.session
 	if session == nil {
 		running.pending = append(running.pending, text)
+		select {
+		case running.steer <- struct{}{}:
+		default:
+		}
 	}
 	a.mu.Unlock()
 	if session != nil {
@@ -285,7 +296,10 @@ func (a *Agents) run(ctx context.Context, running *agentRunning, started func() 
 	if started != nil {
 		ahead = started()
 	}
-	dispatch, err := a.config.Engine.AgentDispatch(ctx, contract.AgentDispatchRequest{Workspace: a.config.Workspace, Turn: turn})
+	if ahead != "" {
+		turn.Prompt = ahead + "\n\n" + turn.Prompt
+	}
+	dispatch, err := a.dispatch(ctx, running, turn)
 	if err != nil {
 		if ctx.Err() != nil {
 			ended.Outcome = contract.TurnStopped
@@ -293,6 +307,10 @@ func (a *Agents) run(ctx context.Context, running *agentRunning, started func() 
 			ended.Error = err.Error()
 		}
 		return ended
+	}
+	if dispatch.Result != nil {
+		running.remote = true
+		return *dispatch.Result
 	}
 	turn.Conversation, turn.Profile = &dispatch.Conversation, dispatch.Profile
 	generation := turn.Conversation.Generation
@@ -374,12 +392,6 @@ func (a *Agents) run(ctx context.Context, running *agentRunning, started func() 
 	}
 	if ended.Fresh && turn.Conversation.Recovery != "" {
 		prompt = turn.Conversation.Recovery + "\n\n" + prompt
-	}
-	if ahead != "" {
-		prompt = ahead + "\n\n" + prompt
-	}
-	if turn.Orient && a.config.Orient != nil {
-		prompt = a.config.Orient(ctx) + "\n\n" + prompt
 	}
 	// From here a steer reaches the session; one sent while the turn waited for its slots goes after the prompt.
 	a.mu.Lock()

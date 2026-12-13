@@ -147,13 +147,20 @@ func (s *Service) ContextSnapshot(ctx context.Context, caller contract.Principal
 	if s.maxDepth > 0 && data.Depth >= s.maxDepth {
 		lines = append(lines, "none: this session is at the room's depth limit and starts no child; do the work yourself, or ask your parent to start one")
 	} else {
+		var agy string
 		for _, p := range s.profiles.List() {
 			line := fmt.Sprintf("%s: taste %d, diagnostics %d, intelligence %d, cost %d", p.Name, p.Taste, p.Diagnostics, p.Intelligence, p.Cost)
 			if p.MaxConcurrent > 0 {
 				line += fmt.Sprintf("; max concurrent %d", p.MaxConcurrent)
 			}
 			if p.Harness == contract.HarnessAgy {
-				line += "; harness agy: Google's agent with its own tools plus Dyna's, on the hosts that host list marks agy"
+				if agy == "" {
+					agy = "; harness agy: Google's agent with its own tools plus Dyna's, on the hosts that host list marks agy; sessions only"
+					if s.agentAgyAvailable(ctx) {
+						agy = "; harness agy: isolated Antigravity; available for sessions and workflow agents"
+					}
+				}
+				line += agy
 			}
 			lines = append(lines, line)
 		}
