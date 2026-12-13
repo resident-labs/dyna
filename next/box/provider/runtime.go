@@ -37,6 +37,10 @@ func Run(ctx context.Context, adapter string) error {
 	switch adapter {
 	case "pig", "smoke":
 	case "agy":
+		// The socket itself appears only after the first verified attachment.
+		if info, err := os.Lstat(EgressDir); err != nil || !info.IsDir() {
+			return errors.New("missing provider egress mount")
+		}
 		if err := checkAgy(box.AgyBinary, TokenPath); err != nil {
 			return err
 		}
@@ -47,7 +51,7 @@ func Run(ctx context.Context, adapter string) error {
 	if err != nil {
 		return err
 	}
-	return supervise(ctx, control, binary, adapter == "smoke")
+	return supervise(ctx, control, binary, adapter)
 }
 
 func checkAgy(binary, token string) error {
@@ -83,6 +87,7 @@ type manager struct {
 	ctx     context.Context
 	binary  string
 	smoke   bool
+	proxy   string
 	slots   chan struct{}
 	mu      sync.Mutex
 	workers map[string]*worker // nil is a tombstone; the key can never start again
@@ -101,7 +106,7 @@ type worker struct {
 // The manager owns conversation lifetimes. Disconnecting a link does not tear
 // down the worker or any operation it has already sent. A dead generation stays
 // retired for the rest of this activation; it must never silently start over.
-func supervise(ctx context.Context, socket, binary string, smoke bool) error {
+func supervise(ctx context.Context, socket, binary, adapter string) (result error) {
 	listener, err := net.Listen("unix", socket)
 	if err != nil {
 		return err
@@ -111,8 +116,21 @@ func supervise(ctx context.Context, socket, binary string, smoke bool) error {
 	stop := context.AfterFunc(ctx, func() { listener.Close() })
 	defer stop()
 	boot := rand.Text()
-	m := manager{ctx: ctx, binary: binary, smoke: smoke, slots: make(chan struct{}, 16), workers: make(map[string]*worker)}
+	m := manager{ctx: ctx, binary: binary, smoke: adapter == "smoke", slots: make(chan struct{}, 16), workers: make(map[string]*worker)}
 	var group sync.WaitGroup
+	var relayErr error
+	if adapter == "agy" {
+		local, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			cancel()
+			return err
+		}
+		m.proxy = local.Addr().String()
+		group.Go(func() {
+			relayErr = relay(ctx, local, filepath.Join(EgressDir, EgressSocket))
+			cancel()
+		})
+	}
 	group.Go(func() {
 		tick := time.NewTicker(time.Hour)
 		defer tick.Stop()
@@ -128,6 +146,9 @@ func supervise(ctx context.Context, socket, binary string, smoke bool) error {
 	defer func() {
 		cancel()
 		group.Wait()
+		if result == nil {
+			result = relayErr
+		}
 		for _, w := range m.workers {
 			if w != nil {
 				<-w.done
@@ -317,6 +338,9 @@ func (m *manager) startWorker(home string) (*worker, error) {
 	cmd.ExtraFiles = []*os.File{file}
 	cmd.Dir = cwd
 	cmd.Env = []string{"HOME=" + home, "TMPDIR=" + home, "PI_CODING_AGENT_DIR=" + filepath.Join(home, "pi"), "PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8"}
+	if m.proxy != "" {
+		cmd.Env = append(cmd.Env, "DYNA_PROVIDER_AGY_PROXY="+m.proxy)
+	}
 	if resume {
 		cmd.Env = append(cmd.Env, "DYNA_RESUME=1")
 	}

@@ -173,12 +173,10 @@ func start(t *testing.T, dial Dial, bound limits) func() net.Conn {
 const connect443 = "CONNECT github.com:443 HTTP/1.1\r\nHost: github.com:443\r\n\r\n"
 
 func TestOneJobPastItsTunnelsCostsOnlyThatJob(t *testing.T) {
-	hold := make(chan struct{})
-	t.Cleanup(func() { close(hold) })
 	dialing := make(chan struct{}, 4)
-	jobs := startJobs(t, 2, func(context.Context, string, string) (net.Conn, error) {
+	jobs := startJobs(t, 2, func(ctx context.Context, _, _ string) (net.Conn, error) {
 		dialing <- struct{}{}
-		<-hold
+		<-ctx.Done()
 		return nil, io.ErrClosedPipe
 	}, limits{tunnels: 2, closeWait: time.Minute, rate: 1 << 30})
 	for range 2 {

@@ -1,0 +1,134 @@
+package providerhost
+
+import (
+	"context"
+	"errors"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/resident-labs/dyna/box/egress"
+	"github.com/resident-labs/dyna/box/provider"
+	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/contract/private"
+)
+
+func egressDir(a private.Activation) (string, error) {
+	root := os.Getenv("XDG_RUNTIME_DIR")
+	if !filepath.IsAbs(root) || strings.Contains(root, ":") {
+		return "", errors.New("invalid provider runtime directory")
+	}
+	dir := filepath.Join(root, "dyna-egress-"+identity(a)[:32])
+	if len(filepath.Join(dir, provider.EgressSocket)) >= 108 {
+		return "", errors.New("provider socket path too long")
+	}
+	return dir, nil
+}
+
+// Only a crashed engine leaves a socket behind. Don't displace another live
+// listener or replace the directory already mounted in the runtime.
+func listenEgress(dir string) (net.Listener, error) {
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() || info.Mode().Perm() != 0700 {
+		return nil, errors.New("missing private provider socket directory")
+	}
+	path := filepath.Join(dir, provider.EgressSocket)
+	info, err = os.Lstat(path)
+	if err == nil && info.Mode()&os.ModeSocket != 0 {
+		conn, err := net.DialTimeout("unix", path, time.Second)
+		if err == nil {
+			conn.Close()
+			return nil, errors.New("provider egress already served")
+		}
+		if !errors.Is(err, syscall.ECONNREFUSED) {
+			return nil, err
+		}
+		if err := os.Remove(path); err != nil {
+			return nil, err
+		}
+	}
+	return net.Listen("unix", path)
+}
+
+// Links share one exit for the only active agy activation. It has no session
+// identity and carries no engine requests, model proxy or credentials.
+type exit struct {
+	activation private.Activation
+	links      int
+	cancel     context.CancelFunc
+	done       chan struct{}
+}
+
+func (s *Supervisor) acquireEgress(a private.Activation, public egress.Dial) (func(), error) {
+	s.egressMu.Lock()
+	defer s.egressMu.Unlock()
+	if s.ActivationServes == nil {
+		return nil, errors.New("provider egress has no activation gate")
+	}
+	current := s.exit
+	if current == nil {
+		dir, err := egressDir(a)
+		if err != nil {
+			return nil, err
+		}
+		listener, err := listenEgress(dir)
+		if err != nil {
+			return nil, err
+		}
+		dial := func(ctx context.Context, network, address string) (net.Conn, error) {
+			// Serve already enforces CONNECT on port 443.
+			host, port, _ := net.SplitHostPort(address)
+			host, ok := contract.AgyExitHost(host)
+			if !ok {
+				return nil, egress.ErrRefused
+			}
+			if serves, err := s.ActivationServes(ctx, a); err != nil || !serves {
+				return nil, egress.ErrRefused
+			}
+			// Resolve the exact allowlisted name without trying a DNS search suffix.
+			return public(ctx, network, net.JoinHostPort(host+".", port))
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		current = &exit{activation: a, cancel: cancel, done: make(chan struct{})}
+		s.exit = current
+		go func() {
+			defer close(current.done)
+			_ = egress.Serve(ctx, []net.Listener{listener}, dial)
+		}()
+	} else if current.activation != a {
+		return nil, ErrRuntimeLost
+	}
+	select {
+	case <-current.done:
+		return nil, ErrRuntimeLost
+	default:
+	}
+	current.links++
+	return func() {
+		s.egressMu.Lock()
+		defer s.egressMu.Unlock()
+		current.links--
+		if current.links == 0 && s.exit == current {
+			s.stopEgress()
+		}
+	}, nil
+}
+
+// Revoke joins all live tunnels after an activation is held or drained. The
+// durable gate denies future CONNECTs, even from a racing worker attachment.
+func (s *Supervisor) Revoke(a private.Activation) {
+	s.egressMu.Lock()
+	defer s.egressMu.Unlock()
+	if s.exit != nil && s.exit.activation == a {
+		s.stopEgress()
+	}
+}
+
+func (s *Supervisor) stopEgress() {
+	s.exit.cancel()
+	<-s.exit.done
+	s.exit = nil
+}
