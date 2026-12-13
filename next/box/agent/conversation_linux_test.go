@@ -217,7 +217,10 @@ func testConversation(t *testing.T, adapter contract.Harness) {
 			if r.Header.Get(contract.TurnHeader) == "" {
 				t.Error("unscoped context fetch")
 			}
-			json.NewEncoder(w).Encode([]contract.ContextSection{{Key: "project_context", Text: "right compute instructions"}, {Key: "cwd", Text: hello.Workdir}})
+			json.NewEncoder(w).Encode(contract.ComputeContextResponse{Sections: []contract.ContextSection{
+				{Key: contract.ContextProject, Text: "right compute instructions"},
+				{Key: contract.ContextCwd, Text: hello.Workdir},
+			}})
 		case "/v1/tool.call":
 			var req contract.ToolRequest
 			decode(&req)
