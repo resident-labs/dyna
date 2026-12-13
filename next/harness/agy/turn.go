@@ -112,9 +112,9 @@ func (h *Harness) Start(ctx context.Context, id contract.TurnID, inputs []contra
 	if broken {
 		// The saved conversation fails every prompt (T3 Outcome:53-55, 231-241): T3 starts a fresh session, and so does this, from a
 		// handoff still owed or the recovery notice.
-		carried, gen, local := h.replacementHandoff()
+		carried, gen := h.replacementHandoff()
 		h.notice("agy's saved conversation can no longer be sent to the model; a new one is opened, and the transcript keeps the earlier one")
-		if err := h.freshConversation(ctx, carried, gen, local); err != nil {
+		if err := h.freshConversation(ctx, carried, gen); err != nil {
 			return contract.TurnEnded{Turn: id}, err
 		}
 	}

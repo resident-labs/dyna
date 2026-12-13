@@ -62,7 +62,7 @@ type Config struct {
 	// stored session resumes. It is kept in agy-session.json until agy has accepted the prompt, so a restart delivers it too.
 	Handoff string
 	// HandoffGen names this handoff. The same generation seen again is the session already opened for it, not a second one; a new generation
-	// starts a fresh session with the new history. It defaults to a hash of Handoff.
+	// starts a fresh session with the new history. It is the engine's, and empty with no Handoff.
 	HandoffGen string
 }
 
@@ -86,34 +86,29 @@ type Harness struct {
 	nonce   int64
 	entries int64
 
-	mu          sync.Mutex
-	handoff     string   // the handoff the next prompt carries, until agy has accepted a prompt that did
-	gen         string   // the generation of the handoff, pending or delivered, that the session was opened for
-	cleared     []string // the session files /clear left behind (sessionMeta.Cleared)
-	hstatus     string   // the handoff's status (handoffstate.go)
-	fbText      string   // the fallback record: a history built from the mirrors (sessionMeta.Fallback)
-	fbStatus    string
-	carryKind   string // which record the prompt in flight carries: "engine" or "fallback"
-	suppliedGen string
-	supplied    string // Config.Handoff, kept for a resume that fails, until a prompt carried a handoff
-	p           *process
-	sessionID   string
-	turn        *turn
-	held        []contract.TurnInput // follow-ups waiting for the prompt response
-	sections    []contract.ContextSection
-	told        told            // what the process was told; it starts empty with each process (T3 adapter.ts promptInstructionStates)
-	broken      bool            // agy's saved conversation fails every prompt (INVALID_THINKING_SIGNATURE); the next Start opens a new one
-	detached    bool            // a turn ended with agy still running a tool call or a reply: Abort then cancels it (quirk 3)
-	restart     bool            // a prompt ended in a failure found in the session log: the next use starts a new process (T3 runtimeRestartRequired)
-	quarantine  bool            // Stop was sent with no turn running: what agy does on its own is dropped until the next turn or process (T3 stoppedRunQuarantine, adapter.ts:9484, cleared 8902, 10627)
-	blocked     bool            // the last turn ended in a limit or an account refusal: Compact sends no prompt (root ruling 5)
-	idle        *turn           // what agy did with no turn running, until it is written to the mirror
-	compacted   map[string]bool // compactions already seen, by id
-	modelText   string
-	context     int64 // input and cached tokens of the last prompt
-	used        int64 // agy's usage_update
-	commands    map[string]bool
-	closed      bool
+	mu         sync.Mutex
+	handoff    string   // the handoff the next prompt carries, until agy has accepted a prompt that did
+	gen        string   // the generation of the handoff, pending or delivered, that the session was opened for
+	cleared    []string // the session files /clear left behind (sessionMeta.Cleared)
+	hstatus    string   // the handoff's status (handoffstate.go)
+	p          *process
+	sessionID  string
+	turn       *turn
+	held       []contract.TurnInput // follow-ups waiting for the prompt response
+	sections   []contract.ContextSection
+	told       told            // what the process was told; it starts empty with each process (T3 adapter.ts promptInstructionStates)
+	broken     bool            // agy's saved conversation fails every prompt (INVALID_THINKING_SIGNATURE); the next Start opens a new one
+	detached   bool            // a turn ended with agy still running a tool call or a reply: Abort then cancels it (quirk 3)
+	restart    bool            // a prompt ended in a failure found in the session log: the next use starts a new process (T3 runtimeRestartRequired)
+	quarantine bool            // Stop was sent with no turn running: what agy does on its own is dropped until the next turn or process (T3 stoppedRunQuarantine, adapter.ts:9484, cleared 8902, 10627)
+	blocked    bool            // the last turn ended in a limit or an account refusal: Compact sends no prompt (root ruling 5)
+	idle       *turn           // what agy did with no turn running, until it is written to the mirror
+	compacted  map[string]bool // compactions already seen, by id
+	modelText  string
+	context    int64 // input and cached tokens of the last prompt
+	used       int64 // agy's usage_update
+	commands   map[string]bool
+	closed     bool
 
 	delivered deliveries
 }
@@ -212,18 +207,16 @@ func Prepare(c Config) (*Harness, error) {
 	mirror := filepath.Join(c.SessionDir, meta.Mirror)
 	h := &Harness{cfg: c, done: make(chan struct{}), modelText: c.ModelInstructions, nonce: time.Now().UnixNano(),
 		promptInactivity: defaultPromptInactivity, holdMax: defaultHoldMax, watchEvery: defaultWatchEvery}
-	delivered := meta.Status == handoffSending && handoffDelivered(mirror, meta.Gen, "engine")
+	delivered := meta.Status == handoffSending && handoffDelivered(mirror, meta.Gen)
 	if !c.LegacyBox && meta.Status == handoffSending && !delivered {
 		return nil, ErrStateLost
 	}
-	plan := planOpen(c, meta, delivered, meta.FallbackStatus == handoffSending && handoffDelivered(mirror, "", "fallback"))
+	plan := planOpen(c, meta, delivered)
 	if plan.notice != "" {
 		h.notice(plan.notice)
 	}
 	h.handoff, h.gen, h.hstatus = plan.text, plan.gen, plan.status
 	h.cleared = meta.Cleared
-	h.fbText, h.fbStatus = plan.fbText, plan.fbStatus
-	h.supplied, h.suppliedGen = plan.supplied, plan.suppliedGen
 	fresh := plan.fresh
 	if !fresh {
 		h.sessionID, h.mirror = meta.SessionID, filepath.Join(c.SessionDir, meta.Mirror)
@@ -532,30 +525,24 @@ var errResumeRejected = errors.New("agy could not resume its conversation")
 // resumeFailed starts a fresh session in place of the one agy cannot resume. It starts from a handoff still owed, else from the
 // recovery notice: the earlier conversation is in the transcript, not replayed.
 func (h *Harness) resumeFailed(ctx context.Context, p *process) error {
-	carried, gen, local := h.replacementHandoff()
+	carried, gen := h.replacementHandoff()
 	h.notice("agy's saved conversation could not be resumed; a new one is opened, and the transcript keeps the earlier one")
-	return h.newSession(ctx, p, carried, gen, local)
+	return h.newSession(ctx, p, carried, gen)
 }
 
-// replacementHandoff is what a replacement session starts from: a handoff still waiting to be delivered, else the recovery notice, as a
-// record of its own.
-func (h *Harness) replacementHandoff() (text, gen string, local bool) {
+// replacementHandoff is what a session that replaces one agy cannot go on with starts from, in the same generation: the handoff the
+// generation still owes, else the recovery notice. After a /clear it is nothing: the conversation being replaced began empty, and the
+// transcript the notice points to may still show what the clear left behind.
+func (h *Harness) replacementHandoff() (text, gen string) {
 	h.mu.Lock()
-	pending, supplied := h.handoff, h.supplied
-	gen, suppliedGen := h.gen, h.suppliedGen
-	fb := h.fbText
-	h.mu.Unlock()
-	if pending != "" {
-		return pending, gen, false
+	defer h.mu.Unlock()
+	switch {
+	case h.handoff != "":
+		return h.handoff, h.gen
+	case h.hstatus == handoffCleared:
+		return "", h.gen
 	}
-	if supplied != "" {
-		return supplied, suppliedGen, false
-	}
-	// A notice given here is a record of its own: the engine's generation and what became of its handoff stay as they were.
-	if fb != "" {
-		return fb, "", true
-	}
-	return handoff.Recovery, "", true
+	return handoff.Recovery, h.gen
 }
 
 // authenticate signs in with oauth-personal, the only method Dyna uses. An agent with no sign-in is ASUP:167-177.
@@ -753,7 +740,7 @@ func (h *Harness) CanPark() bool {
 	if h.closed || h.broken || h.restart || h.p == nil || !h.p.resume || h.gen == "" || h.sessionID == "" {
 		return false
 	}
-	if h.turn != nil || len(h.held) != 0 || h.detached || h.hstatus == handoffSending || h.fbStatus == handoffSending {
+	if h.turn != nil || len(h.held) != 0 || h.detached || h.hstatus == handoffSending {
 		return false
 	}
 	if t := h.idle; t != nil && (t.holding() || t.openCalls != 0 || len(t.blocks) != 0 || t.err != nil) {
