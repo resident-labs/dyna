@@ -19,16 +19,14 @@ export function workflowLink(room: string, { source, via }: Pick<PostCreated, "s
 export const live = (run: Pick<Workflow2Run, "state">): boolean => run.state === "running" || run.state === "idle";
 export const nodeCount = (run: Pick<Workflow2Run, "queued" | "running" | "done" | "failed">): number => run.queued + run.running + run.done + run.failed;
 
-const DAY = 24 * 60 * 60 * 1000;
-
-// The strip's runs. A session's page: that session's runs. The room's feed: every live run in the room, and root's ended ones
-// too. Live runs lead, newest first, then ended ones, the latest to end first. Runs that ended over a day ago go behind "more".
-export function stripRuns(runs: Iterable<Workflow2Run>, scope: { session: string } | { root: (session: string) => boolean }, now: number): { recent: Workflow2Run[]; older: Workflow2Run[] } {
-  const own = [...runs].filter(run => "session" in scope ? run.session === scope.session : live(run) || scope.root(run.session));
+// The feed covers the room. A DM covers one session, including its older runs fetched on demand.
+// Quiet inboxes follow running work even if the listener started more recently.
+export function stripRuns(runs: Iterable<Workflow2Run>, session?: string) {
+  const own = [...runs].filter(run => !session || run.session === session);
   const at = (run: Workflow2Run) => Date.parse(run.ended ?? run.started);
-  const running = own.filter(live).sort((a, b) => Date.parse(b.started) - Date.parse(a.started));
-  const ended = own.filter(run => !live(run)).sort((a, b) => at(b) - at(a));
-  return { recent: [...running, ...ended.filter(run => now - at(run) < DAY)], older: ended.filter(run => now - at(run) >= DAY) };
+  const active = own.filter(live).sort((a, b) => Number(a.state === "idle") - Number(b.state === "idle") || Date.parse(b.started) - Date.parse(a.started));
+  const finished = own.filter(run => !live(run)).sort((a, b) => at(b) - at(a));
+  return { active, finished };
 }
 
 // A chip's progress: settled of all nodes while a one-shot run works, what waits in a persistent run's inbox, and what failed

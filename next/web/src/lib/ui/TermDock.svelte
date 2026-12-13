@@ -1,8 +1,6 @@
 <script lang="ts">
-  import { tick, type Snippet } from "svelte";
-  import { call } from "../client.ts";
-  import type { HostSummary } from "../contract.gen.ts";
-  import { diskLow, hostLabel, machines } from "../hosts.ts";
+  import { tick } from "svelte";
+  import TerminalTool from "./TerminalTool.svelte";
   import type { TerminalTarget } from "../terminal.ts";
   import FloatWindow from "./FloatWindow.svelte";
   import Icon from "./Icon.svelte";
@@ -13,37 +11,25 @@
   import { failed, jobTitle } from "../jobs.ts";
   import { ShellWatches, type ShellJob } from "../shell.ts";
   import { wholeTabs } from "../strip.ts";
-  // The owner's terminals: a 34 px strip under the composer, always there in a room, with "+ Terminal" and one tab per
-  // open shell or job output (dock design C). A tab opens its pane above the strip, which never moves; docked, the pane
-  // sits above the strip, and floating, it is a window over the app with the strip's place held. The dock is app-wide:
-  // hosts are not room objects, so tabs stay across rooms and on Home. A tab lives while the page is open (no reattach
-  // in M2); x closes its socket, and the engine ends the shell. "+ Terminal" lists the room's sessions whose box is
-  // ready, then the hosts. A job the header's Jobs tool opens is a tab too, named by its title, with the failed dot
-  // when it failed; each job tab's session is watched while the page is visible. Only whole tabs show, the rest behind
-  // "N more". On a phone the strip is 40 px with tabs that scroll sideways, and a tab opens full screen with Back and
-  // Close, and for a shell the key row (v1's Esc, Tab, Ctrl and arrows). runs, when given, leads the strip: the conversation's
-  // workflow runs (RunStrip), left of "+ Terminal".
+  // Tabs are app-wide, including Home. The conversation's work bar stays docked independently.
   type Session = { id: string; name: string; root: boolean };
-  let { sessions, terminal, phone, strip, runs, element = $bindable(), onempty }: { sessions: Session[]; terminal: boolean; phone: boolean; strip: boolean; runs?: Snippet; element?: HTMLElement; onempty: () => void } = $props();
+  let { homePicker, phone, element = $bindable(), onempty }: { homePicker: boolean; phone: boolean; element?: HTMLElement; onempty: () => void } = $props();
   type Tab = { key: number; label: string; root: boolean; input?: boolean; exited?: { code?: number } } & ({ target: TerminalTarget } | { session: Session; job: string });
   type Pane = { focus(): void; key?: TermPane["key"] };
   let tabs: Tab[] = $state([]);
   let active = $state(0);
   let next = 1;
-  let picking = $state(false);
   let rest = $state(false);
-  let hosts: HostSummary[] = $state([]);
   let floating = $state(false);
   // A floating window rolled up to its title bar, where it stays.
   let rolled = $state(false);
-  let rect = $state({ x: window.innerWidth - 744, y: window.innerHeight - 464, w: 720, h: 440 });
+  let rect = $state({ x: window.innerWidth - 744, y: window.innerHeight - 500, w: 720, h: 440 });
   // The docked height, kept for the page view. Maximized, the dock takes the most height fit allows; with no tab active, only its strip shows.
   let height = $state(280);
   let maximized = $state(false);
   let full = $state(false);
   let ctrl = $state(false);
   let menu: HTMLElement | undefined = $state();
-  let plus: HTMLButtonElement | undefined = $state();
   const panes: Record<number, Pane | undefined> = $state({});
   let visible = $state(document.visibilityState === "visible");
   const watches = new ShellWatches();
@@ -59,21 +45,6 @@
     void show(tabs[tabs.length - 1].key);
   }
 
-  // Opens the "+ Terminal" menu, or the terminal itself when there is only one to choose. The machine running the
-  // engine counts once, as on Home.
-  async function pick() {
-    rest = false;
-    hosts = await call("host.list", {}).then(list => machines(list.hosts ?? []), () => []);
-    if (sessions.length + hosts.length === 1) {
-      if (hosts[0]) open2({ host: hosts[0].name }, hostLabel(hosts[0].name));
-      else open2({ box: sessions[0].id }, sessions[0].name, sessions[0].root);
-      return;
-    }
-    picking = true;
-    await tick();
-    // With no item (no ready session, no hosts), the menu itself takes the keys.
-    (menu?.querySelector<HTMLElement>("[role=menuitem]") ?? menu)?.focus();
-  }
   // Showing a tab opens its pane (on a phone, full screen) and moves focus into its pane.
   async function show(key: number) {
     active = key;
@@ -84,15 +55,14 @@
     panes[key]?.focus();
   }
   const liveShell = (id: string) => tabs.find(tab => "target" in tab && "box" in tab.target && tab.target.box === id && !tab.exited);
-  // Whether the session has a shell open, for the DM header's pressed Terminal button.
+  // Whether the session has a shell open, for the DM's pressed Terminal button.
   export const hasShell = (id: string) => liveShell(id) !== undefined;
-  // The DM header's Terminal button: it shows the session's shell, or opens one. The "+" menu always opens a new one.
+  // The DM's Terminal button: it shows the session's shell, or opens one. The picker always opens a new one.
   export function shell(id: string, name: string, root: boolean) {
     const tab = liveShell(id);
-    if (tab) void show(tab.key); else open2({ box: id }, name, root);
+    if (tab) void show(tab.key); else newShell({ box: id }, name, root);
   }
-  function open2(target: TerminalTarget, label: string, root = false) {
-    picking = false;
+  export function newShell(target: TerminalTarget, label: string, root = false) {
     tabs.push({ key: next++, target, label, root });
     void show(tabs[tabs.length - 1].key);
   }
@@ -110,19 +80,19 @@
     if (!active) full = false;
     if (!tabs.length) { floating = false; rolled = false; }
     await tick();
-    if (!active) { if (picking) plus?.focus(); else onempty(); }
+    if (!active) onempty();
     else await show(active);
   }
-  // Up and Down move in the menu, Escape closes it and returns to "+".
+  // Up and Down move in the menu, Escape returns to the overflow button.
   function walk(event: KeyboardEvent) {
     const items = Array.from(menu?.querySelectorAll<HTMLElement>("[role=menuitem]") ?? []);
     const at = items.findIndex(item => item === document.activeElement);
     const to = { ArrowDown: at + 1, ArrowUp: at - 1 }[event.key];
     if (to !== undefined) { event.preventDefault(); items[(to + items.length) % items.length]?.focus(); }
-    if (event.key === "Escape") { event.stopPropagation(); picking = false; rest = false; (menu?.closest(".menu")?.querySelector("button"))?.focus(); }
+    if (event.key === "Escape") { event.stopPropagation(); rest = false; (menu?.closest(".menu")?.querySelector("button"))?.focus(); }
   }
-  // Dragging the top edge sets the docked height, between 120 px and the main column minus 200 px.
-  const fit = (value: number) => Math.max(120, Math.min(value, (element?.parentElement?.clientHeight ?? 600) - 200));
+  // Dragging the top edge sets the docked height, between 120 px and the main column minus 240 px.
+  const fit = (value: number) => Math.max(120, Math.min(value, (element?.parentElement?.clientHeight ?? 600) - 240));
   function drag(event: PointerEvent) {
     const start = height, y = event.clientY;
     event.preventDefault();
@@ -138,7 +108,7 @@
   // Where the active shell runs. The engine gives no shell folder, so a box shows its session's name.
   let shown = $derived(tabs.find(tab => tab.key === active));
   let where = $derived(shown && "target" in shown ? "box" in shown.target ? `${shown.label} box` : shown.label : undefined);
-  $effect(() => { if (!phone) full = false; });
+  $effect(() => { if (!phone) full = false; else { floating = false; rolled = false; } });
   let open = $derived(active !== 0 && (phone ? full : true));
   // The strip measures its tabs, hidden ones too, and shows the whole tabs that fit; a phone's strip scrolls instead.
   let rail: HTMLElement | undefined = $state();
@@ -151,7 +121,7 @@
   let hidden = $derived(tabs.filter((_, index) => !shownTabs.includes(index)));
 </script>
 
-<svelte:window onresize={() => { viewport = window.innerHeight; }} onpointerdown={event => { if (!(event.target instanceof Element && event.target.closest(".menu"))) { picking = false; rest = false; } }} />
+<svelte:window onresize={() => { viewport = window.innerHeight; }} onpointerdown={event => { if (!(event.target instanceof Element && event.target.closest(".menu"))) { rest = false; } }} />
 <svelte:document onvisibilitychange={() => { visible = document.visibilityState === "visible"; }} />
 
 {#snippet tabList(list: Tab[])}{#each list as tab (tab.key)}{@const job = jobOf(tab)}{@const off = !shownTabs.includes(tabs.indexOf(tab))}<span class="tab" class:active={tab.key === active} class:off>
@@ -160,8 +130,7 @@
     {#if tab.exited}<span class="muted">exited{tab.exited.code === undefined ? "" : ` ${tab.exited.code}`}</span>{/if}</button>
   <button type="button" class="x" aria-label={`Close ${tab.label}`} title="Close" onclick={() => void close(tab.key)}><Icon name="close" size={12} /></button></span>{/each}{/snippet}
 
-{#if strip || tabs.length}
-{#if floating}<div class="holder"></div>{/if}
+{#if tabs.length}
 <FloatWindow label="Terminals" kind={`terminals${open ? " open" : ""}${phone ? " phone" : ""}`} docked={!floating && !full} {full} {rolled} bind:rect bind:element>
   {#snippet header()}
     {#if full && shown}
@@ -170,21 +139,10 @@
       <strong class="full-title">{shown.label}{"target" in shown ? " shell" : ""}</strong>
       <button type="button" aria-label={`Close ${shown.label}`} title="Close" onclick={() => void close(shown!.key)}><Icon name="close" /></button>
     {:else}
-    {#if runs}{@render runs()}<span class="rule"></span>{/if}
-    <span class="menu">
-      {#if terminal}<button type="button" class="add" bind:this={plus} aria-label="New terminal" title="New terminal" aria-haspopup="menu" aria-expanded={picking}
-        onclick={() => { if (picking) picking = false; else void pick(); }}><Icon name="plus" size={14} />Terminal</button>{/if}
-      {#if picking}<div class="list" role="menu" tabindex="-1" bind:this={menu} onkeydown={walk}>
-        {#if sessions.length}<p class="label">Sessions</p>{/if}
-        {#each sessions as session (session.id)}<button type="button" role="menuitem" tabindex="-1" onclick={() => open2({ box: session.id }, session.name, session.root)}>{session.name}</button>{/each}
-        {#if hosts.length}<p class="label">Hosts</p>{/if}
-        {#each hosts as host (host.name)}<button type="button" role="menuitem" tabindex="-1" onclick={() => open2({ host: host.name }, hostLabel(host.name))}>{hostLabel(host.name)}{#if diskLow(host)}<StatusPill tone="warning" label="Disk low" />{/if}</button>{/each}
-      </div>{/if}
-    </span>
-    {#if tabs.length}<span class="rule"></span>{/if}
+    {#if homePicker}<TerminalTool sessions={[]} onnew={newShell} home />{/if}
     <div class="tabs" role="tablist" aria-label="Terminals" bind:this={rail}>{@render tabList(tabs)}</div>
     {#if hidden.length}<span class="menu">
-      <button type="button" class="add" aria-haspopup="menu" aria-expanded={rest} onclick={async () => { rest = !rest; picking = false; await tick(); menu?.querySelector<HTMLElement>("[role=menuitem]")?.focus(); }}>{hidden.length} more<Icon name="chevron" size={12} /></button>
+      <button type="button" class="add" aria-haspopup="menu" aria-expanded={rest} onclick={async () => { rest = !rest; await tick(); menu?.querySelector<HTMLElement>("[role=menuitem]")?.focus(); }}>{hidden.length} more<Icon name="chevron" size={12} /></button>
       {#if rest}<div class="list" role="menu" tabindex="-1" bind:this={menu} onkeydown={walk}>
         {#each hidden as tab (tab.key)}<button type="button" role="menuitem" tabindex="-1" onclick={() => void show(tab.key)}>{tab.label}{"target" in tab ? " shell" : ""}</button>{/each}
       </div>{/if}
@@ -230,8 +188,6 @@
   :global(.terminals.open:not(.floating) > header) { border-top: 1px solid var(--line); }
   :global(.terminals.phone:not(.floating) > header) { height: 40px; }
   :global(.terminals.floating > header) { padding-left: 6px; }
-  /* A floating window leaves its strip's place, so the feed does not move. */
-  .holder { flex: none; height: 34px; border-top: 1px solid var(--line); }
   .tabs { position: relative; flex: 0 1 auto; display: flex; align-items: center; gap: 2px; min-width: 0; overflow: hidden; }
   :global(.terminals.phone) .tabs { flex: 1; overflow-x: auto; scrollbar-width: none; }
   .tab { display: flex; align-items: center; flex: none; height: 26px; border-radius: 6px; }
@@ -246,7 +202,6 @@
   /* A tab's name truncates at 220 px. */
   .label { max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
   .x { width: 20px; height: 20px; margin-right: 3px; }
-  .rule { flex: none; width: 1px; height: 16px; margin: 0 4px; background: var(--line); }
   .space { flex: 1; }
   .where { flex: 0 1 auto; min-width: 0; overflow: hidden; color: var(--muted); font-size: 12.5px; font-weight: 400; white-space: nowrap; text-overflow: ellipsis; }
   @media (max-width: 640px) { .where { display: none; } }
@@ -260,7 +215,6 @@
   .list { position: absolute; left: 0; bottom: calc(100% + 4px); z-index: 4; min-width: 200px; padding: 4px; display: grid;
     background: var(--raised); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 20px var(--shadow-md); }
   :global(.floating) .list { bottom: auto; top: calc(100% + 4px); }
-  .list .label { margin: 6px 8px 2px; }
   .list [role="menuitem"] { width: auto; height: auto; justify-content: space-between; gap: 12px; display: flex; padding: 6px 8px; color: var(--text); font-size: 14px; }
   .list [role="menuitem"]:focus { background: var(--hover); outline: none; }
   .full-title { flex: 1; min-width: 0; overflow: hidden; color: var(--text); font-size: 15px; text-overflow: ellipsis; white-space: nowrap; }

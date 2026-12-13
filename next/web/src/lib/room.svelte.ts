@@ -102,7 +102,7 @@ export class RoomStore {
   readonly questions = new SvelteMap<string, Question>();
   // Tracked PRs by prKey: pr.list once, then github.pr.changed. A room opens without them if that read fails.
   readonly prs = new SvelteMap<string, PrSummary>();
-  // Workflow runs by run ID: workflow.list once, then workflow.changed. They live in their owner's box, so no session stands
+  // Workflow runs by run ID: room and scoped history reads, plus workflow.changed. They live in their owner's box, so no session stands
   // for them. An open graph takes its run's node and item rows; with none, it has lost track and reads again.
   readonly runs = new SvelteMap<string, Workflow2Run>();
   // An item names its inbox, and a waiting one no run yet, so a graph takes the items of its run's name.
@@ -294,11 +294,29 @@ export class RoomStore {
     for (const question of asked.questions ?? []) this.questions.set(question.id, question);
   }
 
-  // A failed list leaves the strip empty until the stream reconnects; the runs' own events still add them.
-  private async readRuns(): Promise<void> {
-    const list = await call("workflow.list", { room: this.room }).catch(() => undefined);
-    if (!list || this.closed) return;
-    for (const run of list.runs ?? []) this.noteRun(run);
+  private runRead = 0;
+  private runStatus: "loading" | "ready" | "failed" = "loading";
+  get runLoad() { this.subscribe(); return this.runStatus; }
+
+  // workflow.list is capped and live-first. History asks again with the DM's session, then uses the
+  // same map as the room and graphs so a completion or a continuation moves between the two lists.
+  async readRuns(session?: string): Promise<boolean> {
+    const read = session ? undefined : ++this.runRead;
+    if (!session && this.runStatus === "failed") { this.runStatus = "loading"; this.changed(); }
+    const before = new Map(this.runs);
+    const list = await call("workflow.list", { room: this.room, session }).catch(() => undefined);
+    if (this.closed) return false;
+    for (const run of list?.runs ?? []) {
+      // A stream update during the read has fresher progress even at the same version.
+      const current = this.runs.get(run.run);
+      if (current !== before.get(run.run) && current?.version === run.version && live(run)) continue;
+      this.noteRun(run);
+    }
+    if (read === this.runRead) {
+      this.runStatus = list ? "ready" : "failed";
+      this.changed();
+    }
+    return !!list;
   }
 
   // A run the list did not hold, such as one opened by its link: the graph's read adds it, so the strip knows it too. A read

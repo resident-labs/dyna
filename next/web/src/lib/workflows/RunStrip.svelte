@@ -1,94 +1,113 @@
 <script lang="ts">
-  import { tick } from "svelte";
   import type { Workflow2Run } from "../contract.gen.ts";
-  import { graphPath, live, progress, runWords, span } from "./workflow.ts";
+  import { formatTime, fullTime } from "../feed.ts";
+  import type { RoomStore } from "../room.svelte.ts";
   import Icon from "../ui/Icon.svelte";
+  import Modal from "../ui/Modal.svelte";
+  import { graphPath, progress, runWords, span, stripRuns } from "./workflow.ts";
 
-  // A conversation's workflow runs as chips in the strip under the composer, left of the terminal tabs. A chip is a link to the
-  // run's graph: its state dot (running pulses, an idle inbox run is hollow, failed is red), name, progress and elapsed time. The
-  // chips that fit show whole; the rest, and runs that ended over a day ago, wait behind "N more". On a phone they scroll sideways.
-  let { room, runs, older, now, phone, onopen }: { room: string; runs: Workflow2Run[]; older: Workflow2Run[]; now: number; phone: boolean; onopen: (event: MouseEvent, run: string) => void } = $props();
-
-  // Chips past the rail's right edge stay laid out (so the rail keeps its natural width and can grow back) but out of sight.
-  let rail: HTMLElement | undefined = $state();
-  let cut = $state(0);
-  function measure() {
-    if (!rail || phone) { cut = 0; return; }
-    const edge = rail.getBoundingClientRect().right + 0.5, chips = Array.from(rail.children) as HTMLElement[];
-    cut = chips.filter(chip => chip.getBoundingClientRect().right > edge).length;
+  let { store, session, onopen }: { store: RoomStore; session?: string; onopen: (event: MouseEvent, run: string) => void } = $props();
+  let runs = $derived(stripRuns(store.runs.values(), session));
+  // Budget a readable name and figure for each link, reserving room for overflow. Never scroll the actions away.
+  let width = $state(0);
+  let roomy = $derived(width >= 400);
+  let budget = $derived(roomy ? 194 : 168);
+  let slots = $derived(Math.max(1, Math.floor((width - (runs.active.length * budget > width ? 48 : 0)) / budget)));
+  let more = $derived(runs.active.length - slots);
+  let now = $state(Date.now());
+  let timing = $derived(runs.active.some(run => run.state === "running"));
+  $effect(() => {
+    if (!timing) return;
+    now = Date.now();
+    const timer = setInterval(() => now = Date.now(), 1000);
+    return () => clearInterval(timer);
+  });
+  let panel = $state<"active" | "history">();
+  let rows = $derived(panel === "history" ? runs.finished : runs.active);
+  let read = $state<Promise<boolean>>();
+  let historyButton: HTMLButtonElement | undefined = $state();
+  let overflow: HTMLButtonElement | undefined = $state();
+  const figure = (run: Workflow2Run) => progress(run) || (run.state === "idle" ? "Listening" : "Running");
+  const owner = (run: Workflow2Run) => store.names.get(run.session) ?? run.session;
+  function open(event: MouseEvent, id: string) {
+    onopen(event, id);
+    if (event.defaultPrevented) panel = undefined;
   }
-  $effect(() => { const el = rail; if (!el) return; const observer = new ResizeObserver(measure); observer.observe(el); return () => observer.disconnect(); });
-  $effect(() => { void runs.map(run => run.run + progress(run) + span(run.started, run.ended, now)).join(); void phone; void tick().then(measure); });
-  let hidden = $derived([...runs.slice(runs.length - cut), ...older]);
-
-  let menu: HTMLElement | undefined = $state();
-  let listing = $state(false);
-  async function toggle() {
-    listing = !listing;
-    await tick();
-    menu?.querySelector<HTMLElement>("[role=menuitem]")?.focus();
-  }
-  function walk(event: KeyboardEvent) {
-    const entries = Array.from(menu?.querySelectorAll<HTMLElement>("[role=menuitem]") ?? []);
-    const at = entries.findIndex(item => item === document.activeElement);
-    const to = { ArrowDown: at + 1, ArrowUp: at - 1 }[event.key];
-    if (to !== undefined) { event.preventDefault(); entries[(to + entries.length) % entries.length]?.focus(); }
-    if (event.key === "Escape") { event.stopPropagation(); listing = false; menu?.parentElement?.querySelector<HTMLElement>("button")?.focus(); }
-  }
-  const label = (run: Workflow2Run) => [run.name, runWords[run.state].word, progress(run), span(run.started, run.ended, now)].filter(Boolean).join(", ");
 </script>
 
-<svelte:window onpointerdown={event => { if (!(event.target instanceof Element && event.target.closest(".runs-more"))) listing = false; }} />
-
-{#snippet dot(run: Workflow2Run)}<span class="dot {run.state}" class:hollow={run.state === "idle"} aria-hidden="true"></span>{/snippet}
-
-<nav class="runs" class:phone aria-label="Workflow runs" bind:this={rail}>
-  {#each runs as run, index (run.run)}
-    <a class="chip" class:off={index >= runs.length - cut} href={graphPath(room, run.run)} aria-label={label(run)} title={run.status || run.description || run.name}
-      tabindex={index >= runs.length - cut ? -1 : undefined} onclick={event => onopen(event, run.run)}>
-      {@render dot(run)}<span class="name">{run.name}</span>
-      {#if progress(run)}<span class="figure">{progress(run)}</span>{/if}
-      <span class="figure">{span(run.started, run.ended, now)}</span>
+<nav class="activity" aria-label="Active workflows" bind:clientWidth={width}>
+  {#each runs.active.slice(0, slots) as run (run.run)}
+    {@const elapsed = run.state === "running" && span(run.started, undefined, now)}
+    <a class="run" class:quiet={run.state === "idle"} href={graphPath(store.room, run.run)} onclick={event => open(event, run.run)}
+      aria-label={[run.name, runWords[run.state].word, progress(run), elapsed, !session && owner(run)].filter(Boolean).join(", ")}
+      title={[run.name, !session && owner(run), run.status || run.description].filter(Boolean).join(" · ")}>
+      <span class="dot" aria-hidden="true"></span><span class="name">{run.name}</span><span class="figure">{figure(run)}</span>
+      {#if elapsed && roomy}<span class="figure">{elapsed}</span>{/if}
     </a>
+  {:else}
+    {#if store.runLoad === "failed"}
+      <button type="button" class="quiet-line retry" onclick={() => void store.readRuns()}>Retry workflows</button>
+    {:else}<span class="quiet-line">{store.runLoad === "loading" ? "Loading workflows…" : "No active workflows"}</span>{/if}
   {/each}
+  {#if more > 0}
+    <button type="button" class="work-action" aria-label={`${more} more active workflows`} title="All active workflows" aria-haspopup="dialog"
+      bind:this={overflow} onclick={() => panel = "active"}>+{more}</button>
+  {/if}
 </nav>
-{#if hidden.length}
-  <span class="runs-more">
-    <button type="button" class="more" aria-haspopup="menu" aria-expanded={listing} onclick={toggle}>{hidden.length} more<Icon name="chevron" size={12} /></button>
-    {#if listing}<div class="list" role="menu" tabindex="-1" bind:this={menu} onkeydown={walk}>
-      {#each hidden as run (run.run)}<a role="menuitem" tabindex="-1" href={graphPath(room, run.run)} onclick={event => { listing = false; onopen(event, run.run); }}>
-        {@render dot(run)}<span class="name">{run.name}</span><span class="figure">{live(run) ? progress(run) : runWords[run.state].word}</span><span class="figure">{span(run.started, run.ended, now)}</span></a>{/each}
-    </div>{/if}
-  </span>
+<button type="button" class="work-action" aria-label="Workflow history" title="Workflow history" aria-haspopup="dialog" bind:this={historyButton}
+  onclick={() => { panel = "history"; read = store.readRuns(session); }}><Icon name="history" /><span class="caption">History</span></button>
+
+{#if panel}
+  <Modal fit title={panel === "history" ? "Workflow history" : "Active workflows"} initial="a" opener={panel === "active" ? overflow : historyButton}
+    onclose={() => { if (panel === "active" && !overflow) historyButton?.focus(); panel = undefined; }}>
+    {#if panel === "history"}
+      {#await read}<p role="status">Loading history…</p>
+      {:then ok}
+        {#if !ok}<p role="status">Couldn’t refresh history. <button type="button" class="retry" onclick={() => read = store.readRuns(session)}>Try again</button></p>
+        {:else if !rows.length}<p>No finished workflows in recent runs.</p>{/if}
+      {/await}
+    {:else if !rows.length}<p>No active workflows.</p>{/if}
+    <div class="entries">
+      {#each rows as run (run.run)}
+        {@const at = run.ended ?? run.started}
+        <a class="entry" href={graphPath(store.room, run.run)} onclick={event => open(event, run.run)}>
+          <span class="details"><strong>{run.name}</strong>
+            <span>{[!session && owner(run), progress(run), run.state !== "idle" && span(run.started, run.ended, now)].filter(Boolean).join(" · ")}</span>
+          </span>
+          <span class="result"><span class={run.state}>{run.state === "idle" ? "Listening" : runWords[run.state].word}</span>
+            <time datetime={at} title={fullTime(at)}>{formatTime(at)}</time></span>
+          <Icon name="forwardChevron" size={14} />
+        </a>
+      {/each}
+    </div>
+  </Modal>
 {/if}
 
 <style>
-  .runs { position: relative; flex: 0 1 auto; display: flex; align-items: center; gap: 2px; min-width: 0; overflow: hidden; }
-  /* A phone's chips scroll sideways; the right edge fades, so a cut-off chip reads as more to scroll to. */
-  .runs.phone { overflow-x: auto; scrollbar-width: none; mask-image: linear-gradient(to right, var(--text) calc(100% - 48px), transparent); }
-  /* A chip is a terminal tab's size: 26 px (32 on a phone), the 6 px radius, the selected wash on hover. */
-  .chip { flex: none; display: flex; align-items: center; gap: 6px; height: 26px; max-width: 280px; padding: 0 8px; border-radius: 6px; color: var(--text);
-    font-size: 12.5px; font-weight: 500; text-decoration: none; white-space: nowrap; }
-  .phone .chip { height: 32px; }
-  @media (hover: none) { .chip, .more { height: auto; min-height: 40px; } }
-  .chip:hover { background: var(--selected); }
-  .chip:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
-  .chip.off { visibility: hidden; }
-  .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-  .figure { flex: none; color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; }
-  /* The state dot: 7 px, the working pulse while it runs (design-taste: only Working animates), hollow while an inbox waits. */
-  .dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); opacity: 0.7; }
-  .dot.running { background: var(--success); opacity: 1; animation: pulse 2s ease-in-out infinite; }
-  .dot.hollow { background: none; box-shadow: inset 0 0 0 1.5px var(--muted); opacity: 1; }
-  .dot.failed { background: var(--danger); opacity: 1; }
-  @keyframes pulse { 50% { opacity: 0.35; } }
-  .runs-more { position: relative; flex: none; }
-  .more { display: flex; align-items: center; gap: 4px; width: auto; height: 26px; padding: 0 8px; color: var(--muted); font-size: 12.5px; font-weight: 500; white-space: nowrap; }
-  .more:hover { color: var(--text); }
-  .list { position: absolute; left: 0; bottom: calc(100% + 4px); z-index: 4; min-width: 260px; max-width: 360px; max-height: 50vh; overflow-y: auto; padding: 4px; display: grid;
-    background: var(--raised); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 20px var(--shadow-md); }
-  .list a { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 6px; color: var(--text); font-size: 13.5px; text-decoration: none; white-space: nowrap; }
-  .list a:hover, .list a:focus { background: var(--hover); outline: none; }
-  .list .figure { font-size: 12.5px; }
-  .list .name { flex: 1; }
+  .activity { flex: 1; min-width: 0; display: flex; align-items: center; gap: 2px; container: activity / inline-size; }
+  .run { display: flex; align-items: center; gap: 6px; padding: 0 8px; min-width: 0; max-width: 240px; height: 28px; border-radius: 6px;
+    color: var(--text); font-size: 13px; font-weight: 500; white-space: nowrap; text-decoration: none; }
+  @media (hover: hover) { .run:hover, .entry:hover { background: var(--selected); } }
+  .entry:focus-visible { background: var(--selected); }
+  .name, .quiet-line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .figure, .quiet-line, .quiet { color: var(--muted); font-size: 12.5px; font-weight: 400; }
+  .figure { flex: none; font-variant-numeric: tabular-nums; }
+  .quiet-line { margin: 0 8px; }
+  .dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--success); }
+  .quiet .dot { background: none; box-shadow: inset 0 0 0 1.5px var(--muted); }
+  @media (prefers-reduced-motion: no-preference) { .run:not(.quiet) .dot { animation: pulse 2s ease-in-out infinite; } }
+  @keyframes pulse { 50% { opacity: .4; } }
+  @media (max-width: 640px), (hover: none) { .run { height: 44px; padding: 0 6px; } }
+  @container activity (max-width: 190px) {
+    .run { display: grid; grid-template-columns: 7px minmax(0, 1fr); gap: 0 5px; align-content: center; padding-right: 0; font-size: 12.5px; line-height: 16px; }
+    .figure { grid-column: 2; overflow: hidden; text-overflow: ellipsis; }
+  }
+  .entries { margin: -6px -8px -8px; }
+  .entry { display: flex; align-items: center; gap: 10px; padding: 7px 8px; border-radius: 8px; color: var(--muted); text-decoration: none; font-size: 13px; }
+  .details { flex: 1; min-width: 0; }
+  strong { display: block; color: var(--text); font-size: 14px; font-weight: 500; }
+  .result { display: grid; text-align: right; font-variant-numeric: tabular-nums; }
+  .failed { color: var(--danger); }
+  .running { color: var(--success); }
+  p { margin: 6px 0 12px; color: var(--muted); }
 </style>

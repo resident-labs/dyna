@@ -47,10 +47,11 @@
   import ComputerView from "./lib/ui/ComputerView.svelte";
   import JobsTool from "./lib/ui/JobsTool.svelte";
   import HeaderActions from "./lib/ui/HeaderActions.svelte";
+  import TerminalTool from "./lib/ui/TerminalTool.svelte";
   import TermDock from "./lib/ui/TermDock.svelte";
   import RunStrip from "./lib/workflows/RunStrip.svelte";
   import RunGraph from "./lib/workflows/RunGraph.svelte";
-  import { graphPath, graphRoute, live, stripRuns } from "./lib/workflows/workflow.ts";
+  import { graphPath, graphRoute } from "./lib/workflows/workflow.ts";
   import Home from "./lib/ui/Home.svelte";
   import Palette from "./lib/ui/Palette.svelte";
   import ConfirmHost from "./lib/ui/ConfirmHost.svelte";
@@ -237,11 +238,7 @@
     if (history.state?.graphBack) history.back();
     else { history.replaceState(null, "", behind); follow(); }
   }
-  // The strip's runs: a session page's own, or the room's live runs and root's. Their elapsed times count while any is live.
-  let stripNow = $state(Date.now());
-  let strips = $derived(store ? stripRuns(store.runs.values(), session ? { session } : { root: id => store.sessions.has(id) && !store.sessions.get(id)?.parent }, stripNow) : { recent: [], older: [] });
-  let anyRuns = $derived(strips.recent.length + strips.older.length > 0);
-  $effect(() => { if (!strips.recent.some(live)) return; const timer = setInterval(() => { stripNow = Date.now(); }, 1000); return () => clearInterval(timer); });
+
   let unavailable: BlockedState | "room" | undefined = $derived(!store || store.ready || store.error === undefined ? undefined : blockedBy(store.error) ?? "room");
   const navigate = (event: MouseEvent & { currentTarget: HTMLAnchorElement }) => go(event, event.currentTarget.href);
   function go(event: MouseEvent, href: string) {
@@ -484,6 +481,7 @@
   });
   let settings: HTMLElement | undefined = $state();
   let settingsMenu: HTMLButtonElement | undefined = $state();
+  let work: HTMLElement | undefined = $state();
   let dock: HTMLElement | undefined = $state();
   let palette = $state(false);
   let paletteOpener: HTMLElement | undefined;
@@ -559,7 +557,7 @@
     // Only areas on screen take part; below 761 px the closed sessions panel has no boxes.
     // The requests view takes the place of the feed and the composer. A Settings list page's list and detail are stops
     // inside the section, marked data-f6; a phone's list behind an open detail is hidden, so it is skipped.
-    const areas = (inSettings ? [rail, settings, ...(settings?.querySelectorAll<HTMLElement>("[data-f6]") ?? [])] : [rail, section ? page : feed, section ? undefined : composer, dock, members, computer])
+    const areas = (inSettings ? [rail, settings, ...(settings?.querySelectorAll<HTMLElement>("[data-f6]") ?? [])] : [rail, section ? page : feed, section ? undefined : composer, dock, work, members, computer])
       .filter(area => area != null)
       .filter(area => area.checkVisibility({ visibilityProperty: true }));
     areas[nextArea(areas, document.activeElement, event.shiftKey)].focus();
@@ -669,7 +667,7 @@
     else if (!members?.getClientRects().length) { if (toggle?.isConnected) toggle.focus({ focusVisible: !tapped }); else roomMenu?.focus({ focusVisible: !tapped }); }
     else await focusRowIcon(id, tapped);
   }
-  // A session's running background jobs while its box is ready. The header's Jobs tool, like About's Jobs row, keeps every
+  // A session's running background jobs while its box is ready. The dock's Jobs tool keeps every
   // session that ever had jobs, since a finished job's output stays in its box. In a DM it lists only that session.
   const jobs = (id: string) => store?.boxes.get(id) === "ready" ? store.shellJobs.get(id) ?? 0 : 0;
   const wide = new MediaQuery("min-width: 761px");
@@ -793,7 +791,6 @@
     onpointerdown={drag} onclick={() => { if (!dragged) sheetFull = !sheetFull; dragged = false; }}></button>
 {/snippet}
 
-{#snippet runStrip()}{#if room}<RunStrip {room} runs={strips.recent} older={strips.older} now={stripNow} phone={phone.current} onopen={openRun} />{/if}{/snippet}
 
 {#if signedOut}<ConnectScreen code={pairCode} />
 {:else}<div class="shell" {@attach pinPage} data-app-ready={roomsLoaded && (!room || !!store?.ready)} class:open={room} class:drawer class:tucked={room && wide.current && tucked} class:settings={inSettings}>
@@ -850,12 +847,10 @@
         {#if room}<VoiceWidget {room} name={roomName} {composer} />{/if}
         {#if !session}<FeedDepthControl value={feedDepth} onchange={chooseDepth} />{/if}
         {#if session}<span class="session-spacer"></span>{/if}
-        {#if session && !closed && attention.can("terminal") && store.boxes.get(session) === "ready"}<button type="button" class="tool" aria-label="Terminal" title={terminals?.hasShell(session) ? "Show this session's terminal" : "Open a terminal in this session's box"} aria-pressed={terminals?.hasShell(session) ?? false} onclick={() => terminals?.shell(session, title, !store?.sessions.get(session)?.parent)}><Icon name="terminal" /></button>{/if}
         {#if session && !closed && attention.can("computers") && store.boxes.get(session) === "ready"}<button type="button" class="tool" aria-label="Computer" title={watching === session ? "Show this session's computer" : "Open this session's computer"} aria-pressed={watching === session} onclick={event => watch(session, event.currentTarget)}><Icon name="monitor" /></button>{/if}
         {#key session}<HeaderActions {store} {session} {attention} {closed} phone={phone.current} {paused} panelShown={panelShown} requestsOpen={section === "requests"}
-          bind:jobsTool bind:roomMenu bind:requestsButton bind:toggle
-          onopen={(item, job) => terminals?.openJob(item, job)} onpause={pause} oninstructions={openInstructions} onrequests={() => { section = section === "requests" ? undefined : "requests"; }} onpanel={tapped => void showPanel(!panelShown, tapped)}
-          onterminal={() => terminals?.shell(session!, title, !store?.sessions.get(session!)?.parent)}
+          bind:roomMenu bind:requestsButton bind:toggle
+          onpause={pause} oninstructions={openInstructions} onrequests={() => { section = section === "requests" ? undefined : "requests"; }} onpanel={tapped => void showPanel(!panelShown, tapped)}
           oncomputer={() => watch(session!)} />{/key}
       {/if}</header>
     {#if routeNotice}<div class="route-notice"><Icon name="globe" size={18} /><span><strong>Moved to {routeNotice}</strong>{moveData.has("old") ? `: ${moveData.get("old")} stopped answering for 20 seconds.` : `, a nearer route to ${moveData.get("name") || "this machine"}. Same session, same room.`}</span><button type="button" aria-label="Dismiss route notice" onclick={() => { routeNotice = ""; sessionStorage.removeItem("dyna-connect-move"); }}>✕</button></div>{/if}
@@ -886,8 +881,19 @@
     {/if}
     {/if}
     <div class="terminal-holder" hidden={section === "instructions"}>
-      <TermDock bind:this={terminals} terminal={attention.can("terminal")} bind:element={dock} onempty={() => composer?.focus()} phone={phone.current} strip={!!room && !unavailable && (!session || anyRuns)} runs={room && !unavailable && anyRuns ? runStrip : undefined}
-        sessions={[...store?.sessions.values() ?? []].filter(item => store?.boxes.get(item.session) === "ready").map(item => ({ id: item.session, name: item.name, root: !item.parent }))} />
+      <TermDock bind:this={terminals} bind:element={dock} onempty={() => composer?.focus()} phone={phone.current} homePicker={!room && attention.can("terminal")} />
+      {#if store && !unavailable && !missing}{#key key}
+        <!-- The work bar belongs to the conversation. Only open outputs and shells travel with the floating window. -->
+        <section class="work" aria-label="Work" tabindex="-1" bind:this={work}>
+          <RunStrip {store} {session} onopen={openRun} />
+          <JobsTool bind:this={jobsTool} {store} {session} phone={phone.current} onopen={(item, job) => terminals?.openJob(item, job)} />
+          {#if attention.can("terminal")}
+            <TerminalTool sessions={[...store.sessions.values()].filter(item => store?.boxes.get(item.session) === "ready").map(item => ({ id: item.session, name: item.name, root: !item.parent }))}
+              current={closed ? undefined : session} active={!!session && !!terminals?.hasShell(session)} onshell={item => terminals?.shell(item.id, item.name, item.root)}
+              onnew={(target, label, root) => terminals?.newShell(target, label, root)} />
+          {/if}
+        </section>
+      {/key}{/if}
     </div>
   </main>
   {#if fileRequest && room}{#key fileRequest}
@@ -973,6 +979,19 @@
   .drop-label { position: absolute; inset: 8px; z-index: 1; display: grid; place-items: center; margin: 0; border-radius: 8px; background: color-mix(in srgb, var(--bg) 85%, transparent); color: var(--muted); font-size: 14px; pointer-events: none; }
   main.session-main { container: session-header / inline-size; }
   .terminal-holder:not([hidden]) { display: contents; }
+  .work { position: relative; container: work / inline-size; flex: none; display: flex; align-items: center; padding: 3px 8px; gap: 2px; border-top: 1px solid var(--line); }
+  .work :global(.work-action) { display: flex; flex: none; align-items: center; justify-content: center; gap: 6px; height: 28px; padding: 0 8px; border: 0; border-radius: 6px;
+    background: none; color: var(--muted); font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; }
+  .work :global(.work-action.live) { color: var(--text); }
+  .work :global(.work-action:is(:hover, :focus-visible, [aria-expanded="true"])) { color: var(--text); background: var(--selected); }
+  @container work (max-width: 560px) {
+    .work :global(.work-action .caption) { display: none; }
+    .work :global(.work-action) { min-width: 36px; }
+  }
+  @media (max-width: 640px), (hover: none) {
+    .work { padding: 0 4px; gap: 0; }
+    .work :global(.work-action) { height: 44px; min-width: 40px; }
+  }
   :where(main.header-tight) .tool { justify-content: center; width: 28px; padding: 0; }
   /* One quiet line above the composer; only its Resume acts. */
   .paused { flex: none; display: flex; gap: 6px; height: 20px; margin: 0 0 4px; padding: 0 16px 0 30px; color: var(--muted); font-size: 12.5px; line-height: 20px; white-space: nowrap; }
@@ -1008,7 +1027,7 @@
   }
   .hash { display: inline-flex; align-items: center; }
   /* A phone's header: the menu button, the title over its muted counts, Requests only while something waits (40 px
-     targets), and the Sessions button with its count. The room menu's one action, Terminal, moves into the drawer. */
+     targets), and the Sessions button with its count. */
   @media (max-width: 640px) {
     .menu-toggle { display: grid; place-items: center; flex: none; width: 40px; height: 40px; margin-left: -10px; padding: 0; border: 0; border-radius: 8px;
       background: none; color: var(--muted); text-decoration: none; cursor: pointer; }
