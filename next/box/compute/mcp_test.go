@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/resident-labs/dyna/contract"
@@ -30,6 +31,10 @@ func roomServer(t *testing.T) (string, *atomic.Int32) {
 	mcp.AddTool(server, &mcp.Tool{Name: "big"}, func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
 		calls.Add(1)
 		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: strings.Repeat("x", mcpAnswerBytes)}}}, nil, nil
+	})
+	mcp.AddTool(server, &mcp.Tool{Name: "bigerror"}, func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
+		calls.Add(1)
+		return nil, nil, &jsonrpc.Error{Code: -32000, Message: strings.Repeat("x", mcpAnswerBytes)}
 	})
 	mcp.AddTool(server, &mcp.Tool{Name: "wait"}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
 		calls.Add(1)
@@ -166,13 +171,22 @@ func TestMCPToolCallsAreTheTurns(t *testing.T) {
 // in an answer well within what compute.answer carries.
 func TestMCPAnswersAreBounded(t *testing.T) {
 	s, a, calls := mcpServer(t)
-	s.Handle(context.Background(), mcpCallOf("m1", "turn_a", "room", `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"big"}}`))
-	answer := a.wait(t, "m1")
-	if _, code := mcpAnswer(t, answer); code != -32603 || len(answer.MCP) > 1024 || !strings.Contains(string(answer.MCP), `"id":7`) || !strings.Contains(string(answer.MCP), "unknown") {
-		t.Fatalf("a large answer: %d bytes, %.300s", len(answer.MCP), answer.MCP)
+	ctx := context.Background()
+	// A large result and a large error alike.
+	for id, tool := range map[string]string{"m1": "big", "m2": "bigerror"} {
+		s.Handle(ctx, mcpCallOf(id, "turn_a", "room", `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"`+tool+`"}}`))
+		answer := a.wait(t, id)
+		if _, code := mcpAnswer(t, answer); code != -32603 || len(answer.MCP) > 1024 || !strings.Contains(string(answer.MCP), `"id":7`) || !strings.Contains(string(answer.MCP), "unknown") {
+			t.Fatalf("%s: %d bytes, %.300s", tool, len(answer.MCP), answer.MCP)
+		}
 	}
-	if calls.Load() != 1 {
-		t.Fatalf("the tool ran %d times", calls.Load())
+	// An ID that leaves no room for an answer naming it: the call ran, and only compute's own refusal says so.
+	s.Handle(ctx, mcpCallOf("m3", "turn_a", "room", `{"jsonrpc":"2.0","id":"`+strings.Repeat("i", mcpAnswerBytes)+`","method":"tools/call","params":{"name":"echo","arguments":{"text":"hi"}}}`))
+	if answer := a.wait(t, "m3"); answer.Error == nil || answer.Error.Code != contract.ErrUnavailable || len(answer.MCP) != 0 || !strings.Contains(answer.Error.Message, "unknown") {
+		t.Fatalf("a large ID: %d bytes, %+v", len(answer.MCP), answer.Error)
+	}
+	if calls.Load() != 3 {
+		t.Fatalf("the tools ran %d times", calls.Load())
 	}
 }
 

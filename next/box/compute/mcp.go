@@ -105,13 +105,19 @@ func (s *Server) mcp(ctx, box context.Context, call contract.ComputeMCP) (json.R
 			return nil, &contract.Error{Code: contract.ErrUnavailable, Message: err.Error()}
 		}
 	}
-	if len(response.Result) > mcpAnswerBytes {
-		// The server answered, so the call ran, but the runtime takes no answer this large: none of it is shown.
-		response.Result, response.Error = nil, &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: fmt.Sprintf("the server answered with %d bytes, more than the %d a runtime takes, so the answer is not shown: the call ran, and what it returned is unknown here", len(response.Result), mcpAnswerBytes)}
-	}
 	data, err := jsonrpc.EncodeMessage(response)
-	if err != nil {
+	if err == nil && len(data) > mcpAnswerBytes {
+		// The server answered, so the call ran, but the runtime takes no answer this large, a result or an error: none of it
+		// is shown.
+		response.Result, response.Error = nil, &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: fmt.Sprintf("the answer came to %d bytes, more than the %d a runtime takes, so it is not shown: the call ran, and what it returned is unknown here", len(data), mcpAnswerBytes)}
+		data, err = jsonrpc.EncodeMessage(response)
+	}
+	switch {
+	case err != nil:
 		return nil, &contract.Error{Code: contract.ErrUnavailable, Message: err.Error()}
+	case len(data) > mcpAnswerBytes:
+		// The request's own ID leaves no room for an answer naming it.
+		return nil, &contract.Error{Code: contract.ErrUnavailable, Message: "the call ran, and no answer naming its ID fits what a runtime takes, so what it returned is unknown here"}
 	}
 	return data, nil
 }
