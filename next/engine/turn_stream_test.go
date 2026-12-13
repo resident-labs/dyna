@@ -195,7 +195,6 @@ func TestRuntimeTurnsStayOffTheComputeChannel(t *testing.T) {
 			t.Fatal("replayed an unconfirmed operation")
 		}
 	}
-
 }
 
 func TestRuntimeFailureNeverReroutesATurnToCompute(t *testing.T) {
@@ -221,5 +220,59 @@ func TestRuntimeFailureNeverReroutesATurnToCompute(t *testing.T) {
 	}
 	if len(compute) != 0 {
 		t.Fatal("model work reached compute")
+	}
+}
+
+// Shutdown need not cancel compute's HTTP request first. Losing the link in
+// this order must not fail the turn or settle the workspace on the way out.
+func TestRuntimeShutdownResumesCommittedWorker(t *testing.T) {
+	s, room, _, _ := agySetup(t)
+	ctx := t.Context()
+	sid := startOn(t, s, room, "split", "other", "host")
+	readySession(t, s, sid)
+	activateTestModel(t, s)
+	caller := boxCaller(sid)
+	if _, p := s.BoxHello(ctx, caller, contract.BoxHelloRequest{ComputeOnly: true, Workspace: "compute", Conversations: true}); p != nil {
+		t.Fatal(p)
+	}
+	host := &fixtureRuntime{messages: make(chan contract.BoxMessage)}
+	connect := func(s *Service, lifetime context.Context) (<-chan contract.BoxMessage, contract.TurnStart) {
+		t.Helper()
+		s.SetRuntime(lifetime, host, func(_ private.Conversation, m <-chan contract.BoxMessage, lost func()) http.Handler {
+			return fixtureStream{messages: m, lost: lost}
+		})
+		compute, problem := testChannel(t, s, ctx, caller)
+		if problem != nil {
+			t.Fatal(problem)
+		}
+		select {
+		case message := <-host.messages:
+			return compute, message.Body.(contract.TurnStart)
+		case <-time.After(5 * time.Second):
+			t.Fatal("no runtime start")
+		}
+		return nil, contract.TurnStart{}
+	}
+	wakeSession(t, s, ctx, room, sid)
+	lifetime, shutdown := context.WithCancel(ctx)
+	defer shutdown()
+	compute, first := connect(s, lifetime)
+	shutdown()
+	select {
+	case message, open := <-compute:
+		if open {
+			t.Fatalf("shutdown sent %T to compute", message.Body)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("compute did not disconnect")
+	}
+	next := New(s.store, fakeBoxes{}, s.profiles, s.now)
+	next.providerGate.credentials = s.providerGate.credentials
+	if _, err := next.providerGate.catalog(ctx); err != nil {
+		t.Fatal(err)
+	}
+	_, resumed := connect(next, ctx)
+	if host.links.Load() != 2 || host.resume.Load() != 1 || first.Turn != resumed.Turn || *first.Conversation != *resumed.Conversation {
+		t.Fatalf("expected one strict resume of %+v; got %+v", first, resumed)
 	}
 }

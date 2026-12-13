@@ -316,7 +316,9 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 			case <-turns.done():
 				handle.DetachRuntime()
 				handle.Unlock()
-				if ctx.Err() != nil {
+				// The engine can stop its provider links before HTTP cancels the
+				// compute streams. Leave the committed turn for the new engine.
+				if ctx.Err() != nil || s.runtime.ctx.Err() != nil {
 					return
 				}
 				retried, err = s.recoverLink(ctx, session, turns.link, retried)
