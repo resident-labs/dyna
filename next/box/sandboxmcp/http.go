@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 
 	"github.com/MichaelKinsy/PiG/ai"
 	"github.com/MichaelKinsy/PiG/coding"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/resident-labs/dyna/box/mcphttp"
 	"github.com/resident-labs/dyna/box/shell"
+	"github.com/resident-labs/dyna/harness/agy"
 )
 
 // Tool is one tool declaration returned by tools/list.
@@ -38,6 +40,7 @@ type Server struct {
 	tools     []Tool
 	files     map[string]extension.ToolDefinition
 	transport mcphttp.Transport
+	agy       atomic.Pointer[agy.Harness]
 }
 
 // New creates a sandbox MCP server rooted at dir and backed by jobs.
@@ -65,6 +68,10 @@ func New(dir string, jobs *shell.Server) *Server {
 		files:  files,
 	}
 }
+
+// BindAgy enables native image delivery once agy has opened. The HTTP server
+// already serves tool discovery during startup.
+func (s *Server) BindAgy(h *agy.Harness) { s.agy.Store(h) }
 
 // ResetTurn clears per-turn job output check state at the start of a new turn.
 func (s *Server) ResetTurn() {
@@ -94,7 +101,7 @@ func errResult(msg string) Result {
 	return Result{Content: []Content{{Type: "text", Text: msg}}, IsError: true}
 }
 
-func (s *Server) call(ctx context.Context, name string, args json.RawMessage) Result {
+func (s *Server) call(ctx context.Context, name string, args json.RawMessage, sendImage agy.ImageSender) Result {
 	if len(args) == 0 || string(args) == "null" {
 		args = json.RawMessage("{}")
 	}
@@ -110,6 +117,14 @@ func (s *Server) call(ctx context.Context, name string, args json.RawMessage) Re
 				if name == "read" {
 					// PiG's structured image for codemode repeats the native image and text note in full.
 					res.StructuredContent = nil
+					if sendImage != nil {
+						receipt, err := sendImage(ctx, c.MimeType, c.Data)
+						if err != nil {
+							return errResult(err.Error())
+						}
+						parts = append(parts, Content{Type: "text", Text: receipt})
+						continue
+					}
 				}
 				parts = append(parts, Content{Type: "image", Data: c.Data, MimeType: c.MimeType})
 			case ai.TextContent:
@@ -175,6 +190,10 @@ func (s *Server) call(ctx context.Context, name string, args json.RawMessage) Re
 
 // ServeHTTP serves the streamable HTTP MCP endpoint.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	var sendImage agy.ImageSender
+	if h := s.agy.Load(); h != nil {
+		sendImage = h.SandboxRead()
+	}
 	s.transport.Serve(w, r, mcphttp.Endpoint{
 		Name:         "sandbox",
 		Version:      "1",
@@ -189,7 +208,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return nil, false
 			}
 			return func(ctx context.Context) Result {
-				return s.call(ctx, p.Name, p.Arguments)
+				return s.call(ctx, p.Name, p.Arguments, sendImage)
 			}, true
 		},
 	})

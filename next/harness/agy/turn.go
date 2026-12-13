@@ -71,6 +71,10 @@ type turn struct {
 	err        error // the connection broke, or the turn went silent
 	queued     chan struct{}
 	queuedOnce sync.Once
+	lastSteer  chan struct{} // closed after the last reserved steer has been written, not answered
+	imageSeq   int
+	imageBytes int // decoded bytes of sandbox images in flight
+	images     int
 	finished   chan struct{}
 	idle       chan struct{} // closed once an aborted turn has no prompt open
 	idleOnce   sync.Once
@@ -303,19 +307,32 @@ func (h *Harness) watch(t *turn, stop <-chan struct{}) {
 	}
 }
 
+// reserveSteer orders native images and user steers without holding Harness.mu
+// over stdin. A later steer or cancel must not overtake an asynchronous write.
+// Harness.mu is held. The caller closes written when done writing.
+func (t *turn) reserveSteer() (previous, written chan struct{}) {
+	t.open++
+	previous, t.lastSteer = t.lastSteer, make(chan struct{})
+	return previous, t.lastSteer
+}
+
 // Steer is a second prompt while the first runs: agy 1.5 and later steers the turn with it (T3 ACPS:77-85, adapter.ts:10229-10345).
 func (h *Harness) Steer(_ context.Context, input contract.TurnInput) error {
 	h.mu.Lock()
 	t := h.turn
-	if t == nil || t.closing {
+	if t == nil || t.closing || t.aborted {
 		h.mu.Unlock()
 		return harness.ErrNoTurn
 	}
-	t.open++
+	previous, written := t.reserveSteer()
 	if t.textClosed {
 		t.kept, t.cur = joinReply(t.kept, t.cur), ""
 	}
 	h.mu.Unlock()
+	if previous != nil {
+		<-previous
+	}
+	defer close(written)
 	return h.begin(t, []contract.TurnInput{input}, nil, true)
 }
 
@@ -368,6 +385,10 @@ func (h *Harness) cancel(ctx context.Context, t *turn) error {
 	h.mu.Lock()
 	p, sid := h.p, h.sessionID
 	t.aborted = true
+	written := t.lastSteer
+	if written == nil {
+		written = t.queued
+	}
 	t.settle()
 	h.held = nil
 	h.mu.Unlock()
@@ -377,11 +398,13 @@ func (h *Harness) cancel(ctx context.Context, t *turn) error {
 	}
 	wait := time.NewTimer(h.cfg.CancelTimeout)
 	select {
-	case <-t.queued:
+	case <-written:
 	case <-t.finished:
 		wait.Stop()
 		return nil
 	case <-wait.C:
+		p.kill() // a blocked write also blocks session/cancel
+		return nil
 	case <-ctx.Done():
 		wait.Stop()
 		return ctx.Err()

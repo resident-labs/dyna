@@ -91,7 +91,7 @@ func attachmentBlocks(files []contract.TurnFile, p *process, total *int64) ([]ma
 		}
 		switch {
 		case image:
-			blocks = append(blocks, map[string]any{"type": "image", "data": base64.StdEncoding.EncodeToString(data), "mimeType": mimeType})
+			blocks = append(blocks, imageBlock(mimeType, base64.StdEncoding.EncodeToString(data)))
 		case audio:
 			blocks = append(blocks, map[string]any{"type": "audio", "data": base64.StdEncoding.EncodeToString(data), "mimeType": mimeType})
 		default:
@@ -107,6 +107,10 @@ func attachmentBlocks(files []contract.TurnFile, p *process, total *int64) ([]ma
 		*total += int64(len(data))
 	}
 	return blocks, nil
+}
+
+func imageBlock(mimeType, data string) map[string]any {
+	return map[string]any{"type": "image", "data": data, "mimeType": mimeType}
 }
 
 // decodeText reads UTF-8, or UTF-16 with a byte order mark; a NUL byte or invalid text is binary.

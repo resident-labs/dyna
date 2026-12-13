@@ -251,6 +251,7 @@ func Run(ctx context.Context) error {
 			}
 			h, files = session, func() []string { return []string{session.SessionFile()} }
 			steered = func(sender contract.Interrupt) { jobs.StepAside(sender) }
+			sandboxTools.BindAgy(session)
 			onTurnStart = sandboxTools.ResetTurn
 		} else {
 			rec, err := adoptHandoff(hello, handoffMarker)
