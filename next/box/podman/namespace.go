@@ -305,7 +305,7 @@ test "$status" != 252 || status=1
 exit "$status"`
 
 func (h *Host) namespace(ctx context.Context, id contract.BoxID, mode string, command ...string) ([]byte, error) {
-	direct := mode == "read" || mode == "delete" || mode == "retain"
+	direct := mode == "read" || mode == "delete"
 	if mode == "launch-read" {
 		mode = "read"
 	} // a launch already needs the mux and its forwards
@@ -442,8 +442,32 @@ func stopBoxCommand(id contract.BoxID) string {
 	return "set -eu\n" + shellCommand("podman", "--cgroup-manager=systemd", "stop", "--ignore", string(id)) + "\n" + shellCommand("podman", "--cgroup-manager=systemd", "pod", "stop", "--ignore", box.PodName(id))
 }
 
-func (h *Host) RetainBox(ctx context.Context, id contract.BoxID) error {
-	_, err := h.atEpoch(ctx, id, "retain", "bash", "-c", stopBoxCommand(id), "dyna-retain-box")
+// RetainBox never recovers an abandoned lock, replays forwards or follows an
+// SSH fallback. A lost reply is not evidence of a stop. An old stop delayed
+// beyond a new launch must fail the epoch check, even after engine restart.
+func (h *Host) RetainBox(ctx context.Context, destination string, id contract.BoxID) error {
+	if err := h.lock(ctx); err != nil {
+		return err
+	}
+	defer h.unlock()
+	ssh, err := h.registeredMaster(destination)
+	if err != nil {
+		return err
+	}
+	ctx = context.WithValue(ctx, remoteCancelKey{}, false)
+	run := func(args ...string) ([]byte, error) {
+		prefix := []string{"bash", "-c", namespaceScript, "dyna-box-namespace", h.dataDir, string(id)}
+		return h.executeFrame(ctx, ssh, nil, append(prefix, args...)...)
+	}
+	out, err := run("read")
+	if err != nil {
+		return err
+	}
+	epoch, err := strconv.ParseUint(strings.TrimSpace(string(out)), 10, 64)
+	if err != nil {
+		return err
+	}
+	_, err = run("retain", "--expect-epoch", strconv.FormatUint(epoch, 10), "bash", "-c", stopBoxCommand(id), "dyna-retain-box")
 	return err
 }
 

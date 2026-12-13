@@ -11,7 +11,7 @@ import (
 
 type boxRetainer interface {
 	FenceBox(contract.BoxID) (finish func(committed bool), ok bool)
-	RetainBox(context.Context, contract.HostName, contract.BoxID) error
+	RetainBox(context.Context, store.RetainedAllocation, contract.BoxID) error
 }
 
 func replacementProblem(err error) *contract.Error {
@@ -47,6 +47,12 @@ func (s *Service) replaceBox(ctx context.Context, old box.Box, fresh contract.Bo
 	if s.Connected(old.Session) || s.OpenTerminal(old.Session) {
 		return false, replacementProblem(store.ErrReplacementBusy)
 	}
+	// Keep the namespace inventory stable across the retaining stop and commit.
+	_, releaseInventory, err := s.store.BoxCutover(ctx)
+	if err != nil {
+		return false, failure(err)
+	}
+	defer releaseInventory()
 	plan, ok, err := s.store.PlanBoxReplacement(ctx, old, host)
 	if err != nil || !ok {
 		return false, replacementProblem(err)
@@ -55,7 +61,7 @@ func (s *Service) replaceBox(ctx context.Context, old box.Box, fresh contract.Bo
 		return false, replacementProblem(store.ErrReplacementLegacy)
 	}
 	for _, a := range plan.Allocations {
-		if err := runtime.RetainBox(ctx, a.Host, old.ID); err != nil {
+		if err := runtime.RetainBox(ctx, a, old.ID); err != nil {
 			return false, &contract.Error{Code: contract.ErrUnavailable, Message: fmt.Sprintf("could not confirm stop of box %s on %s; no replacement started. Restore host access and retry", old.ID, a.Host)}
 		}
 	}

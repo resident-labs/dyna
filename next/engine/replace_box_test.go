@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/engine/store"
 )
 
 type retainingBoxes struct {
@@ -21,7 +22,8 @@ func (b *retainingBoxes) FenceBox(contract.BoxID) (func(bool), bool) {
 	b.fenced = true
 	return func(commit bool) { b.fenced, b.retired = false, commit }, true
 }
-func (b *retainingBoxes) RetainBox(_ context.Context, host contract.HostName, _ contract.BoxID) error {
+func (b *retainingBoxes) RetainBox(_ context.Context, allocation store.RetainedAllocation, _ contract.BoxID) error {
+	host := allocation.Host
 	if !b.fenced {
 		return errors.New("old requests not fenced")
 	}
