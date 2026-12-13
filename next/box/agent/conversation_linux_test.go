@@ -107,6 +107,20 @@ func TestRunConversationOverHTTP2(t *testing.T) {
 	}
 }
 
+func fakeAgyWorker(t *testing.T, hello *contract.RuntimeHello) conversationWorker {
+	t.Helper()
+	t.Setenv(fakeagent.EnvVar, "1")
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	account := t.TempDir()
+	writeFakeAgyToken(t, account)
+	hello.Harness = contract.HarnessAgy
+	hello.Model = contract.ModelChoice{Provider: contract.ModelProviderGoogle, ID: "gemini-3.8-flash", Thinking: contract.ThinkingLow}
+	return conversationWorker{agyBinary: binary, accountDir: account, agyProxy: "127.0.0.1:1"}
+}
+
 func testConversation(t *testing.T, adapter contract.Harness) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -138,17 +152,8 @@ func testConversation(t *testing.T, adapter contract.Harness) {
 	prompts[2] = "[Dyna] Attached: " + file.Path + " (image/jpeg, 1 KB, shown to you).\nafter parking"
 	var worker conversationWorker
 	if adapter == contract.HarnessAgy {
-		t.Setenv(fakeagent.EnvVar, "1")
+		worker = fakeAgyWorker(t, &hello)
 		t.Setenv("FAKE_AGY_AUTH_FAIL", "1")
-		binary, err := os.Executable()
-		if err != nil {
-			t.Fatal(err)
-		}
-		account := t.TempDir()
-		writeFakeAgyToken(t, account)
-		worker.agyBinary, worker.accountDir, worker.agyProxy = binary, account, "127.0.0.1:1"
-		hello.Harness = adapter
-		hello.Model = contract.ModelChoice{Provider: contract.ModelProviderGoogle, ID: "gemini-3.8-flash", Thinking: contract.ThinkingLow}
 		prompts[0], prompts[1] = "addon-check", "sandbox-image"
 		answers = []string{"addon OK", "image seen", "ok"}
 		if err := os.WriteFile(filepath.Join(checkout, "sample.jpg"), picture.Bytes(), 0600); err != nil {
