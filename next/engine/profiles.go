@@ -572,9 +572,13 @@ func (s *Service) agyHostProblem(ctx context.Context, profile contract.ProfileNa
 // Dyna never reads or copies a file in it.
 var agyMount = contract.BoxAgy{Binary: box.AgyBinary, GeminiDir: contract.AgyGeminiDir, Exit: contract.AgyExitPath}
 
-// AgyExitAllowed says a box may use the agy exit: the harness it reported at its last hello is agy. That is stored, not asked of the
-// request, so no other box, whatever its session says, reaches Google through the engine.
+// AgyExitAllowed says a box may open an agy exit: the harness it reported at its last hello is agy, and the Antigravity cutover
+// has not begun. The harness is stored, not asked of the request, so no other box, whatever its session says, reaches Google
+// through the engine. Once the cutover begins no legacy box opens a new exit; one already open runs to its end.
 func (s *Service) AgyExitAllowed(ctx context.Context, id contract.BoxID) (bool, error) {
+	if _, begun, err := s.store.AgyCutover(ctx); err != nil || begun {
+		return false, err
+	}
 	harness, err := s.store.BoxHarness(ctx, id)
 	return harness == contract.HarnessAgy, err
 }

@@ -13,16 +13,20 @@ const agentsTable = `CREATE TABLE agents (id TEXT PRIMARY KEY, session TEXT NOT 
 // Every schema change adds an entry here and updates schema.sql. A store below floorVersion stops at floorCommit, so
 // steps below the floor go when the floor moves. Later steps are ordinary.
 var steps = map[int][]string{
-	// Antigravity moves out of boxes once, for good, behind a recorded host-by-host verification. The host ledger keeps every
-	// registration of a host ever made, each under its own number; a store upgraded to it has none from before, which the
-	// meta row says.
+	// Antigravity moves out of boxes once, for good, behind a verification on every registration of every host the
+	// installation ever had. The ledger opens a registration when a host is added or its SSH target changes from one machine
+	// to another, closes it on removal or that change, and never removes one; a store upgraded to it says its history before
+	// is unknown.
 	147: {
 		`CREATE TABLE IF NOT EXISTS agy_cutover (one INTEGER PRIMARY KEY CHECK (one=1), id TEXT NOT NULL, state TEXT NOT NULL, started_at INTEGER NOT NULL, verified_at INTEGER NOT NULL)`,
-		`CREATE TABLE IF NOT EXISTS agy_cutover_hosts (cutover TEXT NOT NULL, host TEXT NOT NULL, verified INTEGER NOT NULL, detail TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(cutover, host))`,
-		`CREATE TABLE IF NOT EXISTS host_ledger (registration INTEGER PRIMARY KEY AUTOINCREMENT, host TEXT NOT NULL)`,
-		`CREATE INDEX IF NOT EXISTS host_ledger_host ON host_ledger(host)`,
-		`CREATE TRIGGER IF NOT EXISTS host_ledger_insert AFTER INSERT ON hosts BEGIN INSERT INTO host_ledger(host) VALUES(new.name); END`,
-		`INSERT INTO host_ledger(host) SELECT name FROM hosts ORDER BY name`,
+		`CREATE TABLE IF NOT EXISTS agy_cutover_hosts (cutover TEXT NOT NULL, registration INTEGER NOT NULL, host TEXT NOT NULL, verified INTEGER NOT NULL, detail TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(cutover, registration))`,
+		`CREATE TABLE IF NOT EXISTS host_registrations (id INTEGER PRIMARY KEY AUTOINCREMENT, host TEXT NOT NULL, ssh TEXT NOT NULL, origin TEXT NOT NULL, closed_at INTEGER NOT NULL DEFAULT 0)`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS host_registrations_open ON host_registrations(host) WHERE closed_at=0`,
+		`CREATE TRIGGER IF NOT EXISTS host_registration_add AFTER INSERT ON hosts BEGIN INSERT INTO host_registrations(host,ssh,origin) VALUES(new.name,new.ssh,'live'); END`,
+		`CREATE TRIGGER IF NOT EXISTS host_registration_remove AFTER DELETE ON hosts BEGIN UPDATE host_registrations SET closed_at=max(1,CAST(unixepoch('subsec')*1000 AS INTEGER)) WHERE host=old.name AND closed_at=0; END`,
+		`CREATE TRIGGER IF NOT EXISTS host_registration_move AFTER UPDATE OF ssh ON hosts WHEN old.ssh!='' AND new.ssh!=old.ssh BEGIN UPDATE host_registrations SET closed_at=max(1,CAST(unixepoch('subsec')*1000 AS INTEGER)) WHERE host=old.name AND closed_at=0; INSERT INTO host_registrations(host,ssh,origin) VALUES(new.name,new.ssh,'live'); END`,
+		`CREATE TRIGGER IF NOT EXISTS host_registration_provisioned AFTER UPDATE OF ssh ON hosts WHEN old.ssh='' AND new.ssh!='' BEGIN UPDATE host_registrations SET ssh=new.ssh WHERE host=new.name AND closed_at=0; END`,
+		`INSERT INTO host_registrations(host,ssh,origin) SELECT name,ssh,'seeded' FROM hosts ORDER BY name`,
 		`INSERT OR IGNORE INTO meta(key,value) VALUES('host_ledger','partial')`,
 	},
 	// Attempted native workers, retained until the host confirms their retirement.

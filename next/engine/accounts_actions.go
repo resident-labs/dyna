@@ -23,7 +23,7 @@ var (
 	errAccountMissing   = errors.New("account not found")
 	errAccountSignedOut = errors.New("account is signed out; sign in again")
 	errAgyLimits        = errors.New("an Antigravity account has no room limits")
-	errAgyBusy          = errors.New("an agy seed, switch or import is already running")
+	errAgyBusy          = errors.New("an Antigravity activation, or an agy seed, switch or import, is already running")
 	errAgyInUse         = errors.New("this is the active Antigravity account, or one a switch is using: switch to another account first")
 	errAccountActive    = errors.New("this is its provider's active account, or one a switch is using: activate another account first")
 )
@@ -167,7 +167,7 @@ func (s *AccountActions) runAccountAction(ctx context.Context, caller contract.P
 			if errors.Is(result.err, agylogin.ErrNoAttempt) {
 				return accountActionResult{}, &contract.Error{Code: contract.ErrNotFound, Message: result.err.Error()}
 			}
-			if errors.Is(result.err, errAgyInUse) || errors.Is(result.err, errAccountActive) || errors.Is(result.err, errAccountSignedOut) {
+			if errors.Is(result.err, errAgyInUse) || errors.Is(result.err, errAgyBusy) || errors.Is(result.err, errAccountActive) || errors.Is(result.err, errAccountSignedOut) {
 				return accountActionResult{}, &contract.Error{Code: contract.ErrConflict, Message: result.err.Error()}
 			}
 			if errors.Is(result.err, errAccountMissing) {
@@ -577,6 +577,13 @@ func (s *AccountActions) AgyQuotas(ctx context.Context) []contract.AccountUsage 
 
 // removeAgy deletes an added Antigravity account: its token file, then its row. A missing file is not an error.
 func (s *AccountActions) removeAgy(ctx context.Context, id contract.AccountID) error {
+	// Under the exclusion an Antigravity activation holds from its first check of the account to its switch's hold, so the
+	// account it checked is still there when the hold names it.
+	end, ok := s.service.AgyExclusive()
+	if !ok {
+		return errAgyBusy
+	}
+	defer end()
 	if inUse, err := s.service.store.AgyAccountInUse(ctx, id); err != nil {
 		return err
 	} else if inUse {
