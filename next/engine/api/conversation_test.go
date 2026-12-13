@@ -123,6 +123,10 @@ func (e *conversationEngine) Compute(_ context.Context, c Conversation, call con
 	for _, path := range call.Files {
 		answer.Files[path] = []byte(path)
 	}
+	// A room MCP server answers a request by its ID, and a notification with nothing.
+	if call.MCP != nil && strings.Contains(string(call.MCP.Body), `"id"`) {
+		answer.MCP = json.RawMessage(`{"jsonrpc":"2.0","id":1,"result":{"server":"` + call.MCP.Server + `"}}`)
+	}
 	return answer, nil
 }
 
@@ -528,6 +532,60 @@ func TestConversationGitHubToolCallsNeedTheTurn(t *testing.T) {
 	}
 }
 
+// A room MCP server is reached like GitHub's tools: starting a session and listing the tools is the conversation's, anything
+// else the live turn's, and the box's answer goes back as it came. Nothing streams and no session is issued.
+func TestConversationRoomMCPCallsNeedTheTurn(t *testing.T) {
+	a, _, engine := conversationAPI(t)
+	h := a.Conversation(testConversation, make(chan contract.BoxMessage), keep(t))
+	path := contract.RuntimeMCPPath + "room/"
+	turn := map[string]string{contract.TurnHeader: "turn-1"}
+	call := func() contract.ComputeCall {
+		engine.mu.Lock()
+		defer engine.mu.Unlock()
+		return engine.compute[len(engine.compute)-1]
+	}
+	// A bootstrap body goes to compute outside any turn, even one that names it.
+	for _, header := range []map[string]string{nil, turn} {
+		w := send(h, "POST", path, header, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`)
+		if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "application/json" || w.Body.String() != `{"jsonrpc":"2.0","id":1,"result":{"server":"room"}}` || w.Header().Get("Mcp-Session-Id") != "" {
+			t.Fatalf("initialize: %d %v %s", w.Code, w.Header(), w.Body)
+		}
+		if got := call(); got.Turn != "" || got.MCP.Server != "room" || engine.lastPin() != (Pin{}) {
+			t.Fatalf("initialize went as %+v pinned %+v", got, engine.lastPin())
+		}
+	}
+	if w := send(h, "POST", path, nil, `{"jsonrpc":"2.0","method":"notifications/initialized"}`); w.Code != http.StatusAccepted || w.Body.Len() != 0 {
+		t.Fatalf("a notification: %d %s", w.Code, w.Body)
+	}
+	body := `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"echo"}}`
+	if w := send(h, "POST", path, nil, body); w.Code != http.StatusBadRequest {
+		t.Fatalf("a tool call without its turn: %d %s", w.Code, w.Body)
+	}
+	if w := send(h, "POST", path, map[string]string{contract.TurnHeader: "turn-0"}, body); w.Code != http.StatusConflict {
+		t.Fatalf("a tool call of another turn: %d %s", w.Code, w.Body)
+	}
+	if w := send(h, "POST", path, turn, body); w.Code != http.StatusOK {
+		t.Fatalf("a tool call: %d %s", w.Code, w.Body)
+	}
+	if got := call(); got.Turn != "turn-1" || !strings.Contains(string(got.MCP.Body), `"method":"tools/call"`) || engine.lastPin() != (Pin{Turn: "turn-1"}) {
+		t.Fatalf("the tool call went as %+v", got)
+	}
+	for _, bad := range []string{``, `[]`, `{"jsonrpc":"2.0","id":3,"method":"ping","Method":"tools/call"}`} {
+		if w := send(h, "POST", path, turn, bad); w.Code != http.StatusBadRequest {
+			t.Fatalf("%q: %d %s", bad, w.Code, w.Body)
+		}
+	}
+	for _, method := range []string{"GET", "DELETE"} {
+		if w := send(h, method, path, turn, ""); w.Code != http.StatusMethodNotAllowed {
+			t.Fatalf("%s: %d", method, w.Code)
+		}
+	}
+	engine.stale = true
+	if w := send(h, "POST", path, nil, `{"jsonrpc":"2.0","id":4,"method":"tools/list"}`); w.Code != http.StatusConflict {
+		t.Fatalf("a stale list: %d", w.Code)
+	}
+}
+
 func TestConversationHasNoAgyExitYet(t *testing.T) {
 	a, _, engine := conversationAPI(t)
 	agy := testConversation
@@ -596,7 +654,7 @@ func TestConversationOfAnAgentIsServedNothingYet(t *testing.T) {
 	agent := testConversation
 	agent.Agent = "wf-reader"
 	h := a.Conversation(agent, make(chan contract.BoxMessage), keep(t))
-	for _, tc := range []struct{ method, path string }{{"GET", contract.RuntimeHelloPath}, {"GET", "/v1/box/channel"}, {"POST", "/v1/turn.activity"}, {"POST", "/model/v1/messages"}, {"POST", "/github/"}, {"POST", "/v1/tool.call"}} {
+	for _, tc := range []struct{ method, path string }{{"GET", contract.RuntimeHelloPath}, {"GET", "/v1/box/channel"}, {"POST", "/v1/turn.activity"}, {"POST", "/model/v1/messages"}, {"POST", "/github/"}, {"POST", "/v1/tool.call"}, {"POST", contract.RuntimeMCPPath + "room/"}} {
 		if w := send(h, tc.method, tc.path, map[string]string{contract.TurnHeader: "turn-1"}, `{}`); w.Code != http.StatusForbidden {
 			t.Fatalf("%s %s: %d %s", tc.method, tc.path, w.Code, w.Body)
 		}

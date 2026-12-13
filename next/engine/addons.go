@@ -124,8 +124,8 @@ func checkMCP(name, link, command string, args []string) *contract.Error {
 		return invalid(err.Error())
 	}
 	switch {
-	case name == "dyna":
-		return invalid("dyna is the box's own MCP server")
+	case name == "dyna" || name == "sandbox":
+		return invalid(name + " is a server Dyna gives every harness")
 	case (link == "") == (command == ""):
 		return invalid("give a url or a command")
 	case link != "" && len(args) > 0:
