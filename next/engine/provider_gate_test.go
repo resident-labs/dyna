@@ -3,7 +3,6 @@ package engine
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -173,7 +172,7 @@ func (r *gateRig) admit(session contract.SessionID) store.Admission {
 
 // grant asks the session's route for model's credentials, bound to bound.
 func (r *gateRig) grant(session contract.SessionID, bound *private.Activation, id string) (model.Grant, *model.RouteError) {
-	grant, refusal := r.actions.ModelPolicy(r.sessions[session], bound)(r.ctx, id)
+	grant, refusal := r.actions.ModelPolicy(r.sessions[session].ID, r.sessions[session].Room, bound)(r.ctx, id)
 	if grant.Done != nil {
 		grant.Done()
 	}
@@ -397,7 +396,7 @@ func TestSwitchDrainsThenEndsRunningRequests(t *testing.T) {
 		t.Fatal(problem)
 	}
 	bound := r.admit("s1").Activation
-	grant, refusal := r.actions.ModelPolicy(r.sessions["s1"], &bound)(r.ctx, "claude-opus")
+	grant, refusal := r.actions.ModelPolicy(r.sessions["s1"].ID, r.sessions["s1"].Room, &bound)(r.ctx, "claude-opus")
 	if refusal != nil {
 		t.Fatal(refusal)
 	}
@@ -435,11 +434,15 @@ func TestSwitchDrainsThenEndsRunningRequests(t *testing.T) {
 // the new runtime; a request on another provider is left alone.
 func TestFirstActivationEndsLegacyRequests(t *testing.T) {
 	r := newGateRig(t, gateProfiles)
-	claude, refusal := r.actions.ModelPolicy(r.sessions["s1"], nil)(r.ctx, "claude-opus")
+	// With the accounts' models read, a request counts only on the providers whose accounts list its model.
+	if _, err := r.actions.catalog(r.ctx); err != nil {
+		t.Fatal(err)
+	}
+	claude, refusal := r.actions.ModelPolicy(r.sessions["s1"].ID, r.sessions["s1"].Room, nil)(r.ctx, "claude-opus")
 	if refusal != nil {
 		t.Fatal(refusal)
 	}
-	glm, refusal := r.actions.ModelPolicy(r.sessions["s3"], nil)(r.ctx, "glm-5.3")
+	glm, refusal := r.actions.ModelPolicy(r.sessions["s3"].ID, r.sessions["s3"].Room, nil)(r.ctx, "glm-5.3")
 	if refusal != nil {
 		t.Fatal(refusal)
 	}
@@ -526,27 +529,14 @@ func TestCountedClientsJoinTheDrain(t *testing.T) {
 	}
 }
 
-// A runtime conversation's model route serves only its binding's effective model, on its activation's account, and only
-// while the binding is still the session's.
+// A runtime conversation's model route serves only its binding's model, on its activation's account, and refuses once the
+// activation is stale.
 func TestConversationModelRoute(t *testing.T) {
 	r := newGateRig(t, gateProfiles)
 	if _, problem := r.activate("a"); problem != nil {
 		t.Fatal(problem)
 	}
 	bound := r.admit("s1").Activation
-	binding, err := json.Marshal(store.ConversationBinding{Model: contract.ModelChoice{Provider: contract.ModelProviderAnthropic, ID: "claude-opus"}, Harness: contract.HarnessPig, Activation: bound})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.st.Read().ExecContext(r.ctx, "SELECT 1"); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.st.Write(r.ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(r.ctx, "INSERT INTO session_conversations(session,turn,generation,binding,recovery,workspace) VALUES('s1','','g1',?,'','w1')", binding)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
 	sockDir, err := os.MkdirTemp("/tmp", "dyna-proxy-*")
 	if err != nil {
 		t.Fatal(err)
@@ -563,24 +553,22 @@ func TestConversationModelRoute(t *testing.T) {
 	})}
 	go server.Serve(proxy.Listener)
 	t.Cleanup(func() { server.Close() })
-	send := func(generation string, activation private.Activation, id string) int {
+	c := private.Conversation{Session: "s1", Room: "r", Generation: "g1", Workspace: "w1", Activation: bound, Model: contract.ModelChoice{Provider: contract.ModelProviderAnthropic, ID: "claude-opus"}}
+	send := func(id string) int {
 		w := httptest.NewRecorder()
-		r.actions.ConversationModel(proxy, "s1", generation, activation, "").ServeHTTP(w, httptest.NewRequest("POST", "/model/v1/messages", strings.NewReader(`{"model":"`+id+`"}`)))
+		r.actions.ConversationModel(proxy, c, private.Pin{}).ServeHTTP(w, httptest.NewRequest("POST", "/model/v1/messages", strings.NewReader(`{"model":"`+id+`"}`)))
 		return w.Code
 	}
-	if code := send("g1", bound, "claude-opus"); code != http.StatusNoContent || eligible != "cGE" {
+	if code := send("claude-opus"); code != http.StatusNoContent || eligible != "cGE" {
 		t.Fatalf("bound model: %d, eligible %q", code, eligible)
 	}
-	if code := send("g1", bound, "glm-5.3"); code != http.StatusForbidden {
+	if code := send("glm-5.3"); code != http.StatusForbidden {
 		t.Fatalf("a model outside the binding: %d", code)
-	}
-	if code := send("g0", bound, "claude-opus"); code != http.StatusConflict {
-		t.Fatalf("a superseded generation: %d", code)
 	}
 	if _, problem := r.activate("b"); problem != nil {
 		t.Fatal(problem)
 	}
-	if code := send("g1", bound, "claude-opus"); code != http.StatusConflict {
+	if code := send("claude-opus"); code != http.StatusConflict {
 		t.Fatalf("a stale activation: %d", code)
 	}
 }
@@ -613,5 +601,111 @@ func TestColdCatalogRefusesAdmissionAndLoadsInTheBackground(t *testing.T) {
 			t.Fatalf("the background load never ended: %v", err)
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// A whole switch that runs after a policy read the activations but before it registered the request is seen: the request is
+// refused, never granted the old account after the new one was published.
+func TestSwitchBetweenReadAndRegistrationRefuses(t *testing.T) {
+	// The owner's route reads the credentials for its catalog between its two reads of the activations; the switch runs there.
+	t.Run("local", func(t *testing.T) {
+		r := newGateRig(t, gateProfiles)
+		if _, problem := r.activate("a"); problem != nil {
+			t.Fatal(problem)
+		}
+		list := r.actions.credentials
+		switched := false
+		r.actions.credentials = func(ctx context.Context) ([]model.Credential, error) {
+			if !switched {
+				switched = true
+				if _, problem := r.activate("b"); problem != nil {
+					t.Fatal(problem)
+				}
+			}
+			return list(ctx)
+		}
+		r.actions.modelsMu.Lock()
+		r.actions.models = nil
+		r.actions.modelsMu.Unlock()
+		grant, refusal := r.actions.LocalPolicy()(r.ctx, "claude-opus")
+		if !switched {
+			t.Fatal("the switch did not run between the reads")
+		}
+		if refusal == nil {
+			grant.Done()
+			t.Fatalf("granted %v after the switch", grant.Eligible)
+		}
+		refused(t, refusal, "provider_switching")
+	})
+	// A legacy request granted before the provider's first activation registers after it: its provider is governed now, and
+	// its credential is the new active account's, which serves only bound conversations.
+	t.Run("legacy", func(t *testing.T) {
+		r := newGateRig(t, gateProfiles)
+		snapshot, err := r.st.ProviderActivations(r.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		eligible, err := r.st.EligibleAccountProxyIDs(r.ctx, "r")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, problem := r.activate("a"); problem != nil {
+			t.Fatal(problem)
+		}
+		grant, refusal := r.actions.counted(r.ctx, snapshot, model.Grant{Eligible: eligible}, "claude-opus")
+		if refusal == nil {
+			grant.Done()
+			t.Fatalf("granted %v after the first activation", grant.Eligible)
+		}
+		refused(t, refusal, "provider_switching")
+		if n := r.actions.flights.count(contract.ProviderAnthropic); n != 0 {
+			t.Fatalf("%d requests left counted", n)
+		}
+		// A legacy request for another provider's model is not refused by it.
+		grant, refusal = r.actions.counted(r.ctx, snapshot, model.Grant{Eligible: eligible}, "glm-5.3")
+		if refusal != nil {
+			t.Fatal(refusal)
+		}
+		grant.Done()
+	})
+}
+
+// A switch waiting on running work stops when the store closes at engine shutdown, rather than sleeping out its wait; the
+// next start holds the provider.
+func TestSwitchStopsAtShutdown(t *testing.T) {
+	r := newGateRig(t, gateProfiles)
+	if _, problem := r.activate("a"); problem != nil {
+		t.Fatal(problem)
+	}
+	bound := r.admit("s1").Activation
+	grant, refusal := r.actions.ModelPolicy(r.sessions["s1"].ID, r.sessions["s1"].Room, &bound)(r.ctx, "claude-opus")
+	if refusal != nil {
+		t.Fatal(refusal)
+	}
+	defer grant.Done()
+	r.actions.switchWait = time.Hour
+	done := make(chan *contract.Error)
+	go func() {
+		_, problem := r.activate("b")
+		done <- problem
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for r.admit("s2").Hold != contract.ProviderHoldSwitching {
+		if time.Now().After(deadline) {
+			t.Fatal("the switch never closed admission")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	r.st.Close()
+	select {
+	case problem := <-done:
+		if problem == nil || !strings.Contains(problem.Message, "engine stopped") {
+			t.Fatalf("the switch ended with %+v", problem)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the switch kept waiting after the store closed")
+	}
+	if slices.Contains(r.runtimes.calls, "stop a") {
+		t.Fatalf("the switch went on past its drain: %v", r.runtimes.calls)
 	}
 }

@@ -20,6 +20,9 @@ var prompt string
 
 type message map[string]any
 
+// Model is the realtime model every voice call dials.
+const Model = "gpt-realtime"
+
 // DialProxy is the single provider connection boundary. The engine supplies the
 // proxy's private key and the room's eligible accounts; voice owns no credentials.
 func DialProxy(ctx context.Context, socket, key string, eligible []string, zone *time.Location) (*websocket.Conn, error) {
@@ -34,7 +37,7 @@ func DialProxy(ctx context.Context, socket, key string, eligible []string, zone 
 	client := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
 	}}}
-	conn, resp, err := websocket.Dial(ctx, "ws://proxy/v1/realtime?model=gpt-realtime", &websocket.DialOptions{HTTPClient: client, HTTPHeader: h})
+	conn, resp, err := websocket.Dial(ctx, "ws://proxy/v1/realtime?model="+Model, &websocket.DialOptions{HTTPClient: client, HTTPHeader: h})
 	if err != nil && resp != nil {
 		return nil, dialFailure(resp, err, zone)
 	}
