@@ -138,7 +138,7 @@ func (r delayedNamespaceRunner) Run(ctx context.Context, in []byte, args ...stri
 	if strings.Contains(command, "dyna-cancel") {
 		return nil, errors.New("old cancellation transport lost")
 	}
-	if strings.Contains(command, "'delete'") {
+	if strings.Contains(command, "'delete'") || strings.Contains(command, "'launch'") {
 		gate := "echo entered > " + quote(r.entered.path) + "; IFS= read -r _ < " + quote(r.release.path) + "\n"
 		gate += "trap " + quote("echo finished > "+quote(r.finished.path)) + " EXIT\n"
 		if strings.Count(command, `flock -x -w "$remaining" 8`) != 1 {
@@ -922,5 +922,47 @@ func TestNamespaceLockHolderScanLeavesNothingBehind(t *testing.T) {
 	// The wrapper and the scan have returned, so the test alone has the lock file open: the diagnostic is not a holder itself.
 	if pids := holdersOf(t, path); !slices.Equal(pids, []int{os.Getpid()}) {
 		t.Fatalf("processes with the lock file open after the failure: %v, want only %d", pids, os.Getpid())
+	}
+}
+
+func TestRetainingStopFencesDelayedLaunchAndDelete(t *testing.T) {
+	root, h := namespaceFixture(t)
+	ctx := context.Background()
+	epoch, err := h.BoxEpoch(ctx, "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	entered, release, finished := newScriptSignal(t), newScriptSignal(t), newScriptSignal(t)
+	old, err := New("user@host", t.TempDir(), "old", delayedNamespaceRunner{entered: entered, release: release, finished: finished}, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- old.StartContainer(ctx, "b") }()
+	defer release.write(t, "go")
+	if entered.read(t) != "entered" {
+		t.Fatal("launch not submitted")
+	}
+	if err := h.RetainBox(ctx, "b"); err != nil {
+		t.Fatal(err)
+	}
+	release.write(t, "go")
+	if finished.read(t) != "finished" {
+		t.Fatal("launch did not finish")
+	}
+	var stale NamespaceSuperseded
+	if err := <-done; !errors.As(err, &stale) {
+		t.Fatalf("delayed launch: %v", err)
+	}
+	if err := h.RemoveBox(ctx, "b", epoch, true, ""); !errors.As(err, &stale) {
+		t.Fatalf("delayed cleanup: %v", err)
+	}
+	calls := string(readNamespaceFile(t, filepath.Join(root, "calls")))
+	if calls != "--cgroup-manager=systemd stop --ignore b\n--cgroup-manager=systemd pod stop --ignore dyna-pod-b\n" {
+		t.Fatalf("retaining stop did more or less than stop: %s", calls)
+	}
+	// A fresh authorized start still works if the engine crashed before commit.
+	if err := h.StartContainer(ctx, "b"); err != nil {
+		t.Fatal(err)
 	}
 }

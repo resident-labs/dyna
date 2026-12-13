@@ -3,7 +3,6 @@ package engine
 import (
 	"context"
 	"fmt"
-	"time"
 
 	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/contract"
@@ -34,8 +33,6 @@ func (s *Service) replaceBox(ctx context.Context, old box.Box, fresh contract.Bo
 	if !ok {
 		return false, &contract.Error{Code: contract.ErrUnavailable, Message: "runtime cannot fence the old box"}
 	}
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
 	release, claimed, err := s.reconciler.QuiesceRestart(ctx, old)
 	if err != nil || !claimed {
 		return false, replacementProblem(err)

@@ -305,14 +305,18 @@ test "$status" != 252 || status=1
 exit "$status"`
 
 func (h *Host) namespace(ctx context.Context, id contract.BoxID, mode string, command ...string) ([]byte, error) {
+	direct := mode == "read" || mode == "delete" || mode == "retain"
+	if mode == "launch-read" {
+		mode = "read"
+	} // a launch already needs the mux and its forwards
 	args := []string{"bash", "-c", namespaceScript, "dyna-box-namespace", h.dataDir, string(id), mode}
 	run := func(args []string) ([]byte, error) {
-		if mode == "read" || mode == "delete" || mode == "retain" {
+		if direct {
 			return h.executeOver(ctx, h.direct(), nil, args...)
 		}
 		return h.run(ctx, args...)
 	}
-	if mode == "read" || mode == "delete" || mode == "retain" {
+	if direct {
 		// Restoring the mux's forwards can unlink a box socket. Read/delete must
 		// reach the host epoch check without that implicit mutation as well.
 		select {
@@ -352,7 +356,11 @@ func (h *Host) namespaceDelete(ctx context.Context, id contract.BoxID, args ...s
 // launch (and outstanding deletes); a later authorized start after an aborted
 // replacement can still read and use the new epoch.
 func (h *Host) atEpoch(ctx context.Context, id contract.BoxID, mode string, args ...string) ([]byte, error) {
-	epoch, err := h.BoxEpoch(ctx, id)
+	read := "read"
+	if mode == "launch" {
+		read = "launch-read"
+	}
+	epoch, err := h.readEpoch(ctx, id, read)
 	if err != nil {
 		return nil, err
 	}
@@ -362,7 +370,11 @@ func (h *Host) atEpoch(ctx context.Context, id contract.BoxID, mode string, args
 
 // BoxEpoch captures the deletion decision's host epoch, never engine state.
 func (h *Host) BoxEpoch(ctx context.Context, id contract.BoxID) (uint64, error) {
-	out, err := h.namespace(ctx, id, "read")
+	return h.readEpoch(ctx, id, "read")
+}
+
+func (h *Host) readEpoch(ctx context.Context, id contract.BoxID, mode string) (uint64, error) {
+	out, err := h.namespace(ctx, id, mode)
 	if err != nil {
 		return 0, NamespaceUncertain{Box: id, Err: err}
 	}

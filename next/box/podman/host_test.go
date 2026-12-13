@@ -468,6 +468,9 @@ func (r *resetRunner) Run(_ context.Context, _ []byte, args ...string) ([]byte, 
 			return nil, nil
 		}
 	}
+	if strings.HasSuffix(args[len(args)-1], "'read'") {
+		return []byte("0\nDYNA-END 00000000000000000002 000\n"), nil
+	}
 	return []byte("DYNA-END 00000000000000000000 000\n"), nil
 }
 func TestFirstUseReplacesStaleMaster(t *testing.T) {

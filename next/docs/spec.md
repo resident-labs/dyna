@@ -178,6 +178,7 @@ This table lists the current tables in `engine/store/schema.sql`, the authority 
 | `replies_owed` |
 | `event_files` |
 | `visuals` |
+| `retained_boxes` | Stopped allocations kept on each host after an explicit replacement. Never cleanup debts; survive session and room deletion. |
 | `room_leftovers` |
 | `session_branches` |
 | `pr_owners` |
