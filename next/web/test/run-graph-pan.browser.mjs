@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 const { chromium } = await import(process.argv[2]);
 const browser = await chromium.launch({ executablePath: "/usr/bin/chromium", args: ["--no-sandbox"] });
-const page = await browser.newPage({ viewport: { width: 800, height: 600 } });
+const page = await browser.newPage({ viewport: { width: 800, height: 600 }, hasTouch: true });
 const started = "2026-11-13T09:28:00Z", usage = {};
 const run = { run: "wf-inbox", room: "r", session: "s", name: "Check", state: "running", running: 1, queued: 0, done: 0, failed: 0, usage, started };
 const node = { run: run.run, key: "check", seq: 1, label: "Check", kind: "agent", state: "running", toolCalls: 1, usage, started };
@@ -43,6 +43,23 @@ assert.ok(Math.abs(zoomed.y + (y - moved.y) * zoomed.height / moved.height - y) 
 await checkGrid();
 await page.keyboard.press("0");
 assert.deepEqual(await card.boundingBox(), start);
+// Touch drags and pinches may finish with no click. The next activation belongs to the new input.
+const cdp = await page.context().newCDPSession(page);
+const touch = (type, ...xs) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: xs.map((x, id) => ({ x, y: 330, id })) });
+await touch("touchStart", 400);
+await touch("touchMove", 450);
+await touch("touchEnd");
+assert.equal((await card.boundingBox()).x, start.x + 50);
+assert.equal(await page.locator(".drawer").count(), 0);
+await page.getByRole("button", { name: "Fit" }).press("Enter");
+assert.deepEqual(await card.boundingBox(), start, "the first keyboard activation after dragging works");
+await touch("touchStart", 350, 450);
+await touch("touchMove", 325, 475);
+await touch("touchEnd");
+assert.equal(await page.locator(".zoom").innerText(), "150%");
+await page.getByRole("button", { name: "Zoom out" }).tap();
+assert.equal(await page.locator(".zoom").innerText(), "120%", "the first tap after pinching works");
+await page.keyboard.press("0");
 // Keyboard focus can scroll the viewport to reveal a card. The background must still reach its bottom edge.
 for (let i = 0; i < 5; i++) await page.keyboard.press("ArrowUp");
 await page.getByRole("button", { name: "Zoom out" }).focus();

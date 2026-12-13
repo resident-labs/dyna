@@ -116,11 +116,10 @@
   // Pointers: one pans, two pinch. A press becomes a drag only after it moves, so a tap still opens a card.
   let viewport: HTMLElement | undefined = $state();
   const pointers = new Map<number, { x: number; y: number }>();
-  let dragging = $state(false), dragged = false, pinch = 0;
+  let dragging = $state(false), dragClick = false, pinch = 0;
   function down(event: PointerEvent) {
     if (event.button !== 0 || (event.target instanceof Element && event.target.closest(".controls, .earlier"))) return;
     pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
-    dragged = false;
     if (pointers.size === 2) pinch = distance();
   }
   const distance = () => { const [a, b] = [...pointers.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
@@ -128,8 +127,8 @@
     const last = pointers.get(event.pointerId);
     if (!last) return;
     const dx = event.clientX - last.x, dy = event.clientY - last.y;
-    if (!dragged && Math.hypot(dx, dy) < 4) return;
-    if (!dragged) { dragged = true; dragging = true; viewport?.setPointerCapture(event.pointerId); }
+    if (!dragging && Math.hypot(dx, dy) < 4) return;
+    if (!dragging) { dragging = true; viewport?.setPointerCapture(event.pointerId); }
     pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
     moved = true;
     if (pointers.size === 1) { view = { ...view, x: view.x + dx, y: view.y + dy }; return; }
@@ -138,11 +137,13 @@
     pinch = next;
   }
   function up(event: PointerEvent) {
-    pointers.delete(event.pointerId);
+    // A touch drag may produce no click. Decide afresh on every release, including on controls we don't pan.
+    const tracked = pointers.delete(event.pointerId);
+    dragClick = tracked && dragging && event.type === "pointerup";
     if (!pointers.size) dragging = false;
   }
-  // A drag that ends on a card is not a click on it.
-  function swallow(event: MouseEvent) { if (dragged) { event.stopPropagation(); event.preventDefault(); dragged = false; } }
+  // Suppress the drag's click on a card, never a keyboard activation (detail 0).
+  function swallow(event: MouseEvent) { if (dragClick && event.detail > 0) { event.stopPropagation(); event.preventDefault(); dragClick = false; } }
   // The wheel zooms about the pointer; a trackpad pinch arrives as a wheel with Ctrl and zooms faster per pixel.
   const wheel = (node: HTMLElement) => {
     const listener = (event: WheelEvent) => {
