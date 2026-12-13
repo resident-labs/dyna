@@ -263,4 +263,13 @@ func TestHeldHostsWaitForProof(t *testing.T) {
 	if _, err := b.TerminalArgv(ctx, "host", ""); err != nil {
 		t.Fatalf("the host shell changed: %v", err)
 	}
+	// The engine's own machine is never placed on from a standing proof, and its commands need a fresh one.
+	st.admission.Engine = true
+	b.loads = map[contract.HostName]hostLoad{"host": {admission: st.admission}}
+	if health := b.HostHealth("host"); health != contract.HostDegraded {
+		t.Fatalf("the engine's machine is %q for placement", health)
+	}
+	if _, err := b.ExecArgv(ctx, "host", "box_1", "true"); err == nil {
+		t.Fatal("a command ran on the engine's machine with no fresh proof")
+	}
 }

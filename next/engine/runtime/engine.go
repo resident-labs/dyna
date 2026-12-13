@@ -155,6 +155,10 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	shutdown.cleanup("store", func() { _ = st.Close() })
 	layout := box.Layout{Data: cfg.Data, HostData: cfg.HostData}
+	// Before any host is reached, and while the hosts' identities are still the last engine's.
+	if err := st.HoldAgyOnEngineHost(ctx, time.Now()); err != nil {
+		return fmt.Errorf("hold Antigravity without its runtime's proof: %w", err)
+	}
 	if err := st.ResetEngineHosts(ctx); err != nil {
 		return fmt.Errorf("reset host identity: %w", err)
 	}

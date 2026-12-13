@@ -13,6 +13,7 @@ import (
 
 	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/contract/private"
 )
 
 // AgyCutover is the one-time move of Antigravity out of boxes. From its start no box runs a legacy agy CLI again: legacy agy
@@ -112,7 +113,9 @@ func (s *Store) BoxCutover(ctx context.Context) (string, func(), error) {
 // the cutover if begun, and every namespace retained there, which nothing touches. A mutating operation counts as a
 // launch, and the cutover cannot begin until its release, which it must call: it could give a legacy agy program a sign-in
 // the cutover's inspection never saw. A read, which only places or checks, is a snapshot that the cutover may cross, so a
-// long build or heartbeat never refuses it. A host with no open registration is an error.
+// long build or heartbeat never refuses it. Engine says the host may be the engine's own machine, as it is until this
+// process identifies it otherwise, where only a fresh proof of the engine's provider runtime tells it apart from legacy agy
+// (AgyReproof). A host with no open registration is an error.
 func (s *Store) AgyAdmission(ctx context.Context, host contract.HostName, mutate bool) (box.AgyAdmission, func(), error) {
 	if !mutate {
 		admission, err := agyAdmission(ctx, s.Read(), host)
@@ -134,7 +137,7 @@ func agyAdmission(ctx context.Context, read *sql.DB, host contract.HostName) (ou
 		return out, err
 	}
 	defer tx.Rollback()
-	err = tx.QueryRowContext(ctx, "SELECT r.id,r.ssh,coalesce((SELECT id FROM agy_cutover WHERE one=1),'') FROM host_registrations r WHERE r.host=? AND r.closed_at=0", host).Scan(&out.Registration, &out.Destination, &out.Cutover)
+	err = tx.QueryRowContext(ctx, "SELECT r.id,r.ssh,coalesce((SELECT id FROM agy_cutover WHERE one=1),''),h.engine_host IS NOT 0 FROM host_registrations r JOIN hosts h ON h.name=r.host WHERE r.host=? AND r.closed_at=0", host).Scan(&out.Registration, &out.Destination, &out.Cutover, &out.Engine)
 	if errors.Is(err, sql.ErrNoRows) {
 		return out, fmt.Errorf("host %s: %w", host, ErrNotFound)
 	}
@@ -146,6 +149,89 @@ func agyAdmission(ctx context.Context, read *sql.DB, host contract.HostName) (ou
 		return
 	}, "SELECT box,epoch,digest FROM retained_boxes WHERE host=? ORDER BY box", host)
 	return out, err
+}
+
+// AgyReproof is the durable half of telling the engine's own Antigravity runtime apart from legacy agy on the engine's
+// machine, when that machine is also a compute host: the verified cutover, the host ledger's revision, that host's open
+// registration, and the published Antigravity activation with the activation revision it was read at. A zero Activation
+// says no runtime of Antigravity may serve now, so the host's inspection is the ordinary strict one. The value is
+// comparable: one read before an inspection and one after must be equal.
+type AgyReproof struct {
+	Cutover      string
+	Ledger       int64
+	Registration int64
+	Activation   private.Activation
+	Revision     int64
+}
+
+// AgyReproof reads what an inspection of the engine's machine under admission may rely on. Any doubt is an error, which
+// keeps the host unproven: the cutover is not admission's, its registration is no longer open at its destination, or an
+// Antigravity runtime may serve while that host is not the one host the engine may be on.
+func (s *Store) AgyReproof(ctx context.Context, admission box.AgyAdmission) (AgyReproof, error) {
+	tx, err := s.Read().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return AgyReproof{}, err
+	}
+	defer tx.Rollback()
+	out := AgyReproof{Registration: admission.Registration}
+	var verified bool
+	if err := tx.QueryRowContext(ctx, "SELECT id,state='verified' FROM agy_cutover WHERE one=1").Scan(&out.Cutover, &verified); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return AgyReproof{}, err
+	}
+	if out.Cutover == "" || out.Cutover != admission.Cutover {
+		return AgyReproof{}, errors.New("the Antigravity cutover is not the one the host was admitted under")
+	}
+	snapshot, err := hostRegistrations(ctx, tx)
+	if err != nil {
+		return AgyReproof{}, err
+	}
+	out.Ledger = snapshot.Revision
+	i := slices.IndexFunc(snapshot.Open(), func(r HostRegistration) bool { return r.ID == admission.Registration })
+	if i < 0 || snapshot.Open()[i].SSH != admission.Destination {
+		return AgyReproof{}, errors.New("the host's registration changed")
+	}
+	if out.Revision, err = activationRevision(ctx, tx); err != nil {
+		return AgyReproof{}, err
+	}
+	row, err := scanActivation(tx.QueryRowContext(ctx, "SELECT "+activationColumns+" FROM provider_activations WHERE provider=?", contract.ProviderAgy))
+	if errors.Is(err, sql.ErrNoRows) {
+		return out, nil
+	}
+	if err != nil {
+		return AgyReproof{}, err
+	}
+	if !verified || row.State != contract.ProviderActive || row.Account == "" || row.Live != row.Activation || row.Attempt != (private.Activation{}) {
+		return out, nil
+	}
+	engines, err := listIDs[contract.HostName](ctx, tx, "SELECT name FROM hosts WHERE engine_host IS NOT 0 ORDER BY name")
+	if err != nil {
+		return AgyReproof{}, err
+	}
+	if len(engines) != 1 || engines[0] != snapshot.Open()[i].Host {
+		return AgyReproof{}, fmt.Errorf("the engine's machine is not known to be one host: %v", engines)
+	}
+	out.Activation = row.Activation
+	return out, nil
+}
+
+// HoldAgyOnEngineHost holds a published Antigravity activation at engine start when a host was last known as, or never
+// told apart from, the engine's own machine. Its runtime's proof lived only in the stopped engine, and only a fresh start
+// makes one, so the owner runs the activation again; its runtime record and every sign-in stay. It runs before the hosts'
+// identities are reset.
+func (s *Store) HoldAgyOnEngineHost(ctx context.Context, now time.Time) error {
+	return s.Write(ctx, func(tx *sql.Tx) error {
+		result, err := tx.ExecContext(ctx, "UPDATE provider_activations SET state=?,detail=?,updated_at=? WHERE provider=? AND state IN (?,?) AND EXISTS (SELECT 1 FROM hosts WHERE engine_host IS NOT 0)",
+			contract.ProviderHeld, "the engine restarted, and its Antigravity runtime shares a machine with compute, which only a fresh start can prove; run the activation again", now.UnixMilli(),
+			contract.ProviderAgy, contract.ProviderActive, contract.ProviderDraining)
+		if err != nil {
+			return err
+		}
+		if n, err := result.RowsAffected(); err != nil || n == 0 {
+			return err
+		}
+		_, err = bumpActivation(ctx, tx, false)
+		return err
+	})
 }
 
 // ErrAgyCutoverImpossible says the cutover cannot be verified now, so it is not begun: nothing was changed.
