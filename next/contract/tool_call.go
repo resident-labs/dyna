@@ -33,6 +33,12 @@ type ImageResize struct {
 type ToolScope struct {
 	Dir    string `json:"dir"`              // where a relative path or cwd starts: the session's checkout, or a worker's tree
 	Worker bool   `json:"worker,omitempty"` // a workflow worker, which nothing wakes: job output waits for the job's end
+	// Tools are the only tools its user may call, such as an agent's AgentTools or AgentReadOnlyTools. Nil is a session's
+	// own: read, write, edit, bash and job.
+	Tools []string `json:"tools,omitempty"`
+	// Agent is the workflow agent turn whose calls these are, when its grant lets it post to its parent: its post tool goes
+	// to that turn alone.
+	Agent AgentID `json:"agent,omitempty"`
 }
 
 // ToolResult is what a workspace tool call returned.

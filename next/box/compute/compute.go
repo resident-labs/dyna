@@ -1,4 +1,4 @@
-// Package compute runs a box's workspace tools: its files (read, write, edit) and its shell (bash, job). Every model
+// Package compute runs a box's workspace tools: its files (read, write, edit, grep, find, ls) and its shell (bash, job). Every model
 // harness reaches them through a Dispatcher, so PiG and an ACP agent's MCP server make the same calls with the same
 // results, and a call names no folder of its own: the scope it runs in is bound outside it.
 package compute
@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 
 	"github.com/MichaelKinsy/PiG/agent"
@@ -31,7 +33,7 @@ type Executor struct {
 	shell *shell.Server
 
 	mu sync.Mutex
-	// files holds read, write and edit for each folder a scope starts relative paths from.
+	// files holds PiG's file tools for each folder a scope starts relative paths from.
 	files map[string]map[string]extension.ToolDefinition
 	// readers remember, for each recent turn, the running jobs whose output it already read.
 	readers map[contract.TurnID]*shell.OutputReader
@@ -61,10 +63,20 @@ func (b bound) Call(ctx context.Context, req contract.ToolRequest) contract.Tool
 // NotRun is the answer to a call whose turn stopped before it began, such as a write that waited behind an earlier one.
 const NotRun = "The turn was stopped before this call began, so it did not run."
 
-// Call runs one call in scope. It takes only the cancellation of ctx, as a call that crossed a transport would: what the
-// caller's context carries, such as its harness's working folder, does not reach the tool. A call whose ctx has ended does
-// nothing.
+// sessionTools are a session's own workspace tools, which a scope with no Tools grants.
+var sessionTools = []string{"read", "write", "edit", "bash", "job"}
+
+// Call runs one call in scope, if the scope grants its tool. It takes only the cancellation of ctx, as a call that crossed
+// a transport would: what the caller's context carries, such as its harness's working folder, does not reach the tool. A
+// call whose ctx has ended does nothing.
 func (e *Executor) Call(ctx context.Context, scope contract.ToolScope, req contract.ToolRequest) contract.ToolResult {
+	granted := scope.Tools
+	if granted == nil {
+		granted = sessionTools
+	}
+	if !slices.Contains(granted, req.Tool) {
+		return contract.ToolResult{Error: "Unknown tool. Valid tools: " + strings.Join(granted, ", ")}
+	}
 	detached, cancel := context.WithCancel(context.Background())
 	defer context.AfterFunc(ctx, cancel)()
 	defer cancel()
@@ -77,8 +89,6 @@ func (e *Executor) Call(ctx context.Context, scope contract.ToolScope, req contr
 		args = json.RawMessage("{}")
 	}
 	switch req.Tool {
-	case "read", "write", "edit":
-		return e.file(ctx, scope, req, args)
 	case "bash":
 		var run shell.Run
 		if err := json.Unmarshal(args, &run); err != nil {
@@ -122,10 +132,10 @@ func (e *Executor) Call(ctx context.Context, scope contract.ToolScope, req contr
 		}
 		return contract.ToolResult{Content: []contract.ToolContent{{Type: "text", Text: text}}, Structured: structured}
 	}
-	return contract.ToolResult{Error: "Unknown tool. Valid tools: read, write, edit, bash, job"}
+	return e.file(ctx, scope, req, args)
 }
 
-// file runs PiG's read, write or edit tool rooted at the scope's folder.
+// file runs one of PiG's file tools rooted at the scope's folder.
 func (e *Executor) file(ctx context.Context, scope contract.ToolScope, req contract.ToolRequest, args json.RawMessage) contract.ToolResult {
 	e.mu.Lock()
 	tools, ok := e.files[scope.Dir]
@@ -206,29 +216,35 @@ func jobResult(answer shell.Result, moved bool) contract.ToolResult {
 // jobSchema is what bash and job give a script. A script reads the whole output here, and the model reads the text.
 var jobSchema = json.RawMessage(`{"type":"object","properties":{"output":{"type":"string"},"job":{"type":"string"},"running":{"type":"boolean"},"status":{"type":"string"},"exit_code":{"type":"number"},"message_arrived":{"type":"boolean"},"interrupt":{"type":"object","properties":{"kind":{"type":"string"},"name":{"type":"string"}}},"jobs":{"type":"array","items":{}}},"additionalProperties":false}`)
 
-// Tools are the definitions every harness declares for the workspace tools, in the order read, write, edit, bash, job.
-// Their Execute is nil: a harness runs each through its Dispatcher. A workflow worker's job tool says that output waits
-// for the job's end.
-func Tools(worker bool) []extension.ToolDefinition {
-	files := fileTools(".")
+// Tools are the definitions a harness declares for the workspace tools names grants, in that order; nil names are a
+// session's own: read, write, edit, bash and job. Their Execute is nil: a harness runs each through its Dispatcher. A
+// workflow worker's job tool says that output waits for the job's end.
+func Tools(worker bool, names []string) []extension.ToolDefinition {
+	all := fileTools(".")
 	jobDescription := shell.JobDescription
 	if worker {
 		jobDescription = shell.WorkerJobDescription
 	}
-	definitions := []extension.ToolDefinition{files["read"], files["write"], files["edit"],
-		{Name: "bash", Label: "bash", Description: shell.BashDescription, PromptSnippet: "Run bash commands, here or on a host", Parameters: json.RawMessage(shell.BashParameters), OutputSchema: jobSchema},
-		{Name: "job", Label: "job", Description: jobDescription, PromptSnippet: "Read, stop or list background jobs", Parameters: json.RawMessage(shell.JobParameters), OutputSchema: jobSchema},
+	all["bash"] = extension.ToolDefinition{Name: "bash", Label: "bash", Description: shell.BashDescription, PromptSnippet: "Run bash commands, here or on a host", Parameters: json.RawMessage(shell.BashParameters), OutputSchema: jobSchema}
+	all["job"] = extension.ToolDefinition{Name: "job", Label: "job", Description: jobDescription, PromptSnippet: "Read, stop or list background jobs", Parameters: json.RawMessage(shell.JobParameters), OutputSchema: jobSchema}
+	if names == nil {
+		names = sessionTools
 	}
-	for i := range definitions {
-		definitions[i].Execute = nil
+	var definitions []extension.ToolDefinition
+	for _, name := range names {
+		definition := all[name]
+		definition.Execute = nil
+		definitions = append(definitions, definition)
 	}
 	return definitions
 }
 
-// fileTools are PiG's read, write and edit tools rooted at dir, read capped as a PiG session caps it.
+// fileTools are PiG's file tools rooted at dir, read capped as a PiG session caps it. grep and find take rg and fd from PATH.
 func fileTools(dir string) map[string]extension.ToolDefinition {
-	read := coding.CreateReadToolDefinition(dir, &coding.ReadToolOptions{MaxLines: pig.ReadMaxLines, MaxBytes: pig.ReadMaxBytes})
-	write := coding.CreateWriteToolDefinition(dir, nil)
-	edit := coding.CreateEditToolDefinition(dir, nil)
-	return map[string]extension.ToolDefinition{read.Name: read, write.Name: write, edit.Name: edit}
+	definitions := []extension.ToolDefinition{coding.CreateReadToolDefinition(dir, &coding.ReadToolOptions{MaxLines: pig.ReadMaxLines, MaxBytes: pig.ReadMaxBytes}), coding.CreateWriteToolDefinition(dir, nil), coding.CreateEditToolDefinition(dir, nil), coding.CreateGrepToolDefinition(dir, nil), coding.CreateFindToolDefinition(dir, nil), coding.CreateLsToolDefinition(dir, nil)}
+	tools := map[string]extension.ToolDefinition{}
+	for _, definition := range definitions {
+		tools[definition.Name] = definition
+	}
+	return tools
 }
