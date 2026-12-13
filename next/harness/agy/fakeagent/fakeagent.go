@@ -6,6 +6,7 @@
 //	say <text>     reply with the text, in two chunks
 //	think          a thought chunk, then "thought"
 //	tool           a tool call that asks permission, completes, then "tool done"
+//	sandbox-image  read sample.jpg from the sandbox without reading stdin until MCP answers
 //	hold           run until cancelled, or until another prompt steers it
 //	stubborn       run forever and ignore session/cancel
 //	quota          an upstream 429 as the chat text, then end_turn
@@ -30,6 +31,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -49,6 +51,7 @@ type agent struct {
 	log    *os.File
 
 	mu        sync.Mutex
+	sandbox   string // URL offered in session/new
 	sid       string // the session the updates are for
 	gemini    string // --gemini-dir
 	sessions  int
@@ -168,7 +171,7 @@ func (a *agent) handle(id json.RawMessage, method string, raw json.RawMessage) {
 		}
 		a.reply(id, map[string]any{
 			"protocolVersion":   1,
-			"agentCapabilities": map[string]any{"loadSession": true, "promptCapabilities": map[string]any{"image": true, "audio": false, "embeddedContext": true}, "sessionCapabilities": resume, "_meta": meta},
+			"agentCapabilities": map[string]any{"loadSession": true, "promptCapabilities": map[string]any{"image": os.Getenv("FAKE_AGY_NO_IMAGE") == "", "audio": false, "embeddedContext": true}, "sessionCapabilities": resume, "_meta": meta},
 			"agentInfo":         map[string]any{"name": "Antigravity ACP Server", "version": version},
 			"authMethods":       []map[string]any{{"id": "oauth-personal", "name": "Log in with Google"}},
 		})
@@ -193,9 +196,15 @@ func (a *agent) handle(id json.RawMessage, method string, raw json.RawMessage) {
 			return
 		}
 		var p struct {
-			SessionID string `json:"sessionId"`
+			SessionID  string `json:"sessionId"`
+			MCPServers []struct{ Name, URL string }
 		}
 		json.Unmarshal(raw, &p)
+		for _, server := range p.MCPServers {
+			if server.Name == "sandbox" {
+				a.sandbox = server.URL
+			}
+		}
 		if method == "session/resume" && p.SessionID != "" && p.SessionID == os.Getenv("FAKE_AGY_MISSING") {
 			a.fail(id, -32602, "session not found")
 			return
@@ -257,7 +266,7 @@ func (a *agent) handle(id json.RawMessage, method string, raw json.RawMessage) {
 	case "session/prompt":
 		// Whether this prompt steers a running one is decided here, in the order the prompts arrive.
 		var p struct {
-			Prompt []struct{ Text string } `json:"prompt"`
+			Prompt []struct{ Type, Text string } `json:"prompt"`
 		}
 		json.Unmarshal(raw, &p)
 		// The user text is the last block that is not the runtime info, inside <user_request> the first time.
@@ -273,6 +282,19 @@ func (a *agent) handle(id json.RawMessage, method string, raw json.RawMessage) {
 		// A handoff puts the history ahead of the user's text (handoff.Prompt).
 		if _, rest, ok := strings.Cut(text, "\n\nUser message:\n"); ok {
 			text = rest
+		}
+		if text == "sandbox-image" {
+			a.readImage(id) // Deliberately block the stdin reader, even for an image larger than its pipe.
+			return
+		}
+		if a.sandbox != "" && len(p.Prompt) == 2 && p.Prompt[1].Type == "image" {
+			if os.Getenv("FAKE_AGY_IMAGE_ERROR") != "" {
+				a.fail(id, -32602, "image refused")
+				return
+			}
+			a.text("image seen")
+			a.end(id, "end_turn")
+			return
 		}
 		verb, _, _ := strings.Cut(text, " ")
 		a.mu.Lock()
@@ -292,6 +314,44 @@ func (a *agent) handle(id json.RawMessage, method string, raw json.RawMessage) {
 			a.fail(id, -32601, "method not found")
 		}
 	}
+}
+
+func (a *agent) readImage(id json.RawMessage) {
+	call := map[string]any{"toolCallId": "read1", "name": "mcp_sandbox_read", "rawInput": map[string]string{"path": "sample.jpg"}}
+	a.update(merge(call, map[string]any{"sessionUpdate": "tool_call", "status": "in_progress"}))
+	const request = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read","arguments":{"path":"sample.jpg"}}}`
+	client := http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Post(a.sandbox, "application/json", strings.NewReader(request))
+	if err != nil {
+		a.fail(id, -32603, err.Error())
+		return
+	}
+	defer resp.Body.Close()
+	var rpc struct {
+		Result struct {
+			Content           []struct{ Type, Text string }
+			StructuredContent json.RawMessage
+			IsError           bool
+		}
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&rpc); err != nil || rpc.Result.StructuredContent != nil {
+		a.fail(id, -32603, "expected only an MCP receipt")
+		return
+	}
+	var receipt []string
+	for _, block := range rpc.Result.Content {
+		if block.Type != "text" {
+			a.fail(id, -32603, "MCP image would be offloaded")
+			return
+		}
+		receipt = append(receipt, block.Text)
+	}
+	status := "completed"
+	if rpc.Result.IsError {
+		status = "failed"
+	}
+	a.update(merge(call, map[string]any{"sessionUpdate": "tool_call_update", "status": status, "rawOutput": map[string]string{"output": strings.Join(receipt, "\n")}}))
+	a.end(id, "end_turn")
 }
 
 // permission asks as agy does for an allowlisted MCP tool call and logs the answer.

@@ -1868,3 +1868,65 @@ func TestSyncTokenRefusesSymlinksAndBadSizes(t *testing.T) {
 		}
 	})
 }
+
+// The receipt returns before the image is necessarily on stdin. A user action
+// immediately afterwards must still reach the CLI after the image.
+func TestSandboxImageBeforeUserSteerOrCancel(t *testing.T) {
+	for _, next := range []string{"steer", "cancel"} {
+		t.Run(next, func(t *testing.T) {
+			h, r, _ := open(t, nil, func(c *Config) { c.MCPServers[0].Name = "sandbox"; c.CancelTimeout = 3 * time.Second })
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			started := make(chan struct{})
+			done := make(chan contract.TurnEnded, 1)
+			go func() {
+				res, _ := h.Start(ctx, "t", []contract.TurnInput{input(1, "hold")}, func() { close(started) })
+				done <- res
+			}()
+			<-started
+			send := h.SandboxRead()
+			stopped, stop := context.WithCancel(ctx)
+			stop()
+			if _, err := send(stopped, "image/png", "eA=="); !errors.Is(err, context.Canceled) {
+				t.Fatalf("cancelled read: %v", err)
+			}
+			if _, err := send(ctx, "image/png", "eA=="); err != nil {
+				t.Fatal(err)
+			}
+			want := contract.TurnCompleted
+			if next == "steer" {
+				if err := h.Steer(ctx, input(2, "change course")); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				want = contract.TurnStopped
+				if err := h.Abort(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if res := <-done; res.Outcome != want {
+				t.Fatalf("result: %+v", res)
+			}
+			var sent []string
+			for _, m := range r.messages(t) {
+				switch m.Method {
+				case "session/prompt":
+					if bytes.Contains(m.Params, []byte(`"type":"image"`)) {
+						sent = append(sent, "image")
+					} else {
+						sent = append(sent, "text")
+					}
+				case "session/cancel":
+					sent = append(sent, "cancel")
+				}
+			}
+			last := "text"
+			if next == "cancel" {
+				last = "cancel"
+			}
+			if !slices.Equal(sent, []string{"text", "image", last}) {
+				t.Fatalf("wire order: %v", sent)
+			}
+		})
+	}
+}
