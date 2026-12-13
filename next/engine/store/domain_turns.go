@@ -49,9 +49,12 @@ func (s *Store) EndTurn(ctx context.Context, session contract.SessionID, output 
 			}
 			return nil
 		}
-		// A turn that started after the handoff became due has carried it; one that was already running when it was set has not.
-		if _, err := tx.ExecContext(ctx, "UPDATE sessions SET handoff=0 WHERE id=? AND handoff>0 AND handoff<(SELECT COALESCE(started_seq,0) FROM turns WHERE id=?)", session, output.Turn); err != nil {
-			return err
+		// Only a turn started after the handoff became due can carry it. Failed setup never
+		// reached the harness, so a restarted box still needs the handoff at hello.
+		if output.Cause != contract.CauseSetupFailed {
+			if _, err := tx.ExecContext(ctx, "UPDATE sessions SET handoff=0 WHERE id=? AND handoff>0 AND handoff<(SELECT COALESCE(started_seq,0) FROM turns WHERE id=?)", session, output.Turn); err != nil {
+				return err
+			}
 		}
 		deferred := false
 		if output.Outcome == contract.TurnCompleted {

@@ -36,6 +36,11 @@ type conversations interface {
 	Bind(context.Context, contract.ConversationStart) error
 }
 
+// turnSetup runs before even the delivery ledger is read, including on a replay.
+type turnSetup interface {
+	setupTurn(context.Context, contract.TurnID) error
+}
+
 // Runner forwards inputs to Pi without maintaining a second input queue.
 type Runner struct {
 	Harness harness.Harness
@@ -90,10 +95,17 @@ func (r *Runner) Errors() <-chan error {
 func (r *Runner) Handle(ctx context.Context, message contract.BoxMessage) error {
 	switch m := message.Body.(type) {
 	case contract.TurnStart:
-		if r.Setup != nil {
+		var problem error
+		if h, ok := r.Harness.(turnSetup); ok {
+			problem = h.setupTurn(ctx, m.Turn)
+		}
+		if problem == nil && r.Setup != nil {
 			if err := r.Setup(ctx); err != nil {
-				return r.Sink.TurnOutput(ctx, contract.TurnEnded{Turn: m.Turn, Outcome: contract.TurnOutcome("failed"), Error: "repository setup: " + err.Error(), Cause: contract.CauseSetupFailed})
+				problem = fmt.Errorf("repository setup: %w", err)
 			}
+		}
+		if problem != nil {
+			return r.Sink.TurnOutput(ctx, contract.TurnEnded{Turn: m.Turn, Outcome: contract.TurnFailed, Error: problem.Error(), Cause: contract.CauseSetupFailed})
 		}
 		return r.start(ctx, m)
 	case contract.TurnSteer:

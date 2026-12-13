@@ -110,7 +110,7 @@ func (h *Harness) SetPromptSections(_ context.Context, sections []contract.Conte
 
 // TransferModel sets the model and thought level with session/set_config_option. A model agy does not list is refused.
 func (h *Harness) TransferModel(ctx context.Context, id contract.TurnID, model contract.ModelChoice, _ int, instructions string) (harness.ModelTransfer, error) {
-	if err := h.ensure(ctx); err != nil {
+	if err := h.Connect(ctx); err != nil {
 		return harness.ModelTransfer{}, err
 	}
 	h.mu.Lock()
@@ -148,7 +148,7 @@ func (h *Harness) Compact(ctx context.Context, over int64) (harness.Compaction, 
 	if !listed || blocked || before <= over {
 		return harness.Compaction{}, nil
 	}
-	if err := h.ensure(ctx); err != nil {
+	if err := h.Connect(ctx); err != nil {
 		return harness.Compaction{}, err
 	}
 	h.mu.Lock()
@@ -183,7 +183,7 @@ func (h *Harness) Compact(ctx context.Context, over int64) (harness.Compaction, 
 
 // NewConversation opens a new agy session and a new mirror file. An empty conversation stays as it is.
 func (h *Harness) NewConversation(ctx context.Context) error {
-	if err := h.ensure(ctx); err != nil {
+	if err := h.Connect(ctx); err != nil {
 		return err
 	}
 	h.mu.Lock()
@@ -234,7 +234,7 @@ func (h *Harness) NewConversationForce(ctx context.Context) error {
 
 // freshConversation opens a new session that starts from the handoff, if there is one.
 func (h *Harness) freshConversation(ctx context.Context, carried, gen string, local bool) error {
-	if err := h.ensure(ctx); err != nil {
+	if err := h.Connect(ctx); err != nil {
 		return err
 	}
 	h.mu.Lock()

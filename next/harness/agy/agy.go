@@ -152,6 +152,19 @@ func (o configOption) lists(value string) bool {
 
 // Open starts agy, signs in and opens the conversation: the stored one unless Config.New.
 func Open(ctx context.Context, c Config) (*Harness, error) {
+	h, err := Prepare(c)
+	if err != nil {
+		return nil, err
+	}
+	if err := h.Connect(ctx); err != nil {
+		return nil, err
+	}
+	return h, nil
+}
+
+// Prepare loads the local conversation and handoff without starting agy. A box keeps this
+// state if Connect cannot sign in, so it can report the refusal before taking any input.
+func Prepare(c Config) (*Harness, error) {
 	if c.Binary == "" || c.GeminiDir == "" || c.Dir == "" || c.SessionDir == "" {
 		return nil, errors.New("agy needs Binary, GeminiDir, Dir and SessionDir")
 	}
@@ -185,9 +198,6 @@ func Open(ctx context.Context, c Config) (*Harness, error) {
 		if h.mirror, err = nextMirror(c.SessionDir); err != nil {
 			return nil, err
 		}
-	}
-	if err := h.ensure(ctx); err != nil {
-		return nil, err
 	}
 	return h, nil
 }
@@ -298,8 +308,8 @@ func versionRefused(version string) error {
 	return nil
 }
 
-// ensure runs a live process with the conversation open on it, starting one if the last has gone.
-func (h *Harness) ensure(ctx context.Context) error {
+// Connect runs a live process with the conversation open on it, starting one if the last has gone.
+func (h *Harness) Connect(ctx context.Context) error {
 	h.starting.Lock()
 	defer h.starting.Unlock()
 	h.mu.Lock()

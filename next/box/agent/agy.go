@@ -21,9 +21,28 @@ const (
 	agySandboxPath = "/sandbox-agy/"
 )
 
+// An account refusal leaves the box up to report a setup failure. The channel calls setupTurn
+// serially, before a conversation can be bound or deliveries acknowledged. A replay of the same
+// turn gets the same refusal; only a new turn can try connecting again.
+type agySession struct {
+	*agy.Harness
+	refusal     error
+	refusedTurn contract.TurnID
+}
+
+func (s *agySession) setupTurn(ctx context.Context, turn contract.TurnID) error {
+	if s.refusal != nil {
+		if s.refusedTurn != "" && s.refusedTurn != turn {
+			s.refusal = s.Connect(ctx)
+		}
+		s.refusedTurn = turn
+	}
+	return s.refusal
+}
+
 // openAgy opens the session's agy harness in place of PiG: the dyna tools, and GitHub's when the engine serves them, are its MCP servers.
 // The host's account directory is mounted read-only for the token; agy's writable --gemini-dir lives in stateDir inside the box volume.
-func openAgy(ctx context.Context, hello contract.BoxHelloResponse, proxy, workdir, sessions, stateDir string, contextFiles []string, activity *activity, notice func(string)) (*agy.Harness, error) {
+func openAgy(ctx context.Context, hello contract.BoxHelloResponse, proxy, workdir, sessions, stateDir string, contextFiles []string, activity *activity, notice func(string)) (*agySession, error) {
 	if hello.Agy == nil || hello.Agy.GeminiDir == "" {
 		return nil, errors.New("the hello names the agy harness without its files")
 	}
@@ -48,7 +67,7 @@ func openAgy(ctx context.Context, hello contract.BoxHelloResponse, proxy, workdi
 	if hello.GitHub {
 		servers = append(servers, agy.MCPServer{Name: "github", URL: "http://127.0.0.1:7781" + contract.GitHubAgyPath})
 	}
-	h, err := agy.Open(ctx, agy.Config{
+	h, err := agy.Prepare(agy.Config{
 		Binary:            hello.Agy.Binary,
 		GeminiDir:         stateDir,
 		AccountDir:        hello.Agy.GeminiDir,
@@ -70,7 +89,16 @@ func openAgy(ctx context.Context, hello contract.BoxHelloResponse, proxy, workdi
 	if err != nil {
 		return nil, err
 	}
+	err = h.Connect(ctx)
+	switch err {
+	case agy.ErrSignInRequired, agy.ErrSubscriptionRequired:
+		// A box can start with no turn waiting. This notice does not wake it.
+		notice(err.Error())
+	case nil:
+	default:
+		return nil, err
+	}
 	h.Activity = activity.set
 	h.Finished = activity.finish
-	return h, nil
+	return &agySession{Harness: h, refusal: err}, nil
 }
