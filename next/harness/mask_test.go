@@ -40,3 +40,23 @@ func TestMask(t *testing.T) {
 		}
 	}
 }
+
+func TestMaskJSON(t *testing.T) {
+	const shape = "sk-" + "abcdefghijklmnopqrst"
+	for _, tc := range []struct{ input, want string }{
+		{`{"key":"abcdefghijkl"}`, `{"key":"[masked]"}`},
+		{`{"k\u0065y":"abc\u0064efghijkl","API_KEY":"short","key":"state"}`, `{"k\u0065y":"[masked]","API_KEY":"short","key":"state"}`},
+		{`{"token":123456789012,"count":9007199254740993,"ratio":9.800e+900}`, `{"token":"[masked]","count":9007199254740993,"ratio":9.800e+900}`},
+		{`{"secret":{"id":"abcdefghijkl"},"key":["abcdefghijkl",null,true,{"PaSsWd":"abcdefghijkl"}]}`, `{"secret":{"id":"abcdefghijkl"},"key":["abcdefghijkl",null,true,{"PaSsWd":"[masked]"}]}`},
+		{`["note: password=abcdefghij12","say \"hello\"\nnext",{"monkey":"abcdefghijkl"}]`, `["note: password=[masked]","say \"hello\"\nnext",{"monkey":"abcdefghijkl"}]`},
+		{`"token=\"abcdefghijkl\""`, `"token=[masked]"`},
+		{`{"` + shape + `":"text: ` + shape + `"}`, `{"[masked]":"text: [masked]"}`},
+		{`null`, `null`},
+		{``, ``},
+		{`{"key":"abcdefghijkl"`, `"[masked]"`},
+	} {
+		if got := string(MaskJSON([]byte(tc.input))); got != tc.want {
+			t.Errorf("MaskJSON(%s) = %s, want %s", tc.input, got, tc.want)
+		}
+	}
+}
