@@ -207,6 +207,9 @@ func (r *offlineRunner) Run(_ context.Context, _ []byte, args ...string) ([]byte
 		}
 	}
 	command := args[len(args)-1]
+	if strings.HasSuffix(command, "'read'") {
+		return []byte("0\nDYNA-END 00000000000000000002 000\n"), nil
+	}
 	if strings.Contains(command, "'podman' '--cgroup-manager=systemd' 'start'") {
 		if !r.forward {
 			return nil, errors.New("start before forward")

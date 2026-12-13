@@ -265,7 +265,7 @@ func TestForwardRestoredAfterMasterDies(t *testing.T) {
 			}
 		}
 	}
-	if !reflect.DeepEqual(ops, []string{"check", "cancel", "forward"}) {
+	if !reflect.DeepEqual(ops, []string{"check", "cancel", "forward", "check"}) {
 		t.Fatalf("operations %v", ops)
 	}
 	for _, args := range r.calls {
