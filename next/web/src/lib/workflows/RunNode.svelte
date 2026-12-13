@@ -29,8 +29,9 @@
 <style>
   /* A card on the graph's layer: 12 px radius (design-taste), the raised surface, the low-alpha line. */
   .node { all: unset; box-sizing: border-box; position: absolute; display: flex; flex-direction: column; justify-content: center; gap: 1px; padding: 6px 12px;
-    border: 1px solid var(--line); border-radius: 12px; background: var(--raised); color: var(--text); cursor: pointer; transition: border-color 150ms ease-out, background 150ms ease-out; }
-  .node:hover { background: color-mix(in oklab, var(--raised), var(--text) 5%); border-color: var(--firm); }
+    border: 1px solid var(--line); border-radius: 12px; background: var(--raised); color: var(--text); cursor: pointer; }
+  /* Animate hover entry only. Crossing the block zoom threshold changes every card at once. */
+  .node:hover { background: color-mix(in oklab, var(--raised), var(--text) 5%); border-color: var(--firm); transition: border-color 150ms ease-out, background 150ms ease-out; }
   .node:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
   .node.selected { border-color: var(--focus); box-shadow: 0 0 0 1px var(--focus); }
   .node[data-state="running"] { border-color: color-mix(in oklab, var(--success) 45%, transparent); }
