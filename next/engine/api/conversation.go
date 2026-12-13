@@ -118,7 +118,7 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage) 
 		conversationCall(mux, contract.MethodAgentStarted, check, func(req contract.AgentStartedRequest) (Pin, *contract.Error) {
 			return Pin{Turn: contract.TurnID(req.ID)}, namesTurn(contract.TurnID(req.ID))
 		}, func(ctx context.Context, req contract.AgentStartedRequest) (contract.AgentStartedResponse, *contract.Error) {
-			if req.ID == "" || !filepath.IsLocal(req.Transcript) {
+			if !filepath.IsLocal(req.Transcript) {
 				return contract.AgentStartedResponse{}, invalid()
 			}
 			req.Transcript = filepath.Join(transcriptDir, req.Transcript)
@@ -127,9 +127,6 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage) 
 		conversationCall(mux, contract.MethodAgentEnded, check, func(req contract.AgentEndedRequest) (Pin, *contract.Error) {
 			return Pin{Turn: contract.TurnID(req.ID)}, namesTurn(contract.TurnID(req.ID))
 		}, func(ctx context.Context, req contract.AgentEndedRequest) (contract.AgentEndedResponse, *contract.Error) {
-			if req.ID == "" {
-				return contract.AgentEndedResponse{}, invalid()
-			}
 			return a.service.AgentEnded(ctx, caller, req)
 		})
 	} else {

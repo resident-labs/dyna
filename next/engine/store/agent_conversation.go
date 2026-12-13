@@ -137,3 +137,11 @@ func (s *Store) DispatchAgent(ctx context.Context, session contract.SessionID, r
 	})
 	return c, err
 }
+
+// AgentWorkdir returns the frozen workflow grant's directory, or the owning
+// session's checkout for the advisor. Missing workflow grants never default.
+func (s *Store) AgentWorkdir(ctx context.Context, session contract.SessionID, id contract.AgentID) (string, error) {
+	var dir string
+	err := s.Read().QueryRowContext(ctx, `SELECT CASE WHEN a.run='' THEN '/box/work/'||s.repo ELSE g.dir END FROM agents a JOIN sessions s ON s.id=a.session LEFT JOIN agent_grants g ON g.agent=a.id WHERE a.session=? AND a.id=?`, session, id).Scan(&dir)
+	return dir, err
+}
