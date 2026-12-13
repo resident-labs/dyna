@@ -283,6 +283,9 @@ func newWorkflowBox(t *testing.T, model *pigtest.Model, engine workflowEngine, w
 
 type discardAgentEngine struct{}
 
+func (discardAgentEngine) AgentDispatch(_ context.Context, req contract.AgentDispatchRequest) (contract.AgentDispatchResponse, error) {
+	return contract.AgentDispatchResponse{Conversation: contract.ConversationStart{Generation: "test"}, Profile: req.Turn.Profile}, nil
+}
 func (discardAgentEngine) AgentStarted(context.Context, contract.AgentStartedRequest) error {
 	return nil
 }

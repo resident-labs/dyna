@@ -4,6 +4,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -666,7 +667,8 @@ func (b *boxes) Remove(ctx context.Context, id contract.BoxID) error {
 func (b *boxes) run(ctx context.Context, id contract.BoxID) {
 	c := agent.NewClient(filepath.Join(b.dir, "boxes", string(id)+".sock"))
 	go c.Run(ctx)
-	for _, err := c.Hello(ctx); err != nil && ctx.Err() == nil; _, err = c.Hello(ctx) { // Create returns before the box is starting.
+	workspace := rand.Text()
+	for _, err := c.Hello(ctx, workspace); err != nil && ctx.Err() == nil; _, err = c.Hello(ctx, workspace) { // Create returns before the box is starting.
 		time.Sleep(50 * time.Millisecond)
 	}
 	lose := func() {

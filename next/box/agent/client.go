@@ -289,8 +289,8 @@ func (c *Client) call(ctx context.Context, method contract.Method, body []byte) 
 	}
 }
 
-func (c *Client) Hello(ctx context.Context) (contract.BoxHelloResponse, error) {
-	body, err := json.Marshal(contract.BoxHelloRequest{WaitForChannel: true, CanHandoff: true, LaunchGen: launchGen()})
+func (c *Client) Hello(ctx context.Context, workspace string) (contract.BoxHelloResponse, error) {
+	body, err := json.Marshal(contract.BoxHelloRequest{Workspace: workspace, WaitForChannel: true, CanHandoff: true, LaunchGen: launchGen()})
 	if err != nil {
 		return contract.BoxHelloResponse{}, err
 	}
@@ -361,6 +361,10 @@ func request[Req, Res any](ctx context.Context, c *Client, method contract.Metho
 		return result, err
 	}
 	return result, json.Unmarshal(data, &result)
+}
+
+func (c *Client) AgentDispatch(ctx context.Context, req contract.AgentDispatchRequest) (contract.AgentDispatchResponse, error) {
+	return request[contract.AgentDispatchRequest, contract.AgentDispatchResponse](ctx, c, contract.MethodAgentDispatch, req)
 }
 
 func (c *Client) AgentStarted(ctx context.Context, req contract.AgentStartedRequest) error {
