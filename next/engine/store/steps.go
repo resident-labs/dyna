@@ -17,6 +17,8 @@ var steps = map[int][]string{
 	143: {
 		`CREATE TABLE IF NOT EXISTS provider_activations (provider TEXT PRIMARY KEY, account TEXT NOT NULL, generation INTEGER NOT NULL, state TEXT NOT NULL, target TEXT NOT NULL, attempt INTEGER NOT NULL, detail TEXT NOT NULL, updated_at INTEGER NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS provider_activation_seq (one INTEGER PRIMARY KEY CHECK (one=1), generation INTEGER NOT NULL, revision INTEGER NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS agy_cutover (one INTEGER PRIMARY KEY CHECK (one=1), id TEXT NOT NULL, state TEXT NOT NULL, started_at INTEGER NOT NULL, verified_at INTEGER NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS agy_cutover_hosts (cutover TEXT NOT NULL, host TEXT NOT NULL, verified INTEGER NOT NULL, detail TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(cutover, host))`,
 	},
 	// The session owns the current native conversation, independently of a box restart.
 	142: {
