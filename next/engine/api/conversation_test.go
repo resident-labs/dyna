@@ -25,6 +25,7 @@ type conversationService struct {
 	mu       sync.Mutex
 	callers  []contract.Principal
 	appended []string
+	posts    []contract.AgentPostRequest
 	github   []string // the bodies GitHub's tools read
 	handoffs []contract.HandoffResultRequest
 }
@@ -81,6 +82,7 @@ type conversationEngine struct {
 	pins    []Pin
 	outputs []contract.TurnOutputRequest
 	compute []contract.ComputeCall
+	agent   string
 }
 
 func (e *conversationEngine) RuntimeHello(ctx context.Context, c Conversation) (contract.RuntimeHello, *contract.Error) {
@@ -137,7 +139,9 @@ func (e *conversationEngine) Compute(ctx context.Context, c Conversation, call c
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if c != testConversation {
+	want := testConversation
+	want.Agent = e.agent
+	if c != want {
 		return contract.ComputeAnswerRequest{}, &contract.Error{Code: contract.ErrInvalid, Message: "another conversation"}
 	}
 	e.compute = append(e.compute, call)
@@ -836,5 +840,38 @@ func TestConversationHandoffResultIsItsGenerationsRequest(t *testing.T) {
 	}
 	if len(service.handoffs) != 1 || service.handoffs[0].Request != "ask-1" || service.callers[0] != (contract.Principal{Kind: contract.PrincipalSession, Session: "session-a"}) {
 		t.Fatalf("handoffs %+v, callers %+v", service.handoffs, service.callers)
+	}
+}
+
+func (s *conversationService) AgentPost(_ context.Context, caller contract.Principal, req contract.AgentPostRequest) (contract.AgentPostResponse, *contract.Error) {
+	s.record(caller)
+	s.posts = append(s.posts, req)
+	return contract.AgentPostResponse{}, nil
+}
+
+func TestAgentPostUsesItsOwnAttemptAndOnlyFilesNeedCompute(t *testing.T) {
+	a, service, engine := conversationAPI(t)
+	agent := testConversation
+	agent.Agent = "worker"
+	engine.agent = agent.Agent
+	h := a.Conversation(agent, nil, keep(t))
+	post := func(turn, args string, want int) {
+		t.Helper()
+		body := `{"turn":"` + turn + `","call":"post1","tool":"post","args":` + args + `}`
+		w := send(h, "POST", "/v1/tool.call", map[string]string{contract.TurnHeader: turn}, body)
+		if w.Code != want {
+			t.Fatalf("post %s: %d %s", args, w.Code, w.Body)
+		}
+	}
+	post("turn-0", `{"text":"old"}`, http.StatusConflict)
+	post("turn-1", `{"text":"redirect","id":"other"}`, http.StatusBadRequest)
+	post("turn-1", `{"text":"report"}`, http.StatusOK)
+	if len(engine.compute) != 0 || len(service.posts) != 1 || service.posts[0].ID != "turn-1" || service.posts[0].Text != "report" || service.callers[0] != (contract.Principal{Kind: contract.PrincipalSession, Session: agent.Session}) {
+		t.Fatalf("posts %+v callers %+v compute %+v", service.posts, service.callers, engine.compute)
+	}
+	const args = `{"text":"notes","paths":["notes.md"]}`
+	post("turn-1", args, http.StatusOK)
+	if len(service.posts) != 1 || len(engine.compute) != 1 || string(engine.compute[0].Tool.Args) != args {
+		t.Fatalf("posts %+v compute %+v", service.posts, engine.compute)
 	}
 }
