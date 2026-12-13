@@ -23,6 +23,7 @@ type client interface {
 	SessionSetAccount(context.Context, contract.SessionSetAccountRequest) (contract.SessionSetAccountResponse, error)
 	AccountsSetLimits(context.Context, contract.AccountsSetLimitsRequest) (contract.AccountsSetLimitsResponse, error)
 	AccountsResume(context.Context, contract.AccountsResumeRequest) (contract.AccountsResumeResponse, error)
+	AccountsActivate(context.Context, contract.AccountsActivateRequest) (contract.AccountsActivateResponse, error)
 	AccountsQuota(context.Context, contract.AccountsQuotaRequest) (contract.AccountsQuotaResponse, error)
 	AccountsList(context.Context, contract.AccountsListRequest) (contract.AccountsListResponse, error)
 	ContextSnapshot(context.Context, contract.ContextSnapshotRequest) (contract.ContextSnapshotResponse, error)

@@ -108,6 +108,7 @@ func TestQuestionThroughTheAPI(t *testing.T) {
 type questionProfiles struct{}
 
 func (questionProfiles) TextOnlyModels() []contract.TextOnlyModel      { return nil }
+func (questionProfiles) ModelProvider(string) contract.AccountProvider { return "" }
 func (questionProfiles) List() []contract.Profile                      { return nil }
 func (questionProfiles) CompactionTokens(contract.ProfileName) int     { return 0 }
 func (questionProfiles) Harness(contract.ProfileName) contract.Harness { return contract.HarnessPig }

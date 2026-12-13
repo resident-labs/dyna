@@ -278,10 +278,15 @@ func Run(ctx context.Context, cfg Config) error {
 		}
 	})
 	service.SetVoiceDialer(proxy.DialRealtime)
-	search := websearch.New(st, time.Now, proxy.SearchClient, quotas.CachedUsage)
 	service.SetUsage(quotas)
 	connections := proxy.Connections(managementKey, st, time.Now)
 	accounts := engine.NewAccountActions(service, connections, quotas)
+	// A search counts among its accounts' running requests, so a provider's switch waits for it and ends it.
+	search := websearch.New(st, time.Now, accounts.CountedClients(proxy.SearchClient), quotas.CachedUsage)
+	// A switch this engine's predecessor left under way is held: how far its stop or start got is unknown.
+	if err := st.RecoverProviderSwitches(ctx, time.Now()); err != nil {
+		return fmt.Errorf("hold unfinished provider switches: %w", err)
+	}
 	accounts.SetAgyLogin(agylogin.New(agylogin.Config{Layout: layout, NewID: store.NewAgyAccountID, Publish: accounts.PublishAgy}))
 	accounts.SetAgyHosts(boxes)
 	if err := service.ConfigureOperations(ctx, map[contract.OpKind]approve.Entry{"accounts.action": accounts.Entry(), "addon.global": service.AddonGlobal(), "pr.stack": service.PrStack(token, &url.URL{Scheme: "https", Host: "api.github.com"}, http.DefaultTransport), "pr.open": service.PrOpen(token, &url.URL{Scheme: "https", Host: "api.github.com"}, http.DefaultTransport), "hostexec.grant": service.HostexecGrant(), "hostexec.run": service.HostexecRunEntry(), "pool.add": service.PoolAddEntry(), "room.hosts": service.RoomHostsEntry()}, cfg.ApprovalsExpiry); err != nil {
@@ -309,25 +314,11 @@ func Run(ctx context.Context, cfg Config) error {
 				http.Error(w, "profile unavailable", http.StatusServiceUnavailable)
 				return
 			}
-			eligible, err := st.EligibleAccountProxyIDs(r.Context(), session.Room)
-			if err != nil {
-				http.Error(w, "account policy unavailable", http.StatusServiceUnavailable)
-				return
-			}
-			// A choice that cannot be read is Automatic: it must never fail the turn.
-			pinned, err := st.SessionPinnedProxyID(r.Context(), session.ID)
-			if err != nil {
-				pinned = ""
-			}
-			// So is a room preference that cannot be read.
-			preferred, err := st.PreferredAccountProxyIDs(r.Context(), session.Room)
-			if err != nil {
-				preferred = nil
-			}
 			served := func(affinity, proxyID string) {
 				service.AccountServed(ctx, session.Room, session.ID, affinity, proxyID)
 			}
-			proxy.Handler(string(session.ID), allowed, eligible, pinned, preferred, served, func(_ context.Context) error {
+			// The box route has no conversation binding: a governed provider's models refuse it.
+			proxy.Handler(string(session.ID), allowed, accounts.ModelPolicy(session.ID, session.Room, nil), served, func(_ context.Context) error {
 				// Capture handoff time now; recording uses engine, not request, lifetime.
 				at := time.Now()
 				go st.MarkTurnModelSent(ctx, session.ID, session.Turn, at)
@@ -335,7 +326,7 @@ func Run(ctx context.Context, cfg Config) error {
 			}).ServeHTTP(w, r)
 		}))
 	})
-	apiServer.SetLocalModelRoute(drain.Wrap(proxy.Local(st)))
+	apiServer.SetLocalModelRoute(drain.Wrap(proxy.Local(st, accounts.LocalPolicy())))
 	apiServer.Build = build
 	apiServer.SetGitHubRoomRead(func(room contract.RoomID) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

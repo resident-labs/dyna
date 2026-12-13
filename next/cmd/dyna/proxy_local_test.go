@@ -138,9 +138,9 @@ func startLocalStack(t *testing.T) *localStack {
 		close(stopped)
 	}()
 	server := api.New(proxyKeyAPI{real: service}, func(c api.Caller) http.Handler {
-		return proxy.Handler(string(c.Principal.Session), []string{"claude-opus-5-5"}, []string{localAccount}, "", nil, nil)
+		return proxy.Handler(string(c.Principal.Session), []string{"claude-opus-5-5"}, model.Static([]string{localAccount}, "", nil), nil)
 	})
-	server.SetLocalModelRoute(proxy.Local(st))
+	server.SetLocalModelRoute(proxy.Local(st, engine.NewAccountActions(service, nil, nil).LocalPolicy()))
 	runtime := filepath.Join(data, "run")
 	sockets := api.NewSockets(server, runtime, uint32(os.Getuid()), nil)
 	if err := sockets.OpenOwner(); err != nil {
