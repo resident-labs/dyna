@@ -472,15 +472,6 @@ func (s *AccountActions) AccountsResume(ctx context.Context, caller contract.Pri
 	_, problem := s.runAccountAction(ctx, caller, contract.AccountActionResume, req.AccountID, func(ctx context.Context) accountActionResult {
 		s.removeMu.Lock()
 		defer s.removeMu.Unlock()
-		activations, err := s.service.store.ProviderActivations(ctx)
-		if err != nil {
-			return accountActionResult{err: err}
-		}
-		for _, row := range activations.Providers {
-			if row.Account == req.AccountID || row.Attempt.Account == req.AccountID {
-				return accountActionResult{err: errAccountActive}
-			}
-		}
 		if added, err := s.service.store.AgyAccountExists(ctx, req.AccountID); err != nil || added {
 			if err != nil {
 				return accountActionResult{err: err}

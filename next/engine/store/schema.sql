@@ -180,3 +180,6 @@ CREATE TABLE provider_activations (provider TEXT PRIMARY KEY, account TEXT NOT N
 CREATE TABLE provider_activation_seq (one INTEGER PRIMARY KEY CHECK (one=1), generation INTEGER NOT NULL, revision INTEGER NOT NULL);
 CREATE TABLE agy_cutover (one INTEGER PRIMARY KEY CHECK (one=1), id TEXT NOT NULL, state TEXT NOT NULL, started_at INTEGER NOT NULL, verified_at INTEGER NOT NULL);
 CREATE TABLE agy_cutover_hosts (cutover TEXT NOT NULL, host TEXT NOT NULL, verified INTEGER NOT NULL, detail TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(cutover, host));
+CREATE TABLE host_ledger (registration INTEGER PRIMARY KEY AUTOINCREMENT, host TEXT NOT NULL);
+CREATE INDEX host_ledger_host ON host_ledger(host);
+CREATE TRIGGER host_ledger_insert AFTER INSERT ON hosts BEGIN INSERT INTO host_ledger(host) VALUES(new.name); END;

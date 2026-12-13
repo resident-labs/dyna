@@ -66,6 +66,10 @@ func (a *AccountActions) AccountsActivate(ctx context.Context, caller contract.P
 	if credential := slices.IndexFunc(credentials, func(c model.Credential) bool { return c.ID == target.ProxyID }); credential < 0 || !a.signedIn(credentials[credential]) {
 		return out, &contract.Error{Code: contract.ErrConflict, Message: errAccountSignedOut.Error()}
 	}
+	if !a.switchMu.TryLock() {
+		return out, &contract.Error{Code: contract.ErrConflict, Message: "another account switch is running; wait for it to end"}
+	}
+	defer a.switchMu.Unlock()
 	return a.switchTo(ctx, out, target.Account)
 }
 
@@ -90,19 +94,26 @@ func (a *AccountActions) activateAgy(ctx context.Context, req contract.AccountsA
 	if a.agyVerifier == nil {
 		return out, &contract.Error{Code: contract.ErrUnavailable, Message: "this engine cannot verify that legacy agy is retired; nothing was changed"}
 	}
+	// One admission before anything changes: the switch's, and the legacy agy operations' exclusion, held through the cutover
+	// and the switch, so no legacy `agy use`, import or seed can run across the cutover, nor a second activation.
+	if !a.switchMu.TryLock() {
+		return out, &contract.Error{Code: contract.ErrConflict, Message: "another account switch is running; wait for it to end; nothing was changed"}
+	}
+	defer a.switchMu.Unlock()
+	end, ok := a.service.AgyExclusive()
+	if !ok {
+		return out, &contract.Error{Code: contract.ErrConflict, Message: errAgyBusy.Error() + "; nothing was changed"}
+	}
+	defer end()
 	if problem := a.agyCutover(ctx); problem != nil {
 		return out, problem
 	}
 	return a.switchTo(ctx, out, target)
 }
 
-// switchTo begins the confirmed switch to target and carries it to its end or its hold.
+// switchTo begins the confirmed switch to target and carries it to its end or its hold. The caller holds switchMu.
 func (a *AccountActions) switchTo(ctx context.Context, out contract.AccountsActivateResponse, target contract.Account) (contract.AccountsActivateResponse, *contract.Error) {
 	provider := target.Provider
-	if !a.switchMu.TryLock() {
-		return out, &contract.Error{Code: contract.ErrConflict, Message: "another account switch is running; wait for it to end"}
-	}
-	defer a.switchMu.Unlock()
 	snapshot, err := a.service.store.ProviderActivations(ctx)
 	if err != nil {
 		return out, failure(err)
@@ -228,8 +239,8 @@ func (a *AccountActions) SetAgyVerifier(v AgyLegacyVerifier) { a.agyVerifier = v
 //     host's agy program or sign-in, and `dyna agy use`, `agy import --active` and host seeding are refused.
 //  2. Running legacy agy turns get the bound they get in a legacy switch to end.
 //  3. No box with the agy harness or agy mounts may still run.
-//  4. The verifier inspects every host and volume for this cutover. It verifies only when it names hosts, verifies every one,
-//     and covers every host registered when its evidence is recorded.
+//  4. The verifier inspects every host and volume for this cutover. It verifies only when the host ledger reaches back to the
+//     store's creation, and the verifier names hosts, verifies every one, and covers every host the ledger holds.
 //
 // A step that waits leaves the cutover begun; running the activation again carries on from it.
 func (a *AccountActions) agyCutover(ctx context.Context) *contract.Error {
@@ -261,18 +272,21 @@ func (a *AccountActions) agyCutover(ctx context.Context) *contract.Error {
 	if err != nil {
 		return &contract.Error{Code: contract.ErrUnavailable, Message: fmt.Sprintf("verifying that legacy agy is retired failed: %v; nothing was activated", err)}
 	}
-	recorded, verified, err := a.service.store.RecordAgyEvidence(ctx, cutover.ID, evidence, a.service.now())
+	verification, err := a.service.store.RecordAgyEvidence(ctx, cutover.ID, evidence, a.service.now())
 	if err != nil {
 		return failure(err)
 	}
-	if !verified {
+	if verification.PartialHistory {
+		return &contract.Error{Code: contract.ErrConflict, Message: "this installation's host ledger began after its first hosts: a host removed before then may still hold a legacy agy program or sign-in, which no check of today's hosts can find, so the cutover needs an explicit reconciliation of the host history first; nothing was activated"}
+	}
+	if !verification.Verified {
 		var unverified []string
-		for _, host := range recorded {
+		for _, host := range verification.Hosts {
 			if !host.Verified {
 				unverified = append(unverified, fmt.Sprintf("%s (%s)", host.Host, host.Detail))
 			}
 		}
-		if len(recorded) == 0 {
+		if len(verification.Hosts) == 0 {
 			unverified = append(unverified, "no host was inventoried")
 		}
 		return &contract.Error{Code: contract.ErrConflict, Message: "legacy agy is not verified retired on: " + strings.Join(unverified, ", ") + "; nothing was activated"}
