@@ -387,26 +387,10 @@ func (a *Agents) run(ctx context.Context, running *agentRunning, started func() 
 }
 
 // play is the model-facing half of an agent turn, shared by the legacy box
-// and the private runtime. It owns the tool cap, steers, schema and abort;
+// and the private runtime. It owns steers, schema and abort;
 // the caller owns dispatch, durable transcript sync and native shutdown.
 func (running *agentRunning) play(ctx context.Context, session agentSession, turn contract.AgentTurn, schema *jsonschema.Schema, calls *atomic.Int32, fresh bool, abandoned *atomic.Bool) contract.AgentEndedRequest {
 	ended := contract.AgentEndedRequest{ID: turn.ID, Outcome: contract.TurnFailed, Fresh: fresh}
-	// Only the advisor has the cap on tool calls.
-	var told atomic.Int32 // the call count when the agent was told to answer, or 0
-	var capped atomic.Bool
-	if turn.Run == "" {
-		session.SetBeforeRequest(func(ctx context.Context) error {
-			switch n := calls.Load(); {
-			case told.Load() > 0 && n > told.Load():
-				capped.Store(true)
-				return errAgentCap
-			case n >= agentToolCalls && told.Load() == 0:
-				told.Store(n)
-				return session.Steer(ctx, contract.TurnInput{Delivery: turn.Delivery, Text: agentCapNotice})
-			}
-			return nil
-		})
-	}
 	prompt := turn.Prompt
 	if ended.Fresh && turn.FreshPrompt != "" {
 		prompt = turn.FreshPrompt
@@ -460,8 +444,6 @@ func (running *agentRunning) play(ctx context.Context, session agentSession, tur
 		if errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
 			ended.Error = "the agent ran out of time"
 		}
-	case capped.Load():
-		ended.Outcome, ended.Error = contract.TurnStopped, fmt.Sprintf("it used %d tool calls and was told to answer, and called more", agentToolCalls)
 	case result.err != nil:
 		ended.Error = result.err.Error()
 	case schema == nil:

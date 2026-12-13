@@ -20,7 +20,7 @@ import (
 // A worker owns a single native generation. Each turn opens exactly the file
 // the previous turn closed (or the supervisor's verified idle checkpoint).
 // No file listing, transfer from compute or profile resolution is involved.
-type openBoundAgent func(ctx context.Context, turn contract.AgentTurn, dir, resume string, toolCall func()) (agentSession, error)
+type openBoundAgent func(ctx context.Context, turn contract.AgentTurn, dir, resume string, schema *jsonschema.Schema, toolCall func()) (agentSession, error)
 
 func serveAgentTurns(ctx context.Context, client *Client, hello contract.RuntimeHello, home string, open openBoundAgent) error {
 	ctx, cancel := context.WithCancel(ctx)
@@ -45,65 +45,78 @@ func serveAgentTurns(ctx context.Context, client *Client, hello contract.Runtime
 		parked = active == nil && resume != "" && transcript.checkpoint(hello, resume)
 		return parked
 	})
-	var turns sync.WaitGroup
-	var failed error
-	err = client.Channel(ctx, "", func(message contract.BoxMessage) error {
-		mu.Lock()
-		defer mu.Unlock()
-		if parked || ctx.Err() != nil {
-			return context.Canceled
-		}
-		switch m := message.Body.(type) {
-		case contract.AgentTurn:
-			if m.ID == "" || m.Conversation == nil || m.Conversation.Generation != hello.Generation || m.Profile.Model.ID != hello.Model.ID || m.Profile.Model.Provider != hello.Model.Provider {
-				return errors.New("agent turn does not match this generation")
+	for ctx.Err() == nil {
+		var turns sync.WaitGroup
+		var failed error
+		var replaced <-chan struct{}
+		read, detach := context.WithCancel(ctx)
+		err = client.Channel(read, "", func(message contract.BoxMessage) error {
+			mu.Lock()
+			defer mu.Unlock()
+			if parked || read.Err() != nil {
+				return context.Canceled
 			}
-			if m.ID == last {
-				return nil
-			}
-			if active != nil {
-				return errors.New("agent turn overlaps a running turn")
-			}
-			last = m.ID
-			turnCtx, stop := context.WithTimeout(ctx, time.Duration(m.TimeoutMS)*time.Millisecond)
-			run := &agentRunning{turn: m, cancel: stop}
-			active = run
-			turns.Add(1)
-			go func() {
-				defer turns.Done()
-				defer stop()
-				file, err := run.serveBound(turnCtx, client, transcript, resume, open)
-				mu.Lock()
-				resume = file
-				active = nil
-				if err != nil {
-					failed = err
-					cancel()
+			switch m := message.Body.(type) {
+			case contract.AgentTurn:
+				if m.ID == "" || m.Conversation == nil || m.Conversation.Generation != hello.Generation || m.Profile.Model.ID != hello.Model.ID || m.Profile.Model.Provider != hello.Model.Provider {
+					return errors.New("agent turn does not match this generation")
 				}
-				mu.Unlock()
-			}()
-		case contract.AgentStop:
-			if active != nil && active.turn.ID == m.ID {
-				active.cancel()
+				if m.ID == last {
+					return nil
+				}
+				if active != nil {
+					return errors.New("agent turn overlaps a running turn")
+				}
+				last = m.ID
+				replaced = provider.LinkReplaced(ctx)
+				turnCtx, stop := context.WithTimeout(ctx, time.Duration(m.TimeoutMS)*time.Millisecond)
+				run := &agentRunning{turn: m, cancel: stop}
+				active = run
+				turns.Add(1)
+				go func() {
+					defer turns.Done()
+					defer stop()
+					file, err := run.serveBound(turnCtx, client, transcript, resume, open)
+					mu.Lock()
+					resume = file
+					active = nil
+					failed = err
+					// Detach only after the engine has acknowledged our terminal result.
+					detach()
+					mu.Unlock()
+				}()
+			case contract.AgentStop:
+				if active != nil && active.turn.ID == m.ID {
+					active.cancel()
+				}
+			case contract.Workflow2Steer:
+				if active != nil {
+					active.addInput(ctx, m.Text)
+				}
+			default:
+				return fmt.Errorf("unsupported agent message %T", m)
 			}
-		case contract.Workflow2Steer:
-			if active != nil {
-				active.addInput(ctx, m.Text)
-			}
-		default:
-			return fmt.Errorf("unsupported agent message %T", m)
+			return nil
+		}, func(bool) {})
+		if read.Err() == nil {
+			cancel()
 		}
-		return nil
-	}, func(bool) {})
-	cancel()
-	turns.Wait()
-	if failed != nil {
-		return failed
+		detach()
+		turns.Wait()
+		if failed != nil {
+			return failed
+		}
+		if !errors.Is(err, context.Canceled) {
+			return err
+		}
+		if replaced != nil {
+			select {
+			case <-ctx.Done():
+			case <-replaced:
+			}
+		}
 	}
-	if errors.Is(err, context.Canceled) {
-		return nil
-	}
-	return err
+	return nil
 }
 
 func (run *agentRunning) serveBound(ctx context.Context, client *Client, t *Transcript, resume string, open openBoundAgent) (string, error) {
@@ -117,7 +130,7 @@ func (run *agentRunning) serveBound(ctx context.Context, client *Client, t *Tran
 		}
 	}
 	var calls atomic.Int32
-	session, err := open(ctx, turn, t.dir, resume, func() { calls.Add(1) })
+	session, err := open(ctx, turn, t.dir, resume, schema, func() { calls.Add(1) })
 	if err != nil {
 		return "", err
 	}
@@ -135,10 +148,12 @@ func (run *agentRunning) serveBound(ctx context.Context, client *Client, t *Tran
 	ticks := time.NewTicker(transcriptInterval)
 	defer ticks.Stop()
 	progress, stop := context.WithCancel(ctx)
-	go t.Run(progress, ticks.C, func() []string { return []string{file} })
+	synced := make(chan struct{})
+	go func() { defer close(synced); t.Run(progress, ticks.C, func() []string { return []string{file} }) }()
 	var abandoned atomic.Bool
 	ended := run.play(ctx, session, turn, schema, &calls, resume == "", &abandoned)
 	stop()
+	<-synced
 	if err := session.Close(); err != nil {
 		return "", err
 	}
@@ -150,6 +165,10 @@ func (run *agentRunning) serveBound(ctx context.Context, client *Client, t *Tran
 	defer cancel()
 	if err := t.Sync(report, file); err != nil {
 		return "", err
+	}
+	info, err := os.Lstat(file)
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || t.offsets[filepath.Base(file)] != info.Size() {
+		return "", errors.New("agent transcript did not settle")
 	}
 	body, err := json.Marshal(ended)
 	if err != nil {

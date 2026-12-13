@@ -14,6 +14,7 @@ import (
 	"github.com/MichaelKinsy/PiG/coding/extension"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/harness/pig"
+	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
 // agentPost sends an agent's post, with the files at paths, to the session whose box it runs in.
@@ -89,22 +90,25 @@ func openAgent(ctx context.Context, box agentBox, models ModelsConfig, turn cont
 			c.MCPDir = box.ReadMCP
 		}
 	}
-	return openAgentSession(ctx, c, turn, toolCall, func(ctx context.Context, _ string, text string, paths []string) error {
+	var schema *jsonschema.Schema
+	if len(turn.Schema) > 0 {
+		schema, err = compileSchema(turn.Schema)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return openAgentSession(ctx, c, turn, schema, toolCall, func(ctx context.Context, _ string, text string, paths []string) error {
 		return post(ctx, turn.ID, text, paths)
 	})
 }
 
 type sendAgentPost func(context.Context, string, string, []string) error
 
-func openAgentSession(ctx context.Context, c pig.Config, turn contract.AgentTurn, toolCall func(), post sendAgentPost) (agentSession, error) {
+func openAgentSession(ctx context.Context, c pig.Config, turn contract.AgentTurn, schema *jsonschema.Schema, toolCall func(), post sendAgentPost) (agentSession, error) {
 	if c.MCPDir != "" {
 		c.Tools = append(c.Tools, "tool_search")
 	}
-	if len(turn.Schema) > 0 {
-		schema, err := compileSchema(turn.Schema)
-		if err != nil {
-			return nil, err
-		}
+	if schema != nil {
 		c.ResultTool = structuredOutput(schema)
 		c.Tools = append(c.Tools, c.ResultTool.Name)
 		c.Instructions += "\n\n" + schemaInstructions(turn.Schema)

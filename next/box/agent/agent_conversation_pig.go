@@ -8,6 +8,7 @@ import (
 	"github.com/resident-labs/dyna/box/dynaext"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/harness/pig"
+	"github.com/santhosh-tekuri/jsonschema/v6"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -20,13 +21,13 @@ func runAgentConversation(ctx context.Context, client *Client, hello contract.Ru
 	if err := os.MkdirAll(agentDir, 0700); err != nil {
 		return err
 	}
-	return serveAgentTurns(ctx, client, hello, home, func(ctx context.Context, turn contract.AgentTurn, dir, resume string, toolCall func()) (agentSession, error) {
+	return serveAgentTurns(ctx, client, hello, home, func(ctx context.Context, turn contract.AgentTurn, dir, resume string, schema *jsonschema.Schema, toolCall func()) (agentSession, error) {
 		pin := func() contract.TurnID { return contract.TurnID(turn.ID) }
 		server, err := serveConversation(ctx, client.http, func() (contract.TurnID, string) { return pin(), "" }, http.NewServeMux())
 		if err != nil {
 			return nil, err
 		}
-		session, err := openProviderAgent(ctx, server, hello, remote, turn, dir, resume, agentDir, cwd, toolCall)
+		session, err := openProviderAgent(ctx, server, hello, remote, turn, dir, resume, agentDir, cwd, schema, toolCall)
 		if err != nil {
 			server.Close()
 			return nil, err
@@ -42,7 +43,7 @@ type providerAgentSession struct {
 
 func (s *providerAgentSession) Close() error { defer s.server.Close(); return s.agentSession.Close() }
 
-func openProviderAgent(ctx context.Context, server *conversationServer, hello contract.RuntimeHello, remote compute.Dispatcher, turn contract.AgentTurn, dir, resume, agentDir, cwd string, toolCall func()) (agentSession, error) {
+func openProviderAgent(ctx context.Context, server *conversationServer, hello contract.RuntimeHello, remote compute.Dispatcher, turn contract.AgentTurn, dir, resume, agentDir, cwd string, schema *jsonschema.Schema, toolCall func()) (agentSession, error) {
 	data, err := json.Marshal(server.Models(hello.TextOnlyModels...))
 	if err != nil {
 		return nil, err
@@ -66,5 +67,5 @@ func openProviderAgent(ctx context.Context, server *conversationServer, hello co
 	if turn.Dir == "" {
 		turn.Dir = hello.Workdir
 	}
-	return openAgentSession(ctx, c, turn, toolCall, remoteAgentPost(remote, turn.ID))
+	return openAgentSession(ctx, c, turn, schema, toolCall, remoteAgentPost(remote, turn.ID))
 }
