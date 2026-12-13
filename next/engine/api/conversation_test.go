@@ -109,7 +109,7 @@ func (e *conversationEngine) lastPin() Pin {
 	return e.pins[len(e.pins)-1]
 }
 
-var testConversation = Conversation{Session: "session-a", Room: "room-a", Generation: "gen-1", Workspace: "ws-1", Activation: private.Activation{Provider: contract.ProviderAnthropic, Account: "acct", Generation: 3}}
+var testConversation = Conversation{Session: "session-a", Room: "room-a", Generation: "gen-1", Workspace: "ws-1", Activation: private.Activation{Provider: contract.ProviderAnthropic, Account: "acct", Generation: 3}, Model: contract.ModelChoice{Provider: contract.ModelProviderAnthropic, ID: "claude-test"}}
 
 func conversationAPI(t *testing.T) (*API, *conversationService, *conversationEngine) {
 	t.Helper()
@@ -156,15 +156,19 @@ func TestConversationServesOnlyItsRoutes(t *testing.T) {
 
 func TestConversationNeedsACompleteBinding(t *testing.T) {
 	a, _, _ := conversationAPI(t)
-	for name, c := range map[string]Conversation{
-		"no session":    {Room: "room-a", Generation: "gen-1", Workspace: "ws-1", Activation: testConversation.Activation},
-		"no generation": {Session: "session-a", Room: "room-a", Workspace: "ws-1", Activation: testConversation.Activation},
-		"no workspace":  {Session: "session-a", Room: "room-a", Generation: "gen-1", Activation: testConversation.Activation},
-		"ungoverned":    {Session: "session-a", Room: "room-a", Generation: "gen-1", Workspace: "ws-1"},
-		"no account":    {Session: "session-a", Room: "room-a", Generation: "gen-1", Workspace: "ws-1", Activation: private.Activation{Provider: contract.ProviderAnthropic, Generation: 3}},
-		"path":          {Session: "session-a", Room: "room-a", Generation: "a/gen", Workspace: "ws-1", Activation: testConversation.Activation},
-		"parent":        {Session: "session-a", Room: "room-a", Generation: "..", Workspace: "ws-1", Activation: testConversation.Activation},
+	for name, change := range map[string]func(*Conversation){
+		"no session":    func(c *Conversation) { c.Session = "" },
+		"no room":       func(c *Conversation) { c.Room = "" },
+		"no generation": func(c *Conversation) { c.Generation = "" },
+		"no workspace":  func(c *Conversation) { c.Workspace = "" },
+		"ungoverned":    func(c *Conversation) { c.Activation = private.Activation{} },
+		"no account":    func(c *Conversation) { c.Activation.Account = "" },
+		"no model":      func(c *Conversation) { c.Model = contract.ModelChoice{} },
+		"path":          func(c *Conversation) { c.Generation = "a/gen" },
+		"parent":        func(c *Conversation) { c.Generation = ".." },
 	} {
+		c := testConversation
+		change(&c)
 		h := a.Conversation(c, make(chan contract.BoxMessage), keep(t))
 		if w := send(h, "GET", contract.RuntimeHelloPath, nil, ""); w.Code != http.StatusServiceUnavailable {
 			t.Errorf("%s: %d", name, w.Code)

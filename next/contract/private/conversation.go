@@ -11,6 +11,9 @@ type Conversation struct {
 	Generation string // the engine's conversation generation, never a provider's native session ID
 	Workspace  string // the compute process the conversation's tool calls go to
 	Activation Activation
+	// Model is the effective model the conversation runs, fixed for its generation: a change of model hands off to a fresh
+	// conversation.
+	Model contract.ModelChoice
 	// Agent is an in-box agent's opaque key, such as the advisor's, or empty for the session's own conversation.
 	Agent string
 }
