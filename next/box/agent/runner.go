@@ -200,16 +200,14 @@ func (r *Runner) compact(ctx context.Context, ask contract.Compact) error {
 }
 
 func (r *Runner) pending(ctx context.Context, start contract.TurnStart, active contract.TurnID) ([]contract.TurnInput, error) {
-	// The conversation is settled before the ledger is read: an input an earlier conversation took is no input this one has read.
-	if binding := start.Conversation; binding != nil {
+	// The conversation is settled before the ledger is read: an input an earlier conversation took is no input this one has read. A
+	// replay of the running turn leaves it as it is: the engine pinned the turn's conversation when it dispatched it.
+	if binding := start.Conversation; binding != nil && active == "" {
 		bound, ok := r.Harness.(conversations)
 		if !ok {
 			return nil, errors.New("this harness cannot open the conversation the engine binds")
 		}
 		if binding.Generation != bound.Generation() {
-			if active != "" {
-				return nil, errors.New("a running turn cannot move to another conversation")
-			}
 			// A compaction of the conversation being left has no use, and a new one cannot open while it runs.
 			if err := r.stopCompaction(ctx); err != nil {
 				return nil, err
@@ -308,8 +306,11 @@ func (r *Runner) start(ctx context.Context, start contract.TurnStart) error {
 			return r.Sink.TurnOutput(ctx, contract.TurnEnded{Turn: start.Turn, Outcome: contract.TurnFailed, Error: err.Error(), Cause: contract.CauseSetupFailed})
 		}
 	}
+	// A turn that opens its agent program or its conversation does so in the turn, where a failure fails the turn: on the channel it
+	// would end the channel, and the replay would meet the same failure again.
+	opening = connect != nil || start.Conversation != nil && active == ""
 	pending := start.Inputs
-	if connect == nil {
+	if !opening {
 		var err error
 		pending, err = r.pending(ctx, start, active)
 		if err != nil || active != "" {
@@ -320,7 +321,7 @@ func (r *Runner) start(ctx context.Context, start contract.TurnStart) error {
 	attaching, stopAttach := context.WithCancel(ctx)
 	r.mu.Lock()
 	r.active = start.Turn
-	r.opening = connect != nil
+	r.opening = opening
 	r.ready = ready
 	r.attaching, r.stopAttach = attaching, stopAttach
 	r.holding = true
@@ -436,9 +437,11 @@ func (r *Runner) start(ctx context.Context, start contract.TurnStart) error {
 			defer r.mu.Unlock()
 			r.flushing.Go(func() { r.flushHeld(ctx) })
 		}
-		if connect != nil {
+		if opening {
 			preparing()
-			err = connect(attaching)
+			if connect != nil {
+				err = connect(attaching)
+			}
 			if err == nil {
 				err = attaching.Err()
 			}

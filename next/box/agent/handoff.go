@@ -216,10 +216,14 @@ func (h *handoffStart) Bind(ctx context.Context, binding contract.ConversationSt
 		return err
 	}
 	if binding.Generation != h.rec.Gen {
+		// The record is saved first, so a restart in between opens a new conversation too. A conversation that cannot open leaves the one
+		// it would have replaced in memory, and the same generation again tries anew.
+		prev := h.rec
 		if err := h.move(handoffRecord{Gen: binding.Generation, Bound: true, Status: handoffPending}); err != nil {
 			return err
 		}
 		if err := h.boxHarness.NewConversation(ctx); err != nil {
+			h.rec = prev
 			return err
 		}
 	}

@@ -26,7 +26,8 @@
 // Environment: FAKE_AGY_LOG (file every received line is appended to, the answers to its permission requests included),
 // FAKE_AGY_UNIQUE_SESSIONS (distinct native ids across concurrent agents),
 // FAKE_AGY_VERSION, FAKE_AGY_NO_APPEND, FAKE_AGY_AUTH_FAIL (FAKE_AGY_AUTH_SUBSCRIPTION: the error is SUBSCRIPTION_REQUIRED), FAKE_AGY_MISSING (a session id resume refuses),
-// FAKE_AGY_STARTUP_PERMISSION (ask permission once the session exists, with no prompt open), FAKE_AGY_NO_COMPACT, FAKE_AGY_REAUTH (session setup answers -32000 until authenticate has run twice).
+// FAKE_AGY_STARTUP_PERMISSION (ask permission once the session exists, with no prompt open), FAKE_AGY_NO_COMPACT, FAKE_AGY_REAUTH (session setup answers -32000 until authenticate has run twice),
+// FAKE_AGY_NEW_FAIL (the session/new that would open this process's Nth session is refused once, with -32603).
 package fakeagent
 
 import (
@@ -39,6 +40,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -62,6 +64,7 @@ type agent struct {
 	gemini    string               // --gemini-dir
 	sessions  int
 	authCount int
+	newFailed bool
 	model     string
 	thought   string
 	held      chan string // the running "hold" prompt waits on this: "cancel" or "steer"
@@ -229,6 +232,12 @@ func (a *agent) handle(id json.RawMessage, method string, raw json.RawMessage) {
 			return
 		}
 		a.mu.Lock()
+		if n, _ := strconv.Atoi(os.Getenv("FAKE_AGY_NEW_FAIL")); method == "session/new" && a.sessions+1 == n && !a.newFailed {
+			a.newFailed = true
+			a.mu.Unlock()
+			a.fail(id, -32603, "could not create the conversation")
+			return
+		}
 		a.sessions++
 		sid := fmt.Sprintf("fake-session-%d", a.sessions)
 		if os.Getenv("FAKE_AGY_UNIQUE_SESSIONS") != "" {

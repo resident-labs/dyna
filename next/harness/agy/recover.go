@@ -246,10 +246,23 @@ func (h *Harness) freshConversation(ctx context.Context, carried, gen string) er
 // newSession opens a new agy session for gen that starts from carried. With nothing to carry, a conversation a /clear began stays
 // cleared.
 func (h *Harness) newSession(ctx context.Context, p *process, carried, gen string) error {
+	mirror := h.mirrorPath()
 	h.mu.Lock()
 	// Open already started a fresh runtime session. Its first binding only
 	// has to persist the generation and context before Start can use it.
 	first := !h.cfg.LegacyBox && h.gen == "" && gen != ""
+	// A session that cannot open, or whose state cannot be saved, leaves the conversation it would have replaced, in memory and in
+	// agy-session.json: the generation is not taken until its session is, so the same generation again tries anew.
+	prevGen, prevHandoff, prevStatus, prevID := h.gen, h.handoff, h.hstatus, h.sessionID
+	restore := func(err error) error {
+		h.mu.Lock()
+		h.gen, h.handoff, h.hstatus, h.sessionID = prevGen, prevHandoff, prevStatus, prevID
+		h.mu.Unlock()
+		h.fm.Lock()
+		h.mirror = mirror
+		h.fm.Unlock()
+		return errors.Join(err, h.writeState())
+	}
 	h.handoff, h.gen = carried, gen
 	switch {
 	case carried != "":
@@ -263,16 +276,12 @@ func (h *Harness) newSession(ctx context.Context, p *process, carried, gen strin
 	h.mu.Unlock()
 	if first {
 		if err := h.writeState(); err != nil {
-			// A retry must bind again, never use an uncommitted generation.
-			h.mu.Lock()
-			h.gen, h.handoff, h.hstatus = "", "", ""
-			h.mu.Unlock()
-			return err
+			return restore(err)
 		}
 		return nil
 	}
 	if err := h.openSession(ctx, p, ""); err != nil {
-		return err
+		return restore(err)
 	}
 	h.delivered.mu.Lock()
 	h.delivered.path, h.delivered.read, h.delivered.seen = "", 0, nil
