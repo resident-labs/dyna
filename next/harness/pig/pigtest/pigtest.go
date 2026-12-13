@@ -154,7 +154,7 @@ func AgentDir(t *testing.T, model *Model, mcpServers string) string {
 	}
 	for name, content := range map[string]string{
 		"models.json":   `{"providers":{"anthropic":{"baseUrl":"` + server.URL + `","apiKey":"box","models":[{"id":"test-model","api":"anthropic-messages","reasoning":true,"input":["text","image"],"contextWindow":200000,"maxTokens":8000},{"id":"small-model","api":"anthropic-messages","reasoning":true,"input":["text","image"],"contextWindow":30000,"maxTokens":4000},{"id":"tools-model","api":"anthropic-messages","reasoning":true,"input":["text"],"contextWindow":200000,"maxTokens":8000,"compat":{"supportsMidConvoSystemMessages":true,"supportsMidConvoToolChanges":true}},{"id":"effort-model","api":"anthropic-messages","reasoning":true,"input":["text"],"contextWindow":200000,"maxTokens":8000,"compat":{"forceAdaptiveThinking":true,"supportsMidConvoEffort":true},"thinkingLevelMap":{"off":null,"low":"low","medium":"medium","high":"high"}}]}}}`,
-		"settings.json": `{"defaultProjectTrust":"always","steeringMode":"all"}`,
+		"settings.json": `{"defaultProjectTrust":"always"}`,
 		"auth.json":     `{}`,
 		"mcp.json":      `{"mcpServers":` + mcpServers + `}`,
 	} {
@@ -206,7 +206,7 @@ func ToolExtension(name, result string) string {
 // Packages lists the package folders in the agent folder's settings, as a box start writes them.
 func Packages(t *testing.T, agentDir string, folders ...string) {
 	t.Helper()
-	settings, err := json.Marshal(map[string]any{"defaultProjectTrust": "always", "steeringMode": "all", "packages": folders})
+	settings, err := json.Marshal(map[string]any{"defaultProjectTrust": "always", "packages": folders})
 	if err != nil {
 		t.Fatal(err)
 	}
