@@ -77,7 +77,10 @@ export const tokenDetail = (usage: Usage): string => used(usage)
 // in a different position changes the graph itself. A late row of the same attempt never undoes an end.
 export function applyNode(nodes: Map<string, Workflow2Node>, node: Workflow2Node): "layout" | "focus" | undefined {
   const old = nodes.get(node.key);
-  if (old && node.started === old.started) {
+  // A read can also be ahead of the stream, including a later attempt with the same key.
+  if (old?.started && node.started && old.started !== node.started && Date.parse(old.started) > Date.parse(node.started)) return;
+  if (old?.started && node.state === "queued" && old.agent === node.agent) return;
+  if (old && node.started === old.started && (node.started || old.agent === node.agent)) {
     if (ended(old.state) && !ended(node.state)) return;
     if (node.toolCalls < old.toolCalls) node = { ...node, toolCalls: old.toolCalls };
   }

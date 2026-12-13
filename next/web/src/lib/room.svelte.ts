@@ -294,6 +294,7 @@ export class RoomStore {
   // Order a snapshot at request time and a live update at arrival. The room and DM lists can
   // overlap, so accept fresh progress independently for each run, regardless of response order.
   private runClock = 0;
+  beginRunRead(): number { return ++this.runClock; }
   private readonly runUpdates = new Map<string, number>();
   private roomRead = 0;
   private runStatus: "loading" | "ready" | "failed" = "loading";
@@ -302,7 +303,7 @@ export class RoomStore {
   // workflow.list is capped and live-first. History asks again with the DM's session, then uses the
   // same map as the room and graphs so a completion or a continuation moves between the two lists.
   async readRuns(session?: string): Promise<boolean> {
-    const read = ++this.runClock;
+    const read = this.beginRunRead();
     if (!session) {
       this.roomRead = read;
       if (this.runStatus === "failed") { this.runStatus = "loading"; this.changed(); }

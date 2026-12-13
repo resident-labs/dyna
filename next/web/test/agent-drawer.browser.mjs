@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 const { chromium } = await import(process.argv[2]);
 const browser = await chromium.launch({ executablePath: "/usr/bin/chromium", args: ["--no-sandbox"] });
 const at = "2026-11-13T09:28:00Z", usage = { model: "", inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
-const run = { run: "wf-inbox", session: "s", room: "r", name: "guide", state: "running", running: 1, queued: 0, done: 0, failed: 0, usage, started: at };
+const run = { run: "wf-inbox", version: 1, profiles: [], session: "s", room: "r", name: "guide", state: "running", running: 1, queued: 0, done: 0, failed: 0, usage, started: at };
 const agent = { run: run.run, key: "route", seq: 1, label: "Route", kind: "agent", state: "running", agent: "a", toolCalls: 1, usage, started: at };
 const turn = { id: agent.agent, started: at, items: [] };
 const add = (kind, fields) => turn.items.push({ id: `m${turn.items.length}`, index: turn.items.length, turn: turn.id, at, kind, ...fields });
@@ -125,6 +125,22 @@ await open();
 await drawer.getByText("Second question").waitFor();
 await page.waitForLoadState("networkidle");
 assert.deepEqual((await drawer.innerText()).match(/First reply|Second question|Second reply/g), ["First reply", "Second question", "Second reply"]);
+// The first read can cross both the selected node's finish and a new node starting.
+const held = Promise.withResolvers();
+await page.route("**/v1/workflow.status", async route => {
+  await held.promise;
+  await route.fulfill({ json: { run, nodes: [agent, { ...agent, key: "snapshot", seq: 2 }] } });
+}, { times: 1 });
+await Promise.all([page.waitForRequest("**/v1/workflow.status"), open()]);
+await emit("workflow.node", { node: { ...agent, state: "done", ended: at, toolCalls: 8 } });
+await emit("workflow.node", { node: { ...agent, key: "added", seq: 3 } });
+await emit("workflow.changed", { run: { ...run, done: 1, status: "Checking the next route" } });
+held.resolve();
+await page.locator('[data-key="snapshot"]').waitFor();
+assert.equal(await page.locator('[data-key="added"]').count(), 1);
+assert.equal(await page.locator('[data-key="route"]').getAttribute("data-state"), "done");
+assert.equal(await drawer.getByText("8 tool calls").count(), 1);
+assert.equal(await page.getByText("Checking the next route").count(), 1);
 assert.deepEqual(errors, []);
 // A touch keyboard's Enter adds a line. The composer stays inside the visible viewport as the keyboard opens.
 const phone = await browser.newPage({ viewport: { width: 320, height: 640 }, hasTouch: true, isMobile: true });
