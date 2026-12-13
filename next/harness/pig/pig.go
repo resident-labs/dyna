@@ -57,6 +57,9 @@ type Config struct {
 	// agent with a fixed tool list does not need.
 	Tools []string
 	Bare  bool
+	// SkipBuiltinTools removes PiG’s native workspace tools from the registry.
+	// Provider workers accept only tools registered by their remote extensions.
+	SkipBuiltinTools bool
 	// MCPDir is a folder whose mcp.json a Bare session loads its MCP servers from, beside tool_search for their deferred tools;
 	// the session's Tools must name tool_search. Empty loads none.
 	MCPDir string
@@ -105,6 +108,12 @@ var _ harness.Harness = (*Harness)(nil)
 // CodemodeOutputTokens is the default budget for model-facing script output.
 const CodemodeOutputTokens = 3000
 
+// CodemodeExtension lets a bare provider worker keep script calls to the
+// tools it registers without loading any ambient extensions or skills.
+func CodemodeExtension() extension.InlineExtension {
+	return extension.NamedInlineExtension{Name: "codemode", Replaceable: true, Factory: codemode.CreateCodemodeExtension(codemode.Options{DefaultMaxOutputTokens: CodemodeOutputTokens})}
+}
+
 // Open starts the session, continuing the newest one in the session folder if there is one.
 func Open(ctx context.Context, c Config) (*Harness, error) {
 	extensions := append([]extension.InlineExtension{}, c.Extensions...)
@@ -125,7 +134,7 @@ func Open(ctx context.Context, c Config) (*Harness, error) {
 	}
 	if !c.Bare {
 		extensions = append(extensions,
-			extension.NamedInlineExtension{Name: "codemode", Replaceable: true, Factory: codemode.CreateCodemodeExtension(codemode.Options{DefaultMaxOutputTokens: CodemodeOutputTokens})},
+			CodemodeExtension(),
 			extension.NamedInlineExtension{Name: "tool-search", Replaceable: true, Factory: toolsearch.CreateToolSearchExtensionWith(toolsearch.Options{DeferredToolsSection: true, DefaultLimit: 3})},
 			extension.NamedInlineExtension{Name: "mcp", Replaceable: true, Factory: mcpext.CreateMcpExtension(mcpext.Options{AgentDir: c.AgentDir, ConfigDirName: ".pi", DeferredToolsSection: true})},
 		)
@@ -219,7 +228,7 @@ func (h *Harness) start(ctx context.Context, c Config) error {
 	}
 	created, err := coding.CreateAgentSessionFromServices(coding.CreateAgentSessionFromServicesOptions{
 		Services: h.services, SessionManager: manager, Model: model, ThinkingLevel: ai.ModelThinkingLevel(c.Model.Thinking),
-		Tools: tools, ContextUpdates: true, ActiveEffortAtTopLevel: true, ReadMaxLines: 1000, ReadMaxBytes: 25 << 10,
+		Tools: tools, SkipBuiltinTools: c.SkipBuiltinTools, ContextUpdates: true, ActiveEffortAtTopLevel: true, ReadMaxLines: 1000, ReadMaxBytes: 25 << 10,
 	})
 	if err != nil {
 		return err
