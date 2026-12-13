@@ -69,6 +69,7 @@ type worker struct {
 	socket string
 	cancel context.CancelFunc
 	done   chan struct{}
+	clean  bool // published by done; includes the adapter joining its native children
 }
 
 // The manager owns conversation lifetimes. Disconnecting a link does not tear
@@ -150,6 +151,11 @@ func supervise(ctx context.Context, socket, binary string) error {
 				if w != nil {
 					w.cancel()
 					<-w.done
+					if !w.clean {
+						// A killed worker may have left a CLI in a separate process
+						// group. Only a verified container stop resolves that hold.
+						return
+					}
 					mu.Lock()
 					workers[req.Key] = nil
 					mu.Unlock()
@@ -208,7 +214,12 @@ func startWorker(ctx context.Context, binary string) (*worker, error) {
 		defer close(w.done)
 		defer cancel()
 		_ = cmd.Wait()
-		os.RemoveAll(home)
+		// CommandContext can return ctx.Err even after a graceful exit.
+		// The worker exits zero only after joining its native children.
+		w.clean = cmd.ProcessState != nil && cmd.ProcessState.Success()
+		if err := os.RemoveAll(home); err != nil {
+			w.clean = false
+		}
 	}()
 	return w, nil
 }

@@ -9,8 +9,11 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -20,10 +23,31 @@ import (
 // TestMain lets the real process manager launch an isolated worker, without a
 // container runtime or a provider. A channel reconnect repeats only the GET.
 func TestMain(m *testing.M) {
+	if len(os.Args) == 3 && os.Args[1] == "crashing-worker" {
+		// Stand in for a CLI spawned into its own process group. The test
+		// owns the connection and closes it to release cat after the checks.
+		conn, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: os.Args[2], Net: "unix"})
+		if err != nil {
+			os.Exit(1)
+		}
+		file, err := conn.File()
+		if err != nil {
+			os.Exit(1)
+		}
+		child := exec.Command("timeout", "10", "cat")
+		child.Stdin, child.Stdout = file, file
+		child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		if child.Start() != nil {
+			os.Exit(1)
+		}
+		os.Exit(2)
+	}
 	if len(os.Args) != 2 || os.Args[1] != "provider-worker" {
 		os.Exit(m.Run())
 	}
-	err := Worker(context.Background(), func(ctx context.Context, client *http.Client) error {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
+	defer stop()
+	err := Worker(ctx, func(ctx context.Context, client *http.Client) error {
 		dir, err := os.Getwd()
 		if err != nil {
 			return err
@@ -49,7 +73,7 @@ func TestMain(m *testing.M) {
 			select {
 			case <-time.After(10 * time.Millisecond):
 			case <-ctx.Done():
-				return ctx.Err()
+				return nil
 			}
 		}
 	})
@@ -167,5 +191,55 @@ func TestAgyReadinessRequiresPinnedBinary(t *testing.T) {
 	}
 	if err := checkAgy(token, token+"-missing"); fmt.Sprint(err) != "missing or invalid agy sign-in" {
 		t.Fatalf("missing token: %v", err)
+	}
+}
+
+func TestRetireStaysUnconfirmedWhenNativeChildOutlivesWorker(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
+	defer cancel()
+	dir := t.TempDir()
+	// Short names also fit a long Go test temporary-directory prefix.
+	childSocket := filepath.Join(dir, "c")
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: childSocket, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	listener.SetDeadline(time.Now().Add(8 * time.Second))
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	launcher := filepath.Join(dir, "worker")
+	if err := os.WriteFile(launcher, []byte(fmt.Sprintf("#!/bin/sh\nexec %q crashing-worker %q\n", binary, childSocket)), 0700); err != nil {
+		t.Fatal(err)
+	}
+	socket := filepath.Join(dir, "s")
+	done := make(chan error, 1)
+	go func() { done <- supervise(ctx, socket, launcher) }()
+	defer func() { cancel(); <-done }()
+	if err := link(ctx, socket, request{Operation: "probe"}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	key := strings.Repeat("d", 64)
+	_ = link(ctx, socket, request{"attach", key}, strings.NewReader(""), io.Discard)
+	child, err := listener.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer child.Close()
+	child.SetDeadline(time.Now().Add(5 * time.Second))
+	for attempt := range 3 {
+		// The first echo proves the native child has started before retire.
+		if attempt != 0 && link(ctx, socket, request{"retire", key}, nil, nil) == nil {
+			t.Fatal("retirement confirmed after worker crash")
+		}
+		if _, err := child.Write([]byte("x")); err != nil {
+			t.Fatal(err)
+		}
+		var response [1]byte
+		if _, err := io.ReadFull(child, response[:]); err != nil || response[0] != 'x' {
+			t.Fatalf("native process did not survive: %v", err)
+		}
 	}
 }
