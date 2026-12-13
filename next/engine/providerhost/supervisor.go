@@ -59,18 +59,42 @@ func identity(a private.Activation) string {
 	return fmt.Sprintf("%x", sha256.Sum256(fmt.Appendf(nil, "%q:%q:%d", a.Provider, a.Account, a.Generation)))
 }
 
+// An interrupted start may not have published a receipt. A damaged receipt
+// is different: we cannot establish which immutable container must be gone.
+func (s *Supervisor) receipt(a private.Activation) (id, boot string, err error) {
+	if !filepath.IsAbs(s.Layout.Data) {
+		return "", "", errors.New("missing provider boot directory")
+	}
+	record, err := os.ReadFile(s.Layout.ProviderBoot(identity(a)))
+	if errors.Is(err, os.ErrNotExist) {
+		return "", "", nil
+	}
+	id, boot, ok := strings.Cut(string(record), " ")
+	if b, decodeErr := hex.DecodeString(id); err != nil || !ok || decodeErr != nil || len(b) != 32 || boot == "" {
+		return "", "", ErrRuntimeLost
+	}
+	return id, boot, nil
+}
+
+func exists(ctx context.Context, ref string) (bool, error) {
+	if err := exec.CommandContext(ctx, "podman", "container", "exists", ref).Run(); err != nil {
+		var exit *exec.ExitError
+		if ctx.Err() == nil && errors.As(err, &exit) && exit.ExitCode() == 1 {
+			return false, nil
+		}
+		return false, errors.New("could not confirm provider container presence")
+	}
+	return true, nil
+}
+
 // lookup returns an immutable container ID. A name is never enough authority to
 // attach to (or remove) a container; it can be reused while the engine is down.
 func lookup(ctx context.Context, a private.Activation) (id string, running bool, err error) {
 	if a.Provider == "" || a.Account == "" || a.Generation <= 0 {
 		return "", false, errors.New("missing provider activation")
 	}
-	if err := exec.CommandContext(ctx, "podman", "container", "exists", name(a)).Run(); err != nil {
-		var exit *exec.ExitError
-		if ctx.Err() == nil && errors.As(err, &exit) && exit.ExitCode() == 1 {
-			return "", false, nil
-		}
-		return "", false, errors.New("could not confirm provider container presence")
+	if present, err := exists(ctx, name(a)); err != nil || !present {
+		return "", false, err
 	}
 	out, err := exec.CommandContext(ctx, "podman", "container", "inspect", "--format", `{{.ID}} {{.State.Running}} {{index .Config.Labels "`+activationLabel+`"}}`, name(a)).Output()
 	fields := strings.Fields(string(out))
@@ -99,13 +123,12 @@ func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke bool
 	if err != nil {
 		return err
 	}
-	if !filepath.IsAbs(s.Layout.Data) {
-		return errors.New("missing provider boot directory")
+	original, previous, err := s.receipt(a)
+	if err != nil {
+		return err
 	}
-	claim := s.Layout.ProviderBoot(identity(a))
-	previous, readErr := os.ReadFile(claim)
-	fresh := errors.Is(readErr, os.ErrNotExist)
-	if readErr != nil && !fresh || fresh != (id == "") {
+	fresh := original == ""
+	if original != id {
 		return ErrRuntimeLost
 	}
 	if fresh {
@@ -170,13 +193,13 @@ func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke bool
 	if err != nil || len(boot) < 16 || len(boot) > 80 || strings.ContainsAny(string(boot), " \t\r\n") {
 		return errors.New("provider runtime not ready")
 	}
-	receipt := id + " " + string(boot)
 	if !fresh {
-		if string(previous) != receipt {
+		if previous != string(boot) {
 			return ErrRuntimeLost
 		}
 		return nil
 	}
+	claim := s.Layout.ProviderBoot(identity(a))
 	if err := os.MkdirAll(filepath.Dir(claim), 0700); err != nil {
 		return err
 	}
@@ -185,7 +208,7 @@ func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke bool
 		return err
 	}
 	defer file.Close()
-	if _, err := io.WriteString(file, receipt); err != nil {
+	if _, err := io.WriteString(file, id+" "+string(boot)); err != nil {
 		return err
 	}
 	if err := file.Sync(); err != nil {
@@ -205,18 +228,31 @@ func (s *Supervisor) Stop(ctx context.Context, a private.Activation) error {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	id, _, err := lookup(ctx, a)
-	if err != nil || id == "" {
+	if err != nil {
 		return err
 	}
-	if exec.CommandContext(ctx, "podman", "rm", "--force", "--time=5", id).Run() != nil {
-		return errors.New("could not remove provider container")
-	}
-	id, _, err = lookup(ctx, a)
+	original, _, err := s.receipt(a)
 	if err != nil {
 		return err
 	}
 	if id != "" {
-		return errors.New("provider container still present")
+		if original != "" && original != id {
+			return ErrRuntimeLost
+		}
+		if exec.CommandContext(ctx, "podman", "rm", "--force", "--time=5", id).Run() != nil {
+			return errors.New("could not remove provider container")
+		}
+		original = id
+		if present, err := exists(ctx, name(a)); err != nil || present {
+			return errors.New("provider container name not confirmed absent")
+		}
+	}
+	// A rename makes the fixed name available without stopping the old
+	// account. Never remove a renamed container; hold until its ID is gone.
+	if original != "" {
+		if present, err := exists(ctx, original); err != nil || present {
+			return errors.New("provider container ID not confirmed absent")
+		}
 	}
 	return nil
 }
@@ -231,9 +267,8 @@ func (s *Supervisor) link(ctx context.Context, a private.Activation, session con
 	if err != nil {
 		return nil, err
 	}
-	record, err := os.ReadFile(s.Layout.ProviderBoot(identity(a)))
-	original, boot, ok := strings.Cut(string(record), " ")
-	if !running || err != nil || !ok || original != id || boot == "" {
+	original, boot, err := s.receipt(a)
+	if !running || err != nil || original != id {
 		return nil, ErrRuntimeLost
 	}
 	key := fmt.Sprintf("%x", sha256.Sum256(fmt.Appendf(nil, "%q:%q", session, generation)))

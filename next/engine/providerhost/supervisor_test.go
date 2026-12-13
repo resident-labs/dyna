@@ -388,3 +388,33 @@ func TestSmokeUsesNoVendorOrWorkspaceAndVerifiesRemoval(t *testing.T) {
 		t.Fatalf("unverified cleanup: %v", err)
 	}
 }
+
+func TestStopRequiresReceiptedIDGoneAfterRename(t *testing.T) {
+	ctx := t.Context()
+	s, a := fixture(t)
+	if err := s.Start(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	id, _, err := lookup(ctx, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := s.Layout.Data
+	if err := os.Rename(filepath.Join(root, name(a)), filepath.Join(root, "renamed")); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := s.Stop(ctx, a); err == nil {
+			t.Fatal("rename counted as verified shutdown")
+		}
+	}
+	if strings.Contains(logCalls(t), "rm --force") {
+		t.Fatal("removed renamed container")
+	}
+	if err := os.Remove(filepath.Join(root, id)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Stop(ctx, a); err != nil {
+		t.Fatalf("confirmed ID absence: %v", err)
+	}
+}
