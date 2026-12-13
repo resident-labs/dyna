@@ -246,23 +246,19 @@ func (a *AccountActions) admitModel(ctx context.Context, session store.Session, 
 	return admission, nil
 }
 
-// ModelPolicy is the credential policy of a session's model requests. bound is the activation the conversation was admitted
-// on, from its binding and never from the request; nil for a box route with no binding. A model a governed provider serves
-// goes to that provider's active account alone, and only from a conversation bound to its current activation: a request
-// bound elsewhere or to nothing is refused, so a conversation never moves account. Other models keep the room's accounts,
-// the owner's choice and the room's preference as before, with no governed provider's account among them.
-func (a *AccountActions) ModelPolicy(session store.Session, bound *private.Activation) model.Policy {
+// ModelPolicy is the credential policy of a session's model requests in room. bound is the activation the conversation was
+// admitted on, from its binding and never from the request; nil for a box route with no binding. A model a governed provider
+// serves goes to that provider's active account alone, and only from a conversation bound to its current activation: a
+// request bound elsewhere or to nothing is refused, so a conversation never moves account. Other models keep the room's
+// accounts, the owner's choice and the room's preference as before, with no governed provider's account among them.
+func (a *AccountActions) ModelPolicy(session contract.SessionID, room contract.RoomID, bound *private.Activation) model.Policy {
 	return func(ctx context.Context, id string) (model.Grant, *model.RouteError) {
 		snapshot, err := a.service.store.ProviderActivations(ctx)
 		if err != nil {
 			return model.Grant{}, unavailableRoute()
 		}
-		pin, err := a.service.store.SessionAccountPin(ctx, session.ID)
-		if err != nil {
-			// A choice that cannot be read is Automatic: it must never fail the turn.
-			pin = ""
-		}
-		r, err := a.resolve(ctx, a.catalog, snapshot, session.Room, pin, id, contract.HarnessPig, a.namedProvider)
+		pin, pinErr := a.service.store.SessionAccountPin(ctx, session)
+		r, err := a.resolve(ctx, a.catalog, snapshot, room, pin, id, contract.HarnessPig, a.namedProvider)
 		if err != nil {
 			return model.Grant{}, unavailableRoute()
 		}
@@ -273,7 +269,11 @@ func (a *AccountActions) ModelPolicy(session store.Session, bound *private.Activ
 			if bound != nil && bound.Account != "" {
 				return model.Grant{}, &model.RouteError{Status: http.StatusConflict, Code: "activation_changed", Message: "This conversation's account no longer serves this model; it continues in a fresh conversation."}
 			}
-			return a.legacyGrant(ctx, session, snapshot, r.provider, id)
+			return a.legacyGrant(ctx, session, room, snapshot, r.provider, id)
+		}
+		// The owner's choice decides a governed provider's work, so a choice that cannot be read refuses it.
+		if pinErr != nil {
+			return model.Grant{}, unavailableRoute()
 		}
 		if r.row.Account == "" || r.row.State != contract.ProviderActive && r.row.State != contract.ProviderDraining {
 			return model.Grant{}, switchingRoute()
@@ -290,12 +290,165 @@ func (a *AccountActions) ModelPolicy(session store.Session, bound *private.Activ
 		case contract.ProviderHoldPinConflict:
 			return model.Grant{}, &model.RouteError{Status: http.StatusConflict, Code: "account_pinned", Message: "The owner chose another account of this provider for this session."}
 		}
-		flight, done, ok := a.flights.start(ctx, r.provider)
-		if !ok {
-			return model.Grant{}, switchingRoute()
-		}
-		return model.Grant{Eligible: []string{r.proxyID}, Context: flight, Done: done}, nil
+		// The bound activation keeps serving while its provider drains, so work already running can finish.
+		return a.register(ctx, model.Grant{Eligible: []string{r.proxyID}}, []contract.AccountProvider{r.provider}, func(now store.ProviderActivations) bool {
+			row := now.Providers[r.provider]
+			return row.Activation == *bound && (row.State == contract.ProviderActive || row.State == contract.ProviderDraining)
+		})
 	}
+}
+
+// ConversationModel is the model route of a runtime conversation, bound by the engine when it opened the conversation's
+// stream and checked by the api before each request: it serves only the binding's model, on its activation's account.
+func (a *AccountActions) ConversationModel(proxy *model.Proxy, c private.Conversation, pin private.Pin) http.Handler {
+	return proxy.Handler(string(c.Session), []string{c.Model.ID}, a.ModelPolicy(c.Session, c.Room, &c.Activation), nil, func(ctx context.Context) error {
+		// Recorded beyond the request's lifetime, as the box route records it.
+		go a.service.store.MarkTurnModelSent(context.WithoutCancel(ctx), c.Session, pin.Turn, time.Now())
+		return nil
+	})
+}
+
+// LocalPolicy is the owner's own route's: no room, no choice, no binding. A governed provider's model goes to its active
+// account only while it is active, and its requests count among the ones a switch waits for.
+func (a *AccountActions) LocalPolicy() model.Policy {
+	return func(ctx context.Context, id string) (model.Grant, *model.RouteError) {
+		snapshot, err := a.service.store.ProviderActivations(ctx)
+		if err != nil {
+			return model.Grant{}, unavailableRoute()
+		}
+		r, err := a.resolve(ctx, a.catalog, snapshot, "", "", id, contract.HarnessPig, a.namedProvider)
+		if err != nil {
+			return model.Grant{}, unavailableRoute()
+		}
+		if r.hold == contract.ProviderHoldAmbiguous {
+			return model.Grant{}, ambiguousRoute()
+		}
+		if r.governed {
+			if r.row.Account == "" || r.row.State != contract.ProviderActive {
+				return model.Grant{}, switchingRoute()
+			}
+			return a.counted(ctx, snapshot, model.Grant{Eligible: []string{r.proxyID}}, id)
+		}
+		ids, err := a.service.store.ServingAccountProxyIDs(ctx)
+		if err != nil {
+			return model.Grant{}, unavailableRoute()
+		}
+		if id == "" {
+			// A request with no model, a model list, calls no provider.
+			if len(ids) == 0 {
+				return model.Grant{}, noAccountRoute()
+			}
+			return model.Grant{Eligible: ids}, nil
+		}
+		ids, err = a.ungoverned(ctx, snapshot, r.provider, ids)
+		if err != nil {
+			return model.Grant{}, unavailableRoute()
+		}
+		if len(ids) == 0 {
+			return model.Grant{}, noAccountRoute()
+		}
+		return a.counted(ctx, snapshot, model.Grant{Eligible: ids}, id)
+	}
+}
+
+// legacyGrant is the policy a model no governed provider serves keeps: the room's accounts, the owner's choice and the
+// room's preference, as the proxy has always chosen among them.
+func (a *AccountActions) legacyGrant(ctx context.Context, session contract.SessionID, room contract.RoomID, snapshot store.ProviderActivations, provider contract.AccountProvider, id string) (model.Grant, *model.RouteError) {
+	eligible, err := a.service.store.EligibleAccountProxyIDs(ctx, room)
+	if err != nil {
+		return model.Grant{}, unavailableRoute()
+	}
+	eligible, err = a.ungoverned(ctx, snapshot, provider, eligible)
+	if err != nil {
+		return model.Grant{}, unavailableRoute()
+	}
+	// A choice that cannot be read is Automatic: it must never fail the turn.
+	pinned, err := a.service.store.SessionPinnedProxyID(ctx, session)
+	if err != nil {
+		pinned = ""
+	}
+	// So is a room preference that cannot be read.
+	preferred, err := a.service.store.PreferredAccountProxyIDs(ctx, room)
+	if err != nil {
+		preferred = nil
+	}
+	grant, refusal := model.Static(eligible, pinned, preferred)(ctx, id)
+	if refusal != nil {
+		return grant, refusal
+	}
+	return a.counted(ctx, snapshot, grant, id)
+}
+
+// counted registers a request for model id, granted under snapshot, on the providers that may serve it: those of the
+// credentials it was granted that list the model, or of all of them while the models were never read or none is named. It
+// keeps the request only while each of those providers' activations is still the one the grant read, and each credential
+// still serves new work: one of a provider not governed, or a governed provider's active account.
+func (a *AccountActions) counted(ctx context.Context, snapshot store.ProviderActivations, grant model.Grant, id string) (model.Grant, *model.RouteError) {
+	bindings, err := a.service.store.Accounts(ctx)
+	if err != nil {
+		return model.Grant{}, unavailableRoute()
+	}
+	a.modelsMu.Lock()
+	known := a.models != nil && id != ""
+	var serving []private.AccountBinding
+	for _, binding := range bindings {
+		if slices.Contains(grant.Eligible, binding.ProxyID) && (!known || slices.Contains(a.models[binding.ProxyID], id)) {
+			serving = append(serving, binding)
+		}
+	}
+	a.modelsMu.Unlock()
+	var providers []contract.AccountProvider
+	for _, binding := range serving {
+		if !slices.Contains(providers, binding.Account.Provider) {
+			providers = append(providers, binding.Account.Provider)
+		}
+	}
+	return a.register(ctx, grant, providers, func(now store.ProviderActivations) bool {
+		return !slices.ContainsFunc(serving, func(binding private.AccountBinding) bool {
+			read, wasGoverned := snapshot.Providers[binding.Account.Provider]
+			row, governed := now.Providers[binding.Account.Provider]
+			return governed != wasGoverned || row != read || governed && (row.Account != binding.Account.ID || row.State != contract.ProviderActive)
+		})
+	})
+}
+
+// register counts a granted request among its providers' running requests, then reads the activations again and keeps the
+// grant only if serves still holds. A switch that ran between the policy's first read and the registration is seen by the
+// second read; one that runs after the registration waits for the request or ends it.
+func (a *AccountActions) register(ctx context.Context, grant model.Grant, providers []contract.AccountProvider, serves func(store.ProviderActivations) bool) (model.Grant, *model.RouteError) {
+	flight, done := a.flights.start(ctx, providers...)
+	now, err := a.service.store.ProviderActivations(ctx)
+	if err != nil {
+		done()
+		return model.Grant{}, unavailableRoute()
+	}
+	if !serves(now) {
+		done()
+		return model.Grant{}, switchingRoute()
+	}
+	grant.Context, grant.Done = flight, done
+	return grant, nil
+}
+
+// ungoverned keeps the credentials of providers with no activation, and only provider's when one is named, so a request
+// the gate did not resolve to a governed provider can never reach one of its accounts.
+func (a *AccountActions) ungoverned(ctx context.Context, snapshot store.ProviderActivations, provider contract.AccountProvider, ids []string) ([]string, error) {
+	if len(snapshot.Providers) == 0 && provider == "" {
+		return ids, nil
+	}
+	bindings, err := a.service.store.Accounts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(slices.Clone(ids), func(id string) bool {
+		index := slices.IndexFunc(bindings, func(b private.AccountBinding) bool { return b.ProxyID == id })
+		if index < 0 {
+			return true
+		}
+		owner := bindings[index].Account.Provider
+		_, governed := snapshot.Providers[owner]
+		return governed || provider != "" && owner != provider
+	}), nil
 }
 
 // CountedClients makes each request of a client made for credentials ids, such as a web search's, count among the running
@@ -315,7 +468,7 @@ type countedTransport struct {
 }
 
 func (t countedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	flight, done, err := t.actions.countIDs(r.Context(), t.ids)
+	flight, done, err := t.actions.countIDs(r.Context(), t.ids, "")
 	if err != nil {
 		return nil, err
 	}
@@ -341,170 +494,26 @@ func (b *doneBody) Close() error {
 	return err
 }
 
-// countIDs registers one request on the providers of credentials ids, such as a voice call's for as long as it lasts.
-func (a *AccountActions) countIDs(ctx context.Context, ids []string) (context.Context, func(), error) {
-	bindings, err := a.service.store.Accounts(ctx)
+// countIDs counts one use of credentials ids for model id, such as a voice call's for as long as it lasts, as counted does a
+// request's. With no model it counts under every provider of ids.
+func (a *AccountActions) countIDs(ctx context.Context, ids []string, id string) (context.Context, func(), error) {
+	snapshot, err := a.service.store.ProviderActivations(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
-	var providers []contract.AccountProvider
-	for _, binding := range bindings {
-		if slices.Contains(ids, binding.ProxyID) && !slices.Contains(providers, binding.Account.Provider) {
-			providers = append(providers, binding.Account.Provider)
-		}
-	}
-	flight, done, ok := a.flights.start(ctx, providers...)
-	if !ok {
-		return nil, nil, errors.New("the provider's account is being switched")
-	}
-	return flight, done, nil
-}
-
-// ConversationModel is the model route of a runtime conversation, which the engine bound to generation and activation when it
-// opened the conversation's stream: it serves only the binding's effective model, only while the binding is still the
-// session's, and only on that activation's account. turn is the active turn a call acts for, none for a handoff's summary.
-func (a *AccountActions) ConversationModel(proxy *model.Proxy, session contract.SessionID, generation string, activation private.Activation, turn contract.TurnID) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		current, err := a.service.store.Session(r.Context(), session)
-		if err != nil {
-			http.Error(w, "session unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		bound, err := a.service.store.SessionConversation(r.Context(), session)
-		if err != nil || bound.Generation != generation || bound.Activation != activation {
-			http.Error(w, "this conversation is no longer the session's", http.StatusConflict)
-			return
-		}
-		proxy.Handler(string(session), []string{bound.Model.ID}, a.ModelPolicy(current, &activation), nil, func(ctx context.Context) error {
-			// Recorded beyond the request's lifetime, as the box route records it.
-			go a.service.store.MarkTurnModelSent(context.WithoutCancel(ctx), session, turn, time.Now())
-			return nil
-		}).ServeHTTP(w, r)
-	})
-}
-
-// LocalPolicy is the owner's own route's: no room, no choice, no binding. A governed provider's model goes to its active
-// account only while it is active, and its requests count among the ones a switch waits for.
-func (a *AccountActions) LocalPolicy() model.Policy {
-	return func(ctx context.Context, id string) (model.Grant, *model.RouteError) {
-		snapshot, err := a.service.store.ProviderActivations(ctx)
-		if err != nil {
-			return model.Grant{}, unavailableRoute()
-		}
-		r, err := a.resolve(ctx, a.catalog, snapshot, "", "", id, contract.HarnessPig, a.namedProvider)
-		if err != nil {
-			return model.Grant{}, unavailableRoute()
-		}
-		if r.hold == contract.ProviderHoldAmbiguous {
-			return model.Grant{}, ambiguousRoute()
-		}
-		if r.governed {
-			if r.row.Account == "" || r.row.State != contract.ProviderActive {
-				return model.Grant{}, switchingRoute()
-			}
-			flight, done, ok := a.flights.start(ctx, r.provider)
-			if !ok {
-				return model.Grant{}, switchingRoute()
-			}
-			return model.Grant{Eligible: []string{r.proxyID}, Context: flight, Done: done}, nil
-		}
-		ids, err := a.service.store.ServingAccountProxyIDs(ctx)
-		if err != nil {
-			return model.Grant{}, unavailableRoute()
-		}
-		if id != "" {
-			ids, err = a.ungoverned(ctx, snapshot, r.provider, ids)
-			if err != nil {
-				return model.Grant{}, unavailableRoute()
-			}
-		}
-		if len(ids) == 0 {
-			return model.Grant{}, &model.RouteError{Status: http.StatusServiceUnavailable, Code: "no_account", Message: "No account is connected to Dyna."}
-		}
-		if id == "" {
-			// A request with no model, a model list, calls no provider.
-			return model.Grant{Eligible: ids}, nil
-		}
-		return a.counted(ctx, model.Grant{Eligible: ids}, id)
-	}
-}
-
-// legacyGrant is the policy a model no governed provider serves keeps: the room's accounts, the owner's choice and the
-// room's preference, as the proxy has always chosen among them.
-func (a *AccountActions) legacyGrant(ctx context.Context, session store.Session, snapshot store.ProviderActivations, provider contract.AccountProvider, id string) (model.Grant, *model.RouteError) {
-	eligible, err := a.service.store.EligibleAccountProxyIDs(ctx, session.Room)
-	if err != nil {
-		return model.Grant{}, unavailableRoute()
-	}
-	eligible, err = a.ungoverned(ctx, snapshot, provider, eligible)
-	if err != nil {
-		return model.Grant{}, unavailableRoute()
-	}
-	pinned, err := a.service.store.SessionPinnedProxyID(ctx, session.ID)
-	if err != nil {
-		pinned = ""
-	}
-	// So is a room preference that cannot be read.
-	preferred, err := a.service.store.PreferredAccountProxyIDs(ctx, session.Room)
-	if err != nil {
-		preferred = nil
-	}
-	grant, refusal := model.Static(eligible, pinned, preferred)(ctx, id)
+	grant, refusal := a.counted(ctx, snapshot, model.Grant{Eligible: ids}, id)
 	if refusal != nil {
-		return grant, refusal
+		return nil, nil, errors.New(refusal.Message)
 	}
-	return a.counted(ctx, grant, id)
-}
-
-// counted registers a legacy request for model id under every provider that serves the model, so the first activation of
-// one of them waits for it and ends it before the provider's runtime starts. Without the model catalog it counts the request
-// under every provider of its credentials, which only makes a switch wait longer.
-func (a *AccountActions) counted(ctx context.Context, grant model.Grant, id string) (model.Grant, *model.RouteError) {
-	var providers []contract.AccountProvider
-	if catalog, err := a.catalog(ctx); err == nil {
-		providers = catalog.serving[id]
-	} else {
-		bindings, err := a.service.store.Accounts(ctx)
-		if err != nil {
-			return model.Grant{}, unavailableRoute()
-		}
-		for _, binding := range bindings {
-			if slices.Contains(grant.Eligible, binding.ProxyID) && !slices.Contains(providers, binding.Account.Provider) {
-				providers = append(providers, binding.Account.Provider)
-			}
-		}
-	}
-	flight, done, ok := a.flights.start(ctx, providers...)
-	if !ok {
-		return model.Grant{}, switchingRoute()
-	}
-	grant.Context, grant.Done = flight, done
-	return grant, nil
-}
-
-// ungoverned keeps the credentials of providers with no activation, and only provider's when one is named, so a request
-// the gate did not resolve to a governed provider can never reach one of its accounts.
-func (a *AccountActions) ungoverned(ctx context.Context, snapshot store.ProviderActivations, provider contract.AccountProvider, ids []string) ([]string, error) {
-	if len(snapshot.Providers) == 0 && provider == "" {
-		return ids, nil
-	}
-	catalog, err := a.catalog(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return slices.DeleteFunc(slices.Clone(ids), func(id string) bool {
-		index := slices.IndexFunc(catalog.bindings, func(b private.AccountBinding) bool { return b.ProxyID == id })
-		if index < 0 {
-			return true
-		}
-		owner := catalog.bindings[index].Account.Provider
-		_, governed := snapshot.Providers[owner]
-		return governed || provider != "" && owner != provider
-	}), nil
+	return grant.Context, grant.Done, nil
 }
 
 func unavailableRoute() *model.RouteError {
 	return &model.RouteError{Status: http.StatusServiceUnavailable, Code: "unavailable", Message: "The account policy could not be read."}
+}
+
+func noAccountRoute() *model.RouteError {
+	return &model.RouteError{Status: http.StatusServiceUnavailable, Code: "no_account", Message: "No account is connected to Dyna."}
 }
 
 func switchingRoute() *model.RouteError {
@@ -515,24 +524,19 @@ func ambiguousRoute() *model.RouteError {
 	return &model.RouteError{Status: http.StatusConflict, Code: "model_ambiguous", Message: "More than one provider serves this model; the owner names one in the profile's accountProvider."}
 }
 
-// providerFlights counts the model requests running on each governed provider, so a switch can wait for them and then end
-// them before it stops the old runtime. A provider whose requests were ended takes no new one until it is opened again.
+// providerFlights counts the requests running on each provider, so a switch can wait for them and then end them before it
+// stops the old runtime.
 type providerFlights struct {
 	mu      sync.Mutex
 	running map[contract.AccountProvider]map[*context.CancelFunc]struct{}
-	closed  map[contract.AccountProvider]bool
 }
 
-// start registers one request on providers: the one it was granted, or every provider of the accounts a legacy request may
-// land on. Its context ends when the request's does or a switch of any of them ends it; done removes it. It refuses a request
-// on a provider whose requests were ended.
-func (f *providerFlights) start(ctx context.Context, providers ...contract.AccountProvider) (context.Context, func(), bool) {
+// start registers one request on providers. Its context ends when the request's does or a switch of one of them ends it;
+// done removes it.
+func (f *providerFlights) start(ctx context.Context, providers ...contract.AccountProvider) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(ctx)
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if slices.ContainsFunc(providers, func(p contract.AccountProvider) bool { return f.closed[p] }) {
-		return nil, nil, false
-	}
-	ctx, cancel := context.WithCancel(ctx)
 	if f.running == nil {
 		f.running = map[contract.AccountProvider]map[*context.CancelFunc]struct{}{}
 	}
@@ -549,7 +553,7 @@ func (f *providerFlights) start(ctx context.Context, providers ...contract.Accou
 			delete(f.running[provider], &cancel)
 		}
 		f.mu.Unlock()
-	}, true
+	}
 }
 
 func (f *providerFlights) count(provider contract.AccountProvider) int {
@@ -558,22 +562,11 @@ func (f *providerFlights) count(provider contract.AccountProvider) int {
 	return len(f.running[provider])
 }
 
-// end cancels every request running on provider and takes no new one until open.
+// end cancels every request running on provider.
 func (f *providerFlights) end(provider contract.AccountProvider) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.closed == nil {
-		f.closed = map[contract.AccountProvider]bool{}
-	}
-	f.closed[provider] = true
 	for cancel := range f.running[provider] {
 		(*cancel)()
 	}
-}
-
-// open lets provider take requests again, once a new activation is published.
-func (f *providerFlights) open(provider contract.AccountProvider) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	delete(f.closed, provider)
 }

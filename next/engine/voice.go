@@ -59,7 +59,7 @@ func (s *Service) Voice(ctx context.Context, room contract.RoomID) (func(*websoc
 		// The call counts among its accounts' running requests for as long as it lasts: a switch of one of their providers
 		// waits for it, then ends it.
 		if s.voiceFlight != nil {
-			flight, done, err := s.voiceFlight(ctx, ids)
+			flight, done, err := s.voiceFlight(ctx, ids, voice.Model)
 			if err != nil {
 				return err
 			}

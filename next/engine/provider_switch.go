@@ -35,9 +35,10 @@ func (a *AccountActions) AccountsActivate(ctx context.Context, caller contract.P
 	} else if agy {
 		return contract.AccountsActivateResponse{}, invalid("an Antigravity account switches with `dyna agy use`")
 	}
-	a.modelsMu.Lock()
-	a.models = nil
-	a.modelsMu.Unlock()
+	// The owner sees the accounts' models as the proxy lists them now.
+	if err := a.loadModels(ctx); err != nil {
+		return contract.AccountsActivateResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "accounts unavailable"}
+	}
 	catalog, err := a.catalog(ctx)
 	if err != nil {
 		return contract.AccountsActivateResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "accounts unavailable"}
@@ -132,7 +133,8 @@ func (a *AccountActions) activationPreview(ctx context.Context, catalog accountC
 	return out, nil
 }
 
-// runSwitch carries a begun switch through steps 2 to 6. It returns the provider's row as the switch left it.
+// runSwitch carries a begun switch through steps 2 to 6. It returns the provider's row as the switch left it. Engine shutdown
+// never waits for it: once the store closes it stops where it is, and the next start holds the provider for the owner.
 func (a *AccountActions) runSwitch(ctx context.Context, before store.ProviderActivation, attempt private.Activation, sessions []contract.SessionID) (store.ProviderActivation, *contract.Error) {
 	provider := attempt.Provider
 	hold := func(detail string) (store.ProviderActivation, *contract.Error) {
@@ -150,6 +152,11 @@ func (a *AccountActions) runSwitch(ctx context.Context, before store.ProviderAct
 	if every == 0 {
 		every = time.Second
 	}
+	stopped := func(state contract.ProviderSwitchState) (store.ProviderActivation, *contract.Error) {
+		row := before
+		row.State, row.Attempt, row.Detail = state, attempt, "the engine stopped during the switch; it holds the provider when it starts again"
+		return row, &contract.Error{Code: contract.ErrUnavailable, Message: row.Detail}
+	}
 	deadline := time.Now().Add(wait)
 	for {
 		running, err := a.service.store.ProviderWork(ctx, sessions)
@@ -159,7 +166,11 @@ func (a *AccountActions) runSwitch(ctx context.Context, before store.ProviderAct
 		if running+a.flights.count(provider) == 0 || !time.Now().Before(deadline) {
 			break
 		}
-		time.Sleep(every)
+		select {
+		case <-time.After(every):
+		case <-a.service.store.Done():
+			return stopped(contract.ProviderDraining)
+		}
 	}
 	if err := a.service.store.CloseProviderRoute(ctx, attempt, a.service.now()); err != nil {
 		return hold(fmt.Sprintf("closing the provider's route failed: %v", err))
@@ -169,9 +180,14 @@ func (a *AccountActions) runSwitch(ctx context.Context, before store.ProviderAct
 		a.runtimes.Revoke(before.Activation)
 	}
 	// An ended request returns as soon as its proxied call sees the cancel.
-	for deadline := time.Now().Add(10 * time.Second); a.flights.count(provider) > 0; time.Sleep(every / 10) {
+	for deadline := time.Now().Add(10 * time.Second); a.flights.count(provider) > 0; {
 		if !time.Now().Before(deadline) {
 			return hold(fmt.Sprintf("%d model requests on the old account did not end", a.flights.count(provider)))
+		}
+		select {
+		case <-time.After(every / 10):
+		case <-a.service.store.Done():
+			return stopped(contract.ProviderSwitching)
 		}
 	}
 	for _, old := range []private.Activation{before.Activation, before.Attempt} {
@@ -192,7 +208,6 @@ func (a *AccountActions) runSwitch(ctx context.Context, before store.ProviderAct
 	if err := a.service.store.PublishProviderActivation(ctx, attempt, a.service.now()); err != nil {
 		return hold(fmt.Sprintf("publishing the new account failed: %v", err))
 	}
-	a.flights.open(provider)
 	return store.ProviderActivation{Activation: attempt, State: contract.ProviderActive}, nil
 }
 

@@ -318,7 +318,7 @@ func Run(ctx context.Context, cfg Config) error {
 				service.AccountServed(ctx, session.Room, session.ID, affinity, proxyID)
 			}
 			// The box route has no conversation binding: a governed provider's models refuse it.
-			proxy.Handler(string(session.ID), allowed, accounts.ModelPolicy(session, nil), served, func(_ context.Context) error {
+			proxy.Handler(string(session.ID), allowed, accounts.ModelPolicy(session.ID, session.Room, nil), served, func(_ context.Context) error {
 				// Capture handoff time now; recording uses engine, not request, lifetime.
 				at := time.Now()
 				go st.MarkTurnModelSent(ctx, session.ID, session.Turn, at)
