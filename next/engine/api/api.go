@@ -41,6 +41,7 @@ type API struct {
 	conversations       Conversations
 	conversationModel   func(Conversation, Pin) http.Handler
 	conversationCompute func(Conversation, contract.TurnID) http.Handler
+	conversationMCP     func(Conversation, string, contract.TurnID) http.Handler
 }
 
 type ConnectOperations interface {
