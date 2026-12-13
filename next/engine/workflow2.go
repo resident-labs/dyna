@@ -751,6 +751,9 @@ func (s *Service) Workflow2NodeEnd(ctx context.Context, caller contract.Principa
 	s.publishWorkflow2Node(ctx, run, req.Key)
 	s.publishWorkflow2(ctx, run.ID)
 	if node, err := s.store.Workflow2Node(ctx, run.ID, req.Key); err == nil && node.Agent != "" {
+		if node.State == req.State {
+			s.relays.forget(node.Agent)
+		}
 		s.reapWorkers()
 		if owner, err := s.store.Session(ctx, run.Session); err == nil {
 			s.agentChanged(caller, owner, store.Agent{ID: node.Agent})

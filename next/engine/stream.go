@@ -253,6 +253,15 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 		pumpDone := make(chan struct{})
 		go func() {
 			defer close(pumpDone)
+			// The box may have disconnected before seeing agent.ready.
+			// Reopen controls without replaying any prompt or steer.
+			for _, id := range s.relays.ready(session.ID) {
+				select {
+				case out <- contract.BoxMessage{Body: contract.AgentReady{ID: id}}:
+				case <-ctx.Done():
+					return
+				}
+			}
 			for {
 				select {
 				case ask := <-channel.Asks():

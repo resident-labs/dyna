@@ -46,14 +46,27 @@ func (s *Store) AgentComputeWorkspace(ctx context.Context, session contract.Sess
 	return workspace, err
 }
 
-// Only a running workflow node can hold an agent conversation.
-const activeAgent = ` FROM agents a JOIN sessions s ON s.id=a.session
+// The node can still be waiting for delivery of an already settled answer.
+const currentAgent = ` FROM agents a JOIN sessions s ON s.id=a.session
  JOIN boxes b ON b.session=s.id JOIN box_workspaces w ON w.box=b.id
  JOIN wf_runs r ON r.id=a.run AND r.session=a.session
  JOIN wf_nodes n ON n.run=r.id AND n.key=a.node AND n.agent=a.id
- WHERE a.session=? AND a.id=? AND a.state='running' AND s.state='open'
+ WHERE a.session=? AND a.id=? AND s.state='open'
  AND b.state='ready' AND w.generation=? AND w.generation<>''
  AND r.state IN ('running','idle') AND n.kind='agent' AND n.state='running'`
+
+const activeAgent = currentAgent + ` AND a.state='running'`
+
+// AgentDispatched checks the current attempt and workspace even for a retry
+// that will only read a cached result. A local binding can be read again;
+// a provider binding without its in-memory relay must not be replayed.
+func (s *Store) AgentDispatched(ctx context.Context, session contract.SessionID, req contract.AgentDispatchRequest) (bool, error) {
+	var dispatched bool
+	err := s.Read().QueryRowContext(ctx, `SELECT a.state!='running' OR EXISTS(
+ SELECT 1 FROM agent_conversations c WHERE c.session=a.session AND c.agent=a.id AND c.provider<>'')`+currentAgent+`
+ AND r.id=? AND n.key=?`, session, req.Turn.ID, req.Workspace, req.Turn.Run, req.Turn.Node).Scan(&dispatched)
+	return dispatched, err
+}
 
 // AgentWorkOn counts the provider the agent actually uses, independently of its
 // parent. A persistent workflow waiting for inbox items is not in-flight work.
