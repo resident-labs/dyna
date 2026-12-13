@@ -86,6 +86,7 @@ type Runner struct {
 	stopAttach   context.CancelFunc
 	compacting   chan struct{} // set during a compaction before a quiet stop or a handoff summary; closes when it ends
 	asking       string        // the handoff request whose summary is being made
+	answering    int           // handoff answers not yet acknowledged by the engine; the conversation is not idle while any is
 }
 
 // ModelPin is what the conversation's model requests are for now: the active turn, and the handoff request a summary is being made for.
@@ -249,11 +250,17 @@ func (r *Runner) handoffAsk(ctx context.Context, ask contract.HandoffAsk) error 
 		return nil
 	}
 	if !ok || r.active != "" || r.compacting != nil {
+		r.answering++
 		r.mu.Unlock()
-		return r.Sink.HandoffResult(ctx, answer)
+		err := r.Sink.HandoffResult(ctx, answer)
+		r.mu.Lock()
+		r.answering--
+		r.mu.Unlock()
+		return err
 	}
 	done := make(chan struct{})
 	r.compacting, r.asking = done, ask.Request
+	r.answering++
 	r.mu.Unlock()
 	go func() {
 		limited, cancel := context.WithTimeout(ctx, handoffAskLimit)
@@ -275,6 +282,9 @@ func (r *Runner) handoffAsk(ctx context.Context, ask contract.HandoffAsk) error 
 		if err := r.Sink.HandoffResult(ctx, answer); err != nil {
 			log.Printf("handoff summary answer: %v", err)
 		}
+		r.mu.Lock()
+		r.answering--
+		r.mu.Unlock()
 	}()
 	return nil
 }

@@ -312,8 +312,28 @@ func TestHandoffAskSummarizesOnceAndMasks(t *testing.T) {
 	if onDisk(t, w.path).Asked != "r1" {
 		t.Fatalf("the request was not recorded before the model was asked: %+v", onDisk(t, w.path))
 	}
+	// The answer counts as outstanding until the engine has it, after the summary itself has ended.
+	hold := make(chan struct{})
+	sink.mu.Lock()
+	sink.holdAnswer = hold
+	sink.mu.Unlock()
 	close(pi.release)
 	<-sink.answered
+	runner.mu.Lock()
+	answering, asking := runner.answering, runner.asking
+	runner.mu.Unlock()
+	if answering != 1 || asking != "" {
+		t.Fatalf("while the answer is unacknowledged: answering %d, asking %q", answering, asking)
+	}
+	close(hold)
+	for {
+		runner.mu.Lock()
+		answering = runner.answering
+		runner.mu.Unlock()
+		if answering == 0 {
+			break
+		}
+	}
 	if len(sink.handoffs) != 1 || sink.handoffs[0] != (contract.HandoffResultRequest{Generation: "g1", Request: "r1", Summary: "goal and next step, token [masked]"}) {
 		t.Fatalf("answers %+v", sink.handoffs)
 	}
