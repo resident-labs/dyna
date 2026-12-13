@@ -35,14 +35,14 @@
   import { attemptFailedNote, compactionNote, deriveTimelineGroups, engineEventsNote, finalTimelineItem, foldInputRuns, ownPost, postDestination, mergeTimelineInputs, mergeTimelineItems, timelineTailPosts, steerInput, timelineInput, timelineInputText, timelineItemRunning, timelineSegments, pendingStartBrief, workingLine, type TimelineFeed } from "../timeline.ts";
 
   let { hasRoom, session, roomName, store, admin = false, operate, unsent, onunsent, onsettled, onpostlocation, navigate, startingBrief, clock = Date.now }: { hasRoom: (room: RoomID) => boolean; startingBrief?: string; session: string; roomName: string; store: RoomStore; admin?: boolean; operate: boolean; unsent: PostRequest[]; onunsent: (request: PostRequest) => void; onsettled: (request: PostRequest) => void; onpostlocation: (room: string, seq: number) => void; navigate: (event: MouseEvent & { currentTarget: HTMLAnchorElement }) => void; clock?: () => number } = $props();
-  const view = untrack(() => store.window({ kind: "dm", session }));
+  const { view, leave } = untrack(() => store.window({ kind: "dm", session }));
   view.onunsent = request => onunsent(request);
   view.onsettled = request => onsettled(request);
   $effect(() => {
     const shown = new Set(untrack(() => [...view.pendingPosts.values()].map(post => post.request)));
     for (const request of unsent) if (!shown.has(request)) view.unsent(request);
   });
-  onDestroy(() => store.leave(view));
+  onDestroy(leave);
   // A sent message shows at the end, so the thread goes there with it.
   export async function send(request: PostRequest) { atBottom = true; await view.post(request); }
   // A closed session can have a transcript with no DM events, so the thread is empty only when neither has anything.

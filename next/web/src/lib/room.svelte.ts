@@ -350,17 +350,16 @@ export class RoomStore {
 
   close(): void { this.closed = true; clearInterval(this.startTimer); this.stopStream(); }
 
-  // Opens a window on one conversation; the view that opened it calls leave when it goes.
-  window(home: Conversation): EventWindow {
+  // Bind teardown to this registration. A component reading its reactive store
+  // prop during teardown can get a different RoomStore, even for the same room.
+  window(home: Conversation) {
     const opened = new EventWindow(this.room, home, names => {
       for (const [session, name] of Object.entries(names)) this.names.set(session, name);
     });
     this.windows.add(opened);
     void opened.open(this.opening);
-    return opened;
+    return { view: opened, leave: () => { this.windows.delete(opened); } };
   }
-
-  leave(window: EventWindow): void { this.windows.delete(window); }
 
   apply(event: Event): void {
     // A read position has seq 0 and moves only forward.

@@ -347,6 +347,20 @@ test("a DM window reads and keeps only the events whose home is that DM", async 
   } finally { server.restore(); }
 });
 
+test("leaving a conversation stops only that window from receiving live events", async () => {
+  const server = engine(0, []);
+  try {
+    const room = new RoomStore("r");
+    const { view: previous, leave } = room.window(feed);
+    const { view: current } = room.window(feed);
+    await Promise.all([previous.jumpToPresent(), current.jumpToPresent()]);
+    leave();
+    room.apply(event(1, { type: "post.created", body: { text: "next", home: feed } }));
+    assert.deepEqual(previous.seqs, []);
+    assert.deepEqual(current.seqs, [1]);
+  } finally { server.restore(); }
+});
+
 test("session.list gives running turns and failures, and a live DM answer lands in the DM, not the feed", async () => {
   const listed = { lastRead: 0, name: "Agent", parent: "", profile: "p", box: "b", boxState: "ready", computer: "stopped", goal: "", startedAt: "", hadJobs: false } as const;
   const server = engine(3, [{ id: "s", ...listed, turn: "t" }, { id: "x", ...listed, name: "Other", lastOutcome: "failed" }]);
@@ -354,8 +368,8 @@ test("session.list gives running turns and failures, and a live DM answer lands 
     const room = new RoomStore("r", () => () => {});
     await room.open();
     assert.deepEqual([room.turns.get("s"), room.failed.has("x")], ["t", true]);
-    const feedWindow = room.window(feed);
-    const dmWindow = room.window(dm);
+    const { view: feedWindow } = room.window(feed);
+    const { view: dmWindow } = room.window(dm);
     await Promise.all([feedWindow.jumpToPresent(), dmWindow.jumpToPresent()]);
     // The first read finds the seq of x's failure among the newest turn.ended events.
     assert.deepEqual(server.requests, ["before 4", "before 9007199254740991", "before 9007199254740991"]);
@@ -526,7 +540,7 @@ test("activity labels follow the running turn and never reach a window", async (
   try {
     const room = new RoomStore("r", () => () => {});
     await room.open();
-    const feedWindow = room.window(feed);
+    const { view: feedWindow } = room.window(feed);
     await feedWindow.jumpToPresent();
     const label = (turn: string, text: string) => event(0, { type: "turn.activity", body: { session: "s", turn, kind: "tool", label: text } });
     assert.equal(room.activity.get("s"), "read spec.md");
@@ -667,7 +681,7 @@ test("a crew of the first workflows is an ordinary session, and their stored eve
   try {
     const store = new RoomStore("r", () => () => {});
     await store.open();
-    const window = store.window({ kind: "feed" });
+    const { view: window } = store.window({ kind: "feed" });
     await new Promise(done => setTimeout(done));
     store.apply(event(6, { type: "session.started", body: { session: "crew2", name: "crew-2", profile: "p", workflow: true } }));
     assert.deepEqual(store.members.map(item => item.session), ["crew", "crew2"]);

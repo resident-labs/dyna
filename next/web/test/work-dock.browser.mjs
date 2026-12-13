@@ -212,8 +212,12 @@ try {
       assert.equal(await page.getByRole("tab", { name: "root shell" }).count(), 1);
       await page.getByRole("button", { name: "Collapse the terminals" }).click();
     }
+    const previousThread = await page.locator("main .thread-frame > .thread").elementHandle();
     await page.locator("main > header a:visible").first().click();
     await action("Jobs, 2 running").waitFor();
+    // A scroll queued before navigation can still reach the detached thread.
+    await previousThread.evaluate(node => node.dispatchEvent(new Event("scroll")));
+    await previousThread.dispose();
     assert.equal(await direct.count(), 0);
     await page.getByRole("tab", { name: "root shell" }).waitFor();
     if (!phone) await page.getByRole("tab", { name: "Build CSS" }).waitFor();
