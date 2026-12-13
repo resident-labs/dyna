@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/contract"
 )
 
@@ -45,13 +46,13 @@ func boot(t *testing.T) *bootFixture {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	b := &bootFixture{
 		boxStart: boxStart{
-			home: t.TempDir(), runDir: t.TempDir(), listener: listener,
+			WorkspaceLayout: box.WorkspaceLayout{Home: t.TempDir(), RunDir: t.TempDir()}, listener: listener,
 			errs: make(chan error, 4), stopComputer: func() error { return nil },
 		},
 		t: t, ctx: ctx, calls: make(chan bootCall), send: make(chan contract.BoxMessageBody, 8), ended: make(chan error, 1),
 	}
-	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(b.home, "gitconfig"))
-	socket := filepath.Join(b.runDir, "engine/engine.sock")
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(b.Home, "gitconfig"))
+	socket := filepath.Join(b.RunDir, "engine/engine.sock")
 	if err := os.MkdirAll(filepath.Dir(socket), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -149,10 +150,10 @@ func (b *bootFixture) disconnect() {
 func TestComputeOnlyBoot(t *testing.T) {
 	root, _, repo, _ := diffTestRepo(t)
 	b := boot(t)
-	if err := os.Symlink(root, filepath.Join(b.home, "work")); err != nil {
+	if err := os.Symlink(root, filepath.Join(b.Home, "work")); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeSetupState(filepath.Join(b.home, "state/setup/repo"), setupDone); err != nil {
+	if err := writeSetupState(filepath.Join(b.Home, "state/setup/repo"), setupDone); err != nil {
 		t.Fatal(err)
 	}
 	var req contract.BoxHelloRequest
@@ -217,7 +218,7 @@ return await agent('do work')`, Profiles: []contract.WorkflowProfile{{Name: "tes
 	}}
 	var scoped contract.ComputeAnswerRequest
 	b.take(contract.MethodComputeAnswer, &scoped) <- contract.ComputeAnswerResponse{}
-	if scoped.Tool == nil || len(scoped.Tool.Content) == 0 || strings.TrimSpace(scoped.Tool.Content[0].Text) != filepath.Join(b.home, "pi/build-lock") {
+	if scoped.Tool == nil || len(scoped.Tool.Content) == 0 || strings.TrimSpace(scoped.Tool.Content[0].Text) != filepath.Join(b.Home, "pi/build-lock") {
 		t.Fatalf("agent bash: %v, tool %+v", scoped.Error, scoped.Tool)
 	}
 	// A session command uses the same checkout, without a shell HTTP endpoint.
@@ -245,7 +246,7 @@ return await agent('do work')`, Profiles: []contract.WorkflowProfile{{Name: "tes
 		t.Fatalf("diff %+v", saved)
 	}
 	for _, name := range []string{"sessions", "models.json", "mcp.json", "workflow-mcp", "workflow-mcp-read"} {
-		if _, err := os.Stat(filepath.Join(b.home, "pi", name)); !os.IsNotExist(err) {
+		if _, err := os.Stat(filepath.Join(b.Home, "pi", name)); !os.IsNotExist(err) {
 			t.Errorf("unexpected native file %s: %v", name, err)
 		}
 	}
@@ -291,7 +292,7 @@ func TestLegacyCrewBoot(t *testing.T) {
 	b.send <- contract.SaveDiff{Name: "crew"}
 	b.take(contract.MethodDiffSaved, nil) <- contract.DiffSavedResponse{}
 	for _, name := range []string{"sessions", "models.json", "mcp.json", "workers"} {
-		if _, err := os.Stat(filepath.Join(b.home, "pi", name)); err != nil {
+		if _, err := os.Stat(filepath.Join(b.Home, "pi", name)); err != nil {
 			t.Errorf("legacy crew %s: %v", name, err)
 		}
 	}

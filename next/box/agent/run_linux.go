@@ -103,12 +103,12 @@ func Run(ctx context.Context) error {
 		return err
 	}
 	defer listener.Close()
-	return boxStart{home: "/box", runDir: "/run/dyna", listener: listener, stopComputer: desktop.Stop, states: states, errs: errs}.serve(ctx, client)
+	return boxStart{WorkspaceLayout: box.WorkspaceLayout{Home: "/box", RunDir: "/run/dyna"}, listener: listener, stopComputer: desktop.Stop, states: states, errs: errs}.serve(ctx, client)
 }
 
 // boxStart holds the box's mounts, loopback listener and desktop service.
 type boxStart struct {
-	home, runDir string
+	box.WorkspaceLayout
 	listener     net.Listener
 	stopComputer func() error
 	states       chan<- struct{}
@@ -139,8 +139,8 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 			return errors.New("a v1 workflow crew requires an in-box harness")
 		}
 	}
-	piDir := filepath.Join(b.home, "pi")
-	work := filepath.Join(b.home, "work")
+	piDir := b.AgentDir()
+	work := b.Work()
 	workdir := work
 	if len(hello.Repos) > 0 {
 		workdir = filepath.Join(workdir, string(hello.Repos[0].Name))
@@ -149,27 +149,24 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 		return err
 	}
 	setup := func(ctx context.Context) error {
-		return setupRepos(ctx, work, filepath.Join(b.home, "state/setup"), hello.Repos, hello.GitName, hello.GitEmail, hello.GitSigningKey, runGit)
+		return setupRepos(ctx, work, filepath.Join(b.Home, "state/setup"), hello.Repos, hello.GitName, hello.GitEmail, hello.GitSigningKey, runGit)
 	}
 	if err := setup(ctx); err != nil && hello.ComputeOnly {
 		return fmt.Errorf("repository setup: %w", err)
 	}
 	steps.Done("repository setup")
-	for _, link := range []struct{ path, target string }{
-		{filepath.Join(piDir, "AGENTS.md"), filepath.Join(b.runDir, "instructions/global/AGENTS.md")},
-		{filepath.Join(work, "AGENTS.md"), filepath.Join(b.runDir, "instructions/room/AGENTS.md")},
-	} {
-		if err := os.MkdirAll(filepath.Dir(link.path), 0700); err != nil {
+	for _, link := range b.InstructionLinks() {
+		if err := os.MkdirAll(filepath.Dir(link.Path), 0700); err != nil {
 			return err
 		}
-		if err := os.Remove(link.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := os.Remove(link.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-		if err := os.Symlink(link.target, link.path); err != nil {
+		if err := os.Symlink(link.Target, link.Path); err != nil {
 			return err
 		}
 	}
-	addedServers, problems, err := roomAddons(hello.Root, b.home, b.runDir).apply(ctx)
+	addedServers, problems, err := roomAddons(hello.Root, b.WorkspaceLayout).apply(ctx)
 	if err != nil {
 		return err
 	}
@@ -200,7 +197,7 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 	}
 	defer builds.listener.Close()
 	tools.AgentShell = func(ctx context.Context, id contract.AgentID) (string, error) {
-		return client.agentShell(ctx, id, filepath.Join(b.runDir, "runs"), shims)
+		return client.agentShell(ctx, id, filepath.Join(b.RunDir, "runs"), shims)
 	}
 	// A workflow agent's post goes to its parent, with each path read from its folder.
 	agentPost := func(ctx context.Context, id contract.AgentID, dir, text string, paths []string) error {
@@ -221,7 +218,7 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 
 	mux := http.NewServeMux()
 	// The checkout's git remote and sccache use these routes in both modes.
-	mux.Handle("/build-cache/", http.StripPrefix("/build-cache", BuildCacheRoute(filepath.Join(b.runDir, "build-cache/cache.sock"))))
+	mux.Handle("/build-cache/", http.StripPrefix("/build-cache", BuildCacheRoute(filepath.Join(b.RunDir, "build-cache/cache.sock"))))
 	server := &http.Server{Handler: mux}
 	defer server.Close()
 	agentConfig := AgentsConfig{Workspace: workspace, Engine: client, Slots: hello.AgentSlots}
@@ -235,12 +232,12 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 	var files func() []string
 	var transcript *Transcript
 	if hello.ComputeOnly {
-		mux.Handle("/git/", gitRoute(filepath.Join(b.runDir, "engine/engine.sock")))
+		mux.Handle("/git/", gitRoute(filepath.Join(b.RunDir, "engine/engine.sock")))
 	} else {
 		if err := ai.ConfigureHTTPDispatcher(int(contract.ModelWireIdleTimeout.Milliseconds())); err != nil {
 			return err
 		}
-		dynaTools, err = dynamcp.New(client.forward, dynamcp.BoxTools(filepath.Join(b.runDir, "agent.sock")), post.Preparer{Room: hello.Room, Dir: workdir, Render: visual.Preview, Upload: func(ctx context.Context, path string) (contract.Attachment, error) {
+		dynaTools, err = dynamcp.New(client.forward, dynamcp.BoxTools(filepath.Join(b.RunDir, "agent.sock")), post.Preparer{Room: hello.Room, Dir: workdir, Render: visual.Preview, Upload: func(ctx context.Context, path string) (contract.Attachment, error) {
 			return post.UploadHTTP(ctx, client.http, "", path)
 		}}, hello.Discord)
 		if err != nil {
@@ -506,7 +503,7 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 						if err := b.stopComputer(); err != nil {
 							log.Printf("closeBox: stop computer: %v", err)
 						}
-						saved := saveDiff(ctx, work, filepath.Join(b.home, "shared/archives"), hello.Session, save.Name, hello.Repos, runGit)
+						saved := saveDiff(ctx, work, b.Archives(), hello.Session, save.Name, hello.Repos, runGit)
 						report = &saved
 					}
 					return client.DiffSaved(ctx, *report)

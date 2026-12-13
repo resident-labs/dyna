@@ -38,18 +38,13 @@ type addonStart struct {
 	Install  func(ctx context.Context, dir, source string) error
 }
 
-func roomAddons(root bool, home, runDir string) addonStart {
-	bundles := []string{runDir + "/instructions/global/" + box.AddonBundle, runDir + "/instructions/room/" + box.AddonBundle}
-	if root {
-		// Only a root session's box has these folders; the engine never puts root-only items in the others.
-		bundles = []string{runDir + "/instructions/global/" + box.AddonBundle, runDir + "/root-addons/global/" + box.AddonBundle, runDir + "/instructions/room/" + box.AddonBundle, runDir + "/root-addons/room/" + box.AddonBundle}
-	}
+func roomAddons(root bool, layout box.WorkspaceLayout) addonStart {
 	return addonStart{
 		Root:     root,
-		Bundles:  bundles,
-		Skills:   filepath.Join(home, "pi/skills"),
-		Settings: filepath.Join(home, "pi/settings.json"),
-		Cache:    filepath.Join(home, "cache/pi-packages"),
+		Bundles:  layout.AddonBundles(root),
+		Skills:   layout.Skills(),
+		Settings: filepath.Join(layout.AgentDir(), "settings.json"),
+		Cache:    layout.PackageCache(),
 		Install:  piInstall,
 	}
 }
