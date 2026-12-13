@@ -173,11 +173,7 @@ func (s *Service) BoxHello(ctx context.Context, caller contract.Principal, req c
 	if problem != nil {
 		return contract.BoxHelloResponse{}, problem
 	}
-	githubAvailable := s.githubTools != nil
-	if s.githubAccounts != nil {
-		githubAvailable = githubAvailable && (account.Login != "" || s.githubAccounts.DefaultToken != "")
-	}
-	_, discordProblem := s.discordClient(ctx, caller)
+	githubAvailable, discordAvailable := s.sessionTools(ctx, session.ID, account)
 	harness := s.profiles.Harness(session.Profile)
 	var agy *contract.BoxAgy
 	if computeOnly {
@@ -189,7 +185,12 @@ func (s *Service) BoxHello(ctx context.Context, caller contract.Principal, req c
 	if err := s.store.NoteBoxHello(ctx, session.Box, req, harness); err != nil {
 		return contract.BoxHelloResponse{}, failure(err)
 	}
-	return contract.BoxHelloResponse{ComputeOnly: computeOnly, Harness: harness, Agy: agy, Discord: discordProblem == nil, Room: session.Room, GitName: gitName, GitEmail: gitEmail, GitSigningKey: signingKey, Session: session.ID, Box: session.Box, Model: model, ModelInstructions: prompt.ModelInstructions(model), TextOnlyModels: s.profiles.TextOnlyModels(), CompactTokens: s.profiles.CompactionTokens(session.Profile), Repos: repos, Transcripts: files, Instructions: prompt.Session(vars), WorkerInstructions: prompt.Core, Root: vars.Role == prompt.Root, Advisor: vars.Advisor, Workflow: workflow, Workflows2: workflows2, AgentSlots: agentSlots(current.Size.MemBytes), GitHub: githubAvailable, Fresh: session.ClearedAt > 0, Handoff: session.Handoff, HandoffGen: handoffGen(session)}, nil
+	return contract.BoxHelloResponse{ComputeOnly: computeOnly, Harness: harness, Agy: agy, Discord: discordAvailable, Room: session.Room, GitName: gitName, GitEmail: gitEmail, GitSigningKey: signingKey, Session: session.ID, Box: session.Box, Model: model, ModelInstructions: prompt.ModelInstructions(model), TextOnlyModels: s.profiles.TextOnlyModels(), CompactTokens: s.profiles.CompactionTokens(session.Profile), Repos: repos, Transcripts: files, Instructions: prompt.Session(vars), WorkerInstructions: prompt.Core, Root: vars.Role == prompt.Root, Advisor: vars.Advisor, Workflow: workflow, Workflows2: workflows2, AgentSlots: agentSlots(current.Size.MemBytes), GitHub: githubAvailable, Fresh: session.ClearedAt > 0, Handoff: session.Handoff, HandoffGen: handoffGen(session)}, nil
+}
+
+func (s *Service) sessionTools(ctx context.Context, session contract.SessionID, account store.GitHubIdentity) (github, discord bool) {
+	_, problem := s.discordClient(ctx, contract.Principal{Kind: contract.PrincipalSession, Session: session})
+	return s.githubTools != nil && (s.githubAccounts == nil || account.Login != "" || s.githubAccounts.DefaultToken != ""), problem == nil
 }
 
 // sessionPrompt describes the session and its compute, independent of where the model runs.

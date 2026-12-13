@@ -87,6 +87,7 @@ CREATE TABLE account_rooms (account TEXT NOT NULL REFERENCES accounts(id) ON DEL
 CREATE TABLE account_prefs (account TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, room TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE, PRIMARY KEY(account, room));
 CREATE TABLE signin_warnings (account TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE);
 
+CREATE TABLE runtime_workers (session TEXT NOT NULL, agent TEXT NOT NULL, generation TEXT NOT NULL, provider TEXT NOT NULL, account TEXT NOT NULL, activation INTEGER NOT NULL, PRIMARY KEY(session, agent, generation));
 CREATE TABLE box_workspaces (box TEXT PRIMARY KEY REFERENCES boxes(id), generation TEXT NOT NULL, conversations INTEGER NOT NULL);
 CREATE TABLE conversation_receipts (session TEXT NOT NULL REFERENCES sessions(id), seq INTEGER NOT NULL, generation TEXT NOT NULL, PRIMARY KEY(session, seq));
 CREATE TABLE agent_grants (agent TEXT PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE, dir TEXT NOT NULL, read_only INTEGER NOT NULL);

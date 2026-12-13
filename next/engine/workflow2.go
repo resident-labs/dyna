@@ -526,6 +526,7 @@ func (s *Service) endWorkflow2(ctx context.Context, run store.Workflow2Run, vers
 	if err != nil || !ended {
 		return ended, err
 	}
+	s.reapWorkers()
 	// The nodes the end stopped.
 	nodes, err := s.store.Workflow2Nodes(ctx, run.ID)
 	if err == nil {
@@ -743,6 +744,7 @@ func (s *Service) Workflow2NodeEnd(ctx context.Context, caller contract.Principa
 	s.publishWorkflow2Node(ctx, run, req.Key)
 	s.publishWorkflow2(ctx, run.ID)
 	if node, err := s.store.Workflow2Node(ctx, run.ID, req.Key); err == nil && node.Agent != "" {
+		s.reapWorkers()
 		if owner, err := s.store.Session(ctx, run.Session); err == nil {
 			s.agentChanged(caller, owner, store.Agent{ID: node.Agent})
 		}
@@ -797,6 +799,9 @@ func (s *Service) Workflow2ItemEnd(ctx context.Context, caller contract.Principa
 	}
 	if err != nil {
 		return response, failure(err)
+	}
+	if len(stopped) > 0 {
+		s.reapWorkers()
 	}
 	for _, key := range stopped {
 		s.sendWorkflow2(run.Session, contract.Workflow2Stop{Run: run.ID, Node: key, By: "its item's end"})

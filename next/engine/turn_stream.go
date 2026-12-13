@@ -5,78 +5,75 @@ import (
 	"errors"
 
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/engine/live"
 )
 
-// A runtimeTarget is the engine's binding for one conversation. An empty target
-// denotes a session still served in its box. A failed lookup is never an empty target.
 type runtimeTarget struct {
-	generation string
-	serve      func(context.Context, <-chan contract.BoxMessage) error
+	generation, workspace string
+	serve                 func(context.Context, <-chan contract.BoxMessage) error
 }
 
-type runtimeLookup func(context.Context, contract.SessionID, contract.TurnID) (runtimeTarget, error)
-
-// turnStream has one writer: the session dispatch loop. Only model traffic comes
-// here. Everything else (including the tool pump) still goes straight to compute.
+// A dispatch loop owns the compute channel, not the session's provider link.
+// A reconnect takes a reference to the same link; an engine shutdown detaches
+// the transport, not the provider's native worker.
 type turnStream struct {
-	session    contract.SessionID
-	lookup     runtimeLookup
-	compute    chan<- contract.BoxMessage
-	generation string
-	in         chan contract.BoxMessage
-	cancel     context.CancelFunc
-	done       chan error
+	handle  *live.Session
+	channel *live.Channel
+	compute chan<- contract.BoxMessage
+	link    *live.RuntimeLink
 }
 
-func (s *turnStream) close() {
-	if s.cancel != nil {
-		s.cancel()
-		<-s.done
-		s.generation, s.in, s.cancel, s.done = "", nil, nil, nil
+func (s *turnStream) generation() string {
+	if s.link == nil {
+		return ""
+	}
+	select {
+	case <-s.link.Done:
+		return ""
+	default:
+		return s.link.Generation
 	}
 }
 
-// bind runs for every start, including replay. Never reselect a running turn's
-// provider on a steer or stop, even if the session now names another profile.
-func (s *turnStream) bind(ctx context.Context, turn contract.TurnID) error {
-	if s.lookup == nil {
+func (s *turnStream) done() <-chan struct{} {
+	if s.link == nil {
 		return nil
 	}
-	target, err := s.lookup(ctx, s.session, turn)
-	if err != nil {
-		return err
+	return s.link.Done
+}
+
+func (s *turnStream) bind(ctx context.Context, target runtimeTarget) error {
+	if !s.handle.Lock() {
+		return context.Canceled
 	}
-	if target.generation == s.generation {
-		return nil
+	defer s.handle.Unlock()
+	if s.handle.Channel() != s.channel {
+		return context.Canceled
 	}
-	s.close()
-	if target.generation == "" {
-		return nil
-	}
-	bound, cancel := context.WithCancel(ctx)
-	in, done := make(chan contract.BoxMessage), make(chan error, 1)
-	s.generation, s.in, s.cancel, s.done = target.generation, in, cancel, done
-	go func() {
-		err := target.serve(bound, in)
-		if err == nil {
-			err = errors.New("conversation stream closed")
+	if target.serve == nil {
+		if s.handle.Runtime() != nil {
+			return errors.New("cannot dispatch a bound runtime turn to compute")
 		}
-		done <- err
-		close(done)
-	}()
+		s.link = nil
+		return nil
+	}
+	if ctx == nil || target.generation == "" || target.workspace == "" {
+		return errors.New("incomplete provider runtime binding")
+	}
+	s.link = s.handle.AttachRuntime(ctx, target.generation, target.workspace, target.serve)
 	return nil
 }
 
 func (s *turnStream) send(ctx context.Context, body contract.BoxMessageBody) error {
 	out := s.compute
-	if s.in != nil {
-		out = s.in
+	if s.link != nil {
+		out = s.link.Messages
 	}
 	select {
 	case out <- contract.BoxMessage{Body: body}:
 		return nil
-	case err := <-s.done:
-		return err
+	case <-s.done():
+		return s.link.Err
 	case <-ctx.Done():
 		return ctx.Err()
 	}

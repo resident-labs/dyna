@@ -83,8 +83,8 @@ type Service struct {
 	reconciler        *lifecycle.Reconciler
 	binary            string
 	startStatus       func(contract.BoxID) *contract.BoxStartStatus
-	runtimeFor        runtimeLookup
 	providerGate      *AccountActions
+	runtime           conversationRuntime
 	profiles          Profiles
 	repos             Repositories
 	compose           *compose.Files
@@ -240,6 +240,7 @@ func (s *Service) SessionClosed(id contract.SessionID) {
 	}
 	s.servedMu.Unlock()
 	s.retireSession(s.live.RetireSession(id), id)
+	s.reapWorkers()
 }
 
 func (s *Service) retireSession(handle *live.Session, id contract.SessionID) {
@@ -249,6 +250,7 @@ func (s *Service) retireSession(handle *live.Session, id contract.SessionID) {
 	defer handle.Unlock()
 	channel := handle.Channel()
 	handle.SetChannel(nil)
+	handle.DetachRuntime()
 	room, stopped := handle.ClearComputer()
 	handle.ClearShell()
 	channel.Close()

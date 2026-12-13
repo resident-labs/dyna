@@ -35,6 +35,7 @@ import (
 	"github.com/resident-labs/dyna/engine/images"
 	"github.com/resident-labs/dyna/engine/lifecycle"
 	"github.com/resident-labs/dyna/engine/model"
+	"github.com/resident-labs/dyna/engine/providerhost"
 	"github.com/resident-labs/dyna/engine/prs"
 	"github.com/resident-labs/dyna/engine/store"
 	"github.com/resident-labs/dyna/engine/websearch"
@@ -327,6 +328,10 @@ func Run(ctx context.Context, cfg Config) error {
 		}))
 	})
 	apiServer.SetLocalModelRoute(drain.Wrap(proxy.Local(st, accounts.LocalPolicy())))
+	supervisor := &providerhost.Supervisor{Layout: layout, Binary: executable}
+	service.SetRuntime(ctx, supervisor, apiServer.Conversation)
+	apiServer.SetConversations(service)
+	apiServer.SetConversationModelRoute(func(c api.Conversation, pin api.Pin) http.Handler { return accounts.ConversationModel(proxy, c, pin) })
 	apiServer.Build = build
 	apiServer.SetGitHubRoomRead(func(room contract.RoomID) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
