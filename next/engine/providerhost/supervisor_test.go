@@ -43,6 +43,7 @@ case "$1" in
   id=$(printf '%s' "$7" | sha256sum | cut -d' ' -f1)
   echo "$id true ${7#*=}" > "$5"
   echo "$5" > "$id"
+  if test -e changed-id; then printf '%064d\n' 1; else echo "$id"; fi
   test ! -e bad-run;;
  rm)
   file=$(cat "$4")
@@ -57,16 +58,32 @@ case "$1" in
    exec "$TEST_BINARY" fixture-link "$7"
   else
    test -f "$2"; test "$5" = probe; test ! -e unready
+   if test -e changed-process; then echo new >process-incarnation; fi
+   if test -e receipt-failure; then touch "$FAKE_RECEIPT_BLOCK"; fi
    if test -e rebooted; then printf replacement-boot-id; else printf fixture-runtime-boot; fi
   fi;;
  *) exit 125;;
 esac
 `
 
+// The local metadata collector emits one opaque fingerprint. The Podman
+// package owns normalization and process inspection; only the supervisor's
+// two observations and the readiness probe between them matter here.
+const captureFixture = `#!/bin/sh
+set -eu
+cd "$FAKE_PODMAN"
+test "$3" = -- && test "${#4}" = 64 && test -f "$4" && test "${#5}" = 64 || exit 1
+test ! -e missing-capture
+if test -e process-incarnation; then printf '%064d\n' 2; else printf '%064d\n' 1; fi
+`
+
 func fixture(t *testing.T) (*Supervisor, private.Activation) {
 	t.Helper()
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "podman"), []byte(podmanFixture), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "perl"), []byte(captureFixture), 0700); err != nil {
 		t.Fatal(err)
 	}
 	binary, err := os.Executable()
