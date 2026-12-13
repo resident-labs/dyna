@@ -55,6 +55,9 @@ func (s *Store) EndTurn(ctx context.Context, session contract.SessionID, output 
 		}
 		deferred := false
 		if output.Outcome == contract.TurnCompleted {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM session_handoffs WHERE session=? AND carrier<>''`, session); err != nil {
+				return err
+			}
 			if _, err := tx.ExecContext(ctx, "UPDATE session_conversations SET recovery='' WHERE session=? AND turn=? AND recovery<>''", session, output.Turn); err != nil {
 				return err
 			}
@@ -133,8 +136,8 @@ func (s *Store) EndTurn(ctx context.Context, session contract.SessionID, output 
 		retry := (output.Outcome == contract.TurnFailed && output.Cause != contract.CauseOutputLimit && output.Cause != contract.CauseWorkflowFailed) || output.Cause == contract.CauseNotStarted
 		if retry {
 			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO conversation_receipts(session,seq,generation)
-                SELECT c.session,d.seq,c.generation FROM session_conversations c JOIN deliveries d ON d.to_kind='session' AND d.to_id=c.session AND d.turn=c.turn
-                WHERE c.session=? AND c.turn=? AND d.state='read'`, session, output.Turn); err != nil {
+                SELECT d.to_id,d.seq,COALESCE(c.generation,'') FROM deliveries d LEFT JOIN session_conversations c ON c.session=d.to_id AND c.turn=d.turn
+                WHERE d.to_kind='session' AND d.to_id=? AND d.turn=? AND d.state='read'`, session, output.Turn); err != nil {
 				return err
 			}
 		} else if _, err := tx.ExecContext(ctx, `DELETE FROM conversation_receipts WHERE session=?1 AND seq IN (SELECT seq FROM deliveries WHERE to_kind='session' AND to_id=?1 AND turn=?2)`, session, output.Turn); err != nil {
@@ -396,9 +399,14 @@ func (s *Store) EndTurn(ctx context.Context, session contract.SessionID, output 
 	return err
 }
 
+// A generation is a turn ID, or empty for legacy. Neither can equal this
+// tombstone, even if the next delivery also goes to a legacy harness.
+const clearedReceipt = "!cleared"
+
 // FeedInput describes a delivery selected for a box channel.
 type FeedInput struct {
 	Consumed bool // an earlier generation already received this input
+	Cleared  bool // routing only; do not seek its earlier context
 	Seq      contract.DeliverySeq
 	Surface  contract.Surface
 	Reply    contract.ReplyChannel
@@ -454,7 +462,7 @@ func (s *Store) dispatch(ctx context.Context, session contract.SessionID, turn c
 	}
 	var hasDeliveries bool
 	err := s.Read().QueryRowContext(ctx, dispatchHasInputs, contract.PrincipalSession, session, replay).Scan(&hasDeliveries)
-	if err != nil || !hasDeliveries {
+	if err != nil || !hasDeliveries && (decision == nil || decision.live == "") {
 		return "", nil, "", err
 	}
 	var active contract.TurnID
@@ -486,6 +494,11 @@ func (s *Store) dispatch(ctx context.Context, session contract.SessionID, turn c
 			}
 			profile = ""
 		}
+		if active == "" && !paused && decision != nil {
+			if err := decision.handoff(ctx, tx, session, profile, turn, started.Time); err != nil || !decision.WaitUntil.IsZero() || !hasDeliveries {
+				return err
+			}
+		}
 		// A profile switch cannot change a running turn, even across a reconnect.
 		// Queue further work for the new model rather than steering the old one.
 		switching := false
@@ -496,7 +509,7 @@ func (s *Store) dispatch(ctx context.Context, session contract.SessionID, turn c
 			}
 			// A pre-conversation box takes no model on a cross-harness replay.
 			if current.Turn == active && (!handoff || current.Generation != "") {
-				decision.current = current
+				decision.Conversation = current
 				switching = handoff
 				if !handoff && current.Generation != "" {
 					target, err := decision.resolve(profile)
@@ -539,6 +552,7 @@ func (s *Store) dispatch(ctx context.Context, session contract.SessionID, turn c
 				v.input.Reply.Home.Session = ""
 				v.input.Reply.Home.Channel = session
 			}
+			v.input.Cleared = v.receipt.String == clearedReceipt
 			if (!paused || (replay && v.turn.Valid && contract.TurnID(v.turn.String) == active)) && (active == "" || v.wake || v.turn.Valid) {
 				if v.input.Surface == contract.SurfaceDiscord && v.wake && !v.turn.Valid {
 					if active != "" || discordTaken {
@@ -650,11 +664,14 @@ func (s *Store) dispatch(ctx context.Context, session contract.SessionID, turn c
 				if err := decision.start(ctx, tx, session, active, profile, clearedAt > 0); err != nil {
 					return err
 				}
-				model = decision.current.Model.ID
+				model = decision.Conversation.Model.ID
 			}
 			var ids []contract.EventID
 			for _, v := range items {
-				ids = append(ids, v.event)
+				// Do not index a cleared input in the new turn's transcript.
+				if !v.input.Cleared {
+					ids = append(ids, v.event)
+				}
 			}
 			started.Body = contract.TurnStarted{Session: session, Turn: active, Inputs: ids}
 			seq, err := s.AppendEvent(tx, started)
@@ -664,6 +681,11 @@ func (s *Store) dispatch(ctx context.Context, session contract.SessionID, turn c
 			_, err = tx.ExecContext(ctx, "INSERT INTO turns(id,session,started_at,started_seq,outcome,model,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,cleared_at,harness,dispatched_model) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", active, session, started.Time.UnixMilli(), seq, "", "", 0, 0, 0, 0, clearedAt, harness, model)
 			if err != nil {
 				return err
+			}
+			if decision != nil && decision.Conversation.Generation != "" {
+				if _, err := tx.ExecContext(ctx, "INSERT INTO turn_conversations(turn,generation,workspace) VALUES(?,?,?)", active, decision.Conversation.Generation, decision.Conversation.Workspace); err != nil {
+					return err
+				}
 			}
 		}
 		for _, v := range items {
@@ -686,7 +708,7 @@ func (s *Store) dispatch(ctx context.Context, session contract.SessionID, turn c
 				q := contract.TurnQueue(v.queue.String)
 				v.input.Queue = &q
 			}
-			if decision != nil && decision.current.Generation != "" && v.receipt.Valid && v.receipt.String != decision.current.Generation {
+			if v.input.Cleared || decision != nil && v.receipt.Valid && v.receipt.String != decision.Conversation.Generation {
 				v.input.Consumed = true
 			}
 			inputs = append(inputs, v.input)

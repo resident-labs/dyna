@@ -808,6 +808,8 @@ type EventsListResponse struct {
 // WaitForChannel keeps startup visible until the agent has initialized its harness.
 // Older agents omit it and retain the ready-on-hello handshake.
 type BoxHelloRequest struct {
+	// ComputeOnly means this agent can start the workspace without a model or native state.
+	ComputeOnly bool `json:"computeOnly,omitempty"`
 	// Workspace identifies one running compute process. Its job handles and in-flight tools do not survive a restart.
 	Workspace string `json:"workspace,omitempty"`
 	// Conversations means the agent binds a generation before checking the input ledger.
@@ -922,6 +924,8 @@ type TextOnlyModel struct {
 }
 
 type BoxHelloResponse struct {
+	// ComputeOnly requires the agent to start no harness and restore no native conversation.
+	ComputeOnly   bool   `json:"computeOnly,omitempty"`
 	Discord       bool   `json:"discord,omitempty"` // this room has a connection
 	Room          RoomID `json:"room"`
 	Root          bool   `json:"root,omitempty"`    // the session has no parent, so add-ons marked root-only reach its box

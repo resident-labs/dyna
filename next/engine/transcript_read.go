@@ -94,7 +94,7 @@ func (s *Service) TranscriptRead(ctx context.Context, caller contract.Principal,
 		deliveries = map[contract.DeliverySeq]contract.TurnID{0: turn}
 		work = []contract.SessionWorkTurn{{Started: contract.Event{Time: agent.Started, Body: contract.TurnStarted{Turn: turn}}}}
 	} else {
-		work, err = s.store.TranscriptTurnMetadata(ctx, req.Session, req.Before, exact, limit+1)
+		work, err = s.store.TranscriptTurnMetadata(ctx, req.Session, req.Before, exact, limit+1, caller.Kind != contract.PrincipalOwner)
 	}
 	if errors.Is(err, store.ErrInvalidWorkCursor) {
 		return response, invalid("invalid turn cursor")

@@ -200,6 +200,12 @@ func (s *Store) CloseSession(ctx context.Context, id contract.SessionID, event c
 		if _, err := tx.ExecContext(ctx, "DELETE FROM agent_conversations WHERE session=?", id); err != nil {
 			return err
 		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM session_handoffs WHERE session=?", id); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM session_conversations WHERE session=?", id); err != nil {
+			return err
+		}
 		// A closed session answers nobody, and the session that closed it is told of the close.
 		if _, err := tx.ExecContext(ctx, "DELETE FROM replies_owed WHERE session=?", id); err != nil {
 			return err
@@ -296,12 +302,28 @@ func (s *Store) ClearSession(ctx context.Context, session contract.SessionID, ev
 		if running {
 			return ErrTurnRunning
 		}
-		// A failed turn returned its receipts to pending for retry. A clear
-		// retires them rather than reintroducing those inputs in the new ledger.
-		if _, err := tx.ExecContext(ctx, `UPDATE deliveries SET state='read' WHERE to_kind='session' AND to_id=?1 AND state='pending' AND seq IN (SELECT seq FROM conversation_receipts WHERE session=?1)`, session); err != nil {
+		// A future turn must not send its answer to an old Discord destination.
+		// Retire previously taken messages, not new ones still waiting for a turn.
+		if _, err := tx.ExecContext(ctx, `UPDATE deliveries SET state='read'
+ WHERE to_kind='session' AND to_id=? AND state='pending' AND surface='discord' AND (taken_at<>0 OR wake=0)`, session); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM conversation_receipts WHERE session=?`, session); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM conversation_receipts WHERE session=?1 AND EXISTS
+ (SELECT 1 FROM deliveries WHERE to_kind='session' AND to_id=?1 AND seq=conversation_receipts.seq AND surface='discord')`, session); err != nil {
+			return err
+		}
+		// A completed, silent turn waiting on a job can also owe a Discord reply.
+		if _, err := tx.ExecContext(ctx, `UPDATE replies_owed SET replies=(
+ SELECT json_group_array(json(value)) FROM json_each(CAST(replies AS TEXT)) WHERE json_extract(value,'$.home.kind') IS NOT 'discord')
+ WHERE session=?1; DELETE FROM replies_owed WHERE session=?1 AND replies='[]'`, session); err != nil {
+			return err
+		}
+		// A failed attempt can still owe a reply. Keep the delivery and its
+		// routing intact, but never deliver its acknowledged contents again.
+		if _, err := tx.ExecContext(ctx, `UPDATE conversation_receipts SET generation=? WHERE session=?`, clearedReceipt, session); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM session_handoffs WHERE session=?", session); err != nil {
 			return err
 		}
 		// A clear also retires the advisor that saw the parent's earlier inputs.
@@ -315,6 +337,7 @@ func (s *Store) ClearSession(ctx context.Context, session contract.SessionID, ev
 			return err
 		}
 		_, err = s.AppendEvent(tx, event)
+		s.wakePending = append(s.wakePending, session)
 		return err
 	})
 }

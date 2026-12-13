@@ -411,11 +411,36 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 				reason, cause = streamEventFailed, err
 				return
 			}
-			turn, deliveries, conversation, err := s.dispatchConversation(ctx, session.ID, contract.TurnID(turnID), started, replay, update != "")
+			dispatch, err := s.dispatchConversation(ctx, session.ID, contract.TurnID(turnID), started, replay, update != "", turns.generation)
 			if err != nil {
 				reason, cause = streamDispatchFailed, err
 				return
 			}
+			if !dispatch.WaitUntil.IsZero() {
+				wait, cancel := context.WithDeadline(ctx, dispatch.WaitUntil)
+				if dispatch.Ask != nil {
+					// Never retry this request, even if the stream disappears mid-send.
+					if err := turns.send(wait, *dispatch.Ask); err != nil && wait.Err() == nil {
+						cancel()
+						reason, cause = streamDispatchFailed, err
+						return
+					}
+				}
+				select {
+				case <-channel.WakeSignal():
+				case err := <-turns.done:
+					cancel()
+					reason, cause = streamDispatchFailed, err
+					return
+				case <-wait.Done():
+				}
+				cancel()
+				if ctx.Err() != nil {
+					return
+				}
+				continue
+			}
+			turn, deliveries, conversation := dispatch.Turn, dispatch.Inputs, dispatch.Conversation
 			replay = false
 			turnTime := started.Time
 			if turn != "" {
@@ -429,7 +454,11 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 			var steer []contract.TurnSteer
 			for _, delivery := range deliveries {
 				if delivery.Consumed {
-					start = append(start, contract.TurnInput{Delivery: delivery.Seq, Surface: delivery.Surface, Reply: delivery.Reply, Text: "[Dyna] The earlier conversation received this input. Check its result before continuing unfinished work."})
+					text := "[Dyna] The earlier conversation received this input. Check its result before continuing unfinished work."
+					if delivery.Cleared {
+						text = "[Dyna] Reply target retained after clear. No task attached."
+					}
+					start = append(start, contract.TurnInput{Delivery: delivery.Seq, Surface: delivery.Surface, Reply: delivery.Reply, Text: text})
 					continue
 				}
 				event, err := s.store.Event(ctx, int64(delivery.Seq))
