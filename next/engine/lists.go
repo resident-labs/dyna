@@ -124,7 +124,7 @@ func (s *Service) providerWaits(ctx context.Context, room contract.RoomID, sessi
 	if err != nil {
 		return err
 	}
-	entries, _, release := s.readProfiles()
+	view, _, release := s.readProfiles()
 	defer release()
 	for i := range sessions {
 		session := &sessions[i]
@@ -132,11 +132,11 @@ func (s *Service) providerWaits(ctx context.Context, room contract.RoomID, sessi
 		if !ok || session.Turn != "" || session.BoxState == contract.BoxFailed || session.BoxState == contract.BoxLost || session.Waiting != nil && session.Waiting.Kind == contract.WaitOwner {
 			continue
 		}
-		target, err := s.profileTarget(entries, session.Profile)
+		profile, err := view(session.Profile)
 		if err != nil {
 			continue
 		}
-		admission, err := a.admission(ctx, read, snapshot, room, wait.Pin, target)
+		admission, err := a.admission(ctx, read, snapshot, room, wait.Pin, profile.admitTarget)
 		var reason string
 		switch {
 		case errors.Is(err, errCatalogLoading):

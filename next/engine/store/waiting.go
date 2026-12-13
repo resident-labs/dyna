@@ -96,6 +96,7 @@ type ProviderWait struct {
 
 // ProviderWaits reads only sessions with work due or held for a model retry.
 // A dormant delivery alone does not mean the provider is holding anything.
+// The repeated state predicate matches the deliveries_open partial index.
 func (s *Store) ProviderWaits(ctx context.Context, room contract.RoomID) (map[contract.SessionID]ProviderWait, error) {
 	rows, err := s.read.QueryContext(ctx, `SELECT s.id,coalesce(p.account,''),b.harness='' AND coalesce(w.conversations,0)
  FROM sessions s JOIN boxes b ON b.session=s.id LEFT JOIN box_workspaces w ON w.box=b.id LEFT JOIN session_accounts p ON p.session=s.id

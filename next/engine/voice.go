@@ -58,14 +58,11 @@ func (s *Service) Voice(ctx context.Context, room contract.RoomID) (func(*websoc
 		defer cancel()
 		// The call counts among its accounts' running requests for as long as it lasts: a switch of one of their providers
 		// waits for it, then ends it.
-		if s.voiceFlight != nil {
-			flight, done, err := s.voiceFlight(ctx, ids)
-			if err != nil {
-				return err
-			}
-			defer done()
-			ctx = flight
+		ctx, done, err := s.providerGate.countIDs(ctx, ids)
+		if err != nil {
+			return err
 		}
+		defer done()
 		// Subscribe before taking the cursor so commits cannot fall between replay and live notification.
 		changes, unsubscribe := s.store.Subscribe()
 

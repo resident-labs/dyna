@@ -144,7 +144,7 @@ func TestOpenCallerPlans(t *testing.T) {
 		}
 		return "", false
 	}
-	for _, name := range []string{"checkins.go", "dormancy.go", "model_retry.go", "input_batch.go"} {
+	for _, name := range []string{"checkins.go", "dormancy.go", "model_retry.go", "input_batch.go", "waiting.go"} {
 		file, err := parser.ParseFile(token.NewFileSet(), name, nil, 0)
 		if err != nil {
 			t.Fatal(err)

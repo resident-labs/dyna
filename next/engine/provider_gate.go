@@ -41,7 +41,7 @@ const modelsTTL = 15 * time.Second
 
 // errCatalogLoading refuses an admission while the credentials' models were never read since the engine started; the read
 // runs in the background and wakes the sessions that wait with work when it ends.
-var errCatalogLoading = errors.New("the accounts' models are being read")
+var errCatalogLoading = errors.New("the account list is loading; wait a moment and retry")
 
 // catalog is the accounts, read from the store, and the providers that serve each model. Models older than modelsTTL, or a
 // credential they lack, are read again from the proxy first.
@@ -101,9 +101,6 @@ func (a *AccountActions) modelsStale(bindings []private.AccountBinding) bool {
 }
 
 func (a *AccountActions) loadModels(ctx context.Context) error {
-	if a.credentials == nil {
-		return errors.New("the model proxy is not available")
-	}
 	credentials, err := a.credentials(ctx)
 	if err != nil {
 		return err

@@ -115,6 +115,12 @@ func writeFile(t *testing.T, path, text string) {
 	}
 }
 
+func (r *useRig) restartAccounts() *AccountActions {
+	service := New(r.st, nil, nil, time.Now)
+	service.SetLayout(r.layout)
+	return service.ConfigureAccounts(r.actions.connections, r.actions.quotas)
+}
+
 func (r *useRig) use(name string) (contract.AgyUseResponse, *contract.Error) {
 	return r.actions.AgyUse(r.ctx, owner, contract.AgyUseRequest{Account: name})
 }
@@ -298,7 +304,7 @@ func TestAHeldSwitchSurvivesAnEngineRestart(t *testing.T) {
 	r := newUseRig(t)
 	r.hosts.failOn["node"] = errors.New("x")
 	r.use("New")
-	again := NewAccountActions(r.actions.service, r.actions.connections, r.actions.quotas)
+	again := r.restartAccounts()
 	again.SetAgyHosts(r.hosts)
 	if _, problem := again.AgyUse(r.ctx, owner, contract.AgyUseRequest{Account: "Old"}); problem == nil || !strings.Contains(problem.Message, "finish the switch to New first") {
 		t.Fatalf("after a restart: %v", problem)
@@ -329,7 +335,7 @@ func TestUsePreflightStickNamesTheHost(t *testing.T) {
 	r.hosts.failOn = map[contract.HostName]error{}
 	r.hosts.names = []contract.HostName{AgySource, "node", "third"}
 	r.hosts.down["third"] = errors.New("ssh timed out")
-	again := NewAccountActions(r.actions.service, r.actions.connections, r.actions.quotas) // an engine restart
+	again := r.restartAccounts() // an engine restart
 	again.SetAgyHosts(r.hosts)
 	again.SetAgyLogin(r.logins)
 	if _, problem := again.AgyUse(r.ctx, owner, contract.AgyUseRequest{Account: "New"}); problem == nil || !strings.Contains(problem.Message, "third") {
