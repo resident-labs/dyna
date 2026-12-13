@@ -2,7 +2,10 @@ package sandboxmcp
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
+	"image"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -147,6 +150,27 @@ func TestFileToolsWriteReadEdit(t *testing.T) {
 	}
 	if string(got) != "line one\nline TWO\nline three\n" {
 		t.Fatalf("file content = %q", got)
+	}
+}
+
+func TestReadImageSendsPixelsOnce(t *testing.T) {
+	dir, _, srv := newTestServer(t)
+	var data bytes.Buffer
+	if err := png.Encode(&data, image.NewRGBA(image.Rect(0, 0, 2, 2))); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "sample.png"), data.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out := callTool(t, srv, "read", map[string]any{"path": "sample.png"})
+	encoded := base64.StdEncoding.EncodeToString(data.Bytes())
+	want := Content{Type: "image", MimeType: "image/png", Data: encoded}
+	if out.IsError || len(out.Content) != 2 || out.Content[1] != want ||
+		out.Content[0].Type != "text" || !strings.Contains(out.Content[0].Text, "image/png") {
+		t.Fatalf("unexpected image read: %+v", out)
+	}
+	if bytes.Contains(out.StructuredContent, []byte(encoded)) {
+		t.Fatal("structuredContent repeats the native image data")
 	}
 }
 

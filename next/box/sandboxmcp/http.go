@@ -107,6 +107,10 @@ func (s *Server) call(ctx context.Context, name string, args json.RawMessage) Re
 		for _, block := range res.Content {
 			switch c := block.(type) {
 			case ai.ImageContent:
+				if name == "read" {
+					// PiG's structured image for codemode repeats the native image and text note in full.
+					res.StructuredContent = nil
+				}
 				parts = append(parts, Content{Type: "image", Data: c.Data, MimeType: c.MimeType})
 			case ai.TextContent:
 				text := c.Text
