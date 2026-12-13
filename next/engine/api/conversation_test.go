@@ -449,3 +449,18 @@ func TestConversationChannelHasOneReader(t *testing.T) {
 		t.Fatalf("stale reader: %d %+v", stale.StatusCode, problem)
 	}
 }
+
+func TestConversationOfAnAgentIsServedNothingYet(t *testing.T) {
+	a, _, engine := conversationAPI(t)
+	agent := testConversation
+	agent.Agent = "advisor"
+	h := a.Conversation(agent, make(chan contract.BoxMessage))
+	for _, tc := range []struct{ method, path string }{{"GET", contract.RuntimeHelloPath}, {"GET", "/v1/box/channel"}, {"POST", "/v1/turn.activity"}, {"POST", "/model/v1/messages"}, {"POST", "/github/"}, {"POST", "/v1/tool.call"}} {
+		if w := send(h, tc.method, tc.path, map[string]string{contract.TurnHeader: "turn-1"}, `{}`); w.Code != http.StatusForbidden {
+			t.Fatalf("%s %s: %d %s", tc.method, tc.path, w.Code, w.Body)
+		}
+	}
+	if len(engine.pins) != 0 {
+		t.Fatalf("an agent's requests were checked as the session's: %v", engine.pins)
+	}
+}

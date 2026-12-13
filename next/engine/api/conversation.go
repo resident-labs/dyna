@@ -26,6 +26,9 @@ type Conversation struct {
 	Generation string // the engine's conversation generation, never a provider's native session ID
 	Workspace  string // the compute process the conversation's tool calls go to
 	Activation private.Activation
+	// Agent is an in-box agent's opaque key, such as the advisor's, or empty for the session's own conversation. An agent's
+	// conversation is served nothing yet: its routes and checks are its own, not the session's.
+	Agent string
 }
 
 // Pin is what one runtime request acts for. A zero Pin is the conversation alone.
@@ -67,6 +70,10 @@ var conversationComputePaths = []string{"/v1/tool.call", "/v1/tool.step_aside", 
 // is not found. The engine opens one for each stream it serves.
 func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage) http.Handler {
 	mux := http.NewServeMux()
+	if c.Agent != "" {
+		mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { writeError(w, forbidden()) })
+		return mux
+	}
 	if c.Session == "" || c.Room == "" || c.Workspace == "" || c.Activation.Provider == "" || c.Activation.Generation <= 0 || c.Generation == "" || c.Generation == "." || c.Generation == ".." || strings.ContainsAny(c.Generation, `/\`) || a.conversations == nil {
 		mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 			writeError(w, &contract.Error{Code: contract.ErrUnavailable, Message: "this conversation's binding is incomplete"})
