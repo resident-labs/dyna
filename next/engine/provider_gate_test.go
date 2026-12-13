@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -476,3 +478,39 @@ func TestOtherProvidersAndTheLocalRoute(t *testing.T) {
 }
 
 func second[T any](_ T, refusal *model.RouteError) *model.RouteError { return refusal }
+
+// A web search's request counts among its provider's running requests: a switch waits for it and ends it, and a switching
+// provider refuses a new one.
+func TestCountedClientsJoinTheDrain(t *testing.T) {
+	r := newGateRig(t, gateProfiles)
+	if _, problem := r.activate("a"); problem != nil {
+		t.Fatal(problem)
+	}
+	started := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		close(started)
+		<-req.Context().Done()
+	}))
+	defer upstream.Close()
+	clients := r.actions.CountedClients(func([]string) *http.Client { return &http.Client{Transport: http.DefaultTransport} })
+	failed := make(chan error, 1)
+	go func() {
+		_, err := clients([]string{"pa"}).Get(upstream.URL)
+		failed <- err
+	}()
+	<-started
+	done := make(chan *contract.Error)
+	go func() {
+		_, problem := r.activate("b")
+		done <- problem
+	}()
+	if err := <-failed; err == nil {
+		t.Fatal("the switch did not end the running search")
+	}
+	if problem := <-done; problem != nil {
+		t.Fatal(problem)
+	}
+	if !slices.Equal(r.runtimes.calls, []string{"start a", "stop a", "start b"}) {
+		t.Fatalf("runtime order: %v", r.runtimes.calls)
+	}
+}
