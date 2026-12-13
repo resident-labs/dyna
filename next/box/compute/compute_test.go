@@ -9,13 +9,17 @@ import (
 	"image"
 	"image/png"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/MichaelKinsy/PiG/coding/extension"
 
 	"github.com/resident-labs/dyna/box/shell"
 	"github.com/resident-labs/dyna/contract"
@@ -138,7 +142,7 @@ func TestReadKeepsImageBytesAndTakesTheModelsLimit(t *testing.T) {
 
 // Read is capped as a PiG session caps it, and says so in its description, for every harness.
 func TestReadIsCappedAsTheSessionsRead(t *testing.T) {
-	if got := Tools(false)[0].Description; !strings.Contains(got, "1000 lines or 25.0KB") {
+	if got := Tools(false, nil)[0].Description; !strings.Contains(got, "1000 lines or 25.0KB") {
 		t.Fatalf("read description %q", got)
 	}
 	e := newExecutor(t, shell.Config{})
@@ -322,4 +326,53 @@ func TestACallCancelledBeforeItBeginsDoesNothing(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "late.txt")); !os.IsNotExist(err) {
 		t.Fatalf("a cancelled write landed: %v", err)
 	}
+}
+
+// A scope's Tools are all its user may call: an agent's read-only grant finds and reads, and changes nothing.
+func TestAScopeCallsOnlyTheToolsItGrants(t *testing.T) {
+	e := newExecutor(t, shell.Config{})
+	dir := t.TempDir()
+	// A checkout, as an agent's folder is: the box's fd is too old for PiG's find outside one.
+	if out, err := exec.Command("git", "init", "-q", dir).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "src"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "src", "main.go"), []byte("package main\n// needle\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	reader := e.Bind(contract.ToolScope{Dir: dir, Worker: true, Tools: contract.AgentReadOnlyTools})
+	for tool, args := range map[string]map[string]string{"grep": {"pattern": "needle"}, "find": {"pattern": "*.go"}, "ls": {"path": "src"}, "read": {"path": "src/main.go"}} {
+		if result := call(t, reader, "turn_a", tool, args); result.Error != "" || result.IsError || !strings.Contains(text(result), "main.go") && !strings.Contains(text(result), "needle") {
+			t.Fatalf("%s: %+v", tool, result)
+		}
+	}
+	for tool, args := range map[string]map[string]string{"write": {"path": "new.txt", "content": "x"}, "edit": {"path": "src/main.go"}, "bash": {"command": "touch new.txt"}, "job": {"action": "list"}} {
+		if result := call(t, reader, "turn_a", tool, args); !strings.HasPrefix(result.Error, "Unknown tool. Valid tools: read, grep, find, ls") {
+			t.Fatalf("%s ran for a read-only scope: %+v", tool, result)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "new.txt")); !os.IsNotExist(err) {
+		t.Fatalf("a read-only scope wrote: %v", err)
+	}
+	// A session's scope names no tools and calls its own five, and grep is not one.
+	session := e.Bind(contract.ToolScope{Dir: dir})
+	if result := call(t, session, "turn_a", "grep", map[string]string{"pattern": "needle"}); !strings.HasPrefix(result.Error, "Unknown tool. Valid tools: read, write, edit, bash, job") {
+		t.Fatalf("grep for a session: %+v", result)
+	}
+	if names := toolNames(Tools(true, contract.AgentReadOnlyTools)); !slices.Equal(names, contract.AgentReadOnlyTools) {
+		t.Fatalf("declared %v", names)
+	}
+	if names := toolNames(Tools(false, nil)); !slices.Equal(names, []string{"read", "write", "edit", "bash", "job"}) {
+		t.Fatalf("declared %v", names)
+	}
+}
+
+func toolNames(definitions []extension.ToolDefinition) []string {
+	var names []string
+	for _, definition := range definitions {
+		names = append(names, definition.Name)
+	}
+	return names
 }

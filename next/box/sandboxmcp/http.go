@@ -1,5 +1,5 @@
-// Package sandboxmcp serves the box's workspace tools (read, write, edit, bash, job) over streamable HTTP MCP for agy
-// sessions, running each call through the box's tool executor as PiG's do.
+// Package sandboxmcp serves the box's workspace tools over streamable HTTP MCP for agy sessions, running each call through
+// the box's tool executor as PiG's do.
 package sandboxmcp
 
 import (
@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 
@@ -34,17 +35,21 @@ type Server struct {
 	tools     compute.Dispatcher
 	turn      func() contract.TurnID
 	list      []Tool
+	names     string // the declared tools' names, comma-separated
 	transport mcphttp.Transport
 	agy       atomic.Pointer[agy.Harness]
 }
 
-// New returns the server whose calls tools runs in the turn the session runs now.
-func New(tools compute.Dispatcher, turn func() contract.TurnID) *Server {
+// New returns the server of the workspace tools names grants, nil for a session's own, whose calls tools runs in the turn
+// the session runs now.
+func New(tools compute.Dispatcher, turn func() contract.TurnID, names []string) *Server {
 	var list []Tool
-	for _, definition := range compute.Tools(false) {
+	var named []string
+	for _, definition := range compute.Tools(false, names) {
 		list = append(list, Tool{Name: definition.Name, Description: definition.Description, InputSchema: definition.Parameters})
+		named = append(named, definition.Name)
 	}
-	return &Server{tools: tools, turn: turn, list: list}
+	return &Server{tools: tools, turn: turn, list: list, names: strings.Join(named, ", ")}
 }
 
 // BindAgy enables native image delivery once agy has opened. The HTTP server
@@ -121,7 +126,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.transport.Serve(w, r, mcphttp.Endpoint{
 		Name:         "sandbox",
 		Version:      "1",
-		Instructions: "Box-local file and shell tools: read, write, edit, bash, job.",
+		Instructions: "Box-local file and shell tools: " + s.names + ".",
 		Tools:        s.list,
 		ParseCall: func(params json.RawMessage) (func(context.Context) Result, bool) {
 			var p struct {
@@ -130,6 +135,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			if err := json.Unmarshal(params, &p); err != nil || p.Name == "" {
 				return nil, false
+			}
+			// A tool the server does not declare never reaches the executor, which refuses it too.
+			if !slices.ContainsFunc(s.list, func(t Tool) bool { return t.Name == p.Name }) {
+				return func(context.Context) Result { return errResult("Unknown tool. Valid tools: " + s.names) }, true
 			}
 			return func(ctx context.Context) Result {
 				return s.call(ctx, p.Name, p.Arguments, sendImage)

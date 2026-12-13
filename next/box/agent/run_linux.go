@@ -209,10 +209,25 @@ func Run(ctx context.Context) error {
 	// Every harness runs read, write, edit, bash and job through the executor. The session's calls belong to the runner's turn.
 	tools := compute.New(jobs)
 	// A harness that runs elsewhere reaches the same executor through the engine, in this box's workspace only.
-	computeCalls := &compute.Server{Executor: tools, Workspace: workspace, Dir: workdir, AgentDir: piDir, Attach: client.Attach, Answer: client.ComputeAnswer, MCP: roomMCP}
+	// A workflow agent's post goes to its parent, with each path read from its folder.
+	agentPost := func(ctx context.Context, id contract.AgentID, dir, text string, paths []string) error {
+		req := contract.AgentPostRequest{ID: id, Text: text}
+		for _, path := range paths {
+			if !filepath.IsAbs(path) {
+				path = filepath.Join(dir, path)
+			}
+			attachment, err := post.UploadHTTP(ctx, client.http, "", path)
+			if err != nil {
+				return err
+			}
+			req.Attachments = append(req.Attachments, attachment)
+		}
+		return client.AgentPost(ctx, req)
+	}
+	computeCalls := &compute.Server{Executor: tools, Workspace: workspace, Dir: workdir, AgentDir: piDir, Attach: client.Attach, Post: agentPost, Answer: client.ComputeAnswer, MCP: roomMCP}
 	runner := &Runner{}
 	turn := runner.Turn
-	sandboxTools := sandboxmcp.New(tools.Bind(contract.ToolScope{Dir: workdir}), turn)
+	sandboxTools := sandboxmcp.New(tools.Bind(contract.ToolScope{Dir: workdir}), turn, nil)
 	mux.Handle(agySandboxPath, sandboxTools)
 	err = pig.WriteAgentMCPConfig(mcpPath, dynaTools.Description(), !hello.Root && hello.Workflow == nil, addedServers)
 	if err != nil {
@@ -325,18 +340,7 @@ func Run(ctx context.Context) error {
 				}
 				box := agentBox{Shell: shell, AgentDir: piDir, Workdir: workdir, Core: hello.WorkerInstructions, Notice: func(text string) { go notice(text) }, MCP: workflowMCP, ReadMCP: workflowReadMCP}
 				box.Post = func(ctx context.Context, id contract.AgentID, text string, paths []string) error {
-					req := contract.AgentPostRequest{ID: id, Text: text}
-					for _, path := range paths {
-						if !filepath.IsAbs(path) {
-							path = filepath.Join(cmp.Or(turn.Dir, workdir), path)
-						}
-						attachment, err := post.UploadHTTP(ctx, client.http, "", path)
-						if err != nil {
-							return err
-						}
-						req.Attachments = append(req.Attachments, attachment)
-					}
-					return client.AgentPost(ctx, req)
+					return agentPost(ctx, id, cmp.Or(turn.Dir, workdir), text, paths)
 				}
 				return openAgent(ctx, box, models, turn, dir, toolCall)
 			},

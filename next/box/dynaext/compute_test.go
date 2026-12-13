@@ -10,17 +10,22 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/MichaelKinsy/PiG/coding/extension"
 
 	"github.com/resident-labs/dyna/box/compute"
 	"github.com/resident-labs/dyna/box/mcphttp"
 	"github.com/resident-labs/dyna/box/sandboxmcp"
+	"github.com/resident-labs/dyna/box/shell"
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/harness/pig"
 	"github.com/resident-labs/dyna/harness/pig/pigtest"
 )
 
@@ -81,7 +86,7 @@ func TestPiGAndMCPReadTheSame(t *testing.T) {
 		t.Fatal(err)
 	}
 	b.turn(t, "read")
-	server := sandboxmcp.New(b.tools.Dispatcher, func() contract.TurnID { return "turn_1" })
+	server := sandboxmcp.New(b.tools.Dispatcher, func() contract.TurnID { return "turn_1" }, nil)
 	for _, c := range b.tools.recorded() {
 		got := callMCP(t, server, c.req.Tool, c.req.Args)
 		var want []mcphttp.Content
@@ -169,4 +174,62 @@ type dispatcherFunc func(context.Context, contract.ToolRequest) contract.ToolRes
 
 func (f dispatcherFunc) Call(ctx context.Context, req contract.ToolRequest) contract.ToolResult {
 	return f(ctx, req)
+}
+
+// An agent's bare session declares the workspace tools its grant names, runs them through its dispatcher, and has no dyna
+// tools, codemode or post.
+func TestAnAgentsWorkspaceExtensionDeclaresItsGrant(t *testing.T) {
+	model := pigtest.NewModel(
+		[]pigtest.Block{{Tool: "grep", Input: `{"pattern":"needle"}`}},
+		[]pigtest.Block{{Tool: "read", Input: `{"path":"notes.txt"}`}},
+		[]pigtest.Block{{Text: "found"}})
+	dir := t.TempDir()
+	if out, err := exec.Command("git", "init", "-q", dir).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("a needle\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	jobs := shell.New(shell.Config{After: time.After})
+	t.Cleanup(jobs.Close)
+	tools := &recorder{Dispatcher: compute.New(jobs).Bind(contract.ToolScope{Dir: dir, Worker: true, Tools: contract.AgentReadOnlyTools})}
+	agentDir := pigtest.AgentDir(t, model, `{}`)
+	harness, err := pig.Open(context.Background(), pig.Config{
+		Dir: dir, AgentDir: agentDir, SessionDir: filepath.Join(agentDir, "sessions"), Bare: true, Tools: contract.AgentReadOnlyTools,
+		Model:      contract.ModelChoice{Provider: contract.ModelProviderAnthropic, ID: "test-model", Thinking: contract.ThinkingLow},
+		Extensions: []extension.InlineExtension{Workspace(Config{Tools: tools, Turn: func() contract.TurnID { return "agent_1" }, Worker: true, ToolNames: contract.AgentReadOnlyTools})},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = harness.Close() })
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if _, err := harness.Start(ctx, "agent_1", []contract.TurnInput{{Delivery: 1, Text: "find the needle"}}, func() {}); err != nil {
+		t.Fatal(err)
+	}
+	var called []string
+	for _, c := range tools.recorded() {
+		called = append(called, c.req.Tool)
+		if c.req.Turn != "agent_1" || c.result.Error != "" || c.result.IsError {
+			t.Fatalf("call %+v", c)
+		}
+	}
+	if !reflect.DeepEqual(called, []string{"grep", "read"}) {
+		t.Fatalf("calls %v", called)
+	}
+	var declared []string
+	for _, raw := range model.Requests()[0].Tools {
+		var tool struct {
+			Name string `json:"name"`
+		}
+		if err := json.Unmarshal(raw, &tool); err != nil {
+			t.Fatal(err)
+		}
+		declared = append(declared, tool.Name)
+	}
+	slices.Sort(declared)
+	if want := slices.Sorted(slices.Values(contract.AgentReadOnlyTools)); !slices.Equal(declared, want) {
+		t.Fatalf("declared %v, want %v", declared, want)
+	}
 }
