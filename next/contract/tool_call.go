@@ -31,8 +31,10 @@ type ImageResize struct {
 
 // ToolScope is where a call runs in its box, set from the conversation's binding.
 type ToolScope struct {
-	Dir    string `json:"dir"`              // where a relative path or cwd starts: the session's checkout, or a worker's tree
-	Worker bool   `json:"worker,omitempty"` // a workflow worker, which nothing wakes: job output waits for the job's end
+	Dir      string  `json:"dir"`              // where a relative path or cwd starts: the session's checkout, or a worker's tree
+	Worker   bool    `json:"worker,omitempty"` // a workflow worker, which nothing wakes: job output waits for the job's end
+	ReadOnly bool    `json:"readOnly,omitempty"`
+	Agent    AgentID `json:"agent,omitempty"`
 }
 
 // ToolResult is what a workspace tool call returned.
