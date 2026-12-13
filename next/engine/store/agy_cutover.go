@@ -6,8 +6,10 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"slices"
 	"time"
 
+	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/contract"
 )
 
@@ -36,7 +38,9 @@ func (s *Store) AgyCutover(ctx context.Context) (cutover AgyCutover, ok bool, er
 	return cutover, err == nil, err
 }
 
-// BeginAgyCutover starts the cutover under a fresh id, or returns the one already started.
+// BeginAgyCutover starts the cutover under a fresh id, or returns the one already started. Starting it governs Antigravity:
+// its row in provider_activations holds every agy session's work until an account is activated, and the revision moves, so
+// an admission read before the cutover is stale after it.
 func (s *Store) BeginAgyCutover(ctx context.Context, now time.Time) (AgyCutover, error) {
 	var raw [12]byte
 	if _, err := rand.Read(raw[:]); err != nil {
@@ -44,20 +48,43 @@ func (s *Store) BeginAgyCutover(ctx context.Context, now time.Time) (AgyCutover,
 	}
 	var cutover AgyCutover
 	err := s.Write(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, "INSERT INTO agy_cutover(one,id,state,started_at,verified_at) VALUES(1,?,'held',?,0) ON CONFLICT(one) DO NOTHING", "agycut_"+hex.EncodeToString(raw[:]), now.UnixMilli()); err != nil {
+		result, err := tx.ExecContext(ctx, "INSERT INTO agy_cutover(one,id,state,started_at,verified_at) VALUES(1,?,'held',?,0) ON CONFLICT(one) DO NOTHING", "agycut_"+hex.EncodeToString(raw[:]), now.UnixMilli())
+		if err != nil {
 			return err
+		}
+		if n, err := result.RowsAffected(); err != nil {
+			return err
+		} else if n == 1 {
+			if _, err := tx.ExecContext(ctx, "INSERT INTO provider_activations(provider,account,generation,state,target,attempt,detail,updated_at) VALUES(?,'',0,?,'',0,?,?) ON CONFLICT(provider) DO NOTHING", contract.ProviderAgy, contract.ProviderHeld, "Antigravity moved out of boxes; it serves nothing until an account is activated", now.UnixMilli()); err != nil {
+				return err
+			}
+			if _, err := bumpActivation(ctx, tx, false); err != nil {
+				return err
+			}
 		}
 		return tx.QueryRowContext(ctx, "SELECT id,state='verified' FROM agy_cutover WHERE one=1").Scan(&cutover.ID, &cutover.Verified)
 	})
 	return cutover, err
 }
 
-// RecordAgyEvidence records one verification of the cutover, host by host, and marks the cutover verified when it named at
-// least one host and verified every one.
-func (s *Store) RecordAgyEvidence(ctx context.Context, cutover string, evidence []AgyHostEvidence, now time.Time) (verified bool, err error) {
+// RecordAgyEvidence records one verification of the cutover, host by host, with every host registered now that the
+// verification left out recorded unverified, read in the same transaction so no host registered meanwhile escapes it. It
+// marks the cutover verified when the evidence named at least one host and every recorded host is verified, and returns
+// what it recorded.
+func (s *Store) RecordAgyEvidence(ctx context.Context, cutover string, evidence []AgyHostEvidence, now time.Time) (recorded []AgyHostEvidence, verified bool, err error) {
 	err = s.Write(ctx, func(tx *sql.Tx) error {
-		verified = len(evidence) > 0
-		for _, host := range evidence {
+		recorded = slices.Clone(evidence)
+		registered, err := listIDs[contract.HostName](ctx, tx, "SELECT name FROM hosts WHERE state!=? ORDER BY name", box.HostRemoved)
+		if err != nil {
+			return err
+		}
+		for _, host := range registered {
+			if !slices.ContainsFunc(evidence, func(e AgyHostEvidence) bool { return e.Host == host }) {
+				recorded = append(recorded, AgyHostEvidence{Host: host, Detail: "registered, but the verification did not cover it"})
+			}
+		}
+		verified = len(recorded) > 0
+		for _, host := range recorded {
 			if _, err := tx.ExecContext(ctx, "INSERT INTO agy_cutover_hosts(cutover,host,verified,detail,at) VALUES(?,?,?,?,?) ON CONFLICT(cutover,host) DO UPDATE SET verified=excluded.verified,detail=excluded.detail,at=excluded.at", cutover, host.Host, host.Verified, host.Detail, now.UnixMilli()); err != nil {
 				return err
 			}
@@ -69,7 +96,7 @@ func (s *Store) RecordAgyEvidence(ctx context.Context, cutover string, evidence 
 		result, err := tx.ExecContext(ctx, "UPDATE agy_cutover SET state='verified',verified_at=? WHERE one=1 AND id=?", now.UnixMilli(), cutover)
 		return noRows(result, err, ErrNotFound)
 	})
-	return verified, err
+	return recorded, verified, err
 }
 
 // AgyVerifiedHosts are the hosts the cutover's verification verified.
