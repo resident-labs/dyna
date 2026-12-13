@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 	"testing"
 )
@@ -54,5 +55,8 @@ func TestReplacementFencesRequestsOfEverySocketGeneration(t *testing.T) {
 	stale(second)
 	if sockets.BoxGeneration("b").entry != nil {
 		t.Fatal("retired socket remained reachable")
+	}
+	if err := sockets.AddBox("b", "s", "r"); !errors.Is(err, ErrBoxRetired) {
+		t.Fatalf("startup snapshot reopened old listener: %v", err)
 	}
 }

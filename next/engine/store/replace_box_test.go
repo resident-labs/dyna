@@ -3,9 +3,11 @@ package store
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/contract"
 )
 
@@ -73,10 +75,10 @@ func TestReplacementRetainsAllAllocationsAcrossReopen(t *testing.T) {
 		t.Fatalf("stale commit %v %v", ok, err)
 	}
 	for _, host := range []contract.HostName{"old", "prior"} {
-		if err := s.DrainHost(ctx, host); err == nil {
+		if err := s.DrainHost(ctx, host); err == nil || !strings.Contains(err.Error(), "retained storage for box b") {
 			t.Fatalf("retained host %s was drainable", host)
 		}
-		if err := s.CheckBoxAccess(ctx, host, "b"); !errors.Is(err, ErrBoxRetained) {
+		if err := s.CheckBoxAccess(ctx, host, "b"); !errors.Is(err, box.ErrRetained) {
 			t.Fatalf("retired namespace accessible: %v", err)
 		}
 		if err := s.AddBoxLeftover(ctx, host, "r", "b", ""); err != nil {
