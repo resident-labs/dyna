@@ -87,6 +87,7 @@
   let firstBuild: string | undefined;
   let reloadPending = $state(false);
   let mainWidth = $state(4096);
+  let mainHeight = $state(0);
   watchHello(({ build }) => {
     if (firstBuild === undefined) { firstBuild = build; return; }
     if (build === firstBuild || reloadPending) return;
@@ -827,7 +828,7 @@
   </aside>
   {#if drawer || (panel && phone.current)}<button type="button" class="scrim" tabindex="-1" aria-label={drawer ? "Close the menu" : room ? "Close the sessions" : "Close the active rooms"}
     onclick={() => void (drawer ? showDrawer(false, true, true) : showPanel(false, true))}></button>{/if}
-  <main class:session-main={!!session} bind:clientWidth={mainWidth} class:header-tight={mainWidth <= 1000} class:header-narrow={mainWidth <= 600} class:dropping ondragover={dragOver} ondragleave={dragLeave} ondrop={drop} inert={drawer || (panel && phone.current) || covered || inSettings || !!graphRun}>
+  <main class:session-main={!!session} bind:clientWidth={mainWidth} bind:clientHeight={mainHeight} class:header-tight={mainWidth <= 1000} class:header-narrow={mainWidth <= 600} class:dropping ondragover={dragOver} ondragleave={dragLeave} ondrop={drop} inert={drawer || (panel && phone.current) || covered || inSettings || !!graphRun}>
     {#if dropping}<p class="drop-label">Drop files to attach</p>{/if}
     {#if (section === "new-room" || firstRoom)}<NewRoom {rooms} first={firstRoom} onclose={() => void closeSection()} oncreated={id => { void attention.created(id).then(() => { firstRoom = false; openLocation(id); }); }} />
     {:else if section === "new-session" && room && store && store.ready}<NewSession {room} {roomName} sessions={store.members} onclose={() => void closeSection()} onstarted={(id, brief) => { startingBriefs[id] = brief; openLocation(room!, id); }} />
@@ -881,7 +882,7 @@
     {/if}
     {/if}
     <div class="terminal-holder" hidden={section === "instructions"}>
-      <TermDock bind:this={terminals} bind:element={dock} onempty={() => composer?.focus()} phone={phone.current} homePicker={!room && attention.can("terminal")} />
+      <TermDock bind:this={terminals} bind:element={dock} {mainHeight} onempty={() => composer?.focus()} phone={phone.current} homePicker={!room && attention.can("terminal")} />
       {#if store && !unavailable && !missing}{#key key}
         <!-- The work bar belongs to the conversation. Only open outputs and shells travel with the floating window. -->
         <section class="work" aria-label="Work" tabindex="-1" bind:this={work}>

@@ -157,6 +157,28 @@ try {
     await dialog.getByText("Build CSS").click();
     await page.getByText("Building styles", { exact: false }).waitFor();
     await shot("output");
+    if (!phone) {
+      const pane = page.getByRole("region", { name: "Terminals" });
+      const height = () => pane.locator(".tabpanel:visible").evaluate(node => node.clientHeight);
+      const start = await height(), grip = page.getByRole("separator", { name: "Terminal height" });
+      await grip.press("ArrowUp");
+      const raised = await height();
+      await pane.getByRole("button", { name: "Maximize the terminals" }).click();
+      const maximized = await height();
+      assert.equal(raised, start + 24, "ArrowUp grows the output");
+      assert.ok(maximized > raised, "Maximize grows the output again");
+      await fits();
+      await shot("maximized");
+      await pane.getByRole("button", { name: "Restore the terminals" }).click();
+      assert.equal(await height(), raised, "Restore keeps the chosen height");
+      const edge = await grip.boundingBox();
+      await page.mouse.move(edge.x + 24, edge.y + 3);
+      await page.mouse.down();
+      await page.mouse.move(edge.x + 24, edge.y - 45);
+      await page.mouse.up();
+      assert.equal(await height(), raised + 48, "dragging up grows the output");
+      console.log(`Output: ${start} → ArrowUp ${raised} → Maximize ${maximized} → Restore ${raised} → drag ${await height()} px`);
+    }
     if (phone) {
       await page.keyboard.press("Escape");
       await dialog.getByText("Build CSS").waitFor();

@@ -13,7 +13,7 @@
   import { wholeTabs } from "../strip.ts";
   // Tabs are app-wide, including Home. The conversation's work bar stays docked independently.
   type Session = { id: string; name: string; root: boolean };
-  let { homePicker, phone, element = $bindable(), onempty }: { homePicker: boolean; phone: boolean; element?: HTMLElement; onempty: () => void } = $props();
+  let { homePicker, phone, mainHeight, element = $bindable(), onempty }: { homePicker: boolean; phone: boolean; mainHeight: number; element?: HTMLElement; onempty: () => void } = $props();
   type Tab = { key: number; label: string; root: boolean; input?: boolean; exited?: { code?: number } } & ({ target: TerminalTarget } | { session: Session; job: string });
   type Pane = { focus(): void; key?: TermPane["key"] };
   let tabs: Tab[] = $state([]);
@@ -25,7 +25,7 @@
   let rolled = $state(false);
   let rect = $state({ x: window.innerWidth - 744, y: window.innerHeight - 500, w: 720, h: 440 });
   // The docked height, kept for the page view. Maximized, the dock takes the most height fit allows; with no tab active, only its strip shows.
-  let height = $state(280);
+  let preferredHeight = $state(280);
   let maximized = $state(false);
   let full = $state(false);
   let ctrl = $state(false);
@@ -91,20 +91,19 @@
     if (to !== undefined) { event.preventDefault(); items[(to + items.length) % items.length]?.focus(); }
     if (event.key === "Escape") { event.stopPropagation(); rest = false; (menu?.closest(".menu")?.querySelector("button"))?.focus(); }
   }
-  // Dragging the top edge sets the docked height, between 120 px and the main column minus 240 px.
-  const fit = (value: number) => Math.max(120, Math.min(value, (element?.parentElement?.clientHeight ?? 600) - 240));
+  // The holder is display: contents. Size against the main column, leaving the composer and work bar visible.
+  let tallest = $derived(Math.max(120, mainHeight - 240));
+  const fit = (value: number) => Math.max(120, Math.min(value, tallest));
+  let height = $derived(fit(preferredHeight));
   function drag(event: PointerEvent) {
     const start = height, y = event.clientY;
     event.preventDefault();
     maximized = false;
-    const move = (next: PointerEvent) => { height = fit(start + y - next.clientY); };
+    const move = (next: PointerEvent) => { preferredHeight = fit(start + y - next.clientY); };
     const end = () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", end); };
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", end);
   }
-  // fit reads the column's height, which only a window resize changes, so the maximized height follows the window.
-  let viewport = $state(window.innerHeight);
-  let tallest = $derived(viewport && fit(Infinity));
   // Where the active shell runs. The engine gives no shell folder, so a box shows its session's name.
   let shown = $derived(tabs.find(tab => tab.key === active));
   let where = $derived(shown && "target" in shown ? "box" in shown.target ? `${shown.label} box` : shown.label : undefined);
@@ -121,7 +120,7 @@
   let hidden = $derived(tabs.filter((_, index) => !shownTabs.includes(index)));
 </script>
 
-<svelte:window onresize={() => { viewport = window.innerHeight; }} onpointerdown={event => { if (!(event.target instanceof Element && event.target.closest(".menu"))) { rest = false; } }} />
+<svelte:window onpointerdown={event => { if (!(event.target instanceof Element && event.target.closest(".menu"))) { rest = false; } }} />
 <svelte:document onvisibilitychange={() => { visible = document.visibilityState === "visible"; }} />
 
 {#snippet tabList(list: Tab[])}{#each list as tab (tab.key)}{@const job = jobOf(tab)}{@const off = !shownTabs.includes(tabs.indexOf(tab))}<span class="tab" class:active={tab.key === active} class:off>
@@ -158,8 +157,8 @@
     {/if}
   {/snippet}
   {#if !floating && open && !phone && !maximized}<!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions (a separator that the arrow keys move is focusable) -->
-    <div class="grip" role="separator" aria-orientation="horizontal" aria-label="Terminal height" aria-valuenow={height} tabindex="0" onpointerdown={drag}
-      onkeydown={event => { const step = { ArrowUp: 24, ArrowDown: -24 }[event.key]; if (step) { event.preventDefault(); height = fit(height + step); } }}></div>{/if}
+    <div class="grip" role="separator" aria-orientation="horizontal" aria-label="Terminal height" aria-valuemin="120" aria-valuemax={tallest} aria-valuenow={height} tabindex="0" onpointerdown={drag}
+      onkeydown={event => { const step = { ArrowUp: 24, ArrowDown: -24 }[event.key]; if (step) { event.preventDefault(); preferredHeight = fit(height + step); } }}></div>{/if}
   <!-- Keys typed into a shell stay there, so Escape closes no panel and Alt with an arrow key moves no window; F6 still moves between areas. -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div class="body" hidden={!open || rolled} style:height={floating || full ? null : `${maximized ? tallest : height}px`} onkeydown={event => { if (event.key !== "F6") event.stopPropagation(); }}>
