@@ -80,6 +80,13 @@ func RelocateEngine(ctx context.Context, dir string, move EngineRelocation) erro
 	if format != "dyna-v2" || version != strconv.Itoa(schemaVersion) {
 		return fmt.Errorf("offline relocation requires dyna-v2 schema %d; use the matching binary, without migrating the copy", schemaVersion)
 	}
+	var verifying bool
+	if err := tx.QueryRowContext(ctx, "SELECT "+agyVerifying).Scan(&verifying); err != nil {
+		return err
+	}
+	if verifying {
+		return fmt.Errorf("finish Antigravity inventory before relocating the engine")
+	}
 	for _, host := range []contract.HostName{move.from, move.to} {
 		var name contract.HostName
 		if err := tx.QueryRowContext(ctx, "SELECT name FROM hosts WHERE name=?", host).Scan(&name); err != nil {
