@@ -1,0 +1,185 @@
+package podman
+
+import (
+	"context"
+	"errors"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/resident-labs/dyna/box"
+)
+
+func TestAgyProofPinnedToOneMaster(t *testing.T) {
+	ctx := t.Context()
+	r := &runner{dead: true, body: "root /volumes\ncomplete held\n"}
+	h := newTestHost(t, r)
+	a := box.AgyAdmission{Registration: 2, Destination: "user@host", Cutover: "held"}
+	held, mutations := 0, 0
+	h.SetAgyAdmission(func(_ context.Context, mutate bool) (box.AgyAdmission, func(), error) {
+		held++
+		if mutate {
+			mutations++
+		}
+		return a, func() { held-- }, nil
+	})
+	f := box.Forward{Box: "box_1", HostPath: "/remote/sock/box_1/engine.sock", EnginePath: "/local/s"}
+	if h.AgyProven(a) {
+		t.Fatal("host placed before proof")
+	}
+	if err := h.AddForward(ctx, f); err != nil {
+		t.Fatal(err)
+	}
+	if held != 0 || mutations != 1 || !h.AgyProven(a) {
+		t.Fatalf("admission: %d %d %v", held, mutations, h.AgyProven(a))
+	}
+	delayed := h.ExecArgv("box_1", "cat")
+	terminal := h.TerminalArgv("box_1")
+	socket := delayed[slices.Index(delayed, "-S")+1]
+	if socket == h.socket || !slices.Contains(terminal, socket) || !slices.Contains(delayed, "ProxyCommand=false") || !slices.Contains(terminal, "ProxyCommand=false") {
+		t.Fatal("exec may follow a moved registration")
+	}
+	if slices.Contains(h.TerminalArgv(""), socket) {
+		t.Fatal("ordinary host terminal changed")
+	}
+	if _, err := os.Stat(socket); err != nil {
+		t.Fatal(err)
+	}
+	r.calls = nil
+	if err := h.RemoveBox(ctx, "box_1", 4, true, ""); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.calls) != 1 || !slices.Contains(r.calls[0], socket) || !slices.Contains(r.calls[0], "ProxyCommand=false") {
+		t.Fatal("deletion escaped to a direct connection")
+	}
+	if err := h.AddForward(ctx, f); err != nil {
+		t.Fatal(err)
+	}
+	r.calls = nil
+	r.dead = true
+	r.status = 35
+	if _, err := h.run(ctx, "heartbeat"); err == nil || h.AgyProven(a) {
+		t.Fatal("accepted an unproven replacement master")
+	}
+	if _, err := os.Stat(socket); !os.IsNotExist(err) {
+		t.Fatal("an old argv still has a live path")
+	}
+	for _, args := range r.calls {
+		if slices.Contains(args, "forward") || strings.Contains(args[len(args)-1], "'heartbeat'") {
+			t.Fatal("acted before reproof")
+		}
+	}
+	r.status = 0
+	if _, err := h.run(ctx, "heartbeat"); err != nil || !h.AgyProven(a) {
+		t.Fatalf("failed to recover: %v", err)
+	}
+	if slices.Contains(h.ExecArgv("box_1", "cat"), socket) {
+		t.Fatal("old argv followed the replacement master")
+	}
+	a.Registration++
+	if _, err := h.run(ctx, "heartbeat"); !errors.Is(err, errUnproven) || h.AgyProven(a) {
+		t.Fatal("driver admitted a re-registration")
+	}
+	if held != 0 {
+		t.Fatal("leaked an admission lease")
+	}
+}
+
+func TestAgyAdmissionProtectsWholeGeneration(t *testing.T) {
+	ctx := t.Context()
+	body := "root /volumes\nvolume box_1 dyna-box-box_1 4 1:2:1:3:10\ncomplete held\n"
+	r := &runner{dead: true, body: body}
+	h := newTestHost(t, r)
+	observed, err := retainedNamespaces([]byte(body), h.dataDir, "held")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := box.AgyAdmission{Registration: 1, Destination: h.destination, Cutover: "held", Retained: observed}
+	h.SetAgyAdmission(func(context.Context, bool) (box.AgyAdmission, func(), error) { return a, func() {}, nil })
+	f := box.Forward{Box: "box_1", HostPath: "/remote/sock/box_1/engine.sock", EnginePath: "/local/s"}
+	h.forwards[f] = struct{}{}
+	if _, err := h.run(ctx, "heartbeat"); err != nil {
+		t.Fatal(err)
+	}
+	if _, bound := h.forwards[f]; bound {
+		t.Fatal("remembered a retained forward")
+	}
+	for _, args := range r.calls {
+		if slices.Contains(args, "forward") {
+			t.Fatal("bound a retained forward")
+		}
+	}
+	r.calls = nil
+	for _, err := range []error{
+		h.AddForward(ctx, f), h.RemoveForward(ctx, f), h.StopBox(ctx, f.Box, 4), h.RetainBox(ctx, h.destination, f.Box), h.RemoveBox(ctx, f.Box, 4, false, ""), h.RemoveBox(ctx, f.Box, 4, true, ""), h.StartContainer(ctx, f.Box), h.StartRetiredContainer(ctx, f.Box), h.StartSidecars(ctx, f.Box), h.CreateBox(ctx, box.ContainerSpec{Box: f.Box}, nil, true),
+	} {
+		if !errors.Is(err, box.ErrRetained) {
+			t.Fatalf("retained: %v", err)
+		}
+	}
+	if len(r.calls) != 0 || !h.AgyProven(a) {
+		t.Fatal("a known retention reached SSH or quarantined clean work")
+	}
+	if err := h.StartSidecars(ctx, "box_2"); err == nil {
+		t.Fatal("unparseable sidecar list was accepted")
+	}
+	r.status = 252
+	r.calls = nil
+	if err := h.RemoveBox(ctx, "box_2", 1, true, ""); err == nil || len(r.calls) != 1 {
+		t.Fatal("uncertain namespace triggered recovery")
+	}
+	r.status = 0
+	a.Retained[0].Epoch++
+	if _, err := h.run(ctx, "heartbeat"); !errors.Is(err, errUnproven) || h.AgyProven(a) {
+		t.Fatal("changed generation was admitted")
+	}
+	a.Retained = nil
+	if _, err := h.run(ctx, "heartbeat"); !errors.Is(err, errUnproven) || h.AgyProven(a) {
+		t.Fatal("unreserved generation was admitted")
+	}
+}
+
+func TestAgyPhysicalGuardPrecedesEpoch(t *testing.T) {
+	for _, scenario := range []string{"state", "compose state", "stale bind", "prune alias", "clean"} {
+		t.Run(scenario, func(t *testing.T) {
+			root := t.TempDir()
+			t.Setenv("ROOT", root)
+			t.Setenv("SCENARIO", scenario)
+			t.Setenv("PATH", root+":"+os.Getenv("PATH"))
+			write(t, root+"/podman", `#!/bin/bash
+set -eu
+case "$1 $2" in
+ 'info --format') echo "$ROOT/volumes";;
+ 'volume ls')
+  if [[ $6 == label=* ]]; then
+   if [[ $SCENARIO == 'prune alias' ]]; then echo dyna-box-box_2; fi
+  else echo dyna-box-box_1; fi
+  echo dyna-box-box_1-db;;
+ 'volume inspect') echo "local 0 $ROOT/volumes/$5/_data";;
+ 'unshare perl') shift; exec "$@";;
+ 'ps -aq') echo side;;
+ 'container inspect') if [[ $SCENARIO == 'stale bind' ]]; then echo /opt/agy/account; fi;;
+ 'container exists') exit 1;;
+ *) exit 125;;
+esac`, 0700)
+			write(t, root+"/locks/box-box_1.epoch", "4\n", 0600)
+			for _, suffix := range []string{"", "-db"} {
+				dir := root + "/volumes/dyna-box-box_1" + suffix + "/_data"
+				write(t, dir+"/keep", "work", 0600)
+				if suffix == "" && scenario == "state" || suffix != "" && scenario == "compose state" {
+					write(t, dir+"/state/agy/keep", "private", 0600)
+				}
+			}
+			out, err := shell(t, nil, guardedNamespaceScript, root, "box_1", "launch", "--expect-epoch", "4", "echo", "ran")
+			epoch, _ := os.ReadFile(root + "/locks/box-box_1.epoch")
+			if scenario == "clean" {
+				if err != nil || string(epoch) != "5\n" || string(out) != "ran\n" {
+					t.Fatalf("clean: %q,%q,%v", out, epoch, err)
+				}
+			} else if err == nil || len(out) > 0 || string(epoch) != "4\n" {
+				t.Fatalf("unsafe: %q,%q,%v", out, epoch, err)
+			}
+		})
+	}
+}

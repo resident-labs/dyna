@@ -74,6 +74,23 @@ type RetainedNamespace struct {
 	Digest string
 }
 
+// AgyAdmission is the store snapshot pinned for one managed host operation.
+// Retained includes ordinary retired workspaces (without a legacy digest).
+type AgyAdmission struct {
+	Registration         int64
+	Destination, Cutover string
+	Retained             []RetainedNamespace
+}
+
+func (a AgyAdmission) Holds(id contract.BoxID) bool {
+	for _, r := range a.Retained {
+		if r.Box == id {
+			return true
+		}
+	}
+	return false
+}
+
 type Box struct {
 	ID      contract.BoxID
 	Session contract.SessionID

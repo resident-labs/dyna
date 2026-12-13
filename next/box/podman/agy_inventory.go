@@ -107,6 +107,17 @@ func (h *Host) RequireAgyRetired(ctx context.Context, cutover string) error {
 		return err
 	}
 	defer h.unlock()
+	if h.agyAdmission != nil {
+		a, release, err := h.admit(ctx, "", false)
+		if err != nil {
+			return err
+		}
+		defer release()
+		if a.Cutover != cutover {
+			return errUnproven
+		}
+		return h.proveAgy(ctx, a)
+	}
 	return h.requireAgyRetired(ctx, cutover)
 }
 
@@ -137,6 +148,7 @@ check_volume "dyna-box-$id"
 	var exit remoteExit
 	if errors.As(err, &exit) && (exit == 32 || exit == 33 || exit == 35) {
 		h.agyRetired.Store(nil)
+		h.clearProof()
 		return errors.New("box start refused: legacy agy mounts or state could not be ruled out")
 	}
 	return err
