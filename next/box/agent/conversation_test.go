@@ -2,11 +2,14 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/harness"
@@ -247,5 +250,173 @@ func TestRealPiStartsEachBoundGenerationFresh(t *testing.T) {
 	}
 	if entries, err := os.ReadDir(b.sessions); err != nil || len(entries) != 3 {
 		t.Fatalf("session files %v: %v", entries, err)
+	}
+}
+
+// summarizingPi is Pi with a summary the test controls: it holds until release closes or Abort, and counts the model calls. called
+// gets a value as each call begins, if set.
+type summarizingPi struct {
+	ledgerPi
+	calls   atomic.Int32
+	summary string
+	release chan struct{}
+	called  chan struct{}
+}
+
+func (p *summarizingPi) Summarize(ctx context.Context, instructions string) (string, error) {
+	p.calls.Add(1)
+	if p.called != nil {
+		p.called <- struct{}{}
+	}
+	if !strings.Contains(instructions, "next step") {
+		return "", errors.New("no handoff instructions")
+	}
+	if p.release != nil {
+		select {
+		case <-p.release:
+		case <-p.aborted:
+			return "", context.Canceled
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+	return p.summary, nil
+}
+
+func askRunner(t *testing.T, pi *summarizingPi, rec handoffRecord) (*Runner, *handoffStart, *sinkFake) {
+	t.Helper()
+	runner, w, sink := boundRunner(t, &pi.ledgerPi, rec)
+	w.boxHarness = pi
+	sink.answered = make(chan struct{}, 4)
+	return runner, w, sink
+}
+
+// Pi's summary of an idle conversation goes to the engine masked, for the request and generation it was asked for. A repeat of the
+// request while the summary runs asks the model nothing more, and the request is recorded before the model is asked, so after a restart
+// the same request gets no summary and no second call.
+func TestHandoffAskSummarizesOnceAndMasks(t *testing.T) {
+	secret := "ghp_" + strings.Repeat("a", 30)
+	pi := &summarizingPi{ledgerPi: ledgerPi{ledger: map[contract.DeliverySeq]bool{}}, summary: "goal and next step, token " + secret, release: make(chan struct{}), called: make(chan struct{}, 1)}
+	runner, w, sink := askRunner(t, pi, handoffRecord{Gen: "g1", Bound: true, Status: handoffAccepted})
+	ask := contract.HandoffAsk{Generation: "g1", Request: "r1"}
+	if err := runner.Handle(t.Context(), contract.BoxMessage{Body: ask}); err != nil {
+		t.Fatal(err)
+	}
+	<-pi.called
+	if err := runner.Handle(t.Context(), contract.BoxMessage{Body: ask}); err != nil {
+		t.Fatal(err)
+	}
+	if turn, request := runner.ModelPin(); turn != "" || request != "r1" {
+		t.Fatalf("pin %q %q", turn, request)
+	}
+	if onDisk(t, w.path).Asked != "r1" {
+		t.Fatalf("the request was not recorded before the model was asked: %+v", onDisk(t, w.path))
+	}
+	close(pi.release)
+	<-sink.answered
+	if len(sink.handoffs) != 1 || sink.handoffs[0] != (contract.HandoffResultRequest{Generation: "g1", Request: "r1", Summary: "goal and next step, token [masked]"}) {
+		t.Fatalf("answers %+v", sink.handoffs)
+	}
+	if _, request := runner.ModelPin(); request != "" {
+		t.Fatalf("pin %q after the answer", request)
+	}
+	// After a restart the request is known and the summary is not: nothing is asked again.
+	restarted := &summarizingPi{ledgerPi: ledgerPi{ledger: map[contract.DeliverySeq]bool{}}, summary: "again"}
+	runner2, _, sink2 := askRunner(t, restarted, onDisk(t, w.path))
+	if err := runner2.Handle(t.Context(), contract.BoxMessage{Body: ask}); err != nil {
+		t.Fatal(err)
+	}
+	<-sink2.answered
+	if pi.calls.Load() != 1 || restarted.calls.Load() != 0 || sink2.handoffs[0].Summary != "" {
+		t.Fatalf("model calls %d and %d, answer %+v", pi.calls.Load(), restarted.calls.Load(), sink2.handoffs)
+	}
+}
+
+// What gets no summary, answered at once: another generation, a running turn, and a harness with none.
+func TestHandoffAskAnswersNoneItCannotGive(t *testing.T) {
+	pi := &summarizingPi{ledgerPi: ledgerPi{ledger: map[contract.DeliverySeq]bool{}}, summary: "next step"}
+	runner, _, sink := askRunner(t, pi, handoffRecord{Gen: "g1", Bound: true, Status: handoffAccepted})
+	if err := runner.Handle(t.Context(), contract.BoxMessage{Body: contract.HandoffAsk{Generation: "g0", Request: "old"}}); err != nil {
+		t.Fatal(err)
+	}
+	<-sink.answered
+	release := make(chan struct{})
+	pi.ledgerPi.release = release
+	if err := runner.Handle(t.Context(), boundStart("t", "g1", "", contract.TurnInput{Delivery: 1, Text: "busy"})); err != nil {
+		t.Fatal(err)
+	}
+	if err := runner.Handle(t.Context(), contract.BoxMessage{Body: contract.HandoffAsk{Generation: "g1", Request: "busy"}}); err != nil {
+		t.Fatal(err)
+	}
+	<-sink.answered
+	close(release)
+	<-sink.done
+	runner.turns.Wait()
+	agySink := &sinkFake{acked: map[contract.DeliverySeq]bool{}, answered: make(chan struct{}, 1)}
+	agyRunner := &Runner{Harness: &fakeharness.Harness{}, Sink: agySink}
+	if err := agyRunner.Handle(t.Context(), contract.BoxMessage{Body: contract.HandoffAsk{Generation: "g1", Request: "agy"}}); err != nil {
+		t.Fatal(err)
+	}
+	<-agySink.answered
+	if pi.calls.Load() != 0 || len(sink.handoffs) != 2 || sink.handoffs[0].Summary != "" || sink.handoffs[1].Summary != "" || agySink.handoffs[0].Summary != "" {
+		t.Fatalf("model calls %d, answers %+v %+v", pi.calls.Load(), sink.handoffs, agySink.handoffs)
+	}
+}
+
+// A summary that outruns its limit is stopped and answered empty, and a turn in a new conversation that arrives during one stops it.
+func TestHandoffAskIsBoundedAndANewConversationStopsIt(t *testing.T) {
+	limit := handoffAskLimit
+	handoffAskLimit = 50 * time.Millisecond
+	t.Cleanup(func() { handoffAskLimit = limit })
+	pi := &summarizingPi{ledgerPi: ledgerPi{ledger: map[contract.DeliverySeq]bool{}, aborted: make(chan struct{})}, summary: "next step", release: make(chan struct{})}
+	runner, _, sink := askRunner(t, pi, handoffRecord{Gen: "g1", Bound: true, Status: handoffAccepted})
+	if err := runner.Handle(t.Context(), contract.BoxMessage{Body: contract.HandoffAsk{Generation: "g1", Request: "slow"}}); err != nil {
+		t.Fatal(err)
+	}
+	<-sink.answered
+	if sink.handoffs[0].Summary != "" {
+		t.Fatalf("answer %+v", sink.handoffs)
+	}
+	handoffAskLimit = time.Minute
+	pi.ledgerPi.aborted, pi.ledgerPi.abort = make(chan struct{}), sync.Once{}
+	if err := runner.Handle(t.Context(), contract.BoxMessage{Body: contract.HandoffAsk{Generation: "g1", Request: "second"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := runner.Handle(t.Context(), boundStart("t", "g2", "RECOVERY", contract.TurnInput{Delivery: 1, Text: "go on"})); err != nil {
+		t.Fatal(err)
+	}
+	<-sink.answered
+	<-sink.done
+	runner.turns.Wait()
+	if sink.handoffs[1].Summary != "" || pi.conversations != 1 || !strings.HasPrefix(pi.texts[0], "RECOVERY") {
+		t.Fatalf("answers %+v, conversations %d, prompts %q", sink.handoffs, pi.conversations, pi.texts)
+	}
+}
+
+// Real PiG, until it has a tool-free summary that leaves the conversation alone: no summary, no model request, no change to the file.
+func TestRealPiWithoutASummaryGivesNone(t *testing.T) {
+	b := newPiBox(t, "a reply")
+	native, w := b.open(hello(""))
+	sink := &sinkFake{acked: map[contract.DeliverySeq]bool{}, done: make(chan contract.TurnEnded, 1), answered: make(chan struct{}, 1)}
+	runner := &Runner{Harness: w, Sink: sink}
+	if err := runner.Handle(t.Context(), boundStart("t1", "g1", "", contract.TurnInput{Delivery: 1, Text: "do the work"})); err != nil {
+		t.Fatal(err)
+	}
+	<-sink.done
+	runner.turns.Wait()
+	before, err := os.ReadFile(native.SessionFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runner.Handle(t.Context(), contract.BoxMessage{Body: contract.HandoffAsk{Generation: "g1", Request: "r1"}}); err != nil {
+		t.Fatal(err)
+	}
+	<-sink.answered
+	after, err := os.ReadFile(native.SessionFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sink.handoffs[0].Summary != "" || len(b.model.Requests()) != 1 || string(after) != string(before) {
+		t.Fatalf("answer %+v, requests %d, file grew %d bytes", sink.handoffs, len(b.model.Requests()), len(after)-len(before))
 	}
 }

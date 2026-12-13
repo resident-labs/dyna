@@ -16,6 +16,9 @@ import (
 // compactLimit bounds a compaction before a quiet stop, as Pi bounds the one in a model transfer.
 const compactLimit = 10 * time.Minute
 
+// handoffAskLimit bounds the summary a conversation gives before it is left; the switch goes on without one after it. A test shortens it.
+var handoffAskLimit = 30 * time.Second
+
 var (
 	errTurnSettling = errors.New("turn is settling")
 	errStopped      = errors.New("stopped before Pi took the turn")
@@ -25,6 +28,7 @@ type turnSink interface {
 	DeliveryDone(context.Context, contract.TurnID, contract.DeliverySeq) error
 	TurnOutput(context.Context, contract.TurnEnded) error
 	Compacted(context.Context, contract.BoxCompactedRequest) error
+	HandoffResult(context.Context, contract.HandoffResultRequest) error
 }
 
 // conversations is a harness that opens the native conversation the engine binds a turn to (contract.ConversationStart).
@@ -39,6 +43,12 @@ type conversations interface {
 // turnSetup either refuses the turn outright or supplies work for its cancellable preparation.
 type turnSetup interface {
 	setupTurn(contract.TurnID) (func(context.Context) error, error)
+}
+
+// handoffSummaries is a harness that can summarize its conversation for the one after it with no tools.
+type handoffSummaries interface {
+	// HandoffSummary is the summary, "" when there is none to give. It asks the model at most once per request, even across a restart.
+	HandoffSummary(context.Context, contract.HandoffAsk) (string, error)
 }
 
 // Runner forwards inputs to Pi without maintaining a second input queue.
@@ -74,7 +84,15 @@ type Runner struct {
 	turns        sync.WaitGroup  // the goroutine running each turn, which ends once finish has cleared the turn
 	attaching    context.Context // ends with the turn, so a download cannot outlive it
 	stopAttach   context.CancelFunc
-	compacting   chan struct{} // set during a compaction before a quiet stop; closes when it ends
+	compacting   chan struct{} // set during a compaction before a quiet stop or a handoff summary; closes when it ends
+	asking       string        // the handoff request whose summary is being made
+}
+
+// ModelPin is what the conversation's model requests are for now: the active turn, and the handoff request a summary is being made for.
+func (r *Runner) ModelPin() (contract.TurnID, string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.active, r.asking
 }
 
 // Turn is the turn running now, empty between turns. The session's tool calls belong to it.
@@ -106,6 +124,8 @@ func (r *Runner) Handle(ctx context.Context, message contract.BoxMessage) error 
 		return r.steer(ctx, m)
 	case contract.Compact:
 		return r.compact(ctx, m)
+	case contract.HandoffAsk:
+		return r.handoffAsk(ctx, m)
 	case contract.TurnStop:
 		if m.Turn == "" {
 			// A stop with no turn reaches work the agy harness's last turn left behind. It was queued while no turn ran, so one that
@@ -215,6 +235,48 @@ func (r *Runner) pending(ctx context.Context, start contract.TurnStart, active c
 		pending = append(pending, input)
 	}
 	return pending, nil
+}
+
+// handoffAsk answers the engine's request for a summary of an idle conversation before it is left. It runs off the channel as a
+// compaction does, and a turn that arrives meanwhile waits for it or, in a new conversation, stops it. A repeat of the request being
+// answered is the same request, answered once; a harness with no tool-free summary, a running turn or a compaction answers none.
+func (r *Runner) handoffAsk(ctx context.Context, ask contract.HandoffAsk) error {
+	answer := contract.HandoffResultRequest{Generation: ask.Generation, Request: ask.Request}
+	source, ok := r.Harness.(handoffSummaries)
+	r.mu.Lock()
+	if r.asking == ask.Request {
+		r.mu.Unlock()
+		return nil
+	}
+	if !ok || r.active != "" || r.compacting != nil {
+		r.mu.Unlock()
+		return r.Sink.HandoffResult(ctx, answer)
+	}
+	done := make(chan struct{})
+	r.compacting, r.asking = done, ask.Request
+	r.mu.Unlock()
+	go func() {
+		limited, cancel := context.WithTimeout(ctx, handoffAskLimit)
+		defer cancel()
+		summary, err := source.HandoffSummary(limited, ask)
+		if limited.Err() != nil && ctx.Err() == nil {
+			// Pi is still summarizing, and it refuses a prompt until it stops.
+			err = errors.Join(err, r.Harness.Abort(ctx))
+		}
+		r.mu.Lock()
+		r.compacting, r.asking = nil, ""
+		r.mu.Unlock()
+		close(done)
+		if err != nil {
+			log.Printf("handoff summary: %v", err)
+			summary = ""
+		}
+		answer.Summary = summary
+		if err := r.Sink.HandoffResult(ctx, answer); err != nil {
+			log.Printf("handoff summary answer: %v", err)
+		}
+	}()
+	return nil
 }
 
 func (r *Runner) start(ctx context.Context, start contract.TurnStart) error {

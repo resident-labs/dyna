@@ -85,6 +85,8 @@ type sinkFake struct {
 	release   chan struct{}
 	calls     int
 	compacted []contract.BoxCompactedRequest
+	handoffs  []contract.HandoffResultRequest
+	answered  chan struct{} // gets a value for each handoff answer, if set
 }
 
 func (s *sinkFake) DeliveryDone(_ context.Context, _ contract.TurnID, id contract.DeliverySeq) error {
@@ -97,6 +99,16 @@ func (s *sinkFake) Compacted(_ context.Context, answer contract.BoxCompactedRequ
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.compacted = append(s.compacted, answer)
+	return nil
+}
+func (s *sinkFake) HandoffResult(_ context.Context, answer contract.HandoffResultRequest) error {
+	s.mu.Lock()
+	s.handoffs = append(s.handoffs, answer)
+	answered := s.answered
+	s.mu.Unlock()
+	if answered != nil {
+		answered <- struct{}{}
+	}
 	return nil
 }
 func (s *sinkFake) TurnOutput(_ context.Context, result contract.TurnEnded) error {
