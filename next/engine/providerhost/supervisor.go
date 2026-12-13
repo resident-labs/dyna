@@ -384,7 +384,7 @@ func (s *Supervisor) link(ctx context.Context, a private.Activation, session con
 	if err != nil {
 		// Failed observation denies this link, not the activation. Only the
 		// engine may retry with Resume, never by recreating the worker.
-		if err == errLookup && op != "retire" {
+		if err == errLookup {
 			return nil, ErrDisconnected
 		}
 		if err == ErrRuntimeLost {
@@ -402,7 +402,8 @@ func (s *Supervisor) link(ctx context.Context, a private.Activation, session con
 }
 
 // Retire permanently ends one native conversation, never its compute or the
-// other workers in this provider. A disconnected Serve alone does not retire it.
+// other workers in this provider. ErrDisconnected means the lookup failed
+// before any retire command. Once attempted, only confirmation is success.
 func (s *Supervisor) Retire(ctx context.Context, a private.Activation, session contract.SessionID, generation string) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()

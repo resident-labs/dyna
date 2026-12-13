@@ -52,6 +52,7 @@ case "$1" in
   if test "$2" = '-i'; then
    test -f "$3"
    test "$8" = "fixture-runtime-boot"
+   if test "$6" = retire && test -e failed-retire; then exit 125; fi
    if test -e status; then cat status; exit; fi
    if test "$6" = retire; then touch "$3-$7.retired"; exit; fi
    if test -e "$3-$7.retired"; then printf '%s' '-'; exit; fi
@@ -486,6 +487,7 @@ func TestFailedLookupAllowsOnlyStrictReconnect(t *testing.T) {
 			check := func(ctx context.Context) {
 				t.Helper()
 				for _, err := range []error{
+					s.Retire(ctx, a, "session", "generation"),
 					s.Serve(ctx, a, "session", "generation", http.NotFoundHandler()),
 					s.Resume(ctx, a, "session", "generation", http.NotFoundHandler()),
 				} {
@@ -614,5 +616,18 @@ func TestProofSmokeUsesInertBindsAndRequiresBothObservations(t *testing.T) {
 				t.Fatalf("proof smoke: %v %s", err, commands)
 			}
 		})
+	}
+}
+
+func TestRetireCommandFailureIsNotADisconnect(t *testing.T) {
+	s, a := fixture(t)
+	if err := s.Start(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(s.Layout.Data, "failed-retire"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Retire(t.Context(), a, "session", "generation"); err != ErrRetirementUnconfirmed {
+		t.Fatalf("retire: %v", err)
 	}
 }
