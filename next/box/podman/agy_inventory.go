@@ -6,9 +6,34 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/resident-labs/dyna/contract"
 )
+
+// Apply the same metadata checks during inventory and, under the owning
+// namespace lock, immediately before starting an existing container.
+const agyChecks = `check_mounts() {
+ local mounts dest
+ mounts=$(podman container inspect --format '{{range .Mounts}}{{println .Destination}}{{println .Source}}{{end}}' "$@") || exit 33
+ while IFS= read -r dest; do
+  case "$dest" in "$root/agy"|"$root/agy/"*|/opt/agy|/opt/agy/*|/box/state/agy|/box/state/agy/*) exit 32;; esac
+ done <<< "$mounts"
+}
+check_volume() {
+ local name=$1 meta dir
+ meta=$(podman volume inspect --format '{{.Driver}} {{len .Options}} {{.Mountpoint}}' "$name" </dev/null) || exit 33
+ dir=$volume_root/$name/_data
+ [[ $meta == "local 0 $dir" && ! -L $volume_root/$name ]] || exit 33
+ # Anchor both lookups on an open directory, never traverse a workspace
+ # symlink, and distinguish ENOENT from a failed lookup. Read no files.
+ podman unshare perl -MFcntl=:DEFAULT -MErrno=ENOENT -e '
+  sysopen(my $root, $ARGV[0], O_RDONLY | O_DIRECTORY | O_NOFOLLOW) or exit 33;
+  sysopen(my $state, "/proc/self/fd/".fileno($root)."/state", O_RDONLY | O_DIRECTORY | O_NOFOLLOW) or exit($! == ENOENT ? 0 : 33);
+  exit 35 if lstat("/proc/self/fd/".fileno($state)."/agy");
+  exit($! == ENOENT ? 0 : 33);' -- "$dir" </dev/null || exit $?
+}
+`
 
 // The account and volume contents never cross the host boundary. Namespace
 // epochs outlive volume removal and predate agy: a new machine reusing an
@@ -16,7 +41,7 @@ import (
 //
 // Do not use namespaceScript here: even its read mode creates lock files and
 // can recover a stale lock. Take the existing locks shared, with no recovery.
-const agyInventoryScript = `set -euo pipefail
+const agyInventoryScript = agyChecks + `set -euo pipefail
 export LC_ALL=C
 root=$1
 while IFS= read -r id; do
@@ -33,10 +58,7 @@ ids=$(containers)
 names=$(volumes)
 if [[ -n $ids ]]; then
  mapfile -t all <<< "$ids"
- mounts=$(podman container inspect --format '{{range .Mounts}}{{println .Destination}}{{println .Source}}{{end}}' "${all[@]}")
- while IFS= read -r dest; do
-  case "$dest" in "$root/agy"|"$root/agy/"*|/opt/agy|/opt/agy/*|/box/state/agy|/box/state/agy/*) exit 32;; esac
- done <<< "$mounts"
+ check_mounts "${all[@]}"
 fi
 if pgrep -f '^/opt/agy/antigravity([[:space:]]|$)' >/dev/null; then exit 32; else [[ $? == 1 ]] || exit 33; fi
 volume_root=$(podman info --format '{{.Store.VolumePath}}')
@@ -53,16 +75,7 @@ while IFS= read -r name; do
  flock -sn 8 && flock -sn 9 && [[ /proc/$$/fd/8 -ef $base.lock ]] || exit 34
  IFS= read -r value < "$base.epoch" || exit 34
  [[ $value =~ ^[1-9][0-9]*$ ]] || exit 34
- meta=$(podman volume inspect --format '{{.Driver}} {{len .Options}} {{.Mountpoint}}' "$name" </dev/null)
- dir=$volume_root/$name/_data
- [[ $meta == "local 0 $dir" && ! -L $volume_root/$name ]] || exit 33
- # Anchor both lookups on an open directory, never traverse a workspace
- # symlink, and distinguish ENOENT from a failed lookup. Read no files.
- podman unshare perl -MFcntl=:DEFAULT -MErrno=ENOENT -e '
-  sysopen(my $root, $ARGV[0], O_RDONLY | O_DIRECTORY | O_NOFOLLOW) or exit 33;
-  sysopen(my $state, "/proc/self/fd/".fileno($root)."/state", O_RDONLY | O_DIRECTORY | O_NOFOLLOW) or exit($! == ENOENT ? 0 : 33);
-  exit 35 if lstat("/proc/self/fd/".fileno($state)."/agy");
-  exit($! == ENOENT ? 0 : 33);' -- "$dir" </dev/null
+ check_volume "$name"
  printf 'volume %s %s\n' "$id" "$value"
  exec 9<&- 8<&-
 done <<< "$names"
@@ -71,18 +84,62 @@ end_names=$(volumes)
 [[ $ids == "$end_ids" && $names == "$end_names" ]] || exit 36
 printf 'complete %s\n' "$2"`
 
+// SetBoxCutover supplies the store fence used when restoring box forwards.
+func (h *Host) SetBoxCutover(read func(context.Context) (string, func(), error)) { h.boxCutover = read }
+
+// RequireAgyRetired checks a late or reconnected host before admitting local
+// work. A previous registration under the same name is not evidence. This
+// proof covers only the current driver and master, never global history.
+func (h *Host) RequireAgyRetired(ctx context.Context, cutover string) error {
+	if err := h.lock(ctx); err != nil {
+		return err
+	}
+	defer h.unlock()
+	return h.requireAgyRetired(ctx, cutover)
+}
+
+func (h *Host) requireAgyRetired(ctx context.Context, cutover string) error {
+	if proof := h.agyRetired.Load(); cutover == "" || proof != nil && *proof == cutover {
+		return nil
+	}
+	_, err := h.verifyAgyRetired(ctx, cutover, nil)
+	return err
+}
+
+// StartRetiredContainer refuses to reactivate a pre-cutover bind or a
+// workspace with a legacy token, even when starting only to archive it.
+func (h *Host) StartRetiredContainer(ctx context.Context, id contract.BoxID) error {
+	guard := agyChecks + "root=" + quote(h.dataDir) + "\n" + `check_mounts "$id"
+volume_root=$(podman info --format '{{.Store.VolumePath}}') || exit 33
+[[ $volume_root == /* && -d $volume_root && ! -L $volume_root ]] || exit 33
+check_volume "dyna-box-$id"
+`
+	err := h.startContainer(ctx, id, guard)
+	var exit remoteExit
+	if errors.As(err, &exit) && (exit == 32 || exit == 33 || exit == 35) {
+		h.agyRetired.Store(nil)
+		return errors.New("box start refused: legacy agy mounts or state could not be ruled out")
+	}
+	return err
+}
+
 // VerifyAgyRetired inspects every local box volume and container, including
 // stopped and orphaned ones. Only a complete framed response is evidence.
 func (h *Host) VerifyAgyRetired(ctx context.Context, cutover string, history []contract.BoxID) (string, error) {
+	if err := h.lock(ctx); err != nil {
+		return "", err
+	}
+	defer h.unlock()
+	return h.verifyAgyRetired(ctx, cutover, history)
+}
+
+func (h *Host) verifyAgyRetired(ctx context.Context, cutover string, history []contract.BoxID) (string, error) {
+	h.agyRetired.Store(nil)
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
 	var input bytes.Buffer
 	for _, id := range history {
 		fmt.Fprintln(&input, id)
-	}
-	select {
-	case h.shortGate <- struct{}{}:
-		defer func() { <-h.shortGate }()
-	case <-ctx.Done():
-		return "", ctx.Err()
 	}
 	out, err := h.executeOver(ctx, h.direct(), input.Bytes(), "bash", "-c", agyInventoryScript, "dyna-agy-inventory", h.dataDir, cutover)
 	var exit remoteExit
@@ -103,5 +160,6 @@ func (h *Host) VerifyAgyRetired(ctx context.Context, cutover string, history []c
 	if err != nil || bytes.Count(out, []byte("history ")) != len(history) || !bytes.HasSuffix(out, []byte("complete "+cutover+"\n")) {
 		return "", errors.New("could not verify the complete host inventory")
 	}
+	h.agyRetired.Store(&cutover)
 	return fmt.Sprintf("%d historical boxes, %d volumes, inventory %x", len(history), bytes.Count(out, []byte("volume ")), sha256.Sum256(out)), nil
 }

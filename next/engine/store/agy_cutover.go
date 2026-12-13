@@ -38,10 +38,29 @@ func (s *Store) AgyCutover(ctx context.Context) (cutover AgyCutover, ok bool, er
 	return cutover, err == nil, err
 }
 
+// BoxCutover pins the legacy mount decision through the host launch. The
+// caller releases it after the final start; no database transaction spans I/O.
+func (s *Store) BoxCutover(ctx context.Context) (string, func(), error) {
+	s.agyStarts.RLock()
+	held, _, err := s.AgyCutover(ctx)
+	if err != nil {
+		s.agyStarts.RUnlock()
+		return "", nil, err
+	}
+	return held.ID, s.agyStarts.RUnlock, nil
+}
+
 // BeginAgyCutover starts the cutover under a fresh id, or returns the one already started. Starting it governs Antigravity:
 // its row in provider_activations holds every agy session's work until an account is activated, and the revision moves, so
 // an admission read before the cutover is stale after it.
 func (s *Store) BeginAgyCutover(ctx context.Context, now time.Time) (AgyCutover, error) {
+	if !s.agyStarts.TryLock() {
+		if current, begun, err := s.AgyCutover(ctx); begun || err != nil {
+			return current, err
+		}
+		return AgyCutover{}, errors.New("a box is starting; retry Antigravity activation after it finishes")
+	}
+	defer s.agyStarts.Unlock()
 	var raw [12]byte
 	if _, err := rand.Read(raw[:]); err != nil {
 		return AgyCutover{}, err
