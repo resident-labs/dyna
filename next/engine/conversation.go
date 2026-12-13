@@ -20,9 +20,10 @@ func (s *Service) dispatchConversation(ctx context.Context, session contract.Ses
 		var result store.SessionDispatch
 		err = s.withConversationProfile(current.Profile, func(p conversationProfile) error {
 			admission, err := s.providerGate.admitModel(ctx, current, p.admitTarget)
+			// A successful catalog refresh wakes the waiting sessions.
 			if errors.Is(err, errCatalogLoading) {
 				return nil
-			} // Catalog refresh wakes waiting sessions.
+			}
 			if err != nil {
 				return err
 			}

@@ -357,22 +357,15 @@ func (p *ProfileConfig) update(name contract.ProfileName, value *profile, create
 
 // profileAdmission runs under the registry lock. For an edit, resolve the
 // destination against the proposed registry, not the one still on disk.
-func (s *Service) profileAdmission(ctx context.Context, session store.Session, name contract.ProfileName, current, next map[contract.ProfileName]profile) (store.Admission, *contract.Error) {
-	admit := func(name contract.ProfileName, entries map[contract.ProfileName]profile) (store.Admission, error) {
-		target, err := s.profileTarget(entries, name)
-		if err != nil {
-			return store.Admission{}, err
-		}
-		return s.providerGate.admitModel(ctx, session, target)
-	}
-	target, err := admit(name, next)
+func (s *Service) profileAdmission(ctx context.Context, session store.Session, current, next admitTarget) (store.Admission, *contract.Error) {
+	target, err := s.providerGate.admitModel(ctx, session, next)
 	if err != nil {
 		return store.Admission{}, failure(err)
 	}
 	if target.Hold != "" {
-		return store.Admission{}, &contract.Error{Code: contract.ErrConflict, Message: fmt.Sprintf("profile %s is unavailable for this session: %s", name, target.Hold)}
+		return store.Admission{}, &contract.Error{Code: contract.ErrConflict, Message: fmt.Sprintf("profile %s is unavailable for this session: %s", next.Profile, target.Hold)}
 	}
-	previous, err := admit(session.Profile, current)
+	previous, err := s.providerGate.admitModel(ctx, session, current)
 	if err != nil {
 		return store.Admission{}, failure(err)
 	}
@@ -448,8 +441,9 @@ func (s *Service) updateProfile(ctx context.Context, who contract.Principal, nam
 			if from == to && old.Provider == dest.Provider && old.Model == dest.Model && !providerChanged {
 				continue
 			}
+			before, after := old.target(from, p.entries), dest.target(to, next)
 			for _, session := range sessions {
-				admission, problem := s.profileAdmission(ctx, session, to, p.entries, next)
+				admission, problem := s.profileAdmission(ctx, session, before, after)
 				if problem != nil {
 					return problem
 				}
@@ -474,7 +468,7 @@ func (s *Service) updateProfile(ctx context.Context, who contract.Principal, nam
 	// A move commits before the rename. If the rename fails, the old profile
 	// still exists, but the moved sessions are already on their replacement.
 	if len(moved) > 0 {
-		s.sessionsMoved(ctx, moved, replacement)
+		s.providerGate.dropUnservedPins(ctx, moved, replacement)
 	}
 	if problem != nil {
 		return problem
@@ -482,7 +476,7 @@ func (s *Service) updateProfile(ctx context.Context, who contract.Principal, nam
 	s.wakeWorkflowsOnProfile(ctx, name)
 	var ids []contract.SessionID
 	for profile, sessions := range changed {
-		s.sessionsMoved(ctx, sessions, profile)
+		s.providerGate.dropUnservedPins(ctx, sessions, profile)
 		for _, session := range sessions {
 			ids = append(ids, session.ID)
 		}
@@ -494,13 +488,14 @@ func (s *Service) updateProfile(ctx context.Context, who contract.Principal, nam
 
 // withProfile holds one snapshot through the assignment's commit, so an
 // edit cannot change either harness or remove the profile in between.
-func (s *Service) withProfile(name contract.ProfileName, fn func(map[contract.ProfileName]profile) *contract.Error) *contract.Error {
-	entries, _, release := s.readProfiles()
+func (s *Service) withProfile(name contract.ProfileName, fn func(profileView, conversationProfile) *contract.Error) *contract.Error {
+	view, _, release := s.readProfiles()
 	defer release()
-	if _, err := s.profileTarget(entries, name); err != nil {
+	p, err := view(name)
+	if err != nil {
 		return invalid("unknown profile")
 	}
-	return fn(entries)
+	return fn(view, p)
 }
 
 // wakeWorkflowsOnProfile wakes the box streams, which send a reload if the crew's profiles changed.

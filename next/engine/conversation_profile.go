@@ -15,44 +15,47 @@ type conversationProfile struct {
 	TextOnlyModels []contract.TextOnlyModel
 }
 
-// profileTarget is called with the registry lock held. For edits, pass the
-// proposed entries; read-only registries have no entries map or edits.
-func (s *Service) profileTarget(entries map[contract.ProfileName]profile, name contract.ProfileName) (admitTarget, error) {
-	if entries == nil {
-		model, _, err := s.profiles.Model(name)
-		if err != nil {
-			return admitTarget{}, err
-		}
-		return admitTarget{Profile: name, Model: model, Harness: s.profiles.Harness(name), AccountProvider: s.profiles.ModelProvider(model.ID)}, nil
-	}
-	v, ok := entries[name]
-	if !ok {
-		return admitTarget{}, fmt.Errorf("unknown profile %q", name)
-	}
-	return admitTarget{Profile: name, Model: v.modelChoice(), Harness: v.Harness, AccountProvider: modelProvider(entries, v.Model)}, nil
+// A profileView resolves every name from one revision. It must not acquire
+// another registry lock: a queued edit would block the second read forever.
+type profileView func(contract.ProfileName) (conversationProfile, error)
+
+func (p profile) target(name contract.ProfileName, entries map[contract.ProfileName]profile) admitTarget {
+	return admitTarget{Profile: name, Model: p.modelChoice(), Harness: p.Harness, AccountProvider: modelProvider(entries, p.Model)}
 }
 
-// readProfiles holds editable registries for a decision through commit.
-// The web development harness also supplies a read-only resolver.
-func (s *Service) readProfiles() (map[contract.ProfileName]profile, []contract.TextOnlyModel, func()) {
+// readProfiles holds an editable registry through the caller's commit. The
+// read-only web development resolver never needs a lock.
+func (s *Service) readProfiles() (profileView, []contract.TextOnlyModel, func()) {
 	if cfg, ok := s.profiles.(*ProfileConfig); ok {
 		cfg.mu.RLock()
-		return cfg.entries, cfg.textOnly, cfg.mu.RUnlock
+		entries, models := cfg.entries, cfg.textOnly
+		return func(name contract.ProfileName) (conversationProfile, error) {
+			v, ok := entries[name]
+			if !ok {
+				return conversationProfile{}, fmt.Errorf("unknown profile %q", name)
+			}
+			return conversationProfile{admitTarget: v.target(name, entries), CompactTokens: v.CompactTokens, MaxConcurrent: v.MaxConcurrent, TextOnlyModels: models}, nil
+		}, models, cfg.mu.RUnlock
 	}
-	return nil, s.profiles.TextOnlyModels(), func() {}
+	profiles := s.profiles
+	models := profiles.TextOnlyModels()
+	return func(name contract.ProfileName) (conversationProfile, error) {
+		model, _, err := profiles.Model(name)
+		if err != nil {
+			return conversationProfile{}, err
+		}
+		target := admitTarget{Profile: name, Model: model, Harness: profiles.Harness(name), AccountProvider: profiles.ModelProvider(model.ID)}
+		return conversationProfile{admitTarget: target, CompactTokens: profiles.CompactionTokens(name), MaxConcurrent: profiles.MaxConcurrent(name), TextOnlyModels: models}, nil
+	}, models, func() {}
 }
 
 // fn must not re-enter the registry or use the network.
 func (s *Service) withConversationProfile(name contract.ProfileName, fn func(conversationProfile) error) error {
-	entries, models, release := s.readProfiles()
+	view, _, release := s.readProfiles()
 	defer release()
-	target, err := s.profileTarget(entries, name)
+	p, err := view(name)
 	if err != nil {
 		return err
 	}
-	v := entries[name]
-	if entries == nil {
-		v.CompactTokens, v.MaxConcurrent = s.profiles.CompactionTokens(name), s.profiles.MaxConcurrent(name)
-	}
-	return fn(conversationProfile{admitTarget: target, CompactTokens: v.CompactTokens, MaxConcurrent: v.MaxConcurrent, TextOnlyModels: models})
+	return fn(p)
 }

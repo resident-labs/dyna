@@ -388,7 +388,7 @@ func TestProfileEditWaitsForAnAssignmentInFlight(t *testing.T) {
 		t.Fatal(err)
 	}
 	inside, release, done := make(chan struct{}), make(chan struct{}), make(chan *contract.Error)
-	go (&Service{profiles: config}).withProfile("test", func(map[contract.ProfileName]profile) *contract.Error {
+	go (&Service{profiles: config}).withProfile("test", func(profileView, conversationProfile) *contract.Error {
 		close(inside)
 		<-release
 		return nil
@@ -420,7 +420,7 @@ func TestHarnessReadUnderTheHeldLockCompletesWithAnEditQueued(t *testing.T) {
 	}
 	finished, edited := make(chan contract.Harness, 1), make(chan struct{})
 	go func() {
-		(&Service{profiles: config}).withProfile("gem", func(entries map[contract.ProfileName]profile) *contract.Error {
+		(&Service{profiles: config}).withProfile("gem", func(view profileView, _ conversationProfile) *contract.Error {
 			queued := make(chan struct{})
 			go func() {
 				close(queued)
@@ -429,7 +429,11 @@ func TestHarnessReadUnderTheHeldLockCompletesWithAnEditQueued(t *testing.T) {
 			}()
 			<-queued
 			time.Sleep(100 * time.Millisecond)
-			finished <- entries["other"].Harness
+			other, err := view("other")
+			if err != nil {
+				t.Error(err)
+			}
+			finished <- other.Harness
 			return nil
 		})
 	}()

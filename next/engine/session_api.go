@@ -199,7 +199,7 @@ func (s *Service) startSession(ctx context.Context, caller contract.Principal, r
 		return contract.SessionStartResponse{}, failure(err)
 	}
 	var response contract.SessionStartResponse
-	problem = s.withProfile(req.Profile, func(_ map[contract.ProfileName]profile) *contract.Error {
+	problem = s.withProfile(req.Profile, func(profileView, conversationProfile) *contract.Error {
 		var err error
 		response, err = s.store.StartSession(ctx, session, parent, sizeName, req.Goal, event, initial, "", req.SameHost, req.Host, req.ClientID, s.maxDepth)
 		if err != nil {
@@ -815,9 +815,6 @@ func (s *Service) SessionSetProfile(ctx context.Context, caller contract.Princip
 	if problem != nil {
 		return response, problem
 	}
-	if _, _, err := s.profiles.Model(req.Profile); err != nil {
-		return response, invalid("unknown profile")
-	}
 	event, err := s.event(target.Room, caller, contract.SessionProfileChanged{Session: target.ID, Profile: req.Profile})
 	if err != nil {
 		return response, failure(err)
@@ -825,21 +822,19 @@ func (s *Service) SessionSetProfile(ctx context.Context, caller contract.Princip
 	switching := false
 	// The harnesses are compared, the target checked and the write committed under one hold of the profile registry, so an edit of
 	// either profile cannot land between the decision and the write.
-	problem = s.withProfile(req.Profile, func(entries map[contract.ProfileName]profile) *contract.Error {
+	problem = s.withProfile(req.Profile, func(view profileView, next conversationProfile) *contract.Error {
+		current, err := view(target.Profile)
+		if err != nil {
+			return failure(err)
+		}
 		var harness *store.HarnessSwitch
-		admission, problem := s.profileAdmission(ctx, target, req.Profile, entries, entries)
+		admission, problem := s.profileAdmission(ctx, target, current.admitTarget, next.admitTarget)
 		if problem != nil {
 			return problem
 		}
 		split := admission.Activation.Account != ""
-		harnessOf := func(name contract.ProfileName) contract.Harness {
-			if entries == nil {
-				return s.profiles.Harness(name)
-			}
-			return entries[name].Harness
-		}
-		if harnessOf(target.Profile) != harnessOf(req.Profile) {
-			if problem := s.checkHarnessSwitch(ctx, target, req.Profile, harnessOf(req.Profile), split); problem != nil {
+		if current.Harness != next.Harness {
+			if problem := s.checkHarnessSwitch(ctx, target, req.Profile, next.Harness, split); problem != nil {
 				return problem
 			}
 			if !split {
@@ -868,7 +863,7 @@ func (s *Service) SessionSetProfile(ctx context.Context, caller contract.Princip
 		return nil
 	})
 	if problem == nil {
-		s.sessionsMoved(ctx, []store.Session{target}, req.Profile)
+		s.providerGate.dropUnservedPins(ctx, []store.Session{target}, req.Profile)
 		if switching {
 			s.refreshBox(ctx, target)
 		}

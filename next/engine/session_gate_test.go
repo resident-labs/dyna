@@ -18,7 +18,6 @@ func TestSessionGateKeepsLocalConversationUntilActivation(t *testing.T) {
 	s, room, _, _ := agySetup(t)
 	sid := startOn(t, s, room, "legacy", "other", "host")
 	readySession(t, s, sid)
-	NewAccountActions(s, nil, nil)
 	ctx := t.Context()
 	hello, problem := s.BoxHello(ctx, boxCaller(sid), contract.BoxHelloRequest{Workspace: "new-binary", Conversations: true, ComputeOnly: true})
 	if problem != nil || hello.ComputeOnly || hello.Harness != contract.HarnessPig {
@@ -33,7 +32,7 @@ func TestSessionGateKeepsLocalConversationUntilActivation(t *testing.T) {
 func activateTestModel(t *testing.T, s *Service) private.Activation {
 	t.Helper()
 	ctx := t.Context()
-	actions := NewAccountActions(s, nil, nil)
+	actions := s.providerGate
 	if err := s.store.SaveProxyAuth(ctx, store.ProxyAuth{ID: "p", Provider: "codex", Record: []byte("{}")}, true); err != nil {
 		t.Fatal(err)
 	}
@@ -428,4 +427,17 @@ func TestProviderWaitTracksGovernedAgyQuotaWithoutAProxy(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("")
+}
+
+func TestProfileChangeWaitsForColdAccountCatalog(t *testing.T) {
+	r := newGateRig(t, gateProfiles)
+	storetest.Activate(t, r.st, contract.ProviderAnthropic, "a")
+	r.actions.credentials = func(context.Context) ([]model.Credential, error) { return nil, errors.New("fixture catalog offline") }
+	_, p := r.actions.service.SessionSetProfile(r.ctx, contract.Principal{Kind: contract.PrincipalOwner}, contract.SessionSetProfileRequest{Session: "s3", Profile: "opus"})
+	if p == nil || p.Code != contract.ErrUnavailable || !strings.Contains(p.Message, "retry") {
+		t.Fatalf("cold profile move: %v", p)
+	}
+	if session, err := r.st.Session(r.ctx, "s3"); err != nil || session.Profile != "glm" {
+		t.Fatalf("cold move committed: %+v %v", session, err)
+	}
 }

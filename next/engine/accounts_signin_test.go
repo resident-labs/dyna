@@ -39,7 +39,7 @@ func TestAccountsListSaysWhenARefusedSignInStopsServing(t *testing.T) {
 	})}
 	go func() { _ = server.Serve(proxy.Listener) }()
 	defer server.Close()
-	actions := NewAccountActions(New(st, nil, nil, time.Now), proxy.Connections("invented-management-key", st, time.Now), proxy.Quotas("invented-management-key", st, time.Now))
+	actions := New(st, nil, nil, time.Now).ConfigureAccounts(proxy.Connections("invented-management-key", st, time.Now), proxy.Quotas("invented-management-key", st, time.Now))
 	listed, problem := actions.AccountsList(ctx, contract.Principal{Kind: contract.PrincipalOwner}, contract.AccountsListRequest{})
 	if problem != nil {
 		t.Fatal(problem)
