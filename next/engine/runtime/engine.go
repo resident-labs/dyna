@@ -73,14 +73,15 @@ func (s *serviceWithHosts) HostList(ctx context.Context, caller contract.Princip
 // HostAgySeed is the owner's `dyna agy seed`: the service says whether the host may be seeded at all, the boxes do the copy, which refuses a
 // host that has an account folder.
 func (s *serviceWithHosts) HostAgySeed(ctx context.Context, caller contract.Principal, req contract.HostAgySeedRequest) (contract.HostAgySeedResponse, *contract.Error) {
-	if problem := s.Service.AgySeedProblem(ctx, caller, req.Host); problem != nil {
-		return contract.HostAgySeedResponse{}, problem
-	}
 	end, ok := s.Service.AgyExclusive()
 	if !ok {
 		return contract.HostAgySeedResponse{}, &contract.Error{Code: contract.ErrConflict, Message: "an agy seed, switch or import is already running"}
 	}
 	defer end()
+	// Checked under the exclusion the Antigravity cutover takes too, so a seed never crosses it.
+	if problem := s.Service.AgySeedProblem(ctx, caller, req.Host); problem != nil {
+		return contract.HostAgySeedResponse{}, problem
+	}
 	if held, err := s.Service.AgySwitchHeld(ctx); err != nil {
 		return contract.HostAgySeedResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "account state unavailable"}
 	} else if held {
@@ -289,6 +290,7 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	accounts.SetAgyLogin(agylogin.New(agylogin.Config{Layout: layout, NewID: store.NewAgyAccountID, Publish: accounts.PublishAgy}))
 	accounts.SetAgyHosts(boxes)
+	accounts.SetAgyVerifier(boxes)
 	if err := service.ConfigureOperations(ctx, map[contract.OpKind]approve.Entry{"accounts.action": accounts.Entry(), "addon.global": service.AddonGlobal(), "pr.stack": service.PrStack(token, &url.URL{Scheme: "https", Host: "api.github.com"}, http.DefaultTransport), "pr.open": service.PrOpen(token, &url.URL{Scheme: "https", Host: "api.github.com"}, http.DefaultTransport), "hostexec.grant": service.HostexecGrant(), "hostexec.run": service.HostexecRunEntry(), "pool.add": service.PoolAddEntry(), "room.hosts": service.RoomHostsEntry()}, cfg.ApprovalsExpiry); err != nil {
 		return err
 	}

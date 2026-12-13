@@ -110,12 +110,18 @@ func (e *HostHeldError) Error() string {
 	return fmt.Sprintf("host %s still holds %s", e.Host, strings.Join(e.Held, ", "))
 }
 
+// Begin refuses provisioning and draining hosts. Until verification, defer
+// both transitions: a pool script could otherwise destroy a machine before
+// RemoveHost gets a chance to refuse.
+const agyVerifying = `EXISTS (SELECT 1 FROM agy_cutover WHERE state!='verified')`
+
 // hostHeld reads what keeps a host, so nothing that needs it goes with it. A deleted box holds nothing, though it keeps its host.
 // Without boxes, only what is not a box counts, for a removal that discards the boxes.
 func hostHeld(ctx context.Context, tx *sql.Tx, host contract.HostName, boxes bool) error {
 	held, err := listIDs[string](ctx, tx, `SELECT 'session '||s.name||' ('||b.state||')' FROM boxes b JOIN sessions s ON s.id=b.session WHERE ?2 AND b.host=?1 AND b.state!='deleted'
 		UNION ALL SELECT 'service '||json_extract(spec,'$.name') FROM services WHERE ?2 AND host=?1 AND NOT (state='failed' AND reason='host_removed')
 		UNION ALL SELECT 'retained box '||box||' (session '||session||')' FROM retained_boxes WHERE host=?1
+		UNION ALL SELECT 'an unfinished Antigravity inventory' WHERE `+agyVerifying+`
 		UNION ALL SELECT 'a subscription run' FROM subscription_runs WHERE host=?1
 		UNION ALL SELECT 'host-exec run '||op FROM hostexec_runs WHERE host=?1 AND ended_at IS NULL
 		UNION ALL SELECT 'the --only rule of room '||r.id FROM rooms r, json_each(r.only_hosts) j WHERE j.value=?1`, host, boxes)

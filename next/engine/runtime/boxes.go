@@ -44,6 +44,9 @@ type boxStore interface {
 	RoomRepos(context.Context, contract.RoomID) ([]contract.RoomRepo, error)
 	ActiveRuns(context.Context) ([]store.HookRun, error)
 	PinWorkflowImage(context.Context, contract.SessionID, string) (string, error)
+	BoxCutover(context.Context) (string, func(), error)
+	AgyCutover(context.Context) (store.AgyCutover, bool, error)
+	AgyInventory(context.Context) (map[int64][]contract.BoxID, error)
 }
 
 type Boxes struct {
@@ -177,7 +180,6 @@ func (b *Boxes) Create(ctx context.Context, spec lifecycle.BoxSpec) (string, err
 		return "", err
 	}
 	spec.Root = session.Root
-	spec.Agy = b.Pressure != nil && b.Pressure.AgyProfile(session.Profile)
 	spec.Handoff = session.HandoffGen
 	if err := b.Sockets.AddBox(spec.Box, spec.Session, session.Room); err != nil {
 		return "", box.RuntimeCreateError{Err: err}
@@ -216,6 +218,12 @@ func (b *Boxes) Create(ctx context.Context, spec lifecycle.BoxSpec) (string, err
 	if err != nil {
 		return "", err
 	}
+	launch, err := b.boxLaunch(ctx, h, session.Profile)
+	if err != nil {
+		return "", err
+	}
+	defer launch.release()
+	spec.Agy = launch.legacyAgy
 	spec.Needs, spec.Stack = image.Needs, image.Stack
 	slice, c := b.container(spec, image.Tag, shared)
 	// Mark attempts before the step: a failed or timed-out host call may
@@ -251,7 +259,7 @@ func (b *Boxes) Create(ctx context.Context, spec lifecycle.BoxSpec) (string, err
 			return "", err
 		}
 	}
-	if err = run(contract.StartContainer, "container start", func(ctx context.Context) error { return h.StartContainer(ctx, spec.Box) }); err != nil {
+	if err = run(contract.StartContainer, "container start", func(ctx context.Context) error { return launch.start(ctx, spec.Box) }); err != nil {
 		return "", box.RuntimeCreateError{Err: err}
 	}
 	ok = true
@@ -360,6 +368,11 @@ func (b *Boxes) Start(ctx context.Context, id contract.BoxID) error {
 	if err != nil {
 		return err
 	}
+	launch, err := b.boxLaunch(ctx, host, session.Profile)
+	if err != nil {
+		return err
+	}
+	defer launch.release()
 	// A closing box starts only to archive, so neither a host's mount nor a broken sidecar can hold up its close.
 	if record.State != contract.BoxClosing {
 		// The size can have shrunk since the container was made (session set_size), and the slice is what holds a box to it.
@@ -379,12 +392,12 @@ func (b *Boxes) Start(ctx context.Context, id contract.BoxID) error {
 		}
 	}
 	// A closing box starts only to archive, so a missing sign-in cannot hold up its close.
-	agy := record.State != contract.BoxClosing && b.Pressure != nil && b.Pressure.AgyProfile(session.Profile)
+	agy := launch.legacyAgy && record.State != contract.BoxClosing
 	return run(contract.StartContainer, func(ctx context.Context) error {
 		if err := b.checkAgySources(ctx, host, agy); err != nil {
 			return err
 		}
-		return host.StartContainer(ctx, id)
+		return launch.start(ctx, id)
 	})
 }
 
@@ -419,7 +432,13 @@ func closingLeftovers(ctx context.Context, host interface {
 // Stop stops a box and, once it is down, the rest of its pod.
 func (b *Boxes) Stop(ctx context.Context, id contract.BoxID) error {
 	ctx = podman.WithRemoteCancellation(ctx)
-	host, err := b.containerHost(ctx, id)
+	// Quarantine must never block stopping a legacy container. Stop needs
+	// only the host, not the live box forwards that recovery establishes.
+	record, err := b.Store.Box(ctx, id)
+	if err != nil {
+		return err
+	}
+	host, err := b.host(ctx, record.Host)
 	if err != nil {
 		return err
 	}
@@ -530,16 +549,6 @@ func (b *Boxes) Recreate(ctx context.Context, spec lifecycle.BoxSpec, image stri
 		return err
 	}
 	steps.Done("instructions")
-	ok := false
-	defer func() {
-		if !ok {
-			cleanup, stop := startCleanupContext(ctx)
-			defer stop()
-			if epoch, err := h.BoxEpoch(cleanup, spec.Box); err == nil {
-				_ = h.StopBox(cleanup, spec.Box, epoch)
-			}
-		}
-	}()
 	if err := run(contract.StartBuildCache, func(ctx context.Context) error { b.startBuildCache(ctx, spec.Host, h); return nil }); err != nil {
 		return err
 	}
@@ -559,9 +568,24 @@ func (b *Boxes) Recreate(ctx context.Context, spec lifecycle.BoxSpec, image stri
 		return err
 	}
 	spec.Root = session.Root
-	spec.Agy = b.Pressure != nil && b.Pressure.AgyProfile(session.Profile)
+	launch, err := b.boxLaunch(ctx, h, session.Profile)
+	if err != nil {
+		return err
+	}
+	defer launch.release()
+	spec.Agy = launch.legacyAgy
 	spec.Handoff = session.HandoffGen
 	slice, c := b.container(spec, image, shared)
+	ok := false
+	defer func() {
+		if !ok {
+			cleanup, stop := startCleanupContext(ctx)
+			defer stop()
+			if epoch, err := h.BoxEpoch(cleanup, spec.Box); err == nil {
+				_ = h.StopBox(cleanup, spec.Box, epoch)
+			}
+		}
+	}()
 	if err := run(contract.StartSlice, func(ctx context.Context) error { return h.EnsureSlice(ctx, slice) }); err != nil {
 		return err
 	}
@@ -581,7 +605,7 @@ func (b *Boxes) Recreate(ctx context.Context, spec lifecycle.BoxSpec, image stri
 		}
 		steps.Done("sidecars")
 	}
-	if err := run(contract.StartContainer, func(ctx context.Context) error { return h.StartContainer(ctx, spec.Box) }); err != nil {
+	if err := run(contract.StartContainer, func(ctx context.Context) error { return launch.start(ctx, spec.Box) }); err != nil {
 		return err
 	}
 	steps.Done("container start")

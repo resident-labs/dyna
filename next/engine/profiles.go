@@ -572,6 +572,13 @@ func (s *Service) BoxHarness(ctx context.Context, id contract.BoxID) (contract.H
 	return s.store.BoxHarness(ctx, id)
 }
 
+// AgyCutoverBegun says the Antigravity cutover has begun: from then on no legacy box opens a new agy exit, while one already
+// open runs to its end.
+func (s *Service) AgyCutoverBegun(ctx context.Context) (bool, error) {
+	_, begun, err := s.store.AgyCutover(ctx)
+	return begun, err
+}
+
 // AgyProfile says a profile runs on the agy harness.
 func (s *Service) AgyProfile(name contract.ProfileName) bool {
 	return s.profiles.Harness(name) == contract.HarnessAgy
@@ -642,6 +649,12 @@ func (s *Service) AgySeedProblem(ctx context.Context, caller contract.Principal,
 	}
 	if hosts[index].ExecOnly || hosts[index].NoAgents {
 		return invalid(fmt.Sprintf("host %s is exec-only or has agents off; seeding requires agents on", name))
+	}
+	// A seed copies the host sign-in for the legacy agy boxes, which run no more once the cutover began.
+	if _, begun, err := s.store.AgyCutover(ctx); err != nil {
+		return failure(err)
+	} else if begun {
+		return &contract.Error{Code: contract.ErrConflict, Message: "Antigravity moved out of boxes: no host is seeded any more"}
 	}
 	return nil
 }
