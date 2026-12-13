@@ -50,11 +50,47 @@ func (h headers) RoundTrip(r *http.Request) (*http.Response, error) {
 	return http.DefaultTransport.RoundTrip(r)
 }
 
-// mcp answers an MCP call's body, one JSON-RPC message, from the room server it names. The box's own session with the server
-// answers initialize, so a runtime never holds a session of the server's; tools/list and tools/call go to the server, and any
-// other method is not one this gateway has. A notification or a response has no answer. ctx is the call's, box the box's,
-// which a command server runs for.
+// mcpProblemBytes bounds what a refused MCP call says, so no diagnostic of a server's is passed on whole.
+const mcpProblemBytes = 4 << 10
+
+// mcp answers an MCP call's body: the one place its answer takes the form compute.answer carries, and is bounded. An answer
+// larger than a runtime takes, a result or an error alike, is replaced by one saying its outcome is unknown; when even that
+// cannot name the request's ID within the bound, or the call is refused, a short refusal says so.
 func (s *Server) mcp(ctx, box context.Context, call contract.ComputeMCP) (json.RawMessage, *contract.Error) {
+	response, problem := s.mcpResponse(ctx, box, call)
+	if problem != nil {
+		if len(problem.Message) > mcpProblemBytes {
+			problem = &contract.Error{Code: problem.Code, Message: "the MCP call failed with a diagnostic too large to show, so its outcome is unknown"}
+		}
+		return nil, problem
+	}
+	if response == nil {
+		return nil, nil
+	}
+	// wire writes a response as compute.answer carries it, an embedded json.RawMessage: compact and HTML-escaped, which only
+	// grows it. It reports false for one larger than a runtime takes.
+	wire := func(response *jsonrpc.Response) (json.RawMessage, bool) {
+		data, err := jsonrpc.EncodeMessage(response)
+		if err != nil || len(data) > mcpAnswerBytes {
+			return nil, false
+		}
+		data, err = json.Marshal(json.RawMessage(data))
+		return data, err == nil && len(data) <= mcpAnswerBytes
+	}
+	if data, ok := wire(response); ok {
+		return data, nil
+	}
+	if data, ok := wire(&jsonrpc.Response{ID: response.ID, Error: &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: fmt.Sprintf("the answer is larger than the %d bytes a runtime takes, so it is not shown and the outcome is unknown", mcpAnswerBytes)}}); ok {
+		return data, nil
+	}
+	return nil, &contract.Error{Code: contract.ErrUnavailable, Message: "no answer naming the request's ID fits what a runtime takes, so the outcome is unknown"}
+}
+
+// mcpResponse is the JSON-RPC response to an MCP call's body, one message, from the room server it names; or none, for a
+// notification or a response. The box's own session with the server answers initialize, so a runtime never holds a session
+// of the server's; tools/list and tools/call go to the server, and any other method is not one this gateway has. ctx is the
+// call's, box the box's, which a command server runs for.
+func (s *Server) mcpResponse(ctx, box context.Context, call contract.ComputeMCP) (*jsonrpc.Response, *contract.Error) {
 	message, err := jsonrpc.DecodeMessage(call.Body)
 	if err != nil {
 		return nil, &contract.Error{Code: contract.ErrInvalid, Message: "an MCP body is one JSON-RPC message: " + err.Error()}
@@ -63,7 +99,6 @@ func (s *Server) mcp(ctx, box context.Context, call contract.ComputeMCP) (json.R
 	if err != nil {
 		return nil, &contract.Error{Code: contract.ErrUnavailable, Message: fmt.Sprintf("MCP server %s did not start: %v", call.Server, err)}
 	}
-	// A notification, initialized among them, or a response has no answer.
 	request, ok := message.(*jsonrpc.Request)
 	if !ok || !request.IsCall() {
 		return nil, nil
@@ -97,7 +132,7 @@ func (s *Server) mcp(ctx, box context.Context, call contract.ComputeMCP) (json.R
 	case errors.As(err, &refused):
 		response.Error = refused
 	case err != nil && ctx.Err() != nil:
-		response.Error = &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: "the turn ended before the server answered, so whether the call ran is unknown"}
+		response.Error = &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: "the call stopped waiting before the server answered, so the outcome is unknown"}
 	case err != nil:
 		response.Error = &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: err.Error()}
 	default:
@@ -105,21 +140,7 @@ func (s *Server) mcp(ctx, box context.Context, call contract.ComputeMCP) (json.R
 			return nil, &contract.Error{Code: contract.ErrUnavailable, Message: err.Error()}
 		}
 	}
-	data, err := jsonrpc.EncodeMessage(response)
-	if err == nil && len(data) > mcpAnswerBytes {
-		// The server answered, so the call ran, but the runtime takes no answer this large, a result or an error: none of it
-		// is shown.
-		response.Result, response.Error = nil, &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: fmt.Sprintf("the answer came to %d bytes, more than the %d a runtime takes, so it is not shown: the call ran, and what it returned is unknown here", len(data), mcpAnswerBytes)}
-		data, err = jsonrpc.EncodeMessage(response)
-	}
-	switch {
-	case err != nil:
-		return nil, &contract.Error{Code: contract.ErrUnavailable, Message: err.Error()}
-	case len(data) > mcpAnswerBytes:
-		// The request's own ID leaves no room for an answer naming it.
-		return nil, &contract.Error{Code: contract.ErrUnavailable, Message: "the call ran, and no answer naming its ID fits what a runtime takes, so what it returned is unknown here"}
-	}
-	return data, nil
+	return response, nil
 }
 
 // mcpCall decodes a request's params as P and calls fn with them. Numbers stay as sent, so a tool's arguments reach the

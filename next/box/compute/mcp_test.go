@@ -18,9 +18,9 @@ import (
 
 // roomServer is a room MCP server over streamable HTTP that wants its header: echo answers, wait runs until its call is
 // stopped, and a resource stands for everything a runtime is not served.
-func roomServer(t *testing.T) (string, *atomic.Int32) {
+func roomServer(t *testing.T, instructions string) (string, *atomic.Int32) {
 	t.Helper()
-	server := mcp.NewServer(&mcp.Implementation{Name: "room", Version: "1"}, nil)
+	server := mcp.NewServer(&mcp.Implementation{Name: "room", Version: "1"}, &mcp.ServerOptions{Instructions: instructions})
 	var calls atomic.Int32
 	mcp.AddTool(server, &mcp.Tool{Name: "echo"}, func(_ context.Context, _ *mcp.CallToolRequest, in struct {
 		Text string `json:"text"`
@@ -34,7 +34,8 @@ func roomServer(t *testing.T) (string, *atomic.Int32) {
 	})
 	mcp.AddTool(server, &mcp.Tool{Name: "bigerror"}, func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
 		calls.Add(1)
-		return nil, nil, &jsonrpc.Error{Code: -32000, Message: strings.Repeat("x", mcpAnswerBytes)}
+		// Half the bound as the server writes it, three times the bound as compute.answer carries it.
+		return nil, nil, &jsonrpc.Error{Code: -32000, Message: strings.Repeat("<", mcpAnswerBytes/2)}
 	})
 	mcp.AddTool(server, &mcp.Tool{Name: "wait"}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
 		calls.Add(1)
@@ -59,7 +60,7 @@ func roomServer(t *testing.T) (string, *atomic.Int32) {
 func mcpServer(t *testing.T) (*Server, *answers, *atomic.Int32) {
 	t.Helper()
 	s, a, _ := newServer(t)
-	url, calls := roomServer(t)
+	url, calls := roomServer(t, "")
 	s.MCP = map[string]MCPServer{"room": {URL: url, Headers: map[string]string{"Authorization": "Bearer room"}}}
 	return s, a, calls
 }
@@ -187,6 +188,18 @@ func TestMCPAnswersAreBounded(t *testing.T) {
 	}
 	if calls.Load() != 3 {
 		t.Fatalf("the tools ran %d times", calls.Load())
+	}
+	// An initialize's instructions are the server's too.
+	escaped, _ := roomServer(t, strings.Repeat("<", mcpAnswerBytes/2))
+	// A server that cannot start says why, though not with a diagnostic of any size.
+	s.MCP = map[string]MCPServer{"escaped": {URL: escaped, Headers: map[string]string{"Authorization": "Bearer room"}}, "huge": {Command: strings.Repeat("x", 2*mcpProblemBytes)}}
+	s.Handle(ctx, mcpCallOf("m4", "", "escaped", `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`))
+	if answer := a.wait(t, "m4"); !strings.Contains(string(answer.MCP), "outcome is unknown") || len(answer.MCP) > 1024 {
+		t.Fatalf("escaped initialize: %d bytes, %.300s", len(answer.MCP), answer.MCP)
+	}
+	s.Handle(ctx, mcpCallOf("m5", "", "huge", `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+	if answer := a.wait(t, "m5"); answer.Error == nil || len(answer.Error.Message) > mcpProblemBytes || !strings.Contains(answer.Error.Message, "unknown") {
+		t.Fatalf("a large diagnostic: %+v", answer.Error)
 	}
 }
 
