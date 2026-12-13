@@ -325,6 +325,13 @@ func (s *Store) UnclosedSessions(ctx context.Context) ([]Session, error) {
 	}, "SELECT id,room,name,profile FROM sessions WHERE closed_at IS NULL ORDER BY created_at,id")
 }
 
+// LegacyBoxSessions are the open sessions whose box is laid out for the legacy harness: an agent harness in the box, or no
+// workspace that takes conversations. Governed work never runs there; it waits until the box is replaced compute-only.
+func (s *Store) LegacyBoxSessions(ctx context.Context) ([]contract.SessionID, error) {
+	return listIDs[contract.SessionID](ctx, s.Read(), `SELECT s.id FROM sessions s JOIN boxes b ON b.session=s.id LEFT JOIN box_workspaces w ON w.box=b.id
+	WHERE s.closed_at IS NULL AND b.state!=? AND NOT (coalesce(w.conversations,0)=1 AND b.harness='') ORDER BY s.id`, contract.BoxDeleted)
+}
+
 // ActivationServes says whether a conversation bound to activation may still act: its provider's row has exactly that
 // activation, serving or draining. A draining provider lets work already running finish; new work it no longer admits.
 // A zero activation never serves: only a conversation bound to a governed provider's activation asks.

@@ -572,6 +572,13 @@ func (s *Service) BoxHarness(ctx context.Context, id contract.BoxID) (contract.H
 	return s.store.BoxHarness(ctx, id)
 }
 
+// AgyCutoverBegun says the Antigravity cutover has begun: from then on no legacy box opens a new agy exit, while one already
+// open runs to its end.
+func (s *Service) AgyCutoverBegun(ctx context.Context) (bool, error) {
+	_, begun, err := s.store.AgyCutover(ctx)
+	return begun, err
+}
+
 // AgyProfile says a profile runs on the agy harness.
 func (s *Service) AgyProfile(name contract.ProfileName) bool {
 	return s.profiles.Harness(name) == contract.HarnessAgy

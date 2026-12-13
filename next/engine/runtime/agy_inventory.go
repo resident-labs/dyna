@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
-	"slices"
 	"time"
 
 	"github.com/resident-labs/dyna/box"
@@ -14,21 +12,17 @@ import (
 	"github.com/resident-labs/dyna/engine/store"
 )
 
-// Verify collects fresh read-only evidence for a held agy cutover. A cached
-// driver or heartbeat is not proof of registration, identity or retirement.
-func (b *Boxes) Verify(ctx context.Context, cutover string) ([]store.AgyHostEvidence, error) {
+// Verify collects fresh read-only evidence, one entry per open registration in
+// snapshot: before the cutover begins when cutover is empty, else for the held
+// cutover. A cached driver or heartbeat is not proof of registration, identity
+// or retirement.
+func (b *Boxes) Verify(ctx context.Context, cutover string, snapshot store.HostRegistrationSnapshot) ([]store.AgyHostEvidence, error) {
 	held, begun, err := b.Store.AgyCutover(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if !begun || held.Verified || held.ID != cutover {
+	if cutover == "" && begun || cutover != "" && (!begun || held.Verified || held.ID != cutover) {
 		return nil, errors.New("no matching agy cutover hold")
-	}
-	// Read before any host is inspected: a host registered again meanwhile has a newer registration, and its evidence then
-	// verifies nothing.
-	registrations, err := b.Store.HostRegistrations(ctx)
-	if err != nil {
-		return nil, err
 	}
 	inventory, err := b.Store.AgyInventory(ctx)
 	if err != nil {
@@ -43,11 +37,12 @@ func (b *Boxes) Verify(ctx context.Context, cutover string) ([]store.AgyHostEvid
 		registered[h.Name] = h.State
 	}
 	var evidence []store.AgyHostEvidence
-	for _, name := range slices.Sorted(maps.Keys(inventory)) {
+	for _, registration := range snapshot.Open() {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		e := store.AgyHostEvidence{Host: name, Registration: registrations[name]}
+		name := registration.Host
+		e := store.AgyHostEvidence{Registration: registration.ID, Host: name}
 		switch registered[name] {
 		case box.HostReady, box.HostDraining:
 			host, err := b.host(ctx, name)

@@ -92,6 +92,9 @@ func accountCommand(get func() client) *cobra.Command {
 			if session.Stranded {
 				hold += "; stranded: it mixes governed and legacy models, which never share a box"
 			}
+			if session.LegacyBox {
+				hold += "; its box runs the legacy layout: this provider's work waits until the box is replaced compute-only"
+			}
 			fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\t%s\n", session.Room, session.Name, session.Profile, hold)
 		}
 		for _, model := range r.Ambiguous {

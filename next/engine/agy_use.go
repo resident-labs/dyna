@@ -36,7 +36,8 @@ func (a *AccountActions) SetAgyHosts(hosts AgyHosts) { a.agyHosts = hosts }
 // agyOps keeps the owner's agy seed, switch and import to one at a time: a seed copies main, whose token a switch is about to replace.
 type agyOps struct{ mu sync.Mutex }
 
-// AgyExclusive starts an agy seed, switch or import, or says that another is running. end must be called when it is over.
+// AgyExclusive starts an Antigravity activation, an agy seed, switch or import, or an Antigravity account's removal, or says
+// that one is running. end must be called when it is over.
 func (s *Service) AgyExclusive() (end func(), ok bool) {
 	if !s.agyOps.mu.TryLock() {
 		return nil, false

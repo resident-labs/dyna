@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine"
 	"github.com/resident-labs/dyna/engine/store"
+	"github.com/resident-labs/dyna/engine/store/storetest"
 )
 
 type beforeCutoverStore struct{ boxStore }
@@ -40,6 +42,9 @@ func TestLegacyAgyMountsEndAtTheCutover(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := st.AddHost(ctx, box.Host{Name: "host", SSH: "ssh://host", State: box.HostReady}); err != nil {
+		t.Fatal(err)
+	}
 	b := &Boxes{Store: st, Pressure: engine.New(st, nil, profiles, time.Now)}
 	probe := &inventoryRunner{}
 	h, err := podman.New("host", t.TempDir(), "host", probe, "/data")
@@ -50,8 +55,8 @@ func TestLegacyAgyMountsEndAtTheCutover(t *testing.T) {
 	if err != nil || !agy.legacyAgy {
 		t.Fatal(agy, err)
 	}
-	if _, err := st.BeginAgyCutover(ctx, time.Now()); err == nil {
-		t.Fatal("cutover raced an in-flight legacy launch")
+	if _, err := st.BeginAgyCutover(ctx, nil, time.Now()); !errors.Is(err, store.ErrAgyCutoverImpossible) || !strings.Contains(err.Error(), "a box is starting") {
+		t.Fatal("cutover raced an in-flight legacy launch", err)
 	}
 	agy.release()
 	pi, err := b.boxLaunch(ctx, h, "opus")
@@ -59,10 +64,7 @@ func TestLegacyAgyMountsEndAtTheCutover(t *testing.T) {
 		t.Fatal(pi, err)
 	}
 	pi.release()
-	held, err := st.BeginAgyCutover(ctx, time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
+	held := storetest.BeginAgyCutover(t, st)
 	probe.cutover = held.ID
 	launch, err := b.boxLaunch(ctx, h, "gem")
 	if err != nil || launch.legacyAgy {
@@ -116,9 +118,10 @@ func TestWarmStartRechecksTheContainerAfterAgyCutover(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	if _, err = st.BeginAgyCutover(ctx, time.Now()); err != nil {
+	if err := st.AddHost(ctx, box.Host{Name: "host", SSH: "ssh://host", State: box.HostReady}); err != nil {
 		t.Fatal(err)
 	}
+	storetest.BeginAgyCutover(t, st)
 	root := t.TempDir()
 	t.Setenv("ROOT", root)
 	t.Setenv("PATH", root+":"+os.Getenv("PATH"))
