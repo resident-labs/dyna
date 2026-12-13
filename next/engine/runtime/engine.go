@@ -278,10 +278,11 @@ func Run(ctx context.Context, cfg Config) error {
 		}
 	})
 	service.SetVoiceDialer(proxy.DialRealtime)
-	search := websearch.New(st, time.Now, proxy.SearchClient, quotas.CachedUsage)
 	service.SetUsage(quotas)
 	connections := proxy.Connections(managementKey, st, time.Now)
 	accounts := engine.NewAccountActions(service, connections, quotas)
+	// A search counts among its accounts' running requests, so a provider's switch waits for it and ends it.
+	search := websearch.New(st, time.Now, accounts.CountedClients(proxy.SearchClient), quotas.CachedUsage)
 	// A switch this engine's predecessor left under way is held: how far its stop or start got is unknown.
 	if err := st.RecoverProviderSwitches(ctx, time.Now()); err != nil {
 		return fmt.Errorf("hold unfinished provider switches: %w", err)
