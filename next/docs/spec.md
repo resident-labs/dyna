@@ -154,6 +154,9 @@ This table lists the current tables in `engine/store/schema.sql`, the authority 
 | `events` |
 | `deliveries` | Recipient/sequence primary key; `deliveries_open` indexes open inputs, and `deliveries_by_turn(to_kind,to_id,turn,seq)` recovers all reply channels for a turn in sequence order, including read inputs. |
 | `turns` |
+| `session_conversations` | Current native conversation generation, immutable turn binding and outstanding recovery context. No provider session IDs or credentials. |
+| `conversation_receipts` | Inputs acknowledged by a failed conversation. Keep the original reply targets without replaying their contents across generations. |
+| `box_workspaces` | The compute process nonce and conversation capability from the last hello. |
 | `hosts` |
 | `agy_limits` | One row per Antigravity account, with the time its usage limit resets (the reset an agy turn stated); a session of that account starts no turn before it. |
 | `agy_accounts` | One row per added Antigravity account: an opaque id, a label and when it was added. The sign-in itself is a stored token file named by the id, outside the store. |

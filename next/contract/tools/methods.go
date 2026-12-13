@@ -39,6 +39,7 @@ var methodTable = []MethodEntry{
 	method(contract.MethodAgentEnded, contract.ScopeRead, BoxAccess),
 	method(contract.MethodAgentPost, contract.ScopeRead, BoxAccess),
 	method(contract.MethodBoxCompacted, contract.ScopeRead, BoxAccess),
+	method(contract.MethodHandoffResult, contract.ScopeRead, BoxAccess),
 	method(contract.MethodBoxHello, contract.ScopeRead, BoxAccess),
 	method(contract.MethodBoxNotice, contract.ScopeRead, BoxAccess),
 	method(contract.MethodBoxStats, contract.ScopeRead, OwnerAccess),

@@ -55,6 +55,9 @@ func (s *Store) EndTurn(ctx context.Context, session contract.SessionID, output 
 		}
 		deferred := false
 		if output.Outcome == contract.TurnCompleted {
+			if _, err := tx.ExecContext(ctx, "UPDATE session_conversations SET recovery='' WHERE session=? AND turn=? AND recovery<>''", session, output.Turn); err != nil {
+				return err
+			}
 			if _, err := tx.ExecContext(ctx, "UPDATE boxes SET failures=0 WHERE session=?", session); err != nil {
 				return err
 			}
@@ -125,6 +128,18 @@ func (s *Store) EndTurn(ctx context.Context, session contract.SessionID, output 
 				}
 			}
 		}
+		// Only explicit delivery.done receipts precede the bulk read below. A failed
+		// turn gives its inputs back for routing, not to repeat work in a fresh ledger.
+		retry := (output.Outcome == contract.TurnFailed && output.Cause != contract.CauseOutputLimit && output.Cause != contract.CauseWorkflowFailed) || output.Cause == contract.CauseNotStarted
+		if retry {
+			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO conversation_receipts(session,seq,generation)
+                SELECT c.session,d.seq,c.generation FROM session_conversations c JOIN deliveries d ON d.to_kind='session' AND d.to_id=c.session AND d.turn=c.turn
+                WHERE c.session=? AND c.turn=? AND d.state='read'`, session, output.Turn); err != nil {
+				return err
+			}
+		} else if _, err := tx.ExecContext(ctx, `DELETE FROM conversation_receipts WHERE session=?1 AND seq IN (SELECT seq FROM deliveries WHERE to_kind='session' AND to_id=?1 AND turn=?2)`, session, output.Turn); err != nil {
+			return err
+		}
 		// The redundant IN matches the deliveries_open partial index so SQLite can use it.
 		if _, err := tx.ExecContext(ctx, "UPDATE deliveries SET state='read' WHERE to_kind=? AND to_id=? AND turn=? AND state='taken' AND state IN ('pending','taken')", contract.PrincipalSession, session, output.Turn); err != nil {
 			return err
@@ -134,7 +149,7 @@ func (s *Store) EndTurn(ctx context.Context, session contract.SessionID, output 
 			return err
 		}
 		// A workflow's failure is its result, and running the script again would end the same way.
-		if (output.Outcome == contract.TurnFailed && output.Cause != contract.CauseOutputLimit && output.Cause != contract.CauseWorkflowFailed) || output.Cause == contract.CauseNotStarted {
+		if retry {
 			if _, err := tx.ExecContext(ctx, "UPDATE deliveries SET state='pending',turn=NULL,queue=NULL,wake=0 WHERE to_kind=? AND to_id=? AND turn=? AND state IN ('taken','read')", contract.PrincipalSession, session, output.Turn); err != nil {
 				return err
 			}
@@ -383,6 +398,7 @@ func (s *Store) EndTurn(ctx context.Context, session contract.SessionID, output 
 
 // FeedInput describes a delivery selected for a box channel.
 type FeedInput struct {
+	Consumed bool // an earlier generation already received this input
 	Seq      contract.DeliverySeq
 	Surface  contract.Surface
 	Reply    contract.ReplyChannel
@@ -395,7 +411,7 @@ type FeedInput struct {
 const dispatchHasInputs = `SELECT EXISTS (SELECT 1 FROM deliveries WHERE to_kind=?1 AND to_id=?2 AND state IN ('pending','taken'))
  OR CASE WHEN ?3 THEN EXISTS (SELECT 1 FROM deliveries WHERE to_kind=?1 AND to_id=?2 AND state='read' AND queue IS NULL) ELSE 0 END`
 
-const dispatchProjection = `SELECT d.seq,d.surface,d.state,d.queue,e.id,d.turn,d.reply_kind,d.reply_target_kind,d.reply_target_id,d.reply_home,d.reply_to,d.wake,COALESCE(d.meant_for,''),d.meant_why,d.immediate FROM deliveries d JOIN events e ON e.seq=d.seq `
+const dispatchProjection = `SELECT d.seq,d.surface,d.state,d.queue,e.id,d.turn,d.reply_kind,d.reply_target_kind,d.reply_target_id,d.reply_home,d.reply_to,d.wake,COALESCE(d.meant_for,''),d.meant_why,d.immediate,(SELECT generation FROM conversation_receipts WHERE session=d.to_id AND seq=d.seq) FROM deliveries d JOIN events e ON e.seq=d.seq `
 const dispatchInputs = dispatchProjection + `WHERE d.to_kind=?1 AND d.to_id=?2 AND d.state IN ('pending','taken')
  UNION ALL ` + dispatchProjection + `WHERE ?4 AND d.to_kind=?1 AND d.to_id=?2 AND d.state='read' AND d.turn=?3 AND d.queue IS NULL ORDER BY d.seq`
 
@@ -419,18 +435,18 @@ func (s *Store) DrainDispatch() {
 }
 
 func (s *Store) Dispatch(ctx context.Context, session contract.SessionID, turn contract.TurnID, started contract.Event, replay bool) (contract.TurnID, []FeedInput, contract.ProfileName, error) {
-	return s.dispatch(ctx, session, turn, started, replay, nil)
+	return s.dispatch(ctx, session, turn, started, replay, nil, nil)
 }
 
 // DispatchStale is Dispatch for a box waiting to update: it opens no turn unless something on the list needs the box. The box
 // loop looks first, but a wake can undo the stop and the job holding the box can end after it looks, so the write that opens
 // the turn decides. A refusal wakes the box loop, which requests the stop.
 func (s *Store) DispatchStale(ctx context.Context, session contract.SessionID, turn contract.TurnID, started contract.Event, replay bool) (contract.TurnID, []FeedInput, contract.ProfileName, error) {
-	return s.dispatch(ctx, session, turn, started, replay, s.openTerminals([]contract.SessionID{session}))
+	return s.dispatch(ctx, session, turn, started, replay, s.openTerminals([]contract.SessionID{session}), nil)
 }
 
 // dispatch takes a stale box's open terminals, and nil for any other box.
-func (s *Store) dispatch(ctx context.Context, session contract.SessionID, turn contract.TurnID, started contract.Event, replay bool, stale map[contract.SessionID]bool) (contract.TurnID, []FeedInput, contract.ProfileName, error) {
+func (s *Store) dispatch(ctx context.Context, session contract.SessionID, turn contract.TurnID, started contract.Event, replay bool, stale map[contract.SessionID]bool, decision *conversationDispatch) (contract.TurnID, []FeedInput, contract.ProfileName, error) {
 	s.dispatchMu.RLock()
 	defer s.dispatchMu.RUnlock()
 	if s.draining {
@@ -470,6 +486,24 @@ func (s *Store) dispatch(ctx context.Context, session contract.SessionID, turn c
 			}
 			profile = ""
 		}
+		// A profile switch cannot change a running turn, even across a reconnect.
+		// Queue further work for the new model rather than steering the old one.
+		switching := false
+		if active != "" && decision != nil {
+			current, err := sessionConversation(ctx, tx, session)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			// A pre-conversation box takes no model on a cross-harness replay.
+			if current.Turn == active && (!handoff || current.Generation != "") {
+				decision.current = current
+				switching = handoff
+				if !handoff && current.Generation != "" {
+					target, err := decision.resolve(profile)
+					switching = err != nil || !current.Compatible(target)
+				}
+			}
+		}
 		if _, err := tx.ExecContext(ctx, supersededNotices, contract.PrincipalSession, session); err != nil {
 			return err
 		}
@@ -480,6 +514,7 @@ func (s *Store) dispatch(ctx context.Context, session contract.SessionID, turn c
 		type item struct {
 			input     FeedInput
 			state     string
+			receipt   sql.NullString
 			queue     sql.NullString
 			event     contract.EventID
 			turn      sql.NullString
@@ -491,9 +526,12 @@ func (s *Store) dispatch(ctx context.Context, session contract.SessionID, turn c
 		discordTaken := false
 		for rows.Next() {
 			var v item
-			if err := rows.Scan(&v.input.Seq, &v.input.Surface, &v.state, &v.queue, &v.event, &v.turn, &v.input.Reply.Kind, &v.input.Reply.Target.Kind, &v.input.Reply.Target.Session, &v.home, &v.input.Reply.ReplyTo, &v.wake, &v.input.MeantFor, &v.input.Why, &v.immediate); err != nil {
+			if err := rows.Scan(&v.input.Seq, &v.input.Surface, &v.state, &v.queue, &v.event, &v.turn, &v.input.Reply.Kind, &v.input.Reply.Target.Kind, &v.input.Reply.Target.Session, &v.home, &v.input.Reply.ReplyTo, &v.wake, &v.input.MeantFor, &v.input.Why, &v.immediate, &v.receipt); err != nil {
 				rows.Close()
 				return err
+			}
+			if switching && !v.turn.Valid {
+				continue
 			}
 			kind, session, _ := strings.Cut(v.home, ":")
 			v.input.Reply.Home = contract.Conversation{Kind: contract.ConversationKind(kind), Session: contract.SessionID(session)}
@@ -607,6 +645,13 @@ func (s *Store) dispatch(ctx context.Context, session contract.SessionID, turn c
 			if _, err := tx.ExecContext(ctx, "UPDATE sessions SET model_retry_at=CASE WHEN model_retry_at!=0 THEN -1 ELSE 0 END, cleared_at=0 WHERE id=?", session); err != nil {
 				return err
 			}
+			var model string
+			if decision != nil {
+				if err := decision.start(ctx, tx, session, active, profile, clearedAt > 0); err != nil {
+					return err
+				}
+				model = decision.current.Model.ID
+			}
 			var ids []contract.EventID
 			for _, v := range items {
 				ids = append(ids, v.event)
@@ -616,7 +661,7 @@ func (s *Store) dispatch(ctx context.Context, session contract.SessionID, turn c
 			if err != nil {
 				return err
 			}
-			_, err = tx.ExecContext(ctx, "INSERT INTO turns(id,session,started_at,started_seq,outcome,model,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,cleared_at,harness) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", active, session, started.Time.UnixMilli(), seq, "", "", 0, 0, 0, 0, clearedAt, harness)
+			_, err = tx.ExecContext(ctx, "INSERT INTO turns(id,session,started_at,started_seq,outcome,model,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,cleared_at,harness,dispatched_model) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", active, session, started.Time.UnixMilli(), seq, "", "", 0, 0, 0, 0, clearedAt, harness, model)
 			if err != nil {
 				return err
 			}
@@ -640,6 +685,9 @@ func (s *Store) dispatch(ctx context.Context, session contract.SessionID, turn c
 			} else if v.queue.Valid {
 				q := contract.TurnQueue(v.queue.String)
 				v.input.Queue = &q
+			}
+			if decision != nil && decision.current.Generation != "" && v.receipt.Valid && v.receipt.String != decision.current.Generation {
+				v.input.Consumed = true
 			}
 			inputs = append(inputs, v.input)
 		}
