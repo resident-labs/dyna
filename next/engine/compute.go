@@ -283,11 +283,15 @@ func (s *Service) computeJobs(ctx context.Context, session contract.SessionID, w
 }
 
 // Compute hands one call of a runtime conversation's turn to the session's box: the conversation's workspace, so a replaced box
-// refuses it, and the session's own checkout. An agent's conversation has no compute yet.
+// refuses it, and the session's own checkout. An agent gets only its frozen workspace grant.
 func (s *Service) Compute(ctx context.Context, c private.Conversation, call contract.ComputeCall) (contract.ComputeAnswerRequest, *contract.Error) {
-	if c.Agent != "" {
-		return contract.ComputeAnswerRequest{}, forbidden()
-	}
 	call.Workspace, call.Scope = c.Workspace, contract.ToolScope{}
+	if c.Agent != "" {
+		scope, problem := s.agentToolScope(ctx, c, call.Turn)
+		if problem != nil {
+			return contract.ComputeAnswerRequest{}, problem
+		}
+		call.Scope = scope
+	}
 	return s.compute(ctx, c.Session, call)
 }

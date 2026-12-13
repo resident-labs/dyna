@@ -403,6 +403,11 @@ func Run(ctx context.Context) error {
 			case contract.ComputeCall:
 				computeCalls.Handle(ctx, body)
 				return nil
+			case contract.AgentReady:
+				if agents != nil {
+					agents.RemoteReady(body.ID)
+				}
+				return nil
 			case contract.AgentStop:
 				if agents != nil {
 					agents.Stop(body.ID)

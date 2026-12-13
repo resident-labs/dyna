@@ -26,6 +26,7 @@ type conversationService struct {
 	callers  []contract.Principal
 	appended []string
 	github   []string // the bodies GitHub's tools read
+	handoffs []contract.HandoffResultRequest
 }
 
 func (s *conversationService) record(c contract.Principal) {
@@ -52,6 +53,14 @@ func (s *conversationService) TranscriptAppend(_ context.Context, c contract.Pri
 	return contract.TranscriptAppendResponse{AckedOffset: req.Offset + int64(len(req.Bytes))}, nil
 }
 
+func (s *conversationService) HandoffResult(_ context.Context, c contract.Principal, req contract.HandoffResultRequest) (contract.HandoffResultResponse, *contract.Error) {
+	s.record(c)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.handoffs = append(s.handoffs, req)
+	return contract.HandoffResultResponse{}, nil
+}
+
 func (s *conversationService) GitHubTools() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
@@ -74,7 +83,10 @@ type conversationEngine struct {
 	compute []contract.ComputeCall
 }
 
-func (e *conversationEngine) RuntimeHello(_ context.Context, c Conversation) (contract.RuntimeHello, *contract.Error) {
+func (e *conversationEngine) RuntimeHello(ctx context.Context, c Conversation) (contract.RuntimeHello, *contract.Error) {
+	if problem := e.CheckConversation(ctx, c, Pin{}); problem != nil {
+		return contract.RuntimeHello{}, problem
+	}
 	return contract.RuntimeHello{Session: c.Session, Generation: c.Generation, Harness: contract.HarnessPig}, nil
 }
 
@@ -88,14 +100,20 @@ func (e *conversationEngine) CheckConversation(_ context.Context, c Conversation
 	return nil
 }
 
-func (e *conversationEngine) RuntimeTurnOutput(_ context.Context, _ Conversation, req contract.TurnOutputRequest) (contract.TurnOutputResponse, *contract.Error) {
+func (e *conversationEngine) RuntimeTurnOutput(ctx context.Context, c Conversation, req contract.TurnOutputRequest) (contract.TurnOutputResponse, *contract.Error) {
+	if problem := e.CheckConversation(ctx, c, Pin{Output: req.Turn}); problem != nil {
+		return contract.TurnOutputResponse{}, problem
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.outputs = append(e.outputs, req)
 	return contract.TurnOutputResponse{}, nil
 }
 
-func (e *conversationEngine) RuntimeDeliveryDone(_ context.Context, _ Conversation, turn contract.TurnID, _ contract.DeliveryDoneRequest) (contract.DeliveryDoneResponse, *contract.Error) {
+func (e *conversationEngine) RuntimeDeliveryDone(ctx context.Context, c Conversation, turn contract.TurnID, req contract.DeliveryDoneRequest) (contract.DeliveryDoneResponse, *contract.Error) {
+	if problem := e.CheckConversation(ctx, c, Pin{Turn: turn, Delivery: req.Delivery}); problem != nil {
+		return contract.DeliveryDoneResponse{}, problem
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.dones = append(e.dones, turn)
@@ -317,8 +335,8 @@ func TestConversationRefusesStaleAndForeignCalls(t *testing.T) {
 	if len(service.callers) != 0 || len(engine.outputs) != 0 || len(engine.dones) != 0 {
 		t.Fatalf("refused calls reached the engine: %v %v %v", service.callers, engine.outputs, engine.dones)
 	}
-	if len(engine.pins) != before+3 {
-		t.Fatalf("checks %d, want %d: a malformed body must not reach the check", len(engine.pins), before+3)
+	if len(engine.pins) != before {
+		t.Fatalf("checks %d, want %d: a malformed body must not reach the check", len(engine.pins), before)
 	}
 }
 
@@ -591,18 +609,54 @@ func TestConversationChannelHasOneReader(t *testing.T) {
 	}
 }
 
-func TestConversationOfAnAgentIsServedNothingYet(t *testing.T) {
-	a, _, engine := conversationAPI(t)
-	agent := testConversation
-	agent.Agent = "wf-reader"
-	h := a.Conversation(agent, make(chan contract.BoxMessage), keep(t))
-	for _, tc := range []struct{ method, path string }{{"GET", contract.RuntimeHelloPath}, {"GET", "/v1/box/channel"}, {"POST", "/v1/turn.activity"}, {"POST", "/model/v1/messages"}, {"POST", "/github/"}, {"POST", "/v1/tool.call"}} {
-		if w := send(h, tc.method, tc.path, map[string]string{contract.TurnHeader: "turn-1"}, `{}`); w.Code != http.StatusForbidden {
-			t.Fatalf("%s %s: %d %s", tc.method, tc.path, w.Code, w.Body)
-		}
-	}
-	if len(engine.pins) != 0 {
-		t.Fatalf("an agent's requests were checked as the session's: %v", engine.pins)
+func (s *conversationService) AgentStarted(_ context.Context, c contract.Principal, req contract.AgentStartedRequest) (contract.AgentStartedResponse, *contract.Error) {
+	s.record(c)
+	s.appended = append(s.appended, req.Transcript)
+	return contract.AgentStartedResponse{}, nil
+}
+func (s *conversationService) AgentEnded(_ context.Context, c contract.Principal, req contract.AgentEndedRequest) (contract.AgentEndedResponse, *contract.Error) {
+	s.record(c)
+	return contract.AgentEndedResponse{}, nil
+}
+
+func TestAgentConversationNeverInheritsSessionRights(t *testing.T) {
+	for _, key := range []string{"wf-a", "once-a"} {
+		t.Run(key, func(t *testing.T) {
+			a, service, engine := conversationAPI(t)
+			agent := testConversation
+			agent.Agent = key
+			h := a.Conversation(agent, nil, keep(t))
+			pin := map[string]string{contract.TurnHeader: "turn-1"}
+			for _, path := range []string{"/v1/turn.output", "/v1/delivery.done", "/v1/turn.activity", "/v1/box.notice", "/v1/agent.post", "/v1/agent.dispatch", "/v1/compute.files", "/v1/compute.attach", "/v1/tool.step_aside", "/github/", contract.GitHubAgyPath} {
+				if w := send(h, "POST", path, pin, `{}`); w.Code != http.StatusNotFound {
+					t.Fatalf("served %s: %d", path, w.Code)
+				}
+			}
+			if w := send(h, "POST", "/model/v1/messages", map[string]string{contract.HandoffHeader: "ask-1"}, `{}`); w.Code != http.StatusBadRequest {
+				t.Fatalf("handoff: %d", w.Code)
+			}
+			if w := send(h, "POST", contract.GitHubReadPath, pin, `{"jsonrpc":"2.0","id":1,"method":"tools/call"}`); w.Code != http.StatusOK {
+				t.Fatalf("github: %d", w.Code)
+			}
+			for _, path := range []string{"/v1/agent.started", "/v1/agent.ended"} {
+				if w := send(h, "POST", path, pin, `{"id":"other"}`); w.Code != http.StatusConflict {
+					t.Fatalf("other agent: %d", w.Code)
+				}
+			}
+			if w := send(h, "POST", "/v1/agent.started", nil, `{"id":"turn-1","transcript":"a.jsonl"}`); w.Code != 200 {
+				t.Fatal(w.Code, w.Body)
+			}
+			if w := send(h, "POST", "/v1/transcript.append", nil, `{"path":"a.jsonl","bytes":"eA=="}`); w.Code != 200 {
+				t.Fatal(w.Code, w.Body)
+			}
+			if w := send(h, "POST", "/v1/agent.ended", nil, `{"id":"turn-1","outcome":"completed"}`); w.Code != 200 {
+				t.Fatal(w.Code, w.Body)
+			}
+			want := "agents/" + key + "/gen-1/a.jsonl"
+			if len(service.appended) != 2 || service.appended[0] != want || service.appended[1] != want || engine.lastPin().Turn != "turn-1" || len(service.callers) != 3 {
+				t.Fatalf("paths=%v callers=%v pin=%v", service.appended, service.callers, engine.lastPin())
+			}
+		})
 	}
 }
 
@@ -626,5 +680,35 @@ func TestConversationChannelEndsTheLinkOnAFailedWrite(t *testing.T) {
 	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/v1/box/channel", nil))
 	if lost != 1 {
 		t.Fatalf("lost %d after the engine closed the channel", lost)
+	}
+}
+
+func TestConversationHandoffResultIsItsGenerationsRequest(t *testing.T) {
+	a, service, engine := conversationAPI(t)
+	h := a.Conversation(testConversation, make(chan contract.BoxMessage), keep(t))
+	for _, tc := range []struct {
+		body string
+		code int
+	}{
+		{`{"generation":"gen-0","request":"ask-1","summary":"s"}`, http.StatusConflict}, // another generation's
+		{`{"generation":"gen-1","request":"ask-0","summary":"s"}`, http.StatusConflict}, // a request no longer outstanding
+		{`{"generation":"gen-1","request":"","summary":"s"}`, http.StatusBadRequest},
+		{`{"generation":"gen-1","request":"ask-1","summary":"s","session":"session-b"}`, http.StatusBadRequest},
+	} {
+		if w := send(h, "POST", "/v1/handoff.result", nil, tc.body); w.Code != tc.code {
+			t.Fatalf("%s: %d %s", tc.body, w.Code, w.Body)
+		}
+	}
+	if len(engine.pins) != 1 || engine.pins[0] != (Pin{Handoff: "ask-0"}) {
+		t.Fatalf("checked %v: only the well-formed result of this generation reaches the check", engine.pins)
+	}
+	if w := send(h, "POST", "/v1/handoff.result", nil, `{"generation":"gen-1","request":"ask-1","summary":"s"}`); w.Code != http.StatusOK {
+		t.Fatalf("result: %d %s", w.Code, w.Body)
+	}
+	if got := engine.lastPin(); got != (Pin{Handoff: "ask-1"}) {
+		t.Fatalf("pinned %+v", got)
+	}
+	if len(service.handoffs) != 1 || service.handoffs[0].Request != "ask-1" || service.callers[0] != (contract.Principal{Kind: contract.PrincipalSession, Session: "session-a"}) {
+		t.Fatalf("handoffs %+v, callers %+v", service.handoffs, service.callers)
 	}
 }

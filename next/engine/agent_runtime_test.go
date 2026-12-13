@@ -1,0 +1,358 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/contract/private"
+	"github.com/resident-labs/dyna/engine/store"
+	"github.com/resident-labs/dyna/engine/store/storetest"
+)
+
+func TestAgentRuntimeBoundToItsAttempt(t *testing.T) {
+	r := newWF2Rig(t)
+	r.agentWorkspace(r.child, "box", "")
+	activation := storetest.Activate(t, r.st, contract.ProviderOpenAI, "acct")
+	snapshot, err := r.st.ProviderActivations(r.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := r.run(wf2OneShot).Run
+	for _, server := range []contract.MCPAddRequest{{Name: "shared", Command: "server", Room: r.room}, {Name: "root", Command: "server", Room: r.room, RootOnly: true}} {
+		if _, p := r.s.MCPAdd(r.ctx, ownerCaller, server); p != nil {
+			t.Fatal(p)
+		}
+	}
+	for _, readOnly := range []bool{true, false} {
+		key := "writer"
+		if readOnly {
+			key = "reader"
+		}
+		agent := r.nodeStart(run, key, contract.Workflow2Agent, func(req *contract.Workflow2NodeStartRequest) {
+			req.Name = "review"
+			req.Grant = &contract.Workflow2AgentGrant{Cwd: "/tmp/tree", ReadOnly: readOnly}
+		}).Agent
+		turn := contract.AgentTurn{ID: agent, Run: run, Node: key, Name: "review", Post: true, Persist: true, Tools: contract.AgentTools, Dir: "/tmp/tree", Profile: contract.WorkflowProfile{Name: "fast"}}
+		if readOnly {
+			turn.Tools = contract.AgentReadOnlyTools
+		}
+		c := private.Conversation{Session: r.child, Room: r.room, Workspace: "box", Generation: key, Agent: turn.Key(), Activation: activation, Model: contract.ModelChoice{Provider: contract.ModelProviderOpenAI, ID: "m"}}
+		binding := store.Admission{Profile: "fast", Model: c.Model, Activation: c.Activation, Revision: snapshot.Revision}
+		if _, err := r.st.DispatchAgent(r.ctx, r.child, contract.AgentDispatchRequest{Workspace: c.Workspace, Turn: turn}, key, binding, contract.HarnessPig, 0); err != nil {
+			t.Fatal(err)
+		}
+		hello, p := r.s.RuntimeHello(r.ctx, c)
+		if p != nil || !hello.Agent || hello.Generation != key || hello.Root || hello.Workdir != turn.Dir || hello.Model.ID != "m" || hello.Discord {
+			t.Fatalf("hello %+v %v", hello, p)
+		}
+		if (readOnly && len(hello.MCP) != 0) || (!readOnly && (len(hello.MCP) != 1 || hello.MCP[0] != "shared")) {
+			t.Fatalf("MCP %v", hello.MCP)
+		}
+		pin := private.Pin{Turn: contract.TurnID(agent)}
+		if p := r.s.CheckConversation(r.ctx, c, pin); p != nil {
+			t.Fatal(p)
+		}
+		for _, other := range []private.Pin{{Turn: "parent"}, {Turn: pin.Turn, Delivery: 1}, {Output: pin.Turn}, {Handoff: "handoff"}} {
+			if p := r.s.CheckConversation(r.ctx, c, other); p == nil {
+				t.Fatalf("accepted %+v", other)
+			}
+		}
+		for _, change := range []func(*private.Conversation){
+			func(c *private.Conversation) { c.Activation.Generation++ },
+			func(c *private.Conversation) { c.Model.ID = "another" },
+			func(c *private.Conversation) { c.Model.Provider = contract.ModelProviderAnthropic },
+			func(c *private.Conversation) { c.Workspace = "another" },
+			func(c *private.Conversation) { c.Agent = "another" },
+			func(c *private.Conversation) { c.Room = "another" },
+			func(c *private.Conversation) { c.Generation = "another" },
+		} {
+			stale := c
+			change(&stale)
+			if p := r.s.CheckConversation(r.ctx, stale, pin); p == nil {
+				t.Fatalf("accepted %+v", stale)
+			}
+		}
+		scope, p := r.s.agentToolScope(r.ctx, c, pin.Turn)
+		if p != nil || scope.Agent != agent || scope.Dir != turn.Dir || !scope.Worker || !slices.Equal(scope.Tools, turn.Tools) {
+			t.Fatalf("scope %+v %v", scope, p)
+		}
+		if !readOnly {
+			// A replacement box cannot confirm the old agent's effects. Do not
+			// ask it for a snapshot or accept a successful terminal result.
+			r.agentWorkspace(r.child, "replacement", "")
+			if _, p := r.s.AgentEnded(r.ctx, r.owner, contract.AgentEndedRequest{ID: agent, Outcome: contract.TurnCompleted}); p == nil || p.Code != contract.ErrUnavailable {
+				t.Fatalf("clean settlement after replacement: %v", p)
+			}
+			if _, p := r.s.AgentEnded(r.ctx, r.owner, contract.AgentEndedRequest{ID: agent, Outcome: contract.TurnStopped, Abandoned: true}); p != nil {
+				t.Fatal(p)
+			}
+			a, err := r.st.Agent(r.ctx, agent)
+			if err != nil || a.State != string(contract.TurnFailed) || r.s.computePending(r.child) != 0 {
+				t.Fatalf("replacement: %+v %v", a, err)
+			}
+		}
+		r.nodeEnd(run, key, contract.Workflow2NodeDone, `"ok"`)
+		if p := r.s.CheckConversation(r.ctx, c, pin); p == nil {
+			t.Fatal("ended node")
+		}
+	}
+}
+
+func TestAgentRelayReturnsOnlyItsOwnResultAndStopsOnDisconnect(t *testing.T) {
+	for _, drop := range []bool{false, true} {
+		r := newWF2Rig(t)
+		run := r.run(wf2OneShot).Run
+		started := r.nodeStart(run, "task", contract.Workflow2Agent)
+		r.boxGets()
+		turn := contract.AgentTurn{ID: started.Agent, Run: run, Node: "task", TimeoutMS: 1000}
+		answered := make(chan contract.AgentEndedRequest, 1)
+		target := runtimeTarget{serve: func(ctx context.Context, in <-chan contract.BoxMessage) error {
+			if got := (<-in).Body.(contract.AgentTurn); got.ID != turn.ID {
+				t.Errorf("turn %+v", got)
+			}
+			if drop {
+				return errors.New("disconnected")
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case msg := <-in:
+				if steer := msg.Body.(contract.Workflow2Steer); steer.Text != "new input" {
+					t.Errorf("steer %+v", steer)
+				}
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case msg := <-in:
+				if stop := msg.Body.(contract.AgentStop); stop.ID != turn.ID {
+					t.Errorf("stop %+v", stop)
+				}
+			}
+			_, p := r.s.AgentEnded(ctx, r.owner, contract.AgentEndedRequest{ID: turn.ID, Outcome: contract.TurnStopped, Final: "partial"})
+			if p != nil {
+				t.Error(p)
+			}
+			return errors.New("worker observed terminal ack")
+		}}
+		ctx, cancel := context.WithTimeout(r.ctx, 5*time.Second)
+		go func() { answered <- r.s.runRemoteAgent(ctx, r.owner, turn, target) }()
+		select {
+		case msg := <-r.channel.Agents():
+			if msg.Body.(contract.AgentReady).ID != turn.ID {
+				t.Fatal("wrong relay")
+			}
+		case <-ctx.Done():
+			cancel()
+			t.Fatal(ctx.Err())
+		}
+		if !drop {
+			steer := contract.AgentControlRequest{ID: turn.ID, Text: "new input"}
+			if _, p := r.s.AgentControl(ctx, asSession(r.lead), steer); p == nil {
+				t.Fatal("other session steered")
+			}
+			if _, p := r.s.AgentControl(ctx, r.owner, steer); p != nil {
+				t.Fatal(p)
+			}
+			if _, p := r.s.AgentControl(ctx, r.owner, contract.AgentControlRequest{ID: turn.ID, Stop: true}); p != nil {
+				t.Fatal(p)
+			}
+		}
+		got := <-answered
+		cancel()
+
+		if got.Abandoned != drop || !drop && got.Final != "partial" || r.s.relays.relay(turn.ID) != nil {
+			t.Fatalf("relay %+v", got)
+		}
+	}
+}
+
+func TestAgyRolesRequireAnActiveRuntimeAndComputeOnlyWorkspace(t *testing.T) {
+	r := newWF2Rig(t)
+	profiles, err := loadAgyProfiles(t, agyProfilesJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.s.profiles = profiles
+	script := `export const meta={name:'isolate',profiles:['gem']}
+return await agent('read')`
+	if _, p := r.s.workflow2Meta(r.ctx, script); p == nil {
+		t.Fatal("an agy host enabled a workflow")
+	}
+	activation := storetest.Activate(t, r.st, contract.ProviderAgy, "test-account")
+	if p := r.s.pigOnly("gem", "workflow workers"); p == nil {
+		t.Fatal("enabled an agy v1 worker")
+	}
+	run := r.run(script).Run
+	started := r.nodeStart(run, "test", contract.Workflow2Agent, func(req *contract.Workflow2NodeStartRequest) {
+		req.Profile = "gem"
+		req.Name = "agent"
+		req.Grant = &contract.Workflow2AgentGrant{Cwd: "/tmp/tree", ReadOnly: true}
+	})
+	turn := contract.AgentTurn{ID: started.Agent, Run: run, Node: "test", Profile: contract.WorkflowProfile{Name: "gem"}, Post: true, Name: "agent", Persist: true, Tools: contract.AgentReadOnlyTools, Dir: "/tmp/tree"}
+	session, err := r.st.Session(r.ctx, r.child)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admit := func() (store.Conversation, *contract.Error) {
+		return r.s.admitAgent(r.ctx, session, contract.AgentDispatchRequest{Workspace: "ws", Turn: turn}, "gen")
+	}
+	r.agentWorkspace(r.child, "ws", contract.HarnessPig)
+	if _, p := admit(); p == nil {
+		t.Fatal("governed role in a legacy box")
+	}
+	r.agentWorkspace(r.child, "ws", "")
+	bound, p := admit()
+	if p != nil || bound.Activation != activation || bound.Harness != contract.HarnessAgy || bound.ToolPolicy != "workflow-read" {
+		t.Fatalf("binding %+v %v", bound, p)
+	}
+	if _, p := admit(); p == nil {
+		t.Fatal("replayed a dispatched agent turn")
+	}
+	if _, err := r.st.HoldActivation(r.ctx, activation, "test", r.now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, p := r.s.workflow2Meta(r.ctx, script); p == nil {
+		t.Fatal("offered a held ACP role")
+	}
+	// There is no live relay and even the original provider is now held. The
+	// persisted attempt is still enough to join its compute and retire it.
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	r.joinAgentCompute(ctx, contract.AgentEndedRequest{ID: turn.ID, Outcome: contract.TurnFailed, Abandoned: true}, "ws")
+	if _, err := r.st.AgentConversation(ctx, r.child, turn.Key()); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("abandoned agent binding: %v", err)
+	}
+}
+
+// Even when the dispatching engine is gone, completion must join this
+// attempt's calls, not its parent's. The answer is not a session job snapshot.
+func (r *wf2Rig) joinAgentCompute(ctx context.Context, ended contract.AgentEndedRequest, workspace string) {
+	r.t.Helper()
+	done := make(chan *contract.Error, 1)
+	go func() { _, p := r.s.AgentEnded(ctx, r.owner, ended); done <- p }()
+	select {
+	case <-r.channel.ComputeWake():
+	case p := <-done:
+		r.t.Fatalf("agent ended before joining compute: %v", p)
+	case <-ctx.Done():
+		r.t.Fatal(ctx.Err())
+	}
+	calls := r.s.takeCompute(r.child, r.channel)
+	if len(calls) != 1 || calls[0].Workspace != workspace || calls[0].Turn != contract.TurnID(ended.ID) || !calls[0].Jobs {
+		r.t.Fatalf("attempt barrier: %+v", calls)
+	}
+	agent, err := r.st.Agent(ctx, ended.ID)
+	if err != nil || agent.State != store.AgentRunning {
+		r.t.Fatalf("ended before compute answered: %+v %v", agent, err)
+	}
+	if _, p := r.s.ComputeAnswer(ctx, r.owner, contract.ComputeAnswerRequest{ID: calls[0].ID, Workspace: workspace, Jobs: []contract.ShellJobID{"other"}}); p != nil {
+		r.t.Fatal(p)
+	}
+	select {
+	case p := <-done:
+		if p != nil {
+			r.t.Fatal(p)
+		}
+	case <-ctx.Done():
+		r.t.Fatal(ctx.Err())
+	}
+	// A request that had passed its pin check before settlement cannot run now.
+	if _, p := r.s.compute(ctx, r.child, contract.ComputeCall{Workspace: workspace, Turn: calls[0].Turn, Tool: &contract.ToolRequest{Tool: "write"}}); p == nil || p.Code != contract.ErrStale {
+		r.t.Fatalf("late compute: %v", p)
+	}
+}
+
+// No real adapter runs: the engine still admits a real activation, claims its
+// generation once and reattaches it for the second attempt of the same name.
+func TestAgentDispatchClaimsAndResumesOnlyItsOwnLink(t *testing.T) {
+	r := newWF2Rig(t)
+	profiles, err := loadAgyProfiles(t, agyProfilesJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.s.profiles = profiles
+	activation := storetest.Activate(t, r.st, contract.ProviderAgy, "fixture")
+	r.agentWorkspace(r.child, "compute", "")
+	host := &fixtureRuntime{messages: make(chan contract.BoxMessage), disconnect: make(chan struct{})}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	binding := make(chan private.Conversation, 1)
+	r.s.SetRuntime(ctx, host, func(c private.Conversation, m <-chan contract.BoxMessage, lost func()) http.Handler {
+		binding <- c
+		return fixtureStream{messages: m, lost: lost}
+	})
+	run := r.run(`export const meta={name:'isolate',profiles:['gem']}
+return await agent('read')`).Run
+	r.boxGets()
+	generation := ""
+	for i, key := range []string{"first", "next"} {
+		dir := "/tmp/" + key
+		node := r.nodeStart(run, key, contract.Workflow2Agent, func(req *contract.Workflow2NodeStartRequest) {
+			req.Profile = "gem"
+			req.Name = "reader"
+			req.Grant = &contract.Workflow2AgentGrant{Cwd: dir, ReadOnly: true}
+		})
+		turn := contract.AgentTurn{ID: node.Agent, Run: run, Node: key, Name: "reader", Persist: true, Post: true, Tools: contract.AgentReadOnlyTools, Dir: dir, Profile: contract.WorkflowProfile{Name: "gem"}, TimeoutMS: 5000}
+		response := make(chan contract.AgentDispatchResponse, 1)
+		go func() {
+			answer, p := r.s.AgentDispatch(ctx, r.owner, contract.AgentDispatchRequest{Workspace: "compute", Turn: turn})
+			if p != nil {
+				t.Error(p)
+			}
+			response <- answer
+		}()
+		select {
+		case m := <-r.channel.Agents():
+			if ready, ok := m.Body.(contract.AgentReady); !ok || ready.ID != turn.ID {
+				t.Fatalf("compute got %T", m.Body)
+			}
+		case answer := <-response:
+			t.Fatalf("dispatch ended before ready: %+v", answer)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		select {
+		case m := <-host.messages:
+			hosted := m.Body.(contract.AgentTurn)
+			c := <-binding
+			if i == 0 {
+				generation = c.Generation
+			}
+			if generation == "" || c.Generation != generation || c.Activation != activation || c.Agent != turn.Key() || hosted.ID != turn.ID || hosted.Conversation.Generation != generation || hosted.Profile.Model != c.Model {
+				t.Fatalf("wrong host binding: %+v turn %+v", c, hosted)
+			}
+			hello, p := r.s.RuntimeHello(ctx, c)
+			if p != nil || !hello.Agent || hello.SearchWeb || hello.Workdir != dir || hello.Harness != contract.HarnessAgy {
+				t.Fatalf("hello %+v %v", hello, p)
+			}
+		case answer := <-response:
+			t.Fatalf("dispatch ended before attachment: %+v", answer)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		r.joinAgentCompute(ctx, contract.AgentEndedRequest{ID: turn.ID, Outcome: contract.TurnCompleted, Final: key}, "compute")
+		select {
+		case host.disconnect <- struct{}{}:
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		select {
+		case answer := <-response:
+			if answer.Result == nil || answer.Result.Final != key || answer.Result.Abandoned {
+				t.Fatalf("wrong result %+v", answer)
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		r.nodeEnd(run, key, contract.Workflow2NodeDone, `"ok"`)
+	}
+	if host.links.Load() != 2 || host.resume.Load() != 1 {
+		t.Fatalf("links %d resumes %d", host.links.Load(), host.resume.Load())
+	}
+}

@@ -2,10 +2,12 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"log"
 	"time"
 
 	"github.com/resident-labs/dyna/engine/contextview"
+	"github.com/resident-labs/dyna/engine/store"
 
 	"github.com/resident-labs/dyna/contract"
 )
@@ -25,6 +27,11 @@ const (
 func (s *Service) CompactBeforeStop(ctx context.Context, id contract.SessionID) bool {
 	if s.Stale(id) {
 		return false // This stop is for an update and a wake may be waiting on it, and an older box agent would not answer.
+	}
+	// A compute stop is not a model lifecycle event. Never wake an idle
+	// runtime to compact, or send a model command to a compute-only channel.
+	if bound, err := s.store.SessionConversation(ctx, id); err == nil && bound.Activation.Account != "" || err != nil && !errors.Is(err, store.ErrNotFound) {
+		return false
 	}
 	turn, due, err := s.store.CompactionDue(ctx, id, s.onAgy(ctx, id), s.now())
 	if err != nil {

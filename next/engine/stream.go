@@ -296,15 +296,37 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 		var reason streamStopReason
 		var cause error
 		defer func() { slog.Info("box dispatch stopped", "session", session.ID, "reason", reason, "err", cause) }()
-		turns := turnStream{session: session.ID, lookup: s.runtimeFor, compute: out}
-		defer turns.close()
+		turns := turnStream{handle: handle, channel: channel, compute: out}
 		replay := true
 		diffAsked := false
-		var stopSent contract.TurnID
+		var stopSent, retried contract.TurnID
+		var err error
 		var sent *contract.BoxWorkflow // A new channel sends the current script, pauses and profiles again.
-		for {
+	dispatchLoop:
+		for ctx.Err() == nil {
 			if !handle.Lock() {
 				return
+			}
+			if handle.Channel() != channel {
+				handle.Unlock()
+				return
+			}
+			turns.link = handle.Runtime()
+			select {
+			case <-turns.done():
+				handle.DetachRuntime()
+				handle.Unlock()
+				if ctx.Err() != nil {
+					return
+				}
+				retried, err = s.recoverLink(ctx, session, turns.link, retried)
+				if err != nil {
+					reason, cause = streamDispatchFailed, err
+					return
+				}
+				replay, stopSent = true, ""
+				continue
+			default:
 			}
 			compactTurn, compact := channel.TakeCompact()
 			stopIdle := channel.TakeStop()
@@ -315,16 +337,22 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 				reason, cause = streamWatchStopped, ctx.Err()
 				return
 			}
+			if stopIdle && turns.link == nil {
+				harness, err := s.store.BoxHarness(ctx, session.Box)
+				if err != nil {
+					reason, cause = streamBoxReadFailed, err
+					return
+				}
+				stopIdle = harness == contract.HarnessAgy
+			}
 			if stopIdle {
 				if err := turns.send(ctx, contract.TurnStop{Reason: "Stopped by request"}); err != nil {
-					reason, cause = streamDispatchFailed, err
-					return
+					continue dispatchLoop
 				}
 			}
 			if compact {
 				if err := turns.send(ctx, contract.Compact{Turn: compactTurn, OverTokens: idleCompactTokens}); err != nil {
-					reason, cause = streamDispatchFailed, err
-					return
+					continue dispatchLoop
 				}
 			}
 			current, err := s.store.Box(ctx, session.Box)
@@ -420,7 +448,16 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 				reason, cause = streamEventFailed, err
 				return
 			}
-			dispatch, err := s.dispatchConversation(ctx, session.ID, contract.TurnID(turnID), started, replay, update != "", turns.generation)
+			dispatch, err := s.dispatchConversation(ctx, session.ID, contract.TurnID(turnID), started, replay, update != "", turns.generation())
+			if errors.Is(err, store.ErrConversationHeld) || errors.Is(err, store.ErrWorkspaceChanged) {
+				dispatch.Conversation.Turn = dispatch.Turn
+				if err := s.failRuntimeTurn(ctx, session, dispatch.Conversation, err); err != nil {
+					reason, cause = streamDispatchFailed, err
+					return
+				}
+				replay, stopSent = true, ""
+				continue
+			}
 			if err != nil {
 				reason, cause = streamDispatchFailed, err
 				return
@@ -431,16 +468,12 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 					// Never retry this request, even if the stream disappears mid-send.
 					if err := turns.send(wait, *dispatch.Ask); err != nil && wait.Err() == nil {
 						cancel()
-						reason, cause = streamDispatchFailed, err
-						return
+						continue dispatchLoop
 					}
 				}
 				select {
 				case <-channel.WakeSignal():
-				case err := <-turns.done:
-					cancel()
-					reason, cause = streamDispatchFailed, err
-					return
+				case <-turns.done():
 				case <-wait.Done():
 				}
 				cancel()
@@ -555,13 +588,12 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 						return
 					}
 				}
-				if err := turns.bind(ctx, turn); err != nil {
+				if err := turns.bind(s.runtime.ctx, s.runtimeTarget(session, "", conversation)); err != nil {
 					reason, cause = streamAdmissionFailed, err
 					return
 				}
 				if err := turns.send(ctx, message); err != nil {
-					reason, cause = streamDispatchFailed, err
-					return
+					continue dispatchLoop
 				}
 			}
 			stopTurn, err := s.store.StopRequested(ctx, session.ID)
@@ -571,15 +603,13 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 			}
 			if stopTurn != "" && stopTurn != stopSent {
 				if err := turns.send(ctx, contract.TurnStop{Turn: stopTurn, Reason: "Stopped by request"}); err != nil {
-					reason, cause = streamDispatchFailed, err
-					return
+					continue dispatchLoop
 				}
 				stopSent = stopTurn
 			}
 			for _, input := range steer {
 				if err := turns.send(ctx, input); err != nil {
-					reason, cause = streamDispatchFailed, err
-					return
+					continue dispatchLoop
 				}
 			}
 			deadline, err := s.store.InputBatchDeadline(ctx, session.ID)
@@ -608,9 +638,8 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 				}
 			}
 			select {
-			case err := <-turns.done:
-				reason, cause = streamDispatchFailed, err
-				return
+			case <-turns.done():
+				continue
 			case <-batch:
 				// A monotonic timer can expire before the persisted wall-clock
 				// deadline after a clock correction. Forget its consumed identity
