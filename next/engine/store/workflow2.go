@@ -325,6 +325,9 @@ func (s *Store) EndWorkflow2Run(ctx context.Context, id contract.WorkflowRunID, 
 		if _, err := tx.ExecContext(ctx, "UPDATE agents SET state=?,ended_at=? WHERE run=? AND state=?", contract.TurnStopped, at.UnixMilli(), id, AgentRunning); err != nil {
 			return err
 		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM agent_conversations WHERE agent IN (SELECT id FROM agents WHERE run=?)", id); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, "UPDATE wf_nodes SET state=?,reason=?,ended_at=? WHERE run=? AND state IN ('queued','running')", contract.Workflow2NodeStopped, reason, at.UnixMilli(), id); err != nil {
 			return err
 		}
@@ -471,8 +474,10 @@ func (s *Store) StartWorkflow2Node(ctx context.Context, run Workflow2Run, req co
 			}
 			// A retried registration can fill in a pre-migration attempt but cannot
 			// widen the original grant, even when a queued node takes its slot.
-			if _, err := tx.ExecContext(ctx, "INSERT INTO agent_grants(agent,dir,read_only) VALUES(?,?,?) ON CONFLICT(agent) DO NOTHING", agent, req.Cwd, req.ReadOnly); err != nil {
-				return err
+			if grant := req.Grant; grant != nil {
+				if _, err := tx.ExecContext(ctx, "INSERT INTO agent_grants(agent,dir,read_only) VALUES(?,?,?) ON CONFLICT(agent) DO NOTHING", agent, grant.Cwd, grant.ReadOnly); err != nil {
+					return err
+				}
 			}
 			response.Agent = agent
 			// A node the box restarts gets again what its parent sent it while it ran, which its new turn has not seen.
@@ -530,6 +535,9 @@ func (s *Store) EndWorkflow2Node(ctx context.Context, run contract.WorkflowRunID
 			outcome = contract.TurnStopped
 		}
 		if _, err := tx.ExecContext(ctx, "UPDATE agents SET state=?,ended_at=?,model=?,input_tokens=?,output_tokens=?,cache_read_tokens=?,cache_write_tokens=? WHERE id=? AND state=?", outcome, at.UnixMilli(), req.Usage.Model, req.Usage.InputTokens, req.Usage.OutputTokens, req.Usage.CacheReadTokens, req.Usage.CacheWriteTokens, agent, AgentRunning); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM agent_conversations WHERE agent=? AND name LIKE 'once-%'", agent); err != nil {
 			return err
 		}
 		_, err = refreshWorkflow2State(ctx, tx, run)
@@ -734,6 +742,9 @@ func (s *Store) EndWorkflow2Item(ctx context.Context, run contract.WorkflowRunID
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, "UPDATE agents SET state=?,ended_at=? WHERE state=? AND id IN (SELECT agent FROM wf_nodes WHERE run=? AND item=? AND state IN ('queued','running') AND agent!='')", contract.TurnStopped, at.UnixMilli(), AgentRunning, run, id); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM agent_conversations WHERE name LIKE 'once-%' AND agent IN (SELECT agent FROM wf_nodes WHERE run=? AND item=? AND state IN ('queued','running'))", run, id); err != nil {
 			return err
 		}
 		if stopped, err = listIDs[string](ctx, tx, "UPDATE wf_nodes SET state=?,reason=?,ended_at=? WHERE run=? AND item=? AND state IN ('queued','running') RETURNING key", contract.Workflow2NodeStopped, "its item ended", at.UnixMilli(), run, id); err != nil {

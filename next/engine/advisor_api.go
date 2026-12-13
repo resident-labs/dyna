@@ -133,9 +133,9 @@ const (
 // per tool call, the newest advisorMaxSteps of them within about advisorMaxChars. The first call has only the last advisorFirstSteps.
 func (s *Service) advisorDelta(ctx context.Context, root contract.SessionID, since time.Time) (string, *contract.Error) {
 	var turns []contract.TranscriptTurn // newest first, whole
-	owner := contract.Principal{Kind: contract.PrincipalOwner}
+	caller := contract.Principal{Kind: contract.PrincipalSession, Session: root}
 	for before := contract.TurnID(""); ; {
-		read, problem := s.TranscriptRead(ctx, owner, contract.TranscriptReadRequest{Session: root, Before: before, Limit: 5})
+		read, problem := s.TranscriptRead(ctx, caller, contract.TranscriptReadRequest{Session: root, Before: before, Limit: 5})
 		if problem != nil {
 			return "", problem
 		}
@@ -147,7 +147,7 @@ func (s *Service) advisorDelta(ctx context.Context, root contract.SessionID, sin
 			}
 			// A long turn comes back as its newest items; the rest is read from its start in pages.
 			for cursor := 0; turn.OlderItems; {
-				page, problem := s.TranscriptRead(ctx, owner, contract.TranscriptReadRequest{Session: root, Turn: turn.ID, Page: contract.TranscriptPageOlderItems, Cursor: cursor})
+				page, problem := s.TranscriptRead(ctx, caller, contract.TranscriptReadRequest{Session: root, Turn: turn.ID, Page: contract.TranscriptPageOlderItems, Cursor: cursor})
 				if problem != nil || len(page.Turns) == 0 {
 					return "", problem
 				}

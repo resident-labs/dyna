@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -84,24 +85,30 @@ type Agents struct {
 // abandonedMarker is the file a turn leaves in the folder of a conversation it gave up on, so that a restarted box does not resume it.
 const abandonedMarker = "abandoned"
 
-// NewAgents starts the box's agents. It first clears what an earlier run left: the conversations it gave up on, and every generation older
-// than a name's newest. Nothing of those is still writing, since the process that wrote them is gone.
+// NewAgents keeps every resumable generation. Only the engine knows which one
+// is current; its ID need not sort after a retired or a pre-migration folder.
 func NewAgents(ctx context.Context, config AgentsConfig) *Agents {
 	root := filepath.Join(config.Sessions, "agents")
 	names, _ := os.ReadDir(root)
 	for _, name := range names {
-		kept := ""
-		generations, _ := os.ReadDir(filepath.Join(root, name.Name())) // oldest first
+		if !name.IsDir() {
+			continue
+		}
+		path := filepath.Join(root, name.Name())
+		if strings.HasPrefix(name.Name(), "once-") {
+			// A crash can leave an unsent tail. Only drop the local copy once the engine has it.
+			files, _ := filepath.Glob(filepath.Join(path, "*", "*.jsonl"))
+			if !slices.ContainsFunc(files, func(file string) bool { return config.Transcript.Sync(ctx, file) != nil }) {
+				_ = os.RemoveAll(path)
+			}
+			continue
+		}
+		generations, _ := os.ReadDir(path)
 		for _, generation := range generations {
-			folder := filepath.Join(root, name.Name(), generation.Name())
+			folder := filepath.Join(path, generation.Name())
 			if _, err := os.Stat(filepath.Join(folder, abandonedMarker)); err == nil {
 				_ = os.RemoveAll(folder)
-				continue
 			}
-			if kept != "" {
-				_ = os.RemoveAll(filepath.Join(root, name.Name(), kept))
-			}
-			kept = generation.Name()
 		}
 	}
 	return &Agents{ctx: ctx, config: config, running: make(map[contract.AgentID]*agentRunning), names: make(map[string]chan struct{}), slots: make(map[contract.ProfileName]chan struct{}), box: make(chan struct{}, max(1, config.Slots)), abandoned: make(map[string]bool)}
@@ -170,6 +177,9 @@ func (a *Agents) finish(ctx context.Context, running *agentRunning, started func
 		running.cancel()
 		a.mu.Lock()
 		delete(a.running, turn.ID)
+		if turn.Run != "" && !turn.Persist {
+			delete(a.names, turn.Key())
+		}
 		a.mu.Unlock()
 	}()
 	// The next name-holder must not race the previous turn's end record.
@@ -314,8 +324,13 @@ func (a *Agents) run(ctx context.Context, running *agentRunning, started func() 
 	defer func() {
 		closed := make(chan struct{})
 		go func() {
-			_ = session.Close()
-			a.config.Transcript.syncLogged(context.WithoutCancel(ctx), file)
+			closeErr := session.Close()
+			if err := a.config.Transcript.Sync(context.WithoutCancel(ctx), file); err != nil {
+				log.Printf("transcript sync %s: %v", file, err)
+			} else if turn.Run != "" && !turn.Persist && closeErr == nil && !abandoned.Load() {
+				_ = os.RemoveAll(dir)
+				_ = os.Remove(filepath.Dir(dir))
+			}
 			close(closed)
 		}()
 		select {
