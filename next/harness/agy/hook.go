@@ -8,22 +8,25 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/resident-labs/dyna/harness/acp"
 )
 
 // AllowedMCPServersEnv carries the comma-separated MCP server names this agy session may call
 // through the PreToolUse hook.
 const AllowedMCPServersEnv = "DYNA_ALLOWED_MCP_SERVERS"
 
-// DefaultHookCommand is written to <GeminiDir>/config/hooks.json. It only execs this box's dyna binary when
-// DYNA_ALLOWED_MCP_SERVERS is set; older boxes without the env var fall through and allow tool calls during rollout.
-const DefaultHookCommand = `sh -c '[ -n "$DYNA_ALLOWED_MCP_SERVERS" ] && exec /opt/dyna/bin/current/dyna agy-hook; echo "{\"decision\":\"allow\"}"'`
+// LegacySearchWebEnv is set only by the pre-migration box launcher. No new
+// runtime inherits its historical native search_web exception.
+const LegacySearchWebEnv = "DYNA_AGY_LEGACY_SEARCH_WEB"
 
-const hookDenyReason = "Built-in tools are disabled; use call_mcp_tool with sandbox (read, write, edit, bash, job), dyna, or github (or search_web)."
+const hookDenyReason = "Built-in tools are disabled; use call_mcp_tool with sandbox (read, write, edit, bash, job), dyna, or github."
 
-// allowedBuiltinTools are the agy built-ins kept enabled: search_web stays enabled per owner choice;
-// file and shell operations go through Dyna's sandbox MCP server.
-var allowedBuiltinTools = map[string]bool{
-	"search_web": true,
+// Resolve this deployment's binary rather than assuming a box mount inside
+// the runtime container. Missing allowlist or unavailable hook means deny.
+func hookCommand(binary string) string {
+	quoted := "'" + strings.ReplaceAll(binary, "'", `'\''`) + "'"
+	return `sh -c '[ -n "$DYNA_ALLOWED_MCP_SERVERS" ] && "$1" agy-hook || echo "{\"decision\":\"deny\"}"' dyna ` + quoted
 }
 
 var bundledSkillExcludes = []string{
@@ -47,6 +50,9 @@ func ParseAllowedServersEnv(raw string) []string {
 	var names []string
 	for _, part := range strings.Split(raw, ",") {
 		trimmed := strings.TrimSpace(part)
+		if trimmed != "" && !acp.ApprovedServer(trimmed) {
+			return nil
+		}
 		if trimmed != "" && !slices.Contains(names, trimmed) {
 			names = append(names, trimmed)
 		}
@@ -57,10 +63,7 @@ func ParseAllowedServersEnv(raw string) []string {
 func allowedMCPServers(servers []MCPServer) []string {
 	var names []string
 	for _, s := range servers {
-		trimmed := strings.TrimSpace(s.Name)
-		if trimmed != "" && !slices.Contains(names, trimmed) {
-			names = append(names, trimmed)
-		}
+		names = append(names, s.Name)
 	}
 	return names
 }
@@ -70,7 +73,7 @@ func allowedMCPServers(servers []MCPServer) []string {
 func EvaluateHookInput(raw []byte, allowedServers []string) HookDecision {
 	deny := HookDecision{Decision: "deny", Reason: hookDenyReason}
 	var top map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &top); err != nil || top == nil {
+	if json.Unmarshal(raw, &top) != nil || top == nil {
 		return deny
 	}
 	tool := top
@@ -89,7 +92,7 @@ func EvaluateHookInput(raw []byte, allowedServers []string) HookDecision {
 	if len(args) == 0 || string(args) == "null" {
 		args = tool["rawInput"]
 	}
-	if isAllowedTool(name, args, allowedServers) {
+	if isAllowedTool(name, args, allowedServers, os.Getenv(LegacySearchWebEnv) == "1") {
 		return HookDecision{Decision: "allow"}
 	}
 	return deny
@@ -97,11 +100,11 @@ func EvaluateHookInput(raw []byte, allowedServers []string) HookDecision {
 
 // isAllowedTool reports whether a tool call is permitted by both the PreToolUse hook and
 // ACP session/request_permission gating.
-func isAllowedTool(name string, rawArgs json.RawMessage, allowedServers []string) bool {
-	if name == "" {
+func isAllowedTool(name string, rawArgs json.RawMessage, allowedServers []string, legacySearchWeb bool) bool {
+	if name == "" || len(allowedServers) == 0 {
 		return false
 	}
-	if allowedBuiltinTools[name] {
+	if legacySearchWeb && name == "search_web" {
 		return true
 	}
 	server, _, _, ok := unwrapMCPTool(name, rawArgs, allowedServers)
@@ -195,8 +198,8 @@ func canonicalMCPToolName(server, tool string) string {
 // RunHook reads a PreToolUse payload from in and writes the JSON decision to out.
 // It always produces a valid decision (failing closed on read or parse errors).
 func RunHook(in io.Reader, out io.Writer, allowedServersEnv string) {
-	raw, err := io.ReadAll(io.LimitReader(in, 4<<20))
-	if err != nil {
+	raw, err := io.ReadAll(io.LimitReader(in, 4<<20+1))
+	if err != nil || len(raw) > 4<<20 {
 		raw = nil
 	}
 	decision := EvaluateHookInput(raw, ParseAllowedServersEnv(allowedServersEnv))
@@ -207,19 +210,31 @@ func RunHook(in io.Reader, out io.Writer, allowedServersEnv string) {
 	_, _ = out.Write(append(data, '\n'))
 }
 
-// WriteAccountConfig atomically writes agy's hooks, skill exclusions, and strict permission
-// settings under geminiDir without touching antigravity-oauth-token.
-func WriteAccountConfig(geminiDir, hookCommand string, allowedServers []string) error {
-	if hookCommand == "" {
-		hookCommand = DefaultHookCommand
+// writeAccountConfig returns the exact policy bytes that the ACP launcher
+// must find before and after initialize. The token is never part of this set.
+func writeAccountConfig(geminiDir string, allowedServers []string) (map[string][]byte, error) {
+	binary, err := os.Executable()
+	if err != nil {
+		return nil, err
 	}
 	configDir := filepath.Join(geminiDir, "config")
 	appDir := filepath.Join(geminiDir, "antigravity-acp")
-	if err := os.MkdirAll(configDir, 0o700); err != nil {
-		return fmt.Errorf("create agy config dir: %w", err)
+	for _, dir := range []string{geminiDir, configDir, appDir} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return nil, fmt.Errorf("create agy private state: %w", err)
+		}
+		if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+			return nil, fmt.Errorf("invalid agy private directory: %s", filepath.Base(dir))
+		}
 	}
-	if err := os.MkdirAll(appDir, 0o700); err != nil {
-		return fmt.Errorf("create agy app dir: %w", err)
+	entries, err := os.ReadDir(configDir)
+	if err != nil {
+		return nil, err
+	}
+	for _, entry := range entries {
+		if name := entry.Name(); name != "hooks.json" && name != "skills.json" && !strings.HasPrefix(name, ".dyna-config-") {
+			return nil, fmt.Errorf("agy has unexpected configuration in its private config directory")
+		}
 	}
 	hooks := map[string]any{
 		"dyna-deny-builtins": map[string]any{
@@ -229,7 +244,7 @@ func WriteAccountConfig(geminiDir, hookCommand string, allowedServers []string) 
 					"hooks": []map[string]any{
 						{
 							"type":    "command",
-							"command": hookCommand,
+							"command": hookCommand(binary),
 						},
 					},
 				},
@@ -241,16 +256,12 @@ func WriteAccountConfig(geminiDir, hookCommand string, allowedServers []string) 
 	}
 	allow := make([]string, 0, len(allowedServers))
 	for _, server := range allowedServers {
-		if trimmed := strings.TrimSpace(server); trimmed != "" {
-			if entry := "mcp(" + trimmed + "/*)"; !slices.Contains(allow, entry) {
-				allow = append(allow, entry)
-			}
-		}
+		allow = append(allow, "mcp("+server+"/*)")
 	}
 	settings := map[string]any{
 		"agentMode":               "",
 		"toolPermission":          "strict",
-		"allowNonWorkspaceAccess": true,
+		"allowNonWorkspaceAccess": false,
 		"disableSlashCommands":    true,
 		"permissions": map[string]any{
 			"deny": []string{
@@ -261,24 +272,26 @@ func WriteAccountConfig(geminiDir, hookCommand string, allowedServers []string) 
 			"allow": allow,
 		},
 	}
-	if err := writeJSONAtomic(filepath.Join(configDir, "hooks.json"), hooks); err != nil {
-		return fmt.Errorf("write agy hooks.json: %w", err)
+	policy := map[string][]byte{}
+	for path, value := range map[string]any{
+		filepath.Join(configDir, "hooks.json"):  hooks,
+		filepath.Join(configDir, "skills.json"): skills,
+		filepath.Join(appDir, "settings.json"):  settings,
+	} {
+		data, err := json.MarshalIndent(value, "", "  ")
+		if err != nil {
+			return nil, err
+		}
+		data = append(data, '\n')
+		if err := writePolicyFile(path, data); err != nil {
+			return nil, fmt.Errorf("write agy %s: %w", filepath.Base(path), err)
+		}
+		policy[path] = data
 	}
-	if err := writeJSONAtomic(filepath.Join(configDir, "skills.json"), skills); err != nil {
-		return fmt.Errorf("write agy skills.json: %w", err)
-	}
-	if err := writeJSONAtomic(filepath.Join(appDir, "settings.json"), settings); err != nil {
-		return fmt.Errorf("write agy settings.json: %w", err)
-	}
-	return nil
+	return policy, nil
 }
 
-func writeJSONAtomic(path string, v any) error {
-	data, err := json.MarshalIndent(v, "", "  ")
-	if err != nil {
-		return err
-	}
-	data = append(data, '\n')
+func writePolicyFile(path string, data []byte) error {
 	f, err := os.CreateTemp(filepath.Dir(path), ".dyna-config-*.tmp")
 	if err != nil {
 		return err

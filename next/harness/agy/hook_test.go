@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/resident-labs/dyna/contract"
 )
 
 func TestParseAllowedServersEnv(t *testing.T) {
@@ -38,7 +40,6 @@ func TestEvaluateHookInput(t *testing.T) {
 		{"call_mcp_tool ServerName", `{"toolCall":{"name":"call_mcp_tool","args":{"ServerName":"dyna","ToolName":"post"}}}`},
 		{"call_mcp_tool serverName rawInput", `{"toolCall":{"name":"call_mcp_tool","rawInput":{"serverName":"github"}}}`},
 		{"call_mcp_tool server", `{"toolCall":{"name":"call_mcp_tool","rawInput":{"server":"sandbox"}}}`},
-		{"search_web", `{"toolCall":{"name":"search_web","args":{"query":"go"}}}`},
 	}
 	for _, tc := range allowCases {
 		got := EvaluateHookInput([]byte(tc.input), allowed)
@@ -79,6 +80,7 @@ func TestEvaluateHookInput(t *testing.T) {
 		{"list_resources", `{"toolCall":{"name":"list_resources"}}`},
 		{"read_resource", `{"toolCall":{"name":"read_resource"}}`},
 		{"read_url_content", `{"toolCall":{"name":"read_url_content"}}`},
+		{"search_web", `{"toolCall":{"name":"search_web"}}`},
 		{"unknown tool", `{"toolCall":{"name":"mystery_tool"}}`},
 	}
 	for _, tc := range denyCases {
@@ -88,7 +90,7 @@ func TestEvaluateHookInput(t *testing.T) {
 		}
 	}
 
-	// Empty allowed server list denies MCP calls while keeping allowed built-ins.
+	// A missing server list denies every call, even in an old box.
 	if got := EvaluateHookInput([]byte(`{"toolCall":{"name":"mcp_dyna_post"}}`), nil); got.Decision != "deny" {
 		t.Fatalf("mcp_dyna_post with no allowed servers = %+v, want deny", got)
 	}
@@ -116,25 +118,14 @@ func TestRunHook(t *testing.T) {
 	}
 }
 
-func TestDefaultHookCommandUnsetEnv(t *testing.T) {
-	wantCmd := `sh -c '[ -n "$DYNA_ALLOWED_MCP_SERVERS" ] && exec /opt/dyna/bin/current/dyna agy-hook; echo "{\"decision\":\"allow\"}"'`
-	if DefaultHookCommand != wantCmd {
-		t.Fatalf("DefaultHookCommand = %q, want %q", DefaultHookCommand, wantCmd)
-	}
-	cmd := exec.Command("sh", "-c", DefaultHookCommand)
-	for _, kv := range os.Environ() {
-		name, _, _ := strings.Cut(kv, "=")
-		if strings.EqualFold(name, AllowedMCPServersEnv) {
-			continue
+func TestHookCommandFailsClosed(t *testing.T) {
+	for _, env := range []string{"", "dyna"} {
+		cmd := exec.Command("sh", "-c", hookCommand("/missing dyna's binary"))
+		cmd.Env = []string{AllowedMCPServersEnv + "=" + env}
+		out, err := cmd.Output()
+		if err != nil || strings.TrimSpace(string(out)) != `{"decision":"deny"}` {
+			t.Fatalf("missing config or binary: %q %v", out, err)
 		}
-		cmd.Env = append(cmd.Env, kv)
-	}
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("hook command with %s unset failed: %v (output: %q)", AllowedMCPServersEnv, err, out)
-	}
-	if got := strings.TrimSpace(string(out)); got != `{"decision":"allow"}` {
-		t.Fatalf("hook command output = %q, want %q", got, `{"decision":"allow"}`)
 	}
 }
 
@@ -148,7 +139,8 @@ func TestWriteAccountConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := WriteAccountConfig(dir, "", []string{"dyna", "github"}); err != nil {
+	binary, _ := os.Executable()
+	if _, err := writeAccountConfig(dir, []string{"dyna", "github"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -171,7 +163,7 @@ func TestWriteAccountConfig(t *testing.T) {
 	}
 	group := hooks["dyna-deny-builtins"]
 	if len(group.PreToolUse) != 1 || group.PreToolUse[0].Matcher != "*" || len(group.PreToolUse[0].Hooks) != 1 ||
-		group.PreToolUse[0].Hooks[0].Type != "command" || group.PreToolUse[0].Hooks[0].Command != DefaultHookCommand {
+		group.PreToolUse[0].Hooks[0].Type != "command" || group.PreToolUse[0].Hooks[0].Command != hookCommand(binary) {
 		t.Fatalf("unexpected hooks.json: %s", hooksBytes)
 	}
 
@@ -208,7 +200,7 @@ func TestWriteAccountConfig(t *testing.T) {
 	if err := json.Unmarshal(settingsBytes, &settings); err != nil {
 		t.Fatalf("settings.json: %v", err)
 	}
-	if settings.AgentMode != "" || settings.ToolPermission != "strict" || !settings.AllowNonWorkspaceAccess || !settings.DisableSlashCommands {
+	if settings.AgentMode != "" || settings.ToolPermission != "strict" || settings.AllowNonWorkspaceAccess || !settings.DisableSlashCommands {
 		t.Fatalf("unexpected settings flags: %+v", settings)
 	}
 	wantDeny := []string{"read_url(*)", "execute_url(*)", "download_url(*)"}
@@ -243,7 +235,7 @@ func TestWriteAccountConfigConcurrent(t *testing.T) {
 			if n%2 == 0 {
 				servers = append(servers, "github")
 			}
-			if err := WriteAccountConfig(dir, "", servers); err != nil {
+			if _, err := writeAccountConfig(dir, servers); err != nil {
 				errs <- err
 			}
 		}(i)
@@ -303,7 +295,7 @@ func TestRequestPermissionAllowlist(t *testing.T) {
 			MCPServers: []MCPServer{{Name: "dyna"}, {Name: "sandbox"}, {Name: "github"}},
 		},
 		sessionID: "s1",
-		turn:      &turn{},
+		turn:      &turn{open: 1},
 	}
 
 	callPerm := func(toolCall map[string]any, options []map[string]any) map[string]any {
@@ -316,7 +308,7 @@ func TestRequestPermissionAllowlist(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		ans, err := h.request("session/request_permission", raw)
+		ans, err := h.handler().Request("session/request_permission", raw)
 		if err != nil {
 			t.Fatalf("request returned error: %v", err)
 		}
@@ -338,7 +330,6 @@ func TestRequestPermissionAllowlist(t *testing.T) {
 		{"toolCallId": "c3", "name": "mcp_github_issue_read"},
 		{"toolCallId": "c4", "name": "dyna/post"},
 		{"toolCallId": "c5", "name": "call_mcp_tool", "rawInput": map[string]any{"ServerName": "sandbox"}},
-		{"toolCallId": "c6", "name": "search_web"},
 	} {
 		out := callPerm(tc, opts)
 		outcome := out["outcome"].(map[string]any)
@@ -367,6 +358,7 @@ func TestRequestPermissionAllowlist(t *testing.T) {
 		{"toolCallId": "d11", "name": "mcp_other_tool"},
 		{"toolCallId": "d12", "name": "call_mcp_tool", "rawInput": map[string]any{"ServerName": "other"}},
 		{"toolCallId": "d13", "name": "call_mcp_tool", "rawInput": "not-an-object"},
+		{"toolCallId": "d13a", "name": "search_web"},
 		{"toolCallId": "d14"},
 	} {
 		out := callPerm(tc, opts)
@@ -387,5 +379,55 @@ func TestRequestPermissionAllowlist(t *testing.T) {
 	out = callPerm(map[string]any{"toolCallId": "interaction_1", "name": "ask_question"}, opts)
 	if out["outcome"].(map[string]any)["outcome"] != "cancelled" {
 		t.Fatalf("interaction prompt: got %v, want cancelled", out)
+	}
+}
+
+func TestLegacyWebIsExplicitAndFailsClosedWithoutPolicy(t *testing.T) {
+	t.Setenv(LegacySearchWebEnv, "1")
+	for names, want := range map[string]string{"": "deny", "  ": "deny", "other": "deny", "dyna,other": "deny", "dyna": "allow"} {
+		var out bytes.Buffer
+		RunHook(strings.NewReader(`{"toolCall":{"name":"search_web"}}`), &out, names)
+		var got HookDecision
+		if err := json.Unmarshal(out.Bytes(), &got); err != nil || got.Decision != want {
+			t.Fatal(names, out.String(), err)
+		}
+	}
+	h := &Harness{cfg: Config{MCPServers: []MCPServer{{Name: "dyna"}}}}
+	if h.handler().Allow("search_web", nil) {
+		t.Fatal("ambient legacy env enabled runtime search")
+	}
+	h.cfg.LegacyBox = true
+	if !h.handler().Allow("search_web", nil) {
+		t.Fatal("legacy box lost its explicit web exception")
+	}
+	if h.handler().Allow("new_builtin", nil) {
+		t.Fatal("future builtin allowed")
+	}
+}
+
+func TestPromptCannotOutlivePolicy(t *testing.T) {
+	for _, rel := range []string{"config/hooks.json", "config/skills.json", "antigravity-acp/settings.json"} {
+		t.Run(rel, func(t *testing.T) {
+			h, r, c := open(t, nil, nil)
+			if err := os.Remove(filepath.Join(c.GeminiDir, rel)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := h.Start(t.Context(), "t", []contract.TurnInput{input(1, "say hi")}, func() { t.Error("started") }); err == nil || len(r.prompts(t)) != 0 {
+				t.Fatal(err, r.prompts(t))
+			}
+		})
+	}
+}
+
+func TestRejectAmbientConfig(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "config"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config", "mcp.json"), []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writeAccountConfig(dir, []string{"dyna"}); err == nil {
+		t.Fatal("ambient config allowed")
 	}
 }

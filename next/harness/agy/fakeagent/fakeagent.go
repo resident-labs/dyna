@@ -52,6 +52,7 @@ type agent struct {
 
 	mu        sync.Mutex
 	sandbox   string // URL offered in session/new
+	headers   http.Header
 	sid       string // the session the updates are for
 	gemini    string // --gemini-dir
 	sessions  int
@@ -162,7 +163,7 @@ func (a *agent) handle(id json.RawMessage, method string, raw json.RawMessage) {
 		}
 		version := os.Getenv("FAKE_AGY_VERSION")
 		if version == "" {
-			version = "1.5.18"
+			version = "1.5.26"
 		}
 		meta := map[string]any{"antigravity": map[string]any{"tier": true, "systemPrompt": map[string]any{"append": true}}}
 		resume := map[string]any{"resume": map[string]any{}}
@@ -197,12 +198,19 @@ func (a *agent) handle(id json.RawMessage, method string, raw json.RawMessage) {
 		}
 		var p struct {
 			SessionID  string `json:"sessionId"`
-			MCPServers []struct{ Name, URL string }
+			MCPServers []struct {
+				Name, URL string
+				Headers   []struct{ Name, Value string }
+			}
 		}
 		json.Unmarshal(raw, &p)
 		for _, server := range p.MCPServers {
 			if server.Name == "sandbox" {
 				a.sandbox = server.URL
+				a.headers = make(http.Header)
+				for _, h := range server.Headers {
+					a.headers.Add(h.Name, h.Value)
+				}
 			}
 		}
 		if method == "session/resume" && p.SessionID != "" && p.SessionID == os.Getenv("FAKE_AGY_MISSING") {
@@ -321,7 +329,14 @@ func (a *agent) readImage(id json.RawMessage) {
 	a.update(merge(call, map[string]any{"sessionUpdate": "tool_call", "status": "in_progress"}))
 	const request = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read","arguments":{"path":"sample.jpg"}}}`
 	client := http.Client{Timeout: 5 * time.Second}
-	resp, err := client.Post(a.sandbox, "application/json", strings.NewReader(request))
+	req, err := http.NewRequest(http.MethodPost, a.sandbox, strings.NewReader(request))
+	if err != nil {
+		a.fail(id, -32603, err.Error())
+		return
+	}
+	req.Header = a.headers.Clone()
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
 	if err != nil {
 		a.fail(id, -32603, err.Error())
 		return

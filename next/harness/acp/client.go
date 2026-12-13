@@ -1,5 +1,6 @@
-// Package acp is a JSON-RPC 2.0 client for the Agent Client Protocol over a newline-delimited stdio stream. It carries
-// only what Dyna's agy harness uses: calls to the agent, and the agent's own requests and notifications.
+// Package acp runs one unmodified Agent Client Protocol CLI per conversation.
+// Providers supply their exact configuration and translate prompts and events;
+// this package owns launch checks, stdio, reverse requests and teardown.
 package acp
 
 import (
@@ -31,13 +32,6 @@ func (e *Error) Error() string { return fmt.Sprintf("acp error %d: %s", e.Code, 
 // ErrClosed is what a call returns once the stream has ended.
 var ErrClosed = errors.New("acp stream closed")
 
-// Handler serves what the agent sends. Both run on the reading goroutine, in order, so they must not block or call the client.
-type Handler struct {
-	// Request answers an agent request. An *Error becomes the JSON-RPC error; another error becomes -32603. Nil: method not found.
-	Request func(method string, params json.RawMessage) (any, error)
-	Notify  func(method string, params json.RawMessage)
-}
-
 type message struct {
 	ID     json.RawMessage `json:"id,omitempty"`
 	Method string          `json:"method,omitempty"`
@@ -49,9 +43,10 @@ type message struct {
 
 // Client speaks to one agent.
 type Client struct {
-	handler Handler
-	writeMu sync.Mutex
-	w       io.Writer
+	handler    Handler
+	beforeCall func() error
+	writeMu    sync.Mutex
+	w          io.Writer
 
 	mu      sync.Mutex
 	next    int64
@@ -140,11 +135,7 @@ func (c *Client) read(r io.Reader) {
 }
 
 func (c *Client) serve(m message) {
-	var result any
-	err := error(&Error{Code: MethodNotFound, Message: "method not found: " + m.Method})
-	if c.handler.Request != nil {
-		result, err = c.handler.Request(m.Method, m.Params)
-	}
+	result, err := c.handler.Request(m.Method, m.Params)
 	reply := map[string]any{"jsonrpc": "2.0", "id": m.ID}
 	var rpc *Error
 	switch {
@@ -181,6 +172,11 @@ type Pending struct {
 
 // Start writes a call and returns without waiting for its answer.
 func (c *Client) Start(method string, params any) (*Pending, error) {
+	if c.beforeCall != nil {
+		if err := c.beforeCall(); err != nil {
+			return nil, err
+		}
+	}
 	c.mu.Lock()
 	select {
 	case <-c.done:

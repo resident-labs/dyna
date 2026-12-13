@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"context"
 	"github.com/resident-labs/dyna/contract"
-	"github.com/resident-labs/dyna/harness/agy/acp"
+	"github.com/resident-labs/dyna/harness/acp"
 	"io"
 	"os"
 	"path/filepath"
@@ -328,7 +328,7 @@ func TestASteerCannotConsumeTheHandoffAnotherPromptCarries(t *testing.T) {
 	defer read.Close()
 	defer write.Close()
 	var sent bytes.Buffer
-	p := &process{client: acp.NewClient(read, &sent, acp.Handler{})}
+	p := &process{client: &acp.Process{Client: acp.NewClient(read, &sent, acp.Handler{})}}
 	tn := &turn{id: "t", open: 2, wake: make(chan struct{}, 1), queued: make(chan struct{})}
 	var warnings atomic.Int32
 	paused, release := make(chan struct{}), make(chan struct{})

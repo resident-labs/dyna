@@ -60,6 +60,7 @@ func openAgy(ctx context.Context, hello contract.BoxHelloResponse, proxy, workdi
 		ReadFiles:         compute.ReadFiles,
 		ModelInstructions: hello.ModelInstructions,
 		MCPServers:        servers,
+		LegacyBox:         true,
 		Proxy:             proxy,
 		New:               hello.Fresh || hello.Handoff,
 		Handoff:           history,

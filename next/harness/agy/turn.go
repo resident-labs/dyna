@@ -305,7 +305,7 @@ func (h *Harness) watch(t *turn, stop <-chan struct{}) {
 			t.signal()
 		}
 		if silent {
-			p.kill()
+			p.client.Kill()
 			return
 		}
 	}
@@ -408,7 +408,7 @@ func (h *Harness) cancel(ctx context.Context, t *turn) error {
 		wait.Stop()
 		return nil
 	case <-wait.C:
-		p.kill() // a blocked write also blocks session/cancel
+		p.client.Kill() // a blocked write also blocks session/cancel
 		return nil
 	case <-ctx.Done():
 		wait.Stop()
@@ -416,7 +416,7 @@ func (h *Harness) cancel(ctx context.Context, t *turn) error {
 	}
 	wait.Stop()
 	if err := p.client.Notify("session/cancel", map[string]any{"sessionId": sid}); err != nil {
-		p.kill()
+		p.client.Kill()
 		return nil
 	}
 	wait = time.NewTimer(h.cfg.CancelTimeout)
@@ -424,7 +424,7 @@ func (h *Harness) cancel(ctx context.Context, t *turn) error {
 	select {
 	case <-t.idle:
 	case <-wait.C:
-		p.kill()
+		p.client.Kill()
 	case <-ctx.Done():
 		return ctx.Err()
 	}

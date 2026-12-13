@@ -314,17 +314,19 @@ func TestSteerSendsSecondPrompt(t *testing.T) {
 	}
 }
 
-func TestVersionBelow151IsRefused(t *testing.T) {
-	t.Setenv(fakeagent.EnvVar, "1")
-	t.Setenv("FAKE_AGY_VERSION", "agy_acp_server_1.4.5")
-	exe, _ := os.Executable()
-	if _, err := Open(context.Background(), Config{Binary: exe, GeminiDir: t.TempDir(), Dir: t.TempDir(), SessionDir: t.TempDir()}); err == nil || !strings.Contains(err.Error(), "1.5.1") {
-		t.Fatalf("err = %v", err)
-	}
-	for v, refused := range map[string]bool{"1.5.0": true, "v1.5.1": false, "1.6.0-beta": false, "agy_acp_server_1.5.18": false, "": false, "weird": false} {
-		if (versionRefused(v) != nil) != refused {
-			t.Errorf("%q refused = %v", v, !refused)
-		}
+func TestUnverifiedAgyVersionsCannotAuthenticate(t *testing.T) {
+	for _, version := range []string{"agy_acp_server_1.4.5", "weird", "1.5.26-beta", "1.5.27"} {
+		t.Run(version, func(t *testing.T) {
+			t.Setenv(fakeagent.EnvVar, "1")
+			t.Setenv("FAKE_AGY_VERSION", version)
+			r := &rig{log: filepath.Join(t.TempDir(), "agent.log")}
+			t.Setenv("FAKE_AGY_LOG", r.log)
+			exe, _ := os.Executable()
+			_, err := Open(t.Context(), Config{Binary: exe, GeminiDir: t.TempDir(), Dir: t.TempDir(), SessionDir: t.TempDir(), MCPServers: []MCPServer{{Name: "dyna", URL: "http://127.0.0.1:7781/"}}})
+			if err == nil || !strings.Contains(err.Error(), supportedVersion) || len(r.calls(t, "initialize")) != 1 || len(r.calls(t, "authenticate")) != 0 {
+				t.Fatal(err, r.messages(t))
+			}
+		})
 	}
 }
 
@@ -546,7 +548,7 @@ func TestSignInRequired(t *testing.T) {
 	exe, _ := os.Executable()
 	for env, want := range map[string]error{"FAKE_AGY_AUTH_FAIL": ErrSignInRequired, "FAKE_AGY_AUTH_SUBSCRIPTION": ErrSubscriptionRequired} {
 		t.Setenv(env, "1")
-		_, err := Open(context.Background(), Config{Binary: exe, GeminiDir: t.TempDir(), Dir: t.TempDir(), SessionDir: t.TempDir()})
+		_, err := Open(context.Background(), Config{Binary: exe, GeminiDir: t.TempDir(), Dir: t.TempDir(), SessionDir: t.TempDir(), MCPServers: []MCPServer{{Name: "dyna", URL: "http://127.0.0.1:7781/"}}})
 		if !errors.Is(err, want) {
 			t.Fatalf("%s: err = %v", env, err)
 		}
@@ -580,7 +582,7 @@ func TestOpenRefusesAnUnlistedModel(t *testing.T) {
 	_ = r
 	t.Setenv(fakeagent.EnvVar, "1")
 	exe, _ := os.Executable()
-	_, err := Open(context.Background(), Config{Binary: exe, GeminiDir: t.TempDir(), Dir: t.TempDir(), SessionDir: t.TempDir(), Model: contract.ModelChoice{ID: "nope"}})
+	_, err := Open(context.Background(), Config{Binary: exe, GeminiDir: t.TempDir(), Dir: t.TempDir(), SessionDir: t.TempDir(), MCPServers: []MCPServer{{Name: "dyna", URL: "http://127.0.0.1:7781/"}}, Model: contract.ModelChoice{ID: "nope"}})
 	if !errors.Is(err, harness.ErrRefused) {
 		t.Fatalf("err = %v", err)
 	}
@@ -699,7 +701,7 @@ func TestNewProcessIsToldAgain(t *testing.T) {
 	h.mu.Lock()
 	p := h.p
 	h.mu.Unlock()
-	p.kill()
+	p.client.Kill()
 	c := h.cfg
 	c.New = false
 	start(t, h, "t2", input(2, "say b"))
@@ -1811,7 +1813,7 @@ func TestSyncTokenUpdatesOnRespawnAfterAccountSwap(t *testing.T) {
 	h.mu.Lock()
 	p := h.p
 	h.mu.Unlock()
-	p.kill()
+	p.client.Kill()
 	tmp := filepath.Join(accountDir, "antigravity-acp", ".swap-tmp")
 	if err := os.WriteFile(tmp, []byte("TOKEN-ACCOUNT-B"), 0o600); err != nil {
 		t.Fatal(err)

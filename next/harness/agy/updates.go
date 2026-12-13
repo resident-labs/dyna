@@ -6,86 +6,26 @@ import (
 	"time"
 
 	"github.com/resident-labs/dyna/contract"
-	"github.com/resident-labs/dyna/harness/agy/acp"
+	"github.com/resident-labs/dyna/harness/acp"
 	"github.com/resident-labs/dyna/harness/pig"
 )
 
-// request answers what agy asks. A request of another session or with no eligible turn is cancelled, as are agy's native
-// questions (interaction_ ids). Tool permission requests are gated against the allowlist (configured MCP servers plus the
-// allowed local built-ins): allowlisted calls select the first allow_once or allow_always option, and non-allowlisted calls
-// select reject_once or reject_always (or cancel if neither is offered).
-func (h *Harness) request(method string, raw json.RawMessage) (any, error) {
-	switch method {
-	case "elicitation/create", "session/elicitation":
-		return elicitation(method, raw), nil
-	case "session/request_permission":
-	default:
-		return nil, &acp.Error{Code: acp.MethodNotFound, Message: "method not found: " + method}
+// A Stop quarantines a still-settling turn. Never answer for an old session,
+// a tool from idle work, or a turn that has already ended.
+func (h *Harness) handler() acp.Handler {
+	allowed := allowedMCPServers(h.cfg.MCPServers)
+	return acp.Handler{
+		Active: func(sessionID string) bool {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			t := h.turn
+			return sessionID == h.sessionID && !h.closed && !h.quarantine && t != nil && t.open > 0 && !t.closing && !t.aborted && !t.stopped && t.err == nil && t.fail == nil
+		},
+		Allow: func(name string, input json.RawMessage) bool {
+			return isAllowedTool(name, input, allowed, h.cfg.LegacyBox)
+		},
+		Notify: h.notify,
 	}
-	var req struct {
-		SessionID string `json:"sessionId"`
-		ToolCall  struct {
-			ID       string          `json:"toolCallId"`
-			Name     string          `json:"name"`
-			Title    string          `json:"title"`
-			Kind     string          `json:"kind"`
-			RawInput json.RawMessage `json:"rawInput"`
-		} `json:"toolCall"`
-		Options []struct {
-			ID   string `json:"optionId"`
-			Kind string `json:"kind"`
-		} `json:"options"`
-	}
-	if err := json.Unmarshal(raw, &req); err != nil {
-		return nil, err
-	}
-	cancelled := map[string]any{"outcome": map[string]any{"outcome": "cancelled"}}
-	h.mu.Lock()
-	foreign := h.sessionID != "" && req.SessionID != h.sessionID
-	// T3 checks the Stop quarantine first, and then waits for a turn to attach the request to (awaitRequestTurn, adapter.ts:6537-6557,
-	// 8285-8291). The quarantine is set when Stop is sent, so a turn that is still settling answers nothing. Dyna has no continuation
-	// run to wait for, so a request with no running turn that can take it is cancelled instead of waited for.
-	t := h.turn
-	eligible := !h.quarantine && t != nil && !t.closing && !t.aborted
-	h.mu.Unlock()
-	if foreign || !eligible {
-		return cancelled, nil
-	}
-	// Choices of a question are not approvals (AntigravityProtocol.ts:78-83).
-	if strings.HasPrefix(req.ToolCall.ID, "interaction_") {
-		return cancelled, nil
-	}
-	wanted := []string{"allow_once", "allow_always"}
-	if !isAllowedTool(req.ToolCall.Name, req.ToolCall.RawInput, allowedMCPServers(h.cfg.MCPServers)) {
-		wanted = []string{"reject_once", "reject_always"}
-	}
-	for _, kind := range wanted {
-		for _, o := range req.Options {
-			if o.Kind == kind {
-				return map[string]any{"outcome": map[string]any{"outcome": "selected", "optionId": o.ID}}, nil
-			}
-		}
-	}
-	return cancelled, nil
-}
-
-// elicitation answers agy's request for input as T3 answers one nobody responds to: a form is cancelled, any other mode is declined
-// (adapter.ts:8423-8544). The wire shape is flat for elicitation/create and nested under "action" for the legacy session/elicitation
-// (effect-acp client.test.ts:1691-1723). T3 shows the form to the user; Dyna cannot ask, so it is always cancelled. The agent is told in
-// its instructions to ask the owner through Dyna's question tool.
-func elicitation(method string, raw json.RawMessage) any {
-	var req struct {
-		Mode string `json:"mode"`
-	}
-	_ = json.Unmarshal(raw, &req)
-	action := "decline"
-	if req.Mode == "form" {
-		action = "cancel"
-	}
-	if method == "session/elicitation" {
-		return map[string]any{"action": map[string]any{"action": action}}
-	}
-	return map[string]any{"action": action}
 }
 
 // notify folds a session/update into the running turn and the harness's caches.

@@ -4,9 +4,7 @@
 package agy
 
 import (
-	"bufio"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -14,9 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -24,19 +20,12 @@ import (
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/harness"
-	"github.com/resident-labs/dyna/harness/agy/acp"
+	"github.com/resident-labs/dyna/harness/acp"
 	"github.com/resident-labs/dyna/harness/agy/handoff"
 )
 
-// MCPServer is a tool server given to agy. With a URL it is sent as an HTTP server (agy accepts one although it
-// advertises no mcpCapabilities, as the spike found); otherwise Command, Args and Env make a stdio server.
-type MCPServer struct {
-	Name, URL string
-	Headers   map[string]string
-	Command   string
-	Args      []string
-	Env       map[string]string
-}
+// MCPServer is a conversation-scoped Dyna transport.
+type MCPServer = acp.MCPServer
 
 // Config is what a session runs with.
 type Config struct {
@@ -55,9 +44,7 @@ type Config struct {
 	ProjectFiles []string
 	ReadFiles    harness.ReadFiles // fetch project files and input attachments from compute
 	MCPServers   []MCPServer
-	// HookCommand is the shell command run by agy's wildcard PreToolUse hook.
-	// When empty, it defaults to DefaultHookCommand.
-	HookCommand string
+	LegacyBox    bool // pre-migration box policy only (search_web); never set in a runtime
 	// Proxy is the loopback address of the HTTPS proxy agy reaches Google through (host:port). It is set in agy's environment, with every
 	// other proxy variable of the host dropped, and never left out by the caller that runs agy in a box.
 	Proxy         string
@@ -85,7 +72,8 @@ type Harness struct {
 	promptInactivity, holdMax, watchEvery time.Duration
 	done                                  chan struct{}
 	doneOnce                              sync.Once
-	starting                              sync.Mutex // serializes spawning a process
+	starting                              sync.Mutex         // serializes spawning a process
+	cancelSetup                           context.CancelFunc // guarded by mu; Close interrupts a stalled restart
 
 	fm      sync.Mutex // the mirror file: its path and entry count; never held with mu
 	mirror  string
@@ -128,13 +116,8 @@ var _ harness.Harness = (*Harness)(nil)
 
 // process is one running `agy acp`.
 type process struct {
-	cmd     *exec.Cmd
-	client  *acp.Client
-	stdin   io.Closer
-	exited  chan struct{}
-	version string
+	client  *acp.Process
 	options []configOption
-	tail    tail
 
 	resume                 bool // sessionCapabilities.resume
 	image, audio, embedded bool // promptCapabilities
@@ -163,27 +146,6 @@ func (o configOption) lists(value string) bool {
 		}
 	}
 	return false
-}
-
-// tail keeps the end of the process's stderr for error messages.
-type tail struct {
-	mu   sync.Mutex
-	text string
-}
-
-func (t *tail) add(line string) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.text = (t.text + line + "\n")
-	if len(t.text) > 2048 {
-		t.text = t.text[len(t.text)-2048:]
-	}
-}
-
-func (t *tail) String() string {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return harness.Mask(strings.ToValidUTF8(t.text, ""))
 }
 
 // Open starts agy, signs in and opens the conversation: the stored one unless Config.New.
@@ -232,7 +194,7 @@ func Open(ctx context.Context, c Config) (*Harness, error) {
 var dropped = []string{
 	"GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION",
 	"GOOGLE_CLOUD_QUOTA_PROJECT", "GOOGLE_GENAI_USE_VERTEXAI", "GCLOUD_PROJECT", "CLOUDSDK_CORE_PROJECT", "AGY_ACP_CCPA_PROJECT",
-	"AGY_ACP_ENABLE_OAUTH", "GEMINI_HOME", "AGY_ACP_FORCE_FILE_STORAGE", "AGY_CLI_DISABLE_AUTO_UPDATE", AllowedMCPServersEnv, "BROWSER",
+	"AGY_ACP_ENABLE_OAUTH", "GEMINI_HOME", "AGY_ACP_FORCE_FILE_STORAGE", "AGY_CLI_DISABLE_AUTO_UPDATE", AllowedMCPServersEnv, LegacySearchWebEnv, "BROWSER",
 	"PYTHONUNBUFFERED", "ELECTRON_RUN_AS_NODE", "CHROME_CRASHPAD_PIPE_NAME", "TMPDIR",
 }
 
@@ -307,28 +269,9 @@ func Environment(base []string, geminiDir, tmp, proxy string) []string {
 	return env
 }
 
-// parseVersion reads agy's version as T3 does, tolerating the historical agy_acp_server_ prefix (ASUP:62-66, quirk 32).
-var versionPattern = regexp.MustCompile(`^(?:v|agy_acp_server_)?(\d+)\.(\d+)\.(\d+)`)
-
-// minVersion is the first agy that offers every model to every ACP client. T3 refuses older ones (ASUP:70-88, AntigravityDriver.ts:
-// 340-356) and its model manifest marks below 1.5.0 broken; there is no withdrawn build listed. The steering that 1.5.0 added
-// (ASUP:77-85) is therefore always there. An agent that gives no parseable version is not refused, as in T3.
-var minVersion = [3]int{1, 5, 1}
-
-func versionRefused(version string) error {
-	m := versionPattern.FindStringSubmatch(strings.TrimSpace(version))
-	if m == nil {
-		return nil
-	}
-	var v [3]int
-	for i := range v {
-		v[i], _ = strconv.Atoi(m[i+1])
-	}
-	if slices.Compare(v[:], minVersion[:]) < 0 {
-		return fmt.Errorf("agy %s only serves allowlisted editors, not Dyna; use 1.5.1 or newer", version)
-	}
-	return nil
-}
+// Pin the ACP behavior as well as the supervisor's executable digest. A new
+// release needs a new review of the hook, built-ins and bundled skills.
+const supportedVersion = "1.5.26"
 
 // ensure runs a live process with the conversation open on it, starting one if the last has gone.
 func (h *Harness) ensure(ctx context.Context) error {
@@ -341,28 +284,38 @@ func (h *Harness) ensure(ctx context.Context) error {
 	if closed {
 		return errors.New("agy harness is closed")
 	}
-	if p != nil && restart {
-		// T3 restarts the runtime before the turn that follows a failure it read from the session log (adapter.ts:10077-10094,
-		// 10280), so a prompt agy dropped is not assumed delivered.
-		p.kill()
-	} else if p != nil {
-		// A connection that has closed is a process that is going: start another, without waiting for it to be reaped.
-		select {
-		case <-p.exited:
-		case <-p.client.Done():
-		default:
-			return nil
+	if p != nil {
+		if !restart {
+			select {
+			case <-p.client.Done():
+			default:
+				return nil
+			}
+		}
+		if err := p.client.Kill(); err != nil {
+			return err
 		}
 	}
-	p, err := h.spawn()
-	if err == nil {
-		err = h.setup(ctx, p)
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return errors.New("agy harness is closed")
 	}
+	ctx, cancel := context.WithCancel(ctx)
+	h.cancelSetup = cancel
+	h.mu.Unlock()
+	defer func() {
+		cancel()
+		h.mu.Lock()
+		h.cancelSetup = nil
+		h.mu.Unlock()
+	}()
+	p, err := h.spawn(ctx)
 	if err != nil {
-		if p != nil {
-			p.kill()
-		}
 		return err
+	}
+	if err := h.setup(ctx, p); err != nil {
+		return errors.Join(err, p.client.Kill())
 	}
 	h.mu.Lock()
 	h.p = p
@@ -437,12 +390,10 @@ func syncToken(accountDir, geminiDir string) error {
 	return nil
 }
 
-func (h *Harness) spawn() (p *process, err error) {
-	if err := os.MkdirAll(h.cfg.GeminiDir, 0o700); err != nil {
-		return nil, fmt.Errorf("create agy gemini dir: %w", err)
-	}
+func (h *Harness) spawn(ctx context.Context) (*process, error) {
 	allowed := allowedMCPServers(h.cfg.MCPServers)
-	if err := WriteAccountConfig(h.cfg.GeminiDir, h.cfg.HookCommand, allowed); err != nil {
+	policy, err := writeAccountConfig(h.cfg.GeminiDir, allowed)
+	if err != nil {
 		return nil, err
 	}
 	if h.cfg.AccountDir != "" {
@@ -450,100 +401,34 @@ func (h *Harness) spawn() (p *process, err error) {
 			return nil, err
 		}
 	}
-	tmp, err := os.MkdirTemp("", "agy-")
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		if err != nil {
-			os.RemoveAll(tmp)
-		}
-	}()
-	cmd := exec.Command(h.cfg.Binary, AcpArgs(h.cfg.GeminiDir)...)
-	cmd.Dir = h.cfg.Dir
-	cmd.Env = append(Environment(os.Environ(), h.cfg.GeminiDir, tmp, h.cfg.Proxy), AllowedMCPServersEnv+"="+strings.Join(allowed, ","))
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return nil, err
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, err
-	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		return nil, err
-	}
-	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("start agy: %w", err)
-	}
-	p = &process{cmd: cmd, stdin: stdin, exited: make(chan struct{})}
-	p.client = acp.NewClient(stdout, stdin, acp.Handler{Request: h.request, Notify: h.notify})
-	drained := make(chan struct{})
-	go func() {
-		defer close(drained)
-		reader := bufio.NewReaderSize(stderr, 16<<10)
-		for {
-			line, err := acp.ReadLine(reader, 16<<10)
-			if err != nil {
-				return
+	adapter := acp.Adapter{
+		Agent: "Antigravity ACP Server", Version: supportedVersion, Protocol: 2, // T3 asks for 2; agy answers 1
+		Policy: policy, Servers: h.cfg.MCPServers,
+		Command: func(tmp string) *exec.Cmd {
+			cmd := exec.Command(h.cfg.Binary, AcpArgs(h.cfg.GeminiDir)...)
+			cmd.Dir = h.cfg.Dir
+			cmd.Env = append(Environment(os.Environ(), h.cfg.GeminiDir, tmp, h.cfg.Proxy), AllowedMCPServersEnv+"="+strings.Join(allowed, ","))
+			if h.cfg.LegacyBox {
+				cmd.Env = append(cmd.Env, LegacySearchWebEnv+"=1")
 			}
-			p.tail.add(string(line))
-		}
-	}()
-	go func() {
-		<-p.client.Done()
-		<-drained
-		cmd.Wait()
-		os.RemoveAll(tmp)
-		close(p.exited)
-	}()
-	return p, nil
-}
-
-// kill ends the process and anything it started, and waits for it to be gone so the next turn starts a new one.
-func (p *process) kill() {
-	syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL)
-	select {
-	case <-p.exited:
-	case <-time.After(2 * time.Second):
+			return cmd
+		},
 	}
-}
-
-// setup runs the lifecycle (ARUN:2326-2530, ACPS:115-155): initialize, authenticate, session resume or new. The sign-in error test is ASUP:167-177.
-func (h *Harness) setup(ctx context.Context, p *process) error {
-	var init struct {
-		AgentInfo struct{ Version string } `json:"agentInfo"`
-		Caps      struct {
-			Prompt struct {
-				Image           bool `json:"image"`
-				Audio           bool `json:"audio"`
-				EmbeddedContext bool `json:"embeddedContext"`
-			} `json:"promptCapabilities"`
-			Session struct {
-				Resume *json.RawMessage `json:"resume"`
-			} `json:"sessionCapabilities"`
-		} `json:"agentCapabilities"`
-	}
-	err := p.client.Call(ctx, "initialize", map[string]any{
-		"protocolVersion":    2, // T3 asks for 2 (ARUN:2330); agy answers 1
-		"clientInfo":         map[string]any{"name": "dyna", "title": "Dyna", "version": "0.1"},
-		"clientCapabilities": map[string]any{"fs": map[string]any{"readTextFile": false, "writeTextFile": false}, "terminal": false},
-	}, &init)
+	client, err := adapter.Launch(ctx, h.handler())
 	if err != nil {
-		return h.exitError("initialize", err, p)
+		return nil, err
 	}
-	p.version = init.AgentInfo.Version
-	if err := versionRefused(p.version); err != nil {
-		return err
-	}
-	p.image, p.audio, p.embedded = init.Caps.Prompt.Image, init.Caps.Prompt.Audio, init.Caps.Prompt.EmbeddedContext
-	p.resume = init.Caps.Session.Resume != nil
+	caps := client.Capabilities
+	return &process{client: client, image: caps.Prompt.Image, audio: caps.Prompt.Audio, embedded: caps.Prompt.EmbeddedContext, resume: caps.Session.Resume != nil}, nil
+}
+
+// setup authenticates and opens the authorized conversation only after the
+// shared ACP launch checks have succeeded.
+func (h *Harness) setup(ctx context.Context, p *process) error {
 	if err := h.authenticate(ctx, p); err != nil {
 		return err
 	}
-	err = h.openSession(ctx, p, h.sessionID)
+	err := h.openSession(ctx, p, h.sessionID)
 	// T3 authenticates again and retries the session setup once when it fails with auth-required, -32000 (ARUN:2411-2455, 2525-2531).
 	if errors.Is(err, ErrSignInRequired) {
 		if err = h.authenticate(ctx, p); err == nil {
@@ -620,7 +505,7 @@ func (h *Harness) authenticate(ctx context.Context, p *process) error {
 // failure.ts:curatedCauseMessages, AntigravityAuth.ts:safeAuthFailure). What agy said goes to the box log instead.
 func (h *Harness) exitError(what string, err error, p *process) error {
 	if errors.Is(err, acp.ErrClosed) {
-		log.Printf("agy exited during %s: %s", what, safeMessage(p.tail.String()))
+		log.Printf("agy exited during %s: %s", what, safeMessage(p.client.Stderr()))
 		return fmt.Errorf("agy exited unexpectedly during %s; its output is in the box log", what)
 	}
 	var rpc *acp.Error
@@ -656,37 +541,12 @@ func (h *Harness) current(files map[string][]byte) []contract.ContextSection {
 	return append(all, h.sections...)
 }
 
-func (h *Harness) mcpServers() []map[string]any {
-	servers := []map[string]any{}
-	pairs := func(m map[string]string) []map[string]string {
-		list := []map[string]string{}
-		for _, name := range slices.Sorted(func(yield func(string) bool) {
-			for k := range m {
-				if !yield(k) {
-					return
-				}
-			}
-		}) {
-			list = append(list, map[string]string{"name": name, "value": m[name]})
-		}
-		return list
-	}
-	for _, s := range h.cfg.MCPServers {
-		if s.URL != "" {
-			servers = append(servers, map[string]any{"type": "http", "name": s.Name, "url": s.URL, "headers": pairs(s.Headers)})
-		} else {
-			servers = append(servers, map[string]any{"name": s.Name, "command": s.Command, "args": append([]string{}, s.Args...), "env": pairs(s.Env)})
-		}
-	}
-	return servers
-}
-
 // openSession resumes the conversation, or starts one when there is none, and applies the model. agy keeps its
 // conversations under --gemini-dir/antigravity-acp (--app-data-dir is joined under --gemini-dir), so they live with the login
 // and not in SessionDir. Nothing is appended to agy's system prompt: T3 appends only a session-invariant block
 // (ASUP:87-105), and Dyna has none. The instructions ride on the first prompt (turn.go).
 func (h *Harness) openSession(ctx context.Context, p *process, resume string) error {
-	params := map[string]any{"cwd": h.cfg.Dir, "mcpServers": h.mcpServers()}
+	params := map[string]any{"cwd": h.cfg.Dir, "mcpServers": p.client.Servers}
 	var res struct {
 		SessionID     string         `json:"sessionId"`
 		ConfigOptions []configOption `json:"configOptions"`
@@ -800,21 +660,26 @@ func (h *Harness) mirrorPath() string {
 	return h.mirror
 }
 
-// Close closes agy's stdin, gives it two seconds, then kills its process group.
+// Close serializes with a possible restart so it cannot leave a new CLI behind.
 func (h *Harness) Close() error {
 	h.mu.Lock()
 	h.closed = true
-	p := h.p
+	if h.cancelSetup != nil {
+		h.cancelSetup()
+	}
 	h.mu.Unlock()
+	h.starting.Lock()
+	defer h.starting.Unlock()
+	h.mu.Lock()
+	p, t := h.p, h.turn
+	h.mu.Unlock()
+	if t != nil {
+		t.stopReads()
+	}
+	var err error
 	if p != nil {
-		p.stdin.Close()
-		select {
-		case <-p.exited:
-		case <-time.After(2 * time.Second):
-			p.kill()
-			<-p.exited
-		}
+		err = p.client.Close()
 	}
 	h.doneOnce.Do(func() { close(h.done) })
-	return nil
+	return err
 }
