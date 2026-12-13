@@ -17,7 +17,7 @@ const tree = {
 };
 const extra = ['workflow-mini-chat', `${folder}/*.png`, `${folder}/*absent*.png`, 'empty/', 'literal/*.md', 'large/', 'retry/', 'slow/'].map(path => `/box/shared/${path}`).join(' ') + ` \`/box/shared/${folder}/Print notes.md\` [the readme](file:///box/shared/${folder}/archive/readme.md) [passwords](file:///etc/passwd)`;
 const turn = { id: 'turn', started: at, ended: at, outcome: 'completed', inputs: [], items: [{ id: 'item', turn: 'turn', kind: 'text', at, text }] };
-const run = { run: 'export', room, session: 'root', name: 'Print review', running: 1, failed: 0, done: 0, queued: 0, usage: {}, state: 'running', started: at };
+const run = { run: 'export', room, session: 'root', name: 'Print review', version: 1, profiles: [], running: 1, failed: 0, done: 0, queued: 0, usage: {}, state: 'running', started: at };
 const node = { run: run.run, key: 'render', seq: 1, label: 'Export layouts', agent: turn.id, kind: 'agent', usage: {}, state: 'running', started: at };
 const fixture = {
   'workflow.status': { run, nodes: [node] },
@@ -50,6 +50,13 @@ try {
     const errors = [];
     page.on('pageerror', error => errors.push(String(error)));
     await page.addInitScript(theme => localStorage.setItem('dyna.theme', theme), theme);
+    // The app reads workflows once the event stream says hello. This stream says only that, and stays open.
+    await page.addInitScript(() => {
+      window.EventSource = class extends EventTarget {
+        constructor() { super(); queueMicrotask(() => this.dispatchEvent(new MessageEvent('hello', { data: '{"build":"files-fixture","roomUnion":true}' }))); }
+        close() {}
+      };
+    });
     let extraCases = false, retries = 0;
     const delayed = Promise.withResolvers();
     const trees = [];
@@ -180,18 +187,18 @@ try {
     await button('Show in folder', preview).click();
     await page.locator(`[data-shared-row="${folder}/${files[2]}"][aria-pressed=true]`).waitFor();
     const feed = `http://localhost/r/${room}`, graph = `${feed}/w/${run.run}`;
-    for (const viaChip of [false, true]) {
-      if (viaChip) {
+    for (const viaDock of [false, true]) {
+      if (viaDock) {
         await page.route('**/v1/workflow.list', route => route.fulfill({ json: { runs: [run] } }));
         await page.goto(feed);
-        await page.locator(`a.chip[href="/r/${room}/w/${run.run}"]`).click();
-        await page.locator(`[data-key="${node.key}"]`).click();
+        await page.getByRole('region', { name: 'Work', exact: true }).getByRole('navigation', { name: 'Active workflows' }).getByRole('link', { name: /^Print review,/ }).click();
+        await page.getByRole('button', { name: /^Export layouts,/ }).click();
       } else await page.goto(`${graph}?node=${node.key}`);
       const drawer = page.locator('.drawer');
       await drawer.getByText('Ready for review.', {exact:true}).waitFor();
       const agentLink = drawer.locator(`a[data-shared-path="${pattern}"]`);
       await agentLink.waitFor();
-      if (!viaChip) await shot('after-agent');
+      if (!viaDock) await shot('after-agent');
       await agentLink.click();
       await row(files[0]).click();
       if (phone) await button('More options', preview).click();
