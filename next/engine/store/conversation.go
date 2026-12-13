@@ -53,36 +53,69 @@ func sessionConversation(ctx context.Context, q sqlQuery, session contract.Sessi
 	return c, err
 }
 
-// BoxWorkspace returns the compute incarnation, not the conversation generation.
-func (s *Store) BoxWorkspace(ctx context.Context, box contract.BoxID) (string, error) {
+// CheckConversation reads, in one snapshot, whether the runtime conversation c may still act for pin, and returns its
+// session and current conversation. c's activation must still serve, its session must be open in c.Room, and c's generation,
+// workspace, activation and model must be the session's current conversation on the box's current compute workspace. A pin
+// adds what it acts for: a turn must be the active one on a box ready for conversations, and a delivery needs its turn and
+// an input that turn took; an output needs a turn this generation and workspace received, ended or not; a handoff needs
+// the generation's outstanding, unexpired request in a room that is not paused. A stale conversation or pin is
+// sql.ErrNoRows, and an activation that no longer serves is ErrConversationHeld.
+func (s *Store) CheckConversation(ctx context.Context, c private.Conversation, pin private.Pin) (Session, Conversation, error) {
+	tx, err := s.read.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return Session{}, Conversation{}, err
+	}
+	defer tx.Rollback()
+	return checkConversation(ctx, tx, c, pin)
+}
+
+// checkConversation is CheckConversation inside the caller's transaction, for a write that must act on what it checked.
+func checkConversation(ctx context.Context, q sqlQuery, c private.Conversation, pin private.Pin) (Session, Conversation, error) {
+	serves, err := activationServes(ctx, q, c.Activation)
+	if err != nil {
+		return Session{}, Conversation{}, err
+	}
+	if !serves {
+		return Session{}, Conversation{}, ErrConversationHeld
+	}
+	session, err := readSession(ctx, q, c.Session)
+	if err != nil {
+		return session, Conversation{}, err
+	}
+	if session.Room != c.Room || session.Closing {
+		return session, Conversation{}, sql.ErrNoRows
+	}
+	// An agent cannot act on its parent's conversation.
+	if c.Agent != "" {
+		return session, Conversation{}, sql.ErrNoRows
+	}
+	current, err := sessionConversation(ctx, q, c.Session)
+	if err != nil {
+		return session, current, err
+	}
 	var workspace string
-	err := s.Read().QueryRowContext(ctx, "SELECT generation FROM box_workspaces WHERE box=? AND generation<>''", box).Scan(&workspace)
-	return workspace, err
-}
-
-// CheckTurnDelivery verifies the receipt was assigned to the pinned turn.
-func (s *Store) CheckTurnDelivery(ctx context.Context, session contract.SessionID, turn contract.TurnID, delivery contract.DeliverySeq) error {
+	var ready bool
+	if err := q.QueryRowContext(ctx, "SELECT w.generation,b.state='ready' FROM box_workspaces w JOIN boxes b ON b.id=w.box WHERE w.box=? AND b.harness='' AND w.conversations AND w.generation<>''", session.Box).Scan(&workspace, &ready); err != nil {
+		return session, current, err
+	}
+	if current.Generation != c.Generation || current.Workspace != c.Workspace || workspace != c.Workspace || current.Activation != c.Activation || current.Model.Provider != c.Model.Provider || current.Model.ID != c.Model.ID {
+		return session, current, sql.ErrNoRows
+	}
 	var one int
-	return s.Read().QueryRowContext(ctx, `SELECT 1 FROM deliveries WHERE to_kind='session' AND to_id=? AND turn=? AND seq=? AND state IN ('taken','read')`, session, turn, delivery).Scan(&one)
-}
-
-// CheckTurnConversation proves who received this turn, including after it
-// ended. Only the idempotent output path may use this instead of an active pin.
-func (s *Store) CheckTurnConversation(ctx context.Context, session contract.SessionID, turn contract.TurnID, generation, workspace string) error {
-	var one int
-	return s.Read().QueryRowContext(ctx, `SELECT 1 FROM turn_conversations c JOIN turns t ON t.id=c.turn
- WHERE t.session=? AND c.turn=? AND c.generation=? AND c.workspace=?`, session, turn, generation, workspace).Scan(&one)
-}
-
-// CheckConversation fences an operation against both a stale conversation and a
-// replacement box. The receiving process independently checks its workspace nonce.
-func (s *Store) CheckConversation(ctx context.Context, session contract.SessionID, turn contract.TurnID, generation, workspace string) error {
-	var one int
-	return s.Read().QueryRowContext(ctx, `SELECT 1 FROM session_conversations c
- JOIN turns t ON t.id=c.turn AND t.session=c.session
- JOIN boxes b ON b.session=c.session JOIN box_workspaces w ON w.box=b.id
- WHERE c.session=? AND c.turn=? AND c.generation=? AND c.workspace=? AND w.generation=c.workspace
- AND c.generation<>'' AND c.workspace<>'' AND w.conversations AND b.state='ready' AND t.ended_at IS NULL`, session, turn, generation, workspace).Scan(&one)
+	switch {
+	case pin.Output != "":
+		err = q.QueryRowContext(ctx, `SELECT 1 FROM turn_conversations c JOIN turns t ON t.id=c.turn WHERE t.session=? AND c.turn=? AND c.generation=? AND c.workspace=?`, c.Session, pin.Output, c.Generation, c.Workspace).Scan(&one)
+	case pin.Handoff != "":
+		err = q.QueryRowContext(ctx, `SELECT 1 FROM session_handoffs h JOIN rooms r ON r.id=? WHERE h.session=? AND h.generation=? AND h.request=? AND h.summary IS NULL AND h.expires>? AND h.carrier='' AND r.paused_at IS NULL`, c.Room, c.Session, c.Generation, pin.Handoff, time.Now().UnixMilli()).Scan(&one)
+	case pin.Turn != "" || pin.Delivery != 0:
+		if pin.Turn == "" || pin.Turn != session.Turn || pin.Turn != current.Turn || !ready {
+			return session, current, sql.ErrNoRows
+		}
+		if pin.Delivery != 0 {
+			err = q.QueryRowContext(ctx, `SELECT 1 FROM deliveries WHERE to_kind='session' AND to_id=? AND turn=? AND seq=? AND state IN ('taken','read')`, c.Session, pin.Turn, pin.Delivery).Scan(&one)
+		}
+	}
+	return session, current, err
 }
 
 var (

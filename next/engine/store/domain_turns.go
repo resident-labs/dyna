@@ -131,6 +131,15 @@ func (s *Store) EndTurn(ctx context.Context, session contract.SessionID, output 
 		if _, err := tx.ExecContext(ctx, "UPDATE sessions SET shell_jobs=MAX(0,?) WHERE id=?", output.ShellJobs, session); err != nil {
 			return err
 		}
+		// A worker that disappeared cannot flush its native delivery ledger. An
+		// unacknowledged start or steer may already have produced side effects.
+		// Preserve routing and the wake of a later steer, never replay its body.
+		if output.Cause == contract.CauseInterrupted {
+			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO conversation_receipts(session,seq,generation)
+ SELECT to_id,seq,?3 FROM deliveries WHERE to_kind='session' AND to_id=?1 AND turn=?2 AND state='taken'`, session, output.Turn, uncertainReceipt); err != nil {
+				return err
+			}
+		}
 		// Unconsumed steers never reached a model request. Keep their wake even
 		// when the turn stops or fails: Stop cancels only the work present when
 		// requested, not new inputs that arrive while the turn is ending.
@@ -415,19 +424,23 @@ func (s *Store) EndTurn(ctx context.Context, session contract.SessionID, output 
 }
 
 // A generation is a turn ID, or empty for legacy. Neither can equal this
-// tombstone, even if the next delivery also goes to a legacy harness.
-const clearedReceipt = "!cleared"
+// marker, even if the next delivery also goes to a legacy harness.
+const (
+	clearedReceipt   = "!cleared"
+	uncertainReceipt = "!uncertain"
+)
 
 // FeedInput describes a delivery selected for a box channel.
 type FeedInput struct {
-	Consumed bool // an earlier generation already received this input
-	Cleared  bool // routing only; do not seek its earlier context
-	Seq      contract.DeliverySeq
-	Surface  contract.Surface
-	Reply    contract.ReplyChannel
-	Queue    *contract.TurnQueue
-	MeantFor contract.SessionID
-	Why      string
+	Consumed  bool // an earlier generation may have received this input
+	Uncertain bool // no delivery ledger survived to confirm it
+	Cleared   bool // routing only; do not seek its earlier context
+	Seq       contract.DeliverySeq
+	Surface   contract.Surface
+	Reply     contract.ReplyChannel
+	Queue     *contract.TurnQueue
+	MeantFor  contract.SessionID
+	Why       string
 }
 
 // Keep open lookups separate from replay so ordinary polls never scan history.
@@ -584,6 +597,7 @@ func (s *Store) DispatchConversation(ctx context.Context, session contract.Sessi
 				v.input.Reply.Home.Channel = session
 			}
 			v.input.Cleared = v.receipt.String == clearedReceipt
+			v.input.Uncertain = v.receipt.String == uncertainReceipt
 			if (!paused || (replay && v.turn.Valid && contract.TurnID(v.turn.String) == active)) && (active == "" || v.wake || v.turn.Valid) {
 				if v.input.Surface == contract.SurfaceDiscord && v.wake && !v.turn.Valid {
 					if active != "" || discordTaken {

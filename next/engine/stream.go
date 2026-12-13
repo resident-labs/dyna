@@ -455,7 +455,9 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 			for _, delivery := range deliveries {
 				if delivery.Consumed {
 					text := "[Dyna] The earlier conversation received this input. Check its result before continuing unfinished work."
-					if delivery.Cleared {
+					if delivery.Uncertain {
+						text = "[Dyna] The model disconnected while handling input " + strconv.FormatInt(int64(delivery.Seq), 10) + ". Its outcome is unknown. Check history, the checkout and jobs before repeating any action."
+					} else if delivery.Cleared {
 						text = "[Dyna] Reply target retained after clear. No task attached."
 					}
 					start = append(start, contract.TurnInput{Delivery: delivery.Seq, Surface: delivery.Surface, Reply: delivery.Reply, Text: text})
