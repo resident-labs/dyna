@@ -53,6 +53,7 @@ type Config struct {
 	// ProjectFiles are the AGENTS.md files read for every prompt into the project_context section, labelled as PiG labels
 	// them, so an edit reaches a running session at its next prompt, as pi's project_context does.
 	ProjectFiles []string
+	ReadFiles    harness.ReadFiles // fetch project files and input attachments from compute
 	MCPServers   []MCPServer
 	// HookCommand is the shell command run by agy's wildcard PreToolUse hook.
 	// When empty, it defaults to DefaultHookCommand.
@@ -638,14 +639,14 @@ func (h *Harness) exitError(what string, err error, p *process) error {
 }
 
 // current is every context section the session should be told, the model's guidance first.
-func (h *Harness) current() []contract.ContextSection {
+func (h *Harness) current(files map[string][]byte) []contract.ContextSection {
 	var all []contract.ContextSection
 	if h.modelText != "" {
 		all = append(all, contract.ContextSection{Key: "model_instructions", Text: h.modelText})
 	}
 	var project []string
 	for _, path := range h.cfg.ProjectFiles {
-		if data, err := os.ReadFile(path); err == nil && strings.TrimSpace(string(data)) != "" {
+		if data := files[path]; strings.TrimSpace(string(data)) != "" {
 			project = append(project, `<project_instructions path="`+path+`">`+"\n"+string(data)+"\n</project_instructions>")
 		}
 	}
