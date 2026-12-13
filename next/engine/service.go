@@ -67,7 +67,7 @@ type Service struct {
 	voice        voice.Manager
 	dialRealtime voiceDialer
 	// voiceFlight counts a voice call among its accounts' providers' running requests, so a switch waits for it and ends it.
-	voiceFlight func(context.Context, []string, string) (context.Context, func(), error)
+	voiceFlight func(context.Context, []string) (context.Context, func(), error)
 	// profileMoved runs after sessions change model, so their account choices can follow.
 	profileMoved      func(context.Context, []store.Session, contract.ProfileName)
 	gitName, gitEmail string
