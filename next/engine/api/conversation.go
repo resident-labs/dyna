@@ -298,6 +298,12 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 			writeError(w, invalid())
 			return
 		}
+		// One message a request, as MCP has been since 2025-06-18: a batch's answers would add up past any bound. mcpBody
+		// writes a batch again as an array.
+		if bytes.HasPrefix(body, []byte("[")) {
+			writeError(w, &contract.Error{Code: contract.ErrInvalid, Message: "a room MCP server takes one JSON-RPC message a request, never a batch"})
+			return
+		}
 		call := contract.ComputeCall{MCP: &contract.ComputeMCP{Server: r.PathValue("server"), Body: body}}
 		if !bootstrap {
 			if call.Turn = contract.TurnID(r.Header.Get(contract.TurnHeader)); call.Turn == "" {
