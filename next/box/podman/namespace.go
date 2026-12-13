@@ -318,15 +318,35 @@ func (h *Host) namespace(ctx context.Context, id contract.BoxID, mode string, co
 	if mode == "launch-read" {
 		mode = "read"
 	} // a launch already needs the mux and its forwards
+	if direct || a.Cutover != "" {
+		// Restoring the mux's forwards can unlink a box socket. Read/delete must
+		// reach the host epoch check without that implicit mutation as well.
+		select {
+		case h.shortGate <- struct{}{}:
+			defer func() { <-h.shortGate }()
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 	script := namespaceScript
 	var ssh []string
 	if a.Cutover != "" {
-		if !h.AgyProven(a) {
+		if a.Engine {
+			if err := h.lock(ctx); err != nil {
+				return nil, err
+			}
+			defer h.unlock()
+			if !h.restored {
+				return nil, errUnproven
+			}
+			if err := h.proveAgy(ctx, a); err != nil {
+				return nil, err
+			}
+		} else if !h.AgyProven(a) {
 			return nil, errUnproven
 		}
 		ssh = h.provenSSH()
 		script = guardedNamespaceScript
-		direct = true
 	}
 	args := []string{"bash", "-c", script, "dyna-box-namespace", h.dataDir, string(id), mode}
 	run := func(args []string) ([]byte, error) {
@@ -337,16 +357,6 @@ func (h *Host) namespace(ctx context.Context, id contract.BoxID, mode string, co
 			return h.executeOver(ctx, h.direct(), nil, args...)
 		}
 		return h.run(ctx, args...)
-	}
-	if direct {
-		// Restoring the mux's forwards can unlink a box socket. Read/delete must
-		// reach the host epoch check without that implicit mutation as well.
-		select {
-		case h.shortGate <- struct{}{}:
-			defer func() { <-h.shortGate }()
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
 	}
 	out, err := run(append(args, command...))
 	var timedOut remoteExit
@@ -488,8 +498,8 @@ func (h *Host) RetainBox(ctx context.Context, destination string, id contract.Bo
 	}
 	script := namespaceScript
 	if a.Cutover != "" {
-		if !h.AgyProven(a) {
-			return errUnproven
+		if err := h.proveAgy(ctx, a); err != nil {
+			return err
 		}
 		script = guardedNamespaceScript
 		ssh = h.provenSSH()

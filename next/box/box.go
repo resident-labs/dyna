@@ -77,6 +77,7 @@ type RetainedNamespace struct {
 // AgyAdmission is the store snapshot pinned for one managed host operation.
 // Retained includes ordinary retired workspaces (without a legacy digest).
 type AgyAdmission struct {
+	Engine               bool
 	Registration         int64
 	Destination, Cutover string
 	Retained             []RetainedNamespace
