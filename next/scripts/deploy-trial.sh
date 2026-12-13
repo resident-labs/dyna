@@ -137,76 +137,86 @@ function journal() {
 }
 // A box refreshes only once its jobs end, so the session whose host job runs this deploy names itself in DEPLOY_SMOKE_SKIP.
 const skip = (process.env.DEPLOY_SMOKE_SKIP || "").split(",").filter(Boolean);
-let target;
-while (!target) {
-  let fallback;
-  journal();
-  for (const room of call("room.list", {}).rooms) {
-    let after;
-    do {
-      const page = call("session.list", { room: room.id, ...(after ? { after } : {}) });
-      const ready = page.sessions.filter(s => s.box && s.boxState === "ready" && !s.turn &&
-        s.computer === "stopped" && !skip.includes(s.id));
-      // A box refreshes only after its background jobs end. shellJobs counts the jobs left running at the last turn's
-      // end and may be stale, so it ranks candidates rather than excluding them.
-      const session = ready.find(s => !s.shellJobs) ?? ready[0];
-      if (session && !session.shellJobs) {
-        target = { room: room.id, session: session.id, box: session.box, seq: page.seq };
-        break;
-      }
-      fallback ??= session && { room: room.id, session: session.id, box: session.box, seq: page.seq };
-      after = page.next;
-    } while (after);
-    if (target) break;
-  }
-  target ??= fallback;
-  if (!target) run("sleep", ["1"]);
+function* sessions(room) {
+  let after;
+  do {
+    const page = call("session.list", { room, after });
+    for (const session of page.sessions) yield { session, seq: page.seq };
+    after = page.next;
+  } while (after);
 }
-console.log(`Box lifecycle smoke selected: ${JSON.stringify(target)}`);
-const response = call("session.refresh", { session: target.session });
-console.log(`Box lifecycle smoke refresh response: ${JSON.stringify(response)}`);
-const marked = response.marked.includes(target.session);
-if (marked) {
-  console.log("Box lifecycle smoke accepted explicit refresh");
-} else {
-  // StopStale can set want=stop while the public snapshot still says ready.
-  // Observe that update instead; never issue a second refresh or accept the snapshot.
-  console.log("Box lifecycle smoke refresh did not mark target; waiting for a lifecycle transition");
+function select(rooms) {
+  let fallback;
+  for (const room of rooms) {
+    // WakeStopped leaves a paused room's boxes asleep even with a refresh wake pending.
+    if (room.paused || room.deleting) continue;
+    for (const { session: s, seq } of sessions(room.id)) {
+      if (!s.box || s.boxState !== "ready" || s.turn || s.computer !== "stopped" || skip.includes(s.id)) continue;
+      const candidate = { room: room.id, session: s.id, box: s.box, seq };
+      // shellJobs counts jobs left running at the last turn's end and may be stale.
+      if (!s.shellJobs) return candidate;
+      fallback ??= candidate;
+    }
+  }
+  return fallback;
 }
 // A persisted ready transition after selection plus current ready proves completion.
 // An unmarked target may instead finish its stale-stop without a wake: its persisted
 // ready -> stopped transition exercises the stop path, including the namespace lock.
 // A still-ready pre-refresh snapshot alone is never success.
-let returnedReady = false;
-for (;;) {
-  journal();
+function progress(target) {
   const page = call("events.list", { room: target.room, afterSeq: target.seq, limit: 100,
     types: ["box.changed"] });
-  let stopped = false;
+  target.seq = page.next;
   for (const event of page.events ?? []) {
     const b = event.body;
-    if (b.session === target.session && b.box === target.box && b.to === "ready" && b.from !== "ready") {
-      returnedReady = true;
-    }
-    if (!marked && b.session === target.session && b.box === target.box && b.from === "ready" && b.to === "stopped") {
-      stopped = true;
+    if (b.session !== target.session || b.box !== target.box) continue;
+    target.changed = true;
+    if (b.to === "ready" && b.from !== "ready") target.returnedReady = true;
+    if (!target.marked && b.from === "ready" && b.to === "stopped") return "stopped after unmarked refresh";
+  }
+  if (target.returnedReady) {
+    for (const { session: s } of sessions(target.room)) {
+      if (s.id === target.session && s.box === target.box && s.boxState === "ready") return "returned ready";
     }
   }
-  target.seq = page.next;
-  if (stopped) {
-    journal();
-    console.log(`Box lifecycle smoke passed: ${target.box} stopped after unmarked refresh`);
-    break;
-  }
-  if (returnedReady) {
-    const sessions = call("session.list", { room: target.room }).sessions;
-    if (sessions.some(s => s.id === target.session && s.box === target.box && s.boxState === "ready")) {
+}
+let target;
+for (;;) {
+  journal();
+  const rooms = call("room.list", {}).rooms;
+  if (target) {
+    const result = progress(target);
+    if (result) {
       journal();
-      console.log(`Box lifecycle smoke passed: ${target.box} returned ready`);
+      console.log(`Box lifecycle smoke passed: ${target.box} ${result}`);
       break;
     }
   }
-  // The deadline is shared by journal reads, API calls and waiting.
+  const room = target && rooms.find(r => r.id === target.room);
+  // A new turn can defer the refresh. Keep watching until another candidate is
+  // available, but never abandon a refresh in flight just because its wake started a turn.
+  if (!target || room?.paused || (!target.changed && room?.working?.includes(target.session))) {
+    const candidate = select(rooms);
+    if (candidate) {
+      if (target) {
+        journal();
+        console.log(`Box lifecycle smoke replacing ${target.box}: ${room.paused ? "room paused" : "turn started"}`);
+      }
+      target = candidate;
+      skip.push(target.session);
+      console.log(`Box lifecycle smoke selected: ${JSON.stringify(target)}`);
+      const response = call("session.refresh", { session: target.session });
+      console.log(`Box lifecycle smoke refresh response: ${JSON.stringify(response)}`);
+      target.marked = response.marked.includes(target.session);
+      if (!target.marked) {
+        // StopStale can set want=stop while the public snapshot still says ready.
+        console.log("Box lifecycle smoke refresh did not mark target; waiting for a lifecycle transition");
+      }
+      continue;
+    }
+  }
+  // Selection, any replacement and all polls share the same deadline.
   run("sleep", ["1"]);
 }
 JS

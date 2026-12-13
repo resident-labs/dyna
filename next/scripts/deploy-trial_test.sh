@@ -67,9 +67,22 @@ cat > "$tmp/tools/curl" <<'SH'
 #!/usr/bin/env bash
 echo "curl $*" >> "$TEST_LOG"
 case "$*" in
- *room.list*) echo '{"rooms":[{"id":"room-1"}]}' ;;
+ *room.list*)
+   case "${FAKE_ROOMS:-}" in
+     paused) echo '{"rooms":[{"id":"first","paused":true},{"id":"closing","deleting":true},{"id":"room-1"}]}' ;;
+     all-paused) echo '{"rooms":[{"id":"first","paused":true}]}' ;;
+     pauses|busy|busy-stopped)
+       if [[ ! -f $TEST_REFRESH ]]; then echo '{"rooms":[{"id":"first"},{"id":"room-1"}]}'
+       elif [[ $FAKE_ROOMS == pauses ]]; then echo '{"rooms":[{"id":"first","paused":true},{"id":"room-1"}]}'
+       else echo '{"rooms":[{"id":"first","working":["early"]},{"id":"room-1"}]}'; fi ;;
+     *) echo '{"rooms":[{"id":"room-1"}]}' ;;
+   esac ;;
  *session.list*)
-   if [[ ${FAKE_NOT_CURRENT:-0} == 1 && -f $TEST_REFRESH ]]; then
+   if [[ $* == *'"room":"first"'* || $* == *'"room":"closing"'* ]]; then
+     echo '{"sessions":[{"id":"early","box":"box-0","boxState":"ready","computer":"stopped"}],"seq":5}'
+   elif [[ ${FAKE_PAGED:-0} == 1 && $* != *'"after":"before"'* ]]; then
+     echo '{"sessions":[{"id":"before","boxState":"stopped"}],"next":"before","seq":9}'
+   elif [[ ${FAKE_NOT_CURRENT:-0} == 1 && -f $TEST_REFRESH ]]; then
      echo '{"sessions":[{"id":"idle","box":"box-1","boxState":"starting","computer":"stopped"}],"seq":11}'
    elif [[ ${FAKE_JOBS_FIRST:-0} == 1 ]]; then
      echo '{"sessions":[{"id":"jobs","box":"jobs-box","boxState":"ready","computer":"stopped","shellJobs":2},{"id":"idle","box":"box-1","boxState":"ready","computer":"stopped"}],"seq":10}'
@@ -79,16 +92,24 @@ case "$*" in
      echo '{"sessions":[{"id":"busy","box":"busy-box","boxState":"ready","turn":"turn-1","computer":"stopped"},{"id":"terminal","box":"terminal-box","boxState":"ready","computer":"running"},{"id":"deployer","box":"deployer-box","boxState":"ready","computer":"stopped"},{"id":"idle","box":"box-1","boxState":"ready","computer":"stopped","shellJobs":1}],"seq":10}'
    fi ;;
  *session.refresh*)
+   echo 0 > "$TEST_EVENTS"
+   if [[ $* == *'{"session":"early"}'* ]]; then
+     touch "$TEST_REFRESH"
+     echo '{"marked":["early"]}'
+     exit 0
+   fi
    [[ $* == *'{"session":"idle"}'* && $* != *'"room"'* ]] || exit 1
    touch "$TEST_REFRESH"
-   echo 0 > "$TEST_EVENTS"
    if [[ ${FAKE_REFRESH_ERROR:-0} == 1 ]]; then exit 22; fi
    if [[ ${FAKE_UNMARKED:-0} == 1 ]]; then echo '{"marked":[]}'
    else echo '{"marked":["idle"]}'; fi ;;
  *events.list*)
    polls=$(( $(<"$TEST_EVENTS") + 1 ))
    echo "$polls" > "$TEST_EVENTS"
-   if [[ ${FAKE_NULL_EVENTS:-} == always || ( ${FAKE_NULL_EVENTS:-} == first && $polls == 1 ) ]]; then
+   if [[ $* == *'"room":"first"'* ]]; then
+     if [[ $FAKE_ROOMS == busy ]]; then echo '{"events":null,"next":5}'
+     else echo '{"events":[{"seq":6,"body":{"type":"box.changed","session":"early","box":"box-0","from":"ready","to":"stopped"}}],"next":6}'; fi
+   elif [[ ${FAKE_NULL_EVENTS:-} == always || ( ${FAKE_NULL_EVENTS:-} == first && $polls == 1 ) ]]; then
      echo '{"events":null,"names":{},"next":10}'
    elif [[ ${FAKE_STOPPED:-0} == 1 ]]; then
      echo '{"events":[{"seq":11,"body":{"type":"box.changed","session":"idle","box":"box-1","from":"ready","to":"stopped"}}],"next":11}'
@@ -179,6 +200,25 @@ test -f "$TEST_REFRESH"
 rm -f "$tmp/install/deployed-next" "$TEST_REFRESH"
 FAKE_JOBS_FIRST=1 "$script" "${args[@]}" >"$tmp/out" 2>&1
 grep -q 'Box lifecycle smoke passed: box-1 returned ready' "$tmp/out"
+# A paused room can have an idle ready box, but its wake would be held until resume.
+# Skip it, and find the live target on page two for both selection and confirmation.
+rm -f "$tmp/install/deployed-next" "$TEST_REFRESH"
+: > "$TEST_LOG"
+FAKE_ROOMS=paused FAKE_PAGED=1 FAKE_TIMEOUT=1 "$script" "${args[@]}" >"$tmp/out" 2>&1
+grep -q 'Box lifecycle smoke passed: box-1 returned ready' "$tmp/out"
+test "$(grep -c '"after":"before".*session.list' "$TEST_LOG")" = 2
+test "$(grep -c 'curl .*session.refresh' "$TEST_LOG")" = 1
+# A pause after selection can strand a marked box stopped; a new turn can defer
+# its stop. Neither is a pass: require a fresh lifecycle in the other room.
+for change in pauses busy; do
+  rm -f "$tmp/install/deployed-next" "$TEST_REFRESH"
+  : > "$TEST_LOG"
+  FAKE_ROOMS=$change FAKE_TIMEOUT=1 "$script" "${args[@]}" >"$tmp/out" 2>&1
+  grep -q 'Box lifecycle smoke passed: box-1 returned ready' "$tmp/out"
+  test "$(grep -c 'curl .*session.refresh' "$TEST_LOG")" = 2
+  grep -q '"session":"early".*session.refresh' "$TEST_LOG"
+  grep -q '"room":"room-1","afterSeq":10.*events.list' "$TEST_LOG"
+done
 # Empty event pages are null in the live API. Wait through one, then require the ready event.
 rm -f "$tmp/install/deployed-next" "$TEST_REFRESH"
 FAKE_NULL_EVENTS=first "$script" "${args[@]}" >"$tmp/out" 2>&1
@@ -216,11 +256,16 @@ grep -q 'failed: box lifecycle smoke.*fix forward' "$tmp/out"
 test "$(<"$tmp/install/failed-next")" = tree123
 test ! -f "$tmp/install/deployed-next"
 # Either journal signature suffices; no idle box and no completed step also fail.
-for scenario in namespace lifecycle no-idle timeout null-timeout unmarked-timeout unmarked-fence marked-stopped stopped-fence stopped-lifecycle not-current refresh-error; do
+for scenario in namespace lifecycle no-idle all-paused paused-replacement-stuck paused-fence busy-stopped \
+    timeout null-timeout unmarked-timeout unmarked-fence marked-stopped stopped-fence stopped-lifecycle not-current refresh-error; do
   rm -f "$tmp/install/failed-next" "$tmp/install/deployed-next" "$TEST_REFRESH"
   case "$scenario" in
     namespace) flags=(FAKE_JOURNAL=namespace); expected='host namespace uncertain' ;;
     lifecycle) flags=(FAKE_JOURNAL=lifecycle); expected='lifecycle step box-1' ;;
+    all-paused) flags=(FAKE_ROOMS=all-paused FAKE_TIMEOUT=1); expected='timed out after 180 seconds' ;;
+    paused-replacement-stuck) flags=(FAKE_ROOMS=pauses FAKE_NO_RETURN=1 FAKE_TIMEOUT=1); expected='timed out after 180 seconds' ;;
+    paused-fence) flags=(FAKE_ROOMS=pauses FAKE_JOURNAL=fence FAKE_JOURNAL_AFTER_EVENT=1); expected='namespace fence or lifecycle error' ;;
+    busy-stopped) flags=(FAKE_ROOMS=busy-stopped FAKE_TIMEOUT=1); expected='timed out after 180 seconds' ;;
     no-idle) flags=(FAKE_NO_IDLE=1 FAKE_TIMEOUT=1); expected='timed out after 180 seconds' ;;
     unmarked-timeout) flags=(FAKE_UNMARKED=1 FAKE_NO_RETURN=1 FAKE_TIMEOUT=1); expected='timed out after 180 seconds' ;;
     unmarked-fence) flags=(FAKE_UNMARKED=1 FAKE_JOURNAL=fence); expected='namespace fence or lifecycle error' ;;
@@ -236,7 +281,7 @@ for scenario in namespace lifecycle no-idle timeout null-timeout unmarked-timeou
   grep -q "$expected" "$tmp/out"
   test "$(<"$tmp/install/failed-next")" = tree123
   test ! -f "$tmp/install/deployed-next"
-  if [[ $scenario == no-idle ]]; then test ! -f "$TEST_REFRESH"; fi
+  if [[ $scenario == no-idle || $scenario == all-paused ]]; then test ! -f "$TEST_REFRESH"; fi
   if [[ $scenario == unmarked-timeout ]]; then
     test "$(<"$TEST_EVENTS")" -gt 1
     grep -q 'refresh did not mark target; waiting for a lifecycle transition' "$tmp/out"
