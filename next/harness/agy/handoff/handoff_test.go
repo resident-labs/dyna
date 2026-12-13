@@ -1,6 +1,7 @@
 package handoff
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/resident-labs/dyna/contract"
@@ -26,5 +27,12 @@ func TestCarriedQuotesSlashCommandsWithoutTouchingPaths(t *testing.T) {
 	}
 	if got := Carried(contract.ConversationStart{Summary: "only a summary"}); got != "only a summary" {
 		t.Fatalf("got %q", got)
+	}
+}
+
+// The notice claims nothing the box cannot know: not that the workspace or its jobs survived.
+func TestRecoveryAsksToCheckTheWorkspaceFirst(t *testing.T) {
+	if strings.Contains(Recovery, "Same Dyna session and workspace") || !strings.Contains(Recovery, "may not have survived") || !strings.Contains(Recovery, "transcript tool") {
+		t.Fatal(Recovery)
 	}
 }
