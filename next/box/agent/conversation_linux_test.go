@@ -283,15 +283,42 @@ func testConversation(t *testing.T, adapter contract.Harness) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	done := make(chan error, 1)
-	first, stop := context.WithCancel(ctx)
-	defer stop()
-	client := newClient(link)
-	go client.Run(first)
-	current, err := worker.open(first, client, hello, home, cwd)
-	if err != nil {
-		t.Fatal(err)
+	start := func() func() {
+		t.Helper()
+		run, stop := context.WithCancel(ctx)
+		client := newClient(link)
+		grant, err := client.runtimeHello(run)
+		if err != nil {
+			stop()
+			t.Fatal(err)
+		}
+		go client.Run(run)
+		current, err := worker.open(run, client, grant, home, cwd)
+		if err != nil {
+			stop()
+			t.Fatal(err)
+		}
+		go func() { done <- current.serve(run) }()
+		return func() {
+			t.Helper()
+			// Seeing turn.output at the engine does not mean the worker has
+			// received its acknowledgment yet. Settle before either shutdown.
+			for !current.park() {
+				select {
+				case err := <-done:
+					t.Fatalf("worker stopped before park: %v", err)
+				case <-ctx.Done():
+					t.Fatal("worker never became idle")
+				case <-time.After(time.Millisecond):
+				}
+			}
+			stop()
+			if err := <-done; err != nil {
+				t.Fatalf("park: %v", err)
+			}
+		}
 	}
-	go func() { done <- current.serve(first) }()
+	park := start()
 	if adapter == contract.HarnessAgy {
 		// Even after login recovers, the failed attempt must report a setup
 		// refusal. The next turn can then connect and take the same input.
@@ -310,22 +337,10 @@ func testConversation(t *testing.T, adapter contract.Harness) {
 	}
 	for i, word := range []string{"first", "second", "third"} {
 		if i == 2 {
-			// The second turn's output has reached the engine. Let the worker
-			// process the acknowledgment before asking it to checkpoint.
-			for !current.park() {
-				select {
-				case <-ctx.Done():
-					t.Fatal("worker never became idle")
-				case <-time.After(time.Millisecond):
-				}
-			}
-			stop()
-			if err := <-done; err != nil {
-				t.Fatalf("park: %v", err)
-			}
+			park()
 			writeSession(t, filepath.Join(home, "sessions", "newer.jsonl"), "not my conversation")
 			worker.resume = true
-			go func() { done <- worker.run(ctx, link) }()
+			park = start()
 		}
 		turn := contract.TurnID("turn_" + word)
 		input := contract.TurnInput{Delivery: contract.DeliverySeq(i + 1), Text: prompts[i]}
@@ -344,10 +359,7 @@ func testConversation(t *testing.T, adapter contract.Harness) {
 			t.Fatal(ctx.Err())
 		}
 	}
-	cancel()
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
+	park()
 	mu.Lock()
 	if !called {
 		t.Error("room add-on did not reach the engine")
