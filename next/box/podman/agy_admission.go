@@ -86,7 +86,7 @@ func (h *Host) sameMaster(socket string) bool {
 		return false
 	}
 	pinned, err := os.Lstat(socket)
-	return err == nil && os.SameFile(primary, pinned)
+	return err == nil && pinned.Mode()&os.ModeSymlink == 0 && os.SameFile(primary, pinned)
 }
 
 // Pin both the inventory and a pre-cutover retaining stop to one control
@@ -98,6 +98,10 @@ func (h *Host) pinMaster(ssh []string) (string, error) {
 	}
 	socket := filepath.Join(filepath.Dir(h.socket), hex.EncodeToString(nonce[:]))
 	if err := os.Link(h.socket, socket); err != nil {
+		return "", errUnproven
+	}
+	if !h.sameMaster(socket) {
+		_ = os.Remove(socket)
 		return "", errUnproven
 	}
 	ssh[2] = socket

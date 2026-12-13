@@ -191,7 +191,7 @@ type movedMaster struct {
 
 func (r *movedMaster) Run(ctx context.Context, in []byte, args ...string) ([]byte, error) {
 	out, err := r.runner.Run(ctx, in, args...)
-	if err == nil && strings.HasSuffix(args[len(args)-1], "'read'") {
+	if err == nil && (strings.HasSuffix(args[len(args)-1], "'read'") || strings.Contains(args[len(args)-1], "dyna-agy-retained")) {
 		if err = os.Remove(r.stable); err == nil {
 			err = os.WriteFile(r.stable, []byte("replacement"), 0600)
 		}
