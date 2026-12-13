@@ -12,7 +12,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/resident-labs/dyna/contract"
@@ -24,11 +23,8 @@ const agentSocketRefusal = "a workflow agent's dyna command can only post to its
 
 // agentShell gives each workflow agent's bash tool the build lock's shims and its own restricted socket.
 // Without that socket the dyna command would reach the session's, so fail the turn instead.
-func (c *Client) agentShell(ctx context.Context, turn contract.AgentTurn, dir, shims string) (string, error) {
-	if !slices.Contains(turn.Tools, "bash") {
-		return "", nil
-	}
-	socket, err := c.agentSocket(ctx, dir, turn.ID)
+func (c *Client) agentShell(ctx context.Context, id contract.AgentID, dir, shims string) (string, error) {
+	socket, err := c.agentSocket(ctx, dir, id)
 	if err != nil {
 		return "", fmt.Errorf("the agent's CLI socket did not start: %w", err)
 	}

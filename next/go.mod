@@ -193,4 +193,4 @@ require (
 replace github.com/router-for-me/CLIProxyAPI/v8 => ./third_party/cliproxyapi
 
 // Dyna's PiG fork: v0.7.0 + main (40b509fbdf) with the patches PATCHES.md in that repository lists (docs/spec.md decision 4).
-replace github.com/MichaelKinsy/PiG => github.com/resident-labs/PiG v0.5.4-0.20261213215600-72b7f7c01874
+replace github.com/MichaelKinsy/PiG => github.com/resident-labs/PiG v0.5.4-0.20261213222203-882b49aa82cd

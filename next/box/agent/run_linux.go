@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -208,11 +209,35 @@ func Run(ctx context.Context) error {
 	mux.Handle(agyDynaPath, dynaTools.Agy())
 	// Every harness runs read, write, edit, bash and job through the executor. The session's calls belong to the runner's turn.
 	tools := compute.New(jobs)
+	// A workflow agent's commands take turns at builds through the build lock's shims, and post through their own socket.
+	shims := filepath.Join(piDir, "build-lock")
+	builds, err := newBuildLock(shims, buildLockHold)
+	if err != nil {
+		return err
+	}
+	tools.AgentShell = func(ctx context.Context, id contract.AgentID) (string, error) {
+		return client.agentShell(ctx, id, "/run/dyna/runs", shims)
+	}
 	// A harness that runs elsewhere reaches the same executor through the engine, in this box's workspace only.
-	computeCalls := &compute.Server{Executor: tools, Workspace: workspace, Dir: workdir, AgentDir: piDir, Attach: client.Attach, Answer: client.ComputeAnswer, MCP: roomMCP}
+	// A workflow agent's post goes to its parent, with each path read from its folder.
+	agentPost := func(ctx context.Context, id contract.AgentID, dir, text string, paths []string) error {
+		req := contract.AgentPostRequest{ID: id, Text: text}
+		for _, path := range paths {
+			if !filepath.IsAbs(path) {
+				path = filepath.Join(dir, path)
+			}
+			attachment, err := post.UploadHTTP(ctx, client.http, "", path)
+			if err != nil {
+				return err
+			}
+			req.Attachments = append(req.Attachments, attachment)
+		}
+		return client.AgentPost(ctx, req)
+	}
+	computeCalls := &compute.Server{Executor: tools, Workspace: workspace, Dir: workdir, AgentDir: piDir, Attach: client.Attach, Post: agentPost, Dyna: dynaTools.ToolCall, Answer: client.ComputeAnswer, MCP: roomMCP}
 	runner := &Runner{}
 	turn := runner.Turn
-	sandboxTools := sandboxmcp.New(tools.Bind(contract.ToolScope{Dir: workdir}), turn)
+	sandboxTools := sandboxmcp.New(tools.Bind(contract.ToolScope{Dir: workdir}), turn, nil)
 	mux.Handle(agySandboxPath, sandboxTools)
 	err = pig.WriteAgentMCPConfig(mcpPath, dynaTools.Description(), !hello.Root && hello.Workflow == nil, addedServers)
 	if err != nil {
@@ -310,7 +335,6 @@ func Run(ctx context.Context) error {
 	var agents *Agents
 	var workflows *Workflows
 	if crew == nil {
-		shims := filepath.Join(piDir, "build-lock")
 		sessionFiles := files
 		agents = NewAgents(ctx, AgentsConfig{
 			Workspace:  workspace,
@@ -319,24 +343,16 @@ func Run(ctx context.Context) error {
 			Sessions:   sessions,
 			Open: func(ctx context.Context, turn contract.AgentTurn, dir string, toolCall func()) (agentSession, error) {
 				models := WorkerModels(turn.Key(), hello.TextOnlyModels...)
-				shell, err := client.agentShell(ctx, turn, "/run/dyna/runs", shims)
-				if err != nil {
-					return nil, err
+				var shell string
+				if slices.Contains(turn.Tools, "bash") {
+					var err error
+					if shell, err = tools.AgentShell(ctx, turn.ID); err != nil {
+						return nil, err
+					}
 				}
 				box := agentBox{Shell: shell, AgentDir: piDir, Workdir: workdir, Core: hello.WorkerInstructions, Notice: func(text string) { go notice(text) }, MCP: workflowMCP, ReadMCP: workflowReadMCP}
 				box.Post = func(ctx context.Context, id contract.AgentID, text string, paths []string) error {
-					req := contract.AgentPostRequest{ID: id, Text: text}
-					for _, path := range paths {
-						if !filepath.IsAbs(path) {
-							path = filepath.Join(cmp.Or(turn.Dir, workdir), path)
-						}
-						attachment, err := post.UploadHTTP(ctx, client.http, "", path)
-						if err != nil {
-							return err
-						}
-						req.Attachments = append(req.Attachments, attachment)
-					}
-					return client.AgentPost(ctx, req)
+					return agentPost(ctx, id, cmp.Or(turn.Dir, workdir), text, paths)
 				}
 				return openAgent(ctx, box, models, turn, dir, toolCall)
 			},
@@ -344,10 +360,6 @@ func Run(ctx context.Context) error {
 		})
 		files = func() []string { return append(sessionFiles(), agents.Files()...) }
 		// Workflows v2: the session's runs, whose scripts run here and whose agents are in-box agents.
-		builds, err := newBuildLock(shims, buildLockHold)
-		if err != nil {
-			return err
-		}
 		upload := func(ctx context.Context, path string) (contract.Attachment, error) {
 			return post.UploadHTTP(ctx, client.http, "", path)
 		}
