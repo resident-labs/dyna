@@ -341,18 +341,25 @@ func (c *Client) runtimeHello(ctx context.Context) (contract.RuntimeHello, error
 		if err != nil {
 			return hello, err
 		}
+		// A dropped response is as retryable as a failed dial. Decode once,
+		// only after a complete read; malformed grants are terminal.
+		var body []byte
 		resp, err := c.http.Do(req)
+		if err == nil {
+			if resp.StatusCode != http.StatusOK {
+				defer resp.Body.Close()
+				return hello, refusal("runtime hello", resp)
+			}
+			body, err = io.ReadAll(io.LimitReader(resp.Body, outgoingLimit))
+			resp.Body.Close()
+		}
 		if err != nil {
 			if !delay.wait(ctx) {
 				return hello, ctx.Err()
 			}
 			continue
 		}
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			return hello, refusal("runtime hello", resp)
-		}
-		if err := json.NewDecoder(io.LimitReader(resp.Body, outgoingLimit)).Decode(&hello); err != nil {
+		if err := json.Unmarshal(body, &hello); err != nil {
 			return hello, err
 		}
 		if hello.Session == "" || hello.Generation == "" || hello.Model.ID == "" {

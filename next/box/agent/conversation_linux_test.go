@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -463,4 +464,31 @@ func fixtureMCP(t *testing.T, turn contract.TurnID, called func()) http.Handler 
 				}, true
 			}})
 	})
+}
+
+func TestRuntimeHelloRetriesAResetButNotAnInvalidBinding(t *testing.T) {
+	var attempts atomic.Int32
+	client := newClient(conversationClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch attempts.Add(1) {
+		case 1:
+			w.Write([]byte(`{"session":"wrong","root":true,`))
+			if err := http.NewResponseController(w).Flush(); err != nil {
+				t.Error(err)
+			}
+			panic(http.ErrAbortHandler)
+		case 2:
+			json.NewEncoder(w).Encode(workerHello())
+		default:
+			w.Write([]byte(`{"session":"wrong"}`))
+		}
+	})))
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	hello, err := client.runtimeHello(ctx)
+	if err != nil || hello.Session != workerHello().Session || hello.Root {
+		t.Fatalf("wrong binding after reset: %+v: %v", hello, err)
+	}
+	if _, err := client.runtimeHello(ctx); err == nil || attempts.Load() != 3 {
+		t.Fatalf("invalid binding: %v after %d requests", err, attempts.Load())
+	}
 }
