@@ -116,7 +116,7 @@ func (w conversationWorker) openACPAgent(client *Client, hello contract.RuntimeH
 // An ordinary failed model reply still leaves a reusable conversation.
 func (a *acpAgent) Close() error {
 	err := a.Harness.Close()
-	if a.StateLost() {
+	if err == nil && a.StateLost() {
 		return provider.ErrStateLost
 	}
 	return err
