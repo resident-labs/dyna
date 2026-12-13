@@ -23,7 +23,6 @@ import (
 	"github.com/resident-labs/dyna/box/provider"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/contract/private"
-	"golang.org/x/net/http2"
 )
 
 // Supervisor is stateless across engine deploys. The account gate serializes
@@ -204,7 +203,7 @@ func (s *Supervisor) Serve(ctx context.Context, a private.Activation, session co
 	}
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
-	new(http2.Server).ServeConn(conn, &http2.ServeConnOpts{Context: ctx, Handler: handler})
+	provider.ServeLink(ctx, conn, handler)
 	err = ctx.Err()
 	cancel()
 	_ = cmd.Wait()

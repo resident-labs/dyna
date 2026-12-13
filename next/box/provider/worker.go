@@ -6,8 +6,6 @@ import (
 	"net/http"
 	"os"
 	"sync/atomic"
-
-	"golang.org/x/net/http2"
 )
 
 // Worker keeps one Runner alive across successive engine connections. A
@@ -23,7 +21,7 @@ func Worker(ctx context.Context, run func(context.Context, *http.Client) error) 
 }
 
 type transport struct {
-	active atomic.Pointer[http2.ClientConn]
+	active atomic.Pointer[http.ClientConn]
 }
 
 // RoundTrip sends exactly once. On disconnect the caller owns any recovery;
@@ -53,7 +51,7 @@ func serveWorker(ctx context.Context, listener net.Listener, run func(context.Co
 			}
 			return err
 		}
-		session, err := new(http2.Transport).NewClientConn(conn)
+		session, err := ClientLink(ctx, conn)
 		if err != nil {
 			conn.Close()
 			continue

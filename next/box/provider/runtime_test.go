@@ -16,8 +16,6 @@ import (
 	"syscall"
 	"testing"
 	"time"
-
-	"golang.org/x/net/http2"
 )
 
 // TestMain lets the real process manager launch an isolated worker, without a
@@ -108,7 +106,7 @@ func TestWorkerSurvivesReconnectAndRetiresWithoutReplaying(t *testing.T) {
 		server, client := net.Pipe()
 		go func() { defer client.Close(); _ = link(ctx, socket, request{"attach", key}, client, client) }()
 		got := make(chan string, 1)
-		go new(http2.Server).ServeConn(server, &http2.ServeConnOpts{Context: ctx, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		go ServeLink(ctx, server, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
 			case "/call":
 				data, _ := io.ReadAll(r.Body)
@@ -118,7 +116,7 @@ func TestWorkerSurvivesReconnectAndRetiresWithoutReplaying(t *testing.T) {
 				w.(http.Flusher).Flush()
 				<-r.Context().Done()
 			}
-		})})
+		}))
 		select {
 		case home := <-got:
 			return connection{home, func() { server.Close() }}

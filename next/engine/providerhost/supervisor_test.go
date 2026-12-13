@@ -16,7 +16,6 @@ import (
 	"github.com/resident-labs/dyna/box/provider"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/contract/private"
-	"golang.org/x/net/http2"
 )
 
 // The fixture deliberately has no real container runtime. Names can be reused;
@@ -211,7 +210,7 @@ func TestMain(m *testing.M) {
 	if err != nil {
 		os.Exit(1)
 	}
-	link, err := new(http2.Transport).NewClientConn(conn)
+	link, err := provider.ClientLink(context.Background(), conn)
 	if err != nil {
 		os.Exit(2)
 	}
