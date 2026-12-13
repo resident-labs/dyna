@@ -26,8 +26,7 @@ type Conversation struct {
 	Generation string // the engine's conversation generation, never a provider's native session ID
 	Workspace  string // the compute process the conversation's tool calls go to
 	Activation private.Activation
-	// Agent is an in-box agent's opaque key, such as the advisor's, or empty for the session's own conversation. An agent's
-	// conversation is served nothing yet: its routes and checks are its own, not the session's.
+	// Agent is an agent's opaque key, or empty for the session's own conversation.
 	Agent string
 }
 
@@ -70,11 +69,7 @@ var conversationComputePaths = []string{"/v1/tool.call", "/v1/tool.step_aside", 
 // is not found. The engine opens one for each stream it serves.
 func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage) http.Handler {
 	mux := http.NewServeMux()
-	if c.Agent != "" {
-		mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { writeError(w, forbidden()) })
-		return mux
-	}
-	if c.Session == "" || c.Room == "" || c.Workspace == "" || c.Activation.Provider == "" || c.Activation.Generation <= 0 || c.Generation == "" || c.Generation == "." || c.Generation == ".." || strings.ContainsAny(c.Generation, `/\`) || a.conversations == nil {
+	if c.Session == "" || c.Room == "" || c.Workspace == "" || c.Activation.Provider == "" || c.Activation.Generation <= 0 || (c.Agent != "" && (c.Agent == "." || c.Agent == ".." || strings.ContainsAny(c.Agent, `/\`))) || c.Generation == "" || c.Generation == "." || c.Generation == ".." || strings.ContainsAny(c.Generation, `/\`) || a.conversations == nil {
 		mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 			writeError(w, &contract.Error{Code: contract.ErrUnavailable, Message: "this conversation's binding is incomplete"})
 		})
@@ -113,33 +108,60 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage) 
 		defer reading.Store(false)
 		streamBoxMessages(w, r, messages)
 	})
-	conversationCall(mux, contract.MethodTurnOutput, check, func(req contract.TurnOutputRequest) Pin { return Pin{Turn: req.Turn} }, func(ctx context.Context, req contract.TurnOutputRequest) (contract.TurnOutputResponse, *contract.Error) {
-		if req.ShellJobs != 0 || len(req.Jobs) > 0 || len(req.HostJobs) > 0 {
-			return contract.TurnOutputResponse{}, &contract.Error{Code: contract.ErrInvalid, Message: "a runtime has no shell jobs: the engine reads them from compute"}
+	transcriptDir := filepath.Join("conversations", c.Generation)
+	computePaths := conversationComputePaths
+	githubPaths := []string{"/github/", contract.GitHubAgyPath}
+	if c.Agent != "" {
+		// An agent has its own turn ID and transcript. It may not finish a session turn,
+		// acknowledge a delivery, obtain a provider exit or call the session's tools.
+		transcriptDir = filepath.Join("agents", c.Agent, c.Generation)
+		computePaths = []string{"/v1/tool.call"}
+		githubPaths = nil
+		if c.Agent != "advisor" {
+			githubPaths = []string{contract.GitHubReadPath}
 		}
-		return a.conversations.RuntimeTurnOutput(ctx, c, req)
-	})
-	conversationCall(mux, contract.MethodTurnActivity, check, func(req contract.TurnActivityRequest) Pin { return Pin{Turn: req.Turn} }, func(ctx context.Context, req contract.TurnActivityRequest) (contract.TurnActivityResponse, *contract.Error) {
-		return a.service.TurnActivity(ctx, caller, req)
-	})
-	conversationCall(mux, contract.MethodDeliveryDone, check, func(req contract.DeliveryDoneRequest) Pin { return Pin{Delivery: req.Delivery} }, func(ctx context.Context, req contract.DeliveryDoneRequest) (contract.DeliveryDoneResponse, *contract.Error) {
-		return a.service.DeliveryDone(ctx, caller, req)
-	})
-	conversationCall(mux, contract.MethodBoxNotice, check, func(contract.BoxNoticeRequest) Pin { return Pin{} }, func(ctx context.Context, req contract.BoxNoticeRequest) (contract.BoxNoticeResponse, *contract.Error) {
-		return a.service.BoxNotice(ctx, caller, req)
-	})
+		conversationCall(mux, contract.MethodAgentStarted, check, func(req contract.AgentStartedRequest) Pin { return Pin{Turn: contract.TurnID(req.ID)} }, func(ctx context.Context, req contract.AgentStartedRequest) (contract.AgentStartedResponse, *contract.Error) {
+			if req.ID == "" || !filepath.IsLocal(req.Transcript) {
+				return contract.AgentStartedResponse{}, invalid()
+			}
+			req.Transcript = filepath.Join(transcriptDir, req.Transcript)
+			return a.service.AgentStarted(ctx, caller, req)
+		})
+		conversationCall(mux, contract.MethodAgentEnded, check, func(req contract.AgentEndedRequest) Pin { return Pin{Turn: contract.TurnID(req.ID)} }, func(ctx context.Context, req contract.AgentEndedRequest) (contract.AgentEndedResponse, *contract.Error) {
+			if req.ID == "" {
+				return contract.AgentEndedResponse{}, invalid()
+			}
+			return a.service.AgentEnded(ctx, caller, req)
+		})
+	} else {
+		conversationCall(mux, contract.MethodTurnOutput, check, func(req contract.TurnOutputRequest) Pin { return Pin{Turn: req.Turn} }, func(ctx context.Context, req contract.TurnOutputRequest) (contract.TurnOutputResponse, *contract.Error) {
+			if req.ShellJobs != 0 || len(req.Jobs) > 0 || len(req.HostJobs) > 0 {
+				return contract.TurnOutputResponse{}, &contract.Error{Code: contract.ErrInvalid, Message: "a runtime has no shell jobs: the engine reads them from compute"}
+			}
+			return a.conversations.RuntimeTurnOutput(ctx, c, req)
+		})
+		conversationCall(mux, contract.MethodTurnActivity, check, func(req contract.TurnActivityRequest) Pin { return Pin{Turn: req.Turn} }, func(ctx context.Context, req contract.TurnActivityRequest) (contract.TurnActivityResponse, *contract.Error) {
+			return a.service.TurnActivity(ctx, caller, req)
+		})
+		conversationCall(mux, contract.MethodDeliveryDone, check, func(req contract.DeliveryDoneRequest) Pin { return Pin{Delivery: req.Delivery} }, func(ctx context.Context, req contract.DeliveryDoneRequest) (contract.DeliveryDoneResponse, *contract.Error) {
+			return a.service.DeliveryDone(ctx, caller, req)
+		})
+		conversationCall(mux, contract.MethodBoxNotice, check, func(contract.BoxNoticeRequest) Pin { return Pin{} }, func(ctx context.Context, req contract.BoxNoticeRequest) (contract.BoxNoticeResponse, *contract.Error) {
+			return a.service.BoxNotice(ctx, caller, req)
+		})
+	}
 	// A runtime's transcript files live under its generation's own folder of the session's transcripts, so it can neither write
 	// another generation's record nor a box's or an agent's.
 	conversationCall(mux, contract.MethodTranscriptAppend, check, func(contract.TranscriptAppendRequest) Pin { return Pin{} }, func(ctx context.Context, req contract.TranscriptAppendRequest) (contract.TranscriptAppendResponse, *contract.Error) {
 		if !filepath.IsLocal(req.Path) {
 			return contract.TranscriptAppendResponse{}, &contract.Error{Code: contract.ErrInvalid, Message: "transcript path must be local"}
 		}
-		req.Path = filepath.Join("conversations", c.Generation, req.Path)
+		req.Path = filepath.Join(transcriptDir, req.Path)
 		return a.service.TranscriptAppend(ctx, caller, req)
 	})
 	mux.HandleFunc("/model/", func(w http.ResponseWriter, r *http.Request) {
 		pin := Pin{Turn: contract.TurnID(r.Header.Get(contract.TurnHeader)), Handoff: r.Header.Get(contract.HandoffHeader)}
-		if (pin.Turn == "") == (pin.Handoff == "") {
+		if (pin.Turn == "") == (pin.Handoff == "") || (c.Agent != "" && pin.Handoff != "") {
 			writeError(w, &contract.Error{Code: contract.ErrInvalid, Message: "a model call names either its turn or its handoff request"})
 			return
 		}
@@ -158,7 +180,7 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage) 
 		}
 		a.conversationModel(c, pin).ServeHTTP(w, r)
 	})
-	for _, path := range conversationComputePaths {
+	for _, path := range computePaths {
 		mux.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) {
 			turn := contract.TurnID(r.Header.Get(contract.TurnHeader))
 			if turn == "" {
@@ -178,7 +200,7 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage) 
 	// GitHub's tools as the room allows them. Starting a session and listing them is the conversation's; anything else, a tool
 	// call above all, is the active turn's.
 	githubCaller := Caller{Principal: caller, Room: c.Room}
-	for _, path := range []string{"/github/", contract.GitHubAgyPath} {
+	for _, path := range githubPaths {
 		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
 			var pin Pin
 			if r.Method == http.MethodPost {
@@ -198,12 +220,12 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage) 
 			if !check(w, r, pin) {
 				return
 			}
-			a.githubTools(githubCaller, w, r, false)
+			a.githubTools(githubCaller, w, r, path == contract.GitHubReadPath)
 		})
 	}
 	exit := agyexit.Handler((&net.Dialer{}).DialContext)
 	mux.HandleFunc(contract.AgyExitPath, func(w http.ResponseWriter, r *http.Request) {
-		if c.Activation.Provider != contract.ProviderAgy {
+		if c.Agent != "" || c.Activation.Provider != contract.ProviderAgy {
 			w.Header().Set("X-Dyna-Exit", "this conversation does not serve agy, so it has no agy exit")
 			w.WriteHeader(http.StatusForbidden)
 			return
