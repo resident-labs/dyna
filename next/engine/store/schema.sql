@@ -24,6 +24,7 @@ CREATE INDEX events_room_seq ON events(room, seq);
 CREATE INDEX events_sender_type ON events(room, from_kind, from_id, type, seq);
 CREATE UNIQUE INDEX events_client_id ON events(room, from_kind, from_id, client_id) WHERE client_id IS NOT NULL;
 CREATE INDEX events_room_home ON events(room, home, seq) WHERE home IS NOT NULL;
+CREATE INDEX events_session_clear ON events(json_extract(CAST(body AS TEXT),'$.session'), seq) WHERE type='session.cleared';
 CREATE INDEX events_type_seq ON events(type, seq);
 -- taken_at records each actual assignment to taken, for a new turn or steer; replay does not change it.
 CREATE TABLE deliveries (to_kind TEXT NOT NULL, to_id TEXT NOT NULL, seq INTEGER NOT NULL REFERENCES events(seq), surface TEXT NOT NULL, reply_kind TEXT NOT NULL, reply_target_kind TEXT NOT NULL, reply_target_id TEXT NOT NULL, reply_home TEXT NOT NULL, reply_to TEXT NOT NULL, wake INTEGER NOT NULL, state TEXT NOT NULL, turn TEXT, queue TEXT, meant_for TEXT, meant_why TEXT NOT NULL DEFAULT '', immediate INTEGER NOT NULL DEFAULT 0, taken_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(to_kind, to_id, seq));
@@ -91,6 +92,8 @@ CREATE TABLE conversation_receipts (session TEXT NOT NULL REFERENCES sessions(id
 CREATE TABLE agent_grants (agent TEXT PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE, dir TEXT NOT NULL, read_only INTEGER NOT NULL);
 CREATE TABLE agent_conversations (session TEXT NOT NULL REFERENCES sessions(id), name TEXT NOT NULL, agent TEXT NOT NULL, generation TEXT NOT NULL, binding BLOB NOT NULL, workspace TEXT NOT NULL, provider TEXT NOT NULL, PRIMARY KEY(session, name));
 CREATE INDEX agent_conversations_agent ON agent_conversations(agent);
+CREATE TABLE turn_conversations (turn TEXT PRIMARY KEY REFERENCES turns(id), generation TEXT NOT NULL, workspace TEXT NOT NULL);
+CREATE TABLE session_handoffs (session TEXT PRIMARY KEY REFERENCES sessions(id), generation TEXT NOT NULL, request TEXT NOT NULL, target BLOB NOT NULL, expires INTEGER NOT NULL, summary TEXT, carrier TEXT NOT NULL DEFAULT '');
 CREATE TABLE session_conversations (session TEXT PRIMARY KEY REFERENCES sessions(id), turn TEXT NOT NULL, generation TEXT NOT NULL, binding BLOB NOT NULL, recovery TEXT NOT NULL, workspace TEXT NOT NULL);
 CREATE TABLE session_accounts (session TEXT PRIMARY KEY REFERENCES sessions(id), account TEXT NOT NULL);
 

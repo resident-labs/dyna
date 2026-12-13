@@ -66,7 +66,16 @@ func (s *Store) TranscriptTurnCleared(ctx context.Context, session contract.Sess
 }
 
 // TranscriptTurnMetadata returns a bounded newest-first page without loading sent posts.
-func (s *Store) TranscriptTurnMetadata(ctx context.Context, session contract.SessionID, before, exactTurn contract.TurnID, limit int) ([]contract.SessionWorkTurn, error) {
+func (s *Store) TranscriptTurnMetadata(ctx context.Context, session contract.SessionID, before, exactTurn contract.TurnID, limit int, sinceClear bool) ([]contract.SessionWorkTurn, error) {
+	// Select the boundary and page in one snapshot, before looking up any inputs
+	// or file ranges. The clear event precedes every visible turn, including
+	// while the next turn is still pending.
+	query := `SELECT started_seq FROM turns WHERE session=?1 AND started_seq IS NOT NULL`
+	args := []any{session}
+	if sinceClear {
+		query += ` AND started_seq > (SELECT COALESCE(MAX(seq),0) FROM events
+			WHERE type='session.cleared' AND json_extract(CAST(body AS TEXT),'$.session')=?1)`
+	}
 	if before != "" {
 		var cursor int64
 		err := s.Read().QueryRowContext(ctx, `SELECT started_seq FROM turns WHERE id=? AND session=? AND started_seq IS NOT NULL`, before, session).Scan(&cursor)
@@ -76,8 +85,14 @@ func (s *Store) TranscriptTurnMetadata(ctx context.Context, session contract.Ses
 		if err != nil {
 			return nil, err
 		}
+		query += ` AND started_seq < ?`
+		args = append(args, cursor)
 	}
-	rows, err := s.Read().QueryContext(ctx, `SELECT started_seq FROM turns WHERE session=? AND started_seq IS NOT NULL AND (?='' OR started_seq < (SELECT started_seq FROM turns WHERE id=? AND session=?)) AND (?='' OR id=?) ORDER BY started_seq DESC LIMIT ?`, session, before, before, session, exactTurn, exactTurn, limit)
+	if exactTurn != "" {
+		query += ` AND id=?`
+		args = append(args, exactTurn)
+	}
+	rows, err := s.Read().QueryContext(ctx, query+` ORDER BY started_seq DESC LIMIT ?`, append(args, limit)...)
 	if err != nil {
 		return nil, err
 	}

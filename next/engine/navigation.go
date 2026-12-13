@@ -455,7 +455,7 @@ func (s *Service) TranscriptDigest(ctx context.Context, caller contract.Principa
 	if err != nil {
 		return contract.TranscriptDigestResponse{}, failure(err)
 	}
-	read, e := s.TranscriptRead(ctx, contract.Principal{Kind: contract.PrincipalOwner}, contract.TranscriptReadRequest{Session: session, Turn: req.Turn, Before: req.Before, Limit: limit, Item: req.Item, Part: contract.TranscriptPartText, Offset: req.Offset})
+	read, e := s.TranscriptRead(ctx, caller, contract.TranscriptReadRequest{Session: session, Turn: req.Turn, Before: req.Before, Limit: limit, Item: req.Item, Part: contract.TranscriptPartText, Offset: req.Offset})
 	if e != nil {
 		return contract.TranscriptDigestResponse{}, e
 	}

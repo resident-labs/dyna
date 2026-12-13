@@ -154,6 +154,8 @@ This table lists the current tables in `engine/store/schema.sql`, the authority 
 | `events` |
 | `deliveries` | Recipient/sequence primary key; `deliveries_open` indexes open inputs, and `deliveries_by_turn(to_kind,to_id,turn,seq)` recovers all reply channels for a turn in sequence order, including read inputs. |
 | `turns` |
+| `turn_conversations` | The conversation and workspace that produced a turn, for checking a repeated output even after the next turn starts. |
+| `session_handoffs` | A bounded, private summary attempt by the retiring conversation and the successor that can carry its answer. |
 | `session_conversations` | Current native conversation generation, immutable turn binding and outstanding recovery context. No provider session IDs or credentials. |
 | `conversation_receipts` | Inputs acknowledged by a failed conversation. Keep the original reply targets without replaying their contents across generations. |
 | `box_workspaces` | The compute process nonce and conversation capability from the last hello. |

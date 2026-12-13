@@ -200,6 +200,12 @@ func (s *Store) CloseSession(ctx context.Context, id contract.SessionID, event c
 		if _, err := tx.ExecContext(ctx, "DELETE FROM agent_conversations WHERE session=?", id); err != nil {
 			return err
 		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM session_handoffs WHERE session=?", id); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM session_conversations WHERE session=?", id); err != nil {
+			return err
+		}
 		// A closed session answers nobody, and the session that closed it is told of the close.
 		if _, err := tx.ExecContext(ctx, "DELETE FROM replies_owed WHERE session=?", id); err != nil {
 			return err
@@ -296,12 +302,12 @@ func (s *Store) ClearSession(ctx context.Context, session contract.SessionID, ev
 		if running {
 			return ErrTurnRunning
 		}
-		// A failed turn returned its receipts to pending for retry. A clear
-		// retires them rather than reintroducing those inputs in the new ledger.
-		if _, err := tx.ExecContext(ctx, `UPDATE deliveries SET state='read' WHERE to_kind='session' AND to_id=?1 AND state='pending' AND seq IN (SELECT seq FROM conversation_receipts WHERE session=?1)`, session); err != nil {
+		// A failed attempt can still owe a reply. Keep the delivery and its
+		// routing intact, but never deliver its acknowledged contents again.
+		if _, err := tx.ExecContext(ctx, `UPDATE conversation_receipts SET generation=? WHERE session=?`, clearedReceipt, session); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM conversation_receipts WHERE session=?`, session); err != nil {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM session_handoffs WHERE session=?", session); err != nil {
 			return err
 		}
 		// A clear also retires the advisor that saw the parent's earlier inputs.
@@ -315,6 +321,7 @@ func (s *Store) ClearSession(ctx context.Context, session contract.SessionID, ev
 			return err
 		}
 		_, err = s.AppendEvent(tx, event)
+		s.wakePending = append(s.wakePending, session)
 		return err
 	})
 }

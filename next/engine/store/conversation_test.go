@@ -21,7 +21,8 @@ func (r *handoffRig) hello(workspace string) {
 func (r *handoffRig) dispatch(turn contract.TurnID, binding ConversationBinding, replay bool) (Conversation, []FeedInput) {
 	r.t.Helper()
 	started := contract.Event{ID: contract.EventID("start" + string(turn)), Room: "r", Time: r.now, From: contract.Principal{Kind: contract.PrincipalEngine}, Body: contract.TurnStarted{}}
-	id, inputs, c, err := r.s.DispatchConversation(r.ctx, "s", turn, started, replay, false, func(contract.ProfileName) (ConversationBinding, error) { return binding, nil })
+	d, err := r.s.DispatchConversation(r.ctx, "s", turn, started, replay, false, "", func(contract.ProfileName) (ConversationBinding, error) { return binding, nil })
+	id, inputs, c := d.Turn, d.Inputs, d.Conversation
 	if err != nil || id != c.Turn || c.Generation == "" {
 		r.t.Fatalf("dispatch %s: id %s, conversation %+v, err %v", turn, id, c, err)
 	}
@@ -101,6 +102,15 @@ func TestChangingConversationQueuesWorkAndFencesOldOperations(t *testing.T) {
 	fresh, inputs := r.dispatch("second", b, false)
 	if len(inputs) != 1 || inputs[0].Seq == old[0].Seq || !strings.Contains(fresh.Recovery, "restarted") || !strings.Contains(fresh.Recovery, "Last turn: first") {
 		t.Fatalf("new dispatch %+v inputs %+v", fresh, inputs)
+	}
+	if err := r.s.CheckTurnConversation(r.ctx, "s", c.Turn, c.Generation, c.Workspace); err != nil {
+		t.Fatalf("lost output receipt: %v", err)
+	}
+	if err := r.s.CheckTurnConversation(r.ctx, "s", c.Turn, fresh.Generation, c.Workspace); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("replacement generation could claim old output: %v", err)
+	}
+	if err := r.s.CheckTurnConversation(r.ctx, "s", c.Turn, c.Generation, fresh.Workspace); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("replacement workspace could claim old output: %v", err)
 	}
 	if err := r.s.CheckConversation(r.ctx, "s", c.Turn, fresh.Generation, fresh.Workspace); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("old turn allowed: %v", err)
