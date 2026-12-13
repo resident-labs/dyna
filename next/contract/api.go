@@ -101,6 +101,7 @@ const (
 	MethodSessionSearch           Method = "session.search"
 	MethodEventsList              Method = "events.list"
 	MethodBoxCompacted            Method = "box.compacted"
+	MethodHandoffResult           Method = "handoff.result"
 	MethodBoxHello                Method = "box.hello"
 	MethodComputerChanged         Method = "computer.changed"
 	MethodComputerStart           Method = "computer.start"
