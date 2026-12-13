@@ -46,13 +46,14 @@ func (s *Store) limitAgy(ctx context.Context, tx *sql.Tx, event contract.Event, 
 	return err
 }
 
-// agyLimited says no agy turn or compaction may go out now: the active account's usage limit stands at now (asking Google again before
-// the reset only fails again), or an account switch is held, whose token swap must not meet a running agy. It is the one check that decides
+// agyLimited says no legacy agy turn or compaction may go out now: the active account's usage limit stands at now (asking Google again
+// before the reset only fails again), an account switch is held, whose token swap must not meet a running agy, or the Antigravity
+// cutover began, after which no box runs the legacy agy CLI again. It is the one check that decides
 // this, for dispatch, the idle compaction and the retry wake alike, and its state is two rows; a limit row at or past its time counts for
 // nothing.
 func (s *Store) agyLimited(ctx context.Context, q sqlQuery, now time.Time) (bool, error) {
 	var held bool
-	err := q.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM agy_limits WHERE account="+agyKey+" AND until>?) OR COALESCE((SELECT held FROM agy_account),0)=1", now.UnixMilli()).Scan(&held)
+	err := q.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM agy_limits WHERE account="+agyKey+" AND until>?) OR COALESCE((SELECT held FROM agy_account),0)=1 OR EXISTS (SELECT 1 FROM agy_cutover)", now.UnixMilli()).Scan(&held)
 	return held, err
 }
 

@@ -208,6 +208,8 @@ This table lists the current tables in `engine/store/schema.sql`, the authority 
 | `session_accounts` | the account the owner chose for a session; no row means Automatic |
 | `provider_activations` | one row per governed provider: the account it serves every room with and that activation's generation, and a switch under way or held (its state, target account, the generation drawn for it, and what failed). A provider with no row still chooses among its accounts per request. |
 | `provider_activation_seq` | one row: the last activation generation drawn, never reused, and the revision every change to `provider_activations` moves, which outdates admissions read before it |
+| `agy_cutover` | one row once the Antigravity cutover began: its id, whether its verification found no legacy agy CLI or sign-in copy on any host or volume, and when. From the row on, no box runs the legacy agy CLI or mounts the host's agy sign-in again, and the legacy account switch is refused; it is never removed |
+| `agy_cutover_hosts` | what the cutover's verification found on each host it inventoried: verified, or not and why |
 | `search_keys` |
 | `local_usage` | what the owner's local harnesses used, by model (5.7) |
 | `proxy_auths` |
