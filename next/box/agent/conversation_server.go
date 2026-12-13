@@ -44,18 +44,29 @@ func (s *conversationServer) roomMCP(names []string) map[string]pig.MCPServer {
 }
 
 func serveConversation(ctx context.Context, client *http.Client, pin func() (contract.TurnID, string), mux *http.ServeMux) (*conversationServer, error) {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return nil, err
-	}
 	proxy := modelRoute(client.Transport)
 	mux.Handle("/v1/", proxy)
 	for _, path := range []string{"/github/", contract.GitHubAgyPath, contract.GitHubReadPath} {
 		mux.Handle(path, proxy)
 	}
-	mux.Handle(contract.RuntimeMCPPath, &httputil.ReverseProxy{Transport: client.Transport, FlushInterval: -1, Rewrite: func(r *httputil.ProxyRequest) {
+	mux.Handle(contract.RuntimeMCPPath, roomMCPRoute(client.Transport))
+	return serveScoped(ctx, pin, mux)
+}
+
+// Room servers use streamable HTTP MCP, not the model path rewrite.
+func roomMCPRoute(transport http.RoundTripper) http.Handler {
+	return &httputil.ReverseProxy{Transport: transport, FlushInterval: -1, Rewrite: func(r *httputil.ProxyRequest) {
 		r.Out.URL.Scheme, r.Out.URL.Host = "http", "dyna"
-	}})
+	}}
+}
+
+// serveScoped grants no default routes. An ACP role gets only the MCP
+// handlers for that role, never the session's model or Dyna endpoints.
+func serveScoped(ctx context.Context, pin func() (contract.TurnID, string), mux *http.ServeMux) (*conversationServer, error) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, err
+	}
 	token := rand.Text()
 	errs := make(chan error, 1)
 	server := &conversationServer{URL: "http://" + listener.Addr().String(), Headers: map[string]string{conversationHeader: token}, Errors: errs}

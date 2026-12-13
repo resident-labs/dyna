@@ -34,9 +34,12 @@ type RuntimeHello struct {
 	Discord           bool            `json:"discord,omitempty"`
 	// Workdir is the compute checkout's path, for the prompt alone: the runtime has no workspace and never opens it.
 	Workdir string `json:"workdir,omitempty"`
-	// MCP names the room MCP servers the conversation may call at RuntimeMCPPath: the add-ons the session's box would give its own
-	// PiG. A server named github here is the room's own, which takes the place of the engine's GitHub tools, as in a box.
+	// MCP names the room servers granted to this conversation. Compute runs them;
+	// the worker receives no command, credentials or upstream server address.
 	MCP []string `json:"mcp,omitempty"`
+	// SearchWeb opts an ordinary agy session into its approved native search.
+	// It is never a grant for a workflow, advisor or another harness.
+	SearchWeb bool `json:"searchWeb,omitempty"`
 	// Agent says the conversation is an in-box agent's, such as the advisor's or a workflow node's, rather than the session's own.
 	Agent bool `json:"agent,omitempty"`
 }
