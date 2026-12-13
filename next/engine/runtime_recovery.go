@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine/live"
@@ -10,31 +11,63 @@ import (
 	"github.com/resident-labs/dyna/engine/store"
 )
 
-// A transport break is not a turn failure. Replay the committed turn once on
-// the same worker. Never reconstruct it from an in-memory list of messages:
-// steering and stop may already have committed, and a private ask is one-shot.
-func (s *Service) recoverLink(ctx context.Context, session store.Session, link *live.RuntimeLink, retried contract.TurnID) (contract.TurnID, error) {
+// A failed lookup or a broken stream is not evidence that a worker is gone.
+// Pace consecutive failures, not the lifetime number of reconnects in a turn.
+type runtimeLinkRetry struct {
+	last  time.Time
+	delay time.Duration
+}
+
+func (r *runtimeLinkRetry) wait(ctx context.Context, err error) bool {
+	switch {
+	case err == nil, ctx.Err() != nil, errors.Is(err, store.ErrNotFound), errors.Is(err, store.ErrWorkspaceChanged), errors.Is(err, store.ErrConversationHeld),
+		errors.Is(err, providerhost.ErrConversationLost), errors.Is(err, providerhost.ErrRuntimeLost), errors.Is(err, providerhost.ErrRetirementUnconfirmed), errors.Is(err, providerhost.ErrCapacity):
+		return false
+	}
+	if time.Since(r.last) > time.Minute {
+		r.delay = 250 * time.Millisecond
+	} else {
+		r.delay = min(2*r.delay, 30*time.Second)
+	}
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(r.delay):
+		r.last = time.Now()
+		return true
+	}
+}
+
+// Reconstruct the committed inputs and stop from the store, never from a list
+// of sent messages. ClaimWorker only permits strict resume after first use.
+func (s *Service) recoverLink(ctx context.Context, session store.Session, link *live.RuntimeLink, retry *runtimeLinkRetry) error {
 	c, err := s.store.SessionConversation(ctx, session.ID)
 	if errors.Is(err, store.ErrNotFound) {
-		return "", nil
+		return nil
 	}
 	if err != nil {
-		return "", err
+		return err
 	}
-	if c.Generation != link.Generation || c.Workspace != link.Workspace {
-		return "", nil
+	if c.Generation != link.Generation || c.Workspace != link.Workspace || c.Turn == "" {
+		return nil
 	}
 	current, err := s.store.Session(ctx, session.ID)
 	if err != nil {
-		return "", err
+		return err
 	}
-	if current.Turn == "" || current.Turn != c.Turn {
-		return "", nil
+	if current.Turn != c.Turn || errors.Is(link.Err, store.ErrNotFound) {
+		return nil
 	}
-	if errors.Is(link.Err, providerhost.ErrDisconnected) && retried != c.Turn {
-		return c.Turn, nil
+	attempt, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(s.runtime.ctx, cancel)()
+	if retry.wait(attempt, link.Err) {
+		return nil
 	}
-	return "", s.failRuntimeTurn(ctx, current, c, link.Err)
+	if err := attempt.Err(); err != nil {
+		return err
+	}
+	return s.failRuntimeTurn(attempt, current, c, link.Err)
 }
 
 // Ending the turn and surrendering its native generation are a single commit.

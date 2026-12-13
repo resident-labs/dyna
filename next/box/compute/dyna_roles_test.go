@@ -36,7 +36,7 @@ func TestOnlyTheSessionCanCallDynaTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.Dyna = dyna.Call
+	s.Dyna = dyna.ToolCall
 	for _, tc := range []struct {
 		name   string
 		args   map[string]any

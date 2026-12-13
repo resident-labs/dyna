@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/resident-labs/dyna/contract"
@@ -101,4 +103,65 @@ func TestReplayedDeliveryKeepsItsTurnAcrossAReset(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
+}
+
+func TestAgentDispatchWaitsForTheSocketButNotForAHeldProvider(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var attempts int
+		client := newClient(&http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+			var req contract.AgentDispatchRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Workspace != "ws" || req.Turn.ID != "one" {
+				t.Fatalf("changed attempt: %+v (%v)", req, err)
+			}
+			attempts++
+			switch attempts {
+			case 1:
+				return nil, &net.OpError{Op: "dial", Net: "unix", Err: syscall.ENOENT}
+			case 2:
+				return nil, io.ErrUnexpectedEOF
+			case 3:
+				data, _ := json.Marshal(contract.AgentDispatchResponse{Conversation: contract.ConversationStart{Generation: "legacy"}})
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(data))}, nil
+			case 4:
+				data, _ := json.Marshal(contract.Error{Code: contract.ErrUnavailable, Message: "agent provider held"})
+				return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: io.NopCloser(bytes.NewReader(data))}, nil
+			default:
+				t.Fatal("retried an engine refusal")
+				return nil, io.EOF
+			}
+		})})
+		// No outbox pump: a waiting dispatch cannot depend on it.
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		req := contract.AgentDispatchRequest{Workspace: "ws", Turn: contract.AgentTurn{ID: "one"}}
+		start := time.Now()
+		got, err := client.AgentDispatch(ctx, req)
+		if err != nil || got.Conversation.Generation != "legacy" || attempts != 3 || time.Since(start) != 1500*time.Millisecond {
+			t.Fatalf("dispatch after %v (%d tries): %+v %v", time.Since(start), attempts, got, err)
+		}
+		var refusal apiError
+		if _, err := client.AgentDispatch(ctx, req); !errors.As(err, &refusal) || refusal.code != contract.ErrUnavailable || attempts != 4 {
+			t.Fatalf("refusal after %d tries: %v", attempts, err)
+		}
+	})
+}
+
+func TestAgentControlWaitsOnlyForADial(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var attempts int
+		client := newClient(&http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+			attempts++
+			if attempts == 1 {
+				return nil, &net.OpError{Op: "dial", Net: "unix", Err: syscall.ECONNREFUSED}
+			}
+			// The steer arrived. A lost response must not repeat it.
+			return nil, io.EOF
+		})})
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		err := client.AgentControl(ctx, contract.AgentControlRequest{ID: "one", Text: "new input"})
+		if !errors.Is(err, io.EOF) || attempts != 2 {
+			t.Fatalf("control after %d tries: %v", attempts, err)
+		}
+	})
 }

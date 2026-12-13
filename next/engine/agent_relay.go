@@ -116,15 +116,30 @@ func (s *Service) runRemoteAgent(ctx context.Context, caller contract.Principal,
 	result := contract.AgentEndedRequest{ID: turn.ID, Outcome: contract.TurnFailed, Abandoned: true, Error: "the agent's provider stream is unavailable"}
 	if target.serve != nil && s.sendAgent(caller.Session, contract.AgentReady{ID: turn.ID}) {
 		link, cancel := context.WithCancel(ctx)
+		// Reattach to the same claim and consume the same channel. Neither a
+		// prompt nor a control already taken from it can safely be repeated.
+		retries, stopRetries := context.WithCancel(link)
+		defer stopRetries()
 		gone := make(chan struct{})
 		go func() {
 			defer close(gone)
-			_ = target.serve(link, relay.messages)
+			var retry runtimeLinkRetry
+			for {
+				err := target.serve(link, relay.messages)
+				if !retry.wait(retries, err) {
+					return
+				}
+			}
 		}()
-		timeout := time.NewTimer(time.Duration(turn.TimeoutMS)*time.Millisecond + 10*time.Second)
-		defer timeout.Stop()
+		var timeout <-chan time.Time
+		if turn.TimeoutMS > 0 {
+			timer := time.NewTimer(time.Duration(turn.TimeoutMS)*time.Millisecond + 10*time.Second)
+			defer timer.Stop()
+			timeout = timer.C
+		}
 		select {
 		case answer := <-relay.ended:
+			stopRetries()
 			// The worker closes its channel after the terminal acknowledgement.
 			// Closing our link first would race its receipt of that acknowledgement.
 			select {
@@ -137,7 +152,7 @@ func (s *Service) runRemoteAgent(ctx context.Context, caller contract.Principal,
 			return answer
 		case <-ctx.Done():
 			result.Outcome = contract.TurnStopped
-		case <-timeout.C:
+		case <-timeout:
 			result.Error = "the agent's provider did not settle"
 		case <-gone:
 			result.Error = "the agent's provider disconnected; its result is unknown"

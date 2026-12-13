@@ -57,7 +57,7 @@ func TestVerifyAgyRetirementCoversEveryOpenRegistration(t *testing.T) {
 	defer s.Close()
 	b := &Boxes{Store: s, hosts: map[contract.HostName]*podman.Host{}}
 	for _, name := range []contract.HostName{"a", "b"} {
-		if err := s.AddHost(ctx, box.Host{Name: name, SSH: "ssh://" + string(name), State: box.HostReady}); err != nil {
+		if err := s.AddHost(ctx, box.Host{Name: name, SSH: "ssh://" + string(name), State: box.HostReady, EngineHost: new(bool)}); err != nil {
 			t.Fatal(err)
 		}
 		if err := s.RecordEvent(ctx, contract.Event{ID: contract.EventID(name), Body: contract.BoxChanged{Box: "box_1", Host: name, To: contract.BoxReady}}); err != nil {
