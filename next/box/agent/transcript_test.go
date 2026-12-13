@@ -107,7 +107,9 @@ type recordingTurnSink struct {
 	appendsAtEnd        int
 }
 
-func (recordingTurnSink) DeliveryDone(context.Context, contract.DeliverySeq) error { return nil }
+func (recordingTurnSink) DeliveryDone(context.Context, contract.TurnID, contract.DeliverySeq) error {
+	return nil
+}
 func (recordingTurnSink) Compacted(context.Context, contract.BoxCompactedRequest) error {
 	return nil
 }

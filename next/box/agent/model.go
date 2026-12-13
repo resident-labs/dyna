@@ -192,10 +192,13 @@ type ModelsConfig struct {
 }
 
 func Models(textOnly ...contract.TextOnlyModel) ModelsConfig {
-	origin := "http://127.0.0.1:7781"
+	return modelsAt("http://127.0.0.1:7781", nil, textOnly...)
+}
+
+func modelsAt(origin string, headers map[string]string, textOnly ...contract.TextOnlyModel) ModelsConfig {
 	config := ModelsConfig{Providers: map[string]ModelProvider{
-		"anthropic": {BaseURL: origin, APIKey: "box"},
-		"openai":    {BaseURL: origin + "/v1", APIKey: "box"},
+		"anthropic": {BaseURL: origin, APIKey: "box", Headers: headers},
+		"openai":    {BaseURL: origin + "/v1", APIKey: "box", Headers: headers},
 	}}
 	for _, entry := range textOnly {
 		provider := config.Providers[string(entry.Provider)]

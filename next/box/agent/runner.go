@@ -22,7 +22,7 @@ var (
 )
 
 type turnSink interface {
-	DeliveryDone(context.Context, contract.DeliverySeq) error
+	DeliveryDone(context.Context, contract.TurnID, contract.DeliverySeq) error
 	TurnOutput(context.Context, contract.TurnEnded) error
 	Compacted(context.Context, contract.BoxCompactedRequest) error
 }
@@ -32,6 +32,8 @@ type Runner struct {
 	Harness harness.Harness
 	Sink    turnSink
 	Setup   func(context.Context) error
+	// Context fetches workspace instructions from compute, never from a provider's cwd.
+	Context func(context.Context, contract.TurnID) ([]contract.ContextSection, error)
 	// Attach stores an input's files in the box before Pi reads the input. It fails only when its context ends.
 	Attach func(context.Context, contract.TurnInput) (contract.TurnInput, error)
 	// Steered hears an engine-checked interrupt only after Pi successfully queues the input.
@@ -186,7 +188,7 @@ func (r *Runner) start(ctx context.Context, start contract.TurnStart) error {
 			return err
 		}
 		if delivered {
-			if err := r.Sink.DeliveryDone(ctx, input.Delivery); err != nil {
+			if err := r.Sink.DeliveryDone(ctx, start.Turn, input.Delivery); err != nil {
 				return err
 			}
 			continue
@@ -298,7 +300,19 @@ func (r *Runner) start(ctx context.Context, start contract.TurnStart) error {
 			if err := transfer(); err != nil {
 				return err
 			}
-			if err := r.Harness.SetPromptSections(ctx, start.Sections); err != nil {
+			sections := start.Sections
+			if r.Context != nil {
+				preparing()
+				workspace, err := r.Context(attaching, start.Turn)
+				if attaching.Err() != nil {
+					return errStopped
+				}
+				if err != nil {
+					return err
+				}
+				sections = append(workspace, sections...)
+			}
+			if err := r.Harness.SetPromptSections(ctx, sections); err != nil {
 				return err
 			}
 			r.mu.Lock()
@@ -400,7 +414,7 @@ func (r *Runner) steer(ctx context.Context, input contract.TurnSteer) error {
 		return err
 	}
 	if delivered {
-		return r.Sink.DeliveryDone(ctx, input.Input.Delivery)
+		return r.Sink.DeliveryDone(ctx, r.Turn(), input.Input.Delivery)
 	}
 	r.mu.Lock()
 	if r.active == "" || r.settling {
@@ -471,7 +485,7 @@ func (r *Runner) finish(ctx context.Context, result contract.TurnEnded) error {
 			return err
 		}
 		if delivered {
-			if err := r.Sink.DeliveryDone(ctx, id); err != nil {
+			if err := r.Sink.DeliveryDone(ctx, result.Turn, id); err != nil {
 				return err
 			}
 		}

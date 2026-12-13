@@ -87,7 +87,7 @@ type sinkFake struct {
 	compacted []contract.BoxCompactedRequest
 }
 
-func (s *sinkFake) DeliveryDone(_ context.Context, id contract.DeliverySeq) error {
+func (s *sinkFake) DeliveryDone(_ context.Context, _ contract.TurnID, id contract.DeliverySeq) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.acked[id] = true
