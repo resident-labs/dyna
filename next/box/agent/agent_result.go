@@ -20,6 +20,8 @@ import (
 // carries the result instead. Workflow agents and crew workers share it.
 
 const (
+	pigResultTool = "StructuredOutput"
+	acpResultTool = "dyna.structured_output"
 	// schemaAttempts is how many turns an agent with a schema gets if it stops without a result.
 	schemaAttempts = 3
 	// stepResultBytes bounds what one result stores. The rest of a long output belongs in a file in the tree.
@@ -47,7 +49,7 @@ type resultTurns struct {
 
 // runForResult runs the agent's turn, and with a schema further turns until one gives a result that validates, up to
 // schemaAttempts in all; each further turn tells the agent why its result was not accepted. It stops when ctx ends.
-func runForResult(ctx context.Context, schema *jsonschema.Schema, prompt string, start func(text string) (contract.TurnEnded, error)) (out resultTurns) {
+func runForResult(ctx context.Context, schema *jsonschema.Schema, prompt, tool string, start func(text string) (contract.TurnEnded, error)) (out resultTurns) {
 	input := prompt
 	for turns := 1; ; turns++ {
 		out.ended, out.err = start(input)
@@ -62,7 +64,7 @@ func runForResult(ctx context.Context, schema *jsonschema.Schema, prompt string,
 		if schema == nil || out.value != nil || out.err != nil || context.Cause(ctx) != nil || (ended.Outcome != contract.TurnCompleted && ended.Outcome != contract.TurnFailed) {
 			return out
 		}
-		out.problem = "the worker ended without a StructuredOutput call or a closing message"
+		out.problem = "the worker ended without a " + tool + " call or a closing message"
 		// Don't read the combined Final or truncated text. A steer can follow a complete reply, so check those replies
 		// even when the last model request failed or hit its output limit.
 		for i, text := range slices.Backward(ended.ClosingTexts) {
@@ -83,9 +85,9 @@ func runForResult(ctx context.Context, schema *jsonschema.Schema, prompt string,
 		}
 		input = "Your result was not accepted: " + out.problem + ".\n\n"
 		if tooLarge {
-			input += "The result is too large to return directly. Write it to a file in your working folder and return its path with StructuredOutput, in the shape the schema allows."
+			input += "The result is too large to return directly. Write it to a file in your working folder and return its path with " + tool + ", in the shape the schema allows."
 		} else {
-			input += "Call StructuredOutput with a result matching the schema."
+			input += "Call " + tool + " with a result matching the schema."
 		}
 	}
 }
@@ -110,7 +112,7 @@ func structuredOutput(schema *jsonschema.Schema) *extension.ToolDefinition {
 		}
 	}
 	return &extension.ToolDefinition{
-		Name:        "StructuredOutput",
+		Name:        pigResultTool,
 		Exposure:    extension.ToolExposureModelOnly, // a nested call can't end the worker's turn
 		Description: "Return your final answer in result, matching the workflow step's schema. A valid call ends the step; if the call reports a validation error, fix it and call again.",
 		Parameters:  json.RawMessage(`{"type":"object","properties":{"result":` + resultType + `},"required":["result"],"additionalProperties":false}`),

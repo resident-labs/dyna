@@ -12,6 +12,8 @@
 //	role-check     report scoped MCP calls and native session ID
 //	role-tools     list sandbox tools after an unlisted job call is refused
 //	role-result    submit a structured workflow result through MCP
+//	role-wait-result  correct a rejected submission, then wait for session/cancel
+//	role-closing, role-several, role-retry  structured workflow results in closing replies
 //	hold           run until cancelled, or until another prompt steers it
 //	stubborn       run forever and ignore session/cancel
 //	quota          an upstream 429 as the chat text, then end_turn
@@ -469,6 +471,46 @@ func (a *agent) prompt(id json.RawMessage, text string, steered, held chan strin
 				a.text(result.Content[0].Text)
 			}
 		}
+		a.end(id, "end_turn")
+		return
+	}
+	if strings.Contains(text, "role-wait-result") {
+		held := make(chan string, 1)
+		a.mu.Lock()
+		a.held = held
+		a.mu.Unlock()
+		submit := func(answer string) bool {
+			result, err := a.servers["dyna"].call("structured_output", map[string]any{"result": map[string]any{"answer": answer}})
+			return err == nil && !result.IsError
+		}
+		if submit("invalid") || !submit("ok") || submit("ok") {
+			a.fail(id, -32603, "expected exactly one accepted result")
+			return
+		}
+		a.servers["dyna"].call("post", map[string]any{"text": "too late"})
+		a.servers["sandbox"].call("read", map[string]any{"path": "too late"})
+		if <-held == "cancel" {
+			a.end(id, "cancelled")
+		}
+		return
+	}
+	if strings.Contains(text, "role-closing") || strings.Contains(text, "role-several") {
+		a.text(`{"answer":`)
+		a.text(`"ok"}`)
+		if strings.Contains(text, "role-several") {
+			a.update(map[string]any{"sessionUpdate": "usage_update"})
+			a.text(`{"answer":"wrong"}`)
+		}
+		a.end(id, "end_turn")
+		return
+	}
+	if strings.Contains(text, "role-retry") {
+		a.text(`{"answer":"wrong"}`)
+		a.end(id, "end_turn")
+		return
+	}
+	if strings.Contains(text, "Your result was not accepted:") && strings.Contains(text, "Call dyna.structured_output") {
+		a.text(`{"answer":"ok"}`)
 		a.end(id, "end_turn")
 		return
 	}

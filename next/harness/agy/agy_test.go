@@ -1351,11 +1351,11 @@ func TestEnvironmentRoutesThroughTheProxyAndDropsTheHostsOwn(t *testing.T) {
 }
 
 func TestSeparateAssistantSegmentsKeepParagraphBreaks(t *testing.T) {
-	h, _, _ := open(t, nil, nil)
+	h, _, _ := open(t, nil, func(c *Config) { c.CollectClosingTexts = true })
 
 	// Text -> thought -> text without a tool call keeps a paragraph break in Final, transcript, and Recover.
 	res := start(t, h, "t1", input(1, "twopart"))
-	if res.Final != "First part!\n\nSecond part." {
+	if res.Final != "First part!\n\nSecond part." || !slices.Equal(res.ClosingTexts, []string{res.Final}) {
 		t.Fatalf("twopart Final = %q", res.Final)
 	}
 	if rec, settled, err := h.Recover("t1", []contract.TurnInput{input(1, "twopart")}); err != nil || !settled || rec.Final != "First part!\n\nSecond part." {
@@ -1378,8 +1378,8 @@ func TestSeparateAssistantSegmentsKeepParagraphBreaks(t *testing.T) {
 	// Text -> usage_update -> text (two replies in one turn) keeps a paragraph break in Final, transcript, and Recover.
 	res = start(t, h, "t2", input(2, "tworeply"))
 	want := "...cut Live Vulkan Boot Test #3!\n\nWatching PR #1870 CI."
-	if res.Final != want {
-		t.Fatalf("tworeply Final = %q, want %q", res.Final, want)
+	if res.Final != want || !slices.Equal(res.ClosingTexts, strings.Split(want, "\n\n")) {
+		t.Fatalf("tworeply Final = %q, replies = %q", res.Final, res.ClosingTexts)
 	}
 	if rec, settled, err := h.Recover("t2", []contract.TurnInput{input(2, "tworeply")}); err != nil || !settled || rec.Final != want {
 		t.Fatalf("tworeply Recover = %+v %v %v", rec, settled, err)
@@ -1399,8 +1399,8 @@ func TestSeparateAssistantSegmentsKeepParagraphBreaks(t *testing.T) {
 
 	// Working text followed by usage_update and a tool_call is still discarded from Final.
 	res = start(t, h, "t3", input(3, "toolusage"))
-	if res.Final != "tool done" {
-		t.Fatalf("toolusage Final = %q, want %q", res.Final, "tool done")
+	if res.Final != "tool done" || !slices.Equal(res.ClosingTexts, []string{"tool done"}) {
+		t.Fatalf("toolusage Final = %q, replies = %q", res.Final, res.ClosingTexts)
 	}
 
 	// Mid-reply steer does not split an in-flight reply and separates the steered reply after usage_update.

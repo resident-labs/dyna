@@ -43,6 +43,8 @@ type Config struct {
 	Instructions, ModelInstructions string
 	// ToolInstructions replaces main-session tool guidance for scoped workers.
 	ToolInstructions string
+	// CollectClosingTexts keeps whole closing replies for a workflow result schema.
+	CollectClosingTexts bool
 	// ProjectFiles are the AGENTS.md files read for every prompt into the project_context section, labelled as PiG labels
 	// them, so an edit reaches a running session at its next prompt, as pi's project_context does.
 	ProjectFiles []string

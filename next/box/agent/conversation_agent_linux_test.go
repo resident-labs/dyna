@@ -20,10 +20,15 @@ func TestACPAgentGrantsAndNativeSessions(t *testing.T) {
 	t.Setenv("FAKE_AGY_UNIQUE_SESSIONS", "1")
 	sessions := map[string]bool{}
 	for _, tc := range []struct {
-		name                 string
-		writer, post, schema bool
+		name, schemaPrompt string
+		writer, post       bool
 	}{
-		{name: "reader"}, {name: "writer", writer: true, post: true}, {name: "schema", schema: true},
+		{name: "reader"}, {name: "writer", writer: true, post: true},
+		{name: "schema", schemaPrompt: "role-result"},
+		{name: "wait-cancel", schemaPrompt: "role-wait-result", post: true},
+		{name: "closing", schemaPrompt: "role-closing"},
+		{name: "multiple", schemaPrompt: "role-several"},
+		{name: "retry", schemaPrompt: "role-retry"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			hello := workerHello()
@@ -39,8 +44,8 @@ func TestACPAgentGrantsAndNativeSessions(t *testing.T) {
 				turn.Tools = contract.AgentTools
 				hello.MCP = []string{"fixture"}
 			}
-			if tc.schema {
-				turn.Prompt = "role-result"
+			if tc.schemaPrompt != "" {
+				turn.Prompt = tc.schemaPrompt
 				turn.Schema = json.RawMessage(`{"type":"object","properties":{"answer":{"const":"ok"}},"required":["answer"]}`)
 			}
 			var mu sync.Mutex
@@ -168,8 +173,14 @@ func TestACPAgentGrantsAndNativeSessions(t *testing.T) {
 			}
 			mu.Lock()
 			defer mu.Unlock()
-			if tc.schema {
-				if string(result.Result) != `{"answer":"ok"}` || len(calls) != 0 {
+			if tc.schemaPrompt != "" {
+				// The CLI reports 100 input and 50 cached read tokens per settled
+				// prompt. Only the rejected closing text warrants another prompt.
+				wantTokens := int64(150)
+				if tc.name == "retry" {
+					wantTokens *= 2
+				}
+				if string(result.Result) != `{"answer":"ok"}` || len(calls) != 0 || result.Usage.InputTokens != wantTokens {
 					t.Fatalf("schema result: %+v, calls: %v", result, calls)
 				}
 				return

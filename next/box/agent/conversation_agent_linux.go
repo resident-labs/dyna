@@ -30,7 +30,7 @@ type acpAgent struct {
 	remote compute.Dispatcher
 	id     contract.TurnID
 	mu     sync.Mutex
-	active bool
+	finish context.CancelFunc // cancels only the current prompt, not the workflow attempt
 	result json.RawMessage
 }
 
@@ -54,7 +54,7 @@ func (w conversationWorker) openACPAgent(client *Client, hello contract.RuntimeH
 			output := structuredOutput(schema)
 			output.Name = "structured_output"
 			tools = append(tools, *output)
-			instructions += "\n" + strings.Replace(schemaInstructions(turn.Schema), "StructuredOutput", "dyna.structured_output", 1)
+			instructions += "\n" + strings.Replace(schemaInstructions(turn.Schema), pigResultTool, acpResultTool, 1)
 		}
 		if len(tools) > 0 {
 			mux.Handle(agyDynaPath, a.roleTools(tools))
@@ -85,6 +85,8 @@ func (w conversationWorker) openACPAgent(client *Client, hello contract.RuntimeH
 		cfg.Instructions += "\n\n" + turn.Instructions
 		cfg.Model, cfg.ModelInstructions = turn.Profile.Model, turn.Profile.ModelInstructions
 		cfg.ToolInstructions = instructions
+		cfg.CollectClosingTexts = schema != nil
+		cfg.CancelTimeout = agentSettle
 		h, err := agy.Open(ctx, cfg)
 		if err == agy.ErrStateLost {
 			return nil, provider.ErrStateLost
@@ -111,21 +113,29 @@ func (w conversationWorker) openACPAgent(client *Client, hello contract.RuntimeH
 }
 
 func (a *acpAgent) Start(ctx context.Context, _ contract.TurnID, inputs []contract.TurnInput, started func()) (contract.TurnEnded, error) {
+	// Cancel only this prompt on acceptance. Start joins the ACP cancel
+	// handshake (or kills the CLI after CancelTimeout) before returning.
+	// The outer workflow context still owns a real stop or deadline.
+	prompt, finish := context.WithCancel(ctx)
+	defer finish()
 	a.mu.Lock()
-	a.active = true
+	a.finish = finish
 	a.mu.Unlock()
-	ended, err := a.Harness.Start(ctx, a.id, inputs, started)
+	ended, err := a.Harness.Start(prompt, a.id, inputs, started)
 	a.mu.Lock()
-	a.active = false
+	a.finish = nil
 	ended.ToolResult = a.result
 	a.mu.Unlock()
+	if ended.ToolResult != nil && errors.Is(err, context.Canceled) {
+		ended.Outcome, err = contract.TurnCompleted, nil
+	}
 	return ended, err
 }
 
 func (a *acpAgent) turn() contract.TurnID {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if !a.active || a.result != nil {
+	if a.finish == nil || a.result != nil {
 		return ""
 	}
 	return a.id
@@ -171,9 +181,12 @@ func (a *acpAgent) roleTools(tools []extension.ToolDefinition) http.Handler {
 				}
 				if tool.Name == "structured_output" {
 					a.mu.Lock()
-					if a.result == nil {
-						a.result = result.Details.(json.RawMessage)
+					if a.finish == nil || a.result != nil {
+						a.mu.Unlock()
+						return fail(errors.New("this agent turn is not accepting calls"))
 					}
+					a.result = result.Details.(json.RawMessage)
+					a.finish()
 					a.mu.Unlock()
 				}
 				var content []mcphttp.Content

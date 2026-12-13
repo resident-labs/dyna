@@ -121,13 +121,14 @@ func (a *Agents) Files() []string {
 // agentRunning is one turn the box runs. Its session is set once it is open; steers sent before that wait in pending and are
 // added to the prompt.
 type agentRunning struct {
-	cancel   context.CancelFunc
-	turn     contract.AgentTurn
-	mu       sync.Mutex // guards the handoff from pending steers to a live session
-	session  agentSession
-	pending  []string
-	name     chan struct{}
-	profiles chan struct{}
+	cancel     context.CancelFunc
+	turn       contract.AgentTurn
+	resultTool string     // the name for schema retries, empty for PiG
+	mu         sync.Mutex // guards the handoff from pending steers to a live session
+	session    agentSession
+	pending    []string
+	name       chan struct{}
+	profiles   chan struct{}
 }
 
 func agentContext(parent context.Context, turn contract.AgentTurn) (context.Context, context.CancelFunc) {
@@ -386,7 +387,7 @@ func (running *agentRunning) play(ctx context.Context, session agentSession, tur
 			return contract.TurnEnded{}, nil
 		}
 	}
-	result := runForResult(ctx, schema, prompt, start)
+	result := runForResult(ctx, schema, prompt, cmp.Or(running.resultTool, pigResultTool), start)
 	ended.Final, ended.Usage, ended.ToolCalls = result.ended.Final, result.usage, int(calls.Load())
 	if schema != nil {
 		ended.RawText = result.rawText
