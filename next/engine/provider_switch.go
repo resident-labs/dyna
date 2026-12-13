@@ -6,10 +6,8 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"strings"
-
-	"github.com/resident-labs/dyna/box"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/resident-labs/dyna/contract"
@@ -45,16 +43,16 @@ func (a *AccountActions) AccountsActivate(ctx context.Context, caller contract.P
 	if err := a.loadModels(ctx); err != nil {
 		return contract.AccountsActivateResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "accounts unavailable"}
 	}
-	catalog, err := a.catalog(ctx)
+	bindings, err := a.service.store.Accounts(ctx)
 	if err != nil {
 		return contract.AccountsActivateResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "accounts unavailable"}
 	}
-	index := slices.IndexFunc(catalog.bindings, func(b private.AccountBinding) bool { return b.Account.ID == req.Account })
+	index := slices.IndexFunc(bindings, func(b private.AccountBinding) bool { return b.Account.ID == req.Account })
 	if index < 0 {
 		return contract.AccountsActivateResponse{}, &contract.Error{Code: contract.ErrNotFound, Message: "account not found"}
 	}
-	target := catalog.bindings[index]
-	out, problem := a.activationPreview(ctx, catalog, target)
+	target := bindings[index]
+	out, problem := a.activationPreview(ctx, target.Account)
 	if problem != nil || !req.Confirm {
 		return out, problem
 	}
@@ -71,25 +69,17 @@ func (a *AccountActions) AccountsActivate(ctx context.Context, caller contract.P
 	return a.switchTo(ctx, out, target.Account)
 }
 
-// activateAgy is AccountsActivate for an added Antigravity account. Its sessions have no room limits or account choice, so
-// none is held by the account. Every activation needs the Antigravity cutover verified first.
+// activateAgy is AccountsActivate for an added Antigravity account. Every activation needs the Antigravity cutover verified
+// first.
 func (a *AccountActions) activateAgy(ctx context.Context, req contract.AccountsActivateRequest) (contract.AccountsActivateResponse, *contract.Error) {
 	account, err := a.agyAccountOf(ctx, string(req.Account))
 	if err != nil {
 		return contract.AccountsActivateResponse{}, &contract.Error{Code: contract.ErrNotFound, Message: "account not found"}
 	}
-	out := contract.AccountsActivateResponse{Provider: contract.ProviderAgy, Sessions: []contract.ActivationSession{}, Ambiguous: []string{}}
-	sessions, err := a.service.store.UnclosedSessions(ctx)
-	if err != nil {
-		return out, failure(err)
-	}
-	for _, session := range sessions {
-		if a.service.profiles.Harness(session.Profile) == contract.HarnessAgy {
-			out.Sessions = append(out.Sessions, contract.ActivationSession{Session: session.ID, Room: session.Room, Name: session.Name, Profile: session.Profile})
-		}
-	}
-	if !req.Confirm {
-		return out, nil
+	target := contract.Account{ID: account.ID, Provider: contract.ProviderAgy, Label: account.Label}
+	out, problem := a.activationPreview(ctx, target)
+	if problem != nil || !req.Confirm {
+		return out, problem
 	}
 	if a.runtimes == nil {
 		return out, &contract.Error{Code: contract.ErrUnavailable, Message: "provider runtimes are not available on this engine; nothing was changed"}
@@ -103,7 +93,7 @@ func (a *AccountActions) activateAgy(ctx context.Context, req contract.AccountsA
 	if problem := a.agyCutover(ctx); problem != nil {
 		return out, problem
 	}
-	return a.switchTo(ctx, out, contract.Account{ID: account.ID, Provider: contract.ProviderAgy, Label: account.Label})
+	return a.switchTo(ctx, out, target)
 }
 
 // switchTo begins the confirmed switch to target and carries it to its end or its hold.
@@ -146,46 +136,78 @@ func (a *AccountActions) switchTo(ctx context.Context, out contract.AccountsActi
 	return out, problem
 }
 
-// activationPreview lists the open sessions whose model the provider would serve with target active, and what would hold
-// each, and the provider's models that another provider also serves with no profile naming either.
-func (a *AccountActions) activationPreview(ctx context.Context, catalog accountCatalog, target private.AccountBinding) (contract.AccountsActivateResponse, *contract.Error) {
-	provider := target.Account.Provider
+// activationPreview lists the open sessions the provider would serve with target active, the session's own conversation or
+// the agents of its live workflows, with what would hold each and whether the session would be stranded: its conversations
+// split between governed providers, which run only in compute-only boxes, and legacy ones, which never share a box with
+// them. It also lists the provider's models that another provider serves too with no profile naming either.
+func (a *AccountActions) activationPreview(ctx context.Context, target contract.Account) (contract.AccountsActivateResponse, *contract.Error) {
+	provider := target.Provider
 	out := contract.AccountsActivateResponse{Provider: provider, Sessions: []contract.ActivationSession{}, Ambiguous: []string{}}
+	catalog, err := a.catalog(ctx)
+	if err != nil {
+		return out, &contract.Error{Code: contract.ErrUnavailable, Message: "accounts unavailable"}
+	}
 	for id, serving := range catalog.serving {
 		if len(serving) > 1 && slices.Contains(serving, provider) && !slices.Contains(serving, a.service.profiles.ModelProvider(id)) {
 			out.Ambiguous = append(out.Ambiguous, id)
 		}
 	}
 	slices.Sort(out.Ambiguous)
+	snapshot, err := a.service.store.ProviderActivations(ctx)
+	if err != nil {
+		return out, failure(err)
+	}
+	// The providers as they would be once target is active.
+	after := store.ProviderActivations{Providers: map[contract.AccountProvider]store.ProviderActivation{provider: {Activation: private.Activation{Provider: provider, Account: target.ID}, State: contract.ProviderActive}}}
+	for other, row := range snapshot.Providers {
+		if other != provider {
+			after.Providers[other] = row
+		}
+	}
 	sessions, err := a.service.store.UnclosedSessions(ctx)
 	if err != nil {
 		return out, failure(err)
 	}
 	for _, session := range sessions {
-		if a.service.profiles.Harness(session.Profile) != contract.HarnessPig {
-			continue
-		}
-		choice, _, err := a.service.profiles.Model(session.Profile)
+		pin, err := a.service.store.SessionAccountPin(ctx, session.ID)
 		if err != nil {
-			continue
+			return out, failure(err)
 		}
-		serving := catalog.serving[choice.ID]
-		if !slices.Contains(serving, provider) {
-			continue
+		workflows, err := a.service.store.LiveWorkflow2Profiles(ctx, session.ID)
+		if err != nil {
+			return out, failure(err)
 		}
-		affected := contract.ActivationSession{Session: session.ID, Room: session.Room, Name: session.Name, Profile: session.Profile}
-		if slices.Contains(out.Ambiguous, choice.ID) {
-			affected.Hold = contract.ProviderHoldAmbiguous
-		} else if len(serving) > 1 && a.service.profiles.ModelProvider(choice.ID) != provider {
-			continue
-		} else {
-			pin, err := a.service.store.SessionAccountPin(ctx, session.ID)
+		entry := contract.ActivationSession{Session: session.ID, Room: session.Room, Name: session.Name, Profile: session.Profile}
+		affected, governed, legacy := false, false, false
+		for i, profile := range append([]contract.ProfileName{session.Profile}, workflows...) {
+			choice, _, err := a.service.profiles.Model(profile)
+			if err != nil {
+				continue
+			}
+			r, err := a.resolve(ctx, func(context.Context) (accountCatalog, error) { return catalog, nil }, after, session.Room, pin, choice.ID, a.service.profiles.Harness(profile), a.namedProvider)
 			if err != nil {
 				return out, failure(err)
 			}
-			affected.Hold = sessionHold(catalog, target, session.Room, pin)
+			if r.hold == contract.ProviderHoldAmbiguous && !slices.Contains(out.Ambiguous, choice.ID) {
+				continue
+			}
+			governed = governed || r.governed
+			legacy = legacy || !r.governed && r.hold == ""
+			if r.provider != provider && r.hold != contract.ProviderHoldAmbiguous {
+				continue
+			}
+			affected = true
+			if entry.Hold == "" {
+				entry.Hold = r.hold
+			}
+			if i > 0 {
+				entry.Workflows = append(entry.Workflows, profile)
+			}
 		}
-		out.Sessions = append(out.Sessions, affected)
+		if affected {
+			entry.Stranded = governed && legacy
+			out.Sessions = append(out.Sessions, entry)
+		}
 	}
 	return out, nil
 }
@@ -207,7 +229,7 @@ func (a *AccountActions) SetAgyVerifier(v AgyLegacyVerifier) { a.agyVerifier = v
 //  2. Running legacy agy turns get the bound they get in a legacy switch to end.
 //  3. No box with the agy harness or agy mounts may still run.
 //  4. The verifier inspects every host and volume for this cutover. It verifies only when it names hosts, verifies every one,
-//     and covers every host registered now.
+//     and covers every host registered when its evidence is recorded.
 //
 // A step that waits leaves the cutover begun; running the activation again carries on from it.
 func (a *AccountActions) agyCutover(ctx context.Context) *contract.Error {
@@ -239,29 +261,18 @@ func (a *AccountActions) agyCutover(ctx context.Context) *contract.Error {
 	if err != nil {
 		return &contract.Error{Code: contract.ErrUnavailable, Message: fmt.Sprintf("verifying that legacy agy is retired failed: %v; nothing was activated", err)}
 	}
-	hosts, err := a.service.store.Hosts(ctx)
-	if err != nil {
-		return failure(err)
-	}
-	var missing []string
-	for _, host := range hosts {
-		if host.State != box.HostRemoved && !slices.ContainsFunc(evidence, func(e store.AgyHostEvidence) bool { return e.Host == host.Name }) {
-			missing = append(missing, string(host.Name))
-			evidence = append(evidence, store.AgyHostEvidence{Host: host.Name, Detail: "registered, but the verification did not cover it"})
-		}
-	}
-	verified, err := a.service.store.RecordAgyEvidence(ctx, cutover.ID, evidence, a.service.now())
+	recorded, verified, err := a.service.store.RecordAgyEvidence(ctx, cutover.ID, evidence, a.service.now())
 	if err != nil {
 		return failure(err)
 	}
 	if !verified {
 		var unverified []string
-		for _, host := range evidence {
+		for _, host := range recorded {
 			if !host.Verified {
 				unverified = append(unverified, fmt.Sprintf("%s (%s)", host.Host, host.Detail))
 			}
 		}
-		if len(evidence) == 0 {
+		if len(recorded) == 0 {
 			unverified = append(unverified, "no host was inventoried")
 		}
 		return &contract.Error{Code: contract.ErrConflict, Message: "legacy agy is not verified retired on: " + strings.Join(unverified, ", ") + "; nothing was activated"}
