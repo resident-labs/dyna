@@ -508,7 +508,7 @@ func TestTranscriptWorkflowInputsAreNotSentPosts(t *testing.T) {
 		t.Fatal(err)
 	}
 	first := contract.WorkflowVia{Run: "wf_review", Name: "review", Node: "first", Label: "Check", Item: "pr-1"}
-	if p := s.ownerInput(ctx, session, first, contract.PostRequest{Text: "first"}); p != nil {
+	if p := s.ownerInput(ctx, session, first, "", contract.PostRequest{Text: "first"}); p != nil {
 		t.Fatal(p)
 	}
 	channel, p := testChannel(t, s, ctx, caller)
@@ -517,7 +517,7 @@ func TestTranscriptWorkflowInputsAreNotSentPosts(t *testing.T) {
 	}
 	start := (<-channel).Body.(contract.TurnStart)
 	second := contract.WorkflowVia{Run: first.Run, Name: first.Name, Node: "second", Label: first.Label, Item: "pr-2"}
-	if p := s.ownerInput(ctx, session, second, contract.PostRequest{Text: "second"}); p != nil {
+	if p := s.ownerInput(ctx, session, second, "", contract.PostRequest{Text: "second"}); p != nil {
 		t.Fatal(p)
 	}
 	steer := (<-channel).Body.(contract.TurnSteer)
