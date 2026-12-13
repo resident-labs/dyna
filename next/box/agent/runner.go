@@ -53,6 +53,8 @@ type Runner struct {
 	Harness harness.Harness
 	Sink    turnSink
 	Setup   func(context.Context) error
+	// Context fetches workspace instructions from compute, never from a provider's cwd.
+	Context func(context.Context, contract.TurnID) ([]contract.ContextSection, error)
 	// Attach stores an input's files in the box before Pi reads the input. It fails only when its context ends.
 	Attach func(context.Context, contract.TurnInput) (contract.TurnInput, error)
 	// Steered hears an engine-checked interrupt only after Pi successfully queues the input.
@@ -420,7 +422,19 @@ func (r *Runner) start(ctx context.Context, start contract.TurnStart) error {
 			if err := transfer(); err != nil {
 				return err
 			}
-			if err := r.Harness.SetPromptSections(ctx, start.Sections); err != nil {
+			sections := start.Sections
+			if r.Context != nil {
+				preparing()
+				workspace, err := r.Context(attaching, start.Turn)
+				if attaching.Err() != nil {
+					return errStopped
+				}
+				if err != nil {
+					return err
+				}
+				sections = append(workspace, sections...)
+			}
+			if err := r.Harness.SetPromptSections(ctx, sections); err != nil {
 				return err
 			}
 			r.mu.Lock()

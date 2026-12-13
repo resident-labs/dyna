@@ -198,6 +198,9 @@ return await agent('read')`
 	if _, p := r.s.workflow2Meta(r.ctx, script); p == nil {
 		t.Fatal("an agy host enabled a workflow")
 	}
+	if err := r.st.AddAgyAccount(r.ctx, "test-account", "fixture", r.now()); err != nil {
+		t.Fatal(err)
+	}
 	activation := storetest.Activate(t, r.st, contract.ProviderAgy, "test-account")
 	if p := r.s.pigOnly("gem", "workflow workers"); p == nil {
 		t.Fatal("enabled an agy v1 worker")
@@ -291,6 +294,9 @@ func TestAgentDispatchClaimsAndResumesOnlyItsOwnLink(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.s.profiles = profiles
+	if err := r.st.AddAgyAccount(r.ctx, "fixture", "fixture", r.now()); err != nil {
+		t.Fatal(err)
+	}
 	activation := storetest.Activate(t, r.st, contract.ProviderAgy, "fixture")
 	r.agentWorkspace(r.child, "compute", "")
 	host := &fixtureRuntime{messages: make(chan contract.BoxMessage), disconnect: make(chan struct{})}
