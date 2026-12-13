@@ -11,7 +11,7 @@ for (const width of [1280, 390]) {
  const page = await context.newPage();
  const errors = [];
  page.on("pageerror", error => errors.push(String(error)));
- const at = "2026-11-13T09:00:00Z", usage = {};
+ const at = "2026-11-13T09:00:00Z", usage = { model: "", inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
  const items = Array.from({ length: 40 }, (_, i) => ({ id: `item-${39 - i}`, name: "review", from: { kind: "owner" }, text: `PR ${39 - i}`, state: "done", created: at }));
  const nodes = items.flatMap((item, i) => ["Review", "Fix"].map((phase, j) => ({ run: "wf-inbox", key: `${item.id}-${phase}`, seq: 2 * (39 - i) + j, kind: "agent", label: `${phase} ${item.text}`, phase, lane: item.id, item: item.id, state: "done", toolCalls: 3, usage, started: at, ended: at })));
  const asked = [];
@@ -25,9 +25,22 @@ for (const width of [1280, 390]) {
   }
   return route.fulfill({ contentType: "application/json", body: JSON.stringify(response) });
  });
- await page.goto("http://localhost:5173/test/run-graph.html");
+ await page.addInitScript(() => { window.EventSource = class extends EventTarget { constructor() { super(); window.events = this; } close() {} }; });
+ const update = node => page.evaluate(event => window.events.onmessage({ data: JSON.stringify(event) }), { type: "workflow.node", body: { node }, seq: 0, at, id: "", from: { kind: "engine" } });
+ await page.goto("http://localhost:5173/test/run-graph.html?live");
  const earlier = page.getByRole("button", { name: /^Show (earlier · 10 items|10 earlier)$/ });
  await earlier.waitFor();
+ // Focus starts on the newest item. A retry at the other end needs focus, even without a layout change.
+ const oldest = nodes.find(node => node.key === "item-10-Fix");
+ const card = page.locator(`[data-key="${oldest.key}"]`);
+ assert.ok((await card.boundingBox()).y < 0);
+ const retry = { ...oldest, state: "running", started: "2026-11-13T09:10:00Z", ended: undefined };
+ await update(retry);
+ await page.locator(".edges path.live").waitFor({ state: "attached" });
+ assert.ok((await card.boundingBox()).y > 0, "follow the running node");
+ await update({ ...retry, state: "failed", ended: "2026-11-13T09:11:00Z" });
+ await update({ ...retry, started: "2026-11-13T09:12:00Z", item: "item-0" });
+ await card.waitFor({ state: "detached" }); // Same key, now outside the shown items.
  // Fit: 30 lanes of cards in 800 px is block zoom, where every card is a block.
  await page.keyboard.press("0");
  assert.ok(await page.locator(".layer.far").count(), "fitted, the graph is at block zoom");

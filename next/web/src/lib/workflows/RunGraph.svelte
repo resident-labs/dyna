@@ -1,9 +1,10 @@
 <script lang="ts">
   import { onMount, tick, untrack } from "svelte";
+  import { SvelteMap } from "svelte/reactivity";
   import { APIError, call } from "../client.ts";
   import type { Workflow2Item, Workflow2Node, Workflow2Run } from "../contract.gen.ts";
   import type { RoomStore } from "../room.svelte.ts";
-  import { INBOX, ITEMS_SHOWN, NODE_H, NODE_W, fitView, focusView, layoutGraph, zoomAt } from "./graph-layout.ts";
+  import { INBOX, ITEMS_SHOWN, NODE_H, NODE_W, fitView, focusView, layoutGraph, zoomAt, type LayoutNode } from "./graph-layout.ts";
   import { tokenDetail, tokens } from "./workflow.ts";
   import { applyItem, applyNode, live, resultOf, runWords, span } from "./workflow.ts";
   import AgentDrawer from "./AgentDrawer.svelte";
@@ -23,7 +24,10 @@
   // drawer, which the address keeps (?node=), so Back closes it first.
   let { store, run: id, operate, terminal, onclose, clock = Date.now }: { store: RoomStore; run: string; operate: boolean; terminal: boolean; onclose: () => void; clock?: () => number } = $props();
 
-  let nodes = $state<Workflow2Node[]>([]);
+  // Cards, edges and the drawer follow individual rows. Only a change to placement needs a new layout snapshot.
+  let byKey = $state.raw(new SvelteMap<string, Workflow2Node>());
+  let nodes = $state.raw<LayoutNode[]>([]);
+  let focusRevision = $state(0);
   let items = $state<Workflow2Item[]>([]);
   let read = $state<Workflow2Run>();
   let loaded = $state(false), failed = $state(false);
@@ -41,14 +45,22 @@
       const status = await call("workflow.status", { run: id, items: shown });
       // A status read started before Apply or a newer stream event can finish after it.
       if (read && status.run.version < current) return;
-      nodes = status.nodes ?? []; items = status.items ?? []; read = status.run; failed = false;
+      nodes = status.nodes ?? [];
+      byKey = new SvelteMap(status.nodes?.map(node => [node.key, node]));
+      items = status.items ?? []; read = status.run; failed = false;
       store.noteRun(status.run);
     } catch { failed = true; }
     finally { loaded = true; reading = false; if (again) { again = false; void load(); } }
   }
+  function updateNode(node?: Workflow2Node) {
+    if (!node) { void load(); return; }
+    const change = applyNode(byKey, node);
+    if (change === "layout") nodes = [...byKey.values()];
+    else if (change === "focus") focusRevision++;
+  }
   onMount(() => {
     void load();
-    return store.watchGraph(id, { name: () => info?.name, node: node => { if (node) nodes = applyNode(nodes, node); else void load(); }, item: item => { items = applyItem(items, item); } });
+    return store.watchGraph(id, { name: () => info?.name, node: updateNode, item: item => { items = applyItem(items, item); } });
   });
   // A new version can end while its first status read is still in flight. Queue its final read separately.
   let missing = $derived(info && read && (info.version > read.version || (!live(info) && live(read)))
@@ -67,8 +79,8 @@
     return () => { clearInterval(timer); clearInterval(poll); };
   });
 
-  let layout = $derived(layoutGraph(nodes, info?.inbox ? { items, shown } : undefined));
-  let byKey = $derived(new Map(nodes.map(node => [node.key, node])));
+  let inbox = $derived(info?.inbox);
+  let layout = $derived(layoutGraph(nodes, inbox ? { items, shown } : undefined));
 
   // The view: scale, then offset in viewport pixels.
   let width = $state(0), height = $state(0);
@@ -80,13 +92,13 @@
   // view only when something to show has left it. Fit (0) shows it whole, and keeps it whole as it grows.
   const READABLE = 12 / 13;
   $effect(() => {
-    void layout;
     if (!width || !height || moved) return;
+    void layout; void focusRevision;
     untrack(() => {
       const whole = fitView(layout.bounds, { width, height });
       const state = (p: { key: string }) => byKey.get(p.key)?.state;
       const running = layout.nodes.filter(p => state(p) === "running"), failed = layout.nodes.filter(p => state(p) === "failed");
-      const newest = nodes.reduce<Workflow2Node | undefined>((a, b) => a && a.seq > b.seq ? a : b, undefined);
+      const newest = nodes.reduce<LayoutNode | undefined>((a, b) => a && a.seq > b.seq ? a : b, undefined);
       const focus = running.length ? running : failed.length ? failed : layout.nodes.filter(p => p.key === newest?.key);
       if (fitted || whole.scale >= READABLE || !focus.length) { view = whole; focused = false; return; }
       // Above the zoom controls' band (64 px), so none hides under them.
