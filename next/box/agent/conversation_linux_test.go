@@ -21,6 +21,7 @@ import (
 	"github.com/resident-labs/dyna/box/provider"
 	"github.com/resident-labs/dyna/box/sandboxmcp"
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/harness/agy"
 	"github.com/resident-labs/dyna/harness/agy/fakeagent"
 	"github.com/resident-labs/dyna/harness/pig/pigtest"
 )
@@ -137,6 +138,7 @@ func testConversation(t *testing.T, adapter contract.Harness) {
 	var worker conversationWorker
 	if adapter == contract.HarnessAgy {
 		t.Setenv(fakeagent.EnvVar, "1")
+		t.Setenv("FAKE_AGY_AUTH_FAIL", "1")
 		binary, err := os.Executable()
 		if err != nil {
 			t.Fatal(err)
@@ -255,7 +257,11 @@ func testConversation(t *testing.T, adapter contract.Harness) {
 			decode(&req)
 			mu.Lock()
 			want := map[contract.TurnID]int{"turn_first": 1, "turn_second": 2, "turn_third": 3}[req.Turn]
-			if !strings.Contains(string(transcript), req.Final) || len(delivered) != want || int(delivered[len(delivered)-1]) != want {
+			if req.Turn == "turn_setup" {
+				if len(delivered) != 0 || len(transcript) != 0 {
+					t.Error("setup refusal consumed input")
+				}
+			} else if want == 0 || !strings.Contains(string(transcript), req.Final) || len(delivered) != want || int(delivered[len(delivered)-1]) != want {
 				t.Error("turn ended before delivery and transcript were acknowledged")
 			}
 			mu.Unlock()
@@ -280,6 +286,22 @@ func testConversation(t *testing.T, adapter contract.Harness) {
 		t.Fatal(err)
 	}
 	go func() { done <- current.serve(first) }()
+	if adapter == contract.HarnessAgy {
+		// Even after login recovers, the failed attempt must report a setup
+		// refusal. The next turn can then connect and take the same input.
+		t.Setenv("FAKE_AGY_AUTH_FAIL", "")
+		messages <- contract.BoxMessage{Body: contract.TurnStart{Turn: "turn_setup", Conversation: &contract.ConversationStart{Generation: hello.Generation}, Model: hello.Model, Inputs: []contract.TurnInput{{Delivery: 1, Text: prompts[0]}}}}
+		select {
+		case got := <-outputs:
+			if got.Turn != "turn_setup" || got.Outcome != contract.TurnFailed || got.Cause != contract.CauseSetupFailed || got.Error != agy.ErrSignInRequired.Error() {
+				t.Fatalf("setup: %+v", got)
+			}
+		case err := <-done:
+			t.Fatalf("worker stopped on setup refusal: %v", err)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
 	for i, word := range []string{"first", "second", "third"} {
 		if i == 2 {
 			// The second turn's output has reached the engine. Let the worker

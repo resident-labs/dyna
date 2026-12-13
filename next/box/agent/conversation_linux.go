@@ -239,15 +239,16 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 		if resume != "" {
 			cfg.Resume, cfg.HandoffGen = resume, hello.Generation
 		}
-		session, err := agy.Open(ctx, cfg)
+		startup, cancel := context.WithTimeout(ctx, box.SessionStartupBudget)
+		session, err := startAgySession(startup, cfg, activity)
+		cancel()
 		if err == agy.ErrStateLost {
 			return nil, provider.ErrStateLost
 		}
 		if err != nil {
 			return nil, err
 		}
-		session.Activity, session.Finished = activity.set, activity.finish
-		sandbox.BindAgy(session)
+		sandbox.BindAgy(session.Harness)
 		c.native = session
 	}
 	runner.Harness = c.native
