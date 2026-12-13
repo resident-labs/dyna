@@ -226,16 +226,19 @@ func (h *Harness) endTurn(t *turn, err error) (contract.TurnEnded, error) {
 	// The mirror flushes after a tool. Only the closing assistant replies
 	// still here can be schema candidates; never parse the combined Final.
 	var closing []string
-	if h.cfg.CollectClosingTexts && !t.aborted && !t.stopped && err == nil && t.fail == nil {
+	if h.cfg.CollectClosingTexts && !t.aborted && !t.stopped && err == nil && (t.fail == nil || t.fail.cause == contract.CauseOutputLimit) {
 		var text string
-		for _, b := range t.blocks {
+		for i, b := range t.blocks {
 			switch b.kind {
 			case "text":
 				text = joinReply(text, b.text)
 			case "toolCall":
 				closing, text = nil, ""
 			}
-			if b.replyEnd && text != "" {
+			// A later block after a reply boundary proves the earlier reply
+			// finished. The final one needs a successful stop reason too:
+			// even max_tokens may have sent a trailing usage_update.
+			if b.replyEnd && text != "" && (i+1 < len(t.blocks) || t.fail == nil) {
 				closing = append(closing, text)
 				text = ""
 			}

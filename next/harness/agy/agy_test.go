@@ -521,7 +521,7 @@ func TestQuotaFailsTheTurnWithoutRetry(t *testing.T) {
 }
 
 func TestRefusalAndOutputLimit(t *testing.T) {
-	h, _, _ := open(t, nil, nil)
+	h, _, _ := open(t, nil, func(c *Config) { c.CollectClosingTexts = true })
 	res := start(t, h, "t1", input(1, "refusal"))
 	if res.Outcome != contract.TurnFailed || res.Cause != contract.CauseHarnessFailed {
 		t.Fatalf("refusal = %+v", res)
@@ -529,6 +529,14 @@ func TestRefusalAndOutputLimit(t *testing.T) {
 	res = start(t, h, "t2", input(2, "maxtokens"))
 	if res.Outcome != contract.TurnFailed || res.Cause != contract.CauseOutputLimit {
 		t.Fatalf("max_tokens = %+v", res)
+	}
+	res = start(t, h, "t3", input(3, "role-limit-after"))
+	if res.Cause != contract.CauseOutputLimit || !slices.Equal(res.ClosingTexts, []string{`{"answer":"ok"}`}) {
+		t.Fatalf("earlier reply lost or truncated text collected: %+v", res)
+	}
+	res = start(t, h, "t4", input(4, "role-limit-only"))
+	if res.Cause != contract.CauseOutputLimit || len(res.ClosingTexts) != 0 {
+		t.Fatalf("collected the truncated reply: %+v", res)
 	}
 }
 

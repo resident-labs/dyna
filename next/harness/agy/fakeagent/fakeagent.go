@@ -14,6 +14,7 @@
 //	role-result    submit a structured workflow result through MCP
 //	role-wait-result  correct a rejected submission, then wait for session/cancel
 //	role-closing, role-several, role-retry  structured workflow results in closing replies
+//	role-limit-after, role-limit-only  a truncated reply with or without an earlier answer
 //	hold           run until cancelled, or until another prompt steers it
 //	stubborn       run forever and ignore session/cancel
 //	quota          an upstream 429 as the chat text, then end_turn
@@ -504,12 +505,22 @@ func (a *agent) prompt(id json.RawMessage, text string, steered, held chan strin
 		a.end(id, "end_turn")
 		return
 	}
+	if strings.Contains(text, "role-limit-") {
+		a.text(`{"answer":"ok"}`)
+		a.update(map[string]any{"sessionUpdate": "usage_update"})
+		if strings.Contains(text, "role-limit-after") {
+			a.text(`{"answer":`)
+		}
+		a.end(id, "max_tokens")
+		return
+	}
 	if strings.Contains(text, "role-retry") {
 		a.text(`{"answer":"wrong"}`)
 		a.end(id, "end_turn")
 		return
 	}
-	if strings.Contains(text, "Your result was not accepted:") && strings.Contains(text, "Call dyna.structured_output") {
+	if strings.Contains(text, "Your result was not accepted:") &&
+		(strings.Contains(text, "Call dyna.structured_output") || strings.Contains(text, "return its path with dyna.structured_output")) {
 		a.text(`{"answer":"ok"}`)
 		a.end(id, "end_turn")
 		return

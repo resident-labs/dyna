@@ -29,6 +29,8 @@ func TestACPAgentGrantsAndNativeSessions(t *testing.T) {
 		{name: "closing", schemaPrompt: "role-closing"},
 		{name: "multiple", schemaPrompt: "role-several"},
 		{name: "retry", schemaPrompt: "role-retry"},
+		{name: "limit-after", schemaPrompt: "role-limit-after"},
+		{name: "limit-only", schemaPrompt: "role-limit-only"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			hello := workerHello()
@@ -175,9 +177,10 @@ func TestACPAgentGrantsAndNativeSessions(t *testing.T) {
 			defer mu.Unlock()
 			if tc.schemaPrompt != "" {
 				// The CLI reports 100 input and 50 cached read tokens per settled
-				// prompt. Only the rejected closing text warrants another prompt.
+				// prompt. A truncated tail warrants a retry only without an earlier
+				// complete result, even if the tail itself parses as valid JSON.
 				wantTokens := int64(150)
-				if tc.name == "retry" {
+				if tc.name == "retry" || tc.name == "limit-only" {
 					wantTokens *= 2
 				}
 				if string(result.Result) != `{"answer":"ok"}` || len(calls) != 0 || result.Usage.InputTokens != wantTokens {
