@@ -539,6 +539,12 @@ func (h *Harness) NewConversation(ctx context.Context) error {
 
 func (h *Harness) Abort(ctx context.Context) error { return h.session.Abort(ctx) }
 
+// Summarize is PiG's tool-free summary of the whole conversation, the newest turn included, in one request that changes nothing in the
+// session. It stops only when ctx ends: it is not a run, so Abort does not reach it.
+func (h *Harness) Summarize(ctx context.Context, instructions string) (string, error) {
+	return h.session.Summarize(ctx, instructions)
+}
+
 func (h *Harness) SessionFile() string {
 	h.mu.Lock()
 	defer h.mu.Unlock()

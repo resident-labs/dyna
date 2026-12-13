@@ -485,17 +485,23 @@ func TestHandoffAskIsBoundedAndANewConversationStopsIt(t *testing.T) {
 	}
 }
 
-// Real PiG, until it has a tool-free summary that leaves the conversation alone: no summary, no model request, no change to the file.
-func TestRealPiWithoutASummaryGivesNone(t *testing.T) {
-	b := newPiBox(t, "a reply")
+// Real PiG: the summary covers the whole conversation, the newest turn included, in one request that declares no tools and leaves the
+// session file as it was.
+func TestRealPiSummarizesTheWholeConversationWithoutTools(t *testing.T) {
+	b := newPiBox(t, "FIRST_REPLY", "NEWEST_REPLY", "goal, results and the next step")
 	native, w := b.open(hello(""))
 	sink := &sinkFake{acked: map[contract.DeliverySeq]bool{}, done: make(chan contract.TurnEnded, 1), answered: make(chan struct{}, 1)}
 	runner := &Runner{Harness: w, Sink: sink}
-	if err := runner.Handle(t.Context(), boundStart("t1", "g1", "", contract.TurnInput{Delivery: 1, Text: "do the work"})); err != nil {
-		t.Fatal(err)
+	for i, text := range []string{"FIRST_TASK", "NEWEST_TASK"} {
+		if err := runner.Handle(t.Context(), boundStart(contract.TurnID(text), "g1", "", contract.TurnInput{Delivery: contract.DeliverySeq(i + 1), Text: text})); err != nil {
+			t.Fatal(err)
+		}
+		<-sink.done
+		runner.turns.Wait()
 	}
-	<-sink.done
-	runner.turns.Wait()
+	if len(b.model.Requests()[0].Tools) == 0 {
+		t.Fatal("the turn declared no tools, so the summary's lack of them proves nothing")
+	}
 	before, err := os.ReadFile(native.SessionFile())
 	if err != nil {
 		t.Fatal(err)
@@ -508,7 +514,12 @@ func TestRealPiWithoutASummaryGivesNone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sink.handoffs[0].Summary != "" || len(b.model.Requests()) != 1 || string(after) != string(before) {
-		t.Fatalf("answer %+v, requests %d, file grew %d bytes", sink.handoffs, len(b.model.Requests()), len(after)-len(before))
+	requests := b.model.Requests()
+	if sink.handoffs[0].Summary != "goal, results and the next step" || len(requests) != 3 || string(after) != string(before) {
+		t.Fatalf("answer %+v, requests %d, file grew %d bytes", sink.handoffs, len(requests), len(after)-len(before))
+	}
+	summary := b.sent(2)
+	if len(requests[2].Tools) != 0 || !strings.Contains(summary, "FIRST_TASK") || !strings.Contains(summary, "NEWEST_TASK") || !strings.Contains(summary, "NEWEST_REPLY") {
+		t.Fatalf("tools %d, request:\n%s", len(requests[2].Tools), summary)
 	}
 }
