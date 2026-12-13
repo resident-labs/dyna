@@ -279,7 +279,12 @@ func TestRecordAgyEvidence(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, problem: "hosts changed during the verification"},
-		{name: "removed since the begin", change: func(t *testing.T, s *Store) { removeHost(t, s, "two") }, problem: "registration 2 of host two ended"},
+		// No engine path closes a registration while the cutover is unverified; the recheck holds even so.
+		{name: "moved since the begin", change: func(t *testing.T, s *Store) {
+			if _, err := s.writer.Exec("UPDATE hosts SET ssh='ssh://elsewhere' WHERE name='two'"); err != nil {
+				t.Fatal(err)
+			}
+		}, problem: "registration 2 of host two ended"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			ctx := t.Context()

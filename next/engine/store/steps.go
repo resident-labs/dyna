@@ -26,7 +26,7 @@ var steps = map[int][]string{
 		`CREATE TRIGGER IF NOT EXISTS host_registration_remove AFTER DELETE ON hosts BEGIN UPDATE host_registrations SET closed_at=max(1,CAST(unixepoch('subsec')*1000 AS INTEGER)) WHERE host=old.name AND closed_at=0; END`,
 		`CREATE TRIGGER IF NOT EXISTS host_registration_move AFTER UPDATE OF ssh ON hosts WHEN old.ssh!='' AND new.ssh!=old.ssh BEGIN UPDATE host_registrations SET closed_at=max(1,CAST(unixepoch('subsec')*1000 AS INTEGER)) WHERE host=old.name AND closed_at=0; INSERT INTO host_registrations(host,ssh,origin) VALUES(new.name,new.ssh,'live'); END`,
 		`CREATE TRIGGER IF NOT EXISTS host_registration_provisioned AFTER UPDATE OF ssh ON hosts WHEN old.ssh='' AND new.ssh!='' BEGIN UPDATE host_registrations SET ssh=new.ssh WHERE host=new.name AND closed_at=0; END`,
-		`INSERT INTO host_registrations(host,ssh,origin) SELECT name,ssh,'seeded' FROM hosts ORDER BY name`,
+		`INSERT INTO host_registrations(host,ssh,origin) SELECT name,ssh,'seeded' FROM hosts h WHERE NOT EXISTS (SELECT 1 FROM host_registrations r WHERE r.host=h.name AND r.closed_at=0) ORDER BY name`,
 		`INSERT OR IGNORE INTO meta(key,value) VALUES('host_ledger','partial')`,
 	},
 	// Attempted native workers, retained until the host confirms their retirement.
