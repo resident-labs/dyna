@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -112,7 +113,21 @@ func (h *Host) InspectAgy(ctx context.Context, destination, cutover string) ([]b
 	if err != nil {
 		return nil, err
 	}
-	return h.inspectAgy(ctx, ssh, cutover)
+	// The master can disappear independently of this driver. A replacement
+	// at its usual path must not answer for the connection we inspected.
+	socket, err := h.pinMaster(ssh)
+	if err != nil {
+		return nil, err
+	}
+	defer os.Remove(socket)
+	observed, err := h.inspectAgy(ctx, ssh, cutover)
+	if err != nil {
+		return nil, err
+	}
+	if !h.sameMaster(socket) {
+		return nil, errUnproven
+	}
+	return observed, nil
 }
 
 func (h *Host) inspectAgy(ctx context.Context, ssh []string, cutover string) ([]box.RetainedNamespace, error) {
