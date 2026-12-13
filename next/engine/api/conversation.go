@@ -53,14 +53,16 @@ var conversationComputePaths = []string{"/v1/tool.call", "/v1/tool.step_aside", 
 
 // Conversation serves one runtime conversation's stream, opened by the engine host, with messages as the only box channel it
 // reads. It serves only what that conversation needs; every request is checked against the binding first, and every other route
-// is not found. The engine opens one for each stream it serves.
-func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage) http.Handler {
+// is not found. The engine opens one for each stream it serves. lost runs when the channel's reader goes, by a disconnect, a
+// reset or a failed write, with messages still open: what it read last may not have arrived, so the engine ends the link and
+// starts the next one from its committed turn state.
+func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, lost func()) http.Handler {
 	mux := http.NewServeMux()
 	if c.Agent != "" {
 		mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { writeError(w, forbidden()) })
 		return mux
 	}
-	if c.Session == "" || c.Room == "" || c.Workspace == "" || c.Activation.Provider == "" || c.Activation.Account == "" || c.Activation.Generation <= 0 || c.Generation == "" || c.Generation == "." || c.Generation == ".." || strings.ContainsAny(c.Generation, `/\`) || a.conversations == nil {
+	if c.Session == "" || c.Room == "" || c.Workspace == "" || c.Activation.Provider == "" || c.Activation.Account == "" || c.Activation.Generation <= 0 || c.Generation == "" || c.Generation == "." || c.Generation == ".." || strings.ContainsAny(c.Generation, `/\`) || a.conversations == nil || lost == nil {
 		mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 			writeError(w, &contract.Error{Code: contract.ErrUnavailable, Message: "this conversation's binding is incomplete"})
 		})
@@ -97,7 +99,9 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage) 
 			return
 		}
 		defer reading.Store(false)
-		streamBoxMessages(w, r, messages)
+		if streamBoxMessages(w, r, messages) != nil {
+			lost()
+		}
 	})
 	conversationCall(mux, contract.MethodTurnOutput, check, func(req contract.TurnOutputRequest) (Pin, *contract.Error) {
 		return Pin{Output: req.Turn}, namesTurn(req.Turn)
