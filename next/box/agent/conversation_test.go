@@ -1,0 +1,251 @@
+package agent
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/harness"
+	"github.com/resident-labs/dyna/harness/fakeharness"
+)
+
+// ledgerPi is Pi as the runner sees it, with a ledger per conversation: a new conversation starts with an empty one. Compact holds until
+// Abort when hold is set.
+type ledgerPi struct {
+	mu            sync.Mutex
+	texts         []string
+	ledger        map[contract.DeliverySeq]bool
+	conversations int
+	release       chan struct{} // Start waits for it, if set
+	hold          bool
+	aborted       chan struct{}
+	abort         sync.Once
+}
+
+func (p *ledgerPi) Start(_ context.Context, id contract.TurnID, inputs []contract.TurnInput, accepted func()) (contract.TurnEnded, error) {
+	p.mu.Lock()
+	for _, input := range inputs {
+		p.texts = append(p.texts, input.Text)
+		p.ledger[input.Delivery] = true
+	}
+	release := p.release
+	p.mu.Unlock()
+	accepted()
+	if release != nil {
+		<-release
+	}
+	return contract.TurnEnded{Turn: id, Outcome: "completed"}, nil
+}
+func (p *ledgerPi) Delivered(_ context.Context, id contract.DeliverySeq) (bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.ledger[id], nil
+}
+func (p *ledgerPi) NewConversation(context.Context) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.conversations++
+	p.ledger = map[contract.DeliverySeq]bool{}
+	return nil
+}
+func (p *ledgerPi) Compact(ctx context.Context, _ int64) (harness.Compaction, error) {
+	if !p.hold {
+		return harness.Compaction{}, nil
+	}
+	select {
+	case <-p.aborted:
+		return harness.Compaction{}, context.Canceled
+	case <-ctx.Done():
+		return harness.Compaction{}, ctx.Err()
+	}
+}
+func (p *ledgerPi) Abort(context.Context) error {
+	if p.aborted != nil {
+		p.abort.Do(func() { close(p.aborted) })
+	}
+	return nil
+}
+func (p *ledgerPi) TransferModel(context.Context, contract.TurnID, contract.ModelChoice, int, string) (harness.ModelTransfer, error) {
+	return harness.ModelTransfer{Path: "switched"}, nil
+}
+func (p *ledgerPi) Continue(context.Context, contract.TurnID, func()) (contract.TurnEnded, error) {
+	panic("unexpected continuation")
+}
+func (p *ledgerPi) Recover(id contract.TurnID, _ []contract.TurnInput) (contract.TurnEnded, bool, error) {
+	return contract.TurnEnded{Turn: id, Outcome: "completed"}, true, nil
+}
+func (p *ledgerPi) SetPromptSections(context.Context, []contract.ContextSection) error { return nil }
+func (p *ledgerPi) Steer(context.Context, contract.TurnInput) error                    { return nil }
+func (p *ledgerPi) FollowUp(context.Context, contract.TurnInput) error                 { return nil }
+func (p *ledgerPi) ClearQueue(context.Context) error                                   { return nil }
+func (p *ledgerPi) Close() error                                                       { return nil }
+func (p *ledgerPi) Done() <-chan struct{}                                              { return nil }
+
+// boundRunner is a runner over Pi's wrapper whose record starts as rec, saved where a restart would read it.
+func boundRunner(t *testing.T, pi *ledgerPi, rec handoffRecord) (*Runner, *handoffStart, *sinkFake) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "state", "handoff-gen")
+	if rec.Gen != "" {
+		if err := rec.save(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := &handoffStart{boxHarness: pi, file: func() string { return "/sessions/current.jsonl" }, sessions: t.TempDir(), path: path, rec: rec}
+	sink := &sinkFake{acked: map[contract.DeliverySeq]bool{}, done: make(chan contract.TurnEnded, 1)}
+	return &Runner{Harness: w, Sink: sink}, w, sink
+}
+
+func boundStart(turn contract.TurnID, gen, recovery string, inputs ...contract.TurnInput) contract.BoxMessage {
+	return contract.BoxMessage{Body: contract.TurnStart{Turn: turn, Inputs: inputs, Conversation: &contract.ConversationStart{Generation: gen, Recovery: recovery}}}
+}
+
+// An input the conversation being left took, but the box never reported done, is not done in the new one: the new conversation is
+// opened before the ledger is read, and the input reaches it with the recovery ahead of it.
+func TestRunnerBindsTheConversationBeforeReadingTheLedger(t *testing.T) {
+	pi := &ledgerPi{ledger: map[contract.DeliverySeq]bool{5: true}}
+	runner, w, sink := boundRunner(t, pi, handoffRecord{Gen: "g1", Bound: true, Status: handoffAccepted})
+	if err := runner.Handle(t.Context(), boundStart("t", "g2", "RECOVERY", contract.TurnInput{Delivery: 5, Text: "the input"})); err != nil {
+		t.Fatal(err)
+	}
+	<-sink.done
+	runner.turns.Wait()
+	if pi.conversations != 1 || len(pi.texts) != 1 || !strings.HasPrefix(pi.texts[0], "RECOVERY") || !strings.HasSuffix(pi.texts[0], "the input") {
+		t.Fatalf("conversations %d, prompts %q", pi.conversations, pi.texts)
+	}
+	if want := (handoffRecord{Gen: "g2", Bound: true, Status: handoffAccepted}); w.rec != want || onDisk(t, w.path) != want {
+		t.Fatalf("memory %+v, disk %+v", w.rec, onDisk(t, w.path))
+	}
+	// The same generation again reads the ledger as before, and carries nothing.
+	if err := runner.Handle(t.Context(), boundStart("t2", "g2", "RECOVERY", contract.TurnInput{Delivery: 6, Text: "next"})); err != nil {
+		t.Fatal(err)
+	}
+	<-sink.done
+	runner.turns.Wait()
+	if pi.conversations != 1 || pi.texts[1] != "next" || !sink.acked[5] || !sink.acked[6] {
+		t.Fatalf("conversations %d, prompts %q, acked %v", pi.conversations, pi.texts, sink.acked)
+	}
+}
+
+// A replay of the running turn in another generation is refused, and the conversation stays.
+func TestRunnerRefusesToMoveARunningTurn(t *testing.T) {
+	release := make(chan struct{})
+	pi := &ledgerPi{ledger: map[contract.DeliverySeq]bool{}, release: release}
+	runner, w, sink := boundRunner(t, pi, handoffRecord{})
+	if err := runner.Handle(t.Context(), boundStart("t", "g1", "", contract.TurnInput{Delivery: 1, Text: "first"})); err != nil {
+		t.Fatal(err)
+	}
+	if err := runner.Handle(t.Context(), boundStart("t", "g2", "", contract.TurnInput{Delivery: 1, Text: "first"})); err == nil {
+		t.Fatal("the running turn moved to another conversation")
+	}
+	// The same generation replayed is the turn that runs.
+	if err := runner.Handle(t.Context(), boundStart("t", "g1", "", contract.TurnInput{Delivery: 1, Text: "first"})); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	<-sink.done
+	runner.turns.Wait()
+	if w.Generation() != "g1" || pi.conversations != 1 || len(pi.texts) != 1 {
+		t.Fatalf("generation %q, conversations %d, prompts %q", w.Generation(), pi.conversations, pi.texts)
+	}
+}
+
+// A harness that cannot open a bound conversation does not take a bound turn into the one it has.
+func TestRunnerWithoutConversationsRefusesABinding(t *testing.T) {
+	sink := &sinkFake{acked: map[contract.DeliverySeq]bool{}, done: make(chan contract.TurnEnded, 1)}
+	runner := &Runner{Harness: &fakeharness.Harness{}, Sink: sink}
+	if err := runner.Handle(t.Context(), boundStart("t", "g1", "", contract.TurnInput{Delivery: 1})); err == nil {
+		t.Fatal("a bound turn ran in a harness that cannot bind")
+	}
+}
+
+// A compaction of the conversation being left stops before the new one opens.
+func TestRunnerStopsACompactionOfTheConversationItLeaves(t *testing.T) {
+	pi := &ledgerPi{ledger: map[contract.DeliverySeq]bool{}, hold: true, aborted: make(chan struct{})}
+	runner, w, sink := boundRunner(t, pi, handoffRecord{Gen: "g1", Bound: true, Status: handoffAccepted})
+	if err := runner.Handle(t.Context(), contract.BoxMessage{Body: contract.Compact{Turn: "quiet", OverTokens: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		runner.mu.Lock()
+		compacting := runner.compacting != nil
+		runner.mu.Unlock()
+		if compacting {
+			break
+		}
+	}
+	if err := runner.Handle(t.Context(), boundStart("t", "g2", "", contract.TurnInput{Delivery: 1, Text: "after"})); err != nil {
+		t.Fatal(err)
+	}
+	<-sink.done
+	runner.turns.Wait()
+	sink.mu.Lock()
+	answered := len(sink.compacted) == 1 && sink.compacted[0].Error != ""
+	sink.mu.Unlock()
+	if !answered || w.Generation() != "g2" || pi.conversations != 1 {
+		t.Fatalf("compaction answers %+v, generation %q, conversations %d", sink.compacted, w.Generation(), pi.conversations)
+	}
+}
+
+// Real PiG: each generation is a fresh session file that starts from its own recovery, once; nothing an earlier generation's
+// conversation holds reaches the model, a switch back to an earlier model gets a generation of its own, and a restart inside a bound
+// generation reads no session file.
+func TestRealPiStartsEachBoundGenerationFresh(t *testing.T) {
+	b := newPiBox(t, "reply one", "reply two", "reply three", "reply four")
+	native, w := b.open(hello(""))
+	sink := &sinkFake{acked: map[contract.DeliverySeq]bool{}, done: make(chan contract.TurnEnded, 1)}
+	run := func(runner *Runner, turn contract.TurnID, gen, recovery string, delivery contract.DeliverySeq, text string) {
+		t.Helper()
+		if err := runner.Handle(t.Context(), boundStart(turn, gen, recovery, contract.TurnInput{Delivery: delivery, Text: text})); err != nil {
+			t.Fatal(err)
+		}
+		if ended := <-sink.done; ended.Error != "" {
+			t.Fatal(ended.Error)
+		}
+		runner.turns.Wait()
+	}
+	runner := &Runner{Harness: w, Sink: sink}
+	run(runner, "t1", "a1", "RECOVERY_A1", 1, "PRIVATE_A1")
+	run(runner, "t2", "a1", "RECOVERY_A1", 2, "second in a1")
+	first := native.SessionFile()
+	run(runner, "t3", "b1", "RECOVERY_B1", 3, "first in b1")
+	if native.SessionFile() == first {
+		t.Fatal("the new generation wrote the earlier session file")
+	}
+	for i, want := range []struct{ has, lacks []string }{
+		{[]string{"RECOVERY_A1", "PRIVATE_A1"}, nil},
+		{[]string{"PRIVATE_A1", "second in a1"}, nil},
+		{[]string{"RECOVERY_B1", "first in b1"}, []string{"PRIVATE_A1", "RECOVERY_A1", "second in a1"}},
+	} {
+		sent := b.sent(i)
+		for _, text := range want.has {
+			if strings.Count(sent, text) != 1 {
+				t.Errorf("request %d has %q %d times:\n%s", i, text, strings.Count(sent, text), sent)
+			}
+		}
+		for _, text := range want.lacks {
+			if strings.Contains(sent, text) {
+				t.Errorf("request %d carries %q from another generation", i, text)
+			}
+		}
+	}
+	// A restart while the next generation's recovery is owed: Pi opens a new file, and the text comes with the turn, not from a file.
+	if err := w.Bind(t.Context(), contract.ConversationStart{Generation: "a2", Recovery: "RECOVERY_A2"}); err != nil {
+		t.Fatal(err)
+	}
+	native.Close()
+	reopened, w2 := b.open(hello(""))
+	if w2.rec != (handoffRecord{Gen: "a2", Bound: true, Status: handoffPending}) || w2.history != "" {
+		t.Fatalf("record %+v, history %q", w2.rec, w2.history)
+	}
+	run(&Runner{Harness: w2, Sink: sink}, "t4", "a2", "RECOVERY_A2", 4, "back on a")
+	if reopened.SessionFile() == first || strings.Contains(b.sent(3), "PRIVATE_A1") || strings.Count(b.sent(3), "RECOVERY_A2") != 1 {
+		t.Fatalf("after the restart, file %s:\n%s", reopened.SessionFile(), b.sent(3))
+	}
+	if entries, err := os.ReadDir(b.sessions); err != nil || len(entries) != 3 {
+		t.Fatalf("session files %v: %v", entries, err)
+	}
+}

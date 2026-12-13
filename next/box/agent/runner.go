@@ -27,6 +27,15 @@ type turnSink interface {
 	Compacted(context.Context, contract.BoxCompactedRequest) error
 }
 
+// conversations is a harness that opens the native conversation the engine binds a turn to (contract.ConversationStart).
+type conversations interface {
+	// Generation is the engine generation of the conversation the harness has now, "" before any.
+	Generation() string
+	// Bind makes the generation's conversation the one the next prompt goes to, recorded before anything relies on it. A new generation
+	// is a fresh conversation that starts from the binding's recovery and summary; the same one again changes nothing.
+	Bind(context.Context, contract.ConversationStart) error
+}
+
 // Runner forwards inputs to Pi without maintaining a second input queue.
 type Runner struct {
 	Harness harness.Harness
@@ -173,6 +182,25 @@ func (r *Runner) start(ctx context.Context, start contract.TurnStart) error {
 			return errTurnSettling
 		}
 		return fmt.Errorf("turn already active")
+	}
+	// The conversation is settled before the ledger is read: an input an earlier conversation took is no input this one has read.
+	if binding := start.Conversation; binding != nil {
+		bound, ok := r.Harness.(conversations)
+		if !ok {
+			return errors.New("this harness cannot open the conversation the engine binds")
+		}
+		if binding.Generation != bound.Generation() {
+			if active != "" {
+				return errors.New("a running turn cannot move to another conversation")
+			}
+			// A compaction of the conversation being left has no use, and a new one cannot open while it runs.
+			if err := r.stopCompaction(ctx); err != nil {
+				return err
+			}
+		}
+		if err := bound.Bind(ctx, *binding); err != nil {
+			return err
+		}
 	}
 	var pending []contract.TurnInput
 	for _, input := range start.Inputs {
@@ -355,6 +383,25 @@ func (r *Runner) start(ctx context.Context, start contract.TurnStart) error {
 	case <-ready:
 		return nil
 	case <-transferring:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// stopCompaction aborts a compaction that is running and waits for it to end.
+func (r *Runner) stopCompaction(ctx context.Context) error {
+	r.mu.Lock()
+	compacting := r.compacting
+	r.mu.Unlock()
+	if compacting == nil {
+		return nil
+	}
+	if err := r.Harness.Abort(ctx); err != nil {
+		return err
+	}
+	select {
+	case <-compacting:
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()

@@ -67,13 +67,21 @@ const (
 )
 
 type handoffRecord struct {
-	Gen     string               `json:"gen"`
+	Gen string `json:"gen"`
+	// Bound says Gen is the engine's binding of a turn's conversation (contract.ConversationStart), not a hello's handoff: what it carries
+	// comes with every turn of the generation, and nothing is read from the session files.
+	Bound   bool                 `json:"bound,omitempty"`
 	Status  string               `json:"status,omitempty"`
 	Carrier contract.DeliverySeq `json:"carrier,omitempty"` // the input whose prompt carried the history (sending)
 	File    string               `json:"file,omitempty"`    // the Pi session file it was sent on (sending)
 }
 
 func (r handoffRecord) owed() bool { return r.Status == handoffPending || r.Status == handoffSending }
+
+// to is the record of the same generation in another status, with no carrier.
+func (r handoffRecord) to(status string) handoffRecord {
+	return handoffRecord{Gen: r.Gen, Bound: r.Bound, Status: status}
+}
 
 // save replaces the record with an atomic rename, creating its folder.
 func (r handoffRecord) save(path string) error {
@@ -123,7 +131,7 @@ func planOpen(rec handoffRecord, sessions string, fresh bool) (piOpen, handoffRe
 	case handoffSending:
 		if fresh {
 			// The owner cleared the session since: the handoff is dropped with the rest.
-			return piOpen{New: true}, handoffRecord{Gen: rec.Gen, Status: handoffCleared}, nil
+			return piOpen{New: true}, rec.to(handoffCleared), nil
 		}
 		if rec.File != "" && !slices.Contains(cleared, rec.File) {
 			path := filepath.Join(sessions, rec.File)
@@ -133,7 +141,7 @@ func planOpen(rec handoffRecord, sessions string, fresh bool) (piOpen, handoffRe
 				return piOpen{}, rec, err
 			}
 		}
-		return piOpen{New: true}, handoffRecord{Gen: rec.Gen, Status: handoffPending}, nil
+		return piOpen{New: true}, rec.to(handoffPending), nil
 	}
 	if fresh {
 		return piOpen{New: true}, rec, nil
@@ -200,22 +208,53 @@ func (h *handoffStart) observe(ctx context.Context) error {
 	if err != nil || !took {
 		return err
 	}
-	return h.move(handoffRecord{Gen: h.rec.Gen, Status: handoffAccepted})
+	return h.move(h.rec.to(handoffAccepted))
 }
 
-// attach is for a restart: what the ledger already shows, and the history while it is owed.
+// attach is for a restart: what the ledger already shows, and the history of a hello's handoff while it is owed. A bound generation's
+// text comes with its next turn (Bind).
 func (h *handoffStart) attach(ctx context.Context) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if err := h.observe(ctx); err != nil {
 		return err
 	}
-	if !h.rec.owed() {
+	if !h.rec.owed() || h.rec.Bound {
 		return nil
 	}
 	var err error
 	h.history, err = handoffHistory(h.sessions)
 	return err
+}
+
+func (h *handoffStart) Generation() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.rec.Gen
+}
+
+// Bind opens the conversation the engine binds a turn to. A new generation is recorded as pending before Pi starts a new session file,
+// so a restart in between opens a new one too (planOpen) and never takes the earlier file's ledger for this conversation's. Its
+// recovery and summary ride on the next prompt as a handoff's history does. The same generation again only takes the text the engine
+// sent with it: the box keeps the record, not the text.
+func (h *handoffStart) Bind(ctx context.Context, binding contract.ConversationStart) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if err := h.observe(ctx); err != nil {
+		return err
+	}
+	if binding.Generation != h.rec.Gen {
+		if err := h.move(handoffRecord{Gen: binding.Generation, Bound: true, Status: handoffPending}); err != nil {
+			return err
+		}
+		if err := h.boxHarness.NewConversation(ctx); err != nil {
+			return err
+		}
+	}
+	if h.rec.owed() {
+		h.history = handoff.Carried(binding)
+	}
+	return nil
 }
 
 func (h *handoffStart) Start(ctx context.Context, turn contract.TurnID, inputs []contract.TurnInput, accepted func()) (contract.TurnEnded, error) {
@@ -225,7 +264,9 @@ func (h *handoffStart) Start(ctx context.Context, turn contract.TurnID, inputs [
 		return contract.TurnEnded{}, err
 	}
 	if h.rec.owed() && len(inputs) > 0 {
-		if err := h.move(handoffRecord{Gen: h.rec.Gen, Status: handoffSending, Carrier: inputs[0].Delivery, File: filepath.Base(h.file())}); err != nil {
+		next := h.rec.to(handoffSending)
+		next.Carrier, next.File = inputs[0].Delivery, filepath.Base(h.file())
+		if err := h.move(next); err != nil {
 			h.mu.Unlock()
 			return contract.TurnEnded{}, err
 		}
@@ -254,5 +295,5 @@ func (h *handoffStart) NewConversation(ctx context.Context) error {
 	if h.rec.Gen == "" {
 		return nil
 	}
-	return h.move(handoffRecord{Gen: h.rec.Gen, Status: handoffCleared})
+	return h.move(h.rec.to(handoffCleared))
 }

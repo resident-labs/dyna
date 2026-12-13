@@ -93,6 +93,11 @@ func Prompt(context, userText string) string {
 	return context + "\n\nUser message:\n" + userText
 }
 
+// Carried is what a fresh conversation the engine bound starts from: the recovery notice, then the summary of the conversation before it.
+func Carried(binding contract.ConversationStart) string {
+	return strings.Join(slices.DeleteFunc([]string{binding.Recovery, binding.Summary}, func(part string) bool { return part == "" }), "\n\n")
+}
+
 // historical is T3's historicalMessage: the user's text, the assistant's text and a tool call with its result. Thinking is not
 // copied (portable-handoffs.md: "reasoning traces, raw tool-call state, and attachments are not copied").
 func historical(file string, item pig.TranscriptItem) (message, bool) {
