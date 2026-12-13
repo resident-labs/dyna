@@ -21,7 +21,7 @@ const agyChecks = `check_mounts() {
  done <<< "$mounts"
 }
 check_volume() {
- local name=$1 meta dir
+ local name=$1 meta dir detail=${2:-0}
  meta=$(podman volume inspect --format '{{.Driver}} {{len .Options}} {{.Mountpoint}}' "$name" </dev/null) || exit 33
  dir=$volume_root/$name/_data
  [[ $meta == "local 0 $dir" && ! -L $volume_root/$name ]] || exit 33
@@ -29,9 +29,15 @@ check_volume() {
  # symlink, and distinguish ENOENT from a failed lookup. Read no files.
  podman unshare perl -MFcntl=:DEFAULT -MErrno=ENOENT -e '
   sysopen(my $root, $ARGV[0], O_RDONLY | O_DIRECTORY | O_NOFOLLOW) or exit 33;
+  if ($ARGV[1]) { my @s = stat($root) or exit 33; print "$s[0]:$s[1]"; }
   sysopen(my $state, "/proc/self/fd/".fileno($root)."/state", O_RDONLY | O_DIRECTORY | O_NOFOLLOW) or exit($! == ENOENT ? 0 : 33);
-  exit 35 if lstat("/proc/self/fd/".fileno($state)."/agy");
-  exit($! == ENOENT ? 0 : 33);' -- "$dir" </dev/null || exit $?
+  if (my @s = lstat("/proc/self/fd/".fileno($state)."/agy")) {
+   exit 35 unless $ARGV[1];
+   exit 33 unless -d _;
+   print ":$s[0]:$s[1]:$s[10]";
+   exit 0;
+  }
+  exit($! == ENOENT ? 0 : 33);' -- "$dir" "$detail" </dev/null || exit $?
 }
 `
 

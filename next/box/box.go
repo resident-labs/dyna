@@ -65,6 +65,15 @@ type Host struct {
 	// Services are the services placed here, which admission counts first (5.5, 5.18).
 	Services []ServiceHold
 }
+
+// RetainedNamespace identifies an inert box generation, including its pod,
+// containers and volumes. Digest covers ownership metadata, never contents.
+type RetainedNamespace struct {
+	Box    contract.BoxID
+	Epoch  uint64
+	Digest string
+}
+
 type Box struct {
 	ID      contract.BoxID
 	Session contract.SessionID
