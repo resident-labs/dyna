@@ -2,10 +2,14 @@ package podman
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"testing"
+
+	"github.com/resident-labs/dyna/box"
 )
 
 func TestAgyInventoryIsReadOnlyAndFailsClosed(t *testing.T) {
@@ -83,5 +87,34 @@ esac`, 0700)
 				}
 			}
 		})
+	}
+}
+
+func TestAgyQuarantineFollowsTheSSHMaster(t *testing.T) {
+	ctx := t.Context()
+	r := &runner{body: "complete held\n"}
+	h := newTestHost(t, r)
+	h.SetBoxCutover(func(context.Context) (string, func(), error) { return "held", func() {}, nil })
+	f := box.Forward{Box: "a", HostPath: "/remote/sock/a/engine.sock", EnginePath: "/local/s"}
+	if err := h.AddForward(ctx, f); err != nil {
+		t.Fatal(err)
+	}
+	r.status = 35
+	r.dead = true
+	r.calls = nil
+	if err := h.AddForward(ctx, f); err == nil {
+		t.Fatal("restored a box forward on an unverified host")
+	}
+	for _, args := range r.calls {
+		if slices.Contains(args, "forward") {
+			t.Fatal("restored forward before retirement check")
+		}
+	}
+	r.status = 0
+	if err := h.AddForward(ctx, f); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(r.calls, func(args []string) bool { return slices.Contains(args, "forward") }) {
+		t.Fatal("clean host did not recover")
 	}
 }

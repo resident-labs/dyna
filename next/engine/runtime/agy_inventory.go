@@ -3,11 +3,13 @@ package runtime
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"time"
 
 	"github.com/resident-labs/dyna/box"
+	"github.com/resident-labs/dyna/box/podman"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine/store"
 )
@@ -61,4 +63,27 @@ func (b *Boxes) Verify(ctx context.Context, cutover string) ([]store.AgyHostEvid
 		evidence = append(evidence, e)
 	}
 	return evidence, nil
+}
+
+// All three launch paths (create, recreate, warm start including archive)
+// use this one mount decision until the host has finished starting the box.
+type boxLaunch struct {
+	legacyAgy bool
+	start     func(context.Context, contract.BoxID) error
+	release   func()
+}
+
+func (b *Boxes) boxLaunch(ctx context.Context, h *podman.Host, profile contract.ProfileName) (boxLaunch, error) {
+	cutover, release, err := b.Store.BoxCutover(ctx)
+	if err != nil {
+		return boxLaunch{}, err
+	}
+	if cutover == "" {
+		return boxLaunch{legacyAgy: b.Pressure != nil && b.Pressure.AgyProfile(profile), start: h.StartContainer, release: release}, nil
+	}
+	if err := h.RequireAgyRetired(ctx, cutover); err != nil {
+		release()
+		return boxLaunch{}, fmt.Errorf("host quarantined until legacy agy is verified retired: %w", err)
+	}
+	return boxLaunch{start: h.StartRetiredContainer, release: release}, nil
 }

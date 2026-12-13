@@ -25,7 +25,10 @@ func (r *inventoryRunner) Run(_ context.Context, in []byte, args ...string) ([]b
 		return nil, fmt.Errorf("unexpected command")
 	}
 	r.seen = string(in)
-	body := "history box_1 12\ncomplete " + r.cutover + "\n"
+	body := "complete " + r.cutover + "\n"
+	if strings.HasSuffix(r.seen, "\nbox_1\n") {
+		body = "history box_1 12\n" + body
+	}
 	if r.state != 0 {
 		body = "PRIVATE SENTINEL"
 	}
