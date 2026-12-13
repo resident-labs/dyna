@@ -1,12 +1,43 @@
 package engine
 
 import (
+	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/contract/private"
 )
+
+// A compute reconnect may replay a turn to the existing model stream but
+// never delivers a governed start on the workspace channel itself.
+func modelStarts(t *testing.T, s *Service) <-chan contract.TurnStart {
+	t.Helper()
+	ctx := t.Context()
+	host := &fixtureRuntime{messages: make(chan contract.BoxMessage)}
+	s.SetRuntime(ctx, host, func(_ private.Conversation, m <-chan contract.BoxMessage, lost func()) http.Handler {
+		return fixtureStream{messages: m, lost: lost}
+	})
+	starts := make(chan contract.TurnStart, 8)
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case message := <-host.messages:
+				if start, ok := message.Body.(contract.TurnStart); ok {
+					select {
+					case starts <- start:
+					case <-ctx.Done():
+						return
+					}
+				}
+			}
+		}
+	}()
+	return starts
+}
 
 // The model ID is identical on these two profiles. Only the provider changes.
 // Keep the running turn and its replies through disconnect, then recover on the
@@ -21,7 +52,8 @@ func TestConversationProviderSwitchOnTheTurnStream(t *testing.T) {
 	if _, p := s.BoxHello(ctx, caller, contract.BoxHelloRequest{Workspace: "workspace", Conversations: true, ComputeOnly: true}); p != nil {
 		t.Fatal(p)
 	}
-	turns, disconnect := connectBox(t, s, ctx, sid, "")
+	turns := modelStarts(t, s)
+	_, disconnect := connectBox(t, s, ctx, sid, "")
 	next := func() contract.TurnStart {
 		t.Helper()
 		select {
@@ -45,7 +77,7 @@ func TestConversationProviderSwitchOnTheTurnStream(t *testing.T) {
 	}
 	disconnect()
 	wakeSession(t, s, ctx, room, sid)
-	turns, _ = connectBox(t, s, ctx, sid, "")
+	connectBox(t, s, ctx, sid, "")
 	replay := next()
 	if replay.Turn != first.Turn || replay.Model != first.Model || *replay.Conversation != *first.Conversation || len(replay.Inputs) != len(first.Inputs) {
 		t.Fatalf("changed on replay: %+v", replay)
@@ -88,8 +120,10 @@ func TestClearKeepsAcknowledgedReplyWithoutReplayingItsContents(t *testing.T) {
 			sid := startOn(t, s, room, "cleared", "other", "hermeslab")
 			readySession(t, s, sid)
 			caller := boxCaller(sid)
+			var model <-chan contract.TurnStart
 			if mode == "conversation" {
 				activateTestModel(t, s)
+				model = modelStarts(t, s)
 				if _, p := s.BoxHello(ctx, caller, contract.BoxHelloRequest{Workspace: "workspace", Conversations: true, ComputeOnly: true}); p != nil {
 					t.Fatal(p)
 				}
@@ -102,6 +136,9 @@ func TestClearKeepsAcknowledgedReplyWithoutReplayingItsContents(t *testing.T) {
 				t.Helper()
 				turns, disconnect := connectBox(t, s, ctx, sid, "")
 				defer disconnect()
+				if mode == "conversation" {
+					turns = model
+				}
 				select {
 				case v := <-turns:
 					return v

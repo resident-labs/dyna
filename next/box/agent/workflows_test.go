@@ -1032,3 +1032,7 @@ await pipeline(inbox(), async function handle(spec) {
 	box.workflows.Stop(contract.Workflow2Stop{Run: "wf_stray"})
 	box.waitGone(t, "wf_stray")
 }
+
+func (discardAgentEngine) AgentControl(context.Context, contract.AgentControlRequest) error {
+	return nil
+}

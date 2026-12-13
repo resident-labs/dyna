@@ -61,6 +61,7 @@ type Service interface {
 	RoomPause(context.Context, contract.Principal, contract.RoomPauseRequest) (contract.RoomPauseResponse, *contract.Error)
 	SessionStop(context.Context, contract.Principal, contract.SessionStopRequest) (contract.SessionStopResponse, *contract.Error)
 	AgentDispatch(context.Context, contract.Principal, contract.AgentDispatchRequest) (contract.AgentDispatchResponse, *contract.Error)
+	AgentControl(context.Context, contract.Principal, contract.AgentControlRequest) (contract.AgentControlResponse, *contract.Error)
 	AgentStarted(context.Context, contract.Principal, contract.AgentStartedRequest) (contract.AgentStartedResponse, *contract.Error)
 	AgentEnded(context.Context, contract.Principal, contract.AgentEndedRequest) (contract.AgentEndedResponse, *contract.Error)
 	AgentPost(context.Context, contract.Principal, contract.AgentPostRequest) (contract.AgentPostResponse, *contract.Error)

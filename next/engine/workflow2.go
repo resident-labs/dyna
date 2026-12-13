@@ -49,7 +49,7 @@ func agentSlots(memory int64) int {
 }
 
 // workflow2Meta reads a v2 script's meta: v1's rules, with inbox, and without the box settings a run in its owner's box has no use for.
-func (s *Service) workflow2Meta(script string) (workflowmeta.Meta, *contract.Error) {
+func (s *Service) workflow2Meta(ctx context.Context, script string) (workflowmeta.Meta, *contract.Error) {
 	if len(script) > workflowScriptBytes {
 		return workflowmeta.Meta{}, invalid("the script is over 1 MiB")
 	}
@@ -68,13 +68,20 @@ func (s *Service) workflow2Meta(script string) (workflowmeta.Meta, *contract.Err
 	if !workflow2Name.MatchString(meta.Name) {
 		return meta, invalid("meta.name must be letters, digits, dots, underscores or hyphens, at most 64 of them, and start with a letter or digit")
 	}
+	view, _, release := s.readProfiles()
+	defer release()
+	var agy contract.ProfileName
 	for _, name := range meta.Profiles {
-		if _, _, err := s.profiles.Model(name); err != nil {
+		p, err := view(name)
+		if err != nil {
 			return meta, invalid("unknown profile " + string(name))
 		}
-		if problem := s.pigOnly(name, "workflow agents"); problem != nil {
-			return meta, problem
+		if p.Harness == contract.HarnessAgy {
+			agy = name
 		}
+	}
+	if agy != "" && !s.agentAgyAvailable(ctx) {
+		return meta, invalid("profile " + string(agy) + " needs an active isolated Antigravity runtime for workflow use; choose a PiG profile")
 	}
 	return meta, nil
 }
@@ -98,7 +105,7 @@ func (s *Service) Workflow2Run(ctx context.Context, caller contract.Principal, r
 	if req.Args != "" && !json.Valid([]byte(req.Args)) {
 		return response, invalid("args is not JSON")
 	}
-	meta, problem := s.workflow2Meta(req.Script)
+	meta, problem := s.workflow2Meta(ctx, req.Script)
 	if problem != nil {
 		return response, problem
 	}
@@ -145,7 +152,7 @@ func (s *Service) Workflow2Apply(ctx context.Context, caller contract.Principal,
 	if problem != nil {
 		return response, problem
 	}
-	meta, problem := s.workflow2Meta(req.Script)
+	meta, problem := s.workflow2Meta(ctx, req.Script)
 	if problem != nil {
 		return response, problem
 	}
@@ -526,6 +533,7 @@ func (s *Service) endWorkflow2(ctx context.Context, run store.Workflow2Run, vers
 	if err != nil || !ended {
 		return ended, err
 	}
+	s.reapWorkers()
 	// The nodes the end stopped.
 	nodes, err := s.store.Workflow2Nodes(ctx, run.ID)
 	if err == nil {
@@ -743,6 +751,7 @@ func (s *Service) Workflow2NodeEnd(ctx context.Context, caller contract.Principa
 	s.publishWorkflow2Node(ctx, run, req.Key)
 	s.publishWorkflow2(ctx, run.ID)
 	if node, err := s.store.Workflow2Node(ctx, run.ID, req.Key); err == nil && node.Agent != "" {
+		s.reapWorkers()
 		if owner, err := s.store.Session(ctx, run.Session); err == nil {
 			s.agentChanged(caller, owner, store.Agent{ID: node.Agent})
 		}
@@ -797,6 +806,9 @@ func (s *Service) Workflow2ItemEnd(ctx context.Context, caller contract.Principa
 	}
 	if err != nil {
 		return response, failure(err)
+	}
+	if len(stopped) > 0 {
+		s.reapWorkers()
 	}
 	for _, key := range stopped {
 		s.sendWorkflow2(run.Session, contract.Workflow2Stop{Run: run.ID, Node: key, By: "its item's end"})

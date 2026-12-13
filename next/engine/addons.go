@@ -19,6 +19,7 @@ import (
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine/addons"
 	"github.com/resident-labs/dyna/engine/approve"
+	"github.com/resident-labs/dyna/engine/store"
 )
 
 // Addons is the store of skills, packages and MCP servers, which hosts mirror beside instructions.
@@ -117,6 +118,29 @@ func (s *Service) PackageAdd(ctx context.Context, caller contract.Principal, req
 		return contract.AddonChangeResponse{}, invalid(err.Error())
 	}
 	return s.addonChange(ctx, caller, target, contract.AddonGlobalArgs{Kind: contract.AddonPackage, Name: name, Source: source, RootOnly: req.RootOnly}, nil)
+}
+
+// runtimeMCP is the room MCP servers a runtime conversation may call, the same for every harness: the enabled global and room
+// servers for the session's own conversation, with the root-only ones in a root session's, and the shared ones for a workflow
+// agent that writes. Any other role gets none. current is the checked binding, whose role is the one that counts.
+func (s *Service) runtimeMCP(session store.Session, current store.Conversation) ([]string, error) {
+	if current.ToolPolicy != "dyna-v1" && current.ToolPolicy != "workflow" {
+		return nil, nil
+	}
+	var names []string
+	for _, scope := range []contract.RoomID{"", session.Room} {
+		items, err := s.addons.List(scope)
+		if err != nil {
+			return nil, err
+		}
+		for _, item := range items {
+			if item.Kind == contract.AddonMCP && !item.Disabled && (!item.RootOnly || session.Root && current.ToolPolicy == "dyna-v1") {
+				names = append(names, item.Name)
+			}
+		}
+	}
+	slices.Sort(names)
+	return slices.Compact(names), nil
 }
 
 func checkMCP(name, link, command string, args []string) *contract.Error {
