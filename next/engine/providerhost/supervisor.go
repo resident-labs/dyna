@@ -31,6 +31,7 @@ import (
 )
 
 var (
+	errLookup                = errors.New("could not inspect provider container")
 	ErrDisconnected          = errors.New("provider link disconnected")
 	ErrRuntimeLost           = errors.New("provider runtime identity lost: hold for a new activation")
 	ErrConversationLost      = errors.New("provider conversation lost: reconcile before a fresh generation")
@@ -66,6 +67,10 @@ func identity(a private.Activation) string {
 	return fmt.Sprintf("%x", sha256.Sum256(fmt.Appendf(nil, "%q:%q:%d", a.Provider, a.Account, a.Generation)))
 }
 
+func validBoot(boot string) bool {
+	return len(boot) >= 16 && len(boot) <= 80 && !strings.ContainsAny(boot, " \t\r\n\x00")
+}
+
 // An interrupted start may not have published a receipt. A damaged receipt
 // is different: we cannot establish which immutable container must be gone.
 func (s *Supervisor) receipt(a private.Activation) (id, boot string, err error) {
@@ -77,7 +82,7 @@ func (s *Supervisor) receipt(a private.Activation) (id, boot string, err error) 
 		return "", "", nil
 	}
 	id, boot, ok := strings.Cut(string(record), " ")
-	if b, decodeErr := hex.DecodeString(id); err != nil || !ok || decodeErr != nil || len(b) != 32 || boot == "" {
+	if b, decodeErr := hex.DecodeString(id); err != nil || !ok || decodeErr != nil || len(b) != 32 || !validBoot(boot) {
 		return "", "", ErrRuntimeLost
 	}
 	return id, boot, nil
@@ -89,7 +94,7 @@ func exists(ctx context.Context, ref string) (bool, error) {
 		if ctx.Err() == nil && errors.As(err, &exit) && exit.ExitCode() == 1 {
 			return false, nil
 		}
-		return false, errors.New("could not confirm provider container presence")
+		return false, errLookup
 	}
 	return true, nil
 }
@@ -104,12 +109,15 @@ func lookup(ctx context.Context, a private.Activation) (id string, running bool,
 		return "", false, err
 	}
 	out, err := exec.CommandContext(ctx, "podman", "container", "inspect", "--format", `{{.ID}} {{.State.Running}} {{index .Config.Labels "`+activationLabel+`"}}`, name(a)).Output()
+	if err != nil {
+		return "", false, errLookup
+	}
 	fields := strings.Fields(string(out))
-	if err != nil || len(fields) != 3 || fields[2] != identity(a) || (fields[1] != "true" && fields[1] != "false") {
-		return "", false, errors.New("could not verify provider container ownership")
+	if len(fields) != 3 || fields[2] != identity(a) || (fields[1] != "true" && fields[1] != "false") {
+		return "", false, ErrRuntimeLost
 	}
 	if b, err := hex.DecodeString(fields[0]); err != nil || len(b) != 32 {
-		return "", false, errors.New("invalid provider container ID")
+		return "", false, ErrRuntimeLost
 	}
 	return fields[0], fields[1] == "true", nil
 }
@@ -203,7 +211,7 @@ func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke bool
 		}
 	}
 	boot, err := exec.CommandContext(ctx, "podman", "exec", id, runtimeBinary, "provider-link", "probe").Output()
-	if err != nil || len(boot) < 16 || len(boot) > 80 || strings.ContainsAny(string(boot), " \t\r\n") {
+	if err != nil || !validBoot(string(boot)) {
 		return errors.New("provider runtime not ready")
 	}
 	if !fresh {
@@ -368,9 +376,13 @@ func (s *Supervisor) link(ctx context.Context, a private.Activation, session con
 	defer cancel()
 	id, running, err := lookup(check, a)
 	if err != nil {
-		if a.Provider == contract.ProviderAgy && check.Err() == nil {
+		// Failed observation denies this link, not the activation. Only the
+		// engine may retry with Resume, never by recreating the worker.
+		if err == errLookup && op != "retire" {
+			return nil, ErrDisconnected
+		}
+		if err == ErrRuntimeLost {
 			s.Revoke(a)
-			return nil, errors.Join(ErrRuntimeLost, err)
 		}
 		return nil, err
 	}

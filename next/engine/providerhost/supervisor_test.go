@@ -468,3 +468,112 @@ func TestStopRequiresReceiptedIDGoneAfterRename(t *testing.T) {
 		t.Fatalf("confirmed ID absence: %v", err)
 	}
 }
+
+func TestFailedLookupAllowsOnlyStrictReconnect(t *testing.T) {
+	for adapter, setup := range map[string]func(*testing.T) (*Supervisor, private.Activation){"pig": fixture, "agy": proofFixture} {
+		t.Run(adapter, func(t *testing.T) {
+			s, a := setup(t)
+			ctx := t.Context()
+			if err := s.Start(ctx, a); err != nil {
+				t.Fatal(err)
+			}
+			id, _, err := s.receipt(a)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, before, _ := s.AgyProof(a)
+			check := func(ctx context.Context) {
+				t.Helper()
+				for _, err := range []error{
+					s.Serve(ctx, a, "session", "generation", http.NotFoundHandler()),
+					s.Resume(ctx, a, "session", "generation", http.NotFoundHandler()),
+				} {
+					if !errors.Is(err, ErrDisconnected) || errors.Is(err, ErrRuntimeLost) {
+						t.Fatalf("failed observation: %v", err)
+					}
+				}
+			}
+			for _, fault := range []string{"unknown", "bad-inspect"} {
+				path := filepath.Join(s.Layout.Data, fault)
+				if err := os.WriteFile(path, nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+				check(ctx)
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			expired, cancel := context.WithTimeout(ctx, 0)
+			defer cancel()
+			check(expired)
+			if strings.Contains(logCalls(t), "exec -i") {
+				t.Fatal("opened a link on an unverified runtime")
+			}
+			if _, after, err := s.AgyProof(a); adapter == "agy" && (err != nil || after != before) {
+				t.Fatal("failed command revoked boot")
+			}
+			if err := os.WriteFile(filepath.Join(s.Layout.Data, "status"), []byte(provider.AtCapacity), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Resume(ctx, a, "session", "generation", http.NotFoundHandler()); !errors.Is(err, ErrCapacity) {
+				t.Fatalf("retry: %v", err)
+			}
+			if log := logCalls(t); strings.Count(log, "run --detach") != 1 || !strings.Contains(log, "exec -i "+id+" "+runtimeBinary+" provider-link resume ") {
+				t.Fatal("did not strictly resume the original runtime")
+			}
+		})
+	}
+}
+
+func TestInvalidRuntimeEvidenceDeniesLinkAndRevokesProof(t *testing.T) {
+	for adapter, setup := range map[string]func(*testing.T) (*Supervisor, private.Activation){"pig": fixture, "agy": proofFixture} {
+		for _, fault := range []string{"absent", "stopped", "foreign", "unlabelled", "invalid-id", "other-id", "no-receipt", "invalid-boot"} {
+			t.Run(adapter+"/"+fault, func(t *testing.T) {
+				s, a := setup(t)
+				if err := s.Start(t.Context(), a); err != nil {
+					t.Fatal(err)
+				}
+				_, revoked, _ := s.AgyProof(a)
+				id, _, err := s.receipt(a)
+				if err != nil {
+					t.Fatal(err)
+				}
+				path := filepath.Join(s.Layout.Data, name(a))
+				switch fault {
+				case "absent":
+					err = os.Remove(path)
+				case "stopped":
+					err = os.WriteFile(path, []byte(id+" false "+identity(a)), 0600)
+				case "foreign":
+					err = os.WriteFile(path, []byte(id+" true "+strings.Repeat("a", 64)), 0600)
+				case "unlabelled":
+					err = os.WriteFile(path, []byte(id+" true"), 0600)
+				case "invalid-id":
+					err = os.WriteFile(path, []byte("invalid true "+identity(a)), 0600)
+				case "other-id":
+					err = os.WriteFile(path, []byte(strings.Repeat("a", 64)+" true "+identity(a)), 0600)
+				case "no-receipt":
+					err = os.Remove(s.Layout.ProviderBoot(identity(a)))
+				case "invalid-boot":
+					err = os.WriteFile(s.Layout.ProviderBoot(identity(a)), []byte(id+" invalid boot receipt"), 0600)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := s.Resume(t.Context(), a, "session", "generation", http.NotFoundHandler()); !errors.Is(err, ErrRuntimeLost) || errors.Is(err, ErrDisconnected) {
+					t.Fatalf("identity loss: %v", err)
+				}
+				if strings.Contains(logCalls(t), "exec -i") {
+					t.Fatal("opened a link on a lost runtime")
+				}
+				if adapter == "agy" {
+					select {
+					case <-revoked:
+					default:
+						t.Fatal("proof survived loss")
+					}
+				}
+			})
+		}
+	}
+}
