@@ -305,7 +305,7 @@ func Run(ctx context.Context) error {
 			Transcript: transcript,
 			Sessions:   sessions,
 			Orient: func(ctx context.Context) string {
-				return "Your parent's conversation is the file " + sessionFiles()[0] + ": it holds everything its agent has done and been asked, and you can read it.\n\nThe state of its working repository " + workdir + ":\n" + gitBlock(ctx, workdir)
+				return "The state of root's working repository " + workdir + ":\n" + gitBlock(ctx, workdir)
 			},
 			Open: func(ctx context.Context, turn contract.AgentTurn, dir string, toolCall func()) (agentSession, error) {
 				models := Models(hello.TextOnlyModels...)

@@ -183,12 +183,31 @@ func TestASecondCallStartsItsRecordAfterTheFirstAndCarriesAFreshPrompt(t *testin
 	r.result()
 	r.newRootTurn()
 	second := r.ask(r.ctx, "call_2")
+	for _, text := range []string{second.Prompt, second.FreshPrompt} {
+		if !strings.Contains(text, "turn "+string(r.turnID)) {
+			t.Fatalf("missing current transcript cursor: %q", text)
+		}
+	}
 	if second.FreshPrompt == "" || !strings.HasSuffix(second.FreshPrompt, "Which cache?") || second.Turn != r.turnID {
 		t.Fatalf("second call %+v", second)
 	}
 	r.boxEnds(second.ID, contract.TurnCompleted, "two")
 	if got := r.result(); got.response.Answer != "two" {
 		t.Fatalf("answer %+v", got)
+	}
+}
+
+func TestAdvisorRecordStopsAtRootClear(t *testing.T) {
+	r := newAdvisorRig(t)
+	r.end(r.root, r.turnID, contract.TurnCompleted, "", "done")
+	if _, problem := r.s.SessionClear(r.ctx, ownerCaller, contract.SessionClearRequest{Session: r.root}); problem != nil {
+		t.Fatal(problem)
+	}
+	r.turnID = ""
+	r.newRootTurn()
+	delta, problem := r.s.advisorDelta(r.ctx, r.root, time.Unix(1, 0))
+	if problem != nil || strings.Count(delta, "input from owner: work") != 1 {
+		t.Fatalf("want only the post-clear input: %v\n%s", problem, delta)
 	}
 }
 
