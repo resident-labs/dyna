@@ -61,10 +61,12 @@ var conversationComputePaths = []string{"/v1/tool.call", "/v1/tool.step_aside", 
 
 // Conversation serves one runtime conversation's stream, opened by the engine host, with messages as the only box channel it
 // reads. It serves only what that conversation needs; every request is checked against the binding first, and every other route
-// is not found. The engine opens one for each stream it serves.
-func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage) http.Handler {
+// is not found. The engine opens one for each stream it serves. A message taken off messages that could not be written to the
+// runtime goes to lost, which must end the stream's link so that the engine sends it again on the next one: the runtime never
+// got it, and nothing else would tell.
+func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, lost func(contract.BoxMessage, error)) http.Handler {
 	mux := http.NewServeMux()
-	if c.Session == "" || c.Room == "" || c.Workspace == "" || c.Activation.Provider == "" || c.Activation.Account == "" || c.Activation.Generation <= 0 || (c.Agent != "" && (c.Agent == "." || c.Agent == ".." || strings.ContainsAny(c.Agent, `/\`))) || c.Generation == "" || c.Generation == "." || c.Generation == ".." || strings.ContainsAny(c.Generation, `/\`) || a.conversations == nil {
+	if c.Session == "" || c.Room == "" || c.Workspace == "" || c.Activation.Provider == "" || c.Activation.Account == "" || c.Activation.Generation <= 0 || (c.Agent != "" && (c.Agent == "." || c.Agent == ".." || strings.ContainsAny(c.Agent, `/\`))) || c.Generation == "" || c.Generation == "." || c.Generation == ".." || strings.ContainsAny(c.Generation, `/\`) || a.conversations == nil || lost == nil {
 		mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 			writeError(w, &contract.Error{Code: contract.ErrUnavailable, Message: "this conversation's binding is incomplete"})
 		})
@@ -101,7 +103,9 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage) 
 			return
 		}
 		defer reading.Store(false)
-		streamBoxMessages(w, r, messages)
+		if message, err := streamBoxMessages(w, r, messages); err != nil {
+			lost(message, err)
+		}
 	})
 	transcriptDir := filepath.Join("conversations", c.Generation)
 	computePaths := conversationComputePaths

@@ -741,7 +741,8 @@ func (a *API) handler(c Caller) http.Handler {
 			writeError(w, err)
 			return
 		}
-		streamBoxMessages(w, r, ch)
+		// A box's channel resumes from the engine's durable state on the box's next connection.
+		_, _ = streamBoxMessages(w, r, ch)
 	})
 	if user(c) && a.files != nil {
 		files := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -938,28 +939,34 @@ func decodeBody[Req any](w http.ResponseWriter, r *http.Request, limit int64) (*
 	return req, nil
 }
 
-// streamBoxMessages writes each message as one NDJSON line, flushed, until the channel closes or the reader goes.
-func streamBoxMessages(w http.ResponseWriter, r *http.Request, ch <-chan contract.BoxMessage) {
+// streamBoxMessages writes each message as one NDJSON line, flushed, until the channel closes or the reader goes. A message it
+// took off the channel and could not write is returned with the error: the reader never got it.
+func streamBoxMessages(w http.ResponseWriter, r *http.Request, ch <-chan contract.BoxMessage) (contract.BoxMessage, error) {
 	w.Header().Set("Content-Type", "application/x-ndjson")
 	w.WriteHeader(http.StatusOK)
-	f, ok := w.(http.Flusher)
-	if !ok {
-		return
+	if _, ok := w.(http.Flusher); !ok {
+		return contract.BoxMessage{}, nil
 	}
-	f.Flush()
+	flusher := http.NewResponseController(w)
+	if err := flusher.Flush(); err != nil {
+		return contract.BoxMessage{}, nil
+	}
 	enc := json.NewEncoder(w)
 	for {
 		select {
 		case <-r.Context().Done():
-			return
+			return contract.BoxMessage{}, nil
 		case message, ok := <-ch:
 			if !ok {
-				return
+				return contract.BoxMessage{}, nil
 			}
-			if enc.Encode(message) != nil {
-				return
+			err := enc.Encode(message)
+			if err == nil {
+				err = flusher.Flush()
 			}
-			f.Flush()
+			if err != nil {
+				return message, err
+			}
 		}
 	}
 }
