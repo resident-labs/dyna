@@ -678,24 +678,28 @@ func (s *Service) Workflow2NodeStart(ctx context.Context, caller contract.Princi
 		if !slices.Contains(run.Profiles, req.Profile) {
 			return response, invalid("profile " + string(req.Profile) + " is not in the run's meta.profiles")
 		}
+	}
+	if req.Kind == contract.Workflow2Agent && req.Grant != nil {
+		grant := *req.Grant
 		session, problem := s.callerSession(ctx, caller)
 		if problem != nil {
 			return response, problem
 		}
 		switch {
-		case req.Worktree:
+		case grant.Worktree:
 			if len(req.Key) < 12 || strings.Trim(req.Key, "0123456789abcdef") != "" {
 				return response, invalid("invalid worktree key")
 			}
-			req.Cwd = filepath.Join("/box/work/.runs", string(run.ID), req.Key[:12])
-		case !filepath.IsAbs(req.Cwd):
-			req.Cwd = filepath.Join("/box/work", string(session.Repo), req.Cwd)
+			grant.Cwd = filepath.Join("/box/work/.runs", string(run.ID), req.Key[:12])
+		case !filepath.IsAbs(grant.Cwd):
+			grant.Cwd = filepath.Join("/box/work", string(session.Repo), grant.Cwd)
 		default:
-			req.Cwd = filepath.Clean(req.Cwd)
+			grant.Cwd = filepath.Clean(grant.Cwd)
 		}
-		if !strings.HasPrefix(req.Cwd, "/box/") && !strings.HasPrefix(req.Cwd, "/tmp/") && req.Cwd != "/tmp" && req.Cwd != "/box" {
+		if !strings.HasPrefix(grant.Cwd, "/box/") && !strings.HasPrefix(grant.Cwd, "/tmp/") && grant.Cwd != "/tmp" && grant.Cwd != "/box" {
 			return response, invalid("agent cwd must be in /box or /tmp")
 		}
+		req.Grant = &grant
 	}
 	agent, err := id("agent_", s.now())
 	if err != nil {

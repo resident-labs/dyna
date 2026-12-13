@@ -527,7 +527,7 @@ func (r *workflowRun) agentCall(vm context.Context, exe *execution2, call script
 	key := exe.key(contract.Workflow2Agent, call.Payload, call.Opts, profile.Name, call.Item)
 	return r.node(vm, key, label, opts.Name, true, func(ctx context.Context, own *runningNode) scriptReply {
 		run := exe.workflow
-		start := contract.Workflow2NodeStartRequest{Run: run.Run, Key: key, Kind: contract.Workflow2Agent, Label: label, Phase: call.Phase, Lane: call.Lane, Item: contract.WorkflowItemID(call.Item), Name: opts.Name, Profile: profile.Name, Cwd: opts.Cwd, Worktree: worktree, ReadOnly: opts.ReadOnly, Detail: truncateBytes(prompt, detailBytes), Queued: !r.w.config.Agents.SlotFree(profile)}
+		start := contract.Workflow2NodeStartRequest{Run: run.Run, Key: key, Kind: contract.Workflow2Agent, Label: label, Phase: call.Phase, Lane: call.Lane, Item: contract.WorkflowItemID(call.Item), Name: opts.Name, Profile: profile.Name, Grant: &contract.Workflow2AgentGrant{Cwd: opts.Cwd, Worktree: worktree, ReadOnly: opts.ReadOnly}, Detail: truncateBytes(prompt, detailBytes), Queued: !r.w.config.Agents.SlotFree(profile)}
 		started, err := r.w.config.Engine.Workflow2NodeStart(ctx, start)
 		if err != nil {
 			return scriptReply{Error: err.Error(), Label: label}

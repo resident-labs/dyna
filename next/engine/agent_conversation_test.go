@@ -1,6 +1,8 @@
 package engine
 
 import (
+	"database/sql"
+	"errors"
 	"testing"
 
 	"github.com/resident-labs/dyna/contract"
@@ -67,6 +69,17 @@ func TestAdvisorDispatchOwnsOnlyItsParentTurn(t *testing.T) {
 	}
 	r.boxEnds(again.ID, contract.TurnCompleted, "OK")
 	r.result()
+	r.end(r.root, r.turnID, contract.TurnCompleted, "", "done")
+	event, err := r.s.event(r.room, ownerCaller, contract.SessionCleared{Session: r.root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.st.ClearSession(r.ctx, r.root, event); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.st.AgentConversation(r.ctx, r.root, "advisor"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("advisor survived clear: %v", err)
+	}
 }
 
 func TestWorkflowAgentDispatchUsesRegisteredRightsAndOwnActivation(t *testing.T) {
@@ -91,8 +104,7 @@ func TestWorkflowAgentDispatchUsesRegisteredRightsAndOwnActivation(t *testing.T)
 		step.change()
 		started := r.nodeStart(run, step.key, contract.Workflow2Agent, func(req *contract.Workflow2NodeStartRequest) {
 			req.Name = "advisor"
-			req.ReadOnly = step.readOnly
-			req.Cwd = "/tmp/test"
+			req.Grant = &contract.Workflow2AgentGrant{ReadOnly: step.readOnly, Cwd: "/tmp/test"}
 		})
 		turn := contract.AgentTurn{ID: started.Agent, Name: "advisor", Run: run, Node: step.key, Tools: contract.AgentTools, Post: true, Persist: true, Dir: "/tmp/test", Profile: contract.WorkflowProfile{Name: "fast"}}
 		if step.readOnly {
@@ -130,5 +142,33 @@ func TestWorkflowAgentDispatchUsesRegisteredRightsAndOwnActivation(t *testing.T)
 		if n, err := r.st.AgentWorkOn(r.ctx, contract.ProviderOpenAI); n != 0 || err != nil {
 			t.Fatalf("idle agent count=%d: %v", n, err)
 		}
+	}
+}
+
+func TestAWorkflowAttemptRegisteredByALegacyBoxGetsItsFirstGrantOnce(t *testing.T) {
+	r := newWF2Rig(t)
+	r.agentWorkspace(r.child, "box")
+	run := r.run(wf2OneShot).Run
+	register := func(grant *contract.Workflow2AgentGrant) contract.AgentID {
+		return r.nodeStart(run, "legacy", contract.Workflow2Agent, func(req *contract.Workflow2NodeStartRequest) { req.Name = "reader"; req.Grant = grant }).Agent
+	}
+	agent := register(nil)
+	turn := contract.AgentTurn{ID: agent, Name: "reader", Run: run, Node: "legacy", Tools: contract.AgentReadOnlyTools, Post: true, Persist: true, Dir: "/tmp/test", Profile: contract.WorkflowProfile{Name: "fast"}}
+	dispatch := func() error {
+		_, err := r.st.DispatchAgent(r.ctx, r.child, contract.AgentDispatchRequest{Workspace: "box", Turn: turn}, "test", store.ConversationBinding{})
+		return err
+	}
+	if err := dispatch(); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("old registration has a grant: %v", err)
+	}
+	if register(&contract.Workflow2AgentGrant{ReadOnly: true, Cwd: turn.Dir}) != agent || register(&contract.Workflow2AgentGrant{}) != agent {
+		t.Fatal("attempt replaced")
+	}
+	if err := dispatch(); err != nil {
+		t.Fatalf("restored reader could not dispatch: %v", err)
+	}
+	turn.Tools = contract.AgentTools
+	if err := dispatch(); err == nil {
+		t.Fatal("a second registration widened the grant")
 	}
 }

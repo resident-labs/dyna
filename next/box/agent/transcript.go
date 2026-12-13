@@ -95,31 +95,44 @@ func (t *Transcript) Run(ctx context.Context, ticks <-chan time.Time, files func
 }
 
 // syncLogged keeps transcript errors away from the box and the turn. The next sync resumes from the last acknowledged offset.
-func (t *Transcript) syncLogged(ctx context.Context, files ...string) {
+func (t *Transcript) syncLogged(ctx context.Context, files ...string) bool {
+	complete := true
 	for _, file := range files {
 		if err := t.Sync(ctx, file); err != nil {
 			log.Printf("transcript sync %s: %v", file, err)
+			complete = false
 		}
 	}
+	return complete
 }
 
-// endedSink syncs the transcript after the engine accepts each turn output.
-type endedSink struct {
+type turnReporter interface {
 	turnSink
+	Notice(context.Context, string) error
+}
+
+// The engine can retire the conversation as soon as it accepts the turn
+// output. Give it the transcript tail first, or warn the next turn that it
+// cannot rely on the transcript alone to tell which work already ran.
+type endedSink struct {
+	turnReporter
 	transcript *Transcript
 	files      func() []string
 }
 
 func (s endedSink) TurnOutput(ctx context.Context, result contract.TurnEnded) error {
-	err := s.turnSink.TurnOutput(ctx, result)
-	s.transcript.syncLogged(ctx, s.files()...)
-	return err
+	if !s.transcript.syncLogged(ctx, s.files()...) {
+		if err := s.Notice(ctx, "The transcript may be missing the end of a turn. Check the workspace and running jobs before repeating any action."); err != nil {
+			log.Printf("transcript notice: %v", err)
+		}
+	}
+	return s.turnReporter.TurnOutput(ctx, result)
 }
 
 // Compacted sends the compaction to the engine's transcript first, since this answer lets the box stop.
 func (s endedSink) Compacted(ctx context.Context, answer contract.BoxCompactedRequest) error {
 	s.transcript.syncLogged(ctx, s.files()...)
-	return s.turnSink.Compacted(ctx, answer)
+	return s.turnReporter.Compacted(ctx, answer)
 }
 
 // closeBox stops Pi and sends the rest of the transcript. It retries a failed sync with backoff, then reports the box archived, so the engine cannot delete the box with unsent bytes.

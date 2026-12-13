@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -113,6 +114,8 @@ func (s *Service) BoxHello(ctx context.Context, caller contract.Principal, req c
 	if err != nil {
 		return contract.BoxHelloResponse{}, failure(err)
 	}
+	// Unnamed workflow agents are never resumed. Their transcript stays in the engine for inspection.
+	files = slices.DeleteFunc(files, func(file contract.TranscriptFile) bool { return strings.HasPrefix(file.Path, agentsFolder+"once-") })
 	vars, err := s.sessionPrompt(ctx, session, current.Size, repos)
 	if err != nil {
 		return contract.BoxHelloResponse{}, failure(err)
