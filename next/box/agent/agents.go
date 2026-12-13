@@ -50,7 +50,7 @@ type AgentsConfig struct {
 	Engine    agentEngine
 	// Open opens the conversation in dir, a folder of its own that holds its session files: it continues the newest one there, or
 	// starts one. toolCall is told each tool call the session starts.
-	Open       func(ctx context.Context, turn contract.AgentTurn, dir string, toolCall func()) (agentSession, error)
+	Open       func(ctx context.Context, turn contract.AgentTurn, dir string, schema *jsonschema.Schema, toolCall func()) (agentSession, error)
 	Transcript *Transcript
 	Sessions   string // PiG's session folder, which holds each agent's conversations under agents/<name>/<generation>/
 	// Slots is how many workflow agents run at once in the box; fewer than one is one.
@@ -123,6 +123,7 @@ func (a *Agents) Files() []string {
 type agentRunning struct {
 	cancel   context.CancelFunc
 	turn     contract.AgentTurn
+	mu       sync.Mutex // guards the handoff from pending steers to a live session
 	session  agentSession
 	pending  []string
 	name     chan struct{}
@@ -205,21 +206,26 @@ func (a *Agents) Stop(id contract.AgentID) {
 func (a *Agents) Steer(ctx context.Context, id contract.AgentID, text string) bool {
 	a.mu.Lock()
 	running := a.running[id]
+	a.mu.Unlock()
 	if running == nil {
-		a.mu.Unlock()
 		return false
 	}
+	running.addInput(ctx, text)
+	return true
+}
+
+func (running *agentRunning) addInput(ctx context.Context, text string) {
+	running.mu.Lock()
 	session := running.session
 	if session == nil {
 		running.pending = append(running.pending, text)
 	}
-	a.mu.Unlock()
+	running.mu.Unlock()
 	if session != nil {
 		if err := session.Steer(ctx, contract.TurnInput{Delivery: running.turn.Delivery, Text: text}); err != nil {
-			log.Printf("agent %s: steer: %v", id, err)
+			log.Printf("agent %s: steer: %v", running.turn.ID, err)
 		}
 	}
-	return true
 }
 
 // SlotFree says a workflow agent of the profile would start now, with no wait for a slot of the box or of the profile.
@@ -261,6 +267,9 @@ func (a *Agents) run(ctx context.Context, running *agentRunning, started func() 
 	if started != nil {
 		ahead = started()
 	}
+	if ahead != "" {
+		turn.Prompt = ahead + "\n\n" + turn.Prompt
+	}
 	dispatch, err := a.config.Engine.AgentDispatch(ctx, contract.AgentDispatchRequest{Workspace: a.config.Workspace, Turn: turn})
 	if err != nil {
 		if ctx.Err() != nil {
@@ -288,7 +297,7 @@ func (a *Agents) run(ctx context.Context, running *agentRunning, started func() 
 	existing, _ := filepath.Glob(filepath.Join(dir, "*.jsonl"))
 	ended.Fresh = !turn.Persist || len(existing) == 0
 	var calls atomic.Int32
-	session, err := a.config.Open(ctx, turn, dir, func() { calls.Add(1) })
+	session, err := a.config.Open(ctx, turn, dir, schema, func() { calls.Add(1) })
 	if err != nil {
 		ended.Error = "the agent did not start: " + err.Error()
 		return ended
@@ -328,20 +337,24 @@ func (a *Agents) run(ctx context.Context, running *agentRunning, started func() 
 	if err := a.config.Engine.AgentStarted(ctx, contract.AgentStartedRequest{ID: turn.ID, Transcript: path, Offset: offset}); err != nil {
 		log.Printf("agent %s started: %v", turn.ID, err) // only the live view needs it
 	}
+	return running.play(ctx, session, turn, schema, &calls, ended.Fresh, &abandoned)
+}
+
+// play owns the model-facing half of a turn in either the legacy box or
+// the isolated runtime. The caller owns the slots, transcript and shutdown.
+func (running *agentRunning) play(ctx context.Context, session agentSession, turn contract.AgentTurn, schema *jsonschema.Schema, calls *atomic.Int32, fresh bool, abandoned *atomic.Bool) contract.AgentEndedRequest {
+	ended := contract.AgentEndedRequest{ID: turn.ID, Outcome: contract.TurnFailed, Fresh: fresh}
 	prompt := turn.Prompt
 	if ended.Fresh && turn.Conversation.Recovery != "" {
 		prompt = turn.Conversation.Recovery + "\n\n" + prompt
 	}
-	if ahead != "" {
-		prompt = ahead + "\n\n" + prompt
-	}
 	// From here a steer reaches the session; one sent while the turn waited for its slots goes after the prompt.
-	a.mu.Lock()
+	running.mu.Lock()
 	for _, text := range running.pending {
 		prompt += "\n\nYour parent adds: " + text
 	}
 	running.pending, running.session = nil, session
-	a.mu.Unlock()
+	running.mu.Unlock()
 	// Each turn runs on a context a stop cannot cancel: a cancelled one would return the turn before Abort has settled the message
 	// it was streaming, and the text so far would be lost. A stop aborts instead, and the turn settles with that text.
 	start := func(text string) (contract.TurnEnded, error) {

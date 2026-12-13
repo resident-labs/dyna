@@ -1,0 +1,305 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/resident-labs/dyna/box/compute"
+	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/harness/pig/pigtest"
+	"github.com/santhosh-tekuri/jsonschema/v6"
+)
+
+func TestWorkflowWorkerNeverFallsBackToSessionTools(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	hello := contract.RuntimeHello{Agent: true, Session: "owner", Generation: "bound", Model: contract.ModelChoice{Provider: contract.ModelProviderAnthropic, ID: "test"}}
+	turn := contract.AgentTurn{ID: "attempt", Conversation: &contract.ConversationStart{Generation: hello.Generation}, Profile: contract.WorkflowProfile{Model: hello.Model}, TimeoutMS: 1000}
+	link := conversationClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/box/channel" {
+			t.Errorf("unexpected route %s", r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		json.NewEncoder(w).Encode(contract.BoxMessage{Body: turn})
+	}))
+	err := serveAgentTurns(ctx, newClient(link), hello, t.TempDir(), func(context.Context, contract.AgentTurn, string, string, *jsonschema.Schema, func()) (agentSession, error) {
+		t.Error("opened a model without workspace grants")
+		return nil, errors.New("opened")
+	})
+	if err == nil || !strings.Contains(err.Error(), "workspace tool grants") {
+		t.Fatal(err)
+	}
+}
+
+func TestWorkflowWorkerOnlyReadsComputeAndResumesItsOwnFile(t *testing.T) {
+	testWorkflowWorker(t, true)
+}
+func TestWorkflowWriterGetsRoomMCPOverItsTurn(t *testing.T) { testWorkflowWorker(t, false) }
+
+func testWorkflowWorker(t *testing.T, readOnly bool) {
+	home, cwd, checkout := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("PI_CODING_AGENT_DIR", filepath.Join(home, "pi"))
+	t.Chdir(cwd)
+	for dir, text := range map[string]string{cwd: "wrong provider file", checkout: "dirty compute only"} {
+		if err := os.WriteFile(filepath.Join(dir, "sample.txt"), []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hello := contract.RuntimeHello{Agent: true, Session: "session", Generation: "generation", Harness: contract.HarnessPig, Model: contract.ModelChoice{Provider: contract.ModelProviderAnthropic, ID: "test-model", Thinking: contract.ThinkingLow}, Instructions: "core", Workdir: "/box/work/owner/repo"}
+	hello.TextOnlyModels = []contract.TextOnlyModel{{Provider: hello.Model.Provider, Model: hello.Model.ID}}
+	granted := contract.AgentReadOnlyTools
+	script := [][]pigtest.Block{{{Tool: "read", Input: `{"path":"sample.txt"}`}}}
+	if !readOnly {
+		granted = contract.AgentTools
+		hello.MCP = []string{"fixture"}
+		script = append(script, []pigtest.Block{{Tool: "tool_search", Input: `{"query":"mcp__fixture__ping"}`}}, []pigtest.Block{{Tool: "mcp__fixture__ping", Input: `{}`}})
+	}
+	tools := compute.New(nil).Bind(contract.ToolScope{Dir: checkout, Worker: true, Tools: granted})
+	firstCalls := len(script)
+	model := pigtest.NewModel(append(script, []pigtest.Block{{Text: "first answer"}}, []pigtest.Block{{Tool: "post", Input: `{"text":"reviewed","paths":["sample.txt"]}`}}, []pigtest.Block{{Tool: "StructuredOutput", Input: `{"result":{"count":1}}`}})...)
+	ping := make(chan struct{}, 1)
+	addon := fixtureMCP(t, "one", func() { ping <- struct{}{} })
+	pending := make(chan contract.BoxMessage, 1)
+	posted := make(chan struct{}, 1)
+	ended := make(chan contract.AgentEndedRequest, 2)
+	var mu sync.Mutex
+	detached := make(chan struct{}, 2)
+	var transcript []byte
+	var path string
+	link := conversationClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		decode := func(v any) {
+			if err := json.NewDecoder(r.Body).Decode(v); err != nil {
+				t.Error(err)
+			}
+		}
+		switch r.URL.Path {
+		case "/v1/box/channel":
+			defer func() { detached <- struct{}{} }()
+			for {
+				select {
+				case <-r.Context().Done():
+					return
+				case msg := <-pending:
+					if json.NewEncoder(w).Encode(msg) != nil || http.NewResponseController(w).Flush() != nil {
+						return
+					}
+				}
+			}
+		case "/v1/agent.started":
+			var req contract.AgentStartedRequest
+			decode(&req)
+			mu.Lock()
+			defer mu.Unlock()
+			if path != "" && path != req.Transcript || req.Offset != int64(len(transcript)) {
+				t.Errorf("started %+v after %s, %d bytes", req, path, len(transcript))
+			}
+			path = req.Transcript
+		case "/v1/transcript.append":
+			var req contract.TranscriptAppendRequest
+			decode(&req)
+			mu.Lock()
+			defer mu.Unlock()
+			if path != req.Path || req.Offset != int64(len(transcript)) {
+				t.Errorf("append %s from %d after %s, %d bytes", req.Path, req.Offset, path, len(transcript))
+			}
+			transcript = append(transcript, req.Bytes...)
+			json.NewEncoder(w).Encode(contract.TranscriptAppendResponse{AckedOffset: int64(len(transcript))})
+			return
+		case "/v1/agent.ended":
+			var req contract.AgentEndedRequest
+			decode(&req)
+			mu.Lock()
+			defer mu.Unlock()
+			if req.ID == "one" && (req.Final == "" || !strings.Contains(string(transcript), req.Final)) || req.ID == "two" && !strings.Contains(string(transcript), "StructuredOutput") {
+				t.Errorf("terminal before final transcript: %+v", req)
+			}
+			ended <- req
+		case "/v1/mcp/fixture/":
+			addon.ServeHTTP(w, r)
+			return
+		case "/v1/tool.call":
+			var req contract.ToolRequest
+			decode(&req)
+			if req.Call == "" || r.Header.Get(contract.TurnHeader) != string(req.Turn) {
+				t.Errorf("unscoped %+v", req)
+			}
+			if req.Tool == "post" && req.Turn == "two" {
+				if string(req.Args) != `{"text":"reviewed","paths":["sample.txt"]}` || req.Root != req.Call {
+					t.Errorf("post %+v", req)
+				}
+				posted <- struct{}{}
+				json.NewEncoder(w).Encode(contract.ToolResult{})
+				return
+			}
+			if req.Tool != "read" || req.Turn != "one" {
+				t.Errorf("tool %+v", req)
+			}
+			json.NewEncoder(w).Encode(tools.Call(r.Context(), req))
+			return
+		case "/model/v1/messages":
+			if pin := r.Header.Get(contract.TurnHeader); pin != "one" && pin != "two" {
+				t.Errorf("unscoped model: %q", pin)
+			}
+			model.ServeHTTP(w, r)
+			return
+		default:
+			t.Errorf("unexpected route %s", r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	client := newClient(link)
+	go client.Run(ctx)
+	done := make(chan error, 1)
+	go func() { done <- runAgentConversation(ctx, client, hello, home, cwd) }()
+	for i, id := range []contract.AgentID{"one", "two"} {
+		turn := contract.AgentTurn{ID: id, Conversation: &contract.ConversationStart{Generation: hello.Generation}, Persist: true, Tools: granted, Run: "run", Node: "test", Name: "reviewer", Post: true, Profile: contract.WorkflowProfile{Model: hello.Model}, Prompt: "question", TimeoutMS: 10000}
+		if i == 1 {
+			turn.Schema = json.RawMessage(`{"type":"object","required":["count"],"properties":{"count":{"type":"integer"}}}`)
+		}
+		pending <- contract.BoxMessage{Body: turn}
+		select {
+		case got := <-ended:
+			if got.ID != id || got.Fresh != (i == 0) || got.Outcome != contract.TurnCompleted || got.ToolCalls != []int{firstCalls, 2}[i] || i == 1 && string(got.Result) != `{"count":1}` {
+				t.Fatal(got)
+			}
+		case err := <-done:
+			t.Fatal(err)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		select {
+		case <-detached:
+		case err := <-done:
+			t.Fatal(err)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-posted:
+	default:
+		t.Fatal("missing workflow post")
+	}
+	if (len(ping) != 0) == readOnly {
+		t.Fatalf("readOnly=%v ping count=%d", readOnly, len(ping))
+	}
+	requests := model.Requests()
+	want := append(slices.Clone(granted), "post")
+	if !readOnly {
+		want = append(want, "tool_search")
+	}
+	slices.Sort(want)
+	if got := slices.DeleteFunc(requestTools(t, requests[0]), func(name string) bool { return name == "__pi_deferred_placeholder__" }); !slices.Equal(got, want) {
+		t.Fatalf("tools %v, want %v", got, want)
+	}
+	// A writer can run a command in its own tree, not start a session or host job.
+	for _, raw := range requests[0].Tools {
+		var tool struct {
+			Name, Description string
+			Input             struct {
+				Properties map[string]json.RawMessage
+			} `json:"input_schema"`
+		}
+		if err := json.Unmarshal(raw, &tool); err != nil {
+			t.Fatal(err)
+		}
+		if tool.Name == "bash" {
+			fields := tool.Input.Properties
+			if len(fields) != 2 || fields["command"] == nil || fields["timeout"] == nil || strings.Contains(tool.Description, "host") || strings.Contains(tool.Description, "job") {
+				t.Fatalf("wrong workflow bash declaration: %s", raw)
+			}
+		}
+	}
+	body, _ := json.Marshal(requests)
+	if !strings.Contains(string(body), "dirty compute only") || strings.Contains(string(body), "wrong provider file") {
+		t.Fatal("agent read the wrong workspace")
+	}
+}
+
+type unsettledAgent struct {
+	agentSession
+	file     string
+	closeErr error
+}
+
+func (s unsettledAgent) Start(context.Context, contract.TurnID, []contract.TurnInput, func()) (contract.TurnEnded, error) {
+	return contract.TurnEnded{Outcome: contract.TurnCompleted, Final: "answer"}, nil
+}
+func (s unsettledAgent) SessionFile() string { return s.file }
+func (s unsettledAgent) Close() error        { return s.closeErr }
+
+func TestWorkflowWorkerRefusesAnUnsettledResult(t *testing.T) {
+	for _, reason := range []string{"close", "missing file", "unacknowledged tail", "missing resume", "wrong file"} {
+		t.Run(reason, func(t *testing.T) {
+			dir := t.TempDir()
+			file := filepath.Join(dir, "native.jsonl")
+			if reason != "missing file" {
+				if err := os.WriteFile(file, []byte("answer\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			client := newClient(conversationClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/v1/agent.started":
+				case "/v1/transcript.append":
+					if reason != "unacknowledged tail" {
+						t.Errorf("unexpected append on %s", reason)
+					}
+					w.WriteHeader(http.StatusConflict)
+					return
+				default:
+					t.Errorf("worker reported %s despite %s", r.URL.Path, reason)
+				}
+				w.Write([]byte(`{}`))
+			})))
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			go client.Run(ctx)
+			turn := contract.AgentTurn{ID: "attempt", Run: "wf", Node: "node", Conversation: &contract.ConversationStart{Generation: "one"}}
+			run := agentRunning{turn: turn}
+			transcript := NewTranscript(client, dir)
+			resume := ""
+			if reason == "wrong file" || reason == "missing resume" {
+				resume = filepath.Join(dir, "expected.jsonl")
+				if reason == "wrong file" {
+					if err := os.WriteFile(resume, []byte("ack"), 0600); err != nil {
+						t.Fatal(err)
+					}
+					transcript.offsets["expected.jsonl"] = 3
+				}
+			}
+			_, err := run.serveBound(ctx, client, transcript, resume, func(context.Context, contract.AgentTurn, string, string, *jsonschema.Schema, func()) (agentSession, error) {
+				if reason == "missing resume" {
+					t.Fatal("tried to open a missing transcript")
+				}
+				s := unsettledAgent{file: file}
+				if reason == "close" {
+					s.closeErr = errors.New("not closed")
+				}
+				return s, nil
+			})
+			if err == nil || ctx.Err() != nil {
+				t.Fatalf("%s: %v (context %v)", reason, err, ctx.Err())
+			}
+		})
+	}
+}
