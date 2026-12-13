@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"net/http"
 	"slices"
@@ -409,5 +410,90 @@ return await agent('read')`).Run
 	}
 	if host.links.Load() != 4 || host.resume.Load() != 3 {
 		t.Fatalf("links %d resumes %d", host.links.Load(), host.resume.Load())
+	}
+}
+
+// A workflow agent's attempt claims each Dyna tool invocation once, reader and writer alike, only while it runs on its ready
+// compute: unlike its session's turn, never on a failed box. Its claims go when the attempt ends.
+func TestAgentDirectToolClaims(t *testing.T) {
+	r := newWF2Rig(t)
+	r.agentWorkspace(r.child, "box", "")
+	activation := storetest.Activate(t, r.st, contract.ProviderOpenAI, "acct")
+	snapshot, err := r.st.ProviderActivations(r.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := r.run(wf2OneShot).Run
+	claims := func() int {
+		t.Helper()
+		var n int
+		if err := r.st.Read().QueryRow(`SELECT count(*) FROM runtime_tool_claims`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	for _, readOnly := range []bool{true, false} {
+		key := "writer"
+		if readOnly {
+			key = "reader"
+		}
+		agent := r.nodeStart(run, key, contract.Workflow2Agent, func(req *contract.Workflow2NodeStartRequest) {
+			req.Name = "review"
+			req.Grant = &contract.Workflow2AgentGrant{Cwd: "/tmp/tree", ReadOnly: readOnly}
+		}).Agent
+		turn := contract.AgentTurn{ID: agent, Run: run, Node: key, Name: "review", Post: true, Persist: true, Tools: contract.AgentTools, Dir: "/tmp/tree", Profile: contract.WorkflowProfile{Name: "fast"}}
+		if readOnly {
+			turn.Tools = contract.AgentReadOnlyTools
+		}
+		c := private.Conversation{Session: r.child, Room: r.room, Workspace: "box", Generation: key, Agent: turn.Key(), Activation: activation, Model: contract.ModelChoice{Provider: contract.ModelProviderOpenAI, ID: "m"}}
+		binding := store.Admission{Profile: "fast", Model: c.Model, Activation: c.Activation, Revision: snapshot.Revision}
+		if _, err := r.st.DispatchAgent(r.ctx, r.child, contract.AgentDispatchRequest{Workspace: c.Workspace, Turn: turn}, key, binding, contract.HarnessPig, 0); err != nil {
+			t.Fatal(err)
+		}
+		attempt := contract.TurnID(agent)
+		if claimed, err := r.st.ClaimRuntimeTool(r.ctx, c, attempt, "post_1"); err != nil || !claimed {
+			t.Fatalf("%s: %v %v", key, claimed, err)
+		}
+		if claimed, err := r.st.ClaimRuntimeTool(r.ctx, c, attempt, "post_1"); err != nil || claimed {
+			t.Fatalf("%s again: %v %v", key, claimed, err)
+		}
+		boxState := func(state string) {
+			t.Helper()
+			if err := r.st.Write(r.ctx, func(tx *sql.Tx) error {
+				_, err := tx.Exec(`UPDATE boxes SET state=? WHERE session=?`, state, r.child)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Not without the attempt, nor for another attempt, nor from another session.
+		other := c
+		other.Session = r.root
+		for _, tc := range []struct {
+			c    private.Conversation
+			turn contract.TurnID
+		}{{c, ""}, {c, "agent_other"}, {other, attempt}} {
+			if _, err := r.st.ClaimRuntimeTool(r.ctx, tc.c, tc.turn, "post_2"); !errors.Is(err, store.ErrNotFound) {
+				t.Fatalf("%s %s: %v", tc.c.Session, tc.turn, err)
+			}
+		}
+		boxState("failed")
+		if _, err := r.st.ClaimRuntimeTool(r.ctx, c, attempt, "post_3"); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("%s on a failed box: %v", key, err)
+		}
+		boxState("ready")
+		if err := r.st.SealRuntimeTools(r.ctx, r.child, attempt); err != nil {
+			t.Fatal(err)
+		}
+		if claimed, err := r.st.ClaimRuntimeTool(r.ctx, c, attempt, "post_4"); err != nil || claimed {
+			t.Fatalf("%s after its seal: %v %v", key, claimed, err)
+		}
+		if claims() != 2 {
+			t.Fatalf("%s keeps %d claims", key, claims())
+		}
+		r.nodeEnd(run, key, contract.Workflow2NodeDone, `"ok"`)
+		if claims() != 0 {
+			t.Fatalf("%s's ended attempt keeps %d claims", key, claims())
+		}
 	}
 }
