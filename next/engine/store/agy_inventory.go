@@ -17,6 +17,7 @@ func (s *Store) AgyInventory(ctx context.Context) (map[int64][]contract.BoxID, e
 	), witnesses(host,box) AS (
 	  SELECT name, '' FROM hosts
 	  UNION SELECT host, '' FROM room_leftovers
+	  UNION SELECT host, box FROM retained_boxes
 	  UNION SELECT host, '' FROM boxes WHERE host IS NOT NULL
 	  UNION SELECT create_retry_host, '' FROM boxes WHERE create_retry_host!=''
 	  UNION SELECT host, CASE WHEN state='ready' THEN nullif(box,'') ELSE '' END FROM placements

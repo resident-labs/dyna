@@ -260,3 +260,35 @@ func TestACrewStartsOnItsFixedCommitUnlessItPushedABranch(t *testing.T) {
 		}
 	}
 }
+
+func TestReplacementChecksOutPushedBranchNotMainOrUnpushedWork(t *testing.T) {
+	ctx := context.Background()
+	work, cache, root := t.TempDir(), t.TempDir(), t.TempDir()
+	git := func(dir string, args ...string) string {
+		t.Helper()
+		out, err := runGit(ctx, dir, "", args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	git(cache, "init", "--bare", "-b", "main")
+	git(work, "init", "-b", "main")
+	git(work, "config", "user.name", "Fixture")
+	git(work, "config", "user.email", "fixture@example.invalid")
+	git(work, "commit", "--allow-empty", "-m", "main")
+	git(work, "switch", "-c", "work")
+	git(work, "commit", "--allow-empty", "-m", "pushed work")
+	tip := git(work, "rev-parse", "HEAD")
+	git(work, "push", cache, "main", "work")
+	git(work, "commit", "--allow-empty", "-m", "unpublished")
+	repo := contract.BoxRepo{Name: "owner/repo", Cache: cache, Branch: "work", Base: "main"}
+	if err := setupRepo(ctx, root, t.TempDir(), repo, runGit); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(root, string(repo.Name))
+	if git(dir, "branch", "--show-current") != "work" || git(dir, "rev-parse", "HEAD") != tip {
+		t.Fatal("replacement did not start at the pushed tip")
+	}
+}

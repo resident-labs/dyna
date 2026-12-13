@@ -110,6 +110,9 @@ func Admit(hosts []Host, boxes []Box, request Box, only ...string) Placement {
 			break
 		}
 	}
+	// A pin with no slice or image is still a new allocation. It must also
+	// satisfy room rules that changed while waiting for capacity.
+	unplaced := existing == nil || existing.Image == "" && existing.Slice == ""
 	reason := PendingNoReadyHost
 	var chosen contract.HostName
 	var best float64
@@ -119,7 +122,7 @@ func Admit(hosts []Host, boxes []Box, request Box, only ...string) Placement {
 		if h.State != HostReady || h.ExecOnly || h.Health == contract.HostDegraded && (existing == nil || existing.Image == "") || (existing != nil && h.Name != existing.Host) || (h.Problem != "" && request.Image != RunnerImage && (existing == nil || existing.State == contract.BoxPending && existing.Image == "")) {
 			continue
 		}
-		if !h.servesRoom(request.Room) || h.AgentsOffFor(existing) || existing == nil && !takes(h, request.ID, only) {
+		if !h.servesRoom(request.Room) || h.AgentsOffFor(existing) || unplaced && !takes(h, request.ID, only) {
 			if reason == PendingNoReadyHost {
 				reason = PendingRoomHost
 			}
