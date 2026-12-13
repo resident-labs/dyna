@@ -244,6 +244,15 @@ func TestSetupFailureKeepsHandoffAndInputWithoutRetry(t *testing.T) {
 	if got := r.start("retry"); got != "" || gen == 0 || r.handoff() != gen {
 		t.Fatalf("unexpected retry or lost handoff: turn=%q generation=%d, want %d", got, r.handoff(), gen)
 	}
+	r.owner("try again")
+	if got := r.start("stalled"); got != "stalled" {
+		t.Fatalf("new wake dispatched %q", got)
+	}
+	r.end("stalled", contract.TurnOutputRequest{Outcome: contract.TurnStopped, Cause: contract.CauseNotStarted})
+	r.now = r.now.Add(time.Hour)
+	if got := r.start("retry"); got != "" || r.handoff() != gen {
+		t.Fatalf("stopped setup retried or lost handoff: turn=%q generation=%d, want %d", got, r.handoff(), gen)
+	}
 	r.owner("sign-in corrected")
 	if got := r.start("t2"); got != "t2" {
 		t.Fatalf("new wake dispatched %q", got)

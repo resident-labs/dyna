@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/box/compute"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/harness/agy"
@@ -30,14 +31,21 @@ type agySession struct {
 	refusedTurn contract.TurnID
 }
 
-func (s *agySession) setupTurn(ctx context.Context, turn contract.TurnID) error {
-	if s.refusal != nil {
-		if s.refusedTurn != "" && s.refusedTurn != turn {
-			s.refusal = s.Connect(ctx)
-		}
-		s.refusedTurn = turn
+func (s *agySession) setupTurn(turn contract.TurnID) (func(context.Context) error, error) {
+	if s.refusal == nil {
+		return nil, nil
 	}
-	return s.refusal
+	if s.refusedTurn == "" || s.refusedTurn == turn {
+		s.refusedTurn = turn
+		return nil, s.refusal
+	}
+	return func(ctx context.Context) error {
+		limited, cancel := context.WithTimeout(ctx, box.SessionStartupBudget)
+		defer cancel()
+		s.refusal = s.Connect(limited)
+		s.refusedTurn = turn
+		return s.refusal
+	}, nil
 }
 
 // openAgy opens the session's agy harness in place of PiG: the dyna tools, and GitHub's when the engine serves them, are its MCP servers.

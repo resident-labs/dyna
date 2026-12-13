@@ -2,11 +2,13 @@ package agent
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/harness/agy"
@@ -192,18 +194,31 @@ func TestAgySetupRefusalParksTheTurnUntilANewWake(t *testing.T) {
 			defer h.Close()
 			sink := &sinkFake{acked: make(map[contract.DeliverySeq]bool), done: make(chan contract.TurnEnded, 1)}
 			runner := &Runner{Harness: h, Sink: sink}
-			start := func(turn contract.TurnID) contract.TurnEnded {
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			start := func(turn contract.TurnID) {
 				t.Helper()
 				msg := contract.TurnStart{Turn: turn, Model: hello.Model, Inputs: []contract.TurnInput{{Delivery: 1, Text: "original brief"}}, Conversation: &contract.ConversationStart{Generation: "g", Summary: "earlier work"}}
-				if err := runner.Handle(t.Context(), contract.BoxMessage{Body: msg}); err != nil {
+				if err := runner.Handle(ctx, contract.BoxMessage{Body: msg}); err != nil {
 					t.Fatal(err)
 				}
-				return <-sink.done
+			}
+			result := func() contract.TurnEnded {
+				t.Helper()
+				select {
+				case got := <-sink.done:
+					runner.turns.Wait()
+					return got
+				case <-ctx.Done():
+					t.Fatal("turn did not settle")
+					return contract.TurnEnded{}
+				}
 			}
 			// Even after sign-in is fixed, replay and idle traffic must not make a second attempt.
 			t.Setenv(env, "")
 			for range 2 {
-				if got := start("t1"); got.Turn != "t1" || got.Outcome != contract.TurnFailed || got.Cause != contract.CauseSetupFailed || got.Error != refusal.Error() || got.ModelRetryAfterSeconds != 0 {
+				start("t1")
+				if got := result(); got.Turn != "t1" || got.Outcome != contract.TurnFailed || got.Cause != contract.CauseSetupFailed || got.Error != refusal.Error() || got.ModelRetryAfterSeconds != 0 {
 					t.Fatalf("refusal: %+v", got)
 				}
 			}
@@ -217,11 +232,27 @@ func TestAgySetupRefusalParksTheTurnUntilANewWake(t *testing.T) {
 			if err != nil || bytes.Count(data, []byte(`"authenticate"`)) != 1 || bytes.Contains(data, []byte(`"session/`)) || h.Generation() != "" || len(sink.acked) != 0 {
 				t.Fatalf("setup consumed work or retried: %s %v", data, err)
 			}
-			if got := start("t2"); got.Outcome != contract.TurnCompleted || !sink.acked[1] {
+			// A later attempt may hang in authenticate. The channel still has to receive Stop.
+			t.Setenv("FAKE_AGY_STALL_AUTH", "1")
+			start("t2")
+			waitFor(t, "second authentication attempt", func() bool {
+				data, err := os.ReadFile(log)
+				return err == nil && bytes.Count(data, []byte(`"authenticate"`)) == 2
+			})
+			start("t2") // replay while connecting
+			if err := runner.Handle(ctx, contract.BoxMessage{Body: contract.TurnStop{Turn: "t2"}}); err != nil {
+				t.Fatal(err)
+			}
+			if got := result(); got.Outcome != contract.TurnStopped || got.Cause != contract.CauseNotStarted || h.Generation() != "" || len(sink.acked) != 0 {
+				t.Fatalf("stopped setup: %+v, receipts: %v", got, sink.acked)
+			}
+			t.Setenv("FAKE_AGY_STALL_AUTH", "")
+			start("t3")
+			if got := result(); got.Outcome != contract.TurnCompleted || !sink.acked[1] {
 				t.Fatalf("new wake: %+v, receipts: %v", got, sink.acked)
 			}
 			data, err = os.ReadFile(log)
-			if err != nil || bytes.Count(data, []byte(`"authenticate"`)) != 2 || bytes.Count(data, []byte(`"session/prompt"`)) != 1 || !bytes.Contains(data, []byte("earlier work")) || !bytes.Contains(data, []byte("original brief")) {
+			if err != nil || bytes.Count(data, []byte(`"authenticate"`)) != 3 || bytes.Count(data, []byte(`"session/prompt"`)) != 1 || !bytes.Contains(data, []byte("earlier work")) || !bytes.Contains(data, []byte("original brief")) {
 				t.Fatalf("recovered conversation: %s %v", data, err)
 			}
 		})

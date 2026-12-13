@@ -350,7 +350,10 @@ func (h *Harness) Connect(ctx context.Context) error {
 		return err
 	}
 	if err := h.setup(ctx, p); err != nil {
-		return errors.Join(err, p.client.Kill())
+		if stopErr := p.client.Kill(); stopErr != nil {
+			return errors.Join(err, stopErr)
+		}
+		return err
 	}
 	h.mu.Lock()
 	h.p = p

@@ -178,6 +178,9 @@ func (a *agent) handle(id json.RawMessage, method string, raw json.RawMessage) {
 		})
 	case "authenticate":
 		a.authCount++
+		if os.Getenv("FAKE_AGY_STALL_AUTH") != "" {
+			return // keep reading stdin but never answer this request
+		}
 		if os.Getenv("FAKE_AGY_AUTH_SUBSCRIPTION") != "" {
 			a.fail(id, -32603, "SUBSCRIPTION_REQUIRED")
 			return

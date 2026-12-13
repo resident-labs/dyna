@@ -51,7 +51,7 @@ func (s *Store) EndTurn(ctx context.Context, session contract.SessionID, output 
 		}
 		// Only a turn started after the handoff became due can carry it. Failed setup never
 		// reached the harness, so a restarted box still needs the handoff at hello.
-		if output.Cause != contract.CauseSetupFailed {
+		if output.Cause != contract.CauseSetupFailed && output.Cause != contract.CauseNotStarted {
 			if _, err := tx.ExecContext(ctx, "UPDATE sessions SET handoff=0 WHERE id=? AND handoff>0 AND handoff<(SELECT COALESCE(started_seq,0) FROM turns WHERE id=?)", session, output.Turn); err != nil {
 				return err
 			}
