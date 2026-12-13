@@ -170,3 +170,28 @@ func TestIdleClearAfterADeliveredHandoffThenRestartsNeverResumesTheClearedFile(t
 		})
 	}
 }
+
+// Real PiG: a hello's handoff from an engine that binds no conversation carries the recovery notice once, and nothing the earlier
+// conversation holds reaches the model.
+func TestRealPiHelloHandoffCarriesTheRecoveryNotOldText(t *testing.T) {
+	b := newPiBox(t, "old reply", "new reply", "next reply")
+	b.cfg.New = true
+	old, _ := b.open(contract.BoxHelloResponse{})
+	if _, err := old.Start(t.Context(), "old", turn(1, "EARLIER_PRIVATE"), func() {}); err != nil {
+		t.Fatal(err)
+	}
+	old.Close()
+	b.cfg.New = false
+	native, w := b.open(hello("7"))
+	if _, err := w.Start(t.Context(), "t", turn(2, "after the switch"), func() {}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Start(t.Context(), "t2", turn(3, "next"), func() {}); err != nil {
+		t.Fatal(err)
+	}
+	first, second := b.sent(1), b.sent(2)
+	if strings.Contains(first, "EARLIER_PRIVATE") || strings.Count(first, "Fresh model conversation") != 1 || strings.Count(second, "Fresh model conversation") != 1 {
+		t.Fatalf("first:\n%s\nsecond:\n%s", first, second)
+	}
+	_ = native
+}

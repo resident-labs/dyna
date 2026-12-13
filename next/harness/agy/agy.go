@@ -57,7 +57,7 @@ type Config struct {
 	Resume        string        // runtime only: exact mirror path to reopen with HandoffGen
 	CancelTimeout time.Duration // wait for the prompt's response after session/cancel, then kill; default 15s as T3 (ARUN:92)
 	Notice        func(string)  // out-of-turn warnings
-	// Handoff is the earlier conversation as handoff.Build renders it. It starts a fresh agy session (New, or one agy could not resume)
+	// Handoff is what a fresh agy session starts from, such as handoff.Recovery. It starts a fresh agy session (New, or one agy could not resume)
 	// and rides once on that session's first prompt (handoff.Prompt, T3 ContextHandoffDelivery.ts withInlineContext). It is ignored when the
 	// stored session resumes. It is kept in agy-session.json until agy has accepted the prompt, so a restart delivers it too.
 	Handoff string
@@ -529,43 +529,33 @@ func (h *Harness) setup(ctx context.Context, p *process) error {
 // Neither a process that exited nor a sign-in error is this.
 var errResumeRejected = errors.New("agy could not resume its conversation")
 
-// resumeFailed starts a fresh session in place of the one agy cannot resume, and hands the earlier conversation to it, built from
-// this harness's own mirror files, as T3 does for a thread its provider cannot resume natively (portable-handoffs.md). A handoff the
-// caller supplied is the one used.
+// resumeFailed starts a fresh session in place of the one agy cannot resume. It starts from a handoff still owed, else from the
+// recovery notice: the earlier conversation is in the transcript, not replayed.
 func (h *Harness) resumeFailed(ctx context.Context, p *process) error {
-	carried, gen, local, err := h.mirrorHandoff()
-	if err != nil {
-		return err
-	}
-	h.notice("agy's saved conversation could not be resumed; a new one is opened and the earlier conversation is handed to it")
+	carried, gen, local := h.replacementHandoff()
+	h.notice("agy's saved conversation could not be resumed; a new one is opened, and the transcript keeps the earlier one")
 	return h.newSession(ctx, p, carried, gen, local)
 }
 
-// mirrorHandoff is the handoff a replacement session starts from: one still waiting to be delivered, else the conversation as the
-// mirror files record it.
-func (h *Harness) mirrorHandoff() (text, gen string, local bool, err error) {
+// replacementHandoff is what a replacement session starts from: a handoff still waiting to be delivered, else the recovery notice, as a
+// record of its own.
+func (h *Harness) replacementHandoff() (text, gen string, local bool) {
 	h.mu.Lock()
 	pending, supplied := h.handoff, h.supplied
 	gen, suppliedGen := h.gen, h.suppliedGen
 	fb := h.fbText
 	h.mu.Unlock()
 	if pending != "" {
-		return pending, gen, false, nil
+		return pending, gen, false
 	}
 	if supplied != "" {
-		return supplied, suppliedGen, false, nil
+		return supplied, suppliedGen, false
 	}
-	// A history built here is a record of its own: the engine's generation and what became of its handoff stay as they were.
+	// A notice given here is a record of its own: the engine's generation and what became of its handoff stay as they were.
 	if fb != "" {
-		return fb, "", true, nil
+		return fb, "", true
 	}
-	text, err = handoff.Build(h.mirrorFiles(), 0)
-	if errors.Is(err, handoff.ErrBudget) {
-		// T3 fails the turn here; a conversation with nothing to start from is better than none, and the notice says so.
-		h.notice("the earlier conversation does not fit a handoff; the new session starts without it")
-		return "", "", true, nil
-	}
-	return text, "", true, err
+	return handoff.Recovery, "", true
 }
 
 // authenticate signs in with oauth-personal, the only method Dyna uses. An agent with no sign-in is ASUP:167-177.

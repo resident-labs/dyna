@@ -5,6 +5,7 @@ import (
 	"context"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/harness/acp"
+	"github.com/resident-labs/dyna/harness/agy/handoff"
 	"io"
 	"os"
 	"path/filepath"
@@ -128,7 +129,7 @@ func TestACrashAfterAcceptNeverResendsTheHandoff(t *testing.T) {
 	}
 }
 
-func TestSessionAgyCannotResumeStartsFreshWithAHandoffOfTheMirror(t *testing.T) {
+func TestSessionAgyCannotResumeStartsFreshFromTheRecovery(t *testing.T) {
 	h, r, c := open(t, nil, nil)
 	start(t, h, "t1", input(1, "say the first words"))
 	h.Close()
@@ -149,17 +150,20 @@ func TestSessionAgyCannotResumeStartsFreshWithAHandoffOfTheMirror(t *testing.T) 
 	}
 	start(t, h2, "t2", input(2, "say more"))
 	got := lastPrompt(t, r)
-	for _, want := range []string{"Provider context handoff", "[Historical user; user_message; file=agy-1.jsonl;", "say the first words", "[Historical assistant; assistant_message;", "User message:\nsay more"} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("prompt lacks %q: %s", want, got)
-		}
+	if !strings.Contains(got, handoff.Recovery+"\n\nUser message:\nsay more") || strings.Contains(got, "say the first words") {
+		t.Fatalf("prompt = %s", got)
+	}
+	// Once agy took it, a later prompt carries it no more.
+	start(t, h2, "t3", input(3, "say again"))
+	if strings.Contains(lastPrompt(t, r), handoff.Recovery) {
+		t.Fatal("the recovery was carried twice")
 	}
 	if h2.SessionFile() != filepath.Join(c.SessionDir, "agy-2.jsonl") {
 		t.Fatalf("file = %s", h2.SessionFile())
 	}
 }
 
-func TestResumeWithoutTheCapabilityStartsFreshWithAHandoff(t *testing.T) {
+func TestResumeWithoutTheCapabilityStartsFreshFromTheRecovery(t *testing.T) {
 	h, r, c := open(t, nil, nil)
 	start(t, h, "t1", input(1, "say the first words"))
 	h.Close()
@@ -171,7 +175,7 @@ func TestResumeWithoutTheCapabilityStartsFreshWithAHandoff(t *testing.T) {
 	}
 	defer h2.Close()
 	start(t, h2, "t2", input(2, "say more"))
-	if got := lastPrompt(t, r); !strings.Contains(got, "say the first words") {
+	if got := lastPrompt(t, r); !strings.Contains(got, handoff.Recovery) || strings.Contains(got, "say the first words") {
 		t.Fatalf("prompt = %s", got)
 	}
 }
@@ -190,7 +194,7 @@ func TestResumeFailureUsesTheHandoffTheCallerGave(t *testing.T) {
 	defer h2.Close()
 	start(t, h2, "t2", input(2, "say more"))
 	got := lastPrompt(t, r)
-	if strings.Contains(got, "[Historical") || !strings.Contains(got, "FROM THE CALLER\n\nUser message:\nsay more") {
+	if strings.Contains(got, handoff.Recovery) || !strings.Contains(got, "FROM THE CALLER\n\nUser message:\nsay more") {
 		t.Fatalf("prompt = %s", got)
 	}
 }
@@ -435,7 +439,8 @@ func TestAHandoffMarkThatCannotBeSavedStopsTheSend(t *testing.T) {
 	}
 }
 
-func TestAHandoffAfterAClearReadsOnlyWhatCameAfterIt(t *testing.T) {
+// A replacement session after a /clear starts from the recovery notice and reads none of the conversations, the earlier files stay.
+func TestAReplacementAfterAClearCarriesNoEarlierText(t *testing.T) {
 	h, r, c := open(t, nil, nil)
 	start(t, h, "t1", input(1, "say before the clear"))
 	if err := h.NewConversation(context.Background()); err != nil {
@@ -452,7 +457,7 @@ func TestAHandoffAfterAClearReadsOnlyWhatCameAfterIt(t *testing.T) {
 	defer h2.Close()
 	start(t, h2, "t3", input(3, "say more"))
 	got := lastPrompt(t, r)
-	if !strings.Contains(got, "say after the clear") || strings.Contains(got, "say before the clear") {
+	if !strings.Contains(got, handoff.Recovery) || strings.Contains(got, "say after the clear") || strings.Contains(got, "say before the clear") {
 		t.Fatalf("prompt = %s", got)
 	}
 	// The earlier files are still there for the transcript.
@@ -465,7 +470,7 @@ func TestALocalFallbackNeverChangesTheEnginesGeneration(t *testing.T) {
 	h, r, c := open(t, nil, func(c *Config) { c.Handoff, c.HandoffGen = "ORIGINAL HISTORY", "7" })
 	start(t, h, "t1", input(1, "say the first words"))
 	h.Close()
-	// The same hello is replayed and agy cannot resume: the history is rebuilt from the mirror, as a record of its own.
+	// The same hello is replayed and agy cannot resume: the replacement starts from the recovery notice, as a record of its own.
 	t.Setenv("FAKE_AGY_MISSING", "fake-session-1")
 	h2, err := Open(context.Background(), c)
 	if err != nil {
@@ -485,7 +490,7 @@ func TestALocalFallbackNeverChangesTheEnginesGeneration(t *testing.T) {
 	defer h3.Close()
 	start(t, h3, "t2", input(2, "say more"))
 	got := lastPrompt(t, r)
-	if n := len(r.calls(t, "session/new")); n != 2 || strings.Contains(got, "ORIGINAL HISTORY") || !strings.Contains(got, "say the first words\n") && !strings.Contains(got, "say the first words") {
+	if n := len(r.calls(t, "session/new")); n != 2 || strings.Contains(got, "ORIGINAL HISTORY") || strings.Contains(got, "say the first words") || !strings.Contains(got, handoff.Recovery) {
 		t.Fatalf("sessions %d, prompt = %s", n, got)
 	}
 	meta, _ = readMeta(c.SessionDir)

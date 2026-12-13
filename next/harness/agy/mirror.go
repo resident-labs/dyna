@@ -142,34 +142,6 @@ func nextMirror(dir string) (string, error) {
 	return filepath.Join(dir, fmt.Sprintf("agy-%d.jsonl", highest+1)), nil
 }
 
-// mirrorFiles is every mirror file in the session directory that no /clear left behind, oldest first: the conversations this harness has had.
-func (h *Harness) mirrorFiles() []string {
-	h.mu.Lock()
-	cleared := h.cleared
-	h.mu.Unlock()
-	entries, _ := os.ReadDir(h.cfg.SessionDir)
-	type numbered struct {
-		n    int
-		path string
-	}
-	var found []numbered
-	for _, entry := range entries {
-		if m := mirrorName.FindStringSubmatch(entry.Name()); m != nil {
-			n, _ := strconv.Atoi(m[1])
-			if slices.Contains(cleared, entry.Name()) {
-				continue
-			}
-			found = append(found, numbered{n, filepath.Join(h.cfg.SessionDir, entry.Name())})
-		}
-	}
-	slices.SortFunc(found, func(a, b numbered) int { return a.n - b.n })
-	paths := make([]string, len(found))
-	for i, f := range found {
-		paths[i] = f.path
-	}
-	return paths
-}
-
 // record appends one Pi message entry to the mirror.
 func (h *Harness) record(message map[string]any) error {
 	return h.appendEntry(map[string]any{"type": "message", "message": message})
