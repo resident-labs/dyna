@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, type Snippet } from "svelte";
+  import { on } from "svelte/events";
   let { onmount, atBottom = $bindable(true), onscroll, onresize, children }: {
     onmount?: (node: HTMLDivElement) => void; atBottom?: boolean; onscroll?: () => void; onresize?: () => void; children: Snippet;
   } = $props();
@@ -24,14 +25,16 @@
   }
   onMount(() => {
     onmount?.(scroller);
+    // A queued scroll can fire on the detached element after bind:this has cleared.
+    const stopScroll = on(scroller, "scroll", scrolled);
     const sizes = new ResizeObserver(resized);
     sizes.observe(scroller);
     sizes.observe(content);
-    return () => sizes.disconnect();
+    return () => { stopScroll(); sizes.disconnect(); };
   });
 </script>
 
-<div class="thread" bind:this={scroller} onscroll={scrolled}>
+<div class="thread" bind:this={scroller}>
   <div class="body" bind:this={content} onclickcapture={() => { clicked = performance.now(); }}>
     {@render children()}
   </div>

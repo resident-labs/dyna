@@ -30,8 +30,7 @@
   } = $props();
 
   // The view is keyed by its conversation, so its window lives as long as the view.
-  // svelte-ignore state_referenced_locally
-  const view = store.window(home);
+  const { view, leave } = untrack(() => store.window(home));
   view.onunsent = request => onunsent(request);
   view.onsettled = request => onsettled(request);
   // A send that fails after the owner left and came back arrives here later, so each new one shows at once.
@@ -39,7 +38,7 @@
     const shown = new Set(untrack(() => [...view.pendingPosts.values()].map(post => post.request)));
     for (const request of unsent) if (!shown.has(request)) view.unsent(request);
   });
-  onDestroy(() => store.leave(view));
+  onDestroy(leave);
   type Item = Row | { kind: "intro"; key: string } | { kind: "steps"; key: string; labels: string[] } | { kind: "working"; key: string; lines: string[] };
   // A pending post's mentions are names; its row shows them as the sessions the engine will resolve.
   const mentioned = (names: string[]) => names.flatMap(name => {
