@@ -44,6 +44,7 @@ type boxStore interface {
 	RoomRepos(context.Context, contract.RoomID) ([]contract.RoomRepo, error)
 	ActiveRuns(context.Context) ([]store.HookRun, error)
 	PinWorkflowImage(context.Context, contract.SessionID, string) (string, error)
+	AgyCutover(context.Context) (store.AgyCutover, bool, error)
 }
 
 type Boxes struct {
@@ -177,7 +178,9 @@ func (b *Boxes) Create(ctx context.Context, spec lifecycle.BoxSpec) (string, err
 		return "", err
 	}
 	spec.Root = session.Root
-	spec.Agy = b.Pressure != nil && b.Pressure.AgyProfile(session.Profile)
+	if spec.Agy, err = b.legacyAgy(ctx, session.Profile); err != nil {
+		return "", err
+	}
 	spec.Handoff = session.HandoffGen
 	if err := b.Sockets.AddBox(spec.Box, spec.Session, session.Room); err != nil {
 		return "", box.RuntimeCreateError{Err: err}
@@ -379,7 +382,11 @@ func (b *Boxes) Start(ctx context.Context, id contract.BoxID) error {
 		}
 	}
 	// A closing box starts only to archive, so a missing sign-in cannot hold up its close.
-	agy := record.State != contract.BoxClosing && b.Pressure != nil && b.Pressure.AgyProfile(session.Profile)
+	agy, err := b.legacyAgy(ctx, session.Profile)
+	if err != nil {
+		return err
+	}
+	agy = agy && record.State != contract.BoxClosing
 	return run(contract.StartContainer, func(ctx context.Context) error {
 		if err := b.checkAgySources(ctx, host, agy); err != nil {
 			return err
@@ -559,7 +566,9 @@ func (b *Boxes) Recreate(ctx context.Context, spec lifecycle.BoxSpec, image stri
 		return err
 	}
 	spec.Root = session.Root
-	spec.Agy = b.Pressure != nil && b.Pressure.AgyProfile(session.Profile)
+	if spec.Agy, err = b.legacyAgy(ctx, session.Profile); err != nil {
+		return err
+	}
 	spec.Handoff = session.HandoffGen
 	slice, c := b.container(spec, image, shared)
 	if err := run(contract.StartSlice, func(ctx context.Context) error { return h.EnsureSlice(ctx, slice) }); err != nil {
@@ -587,6 +596,16 @@ func (b *Boxes) Recreate(ctx context.Context, spec lifecycle.BoxSpec, image stri
 	steps.Done("container start")
 	ok = true
 	return nil
+}
+
+// legacyAgy says a box of profile runs the legacy agy CLI with the host's program and sign-in mounted: an agy profile, until
+// the Antigravity cutover began. From then on no box mounts them again.
+func (b *Boxes) legacyAgy(ctx context.Context, profile contract.ProfileName) (bool, error) {
+	if b.Pressure == nil || !b.Pressure.AgyProfile(profile) {
+		return false, nil
+	}
+	_, begun, err := b.Store.AgyCutover(ctx)
+	return !begun, err
 }
 
 // agyMounts are what a box of an agy session mounts from its host: the installed program and the signed-in account folder, both

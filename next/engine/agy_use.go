@@ -106,6 +106,9 @@ func (s *AccountActions) AgyUse(ctx context.Context, caller contract.Principal, 
 		return contract.AgyUseResponse{}, &contract.Error{Code: contract.ErrConflict, Message: errAgyBusy.Error()}
 	}
 	defer end()
+	if problem := s.agyCutoverBegun(ctx); problem != nil {
+		return contract.AgyUseResponse{}, problem
+	}
 	target, err := s.agyAccountOf(ctx, strings.TrimSpace(req.Account))
 	if err != nil {
 		return contract.AgyUseResponse{}, invalid(err.Error())
@@ -299,6 +302,11 @@ func (s *AccountActions) AgyImport(ctx context.Context, caller contract.Principa
 	if use.Held {
 		return contract.AgyImportResponse{}, &contract.Error{Code: contract.ErrConflict, Message: "an account switch is unfinished; finish it first"}
 	}
+	if req.Active {
+		if problem := s.agyCutoverBegun(ctx); problem != nil {
+			return contract.AgyImportResponse{}, problem
+		}
+	}
 	if req.Active && use.Active != "" {
 		return contract.AgyImportResponse{}, &contract.Error{Code: contract.ErrConflict, Message: "an account is active already; --active is only for the first import"}
 	}
@@ -354,4 +362,15 @@ func agyImportSource(accounts, name string) (string, error) {
 		return "", errors.New("there is no token file to copy")
 	}
 	return filepath.Join(path, "antigravity-oauth-token"), nil
+}
+
+// agyCutoverBegun refuses the legacy switch, import and seeding once the Antigravity cutover began: from then on no box runs
+// the legacy agy CLI, and `dyna account activate` alone switches the account.
+func (s *AccountActions) agyCutoverBegun(ctx context.Context) *contract.Error {
+	if _, begun, err := s.service.store.AgyCutover(ctx); err != nil {
+		return failure(err)
+	} else if begun {
+		return &contract.Error{Code: contract.ErrConflict, Message: "Antigravity moved out of boxes: switch its account with `dyna account activate`"}
+	}
+	return nil
 }

@@ -267,7 +267,18 @@ func (s *Store) HoldProviderSwitch(ctx context.Context, attempt private.Activati
 
 // PublishProviderActivation makes the started attempt the provider's activation and wakes the sessions that wait with work.
 func (s *Store) PublishProviderActivation(ctx context.Context, attempt private.Activation, now time.Time) error {
-	return s.switchStep(ctx, attempt, s.wakeWaitingSessions, "state=:switching AND live_account=:target AND live_generation=:attempt",
+	return s.switchStep(ctx, attempt, func(ctx context.Context, tx *sql.Tx) error {
+		// The agy usage limits follow the account agy sessions use.
+		if attempt.Provider == contract.ProviderAgy {
+			if err := agyRow(ctx, tx); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, "UPDATE agy_account SET active=? WHERE one=1", attempt.Account); err != nil {
+				return err
+			}
+		}
+		return s.wakeWaitingSessions(ctx, tx)
+	}, "state=:switching AND live_account=:target AND live_generation=:attempt",
 		"account=:target,generation=:attempt,state=:active,target='',attempt=0,detail='',updated_at=:now",
 		sql.Named("switching", contract.ProviderSwitching), sql.Named("active", contract.ProviderActive), sql.Named("now", now.UnixMilli()))
 }

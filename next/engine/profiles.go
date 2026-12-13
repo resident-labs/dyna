@@ -643,5 +643,11 @@ func (s *Service) AgySeedProblem(ctx context.Context, caller contract.Principal,
 	if hosts[index].ExecOnly || hosts[index].NoAgents {
 		return invalid(fmt.Sprintf("host %s is exec-only or has agents off; seeding requires agents on", name))
 	}
+	// A seed copies the host sign-in for the legacy agy boxes, which run no more once the cutover began.
+	if _, begun, err := s.store.AgyCutover(ctx); err != nil {
+		return failure(err)
+	} else if begun {
+		return &contract.Error{Code: contract.ErrConflict, Message: "Antigravity moved out of boxes: no host is seeded any more"}
+	}
 	return nil
 }
