@@ -3,6 +3,7 @@ package compute
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -25,6 +26,10 @@ func roomServer(t *testing.T) (string, *atomic.Int32) {
 	}) (*mcp.CallToolResult, any, error) {
 		calls.Add(1)
 		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "echo " + in.Text}}}, nil, nil
+	})
+	mcp.AddTool(server, &mcp.Tool{Name: "big"}, func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
+		calls.Add(1)
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: strings.Repeat("x", mcpAnswerBytes)}}}, nil, nil
 	})
 	mcp.AddTool(server, &mcp.Tool{Name: "wait"}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
 		calls.Add(1)
@@ -124,6 +129,11 @@ func TestMCPToolCallsAreTheTurns(t *testing.T) {
 	if content, _ := json.Marshal(result["content"]); !strings.Contains(string(content), "echo hi") {
 		t.Fatalf("tools/call %v", result)
 	}
+	// Another request is another call, though a runtime may use its JSON-RPC ID again.
+	s.Handle(ctx, mcpCallOf("m1b", "turn_a", "room", `{"jsonrpc":"2.0","id":"a","method":"tools/call","params":{"name":"echo","arguments":{"text":"again"}}}`))
+	if result, _ := mcpAnswer(t, a.wait(t, "m1b")); !strings.Contains(fmt.Sprint(result["content"]), "echo again") {
+		t.Fatalf("the same JSON-RPC ID again: %v", result)
+	}
 	for id, body := range map[string]string{
 		"m2": `{"jsonrpc":"2.0","id":4,"method":"resources/list"}`,
 		"m3": `{"jsonrpc":"2.0","id":5,"method":"resources/read","params":{"uri":"file:///secret"}}`,
@@ -143,6 +153,20 @@ func TestMCPToolCallsAreTheTurns(t *testing.T) {
 	s.Handle(ctx, mcpCallOf("m6", "turn_a", "room", `{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"echo","arguments":{"text":"late"}}}`))
 	if answer := a.wait(t, "m6"); answer.Error == nil || answer.Error.Message != Sealed {
 		t.Fatalf("after the turn's end: %+v", answer)
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("the tool ran %d times", calls.Load())
+	}
+}
+
+// A server's answer larger than a runtime takes is not passed on: the runtime is told the call ran and its result is unknown,
+// in an answer well within what compute.answer carries.
+func TestMCPAnswersAreBounded(t *testing.T) {
+	s, a, calls := mcpServer(t)
+	s.Handle(context.Background(), mcpCallOf("m1", "turn_a", "room", `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"big"}}`))
+	answer := a.wait(t, "m1")
+	if _, code := mcpAnswer(t, answer); code != -32603 || len(answer.MCP) > 1024 || !strings.Contains(string(answer.MCP), `"id":7`) || !strings.Contains(string(answer.MCP), "unknown") {
+		t.Fatalf("a large answer: %d bytes, %.300s", len(answer.MCP), answer.MCP)
 	}
 	if calls.Load() != 1 {
 		t.Fatalf("the tool ran %d times", calls.Load())

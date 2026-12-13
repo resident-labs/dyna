@@ -16,6 +16,9 @@ import (
 	"github.com/resident-labs/dyna/contract"
 )
 
+// mcpAnswerBytes bounds an MCP call's answer, as the runtime's request is bounded: well within what compute.answer carries.
+const mcpAnswerBytes = 4 << 20
+
 // mcpWait bounds starting a session with a room MCP server, and a call outside a turn, which no turn's end stops: no call
 // waits longer on a server that never answers.
 const mcpWait = time.Minute
@@ -61,7 +64,7 @@ func (s *Server) mcp(ctx, box context.Context, call contract.ComputeMCP) (json.R
 	if err != nil {
 		return nil, &contract.Error{Code: contract.ErrUnavailable, Message: fmt.Sprintf("MCP server %s did not start: %v", call.Server, err)}
 	}
-	var answers []json.RawMessage
+	var responses []*jsonrpc.Response
 	for _, raw := range messages {
 		message, err := jsonrpc.DecodeMessage(raw)
 		if err != nil {
@@ -109,23 +112,39 @@ func (s *Server) mcp(ctx, box context.Context, call contract.ComputeMCP) (json.R
 				return nil, &contract.Error{Code: contract.ErrUnavailable, Message: err.Error()}
 			}
 		}
-		data, err := jsonrpc.EncodeMessage(response)
-		if err != nil {
-			return nil, &contract.Error{Code: contract.ErrUnavailable, Message: err.Error()}
-		}
-		answers = append(answers, data)
+		responses = append(responses, response)
 	}
-	switch {
-	case len(answers) == 0:
+	if len(responses) == 0 {
 		return nil, nil
-	case !batch:
-		return answers[0], nil
 	}
-	data, err := json.Marshal(answers)
+	data, err := encodeMCP(responses, batch)
+	if err == nil && len(data) > mcpAnswerBytes {
+		// The server answered, so its calls ran, but the runtime takes no answer this large: none of it is shown.
+		for _, response := range responses {
+			response.Result, response.Error = nil, &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: fmt.Sprintf("the server answered with %d bytes, more than the %d a runtime takes, so the answer is not shown: the call ran, and what it returned is unknown here", len(data), mcpAnswerBytes)}
+		}
+		data, err = encodeMCP(responses, batch)
+	}
 	if err != nil {
 		return nil, &contract.Error{Code: contract.ErrUnavailable, Message: err.Error()}
 	}
 	return data, nil
+}
+
+// encodeMCP writes the answer to a body: one JSON-RPC message, or a batch.
+func encodeMCP(responses []*jsonrpc.Response, batch bool) (json.RawMessage, error) {
+	answers := make([]json.RawMessage, len(responses))
+	for i, response := range responses {
+		data, err := jsonrpc.EncodeMessage(response)
+		if err != nil {
+			return nil, err
+		}
+		answers[i] = data
+	}
+	if !batch {
+		return answers[0], nil
+	}
+	return json.Marshal(answers)
 }
 
 // mcpCall decodes a request's params as P and calls fn with them. Numbers stay as sent, so a tool's arguments reach the
