@@ -1,0 +1,189 @@
+package agent
+
+import (
+	"cmp"
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/MichaelKinsy/PiG/ai"
+	"github.com/MichaelKinsy/PiG/coding/extension"
+	"github.com/resident-labs/dyna/box/compute"
+	"github.com/resident-labs/dyna/box/mcphttp"
+	"github.com/resident-labs/dyna/box/provider"
+	"github.com/resident-labs/dyna/box/sandboxmcp"
+	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/harness/agy"
+	"github.com/santhosh-tekuri/jsonschema/v6"
+)
+
+// Each workflow turn gets its own native CLI, engine pin and
+// listener. Only the engine-approved workspace tools and, where granted,
+// parent post and structured output are registered. No general Dyna server.
+type acpAgent struct {
+	*agy.Harness
+	remote compute.Dispatcher
+	id     contract.TurnID
+	mu     sync.Mutex
+	active bool
+	result json.RawMessage
+}
+
+func (w conversationWorker) openACPAgent(client *Client, hello contract.RuntimeHello, home, cwd string) openBoundAgent {
+	return func(ctx context.Context, turn contract.AgentTurn, dir, resume string, schema *jsonschema.Schema, toolCall func()) (_ agentSession, err error) {
+		remote := compute.NewRemote(client.http)
+		a := &acpAgent{remote: remote, id: contract.TurnID(turn.ID)}
+		mux := http.NewServeMux()
+		sandbox := sandboxmcp.New(a, a.turn, turn.Tools)
+		mux.Handle(agySandboxPath, sandbox)
+		var session agentSession = a
+		var tools []extension.ToolDefinition
+		instructions := "Use only your configured MCP tools. The sandbox server grants: " + strings.Join(turn.Tools, ", ") + ". No native tools or subagents."
+		if turn.Post {
+			posting := &postingAgent{agentSession: a, next: make(chan struct{})}
+			session = posting
+			tools = append(tools, posting.postTool(ctx, remoteAgentPost(remote, turn.ID)))
+			instructions += " dyna.post sends a message only to your parent."
+		}
+		if schema != nil {
+			output := structuredOutput(schema)
+			output.Name = "structured_output"
+			tools = append(tools, *output)
+			instructions += "\n" + strings.Replace(schemaInstructions(turn.Schema), "StructuredOutput", "dyna.structured_output", 1)
+		}
+		if len(tools) > 0 {
+			mux.Handle(agyDynaPath, a.roleTools(tools))
+		}
+		if len(hello.MCP) > 0 {
+			mux.Handle(contract.RuntimeMCPPath, roomMCPRoute(client.http.Transport))
+		}
+		if hello.GitHub && !slices.Contains(hello.MCP, "github") {
+			mux.Handle(contract.GitHubReadPath, modelRoute(client.http.Transport))
+		}
+		// Discovery may run before Start, but without a turn pin the engine
+		// rejects calls to GitHub or an add-on, including after a result.
+		server, err := serveScoped(ctx, func() (contract.TurnID, string) { return a.turn(), "" }, mux)
+		if err != nil {
+			return nil, err
+		}
+		defer func() {
+			if err != nil {
+				server.Close()
+			}
+		}()
+		servers := []agy.MCPServer{{Name: "sandbox", URL: server.URL + agySandboxPath, Headers: server.Headers}}
+		if len(tools) > 0 {
+			servers = append(servers, agy.MCPServer{Name: "dyna", URL: server.URL + agyDynaPath, Headers: server.Headers})
+		}
+		servers = append(servers, server.acpMCP(hello, contract.GitHubReadPath)...)
+		cfg := w.agyConfig(hello, home, cwd, dir, resume, servers)
+		cfg.Instructions += "\n\n" + turn.Instructions
+		cfg.Model, cfg.ModelInstructions = turn.Profile.Model, turn.Profile.ModelInstructions
+		cfg.ToolInstructions = instructions
+		h, err := agy.Open(ctx, cfg)
+		if err == agy.ErrStateLost {
+			return nil, provider.ErrStateLost
+		}
+		if err != nil {
+			return nil, err
+		}
+		h.Activity = func(_ contract.TurnID, kind contract.ActivityKind, _ string) {
+			if kind == contract.ActivityTool {
+				toolCall()
+			}
+		}
+		a.Harness = h
+		sandbox.BindAgy(h)
+		// The shared agent loop adds recovery once to the first prompt.
+		if err := h.Bind(ctx, contract.ConversationStart{Generation: hello.Generation}); err != nil {
+			return nil, errors.Join(err, h.Close())
+		}
+		if err := h.SetPromptSections(ctx, []contract.ContextSection{{Key: contract.ContextCwd, Text: cmp.Or(turn.Dir, hello.Workdir)}}); err != nil {
+			return nil, errors.Join(err, h.Close())
+		}
+		return &providerAgentSession{session, server}, nil
+	}
+}
+
+func (a *acpAgent) Start(ctx context.Context, _ contract.TurnID, inputs []contract.TurnInput, started func()) (contract.TurnEnded, error) {
+	a.mu.Lock()
+	a.active = true
+	a.mu.Unlock()
+	ended, err := a.Harness.Start(ctx, a.id, inputs, started)
+	a.mu.Lock()
+	a.active = false
+	ended.ToolResult = a.result
+	a.mu.Unlock()
+	return ended, err
+}
+
+func (a *acpAgent) turn() contract.TurnID {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !a.active || a.result != nil {
+		return ""
+	}
+	return a.id
+}
+
+func (a *acpAgent) Call(ctx context.Context, req contract.ToolRequest) contract.ToolResult {
+	if req.Turn == "" {
+		return contract.ToolResult{Error: "this agent turn is not accepting calls"}
+	}
+	return a.remote.Call(ctx, req)
+}
+
+// Use the same post and schema implementations as PiG. This endpoint is not
+// a session MCP proxy: a method not explicitly registered cannot run.
+func (a *acpAgent) roleTools(tools []extension.ToolDefinition) http.Handler {
+	var transport mcphttp.Transport
+	var list []sandboxmcp.Tool
+	for _, tool := range tools {
+		list = append(list, sandboxmcp.Tool{Name: tool.Name, Description: tool.Description, InputSchema: tool.Parameters})
+	}
+	endpoint := mcphttp.Endpoint{Name: "dyna", Version: "1", Tools: list, ParseCall: func(params json.RawMessage) (func(context.Context) mcphttp.Result, bool) {
+		var call struct {
+			Name      string
+			Arguments json.RawMessage
+		}
+		if json.Unmarshal(params, &call) != nil {
+			return nil, false
+		}
+		for _, tool := range tools {
+			if tool.Name != call.Name {
+				continue
+			}
+			return func(ctx context.Context) mcphttp.Result {
+				fail := func(err error) mcphttp.Result {
+					return mcphttp.Result{IsError: true, Content: []mcphttp.Content{{Type: "text", Text: err.Error()}}}
+				}
+				if a.turn() == "" {
+					return fail(errors.New("this agent turn is not accepting calls"))
+				}
+				result, err := tool.Execute(ctx, "mcp_"+rand.Text(), call.Arguments, nil)
+				if err != nil {
+					return fail(err)
+				}
+				if tool.Name == "structured_output" {
+					a.mu.Lock()
+					if a.result == nil {
+						a.result = result.Details.(json.RawMessage)
+					}
+					a.mu.Unlock()
+				}
+				var content []mcphttp.Content
+				for _, part := range result.Content {
+					content = append(content, mcphttp.Content{Type: "text", Text: part.(ai.TextContent).Text})
+				}
+				return mcphttp.Result{Content: content}
+			}, true
+		}
+		return nil, false
+	}}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { transport.Serve(w, r, endpoint) })
+}
