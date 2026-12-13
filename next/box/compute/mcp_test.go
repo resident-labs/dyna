@@ -95,11 +95,9 @@ func TestMCPBootstrapKeepsNoRecord(t *testing.T) {
 	if result["protocolVersion"] != "2025-06-18" || string(capabilities) != `{"tools":{}}` {
 		t.Fatalf("initialize %v", result)
 	}
-	s.Handle(ctx, mcpCallOf("m2", "", "room", `[{"jsonrpc":"2.0","method":"notifications/initialized"},{"jsonrpc":"2.0","id":2,"method":"tools/list"}]`))
-	answer := a.wait(t, "m2")
-	var batch []map[string]any
-	if err := json.Unmarshal(answer.MCP, &batch); err != nil || len(batch) != 1 || !strings.Contains(string(answer.MCP), `"name":"echo"`) {
-		t.Fatalf("tools/list %s %v", answer.MCP, err)
+	s.Handle(ctx, mcpCallOf("m2", "", "room", `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`))
+	if answer := a.wait(t, "m2"); !strings.Contains(string(answer.MCP), `"name":"echo"`) {
+		t.Fatalf("tools/list %s", answer.MCP)
 	}
 	s.Handle(ctx, mcpCallOf("m3", "", "room", `{"jsonrpc":"2.0","method":"notifications/initialized"}`))
 	if answer := a.wait(t, "m3"); answer.Error != nil || len(answer.MCP) != 0 {
@@ -143,6 +141,11 @@ func TestMCPToolCallsAreTheTurns(t *testing.T) {
 		if _, code := mcpAnswer(t, a.wait(t, id)); code != -32601 {
 			t.Fatalf("%s answered %v", body, code)
 		}
+	}
+	// A batch's answers would add up past any bound, so none of its calls runs.
+	s.Handle(ctx, mcpCallOf("m4b", "turn_a", "room", `[{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"echo","arguments":{"text":"batch"}}}]`))
+	if answer := a.wait(t, "m4b"); answer.Error == nil || answer.Error.Code != contract.ErrInvalid || len(answer.MCP) != 0 {
+		t.Fatalf("a batch: %+v", answer)
 	}
 	s.Handle(ctx, mcpCallOf("m5", "turn_a", "elsewhere", `{"jsonrpc":"2.0","id":7,"method":"tools/list"}`))
 	if answer := a.wait(t, "m5"); answer.Error == nil || answer.Error.Code != contract.ErrUnavailable {

@@ -82,7 +82,7 @@ type ComputeCall struct {
 	Jobs bool `json:"jobs,omitempty"`
 	// Context reads the checkout's prompt sections: its AGENTS.md files, the box's skills and the folder tools start in.
 	Context bool `json:"context,omitempty"`
-	// MCP hands one JSON-RPC message, or a batch, to a room MCP server the box started. Only one that starts a server's
+	// MCP hands one JSON-RPC message, never a batch, to a room MCP server the box started. Only one that starts a server's
 	// session, MCPBootstrap's methods alone, comes outside a turn, and the box keeps no record of it.
 	MCP *ComputeMCP `json:"mcp,omitempty"`
 }
@@ -105,7 +105,7 @@ type ComputeAnswerRequest struct {
 	Jobs      []ShellJobID      `json:"jobs,omitempty"`
 	HostJobs  []ShellJobID      `json:"hostJobs,omitempty"`
 	Context   []ContextSection  `json:"context,omitempty"`
-	// MCP is the JSON-RPC answer to an MCP call's body; a body of notifications alone has none.
+	// MCP is the JSON-RPC answer to an MCP call's message; a notification has none.
 	MCP json.RawMessage `json:"mcp,omitempty"`
 }
 type ComputeAnswerResponse struct{}
