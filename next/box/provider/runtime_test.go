@@ -63,6 +63,7 @@ func TestMain(m *testing.M) {
 		for {
 			req, _ := http.NewRequestWithContext(ctx, "GET", "http://dyna/channel", nil)
 			req.Header.Set("Home", home)
+			req.Header.Set("Proxy", AgyProxy(ctx))
 			resp, err = client.Do(req)
 			if err == nil {
 				io.Copy(io.Discard, resp.Body)
@@ -82,6 +83,12 @@ func TestMain(m *testing.M) {
 }
 
 func TestWorkerSurvivesReconnectAndRetiresWithoutReplaying(t *testing.T) {
+	for _, adapter := range []string{"pig", "agy"} {
+		t.Run(adapter, func(t *testing.T) { testReconnect(t, adapter) })
+	}
+}
+
+func testReconnect(t *testing.T, adapter string) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	binary, err := os.Executable()
@@ -89,14 +96,16 @@ func TestWorkerSurvivesReconnectAndRetiresWithoutReplaying(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("TEST_KEY", "not for a conversation")
+	t.Setenv("DYNA_PROVIDER_AGY_PROXY", "must not inherit")
 	socket := filepath.Join(t.TempDir(), "control")
 	done := make(chan error, 1)
-	go func() { done <- supervise(ctx, socket, binary, false) }()
+	go func() { done <- supervise(ctx, socket, binary, adapter) }()
 	defer func() { cancel(); <-done }()
 	boot := probe(t, ctx, socket)
 	calls := make(chan string, 10)
 	type connection struct {
 		home  string
+		proxy string
 		close func()
 	}
 	attach := func(key string) connection {
@@ -107,21 +116,21 @@ func TestWorkerSurvivesReconnectAndRetiresWithoutReplaying(t *testing.T) {
 		if _, err := io.ReadFull(server, reply[:]); err != nil || string(reply[:]) != LinkReady {
 			t.Fatalf("attach preamble %q: %v", reply, err)
 		}
-		got := make(chan string, 1)
+		got := make(chan connection, 1)
 		go ServeLink(ctx, server, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
 			case "/call":
 				data, _ := io.ReadAll(r.Body)
 				calls <- string(data)
 			case "/channel":
-				got <- r.Header.Get("Home")
+				got <- connection{r.Header.Get("Home"), r.Header.Get("Proxy"), func() { server.Close() }}
 				w.(http.Flusher).Flush()
 				<-r.Context().Done()
 			}
 		}))
 		select {
-		case home := <-got:
-			return connection{home, func() { server.Close() }}
+		case c := <-got:
+			return c
 		case <-ctx.Done():
 			t.Fatal("worker did not open channel")
 			return connection{}
@@ -131,6 +140,9 @@ func TestWorkerSurvivesReconnectAndRetiresWithoutReplaying(t *testing.T) {
 	a := attach(first)
 	b := attach(second)
 	defer b.close()
+	if a.proxy != b.proxy || adapter == "pig" && a.proxy != "" || adapter == "agy" && !strings.HasPrefix(a.proxy, "127.0.0.1:") {
+		t.Fatalf("unexpected %s exit: %q %q", adapter, a.proxy, b.proxy)
+	}
 	if a.home == "" || a.home == b.home || <-calls != a.home || <-calls != b.home {
 		t.Fatal("workers did not get independent homes")
 	}
@@ -168,7 +180,7 @@ func TestControlRejectsUnrecognizedRequests(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	socket := filepath.Join(t.TempDir(), "control")
-	go supervise(ctx, socket, "/missing", false)
+	go supervise(ctx, socket, "/missing", "pig")
 	boot := probe(t, ctx, socket)
 	for _, req := range []request{{"attach", "..", boot}, {"unknown", strings.Repeat("a", 64), boot}, {"attach", strings.Repeat("c", 64), boot}} {
 		c, err := net.Dial("unix", socket)
@@ -219,7 +231,7 @@ func TestRetireStaysUnconfirmedWhenNativeChildOutlivesWorker(t *testing.T) {
 	}
 	socket := filepath.Join(dir, "s")
 	done := make(chan error, 1)
-	go func() { done <- supervise(ctx, socket, launcher, false) }()
+	go func() { done <- supervise(ctx, socket, launcher, "pig") }()
 	defer func() { cancel(); <-done }()
 	boot := probe(t, ctx, socket)
 	key := strings.Repeat("d", 64)

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/resident-labs/dyna/box"
+	"github.com/resident-labs/dyna/box/egress"
 	"github.com/resident-labs/dyna/box/images"
 	"github.com/resident-labs/dyna/box/podman"
 	"github.com/resident-labs/dyna/box/provider"
@@ -42,8 +43,11 @@ var startLock sync.Mutex
 // Supervisor records one immutable boot receipt per activation. The account
 // gate serializes changes and a fixed name excludes overlapping runtimes.
 type Supervisor struct {
-	Layout box.Layout
-	Binary string
+	Layout           box.Layout
+	Binary           string
+	ActivationServes func(context.Context, private.Activation) (bool, error)
+	egressMu         sync.Mutex
+	exit             *exit
 }
 
 const (
@@ -174,6 +178,14 @@ func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke bool
 			if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
 				return errors.New("agy account token unavailable")
 			}
+			dir, err := egressDir(a)
+			if err != nil {
+				return err
+			}
+			if err := os.Mkdir(dir, 0700); err != nil {
+				return err
+			}
+			args = append(args, "--volume", dir+":"+provider.EgressDir+":ro")
 			args = append(args, "--volume", s.Layout.HostAgyBinary()+":"+box.AgyBinary+":ro", "--volume", token+":"+provider.TokenPath+":ro")
 			adapter = "agy"
 		}
@@ -225,6 +237,7 @@ func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke bool
 // Stop is idempotent, including after a crash between podman rm and publishing
 // the next activation. A failed inspection is not evidence of absence.
 func (s *Supervisor) Stop(ctx context.Context, a private.Activation) error {
+	s.Revoke(a)
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	id, _, err := lookup(ctx, a)
@@ -253,6 +266,13 @@ func (s *Supervisor) Stop(ctx context.Context, a private.Activation) error {
 		if present, err := exists(ctx, original); err != nil || present {
 			return errors.New("provider container ID not confirmed absent")
 		}
+	}
+	if a.Provider == contract.ProviderAgy {
+		dir, err := egressDir(a)
+		if err != nil {
+			return err
+		}
+		return os.RemoveAll(dir)
 	}
 	return nil
 }
@@ -354,6 +374,13 @@ func (s *Supervisor) serve(ctx context.Context, a private.Activation, session co
 		return ErrRetirementUnconfirmed
 	default:
 		return errors.New("unsupported provider link")
+	}
+	if a.Provider == contract.ProviderAgy {
+		release, err := s.acquireEgress(a, egress.PublicDial())
+		if err != nil {
+			return err
+		}
+		defer release()
 	}
 	conn.SetReadDeadline(time.Time{})
 	provider.ServeLink(ctx, conn, handler)

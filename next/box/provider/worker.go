@@ -23,6 +23,7 @@ var ErrStateLost = errors.New("provider conversation state lost")
 type workerKey struct{}
 type lifecycle struct {
 	resume bool
+	proxy  string
 	idle   atomic.Pointer[func() bool]
 }
 
@@ -32,6 +33,14 @@ func SetIdleCheck(ctx context.Context, check func() bool) {
 	if life, ok := ctx.Value(workerKey{}).(*lifecycle); ok && check != nil {
 		life.idle.Store(&check)
 	}
+}
+
+// AgyProxy is the manager's container-local host:port, absent for PiG.
+func AgyProxy(ctx context.Context) string {
+	if life, ok := ctx.Value(workerKey{}).(*lifecycle); ok {
+		return life.proxy
+	}
+	return ""
 }
 
 // Resuming requires the adapter to open this exact worker's settled state.
@@ -69,7 +78,7 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 func serveWorker(ctx context.Context, listener *net.UnixListener, run func(context.Context, *http.Client) error, idle time.Duration) error {
-	life := &lifecycle{resume: os.Getenv("DYNA_RESUME") == "1"}
+	life := &lifecycle{resume: os.Getenv("DYNA_RESUME") == "1", proxy: os.Getenv("DYNA_PROVIDER_AGY_PROXY")}
 	ctx = context.WithValue(ctx, workerKey{}, life)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()

@@ -76,7 +76,13 @@ func fixture(t *testing.T) (*Supervisor, private.Activation) {
 	t.Setenv("TEST_BINARY", binary)
 	t.Setenv("PATH", root+":"+os.Getenv("PATH"))
 	t.Setenv("FAKE_PODMAN", root)
-	t.Setenv("XDG_RUNTIME_DIR", root)
+	// Unix sockets have a fixed path budget, including the test name.
+	runtimeDir, err := os.MkdirTemp("", "xdg-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(runtimeDir) })
+	t.Setenv("XDG_RUNTIME_DIR", runtimeDir)
 	return &Supervisor{Layout: box.Layout{HostData: root, Data: root}, Binary: binary}, private.Activation{Provider: contract.ProviderOpenAI, Account: "A-private-id", Generation: 11}
 }
 
@@ -205,8 +211,35 @@ func TestAgyMountsOneOpaqueTokenAndProgramReadOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	commands := logCalls(t)
-	if strings.Contains(commands, "opaque-test-token") || strings.Count(commands, "--volume") != 3 || !strings.Contains(commands, token+":"+provider.TokenPath+":ro") || !strings.Contains(commands, s.Layout.HostAgyBinary()+":"+box.AgyBinary+":ro") {
+	dir, err := egressDir(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(commands, "opaque-test-token") || strings.Count(commands, "--volume") != 4 || !strings.Contains(commands, dir+":"+provider.EgressDir+":ro") || !strings.Contains(commands, token+":"+provider.TokenPath+":ro") || !strings.Contains(commands, s.Layout.HostAgyBinary()+":"+box.AgyBinary+":ro") {
 		t.Fatal("wrong activation mounts")
+	}
+	path := filepath.Join(dir, provider.EgressSocket)
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("start opened network access without a link")
+	}
+	s.ActivationServes = func(context.Context, private.Activation) (bool, error) { return false, nil }
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		info, err := os.Stat(path)
+		if err != nil || info.Mode()&os.ModeSocket == 0 {
+			t.Error("no egress socket by first request")
+		}
+	})
+	if err := s.Serve(t.Context(), a, "A", "1", handler); !errors.Is(err, ErrDisconnected) {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("last disconnected link left socket behind")
+	}
+	if err := s.Stop(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatal("stop left the activation directory behind")
 	}
 }
 
