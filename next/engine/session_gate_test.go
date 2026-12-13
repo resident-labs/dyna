@@ -91,7 +91,8 @@ func TestGovernedProfileChangeKeepsComputeAndSummarizesPrivately(t *testing.T) {
 	if ask == nil || ask.Generation != old.Conversation.Generation {
 		t.Fatalf("ask: %+v", ask)
 	}
-	if err := s.store.CheckHandoff(ctx, sid, ask.Generation, ask.Request); err != nil {
+	outgoing := private.Conversation{Session: sid, Room: room, Generation: old.Conversation.Generation, Workspace: old.Conversation.Workspace, Activation: first, Model: old.Conversation.Model}
+	if _, _, err := s.store.CheckConversation(ctx, outgoing, private.Pin{Handoff: ask.Request}); err != nil {
 		t.Fatal(err)
 	}
 	wakeSession(t, s, ctx, room, sid)
