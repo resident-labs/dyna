@@ -517,3 +517,58 @@ func TestAClearedGenerationStaysClearedAcrossAReplacementAndARestart(t *testing.
 		t.Fatalf("meta = %+v", meta)
 	}
 }
+
+// A bind whose session agy refuses to open leaves the session it would have replaced, in memory and on disk; the same generation again
+// opens a new session and carries the binding's recovery.
+func TestABindAgyRefusesLeavesTheGenerationUntaken(t *testing.T) {
+	t.Setenv("FAKE_AGY_NEW_FAIL", "2")
+	h, r, c := open(t, nil, nil)
+	start(t, h, "t1", input(1, "say before"))
+	before, _ := readMeta(c.SessionDir)
+	binding := contract.ConversationStart{Generation: "g2", Recovery: "G2_RECOVERY"}
+	if err := h.Bind(t.Context(), binding); err == nil {
+		t.Fatal("the refused session was bound")
+	}
+	if after, _ := readMeta(c.SessionDir); h.Generation() != "" || after.Gen != before.Gen || after.SessionID != before.SessionID || after.Mirror != before.Mirror {
+		t.Fatalf("generation %q, saved %+v, before %+v", h.Generation(), after, before)
+	}
+	if err := h.Bind(t.Context(), binding); err != nil {
+		t.Fatal(err)
+	}
+	start(t, h, "t2", input(2, "say after"))
+	if got := lastPrompt(t, r); !strings.Contains(got, "G2_RECOVERY") || h.Generation() != "g2" || len(r.calls(t, "session/new")) != 3 {
+		t.Fatalf("generation %q, session/new calls %d, prompt = %s", h.Generation(), len(r.calls(t, "session/new")), got)
+	}
+}
+
+// A bind whose new session cannot be saved leaves the earlier generation with its own session, never paired with the new one.
+func TestABindWhoseStateCannotBeSavedKeepsTheEarlierSession(t *testing.T) {
+	h, r, c := open(t, nil, nil)
+	start(t, h, "t1", input(1, "say before"))
+	h.mu.Lock()
+	id := h.sessionID
+	h.mu.Unlock()
+	mirror := h.SessionFile()
+	blocker := filepath.Join(c.SessionDir, "agy-session.json.tmp")
+	if err := os.Mkdir(blocker, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	binding := contract.ConversationStart{Generation: "g2", Recovery: "G2_RECOVERY"}
+	if err := h.Bind(t.Context(), binding); err == nil {
+		t.Fatal("a session whose state was not saved was bound")
+	}
+	h.mu.Lock()
+	gen, after := h.gen, h.sessionID
+	h.mu.Unlock()
+	if gen != "" || after != id || h.SessionFile() != mirror {
+		t.Fatalf("generation %q, session %q (was %q), mirror %s (was %s)", gen, after, id, h.SessionFile(), mirror)
+	}
+	os.Remove(blocker)
+	if err := h.Bind(t.Context(), binding); err != nil {
+		t.Fatal(err)
+	}
+	start(t, h, "t2", input(2, "say after"))
+	if got := lastPrompt(t, r); !strings.Contains(got, "G2_RECOVERY") || h.SessionFile() == mirror {
+		t.Fatalf("mirror %s, prompt = %s", h.SessionFile(), got)
+	}
+}

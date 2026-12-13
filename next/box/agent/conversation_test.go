@@ -25,6 +25,7 @@ type ledgerPi struct {
 	conversations int
 	release       chan struct{} // Start waits for it, if set
 	hold          bool
+	failNew       int // NewConversation fails this many times first
 	aborted       chan struct{}
 	abort         sync.Once
 }
@@ -51,6 +52,10 @@ func (p *ledgerPi) Delivered(_ context.Context, id contract.DeliverySeq) (bool, 
 func (p *ledgerPi) NewConversation(context.Context) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.failNew > 0 {
+		p.failNew--
+		return errors.New("pi could not open a new session file")
+	}
 	p.conversations++
 	p.ledger = map[contract.DeliverySeq]bool{}
 	return nil
@@ -193,6 +198,35 @@ func TestRunnerFailsATurnWhoseConversationCannotOpen(t *testing.T) {
 				t.Fatalf("turn %q still active", active)
 			}
 		})
+	}
+}
+
+// A new conversation that cannot open leaves the generation untaken: the turn fails, and the next turn of the same generation opens it
+// and carries its recovery, instead of running in the conversation being left.
+func TestRunnerRetriesAGenerationWhoseConversationCouldNotOpen(t *testing.T) {
+	pi := &ledgerPi{ledger: map[contract.DeliverySeq]bool{}, failNew: 1}
+	runner, w, sink := boundRunner(t, pi, handoffRecord{Gen: "g1", Bound: true, Status: handoffAccepted})
+	if err := runner.Handle(t.Context(), boundStart("t1", "g2", "RECOVERY", contract.TurnInput{Delivery: 1, Text: "first try"})); err != nil {
+		t.Fatal(err)
+	}
+	if ended := <-sink.done; ended.Outcome != contract.TurnFailed || ended.Cause != contract.CauseSetupFailed {
+		t.Fatalf("ended %+v", ended)
+	}
+	runner.turns.Wait()
+	if w.Generation() != "g1" {
+		t.Fatalf("generation %q taken before its conversation opened", w.Generation())
+	}
+	// A restart in between would open a new conversation: the saved record already names the generation.
+	if saved := onDisk(t, w.path); saved.Gen != "g2" || saved.Status != handoffPending {
+		t.Fatalf("saved %+v", saved)
+	}
+	if err := runner.Handle(t.Context(), boundStart("t2", "g2", "RECOVERY", contract.TurnInput{Delivery: 1, Text: "first try"})); err != nil {
+		t.Fatal(err)
+	}
+	<-sink.done
+	runner.turns.Wait()
+	if pi.conversations != 1 || len(pi.texts) != 1 || !strings.HasPrefix(pi.texts[0], "RECOVERY") || w.Generation() != "g2" {
+		t.Fatalf("conversations %d, prompts %q, generation %q", pi.conversations, pi.texts, w.Generation())
 	}
 }
 
