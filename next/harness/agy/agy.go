@@ -41,12 +41,15 @@ type Config struct {
 	// orchestrationInstructions.ts t3AcpPromptWithInstructions, adapter.ts:10022). ModelInstructions are a context section,
 	// resent when TransferModel changes them.
 	Instructions, ModelInstructions string
+	// ToolInstructions replaces main-session tool guidance for scoped workers.
+	ToolInstructions string
 	// ProjectFiles are the AGENTS.md files read for every prompt into the project_context section, labelled as PiG labels
 	// them, so an edit reaches a running session at its next prompt, as pi's project_context does.
 	ProjectFiles []string
 	ReadFiles    harness.ReadFiles // fetch project files and input attachments from compute
 	MCPServers   []MCPServer
-	LegacyBox    bool // old box handoff and search_web policy; never set in a runtime
+	SearchWeb    bool // explicit native search_web grant for ordinary sessions only
+	LegacyBox    bool // old box handoff and CLI compatibility; never set in a runtime
 	// Proxy is the loopback address of the HTTPS proxy agy reaches Google through (host:port). It is set in agy's environment, with every
 	// other proxy variable of the host dropped, and never left out by the caller that runs agy in a box.
 	Proxy         string
@@ -238,7 +241,7 @@ func Prepare(c Config) (*Harness, error) {
 var dropped = []string{
 	"GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION",
 	"GOOGLE_CLOUD_QUOTA_PROJECT", "GOOGLE_GENAI_USE_VERTEXAI", "GCLOUD_PROJECT", "CLOUDSDK_CORE_PROJECT", "AGY_ACP_CCPA_PROJECT",
-	"AGY_ACP_ENABLE_OAUTH", "GEMINI_HOME", "AGY_ACP_FORCE_FILE_STORAGE", "AGY_CLI_DISABLE_AUTO_UPDATE", AllowedMCPServersEnv, LegacySearchWebEnv, "BROWSER",
+	"AGY_ACP_ENABLE_OAUTH", "GEMINI_HOME", "AGY_ACP_FORCE_FILE_STORAGE", "AGY_CLI_DISABLE_AUTO_UPDATE", AllowedMCPServersEnv, SearchWebEnv, "BROWSER",
 	"PYTHONUNBUFFERED", "ELECTRON_RUN_AS_NODE", "CHROME_CRASHPAD_PIPE_NAME", "TMPDIR",
 }
 
@@ -484,8 +487,8 @@ func (h *Harness) spawn(ctx context.Context) (*process, error) {
 			cmd := exec.Command(h.cfg.Binary, AcpArgs(h.cfg.GeminiDir)...)
 			cmd.Dir = h.cfg.Dir
 			cmd.Env = append(Environment(os.Environ(), h.cfg.GeminiDir, tmp, h.cfg.Proxy), AllowedMCPServersEnv+"="+strings.Join(allowed, ","))
-			if h.cfg.LegacyBox {
-				cmd.Env = append(cmd.Env, LegacySearchWebEnv+"=1")
+			if h.cfg.SearchWeb {
+				cmd.Env = append(cmd.Env, SearchWebEnv+"=1")
 			}
 			return cmd
 		},

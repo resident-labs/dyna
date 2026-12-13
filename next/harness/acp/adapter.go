@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+
+	"github.com/resident-labs/dyna/contract"
 )
 
 // Adapter describes one reviewed release of an official CLI. The supervisor
@@ -63,25 +65,16 @@ func (a Adapter) verifyPolicy() error {
 	return nil
 }
 
-// ApprovedServer is shared by launch validation and out-of-process CLI hooks.
-func ApprovedServer(name string) bool {
-	switch name {
-	case "dyna", "sandbox", "github":
-		return true
-	default:
-		return false
-	}
-}
-
-func servers(list []MCPServer) ([]map[string]any, error) {
+func servers(list []MCPServer, legacy bool) ([]map[string]any, error) {
 	if len(list) == 0 {
 		return nil, errors.New("ACP needs a Dyna tool transport")
 	}
 	names := map[string]bool{}
 	var wire []map[string]any
+	var origin, scope string
 	for _, s := range list {
-		if !ApprovedServer(s.Name) {
-			return nil, errors.New("unrecognized ACP tool server")
+		if err := contract.ValidateMCPName(s.Name); err != nil {
+			return nil, err
 		}
 		u, err := url.Parse(s.URL)
 		if err != nil || u.Scheme != "http" || u.User != nil || u.Hostname() != "127.0.0.1" || names[s.Name] {
@@ -89,6 +82,19 @@ func servers(list []MCPServer) ([]map[string]any, error) {
 		}
 		if port, err := strconv.ParseUint(u.Port(), 10, 16); err != nil || port == 0 {
 			return nil, errors.New("ACP tool server needs a loopback port")
+		}
+		if legacy {
+			switch s.Name {
+			case "dyna", "sandbox", "github":
+			default:
+				return nil, errors.New("unrecognized legacy ACP tool server")
+			}
+		} else {
+			token := s.Headers["X-Dyna-Conversation"]
+			if token == "" || len(s.Headers) != 1 || origin != "" && (u.Host != origin || token != scope) {
+				return nil, errors.New("ACP tools must share one scoped conversation transport")
+			}
+			origin, scope = u.Host, token
 		}
 		names[s.Name] = true
 		headers := []map[string]string{}
@@ -120,7 +126,7 @@ func (a Adapter) launch(ctx context.Context, handler Handler, legacyVersion func
 	if a.Agent == "" || a.Version == "" || a.Protocol < 1 || a.Command == nil {
 		return nil, errors.New("incomplete ACP adapter")
 	}
-	wire, err := servers(a.Servers)
+	wire, err := servers(a.Servers, legacyVersion != nil)
 	if err != nil {
 		return nil, err
 	}

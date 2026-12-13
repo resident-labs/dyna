@@ -88,6 +88,7 @@ func openAgy(ctx context.Context, hello contract.BoxHelloResponse, proxy, workdi
 		ModelInstructions: hello.ModelInstructions,
 		MCPServers:        servers,
 		LegacyBox:         true,
+		SearchWeb:         true, // retain the existing in-box main session search grant
 		Proxy:             proxy,
 		New:               hello.Fresh || hello.Handoff,
 		Handoff:           history,

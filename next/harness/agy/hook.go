@@ -9,18 +9,17 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/resident-labs/dyna/harness/acp"
+	"github.com/resident-labs/dyna/contract"
 )
 
 // AllowedMCPServersEnv carries the comma-separated MCP server names this agy session may call
 // through the PreToolUse hook.
 const AllowedMCPServersEnv = "DYNA_ALLOWED_MCP_SERVERS"
 
-// LegacySearchWebEnv is set only by the pre-migration box launcher. No new
-// runtime inherits its historical native search_web exception.
-const LegacySearchWebEnv = "DYNA_AGY_LEGACY_SEARCH_WEB"
+// SearchWebEnv passes an ordinary session's explicit agy search grant to its hook.
+const SearchWebEnv = "DYNA_AGY_SEARCH_WEB"
 
-const hookDenyReason = "Built-in tools are disabled; use call_mcp_tool with sandbox (read, write, edit, bash, job), dyna, or github."
+const hookDenyReason = "This tool is disabled; use call_mcp_tool with a configured MCP server."
 
 // Resolve this deployment's binary rather than assuming a box mount inside
 // the runtime container. Missing allowlist or unavailable hook means deny.
@@ -50,7 +49,7 @@ func ParseAllowedServersEnv(raw string) []string {
 	var names []string
 	for _, part := range strings.Split(raw, ",") {
 		trimmed := strings.TrimSpace(part)
-		if trimmed != "" && !acp.ApprovedServer(trimmed) {
+		if trimmed != "" && contract.ValidateMCPName(trimmed) != nil {
 			return nil
 		}
 		if trimmed != "" && !slices.Contains(names, trimmed) {
@@ -92,7 +91,7 @@ func EvaluateHookInput(raw []byte, allowedServers []string) HookDecision {
 	if len(args) == 0 || string(args) == "null" {
 		args = tool["rawInput"]
 	}
-	if isAllowedTool(name, args, allowedServers, os.Getenv(LegacySearchWebEnv) == "1") {
+	if isAllowedTool(name, args, allowedServers, os.Getenv(SearchWebEnv) == "1") {
 		return HookDecision{Decision: "allow"}
 	}
 	return deny
@@ -100,11 +99,11 @@ func EvaluateHookInput(raw []byte, allowedServers []string) HookDecision {
 
 // isAllowedTool reports whether a tool call is permitted by both the PreToolUse hook and
 // ACP session/request_permission gating.
-func isAllowedTool(name string, rawArgs json.RawMessage, allowedServers []string, legacySearchWeb bool) bool {
+func isAllowedTool(name string, rawArgs json.RawMessage, allowedServers []string, searchWeb bool) bool {
 	if name == "" || len(allowedServers) == 0 {
 		return false
 	}
-	if legacySearchWeb && name == "search_web" {
+	if searchWeb && name == "search_web" {
 		return true
 	}
 	server, _, _, ok := unwrapMCPTool(name, rawArgs, allowedServers)

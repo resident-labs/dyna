@@ -7,6 +7,9 @@
 //	think          a thought chunk, then "thought"
 //	tool           a tool call that asks permission, completes, then "tool done"
 //	sandbox-image  read sample.jpg from the sandbox without reading stdin until MCP answers
+//	addon-check    ping only the scoped fixture MCP server
+//	role-check     report scoped MCP calls and native session ID
+//	role-result    submit a structured workflow result through MCP
 //	hold           run until cancelled, or until another prompt steers it
 //	stubborn       run forever and ignore session/cancel
 //	quota          an upstream 429 as the chat text, then end_turn
@@ -21,12 +24,14 @@
 //	/compact       reply "compacted"
 //
 // Environment: FAKE_AGY_LOG (file every received line is appended to, the answers to its permission requests included),
+// FAKE_AGY_UNIQUE_SESSIONS (distinct native ids across concurrent agents),
 // FAKE_AGY_VERSION, FAKE_AGY_NO_APPEND, FAKE_AGY_AUTH_FAIL (FAKE_AGY_AUTH_SUBSCRIPTION: the error is SUBSCRIPTION_REQUIRED), FAKE_AGY_MISSING (a session id resume refuses),
 // FAKE_AGY_STARTUP_PERMISSION (ask permission once the session exists, with no prompt open), FAKE_AGY_NO_COMPACT, FAKE_AGY_REAUTH (session setup answers -32000 until authenticate has run twice).
 package fakeagent
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -36,6 +41,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/resident-labs/dyna/harness/agy/sessiondb"
@@ -51,10 +57,9 @@ type agent struct {
 	log    *os.File
 
 	mu        sync.Mutex
-	sandbox   string // URL offered in session/new
-	headers   http.Header
-	sid       string // the session the updates are for
-	gemini    string // --gemini-dir
+	servers   map[string]mcpServer // transports offered in session/new or session/resume
+	sid       string               // the session the updates are for
+	gemini    string               // --gemini-dir
 	sessions  int
 	authCount int
 	model     string
@@ -211,14 +216,13 @@ func (a *agent) handle(id json.RawMessage, method string, raw json.RawMessage) {
 			}
 		}
 		json.Unmarshal(raw, &p)
+		a.servers = map[string]mcpServer{}
 		for _, server := range p.MCPServers {
-			if server.Name == "sandbox" {
-				a.sandbox = server.URL
-				a.headers = make(http.Header)
-				for _, h := range server.Headers {
-					a.headers.Add(h.Name, h.Value)
-				}
+			headers := make(http.Header)
+			for _, h := range server.Headers {
+				headers.Add(h.Name, h.Value)
 			}
+			a.servers[server.Name] = mcpServer{server.URL, headers}
 		}
 		if method == "session/resume" && p.SessionID != "" && p.SessionID == os.Getenv("FAKE_AGY_MISSING") {
 			a.fail(id, -32602, "session not found")
@@ -227,6 +231,9 @@ func (a *agent) handle(id json.RawMessage, method string, raw json.RawMessage) {
 		a.mu.Lock()
 		a.sessions++
 		sid := fmt.Sprintf("fake-session-%d", a.sessions)
+		if os.Getenv("FAKE_AGY_UNIQUE_SESSIONS") != "" {
+			sid = fmt.Sprintf("%s-%d", sid, os.Getpid())
+		}
 		if method == "session/resume" {
 			sid = p.SessionID
 		}
@@ -302,7 +309,7 @@ func (a *agent) handle(id json.RawMessage, method string, raw json.RawMessage) {
 			a.readImage(id) // Deliberately block the stdin reader, even for an image larger than its pipe.
 			return
 		}
-		if a.sandbox != "" && len(p.Prompt) == 2 && p.Prompt[1].Type == "image" {
+		if a.servers["sandbox"].url != "" && len(p.Prompt) == 2 && p.Prompt[1].Type == "image" {
 			if os.Getenv("FAKE_AGY_IMAGE_ERROR") != "" {
 				a.fail(id, -32602, "image refused")
 				return
@@ -331,37 +338,53 @@ func (a *agent) handle(id json.RawMessage, method string, raw json.RawMessage) {
 	}
 }
 
+type mcpServer struct {
+	url     string
+	headers http.Header
+}
+
+type mcpResult struct {
+	Content           []struct{ Type, Text string }
+	StructuredContent json.RawMessage
+	IsError           bool
+}
+
+var mcpID atomic.Int64
+
+func (s mcpServer) call(name string, args map[string]any) (*mcpResult, error) {
+	if s.url == "" {
+		return nil, fmt.Errorf("no MCP server for %s", name)
+	}
+	body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": mcpID.Add(1), "method": "tools/call", "params": map[string]any{"name": name, "arguments": args}})
+	req, err := http.NewRequest(http.MethodPost, s.url, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header = s.headers.Clone()
+	req.Header.Set("Content-Type", "application/json")
+	client := http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	var rpc struct{ Result *mcpResult }
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&rpc) != nil || rpc.Result == nil {
+		return nil, fmt.Errorf("MCP rejected %s", name)
+	}
+	return rpc.Result, nil
+}
+
 func (a *agent) readImage(id json.RawMessage) {
 	call := map[string]any{"toolCallId": "read1", "name": "mcp_sandbox_read", "rawInput": map[string]string{"path": "sample.jpg"}}
 	a.update(merge(call, map[string]any{"sessionUpdate": "tool_call", "status": "in_progress"}))
-	const request = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read","arguments":{"path":"sample.jpg"}}}`
-	client := http.Client{Timeout: 5 * time.Second}
-	req, err := http.NewRequest(http.MethodPost, a.sandbox, strings.NewReader(request))
-	if err != nil {
-		a.fail(id, -32603, err.Error())
-		return
-	}
-	req.Header = a.headers.Clone()
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := client.Do(req)
-	if err != nil {
-		a.fail(id, -32603, err.Error())
-		return
-	}
-	defer resp.Body.Close()
-	var rpc struct {
-		Result struct {
-			Content           []struct{ Type, Text string }
-			StructuredContent json.RawMessage
-			IsError           bool
-		}
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&rpc); err != nil || rpc.Result.StructuredContent != nil {
+	result, err := a.servers["sandbox"].call("read", map[string]any{"path": "sample.jpg"})
+	if err != nil || result.StructuredContent != nil {
 		a.fail(id, -32603, "expected only an MCP receipt")
 		return
 	}
 	var receipt []string
-	for _, block := range rpc.Result.Content {
+	for _, block := range result.Content {
 		if block.Type != "text" {
 			a.fail(id, -32603, "MCP image would be offloaded")
 			return
@@ -369,7 +392,7 @@ func (a *agent) readImage(id json.RawMessage) {
 		receipt = append(receipt, block.Text)
 	}
 	status := "completed"
-	if rpc.Result.IsError {
+	if result.IsError {
 		status = "failed"
 	}
 	a.update(merge(call, map[string]any{"sessionUpdate": "tool_call_update", "status": status, "rawOutput": map[string]string{"output": strings.Join(receipt, "\n")}}))
@@ -407,6 +430,43 @@ func (a *agent) prompt(id json.RawMessage, text string, steered, held chan strin
 		}
 		a.end(id, "end_turn")
 		steered <- "steer"
+		return
+	}
+	if strings.Contains(text, "addon-check") {
+		result, err := a.servers["fixture"].call("ping", map[string]any{})
+		if err != nil || result.IsError {
+			a.fail(id, -32603, "add-on refused")
+			return
+		}
+		a.text("addon OK")
+		a.end(id, "end_turn")
+		return
+	}
+	if strings.Contains(text, "role-result") {
+		result, err := a.servers["dyna"].call("structured_output", map[string]any{"result": map[string]any{"answer": "ok"}})
+		if err != nil || result.IsError {
+			a.fail(id, -32603, "structured output refused")
+			return
+		}
+		a.end(id, "end_turn")
+		return
+	}
+	if strings.Contains(text, "role-check") {
+		ok := func(server, tool string, args map[string]any) bool {
+			result, err := a.servers[server].call(tool, args)
+			return err == nil && !result.IsError
+		}
+		report, _ := json.Marshal(map[string]any{
+			"session": a.session(),
+			"read":    ok("sandbox", "read", map[string]any{"path": "sample.txt"}),
+			"write":   ok("sandbox", "write", map[string]any{"path": "role-write.txt", "content": "fixture"}),
+			"bash":    ok("sandbox", "bash", map[string]any{"command": "echo fixture"}),
+			"post":    ok("dyna", "post", map[string]any{"text": "fixture"}),
+			"addon":   ok("fixture", "ping", map[string]any{}),
+			"agent":   ok("dyna", "agent", map[string]any{"task": "fixture"}),
+		})
+		a.text(string(report))
+		a.end(id, "end_turn")
 		return
 	}
 	verb, rest, _ := strings.Cut(text, " ")

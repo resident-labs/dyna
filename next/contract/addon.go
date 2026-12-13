@@ -1,6 +1,24 @@
 package contract
 
-import "time"
+import (
+	"errors"
+	"regexp"
+	"strings"
+	"time"
+)
+
+var mcpName = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+
+// ValidateMCPName checks a server name before it becomes part of a tool name or policy.
+func ValidateMCPName(name string) error {
+	if !mcpName.MatchString(name) {
+		return errors.New("an MCP server name is 1 to 64 letters, digits, underscores or hyphens")
+	}
+	if strings.HasPrefix(name, "_") || strings.HasSuffix(name, "_") || strings.Contains(name, "__") {
+		return errors.New("an MCP server name has no underscore at either end and no double underscore, since a tool is named mcp__<server>__<tool>")
+	}
+	return nil
+}
 
 const (
 	MethodAddonList        Method = "addon.list"
