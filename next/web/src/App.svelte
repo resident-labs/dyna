@@ -94,7 +94,8 @@
     const focused = document.activeElement;
     const hasWork = Object.values(drafts).some(Boolean) || Object.values(quotes).some(Boolean) ||
       Object.values(unsent).some(list => list.length) || [...fileDrafts.values()].some(draft => draft.items.length > 0) ||
-      formDrafts.pending || terminals?.hasInput() || ((focused instanceof HTMLInputElement || focused instanceof HTMLTextAreaElement) && focused.value);
+      formDrafts.pending(document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input, textarea")) ||
+      terminals?.hasInput() || ((focused instanceof HTMLInputElement || focused instanceof HTMLTextAreaElement) && focused.value);
     if (hasWork) reloadPending = true; else location.reload();
   });
   let streamUp: boolean | undefined;
