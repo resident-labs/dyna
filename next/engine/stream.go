@@ -289,6 +289,8 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 		var reason streamStopReason
 		var cause error
 		defer func() { slog.Info("box dispatch stopped", "session", session.ID, "reason", reason, "err", cause) }()
+		turns := turnStream{session: session.ID, lookup: s.runtimeFor, compute: out}
+		defer turns.close()
 		replay := true
 		diffAsked := false
 		var stopSent contract.TurnID
@@ -307,18 +309,14 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 				return
 			}
 			if stopIdle {
-				select {
-				case out <- contract.BoxMessage{Body: contract.TurnStop{Reason: "Stopped by request"}}:
-				case <-ctx.Done():
-					reason, cause = streamCanceled, ctx.Err()
+				if err := turns.send(ctx, contract.TurnStop{Reason: "Stopped by request"}); err != nil {
+					reason, cause = streamDispatchFailed, err
 					return
 				}
 			}
 			if compact {
-				select {
-				case out <- contract.BoxMessage{Body: contract.Compact{Turn: compactTurn, OverTokens: idleCompactTokens}}:
-				case <-ctx.Done():
-					reason, cause = streamCanceled, ctx.Err()
+				if err := turns.send(ctx, contract.Compact{Turn: compactTurn, OverTokens: idleCompactTokens}); err != nil {
+					reason, cause = streamDispatchFailed, err
 					return
 				}
 			}
@@ -520,10 +518,12 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 					return
 				}
 				message.Sections, message.Fresh = sections, fresh
-				select {
-				case out <- contract.BoxMessage{Body: message}:
-				case <-ctx.Done():
-					reason, cause = streamCanceled, ctx.Err()
+				if err := turns.bind(ctx, turn); err != nil {
+					reason, cause = streamAdmissionFailed, err
+					return
+				}
+				if err := turns.send(ctx, message); err != nil {
+					reason, cause = streamDispatchFailed, err
 					return
 				}
 			}
@@ -533,19 +533,15 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 				return
 			}
 			if stopTurn != "" && stopTurn != stopSent {
-				select {
-				case out <- contract.BoxMessage{Body: contract.TurnStop{Turn: stopTurn, Reason: "Stopped by request"}}:
-					stopSent = stopTurn
-				case <-ctx.Done():
-					reason, cause = streamCanceled, ctx.Err()
+				if err := turns.send(ctx, contract.TurnStop{Turn: stopTurn, Reason: "Stopped by request"}); err != nil {
+					reason, cause = streamDispatchFailed, err
 					return
 				}
+				stopSent = stopTurn
 			}
 			for _, input := range steer {
-				select {
-				case out <- contract.BoxMessage{Body: input}:
-				case <-ctx.Done():
-					reason, cause = streamCanceled, ctx.Err()
+				if err := turns.send(ctx, input); err != nil {
+					reason, cause = streamDispatchFailed, err
 					return
 				}
 			}
@@ -575,6 +571,9 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 				}
 			}
 			select {
+			case err := <-turns.done:
+				reason, cause = streamDispatchFailed, err
+				return
 			case <-batch:
 				// A monotonic timer can expire before the persisted wall-clock
 				// deadline after a clock correction. Forget its consumed identity
