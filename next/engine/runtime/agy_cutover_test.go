@@ -27,6 +27,16 @@ func (beforeCutoverStore) BoxCutover(context.Context) (string, func(), error) {
 	return "", func() {}, nil
 }
 
+// openRegistration is what a ledger with one open registration for each of hosts admits on host name before any cutover.
+func openRegistration(hosts []box.Host, name contract.HostName) (box.AgyAdmission, func(), error) {
+	for i, h := range hosts {
+		if h.Name == name {
+			return box.AgyAdmission{Registration: int64(i + 1), Destination: h.SSH}, func() {}, nil
+		}
+	}
+	return box.AgyAdmission{}, nil, store.ErrNotFound
+}
+
 // A box of an agy profile mounts the host's agy program and sign-in until the Antigravity cutover begins, and never after.
 func TestLegacyAgyMountsEndAtTheCutover(t *testing.T) {
 	ctx := t.Context()
@@ -192,5 +202,65 @@ esac`} {
 				}
 			}
 		}
+	}
+}
+
+type admissionStore struct {
+	boxStore
+	admission box.AgyAdmission
+}
+
+func (s *admissionStore) AgyAdmission(context.Context, contract.HostName, bool) (box.AgyAdmission, func(), error) {
+	return s.admission, func() {}, nil
+}
+
+// Nothing runs in a workspace the store retains. Once the Antigravity cutover began, placement and box commands wait for
+// the host's SSH master to be proven; a host shell is unchanged.
+func TestHeldHostsWaitForProof(t *testing.T) {
+	ctx := t.Context()
+	st := &admissionStore{admission: box.AgyAdmission{Registration: 1, Destination: "ssh://host", Retained: []box.RetainedNamespace{{Box: "box_r"}}}}
+	h, err := podman.New("ssh://host", t.TempDir(), "host", &inventoryRunner{}, "/data")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.SetAgyAdmission(func(ctx context.Context, mutate bool) (box.AgyAdmission, func(), error) {
+		return st.AgyAdmission(ctx, "host", mutate)
+	})
+	b := &Boxes{Store: st, hosts: map[contract.HostName]*podman.Host{"host": h}}
+	// beat is what a heartbeat leaves: the host's operations admitted, and the store's fence as it read it.
+	beat := func(cutover string) error {
+		b.loads = map[contract.HostName]hostLoad{"host": {admission: st.admission}}
+		return h.RequireAgyRetired(ctx, cutover)
+	}
+	if err := beat(""); err != nil {
+		t.Fatal(err)
+	}
+	if health := b.HostHealth("host"); health == contract.HostDegraded {
+		t.Fatal("a host was degraded before the cutover")
+	}
+	if _, err := b.ExecArgv(ctx, "host", "box_1", "true"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.ExecArgv(ctx, "host", "box_r", "true"); !errors.Is(err, box.ErrRetained) {
+		t.Fatalf("a command reached a retained workspace: %v", err)
+	}
+	if _, err := b.TerminalArgv(ctx, "host", "box_r"); !errors.Is(err, box.ErrRetained) {
+		t.Fatalf("a terminal reached a retained workspace: %v", err)
+	}
+	st.admission.Cutover = "held"
+	if err := beat("held"); err == nil {
+		t.Fatal("a host with no live master was proven")
+	}
+	if health := b.HostHealth("host"); health != contract.HostDegraded {
+		t.Fatalf("an unproven host is %q for placement", health)
+	}
+	if _, err := b.ExecArgv(ctx, "host", "box_1", "true"); err == nil || !strings.Contains(err.Error(), "held until its connection is proven") {
+		t.Fatalf("a command ran on an unproven host: %v", err)
+	}
+	if _, err := b.TerminalArgv(ctx, "host", "box_1"); err == nil {
+		t.Fatal("a terminal opened on an unproven host")
+	}
+	if _, err := b.TerminalArgv(ctx, "host", ""); err != nil {
+		t.Fatalf("the host shell changed: %v", err)
 	}
 }

@@ -42,7 +42,9 @@ func (b *Boxes) cache(name contract.HostName, h *podman.Host) {
 		last = slices.ContainsFunc(hosts, func(record box.Host) bool { return record.Name == name && record.ExecOnly })
 		return last
 	})
-	h.SetBoxCutover(b.Store.BoxCutover)
+	h.SetAgyAdmission(func(ctx context.Context, mutate bool) (box.AgyAdmission, func(), error) {
+		return b.Store.AgyAdmission(ctx, name, mutate)
+	})
 	h.SetBoxAccess(func(ctx context.Context, id contract.BoxID) error { return b.Store.CheckBoxAccess(ctx, name, id) })
 	h.SetServices(func() []contract.ServiceID { return b.Pressure.Reconciler().ServiceIDs(ctx, name) })
 	ticker := time.NewTicker(10 * time.Second)
@@ -62,6 +64,14 @@ func (b *Boxes) cache(name contract.HostName, h *podman.Host) {
 				}
 			}
 			b.record(name, ok, load, now)
+			// Placement checks the host's live proof against the store's fence as this beat read it.
+			if admission, _, err := b.Store.AgyAdmission(ctx, name, false); err == nil {
+				b.mu.Lock()
+				state := b.loads[name]
+				state.admission = admission
+				b.loads[name] = state
+				b.mu.Unlock()
+			}
 			if ok {
 				b.Pressure.Reconciler().ObserveServices(load.Services)
 			}

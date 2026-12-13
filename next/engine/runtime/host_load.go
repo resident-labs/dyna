@@ -22,9 +22,11 @@ type heartbeatStore interface {
 
 type hostLoad struct {
 	summary contract.HostSummary
-	beats   int
-	cpuSum  float64
-	memSum  int64
+	// admission is the host's store fence as its last beat read it, which placement checks the live proof against.
+	admission box.AgyAdmission
+	beats     int
+	cpuSum    float64
+	memSum    int64
 }
 
 // cpuTimes holds the cumulative jiffies of the aggregate cpu line in /proc/stat.

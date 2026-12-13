@@ -79,7 +79,6 @@ type Host struct {
 	agyHeld             atomic.Bool
 	registration        atomic.Int64
 	agyRetired          atomic.Pointer[string] // current SSH master; a failed namespace guard also invalidates it
-	boxCutover          func(context.Context) (string, func(), error)
 	checkBoxAccess      func(context.Context, contract.BoxID) error
 	runnerMu            sync.Mutex // serializes slot preparation and orphan cleanup
 	pendingMu           sync.Mutex
@@ -290,15 +289,6 @@ func (h *Host) bind(ctx context.Context, f box.Forward) error {
 		defer release()
 		if !h.AgyProven(a) {
 			return errUnproven
-		}
-	} else if f.Box != "" && h.boxCutover != nil {
-		cutover, release, err := h.boxCutover(ctx)
-		if err != nil {
-			return err
-		}
-		defer release()
-		if err := h.requireAgyRetired(ctx, cutover); err != nil {
-			return err
 		}
 	}
 	spec := f.HostPath + ":" + f.EnginePath

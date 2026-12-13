@@ -108,15 +108,18 @@ func (s *Store) BoxCutover(ctx context.Context) (string, func(), error) {
 	return held.ID, s.agyStarts.RUnlock, nil
 }
 
-// AgyAdmission pins, until release, what a managed operation on host may touch: the host's one open registration and its
-// SSH destination, the cutover if begun, and every namespace retained there, which nothing touches. mutate counts the
-// operation as a launch, which a cutover's inspection may not have crossed; a read that only places or checks does not.
-// A host with no open registration is an error.
+// AgyAdmission is what a managed operation on host may touch: the host's one open registration and its SSH destination,
+// the cutover if begun, and every namespace retained there, which nothing touches. A mutating operation counts as a
+// launch, and the cutover cannot begin until its release, which it must call: it could give a legacy agy program a sign-in
+// the cutover's inspection never saw. A read, which only places or checks, is a snapshot that the cutover may cross, so a
+// long build or heartbeat never refuses it. A host with no open registration is an error.
 func (s *Store) AgyAdmission(ctx context.Context, host contract.HostName, mutate bool) (box.AgyAdmission, func(), error) {
-	s.agyStarts.RLock()
-	if mutate {
-		s.agyLaunches.Add(1)
+	if !mutate {
+		admission, err := agyAdmission(ctx, s.Read(), host)
+		return admission, func() {}, err
 	}
+	s.agyStarts.RLock()
+	s.agyLaunches.Add(1)
 	admission, err := agyAdmission(ctx, s.Read(), host)
 	if err != nil {
 		s.agyStarts.RUnlock()

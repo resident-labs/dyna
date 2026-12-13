@@ -173,6 +173,23 @@ func TestBeginAgyCutoverRefusesBeforeAnyChange(t *testing.T) {
 				return clean(ctx, snapshot)
 			}
 		}, reason: "a box started during the inspection"},
+		{name: "host operation during inspection", inspect: func(s *Store) inspect {
+			return func(ctx context.Context, snapshot HostRegistrationSnapshot) ([]AgyHostEvidence, error) {
+				_, release, err := s.AgyAdmission(ctx, "one", true)
+				if err != nil {
+					return nil, err
+				}
+				release()
+				return clean(ctx, snapshot)
+			}
+		}, reason: "a box started during the inspection"},
+		{name: "host operation under way", setup: func(t *testing.T, s *Store) {
+			_, release, err := s.AgyAdmission(t.Context(), "one", true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(release)
+		}, reason: "a box is starting"},
 		{name: "box launching", setup: func(t *testing.T, s *Store) {
 			_, release, err := s.BoxCutover(t.Context())
 			if err != nil {
@@ -454,6 +471,10 @@ func TestBeginAgyCutoverReservesLegacyWorkspaces(t *testing.T) {
 	}
 	b := box.RetainedNamespace{Box: "b", Epoch: 2, Digest: "db"}
 	c := box.RetainedNamespace{Box: "c", Epoch: 5, Digest: "dc"}
+	// A read on the host, such as a heartbeat or a long build, is under way throughout: it never holds the cutover up.
+	if _, _, err := s.AgyAdmission(ctx, "one", false); err != nil {
+		t.Fatal(err)
+	}
 	plan, err := s.PlanAgyCutover(ctx, retaining("one", b, c))
 	if err != nil {
 		t.Fatal(err)
@@ -477,11 +498,10 @@ func TestBeginAgyCutoverReservesLegacyWorkspaces(t *testing.T) {
 	if debts, err := s.BoxLeftovers(ctx, "c"); err != nil || len(debts) != 0 {
 		t.Fatalf("the reserved workspace is still a cleanup debt: %+v, %v", debts, err)
 	}
-	admission, release, err := s.AgyAdmission(ctx, "one", false)
+	admission, _, err := s.AgyAdmission(ctx, "one", false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	release()
 	if admission.Registration != 1 || admission.Destination != "ssh://one" || admission.Cutover != cutover.ID || !slices.Equal(admission.Retained, []box.RetainedNamespace{b, c}) {
 		t.Fatalf("admission: %+v", admission)
 	}

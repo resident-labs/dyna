@@ -96,9 +96,6 @@ end_names=$(volumes)
 [[ $ids == "$end_ids" && $names == "$end_names" ]] || exit 36
 printf 'complete %s\n' "$2"`
 
-// SetBoxCutover supplies the store fence used when restoring box forwards.
-func (h *Host) SetBoxCutover(read func(context.Context) (string, func(), error)) { h.boxCutover = read }
-
 // RequireAgyRetired checks a late or reconnected host before admitting local
 // work. A previous registration under the same name is not evidence. This
 // proof covers only the current driver and master, never global history.

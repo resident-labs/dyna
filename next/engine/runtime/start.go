@@ -20,9 +20,14 @@ type binaryInstall struct {
 	err      error // published by done
 }
 
+// HostHealth is a host's health for placement. A host that the Antigravity cutover holds is degraded until its current SSH
+// master is proven, which every operation there checks again.
 func (b *Boxes) HostHealth(name contract.HostName) contract.HostHealth {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if h := b.hosts[name]; h != nil && !h.AgyProven(b.loads[name].admission) {
+		return contract.HostDegraded
+	}
 	return b.loads[name].summary.Health
 }
 func (b *Boxes) StartStatus(id contract.BoxID) *contract.BoxStartStatus {
