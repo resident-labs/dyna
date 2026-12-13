@@ -248,18 +248,16 @@ func (s *Store) CompactionDue(ctx context.Context, id contract.SessionID, afterF
 	return contract.TurnID(turn.String), due && turn.Valid, err
 }
 
-// ForgetShellJobs clears a session's jobs when a new box agent says hello, because they died with the last one.
-func (s *Store) ForgetShellJobs(ctx context.Context, id contract.SessionID) error {
-	return s.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, "UPDATE sessions SET shell_jobs=0 WHERE id=? AND shell_jobs>0", id)
-		return err
-	})
-}
-
 // NoteBoxHello records what a box said when it started: the handoff generation its container was made for, the harness it was
 // told to run, and whether it can hand a conversation over.
 func (s *Store) NoteBoxHello(ctx context.Context, box contract.BoxID, req contract.BoxHelloRequest, harness contract.Harness) error {
 	return s.Write(ctx, func(tx *sql.Tx) error {
+		// Jobs belong to the compute process, not its model. Retry of the
+		// same hello preserves them; a new process has no local job handles.
+		if _, err := tx.ExecContext(ctx, `UPDATE sessions SET shell_jobs=0 WHERE shell_jobs>0 AND id=(SELECT session FROM boxes WHERE id=?1)
+ AND (?2='' OR NOT EXISTS (SELECT 1 FROM box_workspaces WHERE box=?1 AND generation=?2))`, box, req.Workspace); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, "UPDATE boxes SET launch_gen=?,harness=?,can_handoff=? WHERE id=?", req.LaunchGen, harness, req.CanHandoff, box); err != nil {
 			return err
 		}

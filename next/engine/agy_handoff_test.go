@@ -395,7 +395,7 @@ func TestProfileEditWaitsForAnAssignmentInFlight(t *testing.T) {
 	})
 	<-inside
 	go func() {
-		done <- config.Set("test", &profile{Provider: "google", Model: "gemini-3.8-flash", AllowedModels: []string{"gemini-3.8-flash"}, Thinking: "low", MaxConcurrent: 1, Harness: contract.HarnessAgy}, false, func(profile) *contract.Error { return nil })
+		done <- config.update("test", &profile{Provider: "google", Model: "gemini-3.8-flash", AllowedModels: []string{"gemini-3.8-flash"}, Thinking: "low", MaxConcurrent: 1, Harness: contract.HarnessAgy}, false, func(map[contract.ProfileName]profile) *contract.Error { return nil })
 	}()
 	select {
 	case <-done:
@@ -424,7 +424,7 @@ func TestHarnessReadUnderTheHeldLockCompletesWithAnEditQueued(t *testing.T) {
 			queued := make(chan struct{})
 			go func() {
 				close(queued)
-				config.Set("other", &profile{Provider: "openai", Model: "m", AllowedModels: []string{"m"}, Thinking: "low", Harness: contract.HarnessPig}, false, func(profile) *contract.Error { return nil })
+				config.update("other", &profile{Provider: "openai", Model: "m", AllowedModels: []string{"m"}, Thinking: "low", Harness: contract.HarnessPig}, false, func(map[contract.ProfileName]profile) *contract.Error { return nil })
 				close(edited)
 			}()
 			<-queued

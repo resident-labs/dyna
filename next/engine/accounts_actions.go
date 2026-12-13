@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/resident-labs/dyna/contract"
@@ -23,6 +25,7 @@ var (
 	errAgyLimits        = errors.New("an Antigravity account has no room limits")
 	errAgyBusy          = errors.New("an agy seed, switch or import is already running")
 	errAgyInUse         = errors.New("this is the active Antigravity account, or one a switch is using: switch to another account first")
+	errAccountActive    = errors.New("this is its provider's active account, or one a switch is using: activate another account first")
 )
 
 type accountActionResult struct {
@@ -45,11 +48,31 @@ type AccountActions struct {
 	agyHostWait       time.Duration
 	afterAgyPreflight func()
 	removeMu          sync.Mutex
+
+	// credentials reads the proxy's credentials: the connections' unless a test replaces it.
+	credentials func(context.Context) ([]model.Credential, error)
+	// runtimes starts and stops governed providers' runtimes; flights counts and ends their model requests.
+	runtimes ProviderRuntimes
+	flights  providerFlights
+	// switchMu runs one account switch at a time; switchWait bounds how long it lets running work settle (5 minutes), and
+	// switchPoll is how often it looks. Tests shorten them.
+	switchMu               sync.Mutex
+	switchWait, switchPoll time.Duration
+	// models is each credential's models as the proxy listed them at modelsAt; loading is set while a background read runs.
+	modelsMu sync.Mutex
+	models   map[string][]string
+	modelsAt time.Time
+	loading  atomic.Bool
 }
 
 func NewAccountActions(service *Service, connections *model.Connections, quotas *model.Quotas) *AccountActions {
 	actions := &AccountActions{service: service, connections: connections, quotas: quotas}
+	if connections != nil {
+		actions.credentials = connections.Credentials
+	}
 	service.profileMoved = actions.dropUnservedPins
+	service.voiceFlight = actions.countIDs
+	service.providerGate = actions
 	return actions
 }
 
@@ -142,7 +165,7 @@ func (s *AccountActions) runAccountAction(ctx context.Context, caller contract.P
 			if errors.Is(result.err, agylogin.ErrNoAttempt) {
 				return accountActionResult{}, &contract.Error{Code: contract.ErrNotFound, Message: result.err.Error()}
 			}
-			if errors.Is(result.err, errAgyInUse) || errors.Is(result.err, errAccountSignedOut) {
+			if errors.Is(result.err, errAgyInUse) || errors.Is(result.err, errAccountActive) || errors.Is(result.err, errAccountSignedOut) {
 				return accountActionResult{}, &contract.Error{Code: contract.ErrConflict, Message: result.err.Error()}
 			}
 			if errors.Is(result.err, errAccountMissing) {
@@ -169,7 +192,7 @@ func (s *AccountActions) AccountsList(ctx context.Context, caller contract.Princ
 		return contract.AccountsListResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "accounts unavailable"}
 	}
 	accounts := make([]contract.Account, len(bindings))
-	credentials, err := s.connections.Credentials(ctx)
+	credentials, err := s.credentials(ctx)
 	byID := make(map[string]model.Credential, len(credentials))
 	for _, credential := range credentials {
 		if credential.State == model.CredentialUnknown {
@@ -231,6 +254,16 @@ func (s *AccountActions) AccountsList(ctx context.Context, caller contract.Princ
 		providers = append(providers, contract.AccountProviderInfo{ID: contract.ProviderAgy, DisplayName: "Antigravity", ConnectMethod: contract.ConnectOAuth, ConnectFlow: contract.ConnectFlowCode})
 	}
 	out := contract.AccountsListResponse{Accounts: accounts, Providers: providers}
+	activations, err := s.service.store.ProviderActivations(ctx)
+	if err != nil {
+		return contract.AccountsListResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "accounts unavailable"}
+	}
+	for _, row := range activations.Providers {
+		out.Activations = append(out.Activations, contract.ProviderActivation{Provider: row.Provider, Account: row.Account, State: row.State, Target: row.Attempt.Account, Detail: row.Detail})
+	}
+	slices.SortFunc(out.Activations, func(a, b contract.ProviderActivation) int {
+		return strings.Compare(string(a.Provider), string(b.Provider))
+	})
 	if s.agy != nil {
 		if use, err := s.service.store.AgyUse(ctx); err == nil && use.Held {
 			out.AgySwitch = &contract.AgySwitch{Target: use.Target, Host: use.StuckHost}
@@ -287,6 +320,15 @@ func (s *AccountActions) AccountsRemove(ctx context.Context, caller contract.Pri
 				err = s.removeAgy(ctx, req.AccountID)
 			}
 			return accountActionResult{err: err}
+		}
+		activations, err := s.service.store.ProviderActivations(ctx)
+		if err != nil {
+			return accountActionResult{err: err}
+		}
+		for _, row := range activations.Providers {
+			if row.Account == req.AccountID || row.Attempt.Account == req.AccountID {
+				return accountActionResult{err: errAccountActive}
+			}
 		}
 		s.connections.CancelReconnect(req.AccountID)
 		id, err := s.service.store.AccountProxyID(ctx, req.AccountID)
@@ -442,7 +484,7 @@ func (s *AccountActions) AccountsResume(ctx context.Context, caller contract.Pri
 			}
 			return accountActionResult{err: err}
 		}
-		if credentials, err := s.connections.Credentials(ctx); err == nil {
+		if credentials, err := s.credentials(ctx); err == nil {
 			for _, cred := range credentials {
 				if cred.ID != proxyID {
 					continue

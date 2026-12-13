@@ -1,6 +1,7 @@
 package model
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/resident-labs/dyna/contract"
@@ -35,6 +36,11 @@ func ImportOAuthProxyProvider(id contract.AccountProvider) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// KnownProvider says whether id is a provider the model proxy serves: a built-in one or one the owner added.
+func KnownProvider(id contract.AccountProvider) bool {
+	return strings.HasPrefix(string(id), CustomProviderPrefix) || slices.ContainsFunc(AccountProviders(nil), func(info contract.AccountProviderInfo) bool { return info.ID == id })
 }
 
 // ProviderName is a provider's catalog name. One the owner added has no catalog entry here, so its ID stands in.

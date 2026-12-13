@@ -185,9 +185,19 @@ func (s *Store) SetAccountRooms(ctx context.Context, account contract.AccountID,
 	})
 }
 
-// EligibleAccountProxyIDs reads a room's complete credential policy in one snapshot.
+// servingAccount keeps the accounts that may serve new work now: every account of a provider that is not governed, and of a
+// governed provider only the active account, and only while no switch is under way or held.
+const servingAccount = `(NOT EXISTS (SELECT 1 FROM provider_activations p WHERE p.provider=a.provider) OR EXISTS (SELECT 1 FROM provider_activations p WHERE p.provider=a.provider AND p.account=a.id AND p.state='active'))`
+
+// EligibleAccountProxyIDs reads a room's complete credential policy in one snapshot: the serving accounts the room's
+// allowlists let it use.
 func (s *Store) EligibleAccountProxyIDs(ctx context.Context, room contract.RoomID) ([]string, error) {
-	return s.accountProxyIDs(ctx, `SELECT a.proxy_id FROM accounts a WHERE NOT EXISTS (SELECT 1 FROM account_rooms r WHERE r.account=a.id) OR EXISTS (SELECT 1 FROM account_rooms r WHERE r.account=a.id AND r.room=?) ORDER BY a.id`, room)
+	return s.accountProxyIDs(ctx, `SELECT a.proxy_id FROM accounts a WHERE `+servingAccount+` AND (NOT EXISTS (SELECT 1 FROM account_rooms r WHERE r.account=a.id) OR EXISTS (SELECT 1 FROM account_rooms r WHERE r.account=a.id AND r.room=?)) ORDER BY a.id`, room)
+}
+
+// ServingAccountProxyIDs lists the serving accounts with no room's allowlist applied: the owner's own route uses them.
+func (s *Store) ServingAccountProxyIDs(ctx context.Context) ([]string, error) {
+	return s.accountProxyIDs(ctx, `SELECT a.proxy_id FROM accounts a WHERE `+servingAccount+` ORDER BY a.id`)
 }
 
 // PreferredAccountProxyIDs lists the credentials a room prefers. The proxy tries them
@@ -196,8 +206,8 @@ func (s *Store) PreferredAccountProxyIDs(ctx context.Context, room contract.Room
 	return s.accountProxyIDs(ctx, `SELECT a.proxy_id FROM accounts a JOIN account_prefs p ON p.account=a.id WHERE p.room=? ORDER BY a.id`, room)
 }
 
-func (s *Store) accountProxyIDs(ctx context.Context, query string, room contract.RoomID) ([]string, error) {
-	rows, err := s.read.QueryContext(ctx, query, room)
+func (s *Store) accountProxyIDs(ctx context.Context, query string, args ...any) ([]string, error) {
+	rows, err := s.read.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

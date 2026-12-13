@@ -19,6 +19,15 @@ func TestPrivateHandoffDoesNotTakeWorkOrRetry(t *testing.T) {
 			a := ConversationBinding{Model: contract.ModelChoice{Provider: contract.ModelProviderOpenAI, ID: "m"}, Harness: contract.HarnessPig, Activation: private.Activation{Provider: contract.ProviderOpenAI, Account: "a", Generation: 1}}
 			if scenario == "legacy" {
 				a.Activation = private.Activation{}
+			} else {
+				_, attempt, err := r.s.BeginProviderSwitch(r.ctx, a.Activation.Provider, a.Activation.Account, r.now)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := r.s.PublishProviderActivation(r.ctx, attempt, r.now); err != nil {
+					t.Fatal(err)
+				}
+				a.Activation = attempt
 			}
 			r.owner("work")
 			old, _ := r.dispatch("old", a, false)
@@ -34,7 +43,7 @@ func TestPrivateHandoffDoesNotTakeWorkOrRetry(t *testing.T) {
 			dispatch := func(turn contract.TurnID, replay bool) SessionDispatch {
 				t.Helper()
 				started := contract.Event{ID: contract.EventID("start" + string(turn)), Room: "r", Time: r.now, From: contract.Principal{Kind: contract.PrincipalEngine}, Body: contract.TurnStarted{}}
-				result, err := r.s.DispatchConversation(r.ctx, "s", turn, started, replay, false, live, func(contract.ProfileName) (ConversationBinding, error) { return target, nil })
+				result, err := r.s.DispatchConversation(r.ctx, "s", turn, started, replay, false, ConversationPlan{Live: live, Binding: target})
 				if err != nil {
 					t.Fatal(err)
 				}

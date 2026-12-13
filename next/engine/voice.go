@@ -56,6 +56,16 @@ func (s *Service) Voice(ctx context.Context, room contract.RoomID) (func(*websoc
 	return func(page *websocket.Conn) error {
 		ctx, cancel := context.WithCancel(ctx)
 		defer cancel()
+		// The call counts among its accounts' running requests for as long as it lasts: a switch of one of their providers
+		// waits for it, then ends it.
+		if s.voiceFlight != nil {
+			flight, done, err := s.voiceFlight(ctx, ids, voice.Model)
+			if err != nil {
+				return err
+			}
+			defer done()
+			ctx = flight
+		}
 		// Subscribe before taking the cursor so commits cannot fall between replay and live notification.
 		changes, unsubscribe := s.store.Subscribe()
 
