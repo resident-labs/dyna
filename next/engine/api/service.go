@@ -50,6 +50,7 @@ type Service interface {
 	ShellOutput(context.Context, contract.Principal, contract.ShellOutputRequest) (contract.ShellOutputResponse, *contract.Error)
 	BoxStats(context.Context, contract.Principal, contract.BoxStatsRequest) (contract.BoxStatsResponse, *contract.Error)
 	BoxStatsReport(context.Context, contract.Principal, contract.BoxStatsReportRequest) (contract.BoxStatsReportResponse, *contract.Error)
+	ComputeAnswer(context.Context, contract.Principal, contract.ComputeAnswerRequest) (contract.ComputeAnswerResponse, *contract.Error)
 	ComputerChanged(context.Context, contract.Principal, contract.ComputerChangedRequest) (contract.ComputerChangedResponse, *contract.Error)
 	ComputerStart(context.Context, contract.Principal, contract.ComputerStartRequest) (contract.ComputerStartResponse, *contract.Error)
 	BrowserCreate(context.Context, contract.Principal, contract.BrowserCreateRequest) (contract.BrowserCreateResponse, *contract.Error)

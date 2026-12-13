@@ -397,6 +397,22 @@ func request[Req, Res any](ctx context.Context, c *Client, method contract.Metho
 	return result, json.Unmarshal(data, &result)
 }
 
+// ComputeAnswer answers a compute call, trying again until the engine takes or refuses it, so it waits out an engine restart.
+// It goes beside the queue: no other request waits for it, and the files a prompt shows can be larger than the queue holds.
+func (c *Client) ComputeAnswer(ctx context.Context, answer contract.ComputeAnswerRequest) error {
+	body, err := json.Marshal(answer)
+	if err != nil {
+		return err
+	}
+	for delay := (backoff{}); ; {
+		_, err := c.post(ctx, contract.MethodComputeAnswer, body)
+		var rejected apiError
+		if err == nil || errors.As(err, &rejected) || !delay.wait(ctx) {
+			return err
+		}
+	}
+}
+
 func (c *Client) AgentDispatch(ctx context.Context, req contract.AgentDispatchRequest) (contract.AgentDispatchResponse, error) {
 	return request[contract.AgentDispatchRequest, contract.AgentDispatchResponse](ctx, c, contract.MethodAgentDispatch, req)
 }

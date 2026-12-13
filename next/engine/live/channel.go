@@ -13,6 +13,7 @@ type Channel struct {
 	wake          chan struct{}
 	asks          chan uint64
 	agents        chan contract.BoxMessage
+	computes      chan contract.ComputeCall
 	asked         uint64
 	answers       map[uint64]chan contract.BoxReading
 	shellWatching uint64
@@ -102,7 +103,7 @@ func (s *Session) SetChannel(channel *Channel) { s.channel = channel }
 
 // NewChannel makes a box channel. The caller holds its session lock.
 func NewChannel(stop context.CancelFunc) *Channel {
-	return &Channel{stop: stop, wake: make(chan struct{}, 1), asks: make(chan uint64, 8), agents: make(chan contract.BoxMessage, 16), answers: make(map[uint64]chan contract.BoxReading)}
+	return &Channel{stop: stop, wake: make(chan struct{}, 1), asks: make(chan uint64, 8), agents: make(chan contract.BoxMessage, 16), computes: make(chan contract.ComputeCall, 64), answers: make(map[uint64]chan contract.BoxReading)}
 }
 
 // Wake notifies a box loop. The caller holds the session lock.
@@ -130,6 +131,20 @@ func (c *Channel) Agents() <-chan contract.BoxMessage { return c.agents }
 func (c *Channel) SendAgent(body contract.BoxMessageBody) bool {
 	select {
 	case c.agents <- contract.BoxMessage{Body: body}:
+		return true
+	default:
+		return false
+	}
+}
+
+// Computes hands the box loop the compute calls to send, in order.
+func (c *Channel) Computes() <-chan contract.ComputeCall { return c.computes }
+
+// SendCompute queues a compute call for the box and reports whether the queue took it. A full queue means the box stopped
+// reading; the call goes out again on its next channel.
+func (c *Channel) SendCompute(call contract.ComputeCall) bool {
+	select {
+	case c.computes <- call:
 		return true
 	default:
 		return false

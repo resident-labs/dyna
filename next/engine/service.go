@@ -64,6 +64,7 @@ type restartClaim struct {
 }
 
 type Service struct {
+	computeCalls computeCalls
 	voice        voice.Manager
 	dialRealtime voiceDialer
 	// voiceFlight counts a voice call among its accounts' providers' running requests, so a switch waits for it and ends it.

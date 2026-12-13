@@ -1,0 +1,91 @@
+package compute
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+
+	"github.com/resident-labs/dyna/contract"
+)
+
+// remoteAnswerLimit bounds what a remote call reads back: the files a prompt shows come to 52 MiB, which base64 makes 70.
+const remoteAnswerLimit = 80 << 20
+
+// Remote is the compute of a harness that runs outside the session's box: every call goes over the conversation's link to
+// the engine, which checks it against the conversation's binding and hands it to the box. It names no box, folder or rights;
+// the engine adds them.
+type Remote struct {
+	link *http.Client
+}
+
+// NewRemote returns the compute reached over link, the conversation's client to the engine.
+func NewRemote(link *http.Client) *Remote { return &Remote{link: link} }
+
+// Call runs a workspace tool call in the box. A call whose answer did not come back says its outcome is unknown; sending
+// it again with the same turn and call is safe, as the box runs it once.
+func (r *Remote) Call(ctx context.Context, req contract.ToolRequest) contract.ToolResult {
+	var result contract.ToolResult
+	if err := r.post(ctx, "/v1/tool.call", req.Turn, req, &result); err != nil {
+		return contract.ToolResult{Error: err.Error()}
+	}
+	return result
+}
+
+// StepAside moves the box's foreground commands to the background for a message the harness took for the turn.
+func (r *Remote) StepAside(ctx context.Context, turn contract.TurnID, sender contract.Interrupt) error {
+	return r.post(ctx, "/v1/tool.step_aside", turn, sender, &struct{}{})
+}
+
+// ReadFiles reads the files a prompt of the turn shows, leaving out each one compute does not have.
+func (r *Remote) ReadFiles(ctx context.Context, turn contract.TurnID, paths []string) (map[string][]byte, error) {
+	var files contract.ComputeFilesResponse
+	err := r.post(ctx, "/v1/compute.files", turn, contract.ComputeFilesRequest{Paths: paths}, &files)
+	return files.Files, err
+}
+
+// Attach stores an input's files in the box, where the tools read them.
+func (r *Remote) Attach(ctx context.Context, turn contract.TurnID, input contract.TurnInput) (contract.TurnInput, error) {
+	var stored contract.TurnInput
+	if err := r.post(ctx, "/v1/compute.attach", turn, input, &stored); err != nil {
+		return input, err
+	}
+	return stored, nil
+}
+
+// post sends one call pinned to the turn and decodes its answer. A refusal comes back as its message, a lost answer as an
+// unknown outcome.
+func (r *Remote) post(ctx context.Context, path string, turn contract.TurnID, body, answer any) error {
+	data, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://dyna"+path, bytes.NewReader(data))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(contract.TurnHeader, string(turn))
+	resp, err := r.link.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("the engine connection failed during this call, so its outcome is unknown: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		problem := contract.ReadError(resp.Body)
+		if problem.Message == "" {
+			problem.Message = resp.Status
+		}
+		return errors.New(problem.Message)
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, remoteAnswerLimit)).Decode(answer); err != nil {
+		return fmt.Errorf("the answer to this call was cut off, so its outcome is unknown: %w", err)
+	}
+	return nil
+}
