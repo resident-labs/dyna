@@ -8,6 +8,7 @@ import (
 
 const (
 	MethodAgentDispatch Method = "agent.dispatch"
+	MethodAgentControl  Method = "agent.control"
 	MethodAgentStarted  Method = "agent.started"
 	MethodAgentEnded    Method = "agent.ended"
 	MethodAgentPost     Method = "agent.post"
@@ -70,10 +71,31 @@ type AgentDispatchRequest struct {
 	Workspace string    `json:"workspace"`
 	Turn      AgentTurn `json:"turn"`
 }
+
+// Result is present when the engine ran the turn on a provider worker. In
+// that case agent.ended has already been recorded; compute must not run it.
 type AgentDispatchResponse struct {
-	Conversation ConversationStart `json:"conversation"`
-	Profile      WorkflowProfile   `json:"profile"`
+	Result       *AgentEndedRequest `json:"result,omitempty"`
+	Conversation ConversationStart  `json:"conversation"`
+	Profile      WorkflowProfile    `json:"profile"`
 }
+
+// AgentReady tells compute to forward pending and subsequent controls. Until
+// then it cannot know if this is a local or a provider-backed agent.
+type AgentReady struct {
+	ID AgentID `json:"id"`
+}
+
+func (AgentReady) BoxMessageType() BoxMessageType { return "agent.ready" }
+func (AgentReady) isBoxMessageBody()              {}
+
+// AgentControlRequest steers or stops one dispatched provider turn.
+type AgentControlRequest struct {
+	ID   AgentID `json:"id"`
+	Text string  `json:"text,omitempty"`
+	Stop bool    `json:"stop,omitempty"`
+}
+type AgentControlResponse struct{}
 
 // AgentStop ends the agent's running turn. It answers with agent.ended and the text it had.
 type AgentStop struct {

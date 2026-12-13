@@ -10,22 +10,22 @@ import (
 	"github.com/resident-labs/dyna/engine/store"
 )
 
-func (r *goalRig) agentWorkspace(session contract.SessionID, workspace string) {
+func (r *goalRig) agentWorkspace(session contract.SessionID, workspace string, harness contract.Harness) {
 	r.t.Helper()
 	s, err := r.st.Session(r.ctx, session)
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	if err := r.st.NoteBoxHello(r.ctx, s.Box, contract.BoxHelloRequest{Workspace: workspace, Conversations: true}, contract.HarnessPig); err != nil {
+	if err := r.st.NoteBoxHello(r.ctx, s.Box, contract.BoxHelloRequest{Workspace: workspace, Conversations: true, ComputeOnly: harness == ""}, harness); err != nil {
 		r.t.Fatal(err)
 	}
 }
 
 func TestWorkflowAgentDispatchUsesRegisteredRightsAndOwnActivation(t *testing.T) {
 	r := newWF2Rig(t)
-	r.agentWorkspace(r.child, "box")
+	r.agentWorkspace(r.child, "box", "")
 	run := r.run(wf2OneShot).Run
-	binding := store.ConversationBinding{Harness: contract.HarnessPig, Model: contract.ModelChoice{Provider: contract.ModelProviderOpenAI, ID: "fast"}, Activation: private.Activation{Provider: contract.ProviderOpenAI, Account: "one", Generation: 1}}
+	binding := store.Admission{Profile: "fast", Model: contract.ModelChoice{Provider: contract.ModelProviderOpenAI, ID: "fast"}, Activation: private.Activation{Provider: contract.ProviderOpenAI, Account: "one", Generation: 1}}
 	var previous string
 	for i, step := range []struct {
 		key      string
@@ -50,7 +50,7 @@ func TestWorkflowAgentDispatchUsesRegisteredRightsAndOwnActivation(t *testing.T)
 			turn.Tools = contract.AgentReadOnlyTools
 		}
 		dispatch := func(turn contract.AgentTurn) (store.Conversation, error) {
-			return r.st.DispatchAgent(r.ctx, r.child, contract.AgentDispatchRequest{Workspace: "box", Turn: turn}, step.key, binding)
+			return r.st.DispatchAgent(r.ctx, r.child, contract.AgentDispatchRequest{Workspace: "box", Turn: turn}, step.key, binding, contract.HarnessPig, 0)
 		}
 		if i == 0 {
 			for _, change := range []func(*contract.AgentTurn){func(t *contract.AgentTurn) { t.Tools = contract.AgentTools },
@@ -77,9 +77,6 @@ func TestWorkflowAgentDispatchUsesRegisteredRightsAndOwnActivation(t *testing.T)
 		if n, err := r.st.AgentWorkOn(r.ctx, contract.ProviderOpenAI); n != 1 || err != nil {
 			t.Fatalf("active agent count=%d: %v", n, err)
 		}
-		if err := r.st.CheckAgentConversation(r.ctx, r.child, turn.Key(), c.Generation, "box", turn.ID); err != nil {
-			t.Fatal(err)
-		}
 		previous = c.Generation
 		r.nodeEnd(run, step.key, contract.Workflow2NodeDone, `"good"`)
 		if n, err := r.st.AgentWorkOn(r.ctx, contract.ProviderOpenAI); n != 0 || err != nil {
@@ -90,7 +87,7 @@ func TestWorkflowAgentDispatchUsesRegisteredRightsAndOwnActivation(t *testing.T)
 
 func TestAWorkflowAttemptRegisteredByALegacyBoxGetsItsFirstGrantOnce(t *testing.T) {
 	r := newWF2Rig(t)
-	r.agentWorkspace(r.child, "box")
+	r.agentWorkspace(r.child, "box", contract.HarnessPig)
 	run := r.run(wf2OneShot).Run
 	register := func(grant *contract.Workflow2AgentGrant) contract.AgentID {
 		return r.nodeStart(run, "legacy", contract.Workflow2Agent, func(req *contract.Workflow2NodeStartRequest) { req.Name = "reader"; req.Grant = grant }).Agent
@@ -98,7 +95,7 @@ func TestAWorkflowAttemptRegisteredByALegacyBoxGetsItsFirstGrantOnce(t *testing.
 	agent := register(nil)
 	turn := contract.AgentTurn{ID: agent, Name: "reader", Run: run, Node: "legacy", Tools: contract.AgentReadOnlyTools, Post: true, Persist: true, Dir: "/tmp/test", Profile: contract.WorkflowProfile{Name: "fast"}}
 	dispatch := func() error {
-		_, err := r.st.DispatchAgent(r.ctx, r.child, contract.AgentDispatchRequest{Workspace: "box", Turn: turn}, "test", store.ConversationBinding{})
+		_, err := r.st.DispatchAgent(r.ctx, r.child, contract.AgentDispatchRequest{Workspace: "box", Turn: turn}, "test", store.Admission{Profile: "fast"}, contract.HarnessPig, 0)
 		return err
 	}
 	if err := dispatch(); !errors.Is(err, sql.ErrNoRows) {

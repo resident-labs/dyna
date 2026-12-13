@@ -72,7 +72,7 @@ func (r *poolRig) removeSpare(sessions []contract.SessionID) {
 			r.t.Fatalf("no host_lost failure for %s in %+v", b.ID, changes)
 		}
 	}
-	// Each parent hears once, however often the notices run.
+	// Root hears once, however often the notices run.
 	for range 2 {
 		if err := r.s.FailureNotices(r.ctx); err != nil {
 			r.t.Fatal(err)
@@ -81,7 +81,14 @@ func (r *poolRig) removeSpare(sessions []contract.SessionID) {
 	for _, session := range sessions {
 		told := 0
 		for _, notice := range eventsOf[contract.SessionFailed](r.t, r.s, r.ctx, r.room) {
-			told += len(slices.DeleteFunc(slices.Clone(notice.Failures), func(f contract.SessionFailure) bool { return f.Session != session }))
+			for _, failure := range notice.Failures {
+				if failure.Session == session {
+					if notice.To != r.root || failure.Host != "spare" || failure.Reason != "" {
+						r.t.Fatalf("wrong host removal notice: %+v", notice)
+					}
+					told++
+				}
+			}
 		}
 		if told != 1 {
 			r.t.Fatalf("session %s was told %d times", session, told)

@@ -36,6 +36,7 @@ type Conversation struct {
 	contract.ConversationStart
 	Turn      contract.TurnID
 	Workspace string
+	AgentDir  string // the attempt’s workspace directory, set only by a checked agent grant
 }
 
 func (s *Store) SessionConversation(ctx context.Context, session contract.SessionID) (Conversation, error) {
@@ -85,9 +86,9 @@ func checkConversation(ctx context.Context, q sqlQuery, c private.Conversation, 
 	if session.Room != c.Room || session.Closing {
 		return session, Conversation{}, sql.ErrNoRows
 	}
-	// An agent cannot act on its parent's conversation.
 	if c.Agent != "" {
-		return session, Conversation{}, sql.ErrNoRows
+		current, err := checkAgentConversation(ctx, q, session, c, pin)
+		return session, current, err
 	}
 	current, err := sessionConversation(ctx, q, c.Session)
 	if err != nil {

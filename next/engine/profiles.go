@@ -508,7 +508,7 @@ func (s *Service) wakeWorkflowsOnProfile(ctx context.Context, name contract.Prof
 	s.live.Wake(sessions, nil)
 }
 
-// pigOnly refuses an agy profile where only PiG runs: a workflow's workers.
+// pigOnly applies only to the retiring v1 workflow crews.
 func (s *Service) pigOnly(name contract.ProfileName, what string) *contract.Error {
 	if s.profiles.Harness(name) == contract.HarnessAgy {
 		return invalid(fmt.Sprintf("profile %s runs on agy, and %s run only on PiG profiles; pick a profile whose harness is pig", name, what))
@@ -570,6 +570,13 @@ var agyMount = contract.BoxAgy{Binary: box.AgyBinary, GeminiDir: contract.AgyGem
 // BoxHarness is the harness the engine assigned at the box's last hello, empty for compute only.
 func (s *Service) BoxHarness(ctx context.Context, id contract.BoxID) (contract.Harness, error) {
 	return s.store.BoxHarness(ctx, id)
+}
+
+// AgyCutoverBegun says the Antigravity cutover has begun: from then on no legacy box opens a new agy exit, while one already
+// open runs to its end.
+func (s *Service) AgyCutoverBegun(ctx context.Context) (bool, error) {
+	_, begun, err := s.store.AgyCutover(ctx)
+	return begun, err
 }
 
 // AgyProfile says a profile runs on the agy harness.
@@ -642,6 +649,12 @@ func (s *Service) AgySeedProblem(ctx context.Context, caller contract.Principal,
 	}
 	if hosts[index].ExecOnly || hosts[index].NoAgents {
 		return invalid(fmt.Sprintf("host %s is exec-only or has agents off; seeding requires agents on", name))
+	}
+	// A seed copies the host sign-in for the legacy agy boxes, which run no more once the cutover began.
+	if _, begun, err := s.store.AgyCutover(ctx); err != nil {
+		return failure(err)
+	} else if begun {
+		return &contract.Error{Code: contract.ErrConflict, Message: "Antigravity moved out of boxes: no host is seeded any more"}
 	}
 	return nil
 }

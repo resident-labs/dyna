@@ -64,7 +64,7 @@ func TestAToolCallReachesOnlyWhatItsAgentSees(t *testing.T) {
 	if _, problem := forward(context.Background(), contract.MethodQuestionAsk, []byte(`{"text":"which?","meanwhile":"waiting"}`)); problem != nil || !f.ask {
 		t.Fatalf("question.ask: %v, reached %v", problem, f.ask)
 	}
-	for _, m := range []contract.Method{contract.MethodBoxHello, contract.MethodAgentDispatch, contract.MethodComputeAnswer, contract.MethodHostexecRun, contract.MethodHandoffResult, contract.MethodRoomCreate, "no.such"} {
+	for _, m := range []contract.Method{contract.MethodBoxHello, contract.MethodAgentDispatch, contract.MethodAgentControl, contract.MethodComputeAnswer, contract.MethodHostexecRun, contract.MethodHandoffResult, contract.MethodRoomCreate, "no.such"} {
 		if _, problem := forward(context.Background(), m, []byte(`{}`)); problem == nil || problem.Code != contract.ErrForbidden {
 			t.Errorf("%s: %v, want it refused", m, problem)
 		}

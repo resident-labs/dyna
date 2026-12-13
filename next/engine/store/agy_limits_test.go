@@ -558,3 +558,67 @@ func TestGovernedAgyQuotaFollowsTheServingAccount(t *testing.T) {
 		})
 	}
 }
+
+// An agy activation's publication makes the retries parked for the old account's limit due now when the new account has
+// none of its own, and leaves the old account's limit as it was: A to B, then back to A, still finds A limited.
+func TestAgyPublishReleasesRetriesParkedOnTheOldAccount(t *testing.T) {
+	r := newLimitRig(t)
+	until := r.now.Add(time.Hour).UnixMilli()
+	if _, err := r.s.writer.Exec(`INSERT INTO agy_account(one,active,held,target,stuck_host) VALUES(1,'acct_a',0,'','');
+ INSERT INTO agy_limits(account,until) VALUES('acct_a',?);
+ UPDATE sessions SET model_retry_at=? WHERE id='a'`, until, until); err != nil {
+		t.Fatal(err)
+	}
+	publish := func(account contract.AccountID) {
+		t.Helper()
+		_, attempt, err := r.s.BeginProviderSwitch(r.ctx, contract.ProviderAgy, account, r.now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before, err := r.s.ProviderActivations(r.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		row := before.Providers[contract.ProviderAgy]
+		if row.State == contract.ProviderDraining {
+			if err := r.s.CloseProviderRoute(r.ctx, attempt, r.now); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if row.Live.Account != "" {
+			if err := r.s.ProviderRuntimeStopped(r.ctx, row.Live, r.now); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := r.s.ProviderRuntimeStarting(r.ctx, attempt, r.now); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.s.PublishProviderActivation(r.ctx, attempt, r.now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	retryAt := func() int64 {
+		t.Helper()
+		var at int64
+		if err := r.s.writer.QueryRow("SELECT model_retry_at FROM sessions WHERE id='a'").Scan(&at); err != nil {
+			t.Fatal(err)
+		}
+		return at
+	}
+	publish("acct_b")
+	if at := retryAt(); at != r.now.UnixMilli() {
+		t.Fatalf("the parked retry is not due on the new account: %d", at)
+	}
+	limits, err := r.s.AgyLimits(r.ctx, r.now)
+	if err != nil || !limits["acct_a"].Equal(time.UnixMilli(until).UTC()) {
+		t.Fatalf("the old account's limit changed: %v %v", limits, err)
+	}
+	// Back to A: its own limit still holds the next parked retry.
+	if _, err := r.s.writer.Exec("UPDATE sessions SET model_retry_at=? WHERE id='a'", until); err != nil {
+		t.Fatal(err)
+	}
+	publish("acct_a")
+	if at := retryAt(); at != until {
+		t.Fatalf("a retry was made due on an account its limit still holds: %d", at)
+	}
+}

@@ -458,12 +458,18 @@ func (a *API) handler(c Caller) http.Handler {
 		}
 		exit := agyexit.Handler((&net.Dialer{}).DialContext)
 		mux.HandleFunc(contract.AgyExitPath, func(w http.ResponseWriter, r *http.Request) {
-			if harness, err := c.boxHarness(r.Context(), c.Box); err == nil && harness == contract.HarnessAgy {
-				exit.ServeHTTP(w, r)
+			if harness, err := c.boxHarness(r.Context(), c.Box); err != nil || harness != contract.HarnessAgy {
+				w.Header().Set("X-Dyna-Exit", "this box does not serve agy, so it has no agy exit")
+				w.WriteHeader(http.StatusForbidden)
 				return
 			}
-			w.Header().Set("X-Dyna-Exit", "this box does not serve agy, so it has no agy exit")
-			w.WriteHeader(http.StatusForbidden)
+			// Once the Antigravity cutover began a legacy agy box opens no new exit; one already open runs to its end.
+			if begun, err := a.service.AgyCutoverBegun(r.Context()); err != nil || begun {
+				w.Header().Set("X-Dyna-Exit", "Antigravity moved out of boxes, so no new agy exit opens")
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			exit.ServeHTTP(w, r)
 		})
 	}
 	// Never on the web listener, which Connect carries off the host.
@@ -666,6 +672,7 @@ func (a *API) table() map[contract.Method]method {
 	call(t, contract.MethodRoomPause, a.service.RoomPause)
 	call(t, contract.MethodSessionStop, a.service.SessionStop)
 	call(t, contract.MethodAgentDispatch, a.service.AgentDispatch)
+	call(t, contract.MethodAgentControl, a.service.AgentControl)
 	call(t, contract.MethodAgentStarted, a.service.AgentStarted)
 	call(t, contract.MethodAgentEnded, a.service.AgentEnded)
 	call(t, contract.MethodAgentPost, a.service.AgentPost)
