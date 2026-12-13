@@ -46,11 +46,12 @@ type Config struct {
 	ProjectFiles []string
 	ReadFiles    harness.ReadFiles // fetch project files and input attachments from compute
 	MCPServers   []MCPServer
-	LegacyBox    bool // pre-migration box policy only (search_web); never set in a runtime
+	LegacyBox    bool // old box handoff and search_web policy; never set in a runtime
 	// Proxy is the loopback address of the HTTPS proxy agy reaches Google through (host:port). It is set in agy's environment, with every
 	// other proxy variable of the host dropped, and never left out by the caller that runs agy in a box.
 	Proxy         string
 	New           bool          // a fresh conversation instead of resuming the stored one
+	Resume        string        // runtime only: exact mirror path to reopen with HandoffGen
 	CancelTimeout time.Duration // wait for the prompt's response after session/cancel, then kill; default 15s as T3 (ARUN:92)
 	Notice        func(string)  // out-of-turn warnings
 	// Handoff is the earlier conversation as handoff.Build renders it. It starts a fresh agy session (New, or one agy could not resume)
@@ -150,7 +151,9 @@ func (o configOption) lists(value string) bool {
 	return false
 }
 
-// Open starts agy, signs in and opens the conversation: the stored one unless Config.New.
+// Open starts agy only after checking the caller's conversation choice. A
+// runtime requests a fresh conversation or supplies an exact mirror and
+// generation for a clean restart. Only old boxes infer a session from disk.
 func Open(ctx context.Context, c Config) (*Harness, error) {
 	h, err := Prepare(c)
 	if err != nil {
@@ -174,14 +177,35 @@ func Prepare(c Config) (*Harness, error) {
 	if err := os.MkdirAll(c.SessionDir, 0o700); err != nil {
 		return nil, err
 	}
-	meta, err := readMeta(c.SessionDir)
-	if err != nil {
-		return nil, err
+	var meta sessionMeta
+	var err error
+	if c.LegacyBox || !c.New {
+		if meta, err = readMeta(c.SessionDir); err != nil {
+			return nil, err
+		}
 	}
+	switch {
+	case c.LegacyBox:
+		if c.Resume != "" {
+			return nil, errors.New("a legacy agy box cannot request an exact runtime resume")
+		}
+	case c.New:
+		if c.Resume != "" || c.Handoff != "" || c.HandoffGen != "" {
+			return nil, errors.New("a fresh agy runtime binds context on its first turn")
+		}
+	default:
+		if err := verifyResume(c, meta); err != nil {
+			return nil, err
+		}
+	}
+	mirror := filepath.Join(c.SessionDir, meta.Mirror)
 	h := &Harness{cfg: c, done: make(chan struct{}), modelText: c.ModelInstructions, nonce: time.Now().UnixNano(),
 		promptInactivity: defaultPromptInactivity, holdMax: defaultHoldMax, watchEvery: defaultWatchEvery}
-	mirror := filepath.Join(c.SessionDir, meta.Mirror)
-	plan := planOpen(c, meta, meta.Mirror != "" && handoffDelivered(mirror, meta.Gen, "engine"), meta.Mirror != "" && handoffDelivered(mirror, "", "fallback"))
+	delivered := meta.Status == handoffSending && handoffDelivered(mirror, meta.Gen, "engine")
+	if !c.LegacyBox && meta.Status == handoffSending && !delivered {
+		return nil, fmt.Errorf("%w: uncertain handoff delivery", errResumeRejected)
+	}
+	plan := planOpen(c, meta, delivered, meta.FallbackStatus == handoffSending && handoffDelivered(mirror, "", "fallback"))
 	if plan.notice != "" {
 		h.notice(plan.notice)
 	}
@@ -313,11 +337,14 @@ func (h *Harness) Connect(ctx context.Context) error {
 	h.starting.Lock()
 	defer h.starting.Unlock()
 	h.mu.Lock()
-	p, closed, restart := h.p, h.closed, h.restart
+	p, closed, restart, broken := h.p, h.closed, h.restart, h.broken
 	h.restart = false
 	h.mu.Unlock()
 	if closed {
 		return errors.New("agy harness is closed")
+	}
+	if broken && !h.cfg.LegacyBox {
+		return errResumeRejected
 	}
 	if p != nil {
 		if !restart {
@@ -478,7 +505,7 @@ func (h *Harness) setup(ctx context.Context, p *process) error {
 			err = h.openSession(ctx, p, h.sessionID)
 		}
 	}
-	if errors.Is(err, errResumeRejected) {
+	if h.cfg.LegacyBox && errors.Is(err, errResumeRejected) {
 		return h.resumeFailed(ctx, p)
 	}
 	return err
@@ -620,6 +647,9 @@ func (h *Harness) openSession(ctx context.Context, p *process, resume string) er
 			return h.exitError("session/new", err, p)
 		}
 		id = res.SessionID
+	}
+	if strings.TrimSpace(id) == "" || (resume != "" && res.SessionID != "" && res.SessionID != resume) {
+		return errors.New("agy returned an invalid conversation identity")
 	}
 	p.options = res.ConfigOptions
 	// A new conversation gets a new mirror file.

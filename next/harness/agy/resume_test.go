@@ -1,0 +1,170 @@
+package agy
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/resident-labs/dyna/contract"
+)
+
+// An idle worker begins with private state owned by one generation. Persist
+// the generation as Bind does; the exact mirror, not the latest file in the
+// directory, is what the worker asks to reopen.
+func savedRuntime(t *testing.T) (Config, sessionMeta, *rig) {
+	t.Helper()
+	h, r, c := open(t, nil, func(c *Config) { c.LegacyBox = false })
+	if err := h.freshConversation(t.Context(), "", "generation-1", false); err != nil {
+		t.Fatal(err)
+	}
+	start(t, h, "t1", input(1, "say before"))
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	c.New, c.Resume, c.HandoffGen = false, h.SessionFile(), "generation-1"
+	meta, err := readMeta(c.SessionDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c, meta, r
+}
+
+func TestRuntimeResumesOnlyAnExactConversation(t *testing.T) {
+	c, _, r := savedRuntime(t)
+	if err := os.WriteFile(filepath.Join(c.SessionDir, "agy-9.jsonl"), []byte("other"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	h, err := Open(t.Context(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	if h.SessionFile() != c.Resume || len(r.calls(t, "session/resume")) != 1 || len(r.calls(t, "session/new")) != 2 {
+		t.Fatal(h.SessionFile(), r.messages(t))
+	}
+	if delivered, err := h.Delivered(t.Context(), 1); err != nil || !delivered {
+		t.Fatal(delivered, err)
+	}
+	start(t, h, "t2", input(2, "say after"))
+	if got := lastPrompt(t, r); strings.Contains(got, "before") {
+		t.Fatal(got)
+	}
+}
+
+func TestRuntimeInvalidBindingFailsBeforeLaunch(t *testing.T) {
+	for _, reason := range []string{"no metadata", "no session", "no mirror", "wrong mirror", "wrong generation", "missing generation", "no explicit resume", "foreign path", "new and resume", "caller history", "cleared mirror", "local fallback", "ambiguous delivery", "partial marker", "old marker"} {
+		t.Run(reason, func(t *testing.T) {
+			c, meta, r := savedRuntime(t)
+			marker := `{"type":"handoff","kind":"engine","gen":"generation-1"}`
+			var err error
+			switch reason {
+			case "no metadata":
+				err = os.Remove(filepath.Join(c.SessionDir, "agy-session.json"))
+			case "no session":
+				meta.SessionID = ""
+			case "no mirror":
+				err = os.Remove(c.Resume)
+			case "wrong mirror":
+				meta.Mirror = "agy-2.jsonl"
+			case "wrong generation":
+				c.HandoffGen = "generation-2"
+			case "missing generation":
+				c.HandoffGen = ""
+			case "no explicit resume":
+				c.Resume = ""
+			case "foreign path":
+				c.Resume = filepath.Join(t.TempDir(), meta.Mirror)
+			case "new and resume":
+				c.New = true
+			case "caller history":
+				c.Handoff = "stale"
+			case "cleared mirror":
+				meta.Cleared = []string{meta.Mirror}
+			case "local fallback":
+				meta.Fallback = "previous history"
+			case "ambiguous delivery", "partial marker", "old marker":
+				meta.Handoff, meta.Status = "pending context", handoffSending
+				if reason == "partial marker" {
+					err = os.WriteFile(c.Resume, []byte(marker), 0600)
+				}
+				if reason == "old marker" {
+					err = os.WriteFile(c.Resume, []byte(marker+"\n"+strings.Repeat("x", 64<<10)+"\n"), 0600)
+				}
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if reason != "no metadata" {
+				if err := writeMeta(c.SessionDir, meta); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if h, err := Open(t.Context(), c); err == nil {
+				h.Close()
+				t.Fatal("resumed")
+			}
+			if len(r.calls(t, "initialize")) != 1 {
+				t.Fatal("invalid binding launched provider")
+			}
+		})
+	}
+}
+
+func TestExactResumeHandoffDelivery(t *testing.T) {
+	for _, status := range []string{handoffSending, handoffPending} {
+		t.Run(status, func(t *testing.T) {
+			c, meta, r := savedRuntime(t)
+			meta.Status, meta.Handoff = status, "recovery"
+			if err := writeMeta(c.SessionDir, meta); err != nil {
+				t.Fatal(err)
+			}
+			if status == handoffSending {
+				data := strings.Repeat("x", 128<<10) + "\n" + `{"type":"handoff","kind":"engine","gen":"generation-1"}` + "\n"
+				if err := os.WriteFile(c.Resume, []byte(data), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h, err := Open(t.Context(), c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer h.Close()
+			start(t, h, "t2", input(2, "say after"))
+			if got := lastPrompt(t, r); strings.Contains(got, "recovery") != (status == handoffPending) {
+				t.Fatal(got)
+			}
+			start(t, h, "t3", input(3, "say again"))
+			if got := lastPrompt(t, r); strings.Contains(got, "recovery") {
+				t.Fatal(got)
+			}
+		})
+	}
+}
+
+func TestRuntimeRefusedResumeDoesNotCreateAnotherConversation(t *testing.T) {
+	for _, key := range []string{"FAKE_AGY_NO_RESUME", "FAKE_AGY_MISSING"} {
+		t.Run(key, func(t *testing.T) {
+			c, meta, r := savedRuntime(t)
+			t.Setenv(key, meta.SessionID)
+			if _, err := Open(t.Context(), c); !errors.Is(err, errResumeRejected) {
+				t.Fatal(err)
+			}
+			if len(r.calls(t, "session/new")) != 2 || len(r.calls(t, "session/prompt")) != 1 {
+				t.Fatal("local fallback")
+			}
+		})
+	}
+}
+
+func TestBrokenRuntimeWaitsForEngineRecovery(t *testing.T) {
+	h, r, _ := open(t, nil, func(c *Config) { c.LegacyBox = false })
+	start(t, h, "bad", input(1, "signature"))
+	if _, err := h.Start(t.Context(), "retry", []contract.TurnInput{input(2, "go")}, func() {}); !errors.Is(err, errResumeRejected) {
+		t.Fatal(err)
+	}
+	if len(r.calls(t, "initialize")) != 1 || len(r.calls(t, "session/new")) != 1 || len(r.prompts(t)) != 1 {
+		t.Fatal("locally replaced a broken native session")
+	}
+}
