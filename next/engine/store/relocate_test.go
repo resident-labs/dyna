@@ -218,11 +218,15 @@ func TestRelocateEngineValidatesBoundary(t *testing.T) {
 }
 
 func TestRelocateEngineRefusesWithoutWrites(t *testing.T) {
-	for _, kind := range []string{"live", "absent-from", "absent-to", "old-schema", "new-schema", "active-former-box", "active-former-run", "active-local-run", "pending-local-op", "approved-local-op", "running-local-op", "rollback"} {
+	for _, kind := range []string{"live", "agy-inventory", "absent-from", "absent-to", "old-schema", "new-schema", "active-former-box", "active-former-run", "active-local-run", "pending-local-op", "approved-local-op", "running-local-op", "rollback"} {
 		t.Run(kind, func(t *testing.T) {
 			dir, s := relocationFixture(t)
 			from, to := "old", "new"
 			switch kind {
+			case "agy-inventory":
+				if _, err := s.writer.Exec("INSERT INTO agy_cutover VALUES(1,'cutover','held',1,0)"); err != nil {
+					t.Fatal(err)
+				}
 			case "absent-from":
 				from = "absent"
 			case "absent-to":
