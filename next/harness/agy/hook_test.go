@@ -409,6 +409,9 @@ func TestPromptCannotOutlivePolicy(t *testing.T) {
 	for _, rel := range []string{"config/hooks.json", "config/skills.json", "antigravity-acp/settings.json"} {
 		t.Run(rel, func(t *testing.T) {
 			h, r, c := open(t, nil, func(c *Config) { c.LegacyBox = false })
+			if err := h.Bind(t.Context(), contract.ConversationStart{Generation: "generation-1"}); err != nil {
+				t.Fatal(err)
+			}
 			if err := os.Remove(filepath.Join(c.GeminiDir, rel)); err != nil {
 				t.Fatal(err)
 			}

@@ -10,13 +10,12 @@ import (
 	"github.com/resident-labs/dyna/contract"
 )
 
-// An idle worker begins with private state owned by one generation. Persist
-// the generation as Bind does; the exact mirror, not the latest file in the
-// directory, is what the worker asks to reopen.
+// An idle worker begins with private state owned by one generation. The
+// exact mirror, not the latest file in the directory, is what it reopens.
 func savedRuntime(t *testing.T) (Config, sessionMeta, *rig) {
 	t.Helper()
 	h, r, c := open(t, nil, func(c *Config) { c.LegacyBox = false })
-	if err := h.freshConversation(t.Context(), "", "generation-1", false); err != nil {
+	if err := h.Bind(t.Context(), contract.ConversationStart{Generation: "generation-1"}); err != nil {
 		t.Fatal(err)
 	}
 	start(t, h, "t1", input(1, "say before"))
@@ -41,7 +40,7 @@ func TestRuntimeResumesOnlyAnExactConversation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer h.Close()
-	if h.SessionFile() != c.Resume || len(r.calls(t, "session/resume")) != 1 || len(r.calls(t, "session/new")) != 2 {
+	if h.SessionFile() != c.Resume || len(r.calls(t, "session/resume")) != 1 || len(r.calls(t, "session/new")) != 1 {
 		t.Fatal(h.SessionFile(), r.messages(t))
 	}
 	if delivered, err := h.Delivered(t.Context(), 1); err != nil || !delivered {
@@ -156,7 +155,7 @@ func TestRuntimeRefusedResumeDoesNotCreateAnotherConversation(t *testing.T) {
 			if _, err := Open(t.Context(), c); err != ErrStateLost {
 				t.Fatal(err)
 			}
-			if len(r.calls(t, "session/new")) != 2 || len(r.calls(t, "session/prompt")) != 1 {
+			if len(r.calls(t, "session/new")) != 1 || len(r.calls(t, "session/prompt")) != 1 {
 				t.Fatal("local fallback")
 			}
 		})
@@ -165,6 +164,9 @@ func TestRuntimeRefusedResumeDoesNotCreateAnotherConversation(t *testing.T) {
 
 func TestBrokenRuntimeWaitsForEngineRecovery(t *testing.T) {
 	h, r, _ := open(t, nil, func(c *Config) { c.LegacyBox = false })
+	if err := h.Bind(t.Context(), contract.ConversationStart{Generation: "generation-1"}); err != nil {
+		t.Fatal(err)
+	}
 	start(t, h, "bad", input(1, "signature"))
 	if _, err := h.Start(t.Context(), "retry", []contract.TurnInput{input(2, "go")}, func() {}); !errors.Is(err, errResumeRejected) {
 		t.Fatal(err)
@@ -236,5 +238,30 @@ func TestRuntimeResumeFailureIsNotStateLoss(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestRuntimeOpensOnlyOneSessionForFirstBinding(t *testing.T) {
+	h, r, c := open(t, nil, func(c *Config) { c.LegacyBox = false })
+	if _, err := h.Start(t.Context(), "early", []contract.TurnInput{input(1, "no")}, func() {}); err == nil || len(r.prompts(t)) != 0 {
+		t.Fatal("unbound runtime accepted a turn")
+	}
+	// Failure to write the binding must not leave the harness bound.
+	block := filepath.Join(c.SessionDir, "agy-session.json.tmp")
+	if err := os.Mkdir(block, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Bind(t.Context(), contract.ConversationStart{Generation: "gen", Recovery: "recover"}); err == nil || h.state().Gen != "" {
+		t.Fatal("uncommitted binding", err)
+	}
+	if err := os.Remove(block); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Bind(t.Context(), contract.ConversationStart{Generation: "gen", Recovery: "recover"}); err != nil {
+		t.Fatal(err)
+	}
+	start(t, h, "t1", input(1, "say hi"))
+	if got := lastPrompt(t, r); len(r.calls(t, "session/new")) != 1 || !strings.Contains(got, "recover") {
+		t.Fatal(got, r.messages(t))
 	}
 }

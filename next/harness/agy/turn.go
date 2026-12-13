@@ -104,8 +104,11 @@ func (h *Harness) Start(ctx context.Context, id contract.TurnID, inputs []contra
 		return contract.TurnEnded{Turn: id}, err
 	}
 	h.mu.Lock()
-	broken := h.broken
+	broken, bound := h.broken, h.gen != ""
 	h.mu.Unlock()
+	if !h.cfg.LegacyBox && !bound {
+		return contract.TurnEnded{Turn: id}, errors.New("agy runtime requires a conversation binding before a prompt")
+	}
 	if broken {
 		// The saved conversation fails every prompt (T3 Outcome:53-55, 231-241): T3 starts a fresh session with a portable handoff of
 		// the thread's context, and so does this, from the mirror files.

@@ -76,6 +76,9 @@ func TestAgySandboxImage(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer h.Close()
+			if err := h.Bind(ctx, contract.ConversationStart{Generation: "image"}); err != nil {
+				t.Fatal(err)
+			}
 			sandbox.BindAgy(h)
 			if tc == "stale" {
 				// Begin the HTTP request in one turn and finish reading its body
