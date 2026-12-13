@@ -142,6 +142,11 @@ func Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// A runtime that runs elsewhere reaches the room's own servers through compute; the engine serves it GitHub itself.
+	roomMCP := map[string]compute.MCPServer{}
+	for name, server := range addedServers {
+		roomMCP[name] = compute.MCPServer{URL: server.URL, Headers: server.Headers, Command: server.Command, Args: server.Args}
+	}
 	// The session's Pi and every crew worker take the same servers. An owner's own server named github comes first.
 	if _, taken := addedServers["github"]; hello.GitHub && !taken {
 		addedServers["github"] = pig.GitHubServer()
@@ -204,7 +209,7 @@ func Run(ctx context.Context) error {
 	// Every harness runs read, write, edit, bash and job through the executor. The session's calls belong to the runner's turn.
 	tools := compute.New(jobs)
 	// A harness that runs elsewhere reaches the same executor through the engine, in this box's workspace only.
-	computeCalls := &compute.Server{Executor: tools, Workspace: workspace, Dir: workdir, AgentDir: piDir, Attach: client.Attach, Answer: client.ComputeAnswer}
+	computeCalls := &compute.Server{Executor: tools, Workspace: workspace, Dir: workdir, AgentDir: piDir, Attach: client.Attach, Answer: client.ComputeAnswer, MCP: roomMCP}
 	runner := &Runner{}
 	turn := runner.Turn
 	sandboxTools := sandboxmcp.New(tools.Bind(contract.ToolScope{Dir: workdir}), turn)

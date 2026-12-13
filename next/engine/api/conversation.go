@@ -34,8 +34,9 @@ type Conversations interface {
 	// RuntimeDeliveryDone marks an input read by the turn that took it, and by no later turn it was given to again, checking
 	// the conversation and the pin {turn, delivery} as CheckConversation does in the write that marks it.
 	RuntimeDeliveryDone(context.Context, Conversation, contract.TurnID, contract.DeliveryDoneRequest) (contract.DeliveryDoneResponse, *contract.Error)
-	// Compute hands one call of the conversation's turn to its box and returns the box's answer. The engine adds the
-	// conversation's workspace and rights; the call names only its turn and what to do.
+	// Compute hands one call of the conversation's turn to its box and returns the box's answer: or, for a room MCP server's
+	// bootstrap alone, a call of no turn. The engine adds the conversation's workspace and rights; the call names only its turn
+	// and what to do.
 	Compute(context.Context, Conversation, contract.ComputeCall) (contract.ComputeAnswerRequest, *contract.Error)
 }
 
@@ -284,6 +285,41 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 			a.githubTools(githubCaller, w, r, path == contract.GitHubReadPath)
 		})
 	}
+	// The room's MCP servers, which compute runs: like GitHub's, starting a session and listing the tools is the conversation's,
+	// and anything else is the active turn's. The box holds each server's session, so none is issued here and nothing streams.
+	mux.HandleFunc(contract.RuntimeMCPPath+"{server}/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", http.MethodPost)
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		body, bootstrap, ok := mcpBody(w, r)
+		if !ok {
+			writeError(w, invalid())
+			return
+		}
+		call := contract.ComputeCall{MCP: &contract.ComputeMCP{Server: r.PathValue("server"), Body: body}}
+		if !bootstrap {
+			if call.Turn = contract.TurnID(r.Header.Get(contract.TurnHeader)); call.Turn == "" {
+				writeError(w, &contract.Error{Code: contract.ErrInvalid, Message: "a tool call names its turn"})
+				return
+			}
+		}
+		if !check(w, r, Pin{Turn: call.Turn}) {
+			return
+		}
+		answer, problem := a.conversations.Compute(r.Context(), c, call)
+		if problem != nil {
+			writeError(w, problem)
+			return
+		}
+		if len(answer.MCP) == 0 {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(answer.MCP)
+	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, &contract.Error{Code: contract.ErrNotFound, Message: "route not found"})
 	})

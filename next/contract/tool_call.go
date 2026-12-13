@@ -61,7 +61,7 @@ type ToolContent struct {
 const MethodComputeAnswer Method = "compute.answer"
 
 // ComputeCall asks a box's compute to do one thing for a model harness that runs elsewhere: exactly one of Tool, Cancel,
-// StepAside, Files, Attach, Jobs and Context. The engine sets every field from the conversation's binding; the box answers with
+// StepAside, Files, Attach, Jobs, Context and MCP. The engine sets every field from the conversation's binding; the box answers with
 // compute.answer naming ID.
 type ComputeCall struct {
 	ID        string    `json:"id"`
@@ -82,6 +82,15 @@ type ComputeCall struct {
 	Jobs bool `json:"jobs,omitempty"`
 	// Context reads the checkout's prompt sections: its AGENTS.md files, the box's skills and the folder tools start in.
 	Context bool `json:"context,omitempty"`
+	// MCP hands one JSON-RPC message, or a batch, to a room MCP server the box started. Only one that starts a server's
+	// session, MCPBootstrap's methods alone, comes outside a turn, and the box keeps no record of it.
+	MCP *ComputeMCP `json:"mcp,omitempty"`
+}
+
+// ComputeMCP is a body for the room MCP server named Server, as the runtime sent it.
+type ComputeMCP struct {
+	Server string          `json:"server"`
+	Body   json.RawMessage `json:"body"`
 }
 
 // ComputeAnswerRequest answers one ComputeCall. Error is a call the box refused; otherwise the field of the call's kind holds
@@ -96,6 +105,8 @@ type ComputeAnswerRequest struct {
 	Jobs      []ShellJobID      `json:"jobs,omitempty"`
 	HostJobs  []ShellJobID      `json:"hostJobs,omitempty"`
 	Context   []ContextSection  `json:"context,omitempty"`
+	// MCP is the JSON-RPC answer to an MCP call's body; a body of notifications alone has none.
+	MCP json.RawMessage `json:"mcp,omitempty"`
 }
 type ComputeAnswerResponse struct{}
 
