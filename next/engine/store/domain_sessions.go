@@ -293,6 +293,17 @@ func (s *Store) ClearSession(ctx context.Context, session contract.SessionID, ev
 		if running {
 			return ErrTurnRunning
 		}
+		// A failed turn returned its receipts to pending for retry. A clear
+		// retires them rather than reintroducing those inputs in the new ledger.
+		if _, err := tx.ExecContext(ctx, `UPDATE deliveries SET state='read' WHERE to_kind='session' AND to_id=?1 AND state='pending' AND seq IN (SELECT seq FROM conversation_receipts WHERE session=?1)`, session); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM conversation_receipts WHERE session=?`, session); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM session_conversations WHERE session=?", session); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, "UPDATE sessions SET cleared_at=? WHERE id=?", event.Time.UnixMilli(), session); err != nil {
 			return err
 		}

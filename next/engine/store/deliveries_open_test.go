@@ -95,7 +95,7 @@ func TestDispatchOpenReplayEquivalence(t *testing.T) {
 				var seqs []int
 				for rows.Next() {
 					var seq int
-					var rest [14]any
+					var rest [15]any
 					dest := []any{&seq}
 					for i := range rest {
 						dest = append(dest, &rest[i])

@@ -99,7 +99,7 @@ func TestHandoffOutlastsTheTurnRunningWhenItWasSet(t *testing.T) {
 	r.owner("next")
 	r.now = r.now.Add(time.Second)
 	// The box restarts for the new harness; it says hello, and the turn that starts then carries the handoff.
-	if err := r.s.NoteBoxHello(r.ctx, "b", r.handoff(), "agy", true); err != nil {
+	if err := r.s.NoteBoxHello(r.ctx, "b", contract.BoxHelloRequest{LaunchGen: r.handoff(), CanHandoff: true}, "agy"); err != nil {
 		t.Fatal(err)
 	}
 	r.start("t2")
@@ -153,7 +153,7 @@ func TestDispatchHonoursTheFenceInItsOwnWrite(t *testing.T) {
 	if fence, err := r.s.HandoffFence(r.ctx, "s"); err != nil || fence == 0 {
 		t.Fatalf("fence %d: %v", fence, err)
 	}
-	if err := r.s.NoteBoxHello(r.ctx, "b", r.handoff(), "agy", true); err != nil {
+	if err := r.s.NoteBoxHello(r.ctx, "b", contract.BoxHelloRequest{LaunchGen: r.handoff(), CanHandoff: true}, "agy"); err != nil {
 		t.Fatal(err)
 	}
 	if fence, err := r.s.HandoffFence(r.ctx, "s"); err != nil || fence != 0 {
@@ -183,7 +183,7 @@ func TestHarnessSwitchChecksTheBoxInItsOwnWrite(t *testing.T) {
 	if err := r.switchTo("g", &HarnessSwitch{RequireHandoff: true}); err != ErrNoHandoff {
 		t.Fatalf("err = %v", err)
 	}
-	if err := r.s.NoteBoxHello(r.ctx, "b", 0, "pig", true); err != nil {
+	if err := r.s.NoteBoxHello(r.ctx, "b", contract.BoxHelloRequest{CanHandoff: true}, "pig"); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.switchTo("g", &HarnessSwitch{RequireHandoff: true}); err != nil {

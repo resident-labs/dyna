@@ -258,9 +258,13 @@ func (s *Store) ForgetShellJobs(ctx context.Context, id contract.SessionID) erro
 
 // NoteBoxHello records what a box said when it started: the handoff generation its container was made for, the harness it was
 // told to run, and whether it can hand a conversation over.
-func (s *Store) NoteBoxHello(ctx context.Context, box contract.BoxID, launchGen int64, harness contract.Harness, canHandoff bool) error {
+func (s *Store) NoteBoxHello(ctx context.Context, box contract.BoxID, req contract.BoxHelloRequest, harness contract.Harness) error {
 	return s.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, "UPDATE boxes SET launch_gen=?,harness=?,can_handoff=? WHERE id=?", launchGen, harness, canHandoff, box)
+		if _, err := tx.ExecContext(ctx, "UPDATE boxes SET launch_gen=?,harness=?,can_handoff=? WHERE id=?", req.LaunchGen, harness, req.CanHandoff, box); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO box_workspaces(box,generation,conversations) VALUES(?,?,?)
+ ON CONFLICT(box) DO UPDATE SET generation=excluded.generation,conversations=excluded.conversations`, box, req.Workspace, req.Conversations)
 		return err
 	})
 }
