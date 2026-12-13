@@ -195,3 +195,28 @@ func TestRealPiHelloHandoffCarriesTheRecoveryNotOldText(t *testing.T) {
 	}
 	_ = native
 }
+
+// Real PiG: the owner's clear wins over a hello's handoff still owed. The first turn after it starts a new conversation that carries
+// no recovery notice, since the clear left nothing to continue.
+func TestRealPiClearDropsTheRecoveryOfAHelloHandoff(t *testing.T) {
+	b := newPiBox(t, "reply")
+	cleared := hello("7")
+	cleared.Fresh = true
+	_, w := b.open(cleared)
+	if w.history == "" {
+		t.Fatal("the hello's handoff is not owed")
+	}
+	sink := &sinkFake{acked: map[contract.DeliverySeq]bool{}, done: make(chan contract.TurnEnded, 1)}
+	runner := &Runner{Harness: w, Sink: sink}
+	if err := runner.Handle(t.Context(), contract.BoxMessage{Body: contract.TurnStart{Turn: "t", Fresh: true, Inputs: turn(1, "after the clear")}}); err != nil {
+		t.Fatal(err)
+	}
+	<-sink.done
+	runner.turns.Wait()
+	if sent := b.sent(0); strings.Contains(sent, "Fresh model conversation") || !strings.Contains(sent, "after the clear") {
+		t.Fatalf("sent:\n%s", sent)
+	}
+	if w.rec.Status != handoffCleared || onDisk(t, b.marker) != w.rec {
+		t.Fatalf("memory %+v, disk %+v", w.rec, onDisk(t, b.marker))
+	}
+}
