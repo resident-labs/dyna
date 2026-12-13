@@ -432,8 +432,16 @@ func (s *Service) TranscriptRead(ctx context.Context, caller contract.Principal,
 		}
 		response.Turns = append(response.Turns, t)
 		data, _ := json.Marshal(response)
-		if len(data) > 256<<10 && len(response.Turns) > 1 {
+		const pageBytes = 256 << 10
+		if len(data) > pageBytes && len(response.Turns) > 1 {
 			response.Turns = response.Turns[:len(response.Turns)-1]
+			response.More = true
+			break
+		}
+		// Once over half full, another turn of the same size won't fit.
+		// Don't decode a second long transcript just to discard it. Small
+		// turns still share a page, and Before preserves every older turn.
+		if len(data) > pageBytes/2 && len(response.Turns) < len(work) {
 			response.More = true
 			break
 		}
