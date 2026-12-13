@@ -91,11 +91,9 @@ func TestWorkerSurvivesReconnectAndRetiresWithoutReplaying(t *testing.T) {
 	t.Setenv("TEST_KEY", "not for a conversation")
 	socket := filepath.Join(t.TempDir(), "control")
 	done := make(chan error, 1)
-	go func() { done <- supervise(ctx, socket, binary) }()
+	go func() { done <- supervise(ctx, socket, binary, false) }()
 	defer func() { cancel(); <-done }()
-	if err = link(ctx, socket, request{Operation: "probe"}, nil, nil); err != nil {
-		t.Fatal(err)
-	}
+	boot := probe(t, ctx, socket)
 	calls := make(chan string, 10)
 	type connection struct {
 		home  string
@@ -104,7 +102,11 @@ func TestWorkerSurvivesReconnectAndRetiresWithoutReplaying(t *testing.T) {
 	attach := func(key string) connection {
 		t.Helper()
 		server, client := net.Pipe()
-		go func() { defer client.Close(); _ = link(ctx, socket, request{"attach", key}, client, client) }()
+		go func() { defer client.Close(); _ = link(ctx, socket, request{"attach", key, boot}, client, client) }()
+		var reply [1]byte
+		if _, err := io.ReadFull(server, reply[:]); err != nil || string(reply[:]) != LinkReady {
+			t.Fatalf("attach preamble %q: %v", reply, err)
+		}
 		got := make(chan string, 1)
 		go ServeLink(ctx, server, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
@@ -139,20 +141,25 @@ func TestWorkerSurvivesReconnectAndRetiresWithoutReplaying(t *testing.T) {
 		t.Fatal("reconnect replaced worker or repeated a call")
 	}
 	for range 2 {
-		if err := link(ctx, socket, request{"retire", first}, nil, nil); err != nil {
+		if err := link(ctx, socket, request{"retire", first, boot}, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if _, err := os.Stat(a.home); !os.IsNotExist(err) {
 		t.Errorf("retired native state remains: %v", err)
 	}
-	if err := link(ctx, socket, request{"attach", first}, nil, nil); err == nil {
-		t.Fatal("retired generation reopened")
+	var reply strings.Builder
+	if err := link(ctx, socket, request{"attach", first, boot}, nil, &reply); err != nil || reply.String() != ConversationLost {
+		t.Fatalf("retired generation reopened: %v", err)
+	}
+	reply.Reset()
+	if err := link(ctx, socket, request{"attach", second, "other-boot"}, nil, &reply); err != nil || reply.String() != RuntimeLost {
+		t.Fatalf("new boot accepted a stale worker: %v", err)
 	}
 	if _, err := os.Stat(b.home); err != nil {
 		t.Fatal("retiring A removed B")
 	}
-	if err := link(ctx, socket, request{"retire", second}, nil, nil); err != nil {
+	if err := link(ctx, socket, request{"retire", second, boot}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -161,11 +168,9 @@ func TestControlRejectsUnrecognizedRequests(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	socket := filepath.Join(t.TempDir(), "control")
-	go supervise(ctx, socket, "/missing")
-	if err := link(ctx, socket, request{Operation: "probe"}, nil, nil); err != nil {
-		t.Fatal(err)
-	}
-	for _, req := range []request{{"attach", ".."}, {"unknown", strings.Repeat("a", 64)}, {"attach", strings.Repeat("c", 64)}} {
+	go supervise(ctx, socket, "/missing", false)
+	boot := probe(t, ctx, socket)
+	for _, req := range []request{{"attach", "..", boot}, {"unknown", strings.Repeat("a", 64), boot}, {"attach", strings.Repeat("c", 64), boot}} {
 		c, err := net.Dial("unix", socket)
 		if err != nil {
 			t.Fatal(err)
@@ -214,13 +219,11 @@ func TestRetireStaysUnconfirmedWhenNativeChildOutlivesWorker(t *testing.T) {
 	}
 	socket := filepath.Join(dir, "s")
 	done := make(chan error, 1)
-	go func() { done <- supervise(ctx, socket, launcher) }()
+	go func() { done <- supervise(ctx, socket, launcher, false) }()
 	defer func() { cancel(); <-done }()
-	if err := link(ctx, socket, request{Operation: "probe"}, nil, nil); err != nil {
-		t.Fatal(err)
-	}
+	boot := probe(t, ctx, socket)
 	key := strings.Repeat("d", 64)
-	_ = link(ctx, socket, request{"attach", key}, strings.NewReader(""), io.Discard)
+	_ = link(ctx, socket, request{"attach", key, boot}, strings.NewReader(""), io.Discard)
 	child, err := listener.Accept()
 	if err != nil {
 		t.Fatal(err)
@@ -229,7 +232,7 @@ func TestRetireStaysUnconfirmedWhenNativeChildOutlivesWorker(t *testing.T) {
 	child.SetDeadline(time.Now().Add(5 * time.Second))
 	for attempt := range 3 {
 		// The first echo proves the native child has started before retire.
-		if attempt != 0 && link(ctx, socket, request{"retire", key}, nil, nil) == nil {
+		if attempt != 0 && link(ctx, socket, request{"retire", key, boot}, nil, nil) == nil {
 			t.Fatal("retirement confirmed after worker crash")
 		}
 		if _, err := child.Write([]byte("x")); err != nil {
@@ -240,4 +243,13 @@ func TestRetireStaysUnconfirmedWhenNativeChildOutlivesWorker(t *testing.T) {
 			t.Fatalf("native process did not survive: %v", err)
 		}
 	}
+}
+
+func probe(t *testing.T, ctx context.Context, socket string) string {
+	t.Helper()
+	var boot strings.Builder
+	if err := link(ctx, socket, request{Operation: "probe"}, nil, &boot); err != nil {
+		t.Fatal(err)
+	}
+	return boot.String()
 }
