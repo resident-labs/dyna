@@ -207,6 +207,7 @@ func TestHarnessSwitchLeavesAScheduledWakeAlone(t *testing.T) {
 		wakes int
 	}{
 		{"scheduled", contract.TurnOutputRequest{Outcome: contract.TurnFailed, Cause: contract.CauseModelFailed, ModelRetryAfterSeconds: 3600, OneWake: true}, 0},
+		{"setup refused", contract.TurnOutputRequest{Outcome: contract.TurnFailed, Cause: contract.CauseSetupFailed}, 1},
 		{"none scheduled", contract.TurnOutputRequest{Outcome: contract.TurnFailed, Cause: contract.CauseHarnessFailed, Error: "boom"}, 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -222,5 +223,46 @@ func TestHarnessSwitchLeavesAScheduledWakeAlone(t *testing.T) {
 				t.Fatalf("the switch added %d waking inputs, want %d", got, c.wakes)
 			}
 		})
+	}
+}
+
+func TestSetupFailureKeepsHandoffAndInputWithoutRetry(t *testing.T) {
+	r := newHandoffRig(t)
+	r.owner("original brief")
+	if err := r.switchTo("gem", &HarnessSwitch{}); err != nil {
+		t.Fatal(err)
+	}
+	gen := r.handoff()
+	if err := r.s.NoteBoxHello(r.ctx, "b", contract.BoxHelloRequest{LaunchGen: gen, CanHandoff: true}, contract.HarnessAgy); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.start("t1"); got != "t1" {
+		t.Fatalf("no first turn: %q", got)
+	}
+	r.end("t1", contract.TurnOutputRequest{Outcome: contract.TurnFailed, Cause: contract.CauseSetupFailed, Error: "agy is not signed in on this host"})
+	r.now = r.now.Add(time.Hour)
+	if got := r.start("retry"); got != "" || gen == 0 || r.handoff() != gen {
+		t.Fatalf("unexpected retry or lost handoff: turn=%q generation=%d, want %d", got, r.handoff(), gen)
+	}
+	r.owner("try again")
+	if got := r.start("stalled"); got != "stalled" {
+		t.Fatalf("new wake dispatched %q", got)
+	}
+	r.end("stalled", contract.TurnOutputRequest{Outcome: contract.TurnStopped, Cause: contract.CauseNotStarted})
+	r.now = r.now.Add(time.Hour)
+	if got := r.start("retry"); got != "" || r.handoff() != gen {
+		t.Fatalf("stopped setup retried or lost handoff: turn=%q generation=%d, want %d", got, r.handoff(), gen)
+	}
+	r.owner("sign-in corrected")
+	if got := r.start("t2"); got != "t2" {
+		t.Fatalf("new wake dispatched %q", got)
+	}
+	var turn string
+	if err := r.s.Read().QueryRowContext(r.ctx, `SELECT d.turn FROM deliveries d JOIN events e ON e.seq=d.seq WHERE json_extract(e.body,'$.text')='original brief'`).Scan(&turn); err != nil || turn != "t2" {
+		t.Fatalf("original brief is on turn %q: %v", turn, err)
+	}
+	r.end("t2", contract.TurnOutputRequest{Outcome: contract.TurnCompleted})
+	if r.handoff() != 0 {
+		t.Fatal("the successful turn did not settle the handoff")
 	}
 }

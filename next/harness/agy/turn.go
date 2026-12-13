@@ -99,7 +99,7 @@ func (h *Harness) Start(ctx context.Context, id contract.TurnID, inputs []contra
 	if len(inputs) == 0 {
 		return contract.TurnEnded{Turn: id}, errors.New("a turn needs at least one input")
 	}
-	if err := h.ensure(ctx); err != nil {
+	if err := h.Connect(ctx); err != nil {
 		h.doneOnce.Do(func() { close(h.done) })
 		return contract.TurnEnded{Turn: id}, err
 	}

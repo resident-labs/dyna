@@ -36,6 +36,11 @@ type conversations interface {
 	Bind(context.Context, contract.ConversationStart) error
 }
 
+// turnSetup either refuses the turn outright or supplies work for its cancellable preparation.
+type turnSetup interface {
+	setupTurn(contract.TurnID) (func(context.Context) error, error)
+}
+
 // Runner forwards inputs to Pi without maintaining a second input queue.
 type Runner struct {
 	Harness harness.Harness
@@ -56,6 +61,7 @@ type Runner struct {
 	mu            sync.Mutex
 	active        contract.TurnID
 	settling      bool
+	opening       bool // reconnecting before binding; no ledger is valid yet
 	sent          map[contract.DeliverySeq]struct{}
 	errors        chan error
 	// A transfer or a download can take minutes, and a stop must reach it, so the channel keeps reading while it runs.
@@ -92,7 +98,7 @@ func (r *Runner) Handle(ctx context.Context, message contract.BoxMessage) error 
 	case contract.TurnStart:
 		if r.Setup != nil {
 			if err := r.Setup(ctx); err != nil {
-				return r.Sink.TurnOutput(ctx, contract.TurnEnded{Turn: m.Turn, Outcome: contract.TurnOutcome("failed"), Error: "repository setup: " + err.Error(), Cause: contract.CauseSetupFailed})
+				return r.Sink.TurnOutput(ctx, contract.TurnEnded{Turn: m.Turn, Outcome: contract.TurnFailed, Error: "repository setup: " + err.Error(), Cause: contract.CauseSetupFailed})
 			}
 		}
 		return r.start(ctx, m)
@@ -174,13 +180,50 @@ func (r *Runner) compact(ctx context.Context, ask contract.Compact) error {
 	return nil
 }
 
+func (r *Runner) pending(ctx context.Context, start contract.TurnStart, active contract.TurnID) ([]contract.TurnInput, error) {
+	// The conversation is settled before the ledger is read: an input an earlier conversation took is no input this one has read.
+	if binding := start.Conversation; binding != nil {
+		bound, ok := r.Harness.(conversations)
+		if !ok {
+			return nil, errors.New("this harness cannot open the conversation the engine binds")
+		}
+		if binding.Generation != bound.Generation() {
+			if active != "" {
+				return nil, errors.New("a running turn cannot move to another conversation")
+			}
+			// A compaction of the conversation being left has no use, and a new one cannot open while it runs.
+			if err := r.stopCompaction(ctx); err != nil {
+				return nil, err
+			}
+		}
+		if err := bound.Bind(ctx, *binding); err != nil {
+			return nil, err
+		}
+	}
+	var pending []contract.TurnInput
+	for _, input := range start.Inputs {
+		delivered, err := r.Harness.Delivered(ctx, input.Delivery)
+		if err != nil {
+			return nil, err
+		}
+		if delivered {
+			if err := r.Sink.DeliveryDone(ctx, input.Delivery); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		pending = append(pending, input)
+	}
+	return pending, nil
+}
+
 func (r *Runner) start(ctx context.Context, start contract.TurnStart) error {
 	r.Errors()
 	if len(start.Inputs) == 0 {
 		return fmt.Errorf("turn has no inputs")
 	}
 	r.mu.Lock()
-	active, settling := r.active, r.settling
+	active, settling, opening := r.active, r.settling, r.opening
 	r.mu.Unlock()
 	if active != "" && active != start.Turn {
 		if settling {
@@ -188,46 +231,30 @@ func (r *Runner) start(ctx context.Context, start contract.TurnStart) error {
 		}
 		return fmt.Errorf("turn already active")
 	}
-	// The conversation is settled before the ledger is read: an input an earlier conversation took is no input this one has read.
-	if binding := start.Conversation; binding != nil {
-		bound, ok := r.Harness.(conversations)
-		if !ok {
-			return errors.New("this harness cannot open the conversation the engine binds")
-		}
-		if binding.Generation != bound.Generation() {
-			if active != "" {
-				return errors.New("a running turn cannot move to another conversation")
-			}
-			// A compaction of the conversation being left has no use, and a new one cannot open while it runs.
-			if err := r.stopCompaction(ctx); err != nil {
-				return err
-			}
-		}
-		if err := bound.Bind(ctx, *binding); err != nil {
-			return err
-		}
+	if opening {
+		return nil // replay while setup is running; the first start owns the attempt
 	}
-	var pending []contract.TurnInput
-	for _, input := range start.Inputs {
-		delivered, err := r.Harness.Delivered(ctx, input.Delivery)
+	var connect func(context.Context) error
+	if h, ok := r.Harness.(turnSetup); ok && active == "" {
+		var err error
+		connect, err = h.setupTurn(start.Turn)
 		if err != nil {
+			return r.Sink.TurnOutput(ctx, contract.TurnEnded{Turn: start.Turn, Outcome: contract.TurnFailed, Error: err.Error(), Cause: contract.CauseSetupFailed})
+		}
+	}
+	pending := start.Inputs
+	if connect == nil {
+		var err error
+		pending, err = r.pending(ctx, start, active)
+		if err != nil || active != "" {
 			return err
 		}
-		if delivered {
-			if err := r.Sink.DeliveryDone(ctx, input.Delivery); err != nil {
-				return err
-			}
-			continue
-		}
-		pending = append(pending, input)
-	}
-	if active != "" {
-		return nil
 	}
 	ready := make(chan struct{})
 	attaching, stopAttach := context.WithCancel(ctx)
 	r.mu.Lock()
 	r.active = start.Turn
+	r.opening = connect != nil
 	r.ready = ready
 	r.attaching, r.stopAttach = attaching, stopAttach
 	r.holding = true
@@ -343,7 +370,25 @@ func (r *Runner) start(ctx context.Context, start contract.TurnStart) error {
 			defer r.mu.Unlock()
 			r.flushing.Go(func() { r.flushHeld(ctx) })
 		}
-		if len(pending) > 0 {
+		if connect != nil {
+			preparing()
+			err = connect(attaching)
+			if err == nil {
+				err = attaching.Err()
+			}
+			if err == nil {
+				pending, err = r.pending(attaching, start, "")
+			}
+			r.mu.Lock()
+			if r.stopped {
+				err = errStopped
+			}
+			r.opening = err != nil
+			r.mu.Unlock()
+		}
+		if err != nil {
+			cause = contract.CauseSetupFailed
+		} else if len(pending) > 0 {
 			// Only start a fresh conversation when none of this turn's inputs were already delivered to the current one.
 			if err = prepare(start.Fresh && len(pending) == len(start.Inputs)); err == nil {
 				result, err = r.Harness.Start(ctx, start.Turn, pending, accepted)
@@ -442,12 +487,17 @@ func (r *Runner) flushHeld(ctx context.Context) {
 }
 
 func (r *Runner) steer(ctx context.Context, input contract.TurnSteer) error {
-	delivered, err := r.Harness.Delivered(ctx, input.Input.Delivery)
-	if err != nil {
-		return err
-	}
-	if delivered {
-		return r.Sink.DeliveryDone(ctx, input.Input.Delivery)
+	r.mu.Lock()
+	opening := r.opening
+	r.mu.Unlock()
+	if !opening {
+		delivered, err := r.Harness.Delivered(ctx, input.Input.Delivery)
+		if err != nil {
+			return err
+		}
+		if delivered {
+			return r.Sink.DeliveryDone(ctx, input.Input.Delivery)
+		}
 	}
 	r.mu.Lock()
 	if r.active == "" || r.settling {
@@ -505,8 +555,10 @@ func (r *Runner) forward(ctx context.Context, input contract.TurnSteer) error {
 func (r *Runner) finish(ctx context.Context, result contract.TurnEnded) error {
 	r.mu.Lock()
 	ids := make([]contract.DeliverySeq, 0, len(r.sent))
-	for id := range r.sent {
-		ids = append(ids, id)
+	if !r.opening {
+		for id := range r.sent {
+			ids = append(ids, id)
+		}
 	}
 	for _, left := range r.held {
 		result.Unread = append(result.Unread, left.Input.Delivery)
@@ -528,6 +580,7 @@ func (r *Runner) finish(ctx context.Context, result contract.TurnEnded) error {
 	}
 	r.mu.Lock()
 	r.active = ""
+	r.opening = false
 	r.settling = false
 	r.sent = nil
 	r.transferring, r.stopped, r.holding, r.held = false, false, false, nil

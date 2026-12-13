@@ -478,7 +478,7 @@ const (
 	CauseStale               FailureCause = "stale"                 // what the request needed changed before it ran
 	CauseInterrupted         FailureCause = "interrupted"           // the engine stopped during the run; the outcome is unknown
 	CauseInternal            FailureCause = "internal"              // an engine error; the detail is in the log
-	CauseSetupFailed         FailureCause = "setup_failed"          // the box could not set up the session's repository before the turn
+	CauseSetupFailed         FailureCause = "setup_failed"          // the box could not set up the harness or repository before the turn
 	CauseModelFailed         FailureCause = "model_failed"          // the model provider refused or failed the request
 	CauseOutputLimit         FailureCause = "output_limit"          // the reply reached the model's output limit
 	CauseBadResult           FailureCause = "bad_result"            // a workflow worker ended without a result that matches the schema
