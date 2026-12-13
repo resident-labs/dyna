@@ -180,7 +180,7 @@ func (f dispatcherFunc) Call(ctx context.Context, req contract.ToolRequest) cont
 // tools, codemode or post.
 func TestAnAgentsWorkspaceExtensionDeclaresItsGrant(t *testing.T) {
 	model := pigtest.NewModel(
-		[]pigtest.Block{{Tool: "grep", Input: `{"pattern":"needle"}`}},
+		[]pigtest.Block{{Tool: "ls", Input: `{}`}},
 		[]pigtest.Block{{Tool: "read", Input: `{"path":"notes.txt"}`}},
 		[]pigtest.Block{{Text: "found"}})
 	dir := t.TempDir()
@@ -215,7 +215,7 @@ func TestAnAgentsWorkspaceExtensionDeclaresItsGrant(t *testing.T) {
 			t.Fatalf("call %+v", c)
 		}
 	}
-	if !reflect.DeepEqual(called, []string{"grep", "read"}) {
+	if !reflect.DeepEqual(called, []string{"ls", "read"}) {
 		t.Fatalf("calls %v", called)
 	}
 	var declared []string

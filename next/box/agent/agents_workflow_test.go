@@ -317,7 +317,7 @@ func TestAgentShellAndToolPostAsTheSameTurn(t *testing.T) {
 	agents := NewAgents(t.Context(), AgentsConfig{
 		Engine: engine, Transcript: NewTranscript(&transcriptEngine{}, sessions), Sessions: sessions,
 		Open: func(ctx context.Context, turn contract.AgentTurn, dir string, toolCall func()) (agentSession, error) {
-			shell, err := client.agentShell(ctx, turn, sockets, shims)
+			shell, err := client.agentShell(ctx, turn.ID, sockets, shims)
 			if err != nil {
 				return nil, err
 			}

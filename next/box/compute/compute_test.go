@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/png"
@@ -343,7 +344,14 @@ func TestAScopeCallsOnlyTheToolsItGrants(t *testing.T) {
 		t.Fatal(err)
 	}
 	reader := e.Bind(contract.ToolScope{Dir: dir, Worker: true, Tools: contract.AgentReadOnlyTools})
-	for tool, args := range map[string]map[string]string{"grep": {"pattern": "needle"}, "find": {"pattern": "*.go"}, "ls": {"path": "src"}, "read": {"path": "src/main.go"}} {
+	granted := map[string]map[string]string{"ls": {"path": "src"}, "read": {"path": "src/main.go"}}
+	// grep and find run rg and fd, which the box image has and a CI runner may not.
+	for tool, args := range map[string]map[string]string{"grep": {"pattern": "needle"}, "find": {"pattern": "*.go"}} {
+		if _, err := exec.LookPath(map[string]string{"grep": "rg", "find": "fd"}[tool]); err == nil {
+			granted[tool] = args
+		}
+	}
+	for tool, args := range granted {
 		if result := call(t, reader, "turn_a", tool, args); result.Error != "" || result.IsError || !strings.Contains(text(result), "main.go") && !strings.Contains(text(result), "needle") {
 			t.Fatalf("%s: %+v", tool, result)
 		}
@@ -375,4 +383,64 @@ func toolNames(definitions []extension.ToolDefinition) []string {
 		names = append(names, definition.Name)
 	}
 	return names
+}
+
+// A workflow agent's bash is PiG's own: it waits for the command, however long, with the agent's environment ahead of it,
+// leaves no job and reaches no host. Its timeout stops the command. A box with no socket for the agent runs nothing.
+func TestAnAgentsBashWaitsForItsCommandInItsOwnEnvironment(t *testing.T) {
+	e := newExecutor(t, shell.Config{})
+	dir := t.TempDir()
+	var asked []contract.AgentID
+	var open sync.WaitGroup
+	e.AgentShell = func(ctx context.Context, agent contract.AgentID) (string, error) {
+		asked = append(asked, agent)
+		open.Add(1)
+		context.AfterFunc(ctx, open.Done)
+		return "export AGENT_SOCKET=/run/" + string(agent) + ".sock", nil
+	}
+	writer := e.Bind(contract.ToolScope{Dir: dir, Worker: true, Tools: contract.AgentTools, Agent: "agent_1"})
+	result := call(t, writer, "agent_1", "bash", map[string]any{"command": "sleep 2; echo $AGENT_SOCKET; pwd", "host": "elsewhere"})
+	if result.Error != "" || result.IsError || text(result) != "/run/agent_1.sock\n"+dir+"\n" {
+		t.Fatalf("%+v", result)
+	}
+	open.Wait() // the socket closes once its call returned
+	if jobs, hosts := e.shell.Running(); len(jobs) != 0 || len(hosts) != 0 {
+		t.Fatalf("an agent's command left jobs %v %v", jobs, hosts)
+	}
+	started := time.Now()
+	result = call(t, writer, "agent_1", "bash", map[string]any{"command": "sleep 30", "timeout": 1})
+	if !result.IsError && result.Error == "" || time.Since(started) > 10*time.Second {
+		t.Fatalf("a timed out command: %+v after %s", result, time.Since(started))
+	}
+	// A caller that stops waiting, such as an MCP call past its time limit, stops the command.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	started = time.Now()
+	result = writer.Call(ctx, contract.ToolRequest{Turn: "agent_1", Call: "call_stop", Tool: "bash", Args: json.RawMessage(`{"command":"sleep 30"}`)})
+	if !result.IsError && result.Error == "" || time.Since(started) > 10*time.Second {
+		t.Fatalf("a command its caller left: %+v after %s", result, time.Since(started))
+	}
+	if !slices.Equal(asked, []contract.AgentID{"agent_1", "agent_1", "agent_1"}) {
+		t.Fatalf("asked %v", asked)
+	}
+	e.AgentShell = func(context.Context, contract.AgentID) (string, error) { return "", errors.New("no socket") }
+	if result := call(t, writer, "agent_1", "bash", map[string]any{"command": "touch ran"}); !strings.Contains(result.Error, "did not run") {
+		t.Fatalf("%+v", result)
+	}
+	e.AgentShell = nil
+	if result := call(t, writer, "agent_1", "bash", map[string]any{"command": "touch ran"}); !strings.Contains(result.Error, "did not run") {
+		t.Fatalf("%+v", result)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "ran")); !os.IsNotExist(err) {
+		t.Fatalf("a command ran with no socket: %v", err)
+	}
+	var declared extension.ToolDefinition
+	for _, definition := range Tools(true, contract.AgentTools) {
+		if definition.Name == "bash" {
+			declared = definition
+		}
+	}
+	if strings.Contains(string(declared.Parameters), "host") || strings.Contains(declared.Description, "job") {
+		t.Fatalf("an agent's bash declares the session's: %s %s", declared.Description, declared.Parameters)
+	}
 }

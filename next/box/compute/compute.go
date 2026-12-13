@@ -30,6 +30,10 @@ type Dispatcher interface {
 
 // Executor runs the workspace tool calls of every tool user in its box on the box's one job server.
 type Executor struct {
+	// AgentShell is what runs ahead of each of a workflow agent's commands: its CLI socket, bound to the agent and closed
+	// when ctx ends, and the build lock's shims. Nil runs no agent's command.
+	AgentShell func(ctx context.Context, agent contract.AgentID) (string, error)
+
 	shell *shell.Server
 
 	mu sync.Mutex
@@ -90,6 +94,18 @@ func (e *Executor) Call(ctx context.Context, scope contract.ToolScope, req contr
 	}
 	switch req.Tool {
 	case "bash":
+		// An agent's bash is PiG's own, as an agent in the box runs it: it waits for the command, which runs no host and
+		// leaves no job, with the agent's socket and shims ahead of it.
+		if scope.Tools != nil {
+			if e.AgentShell == nil || scope.Agent == "" {
+				return contract.ToolResult{Error: "this box has no CLI socket for the agent's commands, so the command did not run"}
+			}
+			prefix, err := e.AgentShell(ctx, scope.Agent)
+			if err != nil {
+				return contract.ToolResult{Error: "the agent's CLI socket did not start, so the command did not run: " + err.Error()}
+			}
+			return execute(ctx, coding.CreateBashToolDefinition(scope.Dir, &coding.BashToolOptions{CommandPrefix: prefix}), req, args)
+		}
 		var run shell.Run
 		if err := json.Unmarshal(args, &run); err != nil {
 			return contract.ToolResult{Error: err.Error()}
@@ -132,19 +148,18 @@ func (e *Executor) Call(ctx context.Context, scope contract.ToolScope, req contr
 		}
 		return contract.ToolResult{Content: []contract.ToolContent{{Type: "text", Text: text}}, Structured: structured}
 	}
-	return e.file(ctx, scope, req, args)
-}
-
-// file runs one of PiG's file tools rooted at the scope's folder.
-func (e *Executor) file(ctx context.Context, scope contract.ToolScope, req contract.ToolRequest, args json.RawMessage) contract.ToolResult {
 	e.mu.Lock()
-	tools, ok := e.files[scope.Dir]
+	files, ok := e.files[scope.Dir]
 	if !ok {
-		tools = fileTools(scope.Dir)
-		e.files[scope.Dir] = tools
+		files = fileTools(scope.Dir)
+		e.files[scope.Dir] = files
 	}
 	e.mu.Unlock()
-	tool := tools[req.Tool]
+	return execute(ctx, files[req.Tool], req, args)
+}
+
+// execute runs one of PiG's tools: a file tool rooted at the scope's folder, or an agent's bash.
+func execute(ctx context.Context, tool extension.ToolDefinition, req contract.ToolRequest, args json.RawMessage) contract.ToolResult {
 	// Edit takes the shapes models send besides its own, as PiG's agent loop prepares them before a call.
 	if tool.PrepareArguments != nil {
 		prepared, err := tool.PrepareArguments(args)
@@ -217,8 +232,8 @@ func jobResult(answer shell.Result, moved bool) contract.ToolResult {
 var jobSchema = json.RawMessage(`{"type":"object","properties":{"output":{"type":"string"},"job":{"type":"string"},"running":{"type":"boolean"},"status":{"type":"string"},"exit_code":{"type":"number"},"message_arrived":{"type":"boolean"},"interrupt":{"type":"object","properties":{"kind":{"type":"string"},"name":{"type":"string"}}},"jobs":{"type":"array","items":{}}},"additionalProperties":false}`)
 
 // Tools are the definitions a harness declares for the workspace tools names grants, in that order; nil names are a
-// session's own: read, write, edit, bash and job. Their Execute is nil: a harness runs each through its Dispatcher. A
-// workflow worker's job tool says that output waits for the job's end.
+// session's own: read, write, edit, bash and job. A workflow agent's grant declares PiG's own bash. Their Execute is nil:
+// a harness runs each through its Dispatcher. A workflow worker's job tool says that output waits for the job's end.
 func Tools(worker bool, names []string) []extension.ToolDefinition {
 	all := fileTools(".")
 	jobDescription := shell.JobDescription
@@ -226,6 +241,10 @@ func Tools(worker bool, names []string) []extension.ToolDefinition {
 		jobDescription = shell.WorkerJobDescription
 	}
 	all["bash"] = extension.ToolDefinition{Name: "bash", Label: "bash", Description: shell.BashDescription, PromptSnippet: "Run bash commands, here or on a host", Parameters: json.RawMessage(shell.BashParameters), OutputSchema: jobSchema}
+	if names != nil {
+		// A workflow agent's bash is PiG's own, as in the box: no host, no job, and its socket ahead of each command.
+		all["bash"] = coding.CreateBashToolDefinition(".", nil)
+	}
 	all["job"] = extension.ToolDefinition{Name: "job", Label: "job", Description: jobDescription, PromptSnippet: "Read, stop or list background jobs", Parameters: json.RawMessage(shell.JobParameters), OutputSchema: jobSchema}
 	if names == nil {
 		names = sessionTools
