@@ -22,7 +22,7 @@ import (
 
 // restoreStore is the store as an engine finds it after a restart.
 type restoreStore struct {
-	boxStore
+	beforeCutoverStore
 	hosts []box.Host
 	boxes []box.Box
 }
