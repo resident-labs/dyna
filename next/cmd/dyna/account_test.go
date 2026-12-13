@@ -22,6 +22,9 @@ func (f *fakeClient) AccountsSetLimits(context.Context, contract.AccountsSetLimi
 func (f *fakeClient) AccountsResume(context.Context, contract.AccountsResumeRequest) (contract.AccountsResumeResponse, error) {
 	return contract.AccountsResumeResponse{}, nil
 }
+func (f *fakeClient) AccountsActivate(context.Context, contract.AccountsActivateRequest) (contract.AccountsActivateResponse, error) {
+	return contract.AccountsActivateResponse{}, nil
+}
 func (f *fakeClient) SessionSetAccount(context.Context, contract.SessionSetAccountRequest) (contract.SessionSetAccountResponse, error) {
 	return contract.SessionSetAccountResponse{}, nil
 }
