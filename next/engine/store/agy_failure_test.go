@@ -140,14 +140,20 @@ func TestAgyQuotaRetryIsOutsideTheLadder(t *testing.T) {
 			}
 			defer s.Close()
 			if _, err = s.writer.Exec(`INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r','r',0,0,0);
- INSERT INTO sessions(id,room,name,profile,state,goal,created_at,model_retries) VALUES('s','r','s','p','open','',0,` + string(rune('0'+c.retries)) + `);
+ INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES('s','r','s','p','open','',0);
  INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at) VALUES('b','s','','agent','ready','','',0,0)`); err != nil {
 				t.Fatal(err)
 			}
 			principal := contract.Principal{Kind: contract.PrincipalSession, Session: "s"}
 			post := contract.Event{ID: "post", Room: "r", Time: now, From: contract.Principal{Kind: contract.PrincipalOwner}, Body: contract.PostCreated{Text: "work"}}
-			if _, err := s.Post(ctx, post, []contract.Delivery{{To: principal, Surface: contract.SurfaceSession, Reply: contract.ReplyChannel{Kind: contract.ReplyNone}, Wake: true}}); err != nil {
+			seq, err := s.Post(ctx, post, []contract.Delivery{{To: principal, Surface: contract.SurfaceSession, Reply: contract.ReplyChannel{Kind: contract.ReplyNone}, Wake: true}})
+			if err != nil {
 				t.Fatal(err)
+			}
+			if c.retries > 0 {
+				if _, err := s.writer.Exec("INSERT INTO model_retry_inputs(session,seq,due,attempts,agy) VALUES('s',?,?,?,1)", seq, now.UnixMilli(), c.retries); err != nil {
+					t.Fatal(err)
+				}
 			}
 			started := contract.Event{ID: "start", Room: "r", Time: now, From: contract.Principal{Kind: contract.PrincipalEngine}, Body: contract.TurnStarted{}}
 			if _, _, _, err := s.Dispatch(ctx, "s", "turn", started, false); err != nil {

@@ -171,6 +171,7 @@ var deleteRoom = []string{
 	`DELETE FROM conversation_receipts WHERE session IN (SELECT id FROM sessions WHERE room=?1)`,
 	`DELETE FROM agent_conversations WHERE session IN (SELECT id FROM sessions WHERE room=?1)`,
 	`DELETE FROM session_handoffs WHERE session IN (SELECT id FROM sessions WHERE room=?1)`,
+	`DELETE FROM model_retry_inputs WHERE session IN (SELECT id FROM sessions WHERE room=?1)`,
 	`DELETE FROM session_conversations WHERE session IN (SELECT id FROM sessions WHERE room=?1)`,
 	`DELETE FROM box_workspaces WHERE box IN (SELECT b.id FROM boxes b JOIN sessions s ON s.id=b.session WHERE s.room=?1)`,
 	`DELETE FROM session_accounts WHERE session IN (SELECT id FROM sessions WHERE room=?1)`,
