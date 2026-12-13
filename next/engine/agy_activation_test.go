@@ -1,0 +1,352 @@
+package engine
+
+import (
+	"context"
+	"database/sql"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/resident-labs/dyna/box"
+	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/engine/approve"
+	"github.com/resident-labs/dyna/engine/store"
+)
+
+const agyGateProfiles = `{
+  "opus": {"provider": "anthropic", "model": "claude-opus", "allowedModels": ["claude-opus"], "thinking": "high"},
+  "glm": {"provider": "openai", "model": "glm-5.3", "allowedModels": ["glm-5.3"], "thinking": "high"},
+  "gem": {"provider": "google", "model": "gemini-3.8-flash", "allowedModels": ["gemini-3.8-flash"], "thinking": "low", "harness": "agy"}
+}`
+
+// fakeAgyVerifier answers each inspection with every open registration of the snapshot verified, but for the hosts it is
+// told are not; it inspects nothing. during runs inside each inspection, with the cutover it names.
+type fakeAgyVerifier struct {
+	unverified map[contract.HostName]string
+	cutovers   []string
+	during     func(cutover string)
+}
+
+func (f *fakeAgyVerifier) Verify(_ context.Context, cutover string, snapshot store.HostRegistrationSnapshot) ([]store.AgyHostEvidence, error) {
+	f.cutovers = append(f.cutovers, cutover)
+	if f.during != nil {
+		f.during(cutover)
+	}
+	var out []store.AgyHostEvidence
+	for _, r := range snapshot.Open() {
+		detail, unverified := f.unverified[r.Host]
+		out = append(out, store.AgyHostEvidence{Registration: r.ID, Host: r.Host, Verified: !unverified, Detail: detail})
+	}
+	return out, nil
+}
+
+// newAgyGateRig is the gate rig with an agy session s4 in room r, its legacy box b4 still running, one added Antigravity
+// account with a stored sign-in, and a registered host "node".
+func newAgyGateRig(t *testing.T) (*gateRig, contract.AccountID, *fakeAgyVerifier) {
+	t.Helper()
+	r := newGateRig(t, agyGateProfiles)
+	dir := t.TempDir()
+	layout := box.Layout{Data: dir, HostData: filepath.Join(dir, "host")}
+	r.actions.service.SetLayout(layout)
+	id, err := store.NewAgyAccountID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.st.AddAgyAccount(r.ctx, id, "Gem", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, layout.HostAgyToken(string(id)), "TOKEN-AGY-SENTINEL")
+	if err := r.st.AddHost(r.ctx, box.Host{Name: "node", SSH: "user@node", State: box.HostReady, EngineHost: new(bool)}); err != nil {
+		t.Fatal(err)
+	}
+	sqlExec(t, r.st, `INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES('s4','r','four','gem','open','',4)`)
+	sqlExec(t, r.st, `INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at,harness) VALUES('b4','s4','','agent','ready','','',0,0,'agy')`)
+	session, err := r.st.Session(r.ctx, "s4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.sessions["s4"] = session
+	r.actions.agyTurnWait, r.actions.agyTurnPoll = 50*time.Millisecond, 10*time.Millisecond
+	verifier := &fakeAgyVerifier{}
+	r.actions.SetAgyVerifier(verifier)
+	return r, id, verifier
+}
+
+// Activating an Antigravity account first carries the cutover to its verified end. Nothing begins while a legacy agy box
+// runs or an inspection of the hosts finds a legacy agy program with access to a sign-in; once it begins it holds agy work
+// and every new agy exit at once, and the activation switches only after a verification on the hosts as they are then.
+func TestAgyActivationBehindTheCutover(t *testing.T) {
+	r, id, verifier := newAgyGateRig(t)
+	preview, problem := r.actions.AccountsActivate(r.ctx, owner, contract.AccountsActivateRequest{Account: id})
+	if problem != nil {
+		t.Fatal(problem)
+	}
+	if !slices.ContainsFunc(preview.Sessions, func(s contract.ActivationSession) bool { return s.Session == "s4" && s.LegacyBox }) {
+		t.Fatalf("the preview does not name the agy session's legacy box: %+v", preview.Sessions)
+	}
+	notBegun := func(when string) {
+		t.Helper()
+		if _, begun, err := r.st.AgyCutover(r.ctx); err != nil || begun {
+			t.Fatalf("%s: the cutover began: %v", when, err)
+		}
+		if hold := r.admit("s4").Hold; hold != "" {
+			t.Fatalf("%s: agy work held: %q", when, hold)
+		}
+		if begun, err := r.actions.service.AgyCutoverBegun(r.ctx); err != nil || begun {
+			t.Fatalf("%s: legacy boxes lost their agy exit: %v", when, err)
+		}
+	}
+	if _, problem := r.activate(id); problem == nil || !strings.Contains(problem.Message, "legacy agy boxes still run; stop them first; nothing was changed") {
+		t.Fatalf("activated with a legacy agy box running: %v", problem)
+	}
+	notBegun("a legacy box running")
+	sqlExec(t, r.st, "UPDATE boxes SET state='stopped' WHERE id='b4'")
+	verifier.unverified = map[contract.HostName]string{"node": "legacy agy state remains on a box volume"}
+	if _, problem := r.activate(id); problem == nil || !strings.Contains(problem.Message, "legacy agy state remains on a box volume; nothing was changed") {
+		t.Fatalf("activated over legacy agy state: %v", problem)
+	}
+	notBegun("legacy agy state found")
+	// The inspection after the cutover begins finds a host registered since the snapshot it was given.
+	verifier.unverified = nil
+	verifier.during = func(cutover string) {
+		if cutover != "" {
+			verifier.during = nil
+			if err := r.st.AddHost(r.ctx, box.Host{Name: "late", SSH: "user@late", State: box.HostReady, EngineHost: new(bool)}); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	if _, problem := r.activate(id); problem == nil || !strings.Contains(problem.Message, "hosts changed during the verification") || !strings.Contains(problem.Message, "Antigravity stays held") {
+		t.Fatalf("activated with a host the verification did not see: %v", problem)
+	}
+	if hold := r.admit("s4").Hold; hold != contract.ProviderHoldSwitching {
+		t.Fatalf("agy work during the cutover: hold %q", hold)
+	}
+	if begun, err := r.actions.service.AgyCutoverBegun(r.ctx); err != nil || !begun {
+		t.Fatalf("a legacy box opens a new agy exit after the cutover began: %v", err)
+	}
+	r.actions.SetAgyHosts(&fakeAgyHosts{names: []contract.HostName{"node"}})
+	if _, problem := r.actions.AgyUse(r.ctx, owner, contract.AgyUseRequest{Account: "Gem"}); problem == nil || !strings.Contains(problem.Message, "moved out of boxes") {
+		t.Fatalf("the legacy switch after the cutover began: %v", problem)
+	}
+	if len(r.runtimes.calls) != 0 {
+		t.Fatalf("a runtime started before the cutover was verified: %v", r.runtimes.calls)
+	}
+	out, problem := r.activate(id)
+	if problem != nil {
+		t.Fatal(problem)
+	}
+	if out.Activation == nil || out.Activation.State != contract.ProviderActive || out.Activation.Account != id {
+		t.Fatalf("activation: %+v", out.Activation)
+	}
+	held, _, err := r.st.AgyCutover(r.ctx)
+	if err != nil || !held.Verified {
+		t.Fatalf("the cutover: %+v, %v", held, err)
+	}
+	if !slices.Equal(verifier.cutovers, []string{"", "", held.ID, held.ID}) {
+		t.Fatalf("inspections: %v", verifier.cutovers)
+	}
+	if !slices.Equal(r.runtimes.calls, []string{"start " + string(id)}) {
+		t.Fatalf("runtimes: %v", r.runtimes.calls)
+	}
+	if admission := r.admit("s4"); admission.Hold != "" || admission.Activation.Account != id {
+		t.Fatalf("agy work after the activation: %+v", admission)
+	}
+	if use := r.useState(); use.Active != id {
+		t.Fatalf("the agy usage limits do not follow the active account: %+v", use)
+	}
+	// The owner's choice of another Antigravity account for a session holds its work, as for any governed provider.
+	other, err := store.NewAgyAccountID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.st.AddAgyAccount(r.ctx, other, "Gem 2", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.st.SetSessionAccountPin(r.ctx, "s4", other); err != nil {
+		t.Fatal(err)
+	}
+	if hold := r.admit("s4").Hold; hold != contract.ProviderHoldPinConflict {
+		t.Fatalf("agy work pinned to another account: hold %q", hold)
+	}
+	if err := r.st.SetSessionAccountPin(r.ctx, "s4", ""); err != nil {
+		t.Fatal(err)
+	}
+	// A verified cutover is not verified again.
+	if _, problem := r.activate(id); problem == nil || !strings.Contains(problem.Message, "active account already") {
+		t.Fatalf("activating the active account again: %v", problem)
+	}
+	if len(verifier.cutovers) != 4 {
+		t.Fatalf("a verified cutover was verified again: %v", verifier.cutovers)
+	}
+}
+
+// An engine that cannot verify the cutover refuses before it begins it, so nothing about agy changes.
+func TestAgyActivationNeedsAVerifier(t *testing.T) {
+	r, id, _ := newAgyGateRig(t)
+	r.actions.SetAgyVerifier(nil)
+	if _, problem := r.activate(id); problem == nil || problem.Code != contract.ErrUnavailable {
+		t.Fatalf("activated with no verifier: %v", problem)
+	}
+	if _, begun, err := r.st.AgyCutover(r.ctx); err != nil || begun {
+		t.Fatalf("the cutover began: %v", err)
+	}
+	if hold := r.admit("s4").Hold; hold != "" {
+		t.Fatalf("agy work held with nothing begun: %q", hold)
+	}
+}
+
+func (r *gateRig) useState() store.AgyUse {
+	r.t.Helper()
+	use, err := r.st.AgyUse(r.ctx)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return use
+}
+
+// The preview names the sessions whose workflow agents the provider would serve, and marks a session stranded when its
+// conversations would split between a governed provider and a legacy one.
+func TestActivationPreviewNamesWorkflowsAndStranded(t *testing.T) {
+	r := newGateRig(t, gateProfiles)
+	if err := r.st.Write(r.ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(r.ctx, `INSERT INTO wf_runs(id,room,session,name,description,script,version,args,profiles,inbox,state,started_at) VALUES
+ ('w1','r','s1','one','','',1,'{}','["glm"]',0,'running',1),
+ ('w3','r','s3','three','','',1,'{}','["opus"]',0,'running',1)`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	preview, problem := r.actions.AccountsActivate(r.ctx, owner, contract.AccountsActivateRequest{Account: "a"})
+	if problem != nil {
+		t.Fatal(problem)
+	}
+	got := map[contract.SessionID]contract.ActivationSession{}
+	for _, s := range preview.Sessions {
+		got[s.Session] = s
+	}
+	if s := got["s1"]; !s.Stranded || len(s.Workflows) != 0 || s.Hold != "" {
+		t.Fatalf("opus session with a glm workflow: %+v", s)
+	}
+	if s := got["s3"]; !s.Stranded || !slices.Equal(s.Workflows, []contract.ProfileName{"opus"}) {
+		t.Fatalf("glm session with an opus workflow: %+v", s)
+	}
+	if s := got["s2"]; s.Stranded || s.Hold != "" {
+		t.Fatalf("opus session alone: %+v", s)
+	}
+	// Account b serves only room "other".
+	preview, problem = r.actions.AccountsActivate(r.ctx, owner, contract.AccountsActivateRequest{Account: "b"})
+	if problem != nil {
+		t.Fatal(problem)
+	}
+	if !slices.ContainsFunc(preview.Sessions, func(s contract.ActivationSession) bool {
+		return s.Session == "s1" && s.Hold == contract.ProviderHoldRoomDenied
+	}) {
+		t.Fatalf("a session in a room b does not serve is not held: %+v", preview.Sessions)
+	}
+}
+
+// The activation takes the switch's admission and the legacy agy operations' exclusion before it changes anything: while
+// another switch runs, or a legacy `agy use`, import or seed holds the exclusion (paused in its preflight, say), it is
+// refused and the cutover does not begin, so nothing legacy runs across it.
+func TestAgyActivationTakesItsAdmissionFirst(t *testing.T) {
+	r, id, verifier := newAgyGateRig(t)
+	sqlExec(t, r.st, "UPDATE boxes SET state='stopped' WHERE id='b4'")
+	end, ok := r.actions.service.AgyExclusive()
+	if !ok {
+		t.Fatal("the exclusion is taken")
+	}
+	if _, problem := r.activate(id); problem == nil || problem.Code != contract.ErrConflict {
+		t.Fatalf("activated across a legacy agy operation: %v", problem)
+	}
+	end()
+	r.actions.switchMu.Lock()
+	if _, problem := r.activate(id); problem == nil || problem.Code != contract.ErrConflict {
+		t.Fatalf("activated across another switch: %v", problem)
+	}
+	r.actions.switchMu.Unlock()
+	if _, begun, err := r.st.AgyCutover(r.ctx); err != nil || begun {
+		t.Fatalf("a refused activation began the cutover: %v", err)
+	}
+	if len(verifier.cutovers) != 0 || len(r.runtimes.calls) != 0 {
+		t.Fatalf("a refused activation went on: %v %v", verifier.cutovers, r.runtimes.calls)
+	}
+	// A legacy switch paused in its preflight holds the exclusion until it ends: the activation waits for nothing and changes
+	// nothing meanwhile, and the legacy switch, once it goes on, still runs before any cutover.
+	hosts := &fakeAgyHosts{rig: &agyRig{layout: r.actions.service.layout}, names: []contract.HostName{"node"}, tokens: map[contract.HostName]string{}, down: map[contract.HostName]error{}, failOn: map[contract.HostName]error{}, stall: map[contract.HostName]bool{}}
+	r.actions.SetAgyHosts(hosts)
+	if err := r.st.ActivateAgyAccount(r.ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	other, err := store.NewAgyAccountID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.st.AddAgyAccount(r.ctx, other, "Gem 2", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, r.actions.service.layout.HostAgyToken(string(other)), "TOKEN-AGY-2-SENTINEL")
+	paused, resume := make(chan struct{}), make(chan struct{})
+	r.actions.afterAgyPreflight = func() {
+		close(paused)
+		<-resume
+	}
+	used := make(chan *contract.Error)
+	go func() {
+		_, problem := r.actions.AgyUse(r.ctx, owner, contract.AgyUseRequest{Account: "Gem 2"})
+		used <- problem
+	}()
+	<-paused
+	if _, problem := r.activate(id); problem == nil || problem.Code != contract.ErrConflict {
+		t.Fatalf("activated while a legacy switch paused in its preflight: %v", problem)
+	}
+	if _, begun, err := r.st.AgyCutover(r.ctx); err != nil || begun {
+		t.Fatalf("the cutover began under a paused legacy switch: %v", err)
+	}
+	close(resume)
+	<-used
+}
+
+// An installation whose host ledger began after its first hosts refuses the activation before anything changes, in the
+// preview too, however clean every host it knows is: a host it had before the ledger may still give a legacy agy program a
+// sign-in.
+func TestAgyActivationRefusesAPreLedgerInstallation(t *testing.T) {
+	r, id, verifier := newAgyGateRig(t)
+	sqlExec(t, r.st, "UPDATE boxes SET state='stopped' WHERE id='b4'")
+	sqlExec(t, r.st, "INSERT INTO meta(key,value) VALUES('host_ledger','partial')")
+	for _, confirm := range []bool{false, true} {
+		if _, problem := r.actions.AccountsActivate(r.ctx, owner, contract.AccountsActivateRequest{Account: id, Confirm: confirm}); problem == nil || !strings.Contains(problem.Message, "explicit reconciliation") || !strings.Contains(problem.Message, "nothing was changed") {
+			t.Fatalf("a pre-ledger installation (confirm %v): %v", confirm, problem)
+		}
+	}
+	if _, begun, err := r.st.AgyCutover(r.ctx); err != nil || begun {
+		t.Fatalf("the cutover began: %v", err)
+	}
+	if len(verifier.cutovers) != 0 || len(r.runtimes.calls) != 0 {
+		t.Fatalf("a refused activation went on: %v %v", verifier.cutovers, r.runtimes.calls)
+	}
+}
+
+// An Antigravity account's removal waits for no activation: while one holds the account, from its first check to its
+// switch's hold, the removal is refused, so the activation never holds Antigravity for an account that is gone.
+func TestAgyRemovalDuringActivation(t *testing.T) {
+	r, id, verifier := newAgyGateRig(t)
+	if err := r.actions.service.ConfigureOperations(r.ctx, map[contract.OpKind]approve.Entry{"accounts.action": r.actions.Entry()}, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	sqlExec(t, r.st, "UPDATE boxes SET state='stopped' WHERE id='b4'")
+	verifier.during = func(string) {
+		if _, problem := r.actions.AccountsRemove(r.ctx, owner, contract.AccountsRemoveRequest{AccountID: id}); problem == nil || problem.Code != contract.ErrConflict {
+			t.Errorf("removed the account an activation holds: %v", problem)
+		}
+	}
+	out, problem := r.activate(id)
+	if problem != nil || out.Activation == nil || out.Activation.Account != id || out.Activation.State != contract.ProviderActive {
+		t.Fatalf("activation: %+v, %v", out.Activation, problem)
+	}
+	if exists, err := r.st.AgyAccountExists(r.ctx, id); err != nil || !exists {
+		t.Fatalf("the account is gone: %v", err)
+	}
+}

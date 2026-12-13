@@ -234,7 +234,7 @@ func Run(ctx context.Context) error {
 		}
 		return client.AgentPost(ctx, req)
 	}
-	computeCalls := &compute.Server{Executor: tools, Workspace: workspace, Dir: workdir, AgentDir: piDir, Attach: client.Attach, Post: agentPost, Dyna: dynaTools.Call, Answer: client.ComputeAnswer, MCP: roomMCP}
+	computeCalls := &compute.Server{Executor: tools, Workspace: workspace, Dir: workdir, AgentDir: piDir, Attach: client.Attach, Post: agentPost, Dyna: dynaTools.ToolCall, Answer: client.ComputeAnswer, MCP: roomMCP}
 	runner := &Runner{}
 	turn := runner.Turn
 	sandboxTools := sandboxmcp.New(tools.Bind(contract.ToolScope{Dir: workdir}), turn, nil)
@@ -419,6 +419,11 @@ func Run(ctx context.Context) error {
 				return nil
 			case contract.ComputeCall:
 				computeCalls.Handle(ctx, body)
+				return nil
+			case contract.AgentReady:
+				if agents != nil {
+					agents.RemoteReady(body.ID)
+				}
 				return nil
 			case contract.AgentStop:
 				if agents != nil {

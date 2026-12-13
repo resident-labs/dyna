@@ -53,7 +53,11 @@ func (r *Repositories) Seed(ctx context.Context, session contract.SessionID, hos
 	if err != nil {
 		return nil, "", err
 	}
-	if item.Branch, err = r.branch(ctx, session, selected); err != nil {
+	recorded, err := r.Rooms.SessionBranches(ctx, selected.Repo, session)
+	if err != nil {
+		return nil, "", err
+	}
+	if item.Branch, err = r.branch(ctx, session, selected, recorded); err != nil {
 		return nil, "", err
 	}
 	return []contract.BoxRepo{item}, notice, nil
@@ -71,11 +75,21 @@ func (r *Repositories) Get(ctx context.Context, session contract.SessionID, host
 	if err != nil {
 		return nil, err
 	}
-	item, err := r.Mirror.Prepare(ctx, cache, selected.Repo, fetch)
+	recorded, err := r.Rooms.SessionBranches(ctx, selected.Repo, session)
 	if err != nil {
 		return nil, err
 	}
-	if item.Branch, err = r.branch(ctx, session, selected); err != nil {
+	// A replacement's last push may be newer than even a warm mirror. Join
+	// only a fetch begun after this request, then push its refs to the new host.
+	reuse := fetchReuse
+	if len(recorded) > 0 {
+		reuse = 0
+	}
+	item, err := r.Mirror.prepare(ctx, cache, selected.Repo, fetch, reuse)
+	if err != nil {
+		return nil, err
+	}
+	if item.Branch, err = r.branch(ctx, session, selected, recorded); err != nil {
 		return nil, err
 	}
 	return []contract.BoxRepo{item}, nil
@@ -103,11 +117,7 @@ var dotRun = regexp.MustCompile(`\.{2,}`)
 
 // branch returns the session's recorded branch on its repository, recording its name first if it has none: the session
 // name, made valid for git, with a suffix when the mirror, a protected name or another session has it.
-func (r *Repositories) branch(ctx context.Context, session contract.SessionID, selected store.Session) (string, error) {
-	recorded, err := r.Rooms.SessionBranches(ctx, selected.Repo, session)
-	if err != nil {
-		return "", err
-	}
+func (r *Repositories) branch(ctx context.Context, session contract.SessionID, selected store.Session, recorded []string) (string, error) {
 	if len(recorded) > 0 {
 		return recorded[0], nil
 	}

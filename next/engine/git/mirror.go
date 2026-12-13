@@ -97,6 +97,10 @@ func (m *Mirror) Seed(ctx context.Context, host CacheHost, repo contract.RepoNam
 // each result began after its caller asked and each push began after that caller's fetch ended, so no box starts on
 // older refs than it would alone. The token is the engine's own, so sharing grants a caller nothing new.
 func (m *Mirror) Prepare(ctx context.Context, host CacheHost, repo contract.RepoName, fetch bool) (contract.BoxRepo, error) {
+	return m.prepare(ctx, host, repo, fetch, fetchReuse)
+}
+
+func (m *Mirror) prepare(ctx context.Context, host CacheHost, repo contract.RepoName, fetch bool, reuse time.Duration) (contract.BoxRepo, error) {
 	if err := m.checkAccess(ctx, repo); err != nil {
 		return contract.BoxRepo{}, err
 	}
@@ -117,7 +121,7 @@ func (m *Mirror) Prepare(ctx context.Context, host CacheHost, repo contract.Repo
 			now = m.Now
 		}
 		var err error
-		if at, ok := m.fetched.Load(repo); !ok || now().Sub(at.(time.Time)) >= fetchReuse {
+		if at, ok := m.fetched.Load(repo); !ok || reuse == 0 || now().Sub(at.(time.Time)) >= reuse {
 			err = m.fetches.do(ctx, repo, func(ctx context.Context) error {
 				steps := box.NewStepLog("repo " + string(repo))
 				defer steps.Done("fetch")

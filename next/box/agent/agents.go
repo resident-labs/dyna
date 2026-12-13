@@ -39,6 +39,7 @@ type agentSession interface {
 
 // agentEngine is what in-box agents need from the box socket.
 type agentEngine interface {
+	AgentControl(context.Context, contract.AgentControlRequest) error
 	AgentDispatch(context.Context, contract.AgentDispatchRequest) (contract.AgentDispatchResponse, error)
 	AgentStarted(context.Context, contract.AgentStartedRequest) error
 	AgentEnded(context.Context, contract.AgentEndedRequest) error
@@ -121,6 +122,9 @@ func (a *Agents) Files() []string {
 // agentRunning is one turn the box runs. Its session is set once it is open; steers sent before that wait in pending and are
 // added to the prompt.
 type agentRunning struct {
+	ready      chan struct{} // closed when the engine accepts controls
+	steer      chan struct{} // wake the sole control sender
+	remote     bool          // engine already recorded the result
 	cancel     context.CancelFunc
 	turn       contract.AgentTurn
 	resultTool string     // the name for schema retries, empty for PiG
@@ -154,7 +158,7 @@ func (a *Agents) begin(parent context.Context, turn contract.AgentTurn) (context
 	if turn.Profile.MaxConcurrent > 0 && a.slots[turn.Profile.Name] == nil {
 		a.slots[turn.Profile.Name] = make(chan struct{}, turn.Profile.MaxConcurrent)
 	}
-	running := &agentRunning{cancel: cancel, turn: turn, name: a.names[key], profiles: a.slots[turn.Profile.Name]}
+	running := &agentRunning{ready: make(chan struct{}), steer: make(chan struct{}, 1), cancel: cancel, turn: turn, name: a.names[key], profiles: a.slots[turn.Profile.Name]}
 	a.running[turn.ID] = running
 	return ctx, running, true
 }
@@ -179,6 +183,9 @@ func (a *Agents) finish(ctx context.Context, running *agentRunning, started func
 	}
 	ended := a.run(ctx, running, started)
 	ended.ID = turn.ID
+	if running.remote {
+		return ended
+	}
 	if err := a.config.Engine.AgentEnded(context.WithoutCancel(ctx), ended); err != nil {
 		log.Printf("agent %s ended: %v", turn.ID, err)
 	}
@@ -223,6 +230,10 @@ func (running *agentRunning) addInput(ctx context.Context, text string) {
 	session := running.session
 	if session == nil {
 		running.pending = append(running.pending, text)
+		select {
+		case running.steer <- struct{}{}:
+		default:
+		}
 	}
 	running.mu.Unlock()
 	if session != nil {
@@ -274,14 +285,21 @@ func (a *Agents) run(ctx context.Context, running *agentRunning, started func() 
 	if ahead != "" {
 		turn.Prompt = ahead + "\n\n" + turn.Prompt
 	}
-	dispatch, err := a.config.Engine.AgentDispatch(ctx, contract.AgentDispatchRequest{Workspace: a.config.Workspace, Turn: turn})
+	dispatch, err := a.dispatch(ctx, running, turn)
 	if err != nil {
+		// A lost answer cannot prove a provider never ran. Retire only
+		// this attempt's binding, even if the old engine has restarted.
+		ended.Abandoned = true
 		if ctx.Err() != nil {
 			ended.Outcome = contract.TurnStopped
 		} else {
 			ended.Error = err.Error()
 		}
 		return ended
+	}
+	if dispatch.Result != nil {
+		running.remote = true
+		return *dispatch.Result
 	}
 	turn.Conversation, turn.Profile = &dispatch.Conversation, dispatch.Profile
 	generation := turn.Conversation.Generation

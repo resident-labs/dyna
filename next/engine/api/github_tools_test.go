@@ -137,8 +137,9 @@ func TestBoxSocketServesTheAgyGitHubListing(t *testing.T) {
 	}
 }
 
-// A box socket serves the agy exit only to a box whose agent the engine stored as serving agy; a service that cannot say refuses too.
-// An allowed box still gets a refusal of a host that is not Google's before anything is dialled.
+// A box socket serves the agy exit only to a box whose agent the engine stored as serving agy, and only until the Antigravity
+// cutover begins; a service that cannot say refuses too. An allowed box still gets a refusal of a host that is not Google's
+// before anything is dialled.
 func TestBoxSocketServesTheAgyExitOnlyToAnAgyBox(t *testing.T) {
 	for name, c := range map[string]struct {
 		service Service
@@ -147,6 +148,7 @@ func TestBoxSocketServesTheAgyExitOnlyToAnAgyBox(t *testing.T) {
 		"not an agy box":      {&fakeService{}, "does not serve agy"},
 		"compute only":        {&harnessService{}, "does not serve agy"},
 		"service cannot say":  {&harnessService{harness: contract.HarnessAgy, err: errors.New("unavailable")}, "does not serve agy"},
+		"agy box, cutover":    {&harnessService{harness: contract.HarnessAgy, cutover: true}, "moved out of boxes"},
 		"agy box, other host": {&harnessService{harness: contract.HarnessAgy}, "does not serve example.com"},
 	} {
 		server := httptest.NewServer(New(c.service, nil).handler(Caller{Principal: contract.Principal{Kind: contract.PrincipalSession, Session: "ses_a"}, Box: "box_a", Room: "room_a"}))
@@ -159,5 +161,27 @@ func TestBoxSocketServesTheAgyExitOnlyToAnAgyBox(t *testing.T) {
 		if response.StatusCode != http.StatusForbidden || !strings.Contains(response.Header.Get("X-Dyna-Exit"), c.reason) {
 			t.Errorf("%s: %d %q", name, response.StatusCode, response.Header.Get("X-Dyna-Exit"))
 		}
+	}
+}
+
+func TestAgyAgentGetsCompactReadOnlyGitHubTools(t *testing.T) {
+	c := testConversation
+	c.Agent = "wf-a"
+	c.Activation.Provider = contract.ProviderAgy
+	service := &githubWritesService{byRoom: map[contract.RoomID]contract.GitHubWrites{
+		c.Room: {Repos: []contract.RepoName{"acme/app"}, Groups: []contract.GitHubWriteGroup{contract.GitHubWriteIssues}},
+	}}
+	var path string
+	service.tools = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path = r.URL.Path
+		if githubwrites.AllowedFrom(r.Context()).On() {
+			t.Error("agent inherited the session's GitHub writes")
+		}
+	})
+	a := New(service, nil)
+	a.SetConversations(&conversationEngine{turn: "turn-1"})
+	h := a.Conversation(c, nil, keep(t))
+	if w := send(h, "POST", contract.GitHubReadPath, nil, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`); w.Code != http.StatusOK || path != contract.GitHubAgyPath {
+		t.Fatalf("got %d, path %q", w.Code, path)
 	}
 }

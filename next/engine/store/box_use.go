@@ -54,6 +54,9 @@ func (s *Store) CanRemoveBoxVolumes(ctx context.Context, id contract.BoxID) (boo
 // canRemoveBoxVolumes preserves close/discard authority and the shared positive unused proof for Stop.
 // It is also the proof in the write that claims the namespace; no event, Image or cache grants authority.
 func canRemoveBoxVolumes(ctx context.Context, tx *sql.Tx, id contract.BoxID) (bool, error) {
+	if held, err := retained(ctx, tx, "", id); err != nil || held {
+		return false, err
+	}
 	var room contract.RoomID
 	var want BoxWant
 	if err := tx.QueryRowContext(ctx, `SELECT s.room,b.want FROM boxes b JOIN sessions s ON s.id=b.session WHERE b.id=?`, id).Scan(&room, &want); err != nil {

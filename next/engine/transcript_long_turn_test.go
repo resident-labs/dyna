@@ -215,3 +215,45 @@ func TestPostsPageIndexesPostsAgainstTheNewestWindowOfALongTurn(t *testing.T) {
 		t.Fatalf("indexes %v, want early at the window's first item, 44, and late after all 300 items", got)
 	}
 }
+
+func TestLargeTranscriptPageLeavesOlderTurnForNextRead(t *testing.T) {
+	s, ctx, caller := transcriptCaller(t)
+	session, err := s.store.Session(ctx, caller.Session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.Write(ctx, func(tx *sql.Tx) error {
+		seq, err := s.store.AppendEvent(tx, contract.Event{ID: "previous", Room: session.Room, From: caller, Time: time.Unix(0, 0), Body: contract.TurnStarted{Session: caller.Session, Turn: "old"}})
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO turns(id,session,started_at,ended_at,outcome,model,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,started_seq) VALUES('old',?,0,1,'completed','',0,0,0,0,?)`, caller.Session, seq)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	delivery := startTranscriptTurn(t, s, ctx, caller, 0, nil)
+	owner := contract.Principal{Kind: contract.PrincipalOwner}
+	req := contract.TranscriptReadRequest{Session: caller.Session}
+	small, p := s.TranscriptRead(ctx, owner, req)
+	if p != nil || len(small.Turns) != 2 || small.More {
+		t.Fatalf("small turns: %d, more=%t, problem=%v", len(small.Turns), small.More, p)
+	}
+	var data strings.Builder
+	fmt.Fprintf(&data, `{"type":"message","id":"u","message":{"role":"user","deliveryId":"%d"}}`+"\n", delivery)
+	for i := 0; i < 20; i++ {
+		fmt.Fprintf(&data, `{"type":"message","id":"a%d","message":{"role":"assistant","content":[{"type":"text","text":%q}]}}`+"\n", i, strings.Repeat("x", 7100))
+	}
+	if _, p := appendTranscript(s, ctx, caller, "a.jsonl", 0, data.String()); p != nil {
+		t.Fatal(p)
+	}
+	page, p := s.TranscriptRead(ctx, owner, req)
+	if p != nil || len(page.Turns) != 1 || len(page.Turns[0].Items) != 20 || !page.More || page.Before != "turn_a" {
+		t.Fatalf("first page: %d, before=%q, more=%t, problem=%v", len(page.Turns), page.Before, page.More, p)
+	}
+	req.Before = page.Before
+	last, p := s.TranscriptRead(ctx, owner, req)
+	if p != nil || len(last.Turns) != 1 || last.Turns[0].ID != "old" || last.More || last.Before != "" {
+		t.Fatalf("last page: %d, before=%q, more=%t, problem=%v", len(last.Turns), last.Before, last.More, p)
+	}
+}

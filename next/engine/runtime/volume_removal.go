@@ -16,6 +16,9 @@ import (
 // container, pod, workspace and stack deletion run in one locked host command.
 func (b *Boxes) removeBoxVolumes(ctx context.Context, name contract.HostName, h *podman.Host, record box.Box) (bool, error) {
 	id := record.ID
+	if err := b.Store.CheckBoxAccess(ctx, name, id); err != nil {
+		return false, err
+	}
 	epoch, err := h.BoxEpoch(ctx, id)
 	if err != nil {
 		return false, err
