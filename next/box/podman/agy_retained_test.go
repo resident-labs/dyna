@@ -2,6 +2,7 @@ package podman
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -26,17 +27,55 @@ func TestInspectAgyRegistration(t *testing.T) {
 		t.Fatal("recovered an uncertain command")
 	}
 	delete(h.pendingCancels, "pending")
+	if _, err := h.InspectAgy(ctx, "user@host", "held"); !errors.Is(err, errUnproven) || len(r.calls) > 0 {
+		t.Fatal("accepted a missing master socket")
+	}
+	write(t, h.socket, "fixture", 0600)
 	got, err := h.InspectAgy(ctx, "user@host", "held")
 	if err != nil || len(got) != 1 || got[0].Box != "box_1" || got[0].Epoch != 4 || len(got[0].Digest) != 64 {
 		t.Fatalf("got %v, %v", got, err)
 	}
-	if len(r.calls) != 1 || !slices.Contains(r.calls[0], "ProxyCommand=false") || !slices.Contains(r.calls[0], h.socket) || h.agyRetired.Load() != nil {
+	if len(r.calls) != 1 || !slices.Contains(r.calls[0], "ProxyCommand=false") || slices.Contains(r.calls[0], h.socket) || h.agyProof.Load() != nil {
 		t.Fatal("registration proof recovered, reconnected, or primed launch")
+	}
+	pin := r.calls[0][slices.Index(r.calls[0], "-S")+1]
+	if _, err := os.Lstat(pin); !os.IsNotExist(err) {
+		t.Fatal("the temporary inventory pin survived the observation")
 	}
 	r.status = 33
 	r.body = "SENSITIVE SENTINEL"
 	if _, err := h.InspectAgy(ctx, "user@host", "held"); err == nil || strings.Contains(err.Error(), "SENTINEL") {
 		t.Fatalf("exposed output: %v", err)
+	}
+}
+
+func TestInspectAgyRejectsMasterReplacement(t *testing.T) {
+	r := &movedMaster{runner: runner{body: "root /volumes\ncomplete held\n"}}
+	h, err := New("user@host", t.TempDir(), "host", r, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.restored = true
+	r.stable = h.socket
+	write(t, h.socket, "original", 0600)
+	if _, err := h.InspectAgy(t.Context(), h.destination, "held"); !errors.Is(err, errUnproven) || len(r.calls) != 1 {
+		t.Fatalf("accepted replaced master: %v", err)
+	}
+	pin := r.calls[0][slices.Index(r.calls[0], "-S")+1]
+	if pin == h.socket {
+		t.Fatal("inventory followed a mutable control path")
+	}
+	if _, err := os.Lstat(pin); !os.IsNotExist(err) {
+		t.Fatal("leaked inventory pin after master change")
+	}
+	if err := os.Remove(h.socket); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("some-other-master", h.socket); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.InspectAgy(t.Context(), h.destination, "held"); !errors.Is(err, errUnproven) || len(r.calls) != 1 {
+		t.Fatal("followed a control socket symlink")
 	}
 }
 
