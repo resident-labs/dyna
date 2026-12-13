@@ -297,3 +297,18 @@ func TestReadForATextOnlyModelSaysTheImageIsLeftOut(t *testing.T) {
 		}
 	}
 }
+
+// A call whose turn stopped before it began changes nothing.
+func TestACallCancelledBeforeItBeginsDoesNothing(t *testing.T) {
+	e := newExecutor(t, shell.Config{})
+	dir := t.TempDir()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	raw, _ := json.Marshal(map[string]string{"path": "late.txt", "content": "late\n"})
+	if r := e.Bind(contract.ToolScope{Dir: dir}).Call(ctx, contract.ToolRequest{Turn: "turn_a", Tool: "write", Args: raw}); r.Error != NotRun {
+		t.Fatalf("cancelled write: %+v", r)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "late.txt")); !os.IsNotExist(err) {
+		t.Fatalf("a cancelled write landed: %v", err)
+	}
+}

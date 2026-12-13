@@ -189,6 +189,10 @@ func workspaceCall(tools compute.Dispatcher, name string, turn func() contract.T
 			order.Wait()
 			defer order.Release()
 		}
+		// A change that waited behind an earlier one is not sent once its turn stopped.
+		if ctx.Err() != nil {
+			return extension.AgentToolResult{}, errors.New(compute.NotRun)
+		}
 		req := contract.ToolRequest{Turn: turn(), Call: id, Root: roots.root(id), Tool: name, Args: params}
 		// Read fits an image to the model the session runs.
 		if env, ok := agent.ToolEnvironmentFrom(ctx); ok {

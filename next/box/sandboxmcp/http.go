@@ -4,6 +4,7 @@ package sandboxmcp
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -74,7 +75,9 @@ func errResult(msg string) Result {
 }
 
 func (s *Server) call(ctx context.Context, name string, args json.RawMessage, sendImage agy.ImageSender) Result {
-	result := s.tools.Call(ctx, contract.ToolRequest{Turn: s.turn(), Tool: name, Args: args})
+	// An MCP call carries no ID of the model's, so each takes one of its own here, as the model's direct call.
+	id := "mcp_" + rand.Text()
+	result := s.tools.Call(ctx, contract.ToolRequest{Turn: s.turn(), Call: id, Root: id, Tool: name, Args: args})
 	if result.Error != "" {
 		return errResult(withEditShapeHint(name, result.Error))
 	}

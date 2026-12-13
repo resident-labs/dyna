@@ -59,12 +59,19 @@ func (b bound) Call(ctx context.Context, req contract.ToolRequest) contract.Tool
 	return b.e.Call(ctx, b.scope, req)
 }
 
+// NotRun is the answer to a call whose turn stopped before it began, such as a write that waited behind an earlier one.
+const NotRun = "The turn was stopped before this call began, so it did not run."
+
 // Call runs one call in scope. It takes only the cancellation of ctx, as a call that crossed a transport would: what the
-// caller's context carries, such as its harness's working folder, does not reach the tool.
+// caller's context carries, such as its harness's working folder, does not reach the tool. A call whose ctx has ended does
+// nothing.
 func (e *Executor) Call(ctx context.Context, scope contract.ToolScope, req contract.ToolRequest) contract.ToolResult {
 	detached, cancel := context.WithCancel(context.Background())
 	defer context.AfterFunc(ctx, cancel)()
 	defer cancel()
+	if ctx.Err() != nil {
+		return contract.ToolResult{Error: NotRun}
+	}
 	ctx = detached
 	args := req.Args
 	if len(args) == 0 || string(args) == "null" {

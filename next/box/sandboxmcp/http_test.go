@@ -2,6 +2,7 @@ package sandboxmcp
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"image"
@@ -338,4 +339,22 @@ func TestInvalidToolInputHints(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Each MCP call reaches the executor as the model's own call with an ID of its own, which a command it runs carries.
+func TestEachCallHasItsOwnID(t *testing.T) {
+	var calls []contract.ToolRequest
+	srv := New(recordCalls(func(req contract.ToolRequest) { calls = append(calls, req) }), func() contract.TurnID { return "turn_a" })
+	callTool(t, srv, "read", map[string]any{"path": "a.txt"})
+	callTool(t, srv, "read", map[string]any{"path": "a.txt"})
+	if len(calls) != 2 || calls[0].Call == "" || calls[0].Root != calls[0].Call || calls[1].Call == calls[0].Call || calls[0].Turn != "turn_a" {
+		t.Fatalf("calls %+v", calls)
+	}
+}
+
+type recordCalls func(contract.ToolRequest)
+
+func (r recordCalls) Call(_ context.Context, req contract.ToolRequest) contract.ToolResult {
+	r(req)
+	return contract.ToolResult{Content: []contract.ToolContent{{Type: "text", Text: "ok"}}}
 }

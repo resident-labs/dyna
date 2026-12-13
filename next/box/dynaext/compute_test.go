@@ -15,6 +15,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/MichaelKinsy/PiG/coding/extension"
+
+	"github.com/resident-labs/dyna/box/compute"
 	"github.com/resident-labs/dyna/box/mcphttp"
 	"github.com/resident-labs/dyna/box/sandboxmcp"
 	"github.com/resident-labs/dyna/contract"
@@ -132,4 +135,38 @@ func TestFileChangesOfOneMessageRunInOrder(t *testing.T) {
 			t.Fatalf("a.txt %q after %+v", data, b.tools.recorded())
 		}
 	}
+}
+
+// A write that waits behind an earlier change of its message is never sent once its turn stops.
+func TestAQueuedWriteIsDroppedWhenItsTurnStops(t *testing.T) {
+	dispatched := make(chan contract.ToolRequest, 2)
+	tools := dispatcherFunc(func(_ context.Context, req contract.ToolRequest) contract.ToolResult {
+		dispatched <- req
+		return contract.ToolResult{Content: []contract.ToolContent{{Type: "text", Text: "ok"}}}
+	})
+	call := workspaceCall(tools, "write", func() contract.TurnID { return "turn_a" }, &callRoots{roots: map[string]string{}})
+	order := &callOrder{}
+	first, second := order.reserve(nil), order.reserve(nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := call(extension.WithCallOrder(ctx, second), "toolu_2", json.RawMessage(`{"path":"a.txt","content":"x"}`), nil)
+		done <- err
+	}()
+	cancel()
+	first.Release()
+	if err := <-done; err == nil || err.Error() != compute.NotRun {
+		t.Fatalf("queued write after cancel: %v", err)
+	}
+	select {
+	case req := <-dispatched:
+		t.Fatalf("dispatched %+v", req)
+	default:
+	}
+}
+
+type dispatcherFunc func(context.Context, contract.ToolRequest) contract.ToolResult
+
+func (f dispatcherFunc) Call(ctx context.Context, req contract.ToolRequest) contract.ToolResult {
+	return f(ctx, req)
 }
