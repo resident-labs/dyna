@@ -197,10 +197,25 @@ func (h *Host) ExecArgv(id contract.BoxID, argv ...string) []string {
 }
 
 func (h *Host) control(ctx context.Context, op string, extra ...string) error {
-	args := append(h.base(), "-O", op)
+	ssh := h.base()
+	// Master lifecycle commands need the primary path. Forward changes
+	// must address the same inode as their proven remote socket cleanup.
+	pinned := h.agyHeld.Load() && (op == "forward" || op == "cancel")
+	if pinned {
+		ssh = h.provenSSH()
+		if ssh[2] == "none" || !h.sameMaster(ssh[2]) {
+			h.clearProof()
+			return errUnproven
+		}
+	}
+	args := append(ssh, "-O", op)
 	args = append(args, extra...)
 	args = append(args, h.destination)
 	_, err := h.runner.Run(ctx, nil, args...)
+	if pinned && !h.sameMaster(ssh[2]) {
+		h.clearProof()
+		return errUnproven
+	}
 	return err
 }
 func (h *Host) ensure(ctx context.Context, a box.AgyAdmission) error {
@@ -293,7 +308,10 @@ func (h *Host) bind(ctx context.Context, f box.Forward) error {
 		}
 	}
 	spec := f.HostPath + ":" + f.EnginePath
-	_ = h.control(ctx, "cancel", "-R", spec) // It fails when the master holds no such forward, the usual case.
+	// An absent forward is normal; a changed master is not.
+	if err := h.control(ctx, "cancel", "-R", spec); errors.Is(err, errUnproven) {
+		return err
+	}
 	var err error
 	if f.Box != "" {
 		_, err = h.execute(ctx, "bash", "-c", `mkdir -p -- "$1" && chmod 0700 -- "$1" && rm -f -- "$2"`, "dyna", filepath.Dir(f.HostPath), f.HostPath)
