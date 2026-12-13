@@ -14,16 +14,17 @@ import (
 // with the same tool names and turn ID, including a call neither role grants.
 func TestConcurrentWorkerScopes(t *testing.T) {
 	t.Setenv("FAKE_AGY_UNIQUE_SESSIONS", "1")
+	t.Setenv(SearchWebEnv, "1") // a worker cannot inherit an ambient grant
 	type report struct {
-		Session                        string
-		Read, Write, Bash, Post, Agent bool
+		Session                               string
+		Read, Write, Bash, Post, Agent, Addon bool
 	}
 	var sessions []string
 	var workers []*Harness
 	var logs []*rig
 	for _, role := range []string{"reader", "writer"} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Header.Get("X-Role") != role {
+			if r.Header.Get("X-Dyna-Conversation") != role {
 				t.Errorf("wrong scope for %s", role)
 				w.WriteHeader(http.StatusForbidden)
 				return
@@ -43,7 +44,7 @@ func TestConcurrentWorkerScopes(t *testing.T) {
 			switch r.URL.Path + "/" + req.Params.Name {
 			case "/sandbox/read":
 				allowed = true
-			case "/sandbox/write", "/sandbox/bash", "/dyna/post":
+			case "/sandbox/write", "/sandbox/bash", "/dyna/post", "/fixture/ping":
 				allowed = role == "writer"
 			case "/dyna/structured_output":
 				allowed = role == "writer" && req.Params.Arguments.Result.Answer == "ok"
@@ -58,8 +59,12 @@ func TestConcurrentWorkerScopes(t *testing.T) {
 			c.ToolInstructions = "Use only your scoped " + role + " tools."
 			c.LegacyBox = false
 			c.MCPServers = nil
-			for _, name := range []string{"sandbox", "dyna"} {
-				c.MCPServers = append(c.MCPServers, MCPServer{Name: name, URL: server.URL + "/" + name, Headers: map[string]string{"X-Role": role}})
+			names := []string{"sandbox", "dyna"}
+			if role == "writer" {
+				names = append(names, "fixture")
+			}
+			for _, name := range names {
+				c.MCPServers = append(c.MCPServers, MCPServer{Name: name, URL: server.URL + "/" + name, Headers: map[string]string{"X-Dyna-Conversation": role}})
 			}
 		})
 		if err := h.Bind(t.Context(), contract.ConversationStart{Generation: role}); err != nil {
@@ -79,18 +84,25 @@ func TestConcurrentWorkerScopes(t *testing.T) {
 	for i, h := range workers {
 		t.Run(sessions[i], func(t *testing.T) {
 			t.Parallel()
+			writer := i == 1
+			allow := h.handler().Allow
+			if allow("search_web", nil) || allow("mcp_fixture_ping", nil) != writer || allow("mcp_other_ping", nil) {
+				t.Fatal("role permission mismatch")
+			}
 			res := start(t, h, "same-turn", input(1, "task: role-check"))
 			gotPrompt := lastPrompt(t, logs[i])
 			if !strings.Contains(gotPrompt, h.cfg.ToolInstructions) || strings.Contains(gotPrompt, askOwnerLine) || strings.Contains(gotPrompt, helpLine) || strings.Contains(gotPrompt, sandboxLine) {
 				t.Fatal(gotPrompt)
 			}
 			var got report
-			writer := i == 1
-			if err := json.Unmarshal([]byte(res.Final), &got); err != nil || got != (report{Session: sessions[i], Read: true, Write: writer, Bash: writer, Post: writer}) {
+			if err := json.Unmarshal([]byte(res.Final), &got); err != nil || got != (report{Session: sessions[i], Read: true, Write: writer, Bash: writer, Post: writer, Addon: writer}) {
 				t.Fatalf("role report %q: %v", res.Final, err)
 			}
 			if writer {
-				start(t, h, "result", input(2, "task: role-result"))
+				if got := start(t, h, "ping", input(2, "addon-check")); got.Final != "addon OK" {
+					t.Fatal(got)
+				}
+				start(t, h, "result", input(3, "task: role-result"))
 			}
 		})
 	}

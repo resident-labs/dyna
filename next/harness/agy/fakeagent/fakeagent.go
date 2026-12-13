@@ -7,6 +7,7 @@
 //	think          a thought chunk, then "thought"
 //	tool           a tool call that asks permission, completes, then "tool done"
 //	sandbox-image  read sample.jpg from the sandbox without reading stdin until MCP answers
+//	addon-check    ping only the scoped fixture MCP server
 //	role-check     report scoped MCP calls and native session ID
 //	role-result    submit a structured workflow result through MCP
 //	hold           run until cancelled, or until another prompt steers it
@@ -431,6 +432,16 @@ func (a *agent) prompt(id json.RawMessage, text string, steered, held chan strin
 		steered <- "steer"
 		return
 	}
+	if strings.Contains(text, "addon-check") {
+		result, err := a.servers["fixture"].call("ping", map[string]any{})
+		if err != nil || result.IsError {
+			a.fail(id, -32603, "add-on refused")
+			return
+		}
+		a.text("addon OK")
+		a.end(id, "end_turn")
+		return
+	}
 	if strings.Contains(text, "role-result") {
 		result, err := a.servers["dyna"].call("structured_output", map[string]any{"result": map[string]any{"answer": "ok"}})
 		if err != nil || result.IsError {
@@ -451,6 +462,7 @@ func (a *agent) prompt(id json.RawMessage, text string, steered, held chan strin
 			"write":   ok("sandbox", "write", map[string]any{"path": "role-write.txt", "content": "fixture"}),
 			"bash":    ok("sandbox", "bash", map[string]any{"command": "echo fixture"}),
 			"post":    ok("dyna", "post", map[string]any{"text": "fixture"}),
+			"addon":   ok("fixture", "ping", map[string]any{}),
 			"agent":   ok("dyna", "agent", map[string]any{"task": "fixture"}),
 		})
 		a.text(string(report))

@@ -35,7 +35,7 @@ func TestAgyHookCommand(t *testing.T) {
 	if dec := run(`{"toolCall":{"name":"search_web"}}`); dec.Decision != "deny" {
 		t.Fatalf("runtime search_web = %+v", dec)
 	}
-	t.Setenv(agy.LegacySearchWebEnv, "1")
+	t.Setenv(agy.SearchWebEnv, "1")
 	if dec := run(`{"toolCall":{"name":"search_web"}}`); dec.Decision != "allow" {
 		t.Fatalf("search_web = %+v, want allow", dec)
 	}

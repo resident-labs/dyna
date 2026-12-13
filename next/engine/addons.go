@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -21,8 +20,6 @@ import (
 	"github.com/resident-labs/dyna/engine/addons"
 	"github.com/resident-labs/dyna/engine/approve"
 )
-
-var mcpName = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
 // Addons is the store of skills, packages and MCP servers, which hosts mirror beside instructions.
 func (s *Service) Addons() *addons.Files { return s.addons }
@@ -123,11 +120,10 @@ func (s *Service) PackageAdd(ctx context.Context, caller contract.Principal, req
 }
 
 func checkMCP(name, link, command string, args []string) *contract.Error {
+	if err := contract.ValidateMCPName(name); err != nil {
+		return invalid(err.Error())
+	}
 	switch {
-	case !mcpName.MatchString(name):
-		return invalid("an MCP server name is 1 to 64 letters, digits, underscores or hyphens")
-	case strings.HasPrefix(name, "_") || strings.HasSuffix(name, "_") || strings.Contains(name, "__"):
-		return invalid("an MCP server name has no underscore at either end and no double underscore, since a tool is named mcp__<server>__<tool>")
 	case name == "dyna":
 		return invalid("dyna is the box's own MCP server")
 	case (link == "") == (command == ""):

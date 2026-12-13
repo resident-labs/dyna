@@ -22,7 +22,7 @@ func (h *Harness) handler() acp.Handler {
 			return sessionID == h.sessionID && !h.closed && !h.quarantine && t != nil && t.open > 0 && !t.closing && !t.aborted && !t.stopped && t.err == nil && t.fail == nil
 		},
 		Allow: func(name string, input json.RawMessage) bool {
-			return isAllowedTool(name, input, allowed, h.cfg.LegacyBox)
+			return isAllowedTool(name, input, allowed, h.cfg.SearchWeb)
 		},
 		Notify: h.notify,
 	}

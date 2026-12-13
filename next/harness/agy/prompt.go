@@ -146,7 +146,7 @@ func (h *Harness) promptBlocks(t *turn, inputs []contract.TurnInput, p *process,
 			parts = append(parts, h.cfg.ToolInstructions)
 		} else {
 			parts = append(parts, askOwnerLine, helpLine, sandboxLine)
-			if h.cfg.LegacyBox {
+			if h.cfg.SearchWeb {
 				parts = append(parts, "The sole built-in exception is `search_web`.")
 			}
 		}

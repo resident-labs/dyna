@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+
+	"github.com/resident-labs/dyna/contract"
 )
 
 // Adapter describes one reviewed release of an official CLI. The supervisor
@@ -63,16 +65,6 @@ func (a Adapter) verifyPolicy() error {
 	return nil
 }
 
-// ApprovedServer is shared by launch validation and out-of-process CLI hooks.
-func ApprovedServer(name string) bool {
-	switch name {
-	case "dyna", "sandbox", "github":
-		return true
-	default:
-		return false
-	}
-}
-
 func servers(list []MCPServer) ([]map[string]any, error) {
 	if len(list) == 0 {
 		return nil, errors.New("ACP needs a Dyna tool transport")
@@ -80,8 +72,15 @@ func servers(list []MCPServer) ([]map[string]any, error) {
 	names := map[string]bool{}
 	var wire []map[string]any
 	for _, s := range list {
-		if !ApprovedServer(s.Name) {
-			return nil, errors.New("unrecognized ACP tool server")
+		if err := contract.ValidateMCPName(s.Name); err != nil {
+			return nil, err
+		}
+		switch s.Name {
+		case "dyna", "sandbox", "github": // also available in the legacy box
+		default:
+			if s.Headers["X-Dyna-Conversation"] == "" {
+				return nil, errors.New("ACP add-on needs a conversation scope")
+			}
 		}
 		u, err := url.Parse(s.URL)
 		if err != nil || u.Scheme != "http" || u.User != nil || u.Hostname() != "127.0.0.1" || names[s.Name] {

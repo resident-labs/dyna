@@ -96,7 +96,8 @@ func TestNoExecWithoutPinnedAgentPolicyAndScopedTransport(t *testing.T) {
 			}
 		},
 		"no transport": func(a *Adapter) { a.Servers = nil },
-		"extra MCP":    func(a *Adapter) { a.Servers[0].Name = "other" },
+		"unsafe MCP":   func(a *Adapter) { a.Servers[0].Name = "foo) *"; a.Servers[0].Headers["X-Dyna-Conversation"] = "scope" },
+		"unscoped MCP": func(a *Adapter) { a.Servers[0].Name = "other" },
 		"duplicate":    func(a *Adapter) { a.Servers = append(a.Servers, a.Servers[0]) },
 		"off-host":     func(a *Adapter) { a.Servers[0].URL = "http://example.invalid:1234" },
 		"unscoped":     func(a *Adapter) { a.Servers[0].URL = "http://127.0.0.1/" },

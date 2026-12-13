@@ -25,6 +25,15 @@ func TestParseAllowedServersEnv(t *testing.T) {
 	}
 }
 
+func TestRoomMCPHook(t *testing.T) {
+	raw := []byte(`{"toolCall":{"name":"call_mcp_tool","args":{"ServerName":"my_fixture","ToolName":"ping"}}}`)
+	for names, want := range map[string]string{"dyna": "deny", "dyna,my_fixture": "allow", "dyna,my_fixture,untrusted/*": "deny"} {
+		if got := EvaluateHookInput(raw, ParseAllowedServersEnv(names)); got.Decision != want {
+			t.Fatal(names, got)
+		}
+	}
+}
+
 func TestEvaluateHookInput(t *testing.T) {
 	allowed := []string{"dyna", "sandbox", "github"}
 
@@ -382,9 +391,12 @@ func TestRequestPermissionAllowlist(t *testing.T) {
 	}
 }
 
-func TestLegacyWebIsExplicitAndFailsClosedWithoutPolicy(t *testing.T) {
-	t.Setenv(LegacySearchWebEnv, "1")
-	for names, want := range map[string]string{"": "deny", "  ": "deny", "other": "deny", "dyna,other": "deny", "dyna": "allow"} {
+func TestSearchWebIsExplicitAndFailsClosedWithoutPolicy(t *testing.T) {
+	t.Setenv(SearchWebEnv, "1")
+	if slices.Contains(Environment(os.Environ(), "/gd", "/tmp/x", ""), SearchWebEnv+"=1") {
+		t.Fatal("ambient env reached child hook")
+	}
+	for names, want := range map[string]string{"": "deny", "  ": "deny", "*": "deny", "dyna,bad__name": "deny", "dyna": "allow", "dyna,fixture": "allow"} {
 		var out bytes.Buffer
 		RunHook(strings.NewReader(`{"toolCall":{"name":"search_web"}}`), &out, names)
 		var got HookDecision
@@ -394,11 +406,11 @@ func TestLegacyWebIsExplicitAndFailsClosedWithoutPolicy(t *testing.T) {
 	}
 	h := &Harness{cfg: Config{MCPServers: []MCPServer{{Name: "dyna"}}}}
 	if h.handler().Allow("search_web", nil) {
-		t.Fatal("ambient legacy env enabled runtime search")
+		t.Fatal("ambient env enabled runtime search")
 	}
-	h.cfg.LegacyBox = true
+	h.cfg.SearchWeb = true
 	if !h.handler().Allow("search_web", nil) {
-		t.Fatal("legacy box lost its explicit web exception")
+		t.Fatal("explicit search grant was ignored")
 	}
 	if h.handler().Allow("new_builtin", nil) {
 		t.Fatal("future builtin allowed")
