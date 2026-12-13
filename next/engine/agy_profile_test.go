@@ -9,6 +9,7 @@ import (
 
 	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/engine/store/storetest"
 )
 
 const agyProfilesJSON = `{
@@ -300,6 +301,11 @@ func TestAgySeedIsTheOwnersAndNeverForAnIneligibleHost(t *testing.T) {
 	}
 	if e := s.AgySeedProblem(ctx, owner, "host"); e != nil {
 		t.Fatalf("a host that may be seeded: %v", e)
+	}
+	// Once the Antigravity cutover began no box runs the legacy agy CLI, so no host is seeded for one.
+	storetest.BeginAgyCutover(t, s.store)
+	if e := s.AgySeedProblem(ctx, owner, "host"); e == nil || !strings.Contains(e.Message, "moved out of boxes") {
+		t.Fatalf("a seed after the cutover began: %v", e)
 	}
 }
 

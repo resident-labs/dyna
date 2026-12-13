@@ -157,6 +157,8 @@ This table lists the current tables in `engine/store/schema.sql`, the authority 
 | `turn_conversations` | The conversation and workspace that produced a turn, for checking a repeated output even after the next turn starts. |
 | `session_handoffs` | A bounded, private summary attempt by the retiring conversation and the successor that can carry its answer. |
 | `session_conversations` | Current native conversation generation, immutable turn binding and outstanding recovery context. No provider session IDs or credentials. |
+| `deferred_model_turns` | Failed attempts that did not settle their input. A later dispatch or cancelled timer cannot make them terminal. |
+| `model_retry_inputs` | Deadline, attempt count and quota type for each input awaiting a scheduled model retry. A different turn cannot spend or cancel the retry. |
 | `conversation_receipts` | Inputs acknowledged by a failed conversation. Keep the original reply targets without replaying their contents across generations. |
 | `runtime_workers` | A claim before each first native launch. A claimed generation without a current binding is owed a verified retirement even after a clear, close or engine restart. |
 | `box_workspaces` | The compute process nonce and conversation capability from the last hello. |
@@ -178,6 +180,7 @@ This table lists the current tables in `engine/store/schema.sql`, the authority 
 | `replies_owed` |
 | `event_files` |
 | `visuals` |
+| `retained_boxes` | Stopped containers, pods and storage kept indefinitely on each original host registration after an explicit replacement. They block host removal, are never cleanup debts, and survive session and room deletion. |
 | `room_leftovers` |
 | `session_branches` |
 | `pr_owners` |
@@ -209,6 +212,9 @@ This table lists the current tables in `engine/store/schema.sql`, the authority 
 | `session_accounts` | the account the owner chose for a session; no row means Automatic |
 | `provider_activations` | one row per governed provider: the account it serves every room with and that activation's generation, and a switch under way or held (its state, target account, the generation drawn for it, and what failed). A provider with no row still chooses among its accounts per request. |
 | `provider_activation_seq` | one row: the last activation generation drawn, never reused, and the revision every change to `provider_activations` moves, which outdates admissions read before it |
+| `agy_cutover` | one row once the Antigravity cutover began: its id, and whether its verification found no legacy agy program with access to a sign-in on any registration of any host the installation ever had, and when. From the row on, no box runs the legacy agy CLI or mounts the host's agy sign-in again, and the legacy account switch is refused; it is never removed, and it changes no saved data |
+| `agy_cutover_hosts` | what the cutover's last verification found on each host registration it inspected: verified, or not and why |
+| `host_registrations` | every registration of a host ever made: opened when a host is added or its SSH target moves to another machine, closed on its removal or that move, never removed, so a name used again is a new registration. A store that predates it says so in `meta` (`host_ledger` = `partial`), and its cutover never begins |
 | `search_keys` |
 | `local_usage` | what the owner's local harnesses used, by model (5.7) |
 | `proxy_auths` |
