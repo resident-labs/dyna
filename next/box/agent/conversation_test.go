@@ -133,20 +133,23 @@ func TestRunnerBindsTheConversationBeforeReadingTheLedger(t *testing.T) {
 	}
 }
 
-// A replay of the running turn in another generation is refused, and the conversation stays.
-func TestRunnerRefusesToMoveARunningTurn(t *testing.T) {
+// A replay of the running turn leaves its conversation as it is, whatever it names: the engine pinned it when it dispatched the turn.
+func TestRunnerLeavesTheRunningTurnsConversation(t *testing.T) {
 	release := make(chan struct{})
 	pi := &ledgerPi{ledger: map[contract.DeliverySeq]bool{}, release: release}
 	runner, w, sink := boundRunner(t, pi, handoffRecord{})
 	if err := runner.Handle(t.Context(), boundStart("t", "g1", "", contract.TurnInput{Delivery: 1, Text: "first"})); err != nil {
 		t.Fatal(err)
 	}
-	if err := runner.Handle(t.Context(), boundStart("t", "g2", "", contract.TurnInput{Delivery: 1, Text: "first"})); err == nil {
-		t.Fatal("the running turn moved to another conversation")
-	}
-	// The same generation replayed is the turn that runs.
-	if err := runner.Handle(t.Context(), boundStart("t", "g1", "", contract.TurnInput{Delivery: 1, Text: "first"})); err != nil {
-		t.Fatal(err)
+	// The replays come once Pi has taken the turn, past its opening.
+	runner.mu.Lock()
+	ready := runner.ready
+	runner.mu.Unlock()
+	<-ready
+	for _, gen := range []string{"g2", "g1"} {
+		if err := runner.Handle(t.Context(), boundStart("t", gen, "", contract.TurnInput{Delivery: 1, Text: "first"})); err != nil {
+			t.Fatal(err)
+		}
 	}
 	close(release)
 	<-sink.done
@@ -156,12 +159,38 @@ func TestRunnerRefusesToMoveARunningTurn(t *testing.T) {
 	}
 }
 
-// A harness that cannot open a bound conversation does not take a bound turn into the one it has.
-func TestRunnerWithoutConversationsRefusesABinding(t *testing.T) {
-	sink := &sinkFake{acked: map[contract.DeliverySeq]bool{}, done: make(chan contract.TurnEnded, 1)}
-	runner := &Runner{Harness: &fakeharness.Harness{}, Sink: sink}
-	if err := runner.Handle(t.Context(), boundStart("t", "g1", "", contract.TurnInput{Delivery: 1})); err == nil {
-		t.Fatal("a bound turn ran in a harness that cannot bind")
+// failingBind is a harness whose conversation cannot open.
+type failingBind struct{ fakeharness.Harness }
+
+func (*failingBind) Generation() string { return "" }
+func (*failingBind) Bind(context.Context, contract.ConversationStart) error {
+	return errors.New("agy is not signed in on this host")
+}
+
+// A conversation that cannot open fails the turn as a setup failure, with the inputs unread, the harness's own text and the channel open;
+// a harness that cannot bind at all fails it the same way.
+func TestRunnerFailsATurnWhoseConversationCannotOpen(t *testing.T) {
+	for name, h := range map[string]harness.Harness{"bind fails": &failingBind{}, "cannot bind": &fakeharness.Harness{}} {
+		t.Run(name, func(t *testing.T) {
+			sink := &sinkFake{acked: map[contract.DeliverySeq]bool{}, done: make(chan contract.TurnEnded, 1)}
+			runner := &Runner{Harness: h, Sink: sink}
+			if err := runner.Handle(t.Context(), boundStart("t", "g1", "", contract.TurnInput{Delivery: 1, Text: "hello"})); err != nil {
+				t.Fatalf("the channel would end: %v", err)
+			}
+			ended := <-sink.done
+			if ended.Turn != "t" || ended.Outcome != contract.TurnFailed || ended.Cause != contract.CauseSetupFailed || ended.Error == "" || len(sink.acked) != 0 {
+				t.Fatalf("ended %+v, acked %v", ended, sink.acked)
+			}
+			if name == "bind fails" && ended.Error != "agy is not signed in on this host" {
+				t.Fatalf("the refusal was reworded: %q", ended.Error)
+			}
+			runner.mu.Lock()
+			active := runner.active
+			runner.mu.Unlock()
+			if active != "" {
+				t.Fatalf("turn %q still active", active)
+			}
+		})
 	}
 }
 
@@ -402,7 +431,12 @@ func TestHandoffAskIsBoundedAndANewConversationStopsIt(t *testing.T) {
 	if err := runner.Handle(t.Context(), boundStart("t", "g2", "RECOVERY", contract.TurnInput{Delivery: 1, Text: "go on"})); err != nil {
 		t.Fatal(err)
 	}
-	<-sink.answered
+	// The new conversation stops the summary at once, well inside its own limit.
+	select {
+	case <-sink.answered:
+	case <-time.After(contract.HandoffTimeout / 3):
+		t.Fatal("the new conversation did not stop the summary")
+	}
 	<-sink.done
 	runner.turns.Wait()
 	if sink.handoffs[1].Summary != "" || pi.conversations != 1 || !strings.HasPrefix(pi.texts[0], "RECOVERY") {
