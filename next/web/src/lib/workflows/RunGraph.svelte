@@ -235,6 +235,8 @@
 
   // The dot grid keeps at least 16 px between dots: zoomed out, it skips to every second, fourth… dot.
   let grid = $derived(24 * view.scale * 2 ** Math.max(0, Math.ceil(Math.log2(16 / (24 * view.scale)))));
+  // A viewport plus one tile covers any pan: keep the grid origin in [-grid, 0] even when the graph crosses zero.
+  const gridOffset = (offset: number) => offset - Math.ceil(offset / grid) * grid;
   let root: HTMLElement | undefined = $state();
   onMount(() => { root?.focus({ focusVisible: false } as FocusOptions); });
   const edgePath = (e: { x1: number; y1: number; x2: number; y2: number }) => { const d = Math.max(24, (e.x2 - e.x1) / 2); return `M${e.x1} ${e.y1}C${e.x1 + d} ${e.y1} ${e.x2 - d} ${e.y2} ${e.x2} ${e.y2}`; };
@@ -292,11 +294,13 @@
   {/if}
 
   <div class="stage">
+    <div class="surface">
+      <div class="grid" style:inset="0 {-grid}px {-grid}px 0" style:background-size="{grid}px {grid}px" style:translate="{gridOffset(view.x)}px {gridOffset(view.y)}px"></div>
+    </div>
     <!-- svelte-ignore a11y_no_static_element_interactions (dragging pans; the keys are on the dialog) -->
     <div class="viewport" class:dragging bind:this={viewport} bind:clientWidth={width} bind:clientHeight={height} {@attach wheel}
-      onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={up} onclickcapture={swallow}
-      style:background-position="{view.x}px {view.y}px" style:background-size="{grid}px {grid}px">
-      <div class="layer" class:far style:transform="translate({view.x}px, {view.y}px) scale({view.scale})">
+      onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={up} onclickcapture={swallow}>
+      <div class="layer" class:far style:translate="{view.x}px {view.y}px" style:transform="scale({view.scale})">
         <svg class="edges" style:left="{layout.bounds.x}px" style:top="{layout.bounds.y}px" width={layout.bounds.width} height={layout.bounds.height}
           viewBox="{layout.bounds.x} {layout.bounds.y} {layout.bounds.width} {layout.bounds.height}" aria-hidden="true">
           {#each layout.edges as edge (edge.from + ">" + edge.to)}
@@ -387,10 +391,14 @@
   .problem { margin: 0; color: var(--danger); font-size: 12.5px; }
   .stage { position: relative; flex: 1; min-height: 0; }
   /* The sunk surface with a dot grid that pans and zooms with the graph, so a move reads even where no card is. */
-  .viewport { position: absolute; inset: 0; overflow: hidden; cursor: grab; touch-action: none; user-select: none; background-color: var(--sidebar);
+  .viewport { position: absolute; inset: 0; overflow: hidden; cursor: grab; touch-action: none; user-select: none; }
+  /* Outside the viewport so tabbing to an offscreen card cannot scroll the background away. */
+  .surface { position: absolute; inset: 0; overflow: clip; pointer-events: none; }
+  .grid { position: absolute; will-change: translate; background-color: var(--sidebar);
     background-image: radial-gradient(circle, color-mix(in oklab, var(--text) 9%, transparent) 1px, transparent 1.2px); }
   .viewport.dragging { cursor: grabbing; }
-  .layer { position: absolute; top: 0; left: 0; transform-origin: 0 0; will-change: transform; }
+  /* Hint only the translation: with will-change: transform Chromium repaints every card on every tick of the live edges. */
+  .layer { position: absolute; top: 0; left: 0; transform-origin: 0 0; will-change: translate; }
   .edges { position: absolute; overflow: visible; pointer-events: none; }
   /* Zoomed far out, a card is a block in its state's tone, so the run's shape and its failures still read. */
   .layer.far :global(.node > *) { visibility: hidden; }
