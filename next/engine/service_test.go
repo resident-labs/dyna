@@ -271,7 +271,9 @@ func TestFailedTurnReturnsInputsWithoutWaking(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			turn, inputs, _, err := s.store.Dispatch(ctx, session, "retry", event, false)
+			d, err := s.store.DispatchConversation(ctx, session, "retry", event, false, false, store.ConversationPlan{})
+			turn := d.Turn
+			inputs := d.Inputs
 			if err != nil || turn != "" || len(inputs) != 0 {
 				t.Fatalf("started without wake: turn=%q inputs=%+v err=%v", turn, inputs, err)
 			}
@@ -297,7 +299,9 @@ func TestFailedTurnReturnsInputsWithoutWaking(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			turn, inputs, _, err = s.store.Dispatch(ctx, session, "retry", event, false)
+			d, err = s.store.DispatchConversation(ctx, session, "retry", event, false, false, store.ConversationPlan{})
+			turn = d.Turn
+			inputs = d.Inputs
 			if err != nil || turn != "retry" || len(inputs) != 2 || inputs[0].Seq != first.Delivery || int64(inputs[1].Seq) != post.Seq {
 				t.Fatalf("retry: turn=%q inputs=%+v err=%v", turn, inputs, err)
 			}
@@ -399,7 +403,9 @@ func TestSteerNoRequestReadStartsTheNextTurn(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			turn, inputs, _, err := s.store.Dispatch(ctx, session, "next", event, false)
+			d, err := s.store.DispatchConversation(ctx, session, "next", event, false, false, store.ConversationPlan{})
+			turn := d.Turn
+			inputs := d.Inputs
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -426,8 +432,8 @@ func TestSteerNoRequestReadStartsTheNextTurn(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if turn, inputs, _, err := s.store.Dispatch(ctx, session, "again", event, false); err != nil || turn != "" {
-				t.Fatalf("a third turn: %q %+v %v", turn, inputs, err)
+			if d, err := s.store.DispatchConversation(ctx, session, "again", event, false, false, store.ConversationPlan{}); err != nil || d.Turn != "" {
+				t.Fatalf("a third turn: %q %+v %v", d.Turn, d.Inputs, err)
 			}
 		})
 	}

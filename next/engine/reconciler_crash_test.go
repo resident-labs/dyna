@@ -93,7 +93,9 @@ func TestRepeatedExitedBoxesFailAndCompletedTurnResets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	turn, inputs, _, err := s.store.Dispatch(ctx, sid, "successful", started, false)
+	d, err := s.store.DispatchConversation(ctx, sid, "successful", started, false, false, store.ConversationPlan{})
+	turn := d.Turn
+	inputs := d.Inputs
 	if err != nil || turn == "" || len(inputs) == 0 {
 		t.Fatalf("dispatch %q %+v %v", turn, inputs, err)
 	}

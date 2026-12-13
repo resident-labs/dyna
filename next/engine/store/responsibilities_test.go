@@ -83,6 +83,13 @@ func TestEachKindAppearsAndClears(t *testing.T) {
 func TestShellJobsAreNamedAndLeaveWhenTheyEnd(t *testing.T) {
 	ctx := context.Background()
 	s := responsibilityStore(t)
+	hello := func(workspace string) {
+		t.Helper()
+		if err := s.NoteBoxHello(ctx, "b", contract.BoxHelloRequest{Workspace: workspace}, contract.HarnessPig); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hello("first")
 	turnEnded(t, s, "s", "job_a", "job_b")
 	if _, err := s.writer.Exec("UPDATE sessions SET shell_jobs=2 WHERE id='s'"); err != nil {
 		t.Fatal(err)
@@ -98,10 +105,12 @@ func TestShellJobsAreNamedAndLeaveWhenTheyEnd(t *testing.T) {
 	if err != nil || len(held) != 1 || held[0].ID != "job_b" {
 		t.Fatalf("held %+v: %v", held, err)
 	}
-	// A new box agent has no jobs, whatever the last turn named.
-	if err := s.ForgetShellJobs(ctx, "s"); err != nil {
-		t.Fatal(err)
+	hello("first")
+	if held, err = s.Responsibilities(ctx, "s"); err != nil || len(held) != 1 || held[0].ID != "job_b" {
+		t.Fatalf("duplicate hello lost jobs: %+v %v", held, err)
 	}
+	// A new box agent has no jobs, whatever the last turn named.
+	hello("second")
 	if held, err = s.Responsibilities(ctx, "s"); err != nil || len(held) != 0 {
 		t.Fatalf("held %+v: %v", held, err)
 	}
