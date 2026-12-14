@@ -13,6 +13,7 @@ import (
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/harness/agy"
+	"github.com/resident-labs/dyna/harness/agy/handoff"
 )
 
 func conversation(t *testing.T, dir, name string, age time.Duration, question string) {
@@ -315,5 +316,32 @@ func TestRestartAfterEachEventPlansFromTheDiskRecord(t *testing.T) {
 	open, next, err := planOpen(rec, sessions, false)
 	if err != nil || !open.New || next.Status != handoffPending || !slices.Equal([]string{next.Gen}, []string{"7"}) {
 		t.Fatalf("open %+v next %+v: %v", open, next, err)
+	}
+}
+
+func TestFreshPiGLaunchNeverResumesRestoredAgyMirror(t *testing.T) {
+	dir := t.TempDir()
+	mirror := []byte(`{"type":"message","message":{"role":"user","content":"old agy prompt"}}` + "\n")
+	files := []contract.TranscriptFile{{Path: "agy-mirror.jsonl", Bytes: int64(len(mirror))}}
+	if err := restoreTranscripts(t.Context(), dir, files, func(context.Context, contract.TranscriptFetchRequest) (contract.TranscriptFetchResponse, error) {
+		return contract.TranscriptFetchResponse{Bytes: mirror}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "handoff-gen")
+	// A restart before the first prompt must make the same decision from disk.
+	for range 2 {
+		rec, err := adoptHandoff(hello("7"), path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		open, next, err := planOpen(rec, dir, false)
+		if err != nil || !open.New || open.Resume != "" || next.Status != handoffPending {
+			t.Fatalf("open %+v record %+v: %v", open, next, err)
+		}
+		h := &handoffStart{boxHarness: &fakePi{}, sessions: dir, path: path, rec: next}
+		if err := h.attach(t.Context()); err != nil || h.history != handoff.Recovery {
+			t.Fatalf("recovery %q: %v", h.history, err)
+		}
 	}
 }

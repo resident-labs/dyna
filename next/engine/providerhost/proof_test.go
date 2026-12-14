@@ -107,6 +107,8 @@ func TestUnprovenLaunchHasNoAgyProof(t *testing.T) {
 			}
 			if err := s.Start(t.Context(), a); err == nil {
 				t.Fatal("unproved launch succeeded")
+			} else if broken == "missing-capture" && err != ErrRuntimeLost {
+				t.Fatal("provider startup disclosed smoke diagnostics")
 			}
 			if _, _, err := s.AgyProof(a); err == nil {
 				t.Fatal("unproved launch was eligible")

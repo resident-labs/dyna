@@ -56,6 +56,9 @@ func (a *AccountActions) AccountsActivate(ctx context.Context, caller contract.P
 	if problem != nil || !req.Confirm {
 		return out, problem
 	}
+	if problem := a.packagesRefusal(ctx, out); problem != nil {
+		return out, problem
+	}
 	if a.runtimes == nil {
 		return out, &contract.Error{Code: contract.ErrUnavailable, Message: "provider runtimes are not available on this engine; nothing was changed"}
 	}
@@ -85,14 +88,18 @@ func (a *AccountActions) activateAgy(ctx context.Context, req contract.AccountsA
 	if problem != nil {
 		return out, problem
 	}
-	// A cutover that could not be verified is refused before it begins, in the preview too: beginning it is for good.
+	// A cutover that could not begin is refused before anything changes, in the preview too: beginning it is for good.
 	if err := a.service.store.AgyCutoverPossible(ctx); errors.Is(err, store.ErrAgyCutoverImpossible) {
 		return out, &contract.Error{Code: contract.ErrConflict, Message: err.Error() + "; nothing was changed"}
 	} else if err != nil {
 		return out, failure(err)
 	}
 	if !req.Confirm {
-		return out, nil
+		return out, a.agyCutoverPreview(ctx, &out)
+	}
+	// Before the cutover, which holds Antigravity once it begins.
+	if problem := a.packagesRefusal(ctx, out); problem != nil {
+		return out, problem
 	}
 	if a.runtimes == nil {
 		return out, &contract.Error{Code: contract.ErrUnavailable, Message: "provider runtimes are not available on this engine; nothing was changed"}
@@ -126,6 +133,41 @@ func (a *AccountActions) activateAgy(ctx context.Context, req contract.AccountsA
 	return a.switchTo(ctx, out, target)
 }
 
+// agyCutoverPreview adds what beginning the cutover would reserve and leave unproven to the preview, from the same
+// read-only inspection the confirmed activation makes, or says why it would be refused. Nothing once it began.
+func (a *AccountActions) agyCutoverPreview(ctx context.Context, out *contract.AccountsActivateResponse) *contract.Error {
+	if _, begun, err := a.service.store.AgyCutover(ctx); err != nil {
+		return failure(err)
+	} else if begun {
+		return nil
+	}
+	if a.agyVerifier == nil {
+		return &contract.Error{Code: contract.ErrUnavailable, Message: "this engine cannot verify that legacy agy is retired"}
+	}
+	plan, err := a.service.store.PlanAgyCutover(ctx, func(ctx context.Context, snapshot store.HostRegistrationSnapshot) ([]store.AgyHostEvidence, error) {
+		return a.agyVerifier.Verify(ctx, "", snapshot, time.Minute)
+	})
+	if errors.Is(err, store.ErrAgyCutoverImpossible) {
+		return &contract.Error{Code: contract.ErrConflict, Message: err.Error()}
+	}
+	if err != nil {
+		return failure(err)
+	}
+	closed, partial, err := a.service.store.AgyUnproven(ctx)
+	if err != nil {
+		return failure(err)
+	}
+	preview := &contract.AgyCutoverPreview{Retained: []contract.RetainedWorkspace{}, Unproven: []contract.UnprovenHost{}, PreLedger: partial}
+	for _, r := range plan.Retained {
+		preview.Retained = append(preview.Retained, contract.RetainedWorkspace{Host: r.Host, Box: r.Namespace.Box, Room: r.Room, Session: r.Session})
+	}
+	for _, r := range closed {
+		preview.Unproven = append(preview.Unproven, contract.UnprovenHost{Host: r.Host, Registration: r.ID})
+	}
+	out.AgyCutover = preview
+	return nil
+}
+
 // switchTo begins the confirmed switch to target and carries it to its end or its hold. The caller holds switchMu.
 func (a *AccountActions) switchTo(ctx context.Context, out contract.AccountsActivateResponse, target contract.Account) (contract.AccountsActivateResponse, *contract.Error) {
 	provider := target.Provider
@@ -146,7 +188,11 @@ func (a *AccountActions) switchTo(ctx context.Context, out contract.AccountsActi
 			return out, &contract.Error{Code: contract.ErrUnavailable, Message: fmt.Sprintf("%v; the provider stays held and nothing was changed: run the switch again", err)}
 		}
 	}
-	before, attempt, err := a.beginSwitch(ctx, target)
+	_, governed := snapshot.Providers[provider]
+	before, attempt, err := a.beginSwitch(ctx, target, !governed && provider != contract.ProviderAgy)
+	if errors.Is(err, store.ErrLegacyWork) {
+		return out, &contract.Error{Code: contract.ErrConflict, Message: err.Error() + "; nothing was changed"}
+	}
 	if errors.Is(err, store.ErrRuntimeLive) || errors.Is(err, store.ErrSwitchUnderWay) {
 		return out, &contract.Error{Code: contract.ErrConflict, Message: fmt.Sprintf("%v: the provider changed meanwhile; run the switch again", err)}
 	}
@@ -215,7 +261,8 @@ func (a *AccountActions) activationPreview(ctx context.Context, target contract.
 			if err != nil {
 				continue
 			}
-			r, err := a.resolve(ctx, func(context.Context) (accountCatalog, error) { return catalog, nil }, after, session.Room, pin, choice.ID, a.service.profiles.Harness(profile), a.namedProvider)
+			harness := a.service.profiles.Harness(profile)
+			r, err := a.resolve(ctx, func(context.Context) (accountCatalog, error) { return catalog, nil }, after, session.Room, pin, choice.ID, harness, a.namedProvider)
 			if err != nil {
 				return out, failure(err)
 			}
@@ -234,6 +281,12 @@ func (a *AccountActions) activationPreview(ctx context.Context, target contract.
 			if i > 0 {
 				entry.Workflows = append(entry.Workflows, profile)
 			}
+			if entry.Hold == "" {
+				entry.Hold, err = a.packageHold(session.Room, session.Root, harness, i > 0)
+				if err != nil {
+					return out, failure(err)
+				}
+			}
 		}
 		if affected {
 			entry.Stranded = governed && legacy
@@ -244,20 +297,46 @@ func (a *AccountActions) activationPreview(ctx context.Context, target contract.
 	return out, nil
 }
 
+// packagesRefusal refuses a provider's first activation while a PiG session it would serve has Pi packages, before anything
+// is held: their extensions run only in the session's box, and the provider's conversations run elsewhere. The sessions
+// keep their boxes and nothing changes. Once a provider is governed, admission holds such a session's work instead, so an
+// account switch goes on.
+func (a *AccountActions) packagesRefusal(ctx context.Context, out contract.AccountsActivateResponse) *contract.Error {
+	snapshot, err := a.service.store.ProviderActivations(ctx)
+	if err != nil {
+		return failure(err)
+	}
+	if _, governed := snapshot.Providers[out.Provider]; governed {
+		return nil
+	}
+	var held []string
+	for _, session := range out.Sessions {
+		if session.Hold == contract.ProviderHoldPiPackages {
+			held = append(held, fmt.Sprintf("%s in %s", session.Name, session.Room))
+		}
+	}
+	if len(held) == 0 {
+		return nil
+	}
+	return &contract.Error{Code: contract.ErrConflict, Message: fmt.Sprintf("these sessions use Pi packages whose extensions cannot run on a provider: %s; use dyna package list to find them, then disable or remove them; nothing was changed", strings.Join(held, ", "))}
+}
+
 // AgyLegacyVerifier inspects, read-only, the hosts of a registration snapshot for any legacy agy program with access to a
 // sign-in: before the cutover begins when cutover is empty, else for that held cutover. It returns one entry per open
-// registration; an error says the inspection itself could not be made. A host it cannot inspect is an unverified entry.
+// registration in snapshot order. Each host has hostLimit including the driver gate; an error invalidates the batch.
 type AgyLegacyVerifier interface {
-	Verify(ctx context.Context, cutover string, snapshot store.HostRegistrationSnapshot) ([]store.AgyHostEvidence, error)
+	Verify(ctx context.Context, cutover string, snapshot store.HostRegistrationSnapshot, hostLimit time.Duration) ([]store.AgyHostEvidence, error)
 }
 
 // SetAgyVerifier lets the owner activate Antigravity accounts.
 func (a *AccountActions) SetAgyVerifier(v AgyLegacyVerifier) { a.agyVerifier = v }
 
 // agyCutover carries the one-time move of Antigravity out of boxes to its verified end, or says what it waits for. Nothing
-// begins unless the store can account for every host the installation ever had, no legacy agy box runs, and a read-only
-// inspection of every registered host finds no legacy agy program with access to a sign-in; otherwise it refuses with
-// nothing changed. It changes no saved data: every account, sign-in and copy stays where it is.
+// begins unless no legacy agy box runs and a read-only inspection of every registered host finds no legacy agy program
+// with access to a sign-in, and every workspace left with legacy agy state can be reserved; otherwise it refuses with
+// nothing changed. Hosts outside Dyna's reach, which it had before its ledger began or whose registration ended, are
+// recorded unproven. It changes no saved data: every account, sign-in and copy stays where it is, and each workspace with
+// legacy agy state is kept, untouched, for good.
 //
 //  1. The cutover begins, durably and for good: from here no legacy agy box takes a turn or a compaction or opens an agy
 //     exit, none mounts the host's agy program or sign-in, and `dyna agy use`, `agy import --active` and host seeding are
@@ -285,9 +364,12 @@ func (a *AccountActions) agyCutover(ctx context.Context) *contract.Error {
 		} else if n > 0 {
 			return &contract.Error{Code: contract.ErrConflict, Message: fmt.Sprintf("%d legacy agy boxes still run; stop them first; nothing was changed", n)}
 		}
-		cutover, err = a.service.store.BeginAgyCutover(ctx, func(ctx context.Context, snapshot store.HostRegistrationSnapshot) ([]store.AgyHostEvidence, error) {
-			return a.agyVerifier.Verify(ctx, "", snapshot)
-		}, a.service.now())
+		plan, err := a.service.store.PlanAgyCutover(ctx, func(ctx context.Context, snapshot store.HostRegistrationSnapshot) ([]store.AgyHostEvidence, error) {
+			return a.agyVerifier.Verify(ctx, "", snapshot, time.Minute)
+		})
+		if err == nil {
+			cutover, err = a.service.store.BeginAgyCutover(ctx, plan, a.service.now())
+		}
 		if errors.Is(err, store.ErrAgyCutoverImpossible) {
 			return &contract.Error{Code: contract.ErrConflict, Message: err.Error() + "; nothing was changed"}
 		}
@@ -307,7 +389,7 @@ func (a *AccountActions) agyCutover(ctx context.Context) *contract.Error {
 	if err != nil {
 		return failure(err)
 	}
-	evidence, err := a.agyVerifier.Verify(ctx, cutover.ID, snapshot)
+	evidence, err := a.agyVerifier.Verify(ctx, cutover.ID, snapshot, time.Minute)
 	if err != nil {
 		return &contract.Error{Code: contract.ErrUnavailable, Message: fmt.Sprintf("verifying that legacy agy is retired failed: %v; Antigravity stays held and nothing was activated", err)}
 	}
@@ -323,7 +405,20 @@ func (a *AccountActions) agyCutover(ctx context.Context) *contract.Error {
 
 // beginSwitch is the last check and the hold, under the lock Remove takes: the account is still there, and from the hold on
 // Remove refuses it.
-func (a *AccountActions) beginSwitch(ctx context.Context, target contract.Account) (store.ProviderActivation, private.Activation, error) {
+func (a *AccountActions) beginSwitch(ctx context.Context, target contract.Account, firstPiG bool) (store.ProviderActivation, private.Activation, error) {
+	var routes store.LegacyRoutes
+	if firstPiG {
+		catalog, err := a.catalog(ctx)
+		if err != nil {
+			return store.ProviderActivation{}, private.Activation{}, err
+		}
+		routes.Models = make(map[string]bool, len(catalog.serving))
+		for id, providers := range catalog.serving {
+			// A legacy grant may include any provider listing the model, even
+			// when its profile names a provider for future governed requests.
+			routes.Models[id] = slices.Contains(providers, target.Provider)
+		}
+	}
 	a.removeMu.Lock()
 	defer a.removeMu.Unlock()
 	var err error
@@ -338,7 +433,26 @@ func (a *AccountActions) beginSwitch(ctx context.Context, target contract.Accoun
 	if err != nil {
 		return store.ProviderActivation{}, private.Activation{}, err
 	}
-	return a.service.store.BeginProviderSwitch(ctx, target.Provider, target.ID, a.service.now())
+	if firstPiG {
+		view, _, release := a.service.readProfiles()
+		defer release()
+		routes.ProfileAffected = func(name contract.ProfileName) bool {
+			p, err := view(name)
+			if err != nil {
+				return true
+			}
+			affected, known := routes.Models[p.Model.ID]
+			return p.Harness != contract.HarnessAgy && (!known || affected)
+		}
+		// Cover the commit: a request either blocks this first switch or
+		// registers afterwards and rechecks the changed activation revision.
+		a.flights.mu.Lock()
+		defer a.flights.mu.Unlock()
+		if len(a.flights.running[target.Provider]) != 0 {
+			return store.ProviderActivation{}, private.Activation{}, store.ErrLegacyWork
+		}
+	}
+	return a.service.store.BeginProviderSwitch(ctx, routes, target.Provider, target.ID, a.service.now())
 }
 
 // runSwitch carries a begun switch through steps 2 to 6. It returns the provider's row as the switch left it. Engine shutdown
@@ -377,7 +491,9 @@ func (a *AccountActions) runSwitch(ctx context.Context, before store.ProviderAct
 			wait = 5 * time.Minute
 		}
 		deadline := time.Now().Add(wait)
-		for {
+		// First PiG activation already proved quiescence at Begin. A new,
+		// unrelated agent is not part of its drain.
+		for before.Provider != "" || provider == contract.ProviderAgy {
 			running, err := a.service.store.ProviderWork(ctx, sessions)
 			if err != nil {
 				return hold(fmt.Sprintf("counting the work running on the old account failed: %v", err))

@@ -196,7 +196,9 @@ func TestOneHostSurveyConvergesAfterUnconfirmedActivationAndRepeatedSHAABA(t *te
 			}
 			t.Cleanup(func() { _ = state.Close() })
 			ticks := make(chan time.Time, 1)
-			b := &Boxes{Store: restoreStore{hosts: engineHosts("host")}, Layout: layout, Version: "test", Context: ctx, Pressure: engine.New(state, nil, nil, time.Now), heartbeatTicks: ticks}
+			hosts := engineHosts("host")
+			hosts[0].SSH = "user@host"
+			b := &Boxes{Store: restoreStore{hosts: hosts}, Layout: layout, Version: "test", Context: ctx, Pressure: engine.New(state, nil, nil, time.Now), heartbeatTicks: ticks}
 			b.binOnce.Do(func() { b.binSum = newSum })
 			b.mu.Lock()
 			b.cache("host", newest)

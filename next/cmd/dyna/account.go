@@ -100,6 +100,17 @@ func accountCommand(get func() client) *cobra.Command {
 		for _, model := range r.Ambiguous {
 			fmt.Fprintf(cmd.OutOrStdout(), "model %s is served by another provider too; profiles must name its accountProvider, or its sessions are held\n", model)
 		}
+		if c := r.AgyCutover; c != nil {
+			for _, w := range c.Retained {
+				fmt.Fprintf(cmd.OutOrStdout(), "workspace %s on host %s (room %s) holds legacy agy state: the cutover keeps it, untouched, and its host, for good\n", w.Box, w.Host, w.Room)
+			}
+			for _, h := range c.Unproven {
+				fmt.Fprintf(cmd.OutOrStdout(), "host %s (registration %d) ended: outside reach, recorded unproven\n", h.Host, h.Registration)
+			}
+			if c.PreLedger {
+				fmt.Fprintln(cmd.OutOrStdout(), "hosts from before this installation's host ledger began: outside reach, recorded unproven")
+			}
+		}
 		if r.Activation != nil {
 			fmt.Fprintf(cmd.OutOrStdout(), "%s: %s %s %s\n", r.Provider, r.Activation.State, r.Activation.Account, r.Activation.Detail)
 		}

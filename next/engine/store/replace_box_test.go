@@ -11,7 +11,7 @@ import (
 	"github.com/resident-labs/dyna/contract"
 )
 
-const replacementHosts = `INSERT INTO hosts(name,ssh,state,cpus,mem_bytes,disk_bytes,checked_at) VALUES('old','','ready',8,8589934592,107374182400,0),('prior','','ready',8,8589934592,107374182400,0),('new','','ready',8,8589934592,107374182400,0);
+const replacementHosts = `INSERT INTO hosts(name,ssh,state,cpus,mem_bytes,disk_bytes,checked_at) VALUES('old','','ready',8,8589934592,107374182400,0),('prior','','ready',8,8589934592,107374182400,0),('new','user@new','ready',8,8589934592,107374182400,0);
  UPDATE boxes SET host='old',image='old-image',slice='old-slice',harness='pig',failures=2,gpu_gib=2,gpu_index=3;
  INSERT INTO room_leftovers(host,room,box,slice) VALUES('prior','r','b','prior-slice'),('old','r','b','old-slice');
  INSERT INTO box_workspaces(box,generation,conversations) VALUES('b','old-workspace',0);`
@@ -119,6 +119,8 @@ func TestReplacementCASRefusesChangesDuringHostStop(t *testing.T) {
 		"handoff":             `UPDATE sessions SET handoff=1`,
 		"worker":              `INSERT INTO runtime_workers VALUES('s','','fresh','fake','a',1)`,
 		"prior route":         `UPDATE hosts SET ssh='another' WHERE name='prior'`,
+		"target route":        `UPDATE hosts SET ssh='new' WHERE name='new'`,
+		"target retention":    `INSERT INTO retained_boxes(host,registration,box,room,session,slice,replacement,retired_at) SELECT host,id,'other','r','other','','another',1 FROM host_registrations WHERE host='new'`,
 		"target registration": `UPDATE hosts SET ssh='one' WHERE name='new'; UPDATE hosts SET ssh='two' WHERE name='new'`,
 		"new debt":            `INSERT INTO room_leftovers(host,room,box,slice) VALUES('new','r','b','')`,
 		"profile":             `UPDATE sessions SET profile='another'`,
@@ -139,7 +141,7 @@ func TestReplacementCASRefusesChangesDuringHostStop(t *testing.T) {
 				t.Fatalf("committed after %s: %v", name, err)
 			}
 			var untouched bool
-			if err := r.s.Read().QueryRow(`SELECT EXISTS(SELECT 1 FROM boxes WHERE id='b' AND session='s') AND NOT EXISTS(SELECT 1 FROM retained_boxes) AND NOT EXISTS(SELECT 1 FROM events)`).Scan(&untouched); err != nil || !untouched {
+			if err := r.s.Read().QueryRow(`SELECT EXISTS(SELECT 1 FROM boxes WHERE id='b' AND session='s') AND NOT EXISTS(SELECT 1 FROM retained_boxes WHERE box='b') AND NOT EXISTS(SELECT 1 FROM events)`).Scan(&untouched); err != nil || !untouched {
 				t.Fatalf("changed binding: %v %v", untouched, err)
 			}
 		})
@@ -196,5 +198,39 @@ func TestReplacementSettlesOnlyExplicitlyStoppedLegacyAttemptWithoutReplay(t *te
 	turn, inputs, _, err := r.s.Dispatch(context.Background(), "s", "next", contract.Event{ID: "start-next", Room: "r", Time: r.now, From: contract.Principal{Kind: contract.PrincipalEngine}, Body: contract.TurnStarted{}}, false)
 	if err != nil || turn != "next" || len(inputs) != 3 || !inputs[0].Uncertain || !inputs[0].Consumed || inputs[1].Consumed || inputs[2].Consumed {
 		t.Fatalf("replayed side effects or lost owner input: %s %+v %v", turn, inputs, err)
+	}
+}
+
+func TestReplacementRechecksStoppedAgyLaunch(t *testing.T) {
+	for name, change := range map[string]string{
+		"new marker":       `UPDATE sessions SET handoff=8`,
+		"cleared marker":   `UPDATE sessions SET handoff=0`,
+		"new launch":       `UPDATE boxes SET launch_gen=3`,
+		"already launched": `UPDATE boxes SET launch_gen=7`,
+		"other harness":    `UPDATE boxes SET harness='pig'`,
+		"compute":          `UPDATE box_workspaces SET conversations=1`,
+		"summary":          `INSERT INTO session_handoffs(session,generation,request,target,expires) VALUES('s','gen','ask','{}',0)`,
+		"worker":           `INSERT INTO runtime_workers VALUES('s','','gen','fake','a',1)`,
+		"stopped turn":     `INSERT INTO turns(id,session,started_at,outcome,model,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,stop_requested_at,harness) VALUES('t','s',1,'','m',0,0,0,0,2,'agy')`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newHandoffRig(t)
+			if _, err := r.s.writer.Exec(replacementHosts + `UPDATE boxes SET state='stopped',harness='agy',launch_gen=2; UPDATE sessions SET handoff=7`); err != nil {
+				t.Fatal(err)
+			}
+			plan, ok, err := r.s.PlanBoxReplacement(r.ctx, restartSnapshot(t, r.s, "s"), "new")
+			if !ok || err != nil {
+				t.Fatalf("plan: %v %v", ok, err)
+			}
+			if _, err := r.s.writer.Exec(change); err != nil {
+				t.Fatal(err)
+			}
+			if ok, err := replaceFixture(t, r.s, plan, "fresh"); ok {
+				t.Fatalf("replaced after %s: %v", name, err)
+			}
+			if _, err := r.s.Box(r.ctx, "b"); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

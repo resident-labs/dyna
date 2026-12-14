@@ -19,6 +19,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/box/skills"
 	"github.com/resident-labs/dyna/contract"
 )
@@ -80,15 +81,10 @@ func (b *addonBox) settings(t *testing.T) (trust string, packages []string) {
 	}
 	var parsed struct {
 		DefaultProjectTrust string   `json:"defaultProjectTrust"`
-		SteeringMode        string   `json:"steeringMode"`
 		Packages            []string `json:"packages"`
 	}
 	if err := json.Unmarshal(data, &parsed); err != nil {
 		t.Fatal(err)
-	}
-	// Messages that arrive during one tool call reach the model together.
-	if parsed.SteeringMode != "all" {
-		t.Fatalf("steering mode %q", parsed.SteeringMode)
 	}
 	return parsed.DefaultProjectTrust, parsed.Packages
 }
@@ -230,10 +226,11 @@ func TestAHostSkillSaysWhereItsCommandsRun(t *testing.T) {
 }
 
 func TestOnlyARootBoxReadsTheRootOnlyBundles(t *testing.T) {
-	if got := roomAddons(false).Bundles; len(got) != 2 || strings.Contains(strings.Join(got, " "), "root-addons") {
+	layout := box.WorkspaceLayout{Home: "/box", RunDir: "/run/dyna"}
+	if got := roomAddons(false, layout).Bundles; len(got) != 2 || strings.Contains(strings.Join(got, " "), "root-addons") {
 		t.Fatalf("%v", got)
 	}
-	if got := roomAddons(true).Bundles; len(got) != 4 || !strings.Contains(strings.Join(got, " "), "/run/dyna/root-addons/room/") {
+	if got := roomAddons(true, layout).Bundles; len(got) != 4 || !strings.Contains(strings.Join(got, " "), "/run/dyna/root-addons/room/") {
 		t.Fatalf("%v", got)
 	}
 }

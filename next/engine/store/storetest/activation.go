@@ -28,7 +28,7 @@ func Activate(t testing.TB, st *store.Store, provider contract.AccountProvider, 
 			t.Fatal(err)
 		}
 	}
-	before, attempt, err := st.BeginProviderSwitch(ctx, provider, account, now)
+	before, attempt, err := st.BeginProviderSwitch(ctx, store.LegacyRoutes{}, provider, account, now)
 	if err != nil {
 		t.Fatal(err)
 	}

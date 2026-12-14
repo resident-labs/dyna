@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/resident-labs/dyna/box/dynamcp"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/contract/private"
 )
@@ -34,6 +35,9 @@ type Conversations interface {
 	// RuntimeDeliveryDone marks an input read by the turn that took it, and by no later turn it was given to again, checking
 	// the conversation and the pin {turn, delivery} as CheckConversation does in the write that marks it.
 	RuntimeDeliveryDone(context.Context, Conversation, contract.TurnID, contract.DeliveryDoneRequest) (contract.DeliveryDoneResponse, *contract.Error)
+	// RuntimeTool pins and claims one engine-side invocation. It never retries
+	// an operation whose result was lost, including across engine restarts.
+	RuntimeTool(context.Context, Conversation, contract.ToolRequest, func() ([]byte, *contract.Error)) ([]byte, *contract.Error)
 	// Compute hands one call of the conversation's turn to its box and returns the box's answer: or, for a room MCP server's
 	// bootstrap alone, a call of no turn. The engine adds the conversation's workspace and rights; the call names only its turn
 	// and what to do.
@@ -203,11 +207,25 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 				writeError(w, problem)
 				return
 			}
-			// For an agent, Compute reads its pin and workspace grant in one snapshot.
-			if c.Agent == "" && !check(w, r, Pin{Turn: call.Turn}) {
-				return
+			var result contract.ComputeAnswerRequest
+			var problem *contract.Error
+			switch {
+			case call.Tool != nil && strings.HasPrefix(call.Tool.Tool, "mcp__dyna__"):
+				if c.Agent != "" {
+					problem = forbidden()
+				} else {
+					tool := a.dynaTool(r.Context(), c, call)
+					result.Tool = &tool
+				}
+			case c.Agent != "" && call.Tool != nil && call.Tool.Tool == "post":
+				result, problem = a.agentPost(r.Context(), c, call)
+			default:
+				// For an agent, Compute reads its pin and workspace grant in one snapshot.
+				if c.Agent == "" && !check(w, r, Pin{Turn: call.Turn}) {
+					return
+				}
+				result, problem = a.conversations.Compute(r.Context(), c, call)
 			}
-			result, problem := a.conversations.Compute(r.Context(), c, call)
 			if problem != nil {
 				writeError(w, problem)
 				return
@@ -333,6 +351,52 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 		writeError(w, &contract.Error{Code: contract.ErrNotFound, Message: "route not found"})
 	})
 	return mux
+}
+
+// dynaTool runs a runtime's call of a Dyna tool, checked to its live turn, in the engine through the session's own methods.
+// Only a call that reads the session's files or drives its desktop goes to compute, as the runtime sent it.
+func (a *API) dynaTool(ctx context.Context, c Conversation, call contract.ComputeCall) contract.ToolResult {
+	forward := a.sessionForward(c)
+	direct := func(ctx context.Context, method contract.Method, body []byte) ([]byte, *contract.Error) {
+		return a.conversations.RuntimeTool(ctx, c, *call.Tool, func() ([]byte, *contract.Error) { return forward(ctx, method, body) })
+	}
+	return dynamcp.RunInEngine(ctx, *call.Tool, c.Room, direct, func(ctx context.Context) contract.ToolResult {
+		if problem := a.conversations.CheckConversation(ctx, c, Pin{Turn: call.Turn}); problem != nil {
+			return contract.ToolResult{Error: problem.Message}
+		}
+		answer, problem := a.conversations.Compute(ctx, c, call)
+		if problem != nil {
+			return contract.ToolResult{Error: problem.Message}
+		}
+		if answer.Tool == nil {
+			return contract.ToolResult{Error: "compute answered the call without its result"}
+		}
+		return *answer.Tool
+	})
+}
+
+// An agent may post only to its own workflow parent. The attempt, not
+// the tool arguments, names the sender. Only compute can resolve local paths.
+func (a *API) agentPost(ctx context.Context, c Conversation, call contract.ComputeCall) (contract.ComputeAnswerRequest, *contract.Error) {
+	var answer contract.ComputeAnswerRequest
+	input, problem := decodeBody[struct {
+		Text  string   `json:"text"`
+		Paths []string `json:"paths"`
+	}](bytes.NewReader(call.Tool.Args))
+	if problem != nil {
+		return answer, problem
+	}
+	if len(input.Paths) != 0 {
+		return a.conversations.Compute(ctx, c, call)
+	}
+	_, problem = a.conversations.RuntimeTool(ctx, c, *call.Tool, func() ([]byte, *contract.Error) {
+		_, p := a.service.AgentPost(ctx, contract.Principal{Kind: contract.PrincipalSession, Session: c.Session}, contract.AgentPostRequest{ID: contract.AgentID(call.Turn), Text: input.Text})
+		return nil, p
+	})
+	if problem == nil {
+		answer.Tool = &contract.ToolResult{Content: []contract.ToolContent{{Type: "text", Text: "Posted."}}}
+	}
+	return answer, problem
 }
 
 // conversationCall serves one method on a conversation's stream. The body is decoded strictly and its pin checked against the

@@ -174,16 +174,9 @@ func Open(ctx context.Context, c Config) (*Harness, error) {
 		models.Close()
 		return nil, err
 	}
-	if c.ShellPrefix != "" {
-		var override coding.Settings
-		data, _ := json.Marshal(map[string]string{"shellCommandPrefix": c.ShellPrefix})
-		if err := json.Unmarshal(data, &override); err != nil {
-			services.Close()
-			models.Close()
-			return nil, err
-		}
-		services.SettingsManager().ApplyOverrides(override)
-	}
+	// Pi reads its steer queue after each tool batch, and "all" takes every steer queued since as one batch, where its default
+	// takes one per model request. Every session takes them together, whatever its settings file holds or lacks.
+	services.SettingsManager().ApplyOverrides(coding.Settings{SteeringMode: "all", CommandPrefix: c.ShellPrefix})
 	if c.Notice != nil {
 		for _, failed := range services.ResourceLoader().GetExtensions().Errors {
 			c.Notice(fmt.Sprintf("extension %s failed to load: %s", failed.Path, failed.Error))

@@ -29,8 +29,11 @@ func TestSessionGateKeepsLocalConversationUntilActivation(t *testing.T) {
 	}
 }
 
-func activateTestModel(t *testing.T, s *Service) private.Activation {
+func activateTestModel(t *testing.T, s *Service, models ...string) private.Activation {
 	t.Helper()
+	if len(models) == 0 {
+		models = []string{"m"}
+	}
 	ctx := t.Context()
 	actions := s.providerGate
 	if err := s.store.SaveProxyAuth(ctx, store.ProxyAuth{ID: "p", Provider: "codex", Record: []byte("{}")}, true); err != nil {
@@ -40,7 +43,7 @@ func activateTestModel(t *testing.T, s *Service) private.Activation {
 		t.Fatal(err)
 	}
 	actions.credentials = func(context.Context) ([]model.Credential, error) {
-		return []model.Credential{{ID: "p", State: model.CredentialConnected, Models: []string{"m"}}}, nil
+		return []model.Credential{{ID: "p", State: model.CredentialConnected, Models: models}}, nil
 	}
 	return storetest.Activate(t, s.store, contract.ProviderOpenAI, "a")
 }
@@ -201,7 +204,7 @@ func TestSessionGatePinsReplayAndLeavesNewWorkPending(t *testing.T) {
 	if err != nil || first.Turn != "one" || first.Conversation.Activation != original.Activation || len(first.Inputs) != 1 {
 		t.Fatalf("first: %+v %v", first, err)
 	}
-	_, attempt, err := r.st.BeginProviderSwitch(ctx, contract.ProviderAnthropic, "b", time.Now())
+	_, attempt, err := r.st.BeginProviderSwitch(ctx, store.LegacyRoutes{}, contract.ProviderAnthropic, "b", time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -357,7 +360,7 @@ func TestSessionListExplainsProviderHoldsWithoutRefreshing(t *testing.T) {
 	if err := r.st.SetSessionAccountPin(ctx, "s1", ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := r.st.BeginProviderSwitch(ctx, contract.ProviderAnthropic, "b", time.Now()); err != nil {
+	if _, _, err := r.st.BeginProviderSwitch(ctx, store.LegacyRoutes{}, contract.ProviderAnthropic, "b", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	seq := list("s1", "account switch")

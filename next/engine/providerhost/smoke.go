@@ -8,17 +8,64 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/resident-labs/dyna/box"
+	"github.com/resident-labs/dyna/box/provider"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/contract/private"
 )
 
+type smokeMode uint8
+
+const (
+	noSmoke smokeMode = iota
+	workerSmoke
+	proofSmoke
+)
+
+// Only the synthetic proof run may report where an identity check failed.
+// Keep the loss classification without advising a real activation change.
+type smokeLoss string
+
+func (e smokeLoss) Error() string { return "provider proof: " + string(e) }
+func (e smokeLoss) Unwrap() error { return ErrRuntimeLost }
+
+func (mode smokeMode) loss(stage string) error {
+	if mode == proofSmoke {
+		return smokeLoss(stage)
+	}
+	return ErrRuntimeLost
+}
+
+// Supply all four read-only destinations expected by the real collector.
+// Only the smoke adapter runs. Its inert program is this same executable,
+// and both the account marker and the directory without a socket are empty.
+func (s *Supervisor) addProofFixtures(binds map[string]string) error {
+	dir := s.Layout.Data
+	if strings.Contains(dir, ":") {
+		return errors.New("invalid fixture mount directory")
+	}
+	marker := filepath.Join(dir, "empty-marker")
+	if err := os.WriteFile(marker, nil, 0600); err != nil {
+		return err
+	}
+	exit := filepath.Join(dir, "empty-exit")
+	if err := os.Mkdir(exit, 0700); err != nil {
+		return err
+	}
+	binds[box.AgyBinary] = s.Binary
+	binds[provider.TokenPath] = marker
+	binds[provider.EgressDir] = exit
+	return nil
+}
+
 // Smoke exercises the installed binary and local Podman, without an engine,
 // a real provider, any credentials or workspace. It cannot name another
 // activation: the fixture's random name and boot directory belong to this run.
-func Smoke(ctx context.Context, out io.Writer) (result error) {
+func Smoke(ctx context.Context, out io.Writer, proof bool) (result error) {
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	binary, err := os.Executable()
@@ -37,9 +84,16 @@ func Smoke(ctx context.Context, out io.Writer) (result error) {
 			result = errors.Join(result, fmt.Errorf("smoke cleanup %s: %w", name(a), err))
 		}
 	}()
+	mode := workerSmoke
+	if proof {
+		mode = proofSmoke
+	}
 	start := time.Now()
-	if err := s.start(ctx, a, true); err != nil {
+	if err := s.start(ctx, a, mode); err != nil {
 		return err
+	}
+	if proof {
+		fmt.Fprintln(out, "Idle provider ownership verified across readiness probe")
 	}
 	fmt.Fprintf(out, "Provider ready in %s\n", time.Since(start))
 	attach := func(gen string, resume bool) (string, error) {

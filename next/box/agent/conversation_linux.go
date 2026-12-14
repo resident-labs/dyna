@@ -90,7 +90,10 @@ func (w conversationWorker) run(ctx context.Context, link *http.Client) error {
 	}
 	go client.Run(ctx)
 	if hello.Agent {
-		return errors.New("an agent conversation needs its own runner")
+		if hello.Harness == contract.HarnessAgy {
+			return serveAgentTurns(ctx, client, hello, home, w.openACPAgent(client, hello, home, cwd))
+		}
+		return runAgentConversation(ctx, client, hello, home, cwd)
 	}
 	c, err := w.open(ctx, client, hello, home, cwd)
 	if err != nil {
@@ -232,14 +235,8 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 			{Name: "sandbox", URL: server.URL + agySandboxPath, Headers: server.Headers},
 		}
 		servers = append(servers, server.acpMCP(hello, contract.GitHubAgyPath)...)
-		cfg := agy.Config{
-			Binary: w.agyBinary, Proxy: w.agyProxy, GeminiDir: filepath.Join(home, "agy"), AccountDir: w.accountDir, Dir: cwd, SessionDir: sessions,
-			Model: hello.Model, Instructions: hello.Instructions, ModelInstructions: hello.ModelInstructions, Notice: notice,
-			MCPServers: servers, ReadFiles: remote.ReadFiles, SearchWeb: hello.SearchWeb, New: resume == "",
-		}
-		if resume != "" {
-			cfg.Resume, cfg.HandoffGen = resume, hello.Generation
-		}
+		cfg := w.agyConfig(hello, home, cwd, sessions, resume, servers)
+		cfg.Notice, cfg.ReadFiles, cfg.SearchWeb = notice, remote.ReadFiles, hello.SearchWeb
 		startup, cancel := context.WithTimeout(ctx, box.SessionStartupBudget)
 		session, err := startAgySession(startup, cfg, activity)
 		cancel()
@@ -441,4 +438,15 @@ func (s *conversationServer) acpMCP(hello contract.RuntimeHello, githubPath stri
 		servers = append(servers, agy.MCPServer{Name: "github", URL: s.URL + githubPath, Headers: s.Headers})
 	}
 	return servers
+}
+
+func (w conversationWorker) agyConfig(hello contract.RuntimeHello, home, cwd, sessions, resume string, servers []agy.MCPServer) agy.Config {
+	cfg := agy.Config{
+		Binary: w.agyBinary, Proxy: w.agyProxy, GeminiDir: filepath.Join(home, "agy"), AccountDir: w.accountDir, Dir: cwd, SessionDir: sessions,
+		Model: hello.Model, Instructions: hello.Instructions, ModelInstructions: hello.ModelInstructions, MCPServers: servers, New: resume == "",
+	}
+	if resume != "" {
+		cfg.Resume, cfg.HandoffGen = resume, hello.Generation
+	}
+	return cfg
 }

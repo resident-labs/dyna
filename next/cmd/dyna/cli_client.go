@@ -43,6 +43,7 @@ type client interface {
 	HostAdd(context.Context, contract.HostAddRequest) (contract.HostAddResponse, error)
 	HostSetLimits(context.Context, contract.HostSetLimitsRequest) (contract.HostSetLimitsResponse, error)
 	HostAgySeed(context.Context, contract.HostAgySeedRequest) (contract.HostAgySeedResponse, error)
+	AgyInspect(context.Context, contract.AgyInspectRequest) (contract.AgyInspectResponse, error)
 	AgyUse(context.Context, contract.AgyUseRequest) (contract.AgyUseResponse, error)
 	AgyImport(context.Context, contract.AgyImportRequest) (contract.AgyImportResponse, error)
 	HostSet(context.Context, contract.HostSetRequest) (contract.HostSetResponse, error)
@@ -283,6 +284,10 @@ func (c *socketClient) SessionStop(ctx context.Context, q contract.SessionStopRe
 
 func (c *socketClient) RoomCreate(ctx context.Context, q contract.RoomCreateRequest) (contract.RoomCreateResponse, error) {
 	return call[contract.RoomCreateRequest, contract.RoomCreateResponse](ctx, c, contract.MethodRoomCreate, q)
+}
+
+func (c *socketClient) AgyInspect(ctx context.Context, q contract.AgyInspectRequest) (contract.AgyInspectResponse, error) {
+	return call[contract.AgyInspectRequest, contract.AgyInspectResponse](ctx, c, contract.MethodAgyInspect, q)
 }
 
 func (c *socketClient) AgyUse(ctx context.Context, q contract.AgyUseRequest) (contract.AgyUseResponse, error) {

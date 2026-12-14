@@ -417,7 +417,9 @@ func (r *Reconciler) RemoveHost(ctx context.Context, name contract.HostName, dis
 		failed, err = r.discardHost(ctx, name)
 	} else {
 		r.pass.Lock() // A pass places boxes from its own reading of the hosts.
+		unlock := r.store.LockAdmission()
 		err = r.drainHost(ctx, name)
+		unlock()
 		r.pass.Unlock()
 	}
 	if err != nil {

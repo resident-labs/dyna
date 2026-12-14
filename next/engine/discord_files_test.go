@@ -129,6 +129,12 @@ func TestDiscordDownloadBudgetAndDiskFloor(t *testing.T) {
 	old := http.DefaultTransport
 	http.DefaultTransport = discordFileTransport{old}
 	t.Cleanup(func() { http.DefaultTransport = old })
+	// Exec-only aliases identify the engine too, but never store a disk
+	// sample. Their zero bytes must not veto an otherwise valid download.
+	yes := true
+	if err := f.s.store.AddHost(f.ctx, box.Host{Name: "engine-exec", EngineHost: &yes, ExecOnly: true}); err != nil {
+		t.Fatal(err)
+	}
 	charge := f.s.reserveDiscordDownload(f.room, discordHourlyBytes)
 	if charge == nil {
 		t.Fatal("cannot reserve initial budget")
@@ -153,7 +159,6 @@ func TestDiscordDownloadBudgetAndDiskFloor(t *testing.T) {
 	if f.s.reserveDiscordDownload(f.room, discordHourlyBytes) == nil {
 		t.Fatal("expired budget still charged")
 	}
-	yes := true
 	if err := f.s.store.AddHost(f.ctx, box.Host{Name: "engine-disk", EngineHost: &yes, DiskBytes: 1, DiskFloor: 20}); err != nil {
 		t.Fatal(err)
 	}

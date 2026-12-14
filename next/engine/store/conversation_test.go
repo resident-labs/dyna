@@ -29,7 +29,7 @@ func (r *handoffRig) hello(workspace string) {
 func (s *Store) activateForTurn(t *testing.T, provider contract.AccountProvider, account contract.AccountID, now time.Time) private.Activation {
 	t.Helper()
 	ctx := t.Context()
-	before, attempt, err := s.BeginProviderSwitch(ctx, provider, account, now)
+	before, attempt, err := s.BeginProviderSwitch(ctx, LegacyRoutes{}, provider, account, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -290,7 +290,7 @@ func TestRuntimeConversationCheckReadsOneSnapshot(t *testing.T) {
 		t.Fatalf("handoff allowed in a paused room: %v", err)
 	}
 	// A switch lets running work finish while it drains, and nothing once its route closes.
-	_, attempt, err := r.s.BeginProviderSwitch(r.ctx, activation.Provider, "next", r.now)
+	_, attempt, err := r.s.BeginProviderSwitch(r.ctx, LegacyRoutes{}, activation.Provider, "next", r.now)
 	if err != nil {
 		t.Fatal(err)
 	}

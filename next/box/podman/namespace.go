@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -113,7 +114,8 @@ namespace_load_birth() {
 // this unlock, that daemon fences the box for its entire lifetime. Do not use
 // an EXIT unlock trap: interrupted wrappers retain the lock in surviving work.
 // All namespace files live outside container, workspace, stack and room trees.
-const namespaceScript = namespaceProcAccess + `set -eu
+const namespaceScript = namespaceAcquire + namespaceBody
+const namespaceAcquire = namespaceProcAccess + `set -eu
 umask 077
 trap : HUP PIPE TERM
 root=$1; id=$2; mode=$3; shift 3
@@ -276,7 +278,9 @@ while :; do
  exec 9>&-
  exec 8> "$root/locks/box-$id.lock"
 done
-epoch_file="$root/locks/box-$id.epoch"
+`
+
+const namespaceBody = `epoch_file="$root/locks/box-$id.epoch"
 epoch=0
 if test -e "$epoch_file"; then
  IFS= read -r epoch < "$epoch_file" || exit 251
@@ -305,18 +309,16 @@ test "$status" != 252 || status=1
 exit "$status"`
 
 func (h *Host) namespace(ctx context.Context, id contract.BoxID, mode string, command ...string) ([]byte, error) {
+	a, release, err := h.admit(ctx, id, true)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	direct := mode == "read" || mode == "delete"
 	if mode == "launch-read" {
 		mode = "read"
 	} // a launch already needs the mux and its forwards
-	args := []string{"bash", "-c", namespaceScript, "dyna-box-namespace", h.dataDir, string(id), mode}
-	run := func(args []string) ([]byte, error) {
-		if direct {
-			return h.executeOver(ctx, h.direct(), nil, args...)
-		}
-		return h.run(ctx, args...)
-	}
-	if direct {
+	if direct || a.Cutover != "" {
 		// Restoring the mux's forwards can unlink a box socket. Read/delete must
 		// reach the host epoch check without that implicit mutation as well.
 		select {
@@ -326,9 +328,39 @@ func (h *Host) namespace(ctx context.Context, id contract.BoxID, mode string, co
 			return nil, ctx.Err()
 		}
 	}
+	script := namespaceScript
+	var ssh []string
+	if a.Cutover != "" {
+		if a.Engine {
+			if err := h.lock(ctx); err != nil {
+				return nil, err
+			}
+			defer h.unlock()
+			if !h.restored {
+				return nil, errUnproven
+			}
+			if err := h.proveAgy(ctx, a); err != nil {
+				return nil, err
+			}
+		} else if !h.AgyProven(a) {
+			return nil, errUnproven
+		}
+		ssh = h.provenSSH()
+		script = guardedNamespaceScript
+	}
+	args := []string{"bash", "-c", script, "dyna-box-namespace", h.dataDir, string(id), mode}
+	run := func(args []string) ([]byte, error) {
+		if ssh != nil {
+			return h.executeOver(ctx, ssh, nil, args...)
+		}
+		if direct {
+			return h.executeOver(ctx, h.direct(), nil, args...)
+		}
+		return h.run(ctx, args...)
+	}
 	out, err := run(append(args, command...))
 	var timedOut remoteExit
-	if errors.As(err, &timedOut) && timedOut == 252 {
+	if ssh == nil && errors.As(err, &timedOut) && timedOut == 252 {
 		recovery := []string{"bash", "-c", namespaceScript, "dyna-box-namespace", h.dataDir, string(id), "recover"}
 		if recovered, recoveryErr := run(recovery); recoveryErr == nil {
 			log.Printf("%s", strings.TrimSpace(string(recovered)))
@@ -338,6 +370,11 @@ func (h *Host) namespace(ctx context.Context, id contract.BoxID, mode string, co
 	var exit remoteExit
 	if errors.As(err, &exit) {
 		switch exit {
+		case 32, 33, 35:
+			if ssh != nil {
+				h.clearProof()
+				return nil, errUnproven
+			}
 		case 250:
 			return out, NamespaceSuperseded{Box: id}
 		case 251, 252:
@@ -450,14 +487,40 @@ func (h *Host) RetainBox(ctx context.Context, destination string, id contract.Bo
 		return err
 	}
 	defer h.unlock()
+	a, release, err := h.admit(ctx, id, true)
+	if err != nil {
+		return err
+	}
+	defer release()
 	ssh, err := h.registeredMaster(destination)
 	if err != nil {
 		return err
 	}
+	script := namespaceScript
+	if a.Cutover != "" {
+		if err := h.proveAgy(ctx, a); err != nil {
+			return err
+		}
+		script = guardedNamespaceScript
+		ssh = h.provenSSH()
+	} else {
+		socket, err := h.pinMaster(ssh)
+		if err != nil {
+			return err
+		}
+		defer os.Remove(socket)
+	}
 	ctx = context.WithValue(ctx, remoteCancelKey{}, false)
 	run := func(args ...string) ([]byte, error) {
-		prefix := []string{"bash", "-c", namespaceScript, "dyna-box-namespace", h.dataDir, string(id)}
-		return h.executeFrame(ctx, ssh, nil, append(prefix, args...)...)
+		prefix := []string{"bash", "-c", script, "dyna-box-namespace", h.dataDir, string(id)}
+		if !h.sameMaster(ssh[2]) {
+			return nil, errUnproven
+		}
+		out, err := h.executeFrame(ctx, ssh, nil, append(prefix, args...)...)
+		if err == nil && !h.sameMaster(ssh[2]) {
+			return nil, errUnproven
+		}
+		return out, err
 	}
 	out, err := run("read")
 	if err != nil {

@@ -66,6 +66,10 @@ func (devService) HostAdd(context.Context, contract.Principal, contract.HostAddR
 	return contract.HostAddResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "webdev uses only " + host}
 }
 
+func (devService) AgyInspect(context.Context, contract.Principal, contract.AgyInspectRequest) (contract.AgyInspectResponse, *contract.Error) {
+	return contract.AgyInspectResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "webdev inspects no host"}
+}
+
 func (devService) AgyUse(context.Context, contract.Principal, contract.AgyUseRequest) (contract.AgyUseResponse, *contract.Error) {
 	return contract.AgyUseResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "webdev switches no account"}
 }

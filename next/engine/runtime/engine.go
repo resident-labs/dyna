@@ -155,6 +155,10 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	shutdown.cleanup("store", func() { _ = st.Close() })
 	layout := box.Layout{Data: cfg.Data, HostData: cfg.HostData}
+	// Before any host is reached, and while the hosts' identities are still the last engine's.
+	if err := st.HoldAgyOnEngineHost(ctx, time.Now()); err != nil {
+		return fmt.Errorf("hold Antigravity without its runtime's proof: %w", err)
+	}
 	if err := st.ResetEngineHosts(ctx); err != nil {
 		return fmt.Errorf("reset host identity: %w", err)
 	}
@@ -199,7 +203,9 @@ func Run(ctx context.Context, cfg Config) error {
 	drain := model.NewDrain()
 	boxCtx, stopBoxes := context.WithCancel(ctx)
 	defer stopBoxes()
-	boxes := &Boxes{Store: st, HeartbeatStore: st, Runtime: cfg.Runtime, Layout: layout, Version: cfg.Version, Context: boxCtx}
+	supervisor := &providerhost.Supervisor{Layout: layout, Binary: executable, ActivationServes: st.ActivationServes}
+	reproof := providerReproof{snapshot: st.AgyReproof, boot: supervisor.AgyProof}
+	boxes := &Boxes{Store: st, HeartbeatStore: st, Runtime: cfg.Runtime, Layout: layout, Version: cfg.Version, Context: boxCtx, providerProof: reproof.begin}
 	service := engine.New(st, boxes, profiles, time.Now)
 	service.SetLayout(layout)
 	service.MigrateBrowsers(ctx)
@@ -223,7 +229,7 @@ func Run(ctx context.Context, cfg Config) error {
 	service.SetGitIdentity(cfg.GitName, cfg.GitEmail)
 	service.SetHostexecRunner(boxes)
 	service.SetHostPromoter(boxes.PromoteHost)
-	service.SetHookRunner(boxes, boxes.hostMemory)
+	service.SetHookRunner(boxes)
 	boxes.Pressure = service
 	go boxes.controlPlane(cfg.Data)
 	go boxes.measureShared(boxCtx)
@@ -330,7 +336,6 @@ func Run(ctx context.Context, cfg Config) error {
 		}))
 	})
 	apiServer.SetLocalModelRoute(drain.Wrap(proxy.Local(st, accounts.LocalPolicy())))
-	supervisor := &providerhost.Supervisor{Layout: layout, Binary: executable, ActivationServes: st.ActivationServes}
 	service.SetRuntime(ctx, supervisor, apiServer.Conversation)
 	apiServer.SetConversations(service)
 	apiServer.SetConversationModelRoute(func(c api.Conversation, pin api.Pin) http.Handler { return accounts.ConversationModel(proxy, c, pin) })
@@ -423,11 +428,11 @@ func Run(ctx context.Context, cfg Config) error {
 		connect.SuperviseTunnel(tunnelCtx, files, st, appPort, card.Addr().(*net.TCPAddr).Port, webRoutes, connectOps.Wake())
 	}()
 	shutdown.cleanup("connect tunnel", func() { stopTunnel(); <-tunnelDone })
-	sockets := api.NewSockets(apiServer, cfg.Runtime, uint32(os.Getuid()), nil)
-	sockets.RoomName = func(id contract.RoomID) contract.RoomName {
+	apiServer.RoomName = func(id contract.RoomID) contract.RoomName {
 		name, _ := st.RoomNameOf(context.Background(), id)
 		return contract.RoomName(name)
 	}
+	sockets := api.NewSockets(apiServer, cfg.Runtime, uint32(os.Getuid()), nil)
 	boxes.Sockets = sockets
 	if err := sockets.OpenOwner(); err != nil {
 		return err

@@ -25,6 +25,7 @@ type conversationService struct {
 	mu       sync.Mutex
 	callers  []contract.Principal
 	appended []string
+	posts    []contract.AgentPostRequest
 	github   []string // the bodies GitHub's tools read
 	handoffs []contract.HandoffResultRequest
 }
@@ -81,6 +82,7 @@ type conversationEngine struct {
 	pins    []Pin
 	outputs []contract.TurnOutputRequest
 	compute []contract.ComputeCall
+	agent   string
 }
 
 func (e *conversationEngine) RuntimeHello(ctx context.Context, c Conversation) (contract.RuntimeHello, *contract.Error) {
@@ -120,6 +122,13 @@ func (e *conversationEngine) RuntimeDeliveryDone(ctx context.Context, c Conversa
 	return contract.DeliveryDoneResponse{}, nil
 }
 
+func (e *conversationEngine) RuntimeTool(ctx context.Context, c Conversation, req contract.ToolRequest, invoke func() ([]byte, *contract.Error)) ([]byte, *contract.Error) {
+	if p := e.CheckConversation(ctx, c, Pin{Turn: req.Turn}); p != nil {
+		return nil, p
+	}
+	return invoke()
+}
+
 // Compute answers as a box would: a tool call with its name, files with their paths, an attached input as it came.
 func (e *conversationEngine) Compute(ctx context.Context, c Conversation, call contract.ComputeCall) (contract.ComputeAnswerRequest, *contract.Error) {
 	// The engine checks a room MCP call's pin itself, with the grant.
@@ -130,7 +139,9 @@ func (e *conversationEngine) Compute(ctx context.Context, c Conversation, call c
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if c != testConversation {
+	want := testConversation
+	want.Agent = e.agent
+	if c != want {
 		return contract.ComputeAnswerRequest{}, &contract.Error{Code: contract.ErrInvalid, Message: "another conversation"}
 	}
 	e.compute = append(e.compute, call)
@@ -476,6 +487,50 @@ func TestConversationComputeCallsArePinnedToTheTurn(t *testing.T) {
 	}
 }
 
+// sessionListService answers a session list, so a runtime's Dyna tool call has a method to reach.
+type sessionListService struct{ *conversationService }
+
+func (s sessionListService) SessionList(_ context.Context, c contract.Principal, req contract.SessionListRequest) (contract.SessionListResponse, *contract.Error) {
+	s.record(c)
+	if req.Room != testConversation.Room {
+		return contract.SessionListResponse{}, &contract.Error{Code: contract.ErrInvalid, Message: "room " + string(req.Room)}
+	}
+	return contract.SessionListResponse{Sessions: []contract.SessionSummary{{Name: "child"}}}, nil
+}
+
+// A runtime's Dyna tool call runs in the engine as its session, pinned to its turn; only one that reads the session's files goes
+// to compute, as the runtime sent it.
+func TestConversationDynaToolsRunInTheEngine(t *testing.T) {
+	service := &conversationService{}
+	engine := &conversationEngine{turn: "turn-1", ended: "turn-0"}
+	a := New(sessionListService{service}, nil)
+	a.SetConversations(engine)
+	h := a.Conversation(testConversation, make(chan contract.BoxMessage), keep(t))
+	remote := compute.NewRemote(&http.Client{Transport: serve{h}})
+	call := func(turn contract.TurnID, tool, args string) contract.ToolResult {
+		return remote.Call(context.Background(), contract.ToolRequest{Turn: turn, Call: "call_1", Root: "toolu_1", Tool: tool, Args: json.RawMessage(args)})
+	}
+	if result := call("turn-1", "mcp__dyna__session", `{"action":"list"}`); result.Error != "" || result.IsError || !strings.Contains(result.Content[0].Text, `"child"`) {
+		t.Fatalf("session list: %+v", result)
+	}
+	if want := (contract.Principal{Kind: contract.PrincipalSession, Session: testConversation.Session}); len(service.callers) != 1 || service.callers[0] != want {
+		t.Fatalf("ran as %+v, want %+v", service.callers, want)
+	}
+	if result := call("turn-0", "mcp__dyna__session", `{"action":"list"}`); !result.IsError || len(result.Content) == 0 || !strings.Contains(result.Content[0].Text, "stale") || len(service.callers) != 1 {
+		t.Fatalf("another turn: %+v, callers %+v", result, service.callers)
+	}
+	if len(engine.compute) != 0 {
+		t.Fatalf("an engine call reached compute: %+v", engine.compute)
+	}
+	post := `{"text":"look","paths":["/box/shared/a.png"]}`
+	if result := call("turn-1", "mcp__dyna__post", post); result.Error != "" || result.Content[0].Text != "ran mcp__dyna__post" {
+		t.Fatalf("a post with a file: %+v", result)
+	}
+	if len(engine.compute) != 1 || engine.compute[0].Tool.Call != "call_1" || engine.compute[0].Tool.Root != "toolu_1" || string(engine.compute[0].Tool.Args) != post {
+		t.Fatalf("the post went to compute as %+v", engine.compute)
+	}
+}
+
 // A call is checked once its body is read: a write whose upload outlasts its turn never reaches compute.
 func TestConversationComputeIsCheckedAfterTheBodyArrives(t *testing.T) {
 	a, _, engine := conversationAPI(t)
@@ -707,6 +762,12 @@ func TestAgentConversationNeverInheritsSessionRights(t *testing.T) {
 			if w := send(h, "POST", contract.GitHubReadPath, pin, `{"jsonrpc":"2.0","id":1,"method":"tools/call"}`); w.Code != http.StatusOK {
 				t.Fatalf("github: %d", w.Code)
 			}
+			// Its Dyna tool calls run nowhere: not through the session's methods, and not in its box.
+			for _, body := range []string{`{"turn":"turn-1","call":"c1","tool":"mcp__dyna__session","args":{"action":"list"}}`, `{"turn":"turn-1","call":"c2","tool":"mcp__dyna__post","args":{"text":"x","paths":["/box/a.png"]}}`} {
+				if w := send(h, "POST", "/v1/tool.call", pin, body); w.Code != http.StatusForbidden {
+					t.Fatalf("%s: %d %s", body, w.Code, w.Body)
+				}
+			}
 			for _, path := range []string{"/v1/agent.started", "/v1/agent.ended"} {
 				if w := send(h, "POST", path, pin, `{"id":"other"}`); w.Code != http.StatusConflict {
 					t.Fatalf("other agent: %d", w.Code)
@@ -779,5 +840,38 @@ func TestConversationHandoffResultIsItsGenerationsRequest(t *testing.T) {
 	}
 	if len(service.handoffs) != 1 || service.handoffs[0].Request != "ask-1" || service.callers[0] != (contract.Principal{Kind: contract.PrincipalSession, Session: "session-a"}) {
 		t.Fatalf("handoffs %+v, callers %+v", service.handoffs, service.callers)
+	}
+}
+
+func (s *conversationService) AgentPost(_ context.Context, caller contract.Principal, req contract.AgentPostRequest) (contract.AgentPostResponse, *contract.Error) {
+	s.record(caller)
+	s.posts = append(s.posts, req)
+	return contract.AgentPostResponse{}, nil
+}
+
+func TestAgentPostUsesItsOwnAttemptAndOnlyFilesNeedCompute(t *testing.T) {
+	a, service, engine := conversationAPI(t)
+	agent := testConversation
+	agent.Agent = "worker"
+	engine.agent = agent.Agent
+	h := a.Conversation(agent, nil, keep(t))
+	post := func(turn, args string, want int) {
+		t.Helper()
+		body := `{"turn":"` + turn + `","call":"post1","tool":"post","args":` + args + `}`
+		w := send(h, "POST", "/v1/tool.call", map[string]string{contract.TurnHeader: turn}, body)
+		if w.Code != want {
+			t.Fatalf("post %s: %d %s", args, w.Code, w.Body)
+		}
+	}
+	post("turn-0", `{"text":"old"}`, http.StatusConflict)
+	post("turn-1", `{"text":"redirect","id":"other"}`, http.StatusBadRequest)
+	post("turn-1", `{"text":"report"}`, http.StatusOK)
+	if len(engine.compute) != 0 || len(service.posts) != 1 || service.posts[0].ID != "turn-1" || service.posts[0].Text != "report" || service.callers[0] != (contract.Principal{Kind: contract.PrincipalSession, Session: agent.Session}) {
+		t.Fatalf("posts %+v callers %+v compute %+v", service.posts, service.callers, engine.compute)
+	}
+	const args = `{"text":"notes","paths":["notes.md"]}`
+	post("turn-1", args, http.StatusOK)
+	if len(service.posts) != 1 || len(engine.compute) != 1 || string(engine.compute[0].Tool.Args) != args {
+		t.Fatalf("posts %+v compute %+v", service.posts, engine.compute)
 	}
 }
