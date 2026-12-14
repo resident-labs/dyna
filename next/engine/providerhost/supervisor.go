@@ -152,6 +152,36 @@ func lookup(ctx context.Context, a private.Activation) (id string, running bool,
 	return fields[0], syscall.Kill(int(pid), 0) != syscall.ESRCH, nil
 }
 
+// A boot receipt proves the launcher finished. Without one, exclude any
+// surviving launcher before looking up the container: it could otherwise
+// appear after Stop confirmed absence. The same lock protects the memory
+// budget across fresh starts in the engine and standalone smoke runs.
+func (s *Supervisor) fenceLaunch(a private.Activation) (id, boot string, lock *os.File, err error) {
+	id, boot, err = s.receipt(a)
+	if err != nil || id != "" {
+		return id, boot, nil, err
+	}
+	runtimeDir := os.Getenv("XDG_RUNTIME_DIR")
+	if !filepath.IsAbs(runtimeDir) {
+		return "", "", nil, errors.New("missing rootless runtime directory")
+	}
+	lock, err = os.OpenFile(filepath.Join(runtimeDir, "dyna-provider-start.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return "", "", nil, err
+	}
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		lock.Close()
+		return "", "", nil, errors.New("another provider start is in progress")
+	}
+	// A launch could have published its receipt before we took the lock.
+	id, boot, err = s.receipt(a)
+	if err != nil {
+		lock.Close()
+		return "", "", nil, err
+	}
+	return id, boot, lock, nil
+}
+
 // Start never adopts another activation or restarts a stopped runtime. A failed
 // start leaves the provider held until Stop confirms cleanup. Only the CLI needs
 // a local sign-in: PiG uses the activation-bound engine proxy over the link.
@@ -164,39 +194,28 @@ func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke smok
 	defer cancel()
 	startLock.Lock()
 	defer startLock.Unlock()
+	original, previous, lock, err := s.fenceLaunch(a)
+	if err != nil {
+		return err
+	}
+	if lock != nil {
+		defer lock.Close()
+	}
+	fresh := original == ""
 	id, running, err := lookup(ctx, a)
 	if err != nil {
 		return err
 	}
-	original, previous, err := s.receipt(a)
-	if err != nil {
-		return err
-	}
-	fresh := original == ""
 	if original != id || smoke == proofSmoke && !fresh {
 		return smoke.loss("preflight-identity")
 	}
 	var expected podman.ProviderSpec
 	if fresh {
-		// A standalone smoke run uses the same rootless Podman store as the
-		// engine, so it must also take part in the budget-and-launch exclusion.
-		runtimeDir := os.Getenv("XDG_RUNTIME_DIR")
-		if !filepath.IsAbs(runtimeDir) {
-			return errors.New("missing rootless runtime directory")
-		}
-		lock, err := os.OpenFile(filepath.Join(runtimeDir, "dyna-provider-start.lock"), os.O_CREATE|os.O_RDWR, 0600)
-		if err != nil {
-			return err
-		}
-		defer lock.Close()
-		if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-			return errors.New("another provider start is in progress")
-		}
 		budget, err := s.budget(ctx, a.Provider, smoke)
 		if err != nil {
 			return err
 		}
-		expected, err = s.launch(ctx, a, smoke, budget)
+		expected, err = s.launch(ctx, a, smoke, budget, lock)
 		if err != nil {
 			return err
 		}
@@ -254,7 +273,7 @@ func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke smok
 
 // launch returns exactly the identity and mounts used for this activation.
 // Never rediscover expected paths from a later binary or from Podman inspect.
-func (s *Supervisor) launch(ctx context.Context, a private.Activation, smoke smokeMode, budget provider.Budget) (podman.ProviderSpec, error) {
+func (s *Supervisor) launch(ctx context.Context, a private.Activation, smoke smokeMode, budget provider.Budget, lock *os.File) (podman.ProviderSpec, error) {
 	if !filepath.IsAbs(s.Binary) || strings.Contains(s.Binary, ":") {
 		return podman.ProviderSpec{}, errors.New("invalid runtime binary mount")
 	}
@@ -331,7 +350,13 @@ func (s *Supervisor) launch(ctx context.Context, a private.Activation, smoke smo
 		scope = append(scope, "--expand-environment=no")
 	}
 	scope = append(scope, "--", "podman")
-	launched, err := exec.CommandContext(ctx, "systemd-run", append(scope, args...)...).Output()
+	// Inherit the locked open file description through scope setup and Podman
+	// even if the engine dies before the container exists. A detached run
+	// doesn't consume stdin and conmon redirects it to /dev/null. Never
+	// explicitly unlock it: the last close must release the fence.
+	cmd := exec.CommandContext(ctx, "systemd-run", append(scope, args...)...)
+	cmd.Stdin = lock
+	launched, err := cmd.Output()
 	if err != nil {
 		return podman.ProviderSpec{}, errors.New("could not start provider container")
 	}
@@ -394,16 +419,19 @@ func (s *Supervisor) stop(ctx context.Context, a private.Activation, requireRece
 	s.Revoke(a)
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	id, running, err := lookup(ctx, a)
+	original, _, lock, err := s.fenceLaunch(a)
 	if err != nil {
 		return err
 	}
-	original, _, err := s.receipt(a)
-	if err != nil {
-		return err
+	if lock != nil {
+		defer lock.Close()
 	}
 	if requireReceipt && original == "" {
 		return ErrRuntimeLost
+	}
+	id, running, err := lookup(ctx, a)
+	if err != nil {
+		return err
 	}
 	if id != "" {
 		if original != "" && original != id {
