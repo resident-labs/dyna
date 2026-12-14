@@ -87,6 +87,9 @@ func (s *Service) failRuntimeTurn(ctx context.Context, session store.Session, c 
 	}
 	out := contract.TurnOutputRequest{Turn: c.Turn, Model: c.Model.ID, Outcome: contract.TurnFailed, Cause: failureCause, Error: detail}
 	out.Usage.Model = out.Model
+	if err := s.sealRuntimeTools(ctx, session.ID, c.Turn); err != nil {
+		return err
+	}
 	if !errors.Is(cause, store.ErrWorkspaceChanged) {
 		// The compute pump is independent of dispatch. Leave the channel open
 		// while the last outstanding operations settle, rather than dropping it

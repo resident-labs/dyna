@@ -515,3 +515,84 @@ func TestAgentDirectToolClaims(t *testing.T) {
 		}
 	}
 }
+
+func TestAbandonedAgentRetiresAfterComputeCancellation(t *testing.T) {
+	r := newWF2Rig(t)
+	r.agentWorkspace(r.child, "ws", "")
+	a := storetest.Activate(t, r.st, contract.ProviderOpenAI, "acct")
+	snapshot, err := r.st.ProviderActivations(r.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := r.run(wf2OneShot).Run
+	c := private.Conversation{Session: r.child, Room: r.room, Workspace: "ws", Activation: a, Model: contract.ModelChoice{Provider: contract.ModelProviderOpenAI, ID: "m"}}
+	start := func(key string) contract.AgentID {
+		t.Helper()
+		id := r.nodeStart(run, key, contract.Workflow2Agent, func(req *contract.Workflow2NodeStartRequest) {
+			req.Name = "review"
+			req.Grant = &contract.Workflow2AgentGrant{Cwd: "/tmp/tree"}
+		}).Agent
+		turn := contract.AgentTurn{ID: id, Run: run, Node: key, Name: "review", Post: true, Persist: true, Tools: contract.AgentTools, Dir: "/tmp/tree", Profile: contract.WorkflowProfile{Name: "fast"}}
+		admission := store.Admission{Profile: "fast", Model: c.Model, Activation: a, Revision: snapshot.Revision}
+		bound, err := r.st.DispatchAgent(r.ctx, r.child, contract.AgentDispatchRequest{Workspace: c.Workspace, Turn: turn}, key, admission, contract.HarnessPig, 0)
+		if err != nil || bound.Generation != key {
+			t.Fatalf("new attempt %s: generation=%s err=%v", key, bound.Generation, err)
+		}
+		c.Generation, c.Agent = key, turn.Key()
+		return id
+	}
+	first := start("first")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan *contract.Error, 1)
+	go func() {
+		_, p := r.s.AgentEnded(ctx, r.owner, contract.AgentEndedRequest{ID: first, Abandoned: true, Outcome: contract.TurnFailed})
+		done <- p
+	}()
+	select {
+	case <-r.channel.ComputeWake():
+		cancel()
+	case p := <-done:
+		t.Fatalf("did not wait on compute: %v", p)
+	case <-time.After(5 * time.Second):
+		t.Fatal("no snapshot")
+	}
+	if p := <-done; p != nil {
+		t.Fatal(p)
+	}
+	if _, err := r.st.AgentConversation(r.ctx, r.child, c.Agent); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("abandoned binding: %v", err)
+	}
+	r.nodeEnd(run, "first", contract.Workflow2NodeFailed, "")
+	second := start("second")
+	r.nodeEnd(run, "second", contract.Workflow2NodeStopped, "")
+	if _, err := r.st.AgentConversation(r.ctx, r.child, c.Agent); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("forced node ending %s kept binding: %v", second, err)
+	}
+	third := start("third")
+	// Stop the entire run after a direct post won its claim and resolved the
+	// address, but before it can commit its wake.
+	invoked := false
+	_, problem := r.s.RuntimeTool(r.ctx, c, contract.ToolRequest{Turn: contract.TurnID(third), Call: "post-1", Tool: "post"}, func() ([]byte, *contract.Error) {
+		agent, err := r.st.Agent(r.ctx, third)
+		if err != nil {
+			t.Fatal(err)
+		}
+		via, err := r.st.WorkflowAgentVia(r.ctx, agent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		owner, err := r.st.Session(r.ctx, r.child)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stopped, err := r.st.EndWorkflow2Run(r.ctx, run, 0, contract.Workflow2Stopped, "", "stop", r.now()); err != nil || !stopped {
+			t.Fatalf("stop: %t %v", stopped, err)
+		}
+		invoked = true
+		return nil, r.s.ownerInput(r.ctx, owner, via, third, contract.PostRequest{Text: "late"})
+	})
+	if !invoked || problem == nil || len(r.ownerInputs()) != 0 {
+		t.Fatalf("post after stop: invoked=%t problem=%v", invoked, problem)
+	}
+}
