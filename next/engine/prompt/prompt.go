@@ -143,7 +143,7 @@ Own your job. When your brief names a session to hand finished work to, a post t
 
 	promptContext = `- **Context.** Sections refresh by diff before the next request (dyna_* at the next turn). Updates alone don't wake an idle session.`
 
-	promptCompaction = `- **Compaction.** Context sections and base tools survive; tools unused since the last compaction can be rediscovered. The brief and conversation may survive only in summary. Save exact details in files or goal items, and reread originals before quoting; say when they're unavailable.`
+	promptCompaction = `- **Compaction.** Context sections carry forward. Use loaded tools while available; search again if one is missing. The brief and conversation may survive only in summary. Save exact details in files or goal items, and reread originals before quoting; say when they're unavailable.`
 
 	promptNotices = `- **Notices.** A system notice comes from the engine and says what happened. A notice that your box restarted also says to continue the goal until done or blocked.`
 )

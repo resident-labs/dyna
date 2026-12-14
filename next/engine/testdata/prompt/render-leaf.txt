@@ -91,7 +91,7 @@ Own your job. When your brief names a session to hand finished work to, a post t
 
 - **Goals.** Work spanning turns has a goal (dyna_goal). End it when the done condition holds and the items are settled. Stalls are reported up the tree.
 - **Context.** Sections refresh by diff before the next request (dyna_* at the next turn). Updates alone don't wake an idle session.
-- **Compaction.** Context sections and base tools survive; tools unused since the last compaction can be rediscovered. The brief and conversation may survive only in summary. Save exact details in files or goal items, and reread originals before quoting; say when they're unavailable.
+- **Compaction.** Context sections carry forward. Use loaded tools while available; search again if one is missing. The brief and conversation may survive only in summary. Save exact details in files or goal items, and reread originals before quoting; say when they're unavailable.
 - **Notices.** A system notice comes from the engine and says what happened. A notice that your box restarted also says to continue the goal until done or blocked.
 
 # This session

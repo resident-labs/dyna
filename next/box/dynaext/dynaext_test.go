@@ -362,12 +362,12 @@ func (b *session) last(t *testing.T) []string {
 	return toolNames(t, requests[len(requests)-1])
 }
 
-// loadGoalAndRoom loads the goal and room tools with one search each, then calls goal in the way the test says.
-func loadGoalAndRoom(call pigtest.Block) [][]pigtest.Block {
+// loadGoalAndRoom loads the goal and room tools with one search each, then calls only goal.
+func loadGoalAndRoom() [][]pigtest.Block {
 	return [][]pigtest.Block{
 		{{Tool: "tool_search", Input: `{"query":"mcp__dyna__goal","limit":1}`}},
 		{{Tool: "tool_search", Input: `{"query":"mcp__dyna__room","limit":1}`}},
-		{call},
+		{{Tool: "mcp__dyna__goal", Input: `{"action":"list"}`}},
 		{{Text: "ok"}},
 		{{Text: "ok2"}},
 		{{Text: "the summary"}},
@@ -375,69 +375,29 @@ func loadGoalAndRoom(call pigtest.Block) [][]pigtest.Block {
 	}
 }
 
-func goalCall() pigtest.Block {
-	return pigtest.Block{Tool: "mcp__dyna__goal", Input: `{"action":"list"}`}
-}
-
-// A compaction keeps a loaded tool that was called, and unloads one that was not; the base tools stay.
-func TestACompactionUnloadsALoadedToolNothingCalled(t *testing.T) {
-	b := newSession(t, loadGoalAndRoom(goalCall())...)
-	b.turn(t, "hi "+filler)
-	b.turn(t, "more "+filler)
-	b.compact(t)
-	b.turn(t, "again")
-	got := b.last(t)
-	for _, want := range []string{"read", "bash", "edit", "write", "codemode", "job", "mcp__dyna__post", "tool_search", "mcp__dyna__goal"} {
-		if !slices.Contains(got, want) {
-			t.Errorf("%s is not declared after the compaction: %v", want, got)
-		}
-	}
-	if slices.Contains(got, "mcp__dyna__room") {
-		t.Errorf("room, loaded and never called, is still declared: %v", got)
-	}
-}
-
-// A call from a script counts as a use.
-func TestAToolCalledFromAScriptSurvivesACompaction(t *testing.T) {
-	script, _ := json.Marshal(map[string]string{"code": `await tools.mcp__dyna__goal({action: "list"}); return "done";`})
-	b := newSession(t, loadGoalAndRoom(pigtest.Block{Tool: "codemode", Input: string(script)})...)
-	b.turn(t, "hi "+filler)
-	b.turn(t, "more "+filler)
-	b.compact(t)
-	b.turn(t, "again")
-	if got := b.last(t); !slices.Contains(got, "mcp__dyna__goal") || slices.Contains(got, "mcp__dyna__room") {
-		t.Fatalf("declared %v", got)
-	}
-}
-
-// Nothing is unloaded until a compaction.
-func TestNoToolIsUnloadedWithoutACompaction(t *testing.T) {
-	b := newSession(t, loadGoalAndRoom(goalCall())...)
-	b.turn(t, "hi "+filler)
-	b.turn(t, "more "+filler)
-	if got := b.last(t); !slices.Contains(got, "mcp__dyna__room") || !slices.Contains(got, "mcp__dyna__goal") {
-		t.Fatalf("declared %v", got)
-	}
-}
-
-// What counts as used is what was called since the previous compaction: a tool used before the first one is unloaded at
-// the second when the window between them did not call it.
-func TestTheUsedToolsResetAfterEachCompaction(t *testing.T) {
-	script := loadGoalAndRoom(goalCall())
-	script = append(script[:6], []pigtest.Block{{Text: "ok3"}}, []pigtest.Block{{Text: "ok4"}}, []pigtest.Block{{Text: "the second summary"}}, []pigtest.Block{{Text: "after"}})
+// Neither an uncalled search result nor a tool used only before the first
+// compaction should need another search. Check the actual request schemas.
+func TestLoadedToolsSurviveSuccessiveCompactions(t *testing.T) {
+	script := loadGoalAndRoom()
+	script = append(script, []pigtest.Block{{Text: "ok4"}}, []pigtest.Block{{Text: "the second summary"}}, []pigtest.Block{{Text: "after"}})
 	b := newSession(t, script...)
 	b.turn(t, "hi "+filler)
 	b.turn(t, "more "+filler)
-	b.compact(t)
-	b.turn(t, "quiet")
-	b.turn(t, "again "+filler)
-	if got := b.last(t); !slices.Contains(got, "mcp__dyna__goal") {
-		t.Fatalf("goal, used before the first compaction, is unloaded before the second: %v", got)
+	before := b.last(t)
+	for _, want := range []string{"read", "bash", "edit", "write", "codemode", "job", "mcp__dyna__post", "tool_search", "mcp__dyna__goal", "mcp__dyna__room"} {
+		if !slices.Contains(before, want) {
+			t.Fatalf("missing %s before compaction: %v", want, before)
+		}
 	}
-	b.compact(t)
-	b.turn(t, "last")
-	if got := b.last(t); slices.Contains(got, "mcp__dyna__goal") {
-		t.Fatalf("goal, not called since the first compaction, is still declared: %v", got)
+	for i := range 2 {
+		if i > 0 {
+			b.turn(t, "again "+filler)
+		}
+		b.compact(t)
+		b.turn(t, "next")
+		if got := b.last(t); !slices.Equal(got, before) {
+			t.Fatalf("compaction %d: got %v, want %v", i+1, got, before)
+		}
 	}
 }
 
@@ -459,25 +419,22 @@ func TestASearchLoadsThreeToolsUnlessTheModelSaysMore(t *testing.T) {
 	}
 }
 
-// On a route that takes tool changes mid-conversation, the head after a compaction declares what the session has, so
-// the unloaded tool's definition is gone from the request and no removal note stands in its place (dyna patch P11).
-func TestTheHeadAfterACompactionDeclaresOnlyTheToolsLeft(t *testing.T) {
-	b := newSessionOn(t, "tools-model", nil, loadGoalAndRoom(goalCall())...)
+// Even on routes that normally declare search results mid-conversation,
+// a compaction moves those definitions into the next request's head.
+func TestCompactionPromotesLoadedSchemasToTheHead(t *testing.T) {
+	b := newSessionOn(t, "tools-model", nil, loadGoalAndRoom()...)
 	b.turn(t, "hi "+filler)
 	b.turn(t, "more "+filler)
 	b.compact(t)
 	b.turn(t, "again")
 	requests := b.model.Requests()
 	last := requests[len(requests)-1]
-	if strings.Contains(string(last.System), "mcp__dyna__room") && !strings.Contains(string(last.System), "deferred_tools") {
-		t.Fatal("room is named outside the deferred tools")
-	}
-	if slices.Contains(toolNames(t, last), "mcp__dyna__room") {
-		t.Fatalf("room is declared at the top level: %v", toolNames(t, last))
+	if !slices.Contains(toolNames(t, last), "mcp__dyna__room") {
+		t.Fatalf("room should be declared: %v", toolNames(t, last))
 	}
 	for _, message := range last.Messages {
-		if strings.Contains(string(message), "tool_removal") || strings.Contains(string(message), "mcp__dyna__room") {
-			t.Fatalf("the request still carries room: %.300s", message)
+		if strings.Contains(string(message), "tool_removal") {
+			t.Fatalf("unexpected removal: %.300s", message)
 		}
 	}
 }
@@ -532,8 +489,7 @@ func TestAScriptsMCPCallGetsTheRawResult(t *testing.T) {
 	}
 }
 
-// An extension's tool with codemode exposure, which tool_search loads too, is unloaded at a compaction like a deferred one.
-func TestACodemodeExposureToolIsUnloadedAtACompaction(t *testing.T) {
+func TestACodemodeExposureToolSurvivesCompaction(t *testing.T) {
 	helper := extension.NamedInlineExtension{Name: "helper", Factory: func(api extension.API) error {
 		api.RegisterTool(extension.ToolDefinition{
 			Name:        "helper",
@@ -547,7 +503,7 @@ func TestACodemodeExposureToolIsUnloadedAtACompaction(t *testing.T) {
 		})
 		return nil
 	}}
-	script := loadGoalAndRoom(goalCall())
+	script := loadGoalAndRoom()
 	script[1] = []pigtest.Block{{Tool: "tool_search", Input: `{"query":"helper","limit":1}`}}
 	b := newSessionOn(t, "test-model", []extension.InlineExtension{helper}, script...)
 	b.turn(t, "hi "+filler)
@@ -557,7 +513,7 @@ func TestACodemodeExposureToolIsUnloadedAtACompaction(t *testing.T) {
 	b.turn(t, "more "+filler)
 	b.compact(t)
 	b.turn(t, "again")
-	if got := b.last(t); slices.Contains(got, "helper") || !slices.Contains(got, "mcp__dyna__goal") {
+	if got := b.last(t); !slices.Contains(got, "helper") || !slices.Contains(got, "mcp__dyna__goal") {
 		t.Fatalf("declared %v", got)
 	}
 }
