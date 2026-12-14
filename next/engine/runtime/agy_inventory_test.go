@@ -20,6 +20,7 @@ type inventoryRunner struct {
 	cutover string
 	volume  string
 	native  bool
+	primary string
 	state   int
 	during  func()
 }
@@ -28,7 +29,8 @@ func (r *inventoryRunner) Run(ctx context.Context, in []byte, args ...string) ([
 	cmd := args[len(args)-1]
 	if i := slices.Index(args, "-O"); i >= 0 {
 		if args[i+1] == "check" {
-			return nil, os.WriteFile(args[slices.Index(args, "-S")+1], nil, 0600)
+			r.primary = args[slices.Index(args, "-S")+1]
+			return nil, os.WriteFile(r.primary, nil, 0600)
 		}
 		return nil, nil
 	}
@@ -77,6 +79,7 @@ func TestVerifyAgyRetirementCoversEveryOpenRegistration(t *testing.T) {
 		t.Fatal("verified without a hold")
 	}
 	probe := &inventoryRunner{}
+	var firstMaster string
 	for _, r := range snapshot.Open() {
 		h, err := podman.New(r.SSH, t.TempDir(), string(r.Host), probe, "/data")
 		if err != nil {
@@ -88,6 +91,9 @@ func TestVerifyAgyRetirementCoversEveryOpenRegistration(t *testing.T) {
 		})
 		if _, err := h.MachineID(ctx); err != nil {
 			t.Fatal(err)
+		}
+		if r.Host == "a" {
+			firstMaster = probe.primary
 		}
 		b.hosts[r.Host] = h
 	}
@@ -115,8 +121,24 @@ func TestVerifyAgyRetirementCoversEveryOpenRegistration(t *testing.T) {
 		}
 	}
 	refuse() // The first driver left while inspecting the second.
-	probe.during = nil
 	b.hosts["a"] = a
+	calls = 0
+	probe.during = func() {
+		calls++
+		if calls == 2 {
+			// Replace A's control path without a driver or generation change.
+			if err := os.Remove(firstMaster); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(firstMaster, nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if evidence, err := b.Verify(ctx, "", snapshot); err == nil || evidence != nil || !strings.Contains(err.Error(), "host a connection changed") {
+		t.Fatalf("accepted a partial batch after a master swap: %+v, %v", evidence, err)
+	}
+	probe.during = nil
 	probe.state = 35
 	refuse() // retained state
 	probe.state = 0

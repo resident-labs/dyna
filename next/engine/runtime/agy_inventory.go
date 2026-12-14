@@ -24,12 +24,8 @@ func (b *Boxes) Verify(ctx context.Context, cutover string, snapshot store.HostR
 	if cutover == "" && begun || cutover != "" && (!begun || held.Verified || held.ID != cutover) {
 		return nil, errors.New("no matching agy cutover hold")
 	}
-	type binding struct {
-		host       *podman.Host
-		generation uint64
-	}
 	open := snapshot.Open()
-	bindings := make([]binding, len(open))
+	inspections := make([]podman.AgyInspection, len(open))
 	evidence := make([]store.AgyHostEvidence, len(open))
 	for i, registration := range open {
 		if err := ctx.Err(); err != nil {
@@ -47,23 +43,24 @@ func (b *Boxes) Verify(ctx context.Context, cutover string, snapshot store.HostR
 			e.Detail = "registered host is unavailable"
 			continue
 		}
-		bindings[i] = binding{host, host.Generation()}
 		probe, cancel := context.WithTimeout(ctx, time.Minute)
-		e.Retained, err = host.InspectAgy(probe, registration.SSH, cutover)
+		inspections[i], err = host.InspectAgy(probe, registration.SSH, cutover)
 		cancel()
 		if err != nil {
 			e.Detail = err.Error()
 			continue
 		}
+		defer inspections[i].Release()
+		e.Retained = inspections[i].Retained
 		e.Verified, e.Detail = true, fmt.Sprintf("%d workspaces hold inert legacy agy state", len(e.Retained))
 	}
-	// A master may have changed while a later host was being inspected.
+	// Keep all observation pins until the entire batch is checked. A master
+	// may be replaced behind its driver's back while inspecting a later host.
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	for i, binding := range bindings {
-		e := &evidence[i]
-		if e.Verified && (b.hosts[e.Host] != binding.host || binding.host.Generation() != binding.generation) {
-			e.Verified, e.Retained, e.Detail = false, nil, "host connection changed during inventory"
+	for i, e := range evidence {
+		if e.Verified && !inspections[i].Current(b.hosts[e.Host]) {
+			return nil, fmt.Errorf("host %s connection changed during inventory", e.Host)
 		}
 	}
 	return evidence, nil
