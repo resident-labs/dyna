@@ -171,7 +171,7 @@ func (h *Host) proveAgy(ctx context.Context, a box.AgyAdmission) (err error) {
 		if err != nil {
 			return err
 		}
-		if witness != (ProviderProof{}) && check == nil {
+		if check == nil {
 			return errProviderProof
 		}
 	}
@@ -196,13 +196,16 @@ func (h *Host) proveAgy(ctx context.Context, a box.AgyAdmission) (err error) {
 		return err
 	}
 	expected := slices.DeleteFunc(slices.Clone(a.Retained), func(r box.RetainedNamespace) bool { return r.Digest == "" })
-	if !slices.Equal(observed, expected) || !h.sameMaster(socket) {
+	if !slices.Equal(observed, expected) {
 		return errUnproven
 	}
 	if check != nil {
 		if err = check(); err != nil {
 			return err
 		}
+	}
+	if !h.sameMaster(socket) {
+		return errUnproven
 	}
 	a.Retained = slices.Clone(a.Retained)
 	h.agyProof.Store(&agyProof{admission: a, socket: socket})

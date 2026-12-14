@@ -65,6 +65,12 @@ esac`, 0700)
 	if err := h.ProvePlacement(ctx, a); !errors.Is(err, errUnproven) {
 		t.Fatalf("missing callback: %v", err)
 	}
+	h.SetProviderProof(func(context.Context, box.AgyAdmission) (ProviderProof, func() error, error) {
+		return ProviderProof{}, nil, nil
+	})
+	if err := h.ProvePlacement(ctx, a); !errors.Is(err, errProviderProof) {
+		t.Fatalf("no registration recheck: %v", err)
+	}
 	var reads, checks int
 	var stale bool
 	h.SetProviderProof(func(_ context.Context, got box.AgyAdmission) (ProviderProof, func() error, error) {

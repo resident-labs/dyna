@@ -155,7 +155,7 @@ func agyAdmission(ctx context.Context, tx sqlQuery, host contract.HostName) (out
 // AgyReproof is the durable half of telling the engine's own Antigravity runtime apart from legacy agy on the engine's
 // machine, when that machine is also a compute host: the verified cutover, the host ledger's revision, that host's open
 // registration, and the published Antigravity activation with the activation revision it was read at. A zero Activation
-// says no runtime of Antigravity may serve now, so the host's inspection is the ordinary strict one. The value is
+// permits no exception on this host, so the inspection is the ordinary strict one. The value is
 // comparable: one read before an inspection and one after must be equal.
 type AgyReproof struct {
 	Cutover      string
@@ -167,7 +167,7 @@ type AgyReproof struct {
 
 // AgyReproof reads what an inspection of the engine's machine under admission may rely on. Any doubt is an error, which
 // keeps the host unproven: the cutover is not admission's, its registration is no longer open at its destination, or an
-// Antigravity runtime may serve while that host is not the one host the engine may be on.
+// exception would rely on ambiguous host identity. Unidentified hosts must pass the strict scan before identification.
 func (s *Store) AgyReproof(ctx context.Context, admission box.AgyAdmission) (AgyReproof, error) {
 	tx, err := s.Read().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
@@ -187,8 +187,9 @@ func (s *Store) AgyReproof(ctx context.Context, admission box.AgyAdmission) (Agy
 		return AgyReproof{}, err
 	}
 	out.Ledger = snapshot.Revision
-	i := slices.IndexFunc(snapshot.Open(), func(r HostRegistration) bool { return r.ID == admission.Registration })
-	if i < 0 || snapshot.Open()[i].SSH != admission.Destination {
+	open := snapshot.Open()
+	i := slices.IndexFunc(open, func(r HostRegistration) bool { return r.ID == admission.Registration })
+	if i < 0 || open[i].SSH != admission.Destination {
 		return AgyReproof{}, errors.New("the host's registration changed")
 	}
 	if out.Revision, err = activationRevision(ctx, tx); err != nil {
@@ -204,13 +205,20 @@ func (s *Store) AgyReproof(ctx context.Context, admission box.AgyAdmission) (Agy
 	if !verified || row.State != contract.ProviderActive || row.Account == "" || row.Live != row.Activation || row.Attempt != (private.Activation{}) {
 		return out, nil
 	}
-	engines, err := listIDs[contract.HostName](ctx, tx, "SELECT name FROM hosts WHERE engine_host IS NOT 0 ORDER BY name")
-	if err != nil {
+	// At startup every host is unidentified. MachineID itself needs this
+	// admission, so never ask for a local boot just to identify a remote.
+	var engine sql.NullBool
+	var candidates int
+	if err := tx.QueryRowContext(ctx, `SELECT engine_host,(SELECT count(*) FROM hosts WHERE engine_host IS NOT 0) FROM hosts WHERE name=?`, open[i].Host).Scan(&engine, &candidates); err != nil {
 		return AgyReproof{}, err
 	}
-	if len(engines) != 1 || engines[0] != snapshot.Open()[i].Host {
-		return AgyReproof{}, fmt.Errorf("the engine's machine is not known to be one host: %v", engines)
+	if !engine.Valid {
+		return out, nil
 	}
+	if !engine.Bool || candidates != 1 {
+		return AgyReproof{}, errors.New("the engine's machine is not known to be exactly this host")
+	}
+
 	out.Activation = row.Activation
 	return out, nil
 }
