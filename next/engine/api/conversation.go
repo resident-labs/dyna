@@ -26,6 +26,7 @@ type (
 type Conversations interface {
 	// RuntimeHello is what the runtime needs to start the conversation, read in the same snapshot as its CheckConversation.
 	RuntimeHello(context.Context, Conversation) (contract.RuntimeHello, *contract.Error)
+	RestoreSkills(context.Context, Conversation) ([]contract.ContextSection, *contract.Error)
 	// CheckConversation refuses unless the conversation's generation, workspace and activation are still the session's current
 	// ones and the session is open, and then whatever the pin names is live on that generation.
 	CheckConversation(context.Context, Conversation, Pin) *contract.Error
@@ -87,6 +88,17 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(hello)
 	})
+	if c.Agent == "" {
+		mux.HandleFunc("POST /v1/runtime/skills", func(w http.ResponseWriter, r *http.Request) {
+			sections, problem := a.conversations.RestoreSkills(r.Context(), c)
+			if problem != nil {
+				writeError(w, problem)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(contract.ComputeContextResponse{Sections: sections})
+		})
+	}
 	// Each message goes to one reader, so a second reader would take messages the first never sees.
 	var reading atomic.Bool
 	mux.HandleFunc("GET /v1/box/channel", func(w http.ResponseWriter, r *http.Request) {

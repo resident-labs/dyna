@@ -85,6 +85,10 @@ type conversationEngine struct {
 	agent   string
 }
 
+func (e *conversationEngine) RestoreSkills(ctx context.Context, c Conversation) ([]contract.ContextSection, *contract.Error) {
+	return nil, e.CheckConversation(ctx, c, Pin{})
+}
+
 func (e *conversationEngine) RuntimeHello(ctx context.Context, c Conversation) (contract.RuntimeHello, *contract.Error) {
 	if problem := e.CheckConversation(ctx, c, Pin{}); problem != nil {
 		return contract.RuntimeHello{}, problem

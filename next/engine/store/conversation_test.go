@@ -341,3 +341,34 @@ func TestAnAgentCannotUseTheParentConversation(t *testing.T) {
 		t.Fatalf("agent took the session's conversation: %v", err)
 	}
 }
+
+func TestLoadedSkillsFollowFreshGenerationButNotClear(t *testing.T) {
+	r := newHandoffRig(t)
+	r.computeHello("workspace")
+	binding := ConversationBinding{Model: contract.ModelChoice{ID: "first"}, Harness: contract.HarnessPig, Activation: r.s.activateForTurn(t, contract.ProviderOpenAI, "acct", r.now)}
+	dispatch := func(id string) private.Conversation {
+		t.Helper()
+		r.now = r.now.Add(time.Second)
+		r.owner(id)
+		turn, _ := r.dispatch(contract.TurnID(id), binding, false)
+		return private.Conversation{Session: "s", Room: "r", Generation: turn.Generation, Workspace: turn.Workspace, Activation: turn.Activation, Model: turn.Model}
+	}
+	first := dispatch("first")
+	if err := r.s.RememberSkill(r.ctx, first, "first", "paper"); err != nil {
+		t.Fatal(err)
+	}
+	r.end("first", contract.TurnOutputRequest{Outcome: contract.TurnCompleted})
+	binding.Model.ID = "next"
+	next := dispatch("next")
+	if names, err := r.s.LoadedSkills(r.ctx, next, false); err != nil || len(names) != 1 || names[0] != "paper" {
+		t.Fatalf("fresh generation: %v %v", names, err)
+	}
+	r.end("next", contract.TurnOutputRequest{Outcome: contract.TurnCompleted})
+	if err := r.s.ClearSession(r.ctx, "s", contract.Event{ID: "clear", Room: "r", From: contract.Principal{Kind: contract.PrincipalOwner}, Time: r.now, Body: contract.SessionCleared{Session: "s"}}); err != nil {
+		t.Fatal(err)
+	}
+	cleared := dispatch("after-clear")
+	if names, err := r.s.LoadedSkills(r.ctx, cleared, true); err != nil || len(names) != 0 {
+		t.Fatalf("after clear: %v %v", names, err)
+	}
+}

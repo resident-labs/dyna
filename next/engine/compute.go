@@ -307,5 +307,23 @@ func (s *Service) Compute(ctx context.Context, c private.Conversation, call cont
 		}
 		call.Scope = scope
 	}
-	return s.compute(ctx, c.Session, call)
+	answer, problem := s.compute(ctx, c.Session, call)
+	if problem != nil || c.Agent != "" {
+		return answer, problem
+	}
+	if call.Tool != nil && call.Tool.Tool == "read" && answer.Tool != nil {
+		if err := s.rememberSkill(ctx, c, *call.Tool, *answer.Tool); err != nil {
+			return answer, failure(err)
+		}
+	}
+	if call.Context {
+		// Only the engine supplies restored skill instructions.
+		answer.Context = slices.DeleteFunc(answer.Context, func(section contract.ContextSection) bool { return section.Key == contract.ContextLoadedSkills })
+		sections, p := s.loadedSkills(ctx, c, false)
+		if p != nil {
+			return answer, p
+		}
+		answer.Context = append(answer.Context, sections...)
+	}
+	return answer, nil
 }

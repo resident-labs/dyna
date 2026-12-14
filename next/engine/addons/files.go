@@ -305,3 +305,46 @@ func (f *Files) Bundle(room contract.RoomID, rootOnly bool) ([]byte, error) {
 	}
 	return archive.Bytes()
 }
+
+// SkillTexts resolves only requested skills, with the same audience and room
+// precedence as the installed bundles. Never consult the writable workspace.
+func (f *Files) SkillTexts(room contract.RoomID, root bool, names []string) (map[string][]byte, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	texts := make(map[string][]byte, len(names))
+	for _, name := range names {
+		data, err := skills.BuiltInText(name, root)
+		if err != nil {
+			return nil, err
+		}
+		if data != nil {
+			texts[name] = data
+		}
+	}
+	for _, scope := range []contract.RoomID{room, ""} {
+		if len(texts) == len(names) {
+			break
+		}
+		items, _, err := f.read(scope)
+		if err != nil {
+			return nil, err
+		}
+		for _, item := range items {
+			if item.Kind != contract.AddonSkill || item.Disabled || item.RootOnly && !root || texts[item.Name] != nil || !slices.Contains(names, item.Name) {
+				continue
+			}
+			data, err := os.ReadFile(filepath.Join(f.Layout.Skills(scope), item.Name, skills.File))
+			if err != nil {
+				return nil, err
+			}
+			if len(item.Hosts) > 0 {
+				data, err = skills.Annotate(data, item.Hosts)
+				if err != nil {
+					return nil, err
+				}
+			}
+			texts[item.Name] = data
+		}
+	}
+	return texts, nil
+}
