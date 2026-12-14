@@ -144,6 +144,23 @@ func (s *Service) AgentEnded(ctx context.Context, caller contract.Principal, req
 	if agent.State != store.AgentRunning {
 		return contract.AgentEndedResponse{}, nil
 	}
+	// A stop can also come from compute giving up on its HTTP dispatch
+	// before receiving agent.ready. A proven refusal has no worker calls
+	// to join. Settle it before the box gives up waiting for the stop.
+	relay := s.relays.relay(req.ID)
+	if relay != nil {
+		s.relays.mu.Lock()
+		waiting := relay.stopWait != nil
+		if waiting {
+			relay.ready = false
+			relay.stopWait()
+		}
+		s.relays.mu.Unlock()
+		if waiting {
+			req.Abandoned = false
+			return s.commitAgentEnd(ctx, caller, session, agent, req, relay)
+		}
+	}
 	// The jobs barrier seals this attempt and joins its outstanding calls. The
 	// agent never owns the session's job list. An abandoned dispatch can arrive
 	// after the engine restarted, with no in-memory relay to tell us its workspace.
@@ -178,7 +195,10 @@ func (s *Service) AgentEnded(ctx context.Context, caller contract.Principal, req
 		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 	}
-	relay := s.relays.relay(req.ID)
+	return s.commitAgentEnd(ctx, caller, session, agent, req, relay)
+}
+
+func (s *Service) commitAgentEnd(ctx context.Context, caller contract.Principal, session store.Session, agent store.Agent, req contract.AgentEndedRequest, relay *agentRelay) (contract.AgentEndedResponse, *contract.Error) {
 	if relay != nil {
 		// Publish the winning end before a concurrent link loss can report
 		// abandonment in its place.
