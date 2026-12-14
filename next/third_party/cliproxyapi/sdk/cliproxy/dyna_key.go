@@ -114,7 +114,7 @@ func (s *Service) DynaCredentials() []DynaCredential {
 			}
 		}
 		if credential.State != DynaAuthSignInNeeded && credential.State != DynaAuthExpired {
-			if reason, until, paused := coreauth.DynaCredentialPause(auth, now); paused {
+			if reason, until, paused := s.coreManager.DynaCredentialPause(auth, now); paused {
 				credential.PauseReason = reason
 				if !until.IsZero() {
 					u := until.UTC()

@@ -584,13 +584,19 @@ func (m *Manager) availableAuthsForRouteModelWithPriorityMode(auths []*Auth, pro
 	cooldownCount := 0
 	unauthorizedCount := 0
 	var earliest, quotaReset time.Time
-	var quotaSpent bool
+	var quotaSpent *dynaQuotaSpentError
 	for _, candidate := range auths {
 		checkModel := m.selectionModelForAuth(candidate, routeModel)
 		blocked, reason, next := isAuthBlockedForModel(candidate, checkModel, now)
 		if !blocked {
-			if spent, reset := m.quotaBoard.dynaSpent(candidate, checkModel, now); spent {
-				quotaSpent = true
+			hint, _ := m.quotaBoard.hint(candidate)
+			if spent, reset := hint.dynaSpent(checkModel, now); spent {
+				if quotaSpent == nil {
+					quotaSpent = &dynaQuotaSpentError{}
+				}
+				if len(auths) == 1 && candidate.Metadata[DynaRequestQuotaOnly] == true && !hint.Empty {
+					quotaSpent.id, quotaSpent.denied = candidate.ID, hint.denied
+				}
 				if !reset.IsZero() && (quotaReset.IsZero() || reset.Before(quotaReset)) {
 					quotaReset = reset
 				}
@@ -612,8 +618,9 @@ func (m *Manager) availableAuthsForRouteModelWithPriorityMode(auths []*Auth, pro
 	}
 
 	if len(availableByPriority) == 0 {
-		if quotaSpent {
-			return nil, &dynaQuotaSpentError{reset: quotaReset.Sub(now)}
+		if quotaSpent != nil {
+			quotaSpent.reset = quotaReset.Sub(now)
+			return nil, quotaSpent
 		}
 		lastCandidateErr := latestCandidateErrorForModel(auths, func(candidate *Auth) string {
 			return m.selectionModelForAuth(candidate, routeModel)
