@@ -6,6 +6,7 @@ import (
 
 	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/box/podman"
+	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/contract/private"
 	"github.com/resident-labs/dyna/engine/store"
 )
@@ -21,14 +22,35 @@ type providerReproof struct {
 // begin runs only for engine-as-compute reproof. A zero activation permits
 // ordinary strict inventory, never an exception for a provider container.
 func (p providerReproof) begin(ctx context.Context, admission box.AgyAdmission) (podman.ProviderProof, func() error, error) {
+	return p.observe(ctx, admission, &providerObservation{})
+}
+
+type providerObservation struct {
+	witness store.AgyReproof
+	revoked <-chan struct{}
+}
+
+func (o providerObservation) current() bool {
+	select {
+	case <-o.revoked:
+		return false
+	default:
+		return true
+	}
+}
+
+func (p providerReproof) observe(ctx context.Context, admission box.AgyAdmission, o *providerObservation) (podman.ProviderProof, func() error, error) {
+	if p.snapshot == nil {
+		return podman.ProviderProof{}, nil, errors.New("provider proof unavailable")
+	}
 	before, err := p.snapshot(ctx, admission)
 	if err != nil {
 		return podman.ProviderProof{}, nil, err
 	}
 	var observed podman.ProviderProof
-	var revoked <-chan struct{}
+	o.witness = before
 	if before.Activation != (private.Activation{}) {
-		observed, revoked, err = p.boot(before.Activation)
+		observed, o.revoked, err = p.boot(before.Activation)
 		if err != nil {
 			return podman.ProviderProof{}, nil, err
 		}
@@ -41,11 +63,33 @@ func (p providerReproof) begin(ctx context.Context, admission box.AgyAdmission) 
 		if before != after {
 			return errors.New("provider registration or activation changed during inspection")
 		}
-		select {
-		case <-revoked:
+		if !o.current() {
 			return errors.New("provider boot revoked during inspection")
-		default:
-			return nil
 		}
+		return nil
 	}, nil
+}
+
+// ObservePlacement returns only what the one physical check observed, not a
+// second snapshot assembled afterwards. Never construct or restore a master
+// for speculative placement. Actual host operations prove again at use.
+func (b *Boxes) ObservePlacement(ctx context.Context, host contract.HostName) (*store.EnginePlacement, error) {
+	b.mu.Lock()
+	h := b.hosts[host]
+	b.mu.Unlock()
+	if h == nil {
+		return nil, errors.New("no established driver for placement")
+	}
+	a, _, err := b.Store.AgyAdmission(ctx, host, false)
+	if err != nil {
+		return nil, err
+	}
+	var o providerObservation
+	stamp, err := h.ObservePlacement(ctx, a, func(ctx context.Context, current box.AgyAdmission) (podman.ProviderProof, func() error, error) {
+		return b.providerProof.observe(ctx, current, &o)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &store.EnginePlacement{Host: host, Admission: a, Witness: o.witness, Current: func() bool { return stamp.Current() && o.current() }}, nil
 }
