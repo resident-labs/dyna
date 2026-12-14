@@ -47,6 +47,7 @@ type boxStore interface {
 	PinWorkflowImage(context.Context, contract.SessionID, string) (string, error)
 	BoxCutover(context.Context) (string, func(), error)
 	AgyAdmission(context.Context, contract.HostName, bool) (box.AgyAdmission, func(), error)
+	AgyWorkspaces(context.Context, contract.HostName) (map[contract.BoxID]box.AgyWorkspace, error)
 	AgyCutover(context.Context) (store.AgyCutover, bool, error)
 }
 

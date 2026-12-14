@@ -69,6 +69,17 @@ type Host struct {
 	Services []ServiceHold
 }
 
+// AgyWorkspace is a current allocation that can be considered for a narrow
+// physical inventory exception. The same observation must bracket the scan.
+type AgyWorkspace struct {
+	Box                      contract.BoxID
+	Session                  contract.SessionID
+	State                    contract.BoxState
+	Want                     string
+	Updated, Launch, Handoff int64
+	BindOnly                 bool
+}
+
 // RetainedNamespace identifies an inert box generation, including its pod,
 // containers and volumes. Digest covers ownership metadata, never contents.
 type RetainedNamespace struct {
