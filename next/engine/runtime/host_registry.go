@@ -34,7 +34,7 @@ func (b *Boxes) cache(name contract.HostName, h *podman.Host) {
 	h.SetAgyAdmission(func(ctx context.Context, mutate bool) (box.AgyAdmission, func(), error) {
 		return b.Store.AgyAdmission(ctx, name, mutate)
 	})
-	h.SetAgyWorkspaces(func(ctx context.Context) (map[contract.BoxID]box.AgyWorkspace, error) {
+	h.SetAgyWorkspaces(func(ctx context.Context) (box.AgyWorkspaces, error) {
 		return b.Store.AgyWorkspaces(ctx, name)
 	})
 	h.SetBoxAccess(func(ctx context.Context, id contract.BoxID) error { return b.Store.CheckBoxAccess(ctx, name, id) })

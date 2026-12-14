@@ -115,16 +115,20 @@ namespace_load_birth() {
 // an EXIT unlock trap: interrupted wrappers retain the lock in surviving work.
 // All namespace files live outside container, workspace, stack and room trees.
 const namespaceScript = namespaceAcquire + namespaceBody
-const namespaceAcquire = namespaceProcAccess + `set -eu
+const namespaceAcquire = namespaceSetup + namespaceLock
+const namespaceSetup = namespaceProcAccess + `set -eu
 umask 077
 trap : HUP PIPE TERM
 root=$1; id=$2; mode=$3; shift 3
 check=0
 if test "$mode" = recover && test "${1:-}" = --check; then check=1; fi
 birth_file="$root/locks/box-$id.born"
-SECONDS=0
 if test "$check" = 0; then
  mkdir -p -- "$root/locks"
+fi
+`
+const namespaceLock = `SECONDS=0
+if test "$check" = 0; then
  exec 9> "$root/locks/box-$id.rotate"
  flock -x -w 15 9 || exit 252
  if ! test -e "$root/locks/box-$id.lock"; then
@@ -314,6 +318,12 @@ func (h *Host) namespace(ctx context.Context, id contract.BoxID, mode string, co
 		return nil, err
 	}
 	defer release()
+	removing := mode == "remove" || mode == "recreate"
+	if mode == "remove" {
+		mode = "delete"
+	} else if mode == "recreate" {
+		mode = "launch"
+	}
 	direct := mode == "read" || mode == "delete"
 	if mode == "launch-read" {
 		mode = "read"
@@ -329,11 +339,9 @@ func (h *Host) namespace(ctx context.Context, id contract.BoxID, mode string, co
 		}
 	}
 	script := namespaceScript
-	recreate := mode == "recreate"
-	if recreate {
+	if removing && mode == "launch" {
 		// Even before cutover an ordinary wake must not remove a legacy
 		// container's writable layer. Check under the same lock as removal.
-		mode = "launch"
 		script = namespaceAcquire + agyMountChecks + checkExistingMounts + namespaceBody
 	}
 	var ssh []string
@@ -381,7 +389,7 @@ func (h *Host) namespace(ctx context.Context, id contract.BoxID, mode string, co
 			if ssh != nil {
 				h.clearProof()
 			}
-			if recreate && exit == 32 {
+			if removing && exit == 32 {
 				return nil, errors.New("legacy agy mounts held: owner must preserve the workspace and retire the stopped container before retrying")
 			}
 			if ssh != nil {
@@ -567,7 +575,9 @@ func (h *Host) RemoveBox(ctx context.Context, id contract.BoxID, epoch uint64, v
 			return err
 		}
 	}
-	script := "set -eu\n" + removeContainersCommand(id)
+	// Check inside the locked delete body, after the epoch check. A delayed
+	// close must not even inspect a newer generation under the same name.
+	script := "set -eu\nroot=" + quote(h.dataDir) + "\nid=$1\n" + agyMountChecks + checkExistingMounts + removeContainersCommand(id)
 	if volumes {
 		script += "\n" + removeVolumesCommand(id)
 	}
@@ -576,7 +586,7 @@ func (h *Host) RemoveBox(ctx context.Context, id contract.BoxID, epoch uint64, v
 	}
 	socket := (box.Layout{HostData: h.dataDir}).HostSocket(id)
 	script += "\n" + shellCommand("rm", "-f", "--", socket) + "\n" + "[ ! -d " + quote(filepath.Dir(socket)) + " ] || " + shellCommand("rmdir", "--", filepath.Dir(socket))
-	_, err := h.namespace(ctx, id, "delete", "--expect-epoch", strconv.FormatUint(epoch, 10), "bash", "-c", script, "dyna-remove-box", string(id), slice)
+	_, err := h.namespace(ctx, id, "remove", "--expect-epoch", strconv.FormatUint(epoch, 10), "bash", "-c", script, "dyna-remove-box", string(id), slice)
 	if err == nil {
 		h.forgetBoxForwards(id)
 	}

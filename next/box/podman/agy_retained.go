@@ -93,16 +93,9 @@ without_locks() (
 # The first namespace operation creates .rotate before it can open the lock
 # or touch the workspace. Prove no writer has started, never infer this from
 # a failed stat of .lock. Include temporary files and dangling links.
-unused_namespace() {
- local dir=$root/locks prefix=box-$1 found stamp
+` + namespaceAbsent + `unused_namespace() {
  if podman container exists "$1" </dev/null; then return 1; else [[ $? == 1 ]] || return 1; fi
- [[ -d $dir && -r $dir && -x $dir && ! -L $dir ]] || return 1
- stamp=$(stat -c '%d:%i:%z' -- "$dir") || return 1
- found=$(find "$dir" -maxdepth 1 \( -name "$prefix" -o -name "$prefix.*" \) -printf x -quit) || return 1
- [[ -z $found && -n $stamp && ! -L $dir ]] || return 1
- local final
- final=$(stat -c '%d:%i:%z' -- "$dir") && [[ $stamp == "$final" ]] || return 1
- printf '%s' "$stamp"
+ namespace_absent "$1"
 }
 # A pre-rotation volume removal could leave an unregistered directory.
 # It is not a volume: guardedNamespaceScript still rejects any use of it.
@@ -349,7 +342,7 @@ exit "$?"`
 
 // SetAgyWorkspaces supplies the local ownership check for an inventory. A
 // driver without it can only prove ordinary, fully fenced generations.
-func (h *Host) SetAgyWorkspaces(read func(context.Context) (map[contract.BoxID]box.AgyWorkspace, error)) {
+func (h *Host) SetAgyWorkspaces(read func(context.Context) (box.AgyWorkspaces, error)) {
 	h.agyWorkspaces = read
 }
 
@@ -415,7 +408,7 @@ func (h *Host) inspectAgy(ctx context.Context, ssh []string, cutover string, pro
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	ctx = context.WithValue(ctx, remoteCancelKey{}, false)
-	var before map[contract.BoxID]box.AgyWorkspace
+	var before box.AgyWorkspaces
 	if h.agyWorkspaces != nil {
 		var err error
 		before, err = h.agyWorkspaces(ctx)
@@ -516,12 +509,12 @@ func (h *Host) inspectAgy(ctx context.Context, ssh []string, cutover string, pro
 			return nil, errProviderProof
 		}
 	}
-	if len(before) != 0 {
+	if before.Begun || len(before.Owners) != 0 {
 		after, err := h.agyWorkspaces(ctx)
-		if err != nil {
+		if err != nil || before.Begun != after.Begun || !maps.Equal(before.Retained, after.Retained) {
 			return nil, errInventoryNamespace
 		}
-		maps.DeleteFunc(before, func(id contract.BoxID, w box.AgyWorkspace) bool { return after[id] != w })
+		maps.DeleteFunc(before.Owners, func(id contract.BoxID, w box.AgyWorkspace) bool { return after.Owners[id] != w })
 	}
 	return retainedNamespaces(out, h.dataDir, cutover, before)
 }
@@ -595,7 +588,7 @@ type agyGeneration struct {
 
 // A volume alone is possible after container-only cleanup. A container alone
 // is not: the main mount and every Compose member must resolve to this box.
-func retainedNamespaces(out []byte, root, cutover string, workspace map[contract.BoxID]box.AgyWorkspace) ([]box.RetainedNamespace, error) {
+func retainedNamespaces(out []byte, root, cutover string, workspace box.AgyWorkspaces) ([]box.RetainedNamespace, error) {
 	body, ok := bytes.CutSuffix(out, []byte("complete "+cutover+"\n"))
 	if !ok {
 		return nil, errInventoryTransport
@@ -641,7 +634,7 @@ func retainedNamespaces(out []byte, root, cutover string, workspace map[contract
 			physical[identity[1]] = true
 			volumes[name] = id
 			if parts[3] == "pre-epoch" {
-				if workspace[id].Box != id || name != "dyna-box-"+string(id) || identity[2] != "" || names[string(id)] {
+				if !workspace.Begun && workspace.Owners[id].Box != id || name != "dyna-box-"+string(id) || identity[2] != "" || names[string(id)] {
 					return nil, errInventoryNamespace
 				}
 				// Reserve the name but never publish a generation. A pod, labelled
@@ -749,7 +742,7 @@ func retainedNamespaces(out []byte, root, cutover string, workspace map[contract
 		// A stopped definition alone is not a workspace with legacy state.
 		// Leave it bound to its session: the mount guard still refuses to
 		// start, exec or recreate it until the owner retires the definition.
-		if !g.state && g.program && g.account && g.stopped && g.pod == "" && !g.stackVolume && workspace[g.Box].BindOnly {
+		if !g.state && g.program && g.account && g.stopped && g.pod == "" && !g.stackVolume && workspace.AllowBindOnly(g.Box) {
 			continue
 		}
 		g.Digest = fmt.Sprintf("%x", sha256.Sum256(g.metadata.Bytes()))
