@@ -441,6 +441,11 @@ func (h *Harness) sendPrompt(t *turn, p *process, sid string, blocks []map[strin
 	if warning != "" {
 		h.notice(warning)
 	}
+	h.mu.Lock()
+	if t.log == nil {
+		t.log = log
+	}
+	h.mu.Unlock()
 	pending, err := p.client.Start("session/prompt", map[string]any{"sessionId": sid, "prompt": blocks})
 	if err != nil {
 		h.notePromptLoss(err)
@@ -457,7 +462,12 @@ func (h *Harness) sendPrompt(t *turn, p *process, sid string, blocks []map[strin
 			} `json:"usage"`
 		}
 		err := pending.Wait(context.Background(), &raw)
-		h.notePromptLoss(err)
+		h.mu.Lock()
+		logEnded := t.logEnded
+		h.mu.Unlock()
+		if !logEnded {
+			h.notePromptLoss(err)
+		}
 		if carried {
 			h.handoffResult(err)
 		}
@@ -489,7 +499,7 @@ func (t *turn) finishPrompt(h *Harness, p *process, reason string, step *session
 	}
 	t.settle()
 	if err != nil {
-		if t.aborted || t.err != nil {
+		if t.aborted || t.logEnded || t.err != nil {
 			return
 		}
 		// T3 reads no failure out of an RPC error's text and shows none of agy's own (provider-core failure.ts).

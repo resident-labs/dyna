@@ -453,6 +453,16 @@ func (a *agent) prompt(id json.RawMessage, text string, steered, held chan strin
 			steered <- "steer"
 			return
 		}
+		if text == "steerhang" {
+			// Reproduce agy going IDLE after INVALID_ARGUMENT while prompts stay open.
+			a.step(sessiondb.StepError, "INVALID_ARGUMENT (code 400): Request contains an invalid argument.")
+			return
+		}
+		if text == "steerfailorphan" {
+			// Answer the steer with an error step while leaving the first prompt unanswered.
+			a.failStep(id, "Error 400, Message: Request contains an invalid argument., Status: INVALID_ARGUMENT", false)
+			return
+		}
 		if text != "quiet steer" {
 			a.text("steer seen")
 		}
