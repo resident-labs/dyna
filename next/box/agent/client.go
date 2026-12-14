@@ -99,7 +99,7 @@ func (c *Client) Run(ctx context.Context) {
 		case item := <-c.queue:
 			var delay backoff
 			for {
-				body, err := c.postPinned(ctx, item.method, item.body, item.turn)
+				body, err := postPinned(ctx, c.http, item.method, item.body, item.turn)
 				var rejected apiError
 				if err == nil || errors.As(err, &rejected) || ctx.Err() != nil {
 					item.result <- response{body, err}
@@ -119,10 +119,10 @@ func (c *Client) Run(ctx context.Context) {
 }
 
 func (c *Client) post(ctx context.Context, method contract.Method, body []byte) ([]byte, error) {
-	return c.postPinned(ctx, method, body, "")
+	return postPinned(ctx, c.http, method, body, "")
 }
 
-func (c *Client) postPinned(ctx context.Context, method contract.Method, body []byte, turn contract.TurnID) ([]byte, error) {
+func postPinned(ctx context.Context, client *http.Client, method contract.Method, body []byte, turn contract.TurnID) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://dyna/v1/"+string(method), bytes.NewReader(body))
 	if err != nil {
 		return nil, err
@@ -131,7 +131,7 @@ func (c *Client) postPinned(ctx context.Context, method contract.Method, body []
 	if turn != "" {
 		req.Header.Set(contract.TurnHeader, string(turn))
 	}
-	resp, err := c.http.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -306,7 +306,7 @@ func (c *Client) callPinned(ctx context.Context, method contract.Method, body []
 }
 
 func (c *Client) Hello(ctx context.Context, workspace string) (contract.BoxHelloResponse, error) {
-	body, err := json.Marshal(contract.BoxHelloRequest{Workspace: workspace, WaitForChannel: true, CanHandoff: true, LaunchGen: launchGen()})
+	body, err := json.Marshal(contract.BoxHelloRequest{Workspace: workspace, Conversations: true, ComputeOnly: true, WaitForChannel: true, CanHandoff: true, LaunchGen: launchGen()})
 	if err != nil {
 		return contract.BoxHelloResponse{}, err
 	}

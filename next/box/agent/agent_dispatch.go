@@ -44,10 +44,10 @@ func (a *Agents) dispatch(ctx context.Context, run *agentRunning, turn contract.
 				control.Stop = true
 
 			case <-run.steer:
-				a.mu.Lock()
+				run.mu.Lock()
 				control.Text = strings.Join(run.pending, "\n\n")
 				run.pending = nil
-				a.mu.Unlock()
+				run.mu.Unlock()
 				if control.Text == "" {
 					continue
 				}

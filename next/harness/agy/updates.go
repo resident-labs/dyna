@@ -102,7 +102,7 @@ func (h *Harness) notify(method string, raw json.RawMessage) {
 	switch u.Kind {
 	case "usage_update":
 		// Every model reply ends with usage_update, including replies before a steer or with no prompt open (T3 replyEndsWithUsageUpdate).
-		t.textClosed = true
+		t.closeReply()
 		if t.open == 0 {
 			t.reply = false
 		}
