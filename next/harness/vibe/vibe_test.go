@@ -15,6 +15,7 @@ import (
 	"github.com/resident-labs/dyna/harness"
 	"github.com/resident-labs/dyna/harness/acp"
 	"github.com/resident-labs/dyna/harness/agy/fakeagent"
+	"github.com/resident-labs/dyna/harness/pig"
 )
 
 func TestMain(m *testing.M) {
@@ -185,10 +186,42 @@ func TestExactLoadAndSerialDelivery(t *testing.T) {
 	if err != nil || got.Final != "ok" {
 		t.Fatalf("later turn: %+v %v", got, err)
 	}
+	if err := again.SetPromptSections(ctx, []contract.ContextSection{{Key: contract.ContextPreamble, Text: "warm session rules"}}); err != nil {
+		t.Fatal(err)
+	}
+	deliveries := map[contract.DeliverySeq]contract.TurnID{3: "later", 4: "warm", 5: "unchanged"}
+	for _, delivery := range []contract.DeliverySeq{4, 5} {
+		if _, err := again.Start(ctx, deliveries[delivery], []contract.TurnInput{{Delivery: delivery, Text: "say warm"}}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
 	wire := read(t, filepath.Join(c.Home, "fake.log"))
 	mirror := read(t, c.Resume)
-	if !strings.Contains(wire, "Changed section preamble") || strings.Count(wire, "<dyna_instructions>") > 1 || strings.Count(wire, "only once") != 1 || strings.Count(wire, `"session/new"`) != 1 || strings.Count(wire, `"session/load"`) != 3 || strings.Contains(wire, "@/") || strings.Contains(wire, "@~") || !strings.Contains(wire, "@\u200b/private/image.png") || strings.Contains(mirror, "REPLAYED HISTORY") || strings.Contains(mirror, "session rules") || !strings.Contains(mirror, "/clear @/private/image.png") {
-		t.Fatal("unexpected replay, native mention, or hidden text in mirror")
+	if strings.Count(wire, "Changed section preamble") != 2 || strings.Count(wire, "<dyna_instructions>") > 1 || strings.Count(wire, "only once") != 1 || strings.Count(wire, `"session/new"`) != 1 || strings.Count(wire, `"session/load"`) != 3 {
+		t.Fatal("unexpected replay or prompt update count")
+	}
+	if strings.Contains(wire, "@/") || strings.Contains(wire, "@~") || !strings.Contains(wire, "@\u200b/private/image.png") {
+		t.Fatal("native file mention on the wire")
+	}
+	if strings.Contains(mirror, "REPLAYED HISTORY") || strings.Contains(mirror, "only once") || !strings.Contains(mirror, "/clear @/private/image.png") || strings.Count(mirror, `"custom_message"`) != 2 {
+		t.Fatal("unexpected history, user text or context update count in mirror")
+	}
+	// Only the hidden updates may carry instructions. The normal transcript reader must
+	// associate each one with the turn it preceded, with none for unchanged sections.
+	for line := range strings.SplitSeq(mirror, "\n") {
+		if strings.Contains(line, "session rules") && (!strings.Contains(line, `"display":false`) || strings.Contains(line, "/clear") || strings.Contains(line, "say warm")) {
+			t.Fatalf("context mixed with user input: %s", line)
+		}
+	}
+	items, _, _, err := pig.ReadTranscript(strings.NewReader(mirror), deliveries, "vibe", "", 0, 64)
+	if err != nil || len(items) != 5 {
+		t.Fatalf("transcript: %+v %v", items, err)
+	}
+	for i, expected := range []string{"updated session rules", "warm session rules"} {
+		update := items[2*i]
+		if update.Kind != contract.TranscriptContext || update.Turn != deliveries[contract.DeliverySeq(i+3)] || update.ID == "" || update.At.IsZero() || len(update.Sections) == 0 || update.Sections[0].Name != "preamble" || !strings.Contains(update.Sections[0].Diff, "+"+expected) {
+			t.Fatalf("context update: %+v", update)
+		}
 	}
 	changed := c.Model
 	changed.Thinking = contract.ThinkingHigh

@@ -156,10 +156,16 @@ func (h *Harness) FollowUp(ctx context.Context, input contract.TurnInput) error 
 func (h *Harness) ClearQueue(context.Context) error { return nil } // owned by the turn
 
 func (h *Harness) record(msg map[string]any) error {
+	return h.appendEntry(map[string]any{"type": "message", "message": msg})
+}
+
+func (h *Harness) appendEntry(entry map[string]any) error {
 	file, err := os.OpenFile(h.mirror, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
 	if err != nil {
 		return err
 	}
-	err = json.NewEncoder(file).Encode(map[string]any{"type": "message", "id": rand.Text(), "timestamp": time.Now().UTC().Format(time.RFC3339Nano), "message": msg})
+	entry["id"] = rand.Text()
+	entry["timestamp"] = time.Now().UTC().Format(time.RFC3339Nano)
+	err = json.NewEncoder(file).Encode(entry)
 	return errors.Join(err, file.Close())
 }
