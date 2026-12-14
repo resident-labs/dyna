@@ -16,6 +16,7 @@ import (
 	"github.com/resident-labs/dyna/harness"
 	"github.com/resident-labs/dyna/harness/acp"
 	"github.com/resident-labs/dyna/harness/agy/handoff"
+	"github.com/resident-labs/dyna/harness/pig"
 )
 
 type turn struct {
@@ -43,8 +44,7 @@ func (h *Harness) context() map[string]string {
 	return sections
 }
 
-func (h *Harness) writeContext(text *strings.Builder) {
-	current := h.context()
+func (h *Harness) writeContext(text *strings.Builder, current map[string]string) map[string]any {
 	if h.baseline == nil {
 		fmt.Fprintf(text, "<dyna_instructions>\n%s\n</dyna_instructions>\n", current["preamble"])
 		for _, s := range h.sections {
@@ -52,7 +52,7 @@ func (h *Harness) writeContext(text *strings.Builder) {
 				fmt.Fprintf(text, "<external_%s>\n%s\n</external_%s>\n", s.Key, s.Text, s.Key)
 			}
 		}
-		return
+		return nil
 	}
 	var changes []string
 	for _, key := range slices.Sorted(maps.Keys(current)) {
@@ -68,17 +68,21 @@ func (h *Harness) writeContext(text *strings.Builder) {
 			changes = append(changes, "Removed section "+key+".")
 		}
 	}
-	if len(changes) > 0 {
-		fmt.Fprintf(text, "[Context update]\n%s\n[/Context update]\n", strings.Join(changes, "\n\n"))
+	if len(changes) == 0 {
+		return nil
 	}
+	content, update := pig.ContextUpdate(changes, current)
+	text.WriteString(content)
+	text.WriteByte('\n')
+	return update
 }
 
 // Vibe's slash commands and file mentions run before model dispatch. Quote
 // every turn, not just the opening prompt, and break @path tokens even in
 // context and carried history. Attachments come exclusively from compute.
-func (h *Harness) blocks(ctx context.Context, id contract.TurnID, inputs []contract.TurnInput) ([]map[string]any, error) {
+func (h *Harness) blocks(ctx context.Context, id contract.TurnID, inputs []contract.TurnInput, current map[string]string) ([]map[string]any, map[string]any, error) {
 	var text strings.Builder
-	h.writeContext(&text)
+	update := h.writeContext(&text, current)
 	for i, input := range inputs {
 		body := input.Text
 		if i == 0 && h.carried != "" {
@@ -88,7 +92,7 @@ func (h *Harness) blocks(ctx context.Context, id contract.TurnID, inputs []contr
 	}
 	blocks := []map[string]any{{"type": "text", "text": strings.ReplaceAll(text.String(), "@", "@\u200b")}}
 	images, err := h.images(ctx, id, inputs)
-	return append(blocks, images...), err
+	return append(blocks, images...), update, err
 }
 
 func (h *Harness) Start(ctx context.Context, id contract.TurnID, inputs []contract.TurnInput, started func()) (contract.TurnEnded, error) {
@@ -120,7 +124,8 @@ func (h *Harness) Start(ctx context.Context, id contract.TurnID, inputs []contra
 }
 
 func (h *Harness) prompt(ctx context.Context, t *turn, inputs []contract.TurnInput, started func(), result *contract.TurnEnded) error {
-	blocks, err := h.blocks(ctx, t.id, inputs)
+	current := h.context()
+	blocks, update, err := h.blocks(ctx, t.id, inputs, current)
 	if ctx.Err() != nil {
 		result.Outcome = contract.TurnStopped
 		return nil
@@ -156,6 +161,12 @@ func (h *Harness) prompt(ctx context.Context, t *turn, inputs []contract.TurnInp
 	if err != nil {
 		h.lost.Store(true)
 		return errors.New("Vibe prompt transport failed")
+	}
+	if update != nil {
+		if err := h.appendEntry(update); err != nil {
+			h.lost.Store(true)
+			return err
+		}
 	}
 	for _, input := range inputs {
 		if err := h.record(map[string]any{"role": "user", "deliveryId": strconv.FormatInt(int64(input.Delivery), 10), "content": []map[string]any{{"type": "text", "text": input.Text}}}); err != nil {
@@ -200,7 +211,7 @@ func (h *Harness) prompt(ctx context.Context, t *turn, inputs []contract.TurnInp
 	if r.compacted {
 		h.baseline = nil
 	} else if result.Outcome == contract.TurnCompleted {
-		h.baseline = h.context()
+		h.baseline = current
 	}
 	if err := h.save(); err != nil {
 		h.lost.Store(true)
