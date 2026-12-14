@@ -83,6 +83,9 @@ func (devService) AgyUse(context.Context, contract.Principal, contract.AgyUseReq
 func (devService) AgyImport(context.Context, contract.Principal, contract.AgyImportRequest) (contract.AgyImportResponse, *contract.Error) {
 	return contract.AgyImportResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "webdev imports no account"}
 }
+func (devService) VibeImport(context.Context, contract.Principal, contract.VibeImportRequest) (contract.VibeImportResponse, *contract.Error) {
+	return contract.VibeImportResponse{}, &contract.Error{Code: contract.ErrForbidden, Message: "owner socket only"}
+}
 func (devService) HostAgySeed(context.Context, contract.Principal, contract.HostAgySeedRequest) (contract.HostAgySeedResponse, *contract.Error) {
 	return contract.HostAgySeedResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "webdev seeds no host"}
 }

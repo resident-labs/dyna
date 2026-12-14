@@ -1,12 +1,16 @@
-import type { Account, AccountProviderInfo, AccountUsage, ConnectFlow, ConnectMethod, RoomSummary, SessionAccountIssue, SessionAccountResponse, ProviderActivation, ProviderHold, ActivationSession } from "./contract.gen.ts";
+import type { Account, AccountProvider, AccountProviderInfo, AccountUsage, ConnectFlow, ConnectMethod, RoomSummary, SessionAccountIssue, SessionAccountResponse, ProviderActivation, ProviderHold, ActivationSession } from "./contract.gen.ts";
 import { APIError } from "./client.ts";
 import type { Chip } from "./settings-list.ts";
 import { balancesText, causeText, limitReached, outOfLimit, visibleWindows, windowMeter } from "./usage.ts";
 import { clock } from "./feed.ts";
 
-// An account as Settings > Accounts lists it (spec 5.13): its provider from the catalog, which an account of a
-// provider the catalog no longer has lacks, its name on screen, and its usage from accounts.quota when that has it.
-export type AccountItem = { account: Account; provider?: AccountProviderInfo; name: string; usage?: AccountUsage };
+// An account as Settings > Accounts lists it (spec 5.13): its names on screen, the catalog entry if the provider
+// supports Add, and its usage from accounts.quota when that has it.
+export type AccountItem = { account: Account; provider?: AccountProviderInfo; providerName: string; name: string; usage?: AccountUsage };
+
+// Vibe sign-ins come from the CLI, not the catalog of providers Add can connect.
+const providerName = (id: AccountProvider, info?: AccountProviderInfo) => info?.displayName ?? (id === "vibe" ? "Mistral Vibe" : id);
+export const cliProvider = (id: AccountProvider) => id === "agy" || id === "vibe";
 
 // An account whose renewal was refused: it still serves until its token ends (sign_in_needed), or it has ended.
 export const needsSignIn = (account: Account) => account.state === "sign_in_needed" || account.state === "sign_in_expired";
@@ -64,7 +68,8 @@ export function accountItems(accounts: readonly Account[], providers: readonly A
     const provider = providers.find(p => p.id === account.provider);
     const nth = (seen.get(account.provider) ?? 0) + 1;
     seen.set(account.provider, nth);
-    return { account, provider, name: account.label || `${provider?.displayName ?? account.provider} account ${nth}`, usage: usage.find(u => u.accountId === account.id) };
+    const display = providerName(account.provider, provider);
+    return { account, provider, providerName: display, name: account.label || `${display} account ${nth}`, usage: usage.find(u => u.accountId === account.id) };
   });
 }
 
@@ -87,15 +92,15 @@ export function accountPill(account: Account, usage?: AccountUsage, now = Date.n
   return undefined;
 }
 
-// Storing an Antigravity sign-in does not activate it. A missing token is not a stored sign-in.
-export const agyStatus = (account: Account) => account.state === "sign_in_expired" ? "Sign-in expired" : account.active ? "In use" : "Stored, not in use";
+// Storing a CLI sign-in does not activate it. A missing token is not a stored sign-in.
+export const cliStatus = (account: Account) => account.state === "sign_in_expired" ? "Sign-in expired" : account.active ? "In use" : "Stored, not in use";
 
 // A row's second line: the rooms it serves and those that prefer it, then one value for a state the row's bars cannot show.
 export function accountLine(item: AccountItem, now = Date.now()): string {
   const { account, usage } = item;
   const paused = accountPauseText(item, now);
   if (quotaHeld(account) && paused) return paused;
-  if (account.provider === "agy") return paused ?? agyStatus(account);
+  if (cliProvider(account.provider)) return paused ?? cliStatus(account);
   const count = (n: number) => `${n.toLocaleString("en")} ${n === 1 ? "room" : "rooms"}`;
   const n = account.rooms?.length ?? 0, preferred = account.preferred?.length ?? 0;
   const rooms = (n ? count(n) : "Every room") + (preferred ? ` · preferred by ${count(preferred)}` : "");
@@ -181,7 +186,7 @@ export const pollFailure = (flow: ConnectFlow) => flow === "code" ? loginUnfinis
 // account, or neither (reserved for a first activation). Prefer the interrupted target when retrying.
 export function providerSwitch(row: ProviderActivation, items: AccountItem[], providers: AccountProviderInfo[]) {
   const members = items.filter(each => each.account.provider === row.provider);
-  const name = providers.find(p => p.id === row.provider)?.displayName ?? row.provider;
+  const name = providerName(row.provider, providers.find(p => p.id === row.provider));
   const label = (id?: string) => members.find(each => each.account.id === id)?.name ?? id;
   const retry = row.target || row.account;
   const canSwitch = row.state === "held" ? !!retry : row.state === "active" && !!row.account;

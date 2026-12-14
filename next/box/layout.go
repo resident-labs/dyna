@@ -402,9 +402,15 @@ func (l Layout) HostVibeRelease() string { return filepath.Join(l.HostVibe(), "3
 const VibeDir = "/opt/vibe"
 const VibeBinary = VibeDir + "/vibe-acp"
 
+// HostVibeImports holds sign-in directories staged by the owner, outside all box mounts.
+func (l Layout) HostVibeImports() string { return filepath.Join(l.HostVibe(), "imports") }
+
+// HostVibeAccounts stores the engine host's private Vibe sign-ins.
+func (l Layout) HostVibeAccounts() string { return filepath.Join(l.HostVibe(), "accounts") }
+
 // HostVibeToken is the private directory holding one Vibe sign-in (.env and auth_mechanism.json).
 func (l Layout) HostVibeToken(id string) string {
-	return filepath.Join(l.HostVibe(), "accounts", id)
+	return filepath.Join(l.HostVibeAccounts(), id)
 }
 
 // HostAgyCopyPattern finds the half-written token copies an engine crash left in the token folder.

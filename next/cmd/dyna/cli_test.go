@@ -72,6 +72,7 @@ type fakeClient struct {
 	agyInspect     contract.AgyInspectResponse
 	agyStopHeld    *contract.AgyStopHeldRequest
 	agyImport      *contract.AgyImportRequest
+	vibeImport     *contract.VibeImportRequest
 	hostSet        *contract.HostSetRequest
 	profiles       []contract.ProfileEntry
 	profileSet     *contract.ProfileSetRequest
@@ -239,6 +240,10 @@ func (f *fakeClient) AgyInspect(context.Context, contract.AgyInspectRequest) (co
 func (f *fakeClient) AgyImport(_ context.Context, q contract.AgyImportRequest) (contract.AgyImportResponse, error) {
 	f.agyImport = &q
 	return contract.AgyImportResponse{Account: "agy_x"}, nil
+}
+func (f *fakeClient) VibeImport(_ context.Context, q contract.VibeImportRequest) (contract.VibeImportResponse, error) {
+	f.vibeImport = &q
+	return contract.VibeImportResponse{Account: "vibe_x"}, nil
 }
 func (f *fakeClient) HostSetLimits(_ context.Context, q contract.HostSetLimitsRequest) (contract.HostSetLimitsResponse, error) {
 	f.hostLimit = &q
@@ -1131,6 +1136,18 @@ func TestServiceSendCLI(t *testing.T) {
 	got := runCLI(t, f, "service", "send", "--room", "room_1", "agent-chat", "#general", "hello world")
 	if strings.TrimSpace(got) != "out_1" {
 		t.Fatalf("service send output = %q, want out_1", got)
+	}
+}
+
+func TestVibeImportCLI(t *testing.T) {
+	f := &fakeClient{}
+	for _, args := range [][]string{{"First"}, {"--file", "first"}, {"First", "--file", "first", "--active"}} {
+		if _, err := execCLI(f, append([]string{"vibe", "import"}, args...)...); err == nil || f.vibeImport != nil {
+			t.Fatalf("accepted %v: %v", args, err)
+		}
+	}
+	if got := runCLI(t, f, "vibe", "import", "First", "--file", "first"); got != "vibe_x\n" || f.vibeImport == nil || *f.vibeImport != (contract.VibeImportRequest{Label: "First", File: "first"}) {
+		t.Fatalf("import: %q %+v", got, f.vibeImport)
 	}
 }
 

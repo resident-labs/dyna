@@ -67,7 +67,7 @@ func (s *Service) replaceBox(ctx context.Context, old box.Box, fresh contract.Bo
 	if plan.Handoff != 0 && event.From.Kind != contract.PrincipalOwner {
 		return false, forbidden()
 	}
-	if s.AgyProfile(plan.Profile) {
+	if s.ACPProfile(plan.Profile) {
 		return false, replacementProblem(store.ErrReplacementLegacy)
 	}
 	// Check before touching the source, and again after the old host answers.
@@ -115,7 +115,7 @@ func (s *Service) replaceBox(ctx context.Context, old box.Box, fresh contract.Bo
 		return false, problem
 	}
 	err = s.withConversationProfile(plan.Profile, func(p conversationProfile) error {
-		if p.Harness == contract.HarnessAgy || plan.Handoff != 0 && p.Harness != contract.HarnessPig {
+		if p.Harness != contract.HarnessPig {
 			return store.ErrReplacementLegacy
 		}
 		var err error

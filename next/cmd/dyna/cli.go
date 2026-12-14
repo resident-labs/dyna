@@ -31,6 +31,7 @@ func addCLI(root *cobra.Command, getClient func() client) {
 
 	root.AddCommand(hostCommand(getClient))
 	root.AddCommand(agyCommand(getClient))
+	root.AddCommand(vibeCommand(getClient))
 	root.AddCommand(poolCommand(getClient))
 	root.AddCommand(serviceCommand(getClient))
 	root.AddCommand(browserCommand(getClient))

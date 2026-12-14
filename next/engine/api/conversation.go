@@ -312,7 +312,7 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 			}
 			// The binding chooses compact descriptions, never the write grant.
 			readOnly := path == contract.GitHubReadPath
-			if readOnly && c.Activation.Provider == contract.ProviderAgy {
+			if readOnly && (c.Activation.Provider == contract.ProviderAgy || c.Activation.Provider == contract.ProviderVibe) {
 				r.URL.Path = contract.GitHubAgyPath
 			}
 			a.githubTools(githubCaller, w, r, readOnly, pin.Turn != "")

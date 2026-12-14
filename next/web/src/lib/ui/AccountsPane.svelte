@@ -2,7 +2,7 @@
   import { onMount, tick, type Snippet } from "svelte";
   import { call, SignedOut } from "../client.ts";
   import { accountChips, accountItems, accountLine, accountPaused, accountPauseText, accountPill, addProviderError, loginUnfinished, pasteFailure, pollFailure, labelRefusal, parseModelIDs, providerChoices, refused, reconnectUnavailable, removalPrompt,
-    needsSignIn, renewalNote, resumeProblem, quotaHeld, providerSwitch, type ProviderSwitch, agyStatus, switchProblem, usageHint, usageNote, type AccountItem } from "../accounts.ts";
+    needsSignIn, renewalNote, resumeProblem, quotaHeld, providerSwitch, type ProviderSwitch, cliProvider, cliStatus, switchProblem, usageHint, usageNote, type AccountItem } from "../accounts.ts";
   import { balancesText, visibleWindows } from "../usage.ts";
   import { confirm } from "../modal.ts";
   import type { Account, AccountProviderInfo, AccountUsage, AccountsConnectResponse, AccountsActivateResponse, ProviderActivation, ConnectFlow, RoomSummary } from "../contract.gen.ts";
@@ -275,7 +275,8 @@
   }
   async function remove(each: AccountItem) {
     problem = "";
-    const ok = await confirm({ title: `Remove ${each.name}?`, message: removalPrompt(each.provider?.connectMethod ?? "key"), action: "Remove", danger: true, failed: "The account was not removed. Try again.",
+    const message = each.account.provider === "vibe" ? "Dyna deletes its imported sign-in." : removalPrompt(each.provider?.connectMethod ?? "key");
+    const ok = await confirm({ title: `Remove ${each.name}?`, message, action: "Remove", danger: true, failed: "The account was not removed. Try again.",
       run: () => call("accounts.remove", { accountId: each.account.id }).catch((reason: unknown) => { gone(reason); throw reason; }) });
     if (!ok) return;
     onclose();
@@ -303,7 +304,7 @@
 {/snippet}
 
 {#snippet row(each: AccountItem, compact: boolean)}{@const pill = accountPill(each.account, each.usage, loadedAt)}{@const hint = usageHint(each, loadedAt)}{@const paused = accountPaused(each, loadedAt)}
-  {@const pname = each.provider?.displayName ?? each.account.provider}<Avatar kind="room" name={pname} label={initial(pname)} size={24} />
+  <Avatar kind="room" name={each.providerName} label={initial(each.providerName)} size={24} />
   <span class="lines"><span class="title"><span class="name" title={each.name}>{each.name}</span>{#if pill}<StatusPill dot={compact && paused && quotaHeld(each.account)} tone={pill.tone} label={pill.label} />{/if}</span>
     <span class="line">{accountLine(each, loadedAt)}</span></span>
   {#if paused}{@render resume(each.account, true)}{/if}
@@ -350,8 +351,8 @@
 
 {#snippet list({ drill, select: pick }: { drill: boolean; select: (key: string, open: boolean) => void })}
   <ItemList {items} {failed} retry={() => { failed = false; refresh(); }} key={each => each.account.id} noun={["account", "accounts"]} label="Accounts"
-    text={each => `${each.name} ${each.provider?.displayName ?? each.account.provider} ${(each.account.models ?? []).join(" ")}`}
-    chips={accountChips} group={each => ({ id: each.account.provider, title: each.provider?.displayName ?? each.account.provider })}
+    text={each => `${each.name} ${each.providerName} ${(each.account.models ?? []).join(" ")}`}
+    chips={accountChips} group={each => ({ id: each.account.provider, title: each.providerName })}
     {row} tools={listTools} {empty} selected={creating ? undefined : selected} {drill} onselect={pick} />
 {/snippet}
 
@@ -437,12 +438,13 @@
   {/if}
 {/snippet}
 
-{#snippet account(each: AccountItem)}{@const a = each.account}{@const name = each.provider?.displayName ?? a.provider}{@const note = usageNote(each)}{@const renewal = renewalNote(a)}{@const pause = accountPauseText(each, loadedAt)}
+{#snippet account(each: AccountItem)}{@const a = each.account}{@const name = each.providerName}{@const note = usageNote(each)}{@const renewal = renewalNote(a)}{@const pause = accountPauseText(each, loadedAt)}
   {@const windows = a.state === "sign_in_expired" ? [] : visibleWindows(each.usage?.windows ?? [])}{@const balances = a.state === "sign_in_expired" ? [] : each.usage?.balances ?? []}
-  {@const others = each.provider?.connectFlow !== "code" && items?.some(o => o.account.provider === a.provider && o.account.id !== a.id)}
+  {@const cli = cliProvider(a.provider)}{@const imported = a.provider === "vibe"}
+  {@const others = !cli && items?.some(o => o.account.provider === a.provider && o.account.id !== a.id)}
   {@const governed = switches.find(each => each.row.provider === a.provider)}
   {#if phone}{@render switchNotice()}{#if governed}{@render providerStatus(governed)}{/if}{/if}
-  <p class="small muted">{name} · {each.provider?.connectFlow === "code" ? agyStatus(a) : connected[each.provider?.connectFlow ?? "key"]}</p>
+  <p class="small muted">{name} · {imported || each.provider?.connectFlow === "code" ? cliStatus(a) : connected[each.provider?.connectFlow ?? "key"]}</p>
   <label class="field">Label<input class="input label" aria-invalid={!!labelError} autocomplete="off" bind:value={labelDraft} readonly={labelSaving}
     onblur={() => void saveLabel(a)} onkeydown={event => { if (event.key === "Enter" && !event.isComposing) { event.preventDefault(); void saveLabel(a); } }} />
     {#if labelError}<span class="problem" role="alert">{labelError}</span>{/if}</label>
@@ -451,13 +453,13 @@
     {#if quotaHeld(a)}<p class="small muted">{quotaNote}</p>{/if}
     <div class="actions">{@render resume(a)}</div></div>{/if}
   {#if resumeError?.id === a.id}<p class="problem" role="alert">{resumeError.message}</p>{/if}
-  {#if windows.length || (each.provider?.connectFlow !== "code" && (note || balances.length))}
+  {#if windows.length || (!cli && (note || balances.length))}
   <div class="section"><strong class="head">Usage{#if each.usage?.observedAt && windows.length}<span class="at">· at {clock(each.usage.observedAt)}</span>{/if}</strong>
-    {#if each.provider?.connectFlow !== "code" && note}<p class="small muted">{note}</p>{/if}
+    {#if !cli && note}<p class="small muted">{note}</p>{/if}
     {#if windows.length}<div class="meters">{#each windows as window (window.name)}<AccountMeter {window} now={loadedAt} />{/each}</div>{/if}
     {#if balances.length}<p class="small">Balance {balancesText(balances)}</p>{/if}</div>
   {/if}
-  {#if each.provider?.connectFlow !== "code"}
+  {#if !cli}
   {#if a.models?.length}<div class="section"><strong class="head">Models</strong><p class="small models">{a.models.join(" · ")}</p></div>{/if}
   <RoomsServed label="Serves" {rooms} chosen={a.rooms ?? []} {busy} set={ids => setRooms(a, ids)} />
   <RoomsServed label="Preferred by" rooms={a.rooms?.length ? rooms.filter(room => a.rooms?.includes(room.id)) : rooms} chosen={a.preferred ?? []} {busy}
@@ -470,8 +472,11 @@
     {#if renewal}<p class="small muted">{renewal}</p>{/if}
     {@render failure()}</div>{/if}
   {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
-  <div class="danger-zone"><span class="small muted">{others ? `Its sessions move to another ${name} account at their next model call.` : "You can connect it again later."}</span>
-    <button type="button" class="btn danger" aria-haspopup="dialog" disabled={busy} onclick={() => void remove(each)}>Remove</button></div>
+  <div class="danger-zone"><span class="small muted">
+    {#if imported}{a.active ? "Switch accounts before removing this sign-in." : "You can import this sign-in again from the CLI."}
+    {:else}{others ? `Its sessions move to another ${name} account at their next model call.` : "You can connect it again later."}{/if}
+  </span>
+    <button type="button" class="btn danger" aria-haspopup="dialog" disabled={busy || (imported && a.active)} onclick={() => void remove(each)}>Remove</button></div>
 {/snippet}
 
 {#snippet detail()}
