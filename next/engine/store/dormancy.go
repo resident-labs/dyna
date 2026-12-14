@@ -65,7 +65,9 @@ func (s *Store) StopStartingBox(ctx context.Context, box contract.BoxID) (bool, 
 // on its way does not hold one back: its delivery stays stored, DispatchStale opens no turn on a box nothing needs, and WakeStopped
 // starts it again. The stop applies the update, so a notice that it was coming and that no turn read is dropped.
 func (s *Store) StopStale(ctx context.Context, ids []contract.SessionID) ([]contract.SessionID, error) {
-	return s.stopFree(ctx, ids, true, `1`)
+	// Workflow nodes normally hold their agents. Older boxes can also have
+	// a running attempt without a node. Read those sessions once per batch.
+	return s.stopFree(ctx, ids, true, `s.id NOT IN (SELECT session FROM agents WHERE state='running')`)
 }
 
 // WakeStopped starts a stopped box again when a wake is waiting for it, which a stale stop leaves on purpose, or when it has
@@ -103,7 +105,7 @@ func (s *Store) stopFree(ctx context.Context, ids []contract.SessionID, update b
 		if err != nil {
 			return err
 		}
-		rows, err := tx.QueryContext(ctx, `UPDATE boxes SET want='stop' WHERE session IN (SELECT value FROM json_each(?)) AND want='run' AND state='ready' AND NOT EXISTS (SELECT 1 FROM agents a WHERE a.session=boxes.session AND a.state='running') AND EXISTS (SELECT 1 FROM sessions s WHERE s.id=boxes.session AND s.closed_at IS NULL AND s.state!='closing' AND `+rule+`) RETURNING session`, append([]any{string(data)}, args...)...)
+		rows, err := tx.QueryContext(ctx, `UPDATE boxes SET want='stop' WHERE session IN (SELECT value FROM json_each(?)) AND want='run' AND state='ready' AND EXISTS (SELECT 1 FROM sessions s WHERE s.id=boxes.session AND s.closed_at IS NULL AND s.state!='closing' AND `+rule+`) RETURNING session`, append([]any{string(data)}, args...)...)
 		if err != nil {
 			return err
 		}

@@ -2,12 +2,12 @@ package engine
 
 import (
 	"context"
-	"database/sql"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/engine/live"
 	"github.com/resident-labs/dyna/engine/model"
 	"github.com/resident-labs/dyna/harness/testutil"
 )
@@ -106,6 +106,9 @@ func TestLocalPiGDrainsBeforeChangingProfile(t *testing.T) {
 	if err != nil || !slices.Contains(allowed, "glm-5.3") {
 		t.Fatalf("legacy route: %v %v", allowed, err)
 	}
+	if _, refused := r.grant("s3", nil, "glm-5.3"); refused != nil {
+		t.Fatalf("lost the local model route: %v", refused)
+	}
 	wakeSession(t, s, ctx, "r", "s3")
 	replay, err := s.dispatchConversation(ctx, "s3", "next", start, true, false, "")
 	if err != nil || replay.Conversation != first.Conversation || len(replay.Inputs) != 1 || replay.Inputs[0].Seq != first.Inputs[0].Seq {
@@ -124,7 +127,6 @@ func TestLocalPiGWaitsForTheLastHolder(t *testing.T) {
 	if _, err := s.providerGate.catalog(ctx); err != nil {
 		t.Fatal(err)
 	}
-	s.store.SetTerminals(s.OpenTerminal)
 	h, p := s.createSession(ctx, sid)
 	if p != nil || !h.OpenTerminal() {
 		t.Fatal(p)
@@ -144,12 +146,7 @@ func TestLocalPiGWaitsForTheLastHolder(t *testing.T) {
 	if host.stops != 0 {
 		t.Fatal("stopped with a terminal")
 	}
-	if err := s.store.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.Exec(`INSERT INTO agents(id,session,turn,name,state,started_at) VALUES('agent',?,'','worker','running',1)`, sid)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
+	sqlExec(t, s.store, `INSERT INTO agents(id,session,turn,name,state,started_at) VALUES('agent',?,'','worker','running',1)`, sid)
 	h.CloseTerminal()
 	passLifecycle(t, s, ctx)
 	if host.stops != 0 {
@@ -182,9 +179,7 @@ func TestLocalPiGRefusesLiveWorkflows(t *testing.T) {
 				t.Fatal(p)
 			}
 			r.admit("s3")
-			if err := r.st.Write(ctx, func(tx *sql.Tx) error { _, err := tx.Exec(stmt); return err }); err != nil {
-				t.Fatal(err)
-			}
+			sqlExec(t, r.st, stmt)
 			if _, p := s.SessionSetProfile(ctx, refreshOwner, contract.SessionSetProfileRequest{Session: "s3", Profile: "opus"}); p == nil || p.Code != contract.ErrConflict {
 				t.Fatalf("moved a workflow: %v", p)
 			}
@@ -192,5 +187,54 @@ func TestLocalPiGRefusesLiveWorkflows(t *testing.T) {
 				t.Fatalf("moved a workflow by replacement: %v", p)
 			}
 		})
+	}
+}
+
+func TestLocalPiGEditChecksRolesOfIdleWorkflows(t *testing.T) {
+	r := newGateRig(t, gateProfiles)
+	s, ctx := r.actions.service, r.ctx
+	if _, p := r.activate("a"); p != nil {
+		t.Fatal(p)
+	}
+	r.admit("s3")
+	profile := contract.Profile{Name: "role", Provider: contract.ModelProviderOpenAI, Model: "glm-5.3", AllowedModels: []string{"glm-5.3"}, Thinking: contract.ThinkingLow}
+	if _, p := s.ProfileSet(ctx, refreshOwner, contract.ProfileSetRequest{Create: true, Profile: profile}); p != nil {
+		t.Fatal(p)
+	}
+	sqlExec(t, r.st, `INSERT INTO wf_runs(id,room,session,name,description,script,version,args,profiles,inbox,state,started_at) VALUES('wf','r','s3','inbox','','',1,'','["role"]',1,'idle',0)`)
+	profile.Provider, profile.Model, profile.AllowedModels = contract.ModelProviderAnthropic, "claude-opus", []string{"claude-opus"}
+	if _, p := s.ProfileSet(ctx, refreshOwner, contract.ProfileSetRequest{Profile: profile}); p == nil || p.Code != contract.ErrConflict {
+		t.Fatalf("moved the idle role: %v", p)
+	}
+	sqlExec(t, r.st, `UPDATE wf_runs SET state='done' WHERE id='wf'`)
+	profile.Name = "glm"
+	_, disconnect := connectBox(t, s, ctx, "s3", newBinary)
+	defer disconnect()
+	if _, p := s.ProfileSet(ctx, refreshOwner, contract.ProfileSetRequest{Profile: profile}); p != nil {
+		t.Fatal(p)
+	}
+	waitWant(t, s, ctx, "s3", "stop")
+	if rows(t, r.st, `SELECT count(*) FROM deliveries WHERE to_id='s3' AND wake=1`) != 0 {
+		t.Fatal("edit woke an idle box")
+	}
+}
+
+func TestLocalPiGQuietStopSkipsGovernedCompaction(t *testing.T) {
+	s, _, _, sid, ctx := quietSession(t, 0)
+	handle, problem := s.lockSession(ctx, sid)
+	if problem != nil {
+		t.Fatal(problem)
+	}
+	handle.SetChannel(live.NewChannel(func() {}))
+	handle.Unlock()
+	activateTestModel(t, s)
+	s.providerGate.credentials = func(context.Context) ([]model.Credential, error) {
+		return []model.Credential{{ID: "p", State: model.CredentialConnected, Models: []string{"model"}}}, nil
+	}
+	if _, err := s.providerGate.catalog(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if s.CompactBeforeStop(ctx, sid) {
+		t.Fatal("asked a governed model to compact on legacy PiG")
 	}
 }

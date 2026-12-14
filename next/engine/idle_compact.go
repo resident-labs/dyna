@@ -35,6 +35,19 @@ func (s *Service) CompactBeforeStop(ctx context.Context, id contract.SessionID) 
 	if err != nil || harness == "" {
 		return false
 	}
+	// First activation wakes only sessions with work. An otherwise quiet
+	// local box can reach its ordinary stop before the next dispatch.
+	if harness == contract.HarnessPig {
+		var local bool
+		err := s.withConversationProfile(session.Profile, func(p conversationProfile) error {
+			admission, err := s.providerGate.admitModel(ctx, session, p.admitTarget)
+			local = admission.Activation.Account == "" && admission.Hold == ""
+			return err
+		})
+		if err != nil || !local {
+			return false
+		}
+	}
 	turn, due, err := s.store.CompactionDue(ctx, id, harness == contract.HarnessAgy, s.now())
 	if err != nil {
 		log.Printf("session %s: compaction before stop: %v", id, err)

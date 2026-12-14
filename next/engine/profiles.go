@@ -450,13 +450,23 @@ func (s *Service) updateProfile(ctx context.Context, who contract.Principal, nam
 				continue
 			}
 			before, after := old.target(from, p.entries), dest.target(to, next)
+			// A role can be the only user of a profile. Its model runs in the
+			// owner's workspace but does not load the owner's Pi packages.
+			before.Agent, after.Agent = true, true
 			for _, id := range workflows {
 				owner, err := s.store.Session(ctx, id)
 				if err != nil {
 					return failure(err)
 				}
-				sessions = append(sessions, owner)
+				admission, problem := s.profileAdmission(ctx, owner, before, after)
+				if problem != nil {
+					return problem
+				}
+				if err := s.store.CheckProfilePlacement(ctx, owner.ID, admission); err != nil {
+					return failure(err)
+				}
 			}
+			before.Agent, after.Agent = false, false
 			for _, session := range sessions {
 				admission, problem := s.profileAdmission(ctx, session, before, after)
 				if problem != nil {
