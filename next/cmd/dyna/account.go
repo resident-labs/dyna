@@ -12,10 +12,31 @@ import (
 
 func accountCommand(get func() client) *cobra.Command {
 	root := &cobra.Command{Use: "account", Short: "Model accounts (owner only)"}
-	root.AddCommand(&cobra.Command{Use: "list", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+	var runtimes bool
+	list := &cobra.Command{Use: "list", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		r, err := get().AccountsList(cmd.Context(), contract.AccountsListRequest{})
 		if err != nil {
 			return err
+		}
+		if runtimes {
+			out := cmd.OutOrStdout()
+			if len(r.Activations) == 0 {
+				fmt.Fprintln(out, "No provider activations recorded.")
+			}
+			for _, a := range r.Activations {
+				fmt.Fprintf(out, "%s\t%s", a.Provider, a.State)
+				if a.Account != "" {
+					fmt.Fprintf(out, "\tpublished=%s", a.Account)
+				}
+				if a.Target != "" {
+					fmt.Fprintf(out, "\ttarget=%s", a.Target)
+				}
+				if a.Detail != "" {
+					fmt.Fprintf(out, "\t%s", a.Detail)
+				}
+				fmt.Fprintln(out)
+			}
+			return nil
 		}
 		for _, a := range r.Accounts {
 			rooms, prefer := "all", "none"
@@ -36,7 +57,9 @@ func accountCommand(get func() client) *cobra.Command {
 			fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\trooms=%s\tprefer=%s\n", a.ID, a.Label, a.Provider, rooms, prefer)
 		}
 		return nil
-	}}, &cobra.Command{Use: "quota", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+	}}
+	list.Flags().BoolVar(&runtimes, "runtimes", false, "show recorded provider activations, switch targets and holds instead of account preferences (not a health check)")
+	root.AddCommand(list, &cobra.Command{Use: "quota", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		r, err := get().AccountsQuota(cmd.Context(), contract.AccountsQuotaRequest{})
 		if err != nil {
 			return err
