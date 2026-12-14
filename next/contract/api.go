@@ -820,15 +820,17 @@ const (
 	ModelProviderAnthropic ModelProvider = "anthropic"
 	ModelProviderOpenAI    ModelProvider = "openai"
 	// ModelProviderGoogle is the provider of a profile that runs on the agy harness: Google's own agent.
-	ModelProviderGoogle ModelProvider = "google"
+	ModelProviderGoogle  ModelProvider = "google"
+	ModelProviderMistral ModelProvider = "mistral"
 )
 
 // Harness is the program that runs a session's turns. A profile names it; a profile's sessions keep it.
 type Harness string
 
 const (
-	HarnessPig Harness = "pig" // the default, and the empty value of an older profile
-	HarnessAgy Harness = "agy" // Google's Antigravity agent over ACP, on a host that reports agy
+	HarnessPig  Harness = "pig"  // the default, and the empty value of an older profile
+	HarnessAgy  Harness = "agy"  // Google's Antigravity agent over ACP, on a host that reports agy
+	HarnessVibe Harness = "vibe" // Mistral Vibe over ACP in an isolated provider runtime
 )
 
 // AgyGeminiDir is where a box mounts the host's signed-in agy account folder read-only for its token.

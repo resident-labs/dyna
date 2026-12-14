@@ -392,6 +392,11 @@ func (l Layout) HostAgyTokens() string { return filepath.Join(l.HostData, "agy",
 // HostAgyToken is the stored token copy of one added account.
 func (l Layout) HostAgyToken(id string) string { return filepath.Join(l.HostAgyTokens(), id) }
 
+// HostVibeToken is the private directory holding one Vibe sign-in (.env and auth_mechanism.json).
+func (l Layout) HostVibeToken(id string) string {
+	return filepath.Join(l.HostData, "vibe", "accounts", id)
+}
+
 // HostAgyCopyPattern finds the half-written token copies an engine crash left in the token folder.
 func (l Layout) HostAgyCopyPattern() string { return filepath.Join(l.HostAgyTokens(), ".copy-*") }
 
