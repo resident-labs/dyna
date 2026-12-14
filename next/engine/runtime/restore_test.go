@@ -248,7 +248,7 @@ func TestSlowBinaryDoesNotHoldBackForwards(t *testing.T) {
 func TestRestoreDoesNotWaitForAHost(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	b := startEngine(t, ctx, blockedHost{}, restoreFixture("box_a"))
-	if !b.restoring("arch") {
+	if !b.restoring("arch") || !b.masterPending("arch") {
 		t.Fatal("a host that has not answered is not marked as restoring")
 	}
 	cancel()
@@ -270,8 +270,8 @@ func TestRestoreRetriesUntilTheHostAnswers(t *testing.T) {
 	b := startEngine(t, ctx, r, restoreFixture("box_a", "box_b"))
 	defer func() { cancel(); b.WaitRecovered() }()
 	eventually(t, "forwards after refusals", func() bool { return r.restored("box_a", "box_b") })
-	if !b.restoring("arch") {
-		t.Fatal("boxes get no time to reconnect after their forwards return")
+	if !b.restoring("arch") || b.masterPending("arch") {
+		t.Fatal("agent reconnect grace and namespace recovery were not separated")
 	}
 	eventually(t, "the binary after refusals", r.hasBinary)
 }

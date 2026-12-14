@@ -193,6 +193,7 @@ func Run(ctx context.Context, cfg Config) error {
 	service.Reconciler().SetPlacementObserver(boxes)
 	service.SetStartStatus(boxes.StartStatus)
 	service.Reconciler().SetHostRestoring(boxes.restoring)
+	service.Reconciler().SetMasterPending(boxes.masterPending)
 	service.Reconciler().SetRoomHosts(boxes)
 	service.Reconciler().SetServices(boxes, lifecycle.DefaultServiceTimings)
 	service.Reconciler().SetNodes(poolHosts{Script: lifecycle.Script{Layout: layout}, boxes: boxes})

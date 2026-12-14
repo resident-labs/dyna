@@ -11,6 +11,10 @@ import (
 
 var ErrExecOnly = errors.New("exec-only host: compute and sign-in access require full verification")
 
+// ErrLegacyWorkspace is a confirmed isolated purge hold, not a failed
+// inventory. No directory, container or volume has been removed.
+var ErrLegacyWorkspace = errors.New("workspace held: historical Antigravity state requires owner attention before removal")
+
 var ErrRetained = errors.New("box is retained; leave its containers and storage untouched")
 
 // ImageCreateError is a create failure that names a missing or invalid image, which says nothing about the host.

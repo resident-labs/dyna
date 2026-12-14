@@ -108,13 +108,23 @@ func (r *Reconciler) closeStep(ctx context.Context, row store.LifecycleBox) erro
 	if eventErr != nil {
 		return eventErr
 	}
-	if retryErr := r.store.SetCloseRetry(ctx, row.ID, row.Want, r.now().Add(closeRetry), reason, event); retryErr != nil {
+	// A positive history hold is an expected policy decision, not a host
+	// fault. Leave the box closing, publish the reason and recheck at the
+	// normal retry ceiling. Never swallow a joined store or cleanup error.
+	delay := closeRetry
+	if err == box.ErrLegacyWorkspace {
+		delay = 10 * time.Minute
+	}
+	if retryErr := r.store.SetCloseRetry(ctx, row.ID, row.Want, r.now().Add(delay), reason, event); retryErr != nil {
 		return retryErr
 	}
 	if row.Deleting {
 		if reasonErr := r.store.SetRoomDeleteReason(ctx, row.Room, fmt.Sprintf("delete room %s: box %s: %s", row.Room, row.ID, reason)); reasonErr != nil {
 			return reasonErr
 		}
+	}
+	if err == box.ErrLegacyWorkspace {
+		return nil
 	}
 	return err
 }
