@@ -9,14 +9,16 @@ import (
 )
 
 type ContextData struct {
-	Goals    []ContextGoal
-	Children []ContextChild
-	Contacts ContextContacts
-	Requests []ContextRequest
-	Held     Held
-	PRs      []ContextPR
-	Accounts []ContextAccount
-	Depth    int
+	TaskLead     contract.SessionID
+	TaskDeadline int64
+	Goals        []ContextGoal
+	Children     []ContextChild
+	Contacts     ContextContacts
+	Requests     []ContextRequest
+	Held         Held
+	PRs          []ContextPR
+	Accounts     []ContextAccount
+	Depth        int
 	// RootApproves is the root-approves kinds that are on in the session's room. It is read for the room's root only.
 	RootApproves []contract.RootApproval
 }
@@ -49,7 +51,9 @@ func (s *Store) ContextDataForSession(ctx context.Context, id contract.SessionID
 	if data.Accounts, err = s.ContextAccounts(ctx, id); err != nil {
 		return data, err
 	}
-	if data.Depth, err = s.ContextDepth(ctx, id); err != nil || !session.Root {
+	err = s.Read().QueryRowContext(ctx, `WITH RECURSIVE parents(id,parent) AS (SELECT id,parent FROM sessions WHERE id=?1 UNION ALL SELECT s.id,s.parent FROM sessions s JOIN parents p ON s.id=p.parent)
+ SELECT COUNT(*),COALESCE(MAX(c.lead),''),COALESCE(MAX(c.deadline),0) FROM parents p LEFT JOIN task_cycles c ON c.lead=p.id AND c.state='running'`, id).Scan(&data.Depth, &data.TaskLead, &data.TaskDeadline)
+	if err != nil || !session.Root {
 		return data, err
 	}
 	var approves string
@@ -260,12 +264,6 @@ func (s *Store) ContextPRs(ctx context.Context, id contract.SessionID) ([]Contex
 	}, `SELECT repo,number,draft,review,ci,merge FROM pr_owners WHERE session=? AND state='open' ORDER BY repo,number`, id)
 }
 
-func (s *Store) ContextDepth(ctx context.Context, id contract.SessionID) (int, error) {
-	var depth int
-	err := s.Read().QueryRowContext(ctx, `WITH RECURSIVE parents(id,parent) AS (SELECT id,parent FROM sessions WHERE id=? UNION ALL SELECT s.id,s.parent FROM sessions s JOIN parents p ON s.id=p.parent) SELECT COUNT(*) FROM parents`, id).Scan(&depth)
-	return depth, err
-}
-
 func (s *Store) SavedTurnSections(ctx context.Context, turn contract.TurnID) ([]contract.ContextSection, bool, error) {
 	var data []byte
 	if err := s.Read().QueryRowContext(ctx, "SELECT sections FROM turns WHERE id=?", turn).Scan(&data); err != nil {
@@ -279,13 +277,13 @@ func (s *Store) SavedTurnSections(ctx context.Context, turn contract.TurnID) ([]
 	return sections, true, err
 }
 
-// RecentTurnModels returns the models of a session's last two dispatched turns: the running one and the one before it.
+// RecentTurnModels returns the proxy models of a session's last two dispatched turns: the running one and the one before it.
 // The engine wrote these values, so a box cannot name a model of its own here.
 func (s *Store) RecentTurnModels(ctx context.Context, session contract.SessionID) ([]string, error) {
 	return queryAll(ctx, s.Read(), func(rows scanner) (model string, err error) {
 		err = rows.Scan(&model)
 		return
-	}, "SELECT dispatched_model FROM turns WHERE session=? AND dispatched_model<>'' ORDER BY started_at DESC, started_seq DESC LIMIT 2", session)
+	}, "SELECT dispatched_model FROM (SELECT dispatched_model,harness FROM turns WHERE session=? AND dispatched_model<>'' ORDER BY started_at DESC, started_seq DESC LIMIT 2) WHERE harness IN ('','pig')", session)
 }
 
 // TurnSections saves the first rendered snapshot and returns it on every replay.

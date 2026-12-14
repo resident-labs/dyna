@@ -9,6 +9,28 @@ import (
 	"github.com/spf13/cobra"
 )
 
+// sessionStartFlags is shared by session start and the dedicated lead of task start.
+type sessionStartFlags struct {
+	name, repo, profile, goal, doneWhen, brief string
+	size, host, compose                        string
+	sameHost                                   bool
+	gpu                                        int
+}
+
+func (f *sessionStartFlags) bind(start *cobra.Command) {
+	start.Flags().StringVar(&f.name, "name", "", "Session name")
+	start.Flags().StringVar(&f.profile, "profile", "", "Profile")
+	start.Flags().StringVar(&f.repo, "repo", "", "Session repository")
+	start.Flags().StringVar(&f.goal, "goal", "", "Goal")
+	start.Flags().StringVar(&f.doneWhen, "done-when", "", "When the goal is done")
+	start.Flags().StringVar(&f.brief, "brief", "", "Brief")
+	start.Flags().StringVar(&f.size, "size", "", "Box size for a lead: agent, small, medium or large")
+	start.Flags().BoolVar(&f.sameHost, "same-host", false, "Place the box on its parent’s host")
+	start.Flags().StringVar(&f.host, "host", "", "Pin the new box to a named host; cannot combine with same-host")
+	start.Flags().StringVar(&f.compose, "compose", "", "Compose file, by name; without it the file named default, if any")
+	start.Flags().IntVar(&f.gpu, "gpu", 0, "GiB of GPU memory the box asks for on a host card; 0 asks for none")
+}
+
 func sessionCommand(getClient func() client) *cobra.Command {
 	session := &cobra.Command{Use: "session"}
 	session.AddCommand(setAccountCommand(getClient))
@@ -22,29 +44,23 @@ func sessionCommand(getClient func() client) *cobra.Command {
 		}
 		return err
 	}})
-	var roomID, name, profile, goal, doneWhen, brief, sessionRepo, parent, size, composeName, sessionHost string
-	var sameHost bool
-	var gpu int
+	var roomID, parent string
+	var f sessionStartFlags
 	start := &cobra.Command{Use: "start", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
-		r, err := getClient().SessionStart(cmd.Context(), contract.SessionStartRequest{Room: contract.RoomID(roomID), Name: name, Parent: contract.SessionID(parent), Repo: contract.RepoName(sessionRepo), Profile: contract.ProfileName(profile), Goal: goal, DoneWhen: doneWhen, Brief: brief, Size: contract.BoxSizeName(size), SameHost: sameHost, Host: contract.HostName(sessionHost), Compose: composeName, GPU: contract.GPUGiB(gpu)})
+		r, err := getClient().SessionStart(cmd.Context(), contract.SessionStartRequest{
+			Room: contract.RoomID(roomID), Parent: contract.SessionID(parent),
+			Name: f.name, Repo: contract.RepoName(f.repo), Profile: contract.ProfileName(f.profile),
+			Goal: f.goal, DoneWhen: f.doneWhen, Brief: f.brief, Size: contract.BoxSizeName(f.size),
+			SameHost: f.sameHost, Host: contract.HostName(f.host), GPU: contract.GPUGiB(f.gpu), Compose: f.compose,
+		})
 		if err == nil {
 			_, err = fmt.Fprintln(cmd.OutOrStdout(), r.Session)
 		}
 		return err
 	}}
 	start.Flags().StringVar(&roomID, "room", "", "Room ID")
-	start.Flags().StringVar(&name, "name", "", "Session name")
-	start.Flags().StringVar(&profile, "profile", "", "Profile")
-	start.Flags().StringVar(&sessionRepo, "repo", "", "Session repository")
 	start.Flags().StringVar(&parent, "parent", "", "Parent session ID")
-	start.Flags().StringVar(&goal, "goal", "", "Goal")
-	start.Flags().StringVar(&doneWhen, "done-when", "", "When the goal is done")
-	start.Flags().StringVar(&brief, "brief", "", "Brief")
-	start.Flags().StringVar(&size, "size", "", "Box size for a lead: agent, small, medium or large")
-	start.Flags().BoolVar(&sameHost, "same-host", false, "Place the box on its parent’s host")
-	start.Flags().StringVar(&sessionHost, "host", "", "Pin the new box to a named host; cannot combine with same-host")
-	start.Flags().StringVar(&composeName, "compose", "", "Compose file, by name; without it the file named default, if any")
-	start.Flags().IntVar(&gpu, "gpu", 0, "GiB of GPU memory the box asks for on a host card; 0 asks for none")
+	f.bind(start)
 	closeCmd := &cobra.Command{Use: "close SESSION", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		closed, err := getClient().SessionClose(cmd.Context(), contract.SessionCloseRequest{Session: contract.SessionID(args[0])})
 		if err == nil && len(closed.Handed) > 0 {

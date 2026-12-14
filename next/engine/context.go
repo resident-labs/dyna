@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/resident-labs/dyna/engine/contextview"
@@ -56,6 +57,12 @@ func (s *Service) ContextSnapshot(ctx context.Context, caller contract.Principal
 		}
 	}
 	var lines []string
+	if data.TaskLead != "" {
+		lines = append(lines, fmt.Sprintf("Task %s ends at %s, including waits and all descendants. Checkpoint progress in goal journal. No workflow or subscription starts.", data.TaskLead, time.UnixMilli(data.TaskDeadline).UTC().Format(time.RFC3339Nano)))
+		if data.TaskLead == caller.Session {
+			lines = append(lines, "Use goal done with the result for root. Ending a turn with no concrete wake and an unfinished goal blocks the task.")
+		}
+	}
 	for _, g := range data.Goals {
 		lines = append(lines, fmt.Sprintf("%s: %s", g.ID, contextview.Excerpt(g.Text, 300)))
 		if g.DoneWhen != "" {
@@ -147,13 +154,14 @@ func (s *Service) ContextSnapshot(ctx context.Context, caller contract.Principal
 	if s.maxDepth > 0 && data.Depth >= s.maxDepth {
 		lines = append(lines, "none: this session is at the room's depth limit and starts no child; do the work yourself, or ask your parent to start one")
 	} else {
-		var agy string
+		var agy, vibe string
 		for _, p := range s.profiles.List() {
 			line := fmt.Sprintf("%s: taste %d, diagnostics %d, intelligence %d, cost %d", p.Name, p.Taste, p.Diagnostics, p.Intelligence, p.Cost)
 			if p.MaxConcurrent > 0 {
 				line += fmt.Sprintf("; max concurrent %d", p.MaxConcurrent)
 			}
-			if p.Harness == contract.HarnessAgy {
+			switch p.Harness {
+			case contract.HarnessAgy:
 				if agy == "" {
 					agy = "; harness agy unavailable: Antigravity in boxes is retired; choose a PiG profile"
 					if s.agyAvailable(ctx) {
@@ -161,6 +169,14 @@ func (s *Service) ContextSnapshot(ctx context.Context, caller contract.Principal
 					}
 				}
 				line += agy
+			case contract.HarnessVibe:
+				if vibe == "" {
+					vibe = "; harness vibe unavailable: isolated Vibe runtime inactive; choose another profile"
+					if s.vibeAvailable(ctx) {
+						vibe = "; harness vibe: isolated Mistral Vibe; available for sessions and workflow agents"
+					}
+				}
+				line += vibe
 			}
 			lines = append(lines, line)
 		}

@@ -110,6 +110,10 @@ CREATE INDEX questions_room_state ON questions(room, state, asked_at);
 CREATE INDEX questions_session_pending ON questions(session, asked_at) WHERE state='pending';
 CREATE TABLE goals (room TEXT NOT NULL REFERENCES rooms(id), number INTEGER NOT NULL, session TEXT REFERENCES sessions(id), text TEXT NOT NULL, done_when TEXT NOT NULL, state TEXT NOT NULL, summary TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, folded_goal INTEGER NOT NULL DEFAULT 0, folded_item INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(room, number));
 CREATE UNIQUE INDEX goals_holder ON goals(session) WHERE state='active';
+CREATE TABLE task_cycles (lead TEXT PRIMARY KEY REFERENCES sessions(id), room TEXT NOT NULL, client_id TEXT NOT NULL, goal INTEGER NOT NULL, started_at INTEGER NOT NULL, deadline INTEGER NOT NULL, state TEXT NOT NULL, ended_at INTEGER NOT NULL DEFAULT 0, FOREIGN KEY(room,goal) REFERENCES goals(room,number) ON DELETE CASCADE, UNIQUE(room,goal), UNIQUE(room,client_id));
+CREATE INDEX task_deadlines ON task_cycles(deadline) WHERE state='running';
+CREATE TABLE task_sessions (session TEXT PRIMARY KEY REFERENCES sessions(id), lead TEXT NOT NULL REFERENCES task_cycles(lead) ON DELETE CASCADE);
+CREATE INDEX task_members ON task_sessions(lead);
 CREATE TABLE goal_items (room TEXT NOT NULL, goal INTEGER NOT NULL, number INTEGER NOT NULL, text TEXT NOT NULL, state TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, parent INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(room, goal, number), FOREIGN KEY(room, goal) REFERENCES goals(room, number));
 CREATE TABLE goal_journal (room TEXT NOT NULL, goal INTEGER NOT NULL, number INTEGER NOT NULL, at INTEGER NOT NULL, by_kind TEXT NOT NULL, by_id TEXT NOT NULL, text TEXT NOT NULL, PRIMARY KEY(room, goal, number), FOREIGN KEY(room, goal) REFERENCES goals(room, number));
 CREATE TABLE checkins (session TEXT PRIMARY KEY REFERENCES sessions(id), reported_at INTEGER NOT NULL DEFAULT 0, report_seq INTEGER NOT NULL DEFAULT 0, silent_turn TEXT NOT NULL DEFAULT '', progress INTEGER NOT NULL DEFAULT 0, told INTEGER NOT NULL DEFAULT 0, told_at INTEGER NOT NULL DEFAULT 0, failure TEXT NOT NULL DEFAULT '');
@@ -169,6 +173,7 @@ CREATE TRIGGER runtime_tool_claims_agent_end AFTER UPDATE OF state ON agents WHE
 CREATE TRIGGER runtime_tool_claims_agent_delete AFTER DELETE ON agents BEGIN DELETE FROM runtime_tool_claims WHERE turn=old.id; END;
 CREATE TABLE browsers (name TEXT PRIMARY KEY);
 CREATE TABLE agy_limits (account TEXT PRIMARY KEY, until INTEGER NOT NULL);
+CREATE TABLE vibe_accounts (id TEXT PRIMARY KEY, label TEXT NOT NULL, created INTEGER NOT NULL);
 CREATE TABLE agy_accounts (id TEXT PRIMARY KEY, label TEXT NOT NULL, created INTEGER NOT NULL);
 CREATE TABLE agy_account (one INTEGER PRIMARY KEY CHECK (one=1), active TEXT NOT NULL DEFAULT '', held INTEGER NOT NULL DEFAULT 0, target TEXT NOT NULL DEFAULT '', stuck_host TEXT NOT NULL DEFAULT '');
 CREATE TABLE wf_runs (id TEXT PRIMARY KEY, room TEXT NOT NULL REFERENCES rooms(id), session TEXT NOT NULL REFERENCES sessions(id), name TEXT NOT NULL, description TEXT NOT NULL, script TEXT NOT NULL, version INTEGER NOT NULL, args TEXT NOT NULL, profiles TEXT NOT NULL, inbox INTEGER NOT NULL, state TEXT NOT NULL, status TEXT NOT NULL DEFAULT '', status_at INTEGER NOT NULL DEFAULT 0, result TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, cache_read_tokens INTEGER NOT NULL DEFAULT 0, cache_write_tokens INTEGER NOT NULL DEFAULT 0, client_id TEXT NOT NULL DEFAULT '', started_at INTEGER NOT NULL, ended_at INTEGER NOT NULL DEFAULT 0);

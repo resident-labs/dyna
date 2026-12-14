@@ -8,6 +8,9 @@ import (
 	"github.com/spf13/cobra"
 )
 
+// Vibe's default active model ID, not a provider alias or a proxy route.
+const defaultVibeModel = "mistral-large-4-0"
+
 // profileCommand is dyna profile. The profiles are the owner's: a session's call is refused.
 func profileCommand(getClient func() client) *cobra.Command {
 	profile := &cobra.Command{Use: "profile", Short: "Model profiles: list, show, set and remove (owner only)"}
@@ -53,7 +56,8 @@ func profileCommand(getClient func() client) *cobra.Command {
 		create                                         bool
 	)
 	set := &cobra.Command{Use: "set NAME [--FIELD VALUE]...", Short: "Change a profile's fields; a field left out stays", Long: "Change a profile. It reads the stored profile, changes only the fields whose flags are given and writes the whole profile back, so a one-flag change drops nothing. Sessions on the profile move to the new model at their next turn.\n\n" +
-		"--create makes a new profile instead; the fields not given start empty, and the engine refuses one that is not valid (a provider, a model among the allowed models and a thinking level are needed). --thinking is off, minimal, low, medium, high, xhigh or max. --images on|off says whether the models take images; --allowed-models lists the models a session may call, and --model must be one of them. --taste, --diagnostics, --intelligence and --cost are ratings 0..10, and 0 is unrated. --max-concurrent limits workflow workers on the profile, 0 for no limit; --compact-tokens is the compaction trigger, 0 for Pi's default.", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		"--create makes a new profile instead. The engine requires a provider, a model among the allowed models and a thinking level. --images on|off says whether the models take images; --allowed-models lists the models a session may call, and --model must be one of them. --taste, --diagnostics, --intelligence and --cost are ratings 0..10, and 0 is unrated. --max-concurrent limits workflow workers on the profile, 0 for no limit; --compact-tokens is the compaction trigger, 0 for Pi's default.\n\n" +
+		"--create --harness vibe --provider mistral uses the isolated Vibe CLI, never the model proxy. Defaults: --model " + defaultVibeModel + ", --allowed-models set to the selected model and --thinking native (the model's own default). Vibe must offer the selected model and any explicit thinking level.", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		var p contract.Profile
 		if create {
 			p = contract.Profile{Name: contract.ProfileName(args[0])}
@@ -108,6 +112,17 @@ func profileCommand(getClient func() client) *cobra.Command {
 		if flags.Changed("max-concurrent") {
 			p.MaxConcurrent = maxConcurrent
 		}
+		if create && p.Harness == contract.HarnessVibe && p.Provider == contract.ModelProviderMistral {
+			if !flags.Changed("model") {
+				p.Model = defaultVibeModel
+			}
+			if !flags.Changed("allowed-models") {
+				p.AllowedModels = []string{p.Model}
+			}
+			if !flags.Changed("thinking") {
+				p.Thinking = contract.ThinkingNative
+			}
+		}
 		if flags.NFlag() == 0 && !create {
 			return fmt.Errorf("give at least one field to change, such as --thinking")
 		}
@@ -116,17 +131,17 @@ func profileCommand(getClient func() client) *cobra.Command {
 	}}
 	set.Flags().BoolVar(&create, "create", false, "make a new profile")
 	set.Flags().StringVar(&description, "description", "", "what the profile is for")
-	set.Flags().StringVar(&provider, "provider", "", "anthropic, openai, or google for an agy profile")
+	set.Flags().StringVar(&provider, "provider", "", "anthropic or openai for pig, google for agy, mistral for vibe")
 	set.Flags().StringVar(&model, "model", "", "the model it runs")
 	set.Flags().StringSliceVar(&allowed, "allowed-models", nil, "every model a session on it may call (MODEL[,MODEL...])")
-	set.Flags().StringVar(&thinking, "thinking", "", "off, minimal, low, medium, high, xhigh or max")
-	set.Flags().StringVar(&images, "images", "", "on or off")
+	set.Flags().StringVar(&thinking, "thinking", "", "off, minimal, low, medium, high, xhigh, max or native (Vibe only)")
+	set.Flags().StringVar(&images, "images", "", "on or off (Vibe supports on only)")
 	set.Flags().IntVar(&taste, "taste", 0, "rating 0..10")
 	set.Flags().IntVar(&diagnostics, "diagnostics", 0, "rating 0..10")
 	set.Flags().IntVar(&intelligence, "intelligence", 0, "rating 0..10")
 	set.Flags().IntVar(&cost, "cost", 0, "rating 0..10")
 	set.Flags().IntVar(&compactTokens, "compact-tokens", 0, "compaction trigger in tokens; 0 is Pi's default")
-	set.Flags().StringVar(&harness, "harness", "", "pig (the default) or agy (provider google)")
+	set.Flags().StringVar(&harness, "harness", "", "pig (the default), agy (provider google) or vibe (provider mistral)")
 	set.Flags().IntVar(&maxConcurrent, "max-concurrent", 0, "most workflow workers at once; 0 is unlimited")
 	var replacement string
 	remove := &cobra.Command{Use: "remove NAME [--replacement NAME]", Short: "Remove a profile", Long: "Remove a profile. One that open sessions use is refused, unless --replacement names another profile, which takes those sessions first.", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {

@@ -143,6 +143,29 @@ try {
     if (width < 600) await button("Back to Accounts").click();
     await page.getByText(/Using Personal/).waitFor();
     await change.waitFor();
+    // An imported CLI sign-in has no entry in Add and must not be presented as a key or a proxy account.
+    accounts = [account("v1", "Studio", "vibe"), account("v2", "Personal", "vibe")];
+    activations = [{ provider: "vibe", state: "active", account: "v1" }];
+    await page.goto("http://localhost/settings/accounts/v2");
+    await page.getByText("Mistral Vibe · Stored, not in use").waitFor();
+    await button("Switch Mistral Vibe account").waitFor();
+    assert.doesNotMatch(await page.locator("body").innerText(), /API key|Serves|Preferred by|Sign in again/);
+    await shot("vibe");
+    await button("Remove").click();
+    await dialog.getByText("Dyna deletes its imported sign-in.").waitFor();
+    // Switching a text-only draft to Vibe requires explicit permission to send images.
+    await page.goto("http://localhost/settings/profiles");
+    await page.getByRole("button", { name: /^New( profile)?$/ }).first().click();
+    const editor = page.locator(".editor"), images = editor.getByRole("switch", { name: /Images/ });
+    const provider = editor.getByRole("combobox", { name: /Provider/ });
+    await images.uncheck();
+    await editor.getByText(/Turn on Images below/).waitFor();
+    assert.ok(await provider.getByRole("option", { name: "Mistral Vibe" }).isDisabled());
+    assert.equal(await images.isChecked(), false);
+    await images.check();
+    await provider.selectOption("mistral");
+    assert.equal(await images.count(), 0);
+    assert.equal(await editor.getByText("Compact at").count(), 0);
     // Even a list that still names an old host and an unfinished switch offers no activation or host-copy action.
     historical = {
       providers: [{ id: "agy", displayName: "Antigravity", connectMethod: "oauth", connectFlow: "code" }],

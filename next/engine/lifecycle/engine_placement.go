@@ -152,18 +152,23 @@ func (r *Reconciler) PlacementHosts(ctx context.Context, hosts []box.Host, p *st
 	return ready, nil
 }
 
-// A speculative miss must not consume the one retry on a different host
-// or ask for a paid pool node when only proof, not capacity, was missing.
-func deferredForEngine(hosts []box.Host, all []box.Box, row store.LifecycleBox) bool {
+// Observation skips hosts that cannot fit the request. Preserve that reason
+// when filtering the engine left no ready host. If the box could fit, defer
+// instead: missing proof must not spend a retry or request a paid pool node.
+func engineWaitReason(hosts []box.Host, all []box.Box, row store.LifecycleBox, reason box.PendingReason) box.PendingReason {
 	for _, h := range hosts {
 		if (h.EngineHost == nil || *h.EngineHost) && row.RetryHost != h.Name {
 			h.Health = contract.HostHealthy
-			if box.Admit([]box.Host{h}, all, row.Box, row.Only...).Host != "" {
-				return true
+			possible := box.Admit([]box.Host{h}, all, row.Box, row.Only...)
+			if possible.Host != "" {
+				return ""
+			}
+			if h.EngineHost != nil && reason == box.PendingNoReadyHost {
+				reason = possible.Reason
 			}
 		}
 	}
-	return false
+	return reason
 }
 
 func fitsRoom(row store.LifecycleBox, all []box.Box, holds []box.ServiceHold) bool {

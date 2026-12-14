@@ -43,8 +43,8 @@ func (s *Service) workflow2Placement(ctx context.Context, owner store.Session, r
 			}
 			return nil, &contract.Error{Code: contract.ErrUnavailable, Message: fmt.Sprintf("profile %s is held (%s); %s", name, admission.Hold, action)}
 		}
-		if profile.Agent && profile.Harness == contract.HarnessAgy && admission.Activation.Provider != contract.ProviderAgy {
-			return nil, invalid("profile " + string(name) + " needs an active isolated Antigravity runtime for workflow use; choose a PiG profile")
+		if provider := acpProvider(profile.Harness); profile.Agent && provider != "" && admission.Activation.Provider != provider {
+			return nil, invalid("profile " + string(name) + " needs an active isolated ACP runtime for workflow use; choose a PiG profile")
 		}
 		computeOnly := admission.Activation.Provider != ""
 		if !profile.Agent {

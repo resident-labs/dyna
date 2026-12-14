@@ -262,7 +262,7 @@ func Run(ctx context.Context, cfg Config) error {
 	service.SetUsage(quotas)
 	connections := proxy.Connections(managementKey, st, time.Now)
 	accounts := service.ConfigureAccounts(connections, quotas)
-	accounts.SetProviderRuntimes(supervisor, contract.HarnessPig, contract.HarnessAgy)
+	accounts.SetProviderRuntimes(supervisor, contract.HarnessPig, contract.HarnessAgy, contract.HarnessVibe)
 	// A search counts among its accounts' running requests, so a provider's switch waits for it and ends it.
 	search := websearch.New(st, time.Now, accounts.CountedClients(proxy.SearchClient), quotas.CachedUsage)
 	// A switch this engine's predecessor left under way is held: how far its stop or start got is unknown.
@@ -443,6 +443,9 @@ func Run(ctx context.Context, cfg Config) error {
 		service.RunSubscriptions(ctx)
 	}()
 	shutdown.join("subscriptions", subscriptionsDone)
+	tasksDone := make(chan struct{})
+	go func() { defer close(tasksDone); service.RunTaskDeadlines(ctx) }()
+	shutdown.join("task deadlines", tasksDone)
 	buildDone := make(chan struct{})
 	go func() {
 		defer close(buildDone)

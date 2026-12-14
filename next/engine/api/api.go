@@ -445,7 +445,16 @@ func (a *API) handler(c Caller) http.Handler {
 		mux.Handle("POST /v1/browser/sync", browserHandler)
 	}
 	if box(c) && a.git != nil {
-		mux.Handle("/git/", a.git(c))
+		git := a.git(c)
+		mux.HandleFunc("/git/", func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/git-receive-pack") && a.conversations != nil {
+				if problem := a.conversations.CheckRuntimeAdmission(r.Context(), c.Principal.Session); problem != nil {
+					writeError(w, problem)
+					return
+				}
+			}
+			git.ServeHTTP(w, r)
+		})
 	}
 	if box(c) && a.model != nil {
 		mux.HandleFunc("/model/", func(w http.ResponseWriter, r *http.Request) {
@@ -600,6 +609,9 @@ func (a *API) table() map[contract.Method]method {
 		return a.web.login(ctx, p, req)
 	})
 	call(t, contract.MethodContextSnapshot, a.service.ContextSnapshot)
+	call(t, contract.MethodTaskStart, a.service.TaskStart)
+	call(t, contract.MethodTaskList, a.service.TaskList)
+	call(t, contract.MethodTaskCancel, a.service.TaskCancel)
 	call(t, contract.MethodGoalSet, a.service.GoalSet)
 	call(t, contract.MethodGoalList, a.service.GoalList)
 	call(t, contract.MethodGoalItem, a.service.GoalItem)
@@ -746,6 +758,7 @@ func (a *API) table() map[contract.Method]method {
 	call(t, contract.MethodAgyStopHeld, a.service.AgyStopHeld)
 	call(t, contract.MethodAgyUse, a.service.AgyUse)
 	call(t, contract.MethodAgyImport, a.service.AgyImport)
+	call(t, contract.MethodVibeImport, a.service.VibeImport)
 	call(t, contract.MethodAccountsSetKey, a.service.AccountsSetKey)
 	call(t, contract.MethodAccountsImportOAuth, a.service.AccountsImportOAuth)
 	call(t, contract.MethodAccountsQuota, a.service.AccountsQuota)
@@ -964,6 +977,13 @@ func (a *API) invoke(ctx context.Context, c Caller, m contract.Method, body io.R
 	}
 	if !allowed {
 		return nil, forbidden()
+	}
+	// A process in the box can also call the session API directly. This is
+	// a work gate, not a gate on turn output, job events or tool answers.
+	if box(c) && a.conversations != nil && rule.Scope != contract.ScopeRead {
+		if problem := a.conversations.CheckRuntimeAdmission(ctx, c.Principal.Session); problem != nil {
+			return nil, problem
+		}
 	}
 	return a.methods[m](ctx, c, body)
 }

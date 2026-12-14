@@ -67,7 +67,7 @@ func checkProfilePlacement(ctx context.Context, q sqlQuery, session contract.Ses
 		return err
 	}
 	// Only the PiG profile can reconstruct its pending refresh on reconnect.
-	if localPiG && admission.Activation.Provider == contract.ProviderAgy {
+	if localPiG && (admission.Activation.Provider == contract.ProviderAgy || admission.Activation.Provider == contract.ProviderVibe) {
 		return ErrPiGMigrating
 	}
 	if blocked {

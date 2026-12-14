@@ -36,12 +36,16 @@ func Run(ctx context.Context, adapter string) error {
 	}
 	switch adapter {
 	case "pig", "smoke":
-	case "agy":
+	case "agy", "vibe":
 		// The socket itself appears only after the first verified attachment.
 		if info, err := os.Lstat(EgressDir); err != nil || !info.IsDir() {
 			return errors.New("missing provider egress mount")
 		}
-		if err := checkAgy(box.AgyBinary, TokenPath); err != nil {
+		if adapter == "vibe" {
+			if err := checkVibe(box.VibeDir, filepath.Dir(VibeEnv)); err != nil {
+				return err
+			}
+		} else if err := checkAgy(box.AgyBinary, TokenPath); err != nil {
 			return err
 		}
 	default:
@@ -86,7 +90,7 @@ const (
 type manager struct {
 	ctx     context.Context
 	binary  string
-	smoke   bool
+	adapter string
 	proxy   string
 	slots   chan struct{}
 	mu      sync.Mutex
@@ -116,10 +120,10 @@ func supervise(ctx context.Context, socket, binary, adapter string) (result erro
 	stop := context.AfterFunc(ctx, func() { listener.Close() })
 	defer stop()
 	boot := rand.Text()
-	m := manager{ctx: ctx, binary: binary, smoke: adapter == "smoke", slots: make(chan struct{}, 16), workers: make(map[string]*worker)}
+	m := manager{ctx: ctx, binary: binary, adapter: adapter, slots: make(chan struct{}, 16), workers: make(map[string]*worker)}
 	var group sync.WaitGroup
 	var relayErr error
-	if adapter == "agy" {
+	if adapter == "agy" || adapter == "vibe" {
 		local, err := net.Listen("tcp4", "127.0.0.1:0")
 		if err != nil {
 			cancel()
@@ -332,14 +336,14 @@ func (m *manager) startWorker(home string) (*worker, error) {
 	defer file.Close()
 	ctx, cancel := context.WithCancel(m.ctx)
 	cmd := exec.CommandContext(ctx, m.binary, "provider-worker")
-	if m.smoke {
+	if m.adapter == "smoke" {
 		cmd.Args = append(cmd.Args, "smoke")
 	}
 	cmd.ExtraFiles = []*os.File{file}
 	cmd.Dir = cwd
-	cmd.Env = []string{"HOME=" + home, "TMPDIR=" + home, "PI_CODING_AGENT_DIR=" + filepath.Join(home, "pi"), "PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8"}
+	cmd.Env = []string{"DYNA_PROVIDER_ADAPTER=" + m.adapter, "HOME=" + home, "TMPDIR=" + home, "PI_CODING_AGENT_DIR=" + filepath.Join(home, "pi"), "PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8"}
 	if m.proxy != "" {
-		cmd.Env = append(cmd.Env, "DYNA_PROVIDER_AGY_PROXY="+m.proxy)
+		cmd.Env = append(cmd.Env, "DYNA_PROVIDER_PROXY="+m.proxy)
 	}
 	if resume {
 		cmd.Env = append(cmd.Env, "DYNA_RESUME=1")

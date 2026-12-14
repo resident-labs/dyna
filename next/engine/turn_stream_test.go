@@ -111,6 +111,9 @@ func TestRuntimeTurnsStayOffTheComputeChannel(t *testing.T) {
 	connect(first)
 	start := model().(contract.TurnStart)
 	binding := private.Conversation{Session: sid, Room: room, Generation: start.Conversation.Generation, Workspace: "compute", Model: start.Model, Activation: activation}
+	if hello, problem := s.RuntimeHello(ctx, binding); problem != nil || start.Instructions == "" || start.Instructions != hello.Instructions {
+		t.Fatalf("turn and runtime hello must carry the same preamble: %v", problem)
+	}
 	if _, problem := s.RuntimeDeliveryDone(ctx, binding, start.Turn, contract.DeliveryDoneRequest{Delivery: start.Inputs[0].Delivery}); problem != nil {
 		t.Fatal(problem)
 	}

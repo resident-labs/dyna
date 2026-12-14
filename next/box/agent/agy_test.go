@@ -9,6 +9,10 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	if os.Getenv("VIBE_TEST_DISABLE_KEYRING") == "1" && os.Getenv("VIBE_HOME") != "" {
+		fakeagent.RunVibe(os.Stdin, os.Stdout)
+		return
+	}
 	if os.Getenv(fakeagent.EnvVar) != "" {
 		fakeagent.Run(os.Stdin, os.Stdout)
 		return

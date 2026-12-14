@@ -289,7 +289,9 @@ func (s *Store) endTurn(ctx context.Context, session contract.SessionID, output 
 		// inputs, so a stop leaves nothing for the recovery pass to wake.
 		var waiting bool
 		var kept []byte
-		if err := tx.QueryRowContext(ctx, `SELECT ?2 AND (?3 OR EXISTS(SELECT 1 FROM sessions c WHERE c.parent=?1 AND `+childAtWork+`)), COALESCE((SELECT replies FROM replies_owed WHERE session=?1),'[]')`,
+		if err := tx.QueryRowContext(ctx, `SELECT ?2 AND (?3 OR EXISTS(SELECT 1 FROM sessions c WHERE c.parent=?1 AND `+childAtWork+`))
+   AND NOT EXISTS(SELECT 1 FROM task_sessions m JOIN task_cycles tc ON tc.lead=m.lead WHERE m.session=?1 AND tc.state!='running'),
+   COALESCE((SELECT replies FROM replies_owed WHERE session=?1),'[]')`,
 			session, output.Outcome == contract.TurnCompleted, output.ShellJobs > 0).Scan(&waiting, &kept); err != nil {
 			return err
 		}
@@ -450,6 +452,9 @@ func (s *Store) endTurn(ctx context.Context, session contract.SessionID, output 
 				return err
 			}
 		}
+		if !waiting && !deferred {
+			return s.checkTaskWait(ctx, tx, session, output.Outcome)
+		}
 		return nil
 	})
 	if err == nil {
@@ -562,7 +567,7 @@ func (s *Store) DispatchConversation(ctx context.Context, session contract.Sessi
 		}
 		// Replays belong to the harness that took the input, not a later
 		// assignment of this box. A retired local turn is settled by replacement.
-		if served == contract.HarnessAgy && !computeOnly {
+		if (served == contract.HarnessAgy || served == contract.HarnessVibe) && !computeOnly {
 			active = ""
 			return nil
 		}
@@ -574,6 +579,16 @@ func (s *Store) DispatchConversation(ctx context.Context, session contract.Sessi
 		}
 		prev, err := sessionConversation(ctx, tx, session)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if err := checkTaskAdmission(ctx, tx, session); errors.Is(err, ErrTaskEnded) {
+			// A running worker still needs its named stop and outcome settlement.
+			// Never send it a prompt or steer again, even on strict reconnect.
+			if active != "" && prev.Turn == active {
+				decision.Conversation = prev
+			}
+			return nil
+		} else if err != nil {
 			return err
 		}
 		if err := s.CheckAdmission(ctx, tx, plan.Admission); err != nil {
@@ -593,7 +608,7 @@ func (s *Store) DispatchConversation(ctx context.Context, session contract.Sessi
 			if limited || plan.Admission.Hold != "" || computeOnly != (plan.Binding.Activation.Account != "") {
 				return nil
 			}
-			if routes := s.idleRoutes; routes != nil && !computeOnly && plan.Binding.Harness != contract.HarnessAgy && routes.Affects(plan.Binding.Model.ID) {
+			if routes := s.idleRoutes; routes != nil && !computeOnly && plan.Binding.Harness != contract.HarnessAgy && plan.Binding.Harness != contract.HarnessVibe && routes.Affects(plan.Binding.Model.ID) {
 				return nil
 			}
 			if err := decision.handoff(ctx, s, tx, session, prev, turn, started.Time); err != nil || !decision.WaitUntil.IsZero() || !hasDeliveries {

@@ -14,7 +14,7 @@ const acct = (id: string, over: Partial<Account> = {}): Account => ({ id, provid
 const win = (usedPercent: number, kind: UsageWindow["kind"] = "five_hour", model?: string): UsageWindow =>
   ({ name: kind + (model ?? ""), kind, model, usedPercent, seconds: kind === "weekly" ? 604800 : 18000, resetsAt: "2026-11-03T15:00:00Z" });
 const use = (accountId: string, over: Partial<AccountUsage> = {}): AccountUsage => ({ accountId, provider: "claude", label: accountId, windows: null, active: true, cause: "", ...over });
-const item = (account: Account, usage?: AccountUsage): AccountItem => ({ account, provider: claude, name: account.label, usage });
+const item = (account: Account, usage?: AccountUsage): AccountItem => ({ account, provider: claude, providerName: claude.displayName, name: account.label, usage });
 
 test("a provider switch offers only its connected accounts, never a first activation or a second in-flight switch", () => {
   const items = accountItems([acct("a"), acct("b"), acct("x", { provider: "openai" }), acct("old", { state: "sign_in_expired" }), acct("lost", { state: "unknown" })], [claude, chatgpt], []);
@@ -29,6 +29,17 @@ test("a provider switch offers only its connected accounts, never a first activa
   for (const state of ["draining", "switching"] as const) {
     assert.deepEqual(providerSwitch({ ...current, state, target: "b" }, items, [claude]).choices, []);
   }
+});
+
+test("imported Vibe accounts have a name and switch within Vibe without a connect flow", () => {
+  const items = accountItems([acct("a"), acct("v1", { provider: "vibe", active: true }), acct("v2", { provider: "vibe" })], [claude], []);
+  assert.equal(items[1].provider, undefined);
+  assert.equal(items[1].providerName, "Mistral Vibe");
+  assert.equal(accountLine(items[1]), "In use");
+  assert.equal(accountLine(items[2]), "Stored, not in use");
+  const review = providerSwitch({ provider: "vibe", state: "active", account: "v1" }, items, [claude]);
+  assert.equal(review.name, "Mistral Vibe");
+  assert.deepEqual(review.choices, [{ id: "v2", name: "v2" }]);
 });
 
 test("switch impact includes box and conversation conflicts, even without a session hold", () => {

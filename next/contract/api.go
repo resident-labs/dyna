@@ -55,6 +55,7 @@ const (
 	MethodAgyStopHeld             Method = "agy.stop_held"
 	MethodAgyUse                  Method = "agy.use"
 	MethodAgyImport               Method = "agy.import"
+	MethodVibeImport              Method = "vibe.import"
 	MethodHostSet                 Method = "host.set"
 	MethodHostList                Method = "host.list"
 	MethodAccountsList            Method = "accounts.list"
@@ -886,6 +887,7 @@ type BoxAgy struct {
 type ThinkingLevel string
 
 const (
+	ThinkingNative  ThinkingLevel = "native" // Leave the Vibe model's advertised default unchanged.
 	ThinkingOff     ThinkingLevel = "off"
 	ThinkingMinimal ThinkingLevel = "minimal"
 	ThinkingLow     ThinkingLevel = "low"
@@ -1279,6 +1281,7 @@ type ConversationStart struct {
 }
 
 type TurnStart struct {
+	Instructions      string             `json:"instructions,omitempty"` // current engine preamble, even when the worker survives a restart
 	Conversation      *ConversationStart `json:"conversation,omitempty"`
 	Sections          []ContextSection   `json:"sections"`
 	Turn              TurnID             `json:"turn"`

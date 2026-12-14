@@ -100,7 +100,10 @@ one. Connecting, removing or renaming an account and its key are the owner's, in
 Any OpenAI-compatible server, a local one on the engine host included (the proxy runs there, so
 `http://127.0.0.1:PORT/v1` works), is added there with Add provider; its models are then named
 `custom-<name>/<model>`, and that name is what `profile set NAME --model` and `--allowed-models` take.
-Gemini does not go through accounts or the proxy: a profile with `--harness agy` (provider `google`) runs Google's agent; the context profiles section says which.
+Antigravity (`--harness agy --provider google`) and Mistral Vibe (`--harness vibe --provider mistral`)
+use isolated CLI runtimes, not the model proxy. Use only an available profile from context. Vibe defaults
+to `mistral-large-4-0` with the model's own thinking level (`native`). Sign-in import and activation are
+owner operations on the engine host; never copy a sign-in to a box or paste it into a message.
 
 **Hosts.** You cannot enable agents or CI on a host that `host list` marks `exec only`.
 Choose a verified compute host: `host list` shows its switches and, while CI is on, its CI scale.

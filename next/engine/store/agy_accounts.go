@@ -10,31 +10,25 @@ import (
 	"github.com/resident-labs/dyna/contract"
 )
 
-// AgyAccount is an added Antigravity account: an opaque id and a label. Its sign-in is a stored token file named by the id.
-type AgyAccount struct {
+// CLIAccount is the metadata shared by isolated ACP sign-ins. The engine
+// host stores the credential separately under the opaque account id.
+type CLIAccount struct {
 	ID      contract.AccountID
 	Label   string
 	Created time.Time
 }
 
+func scanCLIAccount(row scanner) (CLIAccount, error) {
+	var account CLIAccount
+	var created int64
+	err := row.Scan(&account.ID, &account.Label, &created)
+	account.Created = time.UnixMilli(created)
+	return account, err
+}
+
 // AgyAccounts lists the added Antigravity accounts, oldest first.
-func (s *Store) AgyAccounts(ctx context.Context) ([]AgyAccount, error) {
-	rows, err := s.read.QueryContext(ctx, "SELECT id,label,created FROM agy_accounts ORDER BY created,id")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var accounts []AgyAccount
-	for rows.Next() {
-		var account AgyAccount
-		var created int64
-		if err := rows.Scan(&account.ID, &account.Label, &created); err != nil {
-			return nil, err
-		}
-		account.Created = time.UnixMilli(created)
-		accounts = append(accounts, account)
-	}
-	return accounts, rows.Err()
+func (s *Store) AgyAccounts(ctx context.Context) ([]CLIAccount, error) {
+	return queryAll(ctx, s.read, scanCLIAccount, "SELECT id,label,created FROM agy_accounts ORDER BY created,id")
 }
 
 // AgyAccountExists says whether id names an added Antigravity account.

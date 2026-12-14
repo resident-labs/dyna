@@ -211,11 +211,11 @@ func (s *Service) saveWorkflow2(ctx context.Context, owner store.Session, run st
 		return response, failure(err)
 	}
 	// Read the credentials' model lists once, outside the registry lock.
-	// Antigravity has no credentials in the proxy's catalog.
+	// ACP accounts have no credentials in the proxy's catalog.
 	var catalog accountCatalog
 	var catalogErr error
 	for provider := range snapshot.Providers {
-		if provider != contract.ProviderAgy {
+		if provider != contract.ProviderAgy && provider != contract.ProviderVibe {
 			catalog, catalogErr = s.providerGate.catalog(ctx)
 			break
 		}
@@ -232,6 +232,9 @@ func (s *Service) saveWorkflow2(ctx context.Context, owner store.Session, run st
 		run, changed, err = s.store.ContinueWorkflow2Run(ctx, run.ID, run.Script, meta.Description, meta.Profiles, meta.Inbox, edit, placement)
 	}
 	release()
+	if errors.Is(err, store.ErrTaskWorkflow) {
+		return response, &contract.Error{Code: contract.ErrForbidden, Message: err.Error()}
+	}
 	if errors.Is(err, store.ErrWorkflow2Placement) && problem != nil {
 		return response, problem
 	}

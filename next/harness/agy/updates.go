@@ -2,6 +2,7 @@ package agy
 
 import (
 	"encoding/json"
+	"log"
 	"strings"
 	"time"
 
@@ -80,7 +81,9 @@ func (h *Harness) notify(method string, raw json.RawMessage) {
 				}
 				h.compacted[u.CompactionID] = true
 			}
-			h.resetTold()
+			if err := h.resetTold(); err != nil {
+				log.Printf("agy: forget compacted prompt: %v", err)
+			}
 		}
 	}
 	// Updates with no turn running are what agy does on its own: a reply to a finished command or a wake. T3 starts a
@@ -128,7 +131,7 @@ func (h *Harness) notify(method string, raw json.RawMessage) {
 			t.reply = true
 		}
 		if t.textClosed {
-			t.cur = joinReply(t.cur, c.Text)
+			t.cur = acp.JoinReply(t.cur, c.Text)
 		} else {
 			t.cur += c.Text
 		}

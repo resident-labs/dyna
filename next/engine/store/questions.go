@@ -46,6 +46,9 @@ func (s *Store) AskQuestion(ctx context.Context, q contract.Question, event cont
 				return err
 			}
 		}
+		if err := checkTaskAdmission(ctx, tx, q.Session); err != nil {
+			return err
+		}
 		var granted bool
 		err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM grants WHERE kind=? AND to_kind=? AND to_id=? AND revoked_at IS NULL AND expired_at IS NULL)", contract.GrantAskOwner, contract.PrincipalSession, q.Session).Scan(&granted)
 		if err != nil {
@@ -95,27 +98,20 @@ func (s *Store) AnswerQuestion(ctx context.Context, id contract.QuestionID, answ
 	})
 }
 
-// withdrawQuestions ends the waiting questions of closing sessions, in the write that started the close. Each question
-// ends once, so its ID gives the event's. Nothing can be asked once the session is closing.
+// withdrawQuestions ends the waiting questions of closing sessions in the write that started the close.
 func (s *Store) withdrawQuestions(ctx context.Context, tx *sql.Tx, at time.Time) error {
-	rows, err := tx.QueryContext(ctx, "UPDATE questions SET state=? WHERE state=? AND session IN (SELECT id FROM sessions WHERE state='closing') RETURNING id,room,session", contract.QuestionStateWithdrawn, contract.QuestionStatePending)
-	if err != nil {
-		return err
-	}
-	var events []contract.Event
-	for rows.Next() {
+	return s.withdrawPendingQuestions(ctx, tx, at, "SELECT id FROM sessions WHERE state='closing'")
+}
+
+// Each question ends once, so its ID gives the event's. Keep the event in the original DM.
+func (s *Store) withdrawPendingQuestions(ctx context.Context, tx *sql.Tx, at time.Time, sessions string, args ...any) error {
+	events, err := queryAll(ctx, tx, func(row scanner) (contract.Event, error) {
 		var body contract.QuestionWithdrawn
 		var room contract.RoomID
-		if err := rows.Scan(&body.ID, &room, &body.Session); err != nil {
-			rows.Close()
-			return err
-		}
-		events = append(events, contract.Event{ID: contract.EventID("ev_" + string(body.ID)), Time: at, Room: room, From: contract.Principal{Kind: contract.PrincipalEngine}, Body: body})
-	}
-	if err := rows.Close(); err != nil {
-		return err
-	}
-	if err := rows.Err(); err != nil {
+		err := row.Scan(&body.ID, &room, &body.Session)
+		return contract.Event{ID: contract.EventID("ev_" + string(body.ID)), Time: at, Room: room, From: contract.Principal{Kind: contract.PrincipalEngine}, Body: body}, err
+	}, "UPDATE questions SET state='withdrawn' WHERE state='pending' AND session IN ("+sessions+") RETURNING id,room,session", args...)
+	if err != nil {
 		return err
 	}
 	for _, event := range events {

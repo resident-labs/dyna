@@ -535,7 +535,12 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 			}
 			var message contract.TurnStart
 			if len(start) != 0 {
-				message = contract.TurnStart{Turn: turn, Inputs: start}
+				vars, problem := s.currentPrompt(ctx, session, current.Size)
+				if problem != nil {
+					reason, cause = streamSnapshotFailed, errors.New(problem.Message)
+					return
+				}
+				message = contract.TurnStart{Turn: turn, Inputs: start, Instructions: prompt.Session(vars)}
 				if conversation.Turn == turn {
 					message.Model = conversation.Model
 					message.ModelInstructions = prompt.ModelInstructions(conversation.Model)
@@ -712,7 +717,13 @@ func (s *Service) queueWakes(ids []contract.SessionID, events []contract.Event) 
 	}
 	for _, event := range events {
 		switch event.Body.(type) {
-		case contract.BoxChanged, contract.SessionStarted, contract.SessionClosed, contract.TurnEnded:
+		case contract.SessionStarted:
+			select {
+			case s.taskPoke <- struct{}{}:
+			default:
+			}
+			s.reconciler.Kick()
+		case contract.BoxChanged, contract.SessionClosed, contract.TurnEnded:
 			s.reconciler.Kick()
 		}
 	}
