@@ -48,6 +48,7 @@ type told struct {
 	gen     int
 	context map[string]string
 	runtime string
+	tools   acp.LoadedTools
 	restore bool // completed compaction, waiting for an acknowledged ordinary prompt
 }
 
@@ -120,19 +121,27 @@ func (h *Harness) promptBlocks(t *turn, inputs []contract.TurnInput, p *process,
 	// What the prompt offers is read, built and recorded as offered in one scope, so a prompt built meanwhile sees it and neither
 	// overwrites the other's state (T3 does this in one step of the turn's run, adapter.ts:10867-10899).
 	h.mu.Lock()
-	if h.told.restore && !slash && !steer && h.cfg.RestoreSkills != nil {
-		gen, sections := h.told.gen, h.sections
+	if h.told.restore && !slash && !steer {
+		gen, sections, tools := h.told.gen, h.sections, h.told.tools
 		h.mu.Unlock()
-		fresh, err := h.cfg.RestoreSkills.AfterCompaction(t.readCtx, sections)
-		if err != nil {
+		if h.cfg.RestoreSkills != nil {
+			sections, err = h.cfg.RestoreSkills.AfterCompaction(t.readCtx, sections)
+			if err != nil {
+				return nil, nil, nil, false, err
+			}
+		}
+		if help := tools.Reference(t.readCtx, h.cfg.RestoreToolHelp); help != "" {
+			blocks = append(blocks, map[string]any{"type": "text", "text": help})
+		}
+		if err := t.readCtx.Err(); err != nil {
 			return nil, nil, nil, false, err
 		}
 		h.mu.Lock()
 		if gen != h.told.gen {
 			h.mu.Unlock()
-			return nil, nil, nil, false, errors.New("agy context changed during skill restoration")
+			return nil, nil, nil, false, errors.New("agy context changed during restoration")
 		}
-		h.sections = fresh
+		h.sections = sections
 	}
 	defer h.mu.Unlock()
 	state := h.told
@@ -261,11 +270,27 @@ func (h *Harness) promptBlocks(t *turn, inputs []contract.TurnInput, p *process,
 	return blocks, update, commit, carried, nil
 }
 
+// RecordToolHelp is called by the conversation's MCP server after an exact
+// help lookup succeeds. Even an otherwise unchanged prompt can load a tool.
+func (h *Harness) RecordToolHelp(server, tool string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.turn == nil || h.turn.open == 0 || h.turn.aborted || h.closed {
+		return
+	}
+	h.told.tools = h.told.tools.Remember(server, tool)
+	if err := h.writeStateLocked(); err != nil {
+		h.lost.Store(true)
+		h.turn.err = errors.Join(h.turn.err, err)
+		h.turn.signal()
+	}
+}
+
 // A compaction discards the native prompt. Invalidate earlier offers and
 // drop the saved baseline even if this worker parks before the next turn.
 // Harness.mu is held.
 func (h *Harness) resetTold() error {
-	h.told = told{gen: h.told.gen + 1, restore: true}
+	h.told = told{gen: h.told.gen + 1, restore: true, tools: h.told.tools.Compacted()}
 	if err := h.writeStateLocked(); err != nil {
 		h.lost.Store(true)
 		return err

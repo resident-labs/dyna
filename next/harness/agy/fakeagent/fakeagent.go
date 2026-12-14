@@ -319,6 +319,15 @@ func (a *agent) handle(id json.RawMessage, method string, raw json.RawMessage) {
 		if _, rest, ok := strings.Cut(text, "\n\nUser message:\n"); ok {
 			text = rest
 		}
+		if text == "sandbox-image-help" {
+			result, err := a.servers["sandbox"].call("tool_search", map[string]any{"server": "sandbox", "tool": "read"})
+			if err != nil || result.IsError || !a.directHelp() {
+				a.fail(id, -32603, "help refused")
+				return
+			}
+			a.update(map[string]any{"sessionUpdate": "compaction_update", "status": "completed", "compactionId": "after-help"})
+			text = "sandbox-image"
+		}
 		if text == "sandbox-image" {
 			a.readImage(id) // Deliberately block the stdin reader, even for an image larger than its pipe.
 			return
@@ -785,4 +794,9 @@ func merge(a, b map[string]any) map[string]any {
 	maps.Copy(out, a)
 	maps.Copy(out, b)
 	return out
+}
+
+func (a *agent) directHelp() bool {
+	result, err := a.servers["dyna"].call("post", map[string]any{"action": "help"})
+	return err == nil && !result.IsError && len(result.Content) > 0
 }

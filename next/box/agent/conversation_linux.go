@@ -145,12 +145,16 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 		sandbox = sandboxmcp.New(remote, runner.Turn, nil)
 		if hello.Harness == contract.HarnessAgy {
 			discovery = newToolDiscovery(client.http, hello, sandbox, runner.Turn, contract.GitHubAgyPath)
-			for _, tool := range dyna.Tools() {
-				schema, _ := json.Marshal(tool.InputSchema)
-				discovery.local["dyna"] = append(discovery.local["dyna"], sandboxmcp.Tool{Name: tool.Name, Description: tool.Description, InputSchema: schema})
-			}
-			dyna.OnHelp = func(tool string) { discovery.note("dyna", tool) }
+		} else {
+			// Vibe discovers tools natively. Only direct Dyna help is observable,
+			// so expose no sandbox search and no remote discovery paths here.
+			discovery = &toolDiscovery{turn: runner.Turn, local: map[string][]sandboxmcp.Tool{}}
 		}
+		for _, tool := range dyna.Tools() {
+			schema, _ := json.Marshal(tool.InputSchema)
+			discovery.local["dyna"] = append(discovery.local["dyna"], sandboxmcp.Tool{Name: tool.Name, Description: tool.Description, InputSchema: schema})
+		}
+		dyna.OnHelp = func(tool string) { discovery.note("dyna", tool) }
 		mux.Handle(agySandboxPath, sandbox)
 		mux.Handle(agyDynaPath, dyna.Agy())
 	} else {
@@ -261,9 +265,10 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 		if hello.Harness == contract.HarnessVibe {
 			cfg := w.vibeConfig(hello, home, cwd, sessions, resume, servers)
 			cfg.ReadFiles, cfg.Activity, cfg.Finished = remote.ReadFiles, activity.set, activity.finish
-			cfg.RestoreSkills = client.restoreSkills
+			cfg.RestoreSkills, cfg.RestoreToolHelp = client.restoreSkills, discovery.help
 			h, err := vibe.Prepare(cfg)
 			if err == nil {
+				discovery.loaded = h.RecordToolHelp
 				sandbox.BindImageCheck(h.Vision)
 				err = h.Connect(startup)
 			}
@@ -280,7 +285,7 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 		}
 		cfg := w.agyConfig(hello, home, cwd, sessions, resume, servers)
 		cfg.Notice, cfg.ReadFiles, cfg.SearchWeb = notice, remote.ReadFiles, hello.SearchWeb
-		cfg.RestoreSkills = client.restoreSkills
+		cfg.RestoreSkills, cfg.RestoreToolHelp = client.restoreSkills, discovery.help
 		session, err := startAgySession(startup, cfg, activity)
 		if err == agy.ErrStateLost {
 			return nil, provider.ErrStateLost
@@ -288,6 +293,7 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 		if err != nil {
 			return nil, err
 		}
+		discovery.loaded = session.RecordToolHelp
 		sandbox.BindAgy(session.Harness)
 		reporter.stateLost = session.StateLost
 		c.native = session

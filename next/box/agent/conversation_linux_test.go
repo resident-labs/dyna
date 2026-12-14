@@ -178,8 +178,9 @@ func testConversation(t *testing.T, adapter contract.Harness) {
 	worker := conversationWorker{adapter: adapter}
 	if adapter == contract.HarnessAgy {
 		worker = fakeAgyWorker(t, &hello)
+		t.Setenv("FAKE_AGY_LOG", filepath.Join(home, "fake.log"))
 		t.Setenv("FAKE_AGY_AUTH_FAIL", "1")
-		prompts[0], prompts[1] = "addon-check", "sandbox-image"
+		prompts[0], prompts[1] = "addon-check", "sandbox-image-help"
 		answers = []string{"addon OK", "image seen", "ok"}
 		if err := os.WriteFile(filepath.Join(checkout, "sample.jpg"), picture.Bytes(), 0600); err != nil {
 			t.Fatal(err)
@@ -190,7 +191,7 @@ func testConversation(t *testing.T, adapter contract.Harness) {
 		if err := os.WriteFile(filepath.Join(checkout, "sample.jpg"), picture.Bytes(), 0600); err != nil {
 			t.Fatal(err)
 		}
-		prompts[0], prompts[1] = "addon-check", "read-picture"
+		prompts[0], prompts[1] = "addon-check", "read-picture-help"
 		answers = []string{"addon OK", "red left, blue right", "red left, blue right"}
 	} else {
 		writeSession(t, filepath.Join(cwd, "sample.txt"), "wrong local file")
@@ -255,6 +256,8 @@ func testConversation(t *testing.T, adapter contract.Harness) {
 			read = true
 			mu.Unlock()
 			json.NewEncoder(w).Encode(contract.ComputeFilesResponse{Files: map[string][]byte{file.Path: picture.Bytes()}})
+		case "/v1/runtime/skills":
+			json.NewEncoder(w).Encode(contract.ComputeContextResponse{Sections: []contract.ContextSection{{Key: contract.ContextLoadedSkills, Text: "verified skill"}}})
 		case "/v1/compute.context":
 			if r.Header.Get(contract.TurnHeader) == "" {
 				t.Error("unscoped context fetch")
@@ -448,6 +451,17 @@ func testConversation(t *testing.T, adapter contract.Harness) {
 	}
 	if err := worker.run(t.Context(), link); err != provider.ErrStateLost {
 		t.Fatalf("missing checkpoint: %v", err)
+	}
+	if adapter != contract.HarnessPig {
+		// The second prompt loaded help through the real scoped MCP handlers,
+		// then compacted. Its successor is on a newly opened worker.
+		wire, err := os.ReadFile(filepath.Join(home, "fake.log"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Count(wire, []byte("verified skill")) != 1 || bytes.Count(wire, []byte(`\"tool\":\"post\"`)) != 1 || bytes.Contains(wire, []byte(`\"tool\":\"read\"`)) != (adapter == contract.HarnessAgy) {
+			t.Error("missing, duplicated or out-of-scope restored context after parking")
+		}
 	}
 	if adapter == contract.HarnessPig {
 		requests := model.Requests()
