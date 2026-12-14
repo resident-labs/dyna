@@ -6,6 +6,7 @@ import (
 	"log/slog"
 
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/contract/private"
 	"github.com/resident-labs/dyna/engine/providerhost"
 )
 
@@ -59,6 +60,9 @@ func (s *Service) retireWorkers(ctx context.Context, session contract.SessionID,
 			continue
 		case row.Generation > w.Activation.Generation:
 			// Publishing a later generation required a verified container stop.
+		case row.State == contract.ProviderHeld && row.Generation > 0 && row.Live == (private.Activation{}):
+			// Only a confirmed runtime stop clears Live after publication.
+			// The owner need not reactivate this provider to use another.
 		case row.State != contract.ProviderActive && row.State != contract.ProviderDraining:
 			failures = errors.Join(failures, providerhost.ErrRetirementUnconfirmed)
 			continue
