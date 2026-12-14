@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/resident-labs/dyna/box"
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -249,6 +250,45 @@ func (m *manager) attach(key string, strict bool) string {
 	return filepath.Join(w.home, "link")
 }
 
+// Only after the worker and its native children have joined. Vibe seals
+// populated plugin directories to 0500, so even their owner cannot unlink
+// the contents. Acknowledgement still requires the entire HOME to be gone.
+func removeWorkerHome(home string) error {
+	if err := os.RemoveAll(home); !errors.Is(err, os.ErrPermission) {
+		return err
+	}
+	if err := unlockWorkerDirs(unix.AT_FDCWD, home); err != nil {
+		return err
+	}
+	return os.RemoveAll(home)
+}
+
+// Open one directory at a time relative to its parent. Never chmod a link
+// target, a shared file inode, or anything outside the private tree.
+func unlockWorkerDirs(parent int, name string) error {
+	fd, err := unix.Openat(parent, name, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		return err
+	}
+	dir := os.NewFile(uintptr(fd), name)
+	defer dir.Close()
+	if err := dir.Chmod(0700); err != nil {
+		return err
+	}
+	entries, err := dir.ReadDir(-1)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			if err := unlockWorkerDirs(fd, entry.Name()); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // A parked HOME is bounded both by the activation tmpfs and an idle lifetime.
 // Only a confirmed park is eligible. Never sweep a resumed or unjoined worker.
 func (m *manager) expire(now time.Time) {
@@ -260,7 +300,7 @@ func (m *manager) expire(now time.Time) {
 		}
 		select {
 		case <-w.done:
-			if w.parked && !now.Before(w.expires) && os.RemoveAll(w.home) == nil {
+			if w.parked && !now.Before(w.expires) && removeWorkerHome(w.home) == nil {
 				m.workers[key] = nil
 			}
 		default:
@@ -287,7 +327,7 @@ func (m *manager) retire(key string) bool {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if w.parked && os.RemoveAll(w.home) != nil {
+	if w.parked && removeWorkerHome(w.home) != nil {
 		return false
 	}
 	m.workers[key] = nil
@@ -369,7 +409,7 @@ func (m *manager) startWorker(home string) (*worker, error) {
 		// The worker exits zero only after joining its native children.
 		w.clean = cmd.ProcessState != nil && cmd.ProcessState.Success()
 		if w.clean {
-			w.clean = os.RemoveAll(home) == nil
+			w.clean = removeWorkerHome(home) == nil
 		}
 	}()
 	return w, nil
