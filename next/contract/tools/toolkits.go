@@ -37,7 +37,7 @@ var toolkits = map[string]Toolkit{
 	"image":        {Name: "image", Title: "Room images", Destructive: true},
 	"skill":        {Name: "skill", Title: "Skills", Destructive: true, OpenWorld: true},
 	"subscription": {Name: "subscription", Title: "Subscriptions", Destructive: true},
-	"task":         {Name: "task", Title: "Room tasks", Destructive: true, Description: "Room root or owner only. The lead and its descendants belong to this one task for life. After expiry or cancellation Dyna admits no new work for them; it does not kill running processes."},
+	"task":         {Name: "task", Title: "Room tasks", Destructive: true, Description: "Room root or owner only. The lead and any descendants belong to this task for life. Expiry or cancellation stops new work for that cycle without killing running processes."},
 	"visual":       {Name: "visual", Title: "Visual checks", Idempotent: true},
 	"web":          {Name: "web", Title: "Web search", Idempotent: true, OpenWorld: true},
 	"search":       {Name: "search", Title: "Search Dyna", Idempotent: true, Description: "Search Dyna. Feed posts, sessions and rooms are searched across rooms; a DM post is found only in your own room. Another room's snippets come wrapped in <outside>. Every action takes room (a name or ID; omit for all rooms, here for yours), limit (at most 25) and after (a result's next, for the rest).", Fields: map[string]string{"query": "1 to 8 words, each a prefix.", "room": "A room name or ID; here is yours; omit for all rooms.", "after": "A result's next.", "limit": "At most 25; default 10."}},

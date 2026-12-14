@@ -6,13 +6,31 @@ import (
 	"strconv"
 )
 
-const schemaVersion = 158
+const schemaVersion = 159
 
 const agentsTable = `CREATE TABLE agents (id TEXT PRIMARY KEY, session TEXT NOT NULL REFERENCES sessions(id), turn TEXT NOT NULL, name TEXT NOT NULL, state TEXT NOT NULL, transcript TEXT NOT NULL DEFAULT '', start_offset INTEGER NOT NULL DEFAULT 0, started_at INTEGER NOT NULL, ended_at INTEGER NOT NULL DEFAULT 0, model TEXT NOT NULL DEFAULT '', input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, cache_read_tokens INTEGER NOT NULL DEFAULT 0, cache_write_tokens INTEGER NOT NULL DEFAULT 0)`
 
 // Every schema change adds an entry here and updates schema.sql. A store below floorVersion stops at floorCommit, so
 // steps below the floor go when the floor moves. Later steps are ordinary.
 var steps = map[int][]string{
+	// Before its first tick a standing mandate has no goal. Preserve finite membership while relaxing that column.
+	158: {
+		`CREATE TEMP TABLE saved_members AS SELECT * FROM task_sessions`,
+		`DROP TABLE task_sessions`,
+		`CREATE TEMP TABLE saved_cycles AS SELECT * FROM task_cycles`,
+		`DROP TABLE task_cycles`,
+		`CREATE TABLE task_cycles (lead TEXT PRIMARY KEY REFERENCES sessions(id), room TEXT NOT NULL, client_id TEXT NOT NULL, goal INTEGER, started_at INTEGER NOT NULL, deadline INTEGER NOT NULL, state TEXT NOT NULL, ended_at INTEGER NOT NULL DEFAULT 0, FOREIGN KEY(room,goal) REFERENCES goals(room,number) ON DELETE CASCADE, UNIQUE(room,goal), UNIQUE(room,client_id))`,
+		`INSERT INTO task_cycles SELECT * FROM saved_cycles`,
+		`DROP TABLE saved_cycles`,
+		`CREATE INDEX task_deadlines ON task_cycles(deadline) WHERE state='running'`,
+		`CREATE TABLE task_sessions (session TEXT PRIMARY KEY REFERENCES sessions(id), lead TEXT NOT NULL REFERENCES task_cycles(lead) ON DELETE CASCADE)`,
+		`INSERT INTO task_sessions SELECT * FROM saved_members`,
+		`DROP TABLE saved_members`,
+		`CREATE INDEX task_members ON task_sessions(lead)`,
+		`CREATE TABLE IF NOT EXISTS standing_tasks (lead TEXT PRIMARY KEY REFERENCES task_cycles(lead) ON DELETE CASCADE, cycle INTEGER NOT NULL, state TEXT NOT NULL, every_ms INTEGER NOT NULL, duration_ms INTEGER NOT NULL, due_at INTEGER NOT NULL, goal_text TEXT NOT NULL, done_when TEXT NOT NULL, brief TEXT NOT NULL, problem TEXT NOT NULL DEFAULT '', settlement INTEGER NOT NULL DEFAULT 0, proved_box TEXT NOT NULL DEFAULT '', proved_registration INTEGER NOT NULL DEFAULT 0, proved_launch INTEGER NOT NULL DEFAULT 0, proved_update INTEGER NOT NULL DEFAULT 0)`,
+		`CREATE INDEX IF NOT EXISTS standing_due ON standing_tasks(state,due_at)`,
+		`CREATE TABLE IF NOT EXISTS standing_history (lead TEXT NOT NULL REFERENCES standing_tasks(lead) ON DELETE CASCADE, cycle INTEGER NOT NULL, goal INTEGER NOT NULL, started_at INTEGER NOT NULL, deadline INTEGER NOT NULL, ended_at INTEGER NOT NULL, outcome TEXT NOT NULL, summary TEXT NOT NULL, PRIMARY KEY(lead,cycle))`,
+	},
 	157: {`CREATE TABLE IF NOT EXISTS loaded_skills (session TEXT NOT NULL REFERENCES sessions(id), name TEXT NOT NULL, pending_generation TEXT NOT NULL, PRIMARY KEY(session,name))`},
 	// Existing goals stay untimed. A dedicated task lead and its descendants share one deadline.
 	156: {

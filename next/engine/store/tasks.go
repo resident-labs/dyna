@@ -23,18 +23,31 @@ func taskAuthority(ctx context.Context, q sqlQuery, room contract.RoomID, caller
 	return nil
 }
 
-const taskQuery = `SELECT c.lead,s.name,c.room,c.goal,g.text,g.done_when,c.started_at,c.deadline,c.ended_at,c.state,g.summary
- FROM task_cycles c JOIN sessions s ON s.id=c.lead JOIN goals g ON g.room=c.room AND g.number=c.goal WHERE c.room=?`
+const taskQuery = `SELECT c.lead,s.name,c.room,coalesce(c.goal,0),coalesce(t.goal_text,g.text),coalesce(t.done_when,g.done_when),
+ c.started_at,c.deadline,c.ended_at,coalesce(t.state,c.state),coalesce(nullif(t.problem,''),g.summary,''),
+ coalesce(t.every_ms,0),coalesce(t.cycle,1),CASE WHEN t.state='waiting' THEN t.due_at ELSE 0 END
+ FROM task_cycles c JOIN sessions s ON s.id=c.lead LEFT JOIN standing_tasks t ON t.lead=c.lead
+ LEFT JOIN goals g ON g.room=c.room AND g.number=c.goal WHERE c.room=?`
 
 func scanTask(row scanner) (contract.Task, error) {
 	var t contract.Task
-	var goal, start, deadline, end int64
-	if err := row.Scan(&t.Lead, &t.Name, &t.Room, &goal, &t.Text, &t.DoneWhen, &start, &deadline, &end, &t.State, &t.Summary); err != nil {
+	var goal, start, deadline, end, every, due int64
+	if err := row.Scan(&t.Lead, &t.Name, &t.Room, &goal, &t.Text, &t.DoneWhen, &start, &deadline, &end, &t.State, &t.Summary, &every, &t.Cycle, &due); err != nil {
 		return t, err
 	}
-	t.Goal = goalID(goal)
-	t.Started = time.UnixMilli(start).UTC()
-	t.Deadline = time.UnixMilli(deadline).UTC()
+	if goal != 0 {
+		t.Goal = goalID(goal)
+		t.Started = time.UnixMilli(start).UTC()
+		t.Deadline = time.UnixMilli(deadline).UTC()
+	}
+	if every > 0 {
+		t.Ongoing = true
+		t.Every = contract.Duration((time.Duration(every) * time.Millisecond).String())
+		if due != 0 {
+			at := time.UnixMilli(due).UTC()
+			t.Next = &at
+		}
+	}
 	if end != 0 {
 		at := time.UnixMilli(end).UTC()
 		t.Ended = &at
@@ -49,7 +62,7 @@ func (s *Store) TaskByClientID(ctx context.Context, room contract.RoomID, id str
 }
 
 func (s *Store) ListTasks(ctx context.Context, room contract.RoomID, all bool) ([]contract.Task, error) {
-	return queryAll(ctx, s.Read(), scanTask, taskQuery+" AND (? OR c.state='running') ORDER BY c.started_at,c.lead", room, all)
+	return queryAll(ctx, s.Read(), scanTask, taskQuery+" AND (? OR c.state='running' OR t.state!='cancelled') ORDER BY c.started_at,c.lead", room, all)
 }
 
 func (s *Store) CancelTask(ctx context.Context, room contract.RoomID, caller contract.Principal, lead contract.SessionID) error {
@@ -61,16 +74,22 @@ func (s *Store) CancelTask(ctx context.Context, room contract.RoomID, caller con
 		if err := tx.QueryRowContext(ctx, "SELECT state FROM task_cycles WHERE room=? AND lead=?", room, lead).Scan(&state); err != nil {
 			return err
 		}
-		if state != contract.TaskRunning {
-			return nil
+		if state == contract.TaskRunning {
+			if err := s.finishTask(ctx, tx, lead, contract.TaskCancelled, "Cancelled by "+string(caller.Kind)+".", time.Now()); err != nil {
+				return err
+			}
 		}
-		return s.finishTask(ctx, tx, lead, contract.TaskCancelled, "Cancelled by "+string(caller.Kind)+".", time.Now())
+		_, err := tx.ExecContext(ctx, `UPDATE standing_tasks SET state='cancelled',due_at=0 WHERE lead=?`, lead)
+		return err
 	})
 }
 
 func (s *Store) NextTaskDeadline(ctx context.Context) (time.Time, error) {
 	var at sql.NullInt64
-	err := s.Read().QueryRowContext(ctx, "SELECT MIN(deadline) FROM task_cycles WHERE state='running'").Scan(&at)
+	err := s.Read().QueryRowContext(ctx, `SELECT min(at) FROM (
+  SELECT min(deadline) AS at FROM task_cycles WHERE state='running'
+  UNION ALL SELECT min(t.due_at) FROM standing_tasks t JOIN sessions s ON s.id=t.lead JOIN rooms r ON r.id=s.room
+  WHERE t.state IN ('waiting','settling') AND s.state='open' AND r.state='open' AND (t.state='settling' OR r.paused_at IS NULL))`).Scan(&at)
 	if err != nil || !at.Valid {
 		return time.Time{}, err
 	}
@@ -88,7 +107,7 @@ func (s *Store) ExpireTasks(ctx context.Context, at time.Time) error {
 				return err
 			}
 		}
-		return nil
+		return s.advanceStanding(ctx, tx, at)
 	})
 }
 
@@ -165,6 +184,28 @@ func (s *Store) finishTask(ctx context.Context, tx *sql.Tx, lead contract.Sessio
 		}
 		s.wakePending = append(s.wakePending, member)
 	}
+	var cycle int64
+	err = tx.QueryRowContext(ctx, `SELECT cycle FROM standing_tasks WHERE lead=?`, lead).Scan(&cycle)
+	if err == nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO standing_history(lead,cycle,goal,started_at,deadline,ended_at,outcome,summary)
+    SELECT lead,?,goal,started_at,deadline,ended_at,state,? FROM task_cycles WHERE lead=?`, cycle, summary, lead); err != nil {
+			return err
+		}
+		next := contract.TaskSuspended
+		var due int64
+		switch state {
+		case contract.TaskDone:
+			next, due = contract.TaskSettling, now.Add(settlementLimit).UnixMilli()
+		case contract.TaskCancelled:
+			next = contract.TaskCancelled
+		}
+		_, err := tx.ExecContext(ctx, `UPDATE standing_tasks SET state=?,due_at=?,settlement=settlement+1 WHERE lead=?`, next, due, lead)
+		if err != nil || state == contract.TaskDone {
+			return err
+		}
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
 	var journal string
 	var open, jobs int
 	if err := tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT text FROM goal_journal WHERE room=?1 AND goal=?2 ORDER BY number DESC LIMIT 1),''),
@@ -173,18 +214,16 @@ func (s *Store) finishTask(ctx context.Context, tx *sql.Tx, lead contract.Sessio
 		return err
 	}
 	text := fmt.Sprintf("Task %s (%s, %s) %s. %s", name, lead, goalID(goal), state, summary)
+	if cycle > 0 && state != contract.TaskCancelled {
+		text += fmt.Sprintf(" Cycle %d suspended; resume this exact cycle only after checking the result.", cycle)
+	}
 	if state != contract.TaskDone {
 		text += fmt.Sprintf(" %d open items, %d reported jobs. Already-running processes may continue.", open, jobs)
 		if journal != "" {
 			text += "\nLast journal entry: " + journal
 		}
 	}
-	body := contract.SessionNotice{Session: root, Text: text}
-	seq, err := s.appendEngineEvent(tx, room, now, body)
-	if err != nil {
-		return err
-	}
-	return s.InsertDelivery(ctx, tx, seq, body, contract.Delivery{To: contract.Principal{Kind: contract.PrincipalSession, Session: root}, Surface: contract.SurfaceEngine, Reply: contract.ReplyChannel{Kind: contract.ReplyNone}, Wake: true})
+	return s.taskNotice(ctx, tx, room, now, contract.SessionNotice{Session: root, Text: text})
 }
 
 // checkTaskWait runs after turn settlement and the usual job/child checks.

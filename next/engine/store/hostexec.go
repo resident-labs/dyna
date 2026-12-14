@@ -9,6 +9,24 @@ import (
 )
 
 var ErrGrantInactive = errors.New("grant no longer active")
+var ErrStandingHostexec = errors.New("standing tasks cannot receive host access or run host commands. Use the task's box instead")
+
+// Host grants and jobs can outlive a cycle. Exclude standing leads for their
+// whole lifetime, even while waiting between cycles.
+func checkHostexecAdmission(ctx context.Context, q rowQuerier, session contract.SessionID) error {
+	var standing bool
+	if err := q.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM standing_tasks WHERE lead=?)", session).Scan(&standing); err != nil {
+		return err
+	}
+	if standing {
+		return ErrStandingHostexec
+	}
+	return nil
+}
+
+func (s *Store) CheckHostexecAdmission(ctx context.Context, session contract.SessionID) error {
+	return checkHostexecAdmission(ctx, s.Read(), session)
+}
 
 type HostexecStop string
 
@@ -32,6 +50,9 @@ type HostexecRun struct {
 // StartHostexec serializes the last grant check with session close and task end.
 func (s *Store) StartHostexec(ctx context.Context, run HostexecRun, who contract.Principal, room contract.RoomID, now time.Time) error {
 	return s.Write(ctx, func(tx *sql.Tx) error {
+		if err := checkHostexecAdmission(ctx, tx, who.Session); err != nil {
+			return err
+		}
 		if err := checkTaskAdmission(ctx, tx, who.Session); err != nil {
 			return err
 		}

@@ -56,7 +56,7 @@ func (b *Boxes) Restore(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if err := b.Sockets.AddBox(record.ID, record.Session, session.Room); err != nil && !errors.Is(err, api.ErrBoxRetired) {
+		if err := b.Sockets.AddSessionBox(record.ID, record.Session, session.Room, session.Standing); err != nil && !errors.Is(err, api.ErrBoxRetired) {
 			return err
 		}
 	}

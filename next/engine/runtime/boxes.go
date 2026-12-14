@@ -179,7 +179,13 @@ func (b *Boxes) RemoveLeftoverBox(ctx context.Context, name contract.HostName, i
 func (b *Boxes) ForgetBox(id contract.BoxID) error { return b.Sockets.RemoveBox(id) }
 
 func (b *Boxes) forward(id contract.BoxID) box.Forward {
-	return box.Forward{Box: id, HostPath: b.Layout.HostSocket(id), EnginePath: filepath.Join(b.Runtime, "boxes", string(id)+".sock")}
+	f := box.Forward{Box: id, HostPath: b.Layout.HostSocket(id), EnginePath: filepath.Join(b.Runtime, "boxes", string(id)+".sock")}
+	if b.Sockets != nil {
+		if path := b.Sockets.StandingPath(id); path != "" {
+			f.EnginePath, f.Standing = path, true
+		}
+	}
+	return f
 }
 
 func (b *Boxes) Create(ctx context.Context, spec lifecycle.BoxSpec) (string, error) {
@@ -208,7 +214,7 @@ func (b *Boxes) Create(ctx context.Context, spec lifecycle.BoxSpec) (string, err
 	}
 	spec.Root = session.Root
 	spec.Handoff = session.HandoffGen
-	if err := b.Sockets.AddBox(spec.Box, spec.Session, session.Room); err != nil {
+	if err := b.Sockets.AddSessionBox(spec.Box, spec.Session, session.Room, session.Standing); err != nil {
 		return "", box.RuntimeCreateError{Err: err}
 	}
 	ok := false
@@ -697,4 +703,30 @@ func (b *Boxes) RetainBox(ctx context.Context, a store.RetainedAllocation, id co
 		return errors.New("original host connection changed")
 	}
 	return nil
+}
+
+// RearmStandingBox proves the retaining stop and replaces both ends of the
+// forward on the same registered host. The caller holds the lifecycle and
+// request fences through its final store write, where it rechecks the driver.
+func (b *Boxes) RearmStandingBox(ctx context.Context, a store.RetainedAllocation, id contract.BoxID, lead contract.SessionID, room contract.RoomID) (current func() bool, err error) {
+	b.mu.Lock()
+	h := b.hosts[a.Host]
+	b.mu.Unlock()
+	if h == nil || !h.Registered(a.Registration, a.SSH) {
+		return nil, errors.New("standing task host is not connected to its original registration")
+	}
+	generation := h.Generation()
+	if err := h.RetainBox(ctx, a.SSH, id); err != nil {
+		return nil, fmt.Errorf("could not confirm the standing task box stopped: %w", err)
+	}
+	if err := b.Sockets.RotateStandingBox(id, lead, room); err != nil {
+		return nil, err
+	}
+	listener := b.Sockets.BoxGeneration(id)
+	if err := h.RotateStandingForward(ctx, b.forward(id)); err != nil {
+		return nil, fmt.Errorf("could not replace the standing task forward: %w", err)
+	}
+	return func() bool {
+		return h.Registered(a.Registration, a.SSH) && h.Generation() == generation && listener.Current()
+	}, nil
 }

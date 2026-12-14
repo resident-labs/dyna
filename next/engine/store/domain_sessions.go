@@ -79,6 +79,13 @@ func (s *Store) StartSession(ctx context.Context, session Session, parent contra
 			if err := checkTaskAdmission(ctx, tx, parent); err != nil {
 				return err
 			}
+			var standing bool
+			if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM standing_tasks WHERE lead=?)", parent).Scan(&standing); err != nil {
+				return err
+			}
+			if standing {
+				return &TreeError{Message: "ongoing task leads cannot have children"}
+			}
 			if err := checkDepth(tree.Depth(parent)+1, maxDepth); err != nil {
 				return err
 			}
@@ -137,7 +144,7 @@ func (s *Store) StartSession(ctx context.Context, session Session, parent contra
 		}
 		started, _ := event.Body.(contract.SessionStarted)
 		var number int64
-		if goal != "" && parent != "" {
+		if goal != "" && parent != "" && session.TaskEvery == 0 {
 			if err := tx.QueryRowContext(ctx, "SELECT COALESCE(MAX(number),0)+1 FROM goals WHERE room=?", session.Room).Scan(&number); err != nil {
 				return err
 			}
@@ -146,9 +153,21 @@ func (s *Store) StartSession(ctx context.Context, session Session, parent contra
 				return err
 			}
 		}
+		state, want := contract.BoxPending, WantRun
 		if session.TaskDuration != 0 {
 			now := time.Now()
-			if _, err := tx.ExecContext(ctx, `INSERT INTO task_cycles(lead,room,client_id,goal,started_at,deadline,state) VALUES(?,?,?,?,?,?,'running')`, session.ID, session.Room, clientID, number, now.UnixMilli(), now.Add(session.TaskDuration).UnixMilli()); err != nil {
+			if session.TaskEvery != 0 {
+				state, want = contract.BoxStopped, WantStop
+				if _, err := tx.ExecContext(ctx, `INSERT INTO task_cycles(lead,room,client_id,started_at,deadline,state) VALUES(?,?,?,0,0,'waiting')`, session.ID, session.Room, clientID); err != nil {
+					return err
+				}
+				if _, err := tx.ExecContext(ctx, `INSERT INTO standing_tasks(lead,cycle,state,every_ms,duration_ms,due_at,goal_text,done_when,brief) VALUES(?,0,'waiting',?,?,?,?,?,?)`, session.ID, session.TaskEvery.Milliseconds(), session.TaskDuration.Milliseconds(), now.Add(session.TaskEvery).UnixMilli(), goal, started.DoneWhen, started.Brief); err != nil {
+					return err
+				}
+				change := boxEvent.Body.(contract.BoxChanged)
+				change.To = state
+				boxEvent.Body = change
+			} else if _, err := tx.ExecContext(ctx, `INSERT INTO task_cycles(lead,room,client_id,goal,started_at,deadline,state) VALUES(?,?,?,?,?,?,'running')`, session.ID, session.Room, clientID, number, now.UnixMilli(), now.Add(session.TaskDuration).UnixMilli()); err != nil {
 				return err
 			}
 			if _, err := tx.ExecContext(ctx, "INSERT INTO task_sessions(session,lead) VALUES(?,?)", session.ID, session.ID); err != nil {
@@ -172,7 +191,7 @@ func (s *Store) StartSession(ctx context.Context, session Session, parent contra
 				return err
 			}
 		}
-		_, err = tx.ExecContext(ctx, "INSERT INTO boxes(id,session,host,image,size,state,reason,slice,created_at,updated_at,gpu_gib,agy) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", session.Box, session.ID, host, "", size, contract.BoxPending, reason, "", event.Time.UnixMilli(), event.Time.UnixMilli(), session.GPU, session.Agy)
+		_, err = tx.ExecContext(ctx, "INSERT INTO boxes(id,session,host,image,size,state,want,reason,slice,created_at,updated_at,gpu_gib,agy) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", session.Box, session.ID, host, "", size, state, want, reason, "", event.Time.UnixMilli(), event.Time.UnixMilli(), session.GPU, session.Agy)
 		if err != nil {
 			return err
 		}
@@ -184,7 +203,7 @@ func (s *Store) StartSession(ctx context.Context, session Session, parent contra
 		if parent != "" && session.TaskDuration == 0 {
 			reply = contract.ReplyChannel{Kind: contract.ReplyFinal, Target: contract.Principal{Kind: contract.PrincipalSession, Session: parent}, Home: contract.Conversation{Kind: contract.ConversationFeed}}
 		}
-		if goal != "" || started.Brief != "" {
+		if session.TaskEvery == 0 && (goal != "" || started.Brief != "") {
 			err = s.InsertDelivery(ctx, tx, seq, event.Body, contract.Delivery{To: contract.Principal{Kind: contract.PrincipalSession, Session: session.ID}, Surface: contract.SurfaceSession, Reply: reply, Wake: true})
 			if err != nil {
 				return err
@@ -309,7 +328,7 @@ func (s *Store) Session(ctx context.Context, id contract.SessionID) (Session, er
 
 func readSession(ctx context.Context, q sqlQuery, id contract.SessionID) (Session, error) {
 	var session Session
-	err := q.QueryRowContext(ctx, "SELECT s.id,s.room,s.name,s.repo,s.profile,b.id,s.close_reason,s.compose,s.parent IS NULL,s.state='closing',s.cleared_at,COALESCE((SELECT id FROM turns WHERE session=s.id AND ended_at IS NULL),''),s.handoff FROM sessions s JOIN boxes b ON b.session=s.id WHERE s.id=? AND s.closed_at IS NULL", id).Scan(&session.ID, &session.Room, &session.Name, &session.Repo, &session.Profile, &session.Box, &session.CloseReason, &session.Compose, &session.Root, &session.Closing, &session.ClearedAt, &session.Turn, &session.HandoffGen)
+	err := q.QueryRowContext(ctx, "SELECT s.id,s.room,s.name,s.repo,s.profile,b.id,s.close_reason,s.compose,s.parent IS NULL,s.state='closing',s.cleared_at,COALESCE((SELECT id FROM turns WHERE session=s.id AND ended_at IS NULL),''),s.handoff,EXISTS(SELECT 1 FROM standing_tasks WHERE lead=s.id) FROM sessions s JOIN boxes b ON b.session=s.id WHERE s.id=? AND s.closed_at IS NULL", id).Scan(&session.ID, &session.Room, &session.Name, &session.Repo, &session.Profile, &session.Box, &session.CloseReason, &session.Compose, &session.Root, &session.Closing, &session.ClearedAt, &session.Turn, &session.HandoffGen, &session.Standing)
 	session.Handoff = session.HandoffGen > 0
 	return session, err
 }

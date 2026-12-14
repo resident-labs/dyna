@@ -71,12 +71,12 @@ func (s *Store) StopStale(ctx context.Context, ids []contract.SessionID) ([]cont
 }
 
 // WakeStopped starts a stopped box again when a wake is waiting for it, which a stale stop leaves on purpose, or when it has
-// an open child, so a stale stop is a restart for a parent. The rows are the record, so a box stopped just before an engine
+// a child that needs it, so a stale stop is a restart for a parent. The rows are the record, so a box stopped just before an engine
 // restart still comes back.
 // A v2 run that holds the box wants it up: a one-shot run, or a persistent run with an item waiting. A paused room waits for its resume.
 func (s *Store) WakeStopped(ctx context.Context) error {
 	return s.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE boxes AS b SET want='run' WHERE want='stop' AND state='stopped' AND EXISTS (SELECT 1 FROM sessions s JOIN rooms r ON r.id=s.room WHERE s.id=b.session AND NOT `+heldAgyBox+` AND s.state='open' AND s.closed_at IS NULL AND r.paused_at IS NULL AND (EXISTS (SELECT 1 FROM deliveries d WHERE d.to_kind='session' AND d.to_id=s.id AND d.wake=1 AND d.state='pending' AND d.state IN ('pending','taken')) OR EXISTS (SELECT 1 FROM sessions c WHERE c.parent=s.id AND c.closed_at IS NULL) OR EXISTS (SELECT 1 FROM wf_runs wr WHERE wr.session=s.id AND `+workflow2Holds+`)))`)
+		_, err := tx.ExecContext(ctx, `UPDATE boxes AS b SET want='run' WHERE want='stop' AND state='stopped' AND EXISTS (SELECT 1 FROM sessions s JOIN rooms r ON r.id=s.room WHERE s.id=b.session AND NOT `+heldAgyBox+` AND s.state='open' AND s.closed_at IS NULL AND r.paused_at IS NULL AND (EXISTS (SELECT 1 FROM deliveries d WHERE d.to_kind='session' AND d.to_id=s.id AND d.wake=1 AND d.state='pending' AND d.state IN ('pending','taken')) OR EXISTS (SELECT 1 FROM sessions c WHERE c.parent=s.id AND `+childNeedsParent+`) OR EXISTS (SELECT 1 FROM wf_runs wr WHERE wr.session=s.id AND `+workflow2Holds+`)))`)
 		return err
 	})
 }
@@ -136,6 +136,7 @@ func (s *Store) stopFree(ctx context.Context, ids []contract.SessionID, update b
 // closable holds every rule an idle leaf must pass before the engine closes it unasked, besides its list: its box is down,
 // and no input or operation is on its way to it.
 const closable = `s.parent IS NOT NULL AND s.closed_at IS NULL AND s.state='open'
+AND NOT EXISTS (SELECT 1 FROM standing_tasks WHERE lead=s.id AND state!='cancelled')
 AND r.paused_at IS NULL AND (b.state='failed' OR (b.want='stop' AND b.state='stopped'))
 AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE d.to_kind='session' AND d.to_id=s.id AND d.state='pending' AND d.state IN ('pending','taken') AND NOT ` + jobRunningNotice + ` AND NOT ` + boxUpdateNotice + `)
 AND NOT EXISTS (SELECT 1 FROM operations o WHERE o.by_kind='session' AND o.by_id=s.id AND o.state IN ('pending','approved','running'))`

@@ -67,6 +67,7 @@ type Forward struct {
 	Box                  contract.BoxID
 	Service              contract.ServiceID
 	HostPath, EnginePath string
+	Standing             bool // SSH and engine paths identify one generation of a reusable lead.
 }
 
 // RunnerSlots is how many runners one host holds at once. A slot is one socket of the host's proxy, which a runner mounts

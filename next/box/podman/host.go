@@ -313,6 +313,17 @@ func (h *Host) ensure(ctx context.Context, a box.AgyAdmission) error {
 	return nil
 }
 
+// SSH matches forwarded stream opens by their remote listen path. Give a
+// standing cycle its own key on both ends, then rename the listening inode
+// into the mounted directory. Neither a delayed open nor an old cancellation
+// can address a later cycle. The temporary name is shorter than HostPath.
+func listenPath(f box.Forward) string {
+	if f.Standing {
+		return filepath.Join(filepath.Dir(filepath.Dir(f.HostPath)), ".s"+filepath.Base(f.EnginePath))
+	}
+	return f.HostPath
+}
+
 // bind puts a forward on the master, replacing whatever an earlier try or master left. The master answers ok to a forward
 // it holds without asking sshd again, so after a reply lost to a killed ssh, removing the socket alone would leave the
 // forward with no socket. sshd keeps a socket from an earlier master, as after an engine restart, and then refuses the
@@ -330,14 +341,15 @@ func (h *Host) bind(ctx context.Context, f box.Forward) error {
 			return err
 		}
 	}
-	spec := f.HostPath + ":" + f.EnginePath
+	path := listenPath(f)
+	spec := path + ":" + f.EnginePath
 	// An absent forward is normal; a changed master is not.
 	if err := h.control(ctx, "cancel", "-R", spec); errors.Is(err, errUnproven) {
 		return err
 	}
 	var err error
 	if f.Box != "" {
-		_, err = h.execute(ctx, "bash", "-c", `mkdir -p -- "$1" && chmod 0700 -- "$1" && rm -f -- "$2"`, "dyna", filepath.Dir(f.HostPath), f.HostPath)
+		_, err = h.execute(ctx, "bash", "-c", `mkdir -p -- "$1" && chmod 0700 -- "$1" && rm -f -- "$2"`, "dyna", filepath.Dir(f.HostPath), path)
 	} else if f.Service != "" {
 		_, err = h.execute(ctx, "bash", "-c", `mkdir -p -- "$2" && chmod 0700 -- "$1" && chmod 0755 -- "$2" && rm -f -- "$3"`, "dyna", filepath.Dir(filepath.Dir(f.HostPath)), filepath.Dir(f.HostPath), f.HostPath)
 	} else {
@@ -346,7 +358,19 @@ func (h *Host) bind(ctx context.Context, f box.Forward) error {
 	if err != nil {
 		return err
 	}
-	if err := h.control(ctx, "forward", "-R", spec); err != nil {
+	err = h.control(ctx, "forward", "-R", spec)
+	if f.Standing {
+		if err == nil {
+			_, err = h.execute(ctx, "bash", "-c", `[ -S "$1" ] && mv -fT -- "$1" "$2"`, "dyna", path, f.HostPath)
+		}
+		if err != nil {
+			// A lost reply may still have installed the registration.
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			_ = h.control(cleanup, "cancel", "-R", spec)
+		}
+	}
+	if err != nil {
 		return err
 	}
 	if f.Service != "" {
@@ -359,6 +383,9 @@ func (h *Host) bind(ctx context.Context, f box.Forward) error {
 	return nil
 }
 func validateForward(f box.Forward) error {
+	if f.Standing && f.Box == "" {
+		return errors.New("invalid standing socket path")
+	}
 	if strings.ContainsAny(f.HostPath+f.EnginePath, ":\n") || !filepath.IsAbs(f.HostPath) || !filepath.IsAbs(f.EnginePath) {
 		return errors.New("invalid forward path")
 	}
@@ -378,6 +405,19 @@ func (h *Host) SetBoxAccess(check func(context.Context, contract.BoxID) error) {
 }
 
 func (h *Host) AddForward(ctx context.Context, f box.Forward) error {
+	return h.addForward(ctx, f, false)
+}
+
+// RotateStandingForward is the only caller allowed to supersede a standing
+// forward. A restore that captured the old path must not install it again.
+func (h *Host) RotateStandingForward(ctx context.Context, f box.Forward) error {
+	if !f.Standing {
+		return errors.New("missing standing box listener")
+	}
+	return h.addForward(ctx, f, true)
+}
+
+func (h *Host) addForward(ctx context.Context, f box.Forward, rotate bool) error {
 	if err := validateForward(f); err != nil {
 		return err
 	}
@@ -400,6 +440,21 @@ func (h *Host) AddForward(ctx context.Context, f box.Forward) error {
 	}
 	if _, ok := h.forwards[f]; ok {
 		return nil
+	}
+	if f.Box != "" {
+		for old := range h.forwards {
+			if old.Box != f.Box || !old.Standing && !f.Standing {
+				continue
+			}
+			if !rotate || !old.Standing {
+				return errors.New("standing box forward changed")
+			}
+			if err := h.control(ctx, "cancel", "-R", listenPath(old)+":"+old.EnginePath); err != nil {
+				return err
+			}
+			delete(h.forwards, old)
+			delete(h.bound, old)
+		}
 	}
 	if err := h.bind(ctx, f); err != nil {
 		return err
