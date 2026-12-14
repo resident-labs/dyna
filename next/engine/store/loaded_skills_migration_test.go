@@ -10,7 +10,7 @@ func TestLoadedSkillsMigration(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := s.writer.Exec(`DROP TABLE loaded_skills`); err != nil {
+			if _, err := s.writer.Exec(`ALTER TABLE deliveries DROP COLUMN runtime_retry; DROP TABLE loaded_skills`); err != nil {
 				t.Fatal(err)
 			}
 			if version == "156" {

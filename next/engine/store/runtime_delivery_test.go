@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -58,7 +59,7 @@ func TestWorkerLossDoesNotRepeatAnUnacknowledgedWrite(t *testing.T) {
 	}
 	out := contract.TurnOutputRequest{Turn: old.Turn, Outcome: contract.TurnFailed, Cause: contract.CauseInterrupted}
 	event := contract.Event{ID: "lost", Room: "r", Time: r.now, From: contract.Principal{Kind: contract.PrincipalSession, Session: "s"}, Body: contract.TurnEnded{Session: "s", Turn: out.Turn, Outcome: out.Outcome, Cause: out.Cause}}
-	if err := r.s.EndLostConversation(r.ctx, "s", out, event); err != nil {
+	if err := r.s.EndLostConversation(r.ctx, "s", out, event, 0); err != nil {
 		t.Fatal(err)
 	}
 	r.now = r.now.Add(time.Second)
@@ -71,5 +72,63 @@ func TestWorkerLossDoesNotRepeatAnUnacknowledgedWrite(t *testing.T) {
 		if !input.Consumed || !input.Uncertain {
 			t.Fatalf("ambiguous command would execute again: %+v", input)
 		}
+	}
+}
+
+func TestRuntimeRecoverySurvivesUpgradeAndRestart(t *testing.T) {
+	r := newHandoffRig(t)
+	dir := filepath.Dir(r.s.lock.Name())
+	reopen := func() {
+		t.Helper()
+		if err := r.s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		s, err := Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.s = s
+		t.Cleanup(func() { s.Close() })
+	}
+	r.computeHello("compute")
+	b := ConversationBinding{Model: contract.ModelChoice{ID: "m"}, Harness: contract.HarnessPig, Activation: r.s.activateForTurn(t, contract.ProviderOpenAI, "a", r.now)}
+	r.owner("write")
+	first, _ := r.dispatch("first", b, false)
+	lose := func(c Conversation) {
+		t.Helper()
+		worker := private.Conversation{Session: "s", Room: "r", Generation: c.Generation, Workspace: c.Workspace, Activation: c.Activation, Model: c.Model}
+		if _, err := r.s.ClaimWorker(r.ctx, worker, c.Turn); err != nil {
+			t.Fatal(err)
+		}
+		out := contract.TurnOutputRequest{Turn: c.Turn, Outcome: contract.TurnFailed, Cause: contract.CauseInterrupted}
+		event := contract.Event{ID: contract.EventID("lost" + string(c.Turn)), Room: "r", Time: r.now, From: contract.Principal{Kind: contract.PrincipalSession, Session: "s"}, Body: contract.TurnEnded{Session: "s", Turn: c.Turn, Outcome: out.Outcome, Cause: out.Cause}}
+		if err := r.s.EndLostConversation(r.ctx, "s", out, event, c.Activation.Generation); err != nil {
+			t.Fatal(err)
+		}
+		r.now = r.now.Add(time.Second)
+	}
+	if _, err := r.s.writer.Exec(`ALTER TABLE deliveries DROP COLUMN runtime_retry; UPDATE meta SET value='159' WHERE key='schema_version'`); err != nil {
+		t.Fatal(err)
+	}
+	reopen()
+	if err := compareSchema(r.s.writer); err != nil {
+		t.Fatal(err)
+	}
+	lose(first)
+	reopen()
+	d, err := r.s.DispatchConversation(r.ctx, "s", "early", contract.Event{Time: r.now}, false, false, r.plan(b, ""))
+	if err != nil || d.Turn != "" || d.LostRuntime != b.Activation {
+		t.Fatalf("spent or forgot wake during cooldown: %+v %v", d, err)
+	}
+	b.Activation = r.s.activateForTurn(t, contract.ProviderOpenAI, "a", r.now)
+	next, inputs := r.dispatch("next", b, false)
+	if len(inputs) != 1 || !inputs[0].Uncertain || !inputs[0].Consumed {
+		t.Fatalf("unsafe replay: %+v", inputs)
+	}
+	lose(next)
+	b.Activation = r.s.activateForTurn(t, contract.ProviderOpenAI, "a", r.now)
+	d, err = r.s.DispatchConversation(r.ctx, "s", "loop", contract.Event{Time: r.now}, false, false, r.plan(b, ""))
+	if err != nil || d.Turn != "" || d.LostRuntime.Generation != 0 {
+		t.Fatalf("repeated retry: %+v %v", d, err)
 	}
 }
