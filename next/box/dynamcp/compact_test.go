@@ -149,6 +149,8 @@ func TestAgyHelpCarriesTheFieldHelp(t *testing.T) {
 	init := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`
 	var agy struct{ Instructions string }
 	_ = json.Unmarshal(rpc(t, server.Agy(), init), &agy)
+	var loaded string
+	server.OnHelp = func(name string) { loaded = name }
 	fields := 0
 	for _, tool := range server.list {
 		var out struct {
@@ -159,7 +161,7 @@ func TestAgyHelpCarriesTheFieldHelp(t *testing.T) {
 		if err := json.Unmarshal(rpc(t, server.Agy(), call), &out); err != nil || out.IsError || len(out.Content) != 1 {
 			t.Fatalf("%s help: %+v, %v", tool.Name, out, err)
 		}
-		if out.Content[0].Text != helpText(tool) || !strings.Contains(agy.Instructions, helpText(tool)) {
+		if loaded != tool.Name || out.Content[0].Text != helpText(tool) || !strings.Contains(agy.Instructions, helpText(tool)) {
 			t.Errorf("%s: help differs from the registry's text", tool.Name)
 		}
 		for key, property := range tool.InputSchema.Properties {

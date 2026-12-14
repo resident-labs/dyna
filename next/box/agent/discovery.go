@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -32,7 +33,7 @@ type toolDiscovery struct {
 }
 
 func newToolDiscovery(client *http.Client, hello contract.RuntimeHello, sandbox *sandboxmcp.Server, turn func() contract.TurnID, githubPath string) *toolDiscovery {
-	d := &toolDiscovery{client: client, turn: turn, paths: map[string]string{}, local: map[string][]sandboxmcp.Tool{"sandbox": sandbox.Tools()}}
+	d := &toolDiscovery{client: client, turn: turn, paths: map[string]string{}, local: map[string][]sandboxmcp.Tool{}}
 	if hello.GitHub {
 		d.paths["github"] = githubPath
 	}
@@ -40,11 +41,12 @@ func newToolDiscovery(client *http.Client, hello contract.RuntimeHello, sandbox 
 		d.paths[name] = contract.RuntimeMCPPath + url.PathEscape(name) + "/"
 	}
 	sandbox.EnableSearch(d.search)
+	d.local["sandbox"] = sandbox.Tools()
 	return d
 }
 
 func (d *toolDiscovery) note(server, tool string) {
-	if d.loaded != nil && d.turn() != "" {
+	if d.turn() != "" && d.loaded != nil {
 		d.loaded(server, tool)
 	}
 }
@@ -54,7 +56,9 @@ func (d *toolDiscovery) search(ctx context.Context, raw json.RawMessage) (string
 	if d.turn() == "" {
 		return "", errors.New("tool search needs an active turn")
 	}
-	if len(raw) > 2048 || json.Unmarshal(raw, &args) != nil {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if len(raw) > 2048 || dec.Decode(&args) != nil {
 		return "", errors.New("pass a short query or an exact server and tool name")
 	}
 	if args.Tool != "" && args.Server != "" && args.Query == "" {
@@ -76,16 +80,20 @@ func (d *toolDiscovery) search(ctx context.Context, raw json.RawMessage) (string
 	var docs []toolsearch.Document
 	var unavailable []string
 	lines := map[string]string{}
+	// Keep ranking work bounded even if a server fills every page.
 	budget := 1 << 20
 	for _, server := range servers {
 		err := d.visit(ctx, server, func(tool sandboxmcp.Tool) bool {
 			name := server + "__" + tool.Name
-			budget -= len(name) + len(tool.Description) + len(tool.InputSchema)
+			budget -= 128 + len(name) + len(tool.Description) + len(tool.InputSchema)
 			if budget < 0 {
 				return false
 			}
 			docs = append(docs, toolsearch.CreateDocument(extension.ToolInfo{Name: name, Description: tool.Description, Parameters: tool.InputSchema}, nil))
 			first, _, _ := strings.Cut(tool.Description, "\n")
+			if server == "github" {
+				first = strings.TrimSuffix(first, " Call github_help for fields.")
+			}
 			lines[name] = fmt.Sprintf("%s / %.160s: %.160s", server, tool.Name, first)
 			return true
 		})
@@ -217,6 +225,8 @@ type discoveryTransport struct {
 
 func (t discoveryTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	r = r.Clone(r.Context())
+	// Match the Host carried by the loopback MCP proxy.
+	r.Host = "127.0.0.1"
 	r.Header.Set(contract.TurnHeader, string(t.turn))
 	return t.RoundTripper.RoundTrip(r)
 }
@@ -224,7 +234,8 @@ func (t discoveryTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 func (d *toolDiscovery) connect(ctx context.Context, path string) (*mcp.ClientSession, error) {
 	transport := &mcp.StreamableClientTransport{Endpoint: "http://dyna" + path, DisableStandaloneSSE: true, MaxRetries: -1,
 		HTTPClient: &http.Client{Transport: discoveryTransport{d.client.Transport, d.turn()}}}
-	session, err := mcp.NewClient(&mcp.Implementation{Name: "dyna"}, nil).Connect(ctx, transport, nil)
+	// The gateway supports initialize, not the newer server/discover probe.
+	session, err := mcp.NewClient(&mcp.Implementation{Name: "dyna"}, nil).Connect(ctx, transport, &mcp.ClientSessionOptions{ProtocolVersion: "2025-11-25"})
 	if err != nil {
 		return nil, errors.New("cannot connect to the granted tool server")
 	}
