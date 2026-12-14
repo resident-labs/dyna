@@ -315,8 +315,13 @@ func (c *Client) Hello(ctx context.Context, workspace string) (contract.BoxHello
 		return contract.BoxHelloResponse{}, err
 	}
 	var result contract.BoxHelloResponse
-	err = json.Unmarshal(data, &result)
-	return result, err
+	if err := json.Unmarshal(data, &result); err != nil {
+		return contract.BoxHelloResponse{}, err
+	}
+	if result.Harness == contract.HarnessAgy || result.Agy != nil {
+		return contract.BoxHelloResponse{}, errors.New("legacy agy is no longer supported in boxes")
+	}
+	return result, nil
 }
 
 func (c *Client) DiffSaved(ctx context.Context, result contract.DiffSavedRequest) error {
