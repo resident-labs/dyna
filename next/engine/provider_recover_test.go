@@ -35,7 +35,7 @@ func (h *lostLinkHost) Retire(context.Context, private.Activation, contract.Sess
 func TestLostRuntimeSelfHealsOncePerGeneration(t *testing.T) {
 	for _, kind := range []string{"pig", "agy"} {
 		t.Run(kind, func(t *testing.T) {
-			r, agyID, _ := newAgyGateRig(t)
+			r, agyID := newAgyGateRig(t)
 			s, ctx := r.actions.service, r.ctx
 			sqlExec(t, r.st, "UPDATE boxes SET state='stopped' WHERE id='b4'")
 			account := contract.AccountID("a")
@@ -188,7 +188,7 @@ func TestLostRuntimeFailedRecoveryRevertsAndRetriesAfterCooldown(t *testing.T) {
 }
 
 func TestLostRuntimeContentionDoesNotBurnGeneration(t *testing.T) {
-	r, agyID, _ := newAgyGateRig(t)
+	r, agyID := newAgyGateRig(t)
 	s, ctx := r.actions.service, r.ctx
 	var clockMu sync.Mutex
 	now := time.Date(2026, 12, 14, 20, 0, 0, 0, time.UTC)

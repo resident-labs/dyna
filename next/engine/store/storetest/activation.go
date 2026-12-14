@@ -52,24 +52,10 @@ func Activate(t testing.TB, st *store.Store, provider contract.AccountProvider, 
 	return attempt
 }
 
-// ActivateIsolatedAgy publishes a first isolated activation with no live provider calls.
+// ActivateIsolatedAgy activates an Antigravity account through the normal provider switch steps.
 func ActivateIsolatedAgy(t testing.TB, st *store.Store, account contract.AccountID) private.Activation {
 	t.Helper()
-	ctx, now := t.Context(), time.Now()
-	_, a, err := st.BeginIsolatedAgySwitch(ctx, account, now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := st.CloseProviderRoute(ctx, a, now); err != nil {
-		t.Fatal(err)
-	}
-	if err := st.ProviderRuntimeStarting(ctx, a, now); err != nil {
-		t.Fatal(err)
-	}
-	if err := st.PublishProviderActivation(ctx, a, now); err != nil {
-		t.Fatal(err)
-	}
-	return a
+	return Activate(t, st, contract.ProviderAgy, account)
 }
 
 // Hold holds a's provider as a switch that stopped short leaves it: nothing of the provider is admitted or served, and a

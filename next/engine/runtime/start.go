@@ -20,17 +20,8 @@ type binaryInstall struct {
 	err      error // published by done
 }
 
-// HostHealth is a host's health for placement. A host the Antigravity cutover holds is degraded unless it may take new work
-// now, by the store's current fence (AgyPlaceable); every operation there checks again.
+// HostHealth reports the measured health for placement.
 func (b *Boxes) HostHealth(name contract.HostName) contract.HostHealth {
-	if _, err := b.AgyPlaceable(context.Background(), name); err != nil {
-		return contract.HostDegraded
-	}
-	return b.ProbeHealth(name)
-}
-
-// ProbeHealth is just the measured load. It cannot authorize a placement.
-func (b *Boxes) ProbeHealth(name contract.HostName) contract.HostHealth {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.loads[name].summary.Health

@@ -131,7 +131,7 @@ func (s *Store) StartPoolNode(ctx context.Context, p Pool, node box.Host) (bool,
 	err := s.Write(ctx, func(tx *sql.Tx) error {
 		var taken bool
 		if err := tx.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM hosts WHERE pool=?1)>=?2
-			OR (?3!='' AND EXISTS (SELECT 1 FROM hosts WHERE box=?3)) OR `+agyVerifying, p.Name, p.Max, node.Box).Scan(&taken); err != nil || taken {
+			OR (?3!='' AND EXISTS (SELECT 1 FROM hosts WHERE box=?3))`, p.Name, p.Max, node.Box).Scan(&taken); err != nil || taken {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, "INSERT INTO hosts(name,ssh,state,cpus,mem_bytes,disk_bytes,checked_at,pool,box,ci) VALUES(?,'',?,0,0,0,0,?,?,1)", node.Name, box.HostProvisioning, p.Name, node.Box); err != nil {

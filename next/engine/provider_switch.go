@@ -183,7 +183,7 @@ func (a *AccountActions) switchTo(ctx context.Context, out contract.AccountsActi
 	}
 	_, governed := snapshot.Providers[provider]
 	before, attempt, err := a.beginSwitch(ctx, target, !governed && provider != contract.ProviderAgy && provider != contract.ProviderVibe, nil)
-	if errors.Is(err, store.ErrLegacyWork) || errors.Is(err, store.ErrAgyCutoverImpossible) {
+	if errors.Is(err, store.ErrLegacyWork) {
 		return out, &contract.Error{Code: contract.ErrConflict, Message: err.Error() + "; nothing was changed"}
 	}
 	if errors.Is(err, store.ErrRuntimeLive) || errors.Is(err, store.ErrSwitchUnderWay) {
@@ -335,16 +335,6 @@ func (a *AccountActions) packagesRefusal(ctx context.Context, out contract.Accou
 	return &contract.Error{Code: contract.ErrConflict, Message: fmt.Sprintf("these sessions use Pi packages whose extensions cannot run on a provider: %s; use dyna package list to find them, then disable or remove them; nothing was changed", strings.Join(held, ", "))}
 }
 
-// AgyLegacyVerifier inspects, read-only, the hosts of a registration snapshot for any legacy agy program with access to a
-// sign-in: before the cutover begins when cutover is empty, else for that held cutover. It returns one entry per open
-// registration in snapshot order. Each host has hostLimit including the driver gate; an error invalidates the batch.
-type AgyLegacyVerifier interface {
-	Verify(ctx context.Context, cutover string, snapshot store.HostRegistrationSnapshot, hostLimit time.Duration) ([]store.AgyHostEvidence, error)
-}
-
-// SetAgyVerifier supplies read-only host inspection, independently of activation.
-func (a *AccountActions) SetAgyVerifier(v AgyLegacyVerifier) { a.agyVerifier = v }
-
 func (catalog accountCatalog) legacyRoutes(provider contract.AccountProvider) store.LegacyRoutes {
 	routes := store.LegacyRoutes{Models: make(map[string]bool, len(catalog.serving))}
 	for id, providers := range catalog.serving {
@@ -411,9 +401,6 @@ func (a *AccountActions) beginSwitch(ctx context.Context, target contract.Accoun
 	if engine := a.service.runtime.ctx; expected != nil && engine != nil && engine.Err() != nil {
 		return store.ProviderActivation{}, private.Activation{}, engine.Err()
 	}
-	if target.Provider == contract.ProviderAgy {
-		return a.service.store.BeginIsolatedAgySwitch(ctx, target.ID, a.service.now())
-	}
 	return a.service.store.BeginProviderSwitch(ctx, routes, target.Provider, target.ID, a.service.now())
 }
 
@@ -469,7 +456,7 @@ func (a *AccountActions) runSwitch(ctx context.Context, before store.ProviderAct
 		deadline := time.Now().Add(wait)
 		// First PiG activation already proved quiescence at Begin. A new,
 		// unrelated agent is not part of its drain.
-		for before.Provider != "" || provider == contract.ProviderAgy {
+		for before.Provider != "" {
 			running, err := a.service.store.ProviderWork(ctx, sessions)
 			if err != nil {
 				return hold(fmt.Sprintf("counting the work running on the old account failed: %v", err))

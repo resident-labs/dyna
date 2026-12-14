@@ -118,8 +118,6 @@ type AccountsListResponse struct {
 	// Activations lists the providers that serve with one account the owner activated, and any switch of theirs. A provider
 	// not listed still chooses among its accounts per request.
 	Activations []ProviderActivation `json:"activations,omitempty"`
-	// AgyExecOnly names current host-command registrations, even before activation.
-	AgyExecOnly []AgyExecOnlyHost `json:"agyExecOnly,omitempty"`
 }
 
 // ProviderSwitchState is where a governed provider stands: serving, or in the owner's switch to another account.
@@ -214,87 +212,12 @@ type AccountsActivateResponse struct {
 	Ambiguous []string `json:"ambiguous"`
 	// Activation is the provider as the confirmed switch left it.
 	Activation *ProviderActivation `json:"activation,omitempty"`
-	// AgyCutover is what beginning the Antigravity cutover would reserve and leave unproven, from a read-only inspection of
-	// every registered host; only the preview of a first Antigravity activation has it.
-	AgyCutover *AgyCutoverPreview `json:"agyCutover,omitempty"`
-}
-
-// AgyCutoverPreview is what beginning the Antigravity cutover would do beyond holding Antigravity. Nothing in it is
-// deleted, moved or read.
-type AgyCutoverPreview struct {
-	// Retained are the workspaces that hold legacy agy state, which the cutover keeps on their hosts, untouched, for good;
-	// those hosts are then kept too.
-	Retained []RetainedWorkspace `json:"retained"`
-	// Unproven are the host registrations that ended, outside Dyna's reach: a machine that was one may still hold a legacy
-	// sign-in copy. The cutover records them unproven, and Dyna places nothing there.
-	Unproven []UnprovenHost `json:"unproven"`
-	// ExecOnly registrations are current but physically unverified, not ended.
-	ExecOnly []AgyExecOnlyHost `json:"execOnly,omitempty"`
-	// PreLedger says the installation had hosts before its host ledger began, which are unproven too.
-	PreLedger bool `json:"preLedger,omitempty"`
-}
-
-type RetainedWorkspace struct {
-	Host    HostName  `json:"host"`
-	Box     BoxID     `json:"box"`
-	Room    RoomID    `json:"room"`
-	Session SessionID `json:"session,omitempty"`
-}
-
-// AgyExecOnlyHost is denied managed compute and sign-in. Recorded means
-// this exact registration was observed when the cutover began, not that
-// physical inventory was verified.
-type AgyExecOnlyHost struct {
-	Host         HostName `json:"host"`
-	Registration int64    `json:"registration"`
-	Recorded     bool     `json:"recorded,omitempty"`
-}
-
-type UnprovenHost struct {
-	Host         HostName `json:"host"`
-	Registration int64    `json:"registration"`
 }
 
 // AgySwitch is a held switch of the active Antigravity account: the account it moves to, and the host it stopped at, when it did.
 type AgySwitch struct {
 	Target AccountID `json:"target"`
 	Host   HostName  `json:"host,omitempty"`
-}
-
-// AgyStopHeldRequest previews the recorded runtime with an empty request.
-// Confirm must name the exact account and generation seen in that preview.
-type AgyStopHeldRequest struct {
-	Confirm    bool      `json:"confirm,omitempty"`
-	Account    AccountID `json:"account,omitempty"`
-	Generation int64     `json:"generation,omitempty"`
-}
-
-// An empty account means a held provider has no live runtime recorded.
-// Stopped means absence was confirmed and recorded; the provider stays held.
-type AgyStopHeldResponse struct {
-	Account    AccountID `json:"account,omitempty"`
-	Generation int64     `json:"generation,omitempty"`
-	Stopped    bool      `json:"stopped,omitempty"`
-}
-
-// AgyInspectRequest asks for strict inventory before cutover. It neither selects
-// an account nor checks activation eligibility. Only the owner may ask.
-type AgyInspectRequest struct{}
-
-type AgyInspectHost struct {
-	Host         HostName `json:"host"`
-	Registration int64    `json:"registration"`
-	ElapsedMS    int64    `json:"elapsedMs"`
-	// Failure names only the failed stage, never host output. Inert is present
-	// only on a complete observation, even when the count is zero.
-	Failure string `json:"failure,omitempty"`
-	Inert   *int   `json:"inert,omitempty"`
-	// ExecOnly reports a fresh role observation, never a physical inventory.
-	ExecOnly bool `json:"execOnly,omitempty"`
-}
-
-type AgyInspectResponse struct {
-	Hosts []AgyInspectHost `json:"hosts"`
 }
 
 // AgyUseRequest is retained for older clients. The engine always refuses this legacy operation.

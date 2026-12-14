@@ -30,13 +30,8 @@ func (b *Boxes) cache(name contract.HostName, h *podman.Host) {
 	}
 	ctx, stop := context.WithCancel(b.Context)
 	b.beats[name] = stop
-	h.SetShareApproval(b.Layout)
-	h.SetProviderProof(b.providerProof.begin)
-	h.SetAgyAdmission(func(ctx context.Context, mutate bool) (box.AgyAdmission, func(), error) {
-		return b.Store.AgyAdmission(ctx, name, mutate)
-	})
-	h.SetAgyWorkspaces(func(ctx context.Context) (box.AgyWorkspaces, error) {
-		return b.Store.AgyWorkspaces(ctx, name)
+	h.SetHostAdmission(func(ctx context.Context) (box.HostAdmission, error) {
+		return b.Store.HostAdmission(ctx, name)
 	})
 	h.SetBoxAccess(func(ctx context.Context, id contract.BoxID) error { return b.Store.CheckBoxAccess(ctx, name, id) })
 	h.SetServices(func() []contract.ServiceID { return b.Pressure.Reconciler().ServiceIDs(ctx, name) })
@@ -78,7 +73,7 @@ func (b *Boxes) forgetHost(ctx context.Context, name contract.HostName) {
 	}
 	delete(b.beats, name)
 	if h != nil {
-		h.ForgetPlacement()
+		h.Forget()
 	}
 	delete(b.hosts, name)
 	delete(b.restored, name)
@@ -174,12 +169,11 @@ func (b *Boxes) beginHostSetup(ctx context.Context, name contract.HostName, ssh 
 		delete(b.settingUp, name)
 		b.mu.Unlock()
 	}
-	release, err := b.Store.BeginHostSetup(ctx, name, ssh, execOnly, pool)
-	if err != nil {
+	if err := b.Store.CheckHostSetup(ctx, name, ssh, execOnly, pool); err != nil {
 		clearRoute()
 		return nil, err
 	}
-	return func() { release(); clearRoute() }, nil
+	return clearRoute, nil
 }
 
 func (b *Boxes) AddHost(ctx context.Context, req contract.HostAddRequest) (bool, error) {

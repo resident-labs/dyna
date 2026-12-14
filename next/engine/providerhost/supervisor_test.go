@@ -569,7 +569,6 @@ func TestFailedLookupAllowsOnlyStrictReconnect(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, before, _ := s.AgyProof(a)
 			check := func(ctx context.Context) {
 				t.Helper()
 				for _, err := range []error{
@@ -598,9 +597,6 @@ func TestFailedLookupAllowsOnlyStrictReconnect(t *testing.T) {
 			if strings.Contains(logCalls(t), "exec -i") {
 				t.Fatal("opened a link on an unverified runtime")
 			}
-			if _, after, err := s.AgyProof(a); adapter == "agy" && (err != nil || after != before) {
-				t.Fatal("failed command revoked boot")
-			}
 			if err := os.WriteFile(filepath.Join(s.Layout.Data, "status"), []byte(provider.AtCapacity), 0600); err != nil {
 				t.Fatal(err)
 			}
@@ -614,7 +610,22 @@ func TestFailedLookupAllowsOnlyStrictReconnect(t *testing.T) {
 	}
 }
 
-func TestInvalidRuntimeEvidenceDeniesLinkAndRevokesProof(t *testing.T) {
+func proofFixture(t *testing.T) (*Supervisor, private.Activation) {
+	t.Helper()
+	s, a := fixture(t)
+	a.Provider = contract.ProviderAgy
+	a.Account = "agy-fixture"
+	token := s.Layout.HostAgyToken(string(a.Account))
+	if err := os.MkdirAll(filepath.Dir(token), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(token, []byte("synthetic-only"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return s, a
+}
+
+func TestInvalidRuntimeEvidenceDeniesLink(t *testing.T) {
 	for adapter, setup := range map[string]func(*testing.T) (*Supervisor, private.Activation){"pig": fixture, "agy": proofFixture} {
 		for _, fault := range []string{"absent", "stopped", "foreign", "unlabelled", "invalid-id", "other-id", "no-receipt", "invalid-boot"} {
 			t.Run(adapter+"/"+fault, func(t *testing.T) {
@@ -622,7 +633,6 @@ func TestInvalidRuntimeEvidenceDeniesLinkAndRevokesProof(t *testing.T) {
 				if err := s.Start(t.Context(), a); err != nil {
 					t.Fatal(err)
 				}
-				_, revoked, _ := s.AgyProof(a)
 				id, _, err := s.receipt(a)
 				if err != nil {
 					t.Fatal(err)
@@ -654,13 +664,6 @@ func TestInvalidRuntimeEvidenceDeniesLinkAndRevokesProof(t *testing.T) {
 				}
 				if strings.Contains(logCalls(t), "exec -i") {
 					t.Fatal("opened a link on a lost runtime")
-				}
-				if adapter == "agy" {
-					select {
-					case <-revoked:
-					default:
-						t.Fatal("proof survived loss")
-					}
 				}
 			})
 		}
@@ -793,7 +796,7 @@ func TestVibeBootMountsOnlyItsReleaseAndSignIn(t *testing.T) {
 	if strings.Count(logCalls(t), "run --detach") != 1 {
 		t.Fatal("recreated the runtime")
 	}
-	if err := restart.StopPublished(t.Context(), a); err != nil {
+	if err := restart.Stop(t.Context(), a); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {

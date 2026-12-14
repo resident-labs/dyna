@@ -46,7 +46,7 @@ func (s *Service) BoxHello(ctx context.Context, caller contract.Principal, req c
 	if err != nil {
 		return contract.BoxHelloResponse{}, failure(err)
 	}
-	if harness == contract.HarnessAgy && !snapshot.AgyServing {
+	if harness == contract.HarnessAgy && !snapshot.Providers[contract.ProviderAgy].Serving() {
 		return contract.BoxHelloResponse{}, &contract.Error{Code: contract.ErrConflict, Message: contract.AgyLegacyRetired}
 	}
 	if harness == contract.HarnessVibe && !snapshot.Providers[contract.ProviderVibe].Serving() {

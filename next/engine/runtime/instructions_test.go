@@ -23,14 +23,14 @@ import (
 	"github.com/resident-labs/dyna/engine/store"
 )
 
-type instructionStore struct{ beforeCutoverStore }
+type instructionStore struct{ testBoxStore }
 
 func (instructionStore) Box(_ context.Context, id contract.BoxID) (box.Box, error) {
 	size, _ := box.Size(contract.BoxSizeAgent)
 	return box.Box{ID: id, Host: "host", Session: "session", Slice: "dyna-" + string(id) + ".slice", Size: size}, nil
 }
-func (instructionStore) BeginHostSetup(context.Context, contract.HostName, string, bool, bool) (func(), error) {
-	return func() {}, nil
+func (instructionStore) CheckHostSetup(context.Context, contract.HostName, string, bool, bool) error {
+	return nil
 }
 func (instructionStore) Hosts(context.Context) ([]box.Host, error) {
 	return engineHosts("host"), nil

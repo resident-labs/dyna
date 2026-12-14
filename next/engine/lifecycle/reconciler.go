@@ -30,7 +30,6 @@ type activeStep struct {
 }
 
 type Reconciler struct {
-	engine        enginePlacement
 	hostMemory    func(contract.HostName) int64
 	hostHealth    func(contract.HostName) contract.HostHealth
 	restoring     func(contract.HostName) bool
@@ -197,8 +196,16 @@ func (r *Reconciler) change(ctx context.Context, old, next box.Box, due time.Tim
 	}
 	return r.store.SetBoxLifecycle(ctx, old, next, due, failures, event)
 }
+
+func fitsRoom(row store.LifecycleBox, all []box.Box, holds []box.ServiceHold) bool {
+	// A service counts at 1x against the room's limits, four quarters of a box's size.
+	cpuMilli, memory := box.RoomQuarters(row.Room, all, holds, row.ID, "")
+	cpuMilli += int64(row.Size.CPUs) * 1000
+	memory += row.Size.MemBytes
+	return (row.Limits.CPUs <= 0 || cpuMilli <= 4000*int64(row.Limits.CPUs)) && (row.Limits.MemBytes <= 0 || memory <= 4*row.Limits.MemBytes)
+}
+
 func (r *Reconciler) Pass(ctx context.Context) error {
-	proof := r.observeWaitingBoxes(ctx)
 	r.pass.Lock()
 	defer r.pass.Unlock()
 	unlock := r.store.LockAdmission()
@@ -217,11 +224,6 @@ func (r *Reconciler) Pass(ctx context.Context) error {
 		return err
 	}
 	hosts, err := r.AdmissionHosts(ctx)
-	if err != nil {
-		return err
-	}
-
-	candidates, err := r.PlacementHosts(ctx, hosts, proof)
 	if err != nil {
 		return err
 	}
@@ -361,23 +363,16 @@ func (r *Reconciler) Pass(ctx context.Context) error {
 		if !fitsRoom(row, all, holds) {
 			placement.Reason = box.PendingRoomLimit
 		} else {
-			eligible := candidates
+			eligible := hosts
 			if row.RetryHost != "" && b.Image == "" {
-				eligible = make([]box.Host, 0, len(candidates))
-				for _, host := range candidates {
+				eligible = make([]box.Host, 0, len(hosts))
+				for _, host := range hosts {
 					if host.Name != row.RetryHost {
 						eligible = append(eligible, host)
 					}
 				}
 			}
 			placement = box.Admit(eligible, all, b, row.Only...)
-			if placement.Host == "" && len(candidates) != len(hosts) {
-				placement.Reason = engineWaitReason(hosts, all, row, placement.Reason)
-				if placement.Reason == "" {
-					rows[i].Reason = "" // no new pool request from this snapshot
-					continue
-				}
-			}
 		}
 		next := b
 		var admissionCause contract.FailureCause
@@ -408,7 +403,7 @@ func (r *Reconciler) Pass(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		changed, err := r.store.AdmitBox(ctx, b, next, row.Failures, event, proof)
+		changed, err := r.store.SetBoxLifecycle(ctx, b, next, time.Time{}, row.Failures, event)
 		if err != nil {
 			return err
 		}

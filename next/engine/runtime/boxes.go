@@ -30,7 +30,7 @@ import (
 type boxStore interface {
 	Done() <-chan struct{}
 	Hosts(context.Context) ([]box.Host, error)
-	BeginHostSetup(context.Context, contract.HostName, string, bool, bool) (func(), error)
+	CheckHostSetup(context.Context, contract.HostName, string, bool, bool) error
 	AddHost(context.Context, box.Host) error
 	SetRoomShared(context.Context, []contract.RoomShared, time.Time) error
 	SetEngineHost(context.Context, int64, bool) error
@@ -44,10 +44,7 @@ type boxStore interface {
 	OpenRooms(context.Context) ([]contract.RoomID, error)
 	RoomRepos(context.Context, contract.RoomID) ([]contract.RoomRepo, error)
 	ActiveRuns(context.Context) ([]store.HookRun, error)
-	BoxCutover(context.Context) (string, func(), error)
-	AgyAdmission(context.Context, contract.HostName, bool) (box.AgyAdmission, func(), error)
-	AgyWorkspaces(context.Context, contract.HostName) (box.AgyWorkspaces, error)
-	AgyCutover(context.Context) (store.AgyCutover, bool, error)
+	HostAdmission(context.Context, contract.HostName) (box.HostAdmission, error)
 }
 
 type Boxes struct {
@@ -57,7 +54,6 @@ type Boxes struct {
 	Runtime           string
 	Layout            box.Layout
 	instructionsMu    sync.Mutex
-	providerProof     providerReproof
 	hostRunner        podman.Runner
 	machineIDFile     string
 	instructionSaves  atomic.Uint64
@@ -138,27 +134,6 @@ func (b *Boxes) RemoveLeftoverBox(ctx context.Context, name contract.HostName, i
 	h, err := b.host(ctx, name)
 	if err != nil {
 		return lifecycle.LeftoverDeferred, err
-	}
-	// Only an earlier placement whose named work must remain can finish
-	// with observation alone. A later discard rechecks policy and goes back
-	// through the full epoch fence, never through this read-only exception.
-	observe := record.Host != "" && record.Host != name && record.State != contract.BoxDeleted
-	if observe {
-		allowed, err := b.Store.CanRemoveBoxVolumes(ctx, id)
-		if err != nil {
-			return lifecycle.LeftoverDeferred, err
-		}
-		observe = !allowed
-	}
-	state, err := h.PrepareLeftover(ctx, id, slice, observe)
-	if err != nil {
-		return lifecycle.LeftoverDeferred, err
-	}
-	switch state {
-	case podman.LeftoverRecovering:
-		return lifecycle.LeftoverHostPending, nil
-	case podman.LeftoverIdle:
-		return lifecycle.LeftoverContainersRemoved, nil
 	}
 	ctx = podman.WithRemoteCancellation(ctx)
 	removed, err := b.removeBoxVolumes(ctx, name, h, box.Box{ID: id, Slice: slice})
@@ -251,11 +226,6 @@ func (b *Boxes) Create(ctx context.Context, spec lifecycle.BoxSpec) (string, err
 	if err != nil {
 		return "", err
 	}
-	launch, err := b.boxLaunch(ctx, h)
-	if err != nil {
-		return "", err
-	}
-	defer launch.release()
 	spec.Needs, spec.Stack = image.Needs, image.Stack
 	slice, c := b.container(spec, image.Tag, shared)
 	// Mark attempts before the step: a failed or timed-out host call may
@@ -291,7 +261,7 @@ func (b *Boxes) Create(ctx context.Context, spec lifecycle.BoxSpec) (string, err
 			return "", err
 		}
 	}
-	if err = run(contract.StartContainer, "container start", func(ctx context.Context) error { return launch.start(ctx, spec.Box) }); err != nil {
+	if err = run(contract.StartContainer, "container start", func(ctx context.Context) error { return h.StartContainer(ctx, spec.Box) }); err != nil {
 		return "", box.RuntimeCreateError{Err: err}
 	}
 	ok = true
@@ -403,11 +373,6 @@ func (b *Boxes) Start(ctx context.Context, id contract.BoxID) error {
 	if err != nil {
 		return err
 	}
-	launch, err := b.boxLaunch(ctx, host)
-	if err != nil {
-		return err
-	}
-	defer launch.release()
 	// A closing box starts only to archive, so neither a host's mount nor a broken sidecar can hold up its close.
 	if record.State != contract.BoxClosing {
 		// The size can have shrunk since the container was made (session set_size), and the slice is what holds a box to it.
@@ -426,7 +391,7 @@ func (b *Boxes) Start(ctx context.Context, id contract.BoxID) error {
 			}
 		}
 	}
-	return run(contract.StartContainer, func(ctx context.Context) error { return launch.start(ctx, id) })
+	return run(contract.StartContainer, func(ctx context.Context) error { return host.StartContainer(ctx, id) })
 }
 
 // closingLeftovers refuses to start a closing box that has neither container nor volume on its host, as when its create never
@@ -586,11 +551,6 @@ func (b *Boxes) Recreate(ctx context.Context, spec lifecycle.BoxSpec, image stri
 		return err
 	}
 	spec.Root = session.Root
-	launch, err := b.boxLaunch(ctx, h)
-	if err != nil {
-		return err
-	}
-	defer launch.release()
 	spec.Handoff = session.HandoffGen
 	slice, c := b.container(spec, image, shared)
 	ok := false
@@ -622,7 +582,7 @@ func (b *Boxes) Recreate(ctx context.Context, spec lifecycle.BoxSpec, image stri
 		}
 		steps.Done("sidecars")
 	}
-	if err := run(contract.StartContainer, func(ctx context.Context) error { return launch.start(ctx, spec.Box) }); err != nil {
+	if err := run(contract.StartContainer, func(ctx context.Context) error { return h.StartContainer(ctx, spec.Box) }); err != nil {
 		return err
 	}
 	steps.Done("container start")

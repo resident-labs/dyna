@@ -251,7 +251,7 @@ func TestUpgradeKeepsCIOnWhereARepositoryRunsIt(t *testing.T) {
 // eligibility read and its placement, service or switch write.
 func TestExecOnlyReplacementRejectsComputeWrites(t *testing.T) {
 	ctx := t.Context()
-	s := agyStore(t, "node")
+	s := hostTestStore(t, "node")
 	if err := s.CreateRoom(ctx, "room", "room", time.Unix(1, 0)); err != nil {
 		t.Fatal(err)
 	}

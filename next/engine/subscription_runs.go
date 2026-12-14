@@ -13,7 +13,6 @@ import (
 
 	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/contract"
-	"github.com/resident-labs/dyna/engine/lifecycle"
 	"github.com/resident-labs/dyna/engine/store"
 	"github.com/resident-labs/dyna/room"
 )
@@ -149,26 +148,6 @@ func (s *Service) fireDue(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	var proof *store.EnginePlacement
-	if s.hooks != nil && slices.ContainsFunc(due, func(sub store.Subscription) bool { return sub.Run != nil }) {
-		proof = s.reconciler.ObservePlacement(ctx, lifecycle.RunPlacement, func(ctx context.Context, host box.Host) bool {
-			boxes, err := s.runBoxes(ctx)
-			if err != nil {
-				return false
-			}
-			return slices.ContainsFunc(due, func(sub store.Subscription) bool {
-				if sub.Run == nil {
-					return false
-				}
-				size, ok := box.Size(sub.Run.Size)
-				if !ok {
-					return false
-				}
-				name, err := s.admitRun(ctx, sub, "", size, []box.Host{host}, boxes)
-				return err == nil && name != ""
-			})
-		})
-	}
 	var failures []error
 	for _, sub := range due {
 		// A machine subscription has no room; its wake is recorded in the woken session's, so that room's feed shows it.
@@ -206,13 +185,13 @@ func (s *Service) fireDue(ctx context.Context) error {
 			continue
 		}
 		if s.hooks != nil {
-			failures = append(failures, s.beginRun(ctx, sub, now, proof))
+			failures = append(failures, s.beginRun(ctx, sub, now))
 		}
 	}
 	return errors.Join(failures...)
 }
 
-func (s *Service) beginRun(ctx context.Context, sub store.Subscription, now time.Time, proof *store.EnginePlacement) error {
+func (s *Service) beginRun(ctx context.Context, sub store.Subscription, now time.Time) error {
 	size, ok := box.Size(sub.Run.Size)
 	if !ok {
 		return fmt.Errorf("subscription %s: invalid size %q", sub.ID, sub.Run.Size)
@@ -223,11 +202,11 @@ func (s *Service) beginRun(ctx context.Context, sub store.Subscription, now time
 	}
 	run := store.HookRun{ID: contract.BoxID(value), Subscription: sub.ID, Room: sub.Room, Size: size.Name, StartedAt: now}
 	unlock := s.store.LockAdmission()
-	if run.Host, err = s.placeRun(ctx, sub, run.ID, size, proof); err != nil || run.Host == "" {
+	if run.Host, err = s.placeRun(ctx, sub, run.ID, size); err != nil || run.Host == "" {
 		unlock()
 		return err
 	}
-	begun, event, err := s.store.BeginRun(ctx, sub, run, proof)
+	begun, event, err := s.store.BeginRun(ctx, sub, run)
 	unlock()
 	if err != nil || !begun {
 		return err
@@ -262,12 +241,8 @@ func (s *Service) beginRun(ctx context.Context, sub store.Subscription, now time
 }
 
 // placeRun picks a host the way admission picks one for a box. An empty host means wait.
-func (s *Service) placeRun(ctx context.Context, sub store.Subscription, id contract.BoxID, size contract.BoxSize, proof *store.EnginePlacement) (contract.HostName, error) {
+func (s *Service) placeRun(ctx context.Context, sub store.Subscription, id contract.BoxID, size contract.BoxSize) (contract.HostName, error) {
 	hosts, err := s.reconciler.AdmissionHosts(ctx)
-	if err != nil {
-		return "", err
-	}
-	hosts, err = s.reconciler.PlacementHosts(ctx, hosts, proof)
 	if err != nil {
 		return "", err
 	}

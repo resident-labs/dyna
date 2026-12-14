@@ -199,33 +199,6 @@ func TestCloseOfASessionWithNoTurnsSendsNoNotice(t *testing.T) {
 	}
 }
 
-func TestCloseHoldsOnlyConfirmedHistory(t *testing.T) {
-	ctx := t.Context()
-	boxes := &closeBoxes{removeErr: box.ErrLegacyWorkspace}
-	st, r, now, _ := newClosingRig(t, contract.BoxClosing, boxes)
-	rows, err := st.LifecycleBoxes(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := r.closeStep(ctx, rows[0]); err != nil {
-		t.Fatalf("policy hold treated as host failure: %v", err)
-	}
-	*now = now.Add(closeRetry)
-	if b, s := closingPass(t, st, r); b.State != contract.BoxClosing || s != "closing" || b.Reason != box.ErrLegacyWorkspace.Error() || boxes.removes != 1 {
-		t.Fatalf("lost hold: %+v %s attempts=%d", b, s, boxes.removes)
-	}
-	*now = now.Add(10 * time.Minute)
-	boxes.removeErr = errors.Join(box.ErrLegacyWorkspace, errors.New("failed release"))
-	if err := r.closeStep(ctx, rows[0]); err != boxes.removeErr {
-		t.Fatalf("suppressed joined error: %v", err)
-	}
-	boxes.removeErr = nil
-	*now = now.Add(closeRetry)
-	if b, _ := closingPass(t, st, r); b.State != contract.BoxDeleted {
-		t.Fatalf("fresh cleanup never resumed: %+v", b)
-	}
-}
-
 func TestCleanupWaitsForInitialMaster(t *testing.T) {
 	rig := newHostRig(t)
 	if err := rig.st.Write(rig.ctx, func(tx *sql.Tx) error { _, err := tx.Exec(`UPDATE boxes SET want='stop'`); return err }); err != nil {
