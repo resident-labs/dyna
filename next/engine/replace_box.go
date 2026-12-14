@@ -64,12 +64,23 @@ func (s *Service) replaceBox(ctx context.Context, old box.Box, fresh contract.Bo
 	// Check before touching the source, and again after the old host answers.
 	// The writer rechecks the same admission without taking a driver lock or
 	// making any physical checks inside the transaction.
+	heldEngine := plan.TargetAdmission.Engine && plan.TargetAdmission.Cutover != ""
+	if heldEngine {
+		plan.Placement = s.reconciler.ObservePlacement(ctx, func(name contract.HostName) bool { return name == host })
+	}
 	checkTarget := func() *contract.Error {
-		a, err := runtime.AgyPlaceable(ctx, host)
-		if err != nil || !a.Equal(plan.TargetAdmission) {
-			return &contract.Error{Code: contract.ErrConflict, Message: fmt.Sprintf("host %s has no current placement proof; retry once the host is verified", host)}
+		if heldEngine {
+			if p := plan.Placement; p != nil && p.Host == host && p.Admission.Equal(plan.TargetAdmission) {
+				if ok, err := s.store.CheckEnginePlacement(ctx, p); err != nil {
+					return failure(err)
+				} else if ok {
+					return nil
+				}
+			}
+		} else if a, err := runtime.AgyPlaceable(ctx, host); err == nil && a.Equal(plan.TargetAdmission) {
+			return nil
 		}
-		return nil
+		return &contract.Error{Code: contract.ErrConflict, Message: fmt.Sprintf("host %s has no current placement proof; retry once the host is verified", host)}
 	}
 	if problem := checkTarget(); problem != nil {
 		return false, problem

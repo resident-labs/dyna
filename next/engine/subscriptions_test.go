@@ -12,6 +12,7 @@ import (
 	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine/store"
+	"github.com/resident-labs/dyna/engine/store/storetest"
 )
 
 func sessionCaller(id contract.SessionID) contract.Principal {
@@ -1075,5 +1076,26 @@ func TestMachineDigestIsRecordedInTheWokenSessionsRoom(t *testing.T) {
 	pass(t, s, ctx)
 	if digests := eventsOf[contract.HookDigest](t, s, ctx, room); len(digests) != 1 || !strings.HasPrefix(digests[0].Events[0], "In room "+string(room)) {
 		t.Fatalf("digests in the room: %+v", digests)
+	}
+}
+
+func TestEnginePlacementOneObservationForDueRuns(t *testing.T) {
+	s, room, _, ctx := setup(t)
+	runs, c := withRuns(t, s)
+	observer := storetest.EngineObserver(t, s.store, "host")
+	s.reconciler.SetHostHealth(func(contract.HostName) contract.HostHealth { return contract.HostDegraded })
+	addSubscription(t, s, ctx, runRequest(room))
+	req := runRequest(room)
+	req.Run.Host = "host"
+	addSubscription(t, s, ctx, req)
+	c.add(30 * time.Minute)
+	pass(t, s, ctx)
+	if runs.count() != 0 {
+		t.Fatal("ran without proof")
+	}
+	s.reconciler.SetPlacementObserver(observer)
+	pass(t, s, ctx)
+	if runs.count() != 2 || observer.Calls != 1 {
+		t.Fatalf("started %d runs after %d observations", runs.count(), observer.Calls)
 	}
 }
