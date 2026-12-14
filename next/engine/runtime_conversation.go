@@ -45,7 +45,7 @@ func (s *Service) runtimeTarget(session store.Session, agentKey string, c store.
 		return runtimeTarget{}
 	}
 	binding := private.Conversation{Session: session.ID, Room: session.Room, Agent: agentKey, Generation: c.Generation, Workspace: c.Workspace, Activation: c.Activation, Model: c.Model}
-	var reportedWait bool
+	var reportedWait, yielded bool
 	return runtimeTarget{turn: c.Turn, binding: binding, serve: func(ctx context.Context, messages <-chan contract.BoxMessage) error {
 		if s.runtime.host == nil || binding.Generation == "" {
 			return errors.New("no provider runtime for this conversation")
@@ -71,6 +71,11 @@ func (s *Service) runtimeTarget(session store.Session, agentKey string, c store.
 		if errors.Is(err, providerhost.ErrCapacity) && (claim.Fresh || claim.Pending != "") {
 			if releaseErr := s.store.RefuseWorker(ctx, binding, claim); releaseErr != nil {
 				return releaseErr
+			}
+			// One waiting link may yield one warm session, not a different
+			// one on every retry while the first worker is still parking.
+			if !yielded && c.Harness == contract.HarnessPig {
+				yielded = s.live.YieldIdleRuntime(binding.Activation.Generation)
 			}
 			// One live label for the waiting session, not a turn heartbeat.
 			// Don't advance the durable progress clock on a provider refusal.

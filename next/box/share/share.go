@@ -4,6 +4,7 @@ package share
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"os"
@@ -96,9 +97,7 @@ func Mount(ctx context.Context, socket, dir, cache string) error {
 	if mount == nil {
 		return fmt.Errorf("no mount method %q", method)
 	}
-	options := mountlib.Opt
-	options.AllowOther = true
-	options.AttrTimeout = fs.Duration(attrTimeout)
+	options := shareMountOptions()
 	cached := vfscommon.Opt
 	cached.CacheMode = vfscommon.CacheModeFull
 	cached.CacheMaxSize = cacheMaxSize
@@ -109,5 +108,17 @@ func Mount(ctx context.Context, socket, dir, cache string) error {
 	if _, err := point.Mount(); err != nil {
 		return err
 	}
+	notifyMount(point, "/proc/self/mountinfo")
 	return point.Wait()
+}
+
+func shareMountOptions() mountlib.Options {
+	options := mountlib.Opt
+	options.Daemon = false // The service main process must own the mount, even with RCLONE_DAEMON set.
+	var nonce [16]byte
+	rand.Read(nonce[:])
+	options.DeviceName = fmt.Sprintf("dyna-share-v1-%x", nonce)
+	options.AllowOther = true
+	options.AttrTimeout = fs.Duration(attrTimeout)
+	return options
 }

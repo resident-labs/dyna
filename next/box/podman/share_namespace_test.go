@@ -46,6 +46,7 @@ func (rig *namespaceRig) run(t *testing.T) (string, error) {
 		"fail":  "echo 'Error: cannot kill the pause process' >&2; exit 125",
 	}[rig.migrate]
 	tools := fakeTools(t, map[string]string{
+		"fusermount3": "exit 1",
 		// Under podman unshare, mountpoint reads Podman's namespace instead of the host's.
 		"mountpoint": `[ "$1" = -q ] && exit 0
 f=` + rig.file("host") + `; [ -n "$IN_PODMAN" ] && f=` + rig.file("ns") + `

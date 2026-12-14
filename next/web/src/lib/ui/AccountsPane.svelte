@@ -2,10 +2,10 @@
   import { onMount, tick, type Snippet } from "svelte";
   import { call, SignedOut } from "../client.ts";
   import { accountChips, accountItems, accountLine, accountPaused, accountPauseText, accountPill, addProviderError, loginUnfinished, pasteFailure, pollFailure, labelRefusal, parseModelIDs, providerChoices, refused, reconnectUnavailable, removalPrompt,
-    needsSignIn, renewalNote, resumeProblem, agyUse, resumedLine, switchProblem, usageHint, usageNote, type AccountItem } from "../accounts.ts";
+    needsSignIn, renewalNote, resumeProblem, providerSwitch, type ProviderSwitch, agyUse, resumedLine, switchProblem, usageHint, usageNote, type AccountItem } from "../accounts.ts";
   import { balancesText, visibleWindows } from "../usage.ts";
   import { confirm } from "../modal.ts";
-  import type { Account, AccountProviderInfo, AccountUsage, AccountsConnectResponse, AgySwitch, AgyUseHost, ConnectFlow, RoomSummary } from "../contract.gen.ts";
+  import type { Account, AccountProviderInfo, AccountUsage, AccountsConnectResponse, AccountsActivateResponse, ProviderActivation, AgySwitch, AgyUseHost, ConnectFlow, RoomSummary } from "../contract.gen.ts";
   import Icon from "./Icon.svelte";
   import Avatar from "./Avatar.svelte";
   import StatusPill from "./StatusPill.svelte";
@@ -13,6 +13,7 @@
   import ItemList from "./settings/ItemList.svelte";
   import ListDetail from "./settings/ListDetail.svelte";
   import SearchBox from "./settings/SearchBox.svelte";
+  import SwitchDialog from "./ProviderSwitch.svelte";
   import RoomsServed from "./settings/RoomsServed.svelte";
   // Settings > Accounts (spec 5.13): every model account by provider, a row of values with its usage at a glance, and
   // the open account's detail, the one place that explains its usage, rooms, sign-in and removal. Add an account opens
@@ -44,6 +45,44 @@
   let timer: ReturnType<typeof setTimeout> | undefined, generation = 0;
   // The open Antigravity sign-in's attempt. Plain, not state: cancel() runs inside an effect that must not depend on it.
   let codeAttempt: string | undefined;
+
+  let activations: ProviderActivation[] = $state.raw([]);
+  let switches = $derived(activations.map(row => providerSwitch(row, items ?? [], providers))
+    .sort((a, b) => Number(b.row.state === "held") - Number(a.row.state === "held")));
+  let review: ProviderSwitch | undefined = $state.raw(), pending: string | undefined = $state();
+  let switchError = $state(""), stale = $state(false);
+  const changed = "The provider or its sessions changed. Review the switch again.";
+  function previewFailed(reason: unknown) {
+    review = undefined;
+    if (!gone(reason)) { switchError = switchProblem(reason); void loadAccounts(); }
+  }
+  async function activate(account: string, preview: AccountsActivateResponse) {
+    const before = review;
+    if (!before || pending) return;
+    // The API has no preview token. Recheck the durable state, connected choices and session impact before submitting.
+    const latest = await call("accounts.activate", { account }).catch(previewFailed);
+    if (!latest || review !== before) return;
+    const loaded = await loadAccounts();
+    if (review !== before) return;
+    review = undefined;
+    const current = switches.find(each => each.row.provider === before.row.provider);
+    if (!loaded || JSON.stringify(current) !== JSON.stringify(before) || JSON.stringify(latest) !== JSON.stringify(preview)) {
+      switchError = changed;
+      return;
+    }
+    pending = before.row.provider;
+    await call("accounts.activate", { account, confirm: true }).catch(reason => {
+      if (!gone(reason)) switchError = switchProblem(reason);
+    });
+    // Even an error can leave a new target held, and a dropped connection need not have stopped the switch.
+    await loadAccounts();
+    pending = undefined;
+  }
+  $effect(() => {
+    if (!pending && !activations.some(row => row.state === "draining" || row.state === "switching")) return;
+    const timer = setTimeout(() => void loadAccounts(), 5000);
+    return () => clearTimeout(timer);
+  });
 
   // An Antigravity switch left unfinished, from the list, and the one a click runs: its progress text and each host's result.
   let agySwitch: AgySwitch | undefined = $state();
@@ -77,8 +116,24 @@
   function reload() {
     void call("accounts.quota", {}).then(result => { usage = result.accounts ?? []; loadedAt = Date.now(); }, () => {});
     void call("room.list", {}).then(result => { rooms = result.rooms ?? []; }, () => {});
-    return call("accounts.list", {}).then(result => { providers = result.providers ?? []; accounts = result.accounts ?? []; agySwitch = result.agySwitch ?? undefined; failed = false; },
-      (reason: unknown) => { if (!gone(reason) && !accounts) failed = true; });
+    return loadAccounts();
+  }
+  let listRequest = 0;
+  function loadAccounts() {
+    const request = ++listRequest;
+    return call("accounts.list", {}).then(result => {
+      if (request !== listRequest) return false;
+      providers = result.providers ?? []; activations = result.activations ?? [];
+      accounts = (result.accounts ?? []).map(account => {
+        const activation = activations.find(row => row.provider === account.provider);
+        return activation ? { ...account, active: activation.state === "active" && activation.account === account.id } : account;
+      });
+      agySwitch = result.agySwitch ?? undefined; failed = stale = false;
+      return true;
+    }, (reason: unknown) => {
+      if (!gone(reason) && request === listRequest) { if (!accounts) failed = true; else stale = true; }
+      return false;
+    });
   }
   function refresh() { void reload(); }
   function cancel() {
@@ -94,7 +149,7 @@
     refresh();
     window.addEventListener("focus", refresh);
     window.addEventListener("popstate", popped);
-    return () => { cancel(); window.removeEventListener("focus", refresh); window.removeEventListener("popstate", popped); };
+    return () => { review = undefined; cancel(); window.removeEventListener("focus", refresh); window.removeEventListener("popstate", popped); };
   });
   // Another account, or none, starts without the last one's sign-in and problem.
   $effect.pre(() => { void selected; cancel(); problem = ""; });
@@ -258,7 +313,36 @@
 
 {#snippet empty()}<button type="button" class="btn" onclick={start}>Add an account</button>{/snippet}
 
+{#snippet providerStatus(each: ProviderSwitch)}
+  {@const row = each.row}{@const held = row.state === "held"}
+  <div class="provider-status">
+    <div><strong>{each.name}</strong>
+      {#if stale}<span> · Status unknown</span>
+      {:else if row.state === "draining"} · Finishing work on {each.current}
+      {:else if row.state === "switching" || pending === row.provider} · Switching{row.target ? ` to ${each.target}` : ""}…
+      {:else if held}<StatusPill tone="error" label="On hold" />
+        <p>{each.target ? `Switch to ${each.target} stopped.` : "Sessions are waiting."} {row.detail ?? ""}</p>
+      {:else} · Using {each.current}{/if}
+    </div>
+    {#if !stale && each.choices.length && pending !== row.provider}
+      <button type="button" class="btn" class:fill={held} disabled={!!pending || switching} aria-label={held ? `Recover ${each.name}` : `Switch ${each.name} account`}
+        onclick={() => { switchError = ""; review = each; }}>{held ? "Recover" : "Switch account"}</button>
+    {:else if held && !stale && !pending && (row.target || row.account)}<span>No connected account</span>{/if}
+  </div>
+{/snippet}
+
+{#snippet switchNotice()}
+  {#if stale}<div class="problem" role="alert">Account status could not be refreshed. <button type="button" class="btn" onclick={refresh}>Refresh</button></div>
+  {:else if switchError}<div class="problem" role="alert">{switchError}</div>{/if}
+{/snippet}
+
 {#snippet listTools()}
+  {#if switches.length || stale || switchError}
+    <div class="providers" aria-live="polite">
+      {@render switchNotice()}
+      {#each switches as each (each.row.provider)}{@render providerStatus(each)}{/each}
+    </div>
+  {/if}
   {#if problem && !item}<p class="problem list-problem" role="alert">{problem}</p>{/if}
 {/snippet}
 
@@ -354,6 +438,8 @@
 {#snippet account(each: AccountItem)}{@const a = each.account}{@const name = each.provider?.displayName ?? a.provider}{@const note = usageNote(each)}{@const renewal = renewalNote(a)}{@const pause = accountPauseText(each, loadedAt)}
   {@const windows = a.state === "sign_in_expired" ? [] : visibleWindows(each.usage?.windows ?? [])}{@const balances = a.state === "sign_in_expired" ? [] : each.usage?.balances ?? []}
   {@const others = each.provider?.connectFlow !== "code" && items?.some(o => o.account.provider === a.provider && o.account.id !== a.id)}
+  {@const governed = switches.find(each => each.row.provider === a.provider)}
+  {#if governed && phone}{@render switchNotice()}{@render providerStatus(governed)}{/if}
   <p class="small muted">{name} · {connected[each.provider?.connectFlow ?? "key"]}</p>
   <label class="field">Label<input class="input label" aria-invalid={!!labelError} autocomplete="off" bind:value={labelDraft} readonly={labelSaving}
     onblur={() => void saveLabel(a)} onkeydown={event => { if (event.key === "Enter" && !event.isComposing) { event.preventDefault(); void saveLabel(a); } }} />
@@ -361,7 +447,7 @@
   {#if pause}<div class="section"><strong class="head">Status</strong>
     <p class="small muted">{pause}</p>
     <div class="actions"><button type="button" class="btn" disabled={resuming === a.id} onclick={() => void tryAgain(a)}>{resuming === a.id ? "Trying…" : "Try again"}</button></div></div>{/if}
-  {#if each.provider?.connectFlow === "code"}{@const use = agyUse(a, agySwitch, (accounts ?? []).find(x => x.id === agySwitch?.target)?.label)}<div class="section"><strong class="head">Use</strong>
+  {#if !governed && each.provider?.connectFlow === "code"}{@const use = agyUse(a, agySwitch, (accounts ?? []).find(x => x.id === agySwitch?.target)?.label)}<div class="section"><strong class="head">Use</strong>
     <p class={use.held ? "problem" : "small muted"} role={use.held ? "alert" : undefined}>{use.note}</p>
     {#if use.button}<div class="actions"><button type="button" class="btn" disabled={switching || a.state !== "connected"} onclick={() => void useAccount(a)}>{switching ? "Switching…" : use.button}</button></div>{/if}
     {#if switching}<p class="small muted" role="status">Switching the account on each host. This can take a few minutes.</p>{/if}
@@ -414,7 +500,15 @@
   open={creating || (!!accounts && selected !== undefined)} onselect={select} onclose={close} {list} {detail} {summary} />
 </div>
 
+{#if review}<SwitchDialog {review} {rooms} onclose={() => review = undefined} onerror={previewFailed} onconfirm={activate} />{/if}
+
 <style>
+  .providers { display: grid; flex-basis: 100%; min-width: 0; max-height: 24dvh; overflow: auto; gap: 8px; }
+  .provider-status { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 14px; line-height: 1.4; overflow-wrap: anywhere; }
+  .provider-status > div { min-width: 0; }
+  .provider-status p { margin: 2px 0 0; font-size: 13px; color: var(--muted); }
+  .provider-status strong + :global(.status) { margin-left: 8px; }
+  .providers .problem { overflow-wrap: anywhere; }
   .keys { display: contents; }
   .add { margin-left: auto; gap: 4px; }
   .initial { display: inline-grid; place-items: center; flex: none; width: 24px; height: 24px; border-radius: 6px; background: var(--selected); color: var(--muted); font-size: 12px; font-weight: 600; }

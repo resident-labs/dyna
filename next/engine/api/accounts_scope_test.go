@@ -115,3 +115,27 @@ func TestAgyStopHeldOwnerSocketOnly(t *testing.T) {
 		t.Fatalf("owner socket: %d", w.Code)
 	}
 }
+
+func (s *accountStatusService) AccountsActivate(ctx context.Context, caller contract.Principal, req contract.AccountsActivateRequest) (contract.AccountsActivateResponse, *contract.Error) {
+	_, bounded := ctx.Deadline()
+	s.called = caller.Kind == contract.PrincipalOwner && req.Account == "studio" && !bounded
+	return contract.AccountsActivateResponse{}, nil
+}
+
+func TestAccountActivationRequiresOwnerAdmin(t *testing.T) {
+	for _, body := range []string{`{"account":"studio"}`, `{"account":"studio","confirm":true}`} {
+		s := &accountStatusService{}
+		a := New(s, nil)
+		const path = "/v1/accounts.activate"
+		device := Caller{Principal: contract.Principal{Kind: contract.PrincipalOwner}, Web: true, Scopes: []contract.Scope{contract.ScopeRead, contract.ScopeOperate}}
+		for _, caller := range []Caller{boxCaller(), device} {
+			if w := request(a.handler(caller), path, body); w.Code != http.StatusForbidden || s.called {
+				t.Fatalf("unauthorized activation: %d", w.Code)
+			}
+		}
+		device.Scopes = []contract.Scope{contract.ScopeAdmin}
+		if w := request(a.handler(device), path, body); w.Code != http.StatusOK || !s.called {
+			t.Fatalf("expected unbounded owner activation for %s: %d", body, w.Code)
+		}
+	}
+}

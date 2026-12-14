@@ -65,7 +65,7 @@ func (s *turnStream) bind(ctx context.Context, target runtimeTarget) error {
 	}
 	// The wait belongs to the provider link, not to a particular compute
 	// channel. A reconnect must not reset its pacing or launch a second worker.
-	s.link = s.handle.AttachRuntime(ctx, target.binding.Generation, target.binding.Workspace, target.turn, func(ctx context.Context, messages <-chan contract.BoxMessage, stop <-chan struct{}) error {
+	s.link = s.handle.AttachRuntime(ctx, target.binding.Activation.Generation, target.binding.Generation, target.binding.Workspace, target.turn, func(ctx context.Context, messages <-chan contract.BoxMessage, stop <-chan struct{}) error {
 		retry := runtimeCapacityRetry{stop: stop}
 		for {
 			err := target.serve(ctx, messages)

@@ -1,4 +1,4 @@
-import type { Account, AccountProviderInfo, AccountUsage, ConnectFlow, ConnectMethod, RoomSummary, SessionAccountIssue, SessionAccountResponse, AgySwitch, AgyResumedRoom } from "./contract.gen.ts";
+import type { Account, AccountProviderInfo, AccountUsage, ConnectFlow, ConnectMethod, RoomSummary, SessionAccountIssue, SessionAccountResponse, AgySwitch, AgyResumedRoom, ProviderActivation, ProviderHold, ActivationSession } from "./contract.gen.ts";
 import { APIError } from "./client.ts";
 import type { Chip } from "./settings-list.ts";
 import { balancesText, causeText, limitReached, outOfLimit, visibleWindows, windowMeter } from "./usage.ts";
@@ -169,6 +169,28 @@ export function pasteFailure(flow: ConnectFlow, error: unknown): { text: string;
 // A status poll that failed to arrive: the Antigravity flow cannot be told to retry, as the sign-in may already have ended.
 export const pollFailure = (flow: ConnectFlow) => flow === "code" ? loginUnfinished : "Could not reach the service. Try again.";
 
+// Only an existing provider activation gets a switch. A held provider may have an interrupted target, a previous
+// account, or neither (reserved for a first activation). Prefer the interrupted target when retrying.
+export function providerSwitch(row: ProviderActivation, items: AccountItem[], providers: AccountProviderInfo[]) {
+  const members = items.filter(each => each.account.provider === row.provider);
+  const name = providers.find(p => p.id === row.provider)?.displayName ?? row.provider;
+  const label = (id?: string) => members.find(each => each.account.id === id)?.name ?? id;
+  const retry = row.target || row.account;
+  const canSwitch = row.state === "held" ? !!retry : row.state === "active" && !!row.account;
+  const choices = members.filter(({ account }) => canSwitch && account.state === "connected" && (row.state === "held" || account.id !== row.account))
+    .map(({ account, name }) => ({ id: account.id, name: members.some(other => other.account.id !== account.id && other.name === name) ? `${name} (${account.id})` : name }));
+  const initial = choices.find(choice => choice.id === retry) ?? choices.find(choice => choice.id === row.account) ?? choices[0];
+  return { row, name, choices, initial, current: label(row.account), target: label(row.target) };
+}
+export type ProviderSwitch = ReturnType<typeof providerSwitch>;
+
+const holdReasons: Record<ProviderHold, string> = {
+  room_denied: "This account does not serve the room.", pin_conflict: "The session is pinned to another account.",
+  ambiguous: "More than one provider serves the model.", pi_packages: "The session uses Pi packages.", switching: "The provider is switching accounts.",
+};
+export const activationWarning = (session: ActivationSession) => [session.hold && holdReasons[session.hold],
+  session.legacyBox && "The box needs replacing.", session.stranded && "Not all conversations can run in the same box."].filter(Boolean).join(" ");
+
 // What the Use section of an Antigravity account says and offers. While a switch is unfinished (it stays held, from the list, so a reload
 // shows it too) the only thing offered is finishing it, on its target; nothing else, and no way back, because the engine accepts only the
 // target until it is done.
@@ -185,7 +207,7 @@ export function agyUse(account: Account, held: AgySwitch | undefined, targetLabe
 // What a finished switch says of the waiting sessions it resumed, by room; nothing when none waited.
 export const resumedLine = (rooms: AgyResumedRoom[]) => rooms.length ? `Resumed ${rooms.reduce((n, room) => n + room.count, 0)} waiting neon sessions: ${rooms.map(room => `${room.room} ${room.count}`).join(", ")}` : "";
 
-// An Antigravity switch or import that failed: the engine's own sentence, which never carries a sign-in.
+// A failed switch: the engine's own sentence, which never carries a sign-in.
 export const switchProblem = (error: unknown) => error instanceof APIError ? error.detail.message : "Could not switch the account. Try again.";
 
 export const refused = (error: unknown) => error instanceof APIError && error.detail.code === "conflict";

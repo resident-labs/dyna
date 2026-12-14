@@ -268,6 +268,12 @@ func (c *runningConversation) serve(ctx context.Context) (err error) {
 		// The supervisor accepts exact state loss only after a clean join.
 		if closeErr := c.native.Close(); closeErr != nil {
 			err = errors.Join(err, closeErr)
+		} else if refusal, ok := err.(apiError); ok && refusal.code == contract.ErrConflict && c.hello.Harness == contract.HarnessPig {
+			// After a restart the engine may refuse the old workspace's
+			// channel or a late receipt. PiG runs in-process and Close joined
+			// its sends. Lose this generation, not the provider. A joined
+			// error, failed shutdown or external ACP process has no such proof.
+			err = provider.ErrStateLost
 		}
 	}()
 	provider.SetIdleCheck(ctx, conversationIdle(c.hello.Harness), c.park)
