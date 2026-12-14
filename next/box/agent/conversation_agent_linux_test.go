@@ -242,6 +242,14 @@ func TestACPAgentGrantsAndNativeSessions(t *testing.T) {
 				rpc := read(t, log)
 				resumeMethod := `"session/resume"`
 				if tc.vibe {
+					// Only the first CLI warms the private catalog. It must exit
+					// before the scoped agent receives tools or a prompt.
+					_, afterInit, _ := strings.Cut(rpc, `"method":"initialize"`)
+					warm, real, ok := strings.Cut(afterInit, `"method":"initialize"`)
+					if !ok || strings.Count(warm, `"method":`) != 1 || !strings.Contains(warm, `"session/new"`) || !strings.Contains(warm, `"mcpServers":[]`) || strings.Contains(warm, "X-Dyna-Conversation") {
+						t.Fatal("expected only an unscoped, prompt-free catalog warmup")
+					}
+					rpc = real
 					resumeMethod = `"session/load"`
 				}
 				if strings.Count(rpc, `"session/new"`) != 1 || strings.Count(rpc, resumeMethod) != 3 || strings.Count(rpc, `"session/prompt"`) != 4 {
