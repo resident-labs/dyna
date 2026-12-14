@@ -176,13 +176,14 @@ func TestRunnerAppliesSectionsBeforePromptOrRecovery(t *testing.T) {
 			r := &Runner{Harness: h, Sink: sink}
 			sections := []contract.ContextSection{{Key: "rule:a", Text: "first"}, {Key: "goal", Text: "second"}}
 			err := r.Handle(context.Background(), contract.BoxMessage{Body: contract.TurnStart{
-				Turn: "turn", Inputs: []contract.TurnInput{{Delivery: 1}}, Sections: sections,
+				Turn: "turn", Inputs: []contract.TurnInput{{Delivery: 1}}, Sections: sections, Instructions: "new head",
 			}})
 			if err != nil {
 				t.Fatal(err)
 			}
 			got := <-sink.done
-			if !reflect.DeepEqual(h.calls, tc.want) || !reflect.DeepEqual(h.sections, sections) || got.Outcome != tc.outcome {
+			want := append(sections, contract.ContextSection{Key: contract.ContextPreamble, Text: "new head"})
+			if !reflect.DeepEqual(h.calls, tc.want) || !reflect.DeepEqual(h.sections, want) || got.Outcome != tc.outcome {
 				t.Fatalf("calls=%v sections=%v outcome=%s", h.calls, h.sections, got.Outcome)
 			}
 		})

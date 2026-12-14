@@ -34,7 +34,7 @@ type Config struct {
 	AgentDir          string
 	SessionDir        string
 	Model             contract.ModelChoice
-	Instructions      string // the invariant system prompt
+	Instructions      string // the initial system prompt
 	ModelInstructions string // the current model's host prompt section
 	// New starts a session file of its own. Without it the session continues the newest file in SessionDir, as a
 	// restarted box does.
@@ -501,6 +501,18 @@ func (h *Harness) SetPromptSections(_ context.Context, sections []contract.Conte
 		host = append(host, ai.PromptSection{Name: "model_instructions", Value: &h.modelInstructions})
 	}
 	for _, section := range sections {
+		if section.Key == contract.ContextPreamble {
+			// PiG reserves preamble for the unwrapped head. Update its source,
+			// not the transcript: P5 diffs against what the model already holds.
+			base := h.session.GetSystemPromptOptions()
+			if base.CustomPrompt != section.Text {
+				h.session.SetSystemPromptResources(coding.SystemPromptResources{
+					CustomPrompt: section.Text, CustomPromptSet: true,
+					ContextFiles: base.ContextFiles, Skills: base.Skills,
+				})
+			}
+			continue
+		}
 		host = append(host, ai.PromptSection{Name: string(section.Key), Value: &section.Text})
 	}
 	if err := h.session.SetHostPromptSections(host); err != nil {
