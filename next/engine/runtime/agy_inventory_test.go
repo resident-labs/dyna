@@ -19,13 +19,16 @@ import (
 )
 
 type inventoryRunner struct {
-	cutover  string
-	provider string
-	volume   string
-	native   bool
-	primary  string
-	state    int
-	during   func()
+	machine        string
+	machineReads   int
+	inventoryReads int
+	cutover        string
+	provider       string
+	volume         string
+	native         bool
+	primary        string
+	state          int
+	during         func()
 }
 
 func (r *inventoryRunner) Run(ctx context.Context, in []byte, args ...string) ([]byte, error) {
@@ -38,7 +41,12 @@ func (r *inventoryRunner) Run(ctx context.Context, in []byte, args ...string) ([
 		return nil, nil
 	}
 	if strings.Contains(cmd, "/etc/machine-id") && !strings.Contains(cmd, "dyna-agy-retained") {
-		return []byte("0123456789abcdef0123456789abcdefDYNA-END 00000000000000000032 000\n"), nil
+		r.machineReads++
+		id := r.machine
+		if id == "" {
+			id = "0123456789abcdef0123456789abcdef"
+		}
+		return []byte(fmt.Sprintf("%sDYNA-END %020d 000\n", id, len(id))), nil
 	}
 	if r.native && !strings.Contains(cmd, "dyna-agy-retained") {
 		return (&nativePinnedRunner{}).Run(ctx, in, args...)
@@ -46,6 +54,7 @@ func (r *inventoryRunner) Run(ctx context.Context, in []byte, args ...string) ([
 	if !strings.Contains(cmd, "dyna-agy-retained") || !strings.Contains(cmd, r.cutover) || string(in) != "DYNA-IN 00000000000000000000\n" {
 		return nil, fmt.Errorf("unexpected command")
 	}
+	r.inventoryReads++
 	if r.during != nil {
 		r.during()
 	}
@@ -280,6 +289,10 @@ func TestAgyInspectUsesStrictInventory(t *testing.T) {
 	}
 	defer st.Close()
 	b := &Boxes{Store: st, hosts: map[contract.HostName]*podman.Host{}}
+	b.machineIDFile = t.TempDir() + "/machine-id"
+	if err := os.WriteFile(b.machineIDFile, []byte(strings.Repeat("e", 32)), 0600); err != nil {
+		t.Fatal(err)
+	}
 	actions := engine.New(st, nil, nil, time.Now).ConfigureAccounts(nil, nil)
 	actions.SetAgyVerifier(b)
 	owner := contract.Principal{Kind: contract.PrincipalOwner}
@@ -290,7 +303,7 @@ func TestAgyInspectUsesStrictInventory(t *testing.T) {
 			t.Fatal(problem)
 		}
 		data, err := json.Marshal(out)
-		if err != nil || strings.Contains(string(data), "PRIVATE") || strings.Contains(string(data), "box_1") {
+		if err != nil || strings.Contains(string(data), "PRIVATE") || strings.Contains(string(data), "box_1") || strings.Contains(string(data), "0123456789abcdef") {
 			t.Fatalf("inventory output leaked: %s", data)
 		}
 		return out.Hosts
@@ -300,11 +313,11 @@ func TestAgyInspectUsesStrictInventory(t *testing.T) {
 	}
 	probed := &inventoryRunner{volume: "volume box_1 dyna-box-box_1 4 1:2:1:3:10\n"}
 	failed := &inventoryRunner{state: 35}
-	execOnly := &inventoryRunner{} // even a spurious complete response cannot prove a store
+	execOnly := &inventoryRunner{}
 	for i, r := range []*inventoryRunner{probed, failed, execOnly, nil} {
 		name := contract.HostName(fmt.Sprintf("node%d", i))
 		ssh := "PRIVATE@" + string(name)
-		if err := st.AddHost(ctx, box.Host{Name: name, SSH: ssh, State: box.HostReady, EngineHost: new(i == 0), ExecOnly: i == 2}); err != nil {
+		if err := st.AddHost(ctx, box.Host{Name: name, SSH: ssh, State: box.HostReady, EngineHost: new(i == 0), ExecOnly: i == 2, NoAgents: i == 2}); err != nil {
 			t.Fatal(err)
 		}
 		if r == nil {
@@ -331,7 +344,7 @@ func TestAgyInspectUsesStrictInventory(t *testing.T) {
 		}
 	}
 	got := inspect()
-	if len(got) != 4 || got[0].Inert == nil || *got[0].Inert != 1 || got[0].Registration != 1 || got[1].Failure != "volume" || got[2].Failure != "exec-only-store" || got[3].Failure != "registration" {
+	if len(got) != 4 || got[0].Inert == nil || *got[0].Inert != 1 || got[0].Registration != 1 || got[1].Failure != "volume" || got[2].Failure != "" || !got[2].ExecOnly || got[2].Inert != nil || execOnly.inventoryReads != 0 || execOnly.machineReads != 2 || got[3].Failure != "registration" {
 		t.Fatalf("wrong observations: %+v", got)
 	}
 	if _, begun, err := st.AgyCutover(ctx); err != nil || begun {
@@ -349,18 +362,30 @@ func TestAgyInspectUsesStrictInventory(t *testing.T) {
 	failed.state = 0
 	probed.during = nil
 	probed.volume = ""
-	if _, err := st.PlanAgyCutover(ctx, func(ctx context.Context, snapshot store.HostRegistrationSnapshot) ([]store.AgyHostEvidence, error) {
+	plan, err := st.PlanAgyCutover(ctx, func(ctx context.Context, snapshot store.HostRegistrationSnapshot) ([]store.AgyHostEvidence, error) {
 		return b.Verify(ctx, "", snapshot, time.Minute)
-	}); err == nil || !strings.Contains(err.Error(), "exec-only") {
-		t.Fatal("activation accepted a store the diagnostic refused", err)
+	})
+	if err != nil || plan.Evidence[2].Verified || !plan.Evidence[2].ExecOnly() || execOnly.inventoryReads != 0 || execOnly.machineReads != 3 {
+		t.Fatal("host commands were not accounted for distinctly", err)
 	}
+	execOnly.machine = "PRIVATE invalid"
+	if got := inspect()[2]; got.Failure != "exec-identity" || got.ExecOnly || got.Inert != nil {
+		t.Fatal(got)
+	}
+	execOnly.machine = strings.Repeat("e", 32)
+	for _, h := range inspect() {
+		if h.Inert != nil || h.ExecOnly || h.Failure != "batch-unavailable" {
+			t.Fatal("accepted the engine identity", h)
+		}
+	}
+	execOnly.machine = ""
 	failed.during = func() {
 		if err := st.AddHost(ctx, box.Host{Name: "new", State: box.HostReady}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	for _, h := range inspect() {
-		if h.Inert != nil || h.Failure != "batch-changed" {
+		if h.Inert != nil || h.ExecOnly || h.Failure != "batch-changed" {
 			t.Fatal("stale observation", h)
 		}
 	}
@@ -369,5 +394,66 @@ func TestAgyInspectUsesStrictInventory(t *testing.T) {
 		if h.Inert != nil || h.Failure != "batch-unavailable" {
 			t.Fatal("changed driver accepted", h)
 		}
+	}
+}
+
+func TestVerifyKeepsExecOnlyPinThroughFullInventory(t *testing.T) {
+	ctx := t.Context()
+	s, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	b := &Boxes{Store: s, hosts: map[contract.HostName]*podman.Host{}, machineIDFile: t.TempDir() + "/machine-id"}
+	if err := os.WriteFile(b.machineIDFile, []byte(strings.Repeat("e", 32)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	add := func(name contract.HostName, execOnly bool) *inventoryRunner {
+		t.Helper()
+		ssh := "private@" + string(name)
+		if err := s.AddHost(ctx, box.Host{Name: name, SSH: ssh, State: box.HostReady, ExecOnly: execOnly, NoAgents: execOnly, EngineHost: new(bool)}); err != nil {
+			t.Fatal(err)
+		}
+		r := &inventoryRunner{}
+		h, err := podman.New(ssh, t.TempDir(), string(name), r, "/data")
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.SetAgyAdmission(func(ctx context.Context, mutate bool) (box.AgyAdmission, func(), error) {
+			return s.AgyAdmission(ctx, name, mutate)
+		})
+		if _, err := h.MachineID(ctx); err != nil {
+			t.Fatal(err)
+		}
+		b.hosts[name] = h
+		return r
+	}
+	shell, full := add("shell", true), add("full", false)
+	verify := func() ([]store.AgyHostEvidence, error) {
+		snapshot, err := s.HostRegistrations(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b.Verify(ctx, "", snapshot, time.Minute)
+	}
+	full.during = func() {
+		if err := os.Remove(shell.primary); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(shell.primary, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if evidence, err := verify(); err == nil || evidence != nil || !strings.Contains(err.Error(), "host shell connection changed") {
+		t.Fatal("lost exec-only pin", err)
+	}
+	full.during = nil
+	other := add("other", true)
+	if evidence, err := verify(); err == nil || evidence != nil || !strings.Contains(err.Error(), "another exec-only") {
+		t.Fatal("accepted duplicate physical identity", err)
+	}
+	other.machine = strings.Repeat("c", 32)
+	if evidence, err := verify(); err != nil || !evidence[0].ExecOnly() || !evidence[1].Verified || !evidence[2].ExecOnly() || shell.inventoryReads != 0 || other.inventoryReads != 0 {
+		t.Fatal("fresh role and strict compute inventory", err)
 	}
 }

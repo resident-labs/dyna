@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"errors"
@@ -18,8 +19,9 @@ import (
 
 // AgyCutover is the one-time move of Antigravity out of boxes. From its start no box runs a legacy agy CLI again: legacy agy
 // boxes take no turn and get no agy mounts, and the legacy account switch is refused. It is never undone, and it changes
-// no saved data: every account, sign-in and copy stays where it is. Verified covers only the registrations under
-// Dyna's control when it checked. Earlier machines are outside reach, never verified. A returning machine must
+// no saved data: every account, sign-in and copy stays where it is. Verified means the gate passed, not that every
+// machine was physically verified. Host-command-only registrations stay unverified and denied compute. Earlier
+// machines are outside reach, never verified. A returning machine must
 // prove its own registration before it can take work.
 type AgyCutover struct {
 	ID       string
@@ -31,12 +33,13 @@ type AgyCutover struct {
 // new registration. Origin is "live" for a registration the ledger saw begin, "seeded" for one a store upgraded to the
 // ledger already had.
 type HostRegistration struct {
-	ID       int64
-	Host     contract.HostName
-	SSH      string
-	Origin   string
-	Closed   bool
-	ExecOnly bool // Current role, only for an open registration.
+	ID           int64
+	Host         contract.HostName
+	SSH          string
+	Origin       string
+	Closed       bool
+	ExecOnly     bool // Current role, only for an open registration.
+	ExecConflict bool // Contradictory compute ownership, route or identity.
 }
 
 // HostRegistrationSnapshot is every registration and the ledger's revision, read at once. The revision counts the
@@ -51,7 +54,7 @@ func (s HostRegistrationSnapshot) Open() []HostRegistration {
 	return slices.DeleteFunc(slices.Clone(s.Registrations), func(r HostRegistration) bool { return r.Closed })
 }
 
-// AgyHostEvidence is what a read-only inspection of one open registration found: verified, or not and why. Verified says no
+// AgyHostEvidence reports strict inventory, a bound host-command-only role, or failure. Verified says no
 // legacy agy program there has access to a sign-in; Retained are the box namespaces there that still hold legacy agy state,
 // each whole and inert, which the cutover reserves and nothing touches again. Host is the registration's, for the owner to
 // read.
@@ -63,7 +66,18 @@ type AgyHostEvidence struct {
 	Stage        string // fixed failure code, for diagnostics only
 	Elapsed      time.Duration
 	Retained     []box.RetainedNamespace
+	execIdentity [sha256.Size]byte // only for a freshly observed, physically unverified role
 }
+
+const agyExecOnly = "host commands only; Dyna compute/sign-in denied; physical inventory UNVERIFIED"
+
+// BindExecOnly binds a fresh role observation to the driver's canonical
+// machine identity. Neither the identity nor its binding is operator output.
+func (e *AgyHostEvidence) BindExecOnly(machineID string) {
+	e.execIdentity = sha256.Sum256([]byte("dyna:agy:exec-only:v1\x00" + machineID))
+}
+
+func (e AgyHostEvidence) ExecOnly() bool { return e.execIdentity != [sha256.Size]byte{} }
 
 // HostRegistrations reads the ledger.
 func (s *Store) HostRegistrations(ctx context.Context) (HostRegistrationSnapshot, error) {
@@ -87,20 +101,49 @@ func hostRegistrations(ctx context.Context, q sqlQuery) (HostRegistrationSnapsho
 		return out, err
 	}
 	var err error
-	out.Registrations, err = queryAll(ctx, q, func(rows scanner) (r HostRegistration, err error) {
-		err = rows.Scan(&r.ID, &r.Host, &r.SSH, &r.Origin, &r.Closed, &r.ExecOnly)
-		return
-	}, `SELECT r.id,r.host,r.ssh,r.origin,r.closed_at>0,r.closed_at=0 AND coalesce(h.exec_only,1)
-		FROM host_registrations r LEFT JOIN hosts h ON r.closed_at=0 AND h.name=r.host AND h.ssh=r.ssh ORDER BY r.id`)
+	out.Registrations, err = registrationRows(ctx, q, false)
 	return out, err
+}
+
+// A generic room-folder cleanup debt has no compute owner. Keep it frozen;
+// any box, slice or ambiguous debt still contradicts the host-command role.
+const execConflict = `h.state!='ready' OR h.ssh='' OR h.engine_host IS NOT 0 OR h.agents OR h.ci OR h.agy OR h.pool!='' OR h.box!=''
+ OR EXISTS(SELECT 1 FROM hosts alias WHERE alias.ssh=h.ssh AND alias.name!=h.name)
+ OR EXISTS(SELECT 1 FROM boxes WHERE host=h.name OR create_retry_host=h.name)
+ OR EXISTS(SELECT 1 FROM retained_boxes WHERE host=h.name)
+ OR EXISTS(SELECT 1 FROM subscription_runs WHERE host=h.name)
+ OR EXISTS(SELECT 1 FROM services WHERE host=h.name)
+ OR EXISTS(SELECT 1 FROM service_leftovers WHERE host=h.name)
+ OR EXISTS(SELECT 1 FROM room_leftovers WHERE host=h.name AND (room='' OR box!='' OR slice!=''))`
+
+func registrationRows(ctx context.Context, q sqlQuery, openOnly bool) ([]HostRegistration, error) {
+	// A missing exact match for an open row yields NULL, not a role.
+	query := `SELECT r.id,r.host,r.ssh,r.origin,r.closed_at>0,CASE WHEN r.closed_at=0 THEN h.exec_only ELSE 0 END,
+ CASE WHEN h.exec_only THEN (` + execConflict + `) ELSE 0 END
+ FROM host_registrations r LEFT JOIN hosts h ON r.closed_at=0 AND h.name=r.host AND h.ssh=r.ssh`
+	if openOnly {
+		query += " WHERE r.closed_at=0"
+	}
+	return queryAll(ctx, q, func(rows scanner) (r HostRegistration, err error) {
+		err = rows.Scan(&r.ID, &r.Host, &r.SSH, &r.Origin, &r.Closed, &r.ExecOnly, &r.ExecConflict)
+		return
+	}, query+" ORDER BY r.id")
 }
 
 // AgyInspectionCurrent checks the read-only batch in one snapshot, without
 // reloading historical registrations or starting an activation.
-func (s *Store) AgyInspectionCurrent(ctx context.Context, revision int64) (bool, error) {
+func (s *Store) AgyInspectionCurrent(ctx context.Context, snapshot HostRegistrationSnapshot) (bool, error) {
+	tx, err := s.Read().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
 	var current bool
-	err := s.Read().QueryRowContext(ctx, "SELECT "+hostLedgerRevision+"=? AND NOT EXISTS(SELECT 1 FROM agy_cutover)", revision).Scan(&current)
-	return current, err
+	if err := tx.QueryRowContext(ctx, "SELECT "+hostLedgerRevision+"=? AND NOT EXISTS(SELECT 1 FROM agy_cutover)", snapshot.Revision).Scan(&current); err != nil || !current {
+		return false, err
+	}
+	open, err := registrationRows(ctx, tx, true)
+	return slices.Equal(open, snapshot.Open()), err
 }
 
 // AgyCutover reads the cutover; ok is false before it starts.
@@ -307,10 +350,28 @@ func agyCutoverPossible(ctx context.Context, q sqlQuery) error {
 	for _, host := range shared {
 		reasons = append(reasons, fmt.Sprintf("host %s is the engine's own host, or not known not to be, and the engine's Antigravity runtime would share it with boxes, which then could not start", host))
 	}
+	conflicts, err := listIDs[contract.HostName](ctx, q, `SELECT h.name FROM hosts h WHERE (h.exec_only AND (`+execConflict+`)) OR NOT EXISTS(SELECT 1 FROM host_registrations r WHERE r.closed_at=0 AND r.host=h.name AND r.ssh=h.ssh) ORDER BY h.name`)
+	if err != nil {
+		return err
+	}
+	for _, host := range conflicts {
+		reasons = append(reasons, fmt.Sprintf("host %s has a conflicting exec-only role or registration", host))
+	}
 	if len(reasons) > 0 {
 		return fmt.Errorf("%w: %s", ErrAgyCutoverImpossible, strings.Join(reasons, "; "))
 	}
 	return nil
+}
+
+// AgyExecOnlyHosts reports current denials. Only the exact registration
+// observed at Begin carries its marker; a returning name starts unrecorded.
+func (s *Store) AgyExecOnlyHosts(ctx context.Context) ([]contract.AgyExecOnlyHost, error) {
+	return queryAll(ctx, s.Read(), func(rows scanner) (out contract.AgyExecOnlyHost, err error) {
+		err = rows.Scan(&out.Host, &out.Registration, &out.Recorded)
+		return
+	}, `SELECT r.host,r.id,EXISTS(SELECT 1 FROM agy_cutover_hosts c JOIN agy_cutover a ON a.id=c.cutover
+ WHERE c.registration=r.id AND c.host=r.host AND c.exec_identity IS NOT NULL)
+ FROM host_registrations r JOIN hosts h ON h.name=r.host AND h.ssh=r.ssh WHERE r.closed_at=0 AND h.exec_only ORDER BY r.id`)
 }
 
 // AgyUnproven are the hosts outside Dyna's reach, which the cutover records unproven: each ended registration, and the hosts
@@ -350,7 +411,7 @@ type AgyCutoverPlan struct {
 
 // PlanAgyCutover is everything before the cutover begins, read-only, for the preview and for BeginAgyCutover. Once
 // AgyCutoverPossible holds, inspect takes evidence on a snapshot of the ledger with no transaction open; it must be exactly
-// one verified entry for each open registration, and every namespace it retains must belong to no session's current box,
+// one matching entry for each open registration, and every namespace it retains must belong to no session's current box,
 // be owned by a record of its host, and be on a host that is no pool node, which would then be kept, and charged for,
 // for good. No box launch may be under way when the inspection starts. A refusal wraps ErrAgyCutoverImpossible.
 func (s *Store) PlanAgyCutover(ctx context.Context, inspect func(context.Context, HostRegistrationSnapshot) ([]AgyHostEvidence, error)) (AgyCutoverPlan, error) {
@@ -374,6 +435,11 @@ func (s *Store) PlanAgyCutover(ctx context.Context, inspect func(context.Context
 	}
 	if problems := agyEvidenceProblems(plan.Snapshot.Open(), plan.Evidence); len(problems) > 0 {
 		return AgyCutoverPlan{}, fmt.Errorf("%w: a legacy agy program may still have access to a sign-in: %s", ErrAgyCutoverImpossible, strings.Join(problems, "; "))
+	}
+	if current, err := s.AgyInspectionCurrent(ctx, plan.Snapshot); err != nil {
+		return AgyCutoverPlan{}, err
+	} else if !current {
+		return AgyCutoverPlan{}, fmt.Errorf("%w: hosts changed during the inspection; run the activation again", ErrAgyCutoverImpossible)
 	}
 	plan.Retained, err = agyRetained(ctx, s.Read(), plan.Evidence)
 	return plan, err
@@ -462,6 +528,16 @@ func (s *Store) BeginAgyCutover(ctx context.Context, plan AgyCutoverPlan, now ti
 		} else if revision != plan.Snapshot.Revision {
 			return fmt.Errorf("%w: hosts changed during the inspection; run the activation again", ErrAgyCutoverImpossible)
 		}
+		open, err := registrationRows(ctx, tx, true)
+		if err != nil {
+			return err
+		}
+		if !slices.Equal(open, plan.Snapshot.Open()) {
+			return fmt.Errorf("%w: host roles changed during the inspection", ErrAgyCutoverImpossible)
+		}
+		if problems := agyEvidenceProblems(open, plan.Evidence); len(problems) > 0 {
+			return fmt.Errorf("%w: %s", ErrAgyCutoverImpossible, strings.Join(problems, "; "))
+		}
 		if retained, err := agyRetained(ctx, tx, plan.Evidence); err != nil {
 			return err
 		} else if !slices.Equal(retained, plan.Retained) {
@@ -471,6 +547,14 @@ func (s *Store) BeginAgyCutover(ctx context.Context, plan AgyCutoverPlan, now ti
 		at := now.UnixMilli()
 		if _, err := tx.ExecContext(ctx, "INSERT INTO agy_cutover(one,id,state,started_at,verified_at,begin_ledger) VALUES(1,?,'held',?,0,?)", cutover.ID, at, revision); err != nil {
 			return err
+		}
+		for _, e := range plan.Evidence {
+			if !e.ExecOnly() {
+				continue
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO agy_cutover_hosts(cutover,registration,host,verified,detail,at,exec_identity) VALUES(?,?,?,0,?,?,?)`, cutover.ID, e.Registration, e.Host, agyExecOnly, at, e.execIdentity[:]); err != nil {
+				return err
+			}
 		}
 		for _, r := range plan.Retained {
 			if _, err := tx.ExecContext(ctx, `INSERT INTO retained_boxes(host,registration,box,room,session,slice,replacement,retired_at,epoch,digest,cutover) VALUES(?,?,?,?,?,?,'',?,?,?,?)
@@ -506,20 +590,33 @@ func (s *Store) BeginAgyCutover(ctx context.Context, plan AgyCutoverPlan, now ti
 // agyOutsideReach is the verdict the cutover records for a host outside Dyna's reach.
 const agyOutsideReach = "outside reach: unproven"
 
-// agyEvidenceProblems says why evidence does not verify the open registrations: an entry missing, repeated, unverified or
-// for a registration not open. None when it does.
+// Exactly one strict observation per compute registration, and a distinct
+// identity denial (never a physical verification) per host-command role.
 func agyEvidenceProblems(open []HostRegistration, evidence []AgyHostEvidence) (problems []string) {
+	roles := map[int64]HostRegistration{}
+	compute := false
+	for _, r := range open {
+		roles[r.ID] = r
+		compute = compute || !r.ExecOnly
+	}
 	seen := map[int64]bool{}
+	identities := map[[sha256.Size]byte]bool{}
 	for _, e := range evidence {
+		r, ok := roles[e.Registration]
 		switch {
 		case seen[e.Registration]:
 			problems = append(problems, fmt.Sprintf("registration %d of host %s was reported twice", e.Registration, e.Host))
-		case !slices.ContainsFunc(open, func(r HostRegistration) bool { return r.ID == e.Registration && r.Host == e.Host }):
+		case !ok || r.Host != e.Host:
 			problems = append(problems, fmt.Sprintf("registration %d of host %s is not open", e.Registration, e.Host))
-		case !e.Verified:
+		case !e.Verified && !e.ExecOnly():
 			problems = append(problems, fmt.Sprintf("host %s (registration %d): %s", e.Host, e.Registration, e.Detail))
+		case r.ExecConflict || r.ExecOnly != e.ExecOnly() || e.ExecOnly() && (e.Verified || e.Stage != "" || len(e.Retained) != 0 || identities[e.execIdentity]):
+			problems = append(problems, fmt.Sprintf("host %s (registration %d): conflicting exec-only evidence", e.Host, e.Registration))
 		}
 		seen[e.Registration] = true
+		if e.ExecOnly() {
+			identities[e.execIdentity] = true
+		}
 	}
 	for _, r := range open {
 		if !seen[r.ID] {
@@ -528,13 +625,15 @@ func agyEvidenceProblems(open []HostRegistration, evidence []AgyHostEvidence) (p
 	}
 	if len(open) == 0 {
 		problems = append(problems, "there is no host to inspect")
+	} else if !compute {
+		problems = append(problems, "there is no compute host to verify")
 	}
 	return problems
 }
 
 // RecordAgyEvidence records one verification of the held cutover and marks it verified when it holds, in one transaction:
 // the ledger is still at revision, the snapshot the inspection was made on; the cutover is still possible; no registration
-// open when it began has ended; the evidence is exactly one verified entry for each open registration; and each retains
+// open when it began has ended; the evidence matches each open registration and original role binding; and each retains
 // exactly the namespaces the cutover reserved there, nothing new, missing or changed. It returns the reasons it was not
 // verified, none when it was. The evidence is kept for the owner either way.
 func (s *Store) RecordAgyEvidence(ctx context.Context, cutover string, revision int64, evidence []AgyHostEvidence, now time.Time) (problems []string, err error) {
@@ -560,17 +659,36 @@ func (s *Store) RecordAgyEvidence(ctx context.Context, cutover string, revision 
 		if err := agyCutoverPossible(ctx, tx); err != nil {
 			problems = append(problems, err.Error())
 		}
-		problems = append(problems, agyEvidenceProblems(snapshot.Open(), evidence)...)
+		open := snapshot.Open()
+		problems = append(problems, agyEvidenceProblems(open, evidence)...)
 		for _, r := range snapshot.Registrations {
+			if !r.Closed {
+				continue
+			}
 			var recorded bool
 			if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM agy_cutover_hosts WHERE cutover=? AND registration=?)", cutover, r.ID).Scan(&recorded); err != nil {
 				return err
 			}
-			if r.Closed && !recorded {
+			if !recorded {
 				problems = append(problems, fmt.Sprintf("registration %d of host %s ended during the cutover", r.ID, r.Host))
 			}
 		}
+		// The bindings at Begin are immutable, including across failed retries.
+		var remaining int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM agy_cutover_hosts WHERE cutover=? AND exec_identity IS NOT NULL`, cutover).Scan(&remaining); err != nil {
+			return err
+		}
 		for _, e := range evidence {
+			if e.ExecOnly() {
+				var matched bool
+				if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM agy_cutover_hosts WHERE cutover=? AND registration=? AND host=? AND exec_identity=?)`, cutover, e.Registration, e.Host, e.execIdentity[:]).Scan(&matched); err != nil {
+					return err
+				}
+				if !original.Valid || !matched {
+					problems = append(problems, fmt.Sprintf("host %s (registration %d): exec-only identity changed or was not recorded at the start", e.Host, e.Registration))
+				}
+				remaining--
+			}
 			reserved, err := queryAll(ctx, tx, func(rows scanner) (ns box.RetainedNamespace, err error) {
 				err = rows.Scan(&ns.Box, &ns.Epoch, &ns.Digest)
 				return
@@ -582,8 +700,14 @@ func (s *Store) RecordAgyEvidence(ctx context.Context, cutover string, revision 
 				problems = append(problems, fmt.Sprintf("host %s (registration %d): the workspaces holding legacy agy state are not exactly those the cutover reserved", e.Host, e.Registration))
 			}
 		}
+		if remaining != 0 {
+			problems = append(problems, "the exec-only registrations changed during the cutover")
+		}
 		for _, e := range evidence {
-			if _, err := tx.ExecContext(ctx, "INSERT INTO agy_cutover_hosts(cutover,registration,host,verified,detail,at) VALUES(?,?,?,?,?,?) ON CONFLICT(cutover,registration) DO UPDATE SET verified=excluded.verified,detail=excluded.detail,at=excluded.at", cutover, e.Registration, e.Host, e.Verified, e.Detail, now.UnixMilli()); err != nil {
+			if e.ExecOnly() || slices.ContainsFunc(open, func(r HostRegistration) bool { return r.ID == e.Registration && r.ExecOnly }) {
+				continue
+			}
+			if _, err := tx.ExecContext(ctx, "INSERT INTO agy_cutover_hosts(cutover,registration,host,verified,detail,at) VALUES(?,?,?,?,?,?) ON CONFLICT(cutover,registration) DO UPDATE SET verified=excluded.verified,detail=excluded.detail,at=excluded.at WHERE exec_identity IS NULL", cutover, e.Registration, e.Host, e.Verified, e.Detail, now.UnixMilli()); err != nil {
 				return err
 			}
 		}

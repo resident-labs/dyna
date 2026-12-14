@@ -113,6 +113,8 @@ type AccountsListResponse struct {
 	// Activations lists the providers that serve with one account the owner activated, and any switch of theirs. A provider
 	// not listed still chooses among its accounts per request.
 	Activations []ProviderActivation `json:"activations,omitempty"`
+	// AgyExecOnly names current host-command registrations, even before activation.
+	AgyExecOnly []AgyExecOnlyHost `json:"agyExecOnly,omitempty"`
 }
 
 // ProviderSwitchState is where a governed provider stands: serving, or in the owner's switch to another account.
@@ -202,6 +204,8 @@ type AgyCutoverPreview struct {
 	// Unproven are the host registrations that ended, outside Dyna's reach: a machine that was one may still hold a legacy
 	// sign-in copy. The cutover records them unproven, and Dyna places nothing there.
 	Unproven []UnprovenHost `json:"unproven"`
+	// ExecOnly registrations are current but physically unverified, not ended.
+	ExecOnly []AgyExecOnlyHost `json:"execOnly,omitempty"`
 	// PreLedger says the installation had hosts before its host ledger began, which are unproven too.
 	PreLedger bool `json:"preLedger,omitempty"`
 }
@@ -211,6 +215,15 @@ type RetainedWorkspace struct {
 	Box     BoxID     `json:"box"`
 	Room    RoomID    `json:"room"`
 	Session SessionID `json:"session,omitempty"`
+}
+
+// AgyExecOnlyHost is denied managed compute and sign-in. Recorded means
+// this exact registration was observed when the cutover began, not that
+// physical inventory was verified.
+type AgyExecOnlyHost struct {
+	Host         HostName `json:"host"`
+	Registration int64    `json:"registration"`
+	Recorded     bool     `json:"recorded,omitempty"`
 }
 
 type UnprovenHost struct {
@@ -236,6 +249,8 @@ type AgyInspectHost struct {
 	// only on a complete observation, even when the count is zero.
 	Failure string `json:"failure,omitempty"`
 	Inert   *int   `json:"inert,omitempty"`
+	// ExecOnly reports a fresh role observation, never a physical inventory.
+	ExecOnly bool `json:"execOnly,omitempty"`
 }
 
 type AgyInspectResponse struct {

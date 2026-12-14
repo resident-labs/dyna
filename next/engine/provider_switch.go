@@ -158,6 +158,11 @@ func (a *AccountActions) agyCutoverPreview(ctx context.Context, out *contract.Ac
 		return failure(err)
 	}
 	preview := &contract.AgyCutoverPreview{Retained: []contract.RetainedWorkspace{}, Unproven: []contract.UnprovenHost{}, PreLedger: partial}
+	for _, e := range plan.Evidence {
+		if e.ExecOnly() {
+			preview.ExecOnly = append(preview.ExecOnly, contract.AgyExecOnlyHost{Host: e.Host, Registration: e.Registration})
+		}
+	}
 	for _, r := range plan.Retained {
 		preview.Retained = append(preview.Retained, contract.RetainedWorkspace{Host: r.Host, Box: r.Namespace.Box, Room: r.Room, Session: r.Session})
 	}
@@ -332,8 +337,8 @@ type AgyLegacyVerifier interface {
 func (a *AccountActions) SetAgyVerifier(v AgyLegacyVerifier) { a.agyVerifier = v }
 
 // agyCutover carries the one-time move of Antigravity out of boxes to its verified end, or says what it waits for. Nothing
-// begins unless no legacy agy box runs and a read-only inspection of every registered host finds no legacy agy program
-// with access to a sign-in, and every workspace left with legacy agy state can be reserved; otherwise it refuses with
+// begins unless no legacy agy box runs, every compute registration passes strict inventory, host-command-only
+// identities are accounted for and every workspace left with legacy agy state can be reserved; otherwise it refuses with
 // nothing changed. Hosts outside Dyna's reach, which it had before its ledger began or whose registration ended, are
 // recorded unproven. It changes no saved data: every account, sign-in and copy stays where it is, and each workspace with
 // legacy agy state is kept, untouched, for good.
@@ -343,7 +348,7 @@ func (a *AccountActions) SetAgyVerifier(v AgyLegacyVerifier) { a.agyVerifier = v
 //     refused. Antigravity is held.
 //  2. No box with the agy harness or agy mounts may run.
 //  3. Every registered host is inspected again for this cutover, and the store records it verified only when the hosts are
-//     still those inspected and every one is verified.
+//     still those inspected, compute passed strict inventory and host-command-only identities still match.
 //
 // A step that waits leaves the cutover begun and Antigravity held; running the activation again carries on from it.
 func (a *AccountActions) agyCutover(ctx context.Context) *contract.Error {

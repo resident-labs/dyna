@@ -264,6 +264,12 @@ func (s *AccountActions) AccountsList(ctx context.Context, caller contract.Princ
 		providers = append(providers, contract.AccountProviderInfo{ID: contract.ProviderAgy, DisplayName: "Antigravity", ConnectMethod: contract.ConnectOAuth, ConnectFlow: contract.ConnectFlowCode})
 	}
 	out := contract.AccountsListResponse{Accounts: accounts, Providers: providers}
+	if caller.Kind == contract.PrincipalOwner {
+		out.AgyExecOnly, err = s.service.store.AgyExecOnlyHosts(ctx)
+		if err != nil {
+			return contract.AccountsListResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "host roles unavailable"}
+		}
+	}
 	activations, err := s.service.store.ProviderActivations(ctx)
 	if err != nil {
 		return contract.AccountsListResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "accounts unavailable"}

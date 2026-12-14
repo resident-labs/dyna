@@ -39,7 +39,11 @@ func (f *fakeAgyVerifier) Verify(_ context.Context, cutover string, snapshot sto
 	var out []store.AgyHostEvidence
 	for _, r := range snapshot.Open() {
 		detail, unverified := f.unverified[r.Host]
-		out = append(out, store.AgyHostEvidence{Registration: r.ID, Host: r.Host, Verified: !unverified, Detail: detail, Retained: f.retained[r.Host]})
+		e := store.AgyHostEvidence{Registration: r.ID, Host: r.Host, Verified: !unverified && !r.ExecOnly, Detail: detail, Retained: f.retained[r.Host]}
+		if r.ExecOnly && !unverified {
+			e.BindExecOnly(strings.Repeat("f", 32))
+		}
+		out = append(out, e)
 	}
 	return out, nil
 }
@@ -449,6 +453,13 @@ func TestAgyActivationAfterEngineHostRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	refuse("duplicate registrations")
+	if err := r.st.SetEngineHost(r.ctx, 1, false); err != nil {
+		t.Fatal(err)
+	}
+	refuse("exec-only registration")
+	if err := r.st.SetEngineHost(r.ctx, 1, true); err != nil {
+		t.Fatal(err)
+	}
 	if err := r.st.SetEngineHost(r.ctx, 2, false); err != nil {
 		t.Fatal(err)
 	}
@@ -456,4 +467,36 @@ func TestAgyActivationAfterEngineHostRestart(t *testing.T) {
 	if problem != nil || out.Activation == nil || out.Activation.State != contract.ProviderActive || !slices.Equal(r.runtimes.calls, []string{"stop " + string(id), "start " + string(id)}) {
 		t.Fatalf("owner retry after identification: %+v, %v, %v", out.Activation, problem, r.runtimes.calls)
 	}
+}
+
+func TestAgyActivationReportsCurrentAndRecordedExecOnlyRoles(t *testing.T) {
+	r, id, _ := newAgyGateRig(t)
+	sqlExec(t, r.st, "UPDATE boxes SET state='stopped' WHERE id='b4'")
+	h := box.Host{Name: "shell", State: box.HostReady, SSH: "private@route", NoAgents: true, ExecOnly: true, EngineHost: new(bool)}
+	if err := r.st.AddHost(r.ctx, h); err != nil {
+		t.Fatal(err)
+	}
+	listed := func(registration int64, recorded bool) {
+		t.Helper()
+		got, problem := r.actions.AccountsList(r.ctx, owner, contract.AccountsListRequest{})
+		if problem != nil || !slices.Equal(got.AgyExecOnly, []contract.AgyExecOnlyHost{{Host: h.Name, Registration: registration, Recorded: recorded}}) {
+			t.Fatal(got.AgyExecOnly, problem)
+		}
+	}
+	listed(2, false)
+	preview, problem := r.actions.AccountsActivate(r.ctx, owner, contract.AccountsActivateRequest{Account: id})
+	if problem != nil || preview.AgyCutover == nil || !slices.Equal(preview.AgyCutover.ExecOnly, []contract.AgyExecOnlyHost{{Host: h.Name, Registration: 2}}) || len(preview.AgyCutover.Unproven) != 0 {
+		t.Fatal(preview.AgyCutover, problem)
+	}
+	if _, problem := r.activate(id); problem != nil {
+		t.Fatal(problem)
+	}
+	listed(2, true)
+	if err := r.st.RemoveHost(r.ctx, h.Name); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.st.AddHost(r.ctx, h); err != nil {
+		t.Fatal(err)
+	}
+	listed(3, false)
 }

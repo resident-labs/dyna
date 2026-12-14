@@ -10,9 +10,11 @@ import (
 	"github.com/spf13/cobra"
 )
 
+const agyExecOnlyStatus = "host commands only; Dyna compute/sign-in denied; physical inventory UNVERIFIED"
+
 func agyCommand(getClient func() client) *cobra.Command {
 	agy := &cobra.Command{Use: "agy"}
-	inspect := &cobra.Command{Use: "inspect", Short: "Inspect registered hosts for access to legacy Antigravity sign-ins", Long: "Only the owner, before cutover. Observe current registrations over existing connections, without contacting Google, opening sign-ins or changing accounts. Reports the number of workspaces holding inert legacy state, or the stage that failed. On exec-only hosts it checks prerequisites without running Podman and reports the store unproven. Any incomplete inspection fails the command. Even a complete observation is not permission to activate.", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+	inspect := &cobra.Command{Use: "inspect", Short: "Inspect registered hosts for access to legacy Antigravity sign-ins", Long: "Only the owner, before cutover. Observe current registrations over existing connections, without contacting Google, opening sign-ins or changing accounts. Reports the number of workspaces holding inert legacy state, or the stage that failed. On exec-only hosts it checks identity without running Podman and reports physical inventory UNVERIFIED. Any incomplete inspection fails the command. Even a complete observation is not permission to activate.", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		ctx, cancel := context.WithTimeout(cmd.Context(), 100*time.Second)
 		defer cancel()
 		out, err := getClient().AgyInspect(ctx, contract.AgyInspectRequest{})
@@ -22,7 +24,10 @@ func agyCommand(getClient func() client) *cobra.Command {
 		incomplete := len(out.Hosts) == 0
 		for _, h := range out.Hosts {
 			fmt.Fprintf(cmd.OutOrStdout(), "%s (registration %d, %d ms): ", h.Host, h.Registration, h.ElapsedMS)
-			if h.Inert == nil {
+			if h.ExecOnly {
+				fmt.Fprintln(cmd.OutOrStdout(), agyExecOnlyStatus)
+				incomplete = true
+			} else if h.Inert == nil {
 				fmt.Fprintf(cmd.OutOrStdout(), "not observed: %s\n", h.Failure)
 				incomplete = true
 			} else {

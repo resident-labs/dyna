@@ -36,7 +36,7 @@ func (a *AccountActions) AgyInspect(ctx context.Context, caller contract.Princip
 	var failure string
 	if err != nil {
 		failure = "batch-unavailable"
-	} else if current, err := st.AgyInspectionCurrent(ctx, snapshot.Revision); err != nil || !current {
+	} else if current, err := st.AgyInspectionCurrent(ctx, snapshot); err != nil || !current {
 		failure = "batch-changed"
 	}
 	if ctx.Err() != nil {
@@ -48,7 +48,9 @@ func (a *AccountActions) AgyInspect(ctx context.Context, caller contract.Princip
 			e := evidence[i]
 			h.ElapsedMS = e.Elapsed.Milliseconds()
 			if failure == "" {
-				if e.Verified {
+				if e.ExecOnly() {
+					h.ExecOnly = true
+				} else if e.Verified {
 					h.Inert = new(len(e.Retained))
 				} else {
 					h.Failure = e.Stage

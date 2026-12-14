@@ -36,6 +36,13 @@ func accountCommand(get func() client) *cobra.Command {
 				}
 				fmt.Fprintln(out)
 			}
+			for _, h := range r.AgyExecOnly {
+				status := "not recorded at cutover"
+				if h.Recorded {
+					status = "recorded at cutover"
+				}
+				fmt.Fprintf(out, "host %s (registration %d, %s): %s\n", h.Host, h.Registration, status, agyExecOnlyStatus)
+			}
 			return nil
 		}
 		for _, a := range r.Accounts {
@@ -58,7 +65,7 @@ func accountCommand(get func() client) *cobra.Command {
 		}
 		return nil
 	}}
-	list.Flags().BoolVar(&runtimes, "runtimes", false, "show recorded provider activations, switch targets and holds instead of account preferences (not a health check)")
+	list.Flags().BoolVar(&runtimes, "runtimes", false, "show recorded provider activations, switch targets, holds and host-command-only denials instead of account preferences (not a health check)")
 	root.AddCommand(list, &cobra.Command{Use: "quota", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		r, err := get().AccountsQuota(cmd.Context(), contract.AccountsQuotaRequest{})
 		if err != nil {
@@ -126,6 +133,9 @@ func accountCommand(get func() client) *cobra.Command {
 		if c := r.AgyCutover; c != nil {
 			for _, w := range c.Retained {
 				fmt.Fprintf(cmd.OutOrStdout(), "workspace %s on host %s (room %s) holds legacy agy state: the cutover keeps it, untouched, and its host, for good\n", w.Box, w.Host, w.Room)
+			}
+			for _, h := range c.ExecOnly {
+				fmt.Fprintf(cmd.OutOrStdout(), "host %s (registration %d): %s\n", h.Host, h.Registration, agyExecOnlyStatus)
 			}
 			for _, h := range c.Unproven {
 				fmt.Fprintf(cmd.OutOrStdout(), "host %s (registration %d) ended: outside reach, recorded unproven\n", h.Host, h.Registration)
