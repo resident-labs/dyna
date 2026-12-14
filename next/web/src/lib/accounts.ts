@@ -1,4 +1,4 @@
-import type { Account, AccountProviderInfo, AccountUsage, ConnectFlow, ConnectMethod, RoomSummary, SessionAccountIssue, SessionAccountResponse, AgySwitch, AgyResumedRoom, ProviderActivation, ProviderHold, ActivationSession } from "./contract.gen.ts";
+import type { Account, AccountProviderInfo, AccountUsage, ConnectFlow, ConnectMethod, RoomSummary, SessionAccountIssue, SessionAccountResponse, ProviderActivation, ProviderHold, ActivationSession } from "./contract.gen.ts";
 import { APIError } from "./client.ts";
 import type { Chip } from "./settings-list.ts";
 import { balancesText, causeText, limitReached, outOfLimit, visibleWindows, windowMeter } from "./usage.ts";
@@ -87,13 +87,15 @@ export function accountPill(account: Account, usage?: AccountUsage, now = Date.n
   return undefined;
 }
 
+// Storing an Antigravity sign-in does not activate it. A missing token is not a stored sign-in.
+export const agyStatus = (account: Account) => account.state === "sign_in_expired" ? "Sign-in expired" : account.active ? "In use" : "Stored, not in use";
+
 // A row's second line: the rooms it serves and those that prefer it, then one value for a state the row's bars cannot show.
 export function accountLine(item: AccountItem, now = Date.now()): string {
   const { account, usage } = item;
   const paused = accountPauseText(item, now);
   if (quotaHeld(account) && paused) return paused;
-  // An added Antigravity account has no rooms, usage or models of its own: it is the one every agy session uses, or it is stored.
-  if (account.provider === "agy") return paused ?? (account.active ? "Used by every Antigravity session" : "Stored, not in use");
+  if (account.provider === "agy") return paused ?? agyStatus(account);
   const count = (n: number) => `${n.toLocaleString("en")} ${n === 1 ? "room" : "rooms"}`;
   const n = account.rooms?.length ?? 0, preferred = account.preferred?.length ?? 0;
   const rooms = (n ? count(n) : "Every room") + (preferred ? ` · preferred by ${count(preferred)}` : "");
@@ -197,22 +199,6 @@ const holdReasons: Record<ProviderHold, string> = {
 };
 export const activationWarning = (session: ActivationSession) => [session.hold && holdReasons[session.hold],
   session.legacyBox && "The box needs replacing.", session.stranded && "Not all conversations can run in the same box."].filter(Boolean).join(" ");
-
-// What the Use section of an Antigravity account says and offers. While a switch is unfinished (it stays held, from the list, so a reload
-// shows it too) the only thing offered is finishing it, on its target; nothing else, and no way back, because the engine accepts only the
-// target until it is done.
-export function agyUse(account: Account, held: AgySwitch | undefined, targetLabel: string | undefined): { note: string; button?: string; held: boolean } {
-  if (held) {
-    const target = targetLabel ?? "the other account";
-    const note = `Switch to ${target} not finished${held.host ? `: host ${held.host}` : ""}. Antigravity sessions wait until it is.`;
-    return account.id === held.target ? { note, button: `Finish switch to ${target}`, held: true } : { note, held: true };
-  }
-  if (account.active) return { note: "Every Antigravity session uses this account now.", held: false };
-  return { note: "Every Antigravity session uses one account. Switching resumes Antigravity sessions waiting for quota right away, each with the messages it missed. It ends the work Antigravity left running, waits up to 5 minutes for running turns, and can take a few minutes.", button: "Use this account", held: false };
-}
-
-// What a finished switch says of the waiting sessions it resumed, by room; nothing when none waited.
-export const resumedLine = (rooms: AgyResumedRoom[]) => rooms.length ? `Resumed ${rooms.reduce((n, room) => n + room.count, 0)} waiting neon sessions: ${rooms.map(room => `${room.room} ${room.count}`).join(", ")}` : "";
 
 // A failed switch: the engine's own sentence, which never carries a sign-in.
 export const switchProblem = (error: unknown) => error instanceof APIError ? error.detail.message : "Could not switch the account. Try again.";
