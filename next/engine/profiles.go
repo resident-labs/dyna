@@ -414,6 +414,17 @@ func (s *Service) updateProfile(ctx context.Context, who contract.Principal, nam
 				return &contract.Error{Code: contract.ErrConflict, Message: fmt.Sprintf("profile %s runs on %s and %s on %s; name a replacement on the same harness", name, p.entries[name].Harness, replacement, next[replacement].Harness)}
 			}
 		}
+		// Editing the last alias of a model can change its proxy route even
+		// after the session has moved on to a different profile.
+		models, err := s.store.LocalPiGModels(ctx)
+		if err != nil {
+			return failure(err)
+		}
+		for _, id := range models {
+			if modelProvider(p.entries, id) != modelProvider(next, id) {
+				return &contract.Error{Code: contract.ErrConflict, Message: "wait for the running local turn to finish before changing the provider of " + id}
+			}
+		}
 		var moves []store.ProfileMove
 		for from, old := range p.entries {
 			to := from
@@ -452,13 +463,14 @@ func (s *Service) updateProfile(ctx context.Context, who contract.Principal, nam
 			before, after := old.target(from, p.entries), dest.target(to, next)
 			// A role can be the only user of a profile. Its model runs in the
 			// owner's workspace but does not load the owner's Pi packages.
-			before.Agent, after.Agent = true, true
+			roleBefore, roleAfter := before, after
+			roleBefore.Agent, roleAfter.Agent = true, true
 			for _, id := range workflows {
 				owner, err := s.store.Session(ctx, id)
 				if err != nil {
 					return failure(err)
 				}
-				admission, problem := s.profileAdmission(ctx, owner, before, after)
+				admission, problem := s.profileAdmission(ctx, owner, roleBefore, roleAfter)
 				if problem != nil {
 					return problem
 				}
@@ -466,7 +478,6 @@ func (s *Service) updateProfile(ctx context.Context, who contract.Principal, nam
 					return failure(err)
 				}
 			}
-			before.Agent, after.Agent = false, false
 			for _, session := range sessions {
 				admission, problem := s.profileAdmission(ctx, session, before, after)
 				if problem != nil {

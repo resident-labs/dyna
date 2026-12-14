@@ -35,6 +35,13 @@ func (s *Store) SessionsOnProfile(ctx context.Context, name contract.ProfileName
 	}, "SELECT id,room,parent IS NULL FROM sessions WHERE profile=? AND closed_at IS NULL ORDER BY created_at,id", name)
 }
 
+// LocalPiGModels includes draining turns whose session has already changed
+// profile. Their box still requests the model dispatched to that turn.
+func (s *Store) LocalPiGModels(ctx context.Context) ([]string, error) {
+	return listIDs[string](ctx, s.Read(), `SELECT DISTINCT t.dispatched_model FROM boxes b JOIN turns t ON t.session=b.session
+ WHERE b.harness='pig' AND t.ended_at IS NULL AND t.dispatched_model<>''`)
+}
+
 // A profile edit holds the registry exclusively through publication. Session
 // assignments instead check in the writer, alongside workflow start/continue.
 func (s *Store) CheckProfilePlacement(ctx context.Context, session contract.SessionID, admission Admission) error {

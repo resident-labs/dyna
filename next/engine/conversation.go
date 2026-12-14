@@ -46,7 +46,7 @@ func (s *Service) dispatchConversation(ctx context.Context, session contract.Ses
 			// The reconciler retries StopStale even when the last terminal or
 			// silent job ends without sending another input. Never wake a sleeper.
 			if handle, ok := s.lookupSession(session); ok {
-				if channel := handle.Channel(); channel != nil {
+				if channel := handle.Channel(); channel != nil && ctx.Err() == nil {
 					handle.MarkRefresh("governed-pig", false)
 					channel.Wake()
 				}

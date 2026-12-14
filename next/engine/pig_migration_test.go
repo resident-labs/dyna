@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -67,7 +68,7 @@ func TestLocalPiGMigratesOnReconnectOrStoppedStart(t *testing.T) {
 }
 
 func TestLocalPiGDrainsBeforeChangingProfile(t *testing.T) {
-	r := newGateRig(t, gateProfiles)
+	r := newGateRig(t, strings.Replace(gateProfiles, `"glm": {`, `"glm": {"accountProvider":"opencode-go",`, 1))
 	s, ctx := r.actions.service, r.ctx
 	if _, p := r.activate("a"); p != nil {
 		t.Fatal(p)
@@ -105,6 +106,9 @@ func TestLocalPiGDrainsBeforeChangingProfile(t *testing.T) {
 	allowed, err := s.AllowedModels(ctx, current)
 	if err != nil || !slices.Contains(allowed, "glm-5.3") {
 		t.Fatalf("legacy route: %v %v", allowed, err)
+	}
+	if _, p := s.ProfileRemove(ctx, refreshOwner, contract.ProfileRemoveRequest{Name: "glm"}); p == nil || p.Code != contract.ErrConflict {
+		t.Fatalf("removed the draining model's provider alias: %v", p)
 	}
 	if _, refused := r.grant("s3", nil, "glm-5.3"); refused != nil {
 		t.Fatalf("lost the local model route: %v", refused)
