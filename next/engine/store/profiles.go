@@ -30,9 +30,9 @@ func (s *Store) ProfileUsage(ctx context.Context) (map[contract.ProfileName]int,
 func (s *Store) SessionsOnProfile(ctx context.Context, name contract.ProfileName) ([]Session, error) {
 	return queryAll(ctx, s.Read(), func(rows scanner) (session Session, err error) {
 		session.Profile = name
-		err = rows.Scan(&session.ID, &session.Room)
+		err = rows.Scan(&session.ID, &session.Room, &session.Root)
 		return
-	}, "SELECT id,room FROM sessions WHERE profile=? AND closed_at IS NULL ORDER BY created_at,id", name)
+	}, "SELECT id,room,parent IS NULL FROM sessions WHERE profile=? AND closed_at IS NULL ORDER BY created_at,id", name)
 }
 
 // A profile edit holds the registry exclusively through publication. Session
