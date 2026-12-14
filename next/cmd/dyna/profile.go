@@ -43,13 +43,13 @@ func profileCommand(getClient func() client) *cobra.Command {
 			return err
 		}
 		p := e.Profile
-		fmt.Fprintf(cmd.OutOrStdout(), "name: %s\ndescription: %s\nprovider: %s\nmodel: %s\nallowed-models: %s\nthinking: %s\nimages: %s\ntaste: %d\ndiagnostics: %d\nintelligence: %d\ncost: %d\ncompact-tokens: %d\nmax-concurrent: %d\nin-use: %d\nharness: %s\n",
-			p.Name, p.Description, p.Provider, p.Model, strings.Join(p.AllowedModels, ","), p.Thinking, onOff(p.Images == nil || *p.Images), p.Taste, p.Diagnostics, p.Intelligence, p.Cost, p.CompactTokens, p.MaxConcurrent, e.InUse, p.Harness)
+		fmt.Fprintf(cmd.OutOrStdout(), "name: %s\ndescription: %s\nprovider: %s\nmodel: %s\nallowed-models: %s\nthinking: %s\nimages: %s\ntaste: %d\ndiagnostics: %d\nintelligence: %d\ncost: %d\ncompact-tokens: %d\nmax-concurrent: %d\nin-use: %d\nharness: %s\naccount-provider: %s\n",
+			p.Name, p.Description, p.Provider, p.Model, strings.Join(p.AllowedModels, ","), p.Thinking, onOff(p.Images == nil || *p.Images), p.Taste, p.Diagnostics, p.Intelligence, p.Cost, p.CompactTokens, p.MaxConcurrent, e.InUse, p.Harness, p.AccountProvider)
 		return nil
 	}}
 	var (
 		description, provider, model, thinking, images string
-		harness                                        string
+		harness, accountProvider                       string
 		allowed                                        []string
 		taste, diagnostics, intelligence, cost         int
 		compactTokens, maxConcurrent                   int
@@ -57,6 +57,7 @@ func profileCommand(getClient func() client) *cobra.Command {
 	)
 	set := &cobra.Command{Use: "set NAME [--FIELD VALUE]...", Short: "Change a profile's fields; a field left out stays", Long: "Change a profile. It reads the stored profile, changes only the fields whose flags are given and writes the whole profile back, so a one-flag change drops nothing. Sessions on the profile move to the new model at their next turn.\n\n" +
 		"--create makes a new profile instead. The engine requires a provider, a model among the allowed models and a thinking level. --images on|off says whether the models take images; --allowed-models lists the models a session may call, and --model must be one of them. --taste, --diagnostics, --intelligence and --cost are ratings 0..10, and 0 is unrated. --max-concurrent limits workflow workers on the profile, 0 for no limit; --compact-tokens is the compaction trigger, 0 for Pi's default.\n\n" +
+		"For PiG models served by multiple providers, --account-provider names the provider for every allowed model wherever used. Profiles must agree. Use dyna account list for IDs, dyna account activate ACCOUNT to preview and repeat with --confirm to activate.\n\n" +
 		"--create --harness vibe --provider mistral uses the isolated Vibe CLI, never the model proxy. Defaults: --model " + defaultVibeModel + ", --allowed-models set to the selected model and --thinking native (the model's own default). Vibe must offer the selected model and any explicit thinking level.", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		var p contract.Profile
 		if create {
@@ -74,6 +75,9 @@ func profileCommand(getClient func() client) *cobra.Command {
 		}
 		if flags.Changed("provider") {
 			p.Provider = contract.ModelProvider(provider)
+		}
+		if flags.Changed("account-provider") {
+			p.AccountProvider = contract.AccountProvider(accountProvider)
 		}
 		if flags.Changed("model") {
 			p.Model = model
@@ -132,6 +136,7 @@ func profileCommand(getClient func() client) *cobra.Command {
 	set.Flags().BoolVar(&create, "create", false, "make a new profile")
 	set.Flags().StringVar(&description, "description", "", "what the profile is for")
 	set.Flags().StringVar(&provider, "provider", "", "anthropic or openai for pig, google for agy, mistral for vibe")
+	set.Flags().StringVar(&accountProvider, "account-provider", "", "PiG account provider ID for shared model names, e.g. zai or opencode-go (empty clears)")
 	set.Flags().StringVar(&model, "model", "", "the model it runs")
 	set.Flags().StringSliceVar(&allowed, "allowed-models", nil, "every model a session on it may call (MODEL[,MODEL...])")
 	set.Flags().StringVar(&thinking, "thinking", "", "off, minimal, low, medium, high, xhigh, max or native (Vibe only)")

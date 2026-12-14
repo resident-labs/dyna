@@ -76,7 +76,7 @@ func TestProfileListShowRemove(t *testing.T) {
 	if out, want := runCLI(t, f, "profile", "list"), "opus\tanthropic claude-opus\thigh\timages on\t3 in use\ntext\topenai glm\toff\timages off\t0 in use\n"; out != want {
 		t.Fatalf("list: %q", out)
 	}
-	want := "name: opus\ndescription: best\nprovider: anthropic\nmodel: claude-opus\nallowed-models: claude-opus,claude-sonnet\nthinking: high\nimages: on\ntaste: 10\ndiagnostics: 9\nintelligence: 10\ncost: 4\ncompact-tokens: 7\nmax-concurrent: 4\nin-use: 3\nharness: pig\n"
+	want := "name: opus\ndescription: best\nprovider: anthropic\nmodel: claude-opus\nallowed-models: claude-opus,claude-sonnet\nthinking: high\nimages: on\ntaste: 10\ndiagnostics: 9\nintelligence: 10\ncost: 4\ncompact-tokens: 7\nmax-concurrent: 4\nin-use: 3\nharness: pig\naccount-provider: \n"
 	if out := runCLI(t, f, "profile", "show", "opus"); out != want {
 		t.Fatalf("show: %q", out)
 	}
@@ -125,5 +125,27 @@ func TestProfileCreateVibeDefaultsOnlyOnCreate(t *testing.T) {
 	want.Cost = 5
 	if f.profileSet.Create || !reflect.DeepEqual(f.profileSet.Profile, want) {
 		t.Fatalf("edit: %+v", f.profileSet)
+	}
+}
+
+func TestProfileAccountProvider(t *testing.T) {
+	f := &fakeClient{profiles: storedProfiles()}
+	runCLI(t, f, "profile", "set", "text", "--account-provider", "zai")
+	want := f.profiles[1].Profile
+	want.AccountProvider = contract.ProviderZAI
+	if !reflect.DeepEqual(f.profileSet.Profile, want) {
+		t.Fatalf("set: %+v", f.profileSet)
+	}
+	f.profiles[1].Profile = want
+	if out := runCLI(t, f, "profile", "show", "text"); !strings.Contains(out, "account-provider: zai\n") {
+		t.Fatal(out)
+	}
+	runCLI(t, f, "profile", "set", "text", "--thinking", "high")
+	if f.profileSet.Profile.AccountProvider != contract.ProviderZAI {
+		t.Fatal("unrelated edit dropped account provider")
+	}
+	runCLI(t, f, "profile", "set", "text", "--account-provider=")
+	if f.profileSet.Profile.AccountProvider != "" {
+		t.Fatal("provider not cleared")
 	}
 }
