@@ -369,7 +369,8 @@ func (s *Service) profileAdmission(ctx context.Context, session store.Session, c
 	if err != nil {
 		return store.Admission{}, failure(err)
 	}
-	if (target.Activation.Account != "") != (previous.Activation.Account != "" || previous.Hold != "") {
+	forward := current.Harness == contract.HarnessPig && next.Harness == contract.HarnessPig && target.Activation.Account != ""
+	if !forward && (target.Activation.Account != "") != (previous.Activation.Account != "" || previous.Hold != "") {
 		return store.Admission{}, &contract.Error{Code: contract.ErrConflict, Message: "both profiles must use the same runtime layout; wait until both providers have migrated"}
 	}
 	if target.Revision != previous.Revision {
@@ -427,7 +428,11 @@ func (s *Service) updateProfile(ctx context.Context, who contract.Principal, nam
 			if err != nil {
 				return failure(err)
 			}
-			if len(sessions) == 0 {
+			workflows, err := s.store.WorkflowsOnProfile(ctx, from)
+			if err != nil {
+				return failure(err)
+			}
+			if len(sessions) == 0 && len(workflows) == 0 {
 				continue
 			}
 			if to == "" {
@@ -437,17 +442,31 @@ func (s *Service) updateProfile(ctx context.Context, who contract.Principal, nam
 			if old.Harness != dest.Harness {
 				return &contract.Error{Code: contract.ErrConflict, Message: fmt.Sprintf("profile %s runs on %s and open sessions use it; make a new profile on %s for new sessions, or close those sessions first", name, old.Harness, dest.Harness)}
 			}
+			if from != to && len(workflows) != 0 {
+				return &contract.Error{Code: contract.ErrConflict, Message: "a live workflow still names this profile"}
+			}
 			changed[from] = sessions
 			if from == to && old.Provider == dest.Provider && old.Model == dest.Model && !providerChanged {
 				continue
 			}
 			before, after := old.target(from, p.entries), dest.target(to, next)
+			for _, id := range workflows {
+				owner, err := s.store.Session(ctx, id)
+				if err != nil {
+					return failure(err)
+				}
+				sessions = append(sessions, owner)
+			}
 			for _, session := range sessions {
 				admission, problem := s.profileAdmission(ctx, session, before, after)
 				if problem != nil {
 					return problem
 				}
-				if from != to {
+				if from == to {
+					if err := s.store.CheckProfilePlacement(ctx, session.ID, admission); err != nil {
+						return failure(err)
+					}
+				} else {
 					event, err := s.event(session.Room, who, contract.SessionProfileChanged{Session: session.ID, Profile: to})
 					if err != nil {
 						return failure(err)

@@ -35,6 +35,35 @@ func (s *Store) SessionsOnProfile(ctx context.Context, name contract.ProfileName
 	}, "SELECT id,room FROM sessions WHERE profile=? AND closed_at IS NULL ORDER BY created_at,id", name)
 }
 
+// A profile edit holds the registry exclusively through publication. Session
+// assignments instead check in the writer, alongside workflow start/continue.
+func (s *Store) CheckProfilePlacement(ctx context.Context, session contract.SessionID, admission Admission) error {
+	return checkProfilePlacement(ctx, s.Read(), session, admission)
+}
+
+func checkProfilePlacement(ctx context.Context, q sqlQuery, session contract.SessionID, admission Admission) error {
+	if admission.Activation.Account == "" {
+		return nil
+	}
+	// A legacy crew needs its local harness. Even an idle inbox can start
+	// an agent on the next item. A local turn can drain on its dispatched
+	// model (RecentTurnModels), but not if the change may drop its pin.
+	var blocked bool
+	err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM boxes b WHERE b.session=?1
+ AND NOT (b.harness='' AND EXISTS (SELECT 1 FROM box_workspaces w WHERE w.box=b.id AND w.conversations))
+ AND (b.harness='agy' OR EXISTS (SELECT 1 FROM workflow_runs WHERE session=?1)
+ OR EXISTS (SELECT 1 FROM wf_runs WHERE session=?1 AND state IN ('running','idle'))
+ OR EXISTS (SELECT 1 FROM turns WHERE session=?1 AND ended_at IS NULL AND
+ (harness!='pig' OR dispatched_model='' OR dispatched_model=?2 OR EXISTS (SELECT 1 FROM session_accounts WHERE session=?1)))))`, session, admission.Model.ID).Scan(&blocked)
+	if err != nil {
+		return err
+	}
+	if blocked {
+		return ErrProfilePlacement
+	}
+	return nil
+}
+
 // SetSessionProfile changes the profile and delivers the change atomically.
 func (s *Store) SetSessionProfile(ctx context.Context, target contract.SessionID, from, profile contract.ProfileName, event contract.Event, harness *HarnessSwitch, admission Admission) error {
 	return s.Write(ctx, func(tx *sql.Tx) error {
@@ -54,6 +83,9 @@ func (s *Store) SetSessionProfile(ctx context.Context, target contract.SessionID
 			return ErrProfileChanged
 		}
 		if err := s.CheckAdmission(ctx, tx, admission); err != nil {
+			return err
+		}
+		if err := checkProfilePlacement(ctx, tx, target, admission); err != nil {
 			return err
 		}
 		if harness != nil {
@@ -94,6 +126,9 @@ func (s *Store) MoveProfile(ctx context.Context, profile contract.ProfileName, m
 	return s.Write(ctx, func(tx *sql.Tx) error {
 		for _, move := range moves {
 			if err := s.CheckAdmission(ctx, tx, move.Admission); err != nil {
+				return err
+			}
+			if err := checkProfilePlacement(ctx, tx, move.Session, move.Admission); err != nil {
 				return err
 			}
 			if err := s.setProfile(ctx, tx, move.Session, profile, move.Event, false); err != nil {
@@ -149,6 +184,7 @@ func (s *Store) TurnHarness(ctx context.Context, session contract.SessionID, tur
 }
 
 var (
+	ErrProfilePlacement = errors.New("finish the legacy turn or workflow before moving this session to a provider runtime")
 	// ErrProfileChanged says the session's profile changed after the caller read it, so what it decided is stale.
 	ErrProfileChanged = errors.New("session profile changed meanwhile")
 	// ErrNoHandoff says the session's box has not said it can hand a conversation over.

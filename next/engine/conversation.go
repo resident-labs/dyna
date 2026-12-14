@@ -18,6 +18,7 @@ func (s *Service) dispatchConversation(ctx context.Context, session contract.Ses
 			return store.SessionDispatch{}, err
 		}
 		var result store.SessionDispatch
+		var migrate bool
 		err = s.withConversationProfile(current.Profile, func(p conversationProfile) error {
 			admission, err := s.providerGate.admitModel(ctx, current, p.admitTarget)
 			// A successful catalog refresh wakes the waiting sessions.
@@ -27,11 +28,32 @@ func (s *Service) dispatchConversation(ctx context.Context, session contract.Ses
 			if err != nil {
 				return err
 			}
+			// The process keeps its hello assignment across a channel reconnect.
+			// Only a fresh hello can move a local PiG box to compute-only.
+			if !stale && p.Harness == contract.HarnessPig && admission.Activation.Account != "" {
+				harness, err := s.store.BoxHarness(ctx, current.Box)
+				if err != nil {
+					return err
+				}
+				migrate = harness == contract.HarnessPig
+			}
 			plan := store.ConversationPlan{Admission: admission, Live: live, Binding: store.ConversationBinding{Model: p.Model, Harness: p.Harness, Activation: admission.Activation, CompactTokens: p.CompactTokens, ToolPolicy: "dyna-v1"}}
 			result, err = s.store.DispatchConversation(ctx, session, turn, started, replay, stale, plan)
 			result.TextOnlyModels = p.TextOnlyModels
 			return err
 		})
+		if err == nil && migrate {
+			// The reconciler retries StopStale even when the last terminal or
+			// silent job ends without sending another input. Never wake a sleeper.
+			if handle, ok := s.lookupSession(session); ok {
+				if channel := handle.Channel(); channel != nil {
+					handle.MarkRefresh("governed-pig", false)
+					channel.Wake()
+				}
+				handle.Unlock()
+				s.reconciler.Kick()
+			}
+		}
 		if !errors.Is(err, store.ErrAdmissionStale) {
 			return result, err
 		}

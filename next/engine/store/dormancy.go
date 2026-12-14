@@ -103,7 +103,7 @@ func (s *Store) stopFree(ctx context.Context, ids []contract.SessionID, update b
 		if err != nil {
 			return err
 		}
-		rows, err := tx.QueryContext(ctx, `UPDATE boxes SET want='stop' WHERE session IN (SELECT value FROM json_each(?)) AND want='run' AND state='ready' AND EXISTS (SELECT 1 FROM sessions s WHERE s.id=boxes.session AND s.closed_at IS NULL AND s.state!='closing' AND `+rule+`) RETURNING session`, append([]any{string(data)}, args...)...)
+		rows, err := tx.QueryContext(ctx, `UPDATE boxes SET want='stop' WHERE session IN (SELECT value FROM json_each(?)) AND want='run' AND state='ready' AND NOT EXISTS (SELECT 1 FROM agents a WHERE a.session=boxes.session AND a.state='running') AND EXISTS (SELECT 1 FROM sessions s WHERE s.id=boxes.session AND s.closed_at IS NULL AND s.state!='closing' AND `+rule+`) RETURNING session`, append([]any{string(data)}, args...)...)
 		if err != nil {
 			return err
 		}

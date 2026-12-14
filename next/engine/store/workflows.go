@@ -127,7 +127,8 @@ func (s *Store) WorkflowRun(ctx context.Context, id contract.WorkflowRunID) (Wor
 // WorkflowsOnProfile returns the sessions of running workflows that list the profile in meta.profiles.
 func (s *Store) WorkflowsOnProfile(ctx context.Context, name contract.ProfileName) ([]contract.SessionID, error) {
 	return listIDs[contract.SessionID](ctx, s.Read(), `SELECT session FROM workflow_runs
-		WHERE state=? AND EXISTS (SELECT 1 FROM json_each(profiles) WHERE value=?)`, contract.WorkflowRunning, name)
+		WHERE state=?1 AND EXISTS (SELECT 1 FROM json_each(profiles) WHERE value=?2)
+		UNION SELECT session FROM wf_runs WHERE state IN ('running','idle') AND EXISTS (SELECT 1 FROM json_each(profiles) WHERE value=?2)`, contract.WorkflowRunning, name)
 }
 
 // WorkflowRuns lists a room's newest runs.
