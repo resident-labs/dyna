@@ -18,6 +18,23 @@ import (
 	"github.com/resident-labs/dyna/contract/private"
 )
 
+// A scope runs the command synchronously with the caller's environment
+// and stdio. Only the detached launch should move out of the engine unit.
+const scopeFixture = `#!/bin/sh
+set -eu
+test "$1 $2 $3 $4" = '--user --scope --quiet --collect'
+test "$5" = '--description=Dyna provider monitor'
+shift 5
+if test "$1" = --expand-environment=no; then shift; else
+ case "$*" in *'$'*|*'%'*) exit 125;; esac
+fi
+test "$1 $2 $3 $4" = '-- podman run --detach'
+test ! -e "$FAKE_PODMAN/no-scope" || exit 1
+shift
+export FIXTURE_SCOPE=1
+exec "$@"
+`
+
 // The fixture deliberately has no real container runtime. Names can be reused;
 // an exec or rm by name, rather than a verified ID, always fails.
 const podmanFixture = `#!/bin/sh
@@ -39,9 +56,12 @@ case "$1" in
       done
       exit 0
     fi
-    test "$4" = '{{.ID}} {{.State.Running}} {{index .Config.Labels "dyna.provider.activation"}}'
+    test "$4" = '{{.ID}} {{.State.Running}} {{index .Config.Labels "dyna.provider.activation"}} {{.State.Pid}}'
     test ! -e bad-inspect || exit 125
-    cat "$5";;
+    pid=${FAKE_INIT_PID-$PPID}
+    if test -e dead-init; then pid=$$; fi # inspect has exited by the time lookup checks
+    metadata=$(cat "$5")
+    echo "$metadata $pid";;
   esac;;
  ps)
   test "$3" = --filter
@@ -49,11 +69,16 @@ case "$1" in
   test "$2" = --all && test "$5" = --quiet && test "$6" = --no-trunc || exit 125
   for f in *.limit; do if test -f "$f"; then echo "${f%.limit}"; fi; done;;
  run)
+  test "${FIXTURE_SCOPE:-}" = 1
   case "$*" in
    *" /opt/dyna/runtime provider-runtime "*) exit 125;;
    *" --init=false --entrypoint=/opt/dyna/runtime localhost/"*" provider-runtime "*) ;;
    *) exit 125;;
   esac
+  if test -n "${FIXTURE_LAUNCHER:-}"; then
+   printf x >ready
+   read -r ack <resume
+  fi
   test ! -f "$5" || exit 125
   id=$(printf '%s' "$7" | sha256sum | cut -d' ' -f1)
   echo "$id true ${7#*=}" > "$5"
@@ -72,6 +97,7 @@ case "$1" in
   if test "$2" = '-i'; then
    test -f "$3"
    test "$8" = "fixture-runtime-boot"
+   if test -e failed-exec; then echo 'cannot exec in a stopped container' >&2; exit 255; fi
    if test "$6" = retire && test -e failed-retire; then exit 125; fi
    if test -e status; then cat status; exit; fi
    if test "$6" = retire; then touch "$3-$7.retired"; exit; fi
@@ -104,6 +130,9 @@ if test -e process-incarnation; then printf '%064d\n' 2; else printf '%064d\n' 1
 func fixture(t *testing.T) (*Supervisor, private.Activation) {
 	t.Helper()
 	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "systemd-run"), []byte(scopeFixture), 0700); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(root, "podman"), []byte(podmanFixture), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +157,11 @@ func fixture(t *testing.T) (*Supervisor, private.Activation) {
 	if err := os.WriteFile(meminfo, []byte("MemTotal: 32006052 kB\nMemAvailable: 23068672 kB\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	return &Supervisor{Layout: box.Layout{HostData: root, Data: root}, Binary: binary, meminfo: meminfo}, private.Activation{Provider: contract.ProviderOpenAI, Account: "A-private-id", Generation: 11}
+	return fixtureSupervisor(root, binary)
+}
+
+func fixtureSupervisor(root, binary string) (*Supervisor, private.Activation) {
+	return &Supervisor{Layout: box.Layout{HostData: root, Data: root}, Binary: binary, meminfo: filepath.Join(root, "meminfo")}, private.Activation{Provider: contract.ProviderOpenAI, Account: "A-private-id", Generation: 11}
 }
 
 func logCalls(t *testing.T) string {
@@ -192,6 +225,30 @@ func TestOneRuntimePerProviderAcrossRestarts(t *testing.T) {
 		if strings.Count(commands, flag) != 4 {
 			t.Errorf("missing %s on every launch", flag)
 		}
+	}
+}
+
+func TestScopeRequiredOnlyForFreshLaunch(t *testing.T) {
+	s, a := fixture(t)
+	s.Binary = filepath.Join(s.Layout.Data, "${HOME} %u", "dyna")
+	if err := s.Start(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(logCalls(t), s.Binary+":"+runtimeBinary+":ro") {
+		t.Fatal("systemd expanded a literal mount path")
+	}
+	if err := os.WriteFile(filepath.Join(s.Layout.Data, "no-scope"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Start(t.Context(), a); err != nil {
+		t.Fatal("existing runtime required a new scope", err)
+	}
+	if err := s.StopPublished(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
+	a.Generation++
+	if err := s.Start(t.Context(), a); err == nil || strings.Count(logCalls(t), "run --detach") != 1 {
+		t.Fatal("launched inside the engine after scope refusal")
 	}
 }
 
@@ -557,7 +614,7 @@ func TestStopRequiresReceiptedIDGoneAfterRename(t *testing.T) {
 	}
 }
 
-func TestFailedLookupAllowsOnlyStrictReconnect(t *testing.T) {
+func TestFailedLookupDoesNotStartLink(t *testing.T) {
 	for adapter, setup := range map[string]func(*testing.T) (*Supervisor, private.Activation){"pig": fixture, "agy": proofFixture} {
 		t.Run(adapter, func(t *testing.T) {
 			s, a := setup(t)
@@ -569,15 +626,16 @@ func TestFailedLookupAllowsOnlyStrictReconnect(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, before, _ := s.AgyProof(a)
-			check := func(ctx context.Context) {
+			check := func(t *testing.T, ctx context.Context) {
 				t.Helper()
+				if err := s.Retire(ctx, a, "session", "generation"); !errors.Is(err, ErrDisconnected) || errors.Is(err, ErrRuntimeLost) {
+					t.Fatalf("failed retirement lookup: %v", err)
+				}
 				for _, err := range []error{
-					s.Retire(ctx, a, "session", "generation"),
 					s.Serve(ctx, a, "session", "generation", http.NotFoundHandler()),
 					s.Resume(ctx, a, "session", "generation", http.NotFoundHandler()),
 				} {
-					if !errors.Is(err, ErrDisconnected) || errors.Is(err, ErrRuntimeLost) {
+					if !errors.Is(err, ErrDisconnected) || errors.Is(err, ErrRuntimeLost) || !errors.Is(err, ErrLinkNotStarted) {
 						t.Fatalf("failed observation: %v", err)
 					}
 				}
@@ -587,19 +645,22 @@ func TestFailedLookupAllowsOnlyStrictReconnect(t *testing.T) {
 				if err := os.WriteFile(path, nil, 0600); err != nil {
 					t.Fatal(err)
 				}
-				check(ctx)
+				check(t, ctx)
 				if err := os.Remove(path); err != nil {
 					t.Fatal(err)
 				}
 			}
+			for _, pid := range []string{"", "unknown", "0", "-1", "4294967297"} {
+				t.Run("pid="+pid, func(t *testing.T) {
+					t.Setenv("FAKE_INIT_PID", pid)
+					check(t, ctx)
+				})
+			}
 			expired, cancel := context.WithTimeout(ctx, 0)
 			defer cancel()
-			check(expired)
+			check(t, expired)
 			if strings.Contains(logCalls(t), "exec -i") {
 				t.Fatal("opened a link on an unverified runtime")
-			}
-			if _, after, err := s.AgyProof(a); adapter == "agy" && (err != nil || after != before) {
-				t.Fatal("failed command revoked boot")
 			}
 			if err := os.WriteFile(filepath.Join(s.Layout.Data, "status"), []byte(provider.AtCapacity), 0600); err != nil {
 				t.Fatal(err)
@@ -614,7 +675,64 @@ func TestFailedLookupAllowsOnlyStrictReconnect(t *testing.T) {
 	}
 }
 
-func TestInvalidRuntimeEvidenceDeniesLinkAndRevokesProof(t *testing.T) {
+func TestRunningContainerWithoutInit(t *testing.T) {
+	for adapter, setup := range map[string]func(*testing.T) (*Supervisor, private.Activation){"pig": fixture, "agy": proofFixture, "vibe": vibeFixture} {
+		t.Run(adapter, func(t *testing.T) {
+			s, a := setup(t)
+			ctx := t.Context()
+			if err := s.Start(ctx, a); err != nil {
+				t.Fatal(err)
+			}
+			id, _, err := s.receipt(a)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Even the exact exit code and stderr from conmon aren't proof.
+			if err := os.WriteFile(filepath.Join(s.Layout.Data, "failed-exec"), nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			resume := func() error { return s.Resume(ctx, a, "session", "generation", http.NotFoundHandler()) }
+			if err := resume(); !errors.Is(err, ErrDisconnected) || errors.Is(err, ErrLinkNotStarted) {
+				t.Fatalf("transient exec: %v", err)
+			}
+			// Now Podman still says running, but the recorded init is dead.
+			if err := os.WriteFile(filepath.Join(s.Layout.Data, "dead-init"), nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := resume(); !errors.Is(err, ErrRuntimeLost) {
+				t.Fatalf("strict reconnect: %v", err)
+			}
+			if err := s.Retire(ctx, a, "session", "generation"); !errors.Is(err, ErrRuntimeLost) {
+				t.Fatalf("retirement: %v", err)
+			}
+			if err := s.Stop(ctx, a); err != nil {
+				t.Fatal(err)
+			}
+			log := logCalls(t)
+			removed := "rm --force --time=0 " + id + "\ncontainer exists " + name(a) + "\ncontainer exists " + id + "\n"
+			if strings.Count(log, "exec -i ") != 1 || !strings.HasSuffix(log, removed) {
+				t.Fatalf("expected no ghost exec and verified removal by ID: %s", log)
+			}
+		})
+	}
+}
+
+func proofFixture(t *testing.T) (*Supervisor, private.Activation) {
+	t.Helper()
+	s, a := fixture(t)
+	a.Provider = contract.ProviderAgy
+	a.Account = "agy-fixture"
+	token := s.Layout.HostAgyToken(string(a.Account))
+	if err := os.MkdirAll(filepath.Dir(token), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(token, []byte("synthetic-only"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return s, a
+}
+
+func TestInvalidRuntimeEvidenceDeniesLink(t *testing.T) {
 	for adapter, setup := range map[string]func(*testing.T) (*Supervisor, private.Activation){"pig": fixture, "agy": proofFixture} {
 		for _, fault := range []string{"absent", "stopped", "foreign", "unlabelled", "invalid-id", "other-id", "no-receipt", "invalid-boot"} {
 			t.Run(adapter+"/"+fault, func(t *testing.T) {
@@ -622,7 +740,6 @@ func TestInvalidRuntimeEvidenceDeniesLinkAndRevokesProof(t *testing.T) {
 				if err := s.Start(t.Context(), a); err != nil {
 					t.Fatal(err)
 				}
-				_, revoked, _ := s.AgyProof(a)
 				id, _, err := s.receipt(a)
 				if err != nil {
 					t.Fatal(err)
@@ -654,13 +771,6 @@ func TestInvalidRuntimeEvidenceDeniesLinkAndRevokesProof(t *testing.T) {
 				}
 				if strings.Contains(logCalls(t), "exec -i") {
 					t.Fatal("opened a link on a lost runtime")
-				}
-				if adapter == "agy" {
-					select {
-					case <-revoked:
-					default:
-						t.Fatal("proof survived loss")
-					}
 				}
 			})
 		}
@@ -793,7 +903,7 @@ func TestVibeBootMountsOnlyItsReleaseAndSignIn(t *testing.T) {
 	if strings.Count(logCalls(t), "run --detach") != 1 {
 		t.Fatal("recreated the runtime")
 	}
-	if err := restart.StopPublished(t.Context(), a); err != nil {
+	if err := restart.Stop(t.Context(), a); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {

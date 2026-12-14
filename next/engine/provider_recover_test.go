@@ -5,8 +5,8 @@ import (
 	"errors"
 	"net/http"
 	"strings"
-	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/resident-labs/dyna/contract"
@@ -35,7 +35,7 @@ func (h *lostLinkHost) Retire(context.Context, private.Activation, contract.Sess
 func TestLostRuntimeSelfHealsOncePerGeneration(t *testing.T) {
 	for _, kind := range []string{"pig", "agy"} {
 		t.Run(kind, func(t *testing.T) {
-			r, agyID, _ := newAgyGateRig(t)
+			r, agyID := newAgyGateRig(t)
 			s, ctx := r.actions.service, r.ctx
 			sqlExec(t, r.st, "UPDATE boxes SET state='stopped' WHERE id='b4'")
 			account := contract.AccountID("a")
@@ -123,119 +123,132 @@ func TestLostRuntimeSelfHealsOncePerGeneration(t *testing.T) {
 	}
 }
 
-func TestLostRuntimeFailedRecoveryRevertsAndRetriesAfterCooldown(t *testing.T) {
-	r := newGateRig(t, gateProfiles)
-	s, ctx := r.actions.service, r.ctx
-	var clockMu sync.Mutex
-	now := time.Date(2026, 12, 14, 20, 0, 0, 0, time.UTC)
-	s.now = func() time.Time { clockMu.Lock(); defer clockMu.Unlock(); return now }
-	advance := func(d time.Duration) { clockMu.Lock(); now = now.Add(d); clockMu.Unlock() }
-	s.providerGate.healCooldown = 10 * time.Second
-	s.SetRuntime(ctx, ctx, &lostLinkHost{err: providerhost.ErrRuntimeLost}, nil)
-	if _, p := r.activate("a"); p != nil {
-		t.Fatal(p)
-	}
-	snap, err := r.st.ProviderActivations(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	gen1 := snap.Providers[contract.ProviderAnthropic].Activation
-
-	r.runtimes.mu.Lock()
-	r.runtimes.calls = nil
-	r.runtimes.started = nil
-	r.runtimes.failStart = true
-	r.runtimes.mu.Unlock()
-
-	s.providerGate.RecoverLostRuntime(gen1)
-	s.providerGate.healWG.Wait()
-
-	// Cleanly failed start (attempt stopped) reverts to active instead of holding.
-	snap, err = r.st.ProviderActivations(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if row := snap.Providers[contract.ProviderAnthropic]; !row.Serving() || row.Activation != gen1 {
-		t.Fatalf("after clean failed recovery = %+v, want active gen1", row)
-	}
-
-	// Within cooldown, another ErrRuntimeLost does not retry.
-	r.runtimes.mu.Lock()
-	r.runtimes.calls = nil
-	r.runtimes.failStart = false
-	r.runtimes.mu.Unlock()
-	advance(5 * time.Second)
-	s.providerGate.RecoverLostRuntime(gen1)
-	s.providerGate.healWG.Wait()
-	r.runtimes.mu.Lock()
-	duringCooldown := len(r.runtimes.calls)
-	r.runtimes.mu.Unlock()
-	if duringCooldown != 0 {
-		t.Fatalf("retried during cooldown: %v", r.runtimes.calls)
-	}
-
-	// Once cooldown elapses, recovery retries and self-heals to a fresh generation.
-	advance(6 * time.Second)
-	s.providerGate.RecoverLostRuntime(gen1)
-	s.providerGate.healWG.Wait()
-	snap, err = r.st.ProviderActivations(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if row := snap.Providers[contract.ProviderAnthropic]; !row.Serving() || row.Account != "a" || row.Generation <= gen1.Generation {
-		t.Fatalf("after post-cooldown retry = %+v, want active gen > %d", row, gen1.Generation)
-	}
+func TestLostRuntimeFailedRecoveryStaysClosedAndRetriesAfterCooldown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newGateRig(t, gateProfiles)
+		a := r.actions
+		a.service.runtime.ctx = t.Context()
+		if _, p := r.activate("a"); p != nil {
+			t.Fatal(p)
+		}
+		gen1 := r.runtimes.started[0]
+		attempts := 0
+		r.runtimes.probe = func(call string) {
+			if call == "start a" {
+				attempts++
+				r.runtimes.failStart = attempts <= 2
+			}
+		}
+		a.RecoverLostRuntime(gen1)
+		for i := range 2 {
+			synctest.Wait()
+			snap, err := r.st.ProviderActivations(r.ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if row := snap.Providers[gen1.Provider]; !row.Recovering() || row.Activation != gen1 || row.Live != (private.Activation{}) {
+				t.Fatalf("after clean failed recovery = %+v, want closed route with no live runtime", row)
+			}
+			time.Sleep(healCooldown - time.Millisecond)
+			if i == 0 {
+				// A duplicate can neither bypass nor extend the first cooldown.
+				// The next retry won't get a duplicate to wake it at all.
+				a.RecoverLostRuntime(gen1)
+			}
+			synctest.Wait()
+			if current, err := r.st.ProviderActivations(r.ctx); err != nil || current.Revision != snap.Revision {
+				t.Fatalf("retried during cooldown: %+v (%v)", current, err)
+			}
+			time.Sleep(time.Millisecond)
+		}
+		// No further agent, wake, or human message needs to report this loss.
+		synctest.Wait()
+		snap, err := r.st.ProviderActivations(r.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if row := snap.Providers[gen1.Provider]; !row.Serving() || row.Account != "a" || row.Generation <= gen1.Generation || attempts != 3 {
+			t.Fatalf("after cooldown = %+v, calls %v", row, r.runtimes.calls)
+		}
+	})
 }
 
 func TestLostRuntimeContentionDoesNotBurnGeneration(t *testing.T) {
-	r, agyID, _ := newAgyGateRig(t)
-	s, ctx := r.actions.service, r.ctx
-	var clockMu sync.Mutex
-	now := time.Date(2026, 12, 14, 20, 0, 0, 0, time.UTC)
-	s.now = func() time.Time { clockMu.Lock(); defer clockMu.Unlock(); return now }
-	advance := func(d time.Duration) { clockMu.Lock(); now = now.Add(d); clockMu.Unlock() }
-	s.providerGate.healCooldown = 5 * time.Second
-	sqlExec(t, r.st, "UPDATE boxes SET state='stopped' WHERE id='b4'")
-	if _, p := r.activate(agyID); p != nil {
-		t.Fatal(p)
-	}
-	s.SetRuntime(ctx, ctx, &lostLinkHost{err: providerhost.ErrRuntimeLost}, nil)
-	snap, err := r.st.ProviderActivations(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	gen1 := snap.Providers[contract.ProviderAgy].Activation
+	synctest.Test(t, func(t *testing.T) {
+		r, agyID := newAgyGateRig(t)
+		a := r.actions
+		a.service.runtime.ctx = t.Context()
+		sqlExec(t, r.st, "UPDATE boxes SET state='stopped' WHERE id='b4'")
+		if _, p := r.activate(agyID); p != nil {
+			t.Fatal(p)
+		}
+		gen1 := r.runtimes.started[0]
+		release, ok := a.service.AgyExclusive()
+		if !ok {
+			t.Fatal("could not acquire AgyExclusive")
+		}
+		a.RecoverLostRuntime(gen1)
+		synctest.Wait()
+		release()
+		if snap, err := r.st.ProviderActivations(r.ctx); err != nil || snap.Providers[gen1.Provider].Activation != gen1 {
+			t.Fatalf("started during contention: %+v (%v)", snap, err)
+		}
+		time.Sleep(healCooldown)
+		synctest.Wait()
+		if got := r.runtimes.names[gen1.Provider]; got.Account != agyID || got.Generation <= gen1.Generation {
+			t.Fatalf("after contention cleared = %+v, want active gen > %d", got, gen1.Generation)
+		}
+	})
+}
 
-	// Hold AgyExclusive during the first recovery attempt to simulate contention.
-	release, ok := s.AgyExclusive()
-	if !ok {
-		t.Fatal("could not acquire AgyExclusive")
-	}
-	s.providerGate.RecoverLostRuntime(gen1)
-	s.providerGate.healWG.Wait()
-	release()
-
-	// Still on gen1 because AgyExclusive was busy; after cooldown, gen1 still heals.
-	snap, err = r.st.ProviderActivations(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if row := snap.Providers[contract.ProviderAgy]; !row.Serving() || row.Activation != gen1 {
-		t.Fatalf("during contention = %+v, want unchanged gen1", row)
-	}
-	advance(6 * time.Second)
-	s.providerGate.RecoverLostRuntime(gen1)
-	s.providerGate.healWG.Wait()
-	snap, err = r.st.ProviderActivations(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if row := snap.Providers[contract.ProviderAgy]; !row.Serving() || row.Account != agyID || row.Generation <= gen1.Generation {
-		t.Fatalf("after contention cleared = %+v, want active gen > %d", row, gen1.Generation)
+func TestLostRuntimeCooldownEndsOnShutdownOrSupersession(t *testing.T) {
+	for _, reason := range []string{"shutdown", "switch"} {
+		t.Run(reason, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newGateRig(t, gateProfiles)
+				a := r.actions
+				engine, stop := context.WithCancel(t.Context())
+				defer stop()
+				a.service.runtime.ctx = engine
+				for _, account := range []contract.AccountID{"a", "z"} {
+					if _, p := r.activate(account); p != nil {
+						t.Fatal(p)
+					}
+				}
+				lost, peer := r.runtimes.started[0], r.runtimes.started[1]
+				if reason == "switch" {
+					// A manual switch can still win before the recovery claim.
+					a.removeMu.Lock()
+				} else {
+					r.runtimes.probe = func(call string) { r.runtimes.failStart = call == "start a" }
+				}
+				a.RecoverLostRuntime(lost)
+				synctest.Wait()
+				if reason == "switch" {
+					a.removeMu.Unlock()
+				}
+				// Another provider can heal while this one waits.
+				a.RecoverLostRuntime(peer)
+				synctest.Wait()
+				if current := r.runtimes.names[peer.Provider]; current.Generation <= peer.Generation {
+					t.Fatalf("blocked peer: %+v", current)
+				}
+				start := time.Now()
+				if reason == "shutdown" {
+					stop()
+				} else if _, p := r.activate("b"); p != nil {
+					t.Fatal(p)
+				}
+				a.healWG.Wait()
+				if elapsed := time.Since(start); elapsed != 0 {
+					t.Fatalf("recovery survived %s for %v", reason, elapsed)
+				}
+			})
+		})
 	}
 }
 
-func TestLostRuntimeUnstoppedFailedAttemptStillHolds(t *testing.T) {
+func TestLostRuntimeUnstoppedFailedAttemptRetried(t *testing.T) {
 	r := newGateRig(t, gateProfiles)
 	s, ctx := r.actions.service, r.ctx
 	s.SetRuntime(ctx, ctx, &lostLinkHost{err: providerhost.ErrRuntimeLost}, nil)
@@ -260,15 +273,28 @@ func TestLostRuntimeUnstoppedFailedAttemptStillHolds(t *testing.T) {
 	}
 	r.runtimes.mu.Unlock()
 
-	s.providerGate.RecoverLostRuntime(gen1)
-	s.providerGate.healWG.Wait()
-
+	if !s.providerGate.recoverLostRuntime(ctx, gen1) {
+		t.Fatal("failed stop was not retryable")
+	}
 	snap, err = r.st.ProviderActivations(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if row := snap.Providers[contract.ProviderAnthropic]; row.State != contract.ProviderHeld || row.Live.Generation <= gen1.Generation {
-		t.Fatalf("unstopped failed attempt state = %+v, want held with new live attempt tracked", row)
+	failed := snap.Providers[contract.ProviderAnthropic]
+	if !failed.Recovering() || failed.Live != failed.Attempt {
+		t.Fatalf("lost failed attempt: %+v", failed)
+	}
+	r.runtimes.failStart, r.runtimes.failStop, r.runtimes.probe = false, false, nil
+	r.runtimes.calls = nil
+	if s.providerGate.recoverLostRuntime(ctx, gen1) {
+		t.Fatal("retry did not heal")
+	}
+	snap, err = r.st.ProviderActivations(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row := snap.Providers[contract.ProviderAnthropic]; !row.Serving() || row.Generation <= failed.Attempt.Generation || strings.Join(r.runtimes.calls, ",") != "stop a,start a" {
+		t.Fatalf("retry: %+v %v", row, r.runtimes.calls)
 	}
 }
 

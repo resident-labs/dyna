@@ -21,8 +21,9 @@ type engineState struct {
 
 // RecordEngineStart replaces the previous process state and notifies open roots atomically.
 // A store's first engine process has no restart to report.
-func (s *Store) RecordEngineStart(ctx context.Context, build string, now time.Time) error {
-	return s.Write(ctx, func(tx *sql.Tx) error {
+func (s *Store) RecordEngineStart(ctx context.Context, build string, now time.Time) (*contract.EngineRestart, error) {
+	var restart *contract.EngineRestart
+	err := s.Write(ctx, func(tx *sql.Tx) error {
 		var value string
 		err := tx.QueryRowContext(ctx, "SELECT value FROM meta WHERE key=?", engineStateKey).Scan(&value)
 		previous := err == nil
@@ -46,12 +47,20 @@ func (s *Store) RecordEngineStart(ctx context.Context, build string, now time.Ti
 			return nil
 		}
 		event := contract.EngineRestarted{Build: build, PreviousBuild: state.Build, Clean: state.StoppedAt != nil}
+		restart = &contract.EngineRestart{At: now}
 		if event.Clean {
 			event.DownMillis = now.UnixMilli() - *state.StoppedAt
+			if event.DownMillis >= 0 {
+				restart.DownMillis = &event.DownMillis
+			}
 		}
 		// A restart needs no action, so it waits for the root's next input and does not start a turn.
 		return s.alertRoots(ctx, tx, event, now, false, "", "")
 	})
+	if err != nil {
+		return nil, err
+	}
+	return restart, nil
 }
 
 // RecordEngineStop marks the running process clean before the store closes.

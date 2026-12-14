@@ -8,10 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine/store"
-	"github.com/resident-labs/dyna/engine/store/storetest"
 )
 
 type retainingBoxes struct {
@@ -19,21 +17,12 @@ type retainingBoxes struct {
 	fenced, retired bool
 	stops           []contract.HostName
 	onStop          func(contract.HostName) error
-	onProof         func(contract.HostName, box.AgyAdmission) bool
 	store           *store.Store
 }
 
 func (b *retainingBoxes) FenceBox(contract.BoxID) (func(bool), bool) {
 	b.fenced = true
 	return func(commit bool) { b.fenced, b.retired = false, commit }, true
-}
-
-func (b *retainingBoxes) AgyPlaceable(ctx context.Context, host contract.HostName) (box.AgyAdmission, error) {
-	a, _, err := b.store.AgyAdmission(ctx, host, false)
-	if err == nil && b.onProof != nil && !b.onProof(host, a) {
-		return box.AgyAdmission{}, errors.New("target unproven")
-	}
-	return a, err
 }
 
 func (b *retainingBoxes) RetainBox(_ context.Context, allocation store.RetainedAllocation, _ contract.BoxID) error {
@@ -154,10 +143,8 @@ func TestReplacementJoinsLifecycleAndRequiresEveryStop(t *testing.T) {
 	}
 }
 
-// The target has to be eligible before even the first retaining stop. A
-// connection that loses proof while the old host answers cannot inherit the
-// session, even if its SQL host row and the previous heartbeat still look fine.
-func TestReplacementRequiresTargetProofBeforeStopAndAtCommit(t *testing.T) {
+// A registration replaced while a stop runs must not inherit the session.
+func TestReplacementRequiresTheSameRegistrationAtCommit(t *testing.T) {
 	s, room, id, ctx := setup(t)
 	runtime := &retainingBoxes{store: s.store}
 	s.boxes = runtime
@@ -179,71 +166,15 @@ func TestReplacementRequiresTargetProofBeforeStopAndAtCommit(t *testing.T) {
 	event, _ := s.event(room, contract.Principal{Kind: contract.PrincipalOwner}, contract.BoxChanged{})
 	notice, _ := s.engineEvent(room, contract.SessionRestarted{Session: id})
 	replace := func() (bool, *contract.Error) { return s.replaceBox(ctx, old, "fresh", "new", event, notice) }
-	held := storetest.BeginAgyCutover(t, s.store)
-	proven := false
-	runtime.onStop = func(contract.HostName) error { proven = false; return nil }
-	runtime.onProof = func(host contract.HostName, a box.AgyAdmission) bool {
-		if host != "new" || a.Registration == 0 || a.Destination != "user@new" || a.Cutover != held.ID {
-			t.Errorf("wrong target proof: %s %+v", host, a)
-		}
-		return proven
+	runtime.onStop = func(contract.HostName) error {
+		sqlExec(t, s.store, `UPDATE hosts SET ssh='other@new' WHERE name='new'`)
+		return nil
 	}
-	for wantStops := 0; wantStops < 2; wantStops++ {
-		proven = wantStops != 0
-		ok, p := replace()
-		if ok || p == nil || p.Code != contract.ErrConflict || len(runtime.stops) != wantStops || runtime.fenced || runtime.retired {
-			t.Fatalf("unproven target: %v %+v stops=%v", ok, p, runtime.stops)
-		}
-		if b, err := s.store.Box(ctx, old.ID); err != nil || b.Session != id {
-			t.Fatalf("binding lost: %+v %v", b, err)
-		}
+	if ok, p := replace(); ok || p != nil || len(runtime.stops) != 1 || runtime.fenced || runtime.retired {
+		t.Fatalf("replaced target: %v %+v stops=%v", ok, p, runtime.stops)
 	}
-	proven = true
-	runtime.onStop = func(contract.HostName) error { return nil }
-	if ok, p := replace(); !ok || p != nil {
-		t.Fatalf("proven target: %v %+v", ok, p)
-	}
-}
-
-func TestEnginePlacementReplacementKeepsOneProofAcrossStops(t *testing.T) {
-	for _, revoke := range []bool{true, false} {
-		s, room, id, ctx := setup(t)
-		if err := s.store.Write(ctx, func(tx *sql.Tx) error {
-			_, err := tx.ExecContext(ctx, `INSERT INTO hosts(name,ssh,state,cpus,mem_bytes,disk_bytes,checked_at) VALUES('new','user@new','ready',8,8589934592,107374182400,0);UPDATE boxes SET state='stopped' WHERE session=?`, id)
-			return err
-		}); err != nil {
-			t.Fatal(err)
-		}
-		session, err := s.store.Session(ctx, id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		old, err := s.store.Box(ctx, session.Box)
-		if err != nil {
-			t.Fatal(err)
-		}
-		event, _ := s.event(room, contract.Principal{Kind: contract.PrincipalOwner}, contract.BoxChanged{})
-		notice, _ := s.engineEvent(room, contract.SessionRestarted{Session: id})
-		observer := storetest.EngineObserver(t, s.store, "new")
-		current := true
-		observer.Current = func() bool { return current }
-		runtime := &retainingBoxes{store: s.store, onStop: func(contract.HostName) error { current = !revoke; return nil }}
-		s.boxes = runtime
-		resetLifecycle(s)
-		replace := func() (bool, *contract.Error) { return s.replaceBox(ctx, old, "fresh", "new", event, notice) }
-		if ok, p := replace(); ok || p == nil || len(runtime.stops) > 0 {
-			t.Fatalf("unproven target touched source: %t %+v %+v", ok, p, runtime.stops)
-		}
-		s.reconciler.SetPlacementObserver(observer)
-		ok, p := replace()
-		if ok == revoke || (p != nil) != revoke || len(runtime.stops) != 1 || observer.Calls != 1 {
-			t.Fatalf("revoke %t: %t %+v, stops %v, observations %d", revoke, ok, p, runtime.stops, observer.Calls)
-		}
-		if revoke {
-			if b, err := s.store.Box(ctx, old.ID); err != nil || b.Session != id {
-				t.Fatalf("old binding: %+v %v", b, err)
-			}
-		}
+	if b, err := s.store.Box(ctx, old.ID); err != nil || b.Session != id {
+		t.Fatalf("binding lost: %+v %v", b, err)
 	}
 }
 

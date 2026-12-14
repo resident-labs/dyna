@@ -51,8 +51,8 @@ func TestStandingBoxForward(t *testing.T) {
 	}
 	b.hosts["old"] = h
 	a := store.RetainedAllocation{Host: "old", SSH: "user@host", Registration: 1}
-	h.SetAgyAdmission(func(context.Context, bool) (box.AgyAdmission, func(), error) {
-		return box.AgyAdmission{Registration: a.Registration, Destination: a.SSH}, func() {}, nil
+	h.SetHostAdmission(func(context.Context) (box.HostAdmission, error) {
+		return box.HostAdmission{Registration: a.Registration, Destination: a.SSH}, nil
 	})
 	if err := b.Sockets.AddSessionBox("b", "s", "r", true); err != nil {
 		t.Fatal(err)

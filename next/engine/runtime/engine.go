@@ -129,9 +129,6 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	layout := box.Layout{Data: cfg.Data, HostData: cfg.HostData}
 	supervisor := &providerhost.Supervisor{Layout: layout, Binary: executable, ActivationServes: st.ActivationServes, ProviderDemand: st.ProviderDemand}
-	if err := restoreAgy(ctx, st, supervisor.RestoreAgy); err != nil {
-		return fmt.Errorf("restore Antigravity activation: %w", err)
-	}
 	if err := st.ResetEngineHosts(ctx); err != nil {
 		return fmt.Errorf("reset host identity: %w", err)
 	}
@@ -145,7 +142,8 @@ func Run(ctx context.Context, cfg Config) error {
 			}
 		}
 	}
-	if err := st.RecordEngineStart(ctx, build, time.Now()); err != nil {
+	restart, err := st.RecordEngineStart(ctx, build, time.Now())
+	if err != nil {
 		return fmt.Errorf("record engine start: %w", err)
 	}
 	// Final cleanup runs in reverse registration order: record the stop before closing the store.
@@ -176,8 +174,7 @@ func Run(ctx context.Context, cfg Config) error {
 	drain := model.NewDrain()
 	boxCtx, stopBoxes := context.WithCancel(ctx)
 	defer stopBoxes()
-	reproof := providerReproof{snapshot: st.AgyReproof, boot: supervisor.AgyProof}
-	boxes := &Boxes{Store: st, HeartbeatStore: st, Runtime: cfg.Runtime, Layout: layout, Version: cfg.Version, Context: boxCtx, providerProof: reproof}
+	boxes := &Boxes{Store: st, HeartbeatStore: st, Runtime: cfg.Runtime, Layout: layout, Version: cfg.Version, Context: boxCtx}
 	service := engine.New(st, boxes, profiles, time.Now)
 	service.SetLayout(layout)
 	service.MigrateBrowsers(ctx)
@@ -189,7 +186,6 @@ func Run(ctx context.Context, cfg Config) error {
 	service.SetMaxDepth(cfg.SessionMaxDepth)
 	service.Reconciler().SetHostMemory(boxes.hostMemory)
 	service.Reconciler().SetHostHealth(boxes.HostHealth)
-	service.Reconciler().SetPlacementObserver(boxes)
 	service.SetStartStatus(boxes.StartStatus)
 	service.Reconciler().SetHostRestoring(boxes.restoring)
 	service.Reconciler().SetMasterPending(boxes.masterPending)
@@ -265,12 +261,11 @@ func Run(ctx context.Context, cfg Config) error {
 	accounts.SetProviderRuntimes(supervisor, contract.HarnessPig, contract.HarnessAgy, contract.HarnessVibe)
 	// A search counts among its accounts' running requests, so a provider's switch waits for it and ends it.
 	search := websearch.New(st, time.Now, accounts.CountedClients(proxy.SearchClient), quotas.CachedUsage)
-	// A switch this engine's predecessor left under way is held: how far its stop or start got is unknown.
-	if err := st.RecoverProviderSwitches(ctx, time.Now()); err != nil {
-		return fmt.Errorf("hold unfinished provider switches: %w", err)
+	replacements, err := st.RecoverProviderSwitches(ctx, time.Now())
+	if err != nil {
+		return fmt.Errorf("recover unfinished provider switches: %w", err)
 	}
 	accounts.SetAgyLogin(agylogin.New(agylogin.Config{Layout: layout, NewID: store.NewAgyAccountID, Publish: accounts.PublishAgy}))
-	accounts.SetAgyVerifier(boxes)
 	if err := service.ConfigureOperations(ctx, map[contract.OpKind]approve.Entry{"accounts.action": accounts.Entry(), "addon.global": service.AddonGlobal(), "pr.stack": service.PrStack(token, &url.URL{Scheme: "https", Host: "api.github.com"}, http.DefaultTransport), "pr.open": service.PrOpen(token, &url.URL{Scheme: "https", Host: "api.github.com"}, http.DefaultTransport), "hostexec.grant": service.HostexecGrant(), "hostexec.run": service.HostexecRunEntry(), "pool.add": service.PoolAddEntry(), "room.hosts": service.RoomHostsEntry()}, cfg.ApprovalsExpiry); err != nil {
 		return err
 	}
@@ -292,11 +287,15 @@ func Run(ctx context.Context, cfg Config) error {
 	defer supervisor.CloseLinks()
 	defer disconnect()
 	service.SetRuntime(ctx, links, supervisor, apiServer.Conversation)
+	for _, lost := range replacements {
+		accounts.RecoverLostRuntime(lost)
+	}
 	apiServer.SetConversations(service)
 	apiServer.SetConversationModelRoute(func(c api.Conversation, pin api.Pin) http.Handler {
 		return drain.Conversation(accounts.ConversationModel(proxy, c, pin))
 	})
 	apiServer.Build = build
+	apiServer.Restart = restart
 	apiServer.SetGitHubRoomRead(func(room contract.RoomID) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			credential, login, err := credentials.Room(r.Context(), room)

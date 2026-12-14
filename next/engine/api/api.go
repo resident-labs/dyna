@@ -27,6 +27,7 @@ type API struct {
 	service Service
 	methods map[contract.Method]method
 	Build   string
+	Restart *contract.EngineRestart
 	// RoomName names a room, so a session that names its own room by name acts in it.
 	RoomName   func(contract.RoomID) contract.RoomName
 	model      func(Caller) http.Handler
@@ -355,7 +356,12 @@ func (a *API) handler(c Caller) http.Handler {
 		if !ok {
 			return
 		}
-		data, marshalErr := json.Marshal(contract.StreamHello{Build: a.Build, HeartbeatMs: 15000, RoomUnion: c.Principal.Kind == contract.PrincipalOwner})
+		hello := contract.StreamHello{Build: a.Build, HeartbeatMs: 15000}
+		if c.Principal.Kind == contract.PrincipalOwner {
+			hello.RoomUnion = true
+			hello.Restart = a.Restart
+		}
+		data, marshalErr := json.Marshal(hello)
 		if marshalErr != nil {
 			return
 		}
@@ -755,8 +761,6 @@ func (a *API) table() map[contract.Method]method {
 	call(t, contract.MethodAccountsConnectCallback, a.service.AccountsConnectCallback)
 	call(t, contract.MethodAccountsConnectStatus, a.service.AccountsConnectStatus)
 	call(t, contract.MethodAccountsConnectCancel, a.service.AccountsConnectCancel)
-	call(t, contract.MethodAgyInspect, a.service.AgyInspect)
-	call(t, contract.MethodAgyStopHeld, a.service.AgyStopHeld)
 	call(t, contract.MethodAgyUse, a.service.AgyUse)
 	call(t, contract.MethodAgyImport, a.service.AgyImport)
 	call(t, contract.MethodVibeImport, a.service.VibeImport)

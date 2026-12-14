@@ -331,9 +331,6 @@ func TestHistoricalAgyPlacementOnCompute(t *testing.T) {
 			if legacy, gen, err := r.s.LegacyAgyLaunch(r.ctx, "b"); err != nil || legacy != tc.legacy || gen != 3 {
 				t.Fatal(legacy, gen, err)
 			}
-			if count, err := r.s.LegacyAgyBoxes(r.ctx); err != nil || (count == 1) != tc.legacy {
-				t.Fatal(count, err)
-			}
 			r.owner("new work")
 			if _, err := r.s.writer.Exec("UPDATE boxes SET state='stopped',want='stop'"); err != nil {
 				t.Fatal(err)

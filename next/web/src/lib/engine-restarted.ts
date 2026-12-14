@@ -1,5 +1,11 @@
 import type { EngineRestarted } from "./contract.gen.ts";
 
+// A reconnect or automatic build reload must not restart the five-minute window.
+export function restartRemaining(at: string, now: number): number {
+  const age = now - Date.parse(at);
+  return age < -10_000 ? 0 : Math.max(0, 300_000 - Math.max(0, age));
+}
+
 export type RestartPart = { text: string; href?: string };
 
 // The notice has the same words as room.RenderDelivery. Only the web links builds.

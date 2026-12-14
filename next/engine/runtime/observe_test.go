@@ -166,7 +166,7 @@ INSERT INTO sessions(id,room,name,parent,profile,state,goal,created_at) VALUES('
 	}
 }
 
-type offlineRestoreStore struct{ beforeCutoverStore }
+type offlineRestoreStore struct{ testBoxStore }
 
 func (offlineRestoreStore) Hosts(context.Context) ([]box.Host, error) {
 	return engineHosts("h"), nil

@@ -17,7 +17,7 @@ import (
 
 func TestRecoveryDoesNotInheritAnEarlierUnusedStopGrant(t *testing.T) {
 	f := unusedStopFixture(t)
-	allowed, err := f.st.CanRemoveBoxVolumes(context.Background(), "b")
+	allowed, err := f.st.CanRemoveBoxVolumes(context.Background(), "b", "old")
 	if err != nil || !allowed {
 		t.Fatalf("unused Stop precondition: %v %v", allowed, err)
 	}

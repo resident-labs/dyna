@@ -155,7 +155,7 @@ func TestAddOnChangesWakeSessionsHeldForPiPackages(t *testing.T) {
 
 // agy loads no Pi packages, so they neither refuse nor hold an Antigravity activation's sessions.
 func TestPiPackagesDoNotHoldAgy(t *testing.T) {
-	r, id, _ := newAgyGateRig(t)
+	r, id := newAgyGateRig(t)
 	if err := r.actions.service.addons.Put("r", lintPackage); err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +163,7 @@ func TestPiPackagesDoNotHoldAgy(t *testing.T) {
 	if problem != nil || !slices.ContainsFunc(preview.Sessions, func(s contract.ActivationSession) bool { return s.Session == "s4" && s.Hold == "" }) {
 		t.Fatalf("preview: %+v %v", preview.Sessions, problem)
 	}
-	if _, problem := r.activate(id); problem == nil || strings.Contains(problem.Message, "Pi packages") {
+	if _, problem := r.activate(id); problem != nil {
 		t.Fatalf("the agy activation was refused for packages: %v", problem)
 	}
 }
@@ -180,7 +180,6 @@ func TestPiPackagesHoldOnlyTheSessionNotItsWorkflowAgents(t *testing.T) {
 	if err := r.st.AddAgyAccount(r.ctx, "fixture", "fixture", r.now()); err != nil {
 		t.Fatal(err)
 	}
-	storetest.EngineObserver(t, r.st, "host")
 	storetest.Activate(t, r.st, contract.ProviderAgy, "fixture")
 	if err := r.s.addons.Put(r.room, lintPackage); err != nil {
 		t.Fatal(err)

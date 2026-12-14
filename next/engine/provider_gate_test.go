@@ -378,8 +378,8 @@ func (r *gateRig) crashActivate(account contract.AccountID, at string) {
 		r.t.Fatalf("the switch never reached %s", at)
 	}
 	r.runtimes.crashed = false
-	if err := r.st.RecoverProviderSwitches(r.ctx, time.Now()); err != nil {
-		r.t.Fatal(err)
+	if retry, err := r.st.RecoverProviderSwitches(r.ctx, time.Now()); err != nil || len(retry) != 0 {
+		r.t.Fatal(retry, err)
 	}
 }
 
@@ -400,7 +400,7 @@ func (r *gateRig) heldThroughout(old private.Activation) {
 	}
 }
 
-// An engine that stops anywhere in a switch leaves the provider held with the one runtime that may still run recorded. The
+// An engine that stops during an account change leaves the provider held with the one runtime that may still run recorded. The
 // next switch stops that runtime, and only it, before anything else; it never starts a generation twice, and the held
 // account serves nothing throughout. A second stop inside that reconcile leaves it to the switch after.
 func TestCrashedSwitchStopsOnlyTheRecordedRuntime(t *testing.T) {

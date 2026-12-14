@@ -60,7 +60,6 @@ func TestGovernedProfileChangeKeepsComputeAndSummarizesPrivately(t *testing.T) {
 	if err := s.store.AddAgyAccount(ctx, "b", "fixture", time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	storetest.EngineObserver(t, s.store, "host")
 	second := storetest.Activate(t, s.store, contract.ProviderAgy, "b")
 	if _, p := s.BoxHello(ctx, caller, contract.BoxHelloRequest{Workspace: "workspace", Conversations: true}); p == nil {
 		t.Fatal("an older agent was allowed to start a model")
@@ -428,7 +427,6 @@ func TestProviderWaitTracksGovernedAgyQuotaWithoutAProxy(t *testing.T) {
 	if err := s.store.AddAgyAccount(ctx, "acct", "fixture", s.now()); err != nil {
 		t.Fatal(err)
 	}
-	storetest.EngineObserver(t, s.store, "host")
 	storetest.Activate(t, s.store, contract.ProviderAgy, "acct")
 	sid := startOn(t, s, room, "quota", "gem", "hermeslab")
 	sqlExec(t, s.store, "UPDATE boxes SET state='ready' WHERE session=?", sid)

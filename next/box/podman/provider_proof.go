@@ -16,7 +16,7 @@ import (
 )
 
 // ProviderSpec is built from the supervisor's successful detached run, never
-// from Podman inspect. On restart the supervisor supplies the original receipt and configured mounts.
+// from Podman inspect.
 type ProviderSpec struct {
 	ID, Name, ActivationLabel string
 	ReadOnlyBinds             map[string]string // exact destination -> source
@@ -46,27 +46,9 @@ func (e captureFailure) Unwrap() error { return errProviderProof }
 // matching samples to its own successful, freshly launched boot. Errors are
 // fixed codes only: never include a path, observed field or subprocess output.
 func CaptureProvider(ctx context.Context, spec ProviderSpec) (ProviderProof, error) {
-	return captureProvider(ctx, spec, providerObservation)
-}
-
-// RecaptureProvider checks the runtime executable in its pinned read-only mount.
-// A deployment may have atomically replaced the host path since launch.
-func RecaptureProvider(ctx context.Context, spec ProviderSpec) (ProviderProof, error) {
-	return captureProvider(ctx, spec, pinnedObservation)
-}
-
-// Digest binds the entire observation to the supervisor's private boot receipt.
-func (p ProviderProof) Digest() string {
-	return fmt.Sprintf("%x", sha256.Sum256([]byte(p.id+p.launch+p.observation)))
-}
-
-func captureProvider(ctx context.Context, spec ProviderSpec, observe string) (ProviderProof, error) {
-	// Vibe has no legacy CLI processes on compute to distinguish from this
-	// provider. It needs the same exact isolation and mount check at startup.
 	expected := []string{"/opt/dyna/runtime", box.AgyBinary, provider.TokenPath, provider.EgressDir}
 	if _, vibe := spec.ReadOnlyBinds[box.VibeDir]; vibe {
 		expected = []string{"/opt/dyna/runtime", box.VibeDir, provider.VibeEnv, provider.VibeAuth, provider.EgressDir}
-		observe = vibeObservation
 	}
 	if !providerHex(spec.ID) || !providerHex(spec.ActivationLabel) || spec.Name == "" || len(spec.ReadOnlyBinds) != len(expected) {
 		return ProviderProof{}, captureFailure("launch-spec")
@@ -82,7 +64,7 @@ func captureProvider(ctx context.Context, spec ProviderSpec, observe string) (Pr
 		fmt.Fprintf(hash, "%s\x00%s\x00", dest, src)
 	}
 	launch := hex.EncodeToString(hash.Sum(nil))
-	out, err := exec.CommandContext(ctx, "perl", "-e", observe, "--", spec.ID, launch).Output()
+	out, err := exec.CommandContext(ctx, "perl", "-e", providerObservation, "--", spec.ID, launch).Output()
 	if err != nil {
 		reason := "collector"
 		var exit *exec.ExitError
@@ -107,8 +89,7 @@ func providerHex(value string) bool {
 	return err == nil && len(b) == sha256.Size && strings.ToLower(value) == value
 }
 
-// Only known exit codes become diagnostic labels. The same collector is
-// used remotely, where any nonzero status still denies the whole inventory.
+// Only known exit codes become diagnostic labels.
 var observationStage = map[int]string{
 	40: "machine-boot",
 	41: "store-info",
@@ -127,16 +108,12 @@ var observationStage = map[int]string{
 	54: "namespaces",
 	55: "executable-path",
 	56: "init-executable",
-	57: "process-scan",
-	58: "process-drift",
 	59: "init-drift",
 }
 
-// The same fixed, metadata-only observation runs on the engine at launch and
-// on the exact registered master at reproof. Do not give a remote machine the
-// launch spec, read credentials, inspect the full environment or run an exec.
-// Only a digest goes to stdout; any partial, missing or changed subject fails.
-const providerIsolation = `
+// Compare the exact launch mounts and isolated init process without reading
+// credentials or inspecting unrelated processes. Only a digest goes to stdout.
+const providerObservation = `
 use strict;
 use warnings FATAL => 'all';
 use Cwd qw(abs_path);
@@ -233,56 +210,11 @@ for my $kind (qw(pid net mnt ipc uts cgroup user)) {
  push @evidence, $value;
 }
 $stage = 55;
-`
-const launchExecutable = `my $runtime = canonical($bind{'/opt/dyna/runtime'});
+my $runtime = canonical($bind{'/opt/dyna/runtime'});
+my $program = canonical($bind{'` + box.VibeDir + `'} // $bind{'` + box.AgyBinary + `'});
 $stage = 56;
 die unless $leader->[3] eq $runtime;
-`
-const pinnedExecutable = `my $runtime = inode("$proc/$init/root/opt/dyna/runtime");
-$stage = 56;
-die unless $leader->[3] eq $runtime;
-`
-
-const vibeObservation = providerIsolation + launchExecutable + `
-push @evidence, @$leader, canonical($bind{'` + box.VibeDir + `'}), $expected;
-` + providerIdentity
-
-const providerObservation = providerIsolation + launchExecutable + agyProcesses
-const pinnedObservation = providerIsolation + pinnedExecutable + agyProcesses
-const agyProcesses = `
-my $program = canonical($bind{'/opt/agy/antigravity'});
 push @evidence, @$leader, $program, $expected;
-sub owned {
- my ($pid) = @_;
- my @path;
- my %seen;
- while ($pid != $init) {
-  die if $pid < 2 || $seen{$pid}++;
-  my $p = process($pid);
-  die unless $p->[4] eq $leader->[4] && $p->[5] eq $leader->[5] && $p->[2] >= $leader->[2];
-  die if !@path && $p->[3] ne $program;
-  push @path, @$p;
-  $pid=$p->[1];
- }
- die unless @path;
- return join("\0",@path);
-}
-sub processes {
- open my $f, '-|','pgrep','-f','^/opt/agy/antigravity([[:space:]]|$)' or die;
- my @pids = <$f>;
- if (!close $f) { die unless $? == 256 && !@pids; }
- my @paths;
- for (@pids) { chomp; die unless /^[1-9]\d*$/; push @paths,owned($_); }
- return join("\0",@paths);
-}
-$stage = 57;
-my $first = processes();
-my $second = processes();
-$stage = 58;
-die unless $first eq $second;
-` + providerIdentity
-
-const providerIdentity = `
 $stage = 59;
 die unless join("\0",@$leader) eq join("\0",@{process($init)});
 print sha256_hex(join("\0",@evidence)),"\n";

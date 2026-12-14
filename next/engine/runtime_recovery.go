@@ -76,11 +76,25 @@ func (s *Service) recoverLink(ctx context.Context, session store.Session, link *
 func (s *Service) failRuntimeTurn(ctx context.Context, session store.Session, c store.Conversation, cause error) error {
 	outcome, failureCause := contract.TurnFailed, contract.CauseInterrupted
 	detail := "The model conversation was lost. Check the transcript and outstanding jobs before repeating any operation."
+	var lostGeneration int64
 	switch {
+	case errors.Is(cause, providerhost.ErrRuntimeLost):
+		lostGeneration = c.Activation.Generation
 	case errors.Is(cause, store.ErrWorkspaceChanged):
 		detail = "The workspace changed during this turn. Old local jobs may be lost. Check the checkout and host jobs before continuing."
 	case errors.Is(cause, store.ErrConversationHeld):
-		detail = "The provider stopped serving this account during the turn, for an account switch or a hold. Check the transcript and outstanding jobs before continuing."
+		// Another session may already have discovered the loss and begun
+		// or completed recovery before this channel reconnected.
+		state, err := s.store.ProviderActivations(ctx)
+		if err != nil {
+			return err
+		}
+		row := state.Providers[c.Activation.Provider]
+		if row.Account == c.Activation.Account && (row.Serving() && row.Generation > c.Activation.Generation || row.Recovering()) {
+			lostGeneration = c.Activation.Generation
+		} else {
+			detail = "The provider is no longer serving this conversation. Check the transcript and outstanding jobs before continuing."
+		}
 	case errors.Is(cause, store.ErrAdmissionStopped):
 		outcome, failureCause, detail = contract.TurnStopped, contract.CauseNotStarted, ""
 	}
@@ -115,7 +129,7 @@ func (s *Service) failRuntimeTurn(ctx context.Context, session store.Session, c 
 			}
 		}
 	} else {
-		err = s.store.EndLostConversation(ctx, session.ID, out, event)
+		err = s.store.EndLostConversation(ctx, session.ID, out, event, lostGeneration)
 	}
 	// The worker's own output can win the race.
 	if errors.Is(err, store.ErrTurnConflict) {

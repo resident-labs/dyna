@@ -13,8 +13,7 @@ import (
 // BoxReplacement is a snapshot, not permission to remove anything. A host must
 // confirm the stop of every allocation in the snapshot before commit.
 type BoxReplacement struct {
-	Placement       *EnginePlacement
-	TargetAdmission box.AgyAdmission
+	TargetAdmission box.HostAdmission
 	Old             box.Box
 	Target          contract.HostName
 	Profile         contract.ProfileName
@@ -96,7 +95,7 @@ func (s *Store) replacement(ctx context.Context, tx *sql.Tx, old box.Box, target
 	case !eligible:
 		return p, false, ErrReplacementHost
 	}
-	p.TargetAdmission, err = agyAdmission(ctx, tx, target)
+	p.TargetAdmission, err = hostAdmission(ctx, tx, target)
 	if err != nil {
 		return p, false, err
 	}
@@ -162,7 +161,7 @@ func (s *Store) ReplaceBox(ctx context.Context, p BoxReplacement, fresh contract
 		if retired || fresh == old.ID || fresh == "" {
 			return errReplacementChanged
 		}
-		if ok, err := permitsPlacement(ctx, tx, p.Target, p.Placement); err != nil {
+		if ok, err := permitsPlacement(ctx, tx, p.Target); err != nil {
 			return err
 		} else if !ok {
 			return errReplacementChanged
@@ -196,7 +195,7 @@ func (s *Store) ReplaceBox(ctx context.Context, p BoxReplacement, fresh contract
 		// EndTurn records uncertain receipts for unacknowledged steers. Even
 		// their next wake carries a routing notice, never the old task body.
 		out := contract.TurnOutputRequest{Turn: p.Interrupted, Outcome: contract.TurnStopped, Cause: contract.CauseInterrupted, Model: p.Model, Usage: contract.Usage{Model: p.Model}}
-		err = s.endTurn(ctx, old.Session, out, interrupted, check, commit)
+		err = s.endTurn(ctx, old.Session, out, interrupted, 0, check, commit)
 	} else {
 		err = s.Write(ctx, func(tx *sql.Tx) error {
 			if err := check(tx); err != nil {

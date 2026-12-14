@@ -65,13 +65,6 @@ func (s *AccountActions) AgyImport(ctx context.Context, caller contract.Principa
 		return contract.AgyImportResponse{}, &contract.Error{Code: contract.ErrConflict, Message: errAgyBusy.Error()}
 	}
 	defer end()
-	use, err := s.service.store.AgyUse(ctx)
-	if err != nil {
-		return contract.AgyImportResponse{}, failure(err)
-	}
-	if use.Held {
-		return contract.AgyImportResponse{}, &contract.Error{Code: contract.ErrConflict, Message: "an old Antigravity switch is unfinished; preserve the sign-ins and ask the owner to review it"}
-	}
 	layout := s.service.layout
 	source, err := agyImportSource(layout.HostAgyAccounts(), req.File)
 	if err != nil {

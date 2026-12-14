@@ -22,7 +22,7 @@
     preview = undefined;
     void call("accounts.activate", { account: id }).then(result => {
       if (!live) return;
-      if (result.provider !== review.row.provider || result.agyCutover) onerror(new Error("Provider changed"));
+      if (result.provider !== review.row.provider) onerror(new Error("Provider changed"));
       else preview = result;
     }, reason => { if (live) onerror(reason); });
     return () => { live = false; };

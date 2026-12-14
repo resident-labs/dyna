@@ -29,7 +29,7 @@ func (s *combinedService) Events(context.Context, contract.Principal, contract.R
 	return ch, nil
 }
 
-func TestStreamHelloRoomUnionCapability(t *testing.T) {
+func TestStreamHelloOwnerFields(t *testing.T) {
 	for _, tc := range []struct {
 		query      string
 		kind       contract.PrincipalKind
@@ -47,8 +47,10 @@ func TestStreamHelloRoomUnionCapability(t *testing.T) {
 				c.Principal.Session = "session"
 			}
 			w := httptest.NewRecorder()
-			New(&combinedService{}, nil).handler(c).ServeHTTP(w, httptest.NewRequest("GET", "/v1/events?"+tc.query, nil))
-			if w.Code != 200 || strings.Contains(w.Body.String(), `"roomUnion":true`) != tc.advertised {
+			server := New(&combinedService{}, nil)
+			server.Restart = &contract.EngineRestart{}
+			server.handler(c).ServeHTTP(w, httptest.NewRequest("GET", "/v1/events?"+tc.query, nil))
+			if w.Code != 200 || strings.Contains(w.Body.String(), `"roomUnion":true`) != tc.advertised || strings.Contains(w.Body.String(), `"restart":`) != tc.advertised {
 				t.Fatalf("status %d hello %s", w.Code, w.Body.String())
 			}
 		})

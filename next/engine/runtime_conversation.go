@@ -70,16 +70,32 @@ func (s *Service) runtimeTarget(session store.Session, agentKey string, c store.
 			handler = s.standingHandler(session.ID, handler)
 		}
 		err = attach(link, c.Activation, session.ID, c.Generation, handler)
+		// Restore only this attempt's proof of non-admission, even when
+		// shutdown canceled lookup or launch. Once exec starts, a disconnect
+		// is ambiguous and must retain the claim for strict resume.
+		capacity := errors.Is(err, providerhost.ErrCapacity)
+		lost := errors.Is(err, providerhost.ErrRuntimeLost)
+		unopened := claim.Fresh || claim.Pending != ""
+		if unopened {
+			switch {
+			case errors.Is(err, providerhost.ErrLinkNotStarted) || capacity || lost:
+				if releaseErr := s.store.RefuseWorker(context.WithoutCancel(ctx), binding, claim); releaseErr != nil {
+					return releaseErr
+				}
+			case errors.Is(err, providerhost.ErrConversationLost) && !claim.Fresh:
+				// A strict resume found an expired park before the new turn ran.
+				if releaseErr := s.store.ReplaceExpiredWorker(context.WithoutCancel(ctx), binding, claim.Pending); releaseErr != nil {
+					return releaseErr
+				}
+			}
+		}
 		if cause := context.Cause(link); cause != nil {
 			return cause
 		}
-		if errors.Is(err, providerhost.ErrRuntimeLost) {
+		if lost {
 			s.providerGate.RecoverLostRuntime(c.Activation)
 		}
-		if errors.Is(err, providerhost.ErrCapacity) && (claim.Fresh || claim.Pending != "") {
-			if releaseErr := s.store.RefuseWorker(ctx, binding, claim); releaseErr != nil {
-				return releaseErr
-			}
+		if capacity && unopened {
 			// One waiting link may yield one warm session, not a different
 			// one on every retry while the first worker is still parking.
 			if !yielded && c.Harness == contract.HarnessPig {

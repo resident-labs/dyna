@@ -26,7 +26,7 @@ func (h *handoffRuntime) Serve(_ context.Context, a private.Activation, _ contra
 func TestNextConversationNeverWaitsForItsPredecessor(t *testing.T) {
 	for _, mode := range []string{"other provider", "same provider"} {
 		t.Run(mode, func(t *testing.T) {
-			r, id, _ := newAgyGateRig(t)
+			r, id := newAgyGateRig(t)
 			s, ctx := r.actions.service, r.ctx
 			sqlExec(t, r.st, "UPDATE boxes SET state='stopped' WHERE id='b4'")
 			for _, account := range []contract.AccountID{"a", id} {

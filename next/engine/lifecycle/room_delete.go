@@ -83,7 +83,7 @@ func (r *Reconciler) roomPass(ctx context.Context, hosts []box.Host) error {
 				// A successful container-only cleanup does not erase the volume
 				// record. Recheck only its owner's durable deletion intent, not
 				// the host, until close/discard or deleted-room cleanup permits it.
-				removeVolumes, err := r.store.CanRemoveBoxVolumes(ctx, l.Box)
+				removeVolumes, err := r.store.CanRemoveBoxVolumes(ctx, l.Box, l.Host)
 				if err != nil {
 					return err
 				}

@@ -3,7 +3,6 @@ package runtime
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -175,84 +174,5 @@ INSERT INTO boxes(id,session,host,image,size,state,reason,slice,created_at,updat
 				t.Errorf("ordinary failure debt without destructive owner intent issued named-volume commands")
 			}
 		})
-	}
-}
-
-func TestHistoricalLeftoverDuringIsolatedRecovery(t *testing.T) {
-	ctx := t.Context()
-	f := newRestartFixture(t)
-	f.exec(t, `UPDATE boxes SET id='box_A',state='stopped',reason='disk',host='new'; UPDATE room_leftovers SET box='box_A',slice='dyna-box_A.slice'`)
-	before, err := f.st.Box(ctx, "box_A")
-	if err != nil {
-		t.Fatal(err)
-	}
-	root := t.TempDir()
-	if err := os.Mkdir(filepath.Join(root, "sock"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	h, err := podman.New("user@old", t.TempDir(), "old", &inventoryRunner{native: true}, root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.runtime.hosts["old"] = h
-	cleanup := func() (lifecycle.LeftoverCleanup, error) {
-		return f.runtime.RemoveLeftoverBox(ctx, "old", "box_A", "dyna-box_A.slice")
-	}
-	// Run the original container-only cleanup. Its read and delete acquire
-	// both locks without ever writing an epoch for this unused placement.
-	if result, err := cleanup(); err != nil || result != lifecycle.LeftoverContainersRemoved {
-		t.Fatalf("before isolation: %v, %v", result, err)
-	}
-	base := filepath.Join(root, "locks", "box-box_A")
-	if _, err := os.Lstat(base + ".epoch"); !os.IsNotExist(err) {
-		t.Fatalf("unexpected old epoch: %v", err)
-	}
-	a := box.AgyAdmission{Registration: 1, Destination: "user@old", Cutover: "active", Isolated: true}
-	h.SetAgyAdmission(func(context.Context, bool) (box.AgyAdmission, func(), error) { return a, func() {}, nil })
-	if result, err := cleanup(); err != nil || result != lifecycle.LeftoverHostPending {
-		t.Fatalf("before master recovery: %v, %v", result, err)
-	}
-	if _, err := h.MachineID(ctx); err != nil {
-		t.Fatal(err)
-	}
-	var uncertain podman.NamespaceUncertain
-	if _, err := h.BoxEpoch(ctx, "box_A"); !errors.As(err, &uncertain) || h.AgyProven(a) {
-		t.Fatalf("regular guard repaired a missing epoch or kept its proof: %v", err)
-	}
-	tools := t.TempDir()
-	t.Setenv("PATH", tools+":"+os.Getenv("PATH"))
-	for tool, body := range map[string]string{
-		"podman": `case "$1 $2" in
- 'container exists'|'pod exists') exit 1;;
- 'ps -aq') ;;
- *) exit 125;;
-esac`,
-		"systemctl": `printf 'Job=\nSubState=dead\nControlGroup=\nActiveState=inactive\n'`,
-	} {
-		if err := os.WriteFile(filepath.Join(tools, tool), []byte("#!/bin/bash\nset -eu\necho \"$*\" >> \"$RESTART_LOG\"\n"+body), 0700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.Truncate(f.log, 0); err != nil {
-		t.Fatal(err)
-	}
-	if result, err := cleanup(); err != nil || result != lifecycle.LeftoverContainersRemoved {
-		t.Fatalf("after recovery: %v, %v", result, err)
-	}
-	if got, err := f.st.Box(ctx, "box_A"); err != nil || got != before {
-		t.Fatalf("changed current box: %v -> %v", before, got)
-	}
-	f.exec(t, `UPDATE boxes SET want='discard'`)
-	if _, err := cleanup(); !errors.As(err, &uncertain) {
-		t.Fatalf("discard bypassed the missing epoch: %v", err)
-	}
-	if rows, err := f.st.BoxLeftovers(ctx, "box_A"); err != nil || len(rows) != 1 {
-		t.Fatalf("lost work record: %v, %v", rows, err)
-	}
-	if _, err := os.Lstat(base + ".epoch"); !os.IsNotExist(err) {
-		t.Fatalf("invented epoch: %v", err)
-	}
-	if raw, err := os.ReadFile(f.log); err != nil || !strings.Contains(string(raw), "container exists box_A") || strings.Contains(string(raw), "stop") || strings.Contains(string(raw), "rm ") {
-		t.Fatalf("unexpected commands: %s, %v", raw, err)
 	}
 }

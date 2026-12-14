@@ -183,7 +183,7 @@ func (a *AccountActions) switchTo(ctx context.Context, out contract.AccountsActi
 	}
 	_, governed := snapshot.Providers[provider]
 	before, attempt, err := a.beginSwitch(ctx, target, !governed && provider != contract.ProviderAgy && provider != contract.ProviderVibe, nil)
-	if errors.Is(err, store.ErrLegacyWork) || errors.Is(err, store.ErrAgyCutoverImpossible) {
+	if errors.Is(err, store.ErrLegacyWork) {
 		return out, &contract.Error{Code: contract.ErrConflict, Message: err.Error() + "; nothing was changed"}
 	}
 	if errors.Is(err, store.ErrRuntimeLive) || errors.Is(err, store.ErrSwitchUnderWay) {
@@ -335,16 +335,6 @@ func (a *AccountActions) packagesRefusal(ctx context.Context, out contract.Accou
 	return &contract.Error{Code: contract.ErrConflict, Message: fmt.Sprintf("these sessions use Pi packages whose extensions cannot run on a provider: %s; use dyna package list to find them, then disable or remove them; nothing was changed", strings.Join(held, ", "))}
 }
 
-// AgyLegacyVerifier inspects, read-only, the hosts of a registration snapshot for any legacy agy program with access to a
-// sign-in: before the cutover begins when cutover is empty, else for that held cutover. It returns one entry per open
-// registration in snapshot order. Each host has hostLimit including the driver gate; an error invalidates the batch.
-type AgyLegacyVerifier interface {
-	Verify(ctx context.Context, cutover string, snapshot store.HostRegistrationSnapshot, hostLimit time.Duration) ([]store.AgyHostEvidence, error)
-}
-
-// SetAgyVerifier supplies read-only host inspection, independently of activation.
-func (a *AccountActions) SetAgyVerifier(v AgyLegacyVerifier) { a.agyVerifier = v }
-
 func (catalog accountCatalog) legacyRoutes(provider contract.AccountProvider) store.LegacyRoutes {
 	routes := store.LegacyRoutes{Models: make(map[string]bool, len(catalog.serving))}
 	for id, providers := range catalog.serving {
@@ -411,14 +401,11 @@ func (a *AccountActions) beginSwitch(ctx context.Context, target contract.Accoun
 	if engine := a.service.runtime.ctx; expected != nil && engine != nil && engine.Err() != nil {
 		return store.ProviderActivation{}, private.Activation{}, engine.Err()
 	}
-	if target.Provider == contract.ProviderAgy {
-		return a.service.store.BeginIsolatedAgySwitch(ctx, target.ID, a.service.now())
-	}
 	return a.service.store.BeginProviderSwitch(ctx, routes, target.Provider, target.ID, a.service.now())
 }
 
 // runSwitch carries a begun switch through steps 2 to 6. It returns the provider's row as the switch left it. Engine shutdown
-// never waits for it: once the store closes it stops where it is, and the next start holds the provider for the owner.
+// never waits for it: once the store closes it stops where it is, and the next start recovers the switch.
 func (a *AccountActions) runSwitch(ctx context.Context, before store.ProviderActivation, attempt private.Activation, sessions []contract.SessionID, mode switchMode) (store.ProviderActivation, *contract.Error) {
 	provider := attempt.Provider
 	live := before.Live
@@ -427,18 +414,15 @@ func (a *AccountActions) runSwitch(ctx context.Context, before store.ProviderAct
 		row.State, row.Attempt, row.Live, row.Detail = state, attempt, live, detail
 		return row
 	}
-	// A hold also ends whatever still runs on the old account: a held provider serves nothing.
-	// For switchRecover, if no unknown new live container remains, revert to active
-	// so self-healing can retry after backoff instead of pausing the provider.
+	// Keep the route closed and the last known live identity recorded. Even
+	// after a clean stop, peers need to see recovery until a replacement serves.
 	hold := func(detail string) (store.ProviderActivation, *contract.Error) {
-		if mode == switchRecover && (live.Account == "" || live == before.Activation) {
-			if err := a.service.store.RevertLostRuntimeSwitch(ctx, attempt, a.service.now()); err == nil {
-				a.flights.end(provider)
-				if live.Account != "" {
-					a.runtimes.Revoke(live)
-				}
-				return before, &contract.Error{Code: contract.ErrUnavailable, Message: detail}
+		if mode == switchRecover {
+			a.flights.end(provider)
+			if live.Account != "" {
+				a.runtimes.Revoke(live)
 			}
+			return left(contract.ProviderSwitching, detail), &contract.Error{Code: contract.ErrUnavailable, Message: detail}
 		}
 		if err := a.service.store.HoldProviderSwitch(ctx, attempt, detail, a.service.now()); err != nil {
 			log.Printf("provider %s: hold the switch to %s: %v", provider, attempt.Account, err)
@@ -453,7 +437,7 @@ func (a *AccountActions) runSwitch(ctx context.Context, before store.ProviderAct
 		return left(contract.ProviderHeld, detail), &contract.Error{Code: contract.ErrUnavailable, Message: fmt.Sprintf("%s; the provider is held and serves nothing: run the switch again to finish it", detail)}
 	}
 	stopped := func(state contract.ProviderSwitchState) (store.ProviderActivation, *contract.Error) {
-		row := left(state, "the engine stopped during the switch; it holds the provider when it starts again")
+		row := left(state, "the engine stopped during the switch")
 		return row, &contract.Error{Code: contract.ErrUnavailable, Message: row.Detail}
 	}
 	every := a.switchPoll
@@ -469,7 +453,7 @@ func (a *AccountActions) runSwitch(ctx context.Context, before store.ProviderAct
 		deadline := time.Now().Add(wait)
 		// First PiG activation already proved quiescence at Begin. A new,
 		// unrelated agent is not part of its drain.
-		for before.Provider != "" || provider == contract.ProviderAgy {
+		for before.Provider != "" {
 			running, err := a.service.store.ProviderWork(ctx, sessions)
 			if err != nil {
 				return hold(fmt.Sprintf("counting the work running on the old account failed: %v", err))
@@ -496,6 +480,12 @@ func (a *AccountActions) runSwitch(ctx context.Context, before store.ProviderAct
 		a.flights.end(provider)
 		if live.Account != "" {
 			a.runtimes.Revoke(live)
+		}
+		// An interrupted same-account replacement can also be an idle
+		// refresh. Its published runtime still requires the launch receipt.
+		// An unpublished attempt might not yet have written one.
+		if before.Recovering() && live == before.Activation {
+			stop = a.runtimes.StopPublished
 		}
 		// An ended request returns as soon as its proxied call sees the cancel.
 		for deadline := time.Now().Add(10 * time.Second); a.flights.count(provider) > 0; {
@@ -532,6 +522,7 @@ func (a *AccountActions) runSwitch(ctx context.Context, before store.ProviderAct
 	if err := a.service.store.PublishProviderActivation(ctx, attempt, a.service.now()); err != nil {
 		return hold(fmt.Sprintf("publishing the new account failed: %v", err))
 	}
+	a.cancelSupersededRecovery(attempt)
 	return store.ProviderActivation{Activation: attempt, State: contract.ProviderActive, Live: attempt}, nil
 }
 

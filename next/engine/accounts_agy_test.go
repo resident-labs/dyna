@@ -56,7 +56,14 @@ func newAgyRig(t *testing.T) *agyRig {
 		t.Fatal(err)
 	}
 	t.Setenv("FAKE_LINK", "https://accounts.google.com/o/oauth2/auth?response_type=code&state=S&redirect_uri="+url.QueryEscape("https://antigravity.google/oauth-callback"))
-	proxy, err := model.NewProxy(t.TempDir(), t.TempDir(), "k")
+	// t.TempDir includes the full test name, which can put proxy.sock
+	// beyond the Unix socket path limit under a runner's temp directory.
+	runtimeDir, err := os.MkdirTemp("", "agy-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(runtimeDir) })
+	proxy, err := model.NewProxy(runtimeDir, t.TempDir(), "k")
 	if err != nil {
 		t.Fatal(err)
 	}

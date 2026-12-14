@@ -6,13 +6,50 @@ import (
 	"strconv"
 )
 
-const schemaVersion = 159
+const schemaVersion = 160
 
 const agentsTable = `CREATE TABLE agents (id TEXT PRIMARY KEY, session TEXT NOT NULL REFERENCES sessions(id), turn TEXT NOT NULL, name TEXT NOT NULL, state TEXT NOT NULL, transcript TEXT NOT NULL DEFAULT '', start_offset INTEGER NOT NULL DEFAULT 0, started_at INTEGER NOT NULL, ended_at INTEGER NOT NULL DEFAULT 0, model TEXT NOT NULL DEFAULT '', input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, cache_read_tokens INTEGER NOT NULL DEFAULT 0, cache_write_tokens INTEGER NOT NULL DEFAULT 0)`
 
 // Every schema change adds an entry here and updates schema.sql. A store below floorVersion stops at floorCommit, so
 // steps below the floor go when the floor moves. Later steps are ordinary.
 var steps = map[int][]string{
+	// The activation that spent this input's one automatic recovery wake.
+	159: {
+		`ALTER TABLE deliveries ADD COLUMN runtime_retry INTEGER NOT NULL DEFAULT 0`,
+		// The old purge guard could leave a confirmed hold in a close retry,
+		// or only in its event after a later failure or offline abandonment.
+		// Preserve exactly those allocations still awaiting removal. A box
+		// that has since resumed no longer belongs to that close.
+		`CREATE TEMP TABLE held_removals AS
+ WITH reasons(reason) AS (VALUES
+ ('workspace held: historical Antigravity state requires owner attention before removal'),
+ ('legacy agy mounts held: owner must preserve the workspace and retire the stopped container before retrying')),
+ changes AS NOT MATERIALIZED (SELECT seq,room,from_kind,at,CAST(body AS TEXT) AS body FROM events WHERE type='box.changed'),
+ holds(host,box,room,session,at) AS (
+ SELECT b.host,b.id,s.room,b.session,b.updated_at FROM boxes b JOIN sessions s ON s.id=b.session
+ WHERE b.state='closing' AND b.reason IN reasons
+ UNION ALL
+ SELECT body->>'host',body->>'box',room,body->>'session',at FROM changes e
+ WHERE from_kind='engine' AND body->>'reason' IN reasons AND body->>'from'='closing' AND body->>'to'='closing'
+ AND NOT EXISTS (SELECT 1 FROM changes n WHERE n.room=e.room AND n.seq>e.seq
+ AND n.body->>'box'=e.body->>'box' AND n.body->>'to' NOT IN ('closing','deleted'))),
+ targets(host,box,room,slice) AS (
+ SELECT b.host,b.id,s.room,b.slice FROM boxes b JOIN sessions s ON s.id=b.session WHERE b.state='closing'
+ UNION ALL SELECT host,box,room,slice FROM room_leftovers WHERE box!='')
+ SELECT t.host,t.box,t.room,h.session,t.slice,max(h.at) AS at FROM targets t JOIN holds h USING(host,box,room)
+ LEFT JOIN boxes b ON b.id=t.box
+ WHERE b.id IS NULL OR (b.session=h.session AND b.state IN ('closing','deleted') AND b.want IN ('close','discard'))
+ GROUP BY t.host,t.box`,
+		// A missing registration must fail the upgrade, not lose the hold.
+		`INSERT INTO retained_boxes(host,registration,box,room,session,slice,replacement,retired_at)
+ SELECT t.host,(SELECT r.id FROM host_registrations r JOIN hosts h ON h.name=r.host AND h.ssh=r.ssh WHERE r.host=t.host AND r.closed_at=0),
+ t.box,t.room,t.session,t.slice,'',t.at FROM held_removals t WHERE true ON CONFLICT(host,box) DO NOTHING`,
+		`DELETE FROM room_leftovers WHERE (host,box,room) IN (SELECT host,box,room FROM held_removals)`,
+		// Detach the retired allocation so the normal close pass sees the
+		// deleted box and finishes the session without contacting its host.
+		`UPDATE boxes SET host=NULL,state='deleted',due_at=0 WHERE (host,id) IN (SELECT host,box FROM held_removals)`,
+		`DROP TABLE held_removals`,
+	},
 	// Before its first tick a standing mandate has no goal. Preserve finite membership while relaxing that column.
 	158: {
 		`CREATE TEMP TABLE saved_members AS SELECT * FROM task_sessions`,

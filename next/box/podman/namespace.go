@@ -313,14 +313,10 @@ test "$status" != 252 || status=1
 exit "$status"`
 
 func (h *Host) namespace(ctx context.Context, id contract.BoxID, mode string, command ...string) ([]byte, error) {
-	a, release, err := h.admit(ctx, id, true)
-	if err != nil {
+	if _, err := h.admit(ctx, id); err != nil {
 		return nil, err
 	}
-	defer release()
-	purge := mode == "purge"
-	removing := purge || mode == "remove" || mode == "recreate"
-	if purge || mode == "remove" {
+	if mode == "purge" || mode == "remove" {
 		mode = "delete"
 	} else if mode == "recreate" {
 		mode = "launch"
@@ -329,7 +325,7 @@ func (h *Host) namespace(ctx context.Context, id contract.BoxID, mode string, co
 	if mode == "launch-read" {
 		mode = "read"
 	} // a launch already needs the mux and its forwards
-	if direct || a.Cutover != "" {
+	if direct {
 		// Restoring the mux's forwards can unlink a box socket. Read/delete must
 		// reach the host epoch check without that implicit mutation as well.
 		select {
@@ -339,60 +335,8 @@ func (h *Host) namespace(ctx context.Context, id contract.BoxID, mode string, co
 			return nil, ctx.Err()
 		}
 	}
-	script := namespaceScript
-	if removing && mode == "launch" {
-		// Even before cutover an ordinary wake must not remove a legacy
-		// container's writable layer. Check under the same lock as removal.
-		script = namespaceAcquire + agyMountChecks + checkExistingMounts + namespaceBody
-	}
-	var ssh []string
-	if a.Cutover != "" {
-		var original string
-		if !h.AgyProven(a) {
-			if !a.Engine && !a.Isolated {
-				return nil, errUnproven
-			}
-			if err := h.lock(ctx); err != nil {
-				return nil, err
-			}
-			defer h.unlock()
-			if !h.restored {
-				return nil, errUnproven
-			}
-			// Identification can finish between an epoch read and the operation.
-			// Reprove only the same pinned master here, never follow a replacement
-			// socket or reconnect and replay forwards for cleanup.
-			if !a.Engine {
-				prior := a
-				prior.Engine = true
-				pin := h.agyProof.Load()
-				if pin == nil || !h.sameMaster(pin.socket) || !pin.admission.Equal(prior) && !pin.admission.Equal(a) {
-					return nil, errUnproven
-				}
-				original = pin.socket
-			}
-			if err := h.proveAgy(ctx, a); err != nil {
-				return nil, err
-			}
-		}
-		ssh = h.provenSSH()
-		if original != "" && ssh[2] != original {
-			return nil, errUnproven
-		}
-		script = guardedNamespaceScript
-		if a.Isolated {
-			if purge {
-				script = "report_history=1\n" + guardedNamespaceScript
-			} else {
-				script = isolatedNamespaceScript
-			}
-		}
-	}
-	args := []string{"bash", "-c", script, "dyna-box-namespace", h.dataDir, string(id), mode}
+	args := []string{"bash", "-c", namespaceScript, "dyna-box-namespace", h.dataDir, string(id), mode}
 	run := func(args []string) ([]byte, error) {
-		if ssh != nil {
-			return h.executeOver(ctx, ssh, nil, args...)
-		}
 		if direct {
 			return h.executeOver(ctx, h.direct(), nil, args...)
 		}
@@ -400,7 +344,7 @@ func (h *Host) namespace(ctx context.Context, id contract.BoxID, mode string, co
 	}
 	out, err := run(append(args, command...))
 	var timedOut remoteExit
-	if ssh == nil && errors.As(err, &timedOut) && timedOut == 252 {
+	if errors.As(err, &timedOut) && timedOut == 252 {
 		recovery := []string{"bash", "-c", namespaceScript, "dyna-box-namespace", h.dataDir, string(id), "recover"}
 		if recovered, recoveryErr := run(recovery); recoveryErr == nil {
 			log.Printf("%s", strings.TrimSpace(string(recovered)))
@@ -410,21 +354,6 @@ func (h *Host) namespace(ctx context.Context, id contract.BoxID, mode string, co
 	var exit remoteExit
 	if errors.As(err, &exit) {
 		switch exit {
-		case 32, 33, 35:
-			// Only a positive directory observation can hold this workspace
-			// without invalidating the route. An exit status alone is ambiguous.
-			if a.Isolated && purge && exit == 35 && string(out) == "DYNA-HISTORY\n" {
-				return nil, box.ErrLegacyWorkspace
-			}
-			if ssh != nil {
-				h.clearProof()
-			}
-			if removing && exit == 32 {
-				return nil, errors.New("legacy agy mounts held: owner must preserve the workspace and retire the stopped container before retrying")
-			}
-			if ssh != nil {
-				return nil, errUnproven
-			}
 		case 250:
 			return out, NamespaceSuperseded{Box: id}
 		case 251, 252:
@@ -539,35 +468,21 @@ func (h *Host) RetainBox(ctx context.Context, destination string, id contract.Bo
 		return err
 	}
 	defer h.unlock()
-	a, release, err := h.admit(ctx, id, true)
-	if err != nil {
+	if _, err := h.admit(ctx, id); err != nil {
 		return err
 	}
-	defer release()
 	ssh, err := h.registeredMaster(destination)
 	if err != nil {
 		return err
 	}
-	script := namespaceScript
-	if a.Cutover != "" {
-		if err := h.proveAgy(ctx, a); err != nil {
-			return err
-		}
-		script = guardedNamespaceScript
-		if a.Isolated {
-			script = isolatedNamespaceScript
-		}
-		ssh = h.provenSSH()
-	} else {
-		socket, err := h.pinMaster(ssh)
-		if err != nil {
-			return err
-		}
-		defer os.Remove(socket)
+	socket, err := h.pinMaster(ssh)
+	if err != nil {
+		return err
 	}
+	defer os.Remove(socket)
 	ctx = context.WithValue(ctx, remoteCancelKey{}, false)
 	run := func(args ...string) ([]byte, error) {
-		prefix := []string{"bash", "-c", script, "dyna-box-namespace", h.dataDir, string(id)}
+		prefix := []string{"bash", "-c", namespaceScript, "dyna-box-namespace", h.dataDir, string(id)}
 		if !h.sameMaster(ssh[2]) {
 			return nil, errUnproven
 		}
@@ -608,9 +523,7 @@ func (h *Host) RemoveBox(ctx context.Context, id contract.BoxID, epoch uint64, v
 			return err
 		}
 	}
-	// Check inside the locked delete body, after the epoch check. A delayed
-	// close must not even inspect a newer generation under the same name.
-	script := "set -eu\nroot=" + quote(h.dataDir) + "\nid=$1\n" + agyMountChecks + checkExistingMounts + removeContainersCommand(id)
+	script := "set -eu\n" + removeContainersCommand(id)
 	mode := "remove"
 	if volumes {
 		mode = "purge"

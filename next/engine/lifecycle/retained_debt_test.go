@@ -19,9 +19,9 @@ func (*retainedDebtHosts) RemoveRoom(context.Context, contract.HostName, contrac
 	return nil
 }
 func (*retainedDebtHosts) ForgetBox(contract.BoxID) error { return nil }
-func (h *retainedDebtHosts) RemoveLeftoverBox(ctx context.Context, _ contract.HostName, id contract.BoxID, _ string) (LeftoverCleanup, error) {
+func (h *retainedDebtHosts) RemoveLeftoverBox(ctx context.Context, host contract.HostName, id contract.BoxID, _ string) (LeftoverCleanup, error) {
 	h.calls.Add(1)
-	allowed, err := h.st.CanRemoveBoxVolumes(ctx, id)
+	allowed, err := h.st.CanRemoveBoxVolumes(ctx, id, host)
 	if err != nil {
 		return LeftoverDeferred, err
 	}

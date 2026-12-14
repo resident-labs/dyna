@@ -116,6 +116,14 @@ export function stream(
         // as recovery too, so the next outage does not inherit this one's backoff.
         delay = 500;
         const hello: StreamHello = { build: value.build };
+        if ("restart" in value && value.restart && typeof value.restart === "object") {
+          const restart = value.restart;
+          const downMillis = "downMillis" in restart ? restart.downMillis : undefined;
+          if ("at" in restart && typeof restart.at === "string" && Number.isFinite(Date.parse(restart.at)) &&
+              (downMillis === undefined || typeof downMillis === "number" && Number.isSafeInteger(downMillis) && downMillis >= 0)) {
+            hello.restart = { at: restart.at, downMillis };
+          }
+        }
         if ("roomUnion" in value && typeof value.roomUnion === "boolean") hello.roomUnion = value.roomUnion;
         if ("heartbeatMs" in value && typeof value.heartbeatMs === "number" && Number.isFinite(value.heartbeatMs) && value.heartbeatMs > 0 && value.heartbeatMs <= 60_000) {
           hello.heartbeatMs = value.heartbeatMs;
