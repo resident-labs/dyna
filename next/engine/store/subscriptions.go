@@ -26,6 +26,7 @@ const subscriptionCursor = "subscription_seq"
 
 // ErrSubscriptionTarget refuses a subscription for a session that has closed.
 var ErrSubscriptionTarget = errors.New("subscription session is closed")
+var ErrTaskSubscription = errors.New("a dedicated task session cannot own or receive a subscription; ask root to monitor the event")
 
 // Subscription is a stored subscription with its schedule and its last result.
 type Subscription struct {
@@ -158,9 +159,12 @@ func (s *Store) AddSubscription(ctx context.Context, sub contract.Subscription, 
 			if session == "" {
 				continue
 			}
-			var open bool
-			if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=? AND closed_at IS NULL)", session).Scan(&open); err != nil {
+			var open, task bool
+			if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=?1 AND closed_at IS NULL), EXISTS(SELECT 1 FROM task_sessions WHERE session=?1)", session).Scan(&open, &task); err != nil {
 				return err
+			}
+			if task {
+				return ErrTaskSubscription
 			}
 			if !open {
 				return ErrSubscriptionTarget

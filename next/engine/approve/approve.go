@@ -367,13 +367,18 @@ func (s *Service) start(op contract.Operation, entry Entry, resumed bool) {
 }
 func (s *Service) run(op contract.Operation, entry Entry, resumed bool) error {
 	if !resumed {
-		changed, err := s.Store.ChangeOperation(s.Context, op.ID, contract.OpApproved, contract.OpRunning, nil, contract.Event{}, nil)
+		changed, err := s.Store.ChangeOperation(s.Context, op, contract.OpRunning, nil, contract.Event{}, nil)
+		if errors.Is(err, store.ErrTaskEnded) {
+			// No claim: settle directly from approved, including on recovery.
+			return s.finish(s.Context, op, contract.OpResult{Error: err.Error(), Cause: contract.CauseStale})
+		}
 		if err != nil {
 			return err
 		}
 		if !changed {
 			return fmt.Errorf("operation %s is not approved", op.ID)
 		}
+		op.State = contract.OpRunning
 	}
 
 	result := contract.OpResult{}
@@ -383,6 +388,9 @@ func (s *Service) run(op contract.Operation, entry Entry, resumed bool) error {
 	} else if err := entry.Check(s.Context, op.Args, op.By); err != nil {
 		result.Error = "stale: " + err.Error()
 		result.Cause = contract.CauseStale
+	} else if err := s.Store.CheckTaskAdmission(s.Context, op.By.Session); err != nil {
+		// Check can wait on a remote service. Don't execute on stale authority.
+		result = contract.OpResult{Error: err.Error(), Cause: contract.CauseStale}
 	} else {
 		result = entry.Execute(s.Context, op.ID, op.Args, op.By)
 	}
@@ -418,7 +426,7 @@ func (s *Service) finish(ctx context.Context, op contract.Operation, result cont
 	if len(live) == 0 {
 		notify = delivery(op.By.Session)
 	}
-	changed, err := s.Store.ChangeOperation(ctx, op.ID, contract.OpRunning, state, &result, event, notify)
+	changed, err := s.Store.ChangeOperation(ctx, op, state, &result, event, notify)
 	if err != nil {
 		return err
 	}

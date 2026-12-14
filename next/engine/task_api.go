@@ -1,0 +1,121 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"log"
+	"strings"
+	"time"
+
+	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/engine/store"
+)
+
+func (s *Service) taskRoom(ctx context.Context, caller contract.Principal, room contract.RoomID) (contract.RoomID, *contract.Error) {
+	room, e := s.goalRoom(ctx, caller, room)
+	if e != nil {
+		return "", e
+	}
+	if caller.Kind != contract.PrincipalOwner {
+		tree, err := s.store.RoomTree(ctx, room)
+		if err != nil {
+			return "", failure(err)
+		}
+		if caller.Session != tree.Root() {
+			return "", forbidden()
+		}
+	}
+	return room, nil
+}
+
+func (s *Service) TaskStart(ctx context.Context, caller contract.Principal, req contract.TaskStartRequest) (contract.TaskStartResponse, *contract.Error) {
+	var out contract.TaskStartResponse
+	room, e := s.taskRoom(ctx, caller, req.Room)
+	if e != nil {
+		return out, e
+	}
+	req.Room = room
+	if strings.TrimSpace(req.ClientID) == "" || strings.TrimSpace(req.Goal) == "" || strings.TrimSpace(req.DoneWhen) == "" {
+		return out, invalid("a task needs a stable clientId, goal and doneWhen")
+	}
+	if existing, err := s.store.TaskByClientID(ctx, room, req.ClientID); err == nil {
+		return contract.TaskStartResponse{Task: existing}, nil
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return out, failure(err)
+	}
+	duration := 24 * time.Hour
+	if req.Duration != "" {
+		var err error
+		duration, err = req.Duration.Parse()
+		if err != nil || duration < time.Millisecond || duration > 24*time.Hour {
+			return out, invalid("task duration must be from 1ms to 24h, for example 30m")
+		}
+	}
+	if _, e := s.startChild(ctx, caller, req.SessionStart(), duration); e != nil {
+		return out, e
+	}
+	task, err := s.store.TaskByClientID(ctx, room, req.ClientID)
+	if err != nil {
+		return out, failure(err)
+	}
+	return contract.TaskStartResponse{Task: task}, nil
+}
+
+func (s *Service) TaskList(ctx context.Context, caller contract.Principal, req contract.TaskListRequest) (contract.TaskListResponse, *contract.Error) {
+	room, e := s.taskRoom(ctx, caller, req.Room)
+	if e != nil {
+		return contract.TaskListResponse{}, e
+	}
+	tasks, err := s.store.ListTasks(ctx, room, req.All)
+	if err != nil {
+		return contract.TaskListResponse{}, failure(err)
+	}
+	if tasks == nil {
+		tasks = []contract.Task{}
+	}
+	return contract.TaskListResponse{Tasks: tasks}, nil
+}
+
+func (s *Service) TaskCancel(ctx context.Context, caller contract.Principal, req contract.TaskCancelRequest) (contract.TaskCancelResponse, *contract.Error) {
+	var out contract.TaskCancelResponse
+	room, e := s.taskRoom(ctx, caller, req.Room)
+	if e != nil {
+		return out, e
+	}
+	if req.Lead == "" {
+		return out, invalid("lead is required; task list shows the session ID")
+	}
+	if err := s.store.CancelTask(ctx, room, caller, req.Lead); err != nil {
+		return out, failure(err)
+	}
+	return out, nil
+}
+
+// RunTaskDeadlines reconstructs the earliest absolute deadline on startup.
+// A start committed during a query leaves a poke, so the timer cannot miss
+// an earlier assignment. Admission never relies on this timer firing on time.
+func (s *Service) RunTaskDeadlines(ctx context.Context) {
+	for ctx.Err() == nil {
+		next, err := s.store.NextTaskDeadline(ctx)
+		if err == nil && !next.IsZero() && !next.After(time.Now()) {
+			err = s.store.ExpireTasks(ctx, time.Now())
+			if err == nil {
+				continue
+			}
+		}
+		if err != nil && ctx.Err() == nil {
+			log.Printf("task deadlines: %v", err)
+			next = time.Now().Add(time.Minute)
+		}
+		var alarm <-chan time.Time
+		if !next.IsZero() {
+			alarm = time.After(time.Until(next))
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-alarm:
+		case <-s.taskPoke:
+		}
+	}
+}

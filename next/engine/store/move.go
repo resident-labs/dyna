@@ -22,6 +22,9 @@ func (s *Store) MoveSession(ctx context.Context, target, parent contract.Session
 		if !tree.CanManage(caller, target) || !(tree.CanManage(caller, parent) || caller.Kind == contract.PrincipalSession && caller.Session == parent) {
 			return ErrTreeForbidden
 		}
+		if err := checkTaskMove(ctx, tx, target, parent); err != nil {
+			return err
+		}
 		if err := tree.CheckMove(target, parent); err != nil {
 			return &TreeError{Message: err.Error()}
 		}
