@@ -66,12 +66,31 @@ func (s *Store) BeginProviderRefresh(ctx context.Context, target private.Account
 			if err := rows.Scan(&raw); err != nil {
 				return err
 			}
-			var binding ConversationBinding
+			// The wire fields distinguish a deliberately empty local activation
+			// from a missing, null or incomplete binding.
+			var binding struct {
+				ConversationBinding
+				Activation struct {
+					Provider   *contract.AccountProvider
+					Account    *contract.AccountID
+					Generation *int64
+				}
+			}
 			if json.Unmarshal(raw, &binding) != nil {
 				return ErrRefreshBusy
 			}
 			a := binding.Activation
-			if a.Provider == "" || a.Account == "" || a.Generation <= 0 || a.Provider == row.Provider {
+			if a.Provider == nil || a.Account == nil || a.Generation == nil {
+				return ErrRefreshBusy
+			}
+			// Legacy PiG can use any proxy provider, but never Vibe's isolated
+			// runtime. Only trust the harness and model committed at dispatch.
+			if row.Provider == contract.ProviderVibe && binding.Harness == contract.HarnessPig && binding.Model.ID != "" &&
+				(binding.Model.Provider == contract.ModelProviderAnthropic || binding.Model.Provider == contract.ModelProviderOpenAI) &&
+				*a.Provider == "" && *a.Account == "" && *a.Generation == 0 {
+				continue
+			}
+			if *a.Provider == "" || *a.Account == "" || *a.Generation <= 0 || *a.Provider == row.Provider {
 				return ErrRefreshBusy
 			}
 		}
