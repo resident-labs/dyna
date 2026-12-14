@@ -209,3 +209,32 @@ return await agent('read')`).Run
 		t.Fatalf("PiG workflow agent: %+v %v", bound, problem)
 	}
 }
+
+func TestRootOnlyPiPackagesBlockProfileEditsAndReplacements(t *testing.T) {
+	r := newGateRig(t, strings.Replace(gateProfiles, `"glm": {`, `"glm": {"accountProvider":"zai",`, 1))
+	s := r.actions.service
+	for _, account := range []contract.AccountID{"a", "z"} {
+		if _, p := r.activate(account); p != nil {
+			t.Fatal(p)
+		}
+	}
+	// s3 is a root on glm. Changing the model or replacing glm must enforce the same hold as assigning opus directly.
+	pkg := lintPackage
+	pkg.RootOnly = true
+	if err := s.addons.Put("r", pkg); err != nil {
+		t.Fatal(err)
+	}
+	check := func(action string, p *contract.Error) {
+		t.Helper()
+		if p == nil || p.Code != contract.ErrConflict || !strings.Contains(p.Message, string(contract.ProviderHoldPiPackages)) {
+			t.Errorf("%s: expected a Pi package hold, got %v", action, p)
+		}
+	}
+	_, p := s.SessionSetProfile(r.ctx, owner, contract.SessionSetProfileRequest{Session: "s3", Profile: "opus"})
+	check("assign", p)
+	edit := contract.Profile{Name: "glm", Model: "claude-opus", Provider: contract.ModelProviderAnthropic, AllowedModels: []string{"claude-opus"}, Thinking: contract.ThinkingHigh}
+	_, p = s.ProfileSet(r.ctx, owner, contract.ProfileSetRequest{Profile: edit})
+	check("edit", p)
+	_, p = s.ProfileRemove(r.ctx, owner, contract.ProfileRemoveRequest{Name: "glm", Replacement: "opus"})
+	check("replace", p)
+}
