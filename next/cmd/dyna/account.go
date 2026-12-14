@@ -154,7 +154,7 @@ func accountCommand(get func() client) *cobra.Command {
 	activate.Flags().BoolVar(&whenIdle, "when-idle", false, "with --confirm on first PiG activation only: defer new affected turns for up to five minutes; disconnect before activation to cancel")
 	root.AddCommand(activate)
 	var refreshConfirm bool
-	refresh := &cobra.Command{Use: "refresh ACCOUNT_ID [GENERATION --confirm]", Short: "Replace an idle PiG runtime on the same account (owner socket only)", Long: "Preview the active generation by account ID. Confirm that exact generation to reload the runtime and start fresh conversations. Refuses outstanding work; never waits for or interrupts it. A failed replacement holds the provider for manual recovery.", Args: cobra.RangeArgs(1, 2), RunE: func(cmd *cobra.Command, args []string) error {
+	refresh := &cobra.Command{Use: "refresh ACCOUNT_ID [GENERATION --confirm]", Short: "Replace an idle PiG or Vibe runtime on the same account (owner socket only)", Long: "Preview the active generation by account ID. Confirm that exact generation to reload the runtime and start fresh conversations. Refuses outstanding work; never waits for or interrupts it. A failed replacement holds the provider for manual recovery.", Args: cobra.RangeArgs(1, 2), RunE: func(cmd *cobra.Command, args []string) error {
 		req := contract.AccountsRefreshRequest{Account: contract.AccountID(args[0]), Confirm: refreshConfirm}
 		if refreshConfirm != (len(args) == 2) {
 			return fmt.Errorf("give GENERATION and --confirm together")
@@ -171,9 +171,9 @@ func accountCommand(get func() client) *cobra.Command {
 			return err
 		}
 		if !refreshConfirm {
-			fmt.Fprintf(cmd.OutOrStdout(), "To replace this idle PiG runtime on the same account and start fresh conversations: dyna account refresh %s %d --confirm\n", out.Account, out.Generation)
+			fmt.Fprintf(cmd.OutOrStdout(), "To replace this idle runtime on the same account and start fresh conversations: dyna account refresh %s %d --confirm\n", out.Account, out.Generation)
 		} else {
-			fmt.Fprintf(cmd.OutOrStdout(), "%s: refreshed PiG runtime, generation %d\n", out.Account, out.Generation)
+			fmt.Fprintf(cmd.OutOrStdout(), "%s: refreshed runtime, generation %d\n", out.Account, out.Generation)
 		}
 		return nil
 	}}

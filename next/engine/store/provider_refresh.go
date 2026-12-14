@@ -29,8 +29,15 @@ func (s *Store) BeginProviderRefresh(ctx context.Context, target private.Account
 		return before, attempt, context.Canceled
 	}
 	err = s.Write(ctx, func(tx *sql.Tx) error {
-		row, err := scanActivation(tx.QueryRowContext(ctx, `SELECT `+activationColumns+` FROM provider_activations p WHERE provider=? AND account=?
- AND EXISTS (SELECT 1 FROM accounts a WHERE a.id=p.account AND a.provider=p.provider AND a.proxy_id=?)`, target.Account.Provider, target.Account.ID, target.ProxyID))
+		query := `SELECT ` + activationColumns + ` FROM provider_activations p WHERE provider=? AND account=?`
+		args := []any{target.Account.Provider, target.Account.ID}
+		if target.Account.Provider == contract.ProviderVibe {
+			query += ` AND EXISTS (SELECT 1 FROM vibe_accounts WHERE id=p.account)`
+		} else {
+			query += ` AND EXISTS (SELECT 1 FROM accounts a WHERE a.id=p.account AND a.provider=p.provider AND a.proxy_id=?)`
+			args = append(args, target.ProxyID)
+		}
+		row, err := scanActivation(tx.QueryRowContext(ctx, query, args...))
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrRefreshStale
 		}

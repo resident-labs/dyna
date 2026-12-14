@@ -173,7 +173,7 @@ type AccountsActivateRequest struct {
 	WhenIdle bool      `json:"whenIdle,omitempty"` // Wait up to five minutes before a confirmed first PiG activation.
 }
 
-// AccountsRefreshRequest previews the published PiG generation by account ID.
+// AccountsRefreshRequest previews the published PiG or Vibe generation by account ID.
 // Confirmation names that exact generation and refuses a busy provider.
 type AccountsRefreshRequest struct {
 	Account    AccountID `json:"account"`
