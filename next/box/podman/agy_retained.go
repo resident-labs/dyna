@@ -27,6 +27,10 @@ const agyPrerequisites = `set -euo pipefail
 # The frame appends stderr on failure. Keep command diagnostics off it.
 exec 2>/dev/null
 export LC_ALL=C
+# GNU timeout returns 124 even when its TERM trap runs. Report only the
+# interrupted phase. A KILL or a lost frame can leave no marker at all.
+phase=50
+trap 'printf "\000DYNA-AGY:%s\000" "$phase"; exit 124' TERM
 root=$1
 [[ $root == /* && -d $root ]] || exit 40
 type -P podman >/dev/null || exit 41
@@ -47,6 +51,7 @@ no_process() {
 # Only the opaque launch fingerprint and immutable ID cross to the host.
 # The expected observation stays with the engine. Bracket the inventory
 # with process and isolation samples; an absent/duplicate subject is loss.
+phase=51
 provider=${3:-}
 if [[ -n $provider ]]; then
  before=$(perl -e "$5" -- "$provider" "$4") || exit 37
@@ -54,12 +59,16 @@ if [[ -n $provider ]]; then
 else
  no_process
 fi
+phase=52
 ids=$(containers) || exit 33
+phase=53
 names=$(volumes) || exit 33
 # Bound both argv lists. Larger inventories must refuse, never truncate.
 (( ${#names} <= 524288 )) || exit 35
 pods() { podman pod ps --no-trunc --filter 'name=^dyna-pod-box_' --format '{{.ID}} {{.Name}}' | sort; }
+phase=54
 pod_list=$(pods) || exit 33
+phase=55
 volume_root=$(podman info --format '{{.Store.VolumePath}}') || exit 33
 [[ $volume_root == /* && -d $volume_root && $(realpath -e -- "$volume_root") == "$volume_root" ]] || exit 31
 printf 'root %s\n' "$volume_root"
@@ -70,10 +79,13 @@ if [[ -n $pod_list ]]; then
  done <<< "$pod_list"
 fi
 disk() { find "$volume_root" -mindepth 1 -maxdepth 1 -name 'dyna-box-*' -printf '%f\n' | sort; }
+phase=56
 on_disk=$(disk) || exit 33
 [[ $names == "$on_disk" ]] || exit 35
 # Deletion by stack label can also select volumes outside the name prefix.
+phase=57
 tagged=$(podman volume ls --format '{{.Name}}' --filter label=dyna.stack | sort) || exit 33
+phase=58
 expected=
 declare -A epochs=()
 selected=()
@@ -98,6 +110,7 @@ while IFS= read -r name; do
  rows+=("$id $name ${epochs[$id]}")
 done <<< "$names"
 [[ $expected == "$tagged" ]] || exit 35
+phase=59
 # Keep all namespace locks while inspecting one exact set. The projection
 # stays on this host. A partial command, duplicate or missing row is failure.
 if (( ${#selected[@]} )); then
@@ -134,6 +147,7 @@ if (( ${#selected[@]} )); then
   printf 'volume %s %s\n' "${rows[i]}" "${identity[i]}"
  done
 fi
+phase=60
 all=()
 found=0
 while IFS= read -r id; do
@@ -150,6 +164,7 @@ done <<< "$ids"
 if (( ${#all[@]} )); then
  format='{"ID":{{json .ID}},"Name":{{json .Name}},"Box":{{json (index .Config.Labels "dyna.box")}},"Stack":{{json (index .Config.Labels "dyna.stack")}},"Pod":{{json .Pod}},"Infra":{{json .IsInfra}},"Status":{{json .State.Status}},"PID":{{.State.Pid}},"Restart":{{json .HostConfig.RestartPolicy.Name}},"Mounts":[{{range $i,$m := .Mounts}}{{if $i}},{{end}}{"Type":{{json .Type}},"Source":{{json .Source}},"Destination":{{json .Destination}},"Name":{{json .Name}},"RW":{{.RW}}}{{end}}]}'
  first=$(podman container inspect --format "$format" -- "${all[@]}") || exit 38
+ phase=61
  # A bind alias cannot be classified by its spelling. Do not descend into it.
  podman container inspect --format '{{range .Mounts}}{{if eq .Type "bind"}}{{printf "%s\x00" .Source}}{{end}}{{end}}' -- "${all[@]}" |
   while IFS= read -r -d '' source; do
@@ -160,15 +175,21 @@ if (( ${#all[@]} )); then
     "$root/agy"|"$root/agy/"*) exit 38;;
    esac
   done || exit 38
+ phase=62
  last=$(podman container inspect --format "$format" -- "${all[@]}") || exit 38
  [[ $first == "$last" ]] || exit 36
  printf '%s\n' "$first"
 fi
+phase=63
 end_ids=$(containers) || exit 33
+phase=64
 end_names=$(volumes) || exit 33
+phase=65
 end_disk=$(disk) || exit 33
+phase=66
 end_pods=$(pods) || exit 33
 [[ $pod_list == "$end_pods" && $ids == "$end_ids" && $names == "$end_names" && $names == "$end_disk" ]] || exit 36
+phase=67
 if [[ -n $provider ]]; then
  after=$(perl -e "$5" -- "$provider" "$4") || exit 37
  [[ $before == "$after" ]] || exit 37
@@ -200,6 +221,9 @@ func (i AgyInspection) Release() { _ = os.Remove(i.socket) }
 // any of those generations.
 func (h *Host) InspectAgy(ctx context.Context, destination, cutover string, execOnly bool) (AgyInspection, error) {
 	if err := h.lock(ctx); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return AgyInspection{}, inventoryTimeout("gate")
+		}
 		return AgyInspection{}, err
 	}
 	defer h.unlock()
@@ -247,6 +271,9 @@ func (h *Host) inspectAgy(ctx context.Context, ssh []string, cutover string, pro
 	if err != nil {
 		var exit remoteExit
 		if !errors.As(err, &exit) {
+			if ctx.Err() == context.DeadlineExceeded {
+				return nil, inventoryTimeout("transport")
+			}
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
@@ -278,6 +305,12 @@ func (h *Host) inspectAgy(ctx context.Context, ssh []string, cutover string, pro
 		case 42:
 			return nil, errInventoryExecOnly
 		case 124, 137:
+			// A marker can only refine a timeout, never change its outcome.
+			for code, name := range inventoryPhases {
+				if bytes.HasSuffix(out, []byte(fmt.Sprintf("\x00DYNA-AGY:%d\x00", code))) {
+					return nil, inventoryTimeout(name)
+				}
+			}
 			return nil, context.DeadlineExceeded
 		default:
 			return nil, errors.New("could not prove ownership and isolation of the complete host inventory")
@@ -294,6 +327,18 @@ func (h *Host) inspectAgy(ctx context.Context, ssh []string, cutover string, pro
 		}
 	}
 	return retainedNamespaces(out, h.dataDir, cutover)
+}
+
+var inventoryPhases = map[int]string{
+	50: "prerequisites", 51: "process", 52: "ps", 53: "volume-list",
+	54: "pod-list", 55: "info", 56: "disk", 57: "labels",
+	58: "namespace", 59: "volume-bulk", 60: "container", 61: "mount",
+	62: "container-repeat", 63: "ps-final", 64: "volume-list-final", 65: "disk-final",
+	66: "pod-list-final", 67: "process-final",
+}
+
+func inventoryTimeout(phase string) error {
+	return fmt.Errorf("%w: %w", inventoryFailure{"deadline-" + phase, "host inventory: " + phase}, context.DeadlineExceeded)
 }
 
 type inventoryFailure struct{ stage, detail string }

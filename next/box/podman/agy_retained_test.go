@@ -534,13 +534,38 @@ func TestInspectAgyDeadlines(t *testing.T) {
 	}
 	wait, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
 	defer cancel()
-	if _, err := h.InspectAgy(wait, h.destination, "", false); InventoryStage(err) != "deadline" {
+	if _, err := h.InspectAgy(wait, h.destination, "", false); InventoryStage(err) != "deadline-gate" || !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatal(err)
 	}
 	h.unlock()
 	probe, stop := context.WithTimeout(t.Context(), 2*time.Second)
 	defer stop()
-	if _, err := h.InspectAgy(probe, h.destination, "", false); InventoryStage(err) != "deadline" || probe.Err() != nil {
+	if _, err := h.InspectAgy(probe, h.destination, "", false); InventoryStage(err) != "deadline-ps" || !errors.Is(err, context.DeadlineExceeded) || probe.Err() != nil {
 		t.Fatalf("remote command outlived local timeout: %v, %v", err, probe.Err())
+	}
+}
+
+func TestInspectAgyDeadlineMarkers(t *testing.T) {
+	r := &runner{status: 124}
+	h := newTestHost(t, r)
+	h.restored = true
+	write(t, h.socket, "master", 0600)
+	for _, tc := range []struct {
+		status       int
+		suffix, want string
+	}{
+		{124, "\x00DYNA-AGY:59\x00", "deadline-volume-bulk"},
+		{137, "\x00DYNA-AGY:63\x00", "deadline-ps-final"},
+		{124, "\x00DYNA-AGY:59\x00PRIVATE", "deadline"},
+		{124, "\x00DYNA-AGY:99\x00", "deadline"},
+		{124, "\x00DYNA-AGY:PRIVATE\x00", "deadline"},
+		{33, "\x00DYNA-AGY:59\x00", "snapshot"},
+		{0, "\x00DYNA-AGY:59\x00", "transport"},
+	} {
+		r.body, r.status = "PRIVATE"+tc.suffix, tc.status
+		_, err := h.InspectAgy(t.Context(), h.destination, "", false)
+		if InventoryStage(err) != tc.want || strings.Contains(err.Error(), "PRIVATE") {
+			t.Fatalf("%d: %v, want %s", tc.status, err, tc.want)
+		}
 	}
 }
