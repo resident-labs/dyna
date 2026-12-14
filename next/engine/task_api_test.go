@@ -211,3 +211,58 @@ expired:
 		t.Fatalf("cancelled admission %v", err)
 	}
 }
+
+func TestTaskLeadCompletionAndEscalation(t *testing.T) {
+	for _, want := range []contract.TaskState{contract.TaskDone, contract.TaskBlocked, contract.TaskDropped, contract.TaskCancelled} {
+		t.Run(string(want), func(t *testing.T) {
+			s, room, root, ctx := setupRoot(t)
+			by := contract.Principal{Kind: contract.PrincipalSession, Session: root}
+			made, e := s.TaskStart(ctx, by, taskRequest())
+			if e != nil {
+				t.Fatal(e)
+			}
+			lead := contract.Principal{Kind: contract.PrincipalSession, Session: made.Task.Lead}
+			sqlExec(t, s.store, `UPDATE boxes SET state='ready' WHERE session=?`, lead.Session)
+			event, err := s.engineEvent(room, contract.TurnStarted{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			d, err := s.store.DispatchConversation(ctx, lead.Session, "lead", event, false, false, store.ConversationPlan{})
+			if err != nil || d.Turn != "lead" {
+				t.Fatalf("dispatch %+v: %v", d, err)
+			}
+			outcome := contract.TurnCompleted
+			switch want {
+			case contract.TaskDone, contract.TaskDropped:
+				if _, e := s.GoalDone(ctx, lead, contract.GoalDoneRequest{Summary: "checkpoint", Drop: want == contract.TaskDropped}); e != nil {
+					t.Fatal(e)
+				}
+			case contract.TaskCancelled:
+				if _, e := s.TaskCancel(ctx, by, contract.TaskCancelRequest{Lead: lead.Session}); e != nil {
+					t.Fatal(e)
+				}
+				outcome = contract.TurnStopped
+			}
+			output := contract.TurnOutputRequest{Turn: d.Turn, Outcome: outcome, Final: "status"}
+			ended, err := s.event(room, lead, contract.TurnEnded{Session: lead.Session, Turn: d.Turn, Outcome: outcome, Final: output.Final})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				if err := s.store.EndTurn(ctx, lead.Session, output, ended); err != nil {
+					t.Fatal(err)
+				}
+			}
+			list, e := s.TaskList(ctx, by, contract.TaskListRequest{All: true})
+			if e != nil || len(list.Tasks) != 1 || list.Tasks[0].State != want || list.Tasks[0].Ended == nil {
+				t.Fatalf("list %+v %v", list, e)
+			}
+			if n := rows(t, s.store, "SELECT COUNT(*) FROM deliveries WHERE to_id=? AND wake=1 AND state='pending'", root); n != 1 {
+				t.Fatalf("%d root reports", n)
+			}
+			if n := rows(t, s.store, "SELECT COUNT(*) FROM deliveries WHERE to_id=? AND wake=1 AND state='pending'", lead.Session); n != 0 {
+				t.Fatalf("%d self-wakes", n)
+			}
+		})
+	}
+}

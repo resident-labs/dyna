@@ -144,10 +144,10 @@ func (s *Store) finishTask(ctx context.Context, tx *sql.Tx, lead contract.Sessio
 		} else if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		if member != lead || state != contract.TaskDone {
-			if _, err := tx.ExecContext(ctx, `UPDATE turns SET stop_requested_at=COALESCE(stop_requested_at,?) WHERE session=? AND ended_at IS NULL`, at, member); err != nil {
-				return err
-			}
+		// Even goal.done closes admission: the summary is already durable.
+		// A denied final model call must not schedule a retry after completion.
+		if _, err := tx.ExecContext(ctx, `UPDATE turns SET stop_requested_at=COALESCE(stop_requested_at,?) WHERE session=? AND ended_at IS NULL`, at, member); err != nil {
+			return err
 		}
 		for _, q := range []string{
 			"UPDATE sessions SET model_retry_at=-1 WHERE id=? AND model_retry_at>0",

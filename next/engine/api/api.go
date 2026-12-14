@@ -968,6 +968,13 @@ func (a *API) invoke(ctx context.Context, c Caller, m contract.Method, body io.R
 	if !allowed {
 		return nil, forbidden()
 	}
+	// A process in the box can also call the session API directly. This is
+	// a work gate, not a gate on turn output, job events or tool answers.
+	if box(c) && a.conversations != nil && rule.AgentVisible() && rule.Scope != contract.ScopeRead {
+		if problem := a.conversations.CheckRuntimeAdmission(ctx, c.Principal.Session); problem != nil {
+			return nil, problem
+		}
+	}
 	return a.methods[m](ctx, c, body)
 }
 
