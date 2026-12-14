@@ -28,6 +28,7 @@ cd "$FAKE_PODMAN"
 case "$2" in
  is-active) test -f "$4.pid";;
  stop)
+  test ! -f stop-fails || exit 1
   test -f "$3.pid" || exit 5
   kill "$(cat "$3.pid")"
   rm "$3.pid";;
@@ -99,7 +100,7 @@ func TestActivationOwnsOneExitAndRevokesOpenTunnels(t *testing.T) {
 	path := unit.socket
 	echo := echoDial(t)
 	other := a
-	other.Generation++
+	other.Generation--
 	var gate, attempts atomic.Int32
 	dial := func(_ context.Context, network, address string) (net.Conn, error) {
 		attempts.Add(1)
@@ -306,4 +307,61 @@ func TestVibeAndAgyHaveIndependentActivationGatedExits(t *testing.T) {
 		t.Fatalf("Vibe tunnel survived revocation: %v", err)
 	}
 	connect(t, google, "api.googleapis.com:443", "200").Close()
+}
+
+func TestDelayedLinkReadyCannotUndoRevocation(t *testing.T) {
+	s, a := fixture(t)
+	a.Provider = contract.ProviderVibe
+	// Runtime loss can precede the store transition that closes the route.
+	s.ActivationServes = func(context.Context, private.Activation) (bool, error) { return true, nil }
+	echo := echoDial(t)
+	dial := func(context.Context, string, string) (net.Conn, error) { return echo() }
+	attach := func(act private.Activation) net.Conn {
+		t.Helper()
+		dir, err := egressDir(act)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		unit := fixtureEgress(t, s, act)
+		release, err := s.acquireEgress(t.Context(), act, dial)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(release)
+		return connect(t, unit.socket, "api.mistral.ai:443", "200")
+	}
+	tunnel := attach(a)
+	failure := filepath.Join(s.Layout.Data, "stop-fails")
+	if err := os.WriteFile(failure, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Revoke(a); err == nil {
+		t.Fatal("failed stop reported success")
+	}
+	if err := os.Remove(failure); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.acquireEgress(t.Context(), a, dial); !errors.Is(err, ErrRuntimeLost) {
+		t.Fatalf("late attachment after failed stop: %v", err)
+	}
+	if err := s.Revoke(a); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tunnel.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+		t.Fatalf("tunnel survived stop retry: %v", err)
+	}
+	older := a
+	older.Generation--
+	if err := s.Revoke(older); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.acquireEgress(t.Context(), a, dial); !errors.Is(err, ErrRuntimeLost) {
+		t.Fatalf("older retirement undid revocation: %v", err)
+	}
+	next := a
+	next.Generation++
+	attach(next).Close()
 }

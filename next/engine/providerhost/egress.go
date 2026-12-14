@@ -59,14 +59,13 @@ func (s *Supervisor) acquireEgress(ctx context.Context, a private.Activation, pu
 	default:
 		return nil, egress.ErrRefused
 	}
+	if a.Generation <= s.revoked[a.Provider] {
+		return nil, ErrRuntimeLost
+	}
 	current := s.exits[a.Provider]
 	if current == nil {
-		// A delayed LinkReady must not open a gate after a switch or shutdown.
 		check, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
-		if s.revoked[a.Provider] == a {
-			return nil, ErrRuntimeLost
-		}
 		if serves, err := s.ActivationServes(check, a); err != nil || !serves {
 			return nil, egress.ErrRefused
 		}
@@ -145,9 +144,12 @@ func (s *Supervisor) Revoke(a private.Activation) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.revoked[a.Provider] == a {
-		return nil
+	// Fence delayed LinkReady before attempting stop. A failed stop can
+	// be retried, and an older worker retirement cannot undo this fence.
+	if s.revoked == nil {
+		s.revoked = make(map[contract.AccountProvider]int64)
 	}
+	s.revoked[a.Provider] = max(s.revoked[a.Provider], a.Generation)
 	if current := s.exits[a.Provider]; current != nil && current.activation == a {
 		s.closeGate(current)
 	}
@@ -161,9 +163,5 @@ func (s *Supervisor) Revoke(a private.Activation) error {
 		slog.Error("failed to revoke provider egress", "provider", a.Provider, "generation", a.Generation, "error", err)
 		return err
 	}
-	if s.revoked == nil {
-		s.revoked = make(map[contract.AccountProvider]private.Activation)
-	}
-	s.revoked[a.Provider] = a
 	return nil
 }

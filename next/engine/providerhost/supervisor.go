@@ -55,7 +55,7 @@ type Supervisor struct {
 	meminfo          string // defaults to /proc/meminfo
 	mu               sync.Mutex
 	exits            map[contract.AccountProvider]*exit
-	revoked          map[contract.AccountProvider]private.Activation
+	revoked          map[contract.AccountProvider]int64
 
 	linksMu  sync.Mutex
 	links    map[net.Conn]struct{}
