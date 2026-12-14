@@ -73,33 +73,11 @@ func TestActivationOwnsOneExitAndRevokesOpenTunnels(t *testing.T) {
 	}
 	first()
 	s.Revoke(other)
-	connect := func(address, status string) net.Conn {
-		t.Helper()
-		conn, err := net.DialTimeout("unix", path, time.Second)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { conn.Close() })
-		conn.SetDeadline(time.Now().Add(3 * time.Second))
-		_, err = fmt.Fprintf(conn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", address, address)
-		if err != nil {
-			t.Fatal(err)
-		}
-		r := bufio.NewReader(conn)
-		line, err := r.ReadString('\n')
-		if err != nil || !strings.HasPrefix(line, "HTTP/1.1 "+status+" ") {
-			t.Fatalf("%s: %q %v", address, line, err)
-		}
-		if line, err = r.ReadString('\n'); line != "\r\n" || err != nil {
-			t.Fatal("missing end of response")
-		}
-		return conn
-	}
 	for _, dest := range []string{"google.com.evil.invalid:443", "notgoogle.com:443", "bad..google.com:443", "127.0.0.1:443", "api.googleapis.com:80"} {
-		connect(dest, "403").Close()
+		connect(t, path, dest, "403").Close()
 	}
 	const allowed = "Api.Googleapis.Com.:443"
-	tunnel := connect(allowed, "200")
+	tunnel := connect(t, path, allowed, "200")
 	if _, err := io.WriteString(tunnel, "ping"); err != nil {
 		t.Fatal(err)
 	}
@@ -108,9 +86,9 @@ func TestActivationOwnsOneExitAndRevokesOpenTunnels(t *testing.T) {
 		t.Fatalf("echo %q: %v", got, err)
 	}
 	gate.Store(1)
-	connect(allowed, "403").Close()
+	connect(t, path, allowed, "403").Close()
 	gate.Store(2)
-	connect(allowed, "403").Close()
+	connect(t, path, allowed, "403").Close()
 	if attempts.Load() != 1 {
 		t.Fatalf("%d dials", attempts.Load())
 	}
@@ -129,7 +107,7 @@ func TestActivationOwnsOneExitAndRevokesOpenTunnels(t *testing.T) {
 	}
 	release := acquire()
 	second() // A stale release must not cancel a replacement listener.
-	connect(allowed, "403").Close()
+	connect(t, path, allowed, "403").Close()
 	release()
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatal("last link release did not revoke")
@@ -168,4 +146,79 @@ func TestEngineRestartOnlyRebindsAStaleSocket(t *testing.T) {
 	if _, err := listenEgress(dir); err == nil {
 		t.Fatal("replaced a non-socket")
 	}
+}
+
+func connect(t *testing.T, path, address, status string) net.Conn {
+	t.Helper()
+	conn, err := net.DialTimeout("unix", path, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	conn.SetDeadline(time.Now().Add(3 * time.Second))
+	_, err = fmt.Fprintf(conn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", address, address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := bufio.NewReader(conn)
+	line, err := r.ReadString('\n')
+	if err != nil || !strings.HasPrefix(line, "HTTP/1.1 "+status+" ") {
+		t.Fatalf("%s: %q %v", address, line, err)
+	}
+	if line, err = r.ReadString('\n'); line != "\r\n" || err != nil {
+		t.Fatal("missing end of response")
+	}
+	return conn
+}
+
+func TestVibeAndAgyHaveIndependentActivationGatedExits(t *testing.T) {
+	s, a := fixture(t)
+	vibe, agy := a, a
+	vibe.Provider = contract.ProviderVibe
+	agy.Provider = contract.ProviderAgy
+	var held atomic.Bool
+	s.ActivationServes = func(_ context.Context, got private.Activation) (bool, error) {
+		return got == agy || got == vibe && !held.Load(), nil
+	}
+	if _, err := s.acquireEgress(a, nil); err == nil {
+		t.Fatal("PiG received an exit")
+	}
+	start := func(act private.Activation, want string) string {
+		t.Helper()
+		dir, err := egressDir(act)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		release, err := s.acquireEgress(act, func(_ context.Context, network, address string) (net.Conn, error) {
+			if network != "tcp" || address != want {
+				t.Errorf("wrong destination: %s %s", network, address)
+				return nil, io.ErrClosedPipe
+			}
+			near, far := net.Pipe()
+			go func() { defer far.Close(); _, _ = io.Copy(far, far) }()
+			return near, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(release)
+		return filepath.Join(dir, provider.EgressSocket)
+	}
+	google := start(agy, "api.googleapis.com.:443")
+	mistral := start(vibe, "api.mistral.ai.:443")
+	for _, denied := range []string{"api.googleapis.com:443", "console.mistral.ai:443", "auth.mistral.ai:443", "api.mistral.ai.evil:443", "other.api.mistral.ai:443", "api.mistral.ai:80", "127.0.0.1:443"} {
+		connect(t, mistral, denied, "403").Close()
+	}
+	connect(t, google, "api.mistral.ai:443", "403").Close()
+	tunnel := connect(t, mistral, "Api.Mistral.Ai.:443", "200")
+	held.Store(true)
+	connect(t, mistral, "api.mistral.ai:443", "403").Close()
+	s.Revoke(vibe)
+	if _, err := tunnel.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+		t.Fatalf("Vibe tunnel survived revocation: %v", err)
+	}
+	connect(t, google, "api.googleapis.com:443", "200").Close()
 }
