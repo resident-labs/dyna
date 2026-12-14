@@ -54,6 +54,8 @@ type Session struct {
 	ClearedAt   int64           // read back only: unix millis when a clear is pending for the next turn, or 0
 	Handoff     bool            // read back only: its next conversation starts from a handoff of the earlier files
 	HandoffGen  int64           // read back only: names that handoff, the events seq it became due at; 0 when none
+
+	TaskDuration time.Duration // only at creation of a dedicated task lead
 }
 
 // RoomExists returns sql.ErrNoRows when the room does not exist.

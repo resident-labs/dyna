@@ -157,6 +157,29 @@ func (s *Store) PR(ctx context.Context, repo contract.RepoName, number int) (Tra
 	return scanPR(s.Read().QueryRowContext(ctx, `SELECT `+prColumns+` WHERE p.repo=? COLLATE NOCASE AND p.number=? AND (SELECT count(*) FROM pr_owners WHERE repo=? COLLATE NOCASE AND number=?)=1`, repo, number, repo, number))
 }
 
+// A task's sessions stay open but can no longer follow their watches. Even a
+// closed PR or issue can reopen, so transfer every row as session close does.
+func (s *Store) settleTaskWatches(ctx context.Context, tx *sql.Tx, lead, root contract.SessionID, at time.Time) error {
+	const members = "SELECT session FROM task_sessions WHERE lead=?"
+	for _, table := range []string{"pr_owners", "issue_owners"} {
+		if _, err := tx.ExecContext(ctx, "UPDATE "+table+" SET session=? WHERE session IN ("+members+")", root, lead); err != nil {
+			return err
+		}
+	}
+	return s.withdrawPendingQuestions(ctx, tx, at, members, lead)
+}
+
+// A GitHub response can arrive after settlement or before a delayed expiry
+// timer transfers the watches. In either case the task lead's parent is root.
+func watchOwner(ctx context.Context, tx *sql.Tx, session contract.SessionID) (contract.SessionID, error) {
+	if err := checkTaskAdmission(ctx, tx, session); !errors.Is(err, ErrTaskEnded) {
+		return session, err
+	}
+	var root contract.SessionID
+	err := tx.QueryRowContext(ctx, `SELECT s.parent FROM task_sessions m JOIN sessions s ON s.id=m.lead WHERE m.session=?`, session).Scan(&root)
+	return root, err
+}
+
 // RecordPROpen makes session the owner of a PR and appends its event and deliveries in one transaction.
 // The goal and approved head start empty. A new PR has no baseline: everything the poll sees on it is news.
 func (s *Store) RecordPROpen(ctx context.Context, repo contract.RepoName, number int, session contract.SessionID, branch, title, url string, event contract.Event, deliveries []contract.Delivery) error {
@@ -168,25 +191,27 @@ func (s *Store) RecordPROpen(ctx context.Context, repo contract.RepoName, number
 		if exists {
 			return ErrPRTracked
 		}
-		result, err := tx.ExecContext(ctx, "WITH RECURSIVE ancestors(id,parent,closed_at,depth) AS (SELECT id,parent,closed_at,0 FROM sessions WHERE id=? UNION ALL SELECT s.id,s.parent,s.closed_at,a.depth+1 FROM sessions s JOIN ancestors a ON s.id=a.parent) INSERT INTO pr_owners(repo,number,session,goal,approved_head,branch,head_repo,title,url,baseline) SELECT ?,?,id,'','',?,?,?,?,0 FROM ancestors WHERE closed_at IS NULL ORDER BY depth LIMIT 1", session, repo, number, branch, repo, title, url)
+		// The nearest open session owns the PR. Notify the nearest open parent,
+		// which can be that same session if the opener closed while GitHub replied.
+		var owner, recipient contract.SessionID
+		err = tx.QueryRowContext(ctx, `WITH RECURSIVE ancestors(id,parent,closed_at,depth) AS (
+ SELECT id,parent,closed_at,0 FROM sessions WHERE id=?
+ UNION ALL SELECT s.id,s.parent,s.closed_at,a.depth+1 FROM sessions s JOIN ancestors a ON s.id=a.parent
+) SELECT id,COALESCE((SELECT id FROM ancestors WHERE closed_at IS NULL AND depth>0 ORDER BY depth LIMIT 1),'')
+ FROM ancestors WHERE closed_at IS NULL ORDER BY depth LIMIT 1`, session).Scan(&owner, &recipient)
 		if err != nil {
 			return err
 		}
-		if n, err := result.RowsAffected(); err != nil {
+		if target, err := watchOwner(ctx, tx, owner); err != nil {
 			return err
-		} else if n != 1 {
-			return sql.ErrNoRows
+		} else if target != owner {
+			owner, recipient = target, target
+		}
+		if _, err := tx.ExecContext(ctx, "INSERT INTO pr_owners(repo,number,session,goal,approved_head,branch,head_repo,title,url,baseline) VALUES(?,?,?,'','',?,?,?,?,0)", repo, number, owner, branch, repo, title, url); err != nil {
+			return err
 		}
 		seq, err := s.AppendEvent(tx, event)
 		if err != nil {
-			return err
-		}
-		var recipient contract.SessionID
-		err = tx.QueryRowContext(ctx, `WITH RECURSIVE ancestors(id,parent,closed_at,depth) AS (
-			SELECT p.id,p.parent,p.closed_at,1 FROM sessions s JOIN sessions p ON p.id=s.parent WHERE s.id=?
-			UNION ALL SELECT p.id,p.parent,p.closed_at,a.depth+1 FROM sessions p JOIN ancestors a ON p.id=a.parent
-		) SELECT id FROM ancestors WHERE closed_at IS NULL ORDER BY depth LIMIT 1`, session).Scan(&recipient)
-		if err != nil && err != sql.ErrNoRows {
 			return err
 		}
 		if recipient != "" {
@@ -211,6 +236,9 @@ func (s *Store) TrackPR(ctx context.Context, pr TrackedPR, requireListed bool) e
 		return err
 	}
 	return s.Write(ctx, func(tx *sql.Tx) error {
+		if err := checkTaskAdmission(ctx, tx, pr.Session); err != nil {
+			return err
+		}
 		if requireListed {
 			if err := requireTrackerRepo(ctx, tx, pr.Session, pr.Repo, pr.HeadRepo); err != nil {
 				return err
@@ -455,6 +483,10 @@ func (s *Store) ApplyPRPoll(ctx context.Context, pass GitHubPass, at time.Time) 
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil, nil
 			}
+			if err != nil {
+				return nil, err
+			}
+			session, err = watchOwner(ctx, tx, session)
 			if err != nil {
 				return nil, err
 			}

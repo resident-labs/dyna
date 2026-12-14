@@ -12,6 +12,7 @@ func TestWorkflow2PlacementRechecksProofInsideBothWrites(t *testing.T) {
 		name, change string
 		want         error
 	}{
+		{"task", addOperationTask, ErrTaskWorkflow},
 		{"parent", "UPDATE sessions SET profile='other' WHERE id='s'", ErrAdmissionStale},
 		{"activation", "INSERT OR REPLACE INTO provider_activation_seq(one,generation,revision) VALUES(1,1,1)", ErrAdmissionStale},
 		{"hello", "UPDATE boxes SET harness='',state='stopped'; INSERT INTO box_workspaces(box,generation,conversations) VALUES('b','ws',1)", ErrWorkflow2Placement},

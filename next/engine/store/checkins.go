@@ -32,6 +32,7 @@ const modelRetrying = `(s.model_retry_at>0 OR (EXISTS (SELECT 1 FROM turns WHERE
 // A stopped turn neither fails nor recovers. Deferral belongs to the failed
 // attempt, never to the session timer, which can now belong to another input.
 const failureKey = `CASE WHEN b.state IN ('failed','lost') THEN 'box'
+ WHEN EXISTS (SELECT 1 FROM task_sessions m JOIN task_cycles c ON c.lead=m.lead WHERE m.session=s.id AND c.state!='running') THEN ''
  WHEN (SELECT t.outcome='failed' AND NOT EXISTS (SELECT 1 FROM deferred_model_turns WHERE turn=t.id)
  FROM turns t WHERE t.session=s.id AND t.ended_at IS NOT NULL AND t.outcome!='stopped' ORDER BY t.ended_at DESC,t.rowid DESC LIMIT 1) THEN 'turn' ELSE '' END`
 

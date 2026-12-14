@@ -73,16 +73,17 @@ func (s *conversationService) GitHubTools() http.Handler {
 
 // conversationEngine answers the binding checks: stale refuses every one, and turn is the only live turn.
 type conversationEngine struct {
-	mu      sync.Mutex
-	stale   bool
-	turn    contract.TurnID
-	ended   contract.TurnID // a turn that already ended on the generation
-	dones   []contract.TurnID
-	handoff string
-	pins    []Pin
-	outputs []contract.TurnOutputRequest
-	compute []contract.ComputeCall
-	agent   string
+	mu        sync.Mutex
+	stale     bool
+	endedTask bool
+	turn      contract.TurnID
+	ended     contract.TurnID // a turn that already ended on the generation
+	dones     []contract.TurnID
+	handoff   string
+	pins      []Pin
+	outputs   []contract.TurnOutputRequest
+	compute   []contract.ComputeCall
+	agent     string
 }
 
 func (e *conversationEngine) RestoreSkills(ctx context.Context, c Conversation) ([]contract.ContextSection, *contract.Error) {
@@ -102,6 +103,13 @@ func (e *conversationEngine) CheckConversation(_ context.Context, c Conversation
 	e.pins = append(e.pins, pin)
 	if e.stale || pin.Turn != "" && pin.Turn != e.turn || pin.Handoff != "" && pin.Handoff != e.handoff || pin.Output != "" && pin.Output != e.turn && pin.Output != e.ended {
 		return &contract.Error{Code: contract.ErrStale, Message: "stale conversation"}
+	}
+	return nil
+}
+
+func (e *conversationEngine) CheckRuntimeAdmission(context.Context, contract.SessionID) *contract.Error {
+	if e.endedTask {
+		return &contract.Error{Code: contract.ErrStale, Message: "task ended"}
 	}
 	return nil
 }
@@ -877,5 +885,29 @@ func TestAgentPostUsesItsOwnAttemptAndOnlyFilesNeedCompute(t *testing.T) {
 	post("turn-1", args, http.StatusOK)
 	if len(service.posts) != 1 || len(engine.compute) != 1 || string(engine.compute[0].Tool.Args) != args {
 		t.Fatalf("posts %+v compute %+v", service.posts, engine.compute)
+	}
+}
+
+func TestEndedTaskConversationRefusesNewWorkButNotStopOrOutput(t *testing.T) {
+	a, service, engine := conversationAPI(t)
+	engine.endedTask = true
+	messages := make(chan contract.BoxMessage, 3)
+	messages <- contract.BoxMessage{Body: contract.TurnStart{Turn: "turn-1"}}
+	messages <- contract.BoxMessage{Body: contract.TurnSteer{}}
+	stop := contract.TurnStop{Turn: "turn-1"}
+	messages <- contract.BoxMessage{Body: stop}
+	close(messages)
+	h := a.Conversation(testConversation, messages, keep(t))
+	w := send(h, "GET", "/v1/box/channel", nil, "")
+	var got contract.BoxMessage
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || got.Body != stop {
+		t.Fatalf("channel: %s (%v)", w.Body, err)
+	}
+	turn := map[string]string{contract.TurnHeader: "turn-1"}
+	if w := send(h, "POST", "/github/", turn, `{"jsonrpc":"2.0","id":1,"method":"tools/call"}`); w.Code != http.StatusConflict || len(service.github) != 0 {
+		t.Fatalf("GitHub: %d %s", w.Code, w.Body)
+	}
+	if w := send(h, "POST", "/v1/turn.output", nil, `{"turn":"turn-1","outcome":"completed","model":"m","usage":{}}`); w.Code != http.StatusOK || len(engine.outputs) != 1 {
+		t.Fatalf("output: %d %s", w.Code, w.Body)
 	}
 }

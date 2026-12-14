@@ -33,6 +33,9 @@ func (s *Store) ClaimRuntimeTool(ctx context.Context, c private.Conversation, tu
 		if c.Agent == "" && current.ToolPolicy != "dyna-v1" || c.Agent != "" && current.ToolPolicy != "workflow" && current.ToolPolicy != "workflow-read" {
 			return ErrToolNotGranted
 		}
+		if err := checkTaskAdmission(ctx, tx, c.Session); err != nil {
+			return err
+		}
 		result, err := tx.ExecContext(ctx, `INSERT INTO runtime_tool_claims(turn,invocation) SELECT ?1,?2 WHERE NOT EXISTS (SELECT 1 FROM runtime_tool_claims WHERE turn=?1 AND invocation=x'') ON CONFLICT DO NOTHING`, turn, key[:])
 		if err != nil {
 			return err

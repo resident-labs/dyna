@@ -295,7 +295,7 @@ func (s *Service) SubscriptionAdd(ctx context.Context, caller contract.Principal
 	}
 	sub.ID = contract.SubscriptionID(value)
 	if err := s.store.AddSubscription(ctx, sub, now); err != nil {
-		if errors.Is(err, store.ErrSubscriptionTarget) {
+		if errors.Is(err, store.ErrSubscriptionTarget) || errors.Is(err, store.ErrTaskSubscription) {
 			return contract.SubscriptionAddResponse{}, invalid(err.Error())
 		}
 		return contract.SubscriptionAddResponse{}, failure(err)
