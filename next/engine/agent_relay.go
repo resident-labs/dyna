@@ -90,13 +90,13 @@ func (r *agentRelays) relay(id contract.AgentID) *agentRelay {
 	return r.remote[id]
 }
 
-func (r *agentRelays) ready(session contract.SessionID) []contract.AgentID {
+func (r *agentRelays) ready(session contract.SessionID) map[contract.AgentID]bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	var ids []contract.AgentID
+	ids := make(map[contract.AgentID]bool)
 	for id, relay := range r.remote {
 		if relay.session == session && relay.ready {
-			ids = append(ids, id)
+			ids[id] = true
 		}
 	}
 	return ids
@@ -208,6 +208,19 @@ func (s *Service) AgentControl(_ context.Context, caller contract.Principal, req
 	return out, nil
 }
 
+// The next channel takes its own snapshot if this one is gone or replaced.
+func (s *Service) wakeAgentReady(session contract.SessionID) {
+	handle, ok := s.live.LookupSession(session)
+	if !ok || !handle.Lock() {
+		return
+	}
+	channel := handle.Channel()
+	handle.Unlock()
+	if channel != nil {
+		channel.WakeAgentReady()
+	}
+}
+
 func (s *Service) runRemoteAgent(relay *agentRelay, caller contract.Principal, turn contract.AgentTurn, target runtimeTarget) contract.AgentEndedRequest {
 	ctx := relay.ctx
 	defer s.reapWorkers()
@@ -223,7 +236,7 @@ func (s *Service) runRemoteAgent(relay *agentRelay, caller contract.Principal, t
 	s.relays.mu.Unlock()
 	result := contract.AgentEndedRequest{ID: turn.ID, Outcome: contract.TurnFailed, Abandoned: true, Error: "the agent's provider stream is unavailable"}
 	if target.serve != nil {
-		s.sendAgent(caller.Session, contract.AgentReady{ID: turn.ID})
+		s.wakeAgentReady(caller.Session)
 		link, cancel := context.WithCancel(ctx)
 		// Reattach to the same claim and consume the same channel. Neither a
 		// prompt nor a control already taken from it can safely be repeated.

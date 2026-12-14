@@ -253,17 +253,25 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 		pumpDone := make(chan struct{})
 		go func() {
 			defer close(pumpDone)
-			// The box may have disconnected before seeing agent.ready.
-			// Reopen controls without replaying any prompt or steer.
-			for _, id := range s.relays.ready(session.ID) {
-				select {
-				case out <- contract.BoxMessage{Body: contract.AgentReady{ID: id}}:
-				case <-ctx.Done():
-					return
-				}
-			}
+			// Snapshot both on reconnect and after a burst. Readiness is state,
+			// not a message that can be dropped when the agent queue fills.
+			var notified map[contract.AgentID]bool
+			channel.WakeAgentReady()
 			for {
 				select {
+				case <-channel.AgentReadyWake():
+					ready := s.relays.ready(session.ID)
+					for id := range ready {
+						if notified[id] {
+							continue
+						}
+						select {
+						case out <- contract.BoxMessage{Body: contract.AgentReady{ID: id}}:
+						case <-ctx.Done():
+							return
+						}
+					}
+					notified = ready
 				case ask := <-channel.Asks():
 					select {
 					case out <- contract.BoxMessage{Body: contract.BoxStatsAsk{Ask: ask}}:

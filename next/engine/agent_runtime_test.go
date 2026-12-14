@@ -171,8 +171,8 @@ func TestAgentRelayReturnsOnlyItsOwnResultAndStopsOnNativeLoss(t *testing.T) {
 			answered <- result
 		}()
 		select {
-		case msg := <-r.channel.Agents():
-			if msg.Body.(contract.AgentReady).ID != turn.ID {
+		case <-r.channel.AgentReadyWake():
+			if !drop && !r.s.relays.ready(r.child)[turn.ID] {
 				t.Fatal("wrong relay")
 			}
 		case <-ctx.Done():
@@ -354,9 +354,9 @@ return await agent('read')`).Run
 		defer disconnect()
 		go dispatch(request)
 		select {
-		case m := <-r.channel.Agents():
-			if ready, ok := m.Body.(contract.AgentReady); !ok || ready.ID != turn.ID {
-				t.Fatalf("compute got %T", m.Body)
+		case <-r.channel.AgentReadyWake():
+			if !r.s.relays.ready(r.child)[turn.ID] {
+				t.Fatal("compute notified about the wrong agent")
 			}
 		case answer := <-response:
 			t.Fatalf("dispatch ended before ready: %+v", answer)
