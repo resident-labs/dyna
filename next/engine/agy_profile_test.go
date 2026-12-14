@@ -293,7 +293,7 @@ func TestAgySeedIsTheOwnersAndNeverForAnIneligibleHost(t *testing.T) {
 	if e := s.AgySeedProblem(ctx, owner, "nowhere"); e == nil || !strings.Contains(e.Message, "unknown host") {
 		t.Fatalf("unknown: %v", e)
 	}
-	if err := s.store.AddHost(ctx, box.Host{Name: "exec", State: box.HostReady, ExecOnly: true, NoAgents: true, CheckedAt: s.now()}); err != nil {
+	if err := s.store.AddHost(ctx, box.Host{Name: "exec", SSH: "ssh://exec", State: box.HostReady, ExecOnly: true, NoAgents: true, CheckedAt: s.now()}); err != nil {
 		t.Fatal(err)
 	}
 	if e := s.AgySeedProblem(ctx, owner, "exec"); e == nil || !strings.Contains(e.Message, "exec-only or has agents off") {

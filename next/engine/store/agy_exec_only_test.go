@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -145,6 +146,16 @@ func TestExecOnlyCutoverBindingSurvivesFailedRetries(t *testing.T) {
 		}
 	}
 	check()
+	dir := filepath.Dir(s.lock.Name())
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	check()
 	for _, failure := range []string{"identity", "physical", "unavailable", "ownership", "full failed", ""} {
 		evidence, _ := roleEvidence(ctx, plan.Snapshot)
 		switch failure {
@@ -174,5 +185,27 @@ func TestExecOnlyCutoverBindingSurvivesFailedRetries(t *testing.T) {
 	}
 	if cut, _, err := s.AgyCutover(ctx); err != nil || !cut.Verified {
 		t.Fatal(cut, err)
+	}
+}
+
+func TestExecOnlyCutoverCannotBackfillAnOlderHold(t *testing.T) {
+	ctx := t.Context()
+	s := roleStore(t)
+	if _, err := s.writer.Exec(`INSERT INTO agy_cutover(one,id,state,started_at,verified_at) VALUES(1,'older','held',1,0)`); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := s.HostRegistrations(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, inspect := range []func(context.Context, HostRegistrationSnapshot) ([]AgyHostEvidence, error){roleEvidence, clean, roleEvidence} {
+		evidence, _ := inspect(ctx, snapshot)
+		if problems, err := s.RecordAgyEvidence(ctx, "older", snapshot.Revision, evidence, time.Now()); err != nil || len(problems) == 0 {
+			t.Fatal("accepted an older hold", problems, err)
+		}
+	}
+	var recorded bool
+	if err := s.Read().QueryRow(`SELECT EXISTS(SELECT 1 FROM agy_cutover_hosts WHERE registration=2 AND (verified OR exec_identity IS NOT NULL))`).Scan(&recorded); err != nil || recorded {
+		t.Fatal("backfilled missing evidence", err)
 	}
 }

@@ -193,7 +193,7 @@ func TestReproofIdentifiesExecOnlyOnRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	if err := st.AddHost(ctx, box.Host{Name: "exec", SSH: "ssh://exec", State: box.HostReady, ExecOnly: true}); err != nil {
+	if err := st.AddHost(ctx, box.Host{Name: "exec", SSH: "ssh://exec", State: box.HostReady, ExecOnly: true, NoAgents: true}); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.AgyCutoverPossible(ctx); !errors.Is(err, store.ErrAgyCutoverImpossible) {
@@ -228,7 +228,24 @@ func TestReproofIdentifiesExecOnlyOnRestore(t *testing.T) {
 	if err := st.AgyCutoverPossible(ctx); err != nil {
 		t.Fatal(err)
 	}
+	// Complete a real mixed-role cutover, then leave just the exec-only
+	// registration to identify on the next boot.
+	if err := st.AddHost(ctx, box.Host{Name: "full", SSH: "ssh://full", State: box.HostReady}); err != nil {
+		t.Fatal(err)
+	}
 	hold := storetest.BeginAgyCutover(t, st)
+	snapshot, err := st.HostRegistrations(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidence, _ := storetest.AgyEvidence(ctx, snapshot)
+	if problems, err := st.RecordAgyEvidence(ctx, hold.ID, snapshot.Revision, evidence, time.Now()); err != nil || len(problems) != 0 {
+		t.Fatal(problems, err)
+	}
+	if err := st.RemoveHost(ctx, "full"); err != nil {
+		t.Fatal(err)
+	}
+
 	if err := st.ResetEngineHosts(ctx); err != nil {
 		t.Fatal(err)
 	}
