@@ -63,7 +63,7 @@ printf 'ActiveState=inactive\nControlGroup=\nJob=\nSubState=dead\n'`,
 			case "socket":
 				write(t, root+"/sock/box_A/engine.sock", "", 0600)
 			}
-			out, err := shell(t, nil, idleLeftoverScript, root, "box_A", "dyna-box_A.slice")
+			out, err := shell(t, nil, idleLeftoverScript, root, "box_A", "dyna-box_A.slice", root+"/sock")
 			if scenario == "idle" {
 				if err != nil || string(out) != "idle\n" {
 					t.Fatalf("missing idle proof: %q %v", out, err)

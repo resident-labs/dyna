@@ -3,7 +3,9 @@ package podman
 import (
 	"context"
 	"errors"
+	"path/filepath"
 
+	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/contract"
 )
 
@@ -49,7 +51,8 @@ func (h *Host) PrepareLeftover(ctx context.Context, id contract.BoxID, slice str
 	ssh := h.provenSSH()
 	ctx, cancel := context.WithTimeout(ctx, heartbeatProbe)
 	defer cancel()
-	out, err := h.executeFrame(ctx, ssh, nil, "bash", "-c", idleLeftoverScript, "dyna-idle-leftover", h.dataDir, string(id), slice)
+	sockets := filepath.Dir((box.Layout{HostData: h.dataDir}).HostSocketFolder(id))
+	out, err := h.executeFrame(ctx, ssh, nil, "bash", "-c", idleLeftoverScript, "dyna-idle-leftover", h.dataDir, string(id), slice, sockets)
 	if err != nil {
 		return 0, NamespaceUncertain{Box: id, Err: err}
 	}
@@ -73,7 +76,7 @@ func (h *Host) PrepareLeftover(ctx context.Context, id contract.BoxID, slice str
 // stop. A partial fence or a live resource still requires intervention.
 const idleLeftoverScript = `set -euo pipefail
 export LC_ALL=C
-root=$1 id=$2 slice=$3
+root=$1 id=$2 slice=$3 sockets=$4
 [[ $id =~ ^box_[A-Za-z0-9]+$ && ( -z $slice || $slice == "dyna-$id.slice" ) ]] || exit 33
 dir=$root/locks
 base=$dir/box-$id
@@ -99,8 +102,8 @@ for label in dyna.stack dyna.box; do
  members=$(podman ps -aq --no-trunc --filter "label=$label=$id") || exit 33
  [[ -z $members ]] || exit 33
 done
-[[ -d $root/sock && ! -L $root/sock && -x $root/sock ]] || exit 33
-socket=$(find "$root/sock" -maxdepth 1 -name "$id" -printf x -quit) || exit 33
+[[ -d $sockets && ! -L $sockets && -x $sockets ]] || exit 33
+socket=$(find "$sockets" -maxdepth 1 -name "$id" -printf x -quit) || exit 33
 [[ -z $socket ]] || exit 33
 state=$(systemctl --user show "dyna-$id.slice" --all -p ActiveState,SubState,Job,ControlGroup | sort) || exit 33
 [[ $state == $'ActiveState=inactive\nControlGroup=\nJob=\nSubState=dead' ]] || exit 33
