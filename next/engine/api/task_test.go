@@ -2,8 +2,10 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/resident-labs/dyna/contract"
 )
@@ -13,6 +15,7 @@ type taskService struct {
 	start  contract.TaskStartRequest
 	list   contract.TaskListRequest
 	cancel contract.TaskCancelRequest
+	resume contract.TaskResumeRequest
 }
 
 func (s *taskService) TaskStart(_ context.Context, p contract.Principal, req contract.TaskStartRequest) (contract.TaskStartResponse, *contract.Error) {
@@ -30,15 +33,21 @@ func (s *taskService) TaskCancel(_ context.Context, p contract.Principal, req co
 	return contract.TaskCancelResponse{}, nil
 }
 
+func (s *taskService) TaskResume(_ context.Context, p contract.Principal, req contract.TaskResumeRequest) (contract.TaskResumeResponse, *contract.Error) {
+	s.caller, s.resume = p, req
+	next := time.Unix(1000, 0).UTC()
+	return contract.TaskResumeResponse{Task: contract.Task{Lead: req.Lead, Cycle: req.Cycle, Ongoing: true, Every: "15m", State: contract.TaskWaiting, Next: &next}}, nil
+}
+
 func TestTaskToolStartsOnlyAFreshLeadInItsRoom(t *testing.T) {
 	s := &taskService{fakeService: &fakeService{}}
 	forward := New(s, nil).sessionForward(toolConversation)
-	for _, body := range []string{`{"parent":"other"}`, `{"ongoing":true}`, `{"deadline":"2030-01-01T00:00:00Z"}`} {
+	for _, body := range []string{`{"parent":"other"}`, `{"on":["post.created"]}`, `{"deadline":"2030-01-01T00:00:00Z"}`} {
 		if _, err := forward(t.Context(), contract.MethodTaskStart, []byte(body)); err == nil || err.Code != contract.ErrInvalid {
 			t.Errorf("%s: want invalid, got %v", body, err)
 		}
 	}
-	for _, m := range []contract.Method{contract.MethodTaskStart, contract.MethodTaskList, contract.MethodTaskCancel} {
+	for _, m := range []contract.Method{contract.MethodTaskStart, contract.MethodTaskList, contract.MethodTaskCancel, contract.MethodTaskResume} {
 		if _, err := forward(t.Context(), m, []byte(`{"room":"other"}`)); err == nil || err.Code != contract.ErrForbidden {
 			t.Errorf("%s: want foreign room refused, got %v", m, err)
 		}
@@ -56,6 +65,24 @@ func TestTaskToolStartsOnlyAFreshLeadInItsRoom(t *testing.T) {
 	}
 }
 
+func TestStandingTaskToolCarriesCadenceAndExactCycle(t *testing.T) {
+	s := &taskService{fakeService: &fakeService{}}
+	forward := New(s, nil).sessionForward(toolConversation)
+	body := `{"clientId":"retry","name":"lead","profile":"p","goal":"check","doneWhen":"reported","ongoing":true,"every":"15m","duration":"2m"}`
+	if _, e := forward(t.Context(), contract.MethodTaskStart, []byte(body)); e != nil || !s.start.Ongoing || s.start.Every != "15m" || s.start.Duration != "2m" {
+		t.Fatalf("start: %+v, %v", s.start, e)
+	}
+	data, e := forward(t.Context(), contract.MethodTaskResume, []byte(`{"lead":"ses_1","cycle":42}`))
+	want := contract.TaskResumeRequest{Room: "room-a", Lead: "ses_1", Cycle: 42}
+	if e != nil || s.caller != boxCaller().Principal || s.resume != want {
+		t.Fatalf("resume: %+v as %+v, %v", s.resume, s.caller, e)
+	}
+	var out contract.TaskResumeResponse
+	if err := json.Unmarshal(data, &out); err != nil || out.Task.State != contract.TaskWaiting || out.Task.Next == nil || out.Task.Next.Unix() != 1000 || out.Task.Cycle != want.Cycle {
+		t.Fatalf("response: %s, %v", data, err)
+	}
+}
+
 func TestReadOnlyDeviceCanListButNotChangeTasks(t *testing.T) {
 	s := &taskService{fakeService: &fakeService{}}
 	owner := contract.Principal{Kind: contract.PrincipalOwner}
@@ -63,7 +90,7 @@ func TestReadOnlyDeviceCanListButNotChangeTasks(t *testing.T) {
 	if got := request(h, "/v1/task.list", `{"room":"r","all":true}`); got.Code != http.StatusOK || s.caller != owner || s.list != (contract.TaskListRequest{Room: "r", All: true}) {
 		t.Fatalf("list: %d, got %+v as %+v", got.Code, s.list, s.caller)
 	}
-	for _, path := range []string{"/v1/task.start", "/v1/task.cancel"} {
+	for _, path := range []string{"/v1/task.start", "/v1/task.cancel", "/v1/task.resume"} {
 		if got := request(h, path, `{}`); got.Code != http.StatusForbidden {
 			t.Errorf("%s: got %d", path, got.Code)
 		}

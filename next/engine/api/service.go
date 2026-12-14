@@ -38,6 +38,7 @@ type Service interface {
 	TaskStart(context.Context, contract.Principal, contract.TaskStartRequest) (contract.TaskStartResponse, *contract.Error)
 	TaskList(context.Context, contract.Principal, contract.TaskListRequest) (contract.TaskListResponse, *contract.Error)
 	TaskCancel(context.Context, contract.Principal, contract.TaskCancelRequest) (contract.TaskCancelResponse, *contract.Error)
+	TaskResume(context.Context, contract.Principal, contract.TaskResumeRequest) (contract.TaskResumeResponse, *contract.Error)
 	GoalSet(context.Context, contract.Principal, contract.GoalSetRequest) (contract.GoalSetResponse, *contract.Error)
 	GoalList(context.Context, contract.Principal, contract.GoalListRequest) (contract.GoalListResponse, *contract.Error)
 	GoalItem(context.Context, contract.Principal, contract.GoalItemRequest) (contract.GoalItemResponse, *contract.Error)

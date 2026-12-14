@@ -6,15 +6,17 @@ import (
 )
 
 func taskCommand(get func() *socketClient) *cobra.Command {
-	task := &cobra.Command{Use: "task", Short: "Manage one-shot room tasks as root or owner"}
+	task := &cobra.Command{Use: "task", Short: "Manage one-shot and standing room tasks as root or owner"}
 	var room string
 	task.PersistentFlags().StringVar(&room, "room", "", "Room ID; a session may omit it for its own")
 
 	var f sessionStartFlags
-	var clientID, duration string
+	var clientID, duration, every string
+	var ongoing bool
 	start := &cobra.Command{Use: "start", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		return printCall[contract.TaskStartResponse](cmd, get(), contract.MethodTaskStart, contract.TaskStartRequest{
 			Room: contract.RoomID(room), ClientID: clientID, Duration: contract.Duration(duration),
+			Ongoing: ongoing, Every: contract.Duration(every),
 			Name: f.name, Repo: contract.RepoName(f.repo), Profile: contract.ProfileName(f.profile),
 			Goal: f.goal, DoneWhen: f.doneWhen, Brief: f.brief, Size: contract.BoxSizeName(f.size),
 			SameHost: f.sameHost, Host: contract.HostName(f.host), GPU: contract.GPUGiB(f.gpu), Compose: f.compose,
@@ -22,7 +24,10 @@ func taskCommand(get func() *socketClient) *cobra.Command {
 	}}
 	f.bind(start)
 	start.Flags().StringVar(&clientID, "client-id", "", "Unique task key; reuse it on retries")
-	start.Flags().StringVar(&duration, "duration", "", "Time allowed including waits, e.g. 45m (default and maximum 24h)")
+	start.Flags().StringVar(&duration, "duration", "", "Time per cycle including waits, e.g. 45m (default and maximum 24h)")
+	start.Flags().BoolVar(&ongoing, "ongoing", false, "Create a standing task that waits for its first tick")
+	start.Flags().StringVar(&every, "every", "", "Interval between ticks, e.g. 15m (minimum 1m)")
+	start.MarkFlagsRequiredTogether("ongoing", "every")
 	for _, flag := range []string{"client-id", "name", "profile", "goal", "done-when"} {
 		_ = start.MarkFlagRequired(flag)
 	}
@@ -35,6 +40,12 @@ func taskCommand(get func() *socketClient) *cobra.Command {
 	cancel := &cobra.Command{Use: "cancel LEAD_ID", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		return printCall[contract.TaskCancelResponse](cmd, get(), contract.MethodTaskCancel, contract.TaskCancelRequest{Room: contract.RoomID(room), Lead: contract.SessionID(args[0])})
 	}}
-	task.AddCommand(start, list, cancel)
+	var cycle int64
+	resume := &cobra.Command{Use: "resume LEAD_ID", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		return printCall[contract.TaskResumeResponse](cmd, get(), contract.MethodTaskResume, contract.TaskResumeRequest{Room: contract.RoomID(room), Lead: contract.SessionID(args[0]), Cycle: cycle})
+	}}
+	resume.Flags().Int64Var(&cycle, "cycle", 0, "Suspended cycle number from task list")
+	_ = resume.MarkFlagRequired("cycle")
+	task.AddCommand(start, list, cancel, resume)
 	return task
 }
