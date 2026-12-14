@@ -273,25 +273,3 @@ func (b *Boxes) engineHost(ctx context.Context, h *podman.Host) (bool, error) {
 	remote, err := h.MachineID(ctx)
 	return id == remote, err
 }
-
-// PromoteHost runs the full host check on an exec-only host that is to take boxes or runners, installs what it needs and
-// records what the check found. An error leaves the host exec only.
-func (b *Boxes) PromoteHost(ctx context.Context, name contract.HostName, ownerOnly bool) error {
-	hosts, err := b.Store.Hosts(ctx)
-	if err != nil {
-		return err
-	}
-	i := slices.IndexFunc(hosts, func(h box.Host) bool { return h.Name == name })
-	if i < 0 {
-		return fmt.Errorf("host %q: %w", name, store.ErrNotFound)
-	}
-	h, err := b.host(ctx, name)
-	if err != nil {
-		return err
-	}
-	record, _, err := b.setUpHost(ctx, h, name, hosts[i].SSH, ownerOnly)
-	if err != nil {
-		return err
-	}
-	return b.Store.SetHostChecked(ctx, record)
-}

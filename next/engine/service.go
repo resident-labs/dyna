@@ -106,7 +106,6 @@ type Service struct {
 	discordDownloads  map[contract.RoomID][]*discordDownloadCharge
 	githubTools       http.Handler
 	hostexec          HostexecRunner
-	promoteHost       func(context.Context, contract.HostName, bool) error
 	hostexecTimeout   func(context.Context, time.Duration) (context.Context, context.CancelFunc)
 	hooks             HookRunner
 	hookPoke          chan struct{}

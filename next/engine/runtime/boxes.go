@@ -31,7 +31,6 @@ type boxStore interface {
 	Done() <-chan struct{}
 	Hosts(context.Context) ([]box.Host, error)
 	AddHost(context.Context, box.Host) error
-	SetHostChecked(context.Context, box.Host) error
 	SetRoomShared(context.Context, []contract.RoomShared, time.Time) error
 	SetEngineHost(context.Context, int64, bool) error
 	Session(context.Context, contract.SessionID) (store.Session, error)
