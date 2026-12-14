@@ -179,8 +179,8 @@ func TestAgentCapacityKeepsTheParkedNameAndQueuedInput(t *testing.T) {
 			case <-ctx.Done():
 				t.Fatal(ctx.Err())
 			}
-			jobs := r.s.takeCompute(r.child, r.channel)[0]
-			if !jobs.Jobs || jobs.Turn != contract.TurnID(turn.ID) || r.s.relays.ready(r.child)[turn.ID] {
+			jobs := r.takeAgentJobs(ctx)
+			if jobs.Turn != contract.TurnID(turn.ID) || r.s.relays.ready(r.child)[turn.ID] {
 				t.Fatal("waiting for jobs without stopping admission first")
 			}
 			if key == "slow-jobs" {

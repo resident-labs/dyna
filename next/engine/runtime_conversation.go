@@ -115,6 +115,8 @@ func conversationProblem(err error) *contract.Error {
 	switch {
 	case err == nil:
 		return nil
+	case errors.Is(err, store.ErrTaskEnded):
+		return &contract.Error{Code: contract.ErrStale, Message: err.Error()}
 	case errors.Is(err, store.ErrConversationHeld):
 		return &contract.Error{Code: contract.ErrConflict, Message: "activation_changed"}
 	case errors.Is(err, store.ErrNotFound):
@@ -126,6 +128,12 @@ func conversationProblem(err error) *contract.Error {
 func (s *Service) CheckConversation(ctx context.Context, c private.Conversation, p private.Pin) *contract.Error {
 	_, _, problem := s.currentConversation(ctx, c, p)
 	return problem
+}
+
+// CheckRuntimeAdmission fences new work without rejecting a late receipt,
+// transcript, stop or output from the same conversation.
+func (s *Service) CheckRuntimeAdmission(ctx context.Context, session contract.SessionID) *contract.Error {
+	return conversationProblem(s.store.CheckTaskAdmission(ctx, session))
 }
 
 func (s *Service) RuntimeHello(ctx context.Context, c private.Conversation) (contract.RuntimeHello, *contract.Error) {

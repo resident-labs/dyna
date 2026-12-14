@@ -36,6 +36,9 @@ func (s *Store) MarkClosing(ctx context.Context, target contract.SessionID, disc
 		if err != nil {
 			return err
 		}
+		if err := s.finishTask(ctx, tx, target, contract.TaskBlocked, "The task lead was closed.", time.Now()); err != nil {
+			return err
+		}
 		if err := s.withdrawQuestions(ctx, tx, at); err != nil {
 			return err
 		}

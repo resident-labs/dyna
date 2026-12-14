@@ -9,14 +9,16 @@ import (
 )
 
 type ContextData struct {
-	Goals    []ContextGoal
-	Children []ContextChild
-	Contacts ContextContacts
-	Requests []ContextRequest
-	Held     Held
-	PRs      []ContextPR
-	Accounts []ContextAccount
-	Depth    int
+	TaskLead     contract.SessionID
+	TaskDeadline int64
+	Goals        []ContextGoal
+	Children     []ContextChild
+	Contacts     ContextContacts
+	Requests     []ContextRequest
+	Held         Held
+	PRs          []ContextPR
+	Accounts     []ContextAccount
+	Depth        int
 	// RootApproves is the root-approves kinds that are on in the session's room. It is read for the room's root only.
 	RootApproves []contract.RootApproval
 }
@@ -49,7 +51,9 @@ func (s *Store) ContextDataForSession(ctx context.Context, id contract.SessionID
 	if data.Accounts, err = s.ContextAccounts(ctx, id); err != nil {
 		return data, err
 	}
-	if data.Depth, err = s.ContextDepth(ctx, id); err != nil || !session.Root {
+	err = s.Read().QueryRowContext(ctx, `WITH RECURSIVE parents(id,parent) AS (SELECT id,parent FROM sessions WHERE id=?1 UNION ALL SELECT s.id,s.parent FROM sessions s JOIN parents p ON s.id=p.parent)
+ SELECT COUNT(*),COALESCE(MAX(c.lead),''),COALESCE(MAX(c.deadline),0) FROM parents p LEFT JOIN task_cycles c ON c.lead=p.id AND c.state='running'`, id).Scan(&data.Depth, &data.TaskLead, &data.TaskDeadline)
+	if err != nil || !session.Root {
 		return data, err
 	}
 	var approves string
@@ -258,12 +262,6 @@ func (s *Store) ContextPRs(ctx context.Context, id contract.SessionID) ([]Contex
 		err = rows.Scan(&p.Repo, &p.Number, &p.Draft, &p.Review, &p.CI, &p.Merge)
 		return
 	}, `SELECT repo,number,draft,review,ci,merge FROM pr_owners WHERE session=? AND state='open' ORDER BY repo,number`, id)
-}
-
-func (s *Store) ContextDepth(ctx context.Context, id contract.SessionID) (int, error) {
-	var depth int
-	err := s.Read().QueryRowContext(ctx, `WITH RECURSIVE parents(id,parent) AS (SELECT id,parent FROM sessions WHERE id=? UNION ALL SELECT s.id,s.parent FROM sessions s JOIN parents p ON s.id=p.parent) SELECT COUNT(*) FROM parents`, id).Scan(&depth)
-	return depth, err
 }
 
 func (s *Store) SavedTurnSections(ctx context.Context, turn contract.TurnID) ([]contract.ContextSection, bool, error) {

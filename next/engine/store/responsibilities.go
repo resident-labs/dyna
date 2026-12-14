@@ -207,12 +207,13 @@ func (s *Store) ClosePlan(ctx context.Context, order []contract.SessionID, to co
 				plan.Handed = append(plan.Handed, item)
 				continue
 			}
-			var open bool
-			if err := s.Read().QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM goal_items i JOIN goals g ON g.room=i.room AND g.number=i.goal WHERE g.session=? AND 'g'||g.number=? AND i.state='open')", id, item.ID).Scan(&open); err != nil {
+			var open, task bool
+			if err := s.Read().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM goal_items i JOIN goals g ON g.room=i.room AND g.number=i.goal WHERE g.session=?1 AND 'g'||g.number=?2 AND i.state='open'),
+    EXISTS(SELECT 1 FROM task_sessions WHERE session=?1)`, id, item.ID).Scan(&open, &task); err != nil {
 				return plan, err
 			}
 			switch {
-			case !open:
+			case !open || task && toRoot:
 				ended = append(ended, item)
 			case toRoot:
 				plan.Unheld = append(plan.Unheld, contract.GoalID(item.ID))

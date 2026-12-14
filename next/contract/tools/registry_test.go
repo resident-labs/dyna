@@ -120,6 +120,7 @@ func TestAgentActionsHideOwnerMethods(t *testing.T) {
 
 func TestPhaseOneActionCoverage(t *testing.T) {
 	required := map[string]string{
+		"task":    "start list cancel",
 		"context": "show", "question": "ask list", "post": "send", "session": "start list stop close restart replace_box set_profile move", "room": "log repos pause", "op": "withdraw", "hostexec": "request_grant", "pr": "open list status track untrack", "issue": "list status track untrack", "visual": "check", "computer": "open click move drag scroll key type text wait screenshot launch stop", "goal": "set list item done journal",
 	}
 	found := map[string]bool{}

@@ -232,6 +232,9 @@ func (s *Service) saveWorkflow2(ctx context.Context, owner store.Session, run st
 		run, changed, err = s.store.ContinueWorkflow2Run(ctx, run.ID, run.Script, meta.Description, meta.Profiles, meta.Inbox, edit, placement)
 	}
 	release()
+	if errors.Is(err, store.ErrTaskWorkflow) {
+		return response, &contract.Error{Code: contract.ErrForbidden, Message: err.Error()}
+	}
 	if errors.Is(err, store.ErrWorkflow2Placement) && problem != nil {
 		return response, problem
 	}

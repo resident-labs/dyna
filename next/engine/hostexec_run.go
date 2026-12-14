@@ -155,6 +155,9 @@ func (s *Service) HostexecRunEntry() approve.Entry {
 			a := args.(contract.HostexecRunArgs)
 			run := store.HostexecRun{Op: op, Grant: a.Grant, Host: a.Host, Scope: "dyna-hostexec-" + string(op) + ".scope", Timeout: a.Timeout}
 			if err := s.store.StartHostexec(ctx, run, who, a.Room, s.now()); err != nil {
+				if errors.Is(err, store.ErrTaskEnded) {
+					return contract.OpResult{Cause: contract.CauseStale, Error: err.Error()}
+				}
 				if errors.Is(err, store.ErrGrantInactive) {
 					return contract.OpResult{Cause: contract.CauseGrantInactive, Error: "grant no longer active"}
 				}

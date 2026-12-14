@@ -205,6 +205,9 @@ func (s *Store) MarkDormantClosing(ctx context.Context, id contract.SessionID, c
 			return err
 		}
 		changed = true
+		if err := s.finishTask(ctx, tx, id, contract.TaskBlocked, "The task lead was evicted.", time.Now()); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, `UPDATE hostexec_runs SET stopped='closed' WHERE ended_at IS NULL AND grant_id IN (SELECT id FROM grants WHERE to_kind='session' AND to_id=?)`, id); err != nil {
 			return err
 		}
