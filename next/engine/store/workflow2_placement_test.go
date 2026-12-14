@@ -21,7 +21,7 @@ func TestWorkflow2PlacementRechecksProofInsideBothWrites(t *testing.T) {
 			ctx := t.Context()
 			proof := &Workflow2Placement{Parent: "p"}
 			first := Workflow2Run{ID: "wf_first", Session: "s", Room: "r", ClientID: "one", Script: "one", Name: "run", Inbox: true}
-			if _, err := s.InsertWorkflow2Run(ctx, first, proof); err != nil {
+			if _, _, err := s.InsertWorkflow2Run(ctx, first, proof); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := s.writer.Exec(tc.change); err != nil {
@@ -29,16 +29,16 @@ func TestWorkflow2PlacementRechecksProofInsideBothWrites(t *testing.T) {
 			}
 			next := first
 			next.ID, next.ClientID, next.Name = "wf_next", "two", "next"
-			if _, err := s.InsertWorkflow2Run(ctx, next, proof); !errors.Is(err, tc.want) {
+			if _, _, err := s.InsertWorkflow2Run(ctx, next, proof); !errors.Is(err, tc.want) {
 				t.Fatalf("insert: %v", err)
 			}
-			if _, err := s.ContinueWorkflow2Run(ctx, first.ID, "two", "", nil, true, nil, proof); !errors.Is(err, tc.want) {
+			if _, _, err := s.ContinueWorkflow2Run(ctx, first.ID, "two", "", nil, true, nil, proof); !errors.Is(err, tc.want) {
 				t.Fatalf("continue: %v", err)
 			}
-			if got, err := s.InsertWorkflow2Run(ctx, first, proof); err != nil || got.ID != first.ID || got.Version != 1 {
+			if got, changed, err := s.InsertWorkflow2Run(ctx, first, proof); err != nil || changed || got.ID != first.ID || got.Version != 1 {
 				t.Fatalf("repeat: %+v %v", got, err)
 			}
-			if got, err := s.ContinueWorkflow2Run(ctx, first.ID, first.Script, "", nil, true, nil, proof); err != nil || got.State != contract.Workflow2Idle || got.Version != 1 {
+			if got, changed, err := s.ContinueWorkflow2Run(ctx, first.ID, first.Script, "", nil, true, nil, proof); err != nil || changed || got.State != contract.Workflow2Idle || got.Version != 1 {
 				t.Fatalf("same script: %+v %v", got, err)
 			}
 		})

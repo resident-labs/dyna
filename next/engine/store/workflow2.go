@@ -115,11 +115,13 @@ func (s *Store) checkWorkflow2Placement(ctx context.Context, tx *sql.Tx, owner c
 }
 
 // InsertWorkflow2Run records a new run. A repeated client ID of the same owner returns the first run instead.
-func (s *Store) InsertWorkflow2Run(ctx context.Context, run Workflow2Run, placement *Workflow2Placement) (Workflow2Run, error) {
+// The bool reports whether this call inserted the run.
+func (s *Store) InsertWorkflow2Run(ctx context.Context, run Workflow2Run, placement *Workflow2Placement) (Workflow2Run, bool, error) {
 	profiles, err := json.Marshal(run.Profiles)
 	if err != nil {
-		return run, err
+		return run, false, err
 	}
+	changed := false
 	err = s.Write(ctx, func(tx *sql.Tx) error {
 		if run.ClientID != "" {
 			first, err := scanWorkflow2Run(tx.QueryRowContext(ctx, "SELECT "+workflow2RunColumns+" FROM wf_runs WHERE session=? AND client_id=?", run.Session, run.ClientID))
@@ -141,9 +143,10 @@ func (s *Store) InsertWorkflow2Run(ctx context.Context, run Workflow2Run, placem
 		if _, err := tx.ExecContext(ctx, "INSERT INTO wf_runs(id,room,session,name,description,script,version,args,profiles,inbox,state,client_id,started_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", run.ID, run.Room, run.Session, run.Name, run.Description, run.Script, run.Version, run.Args, string(profiles), run.Inbox, run.State, run.ClientID, run.Started.UnixMilli()); err != nil {
 			return err
 		}
+		changed = true
 		return workflow2StateOf(ctx, tx, &run)
 	})
-	return run, err
+	return run, changed && err == nil, err
 }
 
 // workflow2NameFree refuses an inbox name a live run of the room other than self holds.
@@ -173,13 +176,14 @@ var ErrWorkflow2Changed = errors.New("the run is no longer in the expected state
 var ErrWorkflow2Paused = errors.New("resume the room before editing its workflow")
 
 // ContinueWorkflow2Run gives a run its next script version. A live run keeps going; an ended one opens again, keeping its nodes
-// and inbox.
-func (s *Store) ContinueWorkflow2Run(ctx context.Context, id contract.WorkflowRunID, script, description string, profiles []contract.ProfileName, inbox bool, edit *Workflow2Edit, placement *Workflow2Placement) (Workflow2Run, error) {
+// and inbox. The bool reports whether this call wrote a new version.
+func (s *Store) ContinueWorkflow2Run(ctx context.Context, id contract.WorkflowRunID, script, description string, profiles []contract.ProfileName, inbox bool, edit *Workflow2Edit, placement *Workflow2Placement) (Workflow2Run, bool, error) {
 	encoded, err := json.Marshal(profiles)
 	if err != nil {
-		return Workflow2Run{}, err
+		return Workflow2Run{}, false, err
 	}
 	var run Workflow2Run
+	changed := false
 	err = s.Write(ctx, func(tx *sql.Tx) error {
 		var err error
 		if run, err = scanWorkflow2Run(tx.QueryRowContext(ctx, "SELECT "+workflow2RunColumns+" FROM wf_runs WHERE id=?", id)); err != nil {
@@ -229,9 +233,10 @@ func (s *Store) ContinueWorkflow2Run(ctx context.Context, id contract.WorkflowRu
 		if _, err = tx.ExecContext(ctx, "UPDATE wf_runs SET script=?,description=?,profiles=?,inbox=?,version=?,state=?,result=?,ended_at=0 WHERE id=?", script, description, string(encoded), inbox, run.Version, run.State, run.Result, run.ID); err != nil {
 			return err
 		}
+		changed = true
 		return workflow2StateOf(ctx, tx, &run)
 	})
-	return run, err
+	return run, changed && err == nil, err
 }
 
 func (s *Store) Workflow2Run(ctx context.Context, id contract.WorkflowRunID) (Workflow2Run, error) {

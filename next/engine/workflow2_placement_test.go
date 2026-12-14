@@ -105,3 +105,32 @@ func TestWorkflow2PlacementDoesNotLockProfilesDuringCatalogRead(t *testing.T) {
 	}
 	r.run(script)
 }
+
+func TestWorkflow2PlacementOnlyStartsTheWinningContinue(t *testing.T) {
+	r := newWF2Rig(t)
+	started := r.run(wf2Inbox)
+	r.drain()
+	owner, err := r.st.Session(r.ctx, r.child)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := r.st.Workflow2Run(r.ctx, started.Run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run.Script += "// next"
+	meta, p := workflow2Meta(run.Script)
+	if p != nil {
+		t.Fatal(p)
+	}
+	// Both requests read v1 before either writer runs. Only one writes v2.
+	for range 2 {
+		got, p := r.s.saveWorkflow2(r.ctx, owner, run, meta, nil)
+		if p != nil || got.Run != started.Run || got.Version != 2 {
+			t.Fatalf("continue: %+v %v", got, p)
+		}
+	}
+	if start := r.boxGets().(contract.Workflow2Start); start.Run.Version != 2 || len(r.channel.Agents()) != 0 {
+		t.Fatalf("start v%d, %d extra messages", start.Run.Version, len(r.channel.Agents()))
+	}
+}

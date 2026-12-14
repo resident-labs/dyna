@@ -173,12 +173,12 @@ func (s *Service) saveWorkflow2(ctx context.Context, owner store.Session, run st
 	view, _, release := s.readProfiles()
 	placement, problem := s.workflow2Placement(ctx, owner, meta.Profiles, snapshot, read, view)
 	// Let the writer recognize a retry even if a new run would be refused.
-	id, version := run.ID, run.Version
+	var changed bool
 	if run.Version == 0 {
 		run.Description, run.Profiles, run.Inbox = meta.Description, meta.Profiles, meta.Inbox
-		run, err = s.store.InsertWorkflow2Run(ctx, run, placement)
+		run, changed, err = s.store.InsertWorkflow2Run(ctx, run, placement)
 	} else {
-		run, err = s.store.ContinueWorkflow2Run(ctx, run.ID, run.Script, meta.Description, meta.Profiles, meta.Inbox, edit, placement)
+		run, changed, err = s.store.ContinueWorkflow2Run(ctx, run.ID, run.Script, meta.Description, meta.Profiles, meta.Inbox, edit, placement)
 	}
 	release()
 	if errors.Is(err, store.ErrWorkflow2Placement) && problem != nil {
@@ -187,7 +187,7 @@ func (s *Service) saveWorkflow2(ctx context.Context, owner store.Session, run st
 	if errors.Is(err, store.ErrAdmissionStale) {
 		return response, &contract.Error{Code: contract.ErrConflict, Message: "the owner profile or provider activation changed; retry the workflow"}
 	}
-	if err == nil && (problem != nil || run.ID != id || run.Version == version) {
+	if err == nil && !changed {
 		// A repeated client ID or unchanged script needs no start: the box
 		// could finish that version before it arrives.
 		return contract.Workflow2RunResponse{Run: run.ID, Version: run.Version}, nil
