@@ -1,14 +1,17 @@
 package engine
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/engine/providerhost"
 	"github.com/resident-labs/dyna/engine/store"
 )
 
@@ -252,5 +255,167 @@ func TestStandingRestartAndFreshCycle(t *testing.T) {
 	}
 	if err := st.CheckTaskAdmission(ctx, lead); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestStandingSealsRetiredProviderEvenOnResume(t *testing.T) {
+	s, c, turn := taskRuntimeTurn(t)
+	ctx := t.Context()
+	lead := c.Session
+	sqlExec(t, s.store, `INSERT INTO standing_tasks(lead,cycle,state,every_ms,duration_ms,due_at,goal_text,done_when,brief) VALUES(?,1,'running',60000,3600000,0,'work','done','')`, lead)
+	if _, err := s.store.ClaimWorker(ctx, c, turn); err != nil {
+		t.Fatal(err)
+	}
+	if _, p := s.GoalDone(ctx, boxCaller(lead), contract.GoalDoneRequest{Summary: "verified"}); p != nil {
+		t.Fatal(p)
+	}
+	ended, err := s.event(c.Room, boxCaller(lead), contract.TurnEnded{Session: lead, Turn: turn, Outcome: contract.TurnCompleted})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.EndTurn(ctx, lead, contract.TurnOutputRequest{Turn: turn, Outcome: contract.TurnCompleted}, ended); err != nil {
+		t.Fatal(err)
+	}
+	sqlExec(t, s.store, `UPDATE hosts SET ssh='user@host' WHERE name='host'; UPDATE boxes SET state='stopped',want='stop' WHERE session=?1`, lead)
+	q, err := s.store.Settlements(ctx)
+	if err != nil || len(q) != 1 {
+		t.Fatalf("queue: %+v %v", q, err)
+	}
+	old := q[0]
+	host := &retiringHost{result: providerhost.ErrDisconnected}
+	s.runtime.host = host
+	runtime := &standingBoxes{}
+	s.boxes = runtime
+	resetLifecycle(s)
+	if err := s.settleStanding(ctx, old); !errors.Is(err, providerhost.ErrDisconnected) || runtime.stops != 0 {
+		t.Fatalf("unconfirmed provider retirement: %+v %v", runtime, err)
+	}
+	if err := s.store.SuspendStanding(ctx, old, "unconfirmed"); err != nil {
+		t.Fatal(err)
+	}
+	if n := rows(t, s.store, "SELECT count(*) FROM runtime_workers WHERE session=?", lead); n != 1 {
+		t.Fatalf("lost old worker: %d", n)
+	}
+	resume := contract.TaskResumeRequest{Room: c.Room, Lead: lead, Cycle: 1}
+	if _, p := s.TaskResume(ctx, owner, resume); p != nil {
+		t.Fatal(p)
+	}
+	if err := s.settleStanding(ctx, old); !errors.Is(err, store.ErrStandingChanged) {
+		t.Fatalf("old settlement after resume: %v", err)
+	}
+	host.result = nil
+	q, err = s.store.Settlements(ctx)
+	if err != nil || len(q) != 1 {
+		t.Fatalf("queue: %+v %v", q, err)
+	}
+	if err := s.settleStanding(ctx, q[0]); err != nil || runtime.stops != 1 {
+		t.Fatalf("resume: %+v %v", runtime, err)
+	}
+	next, err := s.store.NextTaskDeadline(ctx)
+	if err != nil || !next.After(time.Now()) {
+		t.Fatalf("next: %v %v", next, err)
+	}
+	if err := s.store.ExpireTasks(ctx, next); err != nil {
+		t.Fatal(err)
+	}
+	sqlExec(t, s.store, `UPDATE boxes SET state='ready' WHERE session=?`, lead)
+	event, err := s.engineEvent(c.Room, contract.TurnStarted{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	event.Time = next
+	d, err := s.dispatchConversation(ctx, lead, "second", event, false, false, "")
+	if err != nil || d.Turn != "second" || d.Conversation.Generation == c.Generation || d.Conversation.Recovery != "" || d.Conversation.Summary != "" {
+		t.Fatalf("new authority: %+v %v", d, err)
+	}
+	if _, err := s.store.ClaimWorker(ctx, c, turn); err == nil {
+		t.Fatal("old worker admitted")
+	}
+	if _, err := s.store.ClaimRuntimeTool(ctx, c, d.Turn, "stale"); err == nil {
+		t.Fatal("old callback admitted")
+	}
+}
+
+func TestStandingAlarmAndUncertainStopSuspendOnce(t *testing.T) {
+	s, room, id, ctx := setupRoot(t)
+	runtime := &standingBoxes{err: errors.New("stop acknowledgement lost")}
+	s.boxes = runtime
+	resetLifecycle(s)
+	sqlExec(t, s.store, `UPDATE hosts SET ssh='user@host' WHERE name='host'`)
+	r := standingRequest()
+	out, p := s.TaskStart(ctx, boxCaller(id), r)
+	if p != nil {
+		t.Fatal(p)
+	}
+	lead := out.Task.Lead
+	sqlExec(t, s.store, `UPDATE standing_tasks SET due_at=? WHERE lead=?`, time.Now().UnixMilli(), lead)
+	events, unsubscribe := s.store.Subscribe()
+	defer unsubscribe()
+	deadlines, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() { defer close(done); s.RunTaskDeadlines(deadlines) }()
+	defer func() { cancel(); <-done }()
+	wait := func(match func(contract.EventBody) bool) {
+		t.Helper()
+		timeout := time.After(5 * time.Second)
+		for {
+			select {
+			case event := <-events:
+				if match(event.Body) {
+					return
+				}
+			case <-timeout:
+				t.Fatal("no clock or settlement wake")
+			}
+		}
+	}
+	wait(func(event contract.EventBody) bool {
+		v, ok := event.(contract.SessionNotice)
+		return ok && v.Session == lead
+	})
+	turnctx, stop := context.WithCancel(ctx)
+	defer stop()
+	ch, p := testChannel(t, s, turnctx, boxCaller(lead))
+	if p != nil {
+		t.Fatal(p)
+	}
+	var start contract.TurnStart
+	select {
+	case msg := <-ch:
+		start = msg.Body.(contract.TurnStart)
+	case <-time.After(5 * time.Second):
+		t.Fatal("no turn")
+	}
+	if len(start.Inputs) != 1 || !start.Fresh || !strings.Contains(start.Inputs[0].Text, r.Brief) {
+		t.Fatalf("fresh work: %+v", start)
+	}
+	if _, p := s.GoalDone(ctx, boxCaller(lead), contract.GoalDoneRequest{Summary: "done"}); p != nil {
+		t.Fatal(p)
+	}
+	stop()
+	for range ch {
+	}
+	ended, err := s.event(room, boxCaller(lead), contract.TurnEnded{Session: lead, Turn: start.Turn, Outcome: contract.TurnCompleted})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.EndTurn(ctx, lead, contract.TurnOutputRequest{Turn: start.Turn, Outcome: contract.TurnCompleted}, ended); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleDone := make(chan struct{})
+	go func() { defer close(lifecycleDone); s.reconciler.Run(deadlines, nil); s.reconciler.Wait() }()
+	defer func() { cancel(); <-lifecycleDone }()
+	wait(func(event contract.EventBody) bool {
+		v, ok := event.(contract.SessionNotice)
+		return ok && v.Session == id
+	})
+	cancel()
+	<-done
+	if err := s.store.ExpireTasks(ctx, time.Now().Add(48*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	tsk, err := s.store.TaskByClientID(ctx, room, r.ClientID)
+	if err != nil || tsk.State != contract.TaskSuspended || tsk.Cycle != 1 || runtime.stops != 1 || rows(t, s.store, `SELECT count(*) FROM deliveries WHERE to_id=? AND wake=1`, id) != 1 {
+		t.Fatalf("stop did not suspend exactly once: %+v %+v %v", tsk, runtime, err)
 	}
 }
