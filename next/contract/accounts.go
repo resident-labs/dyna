@@ -224,6 +224,24 @@ type AgySwitch struct {
 	Host   HostName  `json:"host,omitempty"`
 }
 
+// AgyInspectRequest asks for strict inventory before cutover. It neither selects
+// an account nor checks activation eligibility. Only the owner may ask.
+type AgyInspectRequest struct{}
+
+type AgyInspectHost struct {
+	Host         HostName `json:"host"`
+	Registration int64    `json:"registration"`
+	ElapsedMS    int64    `json:"elapsedMs"`
+	// Failure names only the failed stage, never host output. Inert is present
+	// only on a complete observation, even when the count is zero.
+	Failure string `json:"failure,omitempty"`
+	Inert   *int   `json:"inert,omitempty"`
+}
+
+type AgyInspectResponse struct {
+	Hosts []AgyInspectHost `json:"hosts"`
+}
+
 // AgyUseRequest switches the Antigravity account every agy session uses, by id or by label. It runs for minutes at worst: it waits for
 // running agy turns to end, then swaps the sign-in host by host. The owner only.
 type AgyUseRequest struct {

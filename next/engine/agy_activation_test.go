@@ -31,7 +31,7 @@ type fakeAgyVerifier struct {
 	during     func(cutover string)
 }
 
-func (f *fakeAgyVerifier) Verify(_ context.Context, cutover string, snapshot store.HostRegistrationSnapshot) ([]store.AgyHostEvidence, error) {
+func (f *fakeAgyVerifier) Verify(_ context.Context, cutover string, snapshot store.HostRegistrationSnapshot, hostLimit time.Duration) ([]store.AgyHostEvidence, error) {
 	f.cutovers = append(f.cutovers, cutover)
 	if f.during != nil {
 		f.during(cutover)

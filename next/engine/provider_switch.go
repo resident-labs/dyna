@@ -145,7 +145,7 @@ func (a *AccountActions) agyCutoverPreview(ctx context.Context, out *contract.Ac
 		return &contract.Error{Code: contract.ErrUnavailable, Message: "this engine cannot verify that legacy agy is retired"}
 	}
 	plan, err := a.service.store.PlanAgyCutover(ctx, func(ctx context.Context, snapshot store.HostRegistrationSnapshot) ([]store.AgyHostEvidence, error) {
-		return a.agyVerifier.Verify(ctx, "", snapshot)
+		return a.agyVerifier.Verify(ctx, "", snapshot, time.Minute)
 	})
 	if errors.Is(err, store.ErrAgyCutoverImpossible) {
 		return &contract.Error{Code: contract.ErrConflict, Message: err.Error()}
@@ -323,9 +323,9 @@ func (a *AccountActions) packagesRefusal(ctx context.Context, out contract.Accou
 
 // AgyLegacyVerifier inspects, read-only, the hosts of a registration snapshot for any legacy agy program with access to a
 // sign-in: before the cutover begins when cutover is empty, else for that held cutover. It returns one entry per open
-// registration; an error says the inspection itself could not be made. A host it cannot inspect is an unverified entry.
+// registration in snapshot order. Each host has hostLimit including the driver gate; an error invalidates the batch.
 type AgyLegacyVerifier interface {
-	Verify(ctx context.Context, cutover string, snapshot store.HostRegistrationSnapshot) ([]store.AgyHostEvidence, error)
+	Verify(ctx context.Context, cutover string, snapshot store.HostRegistrationSnapshot, hostLimit time.Duration) ([]store.AgyHostEvidence, error)
 }
 
 // SetAgyVerifier lets the owner activate Antigravity accounts.
@@ -365,7 +365,7 @@ func (a *AccountActions) agyCutover(ctx context.Context) *contract.Error {
 			return &contract.Error{Code: contract.ErrConflict, Message: fmt.Sprintf("%d legacy agy boxes still run; stop them first; nothing was changed", n)}
 		}
 		plan, err := a.service.store.PlanAgyCutover(ctx, func(ctx context.Context, snapshot store.HostRegistrationSnapshot) ([]store.AgyHostEvidence, error) {
-			return a.agyVerifier.Verify(ctx, "", snapshot)
+			return a.agyVerifier.Verify(ctx, "", snapshot, time.Minute)
 		})
 		if err == nil {
 			cutover, err = a.service.store.BeginAgyCutover(ctx, plan, a.service.now())
@@ -389,7 +389,7 @@ func (a *AccountActions) agyCutover(ctx context.Context) *contract.Error {
 	if err != nil {
 		return failure(err)
 	}
-	evidence, err := a.agyVerifier.Verify(ctx, cutover.ID, snapshot)
+	evidence, err := a.agyVerifier.Verify(ctx, cutover.ID, snapshot, time.Minute)
 	if err != nil {
 		return &contract.Error{Code: contract.ErrUnavailable, Message: fmt.Sprintf("verifying that legacy agy is retired failed: %v; Antigravity stays held and nothing was activated", err)}
 	}
