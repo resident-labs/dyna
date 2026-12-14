@@ -31,7 +31,7 @@ import (
 // tools or restoration from the engine's visible transcript happens here.
 func RunConversation(ctx context.Context, link *http.Client) error {
 	worker := conversationWorker{
-		agyBinary: box.AgyBinary, accountDir: "/run/dyna/account", agyProxy: provider.AgyProxy(ctx),
+		agyBinary: box.AgyBinary, accountDir: "/run/dyna/account", agyProxy: provider.Proxy(ctx),
 		resume: provider.Resuming(ctx),
 	}
 	return worker.run(ctx, link)

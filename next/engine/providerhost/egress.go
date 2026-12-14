@@ -53,7 +53,7 @@ func listenEgress(dir string) (net.Listener, error) {
 	return net.Listen("unix", path)
 }
 
-// Links share one exit for the only active agy activation. It has no session
+// Each CLI provider has one exit for its current activation. It has no session
 // identity and carries no engine requests, model proxy or credentials.
 type exit struct {
 	activation private.Activation
@@ -68,7 +68,19 @@ func (s *Supervisor) acquireEgress(a private.Activation, public egress.Dial) (fu
 	if s.ActivationServes == nil {
 		return nil, errors.New("provider egress has no activation gate")
 	}
-	current := s.exit
+	var allowed func(string) (string, bool)
+	switch a.Provider {
+	case contract.ProviderAgy:
+		allowed = contract.AgyExitHost
+	case contract.ProviderVibe:
+		allowed = func(host string) (string, bool) {
+			const api = "api.mistral.ai"
+			return api, strings.ToLower(strings.TrimSuffix(host, ".")) == api
+		}
+	default:
+		return nil, egress.ErrRefused
+	}
+	current := s.exits[a.Provider]
 	if current == nil {
 		dir, err := egressDir(a)
 		if err != nil {
@@ -81,7 +93,7 @@ func (s *Supervisor) acquireEgress(a private.Activation, public egress.Dial) (fu
 		dial := func(ctx context.Context, network, address string) (net.Conn, error) {
 			// Serve already enforces CONNECT on port 443.
 			host, port, _ := net.SplitHostPort(address)
-			host, ok := contract.AgyExitHost(host)
+			host, ok := allowed(host)
 			if !ok {
 				return nil, egress.ErrRefused
 			}
@@ -93,7 +105,10 @@ func (s *Supervisor) acquireEgress(a private.Activation, public egress.Dial) (fu
 		}
 		ctx, cancel := context.WithCancel(context.Background())
 		current = &exit{activation: a, cancel: cancel, done: make(chan struct{})}
-		s.exit = current
+		if s.exits == nil {
+			s.exits = make(map[contract.AccountProvider]*exit)
+		}
+		s.exits[a.Provider] = current
 		go func() {
 			defer close(current.done)
 			_ = egress.Serve(ctx, []net.Listener{listener}, dial)
@@ -111,14 +126,14 @@ func (s *Supervisor) acquireEgress(a private.Activation, public egress.Dial) (fu
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		current.links--
-		if current.links == 0 && s.exit == current {
-			s.stopEgress()
+		if current.links == 0 && s.exits[a.Provider] == current {
+			s.stopEgress(current)
 		}
 	}, nil
 }
 
-func (s *Supervisor) stopEgress() {
-	s.exit.cancel()
-	<-s.exit.done
-	s.exit = nil
+func (s *Supervisor) stopEgress(current *exit) {
+	current.cancel()
+	<-current.done
+	delete(s.exits, current.activation.Provider)
 }
