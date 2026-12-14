@@ -63,7 +63,8 @@ func TestMain(m *testing.M) {
 		for {
 			req, _ := http.NewRequestWithContext(ctx, "GET", "http://dyna/channel", nil)
 			req.Header.Set("Home", home)
-			req.Header.Set("Proxy", AgyProxy(ctx))
+			req.Header.Set("Proxy", Proxy(ctx))
+			req.Header.Set("Adapter", string(Adapter(ctx)))
 			resp, err = client.Do(req)
 			if err == nil {
 				io.Copy(io.Discard, resp.Body)
@@ -83,7 +84,7 @@ func TestMain(m *testing.M) {
 }
 
 func TestWorkerSurvivesReconnectAndRetiresWithoutReplaying(t *testing.T) {
-	for _, adapter := range []string{"pig", "agy"} {
+	for _, adapter := range []string{"pig", "agy", "vibe"} {
 		t.Run(adapter, func(t *testing.T) { testReconnect(t, adapter) })
 	}
 }
@@ -96,7 +97,8 @@ func testReconnect(t *testing.T, adapter string) {
 		t.Fatal(err)
 	}
 	t.Setenv("TEST_KEY", "not for a conversation")
-	t.Setenv("DYNA_PROVIDER_AGY_PROXY", "must not inherit")
+	t.Setenv("DYNA_PROVIDER_PROXY", "must not inherit")
+	t.Setenv("DYNA_PROVIDER_ADAPTER", "must not inherit")
 	socket := filepath.Join(t.TempDir(), "control")
 	done := make(chan error, 1)
 	go func() { done <- supervise(ctx, socket, binary, adapter) }()
@@ -123,6 +125,9 @@ func testReconnect(t *testing.T, adapter string) {
 				data, _ := io.ReadAll(r.Body)
 				calls <- string(data)
 			case "/channel":
+				if r.Header.Get("Adapter") != adapter {
+					t.Error("worker adapter differs from manager")
+				}
 				got <- connection{r.Header.Get("Home"), r.Header.Get("Proxy"), func() { server.Close() }}
 				w.(http.Flusher).Flush()
 				<-r.Context().Done()
@@ -140,7 +145,7 @@ func testReconnect(t *testing.T, adapter string) {
 	a := attach(first)
 	b := attach(second)
 	defer b.close()
-	if a.proxy != b.proxy || adapter == "pig" && a.proxy != "" || adapter == "agy" && !strings.HasPrefix(a.proxy, "127.0.0.1:") {
+	if a.proxy != b.proxy || adapter == "pig" && a.proxy != "" || adapter != "pig" && !strings.HasPrefix(a.proxy, "127.0.0.1:") {
 		t.Fatalf("unexpected %s exit: %q %q", adapter, a.proxy, b.proxy)
 	}
 	if a.home == "" || a.home == b.home || <-calls != a.home || <-calls != b.home {

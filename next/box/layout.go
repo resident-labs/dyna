@@ -392,6 +392,12 @@ func (l Layout) HostAgyTokens() string { return filepath.Join(l.HostData, "agy",
 // HostAgyToken is the stored token copy of one added account.
 func (l Layout) HostAgyToken(id string) string { return filepath.Join(l.HostAgyTokens(), id) }
 
+// HostVibeRelease is the unmodified CLI distribution, including its runtime libraries.
+func (l Layout) HostVibeRelease() string { return filepath.Join(l.HostData, "vibe", "3.2.0") }
+
+// VibeBinary is inside the isolated provider container, never a compute box.
+const VibeBinary = "/opt/vibe/vibe-acp"
+
 // HostVibeToken is the private directory holding one Vibe sign-in (.env and auth_mechanism.json).
 func (l Layout) HostVibeToken(id string) string {
 	return filepath.Join(l.HostData, "vibe", "accounts", id)

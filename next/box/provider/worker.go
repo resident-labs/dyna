@@ -28,6 +28,7 @@ var ErrStateLost = errors.New("provider conversation state lost")
 type workerKey struct{}
 type lifecycle struct {
 	resume   bool
+	adapter  contract.Harness
 	proxy    string
 	listener *net.UnixListener
 	idle     atomic.Pointer[idleCheck]
@@ -60,8 +61,16 @@ func SetIdleCheck(ctx context.Context, after time.Duration, check func() bool) {
 	}
 }
 
-// AgyProxy is the manager's container-local host:port, absent for PiG.
-func AgyProxy(ctx context.Context) string {
+// Adapter is the harness selected by the activation, independently of the engine hello.
+func Adapter(ctx context.Context) contract.Harness {
+	if life, ok := ctx.Value(workerKey{}).(*lifecycle); ok {
+		return life.adapter
+	}
+	return ""
+}
+
+// Proxy is the manager's container-local host:port, absent for PiG.
+func Proxy(ctx context.Context) string {
 	if life, ok := ctx.Value(workerKey{}).(*lifecycle); ok {
 		return life.proxy
 	}
@@ -198,7 +207,7 @@ func keepModelBody(req *http.Request) (*http.Request, error) {
 }
 
 func serveWorker(ctx context.Context, listener *net.UnixListener, run func(context.Context, *http.Client) error) error {
-	life := &lifecycle{listener: listener, resume: os.Getenv("DYNA_RESUME") == "1", proxy: os.Getenv("DYNA_PROVIDER_AGY_PROXY")}
+	life := &lifecycle{listener: listener, resume: os.Getenv("DYNA_RESUME") == "1", adapter: contract.Harness(os.Getenv("DYNA_PROVIDER_ADAPTER")), proxy: os.Getenv("DYNA_PROVIDER_PROXY")}
 	ctx = context.WithValue(ctx, workerKey{}, life)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
