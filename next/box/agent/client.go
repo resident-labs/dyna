@@ -368,7 +368,7 @@ func (c *Client) TranscriptAppend(ctx context.Context, req contract.TranscriptAp
 
 func (c *Client) TurnOutput(ctx context.Context, result contract.TurnEnded) error {
 	jobs, hostJobs := c.shellJobs()
-	body, err := json.Marshal(contract.TurnOutputRequest{ShellJobs: len(jobs), Jobs: jobs, HostJobs: hostJobs, Turn: result.Turn, Outcome: result.Outcome, Error: result.Error, Cause: result.Cause, Final: result.Final, Data: result.Data, EndPosts: result.EndPosts, Model: result.Usage.Model, Usage: result.Usage, Unread: result.Unread, ModelRetryAfterSeconds: result.ModelRetryAfterSeconds})
+	body, err := json.Marshal(contract.TurnOutputRequest{ShellJobs: len(jobs), Jobs: jobs, HostJobs: hostJobs, Turn: result.Turn, Outcome: result.Outcome, Error: result.Error, Cause: result.Cause, Final: result.Final, Data: result.Data, EndPosts: result.EndPosts, Model: result.Usage.Model, Usage: result.Usage, Unread: result.Unread, ModelRetryAfterSeconds: result.ModelRetryAfterSeconds, AgyModelQuotaUntil: result.AgyModelQuotaUntil})
 	if err != nil {
 		return err
 	}

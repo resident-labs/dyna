@@ -50,6 +50,7 @@ var (
 type failure struct {
 	cause      contract.FailureCause
 	message    string
+	quotaUntil int64 // confirmed model exhaustion only, UTC Unix milliseconds
 	retryAfter int64 // seconds, for CauseModelFailed
 	broken     bool  // agy's saved conversation can no longer be sent
 	resume     bool  // a 404 after the model answered: T3 sends "continue" once within the turn (adapter.ts:10242-10275)

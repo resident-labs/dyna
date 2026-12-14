@@ -652,6 +652,17 @@ func (a *agent) prompt(id json.RawMessage, text string, steered, held chan strin
 		a.text("after steer")
 		a.end(id, "end_turn")
 	// An upstream failure: agy shows it as chat text and ends the turn, and writes an error step to the session log.
+	case "quota-confirmed", "quota-chat", "quota-mixed":
+		const quota = "Error 429, Message: out [reason:QUOTA_EXHAUSTED quotaResetDelay:4m42s ], Status: RESOURCE_EXHAUSTED"
+		if verb == "quota-chat" {
+			a.text(quota)
+			a.end(id, "end_turn")
+			return
+		}
+		if verb == "quota-mixed" {
+			a.step(sessiondb.StepError, "Error 403, Message: restricted, Status: PERMISSION_DENIED")
+		}
+		a.failStep(id, quota, false)
 	case "quota":
 		a.failStep(id, "Error 429, Message: You have exhausted your capacity on this model. Your quota will reset after 4m42s. Resets in 4m42s., Status: RESOURCE_EXHAUSTED", false)
 	case "forbidden":

@@ -270,6 +270,7 @@ func (h *Harness) endTurn(t *turn, err error) (contract.TurnEnded, error) {
 	case err != nil:
 		return res, err
 	case t.fail != nil:
+		res.AgyModelQuotaUntil = t.fail.quotaUntil
 		res.Outcome, res.Error, res.Cause, res.ModelRetryAfterSeconds = contract.TurnFailed, t.fail.message, t.fail.cause, t.fail.retryAfter
 		return res, nil
 	case t.stopped:

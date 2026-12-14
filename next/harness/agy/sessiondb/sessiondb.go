@@ -38,6 +38,7 @@ var (
 type Step struct {
 	Error        string // the payload of an error step, empty for any other
 	IsError      bool
+	Ambiguous    bool // truncated payload or more than one error in this prompt
 	ReachedModel bool // a planner response came within the prompt, so the model answered
 }
 
@@ -139,8 +140,10 @@ func (l *Log) Check() (*Step, string) {
 	step, _, err := readSteps(path, func(db *sql.DB) (*Step, error) {
 		var typ int64
 		var payload []byte
-		err := db.QueryRow(`SELECT step_type, substr(step_payload, 1, ?) FROM steps WHERE idx > ? ORDER BY idx DESC LIMIT 1`,
-			maxErrorPayload, l.start).Scan(&typ, &payload)
+		var multiple bool
+		err := db.QueryRow(`SELECT step_type, substr(step_payload, 1, ?1),
+            CASE WHEN step_type=?3 THEN EXISTS(SELECT 1 FROM steps WHERE idx > ?2 AND step_type=?3 LIMIT 1 OFFSET 1) ELSE 0 END
+            FROM steps WHERE idx > ?2 ORDER BY idx DESC LIMIT 1`, maxErrorPayload, l.start, errorStepType).Scan(&typ, &payload, &multiple)
 		if err == sql.ErrNoRows {
 			return nil, nil
 		}
@@ -150,6 +153,7 @@ func (l *Log) Check() (*Step, string) {
 		s := &Step{IsError: typ == errorStepType}
 		if s.IsError {
 			s.Error = string(payload)
+			s.Ambiguous = multiple || len(payload) >= maxErrorPayload
 		}
 		var one int
 		err = db.QueryRow("SELECT 1 FROM steps WHERE idx > ? AND step_type = ? LIMIT 1", l.start, plannerResponseStepType).Scan(&one)
