@@ -18,6 +18,7 @@ import (
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/harness/pig/pigtest"
+	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
 // fakeRunEngine keeps a run's nodes and inbox as the engine's store does, for one run.
@@ -249,12 +250,12 @@ func newWorkflowBox(t *testing.T, model *pigtest.Model, engine workflowEngine, w
 	go client.Run(ctx)
 	agents := NewAgents(ctx, AgentsConfig{
 		Engine: discardAgentEngine{}, Transcript: NewTranscript(&transcriptEngine{}, sessions), Sessions: sessions, Slots: 4,
-		Open: func(ctx context.Context, turn contract.AgentTurn, dir string, toolCall func()) (agentSession, error) {
+		Open: func(ctx context.Context, turn contract.AgentTurn, dir string, schema *jsonschema.Schema, toolCall func()) (agentSession, error) {
 			shell, err := client.agentShell(ctx, turn.ID, box.sockets, filepath.Join(agentDir, "build-lock"))
 			if err != nil {
 				return nil, err
 			}
-			return openAgent(ctx, agentBox{AgentDir: agentDir, Workdir: work, Core: "core", Shell: shell}, models, turn, dir, toolCall)
+			return openAgent(ctx, agentBox{AgentDir: agentDir, Workdir: work, Core: "core", Shell: shell}, models, turn, dir, schema, toolCall)
 		},
 	})
 	trees := filepath.Join(t.TempDir(), "runs")

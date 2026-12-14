@@ -99,7 +99,7 @@ func (c *Client) Run(ctx context.Context) {
 		case item := <-c.queue:
 			var delay backoff
 			for {
-				body, err := c.postPinned(ctx, item.method, item.body, item.turn)
+				body, err := postPinned(ctx, c.http, item.method, item.body, item.turn)
 				var rejected apiError
 				if err == nil || errors.As(err, &rejected) || ctx.Err() != nil {
 					item.result <- response{body, err}
@@ -119,10 +119,10 @@ func (c *Client) Run(ctx context.Context) {
 }
 
 func (c *Client) post(ctx context.Context, method contract.Method, body []byte) ([]byte, error) {
-	return c.postPinned(ctx, method, body, "")
+	return postPinned(ctx, c.http, method, body, "")
 }
 
-func (c *Client) postPinned(ctx context.Context, method contract.Method, body []byte, turn contract.TurnID) ([]byte, error) {
+func postPinned(ctx context.Context, client *http.Client, method contract.Method, body []byte, turn contract.TurnID) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://dyna/v1/"+string(method), bytes.NewReader(body))
 	if err != nil {
 		return nil, err
@@ -131,7 +131,7 @@ func (c *Client) postPinned(ctx context.Context, method contract.Method, body []
 	if turn != "" {
 		req.Header.Set(contract.TurnHeader, string(turn))
 	}
-	resp, err := c.http.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -404,39 +404,53 @@ func (c *Client) ComputeAnswer(ctx context.Context, answer contract.ComputeAnswe
 	if err != nil {
 		return err
 	}
+	_, err = c.postUntilAnswered(ctx, contract.MethodComputeAnswer, body)
+	return err
+}
+
+// postUntilAnswered waits out a broken socket without occupying the outbox.
+// An engine refusal is an answer too, even when its code is unavailable.
+// Only for requests whose identity the engine checks before doing work.
+func (c *Client) postUntilAnswered(ctx context.Context, method contract.Method, body []byte) ([]byte, error) {
 	for delay := (backoff{}); ; {
-		_, err := c.post(ctx, contract.MethodComputeAnswer, body)
+		data, err := c.post(ctx, method, body)
 		var rejected apiError
 		if err == nil || errors.As(err, &rejected) || !delay.wait(ctx) {
-			return err
+			return data, err
 		}
 	}
 }
 
-// A dispatch can wait for a model. Bypass the retrying outbox: duplicating
-// the prompt after an uncertain result could repeat external work. The worker
-// also needs the outbox free for compute results while this request is open.
+// A dispatch can wait for a model. Leave the outbox free for its own calls.
+// DispatchAgent lets a legacy turn recover its binding but refuses a second
+// dispatch of a provider turn before the prompt can be sent again.
 func (c *Client) AgentDispatch(ctx context.Context, req contract.AgentDispatchRequest) (contract.AgentDispatchResponse, error) {
 	var out contract.AgentDispatchResponse
 	body, err := json.Marshal(req)
 	if err != nil {
 		return out, err
 	}
-	data, p := c.forward(ctx, contract.MethodAgentDispatch, body)
-	if p != nil {
-		return out, errors.New(p.Message)
+	data, err := c.postUntilAnswered(ctx, contract.MethodAgentDispatch, body)
+	if err != nil {
+		return out, err
 	}
 	return out, json.Unmarshal(data, &out)
 }
+
 func (c *Client) AgentControl(ctx context.Context, req contract.AgentControlRequest) error {
 	body, err := json.Marshal(req)
 	if err != nil {
 		return err
 	}
-	if _, p := c.forward(ctx, contract.MethodAgentControl, body); p != nil {
-		return errors.New(p.Message)
+	// Controls have no receipt. Only a failed dial proves the engine
+	// did not already receive this steer or stop.
+	for delay := (backoff{}); ; {
+		_, err := c.post(ctx, contract.MethodAgentControl, body)
+		var op *net.OpError
+		if !errors.As(err, &op) || op.Op != "dial" || !delay.wait(ctx) {
+			return err
+		}
 	}
-	return nil
 }
 
 func (c *Client) AgentStarted(ctx context.Context, req contract.AgentStartedRequest) error {

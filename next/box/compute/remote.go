@@ -68,20 +68,9 @@ func (r *Remote) Context(ctx context.Context, turn contract.TurnID) ([]contract.
 // turn turn names, which the box runs once through its own Dyna server. A call the box did not answer says why, its
 // outcome unknown when the answer was lost; it is never sent again.
 func (r *Remote) Dyna(discord bool, turn func() contract.TurnID) (*dynamcp.Server, error) {
-	return dynamcp.NewRemote(func(ctx context.Context, name, call, root string, args map[string]json.RawMessage) dynamcp.Result {
-		data, err := json.Marshal(args)
-		if err != nil {
-			return dynamcp.Result{Content: []dynamcp.Content{{Type: "text", Text: err.Error()}}, IsError: true}
-		}
-		result := r.Call(ctx, contract.ToolRequest{Turn: turn(), Call: call, Root: root, Tool: "mcp__dyna__" + name, Args: data})
-		if result.Error != "" {
-			return dynamcp.Result{Content: []dynamcp.Content{{Type: "text", Text: result.Error}}, IsError: true}
-		}
-		out := dynamcp.Result{IsError: result.IsError, StructuredContent: result.Structured}
-		for _, block := range result.Content {
-			out.Content = append(out.Content, dynamcp.Content(block))
-		}
-		return out
+	return dynamcp.NewRemote(func(ctx context.Context, req contract.ToolRequest) contract.ToolResult {
+		req.Turn = turn()
+		return r.Call(ctx, req)
 	}, discord)
 }
 

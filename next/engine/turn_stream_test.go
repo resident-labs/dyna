@@ -16,10 +16,11 @@ import (
 )
 
 type fixtureRuntime struct {
-	links      atomic.Int32
-	resume     atomic.Int32
-	disconnect chan struct{}
-	messages   chan contract.BoxMessage
+	resumeError chan error
+	links       atomic.Int32
+	resume      atomic.Int32
+	disconnect  chan struct{}
+	messages    chan contract.BoxMessage
 }
 
 type fixtureStream struct {
@@ -50,6 +51,11 @@ func (f *fixtureRuntime) Serve(ctx context.Context, _ private.Activation, _ cont
 
 func (f *fixtureRuntime) Resume(ctx context.Context, a private.Activation, id contract.SessionID, g string, h http.Handler) error {
 	f.resume.Add(1)
+	select {
+	case err := <-f.resumeError:
+		return err
+	default:
+	}
 	return f.Serve(ctx, a, id, g, h)
 }
 
@@ -71,7 +77,7 @@ func TestRuntimeTurnsStayOffTheComputeChannel(t *testing.T) {
 	if hello, p := s.BoxHello(ctx, caller, contract.BoxHelloRequest{ComputeOnly: true, Workspace: "compute", Conversations: true}); p != nil || !hello.ComputeOnly {
 		t.Fatalf("compute: %+v %v", hello, p)
 	}
-	host := &fixtureRuntime{messages: make(chan contract.BoxMessage), disconnect: make(chan struct{})}
+	host := &fixtureRuntime{messages: make(chan contract.BoxMessage), disconnect: make(chan struct{}), resumeError: make(chan error, 1)}
 	s.SetRuntime(ctx, host, func(c private.Conversation, m <-chan contract.BoxMessage, lost func()) http.Handler {
 		if c.Session != sid || c.Agent != "" || c.Activation != activation || c.Model.ID != "m" {
 			t.Errorf("unexpected binding %+v", c)
@@ -158,12 +164,28 @@ func TestRuntimeTurnsStayOffTheComputeChannel(t *testing.T) {
 	if stop := model().(contract.TurnStop); stop.Turn != start.Turn {
 		t.Fatalf("stop: %+v", stop)
 	}
-	// Loss during a stop is still ambiguous. It must settle on the existing
-	// compute channel, not start a new worker or rerun the original command.
+	// Even a second disconnect followed by a failed lookup must preserve
+	// the worker and the committed stop. Only explicit loss can retire it.
+	host.resumeError <- errors.New("could not confirm provider container presence")
 	select {
 	case host.disconnect <- struct{}{}:
 	case <-time.After(3 * time.Second):
 		t.Fatal("no second link")
+	}
+	if replay := model().(contract.TurnStart); replay.Turn != start.Turn || replay.Conversation.Generation != binding.Generation {
+		t.Fatalf("different replay during stop: %+v", replay)
+	}
+	if stop := model().(contract.TurnStop); stop.Turn != start.Turn || host.resume.Load() != 3 || host.links.Load() != 3 {
+		t.Fatalf("lost stop after reattach: %+v", stop)
+	}
+	if got := model().(contract.TurnSteer); got.Input.Delivery != steer.Input.Delivery {
+		t.Fatalf("steer after reattach: %+v", got)
+	}
+	host.resumeError <- providerhost.ErrConversationLost
+	select {
+	case host.disconnect <- struct{}{}:
+	case <-time.After(3 * time.Second):
+		t.Fatal("no third link")
 	}
 	select {
 	case message := <-compute:
@@ -187,7 +209,7 @@ func TestRuntimeTurnsStayOffTheComputeChannel(t *testing.T) {
 	}
 	wakeSession(t, s, ctx, room, sid)
 	next := model().(contract.TurnStart)
-	if next.Turn == start.Turn || next.Conversation.Generation == binding.Generation || !strings.Contains(next.Conversation.Recovery, "Outstanding jobs reported: 1") || host.resume.Load() != 1 {
+	if next.Turn == start.Turn || next.Conversation.Generation == binding.Generation || !strings.Contains(next.Conversation.Recovery, "Outstanding jobs reported: 1") || host.resume.Load() != 4 {
 		t.Fatalf("recovery: %+v", next)
 	}
 	for _, input := range next.Inputs {

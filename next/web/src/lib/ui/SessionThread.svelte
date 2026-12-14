@@ -440,14 +440,14 @@
         {/each}
         {#each segments as segment, position (segment.id)}
           {#each segment.steers as steer (steer.id)}{@render inputRow(turn, steer.id, steer.id, steerInput(steer))}{/each}
-          <!-- Dyna: In a finished turn, each work group collapses in place to its own row so narration stays divided by the work it refers to. -->
-          {#if turn.ended && !position && turn.olderItems}
+          <!-- Even a live turn may have no visible tools to expand. -->
+          {#if !position && turn.olderItems}
             <button class="work-header" onclick={() => void readContinuation(turn, "older")}>Earlier work<span><Icon name="chevron" size={14} /></span></button>
           {/if}
           {#each deriveTimelineGroups(segment.items) as group (group.id)}
             {#if group.kind === "work"}
               <ThreadWork fold={!!turn.ended} items={group.items} finished={store.finished.get(session)} ended={!running(turn)} started={turn.started} {now} activity={store.activityKinds.get(session)} {chunks} {session} onmedia={key => openMedia(key, 0)}
-                onopen={() => { if (turn.olderItems) void readContinuation(turn, "older"); }}
+                onopen={() => { if (turn.ended && turn.olderItems) void readContinuation(turn, "older"); }}
                 onload={async (item, part) => { if (!await fetchPart(turn.id, item.id, part)) throw new Error("Part did not load"); }} />
             {:else if group.kind === "posts"}
               {#each group.item.posts ?? [] as post (post.id)}

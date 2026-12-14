@@ -90,7 +90,10 @@ func (w conversationWorker) run(ctx context.Context, link *http.Client) error {
 	}
 	go client.Run(ctx)
 	if hello.Agent {
-		return errors.New("an agent conversation needs its own runner")
+		if hello.Harness != contract.HarnessPig {
+			return errors.New("unsupported workflow agent harness")
+		}
+		return runAgentConversation(ctx, client, hello, home, cwd)
 	}
 	c, err := w.open(ctx, client, hello, home, cwd)
 	if err != nil {
@@ -156,6 +159,7 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 	}
 	activity := &activity{}
 	c := &runningConversation{client: client, hello: hello, runner: runner, server: server, transcript: transcript, activity: activity}
+	reporter := conversationReporter{Client: client}
 	switch hello.Harness {
 	case contract.HarnessPig:
 		agentDir := filepath.Join(home, "pi")
@@ -249,10 +253,11 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 			return nil, err
 		}
 		sandbox.BindAgy(session.Harness)
+		reporter.stateLost = session.StateLost
 		c.native = session
 	}
 	runner.Harness = c.native
-	runner.Sink = endedSink{turnReporter: conversationReporter{client}, transcript: transcript, files: c.files}
+	runner.Sink = endedSink{turnReporter: reporter, transcript: transcript, files: c.files}
 	return c, nil
 }
 
@@ -266,7 +271,10 @@ func (c *runningConversation) serve(ctx context.Context) (err error) {
 		if err == context.Canceled {
 			err = nil
 		}
-		err = errors.Join(err, c.native.Close())
+		// The supervisor accepts exact state loss only after a clean join.
+		if closeErr := c.native.Close(); closeErr != nil {
+			err = errors.Join(err, closeErr)
+		}
 	}()
 	provider.SetIdleCheck(ctx, c.park)
 	activityTicks := time.NewTicker(time.Second)
@@ -396,9 +404,18 @@ func checkConversationMessage(hello contract.RuntimeHello, message contract.BoxM
 	return nil
 }
 
-type conversationReporter struct{ *Client }
+type conversationReporter struct {
+	*Client
+	stateLost func() bool
+}
 
 func (c conversationReporter) TurnOutput(ctx context.Context, result contract.TurnEnded) error {
+	// Delivery receipts and the transcript have gone first. On native loss,
+	// the engine must settle the turn and retire its generation in one commit.
+	// An ordinary failed output would leave the interrupted session reusable.
+	if c.stateLost != nil && c.stateLost() {
+		return provider.ErrStateLost
+	}
 	// The engine reads the pin from body.turn. Only this report waits for
 	// compute to come back so the engine can snapshot its jobs.
 	var delay backoff
