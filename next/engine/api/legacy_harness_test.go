@@ -15,10 +15,7 @@ type harnessService struct {
 	harness  contract.Harness
 	err      error
 	lookedUp contract.BoxID
-	cutover  bool
 }
-
-func (s *harnessService) AgyCutoverBegun(context.Context) (bool, error) { return s.cutover, nil }
 
 func (s *harnessService) BoxHarness(_ context.Context, id contract.BoxID) (contract.Harness, error) {
 	s.lookedUp = id
@@ -56,7 +53,7 @@ func TestBoxRoutesFollowTheLastHello(t *testing.T) {
 		{"before hello", "", nil, http.StatusForbidden},
 		{"legacy PiG", contract.HarnessPig, nil, http.StatusOK},
 		{"compute only", "", nil, http.StatusForbidden},
-		{"legacy agy", contract.HarnessAgy, nil, http.StatusOK},
+		{"legacy agy", contract.HarnessAgy, nil, http.StatusForbidden},
 		{"unknown", "new", nil, http.StatusForbidden},
 		{"lookup failed", contract.HarnessPig, errors.New("unavailable"), http.StatusForbidden},
 	} {

@@ -76,7 +76,7 @@ func (s *Store) StopStale(ctx context.Context, ids []contract.SessionID) ([]cont
 // A v2 run that holds the box wants it up: a one-shot run, or a persistent run with an item waiting. A paused room waits for its resume.
 func (s *Store) WakeStopped(ctx context.Context) error {
 	return s.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE boxes SET want='run' WHERE want='stop' AND state='stopped' AND EXISTS (SELECT 1 FROM sessions s JOIN rooms r ON r.id=s.room WHERE s.id=boxes.session AND s.state='open' AND s.closed_at IS NULL AND r.paused_at IS NULL AND (EXISTS (SELECT 1 FROM deliveries d WHERE d.to_kind='session' AND d.to_id=s.id AND d.wake=1 AND d.state='pending' AND d.state IN ('pending','taken')) OR EXISTS (SELECT 1 FROM sessions c WHERE c.parent=s.id AND c.closed_at IS NULL) OR EXISTS (SELECT 1 FROM workflow_runs r WHERE r.session=s.id AND r.state='running' AND r.sub!='' AND r.key='') OR EXISTS (SELECT 1 FROM wf_runs wr WHERE wr.session=s.id AND `+workflow2Holds+`)))`)
+		_, err := tx.ExecContext(ctx, `UPDATE boxes AS b SET want='run' WHERE want='stop' AND state='stopped' AND EXISTS (SELECT 1 FROM sessions s JOIN rooms r ON r.id=s.room WHERE s.id=b.session AND NOT `+heldAgyBox+` AND s.state='open' AND s.closed_at IS NULL AND r.paused_at IS NULL AND (EXISTS (SELECT 1 FROM deliveries d WHERE d.to_kind='session' AND d.to_id=s.id AND d.wake=1 AND d.state='pending' AND d.state IN ('pending','taken')) OR EXISTS (SELECT 1 FROM sessions c WHERE c.parent=s.id AND c.closed_at IS NULL) OR EXISTS (SELECT 1 FROM workflow_runs r WHERE r.session=s.id AND r.state='running' AND r.sub!='' AND r.key='') OR EXISTS (SELECT 1 FROM wf_runs wr WHERE wr.session=s.id AND `+workflow2Holds+`)))`)
 		return err
 	})
 }
@@ -232,21 +232,13 @@ func (s *Store) WakeTerminal(ctx context.Context, id contract.BoxID) error {
 
 // CompactionDue says whether a quiet stop should try a compaction first, and for which turn. A quiet period runs from the
 // session's last turn, and session.compacted names the turn it tried after, so a failed try is not repeated. A paused room
-// spends nothing, so it stops without one. With afterFailureQuiet, a session whose last turn failed stops without one either: a compaction
-// is a prompt to the model, and a failure such as a usage limit, a sign-in or a restriction would answer it with the same failure. For the
-// same reason an agy session takes none while its account's usage limit stands, whatever its last turn did.
-func (s *Store) CompactionDue(ctx context.Context, id contract.SessionID, afterFailureQuiet bool, now time.Time) (contract.TurnID, bool, error) {
+// spends nothing, so it stops without one. Only local PiG ever asks for one.
+func (s *Store) CompactionDue(ctx context.Context, id contract.SessionID) (contract.TurnID, bool, error) {
 	var turn sql.NullString
 	var due bool
 	err := s.Read().QueryRowContext(ctx, `WITH last(id) AS (SELECT id FROM turns WHERE session=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1)
-		SELECT (SELECT id FROM last),r.paused_at IS NULL AND NOT (?2 AND (SELECT outcome FROM turns WHERE id=(SELECT id FROM last))='failed') AND (SELECT json_extract(CAST(e.body AS TEXT),'$.turn') FROM events e WHERE e.room=s.room AND e.from_kind='session' AND e.from_id=s.id AND e.type='session.compacted' ORDER BY e.seq DESC LIMIT 1) IS NOT (SELECT id FROM last)
-		FROM sessions s JOIN rooms r ON r.id=s.room WHERE s.id=?1`, id, afterFailureQuiet).Scan(&turn, &due)
-	if err == nil && due && afterFailureQuiet {
-		var limited bool
-		if limited, err = s.agyLimited(ctx, s.Read(), now); limited {
-			due = false
-		}
-	}
+		SELECT (SELECT id FROM last),r.paused_at IS NULL AND (SELECT json_extract(CAST(e.body AS TEXT),'$.turn') FROM events e WHERE e.room=s.room AND e.from_kind='session' AND e.from_id=s.id AND e.type='session.compacted' ORDER BY e.seq DESC LIMIT 1) IS NOT (SELECT id FROM last)
+		FROM sessions s JOIN rooms r ON r.id=s.room WHERE s.id=?1`, id).Scan(&turn, &due)
 	return contract.TurnID(turn.String), due && turn.Valid, err
 }
 
@@ -260,13 +252,29 @@ func (s *Store) NoteBoxHello(ctx context.Context, box contract.BoxID, req contra
  AND (?2='' OR NOT EXISTS (SELECT 1 FROM box_workspaces WHERE box=?1 AND generation=?2))`, box, req.Workspace); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, "UPDATE boxes SET launch_gen=?,harness=?,can_handoff=? WHERE id=?", req.LaunchGen, harness, req.CanHandoff, box); err != nil {
+		if _, err := tx.ExecContext(ctx, "UPDATE boxes SET launch_gen=?,harness=?,can_handoff=?,agy=0 WHERE id=?", req.LaunchGen, harness, req.CanHandoff, box); err != nil {
 			return err
 		}
 		_, err := tx.ExecContext(ctx, `INSERT INTO box_workspaces(box,generation,conversations) VALUES(?,?,?)
  ON CONFLICT(box) DO UPDATE SET generation=excluded.generation,conversations=excluded.conversations`, box, req.Workspace, req.Conversations)
 		return err
 	})
+}
+
+// A PiG handoff may wake a retired box only once the old turn settled.
+// A stranded local turn requires explicit stop and owner replacement.
+const heldAgyBox = `(` + legacyAgyBox + ` AND (s.handoff<=b.launch_gen OR EXISTS (SELECT 1 FROM turns t WHERE t.session=s.id AND t.ended_at IS NULL)))`
+
+const legacyAgyBox = `(b.harness='agy' OR (b.harness='' AND b.agy))`
+
+// LegacyAgyLaunch identifies an in-box agy assignment, including boxes
+// created for agy before the first hello recorded a harness. A PiG assignment
+// can have a historical placement preference; it isn't a live agy binding.
+func (s *Store) LegacyAgyLaunch(ctx context.Context, id contract.BoxID) (bool, int64, error) {
+	var legacy bool
+	var gen int64
+	err := s.Read().QueryRowContext(ctx, `SELECT `+legacyAgyBox+`,launch_gen FROM boxes b WHERE id=?`, id).Scan(&legacy, &gen)
+	return legacy, gen, err
 }
 
 // BoxHarness is the harness assigned at the last hello, empty before hello or for compute only.

@@ -21,10 +21,10 @@ func (s *Store) CheckWorkflowArchive(ctx context.Context) error {
 		return err
 	}
 	if active {
-		return errors.New("active workflows v1 runs or subscriptions: start the switch build (973985324a0e) first to retire them, then upgrade")
+		return errors.New("active workflows v1 runs or subscriptions: start the switch build (d3937c512d07) first to retire them, then upgrade")
 	}
 	if openCrew != "" {
-		return fmt.Errorf("workflows v1 crew %s has not finished closing: close it if still open and wait for closure on the switch build (973985324a0e) before upgrading", openCrew)
+		return fmt.Errorf("workflows v1 crew %s has not finished closing: close it if still open and wait for closure on the switch build (d3937c512d07) before upgrading", openCrew)
 	}
 	return nil
 }

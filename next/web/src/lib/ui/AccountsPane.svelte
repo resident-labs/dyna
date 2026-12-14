@@ -2,10 +2,10 @@
   import { onMount, tick, type Snippet } from "svelte";
   import { call, SignedOut } from "../client.ts";
   import { accountChips, accountItems, accountLine, accountPaused, accountPauseText, accountPill, addProviderError, loginUnfinished, pasteFailure, pollFailure, labelRefusal, parseModelIDs, providerChoices, refused, reconnectUnavailable, removalPrompt,
-    needsSignIn, renewalNote, resumeProblem, quotaHeld, providerSwitch, type ProviderSwitch, agyUse, resumedLine, switchProblem, usageHint, usageNote, type AccountItem } from "../accounts.ts";
+    needsSignIn, renewalNote, resumeProblem, quotaHeld, providerSwitch, type ProviderSwitch, agyStatus, switchProblem, usageHint, usageNote, type AccountItem } from "../accounts.ts";
   import { balancesText, visibleWindows } from "../usage.ts";
   import { confirm } from "../modal.ts";
-  import type { Account, AccountProviderInfo, AccountUsage, AccountsConnectResponse, AccountsActivateResponse, ProviderActivation, AgySwitch, AgyUseHost, ConnectFlow, RoomSummary } from "../contract.gen.ts";
+  import type { Account, AccountProviderInfo, AccountUsage, AccountsConnectResponse, AccountsActivateResponse, ProviderActivation, ConnectFlow, RoomSummary } from "../contract.gen.ts";
   import Icon from "./Icon.svelte";
   import Avatar from "./Avatar.svelte";
   import StatusPill from "./StatusPill.svelte";
@@ -84,9 +84,6 @@
     return () => clearTimeout(timer);
   });
 
-  // An Antigravity switch left unfinished, from the list, and the one a click runs: its progress text and each host's result.
-  let agySwitch: AgySwitch | undefined = $state();
-  let switching = $state(false), switched: AgyUseHost[] = $state([]), resumed = $state("");
   const quotaNote = "Clearing a quota hold does not switch accounts.";
   let resuming: string | undefined = $state(), resumeError: { id: string; message: string } | undefined = $state();
   async function tryAgain(a: Account) {
@@ -97,14 +94,6 @@
     });
     await reload();
     resuming = undefined;
-  }
-  async function useAccount(a: Account) {
-    if (switching) return;
-    switching = true; switched = []; resumed = ""; problem = "";
-    await call("agy.use", { account: a.id }).then(result => { switched = result.hosts ?? []; resumed = resumedLine(result.resumed ?? []); },
-      (reason: unknown) => { if (!gone(reason)) problem = switchProblem(reason); });
-    switching = false;
-    await reload();
   }
 
   // The open account's label field.
@@ -129,11 +118,11 @@
     return call("accounts.list", {}).then(result => {
       if (request !== listRequest) return false;
       providers = result.providers ?? []; activations = result.activations ?? [];
-      accounts = (result.accounts ?? []).map(account => {
-        const activation = activations.find(row => row.provider === account.provider);
-        return activation ? { ...account, active: activation.state === "active" && activation.account === account.id } : account;
-      });
-      agySwitch = result.agySwitch ?? undefined; failed = stale = false;
+      // A historical host sign-in is not proof that a provider is serving this account.
+      accounts = (result.accounts ?? []).map(account => ({ ...account,
+        active: activations.some(row => row.provider === account.provider && row.state === "active" && row.account === account.id),
+      }));
+      failed = stale = false;
       return true;
     }, (reason: unknown) => {
       if (!gone(reason) && request === listRequest) { if (!accounts) failed = true; else stale = true; }
@@ -300,8 +289,8 @@
     else if (attempt) { event.preventDefault(); cancel(); }
   }
   const ways: Record<ConnectFlow, string> = { callback: "Sign in with your plan", device: "Sign in with a code", key: "API key",
-    code: "Adds one more Antigravity sign-in. Dyna keeps it but does not use it until you switch to it." };
-  const connected: Record<ConnectFlow, string> = { callback: "signed in with a plan", device: "signed in with a code", key: "API key", code: "stored" };
+    code: "Dyna saves this sign-in without changing which account Antigravity uses." };
+  const connected: Record<Exclude<ConnectFlow, "code">, string> = { callback: "signed in with a plan", device: "signed in with a code", key: "API key" };
   const plural = (n: number, one: string, many: string) => `${n.toLocaleString("en")} ${n === 1 ? one : many}`;
   const initial = (name: string) => name.slice(0, 1).toUpperCase();
   const clock = (at: string) => new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
@@ -336,7 +325,7 @@
       {:else} · Using {each.current}{/if}
     </div>
     {#if !stale && each.choices.length && pending !== row.provider}
-      <button type="button" class="btn" class:fill={held} disabled={!!pending || switching} aria-label={held ? `Recover ${each.name}` : `Switch ${each.name} account`}
+      <button type="button" class="btn" class:fill={held} disabled={!!pending} aria-label={held ? `Recover ${each.name}` : `Switch ${each.name} account`}
         onclick={() => { switchError = ""; review = each; }}>{held ? "Recover" : "Switch account"}</button>
     {:else if held && !stale && !pending && (row.target || row.account)}<span>{each.blockedByQuota ? "Clear a quota hold to retry" : "No connected account"}</span>{/if}
   </div>
@@ -453,7 +442,7 @@
   {@const others = each.provider?.connectFlow !== "code" && items?.some(o => o.account.provider === a.provider && o.account.id !== a.id)}
   {@const governed = switches.find(each => each.row.provider === a.provider)}
   {#if phone}{@render switchNotice()}{#if governed}{@render providerStatus(governed)}{/if}{/if}
-  <p class="small muted">{name} · {connected[each.provider?.connectFlow ?? "key"]}</p>
+  <p class="small muted">{name} · {each.provider?.connectFlow === "code" ? agyStatus(a) : connected[each.provider?.connectFlow ?? "key"]}</p>
   <label class="field">Label<input class="input label" aria-invalid={!!labelError} autocomplete="off" bind:value={labelDraft} readonly={labelSaving}
     onblur={() => void saveLabel(a)} onkeydown={event => { if (event.key === "Enter" && !event.isComposing) { event.preventDefault(); void saveLabel(a); } }} />
     {#if labelError}<span class="problem" role="alert">{labelError}</span>{/if}</label>
@@ -462,12 +451,6 @@
     {#if quotaHeld(a)}<p class="small muted">{quotaNote}</p>{/if}
     <div class="actions">{@render resume(a)}</div></div>{/if}
   {#if resumeError?.id === a.id}<p class="problem" role="alert">{resumeError.message}</p>{/if}
-  {#if !governed && each.provider?.connectFlow === "code"}{@const use = agyUse(a, agySwitch, (accounts ?? []).find(x => x.id === agySwitch?.target)?.label)}<div class="section"><strong class="head">Use</strong>
-    <p class={use.held ? "problem" : "small muted"} role={use.held ? "alert" : undefined}>{use.note}</p>
-    {#if use.button}<div class="actions"><button type="button" class="btn" disabled={switching || a.state !== "connected"} onclick={() => void useAccount(a)}>{switching ? "Switching…" : use.button}</button></div>{/if}
-    {#if switching}<p class="small muted" role="status">Switching the account on each host. This can take a few minutes.</p>{/if}
-    {#each switched as host}<p class="small">{host.host}: {host.result}</p>{/each}
-    {#if resumed}<p class="small">{resumed}</p>{/if}</div>{/if}
   {#if windows.length || (each.provider?.connectFlow !== "code" && (note || balances.length))}
   <div class="section"><strong class="head">Usage{#if each.usage?.observedAt && windows.length}<span class="at">· at {clock(each.usage.observedAt)}</span>{/if}</strong>
     {#if each.provider?.connectFlow !== "code" && note}<p class="small muted">{note}</p>{/if}

@@ -63,6 +63,7 @@ type RoomData interface {
 }
 
 type View interface {
+	HoldBoxLaunch(context.Context, contract.ProfileName) bool
 	OpenTerminal(contract.SessionID) bool
 	Connected(contract.SessionID) bool
 	Stale(contract.SessionID) bool // its connected box agent is older than the engine, or it was marked to restart

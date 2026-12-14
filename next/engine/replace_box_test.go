@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/contract"
@@ -243,5 +244,90 @@ func TestEnginePlacementReplacementKeepsOneProofAcrossStops(t *testing.T) {
 				t.Fatalf("old binding: %+v %v", b, err)
 			}
 		}
+	}
+}
+
+func TestRetiredAgyTurnNeedsStopAndOwnerReplacement(t *testing.T) {
+	s, room, _, owner := agySetup(t)
+	ctx := t.Context()
+	sid := startOn(t, s, room, "legacy", "other", "hermeslab")
+	sqlExec(t, s.store, "UPDATE hosts SET ssh='user@host' WHERE name='host'")
+	readySession(t, s, sid)
+	wakeSession(t, s, ctx, room, sid)
+	start, _ := s.engineEvent(room, contract.TurnStarted{})
+	plan := store.ConversationPlan{Binding: store.ConversationBinding{Harness: contract.HarnessAgy, Model: contract.ModelChoice{ID: "gemini"}}}
+	if d, err := s.store.DispatchConversation(ctx, sid, "old", start, false, false, plan); err != nil || d.Turn != "old" {
+		t.Fatal(d, err)
+	}
+	// A local turn and its box survived the upgrade. No old process has
+	// acknowledged stopping, and the pending owner post is separate work.
+	sqlExec(t, s.store, `UPDATE sessions SET profile='gem' WHERE id=?1; UPDATE boxes SET state='stopped',harness='agy',agy=1,host='hermeslab',image='old' WHERE session=?1`, sid)
+	if _, p := s.SessionSetProfile(ctx, owner, contract.SessionSetProfileRequest{Session: sid, Profile: "other"}); p != nil {
+		t.Fatal(p)
+	}
+	post, p := s.Post(ctx, owner, contract.PostRequest{Room: room, Home: contract.Conversation{Kind: contract.ConversationDM, Session: sid}, Text: "new work"})
+	if p != nil {
+		t.Fatal(p)
+	}
+	gen := launchGen(t, s, sid)
+	if hello, p := s.BoxHello(ctx, boxCaller(sid), contract.BoxHelloRequest{CanHandoff: true, LaunchGen: gen}); p == nil || p.Code != contract.ErrConflict || hello.Harness != "" {
+		t.Fatal("reopened without replacement", hello, p)
+	}
+	passLifecycle(t, s, ctx)
+	if state := stateOf(t, s, ctx, sid); state != contract.BoxStopped {
+		t.Fatal(state)
+	}
+	session, err := s.store.Session(ctx, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime := &retainingBoxes{store: s.store, onStop: func(contract.HostName) error { return errors.New("unconfirmed") }}
+	s.boxes = runtime
+	resetLifecycle(s)
+	replace := func(caller contract.Principal) *contract.Error {
+		t.Helper()
+		old, err := s.store.Box(ctx, session.Box)
+		if err != nil {
+			t.Fatal(err)
+		}
+		event, _ := s.event(room, caller, contract.BoxChanged{})
+		notice, _ := s.engineEvent(room, contract.SessionRestarted{Session: sid})
+		ok, p := s.replaceBox(ctx, old, "fresh", "host", event, notice)
+		if ok != (p == nil) {
+			t.Fatal(ok, p)
+		}
+		return p
+	}
+	if p := replace(owner); p == nil || p.Message != store.ErrReplacementStop.Error() {
+		t.Fatal("missing stop", p)
+	}
+	if _, p := s.SessionStop(ctx, owner, contract.SessionStopRequest{Session: sid}); p != nil {
+		t.Fatal(p)
+	}
+	if p := replace(boxCaller("room-root")); p == nil || p.Code != contract.ErrForbidden || len(runtime.stops) != 0 {
+		t.Fatal("non-owner", p, runtime.stops)
+	}
+	if p := replace(owner); p == nil || p.Code != contract.ErrUnavailable {
+		t.Fatal("no stop proof", p)
+	}
+	if old, err := s.store.StopRequested(ctx, sid); err != nil || old != "old" {
+		t.Fatal("settled prematurely", old, err)
+	}
+	runtime.onStop = func(contract.HostName) error { return nil }
+	if p := replace(owner); p != nil {
+		t.Fatal(p)
+	}
+	if rows(t, s.store, "SELECT count(*) FROM turns WHERE id='old' AND ended_at IS NOT NULL AND outcome='stopped'") != 1 || rows(t, s.store, "SELECT count(*) FROM events WHERE type='turn.ended' AND json_extract(body,'$.turn')='old' AND json_extract(body,'$.cause')=?", contract.CauseInterrupted) != 1 {
+		t.Fatal("not interrupted")
+	}
+	passLifecycle(t, s, ctx)
+	if hello, p := s.BoxHello(ctx, boxCaller(sid), contract.BoxHelloRequest{CanHandoff: true, LaunchGen: gen}); p != nil || hello.Harness != contract.HarnessPig {
+		t.Fatal(hello, p)
+	}
+	event, _ := s.engineEvent(room, contract.TurnStarted{})
+	event.Time = event.Time.Add(time.Second)
+	d, err := s.dispatchConversation(ctx, sid, "new", event, true, false, "")
+	if err != nil || d.Turn != "new" || d.Conversation.Model.ID != "m" || !slices.ContainsFunc(d.Inputs, func(i store.FeedInput) bool { return i.Seq == contract.DeliverySeq(post.Seq) && !i.Consumed }) {
+		t.Fatalf("new PiG turn: %+v %v", d, err)
 	}
 }

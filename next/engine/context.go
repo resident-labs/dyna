@@ -155,8 +155,8 @@ func (s *Service) ContextSnapshot(ctx context.Context, caller contract.Principal
 			}
 			if p.Harness == contract.HarnessAgy {
 				if agy == "" {
-					agy = "; harness agy: Google's agent with its own tools plus Dyna's, on the hosts that host list marks agy; sessions only"
-					if s.agentAgyAvailable(ctx) {
+					agy = "; harness agy unavailable: Antigravity in boxes is retired; choose a PiG profile"
+					if s.agyAvailable(ctx) {
 						agy = "; harness agy: isolated Antigravity; available for sessions and workflow agents"
 					}
 				}
