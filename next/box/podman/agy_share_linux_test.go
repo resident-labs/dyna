@@ -105,12 +105,12 @@ esac`, 0700)
 	write(t, root+"/host/42/status", fmt.Sprintf("Uid:\t%d\t%d\t%d\t%d\n", uid, uid, uid, uid), 0600)
 	write(t, root+"/host/42/cgroup", "0::"+group+"\n", 0600)
 	write(t, root+"/host/sys/kernel/random/boot_id", "12345678-abcd-0000-0000-000000000000\n", 0600)
-	for _, who := range []string{"host/self", "host/42", "peer/self"} {
+	for who, ns := range map[string]string{"host/self": "mnt:[42]", "host/42": "mnt:[42]", "peer/self": "mnt:[43]"} {
 		path := root + "/" + who + "/ns"
 		if err := os.MkdirAll(path, 0700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Symlink("mnt:[42]", path+"/mnt"); err != nil {
+		if err := os.Symlink(ns, path+"/mnt"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -172,7 +172,23 @@ esac`, 0700)
 		check(state, false, "")
 	}
 	write(t, root+"/meta", meta, 0600)
+	if err := os.Rename(mount, mount+"-target"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(mount+"-target", mount); err != nil {
+		t.Fatal(err)
+	}
+	check("symlinked root", false, "share-mount")
+	if err := os.Remove(mount); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(mount+"-target", mount); err != nil {
+		t.Fatal(err)
+	}
+	noMount := strings.ReplaceAll(base, "999991", fmt.Sprint(local.Mnt_id))
 	for _, tc := range []struct{ name, file, from, to string }{
+		{"host only", "peer/self/mountinfo", table, noMount},
+		{"stale Podman copy", "host/self/mountinfo", table, noMount},
 		{"missing status", "service", "StatusText", "PRIVATE"},
 		{"stale invocation", "service", "InvocationID=1111", "InvocationID=2222"},
 		{"access", "service", "Access=main", "Access=all"},
@@ -203,7 +219,7 @@ esac`, 0700)
 		t.Fatal("descended into a mounted share")
 	}
 	for _, who := range []string{"host/self", "peer/self"} {
-		write(t, root+"/"+who+"/mountinfo", strings.Replace(base, "999991", fmt.Sprint(local.Mnt_id), 1), 0600)
+		write(t, root+"/"+who+"/mountinfo", noMount, 0600)
 	}
 	check("local", false, "")
 	if _, err := os.Stat(root + "/lookups"); err != nil {
