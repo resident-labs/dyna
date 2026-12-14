@@ -20,6 +20,7 @@ type inventoryRunner struct {
 	cutover string
 	volume  string
 	native  bool
+	primary string
 	state   int
 	during  func()
 }
@@ -28,7 +29,8 @@ func (r *inventoryRunner) Run(ctx context.Context, in []byte, args ...string) ([
 	cmd := args[len(args)-1]
 	if i := slices.Index(args, "-O"); i >= 0 {
 		if args[i+1] == "check" {
-			return nil, os.WriteFile(args[slices.Index(args, "-S")+1], nil, 0600)
+			r.primary = args[slices.Index(args, "-S")+1]
+			return nil, os.WriteFile(r.primary, nil, 0600)
 		}
 		return nil, nil
 	}
@@ -77,6 +79,7 @@ func TestVerifyAgyRetirementCoversEveryOpenRegistration(t *testing.T) {
 		t.Fatal("verified without a hold")
 	}
 	probe := &inventoryRunner{}
+	var firstMaster string
 	for _, r := range snapshot.Open() {
 		h, err := podman.New(r.SSH, t.TempDir(), string(r.Host), probe, "/data")
 		if err != nil {
@@ -88,6 +91,9 @@ func TestVerifyAgyRetirementCoversEveryOpenRegistration(t *testing.T) {
 		})
 		if _, err := h.MachineID(ctx); err != nil {
 			t.Fatal(err)
+		}
+		if r.Host == "a" {
+			firstMaster = probe.primary
 		}
 		b.hosts[r.Host] = h
 	}
@@ -115,8 +121,24 @@ func TestVerifyAgyRetirementCoversEveryOpenRegistration(t *testing.T) {
 		}
 	}
 	refuse() // The first driver left while inspecting the second.
-	probe.during = nil
 	b.hosts["a"] = a
+	calls = 0
+	probe.during = func() {
+		calls++
+		if calls == 2 {
+			// Replace A's control path without a driver or generation change.
+			if err := os.Remove(firstMaster); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(firstMaster, nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if evidence, err := b.Verify(ctx, "", snapshot); err == nil || evidence != nil || !strings.Contains(err.Error(), "host a connection changed") {
+		t.Fatalf("accepted a partial batch after a master swap: %+v, %v", evidence, err)
+	}
+	probe.during = nil
 	probe.state = 35
 	refuse() // retained state
 	probe.state = 0
@@ -188,7 +210,11 @@ func TestAgyInventoryReservesOnlyTheOpenRegistration(t *testing.T) {
 		}
 	}
 	old := b.hosts["reused"]
-	const volume = "volume box_1 dyna-box-box_1 4 1:2:1:3:10\n"
+	const container = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	const volume = `volume box_1 dyna-box-box_1 4 1:2:1:3:10
+id ` + container + `
+{"ID":"` + container + `","Name":"box_1","Box":"box_1","Status":"exited","Mounts":[{"Type":"volume","Name":"dyna-box-box_1","Source":"/volumes/dyna-box-box_1/_data","Destination":"/box"}]}
+`
 	probe := &inventoryRunner{volume: volume}
 	fresh := add("reused", probe)
 	if err := s.AddBoxLeftover(ctx, "reused", "r", "box_1", "slice"); err != nil {
@@ -221,6 +247,20 @@ func TestAgyInventoryReservesOnlyTheOpenRegistration(t *testing.T) {
 		if err != nil || (len(problems) == 0) != (observed == volume) {
 			t.Fatalf("%q: %v, %v", observed, problems, err)
 		}
+	}
+	// Global evidence is not a launch proof. A fresh observation by this
+	// registration must precede placement, even without a new heartbeat.
+	if b.HostHealth("reused") != contract.HostDegraded {
+		t.Fatal("global inventory authorized placement")
+	}
+	if err := fresh.RequireAgyRetired(ctx, hold.ID); err != nil {
+		t.Fatal(err)
+	}
+	if b.HostHealth("reused") == contract.HostDegraded {
+		t.Fatal("current master proof did not admit placement")
+	}
+	if _, err := b.ExecArgv(ctx, "reused", "box_1", "true"); !errors.Is(err, box.ErrRetained) {
+		t.Fatalf("retained command: %v", err)
 	}
 	if err := s.CheckBoxAccess(ctx, "reused", "box_1"); !errors.Is(err, box.ErrRetained) {
 		t.Fatal(err)

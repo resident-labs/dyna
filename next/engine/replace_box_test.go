@@ -56,7 +56,7 @@ func TestReplacementJoinsLifecycleAndRequiresEveryStop(t *testing.T) {
 				t.Fatal(err)
 			}
 			if err := s.store.Write(ctx, func(tx *sql.Tx) error {
-				_, err := tx.Exec(`INSERT INTO hosts(name,ssh,state,cpus,mem_bytes,disk_bytes,checked_at) VALUES('new','','ready',8,8589934592,107374182400,0),('prior','','ready',8,8589934592,107374182400,0);
+				_, err := tx.Exec(`INSERT INTO hosts(name,ssh,state,cpus,mem_bytes,disk_bytes,checked_at) VALUES('new','user@new','ready',8,8589934592,107374182400,0),('prior','','ready',8,8589934592,107374182400,0);
     INSERT INTO room_leftovers(host,room,box,slice) VALUES('prior',?1,?2,'');UPDATE boxes SET state=?3,want='run' WHERE id=?2`, room, session.Box, state)
 				return err
 			}); err != nil {

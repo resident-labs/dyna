@@ -18,9 +18,9 @@ import (
 
 // AgyCutover is the one-time move of Antigravity out of boxes. From its start no box runs a legacy agy CLI again: legacy agy
 // boxes take no turn and get no agy mounts, and the legacy account switch is refused. It is never undone, and it changes
-// no saved data: every account, sign-in and copy stays where it is. Verified says a read-only verification found no legacy
-// agy program with access to a sign-in on any registration of any host the installation ever had, which the first
-// activation of an Antigravity account needs.
+// no saved data: every account, sign-in and copy stays where it is. Verified covers only the registrations under
+// Dyna's control when it checked. Earlier machines are outside reach, never verified. A returning machine must
+// prove its own registration before it can take work.
 type AgyCutover struct {
 	ID       string
 	Verified bool
@@ -247,8 +247,8 @@ func (s *Store) HoldAgyOnEngineHost(ctx context.Context, now time.Time) error {
 var ErrAgyCutoverImpossible = errors.New("the Antigravity cutover cannot be verified")
 
 // AgyCutoverPossible is the store's half of the check before the cutover begins, read-only: every registered host is ready,
-// so none is mid-provisioning, draining or out of reach, and none is a paid pool node or the engine's own host. It answers nil once the
-// cutover is verified. A refusal wraps ErrAgyCutoverImpossible and names each reason. Hosts the installation had before
+// so none is mid-provisioning, draining or out of reach, and none is a paid pool node or the engine's own host.
+// It answers nil once the cutover is verified. A refusal wraps ErrAgyCutoverImpossible and names each reason. Hosts the installation had before
 // its ledger began, and registrations since ended, are outside Dyna's reach: they never refuse the cutover, and it never
 // counts them verified (AgyUnproven).
 func (s *Store) AgyCutoverPossible(ctx context.Context) error {
@@ -407,6 +407,13 @@ func agyRetained(ctx context.Context, q sqlQuery, evidence []AgyHostEvidence) ([
 // an account is activated, and the revision moves, so an admission read before the cutover is stale after it. Any refusal
 // wraps ErrAgyCutoverImpossible and changes nothing.
 func (s *Store) BeginAgyCutover(ctx context.Context, plan AgyCutoverPlan, now time.Time) (AgyCutover, error) {
+	// Placement reads the current fence under admission and keeps it through
+	// the allocation write. Never turn that read into a pre-hold decision
+	// followed by a post-hold allocation, or wait on host I/O here.
+	if !s.admission.TryLock() {
+		return AgyCutover{}, fmt.Errorf("%w: host placement is in progress; run the activation again", ErrAgyCutoverImpossible)
+	}
+	defer s.admission.Unlock()
 	if !s.agyStarts.TryLock() {
 		return AgyCutover{}, fmt.Errorf("%w: a box is starting; run the activation again once it has started", ErrAgyCutoverImpossible)
 	}
@@ -484,7 +491,7 @@ func agyEvidenceProblems(open []HostRegistration, evidence []AgyHostEvidence) (p
 		switch {
 		case seen[e.Registration]:
 			problems = append(problems, fmt.Sprintf("registration %d of host %s was reported twice", e.Registration, e.Host))
-		case !slices.ContainsFunc(open, func(r HostRegistration) bool { return r.ID == e.Registration }):
+		case !slices.ContainsFunc(open, func(r HostRegistration) bool { return r.ID == e.Registration && r.Host == e.Host }):
 			problems = append(problems, fmt.Sprintf("registration %d of host %s is not open", e.Registration, e.Host))
 		case !e.Verified:
 			problems = append(problems, fmt.Sprintf("host %s (registration %d): %s", e.Host, e.Registration, e.Detail))

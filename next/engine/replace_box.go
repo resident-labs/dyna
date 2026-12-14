@@ -89,6 +89,10 @@ func (s *Service) replaceBox(ctx context.Context, old box.Box, fresh contract.Bo
 	if problem := checkTarget(); problem != nil {
 		return false, problem
 	}
+	// This write also changes the retained sets of the source hosts. It must
+	// not cross another placement, but no host work needs the admission lock.
+	unlock := s.store.LockAdmission()
+	defer unlock()
 	err = s.withConversationProfile(plan.Profile, func(p conversationProfile) error {
 		if p.Harness == contract.HarnessAgy {
 			return store.ErrReplacementLegacy

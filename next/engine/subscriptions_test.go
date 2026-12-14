@@ -105,7 +105,7 @@ func withRuns(t *testing.T, s *Service) (*fakeRuns, *clock) {
 	runs := &fakeRuns{}
 	c := &clock{at: s.now()}
 	s.now = c.now
-	s.SetHookRunner(runs, nil)
+	s.SetHookRunner(runs)
 	return runs, c
 }
 
@@ -493,7 +493,7 @@ func TestScheduleSurvivesRestart(t *testing.T) {
 	}
 	passLifecycle(t, s, ctx)
 	runs := &fakeRuns{}
-	s.SetHookRunner(runs, nil)
+	s.SetHookRunner(runs)
 	id := addSubscription(t, s, ctx, runRequest(made.Room))
 	c.add(20 * time.Minute)
 	pass(t, s, ctx)
@@ -506,7 +506,7 @@ func TestScheduleSurvivesRestart(t *testing.T) {
 	c.add(3 * time.Hour)
 	s = open()
 	defer s.store.Close()
-	s.SetHookRunner(runs, nil)
+	s.SetHookRunner(runs)
 	info := listed(t, s, ctx, made.Room, id)
 	if info.NextAt == nil || !info.NextAt.Equal(*due) {
 		t.Fatalf("schedule moved across a restart: %v then %v", due, info.NextAt)
@@ -542,7 +542,7 @@ func TestRunOutlivesTheEngine(t *testing.T) {
 	}
 	passLifecycle(t, s, ctx)
 	runs := &fakeRuns{}
-	s.SetHookRunner(runs, nil)
+	s.SetHookRunner(runs)
 	addSubscription(t, s, ctx, runRequest(made.Room))
 	c.add(30 * time.Minute)
 	pass(t, s, ctx)
@@ -557,7 +557,7 @@ func TestRunOutlivesTheEngine(t *testing.T) {
 	defer st.Close()
 	s = New(st, fakeBoxes{}, fakeProfiles{}, c.now)
 	resetLifecycle(s)
-	s.SetHookRunner(runs, nil)
+	s.SetHookRunner(runs)
 	if err := s.restoreRuns(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -867,6 +867,23 @@ func TestARunCannotPinAHostThatIsNotThere(t *testing.T) {
 	req.Run.Host = "nowhere"
 	if _, problem := s.SubscriptionAdd(ctx, ownerCaller, req); problem == nil || problem.Code != contract.ErrInvalid {
 		t.Fatalf("got %v", problem)
+	}
+}
+
+func TestUnprovenHostLeavesARunDue(t *testing.T) {
+	s, room, _, ctx := setup(t)
+	runs, c := withRuns(t, s)
+	s.reconciler.SetHostHealth(func(contract.HostName) contract.HostHealth { return contract.HostDegraded })
+	id := addSubscription(t, s, ctx, runRequest(room))
+	c.add(30 * time.Minute)
+	pass(t, s, ctx)
+	if info := listed(t, s, ctx, room, id); runs.count() != 0 || info.Failures != 0 || info.NextAt == nil || info.NextAt.After(c.now()) {
+		t.Fatalf("allocated a Run without proof: %+v", info)
+	}
+	s.reconciler.SetHostHealth(func(contract.HostName) contract.HostHealth { return contract.HostHealthy })
+	pass(t, s, ctx)
+	if runs.count() != 1 {
+		t.Fatal("the due Run did not recover")
 	}
 }
 

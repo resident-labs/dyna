@@ -229,7 +229,7 @@ func Run(ctx context.Context, cfg Config) error {
 	service.SetGitIdentity(cfg.GitName, cfg.GitEmail)
 	service.SetHostexecRunner(boxes)
 	service.SetHostPromoter(boxes.PromoteHost)
-	service.SetHookRunner(boxes, boxes.hostMemory)
+	service.SetHookRunner(boxes)
 	boxes.Pressure = service
 	go boxes.controlPlane(cfg.Data)
 	go boxes.measureShared(boxCtx)
