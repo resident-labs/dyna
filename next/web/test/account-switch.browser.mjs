@@ -24,11 +24,14 @@ try {
     page.on("pageerror", e => errors.push(String(e)));
     await page.addInitScript(() => { window.EventSource = class extends EventTarget { close() {} }; });
     const resumes = [];
+    let historical;
     let accounts = baseline, activations = [held], sessions = [session], fail = false;
     await page.route("**/*", async route => {
       const req = route.request(), path = new URL(req.url()).pathname;
       if (!path.startsWith("/v1/")) return route.fulfill({ path: dist + (path.startsWith("/assets/") ? path.slice(1) : "index.html") });
       const method = path.slice(4);
+      if (method === "accounts.list" && historical) return route.fulfill({ json: historical });
+      if (method.startsWith("agy.")) errors.push(method);
       if (method === "accounts.resume") {
         resumes.push(req.postDataJSON());
         if (fail) return route.fulfill({ status: 503, json: { code: "unavailable", message: "Unavailable" } });
@@ -140,6 +143,16 @@ try {
     if (width < 600) await button("Back to Accounts").click();
     await page.getByText(/Using Personal/).waitFor();
     await change.waitFor();
+    // Even a list that still names an old host and an unfinished switch offers no activation or host-copy action.
+    historical = {
+      providers: [{ id: "agy", displayName: "Antigravity", connectMethod: "oauth", connectFlow: "code" }],
+      accounts: [{ ...account("saved", "Saved", "agy"), active: true }], agySwitch: { target: "saved", host: "old-host" },
+    };
+    await page.goto("http://localhost/settings/accounts/saved");
+    await page.getByText("Antigravity · Stored, not in use").waitFor();
+    assert.equal(await page.getByText(/Finish switch|Use this account|old-host/).count(), 0);
+    assert.equal(await button("Switch Antigravity account").count(), 0);
+    assert.deepEqual([...confirms, ...previews], previous);
     assert.deepEqual(errors, []);
     console.log(`PASS at ${width}px`);
     await page.close();
