@@ -64,7 +64,7 @@ ids=$(containers) || exit 33
 phase=53
 names=$(volumes) || exit 33
 # Bound both argv lists. Larger inventories must refuse, never truncate.
-(( ${#names} <= 524288 )) || exit 35
+(( ${#names} <= 524288 )) || exit 80
 pods() { podman pod ps --no-trunc --filter 'name=^dyna-pod-box_' --format '{{.ID}} {{.Name}}' | sort; }
 phase=54
 pod_list=$(pods) || exit 33
@@ -81,7 +81,7 @@ fi
 disk() { find "$volume_root" -mindepth 1 -maxdepth 1 -name 'dyna-box-*' -printf '%f\n' | sort; }
 phase=56
 on_disk=$(disk) || exit 33
-[[ $names == "$on_disk" ]] || exit 35
+[[ $names == "$on_disk" ]] || exit 81
 # Deletion by stack label can also select volumes outside the name prefix.
 phase=57
 tagged=$(podman volume ls --format '{{.Name}}' --filter label=dyna.stack | sort) || exit 33
@@ -92,7 +92,7 @@ selected=()
 rows=()
 while IFS= read -r name; do
  [[ -n $name ]] || continue
- [[ $name =~ ^dyna-box-(box_[A-Za-z0-9]+)(-[a-z0-9][a-z0-9_-]{0,63})?$ ]] || exit 35
+ [[ $name =~ ^dyna-box-(box_[A-Za-z0-9]+)(-[a-z0-9][a-z0-9_-]{0,63})?$ ]] || exit 82
  id=${BASH_REMATCH[1]}
  if [[ -n ${BASH_REMATCH[2]} ]]; then
   expected+="${expected:+$'\n'}$name"
@@ -113,7 +113,7 @@ while IFS= read -r name; do
  selected+=("$name")
  rows+=("$id $name ${epochs[$id]}")
 done <<< "$names"
-[[ $expected == "$tagged" ]] || exit 35
+[[ $expected == "$tagged" ]] || exit 83
 phase=59
 # Keep all namespace locks while inspecting one exact set. The projection
 # stays on this host. A partial command, duplicate or missing row is failure.
@@ -126,28 +126,40 @@ if (( ${#selected[@]} )); then
    my $base = shift;
    my $limit = 8*1024*1024;
    my $n = read(STDIN,my $input,$limit+1);
-   exit 33 unless defined $n && $n <= $limit && eof(STDIN);
+   exit 85 unless defined $n;
+   exit 80 unless $n <= $limit && eof(STDIN);
    my %meta;
    chomp $input;
    for (split /\n/,$input,1+@ARGV) {
-    my $row = decode_json($_);
-    exit 33 unless @$row == 5 && !exists $meta{$row->[0]};
+    my $row = eval { decode_json($_) };
+    exit 86 unless ref($row) eq "ARRAY" && @$row == 5 && defined $row->[0] && !exists $meta{$row->[0]};
     $meta{$row->[0]} = $row;
    }
-   exit 33 unless keys(%meta) == @ARGV;
+   exit 87 if keys(%meta) < @ARGV;
+   exit 86 unless keys(%meta) == @ARGV;
    for (@ARGV) {
     my ($id,$name) = split;
-    my $row = delete $meta{$name} or exit 33;
+    my $row = delete $meta{$name} or exit 87;
     my $owner = $name eq "dyna-box-$id" ? "" : $id;
     my $path = "$base/$name/_data";
-    utf8::decode($path) or exit 33;
-    exit 33 unless encode_json($row) eq encode_json([$name,"local",0,$path,$owner]);
+    utf8::decode($path) or exit 88;
+    exit 88 unless encode_json($row) eq encode_json([$name,"local",0,$path,$owner]);
     print volume_identity("$base/$name",1),"\n";
-   }' -- "$volume_root" "${rows[@]}") || exit 35
- mapfile -t identity <<< "$identities" || exit 35
- (( ${#identity[@]} == ${#rows[@]} )) || exit 35
+   }' -- "$volume_root" "${rows[@]}" || {
+   # A failed producer can look like missing rows. SIGPIPE instead can
+   # result from the bounded reader refusing its input early.
+   rc=("${PIPESTATUS[@]}")
+   (( rc[0] == 0 || rc[0] == 141 && rc[1] != 0 )) || exit 84
+   case ${rc[1]} in
+    33) exit 89;; # Shared no-follow directory checks.
+    80|86|87|88) exit "${rc[1]}";;
+    *) exit 85;;
+   esac
+  }) || exit $?
+ mapfile -t identity <<< "$identities" || exit 90
+ (( ${#identity[@]} == ${#rows[@]} )) || exit 90
  for i in "${!rows[@]}"; do
-  [[ ${identity[i]} =~ ^[0-9]+:[0-9]+(:[0-9]+:[0-9]+:[0-9]+)?$ ]] || exit 35
+  [[ ${identity[i]} =~ ^[0-9]+:[0-9]+(:[0-9]+:[0-9]+:[0-9]+)?$ ]] || exit 90
   printf 'volume %s %s\n' "${rows[i]}" "${identity[i]}"
  done
 fi
@@ -311,6 +323,28 @@ func (h *Host) inspectAgy(ctx context.Context, ssh []string, cutover string, pro
 			return nil, inventoryFailure{"podman-absent", "Podman is unavailable"}
 		case 42:
 			return nil, errInventoryExecOnly
+		case 80:
+			return nil, inventoryFailure{"volume-limit", "volume selection or metadata exceeds the inventory limit"}
+		case 81:
+			return nil, inventoryFailure{"volume-disk", "listed and on-disk volume names do not match"}
+		case 82:
+			return nil, inventoryFailure{"volume-name", "unrecognized workspace volume name"}
+		case 83:
+			return nil, inventoryFailure{"volume-labels", "stack labels do not match the expected volume set"}
+		case 84:
+			return nil, inventoryFailure{"volume-inspect", "Podman could not inspect the selected volumes"}
+		case 85:
+			return nil, inventoryFailure{"volume-unshare", "could not run the volume metadata check in the user namespace"}
+		case 86:
+			return nil, inventoryFailure{"volume-rows", "invalid, duplicate or extra volume metadata rows"}
+		case 87:
+			return nil, inventoryFailure{"volume-missing", "missing metadata for a selected volume"}
+		case 88:
+			return nil, inventoryFailure{"volume-metadata", "volume driver, options, mountpoint or owner did not match"}
+		case 89:
+			return nil, inventoryFailure{"volume-directory", "could not verify volume directories without following links"}
+		case 90:
+			return nil, errInventoryOutput
 		case 124, 137:
 			// A marker can only refine a timeout, never change its outcome.
 			for code, name := range inventoryPhases {
@@ -377,6 +411,7 @@ var (
 	errInventoryTransport = inventoryFailure{"transport", "could not receive a complete host inventory"}
 	errInventorySnapshot  = inventoryFailure{"snapshot", "could not list the complete host inventory"}
 	errInventoryNamespace = inventoryFailure{"namespace", "box namespace is busy or unverified"}
+	errInventoryOutput    = inventoryFailure{"volume-output", "missing or invalid volume identity output"}
 	errInventoryVolume    = inventoryFailure{"volume", "could not prove volume ownership and identity in the complete host inventory"}
 	errInventoryContainer = inventoryFailure{"container", "could not prove container ownership and mount isolation in the complete host inventory"}
 	containerID           = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -430,7 +465,7 @@ func retainedNamespaces(out []byte, root, cutover string) ([]box.RetainedNamespa
 		case bytes.HasPrefix(line, []byte("volume ")):
 			parts := strings.Fields(string(line))
 			if len(parts) != 5 {
-				return nil, errInventoryVolume
+				return nil, errInventoryOutput
 			}
 			id, name := contract.BoxID(parts[1]), parts[2]
 			epoch, err := strconv.ParseUint(parts[3], 10, 64)
@@ -438,15 +473,18 @@ func retainedNamespaces(out []byte, root, cutover string) ([]box.RetainedNamespa
 				return nil, errInventoryNamespace
 			}
 			identity := volumeIdentity.FindStringSubmatch(parts[4])
-			if len(identity) == 0 || physical[identity[1]] || volumes[name] != "" {
-				return nil, errInventoryVolume
+			if len(identity) == 0 {
+				return nil, errInventoryOutput
+			}
+			if physical[identity[1]] || volumes[name] != "" {
+				return nil, inventoryFailure{"volume-alias", "duplicate volume name or physical identity"}
 			}
 			physical[identity[1]] = true
 			volumes[name] = id
 			g := boxes[id]
 			if g == nil {
 				if name != "dyna-box-"+string(id) {
-					return nil, errInventoryVolume
+					return nil, inventoryFailure{"volume-parent", "stack volume is missing its primary workspace volume"}
 				}
 				g = &agyGeneration{RetainedNamespace: box.RetainedNamespace{Box: id, Epoch: epoch}}
 				boxes[id] = g

@@ -67,12 +67,19 @@ func TestInventoryStage(t *testing.T) {
 		70: "namespace-missing", 71: "namespace-unsafe", 72: "namespace-open", 73: "namespace-busy",
 		74: "namespace-identity", 75: "namespace-epoch-read", 76: "namespace-epoch-invalid",
 		36: "changed", 37: "provider", 38: "container", 39: "process", 124: "deadline", 137: "deadline", 255: "unclassified",
+		80: "volume-limit", 81: "volume-disk", 82: "volume-name", 83: "volume-labels", 84: "volume-inspect", 85: "volume-unshare",
+		86: "volume-rows", 87: "volume-missing", 88: "volume-metadata", 89: "volume-directory", 90: "volume-output",
 	} {
 		r.status = status
 		_, err := h.InspectAgy(t.Context(), h.destination, "held", false)
 		if err == nil || InventoryStage(fmt.Errorf("PRIVATE: %w", err)) != want || strings.Contains(err.Error(), "SENTINEL") {
 			t.Fatalf("status %d: %v, want %s", status, err, want)
 		}
+	}
+	r.status = 0
+	r.body = "root /volumes\nvolume box_1 dyna-box-box_1-cache 1 1:2\ncomplete held\n"
+	if _, err := h.InspectAgy(t.Context(), h.destination, "held", false); InventoryStage(err) != "volume-parent" {
+		t.Fatalf("missing primary: %v", err)
 	}
 	r.missingFrame = true
 	if _, err := h.InspectAgy(t.Context(), h.destination, "held", false); InventoryStage(err) != "transport" {
@@ -151,16 +158,20 @@ func TestInspectAgyInertGeneration(t *testing.T) {
 	wantExit := map[string]int{
 		"snapshot failure": 33, "mount failure": 38, "process failure": 39, "process": 32, "busy": 73, "changed": 36,
 		"missing rotate": 70, "linked rotate": 71, "rotated": 74, "empty epoch": 75, "invalid epoch": 76,
-		"late disk": 36, "linked state": 35, "failed inspect": 35, "failed unshare": 35, "provider": 38,
+		"late disk": 36, "provider": 38,
+		"oversized names": 80, "oversized metadata": 80, "orphan": 81, "bad name": 82, "prune alias": 83,
+		"failed inspect": 84, "empty failed inspect": 84, "failed unshare": 85, "failed perl": 85, "bad json": 86, "duplicate row": 86, "extra row": 86,
+		"missing row": 87, "wrong name": 87, "unknown owner": 88, "wrong driver": 88, "options": 88, "wrong path": 88,
+		"linked volume": 89, "linked data": 89, "linked state": 89, "broken state": 89, "missing identity": 90, "bad identity": 90,
 	}
 	wantStage := map[string]string{
 		"running": "active", "restart": "active", "active sidecar": "active",
-		"duplicate identity": "volume", "foreign mount": "container", "no inspect": "container",
+		"duplicate identity": "volume-alias", "foreign mount": "container", "no inspect": "container",
 	}
 	for _, scenario := range []string{
 		"missing rotate", "linked rotate", "rotated", "empty epoch", "invalid epoch",
 		"clean", "state", "bind", "running", "paused", "restart", "active sidecar", "cross pod", "missing infra", "changed", "process", "alias", "linked state", "broken state", "orphan", "prune alias", "unknown owner", "busy", "no inspect", "foreign mount", "parent mount", "provider", "writable bind",
-		"linked volume", "linked data", "wrong driver", "options", "wrong path", "missing row", "duplicate row", "extra row", "wrong name", "bad json", "failed inspect", "failed unshare", "duplicate identity", "missing identity", "bad identity", "oversized names", "oversized metadata", "late disk", "late volume", "late container", "late pod", "snapshot failure", "process failure", "mount failure",
+		"linked volume", "linked data", "wrong driver", "options", "wrong path", "missing row", "duplicate row", "extra row", "wrong name", "bad json", "failed inspect", "failed unshare", "duplicate identity", "missing identity", "bad identity", "oversized names", "oversized metadata", "late disk", "late volume", "late container", "late pod", "snapshot failure", "process failure", "mount failure", "empty failed inspect", "bad name", "failed perl",
 	} {
 		t.Run(scenario, func(t *testing.T) {
 			root := t.TempDir()
@@ -181,6 +192,7 @@ case "$1 $2" in
  'ps -aq') printf '%s\n' "$main" "$side" "$infra"; if [[ $SCENARIO == 'late container' && -e $ROOT/collected ]]; then printf '%064d\n' 9; fi;;
  'pod ps') touch "$ROOT/listed-pods"; echo "$pod dyna-pod-box_1"; if [[ $SCENARIO == 'late pod' && -e $ROOT/collected ]]; then printf '%064d dyna-pod-box_2\n' 9; fi;;
  'volume ls')
+  if [[ $SCENARIO == 'bad name' && $6 != label=dyna.stack ]]; then echo dyna-box-other; fi
   if [[ $SCENARIO == 'oversized names' ]]; then printf '%0524289d\n' 1; exit 0; fi
   if [[ $SCENARIO == 'late volume' && -e $ROOT/collected ]]; then echo dyna-box-box_2; fi
   if [[ $6 == label=dyna.stack ]]; then
@@ -191,6 +203,7 @@ case "$1 $2" in
   [[ $5 == -- && $# == 7 && $6 == dyna-box-box_1 && $7 == dyna-box-box_1-cache ]] || exit 125
   driver=local options=0 path=$vol owner=box_1 name=$7
   case $SCENARIO in
+   'empty failed inspect') echo PRIVATE >&2; exit 37;;
    'unknown owner') owner=box_2;;
    'wrong driver') driver=other;;
    options) options=1;;
@@ -209,6 +222,7 @@ case "$1 $2" in
   [[ $SCENARIO != 'failed inspect' ]] || exit 125;;
  'unshare perl')
   case $SCENARIO in
+   'failed perl') cat >/dev/null; echo PRIVATE >&2; exit 37;;
    'duplicate identity') cat >/dev/null; printf '1:2\n1:2\n';;
    'missing identity') cat >/dev/null; echo 1:2;;
    'bad identity') cat >/dev/null; printf '1:2\nNEVER_READ_THIS_PATH\n';;
@@ -288,6 +302,8 @@ esac`, 0700)
 				if err := os.Symlink("missing", target); err != nil {
 					t.Fatal(err)
 				}
+			case "bad name":
+				write(t, root+"/volumes/dyna-box-other/_data/x", "x", 0600)
 			case "orphan":
 				write(t, root+"/volumes/dyna-box-box_2/_data/x", "x", 0600)
 			case "missing rotate", "linked rotate":
