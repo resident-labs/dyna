@@ -529,7 +529,9 @@ func (a *AccountActions) runSwitch(ctx context.Context, before store.ProviderAct
 // stopLive stops the provider's recorded live runtime, ending its links first, and records it stopped once the stop is
 // confirmed. The provider serves nothing meanwhile.
 func (a *AccountActions) stopLive(ctx context.Context, live private.Activation, stop func(context.Context, private.Activation) error) error {
-	a.runtimes.Revoke(live)
+	if err := a.runtimes.Revoke(live); err != nil {
+		return fmt.Errorf("revoking provider egress: %w", err)
+	}
 	if err := stop(ctx, live); err != nil {
 		return fmt.Errorf("stopping the runtime of %s (generation %d) failed: %w", live.Account, live.Generation, err)
 	}

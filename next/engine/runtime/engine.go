@@ -261,22 +261,9 @@ func Run(ctx context.Context, cfg Config) error {
 	accounts.SetProviderRuntimes(supervisor, contract.HarnessPig, contract.HarnessAgy, contract.HarnessVibe)
 	// A search counts among its accounts' running requests, so a provider's switch waits for it and ends it.
 	search := websearch.New(st, time.Now, accounts.CountedClients(proxy.SearchClient), quotas.CachedUsage)
-	replacements, err := st.RecoverProviderSwitches(ctx, time.Now())
+	replacements, err := accounts.RecoverProviderSwitches(ctx)
 	if err != nil {
 		return fmt.Errorf("recover unfinished provider switches: %w", err)
-	}
-	// A crash after route closure can leave a helper with established
-	// tunnels even if this engine never reattaches to a worker.
-	activations, err := st.ProviderActivations(ctx)
-	if err != nil {
-		return err
-	}
-	for _, row := range activations.Providers {
-		if row.Live.Account != "" && !row.Serving() {
-			if err := supervisor.Revoke(row.Live); err != nil {
-				return fmt.Errorf("revoke interrupted provider exit: %w", err)
-			}
-		}
 	}
 	accounts.SetAgyLogin(agylogin.New(agylogin.Config{Layout: layout, NewID: store.NewAgyAccountID, Publish: accounts.PublishAgy}))
 	if err := service.ConfigureOperations(ctx, map[contract.OpKind]approve.Entry{"accounts.action": accounts.Entry(), "addon.global": service.AddonGlobal(), "pr.stack": service.PrStack(token, &url.URL{Scheme: "https", Host: "api.github.com"}, http.DefaultTransport), "pr.open": service.PrOpen(token, &url.URL{Scheme: "https", Host: "api.github.com"}, http.DefaultTransport), "hostexec.grant": service.HostexecGrant(), "hostexec.run": service.HostexecRunEntry(), "pool.add": service.PoolAddEntry(), "room.hosts": service.RoomHostsEntry()}, cfg.ApprovalsExpiry); err != nil {

@@ -82,7 +82,9 @@ func (u egressUnit) start(ctx context.Context, binary string) error {
 	if strings.ContainsAny(binary+u.gate, "$%") {
 		args = append(args, "--expand-environment=no")
 	}
-	args = append(args, "--", "/usr/bin/env", "-i", binary, "provider-egress", u.gate)
+	// CLI package initialization must not look up a home, create rclone
+	// configuration or discover an engine socket in the user manager.
+	args = append(args, "--", "/usr/bin/env", "-i", "HOME=/dev/null", "RCLONE_CONFIG=/dev/null", "DYNA_SOCKET=/dev/null", binary, "provider-egress", u.gate)
 	if err := exec.CommandContext(ctx, "systemd-run", args...).Run(); err != nil {
 		return fmt.Errorf("start provider egress socket: %w", err)
 	}

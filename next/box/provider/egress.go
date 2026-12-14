@@ -8,8 +8,8 @@ import (
 	"time"
 )
 
-// EgressDir is the activation's only network mount. The engine can disappear
-// and rebind the socket without changing the mounted directory.
+// EgressDir is the activation's only network mount. Its CONNECT listener
+// stays with the user manager while the engine restarts.
 const EgressDir = "/run/dyna/provider-egress"
 const EgressSocket = "connect"
 
