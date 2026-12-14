@@ -81,6 +81,11 @@ var ErrAgentPlacement = errors.New("the agent and its parent require different c
 // DispatchAgent verifies the grant from registration and binds the conversation
 // after the caller acquires the name. A queued turn cannot replace a busy one.
 func (s *Store) DispatchAgent(ctx context.Context, session contract.SessionID, req contract.AgentDispatchRequest, generation string, admission Admission, harness contract.Harness, compactTokens int) (Conversation, error) {
+	s.dispatchMu.RLock()
+	defer s.dispatchMu.RUnlock()
+	if s.draining {
+		return Conversation{}, context.Canceled
+	}
 	turn := req.Turn
 	key := turn.Key()
 	c := Conversation{ConversationBinding: ConversationBinding{Model: admission.Model, Activation: admission.Activation, CompactTokens: compactTokens, Harness: harness}, Turn: contract.TurnID(turn.ID), Workspace: req.Workspace}
