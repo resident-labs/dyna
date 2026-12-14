@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -34,46 +35,66 @@ func (a *AccountActions) AccountsActivate(ctx context.Context, caller contract.P
 	if caller.Kind != contract.PrincipalOwner {
 		return contract.AccountsActivateResponse{}, forbidden()
 	}
+	if req.WhenIdle && !req.Confirm {
+		return contract.AccountsActivateResponse{}, invalid("--when-idle requires --confirm; activation not started")
+	}
 	if agy, err := a.service.store.AgyAccountExists(ctx, req.Account); err != nil {
+		if req.WhenIdle {
+			return contract.AccountsActivateResponse{}, failure(fmt.Errorf("activation not started: %w", err))
+		}
 		return contract.AccountsActivateResponse{}, failure(err)
 	} else if agy {
+		if req.WhenIdle {
+			return contract.AccountsActivateResponse{}, invalid("--when-idle is only for first PiG activation; activation not started")
+		}
 		return a.activateAgy(ctx, req)
 	}
-	// The owner sees the accounts' models as the proxy lists them now.
-	if err := a.loadModels(ctx); err != nil {
-		return contract.AccountsActivateResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "accounts unavailable"}
+	if req.WhenIdle {
+		return a.activateWhenIdle(ctx, req)
 	}
-	bindings, err := a.service.store.Accounts(ctx)
-	if err != nil {
-		return contract.AccountsActivateResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "accounts unavailable"}
-	}
-	index := slices.IndexFunc(bindings, func(b private.AccountBinding) bool { return b.Account.ID == req.Account })
-	if index < 0 {
-		return contract.AccountsActivateResponse{}, &contract.Error{Code: contract.ErrNotFound, Message: "account not found"}
-	}
-	target := bindings[index]
-	out, problem := a.activationPreview(ctx, target.Account)
+	target, out, problem := a.pigPreflight(ctx, req)
 	if problem != nil || !req.Confirm {
 		return out, problem
-	}
-	if problem := a.packagesRefusal(ctx, out); problem != nil {
-		return out, problem
-	}
-	if a.runtimes == nil || !slices.Contains(a.activationHarnesses, contract.HarnessPig) {
-		return out, &contract.Error{Code: contract.ErrUnavailable, Message: "PiG activation is not available on this engine; nothing was changed"}
-	}
-	credentials, err := a.credentials(ctx)
-	if err != nil {
-		return out, &contract.Error{Code: contract.ErrUnavailable, Message: "accounts unavailable"}
-	}
-	if credential := slices.IndexFunc(credentials, func(c model.Credential) bool { return c.ID == target.ProxyID }); credential < 0 || !a.signedIn(credentials[credential]) {
-		return out, &contract.Error{Code: contract.ErrConflict, Message: errAccountSignedOut.Error()}
 	}
 	if !a.switchMu.TryLock() {
 		return out, &contract.Error{Code: contract.ErrConflict, Message: "another account switch is running; wait for it to end"}
 	}
 	defer a.switchMu.Unlock()
 	return a.switchTo(ctx, out, target.Account)
+}
+
+func (a *AccountActions) pigPreflight(ctx context.Context, req contract.AccountsActivateRequest) (private.AccountBinding, contract.AccountsActivateResponse, *contract.Error) {
+	// The owner sees the accounts' models as the proxy lists them now.
+	if err := a.loadModels(ctx); err != nil {
+		return private.AccountBinding{}, contract.AccountsActivateResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "accounts unavailable"}
+	}
+	bindings, err := a.service.store.Accounts(ctx)
+	if err != nil {
+		return private.AccountBinding{}, contract.AccountsActivateResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "accounts unavailable"}
+	}
+	index := slices.IndexFunc(bindings, func(b private.AccountBinding) bool { return b.Account.ID == req.Account })
+	if index < 0 {
+		return private.AccountBinding{}, contract.AccountsActivateResponse{}, &contract.Error{Code: contract.ErrNotFound, Message: "account not found"}
+	}
+	target := bindings[index]
+	out, problem := a.activationPreview(ctx, target.Account)
+	if problem != nil || !req.Confirm {
+		return target, out, problem
+	}
+	if problem := a.packagesRefusal(ctx, out); problem != nil {
+		return target, out, problem
+	}
+	if a.runtimes == nil || !slices.Contains(a.activationHarnesses, contract.HarnessPig) {
+		return target, out, &contract.Error{Code: contract.ErrUnavailable, Message: "PiG activation is not available on this engine; nothing was changed"}
+	}
+	credentials, err := a.credentials(ctx)
+	if err != nil {
+		return target, out, &contract.Error{Code: contract.ErrUnavailable, Message: "accounts unavailable"}
+	}
+	if credential := slices.IndexFunc(credentials, func(c model.Credential) bool { return c.ID == target.ProxyID }); credential < 0 || !a.signedIn(credentials[credential]) {
+		return target, out, &contract.Error{Code: contract.ErrConflict, Message: errAccountSignedOut.Error()}
+	}
+	return target, out, nil
 }
 
 // activateAgy is AccountsActivate for an added Antigravity account. Every activation needs the Antigravity cutover verified
@@ -194,7 +215,7 @@ func (a *AccountActions) switchTo(ctx context.Context, out contract.AccountsActi
 		}
 	}
 	_, governed := snapshot.Providers[provider]
-	before, attempt, err := a.beginSwitch(ctx, target, !governed && provider != contract.ProviderAgy)
+	before, attempt, err := a.beginSwitch(ctx, target, !governed && provider != contract.ProviderAgy, nil)
 	if errors.Is(err, store.ErrLegacyWork) {
 		return out, &contract.Error{Code: contract.ErrConflict, Message: err.Error() + "; nothing was changed"}
 	}
@@ -204,12 +225,16 @@ func (a *AccountActions) switchTo(ctx context.Context, out contract.AccountsActi
 	if err != nil {
 		return out, failure(err)
 	}
+	return a.finishSwitch(ctx, out, before, attempt)
+}
+
+func (a *AccountActions) finishSwitch(ctx context.Context, out contract.AccountsActivateResponse, before store.ProviderActivation, attempt private.Activation) (contract.AccountsActivateResponse, *contract.Error) {
 	sessions := make([]contract.SessionID, len(out.Sessions))
 	for i, session := range out.Sessions {
 		sessions[i] = session.Session
 	}
 	row, problem := a.runSwitch(ctx, before, attempt, sessions)
-	out.Activation = &contract.ProviderActivation{Provider: provider, Account: row.Account, State: row.State, Target: row.Attempt.Account, Detail: row.Detail}
+	out.Activation = &contract.ProviderActivation{Provider: attempt.Provider, Account: row.Account, State: row.State, Target: row.Attempt.Account, Detail: row.Detail}
 	return out, problem
 }
 
@@ -408,20 +433,39 @@ func (a *AccountActions) agyCutover(ctx context.Context) *contract.Error {
 	return nil
 }
 
+func (catalog accountCatalog) legacyRoutes(provider contract.AccountProvider) store.LegacyRoutes {
+	routes := store.LegacyRoutes{Models: make(map[string]bool, len(catalog.serving))}
+	for id, providers := range catalog.serving {
+		// Legacy grants can include any provider listing a model, even with a profile pin.
+		routes.Models[id] = slices.Contains(providers, provider)
+	}
+	return routes
+}
+
+func (a *AccountActions) bindLegacyProfiles(routes *store.LegacyRoutes) func() {
+	view, _, release := a.service.readProfiles()
+	routes.ProfileAffected = func(name contract.ProfileName) bool {
+		p, err := view(name)
+		return err != nil || p.Harness != contract.HarnessAgy && routes.Affects(p.Model.ID)
+	}
+	return release
+}
+
 // beginSwitch is the last check and the hold, under the lock Remove takes: the account is still there, and from the hold on
 // Remove refuses it.
-func (a *AccountActions) beginSwitch(ctx context.Context, target contract.Account, firstPiG bool) (store.ProviderActivation, private.Activation, error) {
+func (a *AccountActions) beginSwitch(ctx context.Context, target contract.Account, firstPiG bool, expected *store.LegacyRoutes) (store.ProviderActivation, private.Activation, error) {
 	var routes store.LegacyRoutes
 	if firstPiG {
 		catalog, err := a.catalog(ctx)
 		if err != nil {
 			return store.ProviderActivation{}, private.Activation{}, err
 		}
-		routes.Models = make(map[string]bool, len(catalog.serving))
-		for id, providers := range catalog.serving {
-			// A legacy grant may include any provider listing the model, even
-			// when its profile names a provider for future governed requests.
-			routes.Models[id] = slices.Contains(providers, target.Provider)
+		routes = catalog.legacyRoutes(target.Provider)
+		if expected != nil {
+			if !maps.Equal(routes.Models, expected.Models) {
+				return store.ProviderActivation{}, private.Activation{}, errLegacyRoutesChanged
+			}
+			routes.ExpectedProxyID = expected.ExpectedProxyID
 		}
 	}
 	a.removeMu.Lock()
@@ -439,16 +483,7 @@ func (a *AccountActions) beginSwitch(ctx context.Context, target contract.Accoun
 		return store.ProviderActivation{}, private.Activation{}, err
 	}
 	if firstPiG {
-		view, _, release := a.service.readProfiles()
-		defer release()
-		routes.ProfileAffected = func(name contract.ProfileName) bool {
-			p, err := view(name)
-			if err != nil {
-				return true
-			}
-			affected, known := routes.Models[p.Model.ID]
-			return p.Harness != contract.HarnessAgy && (!known || affected)
-		}
+		defer a.bindLegacyProfiles(&routes)()
 		// Cover the commit: a request either blocks this first switch or
 		// registers afterwards and rechecks the changed activation revision.
 		a.flights.mu.Lock()
@@ -456,6 +491,9 @@ func (a *AccountActions) beginSwitch(ctx context.Context, target contract.Accoun
 		if len(a.flights.running[target.Provider]) != 0 {
 			return store.ProviderActivation{}, private.Activation{}, store.ErrLegacyWork
 		}
+	}
+	if engine := a.service.runtime.ctx; expected != nil && engine != nil && engine.Err() != nil {
+		return store.ProviderActivation{}, private.Activation{}, engine.Err()
 	}
 	return a.service.store.BeginProviderSwitch(ctx, routes, target.Provider, target.ID, a.service.now())
 }

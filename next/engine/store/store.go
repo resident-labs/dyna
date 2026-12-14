@@ -67,6 +67,7 @@ type Store struct {
 	agyLaunches   atomic.Int64 // box launches and host setups that began since the inspection
 	hostSetups    atomic.Int64 // unregistered drivers in setup; never hold agyStarts across SSH
 	dispatchMu    sync.RWMutex
+	idleRoutes    *LegacyRoutes
 	draining      bool
 	errMu         sync.Mutex
 	closed        bool
