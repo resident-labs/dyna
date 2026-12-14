@@ -24,12 +24,12 @@ func (s *Store) DeliveryDone(ctx context.Context, session contract.SessionID, se
 var ErrTurnConflict = errors.New("turn output differs from the committed result")
 
 func (s *Store) EndTurn(ctx context.Context, session contract.SessionID, output contract.TurnOutputRequest, event contract.Event, also ...func(*sql.Tx) error) error {
-	return s.endTurn(ctx, session, output, event, nil, also...)
+	return s.endTurn(ctx, session, output, event, 0, nil, also...)
 }
 
 // before validates an external stop against the still-open turn in the same
 // transaction that settles it. No host work can run inside either callback.
-func (s *Store) endTurn(ctx context.Context, session contract.SessionID, output contract.TurnOutputRequest, event contract.Event, before func(*sql.Tx) error, also ...func(*sql.Tx) error) error {
+func (s *Store) endTurn(ctx context.Context, session contract.SessionID, output contract.TurnOutputRequest, event contract.Event, lostGeneration int64, before func(*sql.Tx) error, also ...func(*sql.Tx) error) error {
 	err := s.Write(ctx, func(tx *sql.Tx) error {
 		if before != nil {
 			if err := before(tx); err != nil {
@@ -226,6 +226,28 @@ func (s *Store) endTurn(ctx context.Context, session contract.SessionID, output 
  SELECT s.id,d.seq,s.model_retry_at,s.model_retries,?,? FROM sessions s JOIN deliveries d ON d.to_kind='session' AND d.to_id=s.id
  WHERE s.id=? AND s.model_retry_at>0 AND d.turn=?`, output.OneWake, retryActivation, session, output.Turn); err != nil {
 					return err
+				}
+			}
+			// Keep one wake for an interrupted provider generation. Leave the
+			// receipt intact: the next worker must see a recovery notice instead
+			// of any instruction which may already have had side effects.
+			if lostGeneration != 0 {
+				result, err := tx.ExecContext(ctx, `UPDATE deliveries SET state='pending',turn=NULL,queue=NULL,runtime_retry=?
+ WHERE to_kind='session' AND to_id=? AND turn=? AND state='read' AND wake=1 AND runtime_retry=0
+ AND EXISTS (SELECT 1 FROM turns WHERE id=? AND stop_requested_at IS NULL)`, lostGeneration, session, output.Turn, output.Turn)
+				if err != nil {
+					return err
+				}
+				n, err := result.RowsAffected()
+				if err != nil {
+					return err
+				}
+				if n != 0 {
+					deferred = true
+					if _, err := tx.ExecContext(ctx, `INSERT INTO deferred_model_turns(turn) VALUES(?)`, output.Turn); err != nil {
+						return err
+					}
+					s.wakePending = append(s.wakePending, session)
 				}
 			}
 			if _, err := tx.ExecContext(ctx, "UPDATE deliveries SET state='pending',turn=NULL,queue=NULL,wake=0 WHERE to_kind=? AND to_id=? AND turn=? AND state IN ('taken','read')", contract.PrincipalSession, session, output.Turn); err != nil {
@@ -488,7 +510,7 @@ type FeedInput struct {
 const dispatchHasInputs = `SELECT EXISTS (SELECT 1 FROM deliveries WHERE to_kind=?1 AND to_id=?2 AND state IN ('pending','taken'))
  OR CASE WHEN ?3 THEN EXISTS (SELECT 1 FROM deliveries WHERE to_kind=?1 AND to_id=?2 AND state='read' AND queue IS NULL) ELSE 0 END`
 
-const dispatchProjection = `SELECT d.seq,d.surface,d.state,d.queue,e.id,d.turn,d.reply_kind,d.reply_target_kind,d.reply_target_id,d.reply_home,d.reply_to,d.wake,COALESCE(d.meant_for,''),d.meant_why,d.immediate,(SELECT generation FROM conversation_receipts WHERE session=d.to_id AND seq=d.seq),(SELECT attempts FROM model_retry_inputs WHERE session=d.to_id AND seq=d.seq) FROM deliveries d JOIN events e ON e.seq=d.seq `
+const dispatchProjection = `SELECT d.seq,d.surface,d.state,d.queue,e.id,d.turn,d.reply_kind,d.reply_target_kind,d.reply_target_id,d.reply_home,d.reply_to,d.wake,COALESCE(d.meant_for,''),d.meant_why,d.immediate,d.runtime_retry,(SELECT generation FROM conversation_receipts WHERE session=d.to_id AND seq=d.seq),(SELECT attempts FROM model_retry_inputs WHERE session=d.to_id AND seq=d.seq) FROM deliveries d JOIN events e ON e.seq=d.seq `
 const dispatchInputs = dispatchProjection + `WHERE d.to_kind=?1 AND d.to_id=?2 AND d.state IN ('pending','taken')
  UNION ALL ` + dispatchProjection + `WHERE ?4 AND d.to_kind=?1 AND d.to_id=?2 AND d.state='read' AND d.turn=?3 AND d.queue IS NULL ORDER BY d.seq`
 
@@ -663,9 +685,16 @@ func (s *Store) DispatchConversation(ctx context.Context, session contract.Sessi
 		discordTaken := false
 		for rows.Next() {
 			var v item
-			if err := rows.Scan(&v.input.Seq, &v.input.Surface, &v.state, &v.queue, &v.event, &v.turn, &v.input.Reply.Kind, &v.input.Reply.Target.Kind, &v.input.Reply.Target.Session, &v.home, &v.input.Reply.ReplyTo, &v.wake, &v.input.MeantFor, &v.input.Why, &v.immediate, &v.receipt, &v.attempts); err != nil {
+			var lost int64
+			if err := rows.Scan(&v.input.Seq, &v.input.Surface, &v.state, &v.queue, &v.event, &v.turn, &v.input.Reply.Kind, &v.input.Reply.Target.Kind, &v.input.Reply.Target.Session, &v.home, &v.input.Reply.ReplyTo, &v.wake, &v.input.MeantFor, &v.input.Why, &v.immediate, &lost, &v.receipt, &v.attempts); err != nil {
 				rows.Close()
 				return err
+			}
+			if active == "" && v.wake && lost != 0 && lost == plan.Binding.Activation.Generation {
+				// Publication wakes this session. Never spend a recovery wake
+				// against the same dead activation, even if settlement won the race.
+				decision.LostRuntime = plan.Binding.Activation
+				return rows.Close()
 			}
 			if (switching || plan.ReplayOnly) && !v.turn.Valid {
 				continue

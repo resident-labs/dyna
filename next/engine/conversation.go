@@ -48,6 +48,10 @@ func (s *Service) dispatchConversation(ctx context.Context, session contract.Ses
 			result.TextOnlyModels = p.TextOnlyModels
 			return err
 		})
+		if err == nil && result.LostRuntime.Generation != 0 {
+			// A restart during cooldown loses the in-memory retry, not the pending wake.
+			s.providerGate.RecoverLostRuntime(result.LostRuntime)
+		}
 		if err == nil && migrate {
 			// The reconciler retries StopStale even when the last terminal or
 			// silent job ends without sending another input. Never wake a sleeper.

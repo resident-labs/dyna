@@ -152,6 +152,7 @@ type ConversationPlan struct {
 // SessionDispatch is either a turn, an idle wait for the retiring conversation,
 // or no work. Only the transaction that claims a summary returns Ask.
 type SessionDispatch struct {
+	LostRuntime    private.Activation // pending recovery still faces this dead generation
 	TextOnlyModels []contract.TextOnlyModel
 	Turn           contract.TurnID
 	Inputs         []FeedInput

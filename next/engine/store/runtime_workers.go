@@ -104,7 +104,7 @@ func (s *Store) ForgetWorker(ctx context.Context, w RuntimeWorker) error {
 }
 
 // RefuseWorker rolls back only the state consumed by this claim. Only an
-// explicit capacity refusal proves the host didn't admit this attempt.
+// explicit pre-handshake refusal proves the host didn't admit this attempt.
 func (s *Store) RefuseWorker(ctx context.Context, c private.Conversation, claim WorkerClaim) error {
 	return s.Write(ctx, func(tx *sql.Tx) error {
 		if claim.Pending != "" {
@@ -122,8 +122,8 @@ func (s *Store) RefuseWorker(ctx context.Context, c private.Conversation, claim 
 // EndLostConversation fences the worker even if shutdown is interrupted.
 // Preserve workspace identity for the recovery notice. EndTurn has already
 // recorded which deliveries this generation acknowledged before it failed.
-func (s *Store) EndLostConversation(ctx context.Context, session contract.SessionID, out contract.TurnOutputRequest, event contract.Event) error {
-	return s.EndTurn(ctx, session, out, event, func(tx *sql.Tx) error {
+func (s *Store) EndLostConversation(ctx context.Context, session contract.SessionID, out contract.TurnOutputRequest, event contract.Event, lostGeneration int64) error {
+	return s.endTurn(ctx, session, out, event, lostGeneration, nil, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `UPDATE session_conversations SET generation='',recovery='' WHERE session=? AND turn=?`, session, out.Turn)
 		if err != nil {
 			return err

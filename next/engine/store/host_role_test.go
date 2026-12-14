@@ -8,7 +8,8 @@ import (
 	"github.com/resident-labs/dyna/box"
 )
 
-const dropHostRoleLedger = `ALTER TABLE model_retry_inputs DROP COLUMN activation;
+const dropHostRoleLedger = `ALTER TABLE deliveries DROP COLUMN runtime_retry;
+ ALTER TABLE model_retry_inputs DROP COLUMN activation;
  DROP TRIGGER host_registration_exec;
  DROP INDEX host_registrations_exec_route;
  ALTER TABLE host_registrations DROP COLUMN exec_only_seen;

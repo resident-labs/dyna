@@ -196,7 +196,7 @@ func (s *Store) ReplaceBox(ctx context.Context, p BoxReplacement, fresh contract
 		// EndTurn records uncertain receipts for unacknowledged steers. Even
 		// their next wake carries a routing notice, never the old task body.
 		out := contract.TurnOutputRequest{Turn: p.Interrupted, Outcome: contract.TurnStopped, Cause: contract.CauseInterrupted, Model: p.Model, Usage: contract.Usage{Model: p.Model}}
-		err = s.endTurn(ctx, old.Session, out, interrupted, check, commit)
+		err = s.endTurn(ctx, old.Session, out, interrupted, 0, check, commit)
 	} else {
 		err = s.Write(ctx, func(tx *sql.Tx) error {
 			if err := check(tx); err != nil {

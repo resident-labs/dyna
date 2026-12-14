@@ -74,6 +74,14 @@ func (s *Service) runtimeTarget(session store.Session, agentKey string, c store.
 			return cause
 		}
 		if errors.Is(err, providerhost.ErrRuntimeLost) {
+			// The supervisor reports runtime loss only before handing the
+			// handler to a worker. An earlier ambiguous attempt, by contrast,
+			// has already consumed Pending and must retain its uncertainty.
+			if claim.Pending != "" {
+				if releaseErr := s.store.RefuseWorker(ctx, binding, claim); releaseErr != nil {
+					return releaseErr
+				}
+			}
 			s.providerGate.RecoverLostRuntime(c.Activation)
 		}
 		if errors.Is(err, providerhost.ErrCapacity) && (claim.Fresh || claim.Pending != "") {
