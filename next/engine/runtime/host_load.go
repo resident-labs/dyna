@@ -192,7 +192,7 @@ func (b *Boxes) controlPlane(data string) {
 				load.CPUUsed = b.cpuCores(string(stat), goruntime.NumCPU())
 			}
 			if mem, err := os.ReadFile(filepath.Join(root, "meminfo")); err == nil {
-				load.MemBytes, load.MemUsed = memory(string(mem))
+				load.MemBytes, load.MemUsed = podman.LocalMemory(string(mem))
 			}
 			load.DiskBytes, load.DiskUsed = podman.LocalDisk(b.Context, data)
 			b.record(contract.ControlPlane, true, load, now)
@@ -216,14 +216,4 @@ func (b *Boxes) cpuCores(stat string, cpus int) float64 {
 		return 0
 	}
 	return float64(now.busy-prev.busy) / float64(now.total-prev.total) * float64(cpus)
-}
-
-// memory returns the total and used bytes from the text of /proc/meminfo.
-func memory(meminfo string) (total, used int64) {
-	var avail int64
-	for _, line := range strings.Split(meminfo, "\n") {
-		fmt.Sscanf(line, "MemTotal: %d", &total)
-		fmt.Sscanf(line, "MemAvailable: %d", &avail)
-	}
-	return total * 1024, (total - avail) * 1024
 }

@@ -176,7 +176,7 @@ func Run(ctx context.Context, cfg Config) error {
 	drain := model.NewDrain()
 	boxCtx, stopBoxes := context.WithCancel(ctx)
 	defer stopBoxes()
-	supervisor := &providerhost.Supervisor{Layout: layout, Binary: executable, ActivationServes: st.ActivationServes}
+	supervisor := &providerhost.Supervisor{Layout: layout, Binary: executable, ActivationServes: st.ActivationServes, ProviderDemand: st.ProviderDemand}
 	reproof := providerReproof{snapshot: st.AgyReproof, boot: supervisor.AgyProof}
 	boxes := &Boxes{Store: st, HeartbeatStore: st, Runtime: cfg.Runtime, Layout: layout, Version: cfg.Version, Context: boxCtx, providerProof: reproof}
 	service := engine.New(st, boxes, profiles, time.Now)

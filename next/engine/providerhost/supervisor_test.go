@@ -30,6 +30,15 @@ case "$1" in
    exists) test ! -e unknown || exit 125; test -f "$3";;
    inspect)
     test "$3" = --format
+    if test "$4" = '{{.ID}} {{.HostConfig.Memory}}'; then
+      test "$5" = --
+      shift 5
+      for id do
+        test ! -e skip-budget || continue
+        echo "$id $(cat "$id.limit")"
+      done
+      exit 0
+    fi
     test "$4" = '{{.ID}} {{.State.Running}} {{index .Config.Labels "dyna.provider.activation"}}'
     test ! -e bad-inspect || exit 125
     cat "$5";;
@@ -37,7 +46,8 @@ case "$1" in
  ps)
   test "$3" = --filter
   test "$4" = label=dyna.provider.activation
-  for f in dyna-provider-*; do if test -f "$f" && test "${#f}" = 78; then echo "$f"; fi; done;;
+  test "$2" = --all && test "$5" = --quiet && test "$6" = --no-trunc || exit 125
+  for f in *.limit; do if test -f "$f"; then echo "${f%.limit}"; fi; done;;
  run)
   case "$*" in
    *" /opt/dyna/runtime provider-runtime "*) exit 125;;
@@ -48,11 +58,16 @@ case "$1" in
   id=$(printf '%s' "$7" | sha256sum | cut -d' ' -f1)
   echo "$id true ${7#*=}" > "$5"
   echo "$5" > "$id"
+  case "$*" in
+    *" --memory=1g "*" provider-runtime pig 1") echo 1073741824 > "$id.limit";;
+    *" --memory=4g "*" 4") echo 4294967296 > "$id.limit";;
+    *) exit 125;;
+  esac
   if test -e changed-id; then printf '%064d\n' 1; else echo "$id"; fi
   test ! -e bad-run;;
  rm)
   file=$(cat "$4")
-  if test ! -e stuck; then rm "$file" "$4"; fi;;
+  if test ! -e stuck; then rm "$file" "$4" "$4.limit"; fi;;
  exec)
   if test "$2" = '-i'; then
    test -f "$3"
@@ -109,7 +124,11 @@ func fixture(t *testing.T) (*Supervisor, private.Activation) {
 	}
 	t.Cleanup(func() { os.RemoveAll(runtimeDir) })
 	t.Setenv("XDG_RUNTIME_DIR", runtimeDir)
-	return &Supervisor{Layout: box.Layout{HostData: root, Data: root}, Binary: binary}, private.Activation{Provider: contract.ProviderOpenAI, Account: "A-private-id", Generation: 11}
+	meminfo := filepath.Join(root, "meminfo")
+	if err := os.WriteFile(meminfo, []byte("MemTotal: 32006052 kB\nMemAvailable: 23068672 kB\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return &Supervisor{Layout: box.Layout{HostData: root, Data: root}, Binary: binary, meminfo: meminfo}, private.Activation{Provider: contract.ProviderOpenAI, Account: "A-private-id", Generation: 11}
 }
 
 func logCalls(t *testing.T) string {

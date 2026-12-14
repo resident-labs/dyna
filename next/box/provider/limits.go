@@ -8,10 +8,23 @@ import (
 	"strings"
 )
 
+// Budget is the amount reserved at launch, in GiB. The launcher and
+// manager share the same proportional CPU, PID and worker ceilings.
+type Budget int
+
+const (
+	Compact Budget = 1
+	Full    Budget = 4
+)
+
+func (b Budget) CPUs() int    { return int(b) }
+func (b Budget) PIDs() int    { return 256 * int(b) }
+func (b Budget) Workers() int { return 4 * int(b) }
+
 // A rootless Podman installation without cgroup delegation can warn and ignore
 // requested limits. Don't certify such a runtime against the shared budget.
-func checkLimits(root string) error {
-	for name, limit := range map[string]uint64{"memory.max": 4 << 30, "memory.swap.max": 0, "pids.max": 1024} {
+func checkLimits(root string, budget Budget) error {
+	for name, limit := range map[string]uint64{"memory.max": uint64(budget) << 30, "memory.swap.max": 0, "pids.max": uint64(budget.PIDs())} {
 		raw, err := os.ReadFile(filepath.Join(root, name))
 		if err != nil {
 			return err
@@ -28,7 +41,7 @@ func checkLimits(root string) error {
 	quota, period, _ := strings.Cut(strings.TrimSpace(string(raw)), " ")
 	micros, qErr := strconv.ParseUint(quota, 10, 64)
 	window, pErr := strconv.ParseUint(period, 10, 64)
-	if qErr != nil || pErr != nil || window == 0 || micros > 4*window {
+	if qErr != nil || pErr != nil || window == 0 || micros > uint64(budget.CPUs())*window {
 		return errors.New("provider CPU limit not enforced")
 	}
 	return nil

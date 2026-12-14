@@ -28,7 +28,12 @@ type ProviderProof struct{ id, launch, observation string }
 
 // ProviderTmpfsOptions is the exact /tmp contract at launch and inspection.
 // Podman 5.7 adds rprivate and tmpcopyup if omitted; name both explicitly.
-const ProviderTmpfsOptions = "rw,nosuid,nodev,size=1g,mode=1777,rprivate,tmpcopyup"
+const (
+	providerTmpfsStart     = "rw,nosuid,nodev,size="
+	providerTmpfsEnd       = ",mode=1777,rprivate,tmpcopyup"
+	ProviderTmpfsOptions   = providerTmpfsStart + "1g" + providerTmpfsEnd
+	CompactPiGTmpfsOptions = providerTmpfsStart + "256m" + providerTmpfsEnd
+)
 
 var errProviderProof = errors.New("could not verify the isolated provider runtime")
 

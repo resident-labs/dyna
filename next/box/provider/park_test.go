@@ -159,14 +159,23 @@ func TestIgnoredRootlessLimitsPreventReadiness(t *testing.T) {
 	for name, value := range limits {
 		write(name, value)
 	}
-	if err := checkLimits(dir); err != nil {
+	if err := checkLimits(dir, Full); err != nil {
 		t.Fatal(err)
+	}
+	if err := checkLimits(dir, Compact); err == nil {
+		t.Fatal("unscaled cgroup accepted for a compact reservation")
 	}
 	for name, value := range limits {
 		write(name, "max\n")
-		if err := checkLimits(dir); err == nil {
+		if err := checkLimits(dir, Full); err == nil {
 			t.Errorf("missing %s accepted", name)
 		}
 		write(name, value)
+	}
+	write("memory.max", "1073741824\n")
+	write("cpu.max", "100000 100000\n")
+	write("pids.max", "256\n")
+	if err := checkLimits(dir, Compact); err != nil || Compact.Workers() != 4 || Full.Workers() != 16 {
+		t.Fatalf("compact provider capacity: %v", err)
 	}
 }

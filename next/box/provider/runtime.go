@@ -30,8 +30,11 @@ const (
 
 // Run checks the actual mounts, not the host paths they came from, before
 // opening the control socket. The CLI itself is never run by a readiness check.
-func Run(ctx context.Context, adapter string) error {
-	if err := checkLimits("/sys/fs/cgroup"); err != nil {
+func Run(ctx context.Context, adapter string, budget Budget) error {
+	if budget != Full && !(budget == Compact && adapter == "pig") {
+		return errors.New("invalid provider budget")
+	}
+	if err := checkLimits("/sys/fs/cgroup", budget); err != nil {
 		return err
 	}
 	switch adapter {
@@ -55,7 +58,7 @@ func Run(ctx context.Context, adapter string) error {
 	if err != nil {
 		return err
 	}
-	return supervise(ctx, control, binary, adapter)
+	return supervise(ctx, control, binary, adapter, budget)
 }
 
 func checkAgy(binary, token string) error {
@@ -110,7 +113,7 @@ type worker struct {
 // The manager owns conversation lifetimes. Disconnecting a link does not tear
 // down the worker or any operation it has already sent. A dead generation stays
 // retired for the rest of this activation; it must never silently start over.
-func supervise(ctx context.Context, socket, binary, adapter string) (result error) {
+func supervise(ctx context.Context, socket, binary, adapter string, budget Budget) (result error) {
 	listener, err := net.Listen("unix", socket)
 	if err != nil {
 		return err
@@ -120,7 +123,7 @@ func supervise(ctx context.Context, socket, binary, adapter string) (result erro
 	stop := context.AfterFunc(ctx, func() { listener.Close() })
 	defer stop()
 	boot := rand.Text()
-	m := manager{ctx: ctx, binary: binary, adapter: adapter, slots: make(chan struct{}, 16), workers: make(map[string]*worker)}
+	m := manager{ctx: ctx, binary: binary, adapter: adapter, slots: make(chan struct{}, budget.Workers()), workers: make(map[string]*worker)}
 	var group sync.WaitGroup
 	var relayErr error
 	if adapter == "agy" || adapter == "vibe" {
