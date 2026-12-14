@@ -26,6 +26,20 @@ const (
 	proofSmoke
 )
 
+// Only the synthetic proof run may report where an identity check failed.
+// Keep the loss classification without advising a real activation change.
+type smokeLoss string
+
+func (e smokeLoss) Error() string { return "provider proof: " + string(e) }
+func (e smokeLoss) Unwrap() error { return ErrRuntimeLost }
+
+func (mode smokeMode) loss(stage string) error {
+	if mode == proofSmoke {
+		return smokeLoss(stage)
+	}
+	return ErrRuntimeLost
+}
+
 // Supply all four read-only destinations expected by the real collector.
 // Only the smoke adapter runs. Its inert program is this same executable,
 // and both the account marker and the directory without a socket are empty.

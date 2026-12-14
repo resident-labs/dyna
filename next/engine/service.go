@@ -65,6 +65,7 @@ type restartClaim struct {
 
 type Service struct {
 	relays            agentRelays
+	runtimeTools      runtimeTools
 	computeCalls      computeCalls
 	voice             voice.Manager
 	dialRealtime      voiceDialer
@@ -108,7 +109,6 @@ type Service struct {
 	promoteHost       func(context.Context, contract.HostName, bool) error
 	hostexecTimeout   func(context.Context, time.Duration) (context.Context, context.CancelFunc)
 	hooks             HookRunner
-	hookMemory        func(contract.HostName) int64
 	hookPoke          chan struct{}
 	hookStarts        hookStarts
 	now               func() time.Time

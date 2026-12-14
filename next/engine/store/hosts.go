@@ -410,10 +410,12 @@ func (s *Store) ResetEngineHosts(ctx context.Context) error {
 	})
 }
 
-func (s *Store) SetEngineHost(ctx context.Context, name contract.HostName, value bool) error {
+// SetEngineHost publishes the answer for the exact registration probed.
+// A delayed machine-id response must not identify a same-name replacement.
+func (s *Store) SetEngineHost(ctx context.Context, registration int64, value bool) error {
 	return s.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, "UPDATE hosts SET engine_host=? WHERE name=?", value, name)
-		return err
+		result, err := tx.ExecContext(ctx, "UPDATE hosts SET engine_host=? WHERE name=(SELECT host FROM host_registrations WHERE id=? AND closed_at=0)", value, registration)
+		return noRows(result, err, ErrNotFound)
 	})
 }
 

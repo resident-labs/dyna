@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -25,6 +26,7 @@ const agyGateProfiles = `{
 // told are not; it inspects nothing. during runs inside each inspection, with the cutover it names.
 type fakeAgyVerifier struct {
 	unverified map[contract.HostName]string
+	retained   map[contract.HostName][]box.RetainedNamespace
 	cutovers   []string
 	during     func(cutover string)
 }
@@ -37,7 +39,7 @@ func (f *fakeAgyVerifier) Verify(_ context.Context, cutover string, snapshot sto
 	var out []store.AgyHostEvidence
 	for _, r := range snapshot.Open() {
 		detail, unverified := f.unverified[r.Host]
-		out = append(out, store.AgyHostEvidence{Registration: r.ID, Host: r.Host, Verified: !unverified, Detail: detail})
+		out = append(out, store.AgyHostEvidence{Registration: r.ID, Host: r.Host, Verified: !unverified, Detail: detail, Retained: f.retained[r.Host]})
 	}
 	return out, nil
 }
@@ -127,6 +129,15 @@ func TestAgyActivationBehindTheCutover(t *testing.T) {
 	if begun, err := r.actions.service.AgyCutoverBegun(r.ctx); err != nil || !begun {
 		t.Fatalf("a legacy box opens a new agy exit after the cutover began: %v", err)
 	}
+	previewBegun := func() {
+		t.Helper()
+		before := len(verifier.cutovers)
+		out, problem := r.actions.AccountsActivate(r.ctx, owner, contract.AccountsActivateRequest{Account: id})
+		if problem != nil || out.AgyCutover != nil || len(verifier.cutovers) != before {
+			t.Fatalf("preview repeated the inventory: %+v, %v", out.AgyCutover, problem)
+		}
+	}
+	previewBegun()
 	r.actions.SetAgyHosts(&fakeAgyHosts{names: []contract.HostName{"node"}})
 	if _, problem := r.actions.AgyUse(r.ctx, owner, contract.AgyUseRequest{Account: "Gem"}); problem == nil || !strings.Contains(problem.Message, "moved out of boxes") {
 		t.Fatalf("the legacy switch after the cutover began: %v", problem)
@@ -145,7 +156,9 @@ func TestAgyActivationBehindTheCutover(t *testing.T) {
 	if err != nil || !held.Verified {
 		t.Fatalf("the cutover: %+v, %v", held, err)
 	}
-	if !slices.Equal(verifier.cutovers, []string{"", "", held.ID, held.ID}) {
+	previewBegun()
+	// The preview and each activation that began inspect before the cutover; each attempt after it inspects for it.
+	if !slices.Equal(verifier.cutovers, []string{"", "", "", held.ID, held.ID}) {
 		t.Fatalf("inspections: %v", verifier.cutovers)
 	}
 	if !slices.Equal(r.runtimes.calls, []string{"start " + string(id)}) {
@@ -178,7 +191,7 @@ func TestAgyActivationBehindTheCutover(t *testing.T) {
 	if _, problem := r.activate(id); problem == nil || !strings.Contains(problem.Message, "active account already") {
 		t.Fatalf("activating the active account again: %v", problem)
 	}
-	if len(verifier.cutovers) != 4 {
+	if len(verifier.cutovers) != 5 {
 		t.Fatalf("a verified cutover was verified again: %v", verifier.cutovers)
 	}
 }
@@ -309,23 +322,41 @@ func TestAgyActivationTakesItsAdmissionFirst(t *testing.T) {
 	<-used
 }
 
-// An installation whose host ledger began after its first hosts refuses the activation before anything changes, in the
-// preview too, however clean every host it knows is: a host it had before the ledger may still give a legacy agy program a
-// sign-in.
-func TestAgyActivationRefusesAPreLedgerInstallation(t *testing.T) {
+// A workspace that holds legacy agy state is reserved by the cutover, untouched for good, and the cutover never takes one
+// that a session still works in: an open session's current workspace refuses it before anything changes, with what to do.
+// Hosts outside reach, such as those an installation had before its ledger began, are recorded unproven, not refused.
+func TestAgyActivationReservesLegacyWorkspaces(t *testing.T) {
 	r, id, verifier := newAgyGateRig(t)
-	sqlExec(t, r.st, "UPDATE boxes SET state='stopped' WHERE id='b4'")
+	sqlExec(t, r.st, "UPDATE boxes SET state='stopped',host='node' WHERE id='b4'")
 	sqlExec(t, r.st, "INSERT INTO meta(key,value) VALUES('host_ledger','partial')")
-	for _, confirm := range []bool{false, true} {
-		if _, problem := r.actions.AccountsActivate(r.ctx, owner, contract.AccountsActivateRequest{Account: id, Confirm: confirm}); problem == nil || !strings.Contains(problem.Message, "explicit reconciliation") || !strings.Contains(problem.Message, "nothing was changed") {
-			t.Fatalf("a pre-ledger installation (confirm %v): %v", confirm, problem)
-		}
+	verifier.retained = map[contract.HostName][]box.RetainedNamespace{"node": {{Box: "b4", Epoch: 3, Digest: "d4"}}}
+	if _, problem := r.activate(id); problem == nil || !strings.Contains(problem.Message, "session four's workspace b4 on host node holds legacy agy state") || !strings.Contains(problem.Message, "nothing was changed") {
+		t.Fatalf("activated over an open session's legacy workspace: %v", problem)
 	}
 	if _, begun, err := r.st.AgyCutover(r.ctx); err != nil || begun {
 		t.Fatalf("the cutover began: %v", err)
 	}
-	if len(verifier.cutovers) != 0 || len(r.runtimes.calls) != 0 {
-		t.Fatalf("a refused activation went on: %v %v", verifier.cutovers, r.runtimes.calls)
+	// The session's box is gone, its workspace left on the host as a cleanup debt.
+	sqlExec(t, r.st, "UPDATE boxes SET state='deleted' WHERE id='b4'; INSERT INTO room_leftovers(host,room,box,slice) VALUES('node','r','b4','slice-b4')")
+	preview, problem := r.actions.AccountsActivate(r.ctx, owner, contract.AccountsActivateRequest{Account: id})
+	if problem != nil || preview.AgyCutover == nil || !preview.AgyCutover.PreLedger || !slices.Equal(preview.AgyCutover.Retained, []contract.RetainedWorkspace{{Host: "node", Box: "b4", Room: "r", Session: "s4"}}) {
+		t.Fatalf("preview: %+v, %v", preview.AgyCutover, problem)
+	}
+	if _, begun, err := r.st.AgyCutover(r.ctx); err != nil || begun {
+		t.Fatalf("the preview began the cutover: %v", err)
+	}
+	out, problem := r.activate(id)
+	if problem != nil || out.Activation == nil || out.Activation.State != contract.ProviderActive {
+		t.Fatalf("activation: %+v, %v", out.Activation, problem)
+	}
+	if err := r.st.CheckBoxAccess(r.ctx, "node", "b4"); !errors.Is(err, box.ErrRetained) {
+		t.Fatalf("the legacy workspace is not retained: %v", err)
+	}
+	if debts, err := r.st.BoxLeftovers(r.ctx, "b4"); err != nil || len(debts) != 0 {
+		t.Fatalf("the legacy workspace is still a cleanup debt: %+v, %v", debts, err)
+	}
+	if len(r.runtimes.calls) != 1 {
+		t.Fatalf("runtimes: %v", r.runtimes.calls)
 	}
 }
 
@@ -348,5 +379,57 @@ func TestAgyRemovalDuringActivation(t *testing.T) {
 	}
 	if exists, err := r.st.AgyAccountExists(r.ctx, id); err != nil || !exists {
 		t.Fatalf("the account is gone: %v", err)
+	}
+}
+
+// A restart has discarded the boot witness. The owner's switch must stop
+// the old runtime, then leave it stopped until strict identification has a
+// chance to finish. It cannot depend on a heartbeat during the switch.
+func TestAgyActivationAfterEngineHostRestart(t *testing.T) {
+	r, id, _ := newAgyGateRig(t)
+	sqlExec(t, r.st, "UPDATE boxes SET state='stopped' WHERE id='b4'")
+	if _, problem := r.activate(id); problem != nil {
+		t.Fatal(problem)
+	}
+	// The machine was registered as compute after the initial cutover.
+	if err := r.st.SetEngineHost(r.ctx, 1, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.st.AddHost(r.ctx, box.Host{Name: "exec", SSH: "user@exec", State: box.HostReady, ExecOnly: true, EngineHost: new(bool)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.st.HoldAgyOnEngineHost(r.ctx, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.st.ResetEngineHosts(r.ctx); err != nil {
+		t.Fatal(err)
+	}
+	r.runtimes.calls = nil
+	refuse := func(reason string) {
+		t.Helper()
+		out, problem := r.activate(id)
+		if problem == nil || !strings.Contains(problem.Message, reason) || out.Activation == nil || out.Activation.State != contract.ProviderHeld {
+			t.Fatalf("retry while unproven: %+v, %v", out.Activation, problem)
+		}
+		snapshot, err := r.st.ProviderActivations(r.ctx)
+		if err != nil || snapshot.Providers[contract.ProviderAgy].Live.Account != "" || !slices.Equal(r.runtimes.calls, []string{"stop " + string(id)}) {
+			t.Fatalf("new runtime before identification: %v, %v", r.runtimes.calls, err)
+		}
+	}
+	refuse("retry after all registered hosts pass strict inspection")
+	if err := r.st.SetEngineHost(r.ctx, 1, true); err != nil {
+		t.Fatal(err)
+	}
+	refuse("waiting for host identification") // exec-only must identify too
+	if err := r.st.SetEngineHost(r.ctx, 2, true); err != nil {
+		t.Fatal(err)
+	}
+	refuse("duplicate registrations")
+	if err := r.st.SetEngineHost(r.ctx, 2, false); err != nil {
+		t.Fatal(err)
+	}
+	out, problem := r.activate(id)
+	if problem != nil || out.Activation == nil || out.Activation.State != contract.ProviderActive || !slices.Equal(r.runtimes.calls, []string{"stop " + string(id), "start " + string(id)}) {
+		t.Fatalf("owner retry after identification: %+v, %v, %v", out.Activation, problem, r.runtimes.calls)
 	}
 }

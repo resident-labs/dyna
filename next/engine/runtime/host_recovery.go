@@ -76,21 +76,28 @@ func (b *Boxes) Restore(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	hosts = slices.DeleteFunc(hosts, func(host box.Host) bool { return host.State == box.HostRemoved || host.ExecOnly })
+	hosts = slices.DeleteFunc(hosts, func(host box.Host) bool { return host.State == box.HostRemoved })
 	b.mu.Lock()
 	if b.recoveries == nil {
 		b.recoveries = make(map[contract.HostName]*recovery)
 	}
 	for _, host := range hosts {
-		b.recoveries[host.Name] = &recovery{done: make(chan struct{}), hold: time.Now().Add(restoreHold)}
+		if !host.ExecOnly {
+			b.recoveries[host.Name] = &recovery{done: make(chan struct{}), hold: time.Now().Add(restoreHold)}
+		}
 	}
 	b.mu.Unlock()
 	for _, host := range hosts {
-		b.recovering.Add(2)
-		go func() {
-			defer b.recovering.Done()
-			b.recoverHost(ctx, host.Name)
-		}()
+		if !host.ExecOnly {
+			b.recovering.Add(1)
+			go func() {
+				defer b.recovering.Done()
+				b.recoverHost(ctx, host.Name)
+			}()
+		}
+		// Exec-only hosts have no forwards or binaries to restore, but their
+		// registration must still be identified after ResetEngineHosts.
+		b.recovering.Add(1)
 		go func() {
 			defer b.recovering.Done()
 			b.keepTrying(ctx, host.Name, "identify", func(ctx context.Context) error { return b.identify(ctx, host.Name) })
@@ -204,7 +211,7 @@ func (b *Boxes) identify(ctx context.Context, name contract.HostName) error {
 	if err != nil {
 		return err
 	}
-	return b.Store.SetEngineHost(ctx, name, same)
+	return b.Store.SetEngineHost(ctx, h.Registration(), same)
 }
 
 // restoreHost adds the forward of each box on a host and of its shared mount, which outlives the engine and only waits for its

@@ -172,8 +172,8 @@ func TestLocalPiGWaitsForTheLastHolder(t *testing.T) {
 	if host.stops != 0 {
 		t.Fatal("stopped with a running agent")
 	}
-	if err := s.store.EndAgent(ctx, sid, contract.AgentEndedRequest{ID: "agent", Outcome: contract.TurnCompleted}, s.now()); err != nil {
-		t.Fatal(err)
+	if changed, err := s.store.EndAgent(ctx, sid, contract.AgentEndedRequest{ID: "agent", Outcome: contract.TurnCompleted}, s.now()); err != nil || !changed {
+		t.Fatalf("end agent: changed=%v err=%v", changed, err)
 	}
 	passLifecycle(t, s, ctx)
 	disconnect()
