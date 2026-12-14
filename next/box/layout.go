@@ -1,6 +1,7 @@
 package box
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -31,6 +32,7 @@ import (
 //	<Data>/compose/<name>.yaml                      global compose files
 //	<Data>/addons.json, <Data>/skills/<name>/       global add-ons
 //	<Data>/store.db, <Data>/store.lock              the store and its lock
+//	<Data>/legacy-share-<sha256(ssh)>              approval of one pre-witness share mount
 //	<Data>/connect/                                 Connect credentials
 //	<Data>/pools/<name>/script                      a node pool's script, which runs here and no box can reach
 //	<Data>/browsers/<name>/jar.json                 a shared browser profile's cookie jar (mode 0600)
@@ -150,6 +152,11 @@ func repoFolder(git string, repo contract.RepoName) (string, error) {
 func RepoFolder(repo contract.RepoName) (string, error) {
 	owner, name, err := repoParts(repo)
 	return filepath.Join("/box/work", owner, name), err
+}
+
+// LegacyShareApproval pins one old mount on one exact SSH route, across engine restarts.
+func (l Layout) LegacyShareApproval(destination string) string {
+	return filepath.Join(l.Data, fmt.Sprintf("legacy-share-%x", sha256.Sum256([]byte(destination))))
 }
 
 // Store is the engine's database.
