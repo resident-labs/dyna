@@ -305,7 +305,7 @@ func failure(err error) *contract.Error {
 	code := contract.ErrUnavailable
 	var held *store.HostHeldError
 	var used *store.PoolInUseError
-	if errors.Is(err, approve.ErrForbidden) {
+	if errors.Is(err, approve.ErrForbidden) || errors.Is(err, store.ErrStandingHostexec) {
 		code = contract.ErrForbidden
 	} else if errors.Is(err, approve.ErrInvalid) {
 		code = contract.ErrInvalid

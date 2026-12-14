@@ -38,6 +38,9 @@ func (s *Service) HostexecRun(ctx context.Context, who contract.Principal, req c
 	if err != nil {
 		return contract.HostexecRunResponse{}, failure(err)
 	}
+	if err := s.store.CheckHostexecAdmission(ctx, who.Session); err != nil {
+		return contract.HostexecRunResponse{}, failure(err)
+	}
 	if req.Timeout == 0 {
 		req.Timeout = contract.DurationMS((10 * time.Minute).Milliseconds())
 	}
@@ -155,7 +158,7 @@ func (s *Service) HostexecRunEntry() approve.Entry {
 			a := args.(contract.HostexecRunArgs)
 			run := store.HostexecRun{Op: op, Grant: a.Grant, Host: a.Host, Scope: "dyna-hostexec-" + string(op) + ".scope", Timeout: a.Timeout}
 			if err := s.store.StartHostexec(ctx, run, who, a.Room, s.now()); err != nil {
-				if errors.Is(err, store.ErrTaskEnded) {
+				if errors.Is(err, store.ErrTaskEnded) || errors.Is(err, store.ErrStandingHostexec) {
 					return contract.OpResult{Cause: contract.CauseStale, Error: err.Error()}
 				}
 				if errors.Is(err, store.ErrGrantInactive) {

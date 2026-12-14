@@ -99,7 +99,7 @@ func (s *Service) HostexecGrant() approve.Entry {
 			if who.Kind != contract.PrincipalOwner && who.Session != a.To.Session && !tree.CanManage(who, a.To.Session) {
 				return approve.ErrForbidden
 			}
-			return nil
+			return s.store.CheckHostexecAdmission(ctx, target.ID)
 		},
 		Decode: func(data json.RawMessage) (contract.OpArgs, error) {
 			var a contract.HostexecGrantArgs

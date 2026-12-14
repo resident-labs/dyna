@@ -14,6 +14,11 @@ func (s *Store) CreateGrant(ctx context.Context, g contract.Grant) error {
 }
 
 func (s *Store) InsertGrant(tx *sql.Tx, g contract.Grant) error {
+	if g.Kind == contract.GrantHostExec {
+		if err := checkHostexecAdmission(context.Background(), tx, g.To.Session); err != nil {
+			return err
+		}
+	}
 	hosts, _ := json.Marshal(g.Hosts)
 	var expires *int64
 	if !g.Expires.IsZero() {
