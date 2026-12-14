@@ -318,8 +318,9 @@ func (h *Host) namespace(ctx context.Context, id contract.BoxID, mode string, co
 		return nil, err
 	}
 	defer release()
-	removing := mode == "remove" || mode == "recreate"
-	if mode == "remove" {
+	purge := mode == "purge"
+	removing := purge || mode == "remove" || mode == "recreate"
+	if purge || mode == "remove" {
 		mode = "delete"
 	} else if mode == "recreate" {
 		mode = "launch"
@@ -362,6 +363,9 @@ func (h *Host) namespace(ctx context.Context, id contract.BoxID, mode string, co
 		}
 		ssh = h.provenSSH()
 		script = guardedNamespaceScript
+		if a.Isolated && !purge {
+			script = isolatedNamespaceScript
+		}
 	}
 	args := []string{"bash", "-c", script, "dyna-box-namespace", h.dataDir, string(id), mode}
 	run := func(args []string) ([]byte, error) {
@@ -524,6 +528,9 @@ func (h *Host) RetainBox(ctx context.Context, destination string, id contract.Bo
 			return err
 		}
 		script = guardedNamespaceScript
+		if a.Isolated {
+			script = isolatedNamespaceScript
+		}
 		ssh = h.provenSSH()
 	} else {
 		socket, err := h.pinMaster(ssh)
@@ -578,7 +585,9 @@ func (h *Host) RemoveBox(ctx context.Context, id contract.BoxID, epoch uint64, v
 	// Check inside the locked delete body, after the epoch check. A delayed
 	// close must not even inspect a newer generation under the same name.
 	script := "set -eu\nroot=" + quote(h.dataDir) + "\nid=$1\n" + agyMountChecks + checkExistingMounts + removeContainersCommand(id)
+	mode := "remove"
 	if volumes {
+		mode = "purge"
 		script += "\n" + removeVolumesCommand(id)
 	}
 	if slice != "" {
@@ -586,7 +595,7 @@ func (h *Host) RemoveBox(ctx context.Context, id contract.BoxID, epoch uint64, v
 	}
 	socket := (box.Layout{HostData: h.dataDir}).HostSocket(id)
 	script += "\n" + shellCommand("rm", "-f", "--", socket) + "\n" + "[ ! -d " + quote(filepath.Dir(socket)) + " ] || " + shellCommand("rmdir", "--", filepath.Dir(socket))
-	_, err := h.namespace(ctx, id, "remove", "--expect-epoch", strconv.FormatUint(epoch, 10), "bash", "-c", script, "dyna-remove-box", string(id), slice)
+	_, err := h.namespace(ctx, id, mode, "--expect-epoch", strconv.FormatUint(epoch, 10), "bash", "-c", script, "dyna-remove-box", string(id), slice)
 	if err == nil {
 		h.forgetBoxForwards(id)
 	}

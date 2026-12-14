@@ -239,7 +239,7 @@ func (s *AccountActions) AccountsList(ctx context.Context, caller contract.Princ
 		}
 		for _, account := range added {
 			listed := contract.Account{ID: account.ID, Provider: contract.ProviderAgy, Label: account.Label, Rooms: []contract.RoomID{}, Preferred: []contract.RoomID{}, State: contract.AccountConnected}
-			listed.Active = activations.AgyVerified && account.ID == activations.Providers[contract.ProviderAgy].Account
+			listed.Active = activations.AgyServing && account.ID == activations.Providers[contract.ProviderAgy].Account
 			// A row whose token file is missing, which a crash between the two leaves, is listed as needing a sign-in and can be removed.
 			if _, err := os.Stat(s.service.layout.HostAgyToken(string(account.ID))); err != nil {
 				listed.State, listed.Reason = contract.AccountSignInExpired, contract.AccountCredentialMissing
@@ -560,7 +560,7 @@ func (s *AccountActions) AgyQuotas(ctx context.Context) []contract.AccountUsage 
 			continue
 		}
 		usage.Label = account.Label
-		usage.Active = activations.AgyVerified && account.ID == activations.Providers[contract.ProviderAgy].Account
+		usage.Active = activations.AgyServing && account.ID == activations.Providers[contract.ProviderAgy].Account
 		if fresh && usage.Cause == contract.UsageOK && agylogin.GeminiHasHeadroom(usage.Windows, now) {
 			_, limited := limits[account.ID]
 			if !limited && usage.Active {

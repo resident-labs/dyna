@@ -292,7 +292,7 @@ esac`})
 	t.Setenv("PATH", tools+":"+os.Getenv("PATH"))
 	for _, argv := range [][]string{h.TerminalArgv("box_1"), h.ExecArgv("box_1", "dyna", "computer", "stream")} {
 		command := argv[len(argv)-1]
-		for _, bind := range []string{box.AgyBinary, contract.AgyGeminiDir, h.dataDir + "/agy/accounts/main", "error", "/box"} {
+		for _, bind := range []string{box.AgyBinary, contract.AgyGeminiDir, "S" + h.dataDir + "/agy/accounts/main", "S" + h.dataDir, "S/", "error", "/box"} {
 			t.Setenv("BIND", bind)
 			out, err := shell(t, []byte("input"), command)
 			if bind == "/box" {

@@ -36,8 +36,8 @@ func (a *AccountActions) AgyStopHeld(ctx context.Context, caller contract.Princi
 	if err != nil {
 		return out, failure(err)
 	}
-	if !cutover.Verified {
-		return out, &contract.Error{Code: contract.ErrConflict, Message: "stop-held requires a verified Antigravity cutover"}
+	if !cutover.Verified && !cutover.Isolated {
+		return out, &contract.Error{Code: contract.ErrConflict, Message: "stop-held requires an isolated or verified Antigravity runtime"}
 	}
 	snapshot, err := st.ProviderActivations(ctx)
 	if err != nil {

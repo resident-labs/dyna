@@ -104,14 +104,14 @@ type RetainedNamespace struct {
 // AgyAdmission is the store snapshot pinned for one managed host operation.
 // Retained includes ordinary retired workspaces (without a legacy digest).
 type AgyAdmission struct {
-	Engine, ExecOnly     bool
-	Registration         int64
-	Destination, Cutover string
-	Retained             []RetainedNamespace
+	Engine, ExecOnly, Isolated bool
+	Registration               int64
+	Destination, Cutover       string
+	Retained                   []RetainedNamespace
 }
 
 func (a AgyAdmission) Equal(b AgyAdmission) bool {
-	return a.Engine == b.Engine && a.ExecOnly == b.ExecOnly && a.Registration == b.Registration && a.Destination == b.Destination && a.Cutover == b.Cutover && slices.Equal(a.Retained, b.Retained)
+	return a.Isolated == b.Isolated && a.Engine == b.Engine && a.ExecOnly == b.ExecOnly && a.Registration == b.Registration && a.Destination == b.Destination && a.Cutover == b.Cutover && slices.Equal(a.Retained, b.Retained)
 }
 
 func (a AgyAdmission) Holds(id contract.BoxID) bool {

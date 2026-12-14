@@ -3,7 +3,6 @@ package engine
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -93,10 +92,7 @@ func TestAgyServingRowCannotReplaceVerifiedCutover(t *testing.T) {
 	}
 }
 
-// Activating an Antigravity account first carries the cutover to its verified end. Nothing begins while a legacy agy box
-// runs or an inspection of the hosts finds a legacy agy program with access to a sign-in; once it begins it holds agy work
-// and the activation switches only after a verification on the hosts as they are then.
-func TestAgyActivationBehindTheCutover(t *testing.T) {
+func TestAgyActivationIsolatedFromInventory(t *testing.T) {
 	r, id, verifier := newAgyGateRig(t)
 	preview, problem := r.actions.AccountsActivate(r.ctx, owner, contract.AccountsActivateRequest{Account: id})
 	if problem != nil {
@@ -119,59 +115,25 @@ func TestAgyActivationBehindTheCutover(t *testing.T) {
 	}
 	notBegun("a legacy box running")
 	sqlExec(t, r.st, "UPDATE boxes SET state='stopped' WHERE id='b4'")
-	verifier.unverified = map[contract.HostName]string{"node": "legacy agy state remains on a box volume"}
-	if _, problem := r.activate(id); problem == nil || !strings.Contains(problem.Message, "legacy agy state remains on a box volume; nothing was changed") {
-		t.Fatalf("activated over legacy agy state: %v", problem)
-	}
-	notBegun("legacy agy state found")
-	// The held inventory refuses a late host. The original host is temporarily unreachable.
-	verifier.unverified = nil
-	verifier.during = func(cutover string) {
-		if cutover != "" {
-			verifier.during = nil
-			if err := r.st.AddHost(r.ctx, box.Host{Name: "late", SSH: "user@late", State: box.HostReady, EngineHost: new(bool)}); err == nil {
-				t.Error("a late host joined the held inventory")
-			}
-			verifier.unverified = map[contract.HostName]string{"node": "host connection unavailable"}
-		}
-	}
-	if _, problem := r.activate(id); problem == nil || !strings.Contains(problem.Message, "host connection unavailable") || !strings.Contains(problem.Message, "Antigravity stays held") {
-		t.Fatalf("activated with a host the verification did not see: %v", problem)
-	}
-	verifier.unverified = nil
-	if hold := r.admit("s4").Hold; hold != contract.ProviderHoldSwitching {
-		t.Fatalf("agy work during the cutover: hold %q", hold)
-	}
-	previewBegun := func() {
-		t.Helper()
-		before := len(verifier.cutovers)
-		out, problem := r.actions.AccountsActivate(r.ctx, owner, contract.AccountsActivateRequest{Account: id})
-		if problem != nil || out.AgyCutover != nil || len(verifier.cutovers) != before {
-			t.Fatalf("preview repeated the inventory: %+v, %v", out.AgyCutover, problem)
-		}
-	}
-	previewBegun()
-	if _, problem := r.actions.AgyUse(r.ctx, owner, contract.AgyUseRequest{Account: "Gem"}); problem == nil || !strings.Contains(problem.Message, "retired") {
-		t.Fatalf("the legacy switch after the cutover began: %v", problem)
-	}
-	if len(r.runtimes.calls) != 0 {
-		t.Fatalf("a runtime started before the cutover was verified: %v", r.runtimes.calls)
+	sqlExec(t, r.st, "UPDATE hosts SET state='offline',engine_host=NULL WHERE name='node'")
+	verifier.unverified = map[contract.HostName]string{"node": "host unavailable"}
+	if preview.AgyCutover != nil || len(verifier.cutovers) != 0 {
+		t.Fatal("preview inspected hosts")
 	}
 	out, problem := r.activate(id)
-	if problem != nil {
-		t.Fatal(problem)
-	}
-	if out.Activation == nil || out.Activation.State != contract.ProviderActive || out.Activation.Account != id {
-		t.Fatalf("activation: %+v", out.Activation)
+	if problem != nil || out.Activation == nil || out.Activation.State != contract.ProviderActive || out.Activation.Account != id {
+		t.Fatal(out.Activation, problem)
 	}
 	held, _, err := r.st.AgyCutover(r.ctx)
-	if err != nil || !held.Verified {
-		t.Fatalf("the cutover: %+v, %v", held, err)
+	if err != nil || !held.Isolated || held.Verified || held.ID == "" || len(verifier.cutovers) != 0 {
+		t.Fatal(held, err, verifier.cutovers)
 	}
-	previewBegun()
-	// The preview and each activation that began inspect before the cutover; each attempt after it inspects for it.
-	if !slices.Equal(verifier.cutovers, []string{"", "", "", held.ID, held.ID}) {
-		t.Fatalf("inspections: %v", verifier.cutovers)
+	var evidence, verifiedAt int
+	if err := r.st.Read().QueryRowContext(r.ctx, `SELECT (SELECT count(*) FROM agy_cutover_hosts),verified_at FROM agy_cutover`).Scan(&evidence, &verifiedAt); err != nil || evidence != 0 || verifiedAt != 0 {
+		t.Fatal("invented inventory", evidence, verifiedAt, err)
+	}
+	if _, p := r.actions.AgyInspect(r.ctx, owner, contract.AgyInspectRequest{}); p != nil || len(verifier.cutovers) != 1 {
+		t.Fatal("explicit inspection unavailable", p)
 	}
 	if !slices.Equal(r.runtimes.calls, []string{"start " + string(id)}) {
 		t.Fatalf("runtimes: %v", r.runtimes.calls)
@@ -203,7 +165,7 @@ func TestAgyActivationBehindTheCutover(t *testing.T) {
 	if _, problem := r.activate(id); problem == nil || !strings.Contains(problem.Message, "active account already") {
 		t.Fatalf("activating the active account again: %v", problem)
 	}
-	if len(verifier.cutovers) != 5 {
+	if len(verifier.cutovers) != 1 {
 		t.Fatalf("a verified cutover was verified again: %v", verifier.cutovers)
 	}
 }
@@ -229,18 +191,12 @@ func TestPiGActivationWithoutAntigravityCutover(t *testing.T) {
 	}
 }
 
-// An engine that cannot verify the cutover refuses before it begins it, so nothing about agy changes.
-func TestAgyActivationNeedsAVerifier(t *testing.T) {
+func TestAgyActivationWithoutVerifier(t *testing.T) {
 	r, id, _ := newAgyGateRig(t)
+	sqlExec(t, r.st, "UPDATE boxes SET state='stopped' WHERE id='b4'")
 	r.actions.SetAgyVerifier(nil)
-	if _, problem := r.activate(id); problem == nil || problem.Code != contract.ErrUnavailable {
-		t.Fatalf("activated with no verifier: %v", problem)
-	}
-	if _, begun, err := r.st.AgyCutover(r.ctx); err != nil || begun {
-		t.Fatalf("the cutover began: %v", err)
-	}
-	if hold := r.admit("s4").Hold; hold != contract.ProviderHoldAgyRetired {
-		t.Fatalf("expected retirement before cutover: %q", hold)
+	if _, problem := r.activate(id); problem != nil {
+		t.Fatal(problem)
 	}
 }
 
@@ -322,53 +278,27 @@ func TestAgyActivationTakesItsAdmissionFirst(t *testing.T) {
 
 }
 
-// A workspace that holds legacy agy state is reserved by the cutover, untouched for good, and the cutover never takes one
-// that a session still works in: an open session's current workspace refuses it before anything changes, with what to do.
-// Hosts outside reach, such as those an installation had before its ledger began, are recorded unproven, not refused.
-func TestAgyActivationReservesLegacyWorkspaces(t *testing.T) {
-	r, id, verifier := newAgyGateRig(t)
-	sqlExec(t, r.st, "UPDATE boxes SET state='stopped',host='node' WHERE id='b4'")
-	sqlExec(t, r.st, "INSERT INTO meta(key,value) VALUES('host_ledger','partial')")
-	verifier.retained = map[contract.HostName][]box.RetainedNamespace{"node": {{Box: "b4", Epoch: 3, Digest: "d4"}}}
-	if _, problem := r.activate(id); problem == nil || !strings.Contains(problem.Message, "session four's workspace b4 on host node holds legacy agy state") || !strings.Contains(problem.Message, "nothing was changed") {
-		t.Fatalf("activated over an open session's legacy workspace: %v", problem)
-	}
-	if _, begun, err := r.st.AgyCutover(r.ctx); err != nil || begun {
-		t.Fatalf("the cutover began: %v", err)
-	}
-	// The session's box is gone, its workspace left on the host as a cleanup debt.
-	sqlExec(t, r.st, "UPDATE boxes SET state='deleted' WHERE id='b4'; INSERT INTO room_leftovers(host,room,box,slice) VALUES('node','r','b4','slice-b4')")
-	preview, problem := r.actions.AccountsActivate(r.ctx, owner, contract.AccountsActivateRequest{Account: id})
-	if problem != nil || preview.AgyCutover == nil || !preview.AgyCutover.PreLedger || !slices.Equal(preview.AgyCutover.Retained, []contract.RetainedWorkspace{{Host: "node", Box: "b4", Room: "r", Session: "s4"}}) {
-		t.Fatalf("preview: %+v, %v", preview.AgyCutover, problem)
-	}
-	if _, begun, err := r.st.AgyCutover(r.ctx); err != nil || begun {
-		t.Fatalf("the preview began the cutover: %v", err)
-	}
-	out, problem := r.activate(id)
-	if problem != nil || out.Activation == nil || out.Activation.State != contract.ProviderActive {
-		t.Fatalf("activation: %+v, %v", out.Activation, problem)
-	}
-	if err := r.st.CheckBoxAccess(r.ctx, "node", "b4"); !errors.Is(err, box.ErrRetained) {
-		t.Fatalf("the legacy workspace is not retained: %v", err)
-	}
-	if debts, err := r.st.BoxLeftovers(r.ctx, "b4"); err != nil || len(debts) != 0 {
-		t.Fatalf("the legacy workspace is still a cleanup debt: %+v, %v", debts, err)
-	}
-	if len(r.runtimes.calls) != 1 {
-		t.Fatalf("runtimes: %v", r.runtimes.calls)
+func TestIsolatedActivationPreservesLegacyHolds(t *testing.T) {
+	for _, setup := range []string{`INSERT INTO agy_cutover(one,id,state,started_at,verified_at) VALUES(1,'previous','held',1,0)`, `INSERT INTO agy_account(one,held) VALUES(1,1)`} {
+		r, id, _ := newAgyGateRig(t)
+		sqlExec(t, r.st, "UPDATE boxes SET state='stopped' WHERE id='b4'")
+		sqlExec(t, r.st, setup)
+		if _, p := r.activate(id); p == nil || p.Code != contract.ErrConflict || len(r.runtimes.calls) != 0 {
+			t.Fatal(setup, p)
+		}
+		if c, _, err := r.st.AgyCutover(r.ctx); err != nil || c.Isolated || c.Verified {
+			t.Fatal(c, err)
+		}
 	}
 }
 
-// An Antigravity account's removal waits for no activation: while one holds the account, from its first check to its
-// switch's hold, the removal is refused, so the activation never holds Antigravity for an account that is gone.
 func TestAgyRemovalDuringActivation(t *testing.T) {
-	r, id, verifier := newAgyGateRig(t)
+	r, id, _ := newAgyGateRig(t)
 	if err := r.actions.service.ConfigureOperations(r.ctx, map[contract.OpKind]approve.Entry{"accounts.action": r.actions.Entry()}, time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	sqlExec(t, r.st, "UPDATE boxes SET state='stopped' WHERE id='b4'")
-	verifier.during = func(string) {
+	r.runtimes.probe = func(string) {
 		if _, problem := r.actions.AccountsRemove(r.ctx, owner, contract.AccountsRemoveRequest{AccountID: id}); problem == nil || problem.Code != contract.ErrConflict {
 			t.Errorf("removed the account an activation holds: %v", problem)
 		}
@@ -382,23 +312,14 @@ func TestAgyRemovalDuringActivation(t *testing.T) {
 	}
 }
 
-// A restart has discarded the boot witness. The owner's switch must stop
-// the old runtime, then leave it stopped until strict identification has a
-// chance to finish. It cannot depend on a heartbeat during the switch.
-func TestAgyActivationAfterEngineHostRestart(t *testing.T) {
+func TestIsolatedActivationAfterEngineHostRestart(t *testing.T) {
 	r, id, verifier := newAgyGateRig(t)
 	sqlExec(t, r.st, "UPDATE boxes SET state='stopped' WHERE id='b4'")
 	if err := r.st.SetEngineHost(r.ctx, 1, true); err != nil {
 		t.Fatal(err)
 	}
-	if _, problem := r.activate(id); problem != nil {
-		t.Fatal(problem)
-	}
-	if len(verifier.cutovers) != 2 || verifier.cutovers[0] != "" || verifier.cutovers[1] == "" {
-		t.Fatal("engine registration skipped preflight or held inventory", verifier.cutovers)
-	}
-	if err := r.st.AddHost(r.ctx, box.Host{Name: "exec", SSH: "user@exec", State: box.HostReady, ExecOnly: true, EngineHost: new(bool)}); err != nil {
-		t.Fatal(err)
+	if _, p := r.activate(id); p != nil {
+		t.Fatal(p)
 	}
 	if err := r.st.HoldAgyOnEngineHost(r.ctx, time.Now()); err != nil {
 		t.Fatal(err)
@@ -406,47 +327,11 @@ func TestAgyActivationAfterEngineHostRestart(t *testing.T) {
 	if err := r.st.ResetEngineHosts(r.ctx); err != nil {
 		t.Fatal(err)
 	}
-	r.runtimes.calls = nil
-	refuse := func(reason string) {
-		t.Helper()
-		out, problem := r.activate(id)
-		if problem == nil || !strings.Contains(problem.Message, reason) || out.Activation == nil || out.Activation.State != contract.ProviderHeld {
-			t.Fatalf("retry while unproven: %+v, %v", out.Activation, problem)
-		}
-		snapshot, err := r.st.ProviderActivations(r.ctx)
-		if err != nil || snapshot.Providers[contract.ProviderAgy].Live.Account != "" || !slices.Equal(r.runtimes.calls, []string{"stop " + string(id)}) {
-			t.Fatalf("new runtime before identification: %v, %v", r.runtimes.calls, err)
-		}
+	if _, p := r.activate(id); p != nil {
+		t.Fatal(p)
 	}
-	refuse("retry after all registered hosts pass strict inspection")
-	if err := r.st.SetEngineHost(r.ctx, 1, true); err != nil {
-		t.Fatal(err)
-	}
-	refuse("waiting for host identification") // exec-only must identify too
-	if err := r.st.SetEngineHost(r.ctx, 2, true); err != nil {
-		t.Fatal(err)
-	}
-	refuse("duplicate registrations")
-	if err := r.st.SetEngineHost(r.ctx, 1, false); err != nil {
-		t.Fatal(err)
-	}
-	refuse("exec-only registration")
-	if err := r.st.SetEngineHost(r.ctx, 1, true); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.st.SetEngineHost(r.ctx, 2, false); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.st.AddHost(r.ctx, box.Host{Name: "alias", SSH: "user@node", State: box.HostReady, EngineHost: new(bool)}); err != nil {
-		t.Fatal(err)
-	}
-	refuse("ambiguous compute route")
-	if err := r.st.RemoveHost(r.ctx, "alias"); err != nil {
-		t.Fatal(err)
-	}
-	out, problem := r.activate(id)
-	if problem != nil || out.Activation == nil || out.Activation.State != contract.ProviderActive || !slices.Equal(r.runtimes.calls, []string{"stop " + string(id), "start " + string(id)}) {
-		t.Fatalf("owner retry after identification: %+v, %v, %v", out.Activation, problem, r.runtimes.calls)
+	if len(verifier.cutovers) != 0 || !slices.Equal(r.runtimes.calls, []string{"start " + string(id), "stop " + string(id), "start " + string(id)}) {
+		t.Fatal(r.runtimes.calls, verifier.cutovers)
 	}
 }
 
@@ -466,13 +351,13 @@ func TestAgyActivationReportsCurrentAndRecordedExecOnlyRoles(t *testing.T) {
 	}
 	listed(2, false)
 	preview, problem := r.actions.AccountsActivate(r.ctx, owner, contract.AccountsActivateRequest{Account: id})
-	if problem != nil || preview.AgyCutover == nil || !slices.Equal(preview.AgyCutover.ExecOnly, []contract.AgyExecOnlyHost{{Host: h.Name, Registration: 2}}) || len(preview.AgyCutover.Unproven) != 0 {
+	if problem != nil || preview.AgyCutover != nil {
 		t.Fatal(preview.AgyCutover, problem)
 	}
 	if _, problem := r.activate(id); problem != nil {
 		t.Fatal(problem)
 	}
-	listed(2, true)
+	listed(2, false)
 	if err := r.st.RemoveHost(r.ctx, h.Name); err != nil {
 		t.Fatal(err)
 	}

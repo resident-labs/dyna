@@ -261,7 +261,7 @@ func (a *AccountActions) admission(ctx context.Context, read func(context.Contex
 	admission := store.Admission{Model: target.Model, Profile: target.Profile, Revision: snapshot.Revision}
 	if target.Harness == contract.HarnessAgy {
 		row, ok := snapshot.Providers[contract.ProviderAgy]
-		if !ok || row.State == contract.ProviderActive && !snapshot.AgyVerified {
+		if !ok || row.State == contract.ProviderActive && !snapshot.AgyServing {
 			admission.Hold = contract.ProviderHoldAgyRetired
 			return admission, nil
 		}

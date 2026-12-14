@@ -307,13 +307,17 @@ func (h *Host) proveAgyWith(ctx context.Context, a box.AgyAdmission, begin proof
 			}
 		}()
 	}
-	observed, err := h.inspectAgy(ctx, ssh, a.Cutover, witness)
-	if err != nil {
-		return err
-	}
-	expected := slices.DeleteFunc(slices.Clone(a.Retained), func(r box.RetainedNamespace) bool { return r.Digest == "" })
-	if !slices.Equal(observed, expected) {
-		return errUnproven
+	// Isolation grants no legacy inventory exception: it pins the registered
+	// transport and checks each selected namespace instead of scanning peers.
+	if !a.Isolated {
+		observed, err := h.inspectAgy(ctx, ssh, a.Cutover, witness)
+		if err != nil {
+			return err
+		}
+		expected := slices.DeleteFunc(slices.Clone(a.Retained), func(r box.RetainedNamespace) bool { return r.Digest == "" })
+		if !slices.Equal(observed, expected) {
+			return errUnproven
+		}
 	}
 	if check != nil {
 		if err = check(); err != nil {
@@ -349,7 +353,9 @@ const namespaceAbsent = `namespace_absent() {
 // for a returned disk, stale bind or unexpected Compose member under the same
 // host lock as the operation, before even advancing the epoch. A timeout
 // after cutover never enters the stale-lock recovery path.
-const guardedNamespaceScript = namespaceSetup + agyChecks + namespaceAbsent + `
+const guardedNamespaceScript = "allow_history=0\n" + checkedNamespace
+const isolatedNamespaceScript = "allow_history=1\n" + checkedNamespace
+const checkedNamespace = namespaceSetup + agyChecks + namespaceAbsent + `
 check_namespace() {
  set -o pipefail
  [[ $id =~ ^box_[A-Za-z0-9]+$ ]] || exit 33
@@ -366,7 +372,7 @@ check_namespace() {
    [[ $name =~ ^dyna-box-$id-[a-z0-9][a-z0-9_-]{0,63}$ ]] || exit 33
    expected+="${expected:+$'\n'}$name"
   fi
-  check_volume "$name"
+  check_volume "$name" "$allow_history"
  done <<< "$names"
  [[ $expected == "$tagged" ]] || exit 33
  members=$(podman ps -aq --no-trunc --filter "label=dyna.stack=$id") || exit 33
