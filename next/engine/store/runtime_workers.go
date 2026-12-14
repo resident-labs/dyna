@@ -3,20 +3,44 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/contract/private"
 )
 
+var ErrAdmissionStopped = errors.New("stopped before provider admission")
+
+// A fresh generation and a turn known not to have run are different: a new
+// turn can be waiting for an old parked conversation.
+type WorkerClaim struct {
+	Fresh   bool
+	Pending contract.TurnID
+}
+
 // ClaimWorker runs before the first host command. Only its first caller may
 // create a worker. After a crash at any later point, the only safe operation is
 // to resume the exact generation or retire it. A lost first launch is not proof
 // that the provider never saw a prompt.
-func (s *Store) ClaimWorker(ctx context.Context, c private.Conversation) (bool, error) {
-	var created bool
+func (s *Store) ClaimWorker(ctx context.Context, c private.Conversation, turn contract.TurnID) (WorkerClaim, error) {
+	var claim WorkerClaim
 	err := s.Write(ctx, func(tx *sql.Tx) error {
-		if _, _, err := checkConversation(ctx, tx, c, private.Pin{}); err != nil {
+		if _, _, err := checkConversation(ctx, tx, c, private.Pin{Turn: turn}); err != nil {
 			return err
+		}
+		if c.Agent == "" {
+			// Serialize the launch decision with RequestTurnStop. Consume proof
+			// before talking to the host, never after an ambiguous disconnect.
+			var stopped bool
+			err := tx.QueryRowContext(ctx, `DELETE FROM runtime_admissions WHERE turn=?1 RETURNING (SELECT stop_requested_at IS NOT NULL FROM turns WHERE id=?1)`, turn).Scan(&stopped)
+			if err == nil {
+				if stopped {
+					return ErrAdmissionStopped
+				}
+				claim.Pending = turn
+			} else if !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
 		}
 		result, err := tx.ExecContext(ctx, `INSERT INTO runtime_workers(session,agent,generation,provider,account,activation) VALUES(?,?,?,?,?,?) ON CONFLICT(session,agent,generation) DO NOTHING`, c.Session, c.Agent, c.Generation, c.Activation.Provider, c.Activation.Account, c.Activation.Generation)
 		if err != nil {
@@ -26,10 +50,10 @@ func (s *Store) ClaimWorker(ctx context.Context, c private.Conversation) (bool, 
 		if err != nil {
 			return err
 		}
-		created = n == 1
+		claim.Fresh = n == 1
 		return nil
 	})
-	return created, err
+	return claim, err
 }
 
 // A worker claim deliberately outlives the binding, session and even room. Its
@@ -63,10 +87,28 @@ func (s *Store) RetiringWorkers(ctx context.Context, session contract.SessionID)
 	return workers, rows.Err()
 }
 
+func forgetWorker(ctx context.Context, tx *sql.Tx, w RuntimeWorker) error {
+	_, err := tx.ExecContext(ctx, `DELETE FROM runtime_workers WHERE session=? AND agent=? AND generation=? AND activation=?`, w.Session, w.Agent, w.Generation, w.Activation.Generation)
+	return err
+}
+
 func (s *Store) ForgetWorker(ctx context.Context, w RuntimeWorker) error {
+	return s.Write(ctx, func(tx *sql.Tx) error { return forgetWorker(ctx, tx, w) })
+}
+
+// RefuseWorker rolls back only the state consumed by this claim. Only an
+// explicit capacity refusal proves the host didn't admit this attempt.
+func (s *Store) RefuseWorker(ctx context.Context, c private.Conversation, claim WorkerClaim) error {
 	return s.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `DELETE FROM runtime_workers WHERE session=? AND agent=? AND generation=? AND activation=?`, w.Session, w.Agent, w.Generation, w.Activation.Generation)
-		return err
+		if claim.Pending != "" {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO runtime_admissions(turn) SELECT id FROM turns WHERE id=? AND ended_at IS NULL`, claim.Pending); err != nil {
+				return err
+			}
+		}
+		if claim.Fresh {
+			return forgetWorker(ctx, tx, RuntimeWorker{Session: c.Session, Agent: c.Agent, Generation: c.Generation, Activation: c.Activation})
+		}
+		return nil
 	})
 }
 

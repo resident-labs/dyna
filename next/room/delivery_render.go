@@ -77,6 +77,8 @@ func RenderDelivery(body contract.EventBody) (string, error) {
 		return text, nil
 	case contract.SessionRestarted:
 		switch {
+		case b.PreviousBox != "":
+			return withContinue(fmt.Sprintf("You have a fresh box. The engine kept your session and left box %s on %s. Only pushed work follows; local files, jobs and the virtual desktop did not move. Check your checkout and transcript before repeating anything that might already have run.", b.PreviousBox, b.PreviousHost), b.OpenGoal), nil
 		case b.ImageUpdated:
 			return withContinue("Your box restarted on a new image. Files under /box and this conversation are kept; anything installed outside /box is gone.", b.OpenGoal), nil
 		case b.Refreshed:
@@ -537,7 +539,7 @@ func renderFailures(b contract.SessionFailed) string {
 		lines = append(lines, line)
 	}
 	if boxes {
-		lines = append(lines, "Room root: check session list and host list. Protect unpushed work; ask the owner for help if safe recovery needs access you lack.")
+		lines = append(lines, "Room root: check session list and host list. Protect unpushed work; ask the owner for help if safe recovery needs access you lack. If the old box can be stopped safely, session replace_box starts a fresh checkout on another host. Local changes, jobs and the desktop do not move.")
 	}
 	return strings.Join(lines, "\n")
 }

@@ -42,6 +42,7 @@ func (s *Service) runtimeTarget(session store.Session, agentKey string, c store.
 		return runtimeTarget{}
 	}
 	binding := private.Conversation{Session: session.ID, Room: session.Room, Agent: agentKey, Generation: c.Generation, Workspace: c.Workspace, Activation: c.Activation, Model: c.Model}
+	var reportedWait bool
 	return runtimeTarget{turn: c.Turn, generation: c.Generation, workspace: c.Workspace, serve: func(ctx context.Context, messages <-chan contract.BoxMessage) error {
 		if s.runtime.host == nil || binding.Generation == "" {
 			return errors.New("no provider runtime for this conversation")
@@ -49,12 +50,12 @@ func (s *Service) runtimeTarget(session store.Session, agentKey string, c store.
 		if err := s.retireWorkers(ctx, session.ID, agentKey); err != nil {
 			return err
 		}
-		fresh, err := s.store.ClaimWorker(ctx, binding)
+		claim, err := s.store.ClaimWorker(ctx, binding, c.Turn)
 		if err != nil {
 			return err
 		}
 		attach := s.runtime.host.Serve
-		if !fresh {
+		if !claim.Fresh {
 			attach = s.runtime.host.Resume
 		}
 		link, cancel := context.WithCancelCause(ctx)
@@ -64,11 +65,20 @@ func (s *Service) runtimeTarget(session store.Session, agentKey string, c store.
 		if cause := context.Cause(link); cause != nil {
 			return cause
 		}
-		if fresh && errors.Is(err, providerhost.ErrCapacity) {
-			// AtCapacity is affirmative proof that the manager created nothing.
-			// A known parked worker, by contrast, must keep its strict resume claim.
-			if forgetErr := s.store.ForgetWorker(ctx, store.RuntimeWorker{Session: binding.Session, Agent: binding.Agent, Generation: binding.Generation, Activation: binding.Activation}); forgetErr != nil {
-				return forgetErr
+		if errors.Is(err, providerhost.ErrCapacity) && (claim.Fresh || claim.Pending != "") {
+			if releaseErr := s.store.RefuseWorker(ctx, binding, claim); releaseErr != nil {
+				return releaseErr
+			}
+			// One live label for the waiting session, not a turn heartbeat.
+			// Don't advance the durable progress clock on a provider refusal.
+			if claim.Pending != "" && !reportedWait {
+				reportedWait = true
+				activity := contract.TurnActivity{Session: session.ID, Turn: claim.Pending, Kind: contract.ActivityModelWait, Label: "Waiting for a provider slot"}
+				if handle, ok := s.live.LookupSession(session.ID); ok {
+					if event, err := s.engineEvent(session.Room, activity); err == nil {
+						handle.PublishActivity(session.Room, activity, event)
+					}
+				}
 			}
 		}
 		if errors.Is(err, providerhost.ErrRuntimeLost) || errors.Is(err, providerhost.ErrRetirementUnconfirmed) {

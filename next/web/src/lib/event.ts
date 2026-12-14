@@ -63,7 +63,7 @@ const bodies: Record<string, Check> = {
   "post.sent": object({ text: string, target: object({ room: string, roomName: string, sessionName: string }) }),
   "post.created": object({ data: optional(string), dataAttachment: optional(nullable(number)), text: string, home: conversation, source: optional(nullable(object({ room: string, roomName: string, sessionName: string }))), turn: optional(string), mentions: optional(nullable(array(principal))), replyTo: optional(string), clientId: optional(string),
     attachments: optional(nullable(array(attachment))), via: optional(nullable(via)) }),
-  "session.restarted": object({ session: string, imageUpdated: optional(boolean), stopped: optional(boolean), refreshed: optional(boolean), openGoal: optional(boolean), clientId: optional(string) }),
+  "session.restarted": object({ session: string, previousBox: optional(string), previousHost: optional(string), imageUpdated: optional(boolean), stopped: optional(boolean), refreshed: optional(boolean), openGoal: optional(boolean), clientId: optional(string) }),
   "session.started": object({ session: string, name: string, parent: optional(string), profile: string, goal: optional(string), doneWhen: optional(string), brief: optional(string), workflow: optional(boolean) }),
   "session.moved": object({ session: string, newParent: string }),
   "session.cleared": object({ session: string }),

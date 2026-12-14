@@ -86,6 +86,7 @@ type client interface {
 	SessionSetSize(context.Context, contract.SessionSetSizeRequest) (contract.SessionSetSizeResponse, error)
 	SessionSetBranch(context.Context, contract.SessionSetBranchRequest) (contract.SessionSetBranchResponse, error)
 	SessionClear(context.Context, contract.SessionClearRequest) (contract.SessionClearResponse, error)
+	SessionReplaceBox(context.Context, contract.SessionReplaceBoxRequest) (contract.SessionReplaceBoxResponse, error)
 	SessionRestart(context.Context, contract.SessionRestartRequest) (contract.SessionRestartResponse, error)
 	SessionRefresh(context.Context, contract.SessionRefreshRequest) (contract.SessionRefreshResponse, error)
 	Post(context.Context, contract.PostRequest) (contract.PostResponse, error)
@@ -365,6 +366,9 @@ func (c *socketClient) SessionClose(ctx context.Context, q contract.SessionClose
 	return call[contract.SessionCloseRequest, contract.SessionCloseResponse](ctx, c, contract.MethodSessionClose, q)
 }
 
+func (c *socketClient) SessionReplaceBox(ctx context.Context, q contract.SessionReplaceBoxRequest) (contract.SessionReplaceBoxResponse, error) {
+	return call[contract.SessionReplaceBoxRequest, contract.SessionReplaceBoxResponse](ctx, c, contract.MethodSessionReplaceBox, q)
+}
 func (c *socketClient) SessionRestart(ctx context.Context, q contract.SessionRestartRequest) (contract.SessionRestartResponse, error) {
 	return call[contract.SessionRestartRequest, contract.SessionRestartResponse](ctx, c, contract.MethodSessionRestart, q)
 }

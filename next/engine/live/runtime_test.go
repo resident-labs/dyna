@@ -18,7 +18,10 @@ func TestRuntimeLinkFollowsSessionNotChannel(t *testing.T) {
 	defer session.Unlock()
 	parent, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	serve := func(ctx context.Context, in <-chan contract.BoxMessage) error { <-ctx.Done(); return ctx.Err() }
+	serve := func(ctx context.Context, in <-chan contract.BoxMessage, _ <-chan struct{}) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}
 	stopped := func(link *RuntimeLink) {
 		t.Helper()
 		select {
@@ -52,7 +55,10 @@ func TestRuntimeLinkFollowsSessionNotChannel(t *testing.T) {
 func TestOnlyTheSettledTurnCanReleaseTheLink(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		session, _ := New(nil).CreateSession("s")
-		serve := func(ctx context.Context, _ <-chan contract.BoxMessage) error { <-ctx.Done(); return ctx.Err() }
+		serve := func(ctx context.Context, _ <-chan contract.BoxMessage, _ <-chan struct{}) error {
+			<-ctx.Done()
+			return ctx.Err()
+		}
 		session.Lock()
 		link := session.AttachRuntime(t.Context(), "generation", "workspace", "old", serve)
 		session.RuntimeSettled("old")

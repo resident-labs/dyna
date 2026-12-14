@@ -17,14 +17,26 @@ type RuntimeLink struct {
 	Done                  <-chan struct{}
 	Err                   error
 	cancel                context.CancelFunc
+	admissionStop         chan struct{}
 	turn                  contract.TurnID
 	idle                  *time.Timer
 }
 
 func (s *Session) Runtime() *RuntimeLink { return s.runtime }
 
+// WakeAdmission interrupts a capacity wait, never an attached worker. The
+// next claim checks the committed stop against the actual turn.
+func (s *Session) WakeAdmission() {
+	if link := s.runtime; link != nil {
+		select {
+		case link.admissionStop <- struct{}{}:
+		default:
+		}
+	}
+}
+
 // AttachRuntime and DetachRuntime require the session lock. Neither waits on I/O.
-func (s *Session) AttachRuntime(parent context.Context, generation, workspace string, turn contract.TurnID, serve func(context.Context, <-chan contract.BoxMessage) error) *RuntimeLink {
+func (s *Session) AttachRuntime(parent context.Context, generation, workspace string, turn contract.TurnID, serve func(context.Context, <-chan contract.BoxMessage, <-chan struct{}) error) *RuntimeLink {
 	if link := s.runtime; link != nil && link.Generation == generation && link.Workspace == workspace {
 		select {
 		case <-link.Done:
@@ -42,12 +54,12 @@ func (s *Session) AttachRuntime(parent context.Context, generation, workspace st
 	s.DetachRuntime()
 	ctx, cancel := context.WithCancel(parent)
 	messages, done := make(chan contract.BoxMessage), make(chan struct{})
-	link := &RuntimeLink{Generation: generation, Workspace: workspace, turn: turn, Messages: messages, Done: done, cancel: cancel}
+	link := &RuntimeLink{Generation: generation, Workspace: workspace, turn: turn, Messages: messages, Done: done, cancel: cancel, admissionStop: make(chan struct{}, 1)}
 	s.runtime = link
 	go func() {
 		defer close(done)
 		defer cancel()
-		link.Err = serve(ctx, messages)
+		link.Err = serve(ctx, messages, link.admissionStop)
 		if link.Err == nil {
 			link.Err = errors.New("conversation stream closed")
 		}

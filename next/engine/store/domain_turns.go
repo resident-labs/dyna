@@ -36,6 +36,21 @@ func (s *Store) endTurn(ctx context.Context, session contract.SessionID, output 
 				return err
 			}
 		}
+		// Ending a turn removes its admission marker. Read it under this write
+		// before fencing the lost generation: a provider hold or a workspace
+		// change while queued cannot make the original input uncertain.
+		if output.Outcome == contract.TurnFailed && output.Cause == contract.CauseInterrupted {
+			var pending bool
+			if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM runtime_admissions WHERE turn=?)", output.Turn).Scan(&pending); err != nil {
+				return err
+			}
+			if pending {
+				output.Cause = contract.CauseSetupFailed
+				body := event.Body.(contract.TurnEnded)
+				body.Cause = output.Cause
+				event.Body = body
+			}
+		}
 		result, err := tx.ExecContext(ctx, "UPDATE turns SET ended_at=?,outcome=?,model=?,input_tokens=?,output_tokens=?,cache_read_tokens=?,cache_write_tokens=?,sections=NULL WHERE id=? AND session=? AND ended_at IS NULL", event.Time.UnixMilli(), output.Outcome, output.Model, output.Usage.InputTokens, output.Usage.OutputTokens, output.Usage.CacheReadTokens, output.Usage.CacheWriteTokens, output.Turn, session)
 		if err != nil {
 			return err
@@ -768,6 +783,13 @@ func (s *Store) DispatchConversation(ctx context.Context, session contract.Sessi
 				return err
 			}
 			if decision.Conversation.Generation != "" {
+				// A live link may consume this start without a new worker claim.
+				// Only a turn that has to open a link is known not to have run.
+				if decision.Conversation.Activation.Account != "" && plan.Live != decision.Conversation.Generation {
+					if _, err := tx.ExecContext(ctx, "INSERT INTO runtime_admissions(turn) VALUES(?)", active); err != nil {
+						return err
+					}
+				}
 				if _, err := tx.ExecContext(ctx, "INSERT INTO turn_conversations(turn,generation,workspace) VALUES(?,?,?)", active, decision.Conversation.Generation, decision.Conversation.Workspace); err != nil {
 					return err
 				}
