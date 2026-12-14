@@ -10,6 +10,16 @@ import (
 	"github.com/resident-labs/dyna/contract"
 )
 
+// CompletedTaskTurn checks the lead's immutable goal receipt, not the
+// current cycle, so a replay after rearming has the same answer.
+func (s *Store) CompletedTaskTurn(ctx context.Context, room contract.RoomID, session contract.SessionID, turn contract.TurnID) (bool, error) {
+	var completed bool
+	err := s.Read().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM events
+ WHERE room=?1 AND from_kind='session' AND from_id=?2 AND type='goal.ended'
+ AND seq>(SELECT started_seq FROM turns WHERE id=?3 AND session=?2) AND json_extract(body,'$.completedTurn')=?3)`, room, session, turn).Scan(&completed)
+	return completed, err
+}
+
 // taskAuthority runs in the creation or cancellation write, even when a
 // request was already checked by the API. New leads are direct root children.
 func taskAuthority(ctx context.Context, q sqlQuery, room contract.RoomID, caller contract.Principal, parent contract.SessionID) error {

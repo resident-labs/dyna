@@ -310,6 +310,21 @@ func (s *Service) TurnOutput(ctx context.Context, caller contract.Principal, req
 	if served == "" {
 		served = s.profiles.Harness(session.Profile)
 	}
+	// A cooperative stop can beat the goal.done response. Older PiG workers
+	// can also ask for another model response and report the engine's exact
+	// refusal as a failure. Neither is success without this turn's receipt.
+	const legacyTaskEnded = `OpenAI API error (409): {"code":"task_ended","message":"the task ended; no new work can start in this session"}`
+	stopped := req.Outcome == contract.TurnStopped && req.Cause == "" && req.Error == ""
+	refused := served == contract.HarnessPig && req.Outcome == contract.TurnFailed && req.Cause == contract.CauseModelFailed && req.Error == legacyTaskEnded && req.ModelRetryAfterSeconds == 0
+	if stopped || refused {
+		completed, err := s.store.CompletedTaskTurn(ctx, session.Room, session.ID, req.Turn)
+		if err != nil {
+			return contract.TurnOutputResponse{}, failure(err)
+		}
+		if completed {
+			req.Outcome, req.Cause, req.Error = contract.TurnCompleted, "", ""
+		}
+	}
 	req.OneWake = served == contract.HarnessAgy
 	if len(req.Data) > 0 {
 		return contract.TurnOutputResponse{}, invalid("turn output does not accept structured result data")

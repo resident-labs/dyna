@@ -189,14 +189,10 @@ func TestStandingRestartAndFreshCycle(t *testing.T) {
 	}
 	// The named stop reaches the worker before the MCP acknowledgement.
 	// Replaying that output, even after a restart, must agree with the event.
-	ended, err := s.event(room, boxCaller(lead), contract.TurnEnded{Session: lead, Turn: "first", Outcome: contract.TurnStopped})
-	if err != nil {
-		t.Fatal(err)
-	}
 	for range 2 {
 		restart()
-		if err := st.EndTurn(ctx, lead, contract.TurnOutputRequest{Turn: "first", Outcome: contract.TurnStopped}, ended); err != nil {
-			t.Fatal(err)
+		if _, p := s.TurnOutput(ctx, boxCaller(lead), contract.TurnOutputRequest{Turn: "first", Outcome: contract.TurnStopped}); p != nil {
+			t.Fatal(p)
 		}
 	}
 	if rows(t, st, `SELECT count(*) FROM turns WHERE id='first' AND outcome='completed'`) != 1 ||
@@ -255,6 +251,11 @@ func TestStandingRestartAndFreshCycle(t *testing.T) {
 		t.Fatal("previous cycle skills carried over")
 	}
 	dispatch("second")
+	for turn, want := range map[contract.TurnID]bool{"first": true, "second": false} {
+		if got, err := st.CompletedTaskTurn(ctx, room, lead, turn); err != nil || got != want {
+			t.Fatalf("completion receipt for %s: %t %v", turn, got, err)
+		}
+	}
 	if rows(t, st, `SELECT count(*) FROM standing_history WHERE lead=? AND cycle=1 AND deadline=? AND outcome='done' AND summary='verified'`, lead, first.Deadline.UnixMilli()) != 1 {
 		t.Fatal("history lost")
 	}

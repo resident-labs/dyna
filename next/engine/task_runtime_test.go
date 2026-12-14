@@ -180,3 +180,45 @@ func TestOnlySelfCompletionEndsATaskTurn(t *testing.T) {
 		})
 	}
 }
+
+func TestTaskLegacyCompletionRequiresExactReceiptAndRefusal(t *testing.T) {
+	const refusal = `OpenAI API error (409): {"code":"task_ended","message":"the task ended; no new work can start in this session"}`
+	for _, tc := range []struct {
+		name     string
+		message  string
+		cause    contract.FailureCause
+		complete bool
+		want     contract.TurnOutcome
+	}{
+		{"pinned worker", refusal, contract.CauseModelFailed, true, contract.TurnCompleted},
+		{"no receipt", refusal, contract.CauseModelFailed, false, contract.TurnFailed},
+		{"another error", refusal + " (upstream)", contract.CauseModelFailed, true, contract.TurnFailed},
+		{"same code", `OpenAI API error (409): {"code":"task_ended","message":"model stopped"}`, contract.CauseModelFailed, true, contract.TurnFailed},
+		{"wrong cause", refusal, contract.CauseHarnessFailed, true, contract.TurnFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, c, turn := taskRuntimeTurn(t)
+			ctx, caller := t.Context(), boxCaller(c.Session)
+			if tc.complete {
+				if _, p := s.GoalDone(ctx, caller, contract.GoalDoneRequest{Summary: "73"}); p != nil {
+					t.Fatal(p)
+				}
+			}
+			out := contract.TurnOutputRequest{Turn: turn, Outcome: contract.TurnFailed, Cause: tc.cause, Error: tc.message}
+			for range 2 {
+				if _, p := s.TurnOutput(ctx, caller, out); p != nil {
+					t.Fatal(p)
+				}
+			}
+			cause, message := tc.cause, tc.message
+			if tc.want == contract.TurnCompleted {
+				cause, message = "", ""
+			}
+			if rows(t, s.store, `SELECT count(*) FROM turns WHERE id=? AND outcome=?`, turn, tc.want) != 1 ||
+				rows(t, s.store, `SELECT count(*) FROM events WHERE type='turn.ended' AND json_extract(body,'$.turn')=? AND json_extract(body,'$.outcome')=?
+ AND coalesce(json_extract(body,'$.cause'),'')=? AND coalesce(json_extract(body,'$.error'),'')=?`, turn, tc.want, cause, message) != 1 {
+				t.Fatalf("expected %s %s %q", tc.want, cause, message)
+			}
+		})
+	}
+}
