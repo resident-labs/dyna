@@ -606,9 +606,33 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 						return
 					}
 				}
-				if err := turns.bind(s.runtime.ctx, s.runtimeTarget(session, "", conversation)); err != nil {
+				target := s.runtimeTarget(session, "", conversation)
+				if err := turns.bind(s.runtime.ctx, target); err != nil {
 					reason, cause = streamAdmissionFailed, err
 					return
+				}
+				// The opening turn's claim belongs to the link's capacity loop.
+				// Later turns (including compute replay) must commit admission
+				// before sending anything to the already running worker.
+				if turns.link != nil && turns.link.OpeningTurn != turn {
+					_, err := s.store.ClaimWorker(ctx, target.binding, turn)
+					if errors.Is(err, store.ErrNotFound) {
+						// A replay can race the worker settling the same turn.
+						replay, stopSent = true, ""
+						continue
+					}
+					if errors.Is(err, store.ErrAdmissionStopped) || errors.Is(err, store.ErrConversationHeld) {
+						if err := s.failRuntimeTurn(ctx, session, conversation, err); err != nil {
+							reason, cause = streamDispatchFailed, err
+							return
+						}
+						replay, stopSent = true, ""
+						continue
+					}
+					if err != nil {
+						reason, cause = streamAdmissionFailed, err
+						return
+					}
 				}
 				if err := turns.send(ctx, message); err != nil {
 					continue dispatchLoop

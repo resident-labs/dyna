@@ -271,3 +271,136 @@ func TestRuntimeCapacityAdmission(t *testing.T) {
 		})
 	}
 }
+
+// Pause compute between committing a turn against the handoff hint and
+// binding its transport. A replacement channel must decide from the actual
+// link, not that hint or the turn most recently assigned to the link.
+func TestRuntimeAdmissionOnHandoffLink(t *testing.T) {
+	for _, mode := range []string{"detach", "reuse", "stop-before-reuse"} {
+		t.Run(mode, func(t *testing.T) {
+			s, room, _, owner := agySetup(t)
+			s.now = time.Now
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			sid := startOn(t, s, room, "split", "other", "host")
+			readySession(t, s, sid)
+			caller := boxCaller(sid)
+			activation := activateTestModel(t, s)
+			if _, p := s.BoxHello(ctx, caller, contract.BoxHelloRequest{ComputeOnly: true, Workspace: "compute", Conversations: true}); p != nil {
+				t.Fatal(p)
+			}
+			host := &capacityRuntime{fixtureRuntime: fixtureRuntime{messages: make(chan contract.BoxMessage)}, attempts: make(chan string, 8)}
+			s.SetRuntime(ctx, host, func(_ private.Conversation, m <-chan contract.BoxMessage, lost func()) http.Handler {
+				return fixtureStream{messages: m, lost: lost}
+			})
+			box := newComputeBox(t, s, sid, "compute")
+			connect := func() context.CancelFunc {
+				t.Helper()
+				compute, stop := context.WithCancel(ctx)
+				ch, p := testChannel(t, s, compute, caller)
+				if p != nil {
+					stop()
+					t.Fatal(p)
+				}
+				box.serve(compute, ch)
+				t.Cleanup(stop)
+				return stop
+			}
+			next := func() contract.BoxMessageBody {
+				t.Helper()
+				select {
+				case m := <-host.messages:
+					return m.Body
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+					return nil
+				}
+			}
+			disconnect := connect()
+			wakeSession(t, s, ctx, room, sid)
+			first := next().(contract.TurnStart)
+			if cmd := <-host.attempts; cmd != "serve" {
+				t.Fatal(cmd)
+			}
+			binding := private.Conversation{Session: sid, Room: room, Workspace: "compute", Generation: first.Conversation.Generation, Model: first.Model, Activation: activation}
+			if _, p := s.RuntimeTurnOutput(ctx, binding, contract.TurnOutputRequest{Turn: first.Turn, Model: first.Model.ID, Outcome: contract.TurnCompleted}); p != nil {
+				t.Fatal(p)
+			}
+			disconnect()
+			waitFor(t, func() bool { return !s.Connected(sid) })
+			wakeSession(t, s, ctx, room, sid)
+			started, err := s.engineEvent(room, contract.TurnStarted{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			d, err := s.dispatchConversation(ctx, sid, "next", started, false, false, binding.Generation)
+			if err != nil || d.Turn != "next" || d.Conversation.Generation != binding.Generation {
+				t.Fatalf("dispatch: %+v %v", d, err)
+			}
+			handle, ok := s.lookupSession(sid)
+			if !ok {
+				t.Fatal("missing session")
+			}
+			if mode == "detach" {
+				handle.DetachRuntime()
+				host.full.Store(true)
+			} else {
+				// A replaced channel already selected this link for the new
+				// turn but disappeared before its admission write.
+				handle.AttachRuntime(ctx, binding.Generation, binding.Workspace, d.Turn, func(context.Context, <-chan contract.BoxMessage, <-chan struct{}) error {
+					t.Error("expected the original handoff link")
+					return context.Canceled
+				})
+			}
+			handle.Unlock()
+			stop := func() {
+				t.Helper()
+				if res, p := s.SessionStop(ctx, owner, contract.SessionStopRequest{Session: sid}); p != nil || !res.Stopping {
+					t.Fatalf("stop: %+v %v", res, p)
+				}
+			}
+			if mode == "stop-before-reuse" {
+				stop()
+			}
+			connect()
+			if mode == "reuse" {
+				if got := next().(contract.TurnStart); got.Turn != d.Turn {
+					t.Fatal(got.Turn)
+				}
+				var pending bool
+				if err := s.store.Read().QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM runtime_admissions WHERE turn=?)", d.Turn).Scan(&pending); err != nil || pending {
+					t.Fatalf("delivered before admission: %v %v", pending, err)
+				}
+				stop()
+				if got := next().(contract.TurnStop); got.Turn != d.Turn {
+					t.Fatal(got.Turn)
+				}
+				return
+			}
+			if mode == "detach" {
+				select {
+				case cmd := <-host.attempts:
+					if cmd != "resume" {
+						t.Fatal(cmd)
+					}
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				}
+				waitFor(t, func() bool {
+					a, _, _ := s.live.Activity(sid)
+					return a.Turn == d.Turn && a.Kind == contract.ActivityModelWait
+				})
+				connect()
+				stop()
+			}
+			waitFor(t, func() bool { current, err := s.store.Session(ctx, sid); return err == nil && current.Turn == "" })
+			select {
+			case cmd := <-host.attempts:
+				t.Fatalf("unexpected %s", cmd)
+			case m := <-host.messages:
+				t.Fatalf("started despite stop: %T", m.Body)
+			default:
+			}
+		})
+	}
+}

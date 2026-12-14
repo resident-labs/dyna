@@ -130,9 +130,9 @@ var (
 // ConversationPlan is the registry snapshot for the next turn. The store
 // checks the session profile and activation in the write that takes its inputs.
 type ConversationPlan struct {
-	Binding   ConversationBinding
-	Live      string
-	Admission Admission
+	Binding           ConversationBinding
+	HandoffGeneration string // hint for private summaries, not a worker admission
+	Admission         Admission
 }
 
 // SessionDispatch is either a turn, an idle wait for the retiring conversation,
