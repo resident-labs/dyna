@@ -77,9 +77,11 @@ func (h *Host) Registered(registration int64, destination string) bool {
 	return registration > 0 && registration == h.registration.Load() && destination == h.destination
 }
 
+type proofBegin = func(context.Context, box.AgyAdmission) (ProviderProof, func() error, error)
+
 // SetProviderProof supplies the engine's activation-bound witness. A zero
 // value means no exception: inspect every process and container normally.
-func (h *Host) SetProviderProof(read func(context.Context, box.AgyAdmission) (ProviderProof, func() error, error)) {
+func (h *Host) SetProviderProof(read proofBegin) {
 	h.providerProof = read
 }
 
@@ -90,6 +92,66 @@ func (h *Host) ProvePlacement(ctx context.Context, a box.AgyAdmission) error {
 		return err
 	}
 	defer h.unlock()
+	return h.checkPlacement(ctx, a, h.providerProof)
+}
+
+// PlacementObservation binds one pass to the exact route used for its scan.
+// It owns no link and is neither a durable witness nor authority to run work.
+type PlacementObservation struct {
+	host                    *Host
+	socket                  string
+	registration            int64
+	generation, uncertainty uint64
+}
+
+// Current is only the local part of allocation revalidation. Never acquire
+// the driver or registry locks here: the caller can be the store writer.
+func (o PlacementObservation) Current() bool {
+	h := o.host
+	if h == nil || !h.sameMaster(o.socket) {
+		return false
+	}
+	p := h.agyProof.Load()
+	return p != nil && p.socket == o.socket && h.Registration() == o.registration &&
+		h.Generation() == o.generation && h.uncertainty.Load() == o.uncertainty && !h.forgotten.Load()
+}
+
+// ForgetPlacement revokes even an in-flight observation before the registry
+// removes this driver. Closing its master can wait until after the unlock.
+func (h *Host) ForgetPlacement() { h.forgotten.Store(true) }
+
+// ObservePlacement never queues speculative work behind a busy master. The
+// caller captures its pass-local witness in begin, bracketing the same scan.
+func (h *Host) ObservePlacement(ctx context.Context, a box.AgyAdmission, begin proofBegin) (PlacementObservation, error) {
+	if !a.Engine || a.Cutover == "" || h.forgotten.Load() {
+		return PlacementObservation{}, errUnproven
+	}
+	if err := ctx.Err(); err != nil {
+		return PlacementObservation{}, err
+	}
+	select {
+	case h.gate <- struct{}{}:
+		defer h.unlock()
+	default:
+		return PlacementObservation{}, errUnproven
+	}
+	o := PlacementObservation{host: h, registration: a.Registration, generation: h.Generation(), uncertainty: h.uncertainty.Load()}
+	if err := h.checkPlacement(ctx, a, begin); err != nil {
+		return PlacementObservation{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return PlacementObservation{}, err
+	}
+	if p := h.agyProof.Load(); p != nil {
+		o.socket = p.socket
+	}
+	if !o.Current() {
+		return PlacementObservation{}, errUnproven
+	}
+	return o, nil
+}
+
+func (h *Host) checkPlacement(ctx context.Context, a box.AgyAdmission, begin proofBegin) error {
 	if h.agyAdmission == nil || !h.restored {
 		return errUnproven
 	}
@@ -101,7 +163,7 @@ func (h *Host) ProvePlacement(ctx context.Context, a box.AgyAdmission) error {
 	if !a.Equal(current) {
 		return errUnproven
 	}
-	return h.proveAgy(ctx, current)
+	return h.proveAgyWith(ctx, current, begin)
 }
 
 // AgyProven projects eligibility for placement. Actual commands recheck
@@ -152,7 +214,11 @@ func (h *Host) pinMaster(ssh []string) (string, error) {
 // Called under the master gate, before replaying even the first forward.
 // On engine registrations keep only the socket link, not a reusable proof:
 // every caller must bracket a fresh observation with the live owner check.
-func (h *Host) proveAgy(ctx context.Context, a box.AgyAdmission) (err error) {
+func (h *Host) proveAgy(ctx context.Context, a box.AgyAdmission) error {
+	return h.proveAgyWith(ctx, a, h.providerProof)
+}
+
+func (h *Host) proveAgyWith(ctx context.Context, a box.AgyAdmission, begin proofBegin) (err error) {
 	if h.AgyProven(a) {
 		return nil
 	}
@@ -168,10 +234,10 @@ func (h *Host) proveAgy(ctx context.Context, a box.AgyAdmission) (err error) {
 	var witness ProviderProof
 	var check func() error
 	if a.Engine {
-		if h.providerProof == nil {
+		if begin == nil {
 			return errUnproven
 		}
-		witness, check, err = h.providerProof(ctx, a)
+		witness, check, err = begin(ctx, a)
 		if err != nil {
 			return err
 		}

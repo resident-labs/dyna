@@ -42,7 +42,7 @@ func (b *Boxes) cache(name contract.HostName, h *podman.Host) {
 		last = slices.ContainsFunc(hosts, func(record box.Host) bool { return record.Name == name && record.ExecOnly })
 		return last
 	})
-	h.SetProviderProof(b.providerProof)
+	h.SetProviderProof(b.providerProof.begin)
 	h.SetAgyAdmission(func(ctx context.Context, mutate bool) (box.AgyAdmission, func(), error) {
 		return b.Store.AgyAdmission(ctx, name, mutate)
 	})
@@ -85,6 +85,9 @@ func (b *Boxes) forgetHost(ctx context.Context, name contract.HostName) {
 		stop()
 	}
 	delete(b.beats, name)
+	if h != nil {
+		h.ForgetPlacement()
+	}
 	delete(b.hosts, name)
 	delete(b.restored, name)
 	delete(b.installed, name)

@@ -203,3 +203,45 @@ func TestReplacementRequiresTargetProofBeforeStopAndAtCommit(t *testing.T) {
 		t.Fatalf("proven target: %v %+v", ok, p)
 	}
 }
+
+func TestEnginePlacementReplacementKeepsOneProofAcrossStops(t *testing.T) {
+	for _, revoke := range []bool{true, false} {
+		s, room, id, ctx := setup(t)
+		if err := s.store.Write(ctx, func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, `INSERT INTO hosts(name,ssh,state,cpus,mem_bytes,disk_bytes,checked_at) VALUES('new','user@new','ready',8,8589934592,107374182400,0);UPDATE boxes SET state='stopped' WHERE session=?`, id)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		session, err := s.store.Session(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		old, err := s.store.Box(ctx, session.Box)
+		if err != nil {
+			t.Fatal(err)
+		}
+		event, _ := s.event(room, contract.Principal{Kind: contract.PrincipalOwner}, contract.BoxChanged{})
+		notice, _ := s.engineEvent(room, contract.SessionRestarted{Session: id})
+		observer := storetest.EngineObserver(t, s.store, "new")
+		current := true
+		observer.Current = func() bool { return current }
+		runtime := &retainingBoxes{store: s.store, onStop: func(contract.HostName) error { current = !revoke; return nil }}
+		s.boxes = runtime
+		resetLifecycle(s)
+		replace := func() (bool, *contract.Error) { return s.replaceBox(ctx, old, "fresh", "new", event, notice) }
+		if ok, p := replace(); ok || p == nil || len(runtime.stops) > 0 {
+			t.Fatalf("unproven target touched source: %t %+v %+v", ok, p, runtime.stops)
+		}
+		s.reconciler.SetPlacementObserver(observer)
+		ok, p := replace()
+		if ok == revoke || (p != nil) != revoke || len(runtime.stops) != 1 || observer.Calls != 1 {
+			t.Fatalf("revoke %t: %t %+v, stops %v, observations %d", revoke, ok, p, runtime.stops, observer.Calls)
+		}
+		if revoke {
+			if b, err := s.store.Box(ctx, old.ID); err != nil || b.Session != id {
+				t.Fatalf("old binding: %+v %v", b, err)
+			}
+		}
+	}
+}

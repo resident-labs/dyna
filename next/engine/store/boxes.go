@@ -147,6 +147,13 @@ func (s *Store) TransitionBox(ctx context.Context, b box.Box, to contract.BoxSta
 	event.Body = body
 	err = s.Write(ctx, func(tx *sql.Tx) error {
 		admission := (b.State == contract.BoxPending || b.State == contract.BoxStopped) && (next.State == contract.BoxCreating || next.State == contract.BoxStarting)
+		if admission {
+			if ok, err := permitsPlacement(ctx, tx, next.Host, nil); err != nil {
+				return err
+			} else if !ok {
+				return sql.ErrNoRows
+			}
+		}
 		if s.volumeRemovals[b.ID] != nil && (admission || next.State == contract.BoxReady) {
 			return sql.ErrNoRows
 		}
@@ -175,6 +182,16 @@ func (s *Store) WakeLostInventory(ctx context.Context, id contract.BoxID) error 
 // SetBoxLifecycle commits an observed transition and retry data together.
 // A stale observed state returns false without publishing an event.
 func (s *Store) SetBoxLifecycle(ctx context.Context, old, next box.Box, due time.Time, failures int, event contract.Event) (bool, error) {
+	return s.setBoxLifecycle(ctx, old, next, due, failures, event, nil)
+}
+
+// AdmitBox reserves a pending or stopped box in a scheduler pass. A proof
+// that changed since the snapshot leaves the request waiting for another pass.
+func (s *Store) AdmitBox(ctx context.Context, old, next box.Box, failures int, event contract.Event, p *EnginePlacement) (bool, error) {
+	return s.setBoxLifecycle(ctx, old, next, time.Time{}, failures, event, p)
+}
+
+func (s *Store) setBoxLifecycle(ctx context.Context, old, next box.Box, due time.Time, failures int, event contract.Event, p *EnginePlacement) (bool, error) {
 	changed := old.State != next.State || old.Reason != next.Reason
 	if old.State != next.State {
 		_, body, err := box.Transition(old, next.State, next.Reason, event.Time)
@@ -202,6 +219,11 @@ func (s *Store) SetBoxLifecycle(ctx context.Context, old, next box.Box, due time
 			host = &next.Host
 		}
 		admission := (old.State == contract.BoxPending || old.State == contract.BoxStopped) && next.State != contract.BoxClosing && next.State != contract.BoxStopped
+		if admission && (next.State == contract.BoxCreating || next.State == contract.BoxStarting) {
+			if ok, err := permitsPlacement(ctx, tx, next.Host, p); err != nil || !ok {
+				return err
+			}
+		}
 		if s.volumeRemovals[old.ID] != nil && (admission || next.State == contract.BoxReady) {
 			return nil
 		}

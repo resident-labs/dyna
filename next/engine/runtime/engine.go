@@ -205,7 +205,7 @@ func Run(ctx context.Context, cfg Config) error {
 	defer stopBoxes()
 	supervisor := &providerhost.Supervisor{Layout: layout, Binary: executable, ActivationServes: st.ActivationServes}
 	reproof := providerReproof{snapshot: st.AgyReproof, boot: supervisor.AgyProof}
-	boxes := &Boxes{Store: st, HeartbeatStore: st, Runtime: cfg.Runtime, Layout: layout, Version: cfg.Version, Context: boxCtx, providerProof: reproof.begin}
+	boxes := &Boxes{Store: st, HeartbeatStore: st, Runtime: cfg.Runtime, Layout: layout, Version: cfg.Version, Context: boxCtx, providerProof: reproof}
 	service := engine.New(st, boxes, profiles, time.Now)
 	service.SetLayout(layout)
 	service.MigrateBrowsers(ctx)

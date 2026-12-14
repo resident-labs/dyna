@@ -93,6 +93,11 @@ func (p *Pool) claim(ctx context.Context, runner box.Box, assigned contract.BoxI
 	if placement := box.Admit(hosts, boxes, request); placement.Host == "" {
 		return fmt.Errorf("host %s no longer fits the runner (%s)", runner.Host, placement.Reason)
 	}
+	if ok, err := p.Store.CheckRunnerPlacement(ctx, runner.Host); err != nil {
+		return err
+	} else if !ok {
+		return fmt.Errorf("host %s no longer takes runners", runner.Host)
+	}
 	p.placed = append(p.placed, runner)
 	return nil
 }

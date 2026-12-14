@@ -19,12 +19,13 @@ import (
 )
 
 type inventoryRunner struct {
-	cutover string
-	volume  string
-	native  bool
-	primary string
-	state   int
-	during  func()
+	cutover  string
+	provider string
+	volume   string
+	native   bool
+	primary  string
+	state    int
+	during   func()
 }
 
 func (r *inventoryRunner) Run(ctx context.Context, in []byte, args ...string) ([]byte, error) {
@@ -36,7 +37,7 @@ func (r *inventoryRunner) Run(ctx context.Context, in []byte, args ...string) ([
 		}
 		return nil, nil
 	}
-	if strings.Contains(cmd, "/etc/machine-id") {
+	if strings.Contains(cmd, "/etc/machine-id") && !strings.Contains(cmd, "dyna-agy-retained") {
 		return []byte("0123456789abcdef0123456789abcdefDYNA-END 00000000000000000032 000\n"), nil
 	}
 	if r.native && !strings.Contains(cmd, "dyna-agy-retained") {
@@ -48,7 +49,7 @@ func (r *inventoryRunner) Run(ctx context.Context, in []byte, args ...string) ([
 	if r.during != nil {
 		r.during()
 	}
-	body := "root /volumes\n" + r.volume + "complete " + r.cutover + "\n"
+	body := "root /volumes\n" + r.volume + "complete " + r.cutover + "\n" + r.provider
 	if r.state != 0 {
 		body = "PRIVATE SENTINEL"
 	}
