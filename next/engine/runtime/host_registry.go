@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"log"
 	"os"
@@ -94,6 +95,18 @@ func (b *Boxes) forgetHost(ctx context.Context, name contract.HostName) {
 	h.Close(ctx)
 }
 
+// A queued compute command may already hold an SSH argv when the name
+// is re-added. OpenSSH selects a master by path, not by destination. A
+// leading dot is outside the host-name alphabet; bind probes to the exact
+// route too, without putting its address in the socket name.
+func hostSocketKey(name contract.HostName, ssh string, execOnly bool) string {
+	if !execOnly {
+		return string(name)
+	}
+	route := sha256.Sum256([]byte(string(name) + "\x00" + ssh))
+	return fmt.Sprintf(".exec-%x", route[:16])
+}
+
 func (b *Boxes) host(ctx context.Context, name contract.HostName) (*podman.Host, error) {
 	b.mu.Lock()
 	h := b.hosts[name]
@@ -108,7 +121,7 @@ func (b *Boxes) host(ctx context.Context, name contract.HostName) (*podman.Host,
 	for _, record := range hosts {
 		if record.Name == name {
 			// Nothing here touches the network: a slow host must not hold up a caller that wants another one.
-			h, err := podman.New(record.SSH, b.Runtime, string(name), nil, b.Layout.HostData)
+			h, err := podman.New(record.SSH, b.Runtime, hostSocketKey(name, record.SSH, record.ExecOnly), nil, b.Layout.HostData)
 			if err != nil {
 				return nil, err
 			}
@@ -171,7 +184,7 @@ func (b *Boxes) AddHost(ctx context.Context, req contract.HostAddRequest) (bool,
 		return false, err
 	}
 	defer release()
-	h, err := podman.New(req.SSH, b.Runtime, string(req.Name), b.hostRunner, b.Layout.HostData)
+	h, err := podman.New(req.SSH, b.Runtime, hostSocketKey(req.Name, req.SSH, req.ExecOnly()), b.hostRunner, b.Layout.HostData)
 	if err != nil {
 		return false, err
 	}
