@@ -14,6 +14,9 @@ import (
 // All three processes use the same Dyna executable pinned at activation.
 func addProviderCommands(root *cobra.Command) {
 	root.AddCommand(&cobra.Command{Use: "provider-runtime", Hidden: true, Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		if os.Getpid() == 1 {
+			return providerInit()
+		}
 		ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
 		return provider.Run(ctx, args[0])

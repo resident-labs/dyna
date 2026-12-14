@@ -297,7 +297,8 @@ func (s *Supervisor) launch(ctx context.Context, a private.Activation, smoke smo
 	for _, target := range slices.Sorted(maps.Keys(spec.ReadOnlyBinds)) {
 		args = append(args, "--volume", spec.ReadOnlyBinds[target]+":"+target+":ro")
 	}
-	args = append(args, "localhost/"+podman.BaseTag(images.BaseContainerfile), runtimeBinary, "provider-runtime", adapter)
+	// The base image's tini would be PID 1 instead of our pinned executable.
+	args = append(args, "--init=false", "--entrypoint="+runtimeBinary, "localhost/"+podman.BaseTag(images.BaseContainerfile), "provider-runtime", adapter)
 	launched, err := exec.CommandContext(ctx, "podman", args...).Output()
 	if err != nil {
 		return podman.ProviderSpec{}, errors.New("could not start provider container")

@@ -163,7 +163,7 @@ func TestProviderCaptureRejectsUnownedOrUncertain(t *testing.T) {
 func TestProviderCaptureReportsOnlyFixedReasons(t *testing.T) {
 	for scenario, reason := range map[string]string{
 		"raw flag": "tmpfs-options", "extra option": "tmpfs-options", "duplicate": "tmpfs-options", "extra tmpfs": "tmpfs-count",
-		"inspect": "inspect", "hidden init": "init-process", "init scope": "init-cgroup", "unknown exit": "collector", "malformed output": "digest",
+		"inspect": "inspect", "hidden init": "init-process", "init scope": "init-cgroup", "image init": "init-executable", "unknown exit": "collector", "malformed output": "digest",
 	} {
 		t.Run(scenario, func(t *testing.T) {
 			spec, root := providerFixture(t)
@@ -181,6 +181,12 @@ func TestProviderCaptureReportsOnlyFixedReasons(t *testing.T) {
 				meta = "PRIVATE SENTINEL"
 			case "hidden init":
 				if err := os.Remove(root + "/proc/10/exe"); err != nil {
+					t.Fatal(err)
+				}
+			case "image init":
+				// A wrapper ahead of the pinned runtime is not its PID 1.
+				write(t, root+"/tini", "", 0700)
+				if err := os.Rename(root+"/tini", root+"/proc/10/exe"); err != nil {
 					t.Fatal(err)
 				}
 			case "init scope":
