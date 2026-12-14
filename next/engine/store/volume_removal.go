@@ -97,8 +97,12 @@ func (s *Store) RemoveBoxVolumes(ctx context.Context, id contract.BoxID, host co
 		}()
 		return false, err
 	}
-	releaseErr := release()
-	return err == nil && releaseErr == nil, errors.Join(err, releaseErr)
+	// Preserve a pure policy hold. A failed retirement alongside it is a
+	// distinct lifecycle error and must still be reported.
+	if releaseErr := release(); releaseErr != nil {
+		return false, errors.Join(err, releaseErr)
+	}
+	return err == nil, err
 }
 
 // retireBoxVolumeRemoval runs only in Write, after physical join or after a

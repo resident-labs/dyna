@@ -347,7 +347,11 @@ func (h *Host) namespace(ctx context.Context, id contract.BoxID, mode string, co
 	}
 	var ssh []string
 	if a.Cutover != "" {
-		if a.Engine {
+		var original string
+		if !h.AgyProven(a) {
+			if !a.Engine && !a.Isolated {
+				return nil, errUnproven
+			}
 			if err := h.lock(ctx); err != nil {
 				return nil, err
 			}
@@ -355,16 +359,33 @@ func (h *Host) namespace(ctx context.Context, id contract.BoxID, mode string, co
 			if !h.restored {
 				return nil, errUnproven
 			}
+			// Identification can finish between an epoch read and the operation.
+			// Reprove only the same pinned master here, never follow a replacement
+			// socket or reconnect and replay forwards for cleanup.
+			if !a.Engine {
+				prior := a
+				prior.Engine = true
+				pin := h.agyProof.Load()
+				if pin == nil || !h.sameMaster(pin.socket) || !pin.admission.Equal(prior) && !pin.admission.Equal(a) {
+					return nil, errUnproven
+				}
+				original = pin.socket
+			}
 			if err := h.proveAgy(ctx, a); err != nil {
 				return nil, err
 			}
-		} else if !h.AgyProven(a) {
-			return nil, errUnproven
 		}
 		ssh = h.provenSSH()
+		if original != "" && ssh[2] != original {
+			return nil, errUnproven
+		}
 		script = guardedNamespaceScript
-		if a.Isolated && !purge {
-			script = isolatedNamespaceScript
+		if a.Isolated {
+			if purge {
+				script = "report_history=1\n" + guardedNamespaceScript
+			} else {
+				script = isolatedNamespaceScript
+			}
 		}
 	}
 	args := []string{"bash", "-c", script, "dyna-box-namespace", h.dataDir, string(id), mode}
@@ -390,6 +411,11 @@ func (h *Host) namespace(ctx context.Context, id contract.BoxID, mode string, co
 	if errors.As(err, &exit) {
 		switch exit {
 		case 32, 33, 35:
+			// Only a positive directory observation can hold this workspace
+			// without invalidating the route. An exit status alone is ambiguous.
+			if a.Isolated && purge && exit == 35 && string(out) == "DYNA-HISTORY\n" {
+				return nil, box.ErrLegacyWorkspace
+			}
 			if ssh != nil {
 				h.clearProof()
 			}

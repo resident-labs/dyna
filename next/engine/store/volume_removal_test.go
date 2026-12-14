@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/contract"
 )
 
@@ -139,5 +140,19 @@ func TestVolumeRemovalFencesAllAdmissionWritersUntilPhysicalJoin(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestVolumeRemovalPreservesHoldAfterSuccessfulRelease(t *testing.T) {
+	r, b := newCreateRetryRig(t, new(contract.HostName))
+	if err := r.s.Write(r.ctx, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`UPDATE boxes SET want='discard' WHERE id=?`, b.ID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	removed, err := r.s.RemoveBoxVolumes(r.ctx, b.ID, "arch", func(context.Context) error { return box.ErrLegacyWorkspace })
+	if removed || err != box.ErrLegacyWorkspace {
+		t.Fatalf("hold changed at release: %t %v", removed, err)
 	}
 }

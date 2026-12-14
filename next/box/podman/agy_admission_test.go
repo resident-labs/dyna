@@ -305,3 +305,92 @@ esac`})
 		}
 	}
 }
+
+func TestIsolatedStopAcrossIdentification(t *testing.T) {
+	ctx := t.Context()
+	r := &runner{dead: true}
+	h := newTestHost(t, r)
+	a := box.AgyAdmission{Registration: 1, Destination: h.destination, Cutover: "active", Isolated: true, Engine: true}
+	h.SetAgyAdmission(func(context.Context, bool) (box.AgyAdmission, func(), error) { return a, func() {}, nil })
+	h.SetProviderProof(func(context.Context, box.AgyAdmission) (ProviderProof, func() error, error) {
+		return ProviderProof{}, func() error { return nil }, nil
+	})
+	if _, err := h.run(ctx, "heartbeat"); err != nil {
+		t.Fatal(err)
+	}
+	epoch, err := h.BoxEpoch(ctx, "box_A")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pin := h.agyProof.Load().socket
+	a.Engine = false // The machine-ID probe finished before the stop.
+	r.calls = nil
+	if err := h.StopBox(ctx, "box_A", epoch); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.calls) != 1 || !slices.Contains(r.calls[0], pin) || !slices.Contains(r.calls[0], "ProxyCommand=false") {
+		t.Fatal("stop escaped the original master")
+	}
+	if err := os.Remove(h.socket); err != nil {
+		t.Fatal(err)
+	}
+	write(t, h.socket, "replacement", 0600)
+	if err := h.StopBox(ctx, "box_A", epoch); !errors.Is(err, errUnproven) || len(r.calls) != 1 {
+		t.Fatalf("followed a replaced master: %v", err)
+	}
+}
+
+func TestIsolatedPurgeRequiresPositiveHistory(t *testing.T) {
+	for _, scenario := range []string{"directory", "symlink", "file", "unshare error"} {
+		t.Run(scenario, func(t *testing.T) {
+			root := t.TempDir()
+			t.Setenv("ROOT", root)
+			t.Setenv("SCENARIO", scenario)
+			t.Setenv("PATH", root+":"+os.Getenv("PATH"))
+			write(t, root+"/podman", `#!/bin/bash
+set -eu
+case "$1 $2" in
+ 'info --format') echo "$ROOT/volumes";;
+ 'volume ls') if [[ $6 != label=* ]]; then echo dyna-box-box_A; fi;;
+ 'volume inspect') echo "local 0 $ROOT/volumes/$5/_data";;
+ 'unshare perl') [[ $SCENARIO != 'unshare error' ]] || exit 35; shift; exec "$@";;
+ *) touch "$ROOT/touched"; exit 125;;
+esac`, 0700)
+			write(t, root+"/locks/box-box_A.epoch", "4\n", 0600)
+			dir := root + "/volumes/dyna-box-box_A/_data/state"
+			write(t, dir+"/keep", "work", 0600)
+			switch scenario {
+			case "directory":
+				write(t, dir+"/agy/keep", "private", 0600)
+			case "file":
+				write(t, dir+"/agy", "file", 0600)
+			case "symlink":
+				if err := os.Symlink(dir, dir+"/agy"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			h, err := New("user@host", t.TempDir(), "host", nativeShellRunner{}, root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			write(t, h.socket, "master", 0600)
+			h.restored = true
+			a := box.AgyAdmission{Registration: 1, Destination: h.destination, Cutover: "active", Isolated: true}
+			h.SetAgyAdmission(func(context.Context, bool) (box.AgyAdmission, func(), error) { return a, func() {}, nil })
+			if err := h.ProvePlacement(t.Context(), a); err != nil {
+				t.Fatal(err)
+			}
+			err = h.RemoveBox(t.Context(), "box_A", 4, true, "")
+			if scenario == "directory" {
+				if err != box.ErrLegacyWorkspace || !h.AgyProven(a) {
+					t.Fatalf("positive retention: %v", err)
+				}
+			} else if !errors.Is(err, errUnproven) || h.AgyProven(a) {
+				t.Fatalf("unconfirmed hold: %v", err)
+			}
+			if _, err := os.Stat(root + "/touched"); !os.IsNotExist(err) {
+				t.Fatal("ran a mutation")
+			}
+		})
+	}
+}

@@ -223,8 +223,14 @@ esac`} {
 							if err != nil {
 								t.Fatal(err)
 							}
-							if err := h.RemoveBox(ctx, "box_1", epoch, true, ""); err == nil || !strings.Contains(err.Error(), "quarantined") {
+							if err := h.RemoveBox(ctx, "box_1", epoch, true, ""); err != box.ErrLegacyWorkspace {
 								t.Fatalf("legacy state purge: %v", err)
+							}
+							if err := os.WriteFile(root+"/locks/box-box_2.epoch", []byte("5\n"), 0600); err != nil {
+								t.Fatal(err)
+							}
+							if _, err := h.BoxEpoch(ctx, "box_2"); err != nil {
+								t.Fatalf("held purge poisoned sibling: %v", err)
 							}
 						}
 						if err := os.Remove(root + "/volumes/dyna-box-box_1/_data/state/agy"); err != nil {

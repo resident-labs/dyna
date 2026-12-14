@@ -169,6 +169,16 @@ func (b *Boxes) restoring(name contract.HostName) bool {
 	return state != nil && time.Now().Before(state.hold)
 }
 
+// HostReady survives a restart, while the driver's first usable master
+// does not. End this scheduling hold as soon as the first route is ready,
+// even if binary installation or other boxes' forwards are still pending.
+func (b *Boxes) masterPending(name contract.HostName) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	state, h := b.recoveries[name], b.hosts[name]
+	return state != nil && time.Now().Before(state.hold) && (h == nil || h.Generation() == 0)
+}
+
 // recovered reports whether a host's recovery has ended, if it has one.
 func (b *Boxes) recovered(name contract.HostName) bool {
 	b.mu.Lock()

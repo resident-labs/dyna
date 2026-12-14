@@ -34,6 +34,7 @@ type Reconciler struct {
 	hostMemory    func(contract.HostName) int64
 	hostHealth    func(contract.HostName) contract.HostHealth
 	restoring     func(contract.HostName) bool
+	masterPending func(contract.HostName) bool
 	store         *store.Store
 	boxes         BoxAdapter
 	view          View
@@ -96,6 +97,10 @@ func (r *Reconciler) AdmissionHosts(ctx context.Context) ([]box.Host, error) {
 // SetHostRestoring tells the reconciler which hosts have not had their box sockets put back since the engine started. Their
 // boxes cannot reach the engine, so that silence says nothing about them. Heartbeats still report a host that is really gone.
 func (r *Reconciler) SetHostRestoring(read func(contract.HostName) bool) { r.restoring = read }
+
+// SetMasterPending identifies cold host connections. Unlike a missing
+// hello, namespace work need not wait for the agent reconnect grace.
+func (r *Reconciler) SetMasterPending(read func(contract.HostName) bool) { r.masterPending = read }
 
 func (r *Reconciler) hostRestoring(host contract.HostName) bool {
 	return r.restoring != nil && r.restoring(host)
@@ -483,6 +488,11 @@ func (r *Reconciler) Pass(ctx context.Context) error {
 	return r.roomPass(ctx, hosts)
 }
 func (r *Reconciler) launch(ctx context.Context, row store.LifecycleBox) {
+	// Stop, discard and interrupted create cleanup must not establish a
+	// connection themselves. Leave the intent and retry budget untouched.
+	if row.Host != "" && (row.Want != store.WantRun || row.State == contract.BoxCreating) && r.masterPending != nil && r.masterPending(row.Host) {
+		return
+	}
 	r.mu.Lock()
 	if r.active[row.ID] != nil || r.hosts[row.Host] >= 4 {
 		r.mu.Unlock()

@@ -11,7 +11,7 @@ import (
 // to the previous one, never follow a workspace symlink or read a file.
 const agyVolumeIdentity = `
 sub volume_identity {
- my ($path,$inventory) = @_;
+ my ($path,$inventory,$report) = @_;
  my $flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW;
  sysopen(my $volume, $path, $flags) or exit 33;
  sysopen(my $root, "/proc/self/fd/".fileno($volume)."/_data", $flags) or exit 33;
@@ -23,8 +23,11 @@ sub volume_identity {
   return $identity;
  }
  if (my @s = lstat("/proc/self/fd/".fileno($state)."/agy")) {
-  exit 35 unless $inventory;
   exit 33 unless -d _;
+  unless ($inventory) {
+   print "DYNA-HISTORY\n" if $report;
+   exit 35;
+  }
   return "$identity:$s[0]:$s[1]:$s[10]";
  }
  exit 33 unless $! == ENOENT;
@@ -53,7 +56,7 @@ const agyChecks = agyMountChecks + `check_volume() {
  meta=$(podman volume inspect --format '{{.Driver}} {{len .Options}} {{.Mountpoint}}' "$name" </dev/null) || exit 33
  [[ $meta == "local 0 $volume_root/$name/_data" ]] || exit 33
  podman unshare perl -MFcntl=:DEFAULT -MErrno=ENOENT -e '` + agyVolumeIdentity + `
- volume_identity($ARGV[0],$ARGV[1]);' -- "$volume_root/$name" "${2:-0}" </dev/null || exit $?
+ volume_identity(@ARGV);' -- "$volume_root/$name" "${2:-0}" "${report_history:-0}" </dev/null || exit $?
 }
 `
 
