@@ -49,7 +49,7 @@ func (a *AccountActions) AccountsRefresh(ctx context.Context, caller contract.Pr
 	}
 	// Once committed, finish the switch or leave a durable hold even if
 	// the owner disconnects. The old generation requires its launch receipt.
-	row, problem := a.runSwitch(context.WithoutCancel(ctx), before, attempt, nil, true)
+	row, problem := a.runSwitch(context.WithoutCancel(ctx), before, attempt, nil, switchRefresh)
 	if problem == nil {
 		out.Generation = row.Generation
 	}
