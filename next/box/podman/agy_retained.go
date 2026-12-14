@@ -93,16 +93,9 @@ without_locks() (
 # The first namespace operation creates .rotate before it can open the lock
 # or touch the workspace. Prove no writer has started, never infer this from
 # a failed stat of .lock. Include temporary files and dangling links.
-unused_namespace() {
- local dir=$root/locks prefix=box-$1 found stamp
+` + namespaceAbsent + `unused_namespace() {
  if podman container exists "$1" </dev/null; then return 1; else [[ $? == 1 ]] || return 1; fi
- [[ -d $dir && -r $dir && -x $dir && ! -L $dir ]] || return 1
- stamp=$(stat -c '%d:%i:%z' -- "$dir") || return 1
- found=$(find "$dir" -maxdepth 1 \( -name "$prefix" -o -name "$prefix.*" \) -printf x -quit) || return 1
- [[ -z $found && -n $stamp && ! -L $dir ]] || return 1
- local final
- final=$(stat -c '%d:%i:%z' -- "$dir") && [[ $stamp == "$final" ]] || return 1
- printf '%s' "$stamp"
+ namespace_absent "$1"
 }
 # A pre-rotation volume removal could leave an unregistered directory.
 # It is not a volume: guardedNamespaceScript still rejects any use of it.
@@ -516,9 +509,9 @@ func (h *Host) inspectAgy(ctx context.Context, ssh []string, cutover string, pro
 			return nil, errProviderProof
 		}
 	}
-	if before.Verified || len(before.Owners) != 0 {
+	if before.Begun || len(before.Owners) != 0 {
 		after, err := h.agyWorkspaces(ctx)
-		if err != nil || before.Verified != after.Verified || !maps.Equal(before.Retained, after.Retained) {
+		if err != nil || before.Begun != after.Begun || !maps.Equal(before.Retained, after.Retained) {
 			return nil, errInventoryNamespace
 		}
 		maps.DeleteFunc(before.Owners, func(id contract.BoxID, w box.AgyWorkspace) bool { return after.Owners[id] != w })
@@ -640,7 +633,7 @@ func retainedNamespaces(out []byte, root, cutover string, workspace box.AgyWorks
 			physical[identity[1]] = true
 			volumes[name] = id
 			if parts[3] == "pre-epoch" {
-				if !workspace.Verified && workspace.Owners[id].Box != id || name != "dyna-box-"+string(id) || identity[2] != "" || names[string(id)] {
+				if !workspace.Begun && workspace.Owners[id].Box != id || name != "dyna-box-"+string(id) || identity[2] != "" || names[string(id)] {
 					return nil, errInventoryNamespace
 				}
 				// Reserve the name but never publish a generation. A pod, labelled

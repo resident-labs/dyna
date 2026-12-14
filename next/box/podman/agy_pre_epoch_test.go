@@ -13,7 +13,7 @@ import (
 )
 
 func TestInspectAgyPreEpoch(t *testing.T) {
-	for _, scenario := range []string{"clean", "state", "stack", "container", "exists error", "missing locks", "linked locks", "partial", "dangling", "scan error", "late lock", "late container", "late state", "late metadata", "replaced", "transient", "after inventory"} {
+	for _, scenario := range []string{"clean", "state", "stack", "container", "exists error", "missing locks", "linked locks", "partial", "dangling", "scan error", "late lock", "late container", "late state", "late metadata", "replaced", "transient", "after inventory", "first close", "guard failure", "failed wake"} {
 		t.Run(scenario, func(t *testing.T) {
 			root := t.TempDir()
 			t.Setenv("ROOT", root)
@@ -35,7 +35,10 @@ case "$1 $2" in
   if [[ $SCENARIO == container || $SCENARIO == 'late container' && -e $ROOT/seen ]]; then exit 0; fi
   exit 1;;
  'volume inspect')
-  if [[ $5 != -- ]]; then echo "local 0 $v"; exit 0; fi
+  if [[ $5 != -- ]]; then
+   if [[ $SCENARIO == 'guard failure' && -e $ROOT/locks/box-box_A.lock ]]; then exit 125; fi
+   echo "local 0 $v"; exit 0
+  fi
   driver=local
   if [[ -e $ROOT/seen ]]; then
    case $SCENARIO in
@@ -85,16 +88,26 @@ exec /usr/bin/find "$@"`, 0700)
 				if err != nil {
 					return err
 				}
-				got, err := retainedNamespaces(out, root, "held", box.AgyWorkspaces{Owners: map[contract.BoxID]box.AgyWorkspace{"box_A": {Box: "box_A"}}})
+				got, err := retainedNamespaces(out, root, "held", box.AgyWorkspaces{Begun: true})
 				if len(got) != 0 {
 					t.Fatalf("invented retention: %v", got)
 				}
 				return err
 			}
 			err := inspect()
-			if scenario != "clean" && scenario != "after inventory" {
+			switch scenario {
+			case "clean", "after inventory", "first close", "guard failure", "failed wake":
+			default:
 				if err == nil {
 					t.Fatal("unproven namespace accepted")
+				}
+				if scenario == "partial" || scenario == "dangling" || scenario == "scan error" {
+					if _, err := shell(t, nil, guardedNamespaceScript, root, "box_A", "read"); err == nil {
+						t.Fatal("repaired uncertain generation")
+					}
+					if _, err := os.Lstat(base + ".epoch"); !os.IsNotExist(err) {
+						t.Fatal("invented missing epoch")
+					}
 				}
 				return
 			}
@@ -103,6 +116,35 @@ exec /usr/bin/find "$@"`, 0700)
 			}
 			if entries, err := os.ReadDir(root + "/locks"); err != nil || len(entries) != 1 || entries[0].Name() != "box-box_AA.epoch" {
 				t.Fatal("inventory created namespace files", entries, err)
+			}
+			if scenario == "first close" {
+				out, err := shell(t, nil, guardedNamespaceScript, root, "box_A", "read")
+				if err != nil || string(out) != "1\n" {
+					t.Fatal("capture close epoch", string(out), err)
+				}
+				for _, step := range []string{"StopBox", "RemoveBox"} {
+					if err := inspect(); err != nil {
+						t.Fatal("reproof before", step, err)
+					}
+					out, err := shell(t, nil, guardedNamespaceScript, root, "box_A", "delete", "--expect-epoch", "1", "echo", step)
+					if err != nil || string(out) != step+"\n" {
+						t.Fatal(step, string(out), err)
+					}
+				}
+				return
+			}
+			if scenario == "guard failure" || scenario == "failed wake" {
+				cmd := "true"
+				if scenario == "failed wake" {
+					cmd = "false"
+				}
+				if _, err := shell(t, nil, guardedNamespaceScript, root, "box_A", "use", cmd); err == nil {
+					t.Fatal("unexpected success")
+				}
+				if err := inspect(); err != nil {
+					t.Fatal("failed wake stranded host", err)
+				}
+				return
 			}
 			if scenario == "after inventory" {
 				write(t, dir+"/state/agy/token", "PRIVATE", 0600)
@@ -115,7 +157,7 @@ exec /usr/bin/find "$@"`, 0700)
 				}
 				return
 			}
-			if err != nil || string(out) != "ran\n" || string(readNamespaceFile(t, base+".epoch")) != "1\n" {
+			if err != nil || string(out) != "ran\n" || string(readNamespaceFile(t, base+".epoch")) != "2\n" {
 				t.Fatal("first use failed", err)
 			}
 			if err := inspect(); err != nil {

@@ -9,7 +9,7 @@ import (
 )
 
 // AgyWorkspaces requires stable idle ownership for initial inspection. After
-// verification even a closing, failed or detached allocation must let the
+// the cutover begins even a closing, failed or detached allocation must let the
 // host reprove itself. Existing retentions still have to match their digest.
 func (s *Store) AgyWorkspaces(ctx context.Context, host contract.HostName) (out box.AgyWorkspaces, err error) {
 	tx, err := s.Read().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
@@ -17,10 +17,10 @@ func (s *Store) AgyWorkspaces(ctx context.Context, host contract.HostName) (out 
 		return out, err
 	}
 	defer tx.Rollback()
-	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM agy_cutover WHERE one=1 AND state='verified')`).Scan(&out.Verified); err != nil {
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM agy_cutover WHERE one=1)`).Scan(&out.Begun); err != nil {
 		return out, err
 	}
-	if out.Verified {
+	if out.Begun {
 		ids, err := listIDs[contract.BoxID](ctx, tx, "SELECT box FROM retained_boxes WHERE host=? AND digest!=''", host)
 		if err != nil {
 			return out, err

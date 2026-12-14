@@ -81,16 +81,16 @@ type AgyWorkspace struct {
 }
 
 // AgyWorkspaces separates the initial idle-owner check from reproof.
-// A verified host must remain provable through wake, close and cleanup;
+// Once held, a host must remain provable through wake, close and cleanup;
 // the physical checks and the durable reservations never change.
 type AgyWorkspaces struct {
-	Verified bool
+	Begun    bool
 	Owners   map[contract.BoxID]AgyWorkspace
 	Retained map[contract.BoxID]bool
 }
 
 func (w AgyWorkspaces) AllowBindOnly(id contract.BoxID) bool {
-	return !w.Retained[id] && (w.Verified || w.Owners[id].BindOnly)
+	return !w.Retained[id] && (w.Begun || w.Owners[id].BindOnly)
 }
 
 // RetainedNamespace identifies an inert box generation, including its pod,

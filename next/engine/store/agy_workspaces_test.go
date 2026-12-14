@@ -19,7 +19,7 @@ func TestAgyWorkspaceEligibility(t *testing.T) {
 		{"turn", `INSERT INTO turns(id,session,started_at,outcome,model,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens) VALUES('t','s',1,'','m',0,0,0,0)`, false, false},
 		{"cleanup", `INSERT INTO room_leftovers VALUES('host','r','b','')`, false, false},
 		{"waking", `UPDATE boxes SET want='run'`, false, false},
-		{"held", `INSERT INTO agy_cutover(one,id,state,started_at,verified_at) VALUES(1,'cut','held',1,0); UPDATE boxes SET want='run'`, false, false},
+		{"held", `INSERT INTO agy_cutover(one,id,state,started_at,verified_at) VALUES(1,'cut','held',1,0); UPDATE boxes SET want='run'`, true, true},
 		{"verified wake", verified + `UPDATE boxes SET want='run'`, true, true},
 		{"verified start", verified + `UPDATE boxes SET state='starting',want='run'`, true, true},
 		{"failed wake", verified + `UPDATE boxes SET state='failed',want='run'`, true, true},
@@ -36,7 +36,7 @@ func TestAgyWorkspaceEligibility(t *testing.T) {
 				t.Fatal(err)
 			}
 			rows, err := s.AgyWorkspaces(t.Context(), "host")
-			if err != nil || (rows.Verified || rows.Owners["b"].Box == "b") != tc.eligible || rows.AllowBindOnly("b") != tc.bind {
+			if err != nil || (rows.Begun || rows.Owners["b"].Box == "b") != tc.eligible || rows.AllowBindOnly("b") != tc.bind {
 				t.Fatalf("got %+v: %v", rows, err)
 			}
 		})

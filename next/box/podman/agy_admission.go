@@ -328,12 +328,26 @@ func (h *Host) proveAgyWith(ctx context.Context, a box.AgyAdmission, begin proof
 	return nil
 }
 
+// A successful scan of the real lock directory, not just an absent epoch,
+// distinguishes a namespace that has never been acquired from a broken one.
+const namespaceAbsent = `namespace_absent() {
+ local dir=$root/locks prefix=box-$1 found stamp
+ [[ -d $dir && -r $dir && -x $dir && ! -L $dir ]] || return 1
+ stamp=$(stat -c '%d:%i:%z' -- "$dir") || return 1
+ found=$(find "$dir" -maxdepth 1 \( -name "$prefix" -o -name "$prefix.*" \) -printf x -quit) || return 1
+ [[ -z $found && -n $stamp && ! -L $dir ]] || return 1
+ local final
+ final=$(stat -c '%d:%i:%z' -- "$dir") && [[ $stamp == "$final" ]] || return 1
+ printf '%s' "$stamp"
+}
+`
+
 // The store lease rules out known retentions before taking the lock. Look
 // for a returned disk, stale bind or unexpected Compose member under the same
 // host lock as the operation, before even advancing the epoch. A timeout
 // after cutover never enters the stale-lock recovery path.
-const guardedNamespaceScript = namespaceAcquire + agyChecks + `
-if [[ $mode != read ]]; then
+const guardedNamespaceScript = namespaceSetup + agyChecks + namespaceAbsent + `
+check_namespace() {
  set -o pipefail
  [[ $id =~ ^box_[A-Za-z0-9]+$ ]] || exit 33
  volume_root=$(podman info --format '{{.Store.VolumePath}}') || exit 33
@@ -355,5 +369,25 @@ if [[ $mode != read ]]; then
  members=$(podman ps -aq --no-trunc --filter "label=dyna.stack=$id") || exit 33
  if [[ -n $members ]]; then mapfile -t all <<< "$members"; check_mounts "${all[@]}"; fi
  if podman container exists "$id"; then check_mounts "$id"; else [[ $? == 1 ]] || exit 33; fi
+}
+# A guarded read is itself a real acquisition: close takes its epoch before
+# StopBox and RemoveBox, with a mandatory fresh proof between operations.
+# Preflight before creating any lock files. A later failed use must leave a
+# complete fence, never a lock with no epoch. Only a pristine directory can
+# authorize initialization. Never reconstruct a lost generation.
+base=$root/locks/box-$id
+fresh=0
+if [[ ! -e $base.epoch ]]; then
+ [[ $id =~ ^box_[A-Za-z0-9]+$ ]] || exit 33
+ before=$(namespace_absent "$id") || exit 33
+ check_namespace
+ after=$(namespace_absent "$id") && [[ $before == "$after" ]] || exit 33
+ fresh=1
 fi
+` + namespaceLock + `
+if [[ $fresh == 1 && ! -e $base.epoch ]]; then
+ (set -C; printf '1\n' > "$base.epoch") || exit 251
+fi
+[[ -f $base.epoch && ! -L $base.epoch ]] || exit 251
+if [[ $mode != read ]]; then check_namespace; fi
 ` + namespaceBody
