@@ -2,6 +2,9 @@ package contract
 
 import "time"
 
+// AgyLegacyRetired is also returned locally by the CLI, which may be talking to an older engine.
+const AgyLegacyRetired = "Antigravity in boxes is retired. Use a PiG profile until the isolated runtime is active. To store a sign-in without activating it, use dyna agy import without --active."
+
 type AccountID string
 
 // AccountProvider is one of these or, for a provider the owner added, "custom-<name>".
@@ -274,8 +277,7 @@ type AgyInspectResponse struct {
 	Hosts []AgyInspectHost `json:"hosts"`
 }
 
-// AgyUseRequest switches the Antigravity account every agy session uses, by id or by label. It runs for minutes at worst: it waits for
-// running agy turns to end, then swaps the sign-in host by host. The owner only.
+// AgyUseRequest is retained for older clients. The engine always refuses this legacy operation.
 type AgyUseRequest struct {
 	Account string `json:"account"`
 }
@@ -298,8 +300,7 @@ type AgyUseResponse struct {
 
 // AgyImportRequest takes an existing sign-in as an account the owner labels: File is a plain name in the engine host's agy accounts folder, which
 // boxes do not mount, of a token file or of a sign-in folder whose antigravity-acp/antigravity-oauth-token is taken, with no link on the way;
-// it is copied whole and never read. Dyna never reads main. With Active the account is also recorded as the one signed in now, on the owner's
-// word: allowed only while no account is active. The owner only.
+// it is copied whole and never read. Dyna never reads main. Active is retired and always refused. The owner only.
 type AgyImportRequest struct {
 	Label  string `json:"label"`
 	File   string `json:"file"`

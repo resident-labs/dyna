@@ -42,10 +42,8 @@ type client interface {
 	Upload(context.Context, contract.RoomID, string) (contract.Attachment, error)
 	HostAdd(context.Context, contract.HostAddRequest) (contract.HostAddResponse, error)
 	HostSetLimits(context.Context, contract.HostSetLimitsRequest) (contract.HostSetLimitsResponse, error)
-	HostAgySeed(context.Context, contract.HostAgySeedRequest) (contract.HostAgySeedResponse, error)
 	AgyInspect(context.Context, contract.AgyInspectRequest) (contract.AgyInspectResponse, error)
 	AgyStopHeld(context.Context, contract.AgyStopHeldRequest) (contract.AgyStopHeldResponse, error)
-	AgyUse(context.Context, contract.AgyUseRequest) (contract.AgyUseResponse, error)
 	AgyImport(context.Context, contract.AgyImportRequest) (contract.AgyImportResponse, error)
 	HostSet(context.Context, contract.HostSetRequest) (contract.HostSetResponse, error)
 	OwnerTimezone(context.Context, contract.OwnerTimezoneRequest) (contract.OwnerTimezoneResponse, error)
@@ -294,16 +292,8 @@ func (c *socketClient) AgyInspect(ctx context.Context, q contract.AgyInspectRequ
 	return call[contract.AgyInspectRequest, contract.AgyInspectResponse](ctx, c, contract.MethodAgyInspect, q)
 }
 
-func (c *socketClient) AgyUse(ctx context.Context, q contract.AgyUseRequest) (contract.AgyUseResponse, error) {
-	return call[contract.AgyUseRequest, contract.AgyUseResponse](ctx, c, contract.MethodAgyUse, q)
-}
-
 func (c *socketClient) AgyImport(ctx context.Context, q contract.AgyImportRequest) (contract.AgyImportResponse, error) {
 	return call[contract.AgyImportRequest, contract.AgyImportResponse](ctx, c, contract.MethodAgyImport, q)
-}
-
-func (c *socketClient) HostAgySeed(ctx context.Context, q contract.HostAgySeedRequest) (contract.HostAgySeedResponse, error) {
-	return call[contract.HostAgySeedRequest, contract.HostAgySeedResponse](ctx, c, contract.MethodHostAgySeed, q)
 }
 
 func (c *socketClient) HostSetLimits(ctx context.Context, q contract.HostSetLimitsRequest) (contract.HostSetLimitsResponse, error) {

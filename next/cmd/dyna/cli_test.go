@@ -69,9 +69,6 @@ type fakeClient struct {
 	goalDone       contract.GoalDoneRequest
 	host           contract.HostAddRequest
 	hostLimit      *contract.HostSetLimitsRequest
-	agySeed        *contract.HostAgySeedRequest
-	agyUse         *contract.AgyUseRequest
-	agyResumed     []contract.AgyResumedRoom
 	agyInspect     contract.AgyInspectResponse
 	agyStopHeld    *contract.AgyStopHeldRequest
 	agyImport      *contract.AgyImportRequest
@@ -239,17 +236,9 @@ func (f *fakeClient) AgyStopHeld(_ context.Context, q contract.AgyStopHeldReques
 func (f *fakeClient) AgyInspect(context.Context, contract.AgyInspectRequest) (contract.AgyInspectResponse, error) {
 	return f.agyInspect, nil
 }
-func (f *fakeClient) AgyUse(_ context.Context, q contract.AgyUseRequest) (contract.AgyUseResponse, error) {
-	f.agyUse = &q
-	return contract.AgyUseResponse{Hosts: []contract.AgyUseHost{{Host: "hermeslab", Result: "ok"}}, Resumed: f.agyResumed}, nil
-}
 func (f *fakeClient) AgyImport(_ context.Context, q contract.AgyImportRequest) (contract.AgyImportResponse, error) {
 	f.agyImport = &q
 	return contract.AgyImportResponse{Account: "agy_x"}, nil
-}
-func (f *fakeClient) HostAgySeed(_ context.Context, q contract.HostAgySeedRequest) (contract.HostAgySeedResponse, error) {
-	f.agySeed = &q
-	return contract.HostAgySeedResponse{}, nil
 }
 func (f *fakeClient) HostSetLimits(_ context.Context, q contract.HostSetLimitsRequest) (contract.HostSetLimitsResponse, error) {
 	f.hostLimit = &q
@@ -1145,30 +1134,15 @@ func TestServiceSendCLI(t *testing.T) {
 	}
 }
 
-func TestAgySeedMapsHost(t *testing.T) {
+func TestRetiredAgyCommands(t *testing.T) {
 	f := &fakeClient{}
-	runCLI(t, f, "agy", "seed", "node")
-	if f.agySeed == nil || f.agySeed.Host != "node" {
-		t.Fatalf("%+v", f.agySeed)
-	}
-}
-
-func TestAgyUseAndImportCLI(t *testing.T) {
-	f := &fakeClient{}
-	if got := runCLI(t, f, "agy", "use", "second"); strings.TrimSpace(got) != "hermeslab: ok" || f.agyUse == nil || f.agyUse.Account != "second" {
-		t.Fatalf("use: %q %+v", got, f.agyUse)
-	}
-	f.agyResumed = []contract.AgyResumedRoom{{Room: "horizon", Count: 7}, {Room: "fl-rea", Count: 1}, {Room: "itasca", Count: 1}}
-	if got := runCLI(t, f, "agy", "use", "second"); strings.TrimSpace(got) != "hermeslab: ok\nResumed 9 waiting neon sessions: horizon 7, fl-rea 1, itasca 1" {
-		t.Fatalf("use with resumed sessions: %q", got)
+	for _, args := range [][]string{{"seed", "node"}, {"use", "second"}, {"import", "Second", "--file", "second", "--active"}} {
+		if _, err := execCLI(f, append([]string{"agy"}, args...)...); err == nil || !strings.Contains(err.Error(), "retired") || f.agyImport != nil {
+			t.Fatal(args, err)
+		}
 	}
 	if got := runCLI(t, f, "agy", "import", "First", "--file", "first.oauth-token.bak"); strings.TrimSpace(got) != "agy_x" || f.agyImport == nil || f.agyImport.Label != "First" || f.agyImport.File != "first.oauth-token.bak" {
 		t.Fatalf("import: %q %+v", got, f.agyImport)
-	}
-	// --active is sent as given: it is the owner's word, and the engine does not check it.
-	runCLI(t, f, "agy", "import", "Second", "--file", "second", "--active")
-	if f.agyImport.File != "second" || !f.agyImport.Active {
-		t.Fatalf("import --active: %+v", f.agyImport)
 	}
 	// --file is required: an import of main's own sign-in no longer exists, and nothing is sent.
 	f.agyImport = nil

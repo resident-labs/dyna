@@ -23,7 +23,7 @@ var (
 	errAccountMissing   = errors.New("account not found")
 	errAccountSignedOut = errors.New("account is signed out; sign in again")
 	errAgyLimits        = errors.New("an Antigravity account has no room limits")
-	errAgyBusy          = errors.New("an Antigravity activation, or an agy seed, switch or import, is already running")
+	errAgyBusy          = errors.New("another Antigravity account operation is running")
 	errAgyInUse         = errors.New("this is the active Antigravity account, or one a switch is using: switch to another account first")
 	errAccountActive    = errors.New("this is its provider's active account, or one a switch is using: activate another account first")
 )
@@ -40,14 +40,7 @@ type AccountActions struct {
 	connections *model.Connections
 	quotas      *model.Quotas
 	agy         *agylogin.Logins
-	agyHosts    AgyHosts
-	// agyTurnWait is how long a switch waits for running agy turns (5 minutes), and agyTurnPoll how often it looks; tests shorten them.
-	agyTurnWait, agyTurnPoll time.Duration
-	// agyHostWait bounds one host's step of a switch (2 minutes), lock wait and copy included; afterAgyPreflight is a test hook called after a
-	// switch's checks and before the lock it takes the account under.
-	agyHostWait       time.Duration
-	afterAgyPreflight func()
-	removeMu          sync.Mutex
+	removeMu    sync.Mutex
 
 	// credentials reads the proxy's credentials: the connections' unless a test replaces it.
 	credentials func(context.Context) ([]model.Credential, error)

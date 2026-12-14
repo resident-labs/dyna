@@ -74,7 +74,6 @@ func newAgyGateRig(t *testing.T) (*gateRig, contract.AccountID, *fakeAgyVerifier
 		t.Fatal(err)
 	}
 	r.sessions["s4"] = session
-	r.actions.agyTurnWait, r.actions.agyTurnPoll = 50*time.Millisecond, 10*time.Millisecond
 	verifier := &fakeAgyVerifier{}
 	r.actions.SetAgyVerifier(verifier)
 	r.actions.SetProviderRuntimes(r.runtimes, contract.HarnessPig, contract.HarnessAgy)
@@ -83,7 +82,7 @@ func newAgyGateRig(t *testing.T) (*gateRig, contract.AccountID, *fakeAgyVerifier
 
 // Activating an Antigravity account first carries the cutover to its verified end. Nothing begins while a legacy agy box
 // runs or an inspection of the hosts finds a legacy agy program with access to a sign-in; once it begins it holds agy work
-// and every new agy exit at once, and the activation switches only after a verification on the hosts as they are then.
+// and the activation switches only after a verification on the hosts as they are then.
 func TestAgyActivationBehindTheCutover(t *testing.T) {
 	r, id, verifier := newAgyGateRig(t)
 	preview, problem := r.actions.AccountsActivate(r.ctx, owner, contract.AccountsActivateRequest{Account: id})
@@ -100,9 +99,6 @@ func TestAgyActivationBehindTheCutover(t *testing.T) {
 		}
 		if hold := r.admit("s4").Hold; hold != "" {
 			t.Fatalf("%s: agy work held: %q", when, hold)
-		}
-		if begun, err := r.actions.service.AgyCutoverBegun(r.ctx); err != nil || begun {
-			t.Fatalf("%s: legacy boxes lost their agy exit: %v", when, err)
 		}
 	}
 	if _, problem := r.activate(id); problem == nil || !strings.Contains(problem.Message, "legacy agy boxes still run; stop them first; nothing was changed") {
@@ -133,9 +129,6 @@ func TestAgyActivationBehindTheCutover(t *testing.T) {
 	if hold := r.admit("s4").Hold; hold != contract.ProviderHoldSwitching {
 		t.Fatalf("agy work during the cutover: hold %q", hold)
 	}
-	if begun, err := r.actions.service.AgyCutoverBegun(r.ctx); err != nil || !begun {
-		t.Fatalf("a legacy box opens a new agy exit after the cutover began: %v", err)
-	}
 	previewBegun := func() {
 		t.Helper()
 		before := len(verifier.cutovers)
@@ -145,8 +138,7 @@ func TestAgyActivationBehindTheCutover(t *testing.T) {
 		}
 	}
 	previewBegun()
-	r.actions.SetAgyHosts(&fakeAgyHosts{names: []contract.HostName{"node"}})
-	if _, problem := r.actions.AgyUse(r.ctx, owner, contract.AgyUseRequest{Account: "Gem"}); problem == nil || !strings.Contains(problem.Message, "moved out of boxes") {
+	if _, problem := r.actions.AgyUse(r.ctx, owner, contract.AgyUseRequest{Account: "Gem"}); problem == nil || !strings.Contains(problem.Message, "retired") {
 		t.Fatalf("the legacy switch after the cutover began: %v", problem)
 	}
 	if len(r.runtimes.calls) != 0 {
@@ -290,7 +282,7 @@ func TestActivationPreviewNamesWorkflowsAndStranded(t *testing.T) {
 }
 
 // The activation takes the switch's admission and the legacy agy operations' exclusion before it changes anything: while
-// another switch runs, or a legacy `agy use`, import or seed holds the exclusion (paused in its preflight, say), it is
+// another switch runs, or an import holds the exclusion, it is
 // refused and the cutover does not begin, so nothing legacy runs across it.
 func TestAgyActivationTakesItsAdmissionFirst(t *testing.T) {
 	r, id, verifier := newAgyGateRig(t)
@@ -314,40 +306,7 @@ func TestAgyActivationTakesItsAdmissionFirst(t *testing.T) {
 	if len(verifier.cutovers) != 0 || len(r.runtimes.calls) != 0 {
 		t.Fatalf("a refused activation went on: %v %v", verifier.cutovers, r.runtimes.calls)
 	}
-	// A legacy switch paused in its preflight holds the exclusion until it ends: the activation waits for nothing and changes
-	// nothing meanwhile, and the legacy switch, once it goes on, still runs before any cutover.
-	hosts := &fakeAgyHosts{rig: &agyRig{layout: r.actions.service.layout}, names: []contract.HostName{"node"}, tokens: map[contract.HostName]string{}, down: map[contract.HostName]error{}, failOn: map[contract.HostName]error{}, stall: map[contract.HostName]bool{}}
-	r.actions.SetAgyHosts(hosts)
-	if err := r.st.ActivateAgyAccount(r.ctx, id); err != nil {
-		t.Fatal(err)
-	}
-	other, err := store.NewAgyAccountID()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := r.st.AddAgyAccount(r.ctx, other, "Gem 2", time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	writeFile(t, r.actions.service.layout.HostAgyToken(string(other)), "TOKEN-AGY-2-SENTINEL")
-	paused, resume := make(chan struct{}), make(chan struct{})
-	r.actions.afterAgyPreflight = func() {
-		close(paused)
-		<-resume
-	}
-	used := make(chan *contract.Error)
-	go func() {
-		_, problem := r.actions.AgyUse(r.ctx, owner, contract.AgyUseRequest{Account: "Gem 2"})
-		used <- problem
-	}()
-	<-paused
-	if _, problem := r.activate(id); problem == nil || problem.Code != contract.ErrConflict {
-		t.Fatalf("activated while a legacy switch paused in its preflight: %v", problem)
-	}
-	if _, begun, err := r.st.AgyCutover(r.ctx); err != nil || begun {
-		t.Fatalf("the cutover began under a paused legacy switch: %v", err)
-	}
-	close(resume)
-	<-used
+
 }
 
 // A workspace that holds legacy agy state is reserved by the cutover, untouched for good, and the cutover never takes one

@@ -556,10 +556,6 @@ func (s *Service) pigOnly(name contract.ProfileName, what string) *contract.Erro
 	return nil
 }
 
-// AgySource is the host the owner signed in to Google on: `dyna agy seed` copies its program and account folder to another host, as the
-// owner's choice. It says where the login came from, not where agy may run.
-const AgySource contract.HostName = "hermeslab"
-
 // agyPlacement reports whether a legacy box needs a host with agy installed
 // and signed in. A provider runtime has no such requirement on compute.
 func (s *Service) agyPlacement(ctx context.Context, room contract.RoomID, profile contract.ProfileName, host contract.HostName, sameHost bool) (bool, *contract.Error) {
@@ -612,13 +608,6 @@ func (s *Service) BoxHarness(ctx context.Context, id contract.BoxID) (contract.H
 	return s.store.BoxHarness(ctx, id)
 }
 
-// AgyCutoverBegun says the Antigravity cutover has begun: from then on no legacy box opens a new agy exit, while one already
-// open runs to its end.
-func (s *Service) AgyCutoverBegun(ctx context.Context) (bool, error) {
-	_, begun, err := s.store.AgyCutover(ctx)
-	return begun, err
-}
-
 // AgyProfile says a profile runs on the agy harness.
 func (s *Service) AgyProfile(name contract.ProfileName) bool {
 	return s.profiles.Harness(name) == contract.HarnessAgy
@@ -668,33 +657,4 @@ func (s *Service) sameHostAgy(ctx context.Context, profile contract.ProfileName,
 		return failure(err)
 	}
 	return s.agyHostProblem(ctx, profile, b.Host)
-}
-
-// AgySeedProblem says why the owner may not seed a host, or nil: only the owner seeds, never the source itself, an exec-only host or one
-// with agents off. A host that is seeded already, or that has agy sessions, has an account folder, which the copy refuses to touch.
-func (s *Service) AgySeedProblem(ctx context.Context, caller contract.Principal, name contract.HostName) *contract.Error {
-	if caller.Kind != contract.PrincipalOwner {
-		return forbidden()
-	}
-	if name == AgySource {
-		return invalid(fmt.Sprintf("host %s is where the owner signed in; seed another host from it", name))
-	}
-	hosts, err := s.store.Hosts(ctx)
-	if err != nil {
-		return failure(err)
-	}
-	index := slices.IndexFunc(hosts, func(h box.Host) bool { return h.Name == name })
-	if index < 0 || hosts[index].State == box.HostRemoved {
-		return invalid("unknown host: " + string(name))
-	}
-	if hosts[index].ExecOnly || hosts[index].NoAgents {
-		return invalid(fmt.Sprintf("host %s is exec-only or has agents off; seeding requires agents on", name))
-	}
-	// A seed copies the host sign-in for the legacy agy boxes, which run no more once the cutover began.
-	if _, begun, err := s.store.AgyCutover(ctx); err != nil {
-		return failure(err)
-	} else if begun {
-		return &contract.Error{Code: contract.ErrConflict, Message: "Antigravity moved out of boxes: no host is seeded any more"}
-	}
-	return nil
 }

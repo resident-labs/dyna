@@ -9,7 +9,6 @@ import (
 
 	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/contract"
-	"github.com/resident-labs/dyna/engine/store/storetest"
 )
 
 const agyProfilesJSON = `{
@@ -281,33 +280,3 @@ func TestAgyProfileHasNoSessionCap(t *testing.T) {
 		}
 	}
 }
-func TestAgySeedIsTheOwnersAndNeverForAnIneligibleHost(t *testing.T) {
-	s, _, root, owner := agySetup(t)
-	ctx := t.Context()
-	if e := s.AgySeedProblem(ctx, contract.Principal{Kind: contract.PrincipalSession, Session: root}, "host"); e == nil || e.Code != contract.ErrForbidden {
-		t.Fatalf("a session seeds: %v", e)
-	}
-	if e := s.AgySeedProblem(ctx, owner, AgySource); e == nil || !strings.Contains(e.Message, "where the owner signed in") {
-		t.Fatalf("the source: %v", e)
-	}
-	if e := s.AgySeedProblem(ctx, owner, "nowhere"); e == nil || !strings.Contains(e.Message, "unknown host") {
-		t.Fatalf("unknown: %v", e)
-	}
-	if err := s.store.AddHost(ctx, box.Host{Name: "exec", SSH: "ssh://exec", State: box.HostReady, ExecOnly: true, NoAgents: true, CheckedAt: s.now()}); err != nil {
-		t.Fatal(err)
-	}
-	if e := s.AgySeedProblem(ctx, owner, "exec"); e == nil || !strings.Contains(e.Message, "exec-only or has agents off") {
-		t.Fatalf("exec-only: %v", e)
-	}
-	if e := s.AgySeedProblem(ctx, owner, "host"); e != nil {
-		t.Fatalf("a host that may be seeded: %v", e)
-	}
-	// Once the Antigravity cutover began no box runs the legacy agy CLI, so no host is seeded for one.
-	storetest.BeginAgyCutover(t, s.store)
-	if e := s.AgySeedProblem(ctx, owner, "host"); e == nil || !strings.Contains(e.Message, "moved out of boxes") {
-		t.Fatalf("a seed after the cutover began: %v", e)
-	}
-}
-
-// A session switched from agy to Pi has its old agy box, with the account mounted, until that box restarts: the seed looks at what runs,
-// not at the profile.

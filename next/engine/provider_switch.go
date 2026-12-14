@@ -132,9 +132,7 @@ func (a *AccountActions) activateAgy(ctx context.Context, req contract.AccountsA
 	if a.agyVerifier == nil {
 		return out, &contract.Error{Code: contract.ErrUnavailable, Message: "this engine cannot verify that legacy agy is retired; nothing was changed"}
 	}
-	// One admission before anything changes: the switch's, and the legacy agy operations' exclusion, which account removal
-	// takes too, held through the cutover and the switch, so no legacy `agy use`, import or seed can run across the cutover,
-	// nor a second activation, and the account and its sign-in stay.
+	// Exclude account removal, import and concurrent provider operations through cutover and publication.
 	if !a.switchMu.TryLock() {
 		return out, &contract.Error{Code: contract.ErrConflict, Message: "another account switch is running; wait for it to end; nothing was changed"}
 	}
@@ -381,9 +379,7 @@ func (a *AccountActions) SetAgyVerifier(v AgyLegacyVerifier) { a.agyVerifier = v
 // recorded unproven. It changes no saved data: every account, sign-in and copy stays where it is, and each workspace with
 // legacy agy state is kept, untouched, for good.
 //
-//  1. The cutover begins, durably and for good: from here no legacy agy box takes a turn or a compaction or opens an agy
-//     exit, none mounts the host's agy program or sign-in, and `dyna agy use`, `agy import --active` and host seeding are
-//     refused. Antigravity is held.
+//  1. The cutover begins, durably and for good: hold Antigravity and reserve the legacy workspaces.
 //  2. No box with the agy harness or agy mounts may run.
 //  3. Every registered host is inspected again for this cutover, and the store records it verified only when the hosts are
 //     still those inspected, compute passed strict inventory and host-command-only identities still match.
@@ -395,7 +391,7 @@ func (a *AccountActions) agyCutover(ctx context.Context) *contract.Error {
 		return failure(err)
 	}
 	if use.Held {
-		return &contract.Error{Code: contract.ErrConflict, Message: "a `dyna agy use` switch is unfinished; finish it first; nothing was changed"}
+		return &contract.Error{Code: contract.ErrConflict, Message: "an old Antigravity switch is unfinished; preserve the sign-ins for owner review; nothing was changed"}
 	}
 	cutover, begun, err := a.service.store.AgyCutover(ctx)
 	if err != nil {
