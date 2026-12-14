@@ -91,7 +91,7 @@ check_volume "dyna-box-$id"
 // open a new connection, replay forwards or recover a previous operation.
 func (h *Host) registeredMaster(destination string) ([]string, error) {
 	if h.destination != destination || !h.restored {
-		return nil, errors.New("registered host has no matching live SSH master")
+		return nil, inventoryFailure{"master", "registered host has no matching live SSH master"}
 	}
 	return h.masterOnly()
 }
@@ -102,7 +102,7 @@ func (h *Host) masterOnly() ([]string, error) {
 	h.pendingMu.Lock()
 	defer h.pendingMu.Unlock()
 	if len(h.pendingCancels) != 0 {
-		return nil, errors.New("a previous host operation is unconfirmed")
+		return nil, inventoryFailure{"master", "a previous host operation is unconfirmed"}
 	}
 	return append(h.base(), "-o", "ProxyCommand=false"), nil
 }

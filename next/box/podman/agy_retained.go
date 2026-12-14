@@ -24,12 +24,14 @@ import (
 // Keep every existing namespace locked through both container observations;
 // never create a lock, rotate one or recover a previous command for a proof.
 const agyRetainedScript = `set -euo pipefail
+# The frame appends stderr on failure. Keep command diagnostics off it.
+exec 2>/dev/null
 export LC_ALL=C
 root=$1
 containers() { podman ps -aq --no-trunc | sort; }
 volumes() { podman volume ls --format '{{.Name}}' --filter 'name=^dyna-box-' | sort; }
 no_process() {
- if pgrep -f '^/opt/agy/antigravity([[:space:]]|$)' >/dev/null; then exit 32; else [[ $? == 1 ]] || exit 33; fi
+ if pgrep -f '^/opt/agy/antigravity([[:space:]]|$)' >/dev/null; then exit 32; else [[ $? == 1 ]] || exit 39; fi
 }
 # Only the opaque launch fingerprint and immutable ID cross to the host.
 # The expected observation stays with the engine. Bracket the inventory
@@ -41,14 +43,14 @@ if [[ -n $provider ]]; then
 else
  no_process
 fi
-ids=$(containers)
-names=$(volumes)
+ids=$(containers) || exit 33
+names=$(volumes) || exit 33
 # Bound both argv lists. Larger inventories must refuse, never truncate.
-(( ${#names} <= 524288 )) || exit 33
+(( ${#names} <= 524288 )) || exit 35
 pods() { podman pod ps --no-trunc --filter 'name=^dyna-pod-box_' --format '{{.ID}} {{.Name}}' | sort; }
-pod_list=$(pods)
-volume_root=$(podman info --format '{{.Store.VolumePath}}')
-[[ $volume_root == /* && -d $volume_root && -d $root && $(realpath -e -- "$volume_root") == "$volume_root" && $(realpath -e -- "$root") == "$root" ]] || exit 33
+pod_list=$(pods) || exit 33
+volume_root=$(podman info --format '{{.Store.VolumePath}}') || exit 33
+[[ $volume_root == /* && -d $volume_root && -d $root && $(realpath -e -- "$volume_root") == "$volume_root" && $(realpath -e -- "$root") == "$root" ]] || exit 31
 printf 'root %s\n' "$volume_root"
 if [[ -n $pod_list ]]; then
  while read -r pod name; do
@@ -57,17 +59,17 @@ if [[ -n $pod_list ]]; then
  done <<< "$pod_list"
 fi
 disk() { find "$volume_root" -mindepth 1 -maxdepth 1 -name 'dyna-box-*' -printf '%f\n' | sort; }
-on_disk=$(disk)
-[[ $names == "$on_disk" ]] || exit 33
+on_disk=$(disk) || exit 33
+[[ $names == "$on_disk" ]] || exit 35
 # Deletion by stack label can also select volumes outside the name prefix.
-tagged=$(podman volume ls --format '{{.Name}}' --filter label=dyna.stack | sort)
+tagged=$(podman volume ls --format '{{.Name}}' --filter label=dyna.stack | sort) || exit 33
 expected=
 declare -A epochs=()
 selected=()
 rows=()
 while IFS= read -r name; do
  [[ -n $name ]] || continue
- [[ $name =~ ^dyna-box-(box_[A-Za-z0-9]+)(-[a-z0-9][a-z0-9_-]{0,63})?$ ]] || exit 33
+ [[ $name =~ ^dyna-box-(box_[A-Za-z0-9]+)(-[a-z0-9][a-z0-9_-]{0,63})?$ ]] || exit 35
  id=${BASH_REMATCH[1]}
  if [[ -n ${BASH_REMATCH[2]} ]]; then
   expected+="${expected:+$'\n'}$name"
@@ -75,7 +77,7 @@ while IFS= read -r name; do
  if [[ -z ${epochs[$id]+yes} ]]; then
   base=$root/locks/box-$id
   for path in "$base.lock" "$base.rotate" "$base.epoch"; do [[ -f $path && ! -L $path ]] || exit 34; done
-  exec {lock}< "$base.lock" {rotate}< "$base.rotate"
+  exec {lock}< "$base.lock" {rotate}< "$base.rotate" || exit 34
   flock -sn "$lock" && flock -sn "$rotate" && [[ /proc/$$/fd/$lock -ef $base.lock && /proc/$$/fd/$rotate -ef $base.rotate ]] || exit 34
   IFS= read -r value < "$base.epoch" || exit 34
   [[ $value =~ ^[1-9][0-9]{0,16}$ ]] || exit 34
@@ -84,12 +86,12 @@ while IFS= read -r name; do
  selected+=("$name")
  rows+=("$id $name ${epochs[$id]}")
 done <<< "$names"
-[[ $expected == "$tagged" ]] || exit 33
+[[ $expected == "$tagged" ]] || exit 35
 # Keep all namespace locks while inspecting one exact set. The projection
 # stays on this host. A partial command, duplicate or missing row is failure.
 if (( ${#selected[@]} )); then
  format='[{{json .Name}},{{json .Driver}},{{len .Options}},{{json .Mountpoint}},{{json (index .Labels "dyna.stack")}}]'
- identities=$(podman volume inspect --format "$format" -- "${selected[@]}" </dev/null 2>/dev/null |
+ identities=$(podman volume inspect --format "$format" -- "${selected[@]}" </dev/null |
   podman unshare perl -MFcntl=:DEFAULT -MErrno=ENOENT -MJSON::PP=decode_json,encode_json -e '` + agyVolumeIdentity + `
    use strict;
    use warnings FATAL => "all";
@@ -113,11 +115,11 @@ if (( ${#selected[@]} )); then
     utf8::decode($path) or exit 33;
     exit 33 unless encode_json($row) eq encode_json([$name,"local",0,$path,$owner]);
     print volume_identity("$base/$name",1),"\n";
-   }' -- "$volume_root" "${rows[@]}" 2>/dev/null) || exit 33
- mapfile -t identity <<< "$identities"
- (( ${#identity[@]} == ${#rows[@]} )) || exit 33
+   }' -- "$volume_root" "${rows[@]}") || exit 35
+ mapfile -t identity <<< "$identities" || exit 35
+ (( ${#identity[@]} == ${#rows[@]} )) || exit 35
  for i in "${!rows[@]}"; do
-  [[ ${identity[i]} =~ ^[0-9]+:[0-9]+(:[0-9]+:[0-9]+:[0-9]+)?$ ]] || exit 33
+  [[ ${identity[i]} =~ ^[0-9]+:[0-9]+(:[0-9]+:[0-9]+:[0-9]+)?$ ]] || exit 35
   printf 'volume %s %s\n' "${rows[i]}" "${identity[i]}"
  done
 fi
@@ -136,25 +138,25 @@ done <<< "$ids"
 [[ -z $provider || $found == 1 ]] || exit 37
 if (( ${#all[@]} )); then
  format='{"ID":{{json .ID}},"Name":{{json .Name}},"Box":{{json (index .Config.Labels "dyna.box")}},"Stack":{{json (index .Config.Labels "dyna.stack")}},"Pod":{{json .Pod}},"Infra":{{json .IsInfra}},"Status":{{json .State.Status}},"PID":{{.State.Pid}},"Restart":{{json .HostConfig.RestartPolicy.Name}},"Mounts":[{{range $i,$m := .Mounts}}{{if $i}},{{end}}{"Type":{{json .Type}},"Source":{{json .Source}},"Destination":{{json .Destination}},"Name":{{json .Name}},"RW":{{.RW}}}{{end}}]}'
- first=$(podman container inspect --format "$format" -- "${all[@]}")
+ first=$(podman container inspect --format "$format" -- "${all[@]}") || exit 38
  # A bind alias cannot be classified by its spelling. Do not descend into it.
  podman container inspect --format '{{range .Mounts}}{{if eq .Type "bind"}}{{printf "%s\x00" .Source}}{{end}}{{end}}' -- "${all[@]}" |
   while IFS= read -r -d '' source; do
    source=${source##*$'\n'}
-   [[ $source == /* && $(realpath -m -- "$source") == "$source" ]] || exit 33
+   [[ $source == /* && $(realpath -m -- "$source") == "$source" ]] || exit 38
    case "$source" in
     "$root/agy/antigravity"|"$root/agy/accounts/main") ;;
-    "$root/agy"|"$root/agy/"*) exit 32;;
+    "$root/agy"|"$root/agy/"*) exit 38;;
    esac
-  done
- last=$(podman container inspect --format "$format" -- "${all[@]}")
+  done || exit 38
+ last=$(podman container inspect --format "$format" -- "${all[@]}") || exit 38
  [[ $first == "$last" ]] || exit 36
  printf '%s\n' "$first"
 fi
-end_ids=$(containers)
-end_names=$(volumes)
-end_disk=$(disk)
-end_pods=$(pods)
+end_ids=$(containers) || exit 33
+end_names=$(volumes) || exit 33
+end_disk=$(disk) || exit 33
+end_pods=$(pods) || exit 33
 [[ $pod_list == "$end_pods" && $ids == "$end_ids" && $names == "$end_names" && $names == "$end_disk" ]] || exit 36
 if [[ -n $provider ]]; then
  after=$(perl -e "$5" -- "$provider" "$4") || exit 37
@@ -196,7 +198,7 @@ func (h *Host) InspectAgy(ctx context.Context, destination, cutover string) (Agy
 	}
 	socket, err := h.pinMaster(ssh)
 	if err != nil {
-		return AgyInspection{}, err
+		return AgyInspection{}, errUnproven
 	}
 	inspection := AgyInspection{host: h, generation: h.Generation(), socket: socket}
 	inspection.Retained, err = h.inspectAgy(ctx, ssh, cutover, ProviderProof{})
@@ -221,19 +223,36 @@ func (h *Host) inspectAgy(ctx context.Context, ssh []string, cutover string, pro
 	out, err := h.executeFrame(ctx, ssh, nil, args...)
 	if err != nil {
 		var exit remoteExit
-		if errors.As(err, &exit) {
-			switch exit {
-			case 32:
-				return nil, errors.New("legacy agy process remains")
-			case 34:
-				return nil, errors.New("box namespace is busy or unverified")
-			case 37:
-				return nil, errProviderProof
-			case 36:
-				return nil, errors.New("container or volume inventory changed during verification")
+		if !errors.As(err, &exit) {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
 			}
+			return nil, errInventoryTransport
 		}
-		return nil, errAgyInventory
+		switch exit {
+		case 31:
+			return nil, inventoryFailure{"prerequisites", "host inspection tools or storage are unavailable"}
+		case 32:
+			return nil, inventoryFailure{"process", "legacy agy process remains"}
+		case 33:
+			return nil, errInventorySnapshot
+		case 34:
+			return nil, errInventoryNamespace
+		case 35:
+			return nil, errInventoryVolume
+		case 36:
+			return nil, inventoryFailure{"changed", "container or volume inventory changed during verification"}
+		case 37:
+			return nil, errProviderProof
+		case 38:
+			return nil, errInventoryContainer
+		case 39:
+			return nil, inventoryFailure{"process", "could not check for a legacy agy process"}
+		case 124, 137:
+			return nil, context.DeadlineExceeded
+		default:
+			return nil, errors.New("could not prove ownership and isolation of the complete host inventory")
+		}
 	}
 	if proof != (ProviderProof{}) {
 		var ok bool
@@ -245,10 +264,38 @@ func (h *Host) inspectAgy(ctx context.Context, ssh []string, cutover string, pro
 	return retainedNamespaces(out, h.dataDir, cutover)
 }
 
+type inventoryFailure struct{ stage, detail string }
+
+func (e inventoryFailure) Error() string { return e.detail }
+
+// InventoryStage projects only a fixed phase, never host output, paths or
+// diagnostics from a wrapped error. A nonempty stage is always a refusal.
+func InventoryStage(err error) string {
+	var failure inventoryFailure
+	switch {
+	case err == nil:
+		return ""
+	case errors.As(err, &failure):
+		return failure.stage
+	case errors.Is(err, context.DeadlineExceeded):
+		return "deadline"
+	case errors.Is(err, errUnproven):
+		return "master"
+	case errors.Is(err, errProviderProof):
+		return "provider"
+	default:
+		return "unclassified"
+	}
+}
+
 var (
-	errAgyInventory = errors.New("could not prove ownership and isolation of the complete host inventory")
-	containerID     = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	volumeIdentity  = regexp.MustCompile(`^([0-9]+:[0-9]+)(:[0-9]+:[0-9]+:[0-9]+)?$`)
+	errInventoryTransport = inventoryFailure{"transport", "could not receive a complete host inventory"}
+	errInventorySnapshot  = inventoryFailure{"snapshot", "could not list the complete host inventory"}
+	errInventoryNamespace = inventoryFailure{"namespace", "box namespace is busy or unverified"}
+	errInventoryVolume    = inventoryFailure{"volume", "could not prove volume ownership and identity in the complete host inventory"}
+	errInventoryContainer = inventoryFailure{"container", "could not prove container ownership and mount isolation in the complete host inventory"}
+	containerID           = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	volumeIdentity        = regexp.MustCompile(`^([0-9]+:[0-9]+)(:[0-9]+:[0-9]+:[0-9]+)?$`)
 )
 
 type agyContainer struct {
@@ -274,12 +321,12 @@ type agyGeneration struct {
 func retainedNamespaces(out []byte, root, cutover string) ([]box.RetainedNamespace, error) {
 	body, ok := bytes.CutSuffix(out, []byte("complete "+cutover+"\n"))
 	if !ok {
-		return nil, errAgyInventory
+		return nil, errInventoryTransport
 	}
 	first, body, ok := bytes.Cut(body, []byte("\n"))
 	volumeRoot, found := strings.CutPrefix(string(first), "root ")
 	if !ok || !found || !filepath.IsAbs(volumeRoot) || volumeRoot != filepath.Clean(volumeRoot) || overlaps(volumeRoot, filepath.Join(root, "agy")) {
-		return nil, errAgyInventory
+		return nil, errInventorySnapshot
 	}
 	boxes := map[contract.BoxID]*agyGeneration{}
 	volumes := map[string]contract.BoxID{}
@@ -292,45 +339,48 @@ func retainedNamespaces(out []byte, root, cutover string) ([]box.RetainedNamespa
 		case bytes.HasPrefix(line, []byte("pod ")):
 			parts := strings.Fields(string(line))
 			if len(parts) != 3 || pods[parts[1]] != "" {
-				return nil, errAgyInventory
+				return nil, errInventorySnapshot
 			}
 			pods[parts[1]] = contract.BoxID(parts[2])
 		case bytes.HasPrefix(line, []byte("volume ")):
 			parts := strings.Fields(string(line))
 			if len(parts) != 5 {
-				return nil, errAgyInventory
+				return nil, errInventoryVolume
 			}
 			id, name := contract.BoxID(parts[1]), parts[2]
 			epoch, err := strconv.ParseUint(parts[3], 10, 64)
+			if err != nil || epoch == 0 {
+				return nil, errInventoryNamespace
+			}
 			identity := volumeIdentity.FindStringSubmatch(parts[4])
-			if err != nil || epoch == 0 || len(identity) == 0 || physical[identity[1]] || volumes[name] != "" {
-				return nil, errAgyInventory
+			if len(identity) == 0 || physical[identity[1]] || volumes[name] != "" {
+				return nil, errInventoryVolume
 			}
 			physical[identity[1]] = true
 			volumes[name] = id
 			g := boxes[id]
 			if g == nil {
 				if name != "dyna-box-"+string(id) {
-					return nil, errAgyInventory
+					return nil, errInventoryVolume
 				}
 				g = &agyGeneration{RetainedNamespace: box.RetainedNamespace{Box: id, Epoch: epoch}}
 				boxes[id] = g
 			}
 			if g.Epoch != epoch {
-				return nil, errAgyInventory
+				return nil, errInventoryNamespace
 			}
 			g.legacy = g.legacy || identity[2] != ""
 			g.metadata.Write(line)
 		case bytes.HasPrefix(line, []byte("id ")):
 			id := strings.TrimSuffix(string(line[3:]), "\n")
 			if _, seen := ids[id]; seen || !containerID.MatchString(id) {
-				return nil, errAgyInventory
+				return nil, errInventorySnapshot
 			}
 			ids[id] = true
 		default:
 			var c agyContainer
 			if json.Unmarshal(line, &c) != nil || !ids[c.ID] || c.Name == "" || names[c.Name] || c.Mounts == nil {
-				return nil, errAgyInventory
+				return nil, errInventoryContainer
 			}
 			ids[c.ID] = false
 			names[c.Name] = true
@@ -340,32 +390,32 @@ func retainedNamespaces(out []byte, root, cutover string) ([]box.RetainedNamespa
 			}
 			if c.Pod != "" {
 				if !containerID.MatchString(c.Pod) || pods[c.Pod] != id {
-					return nil, errAgyInventory
+					return nil, errInventoryContainer
 				}
 			}
 			g := boxes[id]
 			if id != "" && g == nil {
-				return nil, errAgyInventory
+				return nil, errInventoryContainer
 			}
 			if g != nil {
 				switch {
 				case c.Box != "":
 					if c.Stack != "" || c.Name != string(id) || c.Infra {
-						return nil, errAgyInventory
+						return nil, errInventoryContainer
 					}
 					g.main = true
 				case c.Infra:
 					if c.Pod == "" || c.Name != box.PodName(id)+"-infra" {
-						return nil, errAgyInventory
+						return nil, errInventoryContainer
 					}
 					g.infra = true
 				default:
 					if c.Pod == "" || !strings.HasPrefix(c.Name, box.SidecarName(id, "")) {
-						return nil, errAgyInventory
+						return nil, errInventoryContainer
 					}
 				}
 				if (g.pod != "" || g.main && c.Box == "") && g.pod != c.Pod {
-					return nil, errAgyInventory
+					return nil, errInventoryContainer
 				}
 				g.pod = c.Pod
 				stopped := c.Status == "exited" || c.Status == "stopped" || c.Status == "created" || c.Status == "configured"
@@ -374,18 +424,18 @@ func retainedNamespaces(out []byte, root, cutover string) ([]box.RetainedNamespa
 				g.metadata.Write(line)
 			}
 			if !checkAgyMounts(c, g, volumes, root, volumeRoot) {
-				return nil, errAgyInventory
+				return nil, errInventoryContainer
 			}
 		}
 	}
 	for _, missing := range ids {
 		if missing {
-			return nil, errAgyInventory
+			return nil, errInventoryContainer
 		}
 	}
 	for pod, id := range pods {
 		if g := boxes[id]; g == nil || g.pod != pod || !g.infra {
-			return nil, errAgyInventory
+			return nil, errInventoryContainer
 		}
 	}
 	var retained []box.RetainedNamespace
@@ -394,10 +444,10 @@ func retainedNamespaces(out []byte, root, cutover string) ([]box.RetainedNamespa
 			continue
 		}
 		if g.active {
-			return nil, errors.New("a legacy agy namespace has an active or restartable consumer")
+			return nil, inventoryFailure{"active", "a legacy agy namespace has an active or restartable consumer"}
 		}
 		if g.pod != "" && !g.main {
-			return nil, errAgyInventory
+			return nil, errInventoryContainer
 		}
 		g.Digest = fmt.Sprintf("%x", sha256.Sum256(g.metadata.Bytes()))
 		retained = append(retained, g.RetainedNamespace)
