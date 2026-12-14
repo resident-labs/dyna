@@ -77,6 +77,8 @@ func RenderDelivery(body contract.EventBody) (string, error) {
 		return text, nil
 	case contract.SessionRestarted:
 		switch {
+		case b.PreviousBox != "":
+			return withContinue(fmt.Sprintf("You have a fresh box. The engine kept your session and left box %s on %s. Only pushed work follows; local files, jobs and the virtual desktop did not move. Check your checkout and transcript before repeating anything that might already have run.", b.PreviousBox, b.PreviousHost), b.OpenGoal), nil
 		case b.ImageUpdated:
 			return withContinue("Your box restarted on a new image. Files under /box and this conversation are kept; anything installed outside /box is gone.", b.OpenGoal), nil
 		case b.Refreshed:
@@ -504,26 +506,40 @@ func renderCheckin(b contract.CheckinDue) string {
 // renderFailures states what broke. A failed turn keeps its input, so the session needs a new start, not the same words.
 func renderFailures(b contract.SessionFailed) string {
 	lines := []string{"Sessions failed:"}
+	boxes := false
 	for _, failure := range b.Failures {
 		name := failure.Name
 		if failure.Parent != "" {
-			name += " (under " + failure.Parent + ", which cannot take this)"
+			name += " (under " + failure.Parent + ")"
 		}
-		what := "its turn failed; its input is kept, and its next input starts a new turn"
-		switch failure.Box {
-		case contract.BoxFailed:
-			what = "its box failed; session restart discards unpushed work"
-		case contract.BoxLost:
-			what = "its box is lost and its turn is not running; the engine is trying to recover it"
+		line := "- " + name
+		if failure.Box != "" {
+			boxes = true
+			line += " [" + string(failure.Session) + "]: box"
+			if failure.BoxID != "" {
+				line += " " + string(failure.BoxID)
+			}
+			if failure.Host != "" {
+				line += " on " + string(failure.Host)
+			}
+			if failure.Box == contract.BoxLost {
+				line += " is lost; the engine is trying to recover it"
+			} else {
+				line += " failed"
+			}
+		} else {
+			line += ": its turn failed; its input is kept, and its next input starts a new turn"
 		}
-		line := "- " + name + ": " + what
 		if failure.Cause != "" {
 			line += " (" + string(failure.Cause) + ")"
 		}
-		if failure.Reason != "" {
+		if failure.Box == "" && failure.Reason != "" {
 			line += fmt.Sprintf(". %q", clip(failure.Reason, 200))
 		}
 		lines = append(lines, line)
+	}
+	if boxes {
+		lines = append(lines, "Room root: check session list and host list. Protect unpushed work; ask the owner for help if safe recovery needs access you lack. If the old box can be stopped safely, session replace_box starts a fresh checkout on another host. Local changes, jobs and the desktop do not move.")
 	}
 	return strings.Join(lines, "\n")
 }

@@ -55,7 +55,7 @@ func TestCompactionBeforeAStopInARealBox(t *testing.T) {
 	id := record.Box
 
 	provider := &compactProvider{tokens: 150000}
-	server := api.New(boxService{Service: s}, func(api.Caller) http.Handler { return http.HandlerFunc(provider.serve) })
+	server := api.New(newBoxService(s), func(api.Caller) http.Handler { return http.HandlerFunc(provider.serve) })
 	runtimeDir := filepath.Join(data, "rt")
 	sockets := api.NewSockets(server, runtimeDir, uint32(os.Getuid()), nil)
 	t.Cleanup(func() { _ = sockets.Close() })

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/rpc"
 	"strings"
 	"sync"
@@ -136,9 +137,7 @@ func (s *proxyStore) Save(ctx context.Context, auth *proxyauth.Auth) (string, er
 		if err := json.Unmarshal(raw, &metadata); err != nil {
 			return "", errors.New("proxy credential invalid")
 		}
-		for key, value := range auth.Metadata {
-			metadata[key] = value
-		}
+		maps.Copy(metadata, auth.Metadata)
 		if _, ok := metadata["type"]; !ok || metadata["type"] == "" {
 			metadata["type"] = auth.Provider
 		}

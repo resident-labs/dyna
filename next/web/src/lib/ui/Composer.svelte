@@ -93,7 +93,7 @@
   }
   // The picker and a drop on the center column add files here, so the note names what did not fit.
   export const addFiles = (list: Iterable<File>) => { if (files) note = files.add(list, forwarded); };
-  let tray: HTMLUListElement;
+  let tray: HTMLUListElement | undefined = $state();
   // A picked image opens whole in the shared modal, before it goes.
   let preview = $state<{ url: string; name: string } | undefined>();
   let failedIds = new Set<number>();
@@ -186,7 +186,7 @@
   {#if files?.items.length}
     {#if files.items.length >= 2}
       {@const parts = filesSummary(files.items).split(" · ")}
-      <p class="file-summary">{#each parts as part, i}{#if i} · {/if}{#if part.endsWith("not saved")}<button type="button" onclick={() => tray.querySelector(".failed")?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" })}>{part}</button>{:else}{part}{/if}{/each}</p>
+      <p class="file-summary">{#each parts as part, i}{#if i} · {/if}{#if part.endsWith("not saved")}<button type="button" onclick={() => tray?.querySelector(".failed")?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" })}>{part}</button>{:else}{part}{/if}{/each}</p>
     {/if}
     <ul class="tray" aria-label="Files" bind:this={tray}>{#each files.items as item (item.id)}
       <li class="chip" class:failed={item.state === "failed"} data-file-id={item.id}>

@@ -9,6 +9,7 @@ import (
 	"github.com/resident-labs/dyna/harness/testutil"
 
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/engine/store"
 )
 
 const (
@@ -128,7 +129,8 @@ func openTurn(t *testing.T, s *Service, ctx context.Context, room contract.RoomI
 	if err != nil {
 		t.Fatal(err)
 	}
-	turn, _, _, err := s.store.Dispatch(ctx, sid, id, event, false)
+	d, err := s.store.DispatchConversation(ctx, sid, id, event, false, false, store.ConversationPlan{})
+	turn := d.Turn
 	if err != nil {
 		t.Fatal(err)
 	}

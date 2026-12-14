@@ -1,0 +1,458 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"github.com/MichaelKinsy/PiG/ai"
+	"github.com/MichaelKinsy/PiG/coding/extension"
+
+	"github.com/resident-labs/dyna/box"
+	"github.com/resident-labs/dyna/box/compute"
+	"github.com/resident-labs/dyna/box/dynaext"
+	"github.com/resident-labs/dyna/box/provider"
+	"github.com/resident-labs/dyna/box/sandboxmcp"
+	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/harness/agy"
+	"github.com/resident-labs/dyna/harness/pig"
+)
+
+// RunConversation serves one engine-bound generation. The supervisor supplies
+// its private home, empty cwd and engine link. No box setup, local workspace
+// tools or restoration from the engine's visible transcript happens here.
+func RunConversation(ctx context.Context, link *http.Client) error {
+	worker := conversationWorker{
+		agyBinary: box.AgyBinary, accountDir: "/run/dyna/account", agyProxy: provider.AgyProxy(ctx),
+		resume: provider.Resuming(ctx),
+	}
+	return worker.run(ctx, link)
+}
+
+// These startup settings come from the provider supervisor, not the engine
+// stream, a room, or the worker's filesystem.
+type conversationWorker struct {
+	agyBinary, accountDir, agyProxy string
+	resume                          bool
+}
+
+// A runningConversation is the resource the supervisor can park. The same
+// gate covers the channel and local MCP handlers through their last call.
+type runningConversation struct {
+	client     *Client
+	hello      contract.RuntimeHello
+	runner     *Runner
+	server     *conversationServer
+	transcript *Transcript
+	activity   *activity
+	native     interface {
+		boxHarness
+		SessionFile() string
+		CanPark() bool
+	}
+}
+
+func (w conversationWorker) run(ctx context.Context, link *http.Client) error {
+	if link == nil || link.Transport == nil {
+		return errors.New("conversation needs a bound engine link")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	client := newClient(link)
+	hello, err := client.runtimeHello(ctx)
+	if err == context.Canceled { // Retired before a harness was launched.
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err := ai.ConfigureHTTPDispatcher(int(contract.ModelWireIdleTimeout.Milliseconds())); err != nil {
+		return err
+	}
+	if hello.Harness == contract.HarnessAgy && w.agyProxy == "" {
+		return errors.New("agy runtime requires its provider's outbound proxy")
+	}
+	go client.Run(ctx)
+	if hello.Agent {
+		if hello.Harness == contract.HarnessAgy {
+			return serveAgentTurns(ctx, client, hello, home, w.openACPAgent(client, hello, home, cwd))
+		}
+		return runAgentConversation(ctx, client, hello, home, cwd)
+	}
+	c, err := w.open(ctx, client, hello, home, cwd)
+	if err != nil {
+		return err
+	}
+	return c.serve(ctx)
+}
+
+func (w conversationWorker) open(ctx context.Context, client *Client, hello contract.RuntimeHello, home, cwd string) (_ *runningConversation, err error) {
+	sessions := filepath.Join(home, "sessions")
+	transcript := NewTranscript(client, sessions)
+	resume, err := transcript.openConversation(hello, w.resume)
+	if err != nil {
+		if w.resume {
+			return nil, provider.ErrStateLost
+		}
+		return nil, err
+	}
+	runner := &Runner{}
+	remote := compute.NewRemote(client.http)
+	runner.Context = remote.Context
+	runner.Attach = func(ctx context.Context, input contract.TurnInput) (contract.TurnInput, error) {
+		return remote.Attach(ctx, runner.Turn(), input)
+	}
+	interrupts := dynaext.NewInterrupts()
+	runner.Steered = func(sender contract.Interrupt) {
+		interrupts.Send(sender)
+		// Do not block stop or steer handling on a disconnected box.
+		limited, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		if err := remote.StepAside(limited, runner.Turn(), sender); err != nil {
+			log.Printf("step aside: %v", err)
+		}
+	}
+	dyna, err := remote.Dyna(hello.Discord, runner.Turn)
+	if err != nil {
+		return nil, err
+	}
+	mux := http.NewServeMux()
+	var sandbox *sandboxmcp.Server
+	if hello.Harness == contract.HarnessAgy {
+		sandbox = sandboxmcp.New(remote, runner.Turn, nil)
+		mux.Handle(agySandboxPath, sandbox)
+		mux.Handle(agyDynaPath, dyna.Agy())
+	} else {
+		mux.Handle("/dyna/", dyna)
+	}
+	server, err := serveConversation(ctx, client.http, runner.ModelPin, mux)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err != nil {
+			server.Close()
+		}
+	}()
+	notice := func(text string) {
+		go func() {
+			if err := client.Notice(ctx, text); err != nil {
+				log.Printf("conversation notice: %v", err)
+			}
+		}()
+	}
+	activity := &activity{}
+	c := &runningConversation{client: client, hello: hello, runner: runner, server: server, transcript: transcript, activity: activity}
+	reporter := conversationReporter{Client: client}
+	switch hello.Harness {
+	case contract.HarnessPig:
+		agentDir := filepath.Join(home, "pi")
+		if err := os.MkdirAll(agentDir, 0700); err != nil {
+			return nil, err
+		}
+		writeModels := func(models []contract.TextOnlyModel) error {
+			data, err := json.Marshal(server.Models(models...))
+			if err != nil {
+				return err
+			}
+			return os.WriteFile(filepath.Join(agentDir, "models.json"), data, 0600)
+		}
+		if err := writeModels(hello.TextOnlyModels); err != nil {
+			return nil, err
+		}
+		runner.Models = writeModels
+		d := pig.DynaServer(dyna.Description(), !hello.Root)
+		d.URL, d.Headers = server.URL+"/dyna/", server.Headers
+		servers := server.roomMCP(hello.MCP)
+		servers["dyna"] = d
+		if _, taken := servers["github"]; hello.GitHub && !taken {
+			github := pig.GitHubServer()
+			github.URL, github.Headers = server.URL+"/github/", server.Headers
+			servers["github"] = github
+		}
+		if err := pig.WriteMCPConfig(filepath.Join(agentDir, "mcp.json"), servers); err != nil {
+			return nil, err
+		}
+		marker := filepath.Join(home, "handoff-gen")
+		// The file we just opened will be the first turn's conversation.
+		// Bind supplies the text, not a second native session.
+		record := handoffRecord{Gen: hello.Generation, Bound: true, Status: handoffPending}
+		if resume != "" {
+			record, err = adoptHandoff(contract.BoxHelloResponse{}, marker)
+			if err != nil || record.Gen != hello.Generation || !record.settled() {
+				return nil, provider.ErrStateLost
+			}
+		}
+		readImage := func(ctx context.Context, path string) ([]byte, error) {
+			files, err := remote.ReadFiles(ctx, runner.Turn(), []string{path})
+			if err != nil {
+				return nil, err
+			}
+			data, ok := files[path]
+			if !ok {
+				return nil, syscall.ENOENT
+			}
+			return data, nil
+		}
+		session, err := pig.Open(ctx, pig.Config{
+			Dir: cwd, AgentDir: agentDir, SessionDir: sessions, Model: hello.Model, CompactTokens: hello.CompactTokens,
+			Instructions: hello.Instructions, ModelInstructions: hello.ModelInstructions, Notice: notice,
+			New: resume == "", Resume: resume, Bare: true, MCPDir: agentDir, SkipBuiltinTools: true,
+			Extensions: []extension.InlineExtension{dynaext.Extension(dynaext.Config{
+				Tools: remote, Dyna: dyna, Turn: runner.Turn, ReadImage: readImage, Interrupts: interrupts,
+			})},
+		})
+		if err != nil {
+			return nil, err
+		}
+		if w.resume && session.SessionFile() != resume {
+			if err := session.Close(); err != nil {
+				return nil, err
+			}
+			return nil, provider.ErrStateLost
+		}
+		session.Activity, session.Finished = activity.set, activity.finish
+		c.native = &handoffStart{boxHarness: session, file: session.SessionFile, sessions: sessions, path: marker, rec: record}
+	case contract.HarnessAgy:
+		servers := []agy.MCPServer{
+			{Name: "dyna", URL: server.URL + agyDynaPath, Headers: server.Headers},
+			{Name: "sandbox", URL: server.URL + agySandboxPath, Headers: server.Headers},
+		}
+		servers = append(servers, server.acpMCP(hello, contract.GitHubAgyPath)...)
+		cfg := w.agyConfig(hello, home, cwd, sessions, resume, servers)
+		cfg.Notice, cfg.ReadFiles, cfg.SearchWeb = notice, remote.ReadFiles, hello.SearchWeb
+		startup, cancel := context.WithTimeout(ctx, box.SessionStartupBudget)
+		session, err := startAgySession(startup, cfg, activity)
+		cancel()
+		if err == agy.ErrStateLost {
+			return nil, provider.ErrStateLost
+		}
+		if err != nil {
+			return nil, err
+		}
+		sandbox.BindAgy(session.Harness)
+		reporter.stateLost = session.StateLost
+		c.native = session
+	}
+	runner.Harness = c.native
+	runner.Sink = endedSink{turnReporter: reporter, transcript: transcript, files: c.files}
+	return c, nil
+}
+
+func (c *runningConversation) files() []string { return []string{c.native.SessionFile()} }
+
+func (c *runningConversation) serve(ctx context.Context) (err error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer c.server.Close()
+	defer func() {
+		cancel()
+		if err == context.Canceled {
+			err = nil
+		}
+		// The supervisor accepts exact state loss only after a clean join.
+		if closeErr := c.native.Close(); closeErr != nil {
+			err = errors.Join(err, closeErr)
+		} else if refusal, ok := err.(apiError); ok && refusal.code == contract.ErrConflict && c.hello.Harness == contract.HarnessPig {
+			// After a restart the engine may refuse the old workspace's
+			// channel or a late receipt. PiG runs in-process and Close joined
+			// its sends. Lose this generation, not the provider. A joined
+			// error, failed shutdown or external ACP process has no such proof.
+			err = provider.ErrStateLost
+		}
+	}()
+	provider.SetIdleCheck(ctx, conversationIdle(c.hello.Harness), c.park)
+	activityTicks := time.NewTicker(time.Second)
+	defer activityTicks.Stop()
+	go c.activity.run(ctx, activityTicks.C, c.client.TurnActivity)
+	ticks := time.NewTicker(transcriptInterval)
+	defer ticks.Stop()
+	go c.transcript.Run(ctx, ticks.C, c.files)
+	channel := make(chan error, 1)
+	go func() {
+		channel <- c.client.Channel(ctx, "", func(message contract.BoxMessage) error {
+			c.server.gate.RLock()
+			defer c.server.gate.RUnlock()
+			if c.server.parked {
+				return context.Canceled
+			}
+			if err := checkConversationMessage(c.hello, message); err != nil {
+				return err
+			}
+			return c.runner.Handle(ctx, message)
+		}, func(bool) {})
+	}()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case err := <-channel:
+		return err
+	case err := <-c.runner.Errors():
+		return err
+	case err := <-c.server.Errors:
+		return err
+	case <-c.native.Done():
+		return errors.New("conversation harness closed")
+	}
+}
+
+func (c *runningConversation) park() bool {
+	if !c.server.gate.TryLock() {
+		return false
+	}
+	defer c.server.gate.Unlock()
+	c.runner.mu.Lock()
+	busy := c.runner.active != "" || c.runner.compacting != nil || c.runner.answering != 0
+	c.runner.mu.Unlock()
+	if busy || !c.native.CanPark() {
+		return false
+	}
+	c.client.mu.Lock()
+	pending := c.client.size != 0
+	c.client.mu.Unlock()
+	c.server.parked = !pending && c.transcript.checkpoint(c.hello, c.native.SessionFile())
+	return c.server.parked
+}
+
+func (h *handoffStart) SessionFile() string { return h.file() }
+
+func (h *handoffStart) CanPark() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.rec.settled()
+}
+
+func (r handoffRecord) settled() bool {
+	return r.Bound && (r.Status == handoffAccepted || r.Status == handoffCleared)
+}
+
+func (c *Client) runtimeHello(ctx context.Context) (contract.RuntimeHello, error) {
+	var hello contract.RuntimeHello
+	var delay backoff
+	for {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://dyna"+contract.RuntimeHelloPath, nil)
+		if err != nil {
+			return hello, err
+		}
+		// A dropped response is as retryable as a failed dial. Decode once,
+		// only after a complete read; malformed grants are terminal.
+		var body []byte
+		resp, err := c.http.Do(req)
+		if err == nil {
+			if resp.StatusCode != http.StatusOK {
+				defer resp.Body.Close()
+				return hello, refusal("runtime hello", resp)
+			}
+			body, err = io.ReadAll(io.LimitReader(resp.Body, outgoingLimit))
+			resp.Body.Close()
+		}
+		if err != nil {
+			if !delay.wait(ctx) {
+				return hello, ctx.Err()
+			}
+			continue
+		}
+		if err := json.Unmarshal(body, &hello); err != nil {
+			return hello, err
+		}
+		if hello.Session == "" || hello.Generation == "" || hello.Model.ID == "" {
+			return hello, errors.New("missing runtime conversation binding")
+		}
+		switch hello.Harness {
+		case contract.HarnessPig:
+			if hello.Model.Provider == contract.ModelProviderAnthropic || hello.Model.Provider == contract.ModelProviderOpenAI {
+				return hello, nil
+			}
+		case contract.HarnessAgy:
+			if hello.Model.Provider == contract.ModelProviderGoogle {
+				return hello, nil
+			}
+		}
+		return hello, fmt.Errorf("unsupported runtime harness %q for %q", hello.Harness, hello.Model.Provider)
+	}
+}
+
+func checkConversationMessage(hello contract.RuntimeHello, message contract.BoxMessage) error {
+	switch m := message.Body.(type) {
+	case contract.TurnStart:
+		if m.Turn == "" || m.Conversation == nil || m.Conversation.Generation != hello.Generation || m.Model.Provider != hello.Model.Provider || m.Model.ID != hello.Model.ID {
+			return errors.New("turn does not belong to this conversation")
+		}
+	case contract.HandoffAsk:
+		if m.Generation != hello.Generation || m.Request == "" {
+			return errors.New("handoff does not belong to this conversation")
+		}
+	case contract.TurnSteer, contract.TurnStop:
+	default:
+		return errors.New("unsupported conversation message")
+	}
+	return nil
+}
+
+type conversationReporter struct {
+	*Client
+	stateLost func() bool
+}
+
+func (c conversationReporter) TurnOutput(ctx context.Context, result contract.TurnEnded) error {
+	// Delivery receipts and the transcript have gone first. On native loss,
+	// the engine must settle the turn and retire its generation in one commit.
+	// An ordinary failed output would leave the interrupted session reusable.
+	if c.stateLost != nil && c.stateLost() {
+		return provider.ErrStateLost
+	}
+	// The engine reads the pin from body.turn. Only this report waits for
+	// compute to come back so the engine can snapshot its jobs.
+	var delay backoff
+	for {
+		err := c.Client.TurnOutput(ctx, result)
+		var problem apiError
+		if !errors.As(err, &problem) || problem.code != contract.ErrUnavailable {
+			return err
+		}
+		if !delay.wait(ctx) {
+			return ctx.Err()
+		}
+	}
+}
+
+// acpMCP uses exactly the room grant and private headers used for PiG. A
+// room server named github takes precedence over the engine's GitHub route.
+func (s *conversationServer) acpMCP(hello contract.RuntimeHello, githubPath string) []agy.MCPServer {
+	room := s.roomMCP(hello.MCP)
+	servers := make([]agy.MCPServer, 0, len(room)+1)
+	for _, name := range hello.MCP {
+		grant := room[name]
+		servers = append(servers, agy.MCPServer{Name: name, URL: grant.URL, Headers: grant.Headers})
+	}
+	if _, taken := room["github"]; hello.GitHub && !taken {
+		servers = append(servers, agy.MCPServer{Name: "github", URL: s.URL + githubPath, Headers: s.Headers})
+	}
+	return servers
+}
+
+func (w conversationWorker) agyConfig(hello contract.RuntimeHello, home, cwd, sessions, resume string, servers []agy.MCPServer) agy.Config {
+	cfg := agy.Config{
+		Binary: w.agyBinary, Proxy: w.agyProxy, GeminiDir: filepath.Join(home, "agy"), AccountDir: w.accountDir, Dir: cwd, SessionDir: sessions,
+		Model: hello.Model, Instructions: hello.Instructions, ModelInstructions: hello.ModelInstructions, MCPServers: servers, New: resume == "",
+	}
+	if resume != "" {
+		cfg.Resume, cfg.HandoffGen = resume, hello.Generation
+	}
+	return cfg
+}

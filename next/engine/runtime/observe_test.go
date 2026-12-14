@@ -18,7 +18,6 @@ import (
 	"github.com/resident-labs/dyna/box/podman"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine"
-	"github.com/resident-labs/dyna/engine/api"
 	"github.com/resident-labs/dyna/engine/store"
 )
 
@@ -167,12 +166,12 @@ INSERT INTO sessions(id,room,name,parent,profile,state,goal,created_at) VALUES('
 	}
 }
 
-type offlineRestoreStore struct{ boxStore }
+type offlineRestoreStore struct{ beforeCutoverStore }
 
 func (offlineRestoreStore) Hosts(context.Context) ([]box.Host, error) {
 	return engineHosts("h"), nil
 }
-func (offlineRestoreStore) SetEngineHost(context.Context, contract.HostName, bool) error { return nil }
+func (offlineRestoreStore) SetEngineHost(context.Context, int64, bool) error { return nil }
 func (offlineRestoreStore) Boxes(context.Context) ([]box.Box, error) {
 	return []box.Box{{ID: "b", Session: "s", Host: "h", State: contract.BoxStopped}}, nil
 }
@@ -208,6 +207,9 @@ func (r *offlineRunner) Run(_ context.Context, _ []byte, args ...string) ([]byte
 		}
 	}
 	command := args[len(args)-1]
+	if strings.HasSuffix(command, "'read'") {
+		return []byte("0\nDYNA-END 00000000000000000002 000\n"), nil
+	}
 	if strings.Contains(command, "'podman' '--cgroup-manager=systemd' 'start'") {
 		if !r.forward {
 			return nil, errors.New("start before forward")
@@ -233,8 +235,7 @@ func TestRestoreToleratesOfflineHost(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	sockets := api.NewSockets(api.New(&serviceWithHosts{Service: engine.New(st, nil, nil, time.Now)}, nil), runtimeDir, uint32(os.Getuid()), nil)
-	t.Cleanup(func() { _ = sockets.Close() })
+	sockets := testSockets(t, runtimeDir, st, engine.New(st, nil, nil, time.Now))
 	b := &Boxes{Store: offlineRestoreStore{}, Sockets: sockets, Runtime: runtimeDir, Layout: box.Layout{HostData: filepath.Join(runtimeDir, "host")}, Version: "v1", hosts: map[contract.HostName]*podman.Host{"h": host}}
 	b.binOnce.Do(func() { b.binSum = strings.Repeat("a", 64) })
 	ctx, cancel := context.WithCancel(context.Background())

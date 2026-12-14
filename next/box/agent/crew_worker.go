@@ -177,7 +177,7 @@ func (c *Crew) worker(ctx context.Context, key string, profileName contract.Prof
 	c.mu.Lock()
 	turn, delivery := c.turn, c.delivery
 	c.mu.Unlock()
-	r := runForResult(ctx, schema, prompt, func(text string) (contract.TurnEnded, error) {
+	r := runForResult(ctx, schema, prompt, pigResultTool, func(text string) (contract.TurnEnded, error) {
 		ended, err := worker.Start(ctx, turn, []contract.TurnInput{{Delivery: delivery, Text: text}}, func() {})
 		c.settle(context.WithoutCancel(ctx), worker)
 		return ended, err

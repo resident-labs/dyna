@@ -112,10 +112,10 @@ dyna host list                                              # NAME is listed, wi
 ```
 
 - `--ssh` takes no port. Without `--room` the host serves every room.
-- `--owner-only-admin` confirms that only the owner administers the machine; a host that runs
-  boxes or CI needs it. `--agents off --ci off` adds an exec-only host instead: it takes host-exec
-  runs only and needs just SSH, bash and `pgrep`.
-- A failed add names the check that failed. Without FUSE the host serves CI runners only.
+- `--owner-only-admin` confirms that only the owner administers the machine. Compute hosts need it.
+- For host commands only, use `--agents off --ci off` instead on `host add`. Dyna runs the base
+  host checks and marks it `exec only`. `host set` changes switches, not the host's role.
+- A failed add names the check that failed. Without FUSE a compute host serves CI runners only.
 - Undo: `dyna host remove NAME`, then `dyna host list` no longer shows it. It refuses, naming what
   holds the host, while a box, CI runner, service, subscription run or host-exec run is on it or a
   room's rule names it. Drain first: `dyna host set NAME --agents off --ci off` (running jobs
@@ -123,10 +123,10 @@ dyna host list                                              # NAME is listed, wi
   ended (a host-exec run lets go by its timeout plus 40 s, counted from its start, or from when
   it was lost).
   `--discard-boxes` is only for a machine gone for good, and gets past none of the others.
-- Removal leaves the machine's host data folder, user units and Podman images. Files CI runners
+- Removal leaves a compute host's data folder, user units and Podman images. Files CI runners
   wrote belong to mapped IDs: `podman unshare rm -rf PATH` removes them where `rm` fails.
 
-### Prerequisites, for hosts and pool nodes
+### Prerequisites for compute hosts and pool nodes
 
 - SSH to a user with bash and procps `pgrep`. The engine runs plain `ssh user@address` as its own
   user, so the public key its ssh config picks for that address goes in the user's

@@ -62,13 +62,7 @@ type WorkflowsConfig struct {
 	Branch  string // the owner's branch, which names worktree branches
 	Trees   string // where worktrees go, a folder per run: /box/work/.runs
 	Upload  func(context.Context, string) (contract.Attachment, error)
-	// Builds is the box's build lock, which exec() takes, and Shims the folder of its shims, which leads agents' PATH. Nil
-	// leaves both out.
-	Builds *buildLock
-	Shims  string
-	// Socket serves the run's CLI socket, for the dyna command in its agents' shells, until ctx ends, and returns its path. Nil
-	// serves none.
-	Socket func(ctx context.Context, run contract.WorkflowRunID) (string, error)
+	Builds  *buildLock // the box's build lock, which exec() takes when set
 	// Slots is how many inbox items a pipeline handles at once: the box's agent slots.
 	Slots int
 }
@@ -92,7 +86,6 @@ type workflowRun struct {
 	w      *Workflows
 	ctx    context.Context // ends with the run
 	cancel context.CancelFunc
-	shell  string // what runs ahead of its agents' commands
 	nudge  chan struct{}
 	seq    uint64        // its number among the box's runs
 	prev   *workflowRun  // a run of the same ID this one replaced, which it waits out
@@ -261,26 +254,6 @@ func (r *workflowRun) serve() {
 			return
 		}
 		r.prev = nil
-	}
-	var env []string
-	if r.w.config.Socket != nil {
-		// Without its own socket an agent's dyna command would reach the session's, with all its authority: the run fails instead.
-		path, err := r.w.config.Socket(r.ctx, id)
-		if err != nil {
-			if err := r.w.config.Engine.Workflow2Ended(context.WithoutCancel(r.ctx), contract.Workflow2EndedRequest{Run: id, Version: r.current().Version, State: contract.Workflow2Failed, Reason: "the run's CLI socket did not start: " + err.Error()}); err != nil {
-				log.Printf("workflow %s ended: %v", id, err)
-			}
-			return
-		}
-		env = append(env, "DYNA_SOCKET="+shellQuote(path))
-	}
-	if r.w.config.Builds != nil {
-		env = append(env, `PATH=`+shellQuote(r.w.config.Shims)+`:"$PATH"`)
-	}
-	if len(env) > 0 {
-		r.mu.Lock()
-		r.shell = "export " + strings.Join(env, " ")
-		r.mu.Unlock()
 	}
 	var nodes sync.WaitGroup
 	defer nodes.Wait()
@@ -554,7 +527,7 @@ func (r *workflowRun) agentCall(vm context.Context, exe *execution2, call script
 	key := exe.key(contract.Workflow2Agent, call.Payload, call.Opts, profile.Name, call.Item)
 	return r.node(vm, key, label, opts.Name, true, func(ctx context.Context, own *runningNode) scriptReply {
 		run := exe.workflow
-		start := contract.Workflow2NodeStartRequest{Run: run.Run, Key: key, Kind: contract.Workflow2Agent, Label: label, Phase: call.Phase, Lane: call.Lane, Item: contract.WorkflowItemID(call.Item), Name: opts.Name, Profile: profile.Name, Detail: truncateBytes(prompt, detailBytes), Queued: !r.w.config.Agents.SlotFree(profile)}
+		start := contract.Workflow2NodeStartRequest{Run: run.Run, Key: key, Kind: contract.Workflow2Agent, Label: label, Phase: call.Phase, Lane: call.Lane, Item: contract.WorkflowItemID(call.Item), Name: opts.Name, Profile: profile.Name, Grant: &contract.Workflow2AgentGrant{Cwd: opts.Cwd, Worktree: worktree, ReadOnly: opts.ReadOnly}, Detail: truncateBytes(prompt, detailBytes), Queued: !r.w.config.Agents.SlotFree(profile)}
 		started, err := r.w.config.Engine.Workflow2NodeStart(ctx, start)
 		if err != nil {
 			return scriptReply{Error: err.Error(), Label: label}
@@ -596,7 +569,7 @@ func (r *workflowRun) runAgent(ctx context.Context, own *runningNode, run contra
 	fail := func(reason string) scriptReply { return scriptReply{Error: reason, Label: label} }
 	dir := r.w.config.Workdir
 	if opts.Cwd != "" {
-		dir = opts.Cwd
+		dir = filepath.Clean(opts.Cwd)
 		if !filepath.IsAbs(dir) {
 			dir = filepath.Join(r.w.config.Workdir, dir)
 		}
@@ -645,7 +618,7 @@ func (r *workflowRun) runAgent(ctx context.Context, own *runningNode, run contra
 	var notes []string
 	if started.Restarted {
 		if opts.Name != "" {
-			notes = append(notes, "Your box restarted while you worked on this; your conversation is as it was. Carry on from where it ends.")
+			notes = append(notes, "Your box restarted while you worked on this. Check what survived before continuing; do not repeat completed work.")
 		} else {
 			notes = append(notes, "An earlier attempt at this task was cut off when the box restarted; files it changed may still be there.")
 		}
@@ -737,7 +710,7 @@ func workflowAgentInstructions(run contract.BoxWorkflow2, opts agentCallOpts, di
 	default:
 		fmt.Fprintf(&b, "You work in %s, which your parent and other agents may be changing at the same time: touch only the files your task is about.\n\n", dir)
 	}
-	b.WriteString("The post tool reaches your parent as an input that wakes it; use it only for something it needs before you finish. The dyna command in your shell can post and read, nothing else.\n\n")
+	b.WriteString("Use post for what your parent needs before you finish. It wakes your parent, who can steer you while you work. If blocked, ask with waitForSteer: true instead of ending your turn. The dyna command in your shell can post and read, nothing else.\n\n")
 	if len(opts.Schema) > 0 {
 		b.WriteString("The workflow script reads only your StructuredOutput call.\n\n")
 	} else {
@@ -943,24 +916,9 @@ func ReconcileOnReconnect(ctx context.Context, connected bool, channels *atomic.
 	return done
 }
 
-// Shell is what runs ahead of each command of the run's agents: its CLI socket and the build lock's shims.
-func (w *Workflows) Shell(id contract.WorkflowRunID) string {
-	if run := w.run(id); run != nil {
-		run.mu.Lock()
-		defer run.mu.Unlock()
-		return run.shell
-	}
-	return ""
-}
-
 func orEmpty(opts json.RawMessage) json.RawMessage {
 	if len(opts) == 0 || string(opts) == "null" {
 		return json.RawMessage("{}")
 	}
 	return opts
-}
-
-// shellQuote quotes text for sh.
-func shellQuote(text string) string {
-	return "'" + strings.ReplaceAll(text, "'", `'\''`) + "'"
 }

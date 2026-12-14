@@ -36,7 +36,10 @@ func TestVoiceHandoffIdleBusyAndFinal(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer proxy.Listener.Close()
-	s.searchProxy = proxy
+	if _, problem := s.Voice(ctx, room); problem == nil || problem.Code != contract.ErrInvalid || problem.Message != "model proxy unavailable" {
+		t.Fatalf("voice without a dialer: %v", problem)
+	}
+	s.SetVoiceDialer(proxy.DialRealtime)
 	connections := make(chan *websocket.Conn, 1)
 	proxyServer := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, nil)

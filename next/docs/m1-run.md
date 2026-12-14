@@ -78,8 +78,19 @@ next/scripts/deploy-trial.sh
 Before restarting the engine, deploy runs an independent user unit to stage the
 new executable on the ready, non-exec-only hosts in a read-only snapshot. The
 snapshot is taken before compression or transfers. The helper does not open the
-engine store, migrate it or take its lock. Newly added or newly ready hosts after
-that snapshot use the new engine's ordinary installation path instead.
+engine store, migrate it or take its lock. On first install or before schema v148
+there is no registration ledger, so the helper stages nothing. The new engine's
+ordinary installation path handles these hosts and any added or made ready later.
+
+Before each attempt, including the first, the helper checks the same store,
+open registration, name and SSH route. A host that is no longer ready for compute
+or whose route is known to have been exec-only is skipped, not retried. Reusing
+the same name and route does not transfer an old attempt to a new registration.
+
+**Do not change host roles, remove or reuse hosts, or retarget SSH routes while
+staging is in flight.** The read-only check cannot revoke a transfer already
+underway. Wait for all affected `dyna-stage-*` units to finish, including older
+helpers still running after a deploy. The deploy wait cap is not that boundary.
 
 A host that already has the exact uncompressed SHA receives no payload. A cold
 host must decode a small canary: working zstd is preferred, with gzip as the

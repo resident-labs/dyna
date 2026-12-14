@@ -34,6 +34,8 @@ func (s *Store) InsertDelivery(ctx context.Context, tx *sql.Tx, seq int64, body 
 		case contract.DiscordMessage:
 			immediate = true
 		case contract.PostCreated:
+			// A workflow worker may need an answer before it finishes. Its post is a self-delivery, even at root.
+			worker := body.Via != nil && body.Via.Run != "" && body.Via.Node != ""
 			// Non-null common parents identify siblings. Roots are siblings
 			// only across rooms, never merely because both parent fields are null.
 			if err := tx.QueryRowContext(ctx, `WITH RECURSIVE ancestors(id) AS (
@@ -45,8 +47,9 @@ func (s *Store) InsertDelivery(ctx context.Context, tx *sql.Tx, seq int64, body 
  WHERE e.seq=?2 AND e.from_kind='session' AND sender.state='open' AND sender.closed_at IS NULL
  AND recipient.state='open' AND recipient.closed_at IS NULL AND sr.state!='deleting' AND rr.state!='deleting'
  AND ((sender.room=recipient.room AND (sender.id IN (SELECT id FROM ancestors)
+ OR (?3 AND sender.id=recipient.id)
  OR (sender.parent IS NOT NULL AND sender.parent=recipient.parent)))
- OR (sender.room!=recipient.room AND sender.parent IS NULL AND recipient.parent IS NULL)))`, d.To.Session, seq).Scan(&immediate); err != nil {
+ OR (sender.room!=recipient.room AND sender.parent IS NULL AND recipient.parent IS NULL)))`, d.To.Session, seq, worker).Scan(&immediate); err != nil {
 				return err
 			}
 		case contract.ShellJobEnded:
@@ -100,6 +103,17 @@ func (s *Store) PostByClientID(ctx context.Context, room contract.RoomID, from c
 // PostOnce appends a post. When the same author already posted the same client ID in the room, it appends
 // nothing and returns that first post.
 func (s *Store) PostOnce(ctx context.Context, event contract.Event, deliveries []contract.Delivery, visualUpdate, visualReply contract.EventID) (contract.EventID, int64, error) {
+	return s.postOnce(ctx, event, deliveries, visualUpdate, visualReply, "")
+}
+
+// PostWorkflowInput commits an agent post only while the attempt still owns
+// its node. A forced stop and the wake it would otherwise send are serialized.
+func (s *Store) PostWorkflowInput(ctx context.Context, event contract.Event, delivery contract.Delivery, attempt contract.AgentID) error {
+	_, _, err := s.postOnce(ctx, event, []contract.Delivery{delivery}, "", "", attempt)
+	return err
+}
+
+func (s *Store) postOnce(ctx context.Context, event contract.Event, deliveries []contract.Delivery, visualUpdate, visualReply contract.EventID, attempt contract.AgentID) (contract.EventID, int64, error) {
 	var seq int64
 	id := event.ID
 	err := s.Write(ctx, func(tx *sql.Tx) error {
@@ -110,6 +124,13 @@ func (s *Store) PostOnce(ctx context.Context, event contract.Event, deliveries [
 				return nil
 			}
 			if !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+		}
+		if attempt != "" {
+			var one int
+			if err := tx.QueryRowContext(ctx, `SELECT 1 FROM agents a JOIN wf_nodes n ON n.run=a.run AND n.key=a.node AND n.agent=a.id
+                WHERE a.id=? AND a.session=? AND a.state='running' AND n.state='running'`, attempt, event.From.Session).Scan(&one); err != nil {
 				return err
 			}
 		}

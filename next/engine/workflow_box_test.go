@@ -255,7 +255,7 @@ func newRealCrew(t *testing.T, files map[string]string) *realCrew {
 	proxy := &http.Server{Handler: upstream}
 	go proxy.Serve(proxyListener)
 	t.Cleanup(func() { _ = proxy.Close() })
-	server := api.New(boxService{Service: s}, func(c api.Caller) http.Handler {
+	server := api.New(newBoxService(s), func(c api.Caller) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			session, err := s.store.Session(r.Context(), c.Principal.Session)
 			if err != nil {
@@ -267,7 +267,7 @@ func newRealCrew(t *testing.T, files map[string]string) *realCrew {
 				http.Error(w, err.Error(), http.StatusServiceUnavailable)
 				return
 			}
-			model.Handler(proxySocket, "client-key", string(session.ID), allowed, []string{"account"}, "", nil).ServeHTTP(w, r)
+			model.Handler(proxySocket, "client-key", string(session.ID), allowed, model.Static([]string{"account"}, "", nil)).ServeHTTP(w, r)
 		})
 	})
 	server.SetFilesRoute(func(c api.Caller) http.Handler { return s.Files(c.Principal, c.Room) })

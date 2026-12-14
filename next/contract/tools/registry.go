@@ -7,6 +7,7 @@ package tools
 
 import (
 	"reflect"
+	"slices"
 
 	"github.com/resident-labs/dyna/contract"
 )
@@ -15,10 +16,11 @@ import (
 type Access uint8
 
 const (
-	OwnerAccess      Access = iota + 1 // the owner only
-	UserAccess                         // the owner or a session
-	BoxAccess                          // a box socket only
-	OwnerLocalAccess                   // the owner, not through the web
+	OwnerAccess         Access = iota + 1 // the owner only
+	UserAccess                            // the owner or a session
+	BoxAccess                             // a box socket only
+	LegacyHarnessAccess                   // a box assigned an in-box harness at hello
+	OwnerLocalAccess                      // the owner, not through the web
 )
 
 // BoxHandler names an action the box agent serves itself, without the engine.
@@ -141,22 +143,27 @@ func BoxActions() []BoxAction {
 	return append(visualActions(), computerActions()...)
 }
 
-// AgentActions returns the actions an agent may see: actions on methods a
-// session may call. Owner-only methods stay hidden until their authorization
-// opens; box-local actions are separate.
+// AgentVisible says an agent sees the method: it has actions, and a session may call it. Owner-only methods stay hidden
+// until their authorization opens, and the box's own and a harness's methods are never an agent's.
+func (row MethodEntry) AgentVisible() bool {
+	return len(row.Actions) > 0 && (row.Access == UserAccess || row.Access == BoxAccess)
+}
+
+// AgentOperation says an action an agent sees submits operations of the kind.
+func AgentOperation(kind contract.OpKind) bool {
+	row := methodRows[contract.MethodOpSubmit]
+	return row.AgentVisible() && slices.ContainsFunc(row.Actions, func(a Action) bool { return a.Op == kind })
+}
+
+// AgentActions returns the actions an agent may see; box-local actions are separate.
 func AgentActions() []Action {
 	var result []Action
 	for _, row := range Methods() {
-		if row.Access == UserAccess || row.Access == BoxAccess {
+		if row.AgentVisible() {
 			result = append(result, row.Actions...)
 		}
 	}
 	return result
-}
-
-// AdvisorInput is what root names when it asks the advisor.
-type AdvisorInput struct {
-	Prompt string `json:"prompt" desc:"What the advisor needs: the task, what you found so far and what you want judged. It reads your files and session file itself, so point to evidence rather than pasting it."`
 }
 
 // ServiceSendInput is what a session names when sending to a feed service; toolCallId is injected by the box.

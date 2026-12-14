@@ -1,7 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { statusOf, countOf, urgency, sessionCountsLine } from "./status.ts";
+import { waitingLabel, statusOf, countOf, urgency, sessionCountsLine } from "./status.ts";
+
+test("provider waits use the engine’s explanation", () => {
+  assert.equal(waitingLabel({ kind: "provider", count: 1, name: "account switch" }), "account switch");
+});
 
 test("background waits do not reuse urgent owner waiting or mask work and failure", () => {
   const facts = { broken: false, waiting: false, working: false, failed: false, background: true };

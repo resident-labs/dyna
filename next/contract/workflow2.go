@@ -10,6 +10,8 @@ import (
 
 const (
 	MethodWorkflow2Run    Method = "workflow.run"
+	MethodWorkflow2Script Method = "workflow.script"
+	MethodWorkflow2Apply  Method = "workflow.apply"
 	MethodWorkflow2Send   Method = "workflow.send"
 	MethodWorkflow2Steer  Method = "workflow.steer"
 	MethodWorkflow2Stop   Method = "workflow.stop"
@@ -165,6 +167,26 @@ type Workflow2RunResponse struct {
 	Version int           `json:"version"`
 }
 
+// Workflow2ScriptRequest reads the exact source on demand for the owner's editor.
+type Workflow2ScriptRequest struct {
+	Run WorkflowRunID `json:"run"`
+}
+type Workflow2ScriptResponse struct {
+	Script  string         `json:"script"`
+	Version int            `json:"version"`
+	State   Workflow2State `json:"state"`
+}
+
+// Workflow2ApplyRequest edits a live run, or reopens an ended one when Restart is true.
+// Version and Restart must still match the run when the edit lands.
+type Workflow2ApplyRequest struct {
+	Run     WorkflowRunID `json:"run"`
+	Script  string        `json:"script"`
+	Version int           `json:"version"`
+	Restart bool          `json:"restart"`
+}
+type Workflow2ApplyResponse = Workflow2RunResponse
+
 // Workflow2SendRequest adds an item to the inbox Name of a room. A session may omit the room for its own. Data is JSON text.
 type Workflow2SendRequest struct {
 	Room RoomID   `json:"room,omitempty"`
@@ -277,20 +299,29 @@ func (Workflow2Stop) isBoxMessageBody()               {}
 func (Workflow2Items) BoxMessageType() BoxMessageType { return "workflow.items" }
 func (Workflow2Items) isBoxMessageBody()              {}
 
+// Workflow2AgentGrant is absent on boxes predating agent dispatch. An empty grant
+// is different: it chooses a writer in the session's own checkout.
+type Workflow2AgentGrant struct {
+	Cwd      string `json:"cwd,omitempty"`
+	Worktree bool   `json:"worktree,omitempty"`
+	ReadOnly bool   `json:"readOnly,omitempty"`
+}
+
 // Workflow2NodeStartRequest looks a node up and records its start. Detail is the prompt or command. Queued records a node the
 // box has no agent slot for yet; the box asks again without it when the node starts.
 type Workflow2NodeStartRequest struct {
-	Run     WorkflowRunID     `json:"run"`
-	Key     string            `json:"key"`
-	Kind    Workflow2NodeKind `json:"kind"`
-	Label   string            `json:"label"`
-	Phase   string            `json:"phase,omitempty"`
-	Lane    string            `json:"lane,omitempty"`
-	Item    WorkflowItemID    `json:"item,omitempty"`
-	Name    string            `json:"name,omitempty"`
-	Profile ProfileName       `json:"profile,omitempty"`
-	Detail  string            `json:"detail"`
-	Queued  bool              `json:"queued,omitempty"`
+	Grant   *Workflow2AgentGrant `json:"grant,omitempty"`
+	Run     WorkflowRunID        `json:"run"`
+	Key     string               `json:"key"`
+	Kind    Workflow2NodeKind    `json:"kind"`
+	Label   string               `json:"label"`
+	Phase   string               `json:"phase,omitempty"`
+	Lane    string               `json:"lane,omitempty"`
+	Item    WorkflowItemID       `json:"item,omitempty"`
+	Name    string               `json:"name,omitempty"`
+	Profile ProfileName          `json:"profile,omitempty"`
+	Detail  string               `json:"detail"`
+	Queued  bool                 `json:"queued,omitempty"`
 }
 
 // Workflow2NodeStartResponse carries a done agent node's saved result. An empty State means run it now (or join the agent the

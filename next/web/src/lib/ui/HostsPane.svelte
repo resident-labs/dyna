@@ -48,10 +48,11 @@
 
   // A change reads the list again before it settles. A beat that answers meanwhile may hold the list from before the
   // change, so it is dropped, and the next beat comes 10 s later.
+  const registered = (list: HostSummary[]) => machines(list, "settings");
   const apply = (list: HostSummary[]) => { hosts = list; now = Date.now(); failed = false; };
   function reload() {
     void call("room.list", {}).then(result => { rooms = result.rooms ?? []; }, () => {});
-    return call("host.list", {}).then(list => apply(machines(list.hosts ?? [])), (reason: unknown) => { if (!gone(reason) && !hosts) failed = true; });
+    return call("host.list", {}).then(list => apply(registered(list.hosts ?? [])), (reason: unknown) => { if (!gone(reason) && !hosts) failed = true; });
   }
   // Add is a step in history of its own, so Back leaves the empty form as the back arrow does.
   function popped() { if (creating && !history.state?.creating) { creating = false; formTicket++; problem = ""; } }
@@ -59,7 +60,7 @@
     void call("room.list", {}).then(result => { rooms = result.rooms ?? []; }, () => {});
     window.addEventListener("popstate", popped);
     // A failed beat keeps the last list, and the next one tries again.
-    const stop = watchHosts(list => { if (!busy) apply(list); }, () => { if (!hosts) failed = true; });
+    const stop = watchHosts(list => { if (!busy) apply(list); }, () => { if (!hosts) failed = true; }, registered);
     return () => { stop(); window.removeEventListener("popstate", popped); };
   });
   // Another host, or none, starts without the last one's problem.
@@ -107,19 +108,9 @@
     busy = false;
     return done;
   }
-  // Each switch saves at once and keeps the focus. A change while one saves is put back. On an exec-only host, turning
-  // one on runs the full host check, so it asks first, and the owner's yes confirms that only they administer the machine.
+  // Each switch saves at once and keeps the focus. A change while one saves is put back.
   async function setSwitch(h: HostSummary, request: { agents: boolean } | { ci: boolean }, box: HTMLInputElement) {
     if (busy) { box.checked = !box.checked; return; }
-    problem = "";
-    if (h.execOnly && box.checked) {
-      const ok = await confirm({ title: `Make ${h.name} a full host?`, message: "Dyna checks Podman, cgroups, FUSE and disk there first, and boxes or CI runners may then run on it.",
-        note: "You confirm that only you administer this machine.", action: "Check and turn on", danger: false, opener: box, failed: words,
-        run: () => call("host.set", { host: h.name, ...request, ownerOnlyAdmin: true }).catch((reason: unknown) => { gone(reason); throw reason; }) });
-      if (ok) await reload();
-      else box.checked = false;
-      return;
-    }
     if (!await change(() => call("host.set", { host: h.name, ...request }))) box.checked = !box.checked;
   }
   async function setScale(h: HostSummary, select: HTMLSelectElement) {
@@ -174,11 +165,11 @@
 {/snippet}
 
 {#snippet host(h: HostSummary)}{@const meters = hostMeters(h)}{@const seen = h.reachable ? undefined : lastSeen(h, now)}{@const groups = roomSessions(h, roomName)}
-  {#if h.execOnly}<p class="small muted">Exec only: nothing is placed here, and only host exec uses it. It passes the base host checks; turning Agents or CI on runs the full host check first.</p>{/if}
+  {#if h.execOnly}<p class="small muted">Only host commands can run here. For Agents or CI, choose a host that has passed full verification.</p>{/if}
   {#if meters.length && (h.reachable || seen)}<div class="tiles" class:dimmed={!h.reachable}>{#each meters as meter (meter.label)}<MeterTile {meter} />{/each}</div>{/if}
   {#if hostReservations(h)}<p class="small muted">{hostReservations(h)}</p>{/if}
   <dl class="facts">{#if h.execOnly || !h.reachable}<dt>State</dt><dd>{#if h.reachable}Online{:else}<StatusPill tone="error" label="Unreachable" />{" · "}{seen ?? "Not seen yet"}{/if}</dd>{/if}
-    {#if h.health === "degraded"}<dt>Scheduling</dt><dd><StatusPill tone="warning" label="Degraded" /> · No new boxes or runners until a good probe</dd>{/if}
+    {#if !h.execOnly && h.health === "degraded"}<dt>Scheduling</dt><dd><StatusPill tone="warning" label="Degraded" /> · No new boxes or runners until a good probe</dd>{/if}
     {#if !h.execOnly}<dt>Workspaces</dt><dd>{h.boxes.toLocaleString("en")} running</dd>{/if}
     {#each h.gpus ?? [] as gpu (gpu.index)}<dt>GPU {gpu.index}</dt><dd>{gpuLine(gpu)}</dd>{/each}
     {#if h.runners}<dt>CI runners</dt><dd>{h.runners.toLocaleString("en")}</dd>{/if}
@@ -188,7 +179,7 @@
   {#each largeShared(h) as folder (folder.room)}<p class="small muted">Shared folder of {roomName(folder.room)}: {sharedSize(folder.bytes)}</p>{/each}
   {#if h.problem}<div class="section"><p class="warn">{problems[h.problem]}</p>
     <div class="actions"><button type="button" class="btn" disabled={busy} onclick={() => void change(() => call("host.set", { host: h.name, clearCreateProblem: true }))}>Clear</button></div></div>{/if}
-  <div class="stack">
+  {#if !h.execOnly}<div class="stack">
     <label class="set"><span class="name">Agents</span><input type="checkbox" role="switch" checked={!!h.agents} aria-label="Agents" onchange={event => void setSwitch(h, { agents: event.currentTarget.checked }, event.currentTarget)} />
       <span class="help">New session boxes may land here. Off: no new boxes land here, but boxes already placed here can still wake.</span></label>
     <label class="set"><span class="name">CI</span><input type="checkbox" role="switch" checked={!!h.ci} aria-label="CI" onchange={event => void setSwitch(h, { ci: event.currentTarget.checked }, event.currentTarget)} />
@@ -198,7 +189,7 @@
         {#each [1, 2, 3, 4] as scale}<option value={scale}>{scale}x</option>{/each}
       </select>
       <span class="help">How many runners this host may hold, as a multiple of its size. Real memory over 80% still stops new runners.</span></label>{/if}</div>
-  {#if !h.execOnly}<RoomsServed label="Rooms it serves" {rooms} chosen={h.rooms ?? []} {busy} set={ids => change(() => call("host.set_limits", { host: h.name, rooms: ids }))} />{/if}
+  <RoomsServed label="Rooms it serves" {rooms} chosen={h.rooms ?? []} {busy} set={ids => change(() => call("host.set_limits", { host: h.name, rooms: ids }))} />{/if}
   {#if groups.length}<div class="section"><strong class="head">Sessions</strong>
     <div class="sessions">{#each groups as group (group.room)}
       <p class="room"><Avatar kind="room" name={group.name} size={16} />{group.name}</p>

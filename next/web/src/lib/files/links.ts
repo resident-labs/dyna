@@ -16,6 +16,17 @@ export const sharedPathToken: TokenizerAndRendererExtension = {
   },
 };
 
+// A Markdown link's address is a URL, so its escapes decode to the name and a query or fragment is no part of it. Only
+// the shared folder opens: undefined for any other box path, a dot segment that could leave the folder, or a malformed
+// escape. decodeURIComponent reports a malformed escape only by throwing, hence the catch.
+export function sharedLinkPath(href: string): string | undefined {
+  const match = /^\/box\/shared(?:\/([^?#]*))?(?:[?#]|$)/.exec(href);
+  if (!match) return undefined;
+  let path: string;
+  try { path = decodeURIComponent(match[1] ?? ""); } catch { return undefined; }
+  return path.split("/").some(part => part === "." || part === "..") ? undefined : path;
+}
+
 export function sharedPaths(text: string, inlineCode = false) {
   // A code span containing one path gives us its boundaries, even with spaces and punctuation.
   if (inlineCode && text.startsWith(root + "/") && !text.includes(root + "/", root.length)) {

@@ -7,11 +7,14 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
+	"time"
 
 	"github.com/MichaelKinsy/PiG/ai"
 	"github.com/MichaelKinsy/PiG/coding/extension"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/harness/pig"
+	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
 // agentPost sends an agent's post, with the files at paths, to the session whose box it runs in.
@@ -63,9 +66,9 @@ func writeWorkflowMCP(dir string, added map[string]pig.MCPServer) (all, read str
 // openAgent opens an in-box agent's PiG session in dir, with the tools of its turn and nothing else: no codemode or package, and
 // no MCP server but a workflow agent's, which tool_search finds. It works in the turn's Dir, or in the box's working tree. Its models.json is its own, in
 // agentDir/agents/<name>. A turn with a schema adds StructuredOutput, and one with Post adds post, which sends through box.Post.
-func openAgent(ctx context.Context, box agentBox, models ModelsConfig, turn contract.AgentTurn, dir string, toolCall func()) (agentSession, error) {
+func openAgent(ctx context.Context, box agentBox, models ModelsConfig, turn contract.AgentTurn, dir string, schema *jsonschema.Schema, toolCall func()) (agentSession, error) {
 	agentDir, workdir, core, notice, post := box.AgentDir, box.Workdir, box.Core, box.Notice, box.Post
-	folder := filepath.Join(agentDir, "agents", agentKey(turn))
+	folder := filepath.Join(agentDir, "agents", turn.Key())
 	if err := os.MkdirAll(folder, 0700); err != nil {
 		return nil, err
 	}
@@ -81,27 +84,31 @@ func openAgent(ctx context.Context, box agentBox, models ModelsConfig, turn cont
 	}
 	c := workerConfig(pig.Config{AgentDir: agentDir, SessionDir: dir, Notice: notice}, turn.Profile, folder, workdir)
 	c.New, c.Instructions, c.Tools, c.Bare, c.ShellPrefix = !turn.Persist, core+"\n\n"+turn.Instructions, slices.Clone(turn.Tools), true, box.Shell
-	if turn.Run != "" {
-		c.MCPDir = box.MCP
-		if slices.Equal(turn.Tools, contract.AgentReadOnlyTools) {
-			c.MCPDir = box.ReadMCP
-		}
-		if c.MCPDir != "" {
-			c.Tools = append(c.Tools, "tool_search")
-		}
+	c.MCPDir = box.MCP
+	if slices.Equal(turn.Tools, contract.AgentReadOnlyTools) {
+		c.MCPDir = box.ReadMCP
 	}
-	if len(turn.Schema) > 0 {
-		schema, err := compileSchema(turn.Schema)
-		if err != nil {
-			return nil, err
-		}
+	return openAgentSession(ctx, c, turn, schema, toolCall, func(ctx context.Context, _ string, text string, paths []string) error {
+		return post(ctx, turn.ID, text, paths)
+	})
+}
+
+type sendAgentPost func(context.Context, string, string, []string) error
+
+func openAgentSession(ctx context.Context, c pig.Config, turn contract.AgentTurn, schema *jsonschema.Schema, toolCall func(), post sendAgentPost) (agentSession, error) {
+	if c.MCPDir != "" {
+		c.Tools = append(c.Tools, "tool_search")
+	}
+	if schema != nil {
 		c.ResultTool = structuredOutput(schema)
 		c.Tools = append(c.Tools, c.ResultTool.Name)
 		c.Instructions += "\n\n" + schemaInstructions(turn.Schema)
 	}
+	var worker *postingAgent
 	if turn.Post {
+		worker = &postingAgent{next: make(chan struct{})}
 		c.Extensions = append(c.Extensions, extension.NamedInlineExtension{Name: "agent-post", Factory: func(api extension.API) error {
-			api.RegisterTool(postTool(func(ctx context.Context, text string, paths []string) error { return post(ctx, turn.ID, text, paths) }))
+			api.RegisterTool(worker.postTool(ctx, post))
 			return nil
 		}})
 		c.Tools = append(c.Tools, "post")
@@ -110,26 +117,54 @@ func openAgent(ctx context.Context, box agentBox, models ModelsConfig, turn cont
 	if err != nil {
 		return nil, err
 	}
+	if c.SkipBuiltinTools {
+		if err := session.SetPromptSections(ctx, []contract.ContextSection{{Key: contract.ContextCwd, Text: turn.Dir}}); err != nil {
+			return nil, errors.Join(err, session.Close())
+		}
+	}
 	session.Activity = func(_ contract.TurnID, kind contract.ActivityKind, _ string) {
 		if kind == contract.ActivityTool {
 			toolCall()
 		}
 	}
+	if worker != nil {
+		worker.agentSession = session
+		return worker, nil
+	}
 	return session, nil
 }
 
+// A blocked worker can keep its turn open for a steer. PiG still delivers the text, once, as ordinary input.
+type postingAgent struct {
+	agentSession
+	mu   sync.Mutex
+	next chan struct{}
+}
+
+func (a *postingAgent) Steer(ctx context.Context, input contract.TurnInput) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err := a.agentSession.Steer(ctx, input); err != nil {
+		return err
+	}
+	close(a.next)
+	a.next = make(chan struct{})
+	return nil
+}
+
 // postTool is an agent's post tool: text and files, to its parent only, so it has no recipient.
-func postTool(send func(ctx context.Context, text string, paths []string) error) extension.ToolDefinition {
+func (a *postingAgent) postTool(turn context.Context, send sendAgentPost) extension.ToolDefinition {
 	return extension.ToolDefinition{
 		Name:          "post",
 		Label:         "post",
-		Description:   "Post to your parent, the session whose box you run in: it reads the text as an input that wakes it. paths attaches individual files from the box, not folders or patterns. Use it for what your parent needs before you finish; your final answer reaches it anyway.",
+		Description:   "Wake your parent with text and optional individual file paths. Your final answer goes to the script. If blocked on a decision, call post alone with waitForSteer: true to wait up to two minutes for the next steer, including a broadcast. Otherwise post returns immediately.",
 		PromptSnippet: "Post to your parent",
-		Parameters:    json.RawMessage(`{"type":"object","properties":{"text":{"type":"string"},"paths":{"type":"array","items":{"type":"string"}}},"required":["text"],"additionalProperties":false}`),
-		Execute: func(ctx context.Context, _ string, args json.RawMessage, _ extension.AgentToolUpdateCallback) (extension.AgentToolResult, error) {
+		Parameters:    json.RawMessage(`{"type":"object","properties":{"text":{"type":"string"},"paths":{"type":"array","items":{"type":"string"}},"waitForSteer":{"type":"boolean"}},"required":["text"],"additionalProperties":false}`),
+		Execute: func(ctx context.Context, call string, args json.RawMessage, _ extension.AgentToolUpdateCallback) (extension.AgentToolResult, error) {
 			var input struct {
-				Text  string   `json:"text"`
-				Paths []string `json:"paths"`
+				Text         string   `json:"text"`
+				Paths        []string `json:"paths"`
+				WaitForSteer bool     `json:"waitForSteer"`
 			}
 			if err := json.Unmarshal(args, &input); err != nil {
 				return extension.AgentToolResult{}, err
@@ -137,10 +172,31 @@ func postTool(send func(ctx context.Context, text string, paths []string) error)
 			if input.Text == "" && len(input.Paths) == 0 {
 				return extension.AgentToolResult{}, errors.New("give text or paths")
 			}
-			if err := send(ctx, input.Text, input.Paths); err != nil {
+			var next <-chan struct{}
+			if input.WaitForSteer {
+				// A fast reply can arrive before the post call returns.
+				a.mu.Lock()
+				next = a.next
+				a.mu.Unlock()
+				input.Text = "Waiting up to two minutes for a steer.\n\n" + input.Text
+			}
+			if err := send(ctx, call, input.Text, input.Paths); err != nil {
 				return extension.AgentToolResult{}, err
 			}
-			return extension.AgentToolResult{Content: []ai.ToolResultMessageContent{ai.TextContent{Text: "Posted."}}}, nil
+			result := "Posted."
+			if next != nil {
+				select {
+				case <-next:
+					result = "Posted. A steer is queued; read it before continuing."
+				case <-time.After(2 * time.Minute):
+					result = "Posted. No steer in two minutes. This is not approval; report the blocker if you cannot proceed."
+				case <-turn.Done():
+					return extension.AgentToolResult{}, turn.Err()
+				case <-ctx.Done():
+					return extension.AgentToolResult{}, ctx.Err()
+				}
+			}
+			return extension.AgentToolResult{Content: []ai.ToolResultMessageContent{ai.TextContent{Text: result}}}, nil
 		},
 	}
 }

@@ -5,6 +5,7 @@
   import { call } from "../client.ts";
   import { transcriptReader } from "../transcript-reader.ts";
   import { decodeEvent } from "../event.ts";
+  import { workflowLink } from "../workflows/workflow.ts";
   import { hue } from "../identity.ts";
   import { visibleAttachments, boxRow, dayLabel, formatTime, fullTime, waits } from "../feed.ts";
   import BoxRestart from "./BoxRestart.svelte";
@@ -25,7 +26,6 @@
   import { titleOf } from "../steps.ts";
   import ThreadViewport from "./ThreadViewport.svelte";
   import ThreadWork from "./ThreadWork.svelte";
-  import AdvisorAnswer from "./AdvisorAnswer.svelte";
   import TimelineMinimap from "./TimelineMinimap.svelte";
   import PostTarget from "./PostTarget.svelte";
   import QuestionCard from "./QuestionCard.svelte";
@@ -34,14 +34,14 @@
   import { attemptFailedNote, compactionNote, deriveTimelineGroups, engineEventsNote, finalTimelineItem, foldInputRuns, ownPost, postDestination, mergeTimelineInputs, mergeTimelineItems, timelineTailPosts, steerInput, timelineInput, timelineInputText, timelineItemRunning, timelineSegments, pendingStartBrief, workingLine, type TimelineFeed } from "../timeline.ts";
 
   let { hasRoom, session, roomName, store, admin = false, operate, unsent, onunsent, onsettled, onpostlocation, navigate, startingBrief, clock = Date.now }: { hasRoom: (room: RoomID) => boolean; startingBrief?: string; session: string; roomName: string; store: RoomStore; admin?: boolean; operate: boolean; unsent: PostRequest[]; onunsent: (request: PostRequest) => void; onsettled: (request: PostRequest) => void; onpostlocation: (room: string, seq: number) => void; navigate: (event: MouseEvent & { currentTarget: HTMLAnchorElement }) => void; clock?: () => number } = $props();
-  const view = untrack(() => store.window({ kind: "dm", session }));
+  const { view, leave } = untrack(() => store.window({ kind: "dm", session }));
   view.onunsent = request => onunsent(request);
   view.onsettled = request => onsettled(request);
   $effect(() => {
     const shown = new Set(untrack(() => [...view.pendingPosts.values()].map(post => post.request)));
     for (const request of unsent) if (!shown.has(request)) view.unsent(request);
   });
-  onDestroy(() => store.leave(view));
+  onDestroy(leave);
   // A sent message shows at the end, so the thread goes there with it.
   export async function send(request: PostRequest) { atBottom = true; await view.post(request); }
   // A closed session can have a transcript with no DM events, so the thread is empty only when neither has anything.
@@ -52,12 +52,13 @@
   // A request decided while the thread is open stays as its one-line record, as in the feed; older ones are in the feed alone.
   const waited = new Set<string>();
   let decided = $derived.by(() => { for (const request of requesting) waited.add(request.id); return [...store.requests.values()].filter(request => request.state !== "pending" && waited.has(request.id)); });
-  let turns: TranscriptTurn[] = $state([]);
+  // Every read replaces the snapshot. Don't build reactive proxies for each tool, input and post in its history.
+  let turns: TranscriptTurn[] = $state.raw([]);
   let clearedAt: string | undefined = $state();
   let pendingBrief = $derived(pendingStartBrief(startingBrief, turns));
   let expandedWork: Record<string, boolean> = $state({});
   let before: string | undefined = $state();
-  let now = $state(clock());
+  let now = $state(untrack(() => clock()));
   // An open turn of a closed session or a failed box never ends, so it does not count as running.
   let closed = $derived(store.ready && !store.sessions.has(session));
   let boxFailed = $derived(closed ? undefined : store.boxFailures.get(session));
@@ -329,11 +330,18 @@
 {/snippet}
 
 <!-- Another speaker mirrors the owner's bubble from the left. Attachments stay in view, so a message with them never folds. -->
-{#snippet inbound(key: string, from: Principal, at: string, body: Snippet, whole: boolean, source?: TranscriptInput["source"])}
-  {@const linked = !source || hasRoom(source.room)}
-  {@const name = source ? sourceLabel(source) : sender(from.kind, from.session)}
+{#snippet inbound(key: string, from: Principal, at: string, body: Snippet, whole: boolean, origin?: Pick<TranscriptInput, "source" | "via">)}
+  {@const source = origin?.source}
+  {@const workflow = origin && workflowLink(store.room, origin)}
+  {@const name = source ? sourceLabel(source) : workflow?.name ?? sender(from.kind, from.session)}
+  {@const href = workflow?.href ?? (from.session && (!source || hasRoom(source.room)) ? `/r/${encodeURIComponent(source?.room ?? store.room)}/s/${encodeURIComponent(from.session)}` : undefined)}
   <div class="agent-input" data-media-key={key}>
-    <div class="agent-sender"><Avatar kind={from.kind} {name} size={20} />{#if from.session && linked}<a href={`/r/${encodeURIComponent(source?.room ?? store.room)}/s/${encodeURIComponent(from.session)}`} onclick={navigate} style:--hue={hue(name)}>{name}</a>{:else}<strong class={from.kind} style:--hue={hue(name)}>{name}</strong>{/if}<time datetime={at}>{formatTime(at)}</time></div>
+    <div class="agent-sender">
+      <Avatar kind={from.kind} {name} size={20} />
+      {#if href}<a {href} class:workflow={!!workflow} onclick={navigate} style:--hue={hue(name)}>{workflow?.label ?? name}</a>
+      {:else}<strong class={from.kind} style:--hue={hue(name)}>{name}</strong>{/if}
+      <time datetime={at}>{formatTime(at)}</time>
+    </div>
     {#if whole}{@render body()}{:else}<CollapsibleBody>{@render body()}</CollapsibleBody>{/if}
   </div>
 {/snippet}
@@ -402,7 +410,7 @@
     {/if}
     {@render textRetry(turn, part)}
   {:else if input.from.kind === "owner"}{@render ownerMessage(key, input.at, false, body)}
-  {:else}{@render inbound(key, input.from, input.at, body, !!input.attachments?.length, input.source)}{/if}
+  {:else}{@render inbound(key, input.from, input.at, body, !!input.attachments?.length, input)}{/if}
 {/snippet}
 
 {#snippet dayMark(at: string, before?: string)}
@@ -432,17 +440,15 @@
         {/each}
         {#each segments as segment, position (segment.id)}
           {#each segment.steers as steer (steer.id)}{@render inputRow(turn, steer.id, steer.id, steerInput(steer))}{/each}
-          <!-- Dyna: In a finished turn, each work group collapses in place to its own row so narration stays divided by the work it refers to. -->
-          {#if turn.ended && !position && turn.olderItems}
+          <!-- Even a live turn may have no visible tools to expand. -->
+          {#if !position && turn.olderItems}
             <button class="work-header" onclick={() => void readContinuation(turn, "older")}>Earlier work<span><Icon name="chevron" size={14} /></span></button>
           {/if}
           {#each deriveTimelineGroups(segment.items) as group (group.id)}
             {#if group.kind === "work"}
               <ThreadWork fold={!!turn.ended} items={group.items} finished={store.finished.get(session)} ended={!running(turn)} started={turn.started} {now} activity={store.activityKinds.get(session)} {chunks} {session} onmedia={key => openMedia(key, 0)}
-                onopen={() => { if (turn.olderItems) void readContinuation(turn, "older"); }}
+                onopen={() => { if (turn.ended && turn.olderItems) void readContinuation(turn, "older"); }}
                 onload={async (item, part) => { if (!await fetchPart(turn.id, item.id, part)) throw new Error("Part did not load"); }} />
-            {:else if group.kind === "advice"}
-              <AdvisorAnswer item={group.item} {chunks} {session} onload={async (item, part) => { if (!await fetchPart(turn.id, item.id, part)) throw new Error("Part did not load"); }} />
             {:else if group.kind === "posts"}
               {#each group.item.posts ?? [] as post (post.id)}
                 {@render postItem(turn, post)}
@@ -478,8 +484,8 @@
       {#snippet body()}{@render message(post.id, post.body.text, post.body.attachments, post.id, post.at, post.body.data, undefined, post.body.dataAttachment, post.from)}{/snippet}
       {#snippet note()}<p class="owner-note queued">{queuedNote}</p>{/snippet}
       {#if post.from.kind === "owner"}{@render ownerMessage(post.id, post.at, false, body, queued && !closed ? note : undefined)}
-      {:else if post.from.kind === "session" && post.from.session === session}<div class="agent-message" data-media-key={post.id}>{@render body()}</div>
-      {:else}{@render inbound(post.id, post.from, post.at, body, !!post.body.attachments?.length, post.body.source)}{/if}
+      {:else if post.from.kind === "session" && post.from.session === session && !post.body.via?.run}<div class="agent-message" data-media-key={post.id}>{@render body()}</div>
+      {:else}{@render inbound(post.id, post.from, post.at, body, !!post.body.attachments?.length, post.body)}{/if}
     {/each}
     {#each pendingPosts as post (post.id)}
       {#snippet body()}{@render message(pendingKey(post.id), post.request.text, post.request.attachments, undefined, post.at, post.request.data, undefined, undefined, { kind: "owner" })}{/snippet}
@@ -533,6 +539,7 @@
   .input-line { align-items: flex-start; line-height: 24px; overflow-wrap: anywhere; }
   .agent-sender :is(a, strong) { min-width: 0; overflow: hidden; color: oklch(var(--id-name) var(--hue)); font-size: 14px; font-weight: 600; text-decoration: none; text-overflow: ellipsis; white-space: nowrap; }
   .agent-sender strong { color: var(--text); }
+  .agent-sender a.workflow { white-space: normal; overflow-wrap: anywhere; }
   .agent-sender a:hover { text-decoration: underline; }
   .agent-sender time { flex: none; color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; }
   /* These rows share the work rows' grid: a 24 px icon slot and a 6 px gap, at their size. */

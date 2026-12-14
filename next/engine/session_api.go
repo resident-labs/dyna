@@ -57,11 +57,6 @@ func (s *Service) startSession(ctx context.Context, caller contract.Principal, r
 		}
 	}
 
-	host, problem := s.agyPlacement(ctx, req.Room, req.Profile, req.Host, req.SameHost)
-	if problem != nil {
-		return contract.SessionStartResponse{}, problem
-	}
-	req.Host = host
 	if req.Host != "" {
 		if req.SameHost {
 			return contract.SessionStartResponse{}, invalid("host and sameHost cannot be used together")
@@ -119,11 +114,6 @@ func (s *Service) startSession(ctx context.Context, caller contract.Principal, r
 		if err != nil {
 			return contract.SessionStartResponse{}, invalid(err.Error())
 		}
-		if req.SameHost && s.AgyProfile(req.Profile) && parent != "" {
-			if problem := s.sameHostAgy(ctx, req.Profile, parent); problem != nil {
-				return contract.SessionStartResponse{}, problem
-			}
-		}
 	}
 	var repo contract.RepoName
 	if roomName == "" {
@@ -157,7 +147,7 @@ func (s *Service) startSession(ctx context.Context, caller contract.Principal, r
 			return contract.SessionStartResponse{}, problem
 		}
 	}
-	session := store.Session{ID: contract.SessionID(sid), Room: req.Room, Name: req.Name, Repo: repo, Profile: req.Profile, Box: contract.BoxID(bid), NewRoomName: roomName, Compose: composeName, GPU: req.GPU, Agy: s.AgyProfile(req.Profile), Workflow: run}
+	session := store.Session{ID: contract.SessionID(sid), Room: req.Room, Name: req.Name, Repo: repo, Profile: req.Profile, Box: contract.BoxID(bid), NewRoomName: roomName, Compose: composeName, GPU: req.GPU, Workflow: run}
 	event, err := s.event(req.Room, caller, contract.SessionStarted{Session: session.ID, Name: req.Name, Parent: parent, Profile: req.Profile, Goal: req.Goal, DoneWhen: req.DoneWhen, Brief: req.Brief, Workflow: run != nil})
 	if err != nil {
 		return contract.SessionStartResponse{}, failure(err)
@@ -195,12 +185,15 @@ func (s *Service) startSession(ctx context.Context, caller contract.Principal, r
 			return contract.SessionStartResponse{}, composeProblem(err)
 		}
 	}
-	initial, err := s.event(req.Room, contract.Principal{Kind: contract.PrincipalEngine}, contract.BoxChanged{Box: session.Box, Session: session.ID, To: contract.BoxPending})
+	initial, err := s.engineEvent(req.Room, contract.BoxChanged{Box: session.Box, Session: session.ID, To: contract.BoxPending})
 	if err != nil {
 		return contract.SessionStartResponse{}, failure(err)
 	}
 	var response contract.SessionStartResponse
-	problem = s.withProfile(req.Profile, func(_ func(contract.ProfileName) contract.Harness) *contract.Error {
+	problem := s.withProfile(req.Profile, func(_ profileView, p conversationProfile) *contract.Error {
+		if problem := s.agyPlacement(ctx, p.Harness); problem != nil {
+			return problem
+		}
 		var err error
 		response, err = s.store.StartSession(ctx, session, parent, sizeName, req.Goal, event, initial, "", req.SameHost, req.Host, req.ClientID, s.maxDepth)
 		if err != nil {
@@ -445,6 +438,91 @@ func (s *Service) validateSessionHost(ctx context.Context, room contract.RoomID,
 	return nil
 }
 
+// Serialize across box IDs: a delayed destructive restart must not take the
+// fresh box installed while the caller was resolving a session name.
+func (s *Service) claimRestart(session contract.SessionID, entered time.Time) (*restartClaim, *contract.Error) {
+	value, _ := s.restarts.LoadOrStore(session, new(restartClaim))
+	claim := value.(*restartClaim)
+	if !claim.TryLock() {
+		return nil, &contract.Error{Code: contract.ErrConflict, Message: "box restart is already in progress"}
+	}
+	if claim.completed.After(entered) {
+		claim.Unlock()
+		return nil, &contract.Error{Code: contract.ErrConflict, Message: "session is closing or its box changed"}
+	}
+	return claim, nil
+}
+
+func (s *Service) SessionReplaceBox(ctx context.Context, caller contract.Principal, req contract.SessionReplaceBoxRequest) (contract.SessionReplaceBoxResponse, *contract.Error) {
+	entered := time.Now()
+	var result contract.SessionReplaceBoxResponse
+	if req.Session == "" || req.Box == "" || req.Host == "" {
+		return result, invalid("give session, current box ID from session list and a different host from host list")
+	}
+	session, problem := s.resolveSession(ctx, caller, req.Session)
+	if problem != nil {
+		return result, problem
+	}
+	if problem := s.roomAdmin(ctx, caller, session.Room); problem != nil {
+		return result, problem
+	}
+	if caller.Kind == contract.PrincipalSession && caller.Session == session.ID {
+		return result, forbidden()
+	}
+	conflict := &contract.Error{Code: contract.ErrConflict, Message: "session is closing or its box changed; check session list"}
+	if session.Closing || session.Box != req.Box {
+		return result, conflict
+	}
+	claim, problem := s.claimRestart(session.ID, entered)
+	if problem != nil {
+		return result, problem
+	}
+	defer claim.Unlock()
+	old, err := s.store.Box(ctx, req.Box)
+	if errors.Is(err, store.ErrNotFound) {
+		return result, conflict
+	}
+	if err != nil {
+		return result, failure(err)
+	}
+	if old.State != contract.BoxFailed && old.State != contract.BoxStopped && old.State != contract.BoxLost {
+		return result, &contract.Error{Code: contract.ErrConflict, Message: "only a stopped, failed or lost box can be replaced"}
+	}
+	if old.Host == "" || old.Host == req.Host {
+		return result, invalid("choose a different host for a box with a known location")
+	}
+	if problem := s.validateSessionHost(ctx, session.Room, req.Host); problem != nil {
+		return result, problem
+	}
+	if problem := s.agyPlacement(ctx, s.profiles.Harness(session.Profile)); problem != nil {
+		return result, problem
+	}
+	bid, err := id("box_", s.now())
+	if err != nil {
+		return result, failure(err)
+	}
+	fresh := contract.BoxID(bid)
+	event, err := s.event(session.Room, caller, contract.BoxChanged{Box: fresh, Session: old.Session, Host: req.Host, To: contract.BoxPending})
+	if err != nil {
+		return result, failure(err)
+	}
+	notice, err := s.engineEvent(session.Room, contract.SessionRestarted{Session: old.Session, PreviousBox: old.ID, PreviousHost: old.Host})
+	if err != nil {
+		return result, failure(err)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	ok, problem := s.replaceBox(ctx, old, fresh, req.Host, event, notice)
+	if problem != nil {
+		return result, problem
+	}
+	if !ok {
+		return result, conflict
+	}
+	claim.completed = time.Now()
+	return contract.SessionReplaceBoxResponse{Box: fresh}, nil
+}
+
 // SessionRestart discards a failed box's old resources, or re-places a pending box
 // with positive never-created proof. Both paths fence lifecycle work before reset.
 func (s *Service) SessionRestart(ctx context.Context, caller contract.Principal, req contract.SessionRestartRequest) (contract.SessionRestartResponse, *contract.Error) {
@@ -453,16 +531,12 @@ func (s *Service) SessionRestart(ctx context.Context, caller contract.Principal,
 	if problem != nil {
 		return contract.SessionRestartResponse{}, problem
 	}
-	value, _ := s.restarts.LoadOrStore(session.Box, new(restartClaim))
-	claim := value.(*restartClaim)
-	if !claim.TryLock() {
-		return contract.SessionRestartResponse{}, &contract.Error{Code: contract.ErrConflict, Message: "box restart is already in progress"}
+	claim, problem := s.claimRestart(session.ID, entered)
+	if problem != nil {
+		return contract.SessionRestartResponse{}, problem
 	}
 	defer claim.Unlock()
 	conflict := &contract.Error{Code: contract.ErrConflict, Message: "session is closing or its box changed"}
-	if claim.completed.After(entered) {
-		return contract.SessionRestartResponse{}, conflict
-	}
 	old, err := s.store.Box(ctx, session.Box)
 	if err != nil {
 		return contract.SessionRestartResponse{}, failure(err)
@@ -470,11 +544,9 @@ func (s *Service) SessionRestart(ctx context.Context, caller contract.Principal,
 	if old.State != contract.BoxFailed && old.State != contract.BoxPending {
 		return contract.SessionRestartResponse{}, conflict
 	}
-	host, problem := s.agyPlacement(ctx, session.Room, session.Profile, req.Host, false)
-	if problem != nil {
+	if problem := s.agyPlacement(ctx, s.profiles.Harness(session.Profile)); problem != nil {
 		return contract.SessionRestartResponse{}, problem
 	}
-	req.Host = host
 	if req.Host != "" {
 		if problem := s.validateSessionHost(ctx, session.Room, req.Host); problem != nil {
 			return contract.SessionRestartResponse{}, problem
@@ -552,7 +624,7 @@ func (s *Service) SessionRestart(ctx context.Context, caller contract.Principal,
 	if err != nil {
 		return contract.SessionRestartResponse{}, failure(err)
 	}
-	notice, err := s.event(session.Room, contract.Principal{Kind: contract.PrincipalEngine}, contract.SessionRestarted{Session: session.ID})
+	notice, err := s.engineEvent(session.Room, contract.SessionRestarted{Session: session.ID})
 	if err != nil {
 		return contract.SessionRestartResponse{}, failure(err)
 	}
@@ -760,6 +832,7 @@ func (s *Service) SessionClear(ctx context.Context, caller contract.Principal, r
 		}
 		return response, failure(err)
 	}
+	s.reapWorkers()
 	return response, nil
 }
 
@@ -818,9 +891,6 @@ func (s *Service) SessionSetProfile(ctx context.Context, caller contract.Princip
 	if problem != nil {
 		return response, problem
 	}
-	if _, _, err := s.profiles.Model(req.Profile); err != nil {
-		return response, invalid("unknown profile")
-	}
 	event, err := s.event(target.Room, caller, contract.SessionProfileChanged{Session: target.ID, Profile: req.Profile})
 	if err != nil {
 		return response, failure(err)
@@ -828,15 +898,30 @@ func (s *Service) SessionSetProfile(ctx context.Context, caller contract.Princip
 	switching := false
 	// The harnesses are compared, the target checked and the write committed under one hold of the profile registry, so an edit of
 	// either profile cannot land between the decision and the write.
-	problem = s.withProfile(req.Profile, func(harnessOf func(contract.ProfileName) contract.Harness) *contract.Error {
+	problem = s.withProfile(req.Profile, func(view profileView, next conversationProfile) *contract.Error {
+		current, err := view(target.Profile)
+		if err != nil {
+			return failure(err)
+		}
 		var harness *store.HarnessSwitch
-		if switching = harnessOf(target.Profile) != harnessOf(req.Profile); switching {
-			if problem := s.checkHarnessSwitch(ctx, target, req.Profile, harnessOf(req.Profile)); problem != nil {
+		admission, problem := s.profileAdmission(ctx, target, current.admitTarget, next.admitTarget)
+		if problem != nil {
+			return problem
+		}
+		split := admission.Activation.Account != ""
+		if current.Harness != next.Harness {
+			if problem := s.checkHarnessSwitch(ctx, target, req.Profile, split); problem != nil {
 				return problem
 			}
-			harness = &store.HarnessSwitch{RequireHandoff: true}
+			if !split {
+				switching = true
+				harness = &store.HarnessSwitch{RequireHandoff: true}
+			}
 		}
-		if err := s.store.SetSessionProfile(ctx, target.ID, target.Profile, req.Profile, event, harness); err != nil {
+		if err := s.store.SetSessionProfile(ctx, target.ID, target.Profile, req.Profile, event, harness, admission); err != nil {
+			if errors.Is(err, store.ErrAdmissionStale) {
+				return &contract.Error{Code: contract.ErrConflict, Message: "provider activation changed; retry the profile change"}
+			}
 			if harness != nil && errors.Is(err, store.ErrSessionClosing) {
 				return &contract.Error{Code: contract.ErrConflict, Message: "session is closing"}
 			}
@@ -854,7 +939,7 @@ func (s *Service) SessionSetProfile(ctx context.Context, caller contract.Princip
 		return nil
 	})
 	if problem == nil {
-		s.sessionsMoved(ctx, []store.Session{target}, req.Profile)
+		s.providerGate.dropUnservedPins(ctx, []store.Session{target}, req.Profile)
 		if switching {
 			s.refreshBox(ctx, target)
 		}

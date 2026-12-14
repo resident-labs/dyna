@@ -6,9 +6,8 @@
   import { mergeTimelineItems } from "../timeline.ts";
   import { transcriptReader } from "../transcript-reader.ts";
 
-  // One turn of an in-box agent. A workflow agent's turn is its own; an advisor's belongs to the session.
-  let { session, id, running, workflow = false, oncount, children }: {
-    session: string; id?: string; running: boolean; workflow?: boolean; oncount?: (steps: number) => void;
+  let { session, id, running, children }: {
+    session: string; id?: string; running: boolean;
     children: Snippet<[turn: TranscriptTurn | undefined, chunks: Record<string, string>, load: (item: TranscriptItem, part: TranscriptPart) => Promise<void>]>;
   } = $props();
   let turn = $state<TranscriptTurn>();
@@ -23,9 +22,8 @@
     try {
       const page = await fetchPage({ session, agent: id });
       const latest = page?.turns?.[0];
-      if (latest && turn && workflow) latest.items = mergeTimelineItems(turn.items ?? [], latest.items ?? []);
+      if (latest && turn) latest.items = mergeTimelineItems(turn.items ?? [], latest.items ?? []);
       turn = latest;
-      oncount?.(turn?.items?.filter(item => item.kind === "tool").length ?? 0);
       failed = false;
     } catch { failed = true; }
     finally { reading = false; if (again && !closed) { again = false; void read(); } }
@@ -64,12 +62,12 @@
     if (!id) return;
     untrack(() => void read());
     if (!running) return;
-    return watchTranscripts((changed, key) => { if (!changed || (changed === session && (!workflow || key === id))) void read(); });
+    return watchTranscripts((changed, key) => { if (!changed || (changed === session && key === id)) void read(); });
   });
 </script>
 
-{#if workflow && failed}<button onclick={() => void read()}>Conversation did not load. Try again</button>{/if}
-{#if workflow && !earlier && (turn?.olderItems || turn?.mandatoryItems)}<button disabled={paging} onclick={() => void more()}>{paging ? "Loading…" : pageFailed ? "Earlier work did not load. Try again" : "Show earlier work"}</button>{/if}
+{#if failed}<button onclick={() => void read()}>Conversation did not load. Try again</button>{/if}
+{#if !earlier && (turn?.olderItems || turn?.mandatoryItems)}<button disabled={paging} onclick={() => void more()}>{paging ? "Loading…" : pageFailed ? "Earlier work did not load. Try again" : "Show earlier work"}</button>{/if}
 {@render children(turn, chunks, load)}
 
 <style>

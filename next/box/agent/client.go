@@ -22,6 +22,7 @@ import (
 const outgoingLimit = 64 << 20
 
 type outgoing struct {
+	turn   contract.TurnID
 	method contract.Method
 	body   []byte
 	result chan response
@@ -64,7 +65,11 @@ func NewClient(socket string) *Client {
 	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
 	}}
-	return &Client{shellJobs: func() ([]contract.ShellJobID, []contract.ShellJobID) { return nil, nil }, http: &http.Client{Transport: transport}, space: make(chan struct{}), queue: make(chan outgoing, 128)}
+	return newClient(&http.Client{Transport: transport})
+}
+
+func newClient(client *http.Client) *Client {
+	return &Client{shellJobs: func() ([]contract.ShellJobID, []contract.ShellJobID) { return nil, nil }, http: client, space: make(chan struct{}), queue: make(chan outgoing, 128)}
 }
 
 // backoff spaces attempts to reach the engine: half a second at first, doubling to ten seconds. The call queue, the channel
@@ -94,7 +99,7 @@ func (c *Client) Run(ctx context.Context) {
 		case item := <-c.queue:
 			var delay backoff
 			for {
-				body, err := c.post(ctx, item.method, item.body)
+				body, err := postPinned(ctx, c.http, item.method, item.body, item.turn)
 				var rejected apiError
 				if err == nil || errors.As(err, &rejected) || ctx.Err() != nil {
 					item.result <- response{body, err}
@@ -114,12 +119,19 @@ func (c *Client) Run(ctx context.Context) {
 }
 
 func (c *Client) post(ctx context.Context, method contract.Method, body []byte) ([]byte, error) {
+	return postPinned(ctx, c.http, method, body, "")
+}
+
+func postPinned(ctx context.Context, client *http.Client, method contract.Method, body []byte, turn contract.TurnID) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://dyna/v1/"+string(method), bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.http.Do(req)
+	if turn != "" {
+		req.Header.Set(contract.TurnHeader, string(turn))
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -252,6 +264,10 @@ func (c *Client) file(ctx context.Context, hash string, out io.Writer) error {
 }
 
 func (c *Client) call(ctx context.Context, method contract.Method, body []byte) ([]byte, error) {
+	return c.callPinned(ctx, method, body, "")
+}
+
+func (c *Client) callPinned(ctx context.Context, method contract.Method, body []byte, turn contract.TurnID) ([]byte, error) {
 	if len(body) > outgoingLimit {
 		return nil, fmt.Errorf("box API request exceeds outgoing buffer")
 	}
@@ -270,7 +286,7 @@ func (c *Client) call(ctx context.Context, method contract.Method, body []byte) 
 			return nil, ctx.Err()
 		}
 	}
-	item := outgoing{method: method, body: body, result: make(chan response, 1)}
+	item := outgoing{method: method, body: body, turn: turn, result: make(chan response, 1)}
 	select {
 	case c.queue <- item:
 	case <-ctx.Done():
@@ -289,8 +305,8 @@ func (c *Client) call(ctx context.Context, method contract.Method, body []byte) 
 	}
 }
 
-func (c *Client) Hello(ctx context.Context) (contract.BoxHelloResponse, error) {
-	body, err := json.Marshal(contract.BoxHelloRequest{WaitForChannel: true, CanHandoff: true, LaunchGen: launchGen()})
+func (c *Client) Hello(ctx context.Context, workspace string) (contract.BoxHelloResponse, error) {
+	body, err := json.Marshal(contract.BoxHelloRequest{Workspace: workspace, Conversations: true, ComputeOnly: true, WaitForChannel: true, CanHandoff: true, LaunchGen: launchGen()})
 	if err != nil {
 		return contract.BoxHelloResponse{}, err
 	}
@@ -299,8 +315,13 @@ func (c *Client) Hello(ctx context.Context) (contract.BoxHelloResponse, error) {
 		return contract.BoxHelloResponse{}, err
 	}
 	var result contract.BoxHelloResponse
-	err = json.Unmarshal(data, &result)
-	return result, err
+	if err := json.Unmarshal(data, &result); err != nil {
+		return contract.BoxHelloResponse{}, err
+	}
+	if result.Harness == contract.HarnessAgy || result.Agy != nil {
+		return contract.BoxHelloResponse{}, errors.New("legacy agy is no longer supported in boxes")
+	}
+	return result, nil
 }
 
 func (c *Client) DiffSaved(ctx context.Context, result contract.DiffSavedRequest) error {
@@ -324,9 +345,21 @@ func (c *Client) Notice(ctx context.Context, text string) error {
 	return err
 }
 
-func (c *Client) DeliveryDone(ctx context.Context, id contract.DeliverySeq) error {
-	_, err := request[contract.DeliveryDoneRequest, contract.DeliveryDoneResponse](ctx, c, contract.MethodDeliveryDone, contract.DeliveryDoneRequest{Delivery: id})
-	return err
+// Pin the acknowledgment when the runner observes a delivery, not later when
+// the queue can send it. A replay may find it before Runner.active is set.
+func (c *Client) DeliveryDone(ctx context.Context, turn contract.TurnID, id contract.DeliverySeq) error {
+	if turn == "" {
+		return errTurnSettling
+	}
+	body, err := json.Marshal(contract.DeliveryDoneRequest{Delivery: id})
+	if err != nil {
+		return err
+	}
+	data, err := c.callPinned(ctx, contract.MethodDeliveryDone, body, turn)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(data, &contract.DeliveryDoneResponse{})
 }
 
 func (c *Client) TranscriptAppend(ctx context.Context, req contract.TranscriptAppendRequest) (contract.TranscriptAppendResponse, error) {
@@ -349,6 +382,12 @@ func (c *Client) Compacted(ctx context.Context, answer contract.BoxCompactedRequ
 	return err
 }
 
+// HandoffResult answers a HandoffAsk through the queue, so it waits out an engine restart.
+func (c *Client) HandoffResult(ctx context.Context, answer contract.HandoffResultRequest) error {
+	_, err := request[contract.HandoffResultRequest, contract.HandoffResultResponse](ctx, c, contract.MethodHandoffResult, answer)
+	return err
+}
+
 // request sends one typed call through the queue, so it waits out an engine restart.
 func request[Req, Res any](ctx context.Context, c *Client, method contract.Method, req Req) (Res, error) {
 	var result Res
@@ -361,6 +400,62 @@ func request[Req, Res any](ctx context.Context, c *Client, method contract.Metho
 		return result, err
 	}
 	return result, json.Unmarshal(data, &result)
+}
+
+// ComputeAnswer answers a compute call, trying again until the engine takes or refuses it, so it waits out an engine restart.
+// It goes beside the queue: no other request waits for it, and the files a prompt shows can be larger than the queue holds.
+func (c *Client) ComputeAnswer(ctx context.Context, answer contract.ComputeAnswerRequest) error {
+	body, err := json.Marshal(answer)
+	if err != nil {
+		return err
+	}
+	_, err = c.postUntilAnswered(ctx, contract.MethodComputeAnswer, body)
+	return err
+}
+
+// postUntilAnswered waits out a broken socket without occupying the outbox.
+// An engine refusal is an answer too, even when its code is unavailable.
+// Only for requests whose identity the engine checks before doing work.
+func (c *Client) postUntilAnswered(ctx context.Context, method contract.Method, body []byte) ([]byte, error) {
+	for delay := (backoff{}); ; {
+		data, err := c.post(ctx, method, body)
+		var rejected apiError
+		if err == nil || errors.As(err, &rejected) || !delay.wait(ctx) {
+			return data, err
+		}
+	}
+}
+
+// A dispatch can wait for a model. Leave the outbox free for its own calls.
+// DispatchAgent lets a legacy turn recover its binding but refuses a second
+// dispatch of a provider turn before the prompt can be sent again.
+func (c *Client) AgentDispatch(ctx context.Context, req contract.AgentDispatchRequest) (contract.AgentDispatchResponse, error) {
+	var out contract.AgentDispatchResponse
+	body, err := json.Marshal(req)
+	if err != nil {
+		return out, err
+	}
+	data, err := c.postUntilAnswered(ctx, contract.MethodAgentDispatch, body)
+	if err != nil {
+		return out, err
+	}
+	return out, json.Unmarshal(data, &out)
+}
+
+func (c *Client) AgentControl(ctx context.Context, req contract.AgentControlRequest) error {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return err
+	}
+	// Controls have no receipt. Only a failed dial proves the engine
+	// did not already receive this steer or stop.
+	for delay := (backoff{}); ; {
+		_, err := c.post(ctx, contract.MethodAgentControl, body)
+		var op *net.OpError
+		if !errors.As(err, &op) || op.Op != "dial" || !delay.wait(ctx) {
+			return err
+		}
+	}
 }
 
 func (c *Client) AgentStarted(ctx context.Context, req contract.AgentStartedRequest) error {

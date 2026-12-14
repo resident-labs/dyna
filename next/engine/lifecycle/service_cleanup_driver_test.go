@@ -62,7 +62,7 @@ func TestRemoveServiceCleanupErrorsKeepLifecycleRetryState(t *testing.T) {
 				}); err != nil {
 					t.Fatal(err)
 				}
-				if err := st.AddHost(ctx, box.Host{Name: "h", State: box.HostReady}); err != nil {
+				if err := st.AddHost(ctx, box.Host{Name: "h", State: box.HostReady, EngineHost: new(bool)}); err != nil {
 					t.Fatal(err)
 				}
 

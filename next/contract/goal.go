@@ -187,11 +187,13 @@ type SessionFailure struct {
 	Name    string       `json:"name"`
 	Parent  string       `json:"parent,omitempty"` // its parent's name, when the notice went past that parent
 	Box     BoxState     `json:"box,omitempty"`    // failed or lost; empty for a failed turn
+	BoxID   BoxID        `json:"boxId,omitempty"`
+	Host    HostName     `json:"host,omitempty"`
 	Cause   FailureCause `json:"cause,omitempty"`
 	Reason  string       `json:"reason,omitempty"`
 }
 
-// SessionFailed is a session or a box failing, told to To as soon as the engine sees it. It wakes To and owes no reply.
+// SessionFailed is a failed turn, failed box or lasting loss of contact, reported by the engine. It wakes To and owes no reply.
 type SessionFailed struct {
 	To       SessionID        `json:"to"`
 	Failures []SessionFailure `json:"failures"`

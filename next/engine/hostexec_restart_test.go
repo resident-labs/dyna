@@ -143,7 +143,7 @@ func TestHostRunSurvivesAnEngineRestart(t *testing.T) {
 func TestEngineHostRunSurvivesAnEngineRestart(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, _, root, ctx := setupRoot(t)
-		if err := s.store.SetEngineHost(ctx, "host", true); err != nil {
+		if err := s.store.SetEngineHost(ctx, 1, true); err != nil {
 			t.Fatal(err)
 		}
 		who := contract.Principal{Kind: contract.PrincipalSession, Session: root}

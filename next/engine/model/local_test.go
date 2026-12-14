@@ -7,27 +7,28 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-
-	"github.com/resident-labs/dyna/contract/private"
 )
 
 type localFake struct {
 	key      string
-	accounts []private.AccountBinding
+	accounts []string
 	err      error
 }
 
 func (s localFake) LocalProxyKey(context.Context) (string, error) { return s.key, s.err }
-func (s localFake) Accounts(context.Context) ([]private.AccountBinding, error) {
-	return s.accounts, nil
+
+// policy stands in for the engine's local policy: every account, and a refusal when there is none, as the engine refuses.
+func (s localFake) policy(context.Context, string) (Grant, *RouteError) {
+	if len(s.accounts) == 0 {
+		return Grant{}, &RouteError{Status: http.StatusServiceUnavailable, Code: "no_account", Message: "No account is connected to Dyna."}
+	}
+	return Grant{Eligible: s.accounts}, nil
 }
 
-func twoAccounts() []private.AccountBinding {
-	return []private.AccountBinding{{ProxyID: "credential"}, {ProxyID: "other"}}
-}
+func twoAccounts() []string { return []string{"credential", "other"} }
 
 // localSend sends one request through the local route and reports what reached the proxy.
-func localSend(t *testing.T, st LocalStore, method, path, body string, headers map[string]string) (*httptest.ResponseRecorder, *http.Request) {
+func localSend(t *testing.T, st localFake, method, path, body string, headers map[string]string) (*httptest.ResponseRecorder, *http.Request) {
 	t.Helper()
 	var seen *http.Request
 	up := unixServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -41,7 +42,7 @@ func localSend(t *testing.T, st LocalStore, method, path, body string, headers m
 		req.Header.Set(name, value)
 	}
 	w := httptest.NewRecorder()
-	proxy.Local(st).ServeHTTP(w, req)
+	proxy.Local(st, st.policy).ServeHTTP(w, req)
 	return w, seen
 }
 
@@ -135,7 +136,7 @@ func TestBoxRouteKeepsItsThreePaths(t *testing.T) {
 	called := false
 	up := unixServer(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { called = true }))
 	defer up.Close()
-	route := Handler(up.Listener.Addr().String(), "secret", "session", []string{"allowed"}, []string{"credential"}, "", nil)
+	route := Handler(up.Listener.Addr().String(), "secret", "session", []string{"allowed"}, Static([]string{"credential"}, "", nil))
 	for _, path := range []string{"/model/v1/models", "/model/v1/messages/count_tokens", "/model/v1/responses/compact"} {
 		w := httptest.NewRecorder()
 		route.ServeHTTP(w, httptest.NewRequest("POST", path, strings.NewReader(`{"model":"allowed"}`)))

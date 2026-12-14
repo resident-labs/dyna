@@ -33,3 +33,13 @@ for (const early of [true, false]) test(`shell feed position arrives ${early ? "
     assert.equal(second.unseen("s"), false);
   } finally { first.close(); second.close(); globalThis.fetch = original; }
 });
+
+test("leaving before the room lists arrive never starts a box timer", async t => {
+  t.mock.method(globalThis, "fetch", async () => Response.json({ seq: 1, sessions: [] }));
+  const intervals = t.mock.method(globalThis, "setInterval");
+  const room = new RoomStore("r", () => () => {});
+  const opening = room.open();
+  room.close();
+  await opening;
+  assert.equal(intervals.mock.callCount(), 0);
+});

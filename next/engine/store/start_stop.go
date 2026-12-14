@@ -24,7 +24,10 @@ func (s *Store) RequestStartStop(ctx context.Context, session contract.SessionID
 		if err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE deliveries SET wake=0 WHERE to_kind='session' AND to_id=? AND state='pending'`, session)
+		// A stranded local agy turn is stopped for owner replacement, not
+		// cancelled startup. Let RequestTurnStop preserve pending owner posts.
+		_, err = tx.ExecContext(ctx, `UPDATE deliveries SET wake=0 WHERE to_kind='session' AND to_id=?1 AND state='pending'
+ AND NOT EXISTS(SELECT 1 FROM turns t JOIN boxes b ON b.session=t.session WHERE t.session=?1 AND t.ended_at IS NULL AND b.harness='agy' AND t.harness='agy')`, session)
 		return err
 	})
 	return id, id != "", err

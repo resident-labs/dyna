@@ -36,10 +36,15 @@ type shown struct {
 	note  string
 }
 
+type imageReader func(context.Context, string) ([]byte, error)
+
 // imageContext adds the images of the inputs' frames to each request. PiG's session file keeps only each input's
 // frame, so an image adds nothing to the transcript and stays visible across a restart. Each request takes the images
 // back from their files, newest first, up to the limits; an image left out can still be read as a file.
-func imageContext() extension.ExtensionHandler[extension.ContextEvent, extension.ContextEventResult] {
+func imageContext(read imageReader) extension.ExtensionHandler[extension.ContextEvent, extension.ContextEventResult] {
+	if read == nil {
+		read = func(_ context.Context, path string) ([]byte, error) { return os.ReadFile(path) }
+	}
 	loaded := map[string]shown{}
 	return func(ctx context.Context, e extension.ContextEvent) (extension.ContextEventResult, error) {
 		var model *ai.Model
@@ -75,7 +80,10 @@ func imageContext() extension.ExtensionHandler[extension.ContextEvent, extension
 				}
 				entry, ok := loaded[path]
 				if !ok {
-					entry = loadImage(path, media, model)
+					entry = read.load(ctx, path, media, model)
+					if ctx.Err() != nil {
+						return extension.ContextEventResult{}, ctx.Err()
+					}
 				}
 				size := 0
 				if entry.image != nil {
@@ -126,8 +134,8 @@ type resizeOptions = struct {
 	JPEGQuality int `json:"jpegQuality,omitempty"`
 }
 
-// loadImage is the image of one attachment, shrunk to the model's limit, or the note that takes its place.
-func loadImage(path, media string, model *ai.Model) shown {
+// load returns the image of one attachment, shrunk to the model's limit, or the note that takes its place.
+func (read imageReader) load(ctx context.Context, path, media string, model *ai.Model) shown {
 	// A failed read or resize names the error by its code.
 	cannotShow := func(err error) shown {
 		reason := err.Error()
@@ -136,7 +144,7 @@ func loadImage(path, media string, model *ai.Model) shown {
 		}
 		return shown{note: fmt.Sprintf("[Dyna could not show %s: %s]", path, reason)}
 	}
-	data, err := os.ReadFile(path)
+	data, err := read(ctx, path)
 	if err != nil {
 		return cannotShow(err)
 	}

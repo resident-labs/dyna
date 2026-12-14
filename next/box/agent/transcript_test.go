@@ -101,22 +101,47 @@ func TestTranscriptStartsNewFileAtZero(t *testing.T) {
 	}
 }
 
-type recordingTurnSink struct{}
+type recordingTurnSink struct {
+	engine              *transcriptEngine
+	notice, noticeAtEnd string
+	appendsAtEnd        int
+}
 
-func (recordingTurnSink) DeliveryDone(context.Context, contract.DeliverySeq) error { return nil }
+func (recordingTurnSink) DeliveryDone(context.Context, contract.TurnID, contract.DeliverySeq) error {
+	return nil
+}
 func (recordingTurnSink) Compacted(context.Context, contract.BoxCompactedRequest) error {
 	return nil
 }
 
-func (recordingTurnSink) TurnOutput(context.Context, contract.TurnEnded) error { return nil }
+func (s *recordingTurnSink) Notice(_ context.Context, text string) error {
+	s.notice = text
+	return nil
+}
 
-func TestTranscriptTurnOutputIgnoresSyncError(t *testing.T) {
-	dir := t.TempDir()
-	file := filepath.Join(dir, "a.jsonl")
-	writeSession(t, file, "abc")
-	sink := endedSink{turnSink: recordingTurnSink{}, transcript: NewTranscript(&transcriptEngine{lose: true}, dir), files: func() []string { return []string{file} }}
-	if err := sink.TurnOutput(context.Background(), contract.TurnEnded{}); err != nil {
-		t.Fatalf("TurnOutput = %v, want nil after a failed sync", err)
+func (recordingTurnSink) HandoffResult(context.Context, contract.HandoffResultRequest) error {
+	return nil
+}
+
+func (s *recordingTurnSink) TurnOutput(context.Context, contract.TurnEnded) error {
+	s.appendsAtEnd = len(s.engine.requests)
+	s.noticeAtEnd = s.notice
+	return nil
+}
+
+func TestTranscriptBeforeTurnOutput(t *testing.T) {
+	for _, lost := range []bool{false, true} {
+		dir := t.TempDir()
+		file := filepath.Join(dir, "a.jsonl")
+		writeSession(t, file, "abc")
+		reporter := &recordingTurnSink{engine: &transcriptEngine{lose: lost}}
+		sink := endedSink{turnReporter: reporter, transcript: NewTranscript(reporter.engine, dir), files: func() []string { return []string{file} }}
+		if err := sink.TurnOutput(t.Context(), contract.TurnEnded{}); err != nil {
+			t.Fatalf("TurnOutput = %v, want nil even if sync failed", err)
+		}
+		if reporter.appendsAtEnd != 1 || (reporter.noticeAtEnd != "") != lost {
+			t.Fatalf("lost response = %t: at turn end got %d appends and notice %q", lost, reporter.appendsAtEnd, reporter.noticeAtEnd)
+		}
 	}
 }
 

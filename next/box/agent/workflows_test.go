@@ -18,6 +18,7 @@ import (
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/harness/pig/pigtest"
+	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
 // fakeRunEngine keeps a run's nodes and inbox as the engine's store does, for one run.
@@ -221,6 +222,7 @@ func (d *deadEngine) Workflow2Ended(ctx context.Context, req contract.Workflow2E
 
 // workflowBox is one box running runs: its agents on real PiG sessions against the model, and its workflows.
 type workflowBox struct {
+	sockets   string
 	workflows *Workflows
 	ctx       context.Context
 	cancel    context.CancelFunc
@@ -238,10 +240,22 @@ func newWorkflowBox(t *testing.T, model *pigtest.Model, engine workflowEngine, w
 		t.Fatal("no models", err)
 	}
 	sessions := filepath.Join(agentDir, "sessions")
+	sockets, err := os.MkdirTemp("", "dyna-sockets-") // a Unix socket path has a short limit
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockets) })
+	box := &workflowBox{ctx: ctx, cancel: cancel, work: work, sockets: sockets}
+	client := fileClient(t, http.NotFound)
+	go client.Run(ctx)
 	agents := NewAgents(ctx, AgentsConfig{
 		Engine: discardAgentEngine{}, Transcript: NewTranscript(&transcriptEngine{}, sessions), Sessions: sessions, Slots: 4,
-		Open: func(ctx context.Context, turn contract.AgentTurn, dir string, toolCall func()) (agentSession, error) {
-			return openAgent(ctx, agentBox{AgentDir: agentDir, Workdir: work, Core: "core"}, models, turn, dir, toolCall)
+		Open: func(ctx context.Context, turn contract.AgentTurn, dir string, schema *jsonschema.Schema, toolCall func()) (agentSession, error) {
+			shell, err := client.agentShell(ctx, turn.ID, box.sockets, filepath.Join(agentDir, "build-lock"))
+			if err != nil {
+				return nil, err
+			}
+			return openAgent(ctx, agentBox{AgentDir: agentDir, Workdir: work, Core: "core", Shell: shell}, models, turn, dir, schema, toolCall)
 		},
 	})
 	trees := filepath.Join(t.TempDir(), "runs")
@@ -264,11 +278,15 @@ func newWorkflowBox(t *testing.T, model *pigtest.Model, engine workflowEngine, w
 			}
 		}
 	})
-	return &workflowBox{workflows: workflows, ctx: ctx, cancel: cancel, work: work}
+	box.workflows = workflows
+	return box
 }
 
 type discardAgentEngine struct{}
 
+func (discardAgentEngine) AgentDispatch(_ context.Context, req contract.AgentDispatchRequest) (contract.AgentDispatchResponse, error) {
+	return contract.AgentDispatchResponse{Conversation: contract.ConversationStart{Generation: "test"}, Profile: req.Turn.Profile}, nil
+}
 func (discardAgentEngine) AgentStarted(context.Context, contract.AgentStartedRequest) error {
 	return nil
 }
@@ -666,12 +684,12 @@ return 'v2: ' + await agent('Describe slow')
 	}
 }
 
-// A run whose CLI socket does not start fails before any agent runs: an agent must never reach the session's own socket.
-func TestARunWithoutItsSocketFailsBeforeAnyAgent(t *testing.T) {
+// A workflow agent whose socket does not start fails before any model call: it must never reach the session's own socket.
+func TestAnAgentWithoutItsSocketFailsBeforeAnyModelCall(t *testing.T) {
 	model := pigtest.NewModel()
 	engine := newFakeRunEngine()
 	box := newWorkflowBox(t, model, engine, t.TempDir())
-	box.workflows.config.Socket = func(context.Context, contract.WorkflowRunID) (string, error) { return "", errors.New("no room for it") }
+	box.sockets = os.DevNull
 	box.start("wf_nosocket", `export const meta = { name: 'n', profiles: ['test'] }
 return await agent('anything')
 `, false)
@@ -1014,4 +1032,8 @@ await pipeline(inbox(), async function handle(spec) {
 	}
 	box.workflows.Stop(contract.Workflow2Stop{Run: "wf_stray"})
 	box.waitGone(t, "wf_stray")
+}
+
+func (discardAgentEngine) AgentControl(context.Context, contract.AgentControlRequest) error {
+	return nil
 }

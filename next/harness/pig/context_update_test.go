@@ -93,11 +93,6 @@ func TestTranscriptShowsAPromptUpdateInTheTurnItCameBefore(t *testing.T) {
 	if err != nil || len(items) != 1 || items[0].Text != "first" {
 		t.Fatalf("items=%+v err=%v", items, err)
 	}
-	// A conversation read for a handoff has no prompt updates.
-	history, err := ReadConversation(strings.NewReader(records), "x")
-	if err != nil || len(history) != 2 || history[0].Text != "first" || history[1].Text != "second" {
-		t.Fatalf("history=%+v err=%v", history, err)
-	}
 }
 
 func TestTranscriptCutsALongPromptDiffUnlessItIsAskedFor(t *testing.T) {

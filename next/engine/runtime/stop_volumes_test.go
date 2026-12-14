@@ -24,6 +24,7 @@ func (stopVolumeView) Connected(contract.SessionID) bool                        
 func (stopVolumeView) OpenTerminal(contract.SessionID) bool                       { return false }
 func (stopVolumeView) Stale(contract.SessionID) bool                              { return false }
 func (stopVolumeView) SessionClosed(contract.SessionID)                           {}
+func (stopVolumeView) HoldBoxLaunch(context.Context, contract.ProfileName) bool   { return false }
 func (stopVolumeView) BoxStopped(context.Context, contract.SessionID)             {}
 func (stopVolumeView) CompactBeforeStop(context.Context, contract.SessionID) bool { return false }
 

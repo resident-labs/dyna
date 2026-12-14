@@ -66,9 +66,7 @@ func (s *Service) HostSet(ctx context.Context, caller contract.Principal, req co
 		return contract.HostSetResponse{}, failure(err)
 	}
 	if execOnly && (req.Agents != nil && *req.Agents || req.CI != nil && *req.CI) {
-		if err := s.promoteHost(ctx, req.Host, req.OwnerOnlyAdmin); err != nil {
-			return contract.HostSetResponse{}, invalid(err.Error())
-		}
+		return contract.HostSetResponse{}, invalid("exec-only hosts cannot enable agents or CI without full verification; choose a verified compute host")
 	}
 	if err := s.store.SetHostSwitches(ctx, req.Host, req.Agents, req.CI, req.CIScale, req.ClearCreateProblem, func(room contract.RoomID, body contract.EventBody) (contract.Event, error) {
 		return s.event(room, caller, body)
@@ -87,8 +85,8 @@ func (s *Service) RoomSet(ctx context.Context, caller contract.Principal, req co
 		}
 		return contract.RoomSetResponse{}, forbidden()
 	}
-	if len(req.RootApproves) == 0 && req.GitHubWrites == nil && req.Advisor == nil && req.GitSigning == nil && req.Browser == nil {
-		return contract.RoomSetResponse{}, invalid("set rootApproves, githubWrites, advisor, gitSigning or browser")
+	if len(req.RootApproves) == 0 && req.GitHubWrites == nil && req.GitSigning == nil && req.Browser == nil {
+		return contract.RoomSetResponse{}, invalid("set rootApproves, githubWrites, gitSigning or browser")
 	}
 	room, _, err := s.store.ResolveRoom(ctx, string(req.Room)) // the CLI passes a name or an ID
 	if err != nil {
@@ -120,11 +118,6 @@ func (s *Service) RoomSet(ctx context.Context, caller contract.Principal, req co
 	if req.GitSigning != nil {
 		if err := s.store.SetRoomGitSigning(ctx, req.Room, *req.GitSigning); err != nil {
 			return contract.RoomSetResponse{}, failure(err)
-		}
-	}
-	if req.Advisor != nil {
-		if problem := s.setAdvisor(ctx, req.Room, *req.Advisor); problem != nil {
-			return contract.RoomSetResponse{}, problem
 		}
 	}
 	if req.Browser != nil {
@@ -174,7 +167,7 @@ func (s *Service) RemoveRoomData(room contract.RoomID) error {
 
 // RoomDeleted tells the owner's stream that the room is gone. No row can hold this event, so it goes out live.
 func (s *Service) RoomDeleted(room contract.RoomID) {
-	event, err := s.event(room, contract.Principal{Kind: contract.PrincipalEngine}, contract.RoomDeleted{})
+	event, err := s.engineEvent(room, contract.RoomDeleted{})
 	if err == nil {
 		s.live.Publish(room, event, true)
 	}

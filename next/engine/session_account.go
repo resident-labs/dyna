@@ -35,7 +35,7 @@ func (s *AccountActions) accountsForProfile(ctx context.Context, room contract.R
 	if err != nil {
 		return sessionAccounts{}, err
 	}
-	credentials, err := s.connections.Credentials(ctx)
+	credentials, err := s.credentials(ctx)
 	if err != nil {
 		return sessionAccounts{}, err
 	}
@@ -56,7 +56,7 @@ func (a sessionAccounts) serves(binding private.AccountBinding) bool {
 
 func (s *AccountActions) signedIn(credential model.Credential) bool {
 	state := credential.State
-	if state == model.CredentialUnknown {
+	if state == model.CredentialUnknown && s.quotas != nil {
 		state = s.quotas.ObservedState(credential.Index)
 	}
 	return state == model.CredentialConnected || state == model.CredentialUnknown
@@ -148,19 +148,11 @@ func (s *AccountActions) SessionSetAccount(ctx context.Context, caller contract.
 	return response, nil
 }
 
-// sessionsMoved tells account choices that sessions now run on profile. A caller must not
-// hold the profile lock: this takes it, and it reads the proxy.
-func (s *Service) sessionsMoved(ctx context.Context, sessions []store.Session, profile contract.ProfileName) {
-	if s.profileMoved != nil {
-		s.profileMoved(ctx, sessions, profile)
-	}
-}
-
 // dropUnservedPins runs after sessions change model. A choice the new model cannot use
 // goes, so returning to the old provider later does not bring it back. It keeps a choice
 // for an account that is gone, which the row reports. If the accounts cannot be read the
 // choice stays, and the proxy ignores an account that cannot serve the model. Only a
-// session with a choice reads the proxy.
+// session with a choice reads the proxy. Call after releasing the profile lock.
 func (s *AccountActions) dropUnservedPins(ctx context.Context, sessions []store.Session, profile contract.ProfileName) {
 	for _, session := range sessions {
 		pin, err := s.service.store.SessionAccountPin(ctx, session.ID)

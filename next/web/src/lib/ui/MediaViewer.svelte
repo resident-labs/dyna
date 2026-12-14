@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import Avatar from "./Avatar.svelte";
   import Icon from "./Icon.svelte";
   import MediaContent from "./MediaContent.svelte";
@@ -18,7 +18,7 @@
   } = $props();
   const showFolder = sharedFolder();
   let imageFailed = $state(false);
-  let selected = $state(items[initial]), view = $state<View>(FIT), menu = $state(false), rendered = $state(true);
+  let selected = $state(untrack(() => items[initial])), view = $state<View>(FIT), menu = $state(false), rendered = $state(true);
   let dialog: HTMLDialogElement, stage: HTMLDivElement, closer: HTMLButtonElement;
   let natural = $state<Size>({ width: 0, height: 0 }), box = $state<Size>({ width: 0, height: 0 });
   let found = $derived(items.findIndex(entry => entry.key === selected.key && entry.position === selected.position));

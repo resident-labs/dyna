@@ -5,9 +5,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -268,11 +270,7 @@ func (b *browser) inspect(ctx context.Context, doc []byte, csp string, allowNet 
 		r.Checks[1].Status = "fail"
 		r.Checks[1].Detail = short(fmt.Sprintf("%d errors: %s", len(c.console), c.console[0]))
 	}
-	var hosts []string
-	for host := range c.hosts {
-		hosts = append(hosts, host)
-	}
-	sort.Strings(hosts)
+	hosts := slices.Sorted(maps.Keys(c.hosts))
 	if len(hosts) > 0 {
 		if !allowNet {
 			r.Checks[4].Status = "fail"

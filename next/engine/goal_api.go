@@ -197,23 +197,3 @@ func (s *Service) GoalJournal(ctx context.Context, caller contract.Principal, re
 	}
 	return contract.GoalJournalResponse{Entries: entries, Older: older}, nil
 }
-
-// FailureNotices tells ancestors of sessions that just failed.
-func (s *Service) FailureNotices(ctx context.Context) error {
-	if err := s.AdmissionNotices(ctx); err != nil {
-		return err
-	}
-	return s.store.SendFailureNotices(ctx, s.now(), s.engineEvent)
-}
-
-// Checkins runs one check-in pass. Each report wakes its reader, so the pass decides who pays for a model turn.
-func (s *Service) Checkins(ctx context.Context) error {
-	if err := s.store.WakeOwedReplies(ctx, s.now()); err != nil {
-		return err
-	}
-	return s.store.SendCheckins(ctx, s.now(), s.engineEvent)
-}
-
-func (s *Service) engineEvent(room contract.RoomID, body contract.EventBody) (contract.Event, error) {
-	return s.event(room, contract.Principal{Kind: contract.PrincipalEngine}, body)
-}

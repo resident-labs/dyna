@@ -2,7 +2,11 @@ package sandboxmcp
 
 import (
 	"bytes"
+	"context"
+	"encoding/base64"
 	"encoding/json"
+	"image"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/resident-labs/dyna/box/compute"
 	"github.com/resident-labs/dyna/box/mcphttp"
 	"github.com/resident-labs/dyna/box/shell"
 	"github.com/resident-labs/dyna/contract"
@@ -63,7 +68,7 @@ func newTestServer(t *testing.T) (string, *shell.Server, *Server) {
 		Running: func(contract.ShellJobRunningRequest) error { return nil },
 	})
 	t.Cleanup(jobs.Close)
-	return dir, jobs, New(dir, jobs)
+	return dir, jobs, New(compute.New(jobs).Bind(contract.ToolScope{Dir: dir}), func() contract.TurnID { return "turn_a" }, nil)
 }
 
 func TestInitializeAndToolsListWithinAgyLimit(t *testing.T) {
@@ -150,6 +155,27 @@ func TestFileToolsWriteReadEdit(t *testing.T) {
 	}
 }
 
+func TestReadImageSendsPixelsOnce(t *testing.T) {
+	dir, _, srv := newTestServer(t)
+	var data bytes.Buffer
+	if err := png.Encode(&data, image.NewRGBA(image.Rect(0, 0, 2, 2))); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "sample.png"), data.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out := callTool(t, srv, "read", map[string]any{"path": "sample.png"})
+	encoded := base64.StdEncoding.EncodeToString(data.Bytes())
+	want := Content{Type: "image", MimeType: "image/png", Data: encoded}
+	if out.IsError || len(out.Content) != 2 || out.Content[1] != want ||
+		out.Content[0].Type != "text" || !strings.Contains(out.Content[0].Text, "image/png") {
+		t.Fatalf("unexpected image read: %+v", out)
+	}
+	if bytes.Contains(out.StructuredContent, []byte(encoded)) {
+		t.Fatal("structuredContent repeats the native image data")
+	}
+}
+
 func TestBashAndJobTools(t *testing.T) {
 	dir, _, srv := newTestServer(t)
 
@@ -181,15 +207,8 @@ func TestBashAndJobTools(t *testing.T) {
 	}
 }
 
-func TestBashStepsAsideAndOutputReaderResetsPerTurn(t *testing.T) {
-	dir := t.TempDir()
-	jobs := shell.New(shell.Config{
-		After:   time.After,
-		Report:  func(contract.ShellJobEndedRequest) error { return nil },
-		Running: func(contract.ShellJobRunningRequest) error { return nil },
-	})
-	defer jobs.Close()
-	srv := New(dir, jobs)
+func TestBashStepsAside(t *testing.T) {
+	_, jobs, srv := newTestServer(t)
 
 	// Start a long command and step aside on an owner interrupt.
 	done := make(chan Result, 1)
@@ -219,7 +238,6 @@ func TestBashStepsAsideAndOutputReaderResetsPerTurn(t *testing.T) {
 	if stopOut.IsError {
 		t.Fatalf("job stop failed: %+v", stopOut)
 	}
-	srv.ResetTurn()
 }
 
 func TestInvalidToolInputHints(t *testing.T) {
@@ -320,5 +338,45 @@ func TestInvalidToolInputHints(t *testing.T) {
 				t.Fatalf("non-shape error unexpectedly got shape hint: %q", res.Content[0].Text)
 			}
 		})
+	}
+}
+
+// Each MCP call reaches the executor as the model's own call with an ID of its own, which a command it runs carries.
+func TestEachCallHasItsOwnID(t *testing.T) {
+	var calls []contract.ToolRequest
+	srv := New(recordCalls(func(req contract.ToolRequest) { calls = append(calls, req) }), func() contract.TurnID { return "turn_a" }, nil)
+	callTool(t, srv, "read", map[string]any{"path": "a.txt"})
+	callTool(t, srv, "read", map[string]any{"path": "a.txt"})
+	if len(calls) != 2 || calls[0].Call == "" || calls[0].Root != calls[0].Call || calls[1].Call == calls[0].Call || calls[0].Turn != "turn_a" {
+		t.Fatalf("calls %+v", calls)
+	}
+}
+
+type recordCalls func(contract.ToolRequest)
+
+func (r recordCalls) Call(_ context.Context, req contract.ToolRequest) contract.ToolResult {
+	r(req)
+	return contract.ToolResult{Content: []contract.ToolContent{{Type: "text", Text: "ok"}}}
+}
+
+// An agent's server declares only the tools its grant names, says so, and runs no other: a call of another never reaches
+// its dispatcher.
+func TestAnAgentsServerDeclaresItsGrant(t *testing.T) {
+	var calls []contract.ToolRequest
+	srv := New(recordCalls(func(req contract.ToolRequest) { calls = append(calls, req) }), func() contract.TurnID { return "turn_a" }, contract.AgentReadOnlyTools)
+	for _, tool := range []string{"write", "bash", "post"} {
+		if out := callTool(t, srv, tool, map[string]any{}); !out.IsError || out.Content[0].Text != "Unknown tool. Valid tools: read, grep, find, ls" {
+			t.Fatalf("%s: %+v", tool, out)
+		}
+	}
+	if len(calls) != 0 {
+		t.Fatalf("ungranted calls reached the dispatcher: %+v", calls)
+	}
+	var names []string
+	for _, tool := range srv.Tools() {
+		names = append(names, tool.Name)
+	}
+	if !slices.Equal(names, contract.AgentReadOnlyTools) {
+		t.Fatalf("declared %v", names)
 	}
 }

@@ -1,4 +1,4 @@
-import type { Account, AccountProviderInfo, AccountUsage, ConnectFlow, ConnectMethod, RoomSummary, SessionAccountIssue, SessionAccountResponse, AgySwitch, AgyResumedRoom } from "./contract.gen.ts";
+import type { Account, AccountProviderInfo, AccountUsage, ConnectFlow, ConnectMethod, RoomSummary, SessionAccountIssue, SessionAccountResponse, ProviderActivation, ProviderHold, ActivationSession } from "./contract.gen.ts";
 import { APIError } from "./client.ts";
 import type { Chip } from "./settings-list.ts";
 import { balancesText, causeText, limitReached, outOfLimit, visibleWindows, windowMeter } from "./usage.ts";
@@ -26,7 +26,10 @@ const futureTime = (at: string | null | undefined, now: number) => !!at && Date.
 const spentUsage = (usage: AccountUsage | undefined, now: number) =>
   !!usage && usage.cause !== "sign_in_expired" && (usage.cause === "insufficient_balance" || outOfLimit({ windows: visibleWindows(usage.windows ?? []), balances: usage.balances ?? [] }, now));
 
-// Whether an account is paused or limited and can be lifted with Try again. Signed-out accounts must reconnect instead.
+// Only the provider's explicit reason is a quota hold. A full usage meter or an ordinary cooldown is not one.
+export const quotaHeld = (account: Account) => account.pauseReason === "quota_reached";
+
+// Signed-out accounts must reconnect instead of resuming.
 export function accountPaused(item: AccountItem, now: number): boolean {
   if (needsSignIn(item.account) || item.usage?.cause === "sign_in_expired") return false;
   return futureTime(item.account.limitedUntil, now) || !!item.account.pauseReason || spentUsage(item.usage, now);
@@ -36,17 +39,19 @@ export function accountPaused(item: AccountItem, now: number): boolean {
 export function accountPauseText(item: AccountItem, now: number): string | undefined {
   if (!accountPaused(item, now)) return undefined;
   if (futureTime(item.account.limitedUntil, now)) {
-    const prefix = item.account.pauseReason === "quota_reached" ? "Quota reached" : item.account.pauseReason === "insufficient_balance" ? "Out of credit" : "Paused";
+    const prefix = quotaHeld(item.account) ? "Quota reached" : item.account.pauseReason === "insufficient_balance" ? "Out of credit" : "Paused";
     return `${prefix} · eligible to try again ${formatResumeTime(item.account.limitedUntil!, now)}`;
   }
+  if (quotaHeld(item.account)) return "Quota reached · No reset time reported";
   if (item.account.pauseReason === "insufficient_balance" || item.usage?.cause === "insufficient_balance") return "Out of credit";
   if (item.account.pauseReason) return "Paused after an error";
   const resets = visibleWindows(item.usage?.windows ?? []).filter(w => !w.model && limitReached(w, now) && futureTime(w.resetsAt, now)).map(w => w.resetsAt).sort((a, b) => Date.parse(b) - Date.parse(a));
   return resets.length ? `Limit reached · eligible to try again ${formatResumeTime(resets[0], now)}` : "Limit reached";
 }
 
-export const resumeProblem = (error: unknown) =>
-  error instanceof APIError && error.detail.code === "conflict" ? "This account is signed out. Sign in again to continue." : "Could not try this account again. Try again.";
+export const resumeProblem = (error: unknown, account: Account) =>
+  error instanceof APIError && error.detail.code === "conflict" ? "This account is signed out. Sign in again to continue."
+    : quotaHeld(account) ? "Could not clear the quota hold. Try again." : "Could not try this account again. Try again.";
 
 // Every account by provider in the catalog's order, an unknown provider last; in a provider one that needs a sign-in first,
 // then limited/paused or low usage, then by label, its numbers as numbers. An account without a label is named by its provider and its place there.
@@ -74,7 +79,7 @@ export function accountPill(account: Account, usage?: AccountUsage, now = Date.n
   if (account.state === "sign_in_expired") return { tone: "error", label: "Sign-in expired" };
   if (account.state === "sign_in_needed") return { tone: "warning", label: account.signInBy ? `Sign in again before ${clock(account.signInBy)}` : "Sign in again" };
   if (usage?.cause !== "sign_in_expired") {
-    if (futureTime(account.limitedUntil, now) || spentUsage(usage, now)) return { tone: "warning", label: "Limited" };
+    if (quotaHeld(account) || futureTime(account.limitedUntil, now) || spentUsage(usage, now)) return { tone: "warning", label: "Limited" };
     if (account.pauseReason) return { tone: "warning", label: "Paused" };
   }
   if (account.state === "quota_low") return { tone: "warning", label: "Low usage" };
@@ -82,12 +87,15 @@ export function accountPill(account: Account, usage?: AccountUsage, now = Date.n
   return undefined;
 }
 
+// Storing an Antigravity sign-in does not activate it. A missing token is not a stored sign-in.
+export const agyStatus = (account: Account) => account.state === "sign_in_expired" ? "Sign-in expired" : account.active ? "In use" : "Stored, not in use";
+
 // A row's second line: the rooms it serves and those that prefer it, then one value for a state the row's bars cannot show.
 export function accountLine(item: AccountItem, now = Date.now()): string {
   const { account, usage } = item;
   const paused = accountPauseText(item, now);
-  // An added Antigravity account has no rooms, usage or models of its own: it is the one every agy session uses, or it is stored.
-  if (account.provider === "agy") return paused ?? (account.active ? "Used by every Antigravity session" : "Stored, not in use");
+  if (quotaHeld(account) && paused) return paused;
+  if (account.provider === "agy") return paused ?? agyStatus(account);
   const count = (n: number) => `${n.toLocaleString("en")} ${n === 1 ? "room" : "rooms"}`;
   const n = account.rooms?.length ?? 0, preferred = account.preferred?.length ?? 0;
   const rooms = (n ? count(n) : "Every room") + (preferred ? ` · preferred by ${count(preferred)}` : "");
@@ -122,7 +130,7 @@ export function usageNote(item: AccountItem): string | undefined {
   if (item.account.state === "failed") return "Usage could not be read.";
   const cause = causeText(item.usage?.cause ?? "");
   if (cause) return cause;
-  return visibleWindows(item.usage?.windows ?? []).length || item.usage?.balances?.length ? undefined : "This provider reports no usage limits.";
+  return quotaHeld(item.account) || visibleWindows(item.usage?.windows ?? []).length || item.usage?.balances?.length ? undefined : "This provider reports no usage limits.";
 }
 
 const flows: readonly ConnectFlow[] = ["callback", "device", "code", "key"];
@@ -169,23 +177,31 @@ export function pasteFailure(flow: ConnectFlow, error: unknown): { text: string;
 // A status poll that failed to arrive: the Antigravity flow cannot be told to retry, as the sign-in may already have ended.
 export const pollFailure = (flow: ConnectFlow) => flow === "code" ? loginUnfinished : "Could not reach the service. Try again.";
 
-// What the Use section of an Antigravity account says and offers. While a switch is unfinished (it stays held, from the list, so a reload
-// shows it too) the only thing offered is finishing it, on its target; nothing else, and no way back, because the engine accepts only the
-// target until it is done.
-export function agyUse(account: Account, held: AgySwitch | undefined, targetLabel: string | undefined): { note: string; button?: string; held: boolean } {
-  if (held) {
-    const target = targetLabel ?? "the other account";
-    const note = `Switch to ${target} not finished${held.host ? `: host ${held.host}` : ""}. Antigravity sessions wait until it is.`;
-    return account.id === held.target ? { note, button: `Finish switch to ${target}`, held: true } : { note, held: true };
-  }
-  if (account.active) return { note: "Every Antigravity session uses this account now.", held: false };
-  return { note: "Every Antigravity session uses one account. Switching resumes Antigravity sessions waiting for quota right away, each with the messages it missed. It ends the work Antigravity left running, waits up to 5 minutes for running turns, and can take a few minutes.", button: "Use this account", held: false };
+// Only an existing provider activation gets a switch. A held provider may have an interrupted target, a previous
+// account, or neither (reserved for a first activation). Prefer the interrupted target when retrying.
+export function providerSwitch(row: ProviderActivation, items: AccountItem[], providers: AccountProviderInfo[]) {
+  const members = items.filter(each => each.account.provider === row.provider);
+  const name = providers.find(p => p.id === row.provider)?.displayName ?? row.provider;
+  const label = (id?: string) => members.find(each => each.account.id === id)?.name ?? id;
+  const retry = row.target || row.account;
+  const canSwitch = row.state === "held" ? !!retry : row.state === "active" && !!row.account;
+  const choices = members.filter(({ account }) => canSwitch && account.state === "connected" && !quotaHeld(account) && (row.state === "held" || account.id !== row.account))
+    .map(({ account, name }) => ({ id: account.id, name: members.some(other => other.account.id !== account.id && other.name === name) ? `${name} (${account.id})` : name }));
+  const initial = choices.find(choice => choice.id === retry) ?? choices.find(choice => choice.id === row.account) ?? choices[0];
+  const blockedByQuota = members.some(({ account }) => account.state === "connected" && quotaHeld(account));
+  return { row, name, choices, initial, blockedByQuota, current: label(row.account), target: label(row.target) };
 }
+export type ProviderSwitch = ReturnType<typeof providerSwitch>;
 
-// What a finished switch says of the waiting sessions it resumed, by room; nothing when none waited.
-export const resumedLine = (rooms: AgyResumedRoom[]) => rooms.length ? `Resumed ${rooms.reduce((n, room) => n + room.count, 0)} waiting neon sessions: ${rooms.map(room => `${room.room} ${room.count}`).join(", ")}` : "";
+const holdReasons: Record<ProviderHold, string> = {
+  agy_retired: "Antigravity in boxes is retired. Choose a PiG profile.",
+  room_denied: "This account does not serve the room.", pin_conflict: "The session is pinned to another account.",
+  ambiguous: "More than one provider serves the model.", pi_packages: "The session uses Pi packages.", switching: "The provider is switching accounts.",
+};
+export const activationWarning = (session: ActivationSession) => [session.hold && holdReasons[session.hold],
+  session.legacyBox && "The box needs replacing.", session.stranded && "Not all conversations can run in the same box."].filter(Boolean).join(" ");
 
-// An Antigravity switch or import that failed: the engine's own sentence, which never carries a sign-in.
+// A failed switch: the engine's own sentence, which never carries a sign-in.
 export const switchProblem = (error: unknown) => error instanceof APIError ? error.detail.message : "Could not switch the account. Try again.";
 
 export const refused = (error: unknown) => error instanceof APIError && error.detail.code === "conflict";
