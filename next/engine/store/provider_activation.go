@@ -241,6 +241,34 @@ func (s *Store) BeginQuotaSwitch(ctx context.Context, current private.Activation
 	return s.beginProviderSwitch(ctx, LegacyRoutes{}, current.Provider, target, now, &current, false)
 }
 
+// BeginLostRuntimeSwitch replaces a serving generation whose runtime container
+// is stopped or missing, keeping the same account and moving directly into
+// switching because the old container can no longer serve or drain.
+func (s *Store) BeginLostRuntimeSwitch(ctx context.Context, lost private.Activation, now time.Time) (before ProviderActivation, attempt private.Activation, err error) {
+	err = s.Write(ctx, func(tx *sql.Tx) error {
+		row, err := scanActivation(tx.QueryRowContext(ctx, "SELECT "+activationColumns+" FROM provider_activations WHERE provider=?", lost.Provider))
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrAdmissionStale
+		}
+		if err != nil {
+			return err
+		}
+		if !row.Serving() || row.Activation != lost {
+			return ErrAdmissionStale
+		}
+		before = row
+		generation, err := bumpActivation(ctx, tx, true)
+		if err != nil {
+			return err
+		}
+		attempt = private.Activation{Provider: lost.Provider, Account: lost.Account, Generation: generation}
+		_, err = tx.ExecContext(ctx, `UPDATE provider_activations SET state=?,target=?,attempt=?,detail='',updated_at=? WHERE provider=? AND account=? AND generation=? AND state=?`,
+			contract.ProviderSwitching, lost.Account, generation, now.UnixMilli(), lost.Provider, lost.Account, lost.Generation, contract.ProviderActive)
+		return err
+	})
+	return before, attempt, err
+}
+
 // BeginIsolatedAgySwitch publishes the local launch fence and starts the
 // owner-authorized switch in one write. No registration or volume is certified.
 func (s *Store) BeginIsolatedAgySwitch(ctx context.Context, account contract.AccountID, now time.Time) (ProviderActivation, private.Activation, error) {

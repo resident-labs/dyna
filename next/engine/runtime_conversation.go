@@ -73,6 +73,9 @@ func (s *Service) runtimeTarget(session store.Session, agentKey string, c store.
 		if cause := context.Cause(link); cause != nil {
 			return cause
 		}
+		if errors.Is(err, providerhost.ErrRuntimeLost) {
+			s.providerGate.RecoverLostRuntime(c.Activation)
+		}
 		if errors.Is(err, providerhost.ErrCapacity) && (claim.Fresh || claim.Pending != "") {
 			if releaseErr := s.store.RefuseWorker(ctx, binding, claim); releaseErr != nil {
 				return releaseErr

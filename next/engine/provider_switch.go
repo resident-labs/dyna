@@ -195,12 +195,20 @@ func (a *AccountActions) switchTo(ctx context.Context, out contract.AccountsActi
 	return a.finishSwitch(ctx, out, before, attempt)
 }
 
+type switchMode int
+
+const (
+	switchNormal switchMode = iota
+	switchRefresh
+	switchRecover
+)
+
 func (a *AccountActions) finishSwitch(ctx context.Context, out contract.AccountsActivateResponse, before store.ProviderActivation, attempt private.Activation) (contract.AccountsActivateResponse, *contract.Error) {
 	sessions := make([]contract.SessionID, len(out.Sessions))
 	for i, session := range out.Sessions {
 		sessions[i] = session.Session
 	}
-	row, problem := a.runSwitch(ctx, before, attempt, sessions, false)
+	row, problem := a.runSwitch(ctx, before, attempt, sessions, switchNormal)
 	out.Activation = &contract.ProviderActivation{Provider: attempt.Provider, Account: row.Account, State: row.State, Target: row.Attempt.Account, Detail: row.Detail}
 	return out, problem
 }
@@ -411,7 +419,7 @@ func (a *AccountActions) beginSwitch(ctx context.Context, target contract.Accoun
 
 // runSwitch carries a begun switch through steps 2 to 6. It returns the provider's row as the switch left it. Engine shutdown
 // never waits for it: once the store closes it stops where it is, and the next start holds the provider for the owner.
-func (a *AccountActions) runSwitch(ctx context.Context, before store.ProviderActivation, attempt private.Activation, sessions []contract.SessionID, refresh bool) (store.ProviderActivation, *contract.Error) {
+func (a *AccountActions) runSwitch(ctx context.Context, before store.ProviderActivation, attempt private.Activation, sessions []contract.SessionID, mode switchMode) (store.ProviderActivation, *contract.Error) {
 	provider := attempt.Provider
 	live := before.Live
 	left := func(state contract.ProviderSwitchState, detail string) store.ProviderActivation {
@@ -424,7 +432,7 @@ func (a *AccountActions) runSwitch(ctx context.Context, before store.ProviderAct
 		if err := a.service.store.HoldProviderSwitch(ctx, attempt, detail, a.service.now()); err != nil {
 			log.Printf("provider %s: hold the switch to %s: %v", provider, attempt.Account, err)
 		}
-		if refresh {
+		if mode == switchRefresh {
 			return left(contract.ProviderHeld, detail), &contract.Error{Code: contract.ErrUnavailable, Message: detail + "; the provider is held. Check the runtime identity and recover with dyna account activate; refresh cannot recover a hold"}
 		}
 		a.flights.end(provider)
@@ -441,8 +449,8 @@ func (a *AccountActions) runSwitch(ctx context.Context, before store.ProviderAct
 	if every == 0 {
 		every = time.Second
 	}
-	// Only a provider that was serving drains; a held one's route stayed closed.
-	if !refresh && before.State != contract.ProviderHeld {
+	// Only a normal switch off a serving provider drains; held, refresh and lost-runtime recovery start in switching.
+	if mode == switchNormal && before.State != contract.ProviderHeld {
 		wait := a.switchWait
 		if wait == 0 {
 			wait = 5 * time.Minute
@@ -469,7 +477,7 @@ func (a *AccountActions) runSwitch(ctx context.Context, before store.ProviderAct
 		}
 	}
 	stop := a.runtimes.Stop
-	if refresh {
+	if mode == switchRefresh {
 		// Refresh closed the idle route in Begin. There is nothing to drain
 		// or cancel, and no interrupted launch to clean up without proof.
 		stop = a.runtimes.StopPublished
