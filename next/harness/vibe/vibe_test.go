@@ -418,3 +418,26 @@ func TestRestoresSkillsOnNextPromptAfterCheckpoint(t *testing.T) {
 		t.Fatal(calls, wire)
 	}
 }
+
+func TestSaveConcurrentWithRecordToolHelp(t *testing.T) {
+	dir := t.TempDir()
+	h := &Harness{
+		cfg:      Config{SessionDir: dir, Generation: "gen-1"},
+		session:  "ses-1",
+		baseline: map[string]string{"preamble": "rules"},
+		turn:     &turn{id: "t1", current: &reply{}},
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 50 {
+			h.RecordToolHelp("dyna", "post")
+		}
+	}()
+	for range 50 {
+		if err := h.save(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	<-done
+}

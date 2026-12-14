@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -330,7 +331,16 @@ func (h *Harness) Connect(ctx context.Context) (err error) {
 // Only acknowledged context is a baseline. A generation with no settled
 // prompt cannot be parked; the mirror is never used to recreate a session.
 func (h *Harness) save() error {
-	data, err := json.Marshal(metadata{ID: h.session, Generation: h.cfg.Generation, Baseline: h.baseline, LastCompaction: h.lastCompaction, Tools: h.tools})
+	h.mu.Lock()
+	snap := metadata{
+		ID:             h.session,
+		Generation:     h.cfg.Generation,
+		Baseline:       maps.Clone(h.baseline),
+		LastCompaction: h.lastCompaction,
+		Tools:          slices.Clone(h.tools),
+	}
+	h.mu.Unlock()
+	data, err := json.Marshal(snap)
 	if err != nil {
 		return err
 	}

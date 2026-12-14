@@ -290,7 +290,7 @@ func TestWorkflowWorkerRefusesAnUnsettledResult(t *testing.T) {
 					transcript.offsets["expected.jsonl"] = 3
 				}
 			}
-			_, _, err := run.serveBound(ctx, client, transcript, resume, func(context.Context, contract.AgentTurn, string, string, *jsonschema.Schema, func()) (agentSession, error) {
+			_, _, err := run.serveBound(ctx, client, workerHello(), transcript, resume, func(context.Context, contract.AgentTurn, string, string, *jsonschema.Schema, func()) (agentSession, error) {
 				if reason == "missing resume" {
 					t.Fatal("tried to open a missing transcript")
 				}

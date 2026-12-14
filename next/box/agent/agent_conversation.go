@@ -40,11 +40,8 @@ func serveAgentTurns(ctx context.Context, client *Client, hello contract.Runtime
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	transcript := NewTranscript(client, filepath.Join(home, "sessions"))
-	resume, err := transcript.openConversation(hello, provider.Resuming(ctx))
+	resume, err := transcript.openConversation(ctx, hello, provider.Resuming(ctx))
 	if err != nil {
-		if provider.Resuming(ctx) {
-			return provider.ErrStateLost
-		}
 		return err
 	}
 	var mu sync.Mutex
@@ -96,7 +93,10 @@ func serveAgentTurns(ctx context.Context, client *Client, hello contract.Runtime
 				go func() {
 					defer turns.Done()
 					defer stop()
-					file, next, err := run.serveBound(turnCtx, client, transcript, resume, open)
+					file, next, err := run.serveBound(turnCtx, client, hello, transcript, resume, open)
+					if err == provider.ErrStateLost {
+						transcript.forgetConversation()
+					}
 					mu.Lock()
 					resume, replaced = file, next
 					active = nil
@@ -139,7 +139,7 @@ func serveAgentTurns(ctx context.Context, client *Client, hello contract.Runtime
 	return nil
 }
 
-func (run *agentRunning) serveBound(ctx context.Context, client *Client, t *Transcript, resume string, open openBoundAgent) (string, <-chan struct{}, error) {
+func (run *agentRunning) serveBound(ctx context.Context, client *Client, hello contract.RuntimeHello, t *Transcript, resume string, open openBoundAgent) (string, <-chan struct{}, error) {
 	turn := run.turn
 	var schema *jsonschema.Schema
 	if len(turn.Schema) > 0 {
@@ -165,6 +165,11 @@ func (run *agentRunning) serveBound(ctx context.Context, client *Client, t *Tran
 	file := session.SessionFile()
 	if filepath.Dir(file) != t.dir || resume != "" && resume != file {
 		return "", nil, errors.Join(errors.New("agent opened a different native file"), session.Close())
+	}
+	if resume == "" {
+		if err := t.bindConversation(hello, file); err != nil {
+			return "", nil, errors.Join(err, session.Close())
+		}
 	}
 	started := contract.AgentStartedRequest{ID: turn.ID, Transcript: filepath.Base(file)}
 	if info, err := os.Stat(file); err == nil {

@@ -767,7 +767,7 @@ func TestVibeBootMountsOnlyItsReleaseAndSignIn(t *testing.T) {
 		"--volume " + account + "/.env:" + provider.VibeEnv + ":ro",
 		"--volume " + account + "/auth_mechanism.json:" + provider.VibeAuth + ":ro",
 		"--volume " + dir + ":" + provider.EgressDir + ":ro",
-		"--network=none", "--http-proxy=false", "--read-only", "--log-driver=none", "provider-runtime vibe",
+		"--network=none", "--http-proxy=false", "--read-only", "--log-driver=k8s-file", "--log-opt=max-size=1m", "provider-runtime vibe",
 	} {
 		if !strings.Contains(commands, part) {
 			t.Errorf("missing %s", part)

@@ -1,11 +1,13 @@
 package provider
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -13,6 +15,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -274,4 +277,103 @@ func probe(t *testing.T, ctx context.Context, socket string) string {
 		t.Fatal(err)
 	}
 	return boot.String()
+}
+
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestUncleanWorkerExitResumesSameHomeAndLogsCause(t *testing.T) {
+	for _, tc := range []struct {
+		name, crash, wantLog string
+	}{
+		{"exit", "exit 13", "exit=13"},
+		{"signal", "kill -9 $$", "signal=killed (9)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			var logs syncBuffer
+			prevOut := log.Writer()
+			log.SetOutput(&logs)
+			defer log.SetOutput(prevOut)
+
+			dir := t.TempDir()
+			binary := filepath.Join(dir, "worker")
+			script := fmt.Sprintf(`#!/bin/sh
+set -eu
+if [ "${DYNA_RESUME:-}" = 1 ]; then
+ [ "$(cat "$HOME/native")" = alive ] || exit 1
+ echo resumed > "$HOME/native"
+ exit 78
+fi
+echo alive > "$HOME/native"
+echo "cli died mid-turn" >&2
+%s
+`, tc.crash)
+			if err := os.WriteFile(binary, []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			m := manager{ctx: ctx, binary: binary, adapter: "agy", slots: make(chan struct{}, 2), workers: make(map[string]*worker)}
+			key := strings.Repeat("e", 64)
+			firstLink := m.attach(key, false)
+			w1 := m.workers[key]
+			if w1 == nil || firstLink != filepath.Join(w1.home, "link") {
+				t.Fatalf("first attach: %q", firstLink)
+			}
+			<-w1.done
+			if w1.clean || w1.parked || w1.lost {
+				t.Fatalf("unclean exit state: clean=%v parked=%v lost=%v", w1.clean, w1.parked, w1.lost)
+			}
+			// Simulate a stale link file left behind before resume to prove startWorker unlinks it.
+			if err := os.WriteFile(firstLink, nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			resumedLink := m.attach(key, true)
+			if resumedLink != firstLink {
+				t.Fatalf("resume attach = %q, want %q", resumedLink, firstLink)
+			}
+			w2 := m.workers[key]
+			<-w2.done
+			if w2 == w1 || !w2.parked {
+				t.Fatalf("resumed worker did not park cleanly: parked=%v clean=%v", w2.parked, w2.clean)
+			}
+			data, err := os.ReadFile(filepath.Join(w1.home, "native"))
+			if err != nil || string(data) != "resumed\n" {
+				t.Fatalf("native state after resume: %q %v", data, err)
+			}
+			deadline := time.Now().Add(2 * time.Second)
+			for !strings.Contains(logs.String(), tc.wantLog) || !strings.Contains(logs.String(), "cli died mid-turn") {
+				if time.Now().After(deadline) {
+					t.Fatalf("logs missing %q or worker stderr: %s", tc.wantLog, logs.String())
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			// A clean exit 0 (ErrStateLost) removes HOME and marks the conversation lost.
+			cleanBin := filepath.Join(dir, "clean-worker")
+			if err := os.WriteFile(cleanBin, []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			m.binary = cleanBin
+			cleanKey := strings.Repeat("f", 64)
+			_ = m.attach(cleanKey, false)
+			<-m.workers[cleanKey].done
+			if got := m.attach(cleanKey, true); got != ConversationLost {
+				t.Fatalf("clean exit 0 resume = %q, want %q", got, ConversationLost)
+			}
+		})
+	}
 }

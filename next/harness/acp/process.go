@@ -4,12 +4,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -23,11 +25,13 @@ type Process struct {
 	Capabilities Capabilities
 	Servers      []map[string]any
 
-	cmd    *exec.Cmd
-	stdin  io.Closer
-	exited chan struct{}
-	killed sync.Once
-	stderr tail
+	cmd      *exec.Cmd
+	stdin    io.Closer
+	exited   chan struct{}
+	stopping atomic.Bool
+	killed   sync.Once
+	status   string // published by exited
+	stderr   tail
 }
 
 // Keep only a bounded, masked diagnostic. Never echo raw CLI failures.
@@ -94,6 +98,14 @@ func start(command func(string) *exec.Cmd, handler Handler) (proc *Process, err 
 		<-p.Client.Done()
 		p.stopGroup() // signal before Wait reaps the pid, never after reuse
 		cmd.Wait()
+		p.status = formatExit(cmd.ProcessState)
+		if !p.stopping.Load() {
+			if detail := strings.TrimSpace(p.Stderr()); detail != "" {
+				log.Printf("acp CLI exited unexpectedly: binary=%s %s stderr=%q", filepath.Base(cmd.Path), p.status, detail)
+			} else {
+				log.Printf("acp CLI exited unexpectedly: binary=%s %s", filepath.Base(cmd.Path), p.status)
+			}
+		}
 		os.RemoveAll(tmp)
 		close(p.exited)
 	}()
@@ -101,6 +113,31 @@ func start(command func(string) *exec.Cmd, handler Handler) (proc *Process, err 
 		return nil, err
 	}
 	return p, nil
+}
+
+func formatExit(state *os.ProcessState) string {
+	if state == nil {
+		return "unknown"
+	}
+	if ws, ok := state.Sys().(syscall.WaitStatus); ok {
+		if ws.Signaled() {
+			return fmt.Sprintf("signal=%s (%d)", ws.Signal(), ws.Signal())
+		}
+		if ws.Exited() {
+			return fmt.Sprintf("exit=%d", ws.ExitStatus())
+		}
+	}
+	return state.String()
+}
+
+// ExitStatus returns the CLI's formatted exit code or signal once reaped.
+func (p *Process) ExitStatus() string {
+	select {
+	case <-p.exited:
+		return p.status
+	default:
+		return ""
+	}
 }
 
 func (p *Process) stopGroup() {
@@ -112,6 +149,7 @@ func (p *Process) stopGroup() {
 var ErrStopUnconfirmed = errors.New("ACP process did not stop")
 
 func (p *Process) Kill() error {
+	p.stopping.Store(true)
 	p.stopGroup()
 	select {
 	case <-p.exited:
@@ -122,6 +160,7 @@ func (p *Process) Kill() error {
 }
 
 func (p *Process) Close() error {
+	p.stopping.Store(true)
 	p.stdin.Close()
 	select {
 	case <-p.exited:
