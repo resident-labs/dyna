@@ -56,7 +56,10 @@
 <div class="editor" oninput={() => { edited = true; }}>
   {#if isNew}<label class="field"><span class="label">Name</span><input bind:this={nameInput} bind:value={draft.name} autocomplete="off" spellcheck="false" /></label>
   {:else}<p class="small muted">{profile.inUse ? `${sessionCount(profile.inUse)} ${profile.inUse === 1 ? "uses" : "use"} it.` : "No session uses it."}</p>{/if}
-  <label class="field"><span class="label">Provider</span><select bind:value={() => draft.provider, value => { draft = profileWithProvider(draft, value); }}>{#each Object.entries(providers) as [value, label] (value)}<option {value}>{label}</option>{/each}</select></label>
+  <label class="field"><span class="label">Provider</span><select bind:value={() => draft.provider, value => { draft = profileWithProvider(draft, value); }}>
+    {#each Object.entries(providers) as [value, label] (value)}<option {value} disabled={value === "mistral" && draft.images === false}>{label}</option>{/each}
+  </select>
+    {#if draft.images === false}<span class="help">Turn on Images below to use Mistral Vibe. It can’t run in text-only mode.</span>{/if}</label>
   <label class="field"><span class="label">Model</span><input class="mono" list={proxy ? `${models_id}-models` : undefined} bind:value={draft.model} autocomplete="off" spellcheck="false"
     oninput={event => { const known = proxy && models.find(model => model.id === event.currentTarget.value.trim()); if (known) draft.provider = known.provider; }} /></label>
   {#if proxy}<datalist id={`${models_id}-models`}>{#each models as model (model.id)}<option value={model.id}></option>{/each}</datalist>{/if}
@@ -85,11 +88,13 @@
   <label class="field"><span class="label">At most at once</span><input class="short" inputmode="numeric" placeholder="No limit" value={limitText}
     oninput={event => { limitText = event.currentTarget.value; draft.maxConcurrent = countField(limitText); }} onblur={() => { limitText = grouped(draft.maxConcurrent); }} />
     <span class="help">Workflow workers on this profile at the same time. Empty is no limit.</span></label>
+  {#if !vibe}
   <label class="field switch"><span class="label">Images</span><input type="checkbox" role="switch" checked={draft.images ?? true} onchange={event => { draft.images = event.currentTarget.checked; }} />
     <span class="help">Whether the model takes images. Off sends it text only.</span></label>
-  {#if !vibe}<label class="field"><span class="label">Compact at</span><input class="short" inputmode="numeric" placeholder="Pi's default" value={compactText}
+  <label class="field"><span class="label">Compact at</span><input class="short" inputmode="numeric" placeholder="Pi's default" value={compactText}
     oninput={event => { compactText = event.currentTarget.value; draft.compactTokens = countField(compactText); }} onblur={() => { compactText = grouped(draft.compactTokens); }} />
-    <span class="help">Tokens of context before the session compacts.</span></label>{/if}
+    <span class="help">Tokens of context before the session compacts.</span></label>
+  {/if}
   {#if error}<p role="alert" class="problem">{error}</p>{/if}
   <div class="actions"><button class="btn fill" type="button" disabled={busy || !draft.name.trim() || !draft.model.trim()} onclick={() => { edited = false; save(draft); }}>{isNew ? "Create" : "Save"}</button>
     <span class="small muted" role="status">{edited ? "" : note}</span></div>
