@@ -26,6 +26,7 @@ func (s *Service) admitAgent(ctx context.Context, session store.Session, req con
 		var bound store.Conversation
 		var problem *contract.Error
 		err := s.withConversationProfile(name, func(snapshot conversationProfile) error {
+			snapshot.Agent = true
 			admission, err := s.providerGate.admitModel(ctx, session, snapshot.admitTarget)
 			if err != nil {
 				return err
@@ -276,7 +277,12 @@ func (s *Service) runRemoteAgent(relay *agentRelay, caller contract.Principal, t
 	}
 	// Never replay on an ambiguous disconnect. Deleting this exact binding
 	// obliges the runtime host to retire it before the next agent can start.
-	_, _ = s.AgentEnded(context.WithoutCancel(ctx), caller, result)
+	settle, cancel := context.WithTimeout(context.WithoutCancel(ctx), computeLost+5*time.Second)
+	defer cancel()
+	if _, problem := s.AgentEnded(settle, caller, result); problem != nil {
+		result.Outcome = contract.TurnFailed
+		result.Error = "the agent could not settle; its result is unknown: " + problem.Message
+	}
 	relay.endMu.Lock()
 	defer relay.endMu.Unlock()
 	select {

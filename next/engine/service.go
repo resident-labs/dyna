@@ -65,6 +65,7 @@ type restartClaim struct {
 
 type Service struct {
 	relays            agentRelays
+	runtimeTools      runtimeTools
 	computeCalls      computeCalls
 	voice             voice.Manager
 	dialRealtime      voiceDialer
@@ -189,7 +190,7 @@ func (s *Service) SetStartStatus(read func(contract.BoxID) *contract.BoxStartSta
 }
 
 func New(st *store.Store, boxes lifecycle.BoxAdapter, profiles Profiles, now func() time.Time) *Service {
-	s := &Service{hostexecTimeout: context.WithTimeout, store: st, boxes: boxes, profiles: profiles, now: now, hookPoke: make(chan struct{}, 1), addonSources: addons.NewSources()}
+	s := &Service{hostexecTimeout: context.WithTimeout, store: st, boxes: boxes, profiles: profiles, now: now, hookPoke: make(chan struct{}, 1), addons: &addons.Files{}, addonSources: addons.NewSources()}
 	s.providerGate = newAccountActions(s)
 	s.reconciler = lifecycle.New(st, boxes, s, nil, s.event, now)
 	s.reconciler.SetRoomData(s)
@@ -268,7 +269,7 @@ func (s *Service) SetBinary(sum string) { s.binary = sum }
 // SetLayout sets where room data is kept, before the service starts.
 func (s *Service) SetLayout(layout box.Layout) {
 	s.layout = layout
-	s.addons = &addons.Files{Layout: layout}
+	s.addons = addons.Open(layout)
 	s.images = &images.Store{Layout: layout}
 }
 

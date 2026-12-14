@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine/prompt"
@@ -150,8 +151,17 @@ func (s *Service) AgentEnded(ctx context.Context, caller contract.Principal, req
 	if err != nil && !errors.Is(err, store.ErrWorkspaceChanged) {
 		return contract.AgentEndedResponse{}, failure(err)
 	}
+	// A lost workspace still has to join a post already executing in the
+	// engine. Even abandonment cannot race that post past the result.
+	if workspace != "" || errors.Is(err, store.ErrWorkspaceChanged) {
+		if e := s.sealRuntimeTools(ctx, session.ID, contract.TurnID(req.ID)); e != nil {
+			return contract.AgentEndedResponse{}, failure(e)
+		}
+	}
 	if workspace != "" {
-		_, _, err = s.computeJobs(ctx, session.ID, workspace, contract.TurnID(req.ID))
+		snapshot, cancel := context.WithTimeout(ctx, computeLost)
+		_, _, err = s.computeJobs(snapshot, session.ID, workspace, contract.TurnID(req.ID))
+		cancel()
 	}
 	if err != nil {
 		// Refuse a clean result. After a lost link the attempt must still be
@@ -160,6 +170,13 @@ func (s *Service) AgentEnded(ctx context.Context, caller contract.Principal, req
 			return contract.AgentEndedResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "the agent's compute calls did not settle"}
 		}
 		req.Outcome, req.Error = contract.TurnFailed, "the agent's compute result is unknown; check the workspace before repeating work"
+	}
+	if req.Abandoned {
+		// A timed-out snapshot must not consume the opportunity to retire
+		// the binding. The next named turn cannot reuse uncertain state.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
 	}
 	relay := s.relays.relay(req.ID)
 	if relay != nil {
@@ -219,7 +236,7 @@ func (s *Service) AgentPost(ctx context.Context, caller contract.Principal, req 
 	} else if name != via.Label {
 		via.Label += " (" + name + ")"
 	}
-	return contract.AgentPostResponse{}, s.ownerInput(ctx, session, via, contract.PostRequest{Text: req.Text, Data: req.Data, Attachments: req.Attachments})
+	return contract.AgentPostResponse{}, s.ownerInput(ctx, session, via, req.ID, contract.PostRequest{Text: req.Text, Data: req.Data, Attachments: req.Attachments})
 }
 
 // stopOrphanedAgents retires any non-workflow turns when an older box reconnects.

@@ -861,7 +861,7 @@ func (s *Service) Workflow2Post(ctx context.Context, caller contract.Principal, 
 		sum := sha256.Sum256([]byte(string(run.ID) + "\x00" + req.Key))
 		post.ClientID = "wf2:" + hex.EncodeToString(sum[:30])
 	}
-	return response, s.ownerInput(ctx, owner, contract.WorkflowVia{Run: run.ID, Name: run.Name}, post)
+	return response, s.ownerInput(ctx, owner, contract.WorkflowVia{Run: run.ID, Name: run.Name}, "", post)
 }
 
 // Workflow2StatusLine keeps a script's status() line.
@@ -953,7 +953,7 @@ func (s *Service) workflow2Input(ctx context.Context, run store.Workflow2Run, vi
 	via.Run, via.Name = run.ID, run.Name
 	owner, err := s.store.Session(ctx, run.Session)
 	if err == nil {
-		if problem := s.ownerInput(ctx, owner, via, req); problem != nil {
+		if problem := s.ownerInput(ctx, owner, via, "", req); problem != nil {
 			err = errors.New(problem.Message)
 		}
 	}

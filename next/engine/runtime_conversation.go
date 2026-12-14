@@ -177,8 +177,11 @@ func (s *Service) RuntimeTurnOutput(ctx context.Context, c private.Conversation,
 	// existing result comparison. Never ask a later turn for the earlier jobs.
 	if session.Turn == out.Turn {
 		snapshot, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		if err := s.sealRuntimeTools(snapshot, c.Session, out.Turn); err != nil {
+			return contract.TurnOutputResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "waiting for the turn's engine calls"}
+		}
 		jobs, host, err := s.computeJobs(snapshot, c.Session, c.Workspace, out.Turn)
-		cancel()
 		if err != nil {
 			return contract.TurnOutputResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "waiting for the compute job snapshot"}
 		}
