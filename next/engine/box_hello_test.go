@@ -8,7 +8,6 @@ import (
 
 	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/contract"
-	"github.com/resident-labs/dyna/engine/prompt"
 )
 
 // sessionBox is the line of the tests' sessions, children of root, whose boxes are small.
@@ -27,11 +26,7 @@ func renderedHead(t *testing.T, name string) string {
 	if !ok {
 		t.Fatalf("render-%s.txt has no session section", name)
 	}
-	codex, err := os.ReadFile("prompt/codex.md")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(codex) + "\n" + head + "# This session\n\n"
+	return head + "# This session\n\n"
 }
 
 func TestBoxHelloRendersTheFourPrompts(t *testing.T) {
@@ -89,7 +84,11 @@ func TestBoxHelloRendersTheFourPrompts(t *testing.T) {
 			if hello.Instructions != want {
 				t.Fatalf("instructions:\n%s\nwant:\n%s", hello.Instructions, want)
 			}
-			core := prompt.Core
+			approved, err := os.ReadFile("prompt/testdata/core.txt")
+			if err != nil {
+				t.Fatal(err)
+			}
+			core := strings.TrimSuffix(string(approved), "\n")
 			if hello.WorkerInstructions != core {
 				t.Fatalf("worker instructions:\n%s\nwant:\n%s", hello.WorkerInstructions, core)
 			}
