@@ -407,7 +407,7 @@ func inactiveRoute() *model.RouteError {
 
 // counted registers a request, granted under snapshot, on the providers of every credential it was granted, never on none:
 // any of them may serve it. It keeps the request only while each of those providers' activations is still the one the grant
-// read, and each credential still serves new work: one of a provider not governed, or a governed provider's active account.
+// read, and each credential is still its provider's active account.
 func (a *AccountActions) counted(ctx context.Context, snapshot store.ProviderActivations, grant model.Grant) (model.Grant, *model.RouteError) {
 	bindings, err := a.service.store.Accounts(ctx)
 	if err != nil {
@@ -420,14 +420,13 @@ func (a *AccountActions) counted(ctx context.Context, snapshot store.ProviderAct
 			providers = append(providers, binding.Account.Provider)
 		}
 	}
-	if len(providers) == 0 {
+	if len(providers) == 0 || len(bindings) != len(grant.Eligible) {
 		return model.Grant{}, unavailableRoute()
 	}
 	return a.register(ctx, grant, providers, func(now store.ProviderActivations) bool {
 		return !slices.ContainsFunc(bindings, func(binding private.AccountBinding) bool {
-			read, wasGoverned := snapshot.Providers[binding.Account.Provider]
-			row, governed := now.Providers[binding.Account.Provider]
-			return governed != wasGoverned || row != read || governed && (row.Account != binding.Account.ID || row.State != contract.ProviderActive)
+			row := now.Providers[binding.Account.Provider]
+			return row != snapshot.Providers[binding.Account.Provider] || !row.Serving() || row.Account != binding.Account.ID
 		})
 	})
 }

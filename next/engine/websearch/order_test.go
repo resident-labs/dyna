@@ -10,13 +10,14 @@ import (
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine/store"
+	"github.com/resident-labs/dyna/engine/store/storetest"
 )
 
 func TestWebSearchFallsBackWithinTheRoom(t *testing.T) {
 	ctx := t.Context()
 	st := searchStore(t)
 	for id, provider := range map[contract.AccountID]contract.AccountProvider{
-		"unknown": contract.ProviderKimi, "spent": contract.ProviderOpenAI,
+		"inactive": contract.ProviderAnthropic, "unknown": contract.ProviderKimi, "spent": contract.ProviderOpenAI,
 		"other": contract.ProviderZAI, "available": contract.ProviderZAI,
 	} {
 		auth := store.ProxyAuth{ID: "proxy-" + string(id), Provider: string(provider), Record: []byte("{}")}
@@ -27,6 +28,9 @@ func TestWebSearchFallsBackWithinTheRoom(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	storetest.Activate(t, st, contract.ProviderKimi, "unknown")
+	storetest.Activate(t, st, contract.ProviderOpenAI, "spent")
+	storetest.Activate(t, st, contract.ProviderZAI, "available")
 	if err := st.CreateRoom(ctx, "other", "other", time.Now()); err != nil {
 		t.Fatal(err)
 	}
@@ -34,6 +38,7 @@ func TestWebSearchFallsBackWithinTheRoom(t *testing.T) {
 		t.Fatal(err)
 	}
 	usage := map[contract.AccountID]contract.AccountUsage{
+		"inactive":  {Windows: []contract.UsageWindow{{UsedPercent: 0}}},
 		"spent":     {Windows: []contract.UsageWindow{{UsedPercent: 100}}},
 		"available": {Windows: []contract.UsageWindow{{UsedPercent: 20}}},
 	}

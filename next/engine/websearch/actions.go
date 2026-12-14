@@ -97,7 +97,7 @@ func (s *Search) WebSearch(ctx context.Context, caller contract.Principal, req c
 		if err != nil {
 			return out, &contract.Error{Code: contract.ErrUnavailable, Message: "search accounts unavailable"}
 		}
-		eligible, err := s.store.EligibleAccountProxyIDs(ctx, roomID)
+		eligible, err := s.store.ActiveAccountProxyIDs(ctx, roomID)
 		if err != nil {
 			return out, &contract.Error{Code: contract.ErrUnavailable, Message: "search accounts unavailable"}
 		}
