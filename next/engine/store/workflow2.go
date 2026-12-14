@@ -578,10 +578,12 @@ func (s *Store) EndWorkflow2Node(ctx context.Context, run contract.WorkflowRunID
 		case contract.Workflow2NodeStopped:
 			outcome = contract.TurnStopped
 		}
-		if _, err := tx.ExecContext(ctx, "UPDATE agents SET state=?,ended_at=?,model=?,input_tokens=?,output_tokens=?,cache_read_tokens=?,cache_write_tokens=? WHERE id=? AND state=?", outcome, at.UnixMilli(), req.Usage.Model, req.Usage.InputTokens, req.Usage.OutputTokens, req.Usage.CacheReadTokens, req.Usage.CacheWriteTokens, agent, AgentRunning); err != nil {
+		// If the node ended before its provider reported settlement, the
+		// attempt's native state is uncertain even for a named worker.
+		if _, err := tx.ExecContext(ctx, "DELETE FROM agent_conversations WHERE agent=?1 AND (name LIKE 'once-%' OR (provider<>'' AND EXISTS (SELECT 1 FROM agents WHERE id=?1 AND state='running')))", agent); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, "DELETE FROM agent_conversations WHERE agent=? AND name LIKE 'once-%'", agent); err != nil {
+		if _, err := tx.ExecContext(ctx, "UPDATE agents SET state=?,ended_at=?,model=?,input_tokens=?,output_tokens=?,cache_read_tokens=?,cache_write_tokens=? WHERE id=? AND state=?", outcome, at.UnixMilli(), req.Usage.Model, req.Usage.InputTokens, req.Usage.OutputTokens, req.Usage.CacheReadTokens, req.Usage.CacheWriteTokens, agent, AgentRunning); err != nil {
 			return err
 		}
 		_, err = refreshWorkflow2State(ctx, tx, run)
@@ -785,10 +787,10 @@ func (s *Store) EndWorkflow2Item(ctx context.Context, run contract.WorkflowRunID
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, "UPDATE agents SET state=?,ended_at=? WHERE state=? AND id IN (SELECT agent FROM wf_nodes WHERE run=? AND item=? AND state IN ('queued','running') AND agent!='')", contract.TurnStopped, at.UnixMilli(), AgentRunning, run, id); err != nil {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM agent_conversations WHERE (name LIKE 'once-%' OR (provider<>'' AND agent IN (SELECT id FROM agents WHERE state='running'))) AND agent IN (SELECT agent FROM wf_nodes WHERE run=? AND item=? AND state IN ('queued','running'))", run, id); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, "DELETE FROM agent_conversations WHERE name LIKE 'once-%' AND agent IN (SELECT agent FROM wf_nodes WHERE run=? AND item=? AND state IN ('queued','running'))", run, id); err != nil {
+		if _, err := tx.ExecContext(ctx, "UPDATE agents SET state=?,ended_at=? WHERE state=? AND id IN (SELECT agent FROM wf_nodes WHERE run=? AND item=? AND state IN ('queued','running') AND agent!='')", contract.TurnStopped, at.UnixMilli(), AgentRunning, run, id); err != nil {
 			return err
 		}
 		if stopped, err = listIDs[string](ctx, tx, "UPDATE wf_nodes SET state=?,reason=?,ended_at=? WHERE run=? AND item=? AND state IN ('queued','running') RETURNING key", contract.Workflow2NodeStopped, "its item ended", at.UnixMilli(), run, id); err != nil {

@@ -83,6 +83,7 @@ func TestWorkflowAgentDispatchUsesRegisteredRightsAndOwnActivation(t *testing.T)
 			t.Fatalf("active agent count=%d: %v", n, err)
 		}
 		previous = c.Generation
+		r.joinAgentCompute(r.ctx, contract.AgentEndedRequest{ID: started.Agent, Outcome: contract.TurnCompleted}, "box")
 		r.nodeEnd(run, step.key, contract.Workflow2NodeDone, `"good"`)
 		if n, err := r.st.AgentWorkOn(r.ctx, contract.ProviderOpenAI); n != 0 || err != nil {
 			t.Fatalf("idle agent count=%d: %v", n, err)

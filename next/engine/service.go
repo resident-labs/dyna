@@ -65,6 +65,7 @@ type restartClaim struct {
 
 type Service struct {
 	relays            agentRelays
+	runtimeTools      runtimeTools
 	computeCalls      computeCalls
 	voice             voice.Manager
 	dialRealtime      voiceDialer
