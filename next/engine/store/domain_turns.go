@@ -545,7 +545,7 @@ func (s *Store) DispatchConversation(ctx context.Context, session contract.Sessi
 		var boxID contract.BoxID
 		var harness string
 		var handoff, computeOnly bool
-		err := tx.QueryRowContext(ctx, `SELECT b.id,s.profile,r.paused_at IS NOT NULL,b.harness,s.handoff>0 AND b.launch_gen!=s.handoff,b.harness='' AND EXISTS(SELECT 1 FROM box_workspaces WHERE box=b.id AND conversations) FROM sessions s JOIN boxes b ON b.session=s.id JOIN rooms r ON r.id=s.room WHERE s.id=? AND s.state='open' AND s.closed_at IS NULL AND b.want='run' AND b.state='ready' AND NOT `+legacyAgyBox, session).Scan(&boxID, &profile, &paused, &harness, &handoff, &computeOnly)
+		err := tx.QueryRowContext(ctx, `SELECT b.id,s.profile,r.paused_at IS NOT NULL,b.harness,s.handoff>0 AND b.launch_gen!=s.handoff,b.harness='' AND `+computeWorkspace+` FROM sessions s JOIN boxes b ON b.session=s.id JOIN rooms r ON r.id=s.room WHERE s.id=? AND s.state='open' AND s.closed_at IS NULL AND b.want='run' AND b.state='ready' AND NOT `+legacyAgyBox, session).Scan(&boxID, &profile, &paused, &harness, &handoff, &computeOnly)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}

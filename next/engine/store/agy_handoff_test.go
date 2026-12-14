@@ -310,3 +310,51 @@ func TestLegacyAgyDoesNotDispatchOrWakeBeforePiGHandoff(t *testing.T) {
 		t.Fatal(turn)
 	}
 }
+
+func TestHistoricalAgyPlacementOnCompute(t *testing.T) {
+	for _, tc := range []struct {
+		name, change string
+		legacy       bool
+	}{
+		{"compute", "", false},
+		{"before hello", "DELETE FROM box_workspaces", true},
+		{"no conversations", "UPDATE box_workspaces SET conversations=0", true},
+		{"no generation", "UPDATE box_workspaces SET generation=''", true},
+		{"explicit agy", "UPDATE boxes SET harness='agy'", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newHandoffRig(t)
+			r.computeHello("workspace")
+			if _, err := r.s.writer.Exec("UPDATE boxes SET agy=1,launch_gen=3; " + tc.change); err != nil {
+				t.Fatal(err)
+			}
+			if legacy, gen, err := r.s.LegacyAgyLaunch(r.ctx, "b"); err != nil || legacy != tc.legacy || gen != 3 {
+				t.Fatal(legacy, gen, err)
+			}
+			if count, err := r.s.LegacyAgyBoxes(r.ctx); err != nil || (count == 1) != tc.legacy {
+				t.Fatal(count, err)
+			}
+			r.owner("new work")
+			if _, err := r.s.writer.Exec("UPDATE boxes SET state='stopped',want='stop'"); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.s.WakeStopped(r.ctx); err != nil {
+				t.Fatal(err)
+			}
+			boxes, err := r.s.LifecycleBoxes(r.ctx)
+			if err != nil || len(boxes) != 1 || boxes[0].LaunchHeld != tc.legacy || (boxes[0].Want == WantStop) != tc.legacy {
+				t.Fatal(boxes, err)
+			}
+			if tc.legacy {
+				return
+			}
+			if _, err := r.s.writer.Exec("UPDATE boxes SET state='ready'"); err != nil {
+				t.Fatal(err)
+			}
+			binding := ConversationBinding{Harness: contract.HarnessPig, Model: contract.ModelChoice{ID: "m"}, Activation: r.s.activateForTurn(t, contract.ProviderOpenAI, "account", r.now)}
+			if c, _ := r.dispatch("run", binding, false); c.Workspace != "workspace" || c.Turn != "run" {
+				t.Fatal(c)
+			}
+		})
+	}
+}

@@ -265,7 +265,11 @@ func (s *Store) NoteBoxHello(ctx context.Context, box contract.BoxID, req contra
 // A stranded local turn requires explicit stop and owner replacement.
 const heldAgyBox = `(` + legacyAgyBox + ` AND (s.handoff<=b.launch_gen OR EXISTS (SELECT 1 FROM turns t WHERE t.session=s.id AND t.ended_at IS NULL)))`
 
-const legacyAgyBox = `(b.harness='agy' OR (b.harness='' AND b.agy))`
+// Before hello an empty harness is ambiguous. A compute-only hello records
+// both conversation support and the workspace generation, even on older
+// engines that left the historical agy placement bit set.
+const computeWorkspace = `EXISTS(SELECT 1 FROM box_workspaces w WHERE w.box=b.id AND w.conversations AND w.generation!='')`
+const legacyAgyBox = `(b.harness='agy' OR (b.harness='' AND b.agy AND NOT ` + computeWorkspace + `))`
 
 // LegacyAgyLaunch identifies an in-box agy assignment, including boxes
 // created for agy before the first hello recorded a harness. A PiG assignment

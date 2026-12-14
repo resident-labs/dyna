@@ -57,7 +57,7 @@ func checkProfilePlacement(ctx context.Context, q sqlQuery, session contract.Ses
 	// model (RecentTurnModels), but not if the change may drop its pin.
 	var localPiG, blocked bool
 	err := q.QueryRowContext(ctx, `SELECT b.harness='pig',
- NOT (b.harness='' AND EXISTS (SELECT 1 FROM box_workspaces w WHERE w.box=b.id AND w.conversations))
+ NOT (b.harness='' AND `+computeWorkspace+`)
  AND (b.harness='agy'
  OR EXISTS (SELECT 1 FROM wf_runs WHERE session=?1 AND state IN ('running','idle'))
  OR EXISTS (SELECT 1 FROM turns WHERE session=?1 AND ended_at IS NULL AND
