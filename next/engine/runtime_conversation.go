@@ -93,9 +93,8 @@ func (s *Service) runtimeTarget(session store.Session, agentKey string, c store.
 				}
 			}
 		}
-		if errors.Is(err, providerhost.ErrRuntimeLost) || errors.Is(err, providerhost.ErrRetirementUnconfirmed) {
-			return errors.Join(err, s.providerGate.HoldActivation(ctx, binding.Activation, err.Error()))
-		}
+		// A failed worker or link ends only this conversation. A provider is
+		// paused only when its quota is gone.
 		return err
 	}}
 }

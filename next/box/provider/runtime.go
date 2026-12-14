@@ -3,6 +3,7 @@
 package provider
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -11,10 +12,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"syscall"
 	"time"
@@ -212,19 +215,19 @@ func (m *manager) attach(key string, strict bool) string {
 			return ConversationLost
 		}
 		if w.retiring {
-			return Unconfirmed
+			return ConversationLost
 		}
 		select {
 		case <-w.done:
-			if !w.clean {
-				return Unconfirmed
-			}
-			if !w.parked || !time.Now().Before(w.expires) {
+			// A worker that died keeps its conversation: restart the CLI on
+			// the same HOME. Only a retired or removed HOME loses it.
+			if w.parked && !time.Now().Before(w.expires) {
 				return ConversationLost
 			}
 			if info, err := os.Lstat(w.home); err != nil || !info.IsDir() {
 				return ConversationLost
 			}
+			killLeftovers(w.home)
 			home = w.home
 		default:
 			return filepath.Join(w.home, "link")
@@ -321,20 +324,42 @@ func (m *manager) retire(key string) bool {
 	}
 	w.retiring = true
 	m.mu.Unlock()
-	// A second retire waits for the same exit. A killed worker may have left
-	// separate process groups: only a verified container stop resolves that hold.
+	// A second retire waits for the same exit. The engine fences every request
+	// by generation, so leftovers of an unclean exit cannot act; kill them and
+	// count the worker retired rather than holding the provider.
 	w.cancel()
 	<-w.done
-	if !w.clean {
-		return false
-	}
+	killLeftovers(w.home)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if w.parked && removeWorkerHome(w.home) != nil {
-		return false
+	if err := removeWorkerHome(w.home); err != nil {
+		log.Printf("provider worker home not removed: %v", err)
 	}
 	m.workers[key] = nil
 	return true
+}
+
+// killLeftovers ends native processes a dead worker left running on home.
+func killLeftovers(home string) {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return
+	}
+	marker := []byte(home + "/")
+	for _, e := range entries {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil || pid == os.Getpid() {
+			continue
+		}
+		cmdline, err := os.ReadFile(filepath.Join("/proc", e.Name(), "cmdline"))
+		if err != nil || !bytes.Contains(cmdline, marker) {
+			continue
+		}
+		if pgid, err := syscall.Getpgid(pid); err == nil && pgid == pid {
+			syscall.Kill(-pid, syscall.SIGKILL)
+		}
+		syscall.Kill(pid, syscall.SIGKILL)
+	}
 }
 
 // Each worker gets a private empty cwd and home, fresh native state and a
