@@ -84,9 +84,16 @@ where new ones start. `room limit` needs both `--cpus`
 and `--mem` (`0` is unlimited); `room log` type `room.limits_changed` shows the last values set.
 
 **Accounts.** ACCOUNT is the label or ID that `account list` prints; use the ID when labels repeat.
-`account limit ACCOUNT --rooms ROOM,…|all` sets the rooms it serves, `--prefer ROOM,…|none` the served rooms
-that use it first while it has quota. Omitted flags preserve their lists, so change only the list you need.
-A session's choice (`session set-account`, SESSION from `session list`) wins over a room's preference. No
+`account list --runtimes` shows the engine’s recorded provider switches, not a health check. A listed provider
+uses one account across rooms. `published` is the last account published, `target` the requested one. A held
+provider serves nothing. Report its reason to the owner; changing preferences or clearing a cooldown cannot
+repair it. The owner can retry activation from the engine even when the room root cannot run. Check outstanding
+work before sending a fresh wake: a lost turn may already have acted.
+
+`account limit ACCOUNT --rooms ROOM,…|all` sets the rooms it serves. For providers without a runtime,
+`--prefer ROOM,…|none` sets the served rooms that use it first while it has quota. Omitted flags preserve
+their lists. A session's choice (`session set-account`, SESSION from `session list`) wins over a room's
+preference but cannot override an activated account: a conflicting choice holds the session. No
 command prints a session's current choice (the owner sees it on its About panel), so set one only on a
 session with none, undo with `session set-account SESSION auto`, and ask the owner to change an existing
 one. Connecting, removing or renaming an account and its key are the owner's, in Settings > Accounts.

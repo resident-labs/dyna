@@ -102,3 +102,29 @@ func TestAccountListEmptyScopes(t *testing.T) {
 		t.Fatal(out.String())
 	}
 }
+
+func TestAccountListRuntimes(t *testing.T) {
+	for _, tc := range []struct{ body, want string }{
+		{`{}`, "No provider activations recorded.\n"},
+		{`{"accounts":[{"id":"other"}],"activations":[
+			{"provider":"agy","state":"held","target":"first","detail":"launch failed"},
+			{"provider":"anthropic","state":"draining","account":"old","target":"new"},
+			{"provider":"openai","state":"active","account":"current"}]}`,
+			"agy\theld\ttarget=first\tlaunch failed\nanthropic\tdraining\tpublished=old\ttarget=new\nopenai\tactive\tpublished=current\n"},
+	} {
+		cmd := accountCommand(func() client {
+			return &socketClient{http: &http.Client{Transport: guidanceTransport(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Path != "/v1/accounts.list" {
+					t.Fatal(r.URL.Path)
+				}
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
+			})}}
+		})
+		var out strings.Builder
+		cmd.SetOut(&out)
+		cmd.SetArgs([]string{"list", "--runtimes"})
+		if err := cmd.Execute(); err != nil || out.String() != tc.want {
+			t.Fatalf("got %q, %v; want %q", out.String(), err, tc.want)
+		}
+	}
+}
