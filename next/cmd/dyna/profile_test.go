@@ -106,3 +106,24 @@ func TestProfileSetHarness(t *testing.T) {
 		t.Fatalf("%+v", f.profileSet)
 	}
 }
+
+func TestProfileCreateVibeDefaultsOnlyOnCreate(t *testing.T) {
+	f := &fakeClient{}
+	runCLI(t, f, "profile", "set", "large", "--create", "--harness", "vibe", "--provider", "mistral")
+	want := contract.Profile{Name: "large", Harness: contract.HarnessVibe, Provider: contract.ModelProviderMistral, Model: "mistral-large-4-0", AllowedModels: []string{"mistral-large-4-0"}, Thinking: contract.ThinkingNative}
+	if f.profileSet == nil || !f.profileSet.Create || !reflect.DeepEqual(f.profileSet.Profile, want) {
+		t.Fatalf("default: %+v", f.profileSet)
+	}
+	runCLI(t, f, "profile", "set", "other", "--create", "--harness", "vibe", "--provider", "mistral", "--model", "mistral-medium-latest", "--thinking", "high")
+	want.Name, want.Model, want.Thinking = "other", "mistral-medium-latest", contract.ThinkingHigh
+	want.AllowedModels = []string{want.Model}
+	if !reflect.DeepEqual(f.profileSet.Profile, want) {
+		t.Fatalf("explicit: %+v", f.profileSet)
+	}
+	f.profiles = []contract.ProfileEntry{{Profile: want}}
+	runCLI(t, f, "profile", "set", "other", "--cost", "5")
+	want.Cost = 5
+	if f.profileSet.Create || !reflect.DeepEqual(f.profileSet.Profile, want) {
+		t.Fatalf("edit: %+v", f.profileSet)
+	}
+}
