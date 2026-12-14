@@ -67,6 +67,10 @@ func (h *Host) provenSSH() []string {
 	return ssh
 }
 
+// Registration is the immutable ledger row bound by this driver's first
+// managed operation. It is zero before admission.
+func (h *Host) Registration() int64 { return h.registration.Load() }
+
 // Registered binds a cached driver to the ledger row it first admitted. Even a
 // matching SSH destination cannot carry a receipt across removal and re-add.
 func (h *Host) Registered(registration int64, destination string) bool {

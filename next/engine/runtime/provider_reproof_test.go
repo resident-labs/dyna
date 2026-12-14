@@ -175,3 +175,71 @@ func TestReproofIdentifiesRemoteComputeAfterRestart(t *testing.T) {
 		t.Fatal("remote compute was not identified", err)
 	}
 }
+
+// An exec-only registration has no restore steps, but it must identify
+// through the same strict transport before the initial cutover or a relaunch.
+func TestReproofIdentifiesExecOnlyOnRestore(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.AddHost(ctx, box.Host{Name: "exec", SSH: "ssh://exec", State: box.HostReady, ExecOnly: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AgyCutoverPossible(ctx); !errors.Is(err, store.ErrAgyCutoverImpossible) {
+		t.Fatal("unknown exec-only registration allowed first activation", err)
+	}
+	b := &Boxes{Store: st, hosts: map[contract.HostName]*podman.Host{}, machineIDFile: filepath.Join(t.TempDir(), "machine-id")}
+	if err := os.WriteFile(b.machineIDFile, []byte(strings.Repeat("f", 32)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	probe := &inventoryRunner{}
+	restore := func() {
+		t.Helper()
+		h, err := podman.New("ssh://exec", t.TempDir(), "exec", probe, "/data")
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.SetAgyAdmission(func(ctx context.Context, mutate bool) (box.AgyAdmission, func(), error) {
+			return st.AgyAdmission(ctx, "exec", mutate)
+		})
+		proof := providerReproof{snapshot: st.AgyReproof, boot: (&providerhost.Supervisor{}).AgyProof}
+		h.SetProviderProof(proof.begin)
+		b.hosts["exec"] = h
+		if err := b.Restore(ctx); err != nil {
+			t.Fatal(err)
+		}
+		b.WaitRecovered()
+		if ctx.Err() != nil || b.recoveries["exec"] != nil {
+			t.Fatalf("exec-only recovery: %v", ctx.Err())
+		}
+	}
+	restore()
+	if err := st.AgyCutoverPossible(ctx); err != nil {
+		t.Fatal(err)
+	}
+	hold := storetest.BeginAgyCutover(t, st)
+	if err := st.ResetEngineHosts(ctx); err != nil {
+		t.Fatal(err)
+	}
+	probe.cutover = hold.ID
+	scans := 0
+	probe.during = func() { scans++ }
+	if err := os.WriteFile(b.machineIDFile, []byte("0123456789abcdef0123456789abcdef"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	restore()
+	hosts, err := st.Hosts(ctx)
+	if err != nil || len(hosts) != 1 || hosts[0].EngineHost == nil || !*hosts[0].EngineHost || scans != 1 {
+		t.Fatalf("exec-only identification: %+v, scans %d, %v", hosts, scans, err)
+	}
+	if _, err := b.scopeRunner(ctx, contract.ControlPlane); err == nil {
+		t.Fatal("identification enabled control-plane execution on an exec-only host")
+	}
+	if r, err := b.scopeRunner(ctx, "exec"); err != nil || r != b.hosts["exec"] {
+		t.Fatal("changed exec-only host runner", err)
+	}
+}

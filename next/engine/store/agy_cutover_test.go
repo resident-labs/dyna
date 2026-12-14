@@ -112,7 +112,7 @@ func TestBeginAgyCutoverRefusesBeforeAnyChange(t *testing.T) {
 			}
 		}, reason: "host node is not ready"},
 		{name: "engine host", setup: func(t *testing.T, s *Store) {
-			if err := s.SetEngineHost(t.Context(), "one", true); err != nil {
+			if err := s.SetEngineHost(t.Context(), 1, true); err != nil {
 				t.Fatal(err)
 			}
 		}, reason: "host one is the engine's own host"},
@@ -610,20 +610,20 @@ func TestAgyReproof(t *testing.T) {
 		if r, err := s.AgyReproof(ctx, admit(name)); err != nil || r.Activation != (private.Activation{}) {
 			t.Fatalf("unidentified %s: %+v, %v", name, r, err)
 		}
-		if err := s.SetEngineHost(ctx, name, false); err != nil {
+		if err := s.SetEngineHost(ctx, admit(name).Registration, false); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if err := s.ResetEngineHosts(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetEngineHost(ctx, "one", true); err != nil {
+	if err := s.SetEngineHost(ctx, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.AgyReproof(ctx, admit("one")); err == nil {
 		t.Fatal("accepted a confirmed engine while another host may be an alias")
 	}
-	if err := s.SetEngineHost(ctx, "two", false); err != nil {
+	if err := s.SetEngineHost(ctx, 2, false); err != nil {
 		t.Fatal(err)
 	}
 	if admit("two").Engine {
@@ -671,7 +671,7 @@ func TestHoldAgyOnEngineHost(t *testing.T) {
 	if after, err := s.ProviderActivations(ctx); err != nil || after.Revision != before.Revision || after.Providers[contract.ProviderAgy].State != contract.ProviderActive {
 		t.Fatalf("held with every host told apart from the engine's machine: %+v, %v", after, err)
 	}
-	if err := s.SetEngineHost(ctx, "one", true); err != nil {
+	if err := s.SetEngineHost(ctx, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.HoldAgyOnEngineHost(ctx, time.UnixMilli(3)); err != nil {
@@ -684,5 +684,20 @@ func TestHoldAgyOnEngineHost(t *testing.T) {
 	agy := after.Providers[contract.ProviderAgy]
 	if agy.State != contract.ProviderHeld || agy.Live != agy.Activation || agy.Account != "a" || after.Revision == before.Revision {
 		t.Fatalf("after the hold: %+v, revision %d to %d", agy, before.Revision, after.Revision)
+	}
+}
+
+func TestAgyReproofIdentityCannotFollowReusedRegistration(t *testing.T) {
+	ctx := t.Context()
+	s := agyStore(t, "one")
+	removeHost(t, s, "one")
+	if err := s.AddHost(ctx, box.Host{Name: "one", SSH: "ssh://one", State: box.HostReady}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetEngineHost(ctx, 1, false); !errors.Is(err, ErrNotFound) {
+		t.Fatal("accepted identity from closed registration", err)
+	}
+	if err := s.AgyCutoverPossible(ctx); !errors.Is(err, ErrAgyCutoverImpossible) {
+		t.Fatal("replacement no longer needs identification", err)
 	}
 }

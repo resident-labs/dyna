@@ -86,7 +86,9 @@ func (b *Boxes) scopeRunner(ctx context.Context, host contract.HostName) (scopeR
 		return nil, err
 	}
 	for _, record := range hosts {
-		if record.EngineHost == nil || !*record.EngineHost {
+		// Identifying exec-only registrations for inventory must not turn
+		// them into control-plane runners or change their environment.
+		if record.ExecOnly || record.EngineHost == nil || !*record.EngineHost {
 			continue
 		}
 		if record.Name != host && host != contract.ControlPlane {
