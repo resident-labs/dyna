@@ -106,7 +106,12 @@ func TestIdleActivationOwnerDisconnectOrShutdown(t *testing.T) {
 			r.actions.service.runtime.ctx = engine
 			service := newBoxService(r.actions.service)
 			service.AccountActions = r.actions
-			dir := t.TempDir()
+			// Keep owner.sock below the Unix path limit even under CI’s long TMPDIR.
+			dir, err := os.MkdirTemp("", "idle-")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer os.RemoveAll(dir)
 			sockets := api.NewSockets(api.New(service, nil), dir, uint32(os.Getuid()), nil)
 			if err := sockets.OpenOwner(); err != nil {
 				t.Fatal(err)
