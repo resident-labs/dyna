@@ -158,21 +158,17 @@ type resolution struct {
 // resolves as it always did. Where a governed provider is among several that serve it, the profiles' accountProvider
 // decides, and without one the model is held: Dyna never picks between them.
 func (a *AccountActions) resolve(ctx context.Context, read func(context.Context) (accountCatalog, error), snapshot store.ProviderActivations, room contract.RoomID, pin contract.AccountID, id string, harness contract.Harness, named func(string) contract.AccountProvider) (resolution, error) {
-	if harness == contract.HarnessAgy {
-		row, governed := snapshot.Providers[contract.ProviderAgy]
-		r := resolution{provider: contract.ProviderAgy, governed: governed, row: row}
+	if provider := acpProvider(harness); provider != "" {
+		row, governed := snapshot.Providers[provider]
+		r := resolution{provider: provider, governed: governed, row: row}
 		if !governed || row.Account == "" {
 			return r, nil
 		}
-		// Antigravity accounts have no credential in the proxy's catalog; the same decision holds a session from one.
-		accounts, err := a.service.store.AgyAccounts(ctx)
+		bindings, err := a.acpAccounts(ctx, provider)
 		if err != nil {
 			return r, err
 		}
-		catalog := accountCatalog{bindings: make([]private.AccountBinding, len(accounts))}
-		for i, account := range accounts {
-			catalog.bindings[i] = private.AccountBinding{Account: contract.Account{ID: account.ID, Provider: contract.ProviderAgy, Label: account.Label}}
-		}
+		catalog := accountCatalog{bindings: bindings}
 		index := slices.IndexFunc(catalog.bindings, func(b private.AccountBinding) bool { return b.Account.ID == row.Account })
 		if index < 0 {
 			return r, errors.New("the provider's active account is gone")
@@ -259,6 +255,10 @@ func (a *AccountActions) admitModel(ctx context.Context, session store.Session, 
 // Status uses the same decision with a read-only snapshot of the catalog.
 func (a *AccountActions) admission(ctx context.Context, read func(context.Context) (accountCatalog, error), snapshot store.ProviderActivations, room contract.RoomID, root bool, pin contract.AccountID, target admitTarget) (store.Admission, error) {
 	admission := store.Admission{Model: target.Model, Profile: target.Profile, Revision: snapshot.Revision}
+	if target.Harness == contract.HarnessVibe && !snapshot.Providers[contract.ProviderVibe].Serving() {
+		admission.Hold = contract.ProviderHoldSwitching
+		return admission, nil
+	}
 	if target.Harness == contract.HarnessAgy {
 		row, ok := snapshot.Providers[contract.ProviderAgy]
 		if !ok || row.State == contract.ProviderActive && !snapshot.AgyServing {
@@ -287,7 +287,7 @@ func (a *AccountActions) admission(ctx context.Context, read func(context.Contex
 
 // Only a PiG session's own conversation loads package extensions in the box. A provider's conversation cannot run them.
 func (a *AccountActions) packageHold(room contract.RoomID, root bool, harness contract.Harness, agent bool) (contract.ProviderHold, error) {
-	if agent || harness == contract.HarnessAgy {
+	if agent || acpProvider(harness) != "" {
 		return "", nil
 	}
 	has, err := a.service.addons.HasPackages(room, root)
@@ -352,6 +352,9 @@ func (a *AccountActions) ModelPolicy(session contract.SessionID, room contract.R
 // ConversationModel is the model route of a runtime conversation, bound by the engine when it opened the conversation's
 // stream and checked by the api before each request: it serves only the binding's model, on its activation's account.
 func (a *AccountActions) ConversationModel(proxy *model.Proxy, c private.Conversation, pin private.Pin) http.Handler {
+	if c.Activation.Provider == contract.ProviderVibe || c.Activation.Provider == contract.ProviderAgy {
+		return http.NotFoundHandler()
+	}
 	return proxy.Handler(string(c.Session), []string{c.Model.ID}, a.ModelPolicy(c.Session, c.Room, &c.Activation), nil, func(ctx context.Context) error {
 		// Recorded beyond the request's lifetime, as the box route records it.
 		go a.service.store.MarkTurnModelSent(context.WithoutCancel(ctx), c.Session, pin.Turn, time.Now())

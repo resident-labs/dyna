@@ -180,7 +180,7 @@ func (s *Service) RuntimeHello(ctx context.Context, c private.Conversation) (con
 	}
 	hello.Instructions, hello.Workdir = prompt.Session(vars), workdir
 	hello.Root, hello.Discord = vars.Role == prompt.Root, discord
-	hello.SearchWeb = current.Harness == contract.HarnessAgy
+	hello.SearchWeb = acpProvider(current.Harness) != ""
 	return hello, nil
 }
 

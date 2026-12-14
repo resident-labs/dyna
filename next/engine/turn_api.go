@@ -32,7 +32,7 @@ func (s *Service) BoxHello(ctx context.Context, caller contract.Principal, req c
 	if err != nil {
 		return contract.BoxHelloResponse{}, failure(err)
 	}
-	if len(snapshot.Providers) > 0 && s.profiles.Harness(session.Profile) != contract.HarnessAgy {
+	if len(snapshot.Providers) > 0 && acpProvider(s.profiles.Harness(session.Profile)) == "" {
 		if _, err := s.providerGate.catalog(ctx); err != nil {
 			return contract.BoxHelloResponse{}, failure(err)
 		}
@@ -48,6 +48,9 @@ func (s *Service) BoxHello(ctx context.Context, caller contract.Principal, req c
 	}
 	if harness == contract.HarnessAgy && !snapshot.AgyServing {
 		return contract.BoxHelloResponse{}, &contract.Error{Code: contract.ErrConflict, Message: contract.AgyLegacyRetired}
+	}
+	if harness == contract.HarnessVibe && !snapshot.Providers[contract.ProviderVibe].Serving() {
+		return contract.BoxHelloResponse{}, &contract.Error{Code: contract.ErrConflict, Message: "the isolated Vibe runtime is not active"}
 	}
 	if computeOnly && (!req.ComputeOnly || !req.Conversations || req.Workspace == "") {
 		return contract.BoxHelloResponse{}, &contract.Error{Code: contract.ErrConflict, Message: "this session needs a compute-only agent; retire the legacy box before migration"}

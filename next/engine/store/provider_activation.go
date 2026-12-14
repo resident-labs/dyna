@@ -26,6 +26,11 @@ type ProviderActivation struct {
 	Detail string
 }
 
+// Serving requires the published generation to be the sole live runtime.
+func (row ProviderActivation) Serving() bool {
+	return row.State == contract.ProviderActive && row.Account != "" && row.Live == row.Activation && row.Attempt == (private.Activation{})
+}
+
 // ProviderActivations is every governed provider and the installation-wide revision, read in one snapshot.
 type ProviderActivations struct {
 	// Revision moves on every change to any provider's row, so an admission read before a change is stale after it.
@@ -89,7 +94,7 @@ func (s *Store) ProviderActivations(ctx context.Context) (ProviderActivations, e
 	for _, row := range rows {
 		out.Providers[row.Provider] = row
 	}
-	if row := out.Providers[contract.ProviderAgy]; err == nil && row.State == contract.ProviderActive && row.Account != "" && row.Live == row.Activation && row.Attempt == (private.Activation{}) {
+	if row := out.Providers[contract.ProviderAgy]; err == nil && row.Serving() {
 		err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM agy_cutover WHERE state IN ('verified','isolated'))").Scan(&out.AgyServing)
 	}
 	return out, err
@@ -196,7 +201,7 @@ func (l LegacyRoutes) check(ctx context.Context, tx sqlQuery) error {
 	if busy {
 		return ErrLegacyWork
 	}
-	models, err := listIDs[string](ctx, tx, `SELECT DISTINCT dispatched_model FROM turns WHERE ended_at IS NULL AND harness!=?`, contract.HarnessAgy)
+	models, err := listIDs[string](ctx, tx, `SELECT DISTINCT dispatched_model FROM turns WHERE ended_at IS NULL AND harness IN ('','pig')`)
 	if err != nil {
 		return err
 	}
@@ -280,7 +285,7 @@ func (s *Store) beginProviderSwitch(ctx context.Context, legacy LegacyRoutes, pr
 		before = row
 		state := contract.ProviderDraining
 		switch {
-		case row.Provider == "" && provider != contract.ProviderAgy:
+		case row.Provider == "" && provider != contract.ProviderAgy && provider != contract.ProviderVibe:
 			if err := legacy.check(ctx, tx); err != nil {
 				return err
 			}

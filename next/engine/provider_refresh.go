@@ -42,7 +42,7 @@ func (a *AccountActions) AccountsRefresh(ctx context.Context, caller contract.Pr
 	}
 	target := bindings[i]
 	provider := target.Account.Provider
-	if provider == contract.ProviderAgy || provider == contract.ProviderAntigravity || !model.KnownProvider(provider) {
+	if provider == contract.ProviderAgy || provider == contract.ProviderVibe || provider == contract.ProviderAntigravity || !model.KnownProvider(provider) {
 		return out, invalid("refresh is only for active PiG providers")
 	}
 	credentials, err := a.credentials(ctx)
