@@ -99,11 +99,15 @@ while IFS= read -r name; do
  fi
  if [[ -z ${epochs[$id]+yes} ]]; then
   base=$root/locks/box-$id
-  for path in "$base.lock" "$base.rotate" "$base.epoch"; do [[ -f $path && ! -L $path ]] || exit 34; done
-  exec {lock}< "$base.lock" {rotate}< "$base.rotate" || exit 34
-  flock -sn "$lock" && flock -sn "$rotate" && [[ /proc/$$/fd/$lock -ef $base.lock && /proc/$$/fd/$rotate -ef $base.rotate ]] || exit 34
-  IFS= read -r value < "$base.epoch" || exit 34
-  [[ $value =~ ^[1-9][0-9]{0,16}$ ]] || exit 34
+  for path in "$base.lock" "$base.rotate" "$base.epoch"; do
+   [[ -e $path || -L $path ]] || exit 70
+   [[ -f $path && ! -L $path ]] || exit 71
+  done
+  exec {lock}< "$base.lock" {rotate}< "$base.rotate" || exit 72
+  flock -sn "$lock" && flock -sn "$rotate" || exit 73
+  [[ /proc/$$/fd/$lock -ef $base.lock && /proc/$$/fd/$rotate -ef $base.rotate ]] || exit 74
+  IFS= read -r value < "$base.epoch" || exit 75
+  [[ $value =~ ^[1-9][0-9]{0,16}$ ]] || exit 76
   epochs[$id]=$value
  fi
  selected+=("$name")
@@ -288,6 +292,9 @@ func (h *Host) inspectAgy(ctx context.Context, ssh []string, cutover string, pro
 			return nil, errInventorySnapshot
 		case 34:
 			return nil, errInventoryNamespace
+		case 70, 71, 72, 73, 74, 75, 76:
+			stages := [...]string{"namespace-missing", "namespace-unsafe", "namespace-open", "namespace-busy", "namespace-identity", "namespace-epoch-read", "namespace-epoch-invalid"}
+			return nil, inventoryFailure{stages[exit-70], errInventoryNamespace.detail}
 		case 35:
 			return nil, errInventoryVolume
 		case 36:

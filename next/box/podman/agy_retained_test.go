@@ -64,6 +64,8 @@ func TestInventoryStage(t *testing.T) {
 	write(t, h.socket, "fixture", 0600)
 	for status, want := range map[int]string{
 		0: "transport", 31: "prerequisites", 32: "process", 33: "snapshot", 34: "namespace", 35: "volume",
+		70: "namespace-missing", 71: "namespace-unsafe", 72: "namespace-open", 73: "namespace-busy",
+		74: "namespace-identity", 75: "namespace-epoch-read", 76: "namespace-epoch-invalid",
 		36: "changed", 37: "provider", 38: "container", 39: "process", 124: "deadline", 137: "deadline", 255: "unclassified",
 	} {
 		r.status = status
@@ -147,7 +149,8 @@ func TestInspectAgyInertGeneration(t *testing.T) {
 	// Vendor commands may themselves exit with our codes. The script must
 	// report the failing check, never the vendor status or stderr.
 	wantExit := map[string]int{
-		"snapshot failure": 33, "mount failure": 38, "process failure": 39, "process": 32, "busy": 34, "changed": 36,
+		"snapshot failure": 33, "mount failure": 38, "process failure": 39, "process": 32, "busy": 73, "changed": 36,
+		"missing rotate": 70, "linked rotate": 71, "rotated": 74, "empty epoch": 75, "invalid epoch": 76,
 		"late disk": 36, "linked state": 35, "failed inspect": 35, "failed unshare": 35, "provider": 38,
 	}
 	wantStage := map[string]string{
@@ -155,6 +158,7 @@ func TestInspectAgyInertGeneration(t *testing.T) {
 		"duplicate identity": "volume", "foreign mount": "container", "no inspect": "container",
 	}
 	for _, scenario := range []string{
+		"missing rotate", "linked rotate", "rotated", "empty epoch", "invalid epoch",
 		"clean", "state", "bind", "running", "paused", "restart", "active sidecar", "cross pod", "missing infra", "changed", "process", "alias", "linked state", "broken state", "orphan", "prune alias", "unknown owner", "busy", "no inspect", "foreign mount", "parent mount", "provider", "writable bind",
 		"linked volume", "linked data", "wrong driver", "options", "wrong path", "missing row", "duplicate row", "extra row", "wrong name", "bad json", "failed inspect", "failed unshare", "duplicate identity", "missing identity", "bad identity", "oversized names", "oversized metadata", "late disk", "late volume", "late container", "late pod", "snapshot failure", "process failure", "mount failure",
 	} {
@@ -246,7 +250,13 @@ esac`, 0700)
 			base := root + "/locks/box-box_1"
 			write(t, base+".lock", "untouched", 0600)
 			write(t, base+".rotate", "", 0600)
-			write(t, base+".epoch", "20\n", 0600)
+			epoch := "20\n"
+			if scenario == "empty epoch" {
+				epoch = ""
+			} else if scenario == "invalid epoch" {
+				epoch = "0\n"
+			}
+			write(t, base+".epoch", epoch, 0600)
 			dir := root + "/volumes/dyna-box-box_1/_data"
 			write(t, dir+"/work/keep", "work", 0600)
 			write(t, root+"/volumes/dyna-box-box_1-cache/_data/db/keep", "db", 0600)
@@ -280,6 +290,18 @@ esac`, 0700)
 				}
 			case "orphan":
 				write(t, root+"/volumes/dyna-box-box_2/_data/x", "x", 0600)
+			case "missing rotate", "linked rotate":
+				if err := os.Remove(base + ".rotate"); err != nil {
+					t.Fatal(err)
+				}
+				if scenario == "linked rotate" {
+					if err := os.Symlink("missing", base+".rotate"); err != nil {
+						t.Fatal(err)
+					}
+				}
+			case "rotated":
+				write(t, root+"/flock", `#!/bin/bash
+mv -f -- "$ROOT/locks/box-box_1.rotate" "$ROOT/old" && touch "$ROOT/locks/box-box_1.rotate"`, 0700)
 			case "busy":
 				f, err := os.Open(base + ".lock")
 				if err != nil {
@@ -329,7 +351,7 @@ esac`, 0700)
 			if (scenario == "clean" || scenario == "state" || scenario == "bind") != (err == nil) {
 				t.Fatalf("unexpected result: %v", err)
 			}
-			for file, want := range map[string]string{base + ".lock": "untouched", base + ".epoch": "20\n", dir + "/work/keep": "work"} {
+			for file, want := range map[string]string{base + ".lock": "untouched", base + ".epoch": epoch, dir + "/work/keep": "work"} {
 				if got, err := os.ReadFile(file); err != nil || string(got) != want {
 					t.Fatalf("modified %s", file)
 				}
