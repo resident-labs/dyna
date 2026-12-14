@@ -313,6 +313,13 @@ func (a *AccountActions) ModelPolicy(session contract.SessionID, room contract.R
 		if err != nil {
 			return model.Grant{}, unavailableRoute()
 		}
+		// Both bound and legacy routes pass here after the request body and
+		// catalog are read. The owner-only LocalPolicy is not a session.
+		if err := a.service.store.CheckTaskAdmission(ctx, session); errors.Is(err, store.ErrTaskEnded) {
+			return model.Grant{}, &model.RouteError{Status: http.StatusConflict, Code: "task_ended", Message: err.Error()}
+		} else if err != nil {
+			return model.Grant{}, unavailableRoute()
+		}
 		if r.hold == contract.ProviderHoldAmbiguous {
 			return model.Grant{}, ambiguousRoute()
 		}

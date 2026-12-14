@@ -273,3 +273,73 @@ func TestTrackPRRetakePreservesKnownBranchAndRecoversOnlyTrustedRef(t *testing.T
 		t.Fatalf("branch %q: %v", branch, err)
 	}
 }
+
+func TestTaskSettlementTransfersWatchesAndWithdrawsQuestions(t *testing.T) {
+	ctx, s := t.Context(), responsibilityStore(t)
+	if _, err := s.writer.Exec(addOperationTask + ";" + addPR + `;
+INSERT INTO issue_owners(repo,number,session,url,title,author,state) VALUES('repo',2,'c','','','','closed'),('repo',3,'other','','','','open');
+INSERT INTO questions(id,room,session,text,state,asked_at) VALUES('q','r','c','private','pending',1),('old','r','s','old','answered',1),('other','r','other','other','pending',1)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CancelTask(ctx, "r", contract.Principal{Kind: contract.PrincipalOwner}, "s"); err != nil {
+		t.Fatal(err)
+	}
+	if pr, err := s.PR(ctx, "repo", 1); err != nil || pr.Session != "root" {
+		t.Fatalf("lead PR: %+v, %v", pr, err)
+	}
+	for number, want := range map[int]contract.SessionID{2: "root", 3: "other"} {
+		if issue, err := s.Issue(ctx, "repo", number); err != nil || issue.Session != want {
+			t.Fatalf("issue %d: %+v, %v", number, issue, err)
+		}
+	}
+	for id, want := range map[contract.QuestionID]contract.QuestionState{"q": contract.QuestionStateWithdrawn, "old": contract.QuestionStateAnswered, "other": contract.QuestionStatePending} {
+		if q, err := s.Question(ctx, id); err != nil || q.State != want {
+			t.Fatalf("question %s: %+v, %v", id, q, err)
+		}
+	}
+	var home contract.SessionID
+	var deliveries int
+	if err := s.Read().QueryRow(`SELECT home,(SELECT count(*) FROM deliveries WHERE seq=e.seq) FROM events e WHERE type='question.withdrawn'`).Scan(&home, &deliveries); err != nil || home != "c" || deliveries != 0 {
+		t.Fatalf("withdrawal home=%q deliveries=%d: %v", home, deliveries, err)
+	}
+	if err := s.AnswerQuestion(ctx, "q", "late", contract.Event{}, nil); !errors.Is(err, ErrQuestionNotWaiting) {
+		t.Fatalf("late answer: %v", err)
+	}
+	if _, err := s.AskQuestion(ctx, contract.Question{Room: "r", Session: "c"}, contract.Event{}, ""); !errors.Is(err, ErrTaskEnded) {
+		t.Fatalf("late question: %v", err)
+	}
+}
+
+func TestTaskLateGitHubResponses(t *testing.T) {
+	ctx, s, now := t.Context(), responsibilityStore(t), time.Now()
+	if _, err := s.writer.Exec(addOperationTask + ";" + addPR + "; UPDATE task_cycles SET deadline=2"); err != nil {
+		t.Fatal(err)
+	}
+	// Before the expiry timer runs, a poll must already wake root.
+	pr := contract.PrSummary{Repo: "repo", Number: 1, Session: "s", State: contract.PrOpen, CI: contract.PrCISuccess}
+	change := contract.PrChange{PR: pr, Kinds: []contract.PrChangeKind{contract.PrChangeCIPassed}}
+	if err := s.ApplyPRPoll(ctx, GitHubPass{PRs: []PRUpdate{{PR: pr, Was: contract.PrOpen, Change: &change}}}, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ExpireTasks(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	// New watches are refused. A PR that GitHub already created needs an owner.
+	if err := s.TrackPR(ctx, TrackedPR{PrSummary: contract.PrSummary{Repo: "repo", Number: 2, Session: "c", State: contract.PrOpen}}, false); !errors.Is(err, ErrTaskEnded) {
+		t.Fatalf("late PR track: %v", err)
+	}
+	if err := s.TrackIssue(ctx, TrackedIssue{IssueSummary: contract.IssueSummary{Repo: "repo", Number: 3, Session: "s", State: contract.IssueOpen}}, false); !errors.Is(err, ErrTaskEnded) {
+		t.Fatalf("late issue track: %v", err)
+	}
+	event := contract.Event{ID: "opened", Time: now, Room: "r", From: contract.Principal{Kind: contract.PrincipalSession, Session: "c"}, Body: contract.PrOpened{Repo: "repo", Number: 2, Session: "c", URL: "url"}}
+	if err := s.RecordPROpen(ctx, "repo", 2, "c", "branch", "title", "url", event, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.PR(ctx, "repo", 2); err != nil || got.Session != "root" {
+		t.Fatalf("late PR: %+v, %v", got, err)
+	}
+	var wakes int
+	if err := s.Read().QueryRow(`SELECT count(*) FROM deliveries d JOIN events e ON e.seq=d.seq WHERE e.type IN ('github.pr.opened','github.pr.changed') AND d.to_id='root' AND d.wake`).Scan(&wakes); err != nil || wakes != 2 {
+		t.Fatalf("root GitHub wakes=%d, %v", wakes, err)
+	}
+}

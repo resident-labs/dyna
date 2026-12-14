@@ -85,29 +85,50 @@ func (s *Service) computePending(session contract.SessionID) int {
 	return 0
 }
 
-// takeCompute hands a box channel's loop the session's calls that have not gone out on channel, in the order they were made,
-// and marks them sent there.
-func (s *Service) takeCompute(session contract.SessionID, channel *live.Channel) []contract.ComputeCall {
+// queuedCompute snapshots the queue in order; each call is admitted only when
+// the channel is ready to send it. A previous send can block across a deadline.
+func (s *Service) queuedCompute(session contract.SessionID, channel *live.Channel) []*computePending {
 	s.computeCalls.mu.Lock()
 	defer s.computeCalls.mu.Unlock()
 	q := s.computeCalls.sessions[session]
 	if q == nil {
 		return nil
 	}
-	var taken []*computePending
+	var pending []*computePending
 	for _, p := range q.pending {
-		if p.sent == channel || p.ended {
-			continue
+		if p.sent != channel && !p.ended {
+			pending = append(pending, p)
 		}
-		taken = append(taken, p)
-		p.sent = channel
 	}
-	slices.SortFunc(taken, func(a, b *computePending) int { return cmp.Compare(a.made, b.made) })
-	calls := make([]contract.ComputeCall, len(taken))
-	for i, p := range taken {
-		calls[i] = p.call
+	slices.SortFunc(pending, func(a, b *computePending) int { return cmp.Compare(a.made, b.made) })
+	return pending
+}
+
+func (s *Service) takeCompute(ctx context.Context, session contract.SessionID, channel *live.Channel, p *computePending) bool {
+	var problem *contract.Error
+	// A cancellation or Jobs call settles work; a turnless MCP bootstrap
+	// only establishes the server session or lists tools.
+	if !p.call.Jobs && p.call.Cancel == "" && p.call.Turn != "" {
+		problem = s.CheckRuntimeAdmission(ctx, session)
 	}
-	return calls
+	s.computeCalls.mu.Lock()
+	defer s.computeCalls.mu.Unlock()
+	q := s.computeCalls.sessions[session]
+	if ctx.Err() != nil || q == nil || q.pending[p.call.ID] != p || p.ended {
+		return false
+	}
+	if problem != nil {
+		if p.sent == nil {
+			delete(q.pending, p.call.ID)
+			p.answer <- contract.ComputeAnswerRequest{ID: p.call.ID, Error: problem}
+		} else {
+			// Never replay it, but keep its answer open until Jobs joins the turn.
+			p.ended = true
+		}
+		return false
+	}
+	p.sent = channel
+	return true
 }
 
 // compute asks the session's box to do one thing and waits for its answer. A call of a turn that ended in compute is refused,
@@ -286,6 +307,11 @@ func (s *Service) computeJobs(ctx context.Context, session contract.SessionID, w
 // refuses it, and the session's own checkout. An agent gets only its frozen workspace grant. A room MCP call is checked here,
 // against the conversation's grant of servers, and takes no workspace grant: the box runs the server, not a tool.
 func (s *Service) Compute(ctx context.Context, c private.Conversation, call contract.ComputeCall) (contract.ComputeAnswerRequest, *contract.Error) {
+	if call.Turn != "" {
+		if problem := s.CheckRuntimeAdmission(ctx, c.Session); problem != nil {
+			return contract.ComputeAnswerRequest{}, problem
+		}
+	}
 	call.Workspace, call.Scope = c.Workspace, contract.ToolScope{}
 	switch {
 	case call.MCP != nil:

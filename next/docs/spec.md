@@ -193,6 +193,8 @@ This table lists the current tables in `engine/store/schema.sql`, the authority 
 | `goals` |
 | `goal_items` |
 | `goal_journal` |
+| `task_cycles` |
+| `task_sessions` |
 | `checkins` |
 | `grants` |
 | `questions` |
@@ -842,6 +844,14 @@ One list answers "what does this session still hold?". `Responsibilities(session
 | open child | needs box | yes | yes | closes first, with its own list |
 
 Anything in the needs-box group keeps the box running; nothing in the other group does, since that work waits for a wake and survives the box. A child is in the needs-box group because its reports reach the parent at once. A stop for an update is a restart, so a child does not hold it, and the parent's box starts again straight away. A background shell job still running reports at 15, 30 and 60 minutes of running time, then every 60, with how long it has run, how long since its last output and its last lines, masked. The status goes to the session that owns the job. It wakes the session only if no turn is open; otherwise the next turn reads it. A newer status replaces an unread one. A job that ends or is stopped sends no more, and the end of a job takes back its unread status. A job stopped with `job stop` is reported to the engine as a silent end: it leaves the session's list, the box-update notice and `dyna_holds` at once, and sends no event or wake. A timeout or an exit wakes the session. Pending input and operations are not held: they are on their way, and quiet stop and the 7-day close check them themselves. A turn's output names the shell jobs still running, and the list takes those from the last `turn.ended`, less any that have ended since. A box agent's jobs die with it, so `box.hello` clears them. `session.responsibilities` gives the list and what a close would do with it now, and the web's About panel shows both.
+
+#### Bounded room tasks
+
+`task start` is a one-shot assignment from the room root or the owner. Give a unique `clientId` within the room, `name`, `profile`, `goal` and `doneWhen`; use the same placement and brief options as `session start`. Retrying the same room key returns the original assignment, even after it ends or its session closes. The task ID is the dedicated lead's session ID. `task list` shows active assignments; `all` includes ended ones. `task cancel` takes the lead ID, never a reusable name. Ordinary session goals have no task deadline.
+
+The lead is a new direct child of root, with a native goal. Its descendants share the same deadline, including descendants with no goal. The lead and its goal stay together, and sessions and goals cannot move across the task boundary. Use child sessions, not workflows or subscriptions: a workflow can queue commands locally, and subscriptions could keep waking other sessions after the task ends. All waits count against `duration` (default and maximum 24h). Restart, handoff and subtask completion never reset it.
+
+`goal done` on the lead finishes the assignment and supplies its report. Ending the lead turn with an unfinished goal and no wake blocks the task instead of starting another attempt. Closing the lead blocks it too. Completion, drop, blockage, cancellation and expiry are terminal: the engine records a checkpoint, wakes root once and refuses new admission. No final model call is needed. The engine requests cooperative stops and accepts late results as history. It does not kill already-running processes, recall previously admitted effects, or close the sessions or their boxes. Work already running outside engine admission may continue.
 
 #### Goals, check-ins and failure notices (done)
 
