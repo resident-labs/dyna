@@ -113,7 +113,7 @@
   <div class="facts-scroll">
   <dl class="facts">
     {#if parent && open?.parent}<dt>Parent</dt><dd><a href={`/r/${encodeURIComponent(room)}/s/${encodeURIComponent(open.parent)}`} onclick={navigate}>{parent}</a></dd>{/if}
-    {#if open?.profile}<dt>Profile</dt><dd><ProfileMenu {session} profile={open.profile} {switchable} /></dd>{/if}
+    {#if open?.profile}<dt>Profile</dt><dd>{#key session}<ProfileMenu {session} profile={open.profile} box={store.boxes.get(session)} {switchable} />{/key}</dd>{/if}
     {#if account}<dt>Account</dt><dd><AccountMenu {session} {account} {switchable} onchanged={loadAccount} /></dd>{/if}
   </dl>
   {#key session}<BoxFacts {store} {session} {shown} />{/key}
