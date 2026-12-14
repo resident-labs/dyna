@@ -86,7 +86,7 @@ type Harness struct {
 	stopErr                               error              // guarded by starting; failed setup left an unconfirmed CLI
 	cancelSetup                           context.CancelFunc // guarded by mu; Close interrupts a stalled restart
 
-	fm      sync.Mutex // the mirror file: its path and entry count; never held with mu
+	fm      sync.Mutex // the mirror file: its path and entry count; if both are needed, lock mu first
 	mirror  string
 	nonce   int64
 	entries int64
@@ -101,7 +101,7 @@ type Harness struct {
 	turn       *turn
 	held       []contract.TurnInput // follow-ups waiting for the prompt response
 	sections   []contract.ContextSection
-	told       told            // what the process was told; it starts empty with each process (T3 adapter.ts promptInstructionStates)
+	told       told            // what this native conversation acknowledged since its last compaction
 	broken     bool            // agy's saved conversation fails every prompt (INVALID_THINKING_SIGNATURE); the next Start opens a new one
 	detached   bool            // a turn ended with agy still running a tool call or a reply: Abort then cancels it (quirk 3)
 	restart    bool            // a prompt ended in a failure found in the session log: the next use starts a new process (T3 runtimeRestartRequired)
@@ -238,6 +238,8 @@ func Prepare(c Config) (*Harness, error) {
 		if h.mirror, err = nextMirror(c.SessionDir); err != nil {
 			return nil, err
 		}
+	} else {
+		h.told.context, h.told.runtime = meta.Sections, meta.Runtime
 	}
 	return h, nil
 }
@@ -406,8 +408,7 @@ func (h *Harness) Connect(ctx context.Context) error {
 	}
 	h.mu.Lock()
 	h.p = p
-	// What a process was told, and any work it ran, goes with it (T3 keeps this state per runtime).
-	h.resetTold()
+	// A resumed native conversation retains the instructions it acknowledged.
 	h.detached, h.quarantine = false, false
 	h.mu.Unlock()
 	return nil
@@ -636,7 +637,7 @@ func (h *Harness) current(files map[string][]byte) []contract.ContextSection {
 // openSession resumes the conversation, or starts one when there is none, and applies the model. agy keeps its
 // conversations under --gemini-dir/antigravity-acp (--app-data-dir is joined under --gemini-dir), so they live with the login
 // and not in SessionDir. Nothing is appended to agy's system prompt: T3 appends only a session-invariant block
-// (ASUP:87-105), and Dyna has none. The instructions ride on the first prompt (turn.go).
+// (ASUP:87-105), and Dyna has none. Instructions ride on the first prompt and later changes as diffs (prompt.go).
 func (h *Harness) openSession(ctx context.Context, p *process, resume string) error {
 	params := map[string]any{"cwd": h.cfg.Dir, "mcpServers": p.client.Servers}
 	var res struct {
