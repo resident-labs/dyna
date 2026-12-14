@@ -221,20 +221,23 @@ func sessionHold(catalog accountCatalog, account private.AccountBinding, room co
 }
 
 // admitTarget is the model a conversation's new work would run: the profile it resolved from, the effective model, the
-// profile's harness, and the account provider the profiles name for the model, if any.
+// profile's harness, and the account provider the profiles name for the model, if any. Agent marks a workflow agent's own
+// conversation, which loads no Pi packages.
 type admitTarget struct {
 	Profile         contract.ProfileName
 	Model           contract.ModelChoice
 	Harness         contract.Harness
 	AccountProvider contract.AccountProvider
+	Agent           bool
 }
 
 // admitModel decides whether new work of a session's conversation on target may start, and on which activation: the main
 // conversation's target is the session's profile, an agent's its own, resolved from one snapshot of the profile registry. A
 // provider whose switch is under way, a room the active account does not serve, an owner's choice of another account, a
 // model two providers serve with none named, and Pi packages in the box of a PiG session hold the work. The caller records
-// the admission with the work and checks it with store.CheckAdmission in the same transaction. It takes no profile lock and reads nothing but the store, so a caller may
-// hold the registry's lock; errCatalogLoading says to try again once the engine has read the accounts' models.
+// the admission with the work and checks it with store.CheckAdmission in the same transaction. It takes no profile lock
+// and reads only the store and memory, so a caller may hold the registry's lock; errCatalogLoading says to try again once
+// the engine has read the accounts' models.
 func (a *AccountActions) admitModel(ctx context.Context, session store.Session, target admitTarget) (store.Admission, error) {
 	snapshot, err := a.service.store.ProviderActivations(ctx)
 	if err != nil {
@@ -261,26 +264,24 @@ func (a *AccountActions) admission(ctx context.Context, read func(context.Contex
 	case r.row.State != contract.ProviderActive:
 		admission.Hold = contract.ProviderHoldSwitching
 	default:
-		packages, err := a.packages(room, root, target.Harness)
-		if err != nil {
-			return admission, err
-		}
-		if len(packages) > 0 {
-			admission.Hold = contract.ProviderHoldPiPackages
-		} else {
+		admission.Hold, err = a.packageHold(room, root, target.Harness, target.Agent)
+		if err == nil && admission.Hold == "" {
 			admission.Activation = r.row.Activation
 		}
 	}
-	return admission, nil
+	return admission, err
 }
 
-// packages names the Pi packages a session in room would lose on a provider's conversation. A PiG session's box loads
-// their extensions, which no provider's conversation runs yet; agy loads none.
-func (a *AccountActions) packages(room contract.RoomID, root bool, harness contract.Harness) ([]string, error) {
-	if harness == contract.HarnessAgy {
-		return nil, nil
+// Only a PiG session's own conversation loads package extensions in the box. A provider's conversation cannot run them.
+func (a *AccountActions) packageHold(room contract.RoomID, root bool, harness contract.Harness, agent bool) (contract.ProviderHold, error) {
+	if agent || harness == contract.HarnessAgy {
+		return "", nil
 	}
-	return a.service.addons.Packages(room, root)
+	has, err := a.service.addons.HasPackages(room, root)
+	if has {
+		return contract.ProviderHoldPiPackages, err
+	}
+	return "", err
 }
 
 // ModelPolicy is the credential policy of a session's model requests in room. bound is the activation the conversation was

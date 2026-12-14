@@ -222,7 +222,8 @@ func (a *AccountActions) activationPreview(ctx context.Context, target contract.
 			if err != nil {
 				continue
 			}
-			r, err := a.resolve(ctx, func(context.Context) (accountCatalog, error) { return catalog, nil }, after, session.Room, pin, choice.ID, a.service.profiles.Harness(profile), a.namedProvider)
+			harness := a.service.profiles.Harness(profile)
+			r, err := a.resolve(ctx, func(context.Context) (accountCatalog, error) { return catalog, nil }, after, session.Room, pin, choice.ID, harness, a.namedProvider)
 			if err != nil {
 				return out, failure(err)
 			}
@@ -240,13 +241,11 @@ func (a *AccountActions) activationPreview(ctx context.Context, target contract.
 			}
 			if i > 0 {
 				entry.Workflows = append(entry.Workflows, profile)
-			} else if entry.Hold == "" {
-				packages, err := a.packages(session.Room, session.Root, a.service.profiles.Harness(profile))
+			}
+			if entry.Hold == "" {
+				entry.Hold, err = a.packageHold(session.Room, session.Root, harness, i > 0)
 				if err != nil {
 					return out, failure(err)
-				}
-				if len(packages) > 0 {
-					entry.Hold = contract.ProviderHoldPiPackages
 				}
 			}
 		}
@@ -280,7 +279,7 @@ func (a *AccountActions) packagesRefusal(ctx context.Context, out contract.Accou
 	if len(held) == 0 {
 		return nil
 	}
-	return &contract.Error{Code: contract.ErrConflict, Message: fmt.Sprintf("Pi packages' extensions do not run in a provider's conversations, and these sessions have some: %s; disable or remove those packages first (package list names them); nothing was changed", strings.Join(held, ", "))}
+	return &contract.Error{Code: contract.ErrConflict, Message: fmt.Sprintf("these sessions use Pi packages whose extensions cannot run on a provider: %s; use dyna package list to find them, then disable or remove them; nothing was changed", strings.Join(held, ", "))}
 }
 
 // AgyLegacyVerifier inspects, read-only, the hosts of a registration snapshot for any legacy agy program with access to a

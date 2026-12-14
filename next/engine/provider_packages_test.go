@@ -166,3 +166,46 @@ func TestPiPackagesDoNotHoldAgy(t *testing.T) {
 		t.Fatalf("the agy activation was refused for packages: %v", problem)
 	}
 }
+
+// A PiG session needs the room's extensions; a PiG workflow agent never does, even for an agy owner.
+func TestPiPackagesHoldOnlyTheSessionNotItsWorkflowAgents(t *testing.T) {
+	r := newWF2Rig(t)
+	profiles, err := loadAgyProfiles(t, agyProfilesJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.s.profiles = profiles
+	activation := activateTestModel(t, r.s)
+	if err := r.s.addons.Put(r.room, lintPackage); err != nil {
+		t.Fatal(err)
+	}
+	r.agentWorkspace(r.child, "ws", "")
+	sqlExec(t, r.st, `UPDATE sessions SET profile='gem' WHERE id=?`, r.child)
+	session, err := r.st.Session(r.ctx, r.child)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := r.run(`export const meta={name:'isolate',profiles:['other']}
+return await agent('read')`).Run
+	preview, problem := r.s.providerGate.AccountsActivate(r.ctx, owner, contract.AccountsActivateRequest{Account: activation.Account})
+	if problem != nil {
+		t.Fatal(problem)
+	}
+	if !slices.ContainsFunc(preview.Sessions, func(s contract.ActivationSession) bool {
+		return s.Session == r.child && s.Hold == "" && slices.Contains(s.Workflows, "other")
+	}) || !slices.ContainsFunc(preview.Sessions, func(s contract.ActivationSession) bool {
+		return s.Session == r.lead && s.Hold == contract.ProviderHoldPiPackages
+	}) {
+		t.Fatalf("preview: %+v", preview.Sessions)
+	}
+	node := r.nodeStart(run, "test", contract.Workflow2Agent, func(req *contract.Workflow2NodeStartRequest) {
+		req.Profile = "other"
+		req.Name = "agent"
+		req.Grant = &contract.Workflow2AgentGrant{Cwd: "/tmp/tree", ReadOnly: true}
+	})
+	turn := contract.AgentTurn{ID: node.Agent, Run: run, Node: "test", Profile: contract.WorkflowProfile{Name: "other"}, Post: true, Name: "agent", Persist: true, Tools: contract.AgentReadOnlyTools, Dir: "/tmp/tree"}
+	bound, problem := r.s.admitAgent(r.ctx, session, contract.AgentDispatchRequest{Workspace: "ws", Turn: turn}, "gen")
+	if problem != nil || bound.Activation != activation || bound.Harness != contract.HarnessPig {
+		t.Fatalf("PiG workflow agent: %+v %v", bound, problem)
+	}
+}

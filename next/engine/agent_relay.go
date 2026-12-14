@@ -26,6 +26,7 @@ func (s *Service) admitAgent(ctx context.Context, session store.Session, req con
 		var bound store.Conversation
 		var problem *contract.Error
 		err := s.withConversationProfile(name, func(snapshot conversationProfile) error {
+			snapshot.Agent = true
 			admission, err := s.providerGate.admitModel(ctx, session, snapshot.admitTarget)
 			if err != nil {
 				return err

@@ -176,30 +176,51 @@ func TestRootOnlyItemsAreBundledApartFromTheOthers(t *testing.T) {
 
 // A session's packages are the ones its box's bundles carry: global and its room's, enabled, and root-only ones for root.
 func TestPackagesAreTheOnesASessionsBoxGets(t *testing.T) {
-	f := &Files{Layout: box.Layout{Data: t.TempDir()}}
+	f := Open(box.Layout{Data: t.TempDir()})
 	for _, put := range []struct {
 		room contract.RoomID
 		item contract.Addon
 	}{
-		{"", contract.Addon{Kind: contract.AddonPackage, Name: "everywhere", Source: "npm:everywhere@1.0.0"}},
-		{"", contract.Addon{Kind: contract.AddonPackage, Name: "root-tools", Source: "npm:root-tools@1.0.0", RootOnly: true}},
-		{"r", contract.Addon{Kind: contract.AddonPackage, Name: "lint", Source: "npm:lint@1.0.0"}},
-		{"r", contract.Addon{Kind: contract.AddonPackage, Name: "off", Source: "npm:off@1.0.0", Disabled: true}},
-		{"r", contract.Addon{Kind: contract.AddonMCP, Name: "docs", URL: "https://docs.test/mcp"}},
-		{"other", contract.Addon{Kind: contract.AddonPackage, Name: "elsewhere", Source: "npm:elsewhere@1.0.0"}},
+		{"", contract.Addon{Kind: contract.AddonPackage, Name: "root-tools", RootOnly: true}},
+		{"r", contract.Addon{Kind: contract.AddonPackage, Name: "lint"}},
+		{"other", contract.Addon{Kind: contract.AddonPackage, Name: "off", Disabled: true}},
+		{"other", contract.Addon{Kind: contract.AddonMCP, Name: "docs"}},
+		{"other", contract.Addon{Kind: contract.AddonSkill, Name: "go"}},
 	} {
 		if err := f.Put(put.room, put.item); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if names, err := f.Packages("r", false); err != nil || !slices.Equal(names, []string{"everywhere", "lint"}) {
-		t.Fatal(names, err)
+	check := func(room contract.RoomID, root, want bool) {
+		t.Helper()
+		if got, err := f.HasPackages(room, root); err != nil || got != want {
+			t.Fatalf("room %s root %t: got %t, %v; want %t", room, root, got, err, want)
+		}
 	}
-	if names, err := f.Packages("r", true); err != nil || !slices.Equal(names, []string{"everywhere", "lint", "root-tools"}) {
-		t.Fatal(names, err)
+	check("r", false, true)
+	check("other", false, false)
+	check("empty", true, true)
+	// On restart, load the metadata even for a room with an unreadable skill. Admission needs no further disk reads.
+	f = Open(f.Layout)
+	if err := os.RemoveAll(f.Layout.Data); err != nil {
+		t.Fatal(err)
 	}
-	if names, err := f.Packages("empty", false); err != nil || !slices.Equal(names, []string{"everywhere"}) {
-		t.Fatal(names, err)
+	check("r", false, true)
+	check("other", false, false)
+	check("empty", true, true)
+}
+
+func TestUnreadablePackageScopeDoesNotLookEmpty(t *testing.T) {
+	layout := box.Layout{Data: t.TempDir()}
+	if err := os.MkdirAll(layout.Addons("r"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	f := Open(layout)
+	if _, err := f.HasPackages("r", false); err == nil {
+		t.Fatal("accepted a room whose add-on list could not be read")
+	}
+	if has, err := f.HasPackages("other", true); err != nil || has {
+		t.Fatal(has, err)
 	}
 }
 
