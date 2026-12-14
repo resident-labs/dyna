@@ -886,6 +886,7 @@ type BoxAgy struct {
 type ThinkingLevel string
 
 const (
+	ThinkingNative  ThinkingLevel = "native" // Leave the Vibe model's advertised default unchanged.
 	ThinkingOff     ThinkingLevel = "off"
 	ThinkingMinimal ThinkingLevel = "minimal"
 	ThinkingLow     ThinkingLevel = "low"

@@ -13,7 +13,7 @@ const agentsTable = `CREATE TABLE agents (id TEXT PRIMARY KEY, session TEXT NOT 
 // Every schema change adds an entry here and updates schema.sql. A store below floorVersion stops at floorCommit, so
 // steps below the floor go when the floor moves. Later steps are ordinary.
 var steps = map[int][]string{
-	155: {`CREATE TABLE vibe_accounts (id TEXT PRIMARY KEY, label TEXT NOT NULL, created INTEGER NOT NULL)`},
+	155: {`CREATE TABLE IF NOT EXISTS vibe_accounts (id TEXT PRIMARY KEY, label TEXT NOT NULL, created INTEGER NOT NULL)`},
 	// An earlier retry's provider cannot be inferred from the session's current conversation.
 	154: {`ALTER TABLE model_retry_inputs ADD COLUMN activation INTEGER NOT NULL DEFAULT 0`},
 	// Only matching open registrations have a known role. A retired route
