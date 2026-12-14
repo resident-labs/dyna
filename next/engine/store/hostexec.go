@@ -29,9 +29,12 @@ type HostexecRun struct {
 	Started time.Time
 }
 
-// StartHostexec serializes the last grant check with session close.
+// StartHostexec serializes the last grant check with session close and task end.
 func (s *Store) StartHostexec(ctx context.Context, run HostexecRun, who contract.Principal, room contract.RoomID, now time.Time) error {
 	return s.Write(ctx, func(tx *sql.Tx) error {
+		if err := checkTaskAdmission(ctx, tx, who.Session); err != nil {
+			return err
+		}
 		r, err := tx.Exec(`INSERT INTO hostexec_runs(op,grant_id,host,scope,started_at,timeout_ms) SELECT ?,id,?,?,?,? FROM grants WHERE id=? AND room=? AND to_kind=? AND to_id=? AND revoked_at IS NULL AND expired_at IS NULL AND EXISTS (SELECT 1 FROM sessions WHERE id=grants.to_id AND state!='closing' AND closed_at IS NULL)`, run.Op, run.Host, run.Scope, now.UnixMilli(), run.Timeout, run.Grant, room, who.Kind, who.Session)
 		if err != nil {
 			return err

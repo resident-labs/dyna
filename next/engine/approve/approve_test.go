@@ -414,3 +414,101 @@ func TestRecoverDoesNotWaitForExecutor(t *testing.T) {
 		<-updates
 	}
 }
+
+func taskFixture(t *testing.T) *fixture {
+	t.Helper()
+	f := setup(t)
+	if err := f.s.Store.Write(t.Context(), func(tx *sql.Tx) error {
+		_, err := tx.Exec(`INSERT INTO goals(room,number,session,text,done_when,state,created_at,updated_at) VALUES('room',1,'lead','text','done','active',1,1);
+INSERT INTO task_cycles(lead,room,goal,client_id,started_at,deadline,state) VALUES('lead','room',1,'key',1,4102444800000,'running');
+INSERT INTO task_sessions(session,lead) VALUES('lead','lead'),('worker','lead')`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+func TestTaskDeadlineFencesApprovalAndRecoveredQueue(t *testing.T) {
+	ctx, f := t.Context(), taskFixture(t)
+	pending := f.submit(t, principal("lead"))
+	queued := f.submit(t, principal("worker"))
+	if err := f.s.Store.Write(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.Exec("UPDATE operations SET state='approved' WHERE id=?", queued.ID); err != nil {
+			return err
+		}
+		// Timer hasn't fired; the service clock is still at the original submission time.
+		_, err := tx.Exec("UPDATE task_cycles SET deadline=2000000")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.Decide(ctx, contract.Principal{Kind: contract.PrincipalOwner}, pending.ID, contract.OpApproved, ""); !errors.Is(err, store.ErrTaskEnded) {
+		t.Fatalf("approve: %v", err)
+	}
+	if _, err := f.s.Submit(ctx, principal("worker"), contract.Operation{Room: "room", Args: fakeArgs{}}); !errors.Is(err, store.ErrTaskEnded) {
+		t.Fatalf("new operation: %v", err)
+	}
+	entry := f.s.Kinds[queued.Kind]
+	entry.Check = func(context.Context, contract.OpArgs, contract.Principal) error {
+		t.Error("an expired queued operation reached the executor check")
+		return nil
+	}
+	f.s.Kinds[queued.Kind] = entry
+	if err := f.s.Recover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.s.Wait(ctx, queued.ID)
+	if err != nil || got.State != contract.OpFailed || got.Result == nil || got.Result.Cause != contract.CauseStale || f.runs.Load() != 0 {
+		t.Fatalf("recovered: %+v, runs %d, error %v", got, f.runs.Load(), err)
+	}
+}
+
+func TestTaskEndDuringOperation(t *testing.T) {
+	for _, phase := range []string{"check", "execute"} {
+		t.Run(phase, func(t *testing.T) {
+			ctx, f := t.Context(), taskFixture(t)
+			f.class = contract.ClassAuto
+			end := func() error {
+				return f.s.Store.Write(ctx, func(tx *sql.Tx) error {
+					_, err := tx.Exec("UPDATE task_cycles SET state='cancelled'")
+					return err
+				})
+			}
+			entry := f.s.Kinds["test.run"]
+			if phase == "check" {
+				checks := 0
+				entry.Check = func(context.Context, contract.OpArgs, contract.Principal) error {
+					checks++
+					if checks == 2 { // after claim, not initial submission
+						return end()
+					}
+					return nil
+				}
+			} else {
+				entry.Execute = func(context.Context, contract.OpID, contract.OpArgs, contract.Principal) contract.OpResult {
+					if err := end(); err != nil {
+						t.Error(err)
+					}
+					return contract.OpResult{Output: "actual result"}
+				}
+			}
+			f.s.Kinds["test.run"] = entry
+			request := contract.Operation{Room: "room", Kind: "test.run", Args: fakeArgs{}}
+			op, err := f.s.SubmitWithClientID(ctx, principal("worker"), request, "key")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if phase == "check" {
+				if op.State != contract.OpFailed || op.Result == nil || op.Result.Cause != contract.CauseStale || f.runs.Load() != 0 {
+					t.Fatalf("expired during check: %+v", op)
+				}
+			} else if op.State != contract.OpDone || op.Result == nil || op.Result.Output != "actual result" {
+				t.Fatalf("running work did not settle: %+v", op)
+			}
+			if replay, err := f.s.SubmitWithClientID(ctx, principal("worker"), request, "key"); err != nil || replay.ID != op.ID || replay.State != op.State {
+				t.Fatalf("replay after task ended: %+v, %v", replay, err)
+			}
+		})
+	}
+}
