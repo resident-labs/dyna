@@ -30,7 +30,8 @@ export LC_ALL=C
 # GNU timeout returns 124 even when its TERM trap runs. Report only the
 # interrupted phase. A KILL or a lost frame can leave no marker at all.
 phase=50
-trap 'printf "\000DYNA-AGY:%s\000" "$phase"; exit 124' TERM
+timed_out() { printf "\000DYNA-AGY:%s\000" "$phase"; exit 124; }
+trap timed_out TERM
 root=$1
 [[ $root == /* && -d $root ]] || exit 40
 type -P podman >/dev/null || exit 41
@@ -86,6 +87,14 @@ on_disk=$(disk) || exit 33
 phase=57
 tagged=$(podman volume ls --format '{{.Name}}' --filter label=dyna.stack | sort) || exit 33
 phase=58
+# Only this shell holds the shared locks. A read-only helper can outlive
+# timeout, even in the same process group. Close every previous grant before
+# invoking anything (including flock for the next descriptor).
+held=()
+without_locks() (
+ for fd in "${held[@]}"; do exec {fd}<&- || exit 72; done
+ "$@"
+)
 expected=
 declare -A epochs=()
 selected=()
@@ -103,8 +112,12 @@ while IFS= read -r name; do
    [[ -e $path || -L $path ]] || exit 70
    [[ -f $path && ! -L $path ]] || exit 71
   done
-  exec {lock}< "$base.lock" {rotate}< "$base.rotate" || exit 72
-  flock -sn "$lock" && flock -sn "$rotate" || exit 73
+  exec {lock}< "$base.lock" || exit 72
+  without_locks flock -sn "$lock" || exit 73
+  held+=("$lock")
+  exec {rotate}< "$base.rotate" || exit 72
+  without_locks flock -sn "$rotate" || exit 73
+  held+=("$rotate")
   [[ /proc/$$/fd/$lock -ef $base.lock && /proc/$$/fd/$rotate -ef $base.rotate ]] || exit 74
   IFS= read -r value < "$base.epoch" || exit 75
   [[ $value =~ ^[1-9][0-9]{0,16}$ ]] || exit 76
@@ -114,6 +127,8 @@ while IFS= read -r name; do
  rows+=("$id $name ${epochs[$id]}")
 done <<< "$names"
 [[ $expected == "$tagged" ]] || exit 83
+inspect_locked() {
+trap timed_out TERM
 phase=59
 # Keep all namespace locks while inspecting one exact set. The projection
 # stays on this host. A partial command, duplicate or missing row is failure.
@@ -213,7 +228,13 @@ else
  no_process
 fi
 printf 'complete %s\n' "$2"
-if [[ -n $provider ]]; then printf 'provider %s\n' "$after"; fi`
+if [[ -n $provider ]]; then printf 'provider %s\n' "$after"; fi
+}
+# Wait in the foreground through the final observation. Only the child
+# knows the current phase; do not append a stale namespace marker on TERM.
+trap 'exit 124' TERM
+without_locks inspect_locked "$@"
+exit "$?"`
 
 // AgyInspection keeps only a link to the inspected socket, not the driver
 // lock. The caller must release it on every exit from the inventory batch.
