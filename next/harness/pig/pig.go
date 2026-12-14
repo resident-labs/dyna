@@ -68,6 +68,8 @@ type Config struct {
 	// ResultTool is a workflow step's return tool. On success its JSON details end the turn and become the result.
 	// Workers with a result tool also retain the individual closing messages for a text fallback.
 	ResultTool *extension.ToolDefinition
+	// TaskCompleted checks whether this turn's task lead ended its own goal.
+	TaskCompleted func(contract.TurnID) bool
 	// ShellPrefix runs ahead of every command of PiG's built-in bash tool, in the same shell, as an agent's environment.
 	ShellPrefix string
 }
@@ -249,11 +251,27 @@ func (h *Harness) start(ctx context.Context, c Config) error {
 					h.turn.result.ToolResult = data
 					// FinishTurn ends the agent loop before it polls steers. End the enclosing prompt too,
 					// so the coding session doesn't run compaction or an extension's settle continuation.
-					h.turn.finishResult()
+					h.turn.finishPrompt()
 				}
 				h.mu.Unlock()
 				return &agent.AgentTurnDecision{Action: agent.AgentTurnEnd}, nil
 			}
+			return previous(ctx, turn)
+		})
+	}
+	if c.TaskCompleted != nil {
+		previous := h.session.Agent().FinishTurnHook()
+		h.session.Agent().SetFinishTurn(func(ctx context.Context, turn agent.AgentTurnContext) (*agent.AgentTurnDecision, error) {
+			// Check after the whole batch, including calls inside codemode.
+			// End the prompt before a steer, compaction or final reply can
+			// ask for a model that the task no longer has admission to use.
+			h.mu.Lock()
+			if t := h.turn; t != nil && c.TaskCompleted(t.id) {
+				t.finishPrompt()
+				h.mu.Unlock()
+				return &agent.AgentTurnDecision{Action: agent.AgentTurnEnd}, nil
+			}
+			h.mu.Unlock()
 			return previous(ctx, turn)
 		})
 	}
@@ -401,11 +419,9 @@ func (h *Harness) run(ctx context.Context, id contract.TurnID, send func(context
 	}
 	t := newTurn(id, activity)
 	t.finished = h.Finished
-	sendCtx := context.WithoutCancel(ctx)
-	if h.resultTool != "" {
-		sendCtx, t.finishResult = context.WithCancel(sendCtx)
-		defer t.finishResult()
-	}
+	t.collectClosing = h.resultTool != ""
+	sendCtx, finish := context.WithCancel(context.WithoutCancel(ctx))
+	t.finishPrompt = finish
 	h.mu.Lock()
 	h.turn = t
 	h.mu.Unlock()
@@ -413,11 +429,17 @@ func (h *Harness) run(ctx context.Context, id contract.TurnID, send func(context
 	h.running = true
 	h.queue.Unlock()
 	sent := make(chan error, 1)
-	h.sends.Go(func() { sent <- send(sendCtx) })
+	h.sends.Go(func() {
+		defer finish()
+		sent <- send(sendCtx)
+	})
 	var err error
 	select {
 	case err = <-sent:
 	case <-ctx.Done():
+		if h.resultTool != "" {
+			finish()
+		}
 		err = ctx.Err()
 	}
 	// A run that ended takes no input, however it ended. An input queued after its last look at the queue reaches no

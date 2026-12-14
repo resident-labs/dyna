@@ -234,8 +234,8 @@ func TestTaskLeadCompletionAndEscalation(t *testing.T) {
 			outcome := contract.TurnCompleted
 			switch want {
 			case contract.TaskDone, contract.TaskDropped:
-				if _, e := s.GoalDone(ctx, lead, contract.GoalDoneRequest{Summary: "checkpoint", Drop: want == contract.TaskDropped}); e != nil {
-					t.Fatal(e)
+				if got, e := s.GoalDone(ctx, lead, contract.GoalDoneRequest{Summary: "checkpoint", Drop: want == contract.TaskDropped}); e != nil || got.CompletedTurn != d.Turn {
+					t.Fatalf("completion: %+v %v", got, e)
 				}
 			case contract.TaskCancelled:
 				if _, e := s.TaskCancel(ctx, by, contract.TaskCancelRequest{Lead: lead.Session}); e != nil {
@@ -262,6 +262,9 @@ func TestTaskLeadCompletionAndEscalation(t *testing.T) {
 				if err := s.store.EndTurn(ctx, lead.Session, output, ended); err != nil {
 					t.Fatal(err)
 				}
+			}
+			if rows(t, s.store, "SELECT count(*) FROM turns WHERE id=? AND outcome=?", d.Turn, output.Outcome) != 1 {
+				t.Fatalf("lost real outcome %s", output.Outcome)
 			}
 			if err := s.FailureNotices(ctx); err != nil {
 				t.Fatal(err)

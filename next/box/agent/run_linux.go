@@ -283,6 +283,7 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 			ModelInstructions: hello.ModelInstructions,
 			New:               open.New,
 			Resume:            open.Resume,
+			TaskCompleted:     dynaTools.TaskCompleted,
 			Extensions:        []extension.InlineExtension{dynaext.Extension(dynaext.Config{Tools: tools.Bind(contract.ToolScope{Dir: workdir}), Turn: turn, Dyna: dynaTools, Interrupts: interrupts})},
 			Notice:            func(text string) { go notice(text) },
 		})

@@ -99,7 +99,10 @@ type GoalDoneRequest struct {
 	Summary string `json:"summary"`
 	Drop    bool   `json:"drop,omitempty"`
 }
-type GoalDoneResponse struct{}
+type GoalDoneResponse struct {
+	// Only a task lead ending its own assignment ends the calling turn.
+	CompletedTurn TurnID `json:"completedTurn,omitempty"`
+}
 
 // GoalJournalRequest adds Text to a goal's journal. Without Text it only reads.
 type GoalJournalRequest struct {
@@ -136,10 +139,11 @@ type GoalItemChanged struct {
 }
 
 type GoalEnded struct {
-	Goal    GoalID    `json:"goal"`
-	Session SessionID `json:"session,omitempty"`
-	State   GoalState `json:"state"`
-	Summary string    `json:"summary"`
+	Goal          GoalID    `json:"goal"`
+	Session       SessionID `json:"session,omitempty"`
+	State         GoalState `json:"state"`
+	Summary       string    `json:"summary"`
+	CompletedTurn TurnID    `json:"completedTurn,omitempty"`
 }
 
 func (GoalSet) EventType() EventType         { return "goal.set" }

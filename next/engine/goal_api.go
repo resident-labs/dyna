@@ -169,10 +169,11 @@ func (s *Service) GoalDone(ctx context.Context, caller contract.Principal, req c
 	if err != nil {
 		return contract.GoalDoneResponse{}, failure(err)
 	}
-	if err := s.store.EndGoal(ctx, req, event); err != nil {
+	response, err := s.store.EndGoal(ctx, req, event)
+	if err != nil {
 		return contract.GoalDoneResponse{}, goalProblem(err)
 	}
-	return contract.GoalDoneResponse{}, nil
+	return response, nil
 }
 
 func (s *Service) GoalJournal(ctx context.Context, caller contract.Principal, req contract.GoalJournalRequest) (contract.GoalJournalResponse, *contract.Error) {

@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/resident-labs/dyna/box/mcphttp"
 	"github.com/resident-labs/dyna/box/post"
@@ -46,6 +47,14 @@ type Server struct {
 	remote    Remote // set on a server whose calls run elsewhere; its route is then unused
 	transport mcphttp.Transport
 	agy       surface
+	completed atomic.Pointer[contract.TurnID]
+}
+
+// TaskCompleted reports only a successful goal.done acknowledgement on this
+// harness's private MCP server, including calls nested inside codemode.
+func (s *Server) TaskCompleted(turn contract.TurnID) bool {
+	id := s.completed.Load()
+	return id != nil && *id == turn
 }
 
 // route is where a call's work goes: the session's API, the box's own tools, and the files a call names.
@@ -443,6 +452,12 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, surf surface) {
 				var verb string
 				p.compact = surf.compact
 				out := s.callVerb(ctx, s.route, p, &verb)
+				if p.Name == "goal" && verb == "done" && !out.IsError {
+					var done contract.GoalDoneResponse
+					if json.Unmarshal(out.StructuredContent, &done) == nil && done.CompletedTurn != "" {
+						s.completed.Store(&done.CompletedTurn)
+					}
+				}
 				if surf.compact && out.IsError {
 					out = s.withHelp(out, p.Name, verb)
 				}

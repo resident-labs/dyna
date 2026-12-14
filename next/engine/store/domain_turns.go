@@ -36,6 +36,23 @@ func (s *Store) endTurn(ctx context.Context, session contract.SessionID, output 
 				return err
 			}
 		}
+		// The cooperative stop can beat the goal.done response to the worker.
+		// Only that bare abort counts as success. Keep failures and not-started
+		// outcomes intact, and apply the same rule on output replay.
+		if output.Outcome == contract.TurnStopped && output.Cause == "" && output.Error == "" {
+			var completed bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM events
+ WHERE room=? AND from_kind='session' AND from_id=? AND type='goal.ended'
+ AND seq>(SELECT started_seq FROM turns WHERE id=?3) AND json_extract(body,'$.completedTurn')=?3)`, event.Room, session, output.Turn).Scan(&completed); err != nil {
+				return err
+			}
+			if completed {
+				output.Outcome = contract.TurnCompleted
+				body := event.Body.(contract.TurnEnded)
+				body.Outcome = output.Outcome
+				event.Body = body
+			}
+		}
 		// Ending a turn removes its admission marker. Read it under this write
 		// before fencing the lost generation: a provider hold or a workspace
 		// change while queued cannot make the original input uncertain.
