@@ -154,6 +154,12 @@ func TestQuotaTransfer(t *testing.T) {
 	if err := r.st.Read().QueryRow(`SELECT due FROM model_retry_inputs WHERE session='s1'`).Scan(&due); err != nil || due != deadline {
 		t.Fatalf("inactive clear woke another account: %d %v", due, err)
 	}
+	if err := r.st.ResumeAccountRetries(r.ctx, "z", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.st.Read().QueryRow(`SELECT due FROM model_retry_inputs WHERE session='s1'`).Scan(&due); err != nil || due != deadline {
+		t.Fatalf("legacy clear woke active provider: %d %v", due, err)
+	}
 	if err := r.st.ResumeAccountRetries(r.ctx, "b", time.Now()); err != nil {
 		t.Fatal(err)
 	}

@@ -61,7 +61,7 @@ func nextModelRetry(ctx context.Context, tx *sql.Tx, session contract.SessionID)
 // ReleaseModelRetries makes future proxy-model retries due on the next sweep. Antigravity has its own quota gate.
 func (s *Store) ReleaseModelRetries(ctx context.Context, now time.Time) error {
 	return s.Write(ctx, func(tx *sql.Tx) error {
-		return releaseModelRetries(ctx, tx, now, false, 0)
+		return releaseModelRetries(ctx, tx, now, false, nil)
 	})
 }
 
@@ -71,27 +71,30 @@ func (s *Store) ReleaseModelRetries(ctx context.Context, now time.Time) error {
 func (s *Store) ResumeAccountRetries(ctx context.Context, account contract.AccountID, now time.Time) error {
 	return s.Write(ctx, func(tx *sql.Tx) error {
 		var generation int64
-		err := tx.QueryRowContext(ctx, `SELECT CASE WHEN p.provider IS NULL THEN 0 WHEN p.account=a.id AND p.state=? THEN p.generation ELSE -1 END
- FROM accounts a LEFT JOIN provider_activations p ON p.provider=a.provider WHERE a.id=?`, contract.ProviderActive, account).Scan(&generation)
-		if err != nil || generation < 0 {
+		err := tx.QueryRowContext(ctx, `SELECT coalesce(p.generation,0) FROM accounts a LEFT JOIN provider_activations p ON p.provider=a.provider
+ WHERE a.id=? AND (p.provider IS NULL OR (p.account=a.id AND p.state=?))`, account, contract.ProviderActive).Scan(&generation)
+		if err == sql.ErrNoRows {
+			return nil
+		}
+		if err != nil {
 			return err
 		}
-		return releaseModelRetries(ctx, tx, now, false, generation)
+		return releaseModelRetries(ctx, tx, now, false, &generation)
 	})
 }
 
 // A session can owe two retries on different harnesses. Neither the current
 // box nor the most recent turn identifies which held input to release.
-// A positive activation narrows the release to one displaced account generation.
-func releaseModelRetries(ctx context.Context, tx *sql.Tx, now time.Time, agy bool, activation int64) error {
-	if _, err := tx.ExecContext(ctx, `UPDATE model_retry_inputs SET due=?1 WHERE due>?1 AND agy=?2 AND (?3=0 OR activation=?3)`, now.UnixMilli(), agy, activation); err != nil {
+// Only a whole sweep passes nil. Zero selects legacy retries, not all generations.
+func releaseModelRetries(ctx context.Context, tx *sql.Tx, now time.Time, agy bool, activation *int64) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE model_retry_inputs SET due=?1 WHERE due>?1 AND agy=?2 AND (?3 IS NULL OR activation=?3)`, now.UnixMilli(), agy, activation); err != nil {
 		return err
 	}
 	// While a turn runs the timer describes that turn. EndTurn will restore
 	// the earliest pending deadline, including any release made here.
 	_, err := tx.ExecContext(ctx, `UPDATE sessions AS s SET (model_retry_at,model_retries)=(
  SELECT due,attempts FROM model_retry_inputs WHERE session=s.id ORDER BY due,seq LIMIT 1)
- WHERE s.model_retry_at>?1 AND EXISTS (SELECT 1 FROM model_retry_inputs WHERE session=s.id AND due=?1 AND agy=?2 AND (?3=0 OR activation=?3))`, now.UnixMilli(), agy, activation)
+ WHERE s.model_retry_at>?1 AND EXISTS (SELECT 1 FROM model_retry_inputs WHERE session=s.id AND due=?1 AND agy=?2 AND (?3 IS NULL OR activation=?3))`, now.UnixMilli(), agy, activation)
 	return err
 }
 

@@ -401,7 +401,7 @@ func (s *Store) PublishProviderActivation(ctx context.Context, attempt private.A
 				return err
 			}
 		} else if previous > 0 {
-			if err := releaseModelRetries(ctx, tx, now, false, previous); err != nil {
+			if err := releaseModelRetries(ctx, tx, now, false, &previous); err != nil {
 				return err
 			}
 		}

@@ -147,7 +147,7 @@ func (s *Store) releaseAgyRetries(ctx context.Context, tx *sql.Tx, now time.Time
 	if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM agy_limits WHERE account="+agyKey+" AND until>?)", now.UnixMilli()).Scan(&limited); err != nil || limited {
 		return err
 	}
-	return releaseModelRetries(ctx, tx, now, true, 0)
+	return releaseModelRetries(ctx, tx, now, true, nil)
 }
 
 // wakeAgySessions queues a dispatch for every open agy session, for the streams that are connected, when what held them ends.
