@@ -1,6 +1,7 @@
 package api
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"net"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 
 	"github.com/resident-labs/dyna/contract"
@@ -64,12 +66,19 @@ func (l *checkedListener) Accept() (net.Conn, error) {
 type socket struct {
 	server   *http.Server
 	listener net.Listener
+	standing bool
+	closed   atomic.Bool
 }
 
 // BoxSocketGeneration is an opaque process-local listener identity. Keeping the
 // entry alive makes replacement distinguishable without a counter or stored epoch.
 // An absent listener is a generation too: it cannot retire a later registration.
 type BoxSocketGeneration struct{ entry *socket }
+
+// Current can run inside a store write without taking the socket registry lock.
+func (g BoxSocketGeneration) Current() bool {
+	return g.entry != nil && !g.entry.closed.Load()
+}
 
 // Sockets owns listener lifetimes and revokes existing connections on removal.
 type Sockets struct {
@@ -123,11 +132,21 @@ var ErrBoxRetired = errors.New("box socket permanently retired")
 
 // AddBox binds a fresh box to its immutable session and room.
 func (s *Sockets) AddBox(id contract.BoxID, session contract.SessionID, room contract.RoomID) error {
+	return s.AddSessionBox(id, session, room, false)
+}
+
+// AddSessionBox gives a standing lead a new path even on engine restart. An
+// old SSH master can still have a stream open queued for the previous path.
+func (s *Sockets) AddSessionBox(id contract.BoxID, session contract.SessionID, room contract.RoomID, standing bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.openBox(id, session, room, standing)
+}
+
+func (s *Sockets) openBox(id contract.BoxID, session contract.SessionID, room contract.RoomID, standing bool) error {
 	if id == "" || session == "" || room == "" || string(id) == "." || string(id) == ".." || strings.ContainsAny(string(id), "/\\") {
 		return fmt.Errorf("invalid box binding")
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	// A listener restored during a tentative stop is still fenced by
 	// boxHandler. Rollback can release it; commit irrevocably retires it.
 	if s.requests[id] == boxRetired {
@@ -139,17 +158,48 @@ func (s *Sockets) AddBox(id contract.BoxID, session contract.SessionID, room con
 	if err := s.acquire(); err != nil {
 		return err
 	}
-	path := filepath.Join(s.runtime, "boxes", string(id)+".sock")
+	name := string(id) + ".sock"
+	if standing {
+		// Shorter than an ordinary box ID plus suffix (Unix sun_path is 108 bytes).
+		name = "." + rand.Text()
+	}
+	path := filepath.Join(s.runtime, "boxes", name)
 	l, err := listen(path)
 	if err != nil {
 		return err
 	}
 	caller := Caller{Principal: contract.Principal{Kind: contract.PrincipalSession, Session: session}, Box: id, Room: room, RoomName: s.api.roomName(room)}
-	entry := &socket{listener: l}
+	entry := &socket{listener: l, standing: standing}
 	entry.server = &http.Server{Handler: s.boxHandler(id, entry, s.api.handler(caller))}
 	s.boxes[id] = entry
 	go entry.server.Serve(l)
 	return nil
+}
+
+// StandingPath returns the unique destination of this standing listener.
+func (s *Sockets) StandingPath(id contract.BoxID) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if entry := s.boxes[id]; entry != nil && entry.standing {
+		return entry.listener.Addr().String()
+	}
+	return ""
+}
+
+// RotateStandingBox revokes even accepted connections whose handlers have
+// not yet started. The replacement stays fenced until its caller releases it.
+func (s *Sockets) RotateStandingBox(id contract.BoxID, session contract.SessionID, room contract.RoomID) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	old := s.boxes[id]
+	if s.requests[id] != boxFenced || old == nil || !old.standing {
+		return errors.New("standing box listener is missing or not fenced")
+	}
+	delete(s.boxes, id)
+	if err := closeSocket(old); err != nil {
+		return err
+	}
+	return s.openBox(id, session, room, true)
 }
 
 // Closing an HTTP server revokes connections but does not join its handlers.
@@ -335,6 +385,7 @@ func listen(path string) (net.Listener, error) {
 }
 
 func closeSocket(s *socket) error {
+	s.closed.Store(true)
 	// Close the listener even if Serve has not started yet.
 	err := s.listener.Close()
 	serverErr := s.server.Close()
