@@ -96,6 +96,9 @@ test("a live v2 run from a list or read replaces the ended run an event stored o
   assert.equal(room.runs.get("wr2")?.state, "failed");
   // Reopened with --continue while the stream was down: the list after the reconnect holds the next version.
   room.noteRun({ ...run, state: "running", version: 2 });
+  // Neither a status read nor an event from before the restart can bring the previous result back.
+  room.noteRun({ ...run, state: "failed" });
+  room.apply(event(0, { type: "workflow.changed", body: { run: { ...run, state: "done" } } }));
   assert.deepEqual([room.runs.get("wr")?.state, room.runs.get("wr")?.version], ["running", 2]);
 });
 
@@ -344,6 +347,20 @@ test("a DM window reads and keeps only the events whose home is that DM", async 
   } finally { server.restore(); }
 });
 
+test("leaving a conversation stops only that window from receiving live events", async () => {
+  const server = engine(0, []);
+  try {
+    const room = new RoomStore("r");
+    const { view: previous, leave } = room.window(feed);
+    const { view: current } = room.window(feed);
+    await Promise.all([previous.jumpToPresent(), current.jumpToPresent()]);
+    leave();
+    room.apply(event(1, { type: "post.created", body: { text: "next", home: feed } }));
+    assert.deepEqual(previous.seqs, []);
+    assert.deepEqual(current.seqs, [1]);
+  } finally { server.restore(); }
+});
+
 test("session.list gives running turns and failures, and a live DM answer lands in the DM, not the feed", async () => {
   const listed = { lastRead: 0, name: "Agent", parent: "", profile: "p", box: "b", boxState: "ready", computer: "stopped", goal: "", startedAt: "", hadJobs: false } as const;
   const server = engine(3, [{ id: "s", ...listed, turn: "t" }, { id: "x", ...listed, name: "Other", lastOutcome: "failed" }]);
@@ -351,8 +368,8 @@ test("session.list gives running turns and failures, and a live DM answer lands 
     const room = new RoomStore("r", () => () => {});
     await room.open();
     assert.deepEqual([room.turns.get("s"), room.failed.has("x")], ["t", true]);
-    const feedWindow = room.window(feed);
-    const dmWindow = room.window(dm);
+    const { view: feedWindow } = room.window(feed);
+    const { view: dmWindow } = room.window(dm);
     await Promise.all([feedWindow.jumpToPresent(), dmWindow.jumpToPresent()]);
     // The first read finds the seq of x's failure among the newest turn.ended events.
     assert.deepEqual(server.requests, ["before 4", "before 9007199254740991", "before 9007199254740991"]);
@@ -523,7 +540,7 @@ test("activity labels follow the running turn and never reach a window", async (
   try {
     const room = new RoomStore("r", () => () => {});
     await room.open();
-    const feedWindow = room.window(feed);
+    const { view: feedWindow } = room.window(feed);
     await feedWindow.jumpToPresent();
     const label = (turn: string, text: string) => event(0, { type: "turn.activity", body: { session: "s", turn, kind: "tool", label: text } });
     assert.equal(room.activity.get("s"), "read spec.md");
@@ -663,7 +680,7 @@ test("archived crew events apply without a v1 workflow lookup", async () => {
   try {
     const store = new RoomStore("r", () => () => {});
     await store.open();
-    const window = store.window({ kind: "feed" });
+    const { view: window } = store.window({ kind: "feed" });
     await new Promise(done => setTimeout(done));
     store.apply(event(6, { type: "session.started", body: { session: "crew2", name: "crew-2", profile: "p", workflow: true } }));
     assert.deepEqual(store.members.map(item => item.session), ["crew", "crew2"]);
@@ -706,7 +723,7 @@ test("typed engine waits load and refresh once for a batch, clear, and never ove
   } finally { store.close(); globalThis.fetch = original; }
 });
 
-test("one owner loads workflows and waits; first hello repairs only positions", async () => {
+test("each hello reads workflows and positions; only reconnect refreshes waits", async () => {
   const original = globalThis.fetch;
   const counts = new Map<string, number>();
   let hello: (reconnect?: boolean) => void = () => {};
@@ -719,7 +736,7 @@ test("one owner loads workflows and waits; first hello repairs only positions", 
   try {
     await room.open();
     const reads = () => ["workflow.list", "room.list", "session.list"].map(method => counts.get(method) ?? 0);
-    assert.deepEqual(reads(), [1, 0, 1]);
+    assert.deepEqual(reads(), [0, 0, 1]);
     hello();
     await room.rereading; await room.waitingRead;
     assert.deepEqual(reads(), [1, 1, 2]);
@@ -741,7 +758,7 @@ test("room snapshots share a round trip after the session baseline", async () =>
   globalThis.fetch = async input => {
     const method = String(input).split("/").at(-1)!;
     requested.push(method);
-    if (["session.list", "op.list", "question.list", "workflow.list"].includes(method)) {
+    if (["session.list", "op.list", "question.list"].includes(method)) {
       await new Promise<void>(resolve => pending.set(method, resolve));
     }
     return new Response(JSON.stringify({ rooms: [], sessions: [], operations: [], questions: [], runs: [], seq: 10 }));
@@ -753,8 +770,8 @@ test("room snapshots share a round trip after the session baseline", async () =>
     assert.deepEqual(requested, ["session.list"]);
     pending.get("session.list")!();
     await new Promise(resolve => setImmediate(resolve));
-    for (const method of ["op.list", "question.list", "workflow.list"]) assert.ok(pending.has(method), method);
-    for (const method of ["op.list", "question.list", "workflow.list"]) pending.get(method)!();
+    for (const method of ["op.list", "question.list"]) assert.ok(pending.has(method), method);
+    for (const method of ["op.list", "question.list"]) pending.get(method)!();
     await opening;
   } finally { room.close(); globalThis.fetch = original; }
 });

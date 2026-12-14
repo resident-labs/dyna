@@ -62,7 +62,7 @@ func TestAccountActionKeepsSecretOutOfAudit(t *testing.T) {
 	go func() { _ = server.Serve(proxy.Listener) }()
 	defer server.Close()
 	core := New(st, nil, nil, time.Now)
-	actions := NewAccountActions(core, proxy.Connections("invented-management-key", st, time.Now), proxy.Quotas("invented-management-key", st, time.Now))
+	actions := core.ConfigureAccounts(proxy.Connections("invented-management-key", st, time.Now), proxy.Quotas("invented-management-key", st, time.Now))
 	if err := core.ConfigureOperations(ctx, map[contract.OpKind]approve.Entry{"accounts.action": actions.Entry()}, time.Minute); err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +107,7 @@ func TestAccountLimitsOwnerAction(t *testing.T) {
 		t.Fatal(err)
 	}
 	core := New(st, nil, nil, time.Now)
-	actions := NewAccountActions(core, nil, nil)
+	actions := core.providerGate
 	if err := core.ConfigureOperations(ctx, map[contract.OpKind]approve.Entry{"accounts.action": actions.Entry()}, time.Minute); err != nil {
 		t.Fatal(err)
 	}
@@ -194,7 +194,7 @@ func TestAccountsResumeClearsProxyCooldownAndRefusesSignedOut(t *testing.T) {
 	defer server.Close()
 
 	core := New(st, nil, nil, time.Now)
-	actions := NewAccountActions(core, proxy.Connections("invented-management-key", st, time.Now), proxy.Quotas("invented-management-key", st, time.Now))
+	actions := core.ConfigureAccounts(proxy.Connections("invented-management-key", st, time.Now), proxy.Quotas("invented-management-key", st, time.Now))
 	if err := core.ConfigureOperations(ctx, map[contract.OpKind]approve.Entry{"accounts.action": actions.Entry()}, time.Minute); err != nil {
 		t.Fatal(err)
 	}
@@ -298,7 +298,7 @@ func TestAccountsResumeClearsOnlyResumedAccountQuotaCache(t *testing.T) {
 
 	core := New(st, nil, nil, time.Now)
 	quotas := proxy.Quotas("invented-management-key", st, time.Now)
-	actions := NewAccountActions(core, proxy.Connections("invented-management-key", st, time.Now), quotas)
+	actions := core.ConfigureAccounts(proxy.Connections("invented-management-key", st, time.Now), quotas)
 	if err := core.ConfigureOperations(ctx, map[contract.OpKind]approve.Entry{"accounts.action": actions.Entry()}, time.Minute); err != nil {
 		t.Fatal(err)
 	}
@@ -365,9 +365,7 @@ EOF
 	if err := st.AddAgyAccount(ctx, "agy_one", "Personal", now); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.ActivateAgyAccount(ctx, "agy_one"); err != nil {
-		t.Fatal(err)
-	}
+	sqlExec(t, st, "INSERT INTO agy_account(one,active) VALUES(1,'agy_one')")
 	if err := st.Write(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, "INSERT INTO agy_limits(account,until) VALUES('agy_one',?)", now.Add(48*time.Hour).UnixMilli())
 		return err
@@ -377,11 +375,11 @@ EOF
 
 	core := New(st, nil, nil, time.Now)
 	core.SetLayout(layout)
-	actions := NewAccountActions(core, nil, nil)
+	actions := core.providerGate
 	actions.SetAgyLogin(agylogin.New(agylogin.Config{Layout: layout, NewID: store.NewAgyAccountID, Publish: actions.PublishAgy}))
 
 	got := actions.AgyQuotas(ctx)
-	if len(got) != 1 || got[0].AccountID != "agy_one" || !got[0].Active || len(got[0].Windows) != 1 {
+	if len(got) != 1 || got[0].AccountID != "agy_one" || got[0].Active || len(got[0].Windows) != 1 {
 		t.Fatalf("AgyQuotas = %+v", got)
 	}
 	limits, err := st.AgyLimits(ctx, now)

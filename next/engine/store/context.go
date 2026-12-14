@@ -279,14 +279,6 @@ func (s *Store) SavedTurnSections(ctx context.Context, turn contract.TurnID) ([]
 	return sections, true, err
 }
 
-// DispatchTurnModel records the model the engine dispatched a turn on. A replay keeps the first one.
-func (s *Store) DispatchTurnModel(ctx context.Context, turn contract.TurnID, model string) error {
-	return s.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, "UPDATE turns SET dispatched_model=? WHERE id=? AND dispatched_model=''", model, turn)
-		return err
-	})
-}
-
 // RecentTurnModels returns the models of a session's last two dispatched turns: the running one and the one before it.
 // The engine wrote these values, so a box cannot name a model of its own here.
 func (s *Store) RecentTurnModels(ctx context.Context, session contract.SessionID) ([]string, error) {

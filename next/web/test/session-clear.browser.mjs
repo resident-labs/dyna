@@ -108,6 +108,7 @@ function answer(method, req) {
     case "session.list": return { sessions, seq: 10 };
     case "session.account": return { choices: [] };
     case "events.list": return { events: [], names: { "ses-root": "root", "ses-worker": "fresh-start" } };
+    case "instructions.get": return { text: "Keep answers short.", hash: "hash" };
     case "transcript.read": return transcriptFor(req.session);
     case "session.clear": {
       clearCalls.push(req);
@@ -193,6 +194,24 @@ try {
     await page.getByRole("separator").filter({ hasText: "Conversation cleared" }).waitFor({ timeout: 5000 });
     await page.getByText("Starting fresh on the release checklist", { exact: false }).waitFor({ timeout: 5000 });
     await page.screenshot({ path: `${output}/divider-${width}-dark.png` });
+
+    // A missing session keeps its empty thread mounted but shows only the error.
+    await page.goto(`${base}/r/room-dyna/s/missing`);
+    await page.getByText("There is nothing to show for this session.").waitFor();
+    const thread = page.locator(".thread-frame");
+    assert.equal(await thread.count(), 1);
+    assert.equal(await thread.isVisible(), false);
+    await page.getByText("Back to dyna", { exact: true }).click();
+    await page.locator('.virtual[aria-label="Feed"]').waitFor();
+
+    // The instructions editor takes the sessions panel's space until the reader goes back.
+    await page.goto(`${base}/r/room-dyna/instructions`);
+    await page.getByText("Where should these instructions apply?").waitFor();
+    assert.equal(await page.locator("aside.members").isVisible(), false);
+    assert.equal(await page.locator("main").evaluate(el => el.getBoundingClientRect().right), width);
+    await page.getByRole("button", { name: "Back to room" }).click();
+    await page.locator('.virtual[aria-label="Feed"]').waitFor();
+    assert.equal(await page.locator("aside.members").isVisible(), width === 1440);
   }
 
   assert.equal(clearCalls.length, 2);

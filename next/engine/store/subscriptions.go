@@ -620,11 +620,14 @@ func (s *Store) FireDigest(ctx context.Context, sub Subscription, event contract
 
 // BeginRun claims a due subscription for one Run, and returns the event that Run is for, or nil for a schedule's. The unique row
 // is what stops two Runs of a subscription overlapping, and the check on due_at is what stops one firing being started twice.
-func (s *Store) BeginRun(ctx context.Context, sub Subscription, run HookRun) (bool, *contract.Event, error) {
+func (s *Store) BeginRun(ctx context.Context, sub Subscription, run HookRun, p *EnginePlacement) (bool, *contract.Event, error) {
 	begun := false
 	var event *contract.Event
 	err := s.Write(ctx, func(tx *sql.Tx) error {
 		begun, event = false, nil
+		if ok, err := permitsPlacement(ctx, tx, run.Host, p); err != nil || !ok {
+			return err
+		}
 		result, err := tx.ExecContext(ctx, "UPDATE subscriptions SET due_at=? WHERE id=? AND enabled=1 AND due_at=?", nextDue(sub, run.StartedAt), sub.ID, millis(sub.DueAt))
 		if err != nil {
 			return err

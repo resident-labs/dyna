@@ -2,85 +2,19 @@ package engine
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/engine/prompt"
 	"github.com/resident-labs/dyna/engine/store"
+	"github.com/resident-labs/dyna/harness"
 )
-
-var (
-	// agentTimeout is how long a call waits for an in-box agent's answer. Variables, so that a test need not wait them out.
-	agentTimeout = 15 * time.Minute
-	// agentStopWait is how long a call waits for the text of an agent it stopped.
-	agentStopWait = 10 * time.Second
-	// agentBoxCheck is how often a call looks whether the box the agent runs in is still there.
-	agentBoxCheck = 2 * time.Second
-)
-
-// agentSpec is one turn of an in-box agent. Its tools are the read-only list: the engine asks for no other.
-type agentSpec struct {
-	ID           contract.AgentID
-	Name         string
-	Profile      contract.WorkflowProfile
-	Instructions string
-	Persist      bool
-	Orient       bool
-	FreshPrompt  string
-	Prompt       string
-}
-
-// agentCause says why a call stopped waiting before the agent finished, or is empty when it finished.
-type agentCause string
-
-const (
-	agentCancelled agentCause = "cancelled" // the caller's own turn was stopped
-	agentTimedOut  agentCause = "timeout"
-	agentBoxGone   agentCause = "box" // the box went away, and the agent with it
-)
-
-// agentResult is what the agent said, or the text it had when it was stopped.
-type agentResult struct {
-	contract.AgentEndedRequest
-	Cause agentCause
-}
-
-// agentRun is a call waiting for its agent.
-type agentRun struct {
-	session contract.SessionID
-	ended   chan contract.AgentEndedRequest
-}
-
-// agentRuns are the calls waiting, by agent ID.
-type agentRuns struct {
-	mu   sync.Mutex
-	runs map[contract.AgentID]*agentRun
-}
-
-func (r *agentRuns) add(id contract.AgentID, run *agentRun) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.runs == nil {
-		r.runs = make(map[contract.AgentID]*agentRun)
-	}
-	r.runs[id] = run
-}
-
-func (r *agentRuns) get(id contract.AgentID) *agentRun {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.runs[id]
-}
-
-func (r *agentRuns) remove(id contract.AgentID) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	delete(r.runs, id)
-}
 
 // sendAgent queues a message for the session's box. It reports false when the box has no channel or it does not take it.
 func (s *Service) sendAgent(session contract.SessionID, body contract.BoxMessageBody) bool {
@@ -93,77 +27,13 @@ func (s *Service) sendAgent(session contract.SessionID, body contract.BoxMessage
 	return channel != nil && channel.SendAgent(body)
 }
 
-// askAgent runs one turn of an in-box agent in the session's box, beside the session's running turn, and waits for its answer. It
-// ends early on ctx, on the timeout and when the box goes away; it stops the agent unless the box is gone, and
-// returns the text the agent had, which a stopped agent still sends.
-func (s *Service) askAgent(ctx context.Context, session store.Session, spec agentSpec) (agentResult, error) {
-	if session.Turn == "" {
-		return agentResult{}, errors.New("the session has no running turn to file the agent under")
-	}
-	delivery, err := s.store.TurnDelivery(ctx, session.ID, session.Turn)
-	if err != nil {
-		return agentResult{}, err
-	}
-	run := &agentRun{session: session.ID, ended: make(chan contract.AgentEndedRequest, 1)}
-	s.agents.add(spec.ID, run)
-	defer s.agents.remove(spec.ID)
-	if err := s.store.StartAgent(ctx, store.Agent{ID: spec.ID, Session: session.ID, Turn: session.Turn, Name: spec.Name, Started: s.now()}); err != nil {
-		return agentResult{}, err
-	}
-	finish := func(ended contract.AgentEndedRequest, cause agentCause) (agentResult, error) {
-		// Whatever ended the wait, the record ends too. A turn the box answered has ended already, and keeps its own end.
-		if err := s.store.EndAgent(context.WithoutCancel(ctx), session.ID, spec.ID, ended.Outcome, ended.Usage, s.now()); err != nil {
-			return agentResult{}, err
-		}
-		return agentResult{AgentEndedRequest: ended, Cause: cause}, nil
-	}
-	turn := contract.AgentTurn{ID: spec.ID, Name: spec.Name, Profile: spec.Profile, Tools: contract.AgentReadOnlyTools, Instructions: spec.Instructions, Persist: spec.Persist, Prompt: spec.Prompt, FreshPrompt: spec.FreshPrompt, Orient: spec.Orient, TimeoutMS: agentTimeout.Milliseconds(), Turn: session.Turn, Delivery: delivery}
-	if !s.sendAgent(session.ID, turn) {
-		_, err := finish(contract.AgentEndedRequest{ID: spec.ID, Outcome: contract.TurnFailed}, "")
-		return agentResult{}, errors.Join(errors.New("the session's box is not connected"), err)
-	}
-	timeout := time.NewTimer(agentTimeout)
-	defer timeout.Stop()
-	check := time.NewTicker(agentBoxCheck)
-	defer check.Stop()
-	gone := 0
-	var cause agentCause
-	for cause == "" {
-		select {
-		case ended := <-run.ended:
-			return finish(ended, "")
-		case <-ctx.Done():
-			cause = agentCancelled
-		case <-timeout.C:
-			cause = agentTimedOut
-		case <-check.C:
-			if box, err := s.store.Box(ctx, session.Box); err == nil && box.State != contract.BoxReady {
-				gone++
-			} else {
-				gone = 0
-			}
-			if gone == 3 {
-				cause = agentBoxGone
-			}
-		}
-	}
-	if cause != agentBoxGone && s.sendAgent(session.ID, contract.AgentStop{ID: spec.ID}) {
-		select {
-		case ended := <-run.ended:
-			return finish(ended, cause)
-		case <-time.After(agentStopWait):
-		}
-	}
-	return finish(contract.AgentEndedRequest{ID: spec.ID, Outcome: contract.TurnStopped}, cause)
-}
-
 // agentOf finds the agent turn a box calls about, which must be its own.
 func (s *Service) agentOf(ctx context.Context, caller contract.Principal, id contract.AgentID) (store.Agent, store.Session, *contract.Error) {
 	if caller.Kind != contract.PrincipalSession {
 		return store.Agent{}, store.Session{}, forbidden()
 	}
 	agent, err := s.store.Agent(ctx, id)
-	if errors.Is(err, store.ErrNotFound) || err == nil && agent.Session != caller.Session {
+	if errors.Is(err, store.ErrNotFound) || err == nil && (agent.Session != caller.Session || agent.Run == "") {
 		return agent, store.Session{}, &contract.Error{Code: contract.ErrNotFound, Message: "agent not found"}
 	}
 	if err != nil {
@@ -171,6 +41,85 @@ func (s *Service) agentOf(ctx context.Context, caller contract.Principal, id con
 	}
 	session, problem := s.callerSession(ctx, caller)
 	return agent, session, problem
+}
+
+// AgentDispatch binds a turn only after the box has reserved its name and slots.
+// Resolve the current profile here: the one a long-lived script got on startup
+// can be stale by the time a queued node actually starts.
+func (s *Service) AgentDispatch(ctx context.Context, caller contract.Principal, req contract.AgentDispatchRequest) (contract.AgentDispatchResponse, *contract.Error) {
+	var response contract.AgentDispatchResponse
+	if caller.Kind != contract.PrincipalSession {
+		return response, forbidden()
+	}
+	session, problem := s.callerSession(ctx, caller)
+	if problem != nil {
+		return response, problem
+	}
+	dispatched, err := s.store.AgentDispatched(ctx, session.ID, req)
+	if errors.Is(err, store.ErrNotFound) {
+		return response, &contract.Error{Code: contract.ErrNotFound, Message: "agent attempt or workspace is no longer current"}
+	}
+	if err != nil {
+		return response, failure(err)
+	}
+	body, err := json.Marshal(req)
+	if err != nil {
+		return response, invalid(err.Error())
+	}
+	// Register before admission. No retry, including one racing the commit,
+	// can allocate a second worker or resolve a changed profile.
+	admission, links := s.runtime.ctx, s.runtime.links
+	if admission == nil {
+		admission = context.WithoutCancel(ctx)
+		links = admission
+	}
+	relay, start, problem := s.relays.join(admission, links, session.ID, req.Turn.ID, sha256.Sum256(body), dispatched)
+	if problem != nil {
+		return response, problem
+	}
+	if start {
+		go func() {
+			answer, problem := s.dispatchAgent(relay, caller, session, req)
+			s.relays.finish(relay, answer, problem)
+		}()
+	}
+	defer s.relays.leave(relay)
+	select {
+	case <-ctx.Done():
+		return response, failure(ctx.Err())
+	case <-relay.done:
+		return relay.answer, relay.problem
+	}
+}
+
+func (s *Service) dispatchAgent(relay *agentRelay, caller contract.Principal, session store.Session, req contract.AgentDispatchRequest) (contract.AgentDispatchResponse, *contract.Error) {
+	var response contract.AgentDispatchResponse
+	generation, err := id("agent_", s.now())
+	if err != nil {
+		return response, failure(err)
+	}
+	bound, problem := s.bindAgent(relay, session, req, generation)
+	if problem != nil {
+		return response, problem
+	}
+	turn := req.Turn
+	turn.Conversation = &bound.ConversationStart
+	turn.Profile = contract.WorkflowProfile{Name: req.Turn.Profile.Name, Model: bound.Model, ModelInstructions: prompt.ModelInstructions(bound.Model), CompactTokens: bound.CompactTokens}
+	if bound.Activation.Provider == "" {
+		return contract.AgentDispatchResponse{Conversation: bound.ConversationStart, Profile: turn.Profile}, nil
+	}
+	result := s.runRemoteAgent(relay, caller, turn, s.runtimeTarget(session, turn.Key(), bound))
+	return contract.AgentDispatchResponse{Result: &result}, nil
+}
+
+// Serialize the binding and its provider proof with the terminal write.
+// No host launch, backoff or jobs wait runs under this lock.
+func (s *Service) bindAgent(relay *agentRelay, session store.Session, req contract.AgentDispatchRequest, generation string) (store.Conversation, *contract.Error) {
+	relay.endMu.Lock()
+	defer relay.endMu.Unlock()
+	bound, problem := s.admitAgent(relay.retries, session, req, generation)
+	relay.provider = problem == nil && bound.Activation.Provider != ""
+	return bound, problem
 }
 
 // agentChanged tells the pages reading the parent turn that its agent's steps changed. A workflow run's agent has no turn, so its
@@ -197,20 +146,117 @@ func (s *Service) AgentStarted(ctx context.Context, caller contract.Principal, r
 	return contract.AgentStartedResponse{}, nil
 }
 
-// AgentEnded is the box's answer for an agent turn. It reaches the call waiting for it; a call that gave up has no one to reach.
+// AgentEnded records the box's answer for a workflow agent turn.
 func (s *Service) AgentEnded(ctx context.Context, caller contract.Principal, req contract.AgentEndedRequest) (contract.AgentEndedResponse, *contract.Error) {
 	agent, session, problem := s.agentOf(ctx, caller, req.ID)
 	if problem != nil {
 		return contract.AgentEndedResponse{}, problem
 	}
-	if err := s.store.EndAgent(ctx, caller.Session, req.ID, req.Outcome, req.Usage, s.now()); err != nil {
+	if agent.State != store.AgentRunning {
+		return contract.AgentEndedResponse{}, nil
+	}
+	// Compute can give up before it sees agent.ready, even while the
+	// manager is still deciding whether it has room. Stop further launches
+	// before the jobs barrier; don't interrupt an already running worker.
+	var pending <-chan struct{}
+	s.relays.mu.Lock()
+	relay := s.relays.remote[req.ID]
+	unstarted := relay != nil && !relay.launched
+	if relay != nil && (req.Abandoned || unstarted) {
+		relay.ready = false
+		relay.stopRetries()
+		if relay.launched && agent.Transcript == "" {
+			pending = relay.gone
+		}
+	}
+	s.relays.mu.Unlock()
+	if unstarted {
+		// Only a confirmed provider binding has a launch decision here.
+		// A local or unknown dispatch keeps the normal abandonment path.
+		relay.endMu.Lock()
+		provider := relay.provider
+		relay.endMu.Unlock()
+		if provider {
+			return s.commitAgentEnd(ctx, caller, session, agent, req, relay)
+		}
+	}
+	// The jobs barrier seals this attempt and joins its outstanding calls. The
+	// agent never owns the session's job list. An abandoned dispatch can arrive
+	// after the engine restarted, with no in-memory relay to tell us its workspace.
+	workspace, err := s.store.AgentComputeWorkspace(ctx, session.ID, req.ID)
+	if err != nil && !errors.Is(err, store.ErrWorkspaceChanged) {
 		return contract.AgentEndedResponse{}, failure(err)
 	}
-	if run := s.agents.get(req.ID); run != nil {
-		select {
-		case run.ended <- req:
-		default:
+	// A lost workspace still has to join a post already executing in the
+	// engine. Even abandonment cannot race that post past the result.
+	if workspace != "" || errors.Is(err, store.ErrWorkspaceChanged) {
+		if e := s.sealRuntimeTools(ctx, session.ID, contract.TurnID(req.ID)); e != nil {
+			return contract.AgentEndedResponse{}, failure(e)
 		}
+	}
+	if workspace != "" {
+		snapshot, cancel := context.WithTimeout(ctx, computeLost)
+		_, _, err = s.computeJobs(snapshot, session.ID, workspace, contract.TurnID(req.ID))
+		cancel()
+	}
+	if err != nil {
+		// Refuse a clean result. After a lost link the attempt must still be
+		// retired, never resumed or retried as if compute had done nothing.
+		if !req.Abandoned {
+			return contract.AgentEndedResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "the agent's compute calls did not settle"}
+		}
+		req.Outcome, req.Error = contract.TurnFailed, "the agent's compute result is unknown; check the workspace before repeating work"
+	}
+	if pending != nil {
+		// The jobs reply can beat a racing capacity refusal. Give that
+		// outstanding attach a bounded chance to prove it never started;
+		// a live link or any ambiguous outcome still means abandonment.
+		select {
+		case <-pending:
+		case <-ctx.Done():
+		case <-time.After(5 * time.Second):
+		}
+	}
+	if req.Abandoned {
+		// A timed-out snapshot must not consume the opportunity to retire
+		// the binding. The next named turn cannot reuse uncertain state.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+	}
+	return s.commitAgentEnd(ctx, caller, session, agent, req, relay)
+}
+
+func (s *Service) commitAgentEnd(ctx context.Context, caller contract.Principal, session store.Session, agent store.Agent, req contract.AgentEndedRequest, relay *agentRelay) (contract.AgentEndedResponse, *contract.Error) {
+	if relay != nil {
+		// Publish the winning end before a concurrent link loss can report
+		// abandonment in its place.
+		relay.endMu.Lock()
+		defer relay.endMu.Unlock()
+		// A compute cancellation can only preserve a named binding when
+		// this relay positively identified it as remote and never launched.
+		s.relays.mu.Lock()
+		if relay.provider && !relay.launched {
+			req.Abandoned = false
+		}
+		s.relays.mu.Unlock()
+	}
+	changed, err := s.store.EndAgent(ctx, caller.Session, req, s.now())
+	if err != nil {
+		return contract.AgentEndedResponse{}, failure(err)
+	}
+	if !changed {
+		return contract.AgentEndedResponse{}, nil
+	}
+	if relay != nil {
+		s.relays.mu.Lock()
+		relay.ready = false
+		relay.ended <- req
+		s.relays.mu.Unlock()
+	} else if req.Abandoned {
+		// The compute box can still report a lost dispatch after the engine
+		// that owned its provider link is gone.
+		s.reapWorkers()
 	}
 	s.agentChanged(caller, session, agent)
 	return contract.AgentEndedResponse{}, nil
@@ -218,7 +264,7 @@ func (s *Service) AgentEnded(ctx context.Context, caller contract.Principal, req
 
 // AgentPost is an in-box agent's post, which reaches the session whose box it runs in as an input. The box uploaded its files.
 func (s *Service) AgentPost(ctx context.Context, caller contract.Principal, req contract.AgentPostRequest) (contract.AgentPostResponse, *contract.Error) {
-	_, session, problem := s.agentOf(ctx, caller, req.ID)
+	agent, session, problem := s.agentOf(ctx, caller, req.ID)
 	if problem != nil {
 		return contract.AgentPostResponse{}, problem
 	}
@@ -233,29 +279,32 @@ func (s *Service) AgentPost(ctx context.Context, caller contract.Principal, req 
 			return contract.AgentPostResponse{}, problem
 		}
 	}
-	return contract.AgentPostResponse{}, s.ownerInput(ctx, session, contract.WorkflowVia{}, contract.PostRequest{Text: req.Text, Data: req.Data, Attachments: req.Attachments})
+	via, err := s.store.WorkflowAgentVia(ctx, agent)
+	if errors.Is(err, store.ErrNotFound) {
+		return contract.AgentPostResponse{}, &contract.Error{Code: contract.ErrNotFound, Message: "agent no longer owns this node"}
+	}
+	if err != nil {
+		return contract.AgentPostResponse{}, failure(err)
+	}
+	via.Label = harness.Mask(via.Label)
+	if name := harness.Mask(agent.Name); via.Label == "" {
+		via.Label = name
+	} else if name != via.Label {
+		via.Label += " (" + name + ")"
+	}
+	return contract.AgentPostResponse{}, s.ownerInput(ctx, session, via, req.ID, contract.PostRequest{Text: req.Text, Data: req.Data, Attachments: req.Attachments})
 }
 
-// stopAgent tells the box to stop an agent no call waits for, and ends its row: the box's answer, if it comes, changes nothing.
-func (s *Service) stopAgent(ctx context.Context, agent store.Agent) error {
-	s.sendAgent(agent.Session, contract.AgentStop{ID: agent.ID})
-	return s.store.EndAgent(ctx, agent.Session, agent.ID, contract.TurnStopped, contract.Usage{}, s.now())
-}
-
-// stopOrphanedAgents stops the session's agent turns that still run in its box with no call waiting: the call died with the engine.
-// A box asks it each time it connects, and a turn whose call is alive is left alone.
+// stopOrphanedAgents retires any non-workflow turns when an older box reconnects.
 func (s *Service) stopOrphanedAgents(ctx context.Context, session contract.SessionID) {
-	running, err := s.store.RunningAgents(ctx, session)
+	running, err := s.store.RunningLegacyAgents(ctx, session)
 	if err != nil {
 		slog.Warn("running agents", "session", session, "err", err)
 		return
 	}
 	for _, agent := range running {
-		// A workflow run's agent has no call waiting: its run's script joins it again, or the run's end stops it.
-		if agent.Run != "" || s.agents.get(agent.ID) != nil {
-			continue
-		}
-		if err := s.stopAgent(ctx, agent); err != nil {
+		s.sendAgent(session, contract.AgentStop{ID: agent.ID})
+		if _, err := s.store.EndAgent(ctx, session, contract.AgentEndedRequest{ID: agent.ID, Outcome: contract.TurnStopped, Abandoned: true}, s.now()); err != nil {
 			slog.Warn("stop orphaned agent", "agent", agent.ID, "err", err)
 		}
 	}

@@ -15,10 +15,13 @@ const (
 	WaitOwner    WaitKind = "owner"
 	WaitJobs     WaitKind = "jobs"
 	WaitChildren WaitKind = "children"
+	WaitProvider WaitKind = "provider" // Name describes the block, never the account.
 )
 
 func (w SessionWaiting) Label() string {
 	switch w.Kind {
+	case WaitProvider:
+		return w.Name
 	case WaitOwner:
 		return "the owner"
 	case WaitJobs:

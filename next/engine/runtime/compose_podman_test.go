@@ -20,7 +20,6 @@ import (
 	"github.com/resident-labs/dyna/box/podman"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine"
-	"github.com/resident-labs/dyna/engine/api"
 	"github.com/resident-labs/dyna/engine/compose"
 	"github.com/resident-labs/dyna/engine/lifecycle"
 	"github.com/resident-labs/dyna/engine/store"
@@ -61,7 +60,7 @@ volumes:
 
 // stackStore serves the one box and session the real test drives.
 type stackStore struct {
-	boxStore
+	beforeCutoverStore
 	id      contract.BoxID
 	session contract.SessionID
 }
@@ -332,6 +331,7 @@ func TestComposeStackOnRealPodman(t *testing.T) {
 type stackProfiles struct{}
 
 func (stackProfiles) TextOnlyModels() []contract.TextOnlyModel      { return nil }
+func (stackProfiles) ModelProvider(string) contract.AccountProvider { return "" }
 func (stackProfiles) List() []contract.Profile                      { return nil }
 func (stackProfiles) CompactionTokens(contract.ProfileName) int     { return 0 }
 func (stackProfiles) Harness(contract.ProfileName) contract.Harness { return contract.HarnessPig }
@@ -402,8 +402,7 @@ func TestAComposeSessionFromStartToClose(t *testing.T) {
 	b.binCacheOnce.Do(func() { b.binCache = podman.NewBinaryCache(func() ([]byte, error) { return script, nil }) })
 	service := engine.New(st, b, stackProfiles{}, time.Now)
 	service.SetCompose(files)
-	sockets := api.NewSockets(api.New(&serviceWithHosts{Service: service}, nil), runtimeDir, uint32(os.Getuid()), nil)
-	t.Cleanup(func() { _ = sockets.Close() })
+	sockets := testSockets(t, runtimeDir, st, service)
 	b.Sockets = sockets
 	pass := func() {
 		t.Helper()

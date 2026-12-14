@@ -1,4 +1,3 @@
-// Package engine implements the control-plane service.
 package engine
 
 import (
@@ -24,7 +23,6 @@ import (
 	"github.com/resident-labs/dyna/engine/images"
 	"github.com/resident-labs/dyna/engine/lifecycle"
 	"github.com/resident-labs/dyna/engine/live"
-	"github.com/resident-labs/dyna/engine/model"
 	"github.com/resident-labs/dyna/engine/prs"
 	"github.com/resident-labs/dyna/engine/store"
 	"github.com/resident-labs/dyna/engine/voice"
@@ -37,6 +35,8 @@ type Profiles interface {
 	Harness(contract.ProfileName) contract.Harness
 	MaxConcurrent(contract.ProfileName) int
 	Model(contract.ProfileName) (contract.ModelChoice, []string, error)
+	// ModelProvider is the account provider a profile names for a model, or none.
+	ModelProvider(model string) contract.AccountProvider
 }
 
 // Repositories reads room repositories and prepares their host caches.
@@ -64,9 +64,11 @@ type restartClaim struct {
 }
 
 type Service struct {
-	voice voice.Manager
-	// profileMoved runs after sessions change model, so their account choices can follow.
-	profileMoved      func(context.Context, []store.Session, contract.ProfileName)
+	relays            agentRelays
+	runtimeTools      runtimeTools
+	computeCalls      computeCalls
+	voice             voice.Manager
+	dialRealtime      voiceDialer
 	gitName, gitEmail string
 	signing           struct {
 		sync.Mutex
@@ -74,16 +76,13 @@ type Service struct {
 	}
 	maxDepth          int
 	store             *store.Store
-	searchBraveURL    string
-	searchProxy       *model.Proxy
-	searchQuota       *model.Quotas
 	usage             Usage
-	searchMu          sync.Mutex
-	searchFailures    map[string]time.Time
 	boxes             lifecycle.BoxAdapter
 	reconciler        *lifecycle.Reconciler
 	binary            string
 	startStatus       func(contract.BoxID) *contract.BoxStartStatus
+	providerGate      *AccountActions
+	runtime           conversationRuntime
 	profiles          Profiles
 	repos             Repositories
 	compose           *compose.Files
@@ -107,24 +106,21 @@ type Service struct {
 	discordDownloads  map[contract.RoomID][]*discordDownloadCharge
 	githubTools       http.Handler
 	hostexec          HostexecRunner
-	promoteHost       func(context.Context, contract.HostName, bool) error
 	hostexecTimeout   func(context.Context, time.Duration) (context.Context, context.CancelFunc)
 	hooks             HookRunner
-	hookMemory        func(contract.HostName) int64
 	hookPoke          chan struct{}
 	hookStarts        hookStarts
 	now               func() time.Time
 	batchTimer        func(time.Duration) (<-chan time.Time, func())
 	live              *live.Live
 	readMu            sync.Mutex // preserves commit and live broadcast order
-	restarts          sync.Map   // BoxID -> *restartClaim; completion fences delayed API callers too
+	restarts          sync.Map   // SessionID -> *restartClaim; completion fences delayed API callers too
 	// transcriptMu serializes appends, so each offset check and write runs alone.
 	transcriptMu           sync.Mutex
 	servedMu               sync.Mutex
 	served                 map[servedKey]store.ProxyAccount           // the account that answered an affinity's last request on a provider, under servedMu
 	toolCalls              map[contract.SessionID]map[string]seenCall // under transcriptMu
 	promptUpdates          map[contract.SessionID]promptUpdate        // under transcriptMu
-	agents                 agentRuns
 	layout                 box.Layout
 	agyOps                 agyOps
 	browserMu              sync.Mutex
@@ -192,7 +188,8 @@ func (s *Service) SetStartStatus(read func(contract.BoxID) *contract.BoxStartSta
 }
 
 func New(st *store.Store, boxes lifecycle.BoxAdapter, profiles Profiles, now func() time.Time) *Service {
-	s := &Service{hostexecTimeout: context.WithTimeout, store: st, boxes: boxes, profiles: profiles, now: now, hookPoke: make(chan struct{}, 1), addonSources: addons.NewSources()}
+	s := &Service{hostexecTimeout: context.WithTimeout, store: st, boxes: boxes, profiles: profiles, now: now, hookPoke: make(chan struct{}, 1), addons: &addons.Files{}, addonSources: addons.NewSources()}
+	s.providerGate = newAccountActions(s)
 	s.reconciler = lifecycle.New(st, boxes, s, nil, s.event, now)
 	s.reconciler.SetRoomData(s)
 	s.live = live.New(s.deliverWakes)
@@ -239,6 +236,7 @@ func (s *Service) SessionClosed(id contract.SessionID) {
 	}
 	s.servedMu.Unlock()
 	s.retireSession(s.live.RetireSession(id), id)
+	s.reapWorkers()
 }
 
 func (s *Service) retireSession(handle *live.Session, id contract.SessionID) {
@@ -248,9 +246,11 @@ func (s *Service) retireSession(handle *live.Session, id contract.SessionID) {
 	defer handle.Unlock()
 	channel := handle.Channel()
 	handle.SetChannel(nil)
+	handle.DetachRuntime()
 	room, stopped := handle.ClearComputer()
 	handle.ClearShell()
 	channel.Close()
+	s.closeCompute(id)
 	if stopped {
 		_ = s.computerEvent(context.Background(), id, room, contract.ComputerStopped)
 	}
@@ -267,12 +267,12 @@ func (s *Service) SetBinary(sum string) { s.binary = sum }
 // SetLayout sets where room data is kept, before the service starts.
 func (s *Service) SetLayout(layout box.Layout) {
 	s.layout = layout
-	s.addons = &addons.Files{Layout: layout}
+	s.addons = addons.Open(layout)
 	s.images = &images.Store{Layout: layout}
 }
 
 func (s *Service) transition(ctx context.Context, room contract.RoomID, b box.Box, state contract.BoxState, reason string, cause contract.FailureCause) (box.Box, error) {
-	event, err := s.event(room, contract.Principal{Kind: contract.PrincipalEngine}, contract.BoxChanged{Cause: cause})
+	event, err := s.engineEvent(room, contract.BoxChanged{Cause: cause})
 	if err != nil {
 		return box.Box{}, err
 	}
@@ -308,7 +308,7 @@ func failure(err error) *contract.Error {
 		code = contract.ErrForbidden
 	} else if errors.Is(err, approve.ErrInvalid) {
 		code = contract.ErrInvalid
-	} else if errors.Is(err, approve.ErrConflict) {
+	} else if errors.Is(err, approve.ErrConflict) || errors.Is(err, store.ErrProfilePlacement) || errors.Is(err, store.ErrPiGMigrating) {
 		code = contract.ErrConflict
 	} else if errors.Is(err, store.ErrNotFound) {
 		code = contract.ErrNotFound
@@ -336,6 +336,10 @@ func (s *Service) event(room contract.RoomID, from contract.Principal, body cont
 	now := s.now()
 	value, err := id("ev_", now)
 	return contract.Event{ID: contract.EventID(value), Time: now, Room: room, From: from, Body: body}, err
+}
+
+func (s *Service) engineEvent(room contract.RoomID, body contract.EventBody) (contract.Event, error) {
+	return s.event(room, contract.Principal{Kind: contract.PrincipalEngine}, body)
 }
 
 func (s *Service) roomAccess(ctx context.Context, caller contract.Principal, room contract.RoomID) *contract.Error {

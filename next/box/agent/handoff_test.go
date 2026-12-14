@@ -13,6 +13,7 @@ import (
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/harness/agy"
+	"github.com/resident-labs/dyna/harness/agy/handoff"
 )
 
 func conversation(t *testing.T, dir, name string, age time.Duration, question string) {
@@ -32,25 +33,8 @@ func hello(gen string) contract.BoxHelloResponse {
 	return contract.BoxHelloResponse{Handoff: gen != "", HandoffGen: gen}
 }
 
-// The history reads only conversation files, oldest first, so agy's own record and a stray file never reach the prompt.
-func TestHandoffHistoryReadsConversationFilesOldestFirst(t *testing.T) {
-	dir := t.TempDir()
-	conversation(t, dir, "b.jsonl", time.Hour, "second question")
-	conversation(t, dir, "a.jsonl", 2*time.Hour, "first question")
-	if err := os.WriteFile(filepath.Join(dir, "agy-session.json"), []byte(`{"sessionId":"x"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	got, err := handoffHistory(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if first, second := strings.Index(got, "first question"), strings.Index(got, "second question"); first < 0 || second < first {
-		t.Fatalf("history is not oldest first:\n%s", got)
-	}
-}
-
-// Pi's /clear leaves the earlier files behind in the record agy's /clear uses, so a switch to agy carries none of their text.
-func TestPiClearThenAHandoffCarriesNothingBeforeIt(t *testing.T) {
+// Pi's /clear leaves the earlier files behind in the record agy's /clear uses, and deletes none of them.
+func TestPiClearLeavesEarlierFilesBehind(t *testing.T) {
 	dir := t.TempDir()
 	conversation(t, dir, "old-pi.jsonl", 3*time.Hour, "question before the pi clear")
 	conversation(t, dir, "new-pi.jsonl", 2*time.Hour, "question after the pi clear")
@@ -58,53 +42,23 @@ func TestPiClearThenAHandoffCarriesNothingBeforeIt(t *testing.T) {
 	if err := h.NewConversation(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	got, err := handoffHistory(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(got, "after the pi clear") || strings.Contains(got, "before the pi clear") {
-		t.Fatalf("history:\n%s", got)
+	if cleared, err := agy.ClearedFiles(dir); err != nil || !slices.Equal(cleared, []string{"old-pi.jsonl"}) {
+		t.Fatalf("cleared %v: %v", cleared, err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "old-pi.jsonl")); err != nil {
 		t.Fatal("a transcript was deleted")
 	}
 }
 
-// agy's /clear (its harness records the files it leaves behind) then a switch to Pi carries none of them, and a Pi message written after
-// the clear survives whatever its file's modification time.
-func TestAgyClearBoundaryKeepsPostClearPiMessages(t *testing.T) {
-	dir := t.TempDir()
-	conversation(t, dir, "pi-before.jsonl", 5*time.Hour, "pi question before the clear")
-	conversation(t, dir, "agy-1.jsonl", 4*time.Hour, "agy question before the clear")
-	conversation(t, dir, "agy-2.jsonl", time.Hour, "agy question after the clear")
-	if err := agy.MarkCleared(dir, "agy-2.jsonl"); err != nil {
-		t.Fatal(err)
-	}
-	// A Pi file from after the clear, older by modification time than the mirror's last write.
-	conversation(t, dir, "pi-after.jsonl", 2*time.Hour, "pi question after the clear")
-	got, err := handoffHistory(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{"agy question after the clear", "pi question after the clear"} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("history lacks %q:\n%s", want, got)
-		}
-	}
-	if strings.Contains(got, "before the clear") {
-		t.Fatalf("history carries text from before the clear:\n%s", got)
-	}
-}
-
-// An unreadable record of what a /clear left behind fails the history, rather than sending what the clear dropped.
-func TestHandoffHistoryFailsOnAnUnreadableClearRecord(t *testing.T) {
+// An unreadable record of what a /clear left behind fails the open, rather than continuing a file the clear left.
+func TestPlanOpenFailsOnAnUnreadableClearRecord(t *testing.T) {
 	dir := t.TempDir()
 	conversation(t, dir, "pi.jsonl", time.Hour, "an old question")
 	if err := os.WriteFile(filepath.Join(dir, "agy-session.json"), []byte("{not json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := handoffHistory(dir); err == nil {
-		t.Fatalf("history sent with no clear boundary:\n%s", got)
+	if _, _, err := planOpen(handoffRecord{}, dir, false); err == nil {
+		t.Fatal("opened with no clear boundary")
 	}
 }
 
@@ -362,5 +316,32 @@ func TestRestartAfterEachEventPlansFromTheDiskRecord(t *testing.T) {
 	open, next, err := planOpen(rec, sessions, false)
 	if err != nil || !open.New || next.Status != handoffPending || !slices.Equal([]string{next.Gen}, []string{"7"}) {
 		t.Fatalf("open %+v next %+v: %v", open, next, err)
+	}
+}
+
+func TestFreshPiGLaunchNeverResumesRestoredAgyMirror(t *testing.T) {
+	dir := t.TempDir()
+	mirror := []byte(`{"type":"message","message":{"role":"user","content":"old agy prompt"}}` + "\n")
+	files := []contract.TranscriptFile{{Path: "agy-mirror.jsonl", Bytes: int64(len(mirror))}}
+	if err := restoreTranscripts(t.Context(), dir, files, func(context.Context, contract.TranscriptFetchRequest) (contract.TranscriptFetchResponse, error) {
+		return contract.TranscriptFetchResponse{Bytes: mirror}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "handoff-gen")
+	// A restart before the first prompt must make the same decision from disk.
+	for range 2 {
+		rec, err := adoptHandoff(hello("7"), path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		open, next, err := planOpen(rec, dir, false)
+		if err != nil || !open.New || open.Resume != "" || next.Status != handoffPending {
+			t.Fatalf("open %+v record %+v: %v", open, next, err)
+		}
+		h := &handoffStart{boxHarness: &fakePi{}, sessions: dir, path: path, rec: next}
+		if err := h.attach(t.Context()); err != nil || h.history != handoff.Recovery {
+			t.Fatalf("recovery %q: %v", h.history, err)
+		}
 	}
 }

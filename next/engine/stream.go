@@ -138,11 +138,9 @@ const (
 	streamDeliveryReadFailed   streamStopReason = "delivery_read_failed"
 	streamDeliveryRenderFailed streamStopReason = "delivery_render_failed"
 	streamFrameFailed          streamStopReason = "frame_failed"
-	streamProfileFailed        streamStopReason = "profile_failed"
 	streamSectionsReadFailed   streamStopReason = "sections_read_failed"
 	streamSnapshotFailed       streamStopReason = "snapshot_failed"
 	streamSectionsSaveFailed   streamStopReason = "sections_save_failed"
-	streamModelSaveFailed      streamStopReason = "model_save_failed"
 	streamStopReadFailed       streamStopReason = "stop_read_failed"
 )
 
@@ -190,6 +188,11 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 	if err != nil {
 		return nil, failure(err)
 	}
+	if retired, _, err := s.store.LegacyAgyLaunch(ctx, session.Box); err != nil {
+		return nil, failure(err)
+	} else if retired {
+		return nil, &contract.Error{Code: contract.ErrConflict, Message: contract.AgyLegacyRetired}
+	}
 	// The channel opens only after Pi finishes loading the saved conversation.
 	if current.State == contract.BoxStarting {
 		if _, err := s.transition(ctx, session.Room, current, contract.BoxReady, "", ""); err != nil {
@@ -214,6 +217,7 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 	}
 	channel := live.NewChannel(stop)
 	handle.SetChannel(channel)
+	channel.WakeCompute()
 	stale := binary != "" && s.binary != "" && binary != s.binary
 	handle.SetStale(stale)
 	previous.Close()
@@ -247,8 +251,25 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 		pumpDone := make(chan struct{})
 		go func() {
 			defer close(pumpDone)
+			// Snapshot both on reconnect and after a burst. Readiness is state,
+			// not a message that can be dropped when the agent queue fills.
+			var notified map[contract.AgentID]bool
+			channel.WakeAgentReady()
 			for {
 				select {
+				case <-channel.AgentReadyWake():
+					ready := s.relays.ready(session.ID)
+					for id := range ready {
+						if notified[id] {
+							continue
+						}
+						select {
+						case out <- contract.BoxMessage{Body: contract.AgentReady{ID: id}}:
+						case <-ctx.Done():
+							return
+						}
+					}
+					notified = ready
 				case ask := <-channel.Asks():
 					select {
 					case out <- contract.BoxMessage{Body: contract.BoxStatsAsk{Ask: ask}}:
@@ -260,6 +281,14 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 					case out <- message:
 					case <-ctx.Done():
 						return
+					}
+				case <-channel.ComputeWake():
+					for _, call := range s.takeCompute(session.ID, channel) {
+						select {
+						case out <- contract.BoxMessage{Body: call}:
+						case <-ctx.Done():
+							return
+						}
 					}
 				case <-ctx.Done():
 					return
@@ -282,12 +311,37 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 		var reason streamStopReason
 		var cause error
 		defer func() { slog.Info("box dispatch stopped", "session", session.ID, "reason", reason, "err", cause) }()
+		turns := turnStream{handle: handle, channel: channel, compute: out}
 		replay := true
 		diffAsked := false
 		var stopSent contract.TurnID
-		for {
+		var retry runtimeLinkRetry
+	dispatchLoop:
+		for ctx.Err() == nil {
 			if !handle.Lock() {
 				return
+			}
+			if handle.Channel() != channel {
+				handle.Unlock()
+				return
+			}
+			turns.link = handle.Runtime()
+			select {
+			case <-turns.done():
+				handle.DetachRuntime()
+				handle.Unlock()
+				// The engine can stop its provider links before HTTP cancels the
+				// compute streams. Leave the committed turn for the new engine.
+				if ctx.Err() != nil || s.runtime.ctx.Err() != nil {
+					return
+				}
+				if err := s.recoverLink(ctx, session, turns.link, &retry); err != nil {
+					reason, cause = streamDispatchFailed, err
+					return
+				}
+				replay, stopSent = true, ""
+				continue
+			default:
 			}
 			compactTurn, compact := channel.TakeCompact()
 			stopIdle := channel.TakeStop()
@@ -298,20 +352,22 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 				reason, cause = streamWatchStopped, ctx.Err()
 				return
 			}
-			if stopIdle {
-				select {
-				case out <- contract.BoxMessage{Body: contract.TurnStop{Reason: "Stopped by request"}}:
-				case <-ctx.Done():
-					reason, cause = streamCanceled, ctx.Err()
+			if stopIdle && turns.link == nil {
+				harness, err := s.store.BoxHarness(ctx, session.Box)
+				if err != nil {
+					reason, cause = streamBoxReadFailed, err
 					return
+				}
+				stopIdle = harness == contract.HarnessAgy
+			}
+			if stopIdle {
+				if err := turns.send(ctx, contract.TurnStop{Reason: "Stopped by request"}); err != nil {
+					continue dispatchLoop
 				}
 			}
 			if compact {
-				select {
-				case out <- contract.BoxMessage{Body: contract.Compact{Turn: compactTurn, OverTokens: idleCompactTokens}}:
-				case <-ctx.Done():
-					reason, cause = streamCanceled, ctx.Err()
-					return
+				if err := turns.send(ctx, contract.Compact{Turn: compactTurn, OverTokens: idleCompactTokens}); err != nil {
+					continue dispatchLoop
 				}
 			}
 			current, err := s.store.Box(ctx, session.Box)
@@ -351,13 +407,11 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 					update = "handoff-" + strconv.FormatInt(fence, 10)
 				}
 			}
-			dispatch := s.store.Dispatch
 			if update != "" {
 				if err := s.applyUpdate(ctx, session, update); err != nil {
 					reason, cause = streamAdmissionFailed, err
 					return
 				}
-				dispatch = s.store.DispatchStale
 			}
 			allowed, err := s.store.BoxReadyForDispatch(ctx, session.ID)
 			if err != nil {
@@ -378,16 +432,47 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 				reason, cause = streamIDFailed, err
 				return
 			}
-			started, err := s.event(session.Room, contract.Principal{Kind: contract.PrincipalEngine}, contract.TurnStarted{})
+			started, err := s.engineEvent(session.Room, contract.TurnStarted{})
 			if err != nil {
 				reason, cause = streamEventFailed, err
 				return
 			}
-			turn, deliveries, profile, err := dispatch(ctx, session.ID, contract.TurnID(turnID), started, replay)
+			dispatch, err := s.dispatchConversation(ctx, session.ID, contract.TurnID(turnID), started, replay, update != "", turns.generation())
+			if errors.Is(err, store.ErrConversationHeld) || errors.Is(err, store.ErrWorkspaceChanged) {
+				dispatch.Conversation.Turn = dispatch.Turn
+				if err := s.failRuntimeTurn(ctx, session, dispatch.Conversation, err); err != nil {
+					reason, cause = streamDispatchFailed, err
+					return
+				}
+				replay, stopSent = true, ""
+				continue
+			}
 			if err != nil {
 				reason, cause = streamDispatchFailed, err
 				return
 			}
+			if !dispatch.WaitUntil.IsZero() {
+				wait, cancel := context.WithDeadline(ctx, dispatch.WaitUntil)
+				if dispatch.Ask != nil {
+					handle.ProtectHandoff(turns.link, dispatch.WaitUntil)
+					// Never retry this request, even if the stream disappears mid-send.
+					if err := turns.send(wait, *dispatch.Ask); err != nil && wait.Err() == nil {
+						cancel()
+						continue dispatchLoop
+					}
+				}
+				select {
+				case <-channel.WakeSignal():
+				case <-turns.done():
+				case <-wait.Done():
+				}
+				cancel()
+				if ctx.Err() != nil {
+					return
+				}
+				continue
+			}
+			turn, deliveries, conversation := dispatch.Turn, dispatch.Inputs, dispatch.Conversation
 			replay = false
 			turnTime := started.Time
 			if turn != "" {
@@ -400,6 +485,16 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 			var start []contract.TurnInput
 			var steer []contract.TurnSteer
 			for _, delivery := range deliveries {
+				if delivery.Consumed {
+					text := "[Dyna] The earlier conversation received this input. Check its result before continuing unfinished work."
+					if delivery.Uncertain {
+						text = "[Dyna] The model disconnected while handling input " + strconv.FormatInt(int64(delivery.Seq), 10) + ". Its outcome is unknown. Check history, the checkout and jobs before repeating any action."
+					} else if delivery.Cleared {
+						text = "[Dyna] Reply target retained after clear. No task attached."
+					}
+					start = append(start, contract.TurnInput{Delivery: delivery.Seq, Surface: delivery.Surface, Reply: delivery.Reply, Text: text})
+					continue
+				}
 				event, err := s.store.Event(ctx, int64(delivery.Seq))
 				if err != nil {
 					reason, cause = streamDeliveryReadFailed, err
@@ -437,21 +532,14 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 			}
 			if len(start) != 0 {
 				message := contract.TurnStart{Turn: turn, Inputs: start}
-				// A replay during a harness handoff must not apply the next turn's profile.
-				if profile != "" {
-					model, _, err := s.profiles.Model(profile)
-					if err != nil {
-						reason, cause = streamProfileFailed, err
-						return
+				if conversation.Turn == turn {
+					message.Model = conversation.Model
+					message.ModelInstructions = prompt.ModelInstructions(conversation.Model)
+					message.CompactTokens = conversation.CompactTokens
+					message.TextOnlyModels = dispatch.TextOnlyModels
+					if conversation.Generation != "" {
+						message.Conversation = &conversation.ConversationStart
 					}
-					if err = s.store.DispatchTurnModel(ctx, turn, model.ID); err != nil {
-						reason, cause = streamModelSaveFailed, err
-						return
-					}
-					message.Model = model
-					message.ModelInstructions = prompt.ModelInstructions(model)
-					message.CompactTokens = s.profiles.CompactionTokens(profile)
-					message.TextOnlyModels = s.profiles.TextOnlyModels()
 				}
 				sections, saved, err := s.store.SavedTurnSections(ctx, turn)
 				if err != nil {
@@ -477,17 +565,46 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 						return
 					}
 				}
-				fresh, err := s.store.TurnCleared(ctx, turn)
-				if err != nil {
-					reason, cause = streamDispatchFailed, err
+				message.Sections = sections
+				// A new generation already starts empty. Only a legacy harness
+				// needs an explicit reset of its existing conversation.
+				if message.Conversation == nil {
+					message.Fresh, err = s.store.TurnCleared(ctx, turn)
+					if err != nil {
+						reason, cause = streamDispatchFailed, err
+						return
+					}
+				}
+				target := s.runtimeTarget(session, "", conversation)
+				if err := turns.bind(s.runtime.links, target); err != nil {
+					reason, cause = streamAdmissionFailed, err
 					return
 				}
-				message.Sections, message.Fresh = sections, fresh
-				select {
-				case out <- contract.BoxMessage{Body: message}:
-				case <-ctx.Done():
-					reason, cause = streamCanceled, ctx.Err()
-					return
+				// The opening turn's claim belongs to the link's capacity loop.
+				// Later turns (including compute replay) must commit admission
+				// before sending anything to the already running worker.
+				if turns.link != nil && turns.link.OpeningTurn != turn {
+					_, err := s.store.ClaimWorker(ctx, target.binding, turn)
+					if errors.Is(err, store.ErrNotFound) {
+						// A replay can race the worker settling the same turn.
+						replay, stopSent = true, ""
+						continue
+					}
+					if errors.Is(err, store.ErrAdmissionStopped) || errors.Is(err, store.ErrConversationHeld) {
+						if err := s.failRuntimeTurn(ctx, session, conversation, err); err != nil {
+							reason, cause = streamDispatchFailed, err
+							return
+						}
+						replay, stopSent = true, ""
+						continue
+					}
+					if err != nil {
+						reason, cause = streamAdmissionFailed, err
+						return
+					}
+				}
+				if err := turns.send(ctx, message); err != nil {
+					continue dispatchLoop
 				}
 			}
 			stopTurn, err := s.store.StopRequested(ctx, session.ID)
@@ -496,20 +613,14 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 				return
 			}
 			if stopTurn != "" && stopTurn != stopSent {
-				select {
-				case out <- contract.BoxMessage{Body: contract.TurnStop{Turn: stopTurn, Reason: "Stopped by request"}}:
-					stopSent = stopTurn
-				case <-ctx.Done():
-					reason, cause = streamCanceled, ctx.Err()
-					return
+				if err := turns.send(ctx, contract.TurnStop{Turn: stopTurn, Reason: "Stopped by request"}); err != nil {
+					continue dispatchLoop
 				}
+				stopSent = stopTurn
 			}
 			for _, input := range steer {
-				select {
-				case out <- contract.BoxMessage{Body: input}:
-				case <-ctx.Done():
-					reason, cause = streamCanceled, ctx.Err()
-					return
+				if err := turns.send(ctx, input); err != nil {
+					continue dispatchLoop
 				}
 			}
 			deadline, err := s.store.InputBatchDeadline(ctx, session.ID)
@@ -538,6 +649,8 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 				}
 			}
 			select {
+			case <-turns.done():
+				continue
 			case <-batch:
 				// A monotonic timer can expire before the persisted wall-clock
 				// deadline after a clock correction. Forget its consumed identity

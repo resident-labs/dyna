@@ -123,7 +123,7 @@ func NewProxy(dir, authDir, managementKey string) (*Proxy, error) {
 	return &Proxy{Listener: listener, Config: path, Socket: socket, clientKey: key, client: unixClient(socket)}, nil
 }
 
-// Handler binds a route to a session and its permitted models.
-func (p *Proxy) Handler(sessionID string, allowedModels, eligibleIDs []string, pinnedID string, preferredIDs []string, served Served, sent ...func(context.Context) error) http.Handler {
-	return handler(p.client, p.clientKey, sessionID, allowedModels, eligibleIDs, pinnedID, preferredIDs, served, sent...)
+// Handler binds a route to a session, its permitted models and the engine's credential policy.
+func (p *Proxy) Handler(sessionID string, allowedModels []string, policy Policy, served Served, sent ...func(context.Context) error) http.Handler {
+	return handler(p.client, p.clientKey, sessionID, allowedModels, policy, served, sent...)
 }

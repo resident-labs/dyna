@@ -25,9 +25,10 @@ var errInactive = errors.New("agy sent no update for too long; the turn was ende
 
 // block is one part of the assistant message being built.
 type block struct {
-	kind string // "text", "thinking" or "toolCall"
-	text string
-	call map[string]any
+	kind     string // "text", "thinking" or "toolCall"
+	text     string
+	call     map[string]any
+	replyEnd bool // usage_update or prompt completion, not merely a thought between text blocks
 }
 
 type call struct {
@@ -40,6 +41,8 @@ type call struct {
 
 // turn is what a turn's updates build up while it runs. Every field is guarded by Harness.mu.
 type turn struct {
+	readCtx    context.Context // Start through Abort/end of turn, including steers
+	stopReads  context.CancelFunc
 	id         contract.TurnID
 	open       int // prompts sent and not answered
 	closing    bool
@@ -71,6 +74,10 @@ type turn struct {
 	err        error // the connection broke, or the turn went silent
 	queued     chan struct{}
 	queuedOnce sync.Once
+	lastSteer  chan struct{} // closed after the last reserved steer has been written, not answered
+	imageSeq   int
+	imageBytes int // decoded bytes of sandbox images in flight
+	images     int
 	finished   chan struct{}
 	idle       chan struct{} // closed once an aborted turn has no prompt open
 	idleOnce   sync.Once
@@ -93,22 +100,22 @@ func (h *Harness) Start(ctx context.Context, id contract.TurnID, inputs []contra
 	if len(inputs) == 0 {
 		return contract.TurnEnded{Turn: id}, errors.New("a turn needs at least one input")
 	}
-	if err := h.ensure(ctx); err != nil {
+	if err := h.Connect(ctx); err != nil {
 		h.doneOnce.Do(func() { close(h.done) })
 		return contract.TurnEnded{Turn: id}, err
 	}
 	h.mu.Lock()
-	broken := h.broken
+	broken, bound := h.broken, h.gen != ""
 	h.mu.Unlock()
+	if !h.cfg.LegacyBox && !bound {
+		return contract.TurnEnded{Turn: id}, errors.New("agy runtime requires a conversation binding before a prompt")
+	}
 	if broken {
-		// The saved conversation fails every prompt (T3 Outcome:53-55, 231-241): T3 starts a fresh session with a portable handoff of
-		// the thread's context, and so does this, from the mirror files.
-		carried, gen, local, err := h.mirrorHandoff()
-		if err != nil {
-			return contract.TurnEnded{Turn: id}, err
-		}
-		h.notice("agy's saved conversation can no longer be sent to the model; a new one is opened and the earlier conversation is handed to it")
-		if err := h.freshConversation(ctx, carried, gen, local); err != nil {
+		// The saved conversation fails every prompt (T3 Outcome:53-55, 231-241): T3 starts a fresh session, and so does this, from a
+		// handoff still owed or the recovery notice.
+		carried, gen := h.replacementHandoff()
+		h.notice("agy's saved conversation can no longer be sent to the model; a new one is opened, and the transcript keeps the earlier one")
+		if err := h.freshConversation(ctx, carried, gen); err != nil {
 			return contract.TurnEnded{Turn: id}, err
 		}
 	}
@@ -116,6 +123,8 @@ func (h *Harness) Start(ctx context.Context, id contract.TurnID, inputs []contra
 		id: id, lastUpdate: time.Now(), calls: map[string]*call{}, idled: map[string]bool{}, queued: make(chan struct{}), finished: make(chan struct{}), idle: make(chan struct{}),
 		wake: make(chan struct{}, 1), activity: func(contract.TurnID, contract.ActivityKind, string) {}, toolFinish: h.Finished,
 	}
+	t.readCtx, t.stopReads = context.WithCancel(ctx)
+	defer t.stopReads()
 	if h.Activity != nil {
 		t.activity = h.Activity
 	}
@@ -194,16 +203,51 @@ func (h *Harness) Start(ctx context.Context, id contract.TurnID, inputs []contra
 // holding is true while the settled turn waits for work agy goes on with. Harness.mu is held.
 func (t *turn) holding() bool { return t.outlive > 0 || t.reply || t.native }
 
+// closeReply distinguishes a model reply boundary from a paragraph or a
+// chunk. A reply can end while a steer still has a prompt open.
+func (t *turn) closeReply() {
+	t.textClosed = true
+	if n := len(t.blocks); n > 0 {
+		t.blocks[n-1].replyEnd = true
+	}
+}
+
 // endTurn builds the result and ends the turn: the queue is dropped, as a finished run takes no input.
 func (h *Harness) endTurn(t *turn, err error) (contract.TurnEnded, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	t.closing = true
+	// After a forced cancel, Kill can join the process before the pending
+	// prompt's reader observes EOF. Publish the loss before returning.
+	if t.aborted && t.open > 0 && !h.cfg.LegacyBox {
+		h.lost.Store(true)
+	}
 	h.turn, h.held = nil, nil
 	// Work agy still runs is left to run: a later message does not cancel it, Stop does (T3 Adapter:265-269, quirk 3).
 	h.detached = !t.aborted && t.holding()
 	if err == nil {
 		err = t.err
+	}
+	// The mirror flushes after a tool. Only the closing assistant replies
+	// still here can be schema candidates; never parse the combined Final.
+	var closing []string
+	if h.cfg.CollectClosingTexts && !t.aborted && !t.stopped && err == nil && (t.fail == nil || t.fail.cause == contract.CauseOutputLimit) {
+		var text string
+		for i, b := range t.blocks {
+			switch b.kind {
+			case "text":
+				text = joinReply(text, b.text)
+			case "toolCall":
+				closing, text = nil, ""
+			}
+			// A later block after a reply boundary proves the earlier reply
+			// finished. The final one needs a successful stop reason too:
+			// even max_tokens may have sent a trailing usage_update.
+			if b.replyEnd && text != "" && (i+1 < len(t.blocks) || t.fail == nil) {
+				closing = append(closing, text)
+				text = ""
+			}
+		}
 	}
 	t.flush(h)
 	h.blocked = err == nil && t.fail != nil && t.fail.blocks
@@ -217,7 +261,7 @@ func (h *Harness) endTurn(t *turn, err error) (contract.TurnEnded, error) {
 	case t.fail != nil:
 		h.recordEnding("error", t.fail.message)
 	}
-	res := contract.TurnEnded{Turn: t.id, Outcome: contract.TurnCompleted, Final: joinReply(t.kept, t.cur), LastText: t.last, Usage: t.usage}
+	res := contract.TurnEnded{Turn: t.id, Outcome: contract.TurnCompleted, Final: joinReply(t.kept, t.cur), LastText: t.last, ClosingTexts: closing, Usage: t.usage}
 	res.Usage.Model = h.cfg.Model.ID
 	switch {
 	case t.aborted:
@@ -297,25 +341,38 @@ func (h *Harness) watch(t *turn, stop <-chan struct{}) {
 			t.signal()
 		}
 		if silent {
-			p.kill()
+			p.client.Kill()
 			return
 		}
 	}
+}
+
+// reserveSteer orders native images and user steers without holding Harness.mu
+// over stdin. A later steer or cancel must not overtake an asynchronous write.
+// Harness.mu is held. The caller closes written when done writing.
+func (t *turn) reserveSteer() (previous, written chan struct{}) {
+	t.open++
+	previous, t.lastSteer = t.lastSteer, make(chan struct{})
+	return previous, t.lastSteer
 }
 
 // Steer is a second prompt while the first runs: agy 1.5 and later steers the turn with it (T3 ACPS:77-85, adapter.ts:10229-10345).
 func (h *Harness) Steer(_ context.Context, input contract.TurnInput) error {
 	h.mu.Lock()
 	t := h.turn
-	if t == nil || t.closing {
+	if t == nil || t.closing || t.aborted {
 		h.mu.Unlock()
 		return harness.ErrNoTurn
 	}
-	t.open++
+	previous, written := t.reserveSteer()
 	if t.textClosed {
 		t.kept, t.cur = joinReply(t.kept, t.cur), ""
 	}
 	h.mu.Unlock()
+	if previous != nil {
+		<-previous
+	}
+	defer close(written)
 	return h.begin(t, []contract.TurnInput{input}, nil, true)
 }
 
@@ -368,6 +425,11 @@ func (h *Harness) cancel(ctx context.Context, t *turn) error {
 	h.mu.Lock()
 	p, sid := h.p, h.sessionID
 	t.aborted = true
+	t.stopReads()
+	written := t.lastSteer
+	if written == nil {
+		written = t.queued
+	}
 	t.settle()
 	h.held = nil
 	h.mu.Unlock()
@@ -377,18 +439,20 @@ func (h *Harness) cancel(ctx context.Context, t *turn) error {
 	}
 	wait := time.NewTimer(h.cfg.CancelTimeout)
 	select {
-	case <-t.queued:
+	case <-written:
 	case <-t.finished:
 		wait.Stop()
 		return nil
 	case <-wait.C:
+		p.client.Kill() // a blocked write also blocks session/cancel
+		return nil
 	case <-ctx.Done():
 		wait.Stop()
 		return ctx.Err()
 	}
 	wait.Stop()
 	if err := p.client.Notify("session/cancel", map[string]any{"sessionId": sid}); err != nil {
-		p.kill()
+		p.client.Kill()
 		return nil
 	}
 	wait = time.NewTimer(h.cfg.CancelTimeout)
@@ -396,7 +460,7 @@ func (h *Harness) cancel(ctx context.Context, t *turn) error {
 	select {
 	case <-t.idle:
 	case <-wait.C:
-		p.kill()
+		p.client.Kill()
 	case <-ctx.Done():
 		return ctx.Err()
 	}

@@ -85,3 +85,18 @@ func TestUnavailableIsTheProtectedNamesTheDefaultAndTheMirrorsBranches(t *testin
 		t.Fatalf("claim %+v", access.claimed)
 	}
 }
+
+func TestReplacementRefreshesRecordedBranchEvenOnWarmMirror(t *testing.T) {
+	r := &fakeRunner{}
+	mirror := &Mirror{Layout: box.Layout{Data: t.TempDir(), HostData: "/host"}, Token: "fixture", Runner: r}
+	repos := &Repositories{Rooms: routeAccess(), Hosts: fakeHosts{&fakeCache{}}, Mirror: mirror}
+	ctx := context.Background()
+	if _, err := mirror.Prepare(ctx, &fakeCache{}, "owner/repo", true); err != nil {
+		t.Fatal(err)
+	}
+	r.calls = nil
+	got, err := repos.Get(ctx, "ses_1", "new", true)
+	if err != nil || len(got) != 1 || got[0].Branch != "work" || len(r.calls) == 0 || r.calls[0][2] != "fetch" {
+		t.Fatalf("checkout %+v calls %+v: %v", got, r.calls, err)
+	}
+}

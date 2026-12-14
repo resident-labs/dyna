@@ -38,18 +38,13 @@ type addonStart struct {
 	Install  func(ctx context.Context, dir, source string) error
 }
 
-func roomAddons(root bool) addonStart {
-	bundles := []string{"/run/dyna/instructions/global/" + box.AddonBundle, "/run/dyna/instructions/room/" + box.AddonBundle}
-	if root {
-		// Only a root session's box has these folders; the engine never puts root-only items in the others.
-		bundles = []string{"/run/dyna/instructions/global/" + box.AddonBundle, "/run/dyna/root-addons/global/" + box.AddonBundle, "/run/dyna/instructions/room/" + box.AddonBundle, "/run/dyna/root-addons/room/" + box.AddonBundle}
-	}
+func roomAddons(root bool, layout box.WorkspaceLayout) addonStart {
 	return addonStart{
 		Root:     root,
-		Bundles:  bundles,
-		Skills:   "/box/pi/skills",
-		Settings: "/box/pi/settings.json",
-		Cache:    "/box/cache/pi-packages",
+		Bundles:  layout.AddonBundles(root),
+		Skills:   layout.Skills(),
+		Settings: filepath.Join(layout.AgentDir(), "settings.json"),
+		Cache:    layout.PackageCache(),
 		Install:  piInstall,
 	}
 }
@@ -107,13 +102,10 @@ func (a addonStart) apply(ctx context.Context) (map[string]pig.MCPServer, []stri
 	}
 	paths, failed := a.install(ctx, packages)
 	// Pi asks before it trusts a repository's own resources, and a box has nobody to ask, so repository skills need this.
-	// Pi reads its steer queue after each tool batch, and "all" takes every message queued since as one batch, where its
-	// default takes one per model request.
 	settings, _ := json.Marshal(struct {
 		DefaultProjectTrust string   `json:"defaultProjectTrust"`
-		SteeringMode        string   `json:"steeringMode"`
 		Packages            []string `json:"packages,omitempty"`
-	}{"always", "all", paths})
+	}{"always", paths})
 	if err := os.WriteFile(a.Settings, settings, 0o600); err != nil {
 		return nil, nil, err
 	}

@@ -24,6 +24,7 @@ CREATE INDEX events_room_seq ON events(room, seq);
 CREATE INDEX events_sender_type ON events(room, from_kind, from_id, type, seq);
 CREATE UNIQUE INDEX events_client_id ON events(room, from_kind, from_id, client_id) WHERE client_id IS NOT NULL;
 CREATE INDEX events_room_home ON events(room, home, seq) WHERE home IS NOT NULL;
+CREATE INDEX events_session_clear ON events(json_extract(CAST(body AS TEXT),'$.session'), seq) WHERE type='session.cleared';
 CREATE INDEX events_type_seq ON events(type, seq);
 -- taken_at records each actual assignment to taken, for a new turn or steer; replay does not change it.
 CREATE TABLE deliveries (to_kind TEXT NOT NULL, to_id TEXT NOT NULL, seq INTEGER NOT NULL REFERENCES events(seq), surface TEXT NOT NULL, reply_kind TEXT NOT NULL, reply_target_kind TEXT NOT NULL, reply_target_id TEXT NOT NULL, reply_home TEXT NOT NULL, reply_to TEXT NOT NULL, wake INTEGER NOT NULL, state TEXT NOT NULL, turn TEXT, queue TEXT, meant_for TEXT, meant_why TEXT NOT NULL DEFAULT '', immediate INTEGER NOT NULL DEFAULT 0, taken_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(to_kind, to_id, seq));
@@ -49,6 +50,7 @@ CREATE TABLE shell_jobs (session TEXT NOT NULL REFERENCES sessions(id), job TEXT
 CREATE TABLE replies_owed (session TEXT PRIMARY KEY REFERENCES sessions(id), replies TEXT NOT NULL);
 CREATE TABLE event_files (seq INTEGER NOT NULL REFERENCES events(seq), sha256 TEXT NOT NULL, media TEXT NOT NULL, PRIMARY KEY(sha256, seq));
 CREATE TABLE visuals (id TEXT PRIMARY KEY, room TEXT NOT NULL, author_kind TEXT NOT NULL, author_id TEXT NOT NULL, version INTEGER NOT NULL);
+CREATE TABLE retained_boxes (host TEXT NOT NULL REFERENCES hosts(name), registration INTEGER NOT NULL REFERENCES host_registrations(id), box TEXT NOT NULL, room TEXT NOT NULL, session TEXT NOT NULL, slice TEXT NOT NULL, replacement TEXT NOT NULL, retired_at INTEGER NOT NULL, epoch INTEGER NOT NULL DEFAULT 0, digest TEXT NOT NULL DEFAULT '', cutover TEXT NOT NULL DEFAULT '', PRIMARY KEY(host, box));
 CREATE TABLE room_leftovers (host TEXT NOT NULL REFERENCES hosts(name), room TEXT NOT NULL, box TEXT NOT NULL, slice TEXT NOT NULL, PRIMARY KEY(host, room, box));
 CREATE TABLE pr_owners (repo TEXT NOT NULL, number INTEGER NOT NULL, session TEXT NOT NULL REFERENCES sessions(id), goal TEXT NOT NULL, approved_head TEXT NOT NULL, branch TEXT NOT NULL DEFAULT '', head_repo TEXT NOT NULL DEFAULT '', url TEXT NOT NULL DEFAULT '', title TEXT NOT NULL DEFAULT '', author TEXT NOT NULL DEFAULT '', draft INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT 'open', head TEXT NOT NULL DEFAULT '', review TEXT NOT NULL DEFAULT '', ci TEXT NOT NULL DEFAULT '', merge TEXT NOT NULL DEFAULT '', ci_told TEXT NOT NULL DEFAULT '', seen_reviews INTEGER NOT NULL DEFAULT 0, own_wake_at INTEGER NOT NULL DEFAULT 0, baseline INTEGER NOT NULL DEFAULT 1, meta TEXT NOT NULL DEFAULT '', meta_wake_at INTEGER NOT NULL DEFAULT 0, stack INTEGER, position INTEGER, PRIMARY KEY(repo, number));
 CREATE TABLE pr_stack_layers (repo TEXT NOT NULL COLLATE NOCASE, number INTEGER NOT NULL, stack INTEGER NOT NULL, position INTEGER NOT NULL, size INTEGER NOT NULL, PRIMARY KEY(repo, number));
@@ -86,6 +88,19 @@ CREATE TABLE account_rooms (account TEXT NOT NULL REFERENCES accounts(id) ON DEL
 CREATE TABLE account_prefs (account TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, room TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE, PRIMARY KEY(account, room));
 CREATE TABLE signin_warnings (account TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE);
 
+CREATE TABLE runtime_admissions (turn TEXT PRIMARY KEY REFERENCES turns(id));
+CREATE TRIGGER runtime_admissions_end AFTER UPDATE OF ended_at ON turns WHEN new.ended_at IS NOT NULL BEGIN DELETE FROM runtime_admissions WHERE turn=new.id; END;
+CREATE TABLE runtime_workers (session TEXT NOT NULL, agent TEXT NOT NULL, generation TEXT NOT NULL, provider TEXT NOT NULL, account TEXT NOT NULL, activation INTEGER NOT NULL, PRIMARY KEY(session, agent, generation));
+CREATE TABLE box_workspaces (box TEXT PRIMARY KEY REFERENCES boxes(id), generation TEXT NOT NULL, conversations INTEGER NOT NULL);
+CREATE TABLE deferred_model_turns (turn TEXT PRIMARY KEY REFERENCES turns(id));
+CREATE TABLE model_retry_inputs (session TEXT NOT NULL REFERENCES sessions(id), seq INTEGER NOT NULL, due INTEGER NOT NULL, attempts INTEGER NOT NULL, agy INTEGER NOT NULL, activation INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(session, seq));
+CREATE TABLE conversation_receipts (session TEXT NOT NULL REFERENCES sessions(id), seq INTEGER NOT NULL, generation TEXT NOT NULL, PRIMARY KEY(session, seq));
+CREATE TABLE agent_grants (agent TEXT PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE, dir TEXT NOT NULL, read_only INTEGER NOT NULL);
+CREATE TABLE agent_conversations (session TEXT NOT NULL REFERENCES sessions(id), name TEXT NOT NULL, agent TEXT NOT NULL, generation TEXT NOT NULL, binding BLOB NOT NULL, workspace TEXT NOT NULL, provider TEXT NOT NULL, PRIMARY KEY(session, name));
+CREATE INDEX agent_conversations_agent ON agent_conversations(agent);
+CREATE TABLE turn_conversations (turn TEXT PRIMARY KEY REFERENCES turns(id), generation TEXT NOT NULL, workspace TEXT NOT NULL);
+CREATE TABLE session_handoffs (session TEXT PRIMARY KEY REFERENCES sessions(id), generation TEXT NOT NULL, request TEXT NOT NULL, target BLOB NOT NULL, expires INTEGER NOT NULL, summary TEXT, carrier TEXT NOT NULL DEFAULT '');
+CREATE TABLE session_conversations (session TEXT PRIMARY KEY REFERENCES sessions(id), turn TEXT NOT NULL, generation TEXT NOT NULL, binding BLOB NOT NULL, recovery TEXT NOT NULL, workspace TEXT NOT NULL);
 CREATE TABLE session_accounts (session TEXT PRIMARY KEY REFERENCES sessions(id), account TEXT NOT NULL);
 
 CREATE TABLE client_replays (method TEXT NOT NULL, caller_kind TEXT NOT NULL, caller_id TEXT NOT NULL, client_id TEXT NOT NULL, ref TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(method, caller_kind, caller_id, client_id));
@@ -148,6 +163,10 @@ CREATE TABLE room_pr_observed (room TEXT NOT NULL, repo TEXT NOT NULL, number IN
 
 CREATE TABLE discord_dm_routes (channel TEXT PRIMARY KEY, guild TEXT NOT NULL, room TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE);
 CREATE TABLE agents (id TEXT PRIMARY KEY, session TEXT NOT NULL REFERENCES sessions(id), turn TEXT NOT NULL, name TEXT NOT NULL, state TEXT NOT NULL, transcript TEXT NOT NULL DEFAULT '', start_offset INTEGER NOT NULL DEFAULT 0, started_at INTEGER NOT NULL, ended_at INTEGER NOT NULL DEFAULT 0, model TEXT NOT NULL DEFAULT '', input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, cache_read_tokens INTEGER NOT NULL DEFAULT 0, cache_write_tokens INTEGER NOT NULL DEFAULT 0, run TEXT NOT NULL DEFAULT '', node TEXT NOT NULL DEFAULT '');
+CREATE TABLE runtime_tool_claims (turn TEXT NOT NULL, invocation BLOB NOT NULL, PRIMARY KEY(turn, invocation)) WITHOUT ROWID;
+CREATE TRIGGER runtime_tool_claims_turn_end AFTER UPDATE OF ended_at ON turns WHEN new.ended_at IS NOT NULL BEGIN DELETE FROM runtime_tool_claims WHERE turn=new.id; END;
+CREATE TRIGGER runtime_tool_claims_agent_end AFTER UPDATE OF state ON agents WHEN new.state<>'running' BEGIN DELETE FROM runtime_tool_claims WHERE turn=new.id; END;
+CREATE TRIGGER runtime_tool_claims_agent_delete AFTER DELETE ON agents BEGIN DELETE FROM runtime_tool_claims WHERE turn=old.id; END;
 CREATE TABLE browsers (name TEXT PRIMARY KEY);
 CREATE TABLE agy_limits (account TEXT PRIMARY KEY, until INTEGER NOT NULL);
 CREATE TABLE agy_accounts (id TEXT PRIMARY KEY, label TEXT NOT NULL, created INTEGER NOT NULL);
@@ -166,3 +185,15 @@ CREATE INDEX agents_run ON agents(run) WHERE run!='';
 CREATE TABLE wf_inbox_subscriptions (sub TEXT PRIMARY KEY REFERENCES subscriptions(id) ON DELETE CASCADE, name TEXT NOT NULL, key TEXT NOT NULL, latest INTEGER NOT NULL, include_own INTEGER NOT NULL);
 CREATE TABLE wf_node_steers (id INTEGER PRIMARY KEY AUTOINCREMENT, run TEXT NOT NULL REFERENCES wf_runs(id), node TEXT NOT NULL, text TEXT NOT NULL, created_at INTEGER NOT NULL);
 CREATE INDEX wf_node_steers_node ON wf_node_steers(run, node);
+CREATE TABLE provider_activations (provider TEXT PRIMARY KEY, account TEXT NOT NULL, generation INTEGER NOT NULL, state TEXT NOT NULL, target TEXT NOT NULL, attempt INTEGER NOT NULL, live_account TEXT NOT NULL, live_generation INTEGER NOT NULL, detail TEXT NOT NULL, updated_at INTEGER NOT NULL);
+CREATE TABLE provider_activation_seq (one INTEGER PRIMARY KEY CHECK (one=1), generation INTEGER NOT NULL, revision INTEGER NOT NULL);
+CREATE TABLE agy_cutover (one INTEGER PRIMARY KEY CHECK (one=1), id TEXT NOT NULL, state TEXT NOT NULL, started_at INTEGER NOT NULL, verified_at INTEGER NOT NULL, begin_ledger INTEGER);
+CREATE TABLE agy_cutover_hosts (cutover TEXT NOT NULL, registration INTEGER NOT NULL, host TEXT NOT NULL, verified INTEGER NOT NULL, detail TEXT NOT NULL, at INTEGER NOT NULL, exec_identity BLOB CHECK(exec_identity IS NULL OR (verified=0 AND length(exec_identity)=32)), PRIMARY KEY(cutover, registration));
+CREATE TABLE host_registrations (id INTEGER PRIMARY KEY AUTOINCREMENT, host TEXT NOT NULL, ssh TEXT NOT NULL, origin TEXT NOT NULL, closed_at INTEGER NOT NULL DEFAULT 0, exec_only_seen INTEGER NOT NULL DEFAULT 0);
+CREATE UNIQUE INDEX host_registrations_open ON host_registrations(host) WHERE closed_at=0;
+CREATE INDEX host_registrations_exec_route ON host_registrations(ssh) WHERE exec_only_seen=1;
+CREATE TRIGGER host_registration_exec AFTER INSERT ON host_registrations WHEN new.closed_at=0 AND EXISTS(SELECT 1 FROM hosts WHERE name=new.host AND ssh=new.ssh AND exec_only) BEGIN UPDATE host_registrations SET exec_only_seen=1 WHERE id=new.id; END;
+CREATE TRIGGER host_registration_add AFTER INSERT ON hosts BEGIN INSERT INTO host_registrations(host,ssh,origin) VALUES(new.name,new.ssh,'live'); END;
+CREATE TRIGGER host_registration_remove AFTER DELETE ON hosts BEGIN UPDATE host_registrations SET closed_at=max(1,CAST(unixepoch('subsec')*1000 AS INTEGER)) WHERE host=old.name AND closed_at=0; END;
+CREATE TRIGGER host_registration_move AFTER UPDATE OF ssh ON hosts WHEN old.ssh!='' AND new.ssh!=old.ssh BEGIN UPDATE host_registrations SET closed_at=max(1,CAST(unixepoch('subsec')*1000 AS INTEGER)) WHERE host=old.name AND closed_at=0; INSERT INTO host_registrations(host,ssh,origin) VALUES(new.name,new.ssh,'live'); END;
+CREATE TRIGGER host_registration_provisioned AFTER UPDATE OF ssh ON hosts WHEN old.ssh='' AND new.ssh!='' BEGIN UPDATE host_registrations SET ssh=new.ssh WHERE host=new.name AND closed_at=0; END;

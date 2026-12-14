@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/resident-labs/dyna/contract"
@@ -12,10 +13,38 @@ import (
 
 func accountCommand(get func() client) *cobra.Command {
 	root := &cobra.Command{Use: "account", Short: "Model accounts (owner only)"}
-	root.AddCommand(&cobra.Command{Use: "list", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+	var runtimes bool
+	list := &cobra.Command{Use: "list", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		r, err := get().AccountsList(cmd.Context(), contract.AccountsListRequest{})
 		if err != nil {
 			return err
+		}
+		if runtimes {
+			out := cmd.OutOrStdout()
+			if len(r.Activations) == 0 {
+				fmt.Fprintln(out, "No provider activations recorded.")
+			}
+			for _, a := range r.Activations {
+				fmt.Fprintf(out, "%s\t%s", a.Provider, a.State)
+				if a.Account != "" {
+					fmt.Fprintf(out, "\tpublished=%s", a.Account)
+				}
+				if a.Target != "" {
+					fmt.Fprintf(out, "\ttarget=%s", a.Target)
+				}
+				if a.Detail != "" {
+					fmt.Fprintf(out, "\t%s", a.Detail)
+				}
+				fmt.Fprintln(out)
+			}
+			for _, h := range r.AgyExecOnly {
+				status := "not recorded at cutover"
+				if h.Recorded {
+					status = "recorded at cutover"
+				}
+				fmt.Fprintf(out, "host %s (registration %d, %s): %s\n", h.Host, h.Registration, status, agyExecOnlyStatus)
+			}
+			return nil
 		}
 		for _, a := range r.Accounts {
 			rooms, prefer := "all", "none"
@@ -36,7 +65,9 @@ func accountCommand(get func() client) *cobra.Command {
 			fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\trooms=%s\tprefer=%s\n", a.ID, a.Label, a.Provider, rooms, prefer)
 		}
 		return nil
-	}}, &cobra.Command{Use: "quota", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+	}}
+	list.Flags().BoolVar(&runtimes, "runtimes", false, "show recorded provider activations, switch targets, holds and host-command-only denials instead of account preferences (not a health check)")
+	root.AddCommand(list, &cobra.Command{Use: "quota", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		r, err := get().AccountsQuota(cmd.Context(), contract.AccountsQuotaRequest{})
 		if err != nil {
 			return err
@@ -74,6 +105,80 @@ func accountCommand(get func() client) *cobra.Command {
 	limit.Flags().StringVar(&rooms, "rooms", "", "rooms served, or all")
 	limit.Flags().StringVar(&prefer, "prefer", "", "rooms that prefer this account, or none")
 	root.AddCommand(limit)
+	var confirm, whenIdle bool
+	activate := &cobra.Command{Use: "activate ACCOUNT [--confirm [--when-idle]]", Short: "Make an account the one its provider serves every room with", Long: "Without --confirm, lists the open sessions the provider serves and what would hold each, and changes nothing. With --confirm the provider admits no new work, lets running work settle for up to 5 minutes, ends what is left, stops the old account's runtime, starts the new one and only then serves with it. A step that fails holds the provider, which serves nothing until the same switch is run again.", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		a, err := findAccount(cmd, get(), args[0])
+		if err != nil {
+			return err
+		}
+		r, err := get().AccountsActivate(cmd.Context(), contract.AccountsActivateRequest{Account: a.ID, Confirm: confirm, WhenIdle: whenIdle})
+		for _, session := range r.Sessions {
+			hold := "serves"
+			if session.Hold != "" {
+				hold = "held: " + string(session.Hold)
+			}
+			if len(session.Workflows) > 0 {
+				hold += fmt.Sprintf(" (workflow agents on %v)", session.Workflows)
+			}
+			if session.Stranded {
+				hold += "; stranded: it mixes governed and legacy models, which never share a box"
+			}
+			if session.LegacyBox {
+				hold += "; its box runs the legacy layout: this provider's work waits until the box is replaced compute-only"
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\t%s\n", session.Room, session.Name, session.Profile, hold)
+		}
+		for _, model := range r.Ambiguous {
+			fmt.Fprintf(cmd.OutOrStdout(), "model %s is served by another provider too; profiles must name its accountProvider, or its sessions are held\n", model)
+		}
+		if c := r.AgyCutover; c != nil {
+			for _, w := range c.Retained {
+				fmt.Fprintf(cmd.OutOrStdout(), "workspace %s on host %s (room %s) holds legacy agy state: the cutover keeps it, untouched, and its host, for good\n", w.Box, w.Host, w.Room)
+			}
+			for _, h := range c.ExecOnly {
+				fmt.Fprintf(cmd.OutOrStdout(), "host %s (registration %d): %s\n", h.Host, h.Registration, agyExecOnlyStatus)
+			}
+			for _, h := range c.Unproven {
+				fmt.Fprintf(cmd.OutOrStdout(), "host %s (registration %d) ended: outside reach, recorded unproven\n", h.Host, h.Registration)
+			}
+			if c.PreLedger {
+				fmt.Fprintln(cmd.OutOrStdout(), "hosts from before this installation's host ledger began: outside reach, recorded unproven")
+			}
+		}
+		if r.Activation != nil {
+			fmt.Fprintf(cmd.OutOrStdout(), "%s: %s %s %s\n", r.Provider, r.Activation.State, r.Activation.Account, r.Activation.Detail)
+		}
+		return err
+	}}
+	activate.Flags().BoolVar(&confirm, "confirm", false, "switch now; without it only the preview is shown")
+	activate.Flags().BoolVar(&whenIdle, "when-idle", false, "with --confirm on first PiG activation only: defer new affected turns for up to five minutes; disconnect before activation to cancel")
+	root.AddCommand(activate)
+	var refreshConfirm bool
+	refresh := &cobra.Command{Use: "refresh ACCOUNT_ID [GENERATION --confirm]", Short: "Replace an idle PiG runtime on the same account (owner socket only)", Long: "Preview the active generation by account ID. Confirm that exact generation to reload the runtime and start fresh conversations. Refuses outstanding work; never waits for or interrupts it. A failed replacement holds the provider for manual recovery.", Args: cobra.RangeArgs(1, 2), RunE: func(cmd *cobra.Command, args []string) error {
+		req := contract.AccountsRefreshRequest{Account: contract.AccountID(args[0]), Confirm: refreshConfirm}
+		if refreshConfirm != (len(args) == 2) {
+			return fmt.Errorf("give GENERATION and --confirm together")
+		}
+		if refreshConfirm {
+			generation, err := strconv.ParseInt(args[1], 10, 64)
+			if err != nil || generation <= 0 {
+				return fmt.Errorf("generation must be a positive integer")
+			}
+			req.Generation = generation
+		}
+		out, err := get().AccountsRefresh(cmd.Context(), req)
+		if err != nil {
+			return err
+		}
+		if !refreshConfirm {
+			fmt.Fprintf(cmd.OutOrStdout(), "To replace this idle PiG runtime on the same account and start fresh conversations: dyna account refresh %s %d --confirm\n", out.Account, out.Generation)
+		} else {
+			fmt.Fprintf(cmd.OutOrStdout(), "%s: refreshed PiG runtime, generation %d\n", out.Account, out.Generation)
+		}
+		return nil
+	}}
+	refresh.Flags().BoolVar(&refreshConfirm, "confirm", false, "replace this exact idle generation now")
+	root.AddCommand(refresh)
 	root.AddCommand(&cobra.Command{Use: "resume ACCOUNT", Short: "Clear a paused or limited account's cooldown and try it again", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		a, err := findAccount(cmd, get(), args[0])
 		if err != nil {
@@ -169,6 +274,14 @@ func (c *socketClient) AccountsQuota(ctx context.Context, q contract.AccountsQuo
 
 func (c *socketClient) AccountsSetLimits(ctx context.Context, q contract.AccountsSetLimitsRequest) (contract.AccountsSetLimitsResponse, error) {
 	return call[contract.AccountsSetLimitsRequest, contract.AccountsSetLimitsResponse](ctx, c, contract.MethodAccountsSetLimits, q)
+}
+
+func (c *socketClient) AccountsActivate(ctx context.Context, q contract.AccountsActivateRequest) (contract.AccountsActivateResponse, error) {
+	return call[contract.AccountsActivateRequest, contract.AccountsActivateResponse](ctx, c, contract.MethodAccountsActivate, q)
+}
+
+func (c *socketClient) AccountsRefresh(ctx context.Context, q contract.AccountsRefreshRequest) (contract.AccountsRefreshResponse, error) {
+	return call[contract.AccountsRefreshRequest, contract.AccountsRefreshResponse](ctx, c, contract.MethodAccountsRefresh, q)
 }
 
 func (c *socketClient) AccountsResume(ctx context.Context, q contract.AccountsResumeRequest) (contract.AccountsResumeResponse, error) {

@@ -1,11 +1,17 @@
 package box
 
 import (
+	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/resident-labs/dyna/contract"
 )
+
+var ErrExecOnly = errors.New("exec-only host: compute and sign-in access require full verification")
+
+var ErrRetained = errors.New("box is retained; leave its containers and storage untouched")
 
 // ImageCreateError is a create failure that names a missing or invalid image, which says nothing about the host.
 type ImageCreateError struct{ Err error }
@@ -62,6 +68,37 @@ type Host struct {
 	// Services are the services placed here, which admission counts first (5.5, 5.18).
 	Services []ServiceHold
 }
+
+// RetainedNamespace identifies an inert box generation, including its pod,
+// containers and volumes. Digest covers ownership metadata, never contents.
+type RetainedNamespace struct {
+	Box    contract.BoxID
+	Epoch  uint64
+	Digest string
+}
+
+// AgyAdmission is the store snapshot pinned for one managed host operation.
+// Retained includes ordinary retired workspaces (without a legacy digest).
+type AgyAdmission struct {
+	Engine, ExecOnly     bool
+	Registration         int64
+	Destination, Cutover string
+	Retained             []RetainedNamespace
+}
+
+func (a AgyAdmission) Equal(b AgyAdmission) bool {
+	return a.Engine == b.Engine && a.ExecOnly == b.ExecOnly && a.Registration == b.Registration && a.Destination == b.Destination && a.Cutover == b.Cutover && slices.Equal(a.Retained, b.Retained)
+}
+
+func (a AgyAdmission) Holds(id contract.BoxID) bool {
+	for _, r := range a.Retained {
+		if r.Box == id {
+			return true
+		}
+	}
+	return false
+}
+
 type Box struct {
 	ID      contract.BoxID
 	Session contract.SessionID

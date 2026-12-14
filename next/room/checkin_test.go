@@ -213,17 +213,35 @@ func TestPlanCheckinsGroupsOneReportStalestFirst(t *testing.T) {
 }
 
 func TestPlanFailures(t *testing.T) {
-	t.Run("the parent hears, once", func(t *testing.T) {
+	t.Run("room root hears of compute loss, once", func(t *testing.T) {
 		sessions := family()
 		child := childOf(sessions)
-		child.Failure, child.Box, child.Reason = FailureBox, contract.BoxLost, "box disconnected"
+		child.Failure, child.Box, child.BoxChanged = FailureBox, contract.BoxLost, ago(FailureLostWait)
 		plans, settled := PlanFailures(sessions, checkinNow)
-		if len(plans) != 1 || plans[0].To != "lead" || plans[0].Failures[0].Box != contract.BoxLost || plans[0].Told["child"] != 1 || settled["child"] != FailureBox {
+		if len(plans) != 1 || plans[0].To != "root" || plans[0].Failures[0].Box != contract.BoxLost || plans[0].Told["child"] != 2 || settled["child"] != FailureBox {
 			t.Fatalf("plans %+v, settled %v", plans, settled)
 		}
 		child.FailureTold = FailureBox
 		if plans, settled := PlanFailures(sessions, checkinNow); len(plans) != 0 || len(settled) != 0 {
 			t.Fatalf("told again: %+v %v", plans, settled)
+		}
+	})
+	t.Run("a new loss waits even when another box already failed", func(t *testing.T) {
+		sessions := family()
+		lead, child := leadOf(sessions), childOf(sessions)
+		lead.Failure, lead.Box = FailureBox, contract.BoxFailed
+		child.Failure, child.Box, child.BoxChanged = FailureBox, contract.BoxLost, ago(time.Second)
+		plans, settled := PlanFailures(sessions, checkinNow)
+		if len(plans) != 1 || len(plans[0].Failures) != 1 || plans[0].Failures[0].Session != "lead" || len(settled) != 1 {
+			t.Fatalf("plans %+v, settled %v", plans, settled)
+		}
+	})
+	t.Run("a failed turn still goes to the readable parent", func(t *testing.T) {
+		sessions := family()
+		childOf(sessions).Failure = FailureTurn
+		plans, _ := PlanFailures(sessions, checkinNow)
+		if len(plans) != 1 || plans[0].To != "lead" || plans[0].Told["child"] != 1 {
+			t.Fatalf("plans %+v", plans)
 		}
 	})
 	t.Run("root takes it when no one else can", func(t *testing.T) {
@@ -296,13 +314,16 @@ func TestRenderCheckinStaysShort(t *testing.T) {
 func TestRenderFailures(t *testing.T) {
 	text, err := RenderDelivery(contract.SessionFailed{To: "root", Failures: []contract.SessionFailure{
 		{Session: "a", Name: "worker", Box: contract.BoxLost, Reason: "box disconnected"},
-		{Session: "b", Name: "deep", Parent: "lead", Box: contract.BoxFailed, Cause: contract.CauseStartFailed},
+		{Session: "b", Name: "deep", Parent: "lead", Box: contract.BoxFailed, BoxID: "box-b", Host: "desk", Cause: contract.CauseStartFailed},
 		{Session: "c", Name: "writer", Cause: contract.CauseModelFailed, Reason: "overloaded"},
 	}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"worker: its box is lost and its turn is not running", "deep (under lead, which cannot take this): its box failed; session restart discards unpushed work (start_failed)", "writer: its turn failed", "(model_failed)"} {
+	if strings.Contains(text, "box disconnected") {
+		t.Fatalf("rendered legacy raw box reason: %s", text)
+	}
+	for _, want := range []string{"worker [a]: box is lost", "deep (under lead) [b]: box box-b on desk failed (start_failed)", "session list and host list", "Protect unpushed work", "writer: its turn failed", "(model_failed)"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("missing %q in %s", want, text)
 		}

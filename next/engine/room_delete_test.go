@@ -537,3 +537,49 @@ func TestRoomDeleteResumesAfterACrashAtEachStep(t *testing.T) {
 		})
 	}
 }
+
+func TestARoomSettingTakesTheRoomsNameOrID(t *testing.T) {
+	r := newGoalRig(t)
+	name, err := r.st.RoomNameOf(r.ctx, r.room)
+	if err != nil {
+		t.Fatal(err)
+	}
+	on := true
+	for _, ref := range []contract.RoomID{contract.RoomID(name), r.room} {
+		if _, e := r.s.RoomSet(r.ctx, ownerCaller, contract.RoomSetRequest{Room: ref, GitSigning: &on}); e != nil {
+			t.Fatalf("room %q: %v", ref, e)
+		}
+		if got, err := r.st.RoomGitSigning(r.ctx, r.room); err != nil || got != on {
+			t.Fatalf("room %q: signing %v (%v)", ref, got, err)
+		}
+		on = !on
+	}
+	if _, e := r.s.RoomSet(r.ctx, ownerCaller, contract.RoomSetRequest{Room: "nowhere", GitSigning: &on}); e == nil || !strings.Contains(e.Message, "unknown room") {
+		t.Fatalf("an unknown room: %v", e)
+	}
+}
+
+func TestRoomDeleteLeavesExecOnlyHostsAndTheirDebtAlone(t *testing.T) {
+	r, ctx := newDeleteRig(t)
+	for _, h := range []box.Host{{Name: "online", State: box.HostReady}, {Name: "offline", State: box.HostUnreachable}} {
+		h.NoAgents, h.ExecOnly = true, true
+		if err := r.st.AddHost(ctx, h); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := r.st.AddRoomLeftover(ctx, "online", "old"); err != nil {
+		t.Fatal(err)
+	}
+	room, _, _ := r.room(t, ctx, "delete")
+	r.delete(t, ctx, room)
+	r.settle(t, ctx, room)
+	if got := r.hosts.seen(); len(got) != 1 || got[0] != "room host "+string(room) {
+		t.Fatalf("room removals: %v", got)
+	}
+	if debts, err := r.st.Leftovers(ctx, "online"); err != nil || len(debts) != 1 || debts[0].Room != "old" {
+		t.Fatalf("old debt changed: %v %v", debts, err)
+	}
+	if debts, err := r.st.Leftovers(ctx, "offline"); err != nil || len(debts) != 0 {
+		t.Fatalf("new debt: %v %v", debts, err)
+	}
+}

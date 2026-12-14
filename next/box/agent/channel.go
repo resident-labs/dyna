@@ -8,7 +8,6 @@ import (
 	"errors"
 	"io"
 	"log"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -48,15 +47,22 @@ func (c *Client) Channel(ctx context.Context, binary string, handle func(contrac
 			}
 			delay = backoff{}
 			connected(true)
-			decoder := json.NewDecoder(resp.Body)
+			// HTTP/2 stream resets aren't net.Errors. Distinguish an interrupted
+			// body from a malformed message at the read boundary instead.
+			decoder := json.NewDecoder(readerFunc(func(p []byte) (int, error) {
+				n, err := resp.Body.Read(p)
+				if err != nil && err != io.EOF {
+					err = io.ErrUnexpectedEOF
+				}
+				return n, err
+			}))
 			for {
 				var msg contract.BoxMessage
 				if err = decoder.Decode(&msg); errors.Is(err, contract.ErrUnknownBoxMessage) {
 					log.Printf("box channel: %v; skipped", err)
 					continue
 				} else if err != nil {
-					var netErr net.Error
-					if !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.As(err, &netErr) {
+					if !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
 						resp.Body.Close()
 						return err
 					}

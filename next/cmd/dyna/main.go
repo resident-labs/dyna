@@ -76,7 +76,7 @@ func newRootCmd() *cobra.Command {
 	web.AddCommand(webSearchCommand(func() *socketClient { return newClient(socket) }))
 	root.AddCommand(addonCommands(func() *socketClient { return newClient(socket) })...)
 	root.AddCommand(imageCommands(func() *socketClient { return newClient(socket) }))
-	root.AddCommand(web, websearchKeyCommand(func() *socketClient { return newClient(socket) }), questionCommand(func() *socketClient { return newClient(socket) }), advisorCommand(func() *socketClient { return newClient(socket) }), subscriptionCommand(func() *socketClient { return newClient(socket) }), workflowCommand(func() *socketClient { return newClient(socket) }))
+	root.AddCommand(web, websearchKeyCommand(func() *socketClient { return newClient(socket) }), questionCommand(func() *socketClient { return newClient(socket) }), subscriptionCommand(func() *socketClient { return newClient(socket) }), workflowCommand(func() *socketClient { return newClient(socket) }))
 	root.AddCommand(computerCommand("/run/dyna/agent.sock"))
 	root.AddCommand(proxyCommand(func() *socketClient { return newClient(socket) }))
 	root.AddCommand(ciEgressCommand())
@@ -85,6 +85,7 @@ func newRootCmd() *cobra.Command {
 	root.AddCommand(navigationCommands(func() *socketClient { return newClient(socket) })...)
 	root.AddCommand(buildCacheCommand(), stageBinaryCommand())
 	addEngine(root)
+	addProviderCommands(root)
 	for _, a := range tools.Actions() {
 		for _, binding := range a.CLI {
 			cmd, rest, err := root.Find(strings.Fields(binding))

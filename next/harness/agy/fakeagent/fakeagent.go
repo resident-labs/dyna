@@ -6,6 +6,15 @@
 //	say <text>     reply with the text, in two chunks
 //	think          a thought chunk, then "thought"
 //	tool           a tool call that asks permission, completes, then "tool done"
+//	sandbox-image  read sample.jpg from the sandbox without reading stdin until MCP answers
+//	addon-check    ping only the scoped fixture MCP server
+//	dyna-check     read compact action help, then call the same Dyna tool twice
+//	role-check     report scoped MCP calls and native session ID
+//	role-tools     list sandbox tools after an unlisted job call is refused
+//	role-result    submit a structured workflow result through MCP
+//	role-wait-result  correct a rejected submission, then wait for session/cancel
+//	role-closing, role-several, role-retry  structured workflow results in closing replies
+//	role-limit-after, role-limit-only  a truncated reply with or without an earlier answer
 //	hold           run until cancelled, or until another prompt steers it
 //	stubborn       run forever and ignore session/cancel
 //	quota          an upstream 429 as the chat text, then end_turn
@@ -20,19 +29,26 @@
 //	/compact       reply "compacted"
 //
 // Environment: FAKE_AGY_LOG (file every received line is appended to, the answers to its permission requests included),
+// FAKE_AGY_UNIQUE_SESSIONS (distinct native ids across concurrent agents),
 // FAKE_AGY_VERSION, FAKE_AGY_NO_APPEND, FAKE_AGY_AUTH_FAIL (FAKE_AGY_AUTH_SUBSCRIPTION: the error is SUBSCRIPTION_REQUIRED), FAKE_AGY_MISSING (a session id resume refuses),
-// FAKE_AGY_STARTUP_PERMISSION (ask permission once the session exists, with no prompt open), FAKE_AGY_NO_COMPACT, FAKE_AGY_REAUTH (session setup answers -32000 until authenticate has run twice).
+// FAKE_AGY_STARTUP_PERMISSION (ask permission once the session exists, with no prompt open), FAKE_AGY_NO_COMPACT, FAKE_AGY_REAUTH (session setup answers -32000 until authenticate has run twice),
+// FAKE_AGY_NEW_FAIL (the session/new that would open this process's Nth session is refused once, with -32603).
 package fakeagent
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/resident-labs/dyna/harness/agy/sessiondb"
@@ -48,10 +64,12 @@ type agent struct {
 	log    *os.File
 
 	mu        sync.Mutex
-	sid       string // the session the updates are for
-	gemini    string // --gemini-dir
+	servers   map[string]mcpServer // transports offered in session/new or session/resume
+	sid       string               // the session the updates are for
+	gemini    string               // --gemini-dir
 	sessions  int
 	authCount int
+	newFailed bool
 	model     string
 	thought   string
 	held      chan string // the running "hold" prompt waits on this: "cancel" or "steer"
@@ -158,7 +176,7 @@ func (a *agent) handle(id json.RawMessage, method string, raw json.RawMessage) {
 		}
 		version := os.Getenv("FAKE_AGY_VERSION")
 		if version == "" {
-			version = "1.5.18"
+			version = "1.5.26"
 		}
 		meta := map[string]any{"antigravity": map[string]any{"tier": true, "systemPrompt": map[string]any{"append": true}}}
 		resume := map[string]any{"resume": map[string]any{}}
@@ -167,12 +185,15 @@ func (a *agent) handle(id json.RawMessage, method string, raw json.RawMessage) {
 		}
 		a.reply(id, map[string]any{
 			"protocolVersion":   1,
-			"agentCapabilities": map[string]any{"loadSession": true, "promptCapabilities": map[string]any{"image": true, "audio": false, "embeddedContext": true}, "sessionCapabilities": resume, "_meta": meta},
+			"agentCapabilities": map[string]any{"loadSession": true, "promptCapabilities": map[string]any{"image": os.Getenv("FAKE_AGY_NO_IMAGE") == "", "audio": false, "embeddedContext": true}, "sessionCapabilities": resume, "_meta": meta},
 			"agentInfo":         map[string]any{"name": "Antigravity ACP Server", "version": version},
 			"authMethods":       []map[string]any{{"id": "oauth-personal", "name": "Log in with Google"}},
 		})
 	case "authenticate":
 		a.authCount++
+		if os.Getenv("FAKE_AGY_STALL_AUTH") != "" {
+			return // keep reading stdin but never answer this request
+		}
 		if os.Getenv("FAKE_AGY_AUTH_SUBSCRIPTION") != "" {
 			a.fail(id, -32603, "SUBSCRIPTION_REQUIRED")
 			return
@@ -183,6 +204,10 @@ func (a *agent) handle(id json.RawMessage, method string, raw json.RawMessage) {
 		}
 		a.reply(id, map[string]any{"_meta": map[string]any{"antigravity": map[string]any{"tier": map[string]any{"name": "fake"}}}})
 	case "session/new", "session/resume":
+		if method == "session/resume" && os.Getenv("FAKE_AGY_RESUME_UNKNOWN") != "" {
+			a.fail(id, -32602, "unexpected options")
+			return
+		}
 		if method == "session/resume" && os.Getenv("FAKE_AGY_RESUME_RESTRICTION") != "" {
 			a.fail(id, -32603, "Error 403, Message: Your account is restricted (TOS_VIOLATION), Status: PERMISSION_DENIED")
 			return
@@ -192,16 +217,37 @@ func (a *agent) handle(id json.RawMessage, method string, raw json.RawMessage) {
 			return
 		}
 		var p struct {
-			SessionID string `json:"sessionId"`
+			SessionID  string `json:"sessionId"`
+			MCPServers []struct {
+				Name, URL string
+				Headers   []struct{ Name, Value string }
+			}
 		}
 		json.Unmarshal(raw, &p)
+		a.servers = map[string]mcpServer{}
+		for _, server := range p.MCPServers {
+			headers := make(http.Header)
+			for _, h := range server.Headers {
+				headers.Add(h.Name, h.Value)
+			}
+			a.servers[server.Name] = mcpServer{server.URL, headers}
+		}
 		if method == "session/resume" && p.SessionID != "" && p.SessionID == os.Getenv("FAKE_AGY_MISSING") {
 			a.fail(id, -32602, "session not found")
 			return
 		}
 		a.mu.Lock()
+		if n, _ := strconv.Atoi(os.Getenv("FAKE_AGY_NEW_FAIL")); method == "session/new" && a.sessions+1 == n && !a.newFailed {
+			a.newFailed = true
+			a.mu.Unlock()
+			a.fail(id, -32603, "could not create the conversation")
+			return
+		}
 		a.sessions++
 		sid := fmt.Sprintf("fake-session-%d", a.sessions)
+		if os.Getenv("FAKE_AGY_UNIQUE_SESSIONS") != "" {
+			sid = fmt.Sprintf("%s-%d", sid, os.Getpid())
+		}
 		if method == "session/resume" {
 			sid = p.SessionID
 		}
@@ -256,7 +302,7 @@ func (a *agent) handle(id json.RawMessage, method string, raw json.RawMessage) {
 	case "session/prompt":
 		// Whether this prompt steers a running one is decided here, in the order the prompts arrive.
 		var p struct {
-			Prompt []struct{ Text string } `json:"prompt"`
+			Prompt []struct{ Type, Text string } `json:"prompt"`
 		}
 		json.Unmarshal(raw, &p)
 		// The user text is the last block that is not the runtime info, inside <user_request> the first time.
@@ -272,6 +318,19 @@ func (a *agent) handle(id json.RawMessage, method string, raw json.RawMessage) {
 		// A handoff puts the history ahead of the user's text (handoff.Prompt).
 		if _, rest, ok := strings.Cut(text, "\n\nUser message:\n"); ok {
 			text = rest
+		}
+		if text == "sandbox-image" {
+			a.readImage(id) // Deliberately block the stdin reader, even for an image larger than its pipe.
+			return
+		}
+		if a.servers["sandbox"].url != "" && len(p.Prompt) == 2 && p.Prompt[1].Type == "image" {
+			if os.Getenv("FAKE_AGY_IMAGE_ERROR") != "" {
+				a.fail(id, -32602, "image refused")
+				return
+			}
+			a.text("image seen")
+			a.end(id, "end_turn")
+			return
 		}
 		verb, _, _ := strings.Cut(text, " ")
 		a.mu.Lock()
@@ -291,6 +350,72 @@ func (a *agent) handle(id json.RawMessage, method string, raw json.RawMessage) {
 			a.fail(id, -32601, "method not found")
 		}
 	}
+}
+
+type mcpServer struct {
+	url     string
+	headers http.Header
+}
+
+type mcpResult struct {
+	Tools             json.RawMessage
+	Content           []struct{ Type, Text string }
+	StructuredContent json.RawMessage
+	IsError           bool
+}
+
+var mcpID atomic.Int64
+
+func (s mcpServer) call(name string, args map[string]any) (*mcpResult, error) {
+	return s.request("tools/call", map[string]any{"name": name, "arguments": args})
+}
+
+func (s mcpServer) request(method string, params map[string]any) (*mcpResult, error) {
+	if s.url == "" {
+		return nil, fmt.Errorf("no MCP server for %s", method)
+	}
+	body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": mcpID.Add(1), "method": method, "params": params})
+	req, err := http.NewRequest(http.MethodPost, s.url, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header = s.headers.Clone()
+	req.Header.Set("Content-Type", "application/json")
+	client := http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	var rpc struct{ Result *mcpResult }
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&rpc) != nil || rpc.Result == nil {
+		return nil, fmt.Errorf("MCP rejected %s", method)
+	}
+	return rpc.Result, nil
+}
+
+func (a *agent) readImage(id json.RawMessage) {
+	call := map[string]any{"toolCallId": "read1", "name": "mcp_sandbox_read", "rawInput": map[string]string{"path": "sample.jpg"}}
+	a.update(merge(call, map[string]any{"sessionUpdate": "tool_call", "status": "in_progress"}))
+	result, err := a.servers["sandbox"].call("read", map[string]any{"path": "sample.jpg"})
+	if err != nil || result.StructuredContent != nil {
+		a.fail(id, -32603, "expected only an MCP receipt")
+		return
+	}
+	var receipt []string
+	for _, block := range result.Content {
+		if block.Type != "text" {
+			a.fail(id, -32603, "MCP image would be offloaded")
+			return
+		}
+		receipt = append(receipt, block.Text)
+	}
+	status := "completed"
+	if result.IsError {
+		status = "failed"
+	}
+	a.update(merge(call, map[string]any{"sessionUpdate": "tool_call_update", "status": status, "rawOutput": map[string]string{"output": strings.Join(receipt, "\n")}}))
+	a.end(id, "end_turn")
 }
 
 // permission asks as agy does for an allowlisted MCP tool call and logs the answer.
@@ -324,6 +449,122 @@ func (a *agent) prompt(id json.RawMessage, text string, steered, held chan strin
 		}
 		a.end(id, "end_turn")
 		steered <- "steer"
+		return
+	}
+	if strings.Contains(text, "addon-check") {
+		result, err := a.servers["fixture"].call("ping", map[string]any{})
+		if err != nil || result.IsError {
+			a.fail(id, -32603, "add-on refused")
+			return
+		}
+		a.text("addon OK")
+		a.end(id, "end_turn")
+		return
+	}
+	if strings.Contains(text, "dyna-check") {
+		for _, action := range []string{"help", "list", "list"} {
+			result, err := a.servers["dyna"].call("goal", map[string]any{"action": action})
+			if err != nil || result.IsError || len(result.Content) == 0 {
+				a.fail(id, -32603, "Dyna call refused: "+action)
+				return
+			}
+			if action != "help" {
+				a.text(result.Content[0].Text)
+			}
+		}
+		a.end(id, "end_turn")
+		return
+	}
+	if strings.Contains(text, "role-wait-result") {
+		held := make(chan string, 1)
+		a.mu.Lock()
+		a.held = held
+		a.mu.Unlock()
+		submit := func(answer string) bool {
+			result, err := a.servers["dyna"].call("structured_output", map[string]any{"result": map[string]any{"answer": answer}})
+			return err == nil && !result.IsError
+		}
+		if submit("invalid") || !submit("ok") || submit("ok") {
+			a.fail(id, -32603, "expected exactly one accepted result")
+			return
+		}
+		a.servers["dyna"].call("post", map[string]any{"text": "too late"})
+		a.servers["sandbox"].call("read", map[string]any{"path": "too late"})
+		if <-held == "cancel" {
+			a.end(id, "cancelled")
+		}
+		return
+	}
+	if strings.Contains(text, "role-closing") || strings.Contains(text, "role-several") {
+		a.text(`{"answer":`)
+		a.text(`"ok"}`)
+		if strings.Contains(text, "role-several") {
+			a.update(map[string]any{"sessionUpdate": "usage_update"})
+			a.text(`{"answer":"wrong"}`)
+		}
+		a.end(id, "end_turn")
+		return
+	}
+	if strings.Contains(text, "role-limit-") {
+		a.text(`{"answer":"ok"}`)
+		a.update(map[string]any{"sessionUpdate": "usage_update"})
+		if strings.Contains(text, "role-limit-after") {
+			a.text(`{"answer":`)
+		}
+		a.end(id, "max_tokens")
+		return
+	}
+	if strings.Contains(text, "role-retry") {
+		a.text(`{"answer":"wrong"}`)
+		a.end(id, "end_turn")
+		return
+	}
+	if strings.Contains(text, "Your result was not accepted:") &&
+		(strings.Contains(text, "Call dyna.structured_output") || strings.Contains(text, "return its path with dyna.structured_output")) {
+		a.text(`{"answer":"ok"}`)
+		a.end(id, "end_turn")
+		return
+	}
+	if strings.Contains(text, "role-result") {
+		result, err := a.servers["dyna"].call("structured_output", map[string]any{"result": map[string]any{"answer": "ok"}})
+		if err != nil || result.IsError {
+			a.fail(id, -32603, "structured output refused")
+			return
+		}
+		a.end(id, "end_turn")
+		return
+	}
+	if strings.Contains(text, "role-tools") {
+		sandbox := a.servers["sandbox"]
+		if result, err := sandbox.call("job", map[string]any{"action": "list"}); err != nil || !result.IsError {
+			a.fail(id, -32603, "expected refusal of session jobs")
+			return
+		}
+		result, err := sandbox.request("tools/list", map[string]any{})
+		if err != nil || len(result.Tools) == 0 {
+			a.fail(id, -32603, "sandbox tool list unavailable")
+			return
+		}
+		a.text(string(result.Tools))
+		a.end(id, "end_turn")
+		return
+	}
+	if strings.Contains(text, "role-check") {
+		ok := func(server, tool string, args map[string]any) bool {
+			result, err := a.servers[server].call(tool, args)
+			return err == nil && !result.IsError
+		}
+		report, _ := json.Marshal(map[string]any{
+			"session": a.session(),
+			"read":    ok("sandbox", "read", map[string]any{"path": "sample.txt"}),
+			"write":   ok("sandbox", "write", map[string]any{"path": "role-write.txt", "content": "fixture"}),
+			"bash":    ok("sandbox", "bash", map[string]any{"command": "echo fixture"}),
+			"post":    ok("dyna", "post", map[string]any{"text": "fixture"}),
+			"addon":   ok("fixture", "ping", map[string]any{}),
+			"agent":   ok("dyna", "agent", map[string]any{"task": "fixture"}),
+		})
+		a.text(string(report))
+		a.end(id, "end_turn")
 		return
 	}
 	verb, rest, _ := strings.Cut(text, " ")
@@ -517,11 +758,7 @@ func (a *agent) failStep(id json.RawMessage, text string, reached bool) {
 
 func merge(a, b map[string]any) map[string]any {
 	out := map[string]any{}
-	for k, v := range a {
-		out[k] = v
-	}
-	for k, v := range b {
-		out[k] = v
-	}
+	maps.Copy(out, a)
+	maps.Copy(out, b)
 	return out
 }

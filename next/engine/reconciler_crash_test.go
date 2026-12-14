@@ -18,8 +18,9 @@ func (crashView) SessionClosed(contract.SessionID)       {}
 func (crashView) CompactBeforeStop(context.Context, contract.SessionID) bool {
 	return false
 }
-func (crashView) Stale(contract.SessionID) bool                  { return false }
-func (crashView) BoxStopped(context.Context, contract.SessionID) {}
+func (crashView) Stale(contract.SessionID) bool                            { return false }
+func (crashView) HoldBoxLaunch(context.Context, contract.ProfileName) bool { return false }
+func (crashView) BoxStopped(context.Context, contract.SessionID)           {}
 
 func TestRepeatedExitedBoxesFailAndCompletedTurnResets(t *testing.T) {
 	s, room, sid, ctx := setup(t)
@@ -93,7 +94,9 @@ func TestRepeatedExitedBoxesFailAndCompletedTurnResets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	turn, inputs, _, err := s.store.Dispatch(ctx, sid, "successful", started, false)
+	d, err := s.store.DispatchConversation(ctx, sid, "successful", started, false, false, store.ConversationPlan{})
+	turn := d.Turn
+	inputs := d.Inputs
 	if err != nil || turn == "" || len(inputs) == 0 {
 		t.Fatalf("dispatch %q %+v %v", turn, inputs, err)
 	}

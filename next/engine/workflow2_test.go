@@ -356,7 +356,7 @@ func TestNodeStartSavesAgentResultsAndNeverExecResults(t *testing.T) {
 	}
 }
 
-// Unlike the advisor, a run's agent has no parent delivery. Its prompt and later
+// A run's agent has no parent delivery. Its prompt and later
 // inputs all carry deliveryId "0", even for another turn in the same named file.
 func TestWorkflowAgentConversation(t *testing.T) {
 	r := newWF2Rig(t)
@@ -434,13 +434,6 @@ func TestAReconnectingBoxLeavesItsRunsAgentsRunning(t *testing.T) {
 	r.s.stopOrphanedAgents(r.ctx, r.child)
 	if row, err := r.st.Agent(r.ctx, agent.Agent); err != nil || row.State != store.AgentRunning {
 		t.Fatalf("a run's agent was stopped as an orphan: %v %+v", err, row)
-	}
-	// The advisor's catch-up reads its own turns' ends, not a run agent's of the same name.
-	if _, problem := r.s.Workflow2NodeEnd(r.ctx, r.owner, contract.Workflow2NodeEndRequest{Run: started.Run, Key: "a1", State: contract.Workflow2NodeDone, Result: `"x"`}); problem != nil {
-		t.Fatal(problem)
-	}
-	if at, err := r.st.LastAgentEnd(r.ctx, r.child, "a1"); err != nil || !at.IsZero() {
-		t.Fatalf("a run agent's end counts as the advisor's: %v %v", at, err)
 	}
 }
 
@@ -524,6 +517,62 @@ func TestSteerAndStopNameNodesAndFollowV1Authority(t *testing.T) {
 	}
 	if problem := steer(r.owner, ""); problem == nil || problem.Code != contract.ErrConflict {
 		t.Fatalf("steer an ended run: %v", problem)
+	}
+}
+
+func TestWorkflowInboxMasksStatusAndLiveJSONButDeliversTheOriginal(t *testing.T) {
+	r := newWF2Rig(t)
+	run := r.run(wf2Inbox)
+	const raw = `{"key":"abcdefghijkl","other":[9007199254740993,1.23e+400,{"key":"state"}]}`
+	const want = `{"key":"[masked]","other":[9007199254740993,1.23e+400,{"key":"state"}]}`
+	const text = "review password=abcdefghij12"
+	// A row already in the inbox and a newly sent item must both be safe to show.
+	if _, err := r.st.AddWorkflow2Item(r.ctx, store.Workflow2NewItem{ID: "wi_old", Room: r.room, Name: "reviews", From: r.owner, Text: text, Data: raw, At: r.now()}); err != nil {
+		t.Fatal(err)
+	}
+	sub, events := r.s.live.Subscribe(r.room, 16)
+	defer r.s.live.Unsubscribe(sub)
+	if _, problem := r.s.Workflow2Send(r.ctx, r.owner, contract.Workflow2SendRequest{Name: "reviews", Text: text, Data: raw}); problem != nil {
+		t.Fatal(problem)
+	}
+	check := func(item contract.Workflow2Item) {
+		t.Helper()
+		if string(item.Data) != want || item.Text != "review password=[masked]" {
+			t.Errorf("masked item: %s, %q", item.Data, item.Text)
+		}
+	}
+	status := r.status(run.Run)
+	if _, err := json.Marshal(status); err != nil {
+		t.Errorf("serialize status: %v", err)
+	}
+	if len(status.Items) != 2 {
+		t.Fatalf("status: %d items", len(status.Items))
+	}
+	for _, item := range status.Items {
+		check(item)
+	}
+	taken, problem := r.s.Workflow2Take(r.ctx, r.owner, contract.Workflow2TakeRequest{Run: run.Run, Max: 2})
+	if problem != nil || len(taken.Items) != 2 {
+		t.Fatalf("take: %v, %d items", problem, len(taken.Items))
+	}
+	for _, item := range taken.Items {
+		if string(item.Data) != raw || item.Text != text {
+			t.Errorf("changed the script's input: %s, %q", item.Data, item.Text)
+		}
+	}
+	changes := 0
+	for len(events) > 0 {
+		event := <-events
+		if item, ok := event.Body.(contract.Workflow2ItemChanged); ok {
+			if _, err := json.Marshal(event); err != nil {
+				t.Errorf("serialize live event: %v", err)
+			}
+			check(item.Item)
+			changes++
+		}
+	}
+	if changes != 3 {
+		t.Fatalf("got %d live changes, want one send and two takes", changes)
 	}
 }
 

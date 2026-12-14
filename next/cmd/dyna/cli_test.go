@@ -69,9 +69,8 @@ type fakeClient struct {
 	goalDone       contract.GoalDoneRequest
 	host           contract.HostAddRequest
 	hostLimit      *contract.HostSetLimitsRequest
-	agySeed        *contract.HostAgySeedRequest
-	agyUse         *contract.AgyUseRequest
-	agyResumed     []contract.AgyResumedRoom
+	agyInspect     contract.AgyInspectResponse
+	agyStopHeld    *contract.AgyStopHeldRequest
 	agyImport      *contract.AgyImportRequest
 	hostSet        *contract.HostSetRequest
 	profiles       []contract.ProfileEntry
@@ -93,6 +92,7 @@ type fakeClient struct {
 	setSize        contract.SessionSetSizeRequest
 	setBranch      contract.SessionSetBranchRequest
 	clear          contract.SessionClearRequest
+	replaceBox     contract.SessionReplaceBoxRequest
 	restart        contract.SessionRestartRequest
 	refresh        contract.SessionRefreshRequest
 	refreshed      contract.SessionRefreshResponse
@@ -229,17 +229,16 @@ func (f *fakeClient) HostAdd(_ context.Context, q contract.HostAddRequest) (cont
 	f.host = q
 	return contract.HostAddResponse{NoSwap: f.hostNoSwap}, nil
 }
-func (f *fakeClient) AgyUse(_ context.Context, q contract.AgyUseRequest) (contract.AgyUseResponse, error) {
-	f.agyUse = &q
-	return contract.AgyUseResponse{Hosts: []contract.AgyUseHost{{Host: "hermeslab", Result: "ok"}}, Resumed: f.agyResumed}, nil
+func (f *fakeClient) AgyStopHeld(_ context.Context, q contract.AgyStopHeldRequest) (contract.AgyStopHeldResponse, error) {
+	f.agyStopHeld = &q
+	return contract.AgyStopHeldResponse{Account: "agy_A", Generation: 17, Stopped: q.Confirm}, nil
+}
+func (f *fakeClient) AgyInspect(context.Context, contract.AgyInspectRequest) (contract.AgyInspectResponse, error) {
+	return f.agyInspect, nil
 }
 func (f *fakeClient) AgyImport(_ context.Context, q contract.AgyImportRequest) (contract.AgyImportResponse, error) {
 	f.agyImport = &q
 	return contract.AgyImportResponse{Account: "agy_x"}, nil
-}
-func (f *fakeClient) HostAgySeed(_ context.Context, q contract.HostAgySeedRequest) (contract.HostAgySeedResponse, error) {
-	f.agySeed = &q
-	return contract.HostAgySeedResponse{}, nil
 }
 func (f *fakeClient) HostSetLimits(_ context.Context, q contract.HostSetLimitsRequest) (contract.HostSetLimitsResponse, error) {
 	f.hostLimit = &q
@@ -308,6 +307,10 @@ func (f *fakeClient) SessionClose(_ context.Context, q contract.SessionCloseRequ
 func (f *fakeClient) SessionResponsibilities(context.Context, contract.SessionResponsibilitiesRequest) (contract.SessionResponsibilitiesResponse, error) {
 	return contract.SessionResponsibilitiesResponse{}, nil
 }
+func (f *fakeClient) SessionReplaceBox(_ context.Context, q contract.SessionReplaceBoxRequest) (contract.SessionReplaceBoxResponse, error) {
+	f.replaceBox = q
+	return contract.SessionReplaceBoxResponse{Box: "new_box"}, nil
+}
 func (f *fakeClient) SessionRestart(_ context.Context, q contract.SessionRestartRequest) (contract.SessionRestartResponse, error) {
 	f.restart = q
 	return contract.SessionRestartResponse{}, nil
@@ -358,12 +361,36 @@ func execCLI(f *fakeClient, args ...string) (string, error) {
 	err := root.Execute()
 	return out.String(), err
 }
+func TestAgyInspect(t *testing.T) {
+	f := &fakeClient{}
+	for _, args := range [][]string{{}, {"host"}, {"--confirm"}} {
+		if _, err := execCLI(f, append([]string{"agy", "inspect"}, args...)...); err == nil {
+			t.Fatalf("accepted empty batch or unexpected args %v", args)
+		}
+	}
+	f.agyInspect.Hosts = []contract.AgyInspectHost{{Host: "engine", Registration: 4, ElapsedMS: 33, Inert: new(0)}}
+	if got := runCLI(t, f, "agy", "inspect"); !strings.Contains(got, "engine (registration 4, 33 ms): workspaces with inert legacy state: 0") || !strings.Contains(got, "not checked") {
+		t.Fatal(got)
+	}
+	f.agyInspect.Hosts = append(f.agyInspect.Hosts, contract.AgyInspectHost{Host: "shell", Registration: 7, ExecOnly: true})
+	if got, err := execCLI(f, "agy", "inspect"); err == nil || !strings.Contains(got, "shell (registration 7, 0 ms): host commands only; Dyna compute/sign-in denied; physical inventory UNVERIFIED") || strings.Count(got, "workspaces with inert") != 1 || strings.Contains(got, "not observed:") {
+		t.Fatal(got, err)
+	}
+	f.agyInspect.Hosts = append(f.agyInspect.Hosts, contract.AgyInspectHost{Host: "node", Registration: 5, Failure: "volume"})
+	if got, err := execCLI(f, "agy", "inspect"); err == nil || !strings.Contains(got, "engine") || !strings.Contains(got, "node (registration 5, 0 ms): not observed: volume") {
+		t.Fatal(got, err)
+	}
+}
+
 func TestHostHelpUsesBaseChecksWithoutExclusivePrerequisites(t *testing.T) {
 	for _, sub := range []string{"add", "set"} {
 		t.Run(sub, func(t *testing.T) {
 			out := runCLI(t, &fakeClient{}, "host", sub, "--help")
 			if !strings.Contains(out, "base host checks") || strings.Contains(out, "just SSH and bash") || strings.Contains(out, "SSH and bash check alone") {
 				t.Fatalf("host help misstates exec-only checks: %s", out)
+			}
+			if sub == "set" && (strings.Contains(out, "--owner-only-admin") || !strings.Contains(out, "cannot enable agents or CI on an exec-only host")) {
+				t.Fatalf("host set help misstates exec-only restrictions: %s", out)
 			}
 		})
 	}
@@ -564,6 +591,18 @@ func TestSessionClearMapsID(t *testing.T) {
 		t.Fatal("clear accepted a missing session")
 	}
 }
+func TestSessionReplaceBox(t *testing.T) {
+	f := &fakeClient{}
+	for _, args := range [][]string{{"s", "--host", "other"}, {"s", "--box", "old"}, {"--box", "old", "--host", "other"}} {
+		if _, err := execCLI(f, append([]string{"session", "replace-box"}, args...)...); err == nil {
+			t.Fatalf("accepted %v", args)
+		}
+	}
+	if out := runCLI(t, f, "session", "replace-box", "s", "--box", "old", "--host", "other"); out != "new_box\n" || f.replaceBox != (contract.SessionReplaceBoxRequest{Session: "s", Box: "old", Host: "other"}) {
+		t.Fatalf("request %+v, output %q", f.replaceBox, out)
+	}
+}
+
 func TestSessionRestartMapsID(t *testing.T) {
 	f := &fakeClient{}
 	runCLI(t, f, "session", "restart", "s")
@@ -1095,34 +1134,37 @@ func TestServiceSendCLI(t *testing.T) {
 	}
 }
 
-func TestAgySeedMapsHost(t *testing.T) {
+func TestRetiredAgyCommands(t *testing.T) {
 	f := &fakeClient{}
-	runCLI(t, f, "agy", "seed", "node")
-	if f.agySeed == nil || f.agySeed.Host != "node" {
-		t.Fatalf("%+v", f.agySeed)
-	}
-}
-
-func TestAgyUseAndImportCLI(t *testing.T) {
-	f := &fakeClient{}
-	if got := runCLI(t, f, "agy", "use", "second"); strings.TrimSpace(got) != "hermeslab: ok" || f.agyUse == nil || f.agyUse.Account != "second" {
-		t.Fatalf("use: %q %+v", got, f.agyUse)
-	}
-	f.agyResumed = []contract.AgyResumedRoom{{Room: "horizon", Count: 7}, {Room: "fl-rea", Count: 1}, {Room: "itasca", Count: 1}}
-	if got := runCLI(t, f, "agy", "use", "second"); strings.TrimSpace(got) != "hermeslab: ok\nResumed 9 waiting neon sessions: horizon 7, fl-rea 1, itasca 1" {
-		t.Fatalf("use with resumed sessions: %q", got)
+	for _, args := range [][]string{{"seed", "node"}, {"use", "second"}, {"import", "Second", "--file", "second", "--active"}} {
+		if _, err := execCLI(f, append([]string{"agy"}, args...)...); err == nil || !strings.Contains(err.Error(), "retired") || f.agyImport != nil {
+			t.Fatal(args, err)
+		}
 	}
 	if got := runCLI(t, f, "agy", "import", "First", "--file", "first.oauth-token.bak"); strings.TrimSpace(got) != "agy_x" || f.agyImport == nil || f.agyImport.Label != "First" || f.agyImport.File != "first.oauth-token.bak" {
 		t.Fatalf("import: %q %+v", got, f.agyImport)
-	}
-	// --active is sent as given: it is the owner's word, and the engine does not check it.
-	runCLI(t, f, "agy", "import", "Second", "--file", "second", "--active")
-	if f.agyImport.File != "second" || !f.agyImport.Active {
-		t.Fatalf("import --active: %+v", f.agyImport)
 	}
 	// --file is required: an import of main's own sign-in no longer exists, and nothing is sent.
 	f.agyImport = nil
 	if _, err := execCLI(f, "agy", "import", "Main"); err == nil || !strings.Contains(err.Error(), "file") || f.agyImport != nil {
 		t.Fatalf("import with no file: %v %+v", err, f.agyImport)
+	}
+}
+
+func TestAgyStopHeldCLI(t *testing.T) {
+	f := &fakeClient{}
+	if got := runCLI(t, f, "agy", "stop-held", "--help"); !strings.Contains(got, "owner socket") || !strings.Contains(got, "boot receipt") || !strings.Contains(got, "Podman user") {
+		t.Fatal(got)
+	}
+	for _, args := range [][]string{{"agy_A", "17"}, {"--confirm"}, {"--confirm", "agy_A"}, {"--confirm", "agy_A", "0"}, {"--confirm", "agy_A", "9223372036854775808"}, {"--confirm", "agy_A", "17", "extra"}, {"--when-idle"}} {
+		if _, err := execCLI(f, append([]string{"agy", "stop-held"}, args...)...); err == nil || f.agyStopHeld != nil {
+			t.Fatalf("accepted %v", args)
+		}
+	}
+	if got := runCLI(t, f, "agy", "stop-held"); !strings.Contains(got, "dyna agy stop-held --confirm agy_A 17") || f.agyStopHeld == nil || *f.agyStopHeld != (contract.AgyStopHeldRequest{}) {
+		t.Fatal(got, f.agyStopHeld)
+	}
+	if got := runCLI(t, f, "agy", "stop-held", "--confirm", "agy_A", "17"); !strings.Contains(got, "Antigravity stays held") || *f.agyStopHeld != (contract.AgyStopHeldRequest{Confirm: true, Account: "agy_A", Generation: 17}) {
+		t.Fatal(got, f.agyStopHeld)
 	}
 }

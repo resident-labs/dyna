@@ -6,9 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/url"
 	"os"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -20,9 +20,8 @@ import (
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine/addons"
 	"github.com/resident-labs/dyna/engine/approve"
+	"github.com/resident-labs/dyna/engine/store"
 )
-
-var mcpName = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
 // Addons is the store of skills, packages and MCP servers, which hosts mirror beside instructions.
 func (s *Service) Addons() *addons.Files { return s.addons }
@@ -122,14 +121,36 @@ func (s *Service) PackageAdd(ctx context.Context, caller contract.Principal, req
 	return s.addonChange(ctx, caller, target, contract.AddonGlobalArgs{Kind: contract.AddonPackage, Name: name, Source: source, RootOnly: req.RootOnly}, nil)
 }
 
+// runtimeMCP is the room MCP servers a runtime conversation may call, the same for every harness: the enabled global and room
+// servers for the session's own conversation, with the root-only ones in a root session's, and the shared ones for a workflow
+// agent that writes. Any other role gets none. current is the checked binding, whose role is the one that counts.
+func (s *Service) runtimeMCP(session store.Session, current store.Conversation) ([]string, error) {
+	if current.ToolPolicy != "dyna-v1" && current.ToolPolicy != "workflow" {
+		return nil, nil
+	}
+	var names []string
+	for _, scope := range []contract.RoomID{"", session.Room} {
+		items, err := s.addons.List(scope)
+		if err != nil {
+			return nil, err
+		}
+		for _, item := range items {
+			if item.Kind == contract.AddonMCP && !item.Disabled && (!item.RootOnly || session.Root && current.ToolPolicy == "dyna-v1") {
+				names = append(names, item.Name)
+			}
+		}
+	}
+	slices.Sort(names)
+	return slices.Compact(names), nil
+}
+
 func checkMCP(name, link, command string, args []string) *contract.Error {
+	if err := contract.ValidateMCPName(name); err != nil {
+		return invalid(err.Error())
+	}
 	switch {
-	case !mcpName.MatchString(name):
-		return invalid("an MCP server name is 1 to 64 letters, digits, underscores or hyphens")
-	case strings.HasPrefix(name, "_") || strings.HasSuffix(name, "_") || strings.Contains(name, "__"):
-		return invalid("an MCP server name has no underscore at either end and no double underscore, since a tool is named mcp__<server>__<tool>")
-	case name == "dyna":
-		return invalid("dyna is the box's own MCP server")
+	case name == "dyna" || name == "sandbox":
+		return invalid(name + " is a server Dyna gives every harness")
 	case (link == "") == (command == ""):
 		return invalid("give a url or a command")
 	case link != "" && len(args) > 0:
@@ -319,7 +340,8 @@ func (s *Service) addonSet(ctx context.Context, room contract.RoomID, apply func
 	return nil
 }
 
-// writeAddons applies a change to one room's add-ons, or to the global ones with no room, and publishes the result.
+// writeAddons applies a change to one room's add-ons, or to the global ones with no room, and publishes the result. It
+// wakes the sessions with work waiting, since one that Pi packages held may now start.
 func (s *Service) writeAddons(ctx context.Context, room contract.RoomID, apply func() error) error {
 	var err error
 	if room == "" {
@@ -327,10 +349,14 @@ func (s *Service) writeAddons(ctx context.Context, room contract.RoomID, apply f
 	} else {
 		err = s.roomWrite(ctx, room, apply)
 	}
-	if err == nil {
-		s.publishAddons(ctx)
+	if err != nil {
+		return err
 	}
-	return err
+	s.publishAddons(ctx)
+	if err := s.store.WakeWaitingSessions(ctx); err != nil {
+		log.Printf("add-ons: wake the sessions waiting for them: %v", err)
+	}
+	return nil
 }
 
 // registeredHosts checks a skill's run-on hosts once, where they arrive: each must be registered, and a name given twice counts once.

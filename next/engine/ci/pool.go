@@ -89,6 +89,7 @@ type Scaleset interface {
 // Store reads the settings and the placement inputs.
 type Store interface {
 	LockAdmission() func()
+	CheckRunnerPlacement(context.Context, contract.HostName) (bool, error)
 	CIRepos(context.Context) ([]store.CIRepo, error)
 	Hosts(context.Context) ([]box.Host, error)
 	LifecycleBoxes(context.Context) ([]store.LifecycleBox, error)

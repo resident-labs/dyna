@@ -1,0 +1,713 @@
+package providerhost
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/resident-labs/dyna/box"
+	"github.com/resident-labs/dyna/box/provider"
+	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/contract/private"
+)
+
+// The fixture deliberately has no real container runtime. Names can be reused;
+// an exec or rm by name, rather than a verified ID, always fails.
+const podmanFixture = `#!/bin/sh
+set -eu
+cd "$FAKE_PODMAN"
+printf '%s\n' "$*" >>log
+case "$1" in
+ container)
+  case "$2" in
+   exists) test ! -e unknown || exit 125; test -f "$3";;
+   inspect)
+    test "$3" = --format
+    test "$4" = '{{.ID}} {{.State.Running}} {{index .Config.Labels "dyna.provider.activation"}}'
+    test ! -e bad-inspect || exit 125
+    cat "$5";;
+  esac;;
+ ps)
+  test "$3" = --filter
+  test "$4" = label=dyna.provider.activation
+  for f in dyna-provider-*; do if test -f "$f" && test "${#f}" = 78; then echo "$f"; fi; done;;
+ run)
+  case "$*" in
+   *" /opt/dyna/runtime provider-runtime "*) exit 125;;
+   *" --init=false --entrypoint=/opt/dyna/runtime localhost/"*" provider-runtime "*) ;;
+   *) exit 125;;
+  esac
+  test ! -f "$5" || exit 125
+  id=$(printf '%s' "$7" | sha256sum | cut -d' ' -f1)
+  echo "$id true ${7#*=}" > "$5"
+  echo "$5" > "$id"
+  if test -e changed-id; then printf '%064d\n' 1; else echo "$id"; fi
+  test ! -e bad-run;;
+ rm)
+  file=$(cat "$4")
+  if test ! -e stuck; then rm "$file" "$4"; fi;;
+ exec)
+  if test "$2" = '-i'; then
+   test -f "$3"
+   test "$8" = "fixture-runtime-boot"
+   if test "$6" = retire && test -e failed-retire; then exit 125; fi
+   if test -e status; then cat status; exit; fi
+   if test "$6" = retire; then touch "$3-$7.retired"; exit; fi
+   if test -e "$3-$7.retired"; then printf '%s' '-'; exit; fi
+   exec "$TEST_BINARY" fixture-link "$7"
+  else
+   test -f "$2"; test "$5" = probe; test ! -e unready
+   if test -e changed-process; then echo new >process-incarnation; fi
+   if test -e changed-capture; then touch missing-capture; fi
+   if test -e malformed-boot; then echo 'PRIVATE SENTINEL'; exit; fi
+   if test -e receipt-failure; then touch "$FAKE_RECEIPT_BLOCK"; fi
+   if test -e rebooted; then printf replacement-boot-id; else printf fixture-runtime-boot; fi
+  fi;;
+ *) exit 125;;
+esac
+`
+
+// The local metadata collector emits one opaque fingerprint. The Podman
+// package owns normalization and process inspection; only the supervisor's
+// two observations and the readiness probe between them matter here.
+const captureFixture = `#!/bin/sh
+set -eu
+cd "$FAKE_PODMAN"
+test "$3" = -- && test "${#4}" = 64 && test -f "$4" && test "${#5}" = 64 || exit 1
+echo capture >>log
+if test -e missing-capture; then echo 'PRIVATE SENTINEL' >&2; exit 47; fi
+if test -e process-incarnation; then printf '%064d\n' 2; else printf '%064d\n' 1; fi
+`
+
+func fixture(t *testing.T) (*Supervisor, private.Activation) {
+	t.Helper()
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "podman"), []byte(podmanFixture), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "perl"), []byte(captureFixture), 0700); err != nil {
+		t.Fatal(err)
+	}
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TEST_BINARY", binary)
+	t.Setenv("PATH", root+":"+os.Getenv("PATH"))
+	t.Setenv("FAKE_PODMAN", root)
+	// Unix sockets have a fixed path budget, including the test name.
+	runtimeDir, err := os.MkdirTemp("", "xdg-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(runtimeDir) })
+	t.Setenv("XDG_RUNTIME_DIR", runtimeDir)
+	return &Supervisor{Layout: box.Layout{HostData: root, Data: root}, Binary: binary}, private.Activation{Provider: contract.ProviderOpenAI, Account: "A-private-id", Generation: 11}
+}
+
+func logCalls(t *testing.T) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(os.Getenv("FAKE_PODMAN"), "log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func TestOneRuntimePerProviderAcrossRestarts(t *testing.T) {
+	ctx := t.Context()
+	s, a := fixture(t)
+	b := private.Activation{Provider: a.Provider, Account: "B", Generation: 12}
+	other := private.Activation{Provider: contract.ProviderAnthropic, Account: "C", Generation: 13}
+	if err := s.Start(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Start(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	restart := &Supervisor{Layout: s.Layout, Binary: s.Binary}
+	if err := restart.Start(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	if err := restart.Start(ctx, b); err == nil {
+		t.Fatal("concurrent account accepted")
+	}
+	if err := restart.Stop(ctx, b); err == nil {
+		t.Fatal("wrong owner stopped container")
+	}
+	if err := restart.Stop(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	if err := restart.Stop(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	if err := restart.Start(ctx, b); err != nil {
+		t.Fatal(err)
+	}
+	if err := restart.Stop(ctx, b); err != nil {
+		t.Fatal(err)
+	}
+	again := a
+	again.Generation = 14
+	if err := restart.Start(ctx, again); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := lookup(ctx, a); err == nil {
+		t.Fatal("previous A generation accepted")
+	}
+	if _, running, err := lookup(ctx, other); err != nil || !running {
+		t.Fatalf("other provider stopped: %v", err)
+	}
+	commands := logCalls(t)
+	if strings.Count(commands, "run --detach") != 4 || strings.Contains(commands, string(a.Account)) || strings.Count(commands, "--volume") != 4 {
+		t.Fatalf("unexpected launch: %s", commands)
+	}
+	for _, flag := range []string{"--network=none", "--read-only", "--cap-drop=all", "--pull=never", "--http-proxy=false", runtimeBinary + ":ro"} {
+		if strings.Count(commands, flag) != 4 {
+			t.Errorf("missing %s on every launch", flag)
+		}
+	}
+}
+
+func TestUnknownShutdownOrFailedStartNeverCountsAsReady(t *testing.T) {
+	for _, fault := range []string{"unknown", "bad-inspect", "stuck", "unready", "bad-run"} {
+		t.Run(fault, func(t *testing.T) {
+			s, a := fixture(t)
+			startup := fault == "unready" || fault == "bad-run"
+			if !startup {
+				if err := s.Start(t.Context(), a); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(filepath.Join(s.Layout.HostData, fault), nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if startup {
+				if err := s.Start(t.Context(), a); err == nil {
+					t.Fatal("unverified startup succeeded")
+				}
+			} else if err := s.Stop(t.Context(), a); err == nil {
+				t.Fatal("unconfirmed stop succeeded")
+			}
+			a.Generation++
+			if err := s.Start(t.Context(), a); err == nil {
+				t.Fatal("new generation overlapped old one")
+			}
+			if strings.Count(logCalls(t), "run --detach") != 1 {
+				t.Fatal("second container launched")
+			}
+		})
+	}
+}
+
+func TestAgyMountsOneOpaqueTokenAndProgramReadOnly(t *testing.T) {
+	s, a := fixture(t)
+	a.Provider = contract.ProviderAgy
+	for _, id := range []contract.AccountID{"../other", ".", "bad:name", "missing"} {
+		a.Account = id
+		if err := s.Start(t.Context(), a); err == nil {
+			t.Fatalf("accepted %s", id)
+		}
+	}
+	a.Account = "agy_fake"
+	token := s.Layout.HostAgyToken(string(a.Account))
+	if err := os.MkdirAll(filepath.Dir(token), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("other", token); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Start(t.Context(), a); err == nil {
+		t.Fatal("accepted token link")
+	}
+	if err := os.Remove(token); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(token, []byte("opaque-test-token"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Start(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
+	commands := logCalls(t)
+	dir, err := egressDir(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(commands, "opaque-test-token") || strings.Count(commands, "--volume") != 4 || !strings.Contains(commands, dir+":"+provider.EgressDir+":ro") || !strings.Contains(commands, token+":"+provider.TokenPath+":ro") || !strings.Contains(commands, s.Layout.HostAgyBinary()+":"+box.AgyBinary+":ro") {
+		t.Fatal("wrong activation mounts")
+	}
+	path := filepath.Join(dir, provider.EgressSocket)
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("start opened network access without a link")
+	}
+	s.ActivationServes = func(context.Context, private.Activation) (bool, error) { return false, nil }
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		info, err := os.Stat(path)
+		if err != nil || info.Mode()&os.ModeSocket == 0 {
+			t.Error("no egress socket by first request")
+		}
+	})
+	if err := s.Serve(t.Context(), a, "A", "1", handler); !errors.Is(err, ErrDisconnected) {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("last disconnected link left socket behind")
+	}
+	if err := s.Stop(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatal("stop left the activation directory behind")
+	}
+}
+
+// The exec fixture gets the real host socketpair. It can only issue requests
+// on the one HTTP/2 connection passed by the supervisor.
+func TestMain(m *testing.M) {
+	if len(os.Args) != 3 || os.Args[1] != "fixture-link" {
+		os.Exit(m.Run())
+	}
+	conn, err := net.FileConn(os.Stdin)
+	if err != nil {
+		os.Exit(1)
+	}
+	io.WriteString(conn, provider.LinkReady)
+	link, err := provider.ClientLink(context.Background(), conn)
+	if err != nil {
+		os.Exit(2)
+	}
+	path := "http://dyna/operation"
+	if os.Getenv("FAKE_SMOKE") != "" {
+		path = "http://dyna/fixture"
+	}
+	req, _ := http.NewRequest("POST", path, strings.NewReader(os.Args[2]))
+	resp, err := link.RoundTrip(req)
+	if err != nil {
+		os.Exit(3)
+	}
+	io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	link.Close()
+	os.Exit(0)
+}
+
+func TestServeScopesConversationAndCancelsInflightCall(t *testing.T) {
+	s, a := fixture(t)
+	if err := s.Start(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	keys := map[string]bool{}
+	for _, item := range []struct {
+		session contract.SessionID
+		gen     string
+	}{{"one", "a"}, {"two", "a"}, {"one", "b"}} {
+		work, stop := context.WithCancel(ctx)
+		started := make(chan string, 1)
+		closed := make(chan struct{})
+		done := make(chan error, 1)
+		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			defer close(closed)
+			data, _ := io.ReadAll(r.Body)
+			if r.ProtoMajor != 2 || r.URL.Path != "/operation" {
+				t.Errorf("unexpected wire %s %s", r.Proto, r.URL.Path)
+			}
+			started <- string(data)
+			<-r.Context().Done()
+		})
+		go func() { done <- s.Serve(work, a, item.session, item.gen, handler) }()
+		select {
+		case key := <-started:
+			if len(key) != 64 || keys[key] {
+				t.Fatal("worker key reused")
+			}
+			keys[key] = true
+		case err := <-done:
+			t.Fatalf("link failed: %v", err)
+		case <-ctx.Done():
+			t.Fatal("no request")
+		}
+		stop()
+		select {
+		case err := <-done:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("stop: %v", err)
+			}
+		case <-ctx.Done():
+			t.Fatal("link failed to close")
+		}
+		select {
+		case <-closed:
+		case <-ctx.Done():
+			t.Fatal("handler not canceled")
+		}
+		if err := s.Retire(ctx, a, item.session, item.gen); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.Generation++
+	if err := s.Serve(ctx, a, "one", "c", http.NotFoundHandler()); err == nil {
+		t.Fatal("stale generation connected")
+	}
+	if got := strings.Count(logCalls(t), "provider-link attach"); got != 3 {
+		t.Fatalf("unexpected attach count: %d", got)
+	}
+}
+
+// A canceled delivery.done can return a terminal HTTP 503 while a worker is
+// still reading the stream. The socket must be gone before the handler sees
+// cancellation, and no link may still be serving when store teardown begins.
+func TestCloseLinksCutsTransportBeforeCancelingRequests(t *testing.T) {
+	s, a := fixture(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if err := s.Start(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	links, disconnect := context.WithCancelCause(ctx)
+	defer disconnect(nil)
+	stopping := errors.New("engine stopping")
+	ready := make(chan struct{})
+	canceled := make(chan struct{})
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(ready)
+		<-r.Context().Done()
+		if errors.Is(context.Cause(r.Context()), stopping) {
+			t.Error("handler canceled directly by shutdown, not socket closure")
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+		close(canceled)
+	})
+	done := make(chan error, 1)
+	go func() { done <- s.Serve(links, a, "session", "first", handler) }()
+	select {
+	case <-ready:
+	case err := <-done:
+		t.Fatalf("unexpected disconnect: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	s.linksMu.Lock()
+	var conn net.Conn
+	for c := range s.links {
+		conn = c
+	}
+	s.linksMu.Unlock()
+	if conn == nil {
+		t.Fatal("serving without a tracked socket")
+	}
+	disconnect(stopping)
+	s.CloseLinks()
+	if err := conn.SetWriteDeadline(time.Now()); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("open socket after cutoff: %v", err)
+	}
+	select {
+	case <-canceled:
+	case <-ctx.Done():
+		t.Fatal("socket close did not cancel handler")
+	}
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("disconnect: %v", err)
+	}
+	if err := s.Resume(ctx, a, "session", "first", handler); !errors.Is(err, context.Canceled) {
+		t.Fatalf("late link: %v", err)
+	}
+}
+
+func TestBootReceiptSurvivesDeployButCannotBindRestartedRuntime(t *testing.T) {
+	s, a := fixture(t)
+	ctx := t.Context()
+	if err := s.Start(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	s = &Supervisor{Layout: s.Layout, Binary: s.Binary}
+	if err := s.Start(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(s.Layout.HostData, "rebooted"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Start(ctx, a); !errors.Is(err, ErrRuntimeLost) {
+		t.Fatalf("different boot: %v", err)
+	}
+	for status, want := range map[string]error{provider.RuntimeLost: ErrRuntimeLost, provider.ConversationLost: ErrConversationLost, provider.AtCapacity: ErrCapacity, provider.Unconfirmed: ErrRetirementUnconfirmed} {
+		if err := os.WriteFile(filepath.Join(s.Layout.HostData, "status"), []byte(status), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Serve(ctx, a, "session", "generation", http.NotFoundHandler()); !errors.Is(err, want) {
+			t.Fatalf("status %q: %v, want %v", status, err, want)
+		}
+	}
+	if err := s.Stop(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Start(ctx, a); !errors.Is(err, ErrRuntimeLost) {
+		t.Fatalf("absent container relaunched for old generation: %v", err)
+	}
+	if err := s.Serve(ctx, a, "session", "generation", http.NotFoundHandler()); !errors.Is(err, ErrRuntimeLost) {
+		t.Fatalf("missing runtime: %v", err)
+	}
+	if strings.Count(logCalls(t), "run --detach") != 1 {
+		t.Fatal("attempted replacement with stale activation")
+	}
+}
+
+func TestConcurrentProviderBudgetIncludesIdleContainers(t *testing.T) {
+	s, a := fixture(t)
+	results := make(chan error, 6)
+	for _, p := range []contract.AccountProvider{"a", "b", "c", "d", "e", "f"} {
+		target := a
+		target.Provider = p
+		go func() { results <- s.Start(t.Context(), target) }()
+	}
+	denied := 0
+	for range 6 {
+		err := <-results
+		if errors.Is(err, ErrCapacity) {
+			denied++
+		} else if err != nil {
+			t.Fatal(err)
+		}
+	}
+	commands := logCalls(t)
+	if denied != 1 || strings.Count(commands, "run --detach") != 5 {
+		t.Fatalf("concurrent provider budget: denied %d", denied)
+	}
+	for _, flag := range []string{"--cpus=4", "--memory=4g", "--memory-swap=4g", "--pids-limit=1024", "size=1g"} {
+		if strings.Count(commands, flag) != 5 {
+			t.Errorf("missing %s", flag)
+		}
+	}
+}
+
+func TestSmokeUsesNoVendorOrWorkspaceAndVerifiesRemoval(t *testing.T) {
+	fixture(t)
+	t.Setenv("FAKE_SMOKE", "1")
+	var report strings.Builder
+	if err := Smoke(t.Context(), &report, false); err != nil {
+		t.Fatal(err)
+	}
+	commands := logCalls(t)
+	if !strings.Contains(commands, "provider-runtime smoke") || strings.Contains(commands, "agy") || strings.Count(commands, "--volume") != 1 || !strings.Contains(report.String(), "Same worker reconnected") || strings.Count(commands, "provider-link resume") != 2 || !strings.Contains(commands, "rm --force") {
+		t.Fatalf("unexpected probe: %s", commands)
+	}
+	if err := os.WriteFile(filepath.Join(os.Getenv("FAKE_PODMAN"), "stuck"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Smoke(t.Context(), io.Discard, false); err == nil || !strings.Contains(err.Error(), "smoke cleanup") {
+		t.Fatalf("unverified cleanup: %v", err)
+	}
+}
+
+func TestStopRequiresReceiptedIDGoneAfterRename(t *testing.T) {
+	ctx := t.Context()
+	s, a := fixture(t)
+	if err := s.Start(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	id, _, err := lookup(ctx, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := s.Layout.Data
+	if err := os.Rename(filepath.Join(root, name(a)), filepath.Join(root, "renamed")); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := s.Stop(ctx, a); err == nil {
+			t.Fatal("rename counted as verified shutdown")
+		}
+	}
+	if strings.Contains(logCalls(t), "rm --force") {
+		t.Fatal("removed renamed container")
+	}
+	if err := os.Remove(filepath.Join(root, id)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Stop(ctx, a); err != nil {
+		t.Fatalf("confirmed ID absence: %v", err)
+	}
+}
+
+func TestFailedLookupAllowsOnlyStrictReconnect(t *testing.T) {
+	for adapter, setup := range map[string]func(*testing.T) (*Supervisor, private.Activation){"pig": fixture, "agy": proofFixture} {
+		t.Run(adapter, func(t *testing.T) {
+			s, a := setup(t)
+			ctx := t.Context()
+			if err := s.Start(ctx, a); err != nil {
+				t.Fatal(err)
+			}
+			id, _, err := s.receipt(a)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, before, _ := s.AgyProof(a)
+			check := func(ctx context.Context) {
+				t.Helper()
+				for _, err := range []error{
+					s.Retire(ctx, a, "session", "generation"),
+					s.Serve(ctx, a, "session", "generation", http.NotFoundHandler()),
+					s.Resume(ctx, a, "session", "generation", http.NotFoundHandler()),
+				} {
+					if !errors.Is(err, ErrDisconnected) || errors.Is(err, ErrRuntimeLost) {
+						t.Fatalf("failed observation: %v", err)
+					}
+				}
+			}
+			for _, fault := range []string{"unknown", "bad-inspect"} {
+				path := filepath.Join(s.Layout.Data, fault)
+				if err := os.WriteFile(path, nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+				check(ctx)
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			expired, cancel := context.WithTimeout(ctx, 0)
+			defer cancel()
+			check(expired)
+			if strings.Contains(logCalls(t), "exec -i") {
+				t.Fatal("opened a link on an unverified runtime")
+			}
+			if _, after, err := s.AgyProof(a); adapter == "agy" && (err != nil || after != before) {
+				t.Fatal("failed command revoked boot")
+			}
+			if err := os.WriteFile(filepath.Join(s.Layout.Data, "status"), []byte(provider.AtCapacity), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Resume(ctx, a, "session", "generation", http.NotFoundHandler()); !errors.Is(err, ErrCapacity) {
+				t.Fatalf("retry: %v", err)
+			}
+			if log := logCalls(t); strings.Count(log, "run --detach") != 1 || !strings.Contains(log, "exec -i "+id+" "+runtimeBinary+" provider-link resume ") {
+				t.Fatal("did not strictly resume the original runtime")
+			}
+		})
+	}
+}
+
+func TestInvalidRuntimeEvidenceDeniesLinkAndRevokesProof(t *testing.T) {
+	for adapter, setup := range map[string]func(*testing.T) (*Supervisor, private.Activation){"pig": fixture, "agy": proofFixture} {
+		for _, fault := range []string{"absent", "stopped", "foreign", "unlabelled", "invalid-id", "other-id", "no-receipt", "invalid-boot"} {
+			t.Run(adapter+"/"+fault, func(t *testing.T) {
+				s, a := setup(t)
+				if err := s.Start(t.Context(), a); err != nil {
+					t.Fatal(err)
+				}
+				_, revoked, _ := s.AgyProof(a)
+				id, _, err := s.receipt(a)
+				if err != nil {
+					t.Fatal(err)
+				}
+				path := filepath.Join(s.Layout.Data, name(a))
+				switch fault {
+				case "absent":
+					err = os.Remove(path)
+				case "stopped":
+					err = os.WriteFile(path, []byte(id+" false "+identity(a)), 0600)
+				case "foreign":
+					err = os.WriteFile(path, []byte(id+" true "+strings.Repeat("a", 64)), 0600)
+				case "unlabelled":
+					err = os.WriteFile(path, []byte(id+" true"), 0600)
+				case "invalid-id":
+					err = os.WriteFile(path, []byte("invalid true "+identity(a)), 0600)
+				case "other-id":
+					err = os.WriteFile(path, []byte(strings.Repeat("a", 64)+" true "+identity(a)), 0600)
+				case "no-receipt":
+					err = os.Remove(s.Layout.ProviderBoot(identity(a)))
+				case "invalid-boot":
+					err = os.WriteFile(s.Layout.ProviderBoot(identity(a)), []byte(id+" invalid boot receipt"), 0600)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := s.Resume(t.Context(), a, "session", "generation", http.NotFoundHandler()); !errors.Is(err, ErrRuntimeLost) || errors.Is(err, ErrDisconnected) {
+					t.Fatalf("identity loss: %v", err)
+				}
+				if strings.Contains(logCalls(t), "exec -i") {
+					t.Fatal("opened a link on a lost runtime")
+				}
+				if adapter == "agy" {
+					select {
+					case <-revoked:
+					default:
+						t.Fatal("proof survived loss")
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestProofSmokeUsesInertBindsAndRequiresBothObservations(t *testing.T) {
+	for fault, stage := range map[string]string{
+		"":                "",
+		"changed-id":      "launch-id",
+		"missing-capture": "before-probe: tmpfs-options",
+		"changed-capture": "after-probe: tmpfs-options",
+		"changed-process": "observation-changed",
+		"unready":         "probe-exec",
+		"malformed-boot":  "probe-receipt",
+	} {
+		t.Run(fault, func(t *testing.T) {
+			s, _ := fixture(t)
+			t.Setenv("TMPDIR", s.Layout.Data)
+			t.Setenv("FAKE_SMOKE", "1")
+			if fault != "" {
+				if err := os.WriteFile(filepath.Join(s.Layout.Data, fault), nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var report strings.Builder
+			err := Smoke(t.Context(), &report, true)
+			commands := logCalls(t)
+			if !strings.Contains(commands, "provider-runtime smoke") || !strings.Contains(commands, "--network=none") || strings.Count(commands, "--volume") != 4 || !strings.Contains(commands, "rm --force") {
+				t.Fatalf("unexpected proof smoke: %s", commands)
+			}
+			if strings.Count(commands, "--tmpfs=/tmp:rw,nosuid,nodev,size=1g,mode=1777,rprivate,tmpcopyup ") != 1 {
+				t.Fatal("launch did not pin the exact effective /tmp options")
+			}
+			for _, mount := range []string{s.Binary + ":" + box.AgyBinary + ":ro", "/empty-marker:" + provider.TokenPath + ":ro", "/empty-exit:" + provider.EgressDir + ":ro"} {
+				if !strings.Contains(commands, mount) {
+					t.Fatalf("missing inert bind %s", mount)
+				}
+			}
+			if dirs, err := filepath.Glob(filepath.Join(s.Layout.Data, "dyna-provider-smoke-*")); err != nil || len(dirs) != 0 {
+				t.Fatal("fixture directory left behind")
+			}
+			if fault != "" {
+				want := "provider proof: " + stage
+				lost := !strings.HasPrefix(stage, "probe-")
+				if err == nil || err.Error() != want || errors.Is(err, ErrRuntimeLost) != lost || strings.Contains(commands, "exec -i") || report.Len() != 0 {
+					t.Fatalf("got %v, want %s without attaching", err, want)
+				}
+				return
+			}
+			if err != nil || strings.Count(commands, "capture\n") != 2 || !strings.Contains(report.String(), "ownership verified") || !strings.Contains(report.String(), "Same worker reconnected") {
+				t.Fatalf("proof smoke: %v %s", err, commands)
+			}
+		})
+	}
+}
+
+func TestRetireCommandFailureIsNotADisconnect(t *testing.T) {
+	s, a := fixture(t)
+	if err := s.Start(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(s.Layout.Data, "failed-retire"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Retire(t.Context(), a, "session", "generation"); err != ErrRetirementUnconfirmed {
+		t.Fatalf("retire: %v", err)
+	}
+}

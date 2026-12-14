@@ -10,7 +10,7 @@ import (
 )
 
 func (s *Service) computerEvent(ctx context.Context, session contract.SessionID, room contract.RoomID, state contract.ComputerState) error {
-	e, err := s.event(room, contract.Principal{Kind: contract.PrincipalEngine}, contract.ComputerChanged{Session: session, To: state})
+	e, err := s.engineEvent(room, contract.ComputerChanged{Session: session, To: state})
 	if err != nil {
 		return err
 	}

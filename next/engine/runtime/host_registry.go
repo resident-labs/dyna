@@ -2,11 +2,10 @@ package runtime
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"log"
 	"os"
-	"slices"
-	"strings"
 	"time"
 
 	"github.com/resident-labs/dyna/box"
@@ -31,17 +30,11 @@ func (b *Boxes) cache(name contract.HostName, h *podman.Host) {
 	}
 	ctx, stop := context.WithCancel(b.Context)
 	b.beats[name] = stop
-	// The heartbeat asks each beat, since host set can turn an exec-only host into a full one. A store error keeps the last answer.
-	last := false
-	h.SetExecOnly(func() bool {
-		hosts, err := b.Store.Hosts(ctx)
-		if err != nil {
-			log.Printf("host %s: exec-only check: %v", name, err)
-			return last
-		}
-		last = slices.ContainsFunc(hosts, func(record box.Host) bool { return record.Name == name && record.ExecOnly })
-		return last
+	h.SetProviderProof(b.providerProof.begin)
+	h.SetAgyAdmission(func(ctx context.Context, mutate bool) (box.AgyAdmission, func(), error) {
+		return b.Store.AgyAdmission(ctx, name, mutate)
 	})
+	h.SetBoxAccess(func(ctx context.Context, id contract.BoxID) error { return b.Store.CheckBoxAccess(ctx, name, id) })
 	h.SetServices(func() []contract.ServiceID { return b.Pressure.Reconciler().ServiceIDs(ctx, name) })
 	ticker := time.NewTicker(10 * time.Second)
 	ticks := ticker.C
@@ -80,6 +73,9 @@ func (b *Boxes) forgetHost(ctx context.Context, name contract.HostName) {
 		stop()
 	}
 	delete(b.beats, name)
+	if h != nil {
+		h.ForgetPlacement()
+	}
 	delete(b.hosts, name)
 	delete(b.restored, name)
 	delete(b.installed, name)
@@ -99,6 +95,18 @@ func (b *Boxes) forgetHost(ctx context.Context, name contract.HostName) {
 	h.Close(ctx)
 }
 
+// A queued compute command may already hold an SSH argv when the name
+// is re-added. OpenSSH selects a master by path, not by destination. A
+// leading dot is outside the host-name alphabet; bind probes to the exact
+// route too, without putting its address in the socket name.
+func hostSocketKey(name contract.HostName, ssh string, execOnly bool) string {
+	if !execOnly {
+		return string(name)
+	}
+	route := sha256.Sum256([]byte(string(name) + "\x00" + ssh))
+	return fmt.Sprintf(".exec-%x", route[:16])
+}
+
 func (b *Boxes) host(ctx context.Context, name contract.HostName) (*podman.Host, error) {
 	b.mu.Lock()
 	h := b.hosts[name]
@@ -113,7 +121,7 @@ func (b *Boxes) host(ctx context.Context, name contract.HostName) (*podman.Host,
 	for _, record := range hosts {
 		if record.Name == name {
 			// Nothing here touches the network: a slow host must not hold up a caller that wants another one.
-			h, err := podman.New(record.SSH, b.Runtime, string(name), nil, b.Layout.HostData)
+			h, err := podman.New(record.SSH, b.Runtime, hostSocketKey(name, record.SSH, record.ExecOnly), nil, b.Layout.HostData)
 			if err != nil {
 				return nil, err
 			}
@@ -141,8 +149,42 @@ func (b *Boxes) CacheHost(ctx context.Context, name contract.HostName) (enginegi
 	return b.host(ctx, name)
 }
 
+// beginHostSetup reserves the socket name and exact route before a bare
+// driver's first SSH operation. Keep both fences through registration, not
+// just the host check: a concurrent exec-only add must not reuse this route.
+func (b *Boxes) beginHostSetup(ctx context.Context, name contract.HostName, ssh string, execOnly, pool bool) (func(), error) {
+	b.mu.Lock()
+	for other, route := range b.settingUp {
+		if name == other || ssh == route {
+			b.mu.Unlock()
+			return nil, fmt.Errorf("host name or SSH route already being set up")
+		}
+	}
+	if b.settingUp == nil {
+		b.settingUp = make(map[contract.HostName]string)
+	}
+	b.settingUp[name] = ssh
+	b.mu.Unlock()
+	clearRoute := func() {
+		b.mu.Lock()
+		delete(b.settingUp, name)
+		b.mu.Unlock()
+	}
+	release, err := b.Store.BeginHostSetup(ctx, name, ssh, execOnly, pool)
+	if err != nil {
+		clearRoute()
+		return nil, err
+	}
+	return func() { release(); clearRoute() }, nil
+}
+
 func (b *Boxes) AddHost(ctx context.Context, req contract.HostAddRequest) (bool, error) {
-	h, err := podman.New(req.SSH, b.Runtime, string(req.Name), b.hostRunner, b.Layout.HostData)
+	release, err := b.beginHostSetup(ctx, req.Name, req.SSH, req.ExecOnly(), false)
+	if err != nil {
+		return false, err
+	}
+	defer release()
+	h, err := podman.New(req.SSH, b.Runtime, hostSocketKey(req.Name, req.SSH, req.ExecOnly()), b.hostRunner, b.Layout.HostData)
 	if err != nil {
 		return false, err
 	}
@@ -151,8 +193,11 @@ func (b *Boxes) AddHost(ctx context.Context, req contract.HostAddRequest) (bool,
 		if err := h.CheckExec(ctx); err != nil {
 			return false, fmt.Errorf("host check %s: %w", podman.CheckExec, err)
 		}
-		notEngine := false
-		record := box.Host{EngineHost: &notEngine, Name: req.Name, SSH: req.SSH, State: box.HostReady, NoAgents: true, ExecOnly: true, Rooms: req.Rooms, CheckedAt: time.Now()}
+		same, err := b.engineHost(ctx, h)
+		if err != nil {
+			return false, fmt.Errorf("identify exec-only host: %w", err)
+		}
+		record := box.Host{EngineHost: &same, Name: req.Name, SSH: req.SSH, State: box.HostReady, NoAgents: true, ExecOnly: true, Rooms: req.Rooms, CheckedAt: time.Now()}
 		if err := b.Store.AddHost(ctx, record); err != nil {
 			return false, err
 		}
@@ -171,19 +216,25 @@ func (b *Boxes) AddHost(ctx context.Context, req contract.HostAddRequest) (bool,
 	return noSwap, nil
 }
 
-// joinHost brings a pool's new machine in the way AddHost brings in the owner's, and leaves recording it to the pool step.
-func (b *Boxes) joinHost(ctx context.Context, name contract.HostName, ssh string) (box.Host, error) {
+// joinHost leaves registration and the setup lease to the pool step.
+func (b *Boxes) joinHost(ctx context.Context, name contract.HostName, ssh string) (box.Host, func(), error) {
+	release, err := b.beginHostSetup(ctx, name, ssh, false, true)
+	if err != nil {
+		return box.Host{}, nil, err
+	}
 	h, err := podman.New(ssh, b.Runtime, string(name), b.hostRunner, b.Layout.HostData)
 	if err != nil {
-		return box.Host{}, err
+		release()
+		return box.Host{}, nil, err
 	}
 	h.TrustNewKey()
 	record, _, err := b.setUpHost(ctx, h, name, ssh, true)
 	if err != nil {
-		return box.Host{}, err
+		release()
+		return box.Host{}, nil, err
 	}
 	b.adopt(name, h)
-	return record, nil
+	return record, release, nil
 }
 
 // setUpHost runs the host check and installs what a host needs, and reports whether it has no swap.
@@ -240,47 +291,29 @@ type poolHosts struct {
 	boxes *Boxes
 }
 
-func (p poolHosts) Join(ctx context.Context, name contract.HostName, ssh string) (box.Host, error) {
+func (p poolHosts) Join(ctx context.Context, name contract.HostName, ssh string) (box.Host, func(), error) {
 	return p.boxes.joinHost(ctx, name, ssh)
 }
 
 func (p poolHosts) Leave(ctx context.Context, name contract.HostName) { p.boxes.forgetHost(ctx, name) }
 
-func (b *Boxes) engineHost(ctx context.Context, h *podman.Host) (bool, error) {
+func (b *Boxes) localMachineID() (string, error) {
 	path := b.machineIDFile
 	if path == "" {
 		path = "/etc/machine-id"
 	}
 	local, err := os.ReadFile(path)
 	if err != nil {
-		return false, err
+		return "", fmt.Errorf("could not read engine machine-id")
 	}
-	id := strings.TrimSpace(string(local))
-	if len(id) != 32 || strings.Trim(id, "0123456789abcdef") != "" {
-		return false, fmt.Errorf("invalid engine machine-id")
+	return podman.ParseMachineID(local)
+}
+
+func (b *Boxes) engineHost(ctx context.Context, h *podman.Host) (bool, error) {
+	id, err := b.localMachineID()
+	if err != nil {
+		return false, err
 	}
 	remote, err := h.MachineID(ctx)
 	return id == remote, err
-}
-
-// PromoteHost runs the full host check on an exec-only host that is to take boxes or runners, installs what it needs and
-// records what the check found. An error leaves the host exec only.
-func (b *Boxes) PromoteHost(ctx context.Context, name contract.HostName, ownerOnly bool) error {
-	hosts, err := b.Store.Hosts(ctx)
-	if err != nil {
-		return err
-	}
-	i := slices.IndexFunc(hosts, func(h box.Host) bool { return h.Name == name })
-	if i < 0 {
-		return fmt.Errorf("host %q: %w", name, store.ErrNotFound)
-	}
-	h, err := b.host(ctx, name)
-	if err != nil {
-		return err
-	}
-	record, _, err := b.setUpHost(ctx, h, name, hosts[i].SSH, ownerOnly)
-	if err != nil {
-		return err
-	}
-	return b.Store.SetHostChecked(ctx, record)
 }

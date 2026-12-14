@@ -76,12 +76,52 @@ func scanWorkflow2Run(row scanner) (Workflow2Run, error) {
 	return run, json.Unmarshal([]byte(profiles), &run.Profiles)
 }
 
+// Workflow2Placement is the layout the owner and all declared roles share,
+// resolved under the profile registry lock. A nil proof permits only a retry
+// that makes no change, even if admission has since become unavailable.
+type Workflow2Placement struct {
+	Parent      contract.ProfileName
+	ComputeOnly bool
+	Revision    int64
+}
+
+var ErrWorkflow2Placement = errors.New("the workflow and its owner's box need different layouts; wait for box migration or choose profiles on the same side of the migration")
+
+func (s *Store) checkWorkflow2Placement(ctx context.Context, tx *sql.Tx, owner contract.SessionID, placement *Workflow2Placement) error {
+	if placement == nil {
+		return ErrWorkflow2Placement
+	}
+	if err := s.CheckAdmission(ctx, tx, Admission{Revision: placement.Revision}); err != nil {
+		return err
+	}
+	var parent contract.ProfileName
+	var computeOnly bool
+	err := tx.QueryRowContext(ctx, `SELECT s.profile,coalesce(w.conversations,0) AND b.harness='' AND w.generation<>''
+ FROM sessions s LEFT JOIN boxes b ON b.session=s.id AND b.state!='deleted'
+ LEFT JOIN box_workspaces w ON w.box=b.id WHERE s.id=? AND s.state='open' AND s.closed_at IS NULL`, owner).Scan(&parent, &computeOnly)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrSessionClosing
+	}
+	if err != nil {
+		return err
+	}
+	if placement.Parent != parent {
+		return ErrAdmissionStale
+	}
+	if placement.ComputeOnly != computeOnly {
+		return ErrWorkflow2Placement
+	}
+	return nil
+}
+
 // InsertWorkflow2Run records a new run. A repeated client ID of the same owner returns the first run instead.
-func (s *Store) InsertWorkflow2Run(ctx context.Context, run Workflow2Run) (Workflow2Run, error) {
+// The bool reports whether this call inserted the run.
+func (s *Store) InsertWorkflow2Run(ctx context.Context, run Workflow2Run, placement *Workflow2Placement) (Workflow2Run, bool, error) {
 	profiles, err := json.Marshal(run.Profiles)
 	if err != nil {
-		return run, err
+		return run, false, err
 	}
+	changed := false
 	err = s.Write(ctx, func(tx *sql.Tx) error {
 		if run.ClientID != "" {
 			first, err := scanWorkflow2Run(tx.QueryRowContext(ctx, "SELECT "+workflow2RunColumns+" FROM wf_runs WHERE session=? AND client_id=?", run.Session, run.ClientID))
@@ -93,6 +133,9 @@ func (s *Store) InsertWorkflow2Run(ctx context.Context, run Workflow2Run) (Workf
 				return err
 			}
 		}
+		if err := s.checkWorkflow2Placement(ctx, tx, run.Session, placement); err != nil {
+			return err
+		}
 		if err := workflow2NameFree(ctx, tx, run.Room, run.Name, run.Inbox, run.ID); err != nil {
 			return err
 		}
@@ -100,9 +143,10 @@ func (s *Store) InsertWorkflow2Run(ctx context.Context, run Workflow2Run) (Workf
 		if _, err := tx.ExecContext(ctx, "INSERT INTO wf_runs(id,room,session,name,description,script,version,args,profiles,inbox,state,client_id,started_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", run.ID, run.Room, run.Session, run.Name, run.Description, run.Script, run.Version, run.Args, string(profiles), run.Inbox, run.State, run.ClientID, run.Started.UnixMilli()); err != nil {
 			return err
 		}
+		changed = true
 		return workflow2StateOf(ctx, tx, &run)
 	})
-	return run, err
+	return run, changed && err == nil, err
 }
 
 // workflow2NameFree refuses an inbox name a live run of the room other than self holds.
@@ -121,18 +165,52 @@ func workflow2NameFree(ctx context.Context, tx *sql.Tx, room contract.RoomID, na
 	return &Workflow2NameTaken{Run: holder}
 }
 
+// Workflow2Edit is the snapshot the owner agreed to edit. Session continues need no snapshot.
+type Workflow2Edit struct {
+	Version int
+	Restart bool
+}
+
+var ErrWorkflow2Stale = errors.New("the script version has changed; reload it before applying an edit")
+var ErrWorkflow2Changed = errors.New("the run is no longer in the expected state; check whether to edit or restart it")
+var ErrWorkflow2Paused = errors.New("resume the room before editing its workflow")
+
 // ContinueWorkflow2Run gives a run its next script version. A live run keeps going; an ended one opens again, keeping its nodes
-// and inbox.
-func (s *Store) ContinueWorkflow2Run(ctx context.Context, id contract.WorkflowRunID, script, description string, profiles []contract.ProfileName, inbox bool) (Workflow2Run, error) {
+// and inbox. The bool reports whether this call wrote a new version.
+func (s *Store) ContinueWorkflow2Run(ctx context.Context, id contract.WorkflowRunID, script, description string, profiles []contract.ProfileName, inbox bool, edit *Workflow2Edit, placement *Workflow2Placement) (Workflow2Run, bool, error) {
 	encoded, err := json.Marshal(profiles)
 	if err != nil {
-		return Workflow2Run{}, err
+		return Workflow2Run{}, false, err
 	}
 	var run Workflow2Run
+	changed := false
 	err = s.Write(ctx, func(tx *sql.Tx) error {
 		var err error
 		if run, err = scanWorkflow2Run(tx.QueryRowContext(ctx, "SELECT "+workflow2RunColumns+" FROM wf_runs WHERE id=?", id)); err != nil {
 			return err
+		}
+		if edit != nil {
+			// Ending changes state without advancing the version. Check both under the same write as the restart.
+			if run.Version != edit.Version {
+				return ErrWorkflow2Stale
+			}
+			if restart := !run.State.Live(); restart != edit.Restart {
+				return ErrWorkflow2Changed
+			}
+			var open, paused, deleting bool
+			if err := tx.QueryRowContext(ctx, `SELECT s.state='open' AND s.closed_at IS NULL,r.paused_at IS NOT NULL,r.state!='open'
+				FROM sessions s JOIN rooms r ON r.id=s.room WHERE s.id=?`, run.Session).Scan(&open, &paused, &deleting); err != nil {
+				return err
+			}
+			if !open {
+				return ErrSessionClosing
+			}
+			if deleting {
+				return ErrRoomDeleting
+			}
+			if paused {
+				return ErrWorkflow2Paused
+			}
 		}
 		if run.State.Live() && inbox != run.Inbox {
 			return ErrWorkflow2InboxChange
@@ -140,6 +218,9 @@ func (s *Store) ContinueWorkflow2Run(ctx context.Context, id contract.WorkflowRu
 		// A retried continue of a live run gives it the same script again, which is no new version.
 		if run.State.Live() && script == run.Script {
 			return nil
+		}
+		if err := s.checkWorkflow2Placement(ctx, tx, run.Session, placement); err != nil {
+			return err
 		}
 		if err := workflow2NameFree(ctx, tx, run.Room, run.Name, inbox, run.ID); err != nil {
 			return err
@@ -152,9 +233,10 @@ func (s *Store) ContinueWorkflow2Run(ctx context.Context, id contract.WorkflowRu
 		if _, err = tx.ExecContext(ctx, "UPDATE wf_runs SET script=?,description=?,profiles=?,inbox=?,version=?,state=?,result=?,ended_at=0 WHERE id=?", script, description, string(encoded), inbox, run.Version, run.State, run.Result, run.ID); err != nil {
 			return err
 		}
+		changed = true
 		return workflow2StateOf(ctx, tx, &run)
 	})
-	return run, err
+	return run, changed && err == nil, err
 }
 
 func (s *Store) Workflow2Run(ctx context.Context, id contract.WorkflowRunID) (Workflow2Run, error) {
@@ -169,6 +251,12 @@ func (s *Store) LiveInboxRun(ctx context.Context, room contract.RoomID, name str
 // LiveWorkflow2Runs lists the session's runs that have not ended, oldest first: the scripts its box runs.
 func (s *Store) LiveWorkflow2Runs(ctx context.Context, session contract.SessionID) ([]Workflow2Run, error) {
 	return queryAll(ctx, s.Read(), scanWorkflow2Run, "SELECT "+workflow2RunColumns+" FROM wf_runs WHERE session=? AND state IN ('running','idle') ORDER BY started_at,id", session)
+}
+
+// WorkflowsOnProfile lists the owners of live runs that use the profile, for placement checks and wakeups.
+func (s *Store) WorkflowsOnProfile(ctx context.Context, name contract.ProfileName) ([]contract.SessionID, error) {
+	return listIDs[contract.SessionID](ctx, s.Read(), `SELECT DISTINCT session FROM wf_runs
+		WHERE state IN ('running','idle') AND EXISTS (SELECT 1 FROM json_each(profiles) WHERE value=?)`, name)
 }
 
 // LiveWorkflow2Profiles lists the profiles of the session's live runs, for its model route.
@@ -290,6 +378,9 @@ func (s *Store) EndWorkflow2Run(ctx context.Context, id contract.WorkflowRunID, 
 		}
 		ended = true
 		if _, err := tx.ExecContext(ctx, "UPDATE agents SET state=?,ended_at=? WHERE run=? AND state=?", contract.TurnStopped, at.UnixMilli(), id, AgentRunning); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM agent_conversations WHERE agent IN (SELECT id FROM agents WHERE run=?)", id); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, "UPDATE wf_nodes SET state=?,reason=?,ended_at=? WHERE run=? AND state IN ('queued','running')", contract.Workflow2NodeStopped, reason, at.UnixMilli(), id); err != nil {
@@ -436,6 +527,13 @@ func (s *Store) StartWorkflow2Node(ctx context.Context, run Workflow2Run, req co
 					return err
 				}
 			}
+			// A retried registration can fill in a pre-migration attempt but cannot
+			// widen the original grant, even when a queued node takes its slot.
+			if grant := req.Grant; grant != nil {
+				if _, err := tx.ExecContext(ctx, "INSERT INTO agent_grants(agent,dir,read_only) VALUES(?,?,?) ON CONFLICT(agent) DO NOTHING", agent, grant.Cwd, grant.ReadOnly); err != nil {
+					return err
+				}
+			}
 			response.Agent = agent
 			// A node the box restarts gets again what its parent sent it while it ran, which its new turn has not seen.
 			if response.Restarted && !req.Queued {
@@ -490,6 +588,11 @@ func (s *Store) EndWorkflow2Node(ctx context.Context, run contract.WorkflowRunID
 			outcome = contract.TurnFailed
 		case contract.Workflow2NodeStopped:
 			outcome = contract.TurnStopped
+		}
+		// If the node ended before its provider reported settlement, the
+		// attempt's native state is uncertain even for a named worker.
+		if _, err := tx.ExecContext(ctx, "DELETE FROM agent_conversations WHERE agent=?1 AND (name LIKE 'once-%' OR (provider<>'' AND EXISTS (SELECT 1 FROM agents WHERE id=?1 AND state='running')))", agent); err != nil {
+			return err
 		}
 		if _, err := tx.ExecContext(ctx, "UPDATE agents SET state=?,ended_at=?,model=?,input_tokens=?,output_tokens=?,cache_read_tokens=?,cache_write_tokens=? WHERE id=? AND state=?", outcome, at.UnixMilli(), req.Usage.Model, req.Usage.InputTokens, req.Usage.OutputTokens, req.Usage.CacheReadTokens, req.Usage.CacheWriteTokens, agent, AgentRunning); err != nil {
 			return err
@@ -693,6 +796,9 @@ func (s *Store) EndWorkflow2Item(ctx context.Context, run contract.WorkflowRunID
 			return ErrWorkflow2Ended
 		}
 		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM agent_conversations WHERE (name LIKE 'once-%' OR (provider<>'' AND agent IN (SELECT id FROM agents WHERE state='running'))) AND agent IN (SELECT agent FROM wf_nodes WHERE run=? AND item=? AND state IN ('queued','running'))", run, id); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, "UPDATE agents SET state=?,ended_at=? WHERE state=? AND id IN (SELECT agent FROM wf_nodes WHERE run=? AND item=? AND state IN ('queued','running') AND agent!='')", contract.TurnStopped, at.UnixMilli(), AgentRunning, run, id); err != nil {

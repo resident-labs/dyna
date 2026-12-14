@@ -131,7 +131,7 @@ type PostCreated struct {
 	Attachments    []Attachment `json:"attachments,omitempty"`
 	ClientID       string       `json:"clientId,omitempty"` // the sender's PostRequest.ClientID, so a pending row is replaced exactly
 	ToolCallID     string       `json:"toolCallId,omitempty"`
-	// Context is read before Text by the one recipient and is not shown in the feed: root's work, for the advisor.
+	// Context is read before Text by the recipient and not shown in the feed.
 	Context string `json:"context,omitempty"`
 	// Hook names the subscription whose Run wrote this post. The engine sends it, but the text is the script's.
 	Hook SubscriptionID `json:"hook,omitempty"`
@@ -203,10 +203,13 @@ type SessionStarted struct {
 	Workflow bool        `json:"workflow,omitempty"`
 }
 
-// SessionRestarted is a session's box being replaced, updated or started again. With neither flag the box was recreated from
-// nothing after it failed.
+// SessionRestarted is a session's box being replaced, updated or started again.
+// Without a previous box or a restart flag it was recreated from nothing after failure.
 type SessionRestarted struct {
 	Session SessionID `json:"session"`
+	// A move to a fresh box leaves the old workspace on its original host.
+	PreviousBox  BoxID    `json:"previousBox,omitempty"`
+	PreviousHost HostName `json:"previousHost,omitempty"`
 	// ImageUpdated marks a new container on the same volume, as opposed to a box restarted from nothing.
 	ImageUpdated bool `json:"imageUpdated,omitempty"`
 	// Stopped marks the same container started again after it stopped, as after a host reboot or a crash.
@@ -478,7 +481,7 @@ const (
 	CauseStale               FailureCause = "stale"                 // what the request needed changed before it ran
 	CauseInterrupted         FailureCause = "interrupted"           // the engine stopped during the run; the outcome is unknown
 	CauseInternal            FailureCause = "internal"              // an engine error; the detail is in the log
-	CauseSetupFailed         FailureCause = "setup_failed"          // the box could not set up the session's repository before the turn
+	CauseSetupFailed         FailureCause = "setup_failed"          // the box could not set up the harness or repository before the turn
 	CauseModelFailed         FailureCause = "model_failed"          // the model provider refused or failed the request
 	CauseOutputLimit         FailureCause = "output_limit"          // the reply reached the model's output limit
 	CauseBadResult           FailureCause = "bad_result"            // a workflow worker ended without a result that matches the schema

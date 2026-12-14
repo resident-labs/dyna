@@ -30,12 +30,13 @@ import (
 type boxStore interface {
 	Done() <-chan struct{}
 	Hosts(context.Context) ([]box.Host, error)
+	BeginHostSetup(context.Context, contract.HostName, string, bool, bool) (func(), error)
 	AddHost(context.Context, box.Host) error
-	SetHostChecked(context.Context, box.Host) error
 	SetRoomShared(context.Context, []contract.RoomShared, time.Time) error
-	SetEngineHost(context.Context, contract.HostName, bool) error
+	SetEngineHost(context.Context, int64, bool) error
 	Session(context.Context, contract.SessionID) (store.Session, error)
 	Box(context.Context, contract.BoxID) (box.Box, error)
+	CheckBoxAccess(context.Context, contract.HostName, contract.BoxID) error
 	CanRemoveBoxVolumes(context.Context, contract.BoxID) (bool, error)
 	RemoveBoxVolumes(context.Context, contract.BoxID, contract.HostName, func(context.Context) error) (bool, error)
 	Boxes(context.Context) ([]box.Box, error)
@@ -43,6 +44,9 @@ type boxStore interface {
 	OpenRooms(context.Context) ([]contract.RoomID, error)
 	RoomRepos(context.Context, contract.RoomID) ([]contract.RoomRepo, error)
 	ActiveRuns(context.Context) ([]store.HookRun, error)
+	BoxCutover(context.Context) (string, func(), error)
+	AgyAdmission(context.Context, contract.HostName, bool) (box.AgyAdmission, func(), error)
+	AgyCutover(context.Context) (store.AgyCutover, bool, error)
 }
 
 type Boxes struct {
@@ -52,6 +56,7 @@ type Boxes struct {
 	Runtime           string
 	Layout            box.Layout
 	instructionsMu    sync.Mutex
+	providerProof     providerReproof
 	hostRunner        podman.Runner
 	machineIDFile     string
 	instructionSaves  atomic.Uint64
@@ -69,6 +74,7 @@ type Boxes struct {
 	Proc              string // Proc is the folder with stat and meminfo; empty means /proc.
 	mu                sync.Mutex
 	hosts             map[contract.HostName]*podman.Host
+	settingUp         map[contract.HostName]string // names and SSH routes reserved through registration
 	restored          map[contract.HostName]bool   // forwards back in this process
 	installed         map[contract.HostName]bool   // immutable binary staged in this process; current can still drift
 	shareProblems     map[contract.HostName]string // the last reason each host's mount could not come up
@@ -155,6 +161,9 @@ func (b *Boxes) forward(id contract.BoxID) box.Forward {
 }
 
 func (b *Boxes) Create(ctx context.Context, spec lifecycle.BoxSpec) (string, error) {
+	if err := b.Store.CheckBoxAccess(ctx, spec.Host, spec.Box); err != nil {
+		return "", err
+	}
 	defer func() { b.mu.Lock(); delete(b.starts, spec.Box); b.mu.Unlock() }()
 	steps := box.NewStepLog("box " + string(spec.Box))
 	run := func(step contract.StartStep, label string, work func(context.Context) error) error {
@@ -176,7 +185,6 @@ func (b *Boxes) Create(ctx context.Context, spec lifecycle.BoxSpec) (string, err
 		return "", err
 	}
 	spec.Root = session.Root
-	spec.Agy = b.Pressure != nil && b.Pressure.AgyProfile(session.Profile)
 	spec.Handoff = session.HandoffGen
 	if err := b.Sockets.AddBox(spec.Box, spec.Session, session.Room); err != nil {
 		return "", box.RuntimeCreateError{Err: err}
@@ -215,6 +223,11 @@ func (b *Boxes) Create(ctx context.Context, spec lifecycle.BoxSpec) (string, err
 	if err != nil {
 		return "", err
 	}
+	launch, err := b.boxLaunch(ctx, h)
+	if err != nil {
+		return "", err
+	}
+	defer launch.release()
 	spec.Needs, spec.Stack = image.Needs, image.Stack
 	slice, c := b.container(spec, image.Tag, shared)
 	// Mark attempts before the step: a failed or timed-out host call may
@@ -250,7 +263,7 @@ func (b *Boxes) Create(ctx context.Context, spec lifecycle.BoxSpec) (string, err
 			return "", err
 		}
 	}
-	if err = run(contract.StartContainer, "container start", func(ctx context.Context) error { return h.StartContainer(ctx, spec.Box) }); err != nil {
+	if err = run(contract.StartContainer, "container start", func(ctx context.Context) error { return launch.start(ctx, spec.Box) }); err != nil {
 		return "", box.RuntimeCreateError{Err: err}
 	}
 	ok = true
@@ -334,6 +347,9 @@ func (b *Boxes) Start(ctx context.Context, id contract.BoxID) error {
 	if record.State == contract.BoxClosing && record.Host == "" {
 		return box.NothingOnHost{Box: string(id)}
 	}
+	if err := b.Store.CheckBoxAccess(ctx, record.Host, id); err != nil {
+		return err
+	}
 	spec := lifecycle.BoxSpec{Box: id, Host: record.Host}
 	defer func() { b.mu.Lock(); delete(b.starts, id); b.mu.Unlock() }()
 	run := func(step contract.StartStep, work func(context.Context) error) error {
@@ -359,6 +375,11 @@ func (b *Boxes) Start(ctx context.Context, id contract.BoxID) error {
 	if err != nil {
 		return err
 	}
+	launch, err := b.boxLaunch(ctx, host)
+	if err != nil {
+		return err
+	}
+	defer launch.release()
 	// A closing box starts only to archive, so neither a host's mount nor a broken sidecar can hold up its close.
 	if record.State != contract.BoxClosing {
 		// The size can have shrunk since the container was made (session set_size), and the slice is what holds a box to it.
@@ -377,30 +398,7 @@ func (b *Boxes) Start(ctx context.Context, id contract.BoxID) error {
 			}
 		}
 	}
-	// A closing box starts only to archive, so a missing sign-in cannot hold up its close.
-	agy := record.State != contract.BoxClosing && b.Pressure != nil && b.Pressure.AgyProfile(session.Profile)
-	return run(contract.StartContainer, func(ctx context.Context) error {
-		if err := b.checkAgySources(ctx, host, agy); err != nil {
-			return err
-		}
-		return host.StartContainer(ctx, id)
-	})
-}
-
-// checkAgySources refuses a start of an agy box whose program or signed-in folder is gone from its host, with the create's text, as a
-// container made before they went would start on whatever Podman finds there.
-func (b *Boxes) checkAgySources(ctx context.Context, host interface {
-	CheckPresent(context.Context, box.Mount) error
-}, agy bool) error {
-	if !agy {
-		return nil
-	}
-	for _, m := range b.agyMounts() {
-		if err := host.CheckPresent(ctx, m); err != nil {
-			return err
-		}
-	}
-	return nil
+	return run(contract.StartContainer, func(ctx context.Context) error { return launch.start(ctx, id) })
 }
 
 // closingLeftovers refuses to start a closing box that has neither container nor volume on its host, as when its create never
@@ -418,7 +416,13 @@ func closingLeftovers(ctx context.Context, host interface {
 // Stop stops a box and, once it is down, the rest of its pod.
 func (b *Boxes) Stop(ctx context.Context, id contract.BoxID) error {
 	ctx = podman.WithRemoteCancellation(ctx)
-	host, err := b.containerHost(ctx, id)
+	// Quarantine must never block stopping a legacy container. Stop needs
+	// only the host, not the live box forwards that recovery establishes.
+	record, err := b.Store.Box(ctx, id)
+	if err != nil {
+		return err
+	}
+	host, err := b.host(ctx, record.Host)
 	if err != nil {
 		return err
 	}
@@ -480,6 +484,9 @@ func (b *Boxes) RemoveFailedBox(ctx context.Context, old box.Box) error {
 // for ordinary Stop/recovery. The host-discard caller keeps its bounded best-effort
 // semantics and may abandon the host after an error; restart instead retains debt.
 func (b *Boxes) DiscardHostBox(ctx context.Context, old box.Box) error {
+	if err := b.Store.CheckBoxAccess(ctx, old.Host, old.ID); err != nil {
+		return err
+	}
 	generation := b.Sockets.BoxGeneration(old.ID)
 	ctx = podman.WithRemoteCancellation(ctx)
 	h, err := b.host(ctx, old.Host)
@@ -510,6 +517,9 @@ func removeHostBoxAtEpoch(ctx context.Context, h box.HostDriver, record box.Box,
 
 // Recreate replaces a container without touching its volume.
 func (b *Boxes) Recreate(ctx context.Context, spec lifecycle.BoxSpec, image string) error {
+	if err := b.Store.CheckBoxAccess(ctx, spec.Host, spec.Box); err != nil {
+		return err
+	}
 	defer func() { b.mu.Lock(); delete(b.starts, spec.Box); b.mu.Unlock() }()
 	run := func(step contract.StartStep, work func(context.Context) error) error {
 		return b.startStep(ctx, spec, step, work)
@@ -529,16 +539,6 @@ func (b *Boxes) Recreate(ctx context.Context, spec lifecycle.BoxSpec, image stri
 		return err
 	}
 	steps.Done("instructions")
-	ok := false
-	defer func() {
-		if !ok {
-			cleanup, stop := startCleanupContext(ctx)
-			defer stop()
-			if epoch, err := h.BoxEpoch(cleanup, spec.Box); err == nil {
-				_ = h.StopBox(cleanup, spec.Box, epoch)
-			}
-		}
-	}()
 	if err := run(contract.StartBuildCache, func(ctx context.Context) error { b.startBuildCache(ctx, spec.Host, h); return nil }); err != nil {
 		return err
 	}
@@ -558,9 +558,23 @@ func (b *Boxes) Recreate(ctx context.Context, spec lifecycle.BoxSpec, image stri
 		return err
 	}
 	spec.Root = session.Root
-	spec.Agy = b.Pressure != nil && b.Pressure.AgyProfile(session.Profile)
+	launch, err := b.boxLaunch(ctx, h)
+	if err != nil {
+		return err
+	}
+	defer launch.release()
 	spec.Handoff = session.HandoffGen
 	slice, c := b.container(spec, image, shared)
+	ok := false
+	defer func() {
+		if !ok {
+			cleanup, stop := startCleanupContext(ctx)
+			defer stop()
+			if epoch, err := h.BoxEpoch(cleanup, spec.Box); err == nil {
+				_ = h.StopBox(cleanup, spec.Box, epoch)
+			}
+		}
+	}()
 	if err := run(contract.StartSlice, func(ctx context.Context) error { return h.EnsureSlice(ctx, slice) }); err != nil {
 		return err
 	}
@@ -580,21 +594,12 @@ func (b *Boxes) Recreate(ctx context.Context, spec lifecycle.BoxSpec, image stri
 		}
 		steps.Done("sidecars")
 	}
-	if err := run(contract.StartContainer, func(ctx context.Context) error { return h.StartContainer(ctx, spec.Box) }); err != nil {
+	if err := run(contract.StartContainer, func(ctx context.Context) error { return launch.start(ctx, spec.Box) }); err != nil {
 		return err
 	}
 	steps.Done("container start")
 	ok = true
 	return nil
-}
-
-// agyMounts are what a box of an agy session mounts from its host: the installed program and the signed-in account folder, both
-// read-only. Each must be there already, which a create and a warm start both check.
-func (b *Boxes) agyMounts() []box.Mount {
-	return []box.Mount{
-		{HostPath: b.Layout.HostAgyBinary(), BoxPath: box.AgyBinary, ReadOnly: true, Present: "agy binary not installed at " + b.Layout.HostAgyBinary()},
-		{HostPath: b.Layout.HostAgyAccount(), BoxPath: contract.AgyGeminiDir, ReadOnly: true, Present: "agy account folder missing at " + b.Layout.HostAgyAccount() + ": sign in first"},
-	}
 }
 
 // sizeSlice is the slice that holds a box of a size: it reserves the size's memory and caps it at half again.
@@ -626,9 +631,6 @@ func (b *Boxes) container(spec lifecycle.BoxSpec, image string, shared box.Mount
 		c.Labels = append(c.Labels, box.Label{Key: box.HandoffLabel, Value: strconv.FormatInt(spec.Handoff, 10)})
 		c.Env = append(c.Env, box.EnvVar{Name: "DYNA_LAUNCH_GEN", Value: strconv.FormatInt(spec.Handoff, 10)})
 	}
-	if spec.Agy {
-		c.Mounts = append(c.Mounts, b.agyMounts()...)
-	}
 	for _, repo := range spec.Repos {
 		c.Mounts = append(c.Mounts, box.Mount{HostPath: repo.Cache, BoxPath: repo.Cache, ReadOnly: true})
 	}
@@ -648,4 +650,29 @@ func (b *Boxes) container(spec lifecycle.BoxSpec, image string, shared box.Mount
 		}
 	}
 	return slice, c
+}
+
+func (b *Boxes) FenceBox(id contract.BoxID) (func(bool), bool) {
+	return b.Sockets.FenceBox(id)
+}
+
+// RetainBox stops this exact allocation without removing the container, its
+// stack or any volumes. A newer epoch is a refusal, not a successful stop.
+func (b *Boxes) RetainBox(ctx context.Context, a store.RetainedAllocation, id contract.BoxID) error {
+	b.mu.Lock()
+	h := b.hosts[a.Host]
+	b.mu.Unlock()
+	if h == nil {
+		return errors.New("original host is not connected")
+	}
+	generation := h.Generation()
+	if err := h.RetainBox(ctx, a.SSH, id); err != nil {
+		return err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.hosts[a.Host] != h || h.Generation() != generation {
+		return errors.New("original host connection changed")
+	}
+	return nil
 }

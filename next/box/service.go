@@ -66,7 +66,7 @@ func (h Host) serviceLoad(except contract.ServiceID) (cpuMilli, mem, disk int64)
 // known yet, as after an engine start, is refused),  not a pool's node (it
 // is disposable and a service stays for good), and in the room's rule and the host's own room list. It needs no agents or ci switch.
 func takesService(h Host, room contract.RoomID, only []string) bool {
-	if h.State != HostReady || h.ExecOnly || h.Pool != "" || h.EngineHost == nil || *h.EngineHost {
+	if h.State != HostReady || h.Health == contract.HostDegraded || h.ExecOnly || h.Pool != "" || h.EngineHost == nil || *h.EngineHost {
 		return false
 	}
 	if len(h.Rooms) > 0 && !slices.Contains(h.Rooms, room) {

@@ -82,18 +82,44 @@ func stageBinaryCommand() *cobra.Command {
 			go func() {
 				defer wg.Done()
 				start := time.Now()
-				hostHash := sha256.Sum256([]byte(record.Name))
-				h, err := podman.New(record.SSH, runtimeDir, "stage-"+sum[:12]+"-"+hex.EncodeToString(hostHash[:16]), nil, hostData)
-				if err != nil {
-					fmt.Fprintf(cmd.ErrOrStderr(), "stage %s: %v\n", record.Name, err)
-					return
+				finish := func(message string) {
+					mu.Lock()
+					defer mu.Unlock()
+					delete(pending, record.Name)
+					fmt.Fprintf(cmd.OutOrStdout(), "stage %s: %s\n", record.Name, message)
+					if err := savePending(); err != nil {
+						fmt.Fprintln(cmd.ErrOrStderr(), err)
+					}
 				}
-				defer func() {
-					cleanup, stop := context.WithTimeout(context.Background(), box.StartCleanupBudget)
-					defer stop()
-					h.Close(cleanup)
-				}()
+				reportError := func(err error) {
+					mu.Lock()
+					defer mu.Unlock()
+					fmt.Fprintf(cmd.ErrOrStderr(), "stage %s: %v\n", record.Name, err)
+				}
+				var h *podman.Host
 				for ctx.Err() == nil {
+					current, err := record.Current(ctx, data)
+					if err != nil {
+						reportError(fmt.Errorf("rechecking registration: %w", err))
+						return
+					}
+					if !current {
+						finish("skipped: no longer the same ready compute registration and route")
+						return
+					}
+					if h == nil {
+						hostHash := sha256.Sum256([]byte(record.Name))
+						h, err = podman.New(record.SSH, runtimeDir, "stage-"+sum[:12]+"-"+hex.EncodeToString(hostHash[:16]), nil, hostData)
+						if err != nil {
+							reportError(err)
+							return
+						}
+						defer func() {
+							cleanup, stop := context.WithTimeout(context.Background(), box.StartCleanupBudget)
+							defer stop()
+							h.Close(cleanup)
+						}()
+					}
 					progress := make(chan struct{}, 1)
 					idle, stop := podman.IdleContext(ctx, box.StartStepBudget, progress)
 					transfer := podman.WithByteProgress(idle, func(n int) {
@@ -114,14 +140,7 @@ func stageBinaryCommand() *cobra.Command {
 					})
 					stop()
 					if err == nil {
-						mu.Lock()
-						delete(pending, record.Name)
-						saveErr := savePending()
-						fmt.Fprintf(cmd.OutOrStdout(), "stage %s: staged %s in %s (%s, %d payload bytes; zero means already staged)\n", record.Name, sum, time.Since(start).Round(time.Millisecond), encoding, payloadBytes)
-						mu.Unlock()
-						if saveErr != nil {
-							fmt.Fprintln(cmd.ErrOrStderr(), saveErr)
-						}
+						finish(fmt.Sprintf("staged %s in %s (%s, %d payload bytes; zero means already staged)", sum, time.Since(start).Round(time.Millisecond), encoding, payloadBytes))
 						return
 					}
 					mu.Lock()

@@ -157,7 +157,6 @@ type HostDriver interface {
 	RemoveBox(context.Context, contract.BoxID, uint64, bool, string) error
 	EnsureSlice(context.Context, Slice) error
 	RemoveSlice(context.Context, string) error
-	CreateContainer(context.Context, ContainerSpec) error
 	StartContainer(context.Context, contract.BoxID) error
 	StopContainer(context.Context, contract.BoxID) error
 	RemoveContainer(context.Context, contract.BoxID) error

@@ -267,3 +267,102 @@ func TestDynaCredentialPauseAndInvalidateQuotaReading(t *testing.T) {
 		t.Fatal("expected spent reading to be cleared after InvalidateQuotaReading")
 	}
 }
+
+func TestDynaProviderDenialFromGeneration(t *testing.T) {
+	for _, path := range []string{"execute", "bootstrap", "tail"} {
+		t.Run(path, func(t *testing.T) {
+			const id = "denied"
+			m, exec := newDynaQuotaManager(t, id)
+			req := cliproxyexecutor.Request{Model: dynaOpusModel}
+			denied := dynaTestQuotaError{credential: true}
+			before := time.Now()
+			if path == "execute" {
+				exec.executeErrors[id] = denied
+				_, _ = m.Execute(t.Context(), []string{"claude"}, req, cliproxyexecutor.Options{})
+			} else {
+				if path == "bootstrap" {
+					exec.streamFirstErrors = map[string]error{id: denied}
+				} else {
+					exec.streamTailErrors = map[string]error{id: denied}
+				}
+				stream, err := m.ExecuteStream(t.Context(), []string{"claude"}, req, cliproxyexecutor.Options{})
+				if err == nil {
+					for range stream.Chunks {
+					}
+				}
+			}
+			a, _ := m.GetByID(id)
+			reason, until, ok := DynaCredentialPause(a, time.Now())
+			if !ok || reason != "quota_reached" || until.Before(before.Add(dynaMaxAdmissionCooldown)) || until.After(time.Now().Add(dynaMaxAdmissionCooldown)) || a.Unavailable || a.Quota.Exceeded {
+				t.Fatalf("reason=%q until=%v, paused=%v unavailable=%v quota=%v", reason, until, ok, a.Unavailable, a.Quota.Exceeded)
+			}
+			if _, _, ok := DynaCredentialPause(a, until); ok {
+				t.Fatal("no-reset evidence did not expire")
+			}
+		})
+	}
+}
+
+func TestDynaDenialOrderingAndResume(t *testing.T) {
+	const id = "codex-account"
+	m := NewManager(nil, nil, nil)
+	a, err := m.Register(t.Context(), &Auth{ID: id, Provider: "codex", Metadata: map[string]any{DynaRequestQuotaOnly: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	delay := 3 * time.Hour
+	denial := Result{AuthID: id, Provider: a.Provider, Model: "gpt", RegistrationEpoch: a.RegistrationEpoch, CredentialVersion: a.CredentialVersion, CredentialScope: true, Error: &Error{HTTPStatus: 429}, RetryAfter: &delay}
+	mark := func(r Result) { r.ExecutionSeq = m.nextExecutionSeq(); m.MarkResult(t.Context(), r) }
+	check := func(want bool) {
+		t.Helper()
+		current, _ := m.GetByID(id)
+		reason, until, _ := DynaCredentialPause(current, time.Now())
+		if (reason == "quota_reached") != want || want && !until.After(time.Now().Add(2*time.Hour)) {
+			t.Fatalf("reason=%q until=%v, want denial=%v", reason, until, want)
+		}
+	}
+	resetPublish(m, id, resetFutureWeek(0, time.Hour))
+	check(false)
+	denial.ExecutionSeq = m.nextExecutionSeq()
+	success := Result{AuthID: id, Provider: a.Provider, Model: "gpt", Success: true, CompletedResponse: true, ExecutionSeq: m.nextExecutionSeq()}
+	m.MarkResult(t.Context(), denial)
+	m.MarkResult(t.Context(), success)
+	check(true)
+	mark(success)
+	check(false)
+	mark(denial)
+	check(true)
+	denial.ExecutionSeq = m.nextExecutionSeq()
+	if _, _, err := m.ResetQuota(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	m.MarkResult(t.Context(), denial)
+	check(false)
+	mark(denial)
+	check(true)
+	mark(Result{AuthID: id, Provider: a.Provider, Model: "gpt", Error: &Error{HTTPStatus: 403}})
+	check(false)
+}
+
+func TestDynaDenialRequiresAccountScope(t *testing.T) {
+	now := time.Now()
+	for _, tc := range []struct {
+		name, provider, code string
+		status               int
+		scoped, count        bool
+	}{
+		{"generic", "codex", "", 429, false, false},
+		{"model", "claude", "", 429, false, false},
+		{"capacity", "codex", transientRateLimitErrorCode, 429, true, false},
+		{"auth", "codex", "", 401, true, false},
+		{"credits", "claude", "", 402, true, false},
+		{"count", "claude", "", 429, true, true},
+		{"ambiguous", "meta", "", 429, true, false},
+	} {
+		a := &Auth{Provider: tc.provider, Metadata: map[string]any{DynaRequestQuotaOnly: true}}
+		a.observeDynaDenial(Result{Provider: tc.provider, ExecutionSeq: 1, CredentialScope: tc.scoped, SkipQuotaObservation: tc.count, Error: &Error{HTTPStatus: tc.status, Code: tc.code, Message: "usage_limit_reached"}}, now, 1)
+		if reason, _, _ := DynaCredentialPause(a, now); reason == "quota_reached" {
+			t.Errorf("%s was evidence", tc.name)
+		}
+	}
+}

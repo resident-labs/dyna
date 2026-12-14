@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -113,7 +114,8 @@ namespace_load_birth() {
 // this unlock, that daemon fences the box for its entire lifetime. Do not use
 // an EXIT unlock trap: interrupted wrappers retain the lock in surviving work.
 // All namespace files live outside container, workspace, stack and room trees.
-const namespaceScript = namespaceProcAccess + `set -eu
+const namespaceScript = namespaceAcquire + namespaceBody
+const namespaceAcquire = namespaceProcAccess + `set -eu
 umask 077
 trap : HUP PIPE TERM
 root=$1; id=$2; mode=$3; shift 3
@@ -276,7 +278,9 @@ while :; do
  exec 9>&-
  exec 8> "$root/locks/box-$id.lock"
 done
-epoch_file="$root/locks/box-$id.epoch"
+`
+
+const namespaceBody = `epoch_file="$root/locks/box-$id.epoch"
 epoch=0
 if test -e "$epoch_file"; then
  IFS= read -r epoch < "$epoch_file" || exit 251
@@ -286,10 +290,13 @@ fi
 case "$mode" in
  read) printf '%s\n' "$epoch"; exit 0;;
  create) epoch=$((epoch + 1)); printf '%s\n' "$epoch" > "$epoch_file";;
- delete)
+ delete|retain|launch)
  test "$1" = --expect-epoch || exit 251
  expected=$2; shift 2
- test "$epoch" = "$expected" || exit 250;;
+ test "$epoch" = "$expected" || exit 250
+ if test "$mode" != delete; then
+  epoch=$((epoch + 1)); printf '%s\n' "$epoch" > "$epoch_file"
+ fi;;
  use) epoch=$((epoch + 1)); printf '%s\n' "$epoch" > "$epoch_file";;
  *) exit 251;;
 esac
@@ -302,14 +309,16 @@ test "$status" != 252 || status=1
 exit "$status"`
 
 func (h *Host) namespace(ctx context.Context, id contract.BoxID, mode string, command ...string) ([]byte, error) {
-	args := []string{"bash", "-c", namespaceScript, "dyna-box-namespace", h.dataDir, string(id), mode}
-	run := func(args []string) ([]byte, error) {
-		if mode == "read" || mode == "delete" {
-			return h.executeOver(ctx, h.direct(), nil, args...)
-		}
-		return h.run(ctx, args...)
+	a, release, err := h.admit(ctx, id, true)
+	if err != nil {
+		return nil, err
 	}
-	if mode == "read" || mode == "delete" {
+	defer release()
+	direct := mode == "read" || mode == "delete"
+	if mode == "launch-read" {
+		mode = "read"
+	} // a launch already needs the mux and its forwards
+	if direct || a.Cutover != "" {
 		// Restoring the mux's forwards can unlink a box socket. Read/delete must
 		// reach the host epoch check without that implicit mutation as well.
 		select {
@@ -319,9 +328,39 @@ func (h *Host) namespace(ctx context.Context, id contract.BoxID, mode string, co
 			return nil, ctx.Err()
 		}
 	}
+	script := namespaceScript
+	var ssh []string
+	if a.Cutover != "" {
+		if a.Engine {
+			if err := h.lock(ctx); err != nil {
+				return nil, err
+			}
+			defer h.unlock()
+			if !h.restored {
+				return nil, errUnproven
+			}
+			if err := h.proveAgy(ctx, a); err != nil {
+				return nil, err
+			}
+		} else if !h.AgyProven(a) {
+			return nil, errUnproven
+		}
+		ssh = h.provenSSH()
+		script = guardedNamespaceScript
+	}
+	args := []string{"bash", "-c", script, "dyna-box-namespace", h.dataDir, string(id), mode}
+	run := func(args []string) ([]byte, error) {
+		if ssh != nil {
+			return h.executeOver(ctx, ssh, nil, args...)
+		}
+		if direct {
+			return h.executeOver(ctx, h.direct(), nil, args...)
+		}
+		return h.run(ctx, args...)
+	}
 	out, err := run(append(args, command...))
 	var timedOut remoteExit
-	if errors.As(err, &timedOut) && timedOut == 252 {
+	if ssh == nil && errors.As(err, &timedOut) && timedOut == 252 {
 		recovery := []string{"bash", "-c", namespaceScript, "dyna-box-namespace", h.dataDir, string(id), "recover"}
 		if recovered, recoveryErr := run(recovery); recoveryErr == nil {
 			log.Printf("%s", strings.TrimSpace(string(recovered)))
@@ -331,6 +370,11 @@ func (h *Host) namespace(ctx context.Context, id contract.BoxID, mode string, co
 	var exit remoteExit
 	if errors.As(err, &exit) {
 		switch exit {
+		case 32, 33, 35:
+			if ssh != nil {
+				h.clearProof()
+				return nil, errUnproven
+			}
 		case 250:
 			return out, NamespaceSuperseded{Box: id}
 		case 251, 252:
@@ -341,17 +385,33 @@ func (h *Host) namespace(ctx context.Context, id contract.BoxID, mode string, co
 }
 
 func (h *Host) namespaceDelete(ctx context.Context, id contract.BoxID, args ...string) ([]byte, error) {
-	epoch, err := h.BoxEpoch(ctx, id)
+	return h.atEpoch(ctx, id, "delete", args...)
+}
+
+// A launch can be delayed before it takes the host lock, even beyond an
+// engine restart. A retaining stop advances the epoch and invalidates that
+// launch (and outstanding deletes); a later authorized start after an aborted
+// replacement can still read and use the new epoch.
+func (h *Host) atEpoch(ctx context.Context, id contract.BoxID, mode string, args ...string) ([]byte, error) {
+	read := "read"
+	if mode == "launch" {
+		read = "launch-read"
+	}
+	epoch, err := h.readEpoch(ctx, id, read)
 	if err != nil {
 		return nil, err
 	}
 	command := append([]string{"--expect-epoch", strconv.FormatUint(epoch, 10)}, args...)
-	return h.namespace(ctx, id, "delete", command...)
+	return h.namespace(ctx, id, mode, command...)
 }
 
 // BoxEpoch captures the deletion decision's host epoch, never engine state.
 func (h *Host) BoxEpoch(ctx context.Context, id contract.BoxID) (uint64, error) {
-	out, err := h.namespace(ctx, id, "read")
+	return h.readEpoch(ctx, id, "read")
+}
+
+func (h *Host) readEpoch(ctx context.Context, id contract.BoxID, mode string) (uint64, error) {
+	out, err := h.namespace(ctx, id, mode)
 	if err != nil {
 		return 0, NamespaceUncertain{Box: id, Err: err}
 	}
@@ -385,7 +445,7 @@ func (h *Host) CreateBox(ctx context.Context, c box.ContainerSpec, stack *box.St
 		script += "(set -eu\n" + stackCommands(c.Box, c.Slice, stack) + "\n) || exit 253\n"
 	}
 	script += shellCommand(recoverCreateCommand(c.Box, args)...)
-	out, err := h.namespace(ctx, c.Box, "create", "bash", "-c", script, "dyna-create-box", string(c.Box))
+	out, err := h.atEpoch(ctx, c.Box, "launch", "bash", "-c", script, "dyna-create-box", string(c.Box))
 	var exit remoteExit
 	if errors.As(err, &exit) && exit == 253 {
 		return box.StackError{Reason: err.Error()}
@@ -410,8 +470,67 @@ func removeVolumesCommand(id contract.BoxID) string {
 // destructive body repeats this stop under its own whole-command lock, carrying
 // the original epoch throughout; no delete or create is split across locks.
 func (h *Host) StopBox(ctx context.Context, id contract.BoxID, epoch uint64) error {
-	script := "set -eu\n" + shellCommand("podman", "--cgroup-manager=systemd", "stop", "--ignore", string(id)) + "\n" + shellCommand("podman", "--cgroup-manager=systemd", "pod", "stop", "--ignore", box.PodName(id))
+	script := stopBoxCommand(id)
 	_, err := h.namespace(ctx, id, "delete", "--expect-epoch", strconv.FormatUint(epoch, 10), "bash", "-c", script, "dyna-stop-box")
+	return err
+}
+
+func stopBoxCommand(id contract.BoxID) string {
+	return "set -eu\n" + shellCommand("podman", "--cgroup-manager=systemd", "stop", "--ignore", string(id)) + "\n" + shellCommand("podman", "--cgroup-manager=systemd", "pod", "stop", "--ignore", box.PodName(id))
+}
+
+// RetainBox never recovers an abandoned lock, replays forwards or follows an
+// SSH fallback. A lost reply is not evidence of a stop. An old stop delayed
+// beyond a new launch must fail the epoch check, even after engine restart.
+func (h *Host) RetainBox(ctx context.Context, destination string, id contract.BoxID) error {
+	if err := h.lock(ctx); err != nil {
+		return err
+	}
+	defer h.unlock()
+	a, release, err := h.admit(ctx, id, true)
+	if err != nil {
+		return err
+	}
+	defer release()
+	ssh, err := h.registeredMaster(destination)
+	if err != nil {
+		return err
+	}
+	script := namespaceScript
+	if a.Cutover != "" {
+		if err := h.proveAgy(ctx, a); err != nil {
+			return err
+		}
+		script = guardedNamespaceScript
+		ssh = h.provenSSH()
+	} else {
+		socket, err := h.pinMaster(ssh)
+		if err != nil {
+			return err
+		}
+		defer os.Remove(socket)
+	}
+	ctx = context.WithValue(ctx, remoteCancelKey{}, false)
+	run := func(args ...string) ([]byte, error) {
+		prefix := []string{"bash", "-c", script, "dyna-box-namespace", h.dataDir, string(id)}
+		if !h.sameMaster(ssh[2]) {
+			return nil, errUnproven
+		}
+		out, err := h.executeFrame(ctx, ssh, nil, append(prefix, args...)...)
+		if err == nil && !h.sameMaster(ssh[2]) {
+			return nil, errUnproven
+		}
+		return out, err
+	}
+	out, err := run("read")
+	if err != nil {
+		return err
+	}
+	epoch, err := strconv.ParseUint(strings.TrimSpace(string(out)), 10, 64)
+	if err != nil {
+		return err
+	}
+	_, err = run("retain", "--expect-epoch", strconv.FormatUint(epoch, 10), "bash", "-c", stopBoxCommand(id), "dyna-retain-box")
 	return err
 }
 

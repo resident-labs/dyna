@@ -17,7 +17,6 @@ import (
 	"github.com/resident-labs/dyna/box/podman"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine"
-	"github.com/resident-labs/dyna/engine/api"
 	"github.com/resident-labs/dyna/engine/compose"
 	"github.com/resident-labs/dyna/engine/lifecycle"
 	"github.com/resident-labs/dyna/engine/store"
@@ -128,7 +127,7 @@ func (r *stackRunner) index(t *testing.T, part string) int {
 }
 
 type composeStore struct {
-	boxStore
+	beforeCutoverStore
 }
 
 func (composeStore) Hosts(context.Context) ([]box.Host, error) { return engineHosts("host"), nil }
@@ -154,8 +153,7 @@ func creatingBoxes(t *testing.T, r *stackRunner) (*Boxes, lifecycle.BoxSpec) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	sockets := api.NewSockets(api.New(&serviceWithHosts{Service: engine.New(st, nil, nil, time.Now)}, nil), runtimeDir, uint32(os.Getuid()), nil)
-	t.Cleanup(func() { _ = sockets.Close() })
+	sockets := testSockets(t, runtimeDir, st, engine.New(st, nil, nil, time.Now))
 	files := &compose.Files{Layout: box.Layout{Data: t.TempDir()}}
 	files.Images = &engineimages.Store{Layout: files.Layout}
 	dir := files.Layout.Compose("")
@@ -265,7 +263,7 @@ func TestCurrentImageRefusesAFileThatChanged(t *testing.T) {
 }
 
 type closingStore struct {
-	boxStore
+	beforeCutoverStore
 	state contract.BoxState
 }
 
@@ -285,6 +283,9 @@ type listingRunner struct{ commands []string }
 func (r *listingRunner) Run(_ context.Context, _ []byte, args ...string) ([]byte, error) {
 	if !slices.Contains(args, "-O") {
 		r.commands = append(r.commands, args[len(args)-1])
+	}
+	if strings.HasSuffix(args[len(args)-1], "'read'") {
+		return []byte("0\nDYNA-END 00000000000000000002 000\n"), nil
 	}
 	const empty = "[]"
 	return []byte(fmt.Sprintf("%sDYNA-END %020d 000\n", empty, len(empty))), nil

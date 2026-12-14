@@ -25,14 +25,16 @@ const (
 // LifecycleBox combines observed and desired state for reconciliation.
 type LifecycleBox struct {
 	box.Box
-	Want      BoxWant
-	DueAt     time.Time
-	Failures  int
-	RetryHost contract.HostName // nonempty consumes the one-other-host budget and excludes this first failed host
-	Paused    bool
-	Deleting  bool
-	Limits    contract.RoomLimits
-	Only      []string // its room's rule
+	Profile    contract.ProfileName
+	LaunchHeld bool
+	Want       BoxWant
+	DueAt      time.Time
+	Failures   int
+	RetryHost  contract.HostName // nonempty consumes the one-other-host budget and excludes this first failed host
+	Paused     bool
+	Deleting   bool
+	Limits     contract.RoomLimits
+	Only       []string // its room's rule
 }
 
 func (s *Store) Boxes(ctx context.Context) ([]box.Box, error) {
@@ -52,7 +54,11 @@ func (s *Store) LifecycleBoxes(ctx context.Context) ([]LifecycleBox, error) {
 }
 
 func (s *Store) lifecycleBoxes(ctx context.Context, activeOnly bool) ([]LifecycleBox, error) {
-	rows, err := s.Read().QueryContext(ctx, "SELECT id,session,host,image,size,state,reason,slice,created_at,updated_at,want,due_at,failures,create_retry_host,gpu_gib,gpu_index,agy,(SELECT room FROM sessions WHERE id=boxes.session),(SELECT r.cpus FROM rooms r JOIN sessions s ON s.room=r.id WHERE s.id=boxes.session),(SELECT r.mem_bytes FROM rooms r JOIN sessions s ON s.room=r.id WHERE s.id=boxes.session),EXISTS(SELECT 1 FROM sessions s JOIN rooms r ON r.id=s.room WHERE s.id=boxes.session AND r.paused_at IS NOT NULL),EXISTS(SELECT 1 FROM sessions s JOIN rooms r ON r.id=s.room WHERE s.id=boxes.session AND r.state='deleting'),(SELECT r.only_hosts FROM rooms r JOIN sessions s ON s.room=r.id WHERE s.id=boxes.session) FROM boxes WHERE NOT ? OR NOT (state='deleted' AND EXISTS (SELECT 1 FROM sessions WHERE sessions.id=boxes.session AND sessions.closed_at IS NOT NULL)) ORDER BY (SELECT created_at FROM sessions WHERE id=boxes.session),id", activeOnly)
+	rows, err := s.Read().QueryContext(ctx, `SELECT b.id,b.session,b.host,b.image,b.size,b.state,b.reason,b.slice,b.created_at,b.updated_at,b.want,b.due_at,b.failures,b.create_retry_host,b.gpu_gib,b.gpu_index,b.agy,
+ s.room,r.cpus,r.mem_bytes,r.paused_at IS NOT NULL,r.state='deleting',r.only_hosts,s.profile,`+heldAgyBox+`
+ FROM boxes b JOIN sessions s ON s.id=b.session JOIN rooms r ON r.id=s.room
+ WHERE NOT ? OR (NOT (b.state='deleted' AND s.closed_at IS NOT NULL) AND NOT EXISTS(SELECT 1 FROM retained_boxes rb WHERE rb.host=b.host AND rb.box=b.id))
+ ORDER BY s.created_at,b.id`, activeOnly)
 	if err != nil {
 		return nil, err
 	}
@@ -64,7 +70,7 @@ func (s *Store) lifecycleBoxes(ctx context.Context, activeOnly bool) ([]Lifecycl
 		var size contract.BoxSizeName
 		var created, updated, due int64
 		var only string
-		if err := rows.Scan(&b.ID, &b.Session, &host, &b.Image, &size, &b.State, &b.Reason, &b.Slice, &created, &updated, &b.Want, &due, &b.Failures, &b.RetryHost, &b.GPU, &b.GPUCard, &b.Agy, &b.Room, &b.Limits.CPUs, &b.Limits.MemBytes, &b.Paused, &b.Deleting, &only); err != nil {
+		if err := rows.Scan(&b.ID, &b.Session, &host, &b.Image, &size, &b.State, &b.Reason, &b.Slice, &created, &updated, &b.Want, &due, &b.Failures, &b.RetryHost, &b.GPU, &b.GPUCard, &b.Agy, &b.Room, &b.Limits.CPUs, &b.Limits.MemBytes, &b.Paused, &b.Deleting, &only, &b.Profile, &b.LaunchHeld); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(only), &b.Only); err != nil {
@@ -147,6 +153,13 @@ func (s *Store) TransitionBox(ctx context.Context, b box.Box, to contract.BoxSta
 	event.Body = body
 	err = s.Write(ctx, func(tx *sql.Tx) error {
 		admission := (b.State == contract.BoxPending || b.State == contract.BoxStopped) && (next.State == contract.BoxCreating || next.State == contract.BoxStarting)
+		if admission {
+			if ok, err := permitsPlacement(ctx, tx, next.Host, nil); err != nil {
+				return err
+			} else if !ok {
+				return sql.ErrNoRows
+			}
+		}
 		if s.volumeRemovals[b.ID] != nil && (admission || next.State == contract.BoxReady) {
 			return sql.ErrNoRows
 		}
@@ -175,6 +188,16 @@ func (s *Store) WakeLostInventory(ctx context.Context, id contract.BoxID) error 
 // SetBoxLifecycle commits an observed transition and retry data together.
 // A stale observed state returns false without publishing an event.
 func (s *Store) SetBoxLifecycle(ctx context.Context, old, next box.Box, due time.Time, failures int, event contract.Event) (bool, error) {
+	return s.setBoxLifecycle(ctx, old, next, due, failures, event, nil)
+}
+
+// AdmitBox reserves a pending or stopped box in a scheduler pass. A proof
+// that changed since the snapshot leaves the request waiting for another pass.
+func (s *Store) AdmitBox(ctx context.Context, old, next box.Box, failures int, event contract.Event, p *EnginePlacement) (bool, error) {
+	return s.setBoxLifecycle(ctx, old, next, time.Time{}, failures, event, p)
+}
+
+func (s *Store) setBoxLifecycle(ctx context.Context, old, next box.Box, due time.Time, failures int, event contract.Event, p *EnginePlacement) (bool, error) {
 	changed := old.State != next.State || old.Reason != next.Reason
 	if old.State != next.State {
 		_, body, err := box.Transition(old, next.State, next.Reason, event.Time)
@@ -202,12 +225,18 @@ func (s *Store) SetBoxLifecycle(ctx context.Context, old, next box.Box, due time
 			host = &next.Host
 		}
 		admission := (old.State == contract.BoxPending || old.State == contract.BoxStopped) && next.State != contract.BoxClosing && next.State != contract.BoxStopped
+		if admission && (next.State == contract.BoxCreating || next.State == contract.BoxStarting) {
+			if ok, err := permitsPlacement(ctx, tx, next.Host, p); err != nil || !ok {
+				return err
+			}
+		}
 		if s.volumeRemovals[old.ID] != nil && (admission || next.State == contract.BoxReady) {
 			return nil
 		}
 		// created_at is the allocation time for disk accounting, not the waiter's enqueue time.
 		// A stored Stop is not host loss, even when an old run snapshot races it.
-		result, err := tx.ExecContext(ctx, `UPDATE boxes SET host=?,image=?,state=?,reason=?,slice=?,gpu_index=?,created_at=CASE WHEN state='pending' AND ?='creating' AND image='' THEN ? ELSE created_at END,updated_at=?,due_at=?,failures=?,create_generation=CASE WHEN ?='creating' THEN coalesce((SELECT create_generation FROM hosts WHERE name=?),0) ELSE create_generation END WHERE id=? AND state=? AND (? NOT IN ('starting','ready') OR want='run') AND (NOT ? OR (want='run' AND due_at<=?)) AND (?!='creating' OR image!='' OR EXISTS (SELECT 1 FROM hosts WHERE name=? AND create_problem='')) AND (?!='lost' OR ?='closing' OR EXISTS (SELECT 1 FROM hosts WHERE name=boxes.host AND state='ready')) AND (?!='lost' OR ?!='ready' OR want IN ('run','stop')) AND (?!='ready' OR ?!='lost' OR want!='stop')`, host, next.Image, next.State, next.Reason, next.Slice, next.GPUCard, next.State, event.Time.UnixMilli(), event.Time.UnixMilli(), dueMS, failures, next.State, host, old.ID, old.State, next.State, admission, event.Time.UnixMilli(), next.State, host, old.State, next.State, old.State, next.State, old.State, next.State)
+		// A lost box is inspected every minute. Retrying must not restart the clock for its failure notice.
+		result, err := tx.ExecContext(ctx, `UPDATE boxes SET host=?,image=?,state=?,reason=?,slice=?,gpu_index=?,created_at=CASE WHEN state='pending' AND ?='creating' AND image='' THEN ? ELSE created_at END,updated_at=CASE WHEN state='lost' AND ?='lost' THEN updated_at ELSE ? END,due_at=?,failures=?,create_generation=CASE WHEN ?='creating' THEN coalesce((SELECT create_generation FROM hosts WHERE name=?),0) ELSE create_generation END WHERE id=? AND state=? AND (? NOT IN ('starting','ready') OR want='run') AND (NOT ? OR (want='run' AND due_at<=?)) AND (?!='creating' OR image!='' OR EXISTS (SELECT 1 FROM hosts WHERE name=? AND create_problem='')) AND (?!='lost' OR ?='closing' OR EXISTS (SELECT 1 FROM hosts WHERE name=boxes.host AND state='ready')) AND (?!='lost' OR ?!='ready' OR want IN ('run','stop')) AND (?!='ready' OR ?!='lost' OR want!='stop')`, host, next.Image, next.State, next.Reason, next.Slice, next.GPUCard, next.State, event.Time.UnixMilli(), next.State, event.Time.UnixMilli(), dueMS, failures, next.State, host, old.ID, old.State, next.State, admission, event.Time.UnixMilli(), next.State, host, old.State, next.State, old.State, next.State, old.State, next.State)
 		if err != nil {
 			return err
 		}

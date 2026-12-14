@@ -211,6 +211,7 @@ type RoutingPlace struct {
 	Index string `json:"auth_index"`
 	Rank  int    `json:"rank"`
 	Spent bool   `json:"spent"`
+	Gated bool   `json:"gated"`
 	// Reason is the proxy's raw reason, read once into Cause.
 	Reason string `json:"reason"`
 	// Cause is the typed reason routing skips the credential; empty for any reason Dyna does not know.

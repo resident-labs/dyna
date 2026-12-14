@@ -296,7 +296,7 @@ func newToolBox(t *testing.T, profiles Profiles, provider *toolUpstream) *toolBo
 		t.Fatal(err)
 	}
 	id := record.Box
-	server := api.New(boxService{Service: s}, func(api.Caller) http.Handler { return http.HandlerFunc(provider.serve) })
+	server := api.New(newBoxService(s), func(api.Caller) http.Handler { return http.HandlerFunc(provider.serve) })
 	runtimeDir := filepath.Join(data, "rt")
 	sockets := api.NewSockets(server, runtimeDir, uint32(os.Getuid()), nil)
 	t.Cleanup(func() { _ = sockets.Close() })

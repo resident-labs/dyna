@@ -23,6 +23,8 @@ type client interface {
 	SessionSetAccount(context.Context, contract.SessionSetAccountRequest) (contract.SessionSetAccountResponse, error)
 	AccountsSetLimits(context.Context, contract.AccountsSetLimitsRequest) (contract.AccountsSetLimitsResponse, error)
 	AccountsResume(context.Context, contract.AccountsResumeRequest) (contract.AccountsResumeResponse, error)
+	AccountsActivate(context.Context, contract.AccountsActivateRequest) (contract.AccountsActivateResponse, error)
+	AccountsRefresh(context.Context, contract.AccountsRefreshRequest) (contract.AccountsRefreshResponse, error)
 	AccountsQuota(context.Context, contract.AccountsQuotaRequest) (contract.AccountsQuotaResponse, error)
 	AccountsList(context.Context, contract.AccountsListRequest) (contract.AccountsListResponse, error)
 	ContextSnapshot(context.Context, contract.ContextSnapshotRequest) (contract.ContextSnapshotResponse, error)
@@ -41,8 +43,8 @@ type client interface {
 	Upload(context.Context, contract.RoomID, string) (contract.Attachment, error)
 	HostAdd(context.Context, contract.HostAddRequest) (contract.HostAddResponse, error)
 	HostSetLimits(context.Context, contract.HostSetLimitsRequest) (contract.HostSetLimitsResponse, error)
-	HostAgySeed(context.Context, contract.HostAgySeedRequest) (contract.HostAgySeedResponse, error)
-	AgyUse(context.Context, contract.AgyUseRequest) (contract.AgyUseResponse, error)
+	AgyInspect(context.Context, contract.AgyInspectRequest) (contract.AgyInspectResponse, error)
+	AgyStopHeld(context.Context, contract.AgyStopHeldRequest) (contract.AgyStopHeldResponse, error)
 	AgyImport(context.Context, contract.AgyImportRequest) (contract.AgyImportResponse, error)
 	HostSet(context.Context, contract.HostSetRequest) (contract.HostSetResponse, error)
 	OwnerTimezone(context.Context, contract.OwnerTimezoneRequest) (contract.OwnerTimezoneResponse, error)
@@ -84,6 +86,7 @@ type client interface {
 	SessionSetSize(context.Context, contract.SessionSetSizeRequest) (contract.SessionSetSizeResponse, error)
 	SessionSetBranch(context.Context, contract.SessionSetBranchRequest) (contract.SessionSetBranchResponse, error)
 	SessionClear(context.Context, contract.SessionClearRequest) (contract.SessionClearResponse, error)
+	SessionReplaceBox(context.Context, contract.SessionReplaceBoxRequest) (contract.SessionReplaceBoxResponse, error)
 	SessionRestart(context.Context, contract.SessionRestartRequest) (contract.SessionRestartResponse, error)
 	SessionRefresh(context.Context, contract.SessionRefreshRequest) (contract.SessionRefreshResponse, error)
 	Post(context.Context, contract.PostRequest) (contract.PostResponse, error)
@@ -283,16 +286,15 @@ func (c *socketClient) RoomCreate(ctx context.Context, q contract.RoomCreateRequ
 	return call[contract.RoomCreateRequest, contract.RoomCreateResponse](ctx, c, contract.MethodRoomCreate, q)
 }
 
-func (c *socketClient) AgyUse(ctx context.Context, q contract.AgyUseRequest) (contract.AgyUseResponse, error) {
-	return call[contract.AgyUseRequest, contract.AgyUseResponse](ctx, c, contract.MethodAgyUse, q)
+func (c *socketClient) AgyStopHeld(ctx context.Context, q contract.AgyStopHeldRequest) (contract.AgyStopHeldResponse, error) {
+	return call[contract.AgyStopHeldRequest, contract.AgyStopHeldResponse](ctx, c, contract.MethodAgyStopHeld, q)
+}
+func (c *socketClient) AgyInspect(ctx context.Context, q contract.AgyInspectRequest) (contract.AgyInspectResponse, error) {
+	return call[contract.AgyInspectRequest, contract.AgyInspectResponse](ctx, c, contract.MethodAgyInspect, q)
 }
 
 func (c *socketClient) AgyImport(ctx context.Context, q contract.AgyImportRequest) (contract.AgyImportResponse, error) {
 	return call[contract.AgyImportRequest, contract.AgyImportResponse](ctx, c, contract.MethodAgyImport, q)
-}
-
-func (c *socketClient) HostAgySeed(ctx context.Context, q contract.HostAgySeedRequest) (contract.HostAgySeedResponse, error) {
-	return call[contract.HostAgySeedRequest, contract.HostAgySeedResponse](ctx, c, contract.MethodHostAgySeed, q)
 }
 
 func (c *socketClient) HostSetLimits(ctx context.Context, q contract.HostSetLimitsRequest) (contract.HostSetLimitsResponse, error) {
@@ -359,6 +361,9 @@ func (c *socketClient) SessionClose(ctx context.Context, q contract.SessionClose
 	return call[contract.SessionCloseRequest, contract.SessionCloseResponse](ctx, c, contract.MethodSessionClose, q)
 }
 
+func (c *socketClient) SessionReplaceBox(ctx context.Context, q contract.SessionReplaceBoxRequest) (contract.SessionReplaceBoxResponse, error) {
+	return call[contract.SessionReplaceBoxRequest, contract.SessionReplaceBoxResponse](ctx, c, contract.MethodSessionReplaceBox, q)
+}
 func (c *socketClient) SessionRestart(ctx context.Context, q contract.SessionRestartRequest) (contract.SessionRestartResponse, error) {
 	return call[contract.SessionRestartRequest, contract.SessionRestartResponse](ctx, c, contract.MethodSessionRestart, q)
 }

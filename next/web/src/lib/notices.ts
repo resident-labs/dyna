@@ -118,7 +118,7 @@ const preview = (text: string) => {
 // The prompt sections a session reads, in the owner's words; a section with no name here shows its key.
 const sectionNames: Record<string, string> = {
   project_context: "AGENTS.md", dyna_goal: "Goal", dyna_profiles: "Profiles", dyna_room: "Room", dyna_contacts: "Contacts", dyna_discord: "Discord",
-  dyna_workflows: "Workflows", dyna_advisor: "Advisor", dyna_time: "Time", dyna_usage: "Usage", dyna_context: "Context size", dyna_holds: "Holds",
+  dyna_workflows: "Workflows", dyna_time: "Time", dyna_usage: "Usage", dyna_context: "Context size", dyna_holds: "Holds",
   dyna_children: "Children", dyna_requests: "Requests", model_instructions: "Model guidance", skills: "Skills", deferred_tools: "Deferred tools",
   tools: "Tools", rules: "Rules", preamble: "System prompt", cwd: "Working folder",
 };
@@ -156,6 +156,7 @@ export function notice(event: Event, { name }: NoticeContext): Notice | undefine
     // Only a replaced box loses work, so only it stands in a row of its own.
     case "session.restarted": {
       const who = name(event.body.session);
+      if (event.body.previousBox) return say("restart", `${who} got a fresh box. The old workspace stayed on ${event.body.previousHost}. Jobs and unpushed files did not move.`, { tone: "warning", row: true });
       if (event.body.imageUpdated) return say("restart", `${who}'s box restarted on a new image`, { count: [`${who}'s box restarted`, `box restarts for ${who}`] });
       if (event.body.stopped || event.body.refreshed) return say("restart", `${who}'s box restarted`, { count: [`${who}'s box restarted`, `box restarts for ${who}`] });
       return say("restart", `${who}'s box was replaced. Unpushed work in the old volume is gone.`, { tone: "warning", row: true });
