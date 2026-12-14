@@ -164,7 +164,11 @@ func (run *agentRunning) serveBound(ctx context.Context, client *Client, t *Tran
 	ended := run.play(ctx, session, turn, schema, &calls, resume == "", &abandoned)
 	stop()
 	<-synced
-	if err := session.Close(); err != nil {
+	if err := session.Close(); err == provider.ErrStateLost {
+		// Retire this binding in the same transaction as the result. Waiting
+		// for the worker to exit would let another named attempt reuse it.
+		ended.Abandoned = true
+	} else if err != nil {
 		return "", nil, err
 	}
 	if abandoned.Load() {
@@ -195,6 +199,9 @@ func (run *agentRunning) serveBound(ctx context.Context, client *Client, t *Tran
 	}
 	if _, err := postPinned(report, &terminal, contract.MethodAgentEnded, body, ""); err != nil {
 		return "", nil, err
+	}
+	if ended.Abandoned {
+		return "", nil, provider.ErrStateLost
 	}
 	return file, replaced, nil
 }
