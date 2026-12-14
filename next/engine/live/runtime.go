@@ -3,6 +3,8 @@ package live
 import (
 	"context"
 	"errors"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/resident-labs/dyna/contract"
@@ -21,6 +23,8 @@ type RuntimeLink struct {
 	admissionStop         chan struct{}
 	turn                  contract.TurnID
 	idle                  *time.Timer
+	activation            int64 // installation-wide generation, not an account ID
+	keepUntil             time.Time
 }
 
 func (s *Session) Runtime() *RuntimeLink { return s.runtime }
@@ -37,8 +41,8 @@ func (s *Session) WakeAdmission() {
 }
 
 // AttachRuntime and DetachRuntime require the session lock. Neither waits on I/O.
-func (s *Session) AttachRuntime(parent context.Context, generation, workspace string, turn contract.TurnID, serve func(context.Context, <-chan contract.BoxMessage, <-chan struct{}) error) *RuntimeLink {
-	if link := s.runtime; link != nil && link.Generation == generation && link.Workspace == workspace {
+func (s *Session) AttachRuntime(parent context.Context, activation int64, generation, workspace string, turn contract.TurnID, serve func(context.Context, <-chan contract.BoxMessage, <-chan struct{}) error) *RuntimeLink {
+	if link := s.runtime; link != nil && link.activation == activation && link.Generation == generation && link.Workspace == workspace {
 		select {
 		case <-link.Done:
 		default:
@@ -55,7 +59,7 @@ func (s *Session) AttachRuntime(parent context.Context, generation, workspace st
 	s.DetachRuntime()
 	ctx, cancel := context.WithCancel(parent)
 	messages, done := make(chan contract.BoxMessage), make(chan struct{})
-	link := &RuntimeLink{Generation: generation, Workspace: workspace, OpeningTurn: turn, turn: turn, Messages: messages, Done: done, cancel: cancel, admissionStop: make(chan struct{}, 1)}
+	link := &RuntimeLink{activation: activation, Generation: generation, Workspace: workspace, OpeningTurn: turn, turn: turn, Messages: messages, Done: done, cancel: cancel, admissionStop: make(chan struct{}, 1)}
 	s.runtime = link
 	go func() {
 		defer close(done)
@@ -90,6 +94,11 @@ func (s *Session) RuntimeSettled(turn contract.TurnID) {
 	if link == nil || link.turn != turn || link.idle != nil {
 		return
 	}
+	// Committing the turn can wake a profile change before settlement.
+	// Don't shorten a handoff that dispatch has already requested.
+	if grace := time.Now().Add(10 * time.Second); grace.After(link.keepUntil) {
+		link.keepUntil = grace
+	}
 	link.idle = time.AfterFunc(handoffWindow, func() {
 		if !s.Lock() {
 			return
@@ -99,4 +108,41 @@ func (s *Session) RuntimeSettled(turn contract.TurnID) {
 			s.DetachRuntime()
 		}
 	})
+}
+
+// ProtectHandoff keeps capacity pressure from interrupting a requested summary.
+// The ordinary idle deadline still applies to a quiet link.
+func (s *Session) ProtectHandoff(link *RuntimeLink, until time.Time) {
+	if !s.Lock() {
+		return
+	}
+	defer s.Unlock()
+	if link != nil && link == s.runtime && until.After(link.keepUntil) {
+		link.keepUntil = until
+	}
+}
+
+// YieldIdleRuntime starts the provider's normal disconnect grace early for one
+// settled session. Don't wait on any session or touch another activation. A
+// new turn clears idle under this same lock. Only the worker can confirm that
+// all operations and transcript writes have finished and actually free a slot.
+func (l *Live) YieldIdleRuntime(activation int64) bool {
+	l.mu.Lock()
+	sessions := slices.Collect(maps.Values(l.sessions))
+	l.mu.Unlock()
+	now := time.Now()
+	for _, s := range sessions {
+		if !s.mu.TryLock() {
+			continue
+		}
+		link := s.runtime
+		compacting := s.channel != nil && now.Before(s.channel.compactUntil)
+		if !s.removed && !compacting && link != nil && link.activation == activation && link.idle != nil && !now.Before(link.keepUntil) {
+			s.DetachRuntime()
+			s.mu.Unlock()
+			return true
+		}
+		s.mu.Unlock()
+	}
+	return false
 }

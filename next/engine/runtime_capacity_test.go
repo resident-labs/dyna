@@ -347,7 +347,7 @@ func TestRuntimeAdmissionOnHandoffLink(t *testing.T) {
 			} else {
 				// A replaced channel already selected this link for the new
 				// turn but disappeared before its admission write.
-				handle.AttachRuntime(ctx, binding.Generation, binding.Workspace, d.Turn, func(context.Context, <-chan contract.BoxMessage, <-chan struct{}) error {
+				handle.AttachRuntime(ctx, binding.Activation.Generation, binding.Generation, binding.Workspace, d.Turn, func(context.Context, <-chan contract.BoxMessage, <-chan struct{}) error {
 					t.Error("expected the original handoff link")
 					return context.Canceled
 				})

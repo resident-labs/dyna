@@ -483,6 +483,7 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 			if !dispatch.WaitUntil.IsZero() {
 				wait, cancel := context.WithDeadline(ctx, dispatch.WaitUntil)
 				if dispatch.Ask != nil {
+					handle.ProtectHandoff(turns.link, dispatch.WaitUntil)
 					// Never retry this request, even if the stream disappears mid-send.
 					if err := turns.send(wait, *dispatch.Ask); err != nil && wait.Err() == nil {
 						cancel()
