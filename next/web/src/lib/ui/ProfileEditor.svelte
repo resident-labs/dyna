@@ -31,10 +31,11 @@
     { key: "intelligence", name: "Intelligence", help: "Hard work with many steps." },
     { key: "cost", name: "Thrift", help: "Higher is cheaper." },
   ] as const;
-  const levels: { value: ThinkingLevel; label: string }[] = [
-    { value: "off", label: "Off" }, { value: "minimal", label: "Minimal" }, { value: "low", label: "Low" },
-    { value: "medium", label: "Medium" }, { value: "high", label: "High" }, { value: "xhigh", label: "Very high" }, { value: "max", label: "Maximum" },
-  ];
+  const levels: Record<ThinkingLevel, string> = {
+    native: "Model default", off: "Off", minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Very high", max: "Maximum",
+  };
+  // Vibe can have a saved explicit level, but the editor has no list of levels that its model advertises.
+  let choices = $derived(Object.entries(levels).filter(([level]) => vibe ? level === draft.thinking : level !== "native"));
   type Rated = (typeof ratings)[number]["key"];
   // A rating is one slider (ratingKey). The pointer previews the fill up to the step under it.
   let hover: { key: Rated; value: number } | undefined = $state();
@@ -60,7 +61,7 @@
     oninput={event => { const known = proxy && models.find(model => model.id === event.currentTarget.value.trim()); if (known) draft.provider = known.provider; }} /></label>
   {#if proxy}<datalist id={`${models_id}-models`}>{#each models as model (model.id)}<option value={model.id}></option>{/each}</datalist>{/if}
   <label class="field"><span class="label">Thinking</span><select bind:value={draft.thinking} disabled={vibe}>
-    {#if vibe}<option value="native">Model default</option>{:else}{#each levels as level (level.value)}<option value={level.value}>{level.label}</option>{/each}{/if}
+    {#each choices as [value, label] (value)}<option {value}>{label}</option>{/each}
   </select></label>
   <div class="field"><span class="label">Ratings</span><p class="small muted">1 to 10, higher is better. Agents read the ratings and the notes when they choose a profile.</p>
     {#each ratings as item (item.key)}

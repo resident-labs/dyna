@@ -15,8 +15,7 @@ const SHOWN_AS: Record<string, string> = { gpt: "GPT", glm: "GLM", mimo: "MiMo",
 export const thinking: Record<ThinkingLevel, string> = {
   native: "model default", off: "no thinking", minimal: "minimal thinking", low: "low thinking", medium: "medium thinking", high: "high thinking", xhigh: "very high thinking", max: "maximum thinking",
 };
-// Only providers offered by the profile editor belong in this list.
-export const providers: Partial<Record<ModelProvider, string>> = { anthropic: "Anthropic", openai: "OpenAI-compatible", google: "Google (agy)", mistral: "Mistral Vibe" };
+export const providers: Record<ModelProvider, string> = { anthropic: "Anthropic", openai: "OpenAI-compatible", google: "Google (agy)", mistral: "Mistral Vibe" };
 
 // Settings > Profiles (spec 5.13): its chips, its columns, its provider filter and what a row and the search read.
 export const unrated = (profile: ProfileSummary) => !profile.taste && !profile.diagnostics && !profile.intelligence && !profile.cost;
@@ -35,7 +34,7 @@ export const profileColumns: Column<ProfileSummary>[] = [
   { id: "inUse", label: "In use", width: "50px", compare: byNumber(p => p.inUse) },
 ];
 export const providerFilter = (provider: ModelProvider | "") => provider ? (profile: ProfileSummary) => profile.provider === provider : undefined;
-export const profileText = (profile: ProfileSummary) => `${profile.name} ${profile.model} ${providers[profile.provider] ?? profile.provider}`;
+export const profileText = (profile: ProfileSummary) => `${profile.name} ${profile.model} ${providers[profile.provider]}`;
 // A row's second line. A wide row's columns leave the line little room, so it names the level alone ("no thinking"
 // for off); a narrow row has no columns, so it says "thinking" and names what the columns would have shown.
 export function profileLine(profile: ProfileSummary, compact: boolean): string {

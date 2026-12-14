@@ -77,6 +77,7 @@ test("Vibe uses native thinking and never inherits or exports proxy models", () 
   assert.deepEqual(profileForSave(vibe).allowedModels, ["mistral-large-4-0"]);
   const custom = { ...vibe, model: "other", allowedModels: ["mistral-large-4-0"] };
   assert.deepEqual(profileForSave(custom).allowedModels, ["mistral-large-4-0", "other"]);
+  assert.equal(profileForSave({ ...custom, thinking: "high" }).thinking, "high");
   const back = profileWithProvider(custom, "openai");
   assert.equal(back.harness, "pig");
   assert.equal(back.model, "");
