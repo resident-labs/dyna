@@ -54,8 +54,6 @@ type Session struct {
 	ClearedAt   int64           // read back only: unix millis when a clear is pending for the next turn, or 0
 	Handoff     bool            // read back only: its next conversation starts from a handoff of the earlier files
 	HandoffGen  int64           // read back only: names that handoff, the events seq it became due at; 0 when none
-	// Workflow makes the new session a crew. It is set only to start one: Session does not read it back.
-	Workflow *WorkflowRun
 }
 
 // RoomExists returns sql.ErrNoRows when the room does not exist.

@@ -227,9 +227,6 @@ return await agent('read')`
 	}
 	storetest.EngineObserver(t, r.st, "host")
 	activation := storetest.Activate(t, r.st, contract.ProviderAgy, "test-account")
-	if p := r.s.pigOnly("gem", "workflow workers"); p == nil {
-		t.Fatal("enabled an agy v1 worker")
-	}
 	r.exec("UPDATE sessions SET profile='gem' WHERE id=?", r.child)
 	r.agentWorkspace(r.child, "ws", "")
 	run := r.run(script).Run

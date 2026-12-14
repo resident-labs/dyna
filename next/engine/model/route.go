@@ -50,7 +50,7 @@ func Static(eligibleIDs []string, pinnedID string, preferredIDs []string) Policy
 }
 
 // Handler returns a route bound to one session and its allowed models. socket is the proxy listener; clientKey never
-// leaves the engine. policy picks each request's credentials. Each in-box agent or crew worker that names itself in
+// leaves the engine. policy picks each request's credentials. Each in-box agent that names itself in
 // WorkerHeader keeps an affinity of its own.
 func Handler(socket string, clientKey, sessionID string, allowedModels []string, policy Policy, sent ...func(context.Context) error) http.Handler {
 	return handler(unixClient(socket), clientKey, sessionID, allowedModels, policy, nil, sent...)

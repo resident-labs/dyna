@@ -5,7 +5,6 @@ import (
 	"errors"
 	"log/slog"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -143,7 +142,6 @@ const (
 	streamSnapshotFailed       streamStopReason = "snapshot_failed"
 	streamSectionsSaveFailed   streamStopReason = "sections_save_failed"
 	streamStopReadFailed       streamStopReason = "stop_read_failed"
-	streamWorkflowReadFailed   streamStopReason = "workflow_read_failed"
 )
 
 var quotedDynaMarker = regexp.MustCompile(`(?im)^([ \t]*)\[[ \t]*dyna[ \t]*\]`)
@@ -204,11 +202,6 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 	if err := s.store.WakeLostInventory(ctx, session.Box); err != nil {
 		return nil, failure(err)
 	}
-	_, err = s.store.SessionWorkflow(ctx, session.ID)
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		return nil, failure(err)
-	}
-	crew := err == nil
 	ctx, stop := context.WithCancel(ctx)
 	handle, problem := s.lockSession(ctx, session.ID)
 	if problem != nil {
@@ -323,7 +316,6 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 		diffAsked := false
 		var stopSent contract.TurnID
 		var retry runtimeLinkRetry
-		var sent *contract.BoxWorkflow // A new channel sends the current script, pauses and profiles again.
 	dispatchLoop:
 		for ctx.Err() == nil {
 			if !handle.Lock() {
@@ -419,32 +411,6 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 				if err := s.applyUpdate(ctx, session, update); err != nil {
 					reason, cause = streamAdmissionFailed, err
 					return
-				}
-			}
-			if crew {
-				run, err := s.store.SessionWorkflow(ctx, session.ID)
-				if err != nil {
-					reason, cause = streamWorkflowReadFailed, err
-					return
-				}
-				if run.State == contract.WorkflowRunning {
-					profiles, models := s.workflowProfiles(run.Profiles)
-					if sent == nil || run.Version != sent.Version || run.Paused != sent.Paused ||
-						!slices.Equal(run.PausedSteps, sent.PausedSteps) || !slices.Equal(run.ReleasedSteps, sent.ReleasedSteps) ||
-						!slices.Equal(profiles, sent.Profiles) || !slices.Equal(models, sent.TextOnlyModels) {
-						workflow, err := s.boxWorkflowWithProfiles(ctx, run, current.Size.MemBytes, profiles, models)
-						if err != nil {
-							reason, cause = streamWorkflowReadFailed, err
-							return
-						}
-						select {
-						case out <- contract.BoxMessage{Body: contract.WorkflowReload{Workflow: *workflow}}:
-							sent = workflow
-						case <-ctx.Done():
-							reason, cause = streamCanceled, ctx.Err()
-							return
-						}
-					}
 				}
 			}
 			allowed, err := s.store.BoxReadyForDispatch(ctx, session.ID)

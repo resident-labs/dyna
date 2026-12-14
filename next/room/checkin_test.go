@@ -71,10 +71,6 @@ func TestPlanCheckins(t *testing.T) {
 			c := childOf(s)
 			c.Turn, c.Retrying, c.Last = true, true, ago(CheckinHung)
 		}, []contract.SessionID{"lead"}},
-		{"a serving turn is never stalled", func(s []CheckinSession) {
-			c := childOf(s)
-			c.Turn, c.Serving, c.Last = true, true, ago(100*CheckinStuck)
-		}, nil},
 		{"background job", func(s []CheckinSession) { c := childOf(s); c.Jobs, c.Last = 1, ago(time.Hour) }, nil},
 		{"background job past the stuck limit", func(s []CheckinSession) { c := childOf(s); c.Jobs, c.Last = 1, ago(10*CheckinStuck) }, nil},
 		{"pending input", func(s []CheckinSession) { childOf(s).Pending = true }, nil},

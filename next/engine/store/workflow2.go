@@ -253,6 +253,12 @@ func (s *Store) LiveWorkflow2Runs(ctx context.Context, session contract.SessionI
 	return queryAll(ctx, s.Read(), scanWorkflow2Run, "SELECT "+workflow2RunColumns+" FROM wf_runs WHERE session=? AND state IN ('running','idle') ORDER BY started_at,id", session)
 }
 
+// WorkflowsOnProfile lists the owners of live runs that use the profile, for placement checks and wakeups.
+func (s *Store) WorkflowsOnProfile(ctx context.Context, name contract.ProfileName) ([]contract.SessionID, error) {
+	return listIDs[contract.SessionID](ctx, s.Read(), `SELECT DISTINCT session FROM wf_runs
+		WHERE state IN ('running','idle') AND EXISTS (SELECT 1 FROM json_each(profiles) WHERE value=?)`, name)
+}
+
 // LiveWorkflow2Profiles lists the profiles of the session's live runs, for its model route.
 func (s *Store) LiveWorkflow2Profiles(ctx context.Context, session contract.SessionID) ([]contract.ProfileName, error) {
 	return listIDs[contract.ProfileName](ctx, s.Read(), "SELECT DISTINCT p.value FROM wf_runs r, json_each(r.profiles) p WHERE r.session=? AND r.state IN ('running','idle')", session)

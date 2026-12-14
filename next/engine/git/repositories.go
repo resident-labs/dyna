@@ -15,7 +15,6 @@ type RoomRepositories interface {
 	RoomRepos(context.Context, contract.RoomID) ([]contract.RoomRepo, error)
 	Session(context.Context, contract.SessionID) (store.Session, error)
 	OwnsPRBranch(context.Context, contract.RepoName, contract.SessionID, string) (bool, error)
-	ResumedSessions(context.Context, contract.RepoName, contract.SessionID) ([]contract.SessionID, error)
 	SessionBranches(context.Context, contract.RepoName, contract.SessionID) ([]string, error)
 	BranchHolder(context.Context, contract.RepoName, string) (contract.SessionID, error)
 	RecordPushedBranches(context.Context, contract.RepoName, contract.RepoName, contract.SessionID, []string, time.Time) error

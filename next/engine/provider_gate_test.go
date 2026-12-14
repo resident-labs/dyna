@@ -663,14 +663,12 @@ func TestFirstActivationWaitsForLegacyRequests(t *testing.T) {
 func TestFirstActivationChecksLiveWorkAtCommit(t *testing.T) {
 	const turn = `INSERT INTO turns(id,session,started_at,outcome,model,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,harness,dispatched_model) VALUES('turn',?,0,'','',0,0,0,0,'pig',?)`
 	const agent = `INSERT INTO agents(id,session,turn,name,state,started_at) VALUES('agent',?,'turn',?,'running',0)`
-	const crew = `INSERT INTO workflow_runs(id,room,session,name,description,script,args,profiles,repo,commit_sha,image,state,started_at) VALUES('crew','r',?,'crew','','','',?,'','','','running',0)`
 	const inbox = `INSERT INTO wf_runs(id,room,session,name,description,script,version,args,profiles,inbox,state,started_at) VALUES('run','r',?,'inbox','','',1,'',?,1,'idle',0)`
 	for _, tc := range []struct {
 		name, query, session, value string
 		allowed                     bool
 	}{
 		{"agent", agent, "s3", "worker", false},
-		{"crew", crew, "s3", `["opus"]`, false},
 		{"changed profile", turn, "s3", "claude-opus", false},
 		{"new profile", turn, "s1", "glm-5.3", false},
 		{"unknown", turn, "s3", "retired", false},

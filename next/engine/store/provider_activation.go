@@ -187,10 +187,9 @@ func (s *Store) CheckLegacyWork(ctx context.Context, routes LegacyRoutes) error 
 }
 
 func (l LegacyRoutes) check(ctx context.Context, tx sqlQuery) error {
-	// Old agent records have no reliable dispatch model. A crew cannot run on
-	// compute at all. Neither is safe to move partway through its run.
+	// Old agent records have no reliable dispatch model, so they cannot move mid-run.
 	var busy bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM agents WHERE state=?) OR EXISTS(SELECT 1 FROM workflow_runs WHERE state=?)`, AgentRunning, contract.WorkflowRunning).Scan(&busy); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM agents WHERE state=?)`, AgentRunning).Scan(&busy); err != nil {
 		return err
 	}
 	if busy {

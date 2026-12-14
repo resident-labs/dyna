@@ -3,7 +3,6 @@ package engine
 import (
 	"context"
 	"errors"
-	"log"
 	"slices"
 	"strconv"
 	"strings"
@@ -170,19 +169,6 @@ func (s *Service) BoxHello(ctx context.Context, caller contract.Principal, req c
 	if err != nil {
 		return contract.BoxHelloResponse{}, failure(err)
 	}
-	var workflow *contract.BoxWorkflow
-	run, err := s.store.SessionWorkflow(ctx, session.ID)
-	if err == nil {
-		workflow, err = s.boxWorkflow(ctx, run, current.Size.MemBytes)
-		if err != nil {
-			return contract.BoxHelloResponse{}, failure(err)
-		}
-		for i := range repos {
-			repos[i].Commit = run.Commit
-		}
-	} else if !errors.Is(err, store.ErrNotFound) {
-		return contract.BoxHelloResponse{}, failure(err)
-	}
 	workflows2, err := s.boxWorkflows2(ctx, session.ID)
 	if err != nil {
 		return contract.BoxHelloResponse{}, failure(err)
@@ -204,7 +190,7 @@ func (s *Service) BoxHello(ctx context.Context, caller contract.Principal, req c
 	if err := s.store.NoteBoxHello(ctx, session.Box, req, harness); err != nil {
 		return contract.BoxHelloResponse{}, failure(err)
 	}
-	return contract.BoxHelloResponse{ComputeOnly: computeOnly, Harness: harness, Discord: discordAvailable, Room: session.Room, GitName: gitName, GitEmail: gitEmail, GitSigningKey: signingKey, Session: session.ID, Box: session.Box, Model: model, ModelInstructions: prompt.ModelInstructions(model), TextOnlyModels: s.profiles.TextOnlyModels(), CompactTokens: s.profiles.CompactionTokens(session.Profile), Repos: repos, Transcripts: files, Instructions: prompt.Session(vars), WorkerInstructions: prompt.Core, Root: vars.Role == prompt.Root, Workflow: workflow, Workflows2: workflows2, AgentSlots: agentSlots(current.Size.MemBytes), GitHub: githubAvailable, Fresh: !computeOnly && session.ClearedAt > 0, Handoff: session.Handoff, HandoffGen: handoffGen(session)}, nil
+	return contract.BoxHelloResponse{ComputeOnly: computeOnly, Harness: harness, Discord: discordAvailable, Room: session.Room, GitName: gitName, GitEmail: gitEmail, GitSigningKey: signingKey, Session: session.ID, Box: session.Box, Model: model, ModelInstructions: prompt.ModelInstructions(model), TextOnlyModels: s.profiles.TextOnlyModels(), CompactTokens: s.profiles.CompactionTokens(session.Profile), Repos: repos, Transcripts: files, Instructions: prompt.Session(vars), WorkerInstructions: prompt.Core, Root: vars.Role == prompt.Root, Workflows2: workflows2, AgentSlots: agentSlots(current.Size.MemBytes), GitHub: githubAvailable, Fresh: !computeOnly && session.ClearedAt > 0, Handoff: session.Handoff, HandoffGen: handoffGen(session)}, nil
 }
 
 func (s *Service) sessionTools(ctx context.Context, session contract.SessionID, account store.GitHubIdentity) (github, discord bool) {
@@ -278,7 +264,7 @@ func (s *Service) TurnOutput(ctx context.Context, caller contract.Principal, req
 		return contract.TurnOutputResponse{}, invalid("turn cause needs a failed outcome")
 	}
 	switch req.Cause {
-	case "", contract.CauseSetupFailed, contract.CauseModelFailed, contract.CauseOutputLimit, contract.CauseHarnessFailed, contract.CauseSetModelFailed, contract.CauseNotStarted, contract.CauseWorkflowFailed:
+	case "", contract.CauseSetupFailed, contract.CauseModelFailed, contract.CauseOutputLimit, contract.CauseHarnessFailed, contract.CauseSetModelFailed, contract.CauseNotStarted:
 	default:
 		return contract.TurnOutputResponse{}, invalid("invalid turn cause")
 	}
@@ -301,61 +287,15 @@ func (s *Service) TurnOutput(ctx context.Context, caller contract.Principal, req
 		served = s.profiles.Harness(session.Profile)
 	}
 	req.OneWake = served == contract.HarnessAgy
-	run, err := s.store.SessionWorkflow(ctx, session.ID)
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		return contract.TurnOutputResponse{}, failure(err)
-	}
-	crew := err == nil && endsWorkflow(req)
-	if !crew && len(req.Data) > 0 {
-		return contract.TurnOutputResponse{}, invalid("structured result data is only for a workflow")
-	}
-	result := req.Final
 	if len(req.Data) > 0 {
-		result = string(req.Data)
-	}
-	if req.Outcome == contract.TurnFailed {
-		result = req.Error // A run that threw has no value, and the journal must say why once its box is gone.
-	}
-	var summary contract.WorkflowEnded
-	if crew {
-		if summary, err = s.workflowOutput(ctx, run, &req); err != nil {
-			return contract.TurnOutputResponse{}, failure(err)
-		}
+		return contract.TurnOutputResponse{}, invalid("turn output does not accept structured result data")
 	}
 	event, err := s.event(session.Room, caller, contract.TurnEnded{Session: session.ID, Turn: req.Turn, Outcome: req.Outcome, Final: req.Final, Data: req.Data, DataAttachment: req.DataAttachment, Attachments: req.Attachments, Usage: req.Usage, Error: req.Error, Cause: req.Cause, ShellJobs: req.ShellJobs, Jobs: req.Jobs, HostJobs: req.HostJobs})
 	if err != nil {
 		return contract.TurnOutputResponse{}, failure(err)
 	}
-	if crew && run.State == contract.WorkflowRunning {
-		var ended contract.Event
-		if ended, err = s.event(session.Room, contract.Principal{Kind: contract.PrincipalEngine}, summary); err == nil {
-			err = s.store.EndWorkflowTurn(ctx, session.ID, req, event, run.ID, summary.State, result, ended)
-		}
-	} else {
-		err = s.store.EndTurn(ctx, session.ID, req, event)
-	}
-	if err != nil {
+	if err = s.store.EndTurn(ctx, session.ID, req, event); err != nil {
 		return contract.TurnOutputResponse{}, failure(err)
-	}
-	if crew && run.Subscription != "" && run.Key == "" && summary.State == contract.WorkflowFailed {
-		// A service that ends in failure starts again after a wait, and its parent hears of the first failure in a row.
-		sub, err := s.store.SubscriptionByID(ctx, run.Subscription)
-		if err == nil {
-			var parent contract.SessionID
-			if parent, err = s.runParent(ctx, run); err == nil {
-				err = s.failService(ctx, sub, parent, contract.CauseWorkflowFailed, req.Error)
-			}
-		}
-		if err != nil && !errors.Is(err, store.ErrNotFound) {
-			log.Printf("workflow %s service failure: %v", run.ID, err)
-		}
-	}
-	if crew {
-		// Closing saves a diff of what the workers left unpushed. A close that fails here leaves a quiet box, which the dormant
-		// sweep closes, and the run's result is already safe.
-		if _, problem := s.closeSession(ctx, session, false, false); problem != nil {
-			log.Printf("workflow %s close: %s", run.ID, problem.Message)
-		}
 	}
 	return contract.TurnOutputResponse{}, nil
 }
