@@ -270,7 +270,7 @@ func (c *runningConversation) serve(ctx context.Context) (err error) {
 			err = errors.Join(err, closeErr)
 		}
 	}()
-	provider.SetIdleCheck(ctx, c.park)
+	provider.SetIdleCheck(ctx, conversationIdle(c.hello.Harness), c.park)
 	activityTicks := time.NewTicker(time.Second)
 	defer activityTicks.Stop()
 	go c.activity.run(ctx, activityTicks.C, c.client.TurnActivity)

@@ -22,16 +22,36 @@ var ErrStateLost = errors.New("provider conversation state lost")
 
 type workerKey struct{}
 type lifecycle struct {
-	resume bool
-	proxy  string
-	idle   atomic.Pointer[func() bool]
+	resume   bool
+	proxy    string
+	listener *net.UnixListener
+	idle     atomic.Pointer[idleCheck]
+}
+
+type idleCheck struct {
+	after   time.Duration
+	settled func() bool
+}
+
+// Use the original minute poll before a worker connects and for the long
+// idle window. A shorter grace period needs finer disconnect detection and
+// a quicker recheck when the transcript is busy at the first checkpoint.
+func (l *lifecycle) poll() {
+	interval := time.Minute
+	if check := l.idle.Load(); check != nil {
+		interval = min(interval, check.after/10)
+	}
+	l.listener.SetDeadline(time.Now().Add(interval))
 }
 
 // SetIdleCheck registers the adapter's settlement proof. No callback means no
 // eviction: a closed link is not evidence of a quiet turn or a synced transcript.
-func SetIdleCheck(ctx context.Context, check func() bool) {
+func SetIdleCheck(ctx context.Context, after time.Duration, check func() bool) {
 	if life, ok := ctx.Value(workerKey{}).(*lifecycle); ok && check != nil {
-		life.idle.Store(&check)
+		life.idle.Store(&idleCheck{after: after, settled: check})
+		if after < 10*time.Minute {
+			life.poll() // shorten the first Accept already waiting for a reconnect
+		}
 	}
 }
 
@@ -64,7 +84,7 @@ func Worker(ctx context.Context, run func(context.Context, *http.Client) error) 
 		listener.Close()
 		return errors.New("worker requires a private local listener")
 	}
-	return serveWorker(ctx, local, run, 10*time.Minute)
+	return serveWorker(ctx, local, run)
 }
 
 type workerLink struct {
@@ -89,8 +109,8 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return t.active.Load().RoundTrip(req)
 }
 
-func serveWorker(ctx context.Context, listener *net.UnixListener, run func(context.Context, *http.Client) error, idle time.Duration) error {
-	life := &lifecycle{resume: os.Getenv("DYNA_RESUME") == "1", proxy: os.Getenv("DYNA_PROVIDER_AGY_PROXY")}
+func serveWorker(ctx context.Context, listener *net.UnixListener, run func(context.Context, *http.Client) error) error {
+	life := &lifecycle{listener: listener, resume: os.Getenv("DYNA_RESUME") == "1", proxy: os.Getenv("DYNA_PROVIDER_AGY_PROXY")}
 	ctx = context.WithValue(ctx, workerKey{}, life)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -108,7 +128,7 @@ func serveWorker(ctx context.Context, listener *net.UnixListener, run func(conte
 	for {
 		// Only this loop accepts a new link. An eviction can never race a
 		// message from a freshly reconnected engine.
-		listener.SetDeadline(time.Now().Add(min(time.Minute, idle)))
+		life.poll()
 		conn, err := listener.Accept()
 		if errors.Is(err, os.ErrDeadlineExceeded) {
 			active := t.active.Load()
@@ -128,7 +148,7 @@ func serveWorker(ctx context.Context, listener *net.UnixListener, run func(conte
 				continue
 			}
 			check := life.idle.Load()
-			if time.Since(disconnected) < idle || check == nil || !(*check)() {
+			if check == nil || time.Since(disconnected) < check.after || !check.settled() {
 				continue
 			}
 			cancel()
