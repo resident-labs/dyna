@@ -20,6 +20,10 @@ import (
 	"github.com/resident-labs/dyna/contract"
 )
 
+// Keep the exact bytes digested for Dyna generations. For other containers
+// mark any Dyna label, without exporting its name or value.
+const agyContainerFormat = `{"ID":{{json .ID}},"Name":{{json .Name}},"Box":{{json (index .Config.Labels "dyna.box")}},"Stack":{{json (index .Config.Labels "dyna.stack")}},{{if not (or (index .Config.Labels "dyna.box") (index .Config.Labels "dyna.stack"))}}"Dyna":"{{range $k,$v := .Config.Labels}}{{if eq (printf "%.5s" $k) "dyna."}}1{{end}}{{end}}",{{end}}"Pod":{{json .Pod}},"Infra":{{json .IsInfra}},"Status":{{json .State.Status}},"PID":{{.State.Pid}},"Restart":{{json .HostConfig.RestartPolicy.Name}},"Mounts":[{{range $i,$m := .Mounts}}{{if $i}},{{end}}{"Type":{{json .Type}},"Source":{{json .Source}},"Destination":{{json .Destination}},"Name":{{json .Name}},"RW":{{.RW}}}{{end}}]}`
+
 // Only ownership and mount metadata leave the host. In particular never send
 // an entire inspect object (environment, arguments, mount options and labels).
 // Keep every existing namespace locked through both container observations;
@@ -254,11 +258,26 @@ while IFS= read -r id; do
 done <<< "$ids"
 [[ -z $provider || $found == 1 ]] || exit 37
 if (( ${#all[@]} )); then
- format='{"ID":{{json .ID}},"Name":{{json .Name}},"Box":{{json (index .Config.Labels "dyna.box")}},"Stack":{{json (index .Config.Labels "dyna.stack")}},"Pod":{{json .Pod}},"Infra":{{json .IsInfra}},"Status":{{json .State.Status}},"PID":{{.State.Pid}},"Restart":{{json .HostConfig.RestartPolicy.Name}},"Mounts":[{{range $i,$m := .Mounts}}{{if $i}},{{end}}{"Type":{{json .Type}},"Source":{{json .Source}},"Destination":{{json .Destination}},"Name":{{json .Name}},"RW":{{.RW}}}{{end}}]}'
+ format='` + agyContainerFormat + `'
  first=$(podman container inspect --format "$format" -- "${all[@]}") || exit 38
  phase=61
  # Decode the same projection that is repeated and checked by the engine.
- sources=$(perl -e '` + agyBindSources + `' -- "$mount" "${#first}" <<< "$first") || exit 38
+ bind_view='` + agyBindSources + `'
+ # Any ordinary bind could be cold only in the Podman namespace. The
+ # first line of a cold observation pins local IDs; all remaining lines
+ # (including the device and subtree joins) must agree across views.
+ binds() { "$@" perl -e "$bind_view" -- "$mount" "${#first}" "$root" "$volume_root" "$#" <<< "$first"; }
+ sources=$(binds) || exit 38
+ foreign=
+ if [[ $sources == cold:* || $'\n'$sources == *$'\n'B/* ]]; then
+  peer=$(binds podman unshare) || exit 38
+  if [[ $sources == cold:* ]]; then
+   [[ $peer == cold:* && ${sources#*$'\n'} == "${peer#*$'\n'}" ]] || exit 38
+   foreign=$peer
+  else
+   [[ $sources == "$peer" ]] || exit 38
+  fi
+ fi
  witness=
  share_view='` + agyShareView + `'
  observe_share() {
@@ -268,6 +287,8 @@ if (( ${#all[@]} )); then
  }
  if [[ $'\n'$sources == *$'\n'S/* ]]; then
   witness=$(observe_share) && [[ -n $witness ]] || exit 91
+ fi
+ if [[ -n $witness || -n $foreign ]]; then
   # Bracket two identical container observations with the live mount.
   sample=$(podman container inspect --format "$format" -- "${all[@]}") || exit 38
   [[ $first == "$sample" ]] || exit 36
@@ -279,6 +300,7 @@ if (( ${#all[@]} )); then
   case $row in
    complete) break;;
    S/*) [[ -n $witness ]] || exit 91; [[ $witness == local ]] || continue;;
+   cold:*|F*) [[ -n $foreign ]] || exit 38; continue;;
    B/*) ;;
    *) exit 38;;
   esac
@@ -294,6 +316,10 @@ if (( ${#all[@]} )); then
  [[ $first == "$last" ]] || exit 36
  if [[ -n $witness ]]; then
   again=$(observe_share) && [[ $again == "$witness" ]] || exit 91
+ fi
+ if [[ -n $foreign ]]; then
+  again=$(binds) && [[ $again == "$sources" ]] || exit 38
+  again=$(binds podman unshare) && [[ $again == "$foreign" ]] || exit 38
  fi
  printf '%s\n' "$first"
 fi

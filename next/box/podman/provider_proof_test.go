@@ -27,6 +27,7 @@ func providerFixture(t *testing.T) (ProviderSpec, string) {
 	t.Setenv("PATH", root+":"+os.Getenv("PATH"))
 	write(t, root+"/perl", `#!/bin/bash
 set -eu
+if [[ $1 == -e && $3 == -- && $# == 8 ]]; then exec "$FIXTURE_PERL" "$@"; fi # bind projection
 [[ $1 == -e && $3 == -- && $# == 5 ]]
 script=${2//\/proc/$PROOF_ROOT/proc}
 script=${script//\/etc\/machine-id/$PROOF_ROOT/machine-id}
