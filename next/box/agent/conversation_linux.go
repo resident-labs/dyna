@@ -239,6 +239,7 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 			Dir: cwd, AgentDir: agentDir, SessionDir: sessions, Model: hello.Model, CompactTokens: hello.CompactTokens,
 			Instructions: hello.Instructions, ModelInstructions: hello.ModelInstructions, Notice: notice, RestoreSkills: client.restoreSkills,
 			New: resume == "", Resume: resume, Bare: true, MCPDir: agentDir, SkipBuiltinTools: true,
+			TaskCompleted: dyna.TaskCompleted,
 			Extensions: []extension.InlineExtension{dynaext.Extension(dynaext.Config{
 				Tools: remote, Dyna: dyna, Turn: runner.Turn, ReadImage: readImage, Interrupts: interrupts,
 			})},

@@ -363,8 +363,9 @@ func (s *Store) SetGoalItem(ctx context.Context, req contract.GoalItemRequest, e
 }
 
 // EndGoal ends a goal. Done needs every item settled; dropped leaves them as they are.
-func (s *Store) EndGoal(ctx context.Context, req contract.GoalDoneRequest, event contract.Event) error {
-	return s.Write(ctx, func(tx *sql.Tx) error {
+func (s *Store) EndGoal(ctx context.Context, req contract.GoalDoneRequest, event contract.Event) (contract.GoalDoneResponse, error) {
+	var response contract.GoalDoneResponse
+	err := s.Write(ctx, func(tx *sql.Tx) error {
 		tree, err := loadTree(ctx, tx, event.Room)
 		if err != nil {
 			return err
@@ -396,16 +397,31 @@ func (s *Store) EndGoal(ctx context.Context, req contract.GoalDoneRequest, event
 		if _, err := tx.ExecContext(ctx, "UPDATE goals SET state=?,summary=?,updated_at=? WHERE room=? AND number=?", state, req.Summary, event.Time.UnixMilli(), event.Room, goal); err != nil {
 			return err
 		}
-		event.Body = contract.GoalEnded{Goal: req.Goal, Session: holder, State: state, Summary: req.Summary}
-		if _, err = s.AppendEvent(tx, event); err != nil {
-			return err
-		}
 		result := contract.TaskDone
 		if req.Drop {
 			result = contract.TaskDropped
 		}
+		// Record the exact turn before finishTask requests its stop. A previous
+		// stop, an ancestor's call or a normal goal never ends the caller's turn.
+		// A refusal (including a deadline race) rolls this back with the goal.
+		if event.From.Kind == contract.PrincipalSession && event.From.Session == holder {
+			err := tx.QueryRowContext(ctx, `SELECT id FROM turns
+ WHERE session=?1 AND ended_at IS NULL AND stop_requested_at IS NULL
+ AND EXISTS (SELECT 1 FROM task_cycles WHERE lead=?1 AND goal=?2 AND state='running')`, holder, goal).Scan(&response.CompletedTurn)
+			if err != nil && err != sql.ErrNoRows {
+				return err
+			}
+		}
+		event.Body = contract.GoalEnded{Goal: req.Goal, Session: holder, State: state, Summary: req.Summary, CompletedTurn: response.CompletedTurn}
+		if _, err = s.AppendEvent(tx, event); err != nil {
+			return err
+		}
 		return s.finishTask(ctx, tx, holder, result, req.Summary, time.Now())
 	})
+	if err != nil {
+		return contract.GoalDoneResponse{}, err
+	}
+	return response, nil
 }
 
 // AddGoalJournal adds a line to an active goal's journal. The line counts as progress on the goal.

@@ -23,15 +23,6 @@ func TestConversationDynaTools(t *testing.T) {
 }
 
 func testConversationDynaTools(t *testing.T, adapter contract.Harness) {
-	home, cwd := t.TempDir(), t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("PI_CODING_AGENT_DIR", filepath.Join(home, "pi"))
-	t.Chdir(cwd)
-	hello := workerHello()
-	var worker conversationWorker
-	if adapter == contract.HarnessAgy {
-		worker = fakeAgyWorker(t, &hello)
-	}
 	model := pigtest.NewModel(
 		[]pigtest.Block{{Tool: "tool_search", Input: `{"query":"mcp__dyna__goal"}`}},
 		[]pigtest.Block{{Tool: "mcp__dyna__goal", Input: `{"action":"list"}`}},
@@ -43,84 +34,50 @@ func testConversationDynaTools(t *testing.T, adapter contract.Harness) {
 	)
 	var mu sync.Mutex
 	var calls []contract.ToolRequest
-	link := conversationClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/model/v1/messages":
-			model.ServeHTTP(w, r)
-		case "/v1/compute.context", "/v1/box.notice":
-			json.NewEncoder(w).Encode(struct{}{})
-		case "/v1/tool.call":
-			var req contract.ToolRequest
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-				t.Error(err)
+	got := runConversationTools(t, adapter, model, func(w http.ResponseWriter, r *http.Request) {
+		var req contract.ToolRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		mu.Lock()
+		calls = append(calls, req)
+		mu.Unlock()
+		var args map[string]json.RawMessage
+		if json.Unmarshal(req.Args, &args) != nil || args[contract.ToolCallIDArgument] != nil || args[contract.ToolInvocationArgument] != nil ||
+			req.Turn != "turn" || r.Header.Get(contract.TurnHeader) != "turn" {
+			t.Errorf("bad Dyna call: %+v", req)
+		}
+		var data string
+		switch req.Tool {
+		case "mcp__dyna__goal":
+			if string(args["action"]) != `"list"` {
+				t.Errorf("unexpected goal action: %s", req.Args)
+			}
+			if adapter == contract.HarnessPig {
+				w.WriteHeader(http.StatusForbidden)
+				json.NewEncoder(w).Encode(contract.Error{Code: contract.ErrForbidden, Message: "fixture denied"})
 				return
 			}
-			mu.Lock()
-			calls = append(calls, req)
-			mu.Unlock()
-			var args map[string]json.RawMessage
-			if json.Unmarshal(req.Args, &args) != nil || args[contract.ToolCallIDArgument] != nil || args[contract.ToolInvocationArgument] != nil ||
-				req.Turn != "turn" || r.Header.Get(contract.TurnHeader) != "turn" {
-				t.Errorf("bad Dyna call: %+v", req)
+			data = `{"listed":true}`
+		case "mcp__dyna__visual":
+			var path string
+			if err := json.Unmarshal(args["file"], &path); err != nil {
+				t.Error(err)
 			}
-			var data string
-			switch req.Tool {
-			case "mcp__dyna__goal":
-				if string(args["action"]) != `"list"` {
-					t.Errorf("unexpected goal action: %s", req.Args)
-				}
-				if adapter == contract.HarnessPig {
-					w.WriteHeader(http.StatusForbidden)
-					json.NewEncoder(w).Encode(contract.Error{Code: contract.ErrForbidden, Message: "fixture denied"})
-					return
-				}
-				data = `{"listed":true}`
-			case "mcp__dyna__visual":
-				var path string
-				if err := json.Unmarshal(args["file"], &path); err != nil {
-					t.Error(err)
-				}
-				out, _ := json.Marshal(map[string]string{"checked": "checked-" + path})
-				data = string(out)
-			case "mcp__dyna__post":
-				if string(args["text"]) == `"lost reply"` {
-					// Compute took the call. A reset must not replay it or end the turn.
-					panic(http.ErrAbortHandler)
-				}
-				data = `{"event":"ev_accepted"}`
-			default:
-				t.Errorf("unexpected tool: %s", req.Tool)
+			out, _ := json.Marshal(map[string]string{"checked": "checked-" + path})
+			data = string(out)
+		case "mcp__dyna__post":
+			if string(args["text"]) == `"lost reply"` {
+				// Compute took the call. A reset must not replay it or end the turn.
+				panic(http.ErrAbortHandler)
 			}
-			json.NewEncoder(w).Encode(contract.ToolResult{Structured: json.RawMessage(data), Content: []contract.ToolContent{{Type: "text", Text: data}}})
+			data = `{"event":"ev_accepted"}`
 		default:
-			t.Errorf("unexpected route: %s", r.URL.Path)
-			http.NotFound(w, r)
+			t.Errorf("unexpected tool: %s", req.Tool)
 		}
-	}))
-	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-	defer cancel()
-	client := newClient(link)
-	go client.Run(ctx)
-	c, err := worker.open(ctx, client, hello, home, cwd)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.server.Close()
-	defer c.native.Close()
-	sink := &sinkFake{acked: map[contract.DeliverySeq]bool{}, done: make(chan contract.TurnEnded, 1)}
-	c.runner.Sink = sink
-	turn := contract.TurnStart{Turn: "turn", Model: hello.Model, Conversation: &contract.ConversationStart{Generation: hello.Generation}, Inputs: []contract.TurnInput{{Delivery: 1, Text: "dyna-check"}}}
-	if err := c.runner.Handle(ctx, contract.BoxMessage{Body: turn}); err != nil {
-		t.Fatal(err)
-	}
-	var got contract.TurnEnded
-	select {
-	case got = <-sink.done:
-	case err := <-c.runner.Errors():
-		t.Fatal(err)
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
-	}
+		json.NewEncoder(w).Encode(contract.ToolResult{Structured: json.RawMessage(data), Content: []contract.ToolContent{{Type: "text", Text: data}}})
+	})
 	mu.Lock()
 	defer mu.Unlock()
 	seen := map[string]bool{}
@@ -156,5 +113,94 @@ func testConversationDynaTools(t *testing.T, adapter contract.Harness) {
 		if !strings.Contains(requests[6].AllText(), want) {
 			t.Errorf("missing Dyna result %q", want)
 		}
+	}
+}
+
+func runConversationTools(t *testing.T, adapter contract.Harness, model *pigtest.Model, tool http.HandlerFunc) contract.TurnEnded {
+	t.Helper()
+	home, cwd := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("PI_CODING_AGENT_DIR", filepath.Join(home, "pi"))
+	t.Chdir(cwd)
+	hello := workerHello()
+	var worker conversationWorker
+	if adapter == contract.HarnessAgy {
+		worker = fakeAgyWorker(t, &hello)
+	}
+	link := conversationClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/model/v1/messages":
+			model.ServeHTTP(w, r)
+		case "/v1/compute.context", "/v1/box.notice":
+			json.NewEncoder(w).Encode(struct{}{})
+		case "/v1/tool.call":
+			tool(w, r)
+		default:
+			t.Errorf("unexpected route: %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	client := newClient(link)
+	go client.Run(ctx)
+	c, err := worker.open(ctx, client, hello, home, cwd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.server.Close()
+	defer c.native.Close()
+	sink := &sinkFake{acked: map[contract.DeliverySeq]bool{}, done: make(chan contract.TurnEnded, 1)}
+	c.runner.Sink = sink
+	turn := contract.TurnStart{Turn: "turn", Model: hello.Model, Conversation: &contract.ConversationStart{Generation: hello.Generation}, Inputs: []contract.TurnInput{{Delivery: 1, Text: "dyna-check"}}}
+	if err := c.runner.Handle(ctx, contract.BoxMessage{Body: turn}); err != nil {
+		t.Fatal(err)
+	}
+	var got contract.TurnEnded
+	select {
+	case got = <-sink.done:
+	case err := <-c.runner.Errors():
+		t.Fatal(err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	return got
+}
+
+func TestConversationTaskCompletion(t *testing.T) {
+	done := pigtest.Block{Tool: "mcp__dyna__goal", Input: `{"action":"done","summary":"73"}`}
+	ack := `{"completedTurn":"turn"}`
+	for _, tc := range []struct {
+		name     string
+		calls    []pigtest.Block
+		response string
+		failed   bool
+		end      bool
+	}{
+		{"single", []pigtest.Block{done}, ack, false, true},
+		{"parallel", []pigtest.Block{done, {Tool: "tool_search", Input: `{"query":"mcp__dyna__post"}`}}, ack, false, true},
+		{"nested", []pigtest.Block{{Tool: "codemode", Input: `{"code":"await tools.mcp__dyna__goal({action:'done',summary:'73'}); return 73"}`}}, ack, false, true},
+		{"ordinary", []pigtest.Block{done}, `{}`, false, false},
+		{"wrong turn", []pigtest.Block{done}, `{"completedTurn":"prior"}`, false, false},
+		{"refused", []pigtest.Block{done}, ack, true, false},
+		{"other action", []pigtest.Block{{Tool: "mcp__dyna__goal", Input: `{"action":"list"}`}}, ack, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			model := pigtest.NewModel(
+				[]pigtest.Block{{Tool: "tool_search", Input: `{"query":"mcp__dyna__goal"}`}},
+				tc.calls,
+				[]pigtest.Block{{Text: "continued"}},
+			)
+			got := runConversationTools(t, contract.HarnessPig, model, func(w http.ResponseWriter, r *http.Request) {
+				json.NewEncoder(w).Encode(contract.ToolResult{IsError: tc.failed, Structured: json.RawMessage(tc.response), Content: []contract.ToolContent{{Type: "text", Text: ack}}})
+			})
+			requests, final := 3, "continued"
+			if tc.end {
+				requests, final = 2, ""
+			}
+			if n := len(model.Requests()); n != requests || got.Outcome != contract.TurnCompleted || got.Final != final {
+				t.Fatalf("got %d requests, %+v", n, got)
+			}
+		})
 	}
 }

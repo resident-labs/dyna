@@ -181,20 +181,24 @@ func TestStandingRestartAndFreshCycle(t *testing.T) {
 	}
 	first := tick()
 	dispatch("first")
-	if _, p := s.GoalDone(ctx, boxCaller(lead), contract.GoalDoneRequest{Summary: "verified"}); p != nil {
-		t.Fatal(p)
+	if got, p := s.GoalDone(ctx, boxCaller(lead), contract.GoalDoneRequest{Summary: "verified"}); p != nil || got.CompletedTurn != "first" {
+		t.Fatalf("completion: %+v %v", got, p)
 	}
 	if q, err := st.Settlements(ctx); err != nil || len(q) != 0 {
 		t.Fatalf("turn was not settled: %+v %v", q, err)
 	}
-	ended, err := s.event(room, boxCaller(lead), contract.TurnEnded{Session: lead, Turn: "first", Outcome: contract.TurnCompleted})
-	if err != nil {
-		t.Fatal(err)
+	// The named stop reaches the worker before the MCP acknowledgement.
+	// Replaying that output, even after a restart, must agree with the event.
+	for range 2 {
+		restart()
+		if _, p := s.TurnOutput(ctx, boxCaller(lead), contract.TurnOutputRequest{Turn: "first", Outcome: contract.TurnStopped}); p != nil {
+			t.Fatal(p)
+		}
 	}
-	if err := st.EndTurn(ctx, lead, contract.TurnOutputRequest{Turn: "first", Outcome: contract.TurnCompleted}, ended); err != nil {
-		t.Fatal(err)
+	if rows(t, st, `SELECT count(*) FROM turns WHERE id='first' AND outcome='completed'`) != 1 ||
+		rows(t, st, `SELECT count(*) FROM events WHERE type='turn.ended' AND json_extract(body,'$.turn')='first' AND json_extract(body,'$.outcome')='completed'`) != 1 {
+		t.Fatal("task completion stop did not settle successfully")
 	}
-	restart()
 	q, err := st.Settlements(ctx)
 	if err != nil || len(q) != 1 {
 		t.Fatalf("settlements: %+v %v", q, err)
@@ -247,6 +251,11 @@ func TestStandingRestartAndFreshCycle(t *testing.T) {
 		t.Fatal("previous cycle skills carried over")
 	}
 	dispatch("second")
+	for turn, want := range map[contract.TurnID]bool{"first": true, "second": false} {
+		if got, err := st.CompletedTaskTurn(ctx, room, lead, turn); err != nil || got != want {
+			t.Fatalf("completion receipt for %s: %t %v", turn, got, err)
+		}
+	}
 	if rows(t, st, `SELECT count(*) FROM standing_history WHERE lead=? AND cycle=1 AND deadline=? AND outcome='done' AND summary='verified'`, lead, first.Deadline.UnixMilli()) != 1 {
 		t.Fatal("history lost")
 	}

@@ -1,14 +1,18 @@
 package engine
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/contract/private"
+	"github.com/resident-labs/dyna/engine/api"
 	"github.com/resident-labs/dyna/engine/live"
 	"github.com/resident-labs/dyna/engine/store"
 )
@@ -112,5 +116,109 @@ func TestTaskComputeRejectsQueuedWorkButAcceptsOutstandingAnswer(t *testing.T) {
 	}
 	if len(queued.answer) != 1 || (<-queued.answer).Error == nil || len(out.answer) != 1 || (<-out.answer).Error != nil {
 		t.Fatal("lost the original answer or accepted a queued effect")
+	}
+}
+
+func TestTaskGoalDoneThroughRuntime(t *testing.T) {
+	s, c, turn := taskRuntimeTurn(t)
+	ctx := t.Context()
+	server := api.New(newBoxService(s), nil)
+	server.SetConversations(s)
+	h := server.Conversation(c, nil, func() {})
+	data, err := json.Marshal(contract.ToolRequest{Turn: turn, Tool: "mcp__dyna__goal", Call: "complete", Args: json.RawMessage(`{"action":"done","summary":"73"}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/tool.call", bytes.NewReader(data))
+	r.Header.Set(contract.TurnHeader, string(turn))
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	var out contract.ToolResult
+	var got contract.GoalDoneResponse
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &out) != nil || out.IsError || json.Unmarshal(out.Structured, &got) != nil || got.CompletedTurn != turn {
+		t.Fatalf("%d: %s", w.Code, w.Body)
+	}
+	if stopped, err := s.store.StopRequested(ctx, c.Session); err != nil || stopped != turn {
+		t.Fatalf("missing named stop: %q %v", stopped, err)
+	}
+	_, refusal := s.providerGate.ModelPolicy(c.Session, c.Room, &c.Activation)(ctx, c.Model.ID)
+	refused(t, refusal, "task_ended")
+}
+
+func TestOnlySelfCompletionEndsATaskTurn(t *testing.T) {
+	for _, mode := range []string{"ordinary", "ancestor", "stopping", "expired"} {
+		t.Run(mode, func(t *testing.T) {
+			s, c, turn := taskRuntimeTurn(t)
+			ctx := t.Context()
+			caller := boxCaller(c.Session)
+			switch mode {
+			case "ordinary":
+				sqlExec(t, s.store, `DELETE FROM task_cycles WHERE lead=?`, c.Session)
+			case "ancestor":
+				tree, err := s.store.RoomTree(ctx, c.Room)
+				if err != nil {
+					t.Fatal(err)
+				}
+				caller = boxCaller(tree.Root())
+			case "stopping":
+				if _, _, err := s.store.RequestTurnStop(ctx, c.Session, time.Now()); err != nil {
+					t.Fatal(err)
+				}
+			case "expired":
+				sqlExec(t, s.store, `UPDATE task_cycles SET deadline=2 WHERE lead=?`, c.Session)
+			}
+			got, problem := s.GoalDone(ctx, caller, contract.GoalDoneRequest{Goal: "g42", Summary: "verified"})
+			if got.CompletedTurn != "" || (problem != nil) != (mode == "expired") {
+				t.Fatalf("completion: %+v %v", got, problem)
+			}
+			if _, p := s.TurnOutput(ctx, boxCaller(c.Session), contract.TurnOutputRequest{Turn: turn, Outcome: contract.TurnStopped}); p != nil {
+				t.Fatal(p)
+			}
+			if rows(t, s.store, "SELECT count(*) FROM turns WHERE id=? AND outcome='stopped'", turn) != 1 {
+				t.Fatal("unrelated stop counted as success")
+			}
+		})
+	}
+}
+
+func TestTaskLegacyCompletionRequiresExactReceiptAndRefusal(t *testing.T) {
+	const refusal = `OpenAI API error (409): {"code":"task_ended","message":"the task ended; no new work can start in this session"}`
+	for _, tc := range []struct {
+		name     string
+		message  string
+		cause    contract.FailureCause
+		complete bool
+		want     contract.TurnOutcome
+	}{
+		{"pinned worker", refusal, contract.CauseModelFailed, true, contract.TurnCompleted},
+		{"no receipt", refusal, contract.CauseModelFailed, false, contract.TurnFailed},
+		{"another error", refusal + " (upstream)", contract.CauseModelFailed, true, contract.TurnFailed},
+		{"same code", `OpenAI API error (409): {"code":"task_ended","message":"model stopped"}`, contract.CauseModelFailed, true, contract.TurnFailed},
+		{"wrong cause", refusal, contract.CauseHarnessFailed, true, contract.TurnFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, c, turn := taskRuntimeTurn(t)
+			ctx, caller := t.Context(), boxCaller(c.Session)
+			if tc.complete {
+				if _, p := s.GoalDone(ctx, caller, contract.GoalDoneRequest{Summary: "73"}); p != nil {
+					t.Fatal(p)
+				}
+			}
+			out := contract.TurnOutputRequest{Turn: turn, Outcome: contract.TurnFailed, Cause: tc.cause, Error: tc.message}
+			for range 2 {
+				if _, p := s.TurnOutput(ctx, caller, out); p != nil {
+					t.Fatal(p)
+				}
+			}
+			cause, message := tc.cause, tc.message
+			if tc.want == contract.TurnCompleted {
+				cause, message = "", ""
+			}
+			if rows(t, s.store, `SELECT count(*) FROM turns WHERE id=? AND outcome=?`, turn, tc.want) != 1 ||
+				rows(t, s.store, `SELECT count(*) FROM events WHERE type='turn.ended' AND json_extract(body,'$.turn')=? AND json_extract(body,'$.outcome')=?
+ AND coalesce(json_extract(body,'$.cause'),'')=? AND coalesce(json_extract(body,'$.error'),'')=?`, turn, tc.want, cause, message) != 1 {
+				t.Fatalf("expected %s %s %q", tc.want, cause, message)
+			}
+		})
 	}
 }
