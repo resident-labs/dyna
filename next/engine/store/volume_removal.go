@@ -58,7 +58,7 @@ func (s *Store) RemoveBoxVolumes(ctx context.Context, id contract.BoxID, host co
 		if !owned {
 			return nil
 		}
-		allowed, err := canRemoveBoxVolumes(ctx, tx, id)
+		allowed, err := canRemoveBoxVolumes(ctx, tx, id, host)
 		if err != nil || !allowed {
 			return err
 		}

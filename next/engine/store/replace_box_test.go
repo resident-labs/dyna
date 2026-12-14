@@ -65,7 +65,7 @@ func TestReplacementRetainsAllAllocationsAcrossReopen(t *testing.T) {
 	if pin, err := s.SessionPinnedHost(ctx, "r", "s"); err != nil || pin != "new" {
 		t.Fatalf("pin %q %v", pin, err)
 	}
-	if allowed, err := s.CanRemoveBoxVolumes(ctx, "b"); err != nil || allowed {
+	if allowed, err := s.CanRemoveBoxVolumes(ctx, "b", "old"); err != nil || allowed {
 		t.Fatalf("retired cleanup %v: %v", allowed, err)
 	}
 	if _, err := s.Box(ctx, "b"); !errors.Is(err, ErrNotFound) {

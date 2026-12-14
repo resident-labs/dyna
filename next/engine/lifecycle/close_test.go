@@ -46,8 +46,13 @@ func (b *closeBoxes) Remove(_ context.Context, id contract.BoxID) error {
 // newClosingRig holds box b of session s, which had a turn and is closing, on host h, in state from, with no agent connected.
 func newClosingRig(t *testing.T, from contract.BoxState, boxes BoxAdapter) (*store.Store, *Reconciler, *time.Time, *channelView) {
 	t.Helper()
+	return newClosingRigAt(t, t.TempDir(), from, boxes)
+}
+
+func newClosingRigAt(t *testing.T, dir string, from contract.BoxState, boxes BoxAdapter) (*store.Store, *Reconciler, *time.Time, *channelView) {
+	t.Helper()
 	ctx := context.Background()
-	st, err := store.Open(t.TempDir())
+	st, err := store.Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}

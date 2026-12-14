@@ -82,7 +82,7 @@ func (r *Reconciler) step(ctx context.Context, row store.LifecycleBox) error {
 		}
 		stopCtx, cancelStop := context.WithTimeout(ctx, box.StartStepBudget)
 		defer cancelStop()
-		removeVolumes, err := r.store.CanRemoveBoxVolumes(stopCtx, b.ID)
+		removeVolumes, err := r.store.CanRemoveBoxVolumes(stopCtx, b.ID, b.Host)
 		if err != nil {
 			return err
 		}

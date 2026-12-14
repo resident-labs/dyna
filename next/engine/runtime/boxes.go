@@ -37,7 +37,6 @@ type boxStore interface {
 	Session(context.Context, contract.SessionID) (store.Session, error)
 	Box(context.Context, contract.BoxID) (box.Box, error)
 	CheckBoxAccess(context.Context, contract.HostName, contract.BoxID) error
-	CanRemoveBoxVolumes(context.Context, contract.BoxID) (bool, error)
 	RemoveBoxVolumes(context.Context, contract.BoxID, contract.HostName, func(context.Context) error) (bool, error)
 	Boxes(context.Context) ([]box.Box, error)
 	Services(context.Context, contract.RoomID) ([]store.ServiceRow, error)

@@ -41,11 +41,11 @@ func boxUseEvidence(ctx context.Context, tx *sql.Tx, id contract.BoxID, room con
 
 // CanRemoveBoxVolumes reads policy; its result does not own a physical namespace. A caller deleting
 // volumes while a session can wake must use RemoveBoxVolumes, not carry this boolean across host I/O.
-func (s *Store) CanRemoveBoxVolumes(ctx context.Context, id contract.BoxID) (bool, error) {
+func (s *Store) CanRemoveBoxVolumes(ctx context.Context, id contract.BoxID, host contract.HostName) (bool, error) {
 	var allowed bool
 	err := s.Write(ctx, func(tx *sql.Tx) error {
 		var err error
-		allowed, err = canRemoveBoxVolumes(ctx, tx, id)
+		allowed, err = canRemoveBoxVolumes(ctx, tx, id, host)
 		return err
 	})
 	return allowed, err
@@ -53,8 +53,8 @@ func (s *Store) CanRemoveBoxVolumes(ctx context.Context, id contract.BoxID) (boo
 
 // canRemoveBoxVolumes preserves close/discard authority and the shared positive unused proof for Stop.
 // It is also the proof in the write that claims the namespace; no event, Image or cache grants authority.
-func canRemoveBoxVolumes(ctx context.Context, tx *sql.Tx, id contract.BoxID) (bool, error) {
-	if held, err := retained(ctx, tx, "", id); err != nil || held {
+func canRemoveBoxVolumes(ctx context.Context, tx *sql.Tx, id contract.BoxID, host contract.HostName) (bool, error) {
+	if held, err := retained(ctx, tx, host, id); err != nil || held {
 		return false, err
 	}
 	var room contract.RoomID
@@ -66,7 +66,7 @@ func canRemoveBoxVolumes(ctx context.Context, tx *sql.Tx, id contract.BoxID) (bo
 		// Deleted rooms retain explicitly authorized offline debt after their box/session rows go.
 		// A missing box alone, or failure debt in an existing room, is not deletion permission.
 		var allowed bool
-		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM room_leftovers l WHERE l.box=? AND NOT EXISTS(SELECT 1 FROM rooms r WHERE r.id=l.room))`, id).Scan(&allowed)
+		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM room_leftovers l WHERE l.box=? AND l.host=? AND NOT EXISTS(SELECT 1 FROM rooms r WHERE r.id=l.room))`, id, host).Scan(&allowed)
 		return allowed, err
 	}
 	if want == WantClose || want == WantDiscard {

@@ -16,7 +16,7 @@ func TestVolumeRemovalRequiresCurrentOrRecordedTarget(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	allowed, err := r.s.CanRemoveBoxVolumes(r.ctx, b.ID)
+	allowed, err := r.s.CanRemoveBoxVolumes(r.ctx, b.ID, b.Host)
 	if err != nil || !allowed {
 		t.Fatalf("unused Stop policy precondition: %v %v", allowed, err)
 	}
@@ -55,7 +55,7 @@ func TestDeletedRoomVolumeProofStaysWithItsRecordedTarget(t *testing.T) {
 	if err := r.s.AddBoxLeftover(r.ctx, "arch", "gone-room", id, ""); err != nil {
 		t.Fatal(err)
 	}
-	allowed, err := r.s.CanRemoveBoxVolumes(r.ctx, id)
+	allowed, err := r.s.CanRemoveBoxVolumes(r.ctx, id, "arch")
 	if err != nil || !allowed {
 		t.Fatalf("deleted-room policy precondition: %v %v", allowed, err)
 	}

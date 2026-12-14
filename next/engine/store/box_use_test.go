@@ -53,7 +53,7 @@ func TestRetryAndStopShareWholeHistoryUnusedProof(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			allowed, err := r.s.CanRemoveBoxVolumes(r.ctx, b.ID)
+			allowed, err := r.s.CanRemoveBoxVolumes(r.ctx, b.ID, b.Host)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -79,7 +79,7 @@ func TestRetryAndStopShareWholeHistoryUnusedProof(t *testing.T) {
 				}); err != nil {
 					t.Fatal(err)
 				}
-				allowed, err = r.s.CanRemoveBoxVolumes(r.ctx, b.ID)
+				allowed, err = r.s.CanRemoveBoxVolumes(r.ctx, b.ID, b.Host)
 				if err != nil || !allowed {
 					t.Errorf("explicit owner %s lost existing deletion semantics: %v %v", want, allowed, err)
 				}
@@ -97,7 +97,7 @@ func TestLeftoverVolumePermissionRequiresExplicitDeletion(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, id := range []contract.BoxID{b.ID, "legacy-unknown", "missing-without-debt"} {
-		allowed, err := r.s.CanRemoveBoxVolumes(r.ctx, id)
+		allowed, err := r.s.CanRemoveBoxVolumes(r.ctx, id, "arch")
 		if err != nil || allowed {
 			t.Fatalf("ordinary/unknown failure debt got deletion permission for %s: %v %v", id, allowed, err)
 		}
@@ -116,12 +116,12 @@ func TestLeftoverVolumePermissionRequiresExplicitDeletion(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, id := range []contract.BoxID{b.ID, "legacy-unknown"} {
-		allowed, err := r.s.CanRemoveBoxVolumes(r.ctx, id)
+		allowed, err := r.s.CanRemoveBoxVolumes(r.ctx, id, "arch")
 		if err != nil || !allowed {
 			t.Fatalf("explicit deleted-room debt lost deletion permission for %s: %v %v", id, allowed, err)
 		}
 	}
-	allowed, err := r.s.CanRemoveBoxVolumes(r.ctx, "missing-without-debt")
+	allowed, err := r.s.CanRemoveBoxVolumes(r.ctx, "missing-without-debt", "arch")
 	if err != nil || allowed {
 		t.Fatalf("absence alone became deletion permission: %v %v", allowed, err)
 	}
