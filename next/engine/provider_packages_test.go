@@ -180,6 +180,7 @@ func TestPiPackagesHoldOnlyTheSessionNotItsWorkflowAgents(t *testing.T) {
 	if err := r.st.AddAgyAccount(r.ctx, "fixture", "fixture", r.now()); err != nil {
 		t.Fatal(err)
 	}
+	storetest.EngineObserver(t, r.st, "host")
 	storetest.Activate(t, r.st, contract.ProviderAgy, "fixture")
 	if err := r.s.addons.Put(r.room, lintPackage); err != nil {
 		t.Fatal(err)

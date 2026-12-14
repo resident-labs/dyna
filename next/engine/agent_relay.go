@@ -13,9 +13,9 @@ import (
 
 // ACP agents need an isolated provider worker and compute-only workspace.
 // A legacy host sign-in does not enable them.
-func (s *Service) agentAgyAvailable(ctx context.Context) bool {
+func (s *Service) agyAvailable(ctx context.Context) bool {
 	snapshot, err := s.store.ProviderActivations(ctx)
-	return err == nil && snapshot.Providers[contract.ProviderAgy].State == contract.ProviderActive
+	return err == nil && snapshot.AgyVerified
 }
 
 // Resolve under the same profile lock as session dispatch. Retry only the
@@ -31,6 +31,10 @@ func (s *Service) admitAgent(ctx context.Context, session store.Session, req con
 			admission, err := s.providerGate.admitModel(ctx, session, snapshot.admitTarget)
 			if err != nil {
 				return err
+			}
+			if admission.Hold == contract.ProviderHoldAgyRetired {
+				problem = invalid(contract.AgyLegacyRetired)
+				return nil
 			}
 			if admission.Hold != "" {
 				problem = &contract.Error{Code: contract.ErrUnavailable, Message: "agent provider held: " + string(admission.Hold)}

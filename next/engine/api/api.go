@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"github.com/coder/websocket"
 	"io"
-	"net"
 	"net/http"
 	"reflect"
 	"slices"
@@ -19,7 +18,6 @@ import (
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/contract/tools"
-	"github.com/resident-labs/dyna/engine/agyexit"
 	"github.com/resident-labs/dyna/engine/connect"
 	"github.com/resident-labs/dyna/engine/githubwrites"
 	"github.com/resident-labs/dyna/engine/store"
@@ -456,20 +454,9 @@ func (a *API) handler(c Caller) http.Handler {
 		for _, path := range []string{"/github/", contract.GitHubAgyPath, contract.GitHubReadPath} {
 			mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) { a.githubTools(c, w, r, path == contract.GitHubReadPath) })
 		}
-		exit := agyexit.Handler((&net.Dialer{}).DialContext)
-		mux.HandleFunc(contract.AgyExitPath, func(w http.ResponseWriter, r *http.Request) {
-			if harness, err := c.boxHarness(r.Context(), c.Box); err != nil || harness != contract.HarnessAgy {
-				w.Header().Set("X-Dyna-Exit", "this box does not serve agy, so it has no agy exit")
-				w.WriteHeader(http.StatusForbidden)
-				return
-			}
-			// Once the Antigravity cutover began a legacy agy box opens no new exit; one already open runs to its end.
-			if begun, err := a.service.AgyCutoverBegun(r.Context()); err != nil || begun {
-				w.Header().Set("X-Dyna-Exit", "Antigravity moved out of boxes, so no new agy exit opens")
-				w.WriteHeader(http.StatusForbidden)
-				return
-			}
-			exit.ServeHTTP(w, r)
+		mux.HandleFunc(contract.AgyExitPath, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("X-Dyna-Exit", "Antigravity in boxes is retired; use a PiG profile")
+			w.WriteHeader(http.StatusForbidden)
 		})
 	}
 	// Never on the web listener, which Connect carries off the host.
@@ -509,7 +496,7 @@ func allows(ctx context.Context, access tools.Access, c Caller) bool {
 			return false
 		}
 		harness, err := c.boxHarness(ctx, c.Box)
-		return err == nil && (harness == contract.HarnessPig || harness == contract.HarnessAgy)
+		return err == nil && harness == contract.HarnessPig
 	case tools.OwnerLocalAccess:
 		return owner(c) && !c.Web
 	}

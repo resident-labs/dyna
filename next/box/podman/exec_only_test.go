@@ -52,7 +52,7 @@ func TestExecOnlyHasNoComputePath(t *testing.T) {
 				}
 			}
 			r.calls = nil
-			for _, err := range []error{h.AddForward(ctx, f), h.RemoveForward(ctx, f), h.RemoveRoom(ctx, "/room"), h.CheckAgyAccess(ctx), h.Maintain(ctx, box.Layout{}, ""), h.RestartService(ctx, "service"), h.RequireAgyRetired(ctx, cutover)} {
+			for _, err := range []error{h.AddForward(ctx, f), h.RemoveForward(ctx, f), h.RemoveRoom(ctx, "/room"), h.Maintain(ctx, box.Layout{}, ""), h.RestartService(ctx, "service"), h.RequireAgyRetired(ctx, cutover)} {
 				if !errors.Is(err, box.ErrExecOnly) {
 					t.Fatal("compute path not denied:", err)
 				}
@@ -62,9 +62,6 @@ func TestExecOnlyHasNoComputePath(t *testing.T) {
 			}
 			if _, err := h.ListContainers(ctx); err == nil {
 				t.Fatal("inventory allowed")
-			}
-			if _, err := h.AgyState(ctx, box.Layout{}); err == nil {
-				t.Fatal("account state allowed")
 			}
 			if _, _, err := h.ObserveExecOnly(ctx, 6, h.destination); err == nil {
 				t.Fatal("stale registration")

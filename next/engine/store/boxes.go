@@ -25,14 +25,16 @@ const (
 // LifecycleBox combines observed and desired state for reconciliation.
 type LifecycleBox struct {
 	box.Box
-	Want      BoxWant
-	DueAt     time.Time
-	Failures  int
-	RetryHost contract.HostName // nonempty consumes the one-other-host budget and excludes this first failed host
-	Paused    bool
-	Deleting  bool
-	Limits    contract.RoomLimits
-	Only      []string // its room's rule
+	Profile    contract.ProfileName
+	LaunchHeld bool
+	Want       BoxWant
+	DueAt      time.Time
+	Failures   int
+	RetryHost  contract.HostName // nonempty consumes the one-other-host budget and excludes this first failed host
+	Paused     bool
+	Deleting   bool
+	Limits     contract.RoomLimits
+	Only       []string // its room's rule
 }
 
 func (s *Store) Boxes(ctx context.Context) ([]box.Box, error) {
@@ -52,7 +54,11 @@ func (s *Store) LifecycleBoxes(ctx context.Context) ([]LifecycleBox, error) {
 }
 
 func (s *Store) lifecycleBoxes(ctx context.Context, activeOnly bool) ([]LifecycleBox, error) {
-	rows, err := s.Read().QueryContext(ctx, "SELECT id,session,host,image,size,state,reason,slice,created_at,updated_at,want,due_at,failures,create_retry_host,gpu_gib,gpu_index,agy,(SELECT room FROM sessions WHERE id=boxes.session),(SELECT r.cpus FROM rooms r JOIN sessions s ON s.room=r.id WHERE s.id=boxes.session),(SELECT r.mem_bytes FROM rooms r JOIN sessions s ON s.room=r.id WHERE s.id=boxes.session),EXISTS(SELECT 1 FROM sessions s JOIN rooms r ON r.id=s.room WHERE s.id=boxes.session AND r.paused_at IS NOT NULL),EXISTS(SELECT 1 FROM sessions s JOIN rooms r ON r.id=s.room WHERE s.id=boxes.session AND r.state='deleting'),(SELECT r.only_hosts FROM rooms r JOIN sessions s ON s.room=r.id WHERE s.id=boxes.session) FROM boxes WHERE NOT ? OR (NOT (state='deleted' AND EXISTS (SELECT 1 FROM sessions WHERE sessions.id=boxes.session AND sessions.closed_at IS NOT NULL)) AND NOT EXISTS(SELECT 1 FROM retained_boxes rb WHERE rb.host=boxes.host AND rb.box=boxes.id)) ORDER BY (SELECT created_at FROM sessions WHERE id=boxes.session),id", activeOnly)
+	rows, err := s.Read().QueryContext(ctx, `SELECT b.id,b.session,b.host,b.image,b.size,b.state,b.reason,b.slice,b.created_at,b.updated_at,b.want,b.due_at,b.failures,b.create_retry_host,b.gpu_gib,b.gpu_index,b.agy,
+ s.room,r.cpus,r.mem_bytes,r.paused_at IS NOT NULL,r.state='deleting',r.only_hosts,s.profile,`+heldAgyBox+`
+ FROM boxes b JOIN sessions s ON s.id=b.session JOIN rooms r ON r.id=s.room
+ WHERE NOT ? OR (NOT (b.state='deleted' AND s.closed_at IS NOT NULL) AND NOT EXISTS(SELECT 1 FROM retained_boxes rb WHERE rb.host=b.host AND rb.box=b.id))
+ ORDER BY s.created_at,b.id`, activeOnly)
 	if err != nil {
 		return nil, err
 	}
@@ -64,7 +70,7 @@ func (s *Store) lifecycleBoxes(ctx context.Context, activeOnly bool) ([]Lifecycl
 		var size contract.BoxSizeName
 		var created, updated, due int64
 		var only string
-		if err := rows.Scan(&b.ID, &b.Session, &host, &b.Image, &size, &b.State, &b.Reason, &b.Slice, &created, &updated, &b.Want, &due, &b.Failures, &b.RetryHost, &b.GPU, &b.GPUCard, &b.Agy, &b.Room, &b.Limits.CPUs, &b.Limits.MemBytes, &b.Paused, &b.Deleting, &only); err != nil {
+		if err := rows.Scan(&b.ID, &b.Session, &host, &b.Image, &size, &b.State, &b.Reason, &b.Slice, &created, &updated, &b.Want, &due, &b.Failures, &b.RetryHost, &b.GPU, &b.GPUCard, &b.Agy, &b.Room, &b.Limits.CPUs, &b.Limits.MemBytes, &b.Paused, &b.Deleting, &only, &b.Profile, &b.LaunchHeld); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(only), &b.Only); err != nil {
