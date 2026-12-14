@@ -23,6 +23,8 @@ const (
 	// ProviderAgy is an Antigravity CLI sign-in (`agy`), kept as a token file by the engine host. ProviderAntigravity above is the model
 	// proxy's own provider, a different thing.
 	ProviderAgy AccountProvider = "agy"
+	// ProviderVibe is an isolated official Mistral Vibe CLI sign-in, never a proxy key.
+	ProviderVibe AccountProvider = "vibe"
 )
 
 type AccountAction string
