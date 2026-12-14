@@ -94,7 +94,11 @@ func (s *Session) RuntimeSettled(turn contract.TurnID) {
 	if link == nil || link.turn != turn || link.idle != nil {
 		return
 	}
-	link.keepUntil = time.Now().Add(10 * time.Second)
+	// Committing the turn can wake a profile change before settlement.
+	// Don't shorten a handoff that dispatch has already requested.
+	if grace := time.Now().Add(10 * time.Second); grace.After(link.keepUntil) {
+		link.keepUntil = grace
+	}
 	link.idle = time.AfterFunc(handoffWindow, func() {
 		if !s.Lock() {
 			return

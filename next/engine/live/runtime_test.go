@@ -104,6 +104,11 @@ func TestPressureYieldsOnlySettledLinksOfTheFullActivation(t *testing.T) {
 		_, other := start("other", 2, true)
 		s, handoff := start("handoff", 1, true)
 		s.ProtectHandoff(handoff, time.Now().Add(contract.HandoffTimeout))
+		early, requested := start("early", 1, false)
+		early.ProtectHandoff(requested, time.Now().Add(contract.HandoffTimeout))
+		early.Lock()
+		early.RuntimeSettled("turn")
+		early.Unlock()
 		busy, compact := start("compact", 1, true)
 		busy.Lock()
 		busy.SetChannel(NewChannel(func() {}))
@@ -127,7 +132,7 @@ func TestPressureYieldsOnlySettledLinksOfTheFullActivation(t *testing.T) {
 		default:
 			t.Fatal("idle session still connected")
 		}
-		for _, link := range []*RuntimeLink{active, other, handoff, compact} {
+		for _, link := range []*RuntimeLink{active, other, handoff, requested, compact} {
 			select {
 			case <-link.Done:
 				t.Fatal("disconnected protected session")
@@ -135,7 +140,9 @@ func TestPressureYieldsOnlySettledLinksOfTheFullActivation(t *testing.T) {
 			}
 		}
 		time.Sleep(contract.HandoffTimeout)
-		l.YieldIdleRuntime(1)
+		if !l.YieldIdleRuntime(1) || !l.YieldIdleRuntime(1) || l.YieldIdleRuntime(1) {
+			t.Fatal("expected both expired protections to yield")
+		}
 		synctest.Wait()
 		select {
 		case <-handoff.Done:
