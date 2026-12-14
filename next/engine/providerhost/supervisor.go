@@ -127,18 +127,34 @@ func lookup(ctx context.Context, a private.Activation) (id string, running bool,
 	if present, err := exists(ctx, name(a)); err != nil || !present {
 		return "", false, err
 	}
-	out, err := exec.CommandContext(ctx, "podman", "container", "inspect", "--format", `{{.ID}} {{.State.Running}} {{index .Config.Labels "`+activationLabel+`"}}`, name(a)).Output()
+	out, err := exec.CommandContext(ctx, "podman", "container", "inspect", "--format", `{{.ID}} {{.State.Running}} {{index .Config.Labels "`+activationLabel+`"}} {{.State.Pid}}`, name(a)).Output()
 	if err != nil {
 		return "", false, errLookup
 	}
 	fields := strings.Fields(string(out))
-	if len(fields) != 3 || fields[2] != identity(a) || (fields[1] != "true" && fields[1] != "false") {
+	if len(fields) < 3 {
+		return "", false, errLookup
+	}
+	if fields[2] != identity(a) {
 		return "", false, ErrRuntimeLost
 	}
 	if b, err := hex.DecodeString(fields[0]); err != nil || len(b) != 32 {
 		return "", false, ErrRuntimeLost
 	}
-	return fields[0], fields[1] == "true", nil
+	if len(fields) != 4 {
+		return "", false, errLookup
+	}
+	if fields[1] == "false" {
+		return fields[0], false, nil
+	}
+	pid, err := strconv.ParseInt(fields[3], 10, 32)
+	if fields[1] != "true" || err != nil || pid <= 0 {
+		return "", false, errLookup
+	}
+	// If conmon died first, even Podman sync can report running forever.
+	// Check the host PID of the container's init, never the monitor. Only
+	// ESRCH proves it gone. A live PID still needs the usual boot handshake.
+	return fields[0], syscall.Kill(int(pid), 0) != syscall.ESRCH, nil
 }
 
 // Start never adopts another activation or restarts a stopped runtime. A failed
@@ -416,7 +432,7 @@ func (s *Supervisor) stop(ctx context.Context, a private.Activation, requireRece
 	s.Revoke(a)
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	id, _, err := lookup(ctx, a)
+	id, running, err := lookup(ctx, a)
 	if err != nil {
 		return err
 	}
@@ -431,7 +447,11 @@ func (s *Supervisor) stop(ctx context.Context, a private.Activation, requireRece
 		if original != "" && original != id {
 			return ErrRuntimeLost
 		}
-		if exec.CommandContext(ctx, "podman", "rm", "--force", "--time=5", id).Run() != nil {
+		grace := "--time=5"
+		if !running {
+			grace = "--time=0" // no init left to shut down gracefully
+		}
+		if exec.CommandContext(ctx, "podman", "rm", "--force", grace, id).Run() != nil {
 			return errors.New("could not remove provider container")
 		}
 		original = id
