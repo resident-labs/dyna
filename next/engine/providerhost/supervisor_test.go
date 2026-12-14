@@ -39,6 +39,11 @@ case "$1" in
   test "$4" = label=dyna.provider.activation
   for f in dyna-provider-*; do if test -f "$f" && test "${#f}" = 78; then echo "$f"; fi; done;;
  run)
+  case "$*" in
+   *" /opt/dyna/runtime provider-runtime "*) exit 125;;
+   *" --init=false --entrypoint=/opt/dyna/runtime localhost/"*" provider-runtime "*) ;;
+   *) exit 125;;
+  esac
   test ! -f "$5" || exit 125
   id=$(printf '%s' "$7" | sha256sum | cut -d' ' -f1)
   echo "$id true ${7#*=}" > "$5"
