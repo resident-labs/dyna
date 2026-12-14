@@ -214,7 +214,7 @@ func (s *Service) beginRun(ctx context.Context, sub store.Subscription, now time
 		unlock()
 		return err
 	}
-	begun, event, err := s.store.BeginRun(ctx, sub, run)
+	begun, event, err := s.store.BeginRun(ctx, sub, run, nil)
 	unlock()
 	if err != nil || !begun {
 		return err

@@ -13,6 +13,7 @@ import (
 // BoxReplacement is a snapshot, not permission to remove anything. A host must
 // confirm the stop of every allocation in the snapshot before commit.
 type BoxReplacement struct {
+	Placement       *EnginePlacement
 	TargetAdmission box.AgyAdmission
 	Old             box.Box
 	Target          contract.HostName
@@ -153,6 +154,11 @@ func (s *Store) ReplaceBox(ctx context.Context, p BoxReplacement, fresh contract
 			return err
 		}
 		if retired || fresh == old.ID || fresh == "" {
+			return errReplacementChanged
+		}
+		if ok, err := permitsPlacement(ctx, tx, p.Target, p.Placement); err != nil {
+			return err
+		} else if !ok {
 			return errReplacementChanged
 		}
 		at := event.Time.UnixMilli()

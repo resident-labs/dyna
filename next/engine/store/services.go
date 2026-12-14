@@ -341,6 +341,12 @@ func (s *Store) SaveService(ctx context.Context, old, next ServiceRow, newEvent 
 		if next.Host != "" {
 			host = next.Host
 		}
+		if old.Host == "" && next.Host != "" {
+			var remote bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM hosts WHERE name=? AND engine_host=0)`, next.Host).Scan(&remote); err != nil || !remote {
+				return err
+			}
+		}
 		placed := int64(0)
 		if !next.Placed.IsZero() {
 			placed = next.Placed.UnixMilli()
