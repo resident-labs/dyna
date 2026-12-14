@@ -426,6 +426,10 @@ func TestClearAgyLimitLiftsGateReleasesRetriesAndWakesSessions(t *testing.T) {
 	if err := r.s.AddAgyAccount(r.ctx, "agy_one", "Personal", r.now); err != nil {
 		t.Fatal(err)
 	}
+	// An abandoned host switch cannot hold a newly published runtime's quota wake.
+	if _, err := r.s.writer.Exec(`INSERT OR REPLACE INTO agy_account(one,active,held,target) VALUES(1,'old',1,'abandoned')`); err != nil {
+		t.Fatal(err)
+	}
 	r.s.activateForTurn(t, contract.ProviderAgy, "agy_one", r.now)
 	r.limited(3600)
 	limits, err := r.s.AgyLimits(r.ctx, r.now)
@@ -453,6 +457,35 @@ func TestClearAgyLimitLiftsGateReleasesRetriesAndWakesSessions(t *testing.T) {
 	}
 	if got := r.dispatch("b"); got == "" {
 		t.Fatal("b did not dispatch after ClearAgyLimit")
+	}
+}
+
+func TestClearAgyLimitDoesNotReleaseAnotherAccountsWork(t *testing.T) {
+	r := newLimitRig(t)
+	current := r.s.activateForTurn(t, contract.ProviderAgy, "active", r.now)
+	r.limited(3600)
+	r.input("b", owner, true)
+	if _, err := r.s.writer.Exec(`INSERT INTO agy_account(one,active) VALUES(1,'other'); INSERT INTO agy_limits(account,until) VALUES('other',?)`, r.now.Add(time.Hour).UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	r.kicked = nil
+	if err := r.s.ClearAgyLimit(r.ctx, "other", r.now); err != nil {
+		t.Fatal(err)
+	}
+	if limits, err := r.s.AgyLimits(r.ctx, r.now); err != nil || len(limits) != 1 || limits[current.Account].IsZero() {
+		t.Fatal(limits, err)
+	}
+	if len(r.kicked) != 0 || r.retryAt("a") <= r.now.UnixMilli() {
+		t.Fatal("inactive account woke work", r.kicked)
+	}
+	if _, _, err := r.s.BeginLostRuntimeSwitch(r.ctx, current, r.now); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.s.ClearAgyLimit(r.ctx, current.Account, r.now); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.kicked) != 0 || r.retryAt("a") <= r.now.UnixMilli() {
+		t.Fatal("switching account woke work", r.kicked)
 	}
 }
 

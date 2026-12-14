@@ -14,6 +14,7 @@ import (
 	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine/store"
+	"github.com/resident-labs/dyna/engine/store/storetest"
 )
 
 const (
@@ -99,35 +100,66 @@ func TestLegacyAgyMutationsRetired(t *testing.T) {
 	}
 }
 
-func TestHeldSwitchRefusesRemoval(t *testing.T) {
+func TestLegacyAgySwitchDoesNotControlImportOrRemoval(t *testing.T) {
 	r := newUseRig(t)
-	if _, problem := r.actions.AccountsRemove(r.ctx, owner, contract.AccountsRemoveRequest{AccountID: r.old}); problem == nil || problem.Code != contract.ErrConflict {
-		t.Fatalf("removed the active account: %v", problem)
-	}
+	sqlExec(t, r.st, "UPDATE agy_account SET held=1,target=?,stuck_host='node'", r.new)
 	listed, problem := r.actions.AccountsList(r.ctx, owner, contract.AccountsListRequest{})
 	if problem != nil || listed.AgySwitch != nil {
-		t.Fatalf("list: %+v %v", listed, problem)
+		t.Fatal(listed, problem)
 	}
 	for _, a := range listed.Accounts {
 		if a.Active {
 			t.Fatal("legacy sign-in shown active", a.ID)
 		}
 	}
-	sqlExec(t, r.st, "UPDATE agy_account SET held=1,target=?,stuck_host='node'", r.new)
-	if _, p := r.actions.AgyUse(r.ctx, owner, contract.AgyUseRequest{Account: "New"}); p == nil || p.Code != contract.ErrConflict {
-		t.Fatal(p)
+	writeFile(t, filepath.Join(r.layout.HostAgyAccounts(), "separate"), tokNew)
+	out, problem := r.actions.AgyImport(r.ctx, owner, contract.AgyImportRequest{Label: "Fresh", File: "separate"})
+	if problem != nil || file(r.layout.HostAgyToken(string(out.Account))) != tokNew {
+		t.Errorf("import: %v", problem)
 	}
-	if file(mainToken(r.layout)) != tokOld || file(r.layout.HostAgyToken(string(r.new))) != tokNew {
-		t.Fatal("changed credentials")
+	for _, id := range []contract.AccountID{r.old, r.new} {
+		if _, p := r.actions.AccountsRemove(r.ctx, owner, contract.AccountsRemoveRequest{AccountID: id}); p != nil {
+			t.Errorf("remove stale account: %v", p)
+		}
+		if _, err := os.Stat(r.layout.HostAgyToken(string(id))); !os.IsNotExist(err) {
+			t.Errorf("token not removed: %v", err)
+		}
 	}
-	listed, _ = r.actions.AccountsList(r.ctx, owner, contract.AccountsListRequest{})
-	if listed.AgySwitch != nil {
-		t.Fatalf("retired switch offered for retry: %+v", listed.AgySwitch)
-	}
-	if _, problem := r.actions.AccountsRemove(r.ctx, owner, contract.AccountsRemoveRequest{AccountID: r.new}); problem == nil || problem.Code != contract.ErrConflict {
-		t.Fatalf("removed the target: %v", problem)
+	if file(mainToken(r.layout)) != tokOld {
+		t.Fatal("changed main sign-in")
 	}
 }
+
+func TestAgyRemovalProtectsPublishedAttemptAndLiveAccounts(t *testing.T) {
+	r := newUseRig(t)
+	// Give the historical row no reference to either sign-in.
+	sqlExec(t, r.st, "UPDATE agy_account SET active='',held=1,target='other'")
+	old := storetest.Activate(t, r.st, contract.ProviderAgy, r.old)
+	refuse := func(id contract.AccountID, token string) {
+		t.Helper()
+		if _, p := r.actions.AccountsRemove(r.ctx, owner, contract.AccountsRemoveRequest{AccountID: id}); p == nil || p.Code != contract.ErrConflict || file(r.layout.HostAgyToken(string(id))) != token {
+			t.Fatalf("account in use: %v", p)
+		}
+	}
+	refuse(r.old, tokOld)
+	_, attempt, err := r.st.BeginProviderSwitch(r.ctx, store.LegacyRoutes{}, contract.ProviderAgy, r.new, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	refuse(r.new, tokNew)
+	if err := r.st.CloseProviderRoute(r.ctx, attempt, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.st.ProviderRuntimeStopped(r.ctx, old, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.st.ProviderRuntimeStarting(r.ctx, attempt, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	refuse(r.old, tokOld)
+	refuse(r.new, tokNew)
+}
+
 func TestImportFileAndUnsafeNames(t *testing.T) {
 	r := newAgyRig(t)
 	ctx, layout := r.ctx, r.layout
@@ -149,8 +181,8 @@ func TestImportFileAndUnsafeNames(t *testing.T) {
 	if info, _ := os.Stat(layout.HostAgyToken(string(out.Account))); info.Mode().Perm() != 0o600 {
 		t.Fatalf("mode %v", info.Mode())
 	}
-	if u, _ := r.st.AgyUse(ctx); u.Active != "" {
-		t.Fatalf("a file import made an account active: %+v", u)
+	if snapshot, err := r.st.ProviderActivations(ctx); err != nil || len(snapshot.Providers) != 0 {
+		t.Fatalf("import activations: %+v %v", snapshot, err)
 	}
 	accounts, _ := r.st.AgyAccounts(ctx)
 	if len(accounts) != 1 || accounts[0].Label != "First" {
