@@ -454,6 +454,7 @@ func (r *Runner) start(ctx context.Context, start contract.TurnStart) error {
 			defer r.mu.Unlock()
 			r.flushing.Go(func() { r.flushHeld(ctx) })
 		}
+		pendingChecked := !opening
 		if opening {
 			preparing()
 			if connect != nil {
@@ -463,7 +464,12 @@ func (r *Runner) start(ctx context.Context, start contract.TurnStart) error {
 				err = attaching.Err()
 			}
 			if err == nil {
-				pending, err = r.pending(attaching, start, "")
+				var next []contract.TurnInput
+				next, err = r.pending(attaching, start, "")
+				if err == nil {
+					pending = next
+					pendingChecked = true
+				}
 			}
 			r.mu.Lock()
 			if r.stopped {
@@ -501,11 +507,17 @@ func (r *Runner) start(ctx context.Context, start contract.TurnStart) error {
 		}
 		if errors.Is(err, errStopped) {
 			// Only a turn whose inputs never reached the native session stays NotStarted.
+			// When some inputs were already delivered before a stop during prepare, keep
+			// the remaining undelivered inputs unread for the next turn.
 			cause := contract.CauseNotStarted
-			if len(pending) < len(start.Inputs) {
+			var unread []contract.DeliverySeq
+			if pendingChecked && len(pending) < len(start.Inputs) {
 				cause = ""
+				for _, input := range pending {
+					unread = append(unread, input.Delivery)
+				}
 			}
-			result = contract.TurnEnded{Turn: start.Turn, Outcome: contract.TurnOutcome("stopped"), Cause: cause}
+			result = contract.TurnEnded{Turn: start.Turn, Outcome: contract.TurnOutcome("stopped"), Cause: cause, Unread: unread}
 		} else if err != nil {
 			result = contract.TurnEnded{Turn: start.Turn, Outcome: contract.TurnOutcome("failed"), Error: err.Error(), Cause: cause}
 		}

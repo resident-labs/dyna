@@ -611,3 +611,80 @@ func TestRunnerStopDuringResumeAfterDeliveryIsNotNotStarted(t *testing.T) {
 		t.Fatal(ctx.Err())
 	}
 }
+
+func TestRunnerStopDuringOpeningKeepsNotStarted(t *testing.T) {
+	bindGate := make(chan struct{})
+	boundReady := make(chan struct{})
+	h := &boundResumeHarness{
+		gen:        "gen-1",
+		bindGate:   bindGate,
+		boundReady: boundReady,
+		delivered:  map[contract.DeliverySeq]bool{},
+	}
+	sink := &sinkFake{acked: map[contract.DeliverySeq]bool{}, done: make(chan contract.TurnEnded, 1)}
+	runner := &Runner{Harness: h, Sink: sink}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := runner.Handle(ctx, contract.BoxMessage{Body: contract.TurnStart{
+		Turn:         "turn_1",
+		Conversation: &contract.ConversationStart{Generation: "gen-1"},
+		Inputs:       []contract.TurnInput{{Delivery: 1, Text: "unstarted"}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	<-boundReady
+	// Stop cancels attaching while Bind (inside r.pending) is still running.
+	if err := runner.Handle(ctx, contract.BoxMessage{Body: contract.TurnStop{Turn: "turn_1"}}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-sink.done:
+		if got.Outcome != contract.TurnStopped || got.Cause != contract.CauseNotStarted || len(got.Unread) != 0 {
+			t.Fatalf("got %+v, want stopped/CauseNotStarted with no unread", got)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+}
+
+func TestRunnerStopDuringPartialDeliveryMarksRemainingUnread(t *testing.T) {
+	h := &boundResumeHarness{
+		gen:       "gen-1",
+		delivered: map[contract.DeliverySeq]bool{1: true},
+	}
+	sink := &sinkFake{acked: map[contract.DeliverySeq]bool{}, done: make(chan contract.TurnEnded, 1)}
+	contextEntered := make(chan struct{})
+	runner := &Runner{
+		Harness: h,
+		Sink:    sink,
+		Context: func(ctx context.Context, _ contract.TurnID) ([]contract.ContextSection, error) {
+			close(contextEntered)
+			<-ctx.Done()
+			return nil, errors.New("canceled")
+		},
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := runner.Handle(ctx, contract.BoxMessage{Body: contract.TurnStart{
+		Turn:         "turn_1",
+		Conversation: &contract.ConversationStart{Generation: "gen-1"},
+		Inputs:       []contract.TurnInput{{Delivery: 1, Text: "already delivered"}, {Delivery: 2, Text: "still pending"}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	<-contextEntered
+	if err := runner.Handle(ctx, contract.BoxMessage{Body: contract.TurnStop{Turn: "turn_1"}}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-sink.done:
+		if got.Outcome != contract.TurnStopped || got.Cause != "" || !slices.Equal(got.Unread, []contract.DeliverySeq{2}) {
+			t.Fatalf("got %+v, want stopped with empty cause and unread=[2]", got)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if !sink.acked[1] || sink.acked[2] {
+		t.Fatalf("acked = %v, want only 1", sink.acked)
+	}
+}

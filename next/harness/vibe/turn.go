@@ -230,12 +230,14 @@ func (h *Harness) prompt(ctx context.Context, t *turn, inputs []contract.TurnInp
 		result.Outcome, result.Cause, result.Error = contract.TurnFailed, contract.CauseHarnessFailed, "Vibe stopped before completing the turn"
 		reason = "error"
 	}
+	h.mu.Lock()
 	if r.compacted != "" {
 		h.lastCompaction = r.compacted
 		h.baseline = nil
 	} else if result.Outcome == contract.TurnCompleted {
 		h.baseline = current
 	}
+	h.mu.Unlock()
 	if err := h.save(); err != nil {
 		h.lost.Store(true)
 		return err
