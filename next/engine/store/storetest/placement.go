@@ -54,6 +54,7 @@ type PlacementObserver struct {
 func (o *PlacementObserver) ProbeHealth(contract.HostName) contract.HostHealth {
 	return contract.HostHealthy
 }
+
 func (o *PlacementObserver) ObservePlacement(ctx context.Context, name contract.HostName) (*store.EnginePlacement, error) {
 	o.Calls++
 	a, _, err := o.store.AgyAdmission(ctx, name, false)
@@ -67,5 +68,5 @@ func (o *PlacementObserver) ObservePlacement(ctx context.Context, name contract.
 	if o.During != nil {
 		o.During()
 	}
-	return &store.EnginePlacement{Host: name, Admission: a, Witness: witness, Current: o.Current}, nil
+	return store.NewEnginePlacement(name, a, witness, o.Current), nil
 }

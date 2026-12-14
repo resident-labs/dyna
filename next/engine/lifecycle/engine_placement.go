@@ -77,7 +77,7 @@ func (r *Reconciler) PlacementHosts(ctx context.Context, hosts []box.Host, p *st
 			continue
 		}
 		if *h.EngineHost {
-			if p == nil || h.Name != p.Host {
+			if p == nil || h.Name != p.Host() {
 				continue
 			}
 			h.Health = r.engine.observer.ProbeHealth(h.Name)
@@ -91,7 +91,7 @@ func (r *Reconciler) PlacementHosts(ctx context.Context, hosts []box.Host, p *st
 // or ask for a paid pool node when only proof, not capacity, was missing.
 func deferredForEngine(hosts []box.Host, all []box.Box, row store.LifecycleBox) bool {
 	for _, h := range hosts {
-		if h.EngineHost != nil && *h.EngineHost && row.RetryHost != h.Name {
+		if (h.EngineHost == nil || *h.EngineHost) && row.RetryHost != h.Name {
 			h.Health = contract.HostHealthy
 			if box.Admit([]box.Host{h}, all, row.Box, row.Only...).Host != "" {
 				return true

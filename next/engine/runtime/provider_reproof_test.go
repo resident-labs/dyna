@@ -337,7 +337,7 @@ func TestEnginePlacementExpiresWhileWaitingForAdmission(t *testing.T) {
 				t.Fatalf("placement=%t scans=%d", ok, scans)
 			}
 			if scenario == "current" {
-				if h.AgyProven(p.Admission) {
+				if _, err := b.AgyPlaceable(ctx, "one"); err == nil {
 					t.Fatal("placement leaked into health")
 				}
 				if _, err := h.MachineID(ctx); err != nil || scans != 2 {

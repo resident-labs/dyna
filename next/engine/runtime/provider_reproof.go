@@ -91,5 +91,5 @@ func (b *Boxes) ObservePlacement(ctx context.Context, host contract.HostName) (*
 	if err != nil {
 		return nil, err
 	}
-	return &store.EnginePlacement{Host: host, Admission: a, Witness: o.witness, Current: func() bool { return stamp.Current() && o.current() }}, nil
+	return store.NewEnginePlacement(host, a, o.witness, func() bool { return stamp.Current() && o.current() }), nil
 }

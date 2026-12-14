@@ -60,7 +60,7 @@ func TestEnginePlacementRechecksTheAllocationTransaction(t *testing.T) {
 				t.Fatal(err)
 			}
 			current := true
-			p := &EnginePlacement{Host: name, Admission: a, Witness: w, Current: func() bool { return current }}
+			p := NewEnginePlacement(name, a, w, func() bool { return current })
 			if ok, err := s.CheckEnginePlacement(ctx, p); err != nil || !ok {
 				t.Fatalf("before: %t %v", ok, err)
 			}

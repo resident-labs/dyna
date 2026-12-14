@@ -48,6 +48,9 @@ func (s *Service) replaceBox(ctx context.Context, old box.Box, fresh contract.Bo
 	if s.Connected(old.Session) || s.OpenTerminal(old.Session) {
 		return false, replacementProblem(store.ErrReplacementBusy)
 	}
+	// Prove the prospective engine target before taking even the inventory
+	// lease. The plan below must name the same admission as this observation.
+	proof := s.reconciler.ObservePlacement(ctx, func(name contract.HostName) bool { return name == host })
 	// Keep the namespace inventory stable across the retaining stop and commit.
 	_, releaseInventory, err := s.store.BoxCutover(ctx)
 	if err != nil {
@@ -66,11 +69,11 @@ func (s *Service) replaceBox(ctx context.Context, old box.Box, fresh contract.Bo
 	// making any physical checks inside the transaction.
 	heldEngine := plan.TargetAdmission.Engine && plan.TargetAdmission.Cutover != ""
 	if heldEngine {
-		plan.Placement = s.reconciler.ObservePlacement(ctx, func(name contract.HostName) bool { return name == host })
+		plan.Placement = proof
 	}
 	checkTarget := func() *contract.Error {
 		if heldEngine {
-			if p := plan.Placement; p != nil && p.Host == host && p.Admission.Equal(plan.TargetAdmission) {
+			if p := plan.Placement; p.Matches(host, plan.TargetAdmission) {
 				if ok, err := s.store.CheckEnginePlacement(ctx, p); err != nil {
 					return failure(err)
 				} else if ok {

@@ -398,6 +398,10 @@ func (r *Reconciler) Pass(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		if !changed && placement.Host != "" {
+			// A stale reservation must not revive an older paid-pool request.
+			rows[i].Reason = ""
+		}
 		if changed {
 			rows[i].Box = next
 			rows[i].DueAt = time.Time{}
