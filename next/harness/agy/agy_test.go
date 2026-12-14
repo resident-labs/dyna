@@ -858,6 +858,74 @@ func TestInvalidArgumentAfterSteerEndsTurn(t *testing.T) {
 	}
 }
 
+func TestNotFoundContinueRetryIgnoresPriorErrorLog(t *testing.T) {
+	t.Setenv("FAKE_AGY_CONTINUE_DELAY", "120ms")
+	h, r, _ := open(t, nil, func(c *Config) { c.LegacyBox = false; c.New = true })
+	h.watchEvery = 20 * time.Millisecond
+	h.promptInactivity = 10 * time.Second
+	if err := h.Bind(t.Context(), contract.ConversationStart{Generation: "g1"}); err != nil {
+		t.Fatal(err)
+	}
+	res := start(t, h, "t1", input(1, "notfoundlate"))
+	if res.Outcome != contract.TurnCompleted {
+		t.Fatalf("healthy continue retry should not be killed by prior 404 log entry: %+v", res)
+	}
+	if h.StateLost() {
+		t.Fatal("continue retry should not lose native state")
+	}
+	if p := r.prompts(t); len(p) != 2 || p[1][0] != "continue" {
+		t.Fatalf("prompts = %q", p)
+	}
+}
+
+func TestOrphanedRetryable404AfterSteerEndsTurnWithoutLosingState(t *testing.T) {
+	h, r, _ := open(t, nil, func(c *Config) { c.LegacyBox = false; c.New = true })
+	h.watchEvery = 20 * time.Millisecond
+	h.promptInactivity = 10 * time.Second
+	if err := h.Bind(t.Context(), contract.ConversationStart{Generation: "g1"}); err != nil {
+		t.Fatal(err)
+	}
+	running := make(chan struct{})
+	done := make(chan contract.TurnEnded, 1)
+	go func() {
+		res, err := h.Start(context.Background(), "t1", []contract.TurnInput{input(1, "holdthink")}, func() { close(running) })
+		if err != nil {
+			t.Errorf("Start error: %v", err)
+		}
+		done <- res
+	}()
+	<-running
+	eventually(t, "thought before steer", func() bool {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return h.turn != nil && h.turn.answered
+	})
+	if err := h.Steer(context.Background(), input(2, "steer404orphan")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case res := <-done:
+		if res.Outcome != contract.TurnFailed || res.Cause != contract.CauseHarnessFailed || !strings.Contains(res.Error, "not found") {
+			t.Fatalf("unexpected result: %+v", res)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("turn hung forever after orphaned retryable 404 steer")
+	}
+	if h.StateLost() {
+		t.Fatal("killing orphaned prompt after retryable 404 steer must not try continue on dead CLI or lose native state")
+	}
+	if p := r.prompts(t); len(p) != 2 {
+		t.Fatalf("expected no continue prompt after orphanedFail kill, got prompts = %q", p)
+	}
+	res := start(t, h, "t2", input(3, "say recovered"))
+	if res.Outcome != contract.TurnCompleted || res.Final != "recovered" {
+		t.Fatalf("next turn = %+v", res)
+	}
+	if len(r.calls(t, "session/resume")) != 1 || len(r.calls(t, "session/new")) != 1 {
+		t.Fatalf("expected 1 session/new and 1 session/resume, got new=%d resume=%d", len(r.calls(t, "session/new")), len(r.calls(t, "session/resume")))
+	}
+}
+
 func TestInvalidThinkingSignatureBreaksTheConversation(t *testing.T) {
 	h, r, _ := open(t, nil, nil)
 	res := start(t, h, "t1", input(1, "signature"))

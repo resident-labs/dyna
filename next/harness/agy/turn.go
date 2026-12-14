@@ -318,7 +318,7 @@ func (h *Harness) noteBroken(f *failure) {
 func (h *Harness) watch(t *turn, stop <-chan struct{}) {
 	ticker := time.NewTicker(h.watchEvery)
 	defer ticker.Stop()
-	seenError := false
+	var seenLog *sessiondb.Log
 	for {
 		select {
 		case <-stop:
@@ -336,25 +336,37 @@ func (h *Harness) watch(t *turn, stop <-chan struct{}) {
 		log := t.log
 		alreadyEnded := t.aborted || t.stopped || t.closing
 		orphanedFail := quiet && !alreadyEnded && (t.fail != nil || t.err != nil)
+		if orphanedFail {
+			if t.fail != nil {
+				t.fail.resume = false
+			}
+			t.logEnded = true
+			h.restart = true
+		}
 		checkLog := quiet && !alreadyEnded && t.fail == nil && t.err == nil && log != nil
 		if !checkLog {
-			seenError = false
+			seenLog = nil
 		}
 		if silent && t.err == nil {
 			t.err = errInactive
 		}
 		h.mu.Unlock()
+		if orphanedFail {
+			p.client.Kill()
+			return
+		}
 		if checkLog {
 			step, _ := log.Check()
 			if step == nil || !step.IsError {
-				seenError = false
-			} else if !seenError {
+				seenLog = nil
+			} else if seenLog != log {
 				// Require the error step to persist across one quiet watch tick
 				// so a normal in-flight prompt response is never raced.
-				seenError = true
+				seenLog = log
 			} else {
+				kill := false
 				h.mu.Lock()
-				if t.open > 0 && t.openCalls == 0 && !t.aborted && !t.stopped && !t.closing && t.fail == nil && t.err == nil && time.Since(t.lastUpdate) >= h.watchEvery {
+				if t.open > 0 && t.openCalls == 0 && !t.aborted && !t.stopped && !t.closing && t.fail == nil && t.err == nil && t.log == log && time.Since(t.lastUpdate) >= h.watchEvery {
 					now := time.Now()
 					if f := outcome("end_turn", step, now, t.answered); f != nil {
 						if !step.Ambiguous && f.retryAfter > 0 {
@@ -365,19 +377,15 @@ func (h *Harness) watch(t *turn, stop <-chan struct{}) {
 						t.logEnded = true
 						h.restart = true
 						h.noteBroken(t.fail)
-						orphanedFail = true
+						kill = true
 					}
 				}
 				h.mu.Unlock()
+				if kill {
+					p.client.Kill()
+					return
+				}
 			}
-		}
-		if orphanedFail {
-			h.mu.Lock()
-			t.logEnded = true
-			h.restart = true
-			h.mu.Unlock()
-			p.client.Kill()
-			return
 		}
 		if settled {
 			h.checkNative(t)

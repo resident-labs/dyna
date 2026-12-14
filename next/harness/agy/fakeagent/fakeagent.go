@@ -463,6 +463,11 @@ func (a *agent) prompt(id json.RawMessage, text string, steered, held chan strin
 			a.failStep(id, "Error 400, Message: Request contains an invalid argument., Status: INVALID_ARGUMENT", false)
 			return
 		}
+		if text == "steer404orphan" {
+			// Answer the steer with a retryable 404 while leaving the first prompt unanswered.
+			a.failStep(id, "Error 404, Message: not found, Status: NOT_FOUND", false)
+			return
+		}
 		if text != "quiet steer" {
 			a.text("steer seen")
 		}
@@ -782,6 +787,12 @@ func (a *agent) prompt(id json.RawMessage, text string, steered, held chan strin
 	case "/compact":
 		a.text("compacted")
 		a.update(map[string]any{"sessionUpdate": "usage_update", "used": 1000, "size": 1048576})
+		a.end(id, "end_turn")
+	case "continue":
+		if delay, err := time.ParseDuration(os.Getenv("FAKE_AGY_CONTINUE_DELAY")); err == nil && delay > 0 {
+			time.Sleep(delay)
+		}
+		a.text("ok")
 		a.end(id, "end_turn")
 	default:
 		a.text("ok")

@@ -405,6 +405,9 @@ func (h *Harness) begin(t *turn, inputs []contract.TurnInput, started func(), st
 		}
 		h.mu.Lock()
 		t.open--
+		if t.open == 0 {
+			t.log = nil
+		}
 		t.settle()
 		h.mu.Unlock()
 		t.signal()
@@ -445,6 +448,7 @@ func (h *Harness) sendPrompt(t *turn, p *process, sid string, blocks []map[strin
 	if t.log == nil {
 		t.log = log
 	}
+	t.lastUpdate = time.Now()
 	h.mu.Unlock()
 	pending, err := p.client.Start("session/prompt", map[string]any{"sessionId": sid, "prompt": blocks})
 	if err != nil {
@@ -495,6 +499,7 @@ func (h *Harness) sendPrompt(t *turn, p *process, sid string, blocks []map[strin
 func (t *turn) finishPrompt(h *Harness, p *process, reason string, step *sessiondb.Step, in, out, cachedRead, cachedWrite int64, err error) {
 	t.open--
 	if t.open == 0 {
+		t.log = nil
 		t.closeReply()
 	}
 	t.settle()
