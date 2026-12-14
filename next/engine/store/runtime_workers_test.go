@@ -54,9 +54,7 @@ func TestWorkerClaimOutlivesClearAndReplacement(t *testing.T) {
 	if claim, err := r.s.ClaimWorker(r.ctx, second, "second"); err != nil || !claim.Fresh {
 		t.Fatalf("new generation: %v %v", claim, err)
 	}
-	if ok, err := r.s.HoldActivation(r.ctx, activation, "test", r.now); err != nil || !ok {
-		t.Fatalf("hold: %v %v", ok, err)
-	}
+	r.s.holdForTest(t, activation)
 	if _, err := r.s.ClaimWorker(r.ctx, second, "second"); !errors.Is(err, ErrConversationHeld) {
 		t.Fatalf("resumed with held account: %v", err)
 	}

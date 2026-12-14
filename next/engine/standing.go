@@ -103,7 +103,7 @@ func (s *Service) settleStanding(ctx context.Context, key store.Settlement) erro
 		s.reconciler.Kick()
 		return nil
 	}
-	if err := s.retireWorkers(ctx, key.Lead, ""); err != nil {
+	if err := s.retireWorkers(ctx, key.Lead); err != nil {
 		return err
 	}
 	s.taskHandlerMu.Lock()

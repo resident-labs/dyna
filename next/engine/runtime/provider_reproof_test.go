@@ -160,10 +160,7 @@ func TestReproofIdentifiesRemoteComputeAfterRestart(t *testing.T) {
 	if problems, err := st.RecordAgyEvidence(ctx, cutover.ID, plan.Snapshot.Revision, evidence, time.Now()); err != nil || len(problems) != 0 {
 		t.Fatal(problems, err)
 	}
-	storetest.Activate(t, st, contract.ProviderAgy, "fixture")
-	if err := st.HoldAgyOnEngineHost(ctx, time.Now()); err != nil {
-		t.Fatal(err)
-	}
+	storetest.Hold(t, st, storetest.Activate(t, st, contract.ProviderAgy, "fixture"))
 	if err := st.ResetEngineHosts(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -424,9 +421,7 @@ func TestAgyStopHeldRestoresStrictCompute(t *testing.T) {
 	if err := st.SetEngineHost(ctx, 1, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.HoldAgyOnEngineHost(ctx, time.Now()); err != nil {
-		t.Fatal(err)
-	}
+	storetest.Hold(t, st, live)
 	if err := st.ResetEngineHosts(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -480,9 +475,7 @@ func TestRestoreAgyNeverHoldsAfterRestart(t *testing.T) {
 			}
 			a := storetest.ActivateIsolatedAgy(t, st, "fixture")
 			if fault == "held" {
-				if _, err := st.HoldActivation(ctx, a, "held", time.Now()); err != nil {
-					t.Fatal(err)
-				}
+				storetest.Hold(t, st, a)
 			}
 			before, err := st.ProviderActivations(ctx)
 			if err != nil {

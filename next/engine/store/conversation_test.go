@@ -26,6 +26,21 @@ func (r *handoffRig) hello(workspace string) {
 }
 
 // Store-internal fixtures cannot import storetest. Run an uninterrupted switch.
+// holdForTest holds a's provider as a switch that stopped short leaves it, a kept as the runtime that may still run.
+func (s *Store) holdForTest(t *testing.T, a private.Activation) {
+	t.Helper()
+	err := s.Write(t.Context(), func(tx *sql.Tx) error {
+		if _, err := tx.Exec("UPDATE provider_activations SET state=?,detail='held for a test' WHERE provider=? AND account=? AND generation=?", contract.ProviderHeld, a.Provider, a.Account, a.Generation); err != nil {
+			return err
+		}
+		_, err := bumpActivation(t.Context(), tx, false)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func (s *Store) activateForTurn(t *testing.T, provider contract.AccountProvider, account contract.AccountID, now time.Time) private.Activation {
 	t.Helper()
 	ctx := t.Context()

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log"
-	"time"
 
 	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/box/podman"
@@ -98,16 +97,8 @@ func (b *Boxes) ObservePlacement(ctx context.Context, host contract.HostName) (*
 
 // Startup is single-threaded. Only the published, fenced activation may be
 // reauthenticated. Unfinished switches are held by RecoverProviderSwitches.
+// A restart never holds Antigravity: its runtime and workers outlive the engine.
 func restoreAgy(ctx context.Context, st *store.Store, restore func(context.Context, private.Activation) error) error {
-	// Legacy verified hosts need strict inventory even to identify the
-	// engine after restart. Preserve that recovery path without exceptions.
-	fence, _, err := st.AgyCutover(ctx)
-	if err != nil {
-		return err
-	}
-	if !fence.Isolated {
-		return st.HoldAgyOnEngineHost(ctx, time.Now())
-	}
 	state, err := st.ProviderActivations(ctx)
 	if err != nil {
 		return err

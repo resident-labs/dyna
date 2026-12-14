@@ -7,6 +7,7 @@ import (
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine/model"
+	"github.com/resident-labs/dyna/engine/store/storetest"
 )
 
 func TestWorkflow2PlacementProtectsIdleRunsAndEditorRestarts(t *testing.T) {
@@ -40,9 +41,7 @@ func TestWorkflow2PlacementProtectsIdleRunsAndEditorRestarts(t *testing.T) {
 	if _, p := r.s.Workflow2Apply(r.ctx, ownerCaller, edit); p == nil || !strings.Contains(p.Message, "deep") {
 		t.Fatalf("editor added a legacy role: %v", p)
 	}
-	if _, err := r.st.HoldActivation(r.ctx, activation, "fixture", r.now()); err != nil {
-		t.Fatal(err)
-	}
+	storetest.Hold(t, r.st, activation)
 	if _, p := r.s.Workflow2Run(r.ctx, r.owner, contract.Workflow2RunRequest{Script: wf2Inbox}); p == nil || p.Code != contract.ErrUnavailable || !strings.Contains(p.Message, "wait") {
 		t.Fatalf("held provider: %v", p)
 	}

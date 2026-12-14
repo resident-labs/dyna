@@ -707,41 +707,6 @@ func TestAgyReproof(t *testing.T) {
 	}
 }
 
-// At engine start a published Antigravity activation is held when the engine's machine may be a compute host, its runtime
-// record and account kept; with every host told apart from it, it keeps serving.
-func TestHoldAgyOnEngineHost(t *testing.T) {
-	ctx := t.Context()
-	s := agyStore(t, "one")
-	if _, err := begin(ctx, s, clean); err != nil {
-		t.Fatal(err)
-	}
-	publishAgy(t, s)
-	before, err := s.ProviderActivations(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.HoldAgyOnEngineHost(ctx, time.UnixMilli(2)); err != nil {
-		t.Fatal(err)
-	}
-	if after, err := s.ProviderActivations(ctx); err != nil || after.Revision != before.Revision || after.Providers[contract.ProviderAgy].State != contract.ProviderActive {
-		t.Fatalf("held with every host told apart from the engine's machine: %+v, %v", after, err)
-	}
-	if err := s.SetEngineHost(ctx, 1, true); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.HoldAgyOnEngineHost(ctx, time.UnixMilli(3)); err != nil {
-		t.Fatal(err)
-	}
-	after, err := s.ProviderActivations(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	agy := after.Providers[contract.ProviderAgy]
-	if agy.State != contract.ProviderHeld || agy.Live != agy.Activation || agy.Account != "a" || after.Revision == before.Revision {
-		t.Fatalf("after the hold: %+v, revision %d to %d", agy, before.Revision, after.Revision)
-	}
-}
-
 func TestAgyReproofIdentityCannotFollowReusedRegistration(t *testing.T) {
 	ctx := t.Context()
 	s := agyStore(t, "one")

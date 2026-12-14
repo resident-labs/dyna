@@ -51,15 +51,16 @@ func (s *Service) runtimeTarget(session store.Session, agentKey string, c store.
 		if s.runtime.host == nil || binding.Generation == "" {
 			return errors.New("no provider runtime for this conversation")
 		}
-		if err := s.retireWorkers(ctx, session.ID, agentKey); err != nil {
-			return err
-		}
 		claim, err := s.store.ClaimWorker(ctx, binding, c.Turn)
 		if err != nil {
 			return err
 		}
 		attach := s.runtime.host.Serve
-		if !claim.Fresh {
+		if claim.Fresh {
+			// A new generation leaves its predecessor without a conversation. It is retired in the background, never
+			// before this one starts: the generation fence already keeps it from acting.
+			s.reapWorkers()
+		} else {
 			attach = s.runtime.host.Resume
 		}
 		link, cancel := context.WithCancelCause(ctx)

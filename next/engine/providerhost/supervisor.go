@@ -35,7 +35,7 @@ import (
 var (
 	errLookup                = errors.New("could not inspect provider container")
 	ErrDisconnected          = errors.New("provider link disconnected")
-	ErrRuntimeLost           = errors.New("provider runtime identity lost: hold for a new activation")
+	ErrRuntimeLost           = errors.New("provider runtime identity lost")
 	ErrConversationLost      = errors.New("provider conversation lost: reconcile before a fresh generation")
 	ErrRetirementUnconfirmed = errors.New("provider conversation retirement unconfirmed")
 	ErrCapacity              = errors.New("provider runtime capacity exhausted")

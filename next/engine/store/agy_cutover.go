@@ -289,25 +289,6 @@ func agyReproof(ctx context.Context, q sqlQuery, admission box.AgyAdmission) (Ag
 	return out, nil
 }
 
-// HoldAgyOnEngineHost holds a published Antigravity activation at engine start when a host was last known as, or never
-// told apart from, the engine's own machine. Its proof lived only in the stopped engine. Keep the runtime record for
-// owner recovery and every sign-in intact. This runs before the hosts' identities are reset.
-func (s *Store) HoldAgyOnEngineHost(ctx context.Context, now time.Time) error {
-	return s.Write(ctx, func(tx *sql.Tx) error {
-		result, err := tx.ExecContext(ctx, "UPDATE provider_activations SET state=?,detail=?,updated_at=? WHERE provider=? AND state IN (?,?) AND EXISTS (SELECT 1 FROM hosts WHERE engine_host IS NOT 0)",
-			contract.ProviderHeld, "the engine restarted and lost proof of its Antigravity runtime, which may share a machine with compute; preview the held runtime with dyna agy stop-held", now.UnixMilli(),
-			contract.ProviderAgy, contract.ProviderActive, contract.ProviderDraining)
-		if err != nil {
-			return err
-		}
-		if n, err := result.RowsAffected(); err != nil || n == 0 {
-			return err
-		}
-		_, err = bumpActivation(ctx, tx, false)
-		return err
-	})
-}
-
 // ErrAgyCutoverImpossible says the cutover cannot be verified now, so it is not begun: nothing was changed.
 var ErrAgyCutoverImpossible = errors.New("the Antigravity cutover cannot be verified")
 

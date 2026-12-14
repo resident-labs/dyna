@@ -326,44 +326,6 @@ func TestFailedStartHoldsTheProvider(t *testing.T) {
 	}
 }
 
-// A runtime the engine cannot vouch for holds its provider until the owner switches again, even to the same account, which
-// stops it and starts a fresh generation. A hold for a stale activation changes nothing.
-func TestHoldActivationUntilTheOwnerSwitchesAgain(t *testing.T) {
-	r := newGateRig(t, gateProfiles)
-	if _, problem := r.activate("a"); problem != nil {
-		t.Fatal(problem)
-	}
-	bound := r.admit("s1").Activation
-	stale := bound
-	stale.Generation--
-	if err := r.actions.HoldActivation(r.ctx, stale, "fixture"); err != nil {
-		t.Fatal(err)
-	}
-	if a := r.admit("s1"); a.Hold != "" {
-		t.Fatalf("a stale hold held: %+v", a)
-	}
-	if err := r.actions.HoldActivation(r.ctx, bound, "conversation retirement unconfirmed"); err != nil {
-		t.Fatal(err)
-	}
-	if a := r.admit("s1"); a.Hold != contract.ProviderHoldSwitching {
-		t.Fatalf("held provider admitted: %+v", a)
-	}
-	refused(t, second(r.grant("s1", &bound, "claude-opus")), "provider_switching")
-	if !slices.Equal(r.runtimes.revoked, []private.Activation{bound}) {
-		t.Fatalf("a hold must revoke the runtime's open links: %v", r.runtimes.revoked)
-	}
-	r.runtimes.calls = nil
-	r.heldThroughout(bound)
-	if _, problem := r.activate("a"); problem != nil {
-		t.Fatal(problem)
-	}
-	r.runtimes.probe = nil
-	fresh := r.admit("s1").Activation
-	if !slices.Equal(r.runtimes.calls, []string{"stop a", "start a"}) || fresh.Generation <= bound.Generation {
-		t.Fatalf("rerun: %v, generation %d after %d", r.runtimes.calls, fresh.Generation, bound.Generation)
-	}
-}
-
 // A runtime that cannot be verified gone holds the provider and never starts the new one: two never run at once.
 func TestUnverifiedStopNeverStartsTheNewAccount(t *testing.T) {
 	r := newGateRig(t, gateProfiles)

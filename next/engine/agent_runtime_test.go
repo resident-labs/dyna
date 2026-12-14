@@ -255,9 +255,7 @@ return await agent('read')`
 	if _, p := admit(); p == nil {
 		t.Fatal("replayed a dispatched agent turn")
 	}
-	if _, err := r.st.HoldActivation(r.ctx, activation, "test", r.now()); err != nil {
-		t.Fatal(err)
-	}
+	storetest.Hold(t, r.st, activation)
 	if _, p := r.s.Workflow2Run(r.ctx, r.owner, contract.Workflow2RunRequest{Script: script}); p == nil {
 		t.Fatal("offered a held ACP role")
 	}

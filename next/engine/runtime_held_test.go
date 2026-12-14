@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"testing"
-	"time"
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/contract/private"
@@ -22,8 +21,10 @@ func (h *handoffRuntime) Serve(_ context.Context, a private.Activation, _ contra
 	return nil
 }
 
-func TestHandoffFromHeldProviderNeedsConfirmedStop(t *testing.T) {
-	for _, mode := range []string{"held", "republished"} {
+// A session whose previous worker cannot be confirmed retired starts its next conversation at once, whether the old worker
+// ran on another provider or on the same one. The provider keeps serving, and the old claim waits for the background retry.
+func TestNextConversationNeverWaitsForItsPredecessor(t *testing.T) {
+	for _, mode := range []string{"other provider", "same provider"} {
 		t.Run(mode, func(t *testing.T) {
 			r, id, _ := newAgyGateRig(t)
 			s, ctx := r.actions.service, r.ctx
@@ -34,10 +35,9 @@ func TestHandoffFromHeldProviderNeedsConfirmedStop(t *testing.T) {
 				}
 			}
 			old := r.agyRow().Activation
-			if held, err := r.st.HoldActivation(ctx, old, "unconfirmed retirement", time.Now()); err != nil || !held {
-				t.Fatal(held, err)
+			if mode == "same provider" {
+				old = r.admit("s1").Activation
 			}
-			// The session moved to PiG but still owes retirement of its agy worker.
 			sqlExec(t, r.st, `INSERT INTO runtime_workers(session,agent,generation,provider,account,activation) VALUES('s1','','old',?,?,?)`, old.Provider, old.Account, old.Generation)
 			if err := r.st.NoteBoxHello(ctx, "b1", contract.BoxHelloRequest{ComputeOnly: true, Workspace: "compute", Conversations: true}, ""); err != nil {
 				t.Fatal(err)
@@ -51,36 +51,33 @@ func TestHandoffFromHeldProviderNeedsConfirmedStop(t *testing.T) {
 			if err != nil || d.Conversation.Activation.Account != "a" || d.Conversation.Harness != contract.HarnessPig {
 				t.Fatal(d, err)
 			}
-			host := &handoffRuntime{retiringHost: retiringHost{result: errors.New("unexpected worker retirement")}}
+			if (d.Conversation.Activation == old) != (mode == "same provider") {
+				t.Fatalf("fixture: old %+v new %+v", old, d.Conversation.Activation)
+			}
+			before, err := r.st.ProviderActivations(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			host := &handoffRuntime{retiringHost: retiringHost{result: providerhost.ErrRetirementUnconfirmed}}
 			s.runtime.host = host
 			s.runtime.handler = func(private.Conversation, <-chan contract.BoxMessage, func()) http.Handler { return nil }
 			target := s.runtimeTarget(r.sessions["s1"], "", d.Conversation)
-			stop := contract.AgyStopHeldRequest{Confirm: true, Account: id, Generation: old.Generation}
-			r.runtimes.failStop = true
-			if _, p := r.actions.AgyStopHeld(ctx, owner, stop); p == nil {
-				t.Fatal("failed stop was accepted")
+			if err := target.serve(ctx, nil); err != nil || host.started != d.Conversation.Activation {
+				t.Fatalf("the next conversation waited for its predecessor: %v %+v", err, host.started)
 			}
-			if err := target.serve(ctx, nil); !errors.Is(err, providerhost.ErrRetirementUnconfirmed) || host.started.Account != "" {
-				t.Fatalf("unconfirmed stop released the barrier: %v %+v", err, host.started)
+			if err := s.retireWorkers(ctx, ""); !errors.Is(err, providerhost.ErrRetirementUnconfirmed) {
+				t.Fatalf("retire: %v", err)
+			}
+			after, err := r.st.ProviderActivations(ctx)
+			if err != nil || after.Revision != before.Revision {
+				t.Fatalf("an unconfirmed retirement changed a provider: %+v %v", after, err)
 			}
 			if rows(t, r.st, "SELECT count(*) FROM runtime_workers WHERE generation='old'") != 1 {
-				t.Fatal("forgot the predecessor without a verified stop")
+				t.Fatal("forgot the predecessor without a confirmed retirement")
 			}
-			r.runtimes.failStop = false
-			if out, p := r.actions.AgyStopHeld(ctx, owner, stop); p != nil || !out.Stopped {
-				t.Fatal(out, p)
-			}
-			if mode == "republished" {
-				if _, p := r.activate(id); p != nil || r.agyRow().Generation <= old.Generation {
-					t.Fatal("same-account reactivation failed", p)
-				}
-			}
-			before := r.agyRow()
-			if err := target.serve(ctx, nil); err != nil || host.started != d.Conversation.Activation {
-				t.Fatalf("PiG did not start after verified stop: %v %+v", err, host.started)
-			}
-			if r.agyRow() != before || rows(t, r.st, "SELECT count(*) FROM runtime_workers WHERE generation='old'") != 0 {
-				t.Fatal("handoff changed the provider or kept the stopped worker's claim")
+			host.result = nil
+			if err := s.retireWorkers(ctx, ""); err != nil || rows(t, r.st, "SELECT count(*) FROM runtime_workers WHERE generation='old'") != 0 {
+				t.Fatalf("confirmed retirement kept the claim: %v", err)
 			}
 		})
 	}
