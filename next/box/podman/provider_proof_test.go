@@ -68,12 +68,19 @@ esac`, 0700)
 	for _, path := range []string{"graph/keep", "volumes/keep", "runtime", "program", "egress/keep"} {
 		write(t, root+"/"+path, "", 0600)
 	}
+	pinned := root + "/proc/10/root/opt/dyna/runtime"
+	if err := os.MkdirAll(root+"/proc/10/root/opt/dyna", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(root+"/runtime", pinned); err != nil {
+		t.Fatal(err)
+	}
 	for pid := 10; pid <= 12; pid++ {
 		dir := fmt.Sprintf("%s/proc/%d", root, pid)
 		write(t, dir+"/stat", fmt.Sprintf("%d (fake worker) S %d %s %d\n", pid, pid-1, strings.Repeat("0 ", 17), pid*100), 0600)
 		write(t, dir+"/cgroup", "0::/user.slice/libpod-"+spec.ID+".scope\n", 0600)
 		write(t, dir+"/status", fmt.Sprintf("NoNewPrivs:\t1\nCapEff:\t0000000000000000\nNSpid:\t%d\t1\n", pid), 0600)
-		program := root + "/runtime"
+		program := pinned
 		if pid == 12 {
 			program = root + "/program"
 		}
@@ -265,5 +272,30 @@ func TestVibeMountsNeverReachCompute(t *testing.T) {
 		if err := h.StartRun(t.Context(), box.RunContainer{ID: "run", Image: "image", Command: []string{"true"}, Mounts: mounts}); !errors.Is(err, errUnproven) {
 			t.Fatalf("hook: %v", err)
 		}
+	}
+}
+
+func TestProviderRecaptureAfterEngineReplacement(t *testing.T) {
+	spec, root := providerFixture(t)
+	original, err := CaptureProvider(t.Context(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// PID 1 and its read-only bind retain the old inode across atomic deploys.
+	write(t, root+"/new", "new binary", 0700)
+	if err := os.Rename(root+"/new", root+"/runtime"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CaptureProvider(t.Context(), spec); err == nil {
+		t.Fatal("fresh launch accepted the old executable")
+	}
+	if proof, err := RecaptureProvider(t.Context(), spec); err != nil || proof != original {
+		t.Fatalf("surviving runtime: %v", err)
+	}
+	if err := os.Rename(root+"/runtime", root+"/proc/10/exe"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RecaptureProvider(t.Context(), spec); err == nil {
+		t.Fatal("accepted PID 1 outside the original bind")
 	}
 }

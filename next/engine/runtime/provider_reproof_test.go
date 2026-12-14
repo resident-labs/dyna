@@ -465,3 +465,51 @@ func TestAgyStopHeldRestoresStrictCompute(t *testing.T) {
 		t.Fatal("strict host recovery failed", err)
 	}
 }
+
+func TestRestoreAgyKeepsOnlyAuthenticatedActivation(t *testing.T) {
+	for _, fault := range []string{"same", "lost", "held"} {
+		t.Run(fault, func(t *testing.T) {
+			ctx := t.Context()
+			st, err := store.Open(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+			if err := st.AddHost(ctx, box.Host{Name: "one", SSH: "user@one", State: box.HostReady}); err != nil {
+				t.Fatal(err)
+			}
+			a := storetest.ActivateIsolatedAgy(t, st, "fixture")
+			if fault == "held" {
+				if _, err := st.HoldActivation(ctx, a, "held", time.Now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before, err := st.ProviderActivations(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			called := false
+			err = restoreAgy(ctx, st, func(_ context.Context, got private.Activation) error {
+				called = true
+				if got != a {
+					t.Fatal("wrong generation")
+				}
+				if fault == "lost" {
+					return providerhost.ErrRuntimeLost
+				}
+				return nil
+			})
+			if err != nil || called != (fault != "held") {
+				t.Fatal(called, err)
+			}
+			after, err := st.ProviderActivations(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			row := after.Providers[contract.ProviderAgy]
+			if row.Live != a || after.AgyServing != (fault == "same") || (before.Revision != after.Revision) != (fault == "lost") {
+				t.Fatal("unexpected activation change", row.State)
+			}
+		})
+	}
+}

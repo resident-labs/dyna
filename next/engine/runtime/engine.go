@@ -128,9 +128,9 @@ func Run(ctx context.Context, cfg Config) error {
 		return err
 	}
 	layout := box.Layout{Data: cfg.Data, HostData: cfg.HostData}
-	// Before any host is reached, and while the hosts' identities are still the last engine's.
-	if err := st.HoldAgyOnEngineHost(ctx, time.Now()); err != nil {
-		return fmt.Errorf("hold Antigravity without its runtime's proof: %w", err)
+	supervisor := &providerhost.Supervisor{Layout: layout, Binary: executable, ActivationServes: st.ActivationServes, ProviderDemand: st.ProviderDemand}
+	if err := restoreAgy(ctx, st, supervisor.RestoreAgy); err != nil {
+		return fmt.Errorf("restore Antigravity activation: %w", err)
 	}
 	if err := st.ResetEngineHosts(ctx); err != nil {
 		return fmt.Errorf("reset host identity: %w", err)
@@ -176,7 +176,6 @@ func Run(ctx context.Context, cfg Config) error {
 	drain := model.NewDrain()
 	boxCtx, stopBoxes := context.WithCancel(ctx)
 	defer stopBoxes()
-	supervisor := &providerhost.Supervisor{Layout: layout, Binary: executable, ActivationServes: st.ActivationServes, ProviderDemand: st.ProviderDemand}
 	reproof := providerReproof{snapshot: st.AgyReproof, boot: supervisor.AgyProof}
 	boxes := &Boxes{Store: st, HeartbeatStore: st, Runtime: cfg.Runtime, Layout: layout, Version: cfg.Version, Context: boxCtx, providerProof: reproof}
 	service := engine.New(st, boxes, profiles, time.Now)
