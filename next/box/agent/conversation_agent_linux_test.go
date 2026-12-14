@@ -222,8 +222,12 @@ func TestACPAgentGrantsAndNativeSessions(t *testing.T) {
 						t.Errorf("writer did not get synchronous bash: %v", p)
 					}
 				}
-				if !slices.Equal(names, turn.Tools) {
-					t.Errorf("writer saw %v, granted %v", names, turn.Tools)
+				want := turn.Tools
+				if !tc.vibe {
+					want = append(slices.Clone(want), "tool_search")
+				}
+				if !slices.Equal(names, want) {
+					t.Errorf("writer saw %v, granted %v", names, want)
 				}
 				// In contrast, killing the CLI mid-prompt must retire this generation
 				// after reporting the interrupted attempt, without replaying it.

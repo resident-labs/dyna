@@ -27,13 +27,14 @@ const askOwnerLine = "You cannot ask the owner questions through Antigravity's o
 
 // Lazy MCP tools may appear by name alone. Antigravity's paths live in the
 // provider runtime, while sandbox reads run on compute.
-const discoveryLine = "Use `call_mcp_tool` with the listed server and tool names. Ignore paths to Antigravity's MCP schemas and `.system_generated` files. The sandbox cannot read them, and native `read_file`, `list_resources` and `read_resource` are disabled."
+const discoveryLine = "Use `call_mcp_tool`. To find tools, pass `" +
+	`{"ServerName":"sandbox","ToolName":"tool_search","Arguments":{"query":"keywords"}}` +
+	"`. Add `server` to narrow the search. For one tool's full description and input schema, replace `Arguments` with `" +
+	`{"server":"...","tool":"..."}` + "`. Call the tool on its own server. Ignore paths to Antigravity's MCP schemas and `.system_generated` files. The sandbox cannot read them. Native `read_file`, `list_resources` and `read_resource` are disabled."
 
-const helpLine = "Before first using a `dyna` tool, ask that tool for its actions and fields. For example, `call_mcp_tool` with `" +
-	`{"ServerName":"dyna","ToolName":"context","Arguments":{"action":"help"}}` + "`."
+const helpLine = "Before first using a `dyna` tool, check its actions and fields with `tool_search` or pass `" + `{"action":"help"}` + "` to the tool itself."
 
-const githubHelpLine = "For a GitHub tool's description and full input schema, use `call_mcp_tool` with `" +
-	`{"ServerName":"github","ToolName":"github_help","Arguments":{"tool":"pull_request_read"}}` + "`. Replace `pull_request_read` with the tool name or use `Arguments: {}` to list tools."
+const githubHelpLine = "For GitHub help use `tool_search` with `" + `{"server":"github","tool":"pull_request_read"}` + "` for example. It reads `github_help` for you."
 
 const sandboxLine = "Antigravity's built-in local and orchestration tools (`write_file`, `edit_file`, `run_command`, `manage_task`, `schedule`, `update_steps`, subagents, `swarm`, `run_workflow`) are disabled. Use only the configured MCP servers.\n" +
 	"For workspace files and shell, use `call_mcp_tool` with `ServerName: \"sandbox\"` and these arguments:\n" +
