@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/resident-labs/dyna/contract"
@@ -255,6 +256,7 @@ func (s *Store) postOnce(ctx context.Context, event contract.Event, deliveries [
 				return err
 			}
 		}
+		skipped := make(map[contract.Principal]bool)
 		for _, delivery := range deliveries {
 			if delivery.To.Kind != contract.PrincipalSession {
 				continue
@@ -263,12 +265,24 @@ func (s *Store) postOnce(ctx context.Context, event contract.Event, deliveries [
 			if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sessions s JOIN boxes b ON b.session=s.id WHERE s.id=? AND s.closed_at IS NULL AND b.want NOT IN ('close','discard'))", delivery.To.Session).Scan(&open); err != nil {
 				return err
 			}
+			// On the feed, Tree.Deliveries gives ReplyNone to group members
+			// unless they were also explicitly addressed. Keep explicit errors.
+			admission := checkTaskAdmission(ctx, tx, delivery.To.Session)
+			if errors.Is(admission, ErrTaskEnded) && isPost && delivery.Surface == contract.SurfaceFeed && delivery.Reply.Kind == contract.ReplyNone {
+				skipped[delivery.To] = true
+				continue
+			}
 			if !open {
 				return ErrSessionClosing
 			}
-			if err := checkTaskAdmission(ctx, tx, delivery.To.Session); err != nil {
-				return err
+			if admission != nil {
+				return admission
 			}
+		}
+		if len(skipped) > 0 {
+			deliveries = slices.DeleteFunc(deliveries, func(d contract.Delivery) bool { return skipped[d.To] })
+			post.Mentions = slices.DeleteFunc(post.Mentions, func(p contract.Principal) bool { return skipped[p] })
+			event.Body = post
 		}
 		if post, ok := event.Body.(contract.PostCreated); ok && event.From.Kind == contract.PrincipalSession {
 			err := tx.QueryRowContext(ctx, "SELECT id FROM turns WHERE session=? AND ended_at IS NULL ORDER BY started_at DESC LIMIT 1", event.From.Session).Scan(&post.Turn)
