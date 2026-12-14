@@ -55,3 +55,11 @@ attached, serving activation can open an HTTPS tunnel to `api.mistral.ai:443`.
 No login or alternate service is enabled. On a failed check, keep the provider
 held and verify the installation and private file permissions. Never update a
 mounted release in place; a different release needs new pins and a fresh boot.
+
+On a cold private home, Vibe 3.2.0 returns its built-in picker before its
+account catalog arrives. Dyna gives a separate CLI up to 30 seconds to
+publish its cache. This session receives no MCP servers or prompts. After it
+exits, a fresh CLI opens the real session or loads the exact saved session.
+Dyna accepts only an advertised selection whose current value, option value
+and API model name all match the requested ID. If the CLI offers a different
+model, choose an available ID explicitly. Dyna never substitutes an alias.

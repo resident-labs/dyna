@@ -5,12 +5,14 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"image/jpeg"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // RunVibe speaks the 3.2.0 handshake, then exercises the same MCP calls as
@@ -19,6 +21,10 @@ func RunVibe(in io.Reader, out io.Writer) {
 	home := os.Getenv("HOME")
 	setting, _ := os.ReadFile(filepath.Join(home, "fixture"))
 	mode := string(setting)
+	catalog := filepath.Join(os.Getenv("VIBE_HOME"), "model_catalog_cache.json")
+	_, cacheErr := os.Stat(catalog)
+	cold := os.IsNotExist(cacheErr)
+	joined := filepath.Join(home, "warmup-done")
 	log, _ := os.OpenFile(filepath.Join(home, "fake.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
 	a := &agent{out: out, log: log, servers: map[string]mcpServer{}}
 	decoder := json.NewDecoder(io.TeeReader(in, log))
@@ -73,8 +79,21 @@ func RunVibe(in io.Reader, out io.Writer) {
 				}
 				a.text("REPLAYED HISTORY")
 			}
+			// The real CLI starts a background fetch but answers the cold
+			// session with its built-ins. Only a fresh process sees the catalog.
+			model := "mistral-large-4-0"
+			if cold {
+				if m.Method != "session/new" || p.MCPServers == nil || len(p.MCPServers) != 0 {
+					return
+				}
+			} else if mode == "catalog" {
+				if _, err := os.Stat(joined); err != nil {
+					return
+				}
+				model = "zai-glm-5-3-flash-vibe-free"
+			}
 			var options []map[string]any
-			for key, value := range map[string]string{"agent": "dyna", "mode": "auto-approve", "model": "mistral-large-4-0", "thinking": "low"} {
+			for key, value := range map[string]string{"agent": "dyna", "mode": "auto-approve", "model": model, "thinking": "low"} {
 				current, offered := value, value
 				if mode == "bad-"+key {
 					current = "wrong"
@@ -82,10 +101,30 @@ func RunVibe(in io.Reader, out io.Writer) {
 				if mode == "unlisted-"+key {
 					offered = "wrong"
 				}
-				options = append(options, map[string]any{"id": key, "currentValue": current, "options": []map[string]string{{"value": offered}}})
+				description := offered
+				if mode == "alias" && key == "model" {
+					description = "other-wire-id"
+				}
+				options = append(options, map[string]any{"id": key, "currentValue": current, "options": []map[string]string{{"value": offered, "description": description}}})
 			}
 			result["configOptions"] = options
 			a.reply(m.ID, result)
+			if cold {
+				if mode == "catalog-exit" {
+					return
+				}
+				if mode != "catalog-stall" {
+					data := fmt.Sprintf(`{"private-fixture-account":{"stored_at_timestamp":%d,"payload":{"models":[{"id":"mistral-large-4-0","capabilities":{"vision":true}},{"id":"zai-glm-5-3-flash-vibe-free"}]}}}`, time.Now().Unix())
+					if os.WriteFile(catalog+".tmp", []byte(data), 0600) != nil || os.Rename(catalog+".tmp", catalog) != nil {
+						return
+					}
+				}
+				// No second session or prompt in the warmup process.
+				if decoder.Decode(&m) == io.EOF {
+					_ = os.WriteFile(joined, nil, 0600)
+				}
+				return
+			}
 		case "session/prompt":
 			var p struct {
 				SessionID string
