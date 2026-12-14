@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -19,6 +20,71 @@ import (
 	"github.com/resident-labs/dyna/contract/private"
 )
 
+// The test process stands in for the socket unit and passes its actual
+// listener to the production helper. systemctl can stop only that helper.
+const egressSystemctl = `#!/bin/sh
+set -eu
+cd "$FAKE_PODMAN"
+case "$2" in
+ is-active) test -f "$4.pid";;
+ stop)
+  test -f "$3.pid" || exit 5
+  kill "$(cat "$3.pid")"
+  rm "$3.pid";;
+ show) printf 'inactive\ninactive\n';;
+ *) exit 1;;
+esac
+`
+
+func fixtureEgress(t *testing.T, s *Supervisor, a private.Activation) egressUnit {
+	t.Helper()
+	unit, err := s.egressUnit(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Net: "unix", Name: unit.socket})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	file, err := listener.File()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	cmd := exec.Command(s.Binary, "provider-egress", unit.gate)
+	cmd.ExtraFiles = []*os.File{file}
+	cmd.Env = []string{}
+	cmd.Stderr = os.Stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
+	if err := os.WriteFile(filepath.Join(s.Layout.Data, unit.name+".socket.pid"), fmt.Append(nil, cmd.Process.Pid), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return unit
+}
+
+func echoDial(t *testing.T) func() (net.Conn, error) {
+	t.Helper()
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	go func() {
+		for {
+			c, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func() { defer c.Close(); _, _ = io.Copy(c, c) }()
+		}
+	}()
+	return func() (net.Conn, error) { return net.Dial("tcp4", listener.Addr().String()) }
+}
+
 func TestActivationOwnsOneExitAndRevokesOpenTunnels(t *testing.T) {
 	s, a := fixture(t)
 	a.Provider = contract.ProviderAgy
@@ -29,7 +95,9 @@ func TestActivationOwnsOneExitAndRevokesOpenTunnels(t *testing.T) {
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(dir, provider.EgressSocket)
+	unit := fixtureEgress(t, s, a)
+	path := unit.socket
+	echo := echoDial(t)
 	other := a
 	other.Generation++
 	var gate, attempts atomic.Int32
@@ -39,11 +107,9 @@ func TestActivationOwnsOneExitAndRevokesOpenTunnels(t *testing.T) {
 			t.Errorf("unexpected destination: %s %s", network, address)
 			return nil, io.ErrClosedPipe
 		}
-		near, far := net.Pipe()
-		go func() { defer far.Close(); _, _ = io.Copy(far, far) }()
-		return near, nil
+		return echo()
 	}
-	if _, err := s.acquireEgress(a, dial); err == nil {
+	if _, err := s.acquireEgress(t.Context(), a, dial); err == nil {
 		t.Fatal("exit without a gate")
 	}
 	s.ActivationServes = func(_ context.Context, got private.Activation) (bool, error) {
@@ -60,7 +126,7 @@ func TestActivationOwnsOneExitAndRevokesOpenTunnels(t *testing.T) {
 		}
 	}
 	acquire := func() func() {
-		release, err := s.acquireEgress(a, dial)
+		release, err := s.acquireEgress(t.Context(), a, dial)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -68,7 +134,7 @@ func TestActivationOwnsOneExitAndRevokesOpenTunnels(t *testing.T) {
 	}
 	t.Cleanup(func() { s.Revoke(a) })
 	first, second := acquire(), acquire()
-	if _, err := s.acquireEgress(other, dial); !errors.Is(err, ErrRuntimeLost) {
+	if _, err := s.acquireEgress(t.Context(), other, dial); !errors.Is(err, ErrRuntimeLost) {
 		t.Fatal("activation shared a foreign exit")
 	}
 	first()
@@ -85,6 +151,19 @@ func TestActivationOwnsOneExitAndRevokesOpenTunnels(t *testing.T) {
 	if _, err := io.ReadFull(tunnel, got[:]); err != nil || string(got[:]) != "ping" {
 		t.Fatalf("echo %q: %v", got, err)
 	}
+	// Losing the final transport removes only dial authority. The same
+	// stream survives both that flap and a fresh engine's adoption.
+	second()
+	if _, err := os.Lstat(unit.gate); !os.IsNotExist(err) {
+		t.Fatal("left a gate without a worker")
+	}
+	if _, err := io.WriteString(tunnel, "more"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(tunnel, got[:]); err != nil || string(got[:]) != "more" {
+		t.Fatal("dropped active tunnel on link release", err)
+	}
+	release := acquire()
 	gate.Store(1)
 	connect(t, path, allowed, "403").Close()
 	gate.Store(2)
@@ -98,19 +177,21 @@ func TestActivationOwnsOneExitAndRevokesOpenTunnels(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer idle.Close()
-	s.Revoke(a)
+	s.CloseLinks()
+	if _, err := s.acquireEgress(t.Context(), a, dial); !errors.Is(err, context.Canceled) {
+		t.Fatal("late attachment opened a gate", err)
+	}
+	restarted := &Supervisor{Layout: s.Layout, Binary: s.Binary, ActivationServes: s.ActivationServes}
+	if err := restarted.Revoke(a); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := tunnel.Read(got[:]); !errors.Is(err, io.EOF) {
-		t.Fatalf("tunnel survived revocation: %v", err)
+		t.Fatalf("tunnel survived fresh-engine revocation: %v", err)
 	}
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Fatal("listener survived revocation")
-	}
-	release := acquire()
-	second() // A stale release must not cancel a replacement listener.
-	connect(t, path, allowed, "403").Close()
 	release()
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Fatal("last link release did not revoke")
+	gate.Store(0)
+	if _, err := restarted.acquireEgress(t.Context(), a, dial); !errors.Is(err, ErrRuntimeLost) {
+		t.Fatalf("reopened revoked listener: %v", err)
 	}
 }
 
@@ -119,12 +200,13 @@ func TestEngineRestartOnlyRebindsAStaleSocket(t *testing.T) {
 	if err := os.Chmod(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	first, err := listenEgress(dir)
+	path := filepath.Join(dir, provider.EgressSocket)
+	first, err := net.Listen("unix", path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	first.(*net.UnixListener).SetUnlinkOnClose(false)
-	if _, err := listenEgress(dir); err == nil {
+	if err := clearStaleSocket("unix", path); err == nil {
 		t.Fatal("replaced a live listener")
 	}
 	first.Close()
@@ -132,7 +214,10 @@ func TestEngineRestartOnlyRebindsAStaleSocket(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	replacement, err := listenEgress(dir)
+	if err := clearStaleSocket("unix", path); err != nil {
+		t.Fatal(err)
+	}
+	replacement, err := net.Listen("unix", path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +228,7 @@ func TestEngineRestartOnlyRebindsAStaleSocket(t *testing.T) {
 	if err := os.Symlink("other", filepath.Join(dir, provider.EgressSocket)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := listenEgress(dir); err == nil {
+	if err := clearStaleSocket("unix", path); err == nil {
 		t.Fatal("replaced a non-socket")
 	}
 }
@@ -176,11 +261,12 @@ func TestVibeAndAgyHaveIndependentActivationGatedExits(t *testing.T) {
 	vibe, agy := a, a
 	vibe.Provider = contract.ProviderVibe
 	agy.Provider = contract.ProviderAgy
+	echo := echoDial(t)
 	var held atomic.Bool
 	s.ActivationServes = func(_ context.Context, got private.Activation) (bool, error) {
 		return got == agy || got == vibe && !held.Load(), nil
 	}
-	if _, err := s.acquireEgress(a, nil); err == nil {
+	if _, err := s.acquireEgress(t.Context(), a, nil); err == nil {
 		t.Fatal("PiG received an exit")
 	}
 	start := func(act private.Activation, want string) string {
@@ -192,14 +278,13 @@ func TestVibeAndAgyHaveIndependentActivationGatedExits(t *testing.T) {
 		if err := os.Mkdir(dir, 0700); err != nil {
 			t.Fatal(err)
 		}
-		release, err := s.acquireEgress(act, func(_ context.Context, network, address string) (net.Conn, error) {
+		fixtureEgress(t, s, act)
+		release, err := s.acquireEgress(t.Context(), act, func(_ context.Context, network, address string) (net.Conn, error) {
 			if network != "tcp" || address != want {
 				t.Errorf("wrong destination: %s %s", network, address)
 				return nil, io.ErrClosedPipe
 			}
-			near, far := net.Pipe()
-			go func() { defer far.Close(); _, _ = io.Copy(far, far) }()
-			return near, nil
+			return echo()
 		})
 		if err != nil {
 			t.Fatal(err)

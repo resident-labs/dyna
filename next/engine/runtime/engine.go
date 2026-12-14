@@ -265,6 +265,19 @@ func Run(ctx context.Context, cfg Config) error {
 	if err != nil {
 		return fmt.Errorf("recover unfinished provider switches: %w", err)
 	}
+	// A crash after route closure can leave a helper with established
+	// tunnels even if this engine never reattaches to a worker.
+	activations, err := st.ProviderActivations(ctx)
+	if err != nil {
+		return err
+	}
+	for _, row := range activations.Providers {
+		if row.Live.Account != "" && !row.Serving() {
+			if err := supervisor.Revoke(row.Live); err != nil {
+				return fmt.Errorf("revoke interrupted provider exit: %w", err)
+			}
+		}
+	}
 	accounts.SetAgyLogin(agylogin.New(agylogin.Config{Layout: layout, NewID: store.NewAgyAccountID, Publish: accounts.PublishAgy}))
 	if err := service.ConfigureOperations(ctx, map[contract.OpKind]approve.Entry{"accounts.action": accounts.Entry(), "addon.global": service.AddonGlobal(), "pr.stack": service.PrStack(token, &url.URL{Scheme: "https", Host: "api.github.com"}, http.DefaultTransport), "pr.open": service.PrOpen(token, &url.URL{Scheme: "https", Host: "api.github.com"}, http.DefaultTransport), "hostexec.grant": service.HostexecGrant(), "hostexec.run": service.HostexecRunEntry(), "pool.add": service.PoolAddEntry(), "room.hosts": service.RoomHostsEntry()}, cfg.ApprovalsExpiry); err != nil {
 		return err
@@ -284,8 +297,8 @@ func Run(ctx context.Context, cfg Config) error {
 	// Keep the worker transports alive through the same bounded drain as
 	// the proxy. Admission and account changes still see shutdown immediately.
 	links, disconnect := context.WithCancel(context.WithoutCancel(ctx))
-	defer supervisor.CloseLinks()
 	defer disconnect()
+	defer supervisor.CloseLinks()
 	service.SetRuntime(ctx, links, supervisor, apiServer.Conversation)
 	for _, lost := range replacements {
 		accounts.RecoverLostRuntime(lost)

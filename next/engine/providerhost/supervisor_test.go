@@ -130,6 +130,9 @@ if test -e process-incarnation; then printf '%064d\n' 2; else printf '%064d\n' 1
 func fixture(t *testing.T) (*Supervisor, private.Activation) {
 	t.Helper()
 	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "systemctl"), []byte(egressSystemctl), 0700); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(root, "systemd-run"), []byte(scopeFixture), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -324,7 +327,8 @@ func TestAgyMountsOneOpaqueTokenAndProgramReadOnly(t *testing.T) {
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatal("start opened network access without a link")
 	}
-	s.ActivationServes = func(context.Context, private.Activation) (bool, error) { return false, nil }
+	unit := fixtureEgress(t, s, a)
+	s.ActivationServes = func(context.Context, private.Activation) (bool, error) { return true, nil }
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		info, err := os.Stat(path)
 		if err != nil || info.Mode()&os.ModeSocket == 0 {
@@ -334,8 +338,8 @@ func TestAgyMountsOneOpaqueTokenAndProgramReadOnly(t *testing.T) {
 	if err := s.Serve(t.Context(), a, "A", "1", handler); !errors.Is(err, ErrDisconnected) {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Fatal("last disconnected link left socket behind")
+	if _, err := os.Stat(unit.gate); !os.IsNotExist(err) {
+		t.Fatal("last disconnected link left gate behind")
 	}
 	if err := s.Stop(t.Context(), a); err != nil {
 		t.Fatal(err)
@@ -348,6 +352,12 @@ func TestAgyMountsOneOpaqueTokenAndProgramReadOnly(t *testing.T) {
 // The exec fixture gets the real host socketpair. It can only issue requests
 // on the one HTTP/2 connection passed by the supervisor.
 func TestMain(m *testing.M) {
+	if len(os.Args) == 3 && os.Args[1] == "provider-egress" {
+		if ServeEgress(context.Background(), os.Args[2]) != nil {
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	if len(os.Args) != 3 || os.Args[1] != "fixture-link" {
 		os.Exit(m.Run())
 	}
