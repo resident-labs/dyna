@@ -701,3 +701,42 @@ func TestAgyReproofIdentityCannotFollowReusedRegistration(t *testing.T) {
 		t.Fatal("replacement no longer needs identification", err)
 	}
 }
+
+// A reproof inside an allocation write must see the same ledger as that
+// transaction, not a previous snapshot or the registration high-water mark.
+func TestAgyReproofInAllocationWrite(t *testing.T) {
+	ctx := t.Context()
+	s := agyStore(t, "one", "two")
+	if _, err := begin(ctx, s, clean); err != nil {
+		t.Fatal(err)
+	}
+	a, _, err := s.AgyAdmission(ctx, "one", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := s.AgyReproof(ctx, a)
+	if err != nil || before.Ledger != 2 {
+		t.Fatalf("before: %+v, %v", before, err)
+	}
+	tx, err := s.writer.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	// A gap in the allocated IDs, then an unrelated move: three closed
+	// registrations and two open. The admitted host itself is unchanged.
+	if _, err := tx.ExecContext(ctx, `INSERT INTO host_registrations(id,host,ssh,origin,closed_at) VALUES (99,'one','ssh://one','live',1);
+		UPDATE hosts SET ssh='ssh://other' WHERE name='two';
+		UPDATE hosts SET ssh='ssh://two' WHERE name='two'`); err != nil {
+		t.Fatal(err)
+	}
+	got, err := agyReproof(ctx, tx, a)
+	before.Ledger = 8
+	if err != nil || got != before {
+		t.Fatalf("changed ledger: %+v, %v", got, err)
+	}
+	a.Registration = 99
+	if _, err := agyReproof(ctx, tx, a); err == nil {
+		t.Fatal("accepted a closed registration with the same host and destination")
+	}
+}
