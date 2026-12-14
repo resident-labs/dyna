@@ -212,10 +212,13 @@ func TestVibeProviderCaptureRequiresExactReadOnlyMounts(t *testing.T) {
 	}
 }
 
-func TestVibeMountsNeverReachCompute(t *testing.T) {
+func TestProviderMountsNeverReachCompute(t *testing.T) {
 	h := newTestHost(t, &runner{})
 	layout := box.Layout{HostData: h.dataDir}
 	for _, m := range []box.Mount{
+		{HostPath: layout.HostAgyToken("fixture"), BoxPath: "/box/other"},
+		{HostPath: layout.HostAgyBinary(), BoxPath: "/box/other"},
+		{HostPath: "/other", BoxPath: box.AgyBinary},
 		{HostPath: layout.HostVibeToken("fixture") + "/.env", BoxPath: "/box/other"},
 		{HostPath: layout.HostVibeRelease(), BoxPath: "/box/other"},
 		{HostPath: h.dataDir, BoxPath: "/box/other"},
