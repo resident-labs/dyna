@@ -53,7 +53,7 @@ func TestActivationNarrowsEligibilityToTheActiveAccount(t *testing.T) {
 	if got := eligible(t, s, ctx, "other"); !slices.Equal(got, []string{"pa", "pb", "pz"}) {
 		t.Fatalf("legacy eligibility changed: %v", got)
 	}
-	_, first, err := s.BeginProviderSwitch(ctx, contract.ProviderAnthropic, "a", now)
+	_, first, err := s.BeginProviderSwitch(ctx, LegacyRoutes{}, contract.ProviderAnthropic, "a", now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +76,7 @@ func TestActivationNarrowsEligibilityToTheActiveAccount(t *testing.T) {
 	if err != nil || !slices.Equal(serving, []string{"pa", "pz"}) {
 		t.Fatalf("serving: %v %v", serving, err)
 	}
-	_, second, err := s.BeginProviderSwitch(ctx, contract.ProviderAnthropic, "b", now)
+	_, second, err := s.BeginProviderSwitch(ctx, LegacyRoutes{}, contract.ProviderAnthropic, "b", now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,14 +117,14 @@ func TestActivationGenerationsAreNeverReused(t *testing.T) {
 		seen = append(seen, storetest.Activate(t, s, contract.ProviderAnthropic, account).Generation)
 	}
 	// A held attempt spends its generation too.
-	_, held, err := s.BeginProviderSwitch(ctx, contract.ProviderZAI, "z", now)
+	_, held, err := s.BeginProviderSwitch(ctx, LegacyRoutes{}, contract.ProviderZAI, "z", now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := s.HoldProviderSwitch(ctx, held, "start failed", now); err != nil {
 		t.Fatal(err)
 	}
-	_, again, err := s.BeginProviderSwitch(ctx, contract.ProviderZAI, "z", now)
+	_, again, err := s.BeginProviderSwitch(ctx, LegacyRoutes{}, contract.ProviderZAI, "z", now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,15 +149,15 @@ func TestHoldAndRecover(t *testing.T) {
 	s, ctx := activationStore(t)
 	now := time.Unix(1000, 0)
 	first := storetest.Activate(t, s, contract.ProviderAnthropic, "a")
-	_, second, _ := s.BeginProviderSwitch(ctx, contract.ProviderAnthropic, "b", now)
-	if _, _, err := s.BeginProviderSwitch(ctx, contract.ProviderAnthropic, "b", now); !errors.Is(err, ErrSwitchUnderWay) {
+	_, second, _ := s.BeginProviderSwitch(ctx, LegacyRoutes{}, contract.ProviderAnthropic, "b", now)
+	if _, _, err := s.BeginProviderSwitch(ctx, LegacyRoutes{}, contract.ProviderAnthropic, "b", now); !errors.Is(err, ErrSwitchUnderWay) {
 		t.Fatalf("a second switch began over a draining one: %v", err)
 	}
 	s.CloseProviderRoute(ctx, second, now)
 	if err := s.HoldProviderSwitch(ctx, second, "old runtime did not stop", now); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.BeginProviderSwitch(ctx, contract.ProviderAnthropic, "b", now); !errors.Is(err, ErrRuntimeLive) {
+	if _, _, err := s.BeginProviderSwitch(ctx, LegacyRoutes{}, contract.ProviderAnthropic, "b", now); !errors.Is(err, ErrRuntimeLive) {
 		t.Fatalf("a switch began while the held runtime may run: %v", err)
 	}
 	if err := s.ProviderRuntimeStarting(ctx, second, now); !errors.Is(err, ErrSwitchLost) {
@@ -166,7 +166,7 @@ func TestHoldAndRecover(t *testing.T) {
 	if err := s.ProviderRuntimeStopped(ctx, first, now); err != nil {
 		t.Fatal(err)
 	}
-	before, third, err := s.BeginProviderSwitch(ctx, contract.ProviderAnthropic, "b", now)
+	before, third, err := s.BeginProviderSwitch(ctx, LegacyRoutes{}, contract.ProviderAnthropic, "b", now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +245,7 @@ func TestCheckAdmissionFailsClosedOnAnyChange(t *testing.T) {
 	if err := check(legacy); err != nil {
 		t.Fatalf("a current legacy admission was refused: %v", err)
 	}
-	_, attempt, err := s.BeginProviderSwitch(ctx, contract.ProviderZAI, "z", now)
+	_, attempt, err := s.BeginProviderSwitch(ctx, LegacyRoutes{}, contract.ProviderZAI, "z", now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -277,7 +277,7 @@ func TestCheckActivation(t *testing.T) {
 	if err := check(legacy); err != nil {
 		t.Fatal(err)
 	}
-	_, a, _ := s.BeginProviderSwitch(ctx, contract.ProviderAnthropic, "a", now)
+	_, a, _ := s.BeginProviderSwitch(ctx, LegacyRoutes{}, contract.ProviderAnthropic, "a", now)
 	if err := check(legacy); !errors.Is(err, ErrAdmissionStale) {
 		t.Fatalf("legacy still current once a switch began: %v", err)
 	}
@@ -287,7 +287,7 @@ func TestCheckActivation(t *testing.T) {
 	if err := check(a); err != nil {
 		t.Fatal(err)
 	}
-	_, b, _ := s.BeginProviderSwitch(ctx, contract.ProviderAnthropic, "b", now)
+	_, b, _ := s.BeginProviderSwitch(ctx, LegacyRoutes{}, contract.ProviderAnthropic, "b", now)
 	if err := check(a); !errors.Is(err, ErrAdmissionStale) {
 		t.Fatalf("a draining provider's activation passed: %v", err)
 	}

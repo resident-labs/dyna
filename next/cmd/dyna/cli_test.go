@@ -72,6 +72,7 @@ type fakeClient struct {
 	agySeed        *contract.HostAgySeedRequest
 	agyUse         *contract.AgyUseRequest
 	agyResumed     []contract.AgyResumedRoom
+	agyInspect     contract.AgyInspectResponse
 	agyImport      *contract.AgyImportRequest
 	hostSet        *contract.HostSetRequest
 	profiles       []contract.ProfileEntry
@@ -229,6 +230,9 @@ func (f *fakeClient) HostAdd(_ context.Context, q contract.HostAddRequest) (cont
 	f.host = q
 	return contract.HostAddResponse{NoSwap: f.hostNoSwap}, nil
 }
+func (f *fakeClient) AgyInspect(context.Context, contract.AgyInspectRequest) (contract.AgyInspectResponse, error) {
+	return f.agyInspect, nil
+}
 func (f *fakeClient) AgyUse(_ context.Context, q contract.AgyUseRequest) (contract.AgyUseResponse, error) {
 	f.agyUse = &q
 	return contract.AgyUseResponse{Hosts: []contract.AgyUseHost{{Host: "hermeslab", Result: "ok"}}, Resumed: f.agyResumed}, nil
@@ -358,6 +362,23 @@ func execCLI(f *fakeClient, args ...string) (string, error) {
 	err := root.Execute()
 	return out.String(), err
 }
+func TestAgyInspect(t *testing.T) {
+	f := &fakeClient{}
+	for _, args := range [][]string{{}, {"host"}, {"--confirm"}} {
+		if _, err := execCLI(f, append([]string{"agy", "inspect"}, args...)...); err == nil {
+			t.Fatalf("accepted empty batch or unexpected args %v", args)
+		}
+	}
+	f.agyInspect.Hosts = []contract.AgyInspectHost{{Host: "engine", Registration: 4, ElapsedMS: 33, Inert: new(0)}}
+	if got := runCLI(t, f, "agy", "inspect"); !strings.Contains(got, "engine (registration 4, 33 ms): workspaces with inert legacy state: 0") || !strings.Contains(got, "not checked") {
+		t.Fatal(got)
+	}
+	f.agyInspect.Hosts = append(f.agyInspect.Hosts, contract.AgyInspectHost{Host: "node", Registration: 5, Failure: "volume"})
+	if got, err := execCLI(f, "agy", "inspect"); err == nil || !strings.Contains(got, "engine") || !strings.Contains(got, "node (registration 5, 0 ms): not observed: volume") {
+		t.Fatal(got, err)
+	}
+}
+
 func TestHostHelpUsesBaseChecksWithoutExclusivePrerequisites(t *testing.T) {
 	for _, sub := range []string{"add", "set"} {
 		t.Run(sub, func(t *testing.T) {

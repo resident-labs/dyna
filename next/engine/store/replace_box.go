@@ -19,6 +19,7 @@ type BoxReplacement struct {
 	Target          contract.HostName
 	Profile         contract.ProfileName
 	Want            BoxWant
+	Handoff, Launch int64
 	Interrupted     contract.TurnID
 	Model           string
 	Allocations     []RetainedAllocation
@@ -61,7 +62,7 @@ func (s *Store) replacement(ctx context.Context, tx *sql.Tx, old box.Box, target
 	if s.volumeRemovals[old.ID] != nil || old.State != contract.BoxFailed && old.State != contract.BoxStopped && old.State != contract.BoxLost {
 		return p, false, nil
 	}
-	var busy, legacy, worker, eligible bool
+	var busy, pending, stoppedAgy, worker, eligible bool
 	err := tx.QueryRowContext(ctx, `SELECT s.profile,b.want,
  s.shell_jobs>0
  OR EXISTS(SELECT 1 FROM agents WHERE session=s.id AND state='running')
@@ -69,14 +70,17 @@ func (s *Store) replacement(ctx context.Context, tx *sql.Tx, old box.Box, target
  OR EXISTS(SELECT 1 FROM wf_runs WHERE session=s.id AND state IN ('running','idle'))
  OR EXISTS(SELECT 1 FROM operations WHERE by_kind='session' AND by_id=s.id AND state IN ('approved','running'))
  OR EXISTS(SELECT 1 FROM hostexec_runs x JOIN grants g ON g.id=x.grant_id WHERE g.to_kind='session' AND g.to_id=s.id AND x.ended_at IS NULL),
- s.handoff<>0 OR EXISTS(SELECT 1 FROM session_handoffs WHERE session=s.id),
+ s.handoff,b.launch_gen,
+ EXISTS(SELECT 1 FROM session_handoffs WHERE session=s.id),
+ b.state='stopped' AND b.harness='agy' AND b.launch_gen<>s.handoff
+ AND NOT EXISTS(SELECT 1 FROM box_workspaces WHERE box=b.id AND conversations),
  EXISTS(SELECT 1 FROM runtime_workers WHERE session=s.id),
  EXISTS(SELECT 1 FROM hosts h JOIN host_registrations reg ON reg.host=h.name AND reg.ssh=h.ssh AND reg.closed_at=0 WHERE h.name=? AND h.name<>b.host AND h.state='ready' AND h.create_problem='' AND h.box='' AND h.agents AND NOT h.exec_only
  AND (h.pool<>'' OR NOT EXISTS(SELECT 1 FROM host_rooms WHERE host=h.name) OR EXISTS(SELECT 1 FROM host_rooms WHERE host=h.name AND room=s.room))
  AND (json_array_length(r.only_hosts)=0 OR EXISTS(SELECT 1 FROM json_each(r.only_hosts) WHERE value=coalesce(nullif(h.pool,''),h.name))))
  FROM boxes b JOIN sessions s ON s.id=b.session JOIN rooms r ON r.id=s.room
  WHERE b.id=? AND b.session=? AND s.room=? AND coalesce(b.host,'')=? AND b.image=? AND b.updated_at=? AND b.reason=? AND b.slice=? AND b.created_at=? AND b.state=? AND b.size=? AND b.gpu_gib=? AND b.want IN ('run','stop')
- AND s.state='open' AND s.closed_at IS NULL AND r.state='open' AND r.paused_at IS NULL`, target, old.ID, old.Session, old.Room, old.Host, old.Image, old.Updated.UnixMilli(), old.Reason, old.Slice, old.PlacedAt.UnixMilli(), old.State, old.Size.Name, old.GPU).Scan(&p.Profile, &p.Want, &busy, &legacy, &worker, &eligible)
+ AND s.state='open' AND s.closed_at IS NULL AND r.state='open' AND r.paused_at IS NULL`, target, old.ID, old.Session, old.Room, old.Host, old.Image, old.Updated.UnixMilli(), old.Reason, old.Slice, old.PlacedAt.UnixMilli(), old.State, old.Size.Name, old.GPU).Scan(&p.Profile, &p.Want, &busy, &p.Handoff, &p.Launch, &pending, &stoppedAgy, &worker, &eligible)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return p, false, nil
@@ -84,7 +88,7 @@ func (s *Store) replacement(ctx context.Context, tx *sql.Tx, old box.Box, target
 		return p, false, err
 	case busy:
 		return p, false, ErrReplacementBusy
-	case legacy:
+	case pending || p.Handoff < 0 || p.Handoff > 0 && !stoppedAgy:
 		return p, false, ErrReplacementLegacy
 	case old.Host == "":
 		return p, false, ErrReplacementSource
@@ -109,7 +113,7 @@ func (s *Store) replacement(ctx context.Context, tx *sql.Tx, old box.Box, target
 	case errors.Is(err, sql.ErrNoRows):
 	case err != nil:
 		return p, false, err
-	case !local:
+	case p.Handoff != 0 || !local:
 		return p, false, ErrReplacementRuntime
 	case !stopped:
 		return p, false, ErrReplacementStop
@@ -143,7 +147,7 @@ func (s *Store) ReplaceBox(ctx context.Context, p BoxReplacement, fresh contract
 		if !ok || !current.TargetAdmission.Equal(p.TargetAdmission) {
 			return errReplacementChanged
 		}
-		if current.Interrupted != p.Interrupted || current.Profile != p.Profile || current.Want != p.Want || !slices.Equal(current.Allocations, p.Allocations) {
+		if current.Handoff != p.Handoff || current.Launch != p.Launch || current.Interrupted != p.Interrupted || current.Profile != p.Profile || current.Want != p.Want || !slices.Equal(current.Allocations, p.Allocations) {
 			return errReplacementChanged
 		}
 		return nil

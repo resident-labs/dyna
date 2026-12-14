@@ -67,6 +67,12 @@ func (s *Service) retireWorkers(ctx context.Context, session contract.SessionID,
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
+				// Only a failed lookup is known not to have sent a retire.
+				// Keep the claim and block this bind, not the whole provider.
+				if err == providerhost.ErrDisconnected {
+					failures = errors.Join(failures, err)
+					continue
+				}
 				hold := s.providerGate.HoldActivation(ctx, w.Activation, providerhost.ErrRetirementUnconfirmed.Error())
 				failures = errors.Join(failures, err, hold)
 				continue

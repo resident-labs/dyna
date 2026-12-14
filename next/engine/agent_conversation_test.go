@@ -24,8 +24,13 @@ func (r *goalRig) agentWorkspace(session contract.SessionID, workspace string, h
 func TestWorkflowAgentDispatchUsesRegisteredRightsAndOwnActivation(t *testing.T) {
 	r := newWF2Rig(t)
 	r.agentWorkspace(r.child, "box", "")
+	activateTestModel(t, r.s, crewFastModel, crewDeepModel)
+	snapshot, err := r.st.ProviderActivations(r.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
 	run := r.run(wf2OneShot).Run
-	binding := store.Admission{Profile: "fast", Model: contract.ModelChoice{Provider: contract.ModelProviderOpenAI, ID: "fast"}, Activation: private.Activation{Provider: contract.ProviderOpenAI, Account: "one", Generation: 1}}
+	binding := store.Admission{Revision: snapshot.Revision, Profile: "fast", Model: contract.ModelChoice{Provider: contract.ModelProviderOpenAI, ID: "fast"}, Activation: private.Activation{Provider: contract.ProviderOpenAI, Account: "one", Generation: 1}}
 	var previous string
 	for i, step := range []struct {
 		key      string
@@ -78,6 +83,7 @@ func TestWorkflowAgentDispatchUsesRegisteredRightsAndOwnActivation(t *testing.T)
 			t.Fatalf("active agent count=%d: %v", n, err)
 		}
 		previous = c.Generation
+		r.joinAgentCompute(r.ctx, contract.AgentEndedRequest{ID: started.Agent, Outcome: contract.TurnCompleted}, "box")
 		r.nodeEnd(run, step.key, contract.Workflow2NodeDone, `"good"`)
 		if n, err := r.st.AgentWorkOn(r.ctx, contract.ProviderOpenAI); n != 0 || err != nil {
 			t.Fatalf("idle agent count=%d: %v", n, err)

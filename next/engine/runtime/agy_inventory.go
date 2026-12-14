@@ -16,7 +16,7 @@ import (
 // cutover is empty, else for the held cutover. Each comes from the host's own inventory over its registered SSH master,
 // with each workspace that holds inert legacy agy state, never from what the store remembers of earlier machines under
 // that name. A cached driver or heartbeat is not proof of registration, identity or retirement.
-func (b *Boxes) Verify(ctx context.Context, cutover string, snapshot store.HostRegistrationSnapshot) ([]store.AgyHostEvidence, error) {
+func (b *Boxes) Verify(ctx context.Context, cutover string, snapshot store.HostRegistrationSnapshot, hostLimit time.Duration) ([]store.AgyHostEvidence, error) {
 	held, begun, err := b.Store.AgyCutover(ctx)
 	if err != nil {
 		return nil, err
@@ -31,6 +31,7 @@ func (b *Boxes) Verify(ctx context.Context, cutover string, snapshot store.HostR
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+		start := time.Now()
 		name := registration.Host
 		e := &evidence[i]
 		e.Registration, e.Host = registration.ID, name
@@ -40,14 +41,16 @@ func (b *Boxes) Verify(ctx context.Context, cutover string, snapshot store.HostR
 		host := b.hosts[name]
 		b.mu.Unlock()
 		if host == nil || !host.Registered(registration.ID, registration.SSH) {
-			e.Detail = "registered host is unavailable"
+			e.Stage, e.Detail = "registration", "registered host is unavailable"
+			e.Elapsed = time.Since(start)
 			continue
 		}
-		probe, cancel := context.WithTimeout(ctx, time.Minute)
-		inspections[i], err = host.InspectAgy(probe, registration.SSH, cutover)
+		probe, cancel := context.WithTimeout(ctx, hostLimit)
+		inspections[i], err = host.InspectAgy(probe, registration.SSH, cutover, registration.ExecOnly)
+		e.Elapsed = time.Since(start)
 		cancel()
 		if err != nil {
-			e.Detail = err.Error()
+			e.Stage, e.Detail = podman.InventoryStage(err), err.Error()
 			continue
 		}
 		defer inspections[i].Release()

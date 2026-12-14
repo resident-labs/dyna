@@ -2,36 +2,41 @@ package podman
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 func TestInspectAgyRegistration(t *testing.T) {
 	r := &runner{body: "root /volumes\nvolume box_1 dyna-box-box_1 4 1:2:1:3:10\ncomplete held\n"}
 	h := newTestHost(t, r)
 	ctx := WithRemoteCancellation(t.Context())
-	if _, err := h.InspectAgy(ctx, "user@host", "held"); err == nil {
+	if _, err := h.InspectAgy(ctx, "user@host", "held", false); InventoryStage(err) != "master" {
 		t.Fatal("accepted a missing master")
 	}
 	h.restored = true
-	if _, err := h.InspectAgy(ctx, "user@other", "held"); err == nil {
+	if _, err := h.InspectAgy(ctx, "user@other", "held", false); err == nil {
 		t.Fatal("accepted another destination")
 	}
 	h.pendingCancels["pending"] = struct{}{}
-	if _, err := h.InspectAgy(ctx, "user@host", "held"); err == nil || len(r.calls) > 0 {
+	if _, err := h.InspectAgy(ctx, "user@host", "held", false); InventoryStage(err) != "master" || len(r.calls) > 0 {
 		t.Fatal("recovered an uncertain command")
 	}
 	delete(h.pendingCancels, "pending")
-	if _, err := h.InspectAgy(ctx, "user@host", "held"); !errors.Is(err, errUnproven) || len(r.calls) > 0 {
+	if _, err := h.InspectAgy(ctx, "user@host", "held", false); !errors.Is(err, errUnproven) || len(r.calls) > 0 {
 		t.Fatal("accepted a missing master socket")
 	}
 	write(t, h.socket, "fixture", 0600)
-	inspection, err := h.InspectAgy(ctx, "user@host", "held")
+	inspection, err := h.InspectAgy(ctx, "user@host", "held", false)
 	got := inspection.Retained
 	if err != nil || len(got) != 1 || got[0].Box != "box_1" || got[0].Epoch != 4 || len(got[0].Digest) != 64 {
 		t.Fatalf("got %v, %v", got, err)
@@ -50,10 +55,29 @@ func TestInspectAgyRegistration(t *testing.T) {
 	if _, err := os.Lstat(pin); !os.IsNotExist(err) {
 		t.Fatal("the temporary inventory pin survived the observation")
 	}
-	r.status = 33
-	r.body = "SENSITIVE SENTINEL"
-	if _, err := h.InspectAgy(ctx, "user@host", "held"); err == nil || strings.Contains(err.Error(), "SENTINEL") {
-		t.Fatalf("exposed output: %v", err)
+}
+
+func TestInventoryStage(t *testing.T) {
+	r := &runner{body: "SENSITIVE SENTINEL"}
+	h := newTestHost(t, r)
+	h.restored = true
+	write(t, h.socket, "fixture", 0600)
+	for status, want := range map[int]string{
+		0: "transport", 31: "prerequisites", 32: "process", 33: "snapshot", 34: "namespace", 35: "volume",
+		36: "changed", 37: "provider", 38: "container", 39: "process", 124: "deadline", 137: "deadline", 255: "unclassified",
+	} {
+		r.status = status
+		_, err := h.InspectAgy(t.Context(), h.destination, "held", false)
+		if err == nil || InventoryStage(fmt.Errorf("PRIVATE: %w", err)) != want || strings.Contains(err.Error(), "SENTINEL") {
+			t.Fatalf("status %d: %v, want %s", status, err, want)
+		}
+	}
+	r.missingFrame = true
+	if _, err := h.InspectAgy(t.Context(), h.destination, "held", false); InventoryStage(err) != "transport" {
+		t.Fatalf("missing frame: %v", err)
+	}
+	if InventoryStage(nil) != "" || InventoryStage(context.DeadlineExceeded) != "deadline" || InventoryStage(errors.New("PRIVATE")) != "unclassified" {
+		t.Fatal("uncontrolled inventory stage")
 	}
 }
 
@@ -64,7 +88,7 @@ func TestInspectAgyHoldsOnlyThePinThroughTheBatch(t *testing.T) {
 			h := newTestHost(t, r)
 			h.restored = true
 			write(t, h.socket, "original", 0600)
-			inspection, err := h.InspectAgy(t.Context(), h.destination, "held")
+			inspection, err := h.InspectAgy(t.Context(), h.destination, "held", false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -98,7 +122,7 @@ func TestInspectAgyRejectsMasterReplacement(t *testing.T) {
 	h.restored = true
 	r.stable = h.socket
 	write(t, h.socket, "original", 0600)
-	if _, err := h.InspectAgy(t.Context(), h.destination, "held"); !errors.Is(err, errUnproven) || len(r.calls) != 1 {
+	if _, err := h.InspectAgy(t.Context(), h.destination, "held", false); !errors.Is(err, errUnproven) || len(r.calls) != 1 {
 		t.Fatalf("accepted replaced master: %v", err)
 	}
 	pin := r.calls[0][slices.Index(r.calls[0], "-S")+1]
@@ -114,19 +138,32 @@ func TestInspectAgyRejectsMasterReplacement(t *testing.T) {
 	if err := os.Symlink("some-other-master", h.socket); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.InspectAgy(t.Context(), h.destination, "held"); !errors.Is(err, errUnproven) || len(r.calls) != 1 {
+	if _, err := h.InspectAgy(t.Context(), h.destination, "held", false); !errors.Is(err, errUnproven) || len(r.calls) != 1 {
 		t.Fatal("followed a control socket symlink")
 	}
 }
 
 func TestInspectAgyInertGeneration(t *testing.T) {
-	for _, scenario := range []string{"clean", "state", "bind", "running", "paused", "restart", "active sidecar", "cross pod", "missing infra", "changed", "process", "alias", "linked state", "broken state", "orphan", "prune alias", "unknown owner", "busy", "no inspect", "foreign mount", "parent mount", "provider", "writable bind"} {
+	// Vendor commands may themselves exit with our codes. The script must
+	// report the failing check, never the vendor status or stderr.
+	wantExit := map[string]int{
+		"snapshot failure": 33, "mount failure": 38, "process failure": 39, "process": 32, "busy": 34, "changed": 36,
+		"late disk": 36, "linked state": 35, "failed inspect": 35, "failed unshare": 35, "provider": 38,
+	}
+	wantStage := map[string]string{
+		"running": "active", "restart": "active", "active sidecar": "active",
+		"duplicate identity": "volume", "foreign mount": "container", "no inspect": "container",
+	}
+	for _, scenario := range []string{
+		"clean", "state", "bind", "running", "paused", "restart", "active sidecar", "cross pod", "missing infra", "changed", "process", "alias", "linked state", "broken state", "orphan", "prune alias", "unknown owner", "busy", "no inspect", "foreign mount", "parent mount", "provider", "writable bind",
+		"linked volume", "linked data", "wrong driver", "options", "wrong path", "missing row", "duplicate row", "extra row", "wrong name", "bad json", "failed inspect", "failed unshare", "duplicate identity", "missing identity", "bad identity", "oversized names", "oversized metadata", "late disk", "late volume", "late container", "late pod", "snapshot failure", "process failure", "mount failure",
+	} {
 		t.Run(scenario, func(t *testing.T) {
 			root := t.TempDir()
 			t.Setenv("ROOT", root)
 			t.Setenv("SCENARIO", scenario)
 			t.Setenv("PATH", root+":"+os.Getenv("PATH"))
-			write(t, root+"/pgrep", "#!/bin/bash\n[[ $SCENARIO == process ]]\n", 0700)
+			write(t, root+"/pgrep", "#!/bin/bash\n[[ $SCENARIO != 'process failure' ]] || exit 2\n[[ $SCENARIO == process ]]\n", 0700)
 			write(t, root+"/podman", `#!/bin/bash
 set -eu
 main=$(printf %064d 1)
@@ -134,22 +171,48 @@ side=$(printf %064d 2)
 infra=$(printf %064d 3)
 pod=$(printf %064d 4)
 vol=$ROOT/volumes/dyna-box-box_1/_data
+if [[ $SCENARIO == 'snapshot failure' && $1 == ps ]]; then echo PRIVATE >&2; exit 37; fi
 case "$1 $2" in
  'info --format') echo "$ROOT/volumes";;
- 'ps -aq') printf '%s\n' "$main" "$side" "$infra";;
- 'pod ps') echo "$pod dyna-pod-box_1";;
+ 'ps -aq') printf '%s\n' "$main" "$side" "$infra"; if [[ $SCENARIO == 'late container' && -e $ROOT/collected ]]; then printf '%064d\n' 9; fi;;
+ 'pod ps') touch "$ROOT/listed-pods"; echo "$pod dyna-pod-box_1"; if [[ $SCENARIO == 'late pod' && -e $ROOT/collected ]]; then printf '%064d dyna-pod-box_2\n' 9; fi;;
  'volume ls')
+  if [[ $SCENARIO == 'oversized names' ]]; then printf '%0524289d\n' 1; exit 0; fi
+  if [[ $SCENARIO == 'late volume' && -e $ROOT/collected ]]; then echo dyna-box-box_2; fi
   if [[ $6 == label=dyna.stack ]]; then
    if [[ $SCENARIO == 'prune alias' ]]; then echo other; fi
   else echo dyna-box-box_1; fi
   echo dyna-box-box_1-cache;;
  'volume inspect')
-  if [[ $4 == *dyna.stack* ]]; then
-   if [[ $SCENARIO == 'unknown owner' ]]; then echo box_2; else echo box_1; fi
-  else echo "local 0 $ROOT/volumes/$5/_data"; fi;;
- 'unshare perl') shift; exec "$@";;
+  [[ $5 == -- && $# == 7 && $6 == dyna-box-box_1 && $7 == dyna-box-box_1-cache ]] || exit 125
+  driver=local options=0 path=$vol owner=box_1 name=$7
+  case $SCENARIO in
+   'unknown owner') owner=box_2;;
+   'wrong driver') driver=other;;
+   options) options=1;;
+   'wrong path') path=$ROOT/NEVER_READ_THIS_PATH;;
+   'duplicate row') name=$6;;
+   'extra row') echo '["extra","local",0,"/other",""]';;
+   'wrong name') name=dyna-box-box_1-other;;
+   'bad json') echo 'NEVER_READ_THIS_PATH';;
+   'oversized metadata') printf '%8388609s' ' ';;
+   'late disk') mkdir "$ROOT/volumes/dyna-box-box_2";;
+  esac
+  printf '["%s","local",0,"%s/volumes/%s/_data","%s"]\n' "$name" "$ROOT" "$7" "$owner"
+  if [[ $SCENARIO == 'missing row' ]]; then exit 0; fi
+  printf '["%s","%s",%s,"%s",""]\n' "$6" "$driver" "$options" "$path"
+  touch "$ROOT/collected"
+  [[ $SCENARIO != 'failed inspect' ]] || exit 125;;
+ 'unshare perl')
+  case $SCENARIO in
+   'duplicate identity') cat >/dev/null; printf '1:2\n1:2\n';;
+   'missing identity') cat >/dev/null; echo 1:2;;
+   'bad identity') cat >/dev/null; printf '1:2\nNEVER_READ_THIS_PATH\n';;
+   *) shift; "$@"; [[ $SCENARIO != 'failed unshare' ]] || exit 125;;
+  esac;;
  'container inspect')
   if [[ $4 == *'printf '* ]]; then
+   if [[ $SCENARIO == 'mount failure' ]]; then echo PRIVATE >&2; exit 32; fi
    if [[ $SCENARIO == alias ]]; then printf '%s\0' "$ROOT/alias"; fi
    if [[ $SCENARIO == provider ]]; then printf '%s\0' "$ROOT/agy/tokens/private"; fi
    exit 0
@@ -193,6 +256,17 @@ esac`, 0700)
 				if err := os.Symlink(dir, root+"/alias"); err != nil {
 					t.Fatal(err)
 				}
+			case "linked volume", "linked data":
+				target := dir
+				if scenario == "linked volume" {
+					target = filepath.Dir(target)
+				}
+				if err := os.Rename(target, root+"/elsewhere"); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(root+"/elsewhere", target); err != nil {
+					t.Fatal(err)
+				}
 			case "linked state", "broken state":
 				target := dir + "/state"
 				if scenario == "broken state" {
@@ -219,12 +293,26 @@ esac`, 0700)
 				write(t, dir+"/state/agy/private", "SENSITIVE SENTINEL", 0600)
 			}
 			out, err := shell(t, nil, agyRetainedScript, root, "held")
-			if bytes.Contains(out, []byte("SENSITIVE SENTINEL")) || bytes.Contains(out, []byte("tokens/private")) {
+			if want, ok := wantExit[scenario]; ok {
+				var exit *exec.ExitError
+				if !errors.As(err, &exit) || exit.ExitCode() != want || len(exit.Stderr) != 0 {
+					t.Fatalf("expected quiet status %d, got %v", want, err)
+				}
+			}
+			if scenario == "oversized names" {
+				if _, err := os.Stat(root + "/listed-pods"); !os.IsNotExist(err) {
+					t.Fatal("oversized selection reached the next snapshot")
+				}
+			}
+			if bytes.Contains(out, []byte("SENSITIVE SENTINEL")) || bytes.Contains(out, []byte("tokens/private")) || bytes.Contains(out, []byte("NEVER_READ_THIS_PATH")) {
 				t.Fatal("private output")
 			}
 			if err == nil {
 				got, parseErr := retainedNamespaces(out, root, "held")
 				err = parseErr
+				if want := wantStage[scenario]; want != "" && InventoryStage(err) != want {
+					t.Fatalf("stage %q, want %q", InventoryStage(err), want)
+				}
 				if scenario == "clean" && len(got) != 0 {
 					t.Fatalf("unexpected findings %v", got)
 				}
@@ -247,5 +335,212 @@ esac`, 0700)
 				}
 			}
 		})
+	}
+}
+
+func TestInspectAgyBulkVolumeInventory(t *testing.T) {
+	for _, tc := range []struct{ boxes, children, calls int }{{0, 0, 15}, {1, 0, 17}, {50, 0, 17}, {50, 25, 17}} {
+		t.Run(fmt.Sprintf("%d+%d", tc.boxes, tc.children), func(t *testing.T) {
+			spec, root := providerFixture(t)
+			proof, err := CaptureProvider(t.Context(), spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(root+"/podman", root+"/sample"); err != nil {
+				t.Fatal(err)
+			}
+			write(t, root+"/podman", `#!/bin/bash
+set -eu
+root=$PROOF_ROOT
+echo "$1 $2" >> "$root/calls"
+# Inspect, unshare and the final snapshots all see every shared lock held.
+if [[ "$1 $2" == 'volume inspect' || $1 == unshare || -e $root/scanning ]]; then
+ "$FIXTURE_PERL" -MFcntl=:flock -e 'for (@ARGV) {open(my $fd,"<",$_) or die; die if flock($fd,LOCK_EX|LOCK_NB)}' -- "$root"/locks/*.{lock,rotate}
+fi
+case "$1 $2" in
+ 'info --format') if [[ $3 == '{{.Store.VolumePath}}' ]]; then echo "$root/volumes"; else exec "$root/sample" "$@"; fi;;
+ 'ps -aq') echo "$PROOF_ID"; printf '%064d\n' 5;;
+ 'pod ps') ;;
+ 'container inspect')
+  if [[ $4 == *'dyna.provider.activation'* ]]; then exec "$root/sample" "$@"; fi
+  if [[ $4 != *'printf '* ]]; then printf '{"ID":"%064d","Name":"other","Mounts":[]}\n' 5; fi;;
+ 'volume ls') if [[ $6 == label=dyna.stack ]]; then cat "$root/tagged"; else cat "$root/names"; fi;;
+ 'volume inspect')
+  [[ $4 == '[{{json .Name}},{{json .Driver}},{{len .Options}},{{json .Mountpoint}},{{json (index .Labels "dyna.stack")}}]' && $5 == -- ]]
+  shift 5
+  [[ $(printf '%s\n' "$@") == "$(cat "$root/names")" ]]
+  touch "$root/scanning"
+  # The source is allowed to reply out of order.
+  tac "$root/metadata-rows";;
+ 'unshare perl') shift 2; exec "$FIXTURE_PERL" "$@";;
+ *) exit 125;;
+esac`, 0700)
+			var names, tagged, metadata, want strings.Builder
+			fmt.Fprintf(&want, "root %s/volumes\n", root)
+			for i := range tc.boxes {
+				id := fmt.Sprintf("box_%02d", i)
+				for _, ext := range []string{"lock", "rotate", "epoch"} {
+					write(t, root+"/locks/box-"+id+"."+ext, fmt.Sprintf("%d\n", i+1), 0600)
+				}
+				for _, suffix := range []string{"", "-cache"} {
+					name := "dyna-box-" + id + suffix
+					owner := ""
+					if suffix != "" {
+						if i >= tc.children {
+							continue
+						}
+						owner = id
+						fmt.Fprintln(&tagged, name)
+					}
+					dir := root + "/volumes/" + name + "/_data"
+					write(t, dir+"/work/NEVER_READ_THIS_PATH", "PRIVATE CONTENT", 0600)
+					fmt.Fprintln(&names, name)
+					row, err := json.Marshal([]any{name, "local", 0, dir, owner})
+					if err != nil {
+						t.Fatal(err)
+					}
+					fmt.Fprintln(&metadata, string(row))
+					info, err := os.Stat(dir)
+					if err != nil {
+						t.Fatal(err)
+					}
+					stat := info.Sys().(*syscall.Stat_t)
+					fmt.Fprintf(&want, "volume %s %s %d %d:%d\n", id, name, i+1, stat.Dev, stat.Ino)
+				}
+			}
+			write(t, root+"/names", names.String(), 0600)
+			write(t, root+"/tagged", tagged.String(), 0600)
+			write(t, root+"/metadata-rows", metadata.String(), 0600)
+			out, err := shell(t, nil, agyRetainedScript, root, "held", proof.id, proof.launch, providerObservation)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fmt.Fprintf(&want, "id %064d\n{\"ID\":\"%064d\",\"Name\":\"other\",\"Mounts\":[]}\ncomplete held\nprovider %s\n", 5, 5, proof.observation)
+			if string(out) != want.String() {
+				t.Fatal("unexpected inventory order, identity or extra data")
+			}
+			calls, err := os.ReadFile(root + "/calls")
+			if err != nil {
+				t.Fatal(err)
+			}
+			bulk := 0
+			if tc.boxes > 0 {
+				bulk = 1
+			}
+			if bytes.Count(calls, []byte("\n")) != tc.calls || bytes.Count(calls, []byte("volume inspect\n")) != bulk || bytes.Count(calls, []byte("unshare perl\n")) != bulk {
+				t.Fatalf("unexpected commands:\n%s", calls)
+			}
+		})
+	}
+}
+
+func TestInspectAgyMissingPrerequisites(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("ROOT", root)
+	t.Setenv("PATH", root+":"+os.Getenv("PATH"))
+	write(t, root+"/pgrep", "#!/bin/bash\nexit 1\n", 0700)
+	write(t, root+"/podman", `#!/bin/bash
+set -eu
+[[ -f $ROOT/available ]] || exit 127
+case "$1 $2" in
+ 'ps -aq'|'volume ls'|'pod ps') ;;
+ 'info --format') echo "$ROOT/volumes";;
+ *) exit 125;;
+esac`, 0700)
+	for _, missing := range []string{"available", "volumes", "data"} {
+		if _, err := shell(t, nil, agyRetainedScript, root+"/data", "held"); err == nil {
+			t.Fatalf("accepted missing %s", missing)
+		}
+		if _, err := os.Stat(root + "/" + missing); !os.IsNotExist(err) {
+			t.Fatal("host modified by inventory")
+		}
+		if missing == "available" {
+			write(t, root+"/available", "", 0600)
+		} else if err := os.Mkdir(root+"/"+missing, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err := shell(t, nil, agyRetainedScript, root+"/data", "held")
+	if err != nil || string(out) != "root "+root+"/volumes\ncomplete held\n" {
+		t.Fatalf("failed to recover after prerequisites restored: %v", err)
+	}
+}
+
+// Run the actual framed command against a disposable shell, never SSH. The
+// Podman stub records even an innocent-looking info or version invocation.
+func TestInspectAgyPrerequisitesBeforePodman(t *testing.T) {
+	root := t.TempDir()
+	bin := root + "/bin"
+	if err := os.Mkdir(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"bash", "timeout", "mktemp", "rm", "head", "wc", "cat", "realpath"} {
+		path, err := exec.LookPath(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(path, bin+"/"+name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	data := root + "/data"
+	h, err := New("user@host", t.TempDir(), "host", nativeShellRunner{}, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.restored = true
+	write(t, h.socket, "master", 0600)
+	t.Setenv("PATH", bin)
+	check := func(execOnly bool, want string) {
+		t.Helper()
+		if _, err := h.InspectAgy(t.Context(), h.destination, "", execOnly); InventoryStage(err) != want {
+			t.Fatalf("got %v, want %s", err, want)
+		}
+		if _, err := os.Stat(root + "/invoked"); !os.IsNotExist(err) {
+			t.Fatal("invoked Podman before proving prerequisites")
+		}
+	}
+	check(true, "data-root")
+	if err := os.Mkdir(data, 0700); err != nil {
+		t.Fatal("created data directory during inspection", err)
+	}
+	check(true, "podman-absent")
+	write(t, bin+"/podman", "#!/bin/bash\n: > "+quote(root+"/invoked")+"\nexit 1\n", 0700)
+	check(true, "exec-only-store")
+	check(false, "prerequisites") // missing scanner tools
+	if err := os.Remove(data); err != nil {
+		t.Fatal(err)
+	}
+	check(false, "data-root")
+	if err := os.Remove(bin + "/timeout"); err != nil {
+		t.Fatal(err)
+	}
+	check(false, "prerequisites") // no unbounded fallback
+}
+
+func TestInspectAgyDeadlines(t *testing.T) {
+	root := t.TempDir()
+	h, err := New("user@host", t.TempDir(), "host", nativeShellRunner{}, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.restored = true
+	write(t, h.socket, "master", 0600)
+	t.Setenv("PATH", root+":"+os.Getenv("PATH"))
+	write(t, root+"/pgrep", "#!/bin/bash\nexit 1\n", 0700)
+	write(t, root+"/podman", "#!/bin/bash\nexec sleep 60\n", 0700)
+	if err := h.lock(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	wait, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
+	defer cancel()
+	if _, err := h.InspectAgy(wait, h.destination, "", false); InventoryStage(err) != "deadline" {
+		t.Fatal(err)
+	}
+	h.unlock()
+	probe, stop := context.WithTimeout(t.Context(), 2*time.Second)
+	defer stop()
+	if _, err := h.InspectAgy(probe, h.destination, "", false); InventoryStage(err) != "deadline" || probe.Err() != nil {
+		t.Fatalf("remote command outlived local timeout: %v, %v", err, probe.Err())
 	}
 }

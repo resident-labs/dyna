@@ -157,12 +157,59 @@ func bumpActivation(ctx context.Context, tx *sql.Tx, draw bool) (int64, error) {
 	return generation, err
 }
 
+// A first activation closes the in-box model route immediately. No running
+// legacy turn has a bound activation on which it could finish draining.
+var ErrLegacyWork = errors.New("legacy work still needs this provider; let its turns, requests and workflows finish before first activation")
+
+// LegacyRoutes describes the models a provider could serve before its first
+// activation. The caller holds the profile view through commit. Unknown models
+// and profiles cannot establish that a turn or workflow is unaffected.
+type LegacyRoutes struct {
+	Models          map[string]bool // listed model → provider is among its possible routes
+	ProfileAffected func(contract.ProfileName) bool
+}
+
+func (l LegacyRoutes) check(ctx context.Context, tx *sql.Tx) error {
+	// Old agent records have no reliable dispatch model. A crew cannot run on
+	// compute at all. Neither is safe to move partway through its run.
+	var busy bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM agents WHERE state=?) OR EXISTS(SELECT 1 FROM workflow_runs WHERE state=?)`, AgentRunning, contract.WorkflowRunning).Scan(&busy); err != nil {
+		return err
+	}
+	if busy {
+		return ErrLegacyWork
+	}
+	models, err := listIDs[string](ctx, tx, `SELECT DISTINCT dispatched_model FROM turns WHERE ended_at IS NULL AND harness!=?`, contract.HarnessAgy)
+	if err != nil {
+		return err
+	}
+	for _, id := range models {
+		if affected, known := l.Models[id]; !known || affected {
+			return ErrLegacyWork
+		}
+	}
+	// A profile may have changed during a turn. Check it as well as the
+	// dispatched model. Even an idle inbox can receive work without a new turn.
+	profiles, err := listIDs[contract.ProfileName](ctx, tx, `SELECT s.profile FROM sessions s JOIN turns t ON t.session=s.id WHERE t.ended_at IS NULL
+ UNION SELECT s.profile FROM sessions s JOIN wf_runs r ON r.session=s.id WHERE r.state IN ('running','idle')
+ UNION SELECT p.value FROM wf_runs r,json_each(r.profiles) p WHERE r.state IN ('running','idle')`)
+	if err != nil {
+		return err
+	}
+	for _, name := range profiles {
+		if l.ProfileAffected == nil || l.ProfileAffected(name) {
+			return ErrLegacyWork
+		}
+	}
+	return nil
+}
+
 // BeginProviderSwitch starts the owner's switch of provider to account and draws a generation no activation has had. It
 // returns the row as it was (none for a provider not governed yet) and the attempt to start. From an active provider, or
 // one not governed yet, the switch drains: the provider admits no new work, and work already running on its account goes on
 // for a bound. A held provider's account is not trusted to serve again, so its switch starts with the route closed; and while
 // a runtime it recorded may still run, the switch does not begin at all: the caller stops that runtime first.
-func (s *Store) BeginProviderSwitch(ctx context.Context, provider contract.AccountProvider, account contract.AccountID, now time.Time) (before ProviderActivation, attempt private.Activation, err error) {
+func (s *Store) BeginProviderSwitch(ctx context.Context, legacy LegacyRoutes, provider contract.AccountProvider, account contract.AccountID, now time.Time) (before ProviderActivation, attempt private.Activation, err error) {
 	err = s.Write(ctx, func(tx *sql.Tx) error {
 		row, err := scanActivation(tx.QueryRowContext(ctx, "SELECT "+activationColumns+" FROM provider_activations WHERE provider=?", provider))
 		if errors.Is(err, sql.ErrNoRows) {
@@ -174,6 +221,10 @@ func (s *Store) BeginProviderSwitch(ctx context.Context, provider contract.Accou
 		before = row
 		state := contract.ProviderDraining
 		switch {
+		case row.Provider == "" && provider != contract.ProviderAgy:
+			if err := legacy.check(ctx, tx); err != nil {
+				return err
+			}
 		case row.Provider == "" || row.State == contract.ProviderActive:
 		case row.State == contract.ProviderHeld && row.Live.Account == "":
 			state = contract.ProviderSwitching
@@ -336,12 +387,13 @@ func (s *Store) ProviderWork(ctx context.Context, sessions []contract.SessionID)
 	return n, err
 }
 
-// UnclosedSessions are the sessions not closed yet, with their room, name and profile: the sessions a switch may affect.
+// UnclosedSessions are the sessions not closed yet, with their room, name, profile and whether each is root: the sessions a
+// switch may affect.
 func (s *Store) UnclosedSessions(ctx context.Context) ([]Session, error) {
 	return queryAll(ctx, s.Read(), func(rows scanner) (session Session, err error) {
-		err = rows.Scan(&session.ID, &session.Room, &session.Name, &session.Profile)
+		err = rows.Scan(&session.ID, &session.Room, &session.Name, &session.Profile, &session.Root)
 		return
-	}, "SELECT id,room,name,profile FROM sessions WHERE closed_at IS NULL ORDER BY created_at,id")
+	}, "SELECT id,room,name,profile,parent IS NULL FROM sessions WHERE closed_at IS NULL ORDER BY created_at,id")
 }
 
 // LegacyBoxSessions are the open sessions whose box is laid out for the legacy harness: an agent harness in the box, or no

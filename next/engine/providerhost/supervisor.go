@@ -31,6 +31,7 @@ import (
 )
 
 var (
+	errLookup                = errors.New("could not inspect provider container")
 	ErrDisconnected          = errors.New("provider link disconnected")
 	ErrRuntimeLost           = errors.New("provider runtime identity lost: hold for a new activation")
 	ErrConversationLost      = errors.New("provider conversation lost: reconcile before a fresh generation")
@@ -66,6 +67,10 @@ func identity(a private.Activation) string {
 	return fmt.Sprintf("%x", sha256.Sum256(fmt.Appendf(nil, "%q:%q:%d", a.Provider, a.Account, a.Generation)))
 }
 
+func validBoot(boot string) bool {
+	return len(boot) >= 16 && len(boot) <= 80 && !strings.ContainsAny(boot, " \t\r\n\x00")
+}
+
 // An interrupted start may not have published a receipt. A damaged receipt
 // is different: we cannot establish which immutable container must be gone.
 func (s *Supervisor) receipt(a private.Activation) (id, boot string, err error) {
@@ -77,7 +82,7 @@ func (s *Supervisor) receipt(a private.Activation) (id, boot string, err error) 
 		return "", "", nil
 	}
 	id, boot, ok := strings.Cut(string(record), " ")
-	if b, decodeErr := hex.DecodeString(id); err != nil || !ok || decodeErr != nil || len(b) != 32 || boot == "" {
+	if b, decodeErr := hex.DecodeString(id); err != nil || !ok || decodeErr != nil || len(b) != 32 || !validBoot(boot) {
 		return "", "", ErrRuntimeLost
 	}
 	return id, boot, nil
@@ -89,7 +94,7 @@ func exists(ctx context.Context, ref string) (bool, error) {
 		if ctx.Err() == nil && errors.As(err, &exit) && exit.ExitCode() == 1 {
 			return false, nil
 		}
-		return false, errors.New("could not confirm provider container presence")
+		return false, errLookup
 	}
 	return true, nil
 }
@@ -104,12 +109,15 @@ func lookup(ctx context.Context, a private.Activation) (id string, running bool,
 		return "", false, err
 	}
 	out, err := exec.CommandContext(ctx, "podman", "container", "inspect", "--format", `{{.ID}} {{.State.Running}} {{index .Config.Labels "`+activationLabel+`"}}`, name(a)).Output()
+	if err != nil {
+		return "", false, errLookup
+	}
 	fields := strings.Fields(string(out))
-	if err != nil || len(fields) != 3 || fields[2] != identity(a) || (fields[1] != "true" && fields[1] != "false") {
-		return "", false, errors.New("could not verify provider container ownership")
+	if len(fields) != 3 || fields[2] != identity(a) || (fields[1] != "true" && fields[1] != "false") {
+		return "", false, ErrRuntimeLost
 	}
 	if b, err := hex.DecodeString(fields[0]); err != nil || len(b) != 32 {
-		return "", false, errors.New("invalid provider container ID")
+		return "", false, ErrRuntimeLost
 	}
 	return fields[0], fields[1] == "true", nil
 }
@@ -118,10 +126,10 @@ func lookup(ctx context.Context, a private.Activation) (id string, running bool,
 // start leaves the provider held until Stop confirms cleanup. Only the CLI needs
 // a local sign-in: PiG uses the activation-bound engine proxy over the link.
 func (s *Supervisor) Start(ctx context.Context, a private.Activation) error {
-	return s.start(ctx, a, false)
+	return s.start(ctx, a, noSmoke)
 }
 
-func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke bool) (result error) {
+func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke smokeMode) (result error) {
 	// Reserve an unproven boot before any I/O. Revoke must be able to
 	// invalidate it without waiting for Podman or the receipt sync.
 	var pending *agyBoot
@@ -154,8 +162,9 @@ func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke bool
 	}
 	fresh := original == ""
 	// A persisted receipt alone cannot re-establish an agy process tree.
-	if original != id || pending != nil && !fresh {
-		return ErrRuntimeLost
+	verify := pending != nil || smoke == proofSmoke
+	if original != id || verify && !fresh {
+		return smoke.loss("preflight-identity")
 	}
 	var expected podman.ProviderSpec
 	if fresh {
@@ -186,24 +195,33 @@ func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke bool
 		}
 		id, running, err = lookup(ctx, a)
 		if err != nil {
+			if err == ErrRuntimeLost {
+				return smoke.loss("launch-ownership")
+			}
 			return err
 		}
 		if id != expected.ID {
-			return ErrRuntimeLost
+			return smoke.loss("launch-id")
 		}
 	}
 	if !running {
-		return ErrRuntimeLost
+		return smoke.loss("launch-stopped")
 	}
 	var proof podman.ProviderProof
-	if pending != nil {
+	if verify {
 		proof, err = podman.CaptureProvider(ctx, expected)
 		if err != nil {
-			return ErrRuntimeLost
+			return smoke.loss("before-probe: " + err.Error())
 		}
 	}
 	boot, err := exec.CommandContext(ctx, "podman", "exec", id, runtimeBinary, "provider-link", "probe").Output()
-	if err != nil || len(boot) < 16 || len(boot) > 80 || strings.ContainsAny(string(boot), " \t\r\n") {
+	if err != nil || !validBoot(string(boot)) {
+		if smoke == proofSmoke {
+			if err != nil {
+				return errors.New("provider proof: probe-exec")
+			}
+			return errors.New("provider proof: probe-receipt")
+		}
 		return errors.New("provider runtime not ready")
 	}
 	if !fresh {
@@ -212,9 +230,13 @@ func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke bool
 		}
 		return nil
 	}
-	if pending != nil {
-		if after, err := podman.CaptureProvider(ctx, expected); err != nil || after != proof {
-			return ErrRuntimeLost
+	if verify {
+		after, err := podman.CaptureProvider(ctx, expected)
+		if err != nil {
+			return smoke.loss("after-probe: " + err.Error())
+		}
+		if after != proof {
+			return smoke.loss("observation-changed")
 		}
 	}
 	if err := s.recordBoot(a, id, string(boot)); err != nil {
@@ -233,18 +255,23 @@ func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke bool
 
 // launch returns exactly the identity and mounts used for this activation.
 // Never rediscover expected paths from a later binary or from Podman inspect.
-func (s *Supervisor) launch(ctx context.Context, a private.Activation, smoke bool) (podman.ProviderSpec, error) {
+func (s *Supervisor) launch(ctx context.Context, a private.Activation, smoke smokeMode) (podman.ProviderSpec, error) {
 	if !filepath.IsAbs(s.Binary) || strings.Contains(s.Binary, ":") {
 		return podman.ProviderSpec{}, errors.New("invalid runtime binary mount")
 	}
 	spec := podman.ProviderSpec{Name: name(a), ActivationLabel: identity(a), ReadOnlyBinds: map[string]string{runtimeBinary: s.Binary}}
 	args := []string{"run", "--detach", "--pull=never", "--name", spec.Name, "--label", activationLabel + "=" + spec.ActivationLabel,
-		"--cgroupns=private", "--cpus=4", "--memory=4g", "--memory-swap=4g", "--pids-limit=1024", "--tmpfs=/tmp:rw,nosuid,nodev,size=1g,mode=1777",
+		"--cgroupns=private", "--cpus=4", "--memory=4g", "--memory-swap=4g", "--pids-limit=1024", "--tmpfs=/tmp:" + podman.ProviderTmpfsOptions,
 		"--network=none", "--http-proxy=false", "--read-only", "--cap-drop=all", "--security-opt=no-new-privileges",
 		"--userns=keep-id:uid=1000,gid=1000", "--user=1000:1000", "--workdir=/tmp", "--log-driver=none"}
 	adapter := "pig"
-	if smoke {
+	if smoke != noSmoke {
 		adapter = "smoke"
+		if smoke == proofSmoke {
+			if err := s.addProofFixtures(spec.ReadOnlyBinds); err != nil {
+				return podman.ProviderSpec{}, err
+			}
+		}
 	} else if a.Provider == contract.ProviderAgy {
 		account := string(a.Account)
 		if !filepath.IsAbs(s.Layout.HostData) || strings.Contains(s.Layout.HostData, ":") || !filepath.IsLocal(account) || filepath.Base(account) != account || account == "." || strings.Contains(account, ":") {
@@ -270,7 +297,8 @@ func (s *Supervisor) launch(ctx context.Context, a private.Activation, smoke boo
 	for _, target := range slices.Sorted(maps.Keys(spec.ReadOnlyBinds)) {
 		args = append(args, "--volume", spec.ReadOnlyBinds[target]+":"+target+":ro")
 	}
-	args = append(args, "localhost/"+podman.BaseTag(images.BaseContainerfile), runtimeBinary, "provider-runtime", adapter)
+	// The base image's tini would be PID 1 instead of our pinned executable.
+	args = append(args, "--init=false", "--entrypoint="+runtimeBinary, "localhost/"+podman.BaseTag(images.BaseContainerfile), "provider-runtime", adapter)
 	launched, err := exec.CommandContext(ctx, "podman", args...).Output()
 	if err != nil {
 		return podman.ProviderSpec{}, errors.New("could not start provider container")
@@ -368,9 +396,13 @@ func (s *Supervisor) link(ctx context.Context, a private.Activation, session con
 	defer cancel()
 	id, running, err := lookup(check, a)
 	if err != nil {
-		if a.Provider == contract.ProviderAgy && check.Err() == nil {
+		// Failed observation denies this link, not the activation. Only the
+		// engine may retry with Resume, never by recreating the worker.
+		if err == errLookup {
+			return nil, ErrDisconnected
+		}
+		if err == ErrRuntimeLost {
 			s.Revoke(a)
-			return nil, errors.Join(ErrRuntimeLost, err)
 		}
 		return nil, err
 	}
@@ -384,7 +416,8 @@ func (s *Supervisor) link(ctx context.Context, a private.Activation, session con
 }
 
 // Retire permanently ends one native conversation, never its compute or the
-// other workers in this provider. A disconnected Serve alone does not retire it.
+// other workers in this provider. ErrDisconnected means the lookup failed
+// before any retire command. Once attempted, only confirmation is success.
 func (s *Supervisor) Retire(ctx context.Context, a private.Activation, session contract.SessionID, generation string) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()

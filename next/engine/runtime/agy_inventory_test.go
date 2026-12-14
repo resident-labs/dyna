@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/box/podman"
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/engine"
 	"github.com/resident-labs/dyna/engine/store"
 )
 
@@ -76,7 +78,7 @@ func TestVerifyAgyRetirementCoversEveryOpenRegistration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := b.Verify(ctx, "not-held", snapshot); err == nil {
+	if _, err := b.Verify(ctx, "not-held", snapshot, time.Minute); err == nil {
 		t.Fatal("verified without a hold")
 	}
 	probe := &inventoryRunner{}
@@ -99,7 +101,7 @@ func TestVerifyAgyRetirementCoversEveryOpenRegistration(t *testing.T) {
 		b.hosts[r.Host] = h
 	}
 	inspect := func(ctx context.Context, snapshot store.HostRegistrationSnapshot) ([]store.AgyHostEvidence, error) {
-		return b.Verify(ctx, "", snapshot)
+		return b.Verify(ctx, "", snapshot, time.Minute)
 	}
 	refuse := func() {
 		t.Helper()
@@ -136,7 +138,7 @@ func TestVerifyAgyRetirementCoversEveryOpenRegistration(t *testing.T) {
 			}
 		}
 	}
-	if evidence, err := b.Verify(ctx, "", snapshot); err == nil || evidence != nil || !strings.Contains(err.Error(), "host a connection changed") {
+	if evidence, err := b.Verify(ctx, "", snapshot, time.Minute); err == nil || evidence != nil || !strings.Contains(err.Error(), "host a connection changed") {
 		t.Fatalf("accepted a partial batch after a master swap: %+v, %v", evidence, err)
 	}
 	probe.during = nil
@@ -151,10 +153,10 @@ func TestVerifyAgyRetirementCoversEveryOpenRegistration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := b.Verify(ctx, "", snapshot); err == nil {
+	if _, err := b.Verify(ctx, "", snapshot, time.Minute); err == nil {
 		t.Fatal("inspected as before the cutover once it began")
 	}
-	if _, err := b.Verify(ctx, "different", snapshot); err == nil {
+	if _, err := b.Verify(ctx, "different", snapshot, time.Minute); err == nil {
 		t.Fatal("verified a different cutover")
 	}
 	probe.cutover = hold.ID
@@ -163,12 +165,12 @@ func TestVerifyAgyRetirementCoversEveryOpenRegistration(t *testing.T) {
 			t.Fatal("removed host during inspection")
 		}
 	}
-	got, err := b.Verify(ctx, hold.ID, snapshot)
+	got, err := b.Verify(ctx, hold.ID, snapshot, time.Minute)
 	if err != nil || len(got) != 2 || got[0].Host != "a" || got[0].Registration != 1 || !got[0].Verified || !got[1].Verified {
 		t.Fatal(got, err)
 	}
 	probe.state = 35
-	got, err = b.Verify(ctx, hold.ID, snapshot)
+	got, err = b.Verify(ctx, hold.ID, snapshot, time.Minute)
 	if err != nil || len(got) != 2 || got[0].Verified || strings.Contains(got[0].Detail, "PRIVATE") || !strings.Contains(got[0].Detail, "complete host inventory") || got[1].Verified {
 		t.Fatal(got, err)
 	}
@@ -222,7 +224,7 @@ id ` + container + `
 		t.Fatal(err)
 	}
 	inspect := func(ctx context.Context, snapshot store.HostRegistrationSnapshot) ([]store.AgyHostEvidence, error) {
-		return b.Verify(ctx, "", snapshot)
+		return b.Verify(ctx, "", snapshot, time.Minute)
 	}
 	b.hosts["reused"] = old
 	if _, err := s.PlanAgyCutover(ctx, inspect); err == nil {
@@ -240,7 +242,7 @@ id ` + container + `
 	probe.cutover = hold.ID
 	for _, observed := range []string{"", strings.Replace(volume, " 4 ", " 5 ", 1), volume} {
 		probe.volume = observed
-		evidence, err := b.Verify(ctx, hold.ID, plan.Snapshot)
+		evidence, err := b.Verify(ctx, hold.ID, plan.Snapshot, time.Minute)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -265,5 +267,107 @@ id ` + container + `
 	}
 	if err := s.CheckBoxAccess(ctx, "reused", "box_1"); !errors.Is(err, box.ErrRetained) {
 		t.Fatal(err)
+	}
+}
+
+// No accounts, token files, models or provider runtime are configured. Even
+// an identified engine must use strict inventory, not an activation preview.
+func TestAgyInspectUsesStrictInventory(t *testing.T) {
+	ctx := t.Context()
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	b := &Boxes{Store: st, hosts: map[contract.HostName]*podman.Host{}}
+	actions := engine.New(st, nil, nil, time.Now).ConfigureAccounts(nil, nil)
+	actions.SetAgyVerifier(b)
+	owner := contract.Principal{Kind: contract.PrincipalOwner}
+	inspect := func() []contract.AgyInspectHost {
+		t.Helper()
+		out, problem := actions.AgyInspect(ctx, owner, contract.AgyInspectRequest{})
+		if problem != nil {
+			t.Fatal(problem)
+		}
+		data, err := json.Marshal(out)
+		if err != nil || strings.Contains(string(data), "PRIVATE") || strings.Contains(string(data), "box_1") {
+			t.Fatalf("inventory output leaked: %s", data)
+		}
+		return out.Hosts
+	}
+	if _, problem := actions.AgyInspect(ctx, owner, contract.AgyInspectRequest{}); problem == nil {
+		t.Fatal("empty batch accepted")
+	}
+	probed := &inventoryRunner{volume: "volume box_1 dyna-box-box_1 4 1:2:1:3:10\n"}
+	failed := &inventoryRunner{state: 35}
+	execOnly := &inventoryRunner{} // even a spurious complete response cannot prove a store
+	for i, r := range []*inventoryRunner{probed, failed, execOnly, nil} {
+		name := contract.HostName(fmt.Sprintf("node%d", i))
+		ssh := "PRIVATE@" + string(name)
+		if err := st.AddHost(ctx, box.Host{Name: name, SSH: ssh, State: box.HostReady, EngineHost: new(i == 0), ExecOnly: i == 2}); err != nil {
+			t.Fatal(err)
+		}
+		if r == nil {
+			continue
+		}
+		h, err := podman.New(ssh, t.TempDir(), string(name), r, "/data")
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.SetAgyAdmission(func(ctx context.Context, mutate bool) (box.AgyAdmission, func(), error) {
+			return st.AgyAdmission(ctx, name, mutate)
+		})
+		if _, err := h.MachineID(ctx); err != nil {
+			t.Fatal(err)
+		}
+		b.hosts[name] = h
+	}
+	if _, problem := actions.AgyInspect(ctx, contract.Principal{Kind: contract.PrincipalSession}, contract.AgyInspectRequest{}); problem == nil || problem.Code != contract.ErrForbidden {
+		t.Fatal("session inspection", problem)
+	}
+	probed.during = func() {
+		if _, problem := actions.AgyInspect(ctx, owner, contract.AgyInspectRequest{}); problem == nil || problem.Code != contract.ErrConflict {
+			t.Fatal("queued simultaneous diagnostic", problem)
+		}
+	}
+	got := inspect()
+	if len(got) != 4 || got[0].Inert == nil || *got[0].Inert != 1 || got[0].Registration != 1 || got[1].Failure != "volume" || got[2].Failure != "exec-only-store" || got[3].Failure != "registration" {
+		t.Fatalf("wrong observations: %+v", got)
+	}
+	if _, begun, err := st.AgyCutover(ctx); err != nil || begun {
+		t.Fatal("inspection took a hold", err)
+	}
+	if err := st.AgyCutoverPossible(ctx); !errors.Is(err, store.ErrAgyCutoverImpossible) {
+		t.Fatal("inspection enabled the engine", err)
+	}
+	if err := st.SetEngineHost(ctx, 1, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RemoveHost(ctx, "node3"); err != nil {
+		t.Fatal(err)
+	}
+	failed.state = 0
+	probed.during = nil
+	probed.volume = ""
+	if _, err := st.PlanAgyCutover(ctx, func(ctx context.Context, snapshot store.HostRegistrationSnapshot) ([]store.AgyHostEvidence, error) {
+		return b.Verify(ctx, "", snapshot, time.Minute)
+	}); err == nil || !strings.Contains(err.Error(), "exec-only") {
+		t.Fatal("activation accepted a store the diagnostic refused", err)
+	}
+	failed.during = func() {
+		if err := st.AddHost(ctx, box.Host{Name: "new", State: box.HostReady}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, h := range inspect() {
+		if h.Inert != nil || h.Failure != "batch-changed" {
+			t.Fatal("stale observation", h)
+		}
+	}
+	failed.during = func() { delete(b.hosts, "node0") }
+	for _, h := range inspect() {
+		if h.Inert != nil || h.Failure != "batch-unavailable" {
+			t.Fatal("changed driver accepted", h)
+		}
 	}
 }

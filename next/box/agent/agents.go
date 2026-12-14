@@ -77,6 +77,11 @@ const abandonedMarker = "abandoned"
 // NewAgents keeps every resumable generation. Only the engine knows which one
 // is current; its ID need not sort after a retired or a pre-migration folder.
 func NewAgents(ctx context.Context, config AgentsConfig) *Agents {
+	agents := &Agents{config: config, running: make(map[contract.AgentID]*agentRunning), names: make(map[string]chan struct{}), slots: make(map[contract.ProfileName]chan struct{}), box: make(chan struct{}, max(1, config.Slots)), abandoned: make(map[string]bool)}
+	if config.Sessions == "" {
+		// A compute-only box owns the slots and names, but no native files.
+		return agents
+	}
 	root := filepath.Join(config.Sessions, "agents")
 	names, _ := os.ReadDir(root)
 	for _, name := range names {
@@ -100,7 +105,7 @@ func NewAgents(ctx context.Context, config AgentsConfig) *Agents {
 			}
 		}
 	}
-	return &Agents{config: config, running: make(map[contract.AgentID]*agentRunning), names: make(map[string]chan struct{}), slots: make(map[contract.ProfileName]chan struct{}), box: make(chan struct{}, max(1, config.Slots)), abandoned: make(map[string]bool)}
+	return agents
 }
 
 // abandon marks the conversation as given up on, in memory first, which cannot fail, and then with a file in its folder.
@@ -122,16 +127,17 @@ func (a *Agents) Files() []string {
 // agentRunning is one turn the box runs. Its session is set once it is open; steers sent before that wait in pending and are
 // added to the prompt.
 type agentRunning struct {
-	ready    chan struct{} // closed when the engine accepts controls
-	steer    chan struct{} // wake the sole control sender
-	remote   bool          // engine already recorded the result
-	cancel   context.CancelFunc
-	turn     contract.AgentTurn
-	mu       sync.Mutex // guards the handoff from pending steers to a live session
-	session  agentSession
-	pending  []string
-	name     chan struct{}
-	profiles chan struct{}
+	ready      chan struct{} // closed when the engine accepts controls
+	steer      chan struct{} // wake the sole control sender
+	remote     bool          // engine already recorded the result
+	cancel     context.CancelFunc
+	turn       contract.AgentTurn
+	resultTool string     // the name for schema retries, empty for PiG
+	mu         sync.Mutex // guards the handoff from pending steers to a live session
+	session    agentSession
+	pending    []string
+	name       chan struct{}
+	profiles   chan struct{}
 }
 
 func agentContext(parent context.Context, turn contract.AgentTurn) (context.Context, context.CancelFunc) {
@@ -300,6 +306,11 @@ func (a *Agents) run(ctx context.Context, running *agentRunning, started func() 
 		running.remote = true
 		return *dispatch.Result
 	}
+	if a.config.Open == nil {
+		ended.Abandoned = true
+		ended.Error = "the engine assigned a local workflow agent to a compute-only box"
+		return ended
+	}
 	turn.Conversation, turn.Profile = &dispatch.Conversation, dispatch.Profile
 	generation := turn.Conversation.Generation
 	a.mu.Lock()
@@ -404,7 +415,7 @@ func (running *agentRunning) play(ctx context.Context, session agentSession, tur
 			return contract.TurnEnded{}, nil
 		}
 	}
-	result := runForResult(ctx, schema, prompt, start)
+	result := runForResult(ctx, schema, prompt, cmp.Or(running.resultTool, pigResultTool), start)
 	ended.Final, ended.Usage, ended.ToolCalls = result.ended.Final, result.usage, int(calls.Load())
 	if schema != nil {
 		ended.RawText = result.rawText

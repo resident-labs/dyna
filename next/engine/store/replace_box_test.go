@@ -200,3 +200,37 @@ func TestReplacementSettlesOnlyExplicitlyStoppedLegacyAttemptWithoutReplay(t *te
 		t.Fatalf("replayed side effects or lost owner input: %s %+v %v", turn, inputs, err)
 	}
 }
+
+func TestReplacementRechecksStoppedAgyLaunch(t *testing.T) {
+	for name, change := range map[string]string{
+		"new marker":       `UPDATE sessions SET handoff=8`,
+		"cleared marker":   `UPDATE sessions SET handoff=0`,
+		"new launch":       `UPDATE boxes SET launch_gen=3`,
+		"already launched": `UPDATE boxes SET launch_gen=7`,
+		"other harness":    `UPDATE boxes SET harness='pig'`,
+		"compute":          `UPDATE box_workspaces SET conversations=1`,
+		"summary":          `INSERT INTO session_handoffs(session,generation,request,target,expires) VALUES('s','gen','ask','{}',0)`,
+		"worker":           `INSERT INTO runtime_workers VALUES('s','','gen','fake','a',1)`,
+		"stopped turn":     `INSERT INTO turns(id,session,started_at,outcome,model,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,stop_requested_at,harness) VALUES('t','s',1,'','m',0,0,0,0,2,'agy')`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newHandoffRig(t)
+			if _, err := r.s.writer.Exec(replacementHosts + `UPDATE boxes SET state='stopped',harness='agy',launch_gen=2; UPDATE sessions SET handoff=7`); err != nil {
+				t.Fatal(err)
+			}
+			plan, ok, err := r.s.PlanBoxReplacement(r.ctx, restartSnapshot(t, r.s, "s"), "new")
+			if !ok || err != nil {
+				t.Fatalf("plan: %v %v", ok, err)
+			}
+			if _, err := r.s.writer.Exec(change); err != nil {
+				t.Fatal(err)
+			}
+			if ok, err := replaceFixture(t, r.s, plan, "fresh"); ok {
+				t.Fatalf("replaced after %s: %v", name, err)
+			}
+			if _, err := r.s.Box(r.ctx, "b"); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
