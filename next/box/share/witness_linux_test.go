@@ -14,6 +14,17 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func TestShareMountStaysInMainProcess(t *testing.T) {
+	// RCLONE_DAEMON can set the global option before Dyna starts the mount.
+	old := mountlib.Opt.Daemon
+	defer func() { mountlib.Opt.Daemon = old }()
+	mountlib.Opt.Daemon = true
+	a, b := shareMountOptions(), shareMountOptions()
+	if a.Daemon || b.Daemon || !mountlib.Opt.Daemon || a.DeviceName == b.DeviceName {
+		t.Fatal("share must own a fresh foreground mount without changing rclone defaults")
+	}
+}
+
 func TestNotifyMount(t *testing.T) {
 	// Actual kernel IDs and sd_notify datagrams, with just the FUSE row and
 	// systemd receiver replaced. No host mount or service needed.
