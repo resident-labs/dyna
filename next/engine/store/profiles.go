@@ -55,20 +55,15 @@ func checkProfilePlacement(ctx context.Context, q sqlQuery, session contract.Ses
 	// Even an idle inbox can start
 	// an agent on the next item. A local turn can drain on its dispatched
 	// model (RecentTurnModels), but not if the change may drop its pin.
-	var localPiG, blocked bool
-	err := q.QueryRowContext(ctx, `SELECT b.harness='pig',
- NOT (b.harness='' AND `+computeWorkspace+`)
+	var blocked bool
+	err := q.QueryRowContext(ctx, `SELECT NOT (b.harness='' AND `+computeWorkspace+`)
  AND (b.harness='agy'
  OR EXISTS (SELECT 1 FROM wf_runs WHERE session=?1 AND state IN ('running','idle'))
  OR EXISTS (SELECT 1 FROM turns WHERE session=?1 AND ended_at IS NULL AND
  (harness!='pig' OR dispatched_model='' OR dispatched_model=?2 OR EXISTS (SELECT 1 FROM session_accounts WHERE session=?1))))
- FROM boxes b WHERE b.session=?1`, session, admission.Model.ID).Scan(&localPiG, &blocked)
+ FROM boxes b WHERE b.session=?1`, session, admission.Model.ID).Scan(&blocked)
 	if err != nil {
 		return err
-	}
-	// Only the PiG profile can reconstruct its pending refresh on reconnect.
-	if localPiG && (admission.Activation.Provider == contract.ProviderAgy || admission.Activation.Provider == contract.ProviderVibe) {
-		return ErrPiGMigrating
 	}
 	if blocked {
 		return ErrProfilePlacement
@@ -196,7 +191,6 @@ func (s *Store) TurnHarness(ctx context.Context, session contract.SessionID, tur
 }
 
 var (
-	ErrPiGMigrating     = errors.New("PiG still runs in this box; retry the switch to Antigravity after the box has restarted in compute-only mode")
 	ErrProfilePlacement = errors.New("finish the legacy turn or workflow before moving this session to a provider runtime")
 	// ErrProfileChanged says the session's profile changed after the caller read it, so what it decided is stale.
 	ErrProfileChanged = errors.New("session profile changed meanwhile")

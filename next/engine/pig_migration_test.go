@@ -75,6 +75,7 @@ func TestLocalPiGDrainsBeforeChangingProfile(t *testing.T) {
 	if _, p := r.activate("a"); p != nil {
 		t.Fatal(p)
 	}
+	r.actions.legacyFixture = true
 	r.admit("s3")
 	wakeSession(t, s, ctx, "r", "s3")
 	start, err := s.engineEvent("r", contract.TurnStarted{})
@@ -112,9 +113,7 @@ func TestLocalPiGDrainsBeforeChangingProfile(t *testing.T) {
 	if _, p := s.ProfileRemove(ctx, refreshOwner, contract.ProfileRemoveRequest{Name: "glm"}); p == nil || p.Code != contract.ErrConflict {
 		t.Fatalf("removed the draining model's provider alias: %v", p)
 	}
-	if _, refused := r.grant("s3", nil, "glm-5.3"); refused != nil {
-		t.Fatalf("lost the local model route: %v", refused)
-	}
+	refused(t, second(r.grant("s3", nil, "glm-5.3")), "runtime_inactive")
 	wakeSession(t, s, ctx, "r", "s3")
 	replay, err := s.dispatchConversation(ctx, "s3", "next", start, true, false, "")
 	if err != nil || replay.Conversation != first.Conversation || len(replay.Inputs) != 1 || replay.Inputs[0].Seq != first.Inputs[0].Seq {
@@ -132,7 +131,7 @@ func TestLocalPiGDrainsBeforeChangingProfile(t *testing.T) {
 	handle.SetChannel(live.NewChannel(func() {}))
 	handle.Unlock()
 	held, err := s.dispatchConversation(ctx, "s3", "held", start, true, false, "")
-	if err != nil || held.Conversation != first.Conversation || len(held.Inputs) != 1 || held.Inputs[0].Seq != first.Inputs[0].Seq || s.Stale("s3") {
+	if err != nil || held.Conversation != first.Conversation || len(held.Inputs) != 1 || held.Inputs[0].Seq != first.Inputs[0].Seq || !s.Stale("s3") {
 		t.Fatalf("held drain: %+v %v", held, err)
 	}
 }
@@ -260,12 +259,11 @@ func TestLocalPiGQuietStopSkipsGovernedCompaction(t *testing.T) {
 	}
 }
 
-func TestLocalPiGMustFinishMigrationBeforeGovernedAgy(t *testing.T) {
+func TestLocalPiGMigratesDirectlyToGovernedAgy(t *testing.T) {
 	r := newGateRig(t, strings.Replace(gateProfiles, `"glm":`, `"gem":{"provider":"google","model":"gemini-3.8-flash","allowedModels":["gemini-3.8-flash"],"thinking":"low","harness":"agy"},"glm":`, 1))
 	s, ctx := r.actions.service, r.ctx
-	if _, p := r.activate("a"); p != nil {
-		t.Fatal(p)
-	}
+	turn := openTurn(t, s, ctx, "r", "s3", "previous")
+	endTurn(t, s, ctx, "s3", turn, testJob)
 	if err := r.st.AddAgyAccount(ctx, "fixture", "fixture", time.Now()); err != nil {
 		t.Fatal(err)
 	}
@@ -274,22 +272,15 @@ func TestLocalPiGMustFinishMigrationBeforeGovernedAgy(t *testing.T) {
 	}
 	storetest.EngineObserver(t, r.st, "host")
 	storetest.Activate(t, r.st, contract.ProviderAgy, "fixture")
-	change := func(name contract.ProfileName) *contract.Error {
-		_, p := s.SessionSetProfile(ctx, refreshOwner, contract.SessionSetProfileRequest{Session: "s3", Profile: name})
-		return p
+	response, p := s.SessionSetProfile(ctx, refreshOwner, contract.SessionSetProfileRequest{Session: "s3", Profile: "gem"})
+	if p != nil || !strings.Contains(response.Notice, "1 shell job ends") {
+		t.Fatalf("profile change: %+v %v", response, p)
 	}
-	if p := change("opus"); p != nil {
-		t.Fatal(p)
-	}
-	refuse := func() {
-		t.Helper()
-		if p := change("gem"); p == nil || p.Code != contract.ErrConflict || !strings.Contains(p.Message, "retry") {
-			t.Fatalf("switched before compute hello: %v", p)
-		}
-	}
-	refuse()
 	_, disconnect := connectBox(t, s, ctx, "s3", newBinary)
-	waitWant(t, s, ctx, "s3", "stop")
+	testutil.Eventually(t, 5*time.Second, "migration while busy", func() bool { return s.Stale("s3") })
+	if boxWant(t, s, ctx, "s3") != "run" {
+		t.Fatal("interrupted job")
+	}
 	disconnect()
 	// Restart after the refresh was requested but before a new process said hello.
 	s = New(r.st, nil, s.profiles, s.now)
@@ -297,12 +288,18 @@ func TestLocalPiGMustFinishMigrationBeforeGovernedAgy(t *testing.T) {
 	if _, err := s.providerGate.catalog(ctx); err != nil {
 		t.Fatal(err)
 	}
-	refuse()
+	_, disconnect = connectBox(t, s, ctx, "s3", newBinary)
+	testutil.Eventually(t, 5*time.Second, "migration after restart", func() bool { return s.Stale("s3") })
+	if _, p := s.ShellJobEnded(ctx, boxCaller("s3"), contract.ShellJobEndedRequest{Job: testJob, End: jobExited, Silent: true}); p != nil {
+		t.Fatal(p)
+	}
+	if err := s.applyUpdate(ctx, r.sessions["s3"], "governed-pig"); err != nil {
+		t.Fatal(err)
+	}
+	waitWant(t, s, ctx, "s3", "stop")
+	disconnect()
 	hello, p := s.BoxHello(ctx, boxCaller("s3"), contract.BoxHelloRequest{ComputeOnly: true, Conversations: true, Workspace: "new"})
 	if p != nil || !hello.ComputeOnly {
 		t.Fatalf("compute hello: %+v %v", hello, p)
-	}
-	if p := change("gem"); p != nil {
-		t.Fatal(p)
 	}
 }

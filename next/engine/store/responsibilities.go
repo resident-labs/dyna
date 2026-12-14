@@ -76,9 +76,12 @@ func (h Held) NeedsBox() bool {
 // RunsInBox answers "does anything run in this box?": what needs it besides a child, which an update's restart does not keep
 // waiting.
 func (h Held) RunsInBox() bool {
-	return slices.ContainsFunc(h, func(item contract.Responsibility) bool {
-		return item.Group == contract.ResponsibilityNeedsBox && item.Kind != contract.ResponsibilityChild
-	})
+	return slices.ContainsFunc(h, RunsInBox)
+}
+
+// RunsInBox reports whether this item delays a box refresh.
+func RunsInBox(item contract.Responsibility) bool {
+	return item.Group == contract.ResponsibilityNeedsBox && item.Kind != contract.ResponsibilityChild
 }
 
 // Count says how many items of a kind the session holds.

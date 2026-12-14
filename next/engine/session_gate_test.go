@@ -181,6 +181,7 @@ func (r *gateRig) postForDispatch(id contract.EventID) {
 // Until it loads, a local box must neither start a turn nor take new steers.
 func TestColdCatalogReplaysOnlyCommittedInputs(t *testing.T) {
 	r := newGateRig(t, gateProfiles)
+	r.actions.legacyFixture = true
 	if _, p := r.activate("z"); p != nil {
 		t.Fatal(p)
 	}
@@ -213,8 +214,8 @@ func TestColdCatalogReplaysOnlyCommittedInputs(t *testing.T) {
 	if _, err := next.providerGate.catalog(r.ctx); err != nil {
 		t.Fatal(err)
 	}
-	if steer := dispatch(next, "warm", false); len(steer.Inputs) != 1 || steer.Inputs[0].Queue == nil || steer.Inputs[0].Seq == first.Inputs[0].Seq {
-		t.Fatalf("pending steer after admission: %+v", steer)
+	if steer := dispatch(next, "warm", false); len(steer.Inputs) != 0 {
+		t.Fatalf("steered a retired local turn: %+v", steer)
 	}
 }
 

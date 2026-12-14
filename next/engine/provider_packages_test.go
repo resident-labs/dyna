@@ -39,7 +39,7 @@ func TestPiPackagesHoldAPiGSessionFromAGovernedProvider(t *testing.T) {
 	if a := r.admit("s2"); a.Hold != "" || a.Activation.Account != "a" {
 		t.Fatalf("a session in a room without packages: %+v", a)
 	}
-	if a := r.admit("s3"); a.Hold != "" || a.Activation.Account != "" {
+	if a := r.admit("s3"); a.Hold != contract.ProviderHoldInactive || a.Activation.Account != "" {
 		t.Fatalf("a legacy model: %+v", a)
 	}
 	if err := files.SetRootOnly("r", contract.AddonPackage, "lint", true); err != nil {

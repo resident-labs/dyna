@@ -118,7 +118,10 @@ func sessionCommand(getClient func() client) *cobra.Command {
 	}}
 	refresh.Flags().StringVar(&refreshRoom, "room", "", "Mark every open session in this room")
 	setProfile := &cobra.Command{Use: "set-profile SESSION PROFILE", Args: cobra.ExactArgs(2), RunE: func(cmd *cobra.Command, args []string) error {
-		_, err := getClient().SessionSetProfile(cmd.Context(), contract.SessionSetProfileRequest{Session: contract.SessionID(args[0]), Profile: contract.ProfileName(args[1])})
+		r, err := getClient().SessionSetProfile(cmd.Context(), contract.SessionSetProfileRequest{Session: contract.SessionID(args[0]), Profile: contract.ProfileName(args[1])})
+		if err == nil && r.Notice != "" {
+			_, err = fmt.Fprintln(cmd.OutOrStdout(), r.Notice)
+		}
 		return err
 	}}
 	setSize := &cobra.Command{Use: "set-size SESSION SIZE", Short: "Shrink a session's box to SIZE; its limits take it at the box's next start", Args: cobra.ExactArgs(2), RunE: func(cmd *cobra.Command, args []string) error {

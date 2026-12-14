@@ -16,6 +16,7 @@ import (
 	"github.com/resident-labs/dyna/engine"
 	"github.com/resident-labs/dyna/engine/lifecycle"
 	"github.com/resident-labs/dyna/engine/store"
+	"github.com/resident-labs/dyna/engine/store/storetest"
 )
 
 // Gate the actual production command before its flock; do not replace its body.
@@ -200,10 +201,15 @@ func epochProbeWake(t *testing.T, f *restartFixture, label string) {
 }
 func epochProbeHelloTurn(t *testing.T, svc *engine.Service, st *store.Store, at time.Time, label string) {
 	t.Helper()
-	if _, problem := svc.BoxHello(context.Background(), contract.Principal{Kind: contract.PrincipalSession, Session: "s"}, contract.BoxHelloRequest{}); problem != nil {
+	if _, problem := svc.BoxHello(context.Background(), contract.Principal{Kind: contract.PrincipalSession, Session: "s"}, contract.BoxHelloRequest{ComputeOnly: true, Conversations: true, Workspace: label}); problem != nil {
 		t.Fatalf("actual Hello: %v", problem)
 	}
-	d, err := st.DispatchConversation(context.Background(), "s", contract.TurnID(label), contract.Event{ID: contract.EventID(label), Room: "r", Time: at, From: contract.Principal{Kind: contract.PrincipalEngine}}, false, false, store.ConversationPlan{})
+	activation := storetest.Activate(t, st, contract.ProviderAnthropic, "fixture")
+	snapshot, err := st.ProviderActivations(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := st.DispatchConversation(context.Background(), "s", contract.TurnID(label), contract.Event{ID: contract.EventID(label), Room: "r", Time: at, From: contract.Principal{Kind: contract.PrincipalEngine}}, false, false, store.ConversationPlan{Admission: store.Admission{Revision: snapshot.Revision, Activation: activation}, Binding: store.ConversationBinding{Harness: contract.HarnessPig, Activation: activation}})
 	active := d.Turn
 	inputs := d.Inputs
 	if err != nil || active != contract.TurnID(label) || len(inputs) == 0 {

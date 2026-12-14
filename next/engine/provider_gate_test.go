@@ -225,21 +225,15 @@ func refused(t *testing.T, refusal *model.RouteError, code string) {
 	}
 }
 
-// Before any activation nothing changes: no admission is held or bound, and the route offers the room's accounts as before.
-func TestLegacyProvidersKeepTheirRoute(t *testing.T) {
+func TestUnactivatedModelsHaveNoLocalRoute(t *testing.T) {
 	r := newGateRig(t, gateProfiles)
-	if a := r.admit("s1"); a.Hold != "" || a.Activation != (private.Activation{}) || a.Model.ID != "claude-opus" {
-		t.Fatalf("legacy admission: %+v", a)
+	if a := r.admit("s1"); a.Hold != contract.ProviderHoldInactive || a.Activation != (private.Activation{}) {
+		t.Fatalf("inactive admission: %+v", a)
 	}
-	grant, refusal := r.grant("s1", nil, "claude-opus")
-	if refusal != nil || !slices.Equal(grant.Eligible, []string{"pa", "po", "pz"}) {
-		t.Fatalf("legacy route changed: %+v %+v", grant, refusal)
-	}
-	if err := r.st.SetSessionAccountPin(r.ctx, "s1", "a"); err != nil {
-		t.Fatal(err)
-	}
-	if grant, _ := r.grant("s1", nil, "claude-opus"); grant.Pinned != "pa" {
-		t.Fatalf("the owner's choice no longer reaches a legacy provider: %+v", grant)
+	refused(t, second(r.grant("s1", nil, "claude-opus")), "runtime_inactive")
+	refused(t, second(r.actions.LocalPolicy()(r.ctx, "claude-opus")), "runtime_inactive")
+	if _, p := r.actions.service.BoxHello(r.ctx, boxCaller("s1"), contract.BoxHelloRequest{}); p == nil || p.Code != contract.ErrConflict {
+		t.Fatalf("legacy hello: %v", p)
 	}
 }
 
@@ -267,9 +261,9 @@ func TestActivationRoutesOneAccountAndSwitchesInOrder(t *testing.T) {
 	if refusal != nil || !slices.Equal(grant.Eligible, []string{"pa"}) || grant.Pinned != "" || grant.Preferred != nil {
 		t.Fatalf("the governed route offers more than the active account: %+v %+v", grant, refusal)
 	}
-	// glm-5.3 has no governed provider: it keeps choosing among the providers not governed, never a Claude account.
-	if grant, refusal := r.grant("s3", nil, "glm-5.3"); refusal != nil || !slices.Equal(grant.Eligible, []string{"po", "pz"}) {
-		t.Fatalf("legacy model: %+v %+v", grant, refusal)
+	refused(t, second(r.grant("s3", nil, "glm-5.3")), "runtime_inactive")
+	if a := r.admit("s3"); a.Hold != contract.ProviderHoldInactive {
+		t.Fatalf("unactivated model: %+v", a)
 	}
 
 	if _, problem := r.activate("b"); problem != nil {
@@ -636,26 +630,26 @@ func TestFirstActivationWaitsForLegacyRequests(t *testing.T) {
 	if err := r.st.SetAccountRooms(r.ctx, "a", []contract.RoomID{"other"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	claude, refusal := r.actions.ModelPolicy(r.sessions["s2"].ID, r.sessions["s2"].Room, nil)(r.ctx, "claude-opus")
-	if refusal != nil {
-		t.Fatal(refusal)
+	claude, done, err := r.actions.countIDs(r.ctx, []string{"pa"})
+	if err != nil {
+		t.Fatal(err)
 	}
-	glm, refusal := r.actions.ModelPolicy(r.sessions["s3"].ID, r.sessions["s3"].Room, nil)(r.ctx, "glm-5.3")
-	if refusal != nil {
-		t.Fatal(refusal)
+	glm, finish, err := r.actions.countIDs(r.ctx, []string{"pz"})
+	if err != nil {
+		t.Fatal(err)
 	}
-	defer glm.Done()
-	if _, problem := r.activate("a"); problem == nil || problem.Code != contract.ErrConflict || claude.Context.Err() != nil || len(r.runtimes.calls) != 0 {
+	defer finish()
+	if _, problem := r.activate("a"); problem == nil || problem.Code != contract.ErrConflict || claude.Err() != nil || len(r.runtimes.calls) != 0 {
 		t.Fatalf("first activation interrupted a legacy grant: %v, %v", problem, r.runtimes.calls)
 	}
 	if snapshot, err := r.st.ProviderActivations(r.ctx); err != nil || snapshot.Revision != 0 || len(snapshot.Providers) != 0 {
 		t.Fatalf("refusal began a switch: %+v, %v", snapshot, err)
 	}
-	claude.Done()
+	done()
 	if _, problem := r.activate("a"); problem != nil {
 		t.Fatal(problem)
 	}
-	if glm.Context.Err() != nil {
+	if glm.Err() != nil {
 		t.Fatal("a request on another provider was ended")
 	}
 }
@@ -743,9 +737,7 @@ func TestOtherProvidersAndTheLocalRoute(t *testing.T) {
 	} else {
 		grant.Done()
 	}
-	if grant, refusal := local(r.ctx, "glm-5.3"); refusal != nil || !slices.Equal(grant.Eligible, []string{"po", "pz"}) {
-		t.Fatalf("local legacy: %+v %+v", grant, refusal)
-	}
+	refused(t, second(local(r.ctx, "glm-5.3")), "runtime_inactive")
 	if grant, refusal := local(r.ctx, ""); refusal != nil || !slices.Equal(grant.Eligible, []string{"pa", "po", "pz"}) {
 		t.Fatalf("local with no model: %+v %+v", grant, refusal)
 	}

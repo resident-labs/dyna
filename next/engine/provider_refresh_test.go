@@ -329,6 +329,7 @@ func TestRefreshVibeRequiresIdlePublishedSignIn(t *testing.T) {
 
 func TestVibeRefreshAlongsideLocalPiG(t *testing.T) {
 	r, id, _ := newVibeGateRig(t)
+	r.actions.legacyFixture = true
 	a := r.actions
 	a.service.runtime.ctx = t.Context()
 	f := &refreshRuntimes{fakeRuntimes: r.runtimes}

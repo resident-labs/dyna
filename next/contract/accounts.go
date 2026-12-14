@@ -161,6 +161,8 @@ const (
 	// ProviderHoldPiPackages: the session's box has Pi packages, whose extensions do not run in a provider's conversation.
 	// Disabling or removing them, or making them root-only for a session that is not root, lets the work start.
 	ProviderHoldPiPackages ProviderHold = "pi_packages"
+	// ProviderHoldInactive: no active runtime serves this model.
+	ProviderHoldInactive ProviderHold = "runtime_inactive"
 )
 
 // AccountsActivateRequest makes an account the one its provider serves every room with. Without Confirm it changes nothing

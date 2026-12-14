@@ -38,6 +38,8 @@ func (s *Service) workflow2Placement(ctx context.Context, owner store.Session, r
 				action = "check the session's account pin"
 			case contract.ProviderHoldAmbiguous:
 				action = "name the model's account provider in its profile"
+			case contract.ProviderHoldInactive:
+				action = "activate the provider runtime or choose an active profile"
 			case contract.ProviderHoldPiPackages:
 				action = "disable the session's Pi packages or choose a compatible owner profile"
 			}

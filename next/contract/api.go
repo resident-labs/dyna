@@ -657,7 +657,9 @@ type SessionSetProfileRequest struct {
 	Session SessionID   `json:"session"`
 	Profile ProfileName `json:"profile"`
 }
-type SessionSetProfileResponse struct{}
+type SessionSetProfileResponse struct {
+	Notice string `json:"notice,omitempty"`
+}
 
 // SessionSetSizeRequest shrinks the box of a live session to Size.
 type SessionSetSizeRequest struct {
