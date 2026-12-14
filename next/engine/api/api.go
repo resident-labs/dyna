@@ -747,6 +747,7 @@ func (a *API) table() map[contract.Method]method {
 	call(t, contract.MethodAccountsConnectStatus, a.service.AccountsConnectStatus)
 	call(t, contract.MethodAccountsConnectCancel, a.service.AccountsConnectCancel)
 	call(t, contract.MethodAgyInspect, a.service.AgyInspect)
+	call(t, contract.MethodAgyStopHeld, a.service.AgyStopHeld)
 	call(t, contract.MethodAgyUse, a.service.AgyUse)
 	call(t, contract.MethodAgyImport, a.service.AgyImport)
 	call(t, contract.MethodAccountsSetKey, a.service.AccountsSetKey)

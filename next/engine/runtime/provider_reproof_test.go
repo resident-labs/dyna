@@ -14,6 +14,7 @@ import (
 	"github.com/resident-labs/dyna/box/provider"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/contract/private"
+	"github.com/resident-labs/dyna/engine"
 	"github.com/resident-labs/dyna/engine/providerhost"
 	"github.com/resident-labs/dyna/engine/store"
 	"github.com/resident-labs/dyna/engine/store/storetest"
@@ -370,5 +371,87 @@ func TestEnginePlacementExpiresWhileWaitingForAdmission(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Only a receipt-bound stop is available. A normal Stop or Start would be
+// an attempt to run the activation path on the restarted engine.
+type strandedRuntime struct {
+	engine.ProviderRuntimes
+	live, revoked private.Activation
+	probe         *inventoryRunner
+}
+
+func (s *strandedRuntime) Revoke(a private.Activation) { s.revoked = a }
+func (s *strandedRuntime) StopPublished(_ context.Context, a private.Activation) error {
+	if a != s.live || a != s.revoked {
+		return providerhost.ErrRuntimeLost
+	}
+	s.probe.state = 0
+	return nil
+}
+
+func TestAgyStopHeldRestoresStrictCompute(t *testing.T) {
+	ctx := t.Context()
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.AddHost(ctx, box.Host{Name: "one", SSH: "user@one", State: box.HostReady}); err != nil {
+		t.Fatal(err)
+	}
+	hold := storetest.BeginAgyCutover(t, st)
+	snapshot, err := st.HostRegistrations(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidence, _ := storetest.AgyEvidence(ctx, snapshot)
+	if problems, err := st.RecordAgyEvidence(ctx, hold.ID, snapshot.Revision, evidence, time.Now()); err != nil || len(problems) != 0 {
+		t.Fatal(problems, err)
+	}
+	live := storetest.Activate(t, st, contract.ProviderAgy, "fixture")
+	if err := st.SetEngineHost(ctx, 1, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.HoldAgyOnEngineHost(ctx, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ResetEngineHosts(ctx); err != nil {
+		t.Fatal(err)
+	}
+	probe := &inventoryRunner{machine: strings.Repeat("a", 32), cutover: hold.ID, state: 32, native: true}
+	h, err := podman.New("user@one", t.TempDir(), "one", probe, "/data")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.SetAgyAdmission(func(ctx context.Context, mutate bool) (box.AgyAdmission, func(), error) {
+		return st.AgyAdmission(ctx, "one", mutate)
+	})
+	proof := providerReproof{snapshot: st.AgyReproof, boot: (&providerhost.Supervisor{}).AgyProof}
+	h.SetProviderProof(proof.begin)
+	b := &Boxes{Store: st, hosts: map[contract.HostName]*podman.Host{"one": h}, machineIDFile: filepath.Join(t.TempDir(), "machine-id")}
+	if err := os.WriteFile(b.machineIDFile, []byte(probe.machine), 0600); err != nil {
+		t.Fatal(err)
+	}
+	f := box.Forward{Box: "pig", HostPath: filepath.Join(t.TempDir(), "pig", box.EngineSocket), EnginePath: filepath.Join(t.TempDir(), "engine.sock")}
+	if b.identify(ctx, "one") == nil || h.AddForward(ctx, f) == nil || probe.machineReads != 0 || probe.inventoryReads < 2 {
+		t.Fatal("unproved surviving runtime did not block identification and box forwards")
+	}
+	before := probe.inventoryReads
+	actions := engine.New(st, nil, nil, time.Now).ConfigureAccounts(nil, nil)
+	actions.SetProviderRuntimes(&strandedRuntime{live: live, probe: probe}, contract.HarnessPig)
+	req := contract.AgyStopHeldRequest{Confirm: true, Account: live.Account, Generation: live.Generation}
+	if out, p := actions.AgyStopHeld(ctx, contract.Principal{Kind: contract.PrincipalOwner}, req); p != nil || !out.Stopped || probe.inventoryReads != before {
+		t.Fatal(out, p)
+	}
+	if err := b.identify(ctx, "one"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.AddForward(ctx, f); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, err := st.AgyAdmission(ctx, "one", false); err != nil || !got.Engine || probe.inventoryReads < before+2 {
+		t.Fatal("strict host recovery failed", err)
 	}
 }

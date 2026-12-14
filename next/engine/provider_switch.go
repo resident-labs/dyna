@@ -209,7 +209,7 @@ func (a *AccountActions) switchTo(ctx context.Context, out contract.AccountsActi
 	// A held provider's runtime that may still run is stopped first, while the provider stays held and before anything is
 	// drawn or replaced: it is the one runtime that may hold the provider's name.
 	if row, ok := snapshot.Providers[provider]; ok && row.State == contract.ProviderHeld && row.Live.Account != "" {
-		if err := a.stopLive(ctx, row.Live); err != nil {
+		if err := a.stopLive(ctx, row.Live, a.runtimes.Stop); err != nil {
 			out.Activation = &contract.ProviderActivation{Provider: provider, Account: row.Account, State: row.State, Target: row.Attempt.Account, Detail: row.Detail}
 			return out, &contract.Error{Code: contract.ErrUnavailable, Message: fmt.Sprintf("%v; the provider stays held and nothing was changed: run the switch again", err)}
 		}
@@ -570,7 +570,7 @@ func (a *AccountActions) runSwitch(ctx context.Context, before store.ProviderAct
 		}
 	}
 	if live.Account != "" {
-		if err := a.stopLive(ctx, live); err != nil {
+		if err := a.stopLive(ctx, live, a.runtimes.Stop); err != nil {
 			return hold(err.Error())
 		}
 		live = private.Activation{}
@@ -582,7 +582,7 @@ func (a *AccountActions) runSwitch(ctx context.Context, before store.ProviderAct
 	live = attempt
 	if err := a.runtimes.Start(ctx, attempt); err != nil {
 		detail := fmt.Sprintf("starting the runtime of %s failed: %v", attempt.Account, err)
-		if stop := a.stopLive(ctx, attempt); stop != nil {
+		if stop := a.stopLive(ctx, attempt, a.runtimes.Stop); stop != nil {
 			detail += ", and " + stop.Error()
 		} else {
 			live = private.Activation{}
@@ -597,9 +597,9 @@ func (a *AccountActions) runSwitch(ctx context.Context, before store.ProviderAct
 
 // stopLive stops the provider's recorded live runtime, ending its links first, and records it stopped once the stop is
 // confirmed. The provider serves nothing meanwhile.
-func (a *AccountActions) stopLive(ctx context.Context, live private.Activation) error {
+func (a *AccountActions) stopLive(ctx context.Context, live private.Activation, stop func(context.Context, private.Activation) error) error {
 	a.runtimes.Revoke(live)
-	if err := a.runtimes.Stop(ctx, live); err != nil {
+	if err := stop(ctx, live); err != nil {
 		return fmt.Errorf("stopping the runtime of %s (generation %d) failed: %w", live.Account, live.Generation, err)
 	}
 	if err := a.service.store.ProviderRuntimeStopped(ctx, live, a.service.now()); err != nil {

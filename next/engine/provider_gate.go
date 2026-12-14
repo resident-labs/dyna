@@ -23,6 +23,8 @@ import (
 type ProviderRuntimes interface {
 	Start(ctx context.Context, activation private.Activation) error
 	Stop(ctx context.Context, activation private.Activation) error
+	// StopPublished also requires an intact launch receipt, even if the name is absent.
+	StopPublished(ctx context.Context, activation private.Activation) error
 	Revoke(activation private.Activation)
 }
 

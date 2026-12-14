@@ -73,6 +73,7 @@ type fakeClient struct {
 	agyUse         *contract.AgyUseRequest
 	agyResumed     []contract.AgyResumedRoom
 	agyInspect     contract.AgyInspectResponse
+	agyStopHeld    *contract.AgyStopHeldRequest
 	agyImport      *contract.AgyImportRequest
 	hostSet        *contract.HostSetRequest
 	profiles       []contract.ProfileEntry
@@ -230,6 +231,10 @@ func (f *fakeClient) HostList(context.Context, contract.HostListRequest) (contra
 func (f *fakeClient) HostAdd(_ context.Context, q contract.HostAddRequest) (contract.HostAddResponse, error) {
 	f.host = q
 	return contract.HostAddResponse{NoSwap: f.hostNoSwap}, nil
+}
+func (f *fakeClient) AgyStopHeld(_ context.Context, q contract.AgyStopHeldRequest) (contract.AgyStopHeldResponse, error) {
+	f.agyStopHeld = &q
+	return contract.AgyStopHeldResponse{Account: "agy_A", Generation: 17, Stopped: q.Confirm}, nil
 }
 func (f *fakeClient) AgyInspect(context.Context, contract.AgyInspectRequest) (contract.AgyInspectResponse, error) {
 	return f.agyInspect, nil
@@ -1169,5 +1174,23 @@ func TestAgyUseAndImportCLI(t *testing.T) {
 	f.agyImport = nil
 	if _, err := execCLI(f, "agy", "import", "Main"); err == nil || !strings.Contains(err.Error(), "file") || f.agyImport != nil {
 		t.Fatalf("import with no file: %v %+v", err, f.agyImport)
+	}
+}
+
+func TestAgyStopHeldCLI(t *testing.T) {
+	f := &fakeClient{}
+	if got := runCLI(t, f, "agy", "stop-held", "--help"); !strings.Contains(got, "owner socket") || !strings.Contains(got, "boot receipt") || !strings.Contains(got, "Podman user") {
+		t.Fatal(got)
+	}
+	for _, args := range [][]string{{"agy_A", "17"}, {"--confirm"}, {"--confirm", "agy_A"}, {"--confirm", "agy_A", "0"}, {"--confirm", "agy_A", "9223372036854775808"}, {"--confirm", "agy_A", "17", "extra"}, {"--when-idle"}} {
+		if _, err := execCLI(f, append([]string{"agy", "stop-held"}, args...)...); err == nil || f.agyStopHeld != nil {
+			t.Fatalf("accepted %v", args)
+		}
+	}
+	if got := runCLI(t, f, "agy", "stop-held"); !strings.Contains(got, "dyna agy stop-held --confirm agy_A 17") || f.agyStopHeld == nil || *f.agyStopHeld != (contract.AgyStopHeldRequest{}) {
+		t.Fatal(got, f.agyStopHeld)
+	}
+	if got := runCLI(t, f, "agy", "stop-held", "--confirm", "agy_A", "17"); !strings.Contains(got, "Antigravity stays held") || *f.agyStopHeld != (contract.AgyStopHeldRequest{Confirm: true, Account: "agy_A", Generation: 17}) {
+		t.Fatal(got, f.agyStopHeld)
 	}
 }

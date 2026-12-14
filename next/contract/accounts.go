@@ -238,6 +238,22 @@ type AgySwitch struct {
 	Host   HostName  `json:"host,omitempty"`
 }
 
+// AgyStopHeldRequest previews the recorded runtime with an empty request.
+// Confirm must name the exact account and generation seen in that preview.
+type AgyStopHeldRequest struct {
+	Confirm    bool      `json:"confirm,omitempty"`
+	Account    AccountID `json:"account,omitempty"`
+	Generation int64     `json:"generation,omitempty"`
+}
+
+// An empty account means a held provider has no live runtime recorded.
+// Stopped means absence was confirmed and recorded; the provider stays held.
+type AgyStopHeldResponse struct {
+	Account    AccountID `json:"account,omitempty"`
+	Generation int64     `json:"generation,omitempty"`
+	Stopped    bool      `json:"stopped,omitempty"`
+}
+
 // AgyInspectRequest asks for strict inventory before cutover. It neither selects
 // an account nor checks activation eligibility. Only the owner may ask.
 type AgyInspectRequest struct{}

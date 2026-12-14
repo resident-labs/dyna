@@ -348,6 +348,17 @@ func (s *Supervisor) Revoke(a private.Activation) {
 // Stop is idempotent, including after a crash between podman rm and publishing
 // the next activation. A failed inspection is not evidence of absence.
 func (s *Supervisor) Stop(ctx context.Context, a private.Activation) error {
+	return s.stop(ctx, a, false)
+}
+
+// StopPublished is recovery after a successful launch. Unlike an interrupted
+// start, a published generation must have a receipt, even on a retry after
+// removal. Never reconstruct the lost boot proof from that receipt.
+func (s *Supervisor) StopPublished(ctx context.Context, a private.Activation) error {
+	return s.stop(ctx, a, true)
+}
+
+func (s *Supervisor) stop(ctx context.Context, a private.Activation, requireReceipt bool) error {
 	s.Revoke(a)
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
@@ -358,6 +369,9 @@ func (s *Supervisor) Stop(ctx context.Context, a private.Activation) error {
 	original, _, err := s.receipt(a)
 	if err != nil {
 		return err
+	}
+	if requireReceipt && original == "" {
+		return ErrRuntimeLost
 	}
 	if id != "" {
 		if original != "" && original != id {
