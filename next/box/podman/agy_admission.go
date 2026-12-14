@@ -328,6 +328,9 @@ func (h *Host) proveAgyWith(ctx context.Context, a box.AgyAdmission, begin proof
 	return nil
 }
 
+const checkExistingMounts = `if podman container exists "$id"; then check_mounts "$id"; else [[ $? == 1 ]] || exit 33; fi
+`
+
 // The store lease rules out known retentions before taking the lock. Look
 // for a returned disk, stale bind or unexpected Compose member under the same
 // host lock as the operation, before even advancing the epoch. A timeout
@@ -354,6 +357,5 @@ if [[ $mode != read ]]; then
  [[ $expected == "$tagged" ]] || exit 33
  members=$(podman ps -aq --no-trunc --filter "label=dyna.stack=$id") || exit 33
  if [[ -n $members ]]; then mapfile -t all <<< "$members"; check_mounts "${all[@]}"; fi
- if podman container exists "$id"; then check_mounts "$id"; else [[ $? == 1 ]] || exit 33; fi
-fi
+` + checkExistingMounts + `fi
 ` + namespaceBody

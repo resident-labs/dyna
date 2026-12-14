@@ -67,6 +67,7 @@ case "$1" in start|stop|create)
 esac
 case "$1" in
  container)
+ if [ "$2" = exists ]; then exit 1; fi
  [ "$2" = inspect ] || exit 92
  case "$REC_INSPECT" in *missing|storage-orphan) exit 125;; esac;;
  inspect)

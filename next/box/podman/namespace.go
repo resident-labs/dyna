@@ -329,6 +329,13 @@ func (h *Host) namespace(ctx context.Context, id contract.BoxID, mode string, co
 		}
 	}
 	script := namespaceScript
+	recreate := mode == "recreate"
+	if recreate {
+		// Even before cutover an ordinary wake must not remove a legacy
+		// container's writable layer. Check under the same lock as removal.
+		mode = "launch"
+		script = namespaceAcquire + agyMountChecks + checkExistingMounts + namespaceBody
+	}
 	var ssh []string
 	if a.Cutover != "" {
 		if a.Engine {
@@ -373,6 +380,11 @@ func (h *Host) namespace(ctx context.Context, id contract.BoxID, mode string, co
 		case 32, 33, 35:
 			if ssh != nil {
 				h.clearProof()
+			}
+			if recreate && exit == 32 {
+				return nil, errors.New("legacy agy mounts held: owner must preserve the workspace and retire the stopped container before retrying")
+			}
+			if ssh != nil {
 				return nil, errUnproven
 			}
 		case 250:
@@ -394,7 +406,7 @@ func (h *Host) namespaceDelete(ctx context.Context, id contract.BoxID, args ...s
 // replacement can still read and use the new epoch.
 func (h *Host) atEpoch(ctx context.Context, id contract.BoxID, mode string, args ...string) ([]byte, error) {
 	read := "read"
-	if mode == "launch" {
+	if mode == "launch" || mode == "recreate" {
 		read = "launch-read"
 	}
 	epoch, err := h.readEpoch(ctx, id, read)
@@ -438,14 +450,16 @@ func (h *Host) CreateBox(ctx context.Context, c box.ContainerSpec, stack *box.St
 		return err
 	}
 	script := "set -eu\n"
+	mode := "launch"
 	if recreate {
+		mode = "recreate"
 		script += removeContainersCommand(c.Box) + "\n"
 	}
 	if stack != nil {
 		script += "(set -eu\n" + stackCommands(c.Box, c.Slice, stack) + "\n) || exit 253\n"
 	}
 	script += shellCommand(recoverCreateCommand(c.Box, args)...)
-	out, err := h.atEpoch(ctx, c.Box, "launch", "bash", "-c", script, "dyna-create-box", string(c.Box))
+	out, err := h.atEpoch(ctx, c.Box, mode, "bash", "-c", script, "dyna-create-box", string(c.Box))
 	var exit remoteExit
 	if errors.As(err, &exit) && exit == 253 {
 		return box.StackError{Reason: err.Error()}
