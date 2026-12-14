@@ -529,3 +529,46 @@ func TestRuntimeHelloRetriesAResetButNotAnInvalidBinding(t *testing.T) {
 		t.Fatalf("invalid binding: %v after %d requests", err, attempts.Load())
 	}
 }
+
+type closingNative struct {
+	*handoffStart
+	closeErr error
+}
+
+func (n closingNative) Close() error { return n.closeErr }
+
+func TestStaleChannelRequiresCleanPiGShutdown(t *testing.T) {
+	failed := errors.New("native shutdown failed")
+	for _, test := range []struct {
+		harness  contract.Harness
+		closeErr error
+	}{
+		{contract.HarnessPig, failed},
+		{contract.HarnessAgy, nil},
+	} {
+		link := conversationClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/v1/box/channel" {
+				t.Errorf("unexpected path: %s", r.URL.Path)
+			}
+			w.WriteHeader(http.StatusConflict)
+			json.NewEncoder(w).Encode(contract.Error{Code: contract.ErrConflict})
+		}))
+		runner, native, _ := boundRunner(t, &ledgerPi{}, handoffRecord{})
+		c := runningConversation{
+			client: newClient(link), hello: contract.RuntimeHello{Harness: test.harness},
+			runner: runner, native: closingNative{native, test.closeErr},
+			server:   &conversationServer{Server: &http.Server{}},
+			activity: &activity{}, transcript: NewTranscript(&transcriptEngine{}, t.TempDir()),
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		err := c.serve(ctx)
+		cancel()
+		var problem apiError
+		if !errors.As(err, &problem) || problem.code != contract.ErrConflict {
+			t.Errorf("%s: expected terminal refusal, got %v", test.harness, err)
+		}
+		if test.closeErr != nil && !errors.Is(err, test.closeErr) {
+			t.Errorf("lost shutdown failure: %v", err)
+		}
+	}
+}
