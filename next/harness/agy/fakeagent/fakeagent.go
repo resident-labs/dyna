@@ -10,7 +10,11 @@
 //	addon-check    ping only the scoped fixture MCP server
 //	dyna-check     read compact action help, then call the same Dyna tool twice
 //	role-check     report scoped MCP calls and native session ID
+//	role-tools     list sandbox tools after an unlisted job call is refused
 //	role-result    submit a structured workflow result through MCP
+//	role-wait-result  correct a rejected submission, then wait for session/cancel
+//	role-closing, role-several, role-retry  structured workflow results in closing replies
+//	role-limit-after, role-limit-only  a truncated reply with or without an earlier answer
 //	hold           run until cancelled, or until another prompt steers it
 //	stubborn       run forever and ignore session/cancel
 //	quota          an upstream 429 as the chat text, then end_turn
@@ -354,6 +358,7 @@ type mcpServer struct {
 }
 
 type mcpResult struct {
+	Tools             json.RawMessage
 	Content           []struct{ Type, Text string }
 	StructuredContent json.RawMessage
 	IsError           bool
@@ -362,10 +367,14 @@ type mcpResult struct {
 var mcpID atomic.Int64
 
 func (s mcpServer) call(name string, args map[string]any) (*mcpResult, error) {
+	return s.request("tools/call", map[string]any{"name": name, "arguments": args})
+}
+
+func (s mcpServer) request(method string, params map[string]any) (*mcpResult, error) {
 	if s.url == "" {
-		return nil, fmt.Errorf("no MCP server for %s", name)
+		return nil, fmt.Errorf("no MCP server for %s", method)
 	}
-	body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": mcpID.Add(1), "method": "tools/call", "params": map[string]any{"name": name, "arguments": args}})
+	body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": mcpID.Add(1), "method": method, "params": params})
 	req, err := http.NewRequest(http.MethodPost, s.url, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
@@ -380,7 +389,7 @@ func (s mcpServer) call(name string, args map[string]any) (*mcpResult, error) {
 	defer resp.Body.Close()
 	var rpc struct{ Result *mcpResult }
 	if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&rpc) != nil || rpc.Result == nil {
-		return nil, fmt.Errorf("MCP rejected %s", name)
+		return nil, fmt.Errorf("MCP rejected %s", method)
 	}
 	return rpc.Result, nil
 }
@@ -466,12 +475,77 @@ func (a *agent) prompt(id json.RawMessage, text string, steered, held chan strin
 		a.end(id, "end_turn")
 		return
 	}
+	if strings.Contains(text, "role-wait-result") {
+		held := make(chan string, 1)
+		a.mu.Lock()
+		a.held = held
+		a.mu.Unlock()
+		submit := func(answer string) bool {
+			result, err := a.servers["dyna"].call("structured_output", map[string]any{"result": map[string]any{"answer": answer}})
+			return err == nil && !result.IsError
+		}
+		if submit("invalid") || !submit("ok") || submit("ok") {
+			a.fail(id, -32603, "expected exactly one accepted result")
+			return
+		}
+		a.servers["dyna"].call("post", map[string]any{"text": "too late"})
+		a.servers["sandbox"].call("read", map[string]any{"path": "too late"})
+		if <-held == "cancel" {
+			a.end(id, "cancelled")
+		}
+		return
+	}
+	if strings.Contains(text, "role-closing") || strings.Contains(text, "role-several") {
+		a.text(`{"answer":`)
+		a.text(`"ok"}`)
+		if strings.Contains(text, "role-several") {
+			a.update(map[string]any{"sessionUpdate": "usage_update"})
+			a.text(`{"answer":"wrong"}`)
+		}
+		a.end(id, "end_turn")
+		return
+	}
+	if strings.Contains(text, "role-limit-") {
+		a.text(`{"answer":"ok"}`)
+		a.update(map[string]any{"sessionUpdate": "usage_update"})
+		if strings.Contains(text, "role-limit-after") {
+			a.text(`{"answer":`)
+		}
+		a.end(id, "max_tokens")
+		return
+	}
+	if strings.Contains(text, "role-retry") {
+		a.text(`{"answer":"wrong"}`)
+		a.end(id, "end_turn")
+		return
+	}
+	if strings.Contains(text, "Your result was not accepted:") &&
+		(strings.Contains(text, "Call dyna.structured_output") || strings.Contains(text, "return its path with dyna.structured_output")) {
+		a.text(`{"answer":"ok"}`)
+		a.end(id, "end_turn")
+		return
+	}
 	if strings.Contains(text, "role-result") {
 		result, err := a.servers["dyna"].call("structured_output", map[string]any{"result": map[string]any{"answer": "ok"}})
 		if err != nil || result.IsError {
 			a.fail(id, -32603, "structured output refused")
 			return
 		}
+		a.end(id, "end_turn")
+		return
+	}
+	if strings.Contains(text, "role-tools") {
+		sandbox := a.servers["sandbox"]
+		if result, err := sandbox.call("job", map[string]any{"action": "list"}); err != nil || !result.IsError {
+			a.fail(id, -32603, "expected refusal of session jobs")
+			return
+		}
+		result, err := sandbox.request("tools/list", map[string]any{})
+		if err != nil || len(result.Tools) == 0 {
+			a.fail(id, -32603, "sandbox tool list unavailable")
+			return
+		}
+		a.text(string(result.Tools))
 		a.end(id, "end_turn")
 		return
 	}
