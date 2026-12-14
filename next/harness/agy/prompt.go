@@ -47,6 +47,7 @@ type told struct {
 	gen     int
 	context map[string]string
 	runtime string
+	restore bool // completed compaction, waiting for an acknowledged ordinary prompt
 }
 
 // The preamble includes the tool guidance, which can also change on upgrade.
@@ -118,6 +119,20 @@ func (h *Harness) promptBlocks(t *turn, inputs []contract.TurnInput, p *process,
 	// What the prompt offers is read, built and recorded as offered in one scope, so a prompt built meanwhile sees it and neither
 	// overwrites the other's state (T3 does this in one step of the turn's run, adapter.ts:10867-10899).
 	h.mu.Lock()
+	if h.told.restore && !slash && !steer && h.cfg.RestoreSkills != nil {
+		gen, sections := h.told.gen, h.sections
+		h.mu.Unlock()
+		fresh, err := h.cfg.RestoreSkills.AfterCompaction(t.readCtx, sections)
+		if err != nil {
+			return nil, nil, nil, false, err
+		}
+		h.mu.Lock()
+		if gen != h.told.gen {
+			h.mu.Unlock()
+			return nil, nil, nil, false, errors.New("agy context changed during skill restoration")
+		}
+		h.sections = fresh
+	}
 	defer h.mu.Unlock()
 	state := h.told
 	offeredBefore := t.offered
@@ -130,7 +145,7 @@ func (h *Harness) promptBlocks(t *turn, inputs []contract.TurnInput, p *process,
 	maps.Copy(next.context, state.context)
 	sent := map[string]string{}
 	var removed []string
-	if !slash {
+	if !slash && !(steer && h.told.restore) {
 		var changes []string
 		current := map[string]bool{string(contract.ContextPreamble): true}
 		sections := h.current(files)
@@ -213,6 +228,9 @@ func (h *Harness) promptBlocks(t *turn, inputs []contract.TurnInput, p *process,
 		if len(sent) == 0 && len(removed) == 0 && next.runtime == state.runtime {
 			return
 		}
+		if !steer && !slash {
+			h.told.restore = false
+		}
 		if h.told.context == nil {
 			h.told.context = map[string]string{}
 		}
@@ -246,7 +264,7 @@ func (h *Harness) promptBlocks(t *turn, inputs []contract.TurnInput, p *process,
 // drop the saved baseline even if this worker parks before the next turn.
 // Harness.mu is held.
 func (h *Harness) resetTold() error {
-	h.told = told{gen: h.told.gen + 1}
+	h.told = told{gen: h.told.gen + 1, restore: true}
 	if err := h.writeStateLocked(); err != nil {
 		h.lost.Store(true)
 		return err

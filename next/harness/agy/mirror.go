@@ -36,6 +36,7 @@ type sessionMeta struct {
 	// Older mirrors record offers, not acceptance, so a missing baseline starts in full.
 	Sections map[string]string `json:"sections,omitempty"`
 	Runtime  string            `json:"runtime,omitempty"`
+	Restore  bool              `json:"restoreAfterCompaction,omitempty"`
 	// Handoff is the earlier conversation a fresh session has yet to be given: it stays until agy has accepted the prompt that carried it.
 	Handoff string `json:"handoff,omitempty"`
 	// Gen is the generation of the handoff the session was opened for, pending or delivered.

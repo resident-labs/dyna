@@ -28,6 +28,7 @@ type Config struct {
 	Instructions, ModelInstructions, ToolInstructions       string
 	MCPServers                                              []acp.MCPServer
 	ReadFiles                                               harness.ReadFiles
+	RestoreSkills                                           acp.RestoreSkills
 	Activity                                                func(contract.TurnID, contract.ActivityKind, string)
 	Finished                                                func(contract.TurnID, contract.ToolFinished)
 	CancelTimeout                                           time.Duration
@@ -139,6 +140,7 @@ func Prepare(c Config) (*Harness, error) {
 		h.sent = true
 		h.session = meta.ID
 		h.baseline = meta.Baseline
+		h.lastCompaction = meta.LastCompaction
 		h.bound = true
 	}
 	for name, source := range map[string]string{".env": c.EnvFile, "auth_mechanism.json": c.AuthFile} {
@@ -159,9 +161,10 @@ func Prepare(c Config) (*Harness, error) {
 }
 
 type metadata struct {
-	ID         string            `json:"id"`
-	Generation string            `json:"generation"`
-	Baseline   map[string]string `json:"baseline,omitempty"`
+	ID             string            `json:"id"`
+	Generation     string            `json:"generation"`
+	Baseline       map[string]string `json:"baseline,omitempty"`
+	LastCompaction string            `json:"lastCompaction,omitempty"`
 }
 type option struct {
 	ID, CurrentValue string
@@ -265,7 +268,7 @@ func (h *Harness) Connect(ctx context.Context) (err error) {
 // Only acknowledged context is a baseline. A generation with no settled
 // prompt cannot be parked; the mirror is never used to recreate a session.
 func (h *Harness) save() error {
-	data, err := json.Marshal(metadata{ID: h.session, Generation: h.cfg.Generation, Baseline: h.baseline})
+	data, err := json.Marshal(metadata{ID: h.session, Generation: h.cfg.Generation, Baseline: h.baseline, LastCompaction: h.lastCompaction})
 	if err != nil {
 		return err
 	}

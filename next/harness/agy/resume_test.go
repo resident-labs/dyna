@@ -3,6 +3,7 @@ package agy
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -448,5 +449,97 @@ func TestMissingOrCompactedBaselineStartsInFullOnce(t *testing.T) {
 		if err := h.Close(); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestSkillsAfterCompaction(t *testing.T) {
+	c, _, r := savedRuntime(t)
+	ctx := t.Context()
+	var calls int
+	skills := []contract.ContextSection{{Key: contract.ContextLoadedSkills, Text: "fresh skill"}}
+	c.RestoreSkills = func(ctx context.Context) ([]contract.ContextSection, error) {
+		if _, ok := ctx.Deadline(); !ok {
+			t.Fatal("unbounded skill lookup")
+		}
+		calls++
+		if calls == 1 {
+			return nil, errors.New("engine unavailable")
+		}
+		return skills, nil
+	}
+	h, err := Open(ctx, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	start(t, h, "warm", input(2, "say warm"))
+	if result, err := h.Compact(ctx, 1); err != nil || !result.Compacted {
+		t.Fatal(result, err)
+	}
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	h, err = Open(ctx, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	h.SetPromptSections(ctx, []contract.ContextSection{{Key: contract.ContextLoadedSkills, Text: "stale skill"}})
+	start(t, h, "slash", input(3, "/help"))
+	if calls != 0 || lastPrompt(t, r) != "/help" {
+		t.Fatal(calls, lastPrompt(t, r))
+	}
+	if _, err = h.Start(ctx, "unavailable", []contract.TurnInput{input(4, "say retry")}, nil); err == nil || lastPrompt(t, r) != "/help" {
+		t.Fatal("dispatched stale skill on lookup failure", err)
+	}
+	start(t, h, "retry", input(4, "say retry"))
+	if got := lastPrompt(t, r); calls != 2 || strings.Count(got, "<external_loaded_skills>fresh skill") != 1 || strings.Contains(got, "stale skill") {
+		t.Fatal(calls, got)
+	}
+	h.SetPromptSections(ctx, skills)
+	start(t, h, "unchanged", input(5, "say again"))
+	if got := lastPrompt(t, r); got != "say again" {
+		t.Fatal(got)
+	}
+	h.SetPromptSections(ctx, []contract.ContextSection{{Key: contract.ContextLoadedSkills, Text: "edited skill"}})
+	start(t, h, "edited", input(6, "say edited"))
+	if got := lastPrompt(t, r); !strings.Contains(got, "Changed section loaded_skills:") || !strings.Contains(got, "-fresh skill\n+edited skill") {
+		t.Fatal(got)
+	}
+	h.SetPromptSections(ctx, nil)
+	start(t, h, "removed", input(7, "say removed"))
+	if got := lastPrompt(t, r); calls != 2 || !strings.Contains(got, "Removed section loaded_skills.") {
+		t.Fatal(calls, got)
+	}
+}
+
+func TestAutomaticCompactionPromotesOnce(t *testing.T) {
+	c, _, r := savedRuntime(t)
+	var calls int
+	c.RestoreSkills = func(context.Context) ([]contract.ContextSection, error) { calls++; return nil, nil }
+	h, err := Open(t.Context(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	send := func(status string) {
+		h.notify("session/update", []byte(fmt.Sprintf(`{"sessionId":%q,"update":{"sessionUpdate":"compaction_update","compactionId":"event-1","status":%q}}`, h.sessionID, status)))
+	}
+	send("in_progress")
+	send("failed")
+	start(t, h, "warm", input(2, "say warm"))
+	if calls != 0 {
+		t.Fatal(calls)
+	}
+	send("completed")
+	h.SetPromptSections(t.Context(), []contract.ContextSection{{Key: contract.ContextLoadedSkills, Text: "revoked"}})
+	start(t, h, "restore", input(3, "say restore"))
+	if got := lastPrompt(t, r); calls != 1 || strings.Contains(got, "revoked") {
+		t.Fatal(calls, got)
+	}
+	send("completed")
+	start(t, h, "duplicate", input(4, "say warm"))
+	if got := lastPrompt(t, r); calls != 1 || got != "say warm" {
+		t.Fatal(calls, got)
 	}
 }
