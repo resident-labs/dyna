@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -257,5 +258,64 @@ func TestRefreshProtectsIncomingHandoff(t *testing.T) {
 		if _, p := r.actions.AccountsRefresh(r.ctx, owner, req); p == nil || p.Code != contract.ErrConflict || len(f.calls) != 0 {
 			t.Fatalf("invalidated %s handoff: %v %v", state, p, f.calls)
 		}
+	}
+}
+
+func TestRefreshVibeRequiresIdlePublishedSignIn(t *testing.T) {
+	for _, scenario := range []string{"idle", "inactive", "stale", "busy", "missing sign-in", "missing receipt", "disabled"} {
+		t.Run(scenario, func(t *testing.T) {
+			r, id, other := newVibeGateRig(t)
+			a := r.actions
+			a.service.runtime.ctx = t.Context()
+			f := &refreshRuntimes{fakeRuntimes: r.runtimes}
+			a.SetProviderRuntimes(f, contract.HarnessVibe)
+			if _, p := r.activate(id); p != nil {
+				t.Fatal(p)
+			}
+			a.credentials = func(context.Context) ([]model.Credential, error) { t.Fatal("looked up Vibe in proxy"); return nil, nil }
+			f.calls = nil
+			old := f.names[contract.ProviderVibe]
+			req := contract.AccountsRefreshRequest{Account: id}
+			if out, p := a.AccountsRefresh(r.ctx, owner, req); p != nil || out.Generation != old.Generation || out.Account != id || len(f.calls) != 0 {
+				t.Fatalf("preview: %+v %v", out, p)
+			}
+			req.Generation, req.Confirm = old.Generation, true
+			switch scenario {
+			case "inactive":
+				req.Account = other
+			case "stale":
+				req.Generation++
+			case "busy":
+				sqlExec(t, r.st, `INSERT INTO turns(id,session,started_at,outcome,model,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens) VALUES('turn','s3',0,'','',0,0,0,0)`)
+			case "missing sign-in":
+				if err := os.Remove(a.service.layout.HostVibeToken(string(id)) + "/.env"); err != nil {
+					t.Fatal(err)
+				}
+			case "missing receipt":
+				f.missingReceipt = true
+			case "disabled":
+				a.SetProviderRuntimes(f, contract.HarnessPig)
+			}
+			out, p := a.AccountsRefresh(r.ctx, owner, req)
+			snap, err := r.st.ProviderActivations(r.ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			row := snap.Providers[contract.ProviderVibe]
+			switch scenario {
+			case "idle":
+				if p != nil || out.Account != id || out.Generation <= old.Generation || !row.Serving() || row.Live != f.names[contract.ProviderVibe] || row.Account != id || !slices.Equal(f.published, []private.Activation{old}) || len(f.calls) != 2 {
+					t.Fatalf("refresh: %+v %v %+v %v", out, p, row, f.calls)
+				}
+			case "missing receipt":
+				if p == nil || row.State != contract.ProviderHeld || len(f.calls) != 0 {
+					t.Fatalf("missing proof: %+v %v", row, p)
+				}
+			default:
+				if p == nil || !row.Serving() || row.Live != old || len(f.published) != 0 || len(f.calls) != 0 {
+					t.Fatalf("unsafe refresh: %+v %v", row, p)
+				}
+			}
+		})
 	}
 }
