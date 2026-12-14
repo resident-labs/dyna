@@ -65,6 +65,9 @@ func (s *Service) runtimeTarget(session store.Session, agentKey string, c store.
 		link, cancel := context.WithCancelCause(ctx)
 		defer cancel(nil)
 		handler := s.runtime.handler(binding, messages, func() { cancel(providerhost.ErrDisconnected) })
+		if session.Standing {
+			handler = s.standingHandler(session.ID, handler)
+		}
 		err = attach(link, c.Activation, session.ID, c.Generation, handler)
 		if cause := context.Cause(link); cause != nil {
 			return cause

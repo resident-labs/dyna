@@ -51,7 +51,19 @@ func (s *Service) TaskStart(ctx context.Context, caller contract.Principal, req 
 			return out, invalid("task duration must be from 1ms to 24h, for example 30m")
 		}
 	}
-	if _, e := s.startChild(ctx, caller, req.SessionStart(), duration); e != nil {
+	var every time.Duration
+	if req.Ongoing != (req.Every != "") {
+		return out, invalid("ongoing and every must be set together")
+	}
+	if req.Ongoing {
+		if req.Compose != "" {
+			return out, invalid("ongoing tasks cannot use compose")
+		}
+		if every, e = checkEvery(req.Every); e != nil {
+			return out, e
+		}
+	}
+	if _, e := s.startChild(ctx, caller, req.SessionStart(), duration, every); e != nil {
 		return out, e
 	}
 	task, err := s.store.TaskByClientID(ctx, room, req.ClientID)
@@ -95,6 +107,9 @@ func (s *Service) TaskCancel(ctx context.Context, caller contract.Principal, req
 // A start committed during a query leaves a poke, so the timer cannot miss
 // an earlier assignment. Admission never relies on this timer firing on time.
 func (s *Service) RunTaskDeadlines(ctx context.Context) {
+	done := make(chan struct{})
+	go func() { defer close(done); s.runSettlements(ctx) }()
+	defer func() { <-done }()
 	for ctx.Err() == nil {
 		next, err := s.store.NextTaskDeadline(ctx)
 		if err == nil && !next.IsZero() && !next.After(time.Now()) {

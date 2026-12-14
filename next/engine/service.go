@@ -110,6 +110,9 @@ type Service struct {
 	hooks             HookRunner
 	hookPoke          chan struct{}
 	taskPoke          chan struct{}
+	settlementPoke    chan struct{}
+	taskHandlerMu     sync.Mutex
+	taskHandlers      map[contract.SessionID]int
 	hookStarts        hookStarts
 	now               func() time.Time
 	batchTimer        func(time.Duration) (<-chan time.Time, func())
@@ -189,7 +192,7 @@ func (s *Service) SetStartStatus(read func(contract.BoxID) *contract.BoxStartSta
 }
 
 func New(st *store.Store, boxes lifecycle.BoxAdapter, profiles Profiles, now func() time.Time) *Service {
-	s := &Service{hostexecTimeout: context.WithTimeout, store: st, boxes: boxes, profiles: profiles, now: now, hookPoke: make(chan struct{}, 1), taskPoke: make(chan struct{}, 1), addons: &addons.Files{}, addonSources: addons.NewSources()}
+	s := &Service{hostexecTimeout: context.WithTimeout, store: st, boxes: boxes, profiles: profiles, now: now, hookPoke: make(chan struct{}, 1), taskPoke: make(chan struct{}, 1), settlementPoke: make(chan struct{}, 1), taskHandlers: make(map[contract.SessionID]int), addons: &addons.Files{}, addonSources: addons.NewSources()}
 	s.providerGate = newAccountActions(s)
 	s.reconciler = lifecycle.New(st, boxes, s, nil, s.event, now)
 	s.reconciler.SetRoomData(s)

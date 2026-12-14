@@ -42,6 +42,7 @@ func (s *Store) advanceStanding(ctx context.Context, tx *sql.Tx, now time.Time) 
   AND NOT EXISTS(SELECT 1 FROM turns WHERE session=s.id AND ended_at IS NULL)
   AND NOT EXISTS(SELECT 1 FROM runtime_workers WHERE session=s.id)
   AND NOT EXISTS(SELECT 1 FROM session_conversations WHERE session=s.id)
+  AND NOT EXISTS(SELECT 1 FROM session_handoffs WHERE session=s.id)
   AND (t.cycle=0 OR (b.id=t.proved_box AND b.launch_gen=t.proved_launch AND b.updated_at=t.proved_update
   AND EXISTS(SELECT 1 FROM host_registrations reg JOIN hosts h ON h.name=reg.host AND h.ssh=reg.ssh
     WHERE reg.host=b.host AND reg.id=t.proved_registration AND reg.closed_at=0)))
@@ -70,7 +71,7 @@ func (s *Store) advanceStanding(ctx context.Context, tx *sql.Tx, now time.Time) 
 			`DELETE FROM conversation_receipts WHERE session=?`,
 			`DELETE FROM replies_owed WHERE session=?`,
 			`DELETE FROM model_retry_inputs WHERE session=?`,
-			`DELETE FROM session_handoffs WHERE session=?`,
+			`DELETE FROM loaded_skills WHERE session=?`,
 		} {
 			if _, err := tx.ExecContext(ctx, q, v.Lead); err != nil {
 				return err
@@ -187,6 +188,9 @@ func (s *Store) PrepareSettlement(ctx context.Context, k Settlement) (bool, erro
 		}
 		if state != contract.BoxReady && state != contract.BoxStopped {
 			return errors.New("workspace stop is uncertain")
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM session_handoffs WHERE session=?`, k.Lead); err != nil {
+			return err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM session_conversations WHERE session=?`, k.Lead); err != nil {
 			return err
