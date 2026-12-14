@@ -224,12 +224,11 @@ func (b *Boxes) Create(ctx context.Context, spec lifecycle.BoxSpec) (string, err
 	if err != nil {
 		return "", err
 	}
-	launch, err := b.boxLaunch(ctx, h, session.Profile)
+	launch, err := b.boxLaunch(ctx, h)
 	if err != nil {
 		return "", err
 	}
 	defer launch.release()
-	spec.Agy = launch.legacyAgy
 	spec.Needs, spec.Stack = image.Needs, image.Stack
 	slice, c := b.container(spec, image.Tag, shared)
 	// Mark attempts before the step: a failed or timed-out host call may
@@ -377,7 +376,7 @@ func (b *Boxes) Start(ctx context.Context, id contract.BoxID) error {
 	if err != nil {
 		return err
 	}
-	launch, err := b.boxLaunch(ctx, host, session.Profile)
+	launch, err := b.boxLaunch(ctx, host)
 	if err != nil {
 		return err
 	}
@@ -400,30 +399,7 @@ func (b *Boxes) Start(ctx context.Context, id contract.BoxID) error {
 			}
 		}
 	}
-	// A closing box starts only to archive, so a missing sign-in cannot hold up its close.
-	agy := launch.legacyAgy && record.State != contract.BoxClosing
-	return run(contract.StartContainer, func(ctx context.Context) error {
-		if err := b.checkAgySources(ctx, host, agy); err != nil {
-			return err
-		}
-		return launch.start(ctx, id)
-	})
-}
-
-// checkAgySources refuses a start of an agy box whose program or signed-in folder is gone from its host, with the create's text, as a
-// container made before they went would start on whatever Podman finds there.
-func (b *Boxes) checkAgySources(ctx context.Context, host interface {
-	CheckPresent(context.Context, box.Mount) error
-}, agy bool) error {
-	if !agy {
-		return nil
-	}
-	for _, m := range b.agyMounts() {
-		if err := host.CheckPresent(ctx, m); err != nil {
-			return err
-		}
-	}
-	return nil
+	return run(contract.StartContainer, func(ctx context.Context) error { return launch.start(ctx, id) })
 }
 
 // closingLeftovers refuses to start a closing box that has neither container nor volume on its host, as when its create never
@@ -583,12 +559,11 @@ func (b *Boxes) Recreate(ctx context.Context, spec lifecycle.BoxSpec, image stri
 		return err
 	}
 	spec.Root = session.Root
-	launch, err := b.boxLaunch(ctx, h, session.Profile)
+	launch, err := b.boxLaunch(ctx, h)
 	if err != nil {
 		return err
 	}
 	defer launch.release()
-	spec.Agy = launch.legacyAgy
 	spec.Handoff = session.HandoffGen
 	slice, c := b.container(spec, image, shared)
 	ok := false
@@ -628,15 +603,6 @@ func (b *Boxes) Recreate(ctx context.Context, spec lifecycle.BoxSpec, image stri
 	return nil
 }
 
-// agyMounts are what a box of an agy session mounts from its host: the installed program and the signed-in account folder, both
-// read-only. Each must be there already, which a create and a warm start both check.
-func (b *Boxes) agyMounts() []box.Mount {
-	return []box.Mount{
-		{HostPath: b.Layout.HostAgyBinary(), BoxPath: box.AgyBinary, ReadOnly: true, Present: "agy binary not installed at " + b.Layout.HostAgyBinary()},
-		{HostPath: b.Layout.HostAgyAccount(), BoxPath: contract.AgyGeminiDir, ReadOnly: true, Present: "agy account folder missing at " + b.Layout.HostAgyAccount() + ": sign in first"},
-	}
-}
-
 // sizeSlice is the slice that holds a box of a size: it reserves the size's memory and caps it at half again.
 func sizeSlice(name string, size contract.BoxSize) box.Slice {
 	return box.Slice{Name: name, CPUs: size.CPUs, MemHigh: size.MemBytes, MemMax: size.MemBytes * 3 / 2, Pids: size.Pids}
@@ -665,9 +631,6 @@ func (b *Boxes) container(spec lifecycle.BoxSpec, image string, shared box.Mount
 	if spec.Handoff > 0 {
 		c.Labels = append(c.Labels, box.Label{Key: box.HandoffLabel, Value: strconv.FormatInt(spec.Handoff, 10)})
 		c.Env = append(c.Env, box.EnvVar{Name: "DYNA_LAUNCH_GEN", Value: strconv.FormatInt(spec.Handoff, 10)})
-	}
-	if spec.Agy {
-		c.Mounts = append(c.Mounts, b.agyMounts()...)
 	}
 	for _, repo := range spec.Repos {
 		c.Mounts = append(c.Mounts, box.Mount{HostPath: repo.Cache, BoxPath: repo.Cache, ReadOnly: true})

@@ -66,6 +66,9 @@ case "$1" in start|stop|create)
  case "$REC_OP" in operation-transport) exit 255;; operation-unknown) exit 1;; esac;;
 esac
 case "$1" in
+ container)
+ [ "$2" = inspect ] || exit 92
+ case "$REC_INSPECT" in *missing|storage-orphan) exit 125;; esac;;
  inspect)
  [ "$2 $3" = '--type container' ] || { echo 'Error: no such object: "b"' >&2; exit 125; }
  case "$REC_INSPECT" in
@@ -125,6 +128,9 @@ esac
 				case "warm":
 					if e := h.StartContainer(context.Background(), "b"); e == nil {
 						t.Fatal("warm orphan removal must retain failed start for reconciliation")
+					}
+					if _, statErr := os.Stat(filepath.Join(root, "recovered")); (statErr == nil) != tc.recover {
+						t.Fatalf("warm recovery before recreation: %v", statErr)
 					}
 					err = h.CreateBox(context.Background(), spec, nil, false)
 				}
