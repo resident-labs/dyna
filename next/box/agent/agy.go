@@ -13,7 +13,7 @@ const (
 	agySandboxPath = "/sandbox-agy/"
 )
 
-// An account refusal leaves the box up to report a setup failure. The channel calls setupTurn
+// A clean setup refusal leaves the worker up to report a setup failure. The channel calls setupTurn
 // serially, before a conversation can be bound or deliveries acknowledged. A replay of the same
 // turn gets the same refusal; only a new turn can try connecting again.
 type agySession struct {
@@ -51,7 +51,7 @@ func startAgySession(ctx context.Context, cfg agy.Config, activity *activity) (*
 	case agy.ErrSignInRequired, agy.ErrSubscriptionRequired:
 		// A box can start with no turn waiting. This notice does not wake it.
 		cfg.Notice(err.Error())
-	case nil:
+	case nil, agy.ErrResumeLaunch, agy.ErrResumeFailed:
 	default:
 		return nil, err
 	}

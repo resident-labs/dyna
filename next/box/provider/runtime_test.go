@@ -258,6 +258,10 @@ func TestRetireStaysUnconfirmedWhenNativeChildOutlivesWorker(t *testing.T) {
 			t.Fatalf("native process did not survive: %v", err)
 		}
 	}
+	var status strings.Builder
+	if err := link(ctx, socket, request{"resume", key, boot}, nil, &status); err != nil || status.String() != Unconfirmed {
+		t.Fatalf("strict resume after worker crash: %q %v", status.String(), err)
+	}
 }
 
 func probe(t *testing.T, ctx context.Context, socket string) string {

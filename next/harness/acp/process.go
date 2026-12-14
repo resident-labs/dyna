@@ -107,13 +107,17 @@ func (p *Process) stopGroup() {
 	p.killed.Do(func() { syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL) })
 }
 
+// ErrStopUnconfirmed keeps a failed launch from looking like an ordinary
+// setup refusal when we could not join the CLI.
+var ErrStopUnconfirmed = errors.New("ACP process did not stop")
+
 func (p *Process) Kill() error {
 	p.stopGroup()
 	select {
 	case <-p.exited:
 		return nil
 	case <-time.After(2 * time.Second):
-		return errors.New("ACP process did not stop")
+		return ErrStopUnconfirmed
 	}
 }
 

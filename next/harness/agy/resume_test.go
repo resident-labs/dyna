@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/harness/acp"
 )
 
 // An idle worker begins with private state owned by one generation. The
@@ -229,14 +230,42 @@ func TestCanParkRequiresSettledRuntime(t *testing.T) {
 }
 
 func TestRuntimeResumeFailureIsNotStateLoss(t *testing.T) {
-	for _, key := range []string{"FAKE_AGY_RESUME_RESTRICTION", "FAKE_AGY_RESUME_UNKNOWN", "FAKE_AGY_AUTH_FAIL", "FAKE_AGY_AUTH_SUBSCRIPTION", "FAKE_AGY_VERSION"} {
+	for key, want := range map[string]error{
+		"FAKE_AGY_RESUME_RESTRICTION": ErrResumeFailed,
+		"FAKE_AGY_RESUME_UNKNOWN":     ErrResumeFailed,
+		"FAKE_AGY_AUTH_FAIL":          ErrSignInRequired,
+		"FAKE_AGY_AUTH_SUBSCRIPTION":  ErrSubscriptionRequired,
+		"FAKE_AGY_VERSION":            ErrResumeLaunch,
+	} {
 		t.Run(key, func(t *testing.T) {
-			c, _, _ := savedRuntime(t)
+			c, _, r := savedRuntime(t)
 			t.Setenv(key, "1")
-			if _, err := Open(t.Context(), c); err == nil || errors.Is(err, ErrStateLost) {
-				t.Fatal(err)
+			if _, err := Open(t.Context(), c); err != want {
+				t.Fatalf("got %v, want %v", err, want)
+			}
+			if len(r.calls(t, "session/new")) != 1 || len(r.prompts(t)) != 1 {
+				t.Fatal("failed resume created a new session or sent a prompt")
 			}
 		})
+	}
+}
+
+func TestResumeRequiresConfirmedShutdownEvenAfterARefusal(t *testing.T) {
+	c, _, r := savedRuntime(t)
+	h, err := Prepare(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A definitive resume rejection is only state loss if the CLI joined.
+	failure := errors.Join(errResumeRejected, acp.ErrStopUnconfirmed)
+	if err := h.setupFailure(failure, ErrResumeFailed); err != acp.ErrStopUnconfirmed || h.CanPark() || h.StateLost() {
+		t.Fatalf("unsafe classification of failed shutdown: %v", err)
+	}
+	if err := h.Connect(t.Context()); err != acp.ErrStopUnconfirmed || len(r.calls(t, "initialize")) != 1 {
+		t.Fatalf("reopened over unconfirmed shutdown: %v", err)
+	}
+	if err := h.Close(); err != acp.ErrStopUnconfirmed {
+		t.Fatalf("confirmed retirement: %v", err)
 	}
 }
 

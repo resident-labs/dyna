@@ -83,6 +83,7 @@ type Harness struct {
 	doneOnce                              sync.Once
 	lost                                  atomic.Bool
 	starting                              sync.Mutex         // serializes spawning a process
+	stopErr                               error              // guarded by starting; failed setup left an unconfirmed CLI
 	cancelSetup                           context.CancelFunc // guarded by mu; Close interrupts a stalled restart
 
 	fm      sync.Mutex // the mirror file: its path and entry count; never held with mu
@@ -157,6 +158,13 @@ func (o configOption) lists(value string) bool {
 // resumed and no CLI was started or it was successfully stopped. Only an
 // exact match permits the worker to report state loss to the engine.
 var ErrStateLost = errors.New("agy runtime conversation is no longer available")
+
+// A parked conversation failed during launch or native setup. No prompt ran
+// and no CLI remains. Expose only the stage, never provider text or paths.
+var (
+	ErrResumeLaunch = errors.New("agy could not start the CLI to resume the parked conversation; no input was sent")
+	ErrResumeFailed = errors.New("agy could not reopen the parked conversation; no input was sent")
+)
 
 // Open starts agy only after checking the caller's conversation choice. A
 // runtime requests a fresh conversation or supplies an exact mirror and
@@ -344,6 +352,9 @@ func versionRefused(version string) error {
 func (h *Harness) Connect(ctx context.Context) error {
 	h.starting.Lock()
 	defer h.starting.Unlock()
+	if h.stopErr != nil {
+		return h.stopErr
+	}
 	h.mu.Lock()
 	p, closed, restart, broken := h.p, h.closed, h.restart, h.broken
 	h.restart = false
@@ -385,16 +396,13 @@ func (h *Harness) Connect(ctx context.Context) error {
 	}()
 	p, err := h.spawn(ctx)
 	if err != nil {
-		return err
+		return h.setupFailure(err, ErrResumeLaunch)
 	}
 	if err := h.setup(ctx, p); err != nil {
 		if stopErr := p.client.Kill(); stopErr != nil {
-			return errors.Join(err, stopErr)
+			err = errors.Join(err, stopErr)
 		}
-		if !h.cfg.LegacyBox && errors.Is(err, errResumeRejected) {
-			return ErrStateLost
-		}
-		return err
+		return h.setupFailure(err, ErrResumeFailed)
 	}
 	h.mu.Lock()
 	h.p = p
@@ -403,6 +411,25 @@ func (h *Harness) Connect(ctx context.Context) error {
 	h.detached, h.quarantine = false, false
 	h.mu.Unlock()
 	return nil
+}
+
+// setupFailure runs under starting, after launch or setup has cleaned up.
+// Only a cold reopen can report a refusal before consuming a turn. A restart
+// within a running worker has no such guarantee.
+func (h *Harness) setupFailure(err, refusal error) error {
+	switch {
+	case errors.Is(err, acp.ErrStopUnconfirmed):
+		// Never retry over an unjoined CLI or let Close attest to its exit.
+		h.stopErr = acp.ErrStopUnconfirmed
+		h.doneOnce.Do(func() { close(h.done) })
+		return h.stopErr
+	case !h.cfg.LegacyBox && errors.Is(err, errResumeRejected):
+		h.lost.Store(true)
+		return ErrStateLost
+	case h.p == nil && h.cfg.Resume != "" && err != ErrSignInRequired && err != ErrSubscriptionRequired:
+		return refusal
+	}
+	return err
 }
 
 const (
@@ -719,8 +746,8 @@ func (h *Harness) applyModel(ctx context.Context, p *process) error {
 	return nil
 }
 
-// StateLost reports a runtime whose ACP process disappeared with a prompt
-// outstanding. Never resume that session: the CLI can continue it on its own
+// StateLost reports a rejected native session or an ACP process that disappeared
+// with a prompt outstanding. Never resume it: the CLI can continue on its own
 // before attaching MCP. Normal Close and answered refusals do not set it.
 func (h *Harness) StateLost() bool { return h.lost.Load() }
 
@@ -752,13 +779,21 @@ func (h *Harness) CanPark() bool {
 	defer h.starting.Unlock()
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.closed || h.StateLost() || h.broken || h.restart || h.p == nil || !h.p.resume || h.gen == "" || h.sessionID == "" {
+	if h.closed || h.StateLost() || h.broken || h.restart || h.stopErr != nil || h.gen == "" || h.sessionID == "" {
 		return false
 	}
 	if h.turn != nil || len(h.held) != 0 || h.detached || h.hstatus == handoffSending {
 		return false
 	}
 	if t := h.idle; t != nil && (t.holding() || t.openCalls != 0 || len(t.blocks) != 0 || t.err != nil) {
+		return false
+	}
+	// A refused reopen never started a prompt. The worker can release its
+	// slot after checking the original generation and transcript again.
+	if h.p == nil {
+		return h.cfg.Resume != "" && h.gen == h.cfg.HandoffGen
+	}
+	if !h.p.resume {
 		return false
 	}
 	select {
@@ -785,9 +820,9 @@ func (h *Harness) Close() error {
 	if t != nil {
 		t.stopReads()
 	}
-	var err error
+	err := h.stopErr
 	if p != nil {
-		err = p.client.Close()
+		err = errors.Join(err, p.client.Close())
 	}
 	h.doneOnce.Do(func() { close(h.done) })
 	return err

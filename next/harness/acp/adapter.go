@@ -119,7 +119,7 @@ func (a Adapter) LaunchLegacyBox(ctx context.Context, handler Handler, checkVers
 	return a.launch(ctx, handler, checkVersion)
 }
 
-func (a Adapter) launch(ctx context.Context, handler Handler, legacyVersion func(string) error) (*Process, error) {
+func (a Adapter) launch(ctx context.Context, handler Handler, legacyVersion func(string) error) (proc *Process, err error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -137,6 +137,13 @@ func (a Adapter) launch(ctx context.Context, handler Handler, legacyVersion func
 	if err != nil {
 		return nil, err
 	}
+	defer func() {
+		if err != nil {
+			if stopErr := p.Kill(); stopErr != nil {
+				err = errors.Join(err, stopErr)
+			}
+		}
+	}()
 	var init struct {
 		Version int                            `json:"protocolVersion"`
 		Info    struct{ Name, Version string } `json:"agentInfo"`
@@ -148,7 +155,6 @@ func (a Adapter) launch(ctx context.Context, handler Handler, legacyVersion func
 		"clientCapabilities": map[string]any{"fs": map[string]any{"readTextFile": false, "writeTextFile": false}, "terminal": false},
 	}, &init)
 	if err != nil {
-		p.Kill()
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -160,16 +166,14 @@ func (a Adapter) launch(ctx context.Context, handler Handler, legacyVersion func
 	}
 	if legacyVersion != nil {
 		if err := legacyVersion(init.Info.Version); err != nil {
-			return nil, errors.Join(err, p.Kill())
+			return nil, err
 		}
 		return p, nil
 	}
 	if init.Version != 1 || init.Info.Name != a.Agent || init.Info.Version != a.Version || init.Caps == nil {
-		p.Kill()
 		return nil, fmt.Errorf("unsupported ACP agent: expected %s %s (protocol 1)", a.Agent, a.Version)
 	}
 	if err := a.verifyPolicy(); err != nil {
-		p.Kill()
 		return nil, err
 	}
 	// A long-lived agent may reload its files. Do not dispatch another call
