@@ -124,20 +124,19 @@ func (b *Boxes) AgyPlaceable(ctx context.Context, host contract.HostName) (box.A
 }
 
 // All three launch paths (create, recreate, warm start including archive)
-// use this one mount decision until the host has finished starting the box.
+// use this one launch fence until the host has finished starting the box.
 type boxLaunch struct {
-	legacyAgy bool
-	start     func(context.Context, contract.BoxID) error
-	release   func()
+	start   func(context.Context, contract.BoxID) error
+	release func()
 }
 
-func (b *Boxes) boxLaunch(ctx context.Context, h *podman.Host, profile contract.ProfileName) (boxLaunch, error) {
+func (b *Boxes) boxLaunch(ctx context.Context, h *podman.Host) (boxLaunch, error) {
 	cutover, release, err := b.Store.BoxCutover(ctx)
 	if err != nil {
 		return boxLaunch{}, err
 	}
 	if cutover == "" {
-		return boxLaunch{legacyAgy: b.Pressure != nil && b.Pressure.AgyProfile(profile), start: h.StartContainer, release: release}, nil
+		return boxLaunch{start: h.StartContainer, release: release}, nil
 	}
 	if err := h.RequireAgyRetired(ctx, cutover); err != nil {
 		release()

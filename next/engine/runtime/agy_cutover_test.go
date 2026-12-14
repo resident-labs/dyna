@@ -4,15 +4,12 @@ import (
 	"context"
 	"errors"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/box/podman"
 	"github.com/resident-labs/dyna/contract"
-	"github.com/resident-labs/dyna/engine"
 	"github.com/resident-labs/dyna/engine/store"
 	"github.com/resident-labs/dyna/engine/store/storetest"
 )
@@ -37,29 +34,17 @@ func openRegistration(hosts []box.Host, name contract.HostName) (box.AgyAdmissio
 	return box.AgyAdmission{}, nil, store.ErrNotFound
 }
 
-// A box of an agy profile mounts the host's agy program and sign-in until the Antigravity cutover begins, and never after.
-func TestLegacyAgyMountsEndAtTheCutover(t *testing.T) {
+func TestLaunchFencesAgyCutover(t *testing.T) {
 	ctx := t.Context()
 	st, err := store.Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	path := filepath.Join(t.TempDir(), "profiles.json")
-	if err := os.WriteFile(path, []byte(`{
-  "opus": {"provider": "anthropic", "model": "claude-opus", "allowedModels": ["claude-opus"], "thinking": "high"},
-  "gem": {"provider": "google", "model": "gemini-3.8-flash", "allowedModels": ["gemini-3.8-flash"], "thinking": "low", "harness": "agy"}
-}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	profiles, err := engine.LoadProfiles(path)
-	if err != nil {
-		t.Fatal(err)
-	}
 	if err := st.AddHost(ctx, box.Host{Name: "host", SSH: "ssh://host", State: box.HostReady, EngineHost: new(bool)}); err != nil {
 		t.Fatal(err)
 	}
-	b := &Boxes{Store: st, Pressure: engine.New(st, nil, profiles, time.Now)}
+	b := &Boxes{Store: st}
 	probe := &inventoryRunner{}
 	h, err := podman.New("ssh://host", t.TempDir(), "host", probe, "/data")
 	if err != nil {
@@ -72,24 +57,19 @@ func TestLegacyAgyMountsEndAtTheCutover(t *testing.T) {
 	if _, err := h.MachineID(ctx); err != nil {
 		t.Fatal(err)
 	}
-	agy, err := b.boxLaunch(ctx, h, "gem")
-	if err != nil || !agy.legacyAgy {
-		t.Fatal(agy, err)
+	before, err := b.boxLaunch(ctx, h)
+	if err != nil {
+		t.Fatal(err)
 	}
 	if _, err := st.PlanAgyCutover(ctx, nil); !errors.Is(err, store.ErrAgyCutoverImpossible) || !strings.Contains(err.Error(), "a box is starting") {
 		t.Fatal("cutover raced an in-flight legacy launch", err)
 	}
-	agy.release()
-	pi, err := b.boxLaunch(ctx, h, "opus")
-	if err != nil || pi.legacyAgy {
-		t.Fatal(pi, err)
-	}
-	pi.release()
+	before.release()
 	held := storetest.BeginAgyCutover(t, st)
 	probe.cutover = held.ID
-	launch, err := b.boxLaunch(ctx, h, "gem")
-	if err != nil || launch.legacyAgy {
-		t.Fatal(launch, err)
+	launch, err := b.boxLaunch(ctx, h)
+	if err != nil {
+		t.Fatal(err)
 	}
 	launch.release()
 	// A late host cannot inherit an earlier driver's receipt, even when the
@@ -103,16 +83,16 @@ func TestLegacyAgyMountsEndAtTheCutover(t *testing.T) {
 	if _, err := late.MachineID(ctx); err == nil {
 		t.Fatal("proved a contaminated master")
 	}
-	if _, err := b.boxLaunch(ctx, late, "opus"); err == nil || !strings.Contains(err.Error(), "quarantined") {
+	if _, err := b.boxLaunch(ctx, late); err == nil || !strings.Contains(err.Error(), "quarantined") {
 		t.Fatal(err)
 	}
-	clean, err := b.boxLaunch(ctx, h, "opus")
+	clean, err := b.boxLaunch(ctx, h)
 	if err != nil {
 		t.Fatal(err)
 	}
 	clean.release()
 	probe.state = 0
-	recovered, err := b.boxLaunch(ctx, late, "opus")
+	recovered, err := b.boxLaunch(ctx, late)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,22 +116,27 @@ func (s launchStore) Session(context.Context, contract.SessionID) (store.Session
 
 // Run the production namespace and startup commands against scripted Podman.
 // The inventory may have been clean before a stopped container was restored.
-func TestWarmStartRechecksTheContainerAfterAgyCutover(t *testing.T) {
-	ctx := t.Context()
-	st, err := store.Open(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	if err := st.AddHost(ctx, box.Host{Name: "host", SSH: "ssh://host", State: box.HostReady, EngineHost: new(bool)}); err != nil {
-		t.Fatal(err)
-	}
-	held := storetest.BeginAgyCutover(t, st)
-	root := t.TempDir()
-	t.Setenv("ROOT", root)
-	t.Setenv("PATH", root+":"+os.Getenv("PATH"))
-	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
-	for path, script := range map[string]string{"systemctl": "exit 0", "pgrep": "exit 1", "podman": `set -eu
+func TestWarmStartRechecksTheContainer(t *testing.T) {
+	for _, phase := range []string{"before", "after"} {
+		t.Run(phase, func(t *testing.T) {
+			ctx := t.Context()
+			st, err := store.Open(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+			if err := st.AddHost(ctx, box.Host{Name: "host", SSH: "ssh://host", State: box.HostReady, EngineHost: new(bool)}); err != nil {
+				t.Fatal(err)
+			}
+			var held store.AgyCutover
+			if phase == "after" {
+				held = storetest.BeginAgyCutover(t, st)
+			}
+			root := t.TempDir()
+			t.Setenv("ROOT", root)
+			t.Setenv("PATH", root+":"+os.Getenv("PATH"))
+			t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+			for path, script := range map[string]string{"systemctl": "exit 0", "pgrep": "exit 1", "podman": `set -eu
 case "$1 $2" in
  'container exists') exit 0;;
  'ps -aq') echo full-id;;
@@ -159,6 +144,7 @@ case "$1 $2" in
   if [[ ${!#} == box_1 ]]; then
    case $SCENARIO in
     bind) echo /opt/agy/account;;
+    executable) echo /opt/agy/antigravity;;
     source) echo "$ROOT/agy/accounts/main";;
     failed) exit 125;;
     state) mkdir -p "$ROOT/volumes/dyna-box-box_1/_data/state/agy";;
@@ -172,53 +158,55 @@ case "$1 $2" in
  '--cgroup-manager=systemd start') echo "$3" >> "$ROOT/started";;
  *) exit 125;;
 esac`} {
-		if err := os.WriteFile(root+"/"+path, []byte("#!/bin/bash\n"+script+"\n"), 0700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, dir := range []string{"locks", "volumes/dyna-box-box_1/_data"} {
-		if err := os.MkdirAll(root+"/"+dir, 0700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, ext := range []string{".epoch", ".lock", ".rotate"} {
-		if err := os.WriteFile(root+"/locks/box-box_1"+ext, []byte("1\n"), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, state := range []contract.BoxState{contract.BoxStopped, contract.BoxClosing} {
-		h, err := podman.New("ssh://host", t.TempDir(), "host", &inventoryRunner{native: true, cutover: held.ID}, root)
-		if err != nil {
-			t.Fatal(err)
-		}
-		h.SetAgyAdmission(func(ctx context.Context, mutate bool) (box.AgyAdmission, func(), error) {
-			return st.AgyAdmission(ctx, "host", mutate)
+				if err := os.WriteFile(root+"/"+path, []byte("#!/bin/bash\n"+script+"\n"), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, dir := range []string{"locks", "volumes/dyna-box-box_1/_data"} {
+				if err := os.MkdirAll(root+"/"+dir, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, ext := range []string{".epoch", ".lock", ".rotate"} {
+				if err := os.WriteFile(root+"/locks/box-box_1"+ext, []byte("1\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, state := range []contract.BoxState{contract.BoxStopped, contract.BoxClosing} {
+				h, err := podman.New("ssh://host", t.TempDir(), "host", &inventoryRunner{native: true, cutover: held.ID}, root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				h.SetAgyAdmission(func(ctx context.Context, mutate bool) (box.AgyAdmission, func(), error) {
+					return st.AgyAdmission(ctx, "host", mutate)
+				})
+				if _, err := h.MachineID(ctx); err != nil {
+					t.Fatal(err)
+				}
+				b := &Boxes{Store: launchStore{closingStore{state: state}, st}, Layout: box.Layout{HostData: root}, hosts: map[contract.HostName]*podman.Host{"host": h}, restored: map[contract.HostName]bool{"host": true}, installed: map[contract.HostName]bool{"host": true}}
+				b.binOnce.Do(func() { b.binSum = stagePinnedFixture(t, b.Layout.HostBin(), []byte("fake")) })
+				for _, scenario := range []string{"bind", "executable", "source", "failed", "state", "clean"} {
+					t.Setenv("SCENARIO", scenario)
+					err := b.Start(ctx, "box_1")
+					ran, readErr := os.ReadFile(root + "/started")
+					if scenario == "clean" || phase == "before" && scenario == "state" {
+						if err != nil || string(ran) != "box_1\n" {
+							t.Fatalf("%s/%s: %v %s", state, scenario, err, ran)
+						}
+						if err := os.Remove(root + "/started"); err != nil {
+							t.Fatal(err)
+						}
+					} else if err == nil || !strings.Contains(err.Error(), "quarantined") && !strings.Contains(err.Error(), "legacy agy") || !os.IsNotExist(readErr) {
+						t.Fatalf("%s/%s: err=%v, start=%s", state, scenario, err, ran)
+					}
+					if scenario == "state" {
+						if err := os.Remove(root + "/volumes/dyna-box-box_1/_data/state/agy"); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+			}
 		})
-		if _, err := h.MachineID(ctx); err != nil {
-			t.Fatal(err)
-		}
-		b := &Boxes{Store: launchStore{closingStore{state: state}, st}, Layout: box.Layout{HostData: root}, hosts: map[contract.HostName]*podman.Host{"host": h}, restored: map[contract.HostName]bool{"host": true}, installed: map[contract.HostName]bool{"host": true}}
-		b.binOnce.Do(func() { b.binSum = stagePinnedFixture(t, b.Layout.HostBin(), []byte("fake")) })
-		for _, scenario := range []string{"bind", "source", "failed", "state", "clean"} {
-			t.Setenv("SCENARIO", scenario)
-			err := b.Start(ctx, "box_1")
-			ran, readErr := os.ReadFile(root + "/started")
-			if scenario == "clean" {
-				if err != nil || string(ran) != "box_1\n" {
-					t.Fatalf("%s/%s: %v %s", state, scenario, err, ran)
-				}
-				if err := os.Remove(root + "/started"); err != nil {
-					t.Fatal(err)
-				}
-			} else if err == nil || !strings.Contains(err.Error(), "quarantined") && !strings.Contains(err.Error(), "legacy agy") || !os.IsNotExist(readErr) {
-				t.Fatalf("%s/%s: err=%v, start=%s", state, scenario, err, ran)
-			}
-			if scenario == "state" {
-				if err := os.Remove(root + "/volumes/dyna-box-box_1/_data/state/agy"); err != nil {
-					t.Fatal(err)
-				}
-			}
-		}
 	}
 }
 

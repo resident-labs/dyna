@@ -181,7 +181,7 @@ func (h *Host) TerminalArgv(id contract.BoxID) []string {
 	}
 	args := append(ssh, "-tt", h.destination)
 	if id != "" {
-		args = append(args, "podman", "exec", "-it", "-e", "TERM=xterm-256color", string(id), "bash", "-l")
+		args = append(args, h.boxExec(id, "-it", "-e", "TERM=xterm-256color", string(id), "bash", "-l"))
 	}
 	return args
 }
@@ -193,8 +193,18 @@ func (h *Host) ExecArgv(id contract.BoxID, argv ...string) []string {
 	if h.agyHeld.Load() {
 		ssh = h.provenSSH()
 	}
-	args := append(ssh, "-T", h.destination, "podman", "exec", "-i", string(id))
-	return append(args, argv...)
+	command := append([]string{"-i", string(id)}, argv...)
+	return append(ssh, "-T", h.destination, h.boxExec(id, command...))
+}
+
+// A terminal or desktop can attach to a still-running pre-upgrade box without
+// a new start or hello. Check its binds at execution, not when building argv.
+func (h *Host) boxExec(id contract.BoxID, args ...string) string {
+	const script = agyMountChecks + `root=$1
+check_mounts "$2" </dev/null || exit 33
+shift 2
+exec podman exec "$@"`
+	return shellCommand(append([]string{"bash", "-c", script, "dyna-box-exec", h.dataDir, string(id)}, args...)...)
 }
 
 func (h *Host) control(ctx context.Context, op string, extra ...string) error {
@@ -697,16 +707,14 @@ func (h *Host) RemoveSlice(ctx context.Context, name string) error {
 	return err
 }
 func (h *Host) containerCommand(ctx context.Context, c box.ContainerSpec) ([]string, error) {
-	a, release, err := h.admit(ctx, c.Box, true)
+	_, release, err := h.admit(ctx, c.Box, true)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
-	if a.Cutover != "" {
-		for _, m := range c.Mounts {
-			if overlaps(m.HostPath, filepath.Join(h.dataDir, "agy")) || overlaps(m.BoxPath, "/opt/agy") || overlaps(m.BoxPath, "/box/state/agy") {
-				return nil, errUnproven
-			}
+	for _, m := range c.Mounts {
+		if overlaps(m.HostPath, filepath.Join(h.dataDir, "agy")) || overlaps(m.BoxPath, "/opt/agy") || overlaps(m.BoxPath, "/box/state/agy") {
+			return nil, errUnproven
 		}
 	}
 	userns := []string{boxUserNS}
@@ -813,11 +821,7 @@ func imageFailure(err error) error {
 	}
 	return err
 }
-func (h *Host) StartContainer(ctx context.Context, id contract.BoxID) error {
-	return h.startContainer(ctx, id, "")
-}
-
-func (h *Host) startContainer(ctx context.Context, id contract.BoxID, guard string) error {
+func (h *Host) guardedStart(ctx context.Context, id contract.BoxID, guard string) error {
 	// A warm start has no creation spec. If recovery removes an orphan, retain
 	// this failure: the next reconciliation observes absence and recreates it
 	// with the workspace and stack volumes intact.

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/resident-labs/dyna/box"
+	"github.com/resident-labs/dyna/contract"
 )
 
 func TestAgyProofPinnedToOneMaster(t *testing.T) {
@@ -264,5 +265,43 @@ func TestAgyForwardNeverFollowsReplacement(t *testing.T) {
 				t.Fatal("lifecycle check lost the primary path")
 			}
 		})
+	}
+}
+
+func TestNoLegacyMountsBeforeCutover(t *testing.T) {
+	h := newTestHost(t, &runner{})
+	for _, mount := range []box.Mount{
+		{HostPath: h.dataDir + "/agy/accounts/main", BoxPath: "/elsewhere"},
+		{HostPath: "/elsewhere", BoxPath: box.AgyBinary},
+		{HostPath: "/elsewhere", BoxPath: contract.AgyGeminiDir},
+		{HostPath: "/elsewhere", BoxPath: contract.AgyStateDir},
+	} {
+		if _, err := h.containerCommand(t.Context(), box.ContainerSpec{Box: "box_1", Mounts: []box.Mount{mount}}); !errors.Is(err, errUnproven) {
+			t.Fatalf("mount %v: %v", mount, err)
+		}
+	}
+}
+
+func TestOldRunningBoxAccess(t *testing.T) {
+	h := newTestHost(t, &runner{})
+	tools := fakeTools(t, map[string]string{"podman": `case "$1" in
+ container) cat >/dev/null; [ "$BIND" != error ] || exit 125; echo "$BIND";;
+ exec) echo "$*"; cat;;
+ *) exit 1;;
+esac`})
+	t.Setenv("PATH", tools+":"+os.Getenv("PATH"))
+	for _, argv := range [][]string{h.TerminalArgv("box_1"), h.ExecArgv("box_1", "dyna", "computer", "stream")} {
+		command := argv[len(argv)-1]
+		for _, bind := range []string{box.AgyBinary, contract.AgyGeminiDir, h.dataDir + "/agy/accounts/main", "error", "/box"} {
+			t.Setenv("BIND", bind)
+			out, err := shell(t, []byte("input"), command)
+			if bind == "/box" {
+				if err != nil || !strings.HasPrefix(string(out), "exec -i") || !strings.HasSuffix(string(out), "\ninput") {
+					t.Fatalf("clean exec: %q %v", out, err)
+				}
+			} else if err == nil || len(out) > 0 {
+				t.Fatalf("bind %s: %q %v", bind, out, err)
+			}
+		}
 	}
 }
