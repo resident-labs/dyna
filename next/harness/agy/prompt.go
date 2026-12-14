@@ -164,9 +164,9 @@ func (h *Harness) promptBlocks(t *turn, inputs []contract.TurnInput, p *process,
 			}
 		}
 		if len(changes) > 0 {
-			content := "[Context update]\n" + strings.Join(changes, "\n\n") + "\n[/Context update]"
+			var content string
+			content, update = pig.ContextUpdate(changes, next.context)
 			blocks = append(blocks, map[string]any{"type": "text", "text": content})
-			update = map[string]any{"type": "custom_message", "customType": pig.ContextUpdateType, "content": content, "display": false, "details": map[string]any{"sections": maps.Clone(next.context)}}
 		}
 	}
 	for i, input := range inputs {
