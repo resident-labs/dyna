@@ -19,7 +19,7 @@ import (
 func TestAgentRuntimeBoundToItsAttempt(t *testing.T) {
 	r := newWF2Rig(t)
 	r.agentWorkspace(r.child, "box", "")
-	activation := storetest.Activate(t, r.st, contract.ProviderOpenAI, "acct")
+	activation := activateTestModel(t, r.s, crewFastModel, crewDeepModel)
 	snapshot, err := r.st.ProviderActivations(r.ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -209,7 +209,7 @@ func TestAgyRolesRequireAnActiveRuntimeAndComputeOnlyWorkspace(t *testing.T) {
 	r.s.profiles = profiles
 	script := `export const meta={name:'isolate',profiles:['gem']}
 return await agent('read')`
-	if _, p := r.s.workflow2Meta(r.ctx, script); p == nil {
+	if _, p := r.s.Workflow2Run(r.ctx, r.owner, contract.Workflow2RunRequest{Script: script}); p == nil {
 		t.Fatal("an agy host enabled a workflow")
 	}
 	if err := r.st.AddAgyAccount(r.ctx, "test-account", "fixture", r.now()); err != nil {
@@ -219,6 +219,8 @@ return await agent('read')`
 	if p := r.s.pigOnly("gem", "workflow workers"); p == nil {
 		t.Fatal("enabled an agy v1 worker")
 	}
+	r.exec("UPDATE sessions SET profile='gem' WHERE id=?", r.child)
+	r.agentWorkspace(r.child, "ws", "")
 	run := r.run(script).Run
 	started := r.nodeStart(run, "test", contract.Workflow2Agent, func(req *contract.Workflow2NodeStartRequest) {
 		req.Profile = "gem"
@@ -248,7 +250,7 @@ return await agent('read')`
 	if _, err := r.st.HoldActivation(r.ctx, activation, "test", r.now()); err != nil {
 		t.Fatal(err)
 	}
-	if _, p := r.s.workflow2Meta(r.ctx, script); p == nil {
+	if _, p := r.s.Workflow2Run(r.ctx, r.owner, contract.Workflow2RunRequest{Script: script}); p == nil {
 		t.Fatal("offered a held ACP role")
 	}
 	// There is no live relay and even the original provider is now held.
@@ -320,6 +322,7 @@ func TestAgentDispatchClaimsAndResumesOnlyItsOwnLink(t *testing.T) {
 		t.Fatal(err)
 	}
 	activation := storetest.Activate(t, r.st, contract.ProviderAgy, "fixture")
+	r.exec("UPDATE sessions SET profile='gem' WHERE id=?", r.child)
 	r.agentWorkspace(r.child, "compute", "")
 	host := &fixtureRuntime{messages: make(chan contract.BoxMessage), disconnect: make(chan struct{})}
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -490,7 +493,7 @@ return await agent('read')`).Run
 func TestAgentDirectToolClaims(t *testing.T) {
 	r := newWF2Rig(t)
 	r.agentWorkspace(r.child, "box", "")
-	activation := storetest.Activate(t, r.st, contract.ProviderOpenAI, "acct")
+	activation := activateTestModel(t, r.s, crewFastModel, crewDeepModel)
 	snapshot, err := r.st.ProviderActivations(r.ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -573,7 +576,7 @@ func TestAgentDirectToolClaims(t *testing.T) {
 func TestAbandonedAgentRetiresAfterComputeCancellation(t *testing.T) {
 	r := newWF2Rig(t)
 	r.agentWorkspace(r.child, "ws", "")
-	a := storetest.Activate(t, r.st, contract.ProviderOpenAI, "acct")
+	a := activateTestModel(t, r.s, crewFastModel, crewDeepModel)
 	snapshot, err := r.st.ProviderActivations(r.ctx)
 	if err != nil {
 		t.Fatal(err)

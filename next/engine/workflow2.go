@@ -49,7 +49,7 @@ func agentSlots(memory int64) int {
 }
 
 // workflow2Meta reads a v2 script's meta: v1's rules, with inbox, and without the box settings a run in its owner's box has no use for.
-func (s *Service) workflow2Meta(ctx context.Context, script string) (workflowmeta.Meta, *contract.Error) {
+func workflow2Meta(script string) (workflowmeta.Meta, *contract.Error) {
 	if len(script) > workflowScriptBytes {
 		return workflowmeta.Meta{}, invalid("the script is over 1 MiB")
 	}
@@ -67,21 +67,6 @@ func (s *Service) workflow2Meta(ctx context.Context, script string) (workflowmet
 	}
 	if !workflow2Name.MatchString(meta.Name) {
 		return meta, invalid("meta.name must be letters, digits, dots, underscores or hyphens, at most 64 of them, and start with a letter or digit")
-	}
-	view, _, release := s.readProfiles()
-	defer release()
-	var agy contract.ProfileName
-	for _, name := range meta.Profiles {
-		p, err := view(name)
-		if err != nil {
-			return meta, invalid("unknown profile " + string(name))
-		}
-		if p.Harness == contract.HarnessAgy {
-			agy = name
-		}
-	}
-	if agy != "" && !s.agentAgyAvailable(ctx) {
-		return meta, invalid("profile " + string(agy) + " needs an active isolated Antigravity runtime for workflow use; choose a PiG profile")
 	}
 	return meta, nil
 }
@@ -105,7 +90,7 @@ func (s *Service) Workflow2Run(ctx context.Context, caller contract.Principal, r
 	if req.Args != "" && !json.Valid([]byte(req.Args)) {
 		return response, invalid("args is not JSON")
 	}
-	meta, problem := s.workflow2Meta(ctx, req.Script)
+	meta, problem := workflow2Meta(req.Script)
 	if problem != nil {
 		return response, problem
 	}
@@ -117,14 +102,15 @@ func (s *Service) Workflow2Run(ctx context.Context, caller contract.Principal, r
 		if err != nil {
 			return response, failure(err)
 		}
-		return s.continueWorkflow2(ctx, run, req.Script, meta, nil)
+		run.Script = req.Script
+		return s.saveWorkflow2(ctx, owner, run, meta, nil)
 	}
 	value, err := id("wf_", s.now())
 	if err != nil {
 		return response, failure(err)
 	}
-	run, err := s.store.InsertWorkflow2Run(ctx, store.Workflow2Run{ID: contract.WorkflowRunID(value), Room: owner.Room, Session: owner.ID, Name: meta.Name, Description: meta.Description, Script: req.Script, Args: req.Args, Profiles: meta.Profiles, Inbox: meta.Inbox, ClientID: req.ClientID, Started: s.now()})
-	return s.dispatchWorkflow2(ctx, run, err)
+	run := store.Workflow2Run{ID: contract.WorkflowRunID(value), Room: owner.Room, Session: owner.ID, Name: meta.Name, Script: req.Script, Args: req.Args, ClientID: req.ClientID, Started: s.now()}
+	return s.saveWorkflow2(ctx, owner, run, meta, nil)
 }
 
 // Workflow2Script reads the source only for the owner's editor, not the graph or its live updates.
@@ -152,37 +138,69 @@ func (s *Service) Workflow2Apply(ctx context.Context, caller contract.Principal,
 	if problem != nil {
 		return response, problem
 	}
-	meta, problem := s.workflow2Meta(ctx, req.Script)
+	meta, problem := workflow2Meta(req.Script)
 	if problem != nil {
 		return response, problem
 	}
-	return s.continueWorkflow2(ctx, run, req.Script, meta, &store.Workflow2Edit{Version: req.Version, Restart: req.Restart})
+	owner, err := s.store.Session(ctx, run.Session)
+	if err != nil {
+		return response, failure(err)
+	}
+	run.Script = req.Script
+	return s.saveWorkflow2(ctx, owner, run, meta, &store.Workflow2Edit{Version: req.Version, Restart: req.Restart})
 }
 
-func (s *Service) continueWorkflow2(ctx context.Context, run store.Workflow2Run, script string, meta workflowmeta.Meta, edit *store.Workflow2Edit) (contract.Workflow2RunResponse, *contract.Error) {
+func (s *Service) saveWorkflow2(ctx context.Context, owner store.Session, run store.Workflow2Run, meta workflowmeta.Meta, edit *store.Workflow2Edit) (contract.Workflow2RunResponse, *contract.Error) {
 	var response contract.Workflow2RunResponse
 	if meta.Name != run.Name {
 		return response, invalid(fmt.Sprintf("a continued run keeps its meta.name, %q, and this script has %q; a different name is a new run", run.Name, meta.Name))
 	}
-	run, err := s.store.ContinueWorkflow2Run(ctx, run.ID, script, meta.Description, meta.Profiles, meta.Inbox, edit)
-	if err == nil && edit != nil && run.Version == edit.Version {
-		// An unchanged live script needs no start: the box could finish that version before it arrives.
+	snapshot, err := s.store.ProviderActivations(ctx)
+	if err != nil {
+		return response, failure(err)
+	}
+	// Read the credentials' model lists once, outside the registry lock.
+	// Antigravity has no credentials in the proxy's catalog.
+	var catalog accountCatalog
+	var catalogErr error
+	for provider := range snapshot.Providers {
+		if provider != contract.ProviderAgy {
+			catalog, catalogErr = s.providerGate.catalog(ctx)
+			break
+		}
+	}
+	read := func(context.Context) (accountCatalog, error) { return catalog, catalogErr }
+	view, _, release := s.readProfiles()
+	placement, problem := s.workflow2Placement(ctx, owner, meta.Profiles, snapshot, read, view)
+	// Let the writer recognize a retry even if a new run would be refused.
+	var changed bool
+	if run.Version == 0 {
+		run.Description, run.Profiles, run.Inbox = meta.Description, meta.Profiles, meta.Inbox
+		run, changed, err = s.store.InsertWorkflow2Run(ctx, run, placement)
+	} else {
+		run, changed, err = s.store.ContinueWorkflow2Run(ctx, run.ID, run.Script, meta.Description, meta.Profiles, meta.Inbox, edit, placement)
+	}
+	release()
+	if errors.Is(err, store.ErrWorkflow2Placement) && problem != nil {
+		return response, problem
+	}
+	if errors.Is(err, store.ErrAdmissionStale) {
+		return response, &contract.Error{Code: contract.ErrConflict, Message: "the owner profile or provider activation changed; retry the workflow"}
+	}
+	if err == nil && !changed {
+		// A repeated client ID or unchanged script needs no start: the box
+		// could finish that version before it arrives.
 		return contract.Workflow2RunResponse{Run: run.ID, Version: run.Version}, nil
 	}
 	if errors.Is(err, store.ErrWorkflow2Stale) {
 		return response, &contract.Error{Code: contract.ErrStale, Message: err.Error()}
 	}
-	if errors.Is(err, store.ErrWorkflow2Changed) || errors.Is(err, store.ErrWorkflow2Paused) {
+	if errors.Is(err, store.ErrWorkflow2Changed) || errors.Is(err, store.ErrWorkflow2Paused) || errors.Is(err, store.ErrWorkflow2Placement) {
 		return response, &contract.Error{Code: contract.ErrConflict, Message: err.Error()}
 	}
 	if errors.Is(err, store.ErrWorkflow2InboxChange) {
 		return response, invalid("a live run keeps its meta.inbox; stop it and start a new run, or continue it once it has ended")
 	}
-	return s.dispatchWorkflow2(ctx, run, err)
-}
-
-func (s *Service) dispatchWorkflow2(ctx context.Context, run store.Workflow2Run, err error) (contract.Workflow2RunResponse, *contract.Error) {
-	var response contract.Workflow2RunResponse
 	var taken *store.Workflow2NameTaken
 	if errors.As(err, &taken) {
 		return response, &contract.Error{Code: contract.ErrConflict, Message: fmt.Sprintf("run %s already takes the items of inbox %s in this room; continue it with --continue %s, or stop it", taken.Run, run.Name, taken.Run)}

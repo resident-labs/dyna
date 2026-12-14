@@ -24,8 +24,13 @@ func (r *goalRig) agentWorkspace(session contract.SessionID, workspace string, h
 func TestWorkflowAgentDispatchUsesRegisteredRightsAndOwnActivation(t *testing.T) {
 	r := newWF2Rig(t)
 	r.agentWorkspace(r.child, "box", "")
+	activateTestModel(t, r.s, crewFastModel, crewDeepModel)
+	snapshot, err := r.st.ProviderActivations(r.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
 	run := r.run(wf2OneShot).Run
-	binding := store.Admission{Profile: "fast", Model: contract.ModelChoice{Provider: contract.ModelProviderOpenAI, ID: "fast"}, Activation: private.Activation{Provider: contract.ProviderOpenAI, Account: "one", Generation: 1}}
+	binding := store.Admission{Revision: snapshot.Revision, Profile: "fast", Model: contract.ModelChoice{Provider: contract.ModelProviderOpenAI, ID: "fast"}, Activation: private.Activation{Provider: contract.ProviderOpenAI, Account: "one", Generation: 1}}
 	var previous string
 	for i, step := range []struct {
 		key      string
