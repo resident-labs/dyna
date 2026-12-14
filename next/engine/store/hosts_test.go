@@ -87,7 +87,7 @@ func TestUnverifiedAgyCutoverDefersHostDeparture(t *testing.T) {
 	if err := s.AddHost(ctx, box.Host{Name: "one", State: box.HostReady, SSH: "user@one"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.writer.Exec("INSERT INTO agy_cutover VALUES(1,'cutover','held',1,0)"); err != nil {
+	if _, err := s.writer.Exec("INSERT INTO agy_cutover(one,id,state,started_at,verified_at) VALUES(1,'cutover','held',1,0)"); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.DrainHost(ctx, "one"); err == nil {

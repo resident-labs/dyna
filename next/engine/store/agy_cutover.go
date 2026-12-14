@@ -469,7 +469,7 @@ func (s *Store) BeginAgyCutover(ctx context.Context, plan AgyCutoverPlan, now ti
 		}
 		cutover = AgyCutover{ID: "agycut_" + hex.EncodeToString(raw[:])}
 		at := now.UnixMilli()
-		if _, err := tx.ExecContext(ctx, "INSERT INTO agy_cutover(one,id,state,started_at,verified_at) VALUES(1,?,'held',?,0)", cutover.ID, at); err != nil {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO agy_cutover(one,id,state,started_at,verified_at,begin_ledger) VALUES(1,?,'held',?,0,?)", cutover.ID, at, revision); err != nil {
 			return err
 		}
 		for _, r := range plan.Retained {
@@ -543,6 +543,16 @@ func (s *Store) RecordAgyEvidence(ctx context.Context, cutover string, revision 
 		snapshot, err := hostRegistrations(ctx, tx)
 		if err != nil {
 			return err
+		}
+		var original sql.NullInt64
+		if err := tx.QueryRowContext(ctx, "SELECT begin_ledger FROM agy_cutover WHERE id=? AND state='held'", cutover).Scan(&original); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrNotFound
+			}
+			return err
+		}
+		if original.Valid && snapshot.Revision != original.Int64 {
+			problems = append(problems, "hosts changed since the cutover began")
 		}
 		if snapshot.Revision != revision {
 			problems = append(problems, "hosts changed during the verification; run the activation again")

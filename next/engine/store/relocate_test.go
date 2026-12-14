@@ -218,13 +218,21 @@ func TestRelocateEngineValidatesBoundary(t *testing.T) {
 }
 
 func TestRelocateEngineRefusesWithoutWrites(t *testing.T) {
-	for _, kind := range []string{"live", "agy-inventory", "absent-from", "absent-to", "old-schema", "new-schema", "active-former-box", "active-former-run", "active-local-run", "pending-local-op", "approved-local-op", "running-local-op", "rollback"} {
+	for _, kind := range []string{"live", "agy-inventory", "exec-destination", "exec-route", "absent-from", "absent-to", "old-schema", "new-schema", "active-former-box", "active-former-run", "active-local-run", "pending-local-op", "approved-local-op", "running-local-op", "rollback"} {
 		t.Run(kind, func(t *testing.T) {
 			dir, s := relocationFixture(t)
 			from, to := "old", "new"
 			switch kind {
 			case "agy-inventory":
-				if _, err := s.writer.Exec("INSERT INTO agy_cutover VALUES(1,'cutover','held',1,0)"); err != nil {
+				if _, err := s.writer.Exec("INSERT INTO agy_cutover(one,id,state,started_at,verified_at) VALUES(1,'cutover','held',1,0)"); err != nil {
+					t.Fatal(err)
+				}
+			case "exec-route":
+				if _, err := s.writer.Exec(`INSERT INTO hosts(name,ssh,state,cpus,mem_bytes,disk_bytes,checked_at,exec_only) VALUES('retired','pip@100.122.131.34','ready',0,0,0,0,1); DELETE FROM hosts WHERE name='retired'`); err != nil {
+					t.Fatal(err)
+				}
+			case "exec-destination":
+				if _, err := s.writer.Exec(`UPDATE hosts SET exec_only=1 WHERE name='new'`); err != nil {
 					t.Fatal(err)
 				}
 			case "absent-from":
