@@ -434,6 +434,9 @@ func (r *Runner) start(ctx context.Context, start contract.TurnStart) error {
 				}
 				sections = append(workspace, sections...)
 			}
+			if start.Instructions != "" {
+				sections = append(sections, contract.ContextSection{Key: contract.ContextPreamble, Text: start.Instructions})
+			}
 			if err := r.Harness.SetPromptSections(ctx, sections); err != nil {
 				return err
 			}
