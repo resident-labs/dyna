@@ -27,7 +27,7 @@ func TestIdleWorkerRequiresDisconnectedSettledStateAndCleanShutdown(t *testing.T
 		done := make(chan error, 1)
 		go func() {
 			done <- serveWorker(ctx, listener, func(ctx context.Context, client *http.Client) error {
-				SetIdleCheck(ctx, func() bool {
+				SetIdleCheck(ctx, 5*time.Millisecond, func() bool {
 					select {
 					case check <- struct{}{}:
 					default:

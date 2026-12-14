@@ -18,6 +18,15 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
+// PiG can reopen a settled native file cheaply. Give it one idle minute
+// after disconnect, in addition to any handoff window held by the engine.
+func conversationIdle(harness contract.Harness) time.Duration {
+	if harness == contract.HarnessPig {
+		return time.Minute
+	}
+	return 10 * time.Minute
+}
+
 // A worker owns a single native generation. Each turn opens exactly the file
 // the previous turn closed (or the supervisor's verified idle checkpoint).
 // No file listing, transfer from compute or profile resolution is involved.
@@ -38,7 +47,7 @@ func serveAgentTurns(ctx context.Context, client *Client, hello contract.Runtime
 	var active *agentRunning
 	var last contract.AgentID
 	var parked bool
-	provider.SetIdleCheck(ctx, func() bool {
+	provider.SetIdleCheck(ctx, conversationIdle(hello.Harness), func() bool {
 		if !mu.TryLock() {
 			return false
 		}

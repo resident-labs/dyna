@@ -101,6 +101,12 @@ func TestIdleConversationResumesOnlyTheAcknowledgedFile(t *testing.T) {
 	}
 }
 
+func TestConversationIdle(t *testing.T) {
+	if conversationIdle(contract.HarnessPig) != time.Minute || conversationIdle(contract.HarnessAgy) != 10*time.Minute {
+		t.Fatal("only PiG should checkpoint after one disconnected minute")
+	}
+}
+
 func TestRunConversationOverHTTP2(t *testing.T) {
 	for _, adapter := range []contract.Harness{contract.HarnessPig, contract.HarnessAgy} {
 		t.Run(string(adapter), func(t *testing.T) { testConversation(t, adapter) })
@@ -166,6 +172,7 @@ func testConversation(t *testing.T, adapter contract.Harness) {
 	}
 	messages := make(chan contract.BoxMessage, 1)
 	outputs := make(chan contract.TurnOutputRequest, 2)
+	ackSecond := make(chan struct{})
 	var mu sync.Mutex
 	var transcript []byte
 	var delivered []contract.DeliverySeq
@@ -271,8 +278,15 @@ func testConversation(t *testing.T, adapter contract.Harness) {
 				t.Error("turn ended before delivery and transcript were acknowledged")
 			}
 			mu.Unlock()
-			json.NewEncoder(w).Encode(contract.TurnOutputResponse{})
 			outputs <- req
+			if req.Turn == "turn_second" {
+				select {
+				case <-ackSecond:
+				case <-r.Context().Done():
+					return
+				}
+			}
+			json.NewEncoder(w).Encode(contract.TurnOutputResponse{})
 		case "/v1/turn.activity", "/v1/box.notice":
 			json.NewEncoder(w).Encode(struct{}{})
 		default:
@@ -301,8 +315,14 @@ func testConversation(t *testing.T, adapter contract.Harness) {
 		go func() { done <- current.serve(run) }()
 		return func() {
 			t.Helper()
-			// Seeing turn.output at the engine does not mean the worker has
-			// received its acknowledgment yet. Settle before either shutdown.
+			// A complete transcript alone isn't enough. Hold the worker's
+			// terminal acknowledgement through the first park check.
+			if !worker.resume {
+				if current.park() {
+					t.Fatal("parked before turn.output was acknowledged")
+				}
+				close(ackSecond)
+			}
 			for !current.park() {
 				select {
 				case err := <-done:
