@@ -434,16 +434,29 @@ func TestPromptCannotOutlivePolicy(t *testing.T) {
 	}
 }
 
-func TestRejectAmbientConfig(t *testing.T) {
+func TestWriteAccountConfigAllowsAgyOwnFiles(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.Mkdir(filepath.Join(dir, "config"), 0700); err != nil {
+	configDir := filepath.Join(dir, "config")
+	if err := os.MkdirAll(filepath.Join(configDir, "projects"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "config", "mcp.json"), []byte("{}"), 0600); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{".migrated", "config.json", "mcp_config.json"} {
+		if err := os.WriteFile(filepath.Join(configDir, name), []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if _, err := writeAccountConfig(dir, []string{"dyna"}, false); err == nil {
-		t.Fatal("ambient config allowed")
+	policy, err := writeAccountConfig(dir, []string{"dyna"}, false)
+	if err != nil {
+		t.Fatalf("writeAccountConfig failed with agy's own config files: %v", err)
+	}
+	for _, path := range []string{
+		filepath.Join(configDir, "hooks.json"),
+		filepath.Join(configDir, "skills.json"),
+		filepath.Join(dir, "antigravity-acp", "settings.json"),
+	} {
+		if len(policy[path]) == 0 {
+			t.Errorf("missing policy bytes for %s", path)
+		}
 	}
 }
 
