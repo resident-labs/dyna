@@ -14,6 +14,34 @@ import (
 	"github.com/resident-labs/dyna/contract"
 )
 
+// BeginHostSetup checks a proposed route before the first SSH command.
+// The caller reserves the name and route against concurrent setups, then
+// keeps this release through registration. No lock is held over host I/O.
+func (s *Store) BeginHostSetup(ctx context.Context, name contract.HostName, destination string, execOnly, pool bool) (func(), error) {
+	s.agyStarts.RLock()
+	defer s.agyStarts.RUnlock()
+	var held, conflict, alias bool
+	err := s.Read().QueryRowContext(ctx, `SELECT `+agyVerifying+`,
+		CASE WHEN ?4 THEN NOT EXISTS(SELECT 1 FROM hosts WHERE name=?1 AND state='provisioning' AND pool!='' AND ssh='' AND NOT exec_only)
+		ELSE EXISTS(SELECT 1 FROM hosts WHERE name=?1) END,
+		EXISTS(SELECT 1 FROM hosts WHERE ssh=?2 AND (exec_only OR ?3))`, name, destination, execOnly, pool).Scan(&held, &conflict, &alias)
+	switch {
+	case err != nil:
+		return nil, err
+	case held:
+		return nil, fmt.Errorf("host setup must wait for the unfinished Antigravity inventory")
+	case conflict:
+		return nil, fmt.Errorf("host %s is not available for setup", name)
+	case alias:
+		return nil, fmt.Errorf("this route conflicts with an exec-only registration; full verification is required before compute setup")
+	case destination == "":
+		return nil, fmt.Errorf("host setup needs an SSH destination")
+	}
+	s.agyLaunches.Add(1)
+	s.hostSetups.Add(1)
+	return func() { s.hostSetups.Add(-1) }, nil
+}
+
 func (s *Store) AddHost(ctx context.Context, h box.Host) error {
 	return s.Write(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, "INSERT INTO hosts (name, ssh, state, cpus, mem_bytes, disk_bytes, checked_at, engine_host, agents, ci, create_problem, exec_only) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", h.Name, h.SSH, h.State, h.CPUs, h.MemBytes, h.DiskBytes, h.CheckedAt.UnixMilli(), h.EngineHost, !h.NoAgents, h.CI, h.Problem, h.ExecOnly)
