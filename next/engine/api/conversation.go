@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/resident-labs/dyna/box/dynamcp"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/contract/private"
 )
@@ -207,7 +208,18 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 			if c.Agent == "" && !check(w, r, Pin{Turn: call.Turn}) {
 				return
 			}
-			result, problem := a.conversations.Compute(r.Context(), c, call)
+			var result contract.ComputeAnswerRequest
+			var problem *contract.Error
+			switch {
+			case call.Tool == nil || !strings.HasPrefix(call.Tool.Tool, "mcp__dyna__"):
+				result, problem = a.conversations.Compute(r.Context(), c, call)
+			case c.Agent != "":
+				// An in-box agent runs no Dyna tool: neither the engine nor its box runs one for it.
+				problem = forbidden()
+			default:
+				tool := a.dynaTool(r.Context(), c, call)
+				result.Tool = &tool
+			}
 			if problem != nil {
 				writeError(w, problem)
 				return
@@ -333,6 +345,21 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 		writeError(w, &contract.Error{Code: contract.ErrNotFound, Message: "route not found"})
 	})
 	return mux
+}
+
+// dynaTool runs a runtime's call of a Dyna tool, checked to its live turn, in the engine through the session's own methods.
+// Only a call that reads the session's files or drives its desktop goes to compute, as the runtime sent it.
+func (a *API) dynaTool(ctx context.Context, c Conversation, call contract.ComputeCall) contract.ToolResult {
+	return dynamcp.RunInEngine(ctx, *call.Tool, c.Room, a.sessionForward(c), func(ctx context.Context) contract.ToolResult {
+		answer, problem := a.conversations.Compute(ctx, c, call)
+		if problem != nil {
+			return contract.ToolResult{Error: problem.Message}
+		}
+		if answer.Tool == nil {
+			return contract.ToolResult{Error: "compute answered the call without its result"}
+		}
+		return *answer.Tool
+	})
 }
 
 // conversationCall serves one method on a conversation's stream. The body is decoded strictly and its pin checked against the

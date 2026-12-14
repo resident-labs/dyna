@@ -7,6 +7,7 @@ package tools
 
 import (
 	"reflect"
+	"slices"
 
 	"github.com/resident-labs/dyna/contract"
 )
@@ -146,6 +147,12 @@ func BoxActions() []BoxAction {
 // until their authorization opens, and the box's own and a harness's methods are never an agent's.
 func (row MethodEntry) AgentVisible() bool {
 	return len(row.Actions) > 0 && (row.Access == UserAccess || row.Access == BoxAccess)
+}
+
+// AgentOperation says an action an agent sees submits operations of the kind.
+func AgentOperation(kind contract.OpKind) bool {
+	row := methodRows[contract.MethodOpSubmit]
+	return row.AgentVisible() && slices.ContainsFunc(row.Actions, func(a Action) bool { return a.Op == kind })
 }
 
 // AgentActions returns the actions an agent may see; box-local actions are separate.
