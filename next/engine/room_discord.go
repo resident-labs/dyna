@@ -168,6 +168,9 @@ func (s *Service) RoomDiscord(ctx context.Context, caller contract.Principal, re
 		if err != nil {
 			return contract.RoomDiscordResponse{}, invalid("answering session is not open in this room")
 		}
+		if !req.Remove && s.profiles.Harness(session.Profile) == contract.HarnessVibe {
+			return contract.RoomDiscordResponse{}, invalid("outside feeds are not routed to Vibe sessions; name a session on a pig profile")
+		}
 		if !req.Remove && s.profiles.Harness(session.Profile) == contract.HarnessAgy {
 			return contract.RoomDiscordResponse{}, invalid(fmt.Sprintf("session %s runs on an agy profile, and outside feeds such as Discord are not routed to agy sessions; name a session on a pig profile", session.Name))
 		}

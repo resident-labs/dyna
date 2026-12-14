@@ -191,7 +191,7 @@ func (s *Service) startSession(ctx context.Context, caller contract.Principal, r
 	}
 	var response contract.SessionStartResponse
 	problem := s.withProfile(req.Profile, func(_ profileView, p conversationProfile) *contract.Error {
-		if problem := s.agyPlacement(ctx, p.Harness); problem != nil {
+		if problem := s.harnessPlacement(ctx, p.Harness); problem != nil {
 			return problem
 		}
 		var err error
@@ -491,7 +491,7 @@ func (s *Service) SessionReplaceBox(ctx context.Context, caller contract.Princip
 	if problem := s.validateSessionHost(ctx, session.Room, req.Host); problem != nil {
 		return result, problem
 	}
-	if problem := s.agyPlacement(ctx, s.profiles.Harness(session.Profile)); problem != nil {
+	if problem := s.harnessPlacement(ctx, s.profiles.Harness(session.Profile)); problem != nil {
 		return result, problem
 	}
 	bid, err := id("box_", s.now())
@@ -541,7 +541,7 @@ func (s *Service) SessionRestart(ctx context.Context, caller contract.Principal,
 	if old.State != contract.BoxFailed && old.State != contract.BoxPending {
 		return contract.SessionRestartResponse{}, conflict
 	}
-	if problem := s.agyPlacement(ctx, s.profiles.Harness(session.Profile)); problem != nil {
+	if problem := s.harnessPlacement(ctx, s.profiles.Harness(session.Profile)); problem != nil {
 		return contract.SessionRestartResponse{}, problem
 	}
 	if req.Host != "" {
