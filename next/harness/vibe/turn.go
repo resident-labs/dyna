@@ -189,9 +189,17 @@ func (h *Harness) prompt(ctx context.Context, t *turn, inputs []contract.TurnInp
 		}
 	}
 	h.mu.Lock()
+	wasSent := h.sent
+	carried := h.carried
 	h.sent = true
 	h.carried = ""
 	h.mu.Unlock()
+	if !wasSent && carried == "" {
+		if err := h.save(); err != nil {
+			h.lost.Store(true)
+			return err
+		}
+	}
 	if started != nil {
 		started()
 	}

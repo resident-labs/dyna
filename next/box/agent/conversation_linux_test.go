@@ -55,15 +55,43 @@ func TestConversationRejectsAnotherGenerationOrModel(t *testing.T) {
 	}
 }
 
+type ackedTranscriptEngine struct {
+	requests []contract.TranscriptAppendRequest
+	stored   []byte
+	failNext bool
+}
+
+func (e *ackedTranscriptEngine) TranscriptAppend(_ context.Context, req contract.TranscriptAppendRequest) (contract.TranscriptAppendResponse, error) {
+	e.requests = append(e.requests, req)
+	if e.failNext {
+		e.failNext = false
+		return contract.TranscriptAppendResponse{}, errors.New("engine temporarily unreachable")
+	}
+	acked := int64(len(e.stored))
+	if req.Offset > acked {
+		return contract.TranscriptAppendResponse{}, errors.New("offset past acked")
+	}
+	end := req.Offset + int64(len(req.Bytes))
+	if end > acked {
+		e.stored = append(e.stored, req.Bytes[acked-req.Offset:]...)
+		acked = end
+	}
+	return contract.TranscriptAppendResponse{AckedOffset: acked}, nil
+}
+
 func TestIdleConversationResumesOnlyTheAcknowledgedFile(t *testing.T) {
 	hello := workerHello()
 	dir := filepath.Join(t.TempDir(), "sessions")
-	transcript := NewTranscript(&transcriptEngine{}, dir)
-	if resume, err := transcript.openConversation(hello, false); err != nil || resume != "" {
+	engine := &ackedTranscriptEngine{}
+	transcript := NewTranscript(engine, dir)
+	if resume, err := transcript.openConversation(t.Context(), hello, false); err != nil || resume != "" {
 		t.Fatalf("first open: %q %v", resume, err)
 	}
 	file := filepath.Join(dir, "current.jsonl")
 	writeSession(t, file, "acknowledged")
+	if err := transcript.bindConversation(hello, file); err != nil {
+		t.Fatal(err)
+	}
 	if transcript.checkpoint(hello, file) {
 		t.Fatal("evicted with an unsent transcript")
 	}
@@ -74,33 +102,45 @@ func TestIdleConversationResumesOnlyTheAcknowledgedFile(t *testing.T) {
 		t.Fatal("did not checkpoint a settled conversation")
 	}
 	writeSession(t, filepath.Join(dir, "newer.jsonl"), "must not resume")
-	if _, err := transcript.openConversation(hello, false); err == nil {
+	if _, err := transcript.openConversation(t.Context(), hello, false); err == nil {
 		t.Fatal("reused native state without a resume grant")
 	}
-	if resume, err := transcript.openConversation(hello, true); err != nil || resume != file {
+	if resume, err := transcript.openConversation(t.Context(), hello, true); err != nil || resume != file {
 		t.Fatalf("resume: %q %v", resume, err)
+	}
+	// After a mid-turn crash the file has grown past the last acked offset;
+	// a fresh Transcript instance re-syncs only the unsent tail from the engine.
+	writeSession(t, file, "acknowledged+unsent")
+	resumed := NewTranscript(engine, dir)
+	if resume, err := resumed.openConversation(t.Context(), hello, true); err != nil || resume != file {
+		t.Fatalf("crash resume: %q %v", resume, err)
+	}
+	if got := string(engine.stored); got != "acknowledged+unsent" {
+		t.Fatalf("transcript after crash resync = %q, want %q", got, "acknowledged+unsent")
+	}
+	if last := engine.requests[len(engine.requests)-1]; last.Offset != int64(len("acknowledged")) || string(last.Bytes) != "+unsent" {
+		t.Fatalf("resync request = %+v, want tail from offset %d", last, len("acknowledged"))
+	}
+	// A transient engine error during resync must not declare state lost.
+	engine.failNext = true
+	if _, err := NewTranscript(engine, dir).openConversation(t.Context(), hello, true); err == nil || errors.Is(err, provider.ErrStateLost) {
+		t.Fatalf("transient engine error = %v, want non-StateLost error", err)
 	}
 	old := hello
 	old.Generation = "older"
-	if _, err := transcript.openConversation(old, true); err == nil {
-		t.Fatal("another generation reopened the file")
+	if _, err := NewTranscript(engine, dir).openConversation(t.Context(), old, true); err != provider.ErrStateLost {
+		t.Fatalf("another generation reopened the file: %v", err)
 	}
-	mtime := time.Unix(1000, 0)
-	if err := os.Chtimes(file, mtime, mtime); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := transcript.openConversation(hello, true); err == nil {
-		t.Fatal("resumed a rewritten file with the same length")
-	}
+	// A local file shorter than what the engine already acknowledged is lost.
 	writeSession(t, file, "truncated")
-	if _, err := transcript.openConversation(hello, true); err == nil {
-		t.Fatal("resumed changed state")
+	if _, err := NewTranscript(engine, dir).openConversation(t.Context(), hello, true); err != provider.ErrStateLost {
+		t.Fatalf("resumed truncated state: %v", err)
 	}
 	if err := os.Remove(file); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := transcript.openConversation(hello, true); err == nil {
-		t.Fatal("resumed another file after state loss")
+	if _, err := NewTranscript(engine, dir).openConversation(t.Context(), hello, true); err != provider.ErrStateLost {
+		t.Fatalf("resumed another file after state loss: %v", err)
 	}
 }
 
@@ -281,7 +321,7 @@ func testConversation(t *testing.T, adapter contract.Harness) {
 			decode(&req)
 			mu.Lock()
 			defer mu.Unlock()
-			if req.Offset != int64(len(transcript)) {
+			if len(req.Bytes) > 0 && req.Offset != int64(len(transcript)) {
 				t.Errorf("offset %d after %d bytes", req.Offset, len(transcript))
 			}
 			transcript = append(transcript, req.Bytes...)
@@ -447,11 +487,11 @@ func testConversation(t *testing.T, adapter contract.Harness) {
 		t.Error("the provider did not use compute for the attachment")
 	}
 	mu.Unlock()
-	if err := os.Remove(filepath.Join(home, "sessions", "idle.json")); err != nil {
+	if err := os.Remove(filepath.Join(home, "sessions", conversationFile)); err != nil {
 		t.Fatal(err)
 	}
 	if err := worker.run(t.Context(), link); err != provider.ErrStateLost {
-		t.Fatalf("missing checkpoint: %v", err)
+		t.Fatalf("missing binding: %v", err)
 	}
 	if adapter != contract.HarnessPig {
 		// The second prompt loaded help through the real scoped MCP handlers,

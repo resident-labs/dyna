@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"time"
 
@@ -111,11 +112,8 @@ func (w conversationWorker) run(ctx context.Context, link *http.Client) error {
 func (w conversationWorker) open(ctx context.Context, client *Client, hello contract.RuntimeHello, home, cwd string) (_ *runningConversation, err error) {
 	sessions := filepath.Join(home, "sessions")
 	transcript := NewTranscript(client, sessions)
-	resume, err := transcript.openConversation(hello, w.resume)
+	resume, err := transcript.openConversation(ctx, hello, w.resume)
 	if err != nil {
-		if w.resume {
-			return nil, provider.ErrStateLost
-		}
 		return nil, err
 	}
 	runner := &Runner{}
@@ -220,9 +218,12 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 		record := handoffRecord{Gen: hello.Generation, Bound: true, Status: handoffPending}
 		if resume != "" {
 			record, err = adoptHandoff(contract.BoxHelloResponse{}, marker)
-			if err != nil || record.Gen != hello.Generation || !record.settled() {
+			if err != nil || record.Gen != hello.Generation || !record.Bound || !slices.Contains([]string{handoffPending, handoffSending, handoffAccepted, handoffCleared}, record.Status) {
+				transcript.forgetConversation()
 				return nil, provider.ErrStateLost
 			}
+		} else if err := record.save(marker); err != nil {
+			return nil, err
 		}
 		readImage := func(ctx context.Context, path string) ([]byte, error) {
 			files, err := remote.ReadFiles(ctx, runner.Turn(), []string{path})
@@ -251,10 +252,17 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 			if err := session.Close(); err != nil {
 				return nil, err
 			}
+			transcript.forgetConversation()
 			return nil, provider.ErrStateLost
 		}
 		session.Activity, session.Finished = activity.set, activity.finish
-		c.native = &handoffStart{boxHarness: session, file: session.SessionFile, sessions: sessions, path: marker, rec: record}
+		hs := &handoffStart{boxHarness: session, file: session.SessionFile, sessions: sessions, path: marker, rec: record}
+		if resume != "" {
+			if err := hs.observe(ctx); err != nil {
+				return nil, errors.Join(err, session.Close())
+			}
+		}
+		c.native = hs
 	case contract.HarnessAgy, contract.HarnessVibe:
 		servers := []acp.MCPServer{
 			{Name: "dyna", URL: server.URL + agyDynaPath, Headers: server.Headers},
@@ -274,6 +282,7 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 				err = h.Connect(startup)
 			}
 			if err == vibe.ErrStateLost {
+				transcript.forgetConversation()
 				return nil, provider.ErrStateLost
 			}
 			if err != nil && (h == nil || err != vibe.ErrSetup) {
@@ -289,6 +298,7 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 		cfg.RestoreSkills, cfg.RestoreToolHelp = client.restoreSkills, discovery.help
 		session, err := startAgySession(startup, cfg, activity)
 		if err == agy.ErrStateLost {
+			transcript.forgetConversation()
 			return nil, provider.ErrStateLost
 		}
 		if err != nil {
@@ -298,6 +308,11 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 		sandbox.BindAgy(session.Harness)
 		reporter.stateLost = session.StateLost
 		c.native = session
+	}
+	if !w.resume {
+		if err := transcript.bindConversation(hello, c.native.SessionFile()); err != nil {
+			return nil, errors.Join(err, c.native.Close())
+		}
 	}
 	runner.Harness = c.native
 	runner.Sink = endedSink{turnReporter: reporter, transcript: transcript, files: c.files}
@@ -323,6 +338,9 @@ func (c *runningConversation) serve(ctx context.Context) (err error) {
 			// its sends. Lose this generation, not the provider. A joined
 			// error, failed shutdown or external ACP process has no such proof.
 			err = provider.ErrStateLost
+		}
+		if err == provider.ErrStateLost {
+			c.transcript.forgetConversation()
 		}
 	}()
 	provider.SetIdleCheck(ctx, conversationIdle(c.hello.Harness), c.park)

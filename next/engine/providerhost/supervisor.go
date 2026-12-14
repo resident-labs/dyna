@@ -292,7 +292,7 @@ func (s *Supervisor) launch(ctx context.Context, a private.Activation, smoke smo
 		"--cgroupns=private", "--cpus=" + strconv.Itoa(budget.CPUs()), "--memory=" + gb + "g", "--memory-swap=" + gb + "g",
 		"--pids-limit=" + strconv.Itoa(budget.PIDs()), "--tmpfs=/tmp:" + tmpfs,
 		"--network=none", "--http-proxy=false", "--read-only", "--cap-drop=all", "--security-opt=no-new-privileges",
-		"--userns=keep-id:uid=1000,gid=1000", "--user=1000:1000", "--workdir=/tmp", "--log-driver=none"}
+		"--userns=keep-id:uid=1000,gid=1000", "--user=1000:1000", "--workdir=/tmp", "--log-driver=k8s-file", "--log-opt=max-size=1m"}
 	adapter := "pig"
 	if smoke != noSmoke {
 		adapter = "smoke"

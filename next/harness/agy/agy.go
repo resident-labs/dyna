@@ -403,6 +403,7 @@ func (h *Harness) Connect(ctx context.Context) error {
 	}()
 	p, err := h.spawn(ctx)
 	if err != nil {
+		log.Printf("agy spawn failed: %s", safeMessage(err.Error()))
 		return h.setupFailure(err, ErrResumeLaunch)
 	}
 	if err := h.setup(ctx, p); err != nil {
@@ -603,7 +604,11 @@ func (h *Harness) authenticate(ctx context.Context, p *process) error {
 // failure.ts:curatedCauseMessages, AntigravityAuth.ts:safeAuthFailure). What agy said goes to the box log instead.
 func (h *Harness) exitError(what string, err error, p *process) error {
 	if errors.Is(err, acp.ErrClosed) {
-		log.Printf("agy exited during %s: %s", what, safeMessage(p.client.Stderr()))
+		if status := p.client.ExitStatus(); status != "" {
+			log.Printf("agy exited during %s (%s): %s", what, status, safeMessage(p.client.Stderr()))
+		} else {
+			log.Printf("agy exited during %s: %s", what, safeMessage(p.client.Stderr()))
+		}
 		return fmt.Errorf("agy exited unexpectedly during %s; its output is in the box log", what)
 	}
 	var rpc *acp.Error

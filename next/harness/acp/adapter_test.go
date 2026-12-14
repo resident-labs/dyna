@@ -2,16 +2,19 @@ package acp
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -204,4 +207,90 @@ func TestNoDelegationsOrPersistentPermission(t *testing.T) {
 			t.Fatal(test, result, err)
 		}
 	}
+}
+
+type logCapture struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (l *logCapture) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(p)
+}
+
+func (l *logCapture) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
+}
+
+func TestUnexpectedCLIExitLogsStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, want string
+	}{
+		{"exit", "echo 'fatal error' >&2\nexit 42\n", "exit=42"},
+		{"signal", "kill -9 $$\n", "signal=killed (9)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs logCapture
+			prev := log.Writer()
+			log.SetOutput(&logs)
+			defer log.SetOutput(prev)
+
+			dir := t.TempDir()
+			script := filepath.Join(dir, "fake-cli")
+			if err := os.WriteFile(script, []byte("#!/bin/sh\n"+tc.body), 0700); err != nil {
+				t.Fatal(err)
+			}
+			p, err := start(func(string) *exec.Cmd {
+				cmd := exec.Command(script)
+				cmd.Dir = dir
+				cmd.Env = []string{"PATH=/usr/bin:/bin"}
+				return cmd
+			}, Handler{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-p.exited:
+			case <-time.After(5 * time.Second):
+				t.Fatal("CLI did not exit")
+			}
+			if got := p.ExitStatus(); got != tc.want {
+				t.Fatalf("ExitStatus() = %q, want %q", got, tc.want)
+			}
+			if !strings.Contains(logs.String(), "acp CLI exited unexpectedly") || !strings.Contains(logs.String(), tc.want) {
+				t.Fatalf("logs = %q, want unexpected exit with %q", logs.String(), tc.want)
+			}
+		})
+	}
+	t.Run("intentional close is quiet", func(t *testing.T) {
+		var logs logCapture
+		prev := log.Writer()
+		log.SetOutput(&logs)
+		defer log.SetOutput(prev)
+
+		dir := t.TempDir()
+		script := filepath.Join(dir, "sleep-cli")
+		if err := os.WriteFile(script, []byte("#!/bin/sh\nread line || true\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		p, err := start(func(string) *exec.Cmd {
+			cmd := exec.Command(script)
+			cmd.Dir = dir
+			cmd.Env = []string{"PATH=/usr/bin:/bin"}
+			return cmd
+		}, Handler{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := p.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(logs.String(), "exited unexpectedly") {
+			t.Fatalf("intentional close logged unexpected exit: %q", logs.String())
+		}
+	})
 }

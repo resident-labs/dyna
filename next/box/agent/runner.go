@@ -500,8 +500,12 @@ func (r *Runner) start(ctx context.Context, start contract.TurnStart) error {
 			log.Printf("clear Pi's queue: %v", clearErr)
 		}
 		if errors.Is(err, errStopped) {
-			// Pi never saw the inputs, so they wait for the next turn instead of counting as read.
-			result = contract.TurnEnded{Turn: start.Turn, Outcome: contract.TurnOutcome("stopped"), Cause: contract.CauseNotStarted}
+			// Only a turn whose inputs never reached the native session stays NotStarted.
+			cause := contract.CauseNotStarted
+			if len(pending) < len(start.Inputs) {
+				cause = ""
+			}
+			result = contract.TurnEnded{Turn: start.Turn, Outcome: contract.TurnOutcome("stopped"), Cause: cause}
 		} else if err != nil {
 			result = contract.TurnEnded{Turn: start.Turn, Outcome: contract.TurnOutcome("failed"), Error: err.Error(), Cause: cause}
 		}
@@ -565,6 +569,23 @@ func (r *Runner) flushHeld(ctx context.Context) {
 		r.mu.Lock()
 		r.held = r.held[1:]
 		r.mu.Unlock()
+		delivered, err := r.Harness.Delivered(ctx, next.Input.Delivery)
+		if err != nil {
+			select {
+			case r.errors <- err:
+			default:
+			}
+			continue
+		}
+		if delivered {
+			if err := r.Sink.DeliveryDone(ctx, r.Turn(), next.Input.Delivery); err != nil {
+				select {
+				case r.errors <- err:
+				default:
+				}
+			}
+			continue
+		}
 		if err := r.forward(ctx, next); err != nil {
 			select {
 			case r.errors <- err:
@@ -648,19 +669,24 @@ func (r *Runner) finish(ctx context.Context, result contract.TurnEnded) error {
 			ids = append(ids, id)
 		}
 	}
-	for _, left := range r.held {
-		result.Unread = append(result.Unread, left.Input.Delivery)
-	}
+	held := r.held
 	r.mu.Unlock()
+	deliveredSet := make(map[contract.DeliverySeq]bool, len(ids))
 	for _, id := range ids {
 		delivered, err := r.Harness.Delivered(ctx, id)
 		if err != nil {
 			return err
 		}
 		if delivered {
+			deliveredSet[id] = true
 			if err := r.Sink.DeliveryDone(ctx, result.Turn, id); err != nil {
 				return err
 			}
+		}
+	}
+	for _, left := range held {
+		if !deliveredSet[left.Input.Delivery] {
+			result.Unread = append(result.Unread, left.Input.Delivery)
 		}
 	}
 	if err := r.Sink.TurnOutput(ctx, result); err != nil {

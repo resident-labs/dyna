@@ -3,6 +3,7 @@
 package provider
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -18,11 +19,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
 
 	"github.com/resident-labs/dyna/box"
+	"github.com/resident-labs/dyna/harness"
 	"golang.org/x/sys/unix"
 )
 
@@ -110,6 +113,7 @@ type worker struct {
 	cancel   context.CancelFunc
 	done     chan struct{}
 	clean    bool      // published by done; includes the adapter joining its native children
+	lost     bool      // published by done; clean terminal exit (ErrStateLost or retirement)
 	parked   bool      // published by done; same HOME is safe to resume
 	expires  time.Time // published by done; set only for a settled park
 }
@@ -220,8 +224,8 @@ func (m *manager) attach(key string, strict bool) string {
 		select {
 		case <-w.done:
 			// A worker that died keeps its conversation: restart the CLI on
-			// the same HOME. Only a retired or removed HOME loses it.
-			if w.parked && !time.Now().Before(w.expires) {
+			// the same HOME. Only a retired, cleanly lost, or removed HOME loses it.
+			if w.lost || w.parked && !time.Now().Before(w.expires) {
 				return ConversationLost
 			}
 			if info, err := os.Lstat(w.home); err != nil || !info.IsDir() {
@@ -243,7 +247,7 @@ func (m *manager) attach(key string, strict bool) string {
 	default:
 		return AtCapacity
 	}
-	w, err := m.startWorker(home)
+	w, err := m.startWorker(key, home)
 	if err != nil {
 		<-m.slots
 		return ""
@@ -364,7 +368,7 @@ func killLeftovers(home string) {
 
 // Each worker gets a private empty cwd and home, fresh native state and a
 // listener passed by descriptor, so no other worker can race it for its port.
-func (m *manager) startWorker(home string) (*worker, error) {
+func (m *manager) startWorker(key, home string) (*worker, error) {
 	resume := home != ""
 	if !resume {
 		dir, err := os.MkdirTemp("", "conversation-")
@@ -386,6 +390,9 @@ func (m *manager) startWorker(home string) (*worker, error) {
 		}
 	}
 	socket := filepath.Join(home, "link")
+	if resume {
+		_ = os.Remove(socket)
+	}
 	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
 	if err != nil {
 		return nil, err
@@ -416,11 +423,29 @@ func (m *manager) startWorker(home string) (*worker, error) {
 	if resume {
 		cmd.Env = append(cmd.Env, "DYNA_RESUME=1")
 	}
+	var stderrReader *os.File
+	if r, pw, pipeErr := os.Pipe(); pipeErr == nil {
+		cmd.Stderr = pw
+		stderrReader = r
+		defer pw.Close()
+	}
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 5 * time.Second
 	if err := cmd.Start(); err != nil {
+		if stderrReader != nil {
+			stderrReader.Close()
+		}
 		cancel()
 		return nil, err
+	}
+	shortKey := key[:min(12, len(key))]
+	if stderrReader != nil {
+		stopPipe := context.AfterFunc(m.ctx, func() { stderrReader.Close() })
+		go func() {
+			defer stopPipe()
+			defer stderrReader.Close()
+			logWorkerStderr(stderrReader, m.adapter, shortKey)
+		}()
 	}
 	started = true
 	w := &worker{home: home, cancel: cancel, done: make(chan struct{})}
@@ -437,10 +462,49 @@ func (m *manager) startWorker(home string) (*worker, error) {
 		// The worker exits zero only after joining its native children.
 		w.clean = cmd.ProcessState != nil && cmd.ProcessState.Success()
 		if w.clean {
+			w.lost = true
 			w.clean = removeWorkerHome(home) == nil
+			return
+		}
+		_ = os.Remove(socket)
+		if m.ctx.Err() == nil {
+			log.Printf("provider worker exited uncleanly: adapter=%s key=%s %s", m.adapter, shortKey, formatExit(cmd.ProcessState))
 		}
 	}()
 	return w, nil
+}
+
+func formatExit(state *os.ProcessState) string {
+	if state == nil {
+		return "unknown"
+	}
+	if ws, ok := state.Sys().(syscall.WaitStatus); ok {
+		if ws.Signaled() {
+			return fmt.Sprintf("signal=%s (%d)", ws.Signal(), ws.Signal())
+		}
+		if ws.Exited() {
+			return fmt.Sprintf("exit=%d", ws.ExitStatus())
+		}
+	}
+	return state.String()
+}
+
+func logWorkerStderr(r io.Reader, adapter, key string) {
+	reader := bufio.NewReaderSize(r, 4096)
+	for {
+		line, isPrefix, err := reader.ReadLine()
+		if len(line) > 0 {
+			if text := strings.TrimSpace(harness.Mask(strings.ToValidUTF8(string(line), ""))); text != "" {
+				log.Printf("provider worker %s %s: %s", adapter, key, text)
+			}
+		}
+		for isPrefix && err == nil {
+			_, isPrefix, err = reader.ReadLine()
+		}
+		if err != nil {
+			return
+		}
+	}
 }
 
 // Link runs as a podman exec process. Its standard streams are the host-opened
