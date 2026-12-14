@@ -274,6 +274,10 @@ func testConversation(t *testing.T, adapter contract.Harness) {
 				if len(delivered) != 0 || len(transcript) != 0 {
 					t.Error("setup refusal consumed input")
 				}
+			} else if req.Turn == "turn_resume" {
+				if len(delivered) != 2 {
+					t.Error("failed resume consumed the next input")
+				}
 			} else if want == 0 || !strings.Contains(string(transcript), req.Final) || len(delivered) != want || int(delivered[len(delivered)-1]) != want {
 				t.Error("turn ended before delivery and transcript were acknowledged")
 			}
@@ -360,6 +364,27 @@ func testConversation(t *testing.T, adapter contract.Harness) {
 			park()
 			writeSession(t, filepath.Join(home, "sessions", "newer.jsonl"), "not my conversation")
 			worker.resume = true
+			if adapter == contract.HarnessAgy {
+				// The CLI rejected session/resume without saying the session was
+				// lost. No prompt was sent. A replay is not a new attempt.
+				t.Setenv("FAKE_AGY_RESUME_UNKNOWN", "1")
+				park = start()
+				t.Setenv("FAKE_AGY_RESUME_UNKNOWN", "")
+				for range 2 {
+					messages <- contract.BoxMessage{Body: contract.TurnStart{Turn: "turn_resume", Conversation: &contract.ConversationStart{Generation: hello.Generation}, Model: hello.Model, Inputs: []contract.TurnInput{{Delivery: 3, Text: prompts[i]}}}}
+					select {
+					case got := <-outputs:
+						if got.Turn != "turn_resume" || got.Outcome != contract.TurnFailed || got.Cause != contract.CauseSetupFailed {
+							t.Fatalf("resume: %+v", got)
+						}
+					case err := <-done:
+						t.Fatalf("worker died on failed resume: %v", err)
+					case <-ctx.Done():
+						t.Fatal(ctx.Err())
+					}
+				}
+				park()
+			}
 			park = start()
 		}
 		turn := contract.TurnID("turn_" + word)

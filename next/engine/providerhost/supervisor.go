@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"net"
 	"net/http"
@@ -444,6 +445,7 @@ func (s *Supervisor) Retire(ctx context.Context, a private.Activation, session c
 		return err
 	}
 	if cmd.Run() != nil {
+		slog.Error("provider worker retirement not acknowledged", "provider", a.Provider, "activation", a.Generation, "session", session, "exit", cmd.ProcessState.ExitCode(), "context", ctx.Err())
 		return ErrRetirementUnconfirmed
 	}
 	return nil
@@ -523,6 +525,7 @@ func (s *Supervisor) serve(ctx context.Context, a private.Activation, session co
 	case provider.AtCapacity:
 		return ErrCapacity
 	case provider.Unconfirmed:
+		slog.Error("provider worker shutdown unconfirmed on link", "provider", a.Provider, "activation", a.Generation, "session", session, "operation", op)
 		return ErrRetirementUnconfirmed
 	default:
 		return errors.New("unsupported provider link")
