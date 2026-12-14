@@ -8,7 +8,6 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -53,35 +52,14 @@ func Extension(c Config) extension.InlineExtension {
 		}
 		api.OnContext(imageContext(c.ReadImage))
 		turn, roots := wire(api, c)
-		// used holds the tools called since the session started or last compacted, nested calls of a script included.
-		var usedMu sync.Mutex
-		used := map[string]bool{}
 		api.OnToolCall(func(_ context.Context, e extension.ToolCallEvent) (extension.ToolCallEventResult, error) {
 			call := e.(extension.CustomToolCallEvent)
 			root := roots.link(call.ToolCallID, call.ParentToolCallID)
-			usedMu.Lock()
-			used[call.ToolName] = true
-			usedMu.Unlock()
 			if strings.HasPrefix(call.ToolName, "mcp__dyna__") {
 				call.Input[contract.ToolCallIDArgument] = root
 				call.Input[contract.ToolInvocationArgument] = call.ToolCallID
 			}
 			return extension.ToolCallEventResult{}, nil
-		})
-		// A compaction unloads each tool tool_search could have loaded (exposure deferred or codemode) that nothing called
-		// since the last one; a search loads it again. PiG's compaction head then declares the tools left (dyna patch P11).
-		api.OnSessionBeforeCompact(func(context.Context, extension.SessionBeforeCompactEvent) (extension.SessionBeforeCompactResult, error) {
-			usedMu.Lock()
-			defer usedMu.Unlock()
-			searchable := map[string]bool{}
-			for _, tool := range api.GetAllTools() {
-				searchable[tool.Name] = tool.Exposure == extension.ToolExposureDeferred || tool.Exposure == extension.ToolExposureCodemode
-			}
-			active := api.GetActiveTools()
-			kept := slices.DeleteFunc(slices.Clone(active), func(name string) bool { return searchable[name] && !used[name] })
-			api.SetActiveTools(kept)
-			clear(used)
-			return extension.SessionBeforeCompactResult{}, nil
 		})
 		postDefinition, err := postTool(c, post, roots)
 		if err != nil {
