@@ -97,7 +97,7 @@ func (s *Service) dispatchAgent(relay *agentRelay, caller contract.Principal, se
 	if err != nil {
 		return response, failure(err)
 	}
-	bound, problem := s.admitAgent(relay.ctx, session, req, generation)
+	bound, problem := s.bindAgent(relay, session, req, generation)
 	if problem != nil {
 		return response, problem
 	}
@@ -109,6 +109,16 @@ func (s *Service) dispatchAgent(relay *agentRelay, caller contract.Principal, se
 	}
 	result := s.runRemoteAgent(relay, caller, turn, s.runtimeTarget(session, turn.Key(), bound))
 	return contract.AgentDispatchResponse{Result: &result}, nil
+}
+
+// Serialize the binding and its provider proof with the terminal write.
+// No host launch, backoff or jobs wait runs under this lock.
+func (s *Service) bindAgent(relay *agentRelay, session store.Session, req contract.AgentDispatchRequest, generation string) (store.Conversation, *contract.Error) {
+	relay.endMu.Lock()
+	defer relay.endMu.Unlock()
+	bound, problem := s.admitAgent(relay.retries, session, req, generation)
+	relay.provider = problem == nil && bound.Activation.Provider != ""
+	return bound, problem
 }
 
 // agentChanged tells the pages reading the parent turn that its agent's steps changed. A workflow run's agent has no turn, so its
@@ -150,19 +160,24 @@ func (s *Service) AgentEnded(ctx context.Context, caller contract.Principal, req
 	var pending <-chan struct{}
 	s.relays.mu.Lock()
 	relay := s.relays.remote[req.ID]
-	refused := relay != nil && relay.refused
-	if relay != nil && relay.stopRetries != nil && (req.Abandoned || refused) {
+	unstarted := relay != nil && !relay.launched
+	if relay != nil && (req.Abandoned || unstarted) {
 		relay.ready = false
 		relay.stopRetries()
-		if agent.Transcript == "" {
+		if relay.launched && agent.Transcript == "" {
 			pending = relay.gone
 		}
 	}
 	s.relays.mu.Unlock()
-	if refused {
-		// No worker calls to join. Settle before the box gives up waiting.
-		req.Abandoned = false
-		return s.commitAgentEnd(ctx, caller, session, agent, req, relay)
+	if unstarted {
+		// Only a confirmed provider binding has a launch decision here.
+		// A local or unknown dispatch keeps the normal abandonment path.
+		relay.endMu.Lock()
+		provider := relay.provider
+		relay.endMu.Unlock()
+		if provider {
+			return s.commitAgentEnd(ctx, caller, session, agent, req, relay)
+		}
 	}
 	// The jobs barrier seals this attempt and joins its outstanding calls. The
 	// agent never owns the session's job list. An abandoned dispatch can arrive
@@ -200,9 +215,6 @@ func (s *Service) AgentEnded(ctx context.Context, caller contract.Principal, req
 		case <-ctx.Done():
 		case <-time.After(5 * time.Second):
 		}
-		s.relays.mu.Lock()
-		req.Abandoned = !relay.refused
-		s.relays.mu.Unlock()
 	}
 	if req.Abandoned {
 		// A timed-out snapshot must not consume the opportunity to retire
@@ -220,6 +232,13 @@ func (s *Service) commitAgentEnd(ctx context.Context, caller contract.Principal,
 		// abandonment in its place.
 		relay.endMu.Lock()
 		defer relay.endMu.Unlock()
+		// A compute cancellation can only preserve a named binding when
+		// this relay positively identified it as remote and never launched.
+		s.relays.mu.Lock()
+		if relay.provider && !relay.launched {
+			req.Abandoned = false
+		}
+		s.relays.mu.Unlock()
 	}
 	changed, err := s.store.EndAgent(ctx, caller.Session, req, s.now())
 	if err != nil {
