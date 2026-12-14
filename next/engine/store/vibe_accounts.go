@@ -10,31 +10,9 @@ import (
 	"github.com/resident-labs/dyna/contract"
 )
 
-// VibeAccount is an added Vibe account: an opaque id and a label. Its sign-in is a private directory named by the id.
-type VibeAccount struct {
-	ID      contract.AccountID
-	Label   string
-	Created time.Time
-}
-
 // VibeAccounts lists the added Vibe accounts, oldest first.
-func (s *Store) VibeAccounts(ctx context.Context) ([]VibeAccount, error) {
-	rows, err := s.read.QueryContext(ctx, "SELECT id,label,created FROM vibe_accounts ORDER BY created,id")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var accounts []VibeAccount
-	for rows.Next() {
-		var account VibeAccount
-		var created int64
-		if err := rows.Scan(&account.ID, &account.Label, &created); err != nil {
-			return nil, err
-		}
-		account.Created = time.UnixMilli(created)
-		accounts = append(accounts, account)
-	}
-	return accounts, rows.Err()
+func (s *Store) VibeAccounts(ctx context.Context) ([]CLIAccount, error) {
+	return queryAll(ctx, s.read, scanCLIAccount, "SELECT id,label,created FROM vibe_accounts ORDER BY created,id")
 }
 
 // VibeAccountExists says whether id names an added Vibe account.

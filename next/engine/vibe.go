@@ -3,8 +3,8 @@ package engine
 import (
 	"context"
 	"os"
-	"path/filepath"
 
+	"github.com/resident-labs/dyna/box/provider"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/contract/private"
 )
@@ -27,39 +27,22 @@ func (s *Service) vibeAvailable(ctx context.Context) bool {
 	return err == nil && snapshot.Providers[contract.ProviderVibe].Serving()
 }
 
-// Import owns credential validation. Here we only check that the private
-// sign-in still exists, including after an interrupted publication/removal.
 func (s *Service) vibeSignedIn(id contract.AccountID) bool {
-	dir := s.layout.HostVibeToken(string(id))
-	if info, err := os.Lstat(dir); err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
-		return false
-	}
-	for _, name := range []string{".env", "auth_mechanism.json"} {
-		if info, err := os.Lstat(filepath.Join(dir, name)); err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() == 0 {
-			return false
-		}
-	}
-	return true
+	return provider.CheckVibeSignIn(s.layout.HostVibeToken(string(id))) == nil
 }
 
 func (a *AccountActions) acpAccounts(ctx context.Context, provider contract.AccountProvider) ([]private.AccountBinding, error) {
-	var bindings []private.AccountBinding
+	read := a.service.store.AgyAccounts
 	if provider == contract.ProviderVibe {
-		accounts, err := a.service.store.VibeAccounts(ctx)
-		if err != nil {
-			return nil, err
-		}
-		for _, account := range accounts {
-			bindings = append(bindings, private.AccountBinding{Account: contract.Account{ID: account.ID, Label: account.Label, Provider: provider}})
-		}
-	} else {
-		accounts, err := a.service.store.AgyAccounts(ctx)
-		if err != nil {
-			return nil, err
-		}
-		for _, account := range accounts {
-			bindings = append(bindings, private.AccountBinding{Account: contract.Account{ID: account.ID, Label: account.Label, Provider: provider}})
-		}
+		read = a.service.store.VibeAccounts
+	}
+	accounts, err := read(ctx)
+	if err != nil {
+		return nil, err
+	}
+	bindings := make([]private.AccountBinding, len(accounts))
+	for i, account := range accounts {
+		bindings[i].Account = contract.Account{ID: account.ID, Label: account.Label, Provider: provider}
 	}
 	return bindings, nil
 }
