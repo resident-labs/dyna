@@ -1,7 +1,9 @@
 package store
 
 import (
+	"errors"
 	"testing"
+	"time"
 
 	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/contract"
@@ -116,5 +118,49 @@ func TestHostRegistrationRetainsExecOnlyRoutes(t *testing.T) {
 	}
 	if a, err := s.HostAdmission(ctx, h.Name); err != nil || a.Registration != 5 || !a.ExecOnly {
 		t.Fatal(a, err)
+	}
+}
+
+// Historical inventory cannot hold a host, but a stale driver still cannot
+// follow a name or SSH route to a new registration.
+func TestHostAdmissionIndependentOfRetiredInventory(t *testing.T) {
+	ctx := t.Context()
+	s := hostTestStore(t, "one")
+	if _, err := s.writer.Exec("INSERT INTO agy_cutover(one,id,state,started_at,verified_at) VALUES(1,'cutover','held',1,0)"); err != nil {
+		t.Fatal(err)
+	}
+	first, err := s.HostAdmission(ctx, "one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RemoveHost(ctx, "one"); err != nil {
+		t.Fatal(err)
+	}
+	if started, err := s.StartPoolNode(ctx, Pool{Name: "p", Max: 1}, box.Host{Name: "node"}); err != nil || !started {
+		t.Fatal(started, err)
+	}
+	if _, err := s.HostAdmission(ctx, "node"); !errors.Is(err, ErrNotFound) {
+		t.Fatal("admitted incomplete registration", err)
+	}
+	if err := s.CheckHostSetup(ctx, "node", "ssh://node", false, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.FinishPoolNode(ctx, box.Host{Name: "node", SSH: "ssh://node", Pool: "p", CheckedAt: time.UnixMilli(1)}); err != nil {
+		t.Fatal(err)
+	}
+	if a, err := s.HostAdmission(ctx, "node"); err != nil || a.Destination != "ssh://node" {
+		t.Fatal(a, err)
+	}
+	if err := s.AddHost(ctx, box.Host{Name: "one", SSH: first.Destination, State: box.HostReady}); err != nil {
+		t.Fatal(err)
+	}
+	if next, err := s.HostAdmission(ctx, "one"); err != nil || next.Registration <= first.Registration || first.Equal(next) {
+		t.Fatal(next, err)
+	}
+	if _, err := s.writer.Exec("UPDATE host_registrations SET ssh='wrong' WHERE host='node'"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.HostAdmission(ctx, "node"); !errors.Is(err, ErrNotFound) {
+		t.Fatal("admitted mismatched registration", err)
 	}
 }
