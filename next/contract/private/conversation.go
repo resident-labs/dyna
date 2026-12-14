@@ -26,4 +26,7 @@ type Pin struct {
 	// Output is the turn a turn.output ends: the active turn on the generation, or one that already ended on it, so a runtime that
 	// lost the answer can send the same output again. It never admits a model, tool or compute call.
 	Output contract.TurnID
+	// Invocation, with Turn, is a Dyna tool invocation the engine runs itself, with no compute: only its claim sets it. It admits
+	// the session's active turn on a failed or lost box as well as a ready one, never a model, tool or compute call.
+	Invocation string
 }

@@ -57,7 +57,8 @@ func sessionConversation(ctx context.Context, q sqlQuery, session contract.Sessi
 // CheckConversation reads, in one snapshot, whether the runtime conversation c may still act for pin, and returns its
 // session and current conversation. c's activation must still serve, its session must be open in c.Room, and c's generation,
 // workspace, activation and model must be the session's current conversation on the box's current compute workspace. A pin
-// adds what it acts for: a turn must be the active one on a box ready for conversations, and a delivery needs its turn and
+// adds what it acts for: a turn must be the active one on a box ready for conversations, or for a direct tool invocation one
+// that failed or was lost, and a delivery needs its turn and
 // an input that turn took; an output needs a turn this generation and workspace received, ended or not; a handoff needs
 // the generation's outstanding, unexpired request in a room that is not paused. A stale conversation or pin is
 // sql.ErrNoRows, and an activation that no longer serves is ErrConversationHeld.
@@ -95,10 +96,12 @@ func checkConversation(ctx context.Context, q sqlQuery, c private.Conversation, 
 		return session, current, err
 	}
 	var workspace string
-	var ready bool
-	if err := q.QueryRowContext(ctx, "SELECT w.generation,b.state='ready' FROM box_workspaces w JOIN boxes b ON b.id=w.box WHERE w.box=? AND b.harness='' AND w.conversations AND w.generation<>''", session.Box).Scan(&workspace, &ready); err != nil {
+	var box contract.BoxState
+	if err := q.QueryRowContext(ctx, "SELECT w.generation,b.state FROM box_workspaces w JOIN boxes b ON b.id=w.box WHERE w.box=? AND b.harness='' AND w.conversations AND w.generation<>''", session.Box).Scan(&workspace, &box); err != nil {
 		return session, current, err
 	}
+	// A turn's work needs its box ready; a direct tool, which runs in the engine, needs only that the box still be this one.
+	ready := box == contract.BoxReady || pin.Invocation != "" && (box == contract.BoxFailed || box == contract.BoxLost)
 	if current.Generation != c.Generation || current.Workspace != c.Workspace || workspace != c.Workspace || current.Activation != c.Activation || current.Model.Provider != c.Model.Provider || current.Model.ID != c.Model.ID {
 		return session, current, sql.ErrNoRows
 	}
@@ -108,7 +111,7 @@ func checkConversation(ctx context.Context, q sqlQuery, c private.Conversation, 
 		err = q.QueryRowContext(ctx, `SELECT 1 FROM turn_conversations c JOIN turns t ON t.id=c.turn WHERE t.session=? AND c.turn=? AND c.generation=? AND c.workspace=?`, c.Session, pin.Output, c.Generation, c.Workspace).Scan(&one)
 	case pin.Handoff != "":
 		err = q.QueryRowContext(ctx, `SELECT 1 FROM session_handoffs h JOIN rooms r ON r.id=? WHERE h.session=? AND h.generation=? AND h.request=? AND h.summary IS NULL AND h.expires>? AND h.carrier='' AND r.paused_at IS NULL`, c.Room, c.Session, c.Generation, pin.Handoff, time.Now().UnixMilli()).Scan(&one)
-	case pin.Turn != "" || pin.Delivery != 0:
+	case pin.Turn != "" || pin.Delivery != 0 || pin.Invocation != "":
 		if pin.Turn == "" || pin.Turn != session.Turn || pin.Turn != current.Turn || !ready {
 			return session, current, sql.ErrNoRows
 		}
