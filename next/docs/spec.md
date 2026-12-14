@@ -195,6 +195,8 @@ This table lists the current tables in `engine/store/schema.sql`, the authority 
 | `goal_journal` |
 | `task_cycles` |
 | `task_sessions` |
+| `standing_tasks` |
+| `standing_history` |
 | `checkins` |
 | `grants` |
 | `questions` |
