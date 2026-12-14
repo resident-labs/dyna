@@ -118,8 +118,11 @@ func TestEnginePlacementBusyConsumerYieldsOnNextCollision(t *testing.T) {
 		t.Fatal("session still waiting")
 	}
 	// Explicit work that doesn't collide isn't held to a periodic clock.
-	if !observe(ReplacementPlacement) || !observe(ReplacementPlacement) {
-		t.Fatal("explicit attempt inherited a cooldown")
+	if !observe(ReplacementPlacement) {
+		t.Fatal("explicit attempt inherited the session cooldown")
+	}
+	if !observe(ReplacementPlacement) {
+		t.Fatal("explicit retry inherited a cooldown")
 	}
 	// A caller who does not come back cannot reserve the slot indefinitely.
 	observer.During = func() {
