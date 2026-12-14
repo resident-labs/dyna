@@ -5,6 +5,7 @@ const MethodContextSnapshot Method = "context.snapshot"
 type ContextSectionKey string
 
 const (
+	ContextPreamble  ContextSectionKey = "preamble"
 	ContextGoal      ContextSectionKey = "dyna_goal"
 	ContextChildren  ContextSectionKey = "dyna_children"
 	ContextContacts  ContextSectionKey = "dyna_contacts"

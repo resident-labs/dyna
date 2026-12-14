@@ -323,7 +323,7 @@ func (a *agent) handle(id json.RawMessage, method string, raw json.RawMessage) {
 			a.readImage(id) // Deliberately block the stdin reader, even for an image larger than its pipe.
 			return
 		}
-		if a.servers["sandbox"].url != "" && len(p.Prompt) == 2 && p.Prompt[1].Type == "image" {
+		if a.servers["sandbox"].url != "" && len(p.Prompt) == 2 && strings.HasPrefix(p.Prompt[0].Text, "Sandbox read image ") && p.Prompt[1].Type == "image" {
 			if os.Getenv("FAKE_AGY_IMAGE_ERROR") != "" {
 				a.fail(id, -32602, "image refused")
 				return

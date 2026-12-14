@@ -53,7 +53,7 @@ func TestBindOpensAFreshSessionPerGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 	meta, _ := readMeta(c.SessionDir)
-	if n := len(r.calls(t, "session/new")); n != 3 || meta.Gen != "g2" || meta.Status != handoffAccepted {
+	if n := len(r.calls(t, "session/new")); n != 3 || meta.Gen != "g2" || meta.Status != handoffAccepted || len(meta.Sections) != 0 || meta.Runtime != "" {
 		t.Fatalf("sessions %d, meta %+v", n, meta)
 	}
 }

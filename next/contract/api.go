@@ -1281,6 +1281,7 @@ type ConversationStart struct {
 }
 
 type TurnStart struct {
+	Instructions      string             `json:"instructions,omitempty"` // current engine preamble, even when the worker survives a restart
 	Conversation      *ConversationStart `json:"conversation,omitempty"`
 	Sections          []ContextSection   `json:"sections"`
 	Turn              TurnID             `json:"turn"`
