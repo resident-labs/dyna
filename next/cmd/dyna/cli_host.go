@@ -63,7 +63,7 @@ func hostCommand(getClient func() client) *cobra.Command {
 	var setScale int
 	var setAdmin bool
 	var clearCreateProblem bool
-	setHost := &cobra.Command{Use: "set NAME [--agents on|off] [--ci on|off] [--ci-scale 1-4]", Short: "Turn a host's agents and CI switches", Long: "Turn a host's two switches. With agents off no new session box lands on the host; its room list still says which rooms it serves while agents are on. With ci off the CI pool starts no new runner there, and runners come back when ci is on again. Both off stops new session placements and CI runners; the host stays registered. A host added exec only (`host add --agents off --ci off`) passes the base host checks, without box or CI setup. Turning agents or ci on for an exec-only host runs the full host check first, which needs --owner-only-admin as host add does. A session already placed here can still wake here with agents off. Running CI jobs finish with ci off.", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+	setHost := &cobra.Command{Use: "set NAME [--agents on|off] [--ci on|off] [--ci-scale 1-4]", Short: "Turn a host's agents and CI switches", Long: "Turn a host's two switches. With agents off no new session box lands on the host; its room list still says which rooms it serves while agents are on. With ci off the CI pool starts no new runner there, and runners come back when ci is on again. Both off stops new session placements and CI runners; the host stays registered. A host added exec only (`host add --agents off --ci off`) passes the base host checks, without box or CI setup. You cannot enable agents or CI on an exec-only host. Choose a host that has passed full verification. A session already placed here can still wake here with agents off. Running CI jobs finish with ci off.", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		req := contract.HostSetRequest{Host: contract.HostName(args[0]), ClearCreateProblem: clearCreateProblem, OwnerOnlyAdmin: setAdmin}
 		var err error
 		if cmd.Flags().Changed("agents") {
@@ -86,7 +86,9 @@ func hostCommand(getClient func() client) *cobra.Command {
 		return err
 	}}
 	setHost.Flags().IntVar(&setScale, "ci-scale", 1, "CI reservation capacity multiplier, 1–4 (default 1); real memory guard and 16-runner cap still apply")
-	setHost.Flags().BoolVar(&setAdmin, "owner-only-admin", false, "Confirm that only the owner administers the machine; turning agents or ci on for an exec-only host needs it")
+	// Keep the flag for older invocations. It cannot change an exec-only registration.
+	setHost.Flags().BoolVar(&setAdmin, "owner-only-admin", false, "")
+	_ = setHost.Flags().MarkHidden("owner-only-admin")
 	setHost.Flags().BoolVar(&clearCreateProblem, "clear-create-problem", false, "Clear the host's create-failure quarantine")
 	setHost.Flags().StringVar(&setAgents, "agents", "", "on or off: whether new session boxes may land on this host")
 	setHost.Flags().StringVar(&setCI, "ci", "", "on or off: whether the CI pool may start runners on this host")

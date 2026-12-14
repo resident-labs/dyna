@@ -468,7 +468,7 @@ func (s *Store) SetEngineHost(ctx context.Context, registration int64, value boo
 	})
 }
 
-// ExecOnly reports whether a host was added exec only and has not been turned into a full host since. The control plane is not a stored host.
+// ExecOnly reports whether the current host registration is exec only. The control plane is not a stored host.
 func (s *Store) ExecOnly(ctx context.Context, name contract.HostName) (bool, error) {
 	var execOnly bool
 	err := s.Read().QueryRowContext(ctx, "SELECT exec_only FROM hosts WHERE name=?", name).Scan(&execOnly)

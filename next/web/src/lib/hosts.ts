@@ -33,13 +33,13 @@ export type Meter = { label: string; text: string; percent: number; busy: boolea
 // one, memory less the floor). They merge under the host's name with the whole-machine figures, both sides' workspaces
 // and sessions, either side's low disk, and whether the engine can reach it. The host's runners, switches, rooms and
 // problem come along for Settings; Home's card shows none but the runners. Until the control plane's first sample, the
-// host stands alone.
-export function machines(hosts: HostSummary[]): HostSummary[] {
+// host stands alone. Only Settings uses the registration's exec-only role to choose which controls to show.
+export function machines(hosts: HostSummary[], view: "overview" | "settings" = "overview"): HostSummary[] {
   const plane = hosts.find(h => h.name === "control-plane");
   const same = hosts.find(h => h.engineHost);
   if (!plane || !same || !hostMeters(plane).length) return hosts;
   const merged = { ...plane, name: same.name, reachable: same.reachable, lastSeen: same.lastSeen, boxes: plane.boxes + same.boxes, runners: same.runners,
-    agents: same.agents, ci: same.ci, ciScale: same.ciScale, rooms: same.rooms, problem: same.problem, health: same.health,
+    execOnly: view === "settings" ? same.execOnly : plane.execOnly, agents: same.agents, ci: same.ci, ciScale: same.ciScale, rooms: same.rooms, problem: same.problem, health: same.health,
     reservations: same.reservations, diskLow: diskLow(plane) || diskLow(same), sessions: [...plane.sessions ?? [], ...same.sessions ?? []], engineHost: true };
   return hosts.filter(h => h !== same).map(h => h === plane ? merged : h);
 }
