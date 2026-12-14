@@ -65,7 +65,9 @@ func (s *Store) StopStartingBox(ctx context.Context, box contract.BoxID) (bool, 
 // on its way does not hold one back: its delivery stays stored, DispatchStale opens no turn on a box nothing needs, and WakeStopped
 // starts it again. The stop applies the update, so a notice that it was coming and that no turn read is dropped.
 func (s *Store) StopStale(ctx context.Context, ids []contract.SessionID) ([]contract.SessionID, error) {
-	return s.stopFree(ctx, ids, true, `1`)
+	// Workflow nodes normally hold their agents. Older boxes can also have
+	// a running attempt without a node. Read those sessions once per batch.
+	return s.stopFree(ctx, ids, true, `s.id NOT IN (SELECT session FROM agents WHERE state='running')`)
 }
 
 // WakeStopped starts a stopped box again when a wake is waiting for it, which a stale stop leaves on purpose, or when it has

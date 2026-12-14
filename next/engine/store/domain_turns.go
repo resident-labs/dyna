@@ -555,7 +555,9 @@ func (s *Store) DispatchConversation(ctx context.Context, session contract.Sessi
 				return err
 			}
 		}
-		switching := false
+		// Finish the old local turn on its original route, but keep new
+		// inputs for the governed conversation after the box restarts.
+		switching := active != "" && !computeOnly && (plan.Binding.Activation.Account != "" || plan.Admission.Hold != "")
 		if active == "" && !paused {
 			// A legacy model cannot run on compute; a governed one cannot run in a legacy box.
 			if limited || plan.Admission.Hold != "" || computeOnly != (plan.Binding.Activation.Account != "") {
@@ -587,7 +589,7 @@ func (s *Store) DispatchConversation(ctx context.Context, session contract.Sessi
 			}
 			if !handoff || prev.Generation != "" {
 				decision.Conversation = prev
-				switching = limited || handoff || prev.Generation != "" && (!prev.Compatible(plan.Binding) || plan.Admission.Hold != "")
+				switching = switching || limited || handoff || prev.Generation != "" && (!prev.Compatible(plan.Binding) || plan.Admission.Hold != "")
 			}
 		}
 		if _, err := tx.ExecContext(ctx, supersededNotices, contract.PrincipalSession, session); err != nil {
