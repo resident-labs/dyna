@@ -521,7 +521,7 @@ func (s *AccountActions) AccountsResume(ctx context.Context, caller contract.Pri
 			return accountActionResult{err: err}
 		}
 		s.quotas.ClearAccount(req.AccountID)
-		return accountActionResult{err: s.service.store.ReleaseModelRetries(ctx, time.Now())}
+		return accountActionResult{err: s.service.store.ResumeAccountRetries(ctx, req.AccountID, time.Now())}
 	})
 	return contract.AccountsResumeResponse{}, problem
 }

@@ -65,6 +65,21 @@ func (s *Store) ReleaseModelRetries(ctx context.Context, now time.Time) error {
 	})
 }
 
+// ResumeAccountRetries clears the wait only for work the resumed account
+// can serve. Clearing an inactive account cannot wake the replacement's work.
+// Before first activation a retry has no account identity: keep the legacy sweep.
+func (s *Store) ResumeAccountRetries(ctx context.Context, account contract.AccountID, now time.Time) error {
+	return s.Write(ctx, func(tx *sql.Tx) error {
+		var generation int64
+		err := tx.QueryRowContext(ctx, `SELECT CASE WHEN p.provider IS NULL THEN 0 WHEN p.account=a.id AND p.state=? THEN p.generation ELSE -1 END
+ FROM accounts a LEFT JOIN provider_activations p ON p.provider=a.provider WHERE a.id=?`, contract.ProviderActive, account).Scan(&generation)
+		if err != nil || generation < 0 {
+			return err
+		}
+		return releaseModelRetries(ctx, tx, now, false, generation)
+	})
+}
+
 // A session can owe two retries on different harnesses. Neither the current
 // box nor the most recent turn identifies which held input to release.
 // A positive activation narrows the release to one displaced account generation.

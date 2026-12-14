@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -141,7 +142,24 @@ func TestQuotaTransfer(t *testing.T) {
 	if _, _, err := r.st.BeginQuotaSwitch(r.ctx, first, "b", time.Now()); !errors.Is(err, store.ErrAdmissionStale) {
 		t.Fatalf("stale denial began switch: %v", err)
 	}
+	deadline := time.Now().Add(time.Hour).UnixMilli()
+	if err := r.st.Write(r.ctx, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`INSERT INTO model_retry_inputs(session,seq,due,attempts,agy,activation) VALUES('s1',1,?,1,0,?)`, deadline, second.Generation)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 	clearHold() // inactive account is eligible again; no switch back
+	var due int64
+	if err := r.st.Read().QueryRow(`SELECT due FROM model_retry_inputs WHERE session='s1'`).Scan(&due); err != nil || due != deadline {
+		t.Fatalf("inactive clear woke another account: %d %v", due, err)
+	}
+	if err := r.st.ResumeAccountRetries(r.ctx, "b", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.st.Read().QueryRow(`SELECT due FROM model_retry_inputs WHERE session='s1'`).Scan(&due); err != nil || due >= deadline {
+		t.Fatalf("active clear didn't wake retry: %d %v", due, err)
+	}
 	check("start a", "stop a", "start b")
 	if held, err := r.st.HoldActivation(r.ctx, second, "unconfirmed retirement", time.Now()); err != nil || !held {
 		t.Fatal(held, err)
