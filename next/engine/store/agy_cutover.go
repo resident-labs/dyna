@@ -183,7 +183,7 @@ type AgyReproof struct {
 
 // AgyReproof reads what an inspection of the engine's machine under admission may rely on. Any doubt is an error, which
 // keeps the host unproven: the cutover is not admission's, its registration is no longer open at its destination, or an
-// exception would rely on ambiguous host identity. Unidentified hosts must pass the strict scan before identification.
+// exception would rely on ambiguous host identity. Unidentified compute hosts must pass the strict scan before identification.
 func (s *Store) AgyReproof(ctx context.Context, admission box.AgyAdmission) (AgyReproof, error) {
 	tx, err := s.Read().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
@@ -206,7 +206,7 @@ func agyReproof(ctx context.Context, q sqlQuery, admission box.AgyAdmission) (Ag
 	var candidates int
 	err := q.QueryRowContext(ctx, `SELECT h.engine_host,(SELECT count(*) FROM hosts WHERE engine_host IS NOT 0)
 		FROM host_registrations r JOIN hosts h ON h.name=r.host
-		WHERE r.id=? AND r.closed_at=0 AND r.ssh=?`, admission.Registration, admission.Destination).Scan(&engine, &candidates)
+		WHERE r.id=? AND r.closed_at=0 AND r.ssh=? AND h.ssh=r.ssh AND NOT h.exec_only`, admission.Registration, admission.Destination).Scan(&engine, &candidates)
 	if errors.Is(err, sql.ErrNoRows) {
 		return AgyReproof{}, errors.New("the host's registration changed")
 	}

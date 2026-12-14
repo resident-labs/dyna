@@ -113,6 +113,19 @@ if seeded; then exit 17; fi
 mv -T -n -- "$tmp/accounts/main" "$main"
 [ "$(stat -c %d:%i -- "$main")" = "$identity" ] || exit 17`
 
+// CheckAgyAccess refuses a sign-in operation before its caller opens the
+// source. The actual commands still take their own, current admission.
+func (h *Host) CheckAgyAccess(ctx context.Context) error {
+	a, err := h.CommandAdmission(ctx, "")
+	if err != nil {
+		return err
+	}
+	if a.Cutover != "" {
+		return errors.New("legacy agy transfer is retired")
+	}
+	return nil
+}
+
 func agyDir(layout box.Layout) string { return filepath.Dir(layout.HostAgyBinary()) }
 
 // AgyState reads what the host has of agy.

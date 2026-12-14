@@ -92,11 +92,19 @@ func TestHeartbeatGoneHostIsUnreachable(t *testing.T) {
 	}
 }
 
+func bindExecOnly(t *testing.T, h *Host) {
+	t.Helper()
+	write(t, h.socket, "fixture", 0600)
+	h.SetAgyAdmission(func(context.Context, bool) (box.AgyAdmission, func(), error) {
+		return box.AgyAdmission{Registration: 1, Destination: h.destination, ExecOnly: true}, func() {}, nil
+	})
+}
+
 // An exec-only host's heartbeat runs the whole-machine probe, not the Dyna one, and turns two samples into cores busy, memory and disk.
 func TestHeartbeatExecOnlyReportsWholeMachineFigures(t *testing.T) {
 	r := &runner{body: "dyna-disk 1000 990\ndyna-cpus 8\ndyna-cpu 100 1000\ndyna-mem 16000 4000\n"}
 	h := newTestHost(t, r)
-	h.SetExecOnly(func() bool { return true })
+	bindExecOnly(t, h)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	ticks := make(chan time.Time)
@@ -123,7 +131,7 @@ func TestHeartbeatExecOnlyReportsWholeMachineFigures(t *testing.T) {
 // An exec-only host that prints no figures, such as one without /proc, is still online with nothing to show.
 func TestHeartbeatExecOnlyWithoutFiguresIsOnline(t *testing.T) {
 	h := newTestHost(t, &runner{})
-	h.SetExecOnly(func() bool { return true })
+	bindExecOnly(t, h)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	ticks := make(chan time.Time)

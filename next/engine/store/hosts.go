@@ -478,14 +478,6 @@ func (s *Store) ExecOnly(ctx context.Context, name contract.HostName) (bool, err
 	return execOnly, err
 }
 
-// SetHostChecked records what the full host check found and ends exec-only: the host is about to take boxes or runners.
-func (s *Store) SetHostChecked(ctx context.Context, h box.Host) error {
-	return s.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, "UPDATE hosts SET exec_only=0, cpus=?, mem_bytes=?, disk_bytes=?, checked_at=?, engine_host=?, create_problem=? WHERE name=?", h.CPUs, h.MemBytes, h.DiskBytes, h.CheckedAt.UnixMilli(), h.EngineHost, h.Problem, h.Name)
-		return err
-	})
-}
-
 // SetHostGPUs records the cards a host's latest probe found.
 func (s *Store) SetHostGPUs(ctx context.Context, host contract.HostName, gpus []contract.GPU) error {
 	if gpus == nil {

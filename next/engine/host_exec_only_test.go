@@ -83,43 +83,23 @@ func TestHostexecOutFilesOverTheCap(t *testing.T) {
 	}
 }
 
-// Turning agents or ci on for an exec-only host runs the full check first, and a failed check leaves the host exec only.
-func TestHostSetPromotesAnExecOnlyHost(t *testing.T) {
+func TestHostSetCannotPromoteAnExecOnlyHost(t *testing.T) {
 	s, room, _, ctx := setup(t)
 	owner := contract.Principal{Kind: contract.PrincipalOwner}
-	if err := s.store.AddHost(ctx, box.Host{Name: "omarchy", State: box.HostReady, NoAgents: true, ExecOnly: true, CheckedAt: s.now()}); err != nil {
+	if err := s.store.AddHost(ctx, box.Host{Name: "exec", State: box.HostReady, NoAgents: true, ExecOnly: true, CheckedAt: s.now()}); err != nil {
 		t.Fatal(err)
 	}
 	on := true
-	var checked []bool
-	var fail error
-	s.SetHostPromoter(func(_ context.Context, name contract.HostName, admin bool) error {
-		checked = append(checked, admin)
-		if fail != nil {
-			return fail
+	for _, req := range []contract.HostSetRequest{{Host: "exec", Agents: &on}, {Host: "exec", CI: &on, OwnerOnlyAdmin: true}} {
+		if _, problem := s.HostSet(ctx, owner, req); problem == nil || problem.Code != contract.ErrInvalid || !strings.Contains(problem.Message, "full verification") {
+			t.Fatalf("promotion: %+v", problem)
 		}
-		return s.store.SetHostChecked(ctx, box.Host{Name: name, CheckedAt: s.now()})
-	})
-	fail = errors.New("host check paths: podman missing")
-	if _, problem := s.HostSet(ctx, owner, contract.HostSetRequest{Host: "omarchy", Agents: &on}); problem == nil || problem.Code != contract.ErrInvalid {
-		t.Fatalf("a failed check: %+v", problem)
 	}
-	if only, _ := s.store.ExecOnly(ctx, "omarchy"); !only {
-		t.Fatal("a failed check changed the host")
+	if only, err := s.store.ExecOnly(ctx, "exec"); err != nil || !only {
+		t.Fatal("host role changed", err)
 	}
 	if events, err := s.store.Events(ctx, room, 0, 100, []contract.EventType{"host.switches_changed"}); err != nil || len(events) != 0 {
-		t.Fatalf("a failed promotion wrote an audit: %+v %v", events, err)
-	}
-	fail = nil
-	if _, problem := s.HostSet(ctx, owner, contract.HostSetRequest{Host: "omarchy", Agents: &on, OwnerOnlyAdmin: true}); problem != nil {
-		t.Fatal(problem)
-	}
-	if only, _ := s.store.ExecOnly(ctx, "omarchy"); only || len(checked) != 2 || checked[0] || !checked[1] {
-		t.Fatalf("exec only %v, checks %v", only, checked)
-	}
-	// A host with a switch on is checked no more.
-	if _, problem := s.HostSet(ctx, owner, contract.HostSetRequest{Host: "omarchy", CI: &on}); problem != nil || len(checked) != 2 {
-		t.Fatalf("%v checks %v", problem, checked)
+		t.Fatalf("promotion wrote an audit: %+v %v", events, err)
 	}
 }
 

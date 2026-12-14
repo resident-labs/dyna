@@ -9,6 +9,8 @@ import (
 	"github.com/resident-labs/dyna/contract"
 )
 
+var ErrExecOnly = errors.New("exec-only host: compute and sign-in access require full verification")
+
 var ErrRetained = errors.New("box is retained; leave its containers and storage untouched")
 
 // ImageCreateError is a create failure that names a missing or invalid image, which says nothing about the host.

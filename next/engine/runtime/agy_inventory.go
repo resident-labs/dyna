@@ -46,7 +46,7 @@ func (b *Boxes) Verify(ctx context.Context, cutover string, snapshot store.HostR
 			continue
 		}
 		probe, cancel := context.WithTimeout(ctx, hostLimit)
-		inspections[i], err = host.InspectAgy(probe, registration.SSH, cutover, registration.ExecOnly)
+		inspections[i], err = host.InspectAgy(probe, registration.SSH, cutover)
 		e.Elapsed = time.Since(start)
 		cancel()
 		if err != nil {
@@ -74,8 +74,14 @@ func (b *Boxes) Verify(ctx context.Context, cutover string, snapshot store.HostR
 // returns with no lock held. Placement holds admission through its write; replacement also compares the fence in its write.
 func (b *Boxes) AgyPlaceable(ctx context.Context, host contract.HostName) (box.AgyAdmission, error) {
 	a, _, err := b.Store.AgyAdmission(ctx, host, false)
-	if err != nil || a.Cutover == "" {
+	if err != nil {
 		return a, err
+	}
+	if a.ExecOnly {
+		return a, box.ErrExecOnly
+	}
+	if a.Cutover == "" {
+		return a, nil
 	}
 	b.mu.Lock()
 	h := b.hosts[host]

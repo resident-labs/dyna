@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/box/podman"
 	"github.com/resident-labs/dyna/contract"
 )
@@ -54,12 +53,9 @@ func (b *Boxes) boxCommand(ctx context.Context, host contract.HostName, id contr
 	if err != nil {
 		return nil, err
 	}
-	a, _, err := b.Store.AgyAdmission(ctx, host, false)
+	a, err := h.CommandAdmission(ctx, id)
 	if err != nil {
 		return nil, err
-	}
-	if a.Holds(id) {
-		return nil, box.ErrRetained
 	}
 	if a.Cutover != "" && !h.AgyProven(a) {
 		if err := h.ProvePlacement(ctx, a); err != nil {

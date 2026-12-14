@@ -184,7 +184,7 @@ func TestReproofIdentifiesRemoteComputeAfterRestart(t *testing.T) {
 }
 
 // An exec-only registration has no restore steps, but it must identify
-// through the same strict transport before the initial cutover or a relaunch.
+// without granting any access to compute, before the cutover and on relaunch.
 func TestReproofIdentifiesExecOnlyOnRestore(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -240,8 +240,16 @@ func TestReproofIdentifiesExecOnlyOnRestore(t *testing.T) {
 	}
 	restore()
 	hosts, err := st.Hosts(ctx)
-	if err != nil || len(hosts) != 1 || hosts[0].EngineHost == nil || !*hosts[0].EngineHost || scans != 1 {
+	if err != nil || len(hosts) != 1 || hosts[0].EngineHost == nil || !*hosts[0].EngineHost || scans != 0 {
 		t.Fatalf("exec-only identification: %+v, scans %d, %v", hosts, scans, err)
+	}
+	a, _, err := st.AgyAdmission(ctx, "exec", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.ExecOnly = false // Stale caller cannot gain provider authority.
+	if _, err := st.AgyReproof(ctx, a); err == nil {
+		t.Fatal("store issued compute reproof for exec-only host")
 	}
 	if _, err := b.scopeRunner(ctx, contract.ControlPlane); err == nil {
 		t.Fatal("identification enabled control-plane execution on an exec-only host")
