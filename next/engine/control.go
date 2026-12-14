@@ -24,6 +24,12 @@ func (s *Service) SessionStop(ctx context.Context, caller contract.Principal, re
 	if err != nil {
 		return contract.SessionStopResponse{}, failure(err)
 	}
+	if running {
+		if handle, ok := s.lookupSession(target.ID); ok {
+			handle.WakeAdmission()
+			handle.Unlock()
+		}
+	}
 	// An agy harness can run work after its turn ended, and a pending quota retry makes stopping true with no turn to stop. With no
 	// turn running, a turn-less stop goes out; a running turn gets the named stop from the stream. The box ignores the turn-less one
 	// if a turn has started by the time it arrives.

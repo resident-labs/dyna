@@ -20,7 +20,7 @@ type runtimeLinkRetry struct {
 
 func (r *runtimeLinkRetry) wait(ctx context.Context, err error) bool {
 	switch {
-	case err == nil, ctx.Err() != nil, errors.Is(err, store.ErrNotFound), errors.Is(err, store.ErrWorkspaceChanged), errors.Is(err, store.ErrConversationHeld),
+	case err == nil, ctx.Err() != nil, errors.Is(err, store.ErrNotFound), errors.Is(err, store.ErrWorkspaceChanged), errors.Is(err, store.ErrConversationHeld), errors.Is(err, store.ErrAdmissionStopped),
 		errors.Is(err, providerhost.ErrConversationLost), errors.Is(err, providerhost.ErrRuntimeLost), errors.Is(err, providerhost.ErrRetirementUnconfirmed), errors.Is(err, providerhost.ErrCapacity):
 		return false
 	}
@@ -74,18 +74,17 @@ func (s *Service) recoverLink(ctx context.Context, session store.Session, link *
 // Never send an old workspace's operations to a replacement to discover what
 // happened. A fresh box already reported the old local jobs lost at hello.
 func (s *Service) failRuntimeTurn(ctx context.Context, session store.Session, c store.Conversation, cause error) error {
-	failureCause := contract.CauseInterrupted
+	outcome, failureCause := contract.TurnFailed, contract.CauseInterrupted
 	detail := "The model conversation was lost. Check the transcript and outstanding jobs before repeating any operation."
 	switch {
 	case errors.Is(cause, store.ErrWorkspaceChanged):
 		detail = "The workspace changed during this turn. Old local jobs may be lost. Check the checkout and host jobs before continuing."
 	case errors.Is(cause, store.ErrConversationHeld), errors.Is(cause, providerhost.ErrRetirementUnconfirmed), errors.Is(cause, providerhost.ErrRuntimeLost):
 		detail = "The provider is held or its runtime has changed. Check the account status and outstanding work before continuing."
-	case errors.Is(cause, providerhost.ErrCapacity):
-		failureCause = contract.CauseSetupFailed
-		detail = "The provider runtime has no free conversation slots. This turn did not start."
+	case errors.Is(cause, store.ErrAdmissionStopped):
+		outcome, failureCause, detail = contract.TurnStopped, contract.CauseNotStarted, ""
 	}
-	out := contract.TurnOutputRequest{Turn: c.Turn, Model: c.Model.ID, Outcome: contract.TurnFailed, Cause: failureCause, Error: detail}
+	out := contract.TurnOutputRequest{Turn: c.Turn, Model: c.Model.ID, Outcome: outcome, Cause: failureCause, Error: detail}
 	out.Usage.Model = out.Model
 	if err := s.sealRuntimeTools(ctx, session.ID, c.Turn); err != nil {
 		return err
@@ -104,9 +103,8 @@ func (s *Service) failRuntimeTurn(ctx context.Context, session store.Session, c 
 	if err != nil {
 		return err
 	}
-	if out.Cause == contract.CauseSetupFailed {
-		// A full runtime refused admission before opening a worker. Keep both
-		// the task and any previously parked conversation for the next wake.
+	if out.Cause == contract.CauseNotStarted {
+		// Preserve the unstarted inputs and the parked worker's strict claim.
 		err = s.store.EndTurn(ctx, session.ID, out, event)
 	} else {
 		err = s.store.EndLostConversation(ctx, session.ID, out, event)

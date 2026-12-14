@@ -766,6 +766,13 @@ func (s *Store) DispatchConversation(ctx context.Context, session contract.Sessi
 				return err
 			}
 			if decision.Conversation.Generation != "" {
+				// A live link may consume this start without a new worker claim.
+				// Only a turn that has to open a link is known not to have run.
+				if decision.Conversation.Activation.Account != "" && plan.Live != decision.Conversation.Generation {
+					if _, err := tx.ExecContext(ctx, "INSERT INTO runtime_admissions(turn) VALUES(?)", active); err != nil {
+						return err
+					}
+				}
 				if _, err := tx.ExecContext(ctx, "INSERT INTO turn_conversations(turn,generation,workspace) VALUES(?,?,?)", active, decision.Conversation.Generation, decision.Conversation.Workspace); err != nil {
 					return err
 				}
