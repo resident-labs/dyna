@@ -23,7 +23,7 @@ import (
 // an entire inspect object (environment, arguments, mount options and labels).
 // Keep every existing namespace locked through both container observations;
 // never create a lock, rotate one or recover a previous command for a proof.
-const agyRetainedScript = agyChecks + `set -euo pipefail
+const agyRetainedScript = `set -euo pipefail
 export LC_ALL=C
 root=$1
 containers() { podman ps -aq --no-trunc | sort; }
@@ -43,10 +43,12 @@ else
 fi
 ids=$(containers)
 names=$(volumes)
+# Bound both argv lists. Larger inventories must refuse, never truncate.
+(( ${#names} <= 524288 )) || exit 33
 pods() { podman pod ps --no-trunc --filter 'name=^dyna-pod-box_' --format '{{.ID}} {{.Name}}' | sort; }
 pod_list=$(pods)
 volume_root=$(podman info --format '{{.Store.VolumePath}}')
-[[ $volume_root == /* && $(realpath -e -- "$volume_root") == "$volume_root" && $(realpath -e -- "$root") == "$root" ]] || exit 33
+[[ $volume_root == /* && -d $volume_root && -d $root && $(realpath -e -- "$volume_root") == "$volume_root" && $(realpath -e -- "$root") == "$root" ]] || exit 33
 printf 'root %s\n' "$volume_root"
 if [[ -n $pod_list ]]; then
  while read -r pod name; do
@@ -61,13 +63,13 @@ on_disk=$(disk)
 tagged=$(podman volume ls --format '{{.Name}}' --filter label=dyna.stack | sort)
 expected=
 declare -A epochs=()
+selected=()
+rows=()
 while IFS= read -r name; do
  [[ -n $name ]] || continue
  [[ $name =~ ^dyna-box-(box_[A-Za-z0-9]+)(-[a-z0-9][a-z0-9_-]{0,63})?$ ]] || exit 33
  id=${BASH_REMATCH[1]}
  if [[ -n ${BASH_REMATCH[2]} ]]; then
-  owner=$(podman volume inspect --format '{{index .Labels "dyna.stack"}}' "$name" </dev/null) || exit 33
-  [[ $owner == "$id" ]] || exit 33
   expected+="${expected:+$'\n'}$name"
  fi
  if [[ -z ${epochs[$id]+yes} ]]; then
@@ -79,10 +81,46 @@ while IFS= read -r name; do
   [[ $value =~ ^[1-9][0-9]{0,16}$ ]] || exit 34
   epochs[$id]=$value
  fi
- identity=$(check_volume "$name" 1)
- printf 'volume %s %s %s %s\n' "$id" "$name" "${epochs[$id]}" "$identity"
+ selected+=("$name")
+ rows+=("$id $name ${epochs[$id]}")
 done <<< "$names"
 [[ $expected == "$tagged" ]] || exit 33
+# Keep all namespace locks while inspecting one exact set. The projection
+# stays on this host. A partial command, duplicate or missing row is failure.
+if (( ${#selected[@]} )); then
+ format='[{{json .Name}},{{json .Driver}},{{len .Options}},{{json .Mountpoint}},{{json (index .Labels "dyna.stack")}}]'
+ identities=$(podman volume inspect --format "$format" -- "${selected[@]}" </dev/null 2>/dev/null |
+  podman unshare perl -MFcntl=:DEFAULT -MErrno=ENOENT -MJSON::PP=decode_json,encode_json -e '` + agyVolumeIdentity + `
+   use strict;
+   use warnings FATAL => "all";
+   my $base = shift;
+   my $limit = 8*1024*1024;
+   my $n = read(STDIN,my $input,$limit+1);
+   exit 33 unless defined $n && $n <= $limit && eof(STDIN);
+   my %meta;
+   chomp $input;
+   for (split /\n/,$input,1+@ARGV) {
+    my $row = decode_json($_);
+    exit 33 unless @$row == 5 && !exists $meta{$row->[0]};
+    $meta{$row->[0]} = $row;
+   }
+   exit 33 unless keys(%meta) == @ARGV;
+   for (@ARGV) {
+    my ($id,$name) = split;
+    my $row = delete $meta{$name} or exit 33;
+    my $owner = $name eq "dyna-box-$id" ? "" : $id;
+    my $path = "$base/$name/_data";
+    utf8::decode($path) or exit 33;
+    exit 33 unless encode_json($row) eq encode_json([$name,"local",0,$path,$owner]);
+    print volume_identity("$base/$name",1),"\n";
+   }' -- "$volume_root" "${rows[@]}" 2>/dev/null) || exit 33
+ mapfile -t identity <<< "$identities"
+ (( ${#identity[@]} == ${#rows[@]} )) || exit 33
+ for i in "${!rows[@]}"; do
+  [[ ${identity[i]} =~ ^[0-9]+:[0-9]+(:[0-9]+:[0-9]+:[0-9]+)?$ ]] || exit 33
+  printf 'volume %s %s\n' "${rows[i]}" "${identity[i]}"
+ done
+fi
 all=()
 found=0
 while IFS= read -r id; do
