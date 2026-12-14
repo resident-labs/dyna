@@ -72,18 +72,22 @@ func (s *Store) HostRegistrations(ctx context.Context) (HostRegistrationSnapshot
 	return hostRegistrations(ctx, tx)
 }
 
+// Each registration contributes one opening and, if closed, one closing.
+// SQLite can count the table directly and visit just the open partial index
+// for the subtraction. Registration IDs need not be contiguous.
+const hostLedgerRevision = `2*(SELECT count(*) FROM host_registrations)
+	- (SELECT count(*) FROM host_registrations INDEXED BY host_registrations_open WHERE closed_at=0)`
+
 func hostRegistrations(ctx context.Context, q sqlQuery) (HostRegistrationSnapshot, error) {
-	registrations, err := queryAll(ctx, q, func(rows scanner) (r HostRegistration, err error) {
+	var out HostRegistrationSnapshot
+	if err := q.QueryRowContext(ctx, "SELECT "+hostLedgerRevision).Scan(&out.Revision); err != nil {
+		return out, err
+	}
+	var err error
+	out.Registrations, err = queryAll(ctx, q, func(rows scanner) (r HostRegistration, err error) {
 		err = rows.Scan(&r.ID, &r.Host, &r.SSH, &r.Origin, &r.Closed)
 		return
 	}, "SELECT id,host,ssh,origin,closed_at>0 FROM host_registrations ORDER BY id")
-	out := HostRegistrationSnapshot{Registrations: registrations}
-	for _, r := range registrations {
-		out.Revision++
-		if r.Closed {
-			out.Revision++
-		}
-	}
 	return out, err
 }
 
@@ -174,28 +178,33 @@ func (s *Store) AgyReproof(ctx context.Context, admission box.AgyAdmission) (Agy
 		return AgyReproof{}, err
 	}
 	defer tx.Rollback()
+	return agyReproof(ctx, tx, admission)
+}
+
+func agyReproof(ctx context.Context, q sqlQuery, admission box.AgyAdmission) (AgyReproof, error) {
 	out := AgyReproof{Registration: admission.Registration}
 	var verified bool
-	if err := tx.QueryRowContext(ctx, "SELECT id,state='verified' FROM agy_cutover WHERE one=1").Scan(&out.Cutover, &verified); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	if err := q.QueryRowContext(ctx, "SELECT id,state='verified',"+hostLedgerRevision+" FROM agy_cutover WHERE one=1").Scan(&out.Cutover, &verified, &out.Ledger); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return AgyReproof{}, err
 	}
 	if out.Cutover == "" || out.Cutover != admission.Cutover {
 		return AgyReproof{}, errors.New("the Antigravity cutover is not the one the host was admitted under")
 	}
-	snapshot, err := hostRegistrations(ctx, tx)
+	var engine sql.NullBool
+	var candidates int
+	err := q.QueryRowContext(ctx, `SELECT h.engine_host,(SELECT count(*) FROM hosts WHERE engine_host IS NOT 0)
+		FROM host_registrations r JOIN hosts h ON h.name=r.host
+		WHERE r.id=? AND r.closed_at=0 AND r.ssh=?`, admission.Registration, admission.Destination).Scan(&engine, &candidates)
+	if errors.Is(err, sql.ErrNoRows) {
+		return AgyReproof{}, errors.New("the host's registration changed")
+	}
 	if err != nil {
 		return AgyReproof{}, err
 	}
-	out.Ledger = snapshot.Revision
-	open := snapshot.Open()
-	i := slices.IndexFunc(open, func(r HostRegistration) bool { return r.ID == admission.Registration })
-	if i < 0 || open[i].SSH != admission.Destination {
-		return AgyReproof{}, errors.New("the host's registration changed")
-	}
-	if out.Revision, err = activationRevision(ctx, tx); err != nil {
+	if out.Revision, err = activationRevision(ctx, q); err != nil {
 		return AgyReproof{}, err
 	}
-	row, err := scanActivation(tx.QueryRowContext(ctx, "SELECT "+activationColumns+" FROM provider_activations WHERE provider=?", contract.ProviderAgy))
+	row, err := scanActivation(q.QueryRowContext(ctx, "SELECT "+activationColumns+" FROM provider_activations WHERE provider=?", contract.ProviderAgy))
 	if errors.Is(err, sql.ErrNoRows) {
 		return out, nil
 	}
@@ -207,11 +216,6 @@ func (s *Store) AgyReproof(ctx context.Context, admission box.AgyAdmission) (Agy
 	}
 	// At startup every host is unidentified. MachineID itself needs this
 	// admission, so never ask for a local boot just to identify a remote.
-	var engine sql.NullBool
-	var candidates int
-	if err := tx.QueryRowContext(ctx, `SELECT engine_host,(SELECT count(*) FROM hosts WHERE engine_host IS NOT 0) FROM hosts WHERE name=?`, open[i].Host).Scan(&engine, &candidates); err != nil {
-		return AgyReproof{}, err
-	}
 	if !engine.Valid {
 		return out, nil
 	}
@@ -434,9 +438,10 @@ func (s *Store) BeginAgyCutover(ctx context.Context, plan AgyCutoverPlan, now ti
 		if err := agyCutoverPossible(ctx, tx); err != nil {
 			return err
 		}
-		if current, err := hostRegistrations(ctx, tx); err != nil {
+		var revision int64
+		if err := tx.QueryRowContext(ctx, "SELECT "+hostLedgerRevision).Scan(&revision); err != nil {
 			return err
-		} else if current.Revision != plan.Snapshot.Revision {
+		} else if revision != plan.Snapshot.Revision {
 			return fmt.Errorf("%w: hosts changed during the inspection; run the activation again", ErrAgyCutoverImpossible)
 		}
 		if retained, err := agyRetained(ctx, tx, plan.Evidence); err != nil {
