@@ -244,3 +244,61 @@ func TestStopPublishedRequiresReceiptAtRemoval(t *testing.T) {
 		})
 	}
 }
+
+func TestRestoreAgyAuthenticatesExistingBoot(t *testing.T) {
+	for _, fault := range []string{"same", "legacy", "missing", "damaged", "rebooted", "unknown", "changed-process", "process-incarnation", "changed-id", "missing-capture", "unready", "different mounts"} {
+		t.Run(fault, func(t *testing.T) {
+			s, a := proofFixture(t)
+			if err := s.Start(t.Context(), a); err != nil {
+				t.Fatal(err)
+			}
+			proof, _, err := s.AgyProof(a)
+			if err != nil {
+				t.Fatal(err)
+			}
+			id, boot, digest, err := s.readBoot(a)
+			if err != nil || digest != proof.Digest() {
+				t.Fatal("missing launch digest", err)
+			}
+			restart := &Supervisor{Layout: s.Layout, Binary: s.Binary}
+			claim := s.Layout.ProviderBoot(identity(a))
+			switch fault {
+			case "same":
+			case "legacy":
+				err = os.WriteFile(claim, []byte(id+" "+boot), 0600)
+			case "missing":
+				err = os.Remove(claim)
+			case "damaged":
+				err = os.WriteFile(claim, []byte("agy2 broken "+id+" "+boot), 0600)
+			case "changed-id":
+				err = os.WriteFile(filepath.Join(s.Layout.Data, name(a)), []byte(strings.Repeat("3", 64)+" true "+identity(a)), 0600)
+			case "different mounts":
+				restart.Binary += ".different"
+			default:
+				err = os.WriteFile(filepath.Join(s.Layout.Data, fault), nil, 0600)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := logCalls(t)
+			err = restart.RestoreAgy(t.Context(), a)
+			next, _, observed := restart.AgyProof(a)
+			calls := strings.TrimPrefix(logCalls(t), before)
+			if strings.Contains(calls, "run ") || strings.Contains(calls, "rm ") || strings.Contains(calls, "attach") {
+				t.Fatal("startup mutated runtime")
+			}
+			if fault != "same" && fault != "legacy" {
+				if !errors.Is(err, ErrRuntimeLost) || observed == nil {
+					t.Fatal("restored unproven boot", err)
+				}
+				return
+			}
+			if err != nil || observed != nil || proof != next || strings.Count(calls, "capture\n") != 2 || strings.Count(calls, "provider-link probe") != 1 {
+				t.Fatal(err, observed, calls)
+			}
+			if current, nonce, saved, err := restart.readBoot(a); err != nil || current != id || nonce != boot || saved != digest {
+				t.Fatal("receipt changed identity", err)
+			}
+		})
+	}
+}

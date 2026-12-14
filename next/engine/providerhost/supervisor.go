@@ -79,18 +79,30 @@ func validBoot(boot string) bool {
 // An interrupted start may not have published a receipt. A damaged receipt
 // is different: we cannot establish which immutable container must be gone.
 func (s *Supervisor) receipt(a private.Activation) (id, boot string, err error) {
+	id, boot, _, err = s.readBoot(a)
+	return
+}
+
+func (s *Supervisor) readBoot(a private.Activation) (id, boot, digest string, err error) {
 	if !filepath.IsAbs(s.Layout.Data) {
-		return "", "", errors.New("missing provider boot directory")
+		return "", "", "", errors.New("missing provider boot directory")
 	}
 	record, err := os.ReadFile(s.Layout.ProviderBoot(identity(a)))
 	if errors.Is(err, os.ErrNotExist) {
-		return "", "", nil
+		return "", "", "", nil
 	}
-	id, boot, ok := strings.Cut(string(record), " ")
+	body := string(record)
+	if rest, versioned := strings.CutPrefix(body, "agy2 "); versioned {
+		digest, body, _ = strings.Cut(rest, " ")
+		if b, err := hex.DecodeString(digest); a.Provider != contract.ProviderAgy || err != nil || len(b) != sha256.Size {
+			return "", "", "", ErrRuntimeLost
+		}
+	}
+	id, boot, ok := strings.Cut(body, " ")
 	if b, decodeErr := hex.DecodeString(id); err != nil || !ok || decodeErr != nil || len(b) != 32 || !validBoot(boot) {
-		return "", "", ErrRuntimeLost
+		return "", "", "", ErrRuntimeLost
 	}
-	return id, boot, nil
+	return id, boot, digest, nil
 }
 
 func exists(ctx context.Context, ref string) (bool, error) {
@@ -247,7 +259,11 @@ func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke smok
 			return smoke.loss("observation-changed")
 		}
 	}
-	if err := s.recordBoot(a, id, string(boot)); err != nil {
+	record := id + " " + string(boot)
+	if pending != nil {
+		record = "agy2 " + proof.Digest() + " " + record
+	}
+	if err := s.recordBoot(a, record, false); err != nil {
 		return err
 	}
 	if pending != nil {
@@ -331,20 +347,29 @@ func (s *Supervisor) launch(ctx context.Context, a private.Activation, smoke smo
 	return spec, nil
 }
 
-func (s *Supervisor) recordBoot(a private.Activation, id, boot string) error {
+func (s *Supervisor) recordBoot(a private.Activation, record string, upgrade bool) error {
 	claim := s.Layout.ProviderBoot(identity(a))
 	if err := os.MkdirAll(filepath.Dir(claim), 0700); err != nil {
 		return err
 	}
-	file, err := os.OpenFile(claim, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	file, err := os.CreateTemp(filepath.Dir(claim), ".boot-*")
 	if err != nil {
 		return err
 	}
+	defer os.Remove(file.Name())
 	defer file.Close()
-	if _, err := io.WriteString(file, id+" "+boot); err != nil {
+	if _, err := io.WriteString(file, record); err != nil {
 		return err
 	}
 	if err := file.Sync(); err != nil {
+		return err
+	}
+	if upgrade {
+		err = os.Rename(file.Name(), claim)
+	} else {
+		err = os.Link(file.Name(), claim) // never overwrite another launch
+	}
+	if err != nil {
 		return err
 	}
 	dir, err := os.Open(filepath.Dir(claim))
