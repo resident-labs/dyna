@@ -60,6 +60,8 @@ case "$1" in
   else
    test -f "$2"; test "$5" = probe; test ! -e unready
    if test -e changed-process; then echo new >process-incarnation; fi
+   if test -e changed-capture; then touch missing-capture; fi
+   if test -e malformed-boot; then echo 'PRIVATE SENTINEL'; exit; fi
    if test -e receipt-failure; then touch "$FAKE_RECEIPT_BLOCK"; fi
    if test -e rebooted; then printf replacement-boot-id; else printf fixture-runtime-boot; fi
   fi;;
@@ -75,7 +77,7 @@ set -eu
 cd "$FAKE_PODMAN"
 test "$3" = -- && test "${#4}" = 64 && test -f "$4" && test "${#5}" = 64 || exit 1
 echo capture >>log
-test ! -e missing-capture
+if test -e missing-capture; then echo 'PRIVATE SENTINEL' >&2; exit 47; fi
 if test -e process-incarnation; then printf '%064d\n' 2; else printf '%064d\n' 1; fi
 `
 
@@ -582,7 +584,15 @@ func TestInvalidRuntimeEvidenceDeniesLinkAndRevokesProof(t *testing.T) {
 }
 
 func TestProofSmokeUsesInertBindsAndRequiresBothObservations(t *testing.T) {
-	for _, fault := range []string{"", "missing-capture", "changed-process"} {
+	for fault, stage := range map[string]string{
+		"":                "",
+		"changed-id":      "launch-id",
+		"missing-capture": "before-probe: tmpfs-options",
+		"changed-capture": "after-probe: tmpfs-options",
+		"changed-process": "observation-changed",
+		"unready":         "probe-exec",
+		"malformed-boot":  "probe-receipt",
+	} {
 		t.Run(fault, func(t *testing.T) {
 			s, _ := fixture(t)
 			t.Setenv("TMPDIR", s.Layout.Data)
@@ -598,6 +608,9 @@ func TestProofSmokeUsesInertBindsAndRequiresBothObservations(t *testing.T) {
 			if !strings.Contains(commands, "provider-runtime smoke") || !strings.Contains(commands, "--network=none") || strings.Count(commands, "--volume") != 4 || !strings.Contains(commands, "rm --force") {
 				t.Fatalf("unexpected proof smoke: %s", commands)
 			}
+			if strings.Count(commands, "--tmpfs=/tmp:rw,nosuid,nodev,size=1g,mode=1777,rprivate,tmpcopyup ") != 1 {
+				t.Fatal("launch did not pin the exact effective /tmp options")
+			}
 			for _, mount := range []string{s.Binary + ":" + box.AgyBinary + ":ro", "/empty-marker:" + provider.TokenPath + ":ro", "/empty-exit:" + provider.EgressDir + ":ro"} {
 				if !strings.Contains(commands, mount) {
 					t.Fatalf("missing inert bind %s", mount)
@@ -607,8 +620,10 @@ func TestProofSmokeUsesInertBindsAndRequiresBothObservations(t *testing.T) {
 				t.Fatal("fixture directory left behind")
 			}
 			if fault != "" {
-				if !errors.Is(err, ErrRuntimeLost) || strings.Contains(commands, "exec -i") || report.Len() != 0 {
-					t.Fatalf("accepted unknown or changed process: %v %s", err, commands)
+				want := "provider proof: " + stage
+				lost := !strings.HasPrefix(stage, "probe-")
+				if err == nil || err.Error() != want || errors.Is(err, ErrRuntimeLost) != lost || strings.Contains(commands, "exec -i") || report.Len() != 0 {
+					t.Fatalf("got %v, want %s without attaching", err, want)
 				}
 				return
 			}

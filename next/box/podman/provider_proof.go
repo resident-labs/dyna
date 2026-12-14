@@ -27,13 +27,23 @@ type ProviderSpec struct {
 // label, boot receipt or image. No account path or process data leaves the host.
 type ProviderProof struct{ id, launch, observation string }
 
+// ProviderTmpfsOptions is the exact /tmp contract at launch and inspection.
+// Podman 5.7 adds rprivate and tmpcopyup if omitted; name both explicitly.
+const ProviderTmpfsOptions = "rw,nosuid,nodev,size=1g,mode=1777,rprivate,tmpcopyup"
+
 var errProviderProof = errors.New("could not verify the isolated provider runtime")
 
+type captureFailure string
+
+func (e captureFailure) Error() string { return string(e) }
+func (e captureFailure) Unwrap() error { return errProviderProof }
+
 // CaptureProvider takes one local sample. Only the supervisor can bind two
-// matching samples to its own successful, freshly launched boot.
+// matching samples to its own successful, freshly launched boot. Errors are
+// fixed codes only: never include a path, observed field or subprocess output.
 func CaptureProvider(ctx context.Context, spec ProviderSpec) (ProviderProof, error) {
 	if !providerHex(spec.ID) || !providerHex(spec.ActivationLabel) || spec.Name == "" || len(spec.ReadOnlyBinds) != 4 {
-		return ProviderProof{}, errProviderProof
+		return ProviderProof{}, captureFailure("launch-spec")
 	}
 	hash := sha256.New()
 	fmt.Fprintf(hash, "%s\x00%s\x00%s\x00", spec.ID, spec.Name, spec.ActivationLabel)
@@ -41,19 +51,31 @@ func CaptureProvider(ctx context.Context, spec ProviderSpec) (ProviderProof, err
 		switch dest {
 		case "/opt/dyna/runtime", box.AgyBinary, provider.TokenPath, provider.EgressDir:
 		default:
-			return ProviderProof{}, errProviderProof
+			return ProviderProof{}, captureFailure("launch-spec")
 		}
 		src := spec.ReadOnlyBinds[dest]
 		if !filepath.IsAbs(src) || filepath.Clean(src) != src || strings.ContainsAny(src, "\x00\n\r") {
-			return ProviderProof{}, errProviderProof
+			return ProviderProof{}, captureFailure("launch-spec")
 		}
 		fmt.Fprintf(hash, "%s\x00%s\x00", dest, src)
 	}
 	launch := hex.EncodeToString(hash.Sum(nil))
 	out, err := exec.CommandContext(ctx, "perl", "-e", providerObservation, "--", spec.ID, launch).Output()
+	if err != nil {
+		reason := "collector"
+		var exit *exec.ExitError
+		if ctx.Err() != nil {
+			reason = "interrupted"
+		} else if errors.As(err, &exit) {
+			if stage := observationStage[exit.ExitCode()]; stage != "" {
+				reason = stage
+			}
+		}
+		return ProviderProof{}, captureFailure(reason)
+	}
 	observed, ok := strings.CutSuffix(string(out), "\n")
-	if err != nil || !ok || !providerHex(observed) {
-		return ProviderProof{}, errProviderProof
+	if !ok || !providerHex(observed) {
+		return ProviderProof{}, captureFailure("digest")
 	}
 	return ProviderProof{id: spec.ID, launch: launch, observation: observed}, nil
 }
@@ -61,6 +83,31 @@ func CaptureProvider(ctx context.Context, spec ProviderSpec) (ProviderProof, err
 func providerHex(value string) bool {
 	b, err := hex.DecodeString(value)
 	return err == nil && len(b) == sha256.Size && strings.ToLower(value) == value
+}
+
+// Only known exit codes become diagnostic labels. The same collector is
+// used remotely, where any nonzero status still denies the whole inventory.
+var observationStage = map[int]string{
+	40: "machine-boot",
+	41: "store-info",
+	42: "store-identity",
+	43: "inspect",
+	44: "container-state",
+	45: "isolation",
+	46: "tmpfs-count",
+	47: "tmpfs-options",
+	48: "mount-type",
+	49: "mount-contract",
+	50: "init-pid",
+	51: "init-process",
+	52: "init-status",
+	53: "init-cgroup",
+	54: "namespaces",
+	55: "executable-path",
+	56: "init-executable",
+	57: "process-scan",
+	58: "process-drift",
+	59: "init-drift",
 }
 
 // The same fixed, metadata-only observation runs on the engine at launch and
@@ -113,41 +160,60 @@ sub process {
  die unless $fields[0] =~ /^[RSDI]$/ && $fields[1] =~ /^\d+$/ && $fields[19] =~ /^[1-9]\d*$/;
  return [$pid, $fields[1], $fields[19], inode("$proc/$pid/exe"), ns($pid,'pid'),read_metadata("$proc/$pid/cgroup")];
 }
+my $stage = 40;
+END { $? = $stage if $? && defined $stage; }
 my $machine = read_metadata('/etc/machine-id');
 my $boot = read_metadata("$proc/sys/kernel/random/boot_id");
 die unless $machine =~ /^[0-9a-f]{32}$/ && $boot =~ /^[0-9a-f-]{36}$/;
+$stage = 41;
 my ($graph,$volumes) = @{decode_json(command('podman','info','--format','[{{json .Store.GraphRoot}},{{json .Store.VolumePath}}]'))};
+$stage = 42;
 my @evidence = ($machine,$boot,$>,ns('self','pid'),canonical($graph),canonical($volumes));
 my $format = '{"id":{{json .ID}},"name":{{json .Name}},"label":{{json (index .Config.Labels "dyna.provider.activation")}},"status":{{json .State.Status}},"pid":{{.State.Pid}},"pod":{{json .Pod}},"restart":{{json .HostConfig.RestartPolicy.Name}},"isolation":"{{.State.Running}}:{{.State.Paused}}:{{.State.Restarting}}:{{.IsInfra}}:{{.HostConfig.ReadonlyRootfs}}:{{.HostConfig.Privileged}}:{{.HostConfig.NetworkMode}}:{{len .HostConfig.Devices}}","tmpfs":{{json .HostConfig.Tmpfs}},"mounts":[{{range $i,$m := .Mounts}}{{if $i}},{{end}}[{{json .Type}},{{json .Source}},{{json .Destination}},{{.RW}}]{{end}}]}';
+$stage = 43;
 my $meta = decode_json(command('podman','container','inspect','--format',$format,'--',$id));
+$stage = 44;
 die unless $meta->{id} eq $id && $meta->{status} eq 'running' && $meta->{pod} eq '' && $meta->{restart} =~ /^(no|none)?$/;
+$stage = 45;
 die unless $meta->{isolation} eq 'true:false:false:false:true:false:none:0';
+$stage = 46;
 my $tmp = $meta->{tmpfs};
-die unless keys(%$tmp)==1 && $tmp->{'/tmp'} eq 'rw,nosuid,nodev,size=1g,mode=1777';
+die unless keys(%$tmp)==1;
+$stage = 47;
+die unless $tmp->{'/tmp'} eq '` + ProviderTmpfsOptions + `';
+$stage = 48;
 my %bind;
 for (@{$meta->{mounts}}) {
  my ($kind,$src,$dest,$rw) = @$_;
  die unless $kind eq 'bind' && JSON::PP::is_bool($rw) && !$rw && !exists $bind{$dest};
  $bind{$dest} = $src;
 }
+$stage = 49;
 my @contract = ($id,$meta->{name},$meta->{label});
 for my $dest (sort keys %bind) {
  push @contract, $dest,$bind{$dest};
 }
 die unless sha256_hex(join("\0",@contract,'')) eq $expected;
+$stage = 50;
 my $init = $meta->{pid};
 die unless $init =~ /^[1-9]\d*$/;
+$stage = 51;
 my $leader = process($init);
+$stage = 52;
 my $status = read_metadata("$proc/$init/status");
 die unless $status =~ /^NoNewPrivs:\s+1$/m && $status =~ /^CapEff:\s+0+$/m && $status =~ /^NSpid:\s+\Q$init\E\s+1$/m;
+$stage = 53;
 die unless $leader->[5] =~ m!^0::/[^\n]*/libpod-\Q$id\E\.scope$!;
+$stage = 54;
 for my $kind (qw(pid net mnt ipc uts cgroup user)) {
  my $value = ns($init,$kind);
  die if $value eq ns('self',$kind);
  push @evidence, $value;
 }
+$stage = 55;
 my $runtime = canonical($bind{'/opt/dyna/runtime'});
 my $program = canonical($bind{'/opt/agy/antigravity'});
+$stage = 56;
 die unless $leader->[3] eq $runtime;
 push @evidence, @$leader, $program, $expected;
 sub owned {
@@ -173,7 +239,12 @@ sub processes {
  for (@pids) { chomp; die unless /^[1-9]\d*$/; push @paths,owned($_); }
  return join("\0",@paths);
 }
+$stage = 57;
 my $first = processes();
-die unless $first eq processes() && join("\0",@$leader) eq join("\0",@{process($init)});
+my $second = processes();
+$stage = 58;
+die unless $first eq $second;
+$stage = 59;
+die unless join("\0",@$leader) eq join("\0",@{process($init)});
 print sha256_hex(join("\0",@evidence)),"\n";
 `

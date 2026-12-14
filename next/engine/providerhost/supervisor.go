@@ -164,7 +164,7 @@ func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke smok
 	// A persisted receipt alone cannot re-establish an agy process tree.
 	verify := pending != nil || smoke == proofSmoke
 	if original != id || verify && !fresh {
-		return ErrRuntimeLost
+		return smoke.loss("preflight-identity")
 	}
 	var expected podman.ProviderSpec
 	if fresh {
@@ -195,24 +195,33 @@ func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke smok
 		}
 		id, running, err = lookup(ctx, a)
 		if err != nil {
+			if err == ErrRuntimeLost {
+				return smoke.loss("launch-ownership")
+			}
 			return err
 		}
 		if id != expected.ID {
-			return ErrRuntimeLost
+			return smoke.loss("launch-id")
 		}
 	}
 	if !running {
-		return ErrRuntimeLost
+		return smoke.loss("launch-stopped")
 	}
 	var proof podman.ProviderProof
 	if verify {
 		proof, err = podman.CaptureProvider(ctx, expected)
 		if err != nil {
-			return ErrRuntimeLost
+			return smoke.loss("before-probe: " + err.Error())
 		}
 	}
 	boot, err := exec.CommandContext(ctx, "podman", "exec", id, runtimeBinary, "provider-link", "probe").Output()
 	if err != nil || !validBoot(string(boot)) {
+		if smoke == proofSmoke {
+			if err != nil {
+				return errors.New("provider proof: probe-exec")
+			}
+			return errors.New("provider proof: probe-receipt")
+		}
 		return errors.New("provider runtime not ready")
 	}
 	if !fresh {
@@ -222,8 +231,12 @@ func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke smok
 		return nil
 	}
 	if verify {
-		if after, err := podman.CaptureProvider(ctx, expected); err != nil || after != proof {
-			return ErrRuntimeLost
+		after, err := podman.CaptureProvider(ctx, expected)
+		if err != nil {
+			return smoke.loss("after-probe: " + err.Error())
+		}
+		if after != proof {
+			return smoke.loss("observation-changed")
 		}
 	}
 	if err := s.recordBoot(a, id, string(boot)); err != nil {
@@ -248,7 +261,7 @@ func (s *Supervisor) launch(ctx context.Context, a private.Activation, smoke smo
 	}
 	spec := podman.ProviderSpec{Name: name(a), ActivationLabel: identity(a), ReadOnlyBinds: map[string]string{runtimeBinary: s.Binary}}
 	args := []string{"run", "--detach", "--pull=never", "--name", spec.Name, "--label", activationLabel + "=" + spec.ActivationLabel,
-		"--cgroupns=private", "--cpus=4", "--memory=4g", "--memory-swap=4g", "--pids-limit=1024", "--tmpfs=/tmp:rw,nosuid,nodev,size=1g,mode=1777",
+		"--cgroupns=private", "--cpus=4", "--memory=4g", "--memory-swap=4g", "--pids-limit=1024", "--tmpfs=/tmp:" + podman.ProviderTmpfsOptions,
 		"--network=none", "--http-proxy=false", "--read-only", "--cap-drop=all", "--security-opt=no-new-privileges",
 		"--userns=keep-id:uid=1000,gid=1000", "--user=1000:1000", "--workdir=/tmp", "--log-driver=none"}
 	adapter := "pig"

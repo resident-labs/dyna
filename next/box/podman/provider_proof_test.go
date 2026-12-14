@@ -56,7 +56,7 @@ esac`, 0700)
 	for dest, src := range spec.ReadOnlyBinds {
 		mounts = append(mounts, []any{"bind", src, dest, false})
 	}
-	meta := map[string]any{"id": spec.ID, "name": spec.Name, "label": spec.ActivationLabel, "status": "running", "pid": 10, "pod": "", "restart": "no", "isolation": "true:false:false:false:true:false:none:0", "tmpfs": map[string]string{"/tmp": "rw,nosuid,nodev,size=1g,mode=1777"}, "mounts": mounts}
+	meta := map[string]any{"id": spec.ID, "name": spec.Name, "label": spec.ActivationLabel, "status": "running", "pid": 10, "pod": "", "restart": "no", "isolation": "true:false:false:false:true:false:none:0", "tmpfs": map[string]string{"/tmp": "rw,nosuid,nodev,size=1g,mode=1777,rprivate,tmpcopyup"}, "mounts": mounts}
 	encoded, err := json.Marshal(meta)
 	if err != nil {
 		t.Fatal(err)
@@ -155,6 +155,47 @@ func TestProviderCaptureRejectsUnownedOrUncertain(t *testing.T) {
 			got, err := CaptureProvider(t.Context(), spec)
 			if !errors.Is(err, errProviderProof) || got != (ProviderProof{}) {
 				t.Fatalf("accepted %s", scenario)
+			}
+		})
+	}
+}
+
+func TestProviderCaptureReportsOnlyFixedReasons(t *testing.T) {
+	for scenario, reason := range map[string]string{
+		"raw flag": "tmpfs-options", "extra option": "tmpfs-options", "duplicate": "tmpfs-options", "extra tmpfs": "tmpfs-count",
+		"inspect": "inspect", "hidden init": "init-process", "init scope": "init-cgroup", "unknown exit": "collector", "malformed output": "digest",
+	} {
+		t.Run(scenario, func(t *testing.T) {
+			spec, root := providerFixture(t)
+			meta := string(readNamespaceFile(t, root+"/metadata"))
+			switch scenario {
+			case "raw flag":
+				meta = strings.Replace(meta, ",rprivate,tmpcopyup", "", 1)
+			case "extra option":
+				meta = strings.Replace(meta, "tmpcopyup", "tmpcopyup,PRIVATE", 1)
+			case "duplicate":
+				meta = strings.Replace(meta, "tmpcopyup", "tmpcopyup,tmpcopyup", 1)
+			case "extra tmpfs":
+				meta = strings.Replace(meta, `"tmpfs":{`, `"tmpfs":{"/PRIVATE":"rw",`, 1)
+			case "inspect":
+				meta = "PRIVATE SENTINEL"
+			case "hidden init":
+				if err := os.Remove(root + "/proc/10/exe"); err != nil {
+					t.Fatal(err)
+				}
+			case "init scope":
+				write(t, root+"/proc/10/cgroup", "0::/PRIVATE\n", 0600)
+			case "unknown exit", "malformed output":
+				script := "#!/bin/sh\necho PRIVATE\necho PRIVATE >&2\n"
+				if scenario == "unknown exit" {
+					script += "exit 125\n"
+				}
+				write(t, root+"/perl", script, 0700)
+			}
+			write(t, root+"/metadata", meta, 0600)
+			got, err := CaptureProvider(t.Context(), spec)
+			if got != (ProviderProof{}) || !errors.Is(err, errProviderProof) || err.Error() != reason {
+				t.Fatalf("got %v, want fixed reason %s", err, reason)
 			}
 		})
 	}
