@@ -54,16 +54,25 @@ func (s *Store) AgentFile(ctx context.Context, session contract.SessionID, id co
 }
 
 // EndAgent records the end of a running agent turn. A turn that already ended keeps its first end.
-func (s *Store) EndAgent(ctx context.Context, session contract.SessionID, ended contract.AgentEndedRequest, at time.Time) error {
-	return s.Write(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, "DELETE FROM agent_conversations WHERE session=? AND agent=? AND (? OR name LIKE 'once-%')", session, ended.ID, ended.Abandoned); err != nil {
+func (s *Store) EndAgent(ctx context.Context, session contract.SessionID, ended contract.AgentEndedRequest, at time.Time) (bool, error) {
+	var changed bool
+	err := s.Write(ctx, func(tx *sql.Tx) error {
+		id, outcome, usage := ended.ID, ended.Outcome, ended.Usage
+		res, err := tx.ExecContext(ctx, `UPDATE agents SET state=?,ended_at=?,model=?,input_tokens=?,output_tokens=?,cache_read_tokens=?,cache_write_tokens=? WHERE id=? AND session=? AND state=?
+ AND (run='' OR EXISTS (SELECT 1 FROM wf_nodes n WHERE n.run=agents.run AND n.key=agents.node AND n.agent=agents.id))`,
+			outcome, at.UnixMilli(), usage.Model, usage.InputTokens, usage.OutputTokens, usage.CacheReadTokens, usage.CacheWriteTokens, id, session, AgentRunning)
+		if err != nil {
 			return err
 		}
-		id, outcome, usage := ended.ID, ended.Outcome, ended.Usage
-		_, err := tx.ExecContext(ctx, "UPDATE agents SET state=?,ended_at=?,model=?,input_tokens=?,output_tokens=?,cache_read_tokens=?,cache_write_tokens=? WHERE id=? AND session=? AND state=?",
-			outcome, at.UnixMilli(), usage.Model, usage.InputTokens, usage.OutputTokens, usage.CacheReadTokens, usage.CacheWriteTokens, id, session, AgentRunning)
+		n, err := res.RowsAffected()
+		if err != nil || n == 0 {
+			return err
+		}
+		changed = true
+		_, err = tx.ExecContext(ctx, "DELETE FROM agent_conversations WHERE session=? AND agent=? AND (? OR name LIKE 'once-%')", session, id, ended.Abandoned)
 		return err
 	})
+	return changed, err
 }
 
 // Agent reads one agent turn by its ID.

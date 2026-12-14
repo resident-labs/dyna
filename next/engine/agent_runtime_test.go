@@ -164,10 +164,15 @@ func TestAgentRelayReturnsOnlyItsOwnResultAndStopsOnNativeLoss(t *testing.T) {
 			return errors.New("worker observed terminal ack")
 		}}
 		ctx, cancel := context.WithTimeout(r.ctx, 5*time.Second)
-		go func() { answered <- r.s.runRemoteAgent(ctx, r.owner, turn, target) }()
+		relay, _, _ := r.s.relays.join(ctx, r.child, turn.ID, [32]byte{}, false)
+		go func() {
+			result := r.s.runRemoteAgent(relay, r.owner, turn, target)
+			r.s.relays.finish(relay, contract.AgentDispatchResponse{Result: &result}, nil)
+			answered <- result
+		}()
 		select {
-		case msg := <-r.channel.Agents():
-			if msg.Body.(contract.AgentReady).ID != turn.ID {
+		case <-r.channel.AgentReadyWake():
+			if !drop && !r.s.relays.ready(r.child)[turn.ID] {
 				t.Fatal("wrong relay")
 			}
 		case <-ctx.Done():
@@ -189,7 +194,7 @@ func TestAgentRelayReturnsOnlyItsOwnResultAndStopsOnNativeLoss(t *testing.T) {
 		got := <-answered
 		cancel()
 
-		if got.Abandoned != drop || !drop && (got.Final != "partial" || links != 2) || drop && links != 3 || r.s.relays.relay(turn.ID) != nil {
+		if got.Abandoned != drop || !drop && (got.Final != "partial" || links != 2) || drop && links != 3 || r.s.relays.relay(turn.ID) != relay {
 			t.Fatalf("relay %+v after %d links", got, links)
 		}
 	}
@@ -246,13 +251,20 @@ return await agent('read')`
 	if _, p := r.s.workflow2Meta(r.ctx, script); p == nil {
 		t.Fatal("offered a held ACP role")
 	}
-	// There is no live relay and even the original provider is now held. The
-	// persisted attempt is still enough to join its compute and retire it.
+	// There is no live relay and even the original provider is now held.
+	// A retry reports interruption, not a fresh admission or guessed replay.
+	if _, p := r.s.AgentDispatch(r.ctx, r.owner, contract.AgentDispatchRequest{Workspace: "ws", Turn: turn}); p == nil || p.Code != contract.ErrConflict {
+		t.Fatalf("dispatch without relay: %v", p)
+	}
+	// The persisted attempt is still enough to join its compute and retire it.
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	r.joinAgentCompute(ctx, contract.AgentEndedRequest{ID: turn.ID, Outcome: contract.TurnFailed, Abandoned: true}, "ws")
 	if _, err := r.st.AgentConversation(ctx, r.child, turn.Key()); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("abandoned agent binding: %v", err)
+	}
+	if _, p := r.s.AgentDispatch(ctx, r.owner, contract.AgentDispatchRequest{Workspace: "ws", Turn: turn}); p == nil || p.Code != contract.ErrConflict {
+		t.Fatalf("settled attempt without relay or binding: %v", p)
 	}
 }
 
@@ -329,18 +341,22 @@ return await agent('read')`).Run
 			req.Grant = &contract.Workflow2AgentGrant{Cwd: dir, ReadOnly: true}
 		})
 		turn := contract.AgentTurn{ID: node.Agent, Run: run, Node: key, Name: "reader", Persist: true, Post: true, Tools: contract.AgentReadOnlyTools, Dir: dir, Profile: contract.WorkflowProfile{Name: "gem"}, TimeoutMS: 5000}
+		req := contract.AgentDispatchRequest{Workspace: "compute", Turn: turn}
 		response := make(chan contract.AgentDispatchResponse, 1)
-		go func() {
-			answer, p := r.s.AgentDispatch(ctx, r.owner, contract.AgentDispatchRequest{Workspace: "compute", Turn: turn})
-			if p != nil {
+		dispatch := func(request context.Context) {
+			answer, p := r.s.AgentDispatch(request, r.owner, req)
+			if p != nil && request.Err() == nil {
 				t.Errorf("%s: %v", key, p)
 			}
 			response <- answer
-		}()
+		}
+		request, disconnect := context.WithCancel(ctx)
+		defer disconnect()
+		go dispatch(request)
 		select {
-		case m := <-r.channel.Agents():
-			if ready, ok := m.Body.(contract.AgentReady); !ok || ready.ID != turn.ID {
-				t.Fatalf("compute got %T", m.Body)
+		case <-r.channel.AgentReadyWake():
+			if !r.s.relays.ready(r.child)[turn.ID] {
+				t.Fatal("compute notified about the wrong agent")
 			}
 		case answer := <-response:
 			t.Fatalf("dispatch ended before ready: %+v", answer)
@@ -370,6 +386,26 @@ return await agent('read')`).Run
 			t.Fatal(ctx.Err())
 		}
 		if key == "first" {
+			// Compute loses its HTTP request. Its replacement must join the
+			// existing link; neither a different box nor a new prompt may join.
+			disconnect()
+			select {
+			case answer := <-response:
+				if answer.Result != nil {
+					t.Fatalf("disconnect ended provider work: %+v", answer)
+				}
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			changed := req
+			changed.Turn.Prompt = "another prompt"
+			if _, p := r.s.AgentDispatch(ctx, r.owner, changed); p == nil || p.Code != contract.ErrForbidden {
+				t.Fatalf("changed dispatch joined: %v", p)
+			}
+			if _, p := r.s.AgentDispatch(ctx, asSession(r.lead), req); p == nil {
+				t.Fatal("other session joined")
+			}
+			go dispatch(ctx)
 			// Lose two links during the same attempt. A queued steer can
 			// cross the gap; no prior prompt or steer may come back.
 			for _, text := range []string{"first steer", "second steer"} {
@@ -420,10 +456,28 @@ return await agent('read')`).Run
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
 		}
+		// The answer made it to the engine, not necessarily to compute.
+		again, p := r.s.AgentDispatch(ctx, r.owner, req)
+		if p != nil || again.Result == nil || again.Result.Final != end.Final || again.Result.Outcome != end.Outcome || again.Result.Error != end.Error || again.Result.Abandoned != end.Abandoned {
+			t.Fatalf("lost settled answer: %+v %v", again, p)
+		}
+		late := contract.AgentEndedRequest{ID: turn.ID, Outcome: contract.TurnFailed, Abandoned: true}
+		if changed, err := r.st.EndAgent(ctx, r.child, late, r.now()); err != nil || changed {
+			t.Fatalf("late abandonment replaced success: %v %v", changed, err)
+		}
+		if key == "fresh" {
+			r.agentWorkspace(r.child, "replacement", "")
+			if _, p := r.s.AgentDispatch(ctx, r.owner, req); p == nil {
+				t.Fatal("replaced workspace obtained cached answer")
+			}
+		}
 		if end.Outcome == contract.TurnFailed {
 			r.nodeEnd(run, key, contract.Workflow2NodeFailed, "")
 		} else {
 			r.nodeEnd(run, key, contract.Workflow2NodeDone, `"ok"`)
+		}
+		if r.s.relays.relay(turn.ID) != nil {
+			t.Fatal("delivered answer still retained")
 		}
 	}
 	if host.links.Load() != 6 || host.resume.Load() != 4 {
