@@ -109,8 +109,8 @@ func (s *Store) BoxCutover(ctx context.Context) (string, func(), error) {
 var ErrAgyCutoverImpossible = errors.New("the Antigravity cutover cannot be verified")
 
 // AgyCutoverPossible is the store's half of the check before the cutover begins, read-only: the ledger reaches back to the
-// store's creation, no registration was ever closed (nothing can account for a closed one yet), and every registered host
-// is ready, so none is mid-provisioning, draining or out of reach. It answers nil once the cutover is verified. A refusal
+// store's creation, no registration was ever closed (nothing can account for a closed one yet), every registered host is
+// ready, so none is mid-provisioning, draining or out of reach, and none is the engine's own host. It answers nil once the cutover is verified. A refusal
 // wraps ErrAgyCutoverImpossible and names each reason.
 func (s *Store) AgyCutoverPossible(ctx context.Context) error {
 	tx, err := s.Read().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
@@ -149,6 +149,16 @@ func agyCutoverPossible(ctx context.Context, q sqlQuery) error {
 	}
 	for _, host := range unready {
 		reasons = append(reasons, fmt.Sprintf("host %s is not ready; it must be ready or removed first", host))
+	}
+	// The engine runs the activated account's Antigravity runtime itself, with the agy program and the account's sign-in
+	// mounted. On a host it shares with boxes, every later check of that host finds them and stops its boxes, until a
+	// reviewed check tells the engine's own runtime apart. A host not yet checked may be the engine's.
+	shared, err := listIDs[contract.HostName](ctx, q, "SELECT name FROM hosts WHERE engine_host IS NOT 0 ORDER BY name")
+	if err != nil {
+		return err
+	}
+	for _, host := range shared {
+		reasons = append(reasons, fmt.Sprintf("host %s is the engine's own host, or not known not to be, and the engine's Antigravity runtime would share it with boxes, which then could not start", host))
 	}
 	if len(reasons) > 0 {
 		return fmt.Errorf("%w: %s", ErrAgyCutoverImpossible, strings.Join(reasons, "; "))

@@ -205,14 +205,15 @@ func TestARemoteDynaCallCarriesItsOwnIDAndItsRoot(t *testing.T) {
 	), dir: t.TempDir(), interrupts: NewInterrupts()}
 	var mu sync.Mutex
 	var got [][3]string
-	dyna, err := dynamcp.NewRemote(func(_ context.Context, name, call, root string, args map[string]json.RawMessage) dynamcp.Result {
+	dyna, err := dynamcp.NewRemote(func(_ context.Context, req contract.ToolRequest) contract.ToolResult {
 		mu.Lock()
 		defer mu.Unlock()
-		if _, ok := args[contract.ToolCallIDArgument]; ok {
+		name := strings.TrimPrefix(req.Tool, "mcp__dyna__")
+		if strings.Contains(string(req.Args), contract.ToolCallIDArgument) {
 			t.Errorf("%s went on with its root in the arguments", name)
 		}
-		got = append(got, [3]string{name, call, root})
-		return dynamcp.Result{Content: []dynamcp.Content{{Type: "text", Text: `{"event":"ev_1"}`}}, StructuredContent: json.RawMessage(`{"event":"ev_1"}`)}
+		got = append(got, [3]string{name, req.Call, req.Root})
+		return contract.ToolResult{Content: []contract.ToolContent{{Type: "text", Text: `{"event":"ev_1"}`}}, Structured: json.RawMessage(`{"event":"ev_1"}`)}
 	}, false)
 	if err != nil {
 		t.Fatal(err)

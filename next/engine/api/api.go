@@ -666,6 +666,7 @@ func (a *API) table() map[contract.Method]method {
 	call(t, contract.MethodRoomPause, a.service.RoomPause)
 	call(t, contract.MethodSessionStop, a.service.SessionStop)
 	call(t, contract.MethodAgentDispatch, a.service.AgentDispatch)
+	call(t, contract.MethodAgentControl, a.service.AgentControl)
 	call(t, contract.MethodAgentStarted, a.service.AgentStarted)
 	call(t, contract.MethodAgentEnded, a.service.AgentEnded)
 	call(t, contract.MethodAgentPost, a.service.AgentPost)

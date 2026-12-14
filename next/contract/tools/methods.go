@@ -37,6 +37,7 @@ var methodTable = []MethodEntry{
 	method(contract.MethodAddonSetHosts, contract.ScopeAdmin, OwnerAccess),
 	method(contract.MethodDiffSaved, contract.ScopeRead, BoxAccess),
 	method(contract.MethodAgentDispatch, contract.ScopeRead, BoxAccess),
+	method(contract.MethodAgentControl, contract.ScopeRead, BoxAccess),
 	method(contract.MethodAgentStarted, contract.ScopeRead, BoxAccess),
 	method(contract.MethodAgentEnded, contract.ScopeRead, BoxAccess),
 	method(contract.MethodAgentPost, contract.ScopeRead, BoxAccess),

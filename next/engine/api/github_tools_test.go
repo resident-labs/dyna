@@ -163,3 +163,25 @@ func TestBoxSocketServesTheAgyExitOnlyToAnAgyBox(t *testing.T) {
 		}
 	}
 }
+
+func TestAgyAgentGetsCompactReadOnlyGitHubTools(t *testing.T) {
+	c := testConversation
+	c.Agent = "wf-a"
+	c.Activation.Provider = contract.ProviderAgy
+	service := &githubWritesService{byRoom: map[contract.RoomID]contract.GitHubWrites{
+		c.Room: {Repos: []contract.RepoName{"acme/app"}, Groups: []contract.GitHubWriteGroup{contract.GitHubWriteIssues}},
+	}}
+	var path string
+	service.tools = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path = r.URL.Path
+		if githubwrites.AllowedFrom(r.Context()).On() {
+			t.Error("agent inherited the session's GitHub writes")
+		}
+	})
+	a := New(service, nil)
+	a.SetConversations(&conversationEngine{turn: "turn-1"})
+	h := a.Conversation(c, nil, keep(t))
+	if w := send(h, "POST", contract.GitHubReadPath, nil, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`); w.Code != http.StatusOK || path != contract.GitHubAgyPath {
+		t.Fatalf("got %d, path %q", w.Code, path)
+	}
+}

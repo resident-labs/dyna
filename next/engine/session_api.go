@@ -838,6 +838,7 @@ func (s *Service) SessionClear(ctx context.Context, caller contract.Principal, r
 		}
 		return response, failure(err)
 	}
+	s.reapWorkers()
 	return response, nil
 }
 
