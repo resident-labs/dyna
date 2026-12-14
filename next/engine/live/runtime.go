@@ -13,6 +13,7 @@ import (
 // replacement channel that attached while the old one was winding down.
 type RuntimeLink struct {
 	Generation, Workspace string
+	OpeningTurn           contract.TurnID // immutable; only this turn is admitted by serve
 	Messages              chan<- contract.BoxMessage
 	Done                  <-chan struct{}
 	Err                   error
@@ -54,7 +55,7 @@ func (s *Session) AttachRuntime(parent context.Context, generation, workspace st
 	s.DetachRuntime()
 	ctx, cancel := context.WithCancel(parent)
 	messages, done := make(chan contract.BoxMessage), make(chan struct{})
-	link := &RuntimeLink{Generation: generation, Workspace: workspace, turn: turn, Messages: messages, Done: done, cancel: cancel, admissionStop: make(chan struct{}, 1)}
+	link := &RuntimeLink{Generation: generation, Workspace: workspace, OpeningTurn: turn, turn: turn, Messages: messages, Done: done, cancel: cancel, admissionStop: make(chan struct{}, 1)}
 	s.runtime = link
 	go func() {
 		defer close(done)

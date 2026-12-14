@@ -18,10 +18,10 @@ type WorkerClaim struct {
 	Pending contract.TurnID
 }
 
-// ClaimWorker runs before the first host command. Only its first caller may
-// create a worker. After a crash at any later point, the only safe operation is
-// to resume the exact generation or retire it. A lost first launch is not proof
-// that the provider never saw a prompt.
+// ClaimWorker admits a turn before the first host command or delivery to a
+// live link. Only the first caller for this generation may create a worker.
+// After a crash at any later point, resume that generation or retire it: a
+// lost launch is not proof that the provider never saw a prompt.
 func (s *Store) ClaimWorker(ctx context.Context, c private.Conversation, turn contract.TurnID) (WorkerClaim, error) {
 	var claim WorkerClaim
 	err := s.Write(ctx, func(tx *sql.Tx) error {

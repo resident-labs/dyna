@@ -106,6 +106,14 @@ func (s *Service) failRuntimeTurn(ctx context.Context, session store.Session, c 
 	if out.Cause == contract.CauseNotStarted {
 		// Preserve the unstarted inputs and the parked worker's strict claim.
 		err = s.store.EndTurn(ctx, session.ID, out, event)
+		if err == nil {
+			// A stop can win just before reuse of an idle link. Release it on
+			// the same handoff timer as an ordinary worker result.
+			if handle, ok := s.lookupSession(session.ID); ok {
+				handle.RuntimeSettled(c.Turn)
+				handle.Unlock()
+			}
+		}
 	} else {
 		err = s.store.EndLostConversation(ctx, session.ID, out, event)
 	}

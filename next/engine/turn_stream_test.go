@@ -230,7 +230,7 @@ func TestRuntimeFailureNeverReroutesATurnToCompute(t *testing.T) {
 	compute := make(chan contract.BoxMessage, 1)
 	stream := turnStream{handle: h, channel: channel, compute: compute}
 	lost := errors.New("runtime lost")
-	target := runtimeTarget{generation: "one", workspace: "compute", serve: func(context.Context, <-chan contract.BoxMessage) error { return lost }}
+	target := runtimeTarget{binding: private.Conversation{Generation: "one", Workspace: "compute"}, serve: func(context.Context, <-chan contract.BoxMessage) error { return lost }}
 	if err := stream.bind(t.Context(), target); err != nil {
 		t.Fatal(err)
 	}

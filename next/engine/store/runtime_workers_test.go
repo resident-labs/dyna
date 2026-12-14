@@ -84,7 +84,12 @@ func TestCapacityRetainsOnlyUnbrokenProofOfNonAdmission(t *testing.T) {
 	r.end("first", contract.TurnOutputRequest{Outcome: contract.TurnCompleted})
 	r.now = r.now.Add(time.Second)
 	r.owner("use parked worker")
-	r.dispatch("next", binding, false)
+	// Dispatch observed a live generation, but its handoff timer fired
+	// before bind. The new turn must still be waiting for admission.
+	started := contract.Event{ID: "next", Room: "r", Time: r.now, From: contract.Principal{Kind: contract.PrincipalEngine}, Body: contract.TurnStarted{}}
+	if _, err := r.s.DispatchConversation(r.ctx, "s", "next", started, false, false, r.plan(binding, first.Generation)); err != nil {
+		t.Fatal(err)
+	}
 	for range 2 {
 		claim, err := r.s.ClaimWorker(r.ctx, c, "next")
 		if err != nil || claim.Fresh || claim.Pending != "next" {

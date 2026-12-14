@@ -43,7 +43,7 @@ func (s *Service) runtimeTarget(session store.Session, agentKey string, c store.
 	}
 	binding := private.Conversation{Session: session.ID, Room: session.Room, Agent: agentKey, Generation: c.Generation, Workspace: c.Workspace, Activation: c.Activation, Model: c.Model}
 	var reportedWait bool
-	return runtimeTarget{turn: c.Turn, generation: c.Generation, workspace: c.Workspace, serve: func(ctx context.Context, messages <-chan contract.BoxMessage) error {
+	return runtimeTarget{turn: c.Turn, binding: binding, serve: func(ctx context.Context, messages <-chan contract.BoxMessage) error {
 		if s.runtime.host == nil || binding.Generation == "" {
 			return errors.New("no provider runtime for this conversation")
 		}

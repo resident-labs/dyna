@@ -542,7 +542,7 @@ func (s *Store) DispatchConversation(ctx context.Context, session contract.Sessi
 	}
 	var hasDeliveries bool
 	err := s.Read().QueryRowContext(ctx, dispatchHasInputs, contract.PrincipalSession, session, replay).Scan(&hasDeliveries)
-	if err != nil || !hasDeliveries && plan.Live == "" {
+	if err != nil || !hasDeliveries && plan.HandoffGeneration == "" {
 		return SessionDispatch{}, err
 	}
 	var active contract.TurnID
@@ -802,9 +802,9 @@ func (s *Store) DispatchConversation(ctx context.Context, session contract.Sessi
 				return err
 			}
 			if decision.Conversation.Generation != "" {
-				// A live link may consume this start without a new worker claim.
-				// Only a turn that has to open a link is known not to have run.
-				if decision.Conversation.Activation.Account != "" && plan.Live != decision.Conversation.Generation {
+				// The handoff link may detach before bind. Every governed turn
+				// starts unadmitted, even one that could reuse a live worker.
+				if decision.Conversation.Activation.Account != "" {
 					if _, err := tx.ExecContext(ctx, "INSERT INTO runtime_admissions(turn) VALUES(?)", active); err != nil {
 						return err
 					}

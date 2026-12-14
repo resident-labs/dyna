@@ -43,7 +43,7 @@ func (d *conversationDispatch) handoff(ctx context.Context, s *Store, tx *sql.Tx
 				d.summary = answer.String
 				return nil
 			}
-			if now.UnixMilli() < expires && d.Live == prev.Generation {
+			if now.UnixMilli() < expires && d.HandoffGeneration == prev.Generation {
 				d.WaitUntil = time.UnixMilli(expires)
 				return nil
 			}
@@ -56,7 +56,7 @@ func (d *conversationDispatch) handoff(ctx context.Context, s *Store, tx *sql.Tx
 	if !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	if !eligible || prev.Compatible(next) || d.Live != prev.Generation {
+	if !eligible || prev.Compatible(next) || d.HandoffGeneration != prev.Generation {
 		return nil
 	}
 	var completed bool

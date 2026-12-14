@@ -63,7 +63,7 @@ func (r *handoffRig) plan(binding ConversationBinding, live string) Conversation
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	return ConversationPlan{Live: live, Binding: binding, Admission: Admission{Profile: r.profile, Model: binding.Model, Activation: binding.Activation, Revision: snap.Revision}}
+	return ConversationPlan{HandoffGeneration: live, Binding: binding, Admission: Admission{Profile: r.profile, Model: binding.Model, Activation: binding.Activation, Revision: snap.Revision}}
 }
 
 func (r *handoffRig) dispatch(turn contract.TurnID, binding ConversationBinding, replay bool) (Conversation, []FeedInput) {
