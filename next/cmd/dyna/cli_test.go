@@ -395,6 +395,9 @@ func TestHostHelpUsesBaseChecksWithoutExclusivePrerequisites(t *testing.T) {
 			if !strings.Contains(out, "base host checks") || strings.Contains(out, "just SSH and bash") || strings.Contains(out, "SSH and bash check alone") {
 				t.Fatalf("host help misstates exec-only checks: %s", out)
 			}
+			if sub == "set" && (strings.Contains(out, "--owner-only-admin") || !strings.Contains(out, "cannot enable agents or CI on an exec-only host")) {
+				t.Fatalf("host set help misstates exec-only restrictions: %s", out)
+			}
 		})
 	}
 }
