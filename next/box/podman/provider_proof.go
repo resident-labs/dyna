@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"maps"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -42,17 +41,21 @@ func (e captureFailure) Unwrap() error { return errProviderProof }
 // matching samples to its own successful, freshly launched boot. Errors are
 // fixed codes only: never include a path, observed field or subprocess output.
 func CaptureProvider(ctx context.Context, spec ProviderSpec) (ProviderProof, error) {
-	if !providerHex(spec.ID) || !providerHex(spec.ActivationLabel) || spec.Name == "" || len(spec.ReadOnlyBinds) != 4 {
+	// Vibe has no legacy CLI processes on compute to distinguish from this
+	// provider. It needs the same exact isolation and mount check at startup.
+	expected := []string{"/opt/dyna/runtime", box.AgyBinary, provider.TokenPath, provider.EgressDir}
+	observe := providerObservation
+	if _, vibe := spec.ReadOnlyBinds[box.VibeDir]; vibe {
+		expected = []string{"/opt/dyna/runtime", box.VibeDir, provider.VibeEnv, provider.VibeAuth, provider.EgressDir}
+		observe = vibeObservation
+	}
+	if !providerHex(spec.ID) || !providerHex(spec.ActivationLabel) || spec.Name == "" || len(spec.ReadOnlyBinds) != len(expected) {
 		return ProviderProof{}, captureFailure("launch-spec")
 	}
 	hash := sha256.New()
 	fmt.Fprintf(hash, "%s\x00%s\x00%s\x00", spec.ID, spec.Name, spec.ActivationLabel)
-	for _, dest := range slices.Sorted(maps.Keys(spec.ReadOnlyBinds)) {
-		switch dest {
-		case "/opt/dyna/runtime", box.AgyBinary, provider.TokenPath, provider.EgressDir:
-		default:
-			return ProviderProof{}, captureFailure("launch-spec")
-		}
+	slices.Sort(expected)
+	for _, dest := range expected {
 		src := spec.ReadOnlyBinds[dest]
 		if !filepath.IsAbs(src) || filepath.Clean(src) != src || strings.ContainsAny(src, "\x00\n\r") {
 			return ProviderProof{}, captureFailure("launch-spec")
@@ -60,7 +63,7 @@ func CaptureProvider(ctx context.Context, spec ProviderSpec) (ProviderProof, err
 		fmt.Fprintf(hash, "%s\x00%s\x00", dest, src)
 	}
 	launch := hex.EncodeToString(hash.Sum(nil))
-	out, err := exec.CommandContext(ctx, "perl", "-e", providerObservation, "--", spec.ID, launch).Output()
+	out, err := exec.CommandContext(ctx, "perl", "-e", observe, "--", spec.ID, launch).Output()
 	if err != nil {
 		reason := "collector"
 		var exit *exec.ExitError
@@ -114,7 +117,7 @@ var observationStage = map[int]string{
 // on the exact registered master at reproof. Do not give a remote machine the
 // launch spec, read credentials, inspect the full environment or run an exec.
 // Only a digest goes to stdout; any partial, missing or changed subject fails.
-const providerObservation = `
+const providerIsolation = `
 use strict;
 use warnings FATAL => 'all';
 use Cwd qw(abs_path);
@@ -212,9 +215,16 @@ for my $kind (qw(pid net mnt ipc uts cgroup user)) {
 }
 $stage = 55;
 my $runtime = canonical($bind{'/opt/dyna/runtime'});
-my $program = canonical($bind{'/opt/agy/antigravity'});
 $stage = 56;
 die unless $leader->[3] eq $runtime;
+`
+
+const vibeObservation = providerIsolation + `
+push @evidence, @$leader, canonical($bind{'` + box.VibeDir + `'}), $expected;
+` + providerIdentity
+
+const providerObservation = providerIsolation + `
+my $program = canonical($bind{'/opt/agy/antigravity'});
 push @evidence, @$leader, $program, $expected;
 sub owned {
  my ($pid) = @_;
@@ -244,6 +254,9 @@ my $first = processes();
 my $second = processes();
 $stage = 58;
 die unless $first eq $second;
+` + providerIdentity
+
+const providerIdentity = `
 $stage = 59;
 die unless join("\0",@$leader) eq join("\0",@{process($init)});
 print sha256_hex(join("\0",@evidence)),"\n";
