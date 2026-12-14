@@ -13,6 +13,7 @@ import (
 	"github.com/resident-labs/dyna/contract/private"
 	"github.com/resident-labs/dyna/engine/live"
 	"github.com/resident-labs/dyna/engine/providerhost"
+	"github.com/resident-labs/dyna/engine/store/storetest"
 )
 
 type fixtureRuntime struct {
@@ -251,11 +252,28 @@ func TestRuntimeFailureNeverReroutesATurnToCompute(t *testing.T) {
 // Shutdown need not cancel compute's HTTP request first. Losing the link in
 // this order must not fail the turn or settle the workspace on the way out.
 func TestRuntimeShutdownResumesCommittedWorker(t *testing.T) {
+	for _, h := range []contract.Harness{contract.HarnessPig, contract.HarnessAgy} {
+		t.Run(string(h), func(t *testing.T) { testRuntimeShutdownResume(t, h) })
+	}
+}
+
+func testRuntimeShutdownResume(t *testing.T, h contract.Harness) {
 	s, room, _, owner := agySetup(t)
 	ctx := t.Context()
-	sid := startOn(t, s, room, "split", "other", "host")
-	readySession(t, s, sid)
-	activation := activateTestModel(t, s)
+	var sid contract.SessionID
+	var activation private.Activation
+	if h == contract.HarnessAgy {
+		if err := s.store.AddAgyAccount(ctx, "acct", "fixture", s.now()); err != nil {
+			t.Fatal(err)
+		}
+		activation = storetest.ActivateIsolatedAgy(t, s.store, "acct")
+		sid = startOn(t, s, room, "split", "gem", "hermeslab")
+		sqlExec(t, s.store, "UPDATE boxes SET state='ready' WHERE session=?", sid)
+	} else {
+		sid = startOn(t, s, room, "split", "other", "host")
+		readySession(t, s, sid)
+		activation = activateTestModel(t, s)
+	}
 	caller := boxCaller(sid)
 	if _, p := s.BoxHello(ctx, caller, contract.BoxHelloRequest{ComputeOnly: true, Workspace: "compute", Conversations: true}); p != nil {
 		t.Fatal(p)

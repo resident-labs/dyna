@@ -16,7 +16,7 @@ import (
 )
 
 // ProviderSpec is built from the supervisor's successful detached run, never
-// from a subsequent lookup. It stays inside the engine process.
+// from Podman inspect. On restart the supervisor supplies the original receipt and configured mounts.
 type ProviderSpec struct {
 	ID, Name, ActivationLabel string
 	ReadOnlyBinds             map[string]string // exact destination -> source
@@ -41,10 +41,24 @@ func (e captureFailure) Unwrap() error { return errProviderProof }
 // matching samples to its own successful, freshly launched boot. Errors are
 // fixed codes only: never include a path, observed field or subprocess output.
 func CaptureProvider(ctx context.Context, spec ProviderSpec) (ProviderProof, error) {
+	return captureProvider(ctx, spec, providerObservation)
+}
+
+// RecaptureProvider checks the runtime executable in its pinned read-only mount.
+// A deployment may have atomically replaced the host path since launch.
+func RecaptureProvider(ctx context.Context, spec ProviderSpec) (ProviderProof, error) {
+	return captureProvider(ctx, spec, pinnedObservation)
+}
+
+// Digest binds the entire observation to the supervisor's private boot receipt.
+func (p ProviderProof) Digest() string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(p.id+p.launch+p.observation)))
+}
+
+func captureProvider(ctx context.Context, spec ProviderSpec, observe string) (ProviderProof, error) {
 	// Vibe has no legacy CLI processes on compute to distinguish from this
 	// provider. It needs the same exact isolation and mount check at startup.
 	expected := []string{"/opt/dyna/runtime", box.AgyBinary, provider.TokenPath, provider.EgressDir}
-	observe := providerObservation
 	if _, vibe := spec.ReadOnlyBinds[box.VibeDir]; vibe {
 		expected = []string{"/opt/dyna/runtime", box.VibeDir, provider.VibeEnv, provider.VibeAuth, provider.EgressDir}
 		observe = vibeObservation
@@ -214,16 +228,23 @@ for my $kind (qw(pid net mnt ipc uts cgroup user)) {
  push @evidence, $value;
 }
 $stage = 55;
-my $runtime = canonical($bind{'/opt/dyna/runtime'});
+`
+const launchExecutable = `my $runtime = canonical($bind{'/opt/dyna/runtime'});
+$stage = 56;
+die unless $leader->[3] eq $runtime;
+`
+const pinnedExecutable = `my $runtime = inode("$proc/$init/root/opt/dyna/runtime");
 $stage = 56;
 die unless $leader->[3] eq $runtime;
 `
 
-const vibeObservation = providerIsolation + `
+const vibeObservation = providerIsolation + launchExecutable + `
 push @evidence, @$leader, canonical($bind{'` + box.VibeDir + `'}), $expected;
 ` + providerIdentity
 
-const providerObservation = providerIsolation + `
+const providerObservation = providerIsolation + launchExecutable + agyProcesses
+const pinnedObservation = providerIsolation + pinnedExecutable + agyProcesses
+const agyProcesses = `
 my $program = canonical($bind{'/opt/agy/antigravity'});
 push @evidence, @$leader, $program, $expected;
 sub owned {

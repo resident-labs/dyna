@@ -50,3 +50,23 @@ func Activate(t testing.TB, st *store.Store, provider contract.AccountProvider, 
 	}
 	return attempt
 }
+
+// ActivateIsolatedAgy publishes a first isolated activation with no live provider calls.
+func ActivateIsolatedAgy(t testing.TB, st *store.Store, account contract.AccountID) private.Activation {
+	t.Helper()
+	ctx, now := t.Context(), time.Now()
+	_, a, err := st.BeginIsolatedAgySwitch(ctx, account, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CloseProviderRoute(ctx, a, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ProviderRuntimeStarting(ctx, a, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PublishProviderActivation(ctx, a, now); err != nil {
+		t.Fatal(err)
+	}
+	return a
+}

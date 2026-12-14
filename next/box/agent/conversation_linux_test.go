@@ -9,6 +9,7 @@ import (
 	"image/color"
 	"image/draw"
 	"image/jpeg"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -653,5 +654,115 @@ func TestProviderAdapterMustMatchHello(t *testing.T) {
 	worker := conversationWorker{adapter: contract.HarnessVibe, proxy: "127.0.0.1:1"}
 	if err := worker.run(t.Context(), link); err == nil || !strings.Contains(err.Error(), "adapter") {
 		t.Fatalf("adapter mismatch: %v", err)
+	}
+}
+
+// The real conversation worker and ACP subprocess outlive an engine link.
+// Lose the complete HTTP/2 transport after the first input is consumed, then
+// replay the same start and steer the still-running prompt on a new link.
+func TestAgyActiveTurnAcrossEngineRestart(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
+	defer cancel()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Chdir(t.TempDir())
+	log := filepath.Join(home, "wire")
+	t.Setenv("FAKE_AGY_LOG", log)
+	hello := workerHello()
+	worker := fakeAgyWorker(t, &hello)
+	start := contract.TurnStart{Turn: "active", Conversation: &contract.ConversationStart{Generation: hello.Generation}, Model: hello.Model, Inputs: []contract.TurnInput{{Delivery: 1, Text: "hold restart-fixture"}}}
+	active := make(chan struct{}, 1)
+	result := make(chan contract.TurnOutputRequest, 1)
+	links := &workflowLinks{}
+	connect := func(restart bool) net.Conn {
+		t.Helper()
+		engine, client := net.Pipe()
+		go provider.ServeLink(ctx, engine, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			enc := json.NewEncoder(w)
+			switch r.URL.Path {
+			case contract.RuntimeHelloPath:
+				if restart {
+					t.Error("worker started twice")
+				}
+				enc.Encode(hello)
+			case "/v1/box/channel":
+				enc.Encode(contract.BoxMessage{Body: start})
+				if restart {
+					enc.Encode(contract.BoxMessage{Body: contract.TurnSteer{Queue: contract.QueueSteer, Input: contract.TurnInput{Delivery: 2, Text: "continue after restart"}}})
+				}
+				http.NewResponseController(w).Flush()
+				<-r.Context().Done()
+			case "/v1/compute.context":
+				enc.Encode(contract.ComputeContextResponse{})
+			case "/v1/transcript.append":
+				var req contract.TranscriptAppendRequest
+				json.NewDecoder(r.Body).Decode(&req)
+				enc.Encode(contract.TranscriptAppendResponse{AckedOffset: req.Offset + int64(len(req.Bytes))})
+			case "/v1/turn.activity":
+				if !restart {
+					select {
+					case active <- struct{}{}:
+					default:
+					}
+				}
+				enc.Encode(contract.TurnActivityResponse{})
+			case "/v1/delivery.done":
+				enc.Encode(contract.DeliveryDoneResponse{})
+			case "/v1/turn.output":
+				var req contract.TurnOutputRequest
+				json.NewDecoder(r.Body).Decode(&req)
+				if !restart {
+					t.Error("turn ended on original engine")
+				}
+				enc.Encode(contract.TurnOutputResponse{})
+				result <- req
+			default:
+				t.Errorf("unexpected route %s", r.URL.Path)
+				http.NotFound(w, r)
+			}
+		}))
+		link, err := provider.ClientLink(ctx, client)
+		if err != nil {
+			t.Fatal(err)
+		}
+		links.mu.Lock()
+		if links.replaced != nil {
+			close(links.replaced)
+		}
+		links.link, links.replaced = link, make(chan struct{})
+		links.mu.Unlock()
+		return engine
+	}
+	first := connect(false)
+	defer first.Close()
+	done := make(chan error, 1)
+	go func() { done <- worker.run(ctx, &http.Client{Transport: links}) }()
+	select {
+	case <-active:
+	case err := <-done:
+		t.Fatal(err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	first.Close()
+	second := connect(true)
+	defer second.Close()
+	select {
+	case got := <-result:
+		if got.Turn != start.Turn || got.Outcome != contract.TurnCompleted || !strings.Contains(got.Final, "after steer") {
+			t.Fatalf("resumed result: %+v", got)
+		}
+	case err := <-done:
+		t.Fatal(err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	wire, err := os.ReadFile(log)
+	if err != nil || bytes.Count(wire, []byte("hold restart-fixture")) != 1 || bytes.Count(wire, []byte("continue after restart")) != 1 {
+		t.Fatal("replayed a native prompt", err)
 	}
 }
