@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/resident-labs/dyna/box"
+	"github.com/resident-labs/dyna/box/provider"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/harness"
 )
@@ -708,6 +709,17 @@ func (h *Host) RemoveSlice(ctx context.Context, name string) error {
 	_, err = h.namespaceDelete(ctx, id, "bash", "-c", "set -eu\n"+removeSliceScript, "dyna-remove-slice", string(id), name)
 	return err
 }
+
+// The engine host may also be registered for compute. Neither sessions nor
+// hook runs get a provider installation, account or a parent of either.
+func (h *Host) providerMount(m box.Mount) bool {
+	layout := box.Layout{HostData: h.dataDir}
+	src, dest := filepath.Clean(m.HostPath), filepath.Clean(m.BoxPath)
+	return overlaps(src, filepath.Dir(layout.HostAgyBinary())) || overlaps(src, layout.HostVibe()) ||
+		overlaps(dest, "/opt/agy") || overlaps(dest, contract.AgyStateDir) ||
+		overlaps(dest, box.VibeDir) || overlaps(dest, filepath.Dir(provider.VibeEnv))
+}
+
 func (h *Host) containerCommand(ctx context.Context, c box.ContainerSpec) ([]string, error) {
 	_, release, err := h.admit(ctx, c.Box, true)
 	if err != nil {
@@ -715,7 +727,7 @@ func (h *Host) containerCommand(ctx context.Context, c box.ContainerSpec) ([]str
 	}
 	defer release()
 	for _, m := range c.Mounts {
-		if overlaps(m.HostPath, filepath.Join(h.dataDir, "agy")) || overlaps(m.BoxPath, "/opt/agy") || overlaps(m.BoxPath, "/box/state/agy") {
+		if h.providerMount(m) {
 			return nil, errUnproven
 		}
 	}

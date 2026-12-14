@@ -711,3 +711,104 @@ func TestRetireCommandFailureIsNotADisconnect(t *testing.T) {
 		t.Fatalf("retire: %v", err)
 	}
 }
+
+func vibeFixture(t *testing.T) (*Supervisor, private.Activation) {
+	t.Helper()
+	s, a := fixture(t)
+	a.Provider = contract.ProviderVibe
+	a.Account = "vibe_0123456789abcdef01234567"
+	account := s.Layout.HostVibeToken(string(a.Account))
+	for _, dir := range []string{account, s.Layout.HostVibeRelease()} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{".env", "auth_mechanism.json", "other"} {
+		if err := os.WriteFile(filepath.Join(account, name), []byte("PRIVATE SENTINEL"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return s, a
+}
+
+func TestVibeBootMountsOnlyItsReleaseAndSignIn(t *testing.T) {
+	s, a := vibeFixture(t)
+	if err := s.Start(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
+	account := s.Layout.HostVibeToken(string(a.Account))
+	dir, err := egressDir(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	commands := logCalls(t)
+	for _, part := range []string{
+		"--volume " + s.Binary + ":" + runtimeBinary + ":ro",
+		"--volume " + s.Layout.HostVibeRelease() + ":" + box.VibeDir + ":ro",
+		"--volume " + account + "/.env:" + provider.VibeEnv + ":ro",
+		"--volume " + account + "/auth_mechanism.json:" + provider.VibeAuth + ":ro",
+		"--volume " + dir + ":" + provider.EgressDir + ":ro",
+		"--network=none", "--http-proxy=false", "--read-only", "--log-driver=none", "provider-runtime vibe",
+	} {
+		if !strings.Contains(commands, part) {
+			t.Errorf("missing %s", part)
+		}
+	}
+	if strings.Count(commands, "--volume") != 5 || strings.Contains(commands, "PRIVATE SENTINEL") || strings.Contains(commands, "--env") {
+		t.Fatal("unexpected Vibe credentials or mounts")
+	}
+	before, after, ok := strings.Cut(commands, "provider-link probe")
+	if !ok || strings.Count(before, "capture\n") != 1 || strings.Count(after, "capture\n") != 1 {
+		t.Fatal("probe not bracketed by isolation checks")
+	}
+	restart := &Supervisor{Layout: s.Layout, Binary: s.Binary}
+	if err := restart.Start(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(s.Layout.Data, "rebooted"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := restart.Start(t.Context(), a); !errors.Is(err, ErrRuntimeLost) {
+		t.Fatalf("adopted a new boot: %v", err)
+	}
+	if strings.Count(logCalls(t), "run --detach") != 1 {
+		t.Fatal("recreated the runtime")
+	}
+	if err := restart.StopPublished(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatal("left an exit behind")
+	}
+}
+
+func TestVibeStartFailsClosed(t *testing.T) {
+	for _, fault := range []string{"symlink", "changed-process", "missing-capture", "changed-capture"} {
+		t.Run(fault, func(t *testing.T) {
+			s, a := vibeFixture(t)
+			if fault == "symlink" {
+				env := filepath.Join(s.Layout.HostVibeToken(string(a.Account)), ".env")
+				if err := os.Remove(env); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink("other", env); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.WriteFile(filepath.Join(s.Layout.Data, fault), nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Start(t.Context(), a); err == nil || strings.Contains(err.Error(), "PRIVATE SENTINEL") {
+				t.Fatalf("unsafe start: %v", err)
+			}
+			if fault == "symlink" && strings.Contains(logCalls(t), "run --detach") {
+				t.Fatal("indirect credential mounted")
+			}
+			if id, _, err := s.receipt(a); err != nil || id != "" {
+				t.Fatalf("unexpected receipt: %v", err)
+			}
+			if err := s.Stop(t.Context(), a); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}

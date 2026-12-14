@@ -15,7 +15,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/resident-labs/dyna/contract"
@@ -33,6 +32,10 @@ var mirrorName = regexp.MustCompile(`^agy-(\d+)\.jsonl$`)
 type sessionMeta struct {
 	SessionID string `json:"sessionId"`
 	Mirror    string `json:"mirror"`
+	// The acknowledged baseline belongs to this native conversation, not the CLI process.
+	// Older mirrors record offers, not acceptance, so a missing baseline starts in full.
+	Sections map[string]string `json:"sections,omitempty"`
+	Runtime  string            `json:"runtime,omitempty"`
 	// Handoff is the earlier conversation a fresh session has yet to be given: it stays until agy has accepted the prompt that carried it.
 	Handoff string `json:"handoff,omitempty"`
 	// Gen is the generation of the handoff the session was opened for, pending or delivered.
@@ -191,59 +194,8 @@ func (h *Harness) recordInputs(inputs []contract.TurnInput) error {
 	return nil
 }
 
-// deliveries is what the mirror has been seen to record and how far it was read; the file only grows, so each check
-// reads what was appended since the last one (as pig's does).
-type deliveries struct {
-	mu   sync.Mutex
-	path string
-	read int64
-	seen map[string]struct{}
-}
-
-// Delivered reports whether the mirror records the delivery.
 func (h *Harness) Delivered(_ context.Context, id contract.DeliverySeq) (bool, error) {
-	path := h.mirrorPath()
-	file, err := os.Open(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	defer file.Close()
-	d := &h.delivered
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	info, err := file.Stat()
-	if err != nil {
-		return false, err
-	}
-	if d.path != path || info.Size() < d.read {
-		d.path, d.read, d.seen = path, 0, make(map[string]struct{})
-	}
-	if _, err := file.Seek(d.read, io.SeekStart); err != nil {
-		return false, err
-	}
-	reader := bufio.NewReaderSize(file, 1<<20)
-	for {
-		line, err := reader.ReadBytes('\n')
-		if errors.Is(err, io.EOF) {
-			break // a line an interrupted write left unfinished is read again once whole
-		}
-		if err != nil {
-			return false, err
-		}
-		d.read += int64(len(line))
-		var entry struct {
-			Type    string
-			Message struct{ Role, DeliveryID string }
-		}
-		if json.Unmarshal(line, &entry) == nil && entry.Type == "message" && entry.Message.Role == "user" && entry.Message.DeliveryID != "" {
-			d.seen[entry.Message.DeliveryID] = struct{}{}
-		}
-	}
-	_, found := d.seen[strconv.FormatInt(int64(id), 10)]
-	return found, nil
+	return h.delivered.Contains(h.mirrorPath(), id)
 }
 
 // handoffDelivered reports whether the mirror records that agy took the handoff of this generation: a line of its own, written once

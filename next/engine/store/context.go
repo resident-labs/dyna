@@ -277,13 +277,13 @@ func (s *Store) SavedTurnSections(ctx context.Context, turn contract.TurnID) ([]
 	return sections, true, err
 }
 
-// RecentTurnModels returns the models of a session's last two dispatched turns: the running one and the one before it.
+// RecentTurnModels returns the proxy models of a session's last two dispatched turns: the running one and the one before it.
 // The engine wrote these values, so a box cannot name a model of its own here.
 func (s *Store) RecentTurnModels(ctx context.Context, session contract.SessionID) ([]string, error) {
 	return queryAll(ctx, s.Read(), func(rows scanner) (model string, err error) {
 		err = rows.Scan(&model)
 		return
-	}, "SELECT dispatched_model FROM turns WHERE session=? AND dispatched_model<>'' ORDER BY started_at DESC, started_seq DESC LIMIT 2", session)
+	}, "SELECT dispatched_model FROM (SELECT dispatched_model,harness FROM turns WHERE session=? AND dispatched_model<>'' ORDER BY started_at DESC, started_seq DESC LIMIT 2) WHERE harness IN ('','pig')", session)
 }
 
 // TurnSections saves the first rendered snapshot and returns it on every replay.

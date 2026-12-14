@@ -1,4 +1,5 @@
 import type { Account, ModelProvider, Profile, ProfileEntry, ThinkingLevel } from "./contract.gen.ts";
+import { cliProvider } from "./accounts.ts";
 import { APIError } from "./client.ts";
 import type { Chip, Column } from "./settings-list.ts";
 
@@ -12,10 +13,9 @@ export const profileRows = (entries: readonly ProfileEntry[] | null): ProfileSum
 // for those plain capitals get wrong.
 const SHOWN_AS: Record<string, string> = { gpt: "GPT", glm: "GLM", mimo: "MiMo", deepseek: "DeepSeek" };
 export const thinking: Record<ThinkingLevel, string> = {
-  off: "no thinking", minimal: "minimal thinking", low: "low thinking", medium: "medium thinking", high: "high thinking", xhigh: "very high thinking", max: "maximum thinking",
+  native: "model default", off: "no thinking", minimal: "minimal thinking", low: "low thinking", medium: "medium thinking", high: "high thinking", xhigh: "very high thinking", max: "maximum thinking",
 };
-// Only providers offered by the profile editor belong in this list.
-export const providers: Partial<Record<ModelProvider, string>> = { anthropic: "Anthropic", openai: "OpenAI-compatible", google: "Google (agy)" };
+export const providers: Record<ModelProvider, string> = { anthropic: "Anthropic", openai: "OpenAI-compatible", google: "Google (agy)", mistral: "Mistral Vibe" };
 
 // Settings > Profiles (spec 5.13): its chips, its columns, its provider filter and what a row and the search read.
 export const unrated = (profile: ProfileSummary) => !profile.taste && !profile.diagnostics && !profile.intelligence && !profile.cost;
@@ -34,11 +34,11 @@ export const profileColumns: Column<ProfileSummary>[] = [
   { id: "inUse", label: "In use", width: "50px", compare: byNumber(p => p.inUse) },
 ];
 export const providerFilter = (provider: ModelProvider | "") => provider ? (profile: ProfileSummary) => profile.provider === provider : undefined;
-export const profileText = (profile: ProfileSummary) => `${profile.name} ${profile.model} ${providers[profile.provider] ?? profile.provider}`;
+export const profileText = (profile: ProfileSummary) => `${profile.name} ${profile.model} ${providers[profile.provider]}`;
 // A row's second line. A wide row's columns leave the line little room, so it names the level alone ("no thinking"
 // for off); a narrow row has no columns, so it says "thinking" and names what the columns would have shown.
 export function profileLine(profile: ProfileSummary, compact: boolean): string {
-  if (!compact) return `${profile.model} · ${profile.thinking === "off" ? thinking.off : thinking[profile.thinking].replace(/ thinking$/, "")}`;
+  if (!compact) return `${profile.model} · ${profile.thinking === "off" ? thinking.off : thinking[profile.thinking].replace(/^model | thinking$/g, "")}`;
   return `${profile.model} · ${thinking[profile.thinking]}` + (unrated(profile) ? " · not rated" : "") + (profile.inUse ? ` · ${profile.inUse} in use` : "");
 }
 
@@ -50,6 +50,14 @@ export function ratingKey(key: string, now: number): number | undefined {
 
 // A typed limit or token count: its digits, capped at 2^31 - 1, far past any real one, so a long paste still saves.
 export const countField = (text: string) => Math.min(2 ** 31 - 1, Number(text.replace(/[^0-9]/g, "")));
+
+// Model IDs and proxy pins belong to one harness. Never carry them into or out of a CLI profile.
+export function profileWithProvider(draft: ProfileSummary, provider: ModelProvider): ProfileSummary {
+  const harness = provider === "mistral" ? "vibe" : provider === "google" ? "agy" : "pig";
+  if (harness === (draft.harness ?? "pig")) return { ...draft, provider };
+  return { ...draft, provider, harness, accountProvider: undefined, allowedModels: [], model: harness === "vibe" ? "mistral-large-4-0" : "",
+    thinking: harness === "vibe" ? "native" : draft.thinking === "native" ? "medium" : draft.thinking };
+}
 
 // Preserve the profile’s other allowed models and hidden limits when the owner edits its model.
 export function profileForSave(draft: ProfileSummary) {
@@ -75,6 +83,7 @@ export type ProfileModel = { id: string; provider: ModelProvider };
 export function profileModels(accounts: readonly Account[]): ProfileModel[] {
   const found = new Map<string, ProfileModel>();
   for (const account of accounts) {
+    if (cliProvider(account.provider)) continue;
     const provider = account.provider === "anthropic" || account.provider === "antigravity" ? "anthropic" : "openai";
     for (const id of account.models ?? []) found.set(id, { id, provider });
   }

@@ -18,11 +18,16 @@ const (
 // turn gets the same refusal; only a new turn can try connecting again.
 type agySession struct {
 	*agy.Harness
+	acpSetup
+}
+
+type acpSetup struct {
+	connect     func(context.Context) error
 	refusal     error
 	refusedTurn contract.TurnID
 }
 
-func (s *agySession) setupTurn(turn contract.TurnID) (func(context.Context) error, error) {
+func (s *acpSetup) setupTurn(turn contract.TurnID) (func(context.Context) error, error) {
 	if s.refusal == nil {
 		return nil, nil
 	}
@@ -33,7 +38,7 @@ func (s *agySession) setupTurn(turn contract.TurnID) (func(context.Context) erro
 	return func(ctx context.Context) error {
 		limited, cancel := context.WithTimeout(ctx, box.SessionStartupBudget)
 		defer cancel()
-		s.refusal = s.Connect(limited)
+		s.refusal = s.connect(limited)
 		s.refusedTurn = turn
 		return s.refusal
 	}, nil
@@ -57,5 +62,5 @@ func startAgySession(ctx context.Context, cfg agy.Config, activity *activity) (*
 	}
 	h.Activity = activity.set
 	h.Finished = activity.finish
-	return &agySession{Harness: h, refusal: err}, nil
+	return &agySession{Harness: h, acpSetup: acpSetup{connect: h.Connect, refusal: err}}, nil
 }

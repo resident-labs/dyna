@@ -722,20 +722,17 @@ func TestCompactionResendsWhatAgyWasTold(t *testing.T) {
 	}
 }
 
-func TestNewProcessIsToldAgain(t *testing.T) {
+func TestResumedProcessKeepsAcknowledgedPrompt(t *testing.T) {
 	h, r, _ := open(t, nil, nil)
 	start(t, h, "t1", input(1, "say a"))
 	h.mu.Lock()
 	p := h.p
 	h.mu.Unlock()
 	p.client.Kill()
-	c := h.cfg
-	c.New = false
 	start(t, h, "t2", input(2, "say b"))
-	if got := r.prompts(t); len(got) != 2 || !strings.Contains(got[1][0], "<user_request>") {
+	if got := r.prompts(t); len(got) != 2 || !slices.Equal(got[1], []string{"say b"}) {
 		t.Fatalf("prompts = %q", got)
 	}
-	_ = c
 }
 
 func TestErrorsComeFromTheSessionLogNotTheReply(t *testing.T) {

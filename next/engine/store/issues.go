@@ -104,6 +104,9 @@ func (s *Store) TrackIssue(ctx context.Context, issue TrackedIssue, requireListe
 		return err
 	}
 	return s.Write(ctx, func(tx *sql.Tx) error {
+		if err := checkTaskAdmission(ctx, tx, issue.Session); err != nil {
+			return err
+		}
 		if requireListed {
 			if err := requireTrackerRepo(ctx, tx, issue.Session, issue.Repo, ""); err != nil {
 				return err

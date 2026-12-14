@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"image"
+	"image/color"
+	"image/draw"
 	"image/jpeg"
 	"net/http"
 	"os"
@@ -108,7 +110,7 @@ func TestConversationIdle(t *testing.T) {
 }
 
 func TestRunConversationOverHTTP2(t *testing.T) {
-	for _, adapter := range []contract.Harness{contract.HarnessPig, contract.HarnessAgy} {
+	for _, adapter := range []contract.Harness{contract.HarnessPig, contract.HarnessAgy, contract.HarnessVibe} {
 		t.Run(string(adapter), func(t *testing.T) { testConversation(t, adapter) })
 	}
 }
@@ -124,7 +126,21 @@ func fakeAgyWorker(t *testing.T, hello *contract.RuntimeHello) conversationWorke
 	writeFakeAgyToken(t, account)
 	hello.Harness = contract.HarnessAgy
 	hello.Model = contract.ModelChoice{Provider: contract.ModelProviderGoogle, ID: "gemini-3.8-flash", Thinking: contract.ThinkingLow}
-	return conversationWorker{agyBinary: binary, accountDir: account, agyProxy: "127.0.0.1:1"}
+	return conversationWorker{adapter: contract.HarnessAgy, agyBinary: binary, accountDir: account, proxy: "127.0.0.1:1"}
+}
+
+func fakeVibeWorker(t *testing.T, hello *contract.RuntimeHello) conversationWorker {
+	t.Helper()
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	account := t.TempDir()
+	writeSession(t, filepath.Join(account, ".env"), "MISTRAL_API_KEY=fixture-only\n")
+	writeSession(t, filepath.Join(account, "auth_mechanism.json"), `{"version":1,"mechanism":"api_key"}`)
+	hello.Harness = contract.HarnessVibe
+	hello.Model = contract.ModelChoice{Provider: contract.ModelProviderMistral, ID: "mistral-large-4-0", Thinking: "native"}
+	return conversationWorker{adapter: hello.Harness, vibeBinary: binary, accountDir: account, proxy: "127.0.0.1:1"}
 }
 
 func testConversation(t *testing.T, adapter contract.Harness) {
@@ -151,12 +167,15 @@ func testConversation(t *testing.T, adapter contract.Harness) {
 	prompts := []string{"first task", "second task", "after parking"}
 	answers := []string{"first answer", "second answer", "third answer"}
 	var picture bytes.Buffer
-	if err := jpeg.Encode(&picture, image.NewRGBA(image.Rect(0, 0, 32, 32)), nil); err != nil {
+	img := image.NewRGBA(image.Rect(0, 0, 32, 32))
+	draw.Draw(img, image.Rect(0, 0, 16, 32), image.NewUniform(color.RGBA{R: 255, A: 255}), image.Point{}, draw.Src)
+	draw.Draw(img, image.Rect(16, 0, 32, 32), image.NewUniform(color.RGBA{B: 255, A: 255}), image.Point{}, draw.Src)
+	if err := jpeg.Encode(&picture, img, nil); err != nil {
 		t.Fatal(err)
 	}
 	file := contract.TurnFile{Path: filepath.Join(box.AttachmentFolder, "3", "role.jpg"), Bytes: int64(picture.Len())}
 	prompts[2] = "[Dyna] Attached: " + file.Path + " (image/jpeg, 1 KB, shown to you).\nafter parking"
-	var worker conversationWorker
+	worker := conversationWorker{adapter: adapter}
 	if adapter == contract.HarnessAgy {
 		worker = fakeAgyWorker(t, &hello)
 		t.Setenv("FAKE_AGY_AUTH_FAIL", "1")
@@ -165,6 +184,14 @@ func testConversation(t *testing.T, adapter contract.Harness) {
 		if err := os.WriteFile(filepath.Join(checkout, "sample.jpg"), picture.Bytes(), 0600); err != nil {
 			t.Fatal(err)
 		}
+	} else if adapter == contract.HarnessVibe {
+		worker = fakeVibeWorker(t, &hello)
+		writeSession(t, filepath.Join(home, "fixture"), "setup")
+		if err := os.WriteFile(filepath.Join(checkout, "sample.jpg"), picture.Bytes(), 0600); err != nil {
+			t.Fatal(err)
+		}
+		prompts[0], prompts[1] = "addon-check", "read-picture"
+		answers = []string{"addon OK", "red left, blue right", "red left, blue right"}
 	} else {
 		writeSession(t, filepath.Join(cwd, "sample.txt"), "wrong local file")
 		writeSession(t, filepath.Join(cwd, "AGENTS.md"), "wrong local instructions")
@@ -343,14 +370,17 @@ func testConversation(t *testing.T, adapter contract.Harness) {
 		}
 	}
 	park := start()
-	if adapter == contract.HarnessAgy {
+	if adapter != contract.HarnessPig {
+		if adapter == contract.HarnessVibe {
+			writeSession(t, filepath.Join(home, "fixture"), "")
+		}
 		// Even after login recovers, the failed attempt must report a setup
 		// refusal. The next turn can then connect and take the same input.
 		t.Setenv("FAKE_AGY_AUTH_FAIL", "")
 		messages <- contract.BoxMessage{Body: contract.TurnStart{Turn: "turn_setup", Conversation: &contract.ConversationStart{Generation: hello.Generation}, Model: hello.Model, Inputs: []contract.TurnInput{{Delivery: 1, Text: prompts[0]}}}}
 		select {
 		case got := <-outputs:
-			if got.Turn != "turn_setup" || got.Outcome != contract.TurnFailed || got.Cause != contract.CauseSetupFailed || got.Error != agy.ErrSignInRequired.Error() {
+			if got.Turn != "turn_setup" || got.Outcome != contract.TurnFailed || got.Cause != contract.CauseSetupFailed || adapter == contract.HarnessAgy && got.Error != agy.ErrSignInRequired.Error() {
 				t.Fatalf("setup: %+v", got)
 			}
 		case err := <-done:
@@ -595,5 +625,19 @@ func TestStaleChannelRequiresCleanPiGShutdown(t *testing.T) {
 		if test.closeErr != nil && !errors.Is(err, test.closeErr) {
 			t.Errorf("lost shutdown failure: %v", err)
 		}
+	}
+}
+
+func TestProviderAdapterMustMatchHello(t *testing.T) {
+	hello := workerHello()
+	link := conversationClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != contract.RuntimeHelloPath {
+			t.Error("mismatched adapter reached engine channel")
+		}
+		json.NewEncoder(w).Encode(hello)
+	}))
+	worker := conversationWorker{adapter: contract.HarnessVibe, proxy: "127.0.0.1:1"}
+	if err := worker.run(t.Context(), link); err == nil || !strings.Contains(err.Error(), "adapter") {
+		t.Fatalf("adapter mismatch: %v", err)
 	}
 }

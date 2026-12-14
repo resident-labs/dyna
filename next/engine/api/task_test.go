@@ -74,7 +74,16 @@ func TestEndedTaskBoxCannotStartAnotherTool(t *testing.T) {
 	s := &taskService{fakeService: &fakeService{}}
 	a := New(s, nil)
 	a.SetConversations(&conversationEngine{endedTask: true})
+	a.SetGitRoute(func(Caller) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	})
 	h := a.handler(boxCaller())
+	if got := request(h, "/git/org/repo.git/git-receive-pack", ""); got.Code != http.StatusConflict {
+		t.Fatalf("late push: %d", got.Code)
+	}
+	if got := request(h, "/git/org/repo.git/git-upload-pack", ""); got.Code != http.StatusNoContent {
+		t.Fatalf("history: %d", got.Code)
+	}
 	if got := request(h, "/v1/task.start", `{"name":"new"}`); got.Code != http.StatusConflict || s.start.Name != "" {
 		t.Fatalf("admitted new work after task end: %d %+v", got.Code, s.start)
 	}

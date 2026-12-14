@@ -40,8 +40,8 @@ func (s *Service) admitAgent(ctx context.Context, session store.Session, req con
 				problem = &contract.Error{Code: contract.ErrUnavailable, Message: "agent provider held: " + string(admission.Hold)}
 				return nil
 			}
-			if snapshot.Harness == contract.HarnessAgy && admission.Activation.Provider != contract.ProviderAgy {
-				problem = invalid("the isolated Antigravity runtime is not active")
+			if provider := acpProvider(snapshot.Harness); provider != "" && admission.Activation.Provider != provider {
+				problem = invalid("the isolated ACP runtime is not active")
 				return nil
 			}
 			bound, err = s.store.DispatchAgent(ctx, session.ID, req, generation, admission, snapshot.Harness, snapshot.CompactTokens)

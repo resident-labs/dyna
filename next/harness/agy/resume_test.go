@@ -10,6 +10,7 @@ import (
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/harness/acp"
+	"github.com/resident-labs/dyna/harness/pig"
 )
 
 // An idle worker begins with private state owned by one generation. The
@@ -279,7 +280,7 @@ func TestRuntimeOpensOnlyOneSessionForFirstBinding(t *testing.T) {
 	if err := os.Mkdir(block, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.Bind(t.Context(), contract.ConversationStart{Generation: "gen", Recovery: "recover"}); err == nil || h.state().Gen != "" {
+	if err := h.Bind(t.Context(), contract.ConversationStart{Generation: "gen", Recovery: "recover"}); err == nil || h.Generation() != "" {
 		t.Fatal("uncommitted binding", err)
 	}
 	if err := os.Remove(block); err != nil {
@@ -326,5 +327,126 @@ func TestRuntimeInterruptedPromptIsNeverResumed(t *testing.T) {
 				t.Fatal("reopened the conversation")
 			}
 		})
+	}
+}
+
+func TestPromptBaselineSurvivesWarmAndColdRestarts(t *testing.T) {
+	c, _, r := savedRuntime(t)
+	c.Instructions = "cold update"
+	h, err := Open(t.Context(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	start(t, h, "t2", input(2, "say cold"))
+	if got := lastPrompt(t, r); !strings.Contains(got, "Changed section preamble:\n@@") || !strings.Contains(got, "-be Dyna\n+cold update\n") || strings.Contains(got, "<dyna_instructions>") {
+		t.Fatalf("cold restart: %s", got)
+	}
+	// The same process survives another engine restart. A native command
+	// must not consume the update before the next ordinary question.
+	sections := []contract.ContextSection{{Key: contract.ContextPreamble, Text: "warm update"}, {Key: contract.ContextGoal, Text: "ship"}}
+	h.SetPromptSections(t.Context(), sections)
+	start(t, h, "t3", input(3, "/help"))
+	if got := lastPrompt(t, r); got != "/help" {
+		t.Fatal(got)
+	}
+	start(t, h, "t4", input(4, "say warm"))
+	if got := lastPrompt(t, r); !strings.Contains(got, "-cold update\n+warm update\n") || strings.Count(got, "[Context update]") != 1 || strings.Contains(got, "<external_preamble>") {
+		t.Fatalf("warm restart: %s", got)
+	}
+	mirror := mirrorText(t, h)
+	if strings.Count(mirror, `"custom_message"`) != 2 || strings.Count(mirror, `"role":"user"`) != 4 {
+		t.Fatal(mirror)
+	}
+	for _, line := range strings.Split(mirror, "\n") {
+		if strings.Contains(line, `"role":"user"`) && strings.Contains(line, "update") {
+			t.Fatal(line)
+		}
+		if !strings.Contains(line, `"custom_message"`) {
+			continue
+		}
+		_, changes, ok := pig.ParseContextUpdate([]byte(line))
+		if !ok || !strings.Contains(line, `"display":false`) || changes[len(changes)-1].Name != "preamble" || changes[len(changes)-1].Change != contract.PromptSectionChanged {
+			t.Fatal(line)
+		}
+	}
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	h, err = Open(t.Context(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	h.SetPromptSections(t.Context(), sections)
+	start(t, h, "t5", input(5, "say again"))
+	if got := lastPrompt(t, r); got != "say again" {
+		t.Fatalf("repeated unchanged instructions: %s", got)
+	}
+}
+
+func TestUnacceptedPromptDoesNotAdvanceRestartBaseline(t *testing.T) {
+	for _, prompt := range []string{"refusal", "quota", "hold"} {
+		t.Run(prompt, func(t *testing.T) {
+			c, _, r := savedRuntime(t)
+			c.Instructions = "changed"
+			h, err := Open(t.Context(), c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer h.Close()
+			if prompt == "hold" {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				if _, err := h.Start(ctx, "t2", []contract.TurnInput{input(2, prompt)}, cancel); !errors.Is(err, context.Canceled) {
+					t.Fatal(err)
+				}
+			} else if got := start(t, h, "t2", input(2, prompt)); got.Outcome != contract.TurnFailed {
+				t.Fatal(got)
+			}
+			if err := h.Close(); err != nil {
+				t.Fatal(err)
+			}
+			h, err = Open(t.Context(), c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer h.Close()
+			start(t, h, "t3", input(3, "say retry"))
+			if got := lastPrompt(t, r); !strings.Contains(got, "-be Dyna\n+changed\n") {
+				t.Fatal(got)
+			}
+		})
+	}
+}
+
+func TestMissingOrCompactedBaselineStartsInFullOnce(t *testing.T) {
+	c, meta, r := savedRuntime(t)
+	meta.Sections, meta.Runtime = nil, "" // pre-upgrade state has no prompt receipt
+	if err := writeMeta(c.SessionDir, meta); err != nil {
+		t.Fatal(err)
+	}
+	for _, reason := range []string{"upgrade", "compaction"} {
+		h, err := Open(t.Context(), c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer h.Close()
+		start(t, h, reason, input(2, "say first"))
+		if got := lastPrompt(t, r); strings.Count(got, "<dyna_instructions>\nbe Dyna") != 1 || strings.Contains(got, "[Context update]") {
+			t.Fatalf("%s: %s", reason, got)
+		}
+		start(t, h, reason+"-next", input(3, "say again"))
+		if got := lastPrompt(t, r); got != "say again" {
+			t.Fatal(got)
+		}
+		if reason == "upgrade" {
+			if result, err := h.Compact(t.Context(), 1); err != nil || !result.Compacted {
+				t.Fatal(result, err)
+			}
+		}
+		if err := h.Close(); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

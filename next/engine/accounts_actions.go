@@ -22,6 +22,7 @@ var (
 	errAccountAction    = errors.New("account action unavailable")
 	errAccountMissing   = errors.New("account not found")
 	errAccountSignedOut = errors.New("account is signed out; sign in again")
+	errVibeLimits       = errors.New("a Vibe account has no room limits")
 	errAgyLimits        = errors.New("an Antigravity account has no room limits")
 	errAgyBusy          = errors.New("another Antigravity account operation is running")
 	errAgyInUse         = errors.New("this is the active Antigravity account, or one a switch is using: switch to another account first")
@@ -162,7 +163,7 @@ func (s *AccountActions) runAccountAction(ctx context.Context, caller contract.P
 			if errors.Is(result.err, agylogin.ErrNoProgram) || errors.Is(result.err, agylogin.ErrLink) {
 				return accountActionResult{}, &contract.Error{Code: contract.ErrUnavailable, Message: result.err.Error()}
 			}
-			if errors.Is(result.err, agylogin.ErrPaste) || errors.Is(result.err, errAgyLimits) {
+			if errors.Is(result.err, agylogin.ErrPaste) || errors.Is(result.err, errAgyLimits) || errors.Is(result.err, errVibeLimits) {
 				return accountActionResult{}, invalid(result.err.Error())
 			}
 			if errors.Is(result.err, agylogin.ErrNoAttempt) {
@@ -256,6 +257,18 @@ func (s *AccountActions) AccountsList(ctx context.Context, caller contract.Princ
 		}
 		providers = append(providers, contract.AccountProviderInfo{ID: contract.ProviderAgy, DisplayName: "Antigravity", ConnectMethod: contract.ConnectOAuth, ConnectFlow: contract.ConnectFlowCode})
 	}
+	vibe, err := s.service.store.VibeAccounts(ctx)
+	if err != nil {
+		return contract.AccountsListResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "accounts unavailable"}
+	}
+	row := activations.Providers[contract.ProviderVibe]
+	for _, account := range vibe {
+		listed := contract.Account{ID: account.ID, Label: account.Label, Provider: contract.ProviderVibe, State: contract.AccountConnected, Rooms: []contract.RoomID{}, Preferred: []contract.RoomID{}, Active: row.Serving() && row.Account == account.ID}
+		if !s.service.vibeSignedIn(account.ID) {
+			listed.State, listed.Reason = contract.AccountSignInExpired, contract.AccountCredentialMissing
+		}
+		accounts = append(accounts, listed)
+	}
 	out := contract.AccountsListResponse{Accounts: accounts, Providers: providers}
 	if caller.Kind == contract.PrincipalOwner {
 		out.AgyExecOnly, err = s.service.store.AgyExecOnlyHosts(ctx)
@@ -273,6 +286,9 @@ func (s *AccountActions) AccountsList(ctx context.Context, caller contract.Princ
 }
 
 func (s *AccountActions) AccountsConnect(ctx context.Context, caller contract.Principal, req contract.AccountsConnectRequest) (contract.AccountsConnectResponse, *contract.Error) {
+	if req.Provider == contract.ProviderVibe {
+		return contract.AccountsConnectResponse{}, invalid("use dyna vibe import for an existing Vibe sign-in")
+	}
 	label, ok := model.CleanAccountLabel(req.Label)
 	if !ok {
 		return contract.AccountsConnectResponse{}, &contract.Error{Code: contract.ErrInvalid, Message: "invalid account label"}
@@ -330,6 +346,12 @@ func (s *AccountActions) AccountsRemove(ctx context.Context, caller contract.Pri
 			}
 			return accountActionResult{err: err}
 		}
+		if added, err := s.service.store.VibeAccountExists(ctx, req.AccountID); err != nil || added {
+			if err == nil {
+				err = s.removeVibe(ctx, req.AccountID)
+			}
+			return accountActionResult{err: err}
+		}
 		s.connections.CancelReconnect(req.AccountID)
 		id, err := s.service.store.AccountProxyID(ctx, req.AccountID)
 		if err == nil {
@@ -345,6 +367,9 @@ func (s *AccountActions) AccountsRemove(ctx context.Context, caller contract.Pri
 }
 
 func (s *AccountActions) AccountsSetKey(ctx context.Context, caller contract.Principal, req contract.AccountsSetKeyRequest) (contract.AccountsSetKeyResponse, *contract.Error) {
+	if req.Provider == contract.ProviderVibe {
+		return contract.AccountsSetKeyResponse{}, invalid("use dyna vibe import for an existing Vibe sign-in")
+	}
 	label, ok := model.CleanAccountLabel(req.Label)
 	if !ok || strings.TrimSpace(req.Key) == "" || len(req.Key) > 4096 {
 		return contract.AccountsSetKeyResponse{}, &contract.Error{Code: contract.ErrInvalid, Message: "invalid account input"}
@@ -432,6 +457,12 @@ func (s *AccountActions) AccountsSetLimits(ctx context.Context, caller contract.
 			}
 			return accountActionResult{err: err}
 		}
+		if added, err := s.service.store.VibeAccountExists(ctx, req.AccountID); err != nil || added {
+			if err == nil {
+				err = errVibeLimits
+			}
+			return accountActionResult{err: err}
+		}
 		return accountActionResult{err: s.service.store.SetAccountRooms(ctx, req.AccountID, req.Rooms, req.Preferred)}
 	})
 	return contract.AccountsSetLimitsResponse{}, problem
@@ -450,6 +481,10 @@ func (s *AccountActions) AccountsRename(ctx context.Context, caller contract.Pri
 			return accountActionResult{err: err}
 		} else if added {
 			rename = s.service.store.RenameAgyAccount
+		} else if added, err := s.service.store.VibeAccountExists(ctx, req.AccountID); err != nil {
+			return accountActionResult{err: err}
+		} else if added {
+			rename = s.service.store.RenameVibeAccount
 		}
 		err := rename(ctx, req.AccountID, label)
 		if errors.Is(err, store.ErrNotFound) {

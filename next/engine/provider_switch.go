@@ -47,7 +47,15 @@ func (a *AccountActions) AccountsActivate(ctx context.Context, caller contract.P
 		if req.WhenIdle {
 			return contract.AccountsActivateResponse{}, invalid("--when-idle is only for first PiG activation; activation not started")
 		}
-		return a.activateAgy(ctx, req)
+		return a.activateACP(ctx, req, contract.HarnessAgy)
+	}
+	if vibe, err := a.service.store.VibeAccountExists(ctx, req.Account); err != nil {
+		return contract.AccountsActivateResponse{}, failure(err)
+	} else if vibe {
+		if req.WhenIdle {
+			return contract.AccountsActivateResponse{}, invalid("--when-idle is only for first PiG activation; activation not started")
+		}
+		return a.activateACP(ctx, req, contract.HarnessVibe)
 	}
 	if req.WhenIdle {
 		return a.activateWhenIdle(ctx, req)
@@ -101,13 +109,18 @@ func (a *AccountActions) pigPreflight(ctx context.Context, req contract.Accounts
 	return target, out, nil
 }
 
-// activateAgy is AccountsActivate for an added Antigravity account. Only the isolated provider receives its sign-in.
-func (a *AccountActions) activateAgy(ctx context.Context, req contract.AccountsActivateRequest) (contract.AccountsActivateResponse, *contract.Error) {
-	account, err := a.agyAccountOf(ctx, string(req.Account))
+// Only an isolated runtime receives an ACP sign-in. Neither preview nor
+// activation copies it into the proxy catalog or a compute workspace.
+func (a *AccountActions) activateACP(ctx context.Context, req contract.AccountsActivateRequest, harness contract.Harness) (contract.AccountsActivateResponse, *contract.Error) {
+	accounts, err := a.acpAccounts(ctx, acpProvider(harness))
 	if err != nil {
+		return contract.AccountsActivateResponse{}, failure(err)
+	}
+	i := slices.IndexFunc(accounts, func(b private.AccountBinding) bool { return b.Account.ID == req.Account })
+	if i < 0 {
 		return contract.AccountsActivateResponse{}, &contract.Error{Code: contract.ErrNotFound, Message: "account not found"}
 	}
-	target := contract.Account{ID: account.ID, Provider: contract.ProviderAgy, Label: account.Label}
+	target := accounts[i].Account
 	out, problem := a.activationPreview(ctx, target)
 	if problem != nil {
 		return out, problem
@@ -118,26 +131,32 @@ func (a *AccountActions) activateAgy(ctx context.Context, req contract.AccountsA
 	if problem := a.packagesRefusal(ctx, out); problem != nil {
 		return out, problem
 	}
-	if a.runtimes == nil || !slices.Contains(a.activationHarnesses, contract.HarnessAgy) {
-		return out, &contract.Error{Code: contract.ErrUnavailable, Message: "Antigravity activation is not available on this engine; nothing was changed"}
+	if a.runtimes == nil || !slices.Contains(a.activationHarnesses, harness) {
+		return out, &contract.Error{Code: contract.ErrUnavailable, Message: fmt.Sprintf("%s activation is not available on this engine; nothing was changed", harness)}
 	}
-	// Exclude account removal, import and concurrent provider operations through cutover and publication.
+	// Serialize provider switches; beginSwitch rechecks the account under removeMu.
 	if !a.switchMu.TryLock() {
 		return out, &contract.Error{Code: contract.ErrConflict, Message: "another account switch is running; wait for it to end; nothing was changed"}
 	}
 	defer a.switchMu.Unlock()
+	if harness == contract.HarnessVibe {
+		if !a.service.vibeSignedIn(target.ID) {
+			return out, &contract.Error{Code: contract.ErrConflict, Message: "Vibe sign-in missing or not private; remove the account and import it again"}
+		}
+		return a.switchTo(ctx, out, target)
+	}
 	end, ok := a.service.AgyExclusive()
 	if !ok {
 		return out, &contract.Error{Code: contract.ErrConflict, Message: errAgyBusy.Error() + "; nothing was changed"}
 	}
 	defer end()
-	if exists, err := a.service.store.AgyAccountExists(ctx, account.ID); err != nil {
+	if exists, err := a.service.store.AgyAccountExists(ctx, target.ID); err != nil {
 		return out, failure(err)
 	} else if !exists {
 		return out, &contract.Error{Code: contract.ErrNotFound, Message: "account not found"}
 	}
-	if info, err := os.Lstat(a.service.layout.HostAgyToken(string(account.ID))); err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
-		return out, &contract.Error{Code: contract.ErrConflict, Message: fmt.Sprintf("%s has no stored sign-in; remove it and add it again", account.Label)}
+	if info, err := os.Lstat(a.service.layout.HostAgyToken(string(target.ID))); err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+		return out, &contract.Error{Code: contract.ErrConflict, Message: fmt.Sprintf("%s has no stored sign-in; remove it and add it again", target.Label)}
 	}
 	return a.switchTo(ctx, out, target)
 }
@@ -163,7 +182,7 @@ func (a *AccountActions) switchTo(ctx context.Context, out contract.AccountsActi
 		}
 	}
 	_, governed := snapshot.Providers[provider]
-	before, attempt, err := a.beginSwitch(ctx, target, !governed && provider != contract.ProviderAgy, nil)
+	before, attempt, err := a.beginSwitch(ctx, target, !governed && provider != contract.ProviderAgy && provider != contract.ProviderVibe, nil)
 	if errors.Is(err, store.ErrLegacyWork) || errors.Is(err, store.ErrAgyCutoverImpossible) {
 		return out, &contract.Error{Code: contract.ErrConflict, Message: err.Error() + "; nothing was changed"}
 	}
@@ -331,7 +350,7 @@ func (a *AccountActions) bindLegacyProfiles(routes *store.LegacyRoutes) func() {
 	view, _, release := a.service.readProfiles()
 	routes.ProfileAffected = func(name contract.ProfileName) bool {
 		p, err := view(name)
-		return err != nil || p.Harness != contract.HarnessAgy && routes.Affects(p.Model.ID)
+		return err != nil || acpProvider(p.Harness) == "" && routes.Affects(p.Model.ID)
 	}
 	return release
 }
@@ -356,9 +375,13 @@ func (a *AccountActions) beginSwitch(ctx context.Context, target contract.Accoun
 	a.removeMu.Lock()
 	defer a.removeMu.Unlock()
 	var err error
-	if target.Provider == contract.ProviderAgy {
+	if target.Provider == contract.ProviderAgy || target.Provider == contract.ProviderVibe {
+		lookup := a.service.store.AgyAccountExists
+		if target.Provider == contract.ProviderVibe {
+			lookup = a.service.store.VibeAccountExists
+		}
 		var exists bool
-		if exists, err = a.service.store.AgyAccountExists(ctx, target.ID); err == nil && !exists {
+		if exists, err = lookup(ctx, target.ID); err == nil && !exists {
 			err = errAccountMissing
 		}
 	} else {

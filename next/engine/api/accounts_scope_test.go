@@ -166,3 +166,30 @@ func TestAccountsRefreshOwnerSocketOnly(t *testing.T) {
 		t.Fatalf("owner socket: %d", w.Code)
 	}
 }
+
+func (s *accountStatusService) VibeImport(context.Context, contract.Principal, contract.VibeImportRequest) (contract.VibeImportResponse, *contract.Error) {
+	s.called = true
+	return contract.VibeImportResponse{Account: "vibe_x"}, nil
+}
+
+func TestVibeImportOwnerSocketOnly(t *testing.T) {
+	s := &accountStatusService{}
+	a := New(s, nil)
+	const path = "/v1/vibe.import"
+	const body = `{"label":"First","file":"first"}`
+	owner := Caller{Principal: contract.Principal{Kind: contract.PrincipalOwner}}
+	web := Caller{Principal: owner.Principal, Web: true, Scopes: []contract.Scope{contract.ScopeAdmin}}
+	for _, c := range []Caller{web, boxCaller()} {
+		if w := request(a.handler(c), path, body); w.Code != http.StatusForbidden || s.called {
+			t.Fatalf("non-local owner reached import: %d", w.Code)
+		}
+	}
+	for _, bad := range []string{`{"label":"First","file":"first","active":true}`, `{"label":"First","credential":"synthetic"}`} {
+		if w := request(a.handler(owner), path, bad); w.Code != http.StatusBadRequest || s.called {
+			t.Fatalf("accepted unsupported input: %d", w.Code)
+		}
+	}
+	if w := request(a.handler(owner), path, body); w.Code != http.StatusOK || !s.called {
+		t.Fatalf("owner socket: %d", w.Code)
+	}
+}
