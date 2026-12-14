@@ -65,8 +65,18 @@ func (w conversationWorker) openACPAgent(client *Client, hello contract.RuntimeH
 			tools = append(tools, *output)
 			instructions += "\n" + strings.Replace(schemaInstructions(turn.Schema), pigResultTool, acpResultTool, 1)
 		}
+		var declarations []sandboxmcp.Tool
+		for _, tool := range tools {
+			declarations = append(declarations, sandboxmcp.Tool{Name: tool.Name, Description: tool.Description, InputSchema: tool.Parameters})
+		}
 		if len(tools) > 0 {
-			mux.Handle(agyDynaPath, a.roleTools(tools))
+			mux.Handle(agyDynaPath, a.roleTools(tools, declarations))
+		}
+		if hello.Harness == contract.HarnessAgy {
+			discovery := newToolDiscovery(client.http, hello, sandbox, a.turn, contract.GitHubReadPath)
+			if len(declarations) > 0 {
+				discovery.local["dyna"] = declarations
+			}
 		}
 		grantMCP(mux, client, hello, contract.GitHubReadPath)
 		// Discovery may run before Start, but without a turn pin the engine
@@ -188,12 +198,8 @@ func (a *acpAgent) Call(ctx context.Context, req contract.ToolRequest) contract.
 
 // Use the same post and schema implementations as PiG. This endpoint is not
 // a session MCP proxy: a method not explicitly registered cannot run.
-func (a *acpAgent) roleTools(tools []extension.ToolDefinition) http.Handler {
+func (a *acpAgent) roleTools(tools []extension.ToolDefinition, list []sandboxmcp.Tool) http.Handler {
 	var transport mcphttp.Transport
-	var list []sandboxmcp.Tool
-	for _, tool := range tools {
-		list = append(list, sandboxmcp.Tool{Name: tool.Name, Description: tool.Description, InputSchema: tool.Parameters})
-	}
 	endpoint := mcphttp.Endpoint{Name: "dyna", Version: "1", Tools: list, ParseCall: func(params json.RawMessage) (func(context.Context) mcphttp.Result, bool) {
 		var call struct {
 			Name      string
