@@ -341,9 +341,9 @@ func (s *Store) SaveService(ctx context.Context, old, next ServiceRow, newEvent 
 		if next.Host != "" {
 			host = next.Host
 		}
-		if old.Host == "" && next.Host != "" {
+		if old.Host != next.Host && next.Host != "" {
 			var remote bool
-			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM hosts WHERE name=? AND engine_host=0)`, next.Host).Scan(&remote); err != nil || !remote {
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM hosts WHERE name=? AND engine_host=0 AND NOT exec_only)`, next.Host).Scan(&remote); err != nil || !remote {
 				return err
 			}
 		}

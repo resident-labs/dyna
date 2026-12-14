@@ -86,14 +86,17 @@ func (s *Store) SetHostRooms(ctx context.Context, host contract.HostName, rooms 
 // the host stay. The actual switch changes and their audit in every existing room commit together.
 func (s *Store) SetHostSwitches(ctx context.Context, host contract.HostName, agents, ci *bool, ciScale *int, clearCreateProblem bool, newEvent func(contract.RoomID, contract.EventBody) (contract.Event, error)) error {
 	return s.Write(ctx, func(tx *sql.Tx) error {
-		var oldAgents, oldCI bool
+		var oldAgents, oldCI, execOnly bool
 		var oldScale int
-		err := tx.QueryRowContext(ctx, "SELECT agents,ci,ci_scale FROM hosts WHERE name=?", host).Scan(&oldAgents, &oldCI, &oldScale)
+		err := tx.QueryRowContext(ctx, "SELECT agents,ci,ci_scale,exec_only FROM hosts WHERE name=?", host).Scan(&oldAgents, &oldCI, &oldScale, &execOnly)
 		if err == sql.ErrNoRows {
 			return fmt.Errorf("host %s: %w", host, ErrNotFound)
 		}
 		if err != nil {
 			return err
+		}
+		if execOnly && (agents != nil && *agents || ci != nil && *ci) {
+			return fmt.Errorf("host %s is exec-only; full verification is required before enabling compute", host)
 		}
 		body := contract.HostSwitchesChanged{Host: host}
 		if ciScale != nil && *ciScale != oldScale {

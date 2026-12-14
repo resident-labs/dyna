@@ -56,7 +56,7 @@ func (s *Store) PlacementEngine(ctx context.Context) (contract.HostName, error) 
 func permitsPlacement(ctx context.Context, q sqlQuery, host contract.HostName, p *EnginePlacement) (bool, error) {
 	if p == nil || p.host != host {
 		var ordinary bool
-		err := q.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM agy_cutover) OR EXISTS(SELECT 1 FROM hosts WHERE name=? AND engine_host=0)`, host).Scan(&ordinary)
+		err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM hosts WHERE name=? AND NOT exec_only AND (engine_host=0 OR NOT EXISTS(SELECT 1 FROM agy_cutover)))`, host).Scan(&ordinary)
 		return ordinary, err
 	}
 	var eligible bool
