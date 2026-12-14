@@ -381,3 +381,55 @@ func TestAgyRemovalDuringActivation(t *testing.T) {
 		t.Fatalf("the account is gone: %v", err)
 	}
 }
+
+// A restart has discarded the boot witness. The owner's switch must stop
+// the old runtime, then leave it stopped until strict identification has a
+// chance to finish. It cannot depend on a heartbeat during the switch.
+func TestAgyActivationAfterEngineHostRestart(t *testing.T) {
+	r, id, _ := newAgyGateRig(t)
+	sqlExec(t, r.st, "UPDATE boxes SET state='stopped' WHERE id='b4'")
+	if _, problem := r.activate(id); problem != nil {
+		t.Fatal(problem)
+	}
+	// The machine was registered as compute after the initial cutover.
+	if err := r.st.SetEngineHost(r.ctx, 1, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.st.AddHost(r.ctx, box.Host{Name: "exec", SSH: "user@exec", State: box.HostReady, ExecOnly: true, EngineHost: new(bool)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.st.HoldAgyOnEngineHost(r.ctx, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.st.ResetEngineHosts(r.ctx); err != nil {
+		t.Fatal(err)
+	}
+	r.runtimes.calls = nil
+	refuse := func(reason string) {
+		t.Helper()
+		out, problem := r.activate(id)
+		if problem == nil || !strings.Contains(problem.Message, reason) || out.Activation == nil || out.Activation.State != contract.ProviderHeld {
+			t.Fatalf("retry while unproven: %+v, %v", out.Activation, problem)
+		}
+		snapshot, err := r.st.ProviderActivations(r.ctx)
+		if err != nil || snapshot.Providers[contract.ProviderAgy].Live.Account != "" || !slices.Equal(r.runtimes.calls, []string{"stop " + string(id)}) {
+			t.Fatalf("new runtime before identification: %v, %v", r.runtimes.calls, err)
+		}
+	}
+	refuse("retry after all registered hosts pass strict inspection")
+	if err := r.st.SetEngineHost(r.ctx, 1, true); err != nil {
+		t.Fatal(err)
+	}
+	refuse("waiting for host identification") // exec-only must identify too
+	if err := r.st.SetEngineHost(r.ctx, 2, true); err != nil {
+		t.Fatal(err)
+	}
+	refuse("duplicate registrations")
+	if err := r.st.SetEngineHost(r.ctx, 2, false); err != nil {
+		t.Fatal(err)
+	}
+	out, problem := r.activate(id)
+	if problem != nil || out.Activation == nil || out.Activation.State != contract.ProviderActive || !slices.Equal(r.runtimes.calls, []string{"stop " + string(id), "start " + string(id)}) {
+		t.Fatalf("owner retry after identification: %+v, %v, %v", out.Activation, problem, r.runtimes.calls)
+	}
+}

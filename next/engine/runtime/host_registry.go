@@ -42,6 +42,7 @@ func (b *Boxes) cache(name contract.HostName, h *podman.Host) {
 		last = slices.ContainsFunc(hosts, func(record box.Host) bool { return record.Name == name && record.ExecOnly })
 		return last
 	})
+	h.SetProviderProof(b.providerProof)
 	h.SetAgyAdmission(func(ctx context.Context, mutate bool) (box.AgyAdmission, func(), error) {
 		return b.Store.AgyAdmission(ctx, name, mutate)
 	})
@@ -155,8 +156,11 @@ func (b *Boxes) AddHost(ctx context.Context, req contract.HostAddRequest) (bool,
 		if err := h.CheckExec(ctx); err != nil {
 			return false, fmt.Errorf("host check %s: %w", podman.CheckExec, err)
 		}
-		notEngine := false
-		record := box.Host{EngineHost: &notEngine, Name: req.Name, SSH: req.SSH, State: box.HostReady, NoAgents: true, ExecOnly: true, Rooms: req.Rooms, CheckedAt: time.Now()}
+		same, err := b.engineHost(ctx, h)
+		if err != nil {
+			return false, fmt.Errorf("identify exec-only host: %w", err)
+		}
+		record := box.Host{EngineHost: &same, Name: req.Name, SSH: req.SSH, State: box.HostReady, NoAgents: true, ExecOnly: true, Rooms: req.Rooms, CheckedAt: time.Now()}
 		if err := b.Store.AddHost(ctx, record); err != nil {
 			return false, err
 		}

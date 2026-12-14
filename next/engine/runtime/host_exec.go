@@ -47,7 +47,8 @@ func (b *Boxes) ExecArgv(ctx context.Context, host contract.HostName, id contrac
 }
 
 // boxCommand is the host for a command in box id, before any argv exists: never in a workspace the store retains, and,
-// once the Antigravity cutover began, only over the host's proven SSH master.
+// once the Antigravity cutover began, only over the host's proven SSH master. A host with no standing proof, as the
+// engine's own machine never has one, is proven fresh here, with no caller's lock held.
 func (b *Boxes) boxCommand(ctx context.Context, host contract.HostName, id contract.BoxID) (*podman.Host, error) {
 	h, err := b.host(ctx, host)
 	if err != nil {
@@ -61,7 +62,9 @@ func (b *Boxes) boxCommand(ctx context.Context, host contract.HostName, id contr
 		return nil, box.ErrRetained
 	}
 	if a.Cutover != "" && !h.AgyProven(a) {
-		return nil, fmt.Errorf("host %s is held until its connection is proven free of legacy agy; try again shortly", host)
+		if err := h.ProvePlacement(ctx, a); err != nil {
+			return nil, fmt.Errorf("host %s is held until its connection is proven free of legacy agy; try again shortly: %w", host, err)
+		}
 	}
 	return h, nil
 }
@@ -83,7 +86,9 @@ func (b *Boxes) scopeRunner(ctx context.Context, host contract.HostName) (scopeR
 		return nil, err
 	}
 	for _, record := range hosts {
-		if record.EngineHost == nil || !*record.EngineHost {
+		// Identifying exec-only registrations for inventory must not turn
+		// them into control-plane runners or change their environment.
+		if record.ExecOnly || record.EngineHost == nil || !*record.EngineHost {
 			continue
 		}
 		if record.Name != host && host != contract.ControlPlane {

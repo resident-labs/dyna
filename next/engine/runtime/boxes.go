@@ -33,7 +33,7 @@ type boxStore interface {
 	AddHost(context.Context, box.Host) error
 	SetHostChecked(context.Context, box.Host) error
 	SetRoomShared(context.Context, []contract.RoomShared, time.Time) error
-	SetEngineHost(context.Context, contract.HostName, bool) error
+	SetEngineHost(context.Context, int64, bool) error
 	Session(context.Context, contract.SessionID) (store.Session, error)
 	Box(context.Context, contract.BoxID) (box.Box, error)
 	CheckBoxAccess(context.Context, contract.HostName, contract.BoxID) error
@@ -57,6 +57,7 @@ type Boxes struct {
 	Runtime           string
 	Layout            box.Layout
 	instructionsMu    sync.Mutex
+	providerProof     func(context.Context, box.AgyAdmission) (podman.ProviderProof, func() error, error)
 	hostRunner        podman.Runner
 	machineIDFile     string
 	instructionSaves  atomic.Uint64

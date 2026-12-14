@@ -35,7 +35,7 @@ func (s *Service) downloadDiscordFiles(ctx context.Context, room contract.RoomID
 	hosts, diskErr := s.store.Hosts(ctx)
 	diskLow := false
 	for _, h := range hosts {
-		if h.EngineHost != nil && *h.EngineHost && box.DiskLow(h.DiskBytes, h.DiskFloor) {
+		if !h.ExecOnly && h.EngineHost != nil && *h.EngineHost && box.DiskLow(h.DiskBytes, h.DiskFloor) {
 			diskLow = true
 		}
 	}

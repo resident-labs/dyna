@@ -31,7 +31,16 @@ volumes() { podman volume ls --format '{{.Name}}' --filter 'name=^dyna-box-' | s
 no_process() {
  if pgrep -f '^/opt/agy/antigravity([[:space:]]|$)' >/dev/null; then exit 32; else [[ $? == 1 ]] || exit 33; fi
 }
-no_process
+# Only the opaque launch fingerprint and immutable ID cross to the host.
+# The expected observation stays with the engine. Bracket the inventory
+# with process and isolation samples; an absent/duplicate subject is loss.
+provider=${3:-}
+if [[ -n $provider ]]; then
+ before=$(perl -e "$5" -- "$provider" "$4") || exit 37
+ [[ $before =~ ^[0-9a-f]{64}$ ]] || exit 37
+else
+ no_process
+fi
 ids=$(containers)
 names=$(volumes)
 pods() { podman pod ps --no-trunc --filter 'name=^dyna-pod-box_' --format '{{.ID}} {{.Name}}' | sort; }
@@ -74,9 +83,20 @@ while IFS= read -r name; do
  printf 'volume %s %s %s %s\n' "$id" "$name" "${epochs[$id]}" "$identity"
 done <<< "$names"
 [[ $expected == "$tagged" ]] || exit 33
-if [[ -n $ids ]]; then
- mapfile -t all <<< "$ids"
- for id in "${all[@]}"; do [[ $id =~ ^[0-9a-f]{64}$ ]] || exit 33; printf 'id %s\n' "$id"; done
+all=()
+found=0
+while IFS= read -r id; do
+ [[ -n $id ]] || continue
+ [[ $id =~ ^[0-9a-f]{64}$ ]] || exit 33
+ if [[ $id == "$provider" ]]; then
+  found=$((found+1))
+ else
+  all+=("$id")
+  printf 'id %s\n' "$id"
+ fi
+done <<< "$ids"
+[[ -z $provider || $found == 1 ]] || exit 37
+if (( ${#all[@]} )); then
  format='{"ID":{{json .ID}},"Name":{{json .Name}},"Box":{{json (index .Config.Labels "dyna.box")}},"Stack":{{json (index .Config.Labels "dyna.stack")}},"Pod":{{json .Pod}},"Infra":{{json .IsInfra}},"Status":{{json .State.Status}},"PID":{{.State.Pid}},"Restart":{{json .HostConfig.RestartPolicy.Name}},"Mounts":[{{range $i,$m := .Mounts}}{{if $i}},{{end}}{"Type":{{json .Type}},"Source":{{json .Source}},"Destination":{{json .Destination}},"Name":{{json .Name}},"RW":{{.RW}}}{{end}}]}'
  first=$(podman container inspect --format "$format" -- "${all[@]}")
  # A bind alias cannot be classified by its spelling. Do not descend into it.
@@ -98,8 +118,14 @@ end_names=$(volumes)
 end_disk=$(disk)
 end_pods=$(pods)
 [[ $pod_list == "$end_pods" && $ids == "$end_ids" && $names == "$end_names" && $names == "$end_disk" ]] || exit 36
-no_process
-printf 'complete %s\n' "$2"`
+if [[ -n $provider ]]; then
+ after=$(perl -e "$5" -- "$provider" "$4") || exit 37
+ [[ $before == "$after" ]] || exit 37
+else
+ no_process
+fi
+printf 'complete %s\n' "$2"
+if [[ -n $provider ]]; then printf 'provider %s\n' "$after"; fi`
 
 // AgyInspection keeps only a link to the inspected socket, not the driver
 // lock. The caller must release it on every exit from the inventory batch.
@@ -135,7 +161,7 @@ func (h *Host) InspectAgy(ctx context.Context, destination, cutover string) (Agy
 		return AgyInspection{}, err
 	}
 	inspection := AgyInspection{host: h, generation: h.Generation(), socket: socket}
-	inspection.Retained, err = h.inspectAgy(ctx, ssh, cutover)
+	inspection.Retained, err = h.inspectAgy(ctx, ssh, cutover, ProviderProof{})
 	if err == nil && !inspection.Current(h) {
 		err = errUnproven
 	}
@@ -146,11 +172,15 @@ func (h *Host) InspectAgy(ctx context.Context, destination, cutover string) (Agy
 	return inspection, nil
 }
 
-func (h *Host) inspectAgy(ctx context.Context, ssh []string, cutover string) ([]box.RetainedNamespace, error) {
+func (h *Host) inspectAgy(ctx context.Context, ssh []string, cutover string, proof ProviderProof) ([]box.RetainedNamespace, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	ctx = context.WithValue(ctx, remoteCancelKey{}, false)
-	out, err := h.executeFrame(ctx, ssh, nil, "bash", "-c", agyRetainedScript, "dyna-agy-retained", h.dataDir, cutover)
+	args := []string{"bash", "-c", agyRetainedScript, "dyna-agy-retained", h.dataDir, cutover}
+	if proof != (ProviderProof{}) {
+		args = append(args, proof.id, proof.launch, providerObservation)
+	}
+	out, err := h.executeFrame(ctx, ssh, nil, args...)
 	if err != nil {
 		var exit remoteExit
 		if errors.As(err, &exit) {
@@ -159,11 +189,20 @@ func (h *Host) inspectAgy(ctx context.Context, ssh []string, cutover string) ([]
 				return nil, errors.New("legacy agy process remains")
 			case 34:
 				return nil, errors.New("box namespace is busy or unverified")
+			case 37:
+				return nil, errProviderProof
 			case 36:
 				return nil, errors.New("container or volume inventory changed during verification")
 			}
 		}
 		return nil, errAgyInventory
+	}
+	if proof != (ProviderProof{}) {
+		var ok bool
+		out, ok = bytes.CutSuffix(out, []byte("provider "+proof.observation+"\n"))
+		if !ok {
+			return nil, errProviderProof
+		}
 	}
 	return retainedNamespaces(out, h.dataDir, cutover)
 }

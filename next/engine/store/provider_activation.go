@@ -254,7 +254,26 @@ func (s *Store) ProviderRuntimeStopped(ctx context.Context, live private.Activat
 
 // ProviderRuntimeStarting records attempt as the provider's live runtime before it is started, once no other may run.
 func (s *Store) ProviderRuntimeStarting(ctx context.Context, attempt private.Activation, now time.Time) error {
-	return s.switchStep(ctx, attempt, nil, "state=:switching AND live_account=''", "live_account=:target,live_generation=:attempt,updated_at=:now",
+	return s.switchStep(ctx, attempt, func(ctx context.Context, tx *sql.Tx) error {
+		if attempt.Provider != contract.ProviderAgy {
+			return nil
+		}
+		// After a restart, identifying a co-located registration requires a
+		// strict scan with the previous runtime gone. Do not race recovery by
+		// starting another one first. Roll back the live marker on refusal.
+		var unidentified, engines int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FILTER (WHERE engine_host IS NULL),count(*) FILTER (WHERE engine_host=1)
+            FROM hosts WHERE EXISTS (SELECT 1 FROM agy_cutover WHERE state='verified')`).Scan(&unidentified, &engines); err != nil {
+			return err
+		}
+		if unidentified > 0 {
+			return errors.New("Antigravity is waiting for host identification; check host reachability and retry after all registered hosts pass strict inspection")
+		}
+		if engines > 1 {
+			return errors.New("multiple registrations identify the engine's machine; resolve the duplicate registrations before retrying Antigravity")
+		}
+		return nil
+	}, "state=:switching AND live_account=''", "live_account=:target,live_generation=:attempt,updated_at=:now",
 		sql.Named("switching", contract.ProviderSwitching), sql.Named("now", now.UnixMilli()))
 }
 

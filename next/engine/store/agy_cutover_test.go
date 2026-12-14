@@ -11,6 +11,7 @@ import (
 
 	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/contract/private"
 )
 
 // agyStore is a store with ready hosts.
@@ -111,7 +112,7 @@ func TestBeginAgyCutoverRefusesBeforeAnyChange(t *testing.T) {
 			}
 		}, reason: "host node is not ready"},
 		{name: "engine host", setup: func(t *testing.T, s *Store) {
-			if err := s.SetEngineHost(t.Context(), "one", true); err != nil {
+			if err := s.SetEngineHost(t.Context(), 1, true); err != nil {
 				t.Fatal(err)
 			}
 		}, reason: "host one is the engine's own host"},
@@ -561,5 +562,142 @@ func TestBeginAgyCutoverRefusesEvenCleanPoolNodes(t *testing.T) {
 	}
 	if _, begun, err := s.AgyCutover(ctx); err != nil || begun {
 		t.Fatal("held a paid node", err)
+	}
+}
+
+// publishAgy stands in for the switch after a verified cutover: Antigravity serves account a, whose runtime is the live one.
+func publishAgy(t *testing.T, s *Store) {
+	t.Helper()
+	if _, err := s.writer.Exec(`UPDATE agy_cutover SET state='verified'; UPDATE provider_activations SET state='active',account='a',generation=1,target='',attempt=0,live_account='a',live_generation=1 WHERE provider='agy'`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A host the engine may be on, as every host is until this process tells it apart, admits as the engine's. Its reproof
+// carries the published Antigravity activation only when its runtime may serve and that host is the one the engine is on;
+// with nothing serving it is the strict inspection, and any doubt is an error.
+func TestAgyReproof(t *testing.T) {
+	ctx := t.Context()
+	s := agyStore(t, "one", "two")
+	admit := func(host contract.HostName) box.AgyAdmission {
+		t.Helper()
+		a, _, err := s.AgyAdmission(ctx, host, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	if _, err := s.AgyReproof(ctx, admit("one")); err == nil {
+		t.Fatal("reproof before the cutover")
+	}
+	if _, err := begin(ctx, s, clean); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := s.AgyReproof(ctx, admit("one")); err != nil || r.Activation != (private.Activation{}) || r.Cutover == "" || r.Registration != 1 {
+		t.Fatalf("reproof while held: %+v, %v", r, err)
+	}
+	publishAgy(t, s)
+	if err := s.ResetEngineHosts(ctx); err != nil {
+		t.Fatal(err)
+	}
+	one := admit("one")
+	if !one.Engine {
+		t.Fatal("a host not yet told apart from the engine's machine admitted as compute only")
+	}
+	// Identifying either remote host depends on the same strict inventory.
+	// Even the last unidentified registration cannot ask for a local boot.
+	for _, name := range []contract.HostName{"two", "one"} {
+		if r, err := s.AgyReproof(ctx, admit(name)); err != nil || r.Activation != (private.Activation{}) {
+			t.Fatalf("unidentified %s: %+v, %v", name, r, err)
+		}
+		if err := s.SetEngineHost(ctx, admit(name).Registration, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.ResetEngineHosts(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetEngineHost(ctx, 1, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AgyReproof(ctx, admit("one")); err == nil {
+		t.Fatal("accepted a confirmed engine while another host may be an alias")
+	}
+	if err := s.SetEngineHost(ctx, 2, false); err != nil {
+		t.Fatal(err)
+	}
+	if admit("two").Engine {
+		t.Fatal("a host told apart from the engine's machine admitted as the engine's")
+	}
+	r, err := s.AgyReproof(ctx, admit("one"))
+	if err != nil || r.Activation != (private.Activation{Provider: contract.ProviderAgy, Account: "a", Generation: 1}) || r.Revision == 0 || r.Ledger == 0 {
+		t.Fatalf("reproof on the engine's host: %+v, %v", r, err)
+	}
+	if again, err := s.AgyReproof(ctx, admit("one")); err != nil || again != r {
+		t.Fatalf("an unchanged store read another reproof: %+v, %v", again, err)
+	}
+	if _, err := s.AgyReproof(ctx, admit("two")); err == nil {
+		t.Fatal("reproof of a host that is not the engine's")
+	}
+	stale := admit("one")
+	stale.Destination = "ssh://elsewhere"
+	if _, err := s.AgyReproof(ctx, stale); err == nil {
+		t.Fatal("reproof on a stale registration")
+	}
+	if _, err := s.writer.Exec(`UPDATE provider_activations SET state='draining' WHERE provider='agy'`); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := s.AgyReproof(ctx, admit("one")); err != nil || r.Activation != (private.Activation{}) {
+		t.Fatalf("reproof while draining: %+v, %v", r, err)
+	}
+}
+
+// At engine start a published Antigravity activation is held when the engine's machine may be a compute host, its runtime
+// record and account kept; with every host told apart from it, it keeps serving.
+func TestHoldAgyOnEngineHost(t *testing.T) {
+	ctx := t.Context()
+	s := agyStore(t, "one")
+	if _, err := begin(ctx, s, clean); err != nil {
+		t.Fatal(err)
+	}
+	publishAgy(t, s)
+	before, err := s.ProviderActivations(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.HoldAgyOnEngineHost(ctx, time.UnixMilli(2)); err != nil {
+		t.Fatal(err)
+	}
+	if after, err := s.ProviderActivations(ctx); err != nil || after.Revision != before.Revision || after.Providers[contract.ProviderAgy].State != contract.ProviderActive {
+		t.Fatalf("held with every host told apart from the engine's machine: %+v, %v", after, err)
+	}
+	if err := s.SetEngineHost(ctx, 1, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.HoldAgyOnEngineHost(ctx, time.UnixMilli(3)); err != nil {
+		t.Fatal(err)
+	}
+	after, err := s.ProviderActivations(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agy := after.Providers[contract.ProviderAgy]
+	if agy.State != contract.ProviderHeld || agy.Live != agy.Activation || agy.Account != "a" || after.Revision == before.Revision {
+		t.Fatalf("after the hold: %+v, revision %d to %d", agy, before.Revision, after.Revision)
+	}
+}
+
+func TestAgyReproofIdentityCannotFollowReusedRegistration(t *testing.T) {
+	ctx := t.Context()
+	s := agyStore(t, "one")
+	removeHost(t, s, "one")
+	if err := s.AddHost(ctx, box.Host{Name: "one", SSH: "ssh://one", State: box.HostReady}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetEngineHost(ctx, 1, false); !errors.Is(err, ErrNotFound) {
+		t.Fatal("accepted identity from closed registration", err)
+	}
+	if err := s.AgyCutoverPossible(ctx); !errors.Is(err, ErrAgyCutoverImpossible) {
+		t.Fatal("replacement no longer needs identification", err)
 	}
 }

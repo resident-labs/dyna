@@ -236,7 +236,7 @@ func (s *admissionStore) AgyAdmission(context.Context, contract.HostName, bool) 
 func TestHeldHostsWaitForProof(t *testing.T) {
 	ctx := t.Context()
 	st := &admissionStore{admission: box.AgyAdmission{Registration: 1, Destination: "ssh://host", Retained: []box.RetainedNamespace{{Box: "box_r"}}}}
-	h, err := podman.New("ssh://host", t.TempDir(), "host", &inventoryRunner{}, "/data")
+	h, err := podman.New("ssh://host", t.TempDir(), "host", &inventoryRunner{cutover: "held"}, "/data")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -282,5 +282,16 @@ func TestHeldHostsWaitForProof(t *testing.T) {
 	}
 	if _, err := b.TerminalArgv(ctx, "host", ""); err != nil {
 		t.Fatalf("the host shell changed: %v", err)
+	}
+	// The engine's own machine is never placed on from a standing proof, and its commands need a fresh one.
+	if _, err := h.MachineID(ctx); err != nil || b.HostHealth("host") == contract.HostDegraded {
+		t.Fatal("ordinary remote did not gain proof", err)
+	}
+	st.admission.Engine = true
+	if health := b.HostHealth("host"); health != contract.HostDegraded {
+		t.Fatalf("the engine's machine is %q for placement", health)
+	}
+	if _, err := b.ExecArgv(ctx, "host", "box_1", "true"); err == nil {
+		t.Fatal("a command ran on the engine's machine with no fresh proof")
 	}
 }

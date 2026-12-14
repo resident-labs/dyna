@@ -12,12 +12,12 @@ import (
 // engine's own and a read-only inspection found each clean. The store needs at least one host, every one ready.
 func BeginAgyCutover(t testing.TB, st *store.Store) store.AgyCutover {
 	t.Helper()
-	hosts, err := st.Hosts(context.Background())
+	hosts, err := st.HostRegistrations(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, h := range hosts {
-		if err := st.SetEngineHost(context.Background(), h.Name, false); err != nil {
+	for _, h := range hosts.Open() {
+		if err := st.SetEngineHost(context.Background(), h.ID, false); err != nil {
 			t.Fatal(err)
 		}
 	}

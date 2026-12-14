@@ -171,7 +171,7 @@ type offlineRestoreStore struct{ beforeCutoverStore }
 func (offlineRestoreStore) Hosts(context.Context) ([]box.Host, error) {
 	return engineHosts("h"), nil
 }
-func (offlineRestoreStore) SetEngineHost(context.Context, contract.HostName, bool) error { return nil }
+func (offlineRestoreStore) SetEngineHost(context.Context, int64, bool) error { return nil }
 func (offlineRestoreStore) Boxes(context.Context) ([]box.Box, error) {
 	return []box.Box{{ID: "b", Session: "s", Host: "h", State: contract.BoxStopped}}, nil
 }
