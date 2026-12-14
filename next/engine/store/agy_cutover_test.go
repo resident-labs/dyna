@@ -565,13 +565,26 @@ func TestAgyReproof(t *testing.T) {
 	if !one.Engine {
 		t.Fatal("a host not yet told apart from the engine's machine admitted as compute only")
 	}
-	if _, err := s.AgyReproof(ctx, one); err == nil {
-		t.Fatal("reproof while two hosts may be the engine's")
+	// Identifying either remote host depends on the same strict inventory.
+	// Even the last unidentified registration cannot ask for a local boot.
+	for _, name := range []contract.HostName{"two", "one"} {
+		if r, err := s.AgyReproof(ctx, admit(name)); err != nil || r.Activation != (private.Activation{}) {
+			t.Fatalf("unidentified %s: %+v, %v", name, r, err)
+		}
+		if err := s.SetEngineHost(ctx, name, false); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := s.SetEngineHost(ctx, "two", false); err != nil {
+	if err := s.ResetEngineHosts(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.SetEngineHost(ctx, "one", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AgyReproof(ctx, admit("one")); err == nil {
+		t.Fatal("accepted a confirmed engine while another host may be an alias")
+	}
+	if err := s.SetEngineHost(ctx, "two", false); err != nil {
 		t.Fatal(err)
 	}
 	if admit("two").Engine {
