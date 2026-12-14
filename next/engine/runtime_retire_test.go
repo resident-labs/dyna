@@ -52,7 +52,8 @@ func TestPredecessorLookupFailureKeepsOnlyTheWorkerBarrier(t *testing.T) {
 		if verdict == nil {
 			check(nil, contract.ProviderActive, 0)
 		} else {
-			check(verdict, contract.ProviderHeld, 1)
+			// A failed retirement keeps only this worker's claim; the provider keeps serving.
+			check(verdict, contract.ProviderActive, 1)
 		}
 	}
 }
