@@ -175,4 +175,20 @@ func TestQuotaTransfer(t *testing.T) {
 		t.Fatalf("held runtime changed: %v", err)
 	}
 	check("start a", "stop a", "start b")
+
+	// A managed PiG provider without a provider-specific upstream classifier
+	// can still have a trusted local admission refusal. Never cross providers.
+	if err := r.st.SaveProxyAuth(r.ctx, store.ProxyAuth{ID: "po2", Provider: "openai-compatible-opencode-go", Record: []byte("{}")}, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.st.BindAccount(r.ctx, "o2", "po2", contract.ProviderOpencodeGo, "second OpenCode Go"); err != nil {
+		t.Fatal(err)
+	}
+	files = append(files, model.Credential{ID: "po2", Index: "o2", State: model.CredentialConnected, Models: []string{"glm-5.3"}})
+	if _, problem := r.activate("o"); problem != nil {
+		t.Fatal(problem)
+	}
+	places.Store(`[{"auth_index":"z","rank":1},{"auth_index":"o2","rank":2}]`)
+	files[3].PauseReason = denied
+	check("start a", "stop a", "start b", "start o", "stop o", "start o2")
 }

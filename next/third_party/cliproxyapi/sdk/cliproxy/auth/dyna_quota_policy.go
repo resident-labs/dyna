@@ -60,6 +60,19 @@ func withDynaQuotaAttempts(ctx context.Context) context.Context {
 	return context.WithValue(ctx, dynaQuotaAttemptsKey{}, new(atomic.Uint32))
 }
 
+// A single credential selected by Dyna was refused before dispatch. Keep
+// proof on that exact reading, not on count requests or pool failures.
+func dynaGenerationQuota(ctx context.Context, err error) error {
+	var spent *dynaQuotaSpentError
+	if errors.As(err, &spent) && spent.denied != nil {
+		ids, _ := ctx.Value(dynaEligibleContextKey{}).(map[string]struct{})
+		if _, ok := ids[spent.id]; ok && len(ids) == 1 {
+			spent.denied.Store(true)
+		}
+	}
+	return dynaTerminalQuota(ctx, err)
+}
+
 // dynaTerminalQuota marks only a terminal failure from a pool that reported
 // quota refusals, not one with an independent transient failure to retry.
 func dynaTerminalQuota(ctx context.Context, err error) error {
@@ -124,15 +137,26 @@ func (auth *Auth) observeDynaDenial(result Result, now time.Time, dispatched uin
 	auth.dynaDenial = dynaQuotaDenial{until: now.Add(ttl), through: dispatched}
 }
 
-// DynaCredentialPause reports a provider-confirmed denial or a
+// DynaCredentialPause reports a provider or local admission denial or a
 // non-terminal cooldown or availability block (not disabled, signed out, or
 // merely awaiting a normal OAuth access-token refresh).
-func DynaCredentialPause(auth *Auth, now time.Time) (reason string, until time.Time, paused bool) {
+func (m *Manager) DynaCredentialPause(auth *Auth, now time.Time) (reason string, until time.Time, paused bool) {
 	if auth == nil || auth.Disabled || auth.Status == StatusDisabled || hasUnauthorizedAuthFailure(auth) {
 		return "", time.Time{}, false
 	}
 	if auth.dynaDenial.until.After(now) && auth.RefreshError == nil {
 		return "quota_reached", auth.dynaDenial.until, true
+	}
+	// An empty model matches only account-wide windows. An exhausted
+	// balance, a model limit or a meter without a refusal cannot transfer.
+	if hint, ok := m.quotaBoard.hint(auth); ok && hint.denied != nil && hint.denied.Load() && auth.RefreshError == nil {
+		if spent, reset := hint.dynaSpent("", now); spent {
+			expiry := hint.ObservedAt.Add(SoonestResetRefreshInterval)
+			if reset.IsZero() || reset.After(expiry) {
+				reset = expiry
+			}
+			return "quota_reached", reset, true
+		}
 	}
 	var blocked bool
 	var block blockReason
