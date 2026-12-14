@@ -289,6 +289,7 @@ func Run(ctx context.Context, cfg Config) error {
 	service.SetUsage(quotas)
 	connections := proxy.Connections(managementKey, st, time.Now)
 	accounts := service.ConfigureAccounts(connections, quotas)
+	accounts.SetProviderRuntimes(supervisor, contract.HarnessPig)
 	// A search counts among its accounts' running requests, so a provider's switch waits for it and ends it.
 	search := websearch.New(st, time.Now, accounts.CountedClients(proxy.SearchClient), quotas.CachedUsage)
 	// A switch this engine's predecessor left under way is held: how far its stop or start got is unknown.
@@ -337,7 +338,6 @@ func Run(ctx context.Context, cfg Config) error {
 	})
 	apiServer.SetLocalModelRoute(drain.Wrap(proxy.Local(st, accounts.LocalPolicy())))
 	service.SetRuntime(ctx, supervisor, apiServer.Conversation)
-	accounts.SetProviderRuntimes(supervisor, contract.HarnessPig)
 	apiServer.SetConversations(service)
 	apiServer.SetConversationModelRoute(func(c api.Conversation, pin api.Pin) http.Handler { return accounts.ConversationModel(proxy, c, pin) })
 	apiServer.Build = build
