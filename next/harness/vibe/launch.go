@@ -219,7 +219,7 @@ func (h *Harness) Connect(ctx context.Context) (err error) {
 			}
 		}
 	}()
-	if !p.Capabilities.MCP.HTTP || !p.Capabilities.LoadSession {
+	if !p.Capabilities.MCP.HTTP || !p.Capabilities.LoadSession || !p.Capabilities.Prompt.Image {
 		return ErrSetup
 	}
 	method := "session/new"

@@ -97,6 +97,7 @@ func (w conversationWorker) openACPAgent(client *Client, hello contract.RuntimeH
 			cfg.ToolInstructions, cfg.Activity, cfg.CancelTimeout = instructions, activity, agentSettle/2
 			h, err := vibe.Prepare(cfg)
 			if err == nil {
+				sandbox.BindImageCheck(h.Vision)
 				err = h.Connect(ctx)
 			}
 			if err == vibe.ErrSetup {

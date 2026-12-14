@@ -1,4 +1,4 @@
-package acp
+package agy
 
 import (
 	"bytes"
@@ -16,10 +16,10 @@ import (
 
 // Attachment limits are T3's (ACPS:336-539; PROVIDER_SEND_TURN_MAX_IMAGE_BYTES and _FILE_BYTES).
 const (
-	MaxImageBytes = 10 << 20
+	maxImageBytes = 10 << 20
 	maxAudioBytes = 20 << 20
 	maxTextBytes  = 1 << 20
-	MaxTotalBytes = 50 << 20
+	maxTotalBytes = 50 << 20
 )
 
 var (
@@ -45,7 +45,7 @@ type attachment struct {
 
 // nativeAttachment skips unsupported and path-only files before fetching any
 // bytes. An over-limit image is a turn error, as in T3 (ACPS:413-539).
-func nativeAttachment(f contract.TurnFile, p Media, remaining int64) (attachment, error) {
+func nativeAttachment(f contract.TurnFile, p *process, remaining int64) (attachment, error) {
 	ext := strings.ToLower(filepath.Ext(f.Path))
 	mt := extraTypes[ext]
 	if mt == "" {
@@ -53,13 +53,13 @@ func nativeAttachment(f contract.TurnFile, p Media, remaining int64) (attachment
 	}
 	a := attachment{path: f.Path, mimeType: mt}
 	switch {
-	case imageTypes[mt] && p.Image:
-		a.limit = MaxImageBytes
-	case audioTypes[mt] && p.Audio:
+	case imageTypes[mt] && p.image:
+		a.limit = maxImageBytes
+	case audioTypes[mt] && p.audio:
 		a.limit = maxAudioBytes
-	case mt == "application/pdf" && p.Embedded:
-		a.limit = MaxTotalBytes
-	case p.Embedded && (strings.HasPrefix(mt, "text/") || textTypes[mt] || textExtensions[ext]):
+	case mt == "application/pdf" && p.embedded:
+		a.limit = maxTotalBytes
+	case p.embedded && (strings.HasPrefix(mt, "text/") || textTypes[mt] || textExtensions[ext]):
 		a.limit = maxTextBytes
 		if mt == "" {
 			a.mimeType = "text/plain"
@@ -75,17 +75,17 @@ func nativeAttachment(f contract.TurnFile, p Media, remaining int64) (attachment
 
 func (a attachment) tooLarge() error {
 	if imageTypes[a.mimeType] {
-		return fmt.Errorf("image %q is too large: ACP accepts images up to 10 MiB and 50 MiB of native attachments per message", filepath.Base(a.path))
+		return fmt.Errorf("image %q is too large: agy accepts images up to 10 MiB and 50 MiB of native attachments per message", filepath.Base(a.path))
 	}
 	return nil // stays path-only
 }
 
-// AttachmentBlocks uses the bytes returned by compute, not a provider-local
+// attachmentBlocks uses the bytes returned by compute, not a provider-local
 // path. The URI labels the embedded resource; even a PDF is sent inline, not
 // as a resource_link that would need a second, unscoped filesystem read.
-func AttachmentBlocks(attachments []attachment, files map[string][]byte) ([]map[string]any, error) {
+func attachmentBlocks(attachments []attachment, files map[string][]byte) ([]map[string]any, error) {
 	var blocks []map[string]any
-	remaining := int64(MaxTotalBytes)
+	remaining := int64(maxTotalBytes)
 	for _, a := range attachments {
 		data, ok := files[a.path]
 		if !ok {
@@ -100,7 +100,7 @@ func AttachmentBlocks(attachments []attachment, files map[string][]byte) ([]map[
 		}
 		switch {
 		case imageTypes[a.mimeType]:
-			blocks = append(blocks, ImageBlock(a.mimeType, base64.StdEncoding.EncodeToString(data)))
+			blocks = append(blocks, imageBlock(a.mimeType, base64.StdEncoding.EncodeToString(data)))
 		case audioTypes[a.mimeType]:
 			blocks = append(blocks, map[string]any{"type": "audio", "data": base64.StdEncoding.EncodeToString(data), "mimeType": a.mimeType})
 		default:
@@ -121,7 +121,7 @@ func AttachmentBlocks(attachments []attachment, files map[string][]byte) ([]map[
 	return blocks, nil
 }
 
-func ImageBlock(mimeType, data string) map[string]any {
+func imageBlock(mimeType, data string) map[string]any {
 	return map[string]any{"type": "image", "data": data, "mimeType": mimeType}
 }
 
@@ -149,28 +149,4 @@ func decodeText(data []byte) (string, bool) {
 		return "", false
 	}
 	return s, !strings.ContainsRune(s, 0)
-}
-
-type Media struct{ Image, Audio, Embedded bool }
-
-func IsImage(mimeType string) bool { return imageTypes[mimeType] }
-
-// Attachments adds only supported files to a bounded compute read.
-func Attachments(inputs []contract.TurnInput, paths []string, p Media) ([]attachment, []string, error) {
-	var attachments []attachment
-	remaining := int64(MaxTotalBytes)
-	for _, input := range inputs {
-		for _, file := range input.Files {
-			a, err := nativeAttachment(file, p, remaining)
-			if err != nil {
-				return nil, nil, err
-			}
-			if a.path != "" {
-				paths = append(paths, file.Path)
-				attachments = append(attachments, a)
-				remaining -= file.Bytes
-			}
-		}
-	}
-	return attachments, paths, nil
 }

@@ -35,7 +35,7 @@ type reply struct {
 // The live preamble replaces the hello snapshot. The exact-generation
 // baseline follows the native session across a clean idle checkpoint.
 func (h *Harness) context() map[string]string {
-	sections := map[string]string{"preamble": h.cfg.Instructions}
+	sections := map[string]string{string(contract.ContextPreamble): h.cfg.Instructions}
 	for _, s := range h.sections {
 		sections[string(s.Key)] = s.Text
 	}
@@ -48,7 +48,7 @@ func (h *Harness) writeContext(text *strings.Builder) {
 	if h.baseline == nil {
 		fmt.Fprintf(text, "<dyna_instructions>\n%s\n</dyna_instructions>\n", current["preamble"])
 		for _, s := range h.sections {
-			if s.Key != "preamble" {
+			if s.Key != contract.ContextPreamble {
 				fmt.Fprintf(text, "<external_%s>\n%s\n</external_%s>\n", s.Key, s.Text, s.Key)
 			}
 		}
@@ -87,18 +87,7 @@ func (h *Harness) blocks(ctx context.Context, id contract.TurnID, inputs []contr
 		fmt.Fprintf(&text, "<user_request>\n%s\n</user_request>\n", body)
 	}
 	blocks := []map[string]any{{"type": "text", "text": strings.ReplaceAll(text.String(), "@", "@\u200b")}}
-	attachments, paths, err := acp.Attachments(inputs, nil, acp.Media{Image: h.p.Capabilities.Prompt.Image})
-	if err != nil || len(paths) == 0 {
-		return blocks, err
-	}
-	if h.cfg.ReadFiles == nil {
-		return nil, errors.New("Vibe needs a compute file reader")
-	}
-	files, err := h.cfg.ReadFiles(ctx, id, paths)
-	if err != nil {
-		return nil, err
-	}
-	images, err := acp.AttachmentBlocks(attachments, files)
+	images, err := h.images(ctx, id, inputs)
 	return append(blocks, images...), err
 }
 

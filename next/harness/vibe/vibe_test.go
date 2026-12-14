@@ -3,6 +3,7 @@ package vibe
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -112,7 +113,7 @@ func TestPolicyAndCredentials(t *testing.T) {
 }
 
 func TestNegotiationFailsBeforeInput(t *testing.T) {
-	for _, mode := range []string{"setup", "old", "no-http", "no-load", "bad-agent", "bad-mode", "bad-model", "unlisted-model", "bad-thinking", "unlisted-thinking"} {
+	for _, mode := range []string{"setup", "old", "no-http", "no-load", "no-image", "bad-agent", "bad-mode", "bad-model", "unlisted-model", "bad-thinking", "unlisted-thinking"} {
 		t.Run(mode, func(t *testing.T) {
 			c := fixture(t)
 			put(t, filepath.Join(c.Home, "fixture"), mode)
@@ -177,7 +178,7 @@ func TestExactLoadAndSerialDelivery(t *testing.T) {
 	if recovered, ok, err := again.Recover("turn", first); err != nil || !ok || recovered.Final != got.Final {
 		t.Fatalf("recovery: %+v %v", recovered, err)
 	}
-	if err := again.SetPromptSections(ctx, []contract.ContextSection{{Key: "preamble", Text: "updated session rules"}}); err != nil {
+	if err := again.SetPromptSections(ctx, []contract.ContextSection{{Key: contract.ContextPreamble, Text: "updated session rules"}}); err != nil {
 		t.Fatal(err)
 	}
 	got, err = again.Start(ctx, "later", []contract.TurnInput{{Delivery: 3, Text: "/clear @/private/image.png"}}, nil)
@@ -230,5 +231,48 @@ func TestFailureAndCancel(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestImagesNeverDegradeToText(t *testing.T) {
+	c := fixture(t)
+	var reads int
+	c.ReadFiles = func(_ context.Context, _ contract.TurnID, paths []string) (map[string][]byte, error) {
+		reads++
+		return map[string][]byte{"wrong.jpg": []byte("not an image")}, nil
+	}
+	h := open(t, c)
+	cache := filepath.Join(c.Home, "vibe", "model_catalog_cache.json")
+	record := func(id string, vision bool, stored int64) string {
+		return fmt.Sprintf(`{"private-fixture-account":{"stored_at_timestamp":%d,"payload":{"models":[{"id":%q,"capabilities":{"vision":%t}}]}}}`, stored, id, vision)
+	}
+	now := time.Now().Unix()
+	tries := 0
+	refuse := func(files ...contract.TurnFile) {
+		t.Helper()
+		tries++
+		seq := contract.DeliverySeq(tries)
+		_, err := h.Start(t.Context(), "image", []contract.TurnInput{{Text: "[Dyna] Attached: /input/blob (image/png, 1 KB, shown to you).", Delivery: seq, Files: files}}, nil)
+		if err == nil || strings.Contains(err.Error(), "private-fixture-account") {
+			t.Fatalf("image refusal: %v", err)
+		}
+		if delivered, err := h.Delivered(t.Context(), seq); err != nil || delivered {
+			t.Fatal("refusal consumed input")
+		}
+	}
+	for _, failure := range []string{record(c.Model.ID, false, now), record("another", true, now), record(c.Model.ID, true, 1), "not-json"} {
+		put(t, cache, failure)
+		refuse(contract.TurnFile{Path: "/input/blob", Bytes: 64})
+	}
+	put(t, cache, record(c.Model.ID, true, now))
+	refuse(contract.TurnFile{Path: "over.png", Bytes: 7864321})
+	refuse(slices.Repeat([]contract.TurnFile{{Path: "a.jpg", Bytes: 10}}, 9)...)
+	if reads != 0 {
+		t.Fatal("downloaded for unsupported model or over limit")
+	}
+	refuse(contract.TurnFile{Path: "missing.gif"})
+	refuse(contract.TurnFile{Path: "wrong.jpg"})
+	if reads != 2 || strings.Contains(read(t, filepath.Join(c.Home, "fake.log")), `"session/prompt"`) {
+		t.Fatal("missing or invalid bytes silently became text")
 	}
 }

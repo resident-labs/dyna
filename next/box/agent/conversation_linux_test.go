@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"image"
+	"image/color"
+	"image/draw"
 	"image/jpeg"
 	"net/http"
 	"os"
@@ -165,7 +167,10 @@ func testConversation(t *testing.T, adapter contract.Harness) {
 	prompts := []string{"first task", "second task", "after parking"}
 	answers := []string{"first answer", "second answer", "third answer"}
 	var picture bytes.Buffer
-	if err := jpeg.Encode(&picture, image.NewRGBA(image.Rect(0, 0, 32, 32)), nil); err != nil {
+	img := image.NewRGBA(image.Rect(0, 0, 32, 32))
+	draw.Draw(img, image.Rect(0, 0, 16, 32), image.NewUniform(color.RGBA{R: 255, A: 255}), image.Point{}, draw.Src)
+	draw.Draw(img, image.Rect(16, 0, 32, 32), image.NewUniform(color.RGBA{B: 255, A: 255}), image.Point{}, draw.Src)
+	if err := jpeg.Encode(&picture, img, nil); err != nil {
 		t.Fatal(err)
 	}
 	file := contract.TurnFile{Path: filepath.Join(box.AttachmentFolder, "3", "role.jpg"), Bytes: int64(picture.Len())}
@@ -182,8 +187,11 @@ func testConversation(t *testing.T, adapter contract.Harness) {
 	} else if adapter == contract.HarnessVibe {
 		worker = fakeVibeWorker(t, &hello)
 		writeSession(t, filepath.Join(home, "fixture"), "setup")
-		prompts[0], prompts[1] = "addon-check", "say second answer"
-		answers = []string{"addon OK", "second answer", "image seen"}
+		if err := os.WriteFile(filepath.Join(checkout, "sample.jpg"), picture.Bytes(), 0600); err != nil {
+			t.Fatal(err)
+		}
+		prompts[0], prompts[1] = "addon-check", "read-picture"
+		answers = []string{"addon OK", "red left, blue right", "red left, blue right"}
 	} else {
 		writeSession(t, filepath.Join(cwd, "sample.txt"), "wrong local file")
 		writeSession(t, filepath.Join(cwd, "AGENTS.md"), "wrong local instructions")

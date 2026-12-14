@@ -254,6 +254,7 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 			cfg.ReadFiles, cfg.Activity, cfg.Finished = remote.ReadFiles, activity.set, activity.finish
 			h, err := vibe.Prepare(cfg)
 			if err == nil {
+				sandbox.BindImageCheck(h.Vision)
 				err = h.Connect(startup)
 			}
 			if err == vibe.ErrStateLost {

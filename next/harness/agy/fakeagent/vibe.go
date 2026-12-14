@@ -1,8 +1,11 @@
 package fakeagent
 
 import (
+	"bytes"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
+	"image/jpeg"
 	"io"
 	"net/http"
 	"os"
@@ -34,7 +37,7 @@ func RunVibe(in io.Reader, out io.Writer) {
 			if mode == "old" {
 				version = "3.1.5"
 			}
-			a.reply(m.ID, map[string]any{"protocolVersion": 1, "agentInfo": map[string]string{"name": "@mistralai/mistral-vibe", "version": version}, "agentCapabilities": map[string]any{"mcpCapabilities": map[string]bool{"http": mode != "no-http"}, "promptCapabilities": map[string]bool{"image": true}, "loadSession": mode != "no-load"}})
+			a.reply(m.ID, map[string]any{"protocolVersion": 1, "agentInfo": map[string]string{"name": "@mistralai/mistral-vibe", "version": version}, "agentCapabilities": map[string]any{"mcpCapabilities": map[string]bool{"http": mode != "no-http"}, "promptCapabilities": map[string]bool{"image": mode != "no-image"}, "loadSession": mode != "no-load"}})
 		case "session/new", "session/load":
 			var p struct {
 				SessionID  string
@@ -86,7 +89,7 @@ func RunVibe(in io.Reader, out io.Writer) {
 		case "session/prompt":
 			var p struct {
 				SessionID string
-				Prompt    []struct{ Text, Type string }
+				Prompt    []struct{ Text, Type, Data, MimeType string }
 			}
 			json.Unmarshal(m.Params, &p)
 			if p.SessionID != a.sid || len(p.Prompt) == 0 || !strings.HasPrefix(p.Prompt[0].Text, "<") && !strings.HasPrefix(p.Prompt[0].Text, "[Context update]") {
@@ -101,8 +104,34 @@ func RunVibe(in io.Reader, out io.Writer) {
 				a.fail(m.ID, -32603, "private refusal")
 				continue
 			}
+			if text == "read-picture" {
+				result, err := a.servers["sandbox"].call("read", map[string]any{"path": "sample.jpg"})
+				if err != nil || result.IsError || len(result.Content) == 0 {
+					return
+				}
+				im := result.Content[len(result.Content)-1]
+				if im.Type != "image" {
+					return
+				}
+				p.Prompt = append(p.Prompt, struct{ Text, Type, Data, MimeType string }{Type: im.Type, Data: im.Data, MimeType: im.MimeType})
+			}
 			if len(p.Prompt) > 1 && p.Prompt[1].Type == "image" {
-				text = "say image seen"
+				// Decode the native block and render the fixture's red/blue halves.
+				block := p.Prompt[1]
+				data, err := base64.StdEncoding.DecodeString(block.Data)
+				if err != nil || block.MimeType != "image/jpeg" {
+					return
+				}
+				img, err := jpeg.Decode(bytes.NewReader(data))
+				if err != nil || img.Bounds().Dx() != 32 || img.Bounds().Dy() != 32 {
+					return
+				}
+				l, _, _, _ := img.At(4, 4).RGBA()
+				_, _, r, _ := img.At(24, 4).RGBA()
+				if l < 60000 || r < 60000 {
+					return
+				}
+				text = "say red left, blue right"
 			}
 			args, _ := json.Marshal(map[string]any{"prompt": []map[string]string{{"type": "text", "text": text}}})
 			a.handle(m.ID, m.Method, args)

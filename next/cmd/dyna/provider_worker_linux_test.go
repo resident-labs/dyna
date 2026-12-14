@@ -35,7 +35,7 @@ func TestPiGWorkerStaleChannelAfterRestart(t *testing.T) {
 	defer fd.Close()
 	cmd := exec.CommandContext(ctx, "/proc/self/exe", "provider-worker")
 	cmd.Dir = home
-	cmd.Env = []string{"DYNA_TEST_CLI=1", "HOME=" + home, "PI_CODING_AGENT_DIR=" + filepath.Join(home, "pi"), "PATH=" + os.Getenv("PATH")}
+	cmd.Env = []string{"DYNA_TEST_CLI=1", "DYNA_PROVIDER_ADAPTER=" + string(contract.HarnessPig), "HOME=" + home, "PI_CODING_AGENT_DIR=" + filepath.Join(home, "pi"), "PATH=" + os.Getenv("PATH")}
 	cmd.ExtraFiles = []*os.File{fd}
 	cmd.Stderr = os.Stderr
 	if err := cmd.Start(); err != nil {
