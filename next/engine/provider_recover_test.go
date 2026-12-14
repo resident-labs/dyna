@@ -123,7 +123,7 @@ func TestLostRuntimeSelfHealsOncePerGeneration(t *testing.T) {
 	}
 }
 
-func TestLostRuntimeFailedRecoveryRevertsAndRetriesAfterCooldown(t *testing.T) {
+func TestLostRuntimeFailedRecoveryStaysClosedAndRetriesAfterCooldown(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newGateRig(t, gateProfiles)
 		a := r.actions
@@ -146,8 +146,8 @@ func TestLostRuntimeFailedRecoveryRevertsAndRetriesAfterCooldown(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if row := snap.Providers[gen1.Provider]; !row.Serving() || row.Activation != gen1 {
-				t.Fatalf("after clean failed recovery = %+v, want active gen1", row)
+			if row := snap.Providers[gen1.Provider]; !row.Recovering() || row.Activation != gen1 || row.Live != (private.Activation{}) {
+				t.Fatalf("after clean failed recovery = %+v, want closed route with no live runtime", row)
 			}
 			time.Sleep(healCooldown - time.Millisecond)
 			if i == 0 {
@@ -216,9 +216,17 @@ func TestLostRuntimeCooldownEndsOnShutdownOrSupersession(t *testing.T) {
 					}
 				}
 				lost, peer := r.runtimes.started[0], r.runtimes.started[1]
-				r.runtimes.probe = func(call string) { r.runtimes.failStart = call == "start a" }
+				if reason == "switch" {
+					// A manual switch can still win before the recovery claim.
+					a.removeMu.Lock()
+				} else {
+					r.runtimes.probe = func(call string) { r.runtimes.failStart = call == "start a" }
+				}
 				a.RecoverLostRuntime(lost)
 				synctest.Wait()
+				if reason == "switch" {
+					a.removeMu.Unlock()
+				}
 				// Another provider can heal while this one waits.
 				a.RecoverLostRuntime(peer)
 				synctest.Wait()

@@ -414,21 +414,15 @@ func (a *AccountActions) runSwitch(ctx context.Context, before store.ProviderAct
 		row.State, row.Attempt, row.Live, row.Detail = state, attempt, live, detail
 		return row
 	}
-	// A failed recovery stays retryable. If a new runtime might still be alive,
-	// leave its exact identity recorded and the route closed across restarts.
+	// Keep the route closed and the last known live identity recorded. Even
+	// after a clean stop, peers need to see recovery until a replacement serves.
 	hold := func(detail string) (store.ProviderActivation, *contract.Error) {
 		if mode == switchRecover {
 			a.flights.end(provider)
 			if live.Account != "" {
 				a.runtimes.Revoke(live)
 			}
-			problem := &contract.Error{Code: contract.ErrUnavailable, Message: detail}
-			if before.Serving() && (live.Account == "" || live == before.Activation) {
-				if err := a.service.store.RevertLostRuntimeSwitch(ctx, attempt, a.service.now()); err == nil {
-					return before, problem
-				}
-			}
-			return left(contract.ProviderSwitching, detail), problem
+			return left(contract.ProviderSwitching, detail), &contract.Error{Code: contract.ErrUnavailable, Message: detail}
 		}
 		if err := a.service.store.HoldProviderSwitch(ctx, attempt, detail, a.service.now()); err != nil {
 			log.Printf("provider %s: hold the switch to %s: %v", provider, attempt.Account, err)

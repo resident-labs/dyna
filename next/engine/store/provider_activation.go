@@ -281,20 +281,6 @@ func (s *Store) BeginLostRuntimeSwitch(ctx context.Context, lost private.Activat
 	return before, attempt, err
 }
 
-// RevertLostRuntimeSwitch restores the prior active row after a failed
-// lost-runtime recovery when no unknown new live container remains, so recovery
-// can retry after backoff instead of holding the provider.
-func (s *Store) RevertLostRuntimeSwitch(ctx context.Context, attempt private.Activation, now time.Time) error {
-	return s.Write(ctx, func(tx *sql.Tx) error {
-		return switchStep(ctx, tx, attempt,
-			"state=:switching AND (live_account='' OR (live_account=account AND live_generation=generation))",
-			"state=:active,target='',attempt=0,live_account=account,live_generation=generation,detail='',updated_at=:now",
-			sql.Named("switching", contract.ProviderSwitching),
-			sql.Named("active", contract.ProviderActive),
-			sql.Named("now", now.UnixMilli()))
-	})
-}
-
 func (s *Store) beginProviderSwitch(ctx context.Context, legacy LegacyRoutes, provider contract.AccountProvider, account contract.AccountID, now time.Time, exhausted *private.Activation) (before ProviderActivation, attempt private.Activation, err error) {
 	err = s.Write(ctx, func(tx *sql.Tx) error {
 		row, err := scanActivation(tx.QueryRowContext(ctx, "SELECT "+activationColumns+" FROM provider_activations WHERE provider=?", provider))

@@ -12,6 +12,7 @@ import (
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/contract/private"
 	"github.com/resident-labs/dyna/engine/providerhost"
+	"github.com/resident-labs/dyna/engine/store"
 )
 
 type incidentHost struct {
@@ -65,7 +66,7 @@ func (*incidentHost) Retire(context.Context, private.Activation, contract.Sessio
 }
 
 func TestRuntimeLossWakesOwnerDM(t *testing.T) {
-	for _, phase := range []string{"before-admission", "after-tool", "peer-recovered"} {
+	for _, phase := range []string{"before-admission", "after-tool", "peer-recovered", "peer-start-failed"} {
 		t.Run(phase, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
 			defer cancel()
@@ -111,7 +112,44 @@ func TestRuntimeLossWakesOwnerDM(t *testing.T) {
 				if result, p := tool(ctx, s, c, toolRequest(start.Turn, "once", "bash", map[string]string{"command": "echo ran >> effects"})); p != nil || result.IsError || result.Error != "" {
 					t.Fatal(result, p)
 				}
-				if phase == "peer-recovered" {
+				switch phase {
+				case "peer-recovered":
+					s.providerGate.recoverLostRuntime(ctx, a)
+				case "peer-start-failed":
+					// A peer starts a replacement. Our claim is rejected, but
+					// the replacement fails before we can finish this turn.
+					session, err := s.store.Session(ctx, sid)
+					if err != nil {
+						t.Fatal(err)
+					}
+					conv, err := s.store.SessionConversation(ctx, sid)
+					if err != nil {
+						t.Fatal(err)
+					}
+					before, attempt, err := s.store.BeginLostRuntimeSwitch(ctx, a, time.Now())
+					if err != nil {
+						t.Fatal(err)
+					}
+					_, held := s.store.ClaimWorker(ctx, c, start.Turn)
+					if held != store.ErrConversationHeld {
+						t.Fatal(held)
+					}
+					h.failStart = true
+					if _, problem := s.providerGate.runSwitch(ctx, before, attempt, nil, switchRecover); problem == nil {
+						t.Fatal("did not fail first replacement")
+					}
+					h.failStart = false
+					if err := s.failRuntimeTurn(ctx, session, conv, held); err != nil {
+						t.Fatal(err)
+					}
+					var wake, retry int64
+					if err := s.store.Read().QueryRow("SELECT wake,runtime_retry FROM deliveries WHERE to_id=? ORDER BY seq DESC LIMIT 1", sid).Scan(&wake, &retry); err != nil {
+						t.Fatal(err)
+					}
+					if wake != 1 || retry != a.Generation {
+						t.Fatalf("peer startup failure lost DM wake: wake=%d runtime_retry=%d", wake, retry)
+					}
+
 					s.providerGate.recoverLostRuntime(ctx, a)
 				}
 				close(h.fault)
