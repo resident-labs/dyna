@@ -1,17 +1,15 @@
 package agy
 
 import (
-	"bufio"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"slices"
-	"strconv"
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/harness"
+	"github.com/resident-labs/dyna/harness/acp"
 	"github.com/resident-labs/dyna/harness/agy/handoff"
 )
 
@@ -22,82 +20,8 @@ func (h *Harness) Continue(ctx context.Context, id contract.TurnID, started func
 	return h.Start(ctx, id, []contract.TurnInput{{Text: "Continue where you left off."}}, started)
 }
 
-// Recover reports the turn settled only if the mirror shows it finished: after the turn's first input, the last entry is an
-// assistant message that ends the turn, with no tool call. Otherwise the runner calls Continue.
 func (h *Harness) Recover(id contract.TurnID, inputs []contract.TurnInput) (contract.TurnEnded, bool, error) {
-	if len(inputs) == 0 {
-		return contract.TurnEnded{Turn: id}, false, errors.New("recovery needs at least one input")
-	}
-	file, err := os.Open(h.mirrorPath())
-	if errors.Is(err, os.ErrNotExist) {
-		return contract.TurnEnded{Turn: id}, false, nil
-	}
-	if err != nil {
-		return contract.TurnEnded{Turn: id}, false, err
-	}
-	defer file.Close()
-	want := strconv.FormatInt(int64(inputs[0].Delivery), 10)
-	found, kept, final, stopped := false, "", "", false
-	reader := bufio.NewReaderSize(file, 1<<20)
-	for {
-		line, err := reader.ReadBytes('\n')
-		if err != nil {
-			break // EOF; a line left unfinished by a crash is not read
-		}
-		var entry struct {
-			Type    string
-			Message struct {
-				Role       string
-				DeliveryID string
-				StopReason string
-				Detached   bool
-				Content    []struct{ Type, Text string }
-			}
-		}
-		if json.Unmarshal(line, &entry) != nil || entry.Type != "message" {
-			continue
-		}
-		m := entry.Message
-		if m.Detached {
-			continue // what agy did on its own after the turn is no part of it, whatever the turn's ending was
-		}
-		if m.Role == "user" && m.DeliveryID == want {
-			found, kept, final, stopped = true, "", "", false
-			continue
-		}
-		if !found {
-			continue
-		}
-		if m.Role == "user" {
-			kept, final, stopped = joinReply(kept, final), "", false
-			continue
-		}
-		final, stopped = "", false
-		if m.Role == "assistant" && m.StopReason == "aborted" {
-			stopped = true // the turn was stopped; nothing is left to continue
-		} else if m.Role == "assistant" && m.StopReason == "error" {
-			// A failed turn is never a finished one, whatever text came before it: the retry wake reuses the delivery ids.
-		} else if m.Role == "assistant" {
-			text, tool := "", false
-			for _, b := range m.Content {
-				tool = tool || b.Type == "toolCall"
-				if b.Type == "text" {
-					text = joinReply(text, b.Text)
-				}
-			}
-			if !tool {
-				final = text
-			}
-		}
-	}
-	if found && stopped {
-		return contract.TurnEnded{Turn: id, Outcome: contract.TurnStopped}, true, nil
-	}
-	if !found || final == "" {
-		return contract.TurnEnded{Turn: id}, false, nil
-	}
-	final = joinReply(kept, final)
-	return contract.TurnEnded{Turn: id, Outcome: contract.TurnCompleted, Final: final, LastText: final}, true, nil
+	return acp.Recover(h.mirrorPath(), id, inputs)
 }
 
 // SetPromptSections keeps the sections: a later change reaches agy as a block at the head of the next prompt.
@@ -283,9 +207,7 @@ func (h *Harness) newSession(ctx context.Context, p *process, carried, gen strin
 	if err := h.openSession(ctx, p, ""); err != nil {
 		return restore(err)
 	}
-	h.delivered.mu.Lock()
-	h.delivered.path, h.delivered.read, h.delivered.seen = "", 0, nil
-	h.delivered.mu.Unlock()
+	h.delivered.Reset()
 	h.mu.Lock()
 	h.context, h.used, h.broken = 0, 0, false
 	h.resetTold()

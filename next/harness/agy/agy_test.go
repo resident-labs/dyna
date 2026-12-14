@@ -864,42 +864,6 @@ func TestEnvironmentCAHandling(t *testing.T) {
 	}
 }
 
-func TestAttachments(t *testing.T) {
-	files := map[string][]byte{"a.png": []byte("png"), "b.go": []byte("package x"), "c.pdf": []byte("pdf"), "d.bin": {0, 1}, "e.mp3": []byte("mp3"), "f.txt": {0xff, 0xfe, 0x00}}
-	p := &process{image: true, embedded: true}
-	var attachments []attachment
-	for _, path := range []string{"a.png", "b.go", "c.pdf", "d.bin", "e.mp3", "f.txt"} {
-		a, err := nativeAttachment(contract.TurnFile{Path: path}, p, maxTotalBytes)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if a.path != "" {
-			attachments = append(attachments, a)
-		}
-	}
-	blocks, err := attachmentBlocks(attachments, files)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var kinds []string
-	for _, b := range blocks {
-		kinds = append(kinds, b["type"].(string))
-	}
-	if !slices.Equal(kinds, []string{"image", "resource", "resource"}) || blocks[2]["resource"].(map[string]any)["blob"] != "cGRm" {
-		t.Fatalf("blocks = %v", blocks)
-	}
-	if _, err := nativeAttachment(contract.TurnFile{Path: "big.png", Bytes: maxImageBytes + 1}, p, maxTotalBytes); err == nil {
-		t.Fatal("an image over 10 MiB must fail")
-	}
-	if a, _ := nativeAttachment(contract.TurnFile{Path: "a.png"}, &process{}, maxTotalBytes); a.path != "" {
-		t.Fatal("no image capability: path only")
-	}
-	files["a.png"] = make([]byte, maxImageBytes+1)
-	if _, err := attachmentBlocks(attachments, files); err == nil {
-		t.Fatal("actual bytes must also fit")
-	}
-}
-
 func TestToolSummaryIsStrippedAtAnyDepth(t *testing.T) {
 	got := stripSummary(map[string]any{"toolSummary": "x", "a": map[string]any{"toolSummary": "y", "b": []any{map[string]any{"toolSummary": "z", "k": 1}}}})
 	data, _ := json.Marshal(got)

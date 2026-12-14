@@ -9,6 +9,7 @@ import (
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/harness"
+	"github.com/resident-labs/dyna/harness/acp"
 	"github.com/resident-labs/dyna/harness/agy/sessiondb"
 )
 
@@ -86,13 +87,6 @@ type turn struct {
 	toolFinish func(contract.TurnID, contract.ToolFinished)
 }
 
-func joinReply(kept, text string) string {
-	if kept == "" || text == "" {
-		return kept + text
-	}
-	return kept + "\n\n" + text
-}
-
 // Start sends the inputs as one prompt, and runs held follow-ups after its response, until none are held. It then holds the
 // turn while agy still runs a background command or streams a reply nobody asked for (T3's post-settle continuation,
 // enablePostSettleContinuation and postSettleCommandHold, quirks 1 and 2), for 30 minutes at most.
@@ -160,7 +154,7 @@ func (h *Harness) Start(ctx context.Context, id contract.TurnID, inputs []contra
 			// A 404 after the model answered is a transient edge error: T3 reports a retry and sends "continue" once, in the same
 			// turn, and a second failure ends it (adapter.ts:10242-10275). It goes as a short steer-style prompt, with no instructions.
 			t.resumed, t.fail = true, nil
-			t.kept, t.cur = joinReply(t.kept, t.cur), ""
+			t.kept, t.cur = acp.JoinReply(t.kept, t.cur), ""
 			t.open++
 			t.settledAt = time.Time{}
 			h.mu.Unlock()
@@ -190,7 +184,7 @@ func (h *Harness) Start(ctx context.Context, id contract.TurnID, inputs []contra
 		}
 		next := h.held[0]
 		h.held = h.held[1:]
-		t.kept, t.cur = joinReply(t.kept, t.cur), ""
+		t.kept, t.cur = acp.JoinReply(t.kept, t.cur), ""
 		t.open++
 		t.settledAt = time.Time{}
 		h.mu.Unlock()
@@ -236,7 +230,7 @@ func (h *Harness) endTurn(t *turn, err error) (contract.TurnEnded, error) {
 		for i, b := range t.blocks {
 			switch b.kind {
 			case "text":
-				text = joinReply(text, b.text)
+				text = acp.JoinReply(text, b.text)
 			case "toolCall":
 				closing, text = nil, ""
 			}
@@ -261,7 +255,7 @@ func (h *Harness) endTurn(t *turn, err error) (contract.TurnEnded, error) {
 	case t.fail != nil:
 		h.recordEnding("error", t.fail.message)
 	}
-	res := contract.TurnEnded{Turn: t.id, Outcome: contract.TurnCompleted, Final: joinReply(t.kept, t.cur), LastText: t.last, ClosingTexts: closing, Usage: t.usage}
+	res := contract.TurnEnded{Turn: t.id, Outcome: contract.TurnCompleted, Final: acp.JoinReply(t.kept, t.cur), LastText: t.last, ClosingTexts: closing, Usage: t.usage}
 	res.Usage.Model = h.cfg.Model.ID
 	switch {
 	case t.aborted:
@@ -367,7 +361,7 @@ func (h *Harness) Steer(_ context.Context, input contract.TurnInput) error {
 	}
 	previous, written := t.reserveSteer()
 	if t.textClosed {
-		t.kept, t.cur = joinReply(t.kept, t.cur), ""
+		t.kept, t.cur = acp.JoinReply(t.kept, t.cur), ""
 	}
 	h.mu.Unlock()
 	if previous != nil {

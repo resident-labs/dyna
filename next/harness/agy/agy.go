@@ -115,7 +115,7 @@ type Harness struct {
 	commands   map[string]bool
 	closed     bool
 
-	delivered deliveries
+	delivered acp.Deliveries
 }
 
 var _ harness.Harness = (*Harness)(nil)

@@ -38,6 +38,10 @@ type MCPServer struct {
 
 // Capabilities are optional features, not permission to run any native tool.
 type Capabilities struct {
+	LoadSession bool `json:"loadSession"`
+	MCP         struct {
+		HTTP bool `json:"http"`
+	} `json:"mcpCapabilities"`
 	Prompt struct {
 		Image           bool `json:"image"`
 		Audio           bool `json:"audio"`
