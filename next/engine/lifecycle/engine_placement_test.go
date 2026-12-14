@@ -139,3 +139,39 @@ func TestEnginePlacementBusyConsumerYieldsOnNextCollision(t *testing.T) {
 		t.Fatal("absent replacement held the slot")
 	}
 }
+
+func TestEnginePlacementReportsCapacityForPinnedWake(t *testing.T) {
+	rig := newHostRig(t)
+	observer := storetest.EngineObserver(t, rig.st, "h")
+	rig.r.SetPlacementObserver(observer)
+	rig.r.hosts["h"] = 4 // Hold host steps so the test sees the admission decision.
+	// 38 GiB reserved against a 39.79 GiB cap. The wake needs another 4 GiB.
+	if err := rig.st.Write(rig.ctx, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`UPDATE agy_cutover SET state='isolated';
+ UPDATE hosts SET cpus=19,mem_bytes=28481040384;
+ UPDATE boxes SET state='pending',want='run',size='small',slice='old',reason='no-ready-host';
+ INSERT INTO sessions(id,room,parent,name,profile,state,goal,created_at) VALUES
+ ('one','r','s','one','p','open','',2),('two','r','s','two','p','open','',3),
+ ('three','r','s','three','p','open','',4),('four','r','s','four','p','open','',5);
+ INSERT INTO boxes(id,session,host,image,size,state,reason,slice,created_at,updated_at,want) VALUES
+ ('one','one','h','image','large','ready','','',2,2,'run'),
+ ('two','two','h','image','small','ready','','',3,3,'run'),
+ ('three','three','h','image','agent','ready','','',4,4,'run'),
+ ('four','four','h','image','large','ready','','',5,5,'run')`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if b := rig.pass(); b.State != contract.BoxPending || b.Reason != string(box.PendingMemory) || observer.Calls != 0 {
+		t.Fatalf("capacity wait: %+v, observations %d", b, observer.Calls)
+	}
+	if err := rig.st.Write(rig.ctx, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`UPDATE boxes SET state='stopped',want='stop' WHERE id='two'`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if b := rig.pass(); b.State != contract.BoxStarting || b.Host != "h" || observer.Calls != 1 {
+		t.Fatalf("wake after capacity returned: %+v, observations %d", b, observer.Calls)
+	}
+}
