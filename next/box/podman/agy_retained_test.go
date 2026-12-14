@@ -2,10 +2,12 @@ package podman
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -17,7 +19,7 @@ func TestInspectAgyRegistration(t *testing.T) {
 	r := &runner{body: "root /volumes\nvolume box_1 dyna-box-box_1 4 1:2:1:3:10\ncomplete held\n"}
 	h := newTestHost(t, r)
 	ctx := WithRemoteCancellation(t.Context())
-	if _, err := h.InspectAgy(ctx, "user@host", "held"); err == nil {
+	if _, err := h.InspectAgy(ctx, "user@host", "held"); InventoryStage(err) != "master" {
 		t.Fatal("accepted a missing master")
 	}
 	h.restored = true
@@ -25,7 +27,7 @@ func TestInspectAgyRegistration(t *testing.T) {
 		t.Fatal("accepted another destination")
 	}
 	h.pendingCancels["pending"] = struct{}{}
-	if _, err := h.InspectAgy(ctx, "user@host", "held"); err == nil || len(r.calls) > 0 {
+	if _, err := h.InspectAgy(ctx, "user@host", "held"); InventoryStage(err) != "master" || len(r.calls) > 0 {
 		t.Fatal("recovered an uncertain command")
 	}
 	delete(h.pendingCancels, "pending")
@@ -52,10 +54,29 @@ func TestInspectAgyRegistration(t *testing.T) {
 	if _, err := os.Lstat(pin); !os.IsNotExist(err) {
 		t.Fatal("the temporary inventory pin survived the observation")
 	}
-	r.status = 33
-	r.body = "SENSITIVE SENTINEL"
-	if _, err := h.InspectAgy(ctx, "user@host", "held"); err == nil || strings.Contains(err.Error(), "SENTINEL") {
-		t.Fatalf("exposed output: %v", err)
+}
+
+func TestInventoryStage(t *testing.T) {
+	r := &runner{body: "SENSITIVE SENTINEL"}
+	h := newTestHost(t, r)
+	h.restored = true
+	write(t, h.socket, "fixture", 0600)
+	for status, want := range map[int]string{
+		0: "transport", 31: "prerequisites", 32: "process", 33: "snapshot", 34: "namespace", 35: "volume",
+		36: "changed", 37: "provider", 38: "container", 39: "process", 124: "deadline", 137: "deadline", 255: "unclassified",
+	} {
+		r.status = status
+		_, err := h.InspectAgy(t.Context(), h.destination, "held")
+		if err == nil || InventoryStage(fmt.Errorf("PRIVATE: %w", err)) != want || strings.Contains(err.Error(), "SENTINEL") {
+			t.Fatalf("status %d: %v, want %s", status, err, want)
+		}
+	}
+	r.missingFrame = true
+	if _, err := h.InspectAgy(t.Context(), h.destination, "held"); InventoryStage(err) != "transport" {
+		t.Fatalf("missing frame: %v", err)
+	}
+	if InventoryStage(nil) != "" || InventoryStage(context.DeadlineExceeded) != "deadline" || InventoryStage(errors.New("PRIVATE")) != "unclassified" {
+		t.Fatal("uncontrolled inventory stage")
 	}
 }
 
@@ -122,16 +143,26 @@ func TestInspectAgyRejectsMasterReplacement(t *testing.T) {
 }
 
 func TestInspectAgyInertGeneration(t *testing.T) {
+	// Vendor commands may themselves exit with our codes. The script must
+	// report the failing check, never the vendor status or stderr.
+	wantExit := map[string]int{
+		"snapshot failure": 33, "mount failure": 38, "process failure": 39, "process": 32, "busy": 34, "changed": 36,
+		"late disk": 36, "linked state": 35, "failed inspect": 35, "failed unshare": 35, "provider": 38,
+	}
+	wantStage := map[string]string{
+		"running": "active", "restart": "active", "active sidecar": "active",
+		"duplicate identity": "volume", "foreign mount": "container", "no inspect": "container",
+	}
 	for _, scenario := range []string{
 		"clean", "state", "bind", "running", "paused", "restart", "active sidecar", "cross pod", "missing infra", "changed", "process", "alias", "linked state", "broken state", "orphan", "prune alias", "unknown owner", "busy", "no inspect", "foreign mount", "parent mount", "provider", "writable bind",
-		"linked volume", "linked data", "wrong driver", "options", "wrong path", "missing row", "duplicate row", "extra row", "wrong name", "bad json", "failed inspect", "failed unshare", "duplicate identity", "missing identity", "bad identity", "oversized names", "oversized metadata", "late disk", "late volume", "late container", "late pod",
+		"linked volume", "linked data", "wrong driver", "options", "wrong path", "missing row", "duplicate row", "extra row", "wrong name", "bad json", "failed inspect", "failed unshare", "duplicate identity", "missing identity", "bad identity", "oversized names", "oversized metadata", "late disk", "late volume", "late container", "late pod", "snapshot failure", "process failure", "mount failure",
 	} {
 		t.Run(scenario, func(t *testing.T) {
 			root := t.TempDir()
 			t.Setenv("ROOT", root)
 			t.Setenv("SCENARIO", scenario)
 			t.Setenv("PATH", root+":"+os.Getenv("PATH"))
-			write(t, root+"/pgrep", "#!/bin/bash\n[[ $SCENARIO == process ]]\n", 0700)
+			write(t, root+"/pgrep", "#!/bin/bash\n[[ $SCENARIO != 'process failure' ]] || exit 2\n[[ $SCENARIO == process ]]\n", 0700)
 			write(t, root+"/podman", `#!/bin/bash
 set -eu
 main=$(printf %064d 1)
@@ -139,6 +170,7 @@ side=$(printf %064d 2)
 infra=$(printf %064d 3)
 pod=$(printf %064d 4)
 vol=$ROOT/volumes/dyna-box-box_1/_data
+if [[ $SCENARIO == 'snapshot failure' && $1 == ps ]]; then echo PRIVATE >&2; exit 37; fi
 case "$1 $2" in
  'info --format') echo "$ROOT/volumes";;
  'ps -aq') printf '%s\n' "$main" "$side" "$infra"; if [[ $SCENARIO == 'late container' && -e $ROOT/collected ]]; then printf '%064d\n' 9; fi;;
@@ -179,6 +211,7 @@ case "$1 $2" in
   esac;;
  'container inspect')
   if [[ $4 == *'printf '* ]]; then
+   if [[ $SCENARIO == 'mount failure' ]]; then echo PRIVATE >&2; exit 32; fi
    if [[ $SCENARIO == alias ]]; then printf '%s\0' "$ROOT/alias"; fi
    if [[ $SCENARIO == provider ]]; then printf '%s\0' "$ROOT/agy/tokens/private"; fi
    exit 0
@@ -259,6 +292,12 @@ esac`, 0700)
 				write(t, dir+"/state/agy/private", "SENSITIVE SENTINEL", 0600)
 			}
 			out, err := shell(t, nil, agyRetainedScript, root, "held")
+			if want, ok := wantExit[scenario]; ok {
+				var exit *exec.ExitError
+				if !errors.As(err, &exit) || exit.ExitCode() != want || len(exit.Stderr) != 0 {
+					t.Fatalf("expected quiet status %d, got %v", want, err)
+				}
+			}
 			if scenario == "oversized names" {
 				if _, err := os.Stat(root + "/listed-pods"); !os.IsNotExist(err) {
 					t.Fatal("oversized selection reached the next snapshot")
@@ -270,6 +309,9 @@ esac`, 0700)
 			if err == nil {
 				got, parseErr := retainedNamespaces(out, root, "held")
 				err = parseErr
+				if want := wantStage[scenario]; want != "" && InventoryStage(err) != want {
+					t.Fatalf("stage %q, want %q", InventoryStage(err), want)
+				}
 				if scenario == "clean" && len(got) != 0 {
 					t.Fatalf("unexpected findings %v", got)
 				}
