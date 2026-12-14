@@ -43,7 +43,7 @@ func TestCurrentLinkWakesReaderOnlyOnNewTransport(t *testing.T) {
 				}
 			}
 			return nil
-		}, time.Hour)
+		})
 	}()
 	for n := range 2 {
 		conn, err := net.Dial("unix", socket)

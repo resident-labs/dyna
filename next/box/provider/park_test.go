@@ -27,7 +27,7 @@ func TestIdleWorkerRequiresDisconnectedSettledStateAndCleanShutdown(t *testing.T
 		done := make(chan error, 1)
 		go func() {
 			done <- serveWorker(ctx, listener, func(ctx context.Context, client *http.Client) error {
-				SetIdleCheck(ctx, 5*time.Millisecond, func() bool {
+				SetIdleCheck(ctx, 50*time.Millisecond, func() bool {
 					select {
 					case check <- struct{}{}:
 					default:
@@ -46,7 +46,7 @@ func TestIdleWorkerRequiresDisconnectedSettledStateAndCleanShutdown(t *testing.T
 					return errors.New("adapter not joined")
 				}
 				return nil
-			}, 5*time.Millisecond)
+			})
 		}()
 		c, err := net.Dial("unix", socket)
 		if err != nil {
