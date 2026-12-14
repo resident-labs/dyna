@@ -222,6 +222,16 @@ func (l LegacyRoutes) check(ctx context.Context, tx sqlQuery) error {
 // for a bound. A held provider's account is not trusted to serve again, so its switch starts with the route closed; and while
 // a runtime it recorded may still run, the switch does not begin at all: the caller stops that runtime first.
 func (s *Store) BeginProviderSwitch(ctx context.Context, legacy LegacyRoutes, provider contract.AccountProvider, account contract.AccountID, now time.Time) (before ProviderActivation, attempt private.Activation, err error) {
+	return s.beginProviderSwitch(ctx, legacy, provider, account, now, nil)
+}
+
+// BeginQuotaSwitch may only replace the active generation that reported
+// exhaustion. It cannot activate a provider, recover a hold or undo a switch.
+func (s *Store) BeginQuotaSwitch(ctx context.Context, current private.Activation, target contract.AccountID, now time.Time) (ProviderActivation, private.Activation, error) {
+	return s.beginProviderSwitch(ctx, LegacyRoutes{}, current.Provider, target, now, &current)
+}
+
+func (s *Store) beginProviderSwitch(ctx context.Context, legacy LegacyRoutes, provider contract.AccountProvider, account contract.AccountID, now time.Time, exhausted *private.Activation) (before ProviderActivation, attempt private.Activation, err error) {
 	err = s.Write(ctx, func(tx *sql.Tx) error {
 		row, err := scanActivation(tx.QueryRowContext(ctx, "SELECT "+activationColumns+" FROM provider_activations WHERE provider=?", provider))
 		if errors.Is(err, sql.ErrNoRows) {
@@ -229,6 +239,9 @@ func (s *Store) BeginProviderSwitch(ctx context.Context, legacy LegacyRoutes, pr
 		}
 		if err != nil {
 			return err
+		}
+		if exhausted != nil && (row.State != contract.ProviderActive || row.Activation != *exhausted) {
+			return ErrAdmissionStale
 		}
 		if legacy.ExpectedProxyID != "" {
 			if row.Provider != "" {
