@@ -157,26 +157,15 @@ func (s *Service) RuntimeHello(ctx context.Context, c private.Conversation) (con
 		return hello, failure(err)
 	}
 	workdir := "/box/work"
-	var repos []contract.BoxRepo
 	if session.Repo != "" {
 		workdir, err = box.RepoFolder(session.Repo)
 		if err != nil {
 			return hello, failure(err)
 		}
-		branches, err := s.store.SessionBranches(ctx, session.Repo, session.ID)
-		if err != nil {
-			return hello, failure(err)
-		}
-		repo := contract.BoxRepo{Name: session.Repo}
-		if len(branches) == 0 {
-			return hello, staleConversation()
-		}
-		repo.Branch = branches[0]
-		repos = []contract.BoxRepo{repo}
 	}
-	vars, err := s.sessionPrompt(ctx, session, compute.Size, repos)
-	if err != nil {
-		return hello, failure(err)
+	vars, problem := s.currentPrompt(ctx, session, compute.Size)
+	if problem != nil {
+		return hello, problem
 	}
 	hello.Instructions, hello.Workdir = prompt.Session(vars), workdir
 	hello.Root, hello.Discord = vars.Role == prompt.Root, discord
