@@ -350,11 +350,8 @@ func TestAgyInspectUsesStrictInventory(t *testing.T) {
 	if _, begun, err := st.AgyCutover(ctx); err != nil || begun {
 		t.Fatal("inspection took a hold", err)
 	}
-	if err := st.AgyCutoverPossible(ctx); !errors.Is(err, store.ErrAgyCutoverImpossible) {
-		t.Fatal("inspection enabled the engine", err)
-	}
-	if err := st.SetEngineHost(ctx, 1, false); err != nil {
-		t.Fatal(err)
+	if err := st.AgyCutoverPossible(ctx); err != nil {
+		t.Fatal("store rejected an identified engine before strict inventory", err)
 	}
 	if err := st.RemoveHost(ctx, "node3"); err != nil {
 		t.Fatal(err)

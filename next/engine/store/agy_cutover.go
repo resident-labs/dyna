@@ -211,6 +211,13 @@ func agyAdmission(ctx context.Context, tx sqlQuery, host contract.HostName) (out
 	return out, err
 }
 
+// The engine may share exactly one identified compute registration. Unknown
+// identities and duplicate routes can both conceal another path to it. This
+// selects a candidate only; it grants no exception to strict inventory.
+const soleEngine = `h.engine_host IS 1 AND NOT h.exec_only AND h.ssh!=''
+ AND EXISTS(SELECT 1 FROM host_registrations r WHERE r.host=h.name AND r.closed_at=0 AND r.ssh=h.ssh)
+ AND NOT EXISTS(SELECT 1 FROM hosts other WHERE other.name!=h.name AND (other.engine_host IS NOT 0 OR other.ssh=h.ssh))`
+
 // AgyReproof is the durable half of telling the engine's own Antigravity runtime apart from legacy agy on the engine's
 // machine, when that machine is also a compute host: the verified cutover, the host ledger's revision, that host's open
 // registration, and the published Antigravity activation with the activation revision it was read at. A zero Activation
@@ -245,11 +252,10 @@ func agyReproof(ctx context.Context, q sqlQuery, admission box.AgyAdmission) (Ag
 	if out.Cutover == "" || out.Cutover != admission.Cutover {
 		return AgyReproof{}, errors.New("the Antigravity cutover is not the one the host was admitted under")
 	}
-	var engine sql.NullBool
-	var candidates int
-	err := q.QueryRowContext(ctx, `SELECT h.engine_host,(SELECT count(*) FROM hosts WHERE engine_host IS NOT 0)
+	var identified, unique bool
+	err := q.QueryRowContext(ctx, `SELECT h.engine_host IS NOT NULL,`+soleEngine+`
 		FROM host_registrations r JOIN hosts h ON h.name=r.host
-		WHERE r.id=? AND r.closed_at=0 AND r.ssh=? AND h.ssh=r.ssh AND NOT h.exec_only`, admission.Registration, admission.Destination).Scan(&engine, &candidates)
+		WHERE r.id=? AND r.closed_at=0 AND r.ssh=? AND h.ssh=r.ssh AND NOT h.exec_only`, admission.Registration, admission.Destination).Scan(&identified, &unique)
 	if errors.Is(err, sql.ErrNoRows) {
 		return AgyReproof{}, errors.New("the host's registration changed")
 	}
@@ -271,10 +277,10 @@ func agyReproof(ctx context.Context, q sqlQuery, admission box.AgyAdmission) (Ag
 	}
 	// At startup every host is unidentified. MachineID itself needs this
 	// admission, so never ask for a local boot just to identify a remote.
-	if !engine.Valid {
+	if !identified {
 		return out, nil
 	}
-	if !engine.Bool || candidates != 1 {
+	if !unique {
 		return AgyReproof{}, errors.New("the engine's machine is not known to be exactly this host")
 	}
 
@@ -305,7 +311,7 @@ func (s *Store) HoldAgyOnEngineHost(ctx context.Context, now time.Time) error {
 var ErrAgyCutoverImpossible = errors.New("the Antigravity cutover cannot be verified")
 
 // AgyCutoverPossible is the store's half of the check before the cutover begins, read-only: every registered host is ready,
-// so none is mid-provisioning, draining or out of reach, and none is a paid pool node or the engine's own host.
+// so none is mid-provisioning, draining or out of reach. No paid pool node or ambiguous engine identity is allowed.
 // It answers nil once the cutover is verified. A refusal wraps ErrAgyCutoverImpossible and names each reason. Hosts the installation had before
 // its ledger began, and registrations since ended, are outside Dyna's reach: they never refuse the cutover, and it never
 // counts them verified (AgyUnproven).
@@ -339,15 +345,12 @@ func agyCutoverPossible(ctx context.Context, q sqlQuery) error {
 	for _, host := range nodes {
 		reasons = append(reasons, fmt.Sprintf("pool node %s could keep incurring charges during verification; let it drain first", host))
 	}
-	// The engine runs the activated account's Antigravity runtime itself, with the agy program and the account's sign-in
-	// mounted. On a host it shares with boxes, every later check of that host finds them and stops its boxes, until a
-	// reviewed check tells the engine's own runtime apart. A host not yet checked may be the engine's.
-	shared, err := listIDs[contract.HostName](ctx, q, "SELECT name FROM hosts WHERE engine_host IS NOT 0 ORDER BY name")
+	shared, err := listIDs[contract.HostName](ctx, q, `SELECT h.name FROM hosts h WHERE h.engine_host IS NOT 0 AND NOT (`+soleEngine+`) ORDER BY h.name`)
 	if err != nil {
 		return err
 	}
 	for _, host := range shared {
-		reasons = append(reasons, fmt.Sprintf("host %s is the engine's own host, or not known not to be, and the engine's Antigravity runtime would share it with boxes, which then could not start", host))
+		reasons = append(reasons, fmt.Sprintf("host %s has an unknown or conflicting engine identity; identify all hosts and resolve duplicate registrations first", host))
 	}
 	conflicts, err := listIDs[contract.HostName](ctx, q, `SELECT h.name FROM hosts h WHERE (h.exec_only AND (`+execConflict+`)) OR NOT EXISTS(SELECT 1 FROM host_registrations r WHERE r.closed_at=0 AND r.host=h.name AND r.ssh=h.ssh) ORDER BY h.name`)
 	if err != nil {

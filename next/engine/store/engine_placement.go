@@ -36,9 +36,7 @@ func (p *EnginePlacement) Matches(host contract.HostName, a box.AgyAdmission) bo
 // AgyAdmission.Engine includes unidentified hosts, and even an unverified
 // cutover can have a strict (zero activation) witness. Neither may take work.
 const placementEngine = `SELECT h.name FROM hosts h
- JOIN host_registrations r ON r.host=h.name AND r.closed_at=0 AND r.ssh=h.ssh AND r.ssh!=''
- WHERE h.engine_host=1 AND h.state='ready' AND NOT h.exec_only
- AND NOT EXISTS(SELECT 1 FROM hosts WHERE name!=h.name AND engine_host IS NOT 0)
+ WHERE h.state='ready' AND ` + soleEngine + `
  AND EXISTS(SELECT 1 FROM agy_cutover WHERE state='verified')`
 
 // PlacementEngine finds the one host worth inspecting before taking admission.

@@ -287,7 +287,7 @@ func TestEnginePlacementExpiresWhileWaitingForAdmission(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer st.Close()
-			if err := st.AddHost(ctx, box.Host{Name: "one", SSH: "user@one", State: box.HostReady}); err != nil {
+			if err := st.AddHost(ctx, box.Host{Name: "one", SSH: "user@one", State: box.HostReady, EngineHost: new(true)}); err != nil {
 				t.Fatal(err)
 			}
 			probe := &inventoryRunner{}
@@ -301,28 +301,38 @@ func TestEnginePlacementExpiresWhileWaitingForAdmission(t *testing.T) {
 			if _, err := h.MachineID(ctx); err != nil {
 				t.Fatal(err)
 			}
-			probe.cutover = storetest.BeginAgyCutover(t, st).ID
-			snapshot, err := st.HostRegistrations(ctx)
+			// An engine registration gets no provider exception in either
+			// cutover scan. Use the actual driver both times, then publish.
+			b := &Boxes{Store: st, hosts: map[contract.HostName]*podman.Host{"one": h}}
+			plan, err := st.PlanAgyCutover(ctx, func(ctx context.Context, snapshot store.HostRegistrationSnapshot) ([]store.AgyHostEvidence, error) {
+				return b.Verify(ctx, "", snapshot, time.Minute)
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if problems, err := st.RecordAgyEvidence(ctx, probe.cutover, snapshot.Revision, []store.AgyHostEvidence{{Host: "one", Registration: 1, Verified: true}}, time.Now()); err != nil || len(problems) != 0 {
+			cutover, err := st.BeginAgyCutover(ctx, plan, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			probe.cutover = cutover.ID
+			evidence, err := b.Verify(ctx, cutover.ID, plan.Snapshot, time.Minute)
+			if err != nil || probe.inventoryReads != 2 {
+				t.Fatal("strict inventory", probe.inventoryReads, err)
+			}
+			if problems, err := st.RecordAgyEvidence(ctx, cutover.ID, plan.Snapshot.Revision, evidence, time.Now()); err != nil || len(problems) != 0 {
 				t.Fatal(problems, err)
 			}
 			activation := storetest.Activate(t, st, contract.ProviderAgy, "fixture")
-			if err := st.SetEngineHost(ctx, 1, true); err != nil {
-				t.Fatal(err)
-			}
 			revoked := make(chan struct{})
 			scans := 0
 			probe.provider = "provider " + strings.Repeat("0", 63) + "1\n"
 			probe.during = func() { scans++ }
-			b := &Boxes{Store: st, hosts: map[contract.HostName]*podman.Host{"one": h}, providerProof: providerReproof{snapshot: st.AgyReproof, boot: func(a private.Activation) (podman.ProviderProof, <-chan struct{}, error) {
+			b.providerProof = providerReproof{snapshot: st.AgyReproof, boot: func(a private.Activation) (podman.ProviderProof, <-chan struct{}, error) {
 				if a != activation {
 					return podman.ProviderProof{}, nil, errors.New("different activation")
 				}
 				return boot, revoked, nil
-			}}}
+			}}
 			h.SetProviderProof(b.providerProof.begin)
 			unlock := st.LockAdmission()
 			observed := make(chan *store.EnginePlacement)
