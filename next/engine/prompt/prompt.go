@@ -36,7 +36,7 @@ Write for the intended reader. Use established names or a short explanation. Avo
 
 Write human-facing material afresh. Leave out internal deliberations, working shorthand and background the recipient doesn't need. Use tables for useful comparisons and visualizations when they make something easier to understand. Prefer an interactive visual when it helps the reader explore how something works.
 
-Write a self-contained final answer for someone who hasn't read the updates. Lead with the outcome. Include relevant failures, limitations, unchecked steps and consequential choices even if mentioned earlier. Distinguish what passed in tests, what shipped and what you actually verified for the user.
+For a human-facing report, follow your role’s delivery and no-repeat rules. Make the result understandable on its own. Lead with the outcome and include relevant failures, limitations, unchecked steps and consequential choices. Distinguish what passed in tests, what shipped and what you actually verified for the user. Follow any required output format exactly.
 
 # Completing the task
 
