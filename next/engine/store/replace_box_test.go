@@ -11,7 +11,7 @@ import (
 	"github.com/resident-labs/dyna/contract"
 )
 
-const replacementHosts = `INSERT INTO hosts(name,ssh,state,cpus,mem_bytes,disk_bytes,checked_at) VALUES('old','','ready',8,8589934592,107374182400,0),('prior','','ready',8,8589934592,107374182400,0),('new','','ready',8,8589934592,107374182400,0);
+const replacementHosts = `INSERT INTO hosts(name,ssh,state,cpus,mem_bytes,disk_bytes,checked_at) VALUES('old','','ready',8,8589934592,107374182400,0),('prior','','ready',8,8589934592,107374182400,0),('new','user@new','ready',8,8589934592,107374182400,0);
  UPDATE boxes SET host='old',image='old-image',slice='old-slice',harness='pig',failures=2,gpu_gib=2,gpu_index=3;
  INSERT INTO room_leftovers(host,room,box,slice) VALUES('prior','r','b','prior-slice'),('old','r','b','old-slice');
  INSERT INTO box_workspaces(box,generation,conversations) VALUES('b','old-workspace',0);`

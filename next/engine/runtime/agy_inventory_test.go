@@ -188,7 +188,11 @@ func TestAgyInventoryReservesOnlyTheOpenRegistration(t *testing.T) {
 		}
 	}
 	old := b.hosts["reused"]
-	const volume = "volume box_1 dyna-box-box_1 4 1:2:1:3:10\n"
+	const container = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	const volume = `volume box_1 dyna-box-box_1 4 1:2:1:3:10
+id ` + container + `
+{"ID":"` + container + `","Name":"box_1","Box":"box_1","Status":"exited","Mounts":[{"Type":"volume","Name":"dyna-box-box_1","Source":"/volumes/dyna-box-box_1/_data","Destination":"/box"}]}
+`
 	probe := &inventoryRunner{volume: volume}
 	fresh := add("reused", probe)
 	if err := s.AddBoxLeftover(ctx, "reused", "r", "box_1", "slice"); err != nil {
@@ -221,6 +225,20 @@ func TestAgyInventoryReservesOnlyTheOpenRegistration(t *testing.T) {
 		if err != nil || (len(problems) == 0) != (observed == volume) {
 			t.Fatalf("%q: %v, %v", observed, problems, err)
 		}
+	}
+	// Global evidence is not a launch proof. A fresh observation by this
+	// registration must precede placement, even without a new heartbeat.
+	if b.HostHealth("reused") != contract.HostDegraded {
+		t.Fatal("global inventory authorized placement")
+	}
+	if err := fresh.RequireAgyRetired(ctx, hold.ID); err != nil {
+		t.Fatal(err)
+	}
+	if b.HostHealth("reused") == contract.HostDegraded {
+		t.Fatal("current master proof did not admit placement")
+	}
+	if _, err := b.ExecArgv(ctx, "reused", "box_1", "true"); !errors.Is(err, box.ErrRetained) {
+		t.Fatalf("retained command: %v", err)
 	}
 	if err := s.CheckBoxAccess(ctx, "reused", "box_1"); !errors.Is(err, box.ErrRetained) {
 		t.Fatal(err)

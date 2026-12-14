@@ -108,7 +108,6 @@ type Service struct {
 	promoteHost       func(context.Context, contract.HostName, bool) error
 	hostexecTimeout   func(context.Context, time.Duration) (context.Context, context.CancelFunc)
 	hooks             HookRunner
-	hookMemory        func(contract.HostName) int64
 	hookPoke          chan struct{}
 	hookStarts        hookStarts
 	now               func() time.Time

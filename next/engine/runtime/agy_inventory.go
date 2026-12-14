@@ -71,7 +71,7 @@ func (b *Boxes) Verify(ctx context.Context, cutover string, snapshot store.HostR
 
 // AgyPlaceable is the host's current store fence, and an error unless the host may take new work under it now: once the
 // Antigravity cutover began, only through a driver whose SSH master is proven under that fence. It reaches no host and
-// holds no lock, so placement can ask it under its own; a commit that relies on it compares the fence again in its write.
+// returns with no lock held. Placement holds admission through its write; replacement also compares the fence in its write.
 func (b *Boxes) AgyPlaceable(ctx context.Context, host contract.HostName) (box.AgyAdmission, error) {
 	a, _, err := b.Store.AgyAdmission(ctx, host, false)
 	if err != nil || a.Cutover == "" {

@@ -60,6 +60,12 @@ func TestBeginAgyCutoverHoldsAntigravity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	unlock := s.LockAdmission()
+	_, err = s.BeginAgyCutover(ctx, plan, time.UnixMilli(1))
+	unlock()
+	if !errors.Is(err, ErrAgyCutoverImpossible) || !strings.Contains(err.Error(), "placement") {
+		t.Fatalf("cutover crossed allocation commit: %v", err)
+	}
 	first, err := s.BeginAgyCutover(ctx, plan, time.UnixMilli(1))
 	if err != nil {
 		t.Fatal(err)
@@ -136,6 +142,13 @@ func TestBeginAgyCutoverRefusesBeforeAnyChange(t *testing.T) {
 				return append(out, out...), nil
 			}
 		}, reason: "reported twice"},
+		{name: "wrong host", inspect: func(*Store) inspect {
+			return func(ctx context.Context, snapshot HostRegistrationSnapshot) ([]AgyHostEvidence, error) {
+				out, _ := clean(ctx, snapshot)
+				out[0].Host = "other"
+				return out, nil
+			}
+		}, reason: "is not open"},
 		{name: "not open", inspect: func(*Store) inspect {
 			return func(ctx context.Context, snapshot HostRegistrationSnapshot) ([]AgyHostEvidence, error) {
 				out, _ := clean(ctx, snapshot)
@@ -249,8 +262,14 @@ func TestHostRegistrations(t *testing.T) {
 	if _, err := s.StartPoolNode(ctx, Pool{Name: "p", Max: 1}, box.Host{Name: "node"}); err != nil {
 		t.Fatal(err)
 	}
+	if _, _, err := s.AgyAdmission(ctx, "node", false); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("admitted an incomplete registration: %v", err)
+	}
 	if err := s.FinishPoolNode(ctx, box.Host{Name: "node", SSH: "ssh://node", Pool: "p", CheckedAt: time.UnixMilli(1)}); err != nil {
 		t.Fatal(err)
+	}
+	if a, _, err := s.AgyAdmission(ctx, "node", false); err != nil || a.Destination != "ssh://node" {
+		t.Fatalf("completed registration: %+v, %v", a, err)
 	}
 	removeHost(t, s, "one")
 	if err := s.AddHost(ctx, box.Host{Name: "one", SSH: "ssh://one", State: box.HostReady, EngineHost: new(bool)}); err != nil {

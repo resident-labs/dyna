@@ -61,6 +61,11 @@ func (p *Pool) claim(ctx context.Context, runner box.Box, assigned contract.BoxI
 	if err != nil {
 		return err
 	}
+	// The survey can predate a cutover or a lost master. Only a current
+	// placement decision under admission can publish a new runner claim.
+	if p.Health != nil && p.Health(runner.Host) == contract.HostDegraded {
+		return fmt.Errorf("host %s no longer takes runners", runner.Host)
+	}
 	if !slices.ContainsFunc(box.RunnerHosts(hosts), func(h box.Host) bool { return h.Name == runner.Host }) {
 		return fmt.Errorf("host %s no longer takes runners", runner.Host)
 	}

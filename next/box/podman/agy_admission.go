@@ -80,7 +80,7 @@ func (h *Host) AgyProven(a box.AgyAdmission) bool {
 		return !h.agyHeld.Load() && (a.Registration == 0 || h.Registered(a.Registration, a.Destination))
 	}
 	p := h.agyProof.Load()
-	if p == nil || p.admission.Registration != a.Registration || p.admission.Destination != a.Destination || p.admission.Cutover != a.Cutover || !slices.Equal(p.admission.Retained, a.Retained) {
+	if p == nil || !p.admission.Equal(a) {
 		return false
 	}
 	return h.sameMaster(p.socket)
