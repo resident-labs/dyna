@@ -118,6 +118,20 @@ func (c *Client) Run(ctx context.Context) {
 	}
 }
 
+// restoreSkills asks the engine to resolve this session's completed skill reads
+// at a compaction boundary. The runtime cannot name a skill or supply its text.
+func (c *Client) restoreSkills(ctx context.Context) ([]contract.ContextSection, error) {
+	body, err := c.post(ctx, "runtime/skills", nil)
+	if err != nil {
+		return nil, err
+	}
+	var result contract.ComputeContextResponse
+	if err := json.Unmarshal(body, &result); err != nil {
+		return nil, err
+	}
+	return result.Sections, nil
+}
+
 func (c *Client) post(ctx context.Context, method contract.Method, body []byte) ([]byte, error) {
 	return postPinned(ctx, c.http, method, body, "")
 }
