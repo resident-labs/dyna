@@ -62,3 +62,29 @@ func TestAccountCompletionRequiresAdmin(t *testing.T) {
 		t.Fatal("read-only device could complete an account")
 	}
 }
+
+func (s *accountStatusService) AgyInspect(context.Context, contract.Principal, contract.AgyInspectRequest) (contract.AgyInspectResponse, *contract.Error) {
+	s.called = true
+	return contract.AgyInspectResponse{}, nil
+}
+
+func TestAgyInspectRequiresOwnerAdmin(t *testing.T) {
+	s := &accountStatusService{}
+	a := New(s, nil)
+	const path = "/v1/agy.inspect"
+	c := Caller{Principal: contract.Principal{Kind: contract.PrincipalOwner}, Web: true, Scopes: []contract.Scope{contract.ScopeRead}}
+	for _, caller := range []Caller{boxCaller(), c} {
+		if w := request(a.handler(caller), path, `{}`); w.Code != http.StatusForbidden || s.called {
+			t.Fatalf("unauthorized inspection: %d", w.Code)
+		}
+	}
+	c.Scopes = []contract.Scope{contract.ScopeAdmin}
+	for _, body := range []string{`{"host":"other"}`, `{"confirm":true}`, `{"account":"other"}`} {
+		if w := request(a.handler(c), path, body); w.Code != http.StatusBadRequest || s.called {
+			t.Fatalf("accepted %s: %d", body, w.Code)
+		}
+	}
+	if w := request(a.handler(c), path, `{}`); w.Code != http.StatusOK || !s.called {
+		t.Fatalf("owner inspection: %d", w.Code)
+	}
+}

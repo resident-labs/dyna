@@ -23,11 +23,22 @@ import (
 // an entire inspect object (environment, arguments, mount options and labels).
 // Keep every existing namespace locked through both container observations;
 // never create a lock, rotate one or recover a previous command for a proof.
-const agyRetainedScript = `set -euo pipefail
+const agyPrerequisites = `set -euo pipefail
 # The frame appends stderr on failure. Keep command diagnostics off it.
 exec 2>/dev/null
 export LC_ALL=C
 root=$1
+[[ $root == /* && -d $root ]] || exit 40
+type -P podman >/dev/null || exit 41
+type -P realpath >/dev/null || exit 31
+[[ $(realpath -e -- "$root") == "$root" ]] || exit 40
+`
+
+// An exec-only registration has never passed the compute host check. Even
+// podman info can initialize a store; only inspect inert prerequisites here.
+const agyExecOnlyScript = agyPrerequisites + `exit 42`
+
+const agyRetainedScript = agyPrerequisites + `for tool in pgrep perl flock find sort; do type -P "$tool" >/dev/null || exit 31; done
 containers() { podman ps -aq --no-trunc | sort; }
 volumes() { podman volume ls --format '{{.Name}}' --filter 'name=^dyna-box-' | sort; }
 no_process() {
@@ -50,7 +61,7 @@ names=$(volumes) || exit 33
 pods() { podman pod ps --no-trunc --filter 'name=^dyna-pod-box_' --format '{{.ID}} {{.Name}}' | sort; }
 pod_list=$(pods) || exit 33
 volume_root=$(podman info --format '{{.Store.VolumePath}}') || exit 33
-[[ $volume_root == /* && -d $volume_root && -d $root && $(realpath -e -- "$volume_root") == "$volume_root" && $(realpath -e -- "$root") == "$root" ]] || exit 31
+[[ $volume_root == /* && -d $volume_root && $(realpath -e -- "$volume_root") == "$volume_root" ]] || exit 31
 printf 'root %s\n' "$volume_root"
 if [[ -n $pod_list ]]; then
  while read -r pod name; do
@@ -187,7 +198,7 @@ func (i AgyInspection) Release() { _ = os.Remove(i.socket) }
 // InspectAgy is read-only. A successful inspection returns all inert, still
 // present legacy generations. It is not a launch proof or authority to touch
 // any of those generations.
-func (h *Host) InspectAgy(ctx context.Context, destination, cutover string) (AgyInspection, error) {
+func (h *Host) InspectAgy(ctx context.Context, destination, cutover string, execOnly bool) (AgyInspection, error) {
 	if err := h.lock(ctx); err != nil {
 		return AgyInspection{}, err
 	}
@@ -201,7 +212,7 @@ func (h *Host) InspectAgy(ctx context.Context, destination, cutover string) (Agy
 		return AgyInspection{}, errUnproven
 	}
 	inspection := AgyInspection{host: h, generation: h.Generation(), socket: socket}
-	inspection.Retained, err = h.inspectAgy(ctx, ssh, cutover, ProviderProof{})
+	inspection.Retained, err = h.inspectAgy(ctx, ssh, cutover, ProviderProof{}, execOnly)
 	if err == nil && !inspection.Current(h) {
 		err = errUnproven
 	}
@@ -212,11 +223,23 @@ func (h *Host) InspectAgy(ctx context.Context, destination, cutover string) (Agy
 	return inspection, nil
 }
 
-func (h *Host) inspectAgy(ctx context.Context, ssh []string, cutover string, proof ProviderProof) ([]box.RetainedNamespace, error) {
+func (h *Host) inspectAgy(ctx context.Context, ssh []string, cutover string, proof ProviderProof, execOnly bool) ([]box.RetainedNamespace, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	ctx = context.WithValue(ctx, remoteCancelKey{}, false)
-	args := []string{"bash", "-c", agyRetainedScript, "dyna-agy-retained", h.dataDir, cutover}
+	// Killing the local SSH on cancellation need not stop its remote child.
+	// Bound the command group too, allowing time to kill it and frame the reply.
+	deadline, _ := ctx.Deadline()
+	remaining := time.Until(deadline)
+	budget := remaining - min(remaining/2, 1500*time.Millisecond)
+	if budget < time.Millisecond {
+		return nil, context.DeadlineExceeded
+	}
+	script := agyRetainedScript
+	if execOnly {
+		script = agyExecOnlyScript
+	}
+	args := []string{"timeout", "-k", "1s", fmt.Sprintf("%.3fs", budget.Seconds()), "bash", "-c", script, "dyna-agy-retained", h.dataDir, cutover}
 	if proof != (ProviderProof{}) {
 		args = append(args, proof.id, proof.launch, providerObservation)
 	}
@@ -230,7 +253,7 @@ func (h *Host) inspectAgy(ctx context.Context, ssh []string, cutover string, pro
 			return nil, errInventoryTransport
 		}
 		switch exit {
-		case 31:
+		case 31, 125, 126, 127:
 			return nil, inventoryFailure{"prerequisites", "host inspection tools or storage are unavailable"}
 		case 32:
 			return nil, inventoryFailure{"process", "legacy agy process remains"}
@@ -248,11 +271,20 @@ func (h *Host) inspectAgy(ctx context.Context, ssh []string, cutover string, pro
 			return nil, errInventoryContainer
 		case 39:
 			return nil, inventoryFailure{"process", "could not check for a legacy agy process"}
+		case 40:
+			return nil, inventoryFailure{"data-root", "Dyna data directory is missing or noncanonical"}
+		case 41:
+			return nil, inventoryFailure{"podman-absent", "Podman is unavailable"}
+		case 42:
+			return nil, errInventoryExecOnly
 		case 124, 137:
 			return nil, context.DeadlineExceeded
 		default:
 			return nil, errors.New("could not prove ownership and isolation of the complete host inventory")
 		}
+	}
+	if execOnly {
+		return nil, errInventoryExecOnly
 	}
 	if proof != (ProviderProof{}) {
 		var ok bool
@@ -289,6 +321,7 @@ func InventoryStage(err error) string {
 }
 
 var (
+	errInventoryExecOnly  = inventoryFailure{"exec-only-store", "exec-only host has no verified Podman store"}
 	errInventoryTransport = inventoryFailure{"transport", "could not receive a complete host inventory"}
 	errInventorySnapshot  = inventoryFailure{"snapshot", "could not list the complete host inventory"}
 	errInventoryNamespace = inventoryFailure{"namespace", "box namespace is busy or unverified"}

@@ -13,29 +13,30 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 func TestInspectAgyRegistration(t *testing.T) {
 	r := &runner{body: "root /volumes\nvolume box_1 dyna-box-box_1 4 1:2:1:3:10\ncomplete held\n"}
 	h := newTestHost(t, r)
 	ctx := WithRemoteCancellation(t.Context())
-	if _, err := h.InspectAgy(ctx, "user@host", "held"); InventoryStage(err) != "master" {
+	if _, err := h.InspectAgy(ctx, "user@host", "held", false); InventoryStage(err) != "master" {
 		t.Fatal("accepted a missing master")
 	}
 	h.restored = true
-	if _, err := h.InspectAgy(ctx, "user@other", "held"); err == nil {
+	if _, err := h.InspectAgy(ctx, "user@other", "held", false); err == nil {
 		t.Fatal("accepted another destination")
 	}
 	h.pendingCancels["pending"] = struct{}{}
-	if _, err := h.InspectAgy(ctx, "user@host", "held"); InventoryStage(err) != "master" || len(r.calls) > 0 {
+	if _, err := h.InspectAgy(ctx, "user@host", "held", false); InventoryStage(err) != "master" || len(r.calls) > 0 {
 		t.Fatal("recovered an uncertain command")
 	}
 	delete(h.pendingCancels, "pending")
-	if _, err := h.InspectAgy(ctx, "user@host", "held"); !errors.Is(err, errUnproven) || len(r.calls) > 0 {
+	if _, err := h.InspectAgy(ctx, "user@host", "held", false); !errors.Is(err, errUnproven) || len(r.calls) > 0 {
 		t.Fatal("accepted a missing master socket")
 	}
 	write(t, h.socket, "fixture", 0600)
-	inspection, err := h.InspectAgy(ctx, "user@host", "held")
+	inspection, err := h.InspectAgy(ctx, "user@host", "held", false)
 	got := inspection.Retained
 	if err != nil || len(got) != 1 || got[0].Box != "box_1" || got[0].Epoch != 4 || len(got[0].Digest) != 64 {
 		t.Fatalf("got %v, %v", got, err)
@@ -66,13 +67,13 @@ func TestInventoryStage(t *testing.T) {
 		36: "changed", 37: "provider", 38: "container", 39: "process", 124: "deadline", 137: "deadline", 255: "unclassified",
 	} {
 		r.status = status
-		_, err := h.InspectAgy(t.Context(), h.destination, "held")
+		_, err := h.InspectAgy(t.Context(), h.destination, "held", false)
 		if err == nil || InventoryStage(fmt.Errorf("PRIVATE: %w", err)) != want || strings.Contains(err.Error(), "SENTINEL") {
 			t.Fatalf("status %d: %v, want %s", status, err, want)
 		}
 	}
 	r.missingFrame = true
-	if _, err := h.InspectAgy(t.Context(), h.destination, "held"); InventoryStage(err) != "transport" {
+	if _, err := h.InspectAgy(t.Context(), h.destination, "held", false); InventoryStage(err) != "transport" {
 		t.Fatalf("missing frame: %v", err)
 	}
 	if InventoryStage(nil) != "" || InventoryStage(context.DeadlineExceeded) != "deadline" || InventoryStage(errors.New("PRIVATE")) != "unclassified" {
@@ -87,7 +88,7 @@ func TestInspectAgyHoldsOnlyThePinThroughTheBatch(t *testing.T) {
 			h := newTestHost(t, r)
 			h.restored = true
 			write(t, h.socket, "original", 0600)
-			inspection, err := h.InspectAgy(t.Context(), h.destination, "held")
+			inspection, err := h.InspectAgy(t.Context(), h.destination, "held", false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -121,7 +122,7 @@ func TestInspectAgyRejectsMasterReplacement(t *testing.T) {
 	h.restored = true
 	r.stable = h.socket
 	write(t, h.socket, "original", 0600)
-	if _, err := h.InspectAgy(t.Context(), h.destination, "held"); !errors.Is(err, errUnproven) || len(r.calls) != 1 {
+	if _, err := h.InspectAgy(t.Context(), h.destination, "held", false); !errors.Is(err, errUnproven) || len(r.calls) != 1 {
 		t.Fatalf("accepted replaced master: %v", err)
 	}
 	pin := r.calls[0][slices.Index(r.calls[0], "-S")+1]
@@ -137,7 +138,7 @@ func TestInspectAgyRejectsMasterReplacement(t *testing.T) {
 	if err := os.Symlink("some-other-master", h.socket); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.InspectAgy(t.Context(), h.destination, "held"); !errors.Is(err, errUnproven) || len(r.calls) != 1 {
+	if _, err := h.InspectAgy(t.Context(), h.destination, "held", false); !errors.Is(err, errUnproven) || len(r.calls) != 1 {
 		t.Fatal("followed a control socket symlink")
 	}
 }
@@ -462,5 +463,84 @@ esac`, 0700)
 	out, err := shell(t, nil, agyRetainedScript, root+"/data", "held")
 	if err != nil || string(out) != "root "+root+"/volumes\ncomplete held\n" {
 		t.Fatalf("failed to recover after prerequisites restored: %v", err)
+	}
+}
+
+// Run the actual framed command against a disposable shell, never SSH. The
+// Podman stub records even an innocent-looking info or version invocation.
+func TestInspectAgyPrerequisitesBeforePodman(t *testing.T) {
+	root := t.TempDir()
+	bin := root + "/bin"
+	if err := os.Mkdir(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"bash", "timeout", "mktemp", "rm", "head", "wc", "cat", "realpath"} {
+		path, err := exec.LookPath(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(path, bin+"/"+name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	data := root + "/data"
+	h, err := New("user@host", t.TempDir(), "host", nativeShellRunner{}, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.restored = true
+	write(t, h.socket, "master", 0600)
+	t.Setenv("PATH", bin)
+	check := func(execOnly bool, want string) {
+		t.Helper()
+		if _, err := h.InspectAgy(t.Context(), h.destination, "", execOnly); InventoryStage(err) != want {
+			t.Fatalf("got %v, want %s", err, want)
+		}
+		if _, err := os.Stat(root + "/invoked"); !os.IsNotExist(err) {
+			t.Fatal("invoked Podman before proving prerequisites")
+		}
+	}
+	check(true, "data-root")
+	if err := os.Mkdir(data, 0700); err != nil {
+		t.Fatal("created data directory during inspection", err)
+	}
+	check(true, "podman-absent")
+	write(t, bin+"/podman", "#!/bin/bash\n: > "+quote(root+"/invoked")+"\nexit 1\n", 0700)
+	check(true, "exec-only-store")
+	check(false, "prerequisites") // missing scanner tools
+	if err := os.Remove(data); err != nil {
+		t.Fatal(err)
+	}
+	check(false, "data-root")
+	if err := os.Remove(bin + "/timeout"); err != nil {
+		t.Fatal(err)
+	}
+	check(false, "prerequisites") // no unbounded fallback
+}
+
+func TestInspectAgyDeadlines(t *testing.T) {
+	root := t.TempDir()
+	h, err := New("user@host", t.TempDir(), "host", nativeShellRunner{}, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.restored = true
+	write(t, h.socket, "master", 0600)
+	t.Setenv("PATH", root+":"+os.Getenv("PATH"))
+	write(t, root+"/pgrep", "#!/bin/bash\nexit 1\n", 0700)
+	write(t, root+"/podman", "#!/bin/bash\nexec sleep 60\n", 0700)
+	if err := h.lock(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	wait, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
+	defer cancel()
+	if _, err := h.InspectAgy(wait, h.destination, "", false); InventoryStage(err) != "deadline" {
+		t.Fatal(err)
+	}
+	h.unlock()
+	probe, stop := context.WithTimeout(t.Context(), 2*time.Second)
+	defer stop()
+	if _, err := h.InspectAgy(probe, h.destination, "", false); InventoryStage(err) != "deadline" || probe.Err() != nil {
+		t.Fatalf("remote command outlived local timeout: %v, %v", err, probe.Err())
 	}
 }

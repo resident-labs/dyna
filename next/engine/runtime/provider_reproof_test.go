@@ -135,7 +135,7 @@ func TestReproofIdentifiesRemoteComputeAfterRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	plan, err := st.PlanAgyCutover(ctx, func(ctx context.Context, snapshot store.HostRegistrationSnapshot) ([]store.AgyHostEvidence, error) {
-		return b.Verify(ctx, "", snapshot)
+		return b.Verify(ctx, "", snapshot, time.Minute)
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -145,7 +145,7 @@ func TestReproofIdentifiesRemoteComputeAfterRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	probe.cutover = cutover.ID
-	evidence, err := b.Verify(ctx, cutover.ID, plan.Snapshot)
+	evidence, err := b.Verify(ctx, cutover.ID, plan.Snapshot, time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}

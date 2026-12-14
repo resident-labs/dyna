@@ -31,11 +31,12 @@ type AgyCutover struct {
 // new registration. Origin is "live" for a registration the ledger saw begin, "seeded" for one a store upgraded to the
 // ledger already had.
 type HostRegistration struct {
-	ID     int64
-	Host   contract.HostName
-	SSH    string
-	Origin string
-	Closed bool
+	ID       int64
+	Host     contract.HostName
+	SSH      string
+	Origin   string
+	Closed   bool
+	ExecOnly bool // Current role, only for an open registration.
 }
 
 // HostRegistrationSnapshot is every registration and the ledger's revision, read at once. The revision counts the
@@ -59,6 +60,8 @@ type AgyHostEvidence struct {
 	Host         contract.HostName
 	Verified     bool
 	Detail       string
+	Stage        string // fixed failure code, for diagnostics only
+	Elapsed      time.Duration
 	Retained     []box.RetainedNamespace
 }
 
@@ -85,10 +88,19 @@ func hostRegistrations(ctx context.Context, q sqlQuery) (HostRegistrationSnapsho
 	}
 	var err error
 	out.Registrations, err = queryAll(ctx, q, func(rows scanner) (r HostRegistration, err error) {
-		err = rows.Scan(&r.ID, &r.Host, &r.SSH, &r.Origin, &r.Closed)
+		err = rows.Scan(&r.ID, &r.Host, &r.SSH, &r.Origin, &r.Closed, &r.ExecOnly)
 		return
-	}, "SELECT id,host,ssh,origin,closed_at>0 FROM host_registrations ORDER BY id")
+	}, `SELECT r.id,r.host,r.ssh,r.origin,r.closed_at>0,r.closed_at=0 AND coalesce(h.exec_only,1)
+		FROM host_registrations r LEFT JOIN hosts h ON r.closed_at=0 AND h.name=r.host AND h.ssh=r.ssh ORDER BY r.id`)
 	return out, err
+}
+
+// AgyInspectionCurrent checks the read-only batch in one snapshot, without
+// reloading historical registrations or starting an activation.
+func (s *Store) AgyInspectionCurrent(ctx context.Context, revision int64) (bool, error) {
+	var current bool
+	err := s.Read().QueryRowContext(ctx, "SELECT "+hostLedgerRevision+"=? AND NOT EXISTS(SELECT 1 FROM agy_cutover)", revision).Scan(&current)
+	return current, err
 }
 
 // AgyCutover reads the cutover; ok is false before it starts.

@@ -1,8 +1,10 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/spf13/cobra"
@@ -10,6 +12,29 @@ import (
 
 func agyCommand(getClient func() client) *cobra.Command {
 	agy := &cobra.Command{Use: "agy"}
+	inspect := &cobra.Command{Use: "inspect", Short: "Inspect registered hosts for access to legacy Antigravity sign-ins", Long: "Only the owner, before cutover. Observe current registrations over existing connections, without contacting Google, opening sign-ins or changing accounts. Reports the number of workspaces holding inert legacy state, or the stage that failed. On exec-only hosts it checks prerequisites without running Podman and reports the store unproven. Any incomplete inspection fails the command. Even a complete observation is not permission to activate.", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		ctx, cancel := context.WithTimeout(cmd.Context(), 100*time.Second)
+		defer cancel()
+		out, err := getClient().AgyInspect(ctx, contract.AgyInspectRequest{})
+		if err != nil {
+			return err
+		}
+		incomplete := len(out.Hosts) == 0
+		for _, h := range out.Hosts {
+			fmt.Fprintf(cmd.OutOrStdout(), "%s (registration %d, %d ms): ", h.Host, h.Registration, h.ElapsedMS)
+			if h.Inert == nil {
+				fmt.Fprintf(cmd.OutOrStdout(), "not observed: %s\n", h.Failure)
+				incomplete = true
+			} else {
+				fmt.Fprintf(cmd.OutOrStdout(), "workspaces with inert legacy state: %d\n", *h.Inert)
+			}
+		}
+		if incomplete {
+			return fmt.Errorf("legacy inventory incomplete")
+		}
+		fmt.Fprintln(cmd.OutOrStdout(), "Observed current registrations only. Activation eligibility was not checked.")
+		return nil
+	}}
 	seed := &cobra.Command{Use: "seed HOST", Short: "Copy the signed-in agy account to a host", Long: "Copy the signed-in agy account folder, and the program if the host has none, to HOST from the host the owner signed in on, so agy sessions can run there. The files travel as they are; Dyna never reads or logs them. A host that already has an account folder is refused, and a folder is never replaced in place: to re-seed, close its agy sessions and every agy process using the old folder, remove the folder on that host, and seed again. Refused for the source, an unknown host, an exec-only host and one with agents off. The copy leaves out what agy writes per session (conversations, brain, logs, annotations, and the conversation index) and the account is about 1.5 MB, but the first seed also sends the program (274 MB), so it can take minutes on a slow link: the command waits and has no timeout of its own, so do not wrap it in a short one. If a running agy session changes a file while it is packed, the seed fails with a retry message and the host is left unchanged. The host list marks a host as agy once its next probe finds both.", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		_, err := getClient().HostAgySeed(cmd.Context(), contract.HostAgySeedRequest{Host: contract.HostName(args[0])})
 		return err
@@ -41,6 +66,6 @@ func agyCommand(getClient func() client) *cobra.Command {
 	import_.Flags().StringVar(&file, "file", "", "a token file or a sign-in folder (such as second) in the agy accounts folder (required)")
 	import_.Flags().BoolVar(&active, "active", false, "record it as the account signed in now, on your word (only while none is active)")
 	_ = import_.MarkFlagRequired("file")
-	agy.AddCommand(seed, use, import_)
+	agy.AddCommand(inspect, seed, use, import_)
 	return agy
 }

@@ -86,10 +86,10 @@ esac`, 0700)
 			return nil
 		}, nil
 	})
-	if _, err := h.InspectAgy(ctx, h.destination, ""); err == nil || reads != 0 {
+	if _, err := h.InspectAgy(ctx, h.destination, "", false); err == nil || reads != 0 {
 		t.Fatal("preview applied the exception")
 	}
-	if _, err := h.InspectAgy(ctx, h.destination, "held"); err == nil || reads != 0 {
+	if _, err := h.InspectAgy(ctx, h.destination, "held", false); err == nil || reads != 0 {
 		t.Fatal("post-drain applied the exception")
 	}
 	for range 2 {
