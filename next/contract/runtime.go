@@ -11,6 +11,10 @@ const RuntimeMCPPath = "/v1/mcp/"
 // MaxModelRequestBytes limits both engine admission and worker buffering.
 const MaxModelRequestBytes = 32 << 20
 
+// ModelDeliveryHeader negotiates an acknowledgment on the private worker
+// link. Neither this header nor the acknowledgment reaches a provider.
+const ModelDeliveryHeader = "X-Dyna-Model-Delivery"
+
 // ModelNotAdmittedHeader on a 503 is the engine's receipt that the model
 // request never entered the proxy. Only a draining engine can issue it.
 const ModelNotAdmittedHeader = "X-Dyna-Model-Not-Admitted"

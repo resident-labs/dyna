@@ -99,6 +99,7 @@ func serve(client *http.Client, clientKey, affinityID string, routes map[string]
 			encoded := resp.Header.Get(selectedAuthHeader)
 			resp.Header.Del(selectedAuthHeader)
 			resp.Header.Del(contract.ModelNotAdmittedHeader)
+			resp.Header.Del(contract.ModelDeliveryHeader)
 			if id, err := base64.RawURLEncoding.DecodeString(encoded); err == nil && len(id) > 0 && served != nil {
 				served(resp.Request.Header.Get("X-Claude-Code-Session-Id"), string(id))
 			}

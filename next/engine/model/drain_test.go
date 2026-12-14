@@ -49,6 +49,7 @@ func TestConversationDrainOnlyAcknowledgesUnsentCalls(t *testing.T) {
 		<-release
 		// An upstream 503 must never look like an engine refusal.
 		w.Header().Set(contract.ModelNotAdmittedHeader, "draining")
+		w.Header().Set(contract.ModelDeliveryHeader, "upstream")
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}))
 	defer up.Close()
@@ -77,7 +78,7 @@ func TestConversationDrainOnlyAcknowledgesUnsentCalls(t *testing.T) {
 	default:
 	}
 	releaseProxy()
-	if w := <-first; w.Code != http.StatusServiceUnavailable || w.Header().Get(contract.ModelNotAdmittedHeader) != "" {
+	if w := <-first; w.Code != http.StatusServiceUnavailable || w.Header().Get(contract.ModelNotAdmittedHeader) != "" || w.Header().Get(contract.ModelDeliveryHeader) != "" {
 		t.Fatalf("proxy produced a false drain receipt: %d %v", w.Code, w.Header())
 	}
 	<-done

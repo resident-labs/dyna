@@ -93,7 +93,7 @@ func Worker(ctx context.Context, run func(context.Context, *http.Client) error) 
 }
 
 type workerLink struct {
-	*http.ClientConn
+	*ClientConnection
 	replaced chan struct{}
 }
 
