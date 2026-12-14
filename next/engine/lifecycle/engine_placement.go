@@ -3,6 +3,7 @@ package lifecycle
 import (
 	"context"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -18,10 +19,50 @@ type PlacementObserver interface {
 	ProbeHealth(contract.HostName) contract.HostHealth
 }
 
+// PlacementConsumer identifies a source of fresh placement requests.
+type PlacementConsumer int
+
+const (
+	sessionPlacement PlacementConsumer = iota
+	RunPlacement
+	ReplacementPlacement
+	consumers
+)
+
+const placementInterval = 10 * time.Second
+
 type enginePlacement struct {
 	observer PlacementObserver
-	busy     atomic.Bool
-	next     time.Time // only the active observer reads and writes this
+	attempts [consumers]struct {
+		active atomic.Bool
+		next   time.Time // only the active caller reads and writes its own clock
+	}
+	mu           sync.Mutex // protects the slot and turn only, never a read or observation
+	busy         bool
+	turn         PlacementConsumer
+	waitingUntil [consumers]time.Time
+}
+
+// On collision give the next turn to a different consumer. Remember only
+// demand, not a waiting caller or a proof. Expire it after a missed tick so
+// a one-shot replacement or a vanished request cannot strand the slot.
+func (e *enginePlacement) try(c PlacementConsumer, now time.Time) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.waitingUntil[c] = now.Add(2 * placementInterval)
+	if e.busy {
+		return false
+	}
+	for !now.Before(e.waitingUntil[e.turn]) {
+		e.turn = (e.turn + 1) % consumers
+	}
+	if e.turn != c {
+		return false
+	}
+	e.waitingUntil[c] = time.Time{}
+	e.turn = (c + 1) % consumers
+	e.busy = true
+	return true
 }
 
 // SetPlacementObserver is deliberately not wired at startup. Without an
@@ -31,23 +72,47 @@ func (r *Reconciler) SetPlacementObserver(observer PlacementObserver) { r.engine
 // ObservePlacement is called once per pass before taking pass or admission.
 // A burst of kicks must not queue inventories behind the host or starve its
 // heartbeat. Limit attempts, never share a successful observation.
-func (r *Reconciler) ObservePlacement(ctx context.Context, needed func(contract.HostName) bool) *store.EnginePlacement {
+func (r *Reconciler) ObservePlacement(ctx context.Context, c PlacementConsumer, needed func(context.Context, box.Host) bool) *store.EnginePlacement {
 	e := &r.engine
-	if e.observer == nil || !e.busy.CompareAndSwap(false, true) {
+	attempt := &e.attempts[c]
+	if e.observer == nil || !attempt.active.CompareAndSwap(false, true) {
 		return nil
 	}
-	defer e.busy.Store(false)
+	defer attempt.active.Store(false)
 	now := r.now()
-	if now.Before(e.next) {
+	if now.Before(attempt.next) {
 		return nil
 	}
-	name, err := r.store.PlacementEngine(ctx)
-	if err != nil || name == "" || !needed(name) {
-		return nil
-	}
-	e.next = now.Add(10 * time.Second)
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+	name, err := r.store.PlacementEngine(ctx)
+	if err != nil || name == "" {
+		return nil
+	}
+	hosts, err := r.store.Hosts(ctx)
+	if err != nil {
+		return nil
+	}
+	i := slices.IndexFunc(hosts, func(h box.Host) bool { return h.Name == name })
+	if i < 0 {
+		return nil
+	}
+	host := hosts[i]
+	host.Health = e.observer.ProbeHealth(name)
+	if r.hostMemory != nil {
+		host.MemUsed = r.hostMemory(name)
+	}
+	if !needed(ctx, host) || ctx.Err() != nil || !e.try(c, r.now()) {
+		return nil
+	}
+	defer func() {
+		e.mu.Lock()
+		e.busy = false
+		e.mu.Unlock()
+	}()
+	if c != ReplacementPlacement {
+		attempt.next = now.Add(placementInterval)
+	}
 	p, err := e.observer.ObservePlacement(ctx, name)
 	if err != nil || ctx.Err() != nil {
 		return nil
@@ -101,17 +166,33 @@ func deferredForEngine(hosts []box.Host, all []box.Box, row store.LifecycleBox) 
 	return false
 }
 
+func fitsRoom(row store.LifecycleBox, all []box.Box, holds []box.ServiceHold) bool {
+	// A service counts at 1x against the room's limits, four quarters of a box's size.
+	cpuMilli, memory := box.RoomQuarters(row.Room, all, holds, row.ID, "")
+	cpuMilli += int64(row.Size.CPUs) * 1000
+	memory += row.Size.MemBytes
+	return (row.Limits.CPUs <= 0 || cpuMilli <= 4000*int64(row.Limits.CPUs)) && (row.Limits.MemBytes <= 0 || memory <= 4*row.Limits.MemBytes)
+}
+
 func (r *Reconciler) observeWaitingBoxes(ctx context.Context) *store.EnginePlacement {
-	return r.ObservePlacement(ctx, func(name contract.HostName) bool {
+	return r.ObservePlacement(ctx, sessionPlacement, func(ctx context.Context, host box.Host) bool {
 		rows, err := r.store.LifecycleBoxes(ctx)
 		if err != nil {
 			return false
 		}
+		holds, err := r.store.ServiceHolds(ctx)
+		if err != nil {
+			return false
+		}
+		all := r.RunnerBoxes()
+		for _, row := range rows {
+			all = append(all, row.Box)
+		}
 		now := r.now()
 		return slices.ContainsFunc(rows, func(row store.LifecycleBox) bool {
 			return row.Want == store.WantRun && !row.Paused && !row.Deleting && !row.DueAt.After(now) &&
-				(row.State == contract.BoxPending || row.State == contract.BoxStopped) && row.RetryHost != name &&
-				(row.Host == name || row.Host == "" && (len(row.Only) == 0 || slices.Contains(row.Only, string(name))))
+				(row.State == contract.BoxPending || row.State == contract.BoxStopped) && row.RetryHost != host.Name &&
+				fitsRoom(row, all, holds) && box.Admit([]box.Host{host}, all, row.Box, row.Only...).Host != ""
 		})
 	})
 }

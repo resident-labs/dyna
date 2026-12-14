@@ -6,6 +6,7 @@ import (
 
 	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/engine/lifecycle"
 	"github.com/resident-labs/dyna/engine/store"
 )
 
@@ -50,7 +51,7 @@ func (s *Service) replaceBox(ctx context.Context, old box.Box, fresh contract.Bo
 	}
 	// Prove the prospective engine target before taking even the inventory
 	// lease. The plan below must name the same admission as this observation.
-	proof := s.reconciler.ObservePlacement(ctx, func(name contract.HostName) bool { return name == host })
+	proof := s.reconciler.ObservePlacement(ctx, lifecycle.ReplacementPlacement, func(_ context.Context, h box.Host) bool { return h.Name == host })
 	// Keep the namespace inventory stable across the retaining stop and commit.
 	_, releaseInventory, err := s.store.BoxCutover(ctx)
 	if err != nil {

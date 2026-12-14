@@ -13,6 +13,7 @@ import (
 
 	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/engine/lifecycle"
 	"github.com/resident-labs/dyna/engine/store"
 	"github.com/resident-labs/dyna/room"
 )
@@ -149,10 +150,22 @@ func (s *Service) fireDue(ctx context.Context) error {
 		return err
 	}
 	var proof *store.EnginePlacement
-	if s.hooks != nil {
-		proof = s.reconciler.ObservePlacement(ctx, func(name contract.HostName) bool {
+	if s.hooks != nil && slices.ContainsFunc(due, func(sub store.Subscription) bool { return sub.Run != nil }) {
+		proof = s.reconciler.ObservePlacement(ctx, lifecycle.RunPlacement, func(ctx context.Context, host box.Host) bool {
+			boxes, err := s.runBoxes(ctx)
+			if err != nil {
+				return false
+			}
 			return slices.ContainsFunc(due, func(sub store.Subscription) bool {
-				return sub.Run != nil && (sub.Run.Host == "" || sub.Run.Host == name)
+				if sub.Run == nil {
+					return false
+				}
+				size, ok := box.Size(sub.Run.Size)
+				if !ok {
+					return false
+				}
+				name, err := s.admitRun(ctx, sub, "", size, []box.Host{host}, boxes)
+				return err == nil && name != ""
 			})
 		})
 	}
@@ -266,18 +279,30 @@ func (s *Service) placeRun(ctx context.Context, sub store.Subscription, id contr
 	if err != nil {
 		return "", err
 	}
-	boxes, err := s.store.Boxes(ctx)
+	boxes, err := s.runBoxes(ctx)
 	if err != nil {
 		return "", err
 	}
+	return s.admitRun(ctx, sub, id, size, hosts, boxes)
+}
+
+func (s *Service) runBoxes(ctx context.Context) ([]box.Box, error) {
+	boxes, err := s.store.Boxes(ctx)
+	if err != nil {
+		return nil, err
+	}
 	runs, err := s.store.ActiveRuns(ctx)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	for _, run := range runs {
 		active, _ := box.Size(run.Size)
 		boxes = append(boxes, box.Box{ID: run.ID, Room: run.Room, Host: run.Host, Image: "run", Size: active, State: contract.BoxReady})
 	}
+	return boxes, nil
+}
+
+func (s *Service) admitRun(ctx context.Context, sub store.Subscription, id contract.BoxID, size contract.BoxSize, hosts []box.Host, boxes []box.Box) (contract.HostName, error) {
 	if sub.Room != "" {
 		limits, err := s.store.RoomLimits(ctx, sub.Room)
 		if err != nil {
@@ -301,6 +326,7 @@ func (s *Service) placeRun(ctx context.Context, sub store.Subscription, id contr
 	hosts = slices.DeleteFunc(hosts, func(h box.Host) bool { return h.Pool != "" })
 	var only []string
 	if sub.Room != "" {
+		var err error
 		if only, err = s.store.RoomOnly(ctx, sub.Room); err != nil {
 			return "", err
 		}

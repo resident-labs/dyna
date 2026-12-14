@@ -343,11 +343,7 @@ func (r *Reconciler) Pass(ctx context.Context) error {
 			continue
 		}
 		placement := box.Placement{}
-		// A service counts at 1x against the room's limits, which is four quarters of a box's size.
-		cpuMilli, memory := box.RoomQuarters(b.Room, all, holds, b.ID, "")
-		cpuMilli += int64(b.Size.CPUs) * 1000
-		memory += b.Size.MemBytes
-		if row.Limits.CPUs > 0 && cpuMilli > 4000*int64(row.Limits.CPUs) || row.Limits.MemBytes > 0 && memory > 4*row.Limits.MemBytes {
+		if !fitsRoom(row, all, holds) {
 			placement.Reason = box.PendingRoomLimit
 		} else {
 			eligible := candidates

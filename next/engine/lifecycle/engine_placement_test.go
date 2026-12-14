@@ -1,10 +1,12 @@
 package lifecycle
 
 import (
+	"context"
 	"database/sql"
 	"testing"
 	"time"
 
+	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine/store/storetest"
 )
@@ -37,7 +39,7 @@ func TestEnginePlacementOneObservationForRootAndWaitingBoxes(t *testing.T) {
 		}
 		r.pass.Unlock()
 		rig.st.LockAdmission()()
-		if p := r.ObservePlacement(rig.ctx, func(contract.HostName) bool { return true }); p != nil {
+		if p := r.ObservePlacement(rig.ctx, sessionPlacement, func(context.Context, box.Host) bool { return true }); p != nil {
 			t.Fatal("nested placement observation")
 		}
 	}
@@ -77,5 +79,60 @@ func TestEnginePlacementMissingProofDoesNotSpendOtherHostRetry(t *testing.T) {
 	rig.r.SetPlacementObserver(observer)
 	if b := rig.pass(); b.Host != "spare" || b.Image != "alternate-image" || observer.Calls != 1 {
 		t.Fatalf("retry after observation: %+v, calls %d", b, observer.Calls)
+	}
+}
+
+func TestEnginePlacementBusyConsumerYieldsOnNextCollision(t *testing.T) {
+	rig := newHostRig(t)
+	observer := storetest.EngineObserver(t, rig.st, "h")
+	rig.r.SetPlacementObserver(observer)
+	observe := func(c PlacementConsumer) bool {
+		return rig.r.ObservePlacement(rig.ctx, c, func(context.Context, box.Host) bool { return true }) != nil
+	}
+	for range 3 {
+		started, release := make(chan struct{}), make(chan struct{})
+		observer.During = func() { close(started); <-release }
+		done := make(chan bool, 1)
+		go func() { done <- observe(sessionPlacement) }()
+		select {
+		case <-started:
+		case <-done:
+			t.Fatal("session did not get a turn")
+		}
+		// No other caller may queue behind the scan or borrow its receipt.
+		if observe(RunPlacement) || observe(ReplacementPlacement) {
+			t.Fatal("overlapping scans")
+		}
+		close(release)
+		if !<-done {
+			t.Fatal("session inspection failed")
+		}
+		observer.During = nil
+		rig.now = rig.now.Add(placementInterval)
+		if observe(sessionPlacement) || !observe(RunPlacement) || !observe(ReplacementPlacement) {
+			t.Fatal("collision losers did not get their turns")
+		}
+		rig.now = rig.now.Add(placementInterval)
+	}
+	if !observe(sessionPlacement) {
+		t.Fatal("session still waiting")
+	}
+	// Explicit work that doesn't collide isn't held to a periodic clock.
+	if !observe(ReplacementPlacement) || !observe(ReplacementPlacement) {
+		t.Fatal("explicit attempt inherited a cooldown")
+	}
+	// A caller who does not come back cannot reserve the slot indefinitely.
+	observer.During = func() {
+		if observe(ReplacementPlacement) {
+			t.Fatal("overlapping replacement")
+		}
+	}
+	if !observe(RunPlacement) {
+		t.Fatal("Run still waiting")
+	}
+	observer.During = nil
+	rig.now = rig.now.Add(2 * placementInterval)
+	if !observe(sessionPlacement) {
+		t.Fatal("absent replacement held the slot")
 	}
 }
