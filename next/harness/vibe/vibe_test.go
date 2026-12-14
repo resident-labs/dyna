@@ -247,7 +247,7 @@ func TestFailureAndCancel(t *testing.T) {
 			})
 			switch text {
 			case "rpc-error":
-				if err != nil || result.Cause != contract.CauseHarnessFailed || h.StateLost() || strings.Contains(result.Error, "private") {
+				if err != nil || result.Cause != contract.CauseHarnessFailed || h.StateLost() || result.Error != "Vibe prompt failed (ACP -32603): internal or provider error" {
 					t.Fatalf("unmasked or retryable refusal: %+v %v", result, err)
 				}
 			case "maxtokens":

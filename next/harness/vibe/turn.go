@@ -193,7 +193,7 @@ func (h *Harness) prompt(ctx context.Context, t *turn, inputs []contract.TurnInp
 	reason := "stop"
 	switch {
 	case errors.As(err, &rpc):
-		result.Outcome, result.Cause, result.Error = contract.TurnFailed, contract.CauseHarnessFailed, "Vibe refused the prompt"
+		result.Outcome, result.Cause, result.Error = contract.TurnFailed, contract.CauseHarnessFailed, promptFailure(rpc)
 		reason = "error"
 	case err != nil || response.StopReason == "":
 		h.lost.Store(true)

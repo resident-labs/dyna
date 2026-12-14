@@ -1,0 +1,41 @@
+package vibe
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/resident-labs/dyna/harness/acp"
+)
+
+func TestPromptFailureOnlyReportsAllowlistedCategories(t *testing.T) {
+	for _, tc := range []struct {
+		code               int
+		prefix, data, want string
+	}{
+		{-32000, "", "", "authentication required"},
+		{-32601, "", "", "method unavailable"},
+		{-32602, "Session not found: ", `{"session_id":"private"}`, "parameters or session"},
+		{-32603, "[SSL: CERTIFICATE_VERIFY_FAILED] ", "", "TLS certificate verification failed"},
+		{-32603, "Timed out waiting for the model to send its response ", "", "model request timed out"},
+		{-32603, "All connection attempts failed ", "", "connection failed"},
+		{-32603, "The model provider refused this request: ", "", "provider access denied"},
+		{-32603, "", `{"reason":"usage_limit"}`, "internal or provider error"},
+		{-31001, "", `{"reason":"usage_limit","resetAt":"private"}`, "usage allowance exhausted"},
+		{-31001, "", `{"reason":"private"}`, "rate limit reached"},
+		{-31002, "Invalid API key (from ", "", "credential rejected"},
+		{-31002, "", "", "configuration rejected"},
+		{-31003, "", "", "response limit reached"},
+		{-31004, "", "", "context too long"},
+		{-31005, "", `{"category":"private","explanation":"private"}`, "model declined"},
+		{-31006, "", "", "compaction failed"},
+		{-31007, "", "", "invalid image attachment"},
+		{-31008, "", "", "images not supported"},
+		{1234567, "", `{"message":"private"}`, "unrecognized ACP error"},
+	} {
+		got := promptFailure(&acp.Error{Code: tc.code, Message: tc.prefix + "private", Data: json.RawMessage(tc.data)})
+		if !strings.Contains(got, tc.want) || strings.Contains(got, "private") || strings.Contains(got, "1234567") {
+			t.Errorf("code %d: %s", tc.code, got)
+		}
+	}
+}
