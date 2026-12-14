@@ -359,7 +359,7 @@ type mcpServer struct {
 
 type mcpResult struct {
 	Tools             json.RawMessage
-	Content           []struct{ Type, Text string }
+	Content           []struct{ Type, Text, Data, MimeType string }
 	StructuredContent json.RawMessage
 	IsError           bool
 }

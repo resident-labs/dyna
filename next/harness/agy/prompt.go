@@ -7,13 +7,12 @@ import (
 	"maps"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
-	"github.com/pmezard/go-difflib/difflib"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/harness"
+	"github.com/resident-labs/dyna/harness/acp"
 	"github.com/resident-labs/dyna/harness/agy/handoff"
 	"github.com/resident-labs/dyna/harness/agy/sessiondb"
 	"github.com/resident-labs/dyna/harness/pig"
@@ -142,7 +141,7 @@ func (h *Harness) promptBlocks(t *turn, inputs []contract.TurnInput, p *process,
 			case !held:
 				changes = append(changes, "New section "+key+":\n"+s.Text)
 			default:
-				changes = append(changes, "Changed section "+key+":\n"+sectionHunks(told, s.Text))
+				changes = append(changes, "Changed section "+key+":\n"+acp.SectionHunks(told, s.Text))
 			}
 			next.context[key] = s.Text
 			sent[key] = s.Text
@@ -231,39 +230,6 @@ func (h *Harness) promptBlocks(t *turn, inputs []contract.TurnInput, p *process,
 		}
 	}
 	return blocks, update, commit, carried, nil
-}
-
-// sectionHunks is the change from one text of a context entry to the next as PiG words it (tools.UnifiedHunks with three
-// lines of context): unified hunks without file headers, each range as start,length, and no final newline.
-func sectionHunks(before, after string) string {
-	a, b := strings.Split(before, "\n"), strings.Split(after, "\n")
-	span := func(start, stop int) string {
-		// A range of no lines starts at the line before it.
-		if stop == start {
-			return strconv.Itoa(start) + ",0"
-		}
-		return strconv.Itoa(start+1) + "," + strconv.Itoa(stop-start)
-	}
-	var lines []string
-	for _, group := range difflib.NewMatcherWithJunk(a, b, false, nil).GetGroupedOpCodes(3) {
-		first, last := group[0], group[len(group)-1]
-		lines = append(lines, "@@ -"+span(first.I1, last.I2)+" +"+span(first.J1, last.J2)+" @@")
-		for _, op := range group {
-			if op.Tag == 'e' {
-				for _, line := range a[op.I1:op.I2] {
-					lines = append(lines, " "+line)
-				}
-				continue
-			}
-			for _, line := range a[op.I1:op.I2] {
-				lines = append(lines, "-"+line)
-			}
-			for _, line := range b[op.J1:op.J2] {
-				lines = append(lines, "+"+line)
-			}
-		}
-	}
-	return strings.Join(lines, "\n")
 }
 
 // A compaction discards the native prompt. Invalidate earlier offers and

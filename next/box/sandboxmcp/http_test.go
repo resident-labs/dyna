@@ -174,6 +174,10 @@ func TestReadImageSendsPixelsOnce(t *testing.T) {
 	if bytes.Contains(out.StructuredContent, []byte(encoded)) {
 		t.Fatal("structuredContent repeats the native image data")
 	}
+	srv.BindImageCheck(func() bool { return false })
+	if denied := callTool(t, srv, "read", map[string]any{"path": "sample.png"}); !denied.IsError || len(denied.Content) != 1 || denied.Content[0].Type != "text" || len(denied.StructuredContent) != 0 {
+		t.Fatal("image reached an unsupported model")
+	}
 }
 
 func TestBashAndJobTools(t *testing.T) {

@@ -24,8 +24,9 @@ func TestACPAgentGrantsAndNativeSessions(t *testing.T) {
 	sessions := map[string]bool{}
 	for _, tc := range []struct {
 		name, schemaPrompt string
-		writer, post       bool
+		writer, post, vibe bool
 	}{
+		{name: "vibe-reader", vibe: true}, {name: "vibe-writer", writer: true, post: true, vibe: true}, {name: "vibe-schema", schemaPrompt: "role-result", vibe: true},
 		{name: "reader"}, {name: "writer", writer: true, post: true},
 		{name: "schema", schemaPrompt: "role-result"},
 		{name: "wait-cancel", schemaPrompt: "role-wait-result", post: true},
@@ -38,7 +39,12 @@ func TestACPAgentGrantsAndNativeSessions(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			hello := workerHello()
 			hello.Agent = true
-			worker := fakeAgyWorker(t, &hello)
+			var worker conversationWorker
+			if tc.vibe {
+				worker = fakeVibeWorker(t, &hello)
+			} else {
+				worker = fakeAgyWorker(t, &hello)
+			}
 			hello.Generation = "gen-" + tc.name
 			turn := contract.AgentTurn{
 				ID: contract.AgentID("call-" + tc.name), Run: "wf_test", Node: tc.name, Name: tc.name, TimeoutMS: 12000,
@@ -58,7 +64,13 @@ func TestACPAgentGrantsAndNativeSessions(t *testing.T) {
 			var called bool
 			addon := fixtureMCP(t, contract.TurnID(turn.ID), func() { mu.Lock(); called = true; mu.Unlock() })
 			pending := make(chan contract.AgentTurn, 1)
-			pending <- turn
+			if tc.name == "vibe-reader" {
+				first := turn
+				first.ID = "vibe-setup"
+				pending <- first
+			} else {
+				pending <- turn
+			}
 			ended := make(chan contract.AgentEndedRequest)
 			var transcript string
 			var links atomic.Int32
@@ -147,6 +159,9 @@ func TestACPAgentGrantsAndNativeSessions(t *testing.T) {
 			defer cancel()
 			home := t.TempDir()
 			t.Setenv("HOME", home)
+			if tc.name == "vibe-reader" {
+				writeSession(t, filepath.Join(home, "fixture"), "setup")
+			}
 			log := filepath.Join(home, "fake.log")
 			t.Setenv("FAKE_AGY_LOG", log)
 			cwd := filepath.Join(home, "cwd")
@@ -169,6 +184,13 @@ func TestACPAgentGrantsAndNativeSessions(t *testing.T) {
 					t.Fatal(ctx.Err())
 				}
 				return contract.AgentEndedRequest{}
+			}
+			if tc.name == "vibe-reader" {
+				if failed := wait(); failed.ID != "vibe-setup" || failed.Outcome != contract.TurnFailed || failed.Abandoned {
+					t.Fatalf("setup refusal: %+v", failed)
+				}
+				writeSession(t, filepath.Join(home, "fixture"), "")
+				pending <- turn
 			}
 			result := wait()
 			if tc.writer {
@@ -214,7 +236,11 @@ func TestACPAgentGrantsAndNativeSessions(t *testing.T) {
 					t.Fatalf("worker did not retire: %v", err)
 				}
 				rpc := read(t, log)
-				if strings.Count(rpc, `"session/new"`) != 1 || strings.Count(rpc, `"session/resume"`) != 3 || strings.Count(rpc, `"session/prompt"`) != 4 {
+				resumeMethod := `"session/resume"`
+				if tc.vibe {
+					resumeMethod = `"session/load"`
+				}
+				if strings.Count(rpc, `"session/new"`) != 1 || strings.Count(rpc, resumeMethod) != 3 || strings.Count(rpc, `"session/prompt"`) != 4 {
 					t.Fatal("expected exactly one session and four prompts")
 				}
 			} else {
@@ -233,6 +259,9 @@ func TestACPAgentGrantsAndNativeSessions(t *testing.T) {
 				// prompt. A truncated tail warrants a retry only without an earlier
 				// complete result, even if the tail itself parses as valid JSON.
 				wantTokens := int64(150)
+				if tc.vibe {
+					wantTokens = 100
+				}
 				if tc.name == "retry" || tc.name == "limit-only" {
 					wantTokens *= 2
 				}

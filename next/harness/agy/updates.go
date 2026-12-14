@@ -131,7 +131,7 @@ func (h *Harness) notify(method string, raw json.RawMessage) {
 			t.reply = true
 		}
 		if t.textClosed {
-			t.cur = joinReply(t.cur, c.Text)
+			t.cur = acp.JoinReply(t.cur, c.Text)
 		} else {
 			t.cur += c.Text
 		}
