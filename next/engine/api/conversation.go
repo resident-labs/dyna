@@ -29,6 +29,8 @@ type Conversations interface {
 	// CheckConversation refuses unless the conversation's generation, workspace and activation are still the session's current
 	// ones and the session is open, and then whatever the pin names is live on that generation.
 	CheckConversation(context.Context, Conversation, Pin) *contract.Error
+	// CheckRuntimeAdmission is for new work only, never for reporting its results.
+	CheckRuntimeAdmission(context.Context, contract.SessionID) *contract.Error
 	// RuntimeTurnOutput ends a turn whose runtime knows no shell jobs: the engine reads them from compute. A repeat of an output
 	// already recorded is answered as the first was. It checks the conversation and the pin {output} as CheckConversation does.
 	RuntimeTurnOutput(context.Context, Conversation, contract.TurnOutputRequest) (contract.TurnOutputResponse, *contract.Error)
@@ -98,7 +100,15 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 			return
 		}
 		defer reading.Store(false)
-		if streamBoxMessages(w, r, messages) != nil {
+		// A strict reattach can wait on capacity after dispatch. Don't replay
+		// a stale prompt to a worker that may never have received it.
+		if streamBoxMessages(w, r, messages, func(body contract.BoxMessageBody) *contract.Error {
+			switch body.(type) {
+			case contract.TurnStart, contract.TurnSteer, contract.HandoffAsk:
+				return a.conversations.CheckRuntimeAdmission(r.Context(), c.Session)
+			}
+			return nil
+		}) != nil {
 			lost()
 		}
 	})
@@ -305,7 +315,7 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 			if readOnly && c.Activation.Provider == contract.ProviderAgy {
 				r.URL.Path = contract.GitHubAgyPath
 			}
-			a.githubTools(githubCaller, w, r, readOnly)
+			a.githubTools(githubCaller, w, r, readOnly, pin.Turn != "")
 		})
 	}
 	// The room's MCP servers, which compute runs: like GitHub's, starting a session and listing the tools is the conversation's,
