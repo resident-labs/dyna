@@ -76,7 +76,7 @@ func (s *Store) StopStale(ctx context.Context, ids []contract.SessionID) ([]cont
 // A v2 run that holds the box wants it up: a one-shot run, or a persistent run with an item waiting. A paused room waits for its resume.
 func (s *Store) WakeStopped(ctx context.Context) error {
 	return s.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `UPDATE boxes SET want='run' WHERE want='stop' AND state='stopped' AND EXISTS (SELECT 1 FROM sessions s JOIN rooms r ON r.id=s.room WHERE s.id=boxes.session AND s.state='open' AND s.closed_at IS NULL AND r.paused_at IS NULL AND (EXISTS (SELECT 1 FROM deliveries d WHERE d.to_kind='session' AND d.to_id=s.id AND d.wake=1 AND d.state='pending' AND d.state IN ('pending','taken')) OR EXISTS (SELECT 1 FROM sessions c WHERE c.parent=s.id AND c.closed_at IS NULL) OR EXISTS (SELECT 1 FROM workflow_runs r WHERE r.session=s.id AND r.state='running' AND r.sub!='' AND r.key='') OR EXISTS (SELECT 1 FROM wf_runs wr WHERE wr.session=s.id AND `+workflow2Holds+`)))`)
+		_, err := tx.ExecContext(ctx, `UPDATE boxes AS b SET want='run' WHERE want='stop' AND state='stopped' AND EXISTS (SELECT 1 FROM sessions s JOIN rooms r ON r.id=s.room WHERE s.id=b.session AND NOT `+heldAgyBox+` AND s.state='open' AND s.closed_at IS NULL AND r.paused_at IS NULL AND (EXISTS (SELECT 1 FROM deliveries d WHERE d.to_kind='session' AND d.to_id=s.id AND d.wake=1 AND d.state='pending' AND d.state IN ('pending','taken')) OR EXISTS (SELECT 1 FROM sessions c WHERE c.parent=s.id AND c.closed_at IS NULL) OR EXISTS (SELECT 1 FROM workflow_runs r WHERE r.session=s.id AND r.state='running' AND r.sub!='' AND r.key='') OR EXISTS (SELECT 1 FROM wf_runs wr WHERE wr.session=s.id AND `+workflow2Holds+`)))`)
 		return err
 	})
 }
@@ -260,6 +260,10 @@ func (s *Store) NoteBoxHello(ctx context.Context, box contract.BoxID, req contra
 		return err
 	})
 }
+
+// A PiG handoff may wake a retired box only once the old turn settled.
+// A stranded local turn requires explicit stop and owner replacement.
+const heldAgyBox = `(` + legacyAgyBox + ` AND (s.handoff<=b.launch_gen OR EXISTS (SELECT 1 FROM turns t WHERE t.session=s.id AND t.ended_at IS NULL)))`
 
 const legacyAgyBox = `(b.harness='agy' OR (b.harness='' AND b.agy))`
 

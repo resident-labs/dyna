@@ -74,6 +74,9 @@ func (s *Service) BoxHello(ctx context.Context, caller contract.Principal, req c
 		return contract.BoxHelloResponse{}, failure(err)
 	} else if legacy {
 		refuse := &contract.Error{Code: contract.ErrConflict, Message: "this legacy Antigravity box must be recreated for PiG; choose a PiG profile and ask the owner to replace the stopped box"}
+		if session.Turn != "" {
+			return contract.BoxHelloResponse{}, &contract.Error{Code: contract.ErrConflict, Message: "unfinished legacy Antigravity turn: request session stop, then have the owner replace the stopped box on a PiG profile"}
+		}
 		if harness != contract.HarnessPig || req.LaunchGen <= previous || req.LaunchGen != session.HandoffGen {
 			return contract.BoxHelloResponse{}, refuse
 		}

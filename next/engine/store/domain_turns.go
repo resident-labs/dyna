@@ -574,9 +574,16 @@ func (s *Store) DispatchConversation(ctx context.Context, session contract.Sessi
 		if s.volumeRemovals[boxID] != nil {
 			return nil
 		}
-		err = tx.QueryRowContext(ctx, "SELECT id FROM turns WHERE session=? AND ended_at IS NULL", session).Scan(&active)
+		var served contract.Harness
+		err = tx.QueryRowContext(ctx, "SELECT id,harness FROM turns WHERE session=? AND ended_at IS NULL", session).Scan(&active, &served)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
+		}
+		// Replays belong to the harness that took the input, not a later
+		// assignment of this box. A retired local turn is settled by replacement.
+		if served == contract.HarnessAgy && !computeOnly {
+			active = ""
+			return nil
 		}
 		if handoff && active == "" {
 			return nil

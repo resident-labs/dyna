@@ -106,7 +106,7 @@ func (s *Store) WakeModelRetries(ctx context.Context, now time.Time) error {
 		return err
 	}
 	var due bool
-	err := s.Read().QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sessions s JOIN rooms r ON r.id=s.room WHERE s.state='open' AND s.closed_at IS NULL AND r.paused_at IS NULL AND s.model_retry_at>0 AND s.model_retry_at<=? AND NOT EXISTS (SELECT 1 FROM turns WHERE session=s.id AND ended_at IS NULL) AND NOT EXISTS (SELECT 1 FROM deliveries WHERE to_kind='session' AND to_id=s.id AND state='pending' AND state IN ('pending','taken') AND wake=1) AND NOT EXISTS (SELECT 1 FROM boxes b WHERE b.session=s.id AND `+legacyAgyBox+` AND s.handoff=0))`, now.UnixMilli()).Scan(&due)
+	err := s.Read().QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sessions s JOIN rooms r ON r.id=s.room WHERE s.state='open' AND s.closed_at IS NULL AND r.paused_at IS NULL AND s.model_retry_at>0 AND s.model_retry_at<=? AND NOT EXISTS (SELECT 1 FROM turns WHERE session=s.id AND ended_at IS NULL) AND NOT EXISTS (SELECT 1 FROM deliveries WHERE to_kind='session' AND to_id=s.id AND state='pending' AND state IN ('pending','taken') AND wake=1) AND NOT EXISTS (SELECT 1 FROM boxes b WHERE b.session=s.id AND `+heldAgyBox+`))`, now.UnixMilli()).Scan(&due)
 	if err != nil || !due {
 		return err
 	}
@@ -116,7 +116,7 @@ func (s *Store) WakeModelRetries(ctx context.Context, now time.Time) error {
    AND s.model_retry_at>0 AND s.model_retry_at<=?
    AND NOT EXISTS (SELECT 1 FROM turns WHERE session=s.id AND ended_at IS NULL)
    AND NOT EXISTS (SELECT 1 FROM deliveries WHERE to_kind='session' AND to_id=s.id AND state='pending' AND state IN ('pending','taken') AND wake=1)
-   AND NOT EXISTS (SELECT 1 FROM boxes b WHERE b.session=s.id AND `+legacyAgyBox+` AND s.handoff=0)`, now.UnixMilli())
+   AND NOT EXISTS (SELECT 1 FROM boxes b WHERE b.session=s.id AND `+heldAgyBox+`)`, now.UnixMilli())
 		if err != nil {
 			return err
 		}

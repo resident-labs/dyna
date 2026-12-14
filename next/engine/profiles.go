@@ -558,6 +558,11 @@ func (s *Service) pigOnly(name contract.ProfileName, what string) *contract.Erro
 	return nil
 }
 
+// HoldBoxLaunch also covers sessions assigned before their box ever said hello.
+func (s *Service) HoldBoxLaunch(ctx context.Context, profile contract.ProfileName) bool {
+	return s.profiles != nil && s.agyPlacement(ctx, s.profiles.Harness(profile)) != nil
+}
+
 // No host flag or installed sign-in can admit a Google session.
 func (s *Service) agyPlacement(ctx context.Context, harness contract.Harness) *contract.Error {
 	if harness == contract.HarnessAgy && !s.agyAvailable(ctx) {

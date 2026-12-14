@@ -570,3 +570,55 @@ func TestRunningPigTurnKeepsItsChannelAfterRefusedSwitchToAgy(t *testing.T) {
 		})
 	}
 }
+
+func TestRetiredAgyLaunchHoldsUntilPiGHandoff(t *testing.T) {
+	for _, tc := range []struct{ name, state, want string }{
+		{"pending wake", "stopped", "stop"}, {"open child", "stopped", "stop"}, {"outstanding run", "stopped", "run"}, {"pending", "pending", "run"}, {"creating", "creating", "run"}, {"starting", "starting", "run"}, {"profile before hello", "pending", "run"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, room, _, owner := agySetup(t)
+			ctx := t.Context()
+			sid := legacySession(t, s, room, "retired")
+			host := &inspectHost{status: box.ContainerStatus{StaleLayout: true}, found: true}
+			if tc.state == "stopped" {
+				sqlExec(t, s.store, "UPDATE boxes SET image='image',host='hermeslab' WHERE session=?", sid)
+				s.boxes = host
+				resetLifecycle(s)
+			}
+			sqlExec(t, s.store, "UPDATE boxes SET state=?,want=?,can_handoff=1 WHERE session=?", tc.state, tc.want, sid)
+			if tc.name == "profile before hello" {
+				sqlExec(t, s.store, "UPDATE boxes SET harness='',agy=0 WHERE session=?", sid)
+			}
+			if tc.name == "pending wake" {
+				wakeSession(t, s, ctx, room, sid)
+				sqlExec(t, s.store, "UPDATE boxes SET want='stop' WHERE session=?", sid)
+			} else if tc.name == "open child" {
+				if _, p := s.SessionStart(ctx, owner, contract.SessionStartRequest{Room: room, Parent: sid, Name: "child", Profile: "other"}); p != nil {
+					t.Fatal(p)
+				}
+			} else {
+				wakeSession(t, s, ctx, room, sid)
+			}
+			for range 2 {
+				passLifecycle(t, s, ctx)
+			}
+			if host.inspections != 0 || rows(t, s.store, "SELECT count(*) FROM boxes WHERE session=? AND state=? AND want=?", sid, tc.state, tc.want) != 1 {
+				t.Fatalf("admitted retired box: %v", stateOf(t, s, ctx, sid))
+			}
+			if tc.name == "pending wake" || tc.name == "open child" || tc.name == "outstanding run" {
+				if _, p := s.SessionSetProfile(ctx, owner, contract.SessionSetProfileRequest{Session: sid, Profile: "other"}); p != nil {
+					t.Fatal(p)
+				}
+				passLifecycle(t, s, ctx)
+				if state := stateOf(t, s, ctx, sid); state != contract.BoxStarting || host.inspections != 1 {
+					t.Fatal("PiG handoff blocked", state, host.inspections)
+				}
+				gen := launchGen(t, s, sid)
+				host.status = box.ContainerStatus{Running: true, Handoff: strconv.FormatInt(gen, 10)}
+				if hello, p := s.BoxHello(ctx, boxCaller(sid), contract.BoxHelloRequest{CanHandoff: true, LaunchGen: gen}); p != nil || hello.Harness != contract.HarnessPig {
+					t.Fatal(hello, p)
+				}
+			}
+		})
+	}
+}

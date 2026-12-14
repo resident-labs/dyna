@@ -190,7 +190,7 @@ func (r *Reconciler) grow(ctx context.Context, pool store.Pool, own []box.Host, 
 }
 
 func waitsForNode(row store.LifecycleBox, pool store.Pool) bool {
-	return row.Want == store.WantRun && !row.Paused && row.State == contract.BoxPending && slices.Contains(row.Only, pool.Name) &&
+	return row.Want == store.WantRun && !row.LaunchHeld && !row.Paused && row.State == contract.BoxPending && slices.Contains(row.Only, pool.Name) &&
 		(row.Reason == string(box.PendingPoolNode) || row.Reason == string(box.PendingPoolFailed))
 }
 

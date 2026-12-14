@@ -271,6 +271,12 @@ func TestLegacyAgyDoesNotDispatchOrWakeBeforePiGHandoff(t *testing.T) {
 	r := newHandoffRig(t)
 	r.owner("input")
 	r.start("old")
+	if _, err := r.s.writer.Exec("UPDATE turns SET harness='agy' WHERE id='old';UPDATE boxes SET harness='pig' WHERE id='b'"); err != nil {
+		t.Fatal(err)
+	}
+	if turn, _, _, err := r.s.Dispatch(r.ctx, "s", "late", contract.Event{}, true); err != nil || turn != "" {
+		t.Fatal("replayed old agy turn", turn, err)
+	}
 	if _, err := r.s.writer.Exec("UPDATE boxes SET harness='agy' WHERE id='b'"); err != nil {
 		t.Fatal(err)
 	}
