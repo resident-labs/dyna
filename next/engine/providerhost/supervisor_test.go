@@ -75,6 +75,10 @@ case "$1" in
    *" --init=false --entrypoint=/opt/dyna/runtime localhost/"*" provider-runtime "*) ;;
    *) exit 125;;
   esac
+  if test -n "${FIXTURE_LAUNCHER:-}"; then
+   printf x >ready
+   read -r ack <resume
+  fi
   test ! -f "$5" || exit 125
   id=$(printf '%s' "$7" | sha256sum | cut -d' ' -f1)
   echo "$id true ${7#*=}" > "$5"
@@ -153,7 +157,11 @@ func fixture(t *testing.T) (*Supervisor, private.Activation) {
 	if err := os.WriteFile(meminfo, []byte("MemTotal: 32006052 kB\nMemAvailable: 23068672 kB\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	return &Supervisor{Layout: box.Layout{HostData: root, Data: root}, Binary: binary, meminfo: meminfo}, private.Activation{Provider: contract.ProviderOpenAI, Account: "A-private-id", Generation: 11}
+	return fixtureSupervisor(root, binary)
+}
+
+func fixtureSupervisor(root, binary string) (*Supervisor, private.Activation) {
+	return &Supervisor{Layout: box.Layout{HostData: root, Data: root}, Binary: binary, meminfo: filepath.Join(root, "meminfo")}, private.Activation{Provider: contract.ProviderOpenAI, Account: "A-private-id", Generation: 11}
 }
 
 func logCalls(t *testing.T) string {
