@@ -170,13 +170,15 @@ func TestRuntimeCapacityAdmission(t *testing.T) {
 			if first.Turn != "" && current.Generation != first.Conversation.Generation {
 				t.Fatal("capacity replaced parked conversation")
 			}
+			var waitOrder uint64
+			if !tc.interrupted {
+				waitFor(t, func() bool {
+					activity, order, _ := s.live.Activity(sid)
+					waitOrder = order
+					return activity == (contract.TurnActivity{Session: sid, Turn: current.Turn, Kind: contract.ActivityModelWait, Label: "Waiting for a provider slot"})
+				})
+			}
 			if tc.hold {
-				if !tc.interrupted {
-					waitFor(t, func() bool {
-						var queued bool
-						return s.store.Read().QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM runtime_admissions WHERE turn=?)", current.Turn).Scan(&queued) == nil && queued
-					})
-				}
 				if held, err := s.store.HoldActivation(ctx, activation, "other worker lost", s.now()); err != nil || !held {
 					t.Fatalf("hold: %v %v", held, err)
 				}
@@ -239,6 +241,10 @@ func TestRuntimeCapacityAdmission(t *testing.T) {
 				host.full.Store(false)
 				post("resume task")
 			} else {
+				// Refuse again after a compute reconnect. The label still dates
+				// from the first refusal, not from each subsequent attempt.
+				connect()
+				command(want)
 				post("queued steer")
 				host.full.Store(false)
 			}
@@ -248,6 +254,13 @@ func TestRuntimeCapacityAdmission(t *testing.T) {
 				t.Fatalf("lost queued task: %+v", start)
 			}
 			if !tc.stop {
+				if _, order, _ := s.live.Activity(sid); order != waitOrder {
+					t.Fatal("published another wait on retry")
+				}
+				var active int64
+				if err := s.store.Read().QueryRowContext(ctx, "SELECT active_at FROM turns WHERE id=?", start.Turn).Scan(&active); err != nil || active != 0 {
+					t.Fatalf("capacity wait marked turn progress: %d %v", active, err)
+				}
 				if start.Turn != current.Turn {
 					t.Fatal("retried with a new turn")
 				}

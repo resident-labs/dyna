@@ -5,8 +5,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/box/podman"
@@ -98,5 +100,51 @@ func TestEngineMachineIdentityRejectsReservedZero(t *testing.T) {
 	}
 	if _, err := b.engineHost(t.Context(), h); err == nil || len(commands) != 0 {
 		t.Fatal("accepted an invalid local identity")
+	}
+}
+
+// The mux selects by socket path, not the destination argument. An old full
+// host argv may still be waiting to start when its name is re-registered.
+func TestExecOnlySocketCannotInheritCompute(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	socket := func(h *podman.Host) string {
+		t.Helper()
+		args := h.TerminalArgv("")
+		i := slices.Index(args, "-S")
+		if i < 0 {
+			t.Fatal("missing mux socket")
+		}
+		return args[i+1]
+	}
+	restored := func(ssh string, only bool) string {
+		t.Helper()
+		b := &Boxes{Store: restoreStore{hosts: []box.Host{{Name: "same", SSH: ssh, ExecOnly: only}}}, Runtime: dir, Layout: box.Layout{HostData: "/data"}, Context: ctx, heartbeatTicks: make(chan time.Time)}
+		h, err := b.host(ctx, "same")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return socket(h)
+	}
+	full := restored("user@one", false)
+	if filepath.Base(full) != "same" {
+		t.Fatal("changed compute socket")
+	}
+	var commands []string
+	var added box.Host
+	b := &Boxes{Store: recordHostStore{added: &added}, Runtime: dir, Layout: box.Layout{HostData: "/data"}, Context: ctx, hostRunner: recordTransport{&commands}, heartbeatTicks: make(chan time.Time), machineIDFile: filepath.Join(t.TempDir(), "machine-id")}
+	if err := os.WriteFile(b.machineIDFile, []byte(strings.Repeat("f", 32)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	off := false
+	if _, err := b.AddHost(ctx, contract.HostAddRequest{Name: "same", SSH: "user@two", Agents: &off, CI: &off}); err != nil {
+		t.Fatal(err)
+	}
+	only := socket(b.hosts["same"])
+	if only == full || hostNamePattern.MatchString(filepath.Base(only)) {
+		t.Fatal("a delayed compute command could select the exec-only master")
+	}
+	if only != restored("user@two", true) || only == restored("user@three", true) {
+		t.Fatal("exec-only socket is not stable per route")
 	}
 }
