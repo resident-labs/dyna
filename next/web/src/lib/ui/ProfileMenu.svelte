@@ -1,15 +1,19 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { call } from "../client.ts";
+  import type { BoxState } from "../contract.gen.ts";
   import { profileChangeFailure, profileLabel, profileRows, slugName, type ProfileSummary } from "../profiles.ts";
   import Icon from "./Icon.svelte";
   import MenuList from "./MenuList.svelte";
   // A session's profile, and the menu that changes it, with RoomMenu's keys. The row shows the store's profile, which
   // session.profile_changed updates, so the value moves only once the engine has changed it. Until the list loads, the
   // profile's name stands in for its label; opening the menu asks again after a failed load.
-  let { session, profile, switchable }: { session: string; profile: string; switchable: boolean } = $props();
+  let { session, profile, box, switchable }: { session: string; profile: string; box: BoxState | undefined; switchable: boolean } = $props();
   let profiles: ProfileSummary[] | undefined = $state();
   let open = $state(false), busy = $state(false), failure = $state("");
+  let notice: string | undefined = $state();
+  // A queued restart is no longer news once the box changes state.
+  $effect(() => { void box; notice = undefined; });
   let root: HTMLDivElement | undefined = $state();
   let button: HTMLButtonElement | undefined = $state();
   let current = $derived(profiles?.find(item => item.name === profile));
@@ -31,7 +35,8 @@
     if (name === profile) return;
     busy = true;
     failure = "";
-    await call("session.set_profile", { session, profile: name }).catch(error => { failure = profileChangeFailure(error); });
+    notice = undefined;
+    await call("session.set_profile", { session, profile: name }).then(answer => { notice = answer.notice; }, error => { failure = profileChangeFailure(error); });
     busy = false;
   }
 </script>
@@ -48,6 +53,7 @@
     </MenuList>
   {/if}
 </div>
+<small role="status">{notice ?? ""}</small>
 {#if failure}<p role="alert">{failure}</p>{/if}
 
 <style>
@@ -57,7 +63,7 @@
   .names { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; }
   /* The chevron stays by the name, however long the line under it. */
   .name { display: flex; align-items: center; gap: 4px; }
-  small { color: var(--muted); font-size: 12.5px; line-height: 18px; }
+  small { display: block; color: var(--muted); font-size: 12.5px; line-height: 18px; }
   .open:hover:not([aria-disabled="true"]), .open[aria-expanded="true"] { background: var(--hover); }
   .open[aria-disabled="true"] { opacity: 0.6; cursor: default; }
   .open:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }

@@ -45,6 +45,7 @@ test("imported Vibe accounts have a name and switch within Vibe without a connec
 test("switch impact includes box and conversation conflicts, even without a session hold", () => {
   const session = { session: "s", room: "r", name: "root", profile: "astra" };
   assert.equal(activationWarning(session), "");
+  assert.match(activationWarning({ ...session, hold: "runtime_inactive" }), /runtime.*inactive/);
   assert.match(activationWarning({ ...session, legacyBox: true }), /box needs replacing/);
   assert.match(activationWarning({ ...session, hold: "pin_conflict", stranded: true }), /pinned.*same box/);
 });
