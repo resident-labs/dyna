@@ -6,15 +6,16 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/box/podman"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine/store"
 )
 
-// Verify collects fresh read-only evidence, one entry per open registration in
-// snapshot: before the cutover begins when cutover is empty, else for the held
-// cutover. A cached driver or heartbeat is not proof of registration, identity
-// or retirement.
+// Verify collects fresh read-only evidence, one entry per open registration in snapshot: before the cutover begins when
+// cutover is empty, else for the held cutover. Each comes from the host's own inventory over its registered SSH master,
+// with each workspace that holds inert legacy agy state, never from what the store remembers of earlier machines under
+// that name. A cached driver or heartbeat is not proof of registration, identity or retirement.
 func (b *Boxes) Verify(ctx context.Context, cutover string, snapshot store.HostRegistrationSnapshot) ([]store.AgyHostEvidence, error) {
 	held, begun, err := b.Store.AgyCutover(ctx)
 	if err != nil {
@@ -22,10 +23,6 @@ func (b *Boxes) Verify(ctx context.Context, cutover string, snapshot store.HostR
 	}
 	if cutover == "" && begun || cutover != "" && (!begun || held.Verified || held.ID != cutover) {
 		return nil, errors.New("no matching agy cutover hold")
-	}
-	inventory, err := b.Store.AgyInventory(ctx)
-	if err != nil {
-		return nil, err
 	}
 	type binding struct {
 		host       *podman.Host
@@ -41,25 +38,24 @@ func (b *Boxes) Verify(ctx context.Context, cutover string, snapshot store.HostR
 		name := registration.Host
 		e := &evidence[i]
 		e.Registration, e.Host = registration.ID, name
-		history, found := inventory[registration.ID]
 		// b.host can start a heartbeat and recover a lost route. A read-only
 		// inspection must not do either, or follow a replacement by name.
 		b.mu.Lock()
 		host := b.hosts[name]
 		b.mu.Unlock()
-		if !found || host == nil {
+		if host == nil || !host.Registered(registration.ID, registration.SSH) {
 			e.Detail = "registered host is unavailable"
 			continue
 		}
 		bindings[i] = binding{host, host.Generation()}
 		probe, cancel := context.WithTimeout(ctx, time.Minute)
-		e.Detail, err = host.VerifyAgyRetired(probe, registration.SSH, cutover, history)
+		e.Retained, err = host.InspectAgy(probe, registration.SSH, cutover)
 		cancel()
 		if err != nil {
 			e.Detail = err.Error()
-		} else {
-			e.Verified = true
+			continue
 		}
+		e.Verified, e.Detail = true, fmt.Sprintf("%d workspaces hold inert legacy agy state", len(e.Retained))
 	}
 	// A master may have changed while a later host was being inspected.
 	b.mu.Lock()
@@ -67,10 +63,27 @@ func (b *Boxes) Verify(ctx context.Context, cutover string, snapshot store.HostR
 	for i, binding := range bindings {
 		e := &evidence[i]
 		if e.Verified && (b.hosts[e.Host] != binding.host || binding.host.Generation() != binding.generation) {
-			e.Verified, e.Detail = false, "host connection changed during inventory"
+			e.Verified, e.Retained, e.Detail = false, nil, "host connection changed during inventory"
 		}
 	}
 	return evidence, nil
+}
+
+// AgyPlaceable is the host's current store fence, and an error unless the host may take new work under it now: once the
+// Antigravity cutover began, only through a driver whose SSH master is proven under that fence. It reaches no host and
+// holds no lock, so placement can ask it under its own; a commit that relies on it compares the fence again in its write.
+func (b *Boxes) AgyPlaceable(ctx context.Context, host contract.HostName) (box.AgyAdmission, error) {
+	a, _, err := b.Store.AgyAdmission(ctx, host, false)
+	if err != nil || a.Cutover == "" {
+		return a, err
+	}
+	b.mu.Lock()
+	h := b.hosts[host]
+	b.mu.Unlock()
+	if h == nil || !h.AgyProven(a) {
+		return a, fmt.Errorf("host %s is held until its connection is proven free of legacy agy; try again shortly", host)
+	}
+	return a, nil
 }
 
 // All three launch paths (create, recreate, warm start including archive)

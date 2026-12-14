@@ -129,8 +129,10 @@ func (a *AccountActions) activateAgy(ctx context.Context, req contract.AccountsA
 // agyCutoverPreview adds what beginning the cutover would reserve and leave unproven to the preview, from the same
 // read-only inspection the confirmed activation makes, or says why it would be refused. Nothing once it began.
 func (a *AccountActions) agyCutoverPreview(ctx context.Context, out *contract.AccountsActivateResponse) *contract.Error {
-	if _, begun, err := a.service.store.AgyCutover(ctx); err != nil || begun {
+	if _, begun, err := a.service.store.AgyCutover(ctx); err != nil {
 		return failure(err)
+	} else if begun {
+		return nil
 	}
 	if a.agyVerifier == nil {
 		return &contract.Error{Code: contract.ErrUnavailable, Message: "this engine cannot verify that legacy agy is retired"}

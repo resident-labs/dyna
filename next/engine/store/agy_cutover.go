@@ -114,27 +114,28 @@ func (s *Store) BoxCutover(ctx context.Context) (string, func(), error) {
 // the cutover's inspection never saw. A read, which only places or checks, is a snapshot that the cutover may cross, so a
 // long build or heartbeat never refuses it. A host with no open registration is an error.
 func (s *Store) AgyAdmission(ctx context.Context, host contract.HostName, mutate bool) (box.AgyAdmission, func(), error) {
-	if !mutate {
-		admission, err := agyAdmission(ctx, s.Read(), host)
-		return admission, func() {}, err
+	release := func() {}
+	if mutate {
+		s.agyStarts.RLock()
+		s.agyLaunches.Add(1)
+		release = s.agyStarts.RUnlock
 	}
-	s.agyStarts.RLock()
-	s.agyLaunches.Add(1)
-	admission, err := agyAdmission(ctx, s.Read(), host)
+	tx, err := s.Read().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		s.agyStarts.RUnlock()
+		release()
 		return box.AgyAdmission{}, nil, err
 	}
-	return admission, s.agyStarts.RUnlock, nil
+	defer tx.Rollback()
+	admission, err := agyAdmission(ctx, tx, host)
+	if err != nil {
+		release()
+		return box.AgyAdmission{}, nil, err
+	}
+	return admission, release, nil
 }
 
-func agyAdmission(ctx context.Context, read *sql.DB, host contract.HostName) (out box.AgyAdmission, err error) {
-	tx, err := read.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return out, err
-	}
-	defer tx.Rollback()
-	err = tx.QueryRowContext(ctx, "SELECT r.id,r.ssh,coalesce((SELECT id FROM agy_cutover WHERE one=1),'') FROM host_registrations r WHERE r.host=? AND r.closed_at=0", host).Scan(&out.Registration, &out.Destination, &out.Cutover)
+func agyAdmission(ctx context.Context, tx sqlQuery, host contract.HostName) (out box.AgyAdmission, err error) {
+	err = tx.QueryRowContext(ctx, "SELECT r.id,r.ssh,coalesce((SELECT id FROM agy_cutover WHERE one=1),'') FROM host_registrations r WHERE r.host=? AND r.closed_at=0 AND r.ssh!=''", host).Scan(&out.Registration, &out.Destination, &out.Cutover)
 	if errors.Is(err, sql.ErrNoRows) {
 		return out, fmt.Errorf("host %s: %w", host, ErrNotFound)
 	}
@@ -152,7 +153,7 @@ func agyAdmission(ctx context.Context, read *sql.DB, host contract.HostName) (ou
 var ErrAgyCutoverImpossible = errors.New("the Antigravity cutover cannot be verified")
 
 // AgyCutoverPossible is the store's half of the check before the cutover begins, read-only: every registered host is ready,
-// so none is mid-provisioning, draining or out of reach, and none is the engine's own host. It answers nil once the
+// so none is mid-provisioning, draining or out of reach, and none is a paid pool node or the engine's own host. It answers nil once the
 // cutover is verified. A refusal wraps ErrAgyCutoverImpossible and names each reason. Hosts the installation had before
 // its ledger began, and registrations since ended, are outside Dyna's reach: they never refuse the cutover, and it never
 // counts them verified (AgyUnproven).
@@ -177,6 +178,14 @@ func agyCutoverPossible(ctx context.Context, q sqlQuery) error {
 	}
 	for _, host := range unready {
 		reasons = append(reasons, fmt.Sprintf("host %s is not ready; it must be ready or removed first", host))
+	}
+	// An unfinished inventory prevents even a clean paid node from draining on idle.
+	nodes, err := listIDs[contract.HostName](ctx, q, "SELECT name FROM hosts WHERE pool!='' ORDER BY name")
+	if err != nil {
+		return err
+	}
+	for _, host := range nodes {
+		reasons = append(reasons, fmt.Sprintf("pool node %s could keep incurring charges during verification; let it drain first", host))
 	}
 	// The engine runs the activated account's Antigravity runtime itself, with the agy program and the account's sign-in
 	// mounted. On a host it shares with boxes, every later check of that host finds them and stops its boxes, until a
@@ -258,21 +267,22 @@ func (s *Store) PlanAgyCutover(ctx context.Context, inspect func(context.Context
 }
 
 // agyRetained resolves each retained namespace of evidence to the record that owns it on its host: a retained box, a
-// cleanup debt, or a deleted box. One that is a box's current workspace, has no owner, or is on a pool node refuses.
+// cleanup debt, or a deleted box. Ownership is host-local, but the veto on a live box ID is global:
+// a create retry can leave a namespace on one host while the session uses the same ID on another.
 func agyRetained(ctx context.Context, q sqlQuery, evidence []AgyHostEvidence) ([]AgyRetained, error) {
 	var out []AgyRetained
 	var problems []string
 	for _, e := range evidence {
 		for _, ns := range e.Retained {
 			r := AgyRetained{Host: e.Host, Registration: e.Registration, Namespace: ns}
-			var pool, current, closing string
-			err := q.QueryRowContext(ctx, `SELECT h.pool,
-				coalesce((SELECT s.name FROM boxes b JOIN sessions s ON s.id=b.session WHERE b.id=?2 AND b.host=h.name AND b.state!='deleted' AND s.closed_at IS NULL),''),
-				coalesce((SELECT s.name FROM boxes b JOIN sessions s ON s.id=b.session WHERE b.id=?2 AND b.host=h.name AND b.state!='deleted' AND s.closed_at IS NOT NULL),''),
+			var current, closing string
+			err := q.QueryRowContext(ctx, `SELECT
+				coalesce((SELECT s.name FROM boxes b JOIN sessions s ON s.id=b.session WHERE b.id=?2 AND b.state!='deleted' AND s.closed_at IS NULL),''),
+				coalesce((SELECT s.name FROM boxes b JOIN sessions s ON s.id=b.session WHERE b.id=?2 AND b.state!='deleted' AND s.closed_at IS NOT NULL),''),
 				coalesce((SELECT room FROM retained_boxes WHERE host=h.name AND box=?2),(SELECT room FROM room_leftovers WHERE host=h.name AND box=?2 LIMIT 1),(SELECT s.room FROM boxes b JOIN sessions s ON s.id=b.session WHERE b.id=?2 AND b.host=h.name AND b.state='deleted'),''),
 				coalesce((SELECT session FROM retained_boxes WHERE host=h.name AND box=?2),(SELECT session FROM boxes WHERE id=?2 AND host=h.name AND state='deleted'),''),
 				coalesce((SELECT slice FROM retained_boxes WHERE host=h.name AND box=?2),(SELECT slice FROM room_leftovers WHERE host=h.name AND box=?2 LIMIT 1),(SELECT slice FROM boxes WHERE id=?2 AND host=h.name AND state='deleted'),'')
-				FROM hosts h WHERE h.name=?1`, e.Host, ns.Box).Scan(&pool, &current, &closing, &r.Room, &r.Session, &r.Slice)
+				FROM hosts h WHERE h.name=?1`, e.Host, ns.Box).Scan(&current, &closing, &r.Room, &r.Session, &r.Slice)
 			switch {
 			case errors.Is(err, sql.ErrNoRows):
 				problems = append(problems, fmt.Sprintf("host %s is no longer registered", e.Host))
@@ -284,8 +294,6 @@ func agyRetained(ctx context.Context, q sqlQuery, evidence []AgyHostEvidence) ([
 				problems = append(problems, fmt.Sprintf("closed session %s's workspace %s on host %s holds legacy agy state and is still being closed; run the activation again once its close ends", closing, ns.Box, e.Host))
 			case r.Room == "":
 				problems = append(problems, fmt.Sprintf("workspace %s on host %s holds legacy agy state, and no record of Dyna's owns it", ns.Box, e.Host))
-			case pool != "":
-				problems = append(problems, fmt.Sprintf("workspace %s on pool node %s holds legacy agy state, which would keep the node, and its charges, for good", ns.Box, e.Host))
 			default:
 				out = append(out, r)
 			}

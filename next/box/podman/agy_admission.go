@@ -33,7 +33,7 @@ func (h *Host) admit(ctx context.Context, id contract.BoxID, mutate bool) (box.A
 		h.agyHeld.Store(true)
 	}
 	h.registration.CompareAndSwap(0, a.Registration)
-	if a.Registration <= 0 || a.Destination != h.destination || h.registration.Load() != a.Registration || h.agyHeld.Load() && a.Cutover == "" {
+	if !h.Registered(a.Registration, a.Destination) || h.agyHeld.Load() && a.Cutover == "" {
 		h.clearProof()
 		release()
 		return box.AgyAdmission{}, nil, errUnproven
@@ -67,11 +67,17 @@ func (h *Host) provenSSH() []string {
 	return ssh
 }
 
+// Registered binds a cached driver to the ledger row it first admitted. Even a
+// matching SSH destination cannot carry a receipt across removal and re-add.
+func (h *Host) Registered(registration int64, destination string) bool {
+	return registration > 0 && registration == h.registration.Load() && destination == h.destination
+}
+
 // AgyProven projects eligibility for placement. Actual commands recheck
 // under the master's gate; this read alone never authorizes a host operation.
 func (h *Host) AgyProven(a box.AgyAdmission) bool {
 	if a.Cutover == "" {
-		return !h.agyHeld.Load() && (a.Registration == 0 || a.Registration == h.registration.Load() && a.Destination == h.destination)
+		return !h.agyHeld.Load() && (a.Registration == 0 || h.Registered(a.Registration, a.Destination))
 	}
 	p := h.agyProof.Load()
 	if p == nil || p.admission.Registration != a.Registration || p.admission.Destination != a.Destination || p.admission.Cutover != a.Cutover || !slices.Equal(p.admission.Retained, a.Retained) {

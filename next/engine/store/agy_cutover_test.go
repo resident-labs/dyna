@@ -442,12 +442,14 @@ func TestPlanAgyCutoverRefusesWorkspacesItCannotReserve(t *testing.T) {
 		{"current", `INSERT INTO boxes(id,session,host,image,size,state,reason,slice,created_at,updated_at) VALUES('b','s','one','','agent','stopped','','',1,1)`, "session s's workspace b on host one holds legacy agy state; move the session to a non-agy profile"},
 		{"failed", `INSERT INTO boxes(id,session,host,image,size,state,reason,slice,created_at,updated_at) VALUES('b','s','one','','agent','failed','','',1,1)`, "session s's workspace b"},
 		{"closing", `UPDATE sessions SET closed_at=1 WHERE id='s'; INSERT INTO boxes(id,session,host,image,size,state,reason,slice,created_at,updated_at) VALUES('b','s','one','','agent','stopped','','',1,1)`, "still being closed"},
+		{"retried", `INSERT INTO room_leftovers(host,room,box,slice) VALUES('one','r','b','x'); INSERT INTO boxes(id,session,host,image,size,state,reason,slice,created_at,updated_at) VALUES('b','s','two','','agent','stopped','','',1,1)`, "session s's workspace b"},
+		{"retried closing", `UPDATE sessions SET closed_at=1 WHERE id='s'; INSERT INTO room_leftovers(host,room,box,slice) VALUES('one','r','b','x'); INSERT INTO boxes(id,session,host,image,size,state,reason,slice,created_at,updated_at) VALUES('b','s','two','','agent','stopped','','',1,1)`, "still being closed"},
 		{"unowned", ``, "no record of Dyna's owns it"},
-		{"pool", `INSERT INTO room_leftovers(host,room,box,slice) VALUES('one','r','b','x'); UPDATE hosts SET pool='p' WHERE name='one'`, "would keep the node, and its charges, for good"},
+		{"pool", `INSERT INTO room_leftovers(host,room,box,slice) VALUES('one','r','b','x'); UPDATE hosts SET pool='p' WHERE name='one'`, "could keep incurring charges"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			ctx := t.Context()
-			s := agyStore(t, "one")
+			s := agyStore(t, "one", "two")
 			if _, err := s.writer.Exec(`INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r','r',0,1,1); INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES('s','r','s','p','open','',1);` + c.setup); err != nil {
 				t.Fatal(err)
 			}
@@ -522,5 +524,23 @@ func TestBeginAgyCutoverReservesLegacyWorkspaces(t *testing.T) {
 	// Nothing removes a host that holds a reserved workspace.
 	if err := s.RemoveHost(ctx, "one"); err == nil {
 		t.Fatal("removed a host holding a reserved workspace")
+	}
+}
+
+func TestBeginAgyCutoverRefusesEvenCleanPoolNodes(t *testing.T) {
+	ctx := t.Context()
+	s := agyStore(t, "one")
+	plan, err := s.PlanAgyCutover(ctx, clean)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.writer.Exec(`UPDATE hosts SET pool='p'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.BeginAgyCutover(ctx, plan, time.Now()); !errors.Is(err, ErrAgyCutoverImpossible) || !strings.Contains(err.Error(), "could keep incurring charges") {
+		t.Fatal(err)
+	}
+	if _, begun, err := s.AgyCutover(ctx); err != nil || begun {
+		t.Fatal("held a paid node", err)
 	}
 }

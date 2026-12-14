@@ -61,8 +61,15 @@ func TestLegacyAgyMountsEndAtTheCutover(t *testing.T) {
 	}
 	b := &Boxes{Store: st, Pressure: engine.New(st, nil, profiles, time.Now)}
 	probe := &inventoryRunner{}
-	h, err := podman.New("host", t.TempDir(), "host", probe, "/data")
+	h, err := podman.New("ssh://host", t.TempDir(), "host", probe, "/data")
 	if err != nil {
+		t.Fatal(err)
+	}
+	admit := func(ctx context.Context, mutate bool) (box.AgyAdmission, func(), error) {
+		return st.AgyAdmission(ctx, "host", mutate)
+	}
+	h.SetAgyAdmission(admit)
+	if _, err := h.MachineID(ctx); err != nil {
 		t.Fatal(err)
 	}
 	agy, err := b.boxLaunch(ctx, h, "gem")
@@ -87,11 +94,15 @@ func TestLegacyAgyMountsEndAtTheCutover(t *testing.T) {
 	launch.release()
 	// A late host cannot inherit an earlier driver's receipt, even when the
 	// host name is reused. A failed local probe need not stop the clean one.
-	late, err := podman.New("replacement", t.TempDir(), "host", probe, "/data")
+	late, err := podman.New("ssh://host", t.TempDir(), "host", probe, "/data")
 	if err != nil {
 		t.Fatal(err)
 	}
+	late.SetAgyAdmission(admit)
 	probe.state = 35
+	if _, err := late.MachineID(ctx); err == nil {
+		t.Fatal("proved a contaminated master")
+	}
 	if _, err := b.boxLaunch(ctx, late, "opus"); err == nil || !strings.Contains(err.Error(), "quarantined") {
 		t.Fatal(err)
 	}
@@ -135,7 +146,7 @@ func TestWarmStartRechecksTheContainerAfterAgyCutover(t *testing.T) {
 	if err := st.AddHost(ctx, box.Host{Name: "host", SSH: "ssh://host", State: box.HostReady, EngineHost: new(bool)}); err != nil {
 		t.Fatal(err)
 	}
-	storetest.BeginAgyCutover(t, st)
+	held := storetest.BeginAgyCutover(t, st)
 	root := t.TempDir()
 	t.Setenv("ROOT", root)
 	t.Setenv("PATH", root+":"+os.Getenv("PATH"))
@@ -154,7 +165,7 @@ case "$1 $2" in
    esac
   fi
   echo /box;;
- 'volume ls') echo dyna-box-box_1;;
+ 'volume ls') if [[ $6 != label=* ]]; then echo dyna-box-box_1; fi;;
  'volume inspect') echo "local 0 $ROOT/volumes/dyna-box-box_1/_data";;
  'info --format') echo "$ROOT/volumes";;
  'unshare perl') shift; exec "$@";;
@@ -176,8 +187,14 @@ esac`} {
 		}
 	}
 	for _, state := range []contract.BoxState{contract.BoxStopped, contract.BoxClosing} {
-		h, err := podman.New("host", t.TempDir(), "host", &nativePinnedRunner{}, root)
+		h, err := podman.New("ssh://host", t.TempDir(), "host", &inventoryRunner{native: true, cutover: held.ID}, root)
 		if err != nil {
+			t.Fatal(err)
+		}
+		h.SetAgyAdmission(func(ctx context.Context, mutate bool) (box.AgyAdmission, func(), error) {
+			return st.AgyAdmission(ctx, "host", mutate)
+		})
+		if _, err := h.MachineID(ctx); err != nil {
 			t.Fatal(err)
 		}
 		b := &Boxes{Store: launchStore{closingStore{state: state}, st}, Layout: box.Layout{HostData: root}, hosts: map[contract.HostName]*podman.Host{"host": h}, restored: map[contract.HostName]bool{"host": true}, installed: map[contract.HostName]bool{"host": true}}
@@ -193,7 +210,7 @@ esac`} {
 				if err := os.Remove(root + "/started"); err != nil {
 					t.Fatal(err)
 				}
-			} else if err == nil || !strings.Contains(err.Error(), "legacy agy") || !os.IsNotExist(readErr) {
+			} else if err == nil || !strings.Contains(err.Error(), "quarantined") && !strings.Contains(err.Error(), "legacy agy") || !os.IsNotExist(readErr) {
 				t.Fatalf("%s/%s: err=%v, start=%s", state, scenario, err, ran)
 			}
 			if scenario == "state" {
@@ -227,12 +244,7 @@ func TestHeldHostsWaitForProof(t *testing.T) {
 		return st.AgyAdmission(ctx, "host", mutate)
 	})
 	b := &Boxes{Store: st, hosts: map[contract.HostName]*podman.Host{"host": h}}
-	// beat is what a heartbeat leaves: the host's operations admitted, and the store's fence as it read it.
-	beat := func(cutover string) error {
-		b.loads = map[contract.HostName]hostLoad{"host": {admission: st.admission}}
-		return h.RequireAgyRetired(ctx, cutover)
-	}
-	if err := beat(""); err != nil {
+	if err := h.RequireAgyRetired(ctx, ""); err != nil {
 		t.Fatal(err)
 	}
 	if health := b.HostHealth("host"); health == contract.HostDegraded {
@@ -248,7 +260,15 @@ func TestHeldHostsWaitForProof(t *testing.T) {
 		t.Fatalf("a terminal reached a retained workspace: %v", err)
 	}
 	st.admission.Cutover = "held"
-	if err := beat("held"); err == nil {
+	if b.HostHealth("host") != contract.HostDegraded {
+		t.Fatal("stale health before first held beat")
+	}
+	delete(b.hosts, "host")
+	if b.HostHealth("host") != contract.HostDegraded {
+		t.Fatal("missing driver placed work")
+	}
+	b.hosts["host"] = h
+	if err := h.RequireAgyRetired(ctx, "held"); err == nil {
 		t.Fatal("a host with no live master was proven")
 	}
 	if health := b.HostHealth("host"); health != contract.HostDegraded {

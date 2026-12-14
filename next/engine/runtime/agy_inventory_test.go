@@ -2,7 +2,9 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -16,30 +18,33 @@ import (
 
 type inventoryRunner struct {
 	cutover string
-	seen    string
+	volume  string
+	native  bool
 	state   int
 	during  func()
 }
 
-func (r *inventoryRunner) Run(_ context.Context, in []byte, args ...string) ([]byte, error) {
+func (r *inventoryRunner) Run(ctx context.Context, in []byte, args ...string) ([]byte, error) {
 	cmd := args[len(args)-1]
-	if slices.Contains(args, "-O") {
+	if i := slices.Index(args, "-O"); i >= 0 {
+		if args[i+1] == "check" {
+			return nil, os.WriteFile(args[slices.Index(args, "-S")+1], nil, 0600)
+		}
 		return nil, nil
 	}
 	if strings.Contains(cmd, "/etc/machine-id") {
 		return []byte("0123456789abcdef0123456789abcdefDYNA-END 00000000000000000032 000\n"), nil
 	}
-	if !strings.Contains(cmd, "dyna-agy-inventory") || !strings.Contains(cmd, r.cutover) {
+	if r.native && !strings.Contains(cmd, "dyna-agy-retained") {
+		return (&nativePinnedRunner{}).Run(ctx, in, args...)
+	}
+	if !strings.Contains(cmd, "dyna-agy-retained") || !strings.Contains(cmd, r.cutover) || string(in) != "DYNA-IN 00000000000000000000\n" {
 		return nil, fmt.Errorf("unexpected command")
 	}
 	if r.during != nil {
 		r.during()
 	}
-	r.seen = string(in)
-	body := "complete " + r.cutover + "\n"
-	if strings.HasSuffix(r.seen, "\nbox_1\n") {
-		body = "history box_1 12\n" + body
-	}
+	body := "root /volumes\n" + r.volume + "complete " + r.cutover + "\n"
 	if r.state != 0 {
 		body = "PRIVATE SENTINEL"
 	}
@@ -47,7 +52,7 @@ func (r *inventoryRunner) Run(_ context.Context, in []byte, args ...string) ([]b
 }
 
 // The inspection covers every open registration of the snapshot it is given, before the cutover begins and for the held
-// cutover after, with the box history each host had; a finding is reported by its reason, never by what the host printed.
+// cutover after, without importing history from previous registrations; a finding is reported by its reason, never by what the host printed.
 func TestVerifyAgyRetirementCoversEveryOpenRegistration(t *testing.T) {
 	ctx := t.Context()
 	s, err := store.Open(t.TempDir())
@@ -78,6 +83,9 @@ func TestVerifyAgyRetirementCoversEveryOpenRegistration(t *testing.T) {
 			t.Fatal(err)
 		}
 		// Have the scripted master ready before read-only preflight.
+		h.SetAgyAdmission(func(ctx context.Context, mutate bool) (box.AgyAdmission, func(), error) {
+			return s.AgyAdmission(ctx, r.Host, mutate)
+		})
 		if _, err := h.MachineID(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -133,12 +141,88 @@ func TestVerifyAgyRetirementCoversEveryOpenRegistration(t *testing.T) {
 		}
 	}
 	got, err := b.Verify(ctx, hold.ID, snapshot)
-	if err != nil || len(got) != 2 || got[0].Host != "a" || got[0].Registration != 1 || !got[0].Verified || !got[1].Verified || !strings.HasSuffix(probe.seen, "\nbox_1\n") {
-		t.Fatal(got, err, probe.seen)
+	if err != nil || len(got) != 2 || got[0].Host != "a" || got[0].Registration != 1 || !got[0].Verified || !got[1].Verified {
+		t.Fatal(got, err)
 	}
 	probe.state = 35
 	got, err = b.Verify(ctx, hold.ID, snapshot)
-	if err != nil || len(got) != 2 || got[0].Verified || strings.Contains(got[0].Detail, "PRIVATE") || !strings.Contains(got[0].Detail, "legacy agy state") || got[1].Verified {
+	if err != nil || len(got) != 2 || got[0].Verified || strings.Contains(got[0].Detail, "PRIVATE") || !strings.Contains(got[0].Detail, "complete host inventory") || got[1].Verified {
 		t.Fatal(got, err)
+	}
+}
+
+func TestAgyInventoryReservesOnlyTheOpenRegistration(t *testing.T) {
+	ctx := t.Context()
+	s, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	b := &Boxes{Store: s, hosts: map[contract.HostName]*podman.Host{}}
+	add := func(name contract.HostName, runner *inventoryRunner) *podman.Host {
+		t.Helper()
+		ssh := "ssh://" + string(name)
+		if err := s.AddHost(ctx, box.Host{Name: name, SSH: ssh, State: box.HostReady, EngineHost: new(bool)}); err != nil {
+			t.Fatal(err)
+		}
+		h, err := podman.New(ssh, t.TempDir(), string(name), runner, "/data")
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.SetAgyAdmission(func(ctx context.Context, mutate bool) (box.AgyAdmission, func(), error) {
+			return s.AgyAdmission(ctx, name, mutate)
+		})
+		if _, err := h.MachineID(ctx); err != nil {
+			t.Fatal(err)
+		}
+		b.hosts[name] = h
+		return h
+	}
+	for _, name := range []contract.HostName{"gone", "reused"} {
+		add(name, &inventoryRunner{})
+		if err := s.RecordEvent(ctx, contract.Event{ID: contract.EventID(name), Body: contract.BoxChanged{Box: "box_old", Host: name, To: contract.BoxReady}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.RemoveHost(ctx, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := b.hosts["reused"]
+	const volume = "volume box_1 dyna-box-box_1 4 1:2:1:3:10\n"
+	probe := &inventoryRunner{volume: volume}
+	fresh := add("reused", probe)
+	if err := s.AddBoxLeftover(ctx, "reused", "r", "box_1", "slice"); err != nil {
+		t.Fatal(err)
+	}
+	inspect := func(ctx context.Context, snapshot store.HostRegistrationSnapshot) ([]store.AgyHostEvidence, error) {
+		return b.Verify(ctx, "", snapshot)
+	}
+	b.hosts["reused"] = old
+	if _, err := s.PlanAgyCutover(ctx, inspect); err == nil {
+		t.Fatal("accepted a previous driver at the same SSH destination")
+	}
+	b.hosts["reused"] = fresh
+	plan, err := s.PlanAgyCutover(ctx, inspect)
+	if err != nil || len(plan.Evidence) != 1 || len(plan.Retained) != 1 || plan.Retained[0].Registration != 3 || plan.Retained[0].Namespace.Epoch != 4 {
+		t.Fatalf("plan: %+v, %v", plan, err)
+	}
+	hold, err := s.BeginAgyCutover(ctx, plan, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe.cutover = hold.ID
+	for _, observed := range []string{"", strings.Replace(volume, " 4 ", " 5 ", 1), volume} {
+		probe.volume = observed
+		evidence, err := b.Verify(ctx, hold.ID, plan.Snapshot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		problems, err := s.RecordAgyEvidence(ctx, hold.ID, plan.Snapshot.Revision, evidence, time.Now())
+		if err != nil || (len(problems) == 0) != (observed == volume) {
+			t.Fatalf("%q: %v, %v", observed, problems, err)
+		}
+	}
+	if err := s.CheckBoxAccess(ctx, "reused", "box_1"); !errors.Is(err, box.ErrRetained) {
+		t.Fatal(err)
 	}
 }

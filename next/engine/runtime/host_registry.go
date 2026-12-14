@@ -64,14 +64,6 @@ func (b *Boxes) cache(name contract.HostName, h *podman.Host) {
 				}
 			}
 			b.record(name, ok, load, now)
-			// Placement checks the host's live proof against the store's fence as this beat read it.
-			if admission, _, err := b.Store.AgyAdmission(ctx, name, false); err == nil {
-				b.mu.Lock()
-				state := b.loads[name]
-				state.admission = admission
-				b.loads[name] = state
-				b.mu.Unlock()
-			}
 			if ok {
 				b.Pressure.Reconciler().ObserveServices(load.Services)
 			}

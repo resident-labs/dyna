@@ -78,7 +78,6 @@ type Host struct {
 	agyProof            atomic.Pointer[agyProof]
 	agyHeld             atomic.Bool
 	registration        atomic.Int64
-	agyRetired          atomic.Pointer[string] // current SSH master; a failed namespace guard also invalidates it
 	checkBoxAccess      func(context.Context, contract.BoxID) error
 	runnerMu            sync.Mutex // serializes slot preparation and orphan cleanup
 	pendingMu           sync.Mutex
@@ -216,7 +215,6 @@ func (h *Host) ensure(ctx context.Context, a box.AgyAdmission) error {
 			return err
 		}
 		h.restored = false
-		h.agyRetired.Store(nil)
 		h.clearProof()
 		clear(h.bound)
 		// A master killed without cleanup leaves its socket. A new master keeps that socket and runs

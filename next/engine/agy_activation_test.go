@@ -129,6 +129,15 @@ func TestAgyActivationBehindTheCutover(t *testing.T) {
 	if begun, err := r.actions.service.AgyCutoverBegun(r.ctx); err != nil || !begun {
 		t.Fatalf("a legacy box opens a new agy exit after the cutover began: %v", err)
 	}
+	previewBegun := func() {
+		t.Helper()
+		before := len(verifier.cutovers)
+		out, problem := r.actions.AccountsActivate(r.ctx, owner, contract.AccountsActivateRequest{Account: id})
+		if problem != nil || out.AgyCutover != nil || len(verifier.cutovers) != before {
+			t.Fatalf("preview repeated the inventory: %+v, %v", out.AgyCutover, problem)
+		}
+	}
+	previewBegun()
 	r.actions.SetAgyHosts(&fakeAgyHosts{names: []contract.HostName{"node"}})
 	if _, problem := r.actions.AgyUse(r.ctx, owner, contract.AgyUseRequest{Account: "Gem"}); problem == nil || !strings.Contains(problem.Message, "moved out of boxes") {
 		t.Fatalf("the legacy switch after the cutover began: %v", problem)
@@ -147,6 +156,7 @@ func TestAgyActivationBehindTheCutover(t *testing.T) {
 	if err != nil || !held.Verified {
 		t.Fatalf("the cutover: %+v, %v", held, err)
 	}
+	previewBegun()
 	// The preview and each activation that began inspect before the cutover; each attempt after it inspects for it.
 	if !slices.Equal(verifier.cutovers, []string{"", "", "", held.ID, held.ID}) {
 		t.Fatalf("inspections: %v", verifier.cutovers)
