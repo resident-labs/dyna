@@ -46,6 +46,7 @@ type client interface {
 	AgyInspect(context.Context, contract.AgyInspectRequest) (contract.AgyInspectResponse, error)
 	AgyStopHeld(context.Context, contract.AgyStopHeldRequest) (contract.AgyStopHeldResponse, error)
 	AgyImport(context.Context, contract.AgyImportRequest) (contract.AgyImportResponse, error)
+	VibeImport(context.Context, contract.VibeImportRequest) (contract.VibeImportResponse, error)
 	HostSet(context.Context, contract.HostSetRequest) (contract.HostSetResponse, error)
 	OwnerTimezone(context.Context, contract.OwnerTimezoneRequest) (contract.OwnerTimezoneResponse, error)
 	OwnerAccountRoom(context.Context, contract.OwnerAccountRoomRequest) (contract.OwnerAccountRoomResponse, error)
@@ -295,6 +296,10 @@ func (c *socketClient) AgyInspect(ctx context.Context, q contract.AgyInspectRequ
 
 func (c *socketClient) AgyImport(ctx context.Context, q contract.AgyImportRequest) (contract.AgyImportResponse, error) {
 	return call[contract.AgyImportRequest, contract.AgyImportResponse](ctx, c, contract.MethodAgyImport, q)
+}
+
+func (c *socketClient) VibeImport(ctx context.Context, q contract.VibeImportRequest) (contract.VibeImportResponse, error) {
+	return call[contract.VibeImportRequest, contract.VibeImportResponse](ctx, c, contract.MethodVibeImport, q)
 }
 
 func (c *socketClient) HostSetLimits(ctx context.Context, q contract.HostSetLimitsRequest) (contract.HostSetLimitsResponse, error) {

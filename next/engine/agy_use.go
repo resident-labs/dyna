@@ -3,7 +3,6 @@ package engine
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,30 +22,6 @@ func (s *Service) AgyExclusive() (end func(), ok bool) {
 		return nil, false
 	}
 	return s.agyOps.mu.Unlock, true
-}
-
-// agyAccountOf finds an added account by its id or its label.
-func (s *AccountActions) agyAccountOf(ctx context.Context, name string) (store.AgyAccount, error) {
-	accounts, err := s.service.store.AgyAccounts(ctx)
-	if err != nil {
-		return store.AgyAccount{}, err
-	}
-	var found []store.AgyAccount
-	for _, account := range accounts {
-		if string(account.ID) == name {
-			return account, nil
-		}
-		if account.Label == name {
-			found = append(found, account)
-		}
-	}
-	switch len(found) {
-	case 1:
-		return found[0], nil
-	case 0:
-		return store.AgyAccount{}, fmt.Errorf("no Antigravity account %q; the list is `dyna accounts`", name)
-	}
-	return store.AgyAccount{}, fmt.Errorf("%d Antigravity accounts are labelled %q; name one by its id", len(found), name)
 }
 
 // Keep explicit refusals for older clients. No host, token or account lookup.

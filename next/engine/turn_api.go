@@ -32,7 +32,7 @@ func (s *Service) BoxHello(ctx context.Context, caller contract.Principal, req c
 	if err != nil {
 		return contract.BoxHelloResponse{}, failure(err)
 	}
-	if len(snapshot.Providers) > 0 && s.profiles.Harness(session.Profile) != contract.HarnessAgy {
+	if len(snapshot.Providers) > 0 && acpProvider(s.profiles.Harness(session.Profile)) == "" {
 		if _, err := s.providerGate.catalog(ctx); err != nil {
 			return contract.BoxHelloResponse{}, failure(err)
 		}
@@ -48,6 +48,9 @@ func (s *Service) BoxHello(ctx context.Context, caller contract.Principal, req c
 	}
 	if harness == contract.HarnessAgy && !snapshot.AgyServing {
 		return contract.BoxHelloResponse{}, &contract.Error{Code: contract.ErrConflict, Message: contract.AgyLegacyRetired}
+	}
+	if harness == contract.HarnessVibe && !snapshot.Providers[contract.ProviderVibe].Serving() {
+		return contract.BoxHelloResponse{}, &contract.Error{Code: contract.ErrConflict, Message: "the isolated Vibe runtime is not active"}
 	}
 	if computeOnly && (!req.ComputeOnly || !req.Conversations || req.Workspace == "") {
 		return contract.BoxHelloResponse{}, &contract.Error{Code: contract.ErrConflict, Message: "this session needs a compute-only agent; retire the legacy box before migration"}
@@ -196,6 +199,27 @@ func (s *Service) BoxHello(ctx context.Context, caller contract.Principal, req c
 func (s *Service) sessionTools(ctx context.Context, session contract.SessionID, account store.GitHubIdentity) (github, discord bool) {
 	_, problem := s.discordClient(ctx, contract.Principal{Kind: contract.PrincipalSession, Session: session})
 	return s.githubTools != nil && (s.githubAccounts == nil || account.Login != "" || s.githubAccounts.DefaultToken != ""), problem == nil
+}
+
+// currentPrompt reads the same session facts for a newly opened worker and one
+// that stayed alive across an engine restart. Neither claims a new branch.
+func (s *Service) currentPrompt(ctx context.Context, session store.Session, size contract.BoxSize) (prompt.Vars, *contract.Error) {
+	var repos []contract.BoxRepo
+	if session.Repo != "" {
+		branches, err := s.store.SessionBranches(ctx, session.Repo, session.ID)
+		if err != nil {
+			return prompt.Vars{}, failure(err)
+		}
+		if len(branches) == 0 {
+			return prompt.Vars{}, staleConversation()
+		}
+		repos = []contract.BoxRepo{{Name: session.Repo, Branch: branches[0]}}
+	}
+	vars, err := s.sessionPrompt(ctx, session, size, repos)
+	if err != nil {
+		return prompt.Vars{}, failure(err)
+	}
+	return vars, nil
 }
 
 // sessionPrompt describes the session and its compute, independent of where the model runs.

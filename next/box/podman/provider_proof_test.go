@@ -207,3 +207,63 @@ func TestProviderCaptureReportsOnlyFixedReasons(t *testing.T) {
 		})
 	}
 }
+
+func TestVibeProviderCaptureRequiresExactReadOnlyMounts(t *testing.T) {
+	spec, root := providerFixture(t)
+	delete(spec.ReadOnlyBinds, box.AgyBinary)
+	delete(spec.ReadOnlyBinds, provider.TokenPath)
+	spec.ReadOnlyBinds[box.VibeDir] = root + "/vibe"
+	spec.ReadOnlyBinds[provider.VibeEnv] = root + "/account/.env"
+	spec.ReadOnlyBinds[provider.VibeAuth] = root + "/account/auth_mechanism.json"
+	if err := os.Mkdir(root+"/vibe", 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PROCESSES", "failure") // no AGY legacy-process exemption applies here
+	var meta map[string]any
+	if err := json.Unmarshal(readNamespaceFile(t, root+"/metadata"), &meta); err != nil {
+		t.Fatal(err)
+	}
+	var mounts [][]any
+	for dest, src := range spec.ReadOnlyBinds {
+		mounts = append(mounts, []any{"bind", src, dest, false})
+	}
+	meta["mounts"] = mounts
+	encoded, err := json.Marshal(meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, root+"/metadata", string(encoded), 0600)
+	if proof, err := CaptureProvider(t.Context(), spec); err != nil || proof == (ProviderProof{}) {
+		t.Fatalf("fresh Vibe capture: %v", err)
+	}
+	for _, change := range [][2]string{{provider.VibeAuth, provider.TokenPath}, {",false]", ",true]"}, {":none:0", ":host:0"}, {`"mounts":[`, `"mounts":[["bind","/box","/box",false],`}} {
+		write(t, root+"/metadata", strings.Replace(string(encoded), change[0], change[1], 1), 0600)
+		if _, err := CaptureProvider(t.Context(), spec); !errors.Is(err, errProviderProof) {
+			t.Fatalf("unsafe metadata accepted: %v", change)
+		}
+	}
+	delete(spec.ReadOnlyBinds, provider.VibeEnv)
+	if _, err := CaptureProvider(t.Context(), spec); err != captureFailure("launch-spec") {
+		t.Fatalf("missing env: %v", err)
+	}
+}
+
+func TestVibeMountsNeverReachCompute(t *testing.T) {
+	h := newTestHost(t, &runner{})
+	layout := box.Layout{HostData: h.dataDir}
+	for _, m := range []box.Mount{
+		{HostPath: layout.HostVibeToken("fixture") + "/.env", BoxPath: "/box/other"},
+		{HostPath: layout.HostVibeRelease(), BoxPath: "/box/other"},
+		{HostPath: h.dataDir, BoxPath: "/box/other"},
+		{HostPath: "/other", BoxPath: box.VibeBinary},
+		{HostPath: "/other", BoxPath: provider.VibeAuth},
+	} {
+		mounts := []box.Mount{m}
+		if _, err := h.containerCommand(t.Context(), box.ContainerSpec{Mounts: mounts}); !errors.Is(err, errUnproven) {
+			t.Fatalf("session: %v", err)
+		}
+		if err := h.StartRun(t.Context(), box.RunContainer{ID: "run", Image: "image", Command: []string{"true"}, Mounts: mounts}); !errors.Is(err, errUnproven) {
+			t.Fatalf("hook: %v", err)
+		}
+	}
+}

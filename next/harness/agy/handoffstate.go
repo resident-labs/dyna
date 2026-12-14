@@ -67,19 +67,21 @@ func planOpen(c Config, meta sessionMeta, delivered bool) handoffOpen {
 	return p
 }
 
-// state is the session file's content for the harness as it is now.
-func (h *Harness) state() sessionMeta {
+// Serialize the snapshot and rename with prompt receipts and compactions: a late
+// write must not restore the previous baseline or overwrite a newer handoff.
+func (h *Harness) writeState() error {
 	h.mu.Lock()
-	meta := sessionMeta{SessionID: h.sessionID, Handoff: h.handoff, Gen: h.gen, Status: h.hstatus, Cleared: h.cleared}
-	h.mu.Unlock()
-	h.fm.Lock()
-	meta.Mirror = filepath.Base(h.mirror)
-	h.fm.Unlock()
-	return meta
+	defer h.mu.Unlock()
+	return h.writeStateLocked()
 }
 
-// writeState saves the session file; a failure is returned, so the caller can stop before it relies on what it could not save.
-func (h *Harness) writeState() error { return writeMeta(h.cfg.SessionDir, h.state()) }
+func (h *Harness) writeStateLocked() error {
+	return writeMeta(h.cfg.SessionDir, sessionMeta{
+		SessionID: h.sessionID, Mirror: filepath.Base(h.mirrorPath()),
+		Handoff: h.handoff, Gen: h.gen, Status: h.hstatus, Cleared: h.cleared,
+		Sections: h.told.context, Runtime: h.told.runtime,
+	})
+}
 
 // handoffMove changes the handoff's status and saves it. Accepted also writes the mirror's line for the generation, first, so a
 // crash between the two does not give the history again. Moving to accepted or cleared drops the text.

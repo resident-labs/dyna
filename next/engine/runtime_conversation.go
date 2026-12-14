@@ -115,6 +115,8 @@ func conversationProblem(err error) *contract.Error {
 	switch {
 	case err == nil:
 		return nil
+	case errors.Is(err, store.ErrTaskEnded):
+		return &contract.Error{Code: contract.ErrStale, Message: err.Error()}
 	case errors.Is(err, store.ErrConversationHeld):
 		return &contract.Error{Code: contract.ErrConflict, Message: "activation_changed"}
 	case errors.Is(err, store.ErrNotFound):
@@ -126,6 +128,12 @@ func conversationProblem(err error) *contract.Error {
 func (s *Service) CheckConversation(ctx context.Context, c private.Conversation, p private.Pin) *contract.Error {
 	_, _, problem := s.currentConversation(ctx, c, p)
 	return problem
+}
+
+// CheckRuntimeAdmission fences new work without rejecting a late receipt,
+// transcript, stop or output from the same conversation.
+func (s *Service) CheckRuntimeAdmission(ctx context.Context, session contract.SessionID) *contract.Error {
+	return conversationProblem(s.store.CheckTaskAdmission(ctx, session))
 }
 
 func (s *Service) RuntimeHello(ctx context.Context, c private.Conversation) (contract.RuntimeHello, *contract.Error) {
@@ -157,26 +165,15 @@ func (s *Service) RuntimeHello(ctx context.Context, c private.Conversation) (con
 		return hello, failure(err)
 	}
 	workdir := "/box/work"
-	var repos []contract.BoxRepo
 	if session.Repo != "" {
 		workdir, err = box.RepoFolder(session.Repo)
 		if err != nil {
 			return hello, failure(err)
 		}
-		branches, err := s.store.SessionBranches(ctx, session.Repo, session.ID)
-		if err != nil {
-			return hello, failure(err)
-		}
-		repo := contract.BoxRepo{Name: session.Repo}
-		if len(branches) == 0 {
-			return hello, staleConversation()
-		}
-		repo.Branch = branches[0]
-		repos = []contract.BoxRepo{repo}
 	}
-	vars, err := s.sessionPrompt(ctx, session, compute.Size, repos)
-	if err != nil {
-		return hello, failure(err)
+	vars, problem := s.currentPrompt(ctx, session, compute.Size)
+	if problem != nil {
+		return hello, problem
 	}
 	hello.Instructions, hello.Workdir = prompt.Session(vars), workdir
 	hello.Root, hello.Discord = vars.Role == prompt.Root, discord

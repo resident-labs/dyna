@@ -226,6 +226,11 @@ func (s *Store) setBoxLifecycle(ctx context.Context, old, next box.Box, due time
 		}
 		admission := (old.State == contract.BoxPending || old.State == contract.BoxStopped) && next.State != contract.BoxClosing && next.State != contract.BoxStopped
 		if admission && (next.State == contract.BoxCreating || next.State == contract.BoxStarting) {
+			if err := checkTaskAdmission(ctx, tx, old.Session); errors.Is(err, ErrTaskEnded) {
+				return nil
+			} else if err != nil {
+				return err
+			}
 			if ok, err := permitsPlacement(ctx, tx, next.Host, p); err != nil || !ok {
 				return err
 			}

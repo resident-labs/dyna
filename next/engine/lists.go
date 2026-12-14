@@ -145,6 +145,8 @@ func (s *Service) providerWaits(ctx context.Context, room contract.RoomID, sessi
 			reason = "provider unavailable"
 		case admission.Hold == contract.ProviderHoldAgyRetired:
 			reason = "Antigravity in boxes is retired; choose a PiG profile"
+		case admission.Hold == contract.ProviderHoldSwitching && profile.Harness == contract.HarnessVibe:
+			reason = "isolated Vibe runtime"
 		case admission.Hold == contract.ProviderHoldSwitching:
 			reason = "account switch"
 		case admission.Hold == contract.ProviderHoldRoomDenied:

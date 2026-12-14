@@ -328,6 +328,16 @@ type AgyImportResponse struct {
 	Account AccountID `json:"account"`
 }
 
+// VibeImportRequest names a sign-in directory under the engine host's vibe/imports.
+// Only the owner socket accepts it. No credential travels with this request.
+type VibeImportRequest struct {
+	Label string `json:"label"`
+	File  string `json:"file"`
+}
+type VibeImportResponse struct {
+	Account AccountID `json:"account"`
+}
+
 type ConnectFlow string
 
 const (

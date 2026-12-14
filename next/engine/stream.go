@@ -283,9 +283,12 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 						return
 					}
 				case <-channel.ComputeWake():
-					for _, call := range s.takeCompute(session.ID, channel) {
+					for _, p := range s.queuedCompute(session.ID, channel) {
+						if !s.takeCompute(ctx, session.ID, channel, p) {
+							continue
+						}
 						select {
-						case out <- contract.BoxMessage{Body: call}:
+						case out <- contract.BoxMessage{Body: p.call}:
 						case <-ctx.Done():
 							return
 						}
@@ -530,8 +533,14 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 					steer = append(steer, contract.TurnSteer{Input: input, Queue: *delivery.Queue, Interrupt: interrupt})
 				}
 			}
+			var message contract.TurnStart
 			if len(start) != 0 {
-				message := contract.TurnStart{Turn: turn, Inputs: start}
+				vars, problem := s.currentPrompt(ctx, session, current.Size)
+				if problem != nil {
+					reason, cause = streamSnapshotFailed, errors.New(problem.Message)
+					return
+				}
+				message = contract.TurnStart{Turn: turn, Inputs: start, Instructions: prompt.Session(vars)}
 				if conversation.Turn == turn {
 					message.Model = conversation.Model
 					message.ModelInstructions = prompt.ModelInstructions(conversation.Model)
@@ -575,6 +584,23 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 						return
 					}
 				}
+			}
+			// A terminal task returns the active binding but no prompt. Reattach
+			// only to deliver the named stop and collect the worker's outcome.
+			// If the worker never launched, its claim settles NotStarted instead.
+			ended := false
+			if turn != "" {
+				err := s.store.CheckTaskAdmission(ctx, session.ID)
+				ended = errors.Is(err, store.ErrTaskEnded)
+				if err != nil && !ended {
+					reason, cause = streamAdmissionFailed, err
+					return
+				}
+				if ended {
+					steer = nil
+				}
+			}
+			if len(start) != 0 || ended && conversation.Activation.Account != "" {
 				target := s.runtimeTarget(session, "", conversation)
 				if err := turns.bind(s.runtime.links, target); err != nil {
 					reason, cause = streamAdmissionFailed, err
@@ -603,8 +629,10 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 						return
 					}
 				}
-				if err := turns.send(ctx, message); err != nil {
-					continue dispatchLoop
+				if !ended {
+					if err := turns.send(ctx, message); err != nil {
+						continue dispatchLoop
+					}
 				}
 			}
 			stopTurn, err := s.store.StopRequested(ctx, session.ID)
@@ -689,7 +717,13 @@ func (s *Service) queueWakes(ids []contract.SessionID, events []contract.Event) 
 	}
 	for _, event := range events {
 		switch event.Body.(type) {
-		case contract.BoxChanged, contract.SessionStarted, contract.SessionClosed, contract.TurnEnded:
+		case contract.SessionStarted:
+			select {
+			case s.taskPoke <- struct{}{}:
+			default:
+			}
+			s.reconciler.Kick()
+		case contract.BoxChanged, contract.SessionClosed, contract.TurnEnded:
 			s.reconciler.Kick()
 		}
 	}
@@ -704,6 +738,11 @@ func (s *Service) deliverWakes(pending map[contract.SessionID]struct{}) {
 		handle, ok := s.live.LookupSession(id)
 		if !ok || !handle.Lock() {
 			continue
+		}
+		if handle.Runtime() != nil && errors.Is(s.store.CheckTaskAdmission(context.Background(), id), store.ErrTaskEnded) {
+			// A stream sending the opening prompt is blocked on the provider
+			// slot. Waking dispatch alone cannot interrupt its capacity wait.
+			handle.WakeAdmission()
 		}
 		if channel := handle.Channel(); channel != nil {
 			channel.Wake()

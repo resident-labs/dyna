@@ -1,4 +1,4 @@
-// Package sandboxmcp serves the box's workspace tools over streamable HTTP MCP for agy sessions, running each call through
+// Package sandboxmcp serves the box's workspace tools over streamable HTTP MCP for ACP sessions, running each call through
 // the box's tool executor as PiG's do.
 package sandboxmcp
 
@@ -38,6 +38,7 @@ type Server struct {
 	names     string // the declared tools' names, comma-separated
 	transport mcphttp.Transport
 	agy       atomic.Pointer[agy.Harness]
+	vision    atomic.Pointer[func() bool]
 }
 
 // New returns the server of the workspace tools names grants, nil for a session's own, whose calls tools runs in the turn
@@ -55,6 +56,10 @@ func New(tools compute.Dispatcher, turn func() contract.TurnID, names []string) 
 // BindAgy enables native image delivery once agy has opened. The HTTP server
 // already serves tool discovery during startup.
 func (s *Server) BindAgy(h *agy.Harness) { s.agy.Store(h) }
+
+// BindImageCheck prevents the CLI from describing a tool result with a
+// different model when the selected model cannot see images itself.
+func (s *Server) BindImageCheck(allowed func() bool) { s.vision.Store(&allowed) }
 
 // Tools returns the server's tool declarations.
 func (s *Server) Tools() []Tool {
@@ -90,6 +95,9 @@ func (s *Server) call(ctx context.Context, name string, args json.RawMessage, se
 	for _, block := range result.Content {
 		switch block.Type {
 		case "image":
+			if allowed := s.vision.Load(); allowed != nil && !(*allowed)() {
+				return errResult("image support is not confirmed for the selected model")
+			}
 			if name == "read" {
 				// PiG's structured image for codemode repeats the native image and text note in full.
 				result.Structured = nil
