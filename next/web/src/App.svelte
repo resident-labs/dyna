@@ -8,6 +8,8 @@
   import { watchHello, watchStreamState } from "./lib/stream.ts";
   import { PageEvents } from "./lib/page-events.ts";
   import { watchConnect } from "./lib/connect-watch.ts";
+  import { restartRemaining } from "./lib/engine-restarted.ts";
+  import { formatTimelineDuration } from "./lib/timeline.ts";
   import { reconnectNotice } from "./lib/reconnect.ts";
   import { FormDrafts } from "./lib/form-drafts.ts";
   import { ComposerDrafts } from "./lib/composer-drafts.ts";
@@ -68,7 +70,7 @@
   import { distinctInitials } from "./lib/identity.ts";
   import { computerPlace, fitted, type Rect } from "./lib/float.ts";
   import { pinPage } from "./lib/viewport.ts";
-  import type { Attachment, Conversation, PostRequest, RoomID } from "./lib/contract.gen.ts";
+  import type { Attachment, Conversation, EngineRestart, PostRequest, RoomID } from "./lib/contract.gen.ts";
   // A pairing link leaves the address bar and history at once, whatever this browser's state. Only a signed-out page uses it.
   const move = new URLSearchParams(location.hash.slice(1));
   const moveData = move.has("route") ? move : new URLSearchParams(sessionStorage.getItem("dyna-connect-move") ?? "");
@@ -88,7 +90,21 @@
   let reloadPending = $state(false);
   let mainWidth = $state(4096);
   let mainHeight = $state(0);
-  watchHello(({ build }) => {
+  // The engine restarts once, even though each room gets its own history entry.
+  let restart = $state.raw<EngineRestart>();
+  const dismissedRestart = "dyna.dismissedRestart";
+  function dismissRestart() {
+    if (restart) sessionStorage.setItem(dismissedRestart, restart.at);
+    restart = undefined;
+  }
+  $effect(() => {
+    if (!restart) return;
+    const timer = setTimeout(() => { restart = undefined; }, restartRemaining(restart.at, Date.now()));
+    return () => clearTimeout(timer);
+  });
+  watchHello(({ build, restart: current }) => {
+    if (!current || !restartRemaining(current.at, Date.now())) restart = undefined;
+    else if (current.at !== restart?.at && current.at !== sessionStorage.getItem(dismissedRestart)) restart = current;
     if (firstBuild === undefined) { firstBuild = build; return; }
     if (build === firstBuild || reloadPending) return;
     const focused = document.activeElement;
@@ -859,7 +875,16 @@
       {/if}</header>
     {#if routeNotice}<div class="route-notice"><Icon name="globe" size={18} /><span><strong>Moved to {routeNotice}</strong>{moveData.has("old") ? `: ${moveData.get("old")} stopped answering for 20 seconds.` : `, a nearer route to ${moveData.get("name") || "this machine"}. Same session, same room.`}</span><button type="button" aria-label="Dismiss route notice" onclick={() => { routeNotice = ""; sessionStorage.removeItem("dyna-connect-move"); }}>✕</button></div>{/if}
     {#if reloadPending}<p class="reload-notice" role="status">Dyna updated. Reload to use the new version. <button type="button" onclick={() => location.reload()}>Reload</button></p>{/if}
-    {#if reconnecting}<p class="reconnect-notice" role="status">Reconnecting to Dyna…</p>{/if}
+    {#if reconnecting}<p class="reconnect-notice" role="status">Reconnecting to Dyna…</p>
+    {:else if restart}
+      <div class="engine-restart" role="status">
+        <Icon name="history" size={20} />
+        <div><strong>Dyna engine restarted</strong>
+          <span><time datetime={restart.at}>{new Date(restart.at).toLocaleTimeString()}</time> · {restart.downMillis == null ? "Downtime unknown" : `Down for ${restart.downMillis === 0 ? "<1ms" : formatTimelineDuration(restart.downMillis)}`}</span>
+        </div>
+        <button type="button" aria-label="Dismiss restart notice" onclick={dismissRestart}><Icon name="close" /></button>
+      </div>
+    {/if}
     {#if section === "requests" && store && !unavailable}<RequestsPanel bind:element={page} {store} {session} admin={attention.can("admin")} operate={attention.can("operate")} anchor={requestsButton} onclose={() => void closeSection()} />{/if}
     <div class="feed" class:missing>
       {#if blocked}<Blocked kind={(blocked === "sign-in-unavailable" || blocked === "renew-wait") ? blocked : "unreachable"} onretry={connect} />
@@ -957,6 +982,13 @@
   .route-notice { display: flex; align-items: center; gap: 10px; padding: 8px 16px; color: var(--muted); font-size: 12.5px; border-bottom: 1px solid var(--line); }
   .route-notice span { flex: 1; } .route-notice strong { color: var(--text); }
   .route-notice button { border: 0; background: none; color: inherit; cursor: pointer; }
+  .engine-restart { display: flex; align-items: center; gap: 10px; background: color-mix(in srgb, var(--attention) 10%, var(--bg));
+    color: var(--attention); padding: 4px 8px 4px 16px; border-bottom: 1px solid color-mix(in srgb, var(--attention) 24%, transparent); }
+  .engine-restart div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 12px; padding: 3px 0; }
+  .engine-restart span { color: var(--text); font-size: 14px; font-variant-numeric: tabular-nums; }
+  .engine-restart button { display: grid; place-items: center; flex: none; margin-left: auto; width: 36px; height: 36px;
+    border: none; border-radius: 6px; background: none; color: var(--text); cursor: pointer; }
+  .engine-restart button:hover { background: var(--hover); }
   .reconnect-notice { margin: 0; padding: 7px 16px; color: var(--muted); border-bottom: 1px solid var(--line); font-size: 13px; }
   .reload-notice { margin: 0; padding: 7px 16px; color: var(--muted); border-bottom: 1px solid var(--line); font-size: 13px; }
   .reload-notice button { margin-left: 4px; padding: 8px 4px; border: 0; background: none; color: inherit; font: inherit; text-decoration: underline; cursor: pointer; }

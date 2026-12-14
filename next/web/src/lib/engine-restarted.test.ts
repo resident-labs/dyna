@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { engineRestartParts, engineRestartText } from "./engine-restarted.ts";
+import { engineRestartParts, engineRestartText, restartRemaining } from "./engine-restarted.ts";
 import { decodeEvent } from "./event.ts";
 import { feedRows } from "./feed.ts";
 import { notice, subject } from "./notices.ts";
@@ -41,4 +41,13 @@ test("restart event bodies are validated once at the web decode boundary", () =>
   const raw = { seq: 1, id: "restart", at: "", room: "r", from: { kind: "engine" }, type: "engine.restarted" };
   assert.equal(decodeEvent({ ...raw, body: { ...cases[0].body, clean: "yes" } }), undefined);
   assert.equal(decodeEvent({ ...raw, body: { build, previousBuild, clean: true } }), undefined);
+});
+
+test("the notice expires five minutes after the restart, not after a reload or room change", () => {
+  const at = "2026-12-14T12:00:00Z", start = Date.parse(at);
+  assert.equal(restartRemaining(at, start), 300_000);
+  assert.equal(restartRemaining(at, start + 299_000), 1_000);
+  assert.equal(restartRemaining(at, start + 300_000), 0);
+  assert.equal(restartRemaining(at, start + 3_600_000), 0);
+  assert.equal(restartRemaining(at, start - 3_600_000), 0);
 });

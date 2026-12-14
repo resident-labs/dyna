@@ -38,8 +38,8 @@ INSERT INTO sessions(id,room,name,parent,profile,state,goal,created_at,closed_at
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := s.RecordEngineStart(ctx, "old", time.UnixMilli(-1000)); err != nil {
-				t.Fatal(err)
+			if restart, err := s.RecordEngineStart(ctx, "old", time.UnixMilli(-1000)); err != nil || restart != nil {
+				t.Fatalf("first start: %+v, %v", restart, err)
 			}
 			var events, deliveries int
 			if err := s.Read().QueryRow("SELECT (SELECT count(*) FROM events),(SELECT count(*) FROM deliveries)").Scan(&events, &deliveries); err != nil {
@@ -63,8 +63,9 @@ INSERT INTO sessions(id,room,name,parent,profile,state,goal,created_at,closed_at
 			}
 			defer s.Close()
 			now := time.UnixMilli(12500)
-			if err := s.RecordEngineStart(ctx, test.build, now); err != nil {
-				t.Fatal(err)
+			restart, err := s.RecordEngineStart(ctx, test.build, now)
+			if err != nil || restart == nil || !restart.At.Equal(now) || (restart.DownMillis != nil) != test.clean || test.clean && *restart.DownMillis != test.down {
+				t.Fatalf("restart: %+v, %v", restart, err)
 			}
 			want := contract.EngineRestarted{Build: test.build, PreviousBuild: "old", Clean: test.clean, DownMillis: test.down}
 			for _, room := range []contract.RoomID{"r1", "r2", "r3"} {
@@ -133,7 +134,7 @@ CREATE TRIGGER reject_notice BEFORE INSERT ON deliveries BEGIN SELECT RAISE(ABOR
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.RecordEngineStart(ctx, "old", time.UnixMilli(1000)); err != nil {
+	if _, err := s.RecordEngineStart(ctx, "old", time.UnixMilli(1000)); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.RecordEngineStop(ctx, time.UnixMilli(2000)); err != nil {
@@ -143,7 +144,7 @@ CREATE TRIGGER reject_notice BEFORE INSERT ON deliveries BEGIN SELECT RAISE(ABOR
 	if err := s.Read().QueryRow("SELECT value FROM meta WHERE key=?", engineStateKey).Scan(&before); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.RecordEngineStart(ctx, "new", time.UnixMilli(3000)); err == nil {
+	if _, err := s.RecordEngineStart(ctx, "new", time.UnixMilli(3000)); err == nil {
 		t.Fatal("start accepted a failed delivery")
 	}
 	if err := s.Read().QueryRow("SELECT value FROM meta WHERE key=?", engineStateKey).Scan(&after); err != nil {
@@ -159,7 +160,7 @@ CREATE TRIGGER reject_notice BEFORE INSERT ON deliveries BEGIN SELECT RAISE(ABOR
 	if _, err := s.writer.Exec("DROP TRIGGER reject_notice"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.RecordEngineStart(ctx, "new", time.UnixMilli(3000)); err != nil {
+	if _, err := s.RecordEngineStart(ctx, "new", time.UnixMilli(3000)); err != nil {
 		t.Fatal(err)
 	}
 	list, err := s.Events(ctx, "r", 0, 100, []contract.EventType{"engine.restarted"})
