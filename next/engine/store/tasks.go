@@ -152,6 +152,7 @@ func (s *Store) finishTask(ctx context.Context, tx *sql.Tx, lead contract.Sessio
 		for _, q := range []string{
 			"UPDATE sessions SET model_retry_at=-1 WHERE id=? AND model_retry_at>0",
 			"DELETE FROM model_retry_inputs WHERE session=?",
+			"DELETE FROM replies_owed WHERE session=?",
 			"UPDATE deliveries SET wake=0 WHERE to_kind='session' AND to_id=? AND state IN ('pending','taken')",
 			"UPDATE boxes SET want='stop',due_at=0 WHERE session=? AND want='run' AND state IN ('pending','creating','starting','stopped')",
 		} {

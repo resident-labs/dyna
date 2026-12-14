@@ -244,7 +244,17 @@ func TestTaskLeadCompletionAndEscalation(t *testing.T) {
 				outcome = contract.TurnStopped
 			}
 			output := contract.TurnOutputRequest{Turn: d.Turn, Outcome: outcome, Final: "status"}
-			ended, err := s.event(room, lead, contract.TurnEnded{Session: lead.Session, Turn: d.Turn, Outcome: outcome, Final: output.Final})
+			// Late failure after goal completion must neither restart the task nor
+			// generate a second failure notice about a permanently fenced session.
+			if want == contract.TaskDone {
+				output.Outcome = contract.TurnFailed
+				output.Cause = contract.CauseModelFailed
+			}
+			if want == contract.TaskBlocked {
+				output.Outcome = contract.TurnFailed
+				output.Cause = contract.CauseSetupFailed
+			}
+			ended, err := s.event(room, lead, contract.TurnEnded{Session: lead.Session, Turn: d.Turn, Outcome: output.Outcome, Cause: output.Cause, Final: output.Final})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -252,6 +262,15 @@ func TestTaskLeadCompletionAndEscalation(t *testing.T) {
 				if err := s.store.EndTurn(ctx, lead.Session, output, ended); err != nil {
 					t.Fatal(err)
 				}
+			}
+			if err := s.FailureNotices(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.store.WakeModelRetries(ctx, time.Now().Add(24*time.Hour)); err != nil {
+				t.Fatal(err)
+			}
+			if n := rows(t, s.store, "SELECT COUNT(*) FROM model_retry_inputs WHERE session=?", lead.Session); n != 0 {
+				t.Fatalf("%d retries", n)
 			}
 			list, e := s.TaskList(ctx, by, contract.TaskListRequest{All: true})
 			if e != nil || len(list.Tasks) != 1 || list.Tasks[0].State != want || list.Tasks[0].Ended == nil {

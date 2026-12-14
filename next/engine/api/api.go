@@ -445,7 +445,16 @@ func (a *API) handler(c Caller) http.Handler {
 		mux.Handle("POST /v1/browser/sync", browserHandler)
 	}
 	if box(c) && a.git != nil {
-		mux.Handle("/git/", a.git(c))
+		git := a.git(c)
+		mux.HandleFunc("/git/", func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/git-receive-pack") && a.conversations != nil {
+				if problem := a.conversations.CheckRuntimeAdmission(r.Context(), c.Principal.Session); problem != nil {
+					writeError(w, problem)
+					return
+				}
+			}
+			git.ServeHTTP(w, r)
+		})
 	}
 	if box(c) && a.model != nil {
 		mux.HandleFunc("/model/", func(w http.ResponseWriter, r *http.Request) {
@@ -970,7 +979,7 @@ func (a *API) invoke(ctx context.Context, c Caller, m contract.Method, body io.R
 	}
 	// A process in the box can also call the session API directly. This is
 	// a work gate, not a gate on turn output, job events or tool answers.
-	if box(c) && a.conversations != nil && rule.AgentVisible() && rule.Scope != contract.ScopeRead {
+	if box(c) && a.conversations != nil && rule.Scope != contract.ScopeRead {
 		if problem := a.conversations.CheckRuntimeAdmission(ctx, c.Principal.Session); problem != nil {
 			return nil, problem
 		}

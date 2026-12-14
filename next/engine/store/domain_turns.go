@@ -289,7 +289,9 @@ func (s *Store) endTurn(ctx context.Context, session contract.SessionID, output 
 		// inputs, so a stop leaves nothing for the recovery pass to wake.
 		var waiting bool
 		var kept []byte
-		if err := tx.QueryRowContext(ctx, `SELECT ?2 AND (?3 OR EXISTS(SELECT 1 FROM sessions c WHERE c.parent=?1 AND `+childAtWork+`)), COALESCE((SELECT replies FROM replies_owed WHERE session=?1),'[]')`,
+		if err := tx.QueryRowContext(ctx, `SELECT ?2 AND (?3 OR EXISTS(SELECT 1 FROM sessions c WHERE c.parent=?1 AND `+childAtWork+`))
+   AND NOT EXISTS(SELECT 1 FROM task_sessions m JOIN task_cycles tc ON tc.lead=m.lead WHERE m.session=?1 AND tc.state!='running'),
+   COALESCE((SELECT replies FROM replies_owed WHERE session=?1),'[]')`,
 			session, output.Outcome == contract.TurnCompleted, output.ShellJobs > 0).Scan(&waiting, &kept); err != nil {
 			return err
 		}
