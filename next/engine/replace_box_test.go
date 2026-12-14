@@ -44,6 +44,50 @@ func (b *retainingBoxes) RetainBox(_ context.Context, allocation store.RetainedA
 	return b.onStop(host)
 }
 
+func TestReplacementOnlyOwnerCarriesStoppedAgyMarkerToPiG(t *testing.T) {
+	s, room, id, ctx := setup(t)
+	runtime := &retainingBoxes{store: s.store, onStop: func(contract.HostName) error { return nil }}
+	s.boxes = runtime
+	resetLifecycle(s)
+	if err := s.store.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO hosts(name,ssh,state,cpus,mem_bytes,disk_bytes,checked_at) VALUES('new','user@new','ready',8,8589934592,107374182400,0); UPDATE boxes SET state='stopped',harness='agy',launch_gen=2 WHERE session=?1; UPDATE sessions SET handoff=7 WHERE id=?1`, id)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	session, err := s.store.Session(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, err := s.store.Box(ctx, session.Box)
+	if err != nil {
+		t.Fatal(err)
+	}
+	notice, _ := s.engineEvent(room, contract.SessionRestarted{Session: id})
+	replace := func(caller contract.Principal) (bool, *contract.Error) {
+		event, _ := s.event(room, caller, contract.BoxChanged{})
+		return s.replaceBox(ctx, old, "fresh", "new", event, notice)
+	}
+	if ok, p := replace(contract.Principal{Kind: contract.PrincipalSession, Session: "root"}); ok || p == nil || p.Code != contract.ErrForbidden || len(runtime.stops) != 0 {
+		t.Fatalf("room root: %v %+v stops=%v", ok, p, runtime.stops)
+	}
+	if ok, p := replace(contract.Principal{Kind: contract.PrincipalOwner}); !ok || p != nil {
+		t.Fatalf("owner: %v %+v", ok, p)
+	}
+	current, err := s.store.Session(ctx, id)
+	if err != nil || current.Box != "fresh" || current.HandoffGen != 7 || !current.Handoff {
+		t.Fatalf("fresh session: %+v %v", current, err)
+	}
+	if fence, err := s.store.HandoffFence(ctx, id); err != nil || fence != 7 {
+		t.Fatalf("fence %d %v", fence, err)
+	}
+	passLifecycle(t, s, ctx)
+	hello, problem := s.BoxHello(ctx, boxCaller(id), contract.BoxHelloRequest{CanHandoff: true, LaunchGen: 7})
+	if problem != nil || hello.Harness != contract.HarnessPig || !hello.Handoff || hello.HandoffGen != "7" {
+		t.Fatalf("first hello: harness=%s handoff=%v generation=%q problem=%v", hello.Harness, hello.Handoff, hello.HandoffGen, problem)
+	}
+}
+
 func TestReplacementJoinsLifecycleAndRequiresEveryStop(t *testing.T) {
 	for _, state := range []contract.BoxState{contract.BoxStopped, contract.BoxLost, contract.BoxFailed} {
 		t.Run(string(state), func(t *testing.T) {

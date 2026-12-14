@@ -58,6 +58,11 @@ func (s *Service) replaceBox(ctx context.Context, old box.Box, fresh contract.Bo
 	if err != nil || !ok {
 		return false, replacementProblem(err)
 	}
+	// A stopped agy box may owe its next PiG launch a generation, not a
+	// summary. Only the owner may choose a fresh workspace in its place.
+	if plan.Handoff != 0 && event.From.Kind != contract.PrincipalOwner {
+		return false, forbidden()
+	}
 	if s.AgyProfile(plan.Profile) {
 		return false, replacementProblem(store.ErrReplacementLegacy)
 	}
@@ -95,7 +100,7 @@ func (s *Service) replaceBox(ctx context.Context, old box.Box, fresh contract.Bo
 		return false, problem
 	}
 	err = s.withConversationProfile(plan.Profile, func(p conversationProfile) error {
-		if p.Harness == contract.HarnessAgy {
+		if p.Harness == contract.HarnessAgy || plan.Handoff != 0 && p.Harness != contract.HarnessPig {
 			return store.ErrReplacementLegacy
 		}
 		var err error
