@@ -42,10 +42,14 @@ func (s *Store) BeginProviderRefresh(ctx context.Context, target private.Account
 		}
 		// Look at the work's actual binding, never a profile that may have
 		// changed since dispatch. Unknown or missing bindings block refresh.
-		rows, err := tx.QueryContext(ctx, `SELECT c.binding FROM turns t LEFT JOIN session_conversations c ON c.session=t.session AND c.turn=t.id WHERE t.ended_at IS NULL
+		// A handoff depends on both the outgoing worker and its exact target
+		// until the answer is delivered or the request expires unanswered.
+		rows, err := tx.QueryContext(ctx, `WITH handoffs AS (
+ SELECT session,generation,target FROM session_handoffs WHERE carrier='' AND (summary<>'' OR (summary IS NULL AND expires>?)))
+ SELECT c.binding FROM turns t LEFT JOIN session_conversations c ON c.session=t.session AND c.turn=t.id WHERE t.ended_at IS NULL
  UNION ALL SELECT c.binding FROM agents a LEFT JOIN agent_conversations c ON c.session=a.session AND c.agent=a.id WHERE a.state='running'
- UNION ALL SELECT c.binding FROM session_handoffs h LEFT JOIN session_conversations c ON c.session=h.session AND c.generation=h.generation
- WHERE h.summary IS NULL AND h.carrier='' AND h.expires>?`, now.UnixMilli())
+ UNION ALL SELECT c.binding FROM handoffs h LEFT JOIN session_conversations c ON c.session=h.session AND c.generation=h.generation
+ UNION ALL SELECT target FROM handoffs`, now.UnixMilli())
 		if err != nil {
 			return err
 		}

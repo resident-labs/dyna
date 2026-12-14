@@ -232,3 +232,30 @@ func TestRefreshLeavesOtherProvidersWorking(t *testing.T) {
 		t.Fatalf("other work: %v %v %v", p, flight.Err(), r.runtimes.names)
 	}
 }
+
+func TestRefreshProtectsIncomingHandoff(t *testing.T) {
+	r, f, req := refreshRig(t)
+	if _, p := r.activate("z"); p != nil {
+		t.Fatal(p)
+	}
+	f.calls = nil
+	binding := func(provider contract.AccountProvider) []byte {
+		raw, err := json.Marshal(store.ConversationBinding{Harness: contract.HarnessPig, Activation: f.names[provider]})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	sqlExec(t, r.st, `INSERT INTO session_conversations(session,turn,generation,binding,recovery,workspace) VALUES('s3','t','gen',?,'','w')`, binding(contract.ProviderZAI))
+	sqlExec(t, r.st, `INSERT INTO session_handoffs(session,generation,request,target,expires) VALUES('s3','gen','req',?,?)`, binding(contract.ProviderAnthropic), time.Now().Add(time.Minute).UnixMilli())
+	for _, state := range []string{"requested", "answered"} {
+		if state == "answered" {
+			if err := r.st.FinishHandoff(r.ctx, "s3", contract.HandoffResultRequest{Generation: "gen", Request: "req", Summary: "progress"}, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, p := r.actions.AccountsRefresh(r.ctx, owner, req); p == nil || p.Code != contract.ErrConflict || len(f.calls) != 0 {
+			t.Fatalf("invalidated %s handoff: %v %v", state, p, f.calls)
+		}
+	}
+}
