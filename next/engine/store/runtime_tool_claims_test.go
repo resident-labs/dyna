@@ -122,7 +122,7 @@ func TestADirectToolOutlivesItsCompute(t *testing.T) {
 		t.Fatalf("changed workspace: %v", err)
 	}
 	r.computeHello(c.Workspace)
-	_, attempt, err := r.s.BeginProviderSwitch(r.ctx, conv.Activation.Provider, "next", r.now)
+	_, attempt, err := r.s.BeginProviderSwitch(r.ctx, LegacyRoutes{}, conv.Activation.Provider, "next", r.now)
 	if err != nil {
 		t.Fatal(err)
 	}

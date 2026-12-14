@@ -12,7 +12,7 @@ func TestSwitchEndWakesWaitingSessions(t *testing.T) {
 	r := newLimitRig(t)
 	r.post("a")
 	r.kicked = nil
-	_, attempt, err := r.s.BeginProviderSwitch(r.ctx, contract.ProviderAnthropic, "x", r.now)
+	_, attempt, err := r.s.BeginProviderSwitch(r.ctx, LegacyRoutes{}, contract.ProviderAnthropic, "x", r.now)
 	if err != nil {
 		t.Fatal(err)
 	}

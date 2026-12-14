@@ -188,7 +188,11 @@ func (a *AccountActions) switchTo(ctx context.Context, out contract.AccountsActi
 			return out, &contract.Error{Code: contract.ErrUnavailable, Message: fmt.Sprintf("%v; the provider stays held and nothing was changed: run the switch again", err)}
 		}
 	}
-	before, attempt, err := a.beginSwitch(ctx, target)
+	_, governed := snapshot.Providers[provider]
+	before, attempt, err := a.beginSwitch(ctx, target, !governed && provider != contract.ProviderAgy)
+	if errors.Is(err, store.ErrLegacyWork) {
+		return out, &contract.Error{Code: contract.ErrConflict, Message: err.Error() + "; nothing was changed"}
+	}
 	if errors.Is(err, store.ErrRuntimeLive) || errors.Is(err, store.ErrSwitchUnderWay) {
 		return out, &contract.Error{Code: contract.ErrConflict, Message: fmt.Sprintf("%v: the provider changed meanwhile; run the switch again", err)}
 	}
@@ -401,7 +405,20 @@ func (a *AccountActions) agyCutover(ctx context.Context) *contract.Error {
 
 // beginSwitch is the last check and the hold, under the lock Remove takes: the account is still there, and from the hold on
 // Remove refuses it.
-func (a *AccountActions) beginSwitch(ctx context.Context, target contract.Account) (store.ProviderActivation, private.Activation, error) {
+func (a *AccountActions) beginSwitch(ctx context.Context, target contract.Account, firstPiG bool) (store.ProviderActivation, private.Activation, error) {
+	var routes store.LegacyRoutes
+	if firstPiG {
+		catalog, err := a.catalog(ctx)
+		if err != nil {
+			return store.ProviderActivation{}, private.Activation{}, err
+		}
+		routes.Models = make(map[string]bool, len(catalog.serving))
+		for id, providers := range catalog.serving {
+			// A legacy grant may include any provider listing the model, even
+			// when its profile names a provider for future governed requests.
+			routes.Models[id] = slices.Contains(providers, target.Provider)
+		}
+	}
 	a.removeMu.Lock()
 	defer a.removeMu.Unlock()
 	var err error
@@ -416,7 +433,26 @@ func (a *AccountActions) beginSwitch(ctx context.Context, target contract.Accoun
 	if err != nil {
 		return store.ProviderActivation{}, private.Activation{}, err
 	}
-	return a.service.store.BeginProviderSwitch(ctx, target.Provider, target.ID, a.service.now())
+	if firstPiG {
+		view, _, release := a.service.readProfiles()
+		defer release()
+		routes.ProfileAffected = func(name contract.ProfileName) bool {
+			p, err := view(name)
+			if err != nil {
+				return true
+			}
+			affected, known := routes.Models[p.Model.ID]
+			return p.Harness != contract.HarnessAgy && (!known || affected)
+		}
+		// Cover the commit: a request either blocks this first switch or
+		// registers afterwards and rechecks the changed activation revision.
+		a.flights.mu.Lock()
+		defer a.flights.mu.Unlock()
+		if len(a.flights.running[target.Provider]) != 0 {
+			return store.ProviderActivation{}, private.Activation{}, store.ErrLegacyWork
+		}
+	}
+	return a.service.store.BeginProviderSwitch(ctx, routes, target.Provider, target.ID, a.service.now())
 }
 
 // runSwitch carries a begun switch through steps 2 to 6. It returns the provider's row as the switch left it. Engine shutdown
@@ -455,7 +491,9 @@ func (a *AccountActions) runSwitch(ctx context.Context, before store.ProviderAct
 			wait = 5 * time.Minute
 		}
 		deadline := time.Now().Add(wait)
-		for {
+		// First PiG activation already proved quiescence at Begin. A new,
+		// unrelated agent is not part of its drain.
+		for before.Provider != "" || provider == contract.ProviderAgy {
 			running, err := a.service.store.ProviderWork(ctx, sessions)
 			if err != nil {
 				return hold(fmt.Sprintf("counting the work running on the old account failed: %v", err))

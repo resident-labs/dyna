@@ -201,7 +201,7 @@ func TestSessionGatePinsReplayAndLeavesNewWorkPending(t *testing.T) {
 	if err != nil || first.Turn != "one" || first.Conversation.Activation != original.Activation || len(first.Inputs) != 1 {
 		t.Fatalf("first: %+v %v", first, err)
 	}
-	_, attempt, err := r.st.BeginProviderSwitch(ctx, contract.ProviderAnthropic, "b", time.Now())
+	_, attempt, err := r.st.BeginProviderSwitch(ctx, store.LegacyRoutes{}, contract.ProviderAnthropic, "b", time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -357,7 +357,7 @@ func TestSessionListExplainsProviderHoldsWithoutRefreshing(t *testing.T) {
 	if err := r.st.SetSessionAccountPin(ctx, "s1", ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := r.st.BeginProviderSwitch(ctx, contract.ProviderAnthropic, "b", time.Now()); err != nil {
+	if _, _, err := r.st.BeginProviderSwitch(ctx, store.LegacyRoutes{}, contract.ProviderAnthropic, "b", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	seq := list("s1", "account switch")
