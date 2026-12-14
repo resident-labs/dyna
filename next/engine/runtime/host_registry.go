@@ -85,6 +85,9 @@ func (b *Boxes) forgetHost(ctx context.Context, name contract.HostName) {
 		stop()
 	}
 	delete(b.beats, name)
+	if h != nil {
+		h.ForgetPlacement()
+	}
 	delete(b.hosts, name)
 	delete(b.restored, name)
 	delete(b.installed, name)

@@ -74,10 +74,12 @@ func (ExecRunner) RunProgress(ctx context.Context, in []byte, progress func(int)
 const masterStart = 2 * time.Minute
 
 type Host struct {
-	providerProof       func(context.Context, box.AgyAdmission) (ProviderProof, func() error, error)
+	providerProof       proofBegin
 	agyAdmission        func(context.Context, bool) (box.AgyAdmission, func(), error)
 	agyProof            atomic.Pointer[agyProof]
 	agyHeld             atomic.Bool
+	forgotten           atomic.Bool
+	uncertainty         atomic.Uint64 // Revokes observations even if the pending cancellation has since joined.
 	registration        atomic.Int64
 	checkBoxAccess      func(context.Context, contract.BoxID) error
 	runnerMu            sync.Mutex // serializes slot preparation and orphan cleanup
@@ -165,6 +167,7 @@ func (h *Host) TrustNewKey() {
 
 // Close ends the master, and with it the forwards, for a host that is leaving.
 func (h *Host) Close(ctx context.Context) {
+	h.ForgetPlacement()
 	h.clearProof()
 	_ = h.control(ctx, "exit")
 	_ = os.Remove(h.socket)
@@ -617,6 +620,7 @@ func (h *Host) executeFrame(ctx context.Context, ssh []string, input []byte, arg
 	// trailer leaves a remote mutation to cancel and join.
 	if token != "" && replyErr != nil {
 		h.pendingMu.Lock()
+		h.uncertainty.Add(1)
 		h.pendingCancels[token] = struct{}{}
 		h.pendingMu.Unlock()
 		deadline := time.Now().Add(box.StartCleanupBudget)

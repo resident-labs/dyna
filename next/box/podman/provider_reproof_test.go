@@ -130,3 +130,121 @@ esac`, 0700)
 		t.Fatal("non-engine registration got a supervisor exemption")
 	}
 }
+
+func TestPlacementObservation(t *testing.T) {
+	for _, change := range []string{"forget", "forget during scan", "close", "clear", "swap", "generation", "uncertain", "uncertain during scan", "pending", "stale", "busy", "registration", "cancelled"} {
+		t.Run(change, func(t *testing.T) {
+			ctx := t.Context()
+			r := &runner{body: "root /volumes\ncomplete held\n"}
+			h := newTestHost(t, r)
+			write(t, h.socket, "original", 0600)
+			h.restored = true
+			a := box.AgyAdmission{Registration: 1, Engine: true, Destination: h.destination, Cutover: "held"}
+			h.SetAgyAdmission(func(context.Context, bool) (box.AgyAdmission, func(), error) { return a, func() {}, nil })
+			var ordinary int
+			h.SetProviderProof(func(context.Context, box.AgyAdmission) (ProviderProof, func() error, error) {
+				ordinary++
+				return ProviderProof{}, func() error { return nil }, nil
+			})
+			uncertain := func() {
+				r.missingFrame = true
+				if _, err := h.executeFrame(WithRemoteCancellation(ctx), h.base(), nil, "fixture"); err == nil || len(h.pendingCancels) != 0 {
+					t.Fatal("expected joined cancellation")
+				}
+				r.missingFrame = false
+			}
+			var checks int
+			begin := func(_ context.Context, got box.AgyAdmission) (ProviderProof, func() error, error) {
+				if !a.Equal(got) || len(r.calls) != 0 {
+					t.Fatal("wrong sample before inventory")
+				}
+				return ProviderProof{}, func() error {
+					checks++
+					if len(r.calls) != 1 {
+						t.Fatal("expected exactly one inventory")
+					}
+					switch change {
+					case "forget during scan":
+						h.ForgetPlacement()
+					case "uncertain during scan":
+						uncertain()
+					case "stale":
+						return errProviderProof
+					}
+					return nil
+				}, nil
+			}
+			candidate := a
+			switch change {
+			case "busy":
+				if err := h.lock(ctx); err != nil {
+					t.Fatal(err)
+				}
+				defer h.unlock()
+			case "pending":
+				h.pendingCancels["unknown"] = struct{}{}
+			case "registration":
+				candidate.Registration++
+			case "cancelled":
+				cancelled, cancel := context.WithCancel(ctx)
+				cancel()
+				ctx = cancelled
+			}
+			obs, err := h.ObservePlacement(ctx, candidate, begin)
+			if ordinary != 0 || h.AgyProven(a) {
+				t.Fatal("used or primed reusable proof")
+			}
+			switch change {
+			case "busy", "pending", "registration", "cancelled":
+				if err == nil || obs.Current() || checks != 0 || len(r.calls) != 0 {
+					t.Fatal("scanned without a ready driver")
+				}
+				return
+			case "forget during scan", "uncertain during scan", "stale":
+				if err == nil || obs.Current() || checks != 1 {
+					t.Fatal("accepted invalidated observation")
+				}
+				return
+			}
+			if err != nil || !obs.Current() || checks != 1 {
+				t.Fatalf("missing observation: %v", err)
+			}
+			if err := h.ProvePlacement(ctx, a); err != nil || ordinary != 1 || len(r.calls) != 2 || !obs.Current() {
+				t.Fatal("ordinary fresh proof on the same route invalidated observation")
+			}
+			if err := h.lock(ctx); err != nil {
+				t.Fatal(err)
+			}
+			h.pendingMu.Lock()
+			current := obs.Current()
+			h.pendingMu.Unlock()
+			h.unlock()
+			if !current {
+				t.Fatal("local check lost a current route")
+			}
+			switch change {
+			case "forget":
+				h.ForgetPlacement()
+			case "close":
+				h.Close(ctx)
+			case "clear":
+				h.clearProof()
+				if err := h.ProvePlacement(ctx, a); err != nil {
+					t.Fatal(err)
+				}
+			case "swap":
+				if err := os.Remove(h.socket); err != nil {
+					t.Fatal(err)
+				}
+				write(t, h.socket, "replacement", 0600)
+			case "generation":
+				h.generation.Add(1)
+			case "uncertain":
+				uncertain()
+			}
+			if obs.Current() {
+				t.Fatal("observation survived route change")
+			}
+		})
+	}
+}
