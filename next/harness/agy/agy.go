@@ -48,13 +48,14 @@ type Config struct {
 	CollectClosingTexts bool
 	// ProjectFiles are the AGENTS.md files read for every prompt into the project_context section, labelled as PiG labels
 	// them, so an edit reaches a running session at its next prompt, as pi's project_context does.
-	ProjectFiles  []string
-	ReadFiles     harness.ReadFiles // fetch project files and input attachments from compute
-	RestoreSkills acp.RestoreSkills
-	MCPServers    []MCPServer
-	GitHub        bool // Dyna supplies github_help, unlike a room server named github
-	SearchWeb     bool // explicit native search_web grant for ordinary sessions only
-	LegacyBox     bool // old box handoff and CLI compatibility; never set in a runtime
+	ProjectFiles    []string
+	ReadFiles       harness.ReadFiles // fetch project files and input attachments from compute
+	RestoreSkills   acp.RestoreSkills
+	RestoreToolHelp acp.RestoreToolHelp
+	MCPServers      []MCPServer
+	GitHub          bool // Dyna supplies github_help, unlike a room server named github
+	SearchWeb       bool // explicit native search_web grant for ordinary sessions only
+	LegacyBox       bool // old box handoff and CLI compatibility; never set in a runtime
 	// Proxy is the loopback address of the HTTPS proxy agy reaches Google through (host:port). It is set in agy's environment, with every
 	// other proxy variable of the host dropped, and never left out by the caller that runs agy in a box.
 	Proxy         string
@@ -243,6 +244,7 @@ func Prepare(c Config) (*Harness, error) {
 	} else {
 		h.told.context, h.told.runtime = meta.Sections, meta.Runtime
 		h.told.restore = meta.Restore
+		h.told.tools = meta.Tools
 	}
 	return h, nil
 }

@@ -100,14 +100,18 @@ func RunVibe(in io.Reader, out io.Writer) {
 			if _, rest, ok := strings.Cut(text, "\n\nUser message:\n"); ok {
 				text = rest
 			}
-			if text == "vibe-checkpoint" {
+			if text == "read-picture-help" && !a.directHelp() {
+				a.fail(m.ID, -32603, "help refused")
+				continue
+			}
+			if text == "vibe-checkpoint" || text == "read-picture-help" {
 				a.update(map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "cp-1", "kind": "think", "_meta": map[string]string{"checkpoint_kind": "compaction"}, "status": "completed", "rawOutput": map[string]any{"trigger": "automatic", "error": nil}})
 			}
 			if text == "rpc-error" {
 				a.fail(m.ID, -32603, "private refusal")
 				continue
 			}
-			if text == "read-picture" {
+			if text == "read-picture" || text == "read-picture-help" {
 				result, err := a.servers["sandbox"].call("read", map[string]any{"path": "sample.jpg"})
 				if err != nil || result.IsError || len(result.Content) == 0 {
 					return
