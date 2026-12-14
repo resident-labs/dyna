@@ -318,6 +318,12 @@ func (h *Host) namespace(ctx context.Context, id contract.BoxID, mode string, co
 		return nil, err
 	}
 	defer release()
+	removing := mode == "remove" || mode == "recreate"
+	if mode == "remove" {
+		mode = "delete"
+	} else if mode == "recreate" {
+		mode = "launch"
+	}
 	direct := mode == "read" || mode == "delete"
 	if mode == "launch-read" {
 		mode = "read"
@@ -333,6 +339,11 @@ func (h *Host) namespace(ctx context.Context, id contract.BoxID, mode string, co
 		}
 	}
 	script := namespaceScript
+	if removing && mode == "launch" {
+		// Even before cutover an ordinary wake must not remove a legacy
+		// container's writable layer. Check under the same lock as removal.
+		script = namespaceAcquire + agyMountChecks + checkExistingMounts + namespaceBody
+	}
 	var ssh []string
 	if a.Cutover != "" {
 		if a.Engine {
@@ -377,6 +388,11 @@ func (h *Host) namespace(ctx context.Context, id contract.BoxID, mode string, co
 		case 32, 33, 35:
 			if ssh != nil {
 				h.clearProof()
+			}
+			if removing && exit == 32 {
+				return nil, errors.New("legacy agy mounts held: owner must preserve the workspace and retire the stopped container before retrying")
+			}
+			if ssh != nil {
 				return nil, errUnproven
 			}
 		case 250:
@@ -398,7 +414,7 @@ func (h *Host) namespaceDelete(ctx context.Context, id contract.BoxID, args ...s
 // replacement can still read and use the new epoch.
 func (h *Host) atEpoch(ctx context.Context, id contract.BoxID, mode string, args ...string) ([]byte, error) {
 	read := "read"
-	if mode == "launch" {
+	if mode == "launch" || mode == "recreate" {
 		read = "launch-read"
 	}
 	epoch, err := h.readEpoch(ctx, id, read)
@@ -442,14 +458,16 @@ func (h *Host) CreateBox(ctx context.Context, c box.ContainerSpec, stack *box.St
 		return err
 	}
 	script := "set -eu\n"
+	mode := "launch"
 	if recreate {
+		mode = "recreate"
 		script += removeContainersCommand(c.Box) + "\n"
 	}
 	if stack != nil {
 		script += "(set -eu\n" + stackCommands(c.Box, c.Slice, stack) + "\n) || exit 253\n"
 	}
 	script += shellCommand(recoverCreateCommand(c.Box, args)...)
-	out, err := h.atEpoch(ctx, c.Box, "launch", "bash", "-c", script, "dyna-create-box", string(c.Box))
+	out, err := h.atEpoch(ctx, c.Box, mode, "bash", "-c", script, "dyna-create-box", string(c.Box))
 	var exit remoteExit
 	if errors.As(err, &exit) && exit == 253 {
 		return box.StackError{Reason: err.Error()}
@@ -557,7 +575,9 @@ func (h *Host) RemoveBox(ctx context.Context, id contract.BoxID, epoch uint64, v
 			return err
 		}
 	}
-	script := "set -eu\n" + removeContainersCommand(id)
+	// Check inside the locked delete body, after the epoch check. A delayed
+	// close must not even inspect a newer generation under the same name.
+	script := "set -eu\nroot=" + quote(h.dataDir) + "\nid=$1\n" + agyMountChecks + checkExistingMounts + removeContainersCommand(id)
 	if volumes {
 		script += "\n" + removeVolumesCommand(id)
 	}
@@ -566,7 +586,7 @@ func (h *Host) RemoveBox(ctx context.Context, id contract.BoxID, epoch uint64, v
 	}
 	socket := (box.Layout{HostData: h.dataDir}).HostSocket(id)
 	script += "\n" + shellCommand("rm", "-f", "--", socket) + "\n" + "[ ! -d " + quote(filepath.Dir(socket)) + " ] || " + shellCommand("rmdir", "--", filepath.Dir(socket))
-	_, err := h.namespace(ctx, id, "delete", "--expect-epoch", strconv.FormatUint(epoch, 10), "bash", "-c", script, "dyna-remove-box", string(id), slice)
+	_, err := h.namespace(ctx, id, "remove", "--expect-epoch", strconv.FormatUint(epoch, 10), "bash", "-c", script, "dyna-remove-box", string(id), slice)
 	if err == nil {
 		h.forgetBoxForwards(id)
 	}

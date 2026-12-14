@@ -328,6 +328,9 @@ func (h *Host) proveAgyWith(ctx context.Context, a box.AgyAdmission, begin proof
 	return nil
 }
 
+const checkExistingMounts = `if podman container exists "$id"; then check_mounts "$id"; else [[ $? == 1 ]] || exit 33; fi
+`
+
 // A successful scan of the real lock directory, not just an absent epoch,
 // distinguishes a namespace that has never been acquired from a broken one.
 const namespaceAbsent = `namespace_absent() {
@@ -368,8 +371,7 @@ check_namespace() {
  [[ $expected == "$tagged" ]] || exit 33
  members=$(podman ps -aq --no-trunc --filter "label=dyna.stack=$id") || exit 33
  if [[ -n $members ]]; then mapfile -t all <<< "$members"; check_mounts "${all[@]}"; fi
- if podman container exists "$id"; then check_mounts "$id"; else [[ $? == 1 ]] || exit 33; fi
-}
+` + checkExistingMounts + `}
 # A guarded read is itself a real acquisition: close takes its epoch before
 # StopBox and RemoveBox, with a mandatory fresh proof between operations.
 # Preflight before creating any lock files. A later failed use must leave a

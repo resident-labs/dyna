@@ -580,9 +580,10 @@ type agyContainer struct {
 
 type agyGeneration struct {
 	box.RetainedNamespace
-	legacy, active, main, infra bool
-	pod                         string
-	metadata                    bytes.Buffer
+	state, program, account, active, main, infra bool
+	stackVolume, stopped                         bool
+	pod                                          string
+	metadata                                     bytes.Buffer
 }
 
 // A volume alone is possible after container-only cleanup. A container alone
@@ -656,7 +657,8 @@ func retainedNamespaces(out []byte, root, cutover string, workspace box.AgyWorks
 			if g.Epoch != epoch {
 				return nil, errInventoryNamespace
 			}
-			g.legacy = g.legacy || identity[2] != ""
+			g.state = g.state || identity[2] != ""
+			g.stackVolume = g.stackVolume || name != "dyna-box-"+string(id)
 			g.metadata.Write(line)
 		case bytes.HasPrefix(line, []byte("id ")):
 			id := strings.TrimSuffix(string(line[3:]), "\n")
@@ -691,6 +693,7 @@ func retainedNamespaces(out []byte, root, cutover string, workspace box.AgyWorks
 						return nil, errInventoryContainer
 					}
 					g.main = true
+					g.stopped = c.Status == "exited" || c.Status == "stopped"
 				case c.Infra:
 					if c.Pod == "" || c.Name != box.PodName(id)+"-infra" {
 						return nil, errInventoryContainer
@@ -727,7 +730,7 @@ func retainedNamespaces(out []byte, root, cutover string, workspace box.AgyWorks
 	}
 	var retained []box.RetainedNamespace
 	for _, g := range boxes {
-		if !g.legacy {
+		if !g.state && !g.program && !g.account {
 			continue
 		}
 		if g.active {
@@ -735,6 +738,12 @@ func retainedNamespaces(out []byte, root, cutover string, workspace box.AgyWorks
 		}
 		if g.pod != "" && !g.main {
 			return nil, errInventoryContainer
+		}
+		// A stopped definition alone is not a workspace with legacy state.
+		// Leave it bound to its session: the mount guard still refuses to
+		// start, exec or recreate it until the owner retires the definition.
+		if !g.state && g.program && g.account && g.stopped && g.pod == "" && !g.stackVolume && workspace.AllowBindOnly(g.Box) {
+			continue
 		}
 		g.Digest = fmt.Sprintf("%x", sha256.Sum256(g.metadata.Bytes()))
 		retained = append(retained, g.RetainedNamespace)
@@ -787,7 +796,11 @@ func checkAgyMounts(c agyContainer, g *agyGeneration, volumes map[string]contrac
 			if g == nil || c.Box == "" || m.Type != "bind" || m.RW || !program && !account {
 				return false
 			}
-			g.legacy = true
+			if program && g.program || account && g.account {
+				return false
+			}
+			g.program = g.program || program
+			g.account = g.account || account
 		}
 	}
 	return c.Box == "" || main
