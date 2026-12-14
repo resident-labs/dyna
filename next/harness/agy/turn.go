@@ -46,6 +46,8 @@ type turn struct {
 	stopReads  context.CancelFunc
 	id         contract.TurnID
 	open       int // prompts sent and not answered
+	log        *sessiondb.Log
+	logEnded   bool
 	closing    bool
 	aborted    bool
 	lastUpdate time.Time
@@ -309,11 +311,14 @@ func (h *Harness) noteBroken(f *failure) {
 	}
 }
 
-// watch ends a turn agy has left silent, and a settled turn held too long (quirks 1 and 31). The 15 minutes of silence do
-// not count while a tool call is open (T3 Base:3233-3269, 10764-10774).
+// watch ends a turn agy has left silent, a turn stuck open after a session-log
+// error step or failed steered prompt, and a settled turn held too long
+// (quirks 1 and 31). Silence does not count while a tool call is open
+// (T3 Base:3233-3269, 10764-10774).
 func (h *Harness) watch(t *turn, stop <-chan struct{}) {
 	ticker := time.NewTicker(h.watchEvery)
 	defer ticker.Stop()
+	var seenLog *sessiondb.Log
 	for {
 		select {
 		case <-stop:
@@ -321,16 +326,67 @@ func (h *Harness) watch(t *turn, stop <-chan struct{}) {
 		case <-ticker.C:
 		}
 		h.mu.Lock()
+		quiet := t.open > 0 && t.openCalls == 0 && time.Since(t.lastUpdate) >= h.watchEvery
 		silent := t.open > 0 && t.openCalls == 0 && time.Since(t.lastUpdate) > h.promptInactivity
 		settled := t.open == 0 && !t.settledAt.IsZero()
 		if settled && time.Since(t.settledAt) > h.holdMax {
 			t.holdDone = true
 		}
 		p := h.p
+		log := t.log
+		alreadyEnded := t.aborted || t.stopped || t.closing
+		orphanedFail := quiet && !alreadyEnded && (t.fail != nil || t.err != nil)
+		if orphanedFail {
+			if t.fail != nil {
+				t.fail.resume = false
+			}
+			t.logEnded = true
+			h.restart = true
+		}
+		checkLog := quiet && !alreadyEnded && t.fail == nil && t.err == nil && log != nil
+		if !checkLog {
+			seenLog = nil
+		}
 		if silent && t.err == nil {
 			t.err = errInactive
 		}
 		h.mu.Unlock()
+		if orphanedFail {
+			p.client.Kill()
+			return
+		}
+		if checkLog {
+			step, _ := log.Check()
+			if step == nil || !step.IsError {
+				seenLog = nil
+			} else if seenLog != log {
+				// Require the error step to persist across one quiet watch tick
+				// so a normal in-flight prompt response is never raced.
+				seenLog = log
+			} else {
+				kill := false
+				h.mu.Lock()
+				if t.open > 0 && t.openCalls == 0 && !t.aborted && !t.stopped && !t.closing && t.fail == nil && t.err == nil && t.log == log && time.Since(t.lastUpdate) >= h.watchEvery {
+					now := time.Now()
+					if f := outcome("end_turn", step, now, t.answered); f != nil {
+						if !step.Ambiguous && f.retryAfter > 0 {
+							f.quotaUntil = modelQuotaUntil(step.Error, now)
+						}
+						f.resume = false
+						t.fail = f
+						t.logEnded = true
+						h.restart = true
+						h.noteBroken(t.fail)
+						kill = true
+					}
+				}
+				h.mu.Unlock()
+				if kill {
+					p.client.Kill()
+					return
+				}
+			}
+		}
 		if settled {
 			h.checkNative(t)
 			t.signal()
