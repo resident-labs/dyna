@@ -139,6 +139,27 @@ func (b *Boxes) RemoveLeftoverBox(ctx context.Context, name contract.HostName, i
 	if err != nil {
 		return lifecycle.LeftoverDeferred, err
 	}
+	// Only an earlier placement whose named work must remain can finish
+	// with observation alone. A later discard rechecks policy and goes back
+	// through the full epoch fence, never through this read-only exception.
+	observe := record.Host != "" && record.Host != name && record.State != contract.BoxDeleted
+	if observe {
+		allowed, err := b.Store.CanRemoveBoxVolumes(ctx, id)
+		if err != nil {
+			return lifecycle.LeftoverDeferred, err
+		}
+		observe = !allowed
+	}
+	state, err := h.PrepareLeftover(ctx, id, slice, observe)
+	if err != nil {
+		return lifecycle.LeftoverDeferred, err
+	}
+	switch state {
+	case podman.LeftoverRecovering:
+		return lifecycle.LeftoverHostPending, nil
+	case podman.LeftoverIdle:
+		return lifecycle.LeftoverContainersRemoved, nil
+	}
 	ctx = podman.WithRemoteCancellation(ctx)
 	removed, err := b.removeBoxVolumes(ctx, name, h, box.Box{ID: id, Slice: slice})
 	var superseded box.NamespaceSuperseded

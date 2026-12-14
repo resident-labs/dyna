@@ -114,3 +114,30 @@ func TestRestartClaimFiltersRetainedDebtFromNewWorkers(t *testing.T) {
 		t.Fatalf("claimed ID reached a new leftover worker: %d", got)
 	}
 }
+
+type recoveringDebtHost struct{ retainedDebtHosts }
+
+func (*recoveringDebtHost) RemoveLeftoverBox(context.Context, contract.HostName, contract.BoxID, string) (LeftoverCleanup, error) {
+	return LeftoverHostPending, nil
+}
+
+func TestRecoveryDefersFolderBehindBoxDebt(t *testing.T) {
+	rig := newHostRig(t)
+	rig.r.SetRoomHosts(&recoveringDebtHost{})
+	if err := rig.st.AddRoomLeftover(rig.ctx, "h", "old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := rig.st.AddBoxLeftover(rig.ctx, "h", "old", "old-box", ""); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := rig.st.Leftovers(rig.ctx, "h")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rig.r.repay(rig.ctx, rows); err != nil {
+		t.Fatal(err)
+	}
+	if left, err := rig.st.Leftovers(rig.ctx, "h"); err != nil || len(left) != 2 {
+		t.Fatalf("recovery lost debt: %+v %v", left, err)
+	}
+}

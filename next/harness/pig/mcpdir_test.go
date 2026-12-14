@@ -54,3 +54,82 @@ func TestABareSessionUsesTheServersOfItsMCPFolder(t *testing.T) {
 		t.Fatalf("tools %v", tools)
 	}
 }
+
+// Load a deferred tool without ever calling it. The first request after an
+// exact reopen must declare the current schema before any call can auto-load it.
+func TestCompactedSearchRestoresOnlyCurrentMCPTools(t *testing.T) {
+	const name = "mcp__docs__lookup"
+	for _, tc := range []struct{ mode, want string }{
+		{"same", "original lookup"}, {"changed", "updated lookup"}, {"revoked", ""},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			done := []pigtest.Block{{Text: "done"}}
+			model := pigtest.NewModel(
+				[]pigtest.Block{{Tool: "tool_search", Input: `{"query":"lookup","limit":1}`}}, done, done,
+				[]pigtest.Block{{Text: "summary"}},
+				[]pigtest.Block{{Tool: name, Input: `{}`}}, done,
+			)
+			c := config(t, model, "")
+			c.Bare, c.SkipBuiltinTools, c.MCPDir = true, true, c.AgentDir
+			configure := func(description string) {
+				t.Helper()
+				servers := "{}"
+				if description != "" {
+					server := mcp.NewServer(&mcp.Implementation{Name: "docs", Version: "1"}, nil)
+					mcp.AddTool(server, &mcp.Tool{Name: "lookup", Description: description}, func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
+						return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "executed " + description}}}, nil, nil
+					})
+					httpServer := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{Stateless: true}))
+					t.Cleanup(httpServer.Close)
+					servers = `{"docs":{"url":"` + httpServer.URL + `","exposure":"deferred"}}`
+				}
+				if err := os.WriteFile(filepath.Join(c.AgentDir, "mcp.json"), []byte(`{"mcpServers":`+servers+`}`), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			configure("original lookup")
+			h, err := Open(t.Context(), c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			start(t, h, "load it "+strings.Repeat("word ", 20000))
+			start(t, h, "more "+strings.Repeat("more ", 20000))
+			if result, err := h.Compact(t.Context(), 0); err != nil || !result.Compacted {
+				t.Fatalf("compaction %+v: %v", result, err)
+			}
+			if !strings.Contains(model.Requests()[1].AllText(), "Loaded 1 tool") {
+				t.Fatal("tool_search did not load lookup")
+			}
+			c.Resume = h.SessionFile()
+			if err := h.Close(); err != nil {
+				t.Fatal(err)
+			}
+			configure(tc.want)
+			h, err = Open(t.Context(), c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer h.Close()
+			before := len(model.Requests())
+			start(t, h, "call it")
+			requests := model.Requests()[before:]
+			if len(requests) != 2 {
+				t.Fatalf("got %d requests", len(requests))
+			}
+			var schema string
+			for _, tool := range requests[0].Tools {
+				if strings.Contains(string(tool), name) {
+					schema = string(tool)
+				}
+			}
+			result := string(requests[1].Messages[len(requests[1].Messages)-1])
+			if tc.want == "" {
+				if schema != "" || !strings.Contains(result, `"is_error":true`) || strings.Contains(result, "executed") {
+					t.Fatalf("revoked tool: %s %s", schema, result)
+				}
+			} else if !strings.Contains(schema, tc.want) || !strings.Contains(result, "executed "+tc.want) {
+				t.Fatalf("schema %s, result %.400s", schema, result)
+			}
+		})
+	}
+}

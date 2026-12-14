@@ -42,6 +42,7 @@ type LeftoverCleanup uint8
 
 const (
 	LeftoverDeferred          LeftoverCleanup = iota // active current resources were not touched
+	LeftoverHostPending                              // no proven route yet, defer the whole host including folders
 	LeftoverContainersRemoved                        // runnable resources are gone; named work remains
 	LeftoverComplete                                 // runnable resources and named volumes are confirmed gone
 )
