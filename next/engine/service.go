@@ -312,7 +312,7 @@ func failure(err error) *contract.Error {
 		code = contract.ErrForbidden
 	} else if errors.Is(err, approve.ErrInvalid) {
 		code = contract.ErrInvalid
-	} else if errors.Is(err, approve.ErrConflict) || errors.Is(err, store.ErrWorkflowEnded) || errors.Is(err, store.ErrProfilePlacement) {
+	} else if errors.Is(err, approve.ErrConflict) || errors.Is(err, store.ErrWorkflowEnded) || errors.Is(err, store.ErrProfilePlacement) || errors.Is(err, store.ErrPiGMigrating) {
 		code = contract.ErrConflict
 	} else if errors.Is(err, store.ErrNotFound) {
 		code = contract.ErrNotFound

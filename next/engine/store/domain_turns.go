@@ -557,7 +557,7 @@ func (s *Store) DispatchConversation(ctx context.Context, session contract.Sessi
 		}
 		// Finish the old local turn on its original route, but keep new
 		// inputs for the governed conversation after the box restarts.
-		switching := active != "" && !computeOnly && plan.Binding.Activation.Account != ""
+		switching := active != "" && !computeOnly && (plan.Binding.Activation.Account != "" || plan.Admission.Hold != "")
 		if active == "" && !paused {
 			// A legacy model cannot run on compute; a governed one cannot run in a legacy box.
 			if limited || plan.Admission.Hold != "" || computeOnly != (plan.Binding.Activation.Account != "") {

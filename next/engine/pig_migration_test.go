@@ -10,6 +10,7 @@ import (
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine/live"
 	"github.com/resident-labs/dyna/engine/model"
+	"github.com/resident-labs/dyna/engine/store/storetest"
 	"github.com/resident-labs/dyna/harness/testutil"
 )
 
@@ -117,6 +118,21 @@ func TestLocalPiGDrainsBeforeChangingProfile(t *testing.T) {
 	replay, err := s.dispatchConversation(ctx, "s3", "next", start, true, false, "")
 	if err != nil || replay.Conversation != first.Conversation || len(replay.Inputs) != 1 || replay.Inputs[0].Seq != first.Inputs[0].Seq {
 		t.Fatalf("drain: %+v %v", replay, err)
+	}
+	// A hold has no activation, but must not steer the waiting command into
+	// the old local turn or ask a new process to run a held profile.
+	if err := s.addons.Put("r", lintPackage); err != nil {
+		t.Fatal(err)
+	}
+	handle, problem := s.lockSession(ctx, "s3")
+	if problem != nil {
+		t.Fatal(problem)
+	}
+	handle.SetChannel(live.NewChannel(func() {}))
+	handle.Unlock()
+	held, err := s.dispatchConversation(ctx, "s3", "held", start, true, false, "")
+	if err != nil || held.Conversation != first.Conversation || len(held.Inputs) != 1 || held.Inputs[0].Seq != first.Inputs[0].Seq || s.Stale("s3") {
+		t.Fatalf("held drain: %+v %v", held, err)
 	}
 }
 
@@ -240,5 +256,48 @@ func TestLocalPiGQuietStopSkipsGovernedCompaction(t *testing.T) {
 	}
 	if s.CompactBeforeStop(ctx, sid) {
 		t.Fatal("asked a governed model to compact on legacy PiG")
+	}
+}
+
+func TestLocalPiGMustFinishMigrationBeforeGovernedAgy(t *testing.T) {
+	r := newGateRig(t, strings.Replace(gateProfiles, `"glm":`, `"gem":{"provider":"google","model":"gemini-3.8-flash","allowedModels":["gemini-3.8-flash"],"thinking":"low","harness":"agy"},"glm":`, 1))
+	s, ctx := r.actions.service, r.ctx
+	if _, p := r.activate("a"); p != nil {
+		t.Fatal(p)
+	}
+	if err := r.st.AddAgyAccount(ctx, "fixture", "fixture", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	storetest.Activate(t, r.st, contract.ProviderAgy, "fixture")
+	change := func(name contract.ProfileName) *contract.Error {
+		_, p := s.SessionSetProfile(ctx, refreshOwner, contract.SessionSetProfileRequest{Session: "s3", Profile: name})
+		return p
+	}
+	if p := change("opus"); p != nil {
+		t.Fatal(p)
+	}
+	refuse := func() {
+		t.Helper()
+		if p := change("gem"); p == nil || p.Code != contract.ErrConflict || !strings.Contains(p.Message, "retry") {
+			t.Fatalf("switched before compute hello: %v", p)
+		}
+	}
+	refuse()
+	_, disconnect := connectBox(t, s, ctx, "s3", newBinary)
+	waitWant(t, s, ctx, "s3", "stop")
+	disconnect()
+	// Restart after the refresh was requested but before a new process said hello.
+	s = New(r.st, nil, s.profiles, s.now)
+	s.providerGate.credentials = r.actions.credentials
+	if _, err := s.providerGate.catalog(ctx); err != nil {
+		t.Fatal(err)
+	}
+	refuse()
+	hello, p := s.BoxHello(ctx, boxCaller("s3"), contract.BoxHelloRequest{ComputeOnly: true, Conversations: true, Workspace: "new"})
+	if p != nil || !hello.ComputeOnly {
+		t.Fatalf("compute hello: %+v %v", hello, p)
+	}
+	if p := change("gem"); p != nil {
+		t.Fatal(p)
 	}
 }
