@@ -46,7 +46,7 @@ func TestLegacyAgyMountsEndAtTheCutover(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.AddHost(ctx, box.Host{Name: "host", SSH: "ssh://host", State: box.HostReady}); err != nil {
+	if err := st.AddHost(ctx, box.Host{Name: "host", SSH: "ssh://host", State: box.HostReady, EngineHost: new(bool)}); err != nil {
 		t.Fatal(err)
 	}
 	b := &Boxes{Store: st, Pressure: engine.New(st, nil, profiles, time.Now)}
@@ -122,7 +122,7 @@ func TestWarmStartRechecksTheContainerAfterAgyCutover(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	if err := st.AddHost(ctx, box.Host{Name: "host", SSH: "ssh://host", State: box.HostReady}); err != nil {
+	if err := st.AddHost(ctx, box.Host{Name: "host", SSH: "ssh://host", State: box.HostReady, EngineHost: new(bool)}); err != nil {
 		t.Fatal(err)
 	}
 	storetest.BeginAgyCutover(t, st)

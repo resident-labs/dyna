@@ -1,6 +1,7 @@
 package agy
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -261,5 +262,40 @@ func TestRuntimeOpensOnlyOneSessionForFirstBinding(t *testing.T) {
 	start(t, h, "t1", input(1, "say hi"))
 	if got := lastPrompt(t, r); len(r.calls(t, "session/new")) != 1 || !strings.Contains(got, "recover") {
 		t.Fatal(got, r.messages(t))
+	}
+}
+
+// An answered cancellation leaves a usable session. A CLI that had to be
+// killed with a prompt still outstanding has no safe native continuation.
+func TestRuntimeInterruptedPromptIsNeverResumed(t *testing.T) {
+	for _, prompt := range []string{"hold", "stubborn"} {
+		t.Run(prompt, func(t *testing.T) {
+			h, r, _ := open(t, nil, func(c *Config) { c.LegacyBox = false })
+			if err := h.Bind(t.Context(), contract.ConversationStart{Generation: "one"}); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if _, err := h.Start(ctx, "one", []contract.TurnInput{input(1, prompt)}, cancel); !errors.Is(err, context.Canceled) {
+				t.Fatalf("cancel: %v", err)
+			}
+			killed := prompt == "stubborn"
+			if h.StateLost() != killed || h.CanPark() == killed {
+				t.Fatalf("lost=%v, park=%v", h.StateLost(), h.CanPark())
+			}
+			if killed {
+				if err := h.Connect(t.Context()); err != ErrStateLost {
+					t.Fatalf("reconnect: %v", err)
+				}
+			} else if res := start(t, h, "two", input(2, "say again")); res.Final != "again" {
+				t.Fatalf("reply: %+v", res)
+			}
+			if err := h.Close(); err != nil || h.StateLost() != killed {
+				t.Fatalf("close: %v, lost=%v", err, h.StateLost())
+			}
+			if len(r.calls(t, "initialize")) != 1 || len(r.calls(t, "session/new")) != 1 || len(r.calls(t, "session/resume")) != 0 {
+				t.Fatal("reopened the conversation")
+			}
+		})
 	}
 }

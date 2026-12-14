@@ -98,7 +98,7 @@ func TestTheWorkflowSkillSaysWhatTheCodeDoes(t *testing.T) {
 		"dyna workflow run review.js --args", "--continue RUN", "dyna workflow node RUN KEY", "{code, stdout, stderr, durationMs}",
 		"{text | output, branch, commit, files, dir}", "`{failed: true, …}`", "worktree: true", "inbox: true", "pipeline(inbox()",
 		"dyna workflow send builder", "--inbox pr-review", "--include-own", "dyna workflow steer RUN", "dyna workflow stop RUN --node",
-		"`exec()` runs again", "`agent` box runs 2", "Only PiG profiles",
+		"`exec()` runs again", "`agent` box runs 2", "agy profiles marked available for workflow agents",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the skill does not say %q", want)

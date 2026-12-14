@@ -404,17 +404,53 @@ func (c *Client) ComputeAnswer(ctx context.Context, answer contract.ComputeAnswe
 	if err != nil {
 		return err
 	}
+	_, err = c.postUntilAnswered(ctx, contract.MethodComputeAnswer, body)
+	return err
+}
+
+// postUntilAnswered waits out a broken socket without occupying the outbox.
+// An engine refusal is an answer too, even when its code is unavailable.
+// Only for requests whose identity the engine checks before doing work.
+func (c *Client) postUntilAnswered(ctx context.Context, method contract.Method, body []byte) ([]byte, error) {
 	for delay := (backoff{}); ; {
-		_, err := c.post(ctx, contract.MethodComputeAnswer, body)
+		data, err := c.post(ctx, method, body)
 		var rejected apiError
 		if err == nil || errors.As(err, &rejected) || !delay.wait(ctx) {
-			return err
+			return data, err
 		}
 	}
 }
 
+// A dispatch can wait for a model. Leave the outbox free for its own calls.
+// DispatchAgent lets a legacy turn recover its binding but refuses a second
+// dispatch of a provider turn before the prompt can be sent again.
 func (c *Client) AgentDispatch(ctx context.Context, req contract.AgentDispatchRequest) (contract.AgentDispatchResponse, error) {
-	return request[contract.AgentDispatchRequest, contract.AgentDispatchResponse](ctx, c, contract.MethodAgentDispatch, req)
+	var out contract.AgentDispatchResponse
+	body, err := json.Marshal(req)
+	if err != nil {
+		return out, err
+	}
+	data, err := c.postUntilAnswered(ctx, contract.MethodAgentDispatch, body)
+	if err != nil {
+		return out, err
+	}
+	return out, json.Unmarshal(data, &out)
+}
+
+func (c *Client) AgentControl(ctx context.Context, req contract.AgentControlRequest) error {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return err
+	}
+	// Controls have no receipt. Only a failed dial proves the engine
+	// did not already receive this steer or stop.
+	for delay := (backoff{}); ; {
+		_, err := c.post(ctx, contract.MethodAgentControl, body)
+		var op *net.OpError
+		if !errors.As(err, &op) || op.Op != "dial" || !delay.wait(ctx) {
+			return err
+		}
+	}
 }
 
 func (c *Client) AgentStarted(ctx context.Context, req contract.AgentStartedRequest) error {

@@ -58,7 +58,7 @@ func newAgyGateRig(t *testing.T) (*gateRig, contract.AccountID, *fakeAgyVerifier
 		t.Fatal(err)
 	}
 	writeFile(t, layout.HostAgyToken(string(id)), "TOKEN-AGY-SENTINEL")
-	if err := r.st.AddHost(r.ctx, box.Host{Name: "node", SSH: "user@node", State: box.HostReady}); err != nil {
+	if err := r.st.AddHost(r.ctx, box.Host{Name: "node", SSH: "user@node", State: box.HostReady, EngineHost: new(bool)}); err != nil {
 		t.Fatal(err)
 	}
 	sqlExec(t, r.st, `INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES('s4','r','four','gem','open','',4)`)
@@ -113,7 +113,7 @@ func TestAgyActivationBehindTheCutover(t *testing.T) {
 	verifier.during = func(cutover string) {
 		if cutover != "" {
 			verifier.during = nil
-			if err := r.st.AddHost(r.ctx, box.Host{Name: "late", SSH: "user@late", State: box.HostReady}); err != nil {
+			if err := r.st.AddHost(r.ctx, box.Host{Name: "late", SSH: "user@late", State: box.HostReady, EngineHost: new(bool)}); err != nil {
 				t.Error(err)
 			}
 		}
