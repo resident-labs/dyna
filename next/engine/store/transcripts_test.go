@@ -128,3 +128,55 @@ func TestTranscriptTurnIndex(t *testing.T) {
 		t.Fatalf("rolled-back ranges = %v, err = %v", ranges, err)
 	}
 }
+
+func TestTranscriptCallPostsVisitOrderAndTurnBounds(t *testing.T) {
+	r := newFailureRig(t)
+	// A turn can have no end event. Its successor still fences the posts, even
+	// if an end arrives late. The second turn ends before its successor starts.
+	_, err := r.s.writer.Exec(`INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('other','other',0,0,0);
+INSERT INTO turns(id,session,started_at,outcome,model,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,started_seq) VALUES
+ ('one','worker',0,'','',0,0,0,0,10),('two','worker',0,'','',0,0,0,0,30),('three','worker',0,'','',0,0,0,0,50);
+INSERT INTO events(seq,id,at,room,type,from_kind,from_id,body) VALUES
+ (9,'before',1,'r','post.created','session','worker','{"toolCallId":"a"}'),
+ (11,'last',5,'r','post.created','session','worker','{"toolCallId":"a"}'),
+ (12,'cross',2,'other','post.created','session','worker','{"toolCallId":"a","via":{"run":""}}'),
+ (13,'service',2,'r','service.sent','session','worker','{"toolCallId":"a"}'),
+ (14,'self',1,'r','post.created','session','worker','{"toolCallId":"a","via":{"run":"workflow"}}'),
+ (15,'peer',1,'r','post.created','session','lead','{"toolCallId":"a"}'),
+ (16,'quoted',1,'r','post.created','session','worker','{"toolCallId":"b\"?"}'),
+ (17,'not-string',1,'r','post.created','session','worker','{"toolCallId":1}'),
+ (18,'missing',1,'r','post.created','session','worker','{}'),
+ (19,'replacement',1,'r','post.created','session','worker','{"toolCallId":"\ufffd"}'),
+ (31,'next',3,'r','post.created','session','worker','{"toolCallId":"a"}'),
+ (32,'late-end',4,'r','turn.ended','session','worker','{"turn":"one"}'),
+ (33,'different-room-end',4,'other','turn.ended','session','worker','{"turn":"two"}'),
+ (34,'earlier',2,'r','post.created','session','worker','{"toolCallId":"a"}'),
+ (35,'end',4,'r','turn.ended','session','worker','{"turn":"two"}'),
+ (36,'past-end',5,'r','post.created','session','worker','{"toolCallId":"a"}'),
+ (51,'active',5,'r','post.created','session','worker','{"toolCallId":"a"}')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type hit struct {
+		call  string
+		event contract.EventID
+		total int
+	}
+	a := []hit{{"a", "cross", 3}, {"a", "service", 3}}
+	for _, tc := range []struct {
+		turn contract.TurnID
+		ids  []string
+		want []hit
+	}{
+		{"one", []string{`b"?`, "a", "missing", "1", "", "\xff", "a"}, append(append([]hit{{`b"?`, "quoted", 1}}, a...), a...)},
+		{"two", []string{"a"}, []hit{{"a", "earlier", 2}, {"a", "next", 2}}},
+		{"three", []string{"a"}, []hit{{"a", "active", 1}}},
+		{"one", nil, nil},
+	} {
+		var got []hit
+		err := r.s.TranscriptCallPosts(r.ctx, "worker", tc.turn, tc.ids, 2, func(call string, event contract.Event, total int) { got = append(got, hit{call, event.ID, total}) })
+		if err != nil || !reflect.DeepEqual(got, tc.want) {
+			t.Fatalf("turn %s: got %v (%v), want %v", tc.turn, got, err, tc.want)
+		}
+	}
+}
