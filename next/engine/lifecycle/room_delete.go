@@ -174,6 +174,9 @@ func (r *Reconciler) repay(ctx context.Context, leftovers []store.Leftover) erro
 		if err != nil {
 			return fmt.Errorf("host %s: leftovers of room %s: %w", l.Host, l.Room, err)
 		}
+		if cleanup == LeftoverHostPending {
+			return nil
+		}
 		if cleanup == LeftoverDeferred {
 			continue
 		}
