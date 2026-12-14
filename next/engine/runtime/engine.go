@@ -514,6 +514,7 @@ func Run(ctx context.Context, cfg Config) error {
 		prPoll.Run(ctx, ticks.C)
 	}()
 	shutdown.join("PR poller", prDone)
+	go accounts.RunQuotaTransfers(ctx)
 	lastDormant, lastCheckins := time.Now(), time.Now()
 	for {
 		select {

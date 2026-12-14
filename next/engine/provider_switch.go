@@ -29,8 +29,8 @@ import (
 //  6. Only then is the new activation published, and the sessions waiting with work are woken.
 //
 // A step that fails holds the provider, which then serves nothing, and says what failed; running the switch again finishes
-// it. The steps are durable: an engine that stops mid-switch holds it too. Other providers are untouched, and no switch is
-// ever automatic. The owner only.
+// it. The steps are durable: an engine that stops mid-switch holds it too. Only the owner may request this operation.
+// Confirmed quota outages use the same drain and replacement on an already active provider.
 func (a *AccountActions) AccountsActivate(ctx context.Context, caller contract.Principal, req contract.AccountsActivateRequest) (contract.AccountsActivateResponse, *contract.Error) {
 	if caller.Kind != contract.PrincipalOwner {
 		return contract.AccountsActivateResponse{}, forbidden()
@@ -91,8 +91,12 @@ func (a *AccountActions) pigPreflight(ctx context.Context, req contract.Accounts
 	if err != nil {
 		return target, out, &contract.Error{Code: contract.ErrUnavailable, Message: "accounts unavailable"}
 	}
-	if credential := slices.IndexFunc(credentials, func(c model.Credential) bool { return c.ID == target.ProxyID }); credential < 0 || !a.signedIn(credentials[credential]) {
+	credential := slices.IndexFunc(credentials, func(c model.Credential) bool { return c.ID == target.ProxyID })
+	if credential < 0 || !a.signedIn(credentials[credential]) {
 		return target, out, &contract.Error{Code: contract.ErrConflict, Message: errAccountSignedOut.Error()}
+	}
+	if credentials[credential].PauseReason == "quota_reached" {
+		return target, out, &contract.Error{Code: contract.ErrConflict, Message: "This account reached its quota. Clear its quota hold in Settings before switching to it."}
 	}
 	return target, out, nil
 }
@@ -244,6 +248,12 @@ func (a *AccountActions) finishSwitch(ctx context.Context, out contract.Accounts
 // providers, which run only in compute-only boxes, and legacy ones, which never share a box with them. It also lists the
 // provider's models that another provider serves too with no profile naming either.
 func (a *AccountActions) activationPreview(ctx context.Context, target contract.Account) (contract.AccountsActivateResponse, *contract.Error) {
+	return a.previewActivation(ctx, target, nil)
+}
+
+// When requested, collect the provider's models in use while resolving the
+// preview. A session and its workflow agents can use different providers.
+func (a *AccountActions) previewActivation(ctx context.Context, target contract.Account, required map[string]bool) (contract.AccountsActivateResponse, *contract.Error) {
 	provider := target.Provider
 	out := contract.AccountsActivateResponse{Provider: provider, Sessions: []contract.ActivationSession{}, Ambiguous: []string{}}
 	catalog, err := a.catalog(ctx)
@@ -305,6 +315,9 @@ func (a *AccountActions) activationPreview(ctx context.Context, target contract.
 				continue
 			}
 			affected = true
+			if required != nil && r.provider == provider && r.hold != contract.ProviderHoldRoomDenied {
+				required[choice.ID] = true
+			}
 			if entry.Hold == "" {
 				entry.Hold = r.hold
 			}

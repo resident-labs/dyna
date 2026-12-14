@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -15,7 +16,7 @@ func (s *Store) upgradeModelRetries(t *testing.T) {
 	if _, err := s.writer.Exec("DROP TABLE model_retry_inputs; DROP TABLE deferred_model_turns"); err != nil {
 		t.Fatal(err)
 	}
-	for _, stmt := range steps[148] {
+	for _, stmt := range slices.Concat(steps[148], steps[154]) {
 		if _, err := s.writer.Exec(stmt); err != nil {
 			t.Fatal(err)
 		}

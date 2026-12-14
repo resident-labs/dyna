@@ -440,6 +440,8 @@ func (s *AccountActions) AccountsConnectStatus(ctx context.Context, caller contr
 
 func (s *AccountActions) AccountsSetLimits(ctx context.Context, caller contract.Principal, req contract.AccountsSetLimitsRequest) (contract.AccountsSetLimitsResponse, *contract.Error) {
 	_, problem := s.runAccountAction(ctx, caller, contract.AccountActionSetLimits, req.AccountID, func(ctx context.Context) accountActionResult {
+		s.removeMu.Lock()
+		defer s.removeMu.Unlock()
 		if added, err := s.service.store.AgyAccountExists(ctx, req.AccountID); err != nil || added {
 			if err == nil {
 				err = errAgyLimits
@@ -519,7 +521,7 @@ func (s *AccountActions) AccountsResume(ctx context.Context, caller contract.Pri
 			return accountActionResult{err: err}
 		}
 		s.quotas.ClearAccount(req.AccountID)
-		return accountActionResult{err: s.service.store.ReleaseModelRetries(ctx, time.Now())}
+		return accountActionResult{err: s.service.store.ResumeAccountRetries(ctx, req.AccountID, time.Now())}
 	})
 	return contract.AccountsResumeResponse{}, problem
 }

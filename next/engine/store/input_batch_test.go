@@ -133,7 +133,7 @@ func TestInputBatchProvenance(t *testing.T) {
 			}
 			if mode == "retry" {
 				if _, err = s.writer.Exec(`UPDATE sessions SET model_retry_at=? WHERE id='s';
- INSERT INTO model_retry_inputs SELECT 's',seq,?,1,0 FROM events WHERE id='input'`, now.UnixMilli(), now.UnixMilli()); err != nil {
+ INSERT INTO model_retry_inputs(session,seq,due,attempts,agy) SELECT 's',seq,?,1,0 FROM events WHERE id='input'`, now.UnixMilli(), now.UnixMilli()); err != nil {
 					t.Fatal(err)
 				}
 				if err = s.WakeModelRetries(ctx, now); err != nil {

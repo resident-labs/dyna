@@ -307,6 +307,22 @@ test("paused and limited accounts show Try again metadata, while signed-out acco
   assert.equal(accountPaused(signedOut, now), false);
   assert.deepEqual(accountPill(signedOut.account, undefined, now), { tone: "error", label: "Sign-in expired" });
 
-  assert.match(resumeProblem(new APIError({ code: "conflict", message: "signed out" })), /Sign in again/);
-  assert.match(resumeProblem(new Error("network")), /Try again/);
+  assert.match(resumeProblem(new APIError({ code: "conflict", message: "signed out" }), signedOut.account), /Sign in again/);
+  assert.match(resumeProblem(new Error("network"), pausedAgy.account), /Try again/);
+});
+
+test("an inactive account with a confirmed quota hold can be cleared without a reset clock, not switched to", () => {
+  const limited = item(acct("other", { active: false, pauseReason: "quota_reached" }));
+  assert.equal(accountPaused(limited, now), true);
+  assert.equal(accountLine(limited, now), "Quota reached · No reset time reported");
+  assert.equal(usageNote(limited), undefined);
+  assert.deepEqual(accountPill(limited.account, undefined, now), { tone: "warning", label: "Limited" });
+  assert.match(resumeProblem(new Error("network"), limited.account), /clear the quota hold/);
+  const held = providerSwitch({ provider: claude.id, state: "held", account: "other" }, [limited], [claude]);
+  assert.deepEqual(held.choices, []);
+  assert.equal(held.blockedByQuota, true);
+  const meterOnly = item(acct("meter"), use("meter", { windows: [win(100)] }));
+  const choices = providerSwitch({ provider: claude.id, state: "active", account: "work" }, [limited, meterOnly], [claude]).choices;
+  assert.deepEqual(choices.map(choice => choice.id), ["meter"]);
+  assert.equal(accountPaused(item({ ...limited.account, state: "sign_in_expired" }), now), false);
 });
