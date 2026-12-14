@@ -33,16 +33,16 @@ func TestRuntimeLinkFollowsSessionNotChannel(t *testing.T) {
 			t.Fatal("provider link outlived its owner")
 		}
 	}
-	first := session.AttachRuntime(parent, "one", "box-a", "t1", serve)
+	first := session.AttachRuntime(parent, 1, "one", "box-a", "t1", serve)
 	session.SetChannel(NewChannel(func() {}))
 	session.Channel().Close()
 	session.SetChannel(NewChannel(func() {}))
-	if got := session.AttachRuntime(parent, "one", "box-a", "t1", serve); got != first {
+	if got := session.AttachRuntime(parent, 1, "one", "box-a", "t1", serve); got != first {
 		t.Fatal("reconnected compute opened a second runtime link")
 	}
-	restarted := session.AttachRuntime(parent, "one", "box-b", "t1", serve)
+	restarted := session.AttachRuntime(parent, 1, "one", "box-b", "t1", serve)
 	stopped(first)
-	second := session.AttachRuntime(parent, "two", "box-b", "t1", serve)
+	second := session.AttachRuntime(parent, 1, "two", "box-b", "t1", serve)
 	stopped(restarted)
 	cancel()
 	stopped(second)
@@ -60,9 +60,9 @@ func TestOnlyTheSettledTurnCanReleaseTheLink(t *testing.T) {
 			return ctx.Err()
 		}
 		session.Lock()
-		link := session.AttachRuntime(t.Context(), "generation", "workspace", "old", serve)
+		link := session.AttachRuntime(t.Context(), 1, "generation", "workspace", "old", serve)
 		session.RuntimeSettled("old")
-		session.AttachRuntime(t.Context(), "generation", "workspace", "next", serve)
+		session.AttachRuntime(t.Context(), 1, "generation", "workspace", "next", serve)
 		session.RuntimeSettled("old")
 		session.Unlock()
 		time.Sleep(handoffWindow + time.Second)
@@ -78,6 +78,69 @@ func TestOnlyTheSettledTurnCanReleaseTheLink(t *testing.T) {
 		case <-link.Done:
 		default:
 			t.Fatal("idle link kept provider slot")
+		}
+	})
+}
+
+func TestPressureYieldsOnlySettledLinksOfTheFullActivation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := New(nil)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		start := func(id contract.SessionID, activation int64, settled bool) (*Session, *RuntimeLink) {
+			s, _ := l.CreateSession(id)
+			s.Lock()
+			defer s.Unlock()
+			link := s.AttachRuntime(ctx, activation, "gen", "workspace", "turn", func(ctx context.Context, _ <-chan contract.BoxMessage, _ <-chan struct{}) error {
+				<-ctx.Done()
+				return ctx.Err()
+			})
+			if settled {
+				s.RuntimeSettled("turn")
+			}
+			return s, link
+		}
+		_, active := start("active", 1, false)
+		_, other := start("other", 2, true)
+		s, handoff := start("handoff", 1, true)
+		s.ProtectHandoff(handoff, time.Now().Add(contract.HandoffTimeout))
+		busy, compact := start("compact", 1, true)
+		busy.Lock()
+		busy.SetChannel(NewChannel(func() {}))
+		busy.Channel().AskCompact("turn", time.Now().Add(time.Minute), time.Now())
+		busy.Unlock()
+		_, idle := start("idle", 1, true)
+		l.YieldIdleRuntime(1)
+		time.Sleep(15 * time.Second)
+		synctest.Wait()
+		select {
+		case <-idle.Done:
+			t.Fatal("lost the response grace")
+		default:
+		}
+		if !l.YieldIdleRuntime(1) || l.YieldIdleRuntime(1) {
+			t.Fatal("expected exactly one eligible link")
+		}
+		synctest.Wait()
+		select {
+		case <-idle.Done:
+		default:
+			t.Fatal("idle session still connected")
+		}
+		for _, link := range []*RuntimeLink{active, other, handoff, compact} {
+			select {
+			case <-link.Done:
+				t.Fatal("disconnected protected session")
+			default:
+			}
+		}
+		time.Sleep(contract.HandoffTimeout)
+		l.YieldIdleRuntime(1)
+		synctest.Wait()
+		select {
+		case <-handoff.Done:
+		default:
+			t.Fatal("expired protection still held a link")
 		}
 	})
 }
