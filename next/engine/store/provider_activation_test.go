@@ -50,6 +50,13 @@ func eligible(t *testing.T, s *Store, ctx context.Context, room contract.RoomID)
 func TestActivationNarrowsEligibilityToTheActiveAccount(t *testing.T) {
 	s, ctx := activationStore(t)
 	now := time.Unix(1000, 0)
+	active := func(room contract.RoomID, want ...string) {
+		t.Helper()
+		if got, err := s.ActiveAccountProxyIDs(ctx, room); err != nil || !slices.Equal(got, want) {
+			t.Fatalf("active accounts for %s: %v %v, want %v", room, got, err, want)
+		}
+	}
+	active("other")
 	if got := eligible(t, s, ctx, "other"); !slices.Equal(got, []string{"pa", "pb", "pz"}) {
 		t.Fatalf("legacy eligibility changed: %v", got)
 	}
@@ -72,6 +79,7 @@ func TestActivationNarrowsEligibilityToTheActiveAccount(t *testing.T) {
 	if got := eligible(t, s, ctx, "other"); !slices.Equal(got, []string{"pa", "pz"}) {
 		t.Fatalf("published: %v", got)
 	}
+	active("other", "pa")
 	serving, err := s.ServingAccountProxyIDs(ctx)
 	if err != nil || !slices.Equal(serving, []string{"pa", "pz"}) {
 		t.Fatalf("serving: %v %v", serving, err)
@@ -80,6 +88,7 @@ func TestActivationNarrowsEligibilityToTheActiveAccount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	active("other")
 	// Work already running keeps its account through the gate's own route; nothing new is offered it while it drains.
 	if got := eligible(t, s, ctx, "other"); !slices.Equal(got, []string{"pz"}) {
 		t.Fatalf("a draining provider offers new work its account: %v", got)
@@ -102,6 +111,8 @@ func TestActivationNarrowsEligibilityToTheActiveAccount(t *testing.T) {
 	if got := eligible(t, s, ctx, "other"); !slices.Equal(got, []string{"pb", "pz"}) {
 		t.Fatalf("after the switch: %v", got)
 	}
+	active("other", "pb")
+	active("r")
 	// B serves only the room its allowlist names: room r is blocked, not given another account.
 	if got := eligible(t, s, ctx, "r"); !slices.Equal(got, []string{"pz"}) {
 		t.Fatalf("a room outside the active account's allowlist got: %v", got)

@@ -14,6 +14,7 @@ import (
 	"github.com/coder/websocket/wsjson"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine/model"
+	"github.com/resident-labs/dyna/engine/store/storetest"
 )
 
 func TestVoiceHandoffIdleBusyAndFinal(t *testing.T) {
@@ -26,7 +27,7 @@ func TestVoiceHandoffIdleBusyAndFinal(t *testing.T) {
 	}
 	root := tree.Root()
 	if err := s.store.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO accounts(id,proxy_id,provider,label) VALUES('voice_account','voice_proxy','codex','voice')`)
+		_, err := tx.ExecContext(ctx, `INSERT INTO accounts(id,proxy_id,provider,label) VALUES('voice_account','voice_proxy','openai','voice')`)
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -40,6 +41,13 @@ func TestVoiceHandoffIdleBusyAndFinal(t *testing.T) {
 		t.Fatalf("voice without a dialer: %v", problem)
 	}
 	s.SetVoiceDialer(proxy.DialRealtime)
+	if _, problem := s.Voice(ctx, room); problem == nil || problem.Code != contract.ErrInvalid {
+		t.Fatalf("voice without activation: %v", problem)
+	}
+	storetest.Activate(t, s.store, contract.ProviderOpenAI, "voice_account")
+	s.providerGate.credentials = func(context.Context) ([]model.Credential, error) {
+		return []model.Credential{{ID: "voice_proxy", State: model.CredentialConnected}}, nil
+	}
 	connections := make(chan *websocket.Conn, 1)
 	proxyServer := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, nil)

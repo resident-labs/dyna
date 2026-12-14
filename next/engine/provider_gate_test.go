@@ -630,14 +630,8 @@ func TestFirstActivationWaitsForLegacyRequests(t *testing.T) {
 	if err := r.st.SetAccountRooms(r.ctx, "a", []contract.RoomID{"other"}, nil); err != nil {
 		t.Fatal(err)
 	}
-	claude, done, err := r.actions.countIDs(r.ctx, []string{"pa"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	glm, finish, err := r.actions.countIDs(r.ctx, []string{"pz"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	claude, done := r.actions.flights.start(r.ctx, contract.ProviderAnthropic)
+	glm, finish := r.actions.flights.start(r.ctx, contract.ProviderZAI)
 	defer finish()
 	if _, problem := r.activate("a"); problem == nil || problem.Code != contract.ErrConflict || claude.Err() != nil || len(r.runtimes.calls) != 0 {
 		t.Fatalf("first activation interrupted a legacy grant: %v, %v", problem, r.runtimes.calls)
@@ -707,8 +701,16 @@ func TestFirstActivationChecksLiveWorkAtCommit(t *testing.T) {
 // provider.
 func TestCountedOnEveryGrantedProvider(t *testing.T) {
 	r := newGateRig(t, gateProfiles)
-	if _, err := r.actions.catalog(r.ctx); err != nil {
-		t.Fatal(err)
+	if _, p := r.activate("a"); p != nil {
+		t.Fatal(p)
+	}
+	for _, id := range []string{"unknown", "pz", "pb"} {
+		if _, _, err := r.actions.countIDs(r.ctx, []string{"pa", id}); err == nil {
+			t.Fatalf("granted mixed credentials including %s", id)
+		}
+	}
+	if _, p := r.activate("z"); p != nil {
+		t.Fatal(p)
 	}
 	_, done, err := r.actions.countIDs(r.ctx, []string{"pa", "pz"})
 	if err != nil {
@@ -913,12 +915,8 @@ func TestSwitchBetweenReadAndRegistrationRefuses(t *testing.T) {
 		if n := r.actions.flights.count(contract.ProviderAnthropic); n != 0 {
 			t.Fatalf("%d requests left counted", n)
 		}
-		// A legacy request granted none of the provider's accounts is not refused by it.
-		grant, refusal = r.actions.counted(r.ctx, snapshot, model.Grant{Eligible: []string{"pz", "po"}})
-		if refusal != nil {
-			t.Fatal(refusal)
-		}
-		grant.Done()
+		// An unrelated inactive provider cannot grant a model request either.
+		refused(t, second(r.actions.counted(r.ctx, snapshot, model.Grant{Eligible: []string{"pz", "po"}})), "provider_switching")
 	})
 }
 

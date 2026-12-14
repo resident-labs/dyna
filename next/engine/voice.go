@@ -46,12 +46,12 @@ func (s *Service) Voice(ctx context.Context, room contract.RoomID) (func(*websoc
 	if s.dialRealtime == nil {
 		return nil, invalid("model proxy unavailable")
 	}
-	ids, err := s.store.EligibleAccountProxyIDs(ctx, room)
+	ids, err := s.store.ActiveAccountProxyIDs(ctx, room)
 	if err != nil {
 		return nil, failure(err)
 	}
 	if len(ids) == 0 {
-		return nil, invalid("room has no eligible model accounts")
+		return nil, invalid("room has no active model account")
 	}
 	return func(page *websocket.Conn) error {
 		ctx, cancel := context.WithCancel(ctx)

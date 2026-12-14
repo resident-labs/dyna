@@ -134,11 +134,7 @@ func TestIdleActivationOwnerDisconnectOrShutdown(t *testing.T) {
 			})
 			flight := make(chan func(), 1)
 			r.atIdleHint(func() {
-				_, done, err := r.actions.countIDs(r.ctx, []string{"pa"})
-				if err != nil {
-					t.Error(err)
-					return
-				}
+				_, done := r.actions.flights.start(r.ctx, contract.ProviderAnthropic)
 				flight <- done
 			})
 			body := `{"account":"a","confirm":true,"whenIdle":true}`
@@ -245,10 +241,7 @@ func TestIdleActivationRetriesAfterRacingGrant(t *testing.T) {
 	r.actions.switchWait = 3 * time.Second
 	var settled <-chan struct{}
 	r.atIdleHint(func() {
-		ctx, done, err := r.actions.countIDs(r.ctx, []string{"pa"})
-		if err != nil {
-			t.Fatal(err)
-		}
+		ctx, done := r.actions.flights.start(r.ctx, contract.ProviderAnthropic)
 		end := make(chan struct{})
 		settled = end
 		go func() {
