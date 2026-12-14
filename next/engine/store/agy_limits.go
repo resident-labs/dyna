@@ -59,17 +59,6 @@ func (s *Store) limitAgy(ctx context.Context, tx *sql.Tx, event contract.Event, 
 	return account, err
 }
 
-// agyLimited says no legacy agy turn or compaction may go out now: the active account's usage limit stands at now (asking Google again
-// before the reset only fails again), an account switch is held, whose token swap must not meet a running agy, or the Antigravity
-// cutover began, after which no box runs the legacy agy CLI again. It is the one check that decides
-// this, for dispatch, the idle compaction and the retry wake alike, and its state is two rows; a limit row at or past its time counts for
-// nothing.
-func (s *Store) agyLimited(ctx context.Context, q sqlQuery, now time.Time) (bool, error) {
-	var held bool
-	err := q.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM agy_limits WHERE account="+agyKey+" AND until>?) OR COALESCE((SELECT held FROM agy_account),0)=1 OR EXISTS (SELECT 1 FROM agy_cutover)", now.UnixMilli()).Scan(&held)
-	return held, err
-}
-
 // releaseAgyLimits ends the limits that have reset: it deletes their rows and, in the same transaction, queues a dispatch for every open
 // agy session through the path a new input takes, for the streams that are connected; a stopped box is started by WakeStopped, which runs right after this in the same pass and keeps the paused-room rule. A session with a pending waking input starts; the rest stay idle. Nothing else of a
 // held session was touched while it was held, so a Stop and an owner's post mean what they always do. A restart keeps the rows, and this
@@ -161,25 +150,5 @@ func (s *Store) wakeAgySessions(ctx context.Context, tx *sql.Tx) error {
 	if governed {
 		return s.wakeWaitingSessions(ctx, tx)
 	}
-	rows, err := tx.QueryContext(ctx, "SELECT s.id FROM sessions s JOIN boxes b ON b.session=s.id WHERE s.state='open' AND s.closed_at IS NULL AND b.harness=?", contract.HarnessAgy)
-	if err != nil {
-		return err
-	}
-	var ids []contract.SessionID
-	for rows.Next() {
-		var id contract.SessionID
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return err
-		}
-		ids = append(ids, id)
-	}
-	if err := rows.Close(); err != nil {
-		return err
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	s.wakePending = append(s.wakePending, ids...)
 	return nil
 }

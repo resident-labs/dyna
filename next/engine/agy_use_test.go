@@ -41,9 +41,7 @@ func newUseRig(t *testing.T) *useRig {
 	}
 	r.old, r.new = add("Old", tokOld), add("New", tokNew)
 	writeFile(t, mainToken(r.layout), tokOld)
-	if err := r.st.ActivateAgyAccount(r.ctx, r.old); err != nil {
-		t.Fatal(err)
-	}
+	sqlExec(t, r.st, "INSERT INTO agy_account(one,active) VALUES(1,?)", r.old)
 	return r
 }
 
@@ -115,12 +113,7 @@ func TestHeldSwitchRefusesRemoval(t *testing.T) {
 			t.Fatal("legacy sign-in shown active", a.ID)
 		}
 	}
-	if _, err := r.st.BeginAgySwitch(r.ctx, r.new); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.st.StickAgySwitch(r.ctx, "node"); err != nil {
-		t.Fatal(err)
-	}
+	sqlExec(t, r.st, "UPDATE agy_account SET held=1,target=?,stuck_host='node'", r.new)
 	if _, p := r.actions.AgyUse(r.ctx, owner, contract.AgyUseRequest{Account: "New"}); p == nil || p.Code != contract.ErrConflict {
 		t.Fatal(p)
 	}

@@ -365,9 +365,7 @@ EOF
 	if err := st.AddAgyAccount(ctx, "agy_one", "Personal", now); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.ActivateAgyAccount(ctx, "agy_one"); err != nil {
-		t.Fatal(err)
-	}
+	sqlExec(t, st, "INSERT INTO agy_account(one,active) VALUES(1,'agy_one')")
 	if err := st.Write(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, "INSERT INTO agy_limits(account,until) VALUES('agy_one',?)", now.Add(48*time.Hour).UnixMilli())
 		return err

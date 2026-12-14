@@ -187,7 +187,11 @@ func TestRunningAgyTurnEndsUnderAgyAfterASwitchToPig(t *testing.T) {
 	ctx := t.Context()
 	sid := legacySession(t, s, room, "mid")
 	readySession(t, s, sid)
+	// The open turn predates retirement; an agy box cannot take one now.
+	sqlExec(t, s.store, "UPDATE boxes SET harness='pig' WHERE session=?", sid)
 	openTurn(t, s, ctx, room, sid, "t1")
+	sqlExec(t, s.store, "UPDATE boxes SET harness='agy' WHERE session=?", sid)
+	sqlExec(t, s.store, "UPDATE turns SET harness='agy' WHERE session=?", sid)
 	if _, e := s.SessionSetProfile(ctx, owner, contract.SessionSetProfileRequest{Session: sid, Profile: "other"}); e != nil {
 		t.Fatal(e)
 	}
@@ -319,7 +323,11 @@ func TestRunningAgyTurnKeepsItsHarnessWhenItsProfileIsRemoved(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	// The open turn predates retirement; an agy box cannot take one now.
+	sqlExec(t, s.store, "UPDATE boxes SET harness='pig' WHERE session=?", sid)
 	openTurn(t, s, ctx, room, sid, "t1")
+	sqlExec(t, s.store, "UPDATE boxes SET harness='agy' WHERE session=?", sid)
+	sqlExec(t, s.store, "UPDATE turns SET harness='agy' WHERE session=?", sid)
 	if _, e := s.SessionSetProfile(ctx, owner, contract.SessionSetProfileRequest{Session: sid, Profile: "other"}); e != nil {
 		t.Fatal(e)
 	}

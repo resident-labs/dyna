@@ -100,14 +100,13 @@ func releaseModelRetries(ctx context.Context, tx *sql.Tx, now time.Time, agy boo
 
 // model_retry_at is a positive deadline, -1 for a deferred failure with no
 // scheduled wake, or 0 once settled. Only positive values are timestamps.
-// WakeModelRetries returns due failed-turn deliveries to the normal wake path. While an agy account switch is held it skips the agy sessions: they
-// are woken after it (FinishAgySwitch makes their retries due), and a wake now would only start a box the gate refuses a turn to.
+// WakeModelRetries returns due failed-turn deliveries to the normal wake path except on retired boxes.
 func (s *Store) WakeModelRetries(ctx context.Context, now time.Time) error {
 	if err := s.releaseAgyLimits(ctx, now); err != nil {
 		return err
 	}
 	var due bool
-	err := s.Read().QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sessions s JOIN rooms r ON r.id=s.room WHERE s.state='open' AND s.closed_at IS NULL AND r.paused_at IS NULL AND s.model_retry_at>0 AND s.model_retry_at<=? AND NOT EXISTS (SELECT 1 FROM turns WHERE session=s.id AND ended_at IS NULL) AND NOT EXISTS (SELECT 1 FROM deliveries WHERE to_kind='session' AND to_id=s.id AND state='pending' AND state IN ('pending','taken') AND wake=1) AND NOT (COALESCE((SELECT held FROM agy_account),0)=1 AND EXISTS (SELECT 1 FROM boxes b WHERE b.session=s.id AND b.harness='agy')))`, now.UnixMilli()).Scan(&due)
+	err := s.Read().QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sessions s JOIN rooms r ON r.id=s.room WHERE s.state='open' AND s.closed_at IS NULL AND r.paused_at IS NULL AND s.model_retry_at>0 AND s.model_retry_at<=? AND NOT EXISTS (SELECT 1 FROM turns WHERE session=s.id AND ended_at IS NULL) AND NOT EXISTS (SELECT 1 FROM deliveries WHERE to_kind='session' AND to_id=s.id AND state='pending' AND state IN ('pending','taken') AND wake=1) AND NOT EXISTS (SELECT 1 FROM boxes b WHERE b.session=s.id AND `+legacyAgyBox+` AND s.handoff=0))`, now.UnixMilli()).Scan(&due)
 	if err != nil || !due {
 		return err
 	}
@@ -117,7 +116,7 @@ func (s *Store) WakeModelRetries(ctx context.Context, now time.Time) error {
    AND s.model_retry_at>0 AND s.model_retry_at<=?
    AND NOT EXISTS (SELECT 1 FROM turns WHERE session=s.id AND ended_at IS NULL)
    AND NOT EXISTS (SELECT 1 FROM deliveries WHERE to_kind='session' AND to_id=s.id AND state='pending' AND state IN ('pending','taken') AND wake=1)
-   AND NOT (COALESCE((SELECT held FROM agy_account),0)=1 AND EXISTS (SELECT 1 FROM boxes b WHERE b.session=s.id AND b.harness='agy'))`, now.UnixMilli())
+   AND NOT EXISTS (SELECT 1 FROM boxes b WHERE b.session=s.id AND `+legacyAgyBox+` AND s.handoff=0)`, now.UnixMilli())
 		if err != nil {
 			return err
 		}

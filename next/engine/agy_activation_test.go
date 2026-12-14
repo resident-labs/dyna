@@ -14,6 +14,7 @@ import (
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine/approve"
 	"github.com/resident-labs/dyna/engine/store"
+	"github.com/resident-labs/dyna/engine/store/storetest"
 )
 
 const agyGateProfiles = `{
@@ -78,6 +79,18 @@ func newAgyGateRig(t *testing.T) (*gateRig, contract.AccountID, *fakeAgyVerifier
 	r.actions.SetAgyVerifier(verifier)
 	r.actions.SetProviderRuntimes(r.runtimes, contract.HarnessPig, contract.HarnessAgy)
 	return r, id, verifier
+}
+
+// Publishing a provider row alone is not evidence that legacy access ended.
+func TestAgyServingRowCannotReplaceVerifiedCutover(t *testing.T) {
+	r, id, _ := newAgyGateRig(t)
+	storetest.Activate(t, r.st, contract.ProviderAgy, id)
+	if a := r.admit("s4"); a.Hold != contract.ProviderHoldAgyRetired || a.Activation.Account != "" {
+		t.Fatal(a)
+	}
+	if _, begun, err := r.st.AgyCutover(r.ctx); err != nil || begun {
+		t.Fatal(begun, err)
+	}
 }
 
 // Activating an Antigravity account first carries the cutover to its verified end. Nothing begins while a legacy agy box

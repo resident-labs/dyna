@@ -46,7 +46,7 @@ func (s *Service) CompactBeforeStop(ctx context.Context, id contract.SessionID) 
 	if err != nil || !local {
 		return false
 	}
-	turn, due, err := s.store.CompactionDue(ctx, id, false, s.now())
+	turn, due, err := s.store.CompactionDue(ctx, id)
 	if err != nil {
 		log.Printf("session %s: compaction before stop: %v", id, err)
 		return false

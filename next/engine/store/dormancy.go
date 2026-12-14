@@ -232,21 +232,13 @@ func (s *Store) WakeTerminal(ctx context.Context, id contract.BoxID) error {
 
 // CompactionDue says whether a quiet stop should try a compaction first, and for which turn. A quiet period runs from the
 // session's last turn, and session.compacted names the turn it tried after, so a failed try is not repeated. A paused room
-// spends nothing, so it stops without one. With afterFailureQuiet, a session whose last turn failed stops without one either: a compaction
-// is a prompt to the model, and a failure such as a usage limit, a sign-in or a restriction would answer it with the same failure. For the
-// same reason an agy session takes none while its account's usage limit stands, whatever its last turn did.
-func (s *Store) CompactionDue(ctx context.Context, id contract.SessionID, afterFailureQuiet bool, now time.Time) (contract.TurnID, bool, error) {
+// spends nothing, so it stops without one. Only local PiG ever asks for one.
+func (s *Store) CompactionDue(ctx context.Context, id contract.SessionID) (contract.TurnID, bool, error) {
 	var turn sql.NullString
 	var due bool
 	err := s.Read().QueryRowContext(ctx, `WITH last(id) AS (SELECT id FROM turns WHERE session=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1)
-		SELECT (SELECT id FROM last),r.paused_at IS NULL AND NOT (?2 AND (SELECT outcome FROM turns WHERE id=(SELECT id FROM last))='failed') AND (SELECT json_extract(CAST(e.body AS TEXT),'$.turn') FROM events e WHERE e.room=s.room AND e.from_kind='session' AND e.from_id=s.id AND e.type='session.compacted' ORDER BY e.seq DESC LIMIT 1) IS NOT (SELECT id FROM last)
-		FROM sessions s JOIN rooms r ON r.id=s.room WHERE s.id=?1`, id, afterFailureQuiet).Scan(&turn, &due)
-	if err == nil && due && afterFailureQuiet {
-		var limited bool
-		if limited, err = s.agyLimited(ctx, s.Read(), now); limited {
-			due = false
-		}
-	}
+		SELECT (SELECT id FROM last),r.paused_at IS NULL AND (SELECT json_extract(CAST(e.body AS TEXT),'$.turn') FROM events e WHERE e.room=s.room AND e.from_kind='session' AND e.from_id=s.id AND e.type='session.compacted' ORDER BY e.seq DESC LIMIT 1) IS NOT (SELECT id FROM last)
+		FROM sessions s JOIN rooms r ON r.id=s.room WHERE s.id=?1`, id).Scan(&turn, &due)
 	return contract.TurnID(turn.String), due && turn.Valid, err
 }
 
@@ -269,13 +261,15 @@ func (s *Store) NoteBoxHello(ctx context.Context, box contract.BoxID, req contra
 	})
 }
 
+const legacyAgyBox = `(b.harness='agy' OR (b.harness='' AND b.agy))`
+
 // LegacyAgyLaunch identifies an in-box agy assignment, including boxes
 // created for agy before the first hello recorded a harness. A PiG assignment
 // can have a historical placement preference; it isn't a live agy binding.
 func (s *Store) LegacyAgyLaunch(ctx context.Context, id contract.BoxID) (bool, int64, error) {
 	var legacy bool
 	var gen int64
-	err := s.Read().QueryRowContext(ctx, `SELECT harness='agy' OR (harness='' AND agy),launch_gen FROM boxes WHERE id=?`, id).Scan(&legacy, &gen)
+	err := s.Read().QueryRowContext(ctx, `SELECT `+legacyAgyBox+`,launch_gen FROM boxes b WHERE id=?`, id).Scan(&legacy, &gen)
 	return legacy, gen, err
 }
 
