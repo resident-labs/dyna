@@ -623,10 +623,9 @@ func TestSwitchDrainsThenEndsRunningRequests(t *testing.T) {
 	}
 }
 
-// A provider's first activation waits for the legacy requests granted one of its accounts, then ends them before it starts
-// the new runtime; a request granted none of them is left alone. Account a serves only room "other" here, so the glm session
-// in room r is granted the z.ai and OpenCode Go keys alone.
-func TestFirstActivationEndsLegacyRequests(t *testing.T) {
+// A first switch cannot drain a legacy model between calls. It refuses
+// while any request has a grant that could serve the provider.
+func TestFirstActivationWaitsForLegacyRequests(t *testing.T) {
 	r := newGateRig(t, gateProfiles)
 	if err := r.st.SetAccountRooms(r.ctx, "a", []contract.RoomID{"other"}, nil); err != nil {
 		t.Fatal(err)
@@ -640,25 +639,68 @@ func TestFirstActivationEndsLegacyRequests(t *testing.T) {
 		t.Fatal(refusal)
 	}
 	defer glm.Done()
-	done := make(chan *contract.Error)
-	go func() {
-		_, problem := r.activate("a")
-		done <- problem
-	}()
-	select {
-	case <-claude.Context.Done():
-	case <-time.After(5 * time.Second):
-		t.Fatal("the legacy request on the provider was never ended")
+	if _, problem := r.activate("a"); problem == nil || problem.Code != contract.ErrConflict || claude.Context.Err() != nil || len(r.runtimes.calls) != 0 {
+		t.Fatalf("first activation interrupted a legacy grant: %v, %v", problem, r.runtimes.calls)
 	}
-	if slices.Contains(r.runtimes.calls, "start a") {
-		t.Fatal("the runtime started under a running legacy request")
+	if snapshot, err := r.st.ProviderActivations(r.ctx); err != nil || snapshot.Revision != 0 || len(snapshot.Providers) != 0 {
+		t.Fatalf("refusal began a switch: %+v, %v", snapshot, err)
 	}
 	claude.Done()
-	if problem := <-done; problem != nil {
+	if _, problem := r.activate("a"); problem != nil {
 		t.Fatal(problem)
 	}
 	if glm.Context.Err() != nil {
 		t.Fatal("a request on another provider was ended")
+	}
+}
+
+func TestFirstActivationChecksLiveWorkAtCommit(t *testing.T) {
+	const turn = `INSERT INTO turns(id,session,started_at,outcome,model,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,harness,dispatched_model) VALUES('turn',?,0,'','',0,0,0,0,'pig',?)`
+	const agent = `INSERT INTO agents(id,session,turn,name,state,started_at) VALUES('agent',?,'turn',?,'running',0)`
+	const crew = `INSERT INTO workflow_runs(id,room,session,name,description,script,args,profiles,repo,commit_sha,image,state,started_at) VALUES('crew','r',?,'crew','','','',?,'','','','running',0)`
+	const inbox = `INSERT INTO wf_runs(id,room,session,name,description,script,version,args,profiles,inbox,state,started_at) VALUES('run','r',?,'inbox','','',1,'',?,1,'idle',0)`
+	for _, tc := range []struct {
+		name, query, session, value string
+		allowed                     bool
+	}{
+		{"agent", agent, "s3", "worker", false},
+		{"crew", crew, "s3", `["opus"]`, false},
+		{"changed profile", turn, "s3", "claude-opus", false},
+		{"new profile", turn, "s1", "glm-5.3", false},
+		{"unknown", turn, "s3", "retired", false},
+		{"unrelated turn", turn, "s3", "glm-5.3", true},
+		{"idle owner", inbox, "s1", `["glm"]`, false},
+		{"idle role", inbox, "s3", `["opus"]`, false},
+		{"unrelated inbox", inbox, "s3", `["glm"]`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newGateRig(t, gateProfiles)
+			// Insert after preview but before confirmation checks the credential.
+			list := r.actions.credentials
+			reads := 0
+			r.actions.credentials = func(ctx context.Context) ([]model.Credential, error) {
+				reads++
+				if reads == 2 {
+					if err := r.st.Write(ctx, func(tx *sql.Tx) error {
+						_, err := tx.ExecContext(ctx, tc.query, tc.session, tc.value)
+						return err
+					}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return list(ctx)
+			}
+			_, problem := r.activate("a")
+			if reads < 2 || (problem == nil) != tc.allowed {
+				t.Fatalf("reads=%d, activation=%v", reads, problem)
+			}
+			if !tc.allowed {
+				snapshot, err := r.st.ProviderActivations(r.ctx)
+				if problem.Code != contract.ErrConflict || err != nil || snapshot.Revision != 0 || len(snapshot.Providers) != 0 || len(r.runtimes.calls) != 0 {
+					t.Fatalf("refusal changed state: %v, %+v, %v, %v", problem, snapshot, err, r.runtimes.calls)
+				}
+			}
+		})
 	}
 }
 
