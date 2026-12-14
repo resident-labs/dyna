@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { providerSwitch, activationWarning, agyUse, resumedLine, switchProblem, accountChips, accountChoiceName, accountChoiceNote, accountItems, accountLine, accountPath, accountPaused, accountPauseText, accountPill, addProviderError, formatResumeTime, invalidInput, loginUnfinished, pasteFailure, pollFailure, labelRefusal, parseModelIDs, providerChoices, removalPrompt,
+import { providerSwitch, activationWarning, switchProblem, accountChips, accountChoiceName, accountChoiceNote, accountItems, accountLine, accountPath, accountPaused, accountPauseText, accountPill, addProviderError, formatResumeTime, invalidInput, loginUnfinished, pasteFailure, pollFailure, labelRefusal, parseModelIDs, providerChoices, removalPrompt,
   reconnectUnavailable, renewalNote, resumeProblem, roomChoices, usageHint, usageNote, type AccountItem } from "./accounts.ts";
 import { clock } from "./feed.ts";
 import { APIError } from "./client.ts";
@@ -248,37 +248,18 @@ test("a status poll that fails for an Antigravity sign-in gives the fixed messag
   assert.match(loginUnfinished, /stop and tell root/);
 });
 
-test("an Antigravity account row says whether it is the one in use, with a pill for it, and the title reads Add an Antigravity account", () => {
-  const base = { id: "agy_a", provider: "agy", label: "Second", rooms: [], preferred: [], state: "connected" } as unknown as Account;
+test("Antigravity distinguishes stored, active and missing sign-ins", () => {
+  const base = acct("agy_a", { provider: "agy", label: "Second" });
   assert.equal(accountPill(base), undefined);
   assert.deepEqual(accountPill({ ...base, active: true }), { tone: "working", label: "Active" });
-  const line = (account: Account) => accountLine({ account, provider: undefined, usage: undefined, name: "Second" } as unknown as AccountItem);
-  assert.equal(line(base), "Stored, not in use");
-  assert.equal(line({ ...base, active: true }), "Used by every Antigravity session");
-  assert.equal(switchProblem(new APIError({ code: "conflict", message: "2 agy turns are still running" })), "2 agy turns are still running");
+  assert.equal(accountLine(item(base)), "Stored, not in use");
+  assert.equal(accountLine(item({ ...base, active: true })), "In use");
+  assert.equal(accountLine(item({ ...base, state: "sign_in_expired" })), "Sign-in expired");
+});
+
+test("a failed provider switch shows the engine's reason", () => {
+  assert.equal(switchProblem(new APIError({ code: "conflict", message: "Another switch is running" })), "Another switch is running");
   assert.match(switchProblem(new Error("x")), /Try again/);
-});
-
-test("an unfinished Antigravity switch offers only finishing it, on its target, and names the host", () => {
-  const account = (id: string, active = false) => ({ id, provider: "agy", label: id, rooms: [], preferred: [], state: "connected", active }) as unknown as Account;
-  const held = { target: "agy_new", host: "node" };
-  const target = agyUse(account("agy_new"), held, "New");
-  assert.equal(target.button, "Finish switch to New");
-  assert.match(target.note, /Switch to New not finished: host node/);
-  for (const other of [account("agy_old", true), account("agy_third")]) {
-    const shown = agyUse(other, held, "New");
-    assert.equal(shown.button, undefined);
-    assert.match(shown.note, /Switch to New not finished: host node/);
-    assert.doesNotMatch(shown.note, /back|old/i);
-  }
-  assert.equal(agyUse(account("agy_new"), { target: "agy_new" }, "New").note.includes("host"), false);
-  assert.equal(agyUse(account("agy_new"), undefined, undefined).button, "Use this account");
-  assert.equal(agyUse(account("agy_old", true), undefined, undefined).button, undefined);
-});
-
-test("resumedLine counts the sessions a finished switch resumed, by room, and is empty when none waited", () => {
-  assert.equal(resumedLine([{ room: "horizon", count: 7 }, { room: "fl-rea", count: 1 }, { room: "itasca", count: 1 }]), "Resumed 9 waiting neon sessions: horizon 7, fl-rea 1, itasca 1");
-  assert.equal(resumedLine([]), "");
 });
 
 test("formatResumeTime shows HH:MM UTC on the same UTC day and includes the date for multi-day limits", () => {

@@ -55,7 +55,7 @@ done
  'volume ls') if [[ $6 != label=dyna.stack ]]; then printf 'dyna-box-box_%s\n' A B; fi;;
  'volume inspect') [[ $MODE != early ]] || exit 125;;
  'unshare perl') cat >/dev/null; printf '1:2\n1:3\n';;
- 'container inspect') if [[ $4 == *'printf '* ]]; then printf '%s\0' "$ROOT"; fi;;
+ 'container inspect') printf '{"Mounts":[{"Type":"bind","Source":"%s/other"}]}\n' "$ROOT";;
  *) exit 125;;
 esac`, 0700)
 	write(t, root+"/realpath", checkFDs+`if [[ $1 == -m && $MODE == slow ]]; then
@@ -99,7 +99,7 @@ exec /usr/bin/realpath "$@"`, 0700)
 	t.Setenv("MODE", "early")
 	refuse := func(want int) {
 		t.Helper()
-		_, err := shell(t, nil, agyRetainedScript, root, "held")
+		_, err := shell(t, nil, agyRetainedScript, root, "held", root+"/share/rooms")
 		var exit *exec.ExitError
 		if !errors.As(err, &exit) || exit.ExitCode() != want {
 			t.Fatalf("got %v, want %d", err, want)
@@ -110,7 +110,7 @@ exec /usr/bin/realpath "$@"`, 0700)
 	t.Setenv("MODE", "slow")
 	// The frame completes when the pipeline dies on TERM, even though a
 	// blocked mount helper is still alive. Hold it there until after reprobe.
-	cmd := exec.Command("bash", "-c", frameScript, "dyna-frame", "timeout", "-k", "1s", "1s", "bash", "-c", agyRetainedScript, "dyna-agy-retained", root, "held")
+	cmd := exec.Command("bash", "-c", frameScript, "dyna-frame", "timeout", "-k", "1s", "1s", "bash", "-c", agyRetainedScript, "dyna-agy-retained", root, "held", root+"/share/rooms")
 	cmd.Stdin = bytes.NewBufferString("DYNA-IN 00000000000000000000\n")
 	var out bytes.Buffer
 	cmd.Stdout = &out
@@ -161,7 +161,7 @@ exec /usr/bin/realpath "$@"`, 0700)
 	}
 	checkLocks(false)
 	t.Setenv("MODE", "clean")
-	if out, err := shell(t, nil, agyRetainedScript, root, "held"); err != nil || !bytes.HasSuffix(out, []byte("complete held\n")) {
+	if out, err := shell(t, nil, agyRetainedScript, root, "held", root+"/share/rooms"); err != nil || !bytes.HasSuffix(out, []byte("complete held\n")) {
 		t.Fatalf("fresh inspection: %v, %q", err, out)
 	}
 	checkLocks(false)

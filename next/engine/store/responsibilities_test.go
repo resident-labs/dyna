@@ -129,24 +129,6 @@ func TestATerminalNeedsTheBox(t *testing.T) {
 	}
 }
 
-func TestAWorkflowRunNeedsTheBoxWhileItsTurnIsOpen(t *testing.T) {
-	ctx := context.Background()
-	s := responsibilityStore(t)
-	if _, err := s.writer.Exec(addTurn + `; INSERT INTO workflow_runs(id,room,session,name,description,script,args,profiles,repo,commit_sha,image,state,result,started_at,ended_at) VALUES('wf','r','s','n','','','','','','','','running','',0,0)`); err != nil {
-		t.Fatal(err)
-	}
-	held, err := s.Responsibilities(ctx, "s")
-	if err != nil || held.Count(contract.ResponsibilityWorkflow) != 1 {
-		t.Fatalf("held %+v: %v", held, err)
-	}
-	if _, err := s.writer.Exec("UPDATE turns SET ended_at=1"); err != nil {
-		t.Fatal(err)
-	}
-	if held, err = s.Responsibilities(ctx, "s"); err != nil || held.NeedsBox() {
-		t.Fatalf("a failed crew's run holds its box: %+v: %v", held, err)
-	}
-}
-
 type countingQueries struct {
 	sqlQuery
 	queries int

@@ -159,7 +159,7 @@ type ServiceFailure struct {
 }
 
 // ServiceMessage is an outside message posted by a feed service on its engine socket. It wakes nobody by itself;
-// ordinary subscriptions route it to sessions or workflow services.
+// ordinary subscriptions route it to sessions or workflow inboxes.
 type ServiceMessage struct {
 	Service ServiceName     `json:"service"`
 	ID      string          `json:"id"`

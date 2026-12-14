@@ -189,9 +189,3 @@ func TestAStopDuringThatWaitCancelsTheCompactionAndReturnsTheInputs(t *testing.T
 		t.Fatalf("answers %+v", answers)
 	}
 }
-
-func TestACrewNeverCompacts(t *testing.T) {
-	if got, err := (&Crew{}).Compact(context.Background(), 1); err != nil || got.Compacted {
-		t.Fatalf("%+v %v", got, err)
-	}
-}

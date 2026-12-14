@@ -69,12 +69,6 @@ func checkEvery(every contract.Duration) (time.Duration, *contract.Error) {
 }
 
 func checkSubscriptionShape(req contract.SubscriptionAddRequest) *contract.Error {
-	if req.Workflow != nil {
-		return invalid("workflow subscriptions went with workflows v1. Start the script once as a persistent run (meta.inbox, then dyna workflow run FILE) and give inbox with its name instead (skill dyna-workflows)")
-	}
-	if req.Parent != "" {
-		return invalid("parent went with workflows v1: an inbox's items reach the run holding its name, which reports to the session that started it. Drop parent")
-	}
 	if len(req.On) == 0 && req.Every == "" {
 		return invalid("set on, every, or both for a digest")
 	}

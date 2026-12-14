@@ -201,7 +201,7 @@ func (s *Store) endTurn(ctx context.Context, session contract.SessionID, output 
 		}
 		// Only explicit delivery.done receipts precede the bulk read below. A failed
 		// turn gives its inputs back for routing, not to repeat work in a fresh ledger.
-		retry := (output.Outcome == contract.TurnFailed && output.Cause != contract.CauseOutputLimit && output.Cause != contract.CauseWorkflowFailed) || output.Cause == contract.CauseNotStarted
+		retry := (output.Outcome == contract.TurnFailed && output.Cause != contract.CauseOutputLimit) || output.Cause == contract.CauseNotStarted
 		if retry {
 			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO conversation_receipts(session,seq,generation)
                 SELECT d.to_id,d.seq,COALESCE(c.generation,'') FROM deliveries d LEFT JOIN session_conversations c ON c.session=d.to_id AND c.turn=d.turn
@@ -219,7 +219,6 @@ func (s *Store) endTurn(ctx context.Context, session contract.SessionID, output 
 		if err != nil {
 			return err
 		}
-		// A workflow's failure is its result, and running the script again would end the same way.
 		if retry {
 			// Steers the model never consumed have already been returned to the queue.
 			if output.Cause == contract.CauseModelFailed && deferred {
@@ -266,14 +265,6 @@ func (s *Store) endTurn(ctx context.Context, session contract.SessionID, output 
 		}
 		body := event.Body.(contract.TurnEnded)
 		replyPosts := room.PostsForReplies(inputs, posts, session)
-		// A crew's posts are its script's and its workers'. None of them answers the run.
-		var crew bool
-		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM workflow_runs WHERE session=?)", session).Scan(&crew); err != nil {
-			return err
-		}
-		if crew {
-			replyPosts = nil
-		}
 		body.Replies = room.FinalReplies(inputs, replyPosts, endIDs)
 		// A channel is one destination; reply to its newest input in this turn.
 		for i := range body.Replies {
@@ -409,18 +400,8 @@ func (s *Store) endTurn(ctx context.Context, session contract.SessionID, output 
 				return err
 			}
 		}
-		// Empty subscription runs settle their reply debt without waking the parent.
-		silentWorkflow := false
-		if output.Outcome == contract.TurnCompleted && output.Final == "" && len(output.Data) == 0 {
-			if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM workflow_runs WHERE session=? AND sub!='')", session).Scan(&silentWorkflow); err != nil {
-				return err
-			}
-		}
 		emptyFinal := body.Outcome == contract.TurnCompleted && body.Final == "" && len(body.Data) == 0 && body.DataAttachment == nil && len(body.Attachments) == 0
 		for _, reply := range body.Replies {
-			if silentWorkflow {
-				continue
-			}
 			if reply.Reply.Home.Kind == contract.ConversationDiscord {
 				if text := discordText(reply); text != "" {
 					var message string

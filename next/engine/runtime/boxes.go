@@ -44,7 +44,6 @@ type boxStore interface {
 	OpenRooms(context.Context) ([]contract.RoomID, error)
 	RoomRepos(context.Context, contract.RoomID) ([]contract.RoomRepo, error)
 	ActiveRuns(context.Context) ([]store.HookRun, error)
-	PinWorkflowImage(context.Context, contract.SessionID, string) (string, error)
 	BoxCutover(context.Context) (string, func(), error)
 	AgyAdmission(context.Context, contract.HostName, bool) (box.AgyAdmission, func(), error)
 	AgyCutover(context.Context) (store.AgyCutover, bool, error)

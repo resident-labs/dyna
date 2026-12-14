@@ -2,6 +2,7 @@ package git
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -37,40 +38,46 @@ func TestWorkflowStepBranchExpiryAgainstBareOrigin(t *testing.T) {
 	event := func(id string, at time.Time, body contract.EventBody) contract.Event {
 		return contract.Event{ID: contract.EventID(id), Room: room, Time: at, From: contract.Principal{Kind: contract.PrincipalEngine}, Body: body}
 	}
-	start := func(name string, resume contract.WorkflowRunID) {
+	// Seed the historical journal, including a resumed run's copies. No live
+	// service writes these rows anymore.
+	exec := func(query string, args ...any) {
 		t.Helper()
-		session, run := contract.SessionID(name), contract.WorkflowRunID(name)
-		_, err := st.StartSession(ctx, store.Session{ID: session, Name: name, Room: room, Repo: repo, Profile: "test", Box: contract.BoxID("box-" + name),
-			Workflow: &store.WorkflowRun{ID: run, Name: name, Room: room, Repo: repo, Resume: resume}}, "", contract.BoxSizeAgent, "",
+		must(st.Write(ctx, func(tx *sql.Tx) error { _, err := tx.ExecContext(ctx, query, args...); return err }))
+	}
+	start := func(name string, resume string) {
+		t.Helper()
+		session := contract.SessionID(name)
+		_, err := st.StartSession(ctx, store.Session{ID: session, Name: name, Room: room, Repo: repo, Profile: "test", Box: contract.BoxID("box-" + name)}, "", contract.BoxSizeAgent, "",
 			event("session-"+name, end, contract.SessionStarted{Session: session}), event("box-"+name, end, contract.BoxChanged{Session: session}), "", false, "", "", 0)
 		must(err)
 		_, err = st.ClaimBranch(ctx, repo, session, name, nil, end)
 		must(err)
+		exec(`INSERT INTO workflow_runs(id,room,session,name,description,script,args,profiles,repo,commit_sha,image,state,started_at,resumes)
+   VALUES(?1,?2,?1,?1,'','','','[]',?3,'','','running',?4,?5)`, name, room, repo, end.UnixMilli(), resume)
+		exec(`INSERT INTO workflow_steps(run,key,parent,kind,name,phase,profile,detail,state,result,started_at)
+   SELECT ?,key,parent,kind,name,phase,profile,detail,state,result,started_at FROM workflow_steps WHERE run=?`, name, resume)
 	}
-	finish := func(run contract.WorkflowRunID, at time.Time) {
+	finish := func(run string, at time.Time) {
 		t.Helper()
-		must(st.EndWorkflow(ctx, run, contract.WorkflowDone, "", event("end-"+string(run), at, contract.WorkflowEnded{Run: run})))
+		exec(`UPDATE workflow_runs SET state='done', ended_at=? WHERE id=?`, at.UnixMilli(), run)
 	}
 
 	f := newSeedFixture(t)
 	remote := filepath.Join(f.github.root, "owner", "repo.git")
 	start("work", "")
 	for _, step := range []struct {
-		key, branch string
-		kind        contract.WorkflowStepKind
+		key, branch, kind string
 	}{
-		{"0123456789ab", "work-0123456789ab", contract.WorkflowStepAgent},
-		{"1123456789ab", "work-1123456789ab", contract.WorkflowStepAgent}, // moved tip
-		{"2123456789ab", "work-2123456789ab", contract.WorkflowStepAgent}, // also a session branch
-		{"3123456789ab", "work", contract.WorkflowStepAgent},
-		{"4123456789ab", "work-run", contract.WorkflowStepCommand},
-		{"5123456789ab", "work-5123456789ab", contract.WorkflowStepAgent}, // tracked open PR head
-		{"6123456789ab", "work-6123456789ab", contract.WorkflowStepAgent}, // untracked open PR head
+		{"0123456789ab", "work-0123456789ab", "agent"},
+		{"1123456789ab", "work-1123456789ab", "agent"}, // moved tip
+		{"2123456789ab", "work-2123456789ab", "agent"}, // also a session branch
+		{"3123456789ab", "work", "agent"},
+		{"4123456789ab", "work-run", "run"},
+		{"5123456789ab", "work-5123456789ab", "agent"}, // tracked open PR head
+		{"6123456789ab", "work-6123456789ab", "agent"}, // untracked open PR head
 	} {
-		_, err := st.StartWorkflowStep(ctx, "work", contract.WorkflowStepStartRequest{Key: step.key, Kind: step.kind}, end)
-		must(err)
-		must(st.EndWorkflowStep(ctx, "work", contract.WorkflowStepEndRequest{Key: step.key, State: contract.WorkflowStepDone,
-			Result: fmt.Sprintf(`{"branch":%q,"commit":%q,"files":[]}`, step.branch, f.first)}, end))
+		exec(`INSERT INTO workflow_steps(run,key,parent,kind,name,phase,profile,detail,state,result,started_at)
+   VALUES('work',?,'',?,'','','','','done',?,?)`, step.key, step.kind, fmt.Sprintf(`{"branch":%q,"commit":%q,"files":[]}`, step.branch, f.first), end.UnixMilli())
 		tip := f.first
 		if step.key[0] == '1' {
 			tip = f.tip

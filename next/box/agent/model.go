@@ -241,8 +241,7 @@ func modelsAt(origin string, headers map[string]string, textOnly ...contract.Tex
 	return config
 }
 
-// WorkerModels is one crew worker's configuration. The engine's route reads the header, so each worker holds its own account
-// affinity although a crew is one session.
+// WorkerModels is one workflow agent's configuration. The engine reads the header to keep account affinity per agent.
 func WorkerModels(worker string, textOnly ...contract.TextOnlyModel) ModelsConfig {
 	config := Models(textOnly...)
 	for name, provider := range config.Providers {

@@ -272,24 +272,12 @@ return await agent('do work')`, Profiles: []contract.WorkflowProfile{{Name: "tes
 }
 
 func TestComputeSetupFailure(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		hello  contract.BoxHelloResponse
-		reason string
-	}{
-		{"checkout", contract.BoxHelloResponse{Repos: []contract.BoxRepo{{Name: "repo", Cache: filepath.Join(t.TempDir(), "missing")}}}, "repository setup"},
-		{"legacy crew", contract.BoxHelloResponse{Workflow: &contract.BoxWorkflow{Run: "old"}}, "v1 workflow"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			b := boot(t)
-			tc.hello.ComputeOnly = true
-			b.take(contract.MethodBoxHello, nil) <- tc.hello
-			var notice contract.BoxNoticeRequest
-			b.take(contract.MethodBoxNotice, &notice) <- contract.BoxNoticeResponse{}
-			if err := <-b.ended; err == nil || !strings.Contains(err.Error(), tc.reason) || !strings.Contains(notice.Text, err.Error()) {
-				t.Fatalf("setup: %v, notice %q", err, notice.Text)
-			}
-		})
+	b := boot(t)
+	b.take(contract.MethodBoxHello, nil) <- contract.BoxHelloResponse{ComputeOnly: true, Repos: []contract.BoxRepo{{Name: "repo", Cache: filepath.Join(t.TempDir(), "missing")}}}
+	var notice contract.BoxNoticeRequest
+	b.take(contract.MethodBoxNotice, &notice) <- contract.BoxNoticeResponse{}
+	if err := <-b.ended; err == nil || !strings.Contains(err.Error(), "repository setup") || !strings.Contains(notice.Text, err.Error()) {
+		t.Fatalf("setup: %v, notice %q", err, notice.Text)
 	}
 }
 
@@ -299,22 +287,6 @@ func TestComputeAgentRefusesLocalDispatch(t *testing.T) {
 	if ended.Outcome != contract.TurnFailed || !ended.Abandoned || !strings.Contains(ended.Error, "compute-only") {
 		t.Fatalf("agent %+v", ended)
 	}
-}
-
-func TestLegacyCrewBoot(t *testing.T) {
-	// Crew.Export changes these in a real box.
-	t.Setenv("PATH", os.Getenv("PATH"))
-	t.Setenv("CARGO_TARGET_DIR", os.Getenv("CARGO_TARGET_DIR"))
-	b := boot(t)
-	b.take(contract.MethodBoxHello, nil) <- contract.BoxHelloResponse{Session: "crew", Harness: contract.HarnessPig, Workflow: &contract.BoxWorkflow{Run: "old"}}
-	b.send <- contract.SaveDiff{Name: "crew"}
-	b.take(contract.MethodDiffSaved, nil) <- contract.DiffSavedResponse{}
-	for _, name := range []string{"sessions", "models.json", "mcp.json", "workers"} {
-		if _, err := os.Stat(filepath.Join(b.Home, "pi", name)); err != nil {
-			t.Errorf("legacy crew %s: %v", name, err)
-		}
-	}
-	b.disconnect()
 }
 
 func TestBoxRejectsLegacyAgyHello(t *testing.T) {

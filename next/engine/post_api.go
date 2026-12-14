@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"maps"
 	"mime"
 	"os"
@@ -272,13 +271,6 @@ func (s *Service) Post(ctx context.Context, caller contract.Principal, req contr
 				}
 			}
 			if errors.Is(err, store.ErrNotFound) {
-				ended, err := s.store.EndedWorkflowNamed(ctx, targetRoom, address.Name)
-				if err != nil {
-					return contract.PostResponse{}, failure(err)
-				}
-				if ended.ID != "" {
-					return contract.PostResponse{}, invalid(fmt.Sprintf("workflow run %s has ended (%s) and its result went to its parent; workflow status %s shows it, and workflow run with resume starts a new one from it.", address.Name, ended.State, ended.ID))
-				}
 				return contract.PostResponse{}, invalid("no open session named " + address.Name + " in this room; it may have closed, and session list shows the room's sessions")
 			}
 			if err != nil {
@@ -298,7 +290,7 @@ func (s *Service) Post(ctx context.Context, caller contract.Principal, req contr
 	if surface == contract.SurfaceDM {
 		recipients = append(recipients, room.Recipient{Session: req.Home.Session, Explicit: true})
 	}
-	event, err := s.event(req.Room, caller, contract.PostCreated{WorkflowStep: req.WorkflowStep, Spoken: req.Spoken, Source: source, Text: req.Text, Data: req.Data, DataAttachment: req.DataAttachment, Mentions: mentions, Home: req.Home, ReplyTo: req.ReplyTo, Attachments: req.Attachments, ClientID: req.ClientID, ToolCallID: req.ToolCallID, Context: req.Context})
+	event, err := s.event(req.Room, caller, contract.PostCreated{Spoken: req.Spoken, Source: source, Text: req.Text, Data: req.Data, DataAttachment: req.DataAttachment, Mentions: mentions, Home: req.Home, ReplyTo: req.ReplyTo, Attachments: req.Attachments, ClientID: req.ClientID, ToolCallID: req.ToolCallID, Context: req.Context})
 	if err != nil {
 		return contract.PostResponse{}, failure(err)
 	}

@@ -225,18 +225,6 @@ func (b *Boxes) CurrentImage(ctx context.Context, sessionID contract.SessionID, 
 			image, err = b.image(ctx, h, host, session.Room, session.Repo, session.Compose, size, true)
 		}
 	}
-	pinned, pinErr := b.Store.PinWorkflowImage(ctx, sessionID, image.Tag)
-	if pinErr != nil {
-		return box.Image{}, pinErr
-	}
-	// A crew keeps the image it started on, even when the repository's own no longer builds. A host without that tag can only
-	// build what the repository holds now.
-	if pinned != "" && pinned != image.Tag {
-		if has, hasErr := h.HasImage(ctx, pinned); hasErr == nil && has {
-			image.Tag = pinned
-			return image, nil
-		}
-	}
 	return image, err
 }
 

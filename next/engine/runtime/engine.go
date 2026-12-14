@@ -124,6 +124,9 @@ func Run(ctx context.Context, cfg Config) error {
 		return err
 	}
 	shutdown.cleanup("store", func() { _ = st.Close() })
+	if err := st.CheckWorkflowArchive(ctx); err != nil {
+		return err
+	}
 	layout := box.Layout{Data: cfg.Data, HostData: cfg.HostData}
 	// Before any host is reached, and while the hosts' identities are still the last engine's.
 	if err := st.HoldAgyOnEngineHost(ctx, time.Now()); err != nil {
@@ -187,6 +190,7 @@ func Run(ctx context.Context, cfg Config) error {
 	service.SetMaxDepth(cfg.SessionMaxDepth)
 	service.Reconciler().SetHostMemory(boxes.hostMemory)
 	service.Reconciler().SetHostHealth(boxes.HostHealth)
+	service.Reconciler().SetPlacementObserver(boxes)
 	service.SetStartStatus(boxes.StartStatus)
 	service.Reconciler().SetHostRestoring(boxes.restoring)
 	service.Reconciler().SetRoomHosts(boxes)

@@ -285,8 +285,7 @@ export function notice(event: Event, { name }: NoticeContext): Notice | undefine
     }
     // The first workflows' runs ended with this, and room history keeps them: a plain row, as nothing of the run is left to open.
     case "workflow.ended": return say("workflow", `Workflow ${event.body.name} ${event.body.state}`, { row: true });
-    // The first workflows' rows, and today's, which the run strip and graph show.
-    case "workflow.pause_changed": case "workflow.step_changed": case "workflow.status_changed":
+    // The run strip and graph show these live updates.
     case "workflow.changed": case "workflow.node": case "workflow.item": return undefined;
     // Goals show in About and the session list.
     case "goal.set": return say("goal", `New goal: ${event.body.text}`, quiet);

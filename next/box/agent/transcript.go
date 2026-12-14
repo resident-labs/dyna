@@ -62,7 +62,7 @@ func (t *Transcript) Sync(ctx context.Context, file string) error {
 	defer f.Close()
 	offset := t.offsets[path]
 	if info, err := f.Stat(); err == nil && info.Size() == offset {
-		return nil // A crew asks after every worker it ever ran on each tick, and most have nothing new.
+		return nil // Polling can find no new bytes.
 	}
 	buf := make([]byte, transcriptChunk)
 	for {

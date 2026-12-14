@@ -389,7 +389,7 @@ func pushRule(ctx context.Context, rooms RoomRepositories, source, repo contract
 	if len(recorded) == 0 {
 		return "not owned by this session: it has no branch yet, and can push " + shared, nil
 	}
-	rule := fmt.Sprintf("not owned by this session: it can push %s, %s-<topic>, those branches of a workflow run it resumes, and %s", recorded[0], recorded[0], shared)
+	rule := fmt.Sprintf("not owned by this session: it can push %s, %s-<topic>, and %s", recorded[0], recorded[0], shared)
 	if repo != source {
 		rule += fmt.Sprintf("; to push its own names on %s, they must not be held by another open session there or on %s", repo, source)
 	}
@@ -433,7 +433,7 @@ func CanPushBranch(ctx context.Context, rooms RoomRepositories, repo contract.Re
 	return allowed, err
 }
 
-// CanRunActionsOnBranch keeps the existing Actions rights: the session's own and resumed branches on its
+// CanRunActionsOnBranch keeps the existing Actions rights: the session's own branches on its
 // selected repository, plus PR branch rights. A secondary push or reservation does not grant Actions writes.
 func CanRunActionsOnBranch(ctx context.Context, rooms RoomRepositories, repo contract.RepoName, session contract.SessionID, branch string) (bool, error) {
 	selected, err := rooms.Session(ctx, session)
@@ -461,44 +461,30 @@ func pushAccess(ctx context.Context, rooms RoomRepositories, source, repo contra
 	if err != nil {
 		return false, false, err
 	}
-	if match, err := reaches(ctx, rooms, source, repo, []contract.SessionID{session}, bases, branch); match || err != nil {
+	if match, err := reaches(ctx, rooms, source, repo, session, bases, branch); match || err != nil {
 		return match, match, err
 	}
 	if owned, err := rooms.OwnsPRBranch(ctx, repo, session, branch); owned || err != nil {
 		return owned, false, err
 	}
-	resumed, err := rooms.ResumedSessions(ctx, source, session)
-	if err != nil {
-		return false, false, err
-	}
-	holders := append([]contract.SessionID{session}, resumed...)
-	for _, earlier := range resumed {
-		recorded, err := rooms.SessionBranches(ctx, source, earlier)
-		if err != nil {
-			return false, false, err
-		}
-		if match, err := reaches(ctx, rooms, source, repo, holders, recorded, branch); match || err != nil {
-			return match, false, err
-		}
-	}
 	return false, false, nil
 }
 
-// reaches reports whether branch is one of recorded or a topic of one, and no session outside sessions has it
+// reaches reports whether branch is one of recorded or a topic of one, and no other session has it
 // in the repository that supplied the name or the repository receiving the push.
-func reaches(ctx context.Context, rooms RoomRepositories, source, repo contract.RepoName, sessions []contract.SessionID, recorded []string, branch string) (bool, error) {
+func reaches(ctx context.Context, rooms RoomRepositories, source, repo contract.RepoName, session contract.SessionID, recorded []string, branch string) (bool, error) {
 	for _, base := range recorded {
 		topic, ok := strings.CutPrefix(branch, base+"-")
 		if branch != base && !(ok && refSafe(topic)) {
 			continue
 		}
 		holder, err := rooms.BranchHolder(ctx, source, branch)
-		if err != nil || holder != "" && !slices.Contains(sessions, holder) {
+		if err != nil || holder != "" && holder != session {
 			return false, err
 		}
 		if source != repo {
 			holder, err = rooms.BranchHolder(ctx, repo, branch)
-			return holder == "" || slices.Contains(sessions, holder), err
+			return holder == "" || holder == session, err
 		}
 		return true, nil
 	}

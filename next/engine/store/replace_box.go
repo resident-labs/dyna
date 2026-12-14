@@ -66,7 +66,6 @@ func (s *Store) replacement(ctx context.Context, tx *sql.Tx, old box.Box, target
 	err := tx.QueryRowContext(ctx, `SELECT s.profile,b.want,
  s.shell_jobs>0
  OR EXISTS(SELECT 1 FROM agents WHERE session=s.id AND state='running')
- OR EXISTS(SELECT 1 FROM workflow_runs WHERE session=s.id)
  OR EXISTS(SELECT 1 FROM wf_runs WHERE session=s.id AND state IN ('running','idle'))
  OR EXISTS(SELECT 1 FROM operations WHERE by_kind='session' AND by_id=s.id AND state IN ('approved','running'))
  OR EXISTS(SELECT 1 FROM hostexec_runs x JOIN grants g ON g.id=x.grant_id WHERE g.to_kind='session' AND g.to_id=s.id AND x.ended_at IS NULL),

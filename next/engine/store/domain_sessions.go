@@ -116,11 +116,6 @@ func (s *Store) StartSession(ctx context.Context, session Session, parent contra
 		if err != nil {
 			return err
 		}
-		if session.Workflow != nil {
-			if err := insertWorkflow(ctx, tx, session.ID, *session.Workflow, event.Time); err != nil {
-				return err
-			}
-		}
 		if started, _ := event.Body.(contract.SessionStarted); goal != "" && parent != "" {
 			var number int64
 			if err := tx.QueryRowContext(ctx, "SELECT COALESCE(MAX(number),0)+1 FROM goals WHERE room=?", session.Room).Scan(&number); err != nil {
@@ -155,10 +150,6 @@ func (s *Store) StartSession(ctx context.Context, session Session, parent contra
 		reply := contract.ReplyChannel{Kind: contract.ReplyNone}
 		if parent != "" {
 			reply = contract.ReplyChannel{Kind: contract.ReplyFinal, Target: contract.Principal{Kind: contract.PrincipalSession, Session: parent}, Home: contract.Conversation{Kind: contract.ConversationFeed}}
-		}
-		// A workflow answers whoever ran it, and the owner's crew sits under root only because the owner has no session.
-		if session.Workflow != nil && event.From.Kind == contract.PrincipalOwner {
-			reply.Target = contract.Principal{Kind: contract.PrincipalOwner}
 		}
 		if started, _ := event.Body.(contract.SessionStarted); goal != "" || started.Brief != "" {
 			err = s.InsertDelivery(ctx, tx, seq, event.Body, contract.Delivery{To: contract.Principal{Kind: contract.PrincipalSession, Session: session.ID}, Surface: contract.SurfaceSession, Reply: reply, Wake: true})

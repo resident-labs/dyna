@@ -5,6 +5,9 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"slices"
+	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/resident-labs/dyna/contract"
@@ -32,6 +35,103 @@ func (s *Store) TakeWorkflow2Fed() []Workflow2Fed {
 	items := s.fed.items
 	s.fed.items = nil
 	return items
+}
+
+// keyedEvents gives each one-PR or one-issue part of an event that passes the subscription's filters to queue, with its key. A
+// batched notification splits first, so different PRs in one poll never share a key.
+func keyedEvents(sub Subscription, event contract.Event, queue func(key string, event contract.Event) error) error {
+	events := []contract.Event{event}
+	if changed, ok := event.Body.(contract.PrChanged); ok {
+		events = nil
+		for _, change := range changed.Changes {
+			one := event
+			one.Body = contract.PrChanged{Session: changed.Session, Changes: []contract.PrChange{change}}
+			events = append(events, one)
+		}
+	}
+	if changed, ok := event.Body.(contract.IssueChanged); ok {
+		events = nil
+		for _, change := range changed.Changes {
+			one := event
+			one.Body = contract.IssueChanged{Session: changed.Session, Changes: []contract.IssueChange{change}}
+			events = append(events, one)
+		}
+	}
+	for _, event := range events {
+		var repo contract.RepoName
+		var number int
+		switch b := event.Body.(type) {
+		case contract.PrChanged:
+			c := b.Changes[0]
+			repo, number = c.PR.Repo, c.PR.Number
+			if !sub.IncludeOwn {
+				var kinds []contract.PrChangeKind
+				for _, kind := range c.Kinds {
+					allowed := true
+					switch kind {
+					case contract.PrChangeComment, contract.PrChangeChangesRequested, contract.PrChangeApproved, contract.PrChangeMetadata:
+						allowed = !slices.Contains(c.OwnKinds, kind)
+					}
+					if allowed {
+						kinds = append(kinds, kind)
+					}
+				}
+				if len(kinds) == 0 {
+					continue
+				}
+				c.Kinds = kinds
+				event.Body = contract.PrChanged{Session: b.Session, Changes: []contract.PrChange{c}}
+			}
+		case contract.IssueChanged:
+			// Issues carry actors in Outside; PR review provenance is summarized per kind in OwnKinds.
+			c := b.Changes[0]
+			repo, number = c.Issue.Repo, c.Issue.Number
+			if !sub.IncludeOwn {
+				var kinds []contract.PrChangeKind
+				for _, kind := range c.Kinds {
+					allowed := true
+					switch kind {
+					case contract.PrChangeComment:
+						allowed = slices.ContainsFunc(c.Comments, func(comment contract.PrComment) bool { return comment.Outside })
+					case contract.PrChangeMetadata:
+						allowed = slices.ContainsFunc(c.Actions, func(action contract.GitHubItem) bool { return action.Outside })
+					}
+					if allowed {
+						kinds = append(kinds, kind)
+					}
+				}
+				if len(kinds) == 0 {
+					continue
+				}
+				c.Kinds = kinds
+				event.Body = contract.IssueChanged{Session: b.Session, Changes: []contract.IssueChange{c}}
+			}
+		case contract.CIFinished:
+			repo, number = b.Repo, b.Number
+		case contract.GitMainUpdated:
+			repo = b.Repo
+		case contract.GitMainCIFinished:
+			repo = b.Repo
+		case interface{ Item() contract.GitHubItem }:
+			item := b.Item()
+			repo, number = item.Repo, item.Number
+			if !sub.IncludeOwn && !item.Outside {
+				switch item.Action {
+				case contract.GitHubOpened, contract.GitHubMerged, contract.GitHubClosed, contract.GitHubReopened, contract.GitHubForcePushed, contract.GitHubReadyForReview, contract.GitHubConvertedToDraft:
+				default:
+					continue
+				}
+			}
+		}
+		if !contract.MatchesWhere(sub.Where, event.Body) {
+			continue
+		}
+		key := strings.NewReplacer("{repo}", string(repo), "{number}", strconv.Itoa(number)).Replace(sub.Key)
+		if err := queue(key, event); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // queueInbox adds each part of an event that passes the subscription's filters to its inbox, as an item from the engine that

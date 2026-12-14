@@ -230,10 +230,10 @@ func TestSetupGitIdentity(t *testing.T) {
 	}
 }
 
-func TestACrewStartsOnItsFixedCommitUnlessItPushedABranch(t *testing.T) {
+func TestCheckoutUsesTheDefaultBranchUnlessTheSessionHasPushed(t *testing.T) {
 	for _, pushed := range []bool{false, true} {
 		root, stateRoot := t.TempDir(), t.TempDir()
-		repo := contract.BoxRepo{Name: "owner/repo", Cache: "/cache/repo", Branch: "v2/s", Base: "main", Commit: "abc123"}
+		repo := contract.BoxRepo{Name: "owner/repo", Cache: "/cache/repo", Branch: "v2/s", Base: "main"}
 		var checkout []string
 		git := func(_ context.Context, _, _ string, args ...string) (string, error) {
 			switch args[0] {
@@ -251,7 +251,7 @@ func TestACrewStartsOnItsFixedCommitUnlessItPushedABranch(t *testing.T) {
 		if err := setupRepos(context.Background(), root, stateRoot, []contract.BoxRepo{repo}, "", "", "", git); err != nil {
 			t.Fatal(err)
 		}
-		want := "abc123"
+		want := "refs/remotes/origin/main"
 		if pushed {
 			want = "refs/remotes/origin/v2/s"
 		}

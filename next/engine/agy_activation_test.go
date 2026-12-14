@@ -386,14 +386,16 @@ func TestAgyRemovalDuringActivation(t *testing.T) {
 // the old runtime, then leave it stopped until strict identification has a
 // chance to finish. It cannot depend on a heartbeat during the switch.
 func TestAgyActivationAfterEngineHostRestart(t *testing.T) {
-	r, id, _ := newAgyGateRig(t)
+	r, id, verifier := newAgyGateRig(t)
 	sqlExec(t, r.st, "UPDATE boxes SET state='stopped' WHERE id='b4'")
+	if err := r.st.SetEngineHost(r.ctx, 1, true); err != nil {
+		t.Fatal(err)
+	}
 	if _, problem := r.activate(id); problem != nil {
 		t.Fatal(problem)
 	}
-	// The machine was registered as compute after the initial cutover.
-	if err := r.st.SetEngineHost(r.ctx, 1, true); err != nil {
-		t.Fatal(err)
+	if len(verifier.cutovers) != 2 || verifier.cutovers[0] != "" || verifier.cutovers[1] == "" {
+		t.Fatal("engine registration skipped preflight or held inventory", verifier.cutovers)
 	}
 	if err := r.st.AddHost(r.ctx, box.Host{Name: "exec", SSH: "user@exec", State: box.HostReady, ExecOnly: true, EngineHost: new(bool)}); err != nil {
 		t.Fatal(err)
@@ -433,6 +435,13 @@ func TestAgyActivationAfterEngineHostRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := r.st.SetEngineHost(r.ctx, 2, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.st.AddHost(r.ctx, box.Host{Name: "alias", SSH: "user@node", State: box.HostReady, EngineHost: new(bool)}); err != nil {
+		t.Fatal(err)
+	}
+	refuse("ambiguous compute route")
+	if err := r.st.RemoveHost(r.ctx, "alias"); err != nil {
 		t.Fatal(err)
 	}
 	out, problem := r.activate(id)

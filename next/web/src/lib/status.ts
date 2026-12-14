@@ -55,7 +55,6 @@ export function waitingLabel(wait: SessionWaiting): string {
     case "owner": return "the owner";
     case "jobs": return `${wait.count} ${wait.count === 1 ? "job" : "jobs"}`;
     case "children": return wait.count === 1 ? `child ${wait.name}` : `${wait.count} children`;
-    case "workflow": return wait.count === 1 ? `workflow ${wait.name}` : `${wait.count} workflows`;
   }
 }
 

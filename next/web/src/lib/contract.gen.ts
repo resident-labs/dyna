@@ -120,9 +120,9 @@ export type InstructionsGetRequest = { room?: RoomID; };
 export type InstructionsGetResponse = { text: string; hash: string; savedAt?: string | null; };
 export type InstructionsSetRequest = { room?: RoomID; text: string; base: string; };
 export type InstructionsSetResponse = { hash: string; };
-export type Method = "addon.list" | "addon.set_enabled" | "addon.set_root_only" | "addon.set_hosts" | "box.notice" | "mcp.add" | "mcp.list" | "mcp.remove" | "package.add" | "package.list" | "package.remove" | "skill.list" | "skill.remove" | "skill.save" | "agent.dispatch" | "agent.control" | "agent.started" | "agent.ended" | "agent.post" | "instructions.get" | "instructions.set" | "web.login" | "web.search" | "git.sign" | "signing.key" | "websearch.set_key" | "websearch.remove_key" | "proxy.key" | "proxy.usage" | "conversation.read" | "room.list" | "session.list" | "diff.saved" | "delivery.done" | "host.add" | "host.set_limits" | "host.agy_seed" | "agy.inspect" | "agy.stop_held" | "agy.use" | "agy.import" | "host.set" | "host.list" | "accounts.list" | "accounts.connect" | "accounts.reconnect" | "accounts.connect_callback" | "accounts.connect_status" | "accounts.connect_cancel" | "accounts.set_key" | "accounts.import_oauth" | "accounts.remove" | "accounts.set_limits" | "accounts.activate" | "accounts.refresh" | "accounts.rename" | "accounts.resume" | "profile.set" | "profile.remove" | "profile.list" | "accounts.quota" | "room.pause" | "room.set_limits" | "owner.timezone" | "owner.account_room" | "room.set" | "room.create" | "room.delete" | "room.repo.add" | "room.repo.remove" | "room.repos" | "repo.ci.set" | "session.start" | "compose.list" | "session.close" | "session.stop" | "session.set_profile" | "session.set_size" | "session.account" | "session.set_account" | "session.set_branch" | "session.clear" | "session.replace_box" | "session.restart" | "session.refresh" | "session.move" | "post" | "post.search" | "session.search" | "events.list" | "box.compacted" | "handoff.result" | "box.hello" | "computer.changed" | "computer.start" | "browser.create" | "browser.list" | "browser.remove" | "turn.output" | "turn.activity" | "transcript.fetch" | "transcript.append" | "transcript.read" | "session.work" | "shell.job.ended" | "shell.job.running" | "shell.output" | "box.stats" | "box.stats.report" | "connect.start" | "connect.status" | "connect.cancel" | "connect.unlink" | "context.snapshot" | "device.pair" | "device.list" | "device.scopes" | "device.revoke" | "device.set_scopes" | "device.set_host" | "room.discord" | "discord.api" | "discord.send" | "discord.configure" | "discord.instructions" | "discord.read" | "discord.export" | "discord.plan" | "discord.apply" | "discord.policy" | "discord.check" | "goal.set" | "goal.list" | "goal.item" | "goal.done" | "goal.journal" | "hostexec.list" | "hostexec.run" | "hostexec.stop" | "image.list" | "image.remove" | "image.save" | "image.show" | "issue.list" | "issue.status" | "issue.track" | "issue.untrack" | "search.posts" | "search.sessions" | "search.rooms" | "history.read" | "transcript.digest" | "op.submit" | "op.decide" | "op.withdraw" | "op.list" | "pool.add" | "pool.list" | "pool.remove" | "pool.set" | "room.hosts" | "host.remove" | "pr.list" | "pr.status" | "pr.track" | "pr.untrack" | "question.ask" | "question.answer" | "question.list" | "session.responsibilities" | "room.github" | "service.set" | "service.list" | "service.show" | "service.logs" | "service.restart" | "service.stop" | "service.start" | "service.update" | "service.rollback" | "service.remove" | "service.secret_set" | "service.send" | "subscription.fire" | "subscription.update" | "subscription.state" | "subscription.add" | "subscription.list" | "subscription.remove" | "subscription.set_enabled" | "compute.answer" | "voice.status" | "voice.stop" | "workflow1.run" | "workflow1.reload" | "workflow1.status" | "workflow1.step" | "workflow1.list" | "workflow1.pin" | "workflow1.step_start" | "workflow1.step_end" | "workflow1.step_transcript" | "workflow1.set_status" | "workflow1.pause" | "workflow1.unpause" | "workflow1.steer" | "workflow1.state" | "workflow1.events" | "workflow1.event_done" | "workflow.run" | "workflow.script" | "workflow.apply" | "workflow.send" | "workflow.steer" | "workflow.stop" | "workflow.list" | "workflow.status" | "workflow.node" | "workflow.node_start" | "workflow.node_end" | "workflow.take" | "workflow.item_end" | "workflow.post" | "workflow.status_line" | "workflow.ended" | "workflow1.settings" | "workflow1.set";
+export type Method = "addon.list" | "addon.set_enabled" | "addon.set_root_only" | "addon.set_hosts" | "box.notice" | "mcp.add" | "mcp.list" | "mcp.remove" | "package.add" | "package.list" | "package.remove" | "skill.list" | "skill.remove" | "skill.save" | "agent.dispatch" | "agent.control" | "agent.started" | "agent.ended" | "agent.post" | "instructions.get" | "instructions.set" | "web.login" | "web.search" | "git.sign" | "signing.key" | "websearch.set_key" | "websearch.remove_key" | "proxy.key" | "proxy.usage" | "conversation.read" | "room.list" | "session.list" | "diff.saved" | "delivery.done" | "host.add" | "host.set_limits" | "host.agy_seed" | "agy.inspect" | "agy.stop_held" | "agy.use" | "agy.import" | "host.set" | "host.list" | "accounts.list" | "accounts.connect" | "accounts.reconnect" | "accounts.connect_callback" | "accounts.connect_status" | "accounts.connect_cancel" | "accounts.set_key" | "accounts.import_oauth" | "accounts.remove" | "accounts.set_limits" | "accounts.activate" | "accounts.refresh" | "accounts.rename" | "accounts.resume" | "profile.set" | "profile.remove" | "profile.list" | "accounts.quota" | "room.pause" | "room.set_limits" | "owner.timezone" | "owner.account_room" | "room.set" | "room.create" | "room.delete" | "room.repo.add" | "room.repo.remove" | "room.repos" | "repo.ci.set" | "session.start" | "compose.list" | "session.close" | "session.stop" | "session.set_profile" | "session.set_size" | "session.account" | "session.set_account" | "session.set_branch" | "session.clear" | "session.replace_box" | "session.restart" | "session.refresh" | "session.move" | "post" | "post.search" | "session.search" | "events.list" | "box.compacted" | "handoff.result" | "box.hello" | "computer.changed" | "computer.start" | "browser.create" | "browser.list" | "browser.remove" | "turn.output" | "turn.activity" | "transcript.fetch" | "transcript.append" | "transcript.read" | "session.work" | "shell.job.ended" | "shell.job.running" | "shell.output" | "box.stats" | "box.stats.report" | "connect.start" | "connect.status" | "connect.cancel" | "connect.unlink" | "context.snapshot" | "device.pair" | "device.list" | "device.scopes" | "device.revoke" | "device.set_scopes" | "device.set_host" | "room.discord" | "discord.api" | "discord.send" | "discord.configure" | "discord.instructions" | "discord.read" | "discord.export" | "discord.plan" | "discord.apply" | "discord.policy" | "discord.check" | "goal.set" | "goal.list" | "goal.item" | "goal.done" | "goal.journal" | "hostexec.list" | "hostexec.run" | "hostexec.stop" | "image.list" | "image.remove" | "image.save" | "image.show" | "issue.list" | "issue.status" | "issue.track" | "issue.untrack" | "search.posts" | "search.sessions" | "search.rooms" | "history.read" | "transcript.digest" | "op.submit" | "op.decide" | "op.withdraw" | "op.list" | "pool.add" | "pool.list" | "pool.remove" | "pool.set" | "room.hosts" | "host.remove" | "pr.list" | "pr.status" | "pr.track" | "pr.untrack" | "question.ask" | "question.answer" | "question.list" | "session.responsibilities" | "room.github" | "service.set" | "service.list" | "service.show" | "service.logs" | "service.restart" | "service.stop" | "service.start" | "service.update" | "service.rollback" | "service.remove" | "service.secret_set" | "service.send" | "subscription.add" | "subscription.list" | "subscription.remove" | "subscription.set_enabled" | "compute.answer" | "voice.status" | "voice.stop" | "workflow.run" | "workflow.script" | "workflow.apply" | "workflow.send" | "workflow.steer" | "workflow.stop" | "workflow.list" | "workflow.status" | "workflow.node" | "workflow.node_start" | "workflow.node_end" | "workflow.take" | "workflow.item_end" | "workflow.post" | "workflow.status_line" | "workflow.ended";
 export type ErrorCode = "podman_required" | "invalid" | "unknown_action" | "not_found" | "forbidden" | "cross_room_attachment" | "conflict" | "room_limited" | "profile_exists" | "move_busy" | "has_children" | "parent_closing" | "session_closing" | "stale" | "github_quota" | "visual_superseded" | "unavailable" | "reconnect_unavailable" | "models_unavailable" | "store_from_v1" | "store_too_old" | "no_gpu" | "gpu_too_large" | "no_grant" | "command_too_long" | "port_taken" | "port_privileged" | "rate_limited" | "too_large";
-export type Error = { code: ErrorCode; message: string; visual?: VisualSuperseded | null; limited?: RoomLimited | null; workflow?: WorkflowRefused | null; githubWrites?: GitHubWritesRefused | null; };
+export type Error = { code: ErrorCode; message: string; visual?: VisualSuperseded | null; limited?: RoomLimited | null; githubWrites?: GitHubWritesRefused | null; };
 export type VisualSuperseded = { event: EventID; version: number; seq: number; };
 export type RoomLimited = { accounts?: Array<AccountID> | null; hosts?: Array<HostName> | null; };
 export type ConversationReadRequest = { room: RoomID; conversation: Conversation; seq: number; };
@@ -226,9 +226,9 @@ export type Harness = "pig" | "agy";
 export type BoxAgy = { binary: string; geminiDir: string; exit?: string; };
 export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 export type ModelChoice = { provider: ModelProvider; id: string; thinking: ThinkingLevel; };
-export type BoxRepo = { name: RepoName; cache: string; branch: string; base: string; commit?: string; };
+export type BoxRepo = { name: RepoName; cache: string; branch: string; base: string; };
 export type TextOnlyModel = { provider: ModelProvider; model: string; images?: boolean; };
-export type BoxHelloResponse = { computeOnly?: boolean; discord?: boolean; room: RoomID; root?: boolean; gitName?: string; gitEmail?: string; gitSigningKey?: string; compactTokens?: number; instructions: string; modelInstructions?: string; workerInstructions?: string; session: SessionID; box: BoxID; model: ModelChoice; textOnlyModels?: Array<TextOnlyModel> | null; repos?: Array<BoxRepo> | null; transcripts?: Array<TranscriptFile> | null; workflow?: BoxWorkflow | null; workflows2?: Array<BoxWorkflow2> | null; agentSlots?: number; github?: boolean; harness?: Harness; agy?: BoxAgy | null; fresh?: boolean; handoff?: boolean; handoffGen?: string; };
+export type BoxHelloResponse = { computeOnly?: boolean; discord?: boolean; room: RoomID; root?: boolean; gitName?: string; gitEmail?: string; gitSigningKey?: string; compactTokens?: number; instructions: string; modelInstructions?: string; workerInstructions?: string; session: SessionID; box: BoxID; model: ModelChoice; textOnlyModels?: Array<TextOnlyModel> | null; repos?: Array<BoxRepo> | null; transcripts?: Array<TranscriptFile> | null; workflows2?: Array<BoxWorkflow2> | null; agentSlots?: number; github?: boolean; harness?: Harness; agy?: BoxAgy | null; fresh?: boolean; handoff?: boolean; handoffGen?: string; };
 export type TurnOutputRequest = { data?: JSONData; shellJobs: number; jobs?: Array<ShellJobID> | null; hostJobs?: Array<ShellJobID> | null; error?: string; cause?: FailureCause; turn: TurnID; outcome: TurnOutcome; final?: string; endPosts?: Array<EventID> | null; model: string; usage: Usage; unread?: Array<DeliverySeq> | null; modelRetryAfterSeconds?: number; };
 export type TurnOutputResponse = { };
 export type TurnActivityRequest = { turn: TurnID; kind?: ActivityKind; label: string; finished?: ToolFinished | null; };
@@ -258,7 +258,7 @@ export type ShellJobEndedRequest = { description?: string; end?: ShellJobEnd | n
 export type ShellJobEndedResponse = { };
 export type ShellJobRunningRequest = { description?: string; job: ShellJobID; ranMinutes: number; quietMinutes?: number | null; tail: string; idleMinutes?: number | null; processes?: string; };
 export type ShellJobRunningResponse = { };
-export type TurnInput = { delivery: DeliverySeq; surface: Surface; reply: ReplyChannel; workflowStep?: string; text: string; files?: Array<TurnFile> | null; };
+export type TurnInput = { delivery: DeliverySeq; surface: Surface; reply: ReplyChannel; text: string; files?: Array<TurnFile> | null; };
 export type TurnFile = { path: string; sha256: string; bytes: number; };
 export type ConversationStart = { generation: string; recovery?: string; summary?: string; };
 export type TurnStart = { conversation?: ConversationStart | null; sections: Array<ContextSection> | null; turn: TurnID; inputs: Array<TurnInput> | null; model: ModelChoice; modelInstructions?: string; compactTokens?: number; textOnlyModels?: Array<TextOnlyModel> | null; fresh?: boolean; };
@@ -710,18 +710,11 @@ export type Subscription = { id: SubscriptionID; scope: SubscriptionScope; room?
 export type WorkflowSubscription = { script: string; args?: Record<string, JSONValue> | null; };
 export type RunSpec = { command: Array<string> | null; image: string; size: BoxSizeName; host?: HostName; files?: Array<RunFile> | null; };
 export type RunFile = { path: string; body: string; };
-export type SubscriptionAddRequest = { scope: SubscriptionScope; room?: RoomID; session?: string; on?: Array<EventType> | null; where?: Array<string> | null; every?: Duration; wake?: string; run?: RunSpec | null; workflow?: WorkflowSubscription | null; inbox?: string; key?: string; latest?: boolean; parent?: SessionID; includeOwn?: boolean; };
+export type SubscriptionAddRequest = { scope: SubscriptionScope; room?: RoomID; session?: string; on?: Array<EventType> | null; where?: Array<string> | null; every?: Duration; wake?: string; run?: RunSpec | null; inbox?: string; key?: string; latest?: boolean; includeOwn?: boolean; };
 export type SubscriptionAddResponse = { id: SubscriptionID; };
 export type SubscriptionListRequest = { room?: RoomID; };
 export type SubscriptionListResponse = { subscriptions: Array<SubscriptionInfo> | null; };
 export type SubscriptionInfo = { waiting: number; subscription: Subscription; disabled?: boolean; default?: boolean; running?: boolean; failures?: number; nextAt?: string | null; lastAt?: string | null; last?: HookResult; };
-export type SubscriptionFireRequest = { id: SubscriptionID; key?: string | null; event?: JSONValue; data?: JSONValue; };
-export type SubscriptionFireResponse = { };
-export type SubscriptionUpdateRequest = { id: SubscriptionID; on?: Array<EventType> | null | null; every?: string | null; workflow?: WorkflowSubscription | null; where?: Array<string> | null | null; key?: string | null; latest?: boolean | null; parent?: SessionID | null; };
-export type SubscriptionUpdateResponse = { };
-export type SubscriptionStateRequest = { id: SubscriptionID; key?: string | null; value?: JSONValue; };
-export type SubscriptionKeyState = { key: string; value: JSONValue; };
-export type SubscriptionStateResponse = { states: Array<SubscriptionKeyState> | null; };
 export type SubscriptionRemoveRequest = { id: SubscriptionID; };
 export type SubscriptionRemoveResponse = { };
 export type SubscriptionSetEnabledRequest = { id: SubscriptionID; enabled: boolean; };
@@ -750,7 +743,7 @@ export type VoiceStatusResponse = { room: RoomID; };
 export type VoiceStopRequest = { };
 export type VoiceStopResponse = { };
 export type SessionWaiting = { kind: WaitKind; count: number; name?: string; };
-export type WaitKind = "owner" | "jobs" | "children" | "workflow" | "provider";
+export type WaitKind = "owner" | "jobs" | "children" | "provider";
 export type WebSearchProvider = "" | "chatgpt" | "claude" | "muse" | "kimi" | "zai" | "xai" | "brave" | "exa" | "tavily";
 export type WebSearchRequest = { query: string; limit?: number; };
 export type WebSearchResult = { title: string; url: string; snippet: string; provider: WebSearchProvider; };
@@ -761,57 +754,9 @@ export type WebsearchSetKeyRequest = { provider: WebSearchProvider; key: string;
 export type WebsearchSetKeyResponse = { };
 export type WebsearchRemoveKeyRequest = { provider: WebSearchProvider; };
 export type WebsearchRemoveKeyResponse = { };
-export type WorkflowState = "running" | "done" | "failed" | "stopped";
-export type WorkflowStepKind = "agent" | "run" | "post" | "workflow" | "log";
-export type WorkflowStepState = "running" | "done" | "failed";
-export type WorkflowRunRequest = { room?: RoomID; script: string; args?: string; resume?: WorkflowRunID; host?: HostName; sameHost?: boolean; clientId?: string; };
-export type WorkflowRunResponse = { run: WorkflowRunID; session: SessionID; box: BoxID; };
-export type WorkflowReloadRequest = { run: WorkflowRunID; script: string; };
-export type WorkflowReloadResponse = { run: WorkflowRunID; version: number; };
-export type WorkflowInfo = { run: WorkflowRunID; room: RoomID; session: SessionID; subscription?: SubscriptionID; key?: string; name: string; description?: string; profiles: Array<ProfileName> | null; repo?: RepoName; commit?: string; branch?: string; version?: number; state: WorkflowState; paused?: boolean; pausedSteps?: Array<string> | null; releasedSteps?: Array<string> | null; result?: string; service?: WorkflowService | null; steps?: number; failed: number; failedSteps?: Array<string> | null; running?: number; status?: string; statusAt?: string; usage: Usage; started: string; ended?: string; };
-export type WorkflowService = { state: WorkflowServiceState; keys: Array<WorkflowServiceKey> | null; handled: number; failed: number; lastEvent?: string; usage: Usage; };
-export type WorkflowServiceState = "starting" | "serving" | "ended";
-export type WorkflowServiceKey = { key: string; waiting: number; inFlight: number; };
-export type WorkflowStatusLine = { text: string; at: string; };
-export type WorkflowStep = { key: string; parent?: string; kind: WorkflowStepKind; name: string; phase?: string; lane?: string; profile?: ProfileName; version?: number; state: WorkflowStepState; reason?: string; transcript?: string; toolCalls: number; lastActivity?: string; more?: boolean; usage: Usage; started: string; ended?: string; };
-export type WorkflowStatusRequest = { run?: WorkflowRunID; session?: SessionID; };
-export type WorkflowStatusResponse = { run: WorkflowInfo; steps: Array<WorkflowStep> | null; merge?: WorkflowMerge | null; statusLines?: Array<WorkflowStatusLine> | null; };
-export type WorkflowStepRequest = { session: SessionID; key: string; };
-export type WorkflowStepResponse = { detail?: string; result?: string; rawText?: string; };
-export type WorkflowMerge = { branch: string; commit: string; merged: Array<string> | null; conflicts: Array<WorkflowConflict> | null; };
-export type WorkflowConflict = { step: string; branch?: string; files: Array<string> | null; reason?: string; };
-export type WorkflowListRequest = { room?: RoomID; };
-export type WorkflowListResponse = { runs: Array<WorkflowInfo> | null; };
-export type BoxWorkflow = { run: WorkflowRunID; subscription?: SubscriptionID; name: string; script: string; version: number; paused: boolean; pausedSteps?: Array<string> | null; releasedSteps?: Array<string> | null; args?: string; profiles: Array<WorkflowProfile> | null; textOnlyModels?: Array<TextOnlyModel> | null; workers: number; timeout: number; };
-export type WorkflowReload = { workflow: BoxWorkflow; };
 export type WorkflowProfile = { name: ProfileName; model: ModelChoice; unavailable?: boolean; compactTokens?: number; maxConcurrent?: number; modelInstructions?: string; };
-export type WorkflowPinRequest = { commit: string; };
-export type WorkflowPinResponse = { };
-export type WorkflowStepStartRequest = { key: string; parent?: string; kind: WorkflowStepKind; name: string; phase?: string; lane?: string; profile?: ProfileName; detail: string; version?: number; event?: number; feature?: WorkflowFeature; };
-export type WorkflowStepStartResponse = { state?: WorkflowStepState; result?: string; reason?: string; rawText?: string; };
-export type WorkflowStepEndRequest = { key: string; state: WorkflowStepState; result?: string; reason?: string; rawText?: string; transcript?: string; usage: Usage; };
-export type WorkflowStepEndResponse = { };
-export type WorkflowStepTranscriptRequest = { key: string; transcript: string; };
-export type WorkflowStepTranscriptResponse = { };
-export type WorkflowSetStatusRequest = { text: string; };
-export type WorkflowSetStatusResponse = { };
+export type WorkflowState = "running" | "done" | "failed" | "stopped";
 export type WorkflowEnded = { run: WorkflowRunID; session: SessionID; name: string; state: WorkflowState; steps?: number; failed: number; failedSteps?: Array<string> | null; usage: Usage; };
-export type WorkflowStepChanged = { run: WorkflowRunID; session: SessionID; step: WorkflowStep; steps: number; running: number; failed: number; };
-export type WorkflowStatusChanged = { run: WorkflowRunID; session: SessionID; status: string; };
-export type WorkflowStateRequest = { row: number; value?: JSONValue; };
-export type WorkflowStateResponse = { value: JSONValue; };
-export type WorkflowSteerRequest = { run: WorkflowRunID; step: string; text: string; };
-export type WorkflowSteerResponse = PostResponse;
-export type WorkflowPauseRequest = { run: WorkflowRunID; step?: string; };
-export type WorkflowPauseResponse = { paused: boolean; pausedSteps: Array<string> | null; releasedSteps: Array<string> | null; };
-export type WorkflowUnpauseRequest = WorkflowPauseRequest;
-export type WorkflowUnpauseResponse = WorkflowPauseResponse;
-export type WorkflowPauseChanged = { run: WorkflowRunID; session: SessionID; paused: boolean; step?: string; };
-export type WorkflowEventsRequest = { boot: string; limit: number; held?: Array<number> | null; };
-export type WorkflowEvent = { row: number; key: string; event: JSONValue; };
-export type WorkflowEventsResponse = { events: Array<WorkflowEvent> | null; };
-export type WorkflowEventDoneRequest = { row: number; error?: string; };
-export type WorkflowEventDoneResponse = { };
 export type WorkflowItemID = string;
 export type Workflow2State = "running" | "idle" | "done" | "failed" | "stopped";
 export type Workflow2NodeState = "queued" | "running" | "done" | "failed" | "stopped";
@@ -862,18 +807,6 @@ export type Workflow2EndedResponse = { };
 export type Workflow2Changed = { run: Workflow2Run; };
 export type Workflow2NodeChanged = { node: Workflow2Node; };
 export type Workflow2ItemChanged = { item: Workflow2Item; };
-export type WorkflowStarters = "any" | "leads" | "root" | "off";
-export type WorkflowFeature = "worktree" | "merge" | "run" | "workflow" | "post" | "resume";
-export type WorkflowSetting = "start" | "maxRuns" | "maxWorkers" | "profiles" | "size" | "timeout" | "worktree" | "merge" | "run" | "workflow" | "post" | "resume";
-export type WorkflowSettingInfo = { setting: WorkflowSetting; help: string; };
-export type WorkflowSettings = { start?: WorkflowStarters; maxRuns?: number | null; maxWorkers?: number | null; profiles?: Array<ProfileName> | null; size?: BoxSizeName; timeout?: number | null; worktree?: boolean | null; merge?: boolean | null; run?: boolean | null; workflow?: boolean | null; post?: boolean | null; resume?: boolean | null; };
-export type WorkflowEffective = { start: WorkflowStarters; maxRuns: number; maxWorkers: number; profiles?: Array<ProfileName> | null; size?: BoxSizeName; timeout: number; worktree: boolean; merge: boolean; run: boolean; workflow: boolean; post: boolean; resume: boolean; };
-export type WorkflowRefused = { setting: WorkflowSetting; };
-export type WorkflowSettingsRequest = { room?: RoomID; };
-export type WorkflowScope = { room?: RoomID; name?: string; set: WorkflowSettings; effective: WorkflowEffective; };
-export type WorkflowSettingsResponse = { settings: Array<WorkflowSettingInfo> | null; defaults: WorkflowEffective; global: WorkflowScope; rooms: Array<WorkflowScope> | null; };
-export type WorkflowSetRequest = { room?: RoomID; set: WorkflowSettings; clear?: Array<WorkflowSetting> | null; };
-export type WorkflowSetResponse = { };
 export type EventBody =
   | { type: "account.failed"; body: AccountFailed }
   | { type: "account.quota_low"; body: AccountQuotaLow }
@@ -960,9 +893,6 @@ export type EventBody =
   | { type: "workflow.ended"; body: WorkflowEnded }
   | { type: "workflow.item"; body: Workflow2ItemChanged }
   | { type: "workflow.node"; body: Workflow2NodeChanged }
-  | { type: "workflow.pause_changed"; body: WorkflowPauseChanged }
-  | { type: "workflow.status_changed"; body: WorkflowStatusChanged }
-  | { type: "workflow.step_changed"; body: WorkflowStepChanged }
 ;
 export type OpArgs = AccountsActionArgs | AddonGlobalArgs | HostexecGrantArgs | HostexecRunArgs | PoolAddRequest | PrOpenArgs | PrStackArgs | RoomHostsRequest;
 export type BoxMessageBody =
@@ -983,7 +913,6 @@ export type BoxMessageBody =
   | { type: "workflow.start"; body: Workflow2Start }
   | { type: "workflow.steer"; body: Workflow2Steer }
   | { type: "workflow.stop"; body: Workflow2Stop }
-  | { type: "workflow1.reload"; body: WorkflowReload }
 ;
 export const MaxModelRetryAfterSeconds = 3600;
 export const MaxModelQuotaResetSeconds = 2678400;
@@ -1023,11 +952,6 @@ export const ServiceFeedRatePerMin = 60;
 export const ServiceFeedOutboxMax = 65536;
 export const ServiceLogsMax = 2000;
 export const ServiceLogsDefault = 200;
-export const DefaultWorkflowTimeout = 18000;
-export const MaxWorkflowTimeout = 2592000;
-export const MinWorkflowTimeout = 1;
-export const MinWorkflowCount = 0;
-export const MaxWorkflowCount = 10000;
 export interface MethodMap {
   "addon.list": { request: AddonListRequest; response: AddonListResponse };
   "addon.set_enabled": { request: AddonSetEnabledRequest; response: AddonSetEnabledResponse };
@@ -1212,9 +1136,6 @@ export interface MethodMap {
   "service.remove": { request: ServiceRemoveRequest; response: ServiceRemoveResponse };
   "service.secret_set": { request: ServiceSecretSetRequest; response: ServiceSecretSetResponse };
   "service.send": { request: ServiceSendRequest; response: ServiceSendResponse };
-  "subscription.fire": { request: SubscriptionFireRequest; response: SubscriptionFireResponse };
-  "subscription.update": { request: SubscriptionUpdateRequest; response: SubscriptionUpdateResponse };
-  "subscription.state": { request: SubscriptionStateRequest; response: SubscriptionStateResponse };
   "subscription.add": { request: SubscriptionAddRequest; response: SubscriptionAddResponse };
   "subscription.list": { request: SubscriptionListRequest; response: SubscriptionListResponse };
   "subscription.remove": { request: SubscriptionRemoveRequest; response: SubscriptionRemoveResponse };
@@ -1222,22 +1143,6 @@ export interface MethodMap {
   "compute.answer": { request: ComputeAnswerRequest; response: ComputeAnswerResponse };
   "voice.status": { request: VoiceStatusRequest; response: VoiceStatusResponse };
   "voice.stop": { request: VoiceStopRequest; response: VoiceStopResponse };
-  "workflow1.run": { request: WorkflowRunRequest; response: WorkflowRunResponse };
-  "workflow1.reload": { request: WorkflowReloadRequest; response: WorkflowReloadResponse };
-  "workflow1.status": { request: WorkflowStatusRequest; response: WorkflowStatusResponse };
-  "workflow1.step": { request: WorkflowStepRequest; response: WorkflowStepResponse };
-  "workflow1.list": { request: WorkflowListRequest; response: WorkflowListResponse };
-  "workflow1.pin": { request: WorkflowPinRequest; response: WorkflowPinResponse };
-  "workflow1.step_start": { request: WorkflowStepStartRequest; response: WorkflowStepStartResponse };
-  "workflow1.step_end": { request: WorkflowStepEndRequest; response: WorkflowStepEndResponse };
-  "workflow1.step_transcript": { request: WorkflowStepTranscriptRequest; response: WorkflowStepTranscriptResponse };
-  "workflow1.set_status": { request: WorkflowSetStatusRequest; response: WorkflowSetStatusResponse };
-  "workflow1.pause": { request: WorkflowPauseRequest; response: WorkflowPauseResponse };
-  "workflow1.unpause": { request: WorkflowUnpauseRequest; response: WorkflowUnpauseResponse };
-  "workflow1.steer": { request: WorkflowSteerRequest; response: WorkflowSteerResponse };
-  "workflow1.state": { request: WorkflowStateRequest; response: WorkflowStateResponse };
-  "workflow1.events": { request: WorkflowEventsRequest; response: WorkflowEventsResponse };
-  "workflow1.event_done": { request: WorkflowEventDoneRequest; response: WorkflowEventDoneResponse };
   "workflow.run": { request: Workflow2RunRequest; response: Workflow2RunResponse };
   "workflow.script": { request: Workflow2ScriptRequest; response: Workflow2ScriptResponse };
   "workflow.apply": { request: Workflow2ApplyRequest; response: Workflow2ApplyResponse };
@@ -1254,6 +1159,4 @@ export interface MethodMap {
   "workflow.post": { request: Workflow2PostRequest; response: Workflow2PostResponse };
   "workflow.status_line": { request: Workflow2StatusLineRequest; response: Workflow2StatusLineResponse };
   "workflow.ended": { request: Workflow2EndedRequest; response: Workflow2EndedResponse };
-  "workflow1.settings": { request: WorkflowSettingsRequest; response: WorkflowSettingsResponse };
-  "workflow1.set": { request: WorkflowSetRequest; response: WorkflowSetResponse };
 }

@@ -19,7 +19,7 @@ func (e *ChainError) Error() string { return e.Message }
 
 // receiver decides who receives for a session now, and the chain of command is its one rule. A session may address its
 // parent and any session under its parent: its siblings, its own children and theirs, and so on down. Root, with no
-// parent, may address any session under it. A crew may address only its parent. reach is false for anyone else, such as
+// parent, may address any session under it. reach is false for anyone else, such as
 // a grandparent or another branch. The owner and the engine may address any session, and a session itself. What a session sends its parent goes, while the parent cannot receive, to the parent's nearest
 // ancestor that can, ending at root; why then says what stops the parent. Anything else goes where it was sent.
 //
@@ -32,16 +32,16 @@ func receiver(ctx context.Context, tx rowQuerier, from contract.Principal, to co
 		return to, "", true, nil
 	}
 	var parent string
-	var crew, under bool
+	var under bool
 	// under: the top of from's reach, its parent or else from itself as root, is an ancestor of to.
-	err = tx.QueryRowContext(ctx, `WITH RECURSIVE f AS (SELECT COALESCE(s.parent,'') AS parent,EXISTS(SELECT 1 FROM workflow_runs w WHERE w.session=s.id) AS crew FROM sessions s WHERE s.id=?),
+	err = tx.QueryRowContext(ctx, `WITH RECURSIVE f AS (SELECT COALESCE(s.parent,'') AS parent FROM sessions s WHERE s.id=?),
 		up(id) AS (SELECT parent FROM sessions WHERE id=? AND parent IS NOT NULL UNION SELECT p.parent FROM sessions p JOIN up ON p.id=up.id WHERE p.parent IS NOT NULL)
-		SELECT f.parent,f.crew,EXISTS(SELECT 1 FROM up WHERE up.id=CASE f.parent WHEN '' THEN ? ELSE f.parent END) FROM f`, from.Session, to, from.Session).Scan(&parent, &crew, &under)
+		SELECT f.parent,EXISTS(SELECT 1 FROM up WHERE up.id=CASE f.parent WHEN '' THEN ? ELSE f.parent END) FROM f`, from.Session, to, from.Session).Scan(&parent, &under)
 	if err != nil {
 		return "", "", false, err
 	}
 	if parent == "" || string(to) != parent {
-		return to, "", under && !crew, nil
+		return to, "", under, nil
 	}
 	for id := to; ; {
 		var up, state, boxState, reason string
@@ -82,10 +82,10 @@ func cantReceive(state string, closed bool, boxState contract.BoxState, reason s
 
 // NoticeReply is the reply channel of an input that wakes session about work it holds: a PR, an issue, its subscription,
 // or its own workflow or in-box agent moves the job its parent gave it, so the parent gets the final response, as it does
-// after a brief. Root and crews answer nobody here, and a session that already owes its parent a reply settles both with one.
+// after a brief. Root answers nobody here, and a session that already owes its parent a reply settles both with one.
 func NoticeReply(ctx context.Context, tx rowQuerier, session contract.SessionID) (contract.ReplyChannel, error) {
 	var parent contract.SessionID
-	err := tx.QueryRowContext(ctx, "SELECT COALESCE(parent,'') FROM sessions WHERE id=?1 AND NOT EXISTS(SELECT 1 FROM workflow_runs WHERE session=?1)", session).Scan(&parent)
+	err := tx.QueryRowContext(ctx, "SELECT COALESCE(parent,'') FROM sessions WHERE id=?", session).Scan(&parent)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && parent == "" {
 		return contract.ReplyChannel{Kind: contract.ReplyNone}, nil
 	}
@@ -129,15 +129,11 @@ type rowQuerier interface {
 // chainRefusal is the one line that refuses a session's message outside its chain of command.
 func chainRefusal(ctx context.Context, q rowQuerier, session contract.SessionID) error {
 	var parent string
-	var crew bool
-	err := q.QueryRowContext(ctx, "SELECT COALESCE((SELECT p.name FROM sessions p WHERE p.id=s.parent),''),EXISTS(SELECT 1 FROM workflow_runs w WHERE w.session=s.id) FROM sessions s WHERE s.id=?", session).Scan(&parent, &crew)
+	err := q.QueryRowContext(ctx, "SELECT COALESCE((SELECT p.name FROM sessions p WHERE p.id=s.parent),'') FROM sessions s WHERE s.id=?", session).Scan(&parent)
 	if err != nil {
 		return err
 	}
-	switch {
-	case crew:
-		return &ChainError{Message: fmt.Sprintf("a workflow can message only its parent (%s).", parent)}
-	case parent == "":
+	if parent == "" {
 		return &ChainError{Message: "you can message sessions under you; a post that mentions no session goes to the owner."}
 	}
 	return &ChainError{Message: fmt.Sprintf("you can message your parent (%s), your siblings and your own children, and everyone below them; your parent passes anything else on.", parent)}

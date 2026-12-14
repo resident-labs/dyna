@@ -187,10 +187,9 @@ func (s *Store) CheckLegacyWork(ctx context.Context, routes LegacyRoutes) error 
 }
 
 func (l LegacyRoutes) check(ctx context.Context, tx sqlQuery) error {
-	// Old agent records have no reliable dispatch model. A crew cannot run on
-	// compute at all. Neither is safe to move partway through its run.
+	// Old agent records have no reliable dispatch model, so they cannot move mid-run.
 	var busy bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM agents WHERE state=?) OR EXISTS(SELECT 1 FROM workflow_runs WHERE state=?)`, AgentRunning, contract.WorkflowRunning).Scan(&busy); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM agents WHERE state=?)`, AgentRunning).Scan(&busy); err != nil {
 		return err
 	}
 	if busy {
@@ -353,9 +352,9 @@ func (s *Store) ProviderRuntimeStarting(ctx context.Context, attempt private.Act
 		// After a restart, identifying a co-located registration requires a
 		// strict scan with the previous runtime gone. Do not race recovery by
 		// starting another one first. Roll back the live marker on refusal.
-		var unidentified, engines, execEngine int
-		if err := tx.QueryRowContext(ctx, `SELECT count(*) FILTER (WHERE engine_host IS NULL),count(*) FILTER (WHERE engine_host=1),count(*) FILTER (WHERE engine_host=1 AND exec_only)
-            FROM hosts WHERE EXISTS (SELECT 1 FROM agy_cutover WHERE state='verified')`).Scan(&unidentified, &engines, &execEngine); err != nil {
+		var unidentified, engines, invalidEngine int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FILTER (WHERE engine_host IS NULL),count(*) FILTER (WHERE engine_host=1),count(*) FILTER (WHERE engine_host=1 AND NOT (`+soleEngine+`))
+            FROM hosts h WHERE EXISTS (SELECT 1 FROM agy_cutover WHERE state='verified')`).Scan(&unidentified, &engines, &invalidEngine); err != nil {
 			return err
 		}
 		if unidentified > 0 {
@@ -364,8 +363,8 @@ func (s *Store) ProviderRuntimeStarting(ctx context.Context, attempt private.Act
 		if engines > 1 {
 			return errors.New("multiple registrations identify the engine's machine; resolve the duplicate registrations before retrying Antigravity")
 		}
-		if execEngine > 0 {
-			return errors.New("the engine cannot serve Antigravity on an exec-only registration")
+		if invalidEngine > 0 {
+			return errors.New("the engine cannot serve Antigravity on an exec-only registration or an ambiguous compute route")
 		}
 		return nil
 	})

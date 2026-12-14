@@ -11,8 +11,7 @@ import (
 )
 
 // EngineObserver uses real store fences and a scripted transport. Identify
-// the engine only after the verified strict cutover; the first activation
-// refusal on an already identified engine is unchanged.
+// the engine after verification to exercise the change in placement role.
 func EngineObserver(t testing.TB, st *store.Store, name contract.HostName) *PlacementObserver {
 	t.Helper()
 	ctx := t.Context()

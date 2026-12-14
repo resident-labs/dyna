@@ -22,7 +22,7 @@ start passes a minute, the goal item it is on, and `waiting: …` when no turn r
 | `boxState` pending, `boxReason` set | waiting for a place | table in step 4 |
 | creating or starting for minutes | a start step is slow | `start.step`, step 4 |
 | `turn` and `activity` set | a turn is running | step 2 |
-| `waiting` set, no `turn` | waiting on its jobs, children, a workflow or the owner | normal |
+| `waiting` set, no `turn` | waiting on its jobs, children or the owner | normal |
 | `stopped` | quiet for 10 minutes; the next input starts it again | normal |
 | `failed` | the box failed | its cause, step 3 |
 | `lost` | its host stopped answering; it waits for that host, never moves | step 5 |

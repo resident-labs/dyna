@@ -190,8 +190,8 @@ func TestLocalPiGWaitsForTheLastHolder(t *testing.T) {
 
 func TestLocalPiGRefusesLiveWorkflows(t *testing.T) {
 	for name, stmt := range map[string]string{
-		"crew":  `INSERT INTO workflow_runs(id,room,session,name,description,script,args,profiles,repo,commit_sha,image,state,started_at) VALUES('crew','r','s3','crew','','','','[]','','','','running',0)`,
-		"inbox": `INSERT INTO wf_runs(id,room,session,name,description,script,version,args,profiles,inbox,state,started_at) VALUES('wf','r','s3','inbox','','',1,'','[]',1,'idle',0)`,
+		"one-shot": `INSERT INTO wf_runs(id,room,session,name,description,script,version,args,profiles,inbox,state,started_at) VALUES('wf','r','s3','run','','',1,'','[]',0,'running',0)`,
+		"inbox":    `INSERT INTO wf_runs(id,room,session,name,description,script,version,args,profiles,inbox,state,started_at) VALUES('wf','r','s3','inbox','','',1,'','[]',1,'idle',0)`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newGateRig(t, gateProfiles)

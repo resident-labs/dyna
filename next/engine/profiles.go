@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log"
 	"maps"
@@ -228,22 +227,11 @@ func (s *Service) ProfileList(ctx context.Context, who contract.Principal, _ con
 
 // AllowedModels returns the models a session may call: its profile's, and the ones its last turns ran on. A session
 // that changed profile needs the old model until it has moved: its running turn keeps that model, and its next turn
-// compacts on it. The old model stays reachable after its profile is removed. A crew may also call every model of its
-// script's profiles.
+// compacts on it. The old model stays reachable after its profile is removed.
 func (s *Service) AllowedModels(ctx context.Context, session store.Session) ([]string, error) {
 	_, allowed, err := s.profiles.Model(session.Profile)
 	if err != nil {
 		return nil, err
-	}
-	run, err := s.store.SessionWorkflow(ctx, session.ID)
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		return nil, err
-	}
-	for _, name := range run.Profiles {
-		// A profile removed during a run has no models left, so its workers fail like any refused call.
-		if _, models, err := s.profiles.Model(name); err == nil {
-			allowed = append(allowed, models...)
-		}
 	}
 	// The agents of the session's workflows v2 runs run in its box and call the models of their runs' profiles.
 	names, err := s.store.LiveWorkflow2Profiles(ctx, session.ID)
@@ -540,7 +528,7 @@ func (s *Service) withProfile(name contract.ProfileName, fn func(profileView, co
 	return fn(view, p)
 }
 
-// wakeWorkflowsOnProfile wakes the box streams, which send a reload if the crew's profiles changed.
+// Wake the owners of live runs that use this profile, even if their sessions use a different one.
 func (s *Service) wakeWorkflowsOnProfile(ctx context.Context, name contract.ProfileName) {
 	sessions, err := s.store.WorkflowsOnProfile(context.WithoutCancel(ctx), name)
 	if err != nil {
@@ -548,14 +536,6 @@ func (s *Service) wakeWorkflowsOnProfile(ctx context.Context, name contract.Prof
 		return
 	}
 	s.live.Wake(sessions, nil)
-}
-
-// pigOnly applies only to the retiring v1 workflow crews.
-func (s *Service) pigOnly(name contract.ProfileName, what string) *contract.Error {
-	if s.profiles.Harness(name) == contract.HarnessAgy {
-		return invalid(fmt.Sprintf("profile %s runs on agy, and %s run only on PiG profiles; pick a profile whose harness is pig", name, what))
-	}
-	return nil
 }
 
 // HoldBoxLaunch also covers sessions assigned before their box ever said hello.
@@ -582,13 +562,8 @@ func (s *Service) AgyProfile(name contract.ProfileName) bool {
 }
 
 // checkHarnessSwitch refuses a live session's move between pig and agy that cannot be made, with the next step. The session keeps
-// its volume, so its earlier files carry over to the new harness as a handoff; what cannot move is the host, and a workflow's crew.
+// its volume, so its earlier files carry over to the new harness as a handoff; what cannot move is the host.
 func (s *Service) checkHarnessSwitch(ctx context.Context, target store.Session, profile contract.ProfileName, split bool) *contract.Error {
-	if _, err := s.store.SessionWorkflow(ctx, target.ID); err == nil {
-		return invalid(fmt.Sprintf("session %s is a workflow's crew, and a crew runs only on PiG profiles; a profile whose harness is pig is the only one it can use", target.Name))
-	} else if !errors.Is(err, store.ErrNotFound) {
-		return failure(err)
-	}
 	if split {
 		return nil
 	}

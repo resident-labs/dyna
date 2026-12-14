@@ -52,13 +52,13 @@ func checkProfilePlacement(ctx context.Context, q sqlQuery, session contract.Ses
 	if admission.Activation.Account == "" {
 		return nil
 	}
-	// A legacy crew needs its local harness. Even an idle inbox can start
+	// Even an idle inbox can start
 	// an agent on the next item. A local turn can drain on its dispatched
 	// model (RecentTurnModels), but not if the change may drop its pin.
 	var localPiG, blocked bool
 	err := q.QueryRowContext(ctx, `SELECT b.harness='pig',
  NOT (b.harness='' AND EXISTS (SELECT 1 FROM box_workspaces w WHERE w.box=b.id AND w.conversations))
- AND (b.harness='agy' OR EXISTS (SELECT 1 FROM workflow_runs WHERE session=?1)
+ AND (b.harness='agy'
  OR EXISTS (SELECT 1 FROM wf_runs WHERE session=?1 AND state IN ('running','idle'))
  OR EXISTS (SELECT 1 FROM turns WHERE session=?1 AND ended_at IS NULL AND
  (harness!='pig' OR dispatched_model='' OR dispatched_model=?2 OR EXISTS (SELECT 1 FROM session_accounts WHERE session=?1))))

@@ -47,9 +47,10 @@ no_process() {
 # The expected observation stays with the engine. Bracket the inventory
 # with process and isolation samples; an absent/duplicate subject is loss.
 phase=51
-provider=${3:-}
+mount=$3
+provider=${4:-}
 if [[ -n $provider ]]; then
- before=$(perl -e "$5" -- "$provider" "$4") || exit 37
+ before=$(perl -e "$6" -- "$provider" "$5") || exit 37
  [[ $before =~ ^[0-9a-f]{64}$ ]] || exit 37
 else
  no_process
@@ -73,10 +74,9 @@ if [[ -n $pod_list ]]; then
   printf 'pod %s %s\n' "$pod" "${BASH_REMATCH[1]}"
  done <<< "$pod_list"
 fi
-disk() { find "$volume_root" -mindepth 1 -maxdepth 1 -name 'dyna-box-*' -printf '%f\n' | sort; }
+disk() { find "$volume_root" -mindepth 1 -maxdepth 1 -name 'dyna-box-*' \( -name $'*\n*' -printf '!\n' -o -printf '%f\n' \) | sort; }
 phase=56
 on_disk=$(disk) || exit 33
-[[ $names == "$on_disk" ]] || exit 81
 # Deletion by stack label can also select volumes outside the name prefix.
 phase=57
 tagged=$(podman volume ls --format '{{.Name}}' --filter label=dyna.stack | sort) || exit 33
@@ -89,6 +89,47 @@ without_locks() (
  for fd in "${held[@]}"; do exec {fd}<&- || exit 72; done
  "$@"
 )
+# A pre-rotation volume removal could leave an unregistered directory.
+# It is not a volume: guardedNamespaceScript still rejects any use of it.
+# Never ignore a listed volume missing on disk, or a stack fragment.
+# Pin only existing historical locks; do not initialize a namespace.
+# A new writer creates .rotate. Reject it or any other generation change.
+detached=()
+if [[ $names != "$on_disk" ]]; then
+ (( ${#on_disk} <= 524288 )) || exit 80
+ listed=()
+ if [[ -n $names ]]; then mapfile -t listed <<< "$names"; fi
+ i=0
+ while IFS= read -r name; do
+  if [[ $name == "${listed[i]-}" && -n $name ]]; then i=$((i+1)); continue; fi
+  [[ $name =~ ^dyna-box-(box_[0-7][0-9A-HJKMNP-TV-Z]{25})$ ]] || exit 81
+  id=${BASH_REMATCH[1]}
+  base=$root/locks/box-$id
+  [[ -f $base.lock && ! -L $base.lock && -f $base.epoch && ! -L $base.epoch ]] || exit 81
+  exec {lock}< "$base.lock" || exit 81
+  without_locks flock -sn "$lock" || exit 73
+  held+=("$lock")
+  IFS= read -r value < "$base.epoch" && [[ $value =~ ^[1-9][0-9]{0,16}$ ]] || exit 81
+  detached+=("$id $lock $value")
+ done <<< "$on_disk"
+ (( i == ${#listed[@]} )) || exit 81
+fi
+detached_snapshot() {
+ local entry id fd epoch base value artifacts
+ for entry in "${detached[@]}"; do
+  read -r id fd epoch <<< "$entry"
+  base=$root/locks/box-$id
+  artifacts=("$base".*)
+  [[ ${#artifacts[@]} == 2 && ! -L $base.lock && /proc/$$/fd/$fd -ef $base.lock && ! -L $base.epoch && -f $base.epoch ]] || return 1
+  IFS= read -r value < "$base.epoch" && [[ $value == "$epoch" ]] || return 1
+ done
+ podman unshare perl -MFcntl=:DEFAULT -MErrno=ENOENT -e '` + agyVolumeIdentity + `
+  my $base = shift;
+  for (@ARGV) {
+   my ($id) = split;
+   print "detached ",volume_identity("$base/dyna-box-$id",0),"\n";
+  }' -- "$volume_root" "${detached[@]}" </dev/null
+}
 expected=
 declare -A epochs=()
 selected=()
@@ -124,6 +165,12 @@ done <<< "$names"
 inspect_locked() {
 trap timed_out TERM
 phase=59
+if (( ${#detached[@]} )); then
+ old=$(detached_snapshot) || exit 81
+ mapfile -t prior <<< "$old"
+ (( ${#prior[@]} == ${#detached[@]} )) || exit 81
+ printf '%s\n' "$old"
+fi
 # Keep all namespace locks while inspecting one exact set. The projection
 # stays on this host. A partial command, duplicate or missing row is failure.
 if (( ${#selected[@]} )); then
@@ -190,19 +237,44 @@ if (( ${#all[@]} )); then
  format='{"ID":{{json .ID}},"Name":{{json .Name}},"Box":{{json (index .Config.Labels "dyna.box")}},"Stack":{{json (index .Config.Labels "dyna.stack")}},"Pod":{{json .Pod}},"Infra":{{json .IsInfra}},"Status":{{json .State.Status}},"PID":{{.State.Pid}},"Restart":{{json .HostConfig.RestartPolicy.Name}},"Mounts":[{{range $i,$m := .Mounts}}{{if $i}},{{end}}{"Type":{{json .Type}},"Source":{{json .Source}},"Destination":{{json .Destination}},"Name":{{json .Name}},"RW":{{.RW}}}{{end}}]}'
  first=$(podman container inspect --format "$format" -- "${all[@]}") || exit 38
  phase=61
- # A bind alias cannot be classified by its spelling. Do not descend into it.
- podman container inspect --format '{{range .Mounts}}{{if eq .Type "bind"}}{{printf "%s\x00" .Source}}{{end}}{{end}}' -- "${all[@]}" |
-  while IFS= read -r -d '' source; do
-   source=${source##*$'\n'}
-   [[ $source == /* && $(realpath -m -- "$source") == "$source" ]] || exit 38
-   case "$source" in
-    "$root/agy/antigravity"|"$root/agy/accounts/main") ;;
-    "$root/agy"|"$root/agy/"*) exit 38;;
-   esac
-  done || exit 38
+ # Decode the same projection that is repeated and checked by the engine.
+ sources=$(perl -e '` + agyBindSources + `' -- "$mount" "${#first}" <<< "$first") || exit 38
+ witness=
+ share_view='` + agyShareView + `'
+ observe_share() {
+  local peer
+  peer=$(podman unshare perl -e "$share_view" -- "$mount" "$EUID" </dev/null) || return 1
+  [[ -n $peer ]] && perl -e "$share_view" -- "$mount" "$EUID" "$peer" </dev/null
+ }
+ if [[ $'\n'$sources == *$'\n'S/* ]]; then
+  witness=$(observe_share) && [[ -n $witness ]] || exit 91
+  # Bracket two identical container observations with the live mount.
+  sample=$(podman container inspect --format "$format" -- "${all[@]}") || exit 38
+  [[ $first == "$sample" ]] || exit 36
+ fi
+ # Keep the resolver in its own pipeline child. A hung filesystem must
+ # not hold the shell that reports timeout and releases the namespace locks.
+ [[ $'\n'$sources == *$'\n'complete ]] || exit 38
+ printf '%s\n' "$sources" | while IFS= read -r row; do
+  case $row in
+   complete) break;;
+   S/*) [[ -n $witness ]] || exit 91; [[ $witness == local ]] || continue;;
+   B/*) ;;
+   *) exit 38;;
+  esac
+  source=${row:1}
+  resolved=$(realpath -m -- "$source") && [[ $resolved == "$source" ]] || exit 38
+  case "$source" in
+   "$root/agy/antigravity"|"$root/agy/accounts/main") ;;
+   "$root/agy"|"$root/agy/"*) exit 38;;
+  esac
+ done || exit 38
  phase=62
  last=$(podman container inspect --format "$format" -- "${all[@]}") || exit 38
  [[ $first == "$last" ]] || exit 36
+ if [[ -n $witness ]]; then
+  again=$(observe_share) && [[ $again == "$witness" ]] || exit 91
+ fi
  printf '%s\n' "$first"
 fi
 phase=63
@@ -213,10 +285,13 @@ phase=65
 end_disk=$(disk) || exit 33
 phase=66
 end_pods=$(pods) || exit 33
-[[ $pod_list == "$end_pods" && $ids == "$end_ids" && $names == "$end_names" && $names == "$end_disk" ]] || exit 36
+[[ $pod_list == "$end_pods" && $ids == "$end_ids" && $names == "$end_names" && $on_disk == "$end_disk" ]] || exit 36
+if (( ${#detached[@]} )); then
+ current=$(detached_snapshot) && [[ $current == "$old" ]] || exit 36
+fi
 phase=67
 if [[ -n $provider ]]; then
- after=$(perl -e "$5" -- "$provider" "$4") || exit 37
+ after=$(perl -e "$6" -- "$provider" "$5") || exit 37
  [[ $before == "$after" ]] || exit 37
 else
  no_process
@@ -300,7 +375,7 @@ func (h *Host) inspectAgy(ctx context.Context, ssh []string, cutover string, pro
 	if budget < time.Millisecond {
 		return nil, context.DeadlineExceeded
 	}
-	args := []string{"timeout", "-k", "1s", fmt.Sprintf("%.3fs", budget.Seconds()), "bash", "-c", agyRetainedScript, "dyna-agy-retained", h.dataDir, cutover}
+	args := []string{"timeout", "-k", "1s", fmt.Sprintf("%.3fs", budget.Seconds()), "bash", "-c", agyRetainedScript, "dyna-agy-retained", h.dataDir, cutover, (box.Layout{HostData: h.dataDir}).HostShareMount()}
 	if proof != (ProviderProof{}) {
 		args = append(args, proof.id, proof.launch, providerObservation)
 	}
@@ -364,6 +439,8 @@ func (h *Host) inspectAgy(ctx context.Context, ssh []string, cutover string, pro
 			return nil, inventoryFailure{"volume-directory", "could not verify volume directories without following links"}
 		case 90:
 			return nil, errInventoryOutput
+		case 91:
+			return nil, inventoryFailure{"share-mount", "could not verify the live room share mount"}
 		case 124, 137:
 			// A marker can only refine a timeout, never change its outcome.
 			for code, name := range inventoryPhases {
@@ -478,6 +555,12 @@ func retainedNamespaces(out []byte, root, cutover string) ([]box.RetainedNamespa
 				return nil, errInventorySnapshot
 			}
 			pods[parts[1]] = contract.BoxID(parts[2])
+		case bytes.HasPrefix(line, []byte("detached ")):
+			key := strings.TrimSuffix(string(line[len("detached "):]), "\n")
+			if m := volumeIdentity.FindStringSubmatch(key); len(m) == 0 || m[2] != "" || physical[key] {
+				return nil, errInventorySnapshot
+			}
+			physical[key] = true // not in volumes or boxes: no consumer may claim it
 		case bytes.HasPrefix(line, []byte("volume ")):
 			parts := strings.Fields(string(line))
 			if len(parts) != 5 {

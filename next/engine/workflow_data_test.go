@@ -164,69 +164,6 @@ func proveDataDownload(t *testing.T, s *Service, ctx context.Context, room contr
 	t.Logf("recipient has %s (logical %s), %d exact bytes; authenticated download and replay passed", file.Path, logical, len(want))
 }
 
-func TestWorkflowFinalDataDelivery(t *testing.T) {
-	for _, size := range []int{1023, 1024, 1025} {
-		t.Run(fmt.Sprint(size), func(t *testing.T) {
-			w := setupWorkflow(t)
-			w.SetLayout(box.Layout{Data: t.TempDir()})
-			caller := contract.Principal{Kind: contract.PrincipalSession, Session: w.root}
-			started, crew := w.start(caller, workflowScript)
-			turn := w.turn(crew)
-			data := `{"value":"` + strings.Repeat("雪", (size-12)/3) + strings.Repeat("x", (size-12)%3) + `"}`
-			if len(data) != size {
-				t.Fatalf("fixture bytes %d", len(data))
-			}
-			var output contract.TurnOutputRequest
-			wire := fmt.Sprintf(`{"turn":%q,"outcome":"completed","final":%q,"data":%q}`, turn.Turn, data, data)
-			if err := json.Unmarshal([]byte(wire), &output); err != nil {
-				t.Fatal(err)
-			}
-			if _, p := w.TurnOutput(w.ctx, crew, output); p != nil {
-				t.Fatal(p)
-			}
-			if _, p := w.TurnOutput(w.ctx, crew, output); p != nil {
-				t.Fatalf("final retry: %v", p)
-			}
-			events, problem := w.EventsList(w.ctx, w.owner, contract.EventsListRequest{Room: w.room, Limit: 100})
-			if problem != nil {
-				t.Fatal(problem)
-			}
-			finals := 0
-			for _, event := range events.Events {
-				if ended, ok := event.Body.(contract.TurnEnded); ok && ended.Session == crew.Session {
-					finals++
-					if size > 1024 && (ended.DataAttachment == nil || *ended.DataAttachment != 0) {
-						t.Fatal("final file identity missing")
-					}
-					if size <= 1024 && ended.DataAttachment != nil {
-						t.Fatal("inline final unexpectedly associated with a file")
-					}
-				}
-			}
-			if finals != 1 {
-				t.Fatalf("final retry stored %d replies", finals)
-			}
-			ch, p := testChannel(t, w.Service, w.ctx, caller)
-			if p != nil {
-				t.Fatal(p)
-			}
-			input := (<-ch).Body.(contract.TurnStart).Inputs[0]
-			if size > 1024 {
-				if strings.Contains(input.Text, data) || !strings.Contains(input.Text, "data: /box/attachments/") || !strings.Contains(input.Text, "Attached:") {
-					t.Fatalf("final JSON wall/no file: %+v", input)
-				}
-				proveDataDownload(t, w.Service, w.ctx, w.room, w.root, input, []byte(data))
-			} else if !strings.Contains(input.Text, "data:\n{") || len(input.Files) != 0 {
-				t.Fatalf("small result missing inline: %+v", input)
-			}
-			status, p := w.WorkflowStatus(w.ctx, w.owner, contract.WorkflowStatusRequest{Run: started.Run})
-			if p != nil || status.Run.Result != data {
-				t.Fatalf("journal lost result: %+v %v", status.Run, p)
-			}
-		})
-	}
-}
-
 func TestWorkflowPostDataContractsAndForward(t *testing.T) {
 	s, room, worker, ctx := setup(t)
 	s.SetLayout(box.Layout{Data: t.TempDir()})
@@ -301,20 +238,6 @@ func TestWorkflowHugeTranscriptDataHasReadableReference(t *testing.T) {
 	bytes, err := os.ReadFile(s.layout.File(room, item.DataRef.File.SHA256))
 	if err != nil || string(bytes) != string(raw) {
 		t.Fatalf("reference lost data: %d %v", len(bytes), err)
-	}
-}
-
-func TestWorkflowDataNullFinalJournal(t *testing.T) {
-	w := setupWorkflow(t)
-	w.SetLayout(box.Layout{Data: t.TempDir()})
-	started, crew := w.start(w.owner, workflowScript)
-	turn := w.turn(crew)
-	if _, p := w.TurnOutput(w.ctx, crew, contract.TurnOutputRequest{Turn: turn.Turn, Outcome: contract.TurnCompleted, Data: contract.JSONData(`null`)}); p != nil {
-		t.Fatal(p)
-	}
-	status, p := w.WorkflowStatus(w.ctx, w.owner, contract.WorkflowStatusRequest{Run: started.Run})
-	if p != nil || status.Run.Result != "null" {
-		t.Fatalf("null lost: %+v %v", status.Run, p)
 	}
 }
 

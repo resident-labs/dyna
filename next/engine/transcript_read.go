@@ -192,7 +192,7 @@ func (s *Service) TranscriptRead(ctx context.Context, caller contract.Principal,
 			}
 			switch {
 			case req.Step != "":
-				ranges = slices.DeleteFunc(ranges, func(r store.TranscriptTurnRange) bool { return r.Path != worker.Step.Transcript })
+				ranges = slices.DeleteFunc(ranges, func(r store.TranscriptTurnRange) bool { return r.Path != worker.Transcript })
 			case req.Agent != "":
 				ranges = ranges[:0]
 				r, err := s.store.AgentRange(ctx, agent)
