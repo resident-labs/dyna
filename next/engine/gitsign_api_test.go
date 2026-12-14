@@ -134,7 +134,7 @@ func TestACommitSignedThroughTheEngineVerifies(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(runtime) })
-	sockets := api.NewSockets(api.New(boxService{Service: s}, nil), runtime, uint32(os.Getuid()), nil)
+	sockets := api.NewSockets(api.New(newBoxService(s), nil), runtime, uint32(os.Getuid()), nil)
 	t.Cleanup(func() { _ = sockets.Close() })
 	if err := sockets.AddBox(record.Box, worker.Session, room); err != nil {
 		t.Fatal(err)

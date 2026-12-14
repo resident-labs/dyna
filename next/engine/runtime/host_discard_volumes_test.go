@@ -173,7 +173,8 @@ func TestExplicitGoneHostDiscardRetiresOnlyItsNativeVolumeOwner(t *testing.T) {
 			if _, err := f.st.TransitionBox(context.Background(), current, contract.BoxReady, "", contract.Event{ID: "after-abandon-ready", Room: "r", Time: f.now, From: contract.Principal{Kind: contract.PrincipalEngine}, Body: contract.BoxChanged{}}); err != nil {
 				t.Fatal(err)
 			}
-			active, _, _, err := f.st.Dispatch(context.Background(), "s", "after-abandon-turn", contract.Event{ID: "after-abandon-turn-event", Room: "r", Time: f.now, From: contract.Principal{Kind: contract.PrincipalEngine}}, false)
+			d, err := f.st.DispatchConversation(context.Background(), "s", "after-abandon-turn", contract.Event{ID: "after-abandon-turn-event", Room: "r", Time: f.now, From: contract.Principal{Kind: contract.PrincipalEngine}}, false, false, store.ConversationPlan{})
+			active := d.Turn
 			if err != nil || active != "after-abandon-turn" {
 				t.Fatalf("accepted wake could not dispatch after explicit release: %s %v", active, err)
 			}

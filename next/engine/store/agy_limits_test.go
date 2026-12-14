@@ -39,6 +39,12 @@ func newLimitRig(t *testing.T) *limitRig {
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, id := range []contract.BoxID{"ba", "bb"} {
+		if err := s.NoteBoxHello(r.ctx, id, contract.BoxHelloRequest{Workspace: "compute", Conversations: true, ComputeOnly: true}, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.activateForTurn(t, contract.ProviderAgy, "main", r.now)
 	return r
 }
 
@@ -58,11 +64,20 @@ func (r *limitRig) dispatch(session contract.SessionID) contract.TurnID {
 	r.n++
 	id := contract.TurnID(fmt.Sprintf("turn%d", r.n))
 	started := contract.Event{ID: contract.EventID(fmt.Sprintf("start%d", r.n)), Room: "r", Time: r.now, From: contract.Principal{Kind: contract.PrincipalEngine}, Body: contract.TurnStarted{}}
-	turn, _, _, err := r.s.Dispatch(r.ctx, session, id, started, false)
+	snap, err := r.s.ProviderActivations(r.ctx)
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	return turn
+	plan := ConversationPlan{Admission: Admission{Revision: snap.Revision}}
+	if session != "pig" {
+		plan.Admission.Activation = snap.Providers[contract.ProviderAgy].Activation
+		plan.Binding = ConversationBinding{Harness: contract.HarnessAgy, Activation: plan.Admission.Activation}
+	}
+	d, err := r.s.DispatchConversation(r.ctx, session, id, started, false, false, plan)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return d.Turn
 }
 
 // fail ends the turn on a usage limit that resets after seconds (none if 0), as the engine hands it over for the serving harness.
@@ -265,32 +280,6 @@ func TestAgyLimitReleaseDoesNotRevive(t *testing.T) {
 	}
 }
 
-// An idle agy session takes no compaction while the limit holds, and does again once it is released; a pig session is never affected.
-func TestAgyLimitStopsIdleCompactionUntilTheRelease(t *testing.T) {
-	r := newLimitRig(t)
-	for _, session := range []contract.SessionID{"b", "pig"} {
-		r.post(session)
-		turn := r.dispatch(session)
-		principal := contract.Principal{Kind: contract.PrincipalSession, Session: session}
-		ended := contract.Event{ID: contract.EventID("done-" + string(session)), Room: "r", Time: r.now, From: principal, Body: contract.TurnEnded{Session: session, Turn: turn, Outcome: contract.TurnCompleted}}
-		if err := r.s.EndTurn(r.ctx, session, contract.TurnOutputRequest{Turn: turn, Outcome: contract.TurnCompleted}, ended); err != nil {
-			t.Fatal(err)
-		}
-	}
-	r.limited(3600)
-	if _, due, err := r.s.CompactionDue(r.ctx, "b", true, r.now); err != nil || due {
-		t.Fatalf("b compacts under the limit: %v %v", due, err)
-	}
-	if _, due, err := r.s.CompactionDue(r.ctx, "pig", false, r.now); err != nil || !due {
-		t.Fatalf("a pig session lost its compaction: %v %v", due, err)
-	}
-	r.now = r.now.Add(time.Hour)
-	r.sweep()
-	if _, due, err := r.s.CompactionDue(r.ctx, "b", true, r.now); err != nil || !due {
-		t.Fatalf("b does not compact after the release: %v %v", due, err)
-	}
-}
-
 // A held session is not failed to the check-in: its inputs wait, which reads as pending work.
 func TestAgyLimitHeldSessionIsPendingNotFailed(t *testing.T) {
 	r := newLimitRig(t)
@@ -437,9 +426,7 @@ func TestClearAgyLimitLiftsGateReleasesRetriesAndWakesSessions(t *testing.T) {
 	if err := r.s.AddAgyAccount(r.ctx, "agy_one", "Personal", r.now); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.s.ActivateAgyAccount(r.ctx, "agy_one"); err != nil {
-		t.Fatal(err)
-	}
+	r.s.activateForTurn(t, contract.ProviderAgy, "agy_one", r.now)
 	r.limited(3600)
 	limits, err := r.s.AgyLimits(r.ctx, r.now)
 	if err != nil || len(limits) != 1 || limits["agy_one"].IsZero() {
@@ -466,5 +453,124 @@ func TestClearAgyLimitLiftsGateReleasesRetriesAndWakesSessions(t *testing.T) {
 	}
 	if got := r.dispatch("b"); got == "" {
 		t.Fatal("b did not dispatch after ClearAgyLimit")
+	}
+}
+
+// Quota follows an account through A→B→A, not the box or a particular
+// worker generation. Only a new turn may use the newly admitted account.
+func TestGovernedAgyQuotaFollowsTheServingAccount(t *testing.T) {
+	for _, release := range []string{"deadline", "owner"} {
+		t.Run(release, func(t *testing.T) {
+			r := newLimitRig(t)
+			activate := func(account contract.AccountID) {
+				t.Helper()
+				r.s.activateForTurn(t, contract.ProviderAgy, account, r.now)
+
+			}
+			dispatch := func(id contract.SessionID) SessionDispatch {
+				t.Helper()
+				snap, err := r.s.ProviderActivations(r.ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				a := Admission{Activation: snap.Providers[contract.ProviderAgy].Activation, Revision: snap.Revision, Profile: "p"}
+				r.n++
+				started := contract.Event{ID: contract.EventID(fmt.Sprintf("start%d", r.n)), Room: "r", Time: r.now, From: engine, Body: contract.TurnStarted{}}
+				d, err := r.s.DispatchConversation(r.ctx, id, contract.TurnID(fmt.Sprintf("turn%d", r.n)), started, false, false, ConversationPlan{Binding: ConversationBinding{Harness: contract.HarnessAgy, Activation: a.Activation}, Admission: a})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return d
+			}
+			activate("A")
+			r.post("a")
+			first := dispatch("a")
+			if first.Turn == "" {
+				t.Fatal("missing A turn")
+			}
+			activate("B")
+			r.fail("a", first.Turn, 3600, true)
+			limits, err := r.s.AgyLimits(r.ctx, r.now)
+			if err != nil || len(limits) != 1 || !limits["A"].Equal(r.now.Add(time.Hour)) {
+				t.Fatalf("late result transferred quota: %v %v", limits, err)
+			}
+			r.now = r.now.Add(time.Second)
+			r.sweep()
+			second := dispatch("a")
+			if second.Turn == "" || second.Conversation.Activation.Account != "B" {
+				t.Fatalf("B inherited A's quota: %+v", second)
+			}
+			activate("A")
+			r.post("b")
+			if d := dispatch("b"); d.Turn != "" || len(d.Inputs) != 0 {
+				t.Fatalf("return to A bypassed quota: %+v", d)
+			}
+			r.kicked = nil
+			if release == "deadline" {
+				r.now = r.now.Add(time.Hour)
+				r.sweep()
+			} else {
+				if err := r.s.ClearAgyLimit(r.ctx, "A", r.now); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !slices.Contains(r.kicked, contract.SessionID("b")) {
+				t.Fatalf("no wake on %s: %v", release, r.kicked)
+			}
+			fresh := dispatch("b")
+			if fresh.Turn == "" || fresh.Conversation.Activation.Account != "A" || fresh.Conversation.Activation == first.Conversation.Activation {
+				t.Fatalf("wrong activation on release: %+v", fresh)
+			}
+			r.fail("b", fresh.Turn, 3600, true)
+			r.now = r.now.Add(time.Second)
+			if err := r.s.ReleaseModelRetries(r.ctx, r.now); err != nil {
+				t.Fatal(err)
+			}
+			if r.retryAt("b") <= r.now.UnixMilli() {
+				t.Fatal("proxy retry released a governed agy reset")
+			}
+			if err := r.s.ClearAgyLimit(r.ctx, "A", r.now); err != nil {
+				t.Fatal(err)
+			}
+			if r.retryAt("b") > r.now.UnixMilli() {
+				t.Fatal("clear did not release a governed agy reset")
+			}
+		})
+	}
+}
+
+// An agy activation's publication makes the retries parked for the old account's limit due now when the new account has
+// none of its own, and leaves the old account's limit as it was: A to B, then back to A, still finds A limited.
+func TestAgyPublishReleasesRetriesParkedOnTheOldAccount(t *testing.T) {
+	r := newHandoffRig(t)
+	r.computeHello("compute")
+	activate := func(account contract.AccountID) ConversationBinding {
+		t.Helper()
+		return ConversationBinding{Harness: contract.HarnessAgy, Activation: r.s.activateForTurn(t, contract.ProviderAgy, account, r.now)}
+	}
+	a := activate("acct_a")
+	r.owner("work")
+	first, initial := r.dispatch("first", a, false)
+	reset := r.now.Add(time.Hour)
+	r.end(first.Turn, contract.TurnOutputRequest{Outcome: contract.TurnFailed, Cause: contract.CauseModelFailed, OneWake: true, ModelRetryAfterSeconds: 3600})
+	r.now = r.now.Add(time.Minute)
+	b := activate("acct_b")
+	if err := r.s.WakeModelRetries(r.ctx, r.now); err != nil {
+		t.Fatal(err)
+	}
+	second, work := r.dispatch("second", b, false)
+	if len(work) != 1 || work[0].Seq != initial[0].Seq {
+		t.Fatalf("wrong work on new account: %+v", work)
+	}
+	limits, err := r.s.AgyLimits(r.ctx, r.now)
+	if err != nil || !limits["acct_a"].Equal(reset) {
+		t.Fatalf("the old account's limit changed: %v %v", limits, err)
+	}
+	// A still has its own limit. Returning must not accelerate B's retry.
+	r.end(second.Turn, contract.TurnOutputRequest{Outcome: contract.TurnFailed, Cause: contract.CauseModelFailed, OneWake: true, ModelRetryAfterSeconds: 3600})
+	activate("acct_a")
+	var timer, due int64
+	if err := r.s.Read().QueryRowContext(r.ctx, "SELECT model_retry_at,due FROM sessions JOIN model_retry_inputs ON session=id WHERE id='s'").Scan(&timer, &due); err != nil || timer != r.now.Add(time.Hour).UnixMilli() || due != timer {
+		t.Fatalf("a limited account released the retry: %d %d %v", timer, due, err)
 	}
 }

@@ -500,3 +500,79 @@ func TestTranscriptFeedMessagesAndSent(t *testing.T) {
 		t.Fatalf("digest missing service.sent steps: %q", joined)
 	}
 }
+
+func TestTranscriptWorkflowInputsAreNotSentPosts(t *testing.T) {
+	s, ctx, caller := transcriptCaller(t)
+	session, err := s.store.Session(ctx, caller.Session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := contract.WorkflowVia{Run: "wf_review", Name: "review", Node: "first", Label: "Check", Item: "pr-1"}
+	if p := s.ownerInput(ctx, session, first, "", contract.PostRequest{Text: "first"}); p != nil {
+		t.Fatal(p)
+	}
+	channel, p := testChannel(t, s, ctx, caller)
+	if p != nil {
+		t.Fatal(p)
+	}
+	start := (<-channel).Body.(contract.TurnStart)
+	second := contract.WorkflowVia{Run: first.Run, Name: first.Name, Node: "second", Label: first.Label, Item: "pr-2"}
+	if p := s.ownerInput(ctx, session, second, "", contract.PostRequest{Text: "second"}); p != nil {
+		t.Fatal(p)
+	}
+	steer := (<-channel).Body.(contract.TurnSteer)
+	lines := fmt.Sprintf(`{"type":"message","id":"u1","timestamp":"1970-01-01T00:00:02Z","message":{"role":"user","deliveryId":"%d"}}`+"\n"+
+		`{"type":"message","id":"u2","timestamp":"1970-01-01T00:00:04Z","message":{"role":"user","deliveryId":"%d"}}`+"\n", start.Inputs[0].Delivery, steer.Input.Delivery)
+	if _, p := appendTranscript(s, ctx, caller, "workflow.jsonl", 0, lines); p != nil {
+		t.Fatal(p)
+	}
+	page, p := s.TranscriptRead(ctx, theOwner, contract.TranscriptReadRequest{Session: caller.Session, Turn: start.Turn})
+	if p != nil || len(page.Turns) != 1 {
+		t.Fatalf("read: %v, turns: %d", p, len(page.Turns))
+	}
+	turn := page.Turns[0]
+	if len(turn.Inputs) != 2 || turn.Inputs[1].Via == nil || *turn.Inputs[1].Via != first {
+		t.Fatalf("inputs: %+v", turn.Inputs)
+	}
+	if len(turn.Items) != 1 || turn.Items[0].Kind != contract.TranscriptSteer || turn.Items[0].Via == nil || *turn.Items[0].Via != second {
+		t.Fatalf("want just the second worker's steer, got %+v", turn.Items)
+	}
+}
+
+func TestTranscriptCallPostsByteOverflowPointsToFirstOmission(t *testing.T) {
+	s, ctx, caller := transcriptCaller(t)
+	delivery := startTranscriptTurn(t, s, ctx, caller, 0, nil)
+	session, err := s.store.Session(ctx, caller.Session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := fmt.Sprintf(`{"type":"message","id":"u","message":{"role":"user","deliveryId":"%d"}}
+{"type":"message","id":"a","message":{"role":"assistant","content":[{"type":"toolCall","id":"call","name":"post","arguments":{}}]}}
+`, delivery)
+	if _, problem := appendTranscript(s, ctx, caller, "a.jsonl", 0, data); problem != nil {
+		t.Fatal(problem)
+	}
+	var seqs []int64
+	if err := s.store.Write(ctx, func(tx *sql.Tx) error {
+		for i := 0; i < 12; i++ {
+			post := contract.PostCreated{ToolCallID: "call", Text: strings.Repeat("\x01", 4096), Home: contract.Conversation{Kind: contract.ConversationFeed}}
+			seq, err := s.store.AppendEvent(tx, contract.Event{ID: contract.EventID(fmt.Sprintf("post-%d", i)), Room: session.Room, From: caller, Time: time.Unix(2, 0), Body: post})
+			if err != nil {
+				return err
+			}
+			seqs = append(seqs, seq)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	page, problem := s.TranscriptRead(ctx, theOwner, contract.TranscriptReadRequest{Session: caller.Session, Turn: "turn_a", Page: contract.TranscriptPageMandatoryItems})
+	if problem != nil || len(page.Turns) != 1 || len(page.Turns[0].Items) != 1 {
+		t.Fatalf("page failed: %v", problem)
+	}
+	item := page.Turns[0].Items[0]
+	next := item.PostsNext
+	if len(item.Posts) != 3 || item.PostsOmitted != 9 || next == nil || next.Seq != seqs[3] || next.Room != session.Room {
+		t.Fatalf("kept=%d omitted=%d next=%+v, want 3/9 and seq %d", len(item.Posts), item.PostsOmitted, next, seqs[3])
+	}
+}

@@ -20,11 +20,6 @@ type HostexecRunner interface {
 	StopHostexec(context.Context, contract.HostName, string) error
 }
 
-// SetHostPromoter gives host set the full host check that an exec-only host passes before it takes boxes or runners.
-func (s *Service) SetHostPromoter(f func(context.Context, contract.HostName, bool) error) {
-	s.promoteHost = f
-}
-
 func (s *Service) SetHostexecRunner(r HostexecRunner) { s.hostexec = r }
 
 func (s *Service) matchHostexec(ctx context.Context, room contract.RoomID, who contract.Principal, host contract.HostName) (contract.Grant, error) {

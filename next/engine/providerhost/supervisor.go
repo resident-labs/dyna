@@ -1,0 +1,559 @@
+// Package providerhost manages rootless provider containers on the engine host.
+// It has no compute placement, room, box credentials or workspace mounts.
+package providerhost
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/resident-labs/dyna/box"
+	"github.com/resident-labs/dyna/box/egress"
+	"github.com/resident-labs/dyna/box/images"
+	"github.com/resident-labs/dyna/box/podman"
+	"github.com/resident-labs/dyna/box/provider"
+	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/contract/private"
+)
+
+var (
+	errLookup                = errors.New("could not inspect provider container")
+	ErrDisconnected          = errors.New("provider link disconnected")
+	ErrRuntimeLost           = errors.New("provider runtime identity lost: hold for a new activation")
+	ErrConversationLost      = errors.New("provider conversation lost: reconcile before a fresh generation")
+	ErrRetirementUnconfirmed = errors.New("provider conversation retirement unconfirmed")
+	ErrCapacity              = errors.New("provider runtime capacity exhausted")
+)
+
+// The installation has one engine. Serialize the count and reservation across
+// providers: five 4 GiB ceilings leave 10 GiB of the 30 GiB host for other work.
+var startLock sync.Mutex
+
+// Supervisor records one immutable boot receipt per activation. The account
+// gate serializes changes and a fixed name excludes overlapping runtimes.
+type Supervisor struct {
+	Layout           box.Layout
+	Binary           string
+	ActivationServes func(context.Context, private.Activation) (bool, error)
+	mu               sync.Mutex
+	agy              *agyBoot
+	exit             *exit
+
+	linksMu  sync.Mutex
+	links    map[net.Conn]struct{}
+	shutdown bool
+}
+
+const (
+	runtimeBinary   = "/opt/dyna/runtime"
+	activationLabel = "dyna.provider.activation"
+)
+
+func name(a private.Activation) string {
+	return fmt.Sprintf("dyna-provider-%x", sha256.Sum256([]byte(a.Provider)))
+}
+
+func identity(a private.Activation) string {
+	return fmt.Sprintf("%x", sha256.Sum256(fmt.Appendf(nil, "%q:%q:%d", a.Provider, a.Account, a.Generation)))
+}
+
+func validBoot(boot string) bool {
+	return len(boot) >= 16 && len(boot) <= 80 && !strings.ContainsAny(boot, " \t\r\n\x00")
+}
+
+// An interrupted start may not have published a receipt. A damaged receipt
+// is different: we cannot establish which immutable container must be gone.
+func (s *Supervisor) receipt(a private.Activation) (id, boot string, err error) {
+	if !filepath.IsAbs(s.Layout.Data) {
+		return "", "", errors.New("missing provider boot directory")
+	}
+	record, err := os.ReadFile(s.Layout.ProviderBoot(identity(a)))
+	if errors.Is(err, os.ErrNotExist) {
+		return "", "", nil
+	}
+	id, boot, ok := strings.Cut(string(record), " ")
+	if b, decodeErr := hex.DecodeString(id); err != nil || !ok || decodeErr != nil || len(b) != 32 || !validBoot(boot) {
+		return "", "", ErrRuntimeLost
+	}
+	return id, boot, nil
+}
+
+func exists(ctx context.Context, ref string) (bool, error) {
+	if err := exec.CommandContext(ctx, "podman", "container", "exists", ref).Run(); err != nil {
+		var exit *exec.ExitError
+		if ctx.Err() == nil && errors.As(err, &exit) && exit.ExitCode() == 1 {
+			return false, nil
+		}
+		return false, errLookup
+	}
+	return true, nil
+}
+
+// lookup returns an immutable container ID. A name is never enough authority to
+// attach to (or remove) a container; it can be reused while the engine is down.
+func lookup(ctx context.Context, a private.Activation) (id string, running bool, err error) {
+	if a.Provider == "" || a.Account == "" || a.Generation <= 0 {
+		return "", false, errors.New("missing provider activation")
+	}
+	if present, err := exists(ctx, name(a)); err != nil || !present {
+		return "", false, err
+	}
+	out, err := exec.CommandContext(ctx, "podman", "container", "inspect", "--format", `{{.ID}} {{.State.Running}} {{index .Config.Labels "`+activationLabel+`"}}`, name(a)).Output()
+	if err != nil {
+		return "", false, errLookup
+	}
+	fields := strings.Fields(string(out))
+	if len(fields) != 3 || fields[2] != identity(a) || (fields[1] != "true" && fields[1] != "false") {
+		return "", false, ErrRuntimeLost
+	}
+	if b, err := hex.DecodeString(fields[0]); err != nil || len(b) != 32 {
+		return "", false, ErrRuntimeLost
+	}
+	return fields[0], fields[1] == "true", nil
+}
+
+// Start never adopts another activation or restarts a stopped runtime. A failed
+// start leaves the provider held until Stop confirms cleanup. Only the CLI needs
+// a local sign-in: PiG uses the activation-bound engine proxy over the link.
+func (s *Supervisor) Start(ctx context.Context, a private.Activation) error {
+	return s.start(ctx, a, noSmoke)
+}
+
+func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke smokeMode) (result error) {
+	// Reserve an unproven boot before any I/O. Revoke must be able to
+	// invalidate it without waiting for Podman or the receipt sync.
+	var pending *agyBoot
+	if a.Provider == contract.ProviderAgy {
+		s.mu.Lock()
+		if s.agy != nil {
+			s.mu.Unlock()
+			return ErrRuntimeLost
+		}
+		pending = &agyBoot{activation: a, revoked: make(chan struct{})}
+		s.agy = pending
+		s.mu.Unlock()
+		defer func() {
+			if result != nil {
+				s.Revoke(a)
+			}
+		}()
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	startLock.Lock()
+	defer startLock.Unlock()
+	id, running, err := lookup(ctx, a)
+	if err != nil {
+		return err
+	}
+	original, previous, err := s.receipt(a)
+	if err != nil {
+		return err
+	}
+	fresh := original == ""
+	// A persisted receipt alone cannot re-establish an agy process tree.
+	verify := pending != nil || smoke == proofSmoke
+	if original != id || verify && !fresh {
+		return smoke.loss("preflight-identity")
+	}
+	var expected podman.ProviderSpec
+	if fresh {
+		// A standalone smoke run uses the same rootless Podman store as the
+		// engine, so it must also take part in the count-and-launch exclusion.
+		runtimeDir := os.Getenv("XDG_RUNTIME_DIR")
+		if !filepath.IsAbs(runtimeDir) {
+			return errors.New("missing rootless runtime directory")
+		}
+		lock, err := os.OpenFile(filepath.Join(runtimeDir, "dyna-provider-start.lock"), os.O_CREATE|os.O_RDWR, 0600)
+		if err != nil {
+			return err
+		}
+		defer lock.Close()
+		if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+			return errors.New("another provider start is in progress")
+		}
+		out, err := exec.CommandContext(ctx, "podman", "ps", "--all", "--filter", "label="+activationLabel, "--quiet").Output()
+		if err != nil {
+			return errors.New("could not verify runtime capacity")
+		}
+		if len(strings.Fields(string(out))) >= 5 {
+			return ErrCapacity
+		}
+		expected, err = s.launch(ctx, a, smoke)
+		if err != nil {
+			return err
+		}
+		id, running, err = lookup(ctx, a)
+		if err != nil {
+			if err == ErrRuntimeLost {
+				return smoke.loss("launch-ownership")
+			}
+			return err
+		}
+		if id != expected.ID {
+			return smoke.loss("launch-id")
+		}
+	}
+	if !running {
+		return smoke.loss("launch-stopped")
+	}
+	var proof podman.ProviderProof
+	if verify {
+		proof, err = podman.CaptureProvider(ctx, expected)
+		if err != nil {
+			return smoke.loss("before-probe: " + err.Error())
+		}
+	}
+	boot, err := exec.CommandContext(ctx, "podman", "exec", id, runtimeBinary, "provider-link", "probe").Output()
+	if err != nil || !validBoot(string(boot)) {
+		if smoke == proofSmoke {
+			if err != nil {
+				return errors.New("provider proof: probe-exec")
+			}
+			return errors.New("provider proof: probe-receipt")
+		}
+		return errors.New("provider runtime not ready")
+	}
+	if !fresh {
+		if previous != string(boot) {
+			return ErrRuntimeLost
+		}
+		return nil
+	}
+	if verify {
+		after, err := podman.CaptureProvider(ctx, expected)
+		if err != nil {
+			return smoke.loss("after-probe: " + err.Error())
+		}
+		if after != proof {
+			return smoke.loss("observation-changed")
+		}
+	}
+	if err := s.recordBoot(a, id, string(boot)); err != nil {
+		return err
+	}
+	if pending != nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.agy != pending {
+			return ErrRuntimeLost
+		}
+		pending.proof = proof
+	}
+	return nil
+}
+
+// launch returns exactly the identity and mounts used for this activation.
+// Never rediscover expected paths from a later binary or from Podman inspect.
+func (s *Supervisor) launch(ctx context.Context, a private.Activation, smoke smokeMode) (podman.ProviderSpec, error) {
+	if !filepath.IsAbs(s.Binary) || strings.Contains(s.Binary, ":") {
+		return podman.ProviderSpec{}, errors.New("invalid runtime binary mount")
+	}
+	spec := podman.ProviderSpec{Name: name(a), ActivationLabel: identity(a), ReadOnlyBinds: map[string]string{runtimeBinary: s.Binary}}
+	args := []string{"run", "--detach", "--pull=never", "--name", spec.Name, "--label", activationLabel + "=" + spec.ActivationLabel,
+		"--cgroupns=private", "--cpus=4", "--memory=4g", "--memory-swap=4g", "--pids-limit=1024", "--tmpfs=/tmp:" + podman.ProviderTmpfsOptions,
+		"--network=none", "--http-proxy=false", "--read-only", "--cap-drop=all", "--security-opt=no-new-privileges",
+		"--userns=keep-id:uid=1000,gid=1000", "--user=1000:1000", "--workdir=/tmp", "--log-driver=none"}
+	adapter := "pig"
+	if smoke != noSmoke {
+		adapter = "smoke"
+		if smoke == proofSmoke {
+			if err := s.addProofFixtures(spec.ReadOnlyBinds); err != nil {
+				return podman.ProviderSpec{}, err
+			}
+		}
+	} else if a.Provider == contract.ProviderAgy {
+		account := string(a.Account)
+		if !filepath.IsAbs(s.Layout.HostData) || strings.Contains(s.Layout.HostData, ":") || !filepath.IsLocal(account) || filepath.Base(account) != account || account == "." || strings.Contains(account, ":") {
+			return podman.ProviderSpec{}, errors.New("invalid agy account mount")
+		}
+		token := s.Layout.HostAgyToken(account)
+		info, err := os.Lstat(token)
+		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+			return podman.ProviderSpec{}, errors.New("agy account token unavailable")
+		}
+		dir, err := egressDir(a)
+		if err != nil {
+			return podman.ProviderSpec{}, err
+		}
+		if err := os.Mkdir(dir, 0700); err != nil {
+			return podman.ProviderSpec{}, err
+		}
+		spec.ReadOnlyBinds[provider.EgressDir] = dir
+		spec.ReadOnlyBinds[box.AgyBinary] = s.Layout.HostAgyBinary()
+		spec.ReadOnlyBinds[provider.TokenPath] = token
+		adapter = "agy"
+	}
+	for _, target := range slices.Sorted(maps.Keys(spec.ReadOnlyBinds)) {
+		args = append(args, "--volume", spec.ReadOnlyBinds[target]+":"+target+":ro")
+	}
+	// The base image's tini would be PID 1 instead of our pinned executable.
+	args = append(args, "--init=false", "--entrypoint="+runtimeBinary, "localhost/"+podman.BaseTag(images.BaseContainerfile), "provider-runtime", adapter)
+	launched, err := exec.CommandContext(ctx, "podman", args...).Output()
+	if err != nil {
+		return podman.ProviderSpec{}, errors.New("could not start provider container")
+	}
+	spec.ID = strings.TrimSpace(string(launched))
+	return spec, nil
+}
+
+func (s *Supervisor) recordBoot(a private.Activation, id, boot string) error {
+	claim := s.Layout.ProviderBoot(identity(a))
+	if err := os.MkdirAll(filepath.Dir(claim), 0700); err != nil {
+		return err
+	}
+	file, err := os.OpenFile(claim, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	if _, err := io.WriteString(file, id+" "+boot); err != nil {
+		return err
+	}
+	if err := file.Sync(); err != nil {
+		return err
+	}
+	dir, err := os.Open(filepath.Dir(claim))
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.Sync()
+}
+
+// Revoke invalidates the boot proof before joining live tunnels. The durable
+// gate denies future CONNECTs, even from a racing worker attachment.
+func (s *Supervisor) Revoke(a private.Activation) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.agy != nil && s.agy.activation == a {
+		close(s.agy.revoked)
+		s.agy = nil
+	}
+	if s.exit != nil && s.exit.activation == a {
+		s.stopEgress()
+	}
+}
+
+// Stop is idempotent, including after a crash between podman rm and publishing
+// the next activation. A failed inspection is not evidence of absence.
+func (s *Supervisor) Stop(ctx context.Context, a private.Activation) error {
+	return s.stop(ctx, a, false)
+}
+
+// StopPublished is recovery after a successful launch. Unlike an interrupted
+// start, a published generation must have a receipt, even on a retry after
+// removal. Never reconstruct the lost boot proof from that receipt.
+func (s *Supervisor) StopPublished(ctx context.Context, a private.Activation) error {
+	return s.stop(ctx, a, true)
+}
+
+func (s *Supervisor) stop(ctx context.Context, a private.Activation, requireReceipt bool) error {
+	s.Revoke(a)
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	id, _, err := lookup(ctx, a)
+	if err != nil {
+		return err
+	}
+	original, _, err := s.receipt(a)
+	if err != nil {
+		return err
+	}
+	if requireReceipt && original == "" {
+		return ErrRuntimeLost
+	}
+	if id != "" {
+		if original != "" && original != id {
+			return ErrRuntimeLost
+		}
+		if exec.CommandContext(ctx, "podman", "rm", "--force", "--time=5", id).Run() != nil {
+			return errors.New("could not remove provider container")
+		}
+		original = id
+		if present, err := exists(ctx, name(a)); err != nil || present {
+			return errors.New("provider container name not confirmed absent")
+		}
+	}
+	// A rename makes the fixed name available without stopping the old
+	// account. Never remove a renamed container; hold until its ID is gone.
+	if original != "" {
+		if present, err := exists(ctx, original); err != nil || present {
+			return errors.New("provider container ID not confirmed absent")
+		}
+	}
+	if a.Provider == contract.ProviderAgy {
+		dir, err := egressDir(a)
+		if err != nil {
+			return err
+		}
+		return os.RemoveAll(dir)
+	}
+	return nil
+}
+
+func (s *Supervisor) link(ctx context.Context, a private.Activation, session contract.SessionID, generation, op string) (*exec.Cmd, error) {
+	if session == "" || generation == "" {
+		return nil, errors.New("missing runtime conversation binding")
+	}
+	check, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	id, running, err := lookup(check, a)
+	if err != nil {
+		// Failed observation denies this link, not the activation. Only the
+		// engine may retry with Resume, never by recreating the worker.
+		if err == errLookup {
+			return nil, ErrDisconnected
+		}
+		if err == ErrRuntimeLost {
+			s.Revoke(a)
+		}
+		return nil, err
+	}
+	original, boot, err := s.receipt(a)
+	if !running || err != nil || original != id {
+		s.Revoke(a)
+		return nil, ErrRuntimeLost
+	}
+	key := fmt.Sprintf("%x", sha256.Sum256(fmt.Appendf(nil, "%q:%q", session, generation)))
+	return exec.CommandContext(ctx, "podman", "exec", "-i", id, runtimeBinary, "provider-link", op, key, boot), nil
+}
+
+// Retire permanently ends one native conversation, never its compute or the
+// other workers in this provider. ErrDisconnected means the lookup failed
+// before any retire command. Once attempted, only confirmation is success.
+func (s *Supervisor) Retire(ctx context.Context, a private.Activation, session contract.SessionID, generation string) error {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	cmd, err := s.link(ctx, a, session, generation, "retire")
+	if err != nil {
+		return err
+	}
+	if cmd.Run() != nil {
+		return ErrRetirementUnconfirmed
+	}
+	return nil
+}
+
+// CloseLinks shuts down all engine transports after the model drain, before
+// the store closes. Canceling their parent alone only schedules socket closes.
+// A link whose handshake is still pending must not start serving afterwards.
+func (s *Supervisor) CloseLinks() {
+	s.linksMu.Lock()
+	defer s.linksMu.Unlock()
+	s.shutdown = true
+	for conn := range s.links {
+		conn.Close()
+	}
+}
+
+// Serve opens one session-bound stream from the engine. Only this handler can
+// receive requests on it; the worker cannot name an engine principal or a box.
+// No request is retried here, including one interrupted during an engine deploy.
+func (s *Supervisor) Serve(ctx context.Context, a private.Activation, session contract.SessionID, generation string, handler http.Handler) error {
+	return s.serve(ctx, a, session, generation, handler, "attach")
+}
+
+// Resume attaches only to a known live or cleanly parked worker. Use it for
+// reconnects and after engine restart whenever first creation isn't certain.
+func (s *Supervisor) Resume(ctx context.Context, a private.Activation, session contract.SessionID, generation string, handler http.Handler) error {
+	return s.serve(ctx, a, session, generation, handler, "resume")
+}
+
+func (s *Supervisor) serve(ctx context.Context, a private.Activation, session contract.SessionID, generation string, handler http.Handler, op string) error {
+	if handler == nil {
+		return errors.New("missing runtime handler")
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd, err := s.link(ctx, a, session, generation, op)
+	if err != nil {
+		return err
+	}
+	pair, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	local, remote := os.NewFile(uintptr(pair[0]), "runtime-server"), os.NewFile(uintptr(pair[1]), "runtime-link")
+	conn, err := net.FileConn(local)
+	local.Close()
+	if err != nil {
+		remote.Close()
+		return err
+	}
+	defer conn.Close()
+	cmd.Stdin, cmd.Stdout = remote, remote
+	err = cmd.Start()
+	remote.Close()
+	if err != nil {
+		return errors.New("could not open provider link")
+	}
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
+	defer func() { cancel(); _ = cmd.Wait() }()
+	conn.SetReadDeadline(time.Now().Add(30 * time.Second))
+	var status [1]byte
+	if _, err := io.ReadFull(conn, status[:]); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return ErrDisconnected
+	}
+	switch string(status[:]) {
+	case provider.LinkReady:
+	case provider.ConversationLost:
+		return ErrConversationLost
+	case provider.RuntimeLost:
+		s.Revoke(a)
+		return ErrRuntimeLost
+	case provider.AtCapacity:
+		return ErrCapacity
+	case provider.Unconfirmed:
+		return ErrRetirementUnconfirmed
+	default:
+		return errors.New("unsupported provider link")
+	}
+	if a.Provider == contract.ProviderAgy {
+		release, err := s.acquireEgress(a, egress.PublicDial())
+		if err != nil {
+			return err
+		}
+		defer release()
+	}
+	conn.SetReadDeadline(time.Time{})
+	s.linksMu.Lock()
+	if s.shutdown {
+		s.linksMu.Unlock()
+		return context.Canceled
+	}
+	if s.links == nil {
+		s.links = make(map[net.Conn]struct{})
+	}
+	s.links[conn] = struct{}{}
+	s.linksMu.Unlock()
+	// Cancellation closes the socket via AfterFunc above. Let net/http cancel
+	// the requests when that happens, never before: an open socket could still
+	// deliver a shutdown-induced 503 as a terminal refusal to the worker.
+	provider.ServeLink(context.WithoutCancel(ctx), conn, handler)
+	s.linksMu.Lock()
+	delete(s.links, conn)
+	s.linksMu.Unlock()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return ErrDisconnected
+}

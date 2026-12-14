@@ -65,7 +65,7 @@ func (r *handoffRig) end(turn contract.TurnID, out contract.TurnOutputRequest) {
 
 func (r *handoffRig) switchTo(profile contract.ProfileName, harness *HarnessSwitch) error {
 	event := contract.Event{ID: contract.EventID("switch" + string(profile)), Room: "r", Time: r.now, From: contract.Principal{Kind: contract.PrincipalOwner}, Body: contract.SessionProfileChanged{Session: "s", Profile: profile}}
-	err := r.s.SetSessionProfile(r.ctx, "s", r.profile, profile, event, harness)
+	err := r.s.SetSessionProfile(r.ctx, "s", r.profile, profile, event, harness, Admission{})
 	if err == nil {
 		r.profile = profile
 	}
@@ -99,7 +99,7 @@ func TestHandoffOutlastsTheTurnRunningWhenItWasSet(t *testing.T) {
 	r.owner("next")
 	r.now = r.now.Add(time.Second)
 	// The box restarts for the new harness; it says hello, and the turn that starts then carries the handoff.
-	if err := r.s.NoteBoxHello(r.ctx, "b", r.handoff(), "agy", true); err != nil {
+	if err := r.s.NoteBoxHello(r.ctx, "b", contract.BoxHelloRequest{LaunchGen: r.handoff(), CanHandoff: true}, contract.HarnessPig); err != nil {
 		t.Fatal(err)
 	}
 	r.start("t2")
@@ -153,7 +153,7 @@ func TestDispatchHonoursTheFenceInItsOwnWrite(t *testing.T) {
 	if fence, err := r.s.HandoffFence(r.ctx, "s"); err != nil || fence == 0 {
 		t.Fatalf("fence %d: %v", fence, err)
 	}
-	if err := r.s.NoteBoxHello(r.ctx, "b", r.handoff(), "agy", true); err != nil {
+	if err := r.s.NoteBoxHello(r.ctx, "b", contract.BoxHelloRequest{LaunchGen: r.handoff(), CanHandoff: true}, contract.HarnessPig); err != nil {
 		t.Fatal(err)
 	}
 	if fence, err := r.s.HandoffFence(r.ctx, "s"); err != nil || fence != 0 {
@@ -169,7 +169,7 @@ func TestDispatchHonoursTheFenceInItsOwnWrite(t *testing.T) {
 func TestHarnessSwitchChecksTheProfileItDecidedFrom(t *testing.T) {
 	r := newHandoffRig(t)
 	event := contract.Event{ID: "stale", Room: "r", Time: r.now, From: contract.Principal{Kind: contract.PrincipalOwner}, Body: contract.SessionProfileChanged{Session: "s", Profile: "g"}}
-	if err := r.s.SetSessionProfile(r.ctx, "s", "old", "g", event, &HarnessSwitch{}); err != ErrProfileChanged {
+	if err := r.s.SetSessionProfile(r.ctx, "s", "old", "g", event, &HarnessSwitch{}, Admission{}); err != ErrProfileChanged {
 		t.Fatalf("err = %v", err)
 	}
 	if r.handoff() != 0 {
@@ -183,7 +183,7 @@ func TestHarnessSwitchChecksTheBoxInItsOwnWrite(t *testing.T) {
 	if err := r.switchTo("g", &HarnessSwitch{RequireHandoff: true}); err != ErrNoHandoff {
 		t.Fatalf("err = %v", err)
 	}
-	if err := r.s.NoteBoxHello(r.ctx, "b", 0, "pig", true); err != nil {
+	if err := r.s.NoteBoxHello(r.ctx, "b", contract.BoxHelloRequest{CanHandoff: true}, "pig"); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.switchTo("g", &HarnessSwitch{RequireHandoff: true}); err != nil {
@@ -207,6 +207,7 @@ func TestHarnessSwitchLeavesAScheduledWakeAlone(t *testing.T) {
 		wakes int
 	}{
 		{"scheduled", contract.TurnOutputRequest{Outcome: contract.TurnFailed, Cause: contract.CauseModelFailed, ModelRetryAfterSeconds: 3600, OneWake: true}, 0},
+		{"setup refused", contract.TurnOutputRequest{Outcome: contract.TurnFailed, Cause: contract.CauseSetupFailed}, 1},
 		{"none scheduled", contract.TurnOutputRequest{Outcome: contract.TurnFailed, Cause: contract.CauseHarnessFailed, Error: "boom"}, 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -222,5 +223,90 @@ func TestHarnessSwitchLeavesAScheduledWakeAlone(t *testing.T) {
 				t.Fatalf("the switch added %d waking inputs, want %d", got, c.wakes)
 			}
 		})
+	}
+}
+
+func TestSetupFailureKeepsHandoffAndInputWithoutRetry(t *testing.T) {
+	r := newHandoffRig(t)
+	r.owner("original brief")
+	if err := r.switchTo("pig", &HarnessSwitch{}); err != nil {
+		t.Fatal(err)
+	}
+	gen := r.handoff()
+	if err := r.s.NoteBoxHello(r.ctx, "b", contract.BoxHelloRequest{LaunchGen: gen, CanHandoff: true}, contract.HarnessPig); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.start("t1"); got != "t1" {
+		t.Fatalf("no first turn: %q", got)
+	}
+	r.end("t1", contract.TurnOutputRequest{Outcome: contract.TurnFailed, Cause: contract.CauseSetupFailed, Error: "setup failed"})
+	r.now = r.now.Add(time.Hour)
+	if got := r.start("retry"); got != "" || gen == 0 || r.handoff() != gen {
+		t.Fatalf("unexpected retry or lost handoff: turn=%q generation=%d, want %d", got, r.handoff(), gen)
+	}
+	r.owner("try again")
+	if got := r.start("stalled"); got != "stalled" {
+		t.Fatalf("new wake dispatched %q", got)
+	}
+	r.end("stalled", contract.TurnOutputRequest{Outcome: contract.TurnStopped, Cause: contract.CauseNotStarted})
+	r.now = r.now.Add(time.Hour)
+	if got := r.start("retry"); got != "" || r.handoff() != gen {
+		t.Fatalf("stopped setup retried or lost handoff: turn=%q generation=%d, want %d", got, r.handoff(), gen)
+	}
+	r.owner("setup fixed")
+	if got := r.start("t2"); got != "t2" {
+		t.Fatalf("new wake dispatched %q", got)
+	}
+	var turn string
+	if err := r.s.Read().QueryRowContext(r.ctx, `SELECT d.turn FROM deliveries d JOIN events e ON e.seq=d.seq WHERE json_extract(e.body,'$.text')='original brief'`).Scan(&turn); err != nil || turn != "t2" {
+		t.Fatalf("original brief is on turn %q: %v", turn, err)
+	}
+	r.end("t2", contract.TurnOutputRequest{Outcome: contract.TurnCompleted})
+	if r.handoff() != 0 {
+		t.Fatal("the successful turn did not settle the handoff")
+	}
+}
+
+func TestLegacyAgyDoesNotDispatchOrWakeBeforePiGHandoff(t *testing.T) {
+	r := newHandoffRig(t)
+	r.owner("input")
+	r.start("old")
+	if _, err := r.s.writer.Exec("UPDATE turns SET harness='agy' WHERE id='old';UPDATE boxes SET harness='pig' WHERE id='b'"); err != nil {
+		t.Fatal(err)
+	}
+	if turn, _, _, err := r.s.Dispatch(r.ctx, "s", "late", contract.Event{}, true); err != nil || turn != "" {
+		t.Fatal("replayed old agy turn", turn, err)
+	}
+	if _, err := r.s.writer.Exec("UPDATE boxes SET harness='agy' WHERE id='b'"); err != nil {
+		t.Fatal(err)
+	}
+	if turn, _, _, err := r.s.Dispatch(r.ctx, "s", "replay", contract.Event{}, true); err != nil || turn != "" {
+		t.Fatal(turn, err)
+	}
+	r.end("old", contract.TurnOutputRequest{Outcome: contract.TurnFailed, Cause: contract.CauseModelFailed, OneWake: true, ModelRetryAfterSeconds: 30})
+	r.now = r.now.Add(time.Minute)
+	check := func(want int) {
+		t.Helper()
+		if err := r.s.WakeModelRetries(r.ctx, r.now); err != nil {
+			t.Fatal(err)
+		}
+		var count int
+		if err := r.s.Read().QueryRow("SELECT count(*) FROM deliveries WHERE to_id='s' AND state='pending' AND wake=1").Scan(&count); err != nil || count != want {
+			t.Fatal(count, err)
+		}
+	}
+	check(0)
+	if err := r.switchTo("pig", &HarnessSwitch{}); err != nil {
+		t.Fatal(err)
+	}
+	check(1)
+	if turn := r.start("unsafe"); turn != "" {
+		t.Fatal(turn)
+	}
+	if err := r.s.NoteBoxHello(r.ctx, "b", contract.BoxHelloRequest{LaunchGen: r.handoff()}, contract.HarnessPig); err != nil {
+		t.Fatal(err)
+	}
+	if turn := r.start("recover"); turn != "recover" {
+		t.Fatal(turn)
 	}
 }

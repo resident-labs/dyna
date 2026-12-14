@@ -6,7 +6,6 @@ import (
 	"encoding/binary"
 	"fmt"
 	"mime"
-	"os"
 	"path/filepath"
 	"strings"
 	"unicode/utf16"
@@ -39,74 +38,91 @@ var (
 		".pdf": "application/pdf", ".m4a": "audio/m4a", ".flac": "audio/flac", ".wav": "audio/wav", ".mp3": "audio/mpeg", ".ogg": "audio/ogg", ".aac": "audio/aac"}
 )
 
-// attachmentBlocks is T3's buildAntigravityPrompt for an input's files (ACPS:413-539). Images and audio go as base64 when
-// agy advertises them, a PDF as a resource link and text as an embedded resource when it advertises embedded context; any
-// other file, and any too large for its limit, stays path-only: the input's text already names its path. An image over its
-// limit fails the turn, as in T3. total is the bytes of native attachments already in the prompt. Dyna differs from T3 in one
-// way: a file that is not in the box (the frame says it could not be fetched) is skipped, where T3 fails the turn.
-func attachmentBlocks(files []contract.TurnFile, p *process, total *int64) ([]map[string]any, error) {
+type attachment struct {
+	path, mimeType string
+	limit          int64
+}
+
+// nativeAttachment skips unsupported and path-only files before fetching any
+// bytes. An over-limit image is a turn error, as in T3 (ACPS:413-539).
+func nativeAttachment(f contract.TurnFile, p *process, remaining int64) (attachment, error) {
+	ext := strings.ToLower(filepath.Ext(f.Path))
+	mt := extraTypes[ext]
+	if mt == "" {
+		mt, _, _ = strings.Cut(mime.TypeByExtension(ext), ";")
+	}
+	a := attachment{path: f.Path, mimeType: mt}
+	switch {
+	case imageTypes[mt] && p.image:
+		a.limit = maxImageBytes
+	case audioTypes[mt] && p.audio:
+		a.limit = maxAudioBytes
+	case mt == "application/pdf" && p.embedded:
+		a.limit = maxTotalBytes
+	case p.embedded && (strings.HasPrefix(mt, "text/") || textTypes[mt] || textExtensions[ext]):
+		a.limit = maxTextBytes
+		if mt == "" {
+			a.mimeType = "text/plain"
+		}
+	default:
+		return attachment{}, nil
+	}
+	if f.Bytes > a.limit || f.Bytes > remaining {
+		return attachment{}, a.tooLarge()
+	}
+	return a, nil
+}
+
+func (a attachment) tooLarge() error {
+	if imageTypes[a.mimeType] {
+		return fmt.Errorf("image %q is too large: agy accepts images up to 10 MiB and 50 MiB of native attachments per message", filepath.Base(a.path))
+	}
+	return nil // stays path-only
+}
+
+// attachmentBlocks uses the bytes returned by compute, not a provider-local
+// path. The URI labels the embedded resource; even a PDF is sent inline, not
+// as a resource_link that would need a second, unscoped filesystem read.
+func attachmentBlocks(attachments []attachment, files map[string][]byte) ([]map[string]any, error) {
 	var blocks []map[string]any
-	for _, f := range files {
-		name := filepath.Base(f.Path)
-		ext := strings.ToLower(filepath.Ext(name))
-		mimeType := extraTypes[ext]
-		if mimeType == "" {
-			mimeType, _, _ = strings.Cut(mime.TypeByExtension(ext), ";")
+	remaining := int64(maxTotalBytes)
+	for _, a := range attachments {
+		data, ok := files[a.path]
+		if !ok {
+			continue // the frame says the upload could not be fetched
 		}
-		image, audio, pdf := imageTypes[mimeType], audioTypes[mimeType], mimeType == "application/pdf"
-		text := strings.HasPrefix(mimeType, "text/") || textTypes[mimeType] || textExtensions[ext]
-		pathOnly := (image && !p.image) || (audio && !p.audio) || (!image && !audio && (!(pdf || text) || !p.embedded))
-		if pathOnly {
-			continue
-		}
-		info, err := os.Stat(f.Path)
-		if err != nil || !info.Mode().IsRegular() {
-			continue
-		}
-		limit := int64(maxTextBytes)
-		switch {
-		case image:
-			limit = maxImageBytes
-		case audio:
-			limit = maxAudioBytes
-		case pdf:
-			limit = maxTotalBytes
-		}
-		size := info.Size()
-		if size > limit || *total+size > maxTotalBytes {
-			if image {
-				return nil, fmt.Errorf("image %q is too large: agy accepts images up to 10 MiB and 50 MiB of native attachments per message", name)
+		size := int64(len(data))
+		if size > a.limit || size > remaining {
+			if err := a.tooLarge(); err != nil {
+				return nil, err
 			}
 			continue
 		}
-		uri := "file://" + filepath.ToSlash(f.Path)
-		if pdf {
-			*total += size
-			blocks = append(blocks, map[string]any{"type": "resource_link", "uri": uri, "name": name, "mimeType": mimeType, "size": size})
-			continue
-		}
-		data, err := os.ReadFile(f.Path)
-		if err != nil || int64(len(data)) > limit || *total+int64(len(data)) > maxTotalBytes {
-			continue
-		}
 		switch {
-		case image:
-			blocks = append(blocks, map[string]any{"type": "image", "data": base64.StdEncoding.EncodeToString(data), "mimeType": mimeType})
-		case audio:
-			blocks = append(blocks, map[string]any{"type": "audio", "data": base64.StdEncoding.EncodeToString(data), "mimeType": mimeType})
+		case imageTypes[a.mimeType]:
+			blocks = append(blocks, imageBlock(a.mimeType, base64.StdEncoding.EncodeToString(data)))
+		case audioTypes[a.mimeType]:
+			blocks = append(blocks, map[string]any{"type": "audio", "data": base64.StdEncoding.EncodeToString(data), "mimeType": a.mimeType})
 		default:
-			decoded, ok := decodeText(data)
-			if !ok {
-				continue // other encodings and binary data stay path-only
+			resource := map[string]any{"uri": "file://" + filepath.ToSlash(a.path), "mimeType": a.mimeType}
+			if a.mimeType == "application/pdf" {
+				resource["blob"] = base64.StdEncoding.EncodeToString(data)
+			} else {
+				decoded, ok := decodeText(data)
+				if !ok {
+					continue
+				}
+				resource["text"] = decoded
 			}
-			if mimeType == "" {
-				mimeType = "text/plain"
-			}
-			blocks = append(blocks, map[string]any{"type": "resource", "resource": map[string]any{"uri": uri, "mimeType": mimeType, "text": decoded}})
+			blocks = append(blocks, map[string]any{"type": "resource", "resource": resource})
 		}
-		*total += int64(len(data))
+		remaining -= size
 	}
 	return blocks, nil
+}
+
+func imageBlock(mimeType, data string) map[string]any {
+	return map[string]any{"type": "image", "data": data, "mimeType": mimeType}
 }
 
 // decodeText reads UTF-8, or UTF-16 with a byte order mark; a NUL byte or invalid text is binary.

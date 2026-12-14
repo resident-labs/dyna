@@ -124,6 +124,7 @@ func TestServiceWaitsForCPUWhenExistingLoadDoesNotFit(t *testing.T) {
 func TestServiceNeverGoesOnTheEngineHostAnExecOnlyHostOrANode(t *testing.T) {
 	engine := true
 	for name, mutate := range map[string]func(*Host){
+		"degraded":       func(h *Host) { h.Health = contract.HostDegraded },
 		"engine host":    func(h *Host) { h.EngineHost = &engine },
 		"exec only host": func(h *Host) { h.ExecOnly = true },
 		"pool node":      func(h *Host) { h.Pool = "boats" },

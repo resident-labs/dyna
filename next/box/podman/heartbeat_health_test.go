@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"reflect"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -26,8 +28,11 @@ func (r *healthProbeRunner) Run(_ context.Context, _ []byte, args ...string) ([]
 	state := r.state.Load()
 	for i, arg := range args {
 		if arg == "-O" && i+1 < len(args) {
-			if args[i+1] == "check" && state.masterDead {
-				return nil, errors.New("master unavailable")
+			if args[i+1] == "check" {
+				if state.masterDead {
+					return nil, errors.New("master unavailable")
+				}
+				return nil, os.WriteFile(args[slices.Index(args, "-S")+1], nil, 0600)
 			}
 			return nil, nil
 		}
@@ -116,7 +121,9 @@ func TestHeartbeatSchedulingThresholdKeepsSeparateReachabilityGrace(t *testing.T
 					if err != nil {
 						t.Fatal(err)
 					}
-					h.SetExecOnly(func() bool { return execOnly })
+					if execOnly {
+						bindExecOnly(t, h)
+					}
 					h.SetServices(func() []contract.ServiceID { return []contract.ServiceID{"svc_1"} })
 					ctx, cancel := context.WithCancel(context.Background())
 					ticks := make(chan time.Time)

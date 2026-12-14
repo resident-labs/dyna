@@ -3,9 +3,9 @@ package apply
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"path"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -55,11 +55,7 @@ func (c change) String() string {
 	case folder.EditMessage:
 		return fmt.Sprintf("edit message %s in place", c.Name)
 	}
-	fields := make([]string, 0, len(c.Fields))
-	for field := range c.Fields {
-		fields = append(fields, field)
-	}
-	sort.Strings(fields)
+	fields := slices.Sorted(maps.Keys(c.Fields))
 	return fmt.Sprintf("change %s %s: %s", c.Kind, c.Name, strings.Join(fields, ", "))
 }
 
@@ -168,7 +164,7 @@ func (r *run) overwrites(wanted folder.Overwrites) ([]map[string]any, error) {
 		targets[name].deny = permissionBits(names)
 	}
 	result := []map[string]any{}
-	for _, name := range slices.Sorted(mapKeys(targets)) {
+	for _, name := range slices.Sorted(maps.Keys(targets)) {
 		id, kind := r.target.Guild, 0
 		if member, isMember := strings.CutPrefix(name, "member:"); isMember {
 			id, kind = member, 1
@@ -180,16 +176,6 @@ func (r *run) overwrites(wanted folder.Overwrites) ([]map[string]any, error) {
 		result = append(result, map[string]any{"id": id, "type": kind, "allow": strconv.FormatUint(targets[name].allow, 10), "deny": strconv.FormatUint(targets[name].deny, 10)})
 	}
 	return result, nil
-}
-
-func mapKeys[V any](m map[string]V) func(yield func(string) bool) {
-	return func(yield func(string) bool) {
-		for key := range m {
-			if !yield(key) {
-				return
-			}
-		}
-	}
 }
 
 func slowmodeSeconds(slowmode string) int {

@@ -36,7 +36,7 @@ func TestServiceGenerationImageReservationSurvivesReopen(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { s.Close() })
-			if _, err := s.writer.Exec(`INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r','r',0,0,0); INSERT INTO hosts(name,ssh,state,cpus,mem_bytes,disk_bytes,checked_at) VALUES('h','','ready',64,137438953472,1099511627776,0)`); err != nil {
+			if _, err := s.writer.Exec(`INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r','r',0,0,0); INSERT INTO hosts(name,ssh,state,cpus,mem_bytes,disk_bytes,checked_at,engine_host) VALUES('h','','ready',64,137438953472,1099511627776,0,0)`); err != nil {
 				t.Fatal(err)
 			}
 			now := time.Unix(100000, 0)

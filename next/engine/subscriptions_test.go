@@ -12,6 +12,7 @@ import (
 	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine/store"
+	"github.com/resident-labs/dyna/engine/store/storetest"
 )
 
 func sessionCaller(id contract.SessionID) contract.Principal {
@@ -105,7 +106,7 @@ func withRuns(t *testing.T, s *Service) (*fakeRuns, *clock) {
 	runs := &fakeRuns{}
 	c := &clock{at: s.now()}
 	s.now = c.now
-	s.SetHookRunner(runs, nil)
+	s.SetHookRunner(runs)
 	return runs, c
 }
 
@@ -493,7 +494,7 @@ func TestScheduleSurvivesRestart(t *testing.T) {
 	}
 	passLifecycle(t, s, ctx)
 	runs := &fakeRuns{}
-	s.SetHookRunner(runs, nil)
+	s.SetHookRunner(runs)
 	id := addSubscription(t, s, ctx, runRequest(made.Room))
 	c.add(20 * time.Minute)
 	pass(t, s, ctx)
@@ -506,7 +507,7 @@ func TestScheduleSurvivesRestart(t *testing.T) {
 	c.add(3 * time.Hour)
 	s = open()
 	defer s.store.Close()
-	s.SetHookRunner(runs, nil)
+	s.SetHookRunner(runs)
 	info := listed(t, s, ctx, made.Room, id)
 	if info.NextAt == nil || !info.NextAt.Equal(*due) {
 		t.Fatalf("schedule moved across a restart: %v then %v", due, info.NextAt)
@@ -542,7 +543,7 @@ func TestRunOutlivesTheEngine(t *testing.T) {
 	}
 	passLifecycle(t, s, ctx)
 	runs := &fakeRuns{}
-	s.SetHookRunner(runs, nil)
+	s.SetHookRunner(runs)
 	addSubscription(t, s, ctx, runRequest(made.Room))
 	c.add(30 * time.Minute)
 	pass(t, s, ctx)
@@ -557,7 +558,7 @@ func TestRunOutlivesTheEngine(t *testing.T) {
 	defer st.Close()
 	s = New(st, fakeBoxes{}, fakeProfiles{}, c.now)
 	resetLifecycle(s)
-	s.SetHookRunner(runs, nil)
+	s.SetHookRunner(runs)
 	if err := s.restoreRuns(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -870,6 +871,23 @@ func TestARunCannotPinAHostThatIsNotThere(t *testing.T) {
 	}
 }
 
+func TestUnprovenHostLeavesARunDue(t *testing.T) {
+	s, room, _, ctx := setup(t)
+	runs, c := withRuns(t, s)
+	s.reconciler.SetHostHealth(func(contract.HostName) contract.HostHealth { return contract.HostDegraded })
+	id := addSubscription(t, s, ctx, runRequest(room))
+	c.add(30 * time.Minute)
+	pass(t, s, ctx)
+	if info := listed(t, s, ctx, room, id); runs.count() != 0 || info.Failures != 0 || info.NextAt == nil || info.NextAt.After(c.now()) {
+		t.Fatalf("allocated a Run without proof: %+v", info)
+	}
+	s.reconciler.SetHostHealth(func(contract.HostName) contract.HostHealth { return contract.HostHealthy })
+	pass(t, s, ctx)
+	if runs.count() != 1 {
+		t.Fatal("the due Run did not recover")
+	}
+}
+
 func TestRoomLimitHoldsARun(t *testing.T) {
 	s, room, _, ctx := setup(t)
 	runs, c := withRuns(t, s)
@@ -1058,5 +1076,95 @@ func TestMachineDigestIsRecordedInTheWokenSessionsRoom(t *testing.T) {
 	pass(t, s, ctx)
 	if digests := eventsOf[contract.HookDigest](t, s, ctx, room); len(digests) != 1 || !strings.HasPrefix(digests[0].Events[0], "In room "+string(room)) {
 		t.Fatalf("digests in the room: %+v", digests)
+	}
+}
+
+func TestEnginePlacementOneObservationForDueRuns(t *testing.T) {
+	s, room, _, ctx := setup(t)
+	runs, c := withRuns(t, s)
+	observer := storetest.EngineObserver(t, s.store, "host")
+	s.reconciler.SetHostHealth(func(contract.HostName) contract.HostHealth { return contract.HostDegraded })
+	addSubscription(t, s, ctx, runRequest(room))
+	req := runRequest(room)
+	req.Run.Host = "host"
+	addSubscription(t, s, ctx, req)
+	c.add(30 * time.Minute)
+	pass(t, s, ctx)
+	if runs.count() != 0 {
+		t.Fatal("ran without proof")
+	}
+	s.reconciler.SetPlacementObserver(observer)
+	pass(t, s, ctx)
+	if runs.count() != 2 || observer.Calls != 1 {
+		t.Fatalf("started %d runs after %d observations", runs.count(), observer.Calls)
+	}
+}
+
+func TestEnginePlacementOffsetPassesKeepTheirOwnAttemptClocks(t *testing.T) {
+	rig := setupPool(t)
+	rig.addPool(1, false)
+	s, ctx := rig.s, rig.ctx
+	if err := s.store.SetRoomOnly(ctx, rig.room, []string{"host", "boats"}); err != nil {
+		t.Fatal(err)
+	}
+	worker := rig.start("worker")
+	if err := s.store.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE boxes SET reason='pool-node' WHERE session=?`, worker)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	runs := &fakeRuns{}
+	s.SetHookRunner(runs)
+	req := runRequest(rig.room)
+	req.Run.Host = "host"
+	addSubscription(t, s, ctx, req)
+	observer := storetest.EngineObserver(t, s.store, "host")
+	current := false
+	observer.Current = func() bool { return current }
+	s.reconciler.SetPlacementObserver(observer)
+	rig.advance(30 * time.Minute)
+	// Keep both requests due. Every session tick leads the Run tick by one
+	// second, so a shared cooldown would miss every Run, forever.
+	for tick := 1; tick <= 4; tick++ {
+		rig.pass(2) // includes a kick during the session cooldown
+		rig.advance(time.Second)
+		current = tick == 4
+		pass(t, s, ctx)
+		pass(t, s, ctx)
+		if observer.Calls != 2*tick || rig.calls("create") != 0 {
+			t.Fatalf("tick %d: observations %d, pool creates %d", tick, observer.Calls, rig.calls("create"))
+		}
+		rig.advance(9 * time.Second)
+	}
+	if runs.count() != 1 {
+		t.Fatalf("got %d Runs", runs.count())
+	}
+}
+
+func TestEnginePlacementSkipsIneligibleDemand(t *testing.T) {
+	s, room, worker, ctx := setup(t)
+	_, c := withRuns(t, s)
+	addSubscription(t, s, ctx, runRequest(room))
+	observer := storetest.EngineObserver(t, s.store, "host")
+	s.reconciler.SetPlacementObserver(observer)
+	c.add(30 * time.Minute)
+	if err := s.store.SetRoomOnly(ctx, room, []string{"elsewhere"}); err != nil {
+		t.Fatal(err)
+	}
+	pass(t, s, ctx)
+	if err := s.store.SetRoomOnly(ctx, room, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE rooms SET mem_bytes=1;UPDATE boxes SET state='stopped',want='run' WHERE session=?`, worker)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	passLifecycle(t, s, ctx)
+	pass(t, s, ctx)
+	if observer.Calls != 0 {
+		t.Fatalf("room rule or limit caused %d observations", observer.Calls)
 	}
 }

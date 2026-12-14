@@ -10,13 +10,17 @@ import (
 
 // Caller is fixed by the listener, not by a request body.
 type Caller struct {
-	Principal contract.Principal
-	Box       contract.BoxID
-	Room      contract.RoomID
-	RoomName  contract.RoomName
-	Scopes    []contract.Scope
-	Host      contract.HostName // the host the owner says a paired device is on
-	Web       bool
+	Principal  contract.Principal
+	Box        contract.BoxID
+	Room       contract.RoomID
+	RoomName   contract.RoomName
+	Scopes     []contract.Scope
+	Host       contract.HostName // the host the owner says a paired device is on
+	Web        bool
+	boxHarness func(context.Context, contract.BoxID) (contract.Harness, error)
+	// toolCall is a session's Dyna tool call that the engine runs for the session's conversation: it has no box, and calls
+	// only what the session's agent sees.
+	toolCall bool
 }
 
 // Service implements the engine operations. It must authorize resource targets
@@ -49,6 +53,7 @@ type Service interface {
 	ShellOutput(context.Context, contract.Principal, contract.ShellOutputRequest) (contract.ShellOutputResponse, *contract.Error)
 	BoxStats(context.Context, contract.Principal, contract.BoxStatsRequest) (contract.BoxStatsResponse, *contract.Error)
 	BoxStatsReport(context.Context, contract.Principal, contract.BoxStatsReportRequest) (contract.BoxStatsReportResponse, *contract.Error)
+	ComputeAnswer(context.Context, contract.Principal, contract.ComputeAnswerRequest) (contract.ComputeAnswerResponse, *contract.Error)
 	ComputerChanged(context.Context, contract.Principal, contract.ComputerChangedRequest) (contract.ComputerChangedResponse, *contract.Error)
 	ComputerStart(context.Context, contract.Principal, contract.ComputerStartRequest) (contract.ComputerStartResponse, *contract.Error)
 	BrowserCreate(context.Context, contract.Principal, contract.BrowserCreateRequest) (contract.BrowserCreateResponse, *contract.Error)
@@ -58,7 +63,8 @@ type Service interface {
 	RoomSetLimits(context.Context, contract.Principal, contract.RoomSetLimitsRequest) (contract.RoomSetLimitsResponse, *contract.Error)
 	RoomPause(context.Context, contract.Principal, contract.RoomPauseRequest) (contract.RoomPauseResponse, *contract.Error)
 	SessionStop(context.Context, contract.Principal, contract.SessionStopRequest) (contract.SessionStopResponse, *contract.Error)
-	Advisor(context.Context, contract.Principal, contract.AdvisorRequest) (contract.AdvisorResponse, *contract.Error)
+	AgentDispatch(context.Context, contract.Principal, contract.AgentDispatchRequest) (contract.AgentDispatchResponse, *contract.Error)
+	AgentControl(context.Context, contract.Principal, contract.AgentControlRequest) (contract.AgentControlResponse, *contract.Error)
 	AgentStarted(context.Context, contract.Principal, contract.AgentStartedRequest) (contract.AgentStartedResponse, *contract.Error)
 	AgentEnded(context.Context, contract.Principal, contract.AgentEndedRequest) (contract.AgentEndedResponse, *contract.Error)
 	AgentPost(context.Context, contract.Principal, contract.AgentPostRequest) (contract.AgentPostResponse, *contract.Error)
@@ -101,6 +107,8 @@ type Service interface {
 	ServiceFeedAck(context.Context, contract.ServiceID, string) *contract.Error
 	RoomHosts(context.Context, contract.Principal, contract.RoomHostsRequest) (contract.RoomHostsResponse, *contract.Error)
 	AccountsSetLimits(context.Context, contract.Principal, contract.AccountsSetLimitsRequest) (contract.AccountsSetLimitsResponse, *contract.Error)
+	AccountsActivate(context.Context, contract.Principal, contract.AccountsActivateRequest) (contract.AccountsActivateResponse, *contract.Error)
+	AccountsRefresh(context.Context, contract.Principal, contract.AccountsRefreshRequest) (contract.AccountsRefreshResponse, *contract.Error)
 	AccountsRemove(context.Context, contract.Principal, contract.AccountsRemoveRequest) (contract.AccountsRemoveResponse, *contract.Error)
 	AccountsRename(context.Context, contract.Principal, contract.AccountsRenameRequest) (contract.AccountsRenameResponse, *contract.Error)
 	AccountsResume(context.Context, contract.Principal, contract.AccountsResumeRequest) (contract.AccountsResumeResponse, *contract.Error)
@@ -119,6 +127,8 @@ type Service interface {
 	RoomDelete(context.Context, contract.Principal, contract.RoomDeleteRequest) (contract.RoomDeleteResponse, *contract.Error)
 	HostSetLimits(context.Context, contract.Principal, contract.HostSetLimitsRequest) (contract.HostSetLimitsResponse, *contract.Error)
 	HostAgySeed(context.Context, contract.Principal, contract.HostAgySeedRequest) (contract.HostAgySeedResponse, *contract.Error)
+	AgyInspect(context.Context, contract.Principal, contract.AgyInspectRequest) (contract.AgyInspectResponse, *contract.Error)
+	AgyStopHeld(context.Context, contract.Principal, contract.AgyStopHeldRequest) (contract.AgyStopHeldResponse, *contract.Error)
 	AgyUse(context.Context, contract.Principal, contract.AgyUseRequest) (contract.AgyUseResponse, *contract.Error)
 	AgyImport(context.Context, contract.Principal, contract.AgyImportRequest) (contract.AgyImportResponse, *contract.Error)
 	HostSet(context.Context, contract.Principal, contract.HostSetRequest) (contract.HostSetResponse, *contract.Error)
@@ -137,10 +147,12 @@ type Service interface {
 	SessionSetSize(context.Context, contract.Principal, contract.SessionSetSizeRequest) (contract.SessionSetSizeResponse, *contract.Error)
 	SessionAccount(context.Context, contract.Principal, contract.SessionAccountRequest) (contract.SessionAccountResponse, *contract.Error)
 	SessionResponsibilities(context.Context, contract.Principal, contract.SessionResponsibilitiesRequest) (contract.SessionResponsibilitiesResponse, *contract.Error)
+	HandoffResult(context.Context, contract.Principal, contract.HandoffResultRequest) (contract.HandoffResultResponse, *contract.Error)
 	BoxCompacted(context.Context, contract.Principal, contract.BoxCompactedRequest) (contract.BoxCompactedResponse, *contract.Error)
 	SessionSetAccount(context.Context, contract.Principal, contract.SessionSetAccountRequest) (contract.SessionSetAccountResponse, *contract.Error)
 	SessionSetBranch(context.Context, contract.Principal, contract.SessionSetBranchRequest) (contract.SessionSetBranchResponse, *contract.Error)
 	SessionClear(context.Context, contract.Principal, contract.SessionClearRequest) (contract.SessionClearResponse, *contract.Error)
+	SessionReplaceBox(context.Context, contract.Principal, contract.SessionReplaceBoxRequest) (contract.SessionReplaceBoxResponse, *contract.Error)
 	SessionRestart(context.Context, contract.Principal, contract.SessionRestartRequest) (contract.SessionRestartResponse, *contract.Error)
 	SessionRefresh(context.Context, contract.Principal, contract.SessionRefreshRequest) (contract.SessionRefreshResponse, *contract.Error)
 	SessionSearch(context.Context, contract.Principal, contract.SessionSearchRequest) (contract.SessionSearchResponse, *contract.Error)
@@ -160,6 +172,7 @@ type Service interface {
 	IssueUntrack(context.Context, contract.Principal, contract.IssueUntrackRequest) (contract.IssueUntrackResponse, *contract.Error)
 	Post(context.Context, contract.Principal, contract.PostRequest) (contract.PostResponse, *contract.Error)
 	EventsList(context.Context, contract.Principal, contract.EventsListRequest) (contract.EventsListResponse, *contract.Error)
+	BoxHarness(context.Context, contract.BoxID) (contract.Harness, error)
 	BoxHello(context.Context, contract.Principal, contract.BoxHelloRequest) (contract.BoxHelloResponse, *contract.Error)
 	ConversationRead(context.Context, contract.Principal, contract.ConversationReadRequest) (contract.ConversationReadResponse, *contract.Error)
 	TurnActivity(context.Context, contract.Principal, contract.TurnActivityRequest) (contract.TurnActivityResponse, *contract.Error)
@@ -173,6 +186,8 @@ type Service interface {
 	ShellJobEnded(context.Context, contract.Principal, contract.ShellJobEndedRequest) (contract.ShellJobEndedResponse, *contract.Error)
 	ShellJobRunning(context.Context, contract.Principal, contract.ShellJobRunningRequest) (contract.ShellJobRunningResponse, *contract.Error)
 	Workflow2Run(context.Context, contract.Principal, contract.Workflow2RunRequest) (contract.Workflow2RunResponse, *contract.Error)
+	Workflow2Script(context.Context, contract.Principal, contract.Workflow2ScriptRequest) (contract.Workflow2ScriptResponse, *contract.Error)
+	Workflow2Apply(context.Context, contract.Principal, contract.Workflow2ApplyRequest) (contract.Workflow2ApplyResponse, *contract.Error)
 	Workflow2Send(context.Context, contract.Principal, contract.Workflow2SendRequest) (contract.Workflow2SendResponse, *contract.Error)
 	Workflow2Steer(context.Context, contract.Principal, contract.Workflow2SteerRequest) (contract.Workflow2SteerResponse, *contract.Error)
 	Workflow2Stop(context.Context, contract.Principal, contract.Workflow2StopRequest) (contract.Workflow2StopResponse, *contract.Error)

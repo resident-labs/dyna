@@ -91,7 +91,7 @@ func TestARestartedEngineDoesNotRepeatARecordedCompaction(t *testing.T) {
 	b := newQuietBox(t)
 	ask := b.ask(t)
 	b.answer(t, contract.BoxCompactedRequest{Turn: ask.Turn, Compacted: true})
-	if turn, due, err := b.s.store.CompactionDue(b.ctx, b.id, false, b.s.now()); err != nil || due || turn != ask.Turn {
+	if turn, due, err := b.s.store.CompactionDue(b.ctx, b.id); err != nil || due || turn != ask.Turn {
 		t.Fatalf("due %s %v: %v", turn, due, err)
 	}
 }
@@ -118,5 +118,36 @@ func TestAWakeDuringACompactionRunsItsTurnAndLosesNothing(t *testing.T) {
 	b.pass(t)
 	if again, ok := next[contract.Compact](t, b); !ok || again.Turn != start.Turn {
 		t.Fatalf("the next quiet period asked %+v", again)
+	}
+}
+
+// Before the first provider turn, the last turn still belongs to the old
+// in-box harness. A model command sent to compute would hold up the stop.
+func TestComputeOnlyStopDoesNotCompactPreviousLegacyTurn(t *testing.T) {
+	b := newQuietBox(t)
+	session, err := b.s.store.Session(b.ctx, b.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.s.store.NoteBoxHello(b.ctx, session.Box, contract.BoxHelloRequest{ComputeOnly: true, Conversations: true, Workspace: "new"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if b.s.CompactBeforeStop(b.ctx, b.id) {
+		t.Fatal("waiting for compute to compact")
+	}
+	b.pass(t)
+	if b.host.stops != 1 {
+		t.Fatalf("got %d stops, want 1", b.host.stops)
+	}
+}
+
+func TestQuietBoxNeverCompactsOnRetiredAgy(t *testing.T) {
+	b := newQuietBox(t)
+	sqlExec(t, b.s.store, "UPDATE boxes SET harness='agy' WHERE session=?", b.id)
+	if b.s.CompactBeforeStop(b.ctx, b.id) {
+		t.Fatal("attempted legacy compaction")
+	}
+	if _, ok := next[contract.Compact](t, b); ok {
+		t.Fatal("sent legacy compaction")
 	}
 }

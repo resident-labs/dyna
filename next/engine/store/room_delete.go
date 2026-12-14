@@ -162,10 +162,20 @@ var deleteRoom = []string{
 	`DELETE FROM event_files WHERE seq IN (SELECT seq FROM events WHERE room=?1)`,
 	`DELETE FROM events WHERE room=?1`,
 	`DELETE FROM visuals WHERE room=?1`,
+	`DELETE FROM agent_grants WHERE agent IN (SELECT id FROM agents WHERE session IN (SELECT id FROM sessions WHERE room=?1))`,
 	`DELETE FROM agents WHERE session IN (SELECT id FROM sessions WHERE room=?1)`,
+	`DELETE FROM deferred_model_turns WHERE turn IN (SELECT t.id FROM turns t JOIN sessions s ON t.session=s.id WHERE s.room=?1)`,
+	`DELETE FROM runtime_admissions WHERE turn IN (SELECT t.id FROM turns t JOIN sessions s ON t.session=s.id WHERE s.room=?1)`,
+	`DELETE FROM turn_conversations WHERE turn IN (SELECT t.id FROM turns t JOIN sessions s ON t.session=s.id WHERE s.room=?1)`,
 	`DELETE FROM turns WHERE session IN (SELECT id FROM sessions WHERE room=?1)`,
 	`DELETE FROM transcript_offsets WHERE session IN (SELECT id FROM sessions WHERE room=?1)`,
 	`DELETE FROM transcript_turns WHERE session IN (SELECT id FROM sessions WHERE room=?1)`,
+	`DELETE FROM conversation_receipts WHERE session IN (SELECT id FROM sessions WHERE room=?1)`,
+	`DELETE FROM agent_conversations WHERE session IN (SELECT id FROM sessions WHERE room=?1)`,
+	`DELETE FROM session_handoffs WHERE session IN (SELECT id FROM sessions WHERE room=?1)`,
+	`DELETE FROM model_retry_inputs WHERE session IN (SELECT id FROM sessions WHERE room=?1)`,
+	`DELETE FROM session_conversations WHERE session IN (SELECT id FROM sessions WHERE room=?1)`,
+	`DELETE FROM box_workspaces WHERE box IN (SELECT b.id FROM boxes b JOIN sessions s ON s.id=b.session WHERE s.room=?1)`,
 	`DELETE FROM session_accounts WHERE session IN (SELECT id FROM sessions WHERE room=?1)`,
 	`DELETE FROM wf_nodes WHERE run IN (SELECT id FROM wf_runs WHERE room=?1)`,
 	`DELETE FROM wf_steers WHERE run IN (SELECT id FROM wf_runs WHERE room=?1)`,
@@ -322,6 +332,9 @@ func (s *Store) ForgetLeftover(ctx context.Context, l Leftover) error {
 // AddBoxLeftover records that a host may still hold a box's resources, for the leftovers sweep to remove.
 func (s *Store) AddBoxLeftover(ctx context.Context, host contract.HostName, room contract.RoomID, id contract.BoxID, slice string) error {
 	return s.Write(ctx, func(tx *sql.Tx) error {
+		if held, err := retained(ctx, tx, host, id); err != nil || held {
+			return err
+		}
 		_, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO room_leftovers(host,room,box,slice) VALUES(?,?,?,?)", host, room, id, slice)
 		return err
 	})

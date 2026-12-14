@@ -225,6 +225,8 @@ test("the engine's machine merges into its registered host: the plane's figures,
   const [one] = machines([plane, lab]);
   assert.deepEqual([one.name, one.cpus, one.memBytes, one.diskBytes, one.diskUsed, one.boxes, one.agents, one.ci, one.rooms, one.problem, one.runners, one.engineHost],
     ["lab", 20, 31 * gib, 1900 * gib, 1000 * gib, 5, false, true, ["r1"], "create_failed", 2, true]);
+  // Settings must never offer compute switches for this registration, even with whole-machine figures.
+  assert.equal(machines([plane, lab], "settings")[0].execOnly, true);
   // Home's card stays as it was: no pool line, the plane's own exec-only, leftovers and runner images.
   assert.deepEqual([one.pool, one.execOnly, one.leftovers, one.runnerImages], [undefined, undefined, undefined, undefined]);
 });

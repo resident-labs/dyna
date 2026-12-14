@@ -23,11 +23,14 @@ import (
 	"github.com/resident-labs/dyna/engine/store"
 )
 
-type instructionStore struct{ boxStore }
+type instructionStore struct{ beforeCutoverStore }
 
 func (instructionStore) Box(_ context.Context, id contract.BoxID) (box.Box, error) {
 	size, _ := box.Size(contract.BoxSizeAgent)
 	return box.Box{ID: id, Host: "host", Session: "session", Slice: "dyna-" + string(id) + ".slice", Size: size}, nil
+}
+func (instructionStore) BeginHostSetup(context.Context, contract.HostName, string, bool, bool) (func(), error) {
+	return func() {}, nil
 }
 func (instructionStore) Hosts(context.Context) ([]box.Host, error) {
 	return engineHosts("host"), nil
@@ -322,10 +325,11 @@ func TestANodeJoinsAndLeavesLikeAHost(t *testing.T) {
 	}
 	b := &Boxes{Store: addHostStore{}, Runtime: t.TempDir(), Layout: box.Layout{Data: data, HostData: remote}, Version: "dev", Context: ctx, hostRunner: admissionTransport{}, machineIDFile: machineID}
 	b.binOnce.Do(func() { b.binSum = strings.Repeat("a", 64) })
-	record, err := poolHosts{boxes: b}.Join(ctx, "boats-1", "ssh://pip@host:22")
+	record, release, err := poolHosts{boxes: b}.Join(ctx, "boats-1", "ssh://pip@host:22")
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer release()
 	if record.State != box.HostReady || record.SSH != "ssh://pip@host:22" || record.CPUs == 0 || record.EngineHost == nil {
 		t.Fatalf("%+v", record)
 	}
@@ -445,10 +449,11 @@ func TestANodeWhoseSharedFolderCannotMountJoinsWithoutSessionBoxes(t *testing.T)
 	}
 	b := &Boxes{Store: addHostStore{}, Runtime: t.TempDir(), Layout: box.Layout{Data: t.TempDir(), HostData: t.TempDir()}, Version: "dev", Context: ctx, hostRunner: shareFailTransport{}, machineIDFile: machineID}
 	b.binOnce.Do(func() { b.binSum = strings.Repeat("a", 64) })
-	record, err := poolHosts{boxes: b}.Join(ctx, "boats-1", "ssh://pip@host:22")
+	record, release, err := poolHosts{boxes: b}.Join(ctx, "boats-1", "ssh://pip@host:22")
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer release()
 	if record.State != box.HostReady || record.Problem != contract.HostProblemShareUnavailable {
 		t.Fatalf("%+v", record)
 	}
@@ -469,6 +474,9 @@ func (r recordTransport) Run(_ context.Context, _ []byte, args ...string) ([]byt
 		}
 	}
 	*r.commands = append(*r.commands, strings.Join(args[len(args)-3:], " "))
+	if strings.Contains(args[len(args)-1], "/etc/machine-id") {
+		return []byte("0123456789abcdef0123456789abcdefDYNA-END 00000000000000000032 000\n"), nil
+	}
 	return []byte("DYNA-END 00000000000000000000 000\n"), nil
 }
 
@@ -486,14 +494,18 @@ func TestAddExecOnlyHostNeedsShellAndPgrep(t *testing.T) {
 	var commands []string
 	var added box.Host
 	b := &Boxes{Store: recordHostStore{added: &added}, Runtime: t.TempDir(), Layout: box.Layout{Data: t.TempDir(), HostData: t.TempDir()}, Context: ctx, hostRunner: recordTransport{&commands}}
+	b.machineIDFile = filepath.Join(t.TempDir(), "machine-id")
+	if err := os.WriteFile(b.machineIDFile, []byte("0123456789abcdef0123456789abcdef"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	off := false
 	if _, err := b.AddHost(ctx, contract.HostAddRequest{Name: "omarchy", SSH: "ari@omarchy", Agents: &off, CI: &off}); err != nil {
 		t.Fatal(err)
 	}
-	if len(commands) != 1 || !strings.Contains(commands[0], "command -v pgrep") {
+	if len(commands) != 2 || !strings.Contains(commands[0], "command -v pgrep") || !strings.Contains(commands[1], "/etc/machine-id") {
 		t.Fatalf("commands %q", commands)
 	}
-	if !added.ExecOnly || added.State != box.HostReady || added.EngineHost == nil {
+	if !added.ExecOnly || added.State != box.HostReady || added.EngineHost == nil || !*added.EngineHost {
 		t.Fatalf("record %+v", added)
 	}
 }
@@ -514,5 +526,19 @@ func TestRootOnlyAddonsAreMountedOnlyInARootsBox(t *testing.T) {
 		if root && (found["/run/dyna/root-addons/global"] != "/host/root-addons/global" || found["/run/dyna/root-addons/room"] != "/host/rooms/room/root-addons") {
 			t.Fatal(found)
 		}
+	}
+}
+
+type execOnlyInstructions struct{ instructionStore }
+
+func (execOnlyInstructions) Hosts(context.Context) ([]box.Host, error) {
+	return []box.Host{{Name: "exec", ExecOnly: true}}, nil
+}
+
+func TestPublishInstructionsSkipsExecOnly(t *testing.T) {
+	b := &Boxes{Store: execOnlyInstructions{}, Layout: box.Layout{Data: t.TempDir(), HostData: t.TempDir()}, hosts: map[contract.HostName]*podman.Host{"exec": {}}}
+	b.publishInstructions(t.Context())
+	if len(b.instructionSynced) > 0 {
+		t.Fatal("instruction sync started for exec-only host")
 	}
 }

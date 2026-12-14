@@ -14,8 +14,54 @@ import (
 	"github.com/resident-labs/dyna/contract"
 )
 
+// BeginHostSetup checks a proposed route before the first SSH command.
+// The caller reserves the name and route against concurrent setups, then
+// keeps this release through registration. No lock is held over host I/O.
+func (s *Store) BeginHostSetup(ctx context.Context, name contract.HostName, destination string, execOnly, pool bool) (func(), error) {
+	s.agyStarts.RLock()
+	defer s.agyStarts.RUnlock()
+	if destination == "" {
+		return nil, fmt.Errorf("host setup needs an SSH destination")
+	}
+	if err := checkHostRegistration(ctx, s.Read(), name, destination, execOnly, pool); err != nil {
+		return nil, err
+	}
+	s.agyLaunches.Add(1)
+	s.hostSetups.Add(1)
+	return func() { s.hostSetups.Add(-1) }, nil
+}
+
+// Known host-command routes may return for host commands, not as a way
+// into compute. Unknown historical roles are not evidence in either direction.
+const execRouteConflict = `EXISTS(SELECT 1 FROM hosts WHERE ssh=?1 AND (exec_only OR ?2))
+ OR (NOT ?2 AND EXISTS(SELECT 1 FROM host_registrations WHERE ssh=?1 AND exec_only_seen=1))`
+
+// Check before SSH and again in the registration writer. An empty SSH
+// destination on a stored host is not a route.
+func checkHostRegistration(ctx context.Context, q sqlQuery, name contract.HostName, destination string, execOnly, pool bool) error {
+	var held, conflict, alias bool
+	err := q.QueryRowContext(ctx, `SELECT `+agyVerifying+`,
+		CASE WHEN ?4 THEN NOT EXISTS(SELECT 1 FROM hosts WHERE name=?3 AND state='provisioning' AND pool!='' AND ssh='' AND NOT exec_only)
+		ELSE EXISTS(SELECT 1 FROM hosts WHERE name=?3) END,
+		?1!='' AND (`+execRouteConflict+`)`, destination, execOnly, name, pool).Scan(&held, &conflict, &alias)
+	switch {
+	case err != nil:
+		return err
+	case held:
+		return fmt.Errorf("host setup must wait for the unfinished Antigravity inventory")
+	case conflict:
+		return fmt.Errorf("host %s is not available for setup", name)
+	case alias:
+		return fmt.Errorf("this route conflicts with an exec-only registration; full verification is required before compute setup")
+	}
+	return nil
+}
+
 func (s *Store) AddHost(ctx context.Context, h box.Host) error {
 	return s.Write(ctx, func(tx *sql.Tx) error {
+		if err := checkHostRegistration(ctx, tx, h.Name, h.SSH, h.ExecOnly, false); err != nil {
+			return err
+		}
 		_, err := tx.ExecContext(ctx, "INSERT INTO hosts (name, ssh, state, cpus, mem_bytes, disk_bytes, checked_at, engine_host, agents, ci, create_problem, exec_only) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", h.Name, h.SSH, h.State, h.CPUs, h.MemBytes, h.DiskBytes, h.CheckedAt.UnixMilli(), h.EngineHost, !h.NoAgents, h.CI, h.Problem, h.ExecOnly)
 		if err != nil {
 			return err
@@ -58,14 +104,17 @@ func (s *Store) SetHostRooms(ctx context.Context, host contract.HostName, rooms 
 // the host stay. The actual switch changes and their audit in every existing room commit together.
 func (s *Store) SetHostSwitches(ctx context.Context, host contract.HostName, agents, ci *bool, ciScale *int, clearCreateProblem bool, newEvent func(contract.RoomID, contract.EventBody) (contract.Event, error)) error {
 	return s.Write(ctx, func(tx *sql.Tx) error {
-		var oldAgents, oldCI bool
+		var oldAgents, oldCI, execOnly bool
 		var oldScale int
-		err := tx.QueryRowContext(ctx, "SELECT agents,ci,ci_scale FROM hosts WHERE name=?", host).Scan(&oldAgents, &oldCI, &oldScale)
+		err := tx.QueryRowContext(ctx, "SELECT agents,ci,ci_scale,exec_only FROM hosts WHERE name=?", host).Scan(&oldAgents, &oldCI, &oldScale, &execOnly)
 		if err == sql.ErrNoRows {
 			return fmt.Errorf("host %s: %w", host, ErrNotFound)
 		}
 		if err != nil {
 			return err
+		}
+		if execOnly && (agents != nil && *agents || ci != nil && *ci) {
+			return fmt.Errorf("host %s is exec-only; full verification is required before enabling compute", host)
 		}
 		body := contract.HostSwitchesChanged{Host: host}
 		if ciScale != nil && *ciScale != oldScale {
@@ -110,11 +159,18 @@ func (e *HostHeldError) Error() string {
 	return fmt.Sprintf("host %s still holds %s", e.Host, strings.Join(e.Held, ", "))
 }
 
+// Begin refuses provisioning and draining hosts. Until verification, defer
+// both transitions: a pool script could otherwise destroy a machine before
+// RemoveHost gets a chance to refuse.
+const agyVerifying = `EXISTS (SELECT 1 FROM agy_cutover WHERE state!='verified')`
+
 // hostHeld reads what keeps a host, so nothing that needs it goes with it. A deleted box holds nothing, though it keeps its host.
 // Without boxes, only what is not a box counts, for a removal that discards the boxes.
 func hostHeld(ctx context.Context, tx *sql.Tx, host contract.HostName, boxes bool) error {
 	held, err := listIDs[string](ctx, tx, `SELECT 'session '||s.name||' ('||b.state||')' FROM boxes b JOIN sessions s ON s.id=b.session WHERE ?2 AND b.host=?1 AND b.state!='deleted'
 		UNION ALL SELECT 'service '||json_extract(spec,'$.name') FROM services WHERE ?2 AND host=?1 AND NOT (state='failed' AND reason='host_removed')
+		UNION ALL SELECT 'retained storage for box '||box||' (session '||session||')' FROM retained_boxes WHERE host=?1
+		UNION ALL SELECT 'an unfinished Antigravity inventory' WHERE `+agyVerifying+`
 		UNION ALL SELECT 'a subscription run' FROM subscription_runs WHERE host=?1
 		UNION ALL SELECT 'host-exec run '||op FROM hostexec_runs WHERE host=?1 AND ended_at IS NULL
 		UNION ALL SELECT 'the --only rule of room '||r.id FROM rooms r, json_each(r.only_hosts) j WHERE j.value=?1`, host, boxes)
@@ -403,14 +459,16 @@ func (s *Store) ResetEngineHosts(ctx context.Context) error {
 	})
 }
 
-func (s *Store) SetEngineHost(ctx context.Context, name contract.HostName, value bool) error {
+// SetEngineHost publishes the answer for the exact registration probed.
+// A delayed machine-id response must not identify a same-name replacement.
+func (s *Store) SetEngineHost(ctx context.Context, registration int64, value bool) error {
 	return s.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, "UPDATE hosts SET engine_host=? WHERE name=?", value, name)
-		return err
+		result, err := tx.ExecContext(ctx, "UPDATE hosts SET engine_host=? WHERE name=(SELECT host FROM host_registrations WHERE id=? AND closed_at=0)", value, registration)
+		return noRows(result, err, ErrNotFound)
 	})
 }
 
-// ExecOnly reports whether a host was added exec only and has not been turned into a full host since. The control plane is not a stored host.
+// ExecOnly reports whether the current host registration is exec only. The control plane is not a stored host.
 func (s *Store) ExecOnly(ctx context.Context, name contract.HostName) (bool, error) {
 	var execOnly bool
 	err := s.Read().QueryRowContext(ctx, "SELECT exec_only FROM hosts WHERE name=?", name).Scan(&execOnly)
@@ -418,14 +476,6 @@ func (s *Store) ExecOnly(ctx context.Context, name contract.HostName) (bool, err
 		return false, nil
 	}
 	return execOnly, err
-}
-
-// SetHostChecked records what the full host check found and ends exec-only: the host is about to take boxes or runners.
-func (s *Store) SetHostChecked(ctx context.Context, h box.Host) error {
-	return s.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, "UPDATE hosts SET exec_only=0, cpus=?, mem_bytes=?, disk_bytes=?, checked_at=?, engine_host=?, create_problem=? WHERE name=?", h.CPUs, h.MemBytes, h.DiskBytes, h.CheckedAt.UnixMilli(), h.EngineHost, h.Problem, h.Name)
-		return err
-	})
 }
 
 // SetHostGPUs records the cards a host's latest probe found.

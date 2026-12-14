@@ -6,13 +6,107 @@ import (
 	"strconv"
 )
 
-const schemaVersion = 142
+const schemaVersion = 155
 
 const agentsTable = `CREATE TABLE agents (id TEXT PRIMARY KEY, session TEXT NOT NULL REFERENCES sessions(id), turn TEXT NOT NULL, name TEXT NOT NULL, state TEXT NOT NULL, transcript TEXT NOT NULL DEFAULT '', start_offset INTEGER NOT NULL DEFAULT 0, started_at INTEGER NOT NULL, ended_at INTEGER NOT NULL DEFAULT 0, model TEXT NOT NULL DEFAULT '', input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, cache_read_tokens INTEGER NOT NULL DEFAULT 0, cache_write_tokens INTEGER NOT NULL DEFAULT 0)`
 
 // Every schema change adds an entry here and updates schema.sql. A store below floorVersion stops at floorCommit, so
 // steps below the floor go when the floor moves. Later steps are ordinary.
 var steps = map[int][]string{
+	// An earlier retry's provider cannot be inferred from the session's current conversation.
+	154: {`ALTER TABLE model_retry_inputs ADD COLUMN activation INTEGER NOT NULL DEFAULT 0`},
+	// Only matching open registrations have a known role. A retired route
+	// carries that fact forward; earlier history and holds stay unclassified.
+	153: {
+		`ALTER TABLE agy_cutover ADD COLUMN begin_ledger INTEGER`,
+		`ALTER TABLE agy_cutover_hosts ADD COLUMN exec_identity BLOB CHECK(exec_identity IS NULL OR (verified=0 AND length(exec_identity)=32))`,
+		`ALTER TABLE host_registrations ADD COLUMN exec_only_seen INTEGER NOT NULL DEFAULT 0`,
+		`UPDATE host_registrations SET exec_only_seen=1 WHERE closed_at=0 AND EXISTS(SELECT 1 FROM hosts h WHERE h.name=host_registrations.host AND h.ssh=host_registrations.ssh AND h.exec_only)`,
+		`CREATE INDEX host_registrations_exec_route ON host_registrations(ssh) WHERE exec_only_seen=1`,
+		`CREATE TRIGGER host_registration_exec AFTER INSERT ON host_registrations WHEN new.closed_at=0 AND EXISTS(SELECT 1 FROM hosts WHERE name=new.host AND ssh=new.ssh AND exec_only) BEGIN UPDATE host_registrations SET exec_only_seen=1 WHERE id=new.id; END`,
+	},
+	// No backfill: a turn dispatched by a previous engine may have already run.
+	152: {
+		`CREATE TABLE IF NOT EXISTS runtime_admissions (turn TEXT PRIMARY KEY REFERENCES turns(id))`,
+		`CREATE TRIGGER IF NOT EXISTS runtime_admissions_end AFTER UPDATE OF ended_at ON turns WHEN new.ended_at IS NOT NULL BEGIN DELETE FROM runtime_admissions WHERE turn=new.id; END`,
+	},
+	// The Antigravity cutover reserves each box namespace that still holds legacy agy state, whole and inert, as it found
+	// it, for good.
+	151: {
+		`ALTER TABLE retained_boxes ADD COLUMN epoch INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE retained_boxes ADD COLUMN digest TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE retained_boxes ADD COLUMN cutover TEXT NOT NULL DEFAULT ''`,
+	},
+	// The Dyna tool invocations a runtime's turn had the engine run, kept only while the turn or agent attempt is open. A turn
+	// is deleted only with its room, after its session closed and ended it; an agent may still run then.
+	150: {
+		`CREATE TABLE IF NOT EXISTS runtime_tool_claims (turn TEXT NOT NULL, invocation BLOB NOT NULL, PRIMARY KEY(turn, invocation)) WITHOUT ROWID`,
+		`CREATE TRIGGER IF NOT EXISTS runtime_tool_claims_turn_end AFTER UPDATE OF ended_at ON turns WHEN new.ended_at IS NOT NULL BEGIN DELETE FROM runtime_tool_claims WHERE turn=new.id; END`,
+		`CREATE TRIGGER IF NOT EXISTS runtime_tool_claims_agent_end AFTER UPDATE OF state ON agents WHEN new.state<>'running' BEGIN DELETE FROM runtime_tool_claims WHERE turn=new.id; END`,
+		`CREATE TRIGGER IF NOT EXISTS runtime_tool_claims_agent_delete AFTER DELETE ON agents BEGIN DELETE FROM runtime_tool_claims WHERE turn=old.id; END`,
+	},
+	// Retained allocations are never cleanup debts, even after their room goes away.
+	149: {`CREATE TABLE IF NOT EXISTS retained_boxes (host TEXT NOT NULL REFERENCES hosts(name), registration INTEGER NOT NULL REFERENCES host_registrations(id), box TEXT NOT NULL, room TEXT NOT NULL, session TEXT NOT NULL, slice TEXT NOT NULL, replacement TEXT NOT NULL, retired_at INTEGER NOT NULL, PRIMARY KEY(host, box))`},
+	// The previous session timer belonged to the last failed turn. Recover its
+	// original inputs and any acknowledged steers, never unrelated pending work.
+	148: {
+		// Only the last non-stopped result contributes to the failure view. Preserve
+		// the old decision for parked, cancelled and already running retries.
+		`CREATE TABLE IF NOT EXISTS deferred_model_turns (turn TEXT PRIMARY KEY REFERENCES turns(id))`,
+		`INSERT OR IGNORE INTO deferred_model_turns(turn)
+ SELECT t.id FROM sessions s JOIN turns t ON t.id=(SELECT id FROM turns WHERE session=s.id AND ended_at IS NOT NULL AND outcome!='stopped' ORDER BY ended_at DESC,rowid DESC LIMIT 1)
+ WHERE t.outcome='failed' AND (s.model_retry_at!=0 OR ` + modelRetrying + `)`,
+		`CREATE TABLE IF NOT EXISTS model_retry_inputs (session TEXT NOT NULL REFERENCES sessions(id), seq INTEGER NOT NULL, due INTEGER NOT NULL, attempts INTEGER NOT NULL, agy INTEGER NOT NULL, PRIMARY KEY(session, seq))`,
+		`INSERT OR IGNORE INTO model_retry_inputs(session,seq,due,attempts,agy)
+ SELECT s.id,d.seq,s.model_retry_at,s.model_retries,coalesce(nullif(t.harness,''),(SELECT harness FROM boxes WHERE session=s.id),'')='agy' FROM sessions s
+ JOIN turns t ON t.id=(SELECT id FROM turns WHERE session=s.id ORDER BY started_seq DESC LIMIT 1)
+ JOIN events e ON e.seq=t.started_seq
+ JOIN deliveries d ON d.to_kind='session' AND d.to_id=s.id AND d.state='pending' AND d.state IN ('pending','taken')
+ WHERE s.model_retry_at>0 AND t.outcome='failed' AND (
+   EXISTS (SELECT 1 FROM json_each(CAST(e.body AS TEXT),'$.inputs') i JOIN events input ON input.id=i.value WHERE input.seq=d.seq)
+   OR (d.seq>t.started_seq AND EXISTS (SELECT 1 FROM conversation_receipts WHERE session=s.id AND seq=d.seq)))`,
+	},
+	// Antigravity moves out of boxes once, for good, behind a verification on every registration of every host the
+	// installation ever had. The ledger opens a registration when a host is added or its SSH target changes from one machine
+	// to another, closes it on removal or that change, and never removes one; a store upgraded to it says its history before
+	// is unknown.
+	147: {
+		`CREATE TABLE IF NOT EXISTS agy_cutover (one INTEGER PRIMARY KEY CHECK (one=1), id TEXT NOT NULL, state TEXT NOT NULL, started_at INTEGER NOT NULL, verified_at INTEGER NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS agy_cutover_hosts (cutover TEXT NOT NULL, registration INTEGER NOT NULL, host TEXT NOT NULL, verified INTEGER NOT NULL, detail TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(cutover, registration))`,
+		`CREATE TABLE IF NOT EXISTS host_registrations (id INTEGER PRIMARY KEY AUTOINCREMENT, host TEXT NOT NULL, ssh TEXT NOT NULL, origin TEXT NOT NULL, closed_at INTEGER NOT NULL DEFAULT 0)`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS host_registrations_open ON host_registrations(host) WHERE closed_at=0`,
+		`CREATE TRIGGER IF NOT EXISTS host_registration_add AFTER INSERT ON hosts BEGIN INSERT INTO host_registrations(host,ssh,origin) VALUES(new.name,new.ssh,'live'); END`,
+		`CREATE TRIGGER IF NOT EXISTS host_registration_remove AFTER DELETE ON hosts BEGIN UPDATE host_registrations SET closed_at=max(1,CAST(unixepoch('subsec')*1000 AS INTEGER)) WHERE host=old.name AND closed_at=0; END`,
+		`CREATE TRIGGER IF NOT EXISTS host_registration_move AFTER UPDATE OF ssh ON hosts WHEN old.ssh!='' AND new.ssh!=old.ssh BEGIN UPDATE host_registrations SET closed_at=max(1,CAST(unixepoch('subsec')*1000 AS INTEGER)) WHERE host=old.name AND closed_at=0; INSERT INTO host_registrations(host,ssh,origin) VALUES(new.name,new.ssh,'live'); END`,
+		`CREATE TRIGGER IF NOT EXISTS host_registration_provisioned AFTER UPDATE OF ssh ON hosts WHEN old.ssh='' AND new.ssh!='' BEGIN UPDATE host_registrations SET ssh=new.ssh WHERE host=new.name AND closed_at=0; END`,
+		`INSERT INTO host_registrations(host,ssh,origin) SELECT name,ssh,'seeded' FROM hosts h WHERE NOT EXISTS (SELECT 1 FROM host_registrations r WHERE r.host=h.name AND r.closed_at=0) ORDER BY name`,
+		`INSERT OR IGNORE INTO meta(key,value) VALUES('host_ledger','partial')`,
+	},
+	// Attempted native workers, retained until the host confirms their retirement.
+	146: {`CREATE TABLE IF NOT EXISTS runtime_workers (session TEXT NOT NULL, agent TEXT NOT NULL, generation TEXT NOT NULL, provider TEXT NOT NULL, account TEXT NOT NULL, activation INTEGER NOT NULL, PRIMARY KEY(session, agent, generation))`},
+	// A provider the owner activates an account for serves with that one account everywhere; one sequence numbers its activations.
+	145: {
+		`CREATE TABLE IF NOT EXISTS provider_activations (provider TEXT PRIMARY KEY, account TEXT NOT NULL, generation INTEGER NOT NULL, state TEXT NOT NULL, target TEXT NOT NULL, attempt INTEGER NOT NULL, live_account TEXT NOT NULL, live_generation INTEGER NOT NULL, detail TEXT NOT NULL, updated_at INTEGER NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS provider_activation_seq (one INTEGER PRIMARY KEY CHECK (one=1), generation INTEGER NOT NULL, revision INTEGER NOT NULL)`,
+	},
+	// Outstanding private summary request or the context still owed to its successor.
+	144: {
+		`CREATE INDEX IF NOT EXISTS events_session_clear ON events(json_extract(CAST(body AS TEXT),'$.session'), seq) WHERE type='session.cleared'`,
+		`CREATE TABLE IF NOT EXISTS turn_conversations (turn TEXT PRIMARY KEY REFERENCES turns(id), generation TEXT NOT NULL, workspace TEXT NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS session_handoffs (session TEXT PRIMARY KEY REFERENCES sessions(id), generation TEXT NOT NULL, request TEXT NOT NULL, target BLOB NOT NULL, expires INTEGER NOT NULL, summary TEXT, carrier TEXT NOT NULL DEFAULT '')`,
+	},
+	// Independent conversations for the advisor and each workflow agent.
+	143: {
+		`CREATE TABLE IF NOT EXISTS agent_grants (agent TEXT PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE, dir TEXT NOT NULL, read_only INTEGER NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS agent_conversations (session TEXT NOT NULL REFERENCES sessions(id), name TEXT NOT NULL, agent TEXT NOT NULL, generation TEXT NOT NULL, binding BLOB NOT NULL, workspace TEXT NOT NULL, provider TEXT NOT NULL, PRIMARY KEY(session, name))`,
+		`CREATE INDEX IF NOT EXISTS agent_conversations_agent ON agent_conversations(agent)`,
+	},
+	// The session owns the current native conversation, independently of a box restart.
+	142: {
+		`CREATE TABLE IF NOT EXISTS box_workspaces (box TEXT PRIMARY KEY REFERENCES boxes(id), generation TEXT NOT NULL, conversations INTEGER NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS conversation_receipts (session TEXT NOT NULL REFERENCES sessions(id), seq INTEGER NOT NULL, generation TEXT NOT NULL, PRIMARY KEY(session, seq))`,
+		`CREATE TABLE IF NOT EXISTS session_conversations (session TEXT PRIMARY KEY REFERENCES sessions(id), turn TEXT NOT NULL, generation TEXT NOT NULL, binding BLOB NOT NULL, recovery TEXT NOT NULL, workspace TEXT NOT NULL)`,
+	},
 	// A workflows v2 steer delivered to a running node stays with the node until it ends, so a box restart can give it again.
 	141: {`CREATE TABLE IF NOT EXISTS wf_node_steers (id INTEGER PRIMARY KEY AUTOINCREMENT, run TEXT NOT NULL REFERENCES wf_runs(id), node TEXT NOT NULL, text TEXT NOT NULL, created_at INTEGER NOT NULL)`, `CREATE INDEX IF NOT EXISTS wf_node_steers_node ON wf_node_steers(run, node)`},
 	// A subscription can feed a workflows v2 inbox.

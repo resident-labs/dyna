@@ -170,3 +170,53 @@ func TestIdleClearAfterADeliveredHandoffThenRestartsNeverResumesTheClearedFile(t
 		})
 	}
 }
+
+// Real PiG: a hello's handoff from an engine that binds no conversation carries the recovery notice once, and nothing the earlier
+// conversation holds reaches the model.
+func TestRealPiHelloHandoffCarriesTheRecoveryNotOldText(t *testing.T) {
+	b := newPiBox(t, "old reply", "new reply", "next reply")
+	b.cfg.New = true
+	old, _ := b.open(contract.BoxHelloResponse{})
+	if _, err := old.Start(t.Context(), "old", turn(1, "EARLIER_PRIVATE"), func() {}); err != nil {
+		t.Fatal(err)
+	}
+	old.Close()
+	b.cfg.New = false
+	native, w := b.open(hello("7"))
+	if _, err := w.Start(t.Context(), "t", turn(2, "after the switch"), func() {}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Start(t.Context(), "t2", turn(3, "next"), func() {}); err != nil {
+		t.Fatal(err)
+	}
+	first, second := b.sent(1), b.sent(2)
+	if strings.Contains(first, "EARLIER_PRIVATE") || strings.Count(first, "Fresh model conversation") != 1 || strings.Count(second, "Fresh model conversation") != 1 {
+		t.Fatalf("first:\n%s\nsecond:\n%s", first, second)
+	}
+	_ = native
+}
+
+// Real PiG: the owner's clear wins over a hello's handoff still owed. The first turn after it starts a new conversation that carries
+// no recovery notice, since the clear left nothing to continue.
+func TestRealPiClearDropsTheRecoveryOfAHelloHandoff(t *testing.T) {
+	b := newPiBox(t, "reply")
+	cleared := hello("7")
+	cleared.Fresh = true
+	_, w := b.open(cleared)
+	if w.history == "" {
+		t.Fatal("the hello's handoff is not owed")
+	}
+	sink := &sinkFake{acked: map[contract.DeliverySeq]bool{}, done: make(chan contract.TurnEnded, 1)}
+	runner := &Runner{Harness: w, Sink: sink}
+	if err := runner.Handle(t.Context(), contract.BoxMessage{Body: contract.TurnStart{Turn: "t", Fresh: true, Inputs: turn(1, "after the clear")}}); err != nil {
+		t.Fatal(err)
+	}
+	<-sink.done
+	runner.turns.Wait()
+	if sent := b.sent(0); strings.Contains(sent, "Fresh model conversation") || !strings.Contains(sent, "after the clear") {
+		t.Fatalf("sent:\n%s", sent)
+	}
+	if w.rec.Status != handoffCleared || onDisk(t, b.marker) != w.rec {
+		t.Fatalf("memory %+v, disk %+v", w.rec, onDisk(t, b.marker))
+	}
+}

@@ -1,0 +1,32 @@
+/* This sheet lives inside the editor's shadow root. CodeMirror supplies the layout and syntax colors. */
+* { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: var(--firm) transparent; }
+.cm-editor, .cm-editor.cm-focused { height: 100%; outline: none; }
+.cm-editor .cm-scroller { font: 14px/1.65 var(--mono); overscroll-behavior: contain; }
+.cm-editor .cm-content { padding-block: 14px; caret-color: var(--focus); }
+.cm-content ::selection { background: color-mix(in srgb, var(--focus) 32%, transparent); }
+.cm-editor .cm-line { padding-inline: 16px; }
+.cm-editor .cm-gutters { background: var(--bg); color: var(--muted); border-right: 1px solid var(--line); }
+.cm-editor .cm-lineNumbers .cm-gutterElement { padding-inline: 16px 12px; }
+.cm-editor .cm-activeLine, .cm-editor .cm-activeLineGutter { background: var(--hover); }
+.cm-editor .cm-activeLineGutter { color: var(--text); }
+.cm-editor .cm-matchingBracket, .cm-editor .cm-searchMatch { background: color-mix(in srgb, var(--attention) 25%, transparent); }
+.cm-editor .cm-searchMatch-selected { outline: 1px solid var(--attention); }
+.cm-editor .cm-tooltip, .cm-editor .cm-panels { background: var(--raised); border-color: var(--line); color: var(--text); font-size: 13px; }
+.cm-editor .cm-panel.cm-search { padding: 6px 36px 6px 12px; }
+.cm-editor .cm-panel.cm-search label { font-size: 12.5px; }
+.cm-editor .cm-panel.cm-search [name="close"] { width: 32px; height: 42px; cursor: pointer; color: var(--muted); font-size: 18px; }
+.cm-editor .cm-button, .cm-editor .cm-textfield { color: var(--text); border: 1px solid var(--firm); border-radius: 5px; background: var(--bg); font: inherit; height: 30px; padding-inline: 8px; }
+.cm-editor .cm-textfield::placeholder { color: var(--muted); }
+.cm-editor .cm-button { cursor: pointer; background: transparent; }
+.cm-editor .cm-button:hover { background: var(--hover); }
+.cm-editor .cm-panels :focus-visible { outline: 2px solid var(--focus); }
+@media (max-width: 760px) {
+  .cm-editor .cm-lineNumbers .cm-gutterElement { padding-inline: 8px; }
+  .cm-editor .cm-line { padding-inline: 8px; }
+  .cm-editor .cm-scroller, .cm-editor .cm-textfield { font-size: 16px; }
+  /* Leave space for the keyboard and the matching line. Keep just Find, next and previous. */
+  .cm-editor .cm-panel.cm-search { display: flex; align-items: center; }
+  .cm-editor .cm-panel.cm-search :is(label, br, [name="select"], [name^="replace"]) { display: none; }
+  .cm-editor .cm-panel.cm-search [name="search"] { flex: 1; min-width: 0; }
+  .cm-editor .cm-button, .cm-editor .cm-textfield { height: 36px; }
+}

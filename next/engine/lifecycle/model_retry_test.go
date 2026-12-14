@@ -18,8 +18,9 @@ func (retryTestView) SessionClosed(contract.SessionID)     {}
 func (retryTestView) CompactBeforeStop(context.Context, contract.SessionID) bool {
 	return false
 }
-func (retryTestView) Stale(contract.SessionID) bool                  { return false }
-func (retryTestView) BoxStopped(context.Context, contract.SessionID) {}
+func (retryTestView) Stale(contract.SessionID) bool                            { return false }
+func (retryTestView) HoldBoxLaunch(context.Context, contract.ProfileName) bool { return false }
+func (retryTestView) BoxStopped(context.Context, contract.SessionID)           {}
 
 func TestPassWakesModelRetryWithoutEvent(t *testing.T) {
 	ctx := context.Background()
@@ -43,8 +44,8 @@ func TestPassWakesModelRetryWithoutEvent(t *testing.T) {
 		t.Fatal(err)
 	}
 	start := contract.Event{ID: "start", Room: "r", Time: now, From: contract.Principal{Kind: contract.PrincipalEngine}, Body: contract.TurnStarted{}}
-	if turn, _, _, err := st.Dispatch(ctx, "s", "turn", start, false); err != nil || turn != "turn" {
-		t.Fatalf("dispatch %s: %v", turn, err)
+	if d, err := st.DispatchConversation(ctx, "s", "turn", start, false, false, store.ConversationPlan{}); err != nil || d.Turn != "turn" {
+		t.Fatalf("dispatch %s: %v", d.Turn, err)
 	}
 	end := contract.Event{ID: "end", Room: "r", Time: now, From: who, Body: contract.TurnEnded{Session: "s", Turn: "turn", Outcome: contract.TurnFailed, Cause: contract.CauseModelFailed}}
 	if err := st.EndTurn(ctx, "s", contract.TurnOutputRequest{Turn: "turn", Outcome: contract.TurnFailed, Cause: contract.CauseModelFailed}, end); err != nil {

@@ -12,6 +12,7 @@ import (
 
 	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/engine/store"
 )
 
 // navRig is two rooms: "room" with the session a, and "other" with its root b. Each has a feed post and an owner DM
@@ -750,5 +751,88 @@ func TestADeletedRoomIsAnUnknownRoom(t *testing.T) {
 	_, unknown := r.s.HistoryRead(r.ctx, r.a, contract.HistoryReadRequest{Room: "never-was"})
 	if byName == nil || byID == nil || byName.Code != contract.ErrInvalid || byID.Code != contract.ErrInvalid || strings.Replace(byName.Message, "gone", "never-was", 1) != unknown.Message {
 		t.Fatalf("deleted %+v / %+v, unknown %+v", byName, byID, unknown)
+	}
+}
+
+func TestTranscriptDigestSinceClear(t *testing.T) {
+	r := newNavRig(t)
+	s, ctx, a := r.s, r.ctx, r.a
+	readySession(t, s, a.Session)
+	// Different native conversations can leave files under different paths. Only
+	// the acknowledged engine copy is available here; no box or worker is running.
+	run := func(turn contract.TurnID, path string) {
+		t.Helper()
+		wake, e := s.Post(ctx, r.owner, contract.PostRequest{Room: r.roomA, Home: contract.Conversation{Kind: contract.ConversationDM, Session: a.Session}, Text: string(turn)})
+		if e != nil {
+			t.Fatal(e)
+		}
+		start, err := s.event(r.roomA, a, contract.TurnStarted{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d, err := s.store.DispatchConversation(ctx, a.Session, turn, start, false, false, store.ConversationPlan{}); err != nil || d.Turn != turn {
+			t.Fatalf("dispatch %q: %q %v", turn, d.Turn, err)
+		}
+		data := fmt.Sprintf(`{"type":"message","id":"u","message":{"role":"user","deliveryId":"%d"}}
+{"type":"message","id":"a","message":{"role":"assistant","content":[{"type":"text","text":%q}]}}
+`, wake.Seq, strings.Repeat(string(turn), 400))
+		if _, e := appendTranscript(s, ctx, a, path, 0, data); e != nil {
+			t.Fatal(e)
+		}
+		end, err := s.event(r.roomA, a, contract.TurnEnded{Session: a.Session, Turn: turn, Outcome: contract.TurnCompleted})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.store.EndTurn(ctx, a.Session, contract.TurnOutputRequest{Turn: turn, Outcome: contract.TurnCompleted}, end); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run("old", "old.jsonl")
+	old, e := s.TranscriptDigest(ctx, a, contract.TranscriptDigestRequest{})
+	if e != nil || len(old.Turns) != 1 || len(old.Turns[0].Cut) == 0 {
+		t.Fatalf("old turn: %+v %v", old, e)
+	}
+	item := contract.TranscriptDigestRequest{Session: string(a.Session), Turn: "old", Item: old.Turns[0].Cut[0]}
+	check := func() {
+		t.Helper()
+		for _, req := range []contract.TranscriptDigestRequest{{Turn: "old"}, {Before: "old"}, item} {
+			got, e := s.TranscriptDigest(ctx, a, req)
+			if len(got.Turns) != 0 || got.Next != "" || got.Chunk != "" || (e != nil && req.Item == "") {
+				t.Fatalf("leaked old transcript with %+v: %+v %v", req, got, e)
+			}
+		}
+		if got, e := s.TranscriptDigest(ctx, r.owner, item); e != nil || got.Chunk != strings.Repeat("old", 400) {
+			t.Fatalf("owner lost item: %+v %v", got, e)
+		}
+	}
+	clear := func() {
+		t.Helper()
+		if _, e := s.SessionClear(ctx, r.owner, contract.SessionClearRequest{Session: a.Session}); e != nil {
+			t.Fatal(e)
+		}
+		check()
+		if page, e := s.TranscriptDigest(ctx, a, contract.TranscriptDigestRequest{}); e != nil || len(page.Turns) != 0 || page.Next != "" {
+			t.Fatalf("pending clear: %+v %v", page, e)
+		}
+	}
+	clear()
+	run("first", "pig/first.jsonl")
+	run("last", "acp/last.jsonl")
+	check()
+	page, e := s.TranscriptDigest(ctx, a, contract.TranscriptDigestRequest{Limit: 1})
+	if e != nil || len(page.Turns) != 1 || page.Turns[0].ID != "last" || page.Next != "last" {
+		t.Fatalf("first page: %+v %v", page, e)
+	}
+	page, e = s.TranscriptDigest(ctx, a, contract.TranscriptDigestRequest{Before: page.Next, Limit: 1})
+	if e != nil || len(page.Turns) != 1 || page.Turns[0].ID != "first" || page.Next != "" {
+		t.Fatalf("last page: %+v %v", page, e)
+	}
+	if page, e := s.TranscriptDigest(ctx, a, contract.TranscriptDigestRequest{Before: "first"}); e != nil || len(page.Turns) != 0 || page.Next != "" {
+		t.Fatalf("forced extra page: %+v %v", page, e)
+	}
+	clear()
+	run("new", "new.jsonl")
+	if page, e := s.TranscriptDigest(ctx, a, contract.TranscriptDigestRequest{}); e != nil || len(page.Turns) != 1 || page.Turns[0].ID != "new" || page.Next != "" {
+		t.Fatalf("second clear: %+v %v", page, e)
 	}
 }

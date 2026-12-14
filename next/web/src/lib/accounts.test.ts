@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { agyUse, resumedLine, switchProblem, accountChips, accountChoiceName, accountChoiceNote, accountItems, accountLine, accountPath, accountPaused, accountPauseText, accountPill, addProviderError, formatResumeTime, invalidInput, loginUnfinished, pasteFailure, pollFailure, labelRefusal, parseModelIDs, providerChoices, removalPrompt,
+import { providerSwitch, activationWarning, switchProblem, accountChips, accountChoiceName, accountChoiceNote, accountItems, accountLine, accountPath, accountPaused, accountPauseText, accountPill, addProviderError, formatResumeTime, invalidInput, loginUnfinished, pasteFailure, pollFailure, labelRefusal, parseModelIDs, providerChoices, removalPrompt,
   reconnectUnavailable, renewalNote, resumeProblem, roomChoices, usageHint, usageNote, type AccountItem } from "./accounts.ts";
 import { clock } from "./feed.ts";
 import { APIError } from "./client.ts";
@@ -15,6 +15,28 @@ const win = (usedPercent: number, kind: UsageWindow["kind"] = "five_hour", model
   ({ name: kind + (model ?? ""), kind, model, usedPercent, seconds: kind === "weekly" ? 604800 : 18000, resetsAt: "2026-11-03T15:00:00Z" });
 const use = (accountId: string, over: Partial<AccountUsage> = {}): AccountUsage => ({ accountId, provider: "claude", label: accountId, windows: null, active: true, cause: "", ...over });
 const item = (account: Account, usage?: AccountUsage): AccountItem => ({ account, provider: claude, name: account.label, usage });
+
+test("a provider switch offers only its connected accounts, never a first activation or a second in-flight switch", () => {
+  const items = accountItems([acct("a"), acct("b"), acct("x", { provider: "openai" }), acct("old", { state: "sign_in_expired" }), acct("lost", { state: "unknown" })], [claude, chatgpt], []);
+  const current = { provider: claude.id, account: "a" };
+  const active = providerSwitch({ ...current, state: "active" }, items, [claude]);
+  assert.deepEqual(active.choices, [{ id: "b", name: "b" }]);
+  const held = providerSwitch({ ...current, state: "held" }, items, [claude]);
+  assert.equal(held.initial.id, "a");
+  assert.deepEqual(held.choices.map(choice => choice.id), ["a", "b"]);
+  assert.equal(providerSwitch({ ...current, state: "held", target: "b" }, items, [claude]).initial.id, "b");
+  assert.deepEqual(providerSwitch({ provider: claude.id, state: "held" }, items, [claude]).choices, []);
+  for (const state of ["draining", "switching"] as const) {
+    assert.deepEqual(providerSwitch({ ...current, state, target: "b" }, items, [claude]).choices, []);
+  }
+});
+
+test("switch impact includes box and conversation conflicts, even without a session hold", () => {
+  const session = { session: "s", room: "r", name: "root", profile: "astra" };
+  assert.equal(activationWarning(session), "");
+  assert.match(activationWarning({ ...session, legacyBox: true }), /box needs replacing/);
+  assert.match(activationWarning({ ...session, hold: "pin_conflict", stranded: true }), /pinned.*same box/);
+});
 
 test("a session's Account row says what is chosen and when it fell back", () => {
   assert.equal(accountChoiceName({ choices: [] }), "Automatic");
@@ -226,37 +248,18 @@ test("a status poll that fails for an Antigravity sign-in gives the fixed messag
   assert.match(loginUnfinished, /stop and tell root/);
 });
 
-test("an Antigravity account row says whether it is the one in use, with a pill for it, and the title reads Add an Antigravity account", () => {
-  const base = { id: "agy_a", provider: "agy", label: "Second", rooms: [], preferred: [], state: "connected" } as unknown as Account;
+test("Antigravity distinguishes stored, active and missing sign-ins", () => {
+  const base = acct("agy_a", { provider: "agy", label: "Second" });
   assert.equal(accountPill(base), undefined);
   assert.deepEqual(accountPill({ ...base, active: true }), { tone: "working", label: "Active" });
-  const line = (account: Account) => accountLine({ account, provider: undefined, usage: undefined, name: "Second" } as unknown as AccountItem);
-  assert.equal(line(base), "Stored, not in use");
-  assert.equal(line({ ...base, active: true }), "Used by every Antigravity session");
-  assert.equal(switchProblem(new APIError({ code: "conflict", message: "2 agy turns are still running" })), "2 agy turns are still running");
+  assert.equal(accountLine(item(base)), "Stored, not in use");
+  assert.equal(accountLine(item({ ...base, active: true })), "In use");
+  assert.equal(accountLine(item({ ...base, state: "sign_in_expired" })), "Sign-in expired");
+});
+
+test("a failed provider switch shows the engine's reason", () => {
+  assert.equal(switchProblem(new APIError({ code: "conflict", message: "Another switch is running" })), "Another switch is running");
   assert.match(switchProblem(new Error("x")), /Try again/);
-});
-
-test("an unfinished Antigravity switch offers only finishing it, on its target, and names the host", () => {
-  const account = (id: string, active = false) => ({ id, provider: "agy", label: id, rooms: [], preferred: [], state: "connected", active }) as unknown as Account;
-  const held = { target: "agy_new", host: "node" };
-  const target = agyUse(account("agy_new"), held, "New");
-  assert.equal(target.button, "Finish switch to New");
-  assert.match(target.note, /Switch to New not finished: host node/);
-  for (const other of [account("agy_old", true), account("agy_third")]) {
-    const shown = agyUse(other, held, "New");
-    assert.equal(shown.button, undefined);
-    assert.match(shown.note, /Switch to New not finished: host node/);
-    assert.doesNotMatch(shown.note, /back|old/i);
-  }
-  assert.equal(agyUse(account("agy_new"), { target: "agy_new" }, "New").note.includes("host"), false);
-  assert.equal(agyUse(account("agy_new"), undefined, undefined).button, "Use this account");
-  assert.equal(agyUse(account("agy_old", true), undefined, undefined).button, undefined);
-});
-
-test("resumedLine counts the sessions a finished switch resumed, by room, and is empty when none waited", () => {
-  assert.equal(resumedLine([{ room: "horizon", count: 7 }, { room: "fl-rea", count: 1 }, { room: "itasca", count: 1 }]), "Resumed 9 waiting neon sessions: horizon 7, fl-rea 1, itasca 1");
-  assert.equal(resumedLine([]), "");
 });
 
 test("formatResumeTime shows HH:MM UTC on the same UTC day and includes the date for multi-day limits", () => {
@@ -285,6 +288,22 @@ test("paused and limited accounts show Try again metadata, while signed-out acco
   assert.equal(accountPaused(signedOut, now), false);
   assert.deepEqual(accountPill(signedOut.account, undefined, now), { tone: "error", label: "Sign-in expired" });
 
-  assert.match(resumeProblem(new APIError({ code: "conflict", message: "signed out" })), /Sign in again/);
-  assert.match(resumeProblem(new Error("network")), /Try again/);
+  assert.match(resumeProblem(new APIError({ code: "conflict", message: "signed out" }), signedOut.account), /Sign in again/);
+  assert.match(resumeProblem(new Error("network"), pausedAgy.account), /Try again/);
+});
+
+test("an inactive account with a confirmed quota hold can be cleared without a reset clock, not switched to", () => {
+  const limited = item(acct("other", { active: false, pauseReason: "quota_reached" }));
+  assert.equal(accountPaused(limited, now), true);
+  assert.equal(accountLine(limited, now), "Quota reached · No reset time reported");
+  assert.equal(usageNote(limited), undefined);
+  assert.deepEqual(accountPill(limited.account, undefined, now), { tone: "warning", label: "Limited" });
+  assert.match(resumeProblem(new Error("network"), limited.account), /clear the quota hold/);
+  const held = providerSwitch({ provider: claude.id, state: "held", account: "other" }, [limited], [claude]);
+  assert.deepEqual(held.choices, []);
+  assert.equal(held.blockedByQuota, true);
+  const meterOnly = item(acct("meter"), use("meter", { windows: [win(100)] }));
+  const choices = providerSwitch({ provider: claude.id, state: "active", account: "work" }, [limited, meterOnly], [claude]).choices;
+  assert.deepEqual(choices.map(choice => choice.id), ["meter"]);
+  assert.equal(accountPaused(item({ ...limited.account, state: "sign_in_expired" }), now), false);
 });

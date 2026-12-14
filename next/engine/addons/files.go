@@ -23,6 +23,53 @@ var ErrMissing = errors.New("no such add-on")
 type Files struct {
 	Layout box.Layout
 	mu     sync.RWMutex
+
+	// Admission holds the profile registry's lock. Give it a memory-only view, independent of mu, which covers disk I/O.
+	packagesMu sync.RWMutex
+	packages   map[contract.RoomID]packageScope
+	roomsErr   error
+}
+
+type packageScope struct {
+	shared, rootOnly bool
+	err              error
+}
+
+// Open indexes the add-on lists before admission starts, without opening any skill folders. Only Files writes the lists.
+// A scope we could not read must not look empty to admission.
+func Open(layout box.Layout) *Files {
+	f := &Files{Layout: layout}
+	entries, err := os.ReadDir(layout.Rooms())
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		f.roomsErr = err
+	}
+	scopes := []contract.RoomID{""}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			scopes = append(scopes, contract.RoomID(entry.Name()))
+		}
+	}
+	for _, scope := range scopes {
+		items, _, err := f.read(scope)
+		f.indexPackages(scope, items, err)
+	}
+	return f
+}
+
+func (f *Files) indexPackages(room contract.RoomID, items []contract.Addon, err error) {
+	scope := packageScope{err: err}
+	for _, item := range items {
+		if item.Kind == contract.AddonPackage {
+			scope.shared = scope.shared || bundled(item, false)
+			scope.rootOnly = scope.rootOnly || bundled(item, true)
+		}
+	}
+	f.packagesMu.Lock()
+	defer f.packagesMu.Unlock()
+	if f.packages == nil {
+		f.packages = make(map[contract.RoomID]packageScope)
+	}
+	f.packages[room] = scope
 }
 
 func (f *Files) read(room contract.RoomID) ([]contract.Addon, bool, error) {
@@ -73,7 +120,11 @@ func (f *Files) write(room contract.RoomID, items []contract.Addon) error {
 	if err := errors.Join(writeErr, file.Close()); err != nil {
 		return err
 	}
-	return os.Rename(file.Name(), path)
+	if err := os.Rename(file.Name(), path); err != nil {
+		return err
+	}
+	f.indexPackages(room, items, nil)
+	return nil
 }
 
 func same(kind contract.AddonKind, name string) func(contract.Addon) bool {
@@ -213,6 +264,19 @@ func (f *Files) SetEnabled(room contract.RoomID, kind contract.AddonKind, name s
 	return f.write(room, items)
 }
 
+// bundled says whether the scope's root-only bundle, or its other one, carries item.
+func bundled(item contract.Addon, rootOnly bool) bool {
+	return !item.Disabled && item.RootOnly == rootOnly
+}
+
+// HasPackages reports whether the global and room bundles for this session include any Pi package.
+func (f *Files) HasPackages(room contract.RoomID, root bool) (bool, error) {
+	f.packagesMu.RLock()
+	defer f.packagesMu.RUnlock()
+	global, local := f.packages[""], f.packages[room]
+	return global.shared || local.shared || root && (global.rootOnly || local.rootOnly), errors.Join(f.roomsErr, global.err, local.err)
+}
+
 // Bundle packs what a box of this scope gets: the list of enabled items and their skill folders. Root-only items go in
 // the root bundle and never in the other, which every box mounts. It is nil for a scope that has never held anything,
 // so such a scope mirrors nothing, and a scope emptied later mirrors an empty list.
@@ -224,7 +288,7 @@ func (f *Files) Bundle(room contract.RoomID, rootOnly bool) ([]byte, error) {
 		return nil, err
 	}
 	archive := skills.NewArchive()
-	enabled := slices.DeleteFunc(items, func(item contract.Addon) bool { return item.Disabled || item.RootOnly != rootOnly })
+	enabled := slices.DeleteFunc(items, func(item contract.Addon) bool { return !bundled(item, rootOnly) })
 	list, err := json.Marshal(skills.List{Items: enabled})
 	if err != nil {
 		return nil, err

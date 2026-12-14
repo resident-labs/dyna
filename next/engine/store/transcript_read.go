@@ -66,7 +66,16 @@ func (s *Store) TranscriptTurnCleared(ctx context.Context, session contract.Sess
 }
 
 // TranscriptTurnMetadata returns a bounded newest-first page without loading sent posts.
-func (s *Store) TranscriptTurnMetadata(ctx context.Context, session contract.SessionID, before, exactTurn contract.TurnID, limit int) ([]contract.SessionWorkTurn, error) {
+func (s *Store) TranscriptTurnMetadata(ctx context.Context, session contract.SessionID, before, exactTurn contract.TurnID, limit int, sinceClear bool) ([]contract.SessionWorkTurn, error) {
+	// Select the boundary and page in one snapshot, before looking up any inputs
+	// or file ranges. The clear event precedes every visible turn, including
+	// while the next turn is still pending.
+	query := `SELECT started_seq FROM turns WHERE session=?1 AND started_seq IS NOT NULL`
+	args := []any{session}
+	if sinceClear {
+		query += ` AND started_seq > (SELECT COALESCE(MAX(seq),0) FROM events
+			WHERE type='session.cleared' AND json_extract(CAST(body AS TEXT),'$.session')=?1)`
+	}
 	if before != "" {
 		var cursor int64
 		err := s.Read().QueryRowContext(ctx, `SELECT started_seq FROM turns WHERE id=? AND session=? AND started_seq IS NOT NULL`, before, session).Scan(&cursor)
@@ -76,8 +85,14 @@ func (s *Store) TranscriptTurnMetadata(ctx context.Context, session contract.Ses
 		if err != nil {
 			return nil, err
 		}
+		query += ` AND started_seq < ?`
+		args = append(args, cursor)
 	}
-	rows, err := s.Read().QueryContext(ctx, `SELECT started_seq FROM turns WHERE session=? AND started_seq IS NOT NULL AND (?='' OR started_seq < (SELECT started_seq FROM turns WHERE id=? AND session=?)) AND (?='' OR id=?) ORDER BY started_seq DESC LIMIT ?`, session, before, before, session, exactTurn, exactTurn, limit)
+	if exactTurn != "" {
+		query += ` AND id=?`
+		args = append(args, exactTurn)
+	}
+	rows, err := s.Read().QueryContext(ctx, query+` ORDER BY started_seq DESC LIMIT ?`, append(args, limit)...)
 	if err != nil {
 		return nil, err
 	}
@@ -130,11 +145,21 @@ func (s *Store) TranscriptTurnMetadata(ctx context.Context, session contract.Ses
 	return result, nil
 }
 
-const transcriptPostsQuery = ` FROM events e JOIN turns t ON t.session=? AND t.id=?
+// Posts can be sent into other rooms. Bound the scan by the first matching
+// end in the session's own room or the next turn, whichever comes first.
+// Workflow deliveries to the session itself are inputs or steers, not sent posts.
+const transcriptPostsQuery = ` FROM (
+ SELECT t.id,t.session,t.started_seq,coalesce(
+  (SELECT min(n.started_seq) FROM turns n WHERE n.session=t.session AND n.started_seq>t.started_seq),
+  (SELECT max(seq)+1 FROM events)) AS next_seq
+ FROM turns t WHERE t.session=? AND t.id=?
+) t JOIN events e ON e.seq>t.started_seq AND e.seq<coalesce((
+ SELECT min(ended.seq) FROM events ended
+ WHERE ended.room=(SELECT room FROM sessions WHERE id=t.session) AND ended.type='turn.ended'
+ AND ended.from_kind='session' AND ended.from_id=t.session AND ended.seq>t.started_seq AND ended.seq<t.next_seq
+ AND json_extract(CAST(ended.body AS TEXT),'$.turn')=t.id), t.next_seq)
 WHERE e.type IN ('post.created','service.sent') AND e.from_kind='session' AND e.from_id=t.session
-AND e.seq>t.started_seq
-AND NOT EXISTS (SELECT 1 FROM turns n WHERE n.session=t.session AND n.started_seq>t.started_seq AND n.started_seq<=e.seq)
-AND NOT EXISTS (SELECT 1 FROM events ended WHERE ended.room=(SELECT room FROM sessions WHERE id=t.session) AND ended.type='turn.ended' AND ended.from_kind='session' AND ended.from_id=t.session AND json_extract(CAST(ended.body AS TEXT),'$.turn')=t.id AND ended.seq>t.started_seq AND ended.seq<=e.seq)`
+AND coalesce(json_extract(CAST(e.body AS TEXT),'$.via.run'),'')=''`
 
 // TranscriptTurnPost finds a session post made during a turn, including posts in other rooms.
 func (s *Store) TranscriptTurnPost(ctx context.Context, session contract.SessionID, turn contract.TurnID, id contract.EventID) (contract.Event, bool, error) {
@@ -152,34 +177,39 @@ func (s *Store) TranscriptTurnPost(ctx context.Context, session contract.Session
 
 // TranscriptCallPosts returns up to limit posts and the total for each requested call.
 func (s *Store) TranscriptCallPosts(ctx context.Context, session contract.SessionID, turn contract.TurnID, callIDs []string, limit int, visit func(string, contract.Event, int)) error {
-	filter := transcriptPostsQuery + ` AND json_extract(CAST(e.body AS TEXT),'$.toolCallId')=?`
-	for _, callID := range callIDs {
-		var total int
-		if err := s.Read().QueryRowContext(ctx, `SELECT count(*)`+filter, session, turn, callID).Scan(&total); err != nil {
-			return err
-		}
-		if total == 0 {
-			continue
-		}
-		rows, err := s.Read().QueryContext(ctx, `SELECT e.seq,e.id,e.at,e.room,e.type,e.from_kind,e.from_id,e.body`+filter+` ORDER BY e.at,e.seq LIMIT ?`, session, turn, callID, limit)
-		if err != nil {
-			return err
-		}
-		for rows.Next() {
-			event, err := scanEvent(rows)
-			if err != nil {
-				rows.Close()
-				return err
-			}
-			visit(callID, event, total)
-		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
-			return err
-		}
+	if len(callIDs) == 0 {
+		return nil
 	}
-	return nil
+	// Rank only sequence numbers, then fetch bodies for the bounded page.
+	// Join back to the requested positions after counting: duplicate IDs repeat
+	// their visits in caller order without inflating the total.
+	args := make([]any, 0, 2*len(callIDs)+3)
+	for i, id := range callIDs {
+		args = append(args, i, id)
+	}
+	args = append(args, session, turn, limit)
+	query := `WITH calls(pos,id) AS MATERIALIZED (VALUES ` + strings.Repeat("(?,?),", len(callIDs)-1) + `(?,?)),
+ posts AS (SELECT e.seq,e.at,json_extract(CAST(e.body AS TEXT),'$.toolCallId') AS call_id` + transcriptPostsQuery + `
+ AND call_id IN (SELECT id FROM calls)),
+ ranked AS (SELECT seq,call_id,count(*) OVER (PARTITION BY call_id) AS total,
+ row_number() OVER (PARTITION BY call_id ORDER BY at,seq) AS n FROM posts)
+ SELECT e.seq,e.id,e.at,e.room,e.type,e.from_kind,e.from_id,e.body,c.pos,r.total
+ FROM ranked r JOIN calls c ON c.id=r.call_id JOIN events e ON e.seq=r.seq
+ WHERE r.n<=? ORDER BY c.pos,r.n`
+	rows, err := s.Read().QueryContext(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var pos, total int
+		event, err := scanEvent(rows, &pos, &total)
+		if err != nil {
+			return err
+		}
+		visit(callIDs[pos], event, total)
+	}
+	return rows.Err()
 }
 
 // TranscriptSentPosts returns a bounded page ordered by event time and sequence.

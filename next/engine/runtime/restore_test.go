@@ -17,13 +17,12 @@ import (
 	"github.com/resident-labs/dyna/box/podman"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine"
-	"github.com/resident-labs/dyna/engine/api"
 	"github.com/resident-labs/dyna/engine/store"
 )
 
 // restoreStore is the store as an engine finds it after a restart.
 type restoreStore struct {
-	boxStore
+	beforeCutoverStore
 	hosts []box.Host
 	boxes []box.Box
 }
@@ -31,10 +30,13 @@ type restoreStore struct {
 func (restoreStore) Services(context.Context, contract.RoomID) ([]store.ServiceRow, error) {
 	return nil, nil
 }
-func (s restoreStore) Hosts(context.Context) ([]box.Host, error)                  { return s.hosts, nil }
-func (s restoreStore) Boxes(context.Context) ([]box.Box, error)                   { return s.boxes, nil }
-func (restoreStore) SetEngineHost(context.Context, contract.HostName, bool) error { return nil }
-func (restoreStore) OpenRooms(context.Context) ([]contract.RoomID, error)         { return nil, nil }
+func (s restoreStore) Hosts(context.Context) ([]box.Host, error) { return s.hosts, nil }
+func (s restoreStore) AgyAdmission(_ context.Context, name contract.HostName, _ bool) (box.AgyAdmission, func(), error) {
+	return openRegistration(s.hosts, name)
+}
+func (s restoreStore) Boxes(context.Context) ([]box.Box, error)           { return s.boxes, nil }
+func (restoreStore) SetEngineHost(context.Context, int64, bool) error     { return nil }
+func (restoreStore) OpenRooms(context.Context) ([]contract.RoomID, error) { return nil, nil }
 func (restoreStore) Session(context.Context, contract.SessionID) (store.Session, error) {
 	return store.Session{Room: "room_1"}, nil
 }
@@ -199,8 +201,7 @@ func startEngine(t *testing.T, ctx context.Context, r podman.Runner, st restoreS
 	b.binCacheOnce.Do(func() {
 		b.binCache = podman.NewBinaryCache(func() ([]byte, error) { return []byte("fixture executable"), nil })
 	})
-	b.Sockets = api.NewSockets(api.New(&serviceWithHosts{Service: engine.New(state, nil, nil, time.Now)}, nil), dir, uint32(os.Getuid()), nil)
-	t.Cleanup(func() { _ = b.Sockets.Close() })
+	b.Sockets = testSockets(t, dir, state, engine.New(state, nil, nil, time.Now))
 	b.hosts = make(map[contract.HostName]*podman.Host)
 	for _, host := range st.hosts {
 		h, err := podman.New("user@host", dir, string(host.Name), r, t.TempDir())

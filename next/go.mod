@@ -7,6 +7,7 @@ require (
 	github.com/MichaelKinsy/PiG/extensions/sdk v0.7.0
 	github.com/coder/websocket v1.8.14
 	github.com/compose-spec/compose-go/v2 v2.16.2
+	github.com/coreos/go-systemd/v22 v22.6.0
 	github.com/creack/pty v1.1.24
 	github.com/distribution/reference v0.6.0
 	github.com/dustin/go-humanize v1.0.1
@@ -43,7 +44,6 @@ require (
 	github.com/clipperhouse/displaywidth v0.11.0 // indirect
 	github.com/clipperhouse/uax29/v2 v2.7.0 // indirect
 	github.com/coreos/go-semver v0.3.1 // indirect
-	github.com/coreos/go-systemd/v22 v22.6.0 // indirect
 	github.com/dlclark/regexp2 v1.12.0 // indirect
 	github.com/docker/go-connections v0.6.0 // indirect
 	github.com/docker/go-units v0.5.0 // indirect
@@ -193,4 +193,4 @@ require (
 replace github.com/router-for-me/CLIProxyAPI/v8 => ./third_party/cliproxyapi
 
 // Dyna's PiG fork: v0.7.0 + main (40b509fbdf) with the patches PATCHES.md in that repository lists (docs/spec.md decision 4).
-replace github.com/MichaelKinsy/PiG => github.com/resident-labs/PiG v0.5.4-0.20261205034035-4d8bb3f863c1
+replace github.com/MichaelKinsy/PiG => github.com/resident-labs/PiG v0.5.4-0.20261213222203-882b49aa82cd

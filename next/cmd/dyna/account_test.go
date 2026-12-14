@@ -22,6 +22,13 @@ func (f *fakeClient) AccountsSetLimits(context.Context, contract.AccountsSetLimi
 func (f *fakeClient) AccountsResume(context.Context, contract.AccountsResumeRequest) (contract.AccountsResumeResponse, error) {
 	return contract.AccountsResumeResponse{}, nil
 }
+func (f *fakeClient) AccountsActivate(context.Context, contract.AccountsActivateRequest) (contract.AccountsActivateResponse, error) {
+	return contract.AccountsActivateResponse{}, nil
+}
+
+func (f *fakeClient) AccountsRefresh(context.Context, contract.AccountsRefreshRequest) (contract.AccountsRefreshResponse, error) {
+	return contract.AccountsRefreshResponse{}, nil
+}
 func (f *fakeClient) SessionSetAccount(context.Context, contract.SessionSetAccountRequest) (contract.SessionSetAccountResponse, error) {
 	return contract.SessionSetAccountResponse{}, nil
 }
@@ -59,6 +66,9 @@ func TestAccountAndAddonRequests(t *testing.T) {
 		want string
 	}{
 		{accountCommand(func() client { return c }), []string{"list"}, "/v1/accounts.list {}"},
+		{accountCommand(func() client { return c }), []string{"activate", "primary", "--confirm", "--when-idle"}, `/v1/accounts.activate {"account":"acc","confirm":true,"whenIdle":true}`},
+		{accountCommand(func() client { return c }), []string{"refresh", "acc"}, `/v1/accounts.refresh {"account":"acc"}`},
+		{accountCommand(func() client { return c }), []string{"refresh", "acc", "8", "--confirm"}, `/v1/accounts.refresh {"account":"acc","generation":8,"confirm":true}`},
 		{accountCommand(func() client { return c }), []string{"quota"}, "/v1/accounts.quota {}"},
 		{accountCommand(func() client { return c }), []string{"limit", "primary", "--rooms", "all", "--prefer", "none"}, `/v1/accounts.set_limits {"accountId":"acc","rooms":null,"preferred":null}`},
 		{accountCommand(func() client { return c }), []string{"resume", "primary"}, `/v1/accounts.resume {"accountId":"acc"}`},
@@ -97,5 +107,42 @@ func TestAccountListEmptyScopes(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "rooms=all\tprefer=none") {
 		t.Fatal(out.String())
+	}
+}
+
+func TestAccountListRuntimes(t *testing.T) {
+	for _, tc := range []struct{ body, want string }{
+		{`{}`, "No provider activations recorded.\n"},
+		{`{"agyExecOnly":[{"host":"shell","registration":3},{"host":"other","registration":7,"recorded":true}]}`, "No provider activations recorded.\nhost shell (registration 3, not recorded at cutover): host commands only; Dyna compute/sign-in denied; physical inventory UNVERIFIED\nhost other (registration 7, recorded at cutover): host commands only; Dyna compute/sign-in denied; physical inventory UNVERIFIED\n"},
+		{`{"accounts":[{"id":"other"}],"activations":[
+			{"provider":"agy","state":"held","target":"first","detail":"launch failed"},
+			{"provider":"anthropic","state":"draining","account":"old","target":"new"},
+			{"provider":"openai","state":"active","account":"current"}]}`,
+			"agy\theld\ttarget=first\tlaunch failed\nanthropic\tdraining\tpublished=old\ttarget=new\nopenai\tactive\tpublished=current\n"},
+	} {
+		cmd := accountCommand(func() client {
+			return &socketClient{http: &http.Client{Transport: guidanceTransport(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Path != "/v1/accounts.list" {
+					t.Fatal(r.URL.Path)
+				}
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
+			})}}
+		})
+		var out strings.Builder
+		cmd.SetOut(&out)
+		cmd.SetArgs([]string{"list", "--runtimes"})
+		if err := cmd.Execute(); err != nil || out.String() != tc.want {
+			t.Fatalf("got %q, %v; want %q", out.String(), err, tc.want)
+		}
+	}
+}
+
+func TestAccountRefreshRejectsIncompleteConfirmation(t *testing.T) {
+	for _, args := range [][]string{{"a", "--confirm"}, {"a", "7"}, {"a", "0", "--confirm"}, {"a", "7", "--confirm", "--when-idle"}} {
+		cmd := accountCommand(func() client { t.Fatal("no request expected"); return nil })
+		cmd.SetArgs(append([]string{"refresh"}, args...))
+		if err := cmd.Execute(); err == nil {
+			t.Fatal(args)
+		}
 	}
 }

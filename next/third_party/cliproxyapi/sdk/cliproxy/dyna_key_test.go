@@ -57,3 +57,32 @@ func TestDynaCredentialStateFollowsTheAccessToken(t *testing.T) {
 		}
 	}
 }
+
+func TestDynaCredentialResumeForProviderDenial(t *testing.T) {
+	manager := coreauth.NewManager(nil, nil, nil)
+	service := &Service{coreManager: manager}
+	for _, id := range []string{"denied", "other"} {
+		if _, err := manager.Register(t.Context(), &coreauth.Auth{ID: id, Provider: "codex", Status: coreauth.StatusActive, InferenceVerified: true, Metadata: map[string]any{coreauth.DynaRequestQuotaOnly: true}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	manager.MarkResult(t.Context(), coreauth.Result{AuthID: "denied", Provider: "codex", Model: "gpt", ExecutionSeq: 1, CredentialScope: true, Error: &coreauth.Error{HTTPStatus: 429}})
+	check := func(denied bool) {
+		t.Helper()
+		credentials := service.DynaCredentials()
+		if len(credentials) != 2 {
+			t.Fatalf("credentials: %d", len(credentials))
+		}
+		for _, c := range credentials {
+			want := denied && c.ID == "denied"
+			if c.State != DynaAuthConnected || (c.PauseReason == "quota_reached") != want || (c.LimitedUntil != nil) != want {
+				t.Fatalf("credential %s state=%s pause=%q until=%v", c.ID, c.State, c.PauseReason, c.LimitedUntil)
+			}
+		}
+	}
+	check(true)
+	if err := service.ResetDynaCredential(t.Context(), "denied"); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+}

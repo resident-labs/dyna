@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/contract/tools"
 )
 
 func (f *fakeService) OpSubmit(context.Context, contract.Principal, contract.OpSubmitRequest) (contract.OpSubmitResponse, *contract.Error) {
@@ -31,10 +32,15 @@ type fakeService struct {
 	Service
 	caller     contract.Principal
 	request    contract.SessionCloseRequest
+	replaceBox contract.SessionReplaceBoxRequest
 	restart    contract.SessionRestartRequest
 	refresh    contract.SessionRefreshRequest
 	post       contract.PostRequest
 	repoRemove contract.RoomRepoRemoveRequest
+}
+
+func (f *fakeService) BoxHarness(context.Context, contract.BoxID) (contract.Harness, error) {
+	return contract.HarnessPig, nil
 }
 
 func (f *fakeService) SessionStart(_ context.Context, c contract.Principal, r contract.SessionStartRequest) (contract.SessionStartResponse, *contract.Error) {
@@ -49,6 +55,10 @@ func (f *fakeService) SessionClose(_ context.Context, c contract.Principal, r co
 func (f *fakeService) SessionRefresh(_ context.Context, c contract.Principal, r contract.SessionRefreshRequest) (contract.SessionRefreshResponse, *contract.Error) {
 	f.caller, f.refresh = c, r
 	return contract.SessionRefreshResponse{}, nil
+}
+func (f *fakeService) SessionReplaceBox(_ context.Context, c contract.Principal, r contract.SessionReplaceBoxRequest) (contract.SessionReplaceBoxResponse, *contract.Error) {
+	f.caller, f.replaceBox = c, r
+	return contract.SessionReplaceBoxResponse{Box: "fresh"}, nil
 }
 func (f *fakeService) SessionRestart(_ context.Context, c contract.Principal, r contract.SessionRestartRequest) (contract.SessionRestartResponse, *contract.Error) {
 	f.caller, f.restart = c, r
@@ -75,6 +85,16 @@ func request(h http.Handler, path, body string) *httptest.ResponseRecorder {
 }
 func boxCaller() Caller {
 	return Caller{Principal: contract.Principal{Kind: contract.PrincipalSession, Session: "session-a"}, Box: "box-a", Room: "room-a"}
+}
+
+// Every action an agent sees is served by one of the engine's methods.
+func TestEveryAgentActionHasAMethod(t *testing.T) {
+	a := New(&fakeService{}, nil)
+	for _, row := range tools.Methods() {
+		if _, ok := a.methods[row.Method]; row.AgentVisible() && !ok {
+			t.Errorf("%s has agent actions but no engine method", row.Method)
+		}
+	}
 }
 
 type helloService struct{ *fakeService }
@@ -133,6 +153,14 @@ func TestSessionRefreshPassesCaller(t *testing.T) {
 	w := request(a.handler(boxCaller()), "/v1/session.refresh", `{"room":"room-a"}`)
 	if w.Code != http.StatusOK || f.caller.Session != "session-a" || f.refresh.Room != "room-a" {
 		t.Fatalf("status=%d caller=%+v request=%+v", w.Code, f.caller, f.refresh)
+	}
+}
+
+func TestSessionReplaceBoxPassesCallerAndExpectedBox(t *testing.T) {
+	f := &fakeService{}
+	w := request(New(f, nil).handler(boxCaller()), "/v1/session.replace_box", `{"session":"worker","box":"old","host":"elsewhere"}`)
+	if w.Code != http.StatusOK || f.caller.Session != "session-a" || f.replaceBox != (contract.SessionReplaceBoxRequest{Session: "worker", Box: "old", Host: "elsewhere"}) || strings.TrimSpace(w.Body.String()) != `{"box":"fresh"}` {
+		t.Fatalf("status %d, caller %+v request %+v response %s", w.Code, f.caller, f.replaceBox, w.Body)
 	}
 }
 

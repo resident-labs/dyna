@@ -567,6 +567,7 @@ func (m *Manager) ResetQuota(ctx context.Context, authID string) (*Auth, []strin
 		cooldownRecordsBefore = m.cooldownStateRecordsForAuthLocked(auth, now)
 	}
 
+	auth.dynaDenial = dynaQuotaDenial{through: m.currentExecutionSeq()}
 	for modelKey, state := range auth.ModelStates {
 		if strings.TrimSpace(modelKey) == "" {
 			continue
@@ -956,6 +957,7 @@ func (m *Manager) MarkResult(ctx context.Context, result Result) {
 		if trackCooldownState {
 			cooldownRecordsBefore = m.cooldownStateRecordsForAuthLocked(auth, now)
 		}
+		auth.observeDynaDenial(result, now, m.currentExecutionSeq())
 		auth.recordRecentRequest(now, result.Success)
 		if result.Success {
 			auth.Success++

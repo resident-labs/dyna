@@ -2,6 +2,7 @@ package fakediscord
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -238,9 +239,7 @@ func mergeJSON[T any](target *T, patch []byte) {
 	current, _ := json.Marshal(target)
 	_ = json.Unmarshal(current, &merged)
 	_ = json.Unmarshal(patch, &changes)
-	for key, value := range changes {
-		merged[key] = value
-	}
+	maps.Copy(merged, changes)
 	data, _ := json.Marshal(merged)
 	var result T
 	_ = json.Unmarshal(data, &result)

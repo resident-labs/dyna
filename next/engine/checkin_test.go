@@ -113,7 +113,8 @@ func (r *goalRig) begin(session contract.SessionID) contract.TurnID {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	active, _, _, err := r.st.Dispatch(r.ctx, session, id, started, false)
+	d, err := r.st.DispatchConversation(r.ctx, session, id, started, false, false, store.ConversationPlan{})
+	active := d.Turn
 	if err != nil || active != id {
 		r.t.Fatalf("dispatch of %s: %q, %v", session, active, err)
 	}

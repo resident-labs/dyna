@@ -152,7 +152,6 @@
   button { border:0; border-radius:6px; background:none; padding:6px 8px; }
   button:hover, a:hover { background:var(--hover); color:var(--text); }
   .icon { display:grid; place-items:center; flex:none; width:32px; height:32px; padding:0; border-radius:6px; text-decoration:none; }
-  .back { flex:none; white-space:nowrap; }
   .spacer { flex:1; }
   .anchor { position:relative; flex:none; }
   .version { color:var(--muted); font-size:12px; white-space:nowrap; }
@@ -178,5 +177,5 @@
   .confirm .send { border-color: var(--focus); background: var(--focus); color: var(--bg); font-weight: 600; }
   .confirm .send:hover:enabled { background: color-mix(in srgb, var(--focus) 88%, var(--text)); }
   .confirm button:disabled { opacity: .5; cursor: default; }
-  @media (max-width:640px) { header { height:44px; } .icon { width:44px; height:44px; } .back, button.version, .versions button { min-height:44px; } .anchor { position:static; } .popover { top:44px; left:12px; right:12px; min-width:0; } }
+  @media (max-width:640px) { header { height:44px; } .icon { width:44px; height:44px; } button.version, .versions button { min-height:44px; } .anchor { position:static; } .popover { top:44px; left:12px; right:12px; min-width:0; } }
 </style>

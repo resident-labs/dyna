@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -468,4 +469,146 @@ func TestComputerMCPCancelReleasesActionSlot(t *testing.T) {
 	if strings.Contains(w2.Body.String(), `"isError":true`) || !strings.Contains(w2.Body.String(), "Waited 0 ms.") {
 		t.Fatalf("second computer call = %s", w2.Body.String())
 	}
+}
+
+// A remote server answers what its listing says itself, and sends each call on with its action named and the harness's IDs
+// taken out of the arguments. An agy call carries none, so each gets an ID of its own.
+func TestARemoteServerRunsEachCallInTheBox(t *testing.T) {
+	type sent struct {
+		name, call, root string
+		args             map[string]json.RawMessage
+	}
+	var got []sent
+	server, err := NewRemote(func(_ context.Context, req contract.ToolRequest) contract.ToolResult {
+		var args map[string]json.RawMessage
+		if err := json.Unmarshal(req.Args, &args); err != nil {
+			t.Error(err)
+		}
+		got = append(got, sent{strings.TrimPrefix(req.Tool, "mcp__dyna__"), req.Call, req.Root, args})
+		return contract.ToolResult{Content: []contract.ToolContent{{Type: "text", Text: `{"listed":true}`}}, Structured: json.RawMessage(`{"listed":true}`)}
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := func(h http.Handler, name, arguments string) Result {
+		t.Helper()
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/dyna/", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"`+name+`","arguments":`+arguments+`}}`)))
+		var resp struct {
+			Result Result `json:"result"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("%s: %v", w.Body, err)
+		}
+		return resp.Result
+	}
+	if out := call(server, "goal", `{"action":"list","_dynaCallId":"script","_dynaInvocationId":"nested"}`); out.IsError {
+		t.Fatalf("%+v", out)
+	}
+	if out := call(server, "web", `{"query":"dyna"}`); out.IsError {
+		t.Fatalf("%+v", out)
+	}
+	if out := call(server, "nothing", `{}`); !out.IsError || !strings.Contains(out.Content[0].Text, "Unknown tool") {
+		t.Fatalf("%+v", out)
+	}
+	if out := call(server.Agy(), "goal", `{"action":"help"}`); out.IsError || !strings.Contains(out.Content[0].Text, "list") {
+		t.Fatalf("%+v", out)
+	}
+	for range 2 {
+		call(server.Agy(), "goal", `{"action":"list","_dynaInvocationId":"chosen"}`)
+	}
+	if len(got) != 4 {
+		t.Fatalf("%d calls went on: %+v", len(got), got)
+	}
+	if g := got[0]; g.name != "goal" || g.call != "nested" || g.root != "script" || len(g.args) != 1 || string(g.args["action"]) != `"list"` {
+		t.Fatalf("%+v", g)
+	}
+	if g := got[1]; g.name != "web" || !strings.HasPrefix(g.call, "mcp_") || g.root != "" || string(g.args["action"]) != `"search"` {
+		t.Fatalf("%+v", g)
+	}
+	if a, b := got[2], got[3]; !strings.HasPrefix(a.call, "mcp_") || a.call == b.call || a.root != "" || len(a.args) != 1 {
+		t.Fatalf("%+v %+v", a, b)
+	}
+}
+
+// The engine runs a runtime's Dyna call with the same decode and checks as its box. What needs no box goes to the session's
+// API, a post or service send linked to the model's call; what reads the box's files or drives its desktop goes to the box
+// as it came, and what the decode refuses goes nowhere.
+func TestTheEngineRunsWhatNeedsNoBoxAndSendsTheRestToIt(t *testing.T) {
+	var forwarded []contract.Method
+	var bodies [][]byte
+	forward := func(_ context.Context, method contract.Method, body []byte) ([]byte, *contract.Error) {
+		forwarded, bodies = append(forwarded, method), append(bodies, body)
+		if method == contract.MethodPost {
+			return []byte(`{"event":"ev_1"}`), nil
+		}
+		return []byte(`{}`), nil
+	}
+	var sent []contract.ToolRequest
+	run := func(tool, args string) contract.ToolResult {
+		t.Helper()
+		req := contract.ToolRequest{Turn: "turn_a", Call: "nested", Root: "script", Tool: tool, Args: json.RawMessage(args)}
+		return RunInEngine(t.Context(), req, "room_a", forward, func(context.Context) contract.ToolResult {
+			sent = append(sent, req)
+			return contract.ToolResult{Error: "the box's answer was lost, so its outcome is unknown"}
+		})
+	}
+	for _, c := range []struct{ tool, args string }{
+		{"mcp__dyna__post", `{"text":"plain"}`},
+		{"mcp__dyna__goal", `{"action":"list"}`},
+		{"mcp__dyna__service", `{"action":"send","service":"mail","to":"a@b","text":"hi"}`},
+		{"mcp__dyna__discord", `{"action":"send","channel":"c","text":"hi"}`},
+	} {
+		if out := run(c.tool, c.args); out.Error != "" || out.IsError {
+			t.Fatalf("%s: %+v", c.tool, out)
+		}
+	}
+	if len(sent) != 0 || !slices.Equal(forwarded, []contract.Method{contract.MethodPost, contract.MethodGoalList, contract.MethodServiceSend, contract.MethodDiscordSend}) {
+		t.Fatalf("forwarded %v, sent to the box %v", forwarded, sent)
+	}
+	var post contract.PostRequest
+	var service contract.ServiceSendRequest
+	if json.Unmarshal(bodies[0], &post) != nil || post.ToolCallID != "script" || post.Text != "plain" || json.Unmarshal(bodies[2], &service) != nil || service.ToolCallID != "script" {
+		t.Fatalf("post %s, service send %s", bodies[0], bodies[2])
+	}
+	for _, c := range []struct{ tool, args string }{
+		{"mcp__dyna__post", `{"text":"see","paths":["report.txt"]}`},
+		{"mcp__dyna__post", `{"text":"see","html":"card.html"}`},
+		{"mcp__dyna__discord", `{"action":"send","channel":"c","text":"hi","paths":["a.png"]}`},
+		{"mcp__dyna__visual", `{"file":"card.html"}`},
+		{"mcp__dyna__skill", `{"action":"save","path":"skills/mine"}`},
+		{"mcp__dyna__computer", `{"action":"screenshot"}`},
+	} {
+		if out := run(c.tool, c.args); !out.IsError || !strings.Contains(out.Content[0].Text, "outcome is unknown") {
+			t.Fatalf("%s %s: %+v", c.tool, c.args, out)
+		}
+		if last := sent[len(sent)-1]; last.Tool != c.tool || string(last.Args) != c.args || last.Call != "nested" || last.Root != "script" {
+			t.Fatalf("sent to the box %+v", last)
+		}
+	}
+	if len(sent) != 6 || len(forwarded) != 4 {
+		t.Fatalf("sent %d to the box, forwarded %v", len(sent), forwarded)
+	}
+	for _, c := range []struct{ tool, args, want string }{
+		{"mcp__dyna__post", `{"text":"x","room":"room_b","endTurn":true}`, "cross-room posts cannot end a turn"},
+		{"mcp__dyna__goal", `{"action":"list","nope":1}`, "unknown field"},
+		{"mcp__dyna__nothing", `{}`, "Unknown tool"},
+		{"read", `{"path":"x"}`, "Unknown tool"},
+	} {
+		out := run(c.tool, c.args)
+		if got := out.Error + text(out); !strings.Contains(got, c.want) {
+			t.Fatalf("%s: %+v", c.tool, out)
+		}
+	}
+	if len(sent) != 6 || len(forwarded) != 4 {
+		t.Fatalf("a refused call went on: sent %d to the box, forwarded %v", len(sent), forwarded)
+	}
+}
+
+func text(out contract.ToolResult) string {
+	var b strings.Builder
+	for _, block := range out.Content {
+		b.WriteString(block.Text)
+	}
+	return b.String()
 }

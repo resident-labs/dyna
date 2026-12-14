@@ -1,7 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { activityLabel, advisorReply, activeVerb, elapsed, stepTime, stepTitle, titleOf, toolPart } from "./steps.ts";
-import { summarizeWork } from "./timeline.ts";
+import { activityLabel, activeVerb, elapsed, stepTime, stepTitle, titleOf, toolPart } from "./steps.ts";
 import type { TranscriptItem } from "./contract.gen.ts";
 
 test("a live duration uses the injected clock", () => {
@@ -59,15 +58,11 @@ test("an opened tool shows its command and labelled arguments, never raw JSON", 
   assert.deepEqual(toolPart("output", '{"state":"open"}', "run", false), { text: '{"state":"open"}', fields: [] });
 });
 
-test("root's advisor call is its own row, that opens to its prompt", () => {
-  const item = { id: "i", turn: "t", kind: "tool", at: "", tool: "mcp__dyna__advisor", arguments: JSON.stringify({ prompt: "Which cache should the store use?" }) } as TranscriptItem;
-  assert.deepEqual([titleOf(item).kind, titleOf(item).verb, titleOf(item).target], ["advisor", "Asked the advisor", ""]);
-  assert.equal(summarizeWork([item, item]), "Asked the advisor");
-});
-
-test("the advisor's reply is the answer, its note and its profile, and an older result is the text", () => {
-  assert.deepEqual(advisorReply('{"answer":"Use the cache.","note":"root was stopped; the answer is what it had said so far","advisor":"fable"}'), { answer: "Use the cache.", note: "root was stopped; the answer is what it had said so far", advisor: "fable" });
-  assert.deepEqual(advisorReply('{"answer":"Done"}'), { answer: "Done", note: undefined, advisor: undefined });
-  assert.deepEqual(advisorReply("root was stopped. What it had said:\n\nhalf"), { answer: "root was stopped. What it had said:\n\nhalf" });
-  assert.deepEqual(advisorReply('{"other":1}'), { answer: '{"other":1}' });
+test("historical calls still show their prompt and answer as ordinary tool fields", () => {
+  const item = { id: "i", turn: "t", kind: "tool", at: "", tool: "mcp__dyna__advisor", arguments: '{"prompt":"Which cache?"}' } as TranscriptItem;
+  const { kind, target } = titleOf(item);
+  assert.equal(kind, "tool");
+  assert.equal(target, "Which cache?");
+  const output = '{"answer":"Use the cache.","note":"stopped","advisor":"fable"}';
+  assert.deepEqual(toolPart("output", output, kind, false).fields.map(field => field.label), ["Answer", "Note", "Advisor"]);
 });

@@ -51,6 +51,7 @@ export async function turnFailures(room: string, beforeSeq: number, sessions: It
 // Labels render the engine's typed reason, never activity or message text.
 export function waitingLabel(wait: SessionWaiting): string {
   switch (wait.kind) {
+    case "provider": return wait.name ?? "provider";
     case "owner": return "the owner";
     case "jobs": return `${wait.count} ${wait.count === 1 ? "job" : "jobs"}`;
     case "children": return wait.count === 1 ? `child ${wait.name}` : `${wait.count} children`;

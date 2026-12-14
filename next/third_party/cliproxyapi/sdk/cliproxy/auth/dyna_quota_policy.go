@@ -90,12 +90,49 @@ func IsDynaTerminalQuota(err error) bool {
 	return errors.As(err, &exhausted) || errors.As(err, &spent)
 }
 
-// DynaCredentialPause reports whether a credential is currently paused by a
+// Evidence for Dyna, not a proxy routing veto: managed accounts can still
+// recover early. Only the Codex usage-limit and Claude unified-window
+// classifiers give a credential-scoped 429 an unambiguous meaning.
+type dynaQuotaDenial struct {
+	until   time.Time
+	through uint64 // dispatch watermark at denial or explicit resume
+}
+
+func (auth *Auth) observeDynaDenial(result Result, now time.Time, dispatched uint64) {
+	if result.ExecutionSeq == 0 || result.SkipQuotaObservation || auth.Metadata[DynaRequestQuotaOnly] != true ||
+		(auth.Provider != "codex" && auth.Provider != "claude") || result.Provider != auth.Provider {
+		return
+	}
+	if result.Success {
+		if result.CompletedResponse && result.ExecutionSeq > auth.dynaDenial.through {
+			auth.dynaDenial = dynaQuotaDenial{through: result.ExecutionSeq}
+		}
+		return
+	}
+	if !result.CredentialScope || statusCodeFromResult(result.Error) != http.StatusTooManyRequests || !dynaQuotaRefusal(auth, result.Error) {
+		// A restriction or other failure must not masquerade as quota.
+		auth.dynaDenial = dynaQuotaDenial{through: dispatched}
+		return
+	}
+	if result.ExecutionSeq <= auth.dynaDenial.through {
+		return
+	}
+	ttl := dynaMaxAdmissionCooldown
+	if result.RetryAfter != nil && *result.RetryAfter > 0 {
+		ttl = *result.RetryAfter
+	}
+	auth.dynaDenial = dynaQuotaDenial{until: now.Add(ttl), through: dispatched}
+}
+
+// DynaCredentialPause reports a provider-confirmed denial or a
 // non-terminal cooldown or availability block (not disabled, signed out, or
 // merely awaiting a normal OAuth access-token refresh).
 func DynaCredentialPause(auth *Auth, now time.Time) (reason string, until time.Time, paused bool) {
 	if auth == nil || auth.Disabled || auth.Status == StatusDisabled || hasUnauthorizedAuthFailure(auth) {
 		return "", time.Time{}, false
+	}
+	if auth.dynaDenial.until.After(now) && auth.RefreshError == nil {
+		return "quota_reached", auth.dynaDenial.until, true
 	}
 	var blocked bool
 	var block blockReason

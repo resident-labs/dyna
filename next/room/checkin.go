@@ -61,7 +61,9 @@ type CheckinSession struct {
 
 	Failure     string // FailureBox, FailureTurn, or empty
 	FailureTold string // the failure its ancestors already know of
-	Reason      string // the box's stored reason
+	BoxID       contract.BoxID
+	Host        contract.HostName
+	BoxQuiet    bool // a stop or close is in progress
 }
 
 // A session's failure, the same one until it recovers, so a run of failed retries is told once.
@@ -69,6 +71,9 @@ const (
 	FailureBox  = "box"
 	FailureTurn = "turn"
 )
+
+// FailureLostWait lets a disconnected agent reconnect or the engine recover its box before asking for help.
+const FailureLostWait = 2 * time.Minute
 
 // FailureSettle is how long a box must stay up after a failure before it counts as recovered. A box that comes back and goes
 // again within it, as on a host that keeps dropping out, is the failure its ancestors already heard of, not a new one.
@@ -204,11 +209,9 @@ type FailurePlan struct {
 	Told     map[contract.SessionID]int
 }
 
-// PlanFailures picks who hears of each new failure. The parent hears first, or the nearest ancestor that can read, with root
-// as the last resort. There is no wait and no rate limit, because a failed session stops until someone acts; each failure
-// goes out once. settled holds every session whose recorded failure changes, sent or not: a recovered session clears its
-// record, and a turn failure left behind by a box failure is old news. A box counts as recovered only after FailureSettle, so
-// a box that keeps coming back and going again is told once.
+// PlanFailures sends box failures to room root, which can coordinate recovery across the whole tree.
+// Failed turns go to the nearest ancestor that can read, with root as the last resort. A failure stays
+// recorded until recovery; neither a flapping box nor a turn it took down is another failure.
 func PlanFailures(sessions []CheckinSession, now time.Time) (plans []FailurePlan, settled map[contract.SessionID]string) {
 	byID := make(map[contract.SessionID]*CheckinSession, len(sessions))
 	for i := range sessions {
@@ -217,11 +220,11 @@ func PlanFailures(sessions []CheckinSession, now time.Time) (plans []FailurePlan
 	settled = make(map[contract.SessionID]string)
 	index := make(map[contract.SessionID]int)
 	for _, s := range sessions {
-		if s.Closing || s.Failure == s.FailureTold || s.recovering(now) {
+		if s.Parent == "" || s.Closing || s.Failure == s.FailureTold || s.recovering(now) {
 			continue
 		}
-		settled[s.ID] = s.Failure
 		if s.Failure == "" || s.Failure == FailureTurn && s.FailureTold == FailureBox {
+			settled[s.ID] = s.Failure
 			continue
 		}
 		var above []*CheckinSession
@@ -231,10 +234,17 @@ func PlanFailures(sessions []CheckinSession, now time.Time) (plans []FailurePlan
 		if len(above) == 0 {
 			continue
 		}
-		at := slices.IndexFunc(above, func(p *CheckinSession) bool { return p.canRead(now) })
-		if at < 0 {
-			at = len(above) - 1
+		at := len(above) - 1
+		if s.Failure == FailureBox {
+			root := above[at]
+			if s.BoxQuiet || s.Box == contract.BoxLost && now.Sub(s.BoxChanged) < FailureLostWait ||
+				root.Parent != "" || root.Closing || root.BoxQuiet || root.Box == contract.BoxFailed || root.Box == contract.BoxLost {
+				continue // Leave it untold until root can act, unless the box comes back first.
+			}
+		} else if reader := slices.IndexFunc(above, func(p *CheckinSession) bool { return p.canRead(now) }); reader >= 0 {
+			at = reader
 		}
+		settled[s.ID] = s.Failure
 		to := above[at]
 		i, ok := index[to.ID]
 		if !ok {
@@ -242,9 +252,9 @@ func PlanFailures(sessions []CheckinSession, now time.Time) (plans []FailurePlan
 			index[to.ID] = i
 			plans = append(plans, FailurePlan{To: to.ID, Told: make(map[contract.SessionID]int)})
 		}
-		failure := contract.SessionFailure{Session: s.ID, Name: s.Name, Reason: s.Reason}
+		failure := contract.SessionFailure{Session: s.ID, Name: s.Name}
 		if s.Failure == FailureBox {
-			failure.Box = s.Box
+			failure.Box, failure.BoxID, failure.Host = s.Box, s.BoxID, s.Host
 		}
 		if at > 0 {
 			failure.Parent = byID[s.Parent].Name
