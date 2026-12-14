@@ -309,3 +309,75 @@ func TestImagesNeverDegradeToText(t *testing.T) {
 		t.Fatal("missing or invalid bytes silently became text")
 	}
 }
+
+func TestCompactionCheckpoints(t *testing.T) {
+	for _, tc := range []struct {
+		fields string
+		want   bool
+	}{
+		{`"sessionUpdate":"tool_call","status":"completed","rawInput":{"trigger":"manual"}`, true},
+		{`"sessionUpdate":"tool_call_update","status":"completed","rawOutput":{"trigger":"automatic","error":null}`, true},
+		{`"sessionUpdate":"tool_call","status":"in_progress","rawInput":{"trigger":"automatic"}`, false},
+		{`"sessionUpdate":"tool_call_update","status":"completed","rawOutput":{"trigger":"automatic","error":"failure"}`, false},
+		{`"sessionUpdate":"tool_call_update","status":"completed","rawOutput":{}`, false},
+		{`"sessionUpdate":"tool_call","status":"completed","title":"Compacting conversation history..."`, false},
+	} {
+		r := &reply{calls: map[string]string{}}
+		h := &Harness{session: "same", turn: &turn{current: r}}
+		raw := []byte(`{"sessionId":"same","update":{"toolCallId":"cp","kind":"think","_meta":{"checkpoint_kind":"compaction"},` + tc.fields + `}}`)
+		h.notify("session/update", raw)
+		if (r.compacted == "cp") != tc.want {
+			t.Error(string(raw), r.compacted)
+		}
+		r.compacted = ""
+		h.notify("session/update", []byte(`{"sessionId":"same","update":{"toolCallId":"other","kind":"think","_meta":{"tool_name":"compact"},`+tc.fields+`}}`))
+		if r.compacted != "" {
+			t.Error("ordinary tool projected as checkpoint", tc.fields)
+		}
+	}
+}
+
+func TestRestoresSkillsOnNextPromptAfterCheckpoint(t *testing.T) {
+	c := fixture(t)
+	ctx := t.Context()
+	var calls int
+	skills := []contract.ContextSection{{Key: contract.ContextLoadedSkills, Text: "fresh skill"}}
+	c.RestoreSkills = func(context.Context) ([]contract.ContextSection, error) { calls++; return skills, nil }
+	h := open(t, c)
+	prompt := func(id contract.DeliverySeq, text string) {
+		t.Helper()
+		if got, err := h.Start(ctx, contract.TurnID(fmt.Sprint(id)), []contract.TurnInput{{Delivery: id, Text: text}}, nil); err != nil || got.Outcome != contract.TurnCompleted {
+			t.Fatal(got, err)
+		}
+	}
+	prompt(1, "vibe-checkpoint")
+	if calls != 0 {
+		t.Fatal("restored on notification reader")
+	}
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	c.Resume = h.SessionFile()
+	restore := c.RestoreSkills
+	c.RestoreSkills = func(ctx context.Context) ([]contract.ContextSection, error) {
+		if err := h.Abort(ctx); err != nil {
+			t.Fatal(err)
+		}
+		return skills, nil
+	}
+	h = open(t, c)
+	if got, err := h.Start(ctx, "aborted", []contract.TurnInput{{Delivery: 2, Text: "never sent"}}, nil); err != nil || got.Outcome != contract.TurnStopped {
+		t.Fatal(got, err)
+	}
+	h.cfg.RestoreSkills = restore
+	h.SetPromptSections(ctx, []contract.ContextSection{{Key: contract.ContextLoadedSkills, Text: "stale skill"}})
+	prompt(2, "vibe-checkpoint") // duplicate completion of the same checkpoint
+	h.SetPromptSections(ctx, skills)
+	prompt(3, "say warm")
+	h.SetPromptSections(ctx, nil)
+	prompt(4, "say removed")
+	wire := read(t, filepath.Join(c.Home, "fake.log"))
+	if calls != 1 || strings.Count(wire, "fresh skill") != 1 || strings.Contains(wire, "stale skill") || strings.Contains(wire, "never sent") || strings.Count(wire, "Removed section loaded_skills.") != 1 {
+		t.Fatal(calls, wire)
+	}
+}

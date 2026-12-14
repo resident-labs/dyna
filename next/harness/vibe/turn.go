@@ -30,7 +30,7 @@ type reply struct {
 	message   string
 	calls     map[string]string
 	messages  []map[string]any
-	compacted bool
+	compacted string
 }
 
 // The live preamble replaces the hello snapshot. The exact-generation
@@ -124,6 +124,17 @@ func (h *Harness) Start(ctx context.Context, id contract.TurnID, inputs []contra
 }
 
 func (h *Harness) prompt(ctx context.Context, t *turn, inputs []contract.TurnInput, started func(), result *contract.TurnEnded) error {
+	if h.lastCompaction != "" && h.baseline == nil && h.cfg.RestoreSkills != nil {
+		fresh, err := h.cfg.RestoreSkills.AfterCompaction(ctx, h.sections)
+		if ctx.Err() != nil {
+			result.Outcome = contract.TurnStopped
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		h.sections = fresh
+	}
 	current := h.context()
 	blocks, update, err := h.blocks(ctx, t.id, inputs, current)
 	if ctx.Err() != nil {
@@ -208,7 +219,8 @@ func (h *Harness) prompt(ctx context.Context, t *turn, inputs []contract.TurnInp
 		result.Outcome, result.Cause, result.Error = contract.TurnFailed, contract.CauseHarnessFailed, "Vibe stopped before completing the turn"
 		reason = "error"
 	}
-	if r.compacted {
+	if r.compacted != "" {
+		h.lastCompaction = r.compacted
 		h.baseline = nil
 	} else if result.Outcome == contract.TurnCompleted {
 		h.baseline = current
@@ -244,10 +256,11 @@ func (h *Harness) notify(method string, params json.RawMessage) {
 	var m struct {
 		SessionID string
 		Update    struct {
-			SessionUpdate, MessageID, ToolCallID, Status, Kind, Title string
-			Content, RawInput, RawOutput                              json.RawMessage
-			Meta                                                      struct {
-				Tool string `json:"tool_name"`
+			SessionUpdate, MessageID, ToolCallID, Status, Kind string
+			Content, RawInput, RawOutput                       json.RawMessage
+			Meta                                               struct {
+				Tool       string `json:"tool_name"`
+				Checkpoint string `json:"checkpoint_kind"`
 			} `json:"_meta"`
 		}
 	}
@@ -272,11 +285,27 @@ func (h *Harness) notify(method string, params json.RawMessage) {
 			r.text.WriteString(content.Text)
 		}
 	case "tool_call", "tool_call_update":
-		if u.Title == "Compacting conversation history..." {
-			r.compacted = true
-		}
 		id := u.ToolCallID
 		if id == "" {
+			return
+		}
+		// Vibe 3.2.0 projects its public history checkpoints as tool events
+		// (acp/session_updates.py). A failed compaction is also terminal. The
+		// details, not a title, token count or intermediate status, settle it.
+		if u.Meta.Checkpoint == "compaction" {
+			if u.Status == "completed" && id != h.lastCompaction {
+				raw := u.RawInput
+				if u.SessionUpdate == "tool_call_update" {
+					raw = u.RawOutput
+				}
+				var details struct {
+					Trigger string
+					Error   *json.RawMessage
+				}
+				if json.Unmarshal(raw, &details) == nil && (details.Trigger == "automatic" || details.Trigger == "manual") && details.Error == nil {
+					r.compacted = id
+				}
+			}
 			return
 		}
 		name, seen := r.calls[id]

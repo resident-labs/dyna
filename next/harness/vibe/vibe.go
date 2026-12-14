@@ -31,12 +31,13 @@ type Harness struct {
 	done      chan struct{}
 	lost      atomic.Bool
 
-	mu          sync.Mutex
-	bound, sent bool
-	carried     string
-	sections    []contract.ContextSection
-	baseline    map[string]string
-	turn        *turn
+	mu             sync.Mutex
+	bound, sent    bool
+	carried        string
+	sections       []contract.ContextSection
+	baseline       map[string]string
+	lastCompaction string
+	turn           *turn
 }
 
 func (h *Harness) StateLost() bool { return h.lost.Load() }

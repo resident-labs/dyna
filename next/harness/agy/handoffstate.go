@@ -79,7 +79,7 @@ func (h *Harness) writeStateLocked() error {
 	return writeMeta(h.cfg.SessionDir, sessionMeta{
 		SessionID: h.sessionID, Mirror: filepath.Base(h.mirrorPath()),
 		Handoff: h.handoff, Gen: h.gen, Status: h.hstatus, Cleared: h.cleared,
-		Sections: h.told.context, Runtime: h.told.runtime,
+		Sections: h.told.context, Runtime: h.told.runtime, Restore: h.told.restore,
 	})
 }
 
