@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { APIError } from "./client.ts";
-import { profileChangeFailure, countField, profileChips, ratingKey, profileColumns, profileForSave, profileLabel, profileLine, profileModels, profileRows, profileText, providerFilter, replacements, sessionCount, slugName, type ProfileSummary } from "./profiles.ts";
+import { profileChangeFailure, countField, profileChips, ratingKey, profileColumns, profileForSave, profileLabel, profileLine, profileModels, profileRows, profileText, profileWithProvider, providerFilter, replacements, sessionCount, slugName, type ProfileSummary } from "./profiles.ts";
 import type { Account } from "./contract.gen.ts";
 
 test("saving a profile keeps its hidden limit and allowed models", () => {
@@ -43,6 +43,8 @@ test("a profile can choose any model the proxy routes, custom providers included
     account("zai", ["glm-5.3"]),
     account("opencode-go", ["glm-5.3"]),
     account("meta"),
+    account("agy", ["gemini-4-neon"]),
+    account("vibe", ["mistral-large-4-0"]),
   ]), [
     { id: "antigravity/claude-opus-5-5-high", provider: "anthropic" },
     { id: "antigravity/gemini-4-neon-xhigh", provider: "anthropic" },
@@ -61,6 +63,27 @@ test("a listed entry becomes a row, and saving it sends back exactly the listed 
 });
 
 const sample = (name: string, more: Partial<ProfileSummary> = {}): ProfileSummary => ({ name, provider: "openai", model: "glm-5.3", description: "", taste: 0, diagnostics: 0, intelligence: 0, cost: 0, inUse: 0, thinking: "low", ...more });
+
+test("Vibe uses native thinking and never inherits or exports proxy models", () => {
+  const proxy = sample("studio", { harness: "pig", accountProvider: "zai", allowedModels: ["glm-5.3"] });
+  const vibe = profileWithProvider(proxy, "mistral");
+  assert.equal(vibe.harness, "vibe");
+  assert.equal(vibe.accountProvider, undefined);
+  assert.equal(vibe.thinking, "native");
+  assert.equal(profileLabel(vibe).detail, "model default");
+  assert.equal(profileLine(vibe, false), "mistral-large-4-0 · default");
+  assert.equal(profileLine(vibe, true), "mistral-large-4-0 · model default · not rated");
+  assert.match(profileText(vibe), /Mistral Vibe/);
+  assert.deepEqual(profileForSave(vibe).allowedModels, ["mistral-large-4-0"]);
+  const custom = { ...vibe, model: "other", allowedModels: ["mistral-large-4-0"] };
+  assert.deepEqual(profileForSave(custom).allowedModels, ["mistral-large-4-0", "other"]);
+  const back = profileWithProvider(custom, "openai");
+  assert.equal(back.harness, "pig");
+  assert.equal(back.model, "");
+  assert.equal(back.thinking, "medium");
+  assert.deepEqual(back.allowedModels, []);
+  assert.equal(profileWithProvider(vibe, "google").harness, "agy");
+});
 
 test("maximum thinking is displayed and preserved when saving", () => {
   const profile = sample("luna", { thinking: "max" });

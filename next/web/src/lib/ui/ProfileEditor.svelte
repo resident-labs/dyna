@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import type { ThinkingLevel } from "../contract.gen.ts";
-  import { countField, providers, ratingKey, replacements, sessionCount, type ProfileModel, type ProfileSummary } from "../profiles.ts";
+  import { countField, profileWithProvider, providers, ratingKey, replacements, sessionCount, type ProfileModel, type ProfileSummary } from "../profiles.ts";
   import Modal from "./Modal.svelte";
   // A profile's detail on Settings > Profiles (spec 5.13): its fields with each explanation once, Save, and Remove, which
   // first asks where the sessions of a profile in use go. note is what the last save said, until the next edit.
@@ -11,6 +11,8 @@
   } = $props();
   // svelte-ignore state_referenced_locally: the parent keys the editor by profile, so a draft starts once per profile.
   let draft = $state({ ...profile });
+  let vibe = $derived(draft.harness === "vibe");
+  let proxy = $derived(!vibe && draft.harness !== "agy");
   let edited = $state(false);
   // Removing a profile in use first asks where its sessions go.
   let moving = $state(false), target = $state("");
@@ -53,11 +55,13 @@
 <div class="editor" oninput={() => { edited = true; }}>
   {#if isNew}<label class="field"><span class="label">Name</span><input bind:this={nameInput} bind:value={draft.name} autocomplete="off" spellcheck="false" /></label>
   {:else}<p class="small muted">{profile.inUse ? `${sessionCount(profile.inUse)} ${profile.inUse === 1 ? "uses" : "use"} it.` : "No session uses it."}</p>{/if}
-  <label class="field"><span class="label">Model</span><input class="mono" list={`${models_id}-models`} bind:value={draft.model} autocomplete="off" spellcheck="false"
-    oninput={() => { const known = models.find(model => model.id === draft.model.trim()); if (known) draft.provider = known.provider; }} /></label>
-  <datalist id={`${models_id}-models`}>{#each models as model (model.id)}<option value={model.id}></option>{/each}</datalist>
-  <label class="field"><span class="label">Provider</span><select bind:value={draft.provider}>{#each Object.entries(providers) as [value, label] (value)}<option {value}>{label}</option>{/each}</select></label>
-  <label class="field"><span class="label">Thinking</span><select bind:value={draft.thinking}>{#each levels as level (level.value)}<option value={level.value}>{level.label}</option>{/each}</select></label>
+  <label class="field"><span class="label">Provider</span><select bind:value={() => draft.provider, value => { draft = profileWithProvider(draft, value); }}>{#each Object.entries(providers) as [value, label] (value)}<option {value}>{label}</option>{/each}</select></label>
+  <label class="field"><span class="label">Model</span><input class="mono" list={proxy ? `${models_id}-models` : undefined} bind:value={draft.model} autocomplete="off" spellcheck="false"
+    oninput={event => { const known = proxy && models.find(model => model.id === event.currentTarget.value.trim()); if (known) draft.provider = known.provider; }} /></label>
+  {#if proxy}<datalist id={`${models_id}-models`}>{#each models as model (model.id)}<option value={model.id}></option>{/each}</datalist>{/if}
+  <label class="field"><span class="label">Thinking</span><select bind:value={draft.thinking} disabled={vibe}>
+    {#if vibe}<option value="native">Model default</option>{:else}{#each levels as level (level.value)}<option value={level.value}>{level.label}</option>{/each}{/if}
+  </select></label>
   <div class="field"><span class="label">Ratings</span><p class="small muted">1 to 10, higher is better. Agents read the ratings and the notes when they choose a profile.</p>
     {#each ratings as item (item.key)}
       <div class="rating">
@@ -82,9 +86,9 @@
     <span class="help">Workflow workers on this profile at the same time. Empty is no limit.</span></label>
   <label class="field switch"><span class="label">Images</span><input type="checkbox" role="switch" checked={draft.images ?? true} onchange={event => { draft.images = event.currentTarget.checked; }} />
     <span class="help">Whether the model takes images. Off sends it text only.</span></label>
-  <label class="field"><span class="label">Compact at</span><input class="short" inputmode="numeric" placeholder="Pi's default" value={compactText}
+  {#if !vibe}<label class="field"><span class="label">Compact at</span><input class="short" inputmode="numeric" placeholder="Pi's default" value={compactText}
     oninput={event => { compactText = event.currentTarget.value; draft.compactTokens = countField(compactText); }} onblur={() => { compactText = grouped(draft.compactTokens); }} />
-    <span class="help">Tokens of context before the session compacts.</span></label>
+    <span class="help">Tokens of context before the session compacts.</span></label>{/if}
   {#if error}<p role="alert" class="problem">{error}</p>{/if}
   <div class="actions"><button class="btn fill" type="button" disabled={busy || !draft.name.trim() || !draft.model.trim()} onclick={() => { edited = false; save(draft); }}>{isNew ? "Create" : "Save"}</button>
     <span class="small muted" role="status">{edited ? "" : note}</span></div>

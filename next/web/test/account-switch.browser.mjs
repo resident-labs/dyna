@@ -143,6 +143,16 @@ try {
     if (width < 600) await button("Back to Accounts").click();
     await page.getByText(/Using Personal/).waitFor();
     await change.waitFor();
+    // An imported CLI sign-in has no entry in Add and must not be presented as a key or a proxy account.
+    accounts = [account("v1", "Studio", "vibe"), account("v2", "Personal", "vibe")];
+    activations = [{ provider: "vibe", state: "active", account: "v1" }];
+    await page.goto("http://localhost/settings/accounts/v2");
+    await page.getByText("Mistral Vibe · Stored, not in use").waitFor();
+    await button("Switch Mistral Vibe account").waitFor();
+    assert.doesNotMatch(await page.locator("body").innerText(), /API key|Serves|Preferred by|Sign in again/);
+    await shot("vibe");
+    await button("Remove").click();
+    await dialog.getByText("Dyna deletes its imported sign-in.").waitFor();
     // Even a list that still names an old host and an unfinished switch offers no activation or host-copy action.
     historical = {
       providers: [{ id: "agy", displayName: "Antigravity", connectMethod: "oauth", connectFlow: "code" }],
