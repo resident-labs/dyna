@@ -510,6 +510,22 @@ func (s *Store) DrainDispatch() {
 	s.draining = true
 }
 
+// DeferLegacyDispatch briefly takes the dispatch fence to install one
+// request's immutable model set. No turn or delivery is changed by the wait.
+func (s *Store) DeferLegacyDispatch(routes LegacyRoutes) (release func()) {
+	s.dispatchMu.Lock()
+	defer s.dispatchMu.Unlock()
+	if s.draining || s.idleRoutes != nil {
+		return nil
+	}
+	s.idleRoutes = &routes
+	return func() {
+		s.dispatchMu.Lock()
+		s.idleRoutes = nil
+		s.dispatchMu.Unlock()
+	}
+}
+
 // DispatchConversation binds a turn and takes its inputs in the same commit.
 // A stale box opens no new turn unless a job or terminal still needs it. A
 // replay uses the turn's original binding even if its profile has changed.
@@ -576,6 +592,9 @@ func (s *Store) DispatchConversation(ctx context.Context, session contract.Sessi
 		if active == "" && !paused {
 			// A legacy model cannot run on compute; a governed one cannot run in a legacy box.
 			if limited || plan.Admission.Hold != "" || computeOnly != (plan.Binding.Activation.Account != "") {
+				return nil
+			}
+			if routes := s.idleRoutes; routes != nil && !computeOnly && plan.Binding.Harness != contract.HarnessAgy && routes.Affects(plan.Binding.Model.ID) {
 				return nil
 			}
 			if err := decision.handoff(ctx, s, tx, session, prev, turn, started.Time); err != nil || !decision.WaitUntil.IsZero() || !hasDeliveries {

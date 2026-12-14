@@ -66,6 +66,7 @@ type Store struct {
 	agyStarts     sync.RWMutex // the one-time retirement cannot cross an in-flight box launch
 	agyLaunches   atomic.Int64 // box launches that took the agy decision, so the cutover sees one began during its inspection
 	dispatchMu    sync.RWMutex
+	idleRoutes    *LegacyRoutes
 	draining      bool
 	errMu         sync.Mutex
 	closed        bool

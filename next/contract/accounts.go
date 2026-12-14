@@ -159,8 +159,9 @@ const (
 // a bound, stops the old runtime and makes sure it is gone, starts the new one, and only then publishes it. A switch that
 // stops short holds the provider and names why; running it again finishes it. Other providers are untouched. The owner only.
 type AccountsActivateRequest struct {
-	Account AccountID `json:"account"`
-	Confirm bool      `json:"confirm,omitempty"`
+	Account  AccountID `json:"account"`
+	Confirm  bool      `json:"confirm,omitempty"`
+	WhenIdle bool      `json:"whenIdle,omitempty"` // Wait up to five minutes before a confirmed first PiG activation.
 }
 
 // ActivationSession is an open session whose model the provider serves. Hold is what keeps it waiting once the account is

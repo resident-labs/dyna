@@ -97,13 +97,13 @@ func accountCommand(get func() client) *cobra.Command {
 	limit.Flags().StringVar(&rooms, "rooms", "", "rooms served, or all")
 	limit.Flags().StringVar(&prefer, "prefer", "", "rooms that prefer this account, or none")
 	root.AddCommand(limit)
-	var confirm bool
-	activate := &cobra.Command{Use: "activate ACCOUNT [--confirm]", Short: "Make an account the one its provider serves every room with", Long: "Without --confirm, lists the open sessions the provider serves and what would hold each, and changes nothing. With --confirm the provider admits no new work, lets running work settle for up to 5 minutes, ends what is left, stops the old account's runtime, starts the new one and only then serves with it. A step that fails holds the provider, which serves nothing until the same switch is run again.", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+	var confirm, whenIdle bool
+	activate := &cobra.Command{Use: "activate ACCOUNT [--confirm [--when-idle]]", Short: "Make an account the one its provider serves every room with", Long: "Without --confirm, lists the open sessions the provider serves and what would hold each, and changes nothing. With --confirm the provider admits no new work, lets running work settle for up to 5 minutes, ends what is left, stops the old account's runtime, starts the new one and only then serves with it. A step that fails holds the provider, which serves nothing until the same switch is run again.", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		a, err := findAccount(cmd, get(), args[0])
 		if err != nil {
 			return err
 		}
-		r, err := get().AccountsActivate(cmd.Context(), contract.AccountsActivateRequest{Account: a.ID, Confirm: confirm})
+		r, err := get().AccountsActivate(cmd.Context(), contract.AccountsActivateRequest{Account: a.ID, Confirm: confirm, WhenIdle: whenIdle})
 		for _, session := range r.Sessions {
 			hold := "serves"
 			if session.Hold != "" {
@@ -140,6 +140,7 @@ func accountCommand(get func() client) *cobra.Command {
 		return err
 	}}
 	activate.Flags().BoolVar(&confirm, "confirm", false, "switch now; without it only the preview is shown")
+	activate.Flags().BoolVar(&whenIdle, "when-idle", false, "with --confirm on first PiG activation only: defer new affected turns for up to five minutes; disconnect before activation to cancel")
 	root.AddCommand(activate)
 	root.AddCommand(&cobra.Command{Use: "resume ACCOUNT", Short: "Clear a paused or limited account's cooldown and try it again", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		a, err := findAccount(cmd, get(), args[0])

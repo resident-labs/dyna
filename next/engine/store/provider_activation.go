@@ -165,11 +165,23 @@ var ErrLegacyWork = errors.New("legacy work still needs this provider; let its t
 // activation. The caller holds the profile view through commit. Unknown models
 // and profiles cannot establish that a turn or workflow is unaffected.
 type LegacyRoutes struct {
+	ExpectedProxyID string          // A waiting request must still be a first activation of this exact binding.
 	Models          map[string]bool // listed model → provider is among its possible routes
 	ProfileAffected func(contract.ProfileName) bool
 }
 
-func (l LegacyRoutes) check(ctx context.Context, tx *sql.Tx) error {
+// Affects includes models not in the catalog, whose route is unknown.
+func (l LegacyRoutes) Affects(id string) bool {
+	affected, known := l.Models[id]
+	return !known || affected
+}
+
+// CheckLegacyWork is a read-only hint. Begin repeats it in the writer.
+func (s *Store) CheckLegacyWork(ctx context.Context, routes LegacyRoutes) error {
+	return routes.check(ctx, s.Read())
+}
+
+func (l LegacyRoutes) check(ctx context.Context, tx sqlQuery) error {
 	// Old agent records have no reliable dispatch model. A crew cannot run on
 	// compute at all. Neither is safe to move partway through its run.
 	var busy bool
@@ -184,7 +196,7 @@ func (l LegacyRoutes) check(ctx context.Context, tx *sql.Tx) error {
 		return err
 	}
 	for _, id := range models {
-		if affected, known := l.Models[id]; !known || affected {
+		if l.Affects(id) {
 			return ErrLegacyWork
 		}
 	}
@@ -217,6 +229,18 @@ func (s *Store) BeginProviderSwitch(ctx context.Context, legacy LegacyRoutes, pr
 		}
 		if err != nil {
 			return err
+		}
+		if legacy.ExpectedProxyID != "" {
+			if row.Provider != "" {
+				return ErrSwitchUnderWay
+			}
+			var matches bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM accounts WHERE id=? AND provider=? AND proxy_id=?)`, account, provider, legacy.ExpectedProxyID).Scan(&matches); err != nil {
+				return err
+			}
+			if !matches {
+				return ErrNotFound
+			}
 		}
 		before = row
 		state := contract.ProviderDraining

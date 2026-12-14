@@ -62,6 +62,7 @@ func TestAccountAndAddonRequests(t *testing.T) {
 		want string
 	}{
 		{accountCommand(func() client { return c }), []string{"list"}, "/v1/accounts.list {}"},
+		{accountCommand(func() client { return c }), []string{"activate", "primary", "--confirm", "--when-idle"}, `/v1/accounts.activate {"account":"acc","confirm":true,"whenIdle":true}`},
 		{accountCommand(func() client { return c }), []string{"quota"}, "/v1/accounts.quota {}"},
 		{accountCommand(func() client { return c }), []string{"limit", "primary", "--rooms", "all", "--prefer", "none"}, `/v1/accounts.set_limits {"accountId":"acc","rooms":null,"preferred":null}`},
 		{accountCommand(func() client { return c }), []string{"resume", "primary"}, `/v1/accounts.resume {"accountId":"acc"}`},
