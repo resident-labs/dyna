@@ -104,6 +104,8 @@ func validateProfiles(profiles map[contract.ProfileName]profile) error {
 		case contract.HarnessPig:
 			switch p.Provider {
 			case contract.ModelProviderAnthropic, contract.ModelProviderOpenAI:
+			case contract.ModelProviderMistral:
+				return fmt.Errorf("profile %q: provider mistral requires --harness vibe", name)
 			default:
 				return fmt.Errorf("profile %q: invalid provider", name)
 			}
@@ -111,10 +113,18 @@ func validateProfiles(profiles map[contract.ProfileName]profile) error {
 			if p.Provider != contract.ModelProviderGoogle {
 				return fmt.Errorf("profile %q: an agy profile has provider google", name)
 			}
+		case contract.HarnessVibe:
+			if p.Provider != contract.ModelProviderMistral {
+				return fmt.Errorf("profile %q: a vibe profile has provider mistral", name)
+			}
 		default:
-			return fmt.Errorf("profile %q: harness is pig or agy", name)
+			return fmt.Errorf("profile %q: harness is pig, agy or vibe", name)
 		}
 		switch p.Thinking {
+		case contract.ThinkingNative:
+			if p.Harness != contract.HarnessVibe {
+				return fmt.Errorf("profile %q: native thinking requires --harness vibe", name)
+			}
 		case contract.ThinkingOff, contract.ThinkingMinimal, contract.ThinkingLow, contract.ThinkingMedium, contract.ThinkingHigh, contract.ThinkingXHigh, contract.ThinkingMax:
 		default:
 			return fmt.Errorf("profile %q: invalid thinking level", name)
@@ -175,7 +185,7 @@ func (p *ProfileConfig) List() []contract.Profile {
 func textOnlyModels(profiles map[contract.ProfileName]profile) []contract.TextOnlyModel {
 	images := map[contract.TextOnlyModel]bool{}
 	for _, p := range profiles {
-		if p.Harness == contract.HarnessAgy {
+		if p.Harness != contract.HarnessPig {
 			continue
 		}
 		for _, id := range append(slices.Clone(p.AllowedModels), p.Model) {
@@ -225,7 +235,7 @@ func (s *Service) ProfileList(ctx context.Context, who contract.Principal, _ con
 	return contract.ProfileListResponse{Profiles: entries}, nil
 }
 
-// AllowedModels returns the models a session may call: its profile's, and the ones its last turns ran on. A session
+// AllowedModels returns the proxy models a session may call: its PiG profile's, and the ones its last PiG turns ran on. A session
 // that changed profile needs the old model until it has moved: its running turn keeps that model, and its next turn
 // compacts on it. The old model stays reachable after its profile is removed.
 func (s *Service) AllowedModels(ctx context.Context, session store.Session) ([]string, error) {
@@ -283,6 +293,11 @@ func (p *ProfileConfig) Model(name contract.ProfileName) (contract.ModelChoice, 
 		}
 		slices.Sort(names)
 		return contract.ModelChoice{}, nil, fmt.Errorf("unknown profile %q; the profiles are %s", name, strings.Join(names, ", "))
+	}
+	// ACP profiles select a model in the provider CLI and grant no proxy access,
+	// including when used by a workflow in a PiG session's workspace.
+	if profile.Harness != contract.HarnessPig {
+		return profile.modelChoice(), nil, nil
 	}
 	return profile.modelChoice(), slices.Clone(profile.AllowedModels), nil
 }
@@ -351,6 +366,9 @@ func (s *Service) profileAdmission(ctx context.Context, session store.Session, c
 	}
 	if target.Hold == contract.ProviderHoldAgyRetired {
 		return store.Admission{}, &contract.Error{Code: contract.ErrConflict, Message: contract.AgyLegacyRetired}
+	}
+	if next.Harness == contract.HarnessVibe && target.Hold == contract.ProviderHoldSwitching {
+		return store.Admission{}, &contract.Error{Code: contract.ErrConflict, Message: vibeUnavailable}
 	}
 	if target.Hold != "" {
 		return store.Admission{}, &contract.Error{Code: contract.ErrConflict, Message: fmt.Sprintf("profile %s is unavailable for this session: %s", next.Profile, target.Hold)}
@@ -421,7 +439,7 @@ func (s *Service) updateProfile(ctx context.Context, who contract.Principal, nam
 			if from == name && value == nil {
 				to = replacement
 			}
-			providerChanged := modelProvider(p.entries, old.Model) != modelProvider(next, old.Model)
+			providerChanged := old.Harness == contract.HarnessPig && modelProvider(p.entries, old.Model) != modelProvider(next, old.Model)
 			if from != name && !providerChanged {
 				continue
 			}
@@ -540,13 +558,18 @@ func (s *Service) wakeWorkflowsOnProfile(ctx context.Context, name contract.Prof
 
 // HoldBoxLaunch also covers sessions assigned before their box ever said hello.
 func (s *Service) HoldBoxLaunch(ctx context.Context, profile contract.ProfileName) bool {
-	return s.profiles != nil && s.agyPlacement(ctx, s.profiles.Harness(profile)) != nil
+	return s.profiles != nil && s.harnessPlacement(ctx, s.profiles.Harness(profile)) != nil
 }
 
-// No host flag or installed sign-in can admit a Google session.
-func (s *Service) agyPlacement(ctx context.Context, harness contract.Harness) *contract.Error {
+const vibeUnavailable = "The isolated Vibe runtime is not active. Activate a Vibe account or choose another profile."
+
+// No host flag or installed sign-in can admit an ACP session.
+func (s *Service) harnessPlacement(ctx context.Context, harness contract.Harness) *contract.Error {
 	if harness == contract.HarnessAgy && !s.agyAvailable(ctx) {
 		return &contract.Error{Code: contract.ErrConflict, Message: contract.AgyLegacyRetired}
+	}
+	if harness == contract.HarnessVibe && !s.vibeAvailable(ctx) {
+		return &contract.Error{Code: contract.ErrConflict, Message: vibeUnavailable}
 	}
 	return nil
 }
@@ -556,12 +579,12 @@ func (s *Service) BoxHarness(ctx context.Context, id contract.BoxID) (contract.H
 	return s.store.BoxHarness(ctx, id)
 }
 
-// AgyProfile says a profile runs on the agy harness.
-func (s *Service) AgyProfile(name contract.ProfileName) bool {
-	return s.profiles.Harness(name) == contract.HarnessAgy
+// ACPProfile says a profile requires an isolated ACP worker.
+func (s *Service) ACPProfile(name contract.ProfileName) bool {
+	return acpProvider(s.profiles.Harness(name)) != ""
 }
 
-// checkHarnessSwitch refuses a live session's move between pig and agy that cannot be made, with the next step. The session keeps
+// checkHarnessSwitch refuses a live session's move between harnesses that cannot be made, with the next step. The session keeps
 // its volume, so its earlier files carry over to the new harness as a handoff; what cannot move is the host.
 func (s *Service) checkHarnessSwitch(ctx context.Context, target store.Session, profile contract.ProfileName, split bool) *contract.Error {
 	if split {
