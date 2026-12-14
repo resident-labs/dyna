@@ -110,3 +110,33 @@ func TestCapacityRetainsOnlyUnbrokenProofOfNonAdmission(t *testing.T) {
 		t.Fatalf("ambiguous claim: %+v %v", claim, err)
 	}
 }
+
+func TestExpiredParkPreservesStopDuringResume(t *testing.T) {
+	r := newHandoffRig(t)
+	r.computeHello("compute")
+	b := ConversationBinding{Model: contract.ModelChoice{ID: "m"}, Harness: contract.HarnessPig, Activation: r.s.activateForTurn(t, contract.ProviderOpenAI, "a", r.now)}
+	r.owner("first")
+	first, _ := r.dispatch("first", b, false)
+	c := private.Conversation{Session: "s", Room: "r", Generation: first.Generation, Workspace: first.Workspace, Activation: first.Activation, Model: first.Model}
+	if _, err := r.s.ClaimWorker(r.ctx, c, first.Turn); err != nil {
+		t.Fatal(err)
+	}
+	r.end(first.Turn, contract.TurnOutputRequest{Outcome: contract.TurnCompleted})
+	r.now = r.now.Add(time.Second)
+	r.owner("second")
+	next, _ := r.dispatch("second", b, false)
+	claim, err := r.s.ClaimWorker(r.ctx, c, next.Turn)
+	if err != nil || claim.Fresh || claim.Pending != next.Turn {
+		t.Fatal(claim, err)
+	}
+	if _, running, err := r.s.RequestTurnStop(r.ctx, "s", r.now); err != nil || !running {
+		t.Fatal(running, err)
+	}
+	if err := r.s.ReplaceExpiredWorker(r.ctx, c, claim.Pending); err != nil {
+		t.Fatal(err)
+	}
+	c.Generation = string(next.Turn)
+	if _, err := r.s.ClaimWorker(r.ctx, c, next.Turn); !errors.Is(err, ErrAdmissionStopped) {
+		t.Fatalf("replacement ignored stop: %v", err)
+	}
+}

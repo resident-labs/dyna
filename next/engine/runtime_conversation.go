@@ -73,6 +73,14 @@ func (s *Service) runtimeTarget(session store.Session, agentKey string, c store.
 		if cause := context.Cause(link); cause != nil {
 			return cause
 		}
+		// A strict resume can find an expired park before the new turn has
+		// ever reached a worker. Keep that turn on this activation and rebind
+		// it once. An ambiguous earlier admission has no Pending proof.
+		if errors.Is(err, providerhost.ErrConversationLost) && claim.Pending != "" && !claim.Fresh {
+			if releaseErr := s.store.ReplaceExpiredWorker(ctx, binding, claim.Pending); releaseErr != nil {
+				return releaseErr
+			}
+		}
 		if errors.Is(err, providerhost.ErrRuntimeLost) {
 			// The supervisor reports runtime loss only before handing the
 			// handler to a worker. An earlier ambiguous attempt, by contrast,

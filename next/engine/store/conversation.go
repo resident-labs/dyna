@@ -192,16 +192,10 @@ func (d *conversationDispatch) start(ctx context.Context, tx *sql.Tx, session co
 				}
 			}
 			if !clear {
-				var cursor contract.TurnID
-				if err := tx.QueryRowContext(ctx, `SELECT id FROM turns WHERE session=? AND ended_at IS NOT NULL ORDER BY started_seq DESC LIMIT 1`, session).Scan(&cursor); err != nil && !errors.Is(err, sql.ErrNoRows) {
+				var err error
+				c.Recovery, err = recoveryNotice(ctx, tx, session, prev.Workspace, c.Workspace, jobs)
+				if err != nil {
 					return err
-				}
-				if cursor != "" {
-					workspace := "Same workspace."
-					if prev.Workspace == "" || prev.Workspace != c.Workspace {
-						workspace = "The box restarted or its previous identity is unknown. Old local job handles may be lost; check the workspace."
-					}
-					c.Recovery = fmt.Sprintf("Fresh model conversation. Same Dyna session. %s Last turn: %s. Outstanding jobs reported: %d. Use transcript to read the latest task and results, check jobs, and continue from the first unfinished step. Do not repeat completed actions.", workspace, cursor, jobs)
 				}
 			}
 		}
@@ -216,4 +210,19 @@ func (d *conversationDispatch) start(ctx context.Context, tx *sql.Tx, session co
 	}
 	d.Conversation = c
 	return nil
+}
+
+func recoveryNotice(ctx context.Context, tx *sql.Tx, session contract.SessionID, previous, workspaceID string, jobs int) (string, error) {
+	var cursor contract.TurnID
+	if err := tx.QueryRowContext(ctx, `SELECT id FROM turns WHERE session=? AND ended_at IS NOT NULL ORDER BY started_seq DESC LIMIT 1`, session).Scan(&cursor); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", err
+	}
+	if cursor == "" {
+		return "", nil
+	}
+	workspace := "Same workspace."
+	if previous == "" || previous != workspaceID {
+		workspace = "The box restarted or its previous identity is unknown. Old local job handles may be lost; check the workspace."
+	}
+	return fmt.Sprintf("Fresh model conversation. Same Dyna session. %s Last turn: %s. Outstanding jobs reported: %d. Use transcript to read the latest task and results, check jobs, and continue from the first unfinished step. Do not repeat completed actions.", workspace, cursor, jobs), nil
 }
