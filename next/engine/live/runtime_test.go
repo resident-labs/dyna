@@ -140,14 +140,21 @@ func TestPressureYieldsOnlySettledLinksOfTheFullActivation(t *testing.T) {
 			}
 		}
 		time.Sleep(contract.HandoffTimeout)
-		if !l.YieldIdleRuntime(1) || !l.YieldIdleRuntime(1) || l.YieldIdleRuntime(1) {
-			t.Fatal("expected both expired protections to yield")
+		for range 2 {
+			if !l.YieldIdleRuntime(1) {
+				t.Fatal("expired protection still held a link")
+			}
+		}
+		if l.YieldIdleRuntime(1) {
+			t.Fatal("yielded more than the two expired handoffs")
 		}
 		synctest.Wait()
-		select {
-		case <-handoff.Done:
-		default:
-			t.Fatal("expired protection still held a link")
+		for _, link := range []*RuntimeLink{handoff, requested} {
+			select {
+			case <-link.Done:
+			default:
+				t.Fatal("expired handoff still connected")
+			}
 		}
 	})
 }
