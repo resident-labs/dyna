@@ -258,7 +258,7 @@ func Run(ctx context.Context, cfg Config) error {
 	service.SetUsage(quotas)
 	connections := proxy.Connections(managementKey, st, time.Now)
 	accounts := service.ConfigureAccounts(connections, quotas)
-	accounts.SetProviderRuntimes(supervisor, contract.HarnessPig)
+	accounts.SetProviderRuntimes(supervisor, contract.HarnessPig, contract.HarnessAgy)
 	// A search counts among its accounts' running requests, so a provider's switch waits for it and ends it.
 	search := websearch.New(st, time.Now, accounts.CountedClients(proxy.SearchClient), quotas.CachedUsage)
 	// A switch this engine's predecessor left under way is held: how far its stop or start got is unknown.
