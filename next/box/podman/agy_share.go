@@ -44,12 +44,14 @@ func (h *Host) legacyShareApproval() string {
 
 // Use only the same projected rows that go to checkAgyMounts. The inspected
 // container set is unchanged, so the existing Go ownership and generation
-// checks still apply. S marks an exact share bind; B needs ordinary realpath.
+// checks still apply. S marks a managed share; F needs the live foreign
+// mount proof in both views; B needs ordinary realpath.
 const agyBindSources = `
 use strict;
 use warnings FATAL => "all";
 use JSON::PP qw(decode_json);
-my ($mount,$length) = @ARGV;
+my ($mount,$length,$data,$volumes,$peer) = @ARGV;
+` + agyMountInfo + agyForeignBind + `
 my $id = qr/[0-7][0-9A-HJKMNP-TV-Z]{25}/;
 my %sources;
 while (<STDIN>) {
@@ -62,13 +64,15 @@ while (<STDIN>) {
   die if $src =~ /[\p{Cc}\x{fffd}]/;
   utf8::encode($src);
   die unless $src =~ m!^/! && $src !~ m!//|/\.{1,2}(?:/|$)|/$!;
-  my $kind = "B";
+  my $kind;
   die if index("$mount/","$src/") == 0;
   if (index($src,"$mount/") == 0) {
    die unless $src =~ m!^\Q$mount\E/room_$id/shared\z! && !$shared;
    $shared = $m;
    die unless $m->{Destination} eq "/box/shared" && JSON::PP::is_bool($m->{RW}) && $m->{RW};
    $kind = "S";
+  } else {
+   $kind = foreign_bind($c,$m,$src);
   }
   $sources{$src} = $kind;
  }
@@ -83,8 +87,41 @@ while (<STDIN>) {
  }
 }
 die unless $length == -1;
-for (keys %sources) { print "$sources{$_}$_\n"; }
+if (@evidence) {
+ for my $point (map { $_->[4] } grep { $used{$_->[2]} } @$host) {
+  for (keys %sources) { die if contains_path($_,$point); }
+ }
+ print "cold:",sha256_hex(join("\0",@evidence)),"\n";
+}
+for (sort keys %sources) { print "$sources{$_}$_\n"; }
 print "complete\n";
+`
+
+// Both bind checks read bounded proc metadata, including the same strict
+// mountinfo escaping and ID checks. No paths in the table are opened.
+const agyMountInfo = `
+my $proc = "/proc";
+sub metadata {
+ open my $f,"<",$_[0] or die;
+ my $n = read($f,my $s,8*1024*1024);
+ die unless $n && eof($f) && substr($s,-1) eq ($_[1] // "\n");
+ return $s;
+}
+sub mounts {
+ my ($pid) = @_;
+ my (@rows,%ids);
+ for (split /\n/,metadata("$proc/$pid/mountinfo")) {
+  my @f = split / /;
+  die unless @f >= 10 && $f[-4] eq "-" && $f[0] =~ /^[1-9]\d*$/ && !$ids{$f[0]}++ &&
+   $f[1] =~ /^\d+$/ && $f[2] =~ /^\d+:\d+$/ && length $f[3] && $f[4] =~ m!^/!;
+  for (@f[3,4]) {
+   die if /\\(?!040|011|012|134)/;
+   s/\\(040|011|012|134)/chr(oct($1))/ge;
+  }
+  push @rows,\@f;
+ }
+ return \@rows;
+}
 `
 
 // The same check runs in the SSH and Podman namespaces. A namespace copy
@@ -100,24 +137,14 @@ use Fcntl qw(O_NOFOLLOW O_DIRECTORY);
 use Errno qw(ENOENT);
 my ($mount,$owner,$peer,$approval,$binary,$socket,$cache) = @ARGV;
 (my $parent_dir = $mount) =~ s!/[^/]+$!!;
-my $proc = "/proc";
-sub metadata {
- open my $f,"<",$_[0] or die;
- my $n = read($f,my $s,8*1024*1024);
- die unless $n && eof($f) && substr($s,-1) eq ($_[1] // "\n");
- return $s;
-}
+` + agyMountInfo + `
 sub view {
  my ($pid) = @_;
- my (%ids,%devices,%chain,$devno,$tag);
- for (split /\n/,metadata("$proc/$pid/mountinfo")) {
-  my @f = split / /;
-  die unless @f >= 10 && $f[-4] eq "-" && $f[0] =~ /^[1-9]\d*$/ && !$ids{$f[0]}++ &&
-   $f[1] =~ /^\d+$/ && $f[2] =~ /^\d+:\d+$/ && length $f[3];
+ my (%devices,%chain,$devno,$tag);
+ for my $row (@{mounts($pid)}) {
+  my @f = @$row;
   my ($id,$parent,$dev,$root,$path,$opts) = @f;
   $devices{$dev}++;
-  die if $path !~ m!^/! || $path =~ /\\(?!040|011|012|134)/;
-  $path =~ s/\\(040|011|012|134)/chr(oct($1))/ge;
   die if $path eq $parent_dir || index($path,"$mount/") == 0;
   next unless $path eq "/" || index("$mount/","$path/") == 0;
   # An unrelated nsfs root can be net:[12345], not a pathname.

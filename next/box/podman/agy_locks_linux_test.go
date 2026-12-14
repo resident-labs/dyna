@@ -54,7 +54,7 @@ done
  'pod ps') ;;
  'volume ls') if [[ $6 != label=dyna.stack ]]; then printf 'dyna-box-box_%s\n' A B; fi;;
  'volume inspect') [[ $MODE != early ]] || exit 125;;
- 'unshare perl') cat >/dev/null; printf '1:2\n1:3\n';;
+ 'unshare perl') if [[ $3 == -e ]]; then shift; exec "$@"; fi; cat >/dev/null; printf '1:2\n1:3\n';;
  'container inspect') printf '{"Mounts":[{"Type":"bind","Source":"%s/other"}]}\n' "$ROOT";;
  *) exit 125;;
 esac`, 0700)

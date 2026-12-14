@@ -411,6 +411,8 @@ When Antigravity inventory gates a reconnect, even the share forward must wait f
 
 For an upgrade without a restart, an operator may approve **one running pre-witness Dyna mount** after independently verifying the build and that the exact launch disables links. The engine never produces this approval. In its private data directory, `legacy-share-<sha256(SSH destination)>` must be an engine-owned regular file with mode `0600`, containing the lowercase SHA256 of `dyna-share-legacy-v1:<boot ID>:<unit InvocationID>:<unique mount ID>:<executable SHA256>` followed by one newline. Hash inputs exclude the newline. Verification still requires the live service and both mount views. It checks the original command and absence of rclone or loader overrides locally, hashes the running executable, and joins its single `/dev/fuse` connection to the mounted filesystem through Linux `fuse_connection` in fdinfo. Nothing from the process environment leaves the host. A new mount, service invocation or boot invalidates the approval. Current tagged mounts always require the service witness.
 
+An unrelated container can also bind a cold rclone share. Inventory never looks inside that mount. It requires a running non-Dyna container with its own `/box` volume, a single writable `/box/shared` bind, and the exact bound subtree on the same independent filesystem in the host, Podman and container mount tables. The process, namespaces and mounts must remain the same across both inspections. A stopped consumer, alias, nested mount or missing evidence refuses verification. This cannot authorize a Dyna share.
+
 The rules of the folder:
 
 - Last write wins. Nothing merges or reports a conflict.
