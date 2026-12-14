@@ -54,7 +54,17 @@ func promptFailure(rpc *acp.Error) string {
 		case strings.HasPrefix(rpc.Message, "Invalid API key."), strings.HasPrefix(rpc.Message, "Invalid API key (from "):
 			reason = "credential rejected"
 		case strings.HasPrefix(rpc.Message, "The model provider refused this request"):
-			reason = "provider access denied"
+			reason = "provider access denied (HTTP 403)"
+			// Match only on the provider explanation, not the word "model" in
+			// Vibe's own prefix. The explanation itself is never returned.
+			_, detail, _ := strings.Cut(rpc.Message, ": ")
+			detail = strings.ToLower(detail)
+			if strings.Contains(detail, "subscription") {
+				reason = "subscription does not allow this request (HTTP 403)"
+				if strings.Contains(detail, "model") {
+					reason = "selected model is unavailable on this subscription (HTTP 403)"
+				}
+			}
 		default:
 			reason = "model or credential configuration rejected"
 		}

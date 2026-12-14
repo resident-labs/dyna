@@ -20,6 +20,8 @@ func TestPromptFailureOnlyReportsAllowlistedCategories(t *testing.T) {
 		{-32603, "Timed out waiting for the model to send its response ", "", "model request timed out"},
 		{-32603, "All connection attempts failed ", "", "connection failed"},
 		{-31002, "The model provider refused this request: ", "", "provider access denied"},
+		{-31002, "The model provider refused this request: This model is unavailable on your subscription. ", "", "selected model is unavailable on this subscription (HTTP 403)"},
+		{-31002, "The model provider refused this request: Subscription does not include this feature. ", "", "subscription does not allow this request"},
 		{-32603, "", `{"reason":"usage_limit"}`, "internal or provider error"},
 		{-31001, "", `{"reason":"usage_limit","resetAt":"private"}`, "usage allowance exhausted"},
 		{-31001, "", `{"reason":"private"}`, "rate limit reached"},
