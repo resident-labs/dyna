@@ -91,7 +91,7 @@ func TestRuntimeSwitchPreservesDirtyCheckoutAndJob(t *testing.T) {
 	caller := boxCaller(sid)
 	host := &switchHost{fakeRuntimes: fakeRuntimes{names: map[contract.AccountProvider]private.Activation{}}, links: make(chan switchLink)}
 	actions := s.providerGate
-	actions.SetProviderRuntimes(host)
+	actions.SetProviderRuntimes(host, contract.HarnessPig)
 	var credentials []model.Credential
 	for _, id := range []string{"a", "b"} {
 		if err := s.store.SaveProxyAuth(ctx, store.ProxyAuth{ID: id, Provider: "codex", Record: []byte("{}")}, true); err != nil {

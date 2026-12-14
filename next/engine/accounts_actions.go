@@ -53,10 +53,11 @@ type AccountActions struct {
 	credentials func(context.Context) ([]model.Credential, error)
 	// runtimes starts and stops governed providers' runtimes; flights counts and ends their model requests. agyVerifier
 	// verifies the Antigravity cutover.
-	runtimes     ProviderRuntimes
-	agyVerifier  AgyLegacyVerifier
-	agyInspectMu sync.Mutex
-	flights      providerFlights
+	runtimes            ProviderRuntimes
+	activationHarnesses []contract.Harness
+	agyVerifier         AgyLegacyVerifier
+	agyInspectMu        sync.Mutex
+	flights             providerFlights
 	// switchMu runs one account switch at a time; switchWait bounds how long it lets running work settle (5 minutes), and
 	// switchPoll is how often it looks. Tests shorten them.
 	switchMu               sync.Mutex
