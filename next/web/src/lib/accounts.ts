@@ -192,6 +192,7 @@ export function providerSwitch(row: ProviderActivation, items: AccountItem[], pr
 export type ProviderSwitch = ReturnType<typeof providerSwitch>;
 
 const holdReasons: Record<ProviderHold, string> = {
+  agy_retired: "Antigravity in boxes is retired. Choose a PiG profile.",
   room_denied: "This account does not serve the room.", pin_conflict: "The session is pinned to another account.",
   ambiguous: "More than one provider serves the model.", pi_packages: "The session uses Pi packages.", switching: "The provider is switching accounts.",
 };
