@@ -307,7 +307,7 @@ func (h *Host) proveAgyWith(ctx context.Context, a box.AgyAdmission, begin proof
 			}
 		}()
 	}
-	observed, err := h.inspectAgy(ctx, ssh, a.Cutover, witness, false)
+	observed, err := h.inspectAgy(ctx, ssh, a.Cutover, witness)
 	if err != nil {
 		return err
 	}

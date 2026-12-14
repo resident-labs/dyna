@@ -57,7 +57,7 @@ func TestExecOnlyHasNoComputePath(t *testing.T) {
 					t.Fatal("compute path not denied:", err)
 				}
 			}
-			if _, err := h.InspectAgy(ctx, h.destination, cutover, false); err == nil {
+			if _, err := h.InspectAgy(ctx, h.destination, cutover); InventoryStage(err) != "exec-only-store" {
 				t.Fatal("stale full inspection accepted")
 			}
 			if _, err := h.ListContainers(ctx); err == nil {

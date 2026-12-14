@@ -65,6 +65,9 @@ func (h *Host) StopHostexec(ctx context.Context, scope string) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	// A host-exec scope is independent of managed compute admission.
 	out, err := h.executeFrame(ctx, h.direct(), nil, "systemctl", "--user", "stop", scope)
 	var exit remoteExit

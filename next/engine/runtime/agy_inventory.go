@@ -46,7 +46,7 @@ func (b *Boxes) Verify(ctx context.Context, cutover string, snapshot store.HostR
 			continue
 		}
 		probe, cancel := context.WithTimeout(ctx, hostLimit)
-		inspections[i], err = host.InspectAgy(probe, registration.SSH, cutover, registration.ExecOnly)
+		inspections[i], err = host.InspectAgy(probe, registration.SSH, cutover)
 		e.Elapsed = time.Since(start)
 		cancel()
 		if err != nil {

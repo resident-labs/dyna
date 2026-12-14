@@ -72,6 +72,12 @@ func TestExecOnlySetupReservations(t *testing.T) {
 	}
 	release()
 	refuse()
+	if err := st.RemoveHost(ctx, "exec"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.AddHost(ctx, contract.HostAddRequest{Name: "new", SSH: "user@exec"}); err == nil || len(commands) != 0 {
+		t.Fatal("retired exec-only route reached bare compute setup")
+	}
 	if len(b.settingUp) != 0 {
 		t.Fatal("failed setup leaked its lease")
 	}

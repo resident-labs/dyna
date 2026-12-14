@@ -20,23 +20,23 @@ func TestInspectAgyRegistration(t *testing.T) {
 	r := &runner{body: "root /volumes\nvolume box_1 dyna-box-box_1 4 1:2:1:3:10\ncomplete held\n"}
 	h := newTestHost(t, r)
 	ctx := WithRemoteCancellation(t.Context())
-	if _, err := h.InspectAgy(ctx, "user@host", "held", false); InventoryStage(err) != "master" {
+	if _, err := h.InspectAgy(ctx, "user@host", "held"); InventoryStage(err) != "master" {
 		t.Fatal("accepted a missing master")
 	}
 	h.restored = true
-	if _, err := h.InspectAgy(ctx, "user@other", "held", false); err == nil {
+	if _, err := h.InspectAgy(ctx, "user@other", "held"); err == nil {
 		t.Fatal("accepted another destination")
 	}
 	h.pendingCancels["pending"] = struct{}{}
-	if _, err := h.InspectAgy(ctx, "user@host", "held", false); InventoryStage(err) != "master" || len(r.calls) > 0 {
+	if _, err := h.InspectAgy(ctx, "user@host", "held"); InventoryStage(err) != "master" || len(r.calls) > 0 {
 		t.Fatal("recovered an uncertain command")
 	}
 	delete(h.pendingCancels, "pending")
-	if _, err := h.InspectAgy(ctx, "user@host", "held", false); !errors.Is(err, errUnproven) || len(r.calls) > 0 {
+	if _, err := h.InspectAgy(ctx, "user@host", "held"); !errors.Is(err, errUnproven) || len(r.calls) > 0 {
 		t.Fatal("accepted a missing master socket")
 	}
 	write(t, h.socket, "fixture", 0600)
-	inspection, err := h.InspectAgy(ctx, "user@host", "held", false)
+	inspection, err := h.InspectAgy(ctx, "user@host", "held")
 	got := inspection.Retained
 	if err != nil || len(got) != 1 || got[0].Box != "box_1" || got[0].Epoch != 4 || len(got[0].Digest) != 64 {
 		t.Fatalf("got %v, %v", got, err)
@@ -71,18 +71,18 @@ func TestInventoryStage(t *testing.T) {
 		86: "volume-rows", 87: "volume-missing", 88: "volume-metadata", 89: "volume-directory", 90: "volume-output",
 	} {
 		r.status = status
-		_, err := h.InspectAgy(t.Context(), h.destination, "held", false)
+		_, err := h.InspectAgy(t.Context(), h.destination, "held")
 		if err == nil || InventoryStage(fmt.Errorf("PRIVATE: %w", err)) != want || strings.Contains(err.Error(), "SENTINEL") {
 			t.Fatalf("status %d: %v, want %s", status, err, want)
 		}
 	}
 	r.status = 0
 	r.body = "root /volumes\nvolume box_1 dyna-box-box_1-cache 1 1:2\ncomplete held\n"
-	if _, err := h.InspectAgy(t.Context(), h.destination, "held", false); InventoryStage(err) != "volume-parent" {
+	if _, err := h.InspectAgy(t.Context(), h.destination, "held"); InventoryStage(err) != "volume-parent" {
 		t.Fatalf("missing primary: %v", err)
 	}
 	r.missingFrame = true
-	if _, err := h.InspectAgy(t.Context(), h.destination, "held", false); InventoryStage(err) != "transport" {
+	if _, err := h.InspectAgy(t.Context(), h.destination, "held"); InventoryStage(err) != "transport" {
 		t.Fatalf("missing frame: %v", err)
 	}
 	if InventoryStage(nil) != "" || InventoryStage(context.DeadlineExceeded) != "deadline" || InventoryStage(errors.New("PRIVATE")) != "unclassified" {
@@ -97,7 +97,7 @@ func TestInspectAgyHoldsOnlyThePinThroughTheBatch(t *testing.T) {
 			h := newTestHost(t, r)
 			h.restored = true
 			write(t, h.socket, "original", 0600)
-			inspection, err := h.InspectAgy(t.Context(), h.destination, "held", false)
+			inspection, err := h.InspectAgy(t.Context(), h.destination, "held")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -131,7 +131,7 @@ func TestInspectAgyRejectsMasterReplacement(t *testing.T) {
 	h.restored = true
 	r.stable = h.socket
 	write(t, h.socket, "original", 0600)
-	if _, err := h.InspectAgy(t.Context(), h.destination, "held", false); !errors.Is(err, errUnproven) || len(r.calls) != 1 {
+	if _, err := h.InspectAgy(t.Context(), h.destination, "held"); !errors.Is(err, errUnproven) || len(r.calls) != 1 {
 		t.Fatalf("accepted replaced master: %v", err)
 	}
 	pin := r.calls[0][slices.Index(r.calls[0], "-S")+1]
@@ -147,7 +147,7 @@ func TestInspectAgyRejectsMasterReplacement(t *testing.T) {
 	if err := os.Symlink("some-other-master", h.socket); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.InspectAgy(t.Context(), h.destination, "held", false); !errors.Is(err, errUnproven) || len(r.calls) != 1 {
+	if _, err := h.InspectAgy(t.Context(), h.destination, "held"); !errors.Is(err, errUnproven) || len(r.calls) != 1 {
 		t.Fatal("followed a control socket symlink")
 	}
 }
@@ -529,31 +529,30 @@ func TestInspectAgyPrerequisitesBeforePodman(t *testing.T) {
 	h.restored = true
 	write(t, h.socket, "master", 0600)
 	t.Setenv("PATH", bin)
-	check := func(execOnly bool, want string) {
+	check := func(want string) {
 		t.Helper()
-		if _, err := h.InspectAgy(t.Context(), h.destination, "", execOnly); InventoryStage(err) != want {
+		if _, err := h.InspectAgy(t.Context(), h.destination, ""); InventoryStage(err) != want {
 			t.Fatalf("got %v, want %s", err, want)
 		}
 		if _, err := os.Stat(root + "/invoked"); !os.IsNotExist(err) {
 			t.Fatal("invoked Podman before proving prerequisites")
 		}
 	}
-	check(true, "data-root")
+	check("data-root")
 	if err := os.Mkdir(data, 0700); err != nil {
 		t.Fatal("created data directory during inspection", err)
 	}
-	check(true, "podman-absent")
+	check("podman-absent")
 	write(t, bin+"/podman", "#!/bin/bash\n: > "+quote(root+"/invoked")+"\nexit 1\n", 0700)
-	check(true, "exec-only-store")
-	check(false, "prerequisites") // missing scanner tools
+	check("prerequisites") // missing scanner tools
 	if err := os.Remove(data); err != nil {
 		t.Fatal(err)
 	}
-	check(false, "data-root")
+	check("data-root")
 	if err := os.Remove(bin + "/timeout"); err != nil {
 		t.Fatal(err)
 	}
-	check(false, "prerequisites") // no unbounded fallback
+	check("prerequisites") // no unbounded fallback
 }
 
 func TestInspectAgyDeadlines(t *testing.T) {
@@ -572,13 +571,13 @@ func TestInspectAgyDeadlines(t *testing.T) {
 	}
 	wait, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
 	defer cancel()
-	if _, err := h.InspectAgy(wait, h.destination, "", false); InventoryStage(err) != "deadline-gate" || !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := h.InspectAgy(wait, h.destination, ""); InventoryStage(err) != "deadline-gate" || !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatal(err)
 	}
 	h.unlock()
 	probe, stop := context.WithTimeout(t.Context(), 2*time.Second)
 	defer stop()
-	if _, err := h.InspectAgy(probe, h.destination, "", false); InventoryStage(err) != "deadline-ps" || !errors.Is(err, context.DeadlineExceeded) || probe.Err() != nil {
+	if _, err := h.InspectAgy(probe, h.destination, ""); InventoryStage(err) != "deadline-ps" || !errors.Is(err, context.DeadlineExceeded) || probe.Err() != nil {
 		t.Fatalf("remote command outlived local timeout: %v, %v", err, probe.Err())
 	}
 }
@@ -601,7 +600,7 @@ func TestInspectAgyDeadlineMarkers(t *testing.T) {
 		{0, "\x00DYNA-AGY:59\x00", "transport"},
 	} {
 		r.body, r.status = "PRIVATE"+tc.suffix, tc.status
-		_, err := h.InspectAgy(t.Context(), h.destination, "", false)
+		_, err := h.InspectAgy(t.Context(), h.destination, "")
 		if InventoryStage(err) != tc.want || strings.Contains(err.Error(), "PRIVATE") {
 			t.Fatalf("%d: %v, want %s", tc.status, err, tc.want)
 		}
