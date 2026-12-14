@@ -97,7 +97,7 @@ func TestAgyAdmissionProtectsWholeGeneration(t *testing.T) {
 	body := "root /volumes\nvolume box_1 dyna-box-box_1 4 1:2:1:3:10\ncomplete held\n"
 	r := &runner{dead: true, body: body}
 	h := newTestHost(t, r)
-	observed, err := retainedNamespaces([]byte(body), h.dataDir, "held")
+	observed, err := retainedNamespaces([]byte(body), h.dataDir, "held", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

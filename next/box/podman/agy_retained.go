@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -256,6 +257,12 @@ trap 'exit 124' TERM
 without_locks inspect_locked "$@"
 exit "$?"`
 
+// SetAgyWorkspaces supplies the local ownership check for an inventory. A
+// driver without it can only prove ordinary, fully fenced generations.
+func (h *Host) SetAgyWorkspaces(read func(context.Context) (map[contract.BoxID]box.AgyWorkspace, error)) {
+	h.agyWorkspaces = read
+}
+
 // AgyInspection keeps only a link to the inspected socket, not the driver
 // lock. The caller must release it on every exit from the inventory batch.
 type AgyInspection struct {
@@ -318,6 +325,14 @@ func (h *Host) inspectAgy(ctx context.Context, ssh []string, cutover string, pro
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	ctx = context.WithValue(ctx, remoteCancelKey{}, false)
+	var before map[contract.BoxID]box.AgyWorkspace
+	if h.agyWorkspaces != nil {
+		var err error
+		before, err = h.agyWorkspaces(ctx)
+		if err != nil {
+			return nil, errInventoryNamespace
+		}
+	}
 	// Killing the local SSH on cancellation need not stop its remote child.
 	// Bound the command group too, allowing time to kill it and frame the reply.
 	deadline, _ := ctx.Deadline()
@@ -411,7 +426,14 @@ func (h *Host) inspectAgy(ctx context.Context, ssh []string, cutover string, pro
 			return nil, errProviderProof
 		}
 	}
-	return retainedNamespaces(out, h.dataDir, cutover)
+	if len(before) != 0 {
+		after, err := h.agyWorkspaces(ctx)
+		if err != nil {
+			return nil, errInventoryNamespace
+		}
+		maps.DeleteFunc(before, func(id contract.BoxID, w box.AgyWorkspace) bool { return after[id] != w })
+	}
+	return retainedNamespaces(out, h.dataDir, cutover, before)
 }
 
 var inventoryPhases = map[int]string{
@@ -482,7 +504,7 @@ type agyGeneration struct {
 
 // A volume alone is possible after container-only cleanup. A container alone
 // is not: the main mount and every Compose member must resolve to this box.
-func retainedNamespaces(out []byte, root, cutover string) ([]box.RetainedNamespace, error) {
+func retainedNamespaces(out []byte, root, cutover string, workspace map[contract.BoxID]box.AgyWorkspace) ([]box.RetainedNamespace, error) {
 	body, ok := bytes.CutSuffix(out, []byte("complete "+cutover+"\n"))
 	if !ok {
 		return nil, errInventoryTransport
