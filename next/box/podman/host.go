@@ -74,6 +74,7 @@ func (ExecRunner) RunProgress(ctx context.Context, in []byte, progress func(int)
 const masterStart = 2 * time.Minute
 
 type Host struct {
+	shareApproval       string
 	providerProof       proofBegin
 	agyAdmission        func(context.Context, bool) (box.AgyAdmission, func(), error)
 	agyProof            atomic.Pointer[agyProof]

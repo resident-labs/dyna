@@ -48,9 +48,10 @@ no_process() {
 # with process and isolation samples; an absent/duplicate subject is loss.
 phase=51
 mount=$3
-provider=${4:-}
+approval=${4:-}
+provider=${5:-}
 if [[ -n $provider ]]; then
- before=$(perl -e "$6" -- "$provider" "$5") || exit 37
+ before=$(perl -e "$7" -- "$provider" "$6") || exit 37
  [[ $before =~ ^[0-9a-f]{64}$ ]] || exit 37
 else
  no_process
@@ -198,7 +199,7 @@ if (( ${#all[@]} )); then
  observe_share() {
   local peer
   peer=$(podman unshare perl -e "$share_view" -- "$mount" "$EUID" </dev/null) || return 1
-  [[ -n $peer ]] && perl -e "$share_view" -- "$mount" "$EUID" "$peer" </dev/null
+  [[ -n $peer ]] && perl -e "$share_view" -- "$mount" "$EUID" "$peer" "$approval" </dev/null
  }
  if [[ $'\n'$sources == *$'\n'S/* ]]; then
   witness=$(observe_share) && [[ -n $witness ]] || exit 91
@@ -242,7 +243,7 @@ end_pods=$(pods) || exit 33
 [[ $pod_list == "$end_pods" && $ids == "$end_ids" && $names == "$end_names" && $names == "$end_disk" ]] || exit 36
 phase=67
 if [[ -n $provider ]]; then
- after=$(perl -e "$6" -- "$provider" "$5") || exit 37
+ after=$(perl -e "$7" -- "$provider" "$6") || exit 37
  [[ $before == "$after" ]] || exit 37
 else
  no_process
@@ -326,11 +327,15 @@ func (h *Host) inspectAgy(ctx context.Context, ssh []string, cutover string, pro
 	if budget < time.Millisecond {
 		return nil, context.DeadlineExceeded
 	}
-	args := []string{"timeout", "-k", "1s", fmt.Sprintf("%.3fs", budget.Seconds()), "bash", "-c", agyRetainedScript, "dyna-agy-retained", h.dataDir, cutover, (box.Layout{HostData: h.dataDir}).HostShareMount()}
+	approval := h.legacyShareApproval()
+	args := []string{"timeout", "-k", "1s", fmt.Sprintf("%.3fs", budget.Seconds()), "bash", "-c", agyRetainedScript, "dyna-agy-retained", h.dataDir, cutover, (box.Layout{HostData: h.dataDir}).HostShareMount(), approval}
 	if proof != (ProviderProof{}) {
 		args = append(args, proof.id, proof.launch, providerObservation)
 	}
 	out, err := h.executeFrame(ctx, ssh, nil, args...)
+	if err == nil && approval != h.legacyShareApproval() {
+		return nil, inventoryFailure{"share-mount", "room share approval changed during inventory"}
+	}
 	if err != nil {
 		var exit remoteExit
 		if !errors.As(err, &exit) {

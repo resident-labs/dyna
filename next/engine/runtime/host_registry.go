@@ -30,6 +30,7 @@ func (b *Boxes) cache(name contract.HostName, h *podman.Host) {
 	}
 	ctx, stop := context.WithCancel(b.Context)
 	b.beats[name] = stop
+	h.SetShareApproval(b.Layout)
 	h.SetProviderProof(b.providerProof.begin)
 	h.SetAgyAdmission(func(ctx context.Context, mutate bool) (box.AgyAdmission, func(), error) {
 		return b.Store.AgyAdmission(ctx, name, mutate)

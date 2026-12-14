@@ -446,7 +446,7 @@ esac`, 0700)
 			write(t, root+"/names", names.String(), 0600)
 			write(t, root+"/tagged", tagged.String(), 0600)
 			write(t, root+"/metadata-rows", metadata.String(), 0600)
-			out, err := shell(t, nil, agyRetainedScript, root, "held", root+"/share/rooms", proof.id, proof.launch, providerObservation)
+			out, err := shell(t, nil, agyRetainedScript, root, "held", root+"/share/rooms", "", proof.id, proof.launch, providerObservation)
 			if err != nil {
 				t.Fatal(err)
 			}
