@@ -56,9 +56,12 @@ case "$1" in
       done
       exit 0
     fi
-    test "$4" = '{{.ID}} {{.State.Running}} {{index .Config.Labels "dyna.provider.activation"}}'
+    test "$4" = '{{.ID}} {{.State.Running}} {{index .Config.Labels "dyna.provider.activation"}} {{.State.Pid}}'
     test ! -e bad-inspect || exit 125
-    cat "$5";;
+    pid=${FAKE_INIT_PID-$PPID}
+    if test -e dead-init; then pid=$$; fi # inspect has exited by the time lookup checks
+    metadata=$(cat "$5")
+    echo "$metadata $pid";;
   esac;;
  ps)
   test "$3" = --filter
@@ -90,6 +93,7 @@ case "$1" in
   if test "$2" = '-i'; then
    test -f "$3"
    test "$8" = "fixture-runtime-boot"
+   if test -e failed-exec; then echo 'cannot exec in a stopped container' >&2; exit 255; fi
    if test "$6" = retire && test -e failed-retire; then exit 125; fi
    if test -e status; then cat status; exit; fi
    if test "$6" = retire; then touch "$3-$7.retired"; exit; fi
@@ -615,7 +619,7 @@ func TestFailedLookupAllowsOnlyStrictReconnect(t *testing.T) {
 				t.Fatal(err)
 			}
 			_, before, _ := s.AgyProof(a)
-			check := func(ctx context.Context) {
+			check := func(t *testing.T, ctx context.Context) {
 				t.Helper()
 				for _, err := range []error{
 					s.Retire(ctx, a, "session", "generation"),
@@ -632,14 +636,20 @@ func TestFailedLookupAllowsOnlyStrictReconnect(t *testing.T) {
 				if err := os.WriteFile(path, nil, 0600); err != nil {
 					t.Fatal(err)
 				}
-				check(ctx)
+				check(t, ctx)
 				if err := os.Remove(path); err != nil {
 					t.Fatal(err)
 				}
 			}
+			for _, pid := range []string{"", "unknown", "0", "-1", "4294967297"} {
+				t.Run("pid="+pid, func(t *testing.T) {
+					t.Setenv("FAKE_INIT_PID", pid)
+					check(t, ctx)
+				})
+			}
 			expired, cancel := context.WithTimeout(ctx, 0)
 			defer cancel()
-			check(expired)
+			check(t, expired)
 			if strings.Contains(logCalls(t), "exec -i") {
 				t.Fatal("opened a link on an unverified runtime")
 			}
@@ -654,6 +664,48 @@ func TestFailedLookupAllowsOnlyStrictReconnect(t *testing.T) {
 			}
 			if log := logCalls(t); strings.Count(log, "run --detach") != 1 || !strings.Contains(log, "exec -i "+id+" "+runtimeBinary+" provider-link resume ") {
 				t.Fatal("did not strictly resume the original runtime")
+			}
+		})
+	}
+}
+
+func TestRunningContainerWithoutInit(t *testing.T) {
+	for adapter, setup := range map[string]func(*testing.T) (*Supervisor, private.Activation){"pig": fixture, "agy": proofFixture, "vibe": vibeFixture} {
+		t.Run(adapter, func(t *testing.T) {
+			s, a := setup(t)
+			ctx := t.Context()
+			if err := s.Start(ctx, a); err != nil {
+				t.Fatal(err)
+			}
+			id, _, err := s.receipt(a)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Even the exact exit code and stderr from conmon aren't proof.
+			if err := os.WriteFile(filepath.Join(s.Layout.Data, "failed-exec"), nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			resume := func() error { return s.Resume(ctx, a, "session", "generation", http.NotFoundHandler()) }
+			if err := resume(); !errors.Is(err, ErrDisconnected) {
+				t.Fatalf("transient exec: %v", err)
+			}
+			// Now Podman still says running, but the recorded init is dead.
+			if err := os.WriteFile(filepath.Join(s.Layout.Data, "dead-init"), nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := resume(); !errors.Is(err, ErrRuntimeLost) {
+				t.Fatalf("strict reconnect: %v", err)
+			}
+			if err := s.Retire(ctx, a, "session", "generation"); !errors.Is(err, ErrRuntimeLost) {
+				t.Fatalf("retirement: %v", err)
+			}
+			if err := s.Stop(ctx, a); err != nil {
+				t.Fatal(err)
+			}
+			log := logCalls(t)
+			removed := "rm --force --time=0 " + id + "\ncontainer exists " + name(a) + "\ncontainer exists " + id + "\n"
+			if strings.Count(log, "exec -i ") != 1 || !strings.HasSuffix(log, removed) {
+				t.Fatalf("expected no ghost exec and verified removal by ID: %s", log)
 			}
 		})
 	}
