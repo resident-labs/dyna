@@ -82,7 +82,7 @@ func TestAgentCapacityKeepsTheParkedNameAndQueuedInput(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	host := &fullAgentHost{block: make(chan chan struct{}, 2), fixtureRuntime: fixtureRuntime{messages: make(chan contract.BoxMessage), disconnect: make(chan struct{})}}
-	r.s.SetRuntime(ctx, host, func(_ private.Conversation, m <-chan contract.BoxMessage, lost func()) http.Handler {
+	r.s.SetRuntime(ctx, ctx, host, func(_ private.Conversation, m <-chan contract.BoxMessage, lost func()) http.Handler {
 		return fixtureStream{messages: m, lost: lost}
 	})
 	var generation string
@@ -240,7 +240,7 @@ func TestAgentCapacityStopBetweenBindingAndReady(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			relay, _, _ := r.s.relays.join(ctx, r.child, turn.ID, [32]byte{}, false)
+			relay, _, _ := r.s.relays.join(ctx, ctx, r.child, turn.ID, [32]byte{}, false)
 			bound, problem := r.s.bindAgent(relay, session, contract.AgentDispatchRequest{Workspace: "compute", Turn: turn}, "generation")
 			if problem != nil {
 				t.Fatal(problem)
@@ -305,7 +305,7 @@ func TestAgentCapacityBoundAndAmbiguousDisconnect(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := new(Service)
 		ctx := t.Context()
-		relay, _, _ := s.relays.join(ctx, "owner", "waiting", [32]byte{}, false)
+		relay, _, _ := s.relays.join(ctx, ctx, "owner", "waiting", [32]byte{}, false)
 		relay.ready = true
 		calls := 0
 		target := runtimeTarget{serve: func(context.Context, <-chan contract.BoxMessage) error {
@@ -317,7 +317,7 @@ func TestAgentCapacityBoundAndAmbiguousDisconnect(t *testing.T) {
 		if result == nil || result.Abandoned || result.Outcome != contract.TurnFailed || time.Since(start) != 5*time.Minute || calls < 2 || calls > 35 {
 			t.Fatalf("after %v and %d calls: %+v", time.Since(start), calls, result)
 		}
-		relay, _, _ = s.relays.join(ctx, "owner", "lost", [32]byte{}, false)
+		relay, _, _ = s.relays.join(ctx, ctx, "owner", "lost", [32]byte{}, false)
 		relay.ready = true
 		relay.messages <- contract.BoxMessage{Body: contract.AgentTurn{ID: relay.id}}
 		calls = 0
@@ -333,4 +333,57 @@ func TestAgentCapacityBoundAndAmbiguousDisconnect(t *testing.T) {
 			t.Fatalf("claimed an unknown start never ran: %+v after %d calls", got, calls)
 		}
 	})
+}
+
+func TestAgentAfterShutdownDuringDrain(t *testing.T) {
+	r, run := capacityRig(t, "")
+	turn := capacityTurn(r, run, "queued")
+	req := contract.AgentDispatchRequest{Workspace: "compute", Turn: turn}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	lifetime, shutdown := context.WithCancel(ctx)
+	host := &fixtureRuntime{messages: make(chan contract.BoxMessage)}
+	r.s.SetRuntime(lifetime, ctx, host, func(_ private.Conversation, m <-chan contract.BoxMessage, lost func()) http.Handler {
+		return fixtureStream{messages: m, lost: lost}
+	})
+	shutdown()
+	r.st.DrainDispatch()
+	done := make(chan *contract.Error, 1)
+	go func() { _, p := r.s.AgentDispatch(ctx, r.owner, req); done <- p }()
+	select {
+	case msg := <-host.messages:
+		t.Fatalf("dispatched %T after shutdown during drain", msg.Body)
+	case p := <-done:
+		if p == nil {
+			t.Fatal("accepted fresh agent during shutdown")
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+}
+
+func TestAgentShutdownStopsCapacityRetriesNotActiveLinks(t *testing.T) {
+	s := new(Service)
+	links := t.Context()
+	admission, shutdown := context.WithCancel(links)
+	defer shutdown()
+	relay, _, _ := s.relays.join(admission, links, "owner", "queued", [32]byte{}, false)
+	defer relay.cancel()
+	relay.ready = true
+	calls := 0
+	target := runtimeTarget{serve: func(link context.Context, _ <-chan contract.BoxMessage) error {
+		calls++
+		shutdown()
+		if link.Err() != nil {
+			t.Fatal("shutdown disconnected a live link")
+		}
+		if calls > 1 {
+			t.Fatal("launched after shutdown")
+		}
+		return providerhost.ErrCapacity
+	}}
+	result := s.serveAgentLink(relay.ctx, relay, target, 0)
+	if calls != 1 || result == nil || result.Outcome != contract.TurnStopped || result.Abandoned {
+		t.Fatalf("calls=%d result=%+v", calls, result)
+	}
 }

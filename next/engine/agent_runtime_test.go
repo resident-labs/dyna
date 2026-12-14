@@ -166,7 +166,7 @@ func TestAgentRelayReturnsOnlyItsOwnResultAndStopsOnNativeLoss(t *testing.T) {
 			return errors.New("worker observed terminal ack")
 		}}
 		ctx, cancel := context.WithTimeout(r.ctx, 5*time.Second)
-		relay, _, _ := r.s.relays.join(ctx, r.child, turn.ID, [32]byte{}, false)
+		relay, _, _ := r.s.relays.join(ctx, ctx, r.child, turn.ID, [32]byte{}, false)
 		go func() {
 			result := r.s.runRemoteAgent(relay, r.owner, turn, target)
 			r.s.relays.finish(relay, contract.AgentDispatchResponse{Result: &result}, nil)
@@ -338,7 +338,7 @@ func TestAgentDispatchClaimsAndResumesOnlyItsOwnLink(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	binding := make(chan private.Conversation, 1)
-	r.s.SetRuntime(ctx, host, func(c private.Conversation, m <-chan contract.BoxMessage, lost func()) http.Handler {
+	r.s.SetRuntime(ctx, ctx, host, func(c private.Conversation, m <-chan contract.BoxMessage, lost func()) http.Handler {
 		binding <- c
 		return fixtureStream{messages: m, lost: lost}
 	})

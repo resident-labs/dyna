@@ -16,8 +16,6 @@ import (
 	"github.com/resident-labs/dyna/contract"
 )
 
-const maxRequestBytes = 32 << 20
-
 // RouteError is a typed model route refusal. Status is the HTTP status it goes out with.
 type RouteError struct {
 	Code    string `json:"code"`
@@ -100,6 +98,8 @@ func serve(client *http.Client, clientKey, affinityID string, routes map[string]
 		proxy.ModifyResponse = func(resp *http.Response) error {
 			encoded := resp.Header.Get(selectedAuthHeader)
 			resp.Header.Del(selectedAuthHeader)
+			resp.Header.Del(contract.ModelNotAdmittedHeader)
+			resp.Header.Del(contract.ModelDeliveryHeader)
 			if id, err := base64.RawURLEncoding.DecodeString(encoded); err == nil && len(id) > 0 && served != nil {
 				served(resp.Request.Header.Get("X-Claude-Code-Session-Id"), string(id))
 			}
@@ -179,12 +179,12 @@ func serve(client *http.Client, clientKey, affinityID string, routes map[string]
 // checkModel reads the body, refuses a request whose model the caller may not use,
 // and leaves the body ready to forward. It returns the model.
 func checkModel(w http.ResponseWriter, r *http.Request, allow func(string) bool) (string, bool) {
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxRequestBytes+1))
+	body, err := io.ReadAll(io.LimitReader(r.Body, contract.MaxModelRequestBytes+1))
 	if err != nil {
 		refuse(w, http.StatusBadRequest, "invalid_request", "Could not read request.")
 		return "", false
 	}
-	if len(body) > maxRequestBytes {
+	if len(body) > contract.MaxModelRequestBytes {
 		refuse(w, http.StatusRequestEntityTooLarge, "request_too_large", "Model request exceeds 32 MiB.")
 		return "", false
 	}

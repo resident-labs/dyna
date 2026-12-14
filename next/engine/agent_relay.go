@@ -112,7 +112,7 @@ func (r *agentRelays) ready(session contract.SessionID) map[contract.AgentID]boo
 	return ids
 }
 
-func (r *agentRelays) join(ctx context.Context, session contract.SessionID, id contract.AgentID, digest [32]byte, dispatched bool) (*agentRelay, bool, *contract.Error) {
+func (r *agentRelays) join(admission, links context.Context, session contract.SessionID, id contract.AgentID, digest [32]byte, dispatched bool) (*agentRelay, bool, *contract.Error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if relay := r.remote[id]; relay != nil {
@@ -132,8 +132,11 @@ func (r *agentRelays) join(ctx context.Context, session contract.SessionID, id c
 	if r.remote == nil {
 		r.remote = make(map[contract.AgentID]*agentRelay)
 	}
-	ctx, cancel := context.WithCancel(ctx)
-	retries, stopRetries := context.WithCancel(ctx)
+	// Only the live transport survives shutdown. A queued start or a
+	// capacity retry must never use the extra time to launch another agent.
+	ctx, closeLink := context.WithCancel(links)
+	retries, stopRetries := context.WithCancel(admission)
+	cancel := func() { stopRetries(); closeLink() }
 	relay := &agentRelay{id: id, session: session, digest: digest, ctx: ctx, cancel: cancel, waiters: 1,
 		retries: retries, stopRetries: stopRetries, gone: make(chan struct{}),
 		messages: make(chan contract.BoxMessage, 18), ended: make(chan contract.AgentEndedRequest, 1), done: make(chan struct{})}

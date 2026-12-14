@@ -25,13 +25,16 @@ type RuntimeHost interface {
 
 type conversationRuntime struct {
 	ctx     context.Context
+	links   context.Context
 	reap    chan struct{}
 	host    RuntimeHost
 	handler func(private.Conversation, <-chan contract.BoxMessage, func()) http.Handler
 }
 
-func (s *Service) SetRuntime(ctx context.Context, host RuntimeHost, handler func(private.Conversation, <-chan contract.BoxMessage, func()) http.Handler) {
-	s.runtime = conversationRuntime{ctx: ctx, host: host, handler: handler, reap: make(chan struct{}, 1)}
+// SetRuntime stops recovery and retirement with the engine. Only the
+// worker links outlive that signal, until the model drain finishes.
+func (s *Service) SetRuntime(ctx, links context.Context, host RuntimeHost, handler func(private.Conversation, <-chan contract.BoxMessage, func()) http.Handler) {
+	s.runtime = conversationRuntime{ctx: ctx, links: links, host: host, handler: handler, reap: make(chan struct{}, 1)}
 	go s.runRetirements(ctx)
 }
 

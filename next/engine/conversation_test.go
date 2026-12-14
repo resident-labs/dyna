@@ -16,7 +16,7 @@ func modelStarts(t *testing.T, s *Service) <-chan contract.TurnStart {
 	t.Helper()
 	ctx := t.Context()
 	host := &fixtureRuntime{messages: make(chan contract.BoxMessage)}
-	s.SetRuntime(ctx, host, func(_ private.Conversation, m <-chan contract.BoxMessage, lost func()) http.Handler {
+	s.SetRuntime(ctx, ctx, host, func(_ private.Conversation, m <-chan contract.BoxMessage, lost func()) http.Handler {
 		return fixtureStream{messages: m, lost: lost}
 	})
 	starts := make(chan contract.TurnStart, 8)

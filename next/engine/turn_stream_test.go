@@ -78,7 +78,7 @@ func TestRuntimeTurnsStayOffTheComputeChannel(t *testing.T) {
 		t.Fatalf("compute: %+v %v", hello, p)
 	}
 	host := &fixtureRuntime{messages: make(chan contract.BoxMessage), disconnect: make(chan struct{}), resumeError: make(chan error, 1)}
-	s.SetRuntime(ctx, host, func(c private.Conversation, m <-chan contract.BoxMessage, lost func()) http.Handler {
+	s.SetRuntime(ctx, ctx, host, func(c private.Conversation, m <-chan contract.BoxMessage, lost func()) http.Handler {
 		if c.Session != sid || c.Agent != "" || c.Activation != activation || c.Model.ID != "m" {
 			t.Errorf("unexpected binding %+v", c)
 		}
@@ -258,9 +258,9 @@ func TestRuntimeShutdownResumesCommittedWorker(t *testing.T) {
 		t.Fatal(p)
 	}
 	host := &fixtureRuntime{messages: make(chan contract.BoxMessage)}
-	connect := func(s *Service, lifetime context.Context) (<-chan contract.BoxMessage, contract.TurnStart) {
+	connect := func(s *Service, lifetime, links context.Context) (<-chan contract.BoxMessage, contract.TurnStart) {
 		t.Helper()
-		s.SetRuntime(lifetime, host, func(_ private.Conversation, m <-chan contract.BoxMessage, lost func()) http.Handler {
+		s.SetRuntime(lifetime, links, host, func(_ private.Conversation, m <-chan contract.BoxMessage, lost func()) http.Handler {
 			return fixtureStream{messages: m, lost: lost}
 		})
 		compute, problem := testChannel(t, s, ctx, caller)
@@ -278,8 +278,32 @@ func TestRuntimeShutdownResumesCommittedWorker(t *testing.T) {
 	wakeSession(t, s, ctx, room, sid)
 	lifetime, shutdown := context.WithCancel(ctx)
 	defer shutdown()
-	compute, first := connect(s, lifetime)
+	links, disconnect := context.WithCancel(ctx)
+	defer disconnect()
+	compute, first := connect(s, lifetime, links)
 	shutdown()
+	// SIGTERM alone must not tear down the connection carrying the model.
+	handle, ok := s.live.LookupSession(sid)
+	if !ok || !handle.Lock() {
+		t.Fatal("missing live session")
+	}
+	link := handle.Runtime()
+	handle.Unlock()
+	select {
+	case link.Messages <- contract.BoxMessage{Body: contract.TurnStop{}}:
+	case <-link.Done:
+		t.Fatal("worker disconnected before drain")
+	case <-time.After(5 * time.Second):
+		t.Fatal("worker link stalled")
+	}
+	select {
+	case <-host.messages:
+	case <-link.Done:
+		t.Fatal("worker disconnected during drain")
+	case <-time.After(5 * time.Second):
+		t.Fatal("worker link stalled")
+	}
+	disconnect()
 	select {
 	case message, open := <-compute:
 		if open {
@@ -293,7 +317,7 @@ func TestRuntimeShutdownResumesCommittedWorker(t *testing.T) {
 	if _, err := next.providerGate.catalog(ctx); err != nil {
 		t.Fatal(err)
 	}
-	_, resumed := connect(next, ctx)
+	_, resumed := connect(next, ctx, ctx)
 	if host.links.Load() != 2 || host.resume.Load() != 1 || first.Turn != resumed.Turn || *first.Conversation != *resumed.Conversation {
 		t.Fatalf("expected one strict resume of %+v; got %+v", first, resumed)
 	}

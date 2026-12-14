@@ -15,16 +15,24 @@ func protocols() *http.Protocols {
 	return p
 }
 
-func ClientLink(ctx context.Context, conn net.Conn) (*http.ClientConn, error) {
+type ClientConnection struct{ *http.ClientConn }
+
+func ClientLink(ctx context.Context, conn net.Conn) (*ClientConnection, error) {
 	t := http.Transport{Protocols: protocols(), DialContext: func(context.Context, string, string) (net.Conn, error) { return conn, nil }}
-	return t.NewClientConn(ctx, "http", "dyna:80")
+	c, err := t.NewClientConn(ctx, "http", "dyna:80")
+	if err != nil {
+		return nil, err
+	}
+	return &ClientConnection{c}, nil
 }
 
 // ServeLink serves this one connection until the link closes. The HTTP server
 // needs a Listener, not a network address or a second accepted connection.
 func ServeLink(ctx context.Context, conn net.Conn, handler http.Handler) {
 	l := &linkListener{Conn: conn, closed: make(chan struct{})}
-	s := http.Server{Handler: handler, Protocols: protocols(), BaseContext: func(net.Listener) context.Context { return ctx }}
+	receipts := &modelReceipts{next: handler, pending: make(map[string]func())}
+	defer receipts.close()
+	s := http.Server{Handler: receipts, Protocols: protocols(), BaseContext: func(net.Listener) context.Context { return ctx }}
 	_ = s.Serve(l)
 }
 

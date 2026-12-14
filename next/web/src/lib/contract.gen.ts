@@ -1007,6 +1007,7 @@ export const TranscriptStepChars = 160;
 export const SearchWordsMax = 8;
 export const SearchQueryCharsMax = 200;
 export const TranscriptChunkBytes = 8192;
+export const MaxModelRequestBytes = 33554432;
 export const ServiceMaxCPUMilli = 8000;
 export const ServiceMinCPUMilli = 250;
 export const ServiceCPUStepMilli = 250;

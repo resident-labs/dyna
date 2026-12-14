@@ -34,7 +34,7 @@ func TestLostWorkerRetiresTheTurnBeforeTheNextDelivery(t *testing.T) {
 		t.Fatalf("compute: %+v %v", hello, p)
 	}
 	host := &lostWorker{fixtureRuntime{messages: make(chan contract.BoxMessage), disconnect: make(chan struct{})}}
-	s.SetRuntime(ctx, host, func(_ private.Conversation, m <-chan contract.BoxMessage, lost func()) http.Handler {
+	s.SetRuntime(ctx, ctx, host, func(_ private.Conversation, m <-chan contract.BoxMessage, lost func()) http.Handler {
 		return fixtureStream{messages: m, lost: lost}
 	})
 	compute, p := testChannel(t, s, ctx, caller)

@@ -363,6 +363,66 @@ func TestServeScopesConversationAndCancelsInflightCall(t *testing.T) {
 	}
 }
 
+// A canceled delivery.done can return a terminal HTTP 503 while a worker is
+// still reading the stream. The socket must be gone before the handler sees
+// cancellation, and no link may still be serving when store teardown begins.
+func TestCloseLinksCutsTransportBeforeCancelingRequests(t *testing.T) {
+	s, a := fixture(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if err := s.Start(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	links, disconnect := context.WithCancelCause(ctx)
+	defer disconnect(nil)
+	stopping := errors.New("engine stopping")
+	ready := make(chan struct{})
+	canceled := make(chan struct{})
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(ready)
+		<-r.Context().Done()
+		if errors.Is(context.Cause(r.Context()), stopping) {
+			t.Error("handler canceled directly by shutdown, not socket closure")
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+		close(canceled)
+	})
+	done := make(chan error, 1)
+	go func() { done <- s.Serve(links, a, "session", "first", handler) }()
+	select {
+	case <-ready:
+	case err := <-done:
+		t.Fatalf("unexpected disconnect: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	s.linksMu.Lock()
+	var conn net.Conn
+	for c := range s.links {
+		conn = c
+	}
+	s.linksMu.Unlock()
+	if conn == nil {
+		t.Fatal("serving without a tracked socket")
+	}
+	disconnect(stopping)
+	s.CloseLinks()
+	if err := conn.SetWriteDeadline(time.Now()); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("open socket after cutoff: %v", err)
+	}
+	select {
+	case <-canceled:
+	case <-ctx.Done():
+		t.Fatal("socket close did not cancel handler")
+	}
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("disconnect: %v", err)
+	}
+	if err := s.Resume(ctx, a, "session", "first", handler); !errors.Is(err, context.Canceled) {
+		t.Fatalf("late link: %v", err)
+	}
+}
+
 func TestBootReceiptSurvivesDeployButCannotBindRestartedRuntime(t *testing.T) {
 	s, a := fixture(t)
 	ctx := t.Context()

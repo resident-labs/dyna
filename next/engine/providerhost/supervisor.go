@@ -52,6 +52,10 @@ type Supervisor struct {
 	mu               sync.Mutex
 	agy              *agyBoot
 	exit             *exit
+
+	linksMu  sync.Mutex
+	links    map[net.Conn]struct{}
+	shutdown bool
 }
 
 const (
@@ -445,6 +449,18 @@ func (s *Supervisor) Retire(ctx context.Context, a private.Activation, session c
 	return nil
 }
 
+// CloseLinks shuts down all engine transports after the model drain, before
+// the store closes. Canceling their parent alone only schedules socket closes.
+// A link whose handshake is still pending must not start serving afterwards.
+func (s *Supervisor) CloseLinks() {
+	s.linksMu.Lock()
+	defer s.linksMu.Unlock()
+	s.shutdown = true
+	for conn := range s.links {
+		conn.Close()
+	}
+}
+
 // Serve opens one session-bound stream from the engine. Only this handler can
 // receive requests on it; the worker cannot name an engine principal or a box.
 // No request is retried here, including one interrupted during an engine deploy.
@@ -519,7 +535,23 @@ func (s *Supervisor) serve(ctx context.Context, a private.Activation, session co
 		defer release()
 	}
 	conn.SetReadDeadline(time.Time{})
-	provider.ServeLink(ctx, conn, handler)
+	s.linksMu.Lock()
+	if s.shutdown {
+		s.linksMu.Unlock()
+		return context.Canceled
+	}
+	if s.links == nil {
+		s.links = make(map[net.Conn]struct{})
+	}
+	s.links[conn] = struct{}{}
+	s.linksMu.Unlock()
+	// Cancellation closes the socket via AfterFunc above. Let net/http cancel
+	// the requests when that happens, never before: an open socket could still
+	// deliver a shutdown-induced 503 as a terminal refusal to the worker.
+	provider.ServeLink(context.WithoutCancel(ctx), conn, handler)
+	s.linksMu.Lock()
+	delete(s.links, conn)
+	s.linksMu.Unlock()
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
