@@ -245,7 +245,7 @@ func (s *Service) wakeAgentReady(session contract.SessionID) {
 }
 
 // serveAgentLink keeps one FIFO for the whole attempt. Only uninterrupted
-// capacity refusals prove that no worker has accepted this start. After any
+// pre-launch failures or refusals prove no worker accepted this start. After any
 // other outcome, only the normal strict reconnect rules apply.
 func (s *Service) serveAgentLink(link context.Context, relay *agentRelay, target runtimeTarget, timeout time.Duration) *contract.AgentEndedRequest {
 	// A settled session keeps its link for two minutes before the worker
@@ -274,14 +274,18 @@ func (s *Service) serveAgentLink(link context.Context, relay *agentRelay, target
 			relay.ready = false
 			s.relays.mu.Unlock()
 			if errors.Is(admission.Err(), context.DeadlineExceeded) {
-				return &contract.AgentEndedRequest{ID: relay.id, Outcome: contract.TurnFailed, Error: "the provider runtime stayed full; this agent did not start"}
+				return &contract.AgentEndedRequest{ID: relay.id, Outcome: contract.TurnFailed, Error: "provider admission timed out; this agent did not start"}
 			}
 			return &contract.AgentEndedRequest{ID: relay.id, Outcome: contract.TurnStopped}
 		}
 		relay.launched = true
 		s.relays.mu.Unlock()
 		err := target.serve(link, relay.messages)
-		if reconnecting || !errors.Is(err, providerhost.ErrCapacity) {
+		// A failed lookup or launch is retryable only on the original
+		// admission budget. Lost runtime identity is terminal even if
+		// discovered before starting the link process.
+		unopened := errors.Is(err, providerhost.ErrLinkNotStarted) && !errors.Is(err, providerhost.ErrRuntimeLost)
+		if reconnecting || (!unopened && !errors.Is(err, providerhost.ErrCapacity)) {
 			if !retry.wait(relay.retries, err) {
 				return nil
 			}
@@ -293,7 +297,11 @@ func (s *Service) serveAgentLink(link context.Context, relay *agentRelay, target
 			cancel() // stop raced the refusal
 		}
 		s.relays.mu.Unlock()
-		capacity.wait(admission)
+		if unopened {
+			retry.wait(admission, err)
+		} else {
+			capacity.wait(admission)
+		}
 	}
 }
 

@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"sync/atomic"
 	"testing"
@@ -385,5 +386,106 @@ func TestAgentShutdownStopsCapacityRetriesNotActiveLinks(t *testing.T) {
 	result := s.serveAgentLink(relay.ctx, relay, target, 0)
 	if calls != 1 || result == nil || result.Outcome != contract.TurnStopped || result.Abandoned {
 		t.Fatalf("calls=%d result=%+v", calls, result)
+	}
+}
+
+type preflightStopHost struct {
+	fixtureRuntime
+	first func()
+}
+
+func (h *preflightStopHost) Serve(ctx context.Context, a private.Activation, id contract.SessionID, g string, handler http.Handler) error {
+	if h.first != nil {
+		h.first()
+		h.first = nil
+		return providerhost.ErrLinkNotStarted
+	}
+	return h.fixtureRuntime.Serve(ctx, a, id, g, handler)
+}
+
+func TestStopDuringAgentLookup(t *testing.T) {
+	r, run := capacityRig(t, "")
+	turn := capacityTurn(r, run, "queued")
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	host := &preflightStopHost{fixtureRuntime: fixtureRuntime{messages: make(chan contract.BoxMessage)}}
+	host.first = func() {
+		if _, p := r.s.AgentControl(ctx, r.owner, contract.AgentControlRequest{ID: turn.ID, Stop: true}); p != nil {
+			t.Error(p)
+		}
+	}
+	r.s.SetRuntime(ctx, ctx, host, func(_ private.Conversation, m <-chan contract.BoxMessage, lost func()) http.Handler {
+		return fixtureStream{messages: m, lost: lost}
+	})
+	done := make(chan contract.AgentDispatchResponse, 1)
+	go func() {
+		out, p := r.s.AgentDispatch(ctx, r.owner, contract.AgentDispatchRequest{Turn: turn, Workspace: "compute"})
+		if p != nil && ctx.Err() == nil {
+			t.Error(p)
+		}
+		done <- out
+	}()
+	select {
+	case out := <-done:
+		if out.Result == nil || out.Result.Outcome != contract.TurnStopped {
+			t.Fatalf("want stopped: %+v", out)
+		}
+	case msg := <-host.messages:
+		t.Fatalf("accepted Stop during known unopened claim, but fresh worker still received %T", msg.Body)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+}
+
+func TestAgentPreflightRetryBoundary(t *testing.T) {
+	for _, phase := range []string{"deadline", "ambiguous", "lost"} {
+		t.Run(phase, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := new(Service)
+				ctx := t.Context()
+				relay, _, _ := s.relays.join(ctx, ctx, "owner", "agent", [32]byte{}, false)
+				defer relay.cancel()
+				relay.ready = true
+				calls := 0
+				target := runtimeTarget{serve: func(context.Context, <-chan contract.BoxMessage) error {
+					calls++
+					if calls > 3 {
+						t.Fatal("retried terminal loss")
+					}
+					switch phase {
+					case "ambiguous":
+						if calls == 1 {
+							return providerhost.ErrDisconnected
+						}
+						if calls == 2 {
+							return providerhost.ErrLinkNotStarted
+						}
+						return providerhost.ErrCapacity
+					case "lost":
+						return fmt.Errorf("%w: %w", providerhost.ErrLinkNotStarted, providerhost.ErrRuntimeLost)
+					default:
+						if calls > 1 {
+							t.Fatal("new admission after the deadline")
+						}
+						return providerhost.ErrLinkNotStarted
+					}
+				}}
+				out := s.serveAgentLink(ctx, relay, target, time.Millisecond)
+				switch phase {
+				case "deadline":
+					if out == nil || out.Outcome != contract.TurnFailed || out.Abandoned || relay.launched || calls != 1 {
+						t.Fatalf("timeout: %+v, calls=%d", out, calls)
+					}
+				case "ambiguous":
+					if out != nil || !relay.launched || calls != 3 {
+						t.Fatalf("strict reconnect became a fresh launch: %+v calls=%d", out, calls)
+					}
+				case "lost":
+					if out != nil || calls != 1 {
+						t.Fatalf("runtime loss did not end reconnect: %+v, calls=%d", out, calls)
+					}
+				}
+			})
+		})
 	}
 }
