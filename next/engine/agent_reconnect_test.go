@@ -67,7 +67,7 @@ func TestAgentRelayReservesRoomForStop(t *testing.T) {
 	caller := asSession("box")
 	relay, _, _ := s.relays.join(ctx, caller.Session, "attempt", [32]byte{}, false)
 	relay.messages <- contract.BoxMessage{Body: contract.AgentTurn{ID: relay.id}}
-	relay.ready = true
+	relay.ready, relay.launched = true, true
 	if ready := s.relays.ready(caller.Session); len(ready) != 1 || !ready[relay.id] || len(s.relays.ready("other")) != 0 {
 		t.Fatalf("wrong controls on reconnect: %v", ready)
 	}
@@ -106,7 +106,7 @@ func TestAgentRelayReadySurvivesBlockedBoxPump(t *testing.T) {
 	open := func(id contract.AgentID) *agentRelay {
 		relay, _, _ := r.s.relays.join(ctx, r.child, id, [32]byte{}, false)
 		r.s.relays.mu.Lock()
-		relay.ready = true
+		relay.ready, relay.launched = true, true
 		r.s.relays.mu.Unlock()
 		return relay
 	}
