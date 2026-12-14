@@ -210,13 +210,9 @@ func (r crewRepos) Seed(ctx context.Context, session contract.SessionID, host co
 	return repos, "", err
 }
 
-func (crewRepos) DefaultBranch(context.Context, contract.RepoName, bool) (string, error) {
-	return "main", nil
-}
-
-func (r crewRepos) Ref(ctx context.Context, _ contract.RepoName, ref string) (string, error) {
-	out, err := exec.CommandContext(ctx, "git", "-C", r.origin, "rev-parse", ref).Output()
-	return strings.TrimSpace(string(out)), err
+func (r crewRepos) RemoteBranch(ctx context.Context, _ contract.RepoName, branch string) (bool, string, error) {
+	out, err := exec.CommandContext(ctx, "git", "-C", r.origin, "for-each-ref", "--format=%(refname)", "refs/heads/"+branch).Output()
+	return strings.TrimSpace(string(out)) == "refs/heads/"+branch, "main", err
 }
 
 func (crewRepos) DeleteArchiveRef(context.Context, contract.RepoName, string, string) error {
@@ -259,7 +255,7 @@ func newRealCrew(t *testing.T, files map[string]string) *realCrew {
 	proxy := &http.Server{Handler: upstream}
 	go proxy.Serve(proxyListener)
 	t.Cleanup(func() { _ = proxy.Close() })
-	server := api.New(boxService{Service: s}, func(c api.Caller) http.Handler {
+	server := api.New(newBoxService(s), func(c api.Caller) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			session, err := s.store.Session(r.Context(), c.Principal.Session)
 			if err != nil {
@@ -271,7 +267,7 @@ func newRealCrew(t *testing.T, files map[string]string) *realCrew {
 				http.Error(w, err.Error(), http.StatusServiceUnavailable)
 				return
 			}
-			model.Handler(proxySocket, "client-key", string(session.ID), allowed, []string{"account"}, "", nil).ServeHTTP(w, r)
+			model.Handler(proxySocket, "client-key", string(session.ID), allowed, model.Static([]string{"account"}, "", nil)).ServeHTTP(w, r)
 		})
 	})
 	server.SetFilesRoute(func(c api.Caller) http.Handler { return s.Files(c.Principal, c.Room) })
@@ -352,7 +348,7 @@ func (c *realCrew) addRepo(server *api.API, root string, files map[string]string
 		c.t.Fatal(err)
 	}
 	server.SetGitRoute(func(caller api.Caller) http.Handler {
-		return enginegit.Handler(upstream, http.DefaultTransport, "test-token", caller.Principal.Session, caller.Room, c.s.store, c.s.repos.DefaultBranch)
+		return enginegit.Handler(upstream, http.DefaultTransport, "test-token", caller.Principal.Session, caller.Room, c.s.store, defaultMain)
 	})
 	if err := c.s.store.AddRoomRepo(c.ctx, c.room, "owner/repo", true); err != nil {
 		c.t.Fatal(err)

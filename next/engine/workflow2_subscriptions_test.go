@@ -161,7 +161,7 @@ func TestInboxSubscriptionsAreRootsOrTheOwnersAndRoomScoped(t *testing.T) {
 		{func(q *contract.SubscriptionAddRequest) { q.Wake = "root" }, "exactly one"},
 		{func(q *contract.SubscriptionAddRequest) { q.Every = "1h" }, "digest"},
 		{func(q *contract.SubscriptionAddRequest) { q.Inbox = "bad name" }, "meta.name"},
-		{func(q *contract.SubscriptionAddRequest) { q.Parent = "root" }, "parent needs workflow"},
+		{func(q *contract.SubscriptionAddRequest) { q.Parent = "root" }, "parent went with workflows v1"},
 		{func(q *contract.SubscriptionAddRequest) { q.Key = "{title}" }, "key uses only"},
 	} {
 		req := inbox

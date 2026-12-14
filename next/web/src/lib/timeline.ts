@@ -56,7 +56,7 @@ export const timelineInputText = (input: TranscriptInput, name: (session: string
 
 // Dyna: A steer is an input that a running turn read, so it reads as one.
 export function steerInput(item: TranscriptItem): TranscriptInput {
-  return { id: item.event ?? item.id, seq: item.seq ?? 0, room: item.room ?? "", at: item.at, from: item.from ?? { kind: "engine" }, type: item.type ?? "post.created", text: item.text ?? "", more: item.more, data: item.data, dataRef: item.dataRef, dataAttachment: item.dataAttachment, attachments: item.attachments };
+  return { id: item.event ?? item.id, seq: item.seq ?? 0, room: item.room ?? "", at: item.at, from: item.from ?? { kind: "engine" }, type: item.type ?? "post.created", text: item.text ?? "", more: item.more, via: item.via, data: item.data, dataRef: item.dataRef, dataAttachment: item.dataAttachment, attachments: item.attachments };
 }
 
 import { stepTitle, titleOf, type StepKind } from "./steps.ts";
@@ -113,8 +113,7 @@ export function foldInputRuns(inputs: TranscriptInput[]): InputRun[] {
 export const engineEventsNote = ({ count, from, to }: { count: number; from: string; to: string }): string => `${count} engine events, ${formatTime(from)} to ${formatTime(to)}`;
 
 // Dyna: Transcript items already arrive in timeline order, and posts can belong to a tool.
-// An advisor call that has its result is followed by the advisor's answer as a message, which stays in view between work groups.
-export type TimelineGroup = { kind: "work"; id: string; items: TranscriptItem[] } | { kind: "item" | "posts" | "advice"; id: string; item: TranscriptItem };
+export type TimelineGroup = { kind: "work"; id: string; items: TranscriptItem[] } | { kind: "item" | "posts"; id: string; item: TranscriptItem };
 export function deriveTimelineGroups(items: TranscriptItem[]): TimelineGroup[] {
   const result: TimelineGroup[] = [];
   for (const item of items) {
@@ -126,7 +125,6 @@ export function deriveTimelineGroups(items: TranscriptItem[]): TimelineGroup[] {
     if (item.kind === "tool" && ((item.posts?.length ?? 0) > 0 || item.postsOmitted)) {
       result.push({ kind: "posts", id: "posts:" + item.id, item });
     }
-    if (item.kind === "tool" && item.ended && item.output && titleOf(item).kind === "advisor") result.push({ kind: "advice", id: "advice:" + item.id, item });
   }
   return result;
 }
@@ -240,7 +238,6 @@ export function summarizeWork(items: TranscriptItem[]): string {
     if (kind === "edit") return `Edited ${count} file${plural}`;
     if (kind === "write") return `Wrote ${count} file${plural}`;
     if (kind === "read") return `Read ${count} file${plural}`;
-    if (kind === "advisor") return "Asked the advisor";
     if (kind === "search") return `Searched code ${count} ${count === 1 ? "time" : "times"}`;
     return `Used ${count} tool${plural}`;
   });

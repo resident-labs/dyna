@@ -35,6 +35,7 @@ type Session struct {
 	activityOrder uint64
 	activityAt    time.Time
 	channel       *Channel
+	runtime       *RuntimeLink
 	stale         bool
 	refresh       string
 	refreshWake   bool

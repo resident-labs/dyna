@@ -52,7 +52,7 @@ export function subject(event: Event): string | undefined {
     case "discord.files_retrieved": case "discord.message": case "discord.member.joined": case "discord.member.left": case "discord.channel.created": case "discord.channel.updated": case "discord.channel.deleted": case "discord.role.created": case "discord.role.updated": case "discord.role.deleted": case "host.switches_changed": case "engine.restarted": return undefined;
     case "post.sent": case "git.main_updated": case "git.main_ci_finished": case "transcript.changed": case "connect.connector": case "account.failed": case "account.quota_low": case "room.paused": case "room.resumed": case "room.limits_changed": case "room.deleting": case "room.deleted": case "host.disk_low": case "conversation.read": case "post.created": case "image.built": case "image.failed": case "box.pressure": case "grant.expired": case "session.profile_changed": case "session.failed": case "goal.set": case "goal.item_changed": case "goal.ended": case "checkin.due": return undefined;
     case "service.changed": case "service.failed": case "service.message": case "hook.fired": case "hook.finished": case "hook.due": case "hook.digest": case "notice.posted": return undefined;
-    case "workflow2.changed": case "workflow2.node": case "workflow2.item": return undefined;
+    case "workflow.changed": case "workflow.node": case "workflow.item": return undefined;
     case "service.sent": return event.from.session;
     case "op.requested": return event.body.by.session;
     case "op.decided": case "op.ran": return event.from.session;
@@ -118,7 +118,7 @@ const preview = (text: string) => {
 // The prompt sections a session reads, in the owner's words; a section with no name here shows its key.
 const sectionNames: Record<string, string> = {
   project_context: "AGENTS.md", dyna_goal: "Goal", dyna_profiles: "Profiles", dyna_room: "Room", dyna_contacts: "Contacts", dyna_discord: "Discord",
-  dyna_workflows: "Workflows", dyna_advisor: "Advisor", dyna_time: "Time", dyna_usage: "Usage", dyna_context: "Context size", dyna_holds: "Holds",
+  dyna_workflows: "Workflows", dyna_time: "Time", dyna_usage: "Usage", dyna_context: "Context size", dyna_holds: "Holds",
   dyna_children: "Children", dyna_requests: "Requests", model_instructions: "Model guidance", skills: "Skills", deferred_tools: "Deferred tools",
   tools: "Tools", rules: "Rules", preamble: "System prompt", cwd: "Working folder",
 };
@@ -156,6 +156,7 @@ export function notice(event: Event, { name }: NoticeContext): Notice | undefine
     // Only a replaced box loses work, so only it stands in a row of its own.
     case "session.restarted": {
       const who = name(event.body.session);
+      if (event.body.previousBox) return say("restart", `${who} got a fresh box. The old workspace stayed on ${event.body.previousHost}. Jobs and unpushed files did not move.`, { tone: "warning", row: true });
       if (event.body.imageUpdated) return say("restart", `${who}'s box restarted on a new image`, { count: [`${who}'s box restarted`, `box restarts for ${who}`] });
       if (event.body.stopped || event.body.refreshed) return say("restart", `${who}'s box restarted`, { count: [`${who}'s box restarted`, `box restarts for ${who}`] });
       return say("restart", `${who}'s box was replaced. Unpushed work in the old volume is gone.`, { tone: "warning", row: true });
@@ -282,10 +283,11 @@ export function notice(event: Event, { name }: NoticeContext): Notice | undefine
       const mem = !memBytes ? "no memory limit" : gb < 1 ? `${Math.max(1, Math.round(memBytes / 2 ** 20))} MB` : `${Number.isInteger(gb) ? gb : gb.toFixed(1)} GB`;
       return say("room", `You set the room limit to ${cpu} and ${mem}`, { row: true });
     }
-    // A crew's closed session leaves the sessions panel, so its run leaves a row in the room.
+    // The first workflows' runs ended with this, and room history keeps them: a plain row, as nothing of the run is left to open.
     case "workflow.ended": return say("workflow", `Workflow ${event.body.name} ${event.body.state}`, { row: true });
-    case "workflow.pause_changed": case "workflow.step_changed": case "workflow.status_changed": return undefined;
-    case "workflow2.changed": case "workflow2.node": case "workflow2.item": return undefined;
+    // The first workflows' rows, and today's, which the run strip and graph show.
+    case "workflow.pause_changed": case "workflow.step_changed": case "workflow.status_changed":
+    case "workflow.changed": case "workflow.node": case "workflow.item": return undefined;
     // Goals show in About and the session list.
     case "goal.set": return say("goal", `New goal: ${event.body.text}`, quiet);
     case "goal.item_changed": return say("goal", `Goal item ${event.body.state}: ${event.body.text}`, quiet);

@@ -69,6 +69,12 @@ func checkEvery(every contract.Duration) (time.Duration, *contract.Error) {
 }
 
 func checkSubscriptionShape(req contract.SubscriptionAddRequest) *contract.Error {
+	if req.Workflow != nil {
+		return invalid("workflow subscriptions went with workflows v1. Start the script once as a persistent run (meta.inbox, then dyna workflow run FILE) and give inbox with its name instead (skill dyna-workflows)")
+	}
+	if req.Parent != "" {
+		return invalid("parent went with workflows v1: an inbox's items reach the run holding its name, which reports to the session that started it. Drop parent")
+	}
 	if len(req.On) == 0 && req.Every == "" {
 		return invalid("set on, every, or both for a digest")
 	}
@@ -79,16 +85,13 @@ func checkSubscriptionShape(req contract.SubscriptionAddRequest) *contract.Error
 	if req.Run != nil {
 		actions++
 	}
-	if req.Workflow != nil {
-		actions++
-	}
 	if req.Inbox != "" {
 		actions++
 	}
 	if actions != 1 {
-		return invalid("set exactly one of wake, run, workflow and inbox")
+		return invalid("set exactly one of wake, run and inbox")
 	}
-	if len(req.On) > 0 && req.Every != "" && (req.Run != nil || req.Workflow != nil || req.Inbox != "") {
+	if len(req.On) > 0 && req.Every != "" && (req.Run != nil || req.Inbox != "") {
 		return invalid("on and every together make a digest, which only wakes a session: set wake, or drop every")
 	}
 	if req.Every != "" {
@@ -115,19 +118,16 @@ func checkSubscriptionShape(req contract.SubscriptionAddRequest) *contract.Error
 	})) {
 		return invalid("where filters github.*, git.* and service.* events: dyna subscription events lists them")
 	}
-	if req.Workflow != nil || req.Inbox != "" {
+	if req.Inbox != "" {
 		if req.Scope != contract.ScopeRoom {
-			return invalid("workflow and inbox subscriptions belong to a room")
+			return invalid("inbox subscriptions belong to a room")
 		}
 		key := strings.NewReplacer("{repo}", "", "{number}", "").Replace(req.Key)
 		if strings.ContainsAny(key, "{}") || len(req.Key) > 200 {
 			return invalid("key uses only {repo} and {number}, at most 200 characters")
 		}
 	} else if req.Key != "" || req.Latest || req.IncludeOwn {
-		return invalid("key, latest and includeOwn need workflow or inbox")
-	}
-	if req.Parent != "" && req.Workflow == nil {
-		return invalid("parent needs workflow; an inbox's run reports to the session that runs it")
+		return invalid("key, latest and includeOwn need inbox")
 	}
 	if req.Inbox != "" && !workflow2Name.MatchString(req.Inbox) {
 		return invalid("inbox is a workflow's meta.name: letters, digits, dots, underscores or hyphens, at most 64 of them, starting with a letter or digit")
@@ -236,7 +236,7 @@ func (s *Service) SubscriptionAdd(ctx context.Context, caller contract.Principal
 			return contract.SubscriptionAddResponse{}, invalid("unknown host")
 		}
 	}
-	sub := contract.Subscription{Scope: req.Scope, Room: req.Room, On: req.On, Where: req.Where, Run: req.Run, Workflow: req.Workflow, Inbox: req.Inbox, Key: req.Key, Latest: req.Latest, Parent: req.Parent, IncludeOwn: req.IncludeOwn}
+	sub := contract.Subscription{Scope: req.Scope, Room: req.Room, On: req.On, Where: req.Where, Run: req.Run, Inbox: req.Inbox, Key: req.Key, Latest: req.Latest, IncludeOwn: req.IncludeOwn}
 	if req.Every != "" {
 		period, _ := checkEvery(req.Every)
 		sub.Every = contract.DurationOf(period)
@@ -293,30 +293,6 @@ func (s *Service) SubscriptionAdd(ctx context.Context, caller contract.Principal
 	}
 	if problem := s.subscriptionAccess(ctx, caller, sub); problem != nil {
 		return contract.SubscriptionAddResponse{}, problem
-	}
-	if sub.Workflow != nil {
-		meta, _, problem := s.workflowScript(ctx, sub.Room, sub.Workflow.Script)
-		if problem != nil {
-			return contract.SubscriptionAddResponse{}, problem
-		}
-		if meta.Host != "" {
-			if problem := s.validateSessionHost(ctx, sub.Room, meta.Host); problem != nil {
-				return contract.SubscriptionAddResponse{}, problem
-			}
-		}
-		if problem := checkServes(sub.Workflow.Script); problem != nil {
-			return contract.SubscriptionAddResponse{}, problem
-		}
-		if sub.Parent != "" {
-			target, problem := s.subscriptionSession(ctx, caller, sub.Room, string(sub.Parent))
-			if problem != nil {
-				return contract.SubscriptionAddResponse{}, problem
-			}
-			if target.Room != sub.Room {
-				return contract.SubscriptionAddResponse{}, invalid("parent must be in this room")
-			}
-			sub.Parent = target.ID
-		}
 	}
 	now := s.now()
 	value, err := id("sub_", now)
@@ -416,8 +392,12 @@ func (s *Service) SubscriptionRemove(ctx context.Context, caller contract.Princi
 }
 
 func (s *Service) SubscriptionSetEnabled(ctx context.Context, caller contract.Principal, req contract.SubscriptionSetEnabledRequest) (contract.SubscriptionSetEnabledResponse, *contract.Error) {
-	if _, problem := s.ownedSubscription(ctx, caller, req.ID); problem != nil {
+	sub, problem := s.ownedSubscription(ctx, caller, req.ID)
+	if problem != nil {
 		return contract.SubscriptionSetEnabledResponse{}, problem
+	}
+	if sub.Workflow != nil && req.Enabled {
+		return contract.SubscriptionSetEnabledResponse{}, invalid(fmt.Sprintf("%s is a workflows v1 subscription, which went with v1. Start its script once as a persistent run (meta.inbox, then dyna workflow run FILE), remove %s, and add it again with inbox and the run's name (skill dyna-workflows)", req.ID, req.ID))
 	}
 	if err := s.store.SetSubscriptionEnabled(ctx, req.ID, req.Enabled); err != nil {
 		return contract.SubscriptionSetEnabledResponse{}, failure(err)

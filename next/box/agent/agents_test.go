@@ -17,16 +17,32 @@ import (
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/harness/pig/pigtest"
+	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
+// Turn starts the turn and returns at once. The answer is agent.ended, which every turn sends, however it ends.
+func (a *Agents) Turn(turn contract.AgentTurn) {
+	ctx, running, ok := a.begin(context.Background(), turn)
+	if ok {
+		go a.finish(ctx, running, nil)
+	}
+}
+
 type agentRecorder struct {
-	mu      sync.Mutex
-	started []contract.AgentStartedRequest
-	ended   chan contract.AgentEndedRequest
+	mu         sync.Mutex
+	generation int
+	started    []contract.AgentStartedRequest
+	ended      chan contract.AgentEndedRequest
 }
 
 func newAgentRecorder() *agentRecorder {
 	return &agentRecorder{ended: make(chan contract.AgentEndedRequest, 8)}
+}
+
+func (r *agentRecorder) AgentDispatch(_ context.Context, req contract.AgentDispatchRequest) (contract.AgentDispatchResponse, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return contract.AgentDispatchResponse{Conversation: contract.ConversationStart{Generation: fmt.Sprintf("%020d", r.generation+1)}, Profile: req.Turn.Profile}, nil
 }
 
 func (r *agentRecorder) AgentStarted(_ context.Context, req contract.AgentStartedRequest) error {
@@ -37,6 +53,11 @@ func (r *agentRecorder) AgentStarted(_ context.Context, req contract.AgentStarte
 }
 
 func (r *agentRecorder) AgentEnded(_ context.Context, req contract.AgentEndedRequest) error {
+	if req.Abandoned {
+		r.mu.Lock()
+		r.generation++
+		r.mu.Unlock()
+	}
 	r.ended <- req
 	return nil
 }
@@ -89,12 +110,12 @@ func TestAnInBoxAgentReadsTheParentsFilesAndOnlyReads(t *testing.T) {
 	engine := newAgentRecorder()
 	agents := NewAgents(context.Background(), AgentsConfig{
 		Engine: engine, Transcript: NewTranscript(&transcriptEngine{}, sessions), Sessions: sessions,
-		Open: func(ctx context.Context, turn contract.AgentTurn, dir string, toolCall func()) (agentSession, error) {
-			return openAgent(ctx, agentBox{AgentDir: agentDir, Workdir: work, Core: "core"}, models, turn, dir, toolCall)
+		Open: func(ctx context.Context, turn contract.AgentTurn, dir string, schema *jsonschema.Schema, toolCall func()) (agentSession, error) {
+			return openAgent(ctx, agentBox{AgentDir: agentDir, Workdir: work, Core: "core"}, models, turn, dir, schema, toolCall)
 		},
 	})
-	turn := contract.AgentTurn{ID: "call_1", Name: "advisor", Tools: contract.AgentReadOnlyTools, Persist: true, Instructions: "You advise.", Prompt: "what is in uncommitted.txt?", Turn: "turn_a", Delivery: 1,
-		Profile: contract.WorkflowProfile{Name: "advisor", Model: contract.ModelChoice{Provider: contract.ModelProviderAnthropic, ID: "test-model", Thinking: contract.ThinkingLow}}}
+	turn := contract.AgentTurn{ID: "call_1", Run: "wf_1", Name: "reader", Persist: true, Tools: contract.AgentReadOnlyTools, Instructions: "Read files.", Prompt: "what is in uncommitted.txt?", Turn: "turn_a", Delivery: 1,
+		Profile: contract.WorkflowProfile{Name: "fast", Model: contract.ModelChoice{Provider: contract.ModelProviderAnthropic, ID: "test-model", Thinking: contract.ThinkingLow}}}
 	agents.Turn(turn)
 	first := engine.wait(t)
 	if first.Outcome != contract.TurnCompleted || !strings.Contains(first.Final, "only the parent's box has this") || !first.Fresh || first.ID != "call_1" {
@@ -118,7 +139,7 @@ func TestAnInBoxAgentReadsTheParentsFilesAndOnlyReads(t *testing.T) {
 	}
 	engine.mu.Lock()
 	defer engine.mu.Unlock()
-	if len(engine.started) != 2 || !strings.HasPrefix(engine.started[0].Transcript, "agents/advisor/") || engine.started[0].Offset != 0 || engine.started[1].Transcript != engine.started[0].Transcript || engine.started[1].Offset == 0 {
+	if len(engine.started) != 2 || !strings.HasPrefix(engine.started[0].Transcript, "agents/"+turn.Key()+"/") || engine.started[0].Offset != 0 || engine.started[1].Transcript != engine.started[0].Transcript || engine.started[1].Offset == 0 {
 		t.Fatalf("started %+v", engine.started)
 	}
 	if files := agents.Files(); len(files) != 1 {
@@ -130,9 +151,7 @@ func TestAnInBoxAgentReadsTheParentsFilesAndOnlyReads(t *testing.T) {
 type fakeAgent struct {
 	file      string
 	toolCall  func()
-	before    func(context.Context) error
-	obey      bool // answers when told to
-	stopAfter int  // when set, answers after this many tool calls
+	stopAfter int // when set, answers after this many tool calls
 	mu        sync.Mutex
 	steers    []string
 	aborted   chan struct{}
@@ -149,24 +168,10 @@ func (f *fakeAgent) Start(ctx context.Context, _ contract.TurnID, _ []contract.T
 		}
 		return contract.TurnEnded{Outcome: contract.TurnCompleted, Final: "held"}, nil
 	}
-	for calls := 1; ; calls++ {
+	for range f.stopAfter {
 		f.toolCall()
-		if f.stopAfter > 0 && calls >= f.stopAfter {
-			return contract.TurnEnded{Outcome: contract.TurnCompleted, Final: "done"}, nil
-		}
-		if f.before == nil {
-			continue
-		}
-		if err := f.before(ctx); err != nil {
-			return contract.TurnEnded{Outcome: contract.TurnFailed, Error: err.Error(), Final: "partial text"}, nil
-		}
-		f.mu.Lock()
-		told := len(f.steers) > 0
-		f.mu.Unlock()
-		if told && f.obey {
-			return contract.TurnEnded{Outcome: contract.TurnCompleted, Final: "answer"}, nil
-		}
 	}
+	return contract.TurnEnded{Outcome: contract.TurnCompleted, Final: "done"}, nil
 }
 func (f *fakeAgent) Steer(_ context.Context, input contract.TurnInput) error {
 	f.mu.Lock()
@@ -178,16 +183,15 @@ func (f *fakeAgent) Abort(context.Context) error {
 	f.abortOnce.Do(func() { close(f.aborted) })
 	return nil
 }
-func (f *fakeAgent) SessionFile() string                             { return f.file }
-func (f *fakeAgent) SetBeforeRequest(fn func(context.Context) error) { f.before = fn }
-func (f *fakeAgent) Close() error                                    { return nil }
+func (f *fakeAgent) SessionFile() string { return f.file }
+func (f *fakeAgent) Close() error        { return nil }
 
 func fakeAgents(t *testing.T, make func(*fakeAgent)) (*Agents, *agentRecorder) {
 	sessions := t.TempDir()
 	engine := newAgentRecorder()
 	return NewAgents(context.Background(), AgentsConfig{
 		Engine: engine, Transcript: NewTranscript(&transcriptEngine{}, sessions), Sessions: sessions,
-		Open: func(_ context.Context, _ contract.AgentTurn, dir string, toolCall func()) (agentSession, error) {
+		Open: func(_ context.Context, _ contract.AgentTurn, dir string, _ *jsonschema.Schema, toolCall func()) (agentSession, error) {
 			f := &fakeAgent{file: filepath.Join(dir, "a.jsonl"), toolCall: toolCall, aborted: make2()}
 			make(f)
 			return f, nil
@@ -197,34 +201,11 @@ func fakeAgents(t *testing.T, make func(*fakeAgent)) (*Agents, *agentRecorder) {
 
 func make2() chan struct{} { return make(chan struct{}) }
 
-// An agent told to answer at 40 tool calls gets one more request, and its answer stands. One that keeps calling tools is ended
-// with the text it had.
-func TestAnAgentIsToldToAnswerAtTheToolCallCap(t *testing.T) {
-	for _, obey := range []bool{true, false} {
-		var fake *fakeAgent
-		agents, engine := fakeAgents(t, func(f *fakeAgent) { f.obey, fake = obey, f })
-		agents.Turn(contract.AgentTurn{ID: "c", Name: "advisor", Tools: contract.AgentReadOnlyTools})
-		ended := engine.wait(t)
-		fake.mu.Lock()
-		steers := slices.Clone(fake.steers)
-		fake.mu.Unlock()
-		if len(steers) != 1 || !strings.Contains(steers[0], "answer now") {
-			t.Fatalf("obey=%v steers %q", obey, steers)
-		}
-		if obey && (ended.Outcome != contract.TurnCompleted || ended.Final != "answer") {
-			t.Fatalf("an agent that answered: %+v", ended)
-		}
-		if !obey && (ended.Outcome != contract.TurnStopped || ended.Final != "partial text" || !strings.Contains(ended.Error, "told to answer")) {
-			t.Fatalf("an agent that went on: %+v", ended)
-		}
-	}
-}
-
 // Stop ends the turn and the answer carries the text so far. A second turn of the same name waits for the first.
 func TestStopEndsAnAgentAndTheSameNameWaits(t *testing.T) {
 	hold := make(chan struct{})
 	agents, engine := fakeAgents(t, func(f *fakeAgent) { f.hold = hold })
-	agents.Turn(contract.AgentTurn{ID: "one", Name: "advisor"})
+	agents.Turn(contract.AgentTurn{ID: "one", Run: "wf_1", Name: "reader", Persist: true})
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
 		engine.mu.Lock()
 		running := len(engine.started)
@@ -236,7 +217,7 @@ func TestStopEndsAnAgentAndTheSameNameWaits(t *testing.T) {
 			t.Fatal("the first agent never started")
 		}
 	}
-	agents.Turn(contract.AgentTurn{ID: "two", Name: "advisor"})
+	agents.Turn(contract.AgentTurn{ID: "two", Run: "wf_1", Name: "reader", Persist: true})
 	select {
 	case ended := <-engine.ended:
 		t.Fatalf("an agent ended before it was stopped or released: %+v", ended)
@@ -256,7 +237,7 @@ func TestStopEndsAnAgentAndTheSameNameWaits(t *testing.T) {
 // A turn that passes its deadline is ended by the box itself, with the text it had, whether or not the engine is there to stop it.
 func TestAnAgentTurnEndsAtItsDeadline(t *testing.T) {
 	agents, engine := fakeAgents(t, func(f *fakeAgent) { f.hold = make(chan struct{}) })
-	agents.Turn(contract.AgentTurn{ID: "late", Name: "advisor", TimeoutMS: 100})
+	agents.Turn(contract.AgentTurn{ID: "late", Run: "wf_1", Name: "reader", Persist: true, TimeoutMS: 100})
 	ended := engine.wait(t)
 	if ended.Outcome != contract.TurnStopped || ended.Final != "partial text" || !strings.Contains(ended.Error, "ran out of time") {
 		t.Fatalf("ended %+v", ended)
@@ -290,12 +271,12 @@ func TestStoppingAStreamingAgentKeepsItsPartialAnswer(t *testing.T) {
 	engine := newAgentRecorder()
 	agents := NewAgents(context.Background(), AgentsConfig{
 		Engine: engine, Transcript: NewTranscript(&transcriptEngine{}, sessions), Sessions: sessions,
-		Open: func(ctx context.Context, turn contract.AgentTurn, dir string, toolCall func()) (agentSession, error) {
-			return openAgent(ctx, agentBox{AgentDir: agentDir, Workdir: t.TempDir(), Core: "core"}, models, turn, dir, toolCall)
+		Open: func(ctx context.Context, turn contract.AgentTurn, dir string, schema *jsonschema.Schema, toolCall func()) (agentSession, error) {
+			return openAgent(ctx, agentBox{AgentDir: agentDir, Workdir: t.TempDir(), Core: "core"}, models, turn, dir, schema, toolCall)
 		},
 	})
-	agents.Turn(contract.AgentTurn{ID: "call_1", Name: "advisor", Tools: contract.AgentReadOnlyTools, Prompt: "hi", Turn: "turn_a", Delivery: 1,
-		Profile: contract.WorkflowProfile{Name: "advisor", Model: contract.ModelChoice{Provider: contract.ModelProviderAnthropic, ID: "test-model", Thinking: contract.ThinkingLow}}})
+	agents.Turn(contract.AgentTurn{ID: "call_1", Run: "wf_1", Name: "reader", Persist: true, Tools: contract.AgentReadOnlyTools, Prompt: "hi", Turn: "turn_a", Delivery: 1,
+		Profile: contract.WorkflowProfile{Name: "fast", Model: contract.ModelChoice{Provider: contract.ModelProviderAnthropic, ID: "test-model", Thinking: contract.ThinkingLow}}})
 	select {
 	case <-streaming:
 	case <-time.After(10 * time.Second):
@@ -332,7 +313,7 @@ func TestAStopWhoseAbortBlocksStillEndsTheTurnAndFreesTheName(t *testing.T) {
 	opened := 0
 	agents := NewAgents(context.Background(), AgentsConfig{
 		Engine: engine, Transcript: NewTranscript(&transcriptEngine{}, sessions), Sessions: sessions,
-		Open: func(context.Context, contract.AgentTurn, string, func()) (agentSession, error) {
+		Open: func(context.Context, contract.AgentTurn, string, *jsonschema.Schema, func()) (agentSession, error) {
 			opened++
 			if opened == 1 {
 				return blocked, nil
@@ -340,7 +321,7 @@ func TestAStopWhoseAbortBlocksStillEndsTheTurnAndFreesTheName(t *testing.T) {
 			return &fakeAgent{file: filepath.Join(sessions, "b.jsonl"), aborted: make(chan struct{}), hold: func() chan struct{} { c := make(chan struct{}); close(c); return c }()}, nil
 		},
 	})
-	agents.Turn(contract.AgentTurn{ID: "stuck", Name: "advisor"})
+	agents.Turn(contract.AgentTurn{ID: "stuck", Run: "wf_1", Name: "reader", Persist: true})
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
 		engine.mu.Lock()
 		running := len(engine.started)
@@ -357,7 +338,7 @@ func TestAStopWhoseAbortBlocksStillEndsTheTurnAndFreesTheName(t *testing.T) {
 	if ended := engine.wait(t); ended.ID != "stuck" || ended.Outcome != contract.TurnStopped {
 		t.Fatalf("the stuck agent ended %+v", ended)
 	}
-	agents.Turn(contract.AgentTurn{ID: "next", Name: "advisor"})
+	agents.Turn(contract.AgentTurn{ID: "next", Run: "wf_1", Name: "reader", Persist: true})
 	if ended := engine.wait(t); ended.ID != "next" || ended.Outcome != contract.TurnCompleted {
 		t.Fatalf("the next agent ended %+v", ended)
 	}
@@ -383,7 +364,8 @@ func TestAnAbandonedConversationIsNotResumedByTheNextTurn(t *testing.T) {
 	was := agentSettleFor(30 * time.Millisecond)
 	defer agentSettleFor(was)
 	sessions := t.TempDir()
-	old := filepath.Join(sessions, "agents", "advisor", "00000000000000000001")
+	folder := filepath.Join(sessions, "agents", (contract.AgentTurn{Run: "wf_1", Name: "reader", Persist: true}).Key())
+	old := filepath.Join(folder, "00000000000000000001")
 	if err := os.MkdirAll(old, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -402,7 +384,7 @@ func TestAnAbandonedConversationIsNotResumedByTheNextTurn(t *testing.T) {
 	reopened := make(chan opened, 2)
 	agents := NewAgents(context.Background(), AgentsConfig{
 		Engine: engine, Transcript: NewTranscript(&transcriptEngine{}, sessions), Sessions: sessions,
-		Open: func(_ context.Context, _ contract.AgentTurn, dir string, _ func()) (agentSession, error) {
+		Open: func(_ context.Context, _ contract.AgentTurn, dir string, _ *jsonschema.Schema, _ func()) (agentSession, error) {
 			found, _ := filepath.Glob(filepath.Join(dir, "*.jsonl")) // how pig.Open picks the conversation it resumes
 			reopened <- opened{dir, found}
 			if opens.Add(1) == 1 {
@@ -413,14 +395,14 @@ func TestAnAbandonedConversationIsNotResumedByTheNextTurn(t *testing.T) {
 			return &fakeAgent{file: filepath.Join(dir, "new.jsonl"), hold: done, aborted: make(chan struct{})}, nil
 		},
 	})
-	agents.Turn(contract.AgentTurn{ID: "one", Name: "advisor", Persist: true, TimeoutMS: 50})
+	agents.Turn(contract.AgentTurn{ID: "one", Run: "wf_1", Name: "reader", Persist: true, TimeoutMS: 50})
 	if got := <-reopened; got.dir != old || len(got.found) != 1 {
 		t.Fatalf("the first turn did not resume the conversation on disk: %+v", got)
 	}
 	if ended := engine.wait(t); ended.Outcome != contract.TurnStopped || ended.Fresh {
 		t.Fatalf("first %+v", ended)
 	}
-	agents.Turn(contract.AgentTurn{ID: "two", Name: "advisor", Persist: true})
+	agents.Turn(contract.AgentTurn{ID: "two", Run: "wf_1", Name: "reader", Persist: true})
 	second := engine.wait(t)
 	got := <-reopened
 	if got.dir == old || len(got.found) != 0 || !second.Fresh {
@@ -438,7 +420,7 @@ func TestAnAbandonedConversationIsNotResumedByTheNextTurn(t *testing.T) {
 	if data, _ := os.ReadFile(file); !strings.Contains(string(data), "late write") {
 		t.Fatal("the late write did not land in the old conversation")
 	}
-	if found, _ := filepath.Glob(filepath.Join(sessions, "agents", "advisor", "*.jsonl")); len(found) != 0 {
+	if found, _ := filepath.Glob(filepath.Join(folder, "*.jsonl")); len(found) != 0 {
 		t.Fatalf("a late write recreated a file outside any conversation: %v", found)
 	}
 	if found, _ := filepath.Glob(filepath.Join(got.dir, "*.jsonl")); len(found) != 0 {
@@ -446,24 +428,133 @@ func TestAnAbandonedConversationIsNotResumedByTheNextTurn(t *testing.T) {
 	}
 }
 
-// A restarted box clears the conversations a run gave up on, and every generation older than a name's newest; with the newest marked
-// abandoned, the one before it is the newest that counts.
-func TestARestartedBoxClearsAbandonedAndOldConversations(t *testing.T) {
+func TestARestartedBoxKeepsEveryGenerationButAbandonedOnes(t *testing.T) {
 	sessions := t.TempDir()
+	folder := filepath.Join(sessions, "agents", (contract.AgentTurn{Run: "wf_1", Name: "reader", Persist: true}).Key())
 	for _, generation := range []string{"01", "02", "03", "04"} {
-		if err := os.MkdirAll(filepath.Join(sessions, "agents", "advisor", generation), 0o700); err != nil {
+		if err := os.MkdirAll(filepath.Join(folder, generation), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(sessions, "agents", "advisor", generation, "a.jsonl"), []byte("x\n"), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(folder, generation, "a.jsonl"), []byte("x\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(sessions, "agents", "advisor", "04", abandonedMarker), nil, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(folder, "04", abandonedMarker), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	NewAgents(context.Background(), AgentsConfig{Sessions: sessions})
-	kept, _ := filepath.Glob(filepath.Join(sessions, "agents", "advisor", "*"))
-	if len(kept) != 1 || filepath.Base(kept[0]) != "03" {
-		t.Fatalf("kept %v, want only generation 03", kept)
+	kept, _ := filepath.Glob(filepath.Join(folder, "*"))
+	if len(kept) != 3 || filepath.Base(kept[0]) != "01" || filepath.Base(kept[2]) != "03" {
+		t.Fatalf("kept %v, want generations 01, 02 and 03", kept)
+	}
+}
+
+func TestOneShotAgentReleasesItsFolderAndNameAfterSync(t *testing.T) {
+	a, _ := fakeAgents(t, func(f *fakeAgent) {
+		f.stopAfter = 1
+		if err := os.WriteFile(f.file, []byte("x\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	})
+	turn := contract.AgentTurn{ID: "a", Run: "run"}
+	if result := a.Do(context.Background(), turn, nil); result.Outcome != contract.TurnCompleted {
+		t.Fatal(result)
+	}
+	if files, err := os.ReadDir(filepath.Join(a.config.Sessions, "agents")); err != nil || len(files) != 0 || len(a.names) != 0 {
+		t.Fatalf("left %v %v: %v", files, a.names, err)
+	}
+}
+
+func (*agentRecorder) AgentControl(context.Context, contract.AgentControlRequest) error { return nil }
+
+type remoteAgentEngine struct {
+	*agentRecorder
+	dispatched chan contract.AgentTurn
+	controls   chan contract.AgentControlRequest
+	done       chan struct{}
+}
+
+func (e *remoteAgentEngine) AgentDispatch(ctx context.Context, req contract.AgentDispatchRequest) (contract.AgentDispatchResponse, error) {
+	e.dispatched <- req.Turn
+	select {
+	case <-ctx.Done():
+		return contract.AgentDispatchResponse{}, ctx.Err()
+	case <-e.done:
+		return contract.AgentDispatchResponse{Result: &contract.AgentEndedRequest{ID: req.Turn.ID, Outcome: contract.TurnStopped, Final: "partial"}}, nil
+	}
+}
+func (e *remoteAgentEngine) AgentControl(ctx context.Context, req contract.AgentControlRequest) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case e.controls <- req:
+		return nil
+	}
+}
+func TestRemoteAgentHoldsSteersAndNeverOpensALocalModel(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	engine := &remoteAgentEngine{agentRecorder: newAgentRecorder(), dispatched: make(chan contract.AgentTurn, 1), controls: make(chan contract.AgentControlRequest), done: make(chan struct{})}
+	agents := NewAgents(ctx, AgentsConfig{Engine: engine, Sessions: t.TempDir()})
+	turn := contract.AgentTurn{ID: "node-1", Name: "research", Run: "run", Prompt: "question"}
+	result := make(chan contract.AgentEndedRequest, 1)
+	go func() { result <- agents.Do(ctx, turn, func() string { return "held steer" }) }()
+	select {
+	case sent := <-engine.dispatched:
+		if !strings.Contains(sent.Prompt, "held steer") {
+			t.Fatal(sent)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	agents.Steer(ctx, turn.ID, "early")
+	agents.RemoteReady(turn.ID)
+	receive := func() contract.AgentControlRequest {
+		select {
+		case control := <-engine.controls:
+			return control
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+			return contract.AgentControlRequest{}
+		}
+	}
+	if got := receive(); got.Text != "early" {
+		t.Fatal(got)
+	}
+	agents.Stop(turn.ID)
+	if got := receive(); !got.Stop {
+		t.Fatal(got)
+	}
+	close(engine.done)
+	if got := <-result; got.Final != "partial" || len(engine.ended) != 0 {
+		t.Fatalf("result %+v extra ends %d", got, len(engine.ended))
+	}
+}
+
+func TestLostAgentDispatchRetiresTheAttemptWithoutReplay(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	engine := &remoteAgentEngine{agentRecorder: newAgentRecorder(), dispatched: make(chan contract.AgentTurn, 1)}
+	agents := NewAgents(ctx, AgentsConfig{Engine: engine, Sessions: t.TempDir()})
+	turn := contract.AgentTurn{ID: "interrupted", Name: "research", Run: "run", Persist: true, Prompt: "question"}
+	result := make(chan contract.AgentEndedRequest, 1)
+	go func() { result <- agents.Do(ctx, turn, nil) }()
+	select {
+	case <-engine.dispatched:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	// The engine went away before Ready. The dispatch may have committed.
+	agents.Stop(turn.ID)
+	select {
+	case got := <-result:
+		if !got.Abandoned || got.Outcome != contract.TurnStopped || len(engine.dispatched) != 0 || len(engine.ended) != 1 {
+			t.Fatalf("answer %+v repeated dispatches %d ends %d", got, len(engine.dispatched), len(engine.ended))
+		}
+		if recorded := <-engine.ended; recorded.ID != turn.ID || !recorded.Abandoned {
+			t.Fatal(recorded)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
 	}
 }

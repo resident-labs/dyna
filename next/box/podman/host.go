@@ -74,6 +74,14 @@ func (ExecRunner) RunProgress(ctx context.Context, in []byte, progress func(int)
 const masterStart = 2 * time.Minute
 
 type Host struct {
+	providerProof       proofBegin
+	agyAdmission        func(context.Context, bool) (box.AgyAdmission, func(), error)
+	agyProof            atomic.Pointer[agyProof]
+	agyHeld             atomic.Bool
+	forgotten           atomic.Bool
+	uncertainty         atomic.Uint64 // Revokes observations even if the pending cancellation has since joined.
+	registration        atomic.Pointer[hostRegistration]
+	checkBoxAccess      func(context.Context, contract.BoxID) error
 	runnerMu            sync.Mutex // serializes slot preparation and orphan cleanup
 	pendingMu           sync.Mutex
 	pendingCancels      map[string]struct{}
@@ -93,7 +101,6 @@ type Host struct {
 	generation          atomic.Uint64
 	hostKeys            []string                    // ssh options for a machine whose key nobody has yet
 	services            func() []contract.ServiceID // the services whose state each heartbeat reads
-	execOnly            func() bool                 // reports a host that takes only host-exec runs, so its heartbeat asks only that it answers
 }
 
 // New returns one driver per host. runtime is Dyna v2's private runtime directory.
@@ -144,7 +151,7 @@ func (h *Host) base() []string {
 }
 
 // direct is an SSH connection of its own, for a session command. Over the master it would hold one of sshd's MaxSessions,
-// 10 by default, until it ended, and those belong to the engine's heartbeats, box operations and stops. ControlPath=none
+// 10 by default, until it ended, and those belong to the engine's heartbeats and box operations. ControlPath=none
 // keeps a ControlPath in the owner's ssh config from sharing a master anyway, and with no master's keepalive behind it,
 // ServerAlive ends a command on a host that went away before its timeout does.
 func (h *Host) direct() []string {
@@ -159,6 +166,8 @@ func (h *Host) TrustNewKey() {
 
 // Close ends the master, and with it the forwards, for a host that is leaving.
 func (h *Host) Close(ctx context.Context) {
+	h.ForgetPlacement()
+	h.clearProof()
 	_ = h.control(ctx, "exit")
 	_ = os.Remove(h.socket)
 	_ = os.Remove(h.socket + ".known")
@@ -166,7 +175,11 @@ func (h *Host) Close(ctx context.Context) {
 
 // TerminalArgv uses the same SSH transport as other host operations.
 func (h *Host) TerminalArgv(id contract.BoxID) []string {
-	args := append(h.base(), "-tt", h.destination)
+	ssh := h.base()
+	if id != "" && h.agyHeld.Load() {
+		ssh = h.provenSSH()
+	}
+	args := append(ssh, "-tt", h.destination)
 	if id != "" {
 		args = append(args, "podman", "exec", "-it", "-e", "TERM=xterm-256color", string(id), "bash", "-l")
 	}
@@ -176,18 +189,40 @@ func (h *Host) TerminalArgv(id contract.BoxID) []string {
 // ExecArgv runs argv in a box over an SSH connection of its own, as a session command does. It has no terminal, so its
 // stdin and stdout carry bytes as they are, such as a computer's VNC stream.
 func (h *Host) ExecArgv(id contract.BoxID, argv ...string) []string {
-	args := append(h.direct(), "-T", h.destination, "podman", "exec", "-i", string(id))
+	ssh := h.direct()
+	if h.agyHeld.Load() {
+		ssh = h.provenSSH()
+	}
+	args := append(ssh, "-T", h.destination, "podman", "exec", "-i", string(id))
 	return append(args, argv...)
 }
 
 func (h *Host) control(ctx context.Context, op string, extra ...string) error {
-	args := append(h.base(), "-O", op)
+	ssh := h.base()
+	// Master lifecycle commands need the primary path. Forward changes
+	// must address the same inode as their proven remote socket cleanup.
+	pinned := h.agyHeld.Load() && (op == "forward" || op == "cancel")
+	if pinned {
+		ssh = h.provenSSH()
+		if ssh[2] == "none" || !h.sameMaster(ssh[2]) {
+			h.clearProof()
+			return errUnproven
+		}
+	}
+	args := append(ssh, "-O", op)
 	args = append(args, extra...)
 	args = append(args, h.destination)
 	_, err := h.runner.Run(ctx, nil, args...)
+	if pinned && !h.sameMaster(ssh[2]) {
+		h.clearProof()
+		return errUnproven
+	}
 	return err
 }
-func (h *Host) ensure(ctx context.Context) error {
+
+// connect only establishes the SSH transport. It deliberately grants no
+// compute authority, including permission to replay existing forwards.
+func (h *Host) connect(ctx context.Context) error {
 	if !h.masterReset {
 		_ = h.control(ctx, "exit")
 		if err := ctx.Err(); err != nil {
@@ -201,6 +236,7 @@ func (h *Host) ensure(ctx context.Context) error {
 			return err
 		}
 		h.restored = false
+		h.clearProof()
 		clear(h.bound)
 		// A master killed without cleanup leaves its socket. A new master keeps that socket and runs
 		// without multiplexing, so every later check fails and starts one more master.
@@ -216,11 +252,25 @@ func (h *Host) ensure(ctx context.Context) error {
 			return err
 		}
 	}
+	return nil
+}
+
+func (h *Host) ensure(ctx context.Context, a box.AgyAdmission) error {
+	if err := h.connect(ctx); err != nil {
+		return err
+	}
+	if err := h.proveAgy(ctx, a); err != nil {
+		return err
+	}
 	if h.restored {
 		return nil
 	}
 	fs := make([]box.Forward, 0, len(h.forwards))
 	for f := range h.forwards {
+		if a.Holds(f.Box) {
+			delete(h.forwards, f)
+			continue
+		}
 		fs = append(fs, f)
 	}
 	sort.Slice(fs, func(i, j int) bool { return fs[i].HostPath < fs[j].HostPath })
@@ -230,6 +280,16 @@ func (h *Host) ensure(ctx context.Context) error {
 		}
 		// A heartbeat's short deadline can end this loop, and each forward kept here shortens the next try, so a host
 		// with many boxes finishes however slow it is.
+		if f.Box != "" && h.checkBoxAccess != nil {
+			err := h.checkBoxAccess(ctx, f.Box)
+			if errors.Is(err, box.ErrRetained) {
+				delete(h.forwards, f)
+				continue
+			}
+			if err != nil {
+				return err
+			}
+		}
 		if err := h.bind(ctx, f); err != nil {
 			return err
 		}
@@ -245,8 +305,23 @@ func (h *Host) ensure(ctx context.Context) error {
 // forward with no socket. sshd keeps a socket from an earlier master, as after an engine restart, and then refuses the
 // forward, because its StreamLocalBindUnlink defaults to no.
 func (h *Host) bind(ctx context.Context, f box.Forward) error {
+	// A heartbeat can rebind existing box sockets on a new master without
+	// going through runtime.Restore or a new box launch.
+	if h.agyAdmission != nil {
+		a, release, err := h.admit(ctx, f.Box, true)
+		if err != nil {
+			return err
+		}
+		defer release()
+		if err := h.proveAgy(ctx, a); err != nil {
+			return err
+		}
+	}
 	spec := f.HostPath + ":" + f.EnginePath
-	_ = h.control(ctx, "cancel", "-R", spec) // It fails when the master holds no such forward, the usual case.
+	// An absent forward is normal; a changed master is not.
+	if err := h.control(ctx, "cancel", "-R", spec); errors.Is(err, errUnproven) {
+		return err
+	}
 	var err error
 	if f.Box != "" {
 		_, err = h.execute(ctx, "bash", "-c", `mkdir -p -- "$1" && chmod 0700 -- "$1" && rm -f -- "$2"`, "dyna", filepath.Dir(f.HostPath), f.HostPath)
@@ -282,6 +357,13 @@ func validateForward(f box.Forward) error {
 	}
 	return nil
 }
+
+// SetBoxAccess installs the durable veto before caching a host driver. Check
+// both new box forwards and replay from an earlier SSH master.
+func (h *Host) SetBoxAccess(check func(context.Context, contract.BoxID) error) {
+	h.checkBoxAccess = check
+}
+
 func (h *Host) AddForward(ctx context.Context, f box.Forward) error {
 	if err := validateForward(f); err != nil {
 		return err
@@ -290,7 +372,17 @@ func (h *Host) AddForward(ctx context.Context, f box.Forward) error {
 		return err
 	}
 	defer h.unlock()
-	if err := h.ensure(ctx); err != nil {
+	if f.Box != "" && h.checkBoxAccess != nil {
+		if err := h.checkBoxAccess(ctx, f.Box); err != nil {
+			return err
+		}
+	}
+	a, release, err := h.admit(ctx, f.Box, false)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if err := h.ensure(ctx, a); err != nil {
 		return err
 	}
 	if _, ok := h.forwards[f]; ok {
@@ -318,7 +410,12 @@ func (h *Host) RemoveForward(ctx context.Context, f box.Forward) error {
 		return err
 	}
 	defer h.unlock()
-	if err := h.ensure(ctx); err != nil {
+	a, release, err := h.admit(ctx, "", true)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if err := h.ensure(ctx, a); err != nil {
 		return err
 	}
 	if _, ok := h.forwards[f]; ok {
@@ -461,18 +558,32 @@ func (h *Host) runUnbounded(ctx context.Context, input []byte, argv ...string) (
 	if err := h.lock(ctx); err != nil {
 		return nil, err
 	}
-	err := h.ensure(ctx)
+	a, release, err := h.admit(ctx, "", false)
+	if err != nil {
+		h.unlock()
+		return nil, err
+	}
+	defer release()
+	err = h.ensure(ctx, a)
+	ssh := h.base()
+	if a.Cutover != "" {
+		ssh = h.provenSSH()
+	}
 	h.unlock()
 	if err != nil {
 		return nil, err
 	}
-	return h.executeInput(ctx, input, argv...)
+	return h.executeOver(ctx, ssh, input, argv...)
 }
 func (h *Host) execute(ctx context.Context, argv ...string) ([]byte, error) {
 	return h.executeInput(ctx, nil, argv...)
 }
 func (h *Host) executeInput(ctx context.Context, input []byte, argv ...string) ([]byte, error) {
-	return h.executeOver(ctx, h.base(), input, argv...)
+	ssh := h.base()
+	if h.agyHeld.Load() {
+		ssh = h.provenSSH()
+	}
+	return h.executeOver(ctx, ssh, input, argv...)
 }
 func (h *Host) executeOver(ctx context.Context, ssh []string, input []byte, argv ...string) ([]byte, error) {
 	if ctx.Err() != nil {
@@ -482,6 +593,11 @@ func (h *Host) executeOver(ctx context.Context, ssh []string, input []byte, argv
 	if err := h.joinPending(ctx); err != nil {
 		return nil, err
 	}
+	return h.executeFrame(ctx, ssh, input, argv...)
+}
+
+// executeFrame carries one command without starting a master or recovering a previous command.
+func (h *Host) executeFrame(ctx context.Context, ssh []string, input []byte, argv ...string) ([]byte, error) {
 	// Do not retry a mutation after an uncertain reply; reconcile containers instead.
 	parts := []string{"bash", "-c", frameScript, "dyna-frame"}
 	var token string
@@ -513,6 +629,7 @@ func (h *Host) executeOver(ctx context.Context, ssh []string, input []byte, argv
 	// trailer leaves a remote mutation to cancel and join.
 	if token != "" && replyErr != nil {
 		h.pendingMu.Lock()
+		h.uncertainty.Add(1)
 		h.pendingCancels[token] = struct{}{}
 		h.pendingMu.Unlock()
 		deadline := time.Now().Add(box.StartCleanupBudget)
@@ -580,6 +697,18 @@ func (h *Host) RemoveSlice(ctx context.Context, name string) error {
 	return err
 }
 func (h *Host) containerCommand(ctx context.Context, c box.ContainerSpec) ([]string, error) {
+	a, release, err := h.admit(ctx, c.Box, true)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	if a.Cutover != "" {
+		for _, m := range c.Mounts {
+			if overlaps(m.HostPath, filepath.Join(h.dataDir, "agy")) || overlaps(m.BoxPath, "/opt/agy") || overlaps(m.BoxPath, "/box/state/agy") {
+				return nil, errUnproven
+			}
+		}
+	}
 	userns := []string{boxUserNS}
 	if c.Pod != "" {
 		// The pod sets the mapping, and Podman refuses --userns beside --pod.
@@ -685,17 +814,21 @@ func imageFailure(err error) error {
 	return err
 }
 func (h *Host) StartContainer(ctx context.Context, id contract.BoxID) error {
+	return h.startContainer(ctx, id, "")
+}
+
+func (h *Host) startContainer(ctx context.Context, id contract.BoxID, guard string) error {
 	// A warm start has no creation spec. If recovery removes an orphan, retain
 	// this failure: the next reconciliation observes absence and recreates it
 	// with the workspace and stack volumes intact.
 	script := recoverRemoving + `id=$1; shift
-status=0
+` + guard + `status=0
 "$@" || status=$?
 if [ "$status" = 125 ]; then
  recover_removing "$id" || true
 fi
 exit "$status"`
-	_, err := h.namespace(ctx, id, "use", "bash", "-c", script, "dyna-recover-start", string(id), "podman", "--cgroup-manager=systemd", "start", string(id))
+	_, err := h.atEpoch(ctx, id, "launch", "bash", "-c", script, "dyna-recover-start", string(id), "podman", "--cgroup-manager=systemd", "start", string(id))
 	return err
 }
 func (h *Host) StopContainer(ctx context.Context, id contract.BoxID) error {
@@ -744,19 +877,25 @@ var _ box.HostDriver = (*Host)(nil)
 
 // MachineID reads the host identity over the authenticated SSH transport.
 func (h *Host) MachineID(ctx context.Context) (string, error) {
-	b, err := h.run(ctx, "cat", "/etc/machine-id")
+	b, only, err := h.execOnlyProbe(ctx, false)
+	if err == nil && !only {
+		b, err = h.run(ctx, "cat", "/etc/machine-id")
+	}
 	if err != nil {
 		return "", err
 	}
+	return ParseMachineID(b)
+}
+
+// ParseMachineID validates local and remote machine IDs identically. systemd
+// reserves the all-zero ID; it cannot establish either identity or difference.
+func ParseMachineID(b []byte) (string, error) {
 	value := strings.TrimSpace(string(b))
-	if len(value) != 32 || strings.Trim(value, "0123456789abcdef") != "" {
+	if len(value) != 32 || value == "00000000000000000000000000000000" || strings.Trim(value, "0123456789abcdef") != "" {
 		return "", errors.New("invalid host machine-id")
 	}
 	return value, nil
 }
 
-// SetExecOnly gives the heartbeat a way to ask whether the host takes only host-exec runs, which it may stop being.
 // SetServices sets which services each heartbeat reads the state of.
 func (h *Host) SetServices(f func() []contract.ServiceID) { h.services = f }
-
-func (h *Host) SetExecOnly(f func() bool) { h.execOnly = f }

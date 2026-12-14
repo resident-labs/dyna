@@ -30,7 +30,11 @@ type nativePinnedRunner struct {
 }
 
 func (r *nativePinnedRunner) Run(ctx context.Context, in []byte, args ...string) ([]byte, error) {
-	for _, a := range args {
+	for i, a := range args {
+		if a == "-O" && args[i+1] == "check" {
+			// The live master that check reports must have an inode for RetainBox to pin.
+			return nil, os.WriteFile(args[2], nil, 0600)
+		}
 		if a == "-O" || a == "-M" {
 			return nil, nil
 		}
@@ -192,7 +196,9 @@ func TestOneHostSurveyConvergesAfterUnconfirmedActivationAndRepeatedSHAABA(t *te
 			}
 			t.Cleanup(func() { _ = state.Close() })
 			ticks := make(chan time.Time, 1)
-			b := &Boxes{Store: restoreStore{hosts: engineHosts("host")}, Layout: layout, Version: "test", Context: ctx, Pressure: engine.New(state, nil, nil, time.Now), heartbeatTicks: ticks}
+			hosts := engineHosts("host")
+			hosts[0].SSH = "user@host"
+			b := &Boxes{Store: restoreStore{hosts: hosts}, Layout: layout, Version: "test", Context: ctx, Pressure: engine.New(state, nil, nil, time.Now), heartbeatTicks: ticks}
 			b.binOnce.Do(func() { b.binSum = newSum })
 			b.mu.Lock()
 			b.cache("host", newest)

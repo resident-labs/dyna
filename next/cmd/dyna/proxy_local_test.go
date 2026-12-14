@@ -47,6 +47,11 @@ type proxyKeyAPI struct {
 	real *engine.Service
 }
 
+// The synthetic box socket stands in for a PiG box that has already said hello.
+func (proxyKeyAPI) BoxHarness(context.Context, contract.BoxID) (contract.Harness, error) {
+	return contract.HarnessPig, nil
+}
+
 func (s proxyKeyAPI) ProxyKey(ctx context.Context, p contract.Principal, r contract.ProxyKeyRequest) (contract.ProxyKeyResponse, *contract.Error) {
 	return s.real.ProxyKey(ctx, p, r)
 }
@@ -133,9 +138,9 @@ func startLocalStack(t *testing.T) *localStack {
 		close(stopped)
 	}()
 	server := api.New(proxyKeyAPI{real: service}, func(c api.Caller) http.Handler {
-		return proxy.Handler(string(c.Principal.Session), []string{"claude-opus-5-5"}, []string{localAccount}, "", nil, nil)
+		return proxy.Handler(string(c.Principal.Session), []string{"claude-opus-5-5"}, model.Static([]string{localAccount}, "", nil), nil)
 	})
-	server.SetLocalModelRoute(proxy.Local(st))
+	server.SetLocalModelRoute(proxy.Local(st, service.ConfigureAccounts(nil, nil).LocalPolicy()))
 	runtime := filepath.Join(data, "run")
 	sockets := api.NewSockets(server, runtime, uint32(os.Getuid()), nil)
 	if err := sockets.OpenOwner(); err != nil {

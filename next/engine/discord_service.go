@@ -292,7 +292,7 @@ func (s *Service) discordDrain(ctx context.Context, client *discord.Client) {
 			if sendErr == nil || (status >= 400 && status < 500 && status != 429) {
 				var notice *contract.Event
 				if sendErr != nil {
-					event, err := s.event(reply.Room, contract.Principal{Kind: contract.PrincipalEngine}, contract.SessionNotice{Session: reply.Session, Text: fmt.Sprintf("Discord reply to channel %s failed permanently (HTTP %d).", reply.Channel, status)})
+					event, err := s.engineEvent(reply.Room, contract.SessionNotice{Session: reply.Session, Text: fmt.Sprintf("Discord reply to channel %s failed permanently (HTTP %d).", reply.Channel, status)})
 					if err != nil {
 						return
 					}
@@ -352,7 +352,7 @@ func (s *Service) discordServerEvent(ctx context.Context, serverEvent discord.Se
 	}
 	for _, route := range routes {
 		if route.Guild == serverEvent.Guild && route.Channel == "" {
-			event, err := s.event(route.Room, contract.Principal{Kind: contract.PrincipalEngine}, serverEvent.Body)
+			event, err := s.engineEvent(route.Room, serverEvent.Body)
 			if err != nil {
 				return err
 			}

@@ -6,9 +6,9 @@ import { pendingReason, type PendingReason } from "./event.ts";
 import { boxFailures, countOf, statusOf, turnFailures, type BoxFailure, type Counts, type Status } from "./status.ts";
 import { prKey } from "./feed.ts";
 import { startLabel } from "./start.ts";
-import { live } from "./workflow2.ts";
+import { live } from "./workflows/workflow.ts";
 import type { BoxStartStatus } from "./contract.gen.ts";
-import type { ActivityKind, BoxState, ToolFinished, Conversation, FailureCause, Decision, Event, Goal, OpRequested, OpResult, OpState, PrSummary, Question, SessionStarted, SessionWaiting, WorkflowInfo, WorkflowStatusLine, WorkflowStep, Workflow2Item, Workflow2Node, Workflow2Run } from "./contract.gen.ts";
+import type { ActivityKind, BoxState, ToolFinished, Conversation, FailureCause, Decision, Event, Goal, OpRequested, OpResult, OpState, PrSummary, Question, SessionStarted, SessionWaiting, Workflow2Item, Workflow2Node, Workflow2Run } from "./contract.gen.ts";
 
 
 // An operation of the room as the Requests panel shows it: its card, then its decision and run.
@@ -102,17 +102,9 @@ export class RoomStore {
   readonly questions = new SvelteMap<string, Question>();
   // Tracked PRs by prKey: pr.list once, then github.pr.changed. A room opens without them if that read fails.
   readonly prs = new SvelteMap<string, PrSummary>();
-  // Workflow runs by crew session. They outlive the session, which closes as its run ends.
-  readonly workflows = new SvelteMap<string, WorkflowInfo>();
-  // Crews that session.started named before workflow.list lists their run. A crew's page is its run, reached from Runs, so
-  // it has no row among the sessions.
-  private readonly crews = new SvelteSet<string>();
-  // The open run page, which takes each step row. With no row, it has lost track and reads again.
-  private readonly runPages = new Map<string, { step: (step?: WorkflowStep) => void; status?: (line: WorkflowStatusLine) => void }>();
-  private readonly runsAsked = new Set<string>();
-  // Workflows v2 runs by run ID: workflow2.list once, then workflow2.changed. They live in their owner's box, so no session stands
+  // Workflow runs by run ID: room and scoped history reads, plus workflow.changed. They live in their owner's box, so no session stands
   // for them. An open graph takes its run's node and item rows; with none, it has lost track and reads again.
-  readonly runs2 = new SvelteMap<string, Workflow2Run>();
+  readonly runs = new SvelteMap<string, Workflow2Run>();
   // An item names its inbox, and a waiting one no run yet, so a graph takes the items of its run's name.
   private readonly graphs = new Map<string, { name: () => string | undefined; node: (node?: Workflow2Node) => void; item: (item: Workflow2Item) => void }>();
   // Names outlive closed sessions, so old posts still show who wrote them.
@@ -188,14 +180,13 @@ export class RoomStore {
     return this.turns.has(id) && box !== "failed" && box !== "lost";
   }
   status(id: string): Status { return this.statusWith(id, this.asking()); }
-  // The sessions panel's statuses, and so its counts: a crew stands for its run, which Runs shows.
+  // The sessions panel's statuses, and so its counts.
   statuses(): Map<string, Status> {
     const asking = this.asking();
     return new Map(this.members.map(item => [item.session, this.statusWith(item.session, asking)]));
   }
-  crew(id: string): boolean { return this.crews.has(id) || this.workflows.has(id); }
-  // The sessions that the sessions panel lists: every open one but a crew.
-  get members(): (SessionStarted & { startedAt: string; lastTurnAt?: string })[] { return [...this.sessions.values()].filter(item => !this.crew(item.session)); }
+  // The sessions that the sessions panel lists: every open one.
+  get members(): (SessionStarted & { startedAt: string; lastTurnAt?: string })[] { return [...this.sessions.values()]; }
   get counts(): Counts { return countOf(this.statuses().values()); }
   private statusWith(id: string, asking: Set<string>): Status {
     const box = this.boxes.get(id);
@@ -214,19 +205,22 @@ export class RoomStore {
     await this.opening.then(() => { this.loaded = true; }, (error: unknown) => { this.failure = error; });
     this.changed();
     if (this.closed || !this.loaded) return;
+    this.startTimer = setInterval(() => {
+      if ([...this.boxes.values()].some(state => state === "creating" || state === "starting")) {
+        this.startNow = Date.now(); this.changed(); this.refreshWaits();
+      }
+    }, 10_000);
+    this.startTimer.unref?.();
     void this.loadPRs();
     this.stopStream = this.connect(this.room, () => this.head, event => this.apply(event), undefined, undefined, (reconnect = false) => {
       if (this.closed) return;
-      // Positions are live-only: another device may read between load's snapshots
-      // and subscription. Repair that gap on every hello, including the first.
+      // Read positions and workflow.changed are live-only. Read after subscribing, including on
+      // the first hello, so a run that stopped during load cannot linger as active.
       this.rereading = this.rereadPositions().catch(() => {});
-      // load owns workflows and waits; persisted changes replay after head.
+      void this.readRuns();
       if (!reconnect) return;
-      void this.readWorkflows();
-      void this.readRuns2();
       for (const graph of this.graphs.values()) graph.node();
       this.refreshWaits();
-      for (const page of this.runPages.values()) page.step();
     });
   }
 
@@ -256,9 +250,6 @@ export class RoomStore {
     const list = await call("session.list", { room: this.room });
     // op.list reads after the seq, so an operation it misses arrives as a live event.
     // These snapshots all begin after list.seq, but do not depend on one another.
-    // Start the optional workflow list here too instead of adding another round trip.
-    const workflows = this.readWorkflows();
-    void this.readRuns2();
     const [listed, asked] = await Promise.all([
       call("op.list", { room: this.room }),
       call("question.list", { room: this.room }),
@@ -266,16 +257,7 @@ export class RoomStore {
     // The shell owns the initial room list and forwards its feed position via
     // noteRead. Status reads that monotonic position even if it arrives after load.
     this.head = list.seq;
-    this.startTimer = setInterval(() => {
-      if ([...this.boxes.values()].some(state => state === "creating" || state === "starting")) {
-        this.startNow = Date.now(); this.changed(); this.refreshWaits();
-      }
-    }, 10_000);
-    this.startTimer.unref?.();
     void this.readGoals();
-    // Before the room is ready, so a crew's page opens as a run from the start.
-    // A failed optional list must not leave a healthy connection empty forever.
-    if (!await workflows && !this.closed) await this.readWorkflows();
     for (const session of list.sessions ?? []) {
       this.sessions.set(session.id, {
         session: session.id, name: session.name, parent: session.parent || undefined,
@@ -309,51 +291,47 @@ export class RoomStore {
     for (const question of asked.questions ?? []) this.questions.set(question.id, question);
   }
 
-  private noteRun(run: WorkflowInfo): void {
-    this.workflows.set(run.session, run);
-    if (!this.names.has(run.session)) this.names.set(run.session, run.name);
-  }
+  // Order a snapshot at request time and a live update at arrival. The room and DM lists can
+  // overlap, so accept fresh progress independently for each run, regardless of response order.
+  private runClock = 0;
+  beginRunRead(): number { return ++this.runClock; }
+  private readonly runUpdates = new Map<string, number>();
+  private roomRead = 0;
+  private runStatus: "loading" | "ready" | "failed" = "loading";
+  get runLoad() { this.subscribe(); return this.runStatus; }
 
-  private async readWorkflows(): Promise<boolean> {
-    const list = await call("workflow.list", { room: this.room }).catch(() => undefined);
-    if (!list || this.closed) return false;
-    for (const run of list.runs ?? []) this.noteRun(run);
-    return true;
-  }
-
-  // workflow.list holds a room's newest runs, so a closed session asks for itself once. Most sessions have no run.
-  async readWorkflow(session: string): Promise<void> {
-    if (this.runsAsked.has(session)) return;
-    this.runsAsked.add(session);
-    const status = await call("workflow.status", { session }).catch(() => undefined);
-    if (status) this.noteRun(status.run);
-  }
-
-  // A failed list leaves the strip empty until the stream reconnects; the runs' own events still add them.
-  private async readRuns2(): Promise<void> {
-    const list = await call("workflow2.list", { room: this.room }).catch(() => undefined);
-    if (!list || this.closed) return;
-    for (const run of list.runs ?? []) this.noteRun2(run);
+  // workflow.list is capped and live-first. History asks again with the DM's session, then uses the
+  // same map as the room and graphs so a completion or a continuation moves between the two lists.
+  async readRuns(session?: string): Promise<boolean> {
+    const read = this.beginRunRead();
+    if (!session) {
+      this.roomRead = read;
+      if (this.runStatus === "failed") { this.runStatus = "loading"; this.changed(); }
+    }
+    const list = await call("workflow.list", { room: this.room, session }).catch(() => undefined);
+    if (this.closed) return false;
+    for (const run of list?.runs ?? []) this.noteRun(run, read);
+    if (read === this.roomRead) {
+      this.runStatus = list ? "ready" : "failed";
+      this.changed();
+    }
+    return !!list;
   }
 
   // A run the list did not hold, such as one opened by its link: the graph's read adds it, so the strip knows it too. A read
   // can start before the run's end arrives as an event, so at one version a live row never replaces an ended one; a run
   // reopened with --continue has a higher version and always does.
-  noteRun2(run: Workflow2Run): void {
-    const stored = this.runs2.get(run.run);
-    if (stored && run.version === stored.version && !live(stored) && live(run)) return;
-    this.runs2.set(run.run, run);
+  noteRun(run: Workflow2Run, order = ++this.runClock): void {
+    const stored = this.runs.get(run.run);
+    if (stored && run.version < stored.version) return;
+    if (stored?.version === run.version && live(run) && (!live(stored) || order < this.runUpdates.get(run.run)!)) return;
+    this.runUpdates.set(run.run, order);
+    this.runs.set(run.run, run);
   }
 
   watchGraph(run: string, watcher: { name: () => string | undefined; node: (node?: Workflow2Node) => void; item: (item: Workflow2Item) => void }): () => void {
     this.graphs.set(run, watcher);
     return () => { if (this.graphs.get(run) === watcher) this.graphs.delete(run); };
-  }
-
-  watchRun(session: string, page: (step?: WorkflowStep) => void, status?: (line: WorkflowStatusLine) => void): () => void {
-    const watcher = { step: page, status };
-    this.runPages.set(session, watcher);
-    return () => { if (this.runPages.get(session) === watcher) this.runPages.delete(session); };
   }
 
   private async readGoals(): Promise<void> {
@@ -373,17 +351,16 @@ export class RoomStore {
 
   close(): void { this.closed = true; clearInterval(this.startTimer); this.stopStream(); }
 
-  // Opens a window on one conversation; the view that opened it calls leave when it goes.
-  window(home: Conversation): EventWindow {
+  // Bind teardown to this registration. A component reading its reactive store
+  // prop during teardown can get a different RoomStore, even for the same room.
+  window(home: Conversation) {
     const opened = new EventWindow(this.room, home, names => {
       for (const [session, name] of Object.entries(names)) this.names.set(session, name);
     });
     this.windows.add(opened);
     void opened.open(this.opening);
-    return opened;
+    return { view: opened, leave: () => { this.windows.delete(opened); } };
   }
-
-  leave(window: EventWindow): void { this.windows.delete(window); }
 
   apply(event: Event): void {
     // A read position has seq 0 and moves only forward.
@@ -400,29 +377,10 @@ export class RoomStore {
       }
       return;
     }
-    // A step row and a status line have seq 0 too. They reach an open run page and the run's counts and line, never a window.
-    if (event.type === "workflow.pause_changed") {
-      const { session, paused } = event.body, run = this.workflows.get(session);
-      if (run) this.workflows.set(session, { ...run, paused });
-      this.runPages.get(session)?.step();
-      return;
-    }
-    if (event.type === "workflow.step_changed") {
-      const { session, step, steps, running, failed } = event.body, run = this.workflows.get(session);
-      if (run?.state === "running") this.workflows.set(session, { ...run, steps, running, failed });
-      this.runPages.get(session)?.step(step);
-      return;
-    }
-    if (event.type === "workflow.status_changed") {
-      const { session, status } = event.body, run = this.workflows.get(session);
-      if (run?.state === "running") this.workflows.set(session, { ...run, status, statusAt: event.at });
-      this.runPages.get(session)?.status?.({ text: status, at: event.at });
-      return;
-    }
-    // Workflows v2 rows replace what they name, so they apply whatever their seq, and never reach a window.
-    if (event.type === "workflow2.changed") { this.runs2.set(event.body.run.run, event.body.run); return; }
-    if (event.type === "workflow2.node") { this.graphs.get(event.body.node.run)?.node(event.body.node); return; }
-    if (event.type === "workflow2.item") { for (const graph of this.graphs.values()) if (graph.name() === event.body.item.name) graph.item(event.body.item); return; }
+    // Workflow rows replace what they name, so they apply whatever their seq, and never reach a window.
+    if (event.type === "workflow.changed") { this.noteRun(event.body.run); return; }
+    if (event.type === "workflow.node") { this.graphs.get(event.body.node.run)?.node(event.body.node); return; }
+    if (event.type === "workflow.item") { for (const graph of this.graphs.values()) if (graph.name() === event.body.item.name) graph.item(event.body.item); return; }
     if (event.seq <= this.head) return;
     this.head = event.seq;
     this.step(event);
@@ -443,8 +401,6 @@ export class RoomStore {
         this.sessions.set(event.body.session, { ...event.body, startedAt: event.at });
         this.names.set(event.body.session, event.body.name);
         if (event.body.goal) void this.readGoals();
-        if (event.body.workflow) this.crews.add(event.body.session);
-        void this.readWorkflows(); // Its run's row, for the Runs list.
         break;
       case "session.closed":
         this.sessions.delete(event.body.session);
@@ -457,12 +413,6 @@ export class RoomStore {
       case "goal.set": case "goal.item_changed": case "goal.ended":
         void this.readGoals();
         break;
-      case "workflow.ended": {
-        const { session, state, steps, failed, failedSteps, usage } = event.body, run = this.workflows.get(session);
-        if (run) this.workflows.set(session, { ...run, state, steps, running: 0, failed, failedSteps, usage, ended: event.at });
-        this.runPages.get(session)?.step();
-        break;
-      }
       case "session.profile_changed": {
         const changed = this.sessions.get(event.body.session);
         if (changed) this.sessions.set(event.body.session, { ...changed, profile: event.body.profile });

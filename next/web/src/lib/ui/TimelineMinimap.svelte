@@ -14,7 +14,6 @@
   } = $props();
 
   let active: number | null = $state(null);
-  let rail: HTMLDivElement;
   let currentIndex = $derived(turns.findIndex(turn => turn.id === current));
   // One mark is a Tab stop, the current turn's, and the arrows, Home and End move between marks, so a long
   // conversation does not put a stop per turn ahead of the messages.
@@ -25,7 +24,7 @@
     const turn = turns[index];
     if (turn) onselect(turn.id);
   }
-  function keydown(event: KeyboardEvent) {
+  function keydown(event: KeyboardEvent & { currentTarget: HTMLDivElement }) {
     if (active === null) return;
     let next = active;
     if (event.key === "ArrowDown") next++;
@@ -36,7 +35,7 @@
     event.preventDefault();
     next = Math.max(0, Math.min(turns.length - 1, next));
     active = next;
-    rail.querySelectorAll<HTMLButtonElement>(".mark")[next]?.focus();
+    event.currentTarget.querySelectorAll<HTMLButtonElement>(".mark")[next]?.focus();
   }
 </script>
 
@@ -44,7 +43,7 @@
   <nav class="minimap" aria-label="Turn navigation">
     <div class="stack">
       <button class="step previous" aria-label="Previous turn" disabled={currentIndex <= 0} onclick={() => choose(currentIndex - 1)}><Icon name="chevron" size={14} /></button>
-      <div class="rail" bind:this={rail} style:height onkeydown={keydown} role="group" aria-label="Turns">
+      <div class="rail" style:height onkeydown={keydown} role="group" aria-label="Turns">
         {#each turns as turn, index (turn.id)}
           <button class="mark" class:current={index === currentIndex} class:visible={turn.visible} class:active={index === active}
             tabindex={index === Math.max(0, currentIndex) ? 0 : -1}

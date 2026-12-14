@@ -20,12 +20,8 @@ import (
 
 type restartBarrierRepos struct{ beforeReplacementCreate }
 
-func (*restartBarrierRepos) DefaultBranch(context.Context, contract.RepoName, bool) (string, error) {
-	return "main", nil
-}
-
-func (*restartBarrierRepos) Ref(context.Context, contract.RepoName, string) (string, error) {
-	return "", nil
+func (*restartBarrierRepos) RemoteBranch(context.Context, contract.RepoName, string) (bool, string, error) {
+	return false, "main", nil
 }
 func (*restartBarrierRepos) Unavailable(context.Context, contract.RepoName) (map[string]bool, error) {
 	return nil, nil
@@ -103,7 +99,7 @@ esac
 	t.Cleanup(func() { st.Close() })
 	if err := st.Write(context.Background(), func(tx *sql.Tx) error {
 		_, err := tx.Exec(`INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r','r',0,0,0);
-INSERT INTO hosts(name,ssh,state,cpus,mem_bytes,disk_bytes,checked_at,maintained_at) VALUES('old','','ready',64,137438953472,1099511627776,?,?),('new','','ready',64,137438953472,1099511627776,?,?);
+INSERT INTO hosts(name,ssh,state,cpus,mem_bytes,disk_bytes,checked_at,maintained_at) VALUES('old','','ready',64,137438953472,1099511627776,?,?),('new','user@new-host','ready',64,137438953472,1099511627776,?,?);
 INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES('s','r','s','p','open','retained goal',0);
 INSERT INTO boxes(id,session,host,image,size,state,reason,slice,created_at,updated_at,want,due_at,failures,create_retry_host) VALUES('b','s','old','used-image','agent','failed','original failure','',10,20,'stop',30,3,'old');
 INSERT INTO turns(id,session,started_at,ended_at,outcome,model,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens) VALUES('used','s',1,2,'completed','p',0,0,0,0);

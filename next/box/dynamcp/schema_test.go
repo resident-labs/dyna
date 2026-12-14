@@ -98,6 +98,7 @@ func TestFieldDescriptionsComeFromTheContract(t *testing.T) {
 	}
 	for _, tc := range []struct{ tool, field, want string }{
 		{"post", "room", "Room name or ID; defaults to yours. Only root can post plain text to another room's root in its feed."},
+		{"post", "paths", "Individual files to attach. Put folders and patterns in the message text instead."},
 		{"post", "home", "A session may name only its own DM ({kind: dm}). Default: feed with mentions; otherwise this turn's owner conversation, then the last one, then the feed."},
 		{"room", "home", "home narrows the log to one owner DM: {kind: dm, session: ses_…}. For log."},
 		{"visual", "file", "Absolute, or relative to your working directory."},
@@ -153,7 +154,7 @@ func TestAPropertySomeActionsTakeNamesThem(t *testing.T) {
 			continue
 		}
 		repo := tool.InputSchema.Properties["repo"].Description
-		if !strings.HasSuffix(repo, "For open, status, track and untrack.") {
+		if !strings.HasSuffix(repo, "For list, open, status, track and untrack.") {
 			t.Fatalf("repo says %q", repo)
 		}
 		if title := tool.InputSchema.Properties["title"].Description; !strings.HasSuffix(title, "For open.") {

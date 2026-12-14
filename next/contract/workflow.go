@@ -5,22 +5,24 @@ import (
 	"time"
 )
 
+// Workflows v1's methods. Workflows v2 took the workflow.* names, so these moved to workflow1.*, and no API serves them: v1
+// stays compiled only until it is deleted.
 const (
-	MethodWorkflowRun       Method = "workflow.run"
-	MethodWorkflowReload    Method = "workflow.reload"
-	MethodWorkflowStatus    Method = "workflow.status"
-	MethodWorkflowStep      Method = "workflow.step"
-	MethodWorkflowList      Method = "workflow.list"
-	MethodWorkflowPin       Method = "workflow.pin"
-	MethodWorkflowStepStart Method = "workflow.step_start"
-	MethodWorkflowStepEnd   Method = "workflow.step_end"
+	MethodWorkflowRun       Method = "workflow1.run"
+	MethodWorkflowReload    Method = "workflow1.reload"
+	MethodWorkflowStatus    Method = "workflow1.status"
+	MethodWorkflowStep      Method = "workflow1.step"
+	MethodWorkflowList      Method = "workflow1.list"
+	MethodWorkflowPin       Method = "workflow1.pin"
+	MethodWorkflowStepStart Method = "workflow1.step_start"
+	MethodWorkflowStepEnd   Method = "workflow1.step_end"
 	// MethodWorkflowStepTranscript names a running worker's session file, so its transcript opens before the worker ends.
-	MethodWorkflowStepTranscript Method = "workflow.step_transcript"
+	MethodWorkflowStepTranscript Method = "workflow1.step_transcript"
 	// MethodWorkflowSetStatus keeps a script's status() line on its run.
-	MethodWorkflowSetStatus Method = "workflow.set_status"
-	MethodWorkflowPause     Method = "workflow.pause"
-	MethodWorkflowUnpause   Method = "workflow.unpause"
-	MethodWorkflowSteer     Method = "workflow.steer"
+	MethodWorkflowSetStatus Method = "workflow1.set_status"
+	MethodWorkflowPause     Method = "workflow1.pause"
+	MethodWorkflowUnpause   Method = "workflow1.unpause"
+	MethodWorkflowSteer     Method = "workflow1.steer"
 )
 
 // WorkerHeader names the worker of a crew's model call. A crew is one session with many conversations, and each needs its
@@ -251,7 +253,7 @@ type WorkflowReload struct {
 	Workflow BoxWorkflow `json:"workflow"`
 }
 
-func (WorkflowReload) BoxMessageType() BoxMessageType { return "workflow.reload" }
+func (WorkflowReload) BoxMessageType() BoxMessageType { return "workflow1.reload" }
 func (WorkflowReload) isBoxMessageBody()              {}
 
 // WorkflowProfile is one profile of meta.profiles, as a worker needs it.
@@ -363,7 +365,7 @@ type WorkflowStatusChanged struct {
 func (WorkflowStatusChanged) EventType() EventType { return "workflow.status_changed" }
 func (WorkflowStatusChanged) isEventBody()         {}
 
-const MethodWorkflowState Method = "workflow.state"
+const MethodWorkflowState Method = "workflow1.state"
 
 // WorkflowStateRequest reads or writes the state of the key of Row, the event a handler is handling.
 type WorkflowStateRequest struct {
@@ -406,8 +408,8 @@ func (WorkflowPauseChanged) EventType() EventType { return "workflow.pause_chang
 func (WorkflowPauseChanged) isEventBody()         {}
 
 const (
-	MethodWorkflowEvents    Method = "workflow.events"
-	MethodWorkflowEventDone Method = "workflow.event_done"
+	MethodWorkflowEvents    Method = "workflow1.events"
+	MethodWorkflowEventDone Method = "workflow1.event_done"
 )
 
 // WorkflowEventsRequest is how a service's box asks for events to handle: the engine claims up to Limit rows, the oldest of

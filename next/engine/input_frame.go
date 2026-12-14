@@ -11,6 +11,7 @@ import (
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine/store"
+	"github.com/resident-labs/dyna/harness"
 )
 
 // maxShownImage is the largest attachment shown to the model as an image. Pi shrinks what it can below the model's limit,
@@ -176,9 +177,21 @@ func (s *Service) inputFrameBody(ctx context.Context, viewer contract.SessionID,
 		}
 		return frame, files, nil
 	}
-	var sender string
-	if post, ok := event.Body.(contract.PostCreated); ok && post.Source != nil {
+	var sender, workerReply string
+	post, _ := event.Body.(contract.PostCreated)
+	if post.Source != nil {
 		sender = fmt.Sprintf("your sibling %s:%s", post.Source.RoomName, post.Source.SessionName)
+	} else if via := post.Via; via != nil && via.Run != "" {
+		name := harness.Mask(via.Name)
+		if via.Node == "" {
+			sender = fmt.Sprintf("workflow %q (run %q)", name, via.Run)
+		} else {
+			sender = fmt.Sprintf("workflow worker %q in %q", via.Label, name)
+			workerReply = fmt.Sprintf(` To reply while it runs, use workflow steer {"run":%q,"node":%q,"text":"..."}. Final text won't reach it; omitting node broadcasts.`, via.Run, via.Node)
+		}
+		if via.Item != "" {
+			sender += fmt.Sprintf(", item %q", harness.Mask(string(via.Item)))
+		}
 	} else {
 		var err error
 		sender, err = s.framePrincipal(ctx, viewer, event.From)
@@ -197,7 +210,7 @@ func (s *Service) inputFrameBody(ctx context.Context, viewer contract.SessionID,
 		}
 	}
 	// A Run's post comes through the engine, but a script wrote it, so the frame must not vouch for it.
-	if post, ok := event.Body.(contract.PostCreated); ok && post.Hook != "" {
+	if post.Hook != "" {
 		sender = fmt.Sprintf("the script of subscription %s", post.Hook)
 	}
 	if request, ok := event.Body.(contract.OpRequested); ok {
@@ -222,7 +235,7 @@ func (s *Service) inputFrameBody(ctx context.Context, viewer contract.SessionID,
 	case contract.SurfaceService:
 		surface = "in the room feed"
 	}
-	frame := fmt.Sprintf("[Dyna] From %s, %s.", sender, surface)
+	frame := fmt.Sprintf("[Dyna] From %s, %s.", sender, surface) + workerReply
 	// A session's input to a parent that can't receive comes up to the nearest ancestor that can.
 	if delivery.MeantFor != "" {
 		name, _, _, err := s.store.FrameSession(ctx, viewer, delivery.MeantFor)
@@ -265,7 +278,11 @@ func (s *Service) inputFrameBody(ctx context.Context, viewer contract.SessionID,
 		}
 		frame += suffix
 	case contract.ReplyNone:
-		suffix, err := s.replyNoneSuffix(ctx, viewer, " No reply is expected.")
+		none := " No reply is expected."
+		if workerReply != "" {
+			none = " No final response is delivered."
+		}
+		suffix, err := s.replyNoneSuffix(ctx, viewer, none)
 		if err != nil {
 			return "", nil, err
 		}

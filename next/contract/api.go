@@ -51,6 +51,8 @@ const (
 	MethodHostAdd                 Method = "host.add"
 	MethodHostSetLimits           Method = "host.set_limits"
 	MethodHostAgySeed             Method = "host.agy_seed"
+	MethodAgyInspect              Method = "agy.inspect"
+	MethodAgyStopHeld             Method = "agy.stop_held"
 	MethodAgyUse                  Method = "agy.use"
 	MethodAgyImport               Method = "agy.import"
 	MethodHostSet                 Method = "host.set"
@@ -65,6 +67,8 @@ const (
 	MethodAccountsImportOAuth     Method = "accounts.import_oauth"
 	MethodAccountsRemove          Method = "accounts.remove"
 	MethodAccountsSetLimits       Method = "accounts.set_limits"
+	MethodAccountsActivate        Method = "accounts.activate"
+	MethodAccountsRefresh         Method = "accounts.refresh"
 	MethodAccountsRename          Method = "accounts.rename"
 	MethodAccountsResume          Method = "accounts.resume"
 	MethodProfileSet              Method = "profile.set"
@@ -86,13 +90,13 @@ const (
 	MethodComposeList             Method = "compose.list"
 	MethodSessionClose            Method = "session.close"
 	MethodSessionStop             Method = "session.stop"
-	MethodAdvisor                 Method = "advisor"
 	MethodSessionSetProfile       Method = "session.set_profile"
 	MethodSessionSetSize          Method = "session.set_size"
 	MethodSessionAccount          Method = "session.account"
 	MethodSessionSetAccount       Method = "session.set_account"
 	MethodSessionSetBranch        Method = "session.set_branch"
 	MethodSessionClear            Method = "session.clear"
+	MethodSessionReplaceBox       Method = "session.replace_box"
 	MethodSessionRestart          Method = "session.restart"
 	MethodSessionRefresh          Method = "session.refresh"
 	MethodSessionMove             Method = "session.move"
@@ -101,6 +105,7 @@ const (
 	MethodSessionSearch           Method = "session.search"
 	MethodEventsList              Method = "events.list"
 	MethodBoxCompacted            Method = "box.compacted"
+	MethodHandoffResult           Method = "handoff.result"
 	MethodBoxHello                Method = "box.hello"
 	MethodComputerChanged         Method = "computer.changed"
 	MethodComputerStart           Method = "computer.start"
@@ -222,9 +227,6 @@ type RoomSetRequest struct {
 	// GitHubWrites sets the room's githubWrites setting whole (spec 7.9): the groups to allow on repositories of the room, or `*`. No groups
 	// turns it off. Nil leaves it as it is.
 	GitHubWrites *GitHubWrites `json:"githubWrites,omitempty"`
-	// Advisor sets the room's advisor profile: an agent on that profile that runs in root's box with read-only tools. Empty turns it
-	// off. Nil leaves it as it is.
-	Advisor *ProfileName `json:"advisor,omitempty"`
 	// GitSigning switches the signing of the room's commits and tags with the engine's key, as the owner. Nil leaves it as it is.
 	GitSigning *bool `json:"gitSigning,omitempty"`
 	// Browser sets the room's shared browser profile. Empty turns it off. Nil leaves it as it is.
@@ -267,8 +269,6 @@ type RoomSummary struct {
 	Waiting  []OpID    `json:"waiting"` // pending owner-class operations, which the owner decides, and the root for the kinds RootApproves names
 	// RootApproves lists the kinds the room's root may decide.
 	RootApproves []RootApproval `json:"rootApproves,omitempty"`
-	// Advisor is the room's advisor profile; empty when it has none.
-	Advisor ProfileName `json:"advisor,omitempty"`
 	// GitSigning is whether the room's boxes sign their commits and tags with the engine's key.
 	GitSigning bool `json:"gitSigning,omitempty"`
 	// Browser is the room's shared browser profile; empty when it has none.
@@ -313,6 +313,8 @@ type SessionSummary struct {
 	Name         string          `json:"name"`
 	Parent       SessionID       `json:"parent"`
 	Profile      ProfileName     `json:"profile"`
+	Repo         RepoName        `json:"repo,omitempty"`   // the session's selected repository, if any
+	Branch       string          `json:"branch,omitempty"` // its newest recorded branch on Repo, once assigned
 	Box          BoxID           `json:"box"`
 	BoxState     BoxState        `json:"boxState"`
 	BoxReason    BoxReason       `json:"boxReason,omitempty"`
@@ -438,8 +440,7 @@ type HostAgySeedResponse struct{}
 
 // HostSetRequest turns a host's two switches, each on its own; a nil one stays as it is. With agents off no new session box
 // lands on the host, and with CI off the CI pool starts no runner there, though a repository still names it. Both off
-// disables the host and keeps it registered, as before. A host added exec only (HostAddRequest.ExecOnly) stays exec only
-// whatever its switches say until agents or ci is turned on, which runs the full host check first and ends exec only. What
+// keeps the host registered. A host added exec only (HostAddRequest.ExecOnly) cannot enable agents or CI. What
 // already runs there stays until it stops. CIScale sets runner reservation capacity from 1 to 4; nil leaves it as it is.
 type HostSetRequest struct {
 	Host               HostName `json:"host"`
@@ -447,7 +448,7 @@ type HostSetRequest struct {
 	CI                 *bool    `json:"ci,omitempty"`
 	CIScale            *int     `json:"ciScale,omitempty"`
 	ClearCreateProblem bool     `json:"clearCreateProblem,omitempty"`
-	OwnerOnlyAdmin     bool     `json:"ownerOnlyAdmin,omitempty"` // for an exec-only host that agents or ci turn into a full one: the owner confirms exclusive administration, as host add does
+	OwnerOnlyAdmin     bool     `json:"ownerOnlyAdmin,omitempty"` // ignored; retained for older clients
 }
 type HostSetResponse struct{}
 
@@ -679,27 +680,24 @@ type SessionClearRequest struct {
 	Session SessionID `json:"session"`
 }
 type SessionClearResponse struct{}
+
+// SessionReplaceBoxRequest names the exact box being left behind. A retry
+// cannot replace a successor, even if that box has also failed.
+type SessionReplaceBoxRequest struct {
+	Session SessionID `json:"session"`
+	Box     BoxID     `json:"box"`
+	Host    HostName  `json:"host"`
+}
+type SessionReplaceBoxResponse struct {
+	Box BoxID `json:"box"`
+}
+
 type SessionRestartRequest struct {
 	Session SessionID `json:"session"`
 	// Host replaces a placement pin, within the room host rule. Omit to keep the pin.
 	Host HostName `json:"host,omitempty"`
 }
 type SessionRestartResponse struct{}
-
-// AdvisorRequest is root's prompt for the room's advisor.
-type AdvisorRequest struct {
-	Prompt string `json:"prompt"`
-	// ToolCallID is the call that carries the request, which the box fills in: the advisor's steps show under that call.
-	ToolCallID string `json:"toolCallId,omitempty"`
-}
-
-// AdvisorResponse is the advisor's answer: the final text of its turn, or what it had said when something ended the turn early, in which
-// case Note says what ended it. The owner reads both in root's DM.
-type AdvisorResponse struct {
-	Answer  string      `json:"answer"`
-	Note    string      `json:"note,omitempty"`
-	Advisor ProfileName `json:"advisor"` // the profile that answered, which the DM names the message by
-}
 
 // SessionRefreshRequest names one session, or a room for every open session in it that the caller may manage.
 type SessionRefreshRequest struct {
@@ -713,8 +711,7 @@ type SessionRefreshResponse struct {
 }
 type PostRequest struct {
 	Spoken         bool         `json:"-"` // set only by the voice dispatch boundary
-	Awaited        bool         `json:"-"` // set only by the advisor call, which waits for the reply itself, so the post owes none
-	Context        string       `json:"-"` // what the one recipient reads before Text, which the feed does not show; set only by the advisor call
+	Context        string       `json:"-"` // voice context the recipient reads before Text, not shown in the feed
 	DataAttachment *int         `json:"-"` // filled by the owning post boundary, never trusted from a caller
 	Data           JSONData     `json:"data,omitempty"`
 	Room           RoomID       `json:"room"`
@@ -805,9 +802,15 @@ type EventsListResponse struct {
 // WaitForChannel keeps startup visible until the agent has initialized its harness.
 // Older agents omit it and retain the ready-on-hello handshake.
 type BoxHelloRequest struct {
+	// ComputeOnly means this agent can start the workspace without a model or native state.
+	ComputeOnly bool `json:"computeOnly,omitempty"`
+	// Workspace identifies one running compute process. Its job handles and in-flight tools do not survive a restart.
+	Workspace string `json:"workspace,omitempty"`
+	// Conversations means the agent binds a generation before checking the input ledger.
+	Conversations  bool `json:"conversations,omitempty"`
 	WaitForChannel bool `json:"waitForChannel,omitempty"`
-	// CanHandoff says the box starts a new native conversation from a handoff of the session's earlier files when the hello carries
-	// one. Until a box says so, the engine neither switches its session between pig and agy nor moves it between agy accounts.
+	// CanHandoff says the box starts a new native conversation, from a recovery notice and not the earlier conversation, when the hello
+	// carries a handoff. Until a box says so, the engine neither switches its session between pig and agy nor moves it between agy accounts.
 	CanHandoff bool `json:"canHandoff,omitempty"`
 	// LaunchGen is the handoff generation its container was made for, from the container's environment, 0 for a container made with
 	// none. A box made before a session's pending handoff reports an older one, and takes no turn.
@@ -915,10 +918,11 @@ type TextOnlyModel struct {
 }
 
 type BoxHelloResponse struct {
+	// ComputeOnly requires the agent to start no harness and restore no native conversation.
+	ComputeOnly   bool   `json:"computeOnly,omitempty"`
 	Discord       bool   `json:"discord,omitempty"` // this room has a connection
 	Room          RoomID `json:"room"`
-	Root          bool   `json:"root,omitempty"`    // the session has no parent, so add-ons marked root-only reach its box
-	Advisor       bool   `json:"advisor,omitempty"` // root's room has an advisor, so root's advisor tool is direct
+	Root          bool   `json:"root,omitempty"` // the session has no parent, so add-ons marked root-only reach its box
 	GitName       string `json:"gitName,omitempty"`
 	GitEmail      string `json:"gitEmail,omitempty"`
 	GitSigningKey string `json:"gitSigningKey,omitempty"` // the engine's public signing key line; the box's git signs through the engine
@@ -937,7 +941,7 @@ type BoxHelloResponse struct {
 	Workflow           *BoxWorkflow     `json:"workflow,omitempty"` // a crew's box runs this script and no Pi of its own
 	// Workflows2 are the session's live v2 runs, whose scripts the box starts again.
 	Workflows2 []BoxWorkflow2 `json:"workflows2,omitempty"`
-	// AgentSlots is how many workflow agents the box runs at once: max(1, (memory - 1 GiB) / 512 MiB). The advisor takes none.
+	// AgentSlots is how many workflow agents the box runs at once: max(1, (memory - 1 GiB) / 512 MiB).
 	AgentSlots int `json:"agentSlots,omitempty"`
 	// GitHub says the engine serves GitHub's read-only MCP tools at /github/ on the box socket, with its own token.
 	GitHub bool `json:"github,omitempty"`
@@ -946,7 +950,7 @@ type BoxHelloResponse struct {
 	Agy     *BoxAgy `json:"agy,omitempty"`
 	// Fresh says the session's conversation was cleared since its last turn, so the box starts a new session file instead of resuming.
 	Fresh bool `json:"fresh,omitempty"`
-	// Handoff says the session's native conversation must start again from a history of its earlier session files, as when it
+	// Handoff says the session's native conversation must start again, from a recovery notice that points to the transcript, as when it
 	// changed harness. The engine sets it until the first turn that starts after the change has ended.
 	Handoff bool `json:"handoff,omitempty"`
 	// HandoffGen names that handoff: the same text every hello until it is delivered, and a different one for the next change of
@@ -1093,6 +1097,7 @@ type PostDataRef struct {
 }
 
 type TranscriptItem struct {
+	Via            *WorkflowVia            `json:"via,omitempty"` // the workflow that sent a steer
 	DataAttachment *int                    `json:"dataAttachment,omitempty"`
 	DataRef        *PostDataRef            `json:"dataRef,omitempty"`
 	Data           JSONData                `json:"data,omitempty"`
@@ -1145,6 +1150,7 @@ type TranscriptPostLocation struct {
 	Seq  int64  `json:"seq"`
 }
 type TranscriptInput struct {
+	Via            *WorkflowVia  `json:"via,omitempty"`
 	DataAttachment *int          `json:"dataAttachment,omitempty"`
 	DataRef        *PostDataRef  `json:"dataRef,omitempty"`
 	Data           JSONData      `json:"data,omitempty"`
@@ -1262,12 +1268,23 @@ type TurnFile struct {
 	SHA256 string `json:"sha256"`
 	Bytes  int64  `json:"bytes"`
 }
+
+// ConversationStart identifies the engine-owned generation, never a provider's native
+// session ID. Open this generation before checking any input's delivery ledger. A
+// replay carries the same generation; recovery is context, not a new input.
+type ConversationStart struct {
+	Generation string `json:"generation"`
+	Recovery   string `json:"recovery,omitempty"`
+	Summary    string `json:"summary,omitempty"`
+}
+
 type TurnStart struct {
-	Sections          []ContextSection `json:"sections"`
-	Turn              TurnID           `json:"turn"`
-	Inputs            []TurnInput      `json:"inputs"`
-	Model             ModelChoice      `json:"model"` // the session profile's model when the turn was dispatched
-	ModelInstructions string           `json:"modelInstructions,omitempty"`
+	Conversation      *ConversationStart `json:"conversation,omitempty"`
+	Sections          []ContextSection   `json:"sections"`
+	Turn              TurnID             `json:"turn"`
+	Inputs            []TurnInput        `json:"inputs"`
+	Model             ModelChoice        `json:"model"` // the session profile's model when the turn was dispatched
+	ModelInstructions string             `json:"modelInstructions,omitempty"`
 	// CompactTokens is the profile's compaction trigger, which applies with Model. 0: Pi's default.
 	CompactTokens int `json:"compactTokens,omitempty"`
 	// TextOnlyModels is the list box.hello gave, as it is now: a profile made since the box started can name a model the
@@ -1418,6 +1435,31 @@ func (saved *DiffSavedRequest) CloseNotice(session string) string {
 	}
 	return text
 }
+
+// HandoffAsk requests a private, tool-free summary from an idle conversation.
+// A request belongs to this generation only and must never be retried.
+// The box answers within HandoffTimeout, empty if the summary is not done by then; the engine waits HandoffGrace longer for the answer
+// to arrive, and the switch goes on without one after that. Both sides count durations, as their clocks need not agree.
+type HandoffAsk struct {
+	Generation string `json:"generation"`
+	Request    string `json:"request"`
+}
+
+const (
+	HandoffTimeout = 30 * time.Second
+	HandoffGrace   = 5 * time.Second
+)
+
+func (HandoffAsk) BoxMessageType() BoxMessageType { return "handoff.ask" }
+func (HandoffAsk) isBoxMessageBody()              {}
+
+// HandoffResultRequest returns an empty Summary when no safe summary is available.
+type HandoffResultRequest struct {
+	Generation string `json:"generation"`
+	Request    string `json:"request"`
+	Summary    string `json:"summary,omitempty"`
+}
+type HandoffResultResponse struct{}
 
 // Compact asks a quiet box to compact before it stops, if its context is over OverTokens. Turn is the session's last
 // turn: it names the quiet period, and comes back in BoxCompactedRequest.

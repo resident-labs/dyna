@@ -25,7 +25,6 @@
   import FeedDepthControl from "./lib/ui/FeedDepthControl.svelte";
   import { loadFeedDepth, saveFeedDepth, sessionDepths, type FeedDepth } from "./lib/feed-depth.ts";
   import SessionThread from "./lib/ui/SessionThread.svelte";
-  import WorkflowRun from "./lib/ui/WorkflowRun.svelte";
   import StatusPill from "./lib/ui/StatusPill.svelte";
   import Composer from "./lib/ui/Composer.svelte";
   import SessionRow from "./lib/ui/SessionRow.svelte";
@@ -37,10 +36,9 @@
   import Avatar, { setSessionLabels } from "./lib/ui/Avatar.svelte";
   import { setMentionLinks, setPathLinks } from "./lib/ui/Markdown.svelte";
   import FilesTree from "./lib/ui/FilesTree.svelte";
-  import MediaViewer from "./lib/ui/MediaViewer.svelte";
-  import { sharedMedia, sharedFileSize, setSharedFolder } from "./lib/shared.ts";
+  import FileBrowser, { type FileRequest } from "./lib/files/FileBrowser.svelte";
+  import { setSharedFolder } from "./lib/shared.ts";
   import { panelTab, type PanelTab } from "./lib/panel-tabs.ts";
-  import type { MediaItem } from "./lib/media.ts";
   import RoomIntro from "./lib/ui/RoomIntro.svelte";
   import { boxReason, count, quoted, turnReason, waits, type Quote } from "./lib/feed.ts";
   import { sessionActions, sessionTree, type TreeRow } from "./lib/session-tree.ts";
@@ -49,10 +47,11 @@
   import ComputerView from "./lib/ui/ComputerView.svelte";
   import JobsTool from "./lib/ui/JobsTool.svelte";
   import HeaderActions from "./lib/ui/HeaderActions.svelte";
+  import TerminalTool from "./lib/ui/TerminalTool.svelte";
   import TermDock from "./lib/ui/TermDock.svelte";
-  import RunStrip from "./lib/ui/RunStrip.svelte";
-  import RunGraph from "./lib/ui/RunGraph.svelte";
-  import { graphPath, graphRoute, live, stripRuns } from "./lib/workflow2.ts";
+  import RunStrip from "./lib/workflows/RunStrip.svelte";
+  import RunGraph from "./lib/workflows/RunGraph.svelte";
+  import { graphPath, graphRoute } from "./lib/workflows/workflow.ts";
   import Home from "./lib/ui/Home.svelte";
   import Palette from "./lib/ui/Palette.svelte";
   import ConfirmHost from "./lib/ui/ConfirmHost.svelte";
@@ -88,13 +87,15 @@
   let firstBuild: string | undefined;
   let reloadPending = $state(false);
   let mainWidth = $state(4096);
+  let mainHeight = $state(0);
   watchHello(({ build }) => {
     if (firstBuild === undefined) { firstBuild = build; return; }
     if (build === firstBuild || reloadPending) return;
     const focused = document.activeElement;
     const hasWork = Object.values(drafts).some(Boolean) || Object.values(quotes).some(Boolean) ||
       Object.values(unsent).some(list => list.length) || [...fileDrafts.values()].some(draft => draft.items.length > 0) ||
-      formDrafts.pending || terminals?.hasInput() || ((focused instanceof HTMLInputElement || focused instanceof HTMLTextAreaElement) && focused.value);
+      formDrafts.pending(document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input, textarea")) ||
+      terminals?.hasInput() || ((focused instanceof HTMLInputElement || focused instanceof HTMLTextAreaElement) && focused.value);
     if (hasWork) reloadPending = true; else location.reload();
   });
   let streamUp: boolean | undefined;
@@ -140,14 +141,19 @@
   const connect = retrying(() => attention.open().then(() => { blocked = undefined; roomsLoaded = true; if (!attention.rooms.size) firstRoom = true; return undefined; },
     (error: unknown) => (blocked = blockedBy(error) ?? "unreachable"))).run;
   connect();
-  let path = $state(window.location.pathname);
+  const initialPath = window.location.pathname;
+  let path = $state(initialPath);
   // Settings opens over the app, so the page behind it keeps its stream, its draft and its feed position.
   const isSettings = (where: string) => settingsRoute.test(where);
   // A run's graph opens over its room the same way; opened by its link, its room's feed is behind it.
   const graphRoom = (where: string) => graphRoute.exec(where)?.[1];
-  let behind = $state(isSettings(window.location.pathname) ? "/" : graphRoom(window.location.pathname) ? `/r/${graphRoom(window.location.pathname)}` : window.location.pathname);
+  const initialGraphRoom = graphRoom(initialPath);
+  const initialBehind = isSettings(initialPath) ? "/" : initialGraphRoom ? `/r/${initialGraphRoom}` : initialPath;
+  let behind = $state(initialBehind);
   let inSettings = $derived(isSettings(path));
+  const sectionFor = (path: string) => /\/instructions\/?$/.test(path) ? "instructions" : /\/r\/[^/]+\/new\/?$/.test(path) ? "new-session" : /^\/rooms\/new\/?$/.test(path) ? "new-room" : undefined;
   function follow() {
+    fileRequest = undefined;
     const previousRoom = (isSettings(path) ? behind : path).match(/^\/r\/([^/]+)/)?.[1];
     const nextRoom = window.location.pathname.match(/^\/r\/([^/]+)/)?.[1];
     if (nextRoom && nextRoom !== previousRoom) { routeNotice = ""; sessionStorage.removeItem("dyna-connect-move"); }
@@ -157,14 +163,14 @@
     const over = graphRoom(path);
     if (over) { if (behind.match(/^\/r\/([^/]+)/)?.[1] !== over) behind = `/r/${over}`; return; }
     behind = path;
-    section = /\/instructions\/?$/.test(path) ? "instructions" : /\/r\/[^/]+\/new\/?$/.test(path) ? "new-session" : /^\/rooms\/new\/?$/.test(path) ? "new-room" : undefined;
+    section = sectionFor(path);
   }
   window.addEventListener("popstate", follow);
   function dismissRequests(event: MouseEvent) {
     if (section === "requests" && event.target instanceof Node && !page?.contains(event.target) && !requestsButton?.contains(event.target)) section = undefined;
   }
   // The requests view shows in place of the conversation until Back, Escape or the control that opened it.
-  let section: "requests" | "instructions" | "new-session" | "new-room" | undefined = $state(/\/instructions\/?$/.test(behind) ? "instructions" : /\/r\/[^/]+\/new\/?$/.test(behind) ? "new-session" : /^\/rooms\/new\/?$/.test(behind) ? "new-room" : undefined);
+  let section: "requests" | "instructions" | "new-session" | "new-room" | undefined = $state(sectionFor(initialBehind));
   let requestsButton: HTMLButtonElement | undefined = $state();
   function openInstructions() {
     history.pushState({ instructionsBack: behind }, "", `/r/${encodeURIComponent(room!)}/instructions`);
@@ -228,45 +234,31 @@
   // The open graph's run, when its room is the one shown.
   let graphRun = $derived.by(() => { const match = graphRoute.exec(path); return room && match && decodeURIComponent(match[1]) === room ? decodeURIComponent(match[2]) : undefined; });
   function openRun(event: MouseEvent, run: string) {
-    if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || !room) return;
-    event.preventDefault();
-    history.pushState({ graphBack: true }, "", graphPath(room, run));
-    follow();
+    if (room) go(event, graphPath(room, run));
   }
   function closeGraph() {
     if (history.state?.graphBack) history.back();
     else { history.replaceState(null, "", behind); follow(); }
   }
-  // The strip's runs: a session page's own, or the room's live runs and root's. Their elapsed times count while any is live.
-  let stripNow = $state(Date.now());
-  let strips = $derived(store ? stripRuns(store.runs2.values(), session ? { session } : { root: id => store.sessions.has(id) && !store.sessions.get(id)?.parent }, stripNow) : { recent: [], older: [] });
-  let anyRuns = $derived(strips.recent.length + strips.older.length > 0);
-  $effect(() => { if (!strips.recent.some(live)) return; const timer = setInterval(() => { stripNow = Date.now(); }, 1000); return () => clearInterval(timer); });
+
   let unavailable: BlockedState | "room" | undefined = $derived(!store || store.ready || store.error === undefined ? undefined : blockedBy(store.error) ?? "room");
   const navigate = (event: MouseEvent & { currentTarget: HTMLAnchorElement }) => go(event, event.currentTarget.href);
   function go(event: MouseEvent, href: string) {
     if (event.button || event.metaKey || event.ctrlKey || event.shiftKey) return;
     event.preventDefault();
-    history.pushState(null, "", href);
+    // Strip and message links both open a graph over the current history entry. A direct visit has no such entry.
+    history.pushState(graphRoom(new URL(href, location.href).pathname) ? { graphBack: true } : null, "", href);
     follow();
   }
   let mentioned = $derived(store ? mentionTargets(store.names, store.sessions) : new Map<string, string>());
-  let sharedItems = $state<MediaItem[]>([]), sharedInitial = $state(0), sharedJump = $state(false);
+  let fileRequest = $state.raw<FileRequest>();
   let folderTarget = $state<{ path: string; conversation: string; request: number }>();
-  setPathLinks((path, source) => {
-    if (!room) return;
-    const item = sharedMedia(room, path, source);
-    sharedInitial = 0; sharedJump = true; sharedItems = [item];
-    // A message has no tree metadata. The one-byte Range response supplies its real size.
-    void fetch(item.src!, { headers: { Range: "bytes=0-0" } }).then(response => {
-      const bytes = sharedFileSize(response);
-      void response.body?.cancel();
-      if (sharedJump && sharedItems[0]?.key === item.key && sharedItems[0]?.src === item.src && bytes !== undefined) sharedItems = [{ ...item, sizeKnown: true, modified: response.headers.get("Last-Modified") ?? undefined, file: { ...item.file, bytes } }];
-    }, () => {});
-  });
+  setPathLinks((path, source) => { fileRequest = { path, source }; });
   setSharedFolder(path => {
     const conversation = key;
-    sharedItems = [];
+    fileRequest = undefined;
+    // Files is behind the graph. Back should return to the agent's conversation.
+    if (graphRun) { history.pushState(null, "", behind); follow(); }
     tabs.set(conversation, "files");
     // Reveal after the sheet is visible; the file row takes focus once it renders, not the sheet.
     void showPanel(true, false, { focus: false }).then(() => {
@@ -491,6 +483,7 @@
   });
   let settings: HTMLElement | undefined = $state();
   let settingsMenu: HTMLButtonElement | undefined = $state();
+  let work: HTMLElement | undefined = $state();
   let dock: HTMLElement | undefined = $state();
   let palette = $state(false);
   let paletteOpener: HTMLElement | undefined;
@@ -566,7 +559,7 @@
     // Only areas on screen take part; below 761 px the closed sessions panel has no boxes.
     // The requests view takes the place of the feed and the composer. A Settings list page's list and detail are stops
     // inside the section, marked data-f6; a phone's list behind an open detail is hidden, so it is skipped.
-    const areas = (inSettings ? [rail, settings, ...(settings?.querySelectorAll<HTMLElement>("[data-f6]") ?? [])] : [rail, section ? page : feed, section ? undefined : composer, dock, members, computer])
+    const areas = (inSettings ? [rail, settings, ...(settings?.querySelectorAll<HTMLElement>("[data-f6]") ?? [])] : [rail, section ? page : feed, section ? undefined : composer, dock, work, members, computer])
       .filter(area => area != null)
       .filter(area => area.checkVisibility({ visibilityProperty: true }));
     areas[nextArea(areas, document.activeElement, event.shiftKey)].focus();
@@ -614,7 +607,7 @@
       default: return reason ? waits[reason] : starting(id) ? store?.startLine(id) ?? "Starting" : store?.boxes.get(id) === "stopped" ? "Asleep" : "";
     }
   };
-  // A row's line: what needs the owner, else what the session works on. A crew has no row: Runs lists its run.
+  // A row's line: what needs the owner, else what the session works on.
   const rowLine = (id: string) => status(id) || goalLine(id);
   // What the session works on, for its row in the list: the first open item of its first goal, or that goal.
   const goalLine = (id: string) => {
@@ -676,7 +669,7 @@
     else if (!members?.getClientRects().length) { if (toggle?.isConnected) toggle.focus({ focusVisible: !tapped }); else roomMenu?.focus({ focusVisible: !tapped }); }
     else await focusRowIcon(id, tapped);
   }
-  // A session's running background jobs while its box is ready. The header's Jobs tool, like About's Jobs row, keeps every
+  // A session's running background jobs while its box is ready. The dock's Jobs tool keeps every
   // session that ever had jobs, since a finished job's output stays in its box. In a DM it lists only that session.
   const jobs = (id: string) => store?.boxes.get(id) === "ready" ? store.shellJobs.get(id) ?? 0 : 0;
   const wide = new MediaQuery("min-width: 761px");
@@ -739,9 +732,8 @@
   let closed = $derived(!!session && !!store?.ready && !store.sessions.has(session));
   // A closed session keeps its history to read, with no composer. One with no history at all never existed.
   let missing = $derived(closed && !!(session ? thread : view)?.empty());
-  // A crew's page is its run, and a crew takes no messages. A closed crew past workflow.list's newest runs says so when asked.
-  let crew = $derived(!!session && !!store?.workflows.has(session));
-  $effect(() => { if (closed && session && !crew) void store?.readWorkflow(session); });
+  // Drive the shell from page state: a :has() on a changing thread can restyle every descendant on each new message.
+  let instructionsStore = $derived(section === "instructions" && !firstRoom && !unavailable ? store : undefined);
   let selectedTab = $derived(panelTab(tabs, key, !!session && !closed));
   let about = $derived(selectedTab === "about");
   // room.list gives the feed's read position. Opening a session's DM shows the owner its failure, which clears the mark.
@@ -803,10 +795,9 @@
     onpointerdown={drag} onclick={() => { if (!dragged) sheetFull = !sheetFull; dragged = false; }}></button>
 {/snippet}
 
-{#snippet runStrip()}{#if room}<RunStrip {room} runs={strips.recent} older={strips.older} now={stripNow} phone={phone.current} onopen={openRun} />{/if}{/snippet}
 
 {#if signedOut}<ConnectScreen code={pairCode} />
-{:else}<div class="shell" {@attach pinPage} data-app-ready={roomsLoaded && (!room || !!store?.ready)} class:open={room} class:drawer class:tucked={room && wide.current && tucked} class:settings={inSettings}>
+{:else}<div class="shell" {@attach pinPage} data-app-ready={roomsLoaded && (!room || !!store?.ready)} class:open={room} class:drawer class:tucked={room && (!!instructionsStore || (wide.current && tucked))} class:settings={inSettings}>
   <aside class="rail" aria-label="Rooms" tabindex="-1" bind:this={rail} inert={(phone.current && !drawer) || !!graphRun} role={drawer ? "dialog" : undefined} aria-modal={drawer || undefined}
     onclick={event => { if (drawer && event.target instanceof Element && event.target.closest("a, button")) void showDrawer(false, false); }}>
     <nav aria-label="Rooms"><a class="home" href="/" onclick={navigate} aria-current={room || inSettings ? undefined : "page"} aria-label="Home" title="Home"><Icon name="home" /></a>
@@ -840,11 +831,11 @@
   </aside>
   {#if drawer || (panel && phone.current)}<button type="button" class="scrim" tabindex="-1" aria-label={drawer ? "Close the menu" : room ? "Close the sessions" : "Close the active rooms"}
     onclick={() => void (drawer ? showDrawer(false, true, true) : showPanel(false, true))}></button>{/if}
-  <main class:session-main={!!session} bind:clientWidth={mainWidth} class:header-tight={mainWidth <= 1000} class:header-narrow={mainWidth <= 600} class:dropping ondragover={dragOver} ondragleave={dragLeave} ondrop={drop} inert={drawer || (panel && phone.current) || covered || inSettings || !!graphRun}>
+  <main class:session-main={!!session} bind:clientWidth={mainWidth} bind:clientHeight={mainHeight} class:header-tight={mainWidth <= 1000} class:header-narrow={mainWidth <= 600} class:dropping ondragover={dragOver} ondragleave={dragLeave} ondrop={drop} inert={drawer || (panel && phone.current) || covered || inSettings || !!graphRun}>
     {#if dropping}<p class="drop-label">Drop files to attach</p>{/if}
     {#if (section === "new-room" || firstRoom)}<NewRoom {rooms} first={firstRoom} onclose={() => void closeSection()} oncreated={id => { void attention.created(id).then(() => { firstRoom = false; openLocation(id); }); }} />
     {:else if section === "new-session" && room && store && store.ready}<NewSession {room} {roomName} sessions={store.members} onclose={() => void closeSection()} onstarted={(id, brief) => { startingBriefs[id] = brief; openLocation(room!, id); }} />
-    {:else if section === "instructions" && room && store && !unavailable}<Instructions {room} {roomName} rooms={rooms.length} sessions={store.sessions.size} onclose={() => void closeSection()} />
+    {:else if room && instructionsStore}<Instructions {room} {roomName} rooms={rooms.length} sessions={instructionsStore.sessions.size} onclose={() => void closeSection()} />
     {:else}
     <header class="bar" class:session-bar={!!session}>{#if room && session && phone.current}<a class="menu-toggle" href={"/r/" + encodeURIComponent(room)} aria-label={`Back to ${roomName}`} title={`Back to ${roomName}`}
         onclick={event => { const tapped = event.detail > 0; navigate(event); void tick().then(() => menuButton?.focus({ focusVisible: !tapped })); }}><Icon name="back" /></a>
@@ -860,26 +851,24 @@
         {#if room}<VoiceWidget {room} name={roomName} {composer} />{/if}
         {#if !session}<FeedDepthControl value={feedDepth} onchange={chooseDepth} />{/if}
         {#if session}<span class="session-spacer"></span>{/if}
-        {#if session && !closed && attention.can("terminal") && store.boxes.get(session) === "ready"}<button type="button" class="tool" aria-label="Terminal" title={terminals?.hasShell(session) ? "Show this session's terminal" : "Open a terminal in this session's box"} aria-pressed={terminals?.hasShell(session) ?? false} onclick={() => terminals?.shell(session, title, !store?.sessions.get(session)?.parent)}><Icon name="terminal" /></button>{/if}
         {#if session && !closed && attention.can("computers") && store.boxes.get(session) === "ready"}<button type="button" class="tool" aria-label="Computer" title={watching === session ? "Show this session's computer" : "Open this session's computer"} aria-pressed={watching === session} onclick={event => watch(session, event.currentTarget)}><Icon name="monitor" /></button>{/if}
         {#key session}<HeaderActions {store} {session} {attention} {closed} phone={phone.current} {paused} panelShown={panelShown} requestsOpen={section === "requests"}
-          bind:jobsTool bind:roomMenu bind:requestsButton bind:toggle
-          onopen={(item, job) => terminals?.openJob(item, job)} onpause={pause} oninstructions={openInstructions} onrequests={() => { section = section === "requests" ? undefined : "requests"; }} onpanel={tapped => void showPanel(!panelShown, tapped)}
-          onterminal={() => terminals?.shell(session!, title, !store?.sessions.get(session!)?.parent)}
-          oncomputer={() => watch(session!)} {navigate} />{/key}
+          bind:roomMenu bind:requestsButton bind:toggle
+          onpause={pause} oninstructions={openInstructions} onrequests={() => { section = section === "requests" ? undefined : "requests"; }} onpanel={tapped => void showPanel(!panelShown, tapped)}
+          oncomputer={() => watch(session!)} />{/key}
       {/if}</header>
     {#if routeNotice}<div class="route-notice"><Icon name="globe" size={18} /><span><strong>Moved to {routeNotice}</strong>{moveData.has("old") ? `: ${moveData.get("old")} stopped answering for 20 seconds.` : `, a nearer route to ${moveData.get("name") || "this machine"}. Same session, same room.`}</span><button type="button" aria-label="Dismiss route notice" onclick={() => { routeNotice = ""; sessionStorage.removeItem("dyna-connect-move"); }}>✕</button></div>{/if}
     {#if reloadPending}<p class="reload-notice" role="status">Dyna updated. Reload to use the new version. <button type="button" onclick={() => location.reload()}>Reload</button></p>{/if}
     {#if reconnecting}<p class="reconnect-notice" role="status">Reconnecting to Dyna…</p>{/if}
     {#if section === "requests" && store && !unavailable}<RequestsPanel bind:element={page} {store} {session} admin={attention.can("admin")} operate={attention.can("operate")} anchor={requestsButton} onclose={() => void closeSection()} />{/if}
-    <div class="feed">
+    <div class="feed" class:missing>
       {#if blocked}<Blocked kind={(blocked === "sign-in-unavailable" || blocked === "renew-wait") ? blocked : "unreachable"} onretry={connect} />
       {:else if lost === "room"}<Blocked kind="no-room" back={{ href: "/", label: "Go to Home" }} {navigate} />
       {:else if lost === "page"}<Blocked kind="no-page" back={{ href: "/", label: "Go to Home" }} {navigate} />
       {:else if !room}<Home {attention} {initials} loaded={roomsLoaded} {navigate} onrequests={() => { section = "requests"; }} covered={inSettings} />
       {:else if unavailable === "unreachable" || unavailable === "sign-in-unavailable" || unavailable === "renew-wait"}<Blocked kind={unavailable} onretry={reopen} />
       {:else if store && !unavailable}
-        {#if session}{#key session}{#if crew}<WorkflowRun {store} {hasRoom} {session} {roomName} {navigate} operate={attention.can("operate")} onpostlocation={(room, seq) => openLocation(room, undefined, seq)} />{:else}<SessionThread bind:this={thread} {store} {hasRoom} {session} {roomName} {navigate} admin={attention.can("admin")} operate={attention.can("operate")} startingBrief={startingBriefs[session]} unsent={unsent[key] ?? []} onunsent={keep} onsettled={settle} onpostlocation={(room, seq) => openLocation(room, undefined, seq)} />{/if}{/key}{:else}{#key key}<Feed bind:this={view} depth={{ mode: feedDepth, depths }} {store} {hasRoom} {home} {navigate} admin={attention.can("admin")} operate={attention.can("operate") && !closed} waiting={quotes[key]} target={jumpSeq} ontarget={() => jumpSeq = undefined} bind:element={feed} {intro} unsent={unsent[key] ?? []} onunsent={keep} onsettled={settle}
+        {#if session}{#key session}<SessionThread bind:this={thread} {store} {hasRoom} {session} {roomName} {navigate} admin={attention.can("admin")} operate={attention.can("operate")} startingBrief={startingBriefs[session]} unsent={unsent[key] ?? []} onunsent={keep} onsettled={settle} onpostlocation={(room, seq) => openLocation(room, undefined, seq)} />{/key}{:else}{#key key}<Feed bind:this={view} depth={{ mode: feedDepth, depths }} {store} {hasRoom} {home} {navigate} admin={attention.can("admin")} operate={attention.can("operate") && !closed} waiting={quotes[key]} target={jumpSeq} ontarget={() => jumpSeq = undefined} bind:element={feed} {intro} unsent={unsent[key] ?? []} onunsent={keep} onsettled={settle}
           onforward={forward} onclosed={() => composer?.focus()} onjobs={item => void jobsTool?.show(item)}
           />{/key}{/if}
         <!-- The open thread or feed stays mounted behind the error, as it tells the page the session has no history. -->
@@ -890,18 +879,30 @@
       {#if deleting}<p class="paused" role="status"><span>This room is being deleted.</span></p>
       {:else if paused || pauseFailed === room}<p class="paused" role="status"><span>{pauseFailed === room ? "The room did not change." : "Room paused. No session starts a new turn."}</span>
         {#if attention.can("operate")}<button type="button" class="retry" onclick={pause}>{pauseFailed === room ? "Try again" : "Resume"}</button>{/if}</p>{/if}
-      {#if crew}<!-- The run page has the stop. -->
-      {:else if attention.can("operate")}<Composer bind:this={composerBox} bind:element={composer} bind:value={() => savedDrafts.draft(key, drafts[key]),text => { editDraft(key, text); clearReplacement(); }} onsend={() => send()} commandContext={commandContext()} thread={!!session} placeholder={"Message " + title} host={attention.host()}
+      {#if attention.can("operate")}<Composer bind:this={composerBox} bind:element={composer} bind:value={() => savedDrafts.draft(key, drafts[key]),text => { editDraft(key, text); clearReplacement(); }} onsend={() => send()} commandContext={commandContext()} thread={!!session} placeholder={"Message " + title} host={attention.host()}
         quote={quotes[key]} replacement={replaced[key]} onundo={() => { quotes[key] = undoForward({ quote: quotes[key], previous: replaced[key] }).quote; clearReplacement(); }} onunquote={() => { quotes[key] = undefined; clearReplacement(); }} sessions={mentions} files={files(key)} {stop} />
       {:else}<p class="readonly" role="status">This device can read the room but not post in it.</p>{/if}
     {/if}
     {/if}
     <div class="terminal-holder" hidden={section === "instructions"}>
-      <TermDock bind:this={terminals} terminal={attention.can("terminal")} bind:element={dock} onempty={() => composer?.focus()} phone={phone.current} strip={!!room && !unavailable && (!session || anyRuns)} runs={room && !unavailable && anyRuns ? runStrip : undefined}
-        sessions={[...store?.sessions.values() ?? []].filter(item => store?.boxes.get(item.session) === "ready").map(item => ({ id: item.session, name: item.name, root: !item.parent }))} />
+      <TermDock bind:this={terminals} bind:element={dock} {mainHeight} onempty={() => composer?.focus()} phone={phone.current} homePicker={!room && attention.can("terminal")} />
+      {#if store && !unavailable && !missing}{#key key}
+        <!-- The work bar belongs to the conversation. Only open outputs and shells travel with the floating window. -->
+        <section class="work" aria-label="Work" tabindex="-1" bind:this={work}>
+          <RunStrip {store} {session} onopen={openRun} />
+          <JobsTool bind:this={jobsTool} {store} {session} phone={phone.current} onopen={(item, job) => terminals?.openJob(item, job)} />
+          {#if attention.can("terminal")}
+            <TerminalTool sessions={[...store.sessions.values()].filter(item => store?.boxes.get(item.session) === "ready").map(item => ({ id: item.session, name: item.name, root: !item.parent }))}
+              current={closed ? undefined : session} active={!!session && !!terminals?.hasShell(session)} onshell={item => terminals?.shell(item.id, item.name, item.root)}
+              onnew={(target, label, root) => terminals?.newShell(target, label, root)} />
+          {/if}
+        </section>
+      {/key}{/if}
     </div>
   </main>
-  {#if sharedItems.length && room}<MediaViewer items={sharedItems} initial={sharedInitial} {room} name={id => store?.names.get(id) ?? "Session"} root={id => !!id && !store?.sessions.get(id)?.parent} loadVisual={async () => []} onclose={() => sharedItems = []} onjump={sharedJump ? key => { if (session) thread?.jumpMedia(key); else view?.jumpMedia(key); } : undefined} />{/if}
+  {#if fileRequest && room}{#key fileRequest}
+    <FileBrowser request={fileRequest} {room} onclose={() => fileRequest = undefined} onjump={graphRun ? undefined : key => { if (session) thread?.jumpMedia(key); else view?.jumpMedia(key); }} />
+  {/key}{/if}
   {#if room}
     <aside class="members" id="sessions" class:shown={panel} class:full={sheetFull} aria-label="Sessions" tabindex="-1" role={panel && phone.current && !covered ? "dialog" : undefined} aria-modal={(panel && phone.current && !covered) || undefined} bind:this={members} inert={drawer || covered || inSettings || !!graphRun}>
       {#if phone.current}{@render sheetHandle("sessions")}{/if}
@@ -911,7 +912,7 @@
         <button type="button" aria-pressed={selectedTab === "files"} onclick={() => tabs.set(key, "files")}>Files</button>
       </header>
       <!-- A long tree renders only its visible rows, through the feed's shared list (spec: long lists are virtual). -->
-      {#if selectedTab === "files"}{#key room}<FilesTree {room} target={folderTarget?.conversation === key ? folderTarget : undefined} onopen={(items, initial) => { sharedItems = items; sharedInitial = initial; sharedJump = false; }} />{/key}
+      {#if selectedTab === "files"}{#key room}<FilesTree {room} target={folderTarget?.conversation === key ? folderTarget : undefined} onopen={preview => fileRequest = preview} />{/key}
       {:else if about && session && store}<AboutPanel {store} room={room} {session} switchable={attention.can("operate")} shown={panelShown} navigate={openSession} onclosed={() => openLocation(room!)} />
       {:else if store?.ready}
       {#if !tree.length}<p class="hint">No sessions yet.</p>{/if}
@@ -948,7 +949,7 @@
     </aside>
     {#if watching && !inSettings && section !== "instructions"}{@render computerView(watching)}{/if}
   {/if}
-  {#if graphRun && store}{#key graphRun}<RunGraph {store} run={graphRun} operate={attention.can("operate")} onclose={closeGraph} />{/key}{/if}
+  {#if graphRun && store}{#key graphRun}<RunGraph {store} run={graphRun} operate={attention.can("operate")} terminal={attention.can("terminal")} onclose={closeGraph} />{/key}{/if}
   {#if inSettings}<Settings {path} phone={phone.current} counts={paneCounts(roomsLoaded ? rooms : undefined)} rooms={roomsLoaded ? rooms : undefined} operate={attention.can("operate")} {navigate} moved={follow} onmenu={event => void showDrawer(true, true, event.detail > 0)} signedout={() => { revoked = true; }} thishost={host => attention.setHost(host)} bind:element={settings} bind:menu={settingsMenu} />{/if}
 </div>{/if}
 
@@ -961,11 +962,9 @@
   .reload-notice button { margin-left: 4px; padding: 8px 4px; border: 0; background: none; color: inherit; font: inherit; text-decoration: underline; cursor: pointer; }
   /* Two-line rows around the 28 px avatar, as in the chosen mockup: the name, then what the session does. */
   a.member { min-height: 48px; color: var(--text); text-decoration: none; }
-  /* The title keeps the total; the second line separates work, background waits and owner-needed sessions. */
-  aside.members > header strong { font-size: 16px; }
   /* The header's face rings its dot in the header's color. */
   main > header { --ring: var(--bg); }
-  .feed:has(> :global(.blocked)) > :global(:not(.blocked)) { display: none; }
+  .feed.missing > :global(:not(.blocked)) { display: none; }
   .tabs { gap: 4px; }
   .tabs button { padding: 4px 10px; border: 0; border-radius: 6px; background: none; color: var(--muted); font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; }
   .tabs button:hover { background: var(--hover); color: var(--text); }
@@ -984,16 +983,28 @@
   .drop-label { position: absolute; inset: 8px; z-index: 1; display: grid; place-items: center; margin: 0; border-radius: 8px; background: color-mix(in srgb, var(--bg) 85%, transparent); color: var(--muted); font-size: 14px; pointer-events: none; }
   main.session-main { container: session-header / inline-size; }
   .terminal-holder:not([hidden]) { display: contents; }
+  .work { position: relative; container: work / inline-size; flex: none; display: flex; align-items: center; padding: 3px 8px; gap: 2px; border-top: 1px solid var(--line); }
+  .work :global(.work-action) { display: flex; flex: none; align-items: center; justify-content: center; gap: 6px; height: 28px; padding: 0 8px; border: 0; border-radius: 6px;
+    background: none; color: var(--muted); font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; }
+  .work :global(.work-action.live) { color: var(--text); }
+  .work :global(.work-action:is(:hover, :focus-visible, [aria-expanded="true"])) { color: var(--text); background: var(--selected); }
+  @container work (max-width: 560px) {
+    .work :global(.work-action .caption) { display: none; }
+    .work :global(.work-action) { min-width: 36px; }
+  }
+  @media (max-width: 640px), (hover: none) {
+    .work { padding: 0 4px; gap: 0; }
+    .work :global(.work-action) { height: 44px; min-width: 40px; }
+  }
   :where(main.header-tight) .tool { justify-content: center; width: 28px; padding: 0; }
   /* One quiet line above the composer; only its Resume acts. */
   .paused { flex: none; display: flex; gap: 6px; height: 20px; margin: 0 0 4px; padding: 0 16px 0 30px; color: var(--muted); font-size: 12.5px; line-height: 20px; white-space: nowrap; }
   .paused span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .paused button { flex: none; }
   .readonly { flex: none; margin: 0; padding: 12px 16px 14px 30px; color: var(--muted); font-size: 12.5px; }
-  .shell.open.tucked, .shell.open:has(:global(.instructions)) { grid-template-columns: 64px 1fr; }
-  .shell.open:has(:global(.instructions)) aside.members { display: none; }
-  @media (max-width: 640px) { .shell.open:has(:global(.instructions)) { grid-template-columns: minmax(0, 1fr); } }
-  .shell.tucked > aside.members { display: none; }
+  .shell.open.tucked { grid-template-columns: 64px 1fr; }
+  .shell.open.tucked > aside.members { display: none; }
+  @media (max-width: 640px) { .shell.open.tucked { grid-template-columns: minmax(0, 1fr); } }
   .narrow, .menu-toggle { display: none; }
   @media (max-width: 760px) { .narrow { display: inline; } }
   .heading { display: contents; }
@@ -1019,7 +1030,7 @@
   }
   .hash { display: inline-flex; align-items: center; }
   /* A phone's header: the menu button, the title over its muted counts, Requests only while something waits (40 px
-     targets), and the Sessions button with its count. The room menu's one action, Terminal, moves into the drawer. */
+     targets), and the Sessions button with its count. */
   @media (max-width: 640px) {
     .menu-toggle { display: grid; place-items: center; flex: none; width: 40px; height: 40px; margin-left: -10px; padding: 0; border: 0; border-radius: 8px;
       background: none; color: var(--muted); text-decoration: none; cursor: pointer; }

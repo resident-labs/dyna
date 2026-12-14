@@ -4,7 +4,8 @@ import (
 	"bytes"
 	"context"
 	"github.com/resident-labs/dyna/contract"
-	"github.com/resident-labs/dyna/harness/agy/acp"
+	"github.com/resident-labs/dyna/harness/acp"
+	"github.com/resident-labs/dyna/harness/agy/handoff"
 	"io"
 	"os"
 	"path/filepath"
@@ -31,7 +32,7 @@ func mirrorText(t *testing.T, h *Harness) string {
 }
 
 func TestHandoffRidesTheFirstPromptOfAFreshSessionOnce(t *testing.T) {
-	h, r, c := open(t, nil, func(c *Config) { c.Handoff = "EARLIER CONTEXT" })
+	h, r, c := open(t, nil, func(c *Config) { c.Handoff, c.HandoffGen = "EARLIER CONTEXT", "1" })
 	start(t, h, "t1", input(1, "say hello"))
 	first := lastPrompt(t, r)
 	if !strings.Contains(first, "<user_request>\nEARLIER CONTEXT\n\nUser message:\nsay hello\n</user_request>") {
@@ -53,7 +54,7 @@ func TestHandoffRidesTheFirstPromptOfAFreshSessionOnce(t *testing.T) {
 }
 
 func TestHandoffWithNoUserTextContinues(t *testing.T) {
-	h, r, _ := open(t, nil, func(c *Config) { c.Handoff = "EARLIER CONTEXT" })
+	h, r, _ := open(t, nil, func(c *Config) { c.Handoff, c.HandoffGen = "EARLIER CONTEXT", "1" })
 	if _, err := h.Continue(context.Background(), "t1", func() {}); err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +80,7 @@ func TestHandoffIsIgnoredWhenTheStoredSessionResumes(t *testing.T) {
 }
 
 func TestSlashCommandIsNotGivenTheHandoffAndTheNextPromptIs(t *testing.T) {
-	h, r, _ := open(t, nil, func(c *Config) { c.Handoff = "EARLIER CONTEXT" })
+	h, r, _ := open(t, nil, func(c *Config) { c.Handoff, c.HandoffGen = "EARLIER CONTEXT", "1" })
 	start(t, h, "t1", input(1, "/help"))
 	if strings.Contains(lastPrompt(t, r), "EARLIER CONTEXT") {
 		t.Fatal("a slash command carries the handoff")
@@ -91,7 +92,7 @@ func TestSlashCommandIsNotGivenTheHandoffAndTheNextPromptIs(t *testing.T) {
 }
 
 func TestHandoffWaitsInTheSessionFileUntilAgyAcceptsAPrompt(t *testing.T) {
-	h, r, c := open(t, nil, func(c *Config) { c.Handoff = "EARLIER CONTEXT" })
+	h, r, c := open(t, nil, func(c *Config) { c.Handoff, c.HandoffGen = "EARLIER CONTEXT", "1" })
 	h.Close()
 	// A restart with no handoff in its config (the engine's flag was spent) still delivers it, in the session it opened.
 	c.New, c.Handoff = false, ""
@@ -110,7 +111,7 @@ func TestHandoffWaitsInTheSessionFileUntilAgyAcceptsAPrompt(t *testing.T) {
 }
 
 func TestACrashAfterAcceptNeverResendsTheHandoff(t *testing.T) {
-	h, r, c := open(t, nil, func(c *Config) { c.Handoff = "EARLIER CONTEXT" })
+	h, r, c := open(t, nil, func(c *Config) { c.Handoff, c.HandoffGen = "EARLIER CONTEXT", "1" })
 	start(t, h, "t1", input(1, "say hello"))
 	h.Close()
 	// The same boot again: the engine asks for a new conversation with the same handoff.
@@ -128,7 +129,7 @@ func TestACrashAfterAcceptNeverResendsTheHandoff(t *testing.T) {
 	}
 }
 
-func TestSessionAgyCannotResumeStartsFreshWithAHandoffOfTheMirror(t *testing.T) {
+func TestSessionAgyCannotResumeStartsFreshFromTheRecovery(t *testing.T) {
 	h, r, c := open(t, nil, nil)
 	start(t, h, "t1", input(1, "say the first words"))
 	h.Close()
@@ -149,17 +150,20 @@ func TestSessionAgyCannotResumeStartsFreshWithAHandoffOfTheMirror(t *testing.T) 
 	}
 	start(t, h2, "t2", input(2, "say more"))
 	got := lastPrompt(t, r)
-	for _, want := range []string{"Provider context handoff", "[Historical user; user_message; file=agy-1.jsonl;", "say the first words", "[Historical assistant; assistant_message;", "User message:\nsay more"} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("prompt lacks %q: %s", want, got)
-		}
+	if !strings.Contains(got, handoff.Recovery+"\n\nUser message:\nsay more") || strings.Contains(got, "say the first words") {
+		t.Fatalf("prompt = %s", got)
+	}
+	// Once agy took it, a later prompt carries it no more.
+	start(t, h2, "t3", input(3, "say again"))
+	if strings.Contains(lastPrompt(t, r), handoff.Recovery) {
+		t.Fatal("the recovery was carried twice")
 	}
 	if h2.SessionFile() != filepath.Join(c.SessionDir, "agy-2.jsonl") {
 		t.Fatalf("file = %s", h2.SessionFile())
 	}
 }
 
-func TestResumeWithoutTheCapabilityStartsFreshWithAHandoff(t *testing.T) {
+func TestResumeWithoutTheCapabilityStartsFreshFromTheRecovery(t *testing.T) {
 	h, r, c := open(t, nil, nil)
 	start(t, h, "t1", input(1, "say the first words"))
 	h.Close()
@@ -171,26 +175,7 @@ func TestResumeWithoutTheCapabilityStartsFreshWithAHandoff(t *testing.T) {
 	}
 	defer h2.Close()
 	start(t, h2, "t2", input(2, "say more"))
-	if got := lastPrompt(t, r); !strings.Contains(got, "say the first words") {
-		t.Fatalf("prompt = %s", got)
-	}
-}
-
-func TestResumeFailureUsesTheHandoffTheCallerGave(t *testing.T) {
-	h, r, c := open(t, nil, nil)
-	start(t, h, "t1", input(1, "say the first words"))
-	h.Close()
-	t.Setenv("FAKE_AGY_MISSING", "fake-session-1")
-	c.New, c.Handoff = false, "FROM THE CALLER"
-	// Handoff applies to a fresh session: this one is fresh because agy could not resume.
-	h2, err := Open(context.Background(), c)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer h2.Close()
-	start(t, h2, "t2", input(2, "say more"))
-	got := lastPrompt(t, r)
-	if strings.Contains(got, "[Historical") || !strings.Contains(got, "FROM THE CALLER\n\nUser message:\nsay more") {
+	if got := lastPrompt(t, r); !strings.Contains(got, handoff.Recovery) || strings.Contains(got, "say the first words") {
 		t.Fatalf("prompt = %s", got)
 	}
 }
@@ -259,7 +244,7 @@ func TestClearDropsAHandoffNotYetDeliveredAndTheSameGenerationDoesNotBringItBack
 }
 
 func TestAPathIsNotASlashCommand(t *testing.T) {
-	h, r, _ := open(t, nil, func(c *Config) { c.Handoff = "EARLIER CONTEXT" })
+	h, r, _ := open(t, nil, func(c *Config) { c.Handoff, c.HandoffGen = "EARLIER CONTEXT", "1" })
 	start(t, h, "t1", input(1, "/box/work/dyna is the repo"))
 	if !strings.Contains(lastPrompt(t, r), "EARLIER CONTEXT\n\nUser message:\n/box/work/dyna is the repo") {
 		t.Fatalf("prompt = %s", lastPrompt(t, r))
@@ -272,12 +257,12 @@ func TestAPathIsNotASlashCommand(t *testing.T) {
 }
 
 func TestAPromptAgyRefusesAsInvalidKeepsTheHandoffPending(t *testing.T) {
-	h, r, c := open(t, nil, func(c *Config) { c.Handoff = "EARLIER CONTEXT" })
+	h, r, c := open(t, nil, func(c *Config) { c.Handoff, c.HandoffGen = "EARLIER CONTEXT", "1" })
 	if _, err := h.Start(context.Background(), "t1", []contract.TurnInput{input(1, "rejectprompt")}, nil); err == nil {
 		t.Fatal("the refusal was not reported")
 	}
 	meta, _ := readMeta(c.SessionDir)
-	if meta.Status != handoffPending || meta.Handoff == "" || handoffDelivered(h.SessionFile(), meta.Gen, "engine") {
+	if meta.Status != handoffPending || meta.Handoff == "" || handoffDelivered(h.SessionFile(), meta.Gen) {
 		t.Fatalf("meta = %+v: the refused prompt consumed the handoff", meta)
 	}
 	start(t, h, "t2", input(2, "say hello"))
@@ -287,7 +272,7 @@ func TestAPromptAgyRefusesAsInvalidKeepsTheHandoffPending(t *testing.T) {
 }
 
 func TestAHandoffWhoseDeliveryIsUncertainIsGivenToAFreshSession(t *testing.T) {
-	h, r, c := open(t, nil, func(c *Config) { c.Handoff = "EARLIER CONTEXT" })
+	h, r, c := open(t, nil, func(c *Config) { c.Handoff, c.HandoffGen = "EARLIER CONTEXT", "1" })
 	res, _ := h.Start(context.Background(), "t1", []contract.TurnInput{input(1, "crash")}, nil)
 	_ = res
 	h.Close()
@@ -328,7 +313,7 @@ func TestASteerCannotConsumeTheHandoffAnotherPromptCarries(t *testing.T) {
 	defer read.Close()
 	defer write.Close()
 	var sent bytes.Buffer
-	p := &process{client: acp.NewClient(read, &sent, acp.Handler{})}
+	p := &process{client: &acp.Process{Client: acp.NewClient(read, &sent, acp.Handler{})}}
 	tn := &turn{id: "t", open: 2, wake: make(chan struct{}, 1), queued: make(chan struct{})}
 	var warnings atomic.Int32
 	paused, release := make(chan struct{}), make(chan struct{})
@@ -416,7 +401,7 @@ func TestAnExplicitGenerationWithNoHistoryStillStandsForItsSession(t *testing.T)
 }
 
 func TestAHandoffMarkThatCannotBeSavedStopsTheSend(t *testing.T) {
-	h, r, c := open(t, nil, func(c *Config) { c.Handoff = "EARLIER CONTEXT" })
+	h, r, c := open(t, nil, func(c *Config) { c.Handoff, c.HandoffGen = "EARLIER CONTEXT", "1" })
 	// The session file is written through a temporary file; a directory in its place makes every save fail.
 	if err := os.Mkdir(filepath.Join(c.SessionDir, "agy-session.json.tmp"), 0o700); err != nil {
 		t.Fatal(err)
@@ -435,8 +420,11 @@ func TestAHandoffMarkThatCannotBeSavedStopsTheSend(t *testing.T) {
 	}
 }
 
-func TestAHandoffAfterAClearReadsOnlyWhatCameAfterIt(t *testing.T) {
-	h, r, c := open(t, nil, nil)
+// A replacement session after a /clear and the work that followed it starts from the recovery notice and carries no earlier text, from
+// before the clear or after it. The earlier files stay.
+func TestAReplacementAfterAClearCarriesNoEarlierText(t *testing.T) {
+	// A generation the clear leaves cleared, as a box's is.
+	h, r, c := open(t, nil, func(c *Config) { c.HandoffGen = "7" })
 	start(t, h, "t1", input(1, "say before the clear"))
 	if err := h.NewConversation(context.Background()); err != nil {
 		t.Fatal(err)
@@ -452,8 +440,12 @@ func TestAHandoffAfterAClearReadsOnlyWhatCameAfterIt(t *testing.T) {
 	defer h2.Close()
 	start(t, h2, "t3", input(3, "say more"))
 	got := lastPrompt(t, r)
-	if !strings.Contains(got, "say after the clear") || strings.Contains(got, "say before the clear") {
+	if !strings.Contains(got, handoff.Recovery) || strings.Contains(got, "say after the clear") || strings.Contains(got, "say before the clear") {
 		t.Fatalf("prompt = %s", got)
+	}
+	start(t, h2, "t4", input(4, "say again"))
+	if strings.Contains(lastPrompt(t, r), handoff.Recovery) {
+		t.Fatal("the recovery was carried twice")
 	}
 	// The earlier files are still there for the transcript.
 	if _, err := os.Stat(filepath.Join(c.SessionDir, "agy-1.jsonl")); err != nil {
@@ -461,11 +453,12 @@ func TestAHandoffAfterAClearReadsOnlyWhatCameAfterIt(t *testing.T) {
 	}
 }
 
-func TestALocalFallbackNeverChangesTheEnginesGeneration(t *testing.T) {
+// A replacement for a session agy cannot resume stays in the engine's generation and starts from the recovery notice once; a restart
+// before its first prompt opens no third session and carries neither the original history nor the earlier words.
+func TestAReplacementStaysInTheGenerationAndCarriesTheRecoveryOnce(t *testing.T) {
 	h, r, c := open(t, nil, func(c *Config) { c.Handoff, c.HandoffGen = "ORIGINAL HISTORY", "7" })
 	start(t, h, "t1", input(1, "say the first words"))
 	h.Close()
-	// The same hello is replayed and agy cannot resume: the history is rebuilt from the mirror, as a record of its own.
 	t.Setenv("FAKE_AGY_MISSING", "fake-session-1")
 	h2, err := Open(context.Background(), c)
 	if err != nil {
@@ -473,10 +466,9 @@ func TestALocalFallbackNeverChangesTheEnginesGeneration(t *testing.T) {
 	}
 	h2.Close()
 	meta, _ := readMeta(c.SessionDir)
-	if meta.Gen != "7" || meta.Status != handoffAccepted || meta.Fallback == "" || meta.FallbackStatus != handoffPending {
+	if meta.Gen != "7" || meta.Status != handoffPending || meta.Handoff != handoff.Recovery {
 		t.Fatalf("meta = %+v", meta)
 	}
-	// A restart before the next turn, with the same hello once more: no third native conversation, no original history.
 	t.Setenv("FAKE_AGY_MISSING", "") // the fake names its sessions from 1 in every process, so the replacement has the refused id
 	h3, err := Open(context.Background(), c)
 	if err != nil {
@@ -485,16 +477,20 @@ func TestALocalFallbackNeverChangesTheEnginesGeneration(t *testing.T) {
 	defer h3.Close()
 	start(t, h3, "t2", input(2, "say more"))
 	got := lastPrompt(t, r)
-	if n := len(r.calls(t, "session/new")); n != 2 || strings.Contains(got, "ORIGINAL HISTORY") || !strings.Contains(got, "say the first words\n") && !strings.Contains(got, "say the first words") {
+	if n := len(r.calls(t, "session/new")); n != 2 || strings.Contains(got, "ORIGINAL HISTORY") || strings.Contains(got, "say the first words") || !strings.Contains(got, handoff.Recovery) {
 		t.Fatalf("sessions %d, prompt = %s", n, got)
 	}
+	start(t, h3, "t3", input(3, "say again"))
+	if strings.Contains(lastPrompt(t, r), handoff.Recovery) {
+		t.Fatal("the recovery was carried twice")
+	}
 	meta, _ = readMeta(c.SessionDir)
-	if meta.Gen != "7" || meta.FallbackStatus != handoffAccepted {
+	if meta.Gen != "7" || meta.Status != handoffAccepted || meta.Handoff != "" {
 		t.Fatalf("meta = %+v", meta)
 	}
 }
 
-func TestAClearedGenerationStaysClearedAcrossAFallbackAndARestart(t *testing.T) {
+func TestAClearedGenerationStaysClearedAcrossAReplacementAndARestart(t *testing.T) {
 	h, r, c := open(t, nil, func(c *Config) { c.Handoff, c.HandoffGen = "CLEARED HISTORY", "7" })
 	if err := h.NewConversation(context.Background()); err != nil {
 		t.Fatal(err)
@@ -513,10 +509,66 @@ func TestAClearedGenerationStaysClearedAcrossAFallbackAndARestart(t *testing.T) 
 	}
 	defer h3.Close()
 	start(t, h3, "t1", input(1, "say hello"))
-	if strings.Contains(lastPrompt(t, r), "CLEARED HISTORY") {
-		t.Fatalf("prompt = %s", lastPrompt(t, r))
+	// The replacement starts from the recovery notice, whose transcript begins at the clear, and never from the cleared history.
+	if got := lastPrompt(t, r); strings.Contains(got, "CLEARED HISTORY") || !strings.Contains(got, handoff.Recovery) {
+		t.Fatalf("prompt = %s", got)
 	}
 	if meta, _ := readMeta(c.SessionDir); meta.Gen != "7" {
 		t.Fatalf("meta = %+v", meta)
+	}
+}
+
+// A bind whose session agy refuses to open leaves the session it would have replaced, in memory and on disk; the same generation again
+// opens a new session and carries the binding's recovery.
+func TestABindAgyRefusesLeavesTheGenerationUntaken(t *testing.T) {
+	t.Setenv("FAKE_AGY_NEW_FAIL", "2")
+	h, r, c := open(t, nil, nil)
+	start(t, h, "t1", input(1, "say before"))
+	before, _ := readMeta(c.SessionDir)
+	binding := contract.ConversationStart{Generation: "g2", Recovery: "G2_RECOVERY"}
+	if err := h.Bind(t.Context(), binding); err == nil {
+		t.Fatal("the refused session was bound")
+	}
+	if after, _ := readMeta(c.SessionDir); h.Generation() != "" || after.Gen != before.Gen || after.SessionID != before.SessionID || after.Mirror != before.Mirror {
+		t.Fatalf("generation %q, saved %+v, before %+v", h.Generation(), after, before)
+	}
+	if err := h.Bind(t.Context(), binding); err != nil {
+		t.Fatal(err)
+	}
+	start(t, h, "t2", input(2, "say after"))
+	if got := lastPrompt(t, r); !strings.Contains(got, "G2_RECOVERY") || h.Generation() != "g2" || len(r.calls(t, "session/new")) != 3 {
+		t.Fatalf("generation %q, session/new calls %d, prompt = %s", h.Generation(), len(r.calls(t, "session/new")), got)
+	}
+}
+
+// A bind whose new session cannot be saved leaves the earlier generation with its own session, never paired with the new one.
+func TestABindWhoseStateCannotBeSavedKeepsTheEarlierSession(t *testing.T) {
+	h, r, c := open(t, nil, nil)
+	start(t, h, "t1", input(1, "say before"))
+	h.mu.Lock()
+	id := h.sessionID
+	h.mu.Unlock()
+	mirror := h.SessionFile()
+	blocker := filepath.Join(c.SessionDir, "agy-session.json.tmp")
+	if err := os.Mkdir(blocker, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	binding := contract.ConversationStart{Generation: "g2", Recovery: "G2_RECOVERY"}
+	if err := h.Bind(t.Context(), binding); err == nil {
+		t.Fatal("a session whose state was not saved was bound")
+	}
+	h.mu.Lock()
+	gen, after := h.gen, h.sessionID
+	h.mu.Unlock()
+	if gen != "" || after != id || h.SessionFile() != mirror {
+		t.Fatalf("generation %q, session %q (was %q), mirror %s (was %s)", gen, after, id, h.SessionFile(), mirror)
+	}
+	os.Remove(blocker)
+	if err := h.Bind(t.Context(), binding); err != nil {
+		t.Fatal(err)
+	}
+	start(t, h, "t2", input(2, "say after"))
+	if got := lastPrompt(t, r); !strings.Contains(got, "G2_RECOVERY") || h.SessionFile() == mirror {
+		t.Fatalf("mirror %s, prompt = %s", h.SessionFile(), got)
 	}
 }

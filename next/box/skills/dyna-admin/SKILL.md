@@ -6,15 +6,11 @@ dyna-audience: root
 
 # Run your room's settings
 
-Most of what blocks a session is a setting, and the owner CLI changes it. Under host exec on the engine
-host, plain `dyna …` reaches the owner socket and acts as the owner, so its commands run at once with no
-approval. Your room's settings are yours to keep right; some reach every room, and a few need a secret
-only the owner holds.
+Run the owner CLI (`dyna …`) with bash, host set to the engine host named in your prompt (its Files
+line). It reaches the owner socket and acts as the owner, so commands run at once with no approval.
 
 ## Run an owner command
 
-- The owner CLI is `dyna …` run with bash, host set to the engine host named in your prompt (its Files
-  line).
 - ROOM is your room's ID from your prompt's "This session" line; not every command takes the name.
 - `dyna COMMAND --help` is the reference for flags.
 - A refusal of the form "`room.set` is the owner's …" names the method: `room.set` is `dyna room set`.
@@ -25,7 +21,7 @@ only the owner holds.
 
 - **Yours**: a setting of your own room. Make it, check it, and put the change and its undo command in
   your report.
-- **Every room**: hosts, profiles, model accounts, global add-ons, global workflow settings. Make it when
+- **Every room**: hosts, profiles, model accounts, global add-ons. Make it when
   the owner asked for it, or when your room is blocked and one command undoes it; say so in the report.
   Otherwise ask the owner with question ask and go on with other work.
 - **The owner's**: no command exists, or it needs a secret: connecting an account or setting its key,
@@ -41,15 +37,12 @@ unless a paragraph below says otherwise. Read again after the change. Rows marke
 |---|---|---|---|
 | GitHub write refused* | `room set ROOM --github-writes GROUPS@REPOS` | the refusal | yours |
 | The owner wants local time in input frames | `owner timezone ZONE` (IANA name; `""` clears) | `owner timezone` | the owner's, install-wide |
-| The owner wants an advisor, or a new profile for it | `room advisor ROOM PROFILE` (`none` removes it) | dyna_advisor | the owner's: it is a room setting only the owner changes |
 | A repository is not in the room | `room repo add ROOM owner/repo`; for someone else's repository, first name the room's own in place of `*`: `room set ROOM --github-writes issues,pulls,projects,actions@owner/a,owner/b` | `room repo list ROOM` | yours |
 | A repository is no longer used by the room | `room repo remove ROOM owner/repo` | `room repo list ROOM` | yours |
 | `runs-on: dyna-…` jobs sit queued | `room repo ci owner/repo --on [--max N] [--hosts A,B]` | dyna_room | yours |
-| Generated workflow step branches accumulate | `room repo add ROOM owner/repo --step-branch-expiry on` (undo with `off`) | dyna_room | yours |
 | New boxes wait or go to the wrong host* | `room hosts ROOM --only [POOL,]HOST,…` | none | yours |
 | Boxes wait while hosts have room* | `room limit ROOM --cpus N --mem SIZE` | `room log` | yours |
-| Workflow refused, or runs capped* | `workflow set --room ROOM SETTING=VALUE` | `workflow settings` | yours |
-| A session's recorded branch is wrong | `session set-branch SESSION BRANCH` | its "Your branch" | yours |
+| A session needs a new branch name | `session set-branch SESSION BRANCH` | `session list` | yours |
 | A child needs a host (deploy, GPU) | `hostexec request_grant`, to the child | `host list` | yours |
 | A session needs another account* | `session set-account SESSION ACCOUNT` | none | yours |
 | Out of quota, or the wrong account* | `account limit ACCOUNT …` | `account list` | every room |
@@ -91,9 +84,16 @@ where new ones start. `room limit` needs both `--cpus`
 and `--mem` (`0` is unlimited); `room log` type `room.limits_changed` shows the last values set.
 
 **Accounts.** ACCOUNT is the label or ID that `account list` prints; use the ID when labels repeat.
-`account limit ACCOUNT --rooms ROOM,…|all` sets the rooms it serves, `--prefer ROOM,…|none` the served rooms
-that use it first while it has quota. Omitted flags preserve their lists, so change only the list you need.
-A session's choice (`session set-account`, SESSION from `session list`) wins over a room's preference. No
+`account list --runtimes` shows the engine’s recorded provider switches, not a health check. A listed provider
+uses one account across rooms. `published` is the last account published, `target` the requested one. A held
+provider serves nothing. Report its reason to the owner; changing preferences or clearing a cooldown cannot
+repair it. The owner can retry activation from the engine even when the room root cannot run. Check outstanding
+work before sending a fresh wake: a lost turn may already have acted.
+
+`account limit ACCOUNT --rooms ROOM,…|all` sets the rooms it serves. For providers without a runtime,
+`--prefer ROOM,…|none` sets the served rooms that use it first while it has quota. Omitted flags preserve
+their lists. A session's choice (`session set-account`, SESSION from `session list`) wins over a room's
+preference but cannot override an activated account: a conflicting choice holds the session. No
 command prints a session's current choice (the owner sees it on its About panel), so set one only on a
 session with none, undo with `session set-account SESSION auto`, and ask the owner to change an existing
 one. Connecting, removing or renaming an account and its key are the owner's, in Settings > Accounts.
@@ -102,10 +102,10 @@ Any OpenAI-compatible server, a local one on the engine host included (the proxy
 `custom-<name>/<model>`, and that name is what `profile set NAME --model` and `--allowed-models` take.
 Gemini does not go through accounts or the proxy: a profile with `--harness agy` (provider `google`) runs Google's agent; the context profiles section says which.
 
-**Hosts.** `host list` prints each host's agents and ci switches, and its CI scale while ci is on.
+**Hosts.** You cannot enable agents or CI on a host that `host list` marks `exec only`.
+Choose a verified compute host: `host list` shows its switches and, while CI is on, its CI scale.
 `host set NAME --agents on|off --ci on|off --ci-scale N` changes them; N is an integer from 1 to 4.
-Turning agents or ci on for an exec-only host also needs `--owner-only-admin`, the owner's word that only
-they administer it: use it only when the owner asked. Do not change a scale you could not read.
+Do not change a scale you could not read.
 `host set NAME --clear-create-problem` clears a create failure that blocks boxes. What runs on a host stays
 until it stops; a degraded host takes no new boxes until a probe succeeds. Adding a host is dyna-nodes.
 
@@ -115,9 +115,6 @@ before you change it, and undo with it or `--all`.
 
 **Discord.** `room discord ROOM` lists the mappings; save the one you change. Undo a new mapping with its
 `--server` (and `--channel`) and `--remove`; undo a change by mapping again with the saved session and instructions (`--session NAME --instructions-file FILE`). `--channel ID --bots` lets other bots into that channel (`--bots=false` undoes it); ask the owner first.
-
-**Workflow settings.** Without `--room`, `workflow set` changes every room that sets none of its own;
-`workflow set --help` lists the settings. Undo with `workflow set --room ROOM --clear SETTING`.
 
 ## Decide sessions' requests
 

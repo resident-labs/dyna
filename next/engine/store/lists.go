@@ -25,7 +25,7 @@ func (s *Store) RoomList(ctx context.Context) (contract.RoomListResponse, []Room
 	if err := s.Read().QueryRowContext(ctx, "SELECT COALESCE(MAX(seq),0) FROM events").Scan(&seq); err != nil {
 		return contract.RoomListResponse{}, nil, err
 	}
-	rows, err := s.Read().QueryContext(ctx, "SELECT r.id,r.name,r.created_at,COALESCE(c.seq,0),r.paused_at IS NOT NULL,r.state='deleting',r.reason,r.root_approves,r.github_writes,r.git_signing,r.advisor_profile,r.browser FROM rooms r LEFT JOIN conversation_reads c ON c.room=r.id AND c.conversation='feed' ORDER BY r.name")
+	rows, err := s.Read().QueryContext(ctx, "SELECT r.id,r.name,r.created_at,COALESCE(c.seq,0),r.paused_at IS NOT NULL,r.state='deleting',r.reason,r.root_approves,r.github_writes,r.git_signing,r.browser FROM rooms r LEFT JOIN conversation_reads c ON c.room=r.id AND c.conversation='feed' ORDER BY r.name")
 	if err != nil {
 		return contract.RoomListResponse{}, nil, err
 	}
@@ -35,7 +35,7 @@ func (s *Store) RoomList(ctx context.Context) (contract.RoomListResponse, []Room
 		var room contract.RoomSummary
 		var created int64
 		var approves, writes string
-		if err := rows.Scan(&room.ID, &room.Name, &created, &room.LastRead, &room.Paused, &room.Deleting, &room.DeleteReason, &approves, &writes, &room.GitSigning, &room.Advisor, &room.Browser); err != nil {
+		if err := rows.Scan(&room.ID, &room.Name, &created, &room.LastRead, &room.Paused, &room.Deleting, &room.DeleteReason, &approves, &writes, &room.GitSigning, &room.Browser); err != nil {
 			return contract.RoomListResponse{}, nil, err
 		}
 		if err := json.Unmarshal([]byte(approves), &room.RootApproves); err != nil {
@@ -137,7 +137,8 @@ func (s *Store) SessionList(ctx context.Context, req contract.SessionListRequest
 		COALESCE((SELECT outcome FROM turns WHERE session=s.id AND ended_at IS NOT NULL AND outcome!='stopped' ORDER BY ended_at DESC LIMIT 1),''),
 		s.shell_jobs, COALESCE(c.seq,0), s.created_at,
 		(SELECT ended_at FROM turns WHERE session=s.id AND ended_at IS NOT NULL ORDER BY ended_at DESC LIMIT 1),
-		EXISTS (SELECT 1 FROM shell_jobs j WHERE j.session=s.id), COALESCE(b.updated_at,0)
+		EXISTS (SELECT 1 FROM shell_jobs j WHERE j.session=s.id), COALESCE(b.updated_at,0),
+		s.repo, COALESCE((SELECT branch FROM session_branches WHERE session=s.id AND repo=s.repo ORDER BY created_at DESC,rowid DESC LIMIT 1),'')
 		FROM sessions s LEFT JOIN boxes b ON b.session=s.id LEFT JOIN conversation_reads c ON c.room=s.room AND c.conversation='dm:'||s.id WHERE s.room=?1 AND s.closed_at IS NULL AND (?2='' OR s.parent=?2)
 		AND (?3='' OR (s.created_at,s.id)>(SELECT created_at,id FROM sessions WHERE id=?3)) ORDER BY s.created_at,s.id LIMIT ?4`, req.Room, req.Parent, req.After, fetch)
 	if err != nil {
@@ -149,7 +150,7 @@ func (s *Store) SessionList(ctx context.Context, req contract.SessionListRequest
 		var session contract.SessionSummary
 		var started, boxUpdated int64
 		var lastTurn sql.NullInt64
-		if err := rows.Scan(&session.ID, &session.Name, &session.Parent, &session.Profile, &session.Box, &session.BoxState, &session.BoxReason, &session.Host, &session.Goal, &session.Turn, &session.LastOutcome, &session.ShellJobs, &session.LastRead, &started, &lastTurn, &session.HadJobs, &boxUpdated); err != nil {
+		if err := rows.Scan(&session.ID, &session.Name, &session.Parent, &session.Profile, &session.Box, &session.BoxState, &session.BoxReason, &session.Host, &session.Goal, &session.Turn, &session.LastOutcome, &session.ShellJobs, &session.LastRead, &started, &lastTurn, &session.HadJobs, &boxUpdated, &session.Repo, &session.Branch); err != nil {
 			return contract.SessionListResponse{}, err
 		}
 		// The open turn survives for session.restart to resume, but nothing is running it.

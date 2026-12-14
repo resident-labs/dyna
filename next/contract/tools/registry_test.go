@@ -120,7 +120,7 @@ func TestAgentActionsHideOwnerMethods(t *testing.T) {
 
 func TestPhaseOneActionCoverage(t *testing.T) {
 	required := map[string]string{
-		"context": "show", "question": "ask list", "post": "send", "session": "start list stop close restart set_profile move", "room": "log repos pause", "op": "withdraw", "hostexec": "request_grant", "pr": "open list status track untrack", "issue": "list status track untrack", "visual": "check", "computer": "open click move drag scroll key type text wait screenshot launch stop", "goal": "set list item done journal",
+		"context": "show", "question": "ask list", "post": "send", "session": "start list stop close restart replace_box set_profile move", "room": "log repos pause", "op": "withdraw", "hostexec": "request_grant", "pr": "open list status track untrack", "issue": "list status track untrack", "visual": "check", "computer": "open click move drag scroll key type text wait screenshot launch stop", "goal": "set list item done journal",
 	}
 	found := map[string]bool{}
 	for _, a := range AgentActions() {
@@ -289,8 +289,19 @@ func TestDiscordPolicyAndCheckActions(t *testing.T) {
 	}
 }
 
-func TestWorkflowControlActions(t *testing.T) {
-	for _, action := range []string{"steer", "pause", "unpause"} {
+// The workflow tool is workflows v2's, and v1's actions are gone from it.
+func TestWorkflowActionsAreV2s(t *testing.T) {
+	var got []string
+	for _, a := range AgentActions() {
+		if a.Tool == "workflow" {
+			got = append(got, a.Name)
+		}
+	}
+	slices.Sort(got)
+	if want := []string{"list", "run", "send", "status", "steer", "stop"}; !slices.Equal(got, want) {
+		t.Fatalf("workflow actions %v, want %v", got, want)
+	}
+	for _, action := range []string{"run", "send", "steer", "stop", "list", "status"} {
 		found := false
 		for _, row := range Methods() {
 			for _, a := range row.Actions {
@@ -310,6 +321,14 @@ func TestHostListServesTheOwnerAndSessions(t *testing.T) {
 	for _, row := range Methods() {
 		if row.Method == contract.MethodHostList && row.Access != UserAccess {
 			t.Fatalf("host.list access %d, want UserAccess", row.Access)
+		}
+	}
+}
+
+func TestWorkflowEditorIsNotAnAgentTool(t *testing.T) {
+	for _, m := range []contract.Method{contract.MethodWorkflow2Script, contract.MethodWorkflow2Apply} {
+		if rule, ok := MethodRule(m); !ok || rule.Access != OwnerAccess || rule.Scope != contract.ScopeTerminal || len(rule.Actions) != 0 {
+			t.Errorf("%s: want owner terminal access and no action, got %+v", m, rule)
 		}
 	}
 }

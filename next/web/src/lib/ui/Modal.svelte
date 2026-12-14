@@ -8,8 +8,8 @@
   // of actions. Above 760 px it is a centred panel; below, a full-height sheet, or with `fit` a bottom sheet the height
   // of its content. While `busy`, nothing closes it. Keys stay inside: the app's shortcuts, and its Escape that closes a
   // sheet, wait until it has closed.
-  let { title, count, onclose, children, actions, busy = false, fit = false, wide = false, opener, initial }: {
-    title: string; count?: number | string; onclose: () => void; children: Snippet; actions?: Snippet;
+  let { title, count, onclose, children, actions, tools, busy = false, fit = false, wide = false, fill = false, guarded = false, opener, initial }: {
+    title: string; count?: number | string; onclose: () => void; children: Snippet; actions?: Snippet; tools?: Snippet; fill?: boolean; guarded?: boolean;
     busy?: boolean; fit?: boolean; wide?: boolean; opener?: HTMLElement | null; initial?: string;
   } = $props();
   let dialog: HTMLDialogElement;
@@ -21,7 +21,7 @@
     dialog.showModal();
     // The browser focuses the first control, the close button; a confirm asks for Cancel instead.
     if (initial) dialog.querySelector<HTMLElement>(initial)?.focus();
-    return () => { returnFocus(given, before); };
+    return () => { dialog.close(); returnFocus(given, before); };
   });
   // A busy modal disables its buttons, and a disabled button drops focus to the page; the dialog takes it instead, so
   // keys still reach it.
@@ -30,22 +30,29 @@
   function guard(event: KeyboardEvent) {
     if (dialog.open && !(event.target instanceof Element && event.target.closest("dialog[open]"))) event.stopPropagation();
   }
+  // A guarded parent may need to confirm a discard. Leave its dialog open until it actually unmounts.
+  function requestClose() {
+    if (busy) return;
+    if (guarded) onclose(); else dialog.close();
+  }
   // A second Escape with no click between closes a dialog even when the first was refused; a busy one opens again.
   function closed() {
-    if (busy && dialog.isConnected) dialog.showModal();
-    else onclose();
+    if (!dialog?.isConnected) return;
+    if (busy || guarded) dialog.showModal();
+    if (!busy) onclose();
   }
 </script>
 
 <svelte:window onkeydowncapture={guard} />
 <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_noninteractive_element_interactions (Escape closes it natively; the click is the backdrop's) -->
-<dialog class="modal" class:fit class:wide bind:this={dialog} tabindex="-1" aria-labelledby="{id}-title" aria-busy={busy || undefined}
-  oncancel={event => { if (busy) event.preventDefault(); }} onclose={closed}
+<dialog class="modal" class:fit class:wide class:fill bind:this={dialog} tabindex="-1" aria-labelledby="{id}-title" aria-busy={busy || undefined}
+  oncancel={event => { if (busy || guarded) { event.preventDefault(); requestClose(); } }} onclose={closed}
   onkeydown={event => event.stopPropagation()}
-  onpointerdown={event => { down = event.target; }} onclick={event => { if (!busy && onBackdrop(dialog, down, event.target)) dialog.close(); }}>
+  onpointerdown={event => { down = event.target; }} onclick={event => { if (onBackdrop(dialog, down, event.target)) requestClose(); }}>
   <header>
-    <h2 id="{id}-title">{title}{#if count !== undefined}<span class="count">{count}</span>{/if}</h2>
-    <button type="button" class="close" aria-label="Close" title="Close" disabled={busy} onclick={() => dialog.close()}><Icon name="close" /></button>
+    <h2 id="{id}-title"><span title={title}>{title}</span>{#if count !== undefined}<span class="count">{count}</span>{/if}</h2>
+    {@render tools?.()}
+    <button type="button" class="close" aria-label="Close" title="Close" disabled={busy} onclick={requestClose}><Icon name="close" /></button>
   </header>
   <div class="body">{@render children()}</div>
   {#if actions}<footer>{@render actions()}</footer>{/if}
@@ -57,6 +64,11 @@
     border: 1px solid var(--line); border-radius: 16px; background: var(--raised); color: var(--text); box-shadow: 0 24px 64px var(--shadow-lg);
     font-size: 14px; line-height: 1.45; overflow: hidden; overscroll-behavior: contain; }
   .modal.wide { width: min(1000px, calc(100vw - 32px)); }
+  .modal.fill { height: min(800px, calc(var(--app-height, 100dvh) - 64px)); max-height: none; margin-top: max(32px, calc((var(--app-height, 100dvh) - 800px) / 2)); }
+  .fill .body { display: flex; flex-direction: column; padding: 0; overflow: hidden; }
+  .fill h2 { display: flex; align-items: baseline; }
+  .fill h2 span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .fill .count { flex: none; }
   .modal[open] { display: flex; flex-direction: column; }
   .modal:focus-visible { outline: none; }
   .modal::backdrop { background: var(--scrim); }
@@ -79,6 +91,8 @@
   /* The phone breakpoint, as the sessions panel's: the whole screen, its edges clear of the notch and the home bar. */
   @media (max-width: 760px) {
     .modal, .modal.wide { width: 100%; height: 100dvh; max-height: none; border: 0; border-radius: 0; box-shadow: none; }
+    .modal.fill { height: var(--app-height, 100dvh); margin-top: 0; padding-inline: env(safe-area-inset-left) env(safe-area-inset-right); }
+    .fill footer { padding-bottom: max(12px, env(safe-area-inset-bottom) - var(--keyboard, 0px)); }
     header { min-height: calc(52px + env(safe-area-inset-top)); padding: env(safe-area-inset-top) max(4px, env(safe-area-inset-right)) 0 max(16px, env(safe-area-inset-left)); }
     .close { width: 40px; height: 40px; }
     .body { padding-left: max(16px, env(safe-area-inset-left)); padding-right: max(16px, env(safe-area-inset-right)); }

@@ -35,13 +35,28 @@ func (s *Service) TranscriptImage(ctx context.Context, caller contract.Principal
 	for _, f := range files {
 		reader.Acked[f.Path] = f.Acked
 	}
-	deliveries, err := s.store.TranscriptDeliveries(ctx, session)
-	if err != nil {
-		return "", nil, failure(err)
-	}
 	ranges, err := s.store.TranscriptTurnRanges(ctx, session, turn)
 	if err != nil {
 		return "", nil, failure(err)
+	}
+	var deliveries map[contract.DeliverySeq]contract.TurnID
+	if len(ranges) == 0 {
+		// A workflow agent's turn ID is its agent ID, not a session turn.
+		agent, err := s.store.Agent(ctx, contract.AgentID(turn))
+		if err != nil || agent.Session != session || agent.Run == "" || agent.Transcript == "" {
+			return "", nil, missing
+		}
+		r, err := s.store.AgentRange(ctx, agent)
+		if err != nil {
+			return "", nil, failure(err)
+		}
+		ranges = append(ranges, r)
+		deliveries = map[contract.DeliverySeq]contract.TurnID{0: turn}
+	} else {
+		deliveries, err = s.store.TranscriptDeliveries(ctx, session)
+		if err != nil {
+			return "", nil, failure(err)
+		}
 	}
 	for _, r := range ranges {
 		items, _, _, err := reader.Read(r.Path, r.Start, r.End, deliveries, item, 0, 1)

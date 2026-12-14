@@ -2,6 +2,7 @@ package dynaext
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"image"
@@ -11,7 +12,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+
+	"github.com/MichaelKinsy/PiG/agent"
+	"github.com/MichaelKinsy/PiG/ai"
+	"github.com/MichaelKinsy/PiG/coding/extension"
 
 	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/harness/pig/pigtest"
@@ -156,5 +162,38 @@ func TestAnUnreadableImageIsNamedWithItsError(t *testing.T) {
 	s.turn(t, text)
 	if message := string(s.model.Requests()[0].Messages[0]); !strings.Contains(message, "[Dyna could not show "+paths[0]+": ENOENT]") {
 		t.Fatalf("the request's input: %.600s", message)
+	}
+}
+
+// The same path can mean different files in compute and in a provider container.
+// A missing remote image must never expose a local file under that name.
+func TestImagesUseOnlyTheBoundReader(t *testing.T) {
+	text, paths := frame(t, attachments(t), 7, blank(4), blank(4))
+	data, err := os.ReadFile(paths[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(paths[0]); err != nil {
+		t.Fatal(err)
+	}
+	handle := imageContext(func(_ context.Context, path string) ([]byte, error) {
+		if path == paths[0] {
+			return data, nil
+		}
+		return nil, syscall.ENOENT
+	})
+	result, err := handle(t.Context(), extension.ContextEvent{Messages: []extension.AgentMessage{{User: &agent.UserMessage{Content: ai.UserText(text)}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocks := userBlocks(result.Messages[0].User.Content)
+	if len(blocks) != 3 {
+		t.Fatalf("blocks: %#v", blocks)
+	}
+	if img, ok := blocks[1].(ai.ImageContent); !ok || img.Data == "" {
+		t.Errorf("missing remote image: %#v", blocks[1])
+	}
+	if note, ok := blocks[2].(ai.TextContent); !ok || !strings.Contains(note.Text, paths[1]+": ENOENT") {
+		t.Errorf("missing remote file: %#v", blocks[2])
 	}
 }

@@ -26,6 +26,9 @@ func (b *Boxes) AgyHostNames(ctx context.Context) ([]contract.HostName, error) {
 	}
 	names := []contract.HostName{engine.AgySource}
 	for _, h := range hosts {
+		if h.ExecOnly && (h.Name == engine.AgySource || h.Agy) {
+			return nil, box.ErrExecOnly
+		}
 		if h.Agy && h.State != box.HostRemoved && h.Name != engine.AgySource && !slices.Contains(names, h.Name) {
 			names = append(names, h.Name)
 		}
@@ -69,6 +72,9 @@ func twice(path string) (io.Reader, int64, func(), error) {
 func (b *Boxes) AgyInstall(ctx context.Context, name contract.HostName, stored string) (int, bool, error) {
 	host, err := b.host(ctx, name)
 	if err != nil {
+		return 0, false, err
+	}
+	if err := host.CheckAgyAccess(ctx); err != nil {
 		return 0, false, err
 	}
 	r, size, closeFile, err := twice(stored)

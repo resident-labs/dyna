@@ -17,6 +17,7 @@ import (
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/harness"
 	"github.com/resident-labs/dyna/harness/agy/fakeagent"
+	"github.com/resident-labs/dyna/harness/agy/handoff"
 	"github.com/resident-labs/dyna/harness/pig"
 )
 
@@ -34,6 +35,10 @@ type rig struct {
 	notices chan string
 }
 
+func scopedDyna() []MCPServer {
+	return []MCPServer{{Name: "dyna", URL: "http://127.0.0.1:7781/dyna/", Headers: map[string]string{"X-Dyna-Conversation": "scoped"}}}
+}
+
 // open starts a harness on the fake agent, which is this test binary run again as `agy acp`.
 func open(t *testing.T, env map[string]string, edit func(*Config)) (*Harness, *rig, Config) {
 	t.Helper()
@@ -48,10 +53,10 @@ func open(t *testing.T, env map[string]string, edit func(*Config)) (*Harness, *r
 		t.Fatal(err)
 	}
 	c := Config{
-		Binary: exe, GeminiDir: t.TempDir(), Dir: t.TempDir(), SessionDir: t.TempDir(), New: true,
+		Binary: exe, GeminiDir: t.TempDir(), Dir: t.TempDir(), SessionDir: t.TempDir(), New: true, LegacyBox: true,
 		Model:         contract.ModelChoice{ID: "gemini-3.8-flash", Thinking: contract.ThinkingLow},
 		Instructions:  "be Dyna",
-		MCPServers:    []MCPServer{{Name: "dyna", URL: "http://127.0.0.1:7781/dyna/", Headers: map[string]string{"Authorization": "Bearer x"}}},
+		MCPServers:    scopedDyna(),
 		CancelTimeout: 300 * time.Millisecond,
 		Notice:        func(s string) { r.notices <- s },
 	}
@@ -314,17 +319,33 @@ func TestSteerSendsSecondPrompt(t *testing.T) {
 	}
 }
 
-func TestVersionBelow151IsRefused(t *testing.T) {
+func TestLegacyBoxVersionBelow151IsRefused(t *testing.T) {
 	t.Setenv(fakeagent.EnvVar, "1")
 	t.Setenv("FAKE_AGY_VERSION", "agy_acp_server_1.4.5")
 	exe, _ := os.Executable()
-	if _, err := Open(context.Background(), Config{Binary: exe, GeminiDir: t.TempDir(), Dir: t.TempDir(), SessionDir: t.TempDir()}); err == nil || !strings.Contains(err.Error(), "1.5.1") {
+	if _, err := Open(context.Background(), Config{Binary: exe, GeminiDir: t.TempDir(), Dir: t.TempDir(), SessionDir: t.TempDir(), LegacyBox: true, MCPServers: []MCPServer{{Name: "dyna", URL: "http://127.0.0.1:7781/"}}}); err == nil || !strings.Contains(err.Error(), "1.5.1") {
 		t.Fatalf("err = %v", err)
 	}
 	for v, refused := range map[string]bool{"1.5.0": true, "v1.5.1": false, "1.6.0-beta": false, "agy_acp_server_1.5.18": false, "": false, "weird": false} {
 		if (versionRefused(v) != nil) != refused {
 			t.Errorf("%q refused = %v", v, !refused)
 		}
+	}
+}
+
+func TestUnverifiedAgyVersionsCannotAuthenticate(t *testing.T) {
+	for _, version := range []string{"agy_acp_server_1.4.5", "weird", "1.5.26-beta", "1.5.27"} {
+		t.Run(version, func(t *testing.T) {
+			t.Setenv(fakeagent.EnvVar, "1")
+			t.Setenv("FAKE_AGY_VERSION", version)
+			r := &rig{log: filepath.Join(t.TempDir(), "agent.log")}
+			t.Setenv("FAKE_AGY_LOG", r.log)
+			exe, _ := os.Executable()
+			_, err := Open(t.Context(), Config{Binary: exe, GeminiDir: t.TempDir(), Dir: t.TempDir(), SessionDir: t.TempDir(), New: true, MCPServers: scopedDyna()})
+			if err == nil || !strings.Contains(err.Error(), supportedVersion) || len(r.calls(t, "initialize")) != 1 || len(r.calls(t, "authenticate")) != 0 {
+				t.Fatal(err, r.messages(t))
+			}
+		})
 	}
 }
 
@@ -500,7 +521,7 @@ func TestQuotaFailsTheTurnWithoutRetry(t *testing.T) {
 }
 
 func TestRefusalAndOutputLimit(t *testing.T) {
-	h, _, _ := open(t, nil, nil)
+	h, _, _ := open(t, nil, func(c *Config) { c.CollectClosingTexts = true })
 	res := start(t, h, "t1", input(1, "refusal"))
 	if res.Outcome != contract.TurnFailed || res.Cause != contract.CauseHarnessFailed {
 		t.Fatalf("refusal = %+v", res)
@@ -508,6 +529,14 @@ func TestRefusalAndOutputLimit(t *testing.T) {
 	res = start(t, h, "t2", input(2, "maxtokens"))
 	if res.Outcome != contract.TurnFailed || res.Cause != contract.CauseOutputLimit {
 		t.Fatalf("max_tokens = %+v", res)
+	}
+	res = start(t, h, "t3", input(3, "role-limit-after"))
+	if res.Cause != contract.CauseOutputLimit || !slices.Equal(res.ClosingTexts, []string{`{"answer":"ok"}`}) {
+		t.Fatalf("earlier reply lost or truncated text collected: %+v", res)
+	}
+	res = start(t, h, "t4", input(4, "role-limit-only"))
+	if res.Cause != contract.CauseOutputLimit || len(res.ClosingTexts) != 0 {
+		t.Fatalf("collected the truncated reply: %+v", res)
 	}
 }
 
@@ -546,7 +575,7 @@ func TestSignInRequired(t *testing.T) {
 	exe, _ := os.Executable()
 	for env, want := range map[string]error{"FAKE_AGY_AUTH_FAIL": ErrSignInRequired, "FAKE_AGY_AUTH_SUBSCRIPTION": ErrSubscriptionRequired} {
 		t.Setenv(env, "1")
-		_, err := Open(context.Background(), Config{Binary: exe, GeminiDir: t.TempDir(), Dir: t.TempDir(), SessionDir: t.TempDir()})
+		_, err := Open(context.Background(), Config{Binary: exe, GeminiDir: t.TempDir(), Dir: t.TempDir(), SessionDir: t.TempDir(), New: true, MCPServers: scopedDyna()})
 		if !errors.Is(err, want) {
 			t.Fatalf("%s: err = %v", env, err)
 		}
@@ -580,7 +609,7 @@ func TestOpenRefusesAnUnlistedModel(t *testing.T) {
 	_ = r
 	t.Setenv(fakeagent.EnvVar, "1")
 	exe, _ := os.Executable()
-	_, err := Open(context.Background(), Config{Binary: exe, GeminiDir: t.TempDir(), Dir: t.TempDir(), SessionDir: t.TempDir(), Model: contract.ModelChoice{ID: "nope"}})
+	_, err := Open(context.Background(), Config{Binary: exe, GeminiDir: t.TempDir(), Dir: t.TempDir(), SessionDir: t.TempDir(), New: true, MCPServers: scopedDyna(), Model: contract.ModelChoice{ID: "nope"}})
 	if !errors.Is(err, harness.ErrRefused) {
 		t.Fatalf("err = %v", err)
 	}
@@ -591,7 +620,13 @@ func TestPromptCarriesInstructionsOnceAndContextWhenChanged(t *testing.T) {
 	if err := os.WriteFile(agents, []byte("rule a"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	h, r, _ := open(t, nil, func(c *Config) { c.ProjectFiles = []string{agents, filepath.Join(t.TempDir(), "missing.md")} })
+	h, r, _ := open(t, nil, func(c *Config) {
+		c.ProjectFiles = []string{agents, filepath.Join(t.TempDir(), "missing.md")}
+		c.ReadFiles = func(_ context.Context, _ contract.TurnID, paths []string) (map[string][]byte, error) {
+			data, err := os.ReadFile(agents)
+			return map[string][]byte{paths[0]: data}, err
+		}
+	})
 	project := func(rule string) string {
 		return "<external_project_context>Project-specific instructions and guidelines:\n\n<project_instructions path=\"" + agents + "\">\n" + rule + "\n</project_instructions></external_project_context>"
 	}
@@ -693,7 +728,7 @@ func TestNewProcessIsToldAgain(t *testing.T) {
 	h.mu.Lock()
 	p := h.p
 	h.mu.Unlock()
-	p.kill()
+	p.client.Kill()
 	c := h.cfg
 	c.New = false
 	start(t, h, "t2", input(2, "say b"))
@@ -762,10 +797,10 @@ func TestInvalidThinkingSignatureBreaksTheConversation(t *testing.T) {
 	if len(r.calls(t, "session/new")) != 2 {
 		t.Fatalf("the next turn opens a new session: %d", len(r.calls(t, "session/new")))
 	}
-	// The new session starts from what the old one said.
+	// The new session starts from the recovery notice, not a replay of what the old one said.
 	prompts := r.prompts(t)
-	if last := strings.Join(prompts[len(prompts)-1], "\n"); !strings.Contains(last, "[Historical user; user_message") || !strings.Contains(last, "signature") {
-		t.Fatalf("the prompt carries no handoff: %s", last)
+	if last := strings.Join(prompts[len(prompts)-1], "\n"); !strings.Contains(last, handoff.Recovery) || strings.Contains(last, "signature") {
+		t.Fatalf("the prompt carries no recovery, or replays the old conversation: %s", last)
 	}
 }
 
@@ -830,16 +865,19 @@ func TestEnvironmentCAHandling(t *testing.T) {
 }
 
 func TestAttachments(t *testing.T) {
-	dir := t.TempDir()
-	write := func(name string, data []byte) contract.TurnFile {
-		path := filepath.Join(dir, name)
-		os.WriteFile(path, data, 0o600)
-		return contract.TurnFile{Path: path, Bytes: int64(len(data))}
-	}
+	files := map[string][]byte{"a.png": []byte("png"), "b.go": []byte("package x"), "c.pdf": []byte("pdf"), "d.bin": {0, 1}, "e.mp3": []byte("mp3"), "f.txt": {0xff, 0xfe, 0x00}}
 	p := &process{image: true, embedded: true}
-	var total int64
-	blocks, err := attachmentBlocks([]contract.TurnFile{write("a.png", []byte("png")), write("b.go", []byte("package x")), write("c.pdf", []byte("pdf")),
-		write("d.bin", []byte("\x00\x01")), write("e.mp3", []byte("mp3")), write("f.txt", []byte{0xff, 0xfe, 0x00})}, p, &total)
+	var attachments []attachment
+	for _, path := range []string{"a.png", "b.go", "c.pdf", "d.bin", "e.mp3", "f.txt"} {
+		a, err := nativeAttachment(contract.TurnFile{Path: path}, p, maxTotalBytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if a.path != "" {
+			attachments = append(attachments, a)
+		}
+	}
+	blocks, err := attachmentBlocks(attachments, files)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -847,15 +885,18 @@ func TestAttachments(t *testing.T) {
 	for _, b := range blocks {
 		kinds = append(kinds, b["type"].(string))
 	}
-	// the png, the Go file and the pdf; the binary, the unadvertised audio and the invalid text stay path-only
-	if !slices.Equal(kinds, []string{"image", "resource", "resource_link"}) {
-		t.Fatalf("kinds = %v", kinds)
+	if !slices.Equal(kinds, []string{"image", "resource", "resource"}) || blocks[2]["resource"].(map[string]any)["blob"] != "cGRm" {
+		t.Fatalf("blocks = %v", blocks)
 	}
-	if _, err := attachmentBlocks([]contract.TurnFile{write("big.png", make([]byte, maxImageBytes+1))}, p, new(int64)); err == nil {
+	if _, err := nativeAttachment(contract.TurnFile{Path: "big.png", Bytes: maxImageBytes + 1}, p, maxTotalBytes); err == nil {
 		t.Fatal("an image over 10 MiB must fail")
 	}
-	if blocks, _ := attachmentBlocks([]contract.TurnFile{write("a.png", []byte("png"))}, &process{}, new(int64)); len(blocks) != 0 {
+	if a, _ := nativeAttachment(contract.TurnFile{Path: "a.png"}, &process{}, maxTotalBytes); a.path != "" {
 		t.Fatal("no image capability: path only")
+	}
+	files["a.png"] = make([]byte, maxImageBytes+1)
+	if _, err := attachmentBlocks(attachments, files); err == nil {
+		t.Fatal("actual bytes must also fit")
 	}
 }
 
@@ -1318,11 +1359,11 @@ func TestEnvironmentRoutesThroughTheProxyAndDropsTheHostsOwn(t *testing.T) {
 }
 
 func TestSeparateAssistantSegmentsKeepParagraphBreaks(t *testing.T) {
-	h, _, _ := open(t, nil, nil)
+	h, _, _ := open(t, nil, func(c *Config) { c.CollectClosingTexts = true })
 
 	// Text -> thought -> text without a tool call keeps a paragraph break in Final, transcript, and Recover.
 	res := start(t, h, "t1", input(1, "twopart"))
-	if res.Final != "First part!\n\nSecond part." {
+	if res.Final != "First part!\n\nSecond part." || !slices.Equal(res.ClosingTexts, []string{res.Final}) {
 		t.Fatalf("twopart Final = %q", res.Final)
 	}
 	if rec, settled, err := h.Recover("t1", []contract.TurnInput{input(1, "twopart")}); err != nil || !settled || rec.Final != "First part!\n\nSecond part." {
@@ -1345,8 +1386,8 @@ func TestSeparateAssistantSegmentsKeepParagraphBreaks(t *testing.T) {
 	// Text -> usage_update -> text (two replies in one turn) keeps a paragraph break in Final, transcript, and Recover.
 	res = start(t, h, "t2", input(2, "tworeply"))
 	want := "...cut Live Vulkan Boot Test #3!\n\nWatching PR #1870 CI."
-	if res.Final != want {
-		t.Fatalf("tworeply Final = %q, want %q", res.Final, want)
+	if res.Final != want || !slices.Equal(res.ClosingTexts, strings.Split(want, "\n\n")) {
+		t.Fatalf("tworeply Final = %q, replies = %q", res.Final, res.ClosingTexts)
 	}
 	if rec, settled, err := h.Recover("t2", []contract.TurnInput{input(2, "tworeply")}); err != nil || !settled || rec.Final != want {
 		t.Fatalf("tworeply Recover = %+v %v %v", rec, settled, err)
@@ -1366,8 +1407,8 @@ func TestSeparateAssistantSegmentsKeepParagraphBreaks(t *testing.T) {
 
 	// Working text followed by usage_update and a tool_call is still discarded from Final.
 	res = start(t, h, "t3", input(3, "toolusage"))
-	if res.Final != "tool done" {
-		t.Fatalf("toolusage Final = %q, want %q", res.Final, "tool done")
+	if res.Final != "tool done" || !slices.Equal(res.ClosingTexts, []string{"tool done"}) {
+		t.Fatalf("toolusage Final = %q, replies = %q", res.Final, res.ClosingTexts)
 	}
 
 	// Mid-reply steer does not split an in-flight reply and separates the steered reply after usage_update.
@@ -1555,11 +1596,11 @@ func TestToolUpdateUnwrapsMCPCalls(t *testing.T) {
 		},
 		{
 			id:         "c10",
-			name:       "mcp_dyna_advisor",
-			title:      "mcp_dyna_advisor",
+			name:       "mcp_dyna_question",
+			title:      "mcp_dyna_question",
 			input:      `{"prompt":"which cache?"}`,
-			wantTool:   "mcp__dyna__advisor",
-			wantLabel:  "mcp__dyna__advisor",
+			wantTool:   "mcp__dyna__question",
+			wantLabel:  "mcp__dyna__question",
 			wantArgKey: "prompt",
 			wantArgVal: "which cache?",
 		},
@@ -1739,14 +1780,8 @@ func TestExistingSessionMovesToPerBoxGeminiDirViaHandoff(t *testing.T) {
 	if second.Final != "after isolation" {
 		t.Fatalf("second turn final = %q", second.Final)
 	}
-	var sawHandoff bool
-	for _, m := range r2.messages(t) {
-		if m.Method == "session/prompt" && strings.Contains(string(m.Params), "before isolation") {
-			sawHandoff = true
-		}
-	}
-	if !sawHandoff {
-		t.Fatal("post-upgrade prompt did not carry the mirror handoff from before isolation")
+	if got := lastPrompt(t, r2); !strings.Contains(got, handoff.Recovery) || strings.Contains(got, "before isolation") {
+		t.Fatalf("post-upgrade prompt carries no recovery, or replays the conversation before isolation: %s", got)
 	}
 	meta2, err := readMeta(sessions)
 	if err != nil || meta2.SessionID == "" {
@@ -1799,7 +1834,7 @@ func TestSyncTokenUpdatesOnRespawnAfterAccountSwap(t *testing.T) {
 	h.mu.Lock()
 	p := h.p
 	h.mu.Unlock()
-	p.kill()
+	p.client.Kill()
 	tmp := filepath.Join(accountDir, "antigravity-acp", ".swap-tmp")
 	if err := os.WriteFile(tmp, []byte("TOKEN-ACCOUNT-B"), 0o600); err != nil {
 		t.Fatal(err)
@@ -1867,4 +1902,66 @@ func TestSyncTokenRefusesSymlinksAndBadSizes(t *testing.T) {
 			t.Fatal("oversized token succeeded")
 		}
 	})
+}
+
+// The receipt returns before the image is necessarily on stdin. A user action
+// immediately afterwards must still reach the CLI after the image.
+func TestSandboxImageBeforeUserSteerOrCancel(t *testing.T) {
+	for _, next := range []string{"steer", "cancel"} {
+		t.Run(next, func(t *testing.T) {
+			h, r, _ := open(t, nil, func(c *Config) { c.MCPServers[0].Name = "sandbox"; c.CancelTimeout = 3 * time.Second })
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			started := make(chan struct{})
+			done := make(chan contract.TurnEnded, 1)
+			go func() {
+				res, _ := h.Start(ctx, "t", []contract.TurnInput{input(1, "hold")}, func() { close(started) })
+				done <- res
+			}()
+			<-started
+			send := h.SandboxRead()
+			stopped, stop := context.WithCancel(ctx)
+			stop()
+			if _, err := send(stopped, "image/png", "eA=="); !errors.Is(err, context.Canceled) {
+				t.Fatalf("cancelled read: %v", err)
+			}
+			if _, err := send(ctx, "image/png", "eA=="); err != nil {
+				t.Fatal(err)
+			}
+			want := contract.TurnCompleted
+			if next == "steer" {
+				if err := h.Steer(ctx, input(2, "change course")); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				want = contract.TurnStopped
+				if err := h.Abort(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if res := <-done; res.Outcome != want {
+				t.Fatalf("result: %+v", res)
+			}
+			var sent []string
+			for _, m := range r.messages(t) {
+				switch m.Method {
+				case "session/prompt":
+					if bytes.Contains(m.Params, []byte(`"type":"image"`)) {
+						sent = append(sent, "image")
+					} else {
+						sent = append(sent, "text")
+					}
+				case "session/cancel":
+					sent = append(sent, "cancel")
+				}
+			}
+			last := "text"
+			if next == "cancel" {
+				last = "cancel"
+			}
+			if !slices.Equal(sent, []string{"text", "image", last}) {
+				t.Fatalf("wire order: %v", sent)
+			}
+		})
+	}
 }

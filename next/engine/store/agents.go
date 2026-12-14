@@ -41,14 +41,6 @@ func scanAgent(row interface{ Scan(...any) error }) (Agent, error) {
 	return a, err
 }
 
-// StartAgent records a turn the engine asked a box to run.
-func (s *Store) StartAgent(ctx context.Context, a Agent) error {
-	return s.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, "INSERT INTO agents(id,session,turn,name,state,started_at) VALUES(?,?,?,?,?,?)", a.ID, a.Session, a.Turn, a.Name, AgentRunning, a.Started.UnixMilli())
-		return err
-	})
-}
-
 // AgentFile records where the agent's turn begins in its session's transcript, once the box has opened it. A workflow agent that
 // a box restart moved to another place reads its progress from there.
 func (s *Store) AgentFile(ctx context.Context, session contract.SessionID, id contract.AgentID, transcript string, offset int64) error {
@@ -62,12 +54,25 @@ func (s *Store) AgentFile(ctx context.Context, session contract.SessionID, id co
 }
 
 // EndAgent records the end of a running agent turn. A turn that already ended keeps its first end.
-func (s *Store) EndAgent(ctx context.Context, session contract.SessionID, id contract.AgentID, outcome contract.TurnOutcome, usage contract.Usage, at time.Time) error {
-	return s.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, "UPDATE agents SET state=?,ended_at=?,model=?,input_tokens=?,output_tokens=?,cache_read_tokens=?,cache_write_tokens=? WHERE id=? AND session=? AND state=?",
+func (s *Store) EndAgent(ctx context.Context, session contract.SessionID, ended contract.AgentEndedRequest, at time.Time) (bool, error) {
+	var changed bool
+	err := s.Write(ctx, func(tx *sql.Tx) error {
+		id, outcome, usage := ended.ID, ended.Outcome, ended.Usage
+		res, err := tx.ExecContext(ctx, `UPDATE agents SET state=?,ended_at=?,model=?,input_tokens=?,output_tokens=?,cache_read_tokens=?,cache_write_tokens=? WHERE id=? AND session=? AND state=?
+ AND (run='' OR EXISTS (SELECT 1 FROM wf_nodes n WHERE n.run=agents.run AND n.key=agents.node AND n.agent=agents.id))`,
 			outcome, at.UnixMilli(), usage.Model, usage.InputTokens, usage.OutputTokens, usage.CacheReadTokens, usage.CacheWriteTokens, id, session, AgentRunning)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil || n == 0 {
+			return err
+		}
+		changed = true
+		_, err = tx.ExecContext(ctx, "DELETE FROM agent_conversations WHERE session=? AND agent=? AND (? OR name LIKE 'once-%')", session, id, ended.Abandoned)
 		return err
 	})
+	return changed, err
 }
 
 // Agent reads one agent turn by its ID.
@@ -75,39 +80,12 @@ func (s *Store) Agent(ctx context.Context, id contract.AgentID) (Agent, error) {
 	return scanAgent(s.Read().QueryRowContext(ctx, "SELECT "+agentColumns+" FROM agents WHERE id=?", id))
 }
 
-// LastAgentEnd returns when the session's latest turn of the named agent ended (a workflow run's agents aside), or the zero time when it has none.
-func (s *Store) LastAgentEnd(ctx context.Context, session contract.SessionID, name string) (time.Time, error) {
-	var at sql.NullInt64
-	err := s.Read().QueryRowContext(ctx, "SELECT MAX(ended_at) FROM agents WHERE session=? AND name=? AND ended_at>0 AND run=''", session, name).Scan(&at)
-	if !at.Valid {
-		return time.Time{}, err
-	}
-	return time.UnixMilli(at.Int64), err
-}
-
-// TurnDelivery returns one delivery that a turn took, which files an agent's transcript under that turn.
-func (s *Store) TurnDelivery(ctx context.Context, session contract.SessionID, turn contract.TurnID) (contract.DeliverySeq, error) {
-	var seq contract.DeliverySeq
-	err := s.Read().QueryRowContext(ctx, "SELECT seq FROM deliveries WHERE to_kind='session' AND to_id=? AND turn=? ORDER BY seq LIMIT 1", session, turn).Scan(&seq)
-	return seq, err
-}
-
-// RoomAdvisorProfile is the room's advisor setting: a profile, or none. A room that is not open has none.
-func (s *Store) RoomAdvisorProfile(ctx context.Context, room contract.RoomID) (contract.ProfileName, error) {
-	var profile contract.ProfileName
-	err := s.Read().QueryRowContext(ctx, "SELECT advisor_profile FROM rooms WHERE id=? AND state='open'", room).Scan(&profile)
-	if err == sql.ErrNoRows {
-		return "", nil
-	}
-	return profile, err
-}
-
-// SetRoomAdvisorProfile sets the room's advisor setting.
-func (s *Store) SetRoomAdvisorProfile(ctx context.Context, room contract.RoomID, profile contract.ProfileName) error {
-	return s.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, "UPDATE rooms SET advisor_profile=? WHERE id=? AND state='open'", profile, room)
-		return err
-	})
+// WorkflowAgentVia reads a worker's post address only if the node still belongs to this agent attempt.
+func (s *Store) WorkflowAgentVia(ctx context.Context, a Agent) (contract.WorkflowVia, error) {
+	via := contract.WorkflowVia{Run: a.Run, Node: a.Node}
+	err := s.Read().QueryRowContext(ctx, `SELECT r.name,n.label,n.item FROM wf_nodes n JOIN wf_runs r ON r.id=n.run
+ WHERE n.run=? AND n.key=? AND n.agent=? AND r.session=?`, a.Run, a.Node, a.ID, a.Session).Scan(&via.Name, &via.Label, &via.Item)
+	return via, err
 }
 
 // AgentRange is where the agent's turn lies in its transcript file: from its start to the start of the next agent turn in the same file, or to
@@ -122,7 +100,7 @@ func (s *Store) AgentRange(ctx context.Context, a Agent) (TranscriptTurnRange, e
 	return r, err
 }
 
-// RunningAgents lists the session's agent turns that have not ended.
-func (s *Store) RunningAgents(ctx context.Context, session contract.SessionID) ([]Agent, error) {
-	return queryAll(ctx, s.Read(), func(rows scanner) (Agent, error) { return scanAgent(rows) }, "SELECT "+agentColumns+" FROM agents WHERE session=? AND state=? ORDER BY started_at", session, AgentRunning)
+// RunningLegacyAgents lists unfinished calls from older boxes, never a workflow run's agents.
+func (s *Store) RunningLegacyAgents(ctx context.Context, session contract.SessionID) ([]Agent, error) {
+	return queryAll(ctx, s.Read(), func(rows scanner) (Agent, error) { return scanAgent(rows) }, "SELECT "+agentColumns+" FROM agents WHERE session=? AND run='' AND state=? ORDER BY started_at", session, AgentRunning)
 }

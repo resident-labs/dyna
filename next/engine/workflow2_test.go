@@ -360,6 +360,77 @@ func TestNodeStartSavesAgentResultsAndNeverExecResults(t *testing.T) {
 	}
 }
 
+// A run's agent has no parent delivery. Its prompt and later
+// inputs all carry deliveryId "0", even for another turn in the same named file.
+func TestWorkflowAgentConversation(t *testing.T) {
+	r := newWF2Rig(t)
+	run := r.run(wf2OneShot).Run
+	const path = "agents/wf-1/a.jsonl"
+	start := func(key string, offset int64) contract.AgentID {
+		t.Helper()
+		agent := r.nodeStart(run, key, contract.Workflow2Agent, func(q *contract.Workflow2NodeStartRequest) { q.Name = "reader" })
+		if err := r.st.AgentFile(r.ctx, r.child, agent.Agent, path, offset); err != nil {
+			t.Fatal(err)
+		}
+		return agent.Agent
+	}
+	id := start("first", 0)
+	read := func() []contract.TranscriptItem {
+		t.Helper()
+		page, problem := r.s.TranscriptRead(r.ctx, ownerCaller, contract.TranscriptReadRequest{Session: r.child, Agent: id})
+		if problem != nil || len(page.Turns) != 1 || page.Turns[0].ID != contract.TurnID(id) {
+			t.Fatalf("agent turn: %v %+v", problem, page.Turns)
+		}
+		return page.Turns[0].Items
+	}
+	prompt := strings.Repeat("a", 8200)
+	first := `{"type":"message","id":"p","message":{"role":"user","deliveryId":"0","content":[{"type":"text","text":"` + prompt + `"}]}}
+{"type":"message","id":"a","message":{"role":"assistant","content":[{"type":"toolCall","id":"c","name":"read","arguments":{}}]}}
+{"type":"message","id":"r","message":{"role":"toolResult","toolCallId":"c","content":[{"type":"text","text":"hello"},{"type":"image","mimeType":"image/png","data":"iVBORw0KGgo="}]}}
+`
+	if _, problem := appendTranscript(r.s, r.ctx, r.owner, path, 0, first); problem != nil {
+		t.Fatal(problem)
+	}
+	items := read()
+	if len(items) != 2 || items[0].Kind != contract.TranscriptSteer || !items[0].More || items[1].Tool != "read" || items[1].Output != "hello" {
+		t.Fatalf("running agent: %+v", items)
+	}
+	media, data, problem := r.s.TranscriptImage(r.ctx, ownerCaller, r.child, items[1].Turn, items[1].ID)
+	if problem != nil || media != "image/png" || string(data) != "\x89PNG\r\n\x1a\n" {
+		t.Fatalf("agent image: %s %q %v", media, data, problem)
+	}
+	if _, _, problem := r.s.TranscriptImage(r.ctx, ownerCaller, r.root, items[1].Turn, items[1].ID); problem == nil || problem.Code != contract.ErrNotFound {
+		t.Fatalf("wrong session: %v", problem)
+	}
+	chunk, problem := r.s.TranscriptRead(r.ctx, ownerCaller, contract.TranscriptReadRequest{Session: r.child, Agent: id, Turn: contract.TurnID(id), Item: items[0].ID, Part: contract.TranscriptPartText})
+	if problem != nil || chunk.Chunk != prompt {
+		t.Fatalf("full prompt: %v, %d bytes", problem, len(chunk.Chunk))
+	}
+	last := `{"type":"message","id":"s","message":{"role":"user","deliveryId":"0","content":"use blue"}}
+{"type":"message","id":"b","message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}
+`
+	if _, problem := appendTranscript(r.s, r.ctx, r.owner, path, int64(len(first)), last); problem != nil {
+		t.Fatal(problem)
+	}
+	r.nodeEnd(run, "first", contract.Workflow2NodeDone, `"done"`)
+	offset := int64(len(first) + len(last))
+	second := start("second", offset)
+	next := `{"type":"message","id":"p2","message":{"role":"user","deliveryId":"0","content":"next prompt"}}
+{"type":"message","id":"a2","message":{"role":"assistant","content":[{"type":"text","text":"next reply"}]}}
+`
+	if _, problem := appendTranscript(r.s, r.ctx, r.owner, path, offset, next); problem != nil {
+		t.Fatal(problem)
+	}
+	items = read()
+	if len(items) != 4 || items[2].Kind != contract.TranscriptSteer || items[2].Text != "use blue" || items[2].ID == items[0].ID || items[3].Text != "done" {
+		t.Fatalf("finished agent: %+v", items)
+	}
+	id = second
+	if items = read(); len(items) != 2 || items[0].Text != "next prompt" || items[1].Text != "next reply" || items[1].Turn != contract.TurnID(second) {
+		t.Fatalf("next agent: %+v", items)
+	}
+}
+
 func TestAReconnectingBoxLeavesItsRunsAgentsRunning(t *testing.T) {
 	r := newWF2Rig(t)
 	started := r.run(wf2OneShot)
@@ -367,13 +438,6 @@ func TestAReconnectingBoxLeavesItsRunsAgentsRunning(t *testing.T) {
 	r.s.stopOrphanedAgents(r.ctx, r.child)
 	if row, err := r.st.Agent(r.ctx, agent.Agent); err != nil || row.State != store.AgentRunning {
 		t.Fatalf("a run's agent was stopped as an orphan: %v %+v", err, row)
-	}
-	// The advisor's catch-up reads its own turns' ends, not a run agent's of the same name.
-	if _, problem := r.s.Workflow2NodeEnd(r.ctx, r.owner, contract.Workflow2NodeEndRequest{Run: started.Run, Key: "a1", State: contract.Workflow2NodeDone, Result: `"x"`}); problem != nil {
-		t.Fatal(problem)
-	}
-	if at, err := r.st.LastAgentEnd(r.ctx, r.child, "a1"); err != nil || !at.IsZero() {
-		t.Fatalf("a run agent's end counts as the advisor's: %v %v", at, err)
 	}
 }
 
@@ -457,6 +521,62 @@ func TestSteerAndStopNameNodesAndFollowV1Authority(t *testing.T) {
 	}
 	if problem := steer(r.owner, ""); problem == nil || problem.Code != contract.ErrConflict {
 		t.Fatalf("steer an ended run: %v", problem)
+	}
+}
+
+func TestWorkflowInboxMasksStatusAndLiveJSONButDeliversTheOriginal(t *testing.T) {
+	r := newWF2Rig(t)
+	run := r.run(wf2Inbox)
+	const raw = `{"key":"abcdefghijkl","other":[9007199254740993,1.23e+400,{"key":"state"}]}`
+	const want = `{"key":"[masked]","other":[9007199254740993,1.23e+400,{"key":"state"}]}`
+	const text = "review password=abcdefghij12"
+	// A row already in the inbox and a newly sent item must both be safe to show.
+	if _, err := r.st.AddWorkflow2Item(r.ctx, store.Workflow2NewItem{ID: "wi_old", Room: r.room, Name: "reviews", From: r.owner, Text: text, Data: raw, At: r.now()}); err != nil {
+		t.Fatal(err)
+	}
+	sub, events := r.s.live.Subscribe(r.room, 16)
+	defer r.s.live.Unsubscribe(sub)
+	if _, problem := r.s.Workflow2Send(r.ctx, r.owner, contract.Workflow2SendRequest{Name: "reviews", Text: text, Data: raw}); problem != nil {
+		t.Fatal(problem)
+	}
+	check := func(item contract.Workflow2Item) {
+		t.Helper()
+		if string(item.Data) != want || item.Text != "review password=[masked]" {
+			t.Errorf("masked item: %s, %q", item.Data, item.Text)
+		}
+	}
+	status := r.status(run.Run)
+	if _, err := json.Marshal(status); err != nil {
+		t.Errorf("serialize status: %v", err)
+	}
+	if len(status.Items) != 2 {
+		t.Fatalf("status: %d items", len(status.Items))
+	}
+	for _, item := range status.Items {
+		check(item)
+	}
+	taken, problem := r.s.Workflow2Take(r.ctx, r.owner, contract.Workflow2TakeRequest{Run: run.Run, Max: 2})
+	if problem != nil || len(taken.Items) != 2 {
+		t.Fatalf("take: %v, %d items", problem, len(taken.Items))
+	}
+	for _, item := range taken.Items {
+		if string(item.Data) != raw || item.Text != text {
+			t.Errorf("changed the script's input: %s, %q", item.Data, item.Text)
+		}
+	}
+	changes := 0
+	for len(events) > 0 {
+		event := <-events
+		if item, ok := event.Body.(contract.Workflow2ItemChanged); ok {
+			if _, err := json.Marshal(event); err != nil {
+				t.Errorf("serialize live event: %v", err)
+			}
+			check(item.Item)
+			changes++
+		}
+	}
+	if changes != 3 {
+		t.Fatalf("got %d live changes, want one send and two takes", changes)
 	}
 }
 
@@ -957,5 +1077,52 @@ func TestARunsPostAnswersItsOwnersParent(t *testing.T) {
 	}
 	if kind != string(contract.ReplyFinal) || target != string(r.lead) || !strings.Contains(home, "feed") {
 		t.Fatalf("reply %s to %s in %s", kind, target, home)
+	}
+}
+
+// dyna_workflows lists the session's live runs, and root's also names the inboxes whose items wait with no run.
+func TestTheWorkflowSectionListsLiveRunsAndRootsOrphanInboxes(t *testing.T) {
+	r := newWF2Rig(t)
+	section := func(who contract.SessionID) string {
+		t.Helper()
+		got, problem := r.s.ContextSnapshot(r.ctx, asSession(who), contract.ContextSnapshotRequest{Section: contract.ContextWorkflows})
+		if problem != nil {
+			t.Fatal(problem)
+		}
+		if len(got.Sections) == 0 {
+			return ""
+		}
+		return got.Sections[0].Text
+	}
+	if text := section(r.child); text != "" {
+		t.Fatalf("with no runs: %q", text)
+	}
+	oneShot := r.run(wf2OneShot)
+	r.nodeStart(oneShot.Run, "a1", contract.Workflow2Agent)
+	if _, problem := r.s.Workflow2StatusLine(r.ctx, r.owner, contract.Workflow2StatusLineRequest{Run: oneShot.Run, Text: "looking token=" + strings.Repeat("a1", 12)}); problem != nil {
+		t.Fatal(problem)
+	}
+	inbox := r.run(wf2Inbox)
+	for _, text := range []string{"one", "two"} {
+		if _, problem := r.s.Workflow2Send(r.ctx, ownerCaller, contract.Workflow2SendRequest{Room: r.room, Name: "reviews", Text: text}); problem != nil {
+			t.Fatal(problem)
+		}
+	}
+	// Both started in the same millisecond, so their order is the IDs', which are random.
+	want := []string{string(inbox.Run) + " reviews: running; nodes 0 running, 0 done, 0 failed; inbox 2 waiting", string(oneShot.Run) + " sweep: running; nodes 1 running, 0 done, 0 failed; status: looking token=[masked]"}
+	if text := section(r.child); !slices.Contains([]string{want[0] + "\n" + want[1], want[1] + "\n" + want[0]}, text) {
+		t.Fatalf("owner's section:\n%s\nwant:\n%s", text, want)
+	}
+	if text := section(r.root); text != "" {
+		t.Fatalf("root's section with no orphan inbox: %q", text)
+	}
+	if _, problem := r.s.Workflow2Stop(r.ctx, r.owner, contract.Workflow2StopRequest{Run: inbox.Run}); problem != nil {
+		t.Fatal(problem)
+	}
+	if text := section(r.root); text != "inbox reviews: 2 waiting, no run" {
+		t.Fatalf("root's section: %q", text)
+	}
+	if text := section(r.child); strings.Contains(text, "reviews") {
+		t.Fatalf("a stopped run is still listed: %q", text)
 	}
 }

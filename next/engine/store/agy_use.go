@@ -117,7 +117,7 @@ func (s *Store) FinishAgySwitch(ctx context.Context, id contract.AccountID, now 
 			resumed = nil
 		}
 		if !limited {
-			if _, err := tx.ExecContext(ctx, "UPDATE sessions SET model_retry_at=?1 WHERE model_retry_at>?1 AND state='open' AND closed_at IS NULL AND id IN (SELECT session FROM boxes WHERE harness=?2)", now.UnixMilli(), contract.HarnessAgy); err != nil {
+			if err := releaseModelRetries(ctx, tx, now, true, nil); err != nil {
 				return err
 			}
 		}

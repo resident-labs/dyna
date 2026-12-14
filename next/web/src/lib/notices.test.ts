@@ -56,6 +56,8 @@ test("the catalog says which events the feed shows and which stand in their own 
   assert.equal(notice(event({ type: "session.account_changed", body: { session: "ses_01WORKER", account: "acc_b", label: "Claude 2" } }), { name })?.line, "api-worker switched to Claude 2");
   assert.equal(shown({ type: "conversation.read", body: { room: "r", conversation: { kind: "feed" }, seq: 1 } }), undefined);
   // A replaced box's row and its words come from the same notice.
+  const moved = event({ type: "session.restarted", body: { session: "ses_01WORKER", previousBox: "old", previousHost: "north" } });
+  assert.equal(notice(moved, { name })?.line, "api-worker got a fresh box. The old workspace stayed on north. Jobs and unpushed files did not move.");
   const replaced = event({ type: "session.restarted", body: { session: "ses_01WORKER" } });
   const [row] = feedRows([replaced], { kind: "feed" }).filter(row => row.kind !== "day");
   assert.equal(row.kind === "notice" && notice(row.event, { name })?.line, "api-worker's box was replaced. Unpushed work in the old volume is gone.");

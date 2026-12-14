@@ -26,7 +26,7 @@ const (
 )
 
 // Subscription is a hook as a typed event subscription (spec 8.5). Exactly
-// one of On and Every, and exactly one of Wake, Run, Workflow and Inbox, is set. Wake is the ID of the session it wakes.
+// one of On and Every, and exactly one of Wake, Run and Inbox, is set (Workflow and Parent, from workflows v1, are refused). Wake is the ID of the session it wakes.
 type Subscription struct {
 	ID         SubscriptionID        `json:"id"`
 	Scope      SubscriptionScope     `json:"scope"`
@@ -74,14 +74,14 @@ type SubscriptionAddRequest struct {
 	On         []EventType           `json:"on,omitempty" desc:"Event types that fire it, such as github.pr.opened; dyna subscription events lists them. Give on, every, or both for a digest: with both, the matching events gather and each every that has any wakes once with all of them."`
 	Where      []string              `json:"where,omitempty" desc:"Filters on repo, author, actor, label, kind, number or service: key=value, key!=value or text~value; all must hold; kind=a,b matches any."`
 	Every      Duration              `json:"every,omitempty" desc:"A schedule, as a duration string such as 1h, 15m or 90s, of at least 1m. Give on, every, or both for a digest, which needs wake."`
-	Wake       string                `json:"wake,omitempty" desc:"The session to wake: a name in the room, such as upstream-sync, or a ses_… ID. Give wake, run or workflow."`
-	Run        *RunSpec              `json:"run,omitempty" desc:"A command for a small box: command, image (base, or an image folder of the room's default repository), size (small or agent), and optional host and files. Owner or root only. Give wake, run or workflow."`
-	Workflow   *WorkflowSubscription `json:"workflow,omitempty" desc:"{script, args}: starts a service, one run that handles each matching event through serve(handler) in its script. Root or owner, room scope."`
-	Inbox      string                `json:"inbox,omitempty" desc:"The name of a workflows v2 inbox in the room: each matching event, or each tick of every alone, becomes an item there. Root or owner, room scope."`
-	Key        string                `json:"key,omitempty" desc:"A key's events are handled one at a time, keys at once: a literal, or a template with {repo} and {number}, such as {repo}#{number}."`
-	Latest     bool                  `json:"latest,omitempty" desc:"Keep only the newest waiting event per key; an event in a handler is never replaced."`
-	Parent     SessionID             `json:"parent,omitempty" desc:"The session the service reports to and that may steer it; root by default, or when it has closed."`
-	IncludeOwn bool                  `json:"includeOwn,omitempty" desc:"Own account is the GitHub account Dyna acts as in this room. Allow its comments, reviews and metadata to start workflows; own pushes, merges and CI always may."`
+	Wake       string                `json:"wake,omitempty" desc:"The session to wake: a name in the room, such as upstream-sync, or a ses_… ID. Give wake, run or inbox."`
+	Run        *RunSpec              `json:"run,omitempty" desc:"A command for a small box: command, image (base, or an image folder of the room's default repository), size (small or agent), and optional host and files. Owner or root only. Give wake, run or inbox."`
+	Workflow   *WorkflowSubscription `json:"workflow,omitempty" desc:"Refused: workflows v1's services are gone; use inbox."`
+	Inbox      string                `json:"inbox,omitempty" desc:"A workflow inbox in the room, the meta.name of a persistent run: each matching event, or each tick of every alone, becomes an item there, and waits while no run holds the name. Root or owner, room scope."`
+	Key        string                `json:"key,omitempty" desc:"An inbox item's key: a literal, or a template with {repo} and {number}, such as {repo}#{number}."`
+	Latest     bool                  `json:"latest,omitempty" desc:"With key: a new item replaces a waiting item of the same key, never one being handled."`
+	Parent     SessionID             `json:"parent,omitempty" desc:"Refused: workflows v1's services are gone; an inbox's run reports to the session that started it."`
+	IncludeOwn bool                  `json:"includeOwn,omitempty" desc:"Own account is the GitHub account Dyna acts as in this room. Allow its comments, reviews and metadata, and PRs the room's own sessions open, to become inbox items; own pushes, merges and CI always may."`
 }
 
 // UnmarshalJSON refuses a number for every and an object for session or wake, naming the field and the form it takes.

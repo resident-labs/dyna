@@ -104,28 +104,30 @@ func TestSubscriptionWorkflowDescription(t *testing.T) {
 		}
 	}
 }
-func TestSubscriptionFollowUpRequests(t *testing.T) {
+
+// subscription list printed an inbox subscription as wake with no target (sub_01M9GZWATAX572PV6ACY6T735J).
+func TestSubscriptionLineShowsItsInbox(t *testing.T) {
+	sub := contract.Subscription{ID: "sub_a", Scope: contract.ScopeRoom, On: []contract.EventType{"github.pr.changed"}, Inbox: "pr-review", Key: "{repo}#{number}", Latest: true}
+	if line := describeSubscription(contract.SubscriptionInfo{Subscription: sub}); !strings.Contains(line, "\tinbox pr-review by {repo}#{number}, latest\t") {
+		t.Fatal(line)
+	}
+}
+
+// add sends --inbox with its key, and passes workflows v1's --workflow and --parent on for the engine to refuse with the next step.
+func TestSubscriptionAddRequests(t *testing.T) {
 	for _, tc := range []struct {
-		args         []string
-		method, body string
+		args []string
+		body string
 	}{
-		{[]string{"fire", "sub"}, "fire", "{\"id\":\"sub\"}"},
-		{[]string{"fire", "sub", "--data", `{"brief":"review"}`}, "fire", `{"id":"sub","data":{"brief":"review"}}`},
-		{[]string{"fire", "sub", "--data", "null"}, "fire", `{"id":"sub","data":null}`},
-		{[]string{"fire", "sub", "--key", "", "--event", "{\"type\":\"hook.due\",\"body\":{}}"}, "fire", "{\"id\":\"sub\",\"key\":\"\",\"event\":{\"type\":\"hook.due\",\"body\":{}}}"},
-		{[]string{"update", "sub", "--latest=false", "--key", "", "--parent", "", "--where", "kind=pushed,opened"}, "update", "{\"id\":\"sub\",\"latest\":false,\"key\":\"\",\"parent\":\"\",\"where\":[\"kind=pushed,opened\"]}"},
-		{[]string{"update", "sub", "--where", ""}, "update", `{"id":"sub","where":[]}`},
-		{[]string{"update", "sub", "--on", "github.pr.changed", "--on", "github.ci.finished"}, "update", `{"id":"sub","on":["github.pr.changed","github.ci.finished"]}`},
-		{[]string{"update", "sub", "--on", "", "--every", "10m"}, "update", `{"id":"sub","on":[],"every":"10m"}`},
-		{[]string{"update", "sub", "--every", "", "--on", "notice.posted"}, "update", `{"id":"sub","on":["notice.posted"],"every":""}`},
-		{[]string{"state", "sub"}, "state", "{\"id\":\"sub\"}"},
-		{[]string{"state", "sub", "--key", "", "--value", "null"}, "state", "{\"id\":\"sub\",\"key\":\"\",\"value\":null}"},
+		{[]string{"add", "--room", "r", "--on", "github.pr.changed", "--inbox", "pr-review", "--key", "{repo}#{number}", "--latest", "--include-own"}, `{"scope":"room","room":"r","on":["github.pr.changed"],"inbox":"pr-review","key":"{repo}#{number}","latest":true,"includeOwn":true}`},
+		{[]string{"add", "--room", "r", "--every", "1h", "--workflow", "old.js"}, `{"scope":"room","room":"r","every":"1h","workflow":{"script":""}}`},
+		{[]string{"add", "--room", "r", "--every", "1h", "--inbox", "n", "--parent", "root"}, `{"scope":"room","room":"r","every":"1h","inbox":"n","parent":"root"}`},
 	} {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
 			called := false
 			c := &socketClient{http: &http.Client{Transport: guidanceTransport(func(r *http.Request) (*http.Response, error) {
 				called = true
-				if r.URL.Path != "/v1/subscription."+tc.method {
+				if r.URL.Path != "/v1/subscription.add" {
 					t.Fatal(r.URL.Path)
 				}
 				var got, want any
@@ -138,9 +140,10 @@ func TestSubscriptionFollowUpRequests(t *testing.T) {
 				if !reflect.DeepEqual(got, want) {
 					t.Fatalf("got %#v want %#v", got, want)
 				}
-				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("{}"))}, nil
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"id":"sub_a"}`))}, nil
 			})}}
 			cmd := subscriptionCommand(func() *socketClient { return c })
+			cmd.SetOut(io.Discard)
 			cmd.SetArgs(tc.args)
 			if err := cmd.Execute(); err != nil {
 				t.Fatal(err)
@@ -150,13 +153,7 @@ func TestSubscriptionFollowUpRequests(t *testing.T) {
 			}
 		})
 	}
-}
-func TestSubscriptionFollowUpRejectsInvalidInput(t *testing.T) {
-	for _, args := range [][]string{{"fire", "sub", "--data", "{"}, {"fire", "sub", "--data", "null", "--event", "{}"}, {"fire", "sub", "--event", "{"}, {"update", "sub", "--args", "{}"}, {"state", "sub", "--value", "null"}, {"state", "sub", "--key", "k", "--value", "{"}} {
-		cmd := subscriptionCommand(func() *socketClient { t.Fatal("unexpected request"); return nil })
-		cmd.SetArgs(args)
-		if err := cmd.Execute(); err == nil {
-			t.Fatalf("accepted %v", args)
-		}
+	if cmd, _, _ := subscriptionCommand(nil).Find([]string{"add"}); cmd.Flags().Lookup("inbox").Hidden || !cmd.Flags().Lookup("workflow").Hidden {
+		t.Fatal("add shows --workflow or hides --inbox")
 	}
 }

@@ -41,7 +41,7 @@ func TestAQueuedCallCarriesTheEnginesReason(t *testing.T) {
 	if !errors.As(err, &api) || api.code != contract.ErrInvalid || err.Error() != "box API post: 400 Bad Request: unknown session @ses_1" {
 		t.Fatalf("%v", err)
 	}
-	if err := c.WorkflowStepEnd(ctx, contract.WorkflowStepEndRequest{Key: "k"}); err == nil || !strings.Contains(err.Error(), "box API workflow.step_end: 400 Bad Request: unknown session @ses_1") {
+	if err := c.WorkflowStepEnd(ctx, contract.WorkflowStepEndRequest{Key: "k"}); err == nil || !strings.Contains(err.Error(), "box API workflow1.step_end: 400 Bad Request: unknown session @ses_1") {
 		t.Fatalf("%v", err)
 	}
 }

@@ -2,13 +2,16 @@ package agent
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/harness/agy"
 	"github.com/resident-labs/dyna/harness/agy/fakeagent"
 )
 
@@ -166,5 +169,115 @@ func TestOpenAgyRefusesWithoutAnExit(t *testing.T) {
 		if _, err := openAgy(t.Context(), hello, c.proxy, "/box/work", t.TempDir(), t.TempDir(), nil, &activity{}, func(string) {}); err == nil || !strings.Contains(err.Error(), "agy is not started") {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+}
+
+func TestAgySetupRefusalParksTheTurnUntilANewWake(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(fakeagent.EnvVar, "1")
+	for env, refusal := range map[string]error{"FAKE_AGY_AUTH_FAIL": agy.ErrSignInRequired, "FAKE_AGY_AUTH_SUBSCRIPTION": agy.ErrSubscriptionRequired} {
+		t.Run(env, func(t *testing.T) {
+			log := filepath.Join(t.TempDir(), "agent.log")
+			t.Setenv("FAKE_AGY_LOG", log)
+			t.Setenv(env, "1")
+			account := t.TempDir()
+			writeFakeAgyToken(t, account)
+			hello := contract.BoxHelloResponse{Harness: contract.HarnessAgy, Agy: &contract.BoxAgy{Binary: exe, GeminiDir: account, Exit: contract.AgyExitPath}, Model: contract.ModelChoice{ID: "gemini-3.8-flash", Thinking: contract.ThinkingLow}}
+			var notice string
+			h, err := openAgy(t.Context(), hello, "127.0.0.1:7782", t.TempDir(), t.TempDir(), t.TempDir(), nil, &activity{}, func(text string) { notice = text })
+			if err != nil || notice != refusal.Error() {
+				t.Fatalf("startup notice: %q, error: %v", notice, err)
+			}
+			defer h.Close()
+			sink := &sinkFake{acked: make(map[contract.DeliverySeq]bool), done: make(chan contract.TurnEnded, 1)}
+			runner := &Runner{Harness: h, Sink: sink}
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			start := func(turn contract.TurnID) {
+				t.Helper()
+				msg := contract.TurnStart{Turn: turn, Model: hello.Model, Inputs: []contract.TurnInput{{Delivery: 1, Text: "original brief"}}, Conversation: &contract.ConversationStart{Generation: "g", Summary: "earlier work"}}
+				if err := runner.Handle(ctx, contract.BoxMessage{Body: msg}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			result := func() contract.TurnEnded {
+				t.Helper()
+				select {
+				case got := <-sink.done:
+					runner.turns.Wait()
+					return got
+				case <-ctx.Done():
+					t.Fatal("turn did not settle")
+					return contract.TurnEnded{}
+				}
+			}
+			// Even after sign-in is fixed, replay and idle traffic must not make a second attempt.
+			t.Setenv(env, "")
+			for range 2 {
+				start("t1")
+				if got := result(); got.Turn != "t1" || got.Outcome != contract.TurnFailed || got.Cause != contract.CauseSetupFailed || got.Error != refusal.Error() || got.ModelRetryAfterSeconds != 0 {
+					t.Fatalf("refusal: %+v", got)
+				}
+			}
+			if _, err := h.Compact(t.Context(), 0); err != nil {
+				t.Fatal(err)
+			}
+			if err := runner.Handle(t.Context(), contract.BoxMessage{Body: contract.TurnStop{}}); err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(log)
+			if err != nil || bytes.Count(data, []byte(`"authenticate"`)) != 1 || bytes.Contains(data, []byte(`"session/`)) || h.Generation() != "" || len(sink.acked) != 0 {
+				t.Fatalf("setup consumed work or retried: %s %v", data, err)
+			}
+			// A later attempt may hang in authenticate. The channel still has to receive Stop.
+			t.Setenv("FAKE_AGY_STALL_AUTH", "1")
+			start("t2")
+			waitFor(t, "second authentication attempt", func() bool {
+				data, err := os.ReadFile(log)
+				return err == nil && bytes.Count(data, []byte(`"authenticate"`)) == 2
+			})
+			start("t2") // replay while connecting
+			if err := runner.Handle(ctx, contract.BoxMessage{Body: contract.TurnStop{Turn: "t2"}}); err != nil {
+				t.Fatal(err)
+			}
+			if got := result(); got.Outcome != contract.TurnStopped || got.Cause != contract.CauseNotStarted || h.Generation() != "" || len(sink.acked) != 0 {
+				t.Fatalf("stopped setup: %+v, receipts: %v", got, sink.acked)
+			}
+			t.Setenv("FAKE_AGY_STALL_AUTH", "")
+			start("t3")
+			if got := result(); got.Outcome != contract.TurnCompleted || !sink.acked[1] {
+				t.Fatalf("new wake: %+v, receipts: %v", got, sink.acked)
+			}
+			data, err = os.ReadFile(log)
+			if err != nil || bytes.Count(data, []byte(`"authenticate"`)) != 3 || bytes.Count(data, []byte(`"session/prompt"`)) != 1 || !bytes.Contains(data, []byte("earlier work")) || !bytes.Contains(data, []byte("original brief")) {
+				t.Fatalf("recovered conversation: %s %v", data, err)
+			}
+		})
+	}
+}
+
+func TestAgyOtherStartupErrorsStillFailOpen(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(fakeagent.EnvVar, "1")
+	account, sessions := t.TempDir(), t.TempDir()
+	writeFakeAgyToken(t, account)
+	hello := contract.BoxHelloResponse{Harness: contract.HarnessAgy, Agy: &contract.BoxAgy{Binary: exe, GeminiDir: account, Exit: contract.AgyExitPath}, Model: contract.ModelChoice{ID: "gemini-3.8-flash"}}
+	open := func() (*agySession, error) {
+		return openAgy(t.Context(), hello, "127.0.0.1:7782", t.TempDir(), sessions, t.TempDir(), nil, &activity{}, func(string) {})
+	}
+	h, err := open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.Close()
+	t.Setenv("FAKE_AGY_RESUME_RESTRICTION", "1")
+	if h, err := open(); h != nil || err == nil || !strings.Contains(err.Error(), "session/resume failed") {
+		t.Fatalf("unexpected resume result: %v, %v", h, err)
 	}
 }

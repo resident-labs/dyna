@@ -51,7 +51,7 @@ func (r *Reconciler) roomPass(ctx context.Context, hosts []box.Host) error {
 		return nil
 	}
 	for _, host := range hosts {
-		if host.State != box.HostReady {
+		if host.ExecOnly || host.State != box.HostReady {
 			continue
 		}
 		leftovers, err := r.store.Leftovers(ctx, host.Name)
@@ -134,6 +134,11 @@ func (r *Reconciler) deleteRoom(ctx context.Context, room contract.RoomID, hosts
 	}
 	if r.roomHosts != nil {
 		for _, host := range hosts {
+			// Exec-only hosts receive no room files. Do not invent folder debt
+			// or repay any left over from an earlier engine through this role.
+			if host.ExecOnly {
+				continue
+			}
 			if host.State == box.HostReady {
 				if err := r.roomHosts.RemoveRoom(ctx, host.Name, room); err != nil {
 					return fmt.Errorf("host %s: %w", host.Name, err)

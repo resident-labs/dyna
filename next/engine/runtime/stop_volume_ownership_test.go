@@ -14,6 +14,7 @@ import (
 
 	"github.com/resident-labs/dyna/box/podman"
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/engine/store"
 )
 
 func unusedStopFixture(t *testing.T) *restartFixture {
@@ -94,7 +95,9 @@ func assertVolumeOwnerFencesUse(t *testing.T, f *restartFixture) {
 	if err != nil || updated {
 		t.Fatalf("inventory admitted readiness during physical volume removal: updated=%v err=%v", updated, err)
 	}
-	active, inputs, _, err := f.st.Dispatch(ctx, "s", "too-early", contract.Event{ID: "owned-volume-early-turn", Room: "r", Time: f.now, From: contract.Principal{Kind: contract.PrincipalEngine}}, false)
+	d, err := f.st.DispatchConversation(ctx, "s", "too-early", contract.Event{ID: "owned-volume-early-turn", Room: "r", Time: f.now, From: contract.Principal{Kind: contract.PrincipalEngine}}, false, false, store.ConversationPlan{})
+	active := d.Turn
+	inputs := d.Inputs
 	if err != nil || active != "" || len(inputs) != 0 {
 		t.Fatalf("dispatch admitted work during physical volume removal: %s %v %v", active, inputs, err)
 	}
@@ -173,7 +176,9 @@ func TestStopVolumeOwnershipSpansBothPhysicalDeletions(t *testing.T) {
 				if _, err := f.st.TransitionBox(context.Background(), next, contract.BoxReady, "", contract.Event{ID: "after-volume-ready", Room: "r", Time: f.now, From: contract.Principal{Kind: contract.PrincipalEngine}, Body: contract.BoxChanged{}}); err != nil {
 					t.Fatal(err)
 				}
-				active, inputs, _, err := f.st.Dispatch(context.Background(), "s", "after-volume-turn", contract.Event{ID: "after-volume-turn-event", Room: "r", Time: f.now, From: contract.Principal{Kind: contract.PrincipalEngine}}, false)
+				d, err := f.st.DispatchConversation(context.Background(), "s", "after-volume-turn", contract.Event{ID: "after-volume-turn-event", Room: "r", Time: f.now, From: contract.Principal{Kind: contract.PrincipalEngine}}, false, false, store.ConversationPlan{})
+				active := d.Turn
+				inputs := d.Inputs
 				if err != nil || active != "after-volume-turn" || len(inputs) == 0 {
 					t.Fatalf("wake did not dispatch after physical ownership ended: %s %v %v", active, inputs, err)
 				}

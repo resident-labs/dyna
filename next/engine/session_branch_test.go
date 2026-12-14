@@ -2,7 +2,6 @@ package engine
 
 import (
 	"database/sql"
-	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -89,7 +88,7 @@ func TestPrOpenDefaultsToTheNewestRecordedBranch(t *testing.T) {
 	if err := s.store.AddBranch(ctx, record.Repo, session, "newer", time.Now().Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	s.SetRepositories(&fakeRepos{err: errors.New("no such ref")})
+	s.SetRepositories(&fakeRepos{missing: true})
 	_, problem := s.OpSubmit(ctx, sessionCaller(session), contract.OpSubmitRequest{Operation: contract.Operation{Room: record.Room, Kind: "pr.open", Args: contract.PrOpenArgs{Title: "Trial", Base: "main"}}})
 	if problem == nil || !strings.Contains(problem.Message, "branch newer not found") {
 		t.Fatalf("%+v", problem)

@@ -228,7 +228,7 @@ func TestEnsureShareStartsAMountWhereThereIsNone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "share mount --server /sock --dir " + filepath.Join(dir, "mount") + " --cache " + filepath.Join(dir, "cache")
+	want := "--unit=dyna-share.service --property=NotifyAccess=main -- /bin/dyna share mount --server /sock --dir " + filepath.Join(dir, "mount") + " --cache " + filepath.Join(dir, "cache")
 	if !strings.HasPrefix(string(calls), "fusermount3\n") || !strings.Contains(string(calls), want) {
 		t.Fatalf("calls: %s", calls)
 	}

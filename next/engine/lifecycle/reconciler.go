@@ -30,6 +30,7 @@ type activeStep struct {
 }
 
 type Reconciler struct {
+	engine        enginePlacement
 	hostMemory    func(contract.HostName) int64
 	hostHealth    func(contract.HostName) contract.HostHealth
 	restoring     func(contract.HostName) bool
@@ -192,6 +193,7 @@ func (r *Reconciler) change(ctx context.Context, old, next box.Box, due time.Tim
 	return r.store.SetBoxLifecycle(ctx, old, next, due, failures, event)
 }
 func (r *Reconciler) Pass(ctx context.Context) error {
+	proof := r.observeWaitingBoxes(ctx)
 	r.pass.Lock()
 	defer r.pass.Unlock()
 	unlock := r.store.LockAdmission()
@@ -214,6 +216,10 @@ func (r *Reconciler) Pass(ctx context.Context) error {
 		return err
 	}
 
+	candidates, err := r.PlacementHosts(ctx, hosts, proof)
+	if err != nil {
+		return err
+	}
 	pools, err := r.store.Pools(ctx)
 	if err != nil {
 		return err
@@ -337,23 +343,23 @@ func (r *Reconciler) Pass(ctx context.Context) error {
 			continue
 		}
 		placement := box.Placement{}
-		// A service counts at 1x against the room's limits, which is four quarters of a box's size.
-		cpuMilli, memory := box.RoomQuarters(b.Room, all, holds, b.ID, "")
-		cpuMilli += int64(b.Size.CPUs) * 1000
-		memory += b.Size.MemBytes
-		if row.Limits.CPUs > 0 && cpuMilli > 4000*int64(row.Limits.CPUs) || row.Limits.MemBytes > 0 && memory > 4*row.Limits.MemBytes {
+		if !fitsRoom(row, all, holds) {
 			placement.Reason = box.PendingRoomLimit
 		} else {
-			eligible := hosts
+			eligible := candidates
 			if row.RetryHost != "" && b.Image == "" {
-				eligible = make([]box.Host, 0, len(hosts))
-				for _, host := range hosts {
+				eligible = make([]box.Host, 0, len(candidates))
+				for _, host := range candidates {
 					if host.Name != row.RetryHost {
 						eligible = append(eligible, host)
 					}
 				}
 			}
 			placement = box.Admit(eligible, all, b, row.Only...)
+			if placement.Host == "" && len(candidates) != len(hosts) && deferredForEngine(hosts, all, row) {
+				rows[i].Reason = "" // no new pool request from this snapshot
+				continue
+			}
 		}
 		next := b
 		var admissionCause contract.FailureCause
@@ -380,9 +386,17 @@ func (r *Reconciler) Pass(ctx context.Context) error {
 		if next.State == b.State && next.Reason == b.Reason {
 			continue
 		}
-		changed, err := r.change(ctx, b, next, time.Time{}, row.Failures, admissionCause, "", false, false)
+		event, err := r.event(row.Room, contract.Principal{Kind: contract.PrincipalEngine}, contract.BoxChanged{Cause: admissionCause})
 		if err != nil {
 			return err
+		}
+		changed, err := r.store.AdmitBox(ctx, b, next, row.Failures, event, proof)
+		if err != nil {
+			return err
+		}
+		if !changed && placement.Host != "" {
+			// A stale reservation must not revive an older paid-pool request.
+			rows[i].Reason = ""
 		}
 		if changed {
 			rows[i].Box = next

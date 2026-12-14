@@ -1,4 +1,4 @@
-// Package egress is the only way out of a CI runner's empty network namespace.
+// Package egress serves CI and provider runtimes with empty network namespaces.
 // It tunnels HTTPS to public addresses and refuses everything a job must not
 // reach: loopback, private and link-local ranges, and tailnet addresses. Each job
 // gets its own socket, which is how one job's limits stay apart from another's.
@@ -74,14 +74,26 @@ func Public(addr netip.Addr) bool {
 	return true
 }
 
-var errRefused = errors.New("address is not public")
+// ErrRefused reports a destination denied by address or caller policy.
+var ErrRefused = errors.New("destination refused")
 
 // checkAddress runs after name resolution and before connecting, so a public
 // name that resolves to a private address is refused too.
 func checkAddress(_, address string, _ syscall.RawConn) error {
 	parsed, err := netip.ParseAddrPort(address)
 	if err != nil || !Public(parsed.Addr()) {
-		return errRefused
+		return ErrRefused
+	}
+	// A host's own public addresses are local destinations too. Ask at dial
+	// time, not at process startup, because interfaces can change.
+	local, err := net.InterfaceAddrs()
+	if err != nil {
+		return ErrRefused
+	}
+	for _, a := range local {
+		if prefix, ok := a.(*net.IPNet); ok && prefix.IP.Equal(net.IP(parsed.Addr().AsSlice())) {
+			return ErrRefused
+		}
 	}
 	return nil
 }
@@ -154,11 +166,12 @@ func serve(ctx context.Context, listeners []net.Listener, dial Dial, bound limit
 	for range listeners {
 		shared.jobs = append(shared.jobs, &job{slots: make(chan struct{}, bound.tunnels), host: shared})
 	}
+	var tunnels sync.WaitGroup
 	failed := make(chan error, len(listeners))
 	for i, listener := range listeners {
 		stop := context.AfterFunc(ctx, func() { listener.Close() })
 		defer stop()
-		go func() { failed <- accept(ctx, listener, dial, bound, shared.jobs[i]) }()
+		go func() { failed <- accept(ctx, listener, dial, bound, shared.jobs[i], &tunnels) }()
 	}
 	var first error
 	for range listeners {
@@ -168,11 +181,14 @@ func serve(ctx context.Context, listeners []net.Listener, dial Dial, bound limit
 			cancel()
 		}
 	}
+	// An activation may be retired as soon as Serve returns. Close both
+	// halves of every accepted tunnel, including an unfinished CONNECT.
+	tunnels.Wait()
 	return first
 }
 
 // accept serves one job. Being past the limit costs that job alone.
-func accept(ctx context.Context, listener net.Listener, dial Dial, bound limits, j *job) error {
+func accept(ctx context.Context, listener net.Listener, dial Dial, bound limits, j *job, tunnels *sync.WaitGroup) error {
 	for {
 		conn, err := listener.Accept()
 		if err != nil {
@@ -183,11 +199,12 @@ func accept(ctx context.Context, listener net.Listener, dial Dial, bound limits,
 		}
 		select {
 		case j.slots <- struct{}{}:
-			go func() {
+			tunnels.Go(func() {
 				defer func() { <-j.slots }()
 				handle(ctx, conn, dial, bound.closeWait, j)
-			}()
+			})
 		default:
+			_ = conn.SetWriteDeadline(time.Now().Add(time.Second))
 			reply(conn, http.StatusTooManyRequests)
 			conn.Close()
 		}
@@ -195,6 +212,8 @@ func accept(ctx context.Context, listener net.Listener, dial Dial, bound limits,
 }
 
 func handle(ctx context.Context, conn net.Conn, dial Dial, closeWait time.Duration, j *job) {
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
 	limited := &io.LimitedReader{R: conn, N: maxRequest}
@@ -211,14 +230,17 @@ func handle(ctx context.Context, conn net.Conn, dial Dial, closeWait time.Durati
 	}
 	upstream, err := dial(ctx, "tcp", request.Host)
 	if err != nil {
-		if errors.Is(err, errRefused) {
+		if errors.Is(err, ErrRefused) {
 			reply(conn, http.StatusForbidden)
 		} else {
 			reply(conn, http.StatusBadGateway)
 		}
 		return
 	}
-	defer upstream.Close()
+	closeUpstream := sync.OnceFunc(func() { upstream.Close() })
+	stopUpstream := context.AfterFunc(ctx, closeUpstream)
+	defer stopUpstream()
+	defer closeUpstream()
 	_ = conn.SetDeadline(time.Time{})
 	reply(conn, http.StatusOK)
 	done := make(chan struct{})

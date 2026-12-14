@@ -141,6 +141,11 @@ func (h *Host) sidecars(ctx context.Context, id contract.BoxID) ([]stackContaine
 // StartSidecars starts a box's sidecars in order, each once the one before it is up, so whatever a sidecar depends on is
 // ready before it and all of them are ready before the box. A sidecar already running stays as it is.
 func (h *Host) StartSidecars(ctx context.Context, id contract.BoxID) error {
+	_, release, err := h.admit(ctx, id, true)
+	if err != nil {
+		return err
+	}
+	defer release()
 	sidecars, err := h.sidecars(ctx, id)
 	if err != nil {
 		return err
@@ -150,7 +155,7 @@ func (h *Host) StartSidecars(ctx context.Context, id contract.BoxID) error {
 	}
 	for _, sidecar := range sidecars {
 		name := sidecar.Names[0]
-		if _, err := h.namespace(ctx, id, "use", "podman", "--cgroup-manager=systemd", "start", name); err != nil {
+		if _, err := h.atEpoch(ctx, id, "launch", "podman", "--cgroup-manager=systemd", "start", name); err != nil {
 			return err
 		}
 		if wait, _ := strconv.Atoi(sidecar.Labels[waitLabel]); wait > 0 {

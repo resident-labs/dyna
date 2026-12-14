@@ -15,9 +15,6 @@ import (
 
 const workflowScript = "export const meta = { name: 'sweep', profiles: ['fast', 'deep'] }\nreturn await agent('look')\n"
 
-// serviceScript is a workflow subscription's script: it serves each event with one worker.
-const serviceScript = "export const meta = { name: 'sweep', profiles: ['fast', 'deep'] }\nserve(async () => { await agent('look') })\n"
-
 type workflowCase struct {
 	*Service
 	t     *testing.T
@@ -106,15 +103,9 @@ func TestACrewReachesEveryModelOfItsProfilesAndNoOther(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// p224: the advisor runs in root's box and calls its model through root's route.
+
 	if models, err := w.AllowedModels(w.ctx, root); err != nil || slices.Contains(models, crewDeepModel) {
-		t.Fatalf("root before an advisor: %v %v", models, err)
-	}
-	if err := w.store.SetRoomAdvisorProfile(w.ctx, root.Room, "deep"); err != nil {
-		t.Fatal(err)
-	}
-	if models, err := w.AllowedModels(w.ctx, root); err != nil || !slices.Contains(models, crewDeepModel) {
-		t.Fatalf("root with an advisor may not call its model: %v %v", models, err)
+		t.Fatalf("root should not have the workflow agent model: %v %v", models, err)
 	}
 }
 

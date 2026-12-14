@@ -3,7 +3,6 @@ package engine
 import (
 	"fmt"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 
@@ -417,53 +416,5 @@ func TestAReloadIsLimitedToTheStarterItsAncestorsAndTheOwner(t *testing.T) {
 		if problem := reload(caller); problem != nil {
 			t.Fatalf("%s reloads: %+v", name, problem)
 		}
-	}
-}
-
-func TestTheWorkflowSectionShowsOnlyAFarFromDefaultRule(t *testing.T) {
-	r := newSettingsRig(t)
-	section := func(who contract.SessionID) (string, bool) {
-		t.Helper()
-		got, problem := r.ContextSnapshot(r.ctx, r.as(who), contract.ContextSnapshotRequest{})
-		if problem != nil {
-			t.Fatal(problem)
-		}
-		for _, sec := range got.Sections {
-			if sec.Key == contract.ContextWorkflows {
-				return sec.Text, true
-			}
-		}
-		return "", false
-	}
-	if text, ok := section(r.plain); ok {
-		t.Fatalf("at the defaults: %q", text)
-	}
-	off := false
-	three := 3
-	r.set("", contract.WorkflowSettings{MaxRuns: &three, Size: contract.BoxSizeLarge})
-	if text, ok := section(r.plain); ok {
-		t.Fatalf("limits and defaults are not shown, a refusal names them: %q", text)
-	}
-	r.set(r.room, contract.WorkflowSettings{Start: contract.WorkflowStartLeads, Merge: &off, Post: &off})
-	want := "Workflows: started by leads (root and sessions that have started a child)\nOff: merge(), post()"
-	for _, who := range []contract.SessionID{r.root, r.lead, r.plain} {
-		if text, ok := section(who); !ok || text != want {
-			t.Fatalf("session %s: %q, %v", who, text, ok)
-		}
-	}
-	if text, ok := section(r.otherRoot); ok {
-		t.Fatalf("another room's: %q", text)
-	}
-	r.set(r.room, contract.WorkflowSettings{Start: contract.WorkflowStartOff})
-	if text, _ := section(r.plain); !strings.HasPrefix(text, "Workflows: no session starts one") {
-		t.Fatalf("off: %q", text)
-	}
-	r.set(r.room, contract.WorkflowSettings{}, contract.WorkflowSettingStart, contract.WorkflowSetting(contract.WorkflowFeatureMerge), contract.WorkflowSetting(contract.WorkflowFeaturePost))
-	if text, ok := section(r.plain); ok {
-		t.Fatalf("back at the defaults: %q", text)
-	}
-	one, err := r.ContextSnapshot(r.ctx, r.as(r.plain), contract.ContextSnapshotRequest{Section: contract.ContextWorkflows})
-	if err != nil || !slices.Equal(one.Sections, []contract.ContextSection{}) && len(one.Sections) != 0 {
-		t.Fatalf("one section: %+v %v", one, err)
 	}
 }

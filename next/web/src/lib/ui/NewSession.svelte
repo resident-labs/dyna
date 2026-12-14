@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import { call } from "../client.ts";
   import type { RoomRepo, SessionStarted } from "../contract.gen.ts";
   import { nameProblem } from "../name-problem.ts";
@@ -11,7 +11,7 @@
   } = $props();
 
   const clientId = crypto.randomUUID();
-  let name = $state(""), parent = $state(sessions.find(item => !item.parent)?.session ?? "");
+  let name = $state(""), parent = $state(untrack(() => sessions.find(item => !item.parent)?.session ?? ""));
   let repo = $state(""), profile = $state(""), brief = $state(""), goal = $state("");
   let showGoal = $state(false), busy = $state(false), attempted = $state(false);
   let repos: RoomRepo[] = $state([]);

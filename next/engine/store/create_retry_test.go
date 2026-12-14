@@ -52,7 +52,7 @@ func TestCreateFailureDefersTerminalNoticeForOtherHostRetry(t *testing.T) {
 		t.Fatalf("first create failure was terminal instead of a detached retry: %+v", after)
 	}
 	r.tick()
-	if notices := r.notices("lead"); len(notices) != 0 {
+	if notices := r.notices("root"); len(notices) != 0 {
 		t.Fatalf("premature terminal notice: %v", notices)
 	}
 	var count int
@@ -78,7 +78,7 @@ func TestCreateFailureDefersTerminalNoticeForOtherHostRetry(t *testing.T) {
 	}
 	r.finishAllocation(alternate, "", "", "new-image")
 	r.tick()
-	if notices := r.notices("lead"); len(notices) != 0 {
+	if notices := r.notices("root"); len(notices) != 0 {
 		t.Fatalf("success sent terminal notice: %v", notices)
 	}
 	after, _ = r.s.Box(r.ctx, b.ID)
@@ -129,7 +129,7 @@ func TestOtherHostRetryBudgetSurvivesRestartAndFinalNoticeIsOnce(t *testing.T) {
 	}
 	r.tick()
 	r.tick()
-	if notices := r.notices("lead"); len(notices) != 1 {
+	if notices := r.notices("root"); len(notices) != 1 {
 		t.Fatalf("final notice count: %v", notices)
 	}
 }

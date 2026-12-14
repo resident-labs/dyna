@@ -62,7 +62,7 @@ func TestAccountActionKeepsSecretOutOfAudit(t *testing.T) {
 	go func() { _ = server.Serve(proxy.Listener) }()
 	defer server.Close()
 	core := New(st, nil, nil, time.Now)
-	actions := NewAccountActions(core, proxy.Connections("invented-management-key", st, time.Now), proxy.Quotas("invented-management-key", st, time.Now))
+	actions := core.ConfigureAccounts(proxy.Connections("invented-management-key", st, time.Now), proxy.Quotas("invented-management-key", st, time.Now))
 	if err := core.ConfigureOperations(ctx, map[contract.OpKind]approve.Entry{"accounts.action": actions.Entry()}, time.Minute); err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +107,7 @@ func TestAccountLimitsOwnerAction(t *testing.T) {
 		t.Fatal(err)
 	}
 	core := New(st, nil, nil, time.Now)
-	actions := NewAccountActions(core, nil, nil)
+	actions := core.providerGate
 	if err := core.ConfigureOperations(ctx, map[contract.OpKind]approve.Entry{"accounts.action": actions.Entry()}, time.Minute); err != nil {
 		t.Fatal(err)
 	}
@@ -194,7 +194,7 @@ func TestAccountsResumeClearsProxyCooldownAndRefusesSignedOut(t *testing.T) {
 	defer server.Close()
 
 	core := New(st, nil, nil, time.Now)
-	actions := NewAccountActions(core, proxy.Connections("invented-management-key", st, time.Now), proxy.Quotas("invented-management-key", st, time.Now))
+	actions := core.ConfigureAccounts(proxy.Connections("invented-management-key", st, time.Now), proxy.Quotas("invented-management-key", st, time.Now))
 	if err := core.ConfigureOperations(ctx, map[contract.OpKind]approve.Entry{"accounts.action": actions.Entry()}, time.Minute); err != nil {
 		t.Fatal(err)
 	}
@@ -298,7 +298,7 @@ func TestAccountsResumeClearsOnlyResumedAccountQuotaCache(t *testing.T) {
 
 	core := New(st, nil, nil, time.Now)
 	quotas := proxy.Quotas("invented-management-key", st, time.Now)
-	actions := NewAccountActions(core, proxy.Connections("invented-management-key", st, time.Now), quotas)
+	actions := core.ConfigureAccounts(proxy.Connections("invented-management-key", st, time.Now), quotas)
 	if err := core.ConfigureOperations(ctx, map[contract.OpKind]approve.Entry{"accounts.action": actions.Entry()}, time.Minute); err != nil {
 		t.Fatal(err)
 	}
@@ -377,7 +377,7 @@ EOF
 
 	core := New(st, nil, nil, time.Now)
 	core.SetLayout(layout)
-	actions := NewAccountActions(core, nil, nil)
+	actions := core.providerGate
 	actions.SetAgyLogin(agylogin.New(agylogin.Config{Layout: layout, NewID: store.NewAgyAccountID, Publish: actions.PublishAgy}))
 
 	got := actions.AgyQuotas(ctx)

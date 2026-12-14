@@ -147,8 +147,9 @@ func (s *Store) TrackedPRs(ctx context.Context) ([]TrackedPR, error) {
 }
 
 // RoomPRs lists a room's PRs, or every room's when room is empty. all adds merged and closed ones, newest numbers first.
-func (s *Store) RoomPRs(ctx context.Context, room contract.RoomID, all bool) ([]TrackedPR, error) {
-	return s.queryPRs(ctx, `SELECT `+prColumns+` WHERE (?1='' OR s.room=?1) AND (?2 OR p.state='open') ORDER BY p.state='open' DESC,p.repo,p.number DESC LIMIT 500`, room, all)
+func (s *Store) RoomPRs(ctx context.Context, room contract.RoomID, repo contract.RepoName, all bool) ([]TrackedPR, error) {
+	return s.queryPRs(ctx, `SELECT `+prColumns+` WHERE (?1='' OR s.room=?1) AND (?2='' OR p.repo=?2 COLLATE NOCASE)
+		AND (?3 OR p.state='open') ORDER BY p.state='open' DESC,p.repo,p.number DESC LIMIT 500`, room, repo, all)
 }
 
 // PR reads one tracked PR by its case-insensitive GitHub identity, refusing ambiguous legacy rows.

@@ -14,6 +14,7 @@ import (
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine/discord/policy"
 	"github.com/resident-labs/dyna/engine/store"
+	"github.com/resident-labs/dyna/harness"
 )
 
 // requestChars keeps a question's line short enough for several in the section's budget.
@@ -26,7 +27,7 @@ const holdsChars = 1000
 const roomChars = 400
 
 // workflowsChars is the budget of dyna_workflows.
-const workflowsChars = 300
+const workflowsChars = 1500
 
 // rootApprovalNames name the root-approves kinds as Settings > Approvals does.
 var rootApprovalNames = map[contract.RootApproval]string{
@@ -40,7 +41,7 @@ func (s *Service) ContextSnapshot(ctx context.Context, caller contract.Principal
 		return contract.ContextSnapshotResponse{}, forbidden()
 	}
 	switch req.Section {
-	case "", contract.ContextGoal, contract.ContextChildren, contract.ContextContacts, contract.ContextRequests, contract.ContextHolds, contract.ContextProfiles, contract.ContextUsage, contract.ContextRoom, contract.ContextDiscord, contract.ContextWorkflows, contract.ContextAdvisor:
+	case "", contract.ContextGoal, contract.ContextChildren, contract.ContextContacts, contract.ContextRequests, contract.ContextHolds, contract.ContextProfiles, contract.ContextUsage, contract.ContextRoom, contract.ContextDiscord, contract.ContextWorkflows:
 	default:
 		return contract.ContextSnapshotResponse{}, invalid("unknown context section")
 	}
@@ -146,13 +147,20 @@ func (s *Service) ContextSnapshot(ctx context.Context, caller contract.Principal
 	if s.maxDepth > 0 && data.Depth >= s.maxDepth {
 		lines = append(lines, "none: this session is at the room's depth limit and starts no child; do the work yourself, or ask your parent to start one")
 	} else {
+		var agy string
 		for _, p := range s.profiles.List() {
 			line := fmt.Sprintf("%s: taste %d, diagnostics %d, intelligence %d, cost %d", p.Name, p.Taste, p.Diagnostics, p.Intelligence, p.Cost)
 			if p.MaxConcurrent > 0 {
 				line += fmt.Sprintf("; max concurrent %d", p.MaxConcurrent)
 			}
 			if p.Harness == contract.HarnessAgy {
-				line += "; harness agy: Google's agent with its own tools plus Dyna's, on the hosts that host list marks agy"
+				if agy == "" {
+					agy = "; harness agy: Google's agent with its own tools plus Dyna's, on the hosts that host list marks agy; sessions only"
+					if s.agentAgyAvailable(ctx) {
+						agy = "; harness agy: isolated Antigravity; available for sessions and workflow agents"
+					}
+				}
+				line += agy
 			}
 			lines = append(lines, line)
 		}
@@ -325,40 +333,34 @@ func (s *Service) ContextSnapshot(ctx context.Context, caller contract.Principal
 		}
 	}
 	add(contract.ContextDiscord, lines, 20000, 0)
-	// What the room's workflow settings change from the defaults, for every session; limits and defaults are named by the refusal that
-	// meets them.
-	effective, err := s.store.WorkflowEffective(ctx, session.Room)
+	// The session's live workflow runs, and for root the inboxes whose items wait with no run to take them.
+	runs, err := s.store.Workflow2List(ctx, session.Room, session.ID)
 	if err != nil {
 		return contract.ContextSnapshotResponse{}, failure(err)
 	}
 	lines = nil
-	switch effective.Start {
-	case contract.WorkflowStartLeads:
-		lines = append(lines, "Workflows: started by leads (root and sessions that have started a child)")
-	case contract.WorkflowStartRoot:
-		lines = append(lines, "Workflows: started by root")
-	case contract.WorkflowStartOff:
-		lines = append(lines, "Workflows: no session starts one; the owner does")
+	for _, run := range runs {
+		if !run.State.Live() {
+			break // live runs come first
+		}
+		line := fmt.Sprintf("%s %s: %s; nodes %d running, %d done, %d failed", run.Run, run.Name, run.State, run.Running+run.Queued, run.Done, run.Failed)
+		if run.Inbox {
+			line += fmt.Sprintf("; inbox %d waiting", run.Waiting)
+		}
+		if run.Status != "" {
+			line += "; status: " + contextview.Excerpt(harness.Mask(run.Status), 120)
+		}
+		lines = append(lines, line)
 	}
-	var off []string
-	for _, feature := range contract.AllWorkflowFeatures {
-		if !effective.Allows(feature) {
-			name := string(feature)
-			if feature != contract.WorkflowFeatureResume {
-				name += "()"
-			}
-			off = append(off, name)
+	if session.Root {
+		inboxes, err := s.store.InboxesWithNoRun(ctx, session.Room)
+		if err != nil {
+			return contract.ContextSnapshotResponse{}, failure(err)
+		}
+		for _, inbox := range inboxes {
+			lines = append(lines, fmt.Sprintf("inbox %s: %d waiting, no run", inbox.Name, inbox.Waiting))
 		}
 	}
-	if len(off) > 0 {
-		lines = append(lines, "Off: "+strings.Join(off, ", "))
-	}
 	add(contract.ContextWorkflows, lines, workflowsChars, 0)
-	// Root's advisor, which its tool and prompt section name.
-	lines = nil
-	if advisor, err := s.store.RoomAdvisorProfile(ctx, session.Room); err == nil && advisor != "" && session.Root {
-		lines = append(lines, fmt.Sprintf("%s: %s", advisorName, advisor))
-	}
-	add(contract.ContextAdvisor, lines, 200, 0)
 	return result, nil
 }

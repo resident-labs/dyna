@@ -9,13 +9,15 @@ import (
 
 // Channel owns the transient box channel state. Its session lock guards its fields.
 type Channel struct {
-	stop          context.CancelFunc
-	wake          chan struct{}
-	asks          chan uint64
-	agents        chan contract.BoxMessage
-	asked         uint64
-	answers       map[uint64]chan contract.BoxReading
-	shellWatching uint64
+	stop           context.CancelFunc
+	wake           chan struct{}
+	asks           chan uint64
+	agents         chan contract.BoxMessage
+	agentReadyWake chan struct{}
+	computeWake    chan struct{}
+	asked          uint64
+	answers        map[uint64]chan contract.BoxReading
+	shellWatching  uint64
 	// The compaction asked of this box before a quiet stop: the last turn it was asked after, whether the box loop still has
 	// to send it, and until when a stop waits for the answer.
 	compactTurn  contract.TurnID
@@ -102,7 +104,8 @@ func (s *Session) SetChannel(channel *Channel) { s.channel = channel }
 
 // NewChannel makes a box channel. The caller holds its session lock.
 func NewChannel(stop context.CancelFunc) *Channel {
-	return &Channel{stop: stop, wake: make(chan struct{}, 1), asks: make(chan uint64, 8), agents: make(chan contract.BoxMessage, 16), answers: make(map[uint64]chan contract.BoxReading)}
+	return &Channel{stop: stop, wake: make(chan struct{}, 1), asks: make(chan uint64, 8), agents: make(chan contract.BoxMessage, 16),
+		agentReadyWake: make(chan struct{}, 1), computeWake: make(chan struct{}, 1), answers: make(map[uint64]chan contract.BoxReading)}
 }
 
 // Wake notifies a box loop. The caller holds the session lock.
@@ -135,6 +138,28 @@ func (c *Channel) SendAgent(body contract.BoxMessageBody) bool {
 		return false
 	}
 }
+
+// WakeAgentReady asks the box pump to read the current set of remote agents
+// accepting controls. A single wake covers all changes before the pump reads it.
+func (c *Channel) WakeAgentReady() {
+	select {
+	case c.agentReadyWake <- struct{}{}:
+	default:
+	}
+}
+
+func (c *Channel) AgentReadyWake() <-chan struct{} { return c.agentReadyWake }
+
+// WakeCompute tells the box loop that compute calls wait to go out. The engine's queue holds them, so a wake never drops one.
+func (c *Channel) WakeCompute() {
+	select {
+	case c.computeWake <- struct{}{}:
+	default:
+	}
+}
+
+// ComputeWake is where the box loop hears that compute calls wait to go out.
+func (c *Channel) ComputeWake() <-chan struct{} { return c.computeWake }
 
 // AskStats queues a question for the box and returns where its answer arrives. A full queue means the box stopped
 // reading, so nothing arrives and the wait runs out. The caller holds the session lock, and later calls ForgetStats.

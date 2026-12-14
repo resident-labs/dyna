@@ -97,6 +97,10 @@ func (m *Mirror) Seed(ctx context.Context, host CacheHost, repo contract.RepoNam
 // each result began after its caller asked and each push began after that caller's fetch ended, so no box starts on
 // older refs than it would alone. The token is the engine's own, so sharing grants a caller nothing new.
 func (m *Mirror) Prepare(ctx context.Context, host CacheHost, repo contract.RepoName, fetch bool) (contract.BoxRepo, error) {
+	return m.prepare(ctx, host, repo, fetch, fetchReuse)
+}
+
+func (m *Mirror) prepare(ctx context.Context, host CacheHost, repo contract.RepoName, fetch bool, reuse time.Duration) (contract.BoxRepo, error) {
 	if err := m.checkAccess(ctx, repo); err != nil {
 		return contract.BoxRepo{}, err
 	}
@@ -117,7 +121,7 @@ func (m *Mirror) Prepare(ctx context.Context, host CacheHost, repo contract.Repo
 			now = m.Now
 		}
 		var err error
-		if at, ok := m.fetched.Load(repo); !ok || now().Sub(at.(time.Time)) >= fetchReuse {
+		if at, ok := m.fetched.Load(repo); !ok || reuse == 0 || now().Sub(at.(time.Time)) >= reuse {
 			err = m.fetches.do(ctx, repo, func(ctx context.Context) error {
 				steps := box.NewStepLog("repo " + string(repo))
 				defer steps.Done("fetch")
@@ -371,42 +375,38 @@ func (m *Mirror) DefaultBranch(ctx context.Context, repo contract.RepoName, remo
 	if !remote {
 		return "", nil
 	}
-	env, err := m.authEnv(ctx, repo)
-	if err != nil {
-		return "", err
-	}
-	out, err := m.Runner.Run(ctx, env, "ls-remote", "--symref", "https://github.com/"+string(repo)+".git", "HEAD")
-	if err != nil {
-		return "", err
-	}
-	for _, line := range strings.Split(string(out), "\n") {
-		if ref, ok := strings.CutPrefix(line, "ref: refs/heads/"); ok {
-			if branch, target, ok := strings.Cut(ref, "\t"); ok && target == "HEAD" && branch != "" {
-				return branch, nil
-			}
-		}
-	}
-	return "", errors.New("remote default branch not found")
+	_, base, err := m.remoteBranch(ctx, repo, "")
+	return base, err
 }
 
-// Ref reads one remote reference without fetching its objects.
-func (m *Mirror) Ref(ctx context.Context, repo contract.RepoName, ref string) (result string, problem error) {
-	defer func() {
-		if problem != nil && m.ErrorContext != nil {
-			problem = m.ErrorContext(ctx, repo, problem)
-		}
-	}()
+// remoteBranch reads GitHub's current default and, if requested, checks an exact branch in the same advertisement.
+func (m *Mirror) remoteBranch(ctx context.Context, repo contract.RepoName, branch string) (exists bool, base string, err error) {
 	env, err := m.authEnv(ctx, repo)
 	if err != nil {
-		return "", err
+		return false, "", err
 	}
-	out, err := m.Runner.Run(ctx, env, "ls-remote", "https://github.com/"+string(repo)+".git", ref)
+	args := []string{"ls-remote", "--symref", "https://github.com/" + string(repo) + ".git", "HEAD"}
+	ref := "refs/heads/" + branch
+	if branch != "" {
+		args = append(args, ref)
+	}
+	out, err := m.Runner.Run(ctx, env, args...)
 	if err != nil {
-		return "", err
+		return false, "", err
 	}
-	fields := strings.Fields(string(out))
-	if len(fields) != 2 || fields[1] != ref {
-		return "", errors.New("remote ref not found")
+	for line := range strings.SplitSeq(string(out), "\n") {
+		value, name, _ := strings.Cut(line, "\t")
+		switch name {
+		case "HEAD":
+			if target, ok := strings.CutPrefix(value, "ref: refs/heads/"); ok {
+				base = target
+			}
+		case ref: // ls-remote patterns also match suffixes.
+			exists = true
+		}
 	}
-	return fields[0], nil
+	if base == "" {
+		return false, "", errors.New("remote default branch not found")
+	}
+	return exists, base, nil
 }

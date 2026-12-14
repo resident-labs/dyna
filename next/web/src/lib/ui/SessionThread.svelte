@@ -5,6 +5,7 @@
   import { call } from "../client.ts";
   import { transcriptReader } from "../transcript-reader.ts";
   import { decodeEvent } from "../event.ts";
+  import { workflowLink } from "../workflows/workflow.ts";
   import { hue } from "../identity.ts";
   import { visibleAttachments, boxRow, dayLabel, formatTime, fullTime, waits } from "../feed.ts";
   import BoxRestart from "./BoxRestart.svelte";
@@ -23,44 +24,44 @@
   import MediaViewer from "./MediaViewer.svelte";
   import { conversationMedia, readMedia, type MediaItem, type MediaRow } from "../media.ts";
   import { titleOf } from "../steps.ts";
-  import TranscriptWorkRow from "./TranscriptWorkRow.svelte";
-  import AdvisorAnswer from "./AdvisorAnswer.svelte";
+  import ThreadViewport from "./ThreadViewport.svelte";
+  import ThreadWork from "./ThreadWork.svelte";
   import TimelineMinimap from "./TimelineMinimap.svelte";
   import PostTarget from "./PostTarget.svelte";
   import QuestionCard from "./QuestionCard.svelte";
   import RequestCard from "./RequestCard.svelte";
   import EngineRestartNotice from "./EngineRestartNotice.svelte";
-  import { attemptFailedNote, compactionNote, deriveTimelineGroups, engineEventsNote, finalTimelineItem, foldInputRuns, ownPost, postDestination, mergeTimelineInputs, mergeTimelineItems, timelineTailPosts, steerInput, timelineInput, timelineInputText, timelineItemRunning, timelineSegments, pendingStartBrief, workFoldLabel, workingLine, type TimelineFeed } from "../timeline.ts";
+  import { attemptFailedNote, compactionNote, deriveTimelineGroups, engineEventsNote, finalTimelineItem, foldInputRuns, ownPost, postDestination, mergeTimelineInputs, mergeTimelineItems, timelineTailPosts, steerInput, timelineInput, timelineInputText, timelineItemRunning, timelineSegments, pendingStartBrief, workingLine, type TimelineFeed } from "../timeline.ts";
 
-  // With step, the thread reads one worker of a crew: its transcript alone, and nothing that was sent to the crew.
-  let { hasRoom, session, step, roomName, store, admin = false, operate, unsent, onunsent, onsettled, onpostlocation, navigate, startingBrief, clock = Date.now }: { hasRoom: (room: RoomID) => boolean; startingBrief?: string; session: string; step?: string; roomName: string; store: RoomStore; admin?: boolean; operate: boolean; unsent: PostRequest[]; onunsent: (request: PostRequest) => void; onsettled: (request: PostRequest) => void; onpostlocation: (room: string, seq: number) => void; navigate: (event: MouseEvent & { currentTarget: HTMLAnchorElement }) => void; clock?: () => number } = $props();
-  const view = untrack(() => store.window({ kind: "dm", session }));
+  let { hasRoom, session, roomName, store, admin = false, operate, unsent, onunsent, onsettled, onpostlocation, navigate, startingBrief, clock = Date.now }: { hasRoom: (room: RoomID) => boolean; startingBrief?: string; session: string; roomName: string; store: RoomStore; admin?: boolean; operate: boolean; unsent: PostRequest[]; onunsent: (request: PostRequest) => void; onsettled: (request: PostRequest) => void; onpostlocation: (room: string, seq: number) => void; navigate: (event: MouseEvent & { currentTarget: HTMLAnchorElement }) => void; clock?: () => number } = $props();
+  const { view, leave } = untrack(() => store.window({ kind: "dm", session }));
   view.onunsent = request => onunsent(request);
   view.onsettled = request => onsettled(request);
   $effect(() => {
     const shown = new Set(untrack(() => [...view.pendingPosts.values()].map(post => post.request)));
     for (const request of unsent) if (!shown.has(request)) view.unsent(request);
   });
-  onDestroy(() => store.leave(view));
+  onDestroy(leave);
   // A sent message shows at the end, so the thread goes there with it.
   export async function send(request: PostRequest) { atBottom = true; await view.post(request); }
   // A closed session can have a transcript with no DM events, so the thread is empty only when neither has anything.
   export const empty = () => view.ready && !view.ordered.length && loaded && !turns.length;
-  let asking = $derived(step ? [] : store.pendingQuestions(session));
+  let asking = $derived(store.pendingQuestions(session));
   // What the session waits on the owner to approve: the header says Needs you, so the thread shows what for.
-  let requesting = $derived(step ? [] : [...store.requests.values()].filter(request => needsOwner(request) && request.by.session === session));
+  let requesting = $derived([...store.requests.values()].filter(request => needsOwner(request) && request.by.session === session));
   // A request decided while the thread is open stays as its one-line record, as in the feed; older ones are in the feed alone.
   const waited = new Set<string>();
   let decided = $derived.by(() => { for (const request of requesting) waited.add(request.id); return [...store.requests.values()].filter(request => request.state !== "pending" && waited.has(request.id)); });
-  let turns: TranscriptTurn[] = $state([]);
+  // Every read replaces the snapshot. Don't build reactive proxies for each tool, input and post in its history.
+  let turns: TranscriptTurn[] = $state.raw([]);
   let clearedAt: string | undefined = $state();
   let pendingBrief = $derived(pendingStartBrief(startingBrief, turns));
   let expandedWork: Record<string, boolean> = $state({});
   let before: string | undefined = $state();
-  let now = $state(clock());
+  let now = $state(untrack(() => clock()));
   // An open turn of a closed session or a failed box never ends, so it does not count as running.
   let closed = $derived(store.ready && !store.sessions.has(session));
-  let boxFailed = $derived(step || closed ? undefined : store.boxFailures.get(session));
+  let boxFailed = $derived(closed ? undefined : store.boxFailures.get(session));
   let stalled = $derived(closed || store.boxFailures.has(session));
   // The store hears turn.ended at once and a transcript read can lag it, so a turn the store no longer runs is over.
   let liveTurn = $derived(store.turns.get(session));
@@ -80,7 +81,7 @@
   });
   let loading = $state(false), failed = $state(false);
   let pending = false;
-  let scroller: HTMLDivElement, content: HTMLDivElement;
+  let scroller: HTMLDivElement;
   let frameWidth = $state(0), currentTurn = $state<string | null>(null);
   let visibleTurns: string[] = $state([]);
   let minimapTurns = $derived(turns.map(turn => ({ id: turn.id, userText: turn.inputs?.[0] ? timelineInputText(turn.inputs[0], id => sender("session", id), chunks["input:" + turn.inputs[0].id + "/text"]) : null, assistantText: finalTimelineItem(turn.items ?? [], session)?.text ?? null, visible: visibleTurns.includes(turn.id) })));
@@ -96,31 +97,17 @@
     });
   }
   let atBottom = $state(true);
-  let lastTop = 0, clicked = -Infinity;
-  const gap = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
-  // Scrolling up leaves the end at once, so new content never pulls the owner back; coming near it again follows it.
-  // Only a move up leaves it: a scroll event reports the thread's own move to the end a frame late, and what was added
-  // in that frame (a sent message and its Working line are over 80 px) is a gap the owner did not make.
   function scrolled() {
-    if (scroller.scrollTop < lastTop) atBottom = gap() < 2;
-    else if (gap() < 80) atBottom = true;
-    lastTop = scroller.scrollTop;
     updatePosition();
     if (loaded && before && !loading && scroller.scrollTop < 100) void load(true);
-  }
-  // The thread stays at its end as it grows or the composer resizes. A fold the owner opens stays where it was clicked.
-  function resized() {
-    if (atBottom && performance.now() - clicked > 200) scroller.scrollTop = scroller.scrollHeight;
-    else if (atBottom) atBottom = gap() < 80;
-    updatePosition();
   }
   let loaded = $state(false);
   let destroyed = false;
   const readTranscript = transcriptReader(() => !destroyed);
-  let tailPosts = $derived(step ? [] : timelineTailPosts(view.posts(), loaded ? turns : failed ? null : undefined, liveTurn));
-  let pendingPosts = $derived(step ? [] : [...view.pendingPosts.values()]);
+  let tailPosts = $derived(timelineTailPosts(view.posts(), loaded ? turns : failed ? null : undefined, liveTurn));
+  let pendingPosts = $derived([...view.pendingPosts.values()]);
   // The owner's words a failed last turn read, so one press sends them again; only while nothing newer waits.
-  let resendable = $derived(!operate || step || closed || tailPosts.length || pendingPosts.length || turns.at(-1)?.outcome !== "failed" ? []
+  let resendable = $derived(!operate || closed || tailPosts.length || pendingPosts.length || turns.at(-1)?.outcome !== "failed" ? []
     : (turns.at(-1)?.inputs ?? []).filter(input => input.from.kind === "owner" && timelineInput(input, id => sender("session", id)).kind === "message"));
   // A long message arrives cut, so its whole text loads first; if it cannot, nothing is sent and the text's own Try again shows.
   let resending = $state(false);
@@ -139,7 +126,7 @@
     if (loading) { if (!older) pending = true; return; }
     loading = true;
     try {
-      const page = await call("transcript.read", { session, step, before: older ? before : undefined });
+      const page = await call("transcript.read", { session, before: older ? before : undefined });
       if (destroyed) return;
       const incoming = page.turns ?? [];
       if (older) {
@@ -183,9 +170,9 @@
   // view.newest is a plain read, so the effect also follows the events themselves: what arrives while the owner watches is read.
   $effect(() => { void view.ordered.length; markRead(); });
   // Reload transcript when this session's conversation is cleared while the DM is open.
-  let seenCleared = untrack(() => step ? undefined : store.cleared.get(session));
+  let seenCleared = untrack(() => store.cleared.get(session));
   $effect(() => {
-    const at = step ? undefined : store.cleared.get(session);
+    const at = store.cleared.get(session);
     if (at && at !== seenCleared) {
       seenCleared = at;
       if (untrack(() => loaded)) void load();
@@ -194,11 +181,8 @@
   onMount(() => {
     document.addEventListener("visibilitychange", markRead);
     const stop = watchTranscripts(id => { if (!id || id === session) void load(); });
-    const sizes = new ResizeObserver(resized);
-    sizes.observe(scroller);
-    sizes.observe(content);
     void load();
-    return () => { destroyed = true; cancelAnimationFrame(positionFrame); stop(); sizes.disconnect(); document.removeEventListener("visibilitychange", markRead); };
+    return () => { destroyed = true; cancelAnimationFrame(positionFrame); stop(); document.removeEventListener("visibilitychange", markRead); };
   });
   const paging = new Set<string>();
   type PageKind = "items" | "posts" | "older";
@@ -215,7 +199,7 @@
     void (async () => {
       let cursor = pageKind.cursor(turn);
       for (;;) {
-        const page = await readTranscript({ session, step, turn: turn.id, page: pageKind.page, cursor });
+        const page = await readTranscript({ session, turn: turn.id, page: pageKind.page, cursor });
         if (!page) return;
         const next = page.turns?.[0];
         if (!next) throw new Error("Missing transcript page");
@@ -234,7 +218,7 @@
     void (async () => {
       let after = turn.after;
       while (after) {
-        const page = await readTranscript({ session, step, turn: turn.id, afterItem: after });
+        const page = await readTranscript({ session, turn: turn.id, afterItem: after });
         if (!page) return;
         const next = page.turns?.[0];
         if (!next || next.after === after) throw new Error("Transcript input cursor did not advance");
@@ -266,7 +250,7 @@
       let offset: number | undefined = 0, value = "";
       try {
         do {
-          const page = await readTranscript({ session, step, turn, item, part, offset });
+          const page = await readTranscript({ session, turn, item, part, offset });
           if (!page) return false;
           value += page.chunk ?? "";
           offset = page.nextOffset;
@@ -346,11 +330,18 @@
 {/snippet}
 
 <!-- Another speaker mirrors the owner's bubble from the left. Attachments stay in view, so a message with them never folds. -->
-{#snippet inbound(key: string, from: Principal, at: string, body: Snippet, whole: boolean, source?: TranscriptInput["source"])}
-  {@const linked = !source || hasRoom(source.room)}
-  {@const name = source ? sourceLabel(source) : sender(from.kind, from.session)}
+{#snippet inbound(key: string, from: Principal, at: string, body: Snippet, whole: boolean, origin?: Pick<TranscriptInput, "source" | "via">)}
+  {@const source = origin?.source}
+  {@const workflow = origin && workflowLink(store.room, origin)}
+  {@const name = source ? sourceLabel(source) : workflow?.name ?? sender(from.kind, from.session)}
+  {@const href = workflow?.href ?? (from.session && (!source || hasRoom(source.room)) ? `/r/${encodeURIComponent(source?.room ?? store.room)}/s/${encodeURIComponent(from.session)}` : undefined)}
   <div class="agent-input" data-media-key={key}>
-    <div class="agent-sender"><Avatar kind={from.kind} {name} size={20} />{#if from.session && linked}<a href={`/r/${encodeURIComponent(source?.room ?? store.room)}/s/${encodeURIComponent(from.session)}`} onclick={navigate} style:--hue={hue(name)}>{name}</a>{:else}<strong class={from.kind} style:--hue={hue(name)}>{name}</strong>{/if}<time datetime={at}>{formatTime(at)}</time></div>
+    <div class="agent-sender">
+      <Avatar kind={from.kind} {name} size={20} />
+      {#if href}<a {href} class:workflow={!!workflow} onclick={navigate} style:--hue={hue(name)}>{workflow?.label ?? name}</a>
+      {:else}<strong class={from.kind} style:--hue={hue(name)}>{name}</strong>{/if}
+      <time datetime={at}>{formatTime(at)}</time>
+    </div>
     {#if whole}{@render body()}{:else}<CollapsibleBody>{@render body()}</CollapsibleBody>{/if}
   </div>
 {/snippet}
@@ -419,7 +410,7 @@
     {/if}
     {@render textRetry(turn, part)}
   {:else if input.from.kind === "owner"}{@render ownerMessage(key, input.at, false, body)}
-  {:else}{@render inbound(key, input.from, input.at, body, !!input.attachments?.length, input.source)}{/if}
+  {:else}{@render inbound(key, input.from, input.at, body, !!input.attachments?.length, input)}{/if}
 {/snippet}
 
 {#snippet dayMark(at: string, before?: string)}
@@ -429,9 +420,8 @@
 {#if mediaIndex !== undefined}<MediaViewer room={store.room} {loadVisual} items={media} initial={mediaIndex} name={mediaName} root={mediaRoot} onclose={() => mediaIndex = undefined} onjump={jumpMedia} />{/if}
 
 <div class="thread-frame" bind:clientWidth={frameWidth}>
-{#if frameWidth >= 880 && !step && turns.length > 5}<TimelineMinimap turns={minimapTurns} current={currentTurn} onselect={(id) => scroller.querySelector<HTMLElement>(`article[data-turn="${CSS.escape(id)}"]`)?.scrollIntoView({ block: "start", behavior: "smooth" })} />{/if}
-<div class="thread" bind:this={scroller} onscroll={scrolled}>
-  <div class="body" bind:this={content} onclickcapture={() => { clicked = performance.now(); }}>
+{#if frameWidth >= 880 && turns.length > 5}<TimelineMinimap turns={minimapTurns} current={currentTurn} onselect={(id) => scroller.querySelector<HTMLElement>(`article[data-turn="${CSS.escape(id)}"]`)?.scrollIntoView({ block: "start", behavior: "smooth" })} />{/if}
+<ThreadViewport onmount={node => scroller = node} bind:atBottom onscroll={scrolled} onresize={updatePosition}>
     {#if before && loaded}<div class="skeleton" aria-hidden="true"><i></i></div>{/if}
     {#if !loaded && !failed && !pendingBrief}<div class="skeleton first" aria-hidden="true"><i></i><i></i><i></i></div>{/if}
     {#if pendingBrief}
@@ -450,28 +440,15 @@
         {/each}
         {#each segments as segment, position (segment.id)}
           {#each segment.steers as steer (steer.id)}{@render inputRow(turn, steer.id, steer.id, steerInput(steer))}{/each}
-          <!-- Dyna: In a finished turn, each work group collapses in place to its own row so narration stays divided by the work it refers to. -->
-          {#if turn.ended && !position && turn.olderItems}
+          <!-- Even a live turn may have no visible tools to expand. -->
+          {#if !position && turn.olderItems}
             <button class="work-header" onclick={() => void readContinuation(turn, "older")}>Earlier work<span><Icon name="chevron" size={14} /></span></button>
           {/if}
           {#each deriveTimelineGroups(segment.items) as group (group.id)}
             {#if group.kind === "work"}
-              {#if turn.ended}
-                <div class="work-fold">
-                  <button class="work-header" aria-expanded={!!expandedWork[group.id]} onclick={() => { expandedWork[group.id] = !expandedWork[group.id]; if (expandedWork[group.id] && turn.olderItems) void readContinuation(turn, "older"); }}>{workFoldLabel(group.items)}<span class:open={expandedWork[group.id]}><Icon name="chevron" size={14} /></span></button>
-                  {#if expandedWork[group.id]}
-                    <TranscriptWorkRow items={group.items} finished={store.finished.get(session)} ended={!running(turn)} started={turn.started} {now} activity={store.activityKinds.get(session)} {chunks} {session} onmedia={key => openMedia(key, 0)}
-                      onopen={() => { if (turn.olderItems) void readContinuation(turn, "older"); }}
-                      onload={async (item, part) => { if (!await fetchPart(turn.id, item.id, part)) throw new Error("Part did not load"); }} />
-                  {/if}
-                </div>
-              {:else}
-                <TranscriptWorkRow items={group.items} finished={store.finished.get(session)} ended={!running(turn)} started={turn.started} {now} activity={store.activityKinds.get(session)} {chunks} {session} onmedia={key => openMedia(key, 0)}
-                  onopen={() => { if (turn.olderItems) void readContinuation(turn, "older"); }}
-                  onload={async (item, part) => { if (!await fetchPart(turn.id, item.id, part)) throw new Error("Part did not load"); }} />
-              {/if}
-            {:else if group.kind === "advice"}
-              <AdvisorAnswer item={group.item} {chunks} {session} onload={async (item, part) => { if (!await fetchPart(turn.id, item.id, part)) throw new Error("Part did not load"); }} />
+              <ThreadWork fold={!!turn.ended} items={group.items} finished={store.finished.get(session)} ended={!running(turn)} started={turn.started} {now} activity={store.activityKinds.get(session)} {chunks} {session} onmedia={key => openMedia(key, 0)}
+                onopen={() => { if (turn.ended && turn.olderItems) void readContinuation(turn, "older"); }}
+                onload={async (item, part) => { if (!await fetchPart(turn.id, item.id, part)) throw new Error("Part did not load"); }} />
             {:else if group.kind === "posts"}
               {#each group.item.posts ?? [] as post (post.id)}
                 {@render postItem(turn, post)}
@@ -492,7 +469,7 @@
       </article>
     {/each}
     <!-- A box that failed or was lost ends the thread: the turn it held stopped there, and nothing runs until it is back. -->
-    {#if clearedAt && !step}<p class="cleared-divider" role="separator"><span>Conversation cleared · <time datetime={clearedAt} title={fullTime(clearedAt)}>{formatTime(clearedAt)}</time></span></p>{/if}
+    {#if clearedAt}<p class="cleared-divider" role="separator"><span>Conversation cleared · <time datetime={clearedAt} title={fullTime(clearedAt)}>{formatTime(clearedAt)}</time></span></p>{/if}
     {#if boxFailed}
       {@const row = boxRow(boxFailed.box, boxFailed.cause)}
       <div class="failure box-failed" role="status"><span class="slot"><Icon name="warning" size={16} /></span><span><strong>{row.label}</strong>{#if row.cause}{` · ${row.cause}`}{/if}</span>
@@ -507,8 +484,8 @@
       {#snippet body()}{@render message(post.id, post.body.text, post.body.attachments, post.id, post.at, post.body.data, undefined, post.body.dataAttachment, post.from)}{/snippet}
       {#snippet note()}<p class="owner-note queued">{queuedNote}</p>{/snippet}
       {#if post.from.kind === "owner"}{@render ownerMessage(post.id, post.at, false, body, queued && !closed ? note : undefined)}
-      {:else if post.from.kind === "session" && post.from.session === session}<div class="agent-message" data-media-key={post.id}>{@render body()}</div>
-      {:else}{@render inbound(post.id, post.from, post.at, body, !!post.body.attachments?.length, post.body.source)}{/if}
+      {:else if post.from.kind === "session" && post.from.session === session && !post.body.via?.run}<div class="agent-message" data-media-key={post.id}>{@render body()}</div>
+      {:else}{@render inbound(post.id, post.from, post.at, body, !!post.body.attachments?.length, post.body)}{/if}
     {/each}
     {#each pendingPosts as post (post.id)}
       {#snippet body()}{@render message(pendingKey(post.id), post.request.text, post.request.attachments, undefined, post.at, post.request.data, undefined, undefined, { kind: "owner" })}{/snippet}
@@ -516,18 +493,13 @@
       {#snippet slow()}<SlowSend at={post.at} />{/snippet}
       {@render ownerMessage(pendingKey(post.id), undefined, !post.failed && post.seq === undefined, body, post.failed ? unsent : post.seq === undefined ? slow : undefined)}
     {/each}
-    {#if loaded && !failed && quiet}<p class="muted empty">{step ? "The worker's transcript will appear here." : "The conversation will appear here."}</p>{/if}
+    {#if loaded && !failed && quiet}<p class="muted empty">The conversation will appear here.</p>{/if}
     {#if failed}<p class="muted" role="alert">The conversation did not load. <button class="retry" onclick={() => void load()}>Try again</button></p>{/if}
-  </div>
-  {#if !atBottom}<div class="latest-bar"><button class="latest" onclick={() => scroller.scrollTo({ top: scroller.scrollHeight, behavior: "smooth" })}>Jump to latest</button></div>{/if}
-</div>
+</ThreadViewport>
 </div>
 
 <style>
   .thread-frame { position: relative; display: flex; flex-direction: column; height: 100%; min-height: 0; }
-  /* The gutter on both edges keeps the column centered over the composer, with or without a classic scrollbar. */
-  .thread { flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable both-edges; }
-  .body { display: flex; flex-direction: column; gap: 12px; max-width: 784px; margin: auto; padding: 16px 24px; }
   article { display: flex; flex-direction: column; gap: 12px; min-width: 0; scroll-margin-top: 16px; }
   /* Turns part by space alone: a rule under each boxed a one-line exchange. */
   article.ended:not(:last-child) { margin-bottom: 16px; }
@@ -567,14 +539,13 @@
   .input-line { align-items: flex-start; line-height: 24px; overflow-wrap: anywhere; }
   .agent-sender :is(a, strong) { min-width: 0; overflow: hidden; color: oklch(var(--id-name) var(--hue)); font-size: 14px; font-weight: 600; text-decoration: none; text-overflow: ellipsis; white-space: nowrap; }
   .agent-sender strong { color: var(--text); }
+  .agent-sender a.workflow { white-space: normal; overflow-wrap: anywhere; }
   .agent-sender a:hover { text-decoration: underline; }
   .agent-sender time { flex: none; color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; }
-  .work-fold { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
   /* These rows share the work rows' grid: a 24 px icon slot and a 6 px gap, at their size. */
   .work-header, .turn-note, .failure { min-height: 24px; font-size: 14px; }
   .work-header { display: flex; align-items: center; align-self: flex-start; gap: 4px; color: var(--muted); }
   .work-header span { display: inline-flex; transform: rotate(-90deg); }
-  .work-header span.open { transform: none; }
   .turn-note { display: flex; align-items: center; gap: 6px; margin: 0; }
   /* A prompt update opens to its diff below its line, so its icon stays with the first line. */
   .prompt-update { align-items: flex-start; }
@@ -600,11 +571,8 @@
   button { padding: 0; border: 0; background: none; color: var(--muted); font: inherit; cursor: pointer; }
   button:hover { color: var(--text); }
   button:focus-visible { outline: 2px solid var(--focus); }
-  /* Sticky inside the scroller and without height, so it centers on the column and changes no scroll length. */
-  .latest-bar { position: sticky; bottom: 8px; display: flex; justify-content: center; height: 0; }
-  .latest { flex: none; height: 28px; padding: 0 12px; transform: translateY(-100%); border: 1px solid var(--line); border-radius: 6px; background: var(--raised); color: var(--text); font-size: 13px; font-weight: 500; }
-  @media (max-width: 600px) { .thread { scrollbar-gutter: stable; } .body { padding: 12px 16px; } .feed-input { max-width: 94%; } }
-  @media (pointer: coarse) { button { min-height: 40px; } .latest { height: 40px; } }
+  @media (max-width: 600px) { .feed-input { max-width: 94%; } }
+  @media (pointer: coarse) { button { min-height: 40px; } }
   @media (prefers-reduced-motion: reduce) {
     .spinner { animation: none; }
     .queued { animation-duration: 1ms; }

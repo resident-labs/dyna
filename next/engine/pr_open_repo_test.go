@@ -3,7 +3,6 @@ package engine
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine/approve"
+	enginegit "github.com/resident-labs/dyna/engine/git"
 	"github.com/resident-labs/dyna/engine/prs/fakegithub"
 )
 
@@ -21,11 +21,81 @@ type secondaryPRRefs struct {
 	available bool
 }
 
-func (r secondaryPRRefs) Ref(_ context.Context, repo contract.RepoName, ref string) (string, error) {
-	if !r.available || repo != "owner/secondary" || ref != "refs/heads/pr-child" {
-		return "", errors.New("ref not found")
+func (r secondaryPRRefs) RemoteBranch(_ context.Context, repo contract.RepoName, branch string) (bool, string, error) {
+	return r.available && repo == "owner/secondary" && branch == "pr-child", "main", nil
+}
+
+// Intercept creation, then let the real poller read the new PR and wake the opener.
+func (r *prRig) expectOpen(t *testing.T, pull fakegithub.Pull, base string) {
+	t.Helper()
+	transport := prPushTransport(func(req *http.Request) (*http.Response, error) {
+		if req.Method != http.MethodPost || req.URL.Path != "/repos/"+string(pull.Repo)+"/pulls" {
+			t.Errorf("wrong upstream request: %s %s", req.Method, req.URL.Path)
+		}
+		var sent contract.PrOpenArgs
+		if err := json.NewDecoder(req.Body).Decode(&sent); err != nil || sent.Repo != "" || sent.Head != pull.HeadBranch || sent.Base != base {
+			t.Errorf("wrong request body: %+v, %v", sent, err)
+		}
+		r.github.Add(pull)
+		body := fmt.Sprintf(`{"number":%d}`, pull.Number)
+		return &http.Response{StatusCode: http.StatusCreated, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	entry := r.s.PrOpen(fakegithub.Token, r.github.Endpoint(), transport)
+	if err := r.s.ConfigureOperations(r.ctx, map[contract.OpKind]approve.Entry{"pr.open": entry}, 24*time.Hour); err != nil {
+		t.Fatal(err)
 	}
-	return "abc", nil
+}
+
+func TestPrOpenSharesOnlyBranchesTheOpenerCanPush(t *testing.T) {
+	const repo = "owner/repo"
+	for _, tc := range []struct {
+		opener, head string
+	}{
+		{"root", "helper/feature"}, {"root", "work"},
+		{"sibling", "helper/feature"}, {"sibling", "work"},
+		{"holder", "work"},
+	} {
+		t.Run(tc.opener+"/"+tc.head, func(t *testing.T) {
+			r := newPRRig(t)
+			s, ctx := r.s, r.ctx
+			s.SetRepositories(&fakeRepos{})
+			sibling, problem := s.SessionStart(ctx, prOwner, contract.SessionStartRequest{Room: r.room, Parent: r.root, Name: "sibling", Profile: "test", Goal: "goal", Repo: repo})
+			if problem != nil {
+				t.Fatal(problem)
+			}
+			for branch, session := range map[string]contract.SessionID{"work": r.child, "sibling": sibling.Session} {
+				if err := s.store.AddBranch(ctx, repo, session, branch, time.Now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			team := map[string]contract.SessionID{"root": r.root, "sibling": sibling.Session, "holder": r.child}
+			opener := team[tc.opener]
+			checkRights := func(shared bool) {
+				t.Helper()
+				for name, id := range team {
+					want := shared || (id == r.child && tc.head == "work")
+					if push, err := enginegit.CanPushBranch(ctx, s.store, repo, id, tc.head); err != nil || push != want {
+						t.Errorf("%s push: %v, %v; want %v", name, push, err, want)
+					}
+					if actions, err := enginegit.CanRunActionsOnBranch(ctx, s.store, repo, id, tc.head); err != nil || actions != want {
+						t.Errorf("%s Actions: %v, %v; want %v", name, actions, err, want)
+					}
+				}
+			}
+			r.expectOpen(t, fakegithub.Pull{Repo: repo, Number: 37, HeadBranch: tc.head, Rollup: "FAILURE"}, "team/main")
+			checkRights(false)
+			args := contract.PrOpenArgs{Repo: "Owner/Repo", Title: "Docs", Base: "team/main", Head: tc.head}
+			result, problem := s.OpSubmit(ctx, sessionCaller(opener), contract.OpSubmitRequest{Operation: contract.Operation{Room: r.room, Kind: "pr.open", Args: args}})
+			if problem != nil || result.Operation.State != contract.OpDone {
+				t.Fatalf("open: %+v, %v", result.Operation.Result, problem)
+			}
+			r.pass(t)
+			if got := r.wakes(t, opener); len(got) != 1 || len(got[0].Changes) != 1 || got[0].Changes[0].PR.Number != 37 {
+				t.Fatalf("opener wakes: %+v", got)
+			}
+			checkRights(opener == r.child)
+		})
+	}
 }
 
 func TestPrOpenOnAnotherRoomRepository(t *testing.T) {
@@ -41,23 +111,8 @@ func TestPrOpenOnAnotherRoomRepository(t *testing.T) {
 	if err := s.store.RecordPushedBranches(ctx, "owner/repo", repo, child, []string{"pr-child", "pr-child-topic"}, time.Unix(2, 0)); err != nil {
 		t.Fatal(err)
 	}
-	pull := fakegithub.Pull{Repo: repo, Number: 37, Title: "Secondary", Rollup: "FAILURE", ReviewDecision: "CHANGES_REQUESTED"}
-	r.github.Add(pull)
-	transport := prPushTransport(func(req *http.Request) (*http.Response, error) {
-		if req.Method != http.MethodPost || req.URL.Path != "/repos/owner/secondary/pulls" {
-			t.Errorf("wrong upstream request: %s %s", req.Method, req.URL.Path)
-		}
-		var sent contract.PrOpenArgs
-		if err := json.NewDecoder(req.Body).Decode(&sent); err != nil || sent.Repo != "" || sent.Head != "pr-child" {
-			t.Errorf("wrong request body: %+v, %v", sent, err)
-		}
-		return &http.Response{StatusCode: http.StatusCreated, Body: io.NopCloser(strings.NewReader(`{"number":37}`))}, nil
-	})
-	// Create through the operation, then let the real poller read the tracked PR and wake the opener.
-	entry := s.PrOpen(fakegithub.Token, r.github.Endpoint(), transport)
-	if err := s.ConfigureOperations(ctx, map[contract.OpKind]approve.Entry{"pr.open": entry}, 24*time.Hour); err != nil {
-		t.Fatal(err)
-	}
+	pull := fakegithub.Pull{Repo: repo, Number: 37, Title: "Secondary", HeadBranch: "pr-child", Rollup: "FAILURE", ReviewDecision: "CHANGES_REQUESTED"}
+	r.expectOpen(t, pull, "main")
 	open := func(target contract.RepoName, head string) (contract.OpSubmitResponse, *contract.Error) {
 		return s.OpSubmit(ctx, sessionCaller(child), contract.OpSubmitRequest{Operation: contract.Operation{Room: r.room, Kind: "pr.open", Args: contract.PrOpenArgs{Repo: target, Title: "Secondary", Base: "main", Head: head}}})
 	}
@@ -69,14 +124,8 @@ func TestPrOpenOnAnotherRoomRepository(t *testing.T) {
 	if _, problem := open("owner/outside", ""); problem == nil || problem.Code != contract.ErrForbidden {
 		t.Fatalf("outside room: %v", problem)
 	}
-	if _, problem := open(repo, "someone-elses-branch"); problem == nil || problem.Code != contract.ErrForbidden {
-		t.Fatalf("unowned head: %v", problem)
-	}
-	if err := s.store.AddBranch(ctx, repo, r.root, "pr-child-held", time.Unix(1, 0)); err != nil {
-		t.Fatal(err)
-	}
-	if _, problem := open(repo, "pr-child-held"); problem == nil || problem.Code != contract.ErrForbidden {
-		t.Fatalf("head held on the destination: %v", problem)
+	if _, problem := open(repo, "helper/missing"); problem == nil || problem.Code != contract.ErrInvalid || !strings.Contains(problem.Message, "branch helper/missing not found on owner/secondary") {
+		t.Fatalf("missing explicit head: %v", problem)
 	}
 	result, problem := open(repo, "")
 	if problem != nil || result.Operation.State != contract.OpDone || result.Operation.Result.PR == nil || result.Operation.Result.PR.URL != fmt.Sprintf("https://github.com/%s/pull/%d", repo, pull.Number) {

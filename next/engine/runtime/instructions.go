@@ -24,7 +24,7 @@ func (b *Boxes) PublishInstructions(ctx context.Context) {
 	go b.publishInstructions(ctx)
 }
 
-// publishInstructions copies the files to every host. An API save and an edit the watch finds both end here. It notes
+// publishInstructions copies the files to every compute host. An API save and an edit the watch finds both end here. It notes
 // the files first, so the watch does not publish an API save a second time.
 func (b *Boxes) publishInstructions(ctx context.Context) {
 	if _, err := b.instructionsChanged(ctx); err != nil {
@@ -36,6 +36,9 @@ func (b *Boxes) publishInstructions(ctx context.Context) {
 		return
 	}
 	for _, record := range hosts {
+		if record.ExecOnly {
+			continue
+		}
 		h, err := b.host(ctx, record.Name)
 		if err == nil {
 			err = b.syncInstructions(ctx, h)

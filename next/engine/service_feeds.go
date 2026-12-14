@@ -134,9 +134,7 @@ func (s *Service) ServiceFeedMessage(ctx context.Context, serviceID contract.Ser
 	if req.Text == "" && len(data) == 0 {
 		return contract.FeedMessageResponse{}, invalid("text or data is required")
 	}
-	dup, err := s.store.RecordServiceFeedMessage(ctx, serviceID, room, name, msgID, author, req.Text, data, now, func(r contract.RoomID, body contract.EventBody) (contract.Event, error) {
-		return s.event(r, engineSender, body)
-	})
+	dup, err := s.store.RecordServiceFeedMessage(ctx, serviceID, room, name, msgID, author, req.Text, data, now, s.engineEvent)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return contract.FeedMessageResponse{}, &contract.Error{Code: contract.ErrNotFound, Message: "feed service not found"}

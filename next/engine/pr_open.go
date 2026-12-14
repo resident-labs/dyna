@@ -36,14 +36,19 @@ func (s *Service) prOpen(token string, endpoint *url.URL, transport http.RoundTr
 			repo = session.Repo
 		}
 		if repo == "" {
-			return session, "", "", fmt.Errorf("%w: the session has no repository; specify repo", approve.ErrInvalid)
+			return session, "", "", fmt.Errorf("%w: this session has no selected repository; specify repo", approve.ErrInvalid)
 		}
-		repos, err := s.store.RoomRepos(ctx, session.Room)
+		writes, err := s.GitHubWritesOf(ctx, session.Room)
 		if err != nil {
 			return session, "", "", err
 		}
-		if !slices.ContainsFunc(repos, func(item contract.RoomRepo) bool { return item.Repo == repo }) {
-			return session, "", "", fmt.Errorf("%w: repository %s is not in the room", approve.ErrForbidden, repo)
+		// Use the room's spelling for the mirror, branch rights and tracking.
+		at := slices.Index(writes.Repos, repo)
+		if at < 0 {
+			at = slices.IndexFunc(writes.Repos, func(name contract.RepoName) bool { return strings.EqualFold(string(name), string(repo)) })
+		}
+		if !writes.Has(contract.GitHubWritePulls) || at < 0 {
+			return session, "", "", fmt.Errorf("%w: the room's githubWrites setting must allow pulls on %s", approve.ErrForbidden, repo)
 		}
 		head := input.Head
 		if head == "" {
@@ -52,11 +57,11 @@ func (s *Service) prOpen(token string, endpoint *url.URL, transport http.RoundTr
 				return session, "", "", err
 			}
 			if len(recorded) == 0 {
-				return session, "", "", fmt.Errorf("%w: the session has no branch recorded yet; head was not given", approve.ErrInvalid)
+				return session, "", "", fmt.Errorf("%w: this session has no branch recorded yet; specify head", approve.ErrInvalid)
 			}
 			head = recorded[0]
 		}
-		return session, repo, head, nil
+		return session, writes.Repos[at], head, nil
 	}
 	return approve.Entry{
 		Scope: contract.ScopeOperate,
@@ -66,44 +71,33 @@ func (s *Service) prOpen(token string, endpoint *url.URL, transport http.RoundTr
 		},
 		Check: func(ctx context.Context, args contract.OpArgs, who contract.Principal) error {
 			input := args.(contract.PrOpenArgs)
-			session, repo, head, err := lookup(ctx, who, input)
+			_, repo, head, err := lookup(ctx, who, input)
 			if err != nil {
 				return err
-			}
-			allowed, err := enginegit.CanPushBranch(ctx, s.store, repo, who.Session, head)
-			if err != nil {
-				return err
-			}
-			if !allowed {
-				own, err := s.store.SessionBranches(ctx, session.Repo, who.Session)
-				if err != nil {
-					return err
-				}
-				if len(own) == 0 {
-					return fmt.Errorf("%w: branch %s is not recorded for this session or a session under it, and this session has no branch yet; a session's branch is recorded when its box is set up with the repository, so open the PR from a session that has one", approve.ErrForbidden, head)
-				}
-				return fmt.Errorf("%w: branch %s is not owned by this session on %s; push to %s, or to a name that starts with %s-, and open the PR from that", approve.ErrForbidden, head, repo, strings.Join(own, " or "), own[0])
 			}
 			switch {
 			case strings.TrimSpace(input.Title) == "":
 				return fmt.Errorf("%w: title is required", approve.ErrInvalid)
 			case strings.TrimSpace(input.Base) == "":
 				return fmt.Errorf("%w: base is required, such as main", approve.ErrInvalid)
+			case strings.Contains(head, ":"):
+				return fmt.Errorf("%w: head must name a branch in %s, not a fork", approve.ErrInvalid, repo)
+			case enginegit.ProtectedBranchName(head):
+				return fmt.Errorf("%w: branch %s is protected", approve.ErrForbidden, head)
 			}
-			if _, err := s.repos.Ref(ctx, repo, "refs/heads/"+head); err != nil {
+			exists, base, err := s.repos.RemoteBranch(ctx, repo, head)
+			if err != nil {
+				return fmt.Errorf("%w: cannot read remote branches on %s to verify head %s", approve.ErrInvalid, repo, head)
+			}
+			if !exists {
+				hint := ""
 				if input.Head == "" {
-					return fmt.Errorf("%w: branch %s not found on %s; head was not given and defaulted to it; head names another branch", approve.ErrInvalid, head, repo)
+					hint = "; head defaulted to it; set head to name another branch"
 				}
-				return fmt.Errorf("%w: branch %s not found on %s; push it first", approve.ErrInvalid, head, repo)
+				return fmt.Errorf("%w: branch %s not found on %s%s; wait for the push to succeed before opening the PR", approve.ErrInvalid, head, repo, hint)
 			}
-			if repo != session.Repo {
-				base, err := s.repos.DefaultBranch(ctx, repo, true)
-				if err != nil {
-					return fmt.Errorf("%w: cannot read the default branch on %s", approve.ErrInvalid, repo)
-				}
-				if head == base {
-					return fmt.Errorf("%w: branch %s is the protected default branch on %s", approve.ErrForbidden, head, repo)
-				}
+			if head == base {
+				return fmt.Errorf("%w: branch %s is the protected default branch on %s", approve.ErrForbidden, head, repo)
 			}
 			return nil
 		},
@@ -164,7 +158,12 @@ func (s *Service) prOpen(token string, endpoint *url.URL, transport http.RoundTr
 			result := contract.OpResult{Output: link, PR: &contract.PrOpenResult{Number: payload.Number, URL: link}}
 			event, err := s.event(session.Room, who, contract.PrOpened{Repo: repo, Number: payload.Number, Session: who.Session, URL: link})
 			if err == nil {
-				err = s.store.RecordPROpen(ctx, repo, payload.Number, who.Session, head, input.Title, link, event, nil)
+				// A recorded branch shares push and Actions rights with the team. Track without it unless the opener can push.
+				branch := ""
+				if canPush, err := enginegit.CanPushBranch(ctx, s.store, repo, who.Session, head); err == nil && canPush {
+					branch = head
+				}
+				err = s.store.RecordPROpen(ctx, repo, payload.Number, who.Session, branch, input.Title, link, event, nil)
 			}
 			// GitHub created the PR, so a failed record is told in the output and does not fail the call.
 			if err != nil {

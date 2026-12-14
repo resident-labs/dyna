@@ -13,8 +13,6 @@ import (
 )
 
 const (
-	// diffFolder is where a closing box leaves what it has not pushed, in the room's shared folder.
-	diffFolder = "/box/shared/archives"
 	// diffCap is the largest diff one section carries. Over it the section holds the commit list and `git diff --stat`.
 	diffCap = 10 << 20
 	// emptyTree is the tree of nothing: a branch with no remote branch to compare with is shown against it, whole.

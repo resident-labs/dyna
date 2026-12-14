@@ -5,15 +5,15 @@ description: Use when briefing or reviewing sessions, or troubleshooting turn de
 
 # Brief a child
 
-A child session suits a stream of work that needs its own branch, asks questions, or keeps context across wakes. For many coordinated workers, use the dyna-workflows skill. The workflow result goes to its starter; root can attach a workflow to a subscription to start it on events. Workers can be steered and paused, and dyna_workflows shows any room restrictions.
+A child session suits a stream of work that needs its own branch, asks questions, or keeps context across wakes. For many coordinated agents in your own box, use the dyna-workflows skill.
 
 For an investigation, give the question; for a lookup, the exact command. For a search, specify breadth and whether you need locations or a review. Finding excerpts locates code; it doesn't show the code is correct or that an issue is absent.
 
-Taste is design, wording and UI judgment; diagnostics is finding the cause of a failure; intelligence is reasoning and architecture. Use cheaper profiles for reading or mechanical work, stronger ones for judgment, subject to AGENTS.md. A profile's max concurrent limits simultaneous workflow workers; if none is listed there's no cap for the profile. `dyna_usage` reports account usage.
+Taste is design, wording and UI judgment; diagnostics is finding the cause of a failure; intelligence is reasoning and architecture. Use cheaper profiles for reading or mechanical work, stronger ones for judgment, subject to AGENTS.md. A profile's max concurrent limits simultaneous workflow agents in one box; if none is listed there's no cap for the profile. `dyna_usage` reports account usage.
 
 # Review and integrate
 
-When opening a PR from reviewed work, use a topic branch per PR based on the target branch and apply the exact reviewed commit (`git fetch origin <branch>`, then merge the reviewed SHA) or an attached patch (`git format-patch --base=<sha>` and `git am`, which needs no push access). Reusing one branch updates the previous PR, and before a PR exists a session cannot push to a sibling's branch or open a PR from it. The approval that counts is on the integrated head. PR events go to the session that opened the PR.
+If the reviewed branch is ready, open the PR directly with `pr open` and that `head`; you don't need to copy it to your branch. PR events go to the opener. If you need to combine work, use a fresh topic branch per PR based on the target and merge the reviewed SHA (`git fetch origin <branch>` first) or apply an attached patch with `git am`. Reusing a branch updates its existing PR. The approval that counts is on the integrated head.
 
 # Delivery and troubleshooting
 

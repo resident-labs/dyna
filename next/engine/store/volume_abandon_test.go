@@ -75,7 +75,10 @@ func TestOnlyCommittedExplicitHostDiscardRetiresMatchingVolumeClaims(t *testing.
 			t.Fatal(err)
 		}
 	}
-	if err := r.s.SetHostChecked(r.ctx, box.Host{Name: "spare", State: box.HostUnreachable, Health: contract.HostDegraded, Problem: contract.HostProblemShareUnavailable, CheckedAt: r.now}); err != nil {
+	if err := r.s.Write(r.ctx, func(tx *sql.Tx) error {
+		_, err := tx.Exec(`UPDATE hosts SET create_problem=? WHERE name='spare'`, contract.HostProblemShareUnavailable)
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 	for _, remove := range []func(context.Context, contract.HostName) error{r.s.DrainHost, r.s.RemoveHost} {

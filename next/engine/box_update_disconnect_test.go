@@ -40,7 +40,7 @@ func TestBoxUpdateDisconnectIsNotHostLoss(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			r := newGoalRig(t)
-			r.exec("UPDATE boxes SET image='image'")
+			r.exec("UPDATE boxes SET image='image',host='host'")
 			r.s.SetBinary(newBinary)
 			_, disconnectRoot := connectBox(t, r.s, r.ctx, r.root, newBinary)
 			_, disconnectLead := connectBox(t, r.s, r.ctx, r.lead, newBinary)
@@ -107,7 +107,7 @@ func TestBoxUpdateDisconnectIsNotHostLoss(t *testing.T) {
 			if b := stateOf(t, r.s, r.ctx, r.child); b != contract.BoxReady {
 				t.Errorf("planned stop became %s before its reply", b)
 			}
-			if got := r.failures(r.lead); len(got) != 0 {
+			if got := r.failures(r.root); len(got) != 0 {
 				t.Errorf("planned update sent Sessions failed: %+v", got)
 			}
 

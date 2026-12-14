@@ -35,8 +35,10 @@ import (
 	"github.com/resident-labs/dyna/engine/images"
 	"github.com/resident-labs/dyna/engine/lifecycle"
 	"github.com/resident-labs/dyna/engine/model"
+	"github.com/resident-labs/dyna/engine/providerhost"
 	"github.com/resident-labs/dyna/engine/prs"
 	"github.com/resident-labs/dyna/engine/store"
+	"github.com/resident-labs/dyna/engine/websearch"
 	"github.com/resident-labs/dyna/web"
 )
 
@@ -51,6 +53,7 @@ type serviceWithHosts struct {
 	boxes  hostRegistrar
 	quotas *model.Quotas
 	*engine.AccountActions
+	*websearch.Search
 }
 
 func (s *serviceWithHosts) AccountsQuota(ctx context.Context, caller contract.Principal, _ contract.AccountsQuotaRequest) (contract.AccountsQuotaResponse, *contract.Error) {
@@ -71,14 +74,15 @@ func (s *serviceWithHosts) HostList(ctx context.Context, caller contract.Princip
 // HostAgySeed is the owner's `dyna agy seed`: the service says whether the host may be seeded at all, the boxes do the copy, which refuses a
 // host that has an account folder.
 func (s *serviceWithHosts) HostAgySeed(ctx context.Context, caller contract.Principal, req contract.HostAgySeedRequest) (contract.HostAgySeedResponse, *contract.Error) {
-	if problem := s.Service.AgySeedProblem(ctx, caller, req.Host); problem != nil {
-		return contract.HostAgySeedResponse{}, problem
-	}
 	end, ok := s.Service.AgyExclusive()
 	if !ok {
 		return contract.HostAgySeedResponse{}, &contract.Error{Code: contract.ErrConflict, Message: "an agy seed, switch or import is already running"}
 	}
 	defer end()
+	// Checked under the exclusion the Antigravity cutover takes too, so a seed never crosses it.
+	if problem := s.Service.AgySeedProblem(ctx, caller, req.Host); problem != nil {
+		return contract.HostAgySeedResponse{}, problem
+	}
 	if held, err := s.Service.AgySwitchHeld(ctx); err != nil {
 		return contract.HostAgySeedResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "account state unavailable"}
 	} else if held {
@@ -151,6 +155,10 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	shutdown.cleanup("store", func() { _ = st.Close() })
 	layout := box.Layout{Data: cfg.Data, HostData: cfg.HostData}
+	// Before any host is reached, and while the hosts' identities are still the last engine's.
+	if err := st.HoldAgyOnEngineHost(ctx, time.Now()); err != nil {
+		return fmt.Errorf("hold Antigravity without its runtime's proof: %w", err)
+	}
 	if err := st.ResetEngineHosts(ctx); err != nil {
 		return fmt.Errorf("reset host identity: %w", err)
 	}
@@ -195,7 +203,9 @@ func Run(ctx context.Context, cfg Config) error {
 	drain := model.NewDrain()
 	boxCtx, stopBoxes := context.WithCancel(ctx)
 	defer stopBoxes()
-	boxes := &Boxes{Store: st, HeartbeatStore: st, Runtime: cfg.Runtime, Layout: layout, Version: cfg.Version, Context: boxCtx}
+	supervisor := &providerhost.Supervisor{Layout: layout, Binary: executable, ActivationServes: st.ActivationServes}
+	reproof := providerReproof{snapshot: st.AgyReproof, boot: supervisor.AgyProof}
+	boxes := &Boxes{Store: st, HeartbeatStore: st, Runtime: cfg.Runtime, Layout: layout, Version: cfg.Version, Context: boxCtx, providerProof: reproof}
 	service := engine.New(st, boxes, profiles, time.Now)
 	service.SetLayout(layout)
 	service.MigrateBrowsers(ctx)
@@ -218,8 +228,7 @@ func Run(ctx context.Context, cfg Config) error {
 	service.SetRunnerImageProblems(runners.Problems)
 	service.SetGitIdentity(cfg.GitName, cfg.GitEmail)
 	service.SetHostexecRunner(boxes)
-	service.SetHostPromoter(boxes.PromoteHost)
-	service.SetHookRunner(boxes, boxes.hostMemory)
+	service.SetHookRunner(boxes)
 	boxes.Pressure = service
 	go boxes.controlPlane(cfg.Data)
 	go boxes.measureShared(boxCtx)
@@ -275,12 +284,20 @@ func Run(ctx context.Context, cfg Config) error {
 			log.Printf("model quota recovery: release retries: %v", err)
 		}
 	})
-	service.SetWebSearchProxy(proxy, quotas)
+	service.SetVoiceDialer(proxy.DialRealtime)
 	service.SetUsage(quotas)
 	connections := proxy.Connections(managementKey, st, time.Now)
-	accounts := engine.NewAccountActions(service, connections, quotas)
+	accounts := service.ConfigureAccounts(connections, quotas)
+	accounts.SetProviderRuntimes(supervisor, contract.HarnessPig)
+	// A search counts among its accounts' running requests, so a provider's switch waits for it and ends it.
+	search := websearch.New(st, time.Now, accounts.CountedClients(proxy.SearchClient), quotas.CachedUsage)
+	// A switch this engine's predecessor left under way is held: how far its stop or start got is unknown.
+	if err := st.RecoverProviderSwitches(ctx, time.Now()); err != nil {
+		return fmt.Errorf("hold unfinished provider switches: %w", err)
+	}
 	accounts.SetAgyLogin(agylogin.New(agylogin.Config{Layout: layout, NewID: store.NewAgyAccountID, Publish: accounts.PublishAgy}))
 	accounts.SetAgyHosts(boxes)
+	accounts.SetAgyVerifier(boxes)
 	if err := service.ConfigureOperations(ctx, map[contract.OpKind]approve.Entry{"accounts.action": accounts.Entry(), "addon.global": service.AddonGlobal(), "pr.stack": service.PrStack(token, &url.URL{Scheme: "https", Host: "api.github.com"}, http.DefaultTransport), "pr.open": service.PrOpen(token, &url.URL{Scheme: "https", Host: "api.github.com"}, http.DefaultTransport), "hostexec.grant": service.HostexecGrant(), "hostexec.run": service.HostexecRunEntry(), "pool.add": service.PoolAddEntry(), "room.hosts": service.RoomHostsEntry()}, cfg.ApprovalsExpiry); err != nil {
 		return err
 	}
@@ -291,7 +308,10 @@ func Run(ctx context.Context, cfg Config) error {
 	shutdown.cleanup("model proxy", func() { stopProxy(); <-done })
 	boxes.Mirror = mirror
 	boxes.Images = &images.Builder{Recorder: service, Now: time.Now}
-	apiServer := api.New(&serviceWithHosts{Service: service, boxes: boxes, quotas: quotas, AccountActions: accounts}, func(c api.Caller) http.Handler {
+	apiServer := api.New(&serviceWithHosts{
+		Service: service, boxes: boxes, quotas: quotas,
+		AccountActions: accounts, Search: search,
+	}, func(c api.Caller) http.Handler {
 		return drain.Wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			session, err := st.Session(r.Context(), c.Principal.Session)
 			if err != nil {
@@ -303,25 +323,11 @@ func Run(ctx context.Context, cfg Config) error {
 				http.Error(w, "profile unavailable", http.StatusServiceUnavailable)
 				return
 			}
-			eligible, err := st.EligibleAccountProxyIDs(r.Context(), session.Room)
-			if err != nil {
-				http.Error(w, "account policy unavailable", http.StatusServiceUnavailable)
-				return
-			}
-			// A choice that cannot be read is Automatic: it must never fail the turn.
-			pinned, err := st.SessionPinnedProxyID(r.Context(), session.ID)
-			if err != nil {
-				pinned = ""
-			}
-			// So is a room preference that cannot be read.
-			preferred, err := st.PreferredAccountProxyIDs(r.Context(), session.Room)
-			if err != nil {
-				preferred = nil
-			}
 			served := func(affinity, proxyID string) {
 				service.AccountServed(ctx, session.Room, session.ID, affinity, proxyID)
 			}
-			proxy.Handler(string(session.ID), allowed, eligible, pinned, preferred, served, func(_ context.Context) error {
+			// The box route has no conversation binding: a governed provider's models refuse it.
+			proxy.Handler(string(session.ID), allowed, accounts.ModelPolicy(session.ID, session.Room, nil), served, func(_ context.Context) error {
 				// Capture handoff time now; recording uses engine, not request, lifetime.
 				at := time.Now()
 				go st.MarkTurnModelSent(ctx, session.ID, session.Turn, at)
@@ -329,7 +335,17 @@ func Run(ctx context.Context, cfg Config) error {
 			}).ServeHTTP(w, r)
 		}))
 	})
-	apiServer.SetLocalModelRoute(drain.Wrap(proxy.Local(st)))
+	apiServer.SetLocalModelRoute(drain.Wrap(proxy.Local(st, accounts.LocalPolicy())))
+	// Keep the worker transports alive through the same bounded drain as
+	// the proxy. Admission and account changes still see shutdown immediately.
+	links, disconnect := context.WithCancel(context.WithoutCancel(ctx))
+	defer supervisor.CloseLinks()
+	defer disconnect()
+	service.SetRuntime(ctx, links, supervisor, apiServer.Conversation)
+	apiServer.SetConversations(service)
+	apiServer.SetConversationModelRoute(func(c api.Conversation, pin api.Pin) http.Handler {
+		return drain.Conversation(accounts.ConversationModel(proxy, c, pin))
+	})
 	apiServer.Build = build
 	apiServer.SetGitHubRoomRead(func(room contract.RoomID) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -419,11 +435,11 @@ func Run(ctx context.Context, cfg Config) error {
 		connect.SuperviseTunnel(tunnelCtx, files, st, appPort, card.Addr().(*net.TCPAddr).Port, webRoutes, connectOps.Wake())
 	}()
 	shutdown.cleanup("connect tunnel", func() { stopTunnel(); <-tunnelDone })
-	sockets := api.NewSockets(apiServer, cfg.Runtime, uint32(os.Getuid()), nil)
-	sockets.RoomName = func(id contract.RoomID) contract.RoomName {
+	apiServer.RoomName = func(id contract.RoomID) contract.RoomName {
 		name, _ := st.RoomNameOf(context.Background(), id)
 		return contract.RoomName(name)
 	}
+	sockets := api.NewSockets(apiServer, cfg.Runtime, uint32(os.Getuid()), nil)
 	boxes.Sockets = sockets
 	if err := sockets.OpenOwner(); err != nil {
 		return err
@@ -505,6 +521,7 @@ func Run(ctx context.Context, cfg Config) error {
 		prPoll.Run(ctx, ticks.C)
 	}()
 	shutdown.join("PR poller", prDone)
+	go accounts.RunQuotaTransfers(ctx)
 	lastDormant, lastCheckins := time.Now(), time.Now()
 	for {
 		select {

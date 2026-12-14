@@ -55,6 +55,13 @@ func (b *Boxes) SeedAgy(ctx context.Context, name contract.HostName) error {
 	if err != nil {
 		return err
 	}
+	// Check both roles before reading any account state, even on the source.
+	if err := source.CheckAgyAccess(ctx); err != nil {
+		return err
+	}
+	if err := target.CheckAgyAccess(ctx); err != nil {
+		return err
+	}
 	have, err := source.AgyState(ctx, b.Layout)
 	if err != nil {
 		return err

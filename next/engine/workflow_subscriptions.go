@@ -3,7 +3,6 @@ package engine
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"regexp"
 	"time"
@@ -42,65 +41,6 @@ func checkServes(script string) *contract.Error {
 		return nil
 	}
 	return invalid("a workflow subscription runs as a service: call serve(async (event, key, state) => { … }) in the script to handle each event (events.md in the dyna-workflows skill)")
-}
-
-// serveSubscriptions gives each enabled workflow subscription its one run, and ends the run of one that is disabled or gone.
-// A run that failed starts again after its backoff. A run the room has no place for yet waits for the next pass.
-func (s *Service) serveSubscriptions(ctx context.Context) error {
-	var failures []error
-	unwanted, err := s.store.UnwantedServiceRuns(ctx)
-	if err != nil {
-		return err
-	}
-	for _, run := range unwanted {
-		session, err := s.store.Session(ctx, run.Session)
-		if err != nil {
-			failures = append(failures, err)
-			continue
-		}
-		if _, problem := s.closeSession(ctx, session, false, false); problem != nil {
-			failures = append(failures, errors.New(problem.Message))
-		}
-	}
-	unserved, err := s.store.UnservedSubscriptions(ctx, s.now())
-	if err != nil {
-		return errors.Join(append(failures, err)...)
-	}
-	for _, sub := range unserved {
-		failures = append(failures, s.startService(ctx, sub))
-	}
-	return errors.Join(failures...)
-}
-
-func (s *Service) startService(ctx context.Context, sub store.Subscription) error {
-	parent := sub.Parent
-	if parent != "" {
-		target, err := s.store.Session(ctx, parent)
-		if errors.Is(err, store.ErrNotFound) || err == nil && target.Closing {
-			parent = ""
-		} else if err != nil {
-			return err
-		}
-	}
-	if parent == "" {
-		tree, err := s.store.RoomTree(ctx, sub.Room)
-		if err != nil {
-			return err
-		}
-		parent = tree.Root()
-	}
-	args, err := json.Marshal(sub.Workflow.Args)
-	if err != nil {
-		return err
-	}
-	_, problem := s.workflowRun(ctx, contract.Principal{Kind: contract.PrincipalSession, Session: parent}, contract.WorkflowRunRequest{Room: sub.Room, Script: sub.Workflow.Script, Args: string(args)}, sub.ID)
-	switch {
-	case problem == nil:
-		return nil
-	case problem.Workflow != nil && problem.Workflow.Setting == contract.WorkflowSettingMaxRuns || problem.Code == contract.ErrUnavailable:
-		return nil // no room for it yet
-	}
-	return s.failService(ctx, sub, parent, contract.CauseStartFailed, problem.Message)
 }
 
 // failService records a service run that did not start or ended in failure. It holds the next start for the backoff. The

@@ -90,7 +90,7 @@ type clearTestSink struct {
 	done   chan contract.TurnEnded
 }
 
-func (k *clearTestSink) DeliveryDone(ctx context.Context, seq contract.DeliverySeq) error {
+func (k *clearTestSink) DeliveryDone(ctx context.Context, _ contract.TurnID, seq contract.DeliverySeq) error {
 	_, problem := k.s.DeliveryDone(ctx, k.caller, contract.DeliveryDoneRequest{Delivery: seq})
 	if problem != nil {
 		return errors.New(problem.Message)
@@ -119,6 +119,9 @@ func (k *clearTestSink) TurnOutput(ctx context.Context, result contract.TurnEnde
 }
 
 func (k *clearTestSink) Compacted(context.Context, contract.BoxCompactedRequest) error { return nil }
+func (k *clearTestSink) HandoffResult(context.Context, contract.HandoffResultRequest) error {
+	return nil
+}
 
 type clearTranscriptSink struct {
 	s      *Service
