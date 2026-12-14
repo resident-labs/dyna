@@ -11,7 +11,7 @@ import (
 func TestWorkflowEditComparesAndSwapsBeforeTheIdenticalScriptShortcut(t *testing.T) {
 	s := responsibilityStore(t)
 	ctx := t.Context()
-	run, err := s.InsertWorkflow2Run(ctx, Workflow2Run{ID: "wf_1", Room: "r", Session: "s", Name: "test", Script: "one"})
+	run, err := s.InsertWorkflow2Run(ctx, Workflow2Run{ID: "wf_1", Room: "r", Session: "s", Name: "test", Script: "one"}, &Workflow2Placement{Parent: "p"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -19,7 +19,7 @@ func TestWorkflowEditComparesAndSwapsBeforeTheIdenticalScriptShortcut(t *testing
 	results := make(chan error, 2)
 	for range 2 {
 		go func() {
-			_, err := s.ContinueWorkflow2Run(ctx, run.ID, "two", "", nil, false, &edit)
+			_, err := s.ContinueWorkflow2Run(ctx, run.ID, "two", "", nil, false, &edit, &Workflow2Placement{Parent: "p"})
 			results <- err
 		}()
 	}
@@ -38,7 +38,7 @@ func TestWorkflowEditComparesAndSwapsBeforeTheIdenticalScriptShortcut(t *testing
 func TestWorkflowEditNeverReopensWorkForAnUnavailableSession(t *testing.T) {
 	s := responsibilityStore(t)
 	ctx := t.Context()
-	run, err := s.InsertWorkflow2Run(ctx, Workflow2Run{ID: "wf_1", Room: "r", Session: "s", Name: "test", Script: "one"})
+	run, err := s.InsertWorkflow2Run(ctx, Workflow2Run{ID: "wf_1", Room: "r", Session: "s", Name: "test", Script: "one"}, &Workflow2Placement{Parent: "p"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +56,7 @@ func TestWorkflowEditNeverReopensWorkForAnUnavailableSession(t *testing.T) {
 		if _, err := s.writer.Exec(tc.change); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.ContinueWorkflow2Run(ctx, run.ID, "two", "", nil, false, &Workflow2Edit{Version: 1, Restart: true}); !errors.Is(err, tc.want) {
+		if _, err := s.ContinueWorkflow2Run(ctx, run.ID, "two", "", nil, false, &Workflow2Edit{Version: 1, Restart: true}, &Workflow2Placement{Parent: "p"}); !errors.Is(err, tc.want) {
 			t.Fatalf("after %s: %v, want %v", tc.change, err, tc.want)
 		}
 	}

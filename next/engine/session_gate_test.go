@@ -29,8 +29,11 @@ func TestSessionGateKeepsLocalConversationUntilActivation(t *testing.T) {
 	}
 }
 
-func activateTestModel(t *testing.T, s *Service) private.Activation {
+func activateTestModel(t *testing.T, s *Service, models ...string) private.Activation {
 	t.Helper()
+	if len(models) == 0 {
+		models = []string{"m"}
+	}
 	ctx := t.Context()
 	actions := s.providerGate
 	if err := s.store.SaveProxyAuth(ctx, store.ProxyAuth{ID: "p", Provider: "codex", Record: []byte("{}")}, true); err != nil {
@@ -40,7 +43,7 @@ func activateTestModel(t *testing.T, s *Service) private.Activation {
 		t.Fatal(err)
 	}
 	actions.credentials = func(context.Context) ([]model.Credential, error) {
-		return []model.Credential{{ID: "p", State: model.CredentialConnected, Models: []string{"m"}}}, nil
+		return []model.Credential{{ID: "p", State: model.CredentialConnected, Models: models}}, nil
 	}
 	return storetest.Activate(t, s.store, contract.ProviderOpenAI, "a")
 }

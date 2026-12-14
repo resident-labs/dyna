@@ -76,8 +76,46 @@ func scanWorkflow2Run(row scanner) (Workflow2Run, error) {
 	return run, json.Unmarshal([]byte(profiles), &run.Profiles)
 }
 
+// Workflow2Placement is the layout the owner and all declared roles share,
+// resolved under the profile registry lock. A nil proof permits only a retry
+// that makes no change, even if admission has since become unavailable.
+type Workflow2Placement struct {
+	Parent      contract.ProfileName
+	ComputeOnly bool
+	Revision    int64
+}
+
+var ErrWorkflow2Placement = errors.New("the workflow and its owner's box need different layouts; wait for box migration or choose profiles on the same side of the migration")
+
+func (s *Store) checkWorkflow2Placement(ctx context.Context, tx *sql.Tx, owner contract.SessionID, placement *Workflow2Placement) error {
+	if placement == nil {
+		return ErrWorkflow2Placement
+	}
+	if err := s.CheckAdmission(ctx, tx, Admission{Revision: placement.Revision}); err != nil {
+		return err
+	}
+	var parent contract.ProfileName
+	var computeOnly bool
+	err := tx.QueryRowContext(ctx, `SELECT s.profile,coalesce(w.conversations,0) AND b.harness='' AND w.generation<>''
+ FROM sessions s LEFT JOIN boxes b ON b.session=s.id AND b.state!='deleted'
+ LEFT JOIN box_workspaces w ON w.box=b.id WHERE s.id=? AND s.state='open' AND s.closed_at IS NULL`, owner).Scan(&parent, &computeOnly)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrSessionClosing
+	}
+	if err != nil {
+		return err
+	}
+	if placement.Parent != parent {
+		return ErrAdmissionStale
+	}
+	if placement.ComputeOnly != computeOnly {
+		return ErrWorkflow2Placement
+	}
+	return nil
+}
+
 // InsertWorkflow2Run records a new run. A repeated client ID of the same owner returns the first run instead.
-func (s *Store) InsertWorkflow2Run(ctx context.Context, run Workflow2Run) (Workflow2Run, error) {
+func (s *Store) InsertWorkflow2Run(ctx context.Context, run Workflow2Run, placement *Workflow2Placement) (Workflow2Run, error) {
 	profiles, err := json.Marshal(run.Profiles)
 	if err != nil {
 		return run, err
@@ -92,6 +130,9 @@ func (s *Store) InsertWorkflow2Run(ctx context.Context, run Workflow2Run) (Workf
 			if !errors.Is(err, sql.ErrNoRows) {
 				return err
 			}
+		}
+		if err := s.checkWorkflow2Placement(ctx, tx, run.Session, placement); err != nil {
+			return err
 		}
 		if err := workflow2NameFree(ctx, tx, run.Room, run.Name, run.Inbox, run.ID); err != nil {
 			return err
@@ -133,7 +174,7 @@ var ErrWorkflow2Paused = errors.New("resume the room before editing its workflow
 
 // ContinueWorkflow2Run gives a run its next script version. A live run keeps going; an ended one opens again, keeping its nodes
 // and inbox.
-func (s *Store) ContinueWorkflow2Run(ctx context.Context, id contract.WorkflowRunID, script, description string, profiles []contract.ProfileName, inbox bool, edit *Workflow2Edit) (Workflow2Run, error) {
+func (s *Store) ContinueWorkflow2Run(ctx context.Context, id contract.WorkflowRunID, script, description string, profiles []contract.ProfileName, inbox bool, edit *Workflow2Edit, placement *Workflow2Placement) (Workflow2Run, error) {
 	encoded, err := json.Marshal(profiles)
 	if err != nil {
 		return Workflow2Run{}, err
@@ -173,6 +214,9 @@ func (s *Store) ContinueWorkflow2Run(ctx context.Context, id contract.WorkflowRu
 		// A retried continue of a live run gives it the same script again, which is no new version.
 		if run.State.Live() && script == run.Script {
 			return nil
+		}
+		if err := s.checkWorkflow2Placement(ctx, tx, run.Session, placement); err != nil {
+			return err
 		}
 		if err := workflow2NameFree(ctx, tx, run.Room, run.Name, inbox, run.ID); err != nil {
 			return err

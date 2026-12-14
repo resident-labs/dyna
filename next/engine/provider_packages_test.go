@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/engine/store/storetest"
 )
 
 var lintPackage = contract.Addon{Kind: contract.AddonPackage, Name: "lint", Source: "npm:lint@1.0.0"}
@@ -176,6 +177,10 @@ func TestPiPackagesHoldOnlyTheSessionNotItsWorkflowAgents(t *testing.T) {
 	}
 	r.s.profiles = profiles
 	activation := activateTestModel(t, r.s)
+	if err := r.st.AddAgyAccount(r.ctx, "fixture", "fixture", r.now()); err != nil {
+		t.Fatal(err)
+	}
+	storetest.Activate(t, r.st, contract.ProviderAgy, "fixture")
 	if err := r.s.addons.Put(r.room, lintPackage); err != nil {
 		t.Fatal(err)
 	}
