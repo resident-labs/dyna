@@ -87,9 +87,6 @@ func TestVibeOnlyExplicitIsolatedActivation(t *testing.T) {
 	if !s.vibeAvailable(r.ctx) || first.Provider != contract.ProviderVibe || first.Account != id || first.Generation == 0 {
 		t.Fatal(first)
 	}
-	if _, exists, err := r.st.AgyCutover(r.ctx); err != nil || exists {
-		t.Fatal("Vibe wrote AGY inventory", err)
-	}
 	if _, err := r.st.AccountProxyID(r.ctx, id); err == nil {
 		t.Fatal("Vibe acquired a proxy credential")
 	}

@@ -11,10 +11,6 @@ import (
 
 var ErrExecOnly = errors.New("exec-only host: compute and sign-in access require full verification")
 
-// ErrLegacyWorkspace is a confirmed isolated purge hold, not a failed
-// inventory. No directory, container or volume has been removed.
-var ErrLegacyWorkspace = errors.New("workspace held: historical Antigravity state requires owner attention before removal")
-
 var ErrRetained = errors.New("box is retained; leave its containers and storage untouched")
 
 // ImageCreateError is a create failure that names a missing or invalid image, which says nothing about the host.
@@ -73,58 +69,20 @@ type Host struct {
 	Services []ServiceHold
 }
 
-// AgyWorkspace is a current allocation that can be considered for a narrow
-// physical inventory exception. The same observation must bracket the scan.
-type AgyWorkspace struct {
-	Box                      contract.BoxID
-	Session                  contract.SessionID
-	State                    contract.BoxState
-	Want                     string
-	Updated, Launch, Handoff int64
-	BindOnly                 bool
+// HostAdmission is the store snapshot pinned for one managed host operation.
+type HostAdmission struct {
+	ExecOnly     bool
+	Registration int64
+	Destination  string
+	Retained     []contract.BoxID
 }
 
-// AgyWorkspaces separates the initial idle-owner check from reproof.
-// Once held, a host must remain provable through wake, close and cleanup;
-// the physical checks and the durable reservations never change.
-type AgyWorkspaces struct {
-	Begun    bool
-	Owners   map[contract.BoxID]AgyWorkspace
-	Retained map[contract.BoxID]bool
+func (a HostAdmission) Equal(b HostAdmission) bool {
+	return a.ExecOnly == b.ExecOnly && a.Registration == b.Registration && a.Destination == b.Destination && slices.Equal(a.Retained, b.Retained)
 }
 
-func (w AgyWorkspaces) AllowBindOnly(id contract.BoxID) bool {
-	return !w.Retained[id] && (w.Begun || w.Owners[id].BindOnly)
-}
-
-// RetainedNamespace identifies an inert box generation, including its pod,
-// containers and volumes. Digest covers ownership metadata, never contents.
-type RetainedNamespace struct {
-	Box    contract.BoxID
-	Epoch  uint64
-	Digest string
-}
-
-// AgyAdmission is the store snapshot pinned for one managed host operation.
-// Retained includes ordinary retired workspaces (without a legacy digest).
-type AgyAdmission struct {
-	Engine, ExecOnly, Isolated bool
-	Registration               int64
-	Destination, Cutover       string
-	Retained                   []RetainedNamespace
-}
-
-func (a AgyAdmission) Equal(b AgyAdmission) bool {
-	return a.Isolated == b.Isolated && a.Engine == b.Engine && a.ExecOnly == b.ExecOnly && a.Registration == b.Registration && a.Destination == b.Destination && a.Cutover == b.Cutover && slices.Equal(a.Retained, b.Retained)
-}
-
-func (a AgyAdmission) Holds(id contract.BoxID) bool {
-	for _, r := range a.Retained {
-		if r.Box == id {
-			return true
-		}
-	}
-	return false
+func (a HostAdmission) Holds(id contract.BoxID) bool {
+	return id != "" && slices.Contains(a.Retained, id)
 }
 
 type Box struct {

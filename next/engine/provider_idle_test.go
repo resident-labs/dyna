@@ -166,7 +166,7 @@ func TestIdleActivationOwnerDisconnectOrShutdown(t *testing.T) {
 }
 
 func TestIdleActivationOnlyFirstPiG(t *testing.T) {
-	r, id, _ := newAgyGateRig(t)
+	r, id := newAgyGateRig(t)
 	if _, p := r.idleActivation(r.ctx, id); p == nil || p.Code != contract.ErrInvalid {
 		t.Fatal(p)
 	}

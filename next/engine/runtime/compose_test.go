@@ -127,7 +127,7 @@ func (r *stackRunner) index(t *testing.T, part string) int {
 }
 
 type composeStore struct {
-	beforeCutoverStore
+	testBoxStore
 }
 
 func (composeStore) Hosts(context.Context) ([]box.Host, error) { return engineHosts("host"), nil }
@@ -263,7 +263,7 @@ func TestCurrentImageRefusesAFileThatChanged(t *testing.T) {
 }
 
 type closingStore struct {
-	beforeCutoverStore
+	testBoxStore
 	state contract.BoxState
 }
 

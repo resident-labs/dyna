@@ -75,14 +75,9 @@ func (ExecRunner) RunProgress(ctx context.Context, in []byte, progress func(int)
 const masterStart = 2 * time.Minute
 
 type Host struct {
-	shareApproval       string
-	providerProof       proofBegin
-	agyAdmission        func(context.Context, bool) (box.AgyAdmission, func(), error)
-	agyWorkspaces       func(context.Context) (box.AgyWorkspaces, error)
-	agyProof            atomic.Pointer[agyProof]
-	agyHeld             atomic.Bool
+	hostAdmission       func(context.Context) (box.HostAdmission, error)
 	forgotten           atomic.Bool
-	uncertainty         atomic.Uint64 // Revokes observations even if the pending cancellation has since joined.
+	uncertainty         atomic.Uint64
 	registration        atomic.Pointer[hostRegistration]
 	checkBoxAccess      func(context.Context, contract.BoxID) error
 	runnerMu            sync.Mutex // serializes slot preparation and orphan cleanup
@@ -169,8 +164,7 @@ func (h *Host) TrustNewKey() {
 
 // Close ends the master, and with it the forwards, for a host that is leaving.
 func (h *Host) Close(ctx context.Context) {
-	h.ForgetPlacement()
-	h.clearProof()
+	h.Forget()
 	_ = h.control(ctx, "exit")
 	_ = os.Remove(h.socket)
 	_ = os.Remove(h.socket + ".known")
@@ -178,13 +172,9 @@ func (h *Host) Close(ctx context.Context) {
 
 // TerminalArgv uses the same SSH transport as other host operations.
 func (h *Host) TerminalArgv(id contract.BoxID) []string {
-	ssh := h.base()
-	if id != "" && h.agyHeld.Load() {
-		ssh = h.provenSSH()
-	}
-	args := append(ssh, "-tt", h.destination)
+	args := append(h.base(), "-tt", h.destination)
 	if id != "" {
-		args = append(args, h.boxExec(id, "-it", "-e", "TERM=xterm-256color", string(id), "bash", "-l"))
+		args = append(args, shellCommand("podman", "exec", "-it", "-e", "TERM=xterm-256color", string(id), "bash", "-l"))
 	}
 	return args
 }
@@ -192,44 +182,15 @@ func (h *Host) TerminalArgv(id contract.BoxID) []string {
 // ExecArgv runs argv in a box over an SSH connection of its own, as a session command does. It has no terminal, so its
 // stdin and stdout carry bytes as they are, such as a computer's VNC stream.
 func (h *Host) ExecArgv(id contract.BoxID, argv ...string) []string {
-	ssh := h.direct()
-	if h.agyHeld.Load() {
-		ssh = h.provenSSH()
-	}
-	command := append([]string{"-i", string(id)}, argv...)
-	return append(ssh, "-T", h.destination, h.boxExec(id, command...))
-}
-
-// A terminal or desktop can attach to a still-running pre-upgrade box without
-// a new start or hello. Check its binds at execution, not when building argv.
-func (h *Host) boxExec(id contract.BoxID, args ...string) string {
-	const script = agyMountChecks + `root=$1
-check_mounts "$2" </dev/null || exit 33
-shift 2
-exec podman exec "$@"`
-	return shellCommand(append([]string{"bash", "-c", script, "dyna-box-exec", h.dataDir, string(id)}, args...)...)
+	command := append([]string{"podman", "exec", "-i", string(id)}, argv...)
+	return append(h.direct(), "-T", h.destination, shellCommand(command...))
 }
 
 func (h *Host) control(ctx context.Context, op string, extra ...string) error {
-	ssh := h.base()
-	// Master lifecycle commands need the primary path. Forward changes
-	// must address the same inode as their proven remote socket cleanup.
-	pinned := h.agyHeld.Load() && (op == "forward" || op == "cancel")
-	if pinned {
-		ssh = h.provenSSH()
-		if ssh[2] == "none" || !h.sameMaster(ssh[2]) {
-			h.clearProof()
-			return errUnproven
-		}
-	}
-	args := append(ssh, "-O", op)
+	args := append(h.base(), "-O", op)
 	args = append(args, extra...)
 	args = append(args, h.destination)
 	_, err := h.runner.Run(ctx, nil, args...)
-	if pinned && !h.sameMaster(ssh[2]) {
-		h.clearProof()
-		return errUnproven
-	}
 	return err
 }
 
@@ -249,7 +210,6 @@ func (h *Host) connect(ctx context.Context) error {
 			return err
 		}
 		h.restored = false
-		h.clearProof()
 		clear(h.bound)
 		// A master killed without cleanup leaves its socket. A new master keeps that socket and runs
 		// without multiplexing, so every later check fails and starts one more master.
@@ -268,11 +228,8 @@ func (h *Host) connect(ctx context.Context) error {
 	return nil
 }
 
-func (h *Host) ensure(ctx context.Context, a box.AgyAdmission) error {
+func (h *Host) ensure(ctx context.Context, a box.HostAdmission) error {
 	if err := h.connect(ctx); err != nil {
-		return err
-	}
-	if err := h.proveAgy(ctx, a); err != nil {
 		return err
 	}
 	if h.restored {
@@ -331,22 +288,15 @@ func listenPath(f box.Forward) string {
 func (h *Host) bind(ctx context.Context, f box.Forward) error {
 	// A heartbeat can rebind existing box sockets on a new master without
 	// going through runtime.Restore or a new box launch.
-	if h.agyAdmission != nil {
-		a, release, err := h.admit(ctx, f.Box, true)
-		if err != nil {
-			return err
-		}
-		defer release()
-		if err := h.proveAgy(ctx, a); err != nil {
+	if h.hostAdmission != nil {
+		if _, err := h.admit(ctx, f.Box); err != nil {
 			return err
 		}
 	}
 	path := listenPath(f)
 	spec := path + ":" + f.EnginePath
-	// An absent forward is normal; a changed master is not.
-	if err := h.control(ctx, "cancel", "-R", spec); errors.Is(err, errUnproven) {
-		return err
-	}
+	// An absent forward is normal.
+	_ = h.control(ctx, "cancel", "-R", spec)
 	var err error
 	if f.Box != "" {
 		_, err = h.execute(ctx, "bash", "-c", `mkdir -p -- "$1" && chmod 0700 -- "$1" && rm -f -- "$2"`, "dyna", filepath.Dir(f.HostPath), path)
@@ -430,11 +380,10 @@ func (h *Host) addForward(ctx context.Context, f box.Forward, rotate bool) error
 			return err
 		}
 	}
-	a, release, err := h.admit(ctx, f.Box, false)
+	a, err := h.admit(ctx, f.Box)
 	if err != nil {
 		return err
 	}
-	defer release()
 	if err := h.ensure(ctx, a); err != nil {
 		return err
 	}
@@ -478,11 +427,10 @@ func (h *Host) RemoveForward(ctx context.Context, f box.Forward) error {
 		return err
 	}
 	defer h.unlock()
-	a, release, err := h.admit(ctx, "", true)
+	a, err := h.admit(ctx, "")
 	if err != nil {
 		return err
 	}
-	defer release()
 	if err := h.ensure(ctx, a); err != nil {
 		return err
 	}
@@ -626,32 +574,23 @@ func (h *Host) runUnbounded(ctx context.Context, input []byte, argv ...string) (
 	if err := h.lock(ctx); err != nil {
 		return nil, err
 	}
-	a, release, err := h.admit(ctx, "", false)
+	a, err := h.admit(ctx, "")
 	if err != nil {
 		h.unlock()
 		return nil, err
 	}
-	defer release()
 	err = h.ensure(ctx, a)
-	ssh := h.base()
-	if a.Cutover != "" {
-		ssh = h.provenSSH()
-	}
 	h.unlock()
 	if err != nil {
 		return nil, err
 	}
-	return h.executeOver(ctx, ssh, input, argv...)
+	return h.executeOver(ctx, h.base(), input, argv...)
 }
 func (h *Host) execute(ctx context.Context, argv ...string) ([]byte, error) {
 	return h.executeInput(ctx, nil, argv...)
 }
 func (h *Host) executeInput(ctx context.Context, input []byte, argv ...string) ([]byte, error) {
-	ssh := h.base()
-	if h.agyHeld.Load() {
-		ssh = h.provenSSH()
-	}
-	return h.executeOver(ctx, ssh, input, argv...)
+	return h.executeOver(ctx, h.base(), input, argv...)
 }
 func (h *Host) executeOver(ctx context.Context, ssh []string, input []byte, argv ...string) ([]byte, error) {
 	if ctx.Err() != nil {
@@ -775,12 +714,14 @@ func (h *Host) providerMount(m box.Mount) bool {
 		overlaps(dest, box.VibeDir) || overlaps(dest, filepath.Dir(provider.VibeEnv))
 }
 
+func overlaps(a, b string) bool {
+	return a == b || a == "/" || b == "/" || strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/")
+}
+
 func (h *Host) containerCommand(ctx context.Context, c box.ContainerSpec) ([]string, error) {
-	_, release, err := h.admit(ctx, c.Box, true)
-	if err != nil {
+	if _, err := h.admit(ctx, c.Box); err != nil {
 		return nil, err
 	}
-	defer release()
 	for _, m := range c.Mounts {
 		if h.providerMount(m) {
 			return nil, errUnproven
@@ -890,12 +831,12 @@ func imageFailure(err error) error {
 	}
 	return err
 }
-func (h *Host) guardedStart(ctx context.Context, id contract.BoxID, guard string) error {
+func (h *Host) StartContainer(ctx context.Context, id contract.BoxID) error {
 	// A warm start has no creation spec. If recovery removes an orphan, retain
 	// this failure: the next reconciliation observes absence and recreates it
 	// with the workspace and stack volumes intact.
 	script := recoverRemoving + `id=$1; shift
-` + guard + `status=0
+status=0
 "$@" || status=$?
 if [ "$status" = 125 ]; then
  recover_removing "$id" || true

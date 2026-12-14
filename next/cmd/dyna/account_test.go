@@ -113,7 +113,6 @@ func TestAccountListEmptyScopes(t *testing.T) {
 func TestAccountListRuntimes(t *testing.T) {
 	for _, tc := range []struct{ body, want string }{
 		{`{}`, "No provider activations recorded.\n"},
-		{`{"agyExecOnly":[{"host":"shell","registration":3},{"host":"other","registration":7,"recorded":true}]}`, "No provider activations recorded.\nhost shell (registration 3, not recorded at cutover): host commands only; Dyna compute/sign-in denied; physical inventory UNVERIFIED\nhost other (registration 7, recorded at cutover): host commands only; Dyna compute/sign-in denied; physical inventory UNVERIFIED\n"},
 		{`{"accounts":[{"id":"other"}],"activations":[
 			{"provider":"agy","state":"held","target":"first","detail":"launch failed"},
 			{"provider":"anthropic","state":"draining","account":"old","target":"new"},

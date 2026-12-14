@@ -15,7 +15,6 @@ import (
 	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine/store"
-	"github.com/resident-labs/dyna/engine/store/storetest"
 )
 
 const repo contract.RepoName = "owner/repo"
@@ -921,7 +920,7 @@ func TestLeaseFollowsTheRulesNamingOfAPool(t *testing.T) {
 	f.stop()
 }
 
-func TestRunnerClaimRefusesHeldEngineEvenWithHealthySurvey(t *testing.T) {
+func TestRunnerClaimOnHealthyEngineHost(t *testing.T) {
 	ctx := t.Context()
 	st, err := store.Open(t.TempDir())
 	if err != nil {
@@ -931,20 +930,13 @@ func TestRunnerClaimRefusesHeldEngineEvenWithHealthySurvey(t *testing.T) {
 	if err := st.AddHost(ctx, box.Host{Name: "one", SSH: "user@one", CPUs: 64, MemBytes: 128 * box.GiB, DiskBytes: 100 * box.GiB, State: box.HostReady, CI: true}); err != nil {
 		t.Fatal(err)
 	}
-	storetest.BeginAgyCutover(t, st)
 	if err := st.SetEngineHost(ctx, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	p := &Pool{Store: st, Health: func(contract.HostName) contract.HostHealth { return contract.HostHealthy }}
 	size, _ := box.Size(large)
 	runner := runnerBox("runner", "one", size)
-	if err := p.claim(ctx, runner, ""); err == nil || len(p.placed) != 0 {
-		t.Fatalf("claimed the engine: %v %+v", err, p.placed)
-	}
-	if err := st.SetEngineHost(ctx, 1, false); err != nil {
-		t.Fatal(err)
-	}
 	if err := p.claim(ctx, runner, ""); err != nil {
-		t.Fatalf("remote claim: %v", err)
+		t.Fatalf("engine host claim: %v", err)
 	}
 }

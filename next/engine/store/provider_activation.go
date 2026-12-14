@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/resident-labs/dyna/contract"
@@ -31,13 +30,19 @@ func (row ProviderActivation) Serving() bool {
 	return row.State == contract.ProviderActive && row.Account != "" && row.Live == row.Activation && row.Attempt == (private.Activation{})
 }
 
+// Recovering identifies an interrupted replacement of the published account.
+// Never infer permission to activate a first account or change accounts.
+func (row ProviderActivation) Recovering() bool {
+	return row.State == contract.ProviderSwitching && row.Account != "" && row.Generation > 0 &&
+		row.Attempt.Account == row.Account && row.Attempt.Generation > row.Generation &&
+		(row.Live == (private.Activation{}) || row.Live.Account == row.Account && row.Live.Generation >= row.Generation && row.Live.Generation <= row.Attempt.Generation)
+}
+
 // ProviderActivations is every governed provider and the installation-wide revision, read in one snapshot.
 type ProviderActivations struct {
 	// Revision moves on every change to any provider's row, so an admission read before a change is stale after it.
-	Revision int64
-	// AgyServing requires the published runtime and a completed activation fence, not a physical inventory.
-	AgyServing bool
-	Providers  map[contract.AccountProvider]ProviderActivation
+	Revision  int64
+	Providers map[contract.AccountProvider]ProviderActivation
 }
 
 // Admission is what the engine admitted one session's work on: the provider's activation (zero for a provider not governed
@@ -94,9 +99,6 @@ func (s *Store) ProviderActivations(ctx context.Context) (ProviderActivations, e
 	for _, row := range rows {
 		out.Providers[row.Provider] = row
 	}
-	if row := out.Providers[contract.ProviderAgy]; err == nil && row.Serving() {
-		err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM agy_cutover WHERE state IN ('verified','isolated'))").Scan(&out.AgyServing)
-	}
 	return out, err
 }
 
@@ -141,20 +143,31 @@ func (s *Store) CheckActivation(ctx context.Context, tx *sql.Tx, activation priv
 	return err
 }
 
-// RecoverProviderSwitches holds every switch an engine that stopped left under way: nothing can tell how far its stop or
-// start got, so the owner runs it again, which stops what it may have started.
-func (s *Store) RecoverProviderSwitches(ctx context.Context, now time.Time) error {
-	return s.Write(ctx, func(tx *sql.Tx) error {
-		result, err := tx.ExecContext(ctx, "UPDATE provider_activations SET state=?,detail=?,updated_at=? WHERE state IN (?,?)", contract.ProviderHeld, "the engine stopped during the switch; run it again to finish it", now.UnixMilli(), contract.ProviderDraining, contract.ProviderSwitching)
+// RecoverProviderSwitches returns interrupted same-account replacements for
+// retry with the route still closed. A first activation or account change
+// needs confirmation again, with the exact possibly live runtime preserved.
+func (s *Store) RecoverProviderSwitches(ctx context.Context, now time.Time) ([]private.Activation, error) {
+	var retry []private.Activation
+	err := s.Write(ctx, func(tx *sql.Tx) error {
+		rows, err := queryAll(ctx, tx, scanActivation, "SELECT "+activationColumns+" FROM provider_activations WHERE state IN (?,?)", contract.ProviderDraining, contract.ProviderSwitching)
 		if err != nil {
 			return err
 		}
-		if n, err := result.RowsAffected(); err != nil || n == 0 {
-			return err
+		for _, row := range rows {
+			if row.Recovering() {
+				retry = append(retry, row.Activation)
+				continue
+			}
+			if _, err := tx.ExecContext(ctx, "UPDATE provider_activations SET state=?,detail=?,updated_at=? WHERE provider=?", contract.ProviderHeld, "the engine stopped during the switch; run it again to finish it", now.UnixMilli(), row.Provider); err != nil {
+				return err
+			}
 		}
-		_, err = bumpActivation(ctx, tx, false)
+		if len(retry) != len(rows) {
+			_, err = bumpActivation(ctx, tx, false)
+		}
 		return err
 	})
+	return retry, err
 }
 
 // bumpActivation moves the revision, and draws a new generation when draw is set, which it returns.
@@ -232,18 +245,17 @@ func (l LegacyRoutes) check(ctx context.Context, tx sqlQuery) error {
 // for a bound. A held provider's account is not trusted to serve again, so its switch starts with the route closed; and while
 // a runtime it recorded may still run, the switch does not begin at all: the caller stops that runtime first.
 func (s *Store) BeginProviderSwitch(ctx context.Context, legacy LegacyRoutes, provider contract.AccountProvider, account contract.AccountID, now time.Time) (before ProviderActivation, attempt private.Activation, err error) {
-	return s.beginProviderSwitch(ctx, legacy, provider, account, now, nil, false)
+	return s.beginProviderSwitch(ctx, legacy, provider, account, now, nil)
 }
 
 // BeginQuotaSwitch may only replace the active generation that reported
 // exhaustion. It cannot activate a provider, recover a hold or undo a switch.
 func (s *Store) BeginQuotaSwitch(ctx context.Context, current private.Activation, target contract.AccountID, now time.Time) (ProviderActivation, private.Activation, error) {
-	return s.beginProviderSwitch(ctx, LegacyRoutes{}, current.Provider, target, now, &current, false)
+	return s.beginProviderSwitch(ctx, LegacyRoutes{}, current.Provider, target, now, &current)
 }
 
-// BeginLostRuntimeSwitch replaces a serving generation whose runtime container
-// is stopped or missing, keeping the same account and moving directly into
-// switching because the old container can no longer serve or drain.
+// BeginLostRuntimeSwitch replaces a lost generation or takes over its interrupted
+// replacement. Reserve a fresh attempt without losing the identity to stop.
 func (s *Store) BeginLostRuntimeSwitch(ctx context.Context, lost private.Activation, now time.Time) (before ProviderActivation, attempt private.Activation, err error) {
 	err = s.Write(ctx, func(tx *sql.Tx) error {
 		row, err := scanActivation(tx.QueryRowContext(ctx, "SELECT "+activationColumns+" FROM provider_activations WHERE provider=?", lost.Provider))
@@ -253,7 +265,7 @@ func (s *Store) BeginLostRuntimeSwitch(ctx context.Context, lost private.Activat
 		if err != nil {
 			return err
 		}
-		if !row.Serving() || row.Activation != lost {
+		if row.Activation != lost || !(row.Serving() || row.Recovering()) {
 			return ErrAdmissionStale
 		}
 		before = row
@@ -263,7 +275,7 @@ func (s *Store) BeginLostRuntimeSwitch(ctx context.Context, lost private.Activat
 		}
 		attempt = private.Activation{Provider: lost.Provider, Account: lost.Account, Generation: generation}
 		_, err = tx.ExecContext(ctx, `UPDATE provider_activations SET state=?,target=?,attempt=?,detail='',updated_at=? WHERE provider=? AND account=? AND generation=? AND state=?`,
-			contract.ProviderSwitching, lost.Account, generation, now.UnixMilli(), lost.Provider, lost.Account, lost.Generation, contract.ProviderActive)
+			contract.ProviderSwitching, lost.Account, generation, now.UnixMilli(), lost.Provider, lost.Account, lost.Generation, row.State)
 		return err
 	})
 	return before, attempt, err
@@ -283,24 +295,7 @@ func (s *Store) RevertLostRuntimeSwitch(ctx context.Context, attempt private.Act
 	})
 }
 
-// BeginIsolatedAgySwitch publishes the local launch fence and starts the
-// owner-authorized switch in one write. No registration or volume is certified.
-func (s *Store) BeginIsolatedAgySwitch(ctx context.Context, account contract.AccountID, now time.Time) (ProviderActivation, private.Activation, error) {
-	if !s.admission.TryLock() {
-		return ProviderActivation{}, private.Activation{}, fmt.Errorf("%w: host placement in progress; retry", ErrAgyCutoverImpossible)
-	}
-	defer s.admission.Unlock()
-	if !s.agyStarts.TryLock() {
-		return ProviderActivation{}, private.Activation{}, fmt.Errorf("%w: box operation in progress; retry", ErrAgyCutoverImpossible)
-	}
-	defer s.agyStarts.Unlock()
-	if s.hostSetups.Load() != 0 {
-		return ProviderActivation{}, private.Activation{}, fmt.Errorf("%w: host setup in progress; retry", ErrAgyCutoverImpossible)
-	}
-	return s.beginProviderSwitch(ctx, LegacyRoutes{}, contract.ProviderAgy, account, now, nil, true)
-}
-
-func (s *Store) beginProviderSwitch(ctx context.Context, legacy LegacyRoutes, provider contract.AccountProvider, account contract.AccountID, now time.Time, exhausted *private.Activation, isolate bool) (before ProviderActivation, attempt private.Activation, err error) {
+func (s *Store) beginProviderSwitch(ctx context.Context, legacy LegacyRoutes, provider contract.AccountProvider, account contract.AccountID, now time.Time, exhausted *private.Activation) (before ProviderActivation, attempt private.Activation, err error) {
 	err = s.Write(ctx, func(tx *sql.Tx) error {
 		row, err := scanActivation(tx.QueryRowContext(ctx, "SELECT "+activationColumns+" FROM provider_activations WHERE provider=?", provider))
 		if errors.Is(err, sql.ErrNoRows) {
@@ -342,21 +337,6 @@ func (s *Store) beginProviderSwitch(ctx context.Context, legacy LegacyRoutes, pr
 		generation, err := bumpActivation(ctx, tx, true)
 		if err != nil {
 			return err
-		}
-		if isolate {
-			var unfinished, legacy bool
-			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM agy_account WHERE held) OR `+agyVerifying+`, EXISTS(SELECT 1 FROM boxes b WHERE `+legacyAgyBox+` AND state NOT IN ('stopped','deleted','failed'))`).Scan(&unfinished, &legacy); err != nil {
-				return err
-			}
-			if unfinished {
-				return fmt.Errorf("%w: an old Antigravity switch or inventory is unfinished; preserve the sign-ins for owner review", ErrAgyCutoverImpossible)
-			}
-			if legacy {
-				return fmt.Errorf("%w: legacy agy boxes still run; stop them first", ErrAgyCutoverImpossible)
-			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO agy_cutover(one,id,state,started_at,verified_at) VALUES(1,?,'isolated',?,0) ON CONFLICT(one) DO NOTHING`, fmt.Sprintf("isolated_%d", generation), now.UnixMilli()); err != nil {
-				return err
-			}
 		}
 		attempt = private.Activation{Provider: provider, Account: account, Generation: generation}
 		_, err = tx.ExecContext(ctx, `INSERT INTO provider_activations(provider,account,generation,state,target,attempt,live_account,live_generation,detail,updated_at) VALUES(?1,'',0,?2,?3,?4,'',0,'',?5)
@@ -401,31 +381,8 @@ func (s *Store) ProviderRuntimeStopped(ctx context.Context, live private.Activat
 // ProviderRuntimeStarting records attempt as the provider's live runtime before it is started, once no other may run.
 func (s *Store) ProviderRuntimeStarting(ctx context.Context, attempt private.Activation, now time.Time) error {
 	return s.Write(ctx, func(tx *sql.Tx) error {
-		if err := switchStep(ctx, tx, attempt, "state=:switching AND live_account=''", "live_account=:target,live_generation=:attempt,updated_at=:now",
-			sql.Named("switching", contract.ProviderSwitching), sql.Named("now", now.UnixMilli())); err != nil {
-			return err
-		}
-		if attempt.Provider != contract.ProviderAgy {
-			return nil
-		}
-		// After a restart, identifying a co-located registration requires a
-		// strict scan with the previous runtime gone. Do not race recovery by
-		// starting another one first. Roll back the live marker on refusal.
-		var unidentified, engines, invalidEngine int
-		if err := tx.QueryRowContext(ctx, `SELECT count(*) FILTER (WHERE engine_host IS NULL),count(*) FILTER (WHERE engine_host=1),count(*) FILTER (WHERE engine_host=1 AND NOT (`+soleEngine+`))
-            FROM hosts h WHERE EXISTS (SELECT 1 FROM agy_cutover WHERE state='verified')`).Scan(&unidentified, &engines, &invalidEngine); err != nil {
-			return err
-		}
-		if unidentified > 0 {
-			return errors.New("Antigravity is waiting for host identification; check host reachability and retry after all registered hosts pass strict inspection")
-		}
-		if engines > 1 {
-			return errors.New("multiple registrations identify the engine's machine; resolve the duplicate registrations before retrying Antigravity")
-		}
-		if invalidEngine > 0 {
-			return errors.New("the engine cannot serve Antigravity on an exec-only registration or an ambiguous compute route")
-		}
-		return nil
+		return switchStep(ctx, tx, attempt, "state=:switching AND live_account=''", "live_account=:target,live_generation=:attempt,updated_at=:now",
+			sql.Named("switching", contract.ProviderSwitching), sql.Named("now", now.UnixMilli()))
 	})
 }
 

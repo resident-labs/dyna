@@ -43,7 +43,7 @@ func TestIdleRefreshFreesCapacityWithoutMovingPeers(t *testing.T) {
 	}
 	replace := func(a private.Activation) private.Activation {
 		t.Helper()
-		if err := s.StopPublished(ctx, a); err != nil {
+		if err := s.Stop(ctx, a); err != nil {
 			t.Fatal(err)
 		}
 		a.Generation += 100
@@ -71,24 +71,11 @@ func TestIdleRefreshFreesCapacityWithoutMovingPeers(t *testing.T) {
 	start(idle)   // Verifying an existing receipt consumes no second reservation.
 	replace(idle) // A compact replacement fits its own single GiB.
 	replace(busy)
-	_, lost, err := s.AgyProof(agy)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Recovery must drop the old proof and complete the new one at capacity.
 	if err := s.Stop(ctx, agy); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case <-lost:
-	default:
-		t.Fatal("old boot survived removal")
-	}
 	agy.Generation += 100
 	start(agy)
-	if _, _, err := s.AgyProof(agy); err != nil {
-		t.Fatal(err)
-	}
 	if strings.Count(logCalls(t), "--memory=4g") != 7 {
 		t.Fatal("busy PiG or AGY lost its full budget")
 	}

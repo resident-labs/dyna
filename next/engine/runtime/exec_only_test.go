@@ -16,29 +16,28 @@ import (
 	"github.com/resident-labs/dyna/engine/store"
 )
 
-func TestExecOnlyRejectsBoxCommandsAndPlacement(t *testing.T) {
+func TestBoxCommandsCheckRoleAndRetainedWork(t *testing.T) {
 	ctx := t.Context()
-	st := &admissionStore{admission: box.AgyAdmission{Registration: 1, Destination: "ssh://exec", ExecOnly: true}}
-	h, err := podman.New("ssh://exec", t.TempDir(), "exec", &inventoryRunner{}, "/data")
-	if err != nil {
-		t.Fatal(err)
-	}
-	h.SetAgyAdmission(func(ctx context.Context, mutate bool) (box.AgyAdmission, func(), error) {
-		return st.AgyAdmission(ctx, "exec", mutate)
-	})
-	b := &Boxes{Store: st, hosts: map[contract.HostName]*podman.Host{"exec": h}}
-	for _, cutover := range []string{"", "held"} {
-		st.admission.Cutover = cutover
-		if _, err := b.AgyPlaceable(ctx, "exec"); !errors.Is(err, box.ErrExecOnly) {
-			t.Fatal("placement", err)
+	for _, execOnly := range []bool{false, true} {
+		h, err := podman.New("ssh://host", t.TempDir(), "host", recordTransport{new([]string)}, "/data")
+		if err != nil {
+			t.Fatal(err)
 		}
-		if _, err := b.ExecArgv(ctx, "exec", "box_1", "true"); !errors.Is(err, box.ErrExecOnly) {
+		h.SetHostAdmission(func(context.Context) (box.HostAdmission, error) {
+			return box.HostAdmission{Registration: 1, Destination: "ssh://host", ExecOnly: execOnly, Retained: []contract.BoxID{"box_r"}}, nil
+		})
+		b := &Boxes{hosts: map[contract.HostName]*podman.Host{"host": h}}
+		want := box.ErrRetained
+		if execOnly {
+			want = box.ErrExecOnly
+		}
+		if _, err := b.ExecArgv(ctx, "host", "box_r", "true"); !errors.Is(err, want) {
 			t.Fatal("box exec", err)
 		}
-		if _, err := b.TerminalArgv(ctx, "exec", "box_1"); !errors.Is(err, box.ErrExecOnly) {
+		if _, err := b.TerminalArgv(ctx, "host", "box_r"); !errors.Is(err, want) {
 			t.Fatal("box terminal", err)
 		}
-		if _, err := b.TerminalArgv(ctx, "exec", ""); err != nil {
+		if _, err := b.TerminalArgv(ctx, "host", ""); err != nil {
 			t.Fatal("host shell", err)
 		}
 	}

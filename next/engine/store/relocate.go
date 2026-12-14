@@ -87,12 +87,9 @@ func RelocateEngine(ctx context.Context, dir string, move EngineRelocation) erro
 	if reserved {
 		return fmt.Errorf("cannot change the route of host %s while it holds retained boxes", move.from)
 	}
-	var verifying, execRoute bool
-	if err := tx.QueryRowContext(ctx, "SELECT "+agyVerifying+","+execRouteConflict, move.fromSSH, false).Scan(&verifying, &execRoute); err != nil {
+	var execRoute bool
+	if err := tx.QueryRowContext(ctx, "SELECT "+execRouteConflict, move.fromSSH, false).Scan(&execRoute); err != nil {
 		return err
-	}
-	if verifying {
-		return fmt.Errorf("finish Antigravity inventory before relocating the engine")
 	}
 	if execRoute {
 		return fmt.Errorf("cannot relocate the engine through an exec-only route")

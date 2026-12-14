@@ -270,7 +270,6 @@ func TestLocalPiGMigratesDirectlyToGovernedAgy(t *testing.T) {
 	if err := r.st.AddHost(ctx, box.Host{Name: "host", State: box.HostReady}); err != nil {
 		t.Fatal(err)
 	}
-	storetest.EngineObserver(t, r.st, "host")
 	storetest.Activate(t, r.st, contract.ProviderAgy, "fixture")
 	response, p := s.SessionSetProfile(ctx, refreshOwner, contract.SessionSetProfileRequest{Session: "s3", Profile: "gem"})
 	if p != nil || !strings.Contains(response.Notice, "1 shell job ends") {

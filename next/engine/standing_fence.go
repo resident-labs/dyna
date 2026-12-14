@@ -43,11 +43,6 @@ func (s *Service) fenceStandingBox(ctx context.Context, key store.Settlement) er
 		return errors.New("the standing task box still has requests in flight")
 	}
 	defer finish(false) // The listener changes but the box ID stays in use.
-	_, unpin, err := s.store.BoxCutover(ctx)
-	if err != nil {
-		return err
-	}
-	defer unpin()
 	if snapshot, err := s.store.StoppedStandingBox(ctx, key); err != nil {
 		return err
 	} else if snapshot != p {

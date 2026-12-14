@@ -138,12 +138,10 @@ func (h *Host) WriteServiceUnit(ctx context.Context, u box.ServiceUnitSpec) (str
 func unit(id contract.ServiceID) string { return box.ServiceName(id) + ".service" }
 
 func (h *Host) RestartService(ctx context.Context, id contract.ServiceID) error {
-	_, release, err := h.admit(ctx, "", true)
-	if err != nil {
+	if _, err := h.admit(ctx, ""); err != nil {
 		return err
 	}
-	defer release()
-	_, err = h.runUnbounded(ctx, nil, "bash", "-c", `systemctl --user reset-failed "$1"; systemctl --user restart "$1"`, "dyna", unit(id))
+	_, err := h.runUnbounded(ctx, nil, "bash", "-c", `systemctl --user reset-failed "$1"; systemctl --user restart "$1"`, "dyna", unit(id))
 	return err
 }
 

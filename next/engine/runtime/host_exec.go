@@ -45,22 +45,15 @@ func (b *Boxes) ExecArgv(ctx context.Context, host contract.HostName, id contrac
 	return h.ExecArgv(id, argv...), nil
 }
 
-// boxCommand is the host for a command in box id, before any argv exists: never in a workspace the store retains, and,
-// once the Antigravity cutover began, only over the host's proven SSH master. A host with no standing proof, as the
-// engine's own machine never has one, is proven fresh here, with no caller's lock held.
+// boxCommand checks the host registration and retained workspace before preparing a command.
 func (b *Boxes) boxCommand(ctx context.Context, host contract.HostName, id contract.BoxID) (*podman.Host, error) {
 	h, err := b.host(ctx, host)
 	if err != nil {
 		return nil, err
 	}
-	a, err := h.CommandAdmission(ctx, id)
+	_, err = h.CommandAdmission(ctx, id)
 	if err != nil {
 		return nil, err
-	}
-	if a.Cutover != "" && !h.AgyProven(a) {
-		if err := h.ProvePlacement(ctx, a); err != nil {
-			return nil, fmt.Errorf("host %s is held until its connection is proven free of legacy agy; try again shortly: %w", host, err)
-		}
 	}
 	return h, nil
 }

@@ -151,8 +151,8 @@ func TestVolumeRemovalPreservesHoldAfterSuccessfulRelease(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	removed, err := r.s.RemoveBoxVolumes(r.ctx, b.ID, "arch", func(context.Context) error { return box.ErrLegacyWorkspace })
-	if removed || err != box.ErrLegacyWorkspace {
+	removed, err := r.s.RemoveBoxVolumes(r.ctx, b.ID, "arch", func(context.Context) error { return box.ErrRetained })
+	if removed || err != box.ErrRetained {
 		t.Fatalf("hold changed at release: %t %v", removed, err)
 	}
 }

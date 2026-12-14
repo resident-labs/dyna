@@ -15,8 +15,6 @@ var methodTable = []MethodEntry{
 	method(contract.MethodAccountsConnectCallback, contract.ScopeAdmin, OwnerAccess),
 	method(contract.MethodAccountsConnectStatus, contract.ScopeAdmin, OwnerAccess),
 	method(contract.MethodAccountsConnectCancel, contract.ScopeAdmin, OwnerAccess),
-	method(contract.MethodAgyInspect, contract.ScopeAdmin, OwnerAccess),
-	method(contract.MethodAgyStopHeld, contract.ScopeAdmin, OwnerLocalAccess),
 	method(contract.MethodAgyUse, contract.ScopeAdmin, OwnerAccess),
 	method(contract.MethodAgyImport, contract.ScopeAdmin, OwnerAccess,
 		act("host", "agy_import", typ[contract.AgyImportRequest](), "Take an existing Antigravity sign-in as an account the owner labels: file is a token file, or a sign-in folder such as second (its antigravity-acp/antigravity-oauth-token is taken), in the engine host's agy accounts folder (required; a plain name, no link on the way). Copied whole, never read; Dyna never reads main. Stores only; active is retired and refused.", "agy import"),

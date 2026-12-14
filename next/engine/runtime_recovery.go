@@ -90,7 +90,7 @@ func (s *Service) failRuntimeTurn(ctx context.Context, session store.Session, c 
 			return err
 		}
 		row := state.Providers[c.Activation.Provider]
-		if row.Account == c.Activation.Account && (row.Serving() && row.Generation > c.Activation.Generation || row.State == contract.ProviderSwitching && row.Attempt.Account == row.Account) {
+		if row.Account == c.Activation.Account && (row.Serving() && row.Generation > c.Activation.Generation || row.Recovering()) {
 			lostGeneration = c.Activation.Generation
 		} else {
 			detail = "The provider is no longer serving this conversation. Check the transcript and outstanding jobs before continuing."

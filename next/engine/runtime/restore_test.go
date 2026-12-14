@@ -20,9 +20,25 @@ import (
 	"github.com/resident-labs/dyna/engine/store"
 )
 
+type testBoxStore struct{ boxStore }
+
+func (testBoxStore) CheckBoxAccess(context.Context, contract.HostName, contract.BoxID) error {
+	return nil
+}
+
+// openRegistration is what a ledger with one open registration for each of hosts admits on host name.
+func openRegistration(hosts []box.Host, name contract.HostName) (box.HostAdmission, error) {
+	for i, h := range hosts {
+		if h.Name == name {
+			return box.HostAdmission{Registration: int64(i + 1), Destination: h.SSH}, nil
+		}
+	}
+	return box.HostAdmission{}, store.ErrNotFound
+}
+
 // restoreStore is the store as an engine finds it after a restart.
 type restoreStore struct {
-	beforeCutoverStore
+	testBoxStore
 	hosts []box.Host
 	boxes []box.Box
 }
@@ -31,7 +47,7 @@ func (restoreStore) Services(context.Context, contract.RoomID) ([]store.ServiceR
 	return nil, nil
 }
 func (s restoreStore) Hosts(context.Context) ([]box.Host, error) { return s.hosts, nil }
-func (s restoreStore) AgyAdmission(_ context.Context, name contract.HostName, _ bool) (box.AgyAdmission, func(), error) {
+func (s restoreStore) HostAdmission(_ context.Context, name contract.HostName) (box.HostAdmission, error) {
 	return openRegistration(s.hosts, name)
 }
 func (s restoreStore) Boxes(context.Context) ([]box.Box, error)           { return s.boxes, nil }

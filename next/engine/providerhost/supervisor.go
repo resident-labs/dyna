@@ -53,7 +53,6 @@ type Supervisor struct {
 	ProviderDemand   func(context.Context, contract.AccountProvider) (int, error)
 	meminfo          string // defaults to /proc/meminfo
 	mu               sync.Mutex
-	agy              *agyBoot
 	exits            map[contract.AccountProvider]*exit
 
 	linksMu  sync.Mutex
@@ -81,30 +80,26 @@ func validBoot(boot string) bool {
 // An interrupted start may not have published a receipt. A damaged receipt
 // is different: we cannot establish which immutable container must be gone.
 func (s *Supervisor) receipt(a private.Activation) (id, boot string, err error) {
-	id, boot, _, err = s.readBoot(a)
-	return
-}
-
-func (s *Supervisor) readBoot(a private.Activation) (id, boot, digest string, err error) {
 	if !filepath.IsAbs(s.Layout.Data) {
-		return "", "", "", errors.New("missing provider boot directory")
+		return "", "", errors.New("missing provider boot directory")
 	}
 	record, err := os.ReadFile(s.Layout.ProviderBoot(identity(a)))
 	if errors.Is(err, os.ErrNotExist) {
-		return "", "", "", nil
+		return "", "", nil
 	}
 	body := string(record)
 	if rest, versioned := strings.CutPrefix(body, "agy2 "); versioned {
+		var digest string
 		digest, body, _ = strings.Cut(rest, " ")
 		if b, err := hex.DecodeString(digest); a.Provider != contract.ProviderAgy || err != nil || len(b) != sha256.Size {
-			return "", "", "", ErrRuntimeLost
+			return "", "", ErrRuntimeLost
 		}
 	}
 	id, boot, ok := strings.Cut(body, " ")
 	if b, decodeErr := hex.DecodeString(id); err != nil || !ok || decodeErr != nil || len(b) != 32 || !validBoot(boot) {
-		return "", "", "", ErrRuntimeLost
+		return "", "", ErrRuntimeLost
 	}
-	return id, boot, digest, nil
+	return id, boot, nil
 }
 
 func exists(ctx context.Context, ref string) (bool, error) {
@@ -164,25 +159,7 @@ func (s *Supervisor) Start(ctx context.Context, a private.Activation) error {
 	return s.start(ctx, a, noSmoke)
 }
 
-func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke smokeMode) (result error) {
-	// Reserve an unproven boot before any I/O. Revoke must be able to
-	// invalidate it without waiting for Podman or the receipt sync.
-	var pending *agyBoot
-	if a.Provider == contract.ProviderAgy {
-		s.mu.Lock()
-		if s.agy != nil {
-			s.mu.Unlock()
-			return ErrRuntimeLost
-		}
-		pending = &agyBoot{activation: a, revoked: make(chan struct{})}
-		s.agy = pending
-		s.mu.Unlock()
-		defer func() {
-			if result != nil {
-				s.Revoke(a)
-			}
-		}()
-	}
+func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke smokeMode) error {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	startLock.Lock()
@@ -196,9 +173,7 @@ func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke smok
 		return err
 	}
 	fresh := original == ""
-	// A persisted receipt alone cannot re-establish an agy process tree.
-	requiresFresh := pending != nil || smoke == proofSmoke
-	if original != id || requiresFresh && !fresh {
+	if original != id || smoke == proofSmoke && !fresh {
 		return smoke.loss("preflight-identity")
 	}
 	var expected podman.ProviderSpec
@@ -240,9 +215,8 @@ func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke smok
 		return smoke.loss("launch-stopped")
 	}
 	var proof podman.ProviderProof
-	// Vibe has no legacy compute exception to reprove on restart. Verify
-	// isolation at launch; subsequent links still require the same ID and boot.
-	verify := requiresFresh || fresh && a.Provider == contract.ProviderVibe
+	// Check both CLI runtimes at launch. Reattach by immutable ID and boot.
+	verify := smoke == proofSmoke || fresh && (a.Provider == contract.ProviderAgy || a.Provider == contract.ProviderVibe)
 	if verify {
 		proof, err = podman.CaptureProvider(ctx, expected)
 		if err != nil {
@@ -275,21 +249,7 @@ func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke smok
 		}
 	}
 	record := id + " " + string(boot)
-	if pending != nil {
-		record = "agy2 " + proof.Digest() + " " + record
-	}
-	if err := s.recordBoot(a, record, false); err != nil {
-		return err
-	}
-	if pending != nil {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		if s.agy != pending {
-			return ErrRuntimeLost
-		}
-		pending.proof = proof
-	}
-	return nil
+	return s.recordBoot(a, record)
 }
 
 // launch returns exactly the identity and mounts used for this activation.
@@ -379,7 +339,7 @@ func (s *Supervisor) launch(ctx context.Context, a private.Activation, smoke smo
 	return spec, nil
 }
 
-func (s *Supervisor) recordBoot(a private.Activation, record string, upgrade bool) error {
+func (s *Supervisor) recordBoot(a private.Activation, record string) error {
 	claim := s.Layout.ProviderBoot(identity(a))
 	if err := os.MkdirAll(filepath.Dir(claim), 0700); err != nil {
 		return err
@@ -396,12 +356,7 @@ func (s *Supervisor) recordBoot(a private.Activation, record string, upgrade boo
 	if err := file.Sync(); err != nil {
 		return err
 	}
-	if upgrade {
-		err = os.Rename(file.Name(), claim)
-	} else {
-		err = os.Link(file.Name(), claim) // never overwrite another launch
-	}
-	if err != nil {
+	if err := os.Link(file.Name(), claim); err != nil { // never overwrite another launch
 		return err
 	}
 	dir, err := os.Open(filepath.Dir(claim))
@@ -412,15 +367,11 @@ func (s *Supervisor) recordBoot(a private.Activation, record string, upgrade boo
 	return dir.Sync()
 }
 
-// Revoke invalidates the boot proof before joining live tunnels. The durable
+// Revoke stops egress before joining live tunnels. The durable
 // gate denies future CONNECTs, even from a racing worker attachment.
 func (s *Supervisor) Revoke(a private.Activation) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.agy != nil && s.agy.activation == a {
-		close(s.agy.revoked)
-		s.agy = nil
-	}
 	if current := s.exits[a.Provider]; current != nil && current.activation == a {
 		s.stopEgress(current)
 	}
@@ -434,7 +385,7 @@ func (s *Supervisor) Stop(ctx context.Context, a private.Activation) error {
 
 // StopPublished is recovery after a successful launch. Unlike an interrupted
 // start, a published generation must have a receipt, even on a retry after
-// removal. Never reconstruct the lost boot proof from that receipt.
+// removal. Never remove a different container that inherited its name.
 func (s *Supervisor) StopPublished(ctx context.Context, a private.Activation) error {
 	return s.stop(ctx, a, true)
 }

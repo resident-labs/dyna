@@ -84,12 +84,9 @@ func (h *Host) StartRun(ctx context.Context, c box.RunContainer) error {
 	if c.ID == "" || strings.HasPrefix(c.ID, "-") || c.Image == "" || len(c.Command) == 0 {
 		return errors.New("invalid run")
 	}
-	// Each start is a launch the Antigravity cutover may not cross; see admit.
-	_, release, err := h.admit(ctx, "", true)
-	if err != nil {
+	if _, err := h.admit(ctx, ""); err != nil {
 		return err
 	}
-	defer release()
 	for _, m := range c.Mounts {
 		if h.providerMount(m) {
 			return errUnproven
