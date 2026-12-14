@@ -8,6 +8,9 @@ const RuntimeHelloPath = "/v1/runtime/hello"
 // which the engine forwards to the server the session's compute runs.
 const RuntimeMCPPath = "/v1/mcp/"
 
+// MaxModelRequestBytes limits both engine admission and worker buffering.
+const MaxModelRequestBytes = 32 << 20
+
 // ModelNotAdmittedHeader on a 503 is the engine's receipt that the model
 // request never entered the proxy. Only a draining engine can issue it.
 const ModelNotAdmittedHeader = "X-Dyna-Model-Not-Admitted"
