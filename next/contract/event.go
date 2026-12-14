@@ -203,10 +203,13 @@ type SessionStarted struct {
 	Workflow bool        `json:"workflow,omitempty"`
 }
 
-// SessionRestarted is a session's box being replaced, updated or started again. With neither flag the box was recreated from
-// nothing after it failed.
+// SessionRestarted is a session's box being replaced, updated or started again.
+// Without a previous box or a restart flag it was recreated from nothing after failure.
 type SessionRestarted struct {
 	Session SessionID `json:"session"`
+	// A move to a fresh box leaves the old workspace on its original host.
+	PreviousBox  BoxID    `json:"previousBox,omitempty"`
+	PreviousHost HostName `json:"previousHost,omitempty"`
 	// ImageUpdated marks a new container on the same volume, as opposed to a box restarted from nothing.
 	ImageUpdated bool `json:"imageUpdated,omitempty"`
 	// Stopped marks the same container started again after it stopped, as after a host reboot or a crash.

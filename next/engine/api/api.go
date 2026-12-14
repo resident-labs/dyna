@@ -873,6 +873,7 @@ func (a *API) table() map[contract.Method]method {
 	call(t, contract.MethodSessionSetAccount, a.service.SessionSetAccount)
 	call(t, contract.MethodSessionSetBranch, a.service.SessionSetBranch)
 	call(t, contract.MethodSessionClear, a.service.SessionClear)
+	call(t, contract.MethodSessionReplaceBox, a.service.SessionReplaceBox)
 	call(t, contract.MethodSessionRestart, a.service.SessionRestart)
 	call(t, contract.MethodSessionRefresh, a.service.SessionRefresh)
 	call(t, contract.MethodSessionSearch, a.service.SessionSearch)

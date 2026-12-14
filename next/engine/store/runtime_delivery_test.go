@@ -47,6 +47,10 @@ func TestWorkerLossDoesNotRepeatAnUnacknowledgedWrite(t *testing.T) {
 	b := ConversationBinding{Model: contract.ModelChoice{ID: "m"}, Harness: contract.HarnessPig, Activation: r.s.activateForTurn(t, contract.ProviderOpenAI, "a", r.now)}
 	r.owner("write one")
 	old, initial := r.dispatch("first", b, false)
+	worker := private.Conversation{Session: "s", Room: "r", Generation: old.Generation, Workspace: old.Workspace, Activation: old.Activation, Model: old.Model}
+	if _, err := r.s.ClaimWorker(r.ctx, worker, old.Turn); err != nil {
+		t.Fatal(err)
+	}
 	r.owner("write two")
 	_, steer := r.dispatch("again", b, false)
 	if len(steer) != 1 || steer[0].Queue == nil {

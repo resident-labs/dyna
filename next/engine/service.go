@@ -115,7 +115,7 @@ type Service struct {
 	batchTimer        func(time.Duration) (<-chan time.Time, func())
 	live              *live.Live
 	readMu            sync.Mutex // preserves commit and live broadcast order
-	restarts          sync.Map   // BoxID -> *restartClaim; completion fences delayed API callers too
+	restarts          sync.Map   // SessionID -> *restartClaim; completion fences delayed API callers too
 	// transcriptMu serializes appends, so each offset check and write runs alone.
 	transcriptMu           sync.Mutex
 	servedMu               sync.Mutex

@@ -33,6 +33,7 @@ func TestRenderDelivery(t *testing.T) {
 	}{
 		{contract.SessionProfileChanged{Profile: "model"}, "Your model is now model.", false},
 		{contract.PostCreated{Text: "hello"}, "hello", false},
+		{contract.SessionRestarted{PreviousBox: "old", PreviousHost: "north", OpenGoal: true}, "You have a fresh box. The engine kept your session and left box old on north. Only pushed work follows; local files, jobs and the virtual desktop did not move. Check your checkout and transcript before repeating anything that might already have run. " + wantContinue, false},
 		{contract.SessionRestarted{}, "Your box was recreated after it failed. This conversation is restored, but the old volume is gone: files under /box that you did not push are lost.", false},
 		{contract.SessionRestarted{OpenGoal: true}, "Your box was recreated after it failed. This conversation is restored, but the old volume is gone: files under /box that you did not push are lost. " + wantContinue, false},
 		{contract.SessionRestarted{ImageUpdated: true}, "Your box restarted on a new image. Files under /box and this conversation are kept; anything installed outside /box is gone.", false},

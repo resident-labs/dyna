@@ -58,6 +58,19 @@ func sessionCommand(getClient func() client) *cobra.Command {
 		}
 		return err
 	}}
+	var oldBox, newHost string
+	replace := &cobra.Command{Use: "replace-box SESSION --box BOX --host HOST", Short: "Start a fresh box on another host without deleting the old workspace", Long: "Give the current box ID from session list and a different eligible host. The session must be stopped, failed or lost and the engine must confirm its old box is stopped. Only pushed work follows. Unpushed files stay on the original host; jobs and the virtual desktop do not move.", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		result, err := getClient().SessionReplaceBox(cmd.Context(), contract.SessionReplaceBoxRequest{Session: contract.SessionID(args[0]), Box: contract.BoxID(oldBox), Host: contract.HostName(newHost)})
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintln(cmd.OutOrStdout(), result.Box)
+		return err
+	}}
+	replace.Flags().StringVar(&oldBox, "box", "", "Current box ID")
+	replace.Flags().StringVar(&newHost, "host", "", "Host for the fresh box")
+	_ = replace.MarkFlagRequired("box")
+	_ = replace.MarkFlagRequired("host")
 	var restartHost string
 	restart := &cobra.Command{Use: "restart SESSION", Short: "Replace a failed or never-created pending session box", Long: "Replace a failed session box, or re-place a pending box never created on any host. Pending boxes with existing files are refused. --host replaces a host/same-host pin within the room host rule; without it the pin stays. For a failed box, The old volume and unpushed work are lost. Removes the container and workspace/stack volumes on every known current or prior host before resetting the box. If cleanup on any of those hosts fails, as when it does not answer, the box stays failed and the error names the host; run restart again once that host answers (host list shows it). Deletion may already be partial; it is not rolled back.", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		_, err := getClient().SessionRestart(cmd.Context(), contract.SessionRestartRequest{Session: contract.SessionID(args[0]), Host: contract.HostName(restartHost)})
@@ -139,6 +152,6 @@ func sessionCommand(getClient func() client) *cobra.Command {
 	}}
 	composeList.Flags().StringVar(&composeRoom, "room", "", "Room ID")
 	composeList.Flags().StringVar(&composeRepo, "repo", "", "Repository a child would use")
-	session.AddCommand(start, closeCmd, restart, refresh, setProfile, setSize, setBranch, clearCmd, composeList)
+	session.AddCommand(start, closeCmd, restart, replace, refresh, setProfile, setSize, setBranch, clearCmd, composeList)
 	return session
 }

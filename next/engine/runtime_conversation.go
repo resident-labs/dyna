@@ -49,12 +49,12 @@ func (s *Service) runtimeTarget(session store.Session, agentKey string, c store.
 		if err := s.retireWorkers(ctx, session.ID, agentKey); err != nil {
 			return err
 		}
-		fresh, err := s.store.ClaimWorker(ctx, binding)
+		claim, err := s.store.ClaimWorker(ctx, binding, c.Turn)
 		if err != nil {
 			return err
 		}
 		attach := s.runtime.host.Serve
-		if !fresh {
+		if !claim.Fresh {
 			attach = s.runtime.host.Resume
 		}
 		link, cancel := context.WithCancelCause(ctx)
@@ -64,11 +64,9 @@ func (s *Service) runtimeTarget(session store.Session, agentKey string, c store.
 		if cause := context.Cause(link); cause != nil {
 			return cause
 		}
-		if fresh && errors.Is(err, providerhost.ErrCapacity) {
-			// AtCapacity is affirmative proof that the manager created nothing.
-			// A known parked worker, by contrast, must keep its strict resume claim.
-			if forgetErr := s.store.ForgetWorker(ctx, store.RuntimeWorker{Session: binding.Session, Agent: binding.Agent, Generation: binding.Generation, Activation: binding.Activation}); forgetErr != nil {
-				return forgetErr
+		if errors.Is(err, providerhost.ErrCapacity) && (claim.Fresh || claim.Pending != "") {
+			if releaseErr := s.store.RefuseWorker(ctx, binding, claim); releaseErr != nil {
+				return releaseErr
 			}
 		}
 		if errors.Is(err, providerhost.ErrRuntimeLost) || errors.Is(err, providerhost.ErrRetirementUnconfirmed) {
