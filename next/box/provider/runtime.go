@@ -1,0 +1,449 @@
+// Package provider runs inside one provider container. A short-lived link
+// process bridges each host connection to a persistent conversation worker.
+package provider
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/resident-labs/dyna/box"
+)
+
+const (
+	TokenPath = "/run/dyna/account/antigravity-acp/antigravity-oauth-token"
+	agySHA256 = "e3750a6a1ff2fe9270e1ba85fecb3299e425aea6c372b8cc3ae4781803c83d82" // 1.5.26
+	control   = "/tmp/dyna-provider.sock"
+)
+
+// Run checks the actual mounts, not the host paths they came from, before
+// opening the control socket. The CLI itself is never run by a readiness check.
+func Run(ctx context.Context, adapter string) error {
+	if err := checkLimits("/sys/fs/cgroup"); err != nil {
+		return err
+	}
+	switch adapter {
+	case "pig", "smoke":
+	case "agy":
+		// The socket itself appears only after the first verified attachment.
+		if info, err := os.Lstat(EgressDir); err != nil || !info.IsDir() {
+			return errors.New("missing provider egress mount")
+		}
+		if err := checkAgy(box.AgyBinary, TokenPath); err != nil {
+			return err
+		}
+	default:
+		return errors.New("unknown runtime adapter")
+	}
+	binary, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	return supervise(ctx, control, binary, adapter)
+}
+
+func checkAgy(binary, token string) error {
+	info, err := os.Lstat(token)
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > 1<<20 {
+		return errors.New("missing or invalid agy sign-in")
+	}
+	f, err := os.Open(binary)
+	if err != nil {
+		return errors.New("agy program unavailable")
+	}
+	defer f.Close()
+	sum := sha256.New()
+	if _, err = io.Copy(sum, f); err != nil || hex.EncodeToString(sum.Sum(nil)) != agySHA256 {
+		return errors.New("unsupported agy program")
+	}
+	return nil
+}
+
+type request struct{ Operation, Key, Boot string }
+
+// The first byte on an attach stream distinguishes a definitive loss from an
+// interrupted transport. No response means unknown, never permission to replay.
+const (
+	LinkReady        = "+"
+	ConversationLost = "-"
+	RuntimeLost      = "!"
+	AtCapacity       = "~"
+	Unconfirmed      = "?"
+)
+
+type manager struct {
+	ctx     context.Context
+	binary  string
+	smoke   bool
+	proxy   string
+	slots   chan struct{}
+	mu      sync.Mutex
+	workers map[string]*worker // nil is a tombstone; the key can never start again
+}
+
+type worker struct {
+	home     string
+	retiring bool // manager.mu
+	cancel   context.CancelFunc
+	done     chan struct{}
+	clean    bool      // published by done; includes the adapter joining its native children
+	parked   bool      // published by done; same HOME is safe to resume
+	expires  time.Time // published by done; set only for a settled park
+}
+
+// The manager owns conversation lifetimes. Disconnecting a link does not tear
+// down the worker or any operation it has already sent. A dead generation stays
+// retired for the rest of this activation; it must never silently start over.
+func supervise(ctx context.Context, socket, binary, adapter string) (result error) {
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
+	ctx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(ctx, func() { listener.Close() })
+	defer stop()
+	boot := rand.Text()
+	m := manager{ctx: ctx, binary: binary, smoke: adapter == "smoke", slots: make(chan struct{}, 16), workers: make(map[string]*worker)}
+	var group sync.WaitGroup
+	var relayErr error
+	if adapter == "agy" {
+		local, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			cancel()
+			return err
+		}
+		m.proxy = local.Addr().String()
+		group.Go(func() {
+			relayErr = relay(ctx, local, filepath.Join(EgressDir, EgressSocket))
+			cancel()
+		})
+	}
+	group.Go(func() {
+		tick := time.NewTicker(time.Hour)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case now := <-tick.C:
+				m.expire(now)
+			}
+		}
+	})
+	defer func() {
+		cancel()
+		group.Wait()
+		if result == nil {
+			result = relayErr
+		}
+		for _, w := range m.workers {
+			if w != nil {
+				<-w.done
+			}
+		}
+	}()
+	for {
+		c, err := listener.Accept()
+		if ctx.Err() != nil && errors.Is(err, net.ErrClosed) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		group.Go(func() {
+			defer c.Close()
+			c.SetDeadline(time.Now().Add(15 * time.Second))
+			var req request
+			if json.NewDecoder(io.LimitReader(c, 512)).Decode(&req) != nil {
+				return
+			}
+			if req.Operation == "probe" {
+				json.NewEncoder(c).Encode(boot)
+				return
+			}
+			if key, err := hex.DecodeString(req.Key); err != nil || len(key) != 32 {
+				return
+			}
+			if req.Boot != boot {
+				json.NewEncoder(c).Encode(RuntimeLost)
+				return
+			}
+			switch req.Operation {
+			case "attach", "resume":
+				if response := m.attach(req.Key, req.Operation == "resume"); response != "" {
+					json.NewEncoder(c).Encode(response)
+				}
+			case "retire":
+				if m.retire(req.Key) {
+					json.NewEncoder(c).Encode("retired")
+				}
+			}
+		})
+	}
+}
+
+func (m *manager) attach(key string, strict bool) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var home string
+	if w, seen := m.workers[key]; seen {
+		if w == nil {
+			return ConversationLost
+		}
+		if w.retiring {
+			return Unconfirmed
+		}
+		select {
+		case <-w.done:
+			if !w.clean {
+				return Unconfirmed
+			}
+			if !w.parked || !time.Now().Before(w.expires) {
+				return ConversationLost
+			}
+			if info, err := os.Lstat(w.home); err != nil || !info.IsDir() {
+				return ConversationLost
+			}
+			home = w.home
+		default:
+			return filepath.Join(w.home, "link")
+		}
+	} else if strict {
+		// A reconnect cannot create an unproven worker, even if a delayed
+		// initial attach reaches the manager after this request.
+		m.workers[key] = nil
+		return ConversationLost
+	}
+	select {
+	case m.slots <- struct{}{}:
+	default:
+		return AtCapacity
+	}
+	w, err := m.startWorker(home)
+	if err != nil {
+		<-m.slots
+		return ""
+	}
+	m.workers[key] = w
+	go func() {
+		<-w.done
+		<-m.slots
+	}()
+	return filepath.Join(w.home, "link")
+}
+
+// A parked HOME is bounded both by the activation tmpfs and an idle lifetime.
+// Only a confirmed park is eligible. Never sweep a resumed or unjoined worker.
+func (m *manager) expire(now time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for key, w := range m.workers {
+		if w == nil || w.retiring {
+			continue
+		}
+		select {
+		case <-w.done:
+			if w.parked && !now.Before(w.expires) && os.RemoveAll(w.home) == nil {
+				m.workers[key] = nil
+			}
+		default:
+		}
+	}
+}
+
+func (m *manager) retire(key string) bool {
+	m.mu.Lock()
+	w := m.workers[key]
+	if w == nil {
+		m.workers[key] = nil
+		m.mu.Unlock()
+		return true
+	}
+	w.retiring = true
+	m.mu.Unlock()
+	// A second retire waits for the same exit. A killed worker may have left
+	// separate process groups: only a verified container stop resolves that hold.
+	w.cancel()
+	<-w.done
+	if !w.clean {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if w.parked && os.RemoveAll(w.home) != nil {
+		return false
+	}
+	m.workers[key] = nil
+	return true
+}
+
+// Each worker gets a private empty cwd and home, fresh native state and a
+// listener passed by descriptor, so no other worker can race it for its port.
+func (m *manager) startWorker(home string) (*worker, error) {
+	resume := home != ""
+	if !resume {
+		dir, err := os.MkdirTemp("", "conversation-")
+		if err != nil {
+			return nil, err
+		}
+		home = dir
+	}
+	started := false
+	defer func() {
+		if !started && !resume {
+			os.RemoveAll(home)
+		}
+	}()
+	cwd := filepath.Join(home, "cwd")
+	if !resume {
+		if err := os.Mkdir(cwd, 0700); err != nil {
+			return nil, err
+		}
+	}
+	socket := filepath.Join(home, "link")
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if !started {
+			os.Remove(socket)
+		}
+	}()
+	listener.SetUnlinkOnClose(false)
+	defer listener.Close()
+	file, err := listener.File()
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	ctx, cancel := context.WithCancel(m.ctx)
+	cmd := exec.CommandContext(ctx, m.binary, "provider-worker")
+	if m.smoke {
+		cmd.Args = append(cmd.Args, "smoke")
+	}
+	cmd.ExtraFiles = []*os.File{file}
+	cmd.Dir = cwd
+	cmd.Env = []string{"HOME=" + home, "TMPDIR=" + home, "PI_CODING_AGENT_DIR=" + filepath.Join(home, "pi"), "PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8"}
+	if m.proxy != "" {
+		cmd.Env = append(cmd.Env, "DYNA_PROVIDER_AGY_PROXY="+m.proxy)
+	}
+	if resume {
+		cmd.Env = append(cmd.Env, "DYNA_RESUME=1")
+	}
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = 5 * time.Second
+	if err := cmd.Start(); err != nil {
+		cancel()
+		return nil, err
+	}
+	started = true
+	w := &worker{home: home, cancel: cancel, done: make(chan struct{})}
+	go func() {
+		defer close(w.done)
+		defer cancel()
+		_ = cmd.Wait()
+		if cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == ParkedExit && os.Remove(socket) == nil {
+			w.expires = time.Now().Add(24 * time.Hour)
+			w.parked, w.clean = true, true
+			return
+		}
+		// CommandContext can return ctx.Err even after a graceful exit.
+		// The worker exits zero only after joining its native children.
+		w.clean = cmd.ProcessState != nil && cmd.ProcessState.Success()
+		if w.clean {
+			w.clean = os.RemoveAll(home) == nil
+		}
+	}()
+	return w, nil
+}
+
+// Link runs as a podman exec process. Its standard streams are the host-opened
+// HTTP/2 connection. Neither a workspace nor an engine socket is mounted.
+func Link(ctx context.Context, args []string, in io.Reader, out io.Writer) error {
+	var req request
+	switch {
+	case len(args) == 1 && args[0] == "probe":
+		req.Operation = "probe"
+	case len(args) == 3 && (args[0] == "retire" || args[0] == "attach" || args[0] == "resume"):
+		req = request{args[0], args[1], args[2]}
+	default:
+		return errors.New("invalid provider link request")
+	}
+	return link(ctx, control, req, in, out)
+}
+
+func link(ctx context.Context, socket string, req request, in io.Reader, out io.Writer) error {
+	dial := net.Dialer{Timeout: 5 * time.Second}
+	deadline := time.Now().Add(15 * time.Second)
+	var c net.Conn
+	for {
+		var err error
+		c, err = dial.DialContext(ctx, "unix", socket)
+		if err == nil {
+			break
+		}
+		if req.Operation != "probe" || time.Now().After(deadline) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	defer c.Close()
+	c.SetDeadline(deadline)
+	if err := json.NewEncoder(c).Encode(req); err != nil {
+		return err
+	}
+	var response string
+	if err := json.NewDecoder(c).Decode(&response); err != nil {
+		return err
+	}
+	switch req.Operation {
+	case "probe":
+		_, err := io.WriteString(out, response)
+		return err
+	case "retire":
+		if response != "retired" {
+			return fmt.Errorf("provider %s refused", req.Operation)
+		}
+		return nil
+	}
+	switch response {
+	case RuntimeLost, ConversationLost, AtCapacity, Unconfirmed:
+		_, err := io.WriteString(out, response)
+		return err
+	}
+	conn, err := dial.DialContext(ctx, "unix", response)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if _, err := io.WriteString(out, LinkReady); err != nil {
+		return err
+	}
+	result := make(chan error, 2)
+	go func() { _, err := io.Copy(conn, in); result <- err }()
+	go func() { _, err := io.Copy(out, conn); result <- err }()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case err := <-result:
+		return err
+	}
+}

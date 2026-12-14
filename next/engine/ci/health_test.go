@@ -30,6 +30,10 @@ func TestDegradedStillCountsRunningRunners(t *testing.T) {
 func TestDegradedSchedulingHealthStopsNewRunners(t *testing.T) {
 	f := newFixture(2)
 	f.pool.Health = func(contract.HostName) contract.HostHealth { return contract.HostDegraded }
+	size, _ := box.Size(large)
+	if err := f.pool.claim(t.Context(), runnerBox("new", "pve", size), ""); err == nil {
+		t.Fatal("a runner claim outlived its host proof")
+	}
 	if capacity := f.scale(1); capacity != 0 || len(f.sets.names) != 0 {
 		t.Fatalf("degraded capacity %d: %v", capacity, f.sets.names)
 	}

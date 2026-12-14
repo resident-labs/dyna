@@ -38,7 +38,7 @@ func TestBoxHelloRendersTheFourPrompts(t *testing.T) {
 		t.Run(fmt.Sprint("root/branch=", branch), func(t *testing.T) {
 			s, room, root, ctx := setupRoot(t)
 			s.SetLayout(box.Layout{Data: "/data", HostData: "/hostdata"})
-			if err := s.store.SetEngineHost(ctx, "host", true); err != nil {
+			if err := s.store.SetEngineHost(ctx, 1, true); err != nil {
 				t.Fatal(err)
 			}
 			if branch {

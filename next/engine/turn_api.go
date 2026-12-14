@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -24,6 +25,31 @@ func (s *Service) BoxHello(ctx context.Context, caller contract.Principal, req c
 	if err != nil {
 		return contract.BoxHelloResponse{}, failure(err)
 	}
+	computeOnly := false
+	// A cold catalog must not choose a local harness by default. Warm it
+	// outside the registry lock, then resolve the startup mode in one snapshot.
+	snapshot, err := s.store.ProviderActivations(ctx)
+	if err != nil {
+		return contract.BoxHelloResponse{}, failure(err)
+	}
+	if len(snapshot.Providers) > 0 && s.profiles.Harness(session.Profile) != contract.HarnessAgy {
+		if _, err := s.providerGate.catalog(ctx); err != nil {
+			return contract.BoxHelloResponse{}, failure(err)
+		}
+	}
+	err = s.withConversationProfile(session.Profile, func(p conversationProfile) error {
+		admission, err := s.providerGate.admitModel(ctx, session, p.admitTarget)
+		computeOnly = admission.Activation.Account != "" || admission.Hold != ""
+		return err
+	})
+	if err != nil {
+		return contract.BoxHelloResponse{}, failure(err)
+	}
+	if computeOnly && (!req.ComputeOnly || !req.Conversations || req.Workspace == "") {
+		return contract.BoxHelloResponse{}, &contract.Error{Code: contract.ErrConflict, Message: "this session needs a compute-only agent; retire the legacy box before migration"}
+	}
+	// A capability on a newer agent is not permission to replace legacy native state.
+	req.Conversations = computeOnly
 	// A container made before the session's handoff became due has the old harness's layout: it lacks the mounts and the label the new
 	// harness needs, so it is told nothing, given no startup time and replaced. A box already up with a turn running is left to finish
 	// it: the stored fence stops it between turns.
@@ -75,9 +101,6 @@ func (s *Service) BoxHello(ctx context.Context, caller contract.Principal, req c
 	} else if current.State != contract.BoxReady && current.State != contract.BoxClosing {
 		return contract.BoxHelloResponse{}, invalid("box is not starting, ready, or closing")
 	}
-	if err := s.store.ForgetShellJobs(ctx, session.ID); err != nil {
-		return contract.BoxHelloResponse{}, failure(err)
-	}
 	model, _, err := s.profiles.Model(session.Profile)
 	if err != nil {
 		return contract.BoxHelloResponse{}, failure(err)
@@ -109,45 +132,18 @@ func (s *Service) BoxHello(ctx context.Context, caller contract.Principal, req c
 			return contract.BoxHelloResponse{}, failure(err)
 		}
 	}
-	files, err := s.store.Transcripts(ctx, session.ID)
+	var files []contract.TranscriptFile
+	if !computeOnly {
+		files, err = s.store.Transcripts(ctx, session.ID)
+		if err != nil {
+			return contract.BoxHelloResponse{}, failure(err)
+		}
+	}
+	// Unnamed workflow agents are never resumed. Their transcript stays in the engine for inspection.
+	files = slices.DeleteFunc(files, func(file contract.TranscriptFile) bool { return strings.HasPrefix(file.Path, agentsFolder+"once-") })
+	vars, err := s.sessionPrompt(ctx, session, current.Size, repos)
 	if err != nil {
 		return contract.BoxHelloResponse{}, failure(err)
-	}
-	roomName, parentName, err := s.store.SessionContextNames(ctx, session.ID)
-	if err != nil {
-		return contract.BoxHelloResponse{}, failure(err)
-	}
-	vars := prompt.Vars{Role: prompt.Worker, Name: session.Name, ID: session.ID, Room: roomName, RoomID: session.Room, Parent: parentName, CPUs: current.Size.CPUs, MemBytes: current.Size.MemBytes}
-	if len(repos) > 0 {
-		vars.Repo = &repos[0]
-	}
-	if parentName == "" {
-		vars.Role = prompt.Root
-		hosts, err := s.store.Hosts(ctx)
-		if err != nil {
-			return contract.BoxHelloResponse{}, failure(err)
-		}
-		vars.Host = "the engine host"
-		for _, h := range hosts {
-			if h.EngineHost != nil && *h.EngineHost {
-				vars.Host = string(h.Name)
-				break
-			}
-		}
-		vars.Shared, vars.GlobalRules, vars.RoomRules = s.layout.Shared(session.Room), s.layout.Instructions(""), s.layout.Instructions(session.Room)
-		advisor, err := s.store.RoomAdvisorProfile(ctx, session.Room)
-		if err != nil {
-			return contract.BoxHelloResponse{}, failure(err)
-		}
-		vars.Advisor = advisor != ""
-	} else {
-		hasChildren, err := s.store.SessionHasChildren(ctx, session.ID)
-		if err != nil {
-			return contract.BoxHelloResponse{}, failure(err)
-		}
-		if hasChildren {
-			vars.Role = prompt.Lead
-		}
 	}
 	var workflow *contract.BoxWorkflow
 	run, err := s.store.SessionWorkflow(ctx, session.ID)
@@ -175,20 +171,61 @@ func (s *Service) BoxHello(ctx context.Context, caller contract.Principal, req c
 	if problem != nil {
 		return contract.BoxHelloResponse{}, problem
 	}
-	githubAvailable := s.githubTools != nil
-	if s.githubAccounts != nil {
-		githubAvailable = githubAvailable && (account.Login != "" || s.githubAccounts.DefaultToken != "")
-	}
-	_, discordProblem := s.discordClient(ctx, caller)
+	githubAvailable, discordAvailable := s.sessionTools(ctx, session.ID, account)
 	harness := s.profiles.Harness(session.Profile)
 	var agy *contract.BoxAgy
-	if harness == contract.HarnessAgy {
+	if computeOnly {
+		harness = ""
+		session.Handoff, session.HandoffGen = false, 0
+	} else if harness == contract.HarnessAgy {
 		agy = &agyMount
 	}
-	if err := s.store.NoteBoxHello(ctx, session.Box, req.LaunchGen, harness, req.CanHandoff); err != nil {
+	if err := s.store.NoteBoxHello(ctx, session.Box, req, harness); err != nil {
 		return contract.BoxHelloResponse{}, failure(err)
 	}
-	return contract.BoxHelloResponse{Harness: harness, Agy: agy, Discord: discordProblem == nil, Room: session.Room, GitName: gitName, GitEmail: gitEmail, GitSigningKey: signingKey, Session: session.ID, Box: session.Box, Model: model, ModelInstructions: prompt.ModelInstructions(model), TextOnlyModels: s.profiles.TextOnlyModels(), CompactTokens: s.profiles.CompactionTokens(session.Profile), Repos: repos, Transcripts: files, Instructions: prompt.Session(vars), WorkerInstructions: prompt.Core, Root: vars.Role == prompt.Root, Advisor: vars.Advisor, Workflow: workflow, Workflows2: workflows2, AgentSlots: agentSlots(current.Size.MemBytes), GitHub: githubAvailable, Fresh: session.ClearedAt > 0, Handoff: session.Handoff, HandoffGen: handoffGen(session)}, nil
+	return contract.BoxHelloResponse{ComputeOnly: computeOnly, Harness: harness, Agy: agy, Discord: discordAvailable, Room: session.Room, GitName: gitName, GitEmail: gitEmail, GitSigningKey: signingKey, Session: session.ID, Box: session.Box, Model: model, ModelInstructions: prompt.ModelInstructions(model), TextOnlyModels: s.profiles.TextOnlyModels(), CompactTokens: s.profiles.CompactionTokens(session.Profile), Repos: repos, Transcripts: files, Instructions: prompt.Session(vars), WorkerInstructions: prompt.Core, Root: vars.Role == prompt.Root, Workflow: workflow, Workflows2: workflows2, AgentSlots: agentSlots(current.Size.MemBytes), GitHub: githubAvailable, Fresh: !computeOnly && session.ClearedAt > 0, Handoff: session.Handoff, HandoffGen: handoffGen(session)}, nil
+}
+
+func (s *Service) sessionTools(ctx context.Context, session contract.SessionID, account store.GitHubIdentity) (github, discord bool) {
+	_, problem := s.discordClient(ctx, contract.Principal{Kind: contract.PrincipalSession, Session: session})
+	return s.githubTools != nil && (s.githubAccounts == nil || account.Login != "" || s.githubAccounts.DefaultToken != ""), problem == nil
+}
+
+// sessionPrompt describes the session and its compute, independent of where the model runs.
+// Unlike BoxHello it never acknowledges startup, seeds a checkout or forgets running jobs.
+func (s *Service) sessionPrompt(ctx context.Context, session store.Session, size contract.BoxSize, repos []contract.BoxRepo) (prompt.Vars, error) {
+	roomName, parentName, err := s.store.SessionContextNames(ctx, session.ID)
+	if err != nil {
+		return prompt.Vars{}, err
+	}
+	vars := prompt.Vars{Role: prompt.Worker, Name: session.Name, ID: session.ID, Room: roomName, RoomID: session.Room, Parent: parentName, CPUs: size.CPUs, MemBytes: size.MemBytes}
+	if len(repos) > 0 {
+		vars.Repo = &repos[0]
+	}
+	if parentName == "" {
+		vars.Role = prompt.Root
+		hosts, err := s.store.Hosts(ctx)
+		if err != nil {
+			return prompt.Vars{}, err
+		}
+		vars.Host = "the engine host"
+		for _, h := range hosts {
+			if h.EngineHost != nil && *h.EngineHost {
+				vars.Host = string(h.Name)
+				break
+			}
+		}
+		vars.Shared, vars.GlobalRules, vars.RoomRules = s.layout.Shared(session.Room), s.layout.Instructions(""), s.layout.Instructions(session.Room)
+	} else {
+		hasChildren, err := s.store.SessionHasChildren(ctx, session.ID)
+		if err != nil {
+			return prompt.Vars{}, err
+		}
+		if hasChildren {
+			vars.Role = prompt.Lead
+		}
+	}
+	return vars, nil
 }
 
 func (s *Service) DeliveryDone(ctx context.Context, caller contract.Principal, req contract.DeliveryDoneRequest) (contract.DeliveryDoneResponse, *contract.Error) {

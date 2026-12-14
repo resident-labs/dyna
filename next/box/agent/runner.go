@@ -22,9 +22,30 @@ var (
 )
 
 type turnSink interface {
-	DeliveryDone(context.Context, contract.DeliverySeq) error
+	DeliveryDone(context.Context, contract.TurnID, contract.DeliverySeq) error
 	TurnOutput(context.Context, contract.TurnEnded) error
 	Compacted(context.Context, contract.BoxCompactedRequest) error
+	HandoffResult(context.Context, contract.HandoffResultRequest) error
+}
+
+// conversations is a harness that opens the native conversation the engine binds a turn to (contract.ConversationStart).
+type conversations interface {
+	// Generation is the engine generation of the conversation the harness has now, "" before any.
+	Generation() string
+	// Bind makes the generation's conversation the one the next prompt goes to, recorded before anything relies on it. A new generation
+	// is a fresh conversation that starts from the binding's recovery and summary; the same one again changes nothing.
+	Bind(context.Context, contract.ConversationStart) error
+}
+
+// turnSetup either refuses the turn outright or supplies work for its cancellable preparation.
+type turnSetup interface {
+	setupTurn(contract.TurnID) (func(context.Context) error, error)
+}
+
+// handoffSummaries is a harness that can summarize its conversation for the one after it with no tools.
+type handoffSummaries interface {
+	// HandoffSummary is the summary, "" when there is none to give. It asks the model at most once per request, even across a restart.
+	HandoffSummary(context.Context, contract.HandoffAsk) (string, error)
 }
 
 // Runner forwards inputs to Pi without maintaining a second input queue.
@@ -32,12 +53,12 @@ type Runner struct {
 	Harness harness.Harness
 	Sink    turnSink
 	Setup   func(context.Context) error
+	// Context fetches workspace instructions from compute, never from a provider's cwd.
+	Context func(context.Context, contract.TurnID) ([]contract.ContextSection, error)
 	// Attach stores an input's files in the box before Pi reads the input. It fails only when its context ends.
 	Attach func(context.Context, contract.TurnInput) (contract.TurnInput, error)
 	// Steered hears an engine-checked interrupt only after Pi successfully queues the input.
 	Steered func(contract.Interrupt)
-	// OnTurnStart runs when a new turn begins (used by agy's sandbox MCP to reset per-turn job output tracking).
-	OnTurnStart func()
 	// Models rewrites the box's models.json before a transfer whose turn brought a changed list. Nil: the file stays.
 	Models func([]contract.TextOnlyModel) error
 	// textOnly is the list the file holds, once a turn has brought one.
@@ -49,6 +70,7 @@ type Runner struct {
 	mu            sync.Mutex
 	active        contract.TurnID
 	settling      bool
+	opening       bool // reconnecting before binding; no ledger is valid yet
 	sent          map[contract.DeliverySeq]struct{}
 	errors        chan error
 	// A transfer or a download can take minutes, and a stop must reach it, so the channel keeps reading while it runs.
@@ -61,7 +83,24 @@ type Runner struct {
 	turns        sync.WaitGroup  // the goroutine running each turn, which ends once finish has cleared the turn
 	attaching    context.Context // ends with the turn, so a download cannot outlive it
 	stopAttach   context.CancelFunc
-	compacting   chan struct{} // set during a compaction before a quiet stop; closes when it ends
+	compacting   chan struct{} // set during a compaction before a quiet stop or a handoff summary; closes when it ends
+	asking       string        // the handoff request whose summary is being made
+	endAsk       func()        // ends that summary: it stops with its context, which Pi's Abort does not reach
+	answering    int           // handoff answers not yet acknowledged by the engine; the conversation is not idle while any is
+}
+
+// ModelPin is what the conversation's model requests are for now: the active turn, and the handoff request a summary is being made for.
+func (r *Runner) ModelPin() (contract.TurnID, string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.active, r.asking
+}
+
+// Turn is the turn running now, empty between turns. The session's tool calls belong to it.
+func (r *Runner) Turn() contract.TurnID {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.active
 }
 
 func (r *Runner) Errors() <-chan error {
@@ -78,7 +117,7 @@ func (r *Runner) Handle(ctx context.Context, message contract.BoxMessage) error 
 	case contract.TurnStart:
 		if r.Setup != nil {
 			if err := r.Setup(ctx); err != nil {
-				return r.Sink.TurnOutput(ctx, contract.TurnEnded{Turn: m.Turn, Outcome: contract.TurnOutcome("failed"), Error: "repository setup: " + err.Error(), Cause: contract.CauseSetupFailed})
+				return r.Sink.TurnOutput(ctx, contract.TurnEnded{Turn: m.Turn, Outcome: contract.TurnFailed, Error: "repository setup: " + err.Error(), Cause: contract.CauseSetupFailed})
 			}
 		}
 		return r.start(ctx, m)
@@ -86,6 +125,8 @@ func (r *Runner) Handle(ctx context.Context, message contract.BoxMessage) error 
 		return r.steer(ctx, m)
 	case contract.Compact:
 		return r.compact(ctx, m)
+	case contract.HandoffAsk:
+		return r.handoffAsk(ctx, m)
 	case contract.TurnStop:
 		if m.Turn == "" {
 			// A stop with no turn reaches work the agy harness's last turn left behind. It was queued while no turn ran, so one that
@@ -160,13 +201,95 @@ func (r *Runner) compact(ctx context.Context, ask contract.Compact) error {
 	return nil
 }
 
+func (r *Runner) pending(ctx context.Context, start contract.TurnStart, active contract.TurnID) ([]contract.TurnInput, error) {
+	// The conversation is settled before the ledger is read: an input an earlier conversation took is no input this one has read. A
+	// replay of the running turn leaves it as it is: the engine pinned the turn's conversation when it dispatched it.
+	if binding := start.Conversation; binding != nil && active == "" {
+		bound, ok := r.Harness.(conversations)
+		if !ok {
+			return nil, errors.New("this harness cannot open the conversation the engine binds")
+		}
+		if binding.Generation != bound.Generation() {
+			// A compaction of the conversation being left has no use, and a new one cannot open while it runs.
+			if err := r.stopCompaction(ctx); err != nil {
+				return nil, err
+			}
+		}
+		if err := bound.Bind(ctx, *binding); err != nil {
+			return nil, err
+		}
+	}
+	var pending []contract.TurnInput
+	for _, input := range start.Inputs {
+		delivered, err := r.Harness.Delivered(ctx, input.Delivery)
+		if err != nil {
+			return nil, err
+		}
+		if delivered {
+			if err := r.Sink.DeliveryDone(ctx, start.Turn, input.Delivery); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		pending = append(pending, input)
+	}
+	return pending, nil
+}
+
+// handoffAsk answers the engine's request for a summary of an idle conversation before it is left. It runs off the channel as a
+// compaction does, and a turn that arrives meanwhile waits for it or, in a new conversation, stops it. A repeat of the request being
+// answered is the same request, answered once; a harness with no tool-free summary, a running turn or a compaction answers none.
+func (r *Runner) handoffAsk(ctx context.Context, ask contract.HandoffAsk) error {
+	answer := contract.HandoffResultRequest{Generation: ask.Generation, Request: ask.Request}
+	source, ok := r.Harness.(handoffSummaries)
+	r.mu.Lock()
+	if r.asking == ask.Request {
+		r.mu.Unlock()
+		return nil
+	}
+	if !ok || r.active != "" || r.compacting != nil {
+		r.answering++
+		r.mu.Unlock()
+		err := r.Sink.HandoffResult(ctx, answer)
+		r.mu.Lock()
+		r.answering--
+		r.mu.Unlock()
+		return err
+	}
+	done := make(chan struct{})
+	limited, cancel := context.WithTimeout(ctx, contract.HandoffTimeout)
+	r.compacting, r.asking, r.endAsk = done, ask.Request, cancel
+	r.answering++
+	r.mu.Unlock()
+	go func() {
+		defer cancel()
+		summary, err := source.HandoffSummary(limited, ask)
+		r.mu.Lock()
+		r.compacting, r.asking, r.endAsk = nil, "", nil
+		r.mu.Unlock()
+		close(done)
+		if err != nil {
+			log.Printf("handoff summary: %v", err)
+			summary = ""
+		}
+		answer.Summary = summary
+		if err := r.Sink.HandoffResult(ctx, answer); err != nil {
+			log.Printf("handoff summary answer: %v", err)
+		}
+		r.mu.Lock()
+		r.answering--
+		r.mu.Unlock()
+	}()
+	return nil
+}
+
 func (r *Runner) start(ctx context.Context, start contract.TurnStart) error {
 	r.Errors()
 	if len(start.Inputs) == 0 {
 		return fmt.Errorf("turn has no inputs")
 	}
 	r.mu.Lock()
-	active, settling := r.active, r.settling
+	active, settling, opening := r.active, r.settling, r.opening
 	r.mu.Unlock()
 	if active != "" && active != start.Turn {
 		if settling {
@@ -174,27 +297,33 @@ func (r *Runner) start(ctx context.Context, start contract.TurnStart) error {
 		}
 		return fmt.Errorf("turn already active")
 	}
-	var pending []contract.TurnInput
-	for _, input := range start.Inputs {
-		delivered, err := r.Harness.Delivered(ctx, input.Delivery)
+	if opening {
+		return nil // replay while setup is running; the first start owns the attempt
+	}
+	var connect func(context.Context) error
+	if h, ok := r.Harness.(turnSetup); ok && active == "" {
+		var err error
+		connect, err = h.setupTurn(start.Turn)
 		if err != nil {
+			return r.Sink.TurnOutput(ctx, contract.TurnEnded{Turn: start.Turn, Outcome: contract.TurnFailed, Error: err.Error(), Cause: contract.CauseSetupFailed})
+		}
+	}
+	// A turn that opens its agent program or its conversation does so in the turn, where a failure fails the turn: on the channel it
+	// would end the channel, and the replay would meet the same failure again.
+	opening = connect != nil || start.Conversation != nil && active == ""
+	pending := start.Inputs
+	if !opening {
+		var err error
+		pending, err = r.pending(ctx, start, active)
+		if err != nil || active != "" {
 			return err
 		}
-		if delivered {
-			if err := r.Sink.DeliveryDone(ctx, input.Delivery); err != nil {
-				return err
-			}
-			continue
-		}
-		pending = append(pending, input)
-	}
-	if active != "" {
-		return nil
 	}
 	ready := make(chan struct{})
 	attaching, stopAttach := context.WithCancel(ctx)
 	r.mu.Lock()
 	r.active = start.Turn
+	r.opening = opening
 	r.ready = ready
 	r.attaching, r.stopAttach = attaching, stopAttach
 	r.holding = true
@@ -203,9 +332,6 @@ func (r *Runner) start(ctx context.Context, start contract.TurnStart) error {
 		r.sent[input.Delivery] = struct{}{}
 	}
 	r.mu.Unlock()
-	if r.OnTurnStart != nil {
-		r.OnTurnStart()
-	}
 	transferring := make(chan struct{})
 	preparing := sync.OnceFunc(func() {
 		r.mu.Lock()
@@ -296,7 +422,19 @@ func (r *Runner) start(ctx context.Context, start contract.TurnStart) error {
 			if err := transfer(); err != nil {
 				return err
 			}
-			if err := r.Harness.SetPromptSections(ctx, start.Sections); err != nil {
+			sections := start.Sections
+			if r.Context != nil {
+				preparing()
+				workspace, err := r.Context(attaching, start.Turn)
+				if attaching.Err() != nil {
+					return errStopped
+				}
+				if err != nil {
+					return err
+				}
+				sections = append(workspace, sections...)
+			}
+			if err := r.Harness.SetPromptSections(ctx, sections); err != nil {
 				return err
 			}
 			r.mu.Lock()
@@ -313,7 +451,27 @@ func (r *Runner) start(ctx context.Context, start contract.TurnStart) error {
 			defer r.mu.Unlock()
 			r.flushing.Go(func() { r.flushHeld(ctx) })
 		}
-		if len(pending) > 0 {
+		if opening {
+			preparing()
+			if connect != nil {
+				err = connect(attaching)
+			}
+			if err == nil {
+				err = attaching.Err()
+			}
+			if err == nil {
+				pending, err = r.pending(attaching, start, "")
+			}
+			r.mu.Lock()
+			if r.stopped {
+				err = errStopped
+			}
+			r.opening = err != nil
+			r.mu.Unlock()
+		}
+		if err != nil {
+			cause = contract.CauseSetupFailed
+		} else if len(pending) > 0 {
 			// Only start a fresh conversation when none of this turn's inputs were already delivered to the current one.
 			if err = prepare(start.Fresh && len(pending) == len(start.Inputs)); err == nil {
 				result, err = r.Harness.Start(ctx, start.Turn, pending, accepted)
@@ -361,6 +519,27 @@ func (r *Runner) start(ctx context.Context, start contract.TurnStart) error {
 	}
 }
 
+// stopCompaction stops a compaction or a handoff summary that is running and waits for it to end.
+func (r *Runner) stopCompaction(ctx context.Context) error {
+	r.mu.Lock()
+	compacting, endAsk := r.compacting, r.endAsk
+	r.mu.Unlock()
+	if compacting == nil {
+		return nil
+	}
+	if endAsk != nil {
+		endAsk()
+	} else if err := r.Harness.Abort(ctx); err != nil {
+		return err
+	}
+	select {
+	case <-compacting:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 // flushHeld sends the held steers in order, each once its files are in the box, and then stops holding. What the turn ends
 // without sending stays in held, and finish hands it back.
 func (r *Runner) flushHeld(ctx context.Context) {
@@ -393,12 +572,17 @@ func (r *Runner) flushHeld(ctx context.Context) {
 }
 
 func (r *Runner) steer(ctx context.Context, input contract.TurnSteer) error {
-	delivered, err := r.Harness.Delivered(ctx, input.Input.Delivery)
-	if err != nil {
-		return err
-	}
-	if delivered {
-		return r.Sink.DeliveryDone(ctx, input.Input.Delivery)
+	r.mu.Lock()
+	opening := r.opening
+	r.mu.Unlock()
+	if !opening {
+		delivered, err := r.Harness.Delivered(ctx, input.Input.Delivery)
+		if err != nil {
+			return err
+		}
+		if delivered {
+			return r.Sink.DeliveryDone(ctx, r.Turn(), input.Input.Delivery)
+		}
 	}
 	r.mu.Lock()
 	if r.active == "" || r.settling {
@@ -456,8 +640,10 @@ func (r *Runner) forward(ctx context.Context, input contract.TurnSteer) error {
 func (r *Runner) finish(ctx context.Context, result contract.TurnEnded) error {
 	r.mu.Lock()
 	ids := make([]contract.DeliverySeq, 0, len(r.sent))
-	for id := range r.sent {
-		ids = append(ids, id)
+	if !r.opening {
+		for id := range r.sent {
+			ids = append(ids, id)
+		}
 	}
 	for _, left := range r.held {
 		result.Unread = append(result.Unread, left.Input.Delivery)
@@ -469,7 +655,7 @@ func (r *Runner) finish(ctx context.Context, result contract.TurnEnded) error {
 			return err
 		}
 		if delivered {
-			if err := r.Sink.DeliveryDone(ctx, id); err != nil {
+			if err := r.Sink.DeliveryDone(ctx, result.Turn, id); err != nil {
 				return err
 			}
 		}
@@ -479,6 +665,7 @@ func (r *Runner) finish(ctx context.Context, result contract.TurnEnded) error {
 	}
 	r.mu.Lock()
 	r.active = ""
+	r.opening = false
 	r.settling = false
 	r.sent = nil
 	r.transferring, r.stopped, r.holding, r.held = false, false, false, nil

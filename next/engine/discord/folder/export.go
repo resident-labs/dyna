@@ -4,8 +4,10 @@ import (
 	"bufio"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -193,11 +195,7 @@ func buildExportFiles(snapshot Snapshot, unmanaged []string) (map[string][]byte,
 // writeExportFiles preflights every destination before changing any file. Each
 // replacement is atomic; the set of files is not a directory-wide transaction.
 func writeExportFiles(root string, files map[string][]byte, force bool) error {
-	paths := make([]string, 0, len(files))
-	for path := range files {
-		paths = append(paths, path)
-	}
-	sort.Strings(paths)
+	paths := slices.Sorted(maps.Keys(files))
 	for _, path := range paths {
 		destination := filepath.Join(root, path)
 		info, err := os.Lstat(destination)

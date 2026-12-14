@@ -4,6 +4,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -33,6 +34,7 @@ import (
 	"github.com/resident-labs/dyna/engine/lifecycle"
 	"github.com/resident-labs/dyna/engine/model"
 	"github.com/resident-labs/dyna/engine/store"
+	"github.com/resident-labs/dyna/engine/websearch"
 	"github.com/resident-labs/dyna/harness/fakeharness"
 	"github.com/resident-labs/dyna/web"
 )
@@ -48,6 +50,7 @@ var (
 
 type devService struct {
 	*engine.Service
+	*websearch.Search
 	empty   bool
 	renames *devRenames
 } // api.Service needs HostAdd and HostAgySeed; engine/runtime adds the real one.
@@ -61,6 +64,17 @@ type devRenames struct {
 
 func (devService) HostAdd(context.Context, contract.Principal, contract.HostAddRequest) (contract.HostAddResponse, *contract.Error) {
 	return contract.HostAddResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "webdev uses only " + host}
+}
+
+func (devService) AgyStopHeld(context.Context, contract.Principal, contract.AgyStopHeldRequest) (contract.AgyStopHeldResponse, *contract.Error) {
+	return contract.AgyStopHeldResponse{}, &contract.Error{Code: contract.ErrForbidden, Message: "owner socket only"}
+}
+
+func (devService) AccountsRefresh(context.Context, contract.Principal, contract.AccountsRefreshRequest) (contract.AccountsRefreshResponse, *contract.Error) {
+	return contract.AccountsRefreshResponse{}, &contract.Error{Code: contract.ErrForbidden, Message: "owner socket only"}
+}
+func (devService) AgyInspect(context.Context, contract.Principal, contract.AgyInspectRequest) (contract.AgyInspectResponse, *contract.Error) {
+	return contract.AgyInspectResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "webdev inspects no host"}
 }
 
 func (devService) AgyUse(context.Context, contract.Principal, contract.AgyUseRequest) (contract.AgyUseResponse, *contract.Error) {
@@ -166,6 +180,9 @@ func (devService) AccountsConnectCallback(context.Context, contract.Principal, c
 }
 func (devService) AccountsSetKey(context.Context, contract.Principal, contract.AccountsSetKeyRequest) (contract.AccountsSetKeyResponse, *contract.Error) {
 	return contract.AccountsSetKeyResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "accounts unavailable in webdev"}
+}
+func (devService) AccountsActivate(context.Context, contract.Principal, contract.AccountsActivateRequest) (contract.AccountsActivateResponse, *contract.Error) {
+	return contract.AccountsActivateResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "accounts unavailable in webdev"}
 }
 func (devService) AccountsSetLimits(context.Context, contract.Principal, contract.AccountsSetLimitsRequest) (contract.AccountsSetLimitsResponse, *contract.Error) {
 	return contract.AccountsSetLimitsResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "accounts unavailable in webdev"}
@@ -498,7 +515,8 @@ func (devService) ComputerStart(context.Context, contract.Principal, contract.Co
 
 type profiles struct{ empty bool }
 
-func (p profiles) TextOnlyModels() []contract.TextOnlyModel { return nil }
+func (p profiles) TextOnlyModels() []contract.TextOnlyModel      { return nil }
+func (p profiles) ModelProvider(string) contract.AccountProvider { return "" }
 
 func (p profiles) List() []contract.Profile {
 	// Invented models, so the session profile menu has choices. Model still runs every profile on the fake harness.
@@ -664,7 +682,8 @@ func (b *boxes) Remove(ctx context.Context, id contract.BoxID) error {
 func (b *boxes) run(ctx context.Context, id contract.BoxID) {
 	c := agent.NewClient(filepath.Join(b.dir, "boxes", string(id)+".sock"))
 	go c.Run(ctx)
-	for _, err := c.Hello(ctx); err != nil && ctx.Err() == nil; _, err = c.Hello(ctx) { // Create returns before the box is starting.
+	workspace := rand.Text()
+	for _, err := c.Hello(ctx, workspace); err != nil && ctx.Err() == nil; _, err = c.Hello(ctx, workspace) { // Create returns before the box is starting.
 		time.Sleep(50 * time.Millisecond)
 	}
 	lose := func() {
@@ -729,7 +748,10 @@ func main() {
 	svc := engine.New(st, b, profiles{empty: *fixture == "empty"}, time.Now)
 	fatal(svc.ConfigureOperations(ctx, map[contract.OpKind]approve.Entry{"hostexec.grant": svc.HostexecGrant(), "addon.global": svc.AddonGlobal()}, time.Hour))
 	svc.SetLayout(box.Layout{Data: data})
-	a := api.New(devService{Service: svc, empty: *fixture == "empty", renames: &devRenames{labels: map[contract.AccountID]string{}}}, nil)
+	a := api.New(devService{
+		Service: svc, Search: websearch.New(st, time.Now, nil, nil),
+		empty: *fixture == "empty", renames: &devRenames{labels: map[contract.AccountID]string{}},
+	}, nil)
 	a.SetConnectOperations(devConnect{empty: *fixture == "empty"})
 	a.SetFilesRoute(func(c api.Caller) http.Handler { return devFiles(svc.Files(c.Principal, c.Room)) })
 	a.SetSharedRoute(func(c api.Caller) http.Handler { return svc.Shared(c.Principal) })
@@ -862,8 +884,6 @@ func seedRoom(ctx context.Context, s *engine.Service, st *store.Store, posts, ag
 	seedAbout(ctx, s, room.Room, lead.Session)
 	tree, err := st.RoomTree(ctx, room.Room)
 	fatal(err)
-	seedAdvisorCall(ctx, s, st, room.Room, tree.Root())
-	seedAdvisorLive(ctx, s, st, room.Room, tree.Root())
 	// A root has the grant by itself; this one shows a question in Needs you, Requests and a DM.
 	asker := contract.Principal{Kind: contract.PrincipalSession, Session: fixture.Session}
 	fatal(st.CreateGrant(ctx, contract.Grant{ID: "grant_fixture", Kind: contract.GrantAskOwner, Room: room.Room, To: asker, By: owner, Created: time.Now()}))

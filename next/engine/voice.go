@@ -14,6 +14,11 @@ import (
 	"github.com/resident-labs/dyna/engine/voice"
 )
 
+type voiceDialer func(context.Context, []string, *time.Location) (*websocket.Conn, error)
+
+// SetVoiceDialer connects voice calls to the model proxy before the service starts.
+func (s *Service) SetVoiceDialer(dial voiceDialer) { s.dialRealtime = dial }
+
 func (s *Service) VoiceStatus(ctx context.Context, p contract.Principal, _ contract.VoiceStatusRequest) (contract.VoiceStatusResponse, *contract.Error) {
 	if p.Kind != contract.PrincipalOwner {
 		return contract.VoiceStatusResponse{}, forbidden()
@@ -38,7 +43,7 @@ func (s *Service) Voice(ctx context.Context, room contract.RoomID) (func(*websoc
 	if root == "" {
 		return nil, invalid("room has no root")
 	}
-	if s.searchProxy == nil {
+	if s.dialRealtime == nil {
 		return nil, invalid("model proxy unavailable")
 	}
 	ids, err := s.store.EligibleAccountProxyIDs(ctx, room)
@@ -51,6 +56,13 @@ func (s *Service) Voice(ctx context.Context, room contract.RoomID) (func(*websoc
 	return func(page *websocket.Conn) error {
 		ctx, cancel := context.WithCancel(ctx)
 		defer cancel()
+		// The call counts among its accounts' running requests for as long as it lasts: a switch of one of their providers
+		// waits for it, then ends it.
+		ctx, done, err := s.providerGate.countIDs(ctx, ids)
+		if err != nil {
+			return err
+		}
+		defer done()
 		// Subscribe before taking the cursor so commits cannot fall between replay and live notification.
 		changes, unsubscribe := s.store.Subscribe()
 
@@ -245,7 +257,7 @@ func (s *Service) Voice(ctx context.Context, room contract.RoomID) (func(*websoc
 					zone = loc
 				}
 			}
-			return s.searchProxy.DialRealtime(ctx, ids, zone)
+			return s.dialRealtime(ctx, ids, zone)
 		}, dispatch, backend, voice.Options{Startup: startup.String(), End: func(ctx context.Context, tail string) error {
 			if tail != "" {
 				instructions := voice.EndInstructions

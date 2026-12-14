@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/engine/store"
 )
 
 func TestQuotaReadReleasesRetriesOnlyOnRecovery(t *testing.T) {
@@ -61,8 +62,8 @@ INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at
 				}
 				turn := contract.TurnID(id)
 				start := contract.Event{ID: "start-" + contract.EventID(id), Time: now, Room: "r", From: engine, Body: contract.TurnStarted{}}
-				if active, _, _, err := st.Dispatch(ctx, id, turn, start, false); err != nil || active != turn {
-					t.Fatalf("initial dispatch for %s = %q: %v", id, active, err)
+				if d, err := st.DispatchConversation(ctx, id, turn, start, false, false, store.ConversationPlan{}); err != nil || d.Turn != turn {
+					t.Fatalf("initial dispatch for %s = %q: %v", id, d.Turn, err)
 				}
 				failure := contract.Event{ID: "end-" + contract.EventID(id), Time: now, Room: "r", From: session, Body: contract.TurnEnded{Session: id, Turn: turn, Outcome: contract.TurnFailed, Cause: contract.CauseModelFailed}}
 				if err := st.EndTurn(ctx, id, contract.TurnOutputRequest{Turn: turn, Outcome: contract.TurnFailed, Cause: contract.CauseModelFailed, ModelRetryAfterSeconds: 82700, OneWake: id == "agy"}, failure); err != nil {
@@ -125,7 +126,9 @@ INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at
 			startRetry := func() contract.TurnID {
 				t.Helper()
 				start := contract.Event{ID: "retry-start", Time: now, Room: "r", From: engine, Body: contract.TurnStarted{}}
-				turn, inputs, _, err := st.Dispatch(ctx, "pig", "retry", start, false)
+				d, err := st.DispatchConversation(ctx, "pig", "retry", start, false, false, store.ConversationPlan{})
+				turn := d.Turn
+				inputs := d.Inputs
 				if err != nil || (turn == "retry" && len(inputs) != 1) {
 					t.Fatalf("retry dispatch: %s with %d inputs: %v", turn, len(inputs), err)
 				}

@@ -10,6 +10,7 @@ import (
 
 	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/engine/api"
 	"github.com/resident-labs/dyna/engine/store"
 )
 
@@ -46,11 +47,16 @@ func (b *Boxes) Restore(ctx context.Context) error {
 		if record.Host == "" || record.State == contract.BoxDeleted || record.State == contract.BoxFailed {
 			continue
 		}
+		if err := b.Store.CheckBoxAccess(ctx, record.Host, record.ID); errors.Is(err, box.ErrRetained) {
+			continue
+		} else if err != nil {
+			return err
+		}
 		session, err := b.Store.Session(ctx, record.Session)
 		if err != nil {
 			return err
 		}
-		if err := b.Sockets.AddBox(record.ID, record.Session, session.Room); err != nil {
+		if err := b.Sockets.AddBox(record.ID, record.Session, session.Room); err != nil && !errors.Is(err, api.ErrBoxRetired) {
 			return err
 		}
 	}
@@ -70,21 +76,28 @@ func (b *Boxes) Restore(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	hosts = slices.DeleteFunc(hosts, func(host box.Host) bool { return host.State == box.HostRemoved || host.ExecOnly })
+	hosts = slices.DeleteFunc(hosts, func(host box.Host) bool { return host.State == box.HostRemoved })
 	b.mu.Lock()
 	if b.recoveries == nil {
 		b.recoveries = make(map[contract.HostName]*recovery)
 	}
 	for _, host := range hosts {
-		b.recoveries[host.Name] = &recovery{done: make(chan struct{}), hold: time.Now().Add(restoreHold)}
+		if !host.ExecOnly {
+			b.recoveries[host.Name] = &recovery{done: make(chan struct{}), hold: time.Now().Add(restoreHold)}
+		}
 	}
 	b.mu.Unlock()
 	for _, host := range hosts {
-		b.recovering.Add(2)
-		go func() {
-			defer b.recovering.Done()
-			b.recoverHost(ctx, host.Name)
-		}()
+		if !host.ExecOnly {
+			b.recovering.Add(1)
+			go func() {
+				defer b.recovering.Done()
+				b.recoverHost(ctx, host.Name)
+			}()
+		}
+		// Exec-only hosts have no forwards or binaries to restore, but their
+		// registration must still be identified after ResetEngineHosts.
+		b.recovering.Add(1)
 		go func() {
 			defer b.recovering.Done()
 			b.keepTrying(ctx, host.Name, "identify", func(ctx context.Context) error { return b.identify(ctx, host.Name) })
@@ -198,7 +211,7 @@ func (b *Boxes) identify(ctx context.Context, name contract.HostName) error {
 	if err != nil {
 		return err
 	}
-	return b.Store.SetEngineHost(ctx, name, same)
+	return b.Store.SetEngineHost(ctx, h.Registration(), same)
 }
 
 // restoreHost adds the forward of each box on a host and of its shared mount, which outlives the engine and only waits for its
@@ -228,7 +241,7 @@ func (b *Boxes) restoreHost(ctx context.Context, name contract.HostName) error {
 		if record.Host != name || record.State == contract.BoxDeleted || record.State == contract.BoxFailed {
 			continue
 		}
-		if err := host.AddForward(ctx, b.forward(record.ID)); err != nil {
+		if err := host.AddForward(ctx, b.forward(record.ID)); err != nil && !errors.Is(err, box.ErrRetained) {
 			failed = append(failed, fmt.Errorf("box %s: %w", record.ID, err))
 			if ctx.Err() != nil {
 				break

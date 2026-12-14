@@ -1,6 +1,7 @@
 <script lang="ts">
   import DOMPurify from "dompurify";
-  import type { TranscriptItem, TranscriptPart, TranscriptCall } from "../contract.gen.ts";
+  import type { Snippet } from "svelte";
+  import type { TranscriptItem, TranscriptCall } from "../contract.gen.ts";
   import { elapsed, stepTime, stepTitle } from "../steps.ts";
   import { formatTimelineDuration } from "../timeline.ts";
   import { highlight } from "../highlight.ts";
@@ -8,14 +9,12 @@
   import TranscriptIcon from "./TranscriptIcon.svelte";
   import StatusPill from "./StatusPill.svelte";
 
-  let { item, ended, now, chunks, onload, onopen }: {
+  let { item, ended, now, chunks, ontoggle, retry }: {
     item: TranscriptItem; ended: boolean; now: number; chunks: Record<string, string>;
-    onload: (item: TranscriptItem, part: TranscriptPart) => Promise<void>;
-    onopen: () => void;
+    ontoggle: (open: boolean) => void; retry: Snippet;
   } = $props();
   let allCalls = $state(false), allScript = $state(false), allOutput = $state(false);
   let copyState: "copy" | "check" | "warning" = $state("copy");
-  let failedLoad = $state(false), loadingParts = $state(false);
   let script = $derived(chunks[item.id + "/script"] ?? item.script ?? "");
   let output = $derived(chunks[item.id + "/output"] ?? item.output ?? "");
   let lines = $derived(script.split("\n"));
@@ -40,14 +39,6 @@
     }
     return result;
   });
-  async function expand() {
-    const missing = (["script", "output"] as const).filter(part => chunks[item.id + "/" + part] === undefined);
-    if (!item.more || loadingParts || !missing.length) return;
-    loadingParts = true;
-    try { await Promise.all(missing.map(part => onload(item, part))); failedLoad = false; }
-    catch { failedLoad = true; }
-    finally { loadingParts = false; }
-  }
   function copy() {
     navigator.clipboard.writeText(script).then(() => copyState = "check", () => copyState = "warning").then(() => setTimeout(() => copyState = "copy", 1500));
   }
@@ -67,7 +58,7 @@
   {#if !allCalls && (item.calls?.length ?? 0) > 6}<button class="more" onclick={() => allCalls = true}>Show all {item.calls?.length}</button>{/if}
   {#if item.callsOmitted}<div class="more">{item.callsOmitted} more actions not shown</div>{/if}
   {#if item.failed && output}<div class="error">{outputLines[0]}</div>{/if}
-  <details ontoggle={event => { if (event.currentTarget.open) { onopen(); void expand(); } }}>
+  <details ontoggle={event => ontoggle(event.currentTarget.open)}>
     <summary><span class="slot"><Icon name="prompt" size={14} /></span>
       <span>{!item.ended && !ended ? "Running script" : item.calls?.length ? `Script · ${lines.length} ${lines.length === 1 ? "line" : "lines"}${output ? ` · output ${outputLines.length} ${outputLines.length === 1 ? "line" : "lines"}` : ""}` : "Ran a script"}</span>
       {#if item.failed}<StatusPill tone="failed" label="Failed" word />{/if}
@@ -75,7 +66,7 @@
       <span class="chevron"><Icon name="chevron" size={14} /></span>
     </summary>
     <div class="body">
-      {#if failedLoad}<button disabled={loadingParts} onclick={() => void expand()}>Could not load script. Try again</button>{/if}
+      {@render retry()}
       <div class="heading">Script <button class="copy" aria-label={copyState === "copy" ? "Copy code" : copyState === "check" ? "Copied" : "Could not copy"} onclick={copy}><Icon name={copyState} size={14} /></button></div>
       <pre>{#each (allScript ? lines : lines.slice(0, 12)) as line, index}<span class="number">{index + 1}</span> <span>{#if highlighted[index] !== undefined}{@html highlighted[index]}{:else}{line}{/if}</span>{"\n"}{/each}</pre>
       {#if lines.length > 12 && !allScript}<button onclick={() => allScript = true}>Show all</button>{/if}

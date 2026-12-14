@@ -30,7 +30,7 @@ var outsideWrapFiles = []string{
 	"engine/navigation.go",
 	"engine/post_forward.go",
 	"engine/pr_track.go",
-	"engine/websearch_api.go",
+	"engine/websearch/actions.go",
 	"room/delivery_render.go",
 }
 

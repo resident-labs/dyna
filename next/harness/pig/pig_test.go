@@ -335,7 +335,7 @@ func TestAConversationOverTheOpeningTriggerIsCompacted(t *testing.T) {
 	c := config(t, model, "")
 	c.CompactTokens = 2_000
 	// Compaction keeps the latest 20,000 tokens by default, which is all this conversation holds.
-	if err := os.WriteFile(filepath.Join(c.AgentDir, "settings.json"), []byte(`{"defaultProjectTrust":"always","steeringMode":"all","compaction":{"keepRecentTokens":1000}}`), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(c.AgentDir, "settings.json"), []byte(`{"defaultProjectTrust":"always","compaction":{"keepRecentTokens":1000}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	h, err := Open(context.Background(), c)
@@ -586,5 +586,27 @@ func TestASessionTakesASecondTurnAfterStartReturns(t *testing.T) {
 	}
 	if got := lastMessage(model.Requests()[1]); !strings.Contains(got, "that was not JSON") || !strings.Contains(string(model.Requests()[1].Messages[0]), "count them") {
 		t.Fatalf("the second request %s", got)
+	}
+}
+
+// Check the registry, not only the initial list of tools shown to the model:
+// a deferred or nested call cannot be allowed to invoke native workspace tools.
+func TestBareProviderKeepsOnlyTheToolsItRegisters(t *testing.T) {
+	cfg := config(t, pigtest.NewModel(), "")
+	cfg.Bare, cfg.SkipBuiltinTools = true, true
+	cfg.Extensions = []extension.InlineExtension{testTool("remote", extension.AgentToolResult{})}
+	h, err := Open(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	tools := h.session.GetAllTools()
+	if len(tools) != 2 {
+		t.Fatalf("registered %d tools, want only codemode and remote", len(tools))
+	}
+	for _, tool := range tools {
+		if tool.Name != "codemode" && tool.Name != "remote" {
+			t.Errorf("unexpected tool: %s", tool.Name)
+		}
 	}
 }

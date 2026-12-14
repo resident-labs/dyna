@@ -158,6 +158,7 @@ type Auth struct {
 	// cooldowns can still be cleared by any success.
 	cooldownRecordedSeq uint64 `json:"-"`
 
+	dynaDenial     dynaQuotaDenial
 	recentRequests recentRequestRing `json:"-"`
 	indexAssigned  bool              `json:"-"`
 	// fileSnapshotPath and fileSnapshotDigest bind an unversioned file-synthesized

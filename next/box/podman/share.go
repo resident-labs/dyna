@@ -34,7 +34,7 @@ if ! up "$1"; then
   if ! systemctl --user -q is-active dyna-share.service; then
     fusermount3 -uz -- "$1" 2>/dev/null
     mkdir -p -- "$1" "$2" || exit 1
-    systemd-run --user --quiet --collect --unit=dyna-share.service -- "$3" share mount --server "$4" --dir "$1" --cache "$2" || exit 1
+    systemd-run --user --quiet --collect --unit=dyna-share.service --property=NotifyAccess=main -- "$3" share mount --server "$4" --dir "$1" --cache "$2" || exit 1
   fi
   for _ in {1..100}; do up "$1" && break; sleep 0.1; done
   if ! up "$1"; then

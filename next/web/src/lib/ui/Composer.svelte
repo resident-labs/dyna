@@ -27,12 +27,13 @@
   // Files wait above the text as chips, as in v1's tray; the paperclip, a paste or the picker adds them.
   // While a DM's session runs a turn, an empty draft's Send becomes a square Stop, as in T3 Code; a draft keeps Send, which
   // steers the turn.
-  let { value = $bindable(""), placeholder, onsend, commandContext, quote, replacement, onundo, onunquote, sessions = [], files, stop, thread = false, host, element = $bindable() }: {
+  let { value = $bindable(""), placeholder, onsend, commandContext, quote, replacement, onundo, onunquote, sessions = [], files, sending = false, stop, thread = false, host, element = $bindable() }: {
     commandContext?: CommandContext;
-    value?: string; placeholder: string; onsend: () => void; quote?: Quote; replacement?: Quote; onundo: () => void; onunquote: () => void; sessions?: Mentionable[]; files: FileDraft;
-    stop?: { stopping: boolean; failed: boolean; run: () => void }; thread?: boolean; host?: string;
+    value?: string; placeholder: string; onsend: () => void; quote?: Quote; replacement?: Quote; onundo?: () => void; onunquote?: () => void; sessions?: Mentionable[]; files?: FileDraft; sending?: boolean;
+    stop?: { label?: string; stopping: boolean; failed: boolean; run: () => void }; thread?: boolean; host?: string;
     element?: HTMLTextAreaElement;
   } = $props();
+  let completions = $derived(!!commandContext || sessions.length > 0);
   let commands: Command[] = $state([]);
   let commandBusy = $state(false), commandError = $state("");
   let profilesLoaded = $state(false);
@@ -43,7 +44,7 @@
       commandError = "";
     }, () => { commandError = "The profiles did not load. Focus the message to retry."; });
   }
-  onMount(() => { void loadProfiles(); });
+  onMount(() => { if (commandContext) void loadProfiles(); });
   let prefix = $derived(commandContext ? parsePrefix(value, commands) : undefined);
   let problem = $derived(prefix && !profilesLoaded ? commandError || "Loading profiles…" : commandContext ? commandProblem(value, commands, commandContext.dm) : "");
   // Context is a hint, not a validation failure: valid commands keep Send available.
@@ -69,14 +70,15 @@
   let note = $state("");
   // A forwarded post's files count toward the engine's limit, so a post never carries more than it accepts.
   let forwarded = $derived(quote?.attachments.length ?? 0);
-  let over = $derived(files.items.length + forwarded - maxFiles);
-  let empty = $derived(!value.trim() && !quote && !files.items.length);
-  let canSend = $derived(!commandBusy && !problem && (!prefix || !!prefix.command) && !files.busy && over <= 0 && !empty);
+  let over = $derived((files?.items.length ?? 0) + forwarded - maxFiles);
+  let empty = $derived(!value.trim() && !quote && !files?.items.length);
+  let canSend = $derived(!commandBusy && !problem && (!prefix || !!prefix.command) && !sending && !files?.busy && over <= 0 && !empty);
   const extension = (name: string) => /\.([A-Za-z0-9]{1,6})$/.exec(name)?.[1].toUpperCase() ?? "FILE";
   // v1's order (attach.ts pastedFiles): the files, else file items, else an image from the async clipboard. Files win over
   // text, since Finder also puts the file name in text/plain; WebKitGTK may leave both empty for a screenshot.
   // The draft and its forwarded files are read before the clipboard wait, so a paste lands in the conversation it began in.
   async function paste(event: ClipboardEvent) {
+    if (!files) return;
     const data = event.clipboardData, pasted = [...data?.files ?? []], draft = files, reserved = forwarded;
     if (!pasted.length) for (const item of data?.items ?? []) { const file = item.kind === "file" ? item.getAsFile() : null; if (file) pasted.push(file); }
     if (!pasted.length && data?.getData("text/plain")) return;
@@ -90,12 +92,13 @@
     if (draft === files) note = message;
   }
   // The picker and a drop on the center column add files here, so the note names what did not fit.
-  export const addFiles = (list: Iterable<File>) => { note = files.add(list, forwarded); };
-  let tray: HTMLUListElement;
+  export const addFiles = (list: Iterable<File>) => { if (files) note = files.add(list, forwarded); };
+  let tray: HTMLUListElement | undefined = $state();
   // A picked image opens whole in the shared modal, before it goes.
   let preview = $state<{ url: string; name: string } | undefined>();
   let failedIds = new Set<number>();
   $effect(() => {
+    if (!files) return;
     const failed = files.items.filter(item => item.state === "failed");
     const added = failed.find(item => !failedIds.has(item.id));
     failedIds = new Set(failed.map(item => item.id));
@@ -152,7 +155,7 @@
     } else if (event.key === "Escape" && (matches.length || quote)) {
       // The open list closes first, then the forwarded post goes.
       event.stopPropagation();
-      if (matches.length) dismissed = prefix ? 0 : token?.start ?? -1; else onunquote();
+      if (matches.length) dismissed = prefix ? 0 : token?.start ?? -1; else onunquote?.();
     } else if (event.key === "Enter" && !event.shiftKey && !touch.current) {
       event.preventDefault();
       void submit();
@@ -160,7 +163,7 @@
   }
 </script>
 
-<div class="composer" class:thread {@attach holdDrags}>
+<div class="composer" class:thread class:plain={!files} {@attach holdDrags}>
   {#if matches.length}
     <div class="mentions" class:profiles={commandMatches.length > 0} id="{id}-list" role="listbox" aria-label={commandMatches.length ? "Profiles" : "Sessions"}>
       <p class="head" aria-hidden="true">{commandMatches.length ? "Profiles" : "Sessions"}</p>
@@ -175,23 +178,23 @@
     </div>
   {/if}
   {#if quote}<div class="quote"><p class="label"><Icon name="forward" size={14} /><span>Forwarding a post from <strong>{quote.author}</strong></span>
-    <button type="button" aria-label="Remove forwarded post" title="Remove forwarded post" onclick={() => { onunquote(); element?.focus(); }}><Icon name="close" size={14} /></button></p>
+    <button type="button" aria-label="Remove forwarded post" title="Remove forwarded post" onclick={() => { onunquote?.(); element?.focus(); }}><Icon name="close" size={14} /></button></p>
     <div class="quoted"><Markdown text={quote.text} /></div>
     {#if quote.data !== undefined}<p class="files">Structured data included</p>{/if}
     {#if quote.attachments.length}<p class="files">{count(quote.attachments.length, "file")}: {quote.attachments.map(file => file.name).join(", ")}</p>{/if}
     {#if replacement}<p class="replaced" aria-live="polite"><span>Replaced the post from {replacement.author}.</span><button type="button" onclick={onundo}><Icon name="undo" size={14} />Undo</button></p>{/if}</div>{/if}
-  {#if files.items.length}
+  {#if files?.items.length}
     {#if files.items.length >= 2}
       {@const parts = filesSummary(files.items).split(" · ")}
-      <p class="file-summary">{#each parts as part, i}{#if i} · {/if}{#if part.endsWith("not saved")}<button type="button" onclick={() => tray.querySelector(".failed")?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" })}>{part}</button>{:else}{part}{/if}{/each}</p>
+      <p class="file-summary">{#each parts as part, i}{#if i} · {/if}{#if part.endsWith("not saved")}<button type="button" onclick={() => tray?.querySelector(".failed")?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" })}>{part}</button>{:else}{part}{/if}{/each}</p>
     {/if}
     <ul class="tray" aria-label="Files" bind:this={tray}>{#each files.items as item (item.id)}
       <li class="chip" class:failed={item.state === "failed"} data-file-id={item.id}>
         {#if item.preview}<button type="button" class="thumbnail" aria-label="Preview {item.file.name}" onclick={() => openPreview(item.preview!, item.file.name)}><img src={item.preview} alt="" /></button>
         {:else}<span class="ext" aria-hidden="true">{extension(item.file.name)}</span>{/if}
         <span class="meta"><span class="file-name" title={item.file.name} aria-label={item.file.name}><span>{item.file.name.length > 8 ? item.file.name.slice(0, -8) : item.file.name}</span>{#if item.file.name.length > 8}<span>{item.file.name.slice(-8)}</span>{/if}</span>
-          <span class="sub">{#if item.state === "failed"}Not saved · <button type="button" class="retry" onclick={() => files.save(item.id)}>Retry</button>{:else if item.state === "saving"}Saving…{:else}{fileSize(item.file.size)}{/if}</span></span>
-        <button type="button" class="remove" aria-label="Remove {item.file.name}" title="Remove {item.file.name}" onclick={() => files.remove(item.id)}><Icon name="close" size={14} /></button>
+          <span class="sub">{#if item.state === "failed"}Not saved · <button type="button" class="retry" onclick={() => files?.save(item.id)}>Retry</button>{:else if item.state === "saving"}Saving…{:else}{fileSize(item.file.size)}{/if}</span></span>
+        <button type="button" class="remove" aria-label="Remove {item.file.name}" title="Remove {item.file.name}" onclick={() => files?.remove(item.id)}><Icon name="close" size={14} /></button>
       </li>{/each}</ul>
   {/if}
   {#if preview}<Modal title={preview.name} wide onclose={() => { preview = undefined; }}><img class="preview" src={preview.url} alt={preview.name} /></Modal>{/if}
@@ -201,19 +204,21 @@
   {#if problem || commandError}<p class="note" id="{id}-problem" role="status">{problem || commandError}</p>{/if}
   <div class="inputline">
   {#if prefix?.name && !prefix.command}<div class="underlay" aria-hidden="true"><div style:transform={"translateY(-" + scrollTop + "px)"}><span>{prefix.trigger}{prefix.name}</span>{value.slice(prefix.name.length + 1)}</div></div>{/if}
-  <textarea disabled={commandBusy} aria-invalid={!!problem} aria-describedby={commandHint || problem || commandError ? [commandHint ? `${id}-command` : "", problem || commandError ? `${id}-problem` : ""].filter(Boolean).join(" ") : undefined} rows="2" aria-label="Message" bind:this={element} bind:value onkeydown={keydown} onpaste={paste} {placeholder}
-    onscroll={() => { scrollTop = element?.scrollTop ?? 0; }} oninput={() => { dismissed = -1; track(); }} onclick={track} onkeyup={track} onblur={() => { dismissed = prefix ? 0 : token?.start ?? -1; }} onfocus={() => { dismissed = -1; if (!profilesLoaded) void loadProfiles(); }}
-    role="combobox" aria-autocomplete="list" aria-expanded={matches.length > 0} aria-controls={matches.length ? `${id}-list` : undefined}
+  <textarea readonly={sending} disabled={commandBusy} aria-invalid={!!problem} aria-describedby={commandHint || problem || commandError ? [commandHint ? `${id}-command` : "", problem || commandError ? `${id}-problem` : ""].filter(Boolean).join(" ") : undefined} rows="2" aria-label={files ? "Message" : placeholder} bind:this={element} bind:value onkeydown={keydown} onpaste={paste} {placeholder}
+    onscroll={() => { scrollTop = element?.scrollTop ?? 0; }} oninput={() => { dismissed = -1; track(); }} onclick={track} onkeyup={track} onblur={() => { dismissed = prefix ? 0 : token?.start ?? -1; }} onfocus={() => { dismissed = -1; if (commandContext && !profilesLoaded) void loadProfiles(); }}
+    role={completions ? "combobox" : undefined} aria-autocomplete={completions ? "list" : undefined} aria-expanded={completions ? matches.length > 0 : undefined} aria-controls={matches.length ? `${id}-list` : undefined}
     aria-activedescendant={matches.length ? `${id}-${pick}` : undefined}></textarea>
   </div>
   <div class="actions">
-    <button type="button" class="attach" aria-label="Attach files" title="Attach files" onclick={() => picker?.click()}><Icon name="clip" /></button>
-    <input bind:this={picker} type="file" multiple hidden onchange={event => { addFiles(event.currentTarget.files ?? []); event.currentTarget.value = ""; element?.focus(); }} />
+    {#if files}
+      <button type="button" class="attach" aria-label="Attach files" title="Attach files" onclick={() => picker?.click()}><Icon name="clip" /></button>
+      <input bind:this={picker} type="file" multiple hidden onchange={event => { addFiles(event.currentTarget.files ?? []); event.currentTarget.value = ""; element?.focus(); }} />
+    {/if}
     <span class="keys">Enter to send · Shift+Enter for a new line</span>
     {#if host}<span class="host">on {host}</span>{/if}
-    {#if stop && empty}<button type="button" class="send stop" aria-label={stop.stopping ? "Stopping" : "Stop"} title={stop.stopping ? "Stopping" : "Stop"} disabled={stop.stopping}
+    {#if stop && empty}<button type="button" class="send stop" aria-label={stop.stopping ? "Stopping" : stop.label ?? "Stop"} title={stop.stopping ? "Stopping" : stop.label ?? "Stop"} disabled={stop.stopping}
       onclick={event => { stop.run(); if (!event.detail) element?.focus(); }}><Icon name="stop" /></button>
-    {:else}<button type="button" class="send" aria-label="Send" title="Send" disabled={!canSend} onclick={() => { void submit(); element?.focus(); }}><Icon name="send" /></button>{/if}
+    {:else}<button type="button" class="send" aria-label={sending ? "Sending" : "Send"} title="Send" disabled={!canSend} onclick={() => { void submit(); element?.focus(); }}><Icon name="send" /></button>{/if}
   </div>
 </div>
 
@@ -319,12 +324,16 @@
     .composer .keys { display: none; }
     .composer:has(textarea:focus:placeholder-shown) .keys { display: block; }
   }
+  /* A text-only conversation has no attachment slot. */
+  .plain .inputline { grid-column: 1 / 3; padding-left: 4px; }
+  @media (max-width: 540px) { .plain:has(textarea:focus:placeholder-shown) .keys { display: none; } }
   .actions button, .remove { display: grid; place-items: center; flex: none; width: 32px; height: 32px; border: 0; border-radius: 8px; cursor: pointer; }
   .attach, .remove { background: none; color: var(--muted); }
   .remove { width: 24px; height: 24px; border-radius: 6px; }
   .attach:hover, .remove:hover { background: var(--hover); color: var(--text); }
   @media (hover: none) { .attach { width: 40px; height: 40px; } }
   @media (pointer: coarse) { .remove { width: 44px; height: 44px; } .retry { min-height: 44px; margin-block: -14px; display: inline-flex; align-items: center; } }
+  @media (pointer: coarse) { .plain .send { width: 40px; height: 40px; } }
   .send { background: var(--focus); color: var(--bg); }
   .send:disabled { background: var(--selected); color: var(--muted); cursor: default; }
   /* Stop is there while the session works, not a call to act: an outlined square in the text color, firm on hover. */

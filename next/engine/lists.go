@@ -71,6 +71,9 @@ func (s *Service) SessionList(ctx context.Context, caller contract.Principal, re
 	if err != nil {
 		return contract.SessionListResponse{}, failure(err)
 	}
+	if err := s.providerWaits(ctx, req.Room, result.Sessions); err != nil {
+		return contract.SessionListResponse{}, failure(err)
+	}
 	for i := range result.Sessions {
 		session := &result.Sessions[i]
 		if session.Start == nil && s.startStatus != nil && (session.BoxState == contract.BoxCreating || session.BoxState == contract.BoxStarting) {
@@ -89,4 +92,75 @@ func (s *Service) SessionList(ctx context.Context, caller contract.Principal, re
 		}
 	}
 	return result, nil
+}
+
+// providerWaits explains queued work without refreshing the proxy, scheduling
+// a dispatch or recording a notice. Read the room's pins and catalog once.
+func (s *Service) providerWaits(ctx context.Context, room contract.RoomID, sessions []contract.SessionSummary) error {
+	snapshot, err := s.store.ProviderActivations(ctx)
+	if err != nil || len(snapshot.Providers) == 0 {
+		return err
+	}
+	waits, err := s.store.ProviderWaits(ctx, room)
+	if err != nil || len(waits) == 0 {
+		return err
+	}
+	bindings, err := s.store.Accounts(ctx)
+	if err != nil {
+		return err
+	}
+	a := s.providerGate
+	a.modelsMu.Lock()
+	cold := a.models == nil
+	a.modelsMu.Unlock()
+	catalog := a.serving(bindings)
+	read := func(context.Context) (accountCatalog, error) {
+		if cold {
+			return accountCatalog{}, errCatalogLoading
+		}
+		return catalog, nil
+	}
+	limits, err := s.store.AgyLimits(ctx, s.now())
+	if err != nil {
+		return err
+	}
+	view, _, release := s.readProfiles()
+	defer release()
+	for i := range sessions {
+		session := &sessions[i]
+		wait, ok := waits[session.ID]
+		if !ok || session.Turn != "" || session.BoxState == contract.BoxFailed || session.BoxState == contract.BoxLost || session.Waiting != nil && session.Waiting.Kind == contract.WaitOwner {
+			continue
+		}
+		profile, err := view(session.Profile)
+		if err != nil {
+			continue
+		}
+		admission, err := a.admission(ctx, read, snapshot, room, session.Parent == "", wait.Pin, profile.admitTarget)
+		var reason string
+		switch {
+		case errors.Is(err, errCatalogLoading):
+			reason = "account list"
+		case err != nil:
+			reason = "provider unavailable"
+		case admission.Hold == contract.ProviderHoldSwitching:
+			reason = "account switch"
+		case admission.Hold == contract.ProviderHoldRoomDenied:
+			reason = "room not allowed"
+		case admission.Hold == contract.ProviderHoldPinConflict:
+			reason = "account pin conflict"
+		case admission.Hold == contract.ProviderHoldAmbiguous:
+			reason = "choose provider"
+		case admission.Hold == contract.ProviderHoldPiPackages:
+			reason = "Pi packages"
+		case admission.Activation.Provider == contract.ProviderAgy && !limits[admission.Activation.Account].IsZero():
+			reason = "Antigravity quota"
+		case session.BoxState == contract.BoxReady && wait.ComputeOnly != (admission.Activation.Account != ""):
+			reason = "box migration"
+		default:
+			continue
+		}
+		session.Waiting = &contract.SessionWaiting{Kind: contract.WaitProvider, Count: 1, Name: reason}
+	}
+	return nil
 }

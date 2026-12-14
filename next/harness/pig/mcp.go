@@ -26,36 +26,31 @@ func GitHubServer() MCPServer {
 
 // MCPServer is one entry of Pi's MCP config, by URL or by command.
 type MCPServer struct {
-	URL      string   `json:"url,omitempty"`
-	Command  string   `json:"command,omitempty"`
-	Args     []string `json:"args,omitempty"`
-	Exposure string   `json:"exposure"`
+	URL      string            `json:"url,omitempty"`
+	Headers  map[string]string `json:"headers,omitempty"`
+	Command  string            `json:"command,omitempty"`
+	Args     []string          `json:"args,omitempty"`
+	Exposure string            `json:"exposure"`
 	// ToolExposure overrides Exposure for single tools.
 	ToolExposure map[string]string `json:"toolExposure,omitempty"`
 	Description  string            `json:"description,omitempty"`
 	Timeout      int               `json:"timeout,omitempty"`
 }
 
-// WriteAgentMCPConfig writes the dyna server and its tool exposure, with the added servers beside it. The dyna tools wait for
-// tool_search, so their schemas stay out of what every request sends; post stays direct because most turns end with it, and
-// goal stays direct for a session that holds goals (not root), so it keeps its plan current without a search first, and advisor
-// stays direct for a root whose room has an advisor, so it asks before it commits to an approach. Its call can wait 15 minutes, so the
-// server's timeout goes past that.
-func WriteAgentMCPConfig(path, description string, goals, advisor bool, added map[string]MCPServer) error {
+// DynaServer describes the dyna tools exposed to one PiG session.
+func DynaServer(description string, goals bool) MCPServer {
 	direct := map[string]string{"post": "direct"}
 	if goals {
 		direct["goal"] = "direct"
 	}
-	if advisor {
-		direct["advisor"] = "direct"
-	}
-	timeout := 600
-	if advisor {
-		timeout = 960
-	}
-	servers := map[string]MCPServer{
-		"dyna": {URL: DynaMCPURL, Exposure: "deferred", ToolExposure: direct, Description: description, Timeout: timeout},
-	}
+	return MCPServer{URL: DynaMCPURL, Exposure: "deferred", ToolExposure: direct, Description: description, Timeout: 600}
+}
+
+// WriteAgentMCPConfig writes the dyna server and its tool exposure, with the added servers beside it. The dyna tools wait for
+// tool_search, so their schemas stay out of what every request sends; post stays direct because most turns end with it, and
+// goal stays direct for a session that holds goals (not root), so it keeps its plan current without a search first.
+func WriteAgentMCPConfig(path, description string, goals bool, added map[string]MCPServer) error {
+	servers := map[string]MCPServer{"dyna": DynaServer(description, goals)}
 	maps.Insert(servers, maps.All(added))
 	return WriteMCPConfig(path, servers)
 }

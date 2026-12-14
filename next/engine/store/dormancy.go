@@ -65,7 +65,9 @@ func (s *Store) StopStartingBox(ctx context.Context, box contract.BoxID) (bool, 
 // on its way does not hold one back: its delivery stays stored, DispatchStale opens no turn on a box nothing needs, and WakeStopped
 // starts it again. The stop applies the update, so a notice that it was coming and that no turn read is dropped.
 func (s *Store) StopStale(ctx context.Context, ids []contract.SessionID) ([]contract.SessionID, error) {
-	return s.stopFree(ctx, ids, true, `1`)
+	// Workflow nodes normally hold their agents. Older boxes can also have
+	// a running attempt without a node. Read those sessions once per batch.
+	return s.stopFree(ctx, ids, true, `s.id NOT IN (SELECT session FROM agents WHERE state='running')`)
 }
 
 // WakeStopped starts a stopped box again when a wake is waiting for it, which a stale stop leaves on purpose, or when it has
@@ -248,24 +250,26 @@ func (s *Store) CompactionDue(ctx context.Context, id contract.SessionID, afterF
 	return contract.TurnID(turn.String), due && turn.Valid, err
 }
 
-// ForgetShellJobs clears a session's jobs when a new box agent says hello, because they died with the last one.
-func (s *Store) ForgetShellJobs(ctx context.Context, id contract.SessionID) error {
-	return s.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, "UPDATE sessions SET shell_jobs=0 WHERE id=? AND shell_jobs>0", id)
-		return err
-	})
-}
-
 // NoteBoxHello records what a box said when it started: the handoff generation its container was made for, the harness it was
 // told to run, and whether it can hand a conversation over.
-func (s *Store) NoteBoxHello(ctx context.Context, box contract.BoxID, launchGen int64, harness contract.Harness, canHandoff bool) error {
+func (s *Store) NoteBoxHello(ctx context.Context, box contract.BoxID, req contract.BoxHelloRequest, harness contract.Harness) error {
 	return s.Write(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, "UPDATE boxes SET launch_gen=?,harness=?,can_handoff=? WHERE id=?", launchGen, harness, canHandoff, box)
+		// Jobs belong to the compute process, not its model. Retry of the
+		// same hello preserves them; a new process has no local job handles.
+		if _, err := tx.ExecContext(ctx, `UPDATE sessions SET shell_jobs=0 WHERE shell_jobs>0 AND id=(SELECT session FROM boxes WHERE id=?1)
+ AND (?2='' OR NOT EXISTS (SELECT 1 FROM box_workspaces WHERE box=?1 AND generation=?2))`, box, req.Workspace); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE boxes SET launch_gen=?,harness=?,can_handoff=? WHERE id=?", req.LaunchGen, harness, req.CanHandoff, box); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO box_workspaces(box,generation,conversations) VALUES(?,?,?)
+ ON CONFLICT(box) DO UPDATE SET generation=excluded.generation,conversations=excluded.conversations`, box, req.Workspace, req.Conversations)
 		return err
 	})
 }
 
-// BoxHarness is the harness the box's agent said it serves at its last hello.
+// BoxHarness is the harness assigned at the last hello, empty before hello or for compute only.
 func (s *Store) BoxHarness(ctx context.Context, box contract.BoxID) (contract.Harness, error) {
 	var harness contract.Harness
 	err := s.Read().QueryRowContext(ctx, "SELECT harness FROM boxes WHERE id=?", box).Scan(&harness)

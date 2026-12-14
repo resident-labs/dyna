@@ -13,6 +13,7 @@ import (
 
 	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/engine/lifecycle"
 	"github.com/resident-labs/dyna/engine/store"
 	"github.com/resident-labs/dyna/room"
 )
@@ -70,9 +71,9 @@ func (h *hookStarts) has(id contract.BoxID) bool {
 	return h.active[id]
 }
 
-// SetHookRunner configures Runs before the service starts. memory reads a host's latest memory use.
-func (s *Service) SetHookRunner(r HookRunner, memory func(contract.HostName) int64) {
-	s.hooks, s.hookMemory = r, memory
+// SetHookRunner configures Runs before the service starts.
+func (s *Service) SetHookRunner(r HookRunner) {
+	s.hooks = r
 }
 
 func (s *Service) pokeSubscriptions() {
@@ -148,6 +149,26 @@ func (s *Service) fireDue(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	var proof *store.EnginePlacement
+	if s.hooks != nil && slices.ContainsFunc(due, func(sub store.Subscription) bool { return sub.Run != nil }) {
+		proof = s.reconciler.ObservePlacement(ctx, lifecycle.RunPlacement, func(ctx context.Context, host box.Host) bool {
+			boxes, err := s.runBoxes(ctx)
+			if err != nil {
+				return false
+			}
+			return slices.ContainsFunc(due, func(sub store.Subscription) bool {
+				if sub.Run == nil {
+					return false
+				}
+				size, ok := box.Size(sub.Run.Size)
+				if !ok {
+					return false
+				}
+				name, err := s.admitRun(ctx, sub, "", size, []box.Host{host}, boxes)
+				return err == nil && name != ""
+			})
+		})
+	}
 	var failures []error
 	for _, sub := range due {
 		// A machine subscription has no room; its wake is recorded in the woken session's, so that room's feed shows it.
@@ -193,13 +214,13 @@ func (s *Service) fireDue(ctx context.Context) error {
 			continue
 		}
 		if s.hooks != nil {
-			failures = append(failures, s.beginRun(ctx, sub, now))
+			failures = append(failures, s.beginRun(ctx, sub, now, proof))
 		}
 	}
 	return errors.Join(failures...)
 }
 
-func (s *Service) beginRun(ctx context.Context, sub store.Subscription, now time.Time) error {
+func (s *Service) beginRun(ctx context.Context, sub store.Subscription, now time.Time, proof *store.EnginePlacement) error {
 	size, ok := box.Size(sub.Run.Size)
 	if !ok {
 		return fmt.Errorf("subscription %s: invalid size %q", sub.ID, sub.Run.Size)
@@ -209,10 +230,13 @@ func (s *Service) beginRun(ctx context.Context, sub store.Subscription, now time
 		return err
 	}
 	run := store.HookRun{ID: contract.BoxID(value), Subscription: sub.ID, Room: sub.Room, Size: size.Name, StartedAt: now}
-	if run.Host, err = s.placeRun(ctx, sub, run.ID, size); err != nil || run.Host == "" {
+	unlock := s.store.LockAdmission()
+	if run.Host, err = s.placeRun(ctx, sub, run.ID, size, proof); err != nil || run.Host == "" {
+		unlock()
 		return err
 	}
-	begun, event, err := s.store.BeginRun(ctx, sub, run)
+	begun, event, err := s.store.BeginRun(ctx, sub, run, proof)
+	unlock()
 	if err != nil || !begun {
 		return err
 	}
@@ -246,23 +270,39 @@ func (s *Service) beginRun(ctx context.Context, sub store.Subscription, now time
 }
 
 // placeRun picks a host the way admission picks one for a box. An empty host means wait.
-func (s *Service) placeRun(ctx context.Context, sub store.Subscription, id contract.BoxID, size contract.BoxSize) (contract.HostName, error) {
-	hosts, err := s.store.Hosts(ctx)
+func (s *Service) placeRun(ctx context.Context, sub store.Subscription, id contract.BoxID, size contract.BoxSize, proof *store.EnginePlacement) (contract.HostName, error) {
+	hosts, err := s.reconciler.AdmissionHosts(ctx)
 	if err != nil {
 		return "", err
 	}
-	boxes, err := s.store.Boxes(ctx)
+	hosts, err = s.reconciler.PlacementHosts(ctx, hosts, proof)
 	if err != nil {
 		return "", err
+	}
+	boxes, err := s.runBoxes(ctx)
+	if err != nil {
+		return "", err
+	}
+	return s.admitRun(ctx, sub, id, size, hosts, boxes)
+}
+
+func (s *Service) runBoxes(ctx context.Context) ([]box.Box, error) {
+	boxes, err := s.store.Boxes(ctx)
+	if err != nil {
+		return nil, err
 	}
 	runs, err := s.store.ActiveRuns(ctx)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	for _, run := range runs {
 		active, _ := box.Size(run.Size)
 		boxes = append(boxes, box.Box{ID: run.ID, Room: run.Room, Host: run.Host, Image: "run", Size: active, State: contract.BoxReady})
 	}
+	return boxes, nil
+}
+
+func (s *Service) admitRun(ctx context.Context, sub store.Subscription, id contract.BoxID, size contract.BoxSize, hosts []box.Host, boxes []box.Box) (contract.HostName, error) {
 	if sub.Room != "" {
 		limits, err := s.store.RoomLimits(ctx, sub.Room)
 		if err != nil {
@@ -279,11 +319,6 @@ func (s *Service) placeRun(ctx context.Context, sub store.Subscription, id contr
 			return "", nil
 		}
 	}
-	for i := range hosts {
-		if s.hookMemory != nil {
-			hosts[i].MemUsed = s.hookMemory(hosts[i].Name)
-		}
-	}
 	if pin := sub.Run.Host; pin != "" {
 		hosts = slices.DeleteFunc(hosts, func(h box.Host) bool { return h.Name != pin })
 	}
@@ -291,6 +326,7 @@ func (s *Service) placeRun(ctx context.Context, sub store.Subscription, id contr
 	hosts = slices.DeleteFunc(hosts, func(h box.Host) bool { return h.Pool != "" })
 	var only []string
 	if sub.Room != "" {
+		var err error
 		if only, err = s.store.RoomOnly(ctx, sub.Room); err != nil {
 			return "", err
 		}

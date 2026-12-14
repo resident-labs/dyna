@@ -14,11 +14,12 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/resident-labs/dyna/contract"
-	"github.com/resident-labs/dyna/harness/agy/acp"
+	"github.com/resident-labs/dyna/harness/acp"
 )
 
 // The mirror is a Pi-format session file, <SessionDir>/agy-<n>.jsonl, that the harness writes from agy's updates, so the
@@ -41,10 +42,6 @@ type sessionMeta struct {
 	// Cleared names the session files a /clear left behind, from either harness: a handoff reads none of them. The files stay for the
 	// transcript. It is a set, not a position: file names carry no order across harnesses and a modification time moves.
 	Cleared []string `json:"cleared,omitempty"`
-	// Fallback is a history this harness built from its own mirrors after agy could not resume. It is a record of its own, apart from the
-	// engine's generation above: replacing the native session locally never changes what the engine's handoff was.
-	Fallback       string `json:"fallback,omitempty"`
-	FallbackStatus string `json:"fallbackStatus,omitempty"`
 }
 
 // ClearedFiles are the session files in dir that a /clear left behind, whichever harness cleared. The box never reads inside the
@@ -76,12 +73,37 @@ func clearedWith(dir, keep string, cleared []string) []string {
 	return cleared
 }
 
+// verifyResume checks the binding before any provider process starts. Refuse
+// a mirror left behind by /clear.
+func verifyResume(c Config, meta sessionMeta) error {
+	if c.HandoffGen != meta.Gen || strings.TrimSpace(meta.SessionID) == "" ||
+		!mirrorName.MatchString(meta.Mirror) || c.Resume != filepath.Join(c.SessionDir, meta.Mirror) || slices.Contains(meta.Cleared, meta.Mirror) {
+		return ErrStateLost
+	}
+	if !slices.Contains([]string{handoffAccepted, handoffCleared, handoffPending, handoffSending}, meta.Status) {
+		return ErrStateLost
+	}
+	info, err := os.Lstat(c.Resume)
+	if errors.Is(err, os.ErrNotExist) || err == nil && !info.Mode().IsRegular() {
+		return ErrStateLost
+	}
+	return err
+}
+
 func readMeta(dir string) (sessionMeta, error) {
 	var meta sessionMeta
-	data, err := os.ReadFile(filepath.Join(dir, "agy-session.json"))
+	path := filepath.Join(dir, "agy-session.json")
+	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return meta, nil
 	}
+	if err != nil {
+		return meta, err
+	}
+	if !info.Mode().IsRegular() {
+		return meta, errors.New("invalid agy session metadata")
+	}
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return meta, err
 	}
@@ -114,34 +136,6 @@ func nextMirror(dir string) (string, error) {
 		}
 	}
 	return filepath.Join(dir, fmt.Sprintf("agy-%d.jsonl", highest+1)), nil
-}
-
-// mirrorFiles is every mirror file in the session directory that no /clear left behind, oldest first: the conversations this harness has had.
-func (h *Harness) mirrorFiles() []string {
-	h.mu.Lock()
-	cleared := h.cleared
-	h.mu.Unlock()
-	entries, _ := os.ReadDir(h.cfg.SessionDir)
-	type numbered struct {
-		n    int
-		path string
-	}
-	var found []numbered
-	for _, entry := range entries {
-		if m := mirrorName.FindStringSubmatch(entry.Name()); m != nil {
-			n, _ := strconv.Atoi(m[1])
-			if slices.Contains(cleared, entry.Name()) {
-				continue
-			}
-			found = append(found, numbered{n, filepath.Join(h.cfg.SessionDir, entry.Name())})
-		}
-	}
-	slices.SortFunc(found, func(a, b numbered) int { return a.n - b.n })
-	paths := make([]string, len(found))
-	for i, f := range found {
-		paths[i] = f.path
-	}
-	return paths
 }
 
 // record appends one Pi message entry to the mirror.
@@ -254,23 +248,34 @@ func (h *Harness) Delivered(_ context.Context, id contract.DeliverySeq) (bool, e
 
 // handoffDelivered reports whether the mirror records that agy took the handoff of this generation: a line of its own, written once
 // the prompt that carried it was answered, which the transcript readers pass over.
-func handoffDelivered(path, gen, kind string) bool {
+func handoffDelivered(path, gen string) bool {
 	file, err := os.Open(path)
 	if err != nil {
 		return false
 	}
 	defer file.Close()
-	reader := bufio.NewReaderSize(file, 1<<20)
+	// Acceptance is written immediately before the metadata transition. If
+	// its complete record isn't in this tail, the outcome remains unknown.
+	info, err := file.Stat()
+	if err != nil {
+		return false
+	}
+	const limit = 64 << 10
+	offset := max(0, info.Size()-limit)
+	reader := bufio.NewReader(io.NewSectionReader(file, offset, limit))
+	if offset != 0 {
+		reader.ReadBytes('\n') // discard a possibly partial first line
+	}
 	for {
 		line, err := reader.ReadBytes('\n')
-		if bytes.Contains(line, []byte(`"type":"handoff"`)) {
-			var entry struct{ Type, Gen, Kind string }
-			if json.Unmarshal(line, &entry) == nil && entry.Type == "handoff" && entry.Gen == gen && entry.Kind == kind {
-				return true
-			}
-		}
 		if err != nil {
 			return false
+		}
+		if bytes.Contains(line, []byte(`"type":"handoff"`)) {
+			var entry struct{ Type, Gen string }
+			if json.Unmarshal(line, &entry) == nil && entry.Type == "handoff" && entry.Gen == gen {
+				return true
+			}
 		}
 	}
 }

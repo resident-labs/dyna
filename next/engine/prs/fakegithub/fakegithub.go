@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -620,9 +621,7 @@ func (s *Server) serveFeed(w http.ResponseWriter, r *http.Request, repo contract
 				continue
 			}
 			node := map[string]any{"id": item.id, "event": item.name, "actor": user(item.actor), "created_at": stamp(item.at)}
-			for name, value := range item.extra {
-				node[name] = value
-			}
+			maps.Copy(node, item.extra)
 			for _, row := range s.items[repo] {
 				if row.number == item.number {
 					node["issue"] = s.itemNode(repo, row)

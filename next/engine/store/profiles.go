@@ -8,15 +8,6 @@ import (
 	"github.com/resident-labs/dyna/contract"
 )
 
-// ProfileInUse reports whether an open session references the profile.
-func (s *Store) ProfileInUse(ctx context.Context, name contract.ProfileName) (bool, error) {
-	var inUse bool
-	// ProfileConfig.Remove holds its write lock until this read and removal finish.
-	// All assignments release their read lock only after the store commits.
-	err := s.Read().QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sessions WHERE profile=? AND closed_at IS NULL)", name).Scan(&inUse)
-	return inUse, err
-}
-
 func (s *Store) ProfileUsage(ctx context.Context) (map[contract.ProfileName]int, error) {
 	rows, err := s.Read().QueryContext(ctx, "SELECT profile, COUNT(*) FROM sessions WHERE closed_at IS NULL GROUP BY profile")
 	if err != nil {
@@ -38,13 +29,55 @@ func (s *Store) ProfileUsage(ctx context.Context) (map[contract.ProfileName]int,
 // SessionsOnProfile returns the open sessions that use a profile. The caller holds the profile write lock.
 func (s *Store) SessionsOnProfile(ctx context.Context, name contract.ProfileName) ([]Session, error) {
 	return queryAll(ctx, s.Read(), func(rows scanner) (session Session, err error) {
-		err = rows.Scan(&session.ID, &session.Room)
+		session.Profile = name
+		err = rows.Scan(&session.ID, &session.Room, &session.Root)
 		return
-	}, "SELECT id,room FROM sessions WHERE profile=? AND closed_at IS NULL ORDER BY created_at,id", name)
+	}, "SELECT id,room,parent IS NULL FROM sessions WHERE profile=? AND closed_at IS NULL ORDER BY created_at,id", name)
+}
+
+// LocalPiGModels includes draining turns whose session has already changed
+// profile. Their box still requests the model dispatched to that turn.
+func (s *Store) LocalPiGModels(ctx context.Context) ([]string, error) {
+	return listIDs[string](ctx, s.Read(), `SELECT DISTINCT t.dispatched_model FROM boxes b JOIN turns t ON t.session=b.session
+ WHERE b.harness='pig' AND t.ended_at IS NULL AND t.dispatched_model<>''`)
+}
+
+// A profile edit holds the registry exclusively through publication. Session
+// assignments instead check in the writer, alongside workflow start/continue.
+func (s *Store) CheckProfilePlacement(ctx context.Context, session contract.SessionID, admission Admission) error {
+	return checkProfilePlacement(ctx, s.Read(), session, admission)
+}
+
+func checkProfilePlacement(ctx context.Context, q sqlQuery, session contract.SessionID, admission Admission) error {
+	if admission.Activation.Account == "" {
+		return nil
+	}
+	// A legacy crew needs its local harness. Even an idle inbox can start
+	// an agent on the next item. A local turn can drain on its dispatched
+	// model (RecentTurnModels), but not if the change may drop its pin.
+	var localPiG, blocked bool
+	err := q.QueryRowContext(ctx, `SELECT b.harness='pig',
+ NOT (b.harness='' AND EXISTS (SELECT 1 FROM box_workspaces w WHERE w.box=b.id AND w.conversations))
+ AND (b.harness='agy' OR EXISTS (SELECT 1 FROM workflow_runs WHERE session=?1)
+ OR EXISTS (SELECT 1 FROM wf_runs WHERE session=?1 AND state IN ('running','idle'))
+ OR EXISTS (SELECT 1 FROM turns WHERE session=?1 AND ended_at IS NULL AND
+ (harness!='pig' OR dispatched_model='' OR dispatched_model=?2 OR EXISTS (SELECT 1 FROM session_accounts WHERE session=?1))))
+ FROM boxes b WHERE b.session=?1`, session, admission.Model.ID).Scan(&localPiG, &blocked)
+	if err != nil {
+		return err
+	}
+	// Only the PiG profile can reconstruct its pending refresh on reconnect.
+	if localPiG && admission.Activation.Provider == contract.ProviderAgy {
+		return ErrPiGMigrating
+	}
+	if blocked {
+		return ErrProfilePlacement
+	}
+	return nil
 }
 
 // SetSessionProfile changes the profile and delivers the change atomically.
-func (s *Store) SetSessionProfile(ctx context.Context, target contract.SessionID, from, profile contract.ProfileName, event contract.Event, harness *HarnessSwitch) error {
+func (s *Store) SetSessionProfile(ctx context.Context, target contract.SessionID, from, profile contract.ProfileName, event contract.Event, harness *HarnessSwitch, admission Admission) error {
 	return s.Write(ctx, func(tx *sql.Tx) error {
 		tree, err := loadTree(ctx, tx, event.Room)
 		if err != nil {
@@ -60,6 +93,12 @@ func (s *Store) SetSessionProfile(ctx context.Context, target contract.SessionID
 		}
 		if current != from {
 			return ErrProfileChanged
+		}
+		if err := s.CheckAdmission(ctx, tx, admission); err != nil {
+			return err
+		}
+		if err := checkProfilePlacement(ctx, tx, target, admission); err != nil {
+			return err
 		}
 		if harness != nil {
 			var state string
@@ -89,14 +128,21 @@ func (s *Store) SetSessionProfile(ctx context.Context, target contract.SessionID
 
 // ProfileMove is one session's profile change and the event that records it.
 type ProfileMove struct {
-	Session contract.SessionID
-	Event   contract.Event
+	Admission Admission
+	Session   contract.SessionID
+	Event     contract.Event
 }
 
 // MoveProfile moves sessions to a profile in one transaction.
 func (s *Store) MoveProfile(ctx context.Context, profile contract.ProfileName, moves []ProfileMove) error {
 	return s.Write(ctx, func(tx *sql.Tx) error {
 		for _, move := range moves {
+			if err := s.CheckAdmission(ctx, tx, move.Admission); err != nil {
+				return err
+			}
+			if err := checkProfilePlacement(ctx, tx, move.Session, move.Admission); err != nil {
+				return err
+			}
 			if err := s.setProfile(ctx, tx, move.Session, profile, move.Event, false); err != nil {
 				return err
 			}
@@ -150,6 +196,8 @@ func (s *Store) TurnHarness(ctx context.Context, session contract.SessionID, tur
 }
 
 var (
+	ErrPiGMigrating     = errors.New("PiG still runs in this box; retry the switch to Antigravity after the box has restarted in compute-only mode")
+	ErrProfilePlacement = errors.New("finish the legacy turn or workflow before moving this session to a provider runtime")
 	// ErrProfileChanged says the session's profile changed after the caller read it, so what it decided is stale.
 	ErrProfileChanged = errors.New("session profile changed meanwhile")
 	// ErrNoHandoff says the session's box has not said it can hand a conversation over.

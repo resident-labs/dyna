@@ -94,7 +94,7 @@ func (s *Service) TranscriptRead(ctx context.Context, caller contract.Principal,
 		deliveries = map[contract.DeliverySeq]contract.TurnID{0: turn}
 		work = []contract.SessionWorkTurn{{Started: contract.Event{Time: agent.Started, Body: contract.TurnStarted{Turn: turn}}}}
 	} else {
-		work, err = s.store.TranscriptTurnMetadata(ctx, req.Session, req.Before, exact, limit+1)
+		work, err = s.store.TranscriptTurnMetadata(ctx, req.Session, req.Before, exact, limit+1, caller.Kind != contract.PrincipalOwner)
 	}
 	if errors.Is(err, store.ErrInvalidWorkCursor) {
 		return response, invalid("invalid turn cursor")
@@ -167,11 +167,10 @@ func (s *Service) TranscriptRead(ctx context.Context, caller contract.Principal,
 				t.More = true
 				break
 			}
-			var source *contract.PostSource
+			read := contract.TranscriptInput{Data: postData, DataAttachment: dataAttachment, Home: home, At: input.Time, ID: input.ID, Seq: input.Seq, Room: input.Room, Type: input.Body.EventType(), From: input.From, Text: transcriptview.Clip(value, 512), More: len(value) > 512, Attachments: attachments}
 			if post, ok := input.Body.(contract.PostCreated); ok {
-				source = post.Source
+				read.Source, read.Via = post.Source, post.Via
 			}
-			read := contract.TranscriptInput{Data: postData, DataAttachment: dataAttachment, Source: source, Home: home, At: input.Time, ID: input.ID, Seq: input.Seq, Room: input.Room, Type: input.Body.EventType(), From: input.From, Text: transcriptview.Clip(value, 512), More: len(value) > 512, Attachments: attachments}
 			read.Data, read.DataRef = transcriptview.Data(read.Data, read.Attachments, read.DataAttachment)
 			encoded, _ := json.Marshal(read)
 			if inputBytes+len(encoded)+1 > maxTranscriptInputBytes && len(t.Inputs) > 0 {
@@ -228,9 +227,12 @@ func (s *Service) TranscriptRead(ctx context.Context, caller contract.Principal,
 				var seen int
 				var more bool
 				var err error
-				if req.Item == "" && (req.Page == "" || !wantItems) {
+				switch {
+				case req.Item == "" && !wantItems:
+					items, seen, more, err = reader.ReadPositions(r.Path, r.Start, r.End, deliveries, maxItems)
+				case req.Item == "" && req.Page == "":
 					items, seen, more, err = reader.ReadRecent(r.Path, r.Start, r.End, deliveries, maxItems)
-				} else {
+				default:
 					items, seen, more, err = reader.Read(r.Path, r.Start, r.End, deliveries, req.Item, skip, max(0, maxItems-len(pageItems)))
 				}
 				if err != nil {
@@ -433,8 +435,16 @@ func (s *Service) TranscriptRead(ctx context.Context, caller contract.Principal,
 		}
 		response.Turns = append(response.Turns, t)
 		data, _ := json.Marshal(response)
-		if len(data) > 256<<10 && len(response.Turns) > 1 {
+		const pageBytes = 256 << 10
+		if len(data) > pageBytes && len(response.Turns) > 1 {
 			response.Turns = response.Turns[:len(response.Turns)-1]
+			response.More = true
+			break
+		}
+		// Once over half full, another turn of the same size won't fit.
+		// Don't decode a second long transcript just to discard it. Small
+		// turns still share a page, and Before preserves every older turn.
+		if len(data) > pageBytes/2 && len(response.Turns) < len(work) {
 			response.More = true
 			break
 		}

@@ -60,7 +60,7 @@ func setupFeedRig(t *testing.T) (*Service, *api.Sockets, contract.RoomID, contra
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(runtimeDir) })
-	sockets := api.NewSockets(api.New(boxService{Service: s}, nil), runtimeDir, uint32(os.Getuid()), nil)
+	sockets := api.NewSockets(api.New(newBoxService(s), nil), runtimeDir, uint32(os.Getuid()), nil)
 	t.Cleanup(func() { _ = sockets.Close() })
 	return s, sockets, roomID, rootID, worker, &clock, ctx
 }
@@ -299,7 +299,8 @@ func TestServiceFeedRoutingWhereMatchAndDeliveryWording(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, inputs, _, err := s.store.Dispatch(ctx, workerID, "turn-feed-test", startEv, false)
+	d, err := s.store.DispatchConversation(ctx, workerID, "turn-feed-test", startEv, false, false, store.ConversationPlan{})
+	inputs := d.Inputs
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -81,7 +81,7 @@
   .intro { margin: -12px 0 0; color: var(--muted); font-size: 14px; line-height: 1.5; }
   .field { display: grid; gap: 7px; }
   label { font-size: 14px; font-weight: 600; }
-  label span, .field > span, .hint { color: var(--muted); font-size: 13px; font-weight: 400; }
+  label span, .field > span { color: var(--muted); font-size: 13px; font-weight: 400; }
   input { box-sizing: border-box; width: 100%; height: 38px; padding: 0 10px; border: 1px solid var(--firm); border-radius: 6px; background: var(--raised); color: var(--text); font: inherit; }
   .mono { font-family: var(--mono, monospace); font-size: 13px; }
   input:focus-visible, button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
@@ -92,6 +92,5 @@
   .primary { background: var(--focus); color: var(--bg); font-weight: 600; }
   .quiet { background: transparent; color: var(--muted); }
   .quiet:hover { background: var(--hover); color: var(--text); }
-  .retry { min-height: 0; padding: 0; background: none; color: inherit; text-decoration: underline; }
   @media (max-width: 640px) { .page { padding: 24px 16px; } button { min-height: 44px; } }
 </style>

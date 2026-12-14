@@ -9,6 +9,7 @@ import (
 
 	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/engine/store/storetest"
 )
 
 const agyProfilesJSON = `{
@@ -154,16 +155,6 @@ func TestProfileEditsKeepSessionsOnTheirHarness(t *testing.T) {
 	}
 }
 
-func TestAgyProfilesStayOutOfWorkflowsAndAdvisor(t *testing.T) {
-	s, room, _, _ := agySetup(t)
-	if e := s.setAdvisor(t.Context(), room, "gem"); e == nil || !strings.Contains(e.Message, "only on PiG profiles") {
-		t.Fatalf("advisor: %v", e)
-	}
-	if e := s.setAdvisor(t.Context(), room, "other"); e != nil {
-		t.Fatal(e)
-	}
-}
-
 func TestAgyProfileSkipsProxyAccounts(t *testing.T) {
 	s, room, _, _ := agySetup(t)
 	a := &AccountActions{service: s}
@@ -193,12 +184,18 @@ func TestAgyProfileShownInContext(t *testing.T) {
 func TestBoxHelloCarriesTheHarness(t *testing.T) {
 	s, room, worker, owner := agySetup(t)
 	ctx := t.Context()
-	pig, problem := s.BoxHello(ctx, boxCaller(worker), contract.BoxHelloRequest{})
-	if problem != nil {
-		t.Fatal(problem)
-	}
-	if pig.Harness != contract.HarnessPig || pig.Agy != nil {
-		t.Fatalf("pig hello: %q %v", pig.Harness, pig.Agy)
+	// Both an old agent and one advertising compute support can be assigned an in-box harness.
+	for _, req := range []contract.BoxHelloRequest{{}, {ComputeOnly: true, Conversations: true, Workspace: "workspace"}} {
+		pig, problem := s.BoxHello(ctx, boxCaller(worker), req)
+		if problem != nil {
+			t.Fatal(problem)
+		}
+		if pig.ComputeOnly || pig.Harness != contract.HarnessPig || pig.Agy != nil {
+			t.Fatalf("pig hello: %q %v", pig.Harness, pig.Agy)
+		}
+		if got, err := s.BoxHarness(ctx, pig.Box); err != nil || got != pig.Harness {
+			t.Fatalf("box assignment after %+v: %q, %v", req, got, err)
+		}
 	}
 	started, e := s.SessionStart(ctx, owner, contract.SessionStartRequest{Room: room, Name: "gemini", Profile: "gem"})
 	if e != nil {
@@ -296,7 +293,7 @@ func TestAgySeedIsTheOwnersAndNeverForAnIneligibleHost(t *testing.T) {
 	if e := s.AgySeedProblem(ctx, owner, "nowhere"); e == nil || !strings.Contains(e.Message, "unknown host") {
 		t.Fatalf("unknown: %v", e)
 	}
-	if err := s.store.AddHost(ctx, box.Host{Name: "exec", State: box.HostReady, ExecOnly: true, NoAgents: true, CheckedAt: s.now()}); err != nil {
+	if err := s.store.AddHost(ctx, box.Host{Name: "exec", SSH: "ssh://exec", State: box.HostReady, ExecOnly: true, NoAgents: true, CheckedAt: s.now()}); err != nil {
 		t.Fatal(err)
 	}
 	if e := s.AgySeedProblem(ctx, owner, "exec"); e == nil || !strings.Contains(e.Message, "exec-only or has agents off") {
@@ -304,6 +301,11 @@ func TestAgySeedIsTheOwnersAndNeverForAnIneligibleHost(t *testing.T) {
 	}
 	if e := s.AgySeedProblem(ctx, owner, "host"); e != nil {
 		t.Fatalf("a host that may be seeded: %v", e)
+	}
+	// Once the Antigravity cutover began no box runs the legacy agy CLI, so no host is seeded for one.
+	storetest.BeginAgyCutover(t, s.store)
+	if e := s.AgySeedProblem(ctx, owner, "host"); e == nil || !strings.Contains(e.Message, "moved out of boxes") {
+		t.Fatalf("a seed after the cutover began: %v", e)
 	}
 }
 

@@ -120,3 +120,23 @@ func TestAWakeDuringACompactionRunsItsTurnAndLosesNothing(t *testing.T) {
 		t.Fatalf("the next quiet period asked %+v", again)
 	}
 }
+
+// Before the first provider turn, the last turn still belongs to the old
+// in-box harness. A model command sent to compute would hold up the stop.
+func TestComputeOnlyStopDoesNotCompactPreviousLegacyTurn(t *testing.T) {
+	b := newQuietBox(t)
+	session, err := b.s.store.Session(b.ctx, b.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.s.store.NoteBoxHello(b.ctx, session.Box, contract.BoxHelloRequest{ComputeOnly: true, Conversations: true, Workspace: "new"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if b.s.CompactBeforeStop(b.ctx, b.id) {
+		t.Fatal("waiting for compute to compact")
+	}
+	b.pass(t)
+	if b.host.stops != 1 {
+		t.Fatalf("got %d stops, want 1", b.host.stops)
+	}
+}

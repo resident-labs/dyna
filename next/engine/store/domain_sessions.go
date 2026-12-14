@@ -197,6 +197,18 @@ func (s *Store) CloseSession(ctx context.Context, id contract.SessionID, event c
 		if _, err := tx.ExecContext(ctx, "UPDATE turns SET ended_at=?,outcome=? WHERE session=? AND ended_at IS NULL", event.Time.UnixMilli(), contract.TurnClosed, id); err != nil {
 			return err
 		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM agent_conversations WHERE session=?", id); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM session_handoffs WHERE session=?", id); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM session_conversations WHERE session=?", id); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM model_retry_inputs WHERE session=?", id); err != nil {
+			return err
+		}
 		// A closed session answers nobody, and the session that closed it is told of the close.
 		if _, err := tx.ExecContext(ctx, "DELETE FROM replies_owed WHERE session=?", id); err != nil {
 			return err
@@ -268,8 +280,12 @@ func (s *Store) CloseSession(ctx context.Context, id contract.SessionID, event c
 }
 
 func (s *Store) Session(ctx context.Context, id contract.SessionID) (Session, error) {
+	return readSession(ctx, s.Read(), id)
+}
+
+func readSession(ctx context.Context, q sqlQuery, id contract.SessionID) (Session, error) {
 	var session Session
-	err := s.Read().QueryRowContext(ctx, "SELECT s.id,s.room,s.name,s.repo,s.profile,b.id,s.close_reason,s.compose,s.parent IS NULL,s.state='closing',s.cleared_at,COALESCE((SELECT id FROM turns WHERE session=s.id AND ended_at IS NULL),''),s.handoff FROM sessions s JOIN boxes b ON b.session=s.id WHERE s.id=? AND s.closed_at IS NULL", id).Scan(&session.ID, &session.Room, &session.Name, &session.Repo, &session.Profile, &session.Box, &session.CloseReason, &session.Compose, &session.Root, &session.Closing, &session.ClearedAt, &session.Turn, &session.HandoffGen)
+	err := q.QueryRowContext(ctx, "SELECT s.id,s.room,s.name,s.repo,s.profile,b.id,s.close_reason,s.compose,s.parent IS NULL,s.state='closing',s.cleared_at,COALESCE((SELECT id FROM turns WHERE session=s.id AND ended_at IS NULL),''),s.handoff FROM sessions s JOIN boxes b ON b.session=s.id WHERE s.id=? AND s.closed_at IS NULL", id).Scan(&session.ID, &session.Room, &session.Name, &session.Repo, &session.Profile, &session.Box, &session.CloseReason, &session.Compose, &session.Root, &session.Closing, &session.ClearedAt, &session.Turn, &session.HandoffGen)
 	session.Handoff = session.HandoffGen > 0
 	return session, err
 }
@@ -293,10 +309,44 @@ func (s *Store) ClearSession(ctx context.Context, session contract.SessionID, ev
 		if running {
 			return ErrTurnRunning
 		}
+		// A future turn must not send its answer to an old Discord destination.
+		// Retire previously taken messages, not new ones still waiting for a turn.
+		if _, err := tx.ExecContext(ctx, `UPDATE deliveries SET state='read'
+ WHERE to_kind='session' AND to_id=? AND state='pending' AND surface='discord' AND (taken_at<>0 OR wake=0)`, session); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM conversation_receipts WHERE session=?1 AND EXISTS
+ (SELECT 1 FROM deliveries WHERE to_kind='session' AND to_id=?1 AND seq=conversation_receipts.seq AND surface='discord')`, session); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE sessions SET model_retry_at=0,model_retries=0 WHERE id=? AND model_retry_at>0`, session); err != nil {
+			return err
+		}
+		if err := nextModelRetry(ctx, tx, session); err != nil {
+			return err
+		}
+		// A completed, silent turn waiting on a job can also owe a Discord reply.
+		if _, err := tx.ExecContext(ctx, `UPDATE replies_owed SET replies=(
+ SELECT json_group_array(json(value)) FROM json_each(CAST(replies AS TEXT)) WHERE json_extract(value,'$.home.kind') IS NOT 'discord')
+ WHERE session=?1; DELETE FROM replies_owed WHERE session=?1 AND replies='[]'`, session); err != nil {
+			return err
+		}
+		// A failed attempt can still owe a reply. Keep the delivery and its
+		// routing intact, but never deliver its acknowledged contents again.
+		if _, err := tx.ExecContext(ctx, `UPDATE conversation_receipts SET generation=? WHERE session=?`, clearedReceipt, session); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM session_handoffs WHERE session=?", session); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM session_conversations WHERE session=?", session); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, "UPDATE sessions SET cleared_at=? WHERE id=?", event.Time.UnixMilli(), session); err != nil {
 			return err
 		}
 		_, err = s.AppendEvent(tx, event)
+		s.wakePending = append(s.wakePending, session)
 		return err
 	})
 }

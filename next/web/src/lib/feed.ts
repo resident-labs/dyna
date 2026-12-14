@@ -120,7 +120,7 @@ export function feedRows(events: Event[], home: Conversation, pending: Pending[]
     fresh(seq, from);
     const previous = rows.at(-1);
     const first = previous?.kind !== "post" || !sameAuthor(previous.from, from) ||
-      previous.source?.room !== source?.room || previous.target !== target || previous.via?.run !== via?.run || previous.via?.label !== via?.label || previous.to.length !== to.length || previous.to.some((target, i) => !sameAuthor(target, to[i]));
+      previous.source?.room !== source?.room || previous.target !== target || previous.via?.run !== via?.run || previous.via?.node !== via?.node || previous.via?.label !== via?.label || previous.to.length !== to.length || previous.to.some((target, i) => !sameAuthor(target, to[i]));
     rows.push({ kind: "post", key, from, at, text, data, dataAttachment, attachments, first, to, source, target, ...pending && { pending }, ...via && { via } });
   };
   // A post that carried a final reply goes to that reply's target too. The engine records this at the turn's end, later

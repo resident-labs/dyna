@@ -34,7 +34,7 @@ type Nodes interface {
 	Create(ctx context.Context, pool string, name contract.HostName, size contract.BoxSizeName) (string, error)
 	Destroy(ctx context.Context, pool string, name contract.HostName) error
 	List(ctx context.Context, pool string) ([]string, error)
-	Join(ctx context.Context, name contract.HostName, ssh string) (box.Host, error)
+	Join(ctx context.Context, name contract.HostName, ssh string) (box.Host, func(), error)
 	Leave(ctx context.Context, name contract.HostName)
 }
 
@@ -210,10 +210,11 @@ func (r *Reconciler) createNode(ctx context.Context, pool store.Pool, node box.H
 		if err != nil {
 			return err
 		}
-		joined, err := r.nodes.Join(ctx, node.Name, ssh)
+		joined, release, err := r.nodes.Join(ctx, node.Name, ssh)
 		if err != nil {
 			return err
 		}
+		defer release() // Reserve the name and route through FinishPoolNode.
 		joined.Pool, joined.Box, joined.DiskFloor, joined.CI = node.Pool, node.Box, box.DiskFloor(joined.DiskBytes), true
 		if joined.Problem != "" {
 			return fmt.Errorf("the node cannot take session boxes: %s", joined.Problem)
@@ -417,7 +418,9 @@ func (r *Reconciler) RemoveHost(ctx context.Context, name contract.HostName, dis
 		failed, err = r.discardHost(ctx, name)
 	} else {
 		r.pass.Lock() // A pass places boxes from its own reading of the hosts.
+		unlock := r.store.LockAdmission()
 		err = r.drainHost(ctx, name)
+		unlock()
 		r.pass.Unlock()
 	}
 	if err != nil {

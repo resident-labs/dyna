@@ -24,7 +24,7 @@ test("scalars read as labelled rows with plain words", () => {
 test("lists read as text, objects as groups, and a deep or long value says how much there is", () => {
   const value = {
     short: ["a", "b"],
-    files: ["next/web/src/lib/workflow.ts", "next/web/src/lib/ui/Fields.svelte", "next/web/src/lib/fields.ts"],
+    files: ["next/web/src/lib/workflows/workflow.ts", "next/web/src/lib/ui/Fields.svelte", "next/web/src/lib/fields.ts"],
     many: Array.from({ length: 25 }, (_, i) => `item ${i}`),
     people: Array.from({ length: 12 }, (_, i) => ({ name: `p${i}` })),
     reviews: [{ path: "a.go", score: 3 }, { score: 4 }],

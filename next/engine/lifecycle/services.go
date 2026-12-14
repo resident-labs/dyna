@@ -243,7 +243,7 @@ func (r *Reconciler) currentServiceHost(ctx context.Context, row store.ServiceRo
 		return box.Host{}, store.ServiceRow{}, false, err
 	}
 	for _, host := range hosts {
-		if host.Name != row.Host || host.State == box.HostDraining || host.State == box.HostRemoved {
+		if host.Name != row.Host || host.ExecOnly || host.State == box.HostDraining || host.State == box.HostRemoved {
 			continue
 		}
 		current, err := r.store.Service(ctx, row.ID)

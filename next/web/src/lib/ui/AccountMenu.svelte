@@ -9,7 +9,7 @@
   // once the engine has changed it.
   let { session, account, switchable, onchanged }: { session: string; account: SessionAccountResponse; switchable: boolean; onchanged: () => void } = $props();
   let open = $state(false), busy = $state(false), failure = $state("");
-  let root: HTMLDivElement;
+  let root: HTMLDivElement | undefined = $state();
   let button: HTMLButtonElement | undefined = $state();
   let rows = $derived([{ id: "", label: "Automatic" }, ...account.choices ?? []]);
   let name = $derived(accountChoiceName(account));
@@ -29,13 +29,13 @@
   }
 </script>
 
-<svelte:window onpointerdown={event => { if (open && event.target instanceof Node && !root.contains(event.target)) show(false); }} />
+<svelte:window onpointerdown={event => { if (open && event.target instanceof Node && !root?.contains(event.target)) show(false); }} />
 <div class="menu" bind:this={root}>
   {#if !switchable}<span class="names">{name}</span>{:else}
   <button type="button" class="open" bind:this={button} aria-disabled={busy} aria-haspopup="menu" aria-expanded={open} aria-label={`Account: ${name}. Change account`}
     onclick={() => show(!open)} onkeydown={event => { if (event.key === "ArrowDown") { event.preventDefault(); show(true); } }}>
     <span class="names">{name}</span><Icon name="chevron" /></button>{/if}
-  {#if open}
+  {#if open && root}
     <MenuList label="Accounts" items={rows} keyOf={entry => entry.id} checked={account.account ?? ""} anchor={root} onchoose={id => void choose(id)} onclose={refocus => show(false, refocus)}>
       {#snippet row(entry)}<span class="names">{entry.label}</span>{/snippet}
     </MenuList>
