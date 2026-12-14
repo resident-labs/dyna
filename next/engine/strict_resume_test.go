@@ -21,7 +21,11 @@ func (f *lostWorker) Resume(context.Context, private.Activation, contract.Sessio
 	return providerhost.ErrConversationLost
 }
 
-func TestLostWorkerRetiresTheTurnBeforeTheNextDelivery(t *testing.T) {
+func TestLostWorkerRetiresTheTurnBeforeTheNextDelivery(t *testing.T) { testLostWorker(t, false) }
+
+func TestExpiredParkDoesNotLoseNewInput(t *testing.T) { testLostWorker(t, true) }
+
+func testLostWorker(t *testing.T, expired bool) {
 	s, room, _, owner := agySetup(t)
 	s.now = time.Now
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -59,6 +63,29 @@ func TestLostWorkerRetiresTheTurnBeforeTheNextDelivery(t *testing.T) {
 	const task = "append once"
 	first := send(task)
 	binding := private.Conversation{Session: sid, Room: room, Generation: first.Conversation.Generation, Workspace: "compute", Model: first.Model, Activation: activation}
+	if expired {
+		if _, p := s.RuntimeTurnOutput(ctx, binding, contract.TurnOutputRequest{Turn: first.Turn, Outcome: contract.TurnCompleted, Final: "ok"}); p != nil {
+			t.Fatal(p)
+		}
+		h, ok := s.lookupSession(sid)
+		if !ok {
+			t.Fatal("no live session")
+		}
+		h.DetachRuntime()
+		h.Unlock()
+		next := send("new work")
+		if host.resume.Load() != 1 || next.Conversation.Generation != string(next.Turn) || next.Conversation.Recovery == "" || len(next.Inputs) != 1 || !strings.Contains(next.Inputs[0].Text, "new work") {
+			t.Fatalf("expired park lost new input: %+v", next)
+		}
+		binding.Generation = next.Conversation.Generation
+		if _, p := s.RuntimeTurnOutput(ctx, binding, contract.TurnOutputRequest{Turn: next.Turn, Outcome: contract.TurnCompleted, Final: "done"}); p != nil {
+			t.Fatal(p)
+		}
+		if n := rows(t, s.store, "SELECT count(*) FROM turns WHERE session=?", sid); n != 2 {
+			t.Fatalf("got %d turns, want original and one new turn on same activation", n)
+		}
+		return
+	}
 	// A side effect reached compute, but the worker disappeared before its delivery receipt.
 	if got, problem := tool(ctx, s, binding, toolRequest(first.Turn, "write", "write", map[string]string{"path": "effect", "content": "done"})); problem != nil || got.Error != "" || got.IsError {
 		t.Fatalf("write: %+v %v", got, problem)
