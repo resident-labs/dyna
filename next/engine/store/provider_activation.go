@@ -396,15 +396,9 @@ func (s *Store) PublishProviderActivation(ctx context.Context, attempt private.A
 		}
 		// The agy usage limits follow the account agy sessions use.
 		if attempt.Provider == contract.ProviderAgy {
-			if err := agyRow(ctx, tx); err != nil {
-				return err
-			}
-			if _, err := tx.ExecContext(ctx, "UPDATE agy_account SET active=? WHERE one=1", attempt.Account); err != nil {
-				return err
-			}
 			// Work parked for the old account's limit is due now unless the new account's own limit holds it; the old
 			// account's limit stays its own.
-			if err := s.releaseAgyRetries(ctx, tx, now); err != nil {
+			if err := releaseAgyRetries(ctx, tx, attempt.Account, now); err != nil {
 				return err
 			}
 		} else if previous > 0 && sameAccount {

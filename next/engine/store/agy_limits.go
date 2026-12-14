@@ -11,11 +11,6 @@ import (
 	"github.com/resident-labs/dyna/contract"
 )
 
-// agyKey is the key of the active account's row in agy_limits: its id once an account is active, and "main", the one signed-in account
-// from before accounts were added, until then. Importing the signed-in account renames the "main" row to its id, and a switch makes the
-// other account's row, if it has one, the one that applies.
-const agyKey = `COALESCE(NULLIF((SELECT active FROM agy_account),''),'main')`
-
 // limitAgy records that the account's usage limit resets after seconds, the reset an agy turn's failure stated, and keeps the later of two
 // resets. It tells the room once per limit: a limit that was already in force is not told again, whatever the turns still ending on it
 // say, since each of them states its own reset a second or two apart. The notice wakes root through the default subscription, so the owner
@@ -32,7 +27,7 @@ func (s *Store) limitAgy(ctx context.Context, tx *sql.Tx, event contract.Event, 
 	var account contract.AccountID
 	if served.Turn == ended.Turn && served.Activation.Provider == contract.ProviderAgy {
 		account = served.Activation.Account
-	} else if err := tx.QueryRowContext(ctx, "SELECT "+agyKey).Scan(&account); err != nil {
+	} else if err := tx.QueryRowContext(ctx, `SELECT COALESCE(NULLIF((SELECT active FROM agy_account),''),'main')`).Scan(&account); err != nil {
 		return "", err
 	}
 	var previous int64
@@ -99,41 +94,30 @@ func (s *Store) AgyLimits(ctx context.Context, now time.Time) (map[contract.Acco
 	return limits, rows.Err()
 }
 
-// ClearAgyLimit lifts the remembered usage limit for id and, when id is the active account and no switch is held,
-// makes waiting agy retries due now and wakes held agy sessions.
+// ClearAgyLimit releases waiting work only for the currently serving account.
+// If a switch is underway its publication will check the new account's quota.
 func (s *Store) ClearAgyLimit(ctx context.Context, id contract.AccountID, now time.Time) error {
 	return s.Write(ctx, func(tx *sql.Tx) error {
-		var active contract.AccountID
-		var held bool
-		err := tx.QueryRowContext(ctx, "SELECT active,held FROM agy_account WHERE one=1").Scan(&active, &held)
+		row, err := scanActivation(tx.QueryRowContext(ctx, "SELECT "+activationColumns+" FROM provider_activations WHERE provider=?", contract.ProviderAgy))
 		if err != nil && err != sql.ErrNoRows {
 			return err
 		}
-		isActive := active == id || active == ""
-		if isActive {
-			if _, err := tx.ExecContext(ctx, "DELETE FROM agy_limits WHERE account=? OR account='main'", id); err != nil {
-				return err
-			}
-		} else {
-			if _, err := tx.ExecContext(ctx, "DELETE FROM agy_limits WHERE account=?", id); err != nil {
-				return err
-			}
-		}
-		if !isActive || held {
-			return nil
-		}
-		if err := s.releaseAgyRetries(ctx, tx, now); err != nil {
+		serving := row.Serving() && row.Account == id
+		if _, err := tx.ExecContext(ctx, "DELETE FROM agy_limits WHERE account=? OR (? AND account='main')", id, serving); err != nil || !serving {
 			return err
 		}
-		return s.wakeAgySessions(ctx, tx)
+		if err := releaseModelRetries(ctx, tx, now, true, nil); err != nil {
+			return err
+		}
+		return s.wakeWaitingSessions(ctx, tx)
 	})
 }
 
 // A newly published agy account can take pending work immediately unless
 // its own quota still holds. A→B→A never erases A's limit.
-func (s *Store) releaseAgyRetries(ctx context.Context, tx *sql.Tx, now time.Time) error {
+func releaseAgyRetries(ctx context.Context, tx *sql.Tx, account contract.AccountID, now time.Time) error {
 	var limited bool
-	if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM agy_limits WHERE account="+agyKey+" AND until>?)", now.UnixMilli()).Scan(&limited); err != nil || limited {
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM agy_limits WHERE account=? AND until>?)", account, now.UnixMilli()).Scan(&limited); err != nil || limited {
 		return err
 	}
 	return releaseModelRetries(ctx, tx, now, true, nil)

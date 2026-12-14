@@ -78,8 +78,8 @@ func TestAgyActivationIsolatedFromInventory(t *testing.T) {
 	if admission := r.admit("s4"); admission.Hold != "" || admission.Activation.Account != id {
 		t.Fatalf("agy work after the activation: %+v", admission)
 	}
-	if use := r.useState(); use.Active != id {
-		t.Fatalf("the agy usage limits do not follow the active account: %+v", use)
+	if rows(t, r.st, "SELECT count(*) FROM agy_account") != 0 {
+		t.Fatal("isolated activation created a legacy host switch")
 	}
 	// The owner's choice of another Antigravity account for a session holds its work, as for any governed provider.
 	other, err := store.NewAgyAccountID()
@@ -117,15 +117,6 @@ func TestPiGActivationWithoutAntigravityCutover(t *testing.T) {
 	if !slices.Equal(r.runtimes.calls, []string{"start a"}) || r.admit("s4").Hold != contract.ProviderHoldAgyRetired {
 		t.Fatalf("PiG activation changed Antigravity: %v", r.runtimes.calls)
 	}
-}
-
-func (r *gateRig) useState() store.AgyUse {
-	r.t.Helper()
-	use, err := r.st.AgyUse(r.ctx)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	return use
 }
 
 // The preview names the sessions whose workflow agents the provider would serve, and marks a session stranded when its
@@ -189,7 +180,6 @@ func TestAgyActivationTakesItsAdmissionFirst(t *testing.T) {
 	if len(r.runtimes.calls) != 0 {
 		t.Fatalf("a refused activation went on: %v", r.runtimes.calls)
 	}
-
 }
 
 func TestIsolatedActivationIgnoresRetiredInventory(t *testing.T) {
@@ -200,7 +190,6 @@ func TestIsolatedActivationIgnoresRetiredInventory(t *testing.T) {
 		if _, p := r.activate(id); p != nil || !r.agyRow().Serving() {
 			t.Fatal(setup, p)
 		}
-
 	}
 }
 

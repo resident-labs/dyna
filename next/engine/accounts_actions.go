@@ -25,7 +25,6 @@ var (
 	errVibeLimits       = errors.New("a Vibe account has no room limits")
 	errAgyLimits        = errors.New("an Antigravity account has no room limits")
 	errAgyBusy          = errors.New("another Antigravity account operation is running")
-	errAgyInUse         = errors.New("this is the active Antigravity account, or one a switch is using: switch to another account first")
 	errAccountActive    = errors.New("this is its provider's active account, or one a switch is using: activate another account first")
 )
 
@@ -170,7 +169,7 @@ func (s *AccountActions) runAccountAction(ctx context.Context, caller contract.P
 			if errors.Is(result.err, agylogin.ErrNoAttempt) {
 				return accountActionResult{}, &contract.Error{Code: contract.ErrNotFound, Message: result.err.Error()}
 			}
-			if errors.Is(result.err, errAgyInUse) || errors.Is(result.err, errAgyBusy) || errors.Is(result.err, errAccountActive) || errors.Is(result.err, errAccountSignedOut) {
+			if errors.Is(result.err, errAgyBusy) || errors.Is(result.err, errAccountActive) || errors.Is(result.err, errAccountSignedOut) {
 				return accountActionResult{}, &contract.Error{Code: contract.ErrConflict, Message: result.err.Error()}
 			}
 			if errors.Is(result.err, errAccountMissing) {
@@ -607,18 +606,13 @@ func (s *AccountActions) AgyQuotas(ctx context.Context) []contract.AccountUsage 
 
 // removeAgy deletes an added Antigravity account: its token file, then its row. A missing file is not an error.
 func (s *AccountActions) removeAgy(ctx context.Context, id contract.AccountID) error {
-	// Under the exclusion an Antigravity activation holds from its first check of the account to its switch's hold, so the
-	// account it checked is still there when the hold names it.
+	// AccountsRemove checked published, attempted and live accounts under
+	// removeMu. Exclude sign-in publication and activation until removal ends.
 	end, ok := s.service.AgyExclusive()
 	if !ok {
 		return errAgyBusy
 	}
 	defer end()
-	if inUse, err := s.service.store.AgyAccountInUse(ctx, id); err != nil {
-		return err
-	} else if inUse {
-		return errAgyInUse
-	}
 	if err := os.Remove(s.service.layout.HostAgyToken(string(id))); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}

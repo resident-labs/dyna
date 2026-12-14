@@ -169,7 +169,7 @@ This table lists the current tables in `engine/store/schema.sql`, the authority 
 | `loaded_skills` | Names of fully read session skills. A pending generation already has the tool result, so only compaction or a new conversation restores the current authorized text. Session clear forgets them. |
 | `vibe_accounts` | Opaque Vibe sign-in id, label and creation time. The private CLI sign-in is stored separately on the engine host. |
 | `agy_accounts` | One row per added Antigravity account: an opaque id, a label and when it was added. The sign-in itself is a stored token file named by the id, outside the store. |
-| `agy_account` | Historical host sign-in and any unfinished legacy switch, kept for migration. A governed activation sets the account used for quota tracking. This row alone never admits work. |
+| `agy_account` | Historical host sign-in and any unfinished legacy switch. Only an old turn without a bound runtime uses this sign-in to identify its quota. Current activation, import, removal and quota release ignore this row. |
 | `disk_warnings` |
 | `pools` |
 | `room_shared` |
