@@ -313,3 +313,41 @@ INSERT INTO goals(room,number,session,text,done_when,state,created_at,updated_at
 		t.Fatalf("candidates %v: %v", ids, err)
 	}
 }
+
+func TestIdleStandingLeadLetsRootSleep(t *testing.T) {
+	ctx := t.Context()
+	for _, state := range []string{"waiting", "settling", "suspended", "cancelled", "running", "ordinary"} {
+		t.Run(state, func(t *testing.T) {
+			s := responsibilityStore(t)
+			if _, err := s.writer.Exec(`DELETE FROM sessions WHERE id='other'; UPDATE boxes SET session='root',state='stopped',want='stop';` + addTurn + `; UPDATE turns SET session='root',ended_at=1`); err != nil {
+				t.Fatal(err)
+			}
+			if state != "ordinary" {
+				if _, err := s.writer.Exec(`INSERT INTO task_cycles(lead,room,client_id,started_at,deadline,state) VALUES('s','r','k',0,0,?1);
+ INSERT INTO task_sessions VALUES('s','s');
+ INSERT INTO standing_tasks(lead,cycle,state,every_ms,duration_ms,due_at,goal_text,done_when,brief) VALUES('s',1,?1,60000,30000,0,'work','done','')`, state); err != nil {
+					t.Fatal(err)
+				}
+			}
+			tree, err := s.RoomTree(ctx, "r")
+			if err != nil || tree.Parent("s") != "root" {
+				t.Fatalf("lost native child: %v", err)
+			}
+			if err := s.WakeStopped(ctx); err != nil {
+				t.Fatal(err)
+			}
+			var want BoxWant
+			held := state == "ordinary" || state == "running"
+			if err := s.Read().QueryRow(`SELECT want FROM boxes WHERE session='root'`).Scan(&want); err != nil || (want == WantRun) != held {
+				t.Fatalf("wake: %s, %v", want, err)
+			}
+			if _, err := s.writer.Exec(`UPDATE boxes SET state='ready',want='run'`); err != nil {
+				t.Fatal(err)
+			}
+			stopped, err := s.StopQuiet(ctx, []contract.SessionID{"root"}, time.Now())
+			if err != nil || (len(stopped) == 0) != held {
+				t.Fatalf("quiet stop: %v, %v", stopped, err)
+			}
+		})
+	}
+}

@@ -43,6 +43,10 @@ var responsibilityRules = []responsibilityRule{
 	{kind: contract.ResponsibilityChild, group: contract.ResponsibilityNeedsBox, sevenDay: true, eviction: true},
 }
 
+// Standing leads stay in the tree between cycles. Only a running cycle
+// needs its parent awake. An actual report wakes the parent independently.
+const childNeedsParent = `c.closed_at IS NULL AND NOT EXISTS (SELECT 1 FROM standing_tasks WHERE lead=c.id AND state!='running')`
+
 // responsibilityQuery reads the lists of a JSON array of sessions in one statement. Each branch walks an index by session.
 //
 // sessions.shell_jobs counts a session's shell jobs and the last turn.ended names them. Only local jobs need the box.
@@ -58,7 +62,7 @@ SELECT session,kind,id,blocked FROM (
 	UNION ALL SELECT p.session,'pr',p.repo||'#'||p.number,0 FROM pr_owners p JOIN wanted w ON w.id=p.session WHERE p.state='open'
 	UNION ALL SELECT i.session,'issue',i.repo||'#'||i.number,0 FROM issue_owners i JOIN wanted w ON w.id=i.session WHERE i.state='open'
 	UNION ALL SELECT q.session,'question',q.id,q.blocked FROM questions q JOIN wanted w ON w.id=q.session WHERE q.state='pending'
-	UNION ALL SELECT c.parent,'child',c.name,0 FROM sessions c JOIN wanted w ON w.id=c.parent WHERE c.closed_at IS NULL
+	UNION ALL SELECT c.parent,'child',c.name,0 FROM sessions c JOIN wanted w ON w.id=c.parent WHERE ` + childNeedsParent + `
 ) ORDER BY length(id),id`
 
 // Held is what one session still holds, in the order of responsibilityRules.
