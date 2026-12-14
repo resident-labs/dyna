@@ -11,61 +11,75 @@ import (
 	"github.com/resident-labs/dyna/engine/store"
 )
 
-const defaultHealCooldown = 15 * time.Second
+const healCooldown = 15 * time.Second
 
-// RecoverLostRuntime restarts a published provider whose runtime container was
-// found stopped or missing (for example after a host reboot). Concurrent calls
-// for the same provider coalesce into one in-flight recovery, and transient
-// failures or contention back off with a cooldown rather than burning the
-// generation or holding the provider.
+type runtimeRecovery struct {
+	generation int64
+	cancel     context.CancelFunc
+}
+
+// One worker per lost activation owns retries, including when no further input
+// arrives. Generation numbers are never reused, so a late report cannot cancel
+// recovery of a newer generation. BeginLostRuntimeSwitch fences each attempt.
 func (a *AccountActions) RecoverLostRuntime(lost private.Activation) {
 	if a == nil || a.runtimes == nil || lost.Account == "" || lost.Generation <= 0 {
 		return
 	}
-	engineCtx := a.service.runtime.ctx
-	if engineCtx == nil || engineCtx.Err() != nil {
+	engine := a.service.runtime.ctx
+	if engine == nil || engine.Err() != nil {
 		return
 	}
-	now := a.service.now()
 	a.healMu.Lock()
+	defer a.healMu.Unlock()
 	if a.healing == nil {
-		a.healing = make(map[contract.AccountProvider]bool)
+		a.healing = make(map[contract.AccountProvider]*runtimeRecovery)
 	}
-	if a.healing[lost.Provider] || now.Before(a.healAfter[lost.Provider]) {
-		a.healMu.Unlock()
-		return
+	if current := a.healing[lost.Provider]; current != nil {
+		if current.generation >= lost.Generation {
+			return
+		}
+		current.cancel()
 	}
-	a.healing[lost.Provider] = true
-	a.healMu.Unlock()
-	a.healWG.Add(1)
-	go func() {
-		var retryAfter bool
+	ctx, cancel := context.WithCancel(engine)
+	recovery := &runtimeRecovery{generation: lost.Generation, cancel: cancel}
+	a.healing[lost.Provider] = recovery
+	a.healWG.Go(func() {
+		defer cancel()
 		defer func() {
 			a.healMu.Lock()
-			delete(a.healing, lost.Provider)
-			if retryAfter {
-				cooldown := a.healCooldown
-				if cooldown == 0 {
-					cooldown = defaultHealCooldown
-				}
-				if a.healAfter == nil {
-					a.healAfter = make(map[contract.AccountProvider]time.Time)
-				}
-				a.healAfter[lost.Provider] = a.service.now().Add(cooldown)
-			} else {
-				delete(a.healAfter, lost.Provider)
+			if a.healing[lost.Provider] == recovery {
+				delete(a.healing, lost.Provider)
 			}
 			a.healMu.Unlock()
-			a.healWG.Done()
 		}()
-		retryAfter = a.recoverLostRuntime(engineCtx, lost)
-	}()
+		for a.recoverLostRuntime(ctx, lost) {
+			// Never sleep under the account or switch locks.
+			select {
+			case <-ctx.Done():
+				return
+			case <-a.service.store.Done():
+				return
+			case <-time.After(healCooldown):
+			}
+		}
+	})
+}
+
+// A manual switch or refresh can publish during a recovery cooldown.
+func (a *AccountActions) cancelSupersededRecovery(published private.Activation) {
+	a.healMu.Lock()
+	defer a.healMu.Unlock()
+	if current := a.healing[published.Provider]; current != nil && current.generation < published.Generation {
+		current.cancel()
+	}
 }
 
 // recoverLostRuntime returns true when a transient failure or lock contention
 // should be cooled down before another recovery attempt.
 func (a *AccountActions) recoverLostRuntime(ctx context.Context, lost private.Activation) bool {
-	a.switchMu.Lock()
+	if !a.switchMu.TryLock() {
+		return true
+	}
 	defer a.switchMu.Unlock()
 	if ctx.Err() != nil {
 		return false
@@ -78,7 +92,9 @@ func (a *AccountActions) recoverLostRuntime(ctx context.Context, lost private.Ac
 		}
 		defer end()
 	}
-	a.removeMu.Lock()
+	if !a.removeMu.TryLock() {
+		return true
+	}
 	exists, err := a.accountExists(ctx, lost.Provider, lost.Account)
 	var before store.ProviderActivation
 	var attempt private.Activation
@@ -97,9 +113,9 @@ func (a *AccountActions) recoverLostRuntime(ctx context.Context, lost private.Ac
 		return false
 	}
 	log.Printf("provider %s: runtime lost on generation %d, starting generation %d", lost.Provider, lost.Generation, attempt.Generation)
-	if _, problem := a.runSwitch(context.WithoutCancel(ctx), before, attempt, nil, switchRecover); problem != nil {
+	if row, problem := a.runSwitch(context.WithoutCancel(ctx), before, attempt, nil, switchRecover); problem != nil {
 		log.Printf("provider %s: recovery of generation %d failed: %s", lost.Provider, lost.Generation, problem.Message)
-		return true
+		return row.State != contract.ProviderHeld
 	}
 	return false
 }

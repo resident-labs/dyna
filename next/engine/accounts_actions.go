@@ -58,9 +58,7 @@ type AccountActions struct {
 	switchMu               sync.Mutex
 	switchWait, switchPoll time.Duration
 	healMu                 sync.Mutex
-	healing                map[contract.AccountProvider]bool
-	healAfter              map[contract.AccountProvider]time.Time
-	healCooldown           time.Duration
+	healing                map[contract.AccountProvider]*runtimeRecovery
 	healWG                 sync.WaitGroup
 	// models is each credential's models as the proxy listed them at modelsAt; loading is set while a background read runs.
 	modelsMu sync.Mutex

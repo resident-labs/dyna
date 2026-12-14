@@ -532,6 +532,7 @@ func (a *AccountActions) runSwitch(ctx context.Context, before store.ProviderAct
 	if err := a.service.store.PublishProviderActivation(ctx, attempt, a.service.now()); err != nil {
 		return hold(fmt.Sprintf("publishing the new account failed: %v", err))
 	}
+	a.cancelSupersededRecovery(attempt)
 	return store.ProviderActivation{Activation: attempt, State: contract.ProviderActive, Live: attempt}, nil
 }
 
