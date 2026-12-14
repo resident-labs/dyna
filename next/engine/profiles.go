@@ -117,6 +117,9 @@ func validateProfiles(profiles map[contract.ProfileName]profile) error {
 			if p.Provider != contract.ModelProviderMistral {
 				return fmt.Errorf("profile %q: a vibe profile has provider mistral", name)
 			}
+			if !p.Images {
+				return fmt.Errorf("profile %q: Vibe cannot disable images; use --images on or choose a different harness", name)
+			}
 		default:
 			return fmt.Errorf("profile %q: harness is pig, agy or vibe", name)
 		}

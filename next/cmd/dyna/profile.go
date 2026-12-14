@@ -135,7 +135,7 @@ func profileCommand(getClient func() client) *cobra.Command {
 	set.Flags().StringVar(&model, "model", "", "the model it runs")
 	set.Flags().StringSliceVar(&allowed, "allowed-models", nil, "every model a session on it may call (MODEL[,MODEL...])")
 	set.Flags().StringVar(&thinking, "thinking", "", "off, minimal, low, medium, high, xhigh, max or native (Vibe only)")
-	set.Flags().StringVar(&images, "images", "", "on or off")
+	set.Flags().StringVar(&images, "images", "", "on or off (Vibe supports on only)")
 	set.Flags().IntVar(&taste, "taste", 0, "rating 0..10")
 	set.Flags().IntVar(&diagnostics, "diagnostics", 0, "rating 0..10")
 	set.Flags().IntVar(&intelligence, "intelligence", 0, "rating 0..10")

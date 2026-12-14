@@ -94,6 +94,7 @@ func TestProfileSetVibeRequiresIsolatedPair(t *testing.T) {
 		"other ACP harness": func(p *contract.Profile) { p.Harness = contract.HarnessAgy },
 		"proxy provider":    func(p *contract.Profile) { p.Provider = contract.ModelProviderOpenAI },
 		"proxy pin":         func(p *contract.Profile) { p.AccountProvider = contract.ProviderOpenAI },
+		"images off":        func(p *contract.Profile) { p.Images = new(false) },
 		"model not allowed": func(p *contract.Profile) { p.Model = "unknown" },
 		"native on pig": func(p *contract.Profile) {
 			p.Harness, p.Provider, p.Thinking = contract.HarnessPig, contract.ModelProviderOpenAI, contract.ThinkingNative
