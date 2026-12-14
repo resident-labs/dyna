@@ -94,6 +94,7 @@ type fakeClient struct {
 	setSize        contract.SessionSetSizeRequest
 	setBranch      contract.SessionSetBranchRequest
 	clear          contract.SessionClearRequest
+	replaceBox     contract.SessionReplaceBoxRequest
 	restart        contract.SessionRestartRequest
 	refresh        contract.SessionRefreshRequest
 	refreshed      contract.SessionRefreshResponse
@@ -311,6 +312,10 @@ func (f *fakeClient) SessionClose(_ context.Context, q contract.SessionCloseRequ
 }
 func (f *fakeClient) SessionResponsibilities(context.Context, contract.SessionResponsibilitiesRequest) (contract.SessionResponsibilitiesResponse, error) {
 	return contract.SessionResponsibilitiesResponse{}, nil
+}
+func (f *fakeClient) SessionReplaceBox(_ context.Context, q contract.SessionReplaceBoxRequest) (contract.SessionReplaceBoxResponse, error) {
+	f.replaceBox = q
+	return contract.SessionReplaceBoxResponse{Box: "new_box"}, nil
 }
 func (f *fakeClient) SessionRestart(_ context.Context, q contract.SessionRestartRequest) (contract.SessionRestartResponse, error) {
 	f.restart = q
@@ -585,6 +590,18 @@ func TestSessionClearMapsID(t *testing.T) {
 		t.Fatal("clear accepted a missing session")
 	}
 }
+func TestSessionReplaceBox(t *testing.T) {
+	f := &fakeClient{}
+	for _, args := range [][]string{{"s", "--host", "other"}, {"s", "--box", "old"}, {"--box", "old", "--host", "other"}} {
+		if _, err := execCLI(f, append([]string{"session", "replace-box"}, args...)...); err == nil {
+			t.Fatalf("accepted %v", args)
+		}
+	}
+	if out := runCLI(t, f, "session", "replace-box", "s", "--box", "old", "--host", "other"); out != "new_box\n" || f.replaceBox != (contract.SessionReplaceBoxRequest{Session: "s", Box: "old", Host: "other"}) {
+		t.Fatalf("request %+v, output %q", f.replaceBox, out)
+	}
+}
+
 func TestSessionRestartMapsID(t *testing.T) {
 	f := &fakeClient{}
 	runCLI(t, f, "session", "restart", "s")
