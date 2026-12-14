@@ -43,6 +43,7 @@ case "$1" in
   id=$(printf '%s' "$7" | sha256sum | cut -d' ' -f1)
   echo "$id true ${7#*=}" > "$5"
   echo "$5" > "$id"
+  if test -e changed-id; then printf '%064d\n' 1; else echo "$id"; fi
   test ! -e bad-run;;
  rm)
   file=$(cat "$4")
@@ -51,22 +52,40 @@ case "$1" in
   if test "$2" = '-i'; then
    test -f "$3"
    test "$8" = "fixture-runtime-boot"
+   if test "$6" = retire && test -e failed-retire; then exit 125; fi
    if test -e status; then cat status; exit; fi
    if test "$6" = retire; then touch "$3-$7.retired"; exit; fi
    if test -e "$3-$7.retired"; then printf '%s' '-'; exit; fi
    exec "$TEST_BINARY" fixture-link "$7"
   else
    test -f "$2"; test "$5" = probe; test ! -e unready
+   if test -e changed-process; then echo new >process-incarnation; fi
+   if test -e receipt-failure; then touch "$FAKE_RECEIPT_BLOCK"; fi
    if test -e rebooted; then printf replacement-boot-id; else printf fixture-runtime-boot; fi
   fi;;
  *) exit 125;;
 esac
 `
 
+// The local metadata collector emits one opaque fingerprint. The Podman
+// package owns normalization and process inspection; only the supervisor's
+// two observations and the readiness probe between them matter here.
+const captureFixture = `#!/bin/sh
+set -eu
+cd "$FAKE_PODMAN"
+test "$3" = -- && test "${#4}" = 64 && test -f "$4" && test "${#5}" = 64 || exit 1
+echo capture >>log
+test ! -e missing-capture
+if test -e process-incarnation; then printf '%064d\n' 2; else printf '%064d\n' 1; fi
+`
+
 func fixture(t *testing.T) (*Supervisor, private.Activation) {
 	t.Helper()
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "podman"), []byte(podmanFixture), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "perl"), []byte(captureFixture), 0700); err != nil {
 		t.Fatal(err)
 	}
 	binary, err := os.Executable()
@@ -407,7 +426,7 @@ func TestSmokeUsesNoVendorOrWorkspaceAndVerifiesRemoval(t *testing.T) {
 	fixture(t)
 	t.Setenv("FAKE_SMOKE", "1")
 	var report strings.Builder
-	if err := Smoke(t.Context(), &report); err != nil {
+	if err := Smoke(t.Context(), &report, false); err != nil {
 		t.Fatal(err)
 	}
 	commands := logCalls(t)
@@ -417,7 +436,7 @@ func TestSmokeUsesNoVendorOrWorkspaceAndVerifiesRemoval(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(os.Getenv("FAKE_PODMAN"), "stuck"), nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := Smoke(t.Context(), io.Discard); err == nil || !strings.Contains(err.Error(), "smoke cleanup") {
+	if err := Smoke(t.Context(), io.Discard, false); err == nil || !strings.Contains(err.Error(), "smoke cleanup") {
 		t.Fatalf("unverified cleanup: %v", err)
 	}
 }
@@ -449,5 +468,166 @@ func TestStopRequiresReceiptedIDGoneAfterRename(t *testing.T) {
 	}
 	if err := s.Stop(ctx, a); err != nil {
 		t.Fatalf("confirmed ID absence: %v", err)
+	}
+}
+
+func TestFailedLookupAllowsOnlyStrictReconnect(t *testing.T) {
+	for adapter, setup := range map[string]func(*testing.T) (*Supervisor, private.Activation){"pig": fixture, "agy": proofFixture} {
+		t.Run(adapter, func(t *testing.T) {
+			s, a := setup(t)
+			ctx := t.Context()
+			if err := s.Start(ctx, a); err != nil {
+				t.Fatal(err)
+			}
+			id, _, err := s.receipt(a)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, before, _ := s.AgyProof(a)
+			check := func(ctx context.Context) {
+				t.Helper()
+				for _, err := range []error{
+					s.Retire(ctx, a, "session", "generation"),
+					s.Serve(ctx, a, "session", "generation", http.NotFoundHandler()),
+					s.Resume(ctx, a, "session", "generation", http.NotFoundHandler()),
+				} {
+					if !errors.Is(err, ErrDisconnected) || errors.Is(err, ErrRuntimeLost) {
+						t.Fatalf("failed observation: %v", err)
+					}
+				}
+			}
+			for _, fault := range []string{"unknown", "bad-inspect"} {
+				path := filepath.Join(s.Layout.Data, fault)
+				if err := os.WriteFile(path, nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+				check(ctx)
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			expired, cancel := context.WithTimeout(ctx, 0)
+			defer cancel()
+			check(expired)
+			if strings.Contains(logCalls(t), "exec -i") {
+				t.Fatal("opened a link on an unverified runtime")
+			}
+			if _, after, err := s.AgyProof(a); adapter == "agy" && (err != nil || after != before) {
+				t.Fatal("failed command revoked boot")
+			}
+			if err := os.WriteFile(filepath.Join(s.Layout.Data, "status"), []byte(provider.AtCapacity), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Resume(ctx, a, "session", "generation", http.NotFoundHandler()); !errors.Is(err, ErrCapacity) {
+				t.Fatalf("retry: %v", err)
+			}
+			if log := logCalls(t); strings.Count(log, "run --detach") != 1 || !strings.Contains(log, "exec -i "+id+" "+runtimeBinary+" provider-link resume ") {
+				t.Fatal("did not strictly resume the original runtime")
+			}
+		})
+	}
+}
+
+func TestInvalidRuntimeEvidenceDeniesLinkAndRevokesProof(t *testing.T) {
+	for adapter, setup := range map[string]func(*testing.T) (*Supervisor, private.Activation){"pig": fixture, "agy": proofFixture} {
+		for _, fault := range []string{"absent", "stopped", "foreign", "unlabelled", "invalid-id", "other-id", "no-receipt", "invalid-boot"} {
+			t.Run(adapter+"/"+fault, func(t *testing.T) {
+				s, a := setup(t)
+				if err := s.Start(t.Context(), a); err != nil {
+					t.Fatal(err)
+				}
+				_, revoked, _ := s.AgyProof(a)
+				id, _, err := s.receipt(a)
+				if err != nil {
+					t.Fatal(err)
+				}
+				path := filepath.Join(s.Layout.Data, name(a))
+				switch fault {
+				case "absent":
+					err = os.Remove(path)
+				case "stopped":
+					err = os.WriteFile(path, []byte(id+" false "+identity(a)), 0600)
+				case "foreign":
+					err = os.WriteFile(path, []byte(id+" true "+strings.Repeat("a", 64)), 0600)
+				case "unlabelled":
+					err = os.WriteFile(path, []byte(id+" true"), 0600)
+				case "invalid-id":
+					err = os.WriteFile(path, []byte("invalid true "+identity(a)), 0600)
+				case "other-id":
+					err = os.WriteFile(path, []byte(strings.Repeat("a", 64)+" true "+identity(a)), 0600)
+				case "no-receipt":
+					err = os.Remove(s.Layout.ProviderBoot(identity(a)))
+				case "invalid-boot":
+					err = os.WriteFile(s.Layout.ProviderBoot(identity(a)), []byte(id+" invalid boot receipt"), 0600)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := s.Resume(t.Context(), a, "session", "generation", http.NotFoundHandler()); !errors.Is(err, ErrRuntimeLost) || errors.Is(err, ErrDisconnected) {
+					t.Fatalf("identity loss: %v", err)
+				}
+				if strings.Contains(logCalls(t), "exec -i") {
+					t.Fatal("opened a link on a lost runtime")
+				}
+				if adapter == "agy" {
+					select {
+					case <-revoked:
+					default:
+						t.Fatal("proof survived loss")
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestProofSmokeUsesInertBindsAndRequiresBothObservations(t *testing.T) {
+	for _, fault := range []string{"", "missing-capture", "changed-process"} {
+		t.Run(fault, func(t *testing.T) {
+			s, _ := fixture(t)
+			t.Setenv("TMPDIR", s.Layout.Data)
+			t.Setenv("FAKE_SMOKE", "1")
+			if fault != "" {
+				if err := os.WriteFile(filepath.Join(s.Layout.Data, fault), nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var report strings.Builder
+			err := Smoke(t.Context(), &report, true)
+			commands := logCalls(t)
+			if !strings.Contains(commands, "provider-runtime smoke") || !strings.Contains(commands, "--network=none") || strings.Count(commands, "--volume") != 4 || !strings.Contains(commands, "rm --force") {
+				t.Fatalf("unexpected proof smoke: %s", commands)
+			}
+			for _, mount := range []string{s.Binary + ":" + box.AgyBinary + ":ro", "/empty-marker:" + provider.TokenPath + ":ro", "/empty-exit:" + provider.EgressDir + ":ro"} {
+				if !strings.Contains(commands, mount) {
+					t.Fatalf("missing inert bind %s", mount)
+				}
+			}
+			if dirs, err := filepath.Glob(filepath.Join(s.Layout.Data, "dyna-provider-smoke-*")); err != nil || len(dirs) != 0 {
+				t.Fatal("fixture directory left behind")
+			}
+			if fault != "" {
+				if !errors.Is(err, ErrRuntimeLost) || strings.Contains(commands, "exec -i") || report.Len() != 0 {
+					t.Fatalf("accepted unknown or changed process: %v %s", err, commands)
+				}
+				return
+			}
+			if err != nil || strings.Count(commands, "capture\n") != 2 || !strings.Contains(report.String(), "ownership verified") || !strings.Contains(report.String(), "Same worker reconnected") {
+				t.Fatalf("proof smoke: %v %s", err, commands)
+			}
+		})
+	}
+}
+
+func TestRetireCommandFailureIsNotADisconnect(t *testing.T) {
+	s, a := fixture(t)
+	if err := s.Start(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(s.Layout.Data, "failed-retire"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Retire(t.Context(), a, "session", "generation"); err != ErrRetirementUnconfirmed {
+		t.Fatalf("retire: %v", err)
 	}
 }

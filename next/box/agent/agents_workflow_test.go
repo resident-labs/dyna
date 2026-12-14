@@ -18,6 +18,7 @@ import (
 	"github.com/resident-labs/dyna/harness/pig"
 	"github.com/resident-labs/dyna/harness/pig/pigtest"
 	"github.com/resident-labs/dyna/harness/testutil"
+	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
 // pigAgents runs agents on real PiG sessions against the scripted model, working in work, with post going to posted.
@@ -33,8 +34,8 @@ func pigAgents(t *testing.T, model *pigtest.Model, work string, post agentPost) 
 	engine := newAgentRecorder()
 	return NewAgents(context.Background(), AgentsConfig{
 		Engine: engine, Transcript: NewTranscript(&transcriptEngine{}, sessions), Sessions: sessions, Slots: 4,
-		Open: func(ctx context.Context, turn contract.AgentTurn, dir string, toolCall func()) (agentSession, error) {
-			return openAgent(ctx, agentBox{AgentDir: agentDir, Workdir: work, Core: "core", Post: post}, models, turn, dir, toolCall)
+		Open: func(ctx context.Context, turn contract.AgentTurn, dir string, schema *jsonschema.Schema, toolCall func()) (agentSession, error) {
+			return openAgent(ctx, agentBox{AgentDir: agentDir, Workdir: work, Core: "core", Post: post}, models, turn, dir, schema, toolCall)
 		},
 	}), engine
 }
@@ -225,7 +226,7 @@ func TestWorkerPostWaitIsBounded(t *testing.T) {
 		}
 		turn, stop := context.WithCancel(t.Context())
 		defer stop()
-		tool := worker.postTool(turn, func(context.Context, string, []string) error { return nil })
+		tool := worker.postTool(turn, func(context.Context, string, string, []string) error { return nil })
 		args := json.RawMessage(`{"text":"Need a decision","waitForSteer":true}`)
 		start := time.Now()
 		result, err := tool.Execute(t.Context(), "ask", args, nil)
@@ -316,7 +317,7 @@ func TestAgentShellAndToolPostAsTheSameTurn(t *testing.T) {
 	engine := newAgentRecorder()
 	agents := NewAgents(t.Context(), AgentsConfig{
 		Engine: engine, Transcript: NewTranscript(&transcriptEngine{}, sessions), Sessions: sessions,
-		Open: func(ctx context.Context, turn contract.AgentTurn, dir string, toolCall func()) (agentSession, error) {
+		Open: func(ctx context.Context, turn contract.AgentTurn, dir string, schema *jsonschema.Schema, toolCall func()) (agentSession, error) {
 			shell, err := client.agentShell(ctx, turn.ID, sockets, shims)
 			if err != nil {
 				return nil, err
@@ -324,7 +325,7 @@ func TestAgentShellAndToolPostAsTheSameTurn(t *testing.T) {
 			box := agentBox{AgentDir: agentDir, Workdir: work, Core: "core", Shell: shell, Post: func(ctx context.Context, id contract.AgentID, text string, paths []string) error {
 				return client.AgentPost(ctx, contract.AgentPostRequest{ID: id, Text: text})
 			}}
-			return openAgent(ctx, box, models, turn, dir, toolCall)
+			return openAgent(ctx, box, models, turn, dir, schema, toolCall)
 		},
 	})
 	turn := workflowTurn("turn-1", "post twice")

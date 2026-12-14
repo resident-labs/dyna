@@ -67,8 +67,20 @@ func Worker(ctx context.Context, run func(context.Context, *http.Client) error) 
 	return serveWorker(ctx, local, run, 10*time.Minute)
 }
 
+type workerLink struct {
+	*http.ClientConn
+	replaced chan struct{}
+}
+
 type transport struct {
-	active atomic.Pointer[http.ClientConn]
+	active atomic.Pointer[workerLink]
+}
+
+// CurrentLink binds a terminal request and its replacement signal to the
+// same connection. A swap cannot move that request onto the next link.
+func (t *transport) CurrentLink() (http.RoundTripper, <-chan struct{}) {
+	link := t.active.Load()
+	return link, link.replaced
 }
 
 // RoundTrip sends exactly once. On disconnect the caller owns any recovery;
@@ -142,7 +154,8 @@ func serveWorker(ctx context.Context, listener *net.UnixListener, run func(conte
 			continue
 		}
 		disconnected = time.Time{}
-		if old := t.active.Swap(session); old != nil {
+		if old := t.active.Swap(&workerLink{session, make(chan struct{})}); old != nil {
+			close(old.replaced)
 			old.Close()
 		} else {
 			go func() {
