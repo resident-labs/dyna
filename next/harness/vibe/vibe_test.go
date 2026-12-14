@@ -1,0 +1,234 @@
+package vibe
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/harness"
+	"github.com/resident-labs/dyna/harness/acp"
+	"github.com/resident-labs/dyna/harness/agy/fakeagent"
+)
+
+func TestMain(m *testing.M) {
+	if os.Getenv("VIBE_TEST_DISABLE_KEYRING") == "1" && os.Getenv("VIBE_HOME") != "" {
+		fakeagent.RunVibe(os.Stdin, os.Stdout)
+		return
+	}
+	os.Exit(m.Run())
+}
+
+func put(t *testing.T, path, text string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(text), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+func read(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+func fixture(t *testing.T) Config {
+	t.Helper()
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	account := t.TempDir()
+	env, auth := filepath.Join(account, ".env"), filepath.Join(account, "auth_mechanism.json")
+	put(t, env, "MISTRAL_API_KEY=fixture-secret-only\n")
+	put(t, auth, `{"version":1,"mechanism":"api_key"}`)
+	c := Config{Binary: binary, Dir: t.TempDir(), Home: t.TempDir(), EnvFile: env, AuthFile: auth, SessionDir: t.TempDir(), Proxy: "127.0.0.1:9876", Generation: "a", Model: contract.ModelChoice{Provider: contract.ModelProviderMistral, ID: "mistral-large-4-0", Thinking: contract.ThinkingLow}, Instructions: "session rules @/root/image.png"}
+	for _, name := range []string{"sandbox", "read", "write"} {
+		c.MCPServers = append(c.MCPServers, acp.MCPServer{Name: name, URL: "http://127.0.0.1:12345/" + name, Headers: map[string]string{"X-Dyna-Conversation": "transport-fixture"}})
+	}
+	return c
+}
+func open(t *testing.T, c Config) *Harness {
+	t.Helper()
+	h, err := Prepare(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := h.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := h.Connect(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Bind(t.Context(), contract.ConversationStart{Generation: c.Generation, Recovery: "only once"}); err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
+func TestPolicyAndCredentials(t *testing.T) {
+	c := fixture(t)
+	c.Model.Thinking = "native"
+	t.Setenv("MISTRAL_API_KEY", "never-inherit")
+	t.Setenv("NODE_OPTIONS", "never-inherit")
+	h := open(t, c)
+	home := filepath.Join(c.Home, "vibe")
+	cmd := h.adapter.Command("/private/tmp")
+	if !slices.Equal(cmd.Args, []string{c.Binary}) || cmd.Dir != c.Dir || !slices.Contains(cmd.Env, "HTTPS_PROXY=http://"+c.Proxy) || !slices.Contains(cmd.Env, "VIBE_HOME="+home) || !slices.Contains(cmd.Env, "VIBE_TEST_DISABLE_KEYRING=1") || strings.Contains(strings.Join(cmd.Env, " "), "never-inherit") {
+		t.Fatal("ambient executable, environment, cwd or credentials")
+	}
+	for _, source := range []string{c.EnvFile, c.AuthFile} {
+		path := filepath.Join(home, filepath.Base(source))
+		info, err := os.Lstat(path)
+		if err != nil || info.Mode() != 0600 || read(t, path) != read(t, source) || h.adapter.Policy[path] != nil {
+			t.Fatal("sign-in not private and byte exact")
+		}
+	}
+	config := read(t, filepath.Join(home, "config.toml"))
+	wire := read(t, filepath.Join(c.Home, "fake.log"))
+	for _, bad := range []string{"read_*", "write_*", "thinking =", "fixture-secret-only", "authenticate", "session/set_config_option"} {
+		if strings.Contains(config+wire, bad) {
+			t.Errorf("unexpected %q in policy or wire", bad)
+		}
+	}
+	if !strings.Contains(wire, `"name":"addon_1"`) || !strings.Contains(config, tools) || !strings.Contains(config, `active_model = "mistral-large-4-0"`) {
+		t.Fatal("model or namespace was not pinned")
+	}
+	put(t, filepath.Join(home, "agents", "dyna.toml"), `enabled_tools=["*"]`)
+	if _, err := h.Start(t.Context(), "t", []contract.TurnInput{{Delivery: 5, Text: "must not run"}}, nil); err == nil || !h.StateLost() {
+		t.Fatal("policy change must stop the CLI")
+	}
+	if ok, err := h.Delivered(t.Context(), 5); err != nil || ok {
+		t.Fatal("unwritten prompt was consumed")
+	}
+}
+
+func TestNegotiationFailsBeforeInput(t *testing.T) {
+	for _, mode := range []string{"setup", "old", "no-http", "no-load", "bad-agent", "bad-mode", "bad-model", "unlisted-model", "bad-thinking", "unlisted-thinking"} {
+		t.Run(mode, func(t *testing.T) {
+			c := fixture(t)
+			put(t, filepath.Join(c.Home, "fixture"), mode)
+			h, err := Prepare(c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := h.Connect(t.Context()); err != ErrSetup || h.StateLost() {
+				t.Fatalf("negotiation: %v", err)
+			}
+			if err := h.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(h.SessionFile()); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("setup wrote a transcript")
+			}
+		})
+	}
+}
+
+func TestExactLoadAndSerialDelivery(t *testing.T) {
+	ctx := t.Context()
+	c := fixture(t)
+	h := open(t, c)
+	if err := h.SetPromptSections(ctx, []contract.ContextSection{{Key: contract.ContextCwd, Text: "@~/picture.jpg"}}); err != nil {
+		t.Fatal(err)
+	}
+	first := []contract.TurnInput{{Delivery: 1, Text: "say first"}}
+	got, err := h.Start(ctx, "turn", first, func() {
+		if err := h.Steer(ctx, contract.TurnInput{Delivery: 2, Text: "say second"}); err != nil {
+			t.Error(err)
+		}
+	})
+	if err != nil || got.Final != "first\n\nsecond" || got.Usage.InputTokens != 200 || !h.CanPark() {
+		t.Fatalf("start: %+v %v", got, err)
+	}
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	c.Resume = h.SessionFile()
+	for mode, want := range map[string]error{"setup": ErrSetup, "missing": ErrStateLost} {
+		put(t, filepath.Join(c.Home, "fixture"), mode)
+		h, err := Prepare(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := h.Connect(ctx); err != want || h.StateLost() != (want == ErrStateLost) {
+			t.Fatalf("%s: %v", mode, err)
+		}
+		if err := h.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(t, filepath.Join(c.Home, "fixture"), "")
+	again := open(t, c)
+	if again.session != h.session {
+		t.Fatal("session changed")
+	}
+	if ok, err := again.Delivered(ctx, 2); !ok || err != nil {
+		t.Fatalf("lost steer: %v", err)
+	}
+	if recovered, ok, err := again.Recover("turn", first); err != nil || !ok || recovered.Final != got.Final {
+		t.Fatalf("recovery: %+v %v", recovered, err)
+	}
+	if err := again.SetPromptSections(ctx, []contract.ContextSection{{Key: "preamble", Text: "updated session rules"}}); err != nil {
+		t.Fatal(err)
+	}
+	got, err = again.Start(ctx, "later", []contract.TurnInput{{Delivery: 3, Text: "/clear @/private/image.png"}}, nil)
+	if err != nil || got.Final != "ok" {
+		t.Fatalf("later turn: %+v %v", got, err)
+	}
+	wire := read(t, filepath.Join(c.Home, "fake.log"))
+	mirror := read(t, c.Resume)
+	if !strings.Contains(wire, "Changed section preamble") || strings.Count(wire, "<dyna_instructions>") > 1 || strings.Count(wire, "only once") != 1 || strings.Count(wire, `"session/new"`) != 1 || strings.Count(wire, `"session/load"`) != 3 || strings.Contains(wire, "@/") || strings.Contains(wire, "@~") || !strings.Contains(wire, "@\u200b/private/image.png") || strings.Contains(mirror, "REPLAYED HISTORY") || strings.Contains(mirror, "session rules") || !strings.Contains(mirror, "/clear @/private/image.png") {
+		t.Fatal("unexpected replay, native mention, or hidden text in mirror")
+	}
+	changed := c.Model
+	changed.Thinking = contract.ThinkingHigh
+	if _, err := again.TransferModel(ctx, "t", changed, 0, ""); !errors.Is(err, harness.ErrRefused) {
+		t.Fatal("hot fallback")
+	}
+	c.Generation = "other"
+	if _, err := Prepare(c); err != ErrStateLost {
+		t.Fatalf("other generation: %v", err)
+	}
+}
+
+func TestFailureAndCancel(t *testing.T) {
+	for _, text := range []string{"rpc-error", "maxtokens", "hold", "stubborn", "crash"} {
+		t.Run(text, func(t *testing.T) {
+			c := fixture(t)
+			c.CancelTimeout = 250 * time.Millisecond
+			h := open(t, c)
+			result, err := h.Start(t.Context(), "turn", []contract.TurnInput{{Delivery: 1, Text: text}}, func() {
+				if text == "hold" || text == "stubborn" {
+					_ = h.Abort(context.Background())
+				}
+			})
+			switch text {
+			case "rpc-error":
+				if err != nil || result.Cause != contract.CauseHarnessFailed || h.StateLost() || strings.Contains(result.Error, "private") {
+					t.Fatalf("unmasked or retryable refusal: %+v %v", result, err)
+				}
+			case "maxtokens":
+				if err != nil || result.Cause != contract.CauseOutputLimit {
+					t.Fatal(result, err)
+				}
+			case "hold":
+				if err != nil || result.Outcome != contract.TurnStopped || h.StateLost() {
+					t.Fatal(result, err)
+				}
+			default:
+				if err == nil || !h.StateLost() || h.CanPark() {
+					t.Fatalf("unconfirmed prompt reusable: %+v %v", result, err)
+				}
+			}
+		})
+	}
+}

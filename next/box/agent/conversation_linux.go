@@ -22,8 +22,10 @@ import (
 	"github.com/resident-labs/dyna/box/provider"
 	"github.com/resident-labs/dyna/box/sandboxmcp"
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/harness/acp"
 	"github.com/resident-labs/dyna/harness/agy"
 	"github.com/resident-labs/dyna/harness/pig"
+	"github.com/resident-labs/dyna/harness/vibe"
 )
 
 // RunConversation serves one engine-bound generation. The supervisor supplies
@@ -31,7 +33,7 @@ import (
 // tools or restoration from the engine's visible transcript happens here.
 func RunConversation(ctx context.Context, link *http.Client) error {
 	worker := conversationWorker{
-		agyBinary: box.AgyBinary, accountDir: "/run/dyna/account", agyProxy: provider.Proxy(ctx),
+		adapter: provider.Adapter(ctx), agyBinary: box.AgyBinary, vibeBinary: box.VibeBinary, accountDir: filepath.Dir(provider.VibeEnv), proxy: provider.Proxy(ctx),
 		resume: provider.Resuming(ctx),
 	}
 	return worker.run(ctx, link)
@@ -40,8 +42,9 @@ func RunConversation(ctx context.Context, link *http.Client) error {
 // These startup settings come from the provider supervisor, not the engine
 // stream, a room, or the worker's filesystem.
 type conversationWorker struct {
-	agyBinary, accountDir, agyProxy string
-	resume                          bool
+	adapter                                  contract.Harness
+	agyBinary, vibeBinary, accountDir, proxy string
+	resume                                   bool
 }
 
 // A runningConversation is the resource the supervisor can park. The same
@@ -85,12 +88,15 @@ func (w conversationWorker) run(ctx context.Context, link *http.Client) error {
 	if err := ai.ConfigureHTTPDispatcher(int(contract.ModelWireIdleTimeout.Milliseconds())); err != nil {
 		return err
 	}
-	if hello.Harness == contract.HarnessAgy && w.agyProxy == "" {
-		return errors.New("agy runtime requires its provider's outbound proxy")
+	if hello.Harness != w.adapter {
+		return errors.New("conversation does not match the provider adapter")
+	}
+	if hello.Harness != contract.HarnessPig && w.proxy == "" {
+		return errors.New("ACP runtime requires its provider outbound proxy")
 	}
 	go client.Run(ctx)
 	if hello.Agent {
-		if hello.Harness == contract.HarnessAgy {
+		if hello.Harness != contract.HarnessPig {
 			return serveAgentTurns(ctx, client, hello, home, w.openACPAgent(client, hello, home, cwd))
 		}
 		return runAgentConversation(ctx, client, hello, home, cwd)
@@ -134,14 +140,20 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 	}
 	mux := http.NewServeMux()
 	var sandbox *sandboxmcp.Server
-	if hello.Harness == contract.HarnessAgy {
+	if hello.Harness != contract.HarnessPig {
 		sandbox = sandboxmcp.New(remote, runner.Turn, nil)
 		mux.Handle(agySandboxPath, sandbox)
 		mux.Handle(agyDynaPath, dyna.Agy())
 	} else {
 		mux.Handle("/dyna/", dyna)
 	}
-	server, err := serveConversation(ctx, client.http, runner.ModelPin, mux)
+	var server *conversationServer
+	if hello.Harness == contract.HarnessVibe {
+		grantMCP(mux, client, hello, contract.GitHubAgyPath)
+		server, err = serveScoped(ctx, runner.ModelPin, mux)
+	} else {
+		server, err = serveConversation(ctx, client.http, runner.ModelPin, mux)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -229,17 +241,35 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 		}
 		session.Activity, session.Finished = activity.set, activity.finish
 		c.native = &handoffStart{boxHarness: session, file: session.SessionFile, sessions: sessions, path: marker, rec: record}
-	case contract.HarnessAgy:
-		servers := []agy.MCPServer{
+	case contract.HarnessAgy, contract.HarnessVibe:
+		servers := []acp.MCPServer{
 			{Name: "dyna", URL: server.URL + agyDynaPath, Headers: server.Headers},
 			{Name: "sandbox", URL: server.URL + agySandboxPath, Headers: server.Headers},
 		}
 		servers = append(servers, server.acpMCP(hello, contract.GitHubAgyPath)...)
+		startup, cancel := context.WithTimeout(ctx, box.SessionStartupBudget)
+		defer cancel()
+		if hello.Harness == contract.HarnessVibe {
+			cfg := w.vibeConfig(hello, home, cwd, sessions, resume, servers)
+			cfg.ReadFiles, cfg.Activity, cfg.Finished = remote.ReadFiles, activity.set, activity.finish
+			h, err := vibe.Prepare(cfg)
+			if err == nil {
+				err = h.Connect(startup)
+			}
+			if err == vibe.ErrStateLost {
+				return nil, provider.ErrStateLost
+			}
+			if err != nil && (h == nil || err != vibe.ErrSetup) {
+				return nil, err
+			}
+			session := &vibeSession{Harness: h, acpSetup: acpSetup{connect: h.Connect, refusal: err}}
+			reporter.stateLost = h.StateLost
+			c.native = session
+			break
+		}
 		cfg := w.agyConfig(hello, home, cwd, sessions, resume, servers)
 		cfg.Notice, cfg.ReadFiles, cfg.SearchWeb = notice, remote.ReadFiles, hello.SearchWeb
-		startup, cancel := context.WithTimeout(ctx, box.SessionStartupBudget)
 		session, err := startAgySession(startup, cfg, activity)
-		cancel()
 		if err == agy.ErrStateLost {
 			return nil, provider.ErrStateLost
 		}
@@ -378,6 +408,10 @@ func (c *Client) runtimeHello(ctx context.Context) (contract.RuntimeHello, error
 			if hello.Model.Provider == contract.ModelProviderAnthropic || hello.Model.Provider == contract.ModelProviderOpenAI {
 				return hello, nil
 			}
+		case contract.HarnessVibe:
+			if hello.Model.Provider == contract.ModelProviderMistral {
+				return hello, nil
+			}
 		case contract.HarnessAgy:
 			if hello.Model.Provider == contract.ModelProviderGoogle {
 				return hello, nil
@@ -433,26 +467,37 @@ func (c conversationReporter) TurnOutput(ctx context.Context, result contract.Tu
 
 // acpMCP uses exactly the room grant and private headers used for PiG. A
 // room server named github takes precedence over the engine's GitHub route.
-func (s *conversationServer) acpMCP(hello contract.RuntimeHello, githubPath string) []agy.MCPServer {
+func (s *conversationServer) acpMCP(hello contract.RuntimeHello, githubPath string) []acp.MCPServer {
 	room := s.roomMCP(hello.MCP)
-	servers := make([]agy.MCPServer, 0, len(room)+1)
+	servers := make([]acp.MCPServer, 0, len(room)+1)
 	for _, name := range hello.MCP {
 		grant := room[name]
-		servers = append(servers, agy.MCPServer{Name: name, URL: grant.URL, Headers: grant.Headers})
+		servers = append(servers, acp.MCPServer{Name: name, URL: grant.URL, Headers: grant.Headers})
 	}
 	if _, taken := room["github"]; hello.GitHub && !taken {
-		servers = append(servers, agy.MCPServer{Name: "github", URL: s.URL + githubPath, Headers: s.Headers})
+		servers = append(servers, acp.MCPServer{Name: "github", URL: s.URL + githubPath, Headers: s.Headers})
 	}
 	return servers
 }
 
-func (w conversationWorker) agyConfig(hello contract.RuntimeHello, home, cwd, sessions, resume string, servers []agy.MCPServer) agy.Config {
+func (w conversationWorker) agyConfig(hello contract.RuntimeHello, home, cwd, sessions, resume string, servers []acp.MCPServer) agy.Config {
 	cfg := agy.Config{
-		Binary: w.agyBinary, Proxy: w.agyProxy, GeminiDir: filepath.Join(home, "agy"), AccountDir: w.accountDir, Dir: cwd, SessionDir: sessions,
+		Binary: w.agyBinary, Proxy: w.proxy, GeminiDir: filepath.Join(home, "agy"), AccountDir: w.accountDir, Dir: cwd, SessionDir: sessions,
 		Model: hello.Model, Instructions: hello.Instructions, ModelInstructions: hello.ModelInstructions, MCPServers: servers, New: resume == "",
 	}
 	if resume != "" {
 		cfg.Resume, cfg.HandoffGen = resume, hello.Generation
 	}
 	return cfg
+}
+
+type vibeSession struct {
+	*vibe.Harness
+	acpSetup
+}
+
+func (w conversationWorker) vibeConfig(hello contract.RuntimeHello, home, cwd, sessions, resume string, servers []acp.MCPServer) vibe.Config {
+	return vibe.Config{Binary: w.vibeBinary, Proxy: w.proxy, Home: home, Dir: cwd, SessionDir: sessions, Resume: resume, Generation: hello.Generation,
+		EnvFile: filepath.Join(w.accountDir, filepath.Base(provider.VibeEnv)), AuthFile: filepath.Join(w.accountDir, filepath.Base(provider.VibeAuth)),
+		Model: hello.Model, Instructions: hello.Instructions, ModelInstructions: hello.ModelInstructions, MCPServers: servers}
 }

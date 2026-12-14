@@ -32,6 +32,10 @@ func conversationIdle(harness contract.Harness) time.Duration {
 // No file listing, transfer from compute or profile resolution is involved.
 type openBoundAgent func(ctx context.Context, turn contract.AgentTurn, dir, resume string, schema *jsonschema.Schema, toolCall func()) (agentSession, error)
 
+// A clean setup refusal is a failed attempt, not a dead provider or a lost
+// generation. In particular the worker never claims to have started a prompt.
+var errAgentSetup = errors.New("the provider could not confirm the agent session or model")
+
 func serveAgentTurns(ctx context.Context, client *Client, hello contract.RuntimeHello, home string, open openBoundAgent) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -84,7 +88,7 @@ func serveAgentTurns(ctx context.Context, client *Client, hello contract.Runtime
 				last = m.ID
 				turnCtx, stop := agentContext(ctx, m)
 				run := &agentRunning{turn: m, cancel: stop}
-				if hello.Harness == contract.HarnessAgy {
+				if hello.Harness != contract.HarnessPig {
 					run.resultTool = acpResultTool
 				}
 				active = run
@@ -150,6 +154,11 @@ func (run *agentRunning) serveBound(ctx context.Context, client *Client, t *Tran
 	}
 	var calls atomic.Int32
 	session, err := open(ctx, turn, t.dir, resume, schema, func() { calls.Add(1) })
+	if err == errAgentSetup {
+		report, cancel := context.WithTimeout(context.WithoutCancel(ctx), agentSettle)
+		defer cancel()
+		return client.reportAgent(report, resume, contract.AgentEndedRequest{ID: turn.ID, Outcome: contract.TurnFailed, Error: err.Error(), Fresh: resume == ""})
+	}
 	if err != nil {
 		return "", nil, err
 	}
@@ -192,6 +201,10 @@ func (run *agentRunning) serveBound(ctx context.Context, client *Client, t *Tran
 	if !t.agentFileSettled(file) {
 		return "", nil, errors.New("agent transcript did not settle")
 	}
+	return client.reportAgent(report, file, ended)
+}
+
+func (client *Client) reportAgent(report context.Context, file string, ended contract.AgentEndedRequest) (string, <-chan struct{}, error) {
 	body, err := json.Marshal(ended)
 	if err != nil {
 		return "", nil, err

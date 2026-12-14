@@ -18,15 +18,24 @@ import (
 	"github.com/resident-labs/dyna/box/provider"
 	"github.com/resident-labs/dyna/box/sandboxmcp"
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/harness/acp"
 	"github.com/resident-labs/dyna/harness/agy"
+	"github.com/resident-labs/dyna/harness/vibe"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
+
+type acpHarness interface {
+	agentSession
+	conversations
+	SetPromptSections(context.Context, []contract.ContextSection) error
+	StateLost() bool
+}
 
 // Each workflow turn gets its own native CLI, engine pin and
 // listener. Only the engine-approved workspace tools and, where granted,
 // parent post and structured output are registered. No general Dyna server.
 type acpAgent struct {
-	*agy.Harness
+	acpHarness
 	remote compute.Dispatcher
 	id     contract.TurnID
 	mu     sync.Mutex
@@ -59,12 +68,7 @@ func (w conversationWorker) openACPAgent(client *Client, hello contract.RuntimeH
 		if len(tools) > 0 {
 			mux.Handle(agyDynaPath, a.roleTools(tools))
 		}
-		if len(hello.MCP) > 0 {
-			mux.Handle(contract.RuntimeMCPPath, roomMCPRoute(client.http.Transport))
-		}
-		if hello.GitHub && !slices.Contains(hello.MCP, "github") {
-			mux.Handle(contract.GitHubReadPath, modelRoute(client.http.Transport))
-		}
+		grantMCP(mux, client, hello, contract.GitHubReadPath)
 		// Discovery may run before Start, but without a turn pin the engine
 		// rejects calls to GitHub or an add-on, including after a result.
 		server, err := serveScoped(ctx, func() (contract.TurnID, string) { return a.turn(), "" }, mux)
@@ -76,31 +80,54 @@ func (w conversationWorker) openACPAgent(client *Client, hello contract.RuntimeH
 				server.Close()
 			}
 		}()
-		servers := []agy.MCPServer{{Name: "sandbox", URL: server.URL + agySandboxPath, Headers: server.Headers}}
+		servers := []acp.MCPServer{{Name: "sandbox", URL: server.URL + agySandboxPath, Headers: server.Headers}}
 		if len(tools) > 0 {
-			servers = append(servers, agy.MCPServer{Name: "dyna", URL: server.URL + agyDynaPath, Headers: server.Headers})
+			servers = append(servers, acp.MCPServer{Name: "dyna", URL: server.URL + agyDynaPath, Headers: server.Headers})
 		}
 		servers = append(servers, server.acpMCP(hello, contract.GitHubReadPath)...)
-		cfg := w.agyConfig(hello, home, cwd, dir, resume, servers)
-		cfg.Instructions += "\n\n" + turn.Instructions
-		cfg.Model, cfg.ModelInstructions = turn.Profile.Model, turn.Profile.ModelInstructions
-		cfg.ToolInstructions = instructions
-		cfg.CollectClosingTexts = schema != nil
-		cfg.CancelTimeout = agentSettle
-		h, err := agy.Open(ctx, cfg)
-		if err == agy.ErrStateLost {
-			return nil, provider.ErrStateLost
-		}
-		if err != nil {
-			return nil, err
-		}
-		h.Activity = func(_ contract.TurnID, kind contract.ActivityKind, _ string) {
+		activity := func(_ contract.TurnID, kind contract.ActivityKind, _ string) {
 			if kind == contract.ActivityTool {
 				toolCall()
 			}
 		}
-		a.Harness = h
-		sandbox.BindAgy(h)
+		if hello.Harness == contract.HarnessVibe {
+			cfg := w.vibeConfig(hello, home, cwd, dir, resume, servers)
+			cfg.Instructions += "\n\n" + turn.Instructions
+			cfg.Model, cfg.ModelInstructions = turn.Profile.Model, turn.Profile.ModelInstructions
+			cfg.ToolInstructions, cfg.Activity, cfg.CancelTimeout = instructions, activity, agentSettle/2
+			h, err := vibe.Prepare(cfg)
+			if err == nil {
+				err = h.Connect(ctx)
+			}
+			if err == vibe.ErrSetup {
+				return nil, errAgentSetup
+			}
+			if err == vibe.ErrStateLost {
+				return nil, provider.ErrStateLost
+			}
+			if err != nil {
+				return nil, err
+			}
+			a.acpHarness = h
+		} else {
+			cfg := w.agyConfig(hello, home, cwd, dir, resume, servers)
+			cfg.Instructions += "\n\n" + turn.Instructions
+			cfg.Model, cfg.ModelInstructions = turn.Profile.Model, turn.Profile.ModelInstructions
+			cfg.ToolInstructions = instructions
+			cfg.CollectClosingTexts = schema != nil
+			cfg.CancelTimeout = agentSettle
+			h, err := agy.Open(ctx, cfg)
+			if err == agy.ErrStateLost {
+				return nil, provider.ErrStateLost
+			}
+			if err != nil {
+				return nil, err
+			}
+			h.Activity = activity
+			a.acpHarness = h
+			sandbox.BindAgy(h)
+		}
+		h := a.acpHarness
 		// The shared agent loop adds recovery once to the first prompt.
 		if err := h.Bind(ctx, contract.ConversationStart{Generation: hello.Generation}); err != nil {
 			return nil, errors.Join(err, h.Close())
@@ -115,7 +142,7 @@ func (w conversationWorker) openACPAgent(client *Client, hello contract.RuntimeH
 // Only the native harness knows whether the CLI was lost mid-prompt.
 // An ordinary failed model reply still leaves a reusable conversation.
 func (a *acpAgent) Close() error {
-	err := a.Harness.Close()
+	err := a.acpHarness.Close()
 	if err == nil && a.StateLost() {
 		return provider.ErrStateLost
 	}
@@ -131,7 +158,7 @@ func (a *acpAgent) Start(ctx context.Context, _ contract.TurnID, inputs []contra
 	a.mu.Lock()
 	a.finish = finish
 	a.mu.Unlock()
-	ended, err := a.Harness.Start(prompt, a.id, inputs, started)
+	ended, err := a.acpHarness.Start(prompt, a.id, inputs, started)
 	a.mu.Lock()
 	a.finish = nil
 	ended.ToolResult = a.result
@@ -209,4 +236,13 @@ func (a *acpAgent) roleTools(tools []extension.ToolDefinition) http.Handler {
 		return nil, false
 	}}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { transport.Serve(w, r, endpoint) })
+}
+
+func grantMCP(mux *http.ServeMux, client *Client, hello contract.RuntimeHello, githubPath string) {
+	if len(hello.MCP) > 0 {
+		mux.Handle(contract.RuntimeMCPPath, roomMCPRoute(client.http.Transport))
+	}
+	if hello.GitHub && !slices.Contains(hello.MCP, "github") {
+		mux.Handle(githubPath, modelRoute(client.http.Transport))
+	}
 }
