@@ -154,7 +154,7 @@ func (s *Store) AgyAdmission(ctx context.Context, host contract.HostName, mutate
 }
 
 func agyAdmission(ctx context.Context, tx sqlQuery, host contract.HostName) (out box.AgyAdmission, err error) {
-	err = tx.QueryRowContext(ctx, "SELECT r.id,r.ssh,coalesce((SELECT id FROM agy_cutover WHERE one=1),''),h.engine_host IS NOT 0 FROM host_registrations r JOIN hosts h ON h.name=r.host WHERE r.host=? AND r.closed_at=0 AND r.ssh!=''", host).Scan(&out.Registration, &out.Destination, &out.Cutover, &out.Engine)
+	err = tx.QueryRowContext(ctx, "SELECT r.id,r.ssh,coalesce((SELECT id FROM agy_cutover WHERE one=1),''),h.engine_host IS NOT 0,h.exec_only FROM host_registrations r JOIN hosts h ON h.name=r.host AND h.ssh=r.ssh WHERE r.host=? AND r.closed_at=0 AND r.ssh!=''", host).Scan(&out.Registration, &out.Destination, &out.Cutover, &out.Engine, &out.ExecOnly)
 	if errors.Is(err, sql.ErrNoRows) {
 		return out, fmt.Errorf("host %s: %w", host, ErrNotFound)
 	}
@@ -359,6 +359,9 @@ func (s *Store) PlanAgyCutover(ctx context.Context, inspect func(context.Context
 	}
 	plan := AgyCutoverPlan{launches: s.agyLaunches.Load()}
 	s.agyStarts.Unlock()
+	if s.hostSetups.Load() != 0 {
+		return AgyCutoverPlan{}, fmt.Errorf("%w: host setup is in progress", ErrAgyCutoverImpossible)
+	}
 	if err := s.AgyCutoverPossible(ctx); err != nil {
 		return AgyCutoverPlan{}, err
 	}
@@ -434,8 +437,11 @@ func (s *Store) BeginAgyCutover(ctx context.Context, plan AgyCutoverPlan, now ti
 		return AgyCutover{}, fmt.Errorf("%w: a box is starting; run the activation again once it has started", ErrAgyCutoverImpossible)
 	}
 	defer s.agyStarts.Unlock()
+	if s.hostSetups.Load() != 0 {
+		return AgyCutover{}, fmt.Errorf("%w: host setup is in progress", ErrAgyCutoverImpossible)
+	}
 	if s.agyLaunches.Load() != plan.launches {
-		return AgyCutover{}, fmt.Errorf("%w: a box started during the inspection; run the activation again", ErrAgyCutoverImpossible)
+		return AgyCutover{}, fmt.Errorf("%w: a box started during the inspection or host setup began; run the activation again", ErrAgyCutoverImpossible)
 	}
 	var raw [12]byte
 	if _, err := rand.Read(raw[:]); err != nil {
