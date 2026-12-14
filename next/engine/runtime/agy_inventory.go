@@ -13,7 +13,8 @@ import (
 )
 
 // Verify collects fresh read-only evidence, one entry per open registration in snapshot: before the cutover begins when
-// cutover is empty, else for the held cutover. Each comes from the host's own inventory over its registered SSH master,
+// cutover is empty, else for the held cutover. Compute needs physical inventory; a host-command-only role needs a fresh,
+// distinct non-engine identity over its registered SSH master. Evidence comes from that observation,
 // with each workspace that holds inert legacy agy state, never from what the store remembers of earlier machines under
 // that name. A cached driver or heartbeat is not proof of registration, identity or retirement.
 func (b *Boxes) Verify(ctx context.Context, cutover string, snapshot store.HostRegistrationSnapshot, hostLimit time.Duration) ([]store.AgyHostEvidence, error) {
@@ -27,6 +28,8 @@ func (b *Boxes) Verify(ctx context.Context, cutover string, snapshot store.HostR
 	open := snapshot.Open()
 	inspections := make([]podman.AgyInspection, len(open))
 	evidence := make([]store.AgyHostEvidence, len(open))
+	var local string
+	identities := map[string]bool{}
 	for i, registration := range open {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -45,15 +48,43 @@ func (b *Boxes) Verify(ctx context.Context, cutover string, snapshot store.HostR
 			e.Elapsed = time.Since(start)
 			continue
 		}
+		if registration.ExecConflict {
+			e.Stage, e.Detail = "exec-role", "the exec-only role conflicts with registration or compute state"
+			e.Elapsed = time.Since(start)
+			continue
+		}
+		if registration.ExecOnly && local == "" {
+			local, err = b.localMachineID()
+			if err != nil {
+				return nil, errors.New("engine identity unavailable for exec-only inventory")
+			}
+		}
+		var id string
 		probe, cancel := context.WithTimeout(ctx, hostLimit)
-		inspections[i], err = host.InspectAgy(probe, registration.SSH, cutover)
+		if registration.ExecOnly {
+			inspections[i], id, err = host.ObserveExecOnly(probe, registration.ID, registration.SSH)
+		} else {
+			inspections[i], err = host.InspectAgy(probe, registration.SSH, cutover)
+		}
 		e.Elapsed = time.Since(start)
 		cancel()
 		if err != nil {
-			e.Stage, e.Detail = podman.InventoryStage(err), err.Error()
+			if registration.ExecOnly {
+				e.Stage, e.Detail = "exec-identity", "exec-only identity unavailable"
+			} else {
+				e.Stage, e.Detail = podman.InventoryStage(err), err.Error()
+			}
 			continue
 		}
 		defer inspections[i].Release()
+		if registration.ExecOnly {
+			if id == local || identities[id] {
+				return nil, errors.New("exec-only identity matches the engine or another exec-only registration")
+			}
+			identities[id] = true
+			e.BindExecOnly(id)
+			continue
+		}
 		e.Retained = inspections[i].Retained
 		e.Verified, e.Detail = true, fmt.Sprintf("%d workspaces hold inert legacy agy state", len(e.Retained))
 	}
@@ -62,7 +93,7 @@ func (b *Boxes) Verify(ctx context.Context, cutover string, snapshot store.HostR
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for i, e := range evidence {
-		if e.Verified && !inspections[i].Current(b.hosts[e.Host]) {
+		if (e.Verified || e.ExecOnly()) && !inspections[i].Current(b.hosts[e.Host]) {
 			return nil, fmt.Errorf("host %s connection changed during inventory", e.Host)
 		}
 	}

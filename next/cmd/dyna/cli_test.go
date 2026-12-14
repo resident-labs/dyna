@@ -378,6 +378,10 @@ func TestAgyInspect(t *testing.T) {
 	if got := runCLI(t, f, "agy", "inspect"); !strings.Contains(got, "engine (registration 4, 33 ms): workspaces with inert legacy state: 0") || !strings.Contains(got, "not checked") {
 		t.Fatal(got)
 	}
+	f.agyInspect.Hosts = append(f.agyInspect.Hosts, contract.AgyInspectHost{Host: "shell", Registration: 7, ExecOnly: true})
+	if got, err := execCLI(f, "agy", "inspect"); err == nil || !strings.Contains(got, "shell (registration 7, 0 ms): host commands only; Dyna compute/sign-in denied; physical inventory UNVERIFIED") || strings.Count(got, "workspaces with inert") != 1 || strings.Contains(got, "not observed:") {
+		t.Fatal(got, err)
+	}
 	f.agyInspect.Hosts = append(f.agyInspect.Hosts, contract.AgyInspectHost{Host: "node", Registration: 5, Failure: "volume"})
 	if got, err := execCLI(f, "agy", "inspect"); err == nil || !strings.Contains(got, "engine") || !strings.Contains(got, "node (registration 5, 0 ms): not observed: volume") {
 		t.Fatal(got, err)
