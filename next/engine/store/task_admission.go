@@ -28,3 +28,17 @@ func checkTaskAdmission(ctx context.Context, q sqlQuery, session contract.Sessio
 	}
 	return nil
 }
+
+// A task's lead stays directly under root with its own goal. Nested sessions
+// and their goals may move within the same assignment, never out of it.
+func checkTaskMove(ctx context.Context, tx sqlQuery, from, to contract.SessionID) error {
+	var valid bool
+	if err := tx.QueryRowContext(ctx, `SELECT (SELECT lead FROM task_sessions WHERE session=?1) IS (SELECT lead FROM task_sessions WHERE session=?2)
+ AND NOT EXISTS(SELECT 1 FROM task_cycles WHERE lead=?1)`, from, to).Scan(&valid); err != nil {
+		return err
+	}
+	if !valid {
+		return ErrTreeForbidden
+	}
+	return nil
+}

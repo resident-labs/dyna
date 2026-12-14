@@ -24,6 +24,14 @@ func (s *Store) InsertDelivery(ctx context.Context, tx *sql.Tx, seq int64, body 
 	if d.Reply.Home.Kind == contract.ConversationDM {
 		home += ":" + string(d.Reply.Home.Session)
 	}
+	// Keep late results as history. They do not restart a dedicated task box.
+	if d.Wake && d.To.Kind == contract.PrincipalSession {
+		if err := checkTaskAdmission(ctx, tx, d.To.Session); errors.Is(err, ErrTaskEnded) {
+			d.Wake = false
+		} else if err != nil {
+			return err
+		}
+	}
 	// Persist urgency at the trusted boundary, never from input text.
 	var immediate bool
 	if err := tx.QueryRowContext(ctx, "SELECT from_kind='owner' AND type='post.created' FROM events WHERE seq=?", seq).Scan(&immediate); err != nil {
@@ -257,6 +265,9 @@ func (s *Store) postOnce(ctx context.Context, event contract.Event, deliveries [
 			}
 			if !open {
 				return ErrSessionClosing
+			}
+			if err := checkTaskAdmission(ctx, tx, delivery.To.Session); err != nil {
+				return err
 			}
 		}
 		if post, ok := event.Body.(contract.PostCreated); ok && event.From.Kind == contract.PrincipalSession {

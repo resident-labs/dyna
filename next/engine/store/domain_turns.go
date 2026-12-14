@@ -450,6 +450,9 @@ func (s *Store) endTurn(ctx context.Context, session contract.SessionID, output 
 				return err
 			}
 		}
+		if !waiting && !deferred {
+			return s.checkTaskWait(ctx, tx, session, output.Outcome)
+		}
 		return nil
 	})
 	if err == nil {
@@ -574,6 +577,16 @@ func (s *Store) DispatchConversation(ctx context.Context, session contract.Sessi
 		}
 		prev, err := sessionConversation(ctx, tx, session)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if err := checkTaskAdmission(ctx, tx, session); errors.Is(err, ErrTaskEnded) {
+			// A running worker still needs its named stop and outcome settlement.
+			// Never send it a prompt or steer again, even on strict reconnect.
+			if active != "" && prev.Turn == active {
+				decision.Conversation = prev
+			}
+			return nil
+		} else if err != nil {
 			return err
 		}
 		if err := s.CheckAdmission(ctx, tx, plan.Admission); err != nil {

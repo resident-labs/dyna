@@ -109,6 +109,7 @@ type Service struct {
 	hostexecTimeout   func(context.Context, time.Duration) (context.Context, context.CancelFunc)
 	hooks             HookRunner
 	hookPoke          chan struct{}
+	taskPoke          chan struct{}
 	hookStarts        hookStarts
 	now               func() time.Time
 	batchTimer        func(time.Duration) (<-chan time.Time, func())
@@ -188,7 +189,7 @@ func (s *Service) SetStartStatus(read func(contract.BoxID) *contract.BoxStartSta
 }
 
 func New(st *store.Store, boxes lifecycle.BoxAdapter, profiles Profiles, now func() time.Time) *Service {
-	s := &Service{hostexecTimeout: context.WithTimeout, store: st, boxes: boxes, profiles: profiles, now: now, hookPoke: make(chan struct{}, 1), addons: &addons.Files{}, addonSources: addons.NewSources()}
+	s := &Service{hostexecTimeout: context.WithTimeout, store: st, boxes: boxes, profiles: profiles, now: now, hookPoke: make(chan struct{}, 1), taskPoke: make(chan struct{}, 1), addons: &addons.Files{}, addonSources: addons.NewSources()}
 	s.providerGate = newAccountActions(s)
 	s.reconciler = lifecycle.New(st, boxes, s, nil, s.event, now)
 	s.reconciler.SetRoomData(s)
@@ -318,7 +319,7 @@ func failure(err error) *contract.Error {
 		code = contract.ErrParentClosing
 	} else if errors.Is(err, store.ErrPoolExists) || errors.Is(err, store.ErrNameTaken) || errors.As(err, &held) || errors.As(err, &used) {
 		code = contract.ErrConflict
-	} else if errors.Is(err, store.ErrTurnConflict) || errors.Is(err, store.ErrRoomDeleting) || errors.Is(err, store.ErrQuestionNotWaiting) || errors.Is(err, store.ErrPRTracked) || errors.Is(err, store.ErrIssueTracked) {
+	} else if errors.Is(err, store.ErrTaskEnded) || errors.Is(err, store.ErrTurnConflict) || errors.Is(err, store.ErrRoomDeleting) || errors.Is(err, store.ErrQuestionNotWaiting) || errors.Is(err, store.ErrPRTracked) || errors.Is(err, store.ErrIssueTracked) {
 		code = contract.ErrConflict
 	} else if errors.Is(err, store.ErrNoAskGrant) {
 		code = contract.ErrNoGrant

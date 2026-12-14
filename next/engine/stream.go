@@ -689,7 +689,13 @@ func (s *Service) queueWakes(ids []contract.SessionID, events []contract.Event) 
 	}
 	for _, event := range events {
 		switch event.Body.(type) {
-		case contract.BoxChanged, contract.SessionStarted, contract.SessionClosed, contract.TurnEnded:
+		case contract.SessionStarted:
+			select {
+			case s.taskPoke <- struct{}{}:
+			default:
+			}
+			s.reconciler.Kick()
+		case contract.BoxChanged, contract.SessionClosed, contract.TurnEnded:
 			s.reconciler.Kick()
 		}
 	}

@@ -443,6 +443,9 @@ func Run(ctx context.Context, cfg Config) error {
 		service.RunSubscriptions(ctx)
 	}()
 	shutdown.join("subscriptions", subscriptionsDone)
+	tasksDone := make(chan struct{})
+	go func() { defer close(tasksDone); service.RunTaskDeadlines(ctx) }()
+	shutdown.join("task deadlines", tasksDone)
 	buildDone := make(chan struct{})
 	go func() {
 		defer close(buildDone)

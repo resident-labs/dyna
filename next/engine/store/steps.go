@@ -15,7 +15,7 @@ const agentsTable = `CREATE TABLE agents (id TEXT PRIMARY KEY, session TEXT NOT 
 var steps = map[int][]string{
 	// Existing goals stay untimed. A dedicated task lead and its descendants share one deadline.
 	155: {
-		`CREATE TABLE IF NOT EXISTS task_cycles (lead TEXT PRIMARY KEY REFERENCES sessions(id), room TEXT NOT NULL, goal INTEGER NOT NULL, started_at INTEGER NOT NULL, deadline INTEGER NOT NULL, state TEXT NOT NULL, ended_at INTEGER NOT NULL DEFAULT 0, FOREIGN KEY(room,goal) REFERENCES goals(room,number) ON DELETE CASCADE, UNIQUE(room,goal))`,
+		`CREATE TABLE IF NOT EXISTS task_cycles (lead TEXT PRIMARY KEY REFERENCES sessions(id), room TEXT NOT NULL, client_id TEXT NOT NULL, goal INTEGER NOT NULL, started_at INTEGER NOT NULL, deadline INTEGER NOT NULL, state TEXT NOT NULL, ended_at INTEGER NOT NULL DEFAULT 0, FOREIGN KEY(room,goal) REFERENCES goals(room,number) ON DELETE CASCADE, UNIQUE(room,goal), UNIQUE(room,client_id))`,
 		`CREATE INDEX IF NOT EXISTS task_deadlines ON task_cycles(deadline) WHERE state='running'`,
 		`CREATE TABLE IF NOT EXISTS task_sessions (session TEXT PRIMARY KEY REFERENCES sessions(id), lead TEXT NOT NULL REFERENCES task_cycles(lead) ON DELETE CASCADE)`,
 		`CREATE INDEX IF NOT EXISTS task_members ON task_sessions(lead)`,
