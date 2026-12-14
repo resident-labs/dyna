@@ -86,13 +86,14 @@ func (s *Service) replaceBox(ctx context.Context, old box.Box, fresh contract.Bo
 			return false, failure(err)
 		}
 	}
+	// This write also changes the retained sets of the source hosts. Recheck
+	// the target after any wait for admission. This is a local proof check;
+	// no host operation may run under the admission lock.
+	unlock := s.store.LockAdmission()
+	defer unlock()
 	if problem := checkTarget(); problem != nil {
 		return false, problem
 	}
-	// This write also changes the retained sets of the source hosts. It must
-	// not cross another placement, but no host work needs the admission lock.
-	unlock := s.store.LockAdmission()
-	defer unlock()
 	err = s.withConversationProfile(plan.Profile, func(p conversationProfile) error {
 		if p.Harness == contract.HarnessAgy {
 			return store.ErrReplacementLegacy
