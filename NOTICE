@@ -7,3 +7,9 @@ mapping and the tool loop bounds).
 Copyright 2026 qwen-audio-agent contributors
 Licensed under the Apache License, Version 2.0
 (http://www.apache.org/licenses/LICENSE-2.0).
+
+This product includes the regular and persistent GPT-6.3 Astra prompt text
+from OpenAI Codex, Copyright 2025 OpenAI, under the Apache License 2.0
+(next/third_party/codex/LICENSE). The two unmodified fields from
+codex-rs/models-manager/models.json at af745241256fd0964b6301e010da742e425f7a45
+are joined with a blank line in next/engine/prompt/codex.md.

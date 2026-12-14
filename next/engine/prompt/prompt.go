@@ -1,6 +1,7 @@
 package prompt
 
 import (
+	_ "embed"
 	"fmt"
 	"strings"
 
@@ -118,8 +119,15 @@ Own your job. When your brief names a session to hand finished work to, a post t
 	promptNotices = `- **Notices.** A system notice comes from the engine and says what happened. A notice that your box restarted also says to continue the goal until done or blocked.`
 )
 
+// Codex supplies the default behavior for every harness. Dyna's own instructions
+// follow it so agents have the actual tools, permissions and wake semantics.
+// Source and license: see NOTICE.
+//
+//go:embed codex.md
+var codex string
+
 // Core is the part every agent shares, a workflow worker included: the intro, how work goes, working on your own, tools and shared files.
-var Core = strings.Join([]string{promptIntro, promptHow, promptAutonomy, promptTools, promptFiles}, "\n\n")
+var Core = strings.Join([]string{strings.TrimSuffix(codex, "\n"), promptIntro, promptHow, promptAutonomy, promptTools, promptFiles}, "\n\n")
 
 // ModelInstructions is separate from the fixed startup prompt so a model transfer can replace or remove it.
 func ModelInstructions(model contract.ModelChoice) string {
