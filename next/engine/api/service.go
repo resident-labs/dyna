@@ -131,6 +131,7 @@ type Service interface {
 	AgyStopHeld(context.Context, contract.Principal, contract.AgyStopHeldRequest) (contract.AgyStopHeldResponse, *contract.Error)
 	AgyUse(context.Context, contract.Principal, contract.AgyUseRequest) (contract.AgyUseResponse, *contract.Error)
 	AgyImport(context.Context, contract.Principal, contract.AgyImportRequest) (contract.AgyImportResponse, *contract.Error)
+	VibeImport(context.Context, contract.Principal, contract.VibeImportRequest) (contract.VibeImportResponse, *contract.Error)
 	HostSet(context.Context, contract.Principal, contract.HostSetRequest) (contract.HostSetResponse, *contract.Error)
 	OwnerTimezone(context.Context, contract.Principal, contract.OwnerTimezoneRequest) (contract.OwnerTimezoneResponse, *contract.Error)
 	OwnerAccountRoom(context.Context, contract.Principal, contract.OwnerAccountRoomRequest) (contract.OwnerAccountRoomResponse, *contract.Error)
