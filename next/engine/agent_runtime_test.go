@@ -338,7 +338,7 @@ func TestAgentDispatchClaimsAndResumesOnlyItsOwnLink(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	binding := make(chan private.Conversation, 1)
-	r.s.SetRuntime(ctx, host, func(c private.Conversation, m <-chan contract.BoxMessage, lost func()) http.Handler {
+	r.s.SetRuntime(ctx, ctx, host, func(c private.Conversation, m <-chan contract.BoxMessage, lost func()) http.Handler {
 		binding <- c
 		return fixtureStream{messages: m, lost: lost}
 	})

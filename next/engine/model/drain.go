@@ -3,6 +3,8 @@ package model
 import (
 	"net/http"
 	"sync"
+
+	"github.com/resident-labs/dyna/contract"
 )
 
 // Drain holds new model calls while admitted calls finish.
@@ -16,11 +18,26 @@ type Drain struct {
 func NewDrain() *Drain { return &Drain{zero: make(chan struct{})} }
 
 func (d *Drain) Wrap(next http.Handler) http.Handler {
+	return d.wrap(next, false)
+}
+
+// Conversation gives a worker positive evidence that it may send an unsent
+// request on the replacement link. A lost stream alone is never such evidence.
+func (d *Drain) Conversation(next http.Handler) http.Handler {
+	return d.wrap(next, true)
+}
+
+func (d *Drain) wrap(next http.Handler, conversation bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		d.mu.Lock()
 		if d.draining {
 			d.mu.Unlock()
-			<-r.Context().Done()
+			if conversation {
+				w.Header().Set(contract.ModelNotAdmittedHeader, "draining")
+				w.WriteHeader(http.StatusServiceUnavailable)
+			} else {
+				<-r.Context().Done()
+			}
 			return
 		}
 		d.active++

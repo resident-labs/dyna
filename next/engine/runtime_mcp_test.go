@@ -78,7 +78,7 @@ func TestRoomMCPCallsAreTheConversationsGrant(t *testing.T) {
 
 	server := api.New(newBoxService(s), nil)
 	server.SetConversations(s)
-	s.SetRuntime(ctx, host, server.Conversation)
+	s.SetRuntime(ctx, ctx, host, server.Conversation)
 	b := newComputeBox(t, s, sid, "compute")
 	// The box installed every server, so only the engine's grant keeps a runtime from the ones it was not given.
 	b.server.MCP = map[string]compute.MCPServer{}

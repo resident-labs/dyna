@@ -100,6 +100,7 @@ func serve(client *http.Client, clientKey, affinityID string, routes map[string]
 		proxy.ModifyResponse = func(resp *http.Response) error {
 			encoded := resp.Header.Get(selectedAuthHeader)
 			resp.Header.Del(selectedAuthHeader)
+			resp.Header.Del(contract.ModelNotAdmittedHeader)
 			if id, err := base64.RawURLEncoding.DecodeString(encoded); err == nil && len(id) > 0 && served != nil {
 				served(resp.Request.Header.Get("X-Claude-Code-Session-Id"), string(id))
 			}

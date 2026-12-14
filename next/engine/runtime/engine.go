@@ -336,9 +336,15 @@ func Run(ctx context.Context, cfg Config) error {
 		}))
 	})
 	apiServer.SetLocalModelRoute(drain.Wrap(proxy.Local(st, accounts.LocalPolicy())))
-	service.SetRuntime(ctx, supervisor, apiServer.Conversation)
+	// Keep the worker transports alive through the same bounded drain as
+	// the proxy. Admission and account changes still see shutdown immediately.
+	links, disconnect := context.WithCancel(context.WithoutCancel(ctx))
+	defer disconnect()
+	service.SetRuntime(ctx, links, supervisor, apiServer.Conversation)
 	apiServer.SetConversations(service)
-	apiServer.SetConversationModelRoute(func(c api.Conversation, pin api.Pin) http.Handler { return accounts.ConversationModel(proxy, c, pin) })
+	apiServer.SetConversationModelRoute(func(c api.Conversation, pin api.Pin) http.Handler {
+		return drain.Conversation(accounts.ConversationModel(proxy, c, pin))
+	})
 	apiServer.Build = build
 	apiServer.SetGitHubRoomRead(func(room contract.RoomID) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

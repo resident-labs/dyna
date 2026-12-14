@@ -92,7 +92,7 @@ func TestRuntimeCapacityAdmission(t *testing.T) {
 				t.Fatal(p)
 			}
 			host := &capacityRuntime{fixtureRuntime: fixtureRuntime{messages: make(chan contract.BoxMessage), disconnect: make(chan struct{})}, attempts: make(chan string, 8)}
-			s.SetRuntime(ctx, host, func(_ private.Conversation, m <-chan contract.BoxMessage, lost func()) http.Handler {
+			s.SetRuntime(ctx, ctx, host, func(_ private.Conversation, m <-chan contract.BoxMessage, lost func()) http.Handler {
 				return fixtureStream{messages: m, lost: lost}
 			})
 			box := newComputeBox(t, s, sid, "compute")
@@ -290,7 +290,7 @@ func TestRuntimeAdmissionOnHandoffLink(t *testing.T) {
 				t.Fatal(p)
 			}
 			host := &capacityRuntime{fixtureRuntime: fixtureRuntime{messages: make(chan contract.BoxMessage)}, attempts: make(chan string, 8)}
-			s.SetRuntime(ctx, host, func(_ private.Conversation, m <-chan contract.BoxMessage, lost func()) http.Handler {
+			s.SetRuntime(ctx, ctx, host, func(_ private.Conversation, m <-chan contract.BoxMessage, lost func()) http.Handler {
 				return fixtureStream{messages: m, lost: lost}
 			})
 			box := newComputeBox(t, s, sid, "compute")

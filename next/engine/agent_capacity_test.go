@@ -82,7 +82,7 @@ func TestAgentCapacityKeepsTheParkedNameAndQueuedInput(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	host := &fullAgentHost{block: make(chan chan struct{}, 2), fixtureRuntime: fixtureRuntime{messages: make(chan contract.BoxMessage), disconnect: make(chan struct{})}}
-	r.s.SetRuntime(ctx, host, func(_ private.Conversation, m <-chan contract.BoxMessage, lost func()) http.Handler {
+	r.s.SetRuntime(ctx, ctx, host, func(_ private.Conversation, m <-chan contract.BoxMessage, lost func()) http.Handler {
 		return fixtureStream{messages: m, lost: lost}
 	})
 	var generation string

@@ -607,7 +607,7 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 					}
 				}
 				target := s.runtimeTarget(session, "", conversation)
-				if err := turns.bind(s.runtime.ctx, target); err != nil {
+				if err := turns.bind(s.runtime.links, target); err != nil {
 					reason, cause = streamAdmissionFailed, err
 					return
 				}

@@ -115,7 +115,7 @@ func TestRuntimeSwitchPreservesDirtyCheckoutAndJob(t *testing.T) {
 	}
 	server := api.New(newBoxService(s), nil)
 	server.SetConversations(s)
-	s.SetRuntime(ctx, host, server.Conversation)
+	s.SetRuntime(ctx, ctx, host, server.Conversation)
 	box := newComputeBox(t, s, sid, "compute")
 	messages, p := testChannel(t, s, ctx, caller)
 	if p != nil {

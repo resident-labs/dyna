@@ -68,7 +68,7 @@ func (s *Service) AgentDispatch(ctx context.Context, caller contract.Principal, 
 	}
 	// Register before admission. No retry, including one racing the commit,
 	// can allocate a second worker or resolve a changed profile.
-	lifetime := s.runtime.ctx
+	lifetime := s.runtime.links
 	if lifetime == nil {
 		lifetime = context.WithoutCancel(ctx)
 	}
