@@ -65,8 +65,8 @@ func (e *enginePlacement) try(c PlacementConsumer, now time.Time) bool {
 	return true
 }
 
-// SetPlacementObserver is deliberately not wired at startup. Without an
-// observer a held engine is never eligible, including for warm wakes.
+// SetPlacementObserver supplies fresh proof for the engine machine. Without
+// it a held engine is never eligible, including for warm wakes.
 func (r *Reconciler) SetPlacementObserver(observer PlacementObserver) { r.engine.observer = observer }
 
 // ObservePlacement is called once per pass before taking pass or admission.

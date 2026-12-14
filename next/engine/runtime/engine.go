@@ -187,6 +187,7 @@ func Run(ctx context.Context, cfg Config) error {
 	service.SetMaxDepth(cfg.SessionMaxDepth)
 	service.Reconciler().SetHostMemory(boxes.hostMemory)
 	service.Reconciler().SetHostHealth(boxes.HostHealth)
+	service.Reconciler().SetPlacementObserver(boxes)
 	service.SetStartStatus(boxes.StartStatus)
 	service.Reconciler().SetHostRestoring(boxes.restoring)
 	service.Reconciler().SetRoomHosts(boxes)

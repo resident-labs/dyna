@@ -111,16 +111,19 @@ func TestBeginAgyCutoverRefusesBeforeAnyChange(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, reason: "host node is not ready"},
-		{name: "engine host", setup: func(t *testing.T, s *Store) {
+		{name: "duplicate engine hosts", setup: func(t *testing.T, s *Store) {
 			if err := s.SetEngineHost(t.Context(), 1, true); err != nil {
 				t.Fatal(err)
 			}
-		}, reason: "host one is the engine's own host"},
+			if err := s.AddHost(t.Context(), box.Host{Name: "two", SSH: "ssh://two", State: box.HostReady, EngineHost: new(true)}); err != nil {
+				t.Fatal(err)
+			}
+		}, reason: "host one has an unknown or conflicting engine identity"},
 		{name: "engine host unknown", setup: func(t *testing.T, s *Store) {
 			if err := s.AddHost(t.Context(), box.Host{Name: "two", SSH: "ssh://two", State: box.HostReady}); err != nil {
 				t.Fatal(err)
 			}
-		}, reason: "host two is the engine's own host, or not known not to be"},
+		}, reason: "host two has an unknown or conflicting engine identity"},
 		{name: "draining", setup: func(t *testing.T, s *Store) {
 			if err := s.Write(t.Context(), func(tx *sql.Tx) error {
 				_, err := tx.Exec("UPDATE hosts SET state='draining' WHERE name='one'")
@@ -544,6 +547,58 @@ func TestBeginAgyCutoverReservesLegacyWorkspaces(t *testing.T) {
 	// Nothing removes a host that holds a reserved workspace.
 	if err := s.RemoveHost(ctx, "one"); err == nil {
 		t.Fatal("removed a host holding a reserved workspace")
+	}
+}
+
+// A clean inspection of every compute host does not resolve an ambiguous
+// engine identity. Check again in each write, even without a ledger change.
+func TestAgyCutoverRechecksEngineIdentity(t *testing.T) {
+	for name, change := range map[string]string{
+		"duplicate": `UPDATE hosts SET engine_host=1 WHERE name='two'`,
+		"unknown":   `UPDATE hosts SET engine_host=NULL WHERE name='two'`,
+		"alias":     `UPDATE hosts SET ssh='ssh://one' WHERE name='two'`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			s := agyStore(t, "one", "two")
+			if err := s.SetEngineHost(ctx, 1, true); err != nil {
+				t.Fatal(err)
+			}
+			plan, err := s.PlanAgyCutover(ctx, clean)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.writer.Exec(change); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.AgyCutoverPossible(ctx); !errors.Is(err, ErrAgyCutoverImpossible) {
+				t.Fatal("allowed ambiguous identity at preview", err)
+			}
+			if _, err := s.BeginAgyCutover(ctx, plan, time.Now()); !errors.Is(err, ErrAgyCutoverImpossible) {
+				t.Fatal("allowed ambiguous identity at begin", err)
+			}
+			if _, err := s.writer.Exec(`UPDATE hosts SET engine_host=0,ssh='ssh://two' WHERE name='two'`); err != nil {
+				t.Fatal(err)
+			}
+			cutover, err := begin(ctx, s, clean)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.writer.Exec(change); err != nil {
+				t.Fatal(err)
+			}
+			snapshot, err := s.HostRegistrations(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			evidence, _ := clean(ctx, snapshot)
+			if problems, err := s.RecordAgyEvidence(ctx, cutover.ID, snapshot.Revision, evidence, time.Now()); err != nil || !slices.ContainsFunc(problems, func(p string) bool { return strings.Contains(p, "engine identity") }) {
+				t.Fatal("did not flag ambiguity at verification", problems, err)
+			}
+			if held, _, err := s.AgyCutover(ctx); err != nil || held.Verified {
+				t.Fatal("verified with ambiguous identity", err)
+			}
+		})
 	}
 }
 
