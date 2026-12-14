@@ -15,20 +15,14 @@ import (
 )
 
 // BeginHostSetup checks a proposed route before the first SSH command.
-// The caller reserves the name and route against concurrent setups, then
-// keeps this release through registration. No lock is held over host I/O.
 func (s *Store) BeginHostSetup(ctx context.Context, name contract.HostName, destination string, execOnly, pool bool) (func(), error) {
-	s.agyStarts.RLock()
-	defer s.agyStarts.RUnlock()
 	if destination == "" {
 		return nil, fmt.Errorf("host setup needs an SSH destination")
 	}
 	if err := checkHostRegistration(ctx, s.Read(), name, destination, execOnly, pool); err != nil {
 		return nil, err
 	}
-	s.agyLaunches.Add(1)
-	s.hostSetups.Add(1)
-	return func() { s.hostSetups.Add(-1) }, nil
+	return func() {}, nil
 }
 
 // Known host-command routes may return for host commands, not as a way
@@ -39,16 +33,14 @@ const execRouteConflict = `EXISTS(SELECT 1 FROM hosts WHERE ssh=?1 AND (exec_onl
 // Check before SSH and again in the registration writer. An empty SSH
 // destination on a stored host is not a route.
 func checkHostRegistration(ctx context.Context, q sqlQuery, name contract.HostName, destination string, execOnly, pool bool) error {
-	var held, conflict, alias bool
-	err := q.QueryRowContext(ctx, `SELECT `+agyVerifying+`,
+	var conflict, alias bool
+	err := q.QueryRowContext(ctx, `SELECT
 		CASE WHEN ?4 THEN NOT EXISTS(SELECT 1 FROM hosts WHERE name=?3 AND state='provisioning' AND pool!='' AND ssh='' AND NOT exec_only)
 		ELSE EXISTS(SELECT 1 FROM hosts WHERE name=?3) END,
-		?1!='' AND (`+execRouteConflict+`)`, destination, execOnly, name, pool).Scan(&held, &conflict, &alias)
+		?1!='' AND (`+execRouteConflict+`)`, destination, execOnly, name, pool).Scan(&conflict, &alias)
 	switch {
 	case err != nil:
 		return err
-	case held:
-		return fmt.Errorf("host setup must wait for the unfinished Antigravity inventory")
 	case conflict:
 		return fmt.Errorf("host %s is not available for setup", name)
 	case alias:
@@ -159,18 +151,12 @@ func (e *HostHeldError) Error() string {
 	return fmt.Sprintf("host %s still holds %s", e.Host, strings.Join(e.Held, ", "))
 }
 
-// Begin refuses provisioning and draining hosts. Until verification, defer
-// both transitions: a pool script could otherwise destroy a machine before
-// RemoveHost gets a chance to refuse.
-const agyVerifying = `EXISTS (SELECT 1 FROM agy_cutover WHERE state NOT IN ('verified','isolated'))`
-
 // hostHeld reads what keeps a host, so nothing that needs it goes with it. A deleted box holds nothing, though it keeps its host.
 // Without boxes, only what is not a box counts, for a removal that discards the boxes.
 func hostHeld(ctx context.Context, tx *sql.Tx, host contract.HostName, boxes bool) error {
 	held, err := listIDs[string](ctx, tx, `SELECT 'session '||s.name||' ('||b.state||')' FROM boxes b JOIN sessions s ON s.id=b.session WHERE ?2 AND b.host=?1 AND b.state!='deleted'
 		UNION ALL SELECT 'service '||json_extract(spec,'$.name') FROM services WHERE ?2 AND host=?1 AND NOT (state='failed' AND reason='host_removed')
 		UNION ALL SELECT 'retained storage for box '||box||' (session '||session||')' FROM retained_boxes WHERE host=?1
-		UNION ALL SELECT 'an unfinished Antigravity inventory' WHERE `+agyVerifying+`
 		UNION ALL SELECT 'a subscription run' FROM subscription_runs WHERE host=?1
 		UNION ALL SELECT 'host-exec run '||op FROM hostexec_runs WHERE host=?1 AND ended_at IS NULL
 		UNION ALL SELECT 'the --only rule of room '||r.id FROM rooms r, json_each(r.only_hosts) j WHERE j.value=?1`, host, boxes)

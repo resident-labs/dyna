@@ -53,7 +53,6 @@ type Supervisor struct {
 	ProviderDemand   func(context.Context, contract.AccountProvider) (int, error)
 	meminfo          string // defaults to /proc/meminfo
 	mu               sync.Mutex
-	agy              *agyBoot
 	exits            map[contract.AccountProvider]*exit
 
 	linksMu  sync.Mutex
@@ -148,25 +147,7 @@ func (s *Supervisor) Start(ctx context.Context, a private.Activation) error {
 	return s.start(ctx, a, noSmoke)
 }
 
-func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke smokeMode) (result error) {
-	// Reserve an unproven boot before any I/O. Revoke must be able to
-	// invalidate it without waiting for Podman or the receipt sync.
-	var pending *agyBoot
-	if a.Provider == contract.ProviderAgy {
-		s.mu.Lock()
-		if s.agy != nil {
-			s.mu.Unlock()
-			return ErrRuntimeLost
-		}
-		pending = &agyBoot{activation: a, revoked: make(chan struct{})}
-		s.agy = pending
-		s.mu.Unlock()
-		defer func() {
-			if result != nil {
-				s.Revoke(a)
-			}
-		}()
-	}
+func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke smokeMode) error {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	startLock.Lock()
@@ -180,8 +161,7 @@ func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke smok
 		return err
 	}
 	fresh := original == ""
-	// A persisted receipt alone cannot re-establish an agy process tree.
-	requiresFresh := pending != nil || smoke == proofSmoke
+	requiresFresh := smoke == proofSmoke
 	if original != id || requiresFresh && !fresh {
 		return smoke.loss("preflight-identity")
 	}
@@ -259,21 +239,7 @@ func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke smok
 		}
 	}
 	record := id + " " + string(boot)
-	if pending != nil {
-		record = "agy2 " + proof.Digest() + " " + record
-	}
-	if err := s.recordBoot(a, record, false); err != nil {
-		return err
-	}
-	if pending != nil {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		if s.agy != pending {
-			return ErrRuntimeLost
-		}
-		pending.proof = proof
-	}
-	return nil
+	return s.recordBoot(a, record)
 }
 
 // launch returns exactly the identity and mounts used for this activation.
@@ -352,7 +318,7 @@ func (s *Supervisor) launch(ctx context.Context, a private.Activation, smoke smo
 	return spec, nil
 }
 
-func (s *Supervisor) recordBoot(a private.Activation, record string, upgrade bool) error {
+func (s *Supervisor) recordBoot(a private.Activation, record string) error {
 	claim := s.Layout.ProviderBoot(identity(a))
 	if err := os.MkdirAll(filepath.Dir(claim), 0700); err != nil {
 		return err
@@ -369,12 +335,7 @@ func (s *Supervisor) recordBoot(a private.Activation, record string, upgrade boo
 	if err := file.Sync(); err != nil {
 		return err
 	}
-	if upgrade {
-		err = os.Rename(file.Name(), claim)
-	} else {
-		err = os.Link(file.Name(), claim) // never overwrite another launch
-	}
-	if err != nil {
+	if err := os.Link(file.Name(), claim); err != nil { // never overwrite another launch
 		return err
 	}
 	dir, err := os.Open(filepath.Dir(claim))
@@ -385,15 +346,11 @@ func (s *Supervisor) recordBoot(a private.Activation, record string, upgrade boo
 	return dir.Sync()
 }
 
-// Revoke invalidates the boot proof before joining live tunnels. The durable
+// Revoke stops egress before joining live tunnels. The durable
 // gate denies future CONNECTs, even from a racing worker attachment.
 func (s *Supervisor) Revoke(a private.Activation) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.agy != nil && s.agy.activation == a {
-		close(s.agy.revoked)
-		s.agy = nil
-	}
 	if current := s.exits[a.Provider]; current != nil && current.activation == a {
 		s.stopEgress(current)
 	}
@@ -402,17 +359,6 @@ func (s *Supervisor) Revoke(a private.Activation) {
 // Stop is idempotent, including after a crash between podman rm and publishing
 // the next activation. A failed inspection is not evidence of absence.
 func (s *Supervisor) Stop(ctx context.Context, a private.Activation) error {
-	return s.stop(ctx, a, false)
-}
-
-// StopPublished is recovery after a successful launch. Unlike an interrupted
-// start, a published generation must have a receipt, even on a retry after
-// removal. Never reconstruct the lost boot proof from that receipt.
-func (s *Supervisor) StopPublished(ctx context.Context, a private.Activation) error {
-	return s.stop(ctx, a, true)
-}
-
-func (s *Supervisor) stop(ctx context.Context, a private.Activation, requireReceipt bool) error {
 	s.Revoke(a)
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
@@ -423,9 +369,6 @@ func (s *Supervisor) stop(ctx context.Context, a private.Activation, requireRece
 	original, _, err := s.receipt(a)
 	if err != nil {
 		return err
-	}
-	if requireReceipt && original == "" {
-		return ErrRuntimeLost
 	}
 	if id != "" {
 		if original != "" && original != id {

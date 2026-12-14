@@ -274,28 +274,3 @@ func TestVibeMountsNeverReachCompute(t *testing.T) {
 		}
 	}
 }
-
-func TestProviderRecaptureAfterEngineReplacement(t *testing.T) {
-	spec, root := providerFixture(t)
-	original, err := CaptureProvider(t.Context(), spec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// PID 1 and its read-only bind retain the old inode across atomic deploys.
-	write(t, root+"/new", "new binary", 0700)
-	if err := os.Rename(root+"/new", root+"/runtime"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := CaptureProvider(t.Context(), spec); err == nil {
-		t.Fatal("fresh launch accepted the old executable")
-	}
-	if proof, err := RecaptureProvider(t.Context(), spec); err != nil || proof != original {
-		t.Fatalf("surviving runtime: %v", err)
-	}
-	if err := os.Rename(root+"/runtime", root+"/proc/10/exe"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := RecaptureProvider(t.Context(), spec); err == nil {
-		t.Fatal("accepted PID 1 outside the original bind")
-	}
-}

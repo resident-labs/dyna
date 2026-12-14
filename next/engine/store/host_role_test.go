@@ -1,11 +1,10 @@
 package store
 
 import (
-	"strings"
 	"testing"
-	"time"
 
 	"github.com/resident-labs/dyna/box"
+	"github.com/resident-labs/dyna/contract"
 )
 
 const dropHostRoleLedger = `ALTER TABLE model_retry_inputs DROP COLUMN activation;
@@ -65,9 +64,24 @@ func TestHostRoleUpgradeOnlyMarksKnownRoutes(t *testing.T) {
 	}
 }
 
+func hostTestStore(t *testing.T, hosts ...contract.HostName) *Store {
+	t.Helper()
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	for _, name := range hosts {
+		if err := s.AddHost(t.Context(), box.Host{Name: name, SSH: "user@" + string(name), State: box.HostReady, EngineHost: new(bool)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return s
+}
+
 func TestHostRegistrationRetainsExecOnlyRoutes(t *testing.T) {
 	ctx := t.Context()
-	s := agyStore(t, "full")
+	s := hostTestStore(t, "full")
 	h := box.Host{Name: "a", SSH: "route1", State: box.HostReady, ExecOnly: true, NoAgents: true}
 	if err := s.AddHost(ctx, h); err != nil {
 		t.Fatal(err)
@@ -103,41 +117,7 @@ func TestHostRegistrationRetainsExecOnlyRoutes(t *testing.T) {
 	if err := s.AddHost(ctx, h); err != nil {
 		t.Fatal(err)
 	}
-	if a, _, err := s.AgyAdmission(ctx, h.Name, false); err != nil || a.Registration != 5 || !a.ExecOnly {
+	if a, err := s.HostAdmission(ctx, h.Name); err != nil || a.Registration != 5 || !a.ExecOnly {
 		t.Fatal(a, err)
-	}
-}
-
-func TestAgyHoldKeepsOriginalRosterAcrossRetries(t *testing.T) {
-	ctx := t.Context()
-	s := agyStore(t, "one", "two")
-	cut, err := begin(ctx, s, clean)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.AddHost(ctx, box.Host{Name: "three", SSH: "third"}); err == nil {
-		t.Fatal("added a host during the hold")
-	}
-	for _, mutation := range []string{"", "UPDATE hosts SET ssh='moved' WHERE name='two'"} {
-		if mutation != "" {
-			if _, err := s.writer.Exec(mutation); err != nil {
-				t.Fatal(err)
-			}
-		}
-		snapshot, err := s.HostRegistrations(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		evidence, _ := clean(ctx, snapshot)
-		if mutation == "" {
-			evidence[0].Verified = false
-		}
-		problems, err := s.RecordAgyEvidence(ctx, cut.ID, snapshot.Revision, evidence, time.Now())
-		if err != nil || len(problems) == 0 {
-			t.Fatal("verified a changed roster", problems, err)
-		}
-		if mutation != "" && !strings.Contains(strings.Join(problems, ";"), "since the cutover began") {
-			t.Fatal(problems)
-		}
 	}
 }

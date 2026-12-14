@@ -129,7 +129,14 @@ func TestRelocateEnginePreservesDataAndReplaysAndReverses(t *testing.T) {
 	before := relocationSnapshot(t, s, true)
 	// The former engine at another address is another registration in the host ledger: nothing proves the same machine
 	// answers there. Replaying the move or reversing it, which leaves every address as it is, records nothing more.
-	moved := []HostRegistration{
+	type hostReg struct {
+		ID     int64
+		Host   string
+		SSH    string
+		Origin string
+		Closed bool
+	}
+	moved := []hostReg{
 		{ID: 1, Host: "old", SSH: "pip@localhost", Origin: "live", Closed: true},
 		{ID: 2, Host: "new", SSH: "pip@100.106.214.124", Origin: "live"},
 		{ID: 3, Host: "other", SSH: "pip@other", Origin: "live"},
@@ -137,11 +144,14 @@ func TestRelocateEnginePreservesDataAndReplaysAndReverses(t *testing.T) {
 	}
 	ledger := func(s *Store) {
 		t.Helper()
-		got, err := s.HostRegistrations(context.Background())
+		got, err := queryAll(context.Background(), s.Read(), func(r scanner) (out hostReg, err error) {
+			err = r.Scan(&out.ID, &out.Host, &out.SSH, &out.Origin, &out.Closed)
+			return
+		}, "SELECT id,host,ssh,origin,closed_at!=0 FROM host_registrations ORDER BY id")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !slices.Equal(got.Registrations, moved) || got.Revision != 5 {
+		if !slices.Equal(got, moved) {
 			t.Fatalf("host ledger after the move: %+v", got)
 		}
 	}
@@ -218,15 +228,11 @@ func TestRelocateEngineValidatesBoundary(t *testing.T) {
 }
 
 func TestRelocateEngineRefusesWithoutWrites(t *testing.T) {
-	for _, kind := range []string{"live", "agy-inventory", "exec-destination", "exec-route", "absent-from", "absent-to", "old-schema", "new-schema", "active-former-box", "active-former-run", "active-local-run", "pending-local-op", "approved-local-op", "running-local-op", "rollback"} {
+	for _, kind := range []string{"live", "exec-destination", "exec-route", "absent-from", "absent-to", "old-schema", "new-schema", "active-former-box", "active-former-run", "active-local-run", "pending-local-op", "approved-local-op", "running-local-op", "rollback"} {
 		t.Run(kind, func(t *testing.T) {
 			dir, s := relocationFixture(t)
 			from, to := "old", "new"
 			switch kind {
-			case "agy-inventory":
-				if _, err := s.writer.Exec("INSERT INTO agy_cutover(one,id,state,started_at,verified_at) VALUES(1,'cutover','held',1,0)"); err != nil {
-					t.Fatal(err)
-				}
 			case "exec-route":
 				if _, err := s.writer.Exec(`INSERT INTO hosts(name,ssh,state,cpus,mem_bytes,disk_bytes,checked_at,exec_only) VALUES('retired','pip@100.122.131.34','ready',0,0,0,0,1); DELETE FROM hosts WHERE name='retired'`); err != nil {
 					t.Fatal(err)

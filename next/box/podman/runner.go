@@ -192,17 +192,15 @@ func (h *Host) EnsureEgress(ctx context.Context, image, bin, sum string) error {
 		return err
 	}
 	ctx = WithRemoteCancellation(ctx)
-	_, release, err := h.admit(ctx, "", true)
-	if err != nil {
+	if _, err := h.admit(ctx, ""); err != nil {
 		return err
 	}
-	defer release()
 	args := append([]string{"bash", "-c", pinCreateScript, "dyna-pin-create", bin}, egressArgs(image, bin, sum)...)
 	if _, err := h.run(ctx, args...); err != nil {
 		return err
 	}
 	// A runner's mount needs its slot's directory and a live listener, not a stale socket inode from --replace.
-	_, err = h.run(ctx, "podman", "exec", egressName, "bash", "-c", `for _ in {1..100}; do socat -T 1 -u /dev/null "UNIX-CONNECT:$1" 2>/dev/null && exit 0; sleep 0.1; done; exit 1`, "dyna-egress",
+	_, err := h.run(ctx, "podman", "exec", egressName, "bash", "-c", `for _ in {1..100}; do socat -T 1 -u /dev/null "UNIX-CONNECT:$1" 2>/dev/null && exit 0; sleep 0.1; done; exit 1`, "dyna-egress",
 		fmt.Sprintf("%s/%d/%s", egressMount, box.RunnerSlots-1, box.EgressSocket))
 	return err
 }
@@ -261,11 +259,9 @@ func runnerArgs(s box.RunnerSpec, build, keep, work string) []string {
 func (h *Host) StartRunner(ctx context.Context, s box.RunnerSpec) error {
 	h.runnerMu.Lock()
 	defer h.runnerMu.Unlock()
-	_, release, err := h.admit(ctx, "", true)
-	if err != nil {
+	if _, err := h.admit(ctx, ""); err != nil {
 		return err
 	}
-	defer release()
 	work, err := box.RepoFolder(s.Repo)
 	if err != nil {
 		return errors.New("invalid runner")

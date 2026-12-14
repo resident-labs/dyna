@@ -95,8 +95,8 @@ func TestHeartbeatGoneHostIsUnreachable(t *testing.T) {
 func bindExecOnly(t *testing.T, h *Host) {
 	t.Helper()
 	write(t, h.socket, "fixture", 0600)
-	h.SetAgyAdmission(func(context.Context, bool) (box.AgyAdmission, func(), error) {
-		return box.AgyAdmission{Registration: 1, Destination: h.destination, ExecOnly: true}, func() {}, nil
+	h.SetHostAdmission(func(context.Context) (box.HostAdmission, error) {
+		return box.HostAdmission{Registration: 1, Destination: h.destination, ExecOnly: true}, nil
 	})
 }
 
