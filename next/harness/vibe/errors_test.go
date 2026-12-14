@@ -19,7 +19,7 @@ func TestPromptFailureOnlyReportsAllowlistedCategories(t *testing.T) {
 		{-32603, "[SSL: CERTIFICATE_VERIFY_FAILED] ", "", "TLS certificate verification failed"},
 		{-32603, "Timed out waiting for the model to send its response ", "", "model request timed out"},
 		{-32603, "All connection attempts failed ", "", "connection failed"},
-		{-32603, "The model provider refused this request: ", "", "provider access denied"},
+		{-31002, "The model provider refused this request: ", "", "provider access denied"},
 		{-32603, "", `{"reason":"usage_limit"}`, "internal or provider error"},
 		{-31001, "", `{"reason":"usage_limit","resetAt":"private"}`, "usage allowance exhausted"},
 		{-31001, "", `{"reason":"private"}`, "rate limit reached"},

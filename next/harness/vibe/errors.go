@@ -38,8 +38,6 @@ func promptFailure(rpc *acp.Error) string {
 			reason = "model request timed out"
 		case strings.HasPrefix(rpc.Message, "All connection attempts failed"), strings.HasPrefix(rpc.Message, "[Errno 111] Connection refused"):
 			reason = "connection failed"
-		case strings.HasPrefix(rpc.Message, "The model provider refused this request"):
-			reason = "provider access denied"
 		default:
 			reason = "internal or provider error"
 		}
@@ -51,9 +49,14 @@ func promptFailure(rpc *acp.Error) string {
 			reason = "rate limit reached"
 		}
 	case -31002:
-		reason = "model or credential configuration rejected"
-		if strings.HasPrefix(rpc.Message, "Invalid API key.") || strings.HasPrefix(rpc.Message, "Invalid API key (from ") {
+		// _completion.py uses model_unauthorized for both 401 and 403.
+		switch {
+		case strings.HasPrefix(rpc.Message, "Invalid API key."), strings.HasPrefix(rpc.Message, "Invalid API key (from "):
 			reason = "credential rejected"
+		case strings.HasPrefix(rpc.Message, "The model provider refused this request"):
+			reason = "provider access denied"
+		default:
+			reason = "model or credential configuration rejected"
 		}
 	case -31003:
 		reason = "response limit reached"
