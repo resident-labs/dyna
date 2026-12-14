@@ -88,6 +88,8 @@ CREATE TABLE account_rooms (account TEXT NOT NULL REFERENCES accounts(id) ON DEL
 CREATE TABLE account_prefs (account TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, room TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE, PRIMARY KEY(account, room));
 CREATE TABLE signin_warnings (account TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE);
 
+CREATE TABLE runtime_admissions (turn TEXT PRIMARY KEY REFERENCES turns(id));
+CREATE TRIGGER runtime_admissions_end AFTER UPDATE OF ended_at ON turns WHEN new.ended_at IS NOT NULL BEGIN DELETE FROM runtime_admissions WHERE turn=new.id; END;
 CREATE TABLE runtime_workers (session TEXT NOT NULL, agent TEXT NOT NULL, generation TEXT NOT NULL, provider TEXT NOT NULL, account TEXT NOT NULL, activation INTEGER NOT NULL, PRIMARY KEY(session, agent, generation));
 CREATE TABLE box_workspaces (box TEXT PRIMARY KEY REFERENCES boxes(id), generation TEXT NOT NULL, conversations INTEGER NOT NULL);
 CREATE TABLE deferred_model_turns (turn TEXT PRIMARY KEY REFERENCES turns(id));

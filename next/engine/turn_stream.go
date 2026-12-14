@@ -6,6 +6,7 @@ import (
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine/live"
+	"github.com/resident-labs/dyna/engine/providerhost"
 )
 
 type runtimeTarget struct {
@@ -61,7 +62,17 @@ func (s *turnStream) bind(ctx context.Context, target runtimeTarget) error {
 	if ctx == nil || target.generation == "" || target.workspace == "" {
 		return errors.New("incomplete provider runtime binding")
 	}
-	s.link = s.handle.AttachRuntime(ctx, target.generation, target.workspace, target.turn, target.serve)
+	// The wait belongs to the provider link, not to a particular compute
+	// channel. A reconnect must not reset its pacing or launch a second worker.
+	s.link = s.handle.AttachRuntime(ctx, target.generation, target.workspace, target.turn, func(ctx context.Context, messages <-chan contract.BoxMessage, stop <-chan struct{}) error {
+		retry := runtimeCapacityRetry{stop: stop}
+		for {
+			err := target.serve(ctx, messages)
+			if !errors.Is(err, providerhost.ErrCapacity) || !retry.wait(ctx) {
+				return err
+			}
+		}
+	})
 	return nil
 }
 

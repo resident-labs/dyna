@@ -160,6 +160,7 @@ This table lists the current tables in `engine/store/schema.sql`, the authority 
 | `deferred_model_turns` | Failed attempts that did not settle their input. A later dispatch or cancelled timer cannot make them terminal. |
 | `model_retry_inputs` | Deadline, attempt count and quota type for each input awaiting a scheduled model retry. A different turn cannot spend or cancel the retry. |
 | `conversation_receipts` | Inputs acknowledged by a failed conversation. Keep the original reply targets without replaying their contents across generations. |
+| `runtime_admissions` | Session turns known not to have started on a provider. Claiming a worker removes the entry before launch; only a capacity refusal restores it. |
 | `runtime_workers` | A claim before each first native launch. A claimed generation without a current binding is owed a verified retirement even after a clear, close or engine restart. |
 | `runtime_tool_claims` | Each Dyna tool invocation a runtime's open turn or agent attempt had the engine run, by its hash, and a seal past which the turn claims none. Kept until the turn ends, so an invocation never runs twice, even across an engine restart. |
 | `box_workspaces` | The compute process nonce and conversation capability from the last hello. |
