@@ -73,7 +73,13 @@ func (a *API) SetGitHubRoomRead(route func(contract.RoomID) http.Handler) { a.gi
 
 // githubTools serves GitHub's MCP tools to a box: the reads, and the writes the room's githubWrites setting allows unless readOnly.
 // The service holds them, because a box's hello says whether they are there; a service without them, such as a test's, has none.
-func (a *API) githubTools(c Caller, w http.ResponseWriter, r *http.Request, readOnly bool) {
+func (a *API) githubTools(c Caller, w http.ResponseWriter, r *http.Request, readOnly, work bool) {
+	if work && a.conversations != nil {
+		if problem := a.conversations.CheckRuntimeAdmission(r.Context(), c.Principal.Session); problem != nil {
+			writeError(w, problem)
+			return
+		}
+	}
 	if held, ok := a.service.(interface{ GitHubTools() http.Handler }); ok {
 		if tools := held.GitHubTools(); tools != nil {
 			// The room is the socket's: the engine fixed it when it opened this socket for the box, and the request has no say.
@@ -400,7 +406,7 @@ func (a *API) handler(c Caller) http.Handler {
 			return
 		}
 		// A box's channel resumes from the engine's durable state on the box's next connection.
-		_ = streamBoxMessages(w, r, ch)
+		_ = streamBoxMessages(w, r, ch, nil)
 	})
 	if user(c) && a.files != nil {
 		files := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -452,7 +458,9 @@ func (a *API) handler(c Caller) http.Handler {
 	}
 	if box(c) {
 		for _, path := range []string{"/github/", contract.GitHubAgyPath, contract.GitHubReadPath} {
-			mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) { a.githubTools(c, w, r, path == contract.GitHubReadPath) })
+			mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
+				a.githubTools(c, w, r, path == contract.GitHubReadPath, true)
+			})
 		}
 		mux.HandleFunc(contract.AgyExitPath, func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("X-Dyna-Exit", "Antigravity in boxes is retired; use a PiG profile")
@@ -1024,7 +1032,7 @@ func decodeBody[Req any](body io.Reader) (*Req, *contract.Error) {
 
 // streamBoxMessages writes each message as one NDJSON line, flushed, until the channel closes, which returns nil, or the reader
 // goes, by a disconnect, a reset or a failed write, which returns why.
-func streamBoxMessages(w http.ResponseWriter, r *http.Request, ch <-chan contract.BoxMessage) error {
+func streamBoxMessages(w http.ResponseWriter, r *http.Request, ch <-chan contract.BoxMessage, admit func(contract.BoxMessageBody) *contract.Error) error {
 	w.Header().Set("Content-Type", "application/x-ndjson")
 	w.WriteHeader(http.StatusOK)
 	flusher := http.NewResponseController(w)
@@ -1039,6 +1047,14 @@ func streamBoxMessages(w http.ResponseWriter, r *http.Request, ch <-chan contrac
 		case message, ok := <-ch:
 			if !ok {
 				return nil
+			}
+			if admit != nil {
+				if problem := admit(message.Body); problem != nil {
+					if problem.Code == contract.ErrStale {
+						continue
+					}
+					return errors.New(problem.Message)
+				}
 			}
 			err := enc.Encode(message)
 			if err == nil {
