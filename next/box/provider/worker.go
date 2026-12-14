@@ -1,13 +1,18 @@
 package provider
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"os"
+	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/resident-labs/dyna/contract"
 )
 
 // ParkedExit is the worker's explicit acknowledgement of both settlement and
@@ -103,10 +108,93 @@ func (t *transport) CurrentLink() (http.RoundTripper, <-chan struct{}) {
 	return link, link.replaced
 }
 
-// RoundTrip sends exactly once. On disconnect the caller owns any recovery;
-// only it can know whether a request is safe to issue again.
+// A disconnect after sending tells us nothing about admission. Only a
+// draining engine's explicit refusal permits one send on a replacement.
 func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
-	return t.active.Load().RoundTrip(req)
+	if !strings.HasPrefix(req.URL.Path, "/model/") {
+		return t.active.Load().RoundTrip(req)
+	}
+	req, err := keepModelBody(req)
+	if err != nil {
+		return nil, err
+	}
+	// Bound only the wait for a replacement, not a healthy model stream.
+	wait, cancel := context.WithTimeout(req.Context(), 2*time.Minute)
+	defer cancel()
+	link, err := t.modelLink(wait, nil)
+	if err != nil {
+		if req.Body != nil {
+			req.Body.Close()
+		}
+		return nil, err
+	}
+	resp, err := link.RoundTrip(req)
+	if err != nil || resp.StatusCode != http.StatusServiceUnavailable || (req.Body != nil && req.GetBody == nil) {
+		return resp, err
+	}
+	receipt := resp.Header.Values(contract.ModelNotAdmittedHeader)
+	if len(receipt) != 1 || receipt[0] != "draining" {
+		return resp, nil
+	}
+	resp.Body.Close()
+	next, err := t.modelLink(wait, link)
+	if err != nil {
+		return nil, err
+	}
+	retry := req.Clone(req.Context()) // keep the original turn or handoff pin
+	if req.GetBody != nil {
+		retry.Body, err = req.GetBody()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return next.RoundTrip(retry)
+}
+
+func (t *transport) modelLink(ctx context.Context, after *workerLink) (*workerLink, error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		link := t.active.Load()
+		if link != after && link.Err() == nil {
+			return link, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-link.replaced:
+		}
+	}
+}
+
+// ReverseProxy supplies a streaming body. Keep at most the engine's model
+// limit plus one byte; larger uploads stream once for the engine's own 413.
+func keepModelBody(req *http.Request) (*http.Request, error) {
+	if req.Body == nil || req.GetBody != nil || req.ContentLength > contract.MaxModelRequestBytes {
+		return req, nil
+	}
+	var body bytes.Buffer
+	if req.ContentLength > 0 {
+		body.Grow(int(req.ContentLength) + bytes.MinRead) // leave room for the EOF read
+	}
+	_, err := body.ReadFrom(io.LimitReader(req.Body, contract.MaxModelRequestBytes+1))
+	if err != nil {
+		req.Body.Close()
+		return nil, err
+	}
+	out := req.Clone(req.Context())
+	if body.Len() > contract.MaxModelRequestBytes {
+		out.Body = struct {
+			io.Reader
+			io.Closer
+		}{io.MultiReader(&body, req.Body), req.Body}
+		return out, nil
+	}
+	req.Body.Close()
+	out.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body.Bytes())), nil }
+	out.Body, _ = out.GetBody()
+	return out, nil
 }
 
 func serveWorker(ctx context.Context, listener *net.UnixListener, run func(context.Context, *http.Client) error) error {
