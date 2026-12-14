@@ -566,7 +566,7 @@ func (s *Store) DispatchConversation(ctx context.Context, session contract.Sessi
 			active = ""
 			return nil
 		}
-		if handoff && active == "" {
+		if (handoff || plan.ReplayOnly) && active == "" {
 			return nil
 		}
 		if plan.Admission.Profile != "" && plan.Admission.Profile != profile {
@@ -652,7 +652,7 @@ func (s *Store) DispatchConversation(ctx context.Context, session contract.Sessi
 				rows.Close()
 				return err
 			}
-			if switching && !v.turn.Valid {
+			if (switching || plan.ReplayOnly) && !v.turn.Valid {
 				continue
 			}
 			kind, session, _ := strings.Cut(v.home, ":")

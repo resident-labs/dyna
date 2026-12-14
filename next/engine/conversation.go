@@ -21,11 +21,14 @@ func (s *Service) dispatchConversation(ctx context.Context, session contract.Ses
 		var migrate bool
 		err = s.withConversationProfile(current.Profile, func(p conversationProfile) error {
 			admission, err := s.providerGate.admitModel(ctx, current, p.admitTarget)
-			// A successful catalog refresh wakes the waiting sessions.
-			if errors.Is(err, errCatalogLoading) {
+			// A catalog refresh wakes pending work, not a turn whose inputs
+			// were already taken. Reconnect that turn on its committed binding
+			// now, but admit no new inputs until the catalog is ready.
+			cold := errors.Is(err, errCatalogLoading)
+			if cold && !replay {
 				return nil
 			}
-			if err != nil {
+			if err != nil && !cold {
 				return err
 			}
 			// The process keeps its hello assignment across a channel reconnect.
@@ -37,7 +40,10 @@ func (s *Service) dispatchConversation(ctx context.Context, session contract.Ses
 				}
 				migrate = harness == contract.HarnessPig
 			}
-			plan := store.ConversationPlan{Admission: admission, HandoffGeneration: live, Binding: store.ConversationBinding{Model: p.Model, Harness: p.Harness, Activation: admission.Activation, CompactTokens: p.CompactTokens, ToolPolicy: "dyna-v1"}}
+			plan := store.ConversationPlan{
+				Admission: admission, ReplayOnly: cold, HandoffGeneration: live,
+				Binding: store.ConversationBinding{Model: p.Model, Harness: p.Harness, Activation: admission.Activation, CompactTokens: p.CompactTokens, ToolPolicy: "dyna-v1"},
+			}
 			result, err = s.store.DispatchConversation(ctx, session, turn, started, replay, stale, plan)
 			result.TextOnlyModels = p.TextOnlyModels
 			return err

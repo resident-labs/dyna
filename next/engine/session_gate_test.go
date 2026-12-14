@@ -177,6 +177,47 @@ func (r *gateRig) postForDispatch(id contract.EventID) {
 	}
 }
 
+// A provider for an unrelated model still makes PiG consult the catalog.
+// Until it loads, a local box must neither start a turn nor take new steers.
+func TestColdCatalogReplaysOnlyCommittedInputs(t *testing.T) {
+	r := newGateRig(t, gateProfiles)
+	if _, p := r.activate("z"); p != nil {
+		t.Fatal(p)
+	}
+	s := r.actions.service
+	next := New(r.st, nil, s.profiles, time.Now)
+	next.providerGate.loading.Store(true)
+	dispatch := func(service *Service, turn contract.TurnID, replay bool) store.SessionDispatch {
+		t.Helper()
+		start, err := service.engineEvent("r", contract.TurnStarted{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, err := service.dispatchConversation(r.ctx, "s1", turn, start, replay, false, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	r.postForDispatch("initial")
+	if idle := dispatch(next, "idle", true); idle.Turn != "" || len(idle.Inputs) != 0 {
+		t.Fatalf("started before admission: %+v", idle)
+	}
+	first := dispatch(s, "first", false)
+	r.postForDispatch("later")
+	replay := dispatch(next, "resume", true)
+	if first.Turn != "first" || len(first.Inputs) != 1 || replay.Turn != first.Turn || len(replay.Inputs) != 1 || replay.Inputs[0].Seq != first.Inputs[0].Seq {
+		t.Fatalf("first: %+v, replay: %+v", first, replay)
+	}
+	next.providerGate.credentials = r.actions.credentials
+	if _, err := next.providerGate.catalog(r.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if steer := dispatch(next, "warm", false); len(steer.Inputs) != 1 || steer.Inputs[0].Queue == nil || steer.Inputs[0].Seq == first.Inputs[0].Seq {
+		t.Fatalf("pending steer after admission: %+v", steer)
+	}
+}
+
 func TestSessionGatePinsReplayAndLeavesNewWorkPending(t *testing.T) {
 	r := newGateRig(t, gateProfiles)
 	s, ctx := r.actions.service, r.ctx
