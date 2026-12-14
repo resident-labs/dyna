@@ -246,3 +246,53 @@ func TestUpgradeKeepsCIOnWhereARepositoryRunsIt(t *testing.T) {
 		t.Fatalf("laptop: %+v", h)
 	}
 }
+
+// The target can be removed and re-added exec-only between a controller's
+// eligibility read and its placement, service or switch write.
+func TestExecOnlyReplacementRejectsComputeWrites(t *testing.T) {
+	ctx := t.Context()
+	s := agyStore(t, "node")
+	if err := s.CreateRoom(ctx, "room", "room", time.Unix(1, 0)); err != nil {
+		t.Fatal(err)
+	}
+	parts, err := (contract.ServiceSpec{Name: "web", Image: "app", Disk: "0GiB"}).Parse()
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := s.SetService(ctx, "room", parts, "svc_web", contract.Principal{Kind: contract.PrincipalOwner}, time.Now(), hostSwitchEvent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := service
+	next.Host = "node"
+	if ok, err := s.CheckRunnerPlacement(ctx, "node"); err != nil || !ok {
+		t.Fatal("full host refused", err)
+	}
+	if err := s.RemoveHost(ctx, "node"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddHost(ctx, box.Host{Name: "node", SSH: "ssh://node", State: box.HostReady, EngineHost: new(bool), NoAgents: true, ExecOnly: true}); err != nil {
+		t.Fatal(err)
+	}
+	for _, sw := range []struct{ agents, ci *bool }{{new(true), nil}, {nil, new(true)}} {
+		if err := s.SetHostSwitches(ctx, "node", sw.agents, sw.ci, nil, false, hostSwitchEvent); err == nil {
+			t.Fatal("enabled a compute switch on a replacement")
+		}
+	}
+	if h := hostSwitches(t, s, "node"); !h.NoAgents || h.CI || !h.ExecOnly {
+		t.Fatalf("changed replacement: %+v", h)
+	}
+	for _, held := range []bool{false, true} {
+		if held {
+			if _, err := s.writer.Exec(`INSERT INTO agy_cutover(one,id,state,started_at,verified_at) VALUES(1,'held','held',1,0)`); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if ok, err := s.CheckRunnerPlacement(ctx, "node"); err != nil || ok {
+			t.Fatal("exec-only placement", err)
+		}
+		if ok, err := s.SaveService(ctx, service, next, hostSwitchEvent); err != nil || ok {
+			t.Fatal("exec-only service", err)
+		}
+	}
+}

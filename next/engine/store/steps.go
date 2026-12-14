@@ -6,13 +6,23 @@ import (
 	"strconv"
 )
 
-const schemaVersion = 153
+const schemaVersion = 154
 
 const agentsTable = `CREATE TABLE agents (id TEXT PRIMARY KEY, session TEXT NOT NULL REFERENCES sessions(id), turn TEXT NOT NULL, name TEXT NOT NULL, state TEXT NOT NULL, transcript TEXT NOT NULL DEFAULT '', start_offset INTEGER NOT NULL DEFAULT 0, started_at INTEGER NOT NULL, ended_at INTEGER NOT NULL DEFAULT 0, model TEXT NOT NULL DEFAULT '', input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, cache_read_tokens INTEGER NOT NULL DEFAULT 0, cache_write_tokens INTEGER NOT NULL DEFAULT 0)`
 
 // Every schema change adds an entry here and updates schema.sql. A store below floorVersion stops at floorCommit, so
 // steps below the floor go when the floor moves. Later steps are ordinary.
 var steps = map[int][]string{
+	// Only matching open registrations have a known role. A retired route
+	// carries that fact forward; earlier history and holds stay unclassified.
+	153: {
+		`ALTER TABLE agy_cutover ADD COLUMN begin_ledger INTEGER`,
+		`ALTER TABLE agy_cutover_hosts ADD COLUMN exec_identity BLOB CHECK(exec_identity IS NULL OR (verified=0 AND length(exec_identity)=32))`,
+		`ALTER TABLE host_registrations ADD COLUMN exec_only_seen INTEGER NOT NULL DEFAULT 0`,
+		`UPDATE host_registrations SET exec_only_seen=1 WHERE closed_at=0 AND EXISTS(SELECT 1 FROM hosts h WHERE h.name=host_registrations.host AND h.ssh=host_registrations.ssh AND h.exec_only)`,
+		`CREATE INDEX host_registrations_exec_route ON host_registrations(ssh) WHERE exec_only_seen=1`,
+		`CREATE TRIGGER host_registration_exec AFTER INSERT ON host_registrations WHEN new.closed_at=0 AND EXISTS(SELECT 1 FROM hosts WHERE name=new.host AND ssh=new.ssh AND exec_only) BEGIN UPDATE host_registrations SET exec_only_seen=1 WHERE id=new.id; END`,
+	},
 	// No backfill: a turn dispatched by a previous engine may have already run.
 	152: {
 		`CREATE TABLE IF NOT EXISTS runtime_admissions (turn TEXT PRIMARY KEY REFERENCES turns(id))`,

@@ -20,30 +20,48 @@ import (
 func (s *Store) BeginHostSetup(ctx context.Context, name contract.HostName, destination string, execOnly, pool bool) (func(), error) {
 	s.agyStarts.RLock()
 	defer s.agyStarts.RUnlock()
-	var held, conflict, alias bool
-	err := s.Read().QueryRowContext(ctx, `SELECT `+agyVerifying+`,
-		CASE WHEN ?4 THEN NOT EXISTS(SELECT 1 FROM hosts WHERE name=?1 AND state='provisioning' AND pool!='' AND ssh='' AND NOT exec_only)
-		ELSE EXISTS(SELECT 1 FROM hosts WHERE name=?1) END,
-		EXISTS(SELECT 1 FROM hosts WHERE ssh=?2 AND (exec_only OR ?3))`, name, destination, execOnly, pool).Scan(&held, &conflict, &alias)
-	switch {
-	case err != nil:
-		return nil, err
-	case held:
-		return nil, fmt.Errorf("host setup must wait for the unfinished Antigravity inventory")
-	case conflict:
-		return nil, fmt.Errorf("host %s is not available for setup", name)
-	case alias:
-		return nil, fmt.Errorf("this route conflicts with an exec-only registration; full verification is required before compute setup")
-	case destination == "":
+	if destination == "" {
 		return nil, fmt.Errorf("host setup needs an SSH destination")
+	}
+	if err := checkHostRegistration(ctx, s.Read(), name, destination, execOnly, pool); err != nil {
+		return nil, err
 	}
 	s.agyLaunches.Add(1)
 	s.hostSetups.Add(1)
 	return func() { s.hostSetups.Add(-1) }, nil
 }
 
+// Known host-command routes may return for host commands, not as a way
+// into compute. Unknown historical roles are not evidence in either direction.
+const execRouteConflict = `EXISTS(SELECT 1 FROM hosts WHERE ssh=?1 AND (exec_only OR ?2))
+ OR (NOT ?2 AND EXISTS(SELECT 1 FROM host_registrations WHERE ssh=?1 AND exec_only_seen=1))`
+
+// Check before SSH and again in the registration writer. An empty SSH
+// destination on a stored host is not a route.
+func checkHostRegistration(ctx context.Context, q sqlQuery, name contract.HostName, destination string, execOnly, pool bool) error {
+	var held, conflict, alias bool
+	err := q.QueryRowContext(ctx, `SELECT `+agyVerifying+`,
+		CASE WHEN ?4 THEN NOT EXISTS(SELECT 1 FROM hosts WHERE name=?3 AND state='provisioning' AND pool!='' AND ssh='' AND NOT exec_only)
+		ELSE EXISTS(SELECT 1 FROM hosts WHERE name=?3) END,
+		?1!='' AND (`+execRouteConflict+`)`, destination, execOnly, name, pool).Scan(&held, &conflict, &alias)
+	switch {
+	case err != nil:
+		return err
+	case held:
+		return fmt.Errorf("host setup must wait for the unfinished Antigravity inventory")
+	case conflict:
+		return fmt.Errorf("host %s is not available for setup", name)
+	case alias:
+		return fmt.Errorf("this route conflicts with an exec-only registration; full verification is required before compute setup")
+	}
+	return nil
+}
+
 func (s *Store) AddHost(ctx context.Context, h box.Host) error {
 	return s.Write(ctx, func(tx *sql.Tx) error {
+		if err := checkHostRegistration(ctx, tx, h.Name, h.SSH, h.ExecOnly, false); err != nil {
+			return err
+		}
 		_, err := tx.ExecContext(ctx, "INSERT INTO hosts (name, ssh, state, cpus, mem_bytes, disk_bytes, checked_at, engine_host, agents, ci, create_problem, exec_only) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", h.Name, h.SSH, h.State, h.CPUs, h.MemBytes, h.DiskBytes, h.CheckedAt.UnixMilli(), h.EngineHost, !h.NoAgents, h.CI, h.Problem, h.ExecOnly)
 		if err != nil {
 			return err
@@ -86,14 +104,17 @@ func (s *Store) SetHostRooms(ctx context.Context, host contract.HostName, rooms 
 // the host stay. The actual switch changes and their audit in every existing room commit together.
 func (s *Store) SetHostSwitches(ctx context.Context, host contract.HostName, agents, ci *bool, ciScale *int, clearCreateProblem bool, newEvent func(contract.RoomID, contract.EventBody) (contract.Event, error)) error {
 	return s.Write(ctx, func(tx *sql.Tx) error {
-		var oldAgents, oldCI bool
+		var oldAgents, oldCI, execOnly bool
 		var oldScale int
-		err := tx.QueryRowContext(ctx, "SELECT agents,ci,ci_scale FROM hosts WHERE name=?", host).Scan(&oldAgents, &oldCI, &oldScale)
+		err := tx.QueryRowContext(ctx, "SELECT agents,ci,ci_scale,exec_only FROM hosts WHERE name=?", host).Scan(&oldAgents, &oldCI, &oldScale, &execOnly)
 		if err == sql.ErrNoRows {
 			return fmt.Errorf("host %s: %w", host, ErrNotFound)
 		}
 		if err != nil {
 			return err
+		}
+		if execOnly && (agents != nil && *agents || ci != nil && *ci) {
+			return fmt.Errorf("host %s is exec-only; full verification is required before enabling compute", host)
 		}
 		body := contract.HostSwitchesChanged{Host: host}
 		if ciScale != nil && *ciScale != oldScale {

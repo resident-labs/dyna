@@ -40,7 +40,7 @@ func TestBoxUpdateDisconnectIsNotHostLoss(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			r := newGoalRig(t)
-			r.exec("UPDATE boxes SET image='image'")
+			r.exec("UPDATE boxes SET image='image',host='host'")
 			r.s.SetBinary(newBinary)
 			_, disconnectRoot := connectBox(t, r.s, r.ctx, r.root, newBinary)
 			_, disconnectLead := connectBox(t, r.s, r.ctx, r.lead, newBinary)

@@ -111,19 +111,21 @@ func TestAgyActivationBehindTheCutover(t *testing.T) {
 		t.Fatalf("activated over legacy agy state: %v", problem)
 	}
 	notBegun("legacy agy state found")
-	// The inspection after the cutover begins finds a host registered since the snapshot it was given.
+	// The held inventory refuses a late host. The original host is temporarily unreachable.
 	verifier.unverified = nil
 	verifier.during = func(cutover string) {
 		if cutover != "" {
 			verifier.during = nil
-			if err := r.st.AddHost(r.ctx, box.Host{Name: "late", SSH: "user@late", State: box.HostReady, EngineHost: new(bool)}); err != nil {
-				t.Error(err)
+			if err := r.st.AddHost(r.ctx, box.Host{Name: "late", SSH: "user@late", State: box.HostReady, EngineHost: new(bool)}); err == nil {
+				t.Error("a late host joined the held inventory")
 			}
+			verifier.unverified = map[contract.HostName]string{"node": "host connection unavailable"}
 		}
 	}
-	if _, problem := r.activate(id); problem == nil || !strings.Contains(problem.Message, "hosts changed during the verification") || !strings.Contains(problem.Message, "Antigravity stays held") {
+	if _, problem := r.activate(id); problem == nil || !strings.Contains(problem.Message, "host connection unavailable") || !strings.Contains(problem.Message, "Antigravity stays held") {
 		t.Fatalf("activated with a host the verification did not see: %v", problem)
 	}
+	verifier.unverified = nil
 	if hold := r.admit("s4").Hold; hold != contract.ProviderHoldSwitching {
 		t.Fatalf("agy work during the cutover: hold %q", hold)
 	}

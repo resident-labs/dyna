@@ -318,7 +318,7 @@ func TestRecordAgyEvidence(t *testing.T) {
 			return append(out, out[0])
 		}, problem: "reported twice"},
 		{name: "added since the snapshot", change: func(t *testing.T, s *Store) {
-			if err := s.AddHost(t.Context(), box.Host{Name: "three", SSH: "ssh://three", State: box.HostReady, EngineHost: new(bool)}); err != nil {
+			if _, err := s.writer.Exec(`INSERT INTO hosts(name,ssh,state,cpus,mem_bytes,disk_bytes,checked_at,engine_host) VALUES('three','ssh://three','ready',0,0,0,0,0)`); err != nil {
 				t.Fatal(err)
 			}
 		}, problem: "hosts changed during the verification"},
