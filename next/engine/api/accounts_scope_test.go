@@ -88,3 +88,30 @@ func TestAgyInspectRequiresOwnerAdmin(t *testing.T) {
 		t.Fatalf("owner inspection: %d", w.Code)
 	}
 }
+
+func (s *accountStatusService) AgyStopHeld(context.Context, contract.Principal, contract.AgyStopHeldRequest) (contract.AgyStopHeldResponse, *contract.Error) {
+	s.called = true
+	return contract.AgyStopHeldResponse{}, nil
+}
+
+func TestAgyStopHeldOwnerSocketOnly(t *testing.T) {
+	s := &accountStatusService{}
+	a := New(s, nil)
+	const path = "/v1/agy.stop_held"
+	const confirm = `{"confirm":true,"account":"agy_A","generation":17}`
+	owner := Caller{Principal: contract.Principal{Kind: contract.PrincipalOwner}}
+	web := Caller{Principal: owner.Principal, Web: true, Scopes: []contract.Scope{contract.ScopeAdmin, contract.ScopeRead}}
+	for _, c := range []Caller{web, boxCaller()} {
+		for _, body := range []string{`{}`, confirm} {
+			if w := request(a.handler(c), path, body); w.Code != http.StatusForbidden || s.called {
+				t.Fatalf("non-local owner reached maintenance: %d", w.Code)
+			}
+		}
+	}
+	if w := request(a.handler(owner), path, `{"whenIdle":true}`); w.Code != http.StatusBadRequest || s.called {
+		t.Fatalf("accepted activation option: %d", w.Code)
+	}
+	if w := request(a.handler(owner), path, confirm); w.Code != http.StatusOK || !s.called {
+		t.Fatalf("owner socket: %d", w.Code)
+	}
+}

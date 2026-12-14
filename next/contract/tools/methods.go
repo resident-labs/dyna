@@ -16,6 +16,7 @@ var methodTable = []MethodEntry{
 	method(contract.MethodAccountsConnectStatus, contract.ScopeAdmin, OwnerAccess),
 	method(contract.MethodAccountsConnectCancel, contract.ScopeAdmin, OwnerAccess),
 	method(contract.MethodAgyInspect, contract.ScopeAdmin, OwnerAccess),
+	method(contract.MethodAgyStopHeld, contract.ScopeAdmin, OwnerLocalAccess),
 	method(contract.MethodAgyUse, contract.ScopeAdmin, OwnerAccess,
 		act("host", "agy_use", typ[contract.AgyUseRequest](), "Make an added Antigravity account the one every agy session uses (the owner's choice, never automatic). It refuses first if the account is unknown, a seed or import runs, no account is active, or an agy host does not answer; then no agy session takes a turn until it ends, it waits up to 5 minutes for running agy turns, swaps the sign-in host by host (hermeslab first) and ends every agy process there. It can take minutes. A failed host leaves the switch held and is named; run the same switch again to finish it (no other account is accepted while held, and there is no cancel: finish it, then switch back). It ends the box agy servers by exact command line and fails a host where one stays.", "agy use"),
 	),

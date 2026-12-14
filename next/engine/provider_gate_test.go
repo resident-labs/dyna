@@ -83,6 +83,10 @@ func (f *fakeRuntimes) Revoke(a private.Activation) {
 	f.revoked = append(f.revoked, a)
 }
 
+func (f *fakeRuntimes) StopPublished(ctx context.Context, a private.Activation) error {
+	return f.Stop(ctx, a)
+}
+
 func (f *fakeRuntimes) Stop(_ context.Context, a private.Activation) error {
 	return f.call("stop "+string(a.Account), func() error {
 		if f.failStop {

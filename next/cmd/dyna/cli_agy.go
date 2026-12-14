@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -71,6 +72,38 @@ func agyCommand(getClient func() client) *cobra.Command {
 	import_.Flags().StringVar(&file, "file", "", "a token file or a sign-in folder (such as second) in the agy accounts folder (required)")
 	import_.Flags().BoolVar(&active, "active", false, "record it as the account signed in now, on your word (only while none is active)")
 	_ = import_.MarkFlagRequired("file")
-	agy.AddCommand(inspect, seed, use, import_)
+	var confirm bool
+	stopHeld := &cobra.Command{Use: "stop-held [--confirm ACCOUNT_ID GENERATION]", Short: "Preview or stop the recorded held Antigravity runtime without activating an account", Long: `Recovery on the engine's owner socket only, after a verified cutover. Run without arguments to see the recorded account ID and generation. This is not a health check.
+
+During maintenance, after checking outstanding work, --confirm removes only that held provider container and its transient network endpoint, even if work in it will be interrupted. An intact boot receipt is required. Use the original engine data, Podman user and store, never a relocated copy. No account is activated or changed. Host recovery still needs strict inventory. If interrupted, check the record again before retrying.`, Args: cobra.MaximumNArgs(2), RunE: func(cmd *cobra.Command, args []string) error {
+		req := contract.AgyStopHeldRequest{Confirm: confirm}
+		if confirm {
+			if len(args) != 2 || args[0] == "" {
+				return fmt.Errorf("--confirm requires the account ID and generation from dyna agy stop-held")
+			}
+			generation, err := strconv.ParseInt(args[1], 10, 64)
+			if err != nil || generation < 1 {
+				return fmt.Errorf("generation must be a positive integer")
+			}
+			req.Account, req.Generation = contract.AccountID(args[0]), generation
+		} else if len(args) != 0 {
+			return fmt.Errorf("run dyna agy stop-held without arguments to preview, or use --confirm ACCOUNT_ID GENERATION")
+		}
+		out, err := getClient().AgyStopHeld(cmd.Context(), req)
+		if err != nil {
+			return err
+		}
+		switch {
+		case out.Stopped:
+			fmt.Fprintf(cmd.OutOrStdout(), "Stopped %s generation %d. Antigravity stays held. Host recovery still requires strict inventory.\n", out.Account, out.Generation)
+		case out.Account == "":
+			fmt.Fprintln(cmd.OutOrStdout(), "Antigravity is held; no live runtime is recorded.")
+		default:
+			fmt.Fprintf(cmd.OutOrStdout(), "Antigravity is held. Recorded runtime: %s generation %d (not a health check). No change.\nTo stop only this runtime after checking outstanding work: dyna agy stop-held --confirm %s %d\n", out.Account, out.Generation, out.Account, out.Generation)
+		}
+		return nil
+	}}
+	stopHeld.Flags().BoolVar(&confirm, "confirm", false, "stop this exact recorded runtime and keep Antigravity held")
+	agy.AddCommand(inspect, stopHeld, seed, use, import_)
 	return agy
 }

@@ -159,3 +159,88 @@ func TestLinkReportingLostBootInvalidatesAgyProof(t *testing.T) {
 		t.Fatal("proof survived lost boot")
 	}
 }
+
+func TestStopPublishedAfterLostBoot(t *testing.T) {
+	ctx := t.Context()
+	s, a := proofFixture(t)
+	if err := s.Start(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	restart := &Supervisor{Layout: s.Layout}
+	id, _, err := restart.receipt(a)
+	if err != nil || id == "" {
+		t.Fatal(id, err)
+	}
+	initial := logCalls(t)
+	for range 2 { // including a crash after physical removal but before the CAS
+		if err := restart.StopPublished(ctx, a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	calls := strings.TrimPrefix(logCalls(t), initial)
+	if strings.Count(calls, "rm --force --time=5 "+id+"\n") != 1 || strings.Contains(calls, "exec ") || strings.Contains(calls, "run ") {
+		t.Fatal(calls)
+	}
+	if got, err := os.ReadFile(s.Layout.HostAgyToken(string(a.Account))); err != nil || string(got) != "synthetic-only" {
+		t.Fatal("stop changed sign-in")
+	}
+	if _, _, err := restart.AgyProof(a); err == nil {
+		t.Fatal("reconstructed a boot proof")
+	}
+	if err := os.Remove(s.Layout.ProviderBoot(identity(a))); err != nil {
+		t.Fatal(err)
+	}
+	if err := restart.StopPublished(ctx, a); err == nil {
+		t.Fatal("accepted absence without a receipt")
+	}
+}
+
+func TestStopPublishedRequiresReceiptAtRemoval(t *testing.T) {
+	for _, fault := range []string{"missing", "damaged", "changed ID", "foreign label", "renamed", "unknown", "bad-inspect", "stuck"} {
+		t.Run(fault, func(t *testing.T) {
+			ctx := t.Context()
+			s, a := proofFixture(t)
+			if err := s.Start(ctx, a); err != nil {
+				t.Fatal(err)
+			}
+			restart := &Supervisor{Layout: s.Layout}
+			id, _, err := restart.receipt(a)
+			if err != nil || id == "" {
+				t.Fatal(id, err)
+			}
+			root := s.Layout.Data
+			receipt := s.Layout.ProviderBoot(identity(a))
+			container := filepath.Join(root, name(a))
+			switch fault {
+			case "missing":
+				err = os.Remove(receipt)
+			case "damaged":
+				err = os.WriteFile(receipt, []byte(id+" bad"), 0600)
+			case "changed ID":
+				err = os.WriteFile(container, []byte(strings.Repeat("1", 64)+" true "+identity(a)), 0600)
+			case "foreign label":
+				err = os.WriteFile(container, []byte(id+" true other"), 0600)
+			case "renamed":
+				err = os.Rename(container, filepath.Join(root, "renamed"))
+			default:
+				err = os.WriteFile(filepath.Join(root, fault), nil, 0600)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := restart.StopPublished(ctx, a); err == nil {
+				t.Fatal("accepted an unverified stop")
+			}
+			if fault != "stuck" && strings.Contains(logCalls(t), "rm --force") {
+				t.Fatal("removed an unverified container")
+			}
+			if fault == "missing" {
+				// The ordinary switch path can still clean up a launch interrupted
+				// before its receipt was written.
+				if err := restart.Stop(ctx, a); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
