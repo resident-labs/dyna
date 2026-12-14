@@ -110,7 +110,7 @@ func TestRefreshIdleRuntime(t *testing.T) {
 }
 
 func TestRefreshRefusesBeforeChangingAnything(t *testing.T) {
-	for _, scenario := range []string{"session", "incomplete", "wrong account", "wrong generation", "unactivated", "held", "lost live marker", "mismatched live", "generation lost", "busy switch", "busy account", "unknown turn", "running agent", "handoff", "request", "shutdown", "dispatch drained", "sign-out", "rebound", "google"} {
+	for _, scenario := range []string{"session", "incomplete", "wrong account", "wrong generation", "unactivated", "held", "lost live marker", "mismatched live", "generation lost", "busy switch", "busy account", "unknown turn", "local PiG", "running agent", "handoff", "request", "shutdown", "dispatch drained", "sign-out", "rebound", "google"} {
 		t.Run(scenario, func(t *testing.T) {
 			r, f, req := refreshRig(t)
 			caller := owner
@@ -139,6 +139,13 @@ func TestRefreshRefusesBeforeChangingAnything(t *testing.T) {
 			case "busy account":
 				r.actions.removeMu.Lock()
 				defer r.actions.removeMu.Unlock()
+			case "local PiG":
+				local, err := json.Marshal(store.ConversationBinding{Harness: contract.HarnessPig, Model: contract.ModelChoice{Provider: contract.ModelProviderAnthropic, ID: "claude"}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				sqlExec(t, r.st, `INSERT INTO session_conversations(session,turn,generation,binding,recovery,workspace) VALUES('s3','turn','gen',?,'','w')`, local)
+				fallthrough
 			case "unknown turn":
 				sqlExec(t, r.st, `INSERT INTO turns(id,session,started_at,outcome,model,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens) VALUES('turn','s3',0,'','',0,0,0,0)`)
 			case "running agent":
@@ -317,5 +324,49 @@ func TestRefreshVibeRequiresIdlePublishedSignIn(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestVibeRefreshAlongsideLocalPiG(t *testing.T) {
+	r, id, _ := newVibeGateRig(t)
+	a := r.actions
+	a.service.runtime.ctx = t.Context()
+	f := &refreshRuntimes{fakeRuntimes: r.runtimes}
+	a.SetProviderRuntimes(f, contract.HarnessVibe, contract.HarnessPig)
+	if _, p := r.activate(id); p != nil {
+		t.Fatal(p)
+	}
+	f.calls = nil
+	r.postForDispatch("initial")
+	start, err := a.service.engineEvent("r", contract.TurnStarted{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := a.service.dispatchConversation(r.ctx, "s1", "local", start, false, false, "")
+	if err != nil || d.Turn != "local" || d.Conversation.Harness != contract.HarnessPig || d.Conversation.Activation != (private.Activation{}) {
+		t.Fatalf("local dispatch %+v: %v", d, err)
+	}
+	preview := contract.AccountsRefreshRequest{Account: id}
+	out, p := a.AccountsRefresh(r.ctx, owner, preview)
+	if p != nil || out.Generation <= 0 || len(f.calls) != 0 {
+		t.Fatalf("preview %+v: %v", out, p)
+	}
+	confirm := contract.AccountsRefreshRequest{Account: id, Generation: out.Generation, Confirm: true}
+	raw, err := json.Marshal(d.Conversation.ConversationBinding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{`{`, `null`, `{}`, `{"Harness":"pig","Model":{"provider":"anthropic","id":"claude"}}`, `{"Harness":"pig","Model":{"provider":"anthropic","id":"claude"},"Activation":{}}`, strings.Replace(string(raw), `"pig"`, `"vibe"`, 1), strings.Replace(string(raw), `"Generation":0`, `"Generation":1`, 1)} {
+		sqlExec(t, r.st, `UPDATE session_conversations SET binding=? WHERE session='s1'`, []byte(bad))
+		if _, p := a.AccountsRefresh(r.ctx, owner, confirm); p == nil || p.Code != contract.ErrConflict || len(f.calls) != 0 {
+			t.Fatalf("accepted %q: %v", bad, p)
+		}
+	}
+	sqlExec(t, r.st, `UPDATE session_conversations SET binding=? WHERE session='s1'`, raw)
+	if next, p := a.AccountsRefresh(r.ctx, owner, confirm); p != nil || next.Generation <= out.Generation || len(f.calls) != 2 {
+		t.Fatalf("refresh %+v: %v", next, p)
+	}
+	if n := rows(t, r.st, `SELECT count(*) FROM turns WHERE id='local' AND ended_at IS NULL`); n != 1 {
+		t.Fatal("local turn interrupted")
 	}
 }
