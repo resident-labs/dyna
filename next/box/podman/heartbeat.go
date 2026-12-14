@@ -92,16 +92,12 @@ func (h *Host) Heartbeat(ctx context.Context, ticks <-chan time.Time, layout box
 			return
 		case now := <-ticks:
 			probeCtx, cancel := context.WithTimeout(ctx, heartbeatProbe)
-			execOnly := h.execOnly != nil && h.execOnly()
 			probe := "-"
 			if beats%gpuProbeEvery == 0 {
 				probe = "gpu"
 			}
-			var out []byte
-			var err error
-			if execOnly {
-				out, err = h.runUnbounded(probeCtx, nil, "bash", "-c", execOnlyScript)
-			} else {
+			out, execOnly, err := h.execOnlyProbe(probeCtx, true)
+			if err == nil && !execOnly {
 				var ids []contract.ServiceID
 				if h.services != nil {
 					ids = h.services()

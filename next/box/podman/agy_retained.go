@@ -227,7 +227,7 @@ type AgyInspection struct {
 // Current checks the registered driver and the master's inode again after
 // the other hosts have answered. It never opens or restores a connection.
 func (i AgyInspection) Current(h *Host) bool {
-	return h != nil && i.host == h && h.Generation() == i.generation && h.sameMaster(i.socket)
+	return h != nil && i.host == h && !h.forgotten.Load() && h.Generation() == i.generation && h.sameMaster(i.socket)
 }
 
 func (i AgyInspection) Release() { _ = os.Remove(i.socket) }
@@ -243,6 +243,16 @@ func (h *Host) InspectAgy(ctx context.Context, destination, cutover string, exec
 		return AgyInspection{}, err
 	}
 	defer h.unlock()
+	if h.agyAdmission != nil {
+		a, release, err := h.readRegistration(ctx, false)
+		if err != nil {
+			return AgyInspection{}, errUnproven
+		}
+		defer release()
+		if a.ExecOnly {
+			return AgyInspection{}, errInventoryExecOnly
+		}
+	}
 	ssh, err := h.registeredMaster(destination)
 	if err != nil {
 		return AgyInspection{}, err

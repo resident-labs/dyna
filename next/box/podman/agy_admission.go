@@ -21,7 +21,14 @@ func (h *Host) SetAgyAdmission(read func(context.Context, bool) (box.AgyAdmissio
 	h.agyAdmission = read
 }
 
-func (h *Host) admit(ctx context.Context, id contract.BoxID, mutate bool) (box.AgyAdmission, func(), error) {
+type hostRegistration struct {
+	id       int64
+	execOnly bool
+}
+
+// readRegistration binds both the route and the immutable role. Even fixed
+// host probes must not follow the name to a replacement registration.
+func (h *Host) readRegistration(ctx context.Context, mutate bool) (box.AgyAdmission, func(), error) {
 	if h.agyAdmission == nil {
 		return box.AgyAdmission{}, func() {}, nil
 	}
@@ -32,17 +39,45 @@ func (h *Host) admit(ctx context.Context, id contract.BoxID, mutate bool) (box.A
 	if a.Cutover != "" {
 		h.agyHeld.Store(true)
 	}
-	h.registration.CompareAndSwap(0, a.Registration)
-	if !h.Registered(a.Registration, a.Destination) || h.agyHeld.Load() && a.Cutover == "" {
+	if h.registration.Load() == nil {
+		h.registration.CompareAndSwap(nil, &hostRegistration{id: a.Registration, execOnly: a.ExecOnly})
+	}
+	if !h.Registered(a.Registration, a.Destination) || h.registration.Load().execOnly != a.ExecOnly || h.agyHeld.Load() && a.Cutover == "" {
 		h.clearProof()
 		release()
 		return box.AgyAdmission{}, nil, errUnproven
+	}
+	return a, release, nil
+}
+
+func (h *Host) admit(ctx context.Context, id contract.BoxID, mutate bool) (box.AgyAdmission, func(), error) {
+	a, release, err := h.readRegistration(ctx, mutate)
+	if err != nil {
+		return box.AgyAdmission{}, nil, err
+	}
+	if a.ExecOnly {
+		release()
+		return box.AgyAdmission{}, nil, box.ErrExecOnly
 	}
 	if a.Holds(id) {
 		release()
 		return box.AgyAdmission{}, nil, box.ErrRetained
 	}
 	return a, release, nil
+}
+
+// CommandAdmission checks the current driver and role before a terminal,
+// streamed exec or sign-in operation is prepared, even before the cutover.
+func (h *Host) CommandAdmission(ctx context.Context, id contract.BoxID) (box.AgyAdmission, error) {
+	if h.agyAdmission == nil {
+		return box.AgyAdmission{}, errUnproven
+	}
+	a, release, err := h.admit(ctx, id, false)
+	if err != nil {
+		return box.AgyAdmission{}, err
+	}
+	release()
+	return a, nil
 }
 
 // Keep the proof bound to a single socket inode. A delayed exec or SSH
@@ -69,12 +104,17 @@ func (h *Host) provenSSH() []string {
 
 // Registration is the immutable ledger row bound by this driver's first
 // managed operation. It is zero before admission.
-func (h *Host) Registration() int64 { return h.registration.Load() }
+func (h *Host) Registration() int64 {
+	if r := h.registration.Load(); r != nil {
+		return r.id
+	}
+	return 0
+}
 
 // Registered binds a cached driver to the ledger row it first admitted. Even a
 // matching SSH destination cannot carry a receipt across removal and re-add.
 func (h *Host) Registered(registration int64, destination string) bool {
-	return registration > 0 && registration == h.registration.Load() && destination == h.destination
+	return registration > 0 && registration == h.Registration() && destination == h.destination && !h.forgotten.Load()
 }
 
 type proofBegin = func(context.Context, box.AgyAdmission) (ProviderProof, func() error, error)
@@ -169,6 +209,9 @@ func (h *Host) checkPlacement(ctx context.Context, a box.AgyAdmission, begin pro
 // AgyProven projects eligibility for placement. Actual commands recheck
 // under the master's gate; this read alone never authorizes a host operation.
 func (h *Host) AgyProven(a box.AgyAdmission) bool {
+	if r := h.registration.Load(); a.ExecOnly || r != nil && r.execOnly {
+		return false
+	}
 	if a.Cutover == "" {
 		return !h.agyHeld.Load() && (a.Registration == 0 || h.Registered(a.Registration, a.Destination))
 	}
@@ -219,6 +262,9 @@ func (h *Host) proveAgy(ctx context.Context, a box.AgyAdmission) error {
 }
 
 func (h *Host) proveAgyWith(ctx context.Context, a box.AgyAdmission, begin proofBegin) (err error) {
+	if a.ExecOnly {
+		return box.ErrExecOnly
+	}
 	if h.AgyProven(a) {
 		return nil
 	}

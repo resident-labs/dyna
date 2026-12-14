@@ -80,7 +80,7 @@ type Host struct {
 	agyHeld             atomic.Bool
 	forgotten           atomic.Bool
 	uncertainty         atomic.Uint64 // Revokes observations even if the pending cancellation has since joined.
-	registration        atomic.Int64
+	registration        atomic.Pointer[hostRegistration]
 	checkBoxAccess      func(context.Context, contract.BoxID) error
 	runnerMu            sync.Mutex // serializes slot preparation and orphan cleanup
 	pendingMu           sync.Mutex
@@ -101,7 +101,6 @@ type Host struct {
 	generation          atomic.Uint64
 	hostKeys            []string                    // ssh options for a machine whose key nobody has yet
 	services            func() []contract.ServiceID // the services whose state each heartbeat reads
-	execOnly            func() bool                 // reports a host that takes only host-exec runs, so its heartbeat asks only that it answers
 }
 
 // New returns one driver per host. runtime is Dyna v2's private runtime directory.
@@ -152,7 +151,7 @@ func (h *Host) base() []string {
 }
 
 // direct is an SSH connection of its own, for a session command. Over the master it would hold one of sshd's MaxSessions,
-// 10 by default, until it ended, and those belong to the engine's heartbeats, box operations and stops. ControlPath=none
+// 10 by default, until it ended, and those belong to the engine's heartbeats and box operations. ControlPath=none
 // keeps a ControlPath in the owner's ssh config from sharing a master anyway, and with no master's keepalive behind it,
 // ServerAlive ends a command on a host that went away before its timeout does.
 func (h *Host) direct() []string {
@@ -220,7 +219,10 @@ func (h *Host) control(ctx context.Context, op string, extra ...string) error {
 	}
 	return err
 }
-func (h *Host) ensure(ctx context.Context, a box.AgyAdmission) error {
+
+// connect only establishes the SSH transport. It deliberately grants no
+// compute authority, including permission to replay existing forwards.
+func (h *Host) connect(ctx context.Context) error {
 	if !h.masterReset {
 		_ = h.control(ctx, "exit")
 		if err := ctx.Err(); err != nil {
@@ -249,6 +251,13 @@ func (h *Host) ensure(ctx context.Context, a box.AgyAdmission) error {
 		if _, err := h.runner.Run(startCtx, nil, args...); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func (h *Host) ensure(ctx context.Context, a box.AgyAdmission) error {
+	if err := h.connect(ctx); err != nil {
+		return err
 	}
 	if err := h.proveAgy(ctx, a); err != nil {
 		return err
@@ -868,10 +877,17 @@ var _ box.HostDriver = (*Host)(nil)
 
 // MachineID reads the host identity over the authenticated SSH transport.
 func (h *Host) MachineID(ctx context.Context) (string, error) {
-	b, err := h.run(ctx, "cat", "/etc/machine-id")
+	b, only, err := h.execOnlyProbe(ctx, false)
+	if err == nil && !only {
+		b, err = h.run(ctx, "cat", "/etc/machine-id")
+	}
 	if err != nil {
 		return "", err
 	}
+	return machineID(b)
+}
+
+func machineID(b []byte) (string, error) {
 	value := strings.TrimSpace(string(b))
 	if len(value) != 32 || strings.Trim(value, "0123456789abcdef") != "" {
 		return "", errors.New("invalid host machine-id")
@@ -879,8 +895,5 @@ func (h *Host) MachineID(ctx context.Context) (string, error) {
 	return value, nil
 }
 
-// SetExecOnly gives the heartbeat a way to ask whether the host takes only host-exec runs, which it may stop being.
 // SetServices sets which services each heartbeat reads the state of.
 func (h *Host) SetServices(f func() []contract.ServiceID) { h.services = f }
-
-func (h *Host) SetExecOnly(f func() bool) { h.execOnly = f }

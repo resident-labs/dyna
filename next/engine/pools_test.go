@@ -61,14 +61,14 @@ type scriptNodes struct {
 	memory   int64
 }
 
-func (n *scriptNodes) Join(_ context.Context, name contract.HostName, ssh string) (box.Host, error) {
+func (n *scriptNodes) Join(_ context.Context, name contract.HostName, ssh string) (box.Host, func(), error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.joinErr != nil {
-		return box.Host{}, n.joinErr
+		return box.Host{}, nil, n.joinErr
 	}
 	n.machines[name] = fakehost.New()
-	return box.Host{Name: name, SSH: ssh, State: box.HostReady, CIScale: 1, CPUs: 8, MemBytes: n.memory, DiskBytes: 200 * box.GiB, CheckedAt: time.Unix(1000, 0)}, nil
+	return box.Host{Name: name, SSH: ssh, State: box.HostReady, CIScale: 1, CPUs: 8, MemBytes: n.memory, DiskBytes: 200 * box.GiB, CheckedAt: time.Unix(1000, 0)}, func() {}, nil
 }
 
 func (n *scriptNodes) Leave(_ context.Context, name contract.HostName) {

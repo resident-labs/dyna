@@ -23,6 +23,7 @@ import (
 type agyHostFake struct {
 	mu         sync.Mutex
 	state      string
+	probes     int
 	pack       string
 	failPack   bool
 	packErr    error    // what the pack ends with when it is not failPack
@@ -46,6 +47,7 @@ func (f *agyHostFake) Run(_ context.Context, input []byte, args ...string) ([]by
 	}
 	switch {
 	case strings.Contains(command, "dyna-agy-state"):
+		f.probes++
 		return reply(f.state, 0)
 	}
 	return nil, errors.New("unexpected command")
@@ -90,6 +92,9 @@ func seedRig(t *testing.T, source, target *agyHostFake) *Boxes {
 		if err != nil {
 			t.Fatal(err)
 		}
+		h.SetAgyAdmission(func(context.Context, bool) (box.AgyAdmission, func(), error) {
+			return box.AgyAdmission{Registration: 1, Destination: "user@" + string(name)}, func() {}, nil
+		})
 		b.hosts[name] = h
 	}
 	return b
@@ -205,5 +210,24 @@ func TestSeedAgyAChangedFileSaysWhy(t *testing.T) {
 	err := seedRig(t, source, target).SeedAgy(t.Context(), "other")
 	if !errors.Is(err, podman.ErrAgyChanged) || !strings.Contains(err.Error(), "retry") || len(target.unpacked) != 0 {
 		t.Fatalf("err = %v, unpacked %q", err, target.unpacked)
+	}
+}
+
+func TestExecOnlySeedChecksBothRolesBeforeAccountAccess(t *testing.T) {
+	for _, name := range []contract.HostName{engine.AgySource, "other"} {
+		source, target := &agyHostFake{state: signedIn}, &agyHostFake{}
+		b := seedRig(t, source, target)
+		b.hosts[name].SetAgyAdmission(func(context.Context, bool) (box.AgyAdmission, func(), error) {
+			return box.AgyAdmission{Registration: 1, Destination: "user@" + string(name), ExecOnly: true}, func() {}, nil
+		})
+		if err := b.SeedAgy(t.Context(), "other"); !errors.Is(err, box.ErrExecOnly) {
+			t.Fatal(err)
+		}
+		if _, _, err := b.AgyInstall(t.Context(), name, "missing"); !errors.Is(err, box.ErrExecOnly) {
+			t.Fatal("install opened a file before checking the role", err)
+		}
+		if source.probes+target.probes != 0 || len(source.packs)+len(target.unpacked) != 0 {
+			t.Fatal("accessed account state")
+		}
 	}
 }
