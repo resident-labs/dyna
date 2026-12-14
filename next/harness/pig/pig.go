@@ -30,6 +30,8 @@ import (
 // and extensions; their extensions run in PiG's subprocess extension host on the system node, started only when a
 // package has one.
 type Config struct {
+	// RestoreSkills resolves previously read skill names against current grants.
+	RestoreSkills     func(context.Context) ([]contract.ContextSection, error)
 	Dir               string // the working directory: a session's checkout, or a worker's tree
 	AgentDir          string
 	SessionDir        string
@@ -260,6 +262,25 @@ func (h *Harness) start(ctx context.Context, c Config) error {
 	// would otherwise fill during a long turn and hold the agent loop.
 	h.session.DiscardEvents()
 	h.stop = h.session.Subscribe(func(e agent.AgentEvent) {
+		// PiG delivers this event synchronously before it freezes the next
+		// system head, including automatic, idle and transfer compactions.
+		if _, ok := e.(agent.CompactionStartEvent); ok && c.RestoreSkills != nil {
+			bounded, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			loaded, err := c.RestoreSkills(bounded)
+			cancel()
+			sections := slices.DeleteFunc(slices.Clone(h.sections), func(s contract.ContextSection) bool { return s.Key == contract.ContextLoadedSkills })
+			// Never reuse a stale grant when the engine is unreachable. The
+			// next ordinary snapshot revalidates the section as well.
+			if err == nil {
+				sections = append(sections, loaded...)
+			}
+			if applyErr := h.SetPromptSections(context.Background(), sections); applyErr != nil {
+				err = applyErr
+			}
+			if err != nil && c.Notice != nil {
+				c.Notice("Could not refresh loaded skills during compaction.")
+			}
+		}
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		if h.turn != nil {

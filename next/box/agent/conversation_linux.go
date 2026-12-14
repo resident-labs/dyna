@@ -233,7 +233,7 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 		}
 		session, err := pig.Open(ctx, pig.Config{
 			Dir: cwd, AgentDir: agentDir, SessionDir: sessions, Model: hello.Model, CompactTokens: hello.CompactTokens,
-			Instructions: hello.Instructions, ModelInstructions: hello.ModelInstructions, Notice: notice,
+			Instructions: hello.Instructions, ModelInstructions: hello.ModelInstructions, Notice: notice, RestoreSkills: client.restoreSkills,
 			New: resume == "", Resume: resume, Bare: true, MCPDir: agentDir, SkipBuiltinTools: true,
 			Extensions: []extension.InlineExtension{dynaext.Extension(dynaext.Config{
 				Tools: remote, Dyna: dyna, Turn: runner.Turn, ReadImage: readImage, Interrupts: interrupts,
