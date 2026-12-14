@@ -75,6 +75,9 @@ func serveAgentTurns(ctx context.Context, client *Client, hello contract.Runtime
 				last = m.ID
 				turnCtx, stop := agentContext(ctx, m)
 				run := &agentRunning{turn: m, cancel: stop}
+				if hello.Harness == contract.HarnessAgy {
+					run.resultTool = acpResultTool
+				}
 				active = run
 				turns.Add(1)
 				go func() {
