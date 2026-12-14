@@ -26,8 +26,12 @@ type ProviderRuntimes interface {
 	Revoke(activation private.Activation)
 }
 
-// SetProviderRuntimes lets the owner activate accounts. Without runtimes no switch starts.
-func (a *AccountActions) SetProviderRuntimes(runtimes ProviderRuntimes) { a.runtimes = runtimes }
+// SetProviderRuntimes enables owner confirmation only for the named harnesses.
+// Serving conversations or inspecting hosts alone never authorizes a cutover.
+func (a *AccountActions) SetProviderRuntimes(runtimes ProviderRuntimes, harnesses ...contract.Harness) {
+	a.runtimes = runtimes
+	a.activationHarnesses = slices.Clone(harnesses)
+}
 
 // accountCatalog is which account providers serve each model, from the accounts and the models their credentials list.
 type accountCatalog struct {

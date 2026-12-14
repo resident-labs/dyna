@@ -169,7 +169,7 @@ func newGateRig(t *testing.T, profiles string) *gateRig {
 		}, nil
 	}
 	runtimes := &fakeRuntimes{names: map[contract.AccountProvider]private.Activation{}}
-	actions.SetProviderRuntimes(runtimes)
+	actions.SetProviderRuntimes(runtimes, contract.HarnessPig)
 	actions.switchWait, actions.switchPoll = 200*time.Millisecond, 10*time.Millisecond
 	r := &gateRig{t: t, ctx: ctx, st: st, actions: actions, runtimes: runtimes, sessions: map[contract.SessionID]store.Session{}}
 	for _, id := range []contract.SessionID{"s1", "s2", "s3"} {

@@ -337,6 +337,7 @@ func Run(ctx context.Context, cfg Config) error {
 	})
 	apiServer.SetLocalModelRoute(drain.Wrap(proxy.Local(st, accounts.LocalPolicy())))
 	service.SetRuntime(ctx, supervisor, apiServer.Conversation)
+	accounts.SetProviderRuntimes(supervisor, contract.HarnessPig)
 	apiServer.SetConversations(service)
 	apiServer.SetConversationModelRoute(func(c api.Conversation, pin api.Pin) http.Handler { return accounts.ConversationModel(proxy, c, pin) })
 	apiServer.Build = build

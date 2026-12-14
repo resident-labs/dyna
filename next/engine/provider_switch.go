@@ -59,8 +59,8 @@ func (a *AccountActions) AccountsActivate(ctx context.Context, caller contract.P
 	if problem := a.packagesRefusal(ctx, out); problem != nil {
 		return out, problem
 	}
-	if a.runtimes == nil {
-		return out, &contract.Error{Code: contract.ErrUnavailable, Message: "provider runtimes are not available on this engine; nothing was changed"}
+	if a.runtimes == nil || !slices.Contains(a.activationHarnesses, contract.HarnessPig) {
+		return out, &contract.Error{Code: contract.ErrUnavailable, Message: "PiG activation is not available on this engine; nothing was changed"}
 	}
 	credentials, err := a.credentials(ctx)
 	if err != nil {
@@ -101,8 +101,8 @@ func (a *AccountActions) activateAgy(ctx context.Context, req contract.AccountsA
 	if problem := a.packagesRefusal(ctx, out); problem != nil {
 		return out, problem
 	}
-	if a.runtimes == nil {
-		return out, &contract.Error{Code: contract.ErrUnavailable, Message: "provider runtimes are not available on this engine; nothing was changed"}
+	if a.runtimes == nil || !slices.Contains(a.activationHarnesses, contract.HarnessAgy) {
+		return out, &contract.Error{Code: contract.ErrUnavailable, Message: "Antigravity activation is not available on this engine; nothing was changed"}
 	}
 	if a.agyVerifier == nil {
 		return out, &contract.Error{Code: contract.ErrUnavailable, Message: "this engine cannot verify that legacy agy is retired; nothing was changed"}
@@ -328,7 +328,7 @@ type AgyLegacyVerifier interface {
 	Verify(ctx context.Context, cutover string, snapshot store.HostRegistrationSnapshot, hostLimit time.Duration) ([]store.AgyHostEvidence, error)
 }
 
-// SetAgyVerifier lets the owner activate Antigravity accounts.
+// SetAgyVerifier supplies read-only host inspection, independently of activation.
 func (a *AccountActions) SetAgyVerifier(v AgyLegacyVerifier) { a.agyVerifier = v }
 
 // agyCutover carries the one-time move of Antigravity out of boxes to its verified end, or says what it waits for. Nothing

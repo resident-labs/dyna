@@ -73,6 +73,7 @@ func newAgyGateRig(t *testing.T) (*gateRig, contract.AccountID, *fakeAgyVerifier
 	r.actions.agyTurnWait, r.actions.agyTurnPoll = 50*time.Millisecond, 10*time.Millisecond
 	verifier := &fakeAgyVerifier{}
 	r.actions.SetAgyVerifier(verifier)
+	r.actions.SetProviderRuntimes(r.runtimes, contract.HarnessPig, contract.HarnessAgy)
 	return r, id, verifier
 }
 
@@ -193,6 +194,27 @@ func TestAgyActivationBehindTheCutover(t *testing.T) {
 	}
 	if len(verifier.cutovers) != 5 {
 		t.Fatalf("a verified cutover was verified again: %v", verifier.cutovers)
+	}
+}
+
+func TestPiGActivationWithoutAntigravityCutover(t *testing.T) {
+	r, id, verifier := newAgyGateRig(t)
+	sqlExec(t, r.st, "UPDATE boxes SET state='stopped' WHERE id='b4'")
+	r.actions.SetProviderRuntimes(r.runtimes, contract.HarnessPig)
+	if _, problem := r.actions.AgyInspect(r.ctx, owner, contract.AgyInspectRequest{}); problem != nil {
+		t.Fatal(problem)
+	}
+	if _, problem := r.activate(id); problem == nil || problem.Code != contract.ErrUnavailable {
+		t.Fatalf("Antigravity confirmation: %v", problem)
+	}
+	if _, begun, err := r.st.AgyCutover(r.ctx); err != nil || begun || len(verifier.cutovers) != 1 || len(r.runtimes.calls) != 0 {
+		t.Fatalf("cutover begun=%v, inspections=%v, calls=%v: %v", begun, verifier.cutovers, r.runtimes.calls, err)
+	}
+	if _, problem := r.activate("a"); problem != nil {
+		t.Fatal(problem)
+	}
+	if !slices.Equal(r.runtimes.calls, []string{"start a"}) || r.admit("s4").Hold != "" {
+		t.Fatalf("PiG activation changed Antigravity: %v", r.runtimes.calls)
 	}
 }
 

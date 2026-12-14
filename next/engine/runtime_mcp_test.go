@@ -37,7 +37,7 @@ func TestRoomMCPCallsAreTheConversationsGrant(t *testing.T) {
 	caller := boxCaller(sid)
 	host := &switchHost{fakeRuntimes: fakeRuntimes{names: map[contract.AccountProvider]private.Activation{}}, links: make(chan switchLink)}
 	actions := s.providerGate
-	actions.SetProviderRuntimes(host)
+	actions.SetProviderRuntimes(host, contract.HarnessPig)
 	if err := s.store.SaveProxyAuth(ctx, store.ProxyAuth{ID: "a", Provider: "codex", Record: []byte("{}")}, true); err != nil {
 		t.Fatal(err)
 	}
