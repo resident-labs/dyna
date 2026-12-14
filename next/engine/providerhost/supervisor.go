@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -40,8 +41,7 @@ var (
 	ErrCapacity              = errors.New("provider runtime capacity exhausted")
 )
 
-// The installation has one engine. Serialize the count and reservation across
-// providers: five 4 GiB ceilings leave 10 GiB of the 30 GiB host for other work.
+// Serialize budget checks and reservations across providers in this engine.
 var startLock sync.Mutex
 
 // Supervisor records one immutable boot receipt per activation. The account
@@ -50,6 +50,8 @@ type Supervisor struct {
 	Layout           box.Layout
 	Binary           string
 	ActivationServes func(context.Context, private.Activation) (bool, error)
+	ProviderDemand   func(context.Context, contract.AccountProvider) (int, error)
+	meminfo          string // defaults to /proc/meminfo
 	mu               sync.Mutex
 	agy              *agyBoot
 	exits            map[contract.AccountProvider]*exit
@@ -186,7 +188,7 @@ func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke smok
 	var expected podman.ProviderSpec
 	if fresh {
 		// A standalone smoke run uses the same rootless Podman store as the
-		// engine, so it must also take part in the count-and-launch exclusion.
+		// engine, so it must also take part in the budget-and-launch exclusion.
 		runtimeDir := os.Getenv("XDG_RUNTIME_DIR")
 		if !filepath.IsAbs(runtimeDir) {
 			return errors.New("missing rootless runtime directory")
@@ -199,14 +201,11 @@ func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke smok
 		if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 			return errors.New("another provider start is in progress")
 		}
-		out, err := exec.CommandContext(ctx, "podman", "ps", "--all", "--filter", "label="+activationLabel, "--quiet").Output()
+		budget, err := s.budget(ctx, a.Provider, smoke)
 		if err != nil {
-			return errors.New("could not verify runtime capacity")
+			return err
 		}
-		if len(strings.Fields(string(out))) >= 5 {
-			return ErrCapacity
-		}
-		expected, err = s.launch(ctx, a, smoke)
+		expected, err = s.launch(ctx, a, smoke, budget)
 		if err != nil {
 			return err
 		}
@@ -279,13 +278,19 @@ func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke smok
 
 // launch returns exactly the identity and mounts used for this activation.
 // Never rediscover expected paths from a later binary or from Podman inspect.
-func (s *Supervisor) launch(ctx context.Context, a private.Activation, smoke smokeMode) (podman.ProviderSpec, error) {
+func (s *Supervisor) launch(ctx context.Context, a private.Activation, smoke smokeMode, budget provider.Budget) (podman.ProviderSpec, error) {
 	if !filepath.IsAbs(s.Binary) || strings.Contains(s.Binary, ":") {
 		return podman.ProviderSpec{}, errors.New("invalid runtime binary mount")
 	}
 	spec := podman.ProviderSpec{Name: name(a), ActivationLabel: identity(a), ReadOnlyBinds: map[string]string{runtimeBinary: s.Binary}}
+	gb := strconv.Itoa(int(budget))
+	tmpfs := podman.ProviderTmpfsOptions
+	if budget == provider.Compact {
+		tmpfs = podman.CompactPiGTmpfsOptions
+	}
 	args := []string{"run", "--detach", "--pull=never", "--name", spec.Name, "--label", activationLabel + "=" + spec.ActivationLabel,
-		"--cgroupns=private", "--cpus=4", "--memory=4g", "--memory-swap=4g", "--pids-limit=1024", "--tmpfs=/tmp:" + podman.ProviderTmpfsOptions,
+		"--cgroupns=private", "--cpus=" + strconv.Itoa(budget.CPUs()), "--memory=" + gb + "g", "--memory-swap=" + gb + "g",
+		"--pids-limit=" + strconv.Itoa(budget.PIDs()), "--tmpfs=/tmp:" + tmpfs,
 		"--network=none", "--http-proxy=false", "--read-only", "--cap-drop=all", "--security-opt=no-new-privileges",
 		"--userns=keep-id:uid=1000,gid=1000", "--user=1000:1000", "--workdir=/tmp", "--log-driver=none"}
 	adapter := "pig"
@@ -338,7 +343,7 @@ func (s *Supervisor) launch(ctx context.Context, a private.Activation, smoke smo
 		args = append(args, "--volume", spec.ReadOnlyBinds[target]+":"+target+":ro")
 	}
 	// The base image's tini would be PID 1 instead of our pinned executable.
-	args = append(args, "--init=false", "--entrypoint="+runtimeBinary, "localhost/"+podman.BaseTag(images.BaseContainerfile), "provider-runtime", adapter)
+	args = append(args, "--init=false", "--entrypoint="+runtimeBinary, "localhost/"+podman.BaseTag(images.BaseContainerfile), "provider-runtime", adapter, gb)
 	launched, err := exec.CommandContext(ctx, "podman", args...).Output()
 	if err != nil {
 		return podman.ProviderSpec{}, errors.New("could not start provider container")

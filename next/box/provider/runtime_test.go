@@ -101,7 +101,7 @@ func testReconnect(t *testing.T, adapter string) {
 	t.Setenv("DYNA_PROVIDER_ADAPTER", "must not inherit")
 	socket := filepath.Join(t.TempDir(), "control")
 	done := make(chan error, 1)
-	go func() { done <- supervise(ctx, socket, binary, adapter) }()
+	go func() { done <- supervise(ctx, socket, binary, adapter, Full) }()
 	defer func() { cancel(); <-done }()
 	boot := probe(t, ctx, socket)
 	calls := make(chan string, 10)
@@ -188,7 +188,7 @@ func TestControlRejectsUnrecognizedRequests(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	socket := filepath.Join(t.TempDir(), "control")
-	go supervise(ctx, socket, "/missing", "pig")
+	go supervise(ctx, socket, "/missing", "pig", Full)
 	boot := probe(t, ctx, socket)
 	for _, req := range []request{{"attach", "..", boot}, {"unknown", strings.Repeat("a", 64), boot}, {"attach", strings.Repeat("c", 64), boot}} {
 		c, err := net.Dial("unix", socket)
@@ -239,7 +239,7 @@ func TestRetireStaysUnconfirmedWhenNativeChildOutlivesWorker(t *testing.T) {
 	}
 	socket := filepath.Join(dir, "s")
 	done := make(chan error, 1)
-	go func() { done <- supervise(ctx, socket, launcher, "pig") }()
+	go func() { done <- supervise(ctx, socket, launcher, "pig", Full) }()
 	defer func() { cancel(); <-done }()
 	boot := probe(t, ctx, socket)
 	key := strings.Repeat("d", 64)

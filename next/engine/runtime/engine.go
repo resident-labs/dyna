@@ -128,7 +128,7 @@ func Run(ctx context.Context, cfg Config) error {
 		return err
 	}
 	layout := box.Layout{Data: cfg.Data, HostData: cfg.HostData}
-	supervisor := &providerhost.Supervisor{Layout: layout, Binary: executable, ActivationServes: st.ActivationServes}
+	supervisor := &providerhost.Supervisor{Layout: layout, Binary: executable, ActivationServes: st.ActivationServes, ProviderDemand: st.ProviderDemand}
 	if err := restoreAgy(ctx, st, supervisor.RestoreAgy); err != nil {
 		return fmt.Errorf("restore Antigravity activation: %w", err)
 	}

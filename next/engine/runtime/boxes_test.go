@@ -109,7 +109,7 @@ func TestControlPlaneParsers(t *testing.T) {
 	b := &Boxes{}
 	b.cpuCores("cpu 100 0 100 800 0 0 0 0", 8)
 	cpu := b.cpuCores("cpu 200 0 200 1000 0 0 0 0", 8)
-	total, used := memory("MemTotal: 8388608 kB\nMemAvailable: 2097152 kB\n")
+	total, used := podman.LocalMemory("MemTotal: 8388608 kB\nMemAvailable: 2097152 kB\n")
 	if cpu != 4 || total != 8388608*1024 || used != 6291456*1024 {
 		t.Fatalf("cpu %v memory %d/%d", cpu, used, total)
 	}
