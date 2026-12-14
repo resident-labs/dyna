@@ -39,3 +39,16 @@ func TestPromptFailureOnlyReportsAllowlistedCategories(t *testing.T) {
 		}
 	}
 }
+
+func TestPromptFailureTransport(t *testing.T) {
+	for message, want := range map[string]string{
+		"Server disconnected without sending a response.": "connection closed before response headers",
+		"403 Forbidden":   "access forbidden (HTTP 403)",
+		"502 Bad Gateway": "bad gateway (HTTP 502)",
+		"Server disconnected without sending a response. private": "internal or provider error",
+	} {
+		if got := promptFailure(&acp.Error{Code: -32603, Message: message}); got != "Vibe prompt failed (ACP -32603): "+want {
+			t.Error(got)
+		}
+	}
+}

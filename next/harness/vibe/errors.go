@@ -25,6 +25,13 @@ func promptFailure(rpc *acp.Error) string {
 		// The CLI folds transport failures into InternalError and drops the
 		// structured cause. Match only known transport and SDK signatures.
 		switch {
+		// httpcore2 uses this EOF for both CONNECT and the tunneled request.
+		case rpc.Message == "Server disconnected without sending a response.":
+			reason = "connection closed before response headers"
+		case rpc.Message == "403 Forbidden":
+			reason = "access forbidden (HTTP 403)"
+		case rpc.Message == "502 Bad Gateway":
+			reason = "bad gateway (HTTP 502)"
 		case strings.Contains(rpc.Message, "CERTIFICATE_VERIFY_FAILED"):
 			reason = "TLS certificate verification failed"
 		case strings.HasPrefix(rpc.Message, "Timed out connecting to the model provider"), strings.HasPrefix(rpc.Message, "Timed out waiting for the model"), strings.HasPrefix(rpc.Message, "The model request timed out"):
