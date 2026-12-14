@@ -144,22 +144,25 @@ func (s *Service) AgentEnded(ctx context.Context, caller contract.Principal, req
 	if agent.State != store.AgentRunning {
 		return contract.AgentEndedResponse{}, nil
 	}
-	// A stop can also come from compute giving up on its HTTP dispatch
-	// before receiving agent.ready. A proven refusal has no worker calls
-	// to join. Settle it before the box gives up waiting for the stop.
-	relay := s.relays.relay(req.ID)
-	if relay != nil {
-		s.relays.mu.Lock()
-		waiting := relay.stopWait != nil
-		if waiting {
-			relay.ready = false
-			relay.stopWait()
+	// Compute can give up before it sees agent.ready, even while the
+	// manager is still deciding whether it has room. Stop further launches
+	// before the jobs barrier; don't interrupt an already running worker.
+	var pending <-chan struct{}
+	s.relays.mu.Lock()
+	relay := s.relays.remote[req.ID]
+	refused := relay != nil && relay.refused
+	if relay != nil && relay.stopRetries != nil && (req.Abandoned || refused) {
+		relay.ready = false
+		relay.stopRetries()
+		if agent.Transcript == "" {
+			pending = relay.gone
 		}
-		s.relays.mu.Unlock()
-		if waiting {
-			req.Abandoned = false
-			return s.commitAgentEnd(ctx, caller, session, agent, req, relay)
-		}
+	}
+	s.relays.mu.Unlock()
+	if refused {
+		// No worker calls to join. Settle before the box gives up waiting.
+		req.Abandoned = false
+		return s.commitAgentEnd(ctx, caller, session, agent, req, relay)
 	}
 	// The jobs barrier seals this attempt and joins its outstanding calls. The
 	// agent never owns the session's job list. An abandoned dispatch can arrive
@@ -187,6 +190,19 @@ func (s *Service) AgentEnded(ctx context.Context, caller contract.Principal, req
 			return contract.AgentEndedResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "the agent's compute calls did not settle"}
 		}
 		req.Outcome, req.Error = contract.TurnFailed, "the agent's compute result is unknown; check the workspace before repeating work"
+	}
+	if pending != nil {
+		// The jobs reply can beat a racing capacity refusal. Give that
+		// outstanding attach a bounded chance to prove it never started;
+		// a live link or any ambiguous outcome still means abandonment.
+		select {
+		case <-pending:
+		case <-ctx.Done():
+		case <-time.After(5 * time.Second):
+		}
+		s.relays.mu.Lock()
+		req.Abandoned = !relay.refused
+		s.relays.mu.Unlock()
 	}
 	if req.Abandoned {
 		// A timed-out snapshot must not consume the opportunity to retire

@@ -78,9 +78,11 @@ type agentRelay struct {
 	waiters int
 	ready   bool
 	expiry  *time.Timer
-	// Non-nil only between an unbroken series of pre-admission refusals
-	// and the next launch attempt (or the refusal's terminal commit).
-	stopWait context.CancelFunc
+	// Stop retries without cutting off a live worker. refused proves no
+	// launch was admitted, only until the next attempt begins.
+	stopRetries context.CancelFunc
+	gone        chan struct{}
+	refused     bool
 }
 
 type agentRelays struct {
@@ -161,7 +163,7 @@ func (r *agentRelays) finish(relay *agentRelay, answer contract.AgentDispatchRes
 		relay.expiry.Stop()
 	}
 	relay.ready = false
-	relay.stopWait = nil
+	relay.stopRetries = nil
 	relay.messages = nil // retain only the answer, not undelivered input
 	relay.answer, relay.problem = answer, problem
 	close(relay.done)
@@ -205,8 +207,8 @@ func (s *Service) AgentControl(_ context.Context, caller contract.Principal, req
 	var body contract.BoxMessageBody = contract.Workflow2Steer{Text: req.Text}
 	if req.Stop {
 		relay.ready = false
-		if relay.stopWait != nil {
-			relay.stopWait()
+		if relay.refused {
+			relay.stopRetries()
 			return out, nil
 		}
 		body = contract.AgentStop{ID: req.ID}
@@ -246,7 +248,7 @@ func (s *Service) serveAgentLink(link, retries context.Context, relay *agentRela
 	err := target.serve(link, relay.messages)
 	for errors.Is(err, providerhost.ErrCapacity) {
 		s.relays.mu.Lock()
-		relay.stopWait = cancel
+		relay.refused = true
 		if !relay.ready {
 			cancel() // stop raced the refusal
 		}
@@ -263,7 +265,7 @@ func (s *Service) serveAgentLink(link, retries context.Context, relay *agentRela
 			}
 			return &contract.AgentEndedRequest{ID: relay.id, Outcome: contract.TurnFailed, Error: "the provider runtime stayed full; this agent did not start"}
 		}
-		relay.stopWait = nil
+		relay.refused = false
 		s.relays.mu.Unlock()
 		err = target.serve(link, relay.messages)
 	}
@@ -277,6 +279,11 @@ func (s *Service) serveAgentLink(link, retries context.Context, relay *agentRela
 func (s *Service) runRemoteAgent(relay *agentRelay, caller contract.Principal, turn contract.AgentTurn, target runtimeTarget) contract.AgentEndedRequest {
 	ctx := relay.ctx
 	defer s.reapWorkers()
+	link, cancel := context.WithCancel(ctx)
+	defer cancel()
+	retries, stopRetries := context.WithCancel(link)
+	defer stopRetries()
+	gone := make(chan struct{})
 	s.relays.mu.Lock()
 	select {
 	case answer := <-relay.ended:
@@ -286,16 +293,13 @@ func (s *Service) runRemoteAgent(relay *agentRelay, caller contract.Principal, t
 	}
 	relay.messages <- contract.BoxMessage{Body: turn}
 	relay.ready = true
+	if target.serve != nil {
+		relay.stopRetries, relay.gone = stopRetries, gone
+	}
 	s.relays.mu.Unlock()
 	result := contract.AgentEndedRequest{ID: turn.ID, Outcome: contract.TurnFailed, Abandoned: true, Error: "the agent's provider stream is unavailable"}
 	if target.serve != nil {
 		s.wakeAgentReady(caller.Session)
-		link, cancel := context.WithCancel(ctx)
-		// Reattach to the same claim and consume the same channel. Neither a
-		// prompt nor a control already taken from it can safely be repeated.
-		retries, stopRetries := context.WithCancel(link)
-		defer stopRetries()
-		gone := make(chan struct{})
 		duration := time.Duration(turn.TimeoutMS) * time.Millisecond
 		var refused *contract.AgentEndedRequest
 		go func() {

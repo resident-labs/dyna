@@ -19,6 +19,7 @@ type fullAgentHost struct {
 	fixtureRuntime
 	full  atomic.Bool
 	fresh atomic.Int32
+	block chan chan struct{}
 }
 
 func (f *fullAgentHost) Serve(ctx context.Context, a private.Activation, id contract.SessionID, g string, h http.Handler) error {
@@ -32,6 +33,14 @@ func (f *fullAgentHost) Serve(ctx context.Context, a private.Activation, id cont
 func (f *fullAgentHost) Resume(ctx context.Context, a private.Activation, id contract.SessionID, g string, h http.Handler) error {
 	if f.full.Load() {
 		f.resume.Add(1)
+		select {
+		case gate := <-f.block:
+			if gate != nil {
+				gate <- struct{}{}
+				<-gate
+			}
+		default:
+		}
 		return providerhost.ErrCapacity
 	}
 	return f.fixtureRuntime.Resume(ctx, a, id, g, h)
@@ -52,14 +61,14 @@ func TestAgentCapacityKeepsTheParkedNameAndQueuedInput(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	host := &fullAgentHost{fixtureRuntime: fixtureRuntime{messages: make(chan contract.BoxMessage), disconnect: make(chan struct{})}}
+	host := &fullAgentHost{block: make(chan chan struct{}, 2), fixtureRuntime: fixtureRuntime{messages: make(chan contract.BoxMessage), disconnect: make(chan struct{})}}
 	r.s.SetRuntime(ctx, host, func(_ private.Conversation, m <-chan contract.BoxMessage, lost func()) http.Handler {
 		return fixtureStream{messages: m, lost: lost}
 	})
 	run := r.run(`export const meta={name:'capacity',profiles:['other']}`).Run
 	r.boxGets()
 	var generation string
-	for _, key := range []string{"first", "stop", "timeout", "lost-request", "resume"} {
+	for _, key := range []string{"first", "stop", "timeout", "lost-request", "slow-jobs", "fast-jobs", "resume"} {
 		host.full.Store(true)
 		node := r.nodeStart(run, key, contract.Workflow2Agent, func(req *contract.Workflow2NodeStartRequest) {
 			req.Profile, req.Name = "other", "reader"
@@ -80,13 +89,27 @@ func TestAgentCapacityKeepsTheParkedNameAndQueuedInput(t *testing.T) {
 		}
 		request, disconnect := context.WithCancel(ctx)
 		defer disconnect()
+		var gate chan struct{}
+		if key == "slow-jobs" || key == "fast-jobs" {
+			gate = make(chan struct{})
+			if key == "fast-jobs" {
+				host.block <- nil // hold the second try instead of the first
+			}
+			host.block <- gate
+		}
 		go dispatch(request)
-		if key != "timeout" {
+		if gate != nil {
+			select {
+			case <-gate:
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+		} else if key != "timeout" {
 			waitFor(t, func() bool {
 				r.s.relays.mu.Lock()
 				defer r.s.relays.mu.Unlock()
 				relay := r.s.relays.remote[turn.ID]
-				return relay != nil && relay.stopWait != nil
+				return relay != nil && relay.refused
 			})
 		}
 		want, state := contract.TurnCompleted, contract.Workflow2NodeDone
@@ -127,6 +150,41 @@ func TestAgentCapacityKeepsTheParkedNameAndQueuedInput(t *testing.T) {
 			if _, p := r.s.AgentEnded(ctx, r.owner, contract.AgentEndedRequest{ID: turn.ID, Outcome: want, Abandoned: true}); p != nil {
 				t.Fatal(p)
 			}
+		case "slow-jobs", "fast-jobs":
+			// Compute cancels before seeing ready while a strict Resume is
+			// still outstanding. Its jobs ACK can race the refusal either way.
+			want, state = contract.TurnStopped, contract.Workflow2NodeStopped
+			ended := make(chan *contract.Error, 1)
+			go func() {
+				_, p := r.s.AgentEnded(ctx, r.owner, contract.AgentEndedRequest{ID: turn.ID, Outcome: contract.TurnStopped, Abandoned: true})
+				ended <- p
+			}()
+			select {
+			case <-r.channel.ComputeWake():
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			jobs := r.s.takeCompute(r.child, r.channel)[0]
+			if !jobs.Jobs || jobs.Turn != contract.TurnID(turn.ID) || r.s.relays.ready(r.child)[turn.ID] {
+				t.Fatal("waiting for jobs without stopping admission first")
+			}
+			if key == "slow-jobs" {
+				close(gate)
+				select {
+				case <-r.s.relays.relay(turn.ID).done: // a refusal needs no jobs snapshot
+				case <-time.After(2 * time.Second):
+					t.Fatal("capacity refusal retried or waited for jobs after stop")
+				}
+			}
+			if _, p := r.s.ComputeAnswer(ctx, r.owner, contract.ComputeAnswerRequest{ID: jobs.ID, Workspace: jobs.Workspace}); p != nil {
+				t.Fatal(p)
+			}
+			if key == "fast-jobs" {
+				close(gate)
+			}
+			if p := <-ended; p != nil {
+				t.Fatal(p)
+			}
 		case "timeout":
 			want, state = contract.TurnFailed, contract.Workflow2NodeFailed
 		}
@@ -147,7 +205,7 @@ func TestAgentCapacityKeepsTheParkedNameAndQueuedInput(t *testing.T) {
 			t.Fatalf("%s lost the parked name or waited for compute: %+v %v", key, current, err)
 		}
 	}
-	if host.fresh.Load() != 2 || host.resume.Load() != 5 || host.links.Load() != 2 {
+	if host.fresh.Load() != 2 || host.resume.Load() != 8 || host.links.Load() != 2 {
 		t.Fatalf("fresh %d resumes %d starts %d", host.fresh.Load(), host.resume.Load(), host.links.Load())
 	}
 }
@@ -180,7 +238,7 @@ func TestAgentCapacityBoundAndAmbiguousDisconnect(t *testing.T) {
 			}
 			return providerhost.ErrCapacity
 		}
-		if got := s.serveAgentLink(ctx, ctx, relay, target, 0); got != nil || calls != 2 || len(relay.messages) != 0 || relay.stopWait != nil {
+		if got := s.serveAgentLink(ctx, ctx, relay, target, 0); got != nil || calls != 2 || len(relay.messages) != 0 || relay.refused {
 			t.Fatalf("claimed an unknown start never ran: %+v after %d calls", got, calls)
 		}
 	})
