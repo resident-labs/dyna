@@ -339,6 +339,7 @@ func Run(ctx context.Context, cfg Config) error {
 	// Keep the worker transports alive through the same bounded drain as
 	// the proxy. Admission and account changes still see shutdown immediately.
 	links, disconnect := context.WithCancel(context.WithoutCancel(ctx))
+	defer supervisor.CloseLinks()
 	defer disconnect()
 	service.SetRuntime(ctx, links, supervisor, apiServer.Conversation)
 	apiServer.SetConversations(service)
