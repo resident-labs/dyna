@@ -270,21 +270,14 @@ func (s *Store) BeginProviderSwitch(ctx context.Context, legacy LegacyRoutes, pr
 }
 
 // switchStep changes the row of attempt's provider while attempt is still its switch and the row is as from says.
-func (s *Store) switchStep(ctx context.Context, attempt private.Activation, also func(context.Context, *sql.Tx) error, from, set string, args ...any) error {
-	return s.Write(ctx, func(tx *sql.Tx) error {
-		result, err := tx.ExecContext(ctx, "UPDATE provider_activations SET "+set+" WHERE provider=:provider AND target=:target AND attempt=:attempt AND "+from,
-			append(args, sql.Named("provider", attempt.Provider), sql.Named("target", attempt.Account), sql.Named("attempt", attempt.Generation))...)
-		if err := noRows(result, err, ErrSwitchLost); err != nil {
-			return err
-		}
-		if _, err := bumpActivation(ctx, tx, false); err != nil {
-			return err
-		}
-		if also != nil {
-			return also(ctx, tx)
-		}
-		return nil
-	})
+func switchStep(ctx context.Context, tx *sql.Tx, attempt private.Activation, from, set string, args ...any) error {
+	result, err := tx.ExecContext(ctx, "UPDATE provider_activations SET "+set+" WHERE provider=:provider AND target=:target AND attempt=:attempt AND "+from,
+		append(args, sql.Named("provider", attempt.Provider), sql.Named("target", attempt.Account), sql.Named("attempt", attempt.Generation))...)
+	if err := noRows(result, err, ErrSwitchLost); err != nil {
+		return err
+	}
+	_, err = bumpActivation(ctx, tx, false)
+	return err
 }
 
 // HoldActivation holds a provider whose runtime the engine can no longer vouch for, such as one whose conversation could not
@@ -310,8 +303,10 @@ func (s *Store) HoldActivation(ctx context.Context, activation private.Activatio
 
 // CloseProviderRoute ends the drain: from here the provider serves no request at all, the old account's included.
 func (s *Store) CloseProviderRoute(ctx context.Context, attempt private.Activation, now time.Time) error {
-	return s.switchStep(ctx, attempt, nil, "state=:draining", "state=:switching,updated_at=:now",
-		sql.Named("draining", contract.ProviderDraining), sql.Named("switching", contract.ProviderSwitching), sql.Named("now", now.UnixMilli()))
+	return s.Write(ctx, func(tx *sql.Tx) error {
+		return switchStep(ctx, tx, attempt, "state=:draining", "state=:switching,updated_at=:now",
+			sql.Named("draining", contract.ProviderDraining), sql.Named("switching", contract.ProviderSwitching), sql.Named("now", now.UnixMilli()))
+	})
 }
 
 // ProviderRuntimeStopped records that the provider's live runtime was confirmed stopped, while the provider serves nothing.
@@ -329,7 +324,11 @@ func (s *Store) ProviderRuntimeStopped(ctx context.Context, live private.Activat
 
 // ProviderRuntimeStarting records attempt as the provider's live runtime before it is started, once no other may run.
 func (s *Store) ProviderRuntimeStarting(ctx context.Context, attempt private.Activation, now time.Time) error {
-	return s.switchStep(ctx, attempt, func(ctx context.Context, tx *sql.Tx) error {
+	return s.Write(ctx, func(tx *sql.Tx) error {
+		if err := switchStep(ctx, tx, attempt, "state=:switching AND live_account=''", "live_account=:target,live_generation=:attempt,updated_at=:now",
+			sql.Named("switching", contract.ProviderSwitching), sql.Named("now", now.UnixMilli())); err != nil {
+			return err
+		}
 		if attempt.Provider != contract.ProviderAgy {
 			return nil
 		}
@@ -351,20 +350,30 @@ func (s *Store) ProviderRuntimeStarting(ctx context.Context, attempt private.Act
 			return errors.New("the engine cannot serve Antigravity on an exec-only registration")
 		}
 		return nil
-	}, "state=:switching AND live_account=''", "live_account=:target,live_generation=:attempt,updated_at=:now",
-		sql.Named("switching", contract.ProviderSwitching), sql.Named("now", now.UnixMilli()))
+	})
 }
 
 // HoldProviderSwitch leaves a switch that stopped short held, with what failed for the owner, and the live runtime as it was
 // recorded. Nothing serves the provider until a run of the switch finishes it.
 func (s *Store) HoldProviderSwitch(ctx context.Context, attempt private.Activation, detail string, now time.Time) error {
-	return s.switchStep(ctx, attempt, nil, "state IN (:draining,:switching)", "state=:held,detail=:detail,updated_at=:now",
-		sql.Named("draining", contract.ProviderDraining), sql.Named("switching", contract.ProviderSwitching), sql.Named("held", contract.ProviderHeld), sql.Named("detail", detail), sql.Named("now", now.UnixMilli()))
+	return s.Write(ctx, func(tx *sql.Tx) error {
+		return switchStep(ctx, tx, attempt, "state IN (:draining,:switching)", "state=:held,detail=:detail,updated_at=:now",
+			sql.Named("draining", contract.ProviderDraining), sql.Named("switching", contract.ProviderSwitching), sql.Named("held", contract.ProviderHeld), sql.Named("detail", detail), sql.Named("now", now.UnixMilli()))
+	})
 }
 
 // PublishProviderActivation makes the started attempt the provider's activation and wakes the sessions that wait with work.
 func (s *Store) PublishProviderActivation(ctx context.Context, attempt private.Activation, now time.Time) error {
-	return s.switchStep(ctx, attempt, func(ctx context.Context, tx *sql.Tx) error {
+	return s.Write(ctx, func(tx *sql.Tx) error {
+		var previous int64
+		if err := tx.QueryRowContext(ctx, `SELECT generation FROM provider_activations WHERE provider=? AND account<>'' AND account<>?`, attempt.Provider, attempt.Account).Scan(&previous); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if err := switchStep(ctx, tx, attempt, "state=:switching AND live_account=:target AND live_generation=:attempt",
+			"account=:target,generation=:attempt,state=:active,target='',attempt=0,detail='',updated_at=:now",
+			sql.Named("switching", contract.ProviderSwitching), sql.Named("active", contract.ProviderActive), sql.Named("now", now.UnixMilli())); err != nil {
+			return err
+		}
 		// The agy usage limits follow the account agy sessions use.
 		if attempt.Provider == contract.ProviderAgy {
 			if err := agyRow(ctx, tx); err != nil {
@@ -378,11 +387,13 @@ func (s *Store) PublishProviderActivation(ctx context.Context, attempt private.A
 			if err := s.releaseAgyRetries(ctx, tx, now); err != nil {
 				return err
 			}
+		} else if previous > 0 {
+			if err := releaseModelRetries(ctx, tx, now, false, previous); err != nil {
+				return err
+			}
 		}
 		return s.wakeWaitingSessions(ctx, tx)
-	}, "state=:switching AND live_account=:target AND live_generation=:attempt",
-		"account=:target,generation=:attempt,state=:active,target='',attempt=0,detail='',updated_at=:now",
-		sql.Named("switching", contract.ProviderSwitching), sql.Named("active", contract.ProviderActive), sql.Named("now", now.UnixMilli()))
+	})
 }
 
 // WakeWaitingSessions queues a dispatch for every open session with work waiting, as the end of a switch does.

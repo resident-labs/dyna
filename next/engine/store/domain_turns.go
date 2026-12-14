@@ -83,6 +83,7 @@ func (s *Store) endTurn(ctx context.Context, session contract.SessionID, output 
 			}
 		}
 		deferred := false
+		var retryActivation int64
 		if output.Outcome == contract.TurnCompleted {
 			if _, err := tx.ExecContext(ctx, `DELETE FROM session_handoffs WHERE session=? AND carrier<>''`, session); err != nil {
 				return err
@@ -141,6 +142,16 @@ func (s *Store) endTurn(ctx context.Context, session contract.SessionID, output 
 					if switched {
 						retryAt = event.Time.UnixMilli()
 					}
+				}
+			}
+			if !output.OneWake && retryAt > 0 {
+				var switched bool
+				retryActivation, switched, err = pigRetryOwner(ctx, tx, session, output.Turn)
+				if err != nil {
+					return err
+				}
+				if switched {
+					retryAt = event.Time.UnixMilli()
 				}
 			}
 			// Stop or another dispatch can change the timer, not the result of this attempt.
@@ -212,9 +223,9 @@ func (s *Store) endTurn(ctx context.Context, session contract.SessionID, output 
 		if retry {
 			// Steers the model never consumed have already been returned to the queue.
 			if output.Cause == contract.CauseModelFailed && deferred {
-				if _, err := tx.ExecContext(ctx, `INSERT INTO model_retry_inputs(session,seq,due,attempts,agy)
- SELECT s.id,d.seq,s.model_retry_at,s.model_retries,? FROM sessions s JOIN deliveries d ON d.to_kind='session' AND d.to_id=s.id
- WHERE s.id=? AND s.model_retry_at>0 AND d.turn=?`, output.OneWake, session, output.Turn); err != nil {
+				if _, err := tx.ExecContext(ctx, `INSERT INTO model_retry_inputs(session,seq,due,attempts,agy,activation)
+ SELECT s.id,d.seq,s.model_retry_at,s.model_retries,?,? FROM sessions s JOIN deliveries d ON d.to_kind='session' AND d.to_id=s.id
+ WHERE s.id=? AND s.model_retry_at>0 AND d.turn=?`, output.OneWake, retryActivation, session, output.Turn); err != nil {
 					return err
 				}
 			}

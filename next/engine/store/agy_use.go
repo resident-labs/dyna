@@ -117,7 +117,7 @@ func (s *Store) FinishAgySwitch(ctx context.Context, id contract.AccountID, now 
 			resumed = nil
 		}
 		if !limited {
-			if err := releaseModelRetries(ctx, tx, now, true); err != nil {
+			if err := releaseModelRetries(ctx, tx, now, true, 0); err != nil {
 				return err
 			}
 		}
