@@ -91,6 +91,9 @@ func (h *Host) StartRun(ctx context.Context, c box.RunContainer) error {
 	}
 	defer release()
 	for _, m := range c.Mounts {
+		if h.providerMount(m) {
+			return errUnproven
+		}
 		if err := h.makeMountFolder(ctx, m); err != nil {
 			return err
 		}
