@@ -260,9 +260,9 @@ func Run(ctx context.Context, cfg Config) error {
 	accounts.SetProviderRuntimes(supervisor, contract.HarnessPig, contract.HarnessAgy, contract.HarnessVibe)
 	// A search counts among its accounts' running requests, so a provider's switch waits for it and ends it.
 	search := websearch.New(st, time.Now, accounts.CountedClients(proxy.SearchClient), quotas.CachedUsage)
-	// A switch this engine's predecessor left under way is held: how far its stop or start got is unknown.
-	if err := st.RecoverProviderSwitches(ctx, time.Now()); err != nil {
-		return fmt.Errorf("hold unfinished provider switches: %w", err)
+	replacements, err := st.RecoverProviderSwitches(ctx, time.Now())
+	if err != nil {
+		return fmt.Errorf("recover unfinished provider switches: %w", err)
 	}
 	accounts.SetAgyLogin(agylogin.New(agylogin.Config{Layout: layout, NewID: store.NewAgyAccountID, Publish: accounts.PublishAgy}))
 	if err := service.ConfigureOperations(ctx, map[contract.OpKind]approve.Entry{"accounts.action": accounts.Entry(), "addon.global": service.AddonGlobal(), "pr.stack": service.PrStack(token, &url.URL{Scheme: "https", Host: "api.github.com"}, http.DefaultTransport), "pr.open": service.PrOpen(token, &url.URL{Scheme: "https", Host: "api.github.com"}, http.DefaultTransport), "hostexec.grant": service.HostexecGrant(), "hostexec.run": service.HostexecRunEntry(), "pool.add": service.PoolAddEntry(), "room.hosts": service.RoomHostsEntry()}, cfg.ApprovalsExpiry); err != nil {
@@ -286,6 +286,9 @@ func Run(ctx context.Context, cfg Config) error {
 	defer supervisor.CloseLinks()
 	defer disconnect()
 	service.SetRuntime(ctx, links, supervisor, apiServer.Conversation)
+	for _, lost := range replacements {
+		accounts.RecoverLostRuntime(lost)
+	}
 	apiServer.SetConversations(service)
 	apiServer.SetConversationModelRoute(func(c api.Conversation, pin api.Pin) http.Handler {
 		return drain.Conversation(accounts.ConversationModel(proxy, c, pin))

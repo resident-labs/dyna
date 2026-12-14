@@ -235,7 +235,7 @@ func TestLostRuntimeContentionDoesNotBurnGeneration(t *testing.T) {
 	}
 }
 
-func TestLostRuntimeUnstoppedFailedAttemptStillHolds(t *testing.T) {
+func TestLostRuntimeUnstoppedFailedAttemptRetried(t *testing.T) {
 	r := newGateRig(t, gateProfiles)
 	s, ctx := r.actions.service, r.ctx
 	s.SetRuntime(ctx, ctx, &lostLinkHost{err: providerhost.ErrRuntimeLost}, nil)
@@ -260,15 +260,28 @@ func TestLostRuntimeUnstoppedFailedAttemptStillHolds(t *testing.T) {
 	}
 	r.runtimes.mu.Unlock()
 
-	s.providerGate.RecoverLostRuntime(gen1)
-	s.providerGate.healWG.Wait()
-
+	if !s.providerGate.recoverLostRuntime(ctx, gen1) {
+		t.Fatal("failed stop was not retryable")
+	}
 	snap, err = r.st.ProviderActivations(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if row := snap.Providers[contract.ProviderAnthropic]; row.State != contract.ProviderHeld || row.Live.Generation <= gen1.Generation {
-		t.Fatalf("unstopped failed attempt state = %+v, want held with new live attempt tracked", row)
+	failed := snap.Providers[contract.ProviderAnthropic]
+	if !failed.Recovering() || failed.Live != failed.Attempt {
+		t.Fatalf("lost failed attempt: %+v", failed)
+	}
+	r.runtimes.failStart, r.runtimes.failStop, r.runtimes.probe = false, false, nil
+	r.runtimes.calls = nil
+	if s.providerGate.recoverLostRuntime(ctx, gen1) {
+		t.Fatal("retry did not heal")
+	}
+	snap, err = r.st.ProviderActivations(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row := snap.Providers[contract.ProviderAnthropic]; !row.Serving() || row.Generation <= failed.Attempt.Generation || strings.Join(r.runtimes.calls, ",") != "stop a,start a" {
+		t.Fatalf("retry: %+v %v", row, r.runtimes.calls)
 	}
 }
 

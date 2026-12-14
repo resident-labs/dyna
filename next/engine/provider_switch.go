@@ -405,7 +405,7 @@ func (a *AccountActions) beginSwitch(ctx context.Context, target contract.Accoun
 }
 
 // runSwitch carries a begun switch through steps 2 to 6. It returns the provider's row as the switch left it. Engine shutdown
-// never waits for it: once the store closes it stops where it is, and the next start holds the provider for the owner.
+// never waits for it: once the store closes it stops where it is, and the next start recovers the switch.
 func (a *AccountActions) runSwitch(ctx context.Context, before store.ProviderActivation, attempt private.Activation, sessions []contract.SessionID, mode switchMode) (store.ProviderActivation, *contract.Error) {
 	provider := attempt.Provider
 	live := before.Live
@@ -414,18 +414,21 @@ func (a *AccountActions) runSwitch(ctx context.Context, before store.ProviderAct
 		row.State, row.Attempt, row.Live, row.Detail = state, attempt, live, detail
 		return row
 	}
-	// A hold also ends whatever still runs on the old account: a held provider serves nothing.
-	// For switchRecover, if no unknown new live container remains, revert to active
-	// so self-healing can retry after backoff instead of pausing the provider.
+	// A failed recovery stays retryable. If a new runtime might still be alive,
+	// leave its exact identity recorded and the route closed across restarts.
 	hold := func(detail string) (store.ProviderActivation, *contract.Error) {
-		if mode == switchRecover && (live.Account == "" || live == before.Activation) {
-			if err := a.service.store.RevertLostRuntimeSwitch(ctx, attempt, a.service.now()); err == nil {
-				a.flights.end(provider)
-				if live.Account != "" {
-					a.runtimes.Revoke(live)
-				}
-				return before, &contract.Error{Code: contract.ErrUnavailable, Message: detail}
+		if mode == switchRecover {
+			a.flights.end(provider)
+			if live.Account != "" {
+				a.runtimes.Revoke(live)
 			}
+			problem := &contract.Error{Code: contract.ErrUnavailable, Message: detail}
+			if before.Serving() && (live.Account == "" || live == before.Activation) {
+				if err := a.service.store.RevertLostRuntimeSwitch(ctx, attempt, a.service.now()); err == nil {
+					return before, problem
+				}
+			}
+			return left(contract.ProviderSwitching, detail), problem
 		}
 		if err := a.service.store.HoldProviderSwitch(ctx, attempt, detail, a.service.now()); err != nil {
 			log.Printf("provider %s: hold the switch to %s: %v", provider, attempt.Account, err)
@@ -440,7 +443,7 @@ func (a *AccountActions) runSwitch(ctx context.Context, before store.ProviderAct
 		return left(contract.ProviderHeld, detail), &contract.Error{Code: contract.ErrUnavailable, Message: fmt.Sprintf("%s; the provider is held and serves nothing: run the switch again to finish it", detail)}
 	}
 	stopped := func(state contract.ProviderSwitchState) (store.ProviderActivation, *contract.Error) {
-		row := left(state, "the engine stopped during the switch; it holds the provider when it starts again")
+		row := left(state, "the engine stopped during the switch")
 		return row, &contract.Error{Code: contract.ErrUnavailable, Message: row.Detail}
 	}
 	every := a.switchPoll
@@ -483,6 +486,12 @@ func (a *AccountActions) runSwitch(ctx context.Context, before store.ProviderAct
 		a.flights.end(provider)
 		if live.Account != "" {
 			a.runtimes.Revoke(live)
+		}
+		// An interrupted same-account replacement can also be an idle
+		// refresh. Its published runtime still requires the launch receipt.
+		// An unpublished attempt might not yet have written one.
+		if before.Recovering() && live == before.Activation {
+			stop = a.runtimes.StopPublished
 		}
 		// An ended request returns as soon as its proxied call sees the cancel.
 		for deadline := time.Now().Add(10 * time.Second); a.flights.count(provider) > 0; {

@@ -204,8 +204,8 @@ func TestHoldAndRecover(t *testing.T) {
 		t.Fatal(err)
 	}
 	read, _ = s.ProviderActivations(ctx)
-	if err := s.RecoverProviderSwitches(ctx, now); err != nil {
-		t.Fatal(err)
+	if retry, err := s.RecoverProviderSwitches(ctx, now); err != nil || len(retry) != 0 {
+		t.Fatal(retry, err)
 	}
 	after, _ := s.ProviderActivations(ctx)
 	if row := after.Providers[contract.ProviderAnthropic]; row.State != contract.ProviderHeld || row.Attempt != third || row.Live != third || row.Activation != first || after.Revision == read.Revision {

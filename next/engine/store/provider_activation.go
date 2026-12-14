@@ -30,6 +30,14 @@ func (row ProviderActivation) Serving() bool {
 	return row.State == contract.ProviderActive && row.Account != "" && row.Live == row.Activation && row.Attempt == (private.Activation{})
 }
 
+// Recovering identifies an interrupted replacement of the published account.
+// Never infer permission to activate a first account or change accounts.
+func (row ProviderActivation) Recovering() bool {
+	return row.State == contract.ProviderSwitching && row.Account != "" && row.Generation > 0 &&
+		row.Attempt.Account == row.Account && row.Attempt.Generation > row.Generation &&
+		(row.Live == (private.Activation{}) || row.Live.Account == row.Account && row.Live.Generation >= row.Generation && row.Live.Generation <= row.Attempt.Generation)
+}
+
 // ProviderActivations is every governed provider and the installation-wide revision, read in one snapshot.
 type ProviderActivations struct {
 	// Revision moves on every change to any provider's row, so an admission read before a change is stale after it.
@@ -135,20 +143,31 @@ func (s *Store) CheckActivation(ctx context.Context, tx *sql.Tx, activation priv
 	return err
 }
 
-// RecoverProviderSwitches holds every switch an engine that stopped left under way: nothing can tell how far its stop or
-// start got, so the owner runs it again, which stops what it may have started.
-func (s *Store) RecoverProviderSwitches(ctx context.Context, now time.Time) error {
-	return s.Write(ctx, func(tx *sql.Tx) error {
-		result, err := tx.ExecContext(ctx, "UPDATE provider_activations SET state=?,detail=?,updated_at=? WHERE state IN (?,?)", contract.ProviderHeld, "the engine stopped during the switch; run it again to finish it", now.UnixMilli(), contract.ProviderDraining, contract.ProviderSwitching)
+// RecoverProviderSwitches returns interrupted same-account replacements for
+// retry with the route still closed. A first activation or account change
+// needs confirmation again, with the exact possibly live runtime preserved.
+func (s *Store) RecoverProviderSwitches(ctx context.Context, now time.Time) ([]private.Activation, error) {
+	var retry []private.Activation
+	err := s.Write(ctx, func(tx *sql.Tx) error {
+		rows, err := queryAll(ctx, tx, scanActivation, "SELECT "+activationColumns+" FROM provider_activations WHERE state IN (?,?)", contract.ProviderDraining, contract.ProviderSwitching)
 		if err != nil {
 			return err
 		}
-		if n, err := result.RowsAffected(); err != nil || n == 0 {
-			return err
+		for _, row := range rows {
+			if row.Recovering() {
+				retry = append(retry, row.Activation)
+				continue
+			}
+			if _, err := tx.ExecContext(ctx, "UPDATE provider_activations SET state=?,detail=?,updated_at=? WHERE provider=?", contract.ProviderHeld, "the engine stopped during the switch; run it again to finish it", now.UnixMilli(), row.Provider); err != nil {
+				return err
+			}
 		}
-		_, err = bumpActivation(ctx, tx, false)
+		if len(retry) != len(rows) {
+			_, err = bumpActivation(ctx, tx, false)
+		}
 		return err
 	})
+	return retry, err
 }
 
 // bumpActivation moves the revision, and draws a new generation when draw is set, which it returns.
@@ -235,9 +254,8 @@ func (s *Store) BeginQuotaSwitch(ctx context.Context, current private.Activation
 	return s.beginProviderSwitch(ctx, LegacyRoutes{}, current.Provider, target, now, &current)
 }
 
-// BeginLostRuntimeSwitch replaces a serving generation whose runtime container
-// is stopped or missing, keeping the same account and moving directly into
-// switching because the old container can no longer serve or drain.
+// BeginLostRuntimeSwitch replaces a lost generation or takes over its interrupted
+// replacement. Reserve a fresh attempt without losing the identity to stop.
 func (s *Store) BeginLostRuntimeSwitch(ctx context.Context, lost private.Activation, now time.Time) (before ProviderActivation, attempt private.Activation, err error) {
 	err = s.Write(ctx, func(tx *sql.Tx) error {
 		row, err := scanActivation(tx.QueryRowContext(ctx, "SELECT "+activationColumns+" FROM provider_activations WHERE provider=?", lost.Provider))
@@ -247,7 +265,7 @@ func (s *Store) BeginLostRuntimeSwitch(ctx context.Context, lost private.Activat
 		if err != nil {
 			return err
 		}
-		if !row.Serving() || row.Activation != lost {
+		if row.Activation != lost || !(row.Serving() || row.Recovering()) {
 			return ErrAdmissionStale
 		}
 		before = row
@@ -257,7 +275,7 @@ func (s *Store) BeginLostRuntimeSwitch(ctx context.Context, lost private.Activat
 		}
 		attempt = private.Activation{Provider: lost.Provider, Account: lost.Account, Generation: generation}
 		_, err = tx.ExecContext(ctx, `UPDATE provider_activations SET state=?,target=?,attempt=?,detail='',updated_at=? WHERE provider=? AND account=? AND generation=? AND state=?`,
-			contract.ProviderSwitching, lost.Account, generation, now.UnixMilli(), lost.Provider, lost.Account, lost.Generation, contract.ProviderActive)
+			contract.ProviderSwitching, lost.Account, generation, now.UnixMilli(), lost.Provider, lost.Account, lost.Generation, row.State)
 		return err
 	})
 	return before, attempt, err
