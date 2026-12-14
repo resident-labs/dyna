@@ -165,7 +165,7 @@ type metadata struct {
 }
 type option struct {
 	ID, CurrentValue string
-	Options          []struct{ Value string }
+	Options          []struct{ Value, Description string }
 }
 
 // Vibe admits only ask if enabled_agents names no approval policy. Naming
@@ -179,13 +179,69 @@ func matches(options []option, model contract.ModelChoice) bool {
 	}
 	for _, o := range options {
 		if want, ok := need[o.ID]; ok {
-			if o.CurrentValue != want || !slices.ContainsFunc(o.Options, func(v struct{ Value string }) bool { return v.Value == want }) {
+			// Vibe 3.2.0 puts the alias in value and the actual API model
+			// name in description. A built-in alias can name a different model.
+			if o.CurrentValue != want || !slices.ContainsFunc(o.Options, func(v struct{ Value, Description string }) bool {
+				return v.Value == want && (o.ID != "model" || v.Description == want)
+			}) {
 				return false
 			}
 			delete(need, o.ID)
 		}
 	}
 	return len(need) == 0
+}
+
+// A cold 3.2.0 session/new returns the built-in picker before the account
+// catalog arrives. Let a separate, tool-free CLI populate its private cache.
+// It writes by atomic rename before updating its in-memory view, so join it
+// and let a fresh CLI resolve the pin. The file is only a readiness signal.
+func (h *Harness) warmCatalog(ctx context.Context) (err error) {
+	path := filepath.Join(h.cfg.Home, "vibe", "model_catalog_cache.json")
+	ready := func() (bool, error) {
+		info, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+			return false, ErrSetup
+		}
+		return true, nil
+	}
+	if ok, err := ready(); ok || err != nil {
+		return err
+	}
+	// The CLI bounds a catalog fetch at 15s. Allow for its own startup.
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	p, err := h.adapter.Launch(ctx, acp.Handler{})
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if stopErr := p.Close(); stopErr != nil {
+			err = stopErr
+		}
+	}()
+	var result struct{ SessionID string }
+	params := map[string]any{"cwd": h.cfg.Dir, "mcpServers": []any{}}
+	if p.Call(ctx, "session/new", params, &result) != nil || result.SessionID == "" || result.SessionID == h.session {
+		return ErrSetup
+	}
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if ok, err := ready(); ok || err != nil {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ErrSetup
+		case <-p.Done():
+			return ErrSetup
+		case <-tick.C:
+		}
+	}
 }
 
 // Connect may be retried only before a prompt. Never turn a failed load
@@ -204,7 +260,10 @@ func (h *Harness) Connect(ctx context.Context) (err error) {
 			close(h.done)
 		}
 	}()
-	p, err := h.adapter.Launch(ctx, acp.Handler{Notify: h.notify})
+	var p *acp.Process
+	if err = h.warmCatalog(ctx); err == nil {
+		p, err = h.adapter.Launch(ctx, acp.Handler{Notify: h.notify})
+	}
 	if err != nil {
 		if errors.Is(err, acp.ErrStopUnconfirmed) {
 			h.stopErr = acp.ErrStopUnconfirmed

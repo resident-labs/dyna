@@ -113,8 +113,45 @@ func TestPolicyAndCredentials(t *testing.T) {
 	}
 }
 
+func TestColdCatalogBeforeExactModel(t *testing.T) {
+	c := fixture(t)
+	c.Model.ID = "zai-glm-5-3-flash-vibe-free"
+	put(t, filepath.Join(c.Home, "fixture"), "catalog")
+	h := open(t, c)
+	wire := read(t, filepath.Join(c.Home, "fake.log"))
+	first, second, ok := strings.Cut(wire, `"method":"session/new"`)
+	if !ok || strings.Count(first, `"initialize"`) != 1 || strings.Count(second, `"initialize"`) != 1 || strings.Count(second, `"session/new"`) != 1 {
+		t.Fatal("expected separate warmup and real CLIs")
+	}
+	warm, real, _ := strings.Cut(second, `"initialize"`)
+	if !strings.Contains(warm, `"mcpServers":[]`) || strings.Contains(warm, "transport-fixture") || !strings.Contains(real, "transport-fixture") || strings.Contains(wire, "session/prompt") || strings.Contains(wire, "session/set_config_option") {
+		t.Fatal("warmup exposed tools, dispatched a prompt or edited policy")
+	}
+	if h.session == "" || h.CanPark() {
+		t.Fatal("warmup counted as a settled prompt")
+	}
+}
+
+func TestColdCatalogCancellation(t *testing.T) {
+	c := fixture(t)
+	put(t, filepath.Join(c.Home, "fixture"), "catalog-stall")
+	h, err := Prepare(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if err := h.Connect(ctx); err != ErrSetup || h.session != "" || h.StateLost() || h.Close() != nil {
+		t.Fatalf("canceled warmup: %v", err)
+	}
+	wire := read(t, filepath.Join(c.Home, "fake.log"))
+	if strings.Count(wire, `"session/new"`) != 1 || strings.Contains(wire, "transport-fixture") || strings.Contains(wire, "session/prompt") {
+		t.Fatal("started a real session without a catalog")
+	}
+}
+
 func TestNegotiationFailsBeforeInput(t *testing.T) {
-	for _, mode := range []string{"setup", "old", "no-http", "no-load", "no-image", "bad-agent", "bad-mode", "bad-model", "unlisted-model", "bad-thinking", "unlisted-thinking"} {
+	for _, mode := range []string{"setup", "old", "no-http", "no-load", "no-image", "bad-agent", "bad-mode", "bad-model", "alias", "catalog-exit", "unlisted-model", "bad-thinking", "unlisted-thinking"} {
 		t.Run(mode, func(t *testing.T) {
 			c := fixture(t)
 			put(t, filepath.Join(c.Home, "fixture"), mode)
@@ -197,7 +234,7 @@ func TestExactLoadAndSerialDelivery(t *testing.T) {
 	}
 	wire := read(t, filepath.Join(c.Home, "fake.log"))
 	mirror := read(t, c.Resume)
-	if strings.Count(wire, "Changed section preamble") != 2 || strings.Count(wire, "<dyna_instructions>") > 1 || strings.Count(wire, "only once") != 1 || strings.Count(wire, `"session/new"`) != 1 || strings.Count(wire, `"session/load"`) != 3 {
+	if strings.Count(wire, "Changed section preamble") != 2 || strings.Count(wire, "<dyna_instructions>") > 1 || strings.Count(wire, "only once") != 1 || strings.Count(wire, `"session/new"`) != 2 || strings.Count(wire, `"mcpServers":[]`) != 1 || strings.Count(wire, `"session/load"`) != 3 {
 		t.Fatal("unexpected replay or prompt update count")
 	}
 	if strings.Contains(wire, "@/") || strings.Contains(wire, "@~") || !strings.Contains(wire, "@\u200b/private/image.png") {
