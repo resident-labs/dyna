@@ -136,7 +136,7 @@ func (s *Service) providerWaits(ctx context.Context, room contract.RoomID, sessi
 		if err != nil {
 			continue
 		}
-		admission, err := a.admission(ctx, read, snapshot, room, wait.Pin, profile.admitTarget)
+		admission, err := a.admission(ctx, read, snapshot, room, session.Parent == "", wait.Pin, profile.admitTarget)
 		var reason string
 		switch {
 		case errors.Is(err, errCatalogLoading):
@@ -151,6 +151,8 @@ func (s *Service) providerWaits(ctx context.Context, room contract.RoomID, sessi
 			reason = "account pin conflict"
 		case admission.Hold == contract.ProviderHoldAmbiguous:
 			reason = "choose provider"
+		case admission.Hold == contract.ProviderHoldPiPackages:
+			reason = "Pi packages"
 		case admission.Activation.Provider == contract.ProviderAgy && !limits[admission.Activation.Account].IsZero():
 			reason = "Antigravity quota"
 		case session.BoxState == contract.BoxReady && wait.ComputeOnly != (admission.Activation.Account != ""):

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/url"
 	"os"
 	"slices"
@@ -339,7 +340,8 @@ func (s *Service) addonSet(ctx context.Context, room contract.RoomID, apply func
 	return nil
 }
 
-// writeAddons applies a change to one room's add-ons, or to the global ones with no room, and publishes the result.
+// writeAddons applies a change to one room's add-ons, or to the global ones with no room, and publishes the result. It
+// wakes the sessions with work waiting, since one that Pi packages held may now start.
 func (s *Service) writeAddons(ctx context.Context, room contract.RoomID, apply func() error) error {
 	var err error
 	if room == "" {
@@ -347,10 +349,14 @@ func (s *Service) writeAddons(ctx context.Context, room contract.RoomID, apply f
 	} else {
 		err = s.roomWrite(ctx, room, apply)
 	}
-	if err == nil {
-		s.publishAddons(ctx)
+	if err != nil {
+		return err
 	}
-	return err
+	s.publishAddons(ctx)
+	if err := s.store.WakeWaitingSessions(ctx); err != nil {
+		log.Printf("add-ons: wake the sessions waiting for them: %v", err)
+	}
+	return nil
 }
 
 // registeredHosts checks a skill's run-on hosts once, where they arrive: each must be registered, and a name given twice counts once.
