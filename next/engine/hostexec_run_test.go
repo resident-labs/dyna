@@ -336,3 +336,49 @@ func TestHostexecRefusesACommandTooLongToQuote(t *testing.T) {
 		t.Fatalf("got %+v", e)
 	}
 }
+
+func TestStandingTaskCannotReceiveHostGrantsOrRunHostJobs(t *testing.T) {
+	s, room, rootID, ctx := setupRoot(t)
+	root := contract.Principal{Kind: contract.PrincipalSession, Session: rootID}
+	owner := contract.Principal{Kind: contract.PrincipalOwner}
+	made, problem := s.TaskStart(ctx, root, taskRequest())
+	if problem != nil {
+		t.Fatal(problem)
+	}
+	lead := contract.Principal{Kind: contract.PrincipalSession, Session: made.Task.Lead}
+	// A finite task can receive a grant. Leave it in place to show that even
+	// an existing grant cannot authorize a standing lead to launch a job.
+	grant := contract.Grant{ID: "existing", Kind: contract.GrantHostExec, Room: room, To: lead, Hosts: []contract.HostName{"host"}, By: owner, Created: s.now()}
+	if err := s.store.CreateGrant(ctx, grant); err != nil {
+		t.Fatal(err)
+	}
+	sqlExec(t, s.store, `INSERT INTO standing_tasks(lead,cycle,state,every_ms,duration_ms,due_at,goal_text,done_when,brief) VALUES(?,1,'running',60000,3600000,0,'A','B','')`, lead.Session)
+	s.SetHostexecRunner(completedHostexec{output: []byte("ok")})
+	if err := s.ConfigureOperations(ctx, map[contract.OpKind]approve.Entry{"hostexec.grant": s.HostexecGrant(), "hostexec.run": s.HostexecRunEntry()}, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	args := contract.HostexecGrantArgs{Room: room, To: lead, Hosts: []contract.HostName{contract.AllHosts}, Reason: "Inspect logs"}
+	req := contract.OpSubmitRequest{Operation: contract.Operation{Room: room, Kind: args.OpKind(), Args: args}}
+	for _, caller := range []contract.Principal{lead, root, owner} {
+		if _, p := s.OpSubmit(ctx, caller, req); p == nil || p.Code != contract.ErrForbidden {
+			t.Fatalf("grant from %+v: %v", caller, p)
+		}
+	}
+	grant.ID = "another"
+	if err := s.store.CreateGrant(ctx, grant); !errors.Is(err, store.ErrStandingHostexec) {
+		t.Fatalf("direct grant: %v", err)
+	}
+	run := contract.HostexecRunRequest{Host: "host", Command: "true", ClientID: "job"}
+	if _, p := s.HostexecRun(ctx, lead, run); p == nil || p.Code != contract.ErrForbidden {
+		t.Fatalf("host job: %v", p)
+	}
+	if err := s.store.StartHostexec(ctx, store.HostexecRun{Op: "queued", Grant: "existing", Host: "host"}, lead, room, s.now()); !errors.Is(err, store.ErrStandingHostexec) {
+		t.Fatalf("queued start: %v", err)
+	}
+	if n := rows(t, s.store, "SELECT count(*) FROM operations WHERE kind IN ('hostexec.grant','hostexec.run')"); n != 0 {
+		t.Fatalf("recorded %d prohibited requests", n)
+	}
+	if got, p := s.HostexecRun(ctx, root, run); p != nil || got.Operation.State != contract.OpDone {
+		t.Fatalf("ordinary session: %+v %v", got, p)
+	}
+}
