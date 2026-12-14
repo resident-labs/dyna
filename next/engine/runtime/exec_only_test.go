@@ -1,0 +1,78 @@
+package runtime
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/resident-labs/dyna/box"
+	"github.com/resident-labs/dyna/box/podman"
+	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/engine/store"
+)
+
+func TestExecOnlyRejectsBoxCommandsAndPlacement(t *testing.T) {
+	ctx := t.Context()
+	st := &admissionStore{admission: box.AgyAdmission{Registration: 1, Destination: "ssh://exec", ExecOnly: true}}
+	h, err := podman.New("ssh://exec", t.TempDir(), "exec", &inventoryRunner{}, "/data")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.SetAgyAdmission(func(ctx context.Context, mutate bool) (box.AgyAdmission, func(), error) {
+		return st.AgyAdmission(ctx, "exec", mutate)
+	})
+	b := &Boxes{Store: st, hosts: map[contract.HostName]*podman.Host{"exec": h}}
+	for _, cutover := range []string{"", "held"} {
+		st.admission.Cutover = cutover
+		if _, err := b.AgyPlaceable(ctx, "exec"); !errors.Is(err, box.ErrExecOnly) {
+			t.Fatal("placement", err)
+		}
+		if _, err := b.ExecArgv(ctx, "exec", "box_1", "true"); !errors.Is(err, box.ErrExecOnly) {
+			t.Fatal("box exec", err)
+		}
+		if _, err := b.TerminalArgv(ctx, "exec", "box_1"); !errors.Is(err, box.ErrExecOnly) {
+			t.Fatal("box terminal", err)
+		}
+		if _, err := b.TerminalArgv(ctx, "exec", ""); err != nil {
+			t.Fatal("host shell", err)
+		}
+	}
+}
+
+func TestExecOnlySetupReservations(t *testing.T) {
+	ctx := t.Context()
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	var commands []string
+	b := &Boxes{Store: st, Context: ctx, Runtime: t.TempDir(), Layout: box.Layout{HostData: t.TempDir()}, hostRunner: recordTransport{&commands}}
+	release, err := b.beginHostSetup(ctx, "exec", "user@exec", true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refuse := func() {
+		t.Helper()
+		for _, req := range []contract.HostAddRequest{{Name: "exec", SSH: "user@other"}, {Name: "other", SSH: "user@exec"}} {
+			if _, err := b.AddHost(ctx, req); err == nil {
+				t.Fatal("duplicate setup allowed")
+			}
+		}
+		if _, _, err := b.joinHost(ctx, "node", "user@exec"); err == nil {
+			t.Fatal("duplicate pool route allowed")
+		}
+		if len(commands) != 0 {
+			t.Fatal("conflicting route was probed before registration")
+		}
+	}
+	refuse()
+	if err := st.AddHost(ctx, box.Host{Name: "exec", SSH: "user@exec", State: box.HostReady, NoAgents: true, ExecOnly: true}); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	refuse()
+	if len(b.settingUp) != 0 {
+		t.Fatal("failed setup leaked its lease")
+	}
+}

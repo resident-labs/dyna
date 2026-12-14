@@ -57,8 +57,9 @@ func (r *maxSessionsRunner) Run(ctx context.Context, _ []byte, args ...string) (
 	command := args[len(args)-1]
 	master := slices.Contains(args, "-S")
 	exec := strings.Contains(command, "'dyna-hostexec'")
+	stop := strings.Contains(command, "'systemctl' '--user' 'stop'")
 	r.mu.Lock()
-	if exec == master {
+	if (exec || stop) == master {
 		r.misrouted = append(r.misrouted, command)
 	}
 	if master {
@@ -86,7 +87,7 @@ func (r *maxSessionsRunner) Run(ctx context.Context, _ []byte, args ...string) (
 		kind = "exec"
 	case strings.Contains(command, "'short'"):
 		kind = "short"
-	case strings.Contains(command, "'systemctl' '--user' 'stop'"):
+	case stop:
 		kind = "stop"
 	}
 	if kind != "" {

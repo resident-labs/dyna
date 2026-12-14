@@ -30,6 +30,7 @@ import (
 type boxStore interface {
 	Done() <-chan struct{}
 	Hosts(context.Context) ([]box.Host, error)
+	BeginHostSetup(context.Context, contract.HostName, string, bool, bool) (func(), error)
 	AddHost(context.Context, box.Host) error
 	SetRoomShared(context.Context, []contract.RoomShared, time.Time) error
 	SetEngineHost(context.Context, int64, bool) error
@@ -74,6 +75,7 @@ type Boxes struct {
 	Proc              string // Proc is the folder with stat and meminfo; empty means /proc.
 	mu                sync.Mutex
 	hosts             map[contract.HostName]*podman.Host
+	settingUp         map[contract.HostName]string // names and SSH routes reserved through registration
 	restored          map[contract.HostName]bool   // forwards back in this process
 	installed         map[contract.HostName]bool   // immutable binary staged in this process; current can still drift
 	shareProblems     map[contract.HostName]string // the last reason each host's mount could not come up

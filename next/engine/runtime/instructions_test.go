@@ -29,6 +29,9 @@ func (instructionStore) Box(_ context.Context, id contract.BoxID) (box.Box, erro
 	size, _ := box.Size(contract.BoxSizeAgent)
 	return box.Box{ID: id, Host: "host", Session: "session", Slice: "dyna-" + string(id) + ".slice", Size: size}, nil
 }
+func (instructionStore) BeginHostSetup(context.Context, contract.HostName, string, bool, bool) (func(), error) {
+	return func() {}, nil
+}
 func (instructionStore) Hosts(context.Context) ([]box.Host, error) {
 	return engineHosts("host"), nil
 }
@@ -322,10 +325,11 @@ func TestANodeJoinsAndLeavesLikeAHost(t *testing.T) {
 	}
 	b := &Boxes{Store: addHostStore{}, Runtime: t.TempDir(), Layout: box.Layout{Data: data, HostData: remote}, Version: "dev", Context: ctx, hostRunner: admissionTransport{}, machineIDFile: machineID}
 	b.binOnce.Do(func() { b.binSum = strings.Repeat("a", 64) })
-	record, err := poolHosts{boxes: b}.Join(ctx, "boats-1", "ssh://pip@host:22")
+	record, release, err := poolHosts{boxes: b}.Join(ctx, "boats-1", "ssh://pip@host:22")
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer release()
 	if record.State != box.HostReady || record.SSH != "ssh://pip@host:22" || record.CPUs == 0 || record.EngineHost == nil {
 		t.Fatalf("%+v", record)
 	}
@@ -445,10 +449,11 @@ func TestANodeWhoseSharedFolderCannotMountJoinsWithoutSessionBoxes(t *testing.T)
 	}
 	b := &Boxes{Store: addHostStore{}, Runtime: t.TempDir(), Layout: box.Layout{Data: t.TempDir(), HostData: t.TempDir()}, Version: "dev", Context: ctx, hostRunner: shareFailTransport{}, machineIDFile: machineID}
 	b.binOnce.Do(func() { b.binSum = strings.Repeat("a", 64) })
-	record, err := poolHosts{boxes: b}.Join(ctx, "boats-1", "ssh://pip@host:22")
+	record, release, err := poolHosts{boxes: b}.Join(ctx, "boats-1", "ssh://pip@host:22")
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer release()
 	if record.State != box.HostReady || record.Problem != contract.HostProblemShareUnavailable {
 		t.Fatalf("%+v", record)
 	}

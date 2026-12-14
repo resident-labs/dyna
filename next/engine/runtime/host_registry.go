@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"slices"
 	"strings"
 	"time"
 
@@ -31,17 +30,6 @@ func (b *Boxes) cache(name contract.HostName, h *podman.Host) {
 	}
 	ctx, stop := context.WithCancel(b.Context)
 	b.beats[name] = stop
-	// The heartbeat asks each beat, since host set can turn an exec-only host into a full one. A store error keeps the last answer.
-	last := false
-	h.SetExecOnly(func() bool {
-		hosts, err := b.Store.Hosts(ctx)
-		if err != nil {
-			log.Printf("host %s: exec-only check: %v", name, err)
-			return last
-		}
-		last = slices.ContainsFunc(hosts, func(record box.Host) bool { return record.Name == name && record.ExecOnly })
-		return last
-	})
 	h.SetProviderProof(b.providerProof.begin)
 	h.SetAgyAdmission(func(ctx context.Context, mutate bool) (box.AgyAdmission, func(), error) {
 		return b.Store.AgyAdmission(ctx, name, mutate)
@@ -149,7 +137,41 @@ func (b *Boxes) CacheHost(ctx context.Context, name contract.HostName) (enginegi
 	return b.host(ctx, name)
 }
 
+// beginHostSetup reserves the socket name and exact route before a bare
+// driver's first SSH operation. Keep both fences through registration, not
+// just the host check: a concurrent exec-only add must not reuse this route.
+func (b *Boxes) beginHostSetup(ctx context.Context, name contract.HostName, ssh string, execOnly, pool bool) (func(), error) {
+	b.mu.Lock()
+	for other, route := range b.settingUp {
+		if name == other || ssh == route {
+			b.mu.Unlock()
+			return nil, fmt.Errorf("host name or SSH route already being set up")
+		}
+	}
+	if b.settingUp == nil {
+		b.settingUp = make(map[contract.HostName]string)
+	}
+	b.settingUp[name] = ssh
+	b.mu.Unlock()
+	clearRoute := func() {
+		b.mu.Lock()
+		delete(b.settingUp, name)
+		b.mu.Unlock()
+	}
+	release, err := b.Store.BeginHostSetup(ctx, name, ssh, execOnly, pool)
+	if err != nil {
+		clearRoute()
+		return nil, err
+	}
+	return func() { release(); clearRoute() }, nil
+}
+
 func (b *Boxes) AddHost(ctx context.Context, req contract.HostAddRequest) (bool, error) {
+	release, err := b.beginHostSetup(ctx, req.Name, req.SSH, req.ExecOnly(), false)
+	if err != nil {
+		return false, err
+	}
+	defer release()
 	h, err := podman.New(req.SSH, b.Runtime, string(req.Name), b.hostRunner, b.Layout.HostData)
 	if err != nil {
 		return false, err
@@ -182,19 +204,25 @@ func (b *Boxes) AddHost(ctx context.Context, req contract.HostAddRequest) (bool,
 	return noSwap, nil
 }
 
-// joinHost brings a pool's new machine in the way AddHost brings in the owner's, and leaves recording it to the pool step.
-func (b *Boxes) joinHost(ctx context.Context, name contract.HostName, ssh string) (box.Host, error) {
+// joinHost leaves registration and the setup lease to the pool step.
+func (b *Boxes) joinHost(ctx context.Context, name contract.HostName, ssh string) (box.Host, func(), error) {
+	release, err := b.beginHostSetup(ctx, name, ssh, false, true)
+	if err != nil {
+		return box.Host{}, nil, err
+	}
 	h, err := podman.New(ssh, b.Runtime, string(name), b.hostRunner, b.Layout.HostData)
 	if err != nil {
-		return box.Host{}, err
+		release()
+		return box.Host{}, nil, err
 	}
 	h.TrustNewKey()
 	record, _, err := b.setUpHost(ctx, h, name, ssh, true)
 	if err != nil {
-		return box.Host{}, err
+		release()
+		return box.Host{}, nil, err
 	}
 	b.adopt(name, h)
-	return record, nil
+	return record, release, nil
 }
 
 // setUpHost runs the host check and installs what a host needs, and reports whether it has no swap.
@@ -251,7 +279,7 @@ type poolHosts struct {
 	boxes *Boxes
 }
 
-func (p poolHosts) Join(ctx context.Context, name contract.HostName, ssh string) (box.Host, error) {
+func (p poolHosts) Join(ctx context.Context, name contract.HostName, ssh string) (box.Host, func(), error) {
 	return p.boxes.joinHost(ctx, name, ssh)
 }
 
