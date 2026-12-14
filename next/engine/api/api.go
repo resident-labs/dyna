@@ -612,6 +612,7 @@ func (a *API) table() map[contract.Method]method {
 	call(t, contract.MethodTaskStart, a.service.TaskStart)
 	call(t, contract.MethodTaskList, a.service.TaskList)
 	call(t, contract.MethodTaskCancel, a.service.TaskCancel)
+	call(t, contract.MethodTaskResume, a.service.TaskResume)
 	call(t, contract.MethodGoalSet, a.service.GoalSet)
 	call(t, contract.MethodGoalList, a.service.GoalList)
 	call(t, contract.MethodGoalItem, a.service.GoalItem)

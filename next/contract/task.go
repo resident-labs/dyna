@@ -6,12 +6,16 @@ const (
 	MethodTaskStart  Method = "task.start"
 	MethodTaskList   Method = "task.list"
 	MethodTaskCancel Method = "task.cancel"
+	MethodTaskResume Method = "task.resume"
 )
 
 type TaskState string
 
 const (
+	TaskWaiting   TaskState = "waiting"
 	TaskRunning   TaskState = "running"
+	TaskSettling  TaskState = "settling"
+	TaskSuspended TaskState = "suspended"
 	TaskDone      TaskState = "done"
 	TaskDropped   TaskState = "dropped"
 	TaskCancelled TaskState = "cancelled"
@@ -19,12 +23,17 @@ const (
 	TaskBlocked   TaskState = "blocked"
 )
 
-// Task is one bounded attempt at a room goal. Its dedicated lead's session ID
-// identifies the task even after the session closes and its name is reused.
+// A task's dedicated lead identifies it even if the session name is reused.
+// Each cycle has its own goal and deadline. Before the first tick, Started
+// and Deadline are zero.
 type Task struct {
 	Lead     SessionID  `json:"lead"`
 	Name     string     `json:"name"`
 	Room     RoomID     `json:"room"`
+	Ongoing  bool       `json:"ongoing,omitempty"`
+	Every    Duration   `json:"every,omitempty"`
+	Cycle    int64      `json:"cycle"`
+	Next     *time.Time `json:"next,omitempty"`
 	Goal     GoalID     `json:"goal"`
 	Text     string     `json:"text"`
 	DoneWhen string     `json:"doneWhen"`
@@ -52,6 +61,8 @@ type TaskStartRequest struct {
 	GPU      GPUGiB      `json:"gpu,omitempty" desc:"GiB of GPU memory on one card."`
 	Compose  string      `json:"compose,omitempty"`
 	Duration Duration    `json:"duration,omitempty"`
+	Ongoing  bool        `json:"ongoing,omitempty"`
+	Every    Duration    `json:"every,omitempty"`
 }
 
 // SessionStart gives the lead's start parameters. The engine supplies the root.
@@ -80,3 +91,13 @@ type TaskCancelRequest struct {
 	Lead SessionID `json:"lead"`
 }
 type TaskCancelResponse struct{}
+
+// TaskResumeRequest identifies the exact suspended cycle of an ongoing task.
+type TaskResumeRequest struct {
+	Room  RoomID    `json:"room,omitempty"`
+	Lead  SessionID `json:"lead"`
+	Cycle int64     `json:"cycle"`
+}
+type TaskResumeResponse struct {
+	Task Task `json:"task"`
+}
