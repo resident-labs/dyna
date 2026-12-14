@@ -75,9 +75,14 @@ func TestExecOnlyHasNoComputePath(t *testing.T) {
 			if len(r.calls) > 0 {
 				t.Fatal("rejected request reached SSH")
 			}
-			r.body = "private identifier"
-			if _, id, err := h.ObserveExecOnly(ctx, 5, h.destination); err == nil || id != "" || strings.Contains(err.Error(), r.body) {
-				t.Fatal("malformed identity was trusted or disclosed")
+			for _, invalid := range []string{strings.Repeat("0", 32), "private identifier"} {
+				r.body = invalid
+				if _, id, err := h.ObserveExecOnly(ctx, 5, h.destination); err == nil || id != "" || strings.Contains(err.Error(), r.body) {
+					t.Fatal("invalid identity was trusted or disclosed")
+				}
+				if id, err := h.MachineID(ctx); err == nil || id != "" {
+					t.Fatal("identified an invalid host")
+				}
 			}
 			r.status = 1
 			if _, id, err := h.ObserveExecOnly(ctx, 5, h.destination); err == nil || id != "" || strings.Contains(err.Error(), r.body) {

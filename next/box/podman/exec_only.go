@@ -57,7 +57,7 @@ func (h *Host) ObserveExecOnly(ctx context.Context, registration int64, destinat
 	if err != nil {
 		return AgyInspection{}, "", err
 	}
-	id, err := machineID(out)
+	id, err := ParseMachineID(out)
 	if err != nil {
 		pin.Release()
 		return AgyInspection{}, "", err

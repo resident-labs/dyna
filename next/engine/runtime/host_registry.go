@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/resident-labs/dyna/box"
@@ -285,18 +284,22 @@ func (p poolHosts) Join(ctx context.Context, name contract.HostName, ssh string)
 
 func (p poolHosts) Leave(ctx context.Context, name contract.HostName) { p.boxes.forgetHost(ctx, name) }
 
-func (b *Boxes) engineHost(ctx context.Context, h *podman.Host) (bool, error) {
+func (b *Boxes) localMachineID() (string, error) {
 	path := b.machineIDFile
 	if path == "" {
 		path = "/etc/machine-id"
 	}
 	local, err := os.ReadFile(path)
 	if err != nil {
-		return false, err
+		return "", fmt.Errorf("could not read engine machine-id")
 	}
-	id := strings.TrimSpace(string(local))
-	if len(id) != 32 || strings.Trim(id, "0123456789abcdef") != "" {
-		return false, fmt.Errorf("invalid engine machine-id")
+	return podman.ParseMachineID(local)
+}
+
+func (b *Boxes) engineHost(ctx context.Context, h *podman.Host) (bool, error) {
+	id, err := b.localMachineID()
+	if err != nil {
+		return false, err
 	}
 	remote, err := h.MachineID(ctx)
 	return id == remote, err

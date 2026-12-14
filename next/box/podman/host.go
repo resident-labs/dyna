@@ -884,12 +884,14 @@ func (h *Host) MachineID(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return machineID(b)
+	return ParseMachineID(b)
 }
 
-func machineID(b []byte) (string, error) {
+// ParseMachineID validates local and remote machine IDs identically. systemd
+// reserves the all-zero ID; it cannot establish either identity or difference.
+func ParseMachineID(b []byte) (string, error) {
 	value := strings.TrimSpace(string(b))
-	if len(value) != 32 || strings.Trim(value, "0123456789abcdef") != "" {
+	if len(value) != 32 || value == "00000000000000000000000000000000" || strings.Trim(value, "0123456789abcdef") != "" {
 		return "", errors.New("invalid host machine-id")
 	}
 	return value, nil

@@ -3,6 +3,9 @@ package runtime
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/resident-labs/dyna/box"
@@ -80,5 +83,20 @@ func TestExecOnlySetupReservations(t *testing.T) {
 	}
 	if len(b.settingUp) != 0 {
 		t.Fatal("failed setup leaked its lease")
+	}
+}
+
+func TestEngineMachineIdentityRejectsReservedZero(t *testing.T) {
+	b := &Boxes{machineIDFile: filepath.Join(t.TempDir(), "machine-id")}
+	if err := os.WriteFile(b.machineIDFile, []byte(strings.Repeat("0", 32)+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var commands []string
+	h, err := podman.New("user@host", t.TempDir(), "host", recordTransport{&commands}, "/data")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.engineHost(t.Context(), h); err == nil || len(commands) != 0 {
+		t.Fatal("accepted an invalid local identity")
 	}
 }
