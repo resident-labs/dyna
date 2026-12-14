@@ -37,6 +37,8 @@ type Forward func(context.Context, contract.Method, []byte) ([]byte, *contract.E
 type Local func(context.Context, tools.BoxHandler, []byte) (Result, *contract.Error)
 
 type Server struct {
+	// OnHelp observes successful local help actions on the compact surface.
+	OnHelp    func(string)
 	list      []Tool
 	names     string
 	actions   map[string]map[string]action
@@ -101,6 +103,9 @@ func NewRemote(remote Remote, discordEnabled bool) (*Server, error) {
 func (s *Server) Description() string {
 	return "Dyna tools cover " + s.names + ". A script calls one as tools.mcp__dyna__<name>."
 }
+
+// Tools returns the full declarations visible to this session.
+func (s *Server) Tools() []Tool { return slices.Clone(s.list) }
 
 // Tool is a tool's declaration as tools/list gives it.
 func (s *Server) Tool(name string) (Tool, bool) {
@@ -236,6 +241,9 @@ func (s *Server) callVerb(ctx context.Context, r route, p callParams, verb *stri
 		*verb = names[0]
 	}
 	if _, real := verbs[agyHelp]; p.compact && *verb == agyHelp && !real {
+		if s.OnHelp != nil {
+			s.OnHelp(p.Name)
+		}
 		return s.helpResult(p.Name)
 	}
 	if s.remote != nil {

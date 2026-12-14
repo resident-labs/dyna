@@ -140,8 +140,17 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 	}
 	mux := http.NewServeMux()
 	var sandbox *sandboxmcp.Server
+	var discovery *toolDiscovery
 	if hello.Harness != contract.HarnessPig {
 		sandbox = sandboxmcp.New(remote, runner.Turn, nil)
+		if hello.Harness == contract.HarnessAgy {
+			discovery = newToolDiscovery(client.http, hello, sandbox, runner.Turn, contract.GitHubAgyPath)
+			for _, tool := range dyna.Tools() {
+				schema, _ := json.Marshal(tool.InputSchema)
+				discovery.local["dyna"] = append(discovery.local["dyna"], sandboxmcp.Tool{Name: tool.Name, Description: tool.Description, InputSchema: schema})
+			}
+			dyna.OnHelp = func(tool string) { discovery.note("dyna", tool) }
+		}
 		mux.Handle(agySandboxPath, sandbox)
 		mux.Handle(agyDynaPath, dyna.Agy())
 	} else {

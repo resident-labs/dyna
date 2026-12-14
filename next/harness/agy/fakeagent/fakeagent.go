@@ -462,6 +462,19 @@ func (a *agent) prompt(id json.RawMessage, text string, steered, held chan strin
 		return
 	}
 	if strings.Contains(text, "dyna-check") {
+		for _, lookup := range []struct {
+			args map[string]any
+			want string
+		}{
+			{map[string]any{"query": "goal"}, "dyna / goal"},
+			{map[string]any{"server": "dyna", "tool": "goal"}, `"inputSchema"`},
+		} {
+			result, err := a.servers["sandbox"].call("tool_search", lookup.args)
+			if err != nil || result.IsError || len(result.Content) == 0 || !strings.Contains(result.Content[0].Text, lookup.want) {
+				a.fail(id, -32603, "Dyna discovery failed")
+				return
+			}
+		}
 		for _, action := range []string{"help", "list", "list"} {
 			result, err := a.servers["dyna"].call("goal", map[string]any{"action": action})
 			if err != nil || result.IsError || len(result.Content) == 0 {
