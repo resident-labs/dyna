@@ -126,6 +126,7 @@ func TestAgentRelayReturnsOnlyItsOwnResultAndStopsOnNativeLoss(t *testing.T) {
 		r.boxGets()
 		turn := contract.AgentTurn{ID: started.Agent, Run: run, Node: "task", TimeoutMS: 1000}
 		answered := make(chan contract.AgentEndedRequest, 1)
+		attached := make(chan struct{})
 		links := 0
 		target := runtimeTarget{serve: func(ctx context.Context, in <-chan contract.BoxMessage) error {
 			links++
@@ -138,6 +139,7 @@ func TestAgentRelayReturnsOnlyItsOwnResultAndStopsOnNativeLoss(t *testing.T) {
 			if got := (<-in).Body.(contract.AgentTurn); got.ID != turn.ID {
 				t.Errorf("turn %+v", got)
 			}
+			close(attached)
 			if drop {
 				return providerhost.ErrDisconnected
 			}
@@ -180,6 +182,14 @@ func TestAgentRelayReturnsOnlyItsOwnResultAndStopsOnNativeLoss(t *testing.T) {
 			t.Fatal(ctx.Err())
 		}
 		if !drop {
+			// Ready allows queued controls even before the first launch.
+			// This case needs a live worker to receive the ordered stop.
+			select {
+			case <-attached:
+			case <-ctx.Done():
+				cancel()
+				t.Fatal(ctx.Err())
+			}
 			steer := contract.AgentControlRequest{ID: turn.ID, Text: "new input"}
 			if _, p := r.s.AgentControl(ctx, asSession(r.lead), steer); p == nil {
 				t.Fatal("other session steered")

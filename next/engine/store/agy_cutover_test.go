@@ -740,3 +740,77 @@ func TestAgyReproofInAllocationWrite(t *testing.T) {
 		t.Fatal("accepted a closed registration with the same host and destination")
 	}
 }
+
+func TestHostSetupAdmission(t *testing.T) {
+	ctx := t.Context()
+	s := agyStore(t, "full")
+	if err := s.AddHost(ctx, box.Host{Name: "exec", SSH: "ssh://exec", ExecOnly: true, NoAgents: true, State: box.HostReady}); err != nil {
+		t.Fatal(err)
+	}
+	a, _, err := s.AgyAdmission(ctx, "exec", false)
+	if err != nil || !a.ExecOnly || a.Registration != 2 || a.Destination != "ssh://exec" {
+		t.Fatal(a, err)
+	}
+	other := a
+	other.ExecOnly = false
+	if a.Equal(other) {
+		t.Fatal("compute receipt survived role change")
+	}
+	for _, c := range []struct {
+		name           contract.HostName
+		route          string
+		execOnly, pool bool
+	}{
+		{"exec", "ssh://other", false, false}, {"other", "ssh://exec", false, false}, {"other", "ssh://full", true, false}, {"new", "ssh://new", false, true},
+	} {
+		if _, err := s.BeginHostSetup(ctx, c.name, c.route, c.execOnly, c.pool); err == nil {
+			t.Fatal("unsafe setup", c)
+		}
+	}
+	if started, err := s.StartPoolNode(ctx, Pool{Name: "p", Max: 1}, box.Host{Name: "node"}); err != nil || !started {
+		t.Fatal(started, err)
+	}
+	if _, err := s.BeginHostSetup(ctx, "node", "ssh://exec", false, true); err == nil {
+		t.Fatal("pool alias")
+	}
+	release, err := s.BeginHostSetup(ctx, "node", "ssh://node", false, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+	if _, err := s.writer.Exec("UPDATE host_registrations SET ssh='ssh://wrong' WHERE host='exec'"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.AgyAdmission(ctx, "exec", false); !errors.Is(err, ErrNotFound) {
+		t.Fatal("admitted mismatched registration", err)
+	}
+}
+
+func TestHostSetupFencesCutover(t *testing.T) {
+	ctx := t.Context()
+	s := agyStore(t, "full")
+	plan, err := s.PlanAgyCutover(ctx, clean)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release, err := s.BeginHostSetup(ctx, "new", "ssh://new", false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.PlanAgyCutover(ctx, clean); !errors.Is(err, ErrAgyCutoverImpossible) {
+		t.Fatal("planned over bare setup", err)
+	}
+	if _, err := s.BeginAgyCutover(ctx, plan, time.Now()); !errors.Is(err, ErrAgyCutoverImpossible) {
+		t.Fatal("crossed setup", err)
+	}
+	release()
+	if _, err := s.BeginAgyCutover(ctx, plan, time.Now()); !errors.Is(err, ErrAgyCutoverImpossible) {
+		t.Fatal("accepted a plan from before setup", err)
+	}
+	if _, err := begin(ctx, s, clean); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.BeginHostSetup(ctx, "new", "ssh://new", false, false); err == nil {
+		t.Fatal("began setup during a hold")
+	}
+}

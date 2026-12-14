@@ -97,7 +97,7 @@ func (s *Service) dispatchAgent(relay *agentRelay, caller contract.Principal, se
 	if err != nil {
 		return response, failure(err)
 	}
-	bound, problem := s.admitAgent(relay.ctx, session, req, generation)
+	bound, problem := s.bindAgent(relay, session, req, generation)
 	if problem != nil {
 		return response, problem
 	}
@@ -109,6 +109,16 @@ func (s *Service) dispatchAgent(relay *agentRelay, caller contract.Principal, se
 	}
 	result := s.runRemoteAgent(relay, caller, turn, s.runtimeTarget(session, turn.Key(), bound))
 	return contract.AgentDispatchResponse{Result: &result}, nil
+}
+
+// Serialize the binding and its provider proof with the terminal write.
+// No host launch, backoff or jobs wait runs under this lock.
+func (s *Service) bindAgent(relay *agentRelay, session store.Session, req contract.AgentDispatchRequest, generation string) (store.Conversation, *contract.Error) {
+	relay.endMu.Lock()
+	defer relay.endMu.Unlock()
+	bound, problem := s.admitAgent(relay.retries, session, req, generation)
+	relay.provider = problem == nil && bound.Activation.Provider != ""
+	return bound, problem
 }
 
 // agentChanged tells the pages reading the parent turn that its agent's steps changed. A workflow run's agent has no turn, so its
@@ -144,6 +154,31 @@ func (s *Service) AgentEnded(ctx context.Context, caller contract.Principal, req
 	if agent.State != store.AgentRunning {
 		return contract.AgentEndedResponse{}, nil
 	}
+	// Compute can give up before it sees agent.ready, even while the
+	// manager is still deciding whether it has room. Stop further launches
+	// before the jobs barrier; don't interrupt an already running worker.
+	var pending <-chan struct{}
+	s.relays.mu.Lock()
+	relay := s.relays.remote[req.ID]
+	unstarted := relay != nil && !relay.launched
+	if relay != nil && (req.Abandoned || unstarted) {
+		relay.ready = false
+		relay.stopRetries()
+		if relay.launched && agent.Transcript == "" {
+			pending = relay.gone
+		}
+	}
+	s.relays.mu.Unlock()
+	if unstarted {
+		// Only a confirmed provider binding has a launch decision here.
+		// A local or unknown dispatch keeps the normal abandonment path.
+		relay.endMu.Lock()
+		provider := relay.provider
+		relay.endMu.Unlock()
+		if provider {
+			return s.commitAgentEnd(ctx, caller, session, agent, req, relay)
+		}
+	}
 	// The jobs barrier seals this attempt and joins its outstanding calls. The
 	// agent never owns the session's job list. An abandoned dispatch can arrive
 	// after the engine restarted, with no in-memory relay to tell us its workspace.
@@ -171,6 +206,16 @@ func (s *Service) AgentEnded(ctx context.Context, caller contract.Principal, req
 		}
 		req.Outcome, req.Error = contract.TurnFailed, "the agent's compute result is unknown; check the workspace before repeating work"
 	}
+	if pending != nil {
+		// The jobs reply can beat a racing capacity refusal. Give that
+		// outstanding attach a bounded chance to prove it never started;
+		// a live link or any ambiguous outcome still means abandonment.
+		select {
+		case <-pending:
+		case <-ctx.Done():
+		case <-time.After(5 * time.Second):
+		}
+	}
 	if req.Abandoned {
 		// A timed-out snapshot must not consume the opportunity to retire
 		// the binding. The next named turn cannot reuse uncertain state.
@@ -178,12 +223,22 @@ func (s *Service) AgentEnded(ctx context.Context, caller contract.Principal, req
 		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 	}
-	relay := s.relays.relay(req.ID)
+	return s.commitAgentEnd(ctx, caller, session, agent, req, relay)
+}
+
+func (s *Service) commitAgentEnd(ctx context.Context, caller contract.Principal, session store.Session, agent store.Agent, req contract.AgentEndedRequest, relay *agentRelay) (contract.AgentEndedResponse, *contract.Error) {
 	if relay != nil {
 		// Publish the winning end before a concurrent link loss can report
 		// abandonment in its place.
 		relay.endMu.Lock()
 		defer relay.endMu.Unlock()
+		// A compute cancellation can only preserve a named binding when
+		// this relay positively identified it as remote and never launched.
+		s.relays.mu.Lock()
+		if relay.provider && !relay.launched {
+			req.Abandoned = false
+		}
+		s.relays.mu.Unlock()
 	}
 	changed, err := s.store.EndAgent(ctx, caller.Session, req, s.now())
 	if err != nil {
