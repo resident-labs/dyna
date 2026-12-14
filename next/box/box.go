@@ -69,6 +69,30 @@ type Host struct {
 	Services []ServiceHold
 }
 
+// AgyWorkspace is a current allocation that can be considered for a narrow
+// physical inventory exception. The same observation must bracket the scan.
+type AgyWorkspace struct {
+	Box                      contract.BoxID
+	Session                  contract.SessionID
+	State                    contract.BoxState
+	Want                     string
+	Updated, Launch, Handoff int64
+	BindOnly                 bool
+}
+
+// AgyWorkspaces separates the initial idle-owner check from reproof.
+// Once held, a host must remain provable through wake, close and cleanup;
+// the physical checks and the durable reservations never change.
+type AgyWorkspaces struct {
+	Begun    bool
+	Owners   map[contract.BoxID]AgyWorkspace
+	Retained map[contract.BoxID]bool
+}
+
+func (w AgyWorkspaces) AllowBindOnly(id contract.BoxID) bool {
+	return !w.Retained[id] && (w.Begun || w.Owners[id].BindOnly)
+}
+
 // RetainedNamespace identifies an inert box generation, including its pod,
 // containers and volumes. Digest covers ownership metadata, never contents.
 type RetainedNamespace struct {

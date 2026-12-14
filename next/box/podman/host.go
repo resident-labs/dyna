@@ -76,6 +76,7 @@ const masterStart = 2 * time.Minute
 type Host struct {
 	providerProof       proofBegin
 	agyAdmission        func(context.Context, bool) (box.AgyAdmission, func(), error)
+	agyWorkspaces       func(context.Context) (box.AgyWorkspaces, error)
 	agyProof            atomic.Pointer[agyProof]
 	agyHeld             atomic.Bool
 	forgotten           atomic.Bool

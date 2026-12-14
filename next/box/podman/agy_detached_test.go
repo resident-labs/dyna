@@ -3,6 +3,8 @@ package podman
 import (
 	"os"
 	"testing"
+
+	"github.com/resident-labs/dyna/box"
 )
 
 func TestDetachedWorkspaceNeverGrantsUse(t *testing.T) {
@@ -45,7 +47,7 @@ case "$1 $2" in
 esac`, 0700)
 			out, err := shell(t, nil, agyRetainedScript, root, "held", root+"/share/rooms")
 			if err == nil {
-				got, gotErr := retainedNamespaces(out, root, "held")
+				got, gotErr := retainedNamespaces(out, root, "held", box.AgyWorkspaces{})
 				err = gotErr
 				if len(got) != 0 {
 					t.Fatal("registered detached volume")

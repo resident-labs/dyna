@@ -115,16 +115,20 @@ namespace_load_birth() {
 // an EXIT unlock trap: interrupted wrappers retain the lock in surviving work.
 // All namespace files live outside container, workspace, stack and room trees.
 const namespaceScript = namespaceAcquire + namespaceBody
-const namespaceAcquire = namespaceProcAccess + `set -eu
+const namespaceAcquire = namespaceSetup + namespaceLock
+const namespaceSetup = namespaceProcAccess + `set -eu
 umask 077
 trap : HUP PIPE TERM
 root=$1; id=$2; mode=$3; shift 3
 check=0
 if test "$mode" = recover && test "${1:-}" = --check; then check=1; fi
 birth_file="$root/locks/box-$id.born"
-SECONDS=0
 if test "$check" = 0; then
  mkdir -p -- "$root/locks"
+fi
+`
+const namespaceLock = `SECONDS=0
+if test "$check" = 0; then
  exec 9> "$root/locks/box-$id.rotate"
  flock -x -w 15 9 || exit 252
  if ! test -e "$root/locks/box-$id.lock"; then

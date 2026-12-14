@@ -46,6 +46,7 @@ type boxStore interface {
 	ActiveRuns(context.Context) ([]store.HookRun, error)
 	BoxCutover(context.Context) (string, func(), error)
 	AgyAdmission(context.Context, contract.HostName, bool) (box.AgyAdmission, func(), error)
+	AgyWorkspaces(context.Context, contract.HostName) (box.AgyWorkspaces, error)
 	AgyCutover(context.Context) (store.AgyCutover, bool, error)
 }
 

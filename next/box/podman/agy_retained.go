@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -89,6 +90,13 @@ without_locks() (
  for fd in "${held[@]}"; do exec {fd}<&- || exit 72; done
  "$@"
 )
+# The first namespace operation creates .rotate before it can open the lock
+# or touch the workspace. Prove no writer has started, never infer this from
+# a failed stat of .lock. Include temporary files and dangling links.
+` + namespaceAbsent + `unused_namespace() {
+ if podman container exists "$1" </dev/null; then return 1; else [[ $? == 1 ]] || return 1; fi
+ namespace_absent "$1"
+}
 # A pre-rotation volume removal could leave an unregistered directory.
 # It is not a volume: guardedNamespaceScript still rejects any use of it.
 # Never ignore a listed volume missing on disk, or a stack fragment.
@@ -131,7 +139,7 @@ detached_snapshot() {
   }' -- "$volume_root" "${detached[@]}" </dev/null
 }
 expected=
-declare -A epochs=()
+declare -A epochs=() unused=()
 selected=()
 rows=()
 while IFS= read -r name; do
@@ -141,8 +149,13 @@ while IFS= read -r name; do
  if [[ -n ${BASH_REMATCH[2]} ]]; then
   expected+="${expected:+$'\n'}$name"
  fi
- if [[ -z ${epochs[$id]+yes} ]]; then
-  base=$root/locks/box-$id
+ base=$root/locks/box-$id
+ if [[ $name == "dyna-box-$id" && ! -e $base.lock && ! -L $base.lock ]]; then
+  unused[$id]=$(without_locks unused_namespace "$id") || exit 70
+  epochs[$id]=pre-epoch
+ elif [[ ${epochs[$id]-} == pre-epoch ]]; then
+  exit 70 # No stack, not even a volume without a consumer.
+ elif [[ -z ${epochs[$id]+yes} ]]; then
   for path in "$base.lock" "$base.rotate" "$base.epoch"; do
    [[ -e $path || -L $path ]] || exit 70
    [[ -f $path && ! -L $path ]] || exit 71
@@ -162,20 +175,11 @@ while IFS= read -r name; do
  rows+=("$id $name ${epochs[$id]}")
 done <<< "$names"
 [[ $expected == "$tagged" ]] || exit 83
-inspect_locked() {
-trap timed_out TERM
-phase=59
-if (( ${#detached[@]} )); then
- old=$(detached_snapshot) || exit 81
- mapfile -t prior <<< "$old"
- (( ${#prior[@]} == ${#detached[@]} )) || exit 81
- printf '%s\n' "$old"
-fi
 # Keep all namespace locks while inspecting one exact set. The projection
 # stays on this host. A partial command, duplicate or missing row is failure.
-if (( ${#selected[@]} )); then
- format='[{{json .Name}},{{json .Driver}},{{len .Options}},{{json .Mountpoint}},{{json (index .Labels "dyna.stack")}}]'
- identities=$(podman volume inspect --format "$format" -- "${selected[@]}" </dev/null |
+volume_identities() {
+ local format='[{{json .Name}},{{json .Driver}},{{len .Options}},{{json .Mountpoint}},{{json (index .Labels "dyna.stack")}}]'
+ podman volume inspect --format "$format" -- "${selected[@]}" </dev/null |
   podman unshare perl -MFcntl=:DEFAULT -MErrno=ENOENT -MJSON::PP=decode_json,encode_json -e '` + agyVolumeIdentity + `
    use strict;
    use warnings FATAL => "all";
@@ -211,7 +215,19 @@ if (( ${#selected[@]} )); then
     80|86|87|88) exit "${rc[1]}";;
     *) exit 85;;
    esac
-  }) || exit $?
+  }
+}
+inspect_locked() {
+trap timed_out TERM
+phase=59
+if (( ${#detached[@]} )); then
+ old=$(detached_snapshot) || exit 81
+ mapfile -t prior <<< "$old"
+ (( ${#prior[@]} == ${#detached[@]} )) || exit 81
+ printf '%s\n' "$old"
+fi
+if (( ${#selected[@]} )); then
+ identities=$(volume_identities) || exit $?
  mapfile -t identity <<< "$identities" || exit 90
  (( ${#identity[@]} == ${#rows[@]} )) || exit 90
  for i in "${!rows[@]}"; do
@@ -296,6 +312,25 @@ if [[ -n $provider ]]; then
 else
  no_process
 fi
+if (( ${#unused[@]} )); then
+ phase=59
+ # Repeat just the unlocked primaries, including no-follow state lookups.
+ repeat=() repeat_rows=() expected_identity=()
+ for i in "${!rows[@]}"; do
+  [[ ${rows[i]} == *' pre-epoch' ]] || continue
+  repeat+=("${selected[i]}")
+  repeat_rows+=("${rows[i]}")
+  expected_identity+=("${identity[i]}")
+ done
+ selected=("${repeat[@]}") rows=("${repeat_rows[@]}")
+ again=$(volume_identities) || exit $?
+ [[ $again == "$(printf '%s\n' "${expected_identity[@]}")" ]] || exit 36
+ phase=58
+ for id in "${!unused[@]}"; do
+  again=$(unused_namespace "$id") || exit 36
+  [[ $again == "${unused[$id]}" ]] || exit 36
+ done
+fi
 printf 'complete %s\n' "$2"
 if [[ -n $provider ]]; then printf 'provider %s\n' "$after"; fi
 }
@@ -304,6 +339,12 @@ if [[ -n $provider ]]; then printf 'provider %s\n' "$after"; fi
 trap 'exit 124' TERM
 without_locks inspect_locked "$@"
 exit "$?"`
+
+// SetAgyWorkspaces supplies the local ownership check for an inventory. A
+// driver without it can only prove ordinary, fully fenced generations.
+func (h *Host) SetAgyWorkspaces(read func(context.Context) (box.AgyWorkspaces, error)) {
+	h.agyWorkspaces = read
+}
 
 // AgyInspection keeps only a link to the inspected socket, not the driver
 // lock. The caller must release it on every exit from the inventory batch.
@@ -367,6 +408,14 @@ func (h *Host) inspectAgy(ctx context.Context, ssh []string, cutover string, pro
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	ctx = context.WithValue(ctx, remoteCancelKey{}, false)
+	var before box.AgyWorkspaces
+	if h.agyWorkspaces != nil {
+		var err error
+		before, err = h.agyWorkspaces(ctx)
+		if err != nil {
+			return nil, errInventoryNamespace
+		}
+	}
 	// Killing the local SSH on cancellation need not stop its remote child.
 	// Bound the command group too, allowing time to kill it and frame the reply.
 	deadline, _ := ctx.Deadline()
@@ -460,7 +509,14 @@ func (h *Host) inspectAgy(ctx context.Context, ssh []string, cutover string, pro
 			return nil, errProviderProof
 		}
 	}
-	return retainedNamespaces(out, h.dataDir, cutover)
+	if before.Begun || len(before.Owners) != 0 {
+		after, err := h.agyWorkspaces(ctx)
+		if err != nil || before.Begun != after.Begun || !maps.Equal(before.Retained, after.Retained) {
+			return nil, errInventoryNamespace
+		}
+		maps.DeleteFunc(before.Owners, func(id contract.BoxID, w box.AgyWorkspace) bool { return after.Owners[id] != w })
+	}
+	return retainedNamespaces(out, h.dataDir, cutover, before)
 }
 
 var inventoryPhases = map[int]string{
@@ -531,7 +587,7 @@ type agyGeneration struct {
 
 // A volume alone is possible after container-only cleanup. A container alone
 // is not: the main mount and every Compose member must resolve to this box.
-func retainedNamespaces(out []byte, root, cutover string) ([]box.RetainedNamespace, error) {
+func retainedNamespaces(out []byte, root, cutover string, workspace box.AgyWorkspaces) ([]box.RetainedNamespace, error) {
 	body, ok := bytes.CutSuffix(out, []byte("complete "+cutover+"\n"))
 	if !ok {
 		return nil, errInventoryTransport
@@ -567,10 +623,6 @@ func retainedNamespaces(out []byte, root, cutover string) ([]box.RetainedNamespa
 				return nil, errInventoryOutput
 			}
 			id, name := contract.BoxID(parts[1]), parts[2]
-			epoch, err := strconv.ParseUint(parts[3], 10, 64)
-			if err != nil || epoch == 0 {
-				return nil, errInventoryNamespace
-			}
 			identity := volumeIdentity.FindStringSubmatch(parts[4])
 			if len(identity) == 0 {
 				return nil, errInventoryOutput
@@ -580,6 +632,19 @@ func retainedNamespaces(out []byte, root, cutover string) ([]box.RetainedNamespa
 			}
 			physical[identity[1]] = true
 			volumes[name] = id
+			if parts[3] == "pre-epoch" {
+				if !workspace.Begun && workspace.Owners[id].Box != id || name != "dyna-box-"+string(id) || identity[2] != "" || names[string(id)] {
+					return nil, errInventoryNamespace
+				}
+				// Reserve the name but never publish a generation. A pod, labelled
+				// container or volume consumer must resolve to a real generation.
+				names[string(id)] = true
+				continue
+			}
+			epoch, err := strconv.ParseUint(parts[3], 10, 64)
+			if err != nil || epoch == 0 {
+				return nil, errInventoryNamespace
+			}
 			g := boxes[id]
 			if g == nil {
 				if name != "dyna-box-"+string(id) {
