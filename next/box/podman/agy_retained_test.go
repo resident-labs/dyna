@@ -31,7 +31,8 @@ func TestInspectAgyRegistration(t *testing.T) {
 		t.Fatal("accepted a missing master socket")
 	}
 	write(t, h.socket, "fixture", 0600)
-	got, err := h.InspectAgy(ctx, "user@host", "held")
+	inspection, err := h.InspectAgy(ctx, "user@host", "held")
+	got := inspection.Retained
 	if err != nil || len(got) != 1 || got[0].Box != "box_1" || got[0].Epoch != 4 || len(got[0].Digest) != 64 {
 		t.Fatalf("got %v, %v", got, err)
 	}
@@ -39,6 +40,13 @@ func TestInspectAgyRegistration(t *testing.T) {
 		t.Fatal("registration proof recovered, reconnected, or primed launch")
 	}
 	pin := r.calls[0][slices.Index(r.calls[0], "-S")+1]
+	if !inspection.Current(h) || inspection.Current(nil) || inspection.Current(newTestHost(t, r)) {
+		t.Fatal("batch check did not bind the inspected driver")
+	}
+	inspection.Release()
+	if inspection.Current(h) {
+		t.Fatal("released observation remained current")
+	}
 	if _, err := os.Lstat(pin); !os.IsNotExist(err) {
 		t.Fatal("the temporary inventory pin survived the observation")
 	}
@@ -46,6 +54,38 @@ func TestInspectAgyRegistration(t *testing.T) {
 	r.body = "SENSITIVE SENTINEL"
 	if _, err := h.InspectAgy(ctx, "user@host", "held"); err == nil || strings.Contains(err.Error(), "SENTINEL") {
 		t.Fatalf("exposed output: %v", err)
+	}
+}
+
+func TestInspectAgyHoldsOnlyThePinThroughTheBatch(t *testing.T) {
+	for _, change := range []string{"generation", "unlink", "replace"} {
+		t.Run(change, func(t *testing.T) {
+			r := &runner{body: "root /volumes\ncomplete held\n"}
+			h := newTestHost(t, r)
+			h.restored = true
+			write(t, h.socket, "original", 0600)
+			inspection, err := h.InspectAgy(t.Context(), h.destination, "held")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer inspection.Release()
+			if len(h.gate) != 0 || !inspection.Current(h) {
+				t.Fatal("inspection held the gate or lost the master")
+			}
+			if change == "generation" {
+				h.generation.Add(1)
+			} else {
+				if err := os.Remove(h.socket); err != nil {
+					t.Fatal(err)
+				}
+				if change == "replace" {
+					write(t, h.socket, "new", 0600)
+				}
+			}
+			if inspection.Current(h) || len(r.calls) != 1 {
+				t.Fatal("batch reconnected or accepted a changed master")
+			}
+		})
 	}
 }
 

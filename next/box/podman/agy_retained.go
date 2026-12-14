@@ -101,33 +101,49 @@ end_pods=$(pods)
 no_process
 printf 'complete %s\n' "$2"`
 
+// AgyInspection keeps only a link to the inspected socket, not the driver
+// lock. The caller must release it on every exit from the inventory batch.
+type AgyInspection struct {
+	Retained   []box.RetainedNamespace
+	host       *Host
+	generation uint64
+	socket     string
+}
+
+// Current checks the registered driver and the master's inode again after
+// the other hosts have answered. It never opens or restores a connection.
+func (i AgyInspection) Current(h *Host) bool {
+	return h != nil && i.host == h && h.Generation() == i.generation && h.sameMaster(i.socket)
+}
+
+func (i AgyInspection) Release() { _ = os.Remove(i.socket) }
+
 // InspectAgy is read-only. A successful inspection returns all inert, still
 // present legacy generations. It is not a launch proof or authority to touch
 // any of those generations.
-func (h *Host) InspectAgy(ctx context.Context, destination, cutover string) ([]box.RetainedNamespace, error) {
+func (h *Host) InspectAgy(ctx context.Context, destination, cutover string) (AgyInspection, error) {
 	if err := h.lock(ctx); err != nil {
-		return nil, err
+		return AgyInspection{}, err
 	}
 	defer h.unlock()
 	ssh, err := h.registeredMaster(destination)
 	if err != nil {
-		return nil, err
+		return AgyInspection{}, err
 	}
-	// The master can disappear independently of this driver. A replacement
-	// at its usual path must not answer for the connection we inspected.
 	socket, err := h.pinMaster(ssh)
 	if err != nil {
-		return nil, err
+		return AgyInspection{}, err
 	}
-	defer os.Remove(socket)
-	observed, err := h.inspectAgy(ctx, ssh, cutover)
+	inspection := AgyInspection{host: h, generation: h.Generation(), socket: socket}
+	inspection.Retained, err = h.inspectAgy(ctx, ssh, cutover)
+	if err == nil && !inspection.Current(h) {
+		err = errUnproven
+	}
 	if err != nil {
-		return nil, err
+		inspection.Release()
+		return AgyInspection{}, err
 	}
-	if !h.sameMaster(socket) {
-		return nil, errUnproven
-	}
-	return observed, nil
+	return inspection, nil
 }
 
 func (h *Host) inspectAgy(ctx context.Context, ssh []string, cutover string) ([]box.RetainedNamespace, error) {
