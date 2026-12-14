@@ -3,6 +3,7 @@ package box
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/resident-labs/dyna/contract"
@@ -80,6 +81,10 @@ type AgyAdmission struct {
 	Registration         int64
 	Destination, Cutover string
 	Retained             []RetainedNamespace
+}
+
+func (a AgyAdmission) Equal(b AgyAdmission) bool {
+	return a.Registration == b.Registration && a.Destination == b.Destination && a.Cutover == b.Cutover && slices.Equal(a.Retained, b.Retained)
 }
 
 func (a AgyAdmission) Holds(id contract.BoxID) bool {
