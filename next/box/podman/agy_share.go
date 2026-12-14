@@ -1,5 +1,47 @@
 package podman
 
+import (
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"syscall"
+
+	"github.com/resident-labs/dyna/box"
+)
+
+// SetShareApproval selects an engine-local, operator-owned upgrade receipt.
+// Like the admission callbacks, it is installed before the first heartbeat.
+func (h *Host) SetShareApproval(layout box.Layout) {
+	if filepath.IsAbs(layout.Data) {
+		h.shareApproval = layout.LegacyShareApproval(h.destination)
+	}
+}
+
+var shareDigest = regexp.MustCompile(`^[0-9a-f]{64}\n$`)
+
+// Absence and errors never authorize a legacy mount or affect the normal
+// service witness. Only the fixed digest may cross to the compute host.
+func (h *Host) legacyShareApproval() string {
+	if h.shareApproval == "" {
+		return ""
+	}
+	f, err := os.OpenFile(h.shareApproval, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || info.Mode() != 0600 || info.Size() != 65 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
+		return ""
+	}
+	b, err := io.ReadAll(io.LimitReader(f, 66))
+	if err != nil || !shareDigest.Match(b) {
+		return ""
+	}
+	return string(b[:64])
+}
+
 // Use only the same projected rows that go to checkAgyMounts. The inspected
 // container set is unchanged, so the existing Go ownership and generation
 // checks still apply. S marks an exact share bind; B needs ordinary realpath.
@@ -56,13 +98,13 @@ use warnings FATAL => "all";
 use Config;
 use Fcntl qw(O_NOFOLLOW O_DIRECTORY);
 use Errno qw(ENOENT);
-my ($mount,$owner,$peer) = @ARGV;
+my ($mount,$owner,$peer,$approval,$binary,$socket,$cache) = @ARGV;
 (my $parent_dir = $mount) =~ s!/[^/]+$!!;
 my $proc = "/proc";
 sub metadata {
  open my $f,"<",$_[0] or die;
  my $n = read($f,my $s,8*1024*1024);
- die unless $n && eof($f) && $s =~ /\n\z/;
+ die unless $n && eof($f) && substr($s,-1) eq ($_[1] // "\n");
  return $s;
 }
 sub view {
@@ -85,7 +127,7 @@ sub view {
    die if $f[-3] =~ /^fuse(?:\.|$)/;
    next;
   }
-  die unless $root eq "/" && $f[-3] eq "fuse.rclone" && $f[-2] =~ /^dyna-share-v1-[a-f0-9]{32}$/ &&
+  die unless $root eq "/" && $f[-3] eq "fuse.rclone" && $f[-2] =~ /^(?:dyna-share-v1-[a-f0-9]{32}|share:)$/ &&
    $opts =~ /^rw(?:,|$)/ && $f[-1] =~ /^rw(?:,|$)/;
   # Check ownership in the host and service views. The Podman copy
   # must match their very same device and tag, not an assumed mapped UID.
@@ -140,26 +182,50 @@ if (!defined $peer) { print "$sample\n"; exit; }
 die unless $peer =~ /^\Q$fs\E \d+ \d+ mnt:\[\d+\]\z/;
 my $unit = "dyna-share.service";
 my @keys = qw(Id ActiveState SubState NotifyAccess MainPID ControlGroup InvocationID StatusText);
-open my $show,"-|","systemctl","--user","show","--no-pager","--property=".join(",",@keys),$unit or die;
+open my $show,"-|","systemctl","--user","show","--all","--no-pager","--property=".join(",",@keys),$unit or die;
 my $size = read($show,my $props,4096);
 die unless $size && eof($show) && close($show) && $props =~ /\n\z/;
 my %s;
 for (split /\n/,$props) {
- die unless /^([A-Za-z]+)=([^\r\n]+)$/ && !exists $s{$1};
+ die unless /^([A-Za-z]+)=([^\r\n]*)$/ && !exists $s{$1};
  $s{$1} = $2;
 }
 die unless keys(%s) == @keys;
 my ($pid,$inv,$group) = @s{qw(MainPID InvocationID ControlGroup)};
-die unless $s{Id} eq $unit && $s{ActiveState} eq "active" && $s{SubState} eq "running" && $s{NotifyAccess} eq "main" &&
+die unless $s{Id} eq $unit && $s{ActiveState} eq "active" && $s{SubState} eq "running" &&
  $pid =~ /^[1-9]\d*$/ && $inv =~ /^[a-f0-9]{32}$/ && $group =~ m!^/.*/\Q$unit\E$!;
-my $device = (split /:/,$fs)[2];
-die unless $s{StatusText} eq "dyna-share-v1:$inv:$unique:$device";
 die unless metadata("$proc/$pid/status") =~ /^Uid:\s+$owner\s+$owner\s+$owner\s+$owner$/m &&
  metadata("$proc/$pid/cgroup") eq "0::$group\n" && readlink("$proc/$pid/ns/mnt") eq $ns;
 my ($daemon,$mid) = view($pid);
 die unless $daemon eq $fs && $mid eq $id;
 my $boot = metadata("$proc/sys/kernel/random/boot_id");
 die unless $boot =~ /^[a-f0-9-]{36}$/;
+if ($fs =~ /:share:$/) {
+ # Upgrade only: no receipt, no fallback. The operator approved this exact
+ # boot, unit invocation, non-recycling mount ID and reviewed executable.
+ my ($minor) = $fs =~ /^0:([1-9]\d*):share:$/ or die;
+ die unless length($approval) && $s{NotifyAccess} eq "none" && $s{StatusText} eq "";
+ require Digest::SHA;
+ my $exe = Digest::SHA->new(256)->addfile("$proc/$pid/exe")->hexdigest;
+ chomp(my $boot_id = $boot);
+ die unless Digest::SHA::sha256_hex("dyna-share-legacy-v1:$boot_id:$inv:$unique:$exe") eq $approval;
+ my $argv = join("\0",$binary,"share","mount","--server",$socket,"--dir",$mount,"--cache",$cache,"");
+ die unless metadata("$proc/$pid/cmdline","\0") eq $argv;
+ # The approved releases set VFS links only via RCLONE_VFS_LINKS or
+ # RCLONE_LINKS. Check initial names in place, never export values.
+ die if metadata("$proc/$pid/environ","\0") =~ /(?:\A|\0)(?:RCLONE_|LD_|GLIBC_TUNABLES=)/;
+ # Linux fuse_dev_show_fdinfo reports fc->dev == sb->s_dev. For a
+ # major-zero FUSE filesystem this is exactly the mountinfo minor.
+ opendir my $fds,"$proc/$pid/fd" or die;
+ my @fuse = grep { /^\d+$/ && readlink("$proc/$pid/fd/$_") eq "/dev/fuse" } readdir $fds;
+ die unless @fuse == 1;
+ my @connections = metadata("$proc/$pid/fdinfo/$fuse[0]") =~ /^fuse_connection:([^\n]*)$/mg;
+ die unless @connections == 1 && $connections[0] =~ /^[ \t]+\Q$minor\E$/;
+ $sample .= " $fuse[0]";
+} else {
+ my $device = (split /:/,$fs)[2];
+ die unless $s{NotifyAccess} eq "main" && $s{StatusText} eq "dyna-share-v1:$inv:$unique:$device";
+}
 my $stat = metadata("$proc/$pid/stat");
 $stat =~ s/^\Q$pid\E \(.*\) //s or die;
 my @fields = split / /,$stat;

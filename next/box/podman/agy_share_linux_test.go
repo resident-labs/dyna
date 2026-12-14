@@ -2,6 +2,7 @@ package podman
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"os"
 	"os/exec"
@@ -76,7 +77,8 @@ fi
 exec /usr/bin/realpath "$@"`, 0700)
 	write(t, root+"/systemctl", `#!/bin/bash
 set -eu
-[[ $* == '--user show --no-pager --property=Id,ActiveState,SubState,NotifyAccess,MainPID,ControlGroup,InvocationID,StatusText dyna-share.service' ]]
+[[ $* == '--user show --all --no-pager --property=Id,ActiveState,SubState,NotifyAccess,MainPID,ControlGroup,InvocationID,StatusText dyna-share.service' ]]
+if [[ $MODE == revoke && -e $ROOT/notified ]]; then rm -f "$RECEIPT"; fi
 if [[ $MODE == drift && -e $ROOT/notified ]]; then sed 's/1111/2222/g' "$ROOT/service"; else cat "$ROOT/service"; fi
 touch "$ROOT/notified"
 [[ $MODE != unavailable ]]`, 0700)
@@ -215,6 +217,66 @@ esac`, 0700)
 		check(tc.name, false, "share-mount")
 		write(t, path, string(b), 0600)
 	}
+	// Approved legacy mounts are a separate path: the service does not
+	// notify, and only the operator can pin the reviewed launch incarnation.
+	layout := box.Layout{Data: t.TempDir()}
+	h.SetShareApproval(layout)
+	path := layout.LegacyShareApproval(h.destination)
+	t.Setenv("RECEIPT", path)
+	old := strings.Replace(service, "NotifyAccess=main", "NotifyAccess=none", 1)
+	old = old[:strings.Index(old, "StatusText=")] + "StatusText=\n"
+	write(t, root+"/service", old, 0600)
+	for _, who := range []string{"host/self", "host/42", "peer/self"} {
+		write(t, root+"/"+who+"/mountinfo", strings.Replace(table, device, "share:", 1), 0600)
+	}
+	const exe = "reviewed Dyna binary"
+	write(t, root+"/host/42/exe", exe, 0600)
+	argv := []string{root + "/bin/current/dyna", "share", "mount", "--server", root + "/sock/share.sock", "--dir", mount, "--cache", root + "/share/cache", ""}
+	write(t, root+"/host/42/cmdline", strings.Join(argv, "\x00"), 0600)
+	write(t, root+"/host/42/environ", "PRIVATE=private\x00PATH=/bin\x00", 0600)
+	write(t, root+"/host/42/fdinfo/9", "mnt_id:\t777\nfuse_connection:\t500\n", 0600)
+	if err := os.Mkdir(root+"/host/42/fd", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/dev/fuse", root+"/host/42/fd/9"); err != nil {
+		t.Fatal(err)
+	}
+	seal := fmt.Sprintf("dyna-share-legacy-v1:12345678-abcd-0000-0000-000000000000:%s:%d:%x", invocation, unique.Mnt_id, sha256.Sum256([]byte(exe)))
+	receipt := fmt.Sprintf("%x\n", sha256.Sum256([]byte(seal)))
+	write(t, layout.LegacyShareApproval("other-host"), receipt, 0600)
+	check("other destination", false, "share-mount")
+	write(t, path, receipt, 0600)
+	check("approved legacy", false, "")
+	for _, tc := range []struct{ name, file, from, to string }{
+		{"wrong executable", "host/42/exe", exe, "different"},
+		{"other invocation", "service", "1111", "2222"},
+		{"other boot", "host/sys/kernel/random/boot_id", "1234", "2345"},
+		{"unexpected notification", "service", "StatusText=", "StatusText=stale"},
+		{"not legacy", "service", "Access=none", "Access=main"},
+		{"wrong argv", "host/42/cmdline", "--dir", "--links"},
+		{"global links", "host/42/environ", "PRIVATE=private", "RCLONE_LINKS=true"},
+		{"VFS links", "host/42/environ", "PATH=/bin", "RCLONE_VFS_LINKS=1"},
+		{"loader", "host/42/environ", "PATH=/bin", "LD_PRELOAD=x"},
+		{"missing connection", "host/42/fdinfo/9", "fuse_connection", "mnt_id"},
+		{"other connection", "host/42/fdinfo/9", "500", "501"},
+		{"ambiguous connection", "host/42/fdinfo/9", "500", "500\nfuse_connection:\t500"},
+	} {
+		f := root + "/" + tc.file
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(t, f, strings.Replace(string(b), tc.from, tc.to, 1), 0600)
+		check(tc.name, false, "share-mount")
+		write(t, f, string(b), 0600)
+	}
+	if err := os.Remove(root + "/notified"); err != nil {
+		t.Fatal(err)
+	}
+	check("revoke", false, "share-mount")
+	stale := strings.Replace(seal, fmt.Sprintf(":%d:", unique.Mnt_id), ":1:", 1)
+	write(t, path, fmt.Sprintf("%x\n", sha256.Sum256([]byte(stale))), 0600)
+	check("reused mount number", false, "share-mount")
 	if _, err := os.Stat(root + "/lookups"); !os.IsNotExist(err) {
 		t.Fatal("descended into a mounted share")
 	}
@@ -260,5 +322,38 @@ func TestShareBindContract(t *testing.T) {
 				t.Fatalf("output %q, err %v", out, err)
 			}
 		})
+	}
+}
+
+func TestLegacyShareApproval(t *testing.T) {
+	h := &Host{destination: "user@fixture"}
+	h.SetShareApproval(box.Layout{Data: t.TempDir()})
+	path := h.shareApproval
+	good := strings.Repeat("1", 64) + "\n"
+	for _, bad := range []string{good[:64], good + "\n", strings.Repeat("X", 64) + "\n"} {
+		write(t, path, bad, 0600)
+		if h.legacyShareApproval() != "" {
+			t.Fatal("invalid receipt")
+		}
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	write(t, path, good, 0644)
+	if err := os.Chmod(path, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if h.legacyShareApproval() != "" {
+		t.Fatal("non-private receipt")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	write(t, path+"-target", good, 0600)
+	if err := os.Symlink(path+"-target", path); err != nil {
+		t.Fatal(err)
+	}
+	if h.legacyShareApproval() != "" {
+		t.Fatal("symlinked receipt")
 	}
 }
