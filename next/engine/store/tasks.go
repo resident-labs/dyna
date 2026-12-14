@@ -127,6 +127,9 @@ func (s *Store) finishTask(ctx context.Context, tx *sql.Tx, lead contract.Sessio
 	if _, err := tx.ExecContext(ctx, "UPDATE task_cycles SET state=?,ended_at=? WHERE lead=?", state, at, lead); err != nil {
 		return err
 	}
+	if err := s.settleTaskWatches(ctx, tx, lead, root, now); err != nil {
+		return err
+	}
 	if err := s.expireTaskOperations(ctx, tx, lead, now); err != nil {
 		return err
 	}
