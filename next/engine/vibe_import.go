@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
@@ -53,8 +54,12 @@ func (s *AccountActions) VibeImport(ctx context.Context, caller contract.Princip
 	}
 	auth, ok := readVibeFile(source, "auth_mechanism.json")
 	defer clear(auth)
-	if !ok {
-		return out, invalid("the sign-in needs a regular auth_mechanism.json file")
+	// Match the CLI's case-sensitive keys, not Go's folded struct fields.
+	var metadata map[string]json.RawMessage
+	var mechanism string
+	if !ok || json.Unmarshal(auth, &metadata) != nil || string(metadata["version"]) != "1" ||
+		json.Unmarshal(metadata["mechanism"], &mechanism) != nil || mechanism != "api_key" {
+		return out, invalid("the sign-in needs a version 1 api_key auth_mechanism.json file")
 	}
 	id, err := store.NewVibeAccountID()
 	if err != nil {

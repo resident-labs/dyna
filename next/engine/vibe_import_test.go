@@ -84,6 +84,14 @@ func TestVibeImportRefusesUnsafeInput(t *testing.T) {
 		reject(contract.VibeImportRequest{Label: req.Label, File: name})
 	}
 	for _, bad := range []string{
+		`{`, `null`, `{"mechanism":"api_key"}`, `{"version":2,"mechanism":"api_key"}`,
+		`{"version":1,"mechanism":"oidc"}`, `{"version":1,"mechanism":"oidc","Mechanism":"api_key"}`,
+	} {
+		writeFile(t, filepath.Join(dir, "auth_mechanism.json"), bad)
+		reject(req)
+	}
+	writeFile(t, filepath.Join(dir, "auth_mechanism.json"), syntheticVibeAuth)
+	for _, bad := range []string{
 		"", "MISTRAL_API_KEY=", "MISTRAL_API_KEY=$(id)", "MISTRAL_API_KEY=${OTHER}", "MISTRAL_API_KEY='one\ntwo'",
 		syntheticVibeEnv + syntheticVibeEnv, syntheticVibeEnv + "OTHER=1", "OTHER=1\n" + syntheticVibeEnv, syntheticVibeEnv + "\x00", "MISTRAL_API_KEY=" + strings.Repeat("x", 1<<20),
 	} {
