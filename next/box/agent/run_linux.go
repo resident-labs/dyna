@@ -370,7 +370,7 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 		}
 		defer h.Close()
 		agentConfig.Sessions, agentConfig.Transcript = sessions, transcript
-		agentConfig.Open = func(ctx context.Context, turn contract.AgentTurn, dir string, toolCall func()) (agentSession, error) {
+		agentConfig.Open = func(ctx context.Context, turn contract.AgentTurn, dir string, schema *jsonschema.Schema, toolCall func()) (agentSession, error) {
 			models := WorkerModels(turn.Key(), hello.TextOnlyModels...)
 			var shell string
 			if slices.Contains(turn.Tools, "bash") {
@@ -383,7 +383,7 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 			box.Post = func(ctx context.Context, id contract.AgentID, text string, paths []string) error {
 				return agentPost(ctx, id, cmp.Or(turn.Dir, workdir), text, paths)
 			}
-			return openAgent(ctx, box, models, turn, dir, toolCall)
+			return openAgent(ctx, box, models, turn, dir, schema, toolCall)
 		}
 		activityTicks := time.NewTicker(time.Second)
 		defer activityTicks.Stop()

@@ -335,7 +335,7 @@ func TestAConversationOverTheOpeningTriggerIsCompacted(t *testing.T) {
 	c := config(t, model, "")
 	c.CompactTokens = 2_000
 	// Compaction keeps the latest 20,000 tokens by default, which is all this conversation holds.
-	if err := os.WriteFile(filepath.Join(c.AgentDir, "settings.json"), []byte(`{"defaultProjectTrust":"always","steeringMode":"all","compaction":{"keepRecentTokens":1000}}`), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(c.AgentDir, "settings.json"), []byte(`{"defaultProjectTrust":"always","compaction":{"keepRecentTokens":1000}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	h, err := Open(context.Background(), c)

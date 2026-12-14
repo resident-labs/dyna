@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -174,6 +175,19 @@ func TestPostsFromAShellHaveTheirPlaceAmongTheItems(t *testing.T) {
 		t.Fatal(problem)
 	}
 	check("posts page", posts.Turns[0].Items)
+	tail, problem := s.TranscriptRead(ctx, owner, contract.TranscriptReadRequest{Session: caller.Session, Turn: "turn_a", Tail: true})
+	if problem != nil {
+		t.Fatal(problem)
+	}
+	var wanted []contract.TranscriptItem
+	for _, item := range first.Turns[0].Items {
+		if item.Kind == contract.TranscriptPost {
+			wanted = append(wanted, item)
+		}
+	}
+	if !reflect.DeepEqual(tail, posts) || !reflect.DeepEqual(posts.Turns[0].Items, wanted) {
+		t.Fatal("tail and mandatory posts must return exactly the first page's posts, at the same indexes")
+	}
 }
 
 // A turn with more items than a page keeps the indexes of its newest window, for a posts page as for the first page.

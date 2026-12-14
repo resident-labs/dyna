@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json/jsontext"
 	"regexp"
+	"strings"
 )
 
 const masked = "[masked]"
@@ -39,6 +40,27 @@ func Mask(text string) string {
 		}
 		return name + masked
 	})
+}
+
+// MaskPreview returns Mask(text) clipped to limit bytes and whether it was clipped.
+// Finish the line containing the cut: shapes and assignment values never cross LF.
+// An assignment's whitespace may span lines, but Mask preserves that prefix verbatim.
+func MaskPreview(text string, limit int) (string, bool) {
+	end := len(text)
+	if limit < end {
+		if lf := strings.IndexByte(text[limit:], '\n'); lf >= 0 {
+			end = limit + lf + 1
+		}
+	}
+	shown := Mask(text[:end])
+	if end < len(text) && len(shown) <= limit {
+		// A replacement shortened the prefix. Read on for the preview and its overflow bit.
+		shown = Mask(text)
+	}
+	if len(shown) <= limit {
+		return shown, false
+	}
+	return strings.ToValidUTF8(shown[:limit], ""), true
 }
 
 // MaskJSON masks one JSON value for display. Walk tokens rather than decoding into a map so numbers,

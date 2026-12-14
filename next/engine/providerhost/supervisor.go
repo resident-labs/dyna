@@ -9,11 +9,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -46,7 +48,8 @@ type Supervisor struct {
 	Layout           box.Layout
 	Binary           string
 	ActivationServes func(context.Context, private.Activation) (bool, error)
-	egressMu         sync.Mutex
+	mu               sync.Mutex
+	agy              *agyBoot
 	exit             *exit
 }
 
@@ -118,7 +121,25 @@ func (s *Supervisor) Start(ctx context.Context, a private.Activation) error {
 	return s.start(ctx, a, false)
 }
 
-func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke bool) error {
+func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke bool) (result error) {
+	// Reserve an unproven boot before any I/O. Revoke must be able to
+	// invalidate it without waiting for Podman or the receipt sync.
+	var pending *agyBoot
+	if a.Provider == contract.ProviderAgy {
+		s.mu.Lock()
+		if s.agy != nil {
+			s.mu.Unlock()
+			return ErrRuntimeLost
+		}
+		pending = &agyBoot{activation: a, revoked: make(chan struct{})}
+		s.agy = pending
+		s.mu.Unlock()
+		defer func() {
+			if result != nil {
+				s.Revoke(a)
+			}
+		}()
+	}
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	startLock.Lock()
@@ -132,9 +153,11 @@ func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke bool
 		return err
 	}
 	fresh := original == ""
-	if original != id {
+	// A persisted receipt alone cannot re-establish an agy process tree.
+	if original != id || pending != nil && !fresh {
 		return ErrRuntimeLost
 	}
+	var expected podman.ProviderSpec
 	if fresh {
 		// A standalone smoke run uses the same rootless Podman store as the
 		// engine, so it must also take part in the count-and-launch exclusion.
@@ -157,49 +180,27 @@ func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke bool
 		if len(strings.Fields(string(out))) >= 5 {
 			return ErrCapacity
 		}
-		if !filepath.IsAbs(s.Binary) || strings.Contains(s.Binary, ":") {
-			return errors.New("invalid runtime binary mount")
-		}
-		args := []string{"run", "--detach", "--pull=never", "--name", name(a), "--label", activationLabel + "=" + identity(a),
-			"--cgroupns=private", "--cpus=4", "--memory=4g", "--memory-swap=4g", "--pids-limit=1024", "--tmpfs=/tmp:rw,nosuid,nodev,size=1g,mode=1777",
-			"--network=none", "--http-proxy=false", "--read-only", "--cap-drop=all", "--security-opt=no-new-privileges",
-			"--userns=keep-id:uid=1000,gid=1000", "--user=1000:1000", "--workdir=/tmp", "--log-driver=none",
-			"--volume", s.Binary + ":" + runtimeBinary + ":ro"}
-		adapter := "pig"
-		if smoke {
-			adapter = "smoke"
-		} else if a.Provider == contract.ProviderAgy {
-			account := string(a.Account)
-			if !filepath.IsAbs(s.Layout.HostData) || strings.Contains(s.Layout.HostData, ":") || !filepath.IsLocal(account) || filepath.Base(account) != account || account == "." || strings.Contains(account, ":") {
-				return errors.New("invalid agy account mount")
-			}
-			token := s.Layout.HostAgyToken(account)
-			info, err := os.Lstat(token)
-			if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
-				return errors.New("agy account token unavailable")
-			}
-			dir, err := egressDir(a)
-			if err != nil {
-				return err
-			}
-			if err := os.Mkdir(dir, 0700); err != nil {
-				return err
-			}
-			args = append(args, "--volume", dir+":"+provider.EgressDir+":ro")
-			args = append(args, "--volume", s.Layout.HostAgyBinary()+":"+box.AgyBinary+":ro", "--volume", token+":"+provider.TokenPath+":ro")
-			adapter = "agy"
-		}
-		args = append(args, "localhost/"+podman.BaseTag(images.BaseContainerfile), runtimeBinary, "provider-runtime", adapter)
-		if err := exec.CommandContext(ctx, "podman", args...).Run(); err != nil {
-			return errors.New("could not start provider container")
+		expected, err = s.launch(ctx, a, smoke)
+		if err != nil {
+			return err
 		}
 		id, running, err = lookup(ctx, a)
 		if err != nil {
 			return err
 		}
+		if id != expected.ID {
+			return ErrRuntimeLost
+		}
 	}
 	if !running {
 		return ErrRuntimeLost
+	}
+	var proof podman.ProviderProof
+	if pending != nil {
+		proof, err = podman.CaptureProvider(ctx, expected)
+		if err != nil {
+			return ErrRuntimeLost
+		}
 	}
 	boot, err := exec.CommandContext(ctx, "podman", "exec", id, runtimeBinary, "provider-link", "probe").Output()
 	if err != nil || len(boot) < 16 || len(boot) > 80 || strings.ContainsAny(string(boot), " \t\r\n") {
@@ -211,6 +212,74 @@ func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke bool
 		}
 		return nil
 	}
+	if pending != nil {
+		if after, err := podman.CaptureProvider(ctx, expected); err != nil || after != proof {
+			return ErrRuntimeLost
+		}
+	}
+	if err := s.recordBoot(a, id, string(boot)); err != nil {
+		return err
+	}
+	if pending != nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.agy != pending {
+			return ErrRuntimeLost
+		}
+		pending.proof = proof
+	}
+	return nil
+}
+
+// launch returns exactly the identity and mounts used for this activation.
+// Never rediscover expected paths from a later binary or from Podman inspect.
+func (s *Supervisor) launch(ctx context.Context, a private.Activation, smoke bool) (podman.ProviderSpec, error) {
+	if !filepath.IsAbs(s.Binary) || strings.Contains(s.Binary, ":") {
+		return podman.ProviderSpec{}, errors.New("invalid runtime binary mount")
+	}
+	spec := podman.ProviderSpec{Name: name(a), ActivationLabel: identity(a), ReadOnlyBinds: map[string]string{runtimeBinary: s.Binary}}
+	args := []string{"run", "--detach", "--pull=never", "--name", spec.Name, "--label", activationLabel + "=" + spec.ActivationLabel,
+		"--cgroupns=private", "--cpus=4", "--memory=4g", "--memory-swap=4g", "--pids-limit=1024", "--tmpfs=/tmp:rw,nosuid,nodev,size=1g,mode=1777",
+		"--network=none", "--http-proxy=false", "--read-only", "--cap-drop=all", "--security-opt=no-new-privileges",
+		"--userns=keep-id:uid=1000,gid=1000", "--user=1000:1000", "--workdir=/tmp", "--log-driver=none"}
+	adapter := "pig"
+	if smoke {
+		adapter = "smoke"
+	} else if a.Provider == contract.ProviderAgy {
+		account := string(a.Account)
+		if !filepath.IsAbs(s.Layout.HostData) || strings.Contains(s.Layout.HostData, ":") || !filepath.IsLocal(account) || filepath.Base(account) != account || account == "." || strings.Contains(account, ":") {
+			return podman.ProviderSpec{}, errors.New("invalid agy account mount")
+		}
+		token := s.Layout.HostAgyToken(account)
+		info, err := os.Lstat(token)
+		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+			return podman.ProviderSpec{}, errors.New("agy account token unavailable")
+		}
+		dir, err := egressDir(a)
+		if err != nil {
+			return podman.ProviderSpec{}, err
+		}
+		if err := os.Mkdir(dir, 0700); err != nil {
+			return podman.ProviderSpec{}, err
+		}
+		spec.ReadOnlyBinds[provider.EgressDir] = dir
+		spec.ReadOnlyBinds[box.AgyBinary] = s.Layout.HostAgyBinary()
+		spec.ReadOnlyBinds[provider.TokenPath] = token
+		adapter = "agy"
+	}
+	for _, target := range slices.Sorted(maps.Keys(spec.ReadOnlyBinds)) {
+		args = append(args, "--volume", spec.ReadOnlyBinds[target]+":"+target+":ro")
+	}
+	args = append(args, "localhost/"+podman.BaseTag(images.BaseContainerfile), runtimeBinary, "provider-runtime", adapter)
+	launched, err := exec.CommandContext(ctx, "podman", args...).Output()
+	if err != nil {
+		return podman.ProviderSpec{}, errors.New("could not start provider container")
+	}
+	spec.ID = strings.TrimSpace(string(launched))
+	return spec, nil
+}
+
+func (s *Supervisor) recordBoot(a private.Activation, id, boot string) error {
 	claim := s.Layout.ProviderBoot(identity(a))
 	if err := os.MkdirAll(filepath.Dir(claim), 0700); err != nil {
 		return err
@@ -220,7 +289,7 @@ func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke bool
 		return err
 	}
 	defer file.Close()
-	if _, err := io.WriteString(file, id+" "+string(boot)); err != nil {
+	if _, err := io.WriteString(file, id+" "+boot); err != nil {
 		return err
 	}
 	if err := file.Sync(); err != nil {
@@ -232,6 +301,20 @@ func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke bool
 	}
 	defer dir.Close()
 	return dir.Sync()
+}
+
+// Revoke invalidates the boot proof before joining live tunnels. The durable
+// gate denies future CONNECTs, even from a racing worker attachment.
+func (s *Supervisor) Revoke(a private.Activation) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.agy != nil && s.agy.activation == a {
+		close(s.agy.revoked)
+		s.agy = nil
+	}
+	if s.exit != nil && s.exit.activation == a {
+		s.stopEgress()
+	}
 }
 
 // Stop is idempotent, including after a crash between podman rm and publishing
@@ -285,10 +368,15 @@ func (s *Supervisor) link(ctx context.Context, a private.Activation, session con
 	defer cancel()
 	id, running, err := lookup(check, a)
 	if err != nil {
+		if a.Provider == contract.ProviderAgy && check.Err() == nil {
+			s.Revoke(a)
+			return nil, errors.Join(ErrRuntimeLost, err)
+		}
 		return nil, err
 	}
 	original, boot, err := s.receipt(a)
 	if !running || err != nil || original != id {
+		s.Revoke(a)
 		return nil, ErrRuntimeLost
 	}
 	key := fmt.Sprintf("%x", sha256.Sum256(fmt.Appendf(nil, "%q:%q", session, generation)))
@@ -367,6 +455,7 @@ func (s *Supervisor) serve(ctx context.Context, a private.Activation, session co
 	case provider.ConversationLost:
 		return ErrConversationLost
 	case provider.RuntimeLost:
+		s.Revoke(a)
 		return ErrRuntimeLost
 	case provider.AtCapacity:
 		return ErrCapacity

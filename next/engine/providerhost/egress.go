@@ -63,8 +63,8 @@ type exit struct {
 }
 
 func (s *Supervisor) acquireEgress(a private.Activation, public egress.Dial) (func(), error) {
-	s.egressMu.Lock()
-	defer s.egressMu.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.ActivationServes == nil {
 		return nil, errors.New("provider egress has no activation gate")
 	}
@@ -108,23 +108,13 @@ func (s *Supervisor) acquireEgress(a private.Activation, public egress.Dial) (fu
 	}
 	current.links++
 	return func() {
-		s.egressMu.Lock()
-		defer s.egressMu.Unlock()
+		s.mu.Lock()
+		defer s.mu.Unlock()
 		current.links--
 		if current.links == 0 && s.exit == current {
 			s.stopEgress()
 		}
 	}, nil
-}
-
-// Revoke joins all live tunnels after an activation is held or drained. The
-// durable gate denies future CONNECTs, even from a racing worker attachment.
-func (s *Supervisor) Revoke(a private.Activation) {
-	s.egressMu.Lock()
-	defer s.egressMu.Unlock()
-	if s.exit != nil && s.exit.activation == a {
-		s.stopEgress()
-	}
 }
 
 func (s *Supervisor) stopEgress() {

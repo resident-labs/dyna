@@ -90,7 +90,10 @@ func (w conversationWorker) run(ctx context.Context, link *http.Client) error {
 	}
 	go client.Run(ctx)
 	if hello.Agent {
-		return errors.New("an agent conversation needs its own runner")
+		if hello.Harness != contract.HarnessPig {
+			return errors.New("unsupported workflow agent harness")
+		}
+		return runAgentConversation(ctx, client, hello, home, cwd)
 	}
 	c, err := w.open(ctx, client, hello, home, cwd)
 	if err != nil {
