@@ -113,6 +113,22 @@ func BuiltIn() []contract.Addon {
 // IsBuiltIn reports whether a built-in skill holds this name.
 func IsBuiltIn(name string) bool { return slices.Contains(builtInNames(), name) }
 
+// BuiltInText resolves one embedded skill for the current audience.
+func BuiltInText(name string, root bool) ([]byte, error) {
+	if !IsBuiltIn(name) {
+		return nil, nil
+	}
+	data, err := builtIn.ReadFile(name + "/" + File)
+	if err != nil {
+		return nil, err
+	}
+	meta, err := Parse(data)
+	if err != nil || meta.Audience == "root" && !root {
+		return nil, err
+	}
+	return data, nil
+}
+
 // Install writes every built-in skill into dir.
 func Install(dir string, root bool) error {
 	rootSession := root

@@ -633,3 +633,62 @@ func TestWarmSessionGetsNewPreambleOnce(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadedSkillsSurviveCompactionAndReopen(t *testing.T) {
+	read := []pigtest.Block{{Text: "read"}}
+	model := pigtest.NewModel(read, read, read, []pigtest.Block{{Text: "summary"}}, read, read, read, read)
+	c := config(t, model, "")
+	c.CompactTokens = 2000
+	if err := os.WriteFile(filepath.Join(c.AgentDir, "settings.json"), []byte(`{"defaultProjectTrust":"always","compaction":{"keepRecentTokens":1000}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	loaded := []contract.ContextSection{{Key: contract.ContextLoadedSkills, Text: "authorized skill marker"}}
+	var calls atomic.Int32
+	c.RestoreSkills = func(ctx context.Context) ([]contract.ContextSection, error) {
+		if _, ok := ctx.Deadline(); !ok {
+			t.Error("unbounded skill restore")
+		}
+		calls.Add(1)
+		return loaded, nil
+	}
+	h, err := Open(t.Context(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	longTurns(t, model, h)
+	start(t, h, "after")
+	reqs := model.Requests()
+	if calls.Load() != 1 || len(reqs) != 5 || !strings.Contains(string(reqs[4].System), "authorized skill marker") {
+		t.Fatalf("restore calls %d, requests %d, no skill in compacted head", calls.Load(), len(reqs))
+	}
+	if strings.Contains(string(reqs[0].System), "authorized skill marker") {
+		t.Fatal("preloaded before compaction")
+	}
+	c.Resume = h.SessionFile()
+	c.New = false
+	c.CompactTokens = 0
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	resumed, err := Open(t.Context(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resumed.Close()
+	for i, sections := range [][]contract.ContextSection{loaded, {{Key: contract.ContextLoadedSkills, Text: "current skill marker"}}, nil} {
+		if err := resumed.SetPromptSections(t.Context(), sections); err != nil {
+			t.Fatal(err)
+		}
+		start(t, resumed, "next")
+		reqs = model.Requests()
+		last := reqs[len(reqs)-1]
+		var messages string
+		for _, msg := range last.Messages {
+			messages += string(msg)
+		}
+		if i == 0 && strings.Contains(messages, "authorized skill marker") || i == 1 && !strings.Contains(messages, "Changed section loaded_skills") || i == 2 && !strings.Contains(messages, "Removed section loaded_skills") {
+			t.Fatalf("wrong loaded skill update on turn %d", i)
+		}
+	}
+}
