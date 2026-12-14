@@ -18,6 +18,23 @@ import (
 	"github.com/resident-labs/dyna/contract/private"
 )
 
+// A scope runs the command synchronously with the caller's environment
+// and stdio. Only the detached launch should move out of the engine unit.
+const scopeFixture = `#!/bin/sh
+set -eu
+test "$1 $2 $3 $4" = '--user --scope --quiet --collect'
+test "$5" = '--description=Dyna provider monitor'
+shift 5
+if test "$1" = --expand-environment=no; then shift; else
+ case "$*" in *'$'*|*'%'*) exit 125;; esac
+fi
+test "$1 $2 $3 $4" = '-- podman run --detach'
+test ! -e "$FAKE_PODMAN/no-scope" || exit 1
+shift
+export FIXTURE_SCOPE=1
+exec "$@"
+`
+
 // The fixture deliberately has no real container runtime. Names can be reused;
 // an exec or rm by name, rather than a verified ID, always fails.
 const podmanFixture = `#!/bin/sh
@@ -49,6 +66,7 @@ case "$1" in
   test "$2" = --all && test "$5" = --quiet && test "$6" = --no-trunc || exit 125
   for f in *.limit; do if test -f "$f"; then echo "${f%.limit}"; fi; done;;
  run)
+  test "${FIXTURE_SCOPE:-}" = 1
   case "$*" in
    *" /opt/dyna/runtime provider-runtime "*) exit 125;;
    *" --init=false --entrypoint=/opt/dyna/runtime localhost/"*" provider-runtime "*) ;;
@@ -104,6 +122,9 @@ if test -e process-incarnation; then printf '%064d\n' 2; else printf '%064d\n' 1
 func fixture(t *testing.T) (*Supervisor, private.Activation) {
 	t.Helper()
 	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "systemd-run"), []byte(scopeFixture), 0700); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(root, "podman"), []byte(podmanFixture), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -192,6 +213,30 @@ func TestOneRuntimePerProviderAcrossRestarts(t *testing.T) {
 		if strings.Count(commands, flag) != 4 {
 			t.Errorf("missing %s on every launch", flag)
 		}
+	}
+}
+
+func TestScopeRequiredOnlyForFreshLaunch(t *testing.T) {
+	s, a := fixture(t)
+	s.Binary = filepath.Join(s.Layout.Data, "${HOME} %u", "dyna")
+	if err := s.Start(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(logCalls(t), s.Binary+":"+runtimeBinary+":ro") {
+		t.Fatal("systemd expanded a literal mount path")
+	}
+	if err := os.WriteFile(filepath.Join(s.Layout.Data, "no-scope"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Start(t.Context(), a); err != nil {
+		t.Fatal("existing runtime required a new scope", err)
+	}
+	if err := s.StopPublished(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
+	a.Generation++
+	if err := s.Start(t.Context(), a); err == nil || strings.Count(logCalls(t), "run --detach") != 1 {
+		t.Fatal("launched inside the engine after scope refusal")
 	}
 }
 

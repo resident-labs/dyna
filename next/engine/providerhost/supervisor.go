@@ -344,7 +344,18 @@ func (s *Supervisor) launch(ctx context.Context, a private.Activation, smoke smo
 	}
 	// The base image's tini would be PID 1 instead of our pinned executable.
 	args = append(args, "--init=false", "--entrypoint="+runtimeBinary, "localhost/"+podman.BaseTag(images.BaseContainerfile), "provider-runtime", adapter, gb)
-	launched, err := exec.CommandContext(ctx, "podman", args...).Output()
+	// Podman moves the container into its own cgroup but can leave conmon
+	// in the launcher's. A separate user scope keeps the monitor and its log
+	// pipes alive across engine restarts. Unlike a transient service, --scope
+	// runs podman synchronously and returns its stdout and exit status.
+	scope := []string{"--user", "--scope", "--quiet", "--collect", "--description=Dyna provider monitor"}
+	// Only systemd 254+ supports this flag. Keep ordinary mounts compatible
+	// with older hosts, and never let systemd expand a literal path.
+	if slices.ContainsFunc(args, func(arg string) bool { return strings.ContainsAny(arg, "$%") }) {
+		scope = append(scope, "--expand-environment=no")
+	}
+	scope = append(scope, "--", "podman")
+	launched, err := exec.CommandContext(ctx, "systemd-run", append(scope, args...)...).Output()
 	if err != nil {
 		return podman.ProviderSpec{}, errors.New("could not start provider container")
 	}
