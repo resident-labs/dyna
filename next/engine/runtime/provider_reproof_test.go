@@ -7,13 +7,16 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/box/podman"
 	"github.com/resident-labs/dyna/box/provider"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/contract/private"
+	"github.com/resident-labs/dyna/engine/providerhost"
 	"github.com/resident-labs/dyna/engine/store"
+	"github.com/resident-labs/dyna/engine/store/storetest"
 )
 
 func TestReproofIsScopedToOneInventory(t *testing.T) {
@@ -96,5 +99,79 @@ func TestReproofIsScopedToOneInventory(t *testing.T) {
 				t.Fatalf("admission accepted=%t reads=%d boots=%d", accepted, reads, boots)
 			}
 		})
+	}
+}
+
+// A deployed engine first forgets which hosts are remote. Identifying one
+// requires a managed command, so it must be able to pass strict inspection
+// without any boot held by the process that just exited.
+func TestReproofIdentifiesRemoteComputeAfterRestart(t *testing.T) {
+	ctx := t.Context()
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.AddHost(ctx, box.Host{Name: "remote", SSH: "ssh://remote", State: box.HostReady, EngineHost: new(bool)}); err != nil {
+		t.Fatal(err)
+	}
+	probe := &inventoryRunner{}
+	b := &Boxes{Store: st, hosts: map[contract.HostName]*podman.Host{}, machineIDFile: filepath.Join(t.TempDir(), "machine-id")}
+	connect := func() {
+		t.Helper()
+		h, err := podman.New("ssh://remote", t.TempDir(), "remote", probe, "/data")
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.SetAgyAdmission(func(ctx context.Context, mutate bool) (box.AgyAdmission, func(), error) {
+			return st.AgyAdmission(ctx, "remote", mutate)
+		})
+		proof := providerReproof{snapshot: st.AgyReproof, boot: (&providerhost.Supervisor{}).AgyProof}
+		h.SetProviderProof(proof.begin)
+		b.hosts["remote"] = h
+	}
+	connect()
+	if _, err := b.hosts["remote"].MachineID(ctx); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := st.PlanAgyCutover(ctx, func(ctx context.Context, snapshot store.HostRegistrationSnapshot) ([]store.AgyHostEvidence, error) {
+		return b.Verify(ctx, "", snapshot)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cutover, err := st.BeginAgyCutover(ctx, plan, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe.cutover = cutover.ID
+	evidence, err := b.Verify(ctx, cutover.ID, plan.Snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if problems, err := st.RecordAgyEvidence(ctx, cutover.ID, plan.Snapshot.Revision, evidence, time.Now()); err != nil || len(problems) != 0 {
+		t.Fatal(problems, err)
+	}
+	storetest.Activate(t, st, contract.ProviderAgy, "fixture")
+	if err := st.HoldAgyOnEngineHost(ctx, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ResetEngineHosts(ctx); err != nil {
+		t.Fatal(err)
+	}
+	connect()
+	if err := os.WriteFile(b.machineIDFile, []byte(strings.Repeat("f", 32)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	probe.state = 32
+	if err := b.identify(ctx, "remote"); err == nil {
+		t.Fatal("identification skipped strict inspection")
+	}
+	probe.state = 0
+	if err := b.identify(ctx, "remote"); err != nil {
+		t.Fatal(err)
+	}
+	if a, _, err := st.AgyAdmission(ctx, "remote", false); err != nil || a.Engine {
+		t.Fatal("remote compute was not identified", err)
 	}
 }
