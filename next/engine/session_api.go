@@ -18,6 +18,10 @@ import (
 )
 
 func (s *Service) SessionStart(ctx context.Context, caller contract.Principal, req contract.SessionStartRequest) (contract.SessionStartResponse, *contract.Error) {
+	return s.startChild(ctx, caller, req, 0)
+}
+
+func (s *Service) startChild(ctx context.Context, caller contract.Principal, req contract.SessionStartRequest, taskDuration time.Duration) (contract.SessionStartResponse, *contract.Error) {
 	if len(req.ClientID) > 64 {
 		return contract.SessionStartResponse{}, invalid("clientId is longer than 64 characters")
 	}
@@ -38,16 +42,16 @@ func (s *Service) SessionStart(ctx context.Context, caller contract.Principal, r
 		// room.ParseAddress reads these names as roles, so no one could mention the session by its name.
 		return contract.SessionStartResponse{}, invalid("session name " + req.Name + " is reserved for a mention role")
 	}
-	return s.startSession(ctx, caller, req, "")
+	return s.startSession(ctx, caller, req, "", taskDuration)
 }
 
-func (s *Service) startSession(ctx context.Context, caller contract.Principal, req contract.SessionStartRequest, roomName string) (contract.SessionStartResponse, *contract.Error) {
+func (s *Service) startSession(ctx context.Context, caller contract.Principal, req contract.SessionStartRequest, roomName string, taskDuration time.Duration) (contract.SessionStartResponse, *contract.Error) {
 	if roomName == "" {
 		if e := s.roomAccess(ctx, caller, req.Room); e != nil {
 			return contract.SessionStartResponse{}, e
 		}
 	}
-	if req.ClientID != "" {
+	if req.ClientID != "" && taskDuration == 0 {
 		response, err := s.store.SessionReplay(ctx, caller, req.ClientID)
 		if err == nil {
 			return response, nil
@@ -147,7 +151,7 @@ func (s *Service) startSession(ctx context.Context, caller contract.Principal, r
 			return contract.SessionStartResponse{}, problem
 		}
 	}
-	session := store.Session{ID: contract.SessionID(sid), Room: req.Room, Name: req.Name, Repo: repo, Profile: req.Profile, Box: contract.BoxID(bid), NewRoomName: roomName, Compose: composeName, GPU: req.GPU}
+	session := store.Session{ID: contract.SessionID(sid), Room: req.Room, Name: req.Name, Repo: repo, Profile: req.Profile, Box: contract.BoxID(bid), NewRoomName: roomName, TaskDuration: taskDuration, Compose: composeName, GPU: req.GPU}
 	event, err := s.event(req.Room, caller, contract.SessionStarted{Session: session.ID, Name: req.Name, Parent: parent, Profile: req.Profile, Goal: req.Goal, DoneWhen: req.DoneWhen, Brief: req.Brief})
 	if err != nil {
 		return contract.SessionStartResponse{}, failure(err)

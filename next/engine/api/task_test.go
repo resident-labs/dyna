@@ -69,3 +69,16 @@ func TestReadOnlyDeviceCanListButNotChangeTasks(t *testing.T) {
 		}
 	}
 }
+
+func TestEndedTaskBoxCannotStartAnotherTool(t *testing.T) {
+	s := &taskService{fakeService: &fakeService{}}
+	a := New(s, nil)
+	a.SetConversations(&conversationEngine{endedTask: true})
+	h := a.handler(boxCaller())
+	if got := request(h, "/v1/task.start", `{"name":"new"}`); got.Code != http.StatusConflict || s.start.Name != "" {
+		t.Fatalf("admitted new work after task end: %d %+v", got.Code, s.start)
+	}
+	if got := request(h, "/v1/task.list", `{}`); got.Code != http.StatusOK {
+		t.Fatalf("refused history: %d", got.Code)
+	}
+}

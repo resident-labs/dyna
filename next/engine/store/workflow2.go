@@ -87,6 +87,9 @@ type Workflow2Placement struct {
 
 var ErrWorkflow2Placement = errors.New("the workflow and its owner's box need different layouts; wait for box migration or choose profiles on the same side of the migration")
 
+// A workflow can start a queued command in the box without another engine check.
+var ErrTaskWorkflow = errors.New("workflows cannot run in a bounded task; start dedicated child sessions instead so they share the task deadline")
+
 func (s *Store) checkWorkflow2Placement(ctx context.Context, tx *sql.Tx, owner contract.SessionID, placement *Workflow2Placement) error {
 	if placement == nil {
 		return ErrWorkflow2Placement
@@ -95,15 +98,19 @@ func (s *Store) checkWorkflow2Placement(ctx context.Context, tx *sql.Tx, owner c
 		return err
 	}
 	var parent contract.ProfileName
-	var computeOnly bool
-	err := tx.QueryRowContext(ctx, `SELECT s.profile,coalesce(w.conversations,0) AND b.harness='' AND w.generation<>''
+	var computeOnly, tasked bool
+	err := tx.QueryRowContext(ctx, `SELECT s.profile,coalesce(w.conversations,0) AND b.harness='' AND w.generation<>'',
+ EXISTS(SELECT 1 FROM task_sessions WHERE session=s.id)
  FROM sessions s LEFT JOIN boxes b ON b.session=s.id AND b.state!='deleted'
- LEFT JOIN box_workspaces w ON w.box=b.id WHERE s.id=? AND s.state='open' AND s.closed_at IS NULL`, owner).Scan(&parent, &computeOnly)
+ LEFT JOIN box_workspaces w ON w.box=b.id WHERE s.id=? AND s.state='open' AND s.closed_at IS NULL`, owner).Scan(&parent, &computeOnly, &tasked)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrSessionClosing
 	}
 	if err != nil {
 		return err
+	}
+	if tasked {
+		return ErrTaskWorkflow
 	}
 	if placement.Parent != parent {
 		return ErrAdmissionStale

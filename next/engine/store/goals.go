@@ -108,7 +108,7 @@ func openGoal(ctx context.Context, tx *sql.Tx, tree room.Tree, caller contract.P
 	if !tree.CanTend(caller, holder) {
 		return 0, "", ErrTreeForbidden
 	}
-	return number, holder, nil
+	return number, holder, checkTaskAdmission(ctx, tx, holder)
 }
 
 // checkHolder refuses a holder the caller cannot give work to, or one that cannot take it.
@@ -129,7 +129,7 @@ func checkHolder(ctx context.Context, tx *sql.Tx, tree room.Tree, caller contrac
 	if state == "closing" {
 		return ErrSessionClosing
 	}
-	return nil
+	return checkTaskAdmission(ctx, tx, holder)
 }
 
 // SetGoal creates a goal or changes one. A holder that someone else gave the goal to wakes on it, as on a brief. event carries
@@ -200,6 +200,9 @@ func (s *Store) SetGoal(ctx context.Context, req contract.GoalSetRequest, event 
 			if body.Session == "" {
 				body.Session = holder
 			} else if body.Session != holder {
+				if err := checkTaskMove(ctx, tx, holder, body.Session); err != nil {
+					return err
+				}
 				if err := checkHolder(ctx, tx, tree, caller, body.Session); err != nil {
 					return err
 				}
@@ -394,8 +397,14 @@ func (s *Store) EndGoal(ctx context.Context, req contract.GoalDoneRequest, event
 			return err
 		}
 		event.Body = contract.GoalEnded{Goal: req.Goal, Session: holder, State: state, Summary: req.Summary}
-		_, err = s.AppendEvent(tx, event)
-		return err
+		if _, err = s.AppendEvent(tx, event); err != nil {
+			return err
+		}
+		result := contract.TaskDone
+		if req.Drop {
+			result = contract.TaskDropped
+		}
+		return s.finishTask(ctx, tx, holder, result, req.Summary, time.Now())
 	})
 }
 

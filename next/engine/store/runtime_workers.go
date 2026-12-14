@@ -37,6 +37,13 @@ func (s *Store) ClaimWorker(ctx context.Context, c private.Conversation, turn co
 				if stopped {
 					return ErrAdmissionStopped
 				}
+				// Check again on every capacity retry. Without this marker a
+				// strict resume may still owe the engine a result or a stop.
+				if err := checkTaskAdmission(ctx, tx, c.Session); errors.Is(err, ErrTaskEnded) {
+					return ErrAdmissionStopped
+				} else if err != nil {
+					return err
+				}
 				claim.Pending = turn
 			} else if !errors.Is(err, sql.ErrNoRows) {
 				return err

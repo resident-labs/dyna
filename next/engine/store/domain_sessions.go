@@ -28,7 +28,23 @@ func (s *Store) StartSession(ctx context.Context, session Session, parent contra
 		if err := refuseNewWork(ctx, tx, session.Room); err != nil {
 			return err
 		}
-		if clientID != "" {
+		if session.TaskDuration != 0 {
+			if parent == "" || clientID == "" || goal == "" || session.TaskDuration < time.Millisecond || session.TaskDuration > 24*time.Hour {
+				return &TreeError{Message: "a task needs a lead under root, a clientId, a goal and a duration up to 24h"}
+			}
+			if err := taskAuthority(ctx, tx, session.Room, event.From, parent); err != nil {
+				return err
+			}
+			var previous contract.SessionStartResponse
+			err := tx.QueryRowContext(ctx, "SELECT c.lead,b.id FROM task_cycles c JOIN boxes b ON b.session=c.lead WHERE c.room=? AND c.client_id=?", session.Room, clientID).Scan(&previous.Session, &previous.Box)
+			if err == nil {
+				response = previous
+				return nil
+			}
+			if !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+		} else if clientID != "" {
 			previous, err := sessionReplay(ctx, tx, event.From, clientID)
 			if err == nil {
 				response = previous
@@ -60,11 +76,14 @@ func (s *Store) StartSession(ctx context.Context, session Session, parent contra
 			if actual != parent {
 				return &TreeError{Message: "parent changed"}
 			}
+			if err := checkTaskAdmission(ctx, tx, parent); err != nil {
+				return err
+			}
 			if err := checkDepth(tree.Depth(parent)+1, maxDepth); err != nil {
 				return err
 			}
 		}
-		if clientID != "" {
+		if clientID != "" && session.TaskDuration == 0 {
 			if _, err := tx.ExecContext(ctx, "INSERT INTO client_replays(method,caller_kind,caller_id,client_id,ref,created_at) VALUES(?,?,?,?,?,?)", contract.MethodSessionStart, event.From.Kind, event.From.Session, clientID, session.ID, event.Time.UnixMilli()); err != nil {
 				return err
 			}
@@ -116,13 +135,27 @@ func (s *Store) StartSession(ctx context.Context, session Session, parent contra
 		if err != nil {
 			return err
 		}
-		if started, _ := event.Body.(contract.SessionStarted); goal != "" && parent != "" {
-			var number int64
+		started, _ := event.Body.(contract.SessionStarted)
+		var number int64
+		if goal != "" && parent != "" {
 			if err := tx.QueryRowContext(ctx, "SELECT COALESCE(MAX(number),0)+1 FROM goals WHERE room=?", session.Room).Scan(&number); err != nil {
 				return err
 			}
 			at := event.Time.UnixMilli()
 			if _, err := tx.ExecContext(ctx, "INSERT INTO goals(room,number,session,text,done_when,state,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)", session.Room, number, session.ID, goal, started.DoneWhen, contract.GoalActive, at, at); err != nil {
+				return err
+			}
+		}
+		if session.TaskDuration != 0 {
+			now := time.Now()
+			if _, err := tx.ExecContext(ctx, `INSERT INTO task_cycles(lead,room,client_id,goal,started_at,deadline,state) VALUES(?,?,?,?,?,?,'running')`, session.ID, session.Room, clientID, number, now.UnixMilli(), now.Add(session.TaskDuration).UnixMilli()); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, "INSERT INTO task_sessions(session,lead) VALUES(?,?)", session.ID, session.ID); err != nil {
+				return err
+			}
+		} else if parent != "" {
+			if _, err := tx.ExecContext(ctx, "INSERT INTO task_sessions(session,lead) SELECT ?,lead FROM task_sessions WHERE session=?", session.ID, parent); err != nil {
 				return err
 			}
 		}
@@ -148,10 +181,10 @@ func (s *Store) StartSession(ctx context.Context, session Session, parent contra
 			return err
 		}
 		reply := contract.ReplyChannel{Kind: contract.ReplyNone}
-		if parent != "" {
+		if parent != "" && session.TaskDuration == 0 {
 			reply = contract.ReplyChannel{Kind: contract.ReplyFinal, Target: contract.Principal{Kind: contract.PrincipalSession, Session: parent}, Home: contract.Conversation{Kind: contract.ConversationFeed}}
 		}
-		if started, _ := event.Body.(contract.SessionStarted); goal != "" || started.Brief != "" {
+		if goal != "" || started.Brief != "" {
 			err = s.InsertDelivery(ctx, tx, seq, event.Body, contract.Delivery{To: contract.Principal{Kind: contract.PrincipalSession, Session: session.ID}, Surface: contract.SurfaceSession, Reply: reply, Wake: true})
 			if err != nil {
 				return err

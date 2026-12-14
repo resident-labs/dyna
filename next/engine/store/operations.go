@@ -229,6 +229,9 @@ func (s *Store) SubmitOperation(ctx context.Context, record StoredOperation, req
 				return err
 			}
 		}
+		if err := checkTaskAdmission(ctx, tx, op.By.Session); err != nil {
+			return err
+		}
 		found, err := s.PendingOperation(tx, op.Room, op.By, op.Kind, record.Args)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
@@ -268,6 +271,11 @@ func (s *Store) DecideOperation(ctx context.Context, op contract.Operation, stat
 			expired = true
 			return s.expireOperation(tx, op, expiry)
 		}
+		if state == contract.OpApproved {
+			if err := checkTaskAdmission(ctx, tx, op.By.Session); err != nil {
+				return err
+			}
+		}
 		var err error
 		changed, err = s.TransitionOperation(tx, op.ID, contract.OpPending, state, &decision, nil, event, deliveries)
 		return err
@@ -277,6 +285,27 @@ func (s *Store) DecideOperation(ctx context.Context, op contract.Operation, stat
 
 func (s *Store) ExpireOperation(ctx context.Context, op contract.Operation, expiry OperationExpiry) error {
 	return s.Write(ctx, func(tx *sql.Tx) error { return s.expireOperation(tx, op, expiry) })
+}
+
+// expireTaskOperations closes pending requests, including ones with no expiry.
+// Approved work settles through the guarded claim; running work keeps its result.
+func (s *Store) expireTaskOperations(ctx context.Context, tx *sql.Tx, lead contract.SessionID, at time.Time) error {
+	pending, err := queryAll(ctx, tx, func(row scanner) (op contract.Operation, err error) {
+		err = row.Scan(&op.ID, &op.Room)
+		return
+	}, `SELECT id,room FROM operations WHERE state='pending' AND by_kind='session'
+ AND by_id IN (SELECT session FROM task_sessions WHERE lead=?) ORDER BY id`, lead)
+	if err != nil {
+		return err
+	}
+	decision := contract.Decision{By: contract.Principal{Kind: contract.PrincipalEngine}, Reason: "task ended", At: at}
+	for _, op := range pending {
+		event := contract.Event{ID: contract.EventID("ev_" + string(op.ID) + "_task_ended"), Time: at, Room: op.Room, From: decision.By, Body: contract.OpDecided{ID: op.ID, State: contract.OpExpired, Decision: decision}}
+		if _, err := s.TransitionOperation(tx, op.ID, contract.OpPending, contract.OpExpired, &decision, nil, event, nil); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // withdrawGrantRequests ends the pending host exec grant requests of sessions that are closing, whether they asked or were asked for.
@@ -318,10 +347,15 @@ func (s *Store) withdrawGrantRequests(ctx context.Context, tx *sql.Tx, at time.T
 	return nil
 }
 
-func (s *Store) ChangeOperation(ctx context.Context, id contract.OpID, from, to contract.OpState, result *contract.OpResult, event contract.Event, deliveries []contract.Delivery) (changed bool, err error) {
+func (s *Store) ChangeOperation(ctx context.Context, op contract.Operation, to contract.OpState, result *contract.OpResult, event contract.Event, deliveries []contract.Delivery) (changed bool, err error) {
 	err = s.Write(ctx, func(tx *sql.Tx) error {
+		if to == contract.OpRunning {
+			if err := checkTaskAdmission(ctx, tx, op.By.Session); err != nil {
+				return err
+			}
+		}
 		var err error
-		changed, err = s.TransitionOperation(tx, id, from, to, nil, result, event, deliveries)
+		changed, err = s.TransitionOperation(tx, op.ID, op.State, to, nil, result, event, deliveries)
 		return err
 	})
 	return

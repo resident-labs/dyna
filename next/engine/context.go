@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/resident-labs/dyna/engine/contextview"
@@ -56,6 +57,12 @@ func (s *Service) ContextSnapshot(ctx context.Context, caller contract.Principal
 		}
 	}
 	var lines []string
+	if data.TaskLead != "" {
+		lines = append(lines, fmt.Sprintf("Task %s ends at %s, including waits and all descendants. Checkpoint progress in goal journal. No workflow or subscription starts.", data.TaskLead, time.UnixMilli(data.TaskDeadline).UTC().Format(time.RFC3339Nano)))
+		if data.TaskLead == caller.Session {
+			lines = append(lines, "Use goal done with the result for root. Ending a turn with no concrete wake and an unfinished goal blocks the task.")
+		}
+	}
 	for _, g := range data.Goals {
 		lines = append(lines, fmt.Sprintf("%s: %s", g.ID, contextview.Excerpt(g.Text, 300)))
 		if g.DoneWhen != "" {

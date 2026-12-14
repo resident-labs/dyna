@@ -278,6 +278,15 @@ return await agent('read')`
 	}
 }
 
+func (r *wf2Rig) takeAgentJobs(ctx context.Context) contract.ComputeCall {
+	r.t.Helper()
+	pending := r.s.queuedCompute(r.child, r.channel)
+	if len(pending) != 1 || !r.s.takeCompute(ctx, r.child, r.channel, pending[0]) || !pending[0].call.Jobs {
+		r.t.Fatalf("expected one jobs barrier: %+v", pending)
+	}
+	return pending[0].call
+}
+
 // Even when the dispatching engine is gone, completion must join this
 // attempt's calls, not its parent's. The answer is not a session job snapshot.
 func (r *wf2Rig) joinAgentCompute(ctx context.Context, ended contract.AgentEndedRequest, workspace string) {
@@ -291,15 +300,15 @@ func (r *wf2Rig) joinAgentCompute(ctx context.Context, ended contract.AgentEnded
 	case <-ctx.Done():
 		r.t.Fatal(ctx.Err())
 	}
-	calls := r.s.takeCompute(r.child, r.channel)
-	if len(calls) != 1 || calls[0].Workspace != workspace || calls[0].Turn != contract.TurnID(ended.ID) || !calls[0].Jobs {
-		r.t.Fatalf("attempt barrier: %+v", calls)
+	jobs := r.takeAgentJobs(ctx)
+	if jobs.Workspace != workspace || jobs.Turn != contract.TurnID(ended.ID) {
+		r.t.Fatalf("attempt barrier: %+v", jobs)
 	}
 	agent, err := r.st.Agent(ctx, ended.ID)
 	if err != nil || agent.State != store.AgentRunning {
 		r.t.Fatalf("ended before compute answered: %+v %v", agent, err)
 	}
-	if _, p := r.s.ComputeAnswer(ctx, r.owner, contract.ComputeAnswerRequest{ID: calls[0].ID, Workspace: workspace, Jobs: []contract.ShellJobID{"other"}}); p != nil {
+	if _, p := r.s.ComputeAnswer(ctx, r.owner, contract.ComputeAnswerRequest{ID: jobs.ID, Workspace: workspace, Jobs: []contract.ShellJobID{"other"}}); p != nil {
 		r.t.Fatal(p)
 	}
 	select {
@@ -311,7 +320,7 @@ func (r *wf2Rig) joinAgentCompute(ctx context.Context, ended contract.AgentEnded
 		r.t.Fatal(ctx.Err())
 	}
 	// A request that had passed its pin check before settlement cannot run now.
-	if _, p := r.s.compute(ctx, r.child, contract.ComputeCall{Workspace: workspace, Turn: calls[0].Turn, Tool: &contract.ToolRequest{Tool: "write"}}); p == nil || p.Code != contract.ErrStale {
+	if _, p := r.s.compute(ctx, r.child, contract.ComputeCall{Workspace: workspace, Turn: jobs.Turn, Tool: &contract.ToolRequest{Tool: "write"}}); p == nil || p.Code != contract.ErrStale {
 		r.t.Fatalf("late compute: %v", p)
 	}
 }
