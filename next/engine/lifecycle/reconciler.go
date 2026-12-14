@@ -366,9 +366,12 @@ func (r *Reconciler) Pass(ctx context.Context) error {
 				}
 			}
 			placement = box.Admit(eligible, all, b, row.Only...)
-			if placement.Host == "" && len(candidates) != len(hosts) && deferredForEngine(hosts, all, row) {
-				rows[i].Reason = "" // no new pool request from this snapshot
-				continue
+			if placement.Host == "" && len(candidates) != len(hosts) {
+				placement.Reason = engineWaitReason(hosts, all, row, placement.Reason)
+				if placement.Reason == "" {
+					rows[i].Reason = "" // no new pool request from this snapshot
+					continue
+				}
 			}
 		}
 		next := b
