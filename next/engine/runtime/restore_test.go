@@ -30,7 +30,10 @@ type restoreStore struct {
 func (restoreStore) Services(context.Context, contract.RoomID) ([]store.ServiceRow, error) {
 	return nil, nil
 }
-func (s restoreStore) Hosts(context.Context) ([]box.Host, error)                  { return s.hosts, nil }
+func (s restoreStore) Hosts(context.Context) ([]box.Host, error) { return s.hosts, nil }
+func (s restoreStore) AgyAdmission(_ context.Context, name contract.HostName, _ bool) (box.AgyAdmission, func(), error) {
+	return openRegistration(s.hosts, name)
+}
 func (s restoreStore) Boxes(context.Context) ([]box.Box, error)                   { return s.boxes, nil }
 func (restoreStore) SetEngineHost(context.Context, contract.HostName, bool) error { return nil }
 func (restoreStore) OpenRooms(context.Context) ([]contract.RoomID, error)         { return nil, nil }

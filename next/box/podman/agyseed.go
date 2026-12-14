@@ -153,7 +153,17 @@ func (h *Host) stream(ctx context.Context, in io.Reader, out io.Writer, argv ...
 	if err := h.lock(ctx); err != nil {
 		return err
 	}
-	err := h.ensure(ctx)
+	a, release, err := h.admit(ctx, "", true)
+	if err != nil {
+		h.unlock()
+		return err
+	}
+	defer release()
+	if a.Cutover != "" {
+		h.unlock()
+		return errors.New("legacy agy transfer is retired")
+	}
+	err = h.ensure(ctx, a)
 	h.unlock()
 	if err != nil {
 		return err

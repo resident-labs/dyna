@@ -11,7 +11,7 @@ import (
 	"github.com/resident-labs/dyna/contract"
 )
 
-const replacementHosts = `INSERT INTO hosts(name,ssh,state,cpus,mem_bytes,disk_bytes,checked_at) VALUES('old','','ready',8,8589934592,107374182400,0),('prior','','ready',8,8589934592,107374182400,0),('new','','ready',8,8589934592,107374182400,0);
+const replacementHosts = `INSERT INTO hosts(name,ssh,state,cpus,mem_bytes,disk_bytes,checked_at) VALUES('old','','ready',8,8589934592,107374182400,0),('prior','','ready',8,8589934592,107374182400,0),('new','user@new','ready',8,8589934592,107374182400,0);
  UPDATE boxes SET host='old',image='old-image',slice='old-slice',harness='pig',failures=2,gpu_gib=2,gpu_index=3;
  INSERT INTO room_leftovers(host,room,box,slice) VALUES('prior','r','b','prior-slice'),('old','r','b','old-slice');
  INSERT INTO box_workspaces(box,generation,conversations) VALUES('b','old-workspace',0);`
@@ -119,6 +119,8 @@ func TestReplacementCASRefusesChangesDuringHostStop(t *testing.T) {
 		"handoff":             `UPDATE sessions SET handoff=1`,
 		"worker":              `INSERT INTO runtime_workers VALUES('s','','fresh','fake','a',1)`,
 		"prior route":         `UPDATE hosts SET ssh='another' WHERE name='prior'`,
+		"target route":        `UPDATE hosts SET ssh='new' WHERE name='new'`,
+		"target retention":    `INSERT INTO retained_boxes(host,registration,box,room,session,slice,replacement,retired_at) SELECT host,id,'other','r','other','','another',1 FROM host_registrations WHERE host='new'`,
 		"target registration": `UPDATE hosts SET ssh='one' WHERE name='new'; UPDATE hosts SET ssh='two' WHERE name='new'`,
 		"new debt":            `INSERT INTO room_leftovers(host,room,box,slice) VALUES('new','r','b','')`,
 		"profile":             `UPDATE sessions SET profile='another'`,
@@ -139,7 +141,7 @@ func TestReplacementCASRefusesChangesDuringHostStop(t *testing.T) {
 				t.Fatalf("committed after %s: %v", name, err)
 			}
 			var untouched bool
-			if err := r.s.Read().QueryRow(`SELECT EXISTS(SELECT 1 FROM boxes WHERE id='b' AND session='s') AND NOT EXISTS(SELECT 1 FROM retained_boxes) AND NOT EXISTS(SELECT 1 FROM events)`).Scan(&untouched); err != nil || !untouched {
+			if err := r.s.Read().QueryRow(`SELECT EXISTS(SELECT 1 FROM boxes WHERE id='b' AND session='s') AND NOT EXISTS(SELECT 1 FROM retained_boxes WHERE box='b') AND NOT EXISTS(SELECT 1 FROM events)`).Scan(&untouched); err != nil || !untouched {
 				t.Fatalf("changed binding: %v %v", untouched, err)
 			}
 		})

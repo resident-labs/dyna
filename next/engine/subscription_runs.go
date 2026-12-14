@@ -70,9 +70,9 @@ func (h *hookStarts) has(id contract.BoxID) bool {
 	return h.active[id]
 }
 
-// SetHookRunner configures Runs before the service starts. memory reads a host's latest memory use.
-func (s *Service) SetHookRunner(r HookRunner, memory func(contract.HostName) int64) {
-	s.hooks, s.hookMemory = r, memory
+// SetHookRunner configures Runs before the service starts.
+func (s *Service) SetHookRunner(r HookRunner) {
+	s.hooks = r
 }
 
 func (s *Service) pokeSubscriptions() {
@@ -209,10 +209,13 @@ func (s *Service) beginRun(ctx context.Context, sub store.Subscription, now time
 		return err
 	}
 	run := store.HookRun{ID: contract.BoxID(value), Subscription: sub.ID, Room: sub.Room, Size: size.Name, StartedAt: now}
+	unlock := s.store.LockAdmission()
 	if run.Host, err = s.placeRun(ctx, sub, run.ID, size); err != nil || run.Host == "" {
+		unlock()
 		return err
 	}
 	begun, event, err := s.store.BeginRun(ctx, sub, run)
+	unlock()
 	if err != nil || !begun {
 		return err
 	}
@@ -247,7 +250,7 @@ func (s *Service) beginRun(ctx context.Context, sub store.Subscription, now time
 
 // placeRun picks a host the way admission picks one for a box. An empty host means wait.
 func (s *Service) placeRun(ctx context.Context, sub store.Subscription, id contract.BoxID, size contract.BoxSize) (contract.HostName, error) {
-	hosts, err := s.store.Hosts(ctx)
+	hosts, err := s.reconciler.AdmissionHosts(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -277,11 +280,6 @@ func (s *Service) placeRun(ctx context.Context, sub store.Subscription, id contr
 		}
 		if limits.CPUs > 0 && cpus > 4*limits.CPUs || limits.MemBytes > 0 && memory > 4*limits.MemBytes {
 			return "", nil
-		}
-	}
-	for i := range hosts {
-		if s.hookMemory != nil {
-			hosts[i].MemUsed = s.hookMemory(hosts[i].Name)
 		}
 	}
 	if pin := sub.Run.Host; pin != "" {

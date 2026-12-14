@@ -42,7 +42,9 @@ func (b *Boxes) cache(name contract.HostName, h *podman.Host) {
 		last = slices.ContainsFunc(hosts, func(record box.Host) bool { return record.Name == name && record.ExecOnly })
 		return last
 	})
-	h.SetBoxCutover(b.Store.BoxCutover)
+	h.SetAgyAdmission(func(ctx context.Context, mutate bool) (box.AgyAdmission, func(), error) {
+		return b.Store.AgyAdmission(ctx, name, mutate)
+	})
 	h.SetBoxAccess(func(ctx context.Context, id contract.BoxID) error { return b.Store.CheckBoxAccess(ctx, name, id) })
 	h.SetServices(func() []contract.ServiceID { return b.Pressure.Reconciler().ServiceIDs(ctx, name) })
 	ticker := time.NewTicker(10 * time.Second)

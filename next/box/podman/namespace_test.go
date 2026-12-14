@@ -947,6 +947,7 @@ func TestRetainingStopFencesDelayedLaunchAndDelete(t *testing.T) {
 		t.Fatal("opened a cold master")
 	}
 	h.restored = true
+	write(t, h.socket, "fixture master", 0600)
 	if err := h.RetainBox(ctx, "user@other", "b"); err == nil {
 		t.Fatal("used another registration")
 	}

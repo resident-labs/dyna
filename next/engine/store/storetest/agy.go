@@ -21,13 +21,17 @@ func BeginAgyCutover(t testing.TB, st *store.Store) store.AgyCutover {
 			t.Fatal(err)
 		}
 	}
-	cutover, err := st.BeginAgyCutover(context.Background(), func(_ context.Context, snapshot store.HostRegistrationSnapshot) ([]store.AgyHostEvidence, error) {
+	plan, err := st.PlanAgyCutover(context.Background(), func(_ context.Context, snapshot store.HostRegistrationSnapshot) ([]store.AgyHostEvidence, error) {
 		var out []store.AgyHostEvidence
 		for _, r := range snapshot.Open() {
 			out = append(out, store.AgyHostEvidence{Registration: r.ID, Host: r.Host, Verified: true})
 		}
 		return out, nil
-	}, time.Now())
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cutover, err := st.BeginAgyCutover(context.Background(), plan, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}

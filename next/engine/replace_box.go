@@ -10,6 +10,7 @@ import (
 )
 
 type boxRetainer interface {
+	AgyPlaceable(context.Context, contract.HostName) (box.AgyAdmission, error)
 	FenceBox(contract.BoxID) (finish func(committed bool), ok bool)
 	RetainBox(context.Context, store.RetainedAllocation, contract.BoxID) error
 }
@@ -60,6 +61,19 @@ func (s *Service) replaceBox(ctx context.Context, old box.Box, fresh contract.Bo
 	if s.AgyProfile(plan.Profile) {
 		return false, replacementProblem(store.ErrReplacementLegacy)
 	}
+	// Check before touching the source, and again after the old host answers.
+	// The writer rechecks the same admission without taking a driver lock or
+	// making any physical checks inside the transaction.
+	checkTarget := func() *contract.Error {
+		a, err := runtime.AgyPlaceable(ctx, host)
+		if err != nil || !a.Equal(plan.TargetAdmission) {
+			return &contract.Error{Code: contract.ErrConflict, Message: fmt.Sprintf("host %s has no current placement proof; retry once the host is verified", host)}
+		}
+		return nil
+	}
+	if problem := checkTarget(); problem != nil {
+		return false, problem
+	}
 	for _, a := range plan.Allocations {
 		if err := runtime.RetainBox(ctx, a, old.ID); err != nil {
 			return false, &contract.Error{Code: contract.ErrUnavailable, Message: fmt.Sprintf("could not confirm stop of box %s on %s; no replacement started. Restore host access and retry", old.ID, a.Host)}
@@ -71,6 +85,14 @@ func (s *Service) replaceBox(ctx context.Context, old box.Box, fresh contract.Bo
 		if err != nil {
 			return false, failure(err)
 		}
+	}
+	// This write also changes the retained sets of the source hosts. Recheck
+	// the target after any wait for admission. This is a local proof check;
+	// no host operation may run under the admission lock.
+	unlock := s.store.LockAdmission()
+	defer unlock()
+	if problem := checkTarget(); problem != nil {
+		return false, problem
 	}
 	err = s.withConversationProfile(plan.Profile, func(p conversationProfile) error {
 		if p.Harness == contract.HarnessAgy {

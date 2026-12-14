@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/box/podman"
 	"github.com/resident-labs/dyna/contract"
 )
@@ -23,7 +24,14 @@ func (b *Boxes) TerminalArgv(ctx context.Context, host contract.HostName, id con
 		}
 		return []string{"systemd-run", "--user", "--scope", "--quiet", "--", shell, "-l"}, nil
 	}
-	h, err := b.host(ctx, host)
+	if id == "" {
+		h, err := b.host(ctx, host)
+		if err != nil {
+			return nil, err
+		}
+		return h.TerminalArgv(id), nil
+	}
+	h, err := b.boxCommand(ctx, host, id)
 	if err != nil {
 		return nil, err
 	}
@@ -31,11 +39,31 @@ func (b *Boxes) TerminalArgv(ctx context.Context, host contract.HostName, id con
 }
 
 func (b *Boxes) ExecArgv(ctx context.Context, host contract.HostName, id contract.BoxID, argv ...string) ([]string, error) {
-	h, err := b.host(ctx, host)
+	h, err := b.boxCommand(ctx, host, id)
 	if err != nil {
 		return nil, err
 	}
 	return h.ExecArgv(id, argv...), nil
+}
+
+// boxCommand is the host for a command in box id, before any argv exists: never in a workspace the store retains, and,
+// once the Antigravity cutover began, only over the host's proven SSH master.
+func (b *Boxes) boxCommand(ctx context.Context, host contract.HostName, id contract.BoxID) (*podman.Host, error) {
+	h, err := b.host(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	a, _, err := b.Store.AgyAdmission(ctx, host, false)
+	if err != nil {
+		return nil, err
+	}
+	if a.Holds(id) {
+		return nil, box.ErrRetained
+	}
+	if a.Cutover != "" && !h.AgyProven(a) {
+		return nil, fmt.Errorf("host %s is held until its connection is proven free of legacy agy; try again shortly", host)
+	}
+	return h, nil
 }
 
 // engineScopeRunner uses SSH even for the engine host: setsid alone does not
