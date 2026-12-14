@@ -33,14 +33,16 @@ sub volume_identity {
 
 // Apply the same metadata checks during inventory and, under the owning
 // namespace lock, immediately before starting an existing container.
-const agyChecks = `check_mounts() {
+const agyMountChecks = `check_mounts() {
  local mounts dest
- mounts=$(podman container inspect --format '{{range .Mounts}}{{println .Destination}}{{println .Source}}{{end}}' "$@") || exit 33
+ mounts=$(podman container inspect --format '{{range .Mounts}}{{println .Destination}}{{println .Source}}{{end}}' "$@") || return 33
  while IFS= read -r dest; do
   case "$dest" in "$root/agy"|"$root/agy/"*|/opt/agy|/opt/agy/*|/box/state/agy|/box/state/agy/*) exit 32;; esac
  done <<< "$mounts"
 }
-check_volume() {
+`
+
+const agyChecks = agyMountChecks + `check_volume() {
  local name=$1 meta
  meta=$(podman volume inspect --format '{{.Driver}} {{len .Options}} {{.Mountpoint}}' "$name" </dev/null) || exit 33
  [[ $meta == "local 0 $volume_root/$name/_data" ]] || exit 33
@@ -70,15 +72,31 @@ func (h *Host) RequireAgyRetired(ctx context.Context, cutover string) error {
 	return h.proveAgy(ctx, a)
 }
 
-// StartRetiredContainer refuses to reactivate a pre-cutover bind or a
-// workspace with a legacy token, even when starting only to archive it.
+// StartContainer checks the actual binds even for old containers started only to archive.
+func (h *Host) StartContainer(ctx context.Context, id contract.BoxID) error {
+	return h.startContainer(ctx, id, false)
+}
+
+// StartRetiredContainer also rules out historical workspace state after cutover.
 func (h *Host) StartRetiredContainer(ctx context.Context, id contract.BoxID) error {
-	guard := agyChecks + "root=" + quote(h.dataDir) + "\n" + `check_mounts "$id"
-volume_root=$(podman info --format '{{.Store.VolumePath}}') || exit 33
+	return h.startContainer(ctx, id, true)
+}
+
+func (h *Host) startContainer(ctx context.Context, id contract.BoxID, retired bool) error {
+	guard := agyChecks + "root=" + quote(h.dataDir) + "\n" + `check_mounts "$id" || {
+ # An orphan may already be uninspectable. Keep the same narrow recovery
+ # as a failed start and leave the launch failed for reconciliation.
+ recover_removing "$id" || true
+ exit 33
+}
+`
+	if retired {
+		guard += `volume_root=$(podman info --format '{{.Store.VolumePath}}') || exit 33
 [[ $volume_root == /* && -d $volume_root && ! -L $volume_root ]] || exit 33
 check_volume "dyna-box-$id"
 `
-	err := h.startContainer(ctx, id, guard)
+	}
+	err := h.guardedStart(ctx, id, guard)
 	var exit remoteExit
 	if errors.As(err, &exit) && (exit == 32 || exit == 33 || exit == 35) {
 		h.clearProof()

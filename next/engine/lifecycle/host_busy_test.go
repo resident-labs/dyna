@@ -33,6 +33,7 @@ func (v *channelView) Connected(id contract.SessionID) bool {
 func (*channelView) OpenTerminal(contract.SessionID) bool                       { return false }
 func (*channelView) Stale(contract.SessionID) bool                              { return false }
 func (*channelView) SessionClosed(contract.SessionID)                           {}
+func (*channelView) HoldBoxLaunch(context.Context, contract.ProfileName) bool   { return false }
 func (*channelView) BoxStopped(context.Context, contract.SessionID)             {}
 func (*channelView) CompactBeforeStop(context.Context, contract.SessionID) bool { return false }
 

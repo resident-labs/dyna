@@ -28,8 +28,10 @@ type ProviderActivation struct {
 // ProviderActivations is every governed provider and the installation-wide revision, read in one snapshot.
 type ProviderActivations struct {
 	// Revision moves on every change to any provider's row, so an admission read before a change is stale after it.
-	Revision  int64
-	Providers map[contract.AccountProvider]ProviderActivation
+	Revision int64
+	// AgyVerified requires both a serving activation and a verified inventory in this snapshot.
+	AgyVerified bool
+	Providers   map[contract.AccountProvider]ProviderActivation
 }
 
 // Admission is what the engine admitted one session's work on: the provider's activation (zero for a provider not governed
@@ -85,6 +87,9 @@ func (s *Store) ProviderActivations(ctx context.Context) (ProviderActivations, e
 	rows, err := queryAll(ctx, tx, scanActivation, "SELECT "+activationColumns+" FROM provider_activations ORDER BY provider")
 	for _, row := range rows {
 		out.Providers[row.Provider] = row
+	}
+	if err == nil && out.Providers[contract.ProviderAgy].State == contract.ProviderActive {
+		err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM agy_cutover WHERE state='verified')").Scan(&out.AgyVerified)
 	}
 	return out, err
 }

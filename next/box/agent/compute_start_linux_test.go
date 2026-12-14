@@ -316,3 +316,18 @@ func TestLegacyCrewBoot(t *testing.T) {
 	}
 	b.disconnect()
 }
+
+func TestBoxRejectsLegacyAgyHello(t *testing.T) {
+	for _, hello := range []contract.BoxHelloResponse{{Harness: contract.HarnessAgy}, {ComputeOnly: true, Agy: &contract.BoxAgy{}}} {
+		b := boot(t)
+		b.take(contract.MethodBoxHello, nil) <- hello
+		select {
+		case err := <-b.ended:
+			if err == nil || !strings.Contains(err.Error(), "legacy agy") {
+				t.Fatalf("exit: %v", err)
+			}
+		case <-b.ctx.Done():
+			t.Fatal("box accepted a legacy hello")
+		}
+	}
+}

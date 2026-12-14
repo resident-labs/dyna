@@ -255,7 +255,17 @@ func (r *Reconciler) Pass(ctx context.Context) error {
 	}
 	all := make([]box.Box, len(rows))
 	for i := range rows {
-		all[i] = rows[i].Box
+		row := &rows[i]
+		// A persisted run intent is not permission to start a retired harness.
+		// Keep work and cleanup intents intact, including across engine restart.
+		if row.Want == store.WantRun {
+			switch row.State {
+			case contract.BoxPending, contract.BoxStopped, contract.BoxCreating, contract.BoxStarting:
+				row.LaunchHeld = row.LaunchHeld || r.view.HoldBoxLaunch(ctx, row.Profile)
+				row.Agy = false // historical placement preference, never a requirement for PiG
+			}
+		}
+		all[i] = row.Box
 	}
 	// A box counts the CI runners beside it, after the rows, whose places in all follow their rows.
 	runners, runnerRows := r.runnerView()
@@ -339,7 +349,7 @@ func (r *Reconciler) Pass(ctx context.Context) error {
 			}
 			continue
 		}
-		if row.Paused || row.Want != store.WantRun || (b.State != contract.BoxPending && b.State != contract.BoxStopped) || (!row.DueAt.IsZero() && row.DueAt.After(r.now())) {
+		if row.LaunchHeld || row.Paused || row.Want != store.WantRun || (b.State != contract.BoxPending && b.State != contract.BoxStopped) || (!row.DueAt.IsZero() && row.DueAt.After(r.now())) {
 			continue
 		}
 		placement := box.Placement{}
@@ -448,7 +458,7 @@ func (r *Reconciler) Pass(ctx context.Context) error {
 			}
 			continue
 		}
-		if row.Want == store.WantRun && (row.Box.State == contract.BoxCreating || row.Box.State == contract.BoxStarting) || row.Want == store.WantStop && row.Box.State == contract.BoxReady {
+		if !row.LaunchHeld && row.Want == store.WantRun && (row.Box.State == contract.BoxCreating || row.Box.State == contract.BoxStarting) || row.Want == store.WantStop && row.Box.State == contract.BoxReady {
 			if !row.DueAt.IsZero() && row.DueAt.After(r.now()) {
 				continue
 			}

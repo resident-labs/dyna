@@ -57,10 +57,6 @@ func (s *Service) startSession(ctx context.Context, caller contract.Principal, r
 		}
 	}
 
-	legacyAgy, problem := s.agyPlacement(ctx, req.Room, req.Profile, req.Host, req.SameHost)
-	if problem != nil {
-		return contract.SessionStartResponse{}, problem
-	}
 	if req.Host != "" {
 		if req.SameHost {
 			return contract.SessionStartResponse{}, invalid("host and sameHost cannot be used together")
@@ -118,11 +114,6 @@ func (s *Service) startSession(ctx context.Context, caller contract.Principal, r
 		if err != nil {
 			return contract.SessionStartResponse{}, invalid(err.Error())
 		}
-		if req.SameHost && legacyAgy && parent != "" {
-			if problem := s.sameHostAgy(ctx, req.Profile, parent); problem != nil {
-				return contract.SessionStartResponse{}, problem
-			}
-		}
 	}
 	var repo contract.RepoName
 	if roomName == "" {
@@ -156,7 +147,7 @@ func (s *Service) startSession(ctx context.Context, caller contract.Principal, r
 			return contract.SessionStartResponse{}, problem
 		}
 	}
-	session := store.Session{ID: contract.SessionID(sid), Room: req.Room, Name: req.Name, Repo: repo, Profile: req.Profile, Box: contract.BoxID(bid), NewRoomName: roomName, Compose: composeName, GPU: req.GPU, Agy: legacyAgy, Workflow: run}
+	session := store.Session{ID: contract.SessionID(sid), Room: req.Room, Name: req.Name, Repo: repo, Profile: req.Profile, Box: contract.BoxID(bid), NewRoomName: roomName, Compose: composeName, GPU: req.GPU, Workflow: run}
 	event, err := s.event(req.Room, caller, contract.SessionStarted{Session: session.ID, Name: req.Name, Parent: parent, Profile: req.Profile, Goal: req.Goal, DoneWhen: req.DoneWhen, Brief: req.Brief, Workflow: run != nil})
 	if err != nil {
 		return contract.SessionStartResponse{}, failure(err)
@@ -199,7 +190,10 @@ func (s *Service) startSession(ctx context.Context, caller contract.Principal, r
 		return contract.SessionStartResponse{}, failure(err)
 	}
 	var response contract.SessionStartResponse
-	problem = s.withProfile(req.Profile, func(profileView, conversationProfile) *contract.Error {
+	problem := s.withProfile(req.Profile, func(_ profileView, p conversationProfile) *contract.Error {
+		if problem := s.agyPlacement(ctx, p.Harness); problem != nil {
+			return problem
+		}
 		var err error
 		response, err = s.store.StartSession(ctx, session, parent, sizeName, req.Goal, event, initial, "", req.SameHost, req.Host, req.ClientID, s.maxDepth)
 		if err != nil {
@@ -500,7 +494,7 @@ func (s *Service) SessionReplaceBox(ctx context.Context, caller contract.Princip
 	if problem := s.validateSessionHost(ctx, session.Room, req.Host); problem != nil {
 		return result, problem
 	}
-	if _, problem := s.agyPlacement(ctx, session.Room, session.Profile, req.Host, false); problem != nil {
+	if problem := s.agyPlacement(ctx, s.profiles.Harness(session.Profile)); problem != nil {
 		return result, problem
 	}
 	bid, err := id("box_", s.now())
@@ -550,7 +544,7 @@ func (s *Service) SessionRestart(ctx context.Context, caller contract.Principal,
 	if old.State != contract.BoxFailed && old.State != contract.BoxPending {
 		return contract.SessionRestartResponse{}, conflict
 	}
-	if _, problem := s.agyPlacement(ctx, session.Room, session.Profile, req.Host, false); problem != nil {
+	if problem := s.agyPlacement(ctx, s.profiles.Harness(session.Profile)); problem != nil {
 		return contract.SessionRestartResponse{}, problem
 	}
 	if req.Host != "" {
@@ -916,7 +910,7 @@ func (s *Service) SessionSetProfile(ctx context.Context, caller contract.Princip
 		}
 		split := admission.Activation.Account != ""
 		if current.Harness != next.Harness {
-			if problem := s.checkHarnessSwitch(ctx, target, req.Profile, next.Harness, split); problem != nil {
+			if problem := s.checkHarnessSwitch(ctx, target, req.Profile, split); problem != nil {
 				return problem
 			}
 			if !split {

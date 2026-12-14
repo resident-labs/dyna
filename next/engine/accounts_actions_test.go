@@ -365,9 +365,7 @@ EOF
 	if err := st.AddAgyAccount(ctx, "agy_one", "Personal", now); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.ActivateAgyAccount(ctx, "agy_one"); err != nil {
-		t.Fatal(err)
-	}
+	sqlExec(t, st, "INSERT INTO agy_account(one,active) VALUES(1,'agy_one')")
 	if err := st.Write(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, "INSERT INTO agy_limits(account,until) VALUES('agy_one',?)", now.Add(48*time.Hour).UnixMilli())
 		return err
@@ -381,7 +379,7 @@ EOF
 	actions.SetAgyLogin(agylogin.New(agylogin.Config{Layout: layout, NewID: store.NewAgyAccountID, Publish: actions.PublishAgy}))
 
 	got := actions.AgyQuotas(ctx)
-	if len(got) != 1 || got[0].AccountID != "agy_one" || !got[0].Active || len(got[0].Windows) != 1 {
+	if len(got) != 1 || got[0].AccountID != "agy_one" || got[0].Active || len(got[0].Windows) != 1 {
 		t.Fatalf("AgyQuotas = %+v", got)
 	}
 	limits, err := st.AgyLimits(ctx, now)

@@ -28,7 +28,6 @@ import (
 	"github.com/resident-labs/dyna/box/dynaext"
 	"github.com/resident-labs/dyna/box/dynamcp"
 	"github.com/resident-labs/dyna/box/post"
-	"github.com/resident-labs/dyna/box/sandboxmcp"
 	"github.com/resident-labs/dyna/box/shell"
 	"github.com/resident-labs/dyna/box/visual"
 	"github.com/resident-labs/dyna/contract"
@@ -230,7 +229,6 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 	defer server.Close()
 	agentConfig := AgentsConfig{Workspace: workspace, Engine: client, Slots: hello.AgentSlots}
 	var runner *Runner
-	var sandboxTools *sandboxmcp.Server
 	var runnerErrs <-chan error
 	var done <-chan struct{}
 	var h boxHarness
@@ -246,10 +244,7 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 		mux.Handle("/shell/", http.StripPrefix("/shell", jobs.Handler()))
 		mux.Handle("/", ModelRoute(engineSocket))
 		mux.Handle("/dyna/", dynaTools)
-		mux.Handle(agyDynaPath, dynaTools.Agy())
 		runner = &Runner{}
-		sandboxTools = sandboxmcp.New(tools.Bind(contract.ToolScope{Dir: workdir}), runner.Turn, nil)
-		mux.Handle(agySandboxPath, sandboxTools)
 	}
 	go func() { b.errs <- server.Serve(b.listener) }()
 	if runner != nil {
@@ -318,17 +313,6 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 				return err
 			}
 			h, files = crew, crew.Files
-		} else if hello.Harness == contract.HarnessAgy {
-			if err := ListenAgyExit(ctx, engineSocket); err != nil {
-				return fmt.Errorf("agy is not started: the box cannot listen on %s for its exit: %w", contract.AgyExitAddr, err)
-			}
-			session, err := openAgy(ctx, hello, contract.AgyExitAddr, workdir, sessions, contract.AgyStateDir, agyContextFiles, activity, func(text string) { go notice(text) })
-			if err != nil {
-				return err
-			}
-			h, files = session, func() []string { return []string{session.SessionFile()} }
-			steered = func(sender contract.Interrupt) { jobs.StepAside(sender) }
-			sandboxTools.BindAgy(session.Harness)
 		} else {
 			rec, err := adoptHandoff(hello, handoffMarker)
 			if err != nil {

@@ -225,6 +225,7 @@ return await agent('read')`
 	if err := r.st.AddAgyAccount(r.ctx, "test-account", "fixture", r.now()); err != nil {
 		t.Fatal(err)
 	}
+	storetest.EngineObserver(t, r.st, "host")
 	activation := storetest.Activate(t, r.st, contract.ProviderAgy, "test-account")
 	if p := r.s.pigOnly("gem", "workflow workers"); p == nil {
 		t.Fatal("enabled an agy v1 worker")
@@ -331,6 +332,7 @@ func TestAgentDispatchClaimsAndResumesOnlyItsOwnLink(t *testing.T) {
 	if err := r.st.AddAgyAccount(r.ctx, "fixture", "fixture", r.now()); err != nil {
 		t.Fatal(err)
 	}
+	storetest.EngineObserver(t, r.st, "host")
 	activation := storetest.Activate(t, r.st, contract.ProviderAgy, "fixture")
 	r.exec("UPDATE sessions SET profile='gem' WHERE id=?", r.child)
 	r.agentWorkspace(r.child, "compute", "")

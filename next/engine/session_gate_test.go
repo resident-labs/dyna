@@ -60,6 +60,7 @@ func TestGovernedProfileChangeKeepsComputeAndSummarizesPrivately(t *testing.T) {
 	if err := s.store.AddAgyAccount(ctx, "b", "fixture", time.Now()); err != nil {
 		t.Fatal(err)
 	}
+	storetest.EngineObserver(t, s.store, "host")
 	second := storetest.Activate(t, s.store, contract.ProviderAgy, "b")
 	if _, p := s.BoxHello(ctx, caller, contract.BoxHelloRequest{Workspace: "workspace", Conversations: true}); p == nil {
 		t.Fatal("an older agent was allowed to start a model")
@@ -382,15 +383,13 @@ func TestProviderWaitTracksGovernedAgyQuotaWithoutAProxy(t *testing.T) {
 	s, room, _, owner := agySetup(t)
 	ctx := t.Context()
 	s.now = time.Now
-	sid := startOn(t, s, room, "quota", "gem", "hermeslab")
-	readySession(t, s, sid)
 	if err := s.store.AddAgyAccount(ctx, "acct", "fixture", s.now()); err != nil {
 		t.Fatal(err)
 	}
+	storetest.EngineObserver(t, s.store, "host")
 	storetest.Activate(t, s.store, contract.ProviderAgy, "acct")
-	if err := s.store.ActivateAgyAccount(ctx, "acct"); err != nil {
-		t.Fatal(err)
-	}
+	sid := startOn(t, s, room, "quota", "gem", "hermeslab")
+	sqlExec(t, s.store, "UPDATE boxes SET state='ready' WHERE session=?", sid)
 	if _, problem := s.BoxHello(ctx, boxCaller(sid), contract.BoxHelloRequest{ComputeOnly: true, Workspace: "workspace", Conversations: true}); problem != nil {
 		t.Fatal(problem)
 	}
