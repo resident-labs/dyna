@@ -36,12 +36,16 @@ func Run(ctx context.Context, adapter string) error {
 	}
 	switch adapter {
 	case "pig", "smoke":
-	case "agy":
+	case "agy", "vibe":
 		// The socket itself appears only after the first verified attachment.
 		if info, err := os.Lstat(EgressDir); err != nil || !info.IsDir() {
 			return errors.New("missing provider egress mount")
 		}
-		if err := checkAgy(box.AgyBinary, TokenPath); err != nil {
+		if adapter == "vibe" {
+			if err := checkVibe(box.VibeDir, filepath.Dir(VibeEnv)); err != nil {
+				return err
+			}
+		} else if err := checkAgy(box.AgyBinary, TokenPath); err != nil {
 			return err
 		}
 	default:
