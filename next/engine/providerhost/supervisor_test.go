@@ -614,7 +614,7 @@ func TestStopRequiresReceiptedIDGoneAfterRename(t *testing.T) {
 	}
 }
 
-func TestFailedLookupAllowsOnlyStrictReconnect(t *testing.T) {
+func TestFailedLookupDoesNotStartLink(t *testing.T) {
 	for adapter, setup := range map[string]func(*testing.T) (*Supervisor, private.Activation){"pig": fixture, "agy": proofFixture} {
 		t.Run(adapter, func(t *testing.T) {
 			s, a := setup(t)
@@ -628,12 +628,14 @@ func TestFailedLookupAllowsOnlyStrictReconnect(t *testing.T) {
 			}
 			check := func(t *testing.T, ctx context.Context) {
 				t.Helper()
+				if err := s.Retire(ctx, a, "session", "generation"); !errors.Is(err, ErrDisconnected) || errors.Is(err, ErrRuntimeLost) {
+					t.Fatalf("failed retirement lookup: %v", err)
+				}
 				for _, err := range []error{
-					s.Retire(ctx, a, "session", "generation"),
 					s.Serve(ctx, a, "session", "generation", http.NotFoundHandler()),
 					s.Resume(ctx, a, "session", "generation", http.NotFoundHandler()),
 				} {
-					if !errors.Is(err, ErrDisconnected) || errors.Is(err, ErrRuntimeLost) {
+					if !errors.Is(err, ErrDisconnected) || errors.Is(err, ErrRuntimeLost) || !errors.Is(err, ErrLinkNotStarted) {
 						t.Fatalf("failed observation: %v", err)
 					}
 				}
@@ -690,7 +692,7 @@ func TestRunningContainerWithoutInit(t *testing.T) {
 				t.Fatal(err)
 			}
 			resume := func() error { return s.Resume(ctx, a, "session", "generation", http.NotFoundHandler()) }
-			if err := resume(); !errors.Is(err, ErrDisconnected) {
+			if err := resume(); !errors.Is(err, ErrDisconnected) || errors.Is(err, ErrLinkNotStarted) {
 				t.Fatalf("transient exec: %v", err)
 			}
 			// Now Podman still says running, but the recorded init is dead.

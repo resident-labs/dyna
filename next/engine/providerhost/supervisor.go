@@ -34,6 +34,7 @@ import (
 
 var (
 	errLookup                = errors.New("could not inspect provider container")
+	ErrLinkNotStarted        = errors.New("provider link process did not start")
 	ErrDisconnected          = errors.New("provider link disconnected")
 	ErrRuntimeLost           = errors.New("provider runtime identity lost")
 	ErrConversationLost      = errors.New("provider conversation lost: reconcile before a fresh generation")
@@ -474,8 +475,7 @@ func (s *Supervisor) link(ctx context.Context, a private.Activation, session con
 	defer cancel()
 	id, running, err := lookup(check, a)
 	if err != nil {
-		// Failed observation denies this link, not the activation. Only the
-		// engine may retry with Resume, never by recreating the worker.
+		// Failed observation denies this link, not the activation.
 		if err == errLookup {
 			return nil, ErrDisconnected
 		}
@@ -537,31 +537,33 @@ func (s *Supervisor) Resume(ctx context.Context, a private.Activation, session c
 
 func (s *Supervisor) serve(ctx context.Context, a private.Activation, session contract.SessionID, generation string, handler http.Handler, op string) error {
 	if handler == nil {
-		return errors.New("missing runtime handler")
+		return fmt.Errorf("%w: missing runtime handler", ErrLinkNotStarted)
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	// Only failures before cmd.Start succeeds prove the worker could not
+	// have seen this attempt. Even an immediate exec EOF is ambiguous.
 	cmd, err := s.link(ctx, a, session, generation, op)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", ErrLinkNotStarted, err)
 	}
 	pair, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", ErrLinkNotStarted, err)
 	}
 	local, remote := os.NewFile(uintptr(pair[0]), "runtime-server"), os.NewFile(uintptr(pair[1]), "runtime-link")
 	conn, err := net.FileConn(local)
 	local.Close()
 	if err != nil {
 		remote.Close()
-		return err
+		return fmt.Errorf("%w: %w", ErrLinkNotStarted, err)
 	}
 	defer conn.Close()
 	cmd.Stdin, cmd.Stdout = remote, remote
 	err = cmd.Start()
 	remote.Close()
 	if err != nil {
-		return errors.New("could not open provider link")
+		return ErrLinkNotStarted
 	}
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
