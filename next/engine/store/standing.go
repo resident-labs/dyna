@@ -204,21 +204,66 @@ func (s *Store) PrepareSettlement(ctx context.Context, k Settlement) (bool, erro
 	return stopped, err
 }
 
+// StandingBox is the exact allocation a retaining stop must cover. A newer
+// settlement attempt needs its own evidence, even for the same cycle.
+type StandingBox struct {
+	key                                Settlement
+	ID                                 contract.BoxID
+	Room                               contract.RoomID
+	Allocation                         RetainedAllocation
+	created, updated, launch, creation int64
+	image, harness, outcome            string
+}
+
+// Read the same proof before host I/O and in the write that advances the cycle.
+// A prior failed placement can still hold a runnable box. Never ignore its debt.
+func (s *Store) StoppedStandingBox(ctx context.Context, key Settlement) (StandingBox, error) {
+	return stoppedStandingBox(ctx, s.Read(), key)
+}
+
+func stoppedStandingBox(ctx context.Context, q rowQuerier, key Settlement) (StandingBox, error) {
+	p := StandingBox{key: key}
+	a := &p.Allocation
+	err := q.QueryRowContext(ctx, `SELECT b.id,s.room,b.host,b.slice,reg.id,reg.ssh,b.created_at,b.updated_at,b.launch_gen,b.create_generation,b.image,b.harness,c.state
+ FROM standing_tasks t JOIN task_cycles c ON c.lead=t.lead
+ JOIN sessions s ON s.id=t.lead AND s.room=c.room JOIN rooms r ON r.id=s.room
+ JOIN boxes b ON b.session=s.id JOIN hosts h ON h.name=b.host
+ JOIN host_registrations reg ON reg.host=b.host AND reg.ssh=h.ssh AND reg.closed_at=0
+ WHERE t.lead=? AND t.cycle=? AND t.settlement=? AND t.state='settling' AND c.state!='running'
+ AND s.state='open' AND s.closed_at IS NULL AND r.state='open' AND s.shell_jobs=0
+ AND b.state='stopped' AND b.want='stop' AND h.state='ready' AND NOT h.exec_only AND h.ssh!=''
+ AND NOT EXISTS(SELECT 1 FROM room_leftovers WHERE box=b.id)
+ AND NOT EXISTS(SELECT 1 FROM retained_boxes WHERE box=b.id)
+ AND NOT EXISTS(SELECT 1 FROM turns WHERE session=s.id AND ended_at IS NULL)
+ AND NOT EXISTS(SELECT 1 FROM runtime_workers WHERE session=s.id)
+ AND NOT EXISTS(SELECT 1 FROM session_conversations WHERE session=s.id)
+ AND NOT EXISTS(SELECT 1 FROM session_handoffs WHERE session=s.id)`, key.Lead, key.Cycle, key.Attempt).Scan(
+		&p.ID, &p.Room, &a.Host, &a.Slice, &a.Registration, &a.SSH, &p.created, &p.updated, &p.launch, &p.creation, &p.image, &p.harness, &p.outcome)
+	if errors.Is(err, sql.ErrNoRows) {
+		return p, errors.New("the standing task needs a stopped box on its registered host with no outstanding work or prior allocations")
+	}
+	return p, err
+}
+
 // Commit the host snapshot under the same launch and request fences as the
 // physical stop. A future tick checks that no intervening launch replaced it.
-func (s *Store) RearmStanding(ctx context.Context, k Settlement, recheck func(*sql.Tx) error) error {
+func (s *Store) RearmStanding(ctx context.Context, proof StandingBox, current func() bool) error {
 	return s.Write(ctx, func(tx *sql.Tx) error {
-		if err := recheck(tx); err != nil {
+		k := proof.key
+		snapshot, err := stoppedStandingBox(ctx, tx, k)
+		if err != nil {
 			return err
+		}
+		if snapshot != proof {
+			return errors.New("the standing task or its box changed during the stop")
+		}
+		if !current() {
+			return errors.New("the standing task connection changed during the stop")
 		}
 		now := time.Now().UnixMilli()
 		result, err := tx.ExecContext(ctx, `UPDATE standing_tasks SET state='waiting',due_at=?1+every_ms,
-    (proved_box,proved_registration,proved_launch,proved_update)=(SELECT b.id,reg.id,b.launch_gen,b.updated_at
-     FROM boxes b JOIN hosts h ON h.name=b.host JOIN host_registrations reg ON reg.host=h.name AND reg.ssh=h.ssh AND reg.closed_at=0
-     WHERE b.session=lead AND b.state='stopped' AND b.want='stop')
-   WHERE lead=?2 AND cycle=?3 AND settlement=?4 AND state='settling' AND due_at>?1
-   AND NOT EXISTS(SELECT 1 FROM runtime_workers WHERE session=?2)
-   AND NOT EXISTS(SELECT 1 FROM session_conversations WHERE session=?2)`, now, k.Lead, k.Cycle, k.Attempt)
+   proved_box=?5,proved_registration=?6,proved_launch=?7,proved_update=?8
+   WHERE lead=?2 AND cycle=?3 AND settlement=?4 AND state='settling' AND due_at>?1`, now, k.Lead, k.Cycle, k.Attempt, proof.ID, proof.Allocation.Registration, proof.launch, proof.updated)
 		if err != nil {
 			return err
 		}

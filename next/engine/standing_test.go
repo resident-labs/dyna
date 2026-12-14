@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -106,7 +105,7 @@ func TestStandingEnrollmentAndSuspension(t *testing.T) {
 	if _, p := s.TaskCancel(ctx, root, contract.TaskCancelRequest{Lead: lead}); p != nil {
 		t.Fatal(p)
 	}
-	if err := st.RearmStanding(ctx, pending[0], func(*sql.Tx) error { return nil }); !errors.Is(err, store.ErrStandingChanged) {
+	if err := s.settleStanding(ctx, pending[0]); !errors.Is(err, store.ErrStandingChanged) {
 		t.Fatalf("rearm after cancellation: %v", err)
 	}
 	if _, p := s.TaskResume(ctx, root, resume); p == nil || task().State != contract.TaskCancelled {
@@ -211,7 +210,11 @@ func TestStandingRestartAndFreshCycle(t *testing.T) {
 	restart()
 	// Stopped is not sufficient. A failed proof rolls back the whole transition.
 	failed := errors.New("lost acknowledgement")
-	if err := st.RearmStanding(ctx, key, func(*sql.Tx) error { return failed }); !errors.Is(err, failed) {
+	runtime := &standingBoxes{err: failed}
+	s.boxes = runtime
+	resetLifecycle(s)
+	sqlExec(t, st, `UPDATE hosts SET ssh='user@host' WHERE name='host'`)
+	if err := s.settleStanding(ctx, key); !errors.Is(err, failed) {
 		t.Fatalf("failed proof: %v", err)
 	}
 	if err := st.CheckTaskAdmission(ctx, lead); !errors.Is(err, store.ErrTaskEnded) {
@@ -229,11 +232,8 @@ func TestStandingRestartAndFreshCycle(t *testing.T) {
 	if err == nil || err.Error() != "prior provider requests still in flight" {
 		t.Fatalf("handler was not a barrier: %v", err)
 	}
-	runtime := &standingBoxes{}
-	s.boxes = runtime
-	resetLifecycle(s)
-	sqlExec(t, st, `UPDATE hosts SET ssh='user@host' WHERE name='host'`)
-	if err := s.settleStanding(ctx, key); err != nil || runtime.stops != 1 || runtime.fenced {
+	runtime.err = nil
+	if err := s.settleStanding(ctx, key); err != nil || runtime.stops != 2 || runtime.fenced {
 		t.Fatalf("stop proof: %+v %v", runtime, err)
 	}
 	restart()

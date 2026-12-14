@@ -112,12 +112,7 @@ func (s *Service) settleStanding(ctx context.Context, key store.Settlement) erro
 	if busy {
 		return errors.New("prior provider requests still in flight")
 	}
-	release, recheck, err := s.fenceStandingBox(ctx, key.Lead, key.Cycle)
-	if err != nil {
-		return err
-	}
-	defer release()
-	if err := s.store.RearmStanding(ctx, key, recheck); err != nil {
+	if err := s.fenceStandingBox(ctx, key); err != nil {
 		return err
 	}
 	select {

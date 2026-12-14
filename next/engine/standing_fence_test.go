@@ -14,6 +14,7 @@ type standingBoxes struct {
 	fenced, busy, changed bool
 	stops                 int
 	err                   error
+	onStop                func()
 }
 
 func (b *standingBoxes) FenceBox(contract.BoxID) (func(bool), bool) {
@@ -29,6 +30,9 @@ func (b *standingBoxes) RearmStandingBox(_ context.Context, a store.RetainedAllo
 		return nil, errors.New("unfenced or unregistered stop")
 	}
 	b.stops++
+	if b.onStop != nil {
+		b.onStop()
+	}
 	return func() bool { return !b.changed && b.fenced }, b.err
 }
 
@@ -43,9 +47,10 @@ func TestStandingBoxStopProof(t *testing.T) {
  INSERT INTO task_cycles(lead,room,client_id,goal,started_at,deadline,state) SELECT session,room,'client',number,1,2,'done' FROM goals WHERE session=?1;
  INSERT INTO task_sessions(session,lead) VALUES(?1,?1);
  INSERT INTO standing_tasks(lead,cycle,state,every_ms,duration_ms,due_at,goal_text,done_when,brief) VALUES(?1,1,'settling',60000,3600000,9999999999999,'A','B','')`, lead)
+	key := store.Settlement{Lead: lead, Cycle: 1}
 	refuse := func() {
 		t.Helper()
-		if release, _, err := s.fenceStandingBox(ctx, lead, 1); err == nil || release != nil || runtime.fenced {
+		if err := s.fenceStandingBox(ctx, key); err == nil || runtime.fenced {
 			t.Fatalf("accepted unproved stop or leaked fence: %v %+v", err, runtime)
 		}
 	}
@@ -67,27 +72,15 @@ func TestStandingBoxStopProof(t *testing.T) {
 	runtime.err = errors.New("unconfirmed stop")
 	refuse()
 	runtime.err = nil
-	release, recheck, err := s.fenceStandingBox(ctx, lead, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if runtime.stops != 2 || !runtime.fenced {
-		t.Fatalf("stop or fence missing: %+v", runtime)
-	}
-	if err := s.store.Write(ctx, recheck); err != nil {
-		t.Fatal(err)
-	}
 	runtime.changed = true
-	if err := s.store.Write(ctx, recheck); err == nil {
-		t.Fatal("lost listener proof accepted")
-	}
+	refuse()
 	runtime.changed = false
-	sqlExec(t, s.store, `UPDATE hosts SET ssh='user@other' WHERE name='host'; UPDATE hosts SET ssh='user@host' WHERE name='host'`)
-	if err := s.store.Write(ctx, recheck); err == nil {
-		t.Fatal("same address with a different host registration accepted")
+	runtime.onStop = func() {
+		sqlExec(t, s.store, `UPDATE hosts SET ssh='user@other' WHERE name='host'; UPDATE hosts SET ssh='user@host' WHERE name='host'`)
 	}
-	release()
-	if runtime.fenced {
-		t.Fatal("release permanently retired the reusable ID")
+	refuse()
+	runtime.onStop = nil
+	if err := s.fenceStandingBox(ctx, key); err != nil || runtime.fenced || runtime.stops != 4 {
+		t.Fatalf("stop proof: %+v %v", runtime, err)
 	}
 }
