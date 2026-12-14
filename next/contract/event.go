@@ -307,6 +307,7 @@ type TurnEnded struct {
 	Unread []DeliverySeq `json:"-"`
 	// ModelRetryAfterSeconds carries the harness's reset hint to TurnOutputRequest.
 	ModelRetryAfterSeconds int64 `json:"-"`
+	AgyModelQuotaUntil     int64 `json:"-"`
 }
 
 type ConversationRead struct {

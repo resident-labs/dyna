@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"slices"
 	"time"
@@ -207,12 +208,25 @@ func (s *Service) RuntimeTurnOutput(ctx context.Context, c private.Conversation,
 	}
 	response, problem := s.TurnOutput(ctx, contract.Principal{Kind: contract.PrincipalSession, Session: c.Session}, out)
 	if problem == nil {
+		// Only an authenticated first settlement is evidence. The ordinary
+		// box output route and replay acknowledgments never report it. This
+		// observation has no effect on admission, retry or account selection.
+		if session.Turn == out.Turn && confirmedAgyModelQuota(c, out, s.now()) {
+			slog.Info("Antigravity model quota exhausted", "generation", c.Activation.Generation, "model", c.Model.ID, "reset", time.UnixMilli(out.AgyModelQuotaUntil).UTC())
+		}
 		if handle, ok := s.lookupSession(c.Session); ok {
 			handle.RuntimeSettled(out.Turn)
 			handle.Unlock()
 		}
 	}
 	return response, problem
+}
+
+// The model and serving generation belong to the checked link, not the worker.
+func confirmedAgyModelQuota(c private.Conversation, out contract.TurnOutputRequest, now time.Time) bool {
+	return c.Activation.Provider == contract.ProviderAgy && c.Model.ID != "" && out.Model == c.Model.ID &&
+		out.Outcome == contract.TurnFailed && out.Cause == contract.CauseModelFailed && out.ModelRetryAfterSeconds > 0 &&
+		out.AgyModelQuotaUntil > now.UnixMilli() && out.AgyModelQuotaUntil <= now.Add(time.Duration(out.ModelRetryAfterSeconds)*time.Second+time.Second).UnixMilli()
 }
 
 func (s *Service) RuntimeDeliveryDone(ctx context.Context, c private.Conversation, turn contract.TurnID, req contract.DeliveryDoneRequest) (contract.DeliveryDoneResponse, *contract.Error) {
