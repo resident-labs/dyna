@@ -28,3 +28,9 @@ func TestDegradedHostRefusesNewAllocationsNotWakes(t *testing.T) {
 		}
 	}
 }
+
+func TestExecOnlyNeverOfferedToCI(t *testing.T) {
+	if got := box.RunnerHosts([]box.Host{{State: box.HostReady, ExecOnly: true, CI: true}}); len(got) != 0 {
+		t.Fatal("stale CI switch offered an exec-only host")
+	}
+}

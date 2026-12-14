@@ -523,3 +523,17 @@ func TestRootOnlyAddonsAreMountedOnlyInARootsBox(t *testing.T) {
 		}
 	}
 }
+
+type execOnlyInstructions struct{ instructionStore }
+
+func (execOnlyInstructions) Hosts(context.Context) ([]box.Host, error) {
+	return []box.Host{{Name: "exec", ExecOnly: true}}, nil
+}
+
+func TestPublishInstructionsSkipsExecOnly(t *testing.T) {
+	b := &Boxes{Store: execOnlyInstructions{}, Layout: box.Layout{Data: t.TempDir(), HostData: t.TempDir()}, hosts: map[contract.HostName]*podman.Host{"exec": {}}}
+	b.publishInstructions(t.Context())
+	if len(b.instructionSynced) > 0 {
+		t.Fatal("instruction sync started for exec-only host")
+	}
+}

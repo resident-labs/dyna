@@ -66,9 +66,7 @@ func (s *Service) HostSet(ctx context.Context, caller contract.Principal, req co
 		return contract.HostSetResponse{}, failure(err)
 	}
 	if execOnly && (req.Agents != nil && *req.Agents || req.CI != nil && *req.CI) {
-		if err := s.promoteHost(ctx, req.Host, req.OwnerOnlyAdmin); err != nil {
-			return contract.HostSetResponse{}, invalid(err.Error())
-		}
+		return contract.HostSetResponse{}, invalid("exec-only hosts cannot enable agents or CI without full verification; choose a verified compute host")
 	}
 	if err := s.store.SetHostSwitches(ctx, req.Host, req.Agents, req.CI, req.CIScale, req.ClearCreateProblem, func(room contract.RoomID, body contract.EventBody) (contract.Event, error) {
 		return s.event(room, caller, body)
