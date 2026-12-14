@@ -15,7 +15,7 @@ import (
 // A legacy host sign-in does not enable them.
 func (s *Service) agyAvailable(ctx context.Context) bool {
 	snapshot, err := s.store.ProviderActivations(ctx)
-	return err == nil && snapshot.AgyVerified
+	return err == nil && snapshot.AgyServing
 }
 
 // Resolve under the same profile lock as session dispatch. Retry only the

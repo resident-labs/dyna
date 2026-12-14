@@ -26,6 +26,7 @@ import (
 type AgyCutover struct {
 	ID       string
 	Verified bool
+	Isolated bool // provider isolation, not evidence of legacy cleanup
 }
 
 // HostRegistration is one registration of a host in the ledger: a host added, or its SSH target changed, opens one, and
@@ -139,7 +140,7 @@ func (s *Store) AgyInspectionCurrent(ctx context.Context, snapshot HostRegistrat
 	}
 	defer tx.Rollback()
 	var current bool
-	if err := tx.QueryRowContext(ctx, "SELECT "+hostLedgerRevision+"=? AND NOT EXISTS(SELECT 1 FROM agy_cutover)", snapshot.Revision).Scan(&current); err != nil || !current {
+	if err := tx.QueryRowContext(ctx, "SELECT "+hostLedgerRevision+"=? AND NOT EXISTS(SELECT 1 FROM agy_cutover WHERE state!='isolated')", snapshot.Revision).Scan(&current); err != nil || !current {
 		return false, err
 	}
 	open, err := registrationRows(ctx, tx, true)
@@ -148,7 +149,7 @@ func (s *Store) AgyInspectionCurrent(ctx context.Context, snapshot HostRegistrat
 
 // AgyCutover reads the cutover; ok is false before it starts.
 func (s *Store) AgyCutover(ctx context.Context) (cutover AgyCutover, ok bool, err error) {
-	err = s.read.QueryRowContext(ctx, "SELECT id,state='verified' FROM agy_cutover WHERE one=1").Scan(&cutover.ID, &cutover.Verified)
+	err = s.read.QueryRowContext(ctx, "SELECT id,state='verified',state='isolated' FROM agy_cutover WHERE one=1").Scan(&cutover.ID, &cutover.Verified, &cutover.Isolated)
 	if errors.Is(err, sql.ErrNoRows) {
 		return AgyCutover{}, false, nil
 	}
@@ -197,7 +198,7 @@ func (s *Store) AgyAdmission(ctx context.Context, host contract.HostName, mutate
 }
 
 func agyAdmission(ctx context.Context, tx sqlQuery, host contract.HostName) (out box.AgyAdmission, err error) {
-	err = tx.QueryRowContext(ctx, "SELECT r.id,r.ssh,coalesce((SELECT id FROM agy_cutover WHERE one=1),''),h.engine_host IS NOT 0,h.exec_only FROM host_registrations r JOIN hosts h ON h.name=r.host AND h.ssh=r.ssh WHERE r.host=? AND r.closed_at=0 AND r.ssh!=''", host).Scan(&out.Registration, &out.Destination, &out.Cutover, &out.Engine, &out.ExecOnly)
+	err = tx.QueryRowContext(ctx, "SELECT r.id,r.ssh,coalesce((SELECT id FROM agy_cutover WHERE one=1),''),EXISTS(SELECT 1 FROM agy_cutover WHERE state='isolated'),h.engine_host IS NOT 0,h.exec_only FROM host_registrations r JOIN hosts h ON h.name=r.host AND h.ssh=r.ssh WHERE r.host=? AND r.closed_at=0 AND r.ssh!=''", host).Scan(&out.Registration, &out.Destination, &out.Cutover, &out.Isolated, &out.Engine, &out.ExecOnly)
 	if errors.Is(err, sql.ErrNoRows) {
 		return out, fmt.Errorf("host %s: %w", host, ErrNotFound)
 	}
@@ -245,11 +246,11 @@ func (s *Store) AgyReproof(ctx context.Context, admission box.AgyAdmission) (Agy
 
 func agyReproof(ctx context.Context, q sqlQuery, admission box.AgyAdmission) (AgyReproof, error) {
 	out := AgyReproof{Registration: admission.Registration}
-	var verified bool
-	if err := q.QueryRowContext(ctx, "SELECT id,state='verified',"+hostLedgerRevision+" FROM agy_cutover WHERE one=1").Scan(&out.Cutover, &verified, &out.Ledger); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	var verified, isolated bool
+	if err := q.QueryRowContext(ctx, "SELECT id,state='verified',state='isolated',"+hostLedgerRevision+" FROM agy_cutover WHERE one=1").Scan(&out.Cutover, &verified, &isolated, &out.Ledger); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return AgyReproof{}, err
 	}
-	if out.Cutover == "" || out.Cutover != admission.Cutover {
+	if out.Cutover == "" || out.Cutover != admission.Cutover || isolated != admission.Isolated {
 		return AgyReproof{}, errors.New("the Antigravity cutover is not the one the host was admitted under")
 	}
 	var identified, unique bool
@@ -517,7 +518,7 @@ func (s *Store) BeginAgyCutover(ctx context.Context, plan AgyCutoverPlan, now ti
 	}
 	var cutover AgyCutover
 	err := s.Write(ctx, func(tx *sql.Tx) error {
-		err := tx.QueryRowContext(ctx, "SELECT id,state='verified' FROM agy_cutover WHERE one=1").Scan(&cutover.ID, &cutover.Verified)
+		err := tx.QueryRowContext(ctx, "SELECT id,state='verified',state='isolated' FROM agy_cutover WHERE one=1").Scan(&cutover.ID, &cutover.Verified, &cutover.Isolated)
 		if err == nil || !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}

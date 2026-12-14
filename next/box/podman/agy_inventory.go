@@ -34,10 +34,16 @@ sub volume_identity {
 // Apply the same metadata checks during inventory and, under the owning
 // namespace lock, immediately before starting an existing container.
 const agyMountChecks = `check_mounts() {
- local mounts dest
- mounts=$(podman container inspect --format '{{range .Mounts}}{{println .Destination}}{{println .Source}}{{end}}' "$@") || return 33
+ local mounts dest source
+ mounts=$(podman container inspect --format '{{range .Mounts}}{{println .Destination}}{{printf "S%s\n" .Source}}{{end}}' "$@") || return 33
  while IFS= read -r dest; do
-  case "$dest" in "$root/agy"|"$root/agy/"*|/opt/agy|/opt/agy/*|/box/state/agy|/box/state/agy/*) exit 32;; esac
+  case "$dest" in
+   S/*)
+    source=${dest#S}
+    case "$source" in /|"$root/agy"|"$root/agy/"*) exit 32;; esac
+    [[ "$root/agy" != "$source/"* ]] || exit 32;;
+   /|/opt|/opt/agy|/opt/agy/*|/box/state|/box/state/agy|/box/state/agy/*) exit 32;;
+  esac
  done <<< "$mounts"
 }
 `
@@ -47,7 +53,7 @@ const agyChecks = agyMountChecks + `check_volume() {
  meta=$(podman volume inspect --format '{{.Driver}} {{len .Options}} {{.Mountpoint}}' "$name" </dev/null) || exit 33
  [[ $meta == "local 0 $volume_root/$name/_data" ]] || exit 33
  podman unshare perl -MFcntl=:DEFAULT -MErrno=ENOENT -e '` + agyVolumeIdentity + `
- volume_identity($ARGV[0],0);' -- "$volume_root/$name" </dev/null || exit $?
+ volume_identity($ARGV[0],$ARGV[1]);' -- "$volume_root/$name" "${2:-0}" </dev/null || exit $?
 }
 `
 

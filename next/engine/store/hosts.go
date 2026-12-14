@@ -162,7 +162,7 @@ func (e *HostHeldError) Error() string {
 // Begin refuses provisioning and draining hosts. Until verification, defer
 // both transitions: a pool script could otherwise destroy a machine before
 // RemoveHost gets a chance to refuse.
-const agyVerifying = `EXISTS (SELECT 1 FROM agy_cutover WHERE state!='verified')`
+const agyVerifying = `EXISTS (SELECT 1 FROM agy_cutover WHERE state NOT IN ('verified','isolated'))`
 
 // hostHeld reads what keeps a host, so nothing that needs it goes with it. A deleted box holds nothing, though it keeps its host.
 // Without boxes, only what is not a box counts, for a removal that discards the boxes.

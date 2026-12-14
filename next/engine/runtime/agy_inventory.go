@@ -22,7 +22,7 @@ func (b *Boxes) Verify(ctx context.Context, cutover string, snapshot store.HostR
 	if err != nil {
 		return nil, err
 	}
-	if cutover == "" && begun || cutover != "" && (!begun || held.Verified || held.ID != cutover) {
+	if cutover == "" && begun && !held.Isolated || cutover != "" && (!begun || held.Verified || held.Isolated || held.ID != cutover) {
 		return nil, errors.New("no matching agy cutover hold")
 	}
 	open := snapshot.Open()
@@ -141,6 +141,16 @@ func (b *Boxes) boxLaunch(ctx context.Context, h *podman.Host) (boxLaunch, error
 	if err := h.RequireAgyRetired(ctx, cutover); err != nil {
 		release()
 		return boxLaunch{}, fmt.Errorf("host quarantined until legacy agy is verified retired: %w", err)
+	}
+	// The launch lease pins the mode. In isolation the namespace guard
+	// checks volume identity without banning historical workspace directories.
+	a, err := h.CommandAdmission(ctx, "")
+	if err != nil {
+		release()
+		return boxLaunch{}, err
+	}
+	if a.Isolated {
+		return boxLaunch{start: h.StartContainer, release: release}, nil
 	}
 	return boxLaunch{start: h.StartRetiredContainer, release: release}, nil
 }

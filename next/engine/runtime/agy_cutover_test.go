@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/box/podman"
@@ -117,7 +118,7 @@ func (s launchStore) Session(context.Context, contract.SessionID) (store.Session
 // Run the production namespace and startup commands against scripted Podman.
 // The inventory may have been clean before a stopped container was restored.
 func TestWarmStartRechecksTheContainer(t *testing.T) {
-	for _, phase := range []string{"before", "after"} {
+	for _, phase := range []string{"before", "after", "isolated"} {
 		t.Run(phase, func(t *testing.T) {
 			ctx := t.Context()
 			st, err := store.Open(t.TempDir())
@@ -131,6 +132,14 @@ func TestWarmStartRechecksTheContainer(t *testing.T) {
 			var held store.AgyCutover
 			if phase == "after" {
 				held = storetest.BeginAgyCutover(t, st)
+			} else if phase == "isolated" {
+				if _, _, err := st.BeginIsolatedAgySwitch(ctx, "fixture", time.Now()); err != nil {
+					t.Fatal(err)
+				}
+				held, _, err = st.AgyCutover(ctx)
+				if err != nil || !held.Isolated {
+					t.Fatal(held, err)
+				}
 			}
 			root := t.TempDir()
 			t.Setenv("ROOT", root)
@@ -145,7 +154,9 @@ case "$1 $2" in
    case $SCENARIO in
     bind) echo /opt/agy/account;;
     executable) echo /opt/agy/antigravity;;
-    source) echo "$ROOT/agy/accounts/main";;
+    source) echo "S$ROOT/agy/accounts/main";;
+    ancestor) echo "S$ROOT";;
+    root) echo "S/";;
     failed) exit 125;;
     state) mkdir -p "$ROOT/volumes/dyna-box-box_1/_data/state/agy";;
    esac
@@ -173,7 +184,11 @@ esac`} {
 				}
 			}
 			for _, state := range []contract.BoxState{contract.BoxStopped, contract.BoxClosing} {
-				h, err := podman.New("ssh://host", t.TempDir(), "host", &inventoryRunner{native: true, cutover: held.ID}, root)
+				runner := &inventoryRunner{native: true, cutover: held.ID}
+				if phase == "isolated" {
+					runner.state = 35
+				}
+				h, err := podman.New("ssh://host", t.TempDir(), "host", runner, root)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -185,11 +200,11 @@ esac`} {
 				}
 				b := &Boxes{Store: launchStore{closingStore{state: state}, st}, Layout: box.Layout{HostData: root}, hosts: map[contract.HostName]*podman.Host{"host": h}, restored: map[contract.HostName]bool{"host": true}, installed: map[contract.HostName]bool{"host": true}}
 				b.binOnce.Do(func() { b.binSum = stagePinnedFixture(t, b.Layout.HostBin(), []byte("fake")) })
-				for _, scenario := range []string{"bind", "executable", "source", "failed", "state", "clean"} {
+				for _, scenario := range []string{"bind", "executable", "source", "ancestor", "root", "failed", "state", "clean"} {
 					t.Setenv("SCENARIO", scenario)
 					err := b.Start(ctx, "box_1")
 					ran, readErr := os.ReadFile(root + "/started")
-					if scenario == "clean" || phase == "before" && scenario == "state" {
+					if scenario == "clean" || phase != "after" && scenario == "state" {
 						if err != nil || string(ran) != "box_1\n" {
 							t.Fatalf("%s/%s: %v %s", state, scenario, err, ran)
 						}
@@ -200,6 +215,18 @@ esac`} {
 						t.Fatalf("%s/%s: err=%v, start=%s", state, scenario, err, ran)
 					}
 					if scenario == "state" {
+						if phase == "isolated" {
+							if runner.inventoryReads != 0 {
+								t.Fatal("isolated launch scanned host")
+							}
+							epoch, err := h.BoxEpoch(ctx, "box_1")
+							if err != nil {
+								t.Fatal(err)
+							}
+							if err := h.RemoveBox(ctx, "box_1", epoch, true, ""); err == nil || !strings.Contains(err.Error(), "quarantined") {
+								t.Fatalf("legacy state purge: %v", err)
+							}
+						}
 						if err := os.Remove(root + "/volumes/dyna-box-box_1/_data/state/agy"); err != nil {
 							t.Fatal(err)
 						}

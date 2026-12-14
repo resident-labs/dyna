@@ -37,7 +37,7 @@ func (p *EnginePlacement) Matches(host contract.HostName, a box.AgyAdmission) bo
 // cutover can have a strict (zero activation) witness. Neither may take work.
 const placementEngine = `SELECT h.name FROM hosts h
  WHERE h.state='ready' AND ` + soleEngine + `
- AND EXISTS(SELECT 1 FROM agy_cutover WHERE state='verified')`
+ AND EXISTS(SELECT 1 FROM agy_cutover WHERE state IN ('verified','isolated'))`
 
 // PlacementEngine finds the one host worth inspecting before taking admission.
 func (s *Store) PlacementEngine(ctx context.Context) (contract.HostName, error) {
