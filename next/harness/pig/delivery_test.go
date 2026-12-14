@@ -246,6 +246,30 @@ func TestSteerAndFollowUpRecordTheirDeliveries(t *testing.T) {
 	}
 }
 
+// Steers queued during one tool batch reach the next request together, though the session's settings file names no
+// steering mode.
+func TestSteersQueuedDuringAToolBatchReachTheModelTogether(t *testing.T) {
+	model := pigtest.NewModel([]pigtest.Block{{Tool: "queue", Input: `{}`}}, []pigtest.Block{{Text: "steered"}}, []pigtest.Block{{Text: "one at a time"}})
+	var h *Harness
+	h = open(t, model, extension.NamedInlineExtension{Name: "test-queue", Factory: func(api extension.API) error {
+		api.RegisterTool(extension.ToolDefinition{
+			Name: "queue", Label: "queue", Description: "Queues two steers.", Parameters: json.RawMessage(`{"type":"object","properties":{}}`),
+			Execute: func(ctx context.Context, _ string, _ json.RawMessage, _ extension.AgentToolUpdateCallback) (extension.AgentToolResult, error) {
+				return extension.AgentToolResult{}, errors.Join(h.Steer(ctx, contract.TurnInput{Delivery: 5, Text: "first steer"}), h.Steer(ctx, contract.TurnInput{Delivery: 6, Text: "second steer"}))
+			},
+		})
+		return nil
+	}})
+	start(t, h, "go")
+	requests := model.Requests()
+	if len(requests) != 2 {
+		t.Fatalf("the steers took %d requests", len(requests)-1)
+	}
+	if body, _ := json.Marshal(requests[1].Messages); !strings.Contains(string(body), "first steer") || !strings.Contains(string(body), "second steer") {
+		t.Fatalf("the request after the batch: %s", body)
+	}
+}
+
 // A steer that reaches the session after its run's last check of the queue, as the turn returns, is read by no request.
 // It is not recorded, so the box hands it back, and the session keeps nothing queued for a later turn, where it would
 // arrive a second time and late.
