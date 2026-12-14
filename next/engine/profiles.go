@@ -362,7 +362,7 @@ func (p *ProfileConfig) update(name contract.ProfileName, value *profile, create
 
 // profileAdmission runs under the registry lock. For an edit, resolve the
 // destination against the proposed registry, not the one still on disk.
-func (s *Service) profileAdmission(ctx context.Context, session store.Session, current, next admitTarget) (store.Admission, *contract.Error) {
+func (s *Service) profileAdmission(ctx context.Context, session store.Session, next admitTarget) (store.Admission, *contract.Error) {
 	target, err := s.providerGate.admitModel(ctx, session, next)
 	if err != nil {
 		return store.Admission{}, failure(err)
@@ -375,17 +375,6 @@ func (s *Service) profileAdmission(ctx context.Context, session store.Session, c
 	}
 	if target.Hold != "" {
 		return store.Admission{}, &contract.Error{Code: contract.ErrConflict, Message: fmt.Sprintf("profile %s is unavailable for this session: %s", next.Profile, target.Hold)}
-	}
-	previous, err := s.providerGate.admitModel(ctx, session, current)
-	if err != nil {
-		return store.Admission{}, failure(err)
-	}
-	forward := current.Harness == contract.HarnessPig && next.Harness == contract.HarnessPig && target.Activation.Account != ""
-	if !forward && (target.Activation.Account != "") != (previous.Activation.Account != "" || previous.Hold != "" && previous.Hold != contract.ProviderHoldAgyRetired) {
-		return store.Admission{}, &contract.Error{Code: contract.ErrConflict, Message: "both profiles must use the same runtime layout; wait until both providers have migrated"}
-	}
-	if target.Revision != previous.Revision {
-		return store.Admission{}, &contract.Error{Code: contract.ErrConflict, Message: "provider activation changed; retry the profile change"}
 	}
 	return target, nil
 }
@@ -471,17 +460,17 @@ func (s *Service) updateProfile(ctx context.Context, who contract.Principal, nam
 			if from == to && old.Provider == dest.Provider && old.Model == dest.Model && !providerChanged {
 				continue
 			}
-			before, after := old.target(from, p.entries), dest.target(to, next)
+			after := dest.target(to, next)
 			// A role can be the only user of a profile. Its model runs in the
 			// owner's workspace but does not load the owner's Pi packages.
-			roleBefore, roleAfter := before, after
-			roleBefore.Agent, roleAfter.Agent = true, true
+			roleAfter := after
+			roleAfter.Agent = true
 			for _, id := range workflows {
 				owner, err := s.store.Session(ctx, id)
 				if err != nil {
 					return failure(err)
 				}
-				admission, problem := s.profileAdmission(ctx, owner, roleBefore, roleAfter)
+				admission, problem := s.profileAdmission(ctx, owner, roleAfter)
 				if problem != nil {
 					return problem
 				}
@@ -490,7 +479,7 @@ func (s *Service) updateProfile(ctx context.Context, who contract.Principal, nam
 				}
 			}
 			for _, session := range sessions {
-				admission, problem := s.profileAdmission(ctx, session, before, after)
+				admission, problem := s.profileAdmission(ctx, session, after)
 				if problem != nil {
 					return problem
 				}

@@ -25,8 +25,7 @@ type LocalStore interface {
 }
 
 // Local returns the route for the owner's own harnesses. It takes any model, because the owner holds no profile or room,
-// and the proxy refuses a model no account serves. policy is the engine's, with no room and no pin: every serving account
-// of a provider not governed yet, and of a governed provider only its active one.
+// and the engine's policy requires the provider's active account for inference. There is no room or pin.
 func (p *Proxy) Local(st LocalStore, policy Policy) http.Handler {
 	anyModel := func(string) bool { return true }
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

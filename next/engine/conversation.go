@@ -33,7 +33,7 @@ func (s *Service) dispatchConversation(ctx context.Context, session contract.Ses
 			}
 			// The process keeps its hello assignment across a channel reconnect.
 			// Only a fresh hello can move a local PiG box to compute-only.
-			if !stale && p.Harness == contract.HarnessPig && admission.Activation.Account != "" {
+			if !stale && (admission.Activation.Account != "" || admission.Hold != "") {
 				harness, err := s.store.BoxHarness(ctx, current.Box)
 				if err != nil {
 					return err

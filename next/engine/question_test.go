@@ -109,6 +109,7 @@ func TestQuestionSurvivesAnEngineRestart(t *testing.T) {
 	}
 	defer st.Close()
 	after := New(st, fakeBoxes{}, fakeProfiles{}, now)
+	after.providerGate.legacyFixture = true
 	resetLifecycle(after)
 	got := pendingQuestions(t, after, ctx, created.Room)
 	if len(got) != 1 || got[0].ID != q.ID || got[0].Text != "still there?" || got[0].Meanwhile != "the next item" {

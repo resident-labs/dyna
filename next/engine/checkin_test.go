@@ -74,6 +74,7 @@ func (r *goalRig) open() {
 	}
 	r.st = st
 	r.s = New(st, fakeBoxes{}, fakeProfiles{}, r.now)
+	r.s.providerGate.legacyFixture = true
 }
 
 // restart is an engine restart: the store closes, and a new service opens the same folder.

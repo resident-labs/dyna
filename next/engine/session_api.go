@@ -900,7 +900,7 @@ func (s *Service) SessionSetProfile(ctx context.Context, caller contract.Princip
 			return failure(err)
 		}
 		var harness *store.HarnessSwitch
-		admission, problem := s.profileAdmission(ctx, target, current.admitTarget, next.admitTarget)
+		admission, problem := s.profileAdmission(ctx, target, next.admitTarget)
 		if problem != nil {
 			return problem
 		}
@@ -938,6 +938,18 @@ func (s *Service) SessionSetProfile(ctx context.Context, caller contract.Princip
 		s.providerGate.dropUnservedPins(ctx, []store.Session{target}, req.Profile)
 		if switching {
 			s.refreshBox(ctx, target)
+		} else if harness, err := s.store.BoxHarness(ctx, target.Box); err == nil && harness == contract.HarnessPig {
+			// A snapshot for the caller, never a second decision about when to stop.
+			held, err := s.store.Responsibilities(ctx, target.ID)
+			if err == nil && held.RunsInBox() {
+				waiting := slices.DeleteFunc(held, func(item contract.Responsibility) bool { return !store.RunsInBox(item) })
+				when := room.ResponsibilityNames(waiting) + " end"
+				if len(waiting) == 1 {
+					waiting[0].ID = ""
+					when = "1 " + room.ResponsibilityName(waiting[0]) + " ends"
+				}
+				response.Notice = "Profile saved. The box will restart in compute-only mode when " + when + ". Your workspace is kept."
+			}
 		}
 	}
 	return response, problem

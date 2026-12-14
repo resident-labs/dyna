@@ -11,6 +11,7 @@ import (
 
 func TestWorkflow2PlacementProtectsIdleRunsAndEditorRestarts(t *testing.T) {
 	r := newWF2Rig(t)
+	r.s.providerGate.legacyFixture = false
 	activation := activateTestModel(t, r.s, crewFastModel)
 	request := contract.Workflow2RunRequest{Script: wf2Inbox, ClientID: "first"}
 	for _, workspace := range []string{"", "legacy"} {

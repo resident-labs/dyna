@@ -141,7 +141,7 @@ func TestHostRemoveDiscardsStuckPendingBoxes(t *testing.T) {
 func TestHostRemoveDiscardsAReadyBoxAndItsVolume(t *testing.T) {
 	r := setupPool(t)
 	machine, sessions := r.onSpare("worker")
-	if _, e := r.s.BoxHello(r.ctx, boxCaller(sessions[0]), contract.BoxHelloRequest{}); e != nil {
+	if _, e := r.s.BoxHello(r.ctx, boxCaller(sessions[0]), contract.BoxHelloRequest{ComputeOnly: true, Conversations: true, Workspace: "workspace"}); e != nil {
 		t.Fatal(e)
 	}
 	if got := r.box(sessions[0]); got.State != contract.BoxReady {
@@ -158,7 +158,7 @@ func TestHostRemoveDiscardsBoxesOnAnUnreachableHost(t *testing.T) {
 	r := setupPool(t)
 	machine, sessions := r.onSpare("worker", "closer")
 	for _, session := range sessions {
-		if _, e := r.s.BoxHello(r.ctx, boxCaller(session), contract.BoxHelloRequest{}); e != nil {
+		if _, e := r.s.BoxHello(r.ctx, boxCaller(session), contract.BoxHelloRequest{ComputeOnly: true, Conversations: true, Workspace: "workspace"}); e != nil {
 			t.Fatal(e)
 		}
 	}

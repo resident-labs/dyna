@@ -89,8 +89,8 @@ func TestIdleActivationReleasesPendingInput(t *testing.T) {
 			default:
 				t.Fatal("no release wake")
 			}
-			if dispatch() != "turn" {
-				t.Fatal("pending input did not dispatch after release")
+			if dispatch() != "" {
+				t.Fatal("pending input escaped onto a legacy box after release")
 			}
 		})
 	}

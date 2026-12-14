@@ -27,6 +27,7 @@ import (
 	"github.com/resident-labs/dyna/engine/api"
 	"github.com/resident-labs/dyna/engine/model"
 	"github.com/resident-labs/dyna/engine/store"
+	"github.com/resident-labs/dyna/engine/store/storetest"
 	coreusage "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/usage"
 )
 
@@ -140,7 +141,7 @@ func startLocalStack(t *testing.T) *localStack {
 	server := api.New(proxyKeyAPI{real: service}, func(c api.Caller) http.Handler {
 		return proxy.Handler(string(c.Principal.Session), []string{"claude-opus-5-5"}, model.Static([]string{localAccount}, "", nil), nil)
 	})
-	server.SetLocalModelRoute(proxy.Local(st, service.ConfigureAccounts(nil, nil).LocalPolicy()))
+	server.SetLocalModelRoute(proxy.Local(st, service.ConfigureAccounts(proxy.Connections(managementKey, st, time.Now), nil).LocalPolicy()))
 	runtime := filepath.Join(data, "run")
 	sockets := api.NewSockets(server, runtime, uint32(os.Getuid()), nil)
 	if err := sockets.OpenOwner(); err != nil {
@@ -151,6 +152,7 @@ func startLocalStack(t *testing.T) *localStack {
 	}
 	s := &localStack{t: t, st: st, proxy: proxy, provider: provider, socket: filepath.Join(runtime, "owner.sock"), box: filepath.Join(runtime, "boxes", "box_1.sock"), ctx: ctx}
 	s.addAccount(upstream.URL)
+	storetest.Activate(t, st, contract.ProviderZAI, "account_1")
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -387,7 +389,7 @@ func TestProxyEnvDrivesRealClients(t *testing.T) {
 	if code, body := sendJSON(t, client, anthropic+"/v1/messages", "wrong", fmt.Sprintf(message, "")); code != http.StatusUnauthorized || !strings.Contains(body, "dyna proxy env") {
 		t.Fatalf("wrong key: %d %s", code, body)
 	}
-	if code, body := sendJSON(t, client, anthropic+"/v1/messages", key, strings.Replace(fmt.Sprintf(message, ""), "claude-opus-5-5", "no-such-model", 1)); code != http.StatusBadRequest || !strings.Contains(body, "unknown provider for model no-such-model") {
+	if code, body := sendJSON(t, client, anthropic+"/v1/messages", key, strings.Replace(fmt.Sprintf(message, ""), "claude-opus-5-5", "no-such-model", 1)); code != http.StatusServiceUnavailable || !strings.Contains(body, "runtime_inactive") {
 		t.Fatalf("unknown model: %d %s", code, body)
 	}
 	if code, _ := sendJSON(t, client, fmt.Sprintf("http://127.0.0.1:%d/v1/room.list", s.port), key, `{}`); code != http.StatusNotFound {

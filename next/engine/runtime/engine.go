@@ -285,30 +285,7 @@ func Run(ctx context.Context, cfg Config) error {
 	apiServer := api.New(&serviceWithHosts{
 		Service: service, boxes: boxes, quotas: quotas,
 		AccountActions: accounts, Search: search,
-	}, func(c api.Caller) http.Handler {
-		return drain.Wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			session, err := st.Session(r.Context(), c.Principal.Session)
-			if err != nil {
-				http.Error(w, "session unavailable", http.StatusServiceUnavailable)
-				return
-			}
-			allowed, err := service.AllowedModels(r.Context(), session)
-			if err != nil {
-				http.Error(w, "profile unavailable", http.StatusServiceUnavailable)
-				return
-			}
-			served := func(affinity, proxyID string) {
-				service.AccountServed(ctx, session.Room, session.ID, affinity, proxyID)
-			}
-			// The box route has no conversation binding: a governed provider's models refuse it.
-			proxy.Handler(string(session.ID), allowed, accounts.ModelPolicy(session.ID, session.Room, nil), served, func(_ context.Context) error {
-				// Capture handoff time now; recording uses engine, not request, lifetime.
-				at := time.Now()
-				go st.MarkTurnModelSent(ctx, session.ID, session.Turn, at)
-				return nil
-			}).ServeHTTP(w, r)
-		}))
-	})
+	}, nil)
 	apiServer.SetLocalModelRoute(drain.Wrap(proxy.Local(st, accounts.LocalPolicy())))
 	// Keep the worker transports alive through the same bounded drain as
 	// the proxy. Admission and account changes still see shutdown immediately.

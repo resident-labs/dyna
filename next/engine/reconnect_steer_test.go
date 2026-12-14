@@ -24,6 +24,7 @@ func TestStaleReconnectSteersOwnerMessageIntoRunningTurn(t *testing.T) {
 	for range ch {
 	}
 	s = New(s.store, fakeBoxes{}, fakeProfiles{}, setupNow)
+	s.providerGate.legacyFixture = true
 	s.binary = "new-binary"
 	reconnectCtx, stop := context.WithCancel(ctx)
 	messages, problem := s.BoxChannel(reconnectCtx, caller, "old-binary")

@@ -48,6 +48,7 @@ type AccountActions struct {
 	// runtimes starts and stops governed providers' runtimes; flights counts and ends their model requests. agyVerifier
 	// verifies the Antigravity cutover.
 	runtimes            ProviderRuntimes
+	legacyFixture       bool // Only tests replaying pre-cutover engine state admit unbound turns.
 	activationHarnesses []contract.Harness
 	agyVerifier         AgyLegacyVerifier
 	agyInspectMu        sync.Mutex

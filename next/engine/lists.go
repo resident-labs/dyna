@@ -155,6 +155,8 @@ func (s *Service) providerWaits(ctx context.Context, room contract.RoomID, sessi
 			reason = "account pin conflict"
 		case admission.Hold == contract.ProviderHoldAmbiguous:
 			reason = "choose provider"
+		case admission.Hold == contract.ProviderHoldInactive:
+			reason = "activate isolated provider runtime"
 		case admission.Hold == contract.ProviderHoldPiPackages:
 			reason = "Pi packages"
 		case admission.Activation.Provider == contract.ProviderAgy && !limits[admission.Activation.Account].IsZero():

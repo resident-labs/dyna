@@ -11,6 +11,7 @@ import (
 
 func TestCrossRoomDeliverySurvivesSourceDeletion(t *testing.T) {
 	r, ctx := newDeleteRig(t)
+	r.s.providerGate.legacyFixture = true
 	source, root, _ := r.room(t, ctx, "source")
 	target, targetRoot, _ := r.room(t, ctx, "target")
 	sent, problem := r.s.Post(ctx, contract.Principal{Kind: contract.PrincipalSession, Session: root}, contract.PostRequest{Room: target, Text: "hello", Mentions: []string{"root"}})
