@@ -51,6 +51,7 @@ type Config struct {
 	ProjectFiles []string
 	ReadFiles    harness.ReadFiles // fetch project files and input attachments from compute
 	MCPServers   []MCPServer
+	GitHub       bool // Dyna supplies github_help, unlike a room server named github
 	SearchWeb    bool // explicit native search_web grant for ordinary sessions only
 	LegacyBox    bool // old box handoff and CLI compatibility; never set in a runtime
 	// Proxy is the loopback address of the HTTPS proxy agy reaches Google through (host:port). It is set in agy's environment, with every

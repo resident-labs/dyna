@@ -615,6 +615,25 @@ func TestOpenRefusesAnUnlistedModel(t *testing.T) {
 	}
 }
 
+func TestLazyToolDiscoveryUsesGrantedHelpInsteadOfProviderFiles(t *testing.T) {
+	const dyna = `{"ServerName":"dyna","ToolName":"context","Arguments":{"action":"help"}}`
+	const github = `{"ServerName":"github","ToolName":"github_help","Arguments":{"tool":"pull_request_read"}}`
+	for _, tc := range []struct {
+		role          string
+		builtinGitHub bool
+	}{
+		{"", true}, {"", false}, {"Use only your scoped tools.", true}, {"Use only your scoped tools.", false},
+	} {
+		// A room server may take the name github without offering Dyna's help.
+		h := Harness{cfg: Config{MCPServers: []MCPServer{{Name: "github"}}, GitHub: tc.builtinGitHub, ToolInstructions: tc.role}}
+		got := h.preamble()
+		if !strings.Contains(got, "Ignore paths to Antigravity's MCP schemas") || strings.Contains(got, "including MCP schema files") ||
+			strings.Contains(got, dyna) != (tc.role == "") || strings.Contains(got, github) != tc.builtinGitHub {
+			t.Errorf("role %q, built-in GitHub %t: %s", tc.role, tc.builtinGitHub, got)
+		}
+	}
+}
+
 func TestPromptCarriesInstructionsOnceAndContextWhenChanged(t *testing.T) {
 	agents := filepath.Join(t.TempDir(), "AGENTS.md")
 	if err := os.WriteFile(agents, []byte("rule a"), 0o644); err != nil {

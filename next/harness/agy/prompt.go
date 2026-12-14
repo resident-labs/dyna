@@ -26,12 +26,18 @@ var slashCommand = regexp.MustCompile(`^\s*/[^\s/]+(?:\s|$)`)
 // (T3 shows them to the user; Dyna has nobody to ask).
 const askOwnerLine = "You cannot ask the owner questions through Antigravity's own question prompts or forms; they are cancelled. To ask the owner something, use Dyna's question tool."
 
-// helpLine is there because agy does not show its model the tools' field descriptions: each dyna tool lists its actions and fields in its help action.
-const helpLine = "Before first using a dyna tool, call its `help` action: it lists the actions and each field."
+// Lazy MCP tools may appear by name alone. Antigravity's paths live in the
+// provider runtime, while sandbox reads run on compute.
+const discoveryLine = "Use `call_mcp_tool` with the listed server and tool names. Ignore paths to Antigravity's MCP schemas and `.system_generated` files. The sandbox cannot read them, and native `read_file`, `list_resources` and `read_resource` are disabled."
 
-// sandboxLine tells agy that its built-in local and orchestration tools are disabled and gives the exact sandbox MCP parameter shapes.
-const sandboxLine = "Antigravity's built-in local and orchestration tools (`read_file`, `write_file`, `edit_file`, `run_command`, `manage_task`, `schedule`, `update_steps`, subagents, `swarm`, `run_workflow`) are disabled; use only the configured MCP servers.\n" +
-	"Use `call_mcp_tool` with `ServerName: \"sandbox\"` for files and shell (including MCP schema files and `.system_generated` output files — use `sandbox` `read`, not `read_file`):\n" +
+const helpLine = "Before first using a `dyna` tool, ask that tool for its actions and fields. For example, `call_mcp_tool` with `" +
+	`{"ServerName":"dyna","ToolName":"context","Arguments":{"action":"help"}}` + "`."
+
+const githubHelpLine = "For a GitHub tool's description and full input schema, use `call_mcp_tool` with `" +
+	`{"ServerName":"github","ToolName":"github_help","Arguments":{"tool":"pull_request_read"}}` + "`. Replace `pull_request_read` with the tool name or use `Arguments: {}` to list tools."
+
+const sandboxLine = "Antigravity's built-in local and orchestration tools (`write_file`, `edit_file`, `run_command`, `manage_task`, `schedule`, `update_steps`, subagents, `swarm`, `run_workflow`) are disabled. Use only the configured MCP servers.\n" +
+	"For workspace files and shell, use `call_mcp_tool` with `ServerName: \"sandbox\"` and these arguments:\n" +
 	"- `read`: `{path, offset?, limit?}` | `write`: `{path, content}` | `edit`: `{path, edits: [{oldText, newText}]}`\n" +
 	"- `bash`: `{command, cwd?, host?, description?, timeout?}` | `job`: `{action: \"output\"|\"stop\"|\"list\", job?}` (`job` required for `output`/`stop`)"
 
@@ -47,6 +53,10 @@ type told struct {
 // The preamble includes the tool guidance, which can also change on upgrade.
 func (h *Harness) preamble() string {
 	parts := slices.DeleteFunc([]string{h.cfg.Instructions}, func(s string) bool { return s == "" })
+	parts = append(parts, discoveryLine)
+	if h.cfg.GitHub {
+		parts = append(parts, githubHelpLine)
+	}
 	if h.cfg.ToolInstructions != "" {
 		parts = append(parts, h.cfg.ToolInstructions)
 	} else {
