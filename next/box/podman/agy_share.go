@@ -1,0 +1,168 @@
+package podman
+
+// Use only the same projected rows that go to checkAgyMounts. The inspected
+// container set is unchanged, so the existing Go ownership and generation
+// checks still apply. S marks an exact share bind; B needs ordinary realpath.
+const agyBindSources = `
+use strict;
+use warnings FATAL => "all";
+use JSON::PP qw(decode_json);
+my ($mount,$length) = @ARGV;
+my $id = qr/[0-7][0-9A-HJKMNP-TV-Z]{25}/;
+my %sources;
+while (<STDIN>) {
+ $length -= length;
+ my $c = decode_json($_);
+ my $shared;
+ for my $m (@{$c->{Mounts}}) {
+  next unless $m->{Type} eq "bind";
+  my $src = $m->{Source};
+  die if $src =~ /[\p{Cc}\x{fffd}]/;
+  utf8::encode($src);
+  die unless $src =~ m!^/! && $src !~ m!//|/\.{1,2}(?:/|$)|/$!;
+  my $kind = "B";
+  die if index("$mount/","$src/") == 0;
+  if (index($src,"$mount/") == 0) {
+   die unless $src =~ m!^\Q$mount\E/room_$id/shared\z! && !$shared;
+   $shared = $m;
+   die unless $m->{Destination} eq "/box/shared" && JSON::PP::is_bool($m->{RW}) && $m->{RW};
+   $kind = "S";
+  }
+  $sources{$src} = $kind;
+ }
+ next unless $shared;
+ my $box = $c->{Box};
+ die unless $box ne "" || ($c->{Name} =~ /^run_$id\z/ && $c->{Stack} eq "" && !$c->{Infra} && $c->{Pod} eq "");
+ for my $m (@{$c->{Mounts}}) {
+  my $dest = $m->{Destination};
+  next if $dest eq "/box" && $box ne "" && $m->{Type} eq "volume" && $m->{Name} eq "dyna-box-$box";
+  next if $m == $shared;
+  die if $dest eq "/" || $dest eq "/box" || $dest =~ m!^/box/shared(?:/|$)!;
+ }
+}
+die unless $length == -1;
+for (keys %sources) { print "$sources{$_}$_\n"; }
+print "complete\n";
+`
+
+// The same check runs in the SSH and Podman namespaces. A namespace copy
+// can have its own mount IDs, but must expose the same whole superblock.
+// The SSH view must also match the live service and its non-recycled ID.
+// Never open a path beneath the mount. Only fixed failure stages leave the
+// host; the observations compared across both inspections stay in the shell.
+const agyShareView = `
+use strict;
+use warnings FATAL => "all";
+use Config;
+use Fcntl qw(O_NOFOLLOW O_DIRECTORY);
+use Errno qw(ENOENT);
+my ($mount,$owner,$peer) = @ARGV;
+(my $parent_dir = $mount) =~ s!/[^/]+$!!;
+my $proc = "/proc";
+sub metadata {
+ open my $f,"<",$_[0] or die;
+ my $n = read($f,my $s,8*1024*1024);
+ die unless $n && eof($f) && $s =~ /\n\z/;
+ return $s;
+}
+sub view {
+ my ($pid) = @_;
+ my (%ids,%devices,%chain,$devno,$tag);
+ for (split /\n/,metadata("$proc/$pid/mountinfo")) {
+  my @f = split / /;
+  die unless @f >= 10 && $f[-4] eq "-" && $f[0] =~ /^[1-9]\d*$/ && !$ids{$f[0]}++ &&
+   $f[1] =~ /^\d+$/ && $f[2] =~ /^\d+:\d+$/ && length $f[3];
+  my ($id,$parent,$dev,$root,$path,$opts) = @f;
+  $devices{$dev}++;
+  die if $path !~ m!^/! || $path =~ /\\(?!040|011|012|134)/;
+  $path =~ s/\\(040|011|012|134)/chr(oct($1))/ge;
+  die if $path eq $parent_dir || index($path,"$mount/") == 0;
+  next unless $path eq "/" || index("$mount/","$path/") == 0;
+  # An unrelated nsfs root can be net:[12345], not a pathname.
+  die if $root !~ m!^/! || exists $chain{$path};
+  $chain{$path} = [$id,$parent];
+  if ($path ne $mount) {
+   die if $f[-3] =~ /^fuse(?:\.|$)/;
+   next;
+  }
+  die unless $root eq "/" && $f[-3] eq "fuse.rclone" && $f[-2] =~ /^dyna-share-v1-[a-f0-9]{32}$/ &&
+   $opts =~ /^rw(?:,|$)/ && $f[-1] =~ /^rw(?:,|$)/;
+  # Check ownership in the host and service views. The Podman copy
+  # must match their very same device and tag, not an assumed mapped UID.
+  die if defined $peer && $f[-1] !~ /(?:^|,)user_id=\Q$owner\E(?:,|$)/;
+  ($devno,$tag) = ($dev,$f[-2]);
+ }
+ my $last;
+ for my $path (sort keys %chain) {
+  my ($id,$parent) = @{$chain{$path}};
+  die unless $path eq "/" || $parent eq $last;
+  $last = $id;
+ }
+ die unless defined $last;
+ return ("local", $last) unless defined $devno;
+ die unless $devices{$devno} == 1;
+ return ("$devno:$tag",$last);
+}
+my ($fs,$id) = view("self");
+# Pin every component in turn. O_PATH does not list the directory or open
+# its contents. fdinfo ties the final descriptor to the parsed mount row.
+my $fd;
+my $prefix = "";
+for (split m!/!,substr($mount,1)) {
+ my $next;
+ unless (sysopen($next,"$prefix/$_",010000000 | O_NOFOLLOW | O_DIRECTORY)) {
+  last if $fs eq "local" && $! == ENOENT;
+  die;
+ }
+ $fd = $next;
+ $prefix = "/proc/self/fd/".fileno($fd);
+}
+my $info = metadata("/proc/self/fdinfo/".fileno($fd));
+die unless $info =~ /^mnt_id:\s+\Q$id\E$/m;
+if ($fs eq "local") {
+ die if defined $peer && $peer ne "local";
+ print "local\n";
+ exit;
+}
+# Linux statx(AT_EMPTY_PATH|AT_NO_AUTOMOUNT|AT_STATX_DONT_SYNC,
+# STATX_MNT_ID_UNIQUE). Do not depend on optional Perl syscall headers.
+my ($arch) = $Config{archname} =~ /^(x86_64|aarch64)-linux/;
+my $nr = {x86_64=>332,aarch64=>291}->{$arch};
+die unless $Config{ptrsize} == 8 && $Config{ivsize} == 8;
+my $buf = "\0" x 256;
+my $empty = "";
+die if syscall($nr,fileno($fd),$empty,0x5800,0x4000,$buf) || !(unpack("L",$buf) & 0x4000);
+my $unique = unpack("Q",substr($buf,144,8));
+my $ns = readlink("$proc/self/ns/mnt") or die;
+die unless $unique && $ns =~ /^mnt:\[\d+\]$/;
+my $sample = "$fs $id $unique $ns";
+if (!defined $peer) { print "$sample\n"; exit; }
+die unless $peer =~ /^\Q$fs\E \d+ \d+ mnt:\[\d+\]\z/;
+my $unit = "dyna-share.service";
+my @keys = qw(Id ActiveState SubState NotifyAccess MainPID ControlGroup InvocationID StatusText);
+open my $show,"-|","systemctl","--user","show","--no-pager","--property=".join(",",@keys),$unit or die;
+my $size = read($show,my $props,4096);
+die unless $size && eof($show) && close($show) && $props =~ /\n\z/;
+my %s;
+for (split /\n/,$props) {
+ die unless /^([A-Za-z]+)=([^\r\n]+)$/ && !exists $s{$1};
+ $s{$1} = $2;
+}
+die unless keys(%s) == @keys;
+my ($pid,$inv,$group) = @s{qw(MainPID InvocationID ControlGroup)};
+die unless $s{Id} eq $unit && $s{ActiveState} eq "active" && $s{SubState} eq "running" && $s{NotifyAccess} eq "main" &&
+ $pid =~ /^[1-9]\d*$/ && $inv =~ /^[a-f0-9]{32}$/ && $group =~ m!^/.*/\Q$unit\E$!;
+my $device = (split /:/,$fs)[2];
+die unless $s{StatusText} eq "dyna-share-v1:$inv:$unique:$device";
+die unless metadata("$proc/$pid/status") =~ /^Uid:\s+$owner\s+$owner\s+$owner\s+$owner$/m &&
+ metadata("$proc/$pid/cgroup") eq "0::$group\n" && readlink("$proc/$pid/ns/mnt") eq $ns;
+my ($daemon,$mid) = view($pid);
+die unless $daemon eq $fs && $mid eq $id;
+my $boot = metadata("$proc/sys/kernel/random/boot_id");
+die unless $boot =~ /^[a-f0-9-]{36}$/;
+my $stat = metadata("$proc/$pid/stat");
+$stat =~ s/^\Q$pid\E \(.*\) //s or die;
+my @fields = split / /,$stat;
+die unless $fields[0] =~ /^[RSDI]$/ && $fields[19] =~ /^[1-9]\d*$/;
+print "$sample $peer $inv $pid $fields[19] $group $boot";
+`

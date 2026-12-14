@@ -47,9 +47,10 @@ no_process() {
 # The expected observation stays with the engine. Bracket the inventory
 # with process and isolation samples; an absent/duplicate subject is loss.
 phase=51
-provider=${3:-}
+mount=$3
+provider=${4:-}
 if [[ -n $provider ]]; then
- before=$(perl -e "$5" -- "$provider" "$4") || exit 37
+ before=$(perl -e "$6" -- "$provider" "$5") || exit 37
  [[ $before =~ ^[0-9a-f]{64}$ ]] || exit 37
 else
  no_process
@@ -190,19 +191,44 @@ if (( ${#all[@]} )); then
  format='{"ID":{{json .ID}},"Name":{{json .Name}},"Box":{{json (index .Config.Labels "dyna.box")}},"Stack":{{json (index .Config.Labels "dyna.stack")}},"Pod":{{json .Pod}},"Infra":{{json .IsInfra}},"Status":{{json .State.Status}},"PID":{{.State.Pid}},"Restart":{{json .HostConfig.RestartPolicy.Name}},"Mounts":[{{range $i,$m := .Mounts}}{{if $i}},{{end}}{"Type":{{json .Type}},"Source":{{json .Source}},"Destination":{{json .Destination}},"Name":{{json .Name}},"RW":{{.RW}}}{{end}}]}'
  first=$(podman container inspect --format "$format" -- "${all[@]}") || exit 38
  phase=61
- # A bind alias cannot be classified by its spelling. Do not descend into it.
- podman container inspect --format '{{range .Mounts}}{{if eq .Type "bind"}}{{printf "%s\x00" .Source}}{{end}}{{end}}' -- "${all[@]}" |
-  while IFS= read -r -d '' source; do
-   source=${source##*$'\n'}
-   [[ $source == /* && $(realpath -m -- "$source") == "$source" ]] || exit 38
-   case "$source" in
-    "$root/agy/antigravity"|"$root/agy/accounts/main") ;;
-    "$root/agy"|"$root/agy/"*) exit 38;;
-   esac
-  done || exit 38
+ # Decode the same projection that is repeated and checked by the engine.
+ sources=$(perl -e '` + agyBindSources + `' -- "$mount" "${#first}" <<< "$first") || exit 38
+ witness=
+ share_view='` + agyShareView + `'
+ observe_share() {
+  local peer
+  peer=$(podman unshare perl -e "$share_view" -- "$mount" "$EUID" </dev/null) || return 1
+  [[ -n $peer ]] && perl -e "$share_view" -- "$mount" "$EUID" "$peer" </dev/null
+ }
+ if [[ $'\n'$sources == *$'\n'S/* ]]; then
+  witness=$(observe_share) && [[ -n $witness ]] || exit 91
+  # Bracket two identical container observations with the live mount.
+  sample=$(podman container inspect --format "$format" -- "${all[@]}") || exit 38
+  [[ $first == "$sample" ]] || exit 36
+ fi
+ # Keep the resolver in its own pipeline child. A hung filesystem must
+ # not hold the shell that reports timeout and releases the namespace locks.
+ [[ $'\n'$sources == *$'\n'complete ]] || exit 38
+ printf '%s\n' "$sources" | while IFS= read -r row; do
+  case $row in
+   complete) break;;
+   S/*) [[ -n $witness ]] || exit 91; [[ $witness == local ]] || continue;;
+   B/*) ;;
+   *) exit 38;;
+  esac
+  source=${row:1}
+  resolved=$(realpath -m -- "$source") && [[ $resolved == "$source" ]] || exit 38
+  case "$source" in
+   "$root/agy/antigravity"|"$root/agy/accounts/main") ;;
+   "$root/agy"|"$root/agy/"*) exit 38;;
+  esac
+ done || exit 38
  phase=62
  last=$(podman container inspect --format "$format" -- "${all[@]}") || exit 38
  [[ $first == "$last" ]] || exit 36
+ if [[ -n $witness ]]; then
+  again=$(observe_share) && [[ $again == "$witness" ]] || exit 91
+ fi
  printf '%s\n' "$first"
 fi
 phase=63
@@ -216,7 +242,7 @@ end_pods=$(pods) || exit 33
 [[ $pod_list == "$end_pods" && $ids == "$end_ids" && $names == "$end_names" && $names == "$end_disk" ]] || exit 36
 phase=67
 if [[ -n $provider ]]; then
- after=$(perl -e "$5" -- "$provider" "$4") || exit 37
+ after=$(perl -e "$6" -- "$provider" "$5") || exit 37
  [[ $before == "$after" ]] || exit 37
 else
  no_process
@@ -300,7 +326,7 @@ func (h *Host) inspectAgy(ctx context.Context, ssh []string, cutover string, pro
 	if budget < time.Millisecond {
 		return nil, context.DeadlineExceeded
 	}
-	args := []string{"timeout", "-k", "1s", fmt.Sprintf("%.3fs", budget.Seconds()), "bash", "-c", agyRetainedScript, "dyna-agy-retained", h.dataDir, cutover}
+	args := []string{"timeout", "-k", "1s", fmt.Sprintf("%.3fs", budget.Seconds()), "bash", "-c", agyRetainedScript, "dyna-agy-retained", h.dataDir, cutover, (box.Layout{HostData: h.dataDir}).HostShareMount()}
 	if proof != (ProviderProof{}) {
 		args = append(args, proof.id, proof.launch, providerObservation)
 	}
@@ -364,6 +390,8 @@ func (h *Host) inspectAgy(ctx context.Context, ssh []string, cutover string, pro
 			return nil, inventoryFailure{"volume-directory", "could not verify volume directories without following links"}
 		case 90:
 			return nil, errInventoryOutput
+		case 91:
+			return nil, inventoryFailure{"share-mount", "could not verify the live room share mount"}
 		case 124, 137:
 			// A marker can only refine a timeout, never change its outcome.
 			for code, name := range inventoryPhases {

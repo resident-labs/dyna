@@ -45,7 +45,7 @@ case "$1 $2" in
  'info --format') if [[ $3 == '{{.Store.VolumePath}}' ]]; then echo "$PROOF_ROOT/volumes"; else exec "$PROOF_ROOT/local-metadata" "$@"; fi;;
  'container inspect')
   if [[ $4 == *'dyna.provider.activation'* ]]; then exec "$PROOF_ROOT/local-metadata" "$@"; fi
-  if [[ $4 == *'printf '* ]]; then printf '%s\0' "$PROOF_ROOT/agy/tokens/NEVER_READ_THIS_PATH"; else echo '{}'; fi;;
+  printf '{"Mounts":[{"Type":"bind","Source":"%s/agy/tokens/NEVER_READ_THIS_PATH"}]}\n' "$PROOF_ROOT";;
  'ps -aq')
   if [[ $SCENARIO != missing ]]; then echo "$PROOF_ID";fi
   if [[ $SCENARIO == duplicate ]]; then echo "$PROOF_ID";fi
