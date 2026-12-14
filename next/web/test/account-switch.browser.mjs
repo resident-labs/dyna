@@ -13,7 +13,7 @@ const providers = [
   { id: "anthropic", displayName: "Claude", connectMethod: "oauth", connectFlow: "callback" },
 ];
 const account = (id, label, provider = "openai", state = "connected") => ({ id, provider, label, state, rooms: [], preferred: [] });
-const accounts = [account("a", "Studio"), account("b", "Personal"), account("c", "Archive", "openai", "sign_in_expired"), account("d", "Work", "anthropic")];
+const baseline = [account("a", "Studio"), account("b", "Personal"), account("c", "Archive", "openai", "sign_in_expired"), account("d", "Work", "anthropic")];
 const held = { provider: "openai", state: "held", account: "a", detail: "The engine stopped during the switch." };
 const session = { room: "r", session: "s", name: "root", profile: "astra" };
 try {
@@ -23,11 +23,18 @@ try {
     const errors = [], confirms = [], previews = [];
     page.on("pageerror", e => errors.push(String(e)));
     await page.addInitScript(() => { window.EventSource = class extends EventTarget { close() {} }; });
-    let activations = [held], sessions = [session], fail = false;
+    const resumes = [];
+    let accounts = baseline, activations = [held], sessions = [session], fail = false;
     await page.route("**/*", async route => {
       const req = route.request(), path = new URL(req.url()).pathname;
       if (!path.startsWith("/v1/")) return route.fulfill({ path: dist + (path.startsWith("/assets/") ? path.slice(1) : "index.html") });
       const method = path.slice(4);
+      if (method === "accounts.resume") {
+        resumes.push(req.postDataJSON());
+        if (fail) return route.fulfill({ status: 503, json: { code: "unavailable", message: "Unavailable" } });
+        accounts = baseline;
+        return route.fulfill({ json: {} });
+      }
       if (method === "accounts.activate") {
         const request = req.postDataJSON();
         const preview = { provider: "openai", sessions, ambiguous: [] };
@@ -106,6 +113,33 @@ try {
     await page.getByText("On hold").waitFor();
     assert.equal(await recover.count(), 0);
     assert.equal(await button("Switch Claude account").count(), 0);
+    // Studio ran out of quota and Personal is now serving. Clearing an indefinite hold never switches back.
+    const previous = [...confirms, ...previews];
+    activations = [{ provider: "openai", state: "active", account: "b" }];
+    accounts = baseline.map(a => a.id === "a" ? { ...a, pauseReason: "quota_reached" } : a);
+    await page.reload();
+    await page.getByText(/Using Personal/).waitFor();
+    await shot("quota");
+    const clear = button("Clear quota hold");
+    assert.equal(await change.count(), 0);
+    assert.equal(await clear.count(), 1);
+    fail = true;
+    await clear.evaluate(button => { button.click(); button.click(); });
+    await page.getByText(/Could not clear/).waitFor();
+    assert.deepEqual(resumes, [{ accountId: "a" }]);
+    await page.getByRole("option", { name: /Studio/ }).click();
+    const detail = page.getByRole("complementary", { name: "Studio" });
+    await detail.getByText(/does not switch accounts/).waitFor();
+    await shot("quota-detail");
+    fail = false;
+    await detail.getByRole("button", { name: "Clear quota hold" }).click();
+    await clear.first().waitFor({ state: "detached" });
+    assert.equal(await page.getByText(/Could not clear/).count(), 0);
+    assert.deepEqual(resumes, [{ accountId: "a" }, { accountId: "a" }]);
+    assert.deepEqual([...confirms, ...previews], previous);
+    if (width < 600) await button("Back to Accounts").click();
+    await page.getByText(/Using Personal/).waitFor();
+    await change.waitFor();
     assert.deepEqual(errors, []);
     console.log(`PASS at ${width}px`);
     await page.close();

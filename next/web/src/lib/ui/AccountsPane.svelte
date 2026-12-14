@@ -2,7 +2,7 @@
   import { onMount, tick, type Snippet } from "svelte";
   import { call, SignedOut } from "../client.ts";
   import { accountChips, accountItems, accountLine, accountPaused, accountPauseText, accountPill, addProviderError, loginUnfinished, pasteFailure, pollFailure, labelRefusal, parseModelIDs, providerChoices, refused, reconnectUnavailable, removalPrompt,
-    needsSignIn, renewalNote, resumeProblem, providerSwitch, type ProviderSwitch, agyUse, resumedLine, switchProblem, usageHint, usageNote, type AccountItem } from "../accounts.ts";
+    needsSignIn, renewalNote, resumeProblem, quotaHeld, providerSwitch, type ProviderSwitch, agyUse, resumedLine, switchProblem, usageHint, usageNote, type AccountItem } from "../accounts.ts";
   import { balancesText, visibleWindows } from "../usage.ts";
   import { confirm } from "../modal.ts";
   import type { Account, AccountProviderInfo, AccountUsage, AccountsConnectResponse, AccountsActivateResponse, ProviderActivation, AgySwitch, AgyUseHost, ConnectFlow, RoomSummary } from "../contract.gen.ts";
@@ -87,12 +87,15 @@
   // An Antigravity switch left unfinished, from the list, and the one a click runs: its progress text and each host's result.
   let agySwitch: AgySwitch | undefined = $state();
   let switching = $state(false), switched: AgyUseHost[] = $state([]), resumed = $state("");
-  let resuming: string | undefined = $state();
+  const quotaNote = "Clearing a quota hold does not switch accounts.";
+  let resuming: string | undefined = $state(), resumeError: { id: string; message: string } | undefined = $state();
   async function tryAgain(a: Account) {
     if (resuming) return;
-    resuming = a.id; problem = "";
-    await call("accounts.resume", { accountId: a.id }).then(() => reload(),
-      (reason: unknown) => { if (!gone(reason)) problem = resumeProblem(reason); });
+    resuming = a.id; resumeError = undefined; switchError = "";
+    await call("accounts.resume", { accountId: a.id }).catch((reason: unknown) => {
+      if (!gone(reason)) resumeError = { id: a.id, message: resumeProblem(reason, a) };
+    });
+    await reload();
     resuming = undefined;
   }
   async function useAccount(a: Account) {
@@ -113,8 +116,10 @@
   const panel = async () => { await tick(); anchor?.closest<HTMLElement>("aside")?.focus(); };
 
   // Resolves once the list has loaded or failed; the usage and the rooms fill in when they come.
+  let quotaRequest = 0;
   function reload() {
-    void call("accounts.quota", {}).then(result => { usage = result.accounts ?? []; loadedAt = Date.now(); }, () => {});
+    const request = ++quotaRequest;
+    void call("accounts.quota", {}).then(result => { if (request === quotaRequest) { usage = result.accounts ?? []; loadedAt = Date.now(); } }, () => {});
     void call("room.list", {}).then(result => { rooms = result.rooms ?? []; }, () => {});
     return loadAccounts();
   }
@@ -152,7 +157,7 @@
     return () => { review = undefined; cancel(); window.removeEventListener("focus", refresh); window.removeEventListener("popstate", popped); };
   });
   // Another account, or none, starts without the last one's sign-in and problem.
-  $effect.pre(() => { void selected; cancel(); problem = ""; });
+  $effect.pre(() => { void selected; cancel(); problem = ""; resumeError = undefined; });
   $effect.pre(() => { labelDraft = saved ?? ""; labelError = ""; });
 
   function start() {
@@ -302,12 +307,18 @@
   const clock = (at: string) => new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 </script>
 
+{#snippet resume(a: Account, inRow = false)}
+  <button type="button" class="btn" class:try-again={inRow} disabled={!!resuming || stale} onclick={() => void tryAgain(a)}>
+    {#if quotaHeld(a)}{resuming === a.id ? "Clearing…" : "Clear quota hold"}{:else}{resuming === a.id ? "Trying…" : "Try again"}{/if}
+  </button>
+{/snippet}
+
 {#snippet row(each: AccountItem, compact: boolean)}{@const pill = accountPill(each.account, each.usage, loadedAt)}{@const hint = usageHint(each, loadedAt)}{@const paused = accountPaused(each, loadedAt)}
   {@const pname = each.provider?.displayName ?? each.account.provider}<Avatar kind="room" name={pname} label={initial(pname)} size={24} />
-  <span class="lines"><span class="title"><span class="name" title={each.name}>{each.name}</span>{#if pill}<StatusPill tone={pill.tone} label={pill.label} />{/if}</span>
+  <span class="lines"><span class="title"><span class="name" title={each.name}>{each.name}</span>{#if pill}<StatusPill dot={compact && paused && quotaHeld(each.account)} tone={pill.tone} label={pill.label} />{/if}</span>
     <span class="line">{accountLine(each, loadedAt)}</span></span>
-  {#if paused}<button type="button" class="btn try-again" disabled={resuming === each.account.id} onclick={() => void tryAgain(each.account)}>{resuming === each.account.id ? "Trying…" : "Try again"}</button>{/if}
-  {#if hint && !(compact && paused)}<span class="hint" class:compact title={hint.bars.map(bar => `${bar.label} ${bar.percent}%`).join(" · ")}>
+  {#if paused}{@render resume(each.account, true)}{/if}
+  {#if hint && !(paused && (compact || quotaHeld(each.account)))}<span class="hint" class:compact title={hint.bars.map(bar => `${bar.label} ${bar.percent}%`).join(" · ")}>
     {#each hint.bars as bar}<span class="usebar" class:busy={bar.busy}><i style:width="{bar.percent}%"></i></span>{/each}<span class="peak">{hint.peak}%</span></span>{/if}
 {/snippet}
 
@@ -327,7 +338,7 @@
     {#if !stale && each.choices.length && pending !== row.provider}
       <button type="button" class="btn" class:fill={held} disabled={!!pending || switching} aria-label={held ? `Recover ${each.name}` : `Switch ${each.name} account`}
         onclick={() => { switchError = ""; review = each; }}>{held ? "Recover" : "Switch account"}</button>
-    {:else if held && !stale && !pending && (row.target || row.account)}<span>No connected account</span>{/if}
+    {:else if held && !stale && !pending && (row.target || row.account)}<span>{each.blockedByQuota ? "Clear a quota hold to retry" : "No connected account"}</span>{/if}
   </div>
 {/snippet}
 
@@ -343,6 +354,8 @@
       {#each switches as each (each.row.provider)}{@render providerStatus(each)}{/each}
     </div>
   {/if}
+  {#if items?.some(each => quotaHeld(each.account) && accountPaused(each, loadedAt))}<p class="quota-note">{quotaNote}</p>{/if}
+  {#if resumeError && resumeError.id !== selected}<p class="problem list-problem" role="alert">{resumeError.message}</p>{/if}
   {#if problem && !item}<p class="problem list-problem" role="alert">{problem}</p>{/if}
 {/snippet}
 
@@ -439,21 +452,23 @@
   {@const windows = a.state === "sign_in_expired" ? [] : visibleWindows(each.usage?.windows ?? [])}{@const balances = a.state === "sign_in_expired" ? [] : each.usage?.balances ?? []}
   {@const others = each.provider?.connectFlow !== "code" && items?.some(o => o.account.provider === a.provider && o.account.id !== a.id)}
   {@const governed = switches.find(each => each.row.provider === a.provider)}
-  {#if governed && phone}{@render switchNotice()}{@render providerStatus(governed)}{/if}
+  {#if phone}{@render switchNotice()}{#if governed}{@render providerStatus(governed)}{/if}{/if}
   <p class="small muted">{name} · {connected[each.provider?.connectFlow ?? "key"]}</p>
   <label class="field">Label<input class="input label" aria-invalid={!!labelError} autocomplete="off" bind:value={labelDraft} readonly={labelSaving}
     onblur={() => void saveLabel(a)} onkeydown={event => { if (event.key === "Enter" && !event.isComposing) { event.preventDefault(); void saveLabel(a); } }} />
     {#if labelError}<span class="problem" role="alert">{labelError}</span>{/if}</label>
   {#if pause}<div class="section"><strong class="head">Status</strong>
     <p class="small muted">{pause}</p>
-    <div class="actions"><button type="button" class="btn" disabled={resuming === a.id} onclick={() => void tryAgain(a)}>{resuming === a.id ? "Trying…" : "Try again"}</button></div></div>{/if}
+    {#if quotaHeld(a)}<p class="small muted">{quotaNote}</p>{/if}
+    <div class="actions">{@render resume(a)}</div></div>{/if}
+  {#if resumeError?.id === a.id}<p class="problem" role="alert">{resumeError.message}</p>{/if}
   {#if !governed && each.provider?.connectFlow === "code"}{@const use = agyUse(a, agySwitch, (accounts ?? []).find(x => x.id === agySwitch?.target)?.label)}<div class="section"><strong class="head">Use</strong>
     <p class={use.held ? "problem" : "small muted"} role={use.held ? "alert" : undefined}>{use.note}</p>
     {#if use.button}<div class="actions"><button type="button" class="btn" disabled={switching || a.state !== "connected"} onclick={() => void useAccount(a)}>{switching ? "Switching…" : use.button}</button></div>{/if}
     {#if switching}<p class="small muted" role="status">Switching the account on each host. This can take a few minutes.</p>{/if}
     {#each switched as host}<p class="small">{host.host}: {host.result}</p>{/each}
     {#if resumed}<p class="small">{resumed}</p>{/if}</div>{/if}
-  {#if each.provider?.connectFlow !== "code" || windows.length}
+  {#if windows.length || (each.provider?.connectFlow !== "code" && (note || balances.length))}
   <div class="section"><strong class="head">Usage{#if each.usage?.observedAt && windows.length}<span class="at">· at {clock(each.usage.observedAt)}</span>{/if}</strong>
     {#if each.provider?.connectFlow !== "code" && note}<p class="small muted">{note}</p>{/if}
     {#if windows.length}<div class="meters">{#each windows as window (window.name)}<AccountMeter {window} now={loadedAt} />{/each}</div>{/if}
@@ -514,6 +529,7 @@
   .initial { display: inline-grid; place-items: center; flex: none; width: 24px; height: 24px; border-radius: 6px; background: var(--selected); color: var(--muted); font-size: 12px; font-weight: 600; }
   /* A row's usage: a short bar per window and the highest percent, all values. */
   .hint { flex: none; display: flex; align-items: center; gap: 8px; }
+  .quota-note { flex-basis: 100%; color: var(--muted); font-size: 13px; margin: 0; }
   .try-again { flex: none; min-height: 28px; padding: 0 10px; font-size: 12.5px; white-space: nowrap; }
   .usebar { display: block; width: 44px; height: 5px; border-radius: 3px; background: var(--track); overflow: hidden; }
   .compact .usebar { width: 26px; }
