@@ -2,6 +2,7 @@ package pig
 
 import (
 	"encoding/json"
+	"maps"
 	"strconv"
 	"strings"
 	"time"
@@ -10,9 +11,15 @@ import (
 	"github.com/resident-labs/dyna/harness"
 )
 
-// ContextUpdateType is the custom type of PiG's prompt update message (coding/session_context_updates.go), which the agy
-// harness writes to its mirror in the same shape.
+// ContextUpdateType is the custom type of PiG's prompt update message (coding/session_context_updates.go).
 const ContextUpdateType = "context_update"
+
+// ContextUpdate pairs a prompt diff with its hidden PiG entry. ACP harnesses record
+// the entry immediately before the user message that received the update.
+func ContextUpdate(changes []string, sections map[string]string) (string, map[string]any) {
+	content := "[Context update]\n" + strings.Join(changes, "\n\n") + "\n[/Context update]"
+	return content, map[string]any{"type": "custom_message", "customType": ContextUpdateType, "content": content, "display": false, "details": map[string]any{"sections": maps.Clone(sections)}}
+}
 
 // ParseContextUpdate reads a prompt update from a session file line: a custom_message entry of ContextUpdateType whose content
 // is what the model read, "[Context update]\n" and the changes joined by blank lines, and whose details hold the sections the

@@ -485,6 +485,7 @@ func (w conversationWorker) agyConfig(hello contract.RuntimeHello, home, cwd, se
 	cfg := agy.Config{
 		Binary: w.agyBinary, Proxy: w.proxy, GeminiDir: filepath.Join(home, "agy"), AccountDir: w.accountDir, Dir: cwd, SessionDir: sessions,
 		Model: hello.Model, Instructions: hello.Instructions, ModelInstructions: hello.ModelInstructions, MCPServers: servers, New: resume == "",
+		GitHub: hello.GitHub,
 	}
 	if resume != "" {
 		cfg.Resume, cfg.HandoffGen = resume, hello.Generation
