@@ -70,6 +70,11 @@ func TestSubscriptionFieldsAreDescribed(t *testing.T) {
 				t.Errorf("%s has no description", field)
 			}
 		}
+		for _, field := range []string{"workflow", "parent"} {
+			if _, ok := item.InputSchema.Properties[field]; ok {
+				t.Errorf("subscription still advertises %s", field)
+			}
+		}
 		for _, field := range []string{"every", "wake", "session"} {
 			if got := item.InputSchema.Properties[field].Type; got != "string" {
 				t.Errorf("%s is %s", field, got)

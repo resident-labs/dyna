@@ -6,7 +6,6 @@ import (
 )
 
 // Workflows v2 run a script in the box of the session that starts it, its owner, with the owner's in-box agents as workers.
-// Its Go names keep the 2 until v1, which still holds the names without it, is deleted.
 
 const (
 	MethodWorkflow2Run    Method = "workflow.run"

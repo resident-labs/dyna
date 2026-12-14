@@ -516,9 +516,6 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 					return
 				}
 				input := contract.TurnInput{Delivery: delivery.Seq, Surface: delivery.Surface, Reply: delivery.Reply, Text: frame + "\n" + quotedDynaMarker.ReplaceAllString(s.deliveryData(event, text), "${1}[quoted]"), Files: files}
-				if post, ok := event.Body.(contract.PostCreated); ok {
-					input.WorkflowStep = post.WorkflowStep
-				}
 				if delivery.Queue == nil {
 					start = append(start, input)
 				} else {

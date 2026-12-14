@@ -66,16 +66,15 @@ func TestWorkflowStepBranchExpiryAgainstBareOrigin(t *testing.T) {
 	remote := filepath.Join(f.github.root, "owner", "repo.git")
 	start("work", "")
 	for _, step := range []struct {
-		key, branch string
-		kind        contract.WorkflowStepKind
+		key, branch, kind string
 	}{
-		{"0123456789ab", "work-0123456789ab", contract.WorkflowStepAgent},
-		{"1123456789ab", "work-1123456789ab", contract.WorkflowStepAgent}, // moved tip
-		{"2123456789ab", "work-2123456789ab", contract.WorkflowStepAgent}, // also a session branch
-		{"3123456789ab", "work", contract.WorkflowStepAgent},
-		{"4123456789ab", "work-run", contract.WorkflowStepCommand},
-		{"5123456789ab", "work-5123456789ab", contract.WorkflowStepAgent}, // tracked open PR head
-		{"6123456789ab", "work-6123456789ab", contract.WorkflowStepAgent}, // untracked open PR head
+		{"0123456789ab", "work-0123456789ab", "agent"},
+		{"1123456789ab", "work-1123456789ab", "agent"}, // moved tip
+		{"2123456789ab", "work-2123456789ab", "agent"}, // also a session branch
+		{"3123456789ab", "work", "agent"},
+		{"4123456789ab", "work-run", "run"},
+		{"5123456789ab", "work-5123456789ab", "agent"}, // tracked open PR head
+		{"6123456789ab", "work-6123456789ab", "agent"}, // untracked open PR head
 	} {
 		exec(`INSERT INTO workflow_steps(run,key,parent,kind,name,phase,profile,detail,state,result,started_at)
    VALUES('work',?,'',?,'','','','','done',?,?)`, step.key, step.kind, fmt.Sprintf(`{"branch":%q,"commit":%q,"files":[]}`, step.branch, f.first), end.UnixMilli())

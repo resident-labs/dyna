@@ -8,9 +8,6 @@ import (
 )
 
 const (
-	MethodSubscriptionFire       Method = "subscription.fire"
-	MethodSubscriptionUpdate     Method = "subscription.update"
-	MethodSubscriptionState      Method = "subscription.state"
 	MethodSubscriptionAdd        Method = "subscription.add"
 	MethodSubscriptionList       Method = "subscription.list"
 	MethodSubscriptionRemove     Method = "subscription.remove"
@@ -25,24 +22,24 @@ const (
 	ScopeSession SubscriptionScope = "session"
 )
 
-// Subscription is a hook as a typed event subscription (spec 8.5). Exactly
-// one of On and Every, and exactly one of Wake, Run and Inbox, is set (Workflow and Parent, from workflows v1, are refused). Wake is the ID of the session it wakes.
+// Subscription is a hook as a typed event subscription (spec 8.5).
+// Workflow and Parent are read back only for disabled v1 subscriptions.
 type Subscription struct {
 	ID         SubscriptionID        `json:"id"`
 	Scope      SubscriptionScope     `json:"scope"`
 	Room       RoomID                `json:"room,omitempty"`
 	Session    SessionID             `json:"session,omitempty"`
 	On         []EventType           `json:"on,omitempty"`
-	Where      []string              `json:"where,omitempty" desc:"Filters on repo, author, actor, label, kind, number or service: key=value, key!=value or text~value; all must hold; kind=a,b matches any."`
+	Where      []string              `json:"where,omitempty"`
 	Every      Duration              `json:"every,omitempty"`
 	Wake       SessionID             `json:"wake,omitempty"`
 	Run        *RunSpec              `json:"run,omitempty"`
-	Workflow   *WorkflowSubscription `json:"workflow,omitempty" desc:"{script, args}: starts a service, one run that handles each matching event through serve(handler) in its script. Root or owner, room scope."`
-	Inbox      string                `json:"inbox,omitempty" desc:"The name of a workflows v2 inbox in the room: each matching event, or each tick of every alone, becomes an item there. Root or owner, room scope."`
-	Key        string                `json:"key,omitempty" desc:"A key's events are handled one at a time, keys at once: a literal, or a template with {repo} and {number}, such as {repo}#{number}."`
-	Latest     bool                  `json:"latest,omitempty" desc:"Keep only the newest waiting event per key; an event in a handler is never replaced."`
-	Parent     SessionID             `json:"parent,omitempty" desc:"The session the service reports to and that may steer it; root by default, or when it has closed."`
-	IncludeOwn bool                  `json:"includeOwn,omitempty" desc:"Own account is the GitHub account Dyna acts as in this room. Allow its comments, reviews and metadata to start workflows; own pushes, merges and CI always may."`
+	Workflow   *WorkflowSubscription `json:"workflow,omitempty"`
+	Inbox      string                `json:"inbox,omitempty"`
+	Key        string                `json:"key,omitempty"`
+	Latest     bool                  `json:"latest,omitempty"`
+	Parent     SessionID             `json:"parent,omitempty"`
+	IncludeOwn bool                  `json:"includeOwn,omitempty"`
 }
 
 type WorkflowSubscription struct {
@@ -63,25 +60,23 @@ type RunFile struct {
 	Body string `json:"body"`
 }
 
-// SubscriptionAddRequest creates one subscription (spec 8.5). The engine picks its ID. Exactly one of
-// On and Every, and exactly one of Wake, Run, Workflow and Inbox, is set. Scope room names Room, scope session names
+// SubscriptionAddRequest creates one subscription (spec 8.5). The engine picks its ID.
+// Exactly one of Wake, Run and Inbox is set. Scope room names Room, scope session names
 // Session, and scope machine names neither room nor session. Session and Wake each take a session's name in Room, or in the
 // caller's room with no Room, or its ID. Where filters On, as key=value, key!=value and text~value, all of which must hold.
 type SubscriptionAddRequest struct {
-	Scope      SubscriptionScope     `json:"scope" desc:"What the subscription belongs to: session, room or machine. A session's subscription ends when the session closes. Room scope is root's, and machine scope is the owner's."`
-	Room       RoomID                `json:"room,omitempty" desc:"A room_… ID, from your instructions. Omitted, it is your own room."`
-	Session    string                `json:"session,omitempty" desc:"With scope session, the session it belongs to: a name in the room, such as upstream-sync, or a ses_… ID."`
-	On         []EventType           `json:"on,omitempty" desc:"Event types that fire it, such as github.pr.opened; dyna subscription events lists them. Give on, every, or both for a digest: with both, the matching events gather and each every that has any wakes once with all of them."`
-	Where      []string              `json:"where,omitempty" desc:"Filters on repo, author, actor, label, kind, number or service: key=value, key!=value or text~value; all must hold; kind=a,b matches any."`
-	Every      Duration              `json:"every,omitempty" desc:"A schedule, as a duration string such as 1h, 15m or 90s, of at least 1m. Give on, every, or both for a digest, which needs wake."`
-	Wake       string                `json:"wake,omitempty" desc:"The session to wake: a name in the room, such as upstream-sync, or a ses_… ID. Give wake, run or inbox."`
-	Run        *RunSpec              `json:"run,omitempty" desc:"A command for a small box: command, image (base, or an image folder of the room's default repository), size (small or agent), and optional host and files. Owner or root only. Give wake, run or inbox."`
-	Workflow   *WorkflowSubscription `json:"workflow,omitempty" desc:"Refused: workflows v1's services are gone; use inbox."`
-	Inbox      string                `json:"inbox,omitempty" desc:"A workflow inbox in the room, the meta.name of a persistent run: each matching event, or each tick of every alone, becomes an item there, and waits while no run holds the name. Root or owner, room scope."`
-	Key        string                `json:"key,omitempty" desc:"An inbox item's key: a literal, or a template with {repo} and {number}, such as {repo}#{number}."`
-	Latest     bool                  `json:"latest,omitempty" desc:"With key: a new item replaces a waiting item of the same key, never one being handled."`
-	Parent     SessionID             `json:"parent,omitempty" desc:"Refused: workflows v1's services are gone; an inbox's run reports to the session that started it."`
-	IncludeOwn bool                  `json:"includeOwn,omitempty" desc:"Own account is the GitHub account Dyna acts as in this room. Allow its comments, reviews and metadata, and PRs the room's own sessions open, to become inbox items; own pushes, merges and CI always may."`
+	Scope      SubscriptionScope `json:"scope" desc:"What the subscription belongs to: session, room or machine. A session's subscription ends when the session closes. Room scope is root's, and machine scope is the owner's."`
+	Room       RoomID            `json:"room,omitempty" desc:"A room_… ID, from your instructions. Omitted, it is your own room."`
+	Session    string            `json:"session,omitempty" desc:"With scope session, the session it belongs to: a name in the room, such as upstream-sync, or a ses_… ID."`
+	On         []EventType       `json:"on,omitempty" desc:"Event types that fire it, such as github.pr.opened; dyna subscription events lists them. Give on, every, or both for a digest: with both, the matching events gather and each every that has any wakes once with all of them."`
+	Where      []string          `json:"where,omitempty" desc:"Filters for github.*, git.* and service.* events on repo, author, actor, label, kind, number or service: key=value, key!=value or text~value; all must hold; kind=a,b matches any."`
+	Every      Duration          `json:"every,omitempty" desc:"A schedule, as a duration string such as 1h, 15m or 90s, of at least 1m. Give on, every, or both for a digest, which needs wake."`
+	Wake       string            `json:"wake,omitempty" desc:"The session to wake: a name in the room, such as upstream-sync, or a ses_… ID. Give wake, run or inbox."`
+	Run        *RunSpec          `json:"run,omitempty" desc:"A command for a small box: command, image (base, or an image folder of the room's default repository), size (small or agent), and optional host and files. Owner or root only. Give wake, run or inbox."`
+	Inbox      string            `json:"inbox,omitempty" desc:"A workflow inbox in the room, the meta.name of a persistent run: each matching event, or each tick of every alone, becomes an item there, and waits while no run holds the name. Root or owner, room scope."`
+	Key        string            `json:"key,omitempty" desc:"An inbox item's key: a literal, or a template with {repo} and {number}, such as {repo}#{number}."`
+	Latest     bool              `json:"latest,omitempty" desc:"With key: a new item replaces a waiting item of the same key, never one being handled."`
+	IncludeOwn bool              `json:"includeOwn,omitempty" desc:"Own account is the GitHub account Dyna acts as in this room. Allow its comments, reviews and metadata to become inbox items; own pushes, merges and CI always may."`
 }
 
 // UnmarshalJSON refuses a number for every and an object for session or wake, naming the field and the form it takes.
@@ -153,60 +148,6 @@ type SubscriptionInfo struct {
 	NextAt       *time.Time   `json:"nextAt,omitempty"`   // the next firing, counting any backoff
 	LastAt       *time.Time   `json:"lastAt,omitempty"`
 	Last         HookResult   `json:"last,omitempty"`
-}
-
-type SubscriptionFireRequest struct {
-	ID    SubscriptionID  `json:"id"`
-	Key   *string         `json:"key,omitempty" desc:"Use this key as written instead of the one the event resolves to."`
-	Event json.RawMessage `json:"event,omitempty" desc:"An event envelope with top-level type and body, at most 1 MiB; mutually exclusive with data. Omit both to queue hook.due. Filters do not apply to a manual fire."`
-	Data  json.RawMessage `json:"data,omitempty" desc:"Any JSON, at most 1 MiB, delivered as event.body.data in hook.fired. Mutually exclusive with event. The key template resolves with empty repo and number 0 unless key is supplied."`
-}
-type SubscriptionFireResponse struct{}
-
-type SubscriptionUpdateRequest struct {
-	ID       SubscriptionID        `json:"id"`
-	On       *[]EventType          `json:"on,omitempty" desc:"Event types that fire it, such as github.pr.opened; dyna subscription events lists them. Give on, every, or both for a digest: with both, the matching events gather and each every that has any wakes once with all of them."`
-	Every    *string               `json:"every,omitempty" desc:"A schedule, as a duration string such as 1h, 15m or 90s, of at least 1m. Give on, every, or both for a digest, which needs wake."`
-	Workflow *WorkflowSubscription `json:"workflow,omitempty" desc:"Replaces script and args together; omitted args become none."`
-	Where    *[]string             `json:"where,omitempty" desc:"Filters on repo, author, actor, label, kind, number or service: key=value, key!=value or text~value; all must hold; kind=a,b matches any."`
-	Key      *string               `json:"key,omitempty" desc:"A key's events are handled one at a time, keys at once: a literal, or a template with {repo} and {number}, such as {repo}#{number}."`
-	Latest   *bool                 `json:"latest,omitempty" desc:"Keep only the newest waiting event per key; an event in a handler is never replaced."`
-	Parent   *SessionID            `json:"parent,omitempty" desc:"The session the service reports to and that may steer it; root by default, or when it has closed."`
-}
-
-// UnmarshalJSON refuses a number for every, naming the field and the form it takes.
-func (r *SubscriptionUpdateRequest) UnmarshalJSON(data []byte) error {
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(data, &fields); err != nil {
-		return err
-	}
-	if raw, ok := fields["every"]; ok && !jsonString(raw) {
-		return fmt.Errorf(`every is a duration string such as "1h", "15m" or "90s", not %s`, rawKind(raw))
-	}
-	type plain SubscriptionUpdateRequest
-	var v plain
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&v); err != nil {
-		return err
-	}
-	*r = SubscriptionUpdateRequest(v)
-	return nil
-}
-
-type SubscriptionUpdateResponse struct{}
-
-type SubscriptionStateRequest struct {
-	ID    SubscriptionID  `json:"id"`
-	Key   *string         `json:"key,omitempty" desc:"Read or reset this literal key; omitted lists all stored keys."`
-	Value json.RawMessage `json:"value,omitempty" desc:"Write JSON for the key, up to 64 KiB; null resets it. Omit to read."`
-}
-type SubscriptionKeyState struct {
-	Key   string          `json:"key"`
-	Value json.RawMessage `json:"value"`
-}
-type SubscriptionStateResponse struct {
-	States []SubscriptionKeyState `json:"states"`
 }
 
 type SubscriptionRemoveRequest struct {

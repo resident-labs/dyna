@@ -191,7 +191,7 @@ type VisualCheck struct {
 	Detail string            `json:"detail,omitempty"`
 }
 
-// SessionStarted is a session starting, with its goal and brief. Workflow marks a crew, whose page is its run.
+// SessionStarted is a session starting, with its goal and brief. Workflow marks a historical v1 crew.
 type SessionStarted struct {
 	Session  SessionID   `json:"session"`
 	Name     string      `json:"name"`

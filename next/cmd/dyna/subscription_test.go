@@ -113,47 +113,38 @@ func TestSubscriptionLineShowsItsInbox(t *testing.T) {
 	}
 }
 
-// add sends --inbox with its key, and passes workflows v1's --workflow and --parent on for the engine to refuse with the next step.
-func TestSubscriptionAddRequests(t *testing.T) {
-	for _, tc := range []struct {
-		args []string
-		body string
-	}{
-		{[]string{"add", "--room", "r", "--on", "github.pr.changed", "--inbox", "pr-review", "--key", "{repo}#{number}", "--latest", "--include-own"}, `{"scope":"room","room":"r","on":["github.pr.changed"],"inbox":"pr-review","key":"{repo}#{number}","latest":true,"includeOwn":true}`},
-		{[]string{"add", "--room", "r", "--every", "1h", "--workflow", "old.js"}, `{"scope":"room","room":"r","every":"1h","workflow":{"script":""}}`},
-		{[]string{"add", "--room", "r", "--every", "1h", "--inbox", "n", "--parent", "root"}, `{"scope":"room","room":"r","every":"1h","inbox":"n","parent":"root"}`},
-	} {
-		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
-			called := false
-			c := &socketClient{http: &http.Client{Transport: guidanceTransport(func(r *http.Request) (*http.Response, error) {
-				called = true
-				if r.URL.Path != "/v1/subscription.add" {
-					t.Fatal(r.URL.Path)
-				}
-				var got, want any
-				if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
-					t.Fatal(err)
-				}
-				if err := json.Unmarshal([]byte(tc.body), &want); err != nil {
-					t.Fatal(err)
-				}
-				if !reflect.DeepEqual(got, want) {
-					t.Fatalf("got %#v want %#v", got, want)
-				}
-				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"id":"sub_a"}`))}, nil
-			})}}
-			cmd := subscriptionCommand(func() *socketClient { return c })
-			cmd.SetOut(io.Discard)
-			cmd.SetArgs(tc.args)
-			if err := cmd.Execute(); err != nil {
-				t.Fatal(err)
-			}
-			if !called {
-				t.Fatal("no call")
-			}
-		})
+func TestSubscriptionAddSendsInboxOptions(t *testing.T) {
+	args := []string{"add", "--room", "r", "--on", "github.pr.changed", "--inbox", "pr-review", "--key", "{repo}#{number}", "--latest", "--include-own"}
+	body := `{"scope":"room","room":"r","on":["github.pr.changed"],"inbox":"pr-review","key":"{repo}#{number}","latest":true,"includeOwn":true}`
+	called := false
+	c := &socketClient{http: &http.Client{Transport: guidanceTransport(func(r *http.Request) (*http.Response, error) {
+		called = true
+		if r.URL.Path != "/v1/subscription.add" {
+			t.Fatal(r.URL.Path)
+		}
+		var got, want any
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal([]byte(body), &want); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("got %#v want %#v", got, want)
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"id":"sub_a"}`))}, nil
+	})}}
+	cmd := subscriptionCommand(func() *socketClient { return c })
+	cmd.SetOut(io.Discard)
+	cmd.SetArgs(args)
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
 	}
-	if cmd, _, _ := subscriptionCommand(nil).Find([]string{"add"}); cmd.Flags().Lookup("inbox").Hidden || !cmd.Flags().Lookup("workflow").Hidden {
-		t.Fatal("add shows --workflow or hides --inbox")
+	if !called {
+		t.Fatal("no call")
+	}
+	add, _, _ := cmd.Find([]string{"add"})
+	if add.Flags().Lookup("inbox").Hidden || add.Flags().Lookup("workflow") != nil || add.Flags().Lookup("parent") != nil {
+		t.Fatal("add has v1 flags or hides --inbox")
 	}
 }

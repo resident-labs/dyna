@@ -121,18 +121,13 @@ test("a token figure reads short, and no usage reads as nothing", () => {
   assert.deepEqual([tokens(usage), tokens({ ...usage, inputTokens: 999 }), tokens({ ...usage, inputTokens: 1000, outputTokens: 500 }), tokens({ ...usage, cacheReadTokens: 2_500_000 })], ["", "999", "1.5k", "2.5M"]);
 });
 
-test("the first workflows' stored events still decode: a run's end is a plain row, and a step or status line is none", () => {
+test("an archived v1 run's end still decodes as a plain row", () => {
   const ended = { seq: 3, id: "e", at: "2026-01-01T00:00:03Z", from: { kind: "engine" }, type: "workflow.ended", body: { run: "wf", session: "crew", name: "sweep", state: "failed", steps: 12, failed: 2, usage } };
   const decoded = decodeEvent(ended) as Event;
   assert.ok(decoded);
   assert.ok(decodeEvent({ ...ended, body: { ...ended.body, steps: undefined } }), "an event from before steps were counted still decodes");
   const rows = (events: Event[]) => feedRows(events, { kind: "feed" }).filter(row => row.kind !== "day");
   assert.deepEqual(rows([decoded]).map(row => row.kind === "notice" && notice(row.event, { name: () => "" })?.line), ["Workflow sweep failed"]);
-  const step = { toolCalls: 0, key: "a", kind: "agent", name: "a", state: "done", usage, started: "2026-01-01T00:00:00Z" };
-  const change = decodeEvent({ seq: 0, id: "s", at: "2026-01-01T00:00:00Z", from: { kind: "engine" }, type: "workflow.step_changed", body: { run: "wf", session: "crew", step, steps: 1, running: 0, failed: 0 } });
-  const line = decodeEvent({ seq: 0, id: "l", at: "2026-01-01T00:00:00Z", from: { kind: "engine" }, type: "workflow.status_changed", body: { run: "wf", session: "crew", status: "Wave 3" } });
-  assert.ok(change && line);
-  assert.deepEqual(rows([{ ...change, seq: 1 }, { ...line, seq: 2 }]), []);
 });
 
 test("today's run, node and item rows decode with seq 0 and add no row to a conversation", () => {

@@ -279,7 +279,7 @@ func (m *BoxMessage) UnmarshalJSON(data []byte) error {
 		fmt.Fprintf(&ts, "  | { type: %q; body: %s }\n", b.kind, b.name)
 	}
 	ts.WriteString(";\n")
-	// The untyped integer constants, such as the caps workflow.set holds values to, so the web takes them from here.
+	// Export untyped integer constants so the web shares the engine's limits.
 	numbers := map[string]constant.Value{}
 	for _, d := range decls {
 		gd, ok := d.(*ast.GenDecl)
