@@ -40,8 +40,8 @@ func (a *AccountActions) checkQuota(ctx context.Context) error {
 		return err
 	}
 	var live []private.Activation
-	for _, p := range []contract.AccountProvider{contract.ProviderOpenAI, contract.ProviderAnthropic} {
-		if row := snapshot.Providers[p]; row.State == contract.ProviderActive {
+	for provider, row := range snapshot.Providers {
+		if row.Serving() && model.KnownProvider(provider) {
 			live = append(live, row.Activation)
 		}
 	}

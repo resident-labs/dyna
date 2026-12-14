@@ -212,6 +212,7 @@ func TestDynaClaudeForbiddenStillQuarantines(t *testing.T) {
 }
 
 func TestDynaCredentialPauseAndInvalidateQuotaReading(t *testing.T) {
+	m, _ := newDynaQuotaManager(t, "spent")
 	now := time.Now()
 	until := now.Add(30 * time.Minute)
 	auth := &Auth{
@@ -222,12 +223,12 @@ func TestDynaCredentialPauseAndInvalidateQuotaReading(t *testing.T) {
 		NextRetryAfter: until,
 		Quota:          QuotaState{Exceeded: true, Reason: "credential_quota", NextRecoverAt: until},
 	}
-	reason, gotUntil, paused := DynaCredentialPause(auth, now)
+	reason, gotUntil, paused := m.DynaCredentialPause(auth, now)
 	if !paused || reason != "cooldown" || !gotUntil.Equal(until) {
 		t.Fatalf("DynaCredentialPause = (%q, %v, %v)", reason, gotUntil, paused)
 	}
 	auth.Disabled = true
-	if _, _, paused := DynaCredentialPause(auth, now); paused {
+	if _, _, paused := m.DynaCredentialPause(auth, now); paused {
 		t.Fatal("disabled auth should not report paused")
 	}
 	expiredAccessToken := &Auth{
@@ -245,25 +246,24 @@ func TestDynaCredentialPauseAndInvalidateQuotaReading(t *testing.T) {
 	if exp, ok := expiredAccessToken.AccessTokenExpirationTime(); !ok || exp.After(now) {
 		t.Fatalf("expected expired access token test fixture, got (%v, %v)", exp, ok)
 	}
-	if reason, gotUntil, paused := DynaCredentialPause(expiredAccessToken, now); paused {
+	if reason, gotUntil, paused := m.DynaCredentialPause(expiredAccessToken, now); paused {
 		t.Fatalf("idle OAuth auth with expired access token reported paused: (%q, %v)", reason, gotUntil)
 	}
 
-	m, _ := newDynaQuotaManager(t, "spent")
 	var invalidated string
 	m.SetQuotaRefresher(nil, func(authID string, _ uint64) { invalidated = authID })
 	m.PublishQuotaReading("spent", QuotaResetHint{
 		ObservedAt: now,
 		Windows:    []QuotaResetWindow{{Seconds: 604800, UsedPercent: 100, ResetAt: now.Add(24 * time.Hour)}},
 	})
-	if spent, _ := m.quotaBoard.dynaSpent(m.auths["spent"], dynaOpusModel, now); !spent {
+	if spent, _ := m.quotaBoard.hints["spent"].dynaSpent(dynaOpusModel, now); !spent {
 		t.Fatal("expected spent reading before invalidate")
 	}
 	m.InvalidateQuotaReading("spent")
 	if invalidated != "spent" {
 		t.Fatalf("invalidated = %q, want spent", invalidated)
 	}
-	if spent, _ := m.quotaBoard.dynaSpent(m.auths["spent"], dynaOpusModel, now); spent {
+	if spent, _ := m.quotaBoard.hints["spent"].dynaSpent(dynaOpusModel, now); spent {
 		t.Fatal("expected spent reading to be cleared after InvalidateQuotaReading")
 	}
 }
@@ -292,11 +292,11 @@ func TestDynaProviderDenialFromGeneration(t *testing.T) {
 				}
 			}
 			a, _ := m.GetByID(id)
-			reason, until, ok := DynaCredentialPause(a, time.Now())
+			reason, until, ok := m.DynaCredentialPause(a, time.Now())
 			if !ok || reason != "quota_reached" || until.Before(before.Add(dynaMaxAdmissionCooldown)) || until.After(time.Now().Add(dynaMaxAdmissionCooldown)) || a.Unavailable || a.Quota.Exceeded {
 				t.Fatalf("reason=%q until=%v, paused=%v unavailable=%v quota=%v", reason, until, ok, a.Unavailable, a.Quota.Exceeded)
 			}
-			if _, _, ok := DynaCredentialPause(a, until); ok {
+			if _, _, ok := m.DynaCredentialPause(a, until); ok {
 				t.Fatal("no-reset evidence did not expire")
 			}
 		})
@@ -316,7 +316,7 @@ func TestDynaDenialOrderingAndResume(t *testing.T) {
 	check := func(want bool) {
 		t.Helper()
 		current, _ := m.GetByID(id)
-		reason, until, _ := DynaCredentialPause(current, time.Now())
+		reason, until, _ := m.DynaCredentialPause(current, time.Now())
 		if (reason == "quota_reached") != want || want && !until.After(time.Now().Add(2*time.Hour)) {
 			t.Fatalf("reason=%q until=%v, want denial=%v", reason, until, want)
 		}
@@ -345,6 +345,7 @@ func TestDynaDenialOrderingAndResume(t *testing.T) {
 }
 
 func TestDynaDenialRequiresAccountScope(t *testing.T) {
+	m := NewManager(nil, nil, nil)
 	now := time.Now()
 	for _, tc := range []struct {
 		name, provider, code string
@@ -361,8 +362,77 @@ func TestDynaDenialRequiresAccountScope(t *testing.T) {
 	} {
 		a := &Auth{Provider: tc.provider, Metadata: map[string]any{DynaRequestQuotaOnly: true}}
 		a.observeDynaDenial(Result{Provider: tc.provider, ExecutionSeq: 1, CredentialScope: tc.scoped, SkipQuotaObservation: tc.count, Error: &Error{HTTPStatus: tc.status, Code: tc.code, Message: "usage_limit_reached"}}, now, 1)
-		if reason, _, _ := DynaCredentialPause(a, now); reason == "quota_reached" {
+		if reason, _, _ := m.DynaCredentialPause(a, now); reason == "quota_reached" {
 			t.Errorf("%s was evidence", tc.name)
 		}
 	}
+}
+
+func TestDynaAdmissionDenialRequiresGenerationAndCurrentAccountWindow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const id = "admission"
+		m, exec := newDynaQuotaManager(t, id)
+		auth, _ := m.GetByID(id)
+		ids := []string{base64.RawURLEncoding.EncodeToString([]byte(id))}
+		ctx := WithDynaEligibleAuth(t.Context(), ids)
+		req := cliproxyexecutor.Request{Model: dynaOpusModel}
+		opts := cliproxyexecutor.Options{}
+		denied := func(want bool) {
+			t.Helper()
+			reason, until, _ := m.DynaCredentialPause(auth, time.Now())
+			if (reason == "quota_reached") != want || want && !until.After(time.Now()) {
+				t.Fatalf("got %q until %v, want denial %v", reason, until, want)
+			}
+		}
+		now := time.Now()
+		week := QuotaResetWindow{Seconds: 604800, UsedPercent: 100, ResetAt: now.Add(456313 * time.Second)}
+		hint := QuotaResetHint{ObservedAt: now, Windows: []QuotaResetWindow{week}}
+		m.PublishQuotaReading(id, hint)
+		denied(false)
+		if _, err := m.ExecuteCount(ctx, []string{"claude"}, req, opts); !IsDynaTerminalQuota(err) {
+			t.Fatalf("count: %v", err)
+		}
+		denied(false)
+		pool := WithDynaEligibleAuth(t.Context(), append(ids, base64.RawURLEncoding.EncodeToString([]byte("other"))))
+		if _, err := m.Execute(pool, []string{"claude"}, req, opts); !IsDynaTerminalQuota(err) {
+			t.Fatalf("pool: %v", err)
+		}
+		denied(false)
+		_, err := m.ExecuteStream(ctx, []string{"claude"}, req, opts)
+		if !IsDynaTerminalQuota(err) || err.Error() != `{"error":{"code":"dyna_quota_spent","message":"Quota exceeded on all eligible accounts","reset_seconds":456313}}` || len(exec.StreamCalls()) != 0 {
+			t.Fatalf("stream: %v calls %v", err, exec.StreamCalls())
+		}
+		denied(true)
+		replaced := auth.Clone()
+		replaced.RegistrationEpoch++
+		if _, _, paused := m.DynaCredentialPause(replaced, now); paused {
+			t.Fatal("another registration inherited the refusal")
+		}
+		m.InvalidateQuotaReading(id)
+		m.PublishQuotaReading(id, hint)
+		dynaGenerationQuota(ctx, err)                                           // an old refusal cannot mark the replacement reading
+		dynaGenerationQuota(ctx, &Error{HTTPStatus: 429, Message: err.Error()}) // same text, no typed evidence
+		denied(false)
+		if _, err := m.Execute(ctx, []string{"claude"}, req, opts); !IsDynaTerminalQuota(err) {
+			t.Fatal(err)
+		}
+		denied(true)
+		m.PublishQuotaReading(id, hint)
+		denied(false)
+		for _, limited := range []QuotaResetHint{
+			{ObservedAt: now, Empty: true, Prepaid: true},
+			{ObservedAt: now, Windows: []QuotaResetWindow{{Model: "opus", UsedPercent: 100}}},
+		} {
+			m.PublishQuotaReading(id, limited)
+			if _, err := m.Execute(ctx, []string{"claude"}, req, opts); !IsDynaTerminalQuota(err) {
+				t.Fatal(err)
+			}
+			denied(false)
+		}
+		m.PublishQuotaReading(id, hint)
+		_, _ = m.Execute(ctx, []string{"claude"}, req, opts)
+		denied(true)
+		time.Sleep(SoonestResetRefreshInterval)
+		denied(false)
+	})
 }

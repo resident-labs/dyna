@@ -179,3 +179,78 @@ func TestIgnoredRootlessLimitsPreventReadiness(t *testing.T) {
 		t.Fatalf("compact provider capacity: %v", err)
 	}
 }
+
+// Vibe 3.2.0 populates plugin checkouts and then seals their directories
+// to 0500. A successful CLI join must still let us erase the worker's HOME.
+func TestReadOnlyWorkerHome(t *testing.T) {
+	for _, tc := range []struct{ name, exit string }{
+		{"exit", "0"}, {"retire park", "78"}, {"expire park", "78"}, {"crash", "1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			dir := t.TempDir()
+			target := filepath.Join(dir, "outside")
+			if err := os.Mkdir(target, 0500); err != nil {
+				t.Fatal(err)
+			}
+			binary := filepath.Join(dir, "worker")
+			const fixture = `#!/bin/sh
+set -eu
+mkdir -p "$HOME/plugins/skills"
+echo content > "$HOME/plugins/skills/SKILL.md"
+ln -s "${0%/*}/outside" "$HOME/plugins/skills/link"
+chmod 500 "$HOME/plugins/skills" "$HOME/plugins"
+exit `
+			if err := os.WriteFile(binary, []byte(fixture+tc.exit+"\n"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			m := manager{ctx: ctx, binary: binary, slots: make(chan struct{}, 1), workers: make(map[string]*worker)}
+			m.attach("key", false)
+			w := m.workers["key"]
+			if w == nil {
+				t.Fatal("worker did not start")
+			}
+			<-w.done
+			defer func() {
+				os.Chmod(filepath.Join(w.home, "plugins"), 0700)
+				os.Chmod(filepath.Join(w.home, "plugins/skills"), 0700)
+				os.RemoveAll(w.home)
+			}()
+			if tc.exit != "0" {
+				if info, err := os.Stat(filepath.Join(w.home, "plugins/skills")); err != nil || info.Mode().Perm() != 0500 {
+					t.Fatal("changed a parked or unjoined HOME")
+				}
+			}
+			if tc.name == "expire park" {
+				m.expire(time.Now().Add(25 * time.Hour))
+			} else if m.retire("key") != (tc.name != "crash") {
+				t.Fatalf("wrong retirement result, clean=%v parked=%v", w.clean, w.parked)
+			}
+			if tc.name == "crash" {
+				if m.attach("key", true) != Unconfirmed {
+					t.Fatal("acknowledged a crashed worker")
+				}
+			} else if _, err := os.Stat(w.home); !os.IsNotExist(err) || m.attach("key", true) != ConversationLost {
+				t.Fatal("worker HOME not erased and tombstoned")
+			}
+			if info, err := os.Stat(target); err != nil || info.Mode().Perm() != 0500 {
+				t.Fatal("followed a symlink outside HOME")
+			}
+		})
+	}
+}
+
+func TestRetirementRequiresSuccessfulHomeRemoval(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "not-a-directory")
+	if err := os.WriteFile(file, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	w := &worker{home: filepath.Join(file, "home"), clean: true, parked: true, cancel: func() {}, done: make(chan struct{})}
+	close(w.done)
+	m := manager{workers: map[string]*worker{"key": w}}
+	m.expire(time.Now())
+	if m.retire("key") || m.attach("key", true) != Unconfirmed {
+		t.Fatal("acknowledged retirement without erasing the parked HOME")
+	}
+}

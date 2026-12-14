@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	log "github.com/sirupsen/logrus"
@@ -90,6 +91,9 @@ type QuotaResetHint struct {
 	// for. File-backed IDs are path-based, so a credential removed and registered
 	// again under the same ID is a different account and must not inherit the reading.
 	registrationEpoch uint64
+	// Only a terminal generation refusal can set this bit. Replace it with
+	// the reading so an in-flight refusal cannot survive refresh or clear.
+	denied *atomic.Bool
 }
 
 func (h QuotaResetHint) current(now time.Time) bool {
@@ -283,6 +287,7 @@ func (m *Manager) publishQuotaReading(authID string, hint QuotaResetHint, epoch 
 	if board.hints == nil {
 		board.hints = make(map[string]QuotaResetHint)
 	}
+	hint.denied = new(atomic.Bool)
 	board.hints[authID] = hint
 }
 
@@ -430,9 +435,8 @@ func rankSoonestReset(auth *Auth, hint QuotaResetHint, known bool, model string,
 
 // dynaSpent checks only fresh, applicable windows that are actually exhausted.
 // Ranking still uses reserve gates and older readings, but those never deny a pick.
-func (b *quotaResetBoard) dynaSpent(auth *Auth, model string, now time.Time) (bool, time.Time) {
-	hint, ok := b.hint(auth)
-	if !ok || hint.ObservedAt.IsZero() || hint.ObservedAt.After(now) || now.Sub(hint.ObservedAt) >= SoonestResetRefreshInterval {
+func (hint QuotaResetHint) dynaSpent(model string, now time.Time) (bool, time.Time) {
+	if hint.ObservedAt.IsZero() || hint.ObservedAt.After(now) || now.Sub(hint.ObservedAt) >= SoonestResetRefreshInterval {
 		return false, time.Time{}
 	}
 	spent := hint.Empty
@@ -457,7 +461,11 @@ func (b *quotaResetBoard) dynaSpent(auth *Auth, model string, now time.Time) (bo
 
 // dynaQuotaSpentError is not a model cooldown: do not hold the request open
 // or run retry rounds waiting for a reading's subscription reset.
-type dynaQuotaSpentError struct{ reset time.Duration }
+type dynaQuotaSpentError struct {
+	reset  time.Duration
+	id     string
+	denied *atomic.Bool
+}
 
 func (e *dynaQuotaSpentError) StatusCode() int { return http.StatusTooManyRequests }
 
