@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"slices"
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/harness"
@@ -27,7 +26,15 @@ func (h *Harness) Recover(id contract.TurnID, inputs []contract.TurnInput) (cont
 // SetPromptSections keeps the sections: a later change reaches agy as a block at the head of the next prompt.
 func (h *Harness) SetPromptSections(_ context.Context, sections []contract.ContextSection) error {
 	h.mu.Lock()
-	h.sections = slices.Clone(sections)
+	h.sections = h.sections[:0]
+	for _, section := range sections {
+		if section.Key == contract.ContextPreamble {
+			// A warm worker's hello predates the engine restart.
+			h.cfg.Instructions = section.Text
+			continue
+		}
+		h.sections = append(h.sections, section)
+	}
 	h.mu.Unlock()
 	return nil
 }
@@ -97,7 +104,9 @@ func (h *Harness) Compact(ctx context.Context, over int64) (harness.Compaction, 
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	// What agy was told is gone from its context, so the next prompt carries it again (T3 compactionMarkers).
-	h.resetTold()
+	if err := h.resetTold(); err != nil {
+		return harness.Compaction{}, err
+	}
 	u := res.Usage
 	return harness.Compaction{
 		Compacted: true, TokensBefore: before, TokensAfter: h.used,
@@ -177,16 +186,19 @@ func (h *Harness) newSession(ctx context.Context, p *process, carried, gen strin
 	first := !h.cfg.LegacyBox && h.gen == "" && gen != ""
 	// A session that cannot open, or whose state cannot be saved, leaves the conversation it would have replaced, in memory and in
 	// agy-session.json: the generation is not taken until its session is, so the same generation again tries anew.
-	prevGen, prevHandoff, prevStatus, prevID := h.gen, h.handoff, h.hstatus, h.sessionID
+	prevGen, prevHandoff, prevStatus, prevID, prevTold := h.gen, h.handoff, h.hstatus, h.sessionID, h.told
 	restore := func(err error) error {
 		h.mu.Lock()
-		h.gen, h.handoff, h.hstatus, h.sessionID = prevGen, prevHandoff, prevStatus, prevID
+		h.gen, h.handoff, h.hstatus, h.sessionID, h.told = prevGen, prevHandoff, prevStatus, prevID, prevTold
 		h.mu.Unlock()
 		h.fm.Lock()
 		h.mirror = mirror
 		h.fm.Unlock()
 		return errors.Join(err, h.writeState())
 	}
+	// openSession saves the new identity before applying the model. Never
+	// pair that identity with the old conversation's prompt baseline.
+	h.told = told{gen: h.told.gen + 1}
 	h.handoff, h.gen = carried, gen
 	switch {
 	case carried != "":
@@ -210,7 +222,6 @@ func (h *Harness) newSession(ctx context.Context, p *process, carried, gen strin
 	h.delivered.Reset()
 	h.mu.Lock()
 	h.context, h.used, h.broken = 0, 0, false
-	h.resetTold()
 	h.mu.Unlock()
 	return nil
 }

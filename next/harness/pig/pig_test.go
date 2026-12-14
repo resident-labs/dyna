@@ -610,3 +610,26 @@ func TestBareProviderKeepsOnlyTheToolsItRegisters(t *testing.T) {
 		}
 	}
 }
+
+func TestWarmSessionGetsNewPreambleOnce(t *testing.T) {
+	model := pigtest.NewModel([]pigtest.Block{{Text: "one"}}, []pigtest.Block{{Text: "two"}}, []pigtest.Block{{Text: "three"}})
+	c := config(t, model, "")
+	c.Instructions = "old rule"
+	h, err := Open(t.Context(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	for _, head := range []string{"old rule", "new rule", "new rule"} {
+		if err := h.SetPromptSections(t.Context(), []contract.ContextSection{{Key: contract.ContextPreamble, Text: head}}); err != nil {
+			t.Fatal(err)
+		}
+		start(t, h, "next")
+	}
+	for i, req := range model.Requests() {
+		messages, _ := json.Marshal(req.Messages)
+		if !strings.Contains(string(req.System), "old rule") || strings.Contains(string(req.System), "new rule") || strings.Count(string(messages), `Changed section preamble:`) != min(i, 1) || (i > 0 && !strings.Contains(string(messages), `-old rule\n+new rule`)) {
+			t.Fatalf("request %d: %s %s", i, req.System, messages)
+		}
+	}
+}

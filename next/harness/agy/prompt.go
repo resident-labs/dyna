@@ -34,14 +34,27 @@ const sandboxLine = "Antigravity's built-in local and orchestration tools (`read
 	"- `read`: `{path, offset?, limit?}` | `write`: `{path, content}` | `edit`: `{path, edits: [{oldText, newText}]}`\n" +
 	"- `bash`: `{command, cwd?, host?, description?, timeout?}` | `job`: `{action: \"output\"|\"stop\"|\"list\", job?}` (`job` required for `output`/`stop`)"
 
-// told is what agy has been told in prompts since its process started or its conversation was compacted (T3 adapter.ts
+// told is what this native conversation acknowledged since its last compaction (T3 adapter.ts
 // promptInstructionStates, promptRuntimeInstructions, deliveredAppContext, compactionMarkers). gen changes on a reset, so a
 // prompt that was written before it does not mark what it carried as told.
 type told struct {
-	gen          int
-	instructions bool
-	context      map[string]string
-	runtime      string
+	gen     int
+	context map[string]string
+	runtime string
+}
+
+// The preamble includes the tool guidance, which can also change on upgrade.
+func (h *Harness) preamble() string {
+	parts := slices.DeleteFunc([]string{h.cfg.Instructions}, func(s string) bool { return s == "" })
+	if h.cfg.ToolInstructions != "" {
+		parts = append(parts, h.cfg.ToolInstructions)
+	} else {
+		parts = append(parts, askOwnerLine, helpLine, sandboxLine)
+		if h.cfg.SearchWeb {
+			parts = append(parts, "The sole built-in exception is `search_web`.")
+		}
+	}
+	return strings.Join(parts, "\n\n")
 }
 
 // promptBlocks builds the blocks of a prompt as T3's resolvePromptParts does (adapter.ts:9980-10075): the context entries
@@ -90,21 +103,29 @@ func (h *Harness) promptBlocks(t *turn, inputs []contract.TurnInput, p *process,
 	if offeredBefore != nil && offeredBefore.gen == state.gen {
 		state = *offeredBefore
 	}
-	next := told{gen: state.gen, instructions: state.instructions, context: map[string]string{}, runtime: state.runtime}
+	_, instructed := state.context[string(contract.ContextPreamble)]
+	instructions := ""
+	next := told{gen: state.gen, context: map[string]string{}, runtime: state.runtime}
 	maps.Copy(next.context, state.context)
 	sent := map[string]string{}
 	var removed []string
 	if !slash {
 		var changes []string
-		current := map[string]bool{}
-		for _, s := range h.current(files) {
+		current := map[string]bool{string(contract.ContextPreamble): true}
+		sections := h.current(files)
+		if !steer {
+			sections = append(sections, contract.ContextSection{Key: contract.ContextPreamble, Text: h.preamble()})
+		}
+		for _, s := range sections {
 			key := string(s.Key)
 			current[key] = true
 			told, held := state.context[key]
 			switch {
 			case held && told == s.Text:
 				continue
-			case !state.instructions:
+			case !instructed && s.Key == contract.ContextPreamble:
+				instructions = "<dyna_instructions>\n" + s.Text + "\n</dyna_instructions>"
+			case !instructed:
 				blocks = append(blocks, map[string]any{"type": "text", "text": "<external_" + key + ">" + s.Text + "</external_" + key + ">"})
 			case !held:
 				changes = append(changes, "New section "+key+":\n"+s.Text)
@@ -126,20 +147,6 @@ func (h *Harness) promptBlocks(t *turn, inputs []contract.TurnInput, p *process,
 			blocks = append(blocks, map[string]any{"type": "text", "text": content})
 			update = map[string]any{"type": "custom_message", "customType": pig.ContextUpdateType, "content": content, "display": false, "details": map[string]any{"sections": maps.Clone(next.context)}}
 		}
-	}
-	instructions := ""
-	if !slash && !steer && !state.instructions {
-		parts := slices.DeleteFunc([]string{h.cfg.Instructions}, func(s string) bool { return s == "" })
-		if h.cfg.ToolInstructions != "" {
-			parts = append(parts, h.cfg.ToolInstructions)
-		} else {
-			parts = append(parts, askOwnerLine, helpLine, sandboxLine)
-			if h.cfg.SearchWeb {
-				parts = append(parts, "The sole built-in exception is `search_web`.")
-			}
-		}
-		instructions = "<dyna_instructions>\n" + strings.Join(parts, "\n\n") + "\n</dyna_instructions>"
-		next.instructions = true
 	}
 	for i, input := range inputs {
 		text := input.Text
@@ -174,44 +181,56 @@ func (h *Harness) promptBlocks(t *turn, inputs []contract.TurnInput, p *process,
 		if h.told.gen != next.gen {
 			return
 		}
-		// A prompt that ended in an error leaves the context entries unsent, so the next prompt carries them; the instructions
-		// are kept told (T3 adapter.ts:10185-10225, rollbackOfferedAppContext, which only undoes the turn's latest offer).
+		// Only an accepted prompt advances the baseline. The mirror is written
+		// at send time, before we know whether agy will take the update.
 		if failed {
 			if t.offered == &next {
 				t.offered = offeredBefore
 			}
-		} else {
-			if h.told.context == nil {
-				h.told.context = map[string]string{}
-			}
-			if t.committed == nil {
-				t.committed = map[string]int{}
-			}
-			for k, v := range sent {
-				if t.committed[k] < seq {
-					t.committed[k] = seq
-					h.told.context[k] = v
-				}
-			}
-			for _, k := range removed {
-				if t.committed[k] < seq {
-					t.committed[k] = seq
-					delete(h.told.context, k)
-				}
+			return
+		}
+		if len(sent) == 0 && len(removed) == 0 && next.runtime == state.runtime {
+			return
+		}
+		if h.told.context == nil {
+			h.told.context = map[string]string{}
+		}
+		if t.committed == nil {
+			t.committed = map[string]int{}
+		}
+		for k, v := range sent {
+			if t.committed[k] < seq {
+				t.committed[k] = seq
+				h.told.context[k] = v
 			}
 		}
-		h.told.instructions = h.told.instructions || next.instructions
-		if next.runtime != "" {
+		for _, k := range removed {
+			if t.committed[k] < seq {
+				t.committed[k] = seq
+				delete(h.told.context, k)
+			}
+		}
+		if next.runtime != state.runtime {
 			h.told.runtime = next.runtime
+		}
+		if err := h.writeStateLocked(); err != nil {
+			h.lost.Store(true)
+			t.err = errors.Join(t.err, err)
 		}
 	}
 	return blocks, update, commit, carried, nil
 }
 
-// resetTold makes the next prompt carry everything again: agy's process restarted, or its conversation was compacted or is new
-// (T3 adapter.ts compactionMarkers). Harness.mu is held.
-func (h *Harness) resetTold() {
+// A compaction discards the native prompt. Invalidate earlier offers and
+// drop the saved baseline even if this worker parks before the next turn.
+// Harness.mu is held.
+func (h *Harness) resetTold() error {
 	h.told = told{gen: h.told.gen + 1}
+	if err := h.writeStateLocked(); err != nil {
+		h.lost.Store(true)
+		return err
+	}
+	return nil
 }
 
 // flushIdle writes what agy did with no turn running to the mirror and forgets it. Harness.mu is held.

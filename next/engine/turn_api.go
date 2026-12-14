@@ -198,6 +198,27 @@ func (s *Service) sessionTools(ctx context.Context, session contract.SessionID, 
 	return s.githubTools != nil && (s.githubAccounts == nil || account.Login != "" || s.githubAccounts.DefaultToken != ""), problem == nil
 }
 
+// currentPrompt reads the same session facts for a newly opened worker and one
+// that stayed alive across an engine restart. Neither claims a new branch.
+func (s *Service) currentPrompt(ctx context.Context, session store.Session, size contract.BoxSize) (prompt.Vars, *contract.Error) {
+	var repos []contract.BoxRepo
+	if session.Repo != "" {
+		branches, err := s.store.SessionBranches(ctx, session.Repo, session.ID)
+		if err != nil {
+			return prompt.Vars{}, failure(err)
+		}
+		if len(branches) == 0 {
+			return prompt.Vars{}, staleConversation()
+		}
+		repos = []contract.BoxRepo{{Name: session.Repo, Branch: branches[0]}}
+	}
+	vars, err := s.sessionPrompt(ctx, session, size, repos)
+	if err != nil {
+		return prompt.Vars{}, failure(err)
+	}
+	return vars, nil
+}
+
 // sessionPrompt describes the session and its compute, independent of where the model runs.
 // Unlike BoxHello it never acknowledges startup, seeds a checkout or forgets running jobs.
 func (s *Service) sessionPrompt(ctx context.Context, session store.Session, size contract.BoxSize, repos []contract.BoxRepo) (prompt.Vars, error) {
