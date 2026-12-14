@@ -15,7 +15,7 @@ const agentsTable = `CREATE TABLE agents (id TEXT PRIMARY KEY, session TEXT NOT 
 var steps = map[int][]string{
 	// No backfill: a turn dispatched by a previous engine may have already run.
 	152: {
-		`CREATE TABLE IF NOT EXISTS runtime_admissions (turn TEXT PRIMARY KEY REFERENCES turns(id) ON DELETE CASCADE)`,
+		`CREATE TABLE IF NOT EXISTS runtime_admissions (turn TEXT PRIMARY KEY REFERENCES turns(id))`,
 		`CREATE TRIGGER IF NOT EXISTS runtime_admissions_end AFTER UPDATE OF ended_at ON turns WHEN new.ended_at IS NOT NULL BEGIN DELETE FROM runtime_admissions WHERE turn=new.id; END`,
 	},
 	// The Antigravity cutover reserves each box namespace that still holds legacy agy state, whole and inert, as it found

@@ -12,6 +12,7 @@ import (
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/contract/private"
 	"github.com/resident-labs/dyna/engine/providerhost"
+	"github.com/resident-labs/dyna/engine/store/storetest"
 )
 
 func TestRuntimeCapacityRetry(t *testing.T) {
@@ -66,14 +67,17 @@ func (f *capacityRuntime) attach(ctx context.Context, command string, a private.
 
 func TestRuntimeCapacityAdmission(t *testing.T) {
 	for _, tc := range []struct {
-		name                                 string
-		parked, stop, reconnect, interrupted bool
+		name                                       string
+		parked, stop, reconnect, interrupted, hold bool
 	}{
 		{name: "fresh"},
 		{name: "parked", parked: true},
 		{name: "stop", stop: true},
 		{name: "parked-stop-after-reconnect", parked: true, stop: true, reconnect: true},
 		{name: "lost-after-start", interrupted: true, stop: true},
+		{name: "hold-before-retry", hold: true},
+		{name: "hold-at-reconnect", hold: true, reconnect: true},
+		{name: "hold-after-start", hold: true, interrupted: true, reconnect: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, room, _, owner := agySetup(t)
@@ -166,8 +170,41 @@ func TestRuntimeCapacityAdmission(t *testing.T) {
 			if first.Turn != "" && current.Generation != first.Conversation.Generation {
 				t.Fatal("capacity replaced parked conversation")
 			}
+			if tc.hold {
+				if !tc.interrupted {
+					waitFor(t, func() bool {
+						var queued bool
+						return s.store.Read().QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM runtime_admissions WHERE turn=?)", current.Turn).Scan(&queued) == nil && queued
+					})
+				}
+				if held, err := s.store.HoldActivation(ctx, activation, "other worker lost", s.now()); err != nil || !held {
+					t.Fatalf("hold: %v %v", held, err)
+				}
+			}
 			if tc.reconnect {
 				connect()
+			}
+			if tc.hold {
+				waitFor(t, func() bool {
+					c, err := s.store.SessionConversation(ctx, sid)
+					return err == nil && c.Generation == ""
+				})
+				storetest.Activate(t, s.store, activation.Provider, activation.Account)
+				host.full.Store(false)
+				post("fresh wake")
+				command("serve")
+				start := next().(contract.TurnStart)
+				if start.Conversation.Generation == current.Generation || len(start.Inputs) < 2 {
+					t.Fatalf("did not fence held activation or recover input: %+v", start)
+				}
+				if tc.interrupted {
+					if !strings.Contains(start.Inputs[0].Text, "outcome is unknown") {
+						t.Fatalf("replayed an ambiguous task: %q", start.Inputs[0].Text)
+					}
+				} else if !strings.Contains(start.Inputs[0].Text, "original task") {
+					t.Fatalf("lost unstarted task: %q", start.Inputs[0].Text)
+				}
+				return
 			}
 			if tc.stop {
 				if tc.interrupted {
