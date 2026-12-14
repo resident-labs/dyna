@@ -226,17 +226,6 @@ func writeAccountConfig(geminiDir string, allowedServers []string, legacyBox boo
 			return nil, fmt.Errorf("invalid agy private directory: %s", filepath.Base(dir))
 		}
 	}
-	if !legacyBox {
-		entries, err := os.ReadDir(configDir)
-		if err != nil {
-			return nil, err
-		}
-		for _, entry := range entries {
-			if name := entry.Name(); name != "hooks.json" && name != "skills.json" && !strings.HasPrefix(name, ".dyna-config-") {
-				return nil, fmt.Errorf("agy has unexpected configuration in its private config directory")
-			}
-		}
-	}
 	hooks := map[string]any{
 		"dyna-deny-builtins": map[string]any{
 			"PreToolUse": []map[string]any{
