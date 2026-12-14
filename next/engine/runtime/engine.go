@@ -261,7 +261,7 @@ func Run(ctx context.Context, cfg Config) error {
 	accounts.SetProviderRuntimes(supervisor, contract.HarnessPig, contract.HarnessAgy, contract.HarnessVibe)
 	// A search counts among its accounts' running requests, so a provider's switch waits for it and ends it.
 	search := websearch.New(st, time.Now, accounts.CountedClients(proxy.SearchClient), quotas.CachedUsage)
-	replacements, err := st.RecoverProviderSwitches(ctx, time.Now())
+	replacements, err := accounts.RecoverProviderSwitches(ctx)
 	if err != nil {
 		return fmt.Errorf("recover unfinished provider switches: %w", err)
 	}
@@ -284,8 +284,8 @@ func Run(ctx context.Context, cfg Config) error {
 	// Keep the worker transports alive through the same bounded drain as
 	// the proxy. Admission and account changes still see shutdown immediately.
 	links, disconnect := context.WithCancel(context.WithoutCancel(ctx))
-	defer supervisor.CloseLinks()
 	defer disconnect()
+	defer supervisor.CloseLinks()
 	service.SetRuntime(ctx, links, supervisor, apiServer.Conversation)
 	for _, lost := range replacements {
 		accounts.RecoverLostRuntime(lost)

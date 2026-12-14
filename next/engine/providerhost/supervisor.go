@@ -55,6 +55,7 @@ type Supervisor struct {
 	meminfo          string // defaults to /proc/meminfo
 	mu               sync.Mutex
 	exits            map[contract.AccountProvider]*exit
+	revoked          map[contract.AccountProvider]int64
 
 	linksMu  sync.Mutex
 	links    map[net.Conn]struct{}
@@ -393,16 +394,6 @@ func (s *Supervisor) recordBoot(a private.Activation, record string) error {
 	return dir.Sync()
 }
 
-// Revoke stops egress before joining live tunnels. The durable
-// gate denies future CONNECTs, even from a racing worker attachment.
-func (s *Supervisor) Revoke(a private.Activation) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if current := s.exits[a.Provider]; current != nil && current.activation == a {
-		s.stopEgress(current)
-	}
-}
-
 // Stop is idempotent, including after a crash between podman rm and publishing
 // the next activation. A failed inspection is not evidence of absence.
 func (s *Supervisor) Stop(ctx context.Context, a private.Activation) error {
@@ -417,7 +408,9 @@ func (s *Supervisor) StopPublished(ctx context.Context, a private.Activation) er
 }
 
 func (s *Supervisor) stop(ctx context.Context, a private.Activation, requireReceipt bool) error {
-	s.Revoke(a)
+	if err := s.Revoke(a); err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	original, _, lock, err := s.fenceLaunch(a)
@@ -514,9 +507,14 @@ func (s *Supervisor) Retire(ctx context.Context, a private.Activation, session c
 // the store closes. Canceling their parent alone only schedules socket closes.
 // A link whose handshake is still pending must not start serving afterwards.
 func (s *Supervisor) CloseLinks() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.linksMu.Lock()
 	defer s.linksMu.Unlock()
-	s.shutdown = true
+	s.shutdown = true // written under both locks, readable under either
+	for _, current := range s.exits {
+		s.closeGate(current)
+	}
 	for conn := range s.links {
 		conn.Close()
 	}
@@ -592,7 +590,7 @@ func (s *Supervisor) serve(ctx context.Context, a private.Activation, session co
 		return errors.New("unsupported provider link")
 	}
 	if a.Provider == contract.ProviderAgy || a.Provider == contract.ProviderVibe {
-		release, err := s.acquireEgress(a, egress.PublicDial())
+		release, err := s.acquireEgress(ctx, a, egress.PublicDial())
 		if err != nil {
 			return err
 		}

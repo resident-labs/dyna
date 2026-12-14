@@ -25,7 +25,7 @@ type ProviderRuntimes interface {
 	Stop(ctx context.Context, activation private.Activation) error
 	// StopPublished also requires an intact launch receipt, even if the name is absent.
 	StopPublished(ctx context.Context, activation private.Activation) error
-	Revoke(activation private.Activation)
+	Revoke(activation private.Activation) error
 }
 
 // SetProviderRuntimes enables owner confirmation only for the named harnesses.

@@ -11,6 +11,29 @@ import (
 	"github.com/resident-labs/dyna/engine/store"
 )
 
+// RecoverProviderSwitches closes orphaned exits before admitting work. A
+// crash between route closure and Revoke can leave a live tunnel even for
+// a held account that will never have another worker attached.
+func (a *AccountActions) RecoverProviderSwitches(ctx context.Context) ([]private.Activation, error) {
+	st := a.service.store
+	replacements, err := st.RecoverProviderSwitches(ctx, a.service.now())
+	if err != nil {
+		return nil, err
+	}
+	snapshot, err := st.ProviderActivations(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range snapshot.Providers {
+		if row.Live.Account != "" && !row.Serving() {
+			if err := a.runtimes.Revoke(row.Live); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return replacements, nil
+}
+
 const healCooldown = 15 * time.Second
 
 type runtimeRecovery struct {

@@ -12,8 +12,13 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// All three processes use the same Dyna executable pinned at activation.
+// Runtime, link and worker use the Dyna executable pinned at activation.
 func addProviderCommands(root *cobra.Command) {
+	root.AddCommand(&cobra.Command{Use: "provider-egress GATE_PATH", Hidden: true, Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+		defer cancel()
+		return providerhost.ServeEgress(ctx, args[0])
+	}})
 	root.AddCommand(&cobra.Command{Use: "provider-runtime ADAPTER GIB", Hidden: true, Args: cobra.ExactArgs(2), RunE: func(cmd *cobra.Command, args []string) error {
 		if os.Getpid() == 1 {
 			return providerInit()

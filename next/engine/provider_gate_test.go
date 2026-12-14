@@ -77,10 +77,11 @@ func (f *fakeRuntimes) Start(_ context.Context, a private.Activation) error {
 	})
 }
 
-func (f *fakeRuntimes) Revoke(a private.Activation) {
+func (f *fakeRuntimes) Revoke(a private.Activation) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.revoked = append(f.revoked, a)
+	return nil
 }
 
 func (f *fakeRuntimes) StopPublished(ctx context.Context, a private.Activation) error {

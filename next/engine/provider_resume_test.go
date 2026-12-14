@@ -7,6 +7,8 @@ import (
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/contract/private"
+	"github.com/resident-labs/dyna/engine/store"
+	"github.com/resident-labs/dyna/engine/store/storetest"
 )
 
 func TestLostRuntimeRestartCompletesSameAccountReplacement(t *testing.T) {
@@ -102,5 +104,39 @@ func TestLostRuntimeRestartPreservesPublishedReceiptRequirement(t *testing.T) {
 	f.missingReceipt = false
 	if r.actions.recoverLostRuntime(r.ctx, old) || !slices.Equal(f.calls, []string{"stop a", "start a"}) {
 		t.Fatal(f.calls)
+	}
+}
+
+func TestRestartRevokesOnlyNonServingExits(t *testing.T) {
+	for _, state := range []string{"draining", "switching", "held", "recovering"} {
+		t.Run(state, func(t *testing.T) {
+			r := newGateRig(t, gateProfiles)
+			old := storetest.Activate(t, r.st, contract.ProviderVibe, "old")
+			storetest.Activate(t, r.st, contract.ProviderAgy, "still-serving")
+			var want []private.Activation
+			switch state {
+			case "held":
+				storetest.Hold(t, r.st, old)
+			case "recovering":
+				if _, _, err := r.st.BeginLostRuntimeSwitch(r.ctx, old, time.Now()); err != nil {
+					t.Fatal(err)
+				}
+				want = []private.Activation{old}
+			default:
+				_, attempt, err := r.st.BeginProviderSwitch(r.ctx, store.LegacyRoutes{}, old.Provider, "next", time.Now())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if state == "switching" {
+					if err := r.st.CloseProviderRoute(r.ctx, attempt, time.Now()); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			pending, err := r.actions.RecoverProviderSwitches(r.ctx)
+			if err != nil || !slices.Equal(pending, want) || !slices.Equal(r.runtimes.revoked, []private.Activation{old}) {
+				t.Fatalf("pending=%v revoked=%v error=%v", pending, r.runtimes.revoked, err)
+			}
+		})
 	}
 }
