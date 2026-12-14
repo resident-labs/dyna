@@ -201,8 +201,8 @@ func (a *postingAgent) postTool(turn context.Context, send sendAgentPost) extens
 	}
 }
 
-// workerConfig is what a crew worker opens with, on the box-wide config: its own tree, its profile's model and compaction trigger, its own models.json
-// in folder, and a session file of its own, so that workers sharing the session folder never resume one another's.
+// workerConfig is what an in-box agent opens with, on the box-wide config: its own tree, its profile's model and compaction trigger, its own models.json
+// in folder, and a session file of its own, so that agents never resume one another's.
 func workerConfig(box pig.Config, profile contract.WorkflowProfile, folder, dir string) pig.Config {
 	box.Dir, box.Model, box.CompactTokens, box.New = dir, profile.Model, profile.CompactTokens, true
 	box.ModelInstructions = profile.ModelInstructions

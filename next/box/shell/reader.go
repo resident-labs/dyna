@@ -7,7 +7,7 @@ import (
 )
 
 // OutputReader belongs to one tool user's turn, not to the shared job server.
-// Reset at turn start; crew workers each have their own reader.
+// Reset at turn start.
 type OutputReader struct {
 	mu         sync.Mutex
 	checked    map[contract.ShellJobID]bool

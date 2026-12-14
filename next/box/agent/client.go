@@ -473,35 +473,6 @@ func (c *Client) AgentPost(ctx context.Context, req contract.AgentPostRequest) e
 	return err
 }
 
-func (c *Client) WorkflowPin(ctx context.Context, commit string) error {
-	_, err := request[contract.WorkflowPinRequest, contract.WorkflowPinResponse](ctx, c, contract.MethodWorkflowPin, contract.WorkflowPinRequest{Commit: commit})
-	return err
-}
-
-func (c *Client) WorkflowStepStart(ctx context.Context, req contract.WorkflowStepStartRequest) (contract.WorkflowStepStartResponse, error) {
-	return request[contract.WorkflowStepStartRequest, contract.WorkflowStepStartResponse](ctx, c, contract.MethodWorkflowStepStart, req)
-}
-
-func (c *Client) WorkflowStepEnd(ctx context.Context, req contract.WorkflowStepEndRequest) error {
-	_, err := request[contract.WorkflowStepEndRequest, contract.WorkflowStepEndResponse](ctx, c, contract.MethodWorkflowStepEnd, req)
-	return err
-}
-
-func (c *Client) WorkflowStepTranscript(ctx context.Context, req contract.WorkflowStepTranscriptRequest) error {
-	_, err := request[contract.WorkflowStepTranscriptRequest, contract.WorkflowStepTranscriptResponse](ctx, c, contract.MethodWorkflowStepTranscript, req)
-	return err
-}
-
-func (c *Client) WorkflowSetStatus(ctx context.Context, req contract.WorkflowSetStatusRequest) error {
-	_, err := request[contract.WorkflowSetStatusRequest, contract.WorkflowSetStatusResponse](ctx, c, contract.MethodWorkflowSetStatus, req)
-	return err
-}
-
-// WorkflowPost posts for a script. The step key is the client ID, so a retry or a rerun posts once.
-func (c *Client) WorkflowPost(ctx context.Context, req contract.PostRequest) (contract.PostResponse, error) {
-	return request[contract.PostRequest, contract.PostResponse](ctx, c, contract.MethodPost, req)
-}
-
 func (c *Client) TranscriptFetch(ctx context.Context, req contract.TranscriptFetchRequest) (contract.TranscriptFetchResponse, error) {
 	return request[contract.TranscriptFetchRequest, contract.TranscriptFetchResponse](ctx, c, contract.MethodTranscriptFetch, req)
 }
@@ -524,19 +495,6 @@ func (c *Client) watchShell(ctx context.Context, jobs *shell.Server, generation 
 			return
 		}
 	}
-}
-
-func (c *Client) WorkflowState(ctx context.Context, req contract.WorkflowStateRequest) (contract.WorkflowStateResponse, error) {
-	return request[contract.WorkflowStateRequest, contract.WorkflowStateResponse](ctx, c, contract.MethodWorkflowState, req)
-}
-
-func (c *Client) WorkflowEvents(ctx context.Context, req contract.WorkflowEventsRequest) (contract.WorkflowEventsResponse, error) {
-	return request[contract.WorkflowEventsRequest, contract.WorkflowEventsResponse](ctx, c, contract.MethodWorkflowEvents, req)
-}
-
-func (c *Client) WorkflowEventDone(ctx context.Context, req contract.WorkflowEventDoneRequest) error {
-	_, err := request[contract.WorkflowEventDoneRequest, contract.WorkflowEventDoneResponse](ctx, c, contract.MethodWorkflowEventDone, req)
-	return err
 }
 
 // launchGen is the handoff generation the container was made for, which the engine puts in its environment; 0 when it has none.

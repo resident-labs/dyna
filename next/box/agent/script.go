@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,11 +20,24 @@ import (
 	"github.com/resident-labs/dyna/box/shell"
 )
 
-// The script loader that workflow runs share: a script in the Claude Code dialect, `export const meta = {…}` then a body with
+// The workflow script loader: a script in the Claude Code dialect, `export const meta = {…}` then a body with
 // top-level await and return, run in a QuickJS VM of its own on PiG's codemode sandbox, with an API a prelude builds inside the VM.
 
 // metaDeclaration is the start of a script's `export const meta`, which the engine reads and the script only needs as a value.
 var metaDeclaration = regexp.MustCompile(`^((?:\s|//[^\n]*\n|/\*[\s\S]*?\*/)*)export\s+const\s+meta\b`)
+
+type scriptFailure struct {
+	Reason  string `json:"reason"`
+	Report  string `json:"report"`
+	Step    string `json:"step"`
+	RawText string `json:"rawText,omitempty"`
+}
+
+func strictOpts(raw json.RawMessage, into any) error {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	return decoder.Decode(into)
+}
 
 // runScriptVM runs source as the body of an async function whose parameter destructures api, with its own block inside, so its
 // declarations may reuse those names; it starts on the first line, so the line numbers of its errors are its own. prelude is a
@@ -51,6 +65,24 @@ func runScriptVM(ctx context.Context, source, api, prelude string, preludeArgs [
 		return nil, &scriptFailure{Reason: result.Error.Message, Report: result.Error.Name + ": " + result.Error.Message}, nil
 	}
 	return result.Value, nil, nil
+}
+
+const commandOutputBytes = 64 << 10 // how much of each output stream exec() returns
+
+type commandOpts struct {
+	Cwd     string            `json:"cwd"`
+	Env     map[string]string `json:"env"`
+	Timeout int               `json:"timeout"` // seconds
+	Check   *bool             `json:"check"`
+	Label   string            `json:"label"`
+	Phase   string            `json:"phase"`
+}
+
+type commandResult struct {
+	Code       int    `json:"code"`
+	Stdout     string `json:"stdout"`
+	Stderr     string `json:"stderr"`
+	DurationMS int64  `json:"durationMs"`
 }
 
 // runCommand runs argv with no model, in dir or opts.Cwd under it, for at most limit, and returns what it did; a nonempty
