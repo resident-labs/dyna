@@ -152,10 +152,13 @@ func testReconnect(t *testing.T, adapter string) {
 	if again.home != a.home || len(calls) != 0 {
 		t.Fatal("reconnect replaced worker or repeated a call")
 	}
-	for range 2 {
-		if err := link(ctx, socket, request{"retire", first, boot}, nil, nil); err != nil {
-			t.Fatal(err)
-		}
+	// After a restart the background reaper and the next bind can ask
+	// concurrently. Both must join the same exit; a later retry is final too.
+	retire := func() error { return link(ctx, socket, request{"retire", first, boot}, nil, nil) }
+	reaped := make(chan error, 1)
+	go func() { reaped <- retire() }()
+	if err := errors.Join(retire(), <-reaped, retire()); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := os.Stat(a.home); !os.IsNotExist(err) {
 		t.Errorf("retired native state remains: %v", err)
