@@ -52,7 +52,7 @@ type Supervisor struct {
 	ActivationServes func(context.Context, private.Activation) (bool, error)
 	mu               sync.Mutex
 	agy              *agyBoot
-	exit             *exit
+	exits            map[contract.AccountProvider]*exit
 
 	linksMu  sync.Mutex
 	links    map[net.Conn]struct{}
@@ -167,8 +167,8 @@ func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke smok
 	}
 	fresh := original == ""
 	// A persisted receipt alone cannot re-establish an agy process tree.
-	verify := pending != nil || smoke == proofSmoke
-	if original != id || verify && !fresh {
+	requiresFresh := pending != nil || smoke == proofSmoke
+	if original != id || requiresFresh && !fresh {
 		return smoke.loss("preflight-identity")
 	}
 	var expected podman.ProviderSpec
@@ -213,6 +213,9 @@ func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke smok
 		return smoke.loss("launch-stopped")
 	}
 	var proof podman.ProviderProof
+	// Vibe has no legacy compute exception to reprove on restart. Verify
+	// isolation at launch; subsequent links still require the same ID and boot.
+	verify := requiresFresh || fresh && a.Provider == contract.ProviderVibe
 	if verify {
 		proof, err = podman.CaptureProvider(ctx, expected)
 		if err != nil {
@@ -277,15 +280,34 @@ func (s *Supervisor) launch(ctx context.Context, a private.Activation, smoke smo
 				return podman.ProviderSpec{}, err
 			}
 		}
-	} else if a.Provider == contract.ProviderAgy {
+	} else if a.Provider == contract.ProviderAgy || a.Provider == contract.ProviderVibe {
 		account := string(a.Account)
 		if !filepath.IsAbs(s.Layout.HostData) || strings.Contains(s.Layout.HostData, ":") || !filepath.IsLocal(account) || filepath.Base(account) != account || account == "." || strings.Contains(account, ":") {
-			return podman.ProviderSpec{}, errors.New("invalid agy account mount")
+			return podman.ProviderSpec{}, errors.New("invalid provider account mount")
 		}
-		token := s.Layout.HostAgyToken(account)
-		info, err := os.Lstat(token)
-		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
-			return podman.ProviderSpec{}, errors.New("agy account token unavailable")
+		if a.Provider == contract.ProviderVibe {
+			signIn := s.Layout.HostVibeToken(account)
+			release := s.Layout.HostVibeRelease()
+			if resolved, err := filepath.EvalSymlinks(release); err != nil || resolved != release {
+				return podman.ProviderSpec{}, errors.New("missing or indirect Vibe release")
+			}
+			if err := provider.CheckVibeSignIn(signIn); err != nil {
+				return podman.ProviderSpec{}, err
+			}
+			spec.ReadOnlyBinds[box.VibeDir] = release
+			for _, file := range []string{provider.VibeEnv, provider.VibeAuth} {
+				spec.ReadOnlyBinds[file] = filepath.Join(signIn, filepath.Base(file))
+			}
+			adapter = "vibe"
+		} else {
+			token := s.Layout.HostAgyToken(account)
+			info, err := os.Lstat(token)
+			if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+				return podman.ProviderSpec{}, errors.New("agy account token unavailable")
+			}
+			spec.ReadOnlyBinds[box.AgyBinary] = s.Layout.HostAgyBinary()
+			spec.ReadOnlyBinds[provider.TokenPath] = token
+			adapter = "agy"
 		}
 		dir, err := egressDir(a)
 		if err != nil {
@@ -295,9 +317,6 @@ func (s *Supervisor) launch(ctx context.Context, a private.Activation, smoke smo
 			return podman.ProviderSpec{}, err
 		}
 		spec.ReadOnlyBinds[provider.EgressDir] = dir
-		spec.ReadOnlyBinds[box.AgyBinary] = s.Layout.HostAgyBinary()
-		spec.ReadOnlyBinds[provider.TokenPath] = token
-		adapter = "agy"
 	}
 	for _, target := range slices.Sorted(maps.Keys(spec.ReadOnlyBinds)) {
 		args = append(args, "--volume", spec.ReadOnlyBinds[target]+":"+target+":ro")
@@ -345,8 +364,8 @@ func (s *Supervisor) Revoke(a private.Activation) {
 		close(s.agy.revoked)
 		s.agy = nil
 	}
-	if s.exit != nil && s.exit.activation == a {
-		s.stopEgress()
+	if current := s.exits[a.Provider]; current != nil && current.activation == a {
+		s.stopEgress(current)
 	}
 }
 
@@ -397,7 +416,7 @@ func (s *Supervisor) stop(ctx context.Context, a private.Activation, requireRece
 			return errors.New("provider container ID not confirmed absent")
 		}
 	}
-	if a.Provider == contract.ProviderAgy {
+	if a.Provider == contract.ProviderAgy || a.Provider == contract.ProviderVibe {
 		dir, err := egressDir(a)
 		if err != nil {
 			return err
@@ -530,7 +549,7 @@ func (s *Supervisor) serve(ctx context.Context, a private.Activation, session co
 	default:
 		return errors.New("unsupported provider link")
 	}
-	if a.Provider == contract.ProviderAgy {
+	if a.Provider == contract.ProviderAgy || a.Provider == contract.ProviderVibe {
 		release, err := s.acquireEgress(a, egress.PublicDial())
 		if err != nil {
 			return err
