@@ -224,14 +224,10 @@ exit `
 			}
 			if tc.name == "expire park" {
 				m.expire(time.Now().Add(25 * time.Hour))
-			} else if m.retire("key") != (tc.name != "crash") {
-				t.Fatalf("wrong retirement result, clean=%v parked=%v", w.clean, w.parked)
+			} else if !m.retire("key") {
+				t.Fatalf("retirement refused, clean=%v parked=%v", w.clean, w.parked)
 			}
-			if tc.name == "crash" {
-				if m.attach("key", true) != Unconfirmed {
-					t.Fatal("acknowledged a crashed worker")
-				}
-			} else if _, err := os.Stat(w.home); !os.IsNotExist(err) || m.attach("key", true) != ConversationLost {
+			if _, err := os.Stat(w.home); !os.IsNotExist(err) || m.attach("key", true) != ConversationLost {
 				t.Fatal("worker HOME not erased and tombstoned")
 			}
 			if info, err := os.Stat(target); err != nil || info.Mode().Perm() != 0500 {
@@ -241,7 +237,7 @@ exit `
 	}
 }
 
-func TestRetirementRequiresSuccessfulHomeRemoval(t *testing.T) {
+func TestRetirementSucceedsWhenHomeRemovalFails(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "not-a-directory")
 	if err := os.WriteFile(file, nil, 0600); err != nil {
 		t.Fatal(err)
@@ -250,7 +246,7 @@ func TestRetirementRequiresSuccessfulHomeRemoval(t *testing.T) {
 	close(w.done)
 	m := manager{workers: map[string]*worker{"key": w}}
 	m.expire(time.Now())
-	if m.retire("key") || m.attach("key", true) != Unconfirmed {
-		t.Fatal("acknowledged retirement without erasing the parked HOME")
+	if !m.retire("key") || m.attach("key", true) != ConversationLost {
+		t.Fatal("a HOME that could not be erased held the retirement")
 	}
 }

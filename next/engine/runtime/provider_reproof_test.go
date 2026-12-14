@@ -466,7 +466,7 @@ func TestAgyStopHeldRestoresStrictCompute(t *testing.T) {
 	}
 }
 
-func TestRestoreAgyKeepsOnlyAuthenticatedActivation(t *testing.T) {
+func TestRestoreAgyNeverHoldsAfterRestart(t *testing.T) {
 	for _, fault := range []string{"same", "lost", "held"} {
 		t.Run(fault, func(t *testing.T) {
 			ctx := t.Context()
@@ -507,7 +507,8 @@ func TestRestoreAgyKeepsOnlyAuthenticatedActivation(t *testing.T) {
 				t.Fatal(err)
 			}
 			row := after.Providers[contract.ProviderAgy]
-			if row.Live != a || after.AgyServing != (fault == "same") || (before.Revision != after.Revision) != (fault == "lost") {
+			// A failed reproof keeps serving: a deploy alone must not hold Antigravity.
+			if row.Live != a || after.AgyServing != (fault != "held") || before.Revision != after.Revision {
 				t.Fatal("unexpected activation change", row.State)
 			}
 		})

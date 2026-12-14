@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"errors"
+	"log"
 	"time"
 
 	"github.com/resident-labs/dyna/box"
@@ -114,10 +115,13 @@ func restoreAgy(ctx context.Context, st *store.Store, restore func(context.Conte
 	if !state.AgyServing {
 		return nil
 	}
+	// The isolated cutover never uses this proof for host placement, and each
+	// link still checks the container ID and boot receipt. A deploy replaces
+	// the mounted engine binary, so the proof fails after every restart; keep
+	// serving like any PiG provider instead of holding Antigravity.
 	a := state.Providers[contract.ProviderAgy].Activation
 	if err := restore(ctx, a); err != nil {
-		_, err = st.HoldActivation(ctx, a, "the engine could not verify the same Antigravity runtime after restart; preview the held runtime with dyna agy stop-held", time.Now())
-		return err
+		log.Printf("provider agy: generation %d not reproven after restart; serving on its receipt: %v", a.Generation, err)
 	}
 	return nil
 }

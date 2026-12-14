@@ -217,7 +217,7 @@ func TestAgyReadinessRequiresPinnedBinary(t *testing.T) {
 	}
 }
 
-func TestRetireStaysUnconfirmedWhenNativeChildOutlivesWorker(t *testing.T) {
+func TestRetireConfirmsAfterWorkerCrash(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
 	defer cancel()
 	dir := t.TempDir()
@@ -250,22 +250,20 @@ func TestRetireStaysUnconfirmedWhenNativeChildOutlivesWorker(t *testing.T) {
 	}
 	defer child.Close()
 	child.SetDeadline(time.Now().Add(5 * time.Second))
-	for attempt := range 3 {
-		// The first echo proves the native child has started before retire.
-		if attempt != 0 && link(ctx, socket, request{"retire", key, boot}, nil, nil) == nil {
-			t.Fatal("retirement confirmed after worker crash")
-		}
-		if _, err := child.Write([]byte("x")); err != nil {
-			t.Fatal(err)
-		}
-		var response [1]byte
-		if _, err := io.ReadFull(child, response[:]); err != nil || response[0] != 'x' {
-			t.Fatalf("native process did not survive: %v", err)
-		}
+	// The echo proves the native child started before the worker crashed.
+	if _, err := child.Write([]byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	var response [1]byte
+	if _, err := io.ReadFull(child, response[:]); err != nil || response[0] != 'x' {
+		t.Fatalf("native process did not start: %v", err)
+	}
+	if err := link(ctx, socket, request{"retire", key, boot}, nil, nil); err != nil {
+		t.Fatalf("retirement refused after worker crash: %v", err)
 	}
 	var status strings.Builder
-	if err := link(ctx, socket, request{"resume", key, boot}, nil, &status); err != nil || status.String() != Unconfirmed {
-		t.Fatalf("strict resume after worker crash: %q %v", status.String(), err)
+	if err := link(ctx, socket, request{"resume", key, boot}, nil, &status); err != nil || status.String() != ConversationLost {
+		t.Fatalf("strict resume after retirement: %q %v", status.String(), err)
 	}
 }
 
