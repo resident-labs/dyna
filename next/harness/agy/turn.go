@@ -25,9 +25,10 @@ var errInactive = errors.New("agy sent no update for too long; the turn was ende
 
 // block is one part of the assistant message being built.
 type block struct {
-	kind string // "text", "thinking" or "toolCall"
-	text string
-	call map[string]any
+	kind     string // "text", "thinking" or "toolCall"
+	text     string
+	call     map[string]any
+	replyEnd bool // usage_update or prompt completion, not merely a thought between text blocks
 }
 
 type call struct {
@@ -202,6 +203,15 @@ func (h *Harness) Start(ctx context.Context, id contract.TurnID, inputs []contra
 // holding is true while the settled turn waits for work agy goes on with. Harness.mu is held.
 func (t *turn) holding() bool { return t.outlive > 0 || t.reply || t.native }
 
+// closeReply distinguishes a model reply boundary from a paragraph or a
+// chunk. A reply can end while a steer still has a prompt open.
+func (t *turn) closeReply() {
+	t.textClosed = true
+	if n := len(t.blocks); n > 0 {
+		t.blocks[n-1].replyEnd = true
+	}
+}
+
 // endTurn builds the result and ends the turn: the queue is dropped, as a finished run takes no input.
 func (h *Harness) endTurn(t *turn, err error) (contract.TurnEnded, error) {
 	h.mu.Lock()
@@ -218,6 +228,27 @@ func (h *Harness) endTurn(t *turn, err error) (contract.TurnEnded, error) {
 	if err == nil {
 		err = t.err
 	}
+	// The mirror flushes after a tool. Only the closing assistant replies
+	// still here can be schema candidates; never parse the combined Final.
+	var closing []string
+	if h.cfg.CollectClosingTexts && !t.aborted && !t.stopped && err == nil && (t.fail == nil || t.fail.cause == contract.CauseOutputLimit) {
+		var text string
+		for i, b := range t.blocks {
+			switch b.kind {
+			case "text":
+				text = joinReply(text, b.text)
+			case "toolCall":
+				closing, text = nil, ""
+			}
+			// A later block after a reply boundary proves the earlier reply
+			// finished. The final one needs a successful stop reason too:
+			// even max_tokens may have sent a trailing usage_update.
+			if b.replyEnd && text != "" && (i+1 < len(t.blocks) || t.fail == nil) {
+				closing = append(closing, text)
+				text = ""
+			}
+		}
+	}
 	t.flush(h)
 	h.blocked = err == nil && t.fail != nil && t.fail.blocks
 	// A turn that did not finish leaves its ending in the mirror, so Recover never takes the text before it for a finished answer
@@ -230,7 +261,7 @@ func (h *Harness) endTurn(t *turn, err error) (contract.TurnEnded, error) {
 	case t.fail != nil:
 		h.recordEnding("error", t.fail.message)
 	}
-	res := contract.TurnEnded{Turn: t.id, Outcome: contract.TurnCompleted, Final: joinReply(t.kept, t.cur), LastText: t.last, Usage: t.usage}
+	res := contract.TurnEnded{Turn: t.id, Outcome: contract.TurnCompleted, Final: joinReply(t.kept, t.cur), LastText: t.last, ClosingTexts: closing, Usage: t.usage}
 	res.Usage.Model = h.cfg.Model.ID
 	switch {
 	case t.aborted:

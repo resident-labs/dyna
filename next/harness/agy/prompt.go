@@ -446,7 +446,7 @@ func (h *Harness) sendPrompt(t *turn, p *process, sid string, blocks []map[strin
 func (t *turn) finishPrompt(h *Harness, p *process, reason string, step *sessiondb.Step, in, out, cachedRead, cachedWrite int64, err error) {
 	t.open--
 	if t.open == 0 {
-		t.textClosed = true
+		t.closeReply()
 	}
 	t.settle()
 	if err != nil {

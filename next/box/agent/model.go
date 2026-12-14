@@ -26,13 +26,25 @@ func ModelRoute(socket string) http.Handler {
 	// net/http may finish a canceled dial after RoundTrip returns. Capture the
 	// budget at construction so that detached dial never reads a mutable seam.
 	wait := socketWait
-	transport := &http.Transport{
+	return modelRoute(holding{next: engineTransport(socket, wait), wait: wait})
+}
+
+// gitRoute forwards only the checkout's git remote. It shares the engine restart
+// dial budget with a legacy box, without its model rewriting or request replay.
+func gitRoute(socket string) http.Handler {
+	return &httputil.ReverseProxy{
+		Transport: engineTransport(socket, socketWait),
+		Rewrite:   func(r *httputil.ProxyRequest) { r.Out.URL.Scheme, r.Out.URL.Host = "http", "dyna" },
+	}
+}
+
+func engineTransport(socket string, wait time.Duration) *http.Transport {
+	return &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return dialWaiting(ctx, socket, wait)
 		},
 		DisableKeepAlives: true,
 	}
-	return modelRoute(holding{next: transport, wait: wait})
 }
 
 // dialWaiting waits for the socket. A request that could not dial sent nothing, whatever its route.

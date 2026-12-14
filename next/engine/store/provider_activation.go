@@ -368,12 +368,13 @@ func (s *Store) ProviderWork(ctx context.Context, sessions []contract.SessionID)
 	return n, err
 }
 
-// UnclosedSessions are the sessions not closed yet, with their room, name and profile: the sessions a switch may affect.
+// UnclosedSessions are the sessions not closed yet, with their room, name, profile and whether each is root: the sessions a
+// switch may affect.
 func (s *Store) UnclosedSessions(ctx context.Context) ([]Session, error) {
 	return queryAll(ctx, s.Read(), func(rows scanner) (session Session, err error) {
-		err = rows.Scan(&session.ID, &session.Room, &session.Name, &session.Profile)
+		err = rows.Scan(&session.ID, &session.Room, &session.Name, &session.Profile, &session.Root)
 		return
-	}, "SELECT id,room,name,profile FROM sessions WHERE closed_at IS NULL ORDER BY created_at,id")
+	}, "SELECT id,room,name,profile,parent IS NULL FROM sessions WHERE closed_at IS NULL ORDER BY created_at,id")
 }
 
 // LegacyBoxSessions are the open sessions whose box is laid out for the legacy harness: an agent harness in the box, or no

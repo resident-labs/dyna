@@ -306,7 +306,7 @@ func (c *Client) callPinned(ctx context.Context, method contract.Method, body []
 }
 
 func (c *Client) Hello(ctx context.Context, workspace string) (contract.BoxHelloResponse, error) {
-	body, err := json.Marshal(contract.BoxHelloRequest{Workspace: workspace, WaitForChannel: true, CanHandoff: true, LaunchGen: launchGen()})
+	body, err := json.Marshal(contract.BoxHelloRequest{Workspace: workspace, Conversations: true, ComputeOnly: true, WaitForChannel: true, CanHandoff: true, LaunchGen: launchGen()})
 	if err != nil {
 		return contract.BoxHelloResponse{}, err
 	}

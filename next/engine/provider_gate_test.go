@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/contract/private"
 	"github.com/resident-labs/dyna/engine/model"
@@ -157,6 +158,7 @@ func newGateRig(t *testing.T, profiles string) *gateRig {
 		t.Fatal(err)
 	}
 	service := New(st, nil, config, time.Now)
+	service.SetLayout(box.Layout{Data: t.TempDir()})
 	actions := service.providerGate
 	actions.credentials = func(context.Context) ([]model.Credential, error) {
 		return []model.Credential{
