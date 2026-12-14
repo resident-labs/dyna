@@ -283,13 +283,12 @@ func agyReproof(ctx context.Context, q sqlQuery, admission box.AgyAdmission) (Ag
 }
 
 // HoldAgyOnEngineHost holds a published Antigravity activation at engine start when a host was last known as, or never
-// told apart from, the engine's own machine. Its runtime's proof lived only in the stopped engine, and only a fresh start
-// makes one, so the owner runs the activation again; its runtime record and every sign-in stay. It runs before the hosts'
-// identities are reset.
+// told apart from, the engine's own machine. Its proof lived only in the stopped engine. Keep the runtime record for
+// owner recovery and every sign-in intact. This runs before the hosts' identities are reset.
 func (s *Store) HoldAgyOnEngineHost(ctx context.Context, now time.Time) error {
 	return s.Write(ctx, func(tx *sql.Tx) error {
 		result, err := tx.ExecContext(ctx, "UPDATE provider_activations SET state=?,detail=?,updated_at=? WHERE provider=? AND state IN (?,?) AND EXISTS (SELECT 1 FROM hosts WHERE engine_host IS NOT 0)",
-			contract.ProviderHeld, "the engine restarted, and its Antigravity runtime shares a machine with compute, which only a fresh start can prove; run the activation again", now.UnixMilli(),
+			contract.ProviderHeld, "the engine restarted and lost proof of its Antigravity runtime, which may share a machine with compute; preview the held runtime with dyna agy stop-held", now.UnixMilli(),
 			contract.ProviderAgy, contract.ProviderActive, contract.ProviderDraining)
 		if err != nil {
 			return err
