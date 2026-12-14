@@ -4,16 +4,20 @@ import (
 	"context"
 	"errors"
 	"log"
+	"time"
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/contract/private"
 	"github.com/resident-labs/dyna/engine/store"
 )
 
+const defaultHealCooldown = 15 * time.Second
+
 // RecoverLostRuntime restarts a published provider whose runtime container was
-// found stopped or missing (for example after a host reboot). It runs the same
-// verified stop, fresh generation and publish sequence as an account switch,
-// keeping the same account, at most once per generation.
+// found stopped or missing (for example after a host reboot). Concurrent calls
+// for the same provider coalesce into one in-flight recovery, and transient
+// failures or contention back off with a cooldown rather than burning the
+// generation or holding the provider.
 func (a *AccountActions) RecoverLostRuntime(lost private.Activation) {
 	if a == nil || a.runtimes == nil || lost.Account == "" || lost.Generation <= 0 {
 		return
@@ -22,34 +26,55 @@ func (a *AccountActions) RecoverLostRuntime(lost private.Activation) {
 	if engineCtx == nil || engineCtx.Err() != nil {
 		return
 	}
+	now := a.service.now()
 	a.healMu.Lock()
-	if a.healed == nil {
-		a.healed = make(map[contract.AccountProvider]int64)
+	if a.healing == nil {
+		a.healing = make(map[contract.AccountProvider]bool)
 	}
-	if a.healed[lost.Provider] >= lost.Generation {
+	if a.healing[lost.Provider] || now.Before(a.healAfter[lost.Provider]) {
 		a.healMu.Unlock()
 		return
 	}
-	a.healed[lost.Provider] = lost.Generation
+	a.healing[lost.Provider] = true
 	a.healMu.Unlock()
 	a.healWG.Add(1)
 	go func() {
-		defer a.healWG.Done()
-		a.recoverLostRuntime(engineCtx, lost)
+		var retryAfter bool
+		defer func() {
+			a.healMu.Lock()
+			delete(a.healing, lost.Provider)
+			if retryAfter {
+				cooldown := a.healCooldown
+				if cooldown == 0 {
+					cooldown = defaultHealCooldown
+				}
+				if a.healAfter == nil {
+					a.healAfter = make(map[contract.AccountProvider]time.Time)
+				}
+				a.healAfter[lost.Provider] = a.service.now().Add(cooldown)
+			} else {
+				delete(a.healAfter, lost.Provider)
+			}
+			a.healMu.Unlock()
+			a.healWG.Done()
+		}()
+		retryAfter = a.recoverLostRuntime(engineCtx, lost)
 	}()
 }
 
-func (a *AccountActions) recoverLostRuntime(ctx context.Context, lost private.Activation) {
+// recoverLostRuntime returns true when a transient failure or lock contention
+// should be cooled down before another recovery attempt.
+func (a *AccountActions) recoverLostRuntime(ctx context.Context, lost private.Activation) bool {
 	a.switchMu.Lock()
 	defer a.switchMu.Unlock()
 	if ctx.Err() != nil {
-		return
+		return false
 	}
 	if lost.Provider == contract.ProviderAgy {
 		end, ok := a.service.AgyExclusive()
 		if !ok {
-			log.Printf("provider %s: skip recovery of generation %d: Antigravity account operation in progress", lost.Provider, lost.Generation)
-			return
+			log.Printf("provider %s: deferring recovery of generation %d: Antigravity account operation in progress", lost.Provider, lost.Generation)
+			return true
 		}
 		defer end()
 	}
@@ -62,18 +87,21 @@ func (a *AccountActions) recoverLostRuntime(ctx context.Context, lost private.Ac
 	}
 	a.removeMu.Unlock()
 	if err != nil {
-		if !errors.Is(err, store.ErrAdmissionStale) && ctx.Err() == nil {
-			log.Printf("provider %s: begin recovery of lost generation %d: %v", lost.Provider, lost.Generation, err)
+		if errors.Is(err, store.ErrAdmissionStale) || ctx.Err() != nil {
+			return false
 		}
-		return
+		log.Printf("provider %s: begin recovery of lost generation %d: %v", lost.Provider, lost.Generation, err)
+		return true
 	}
 	if !exists {
-		return
+		return false
 	}
 	log.Printf("provider %s: runtime lost on generation %d, starting generation %d", lost.Provider, lost.Generation, attempt.Generation)
 	if _, problem := a.runSwitch(context.WithoutCancel(ctx), before, attempt, nil, switchRecover); problem != nil {
 		log.Printf("provider %s: recovery of generation %d failed: %s", lost.Provider, lost.Generation, problem.Message)
+		return true
 	}
+	return false
 }
 
 func (a *AccountActions) accountExists(ctx context.Context, provider contract.AccountProvider, account contract.AccountID) (bool, error) {

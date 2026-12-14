@@ -428,7 +428,18 @@ func (a *AccountActions) runSwitch(ctx context.Context, before store.ProviderAct
 		return row
 	}
 	// A hold also ends whatever still runs on the old account: a held provider serves nothing.
+	// For switchRecover, if no unknown new live container remains, revert to active
+	// so self-healing can retry after backoff instead of pausing the provider.
 	hold := func(detail string) (store.ProviderActivation, *contract.Error) {
+		if mode == switchRecover && (live.Account == "" || live == before.Activation) {
+			if err := a.service.store.RevertLostRuntimeSwitch(ctx, attempt, a.service.now()); err == nil {
+				a.flights.end(provider)
+				if live.Account != "" {
+					a.runtimes.Revoke(live)
+				}
+				return before, &contract.Error{Code: contract.ErrUnavailable, Message: detail}
+			}
+		}
 		if err := a.service.store.HoldProviderSwitch(ctx, attempt, detail, a.service.now()); err != nil {
 			log.Printf("provider %s: hold the switch to %s: %v", provider, attempt.Account, err)
 		}
