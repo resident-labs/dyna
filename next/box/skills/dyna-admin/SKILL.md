@@ -102,10 +102,10 @@ Any OpenAI-compatible server, a local one on the engine host included (the proxy
 `custom-<name>/<model>`, and that name is what `profile set NAME --model` and `--allowed-models` take.
 Gemini does not go through accounts or the proxy: a profile with `--harness agy` (provider `google`) runs Google's agent; the context profiles section says which.
 
-**Hosts.** `host list` prints each host's agents and ci switches, and its CI scale while ci is on.
+**Hosts.** You cannot enable agents or CI on a host that `host list` marks `exec only`.
+Choose a verified compute host: `host list` shows its switches and, while CI is on, its CI scale.
 `host set NAME --agents on|off --ci on|off --ci-scale N` changes them; N is an integer from 1 to 4.
-Turning agents or ci on for an exec-only host also needs `--owner-only-admin`, the owner's word that only
-they administer it: use it only when the owner asked. Do not change a scale you could not read.
+Do not change a scale you could not read.
 `host set NAME --clear-create-problem` clears a create failure that blocks boxes. What runs on a host stays
 until it stops; a degraded host takes no new boxes until a probe succeeds. Adding a host is dyna-nodes.
 
