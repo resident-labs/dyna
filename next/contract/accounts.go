@@ -166,6 +166,20 @@ type AccountsActivateRequest struct {
 	WhenIdle bool      `json:"whenIdle,omitempty"` // Wait up to five minutes before a confirmed first PiG activation.
 }
 
+// AccountsRefreshRequest previews the published PiG generation by account ID.
+// Confirmation names that exact generation and refuses a busy provider.
+type AccountsRefreshRequest struct {
+	Account    AccountID `json:"account"`
+	Generation int64     `json:"generation,omitempty"`
+	Confirm    bool      `json:"confirm,omitempty"`
+}
+
+// AccountsRefreshResponse identifies the generation published after this call.
+type AccountsRefreshResponse struct {
+	Account    AccountID `json:"account"`
+	Generation int64     `json:"generation"`
+}
+
 // ActivationSession is an open session whose model the provider serves. Hold is what keeps it waiting once the account is
 // active, if anything does.
 type ActivationSession struct {

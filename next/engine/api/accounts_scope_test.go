@@ -94,6 +94,11 @@ func (s *accountStatusService) AgyStopHeld(context.Context, contract.Principal, 
 	return contract.AgyStopHeldResponse{}, nil
 }
 
+func (s *accountStatusService) AccountsRefresh(context.Context, contract.Principal, contract.AccountsRefreshRequest) (contract.AccountsRefreshResponse, *contract.Error) {
+	s.called = true
+	return contract.AccountsRefreshResponse{}, nil
+}
+
 func TestAgyStopHeldOwnerSocketOnly(t *testing.T) {
 	s := &accountStatusService{}
 	a := New(s, nil)
@@ -137,5 +142,27 @@ func TestAccountActivationRequiresOwnerAdmin(t *testing.T) {
 		if w := request(a.handler(device), path, body); w.Code != http.StatusOK || !s.called {
 			t.Fatalf("expected unbounded owner activation for %s: %d", body, w.Code)
 		}
+	}
+}
+
+func TestAccountsRefreshOwnerSocketOnly(t *testing.T) {
+	s := &accountStatusService{}
+	a := New(s, nil)
+	const path = "/v1/accounts.refresh"
+	const confirm = `{"account":"a","generation":7,"confirm":true}`
+	owner := Caller{Principal: contract.Principal{Kind: contract.PrincipalOwner}}
+	admin := Caller{Principal: owner.Principal, Web: true, Scopes: []contract.Scope{contract.ScopeAdmin, contract.ScopeRead, contract.ScopeOperate}}
+	for _, c := range []Caller{admin, boxCaller()} {
+		for _, body := range []string{`{"account":"a"}`, confirm} {
+			if w := request(a.handler(c), path, body); w.Code != http.StatusForbidden || s.called {
+				t.Fatalf("non-local owner reached refresh: %d", w.Code)
+			}
+		}
+	}
+	if w := request(a.handler(owner), path, `{"account":"a","force":true}`); w.Code != http.StatusBadRequest || s.called {
+		t.Fatalf("accepted force: %d", w.Code)
+	}
+	if w := request(a.handler(owner), path, confirm); w.Code != http.StatusOK || !s.called {
+		t.Fatalf("owner socket: %d", w.Code)
 	}
 }

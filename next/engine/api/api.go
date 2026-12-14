@@ -738,6 +738,7 @@ func (a *API) table() map[contract.Method]method {
 	call(t, contract.MethodAccountsList, a.service.AccountsList)
 	call(t, contract.MethodAccountsSetLimits, a.service.AccountsSetLimits)
 	call(t, contract.MethodAccountsActivate, a.service.AccountsActivate)
+	call(t, contract.MethodAccountsRefresh, a.service.AccountsRefresh)
 	call(t, contract.MethodAccountsRemove, a.service.AccountsRemove)
 	call(t, contract.MethodAccountsRename, a.service.AccountsRename)
 	call(t, contract.MethodAccountsResume, a.service.AccountsResume)

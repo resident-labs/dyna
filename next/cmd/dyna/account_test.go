@@ -25,6 +25,10 @@ func (f *fakeClient) AccountsResume(context.Context, contract.AccountsResumeRequ
 func (f *fakeClient) AccountsActivate(context.Context, contract.AccountsActivateRequest) (contract.AccountsActivateResponse, error) {
 	return contract.AccountsActivateResponse{}, nil
 }
+
+func (f *fakeClient) AccountsRefresh(context.Context, contract.AccountsRefreshRequest) (contract.AccountsRefreshResponse, error) {
+	return contract.AccountsRefreshResponse{}, nil
+}
 func (f *fakeClient) SessionSetAccount(context.Context, contract.SessionSetAccountRequest) (contract.SessionSetAccountResponse, error) {
 	return contract.SessionSetAccountResponse{}, nil
 }
@@ -63,6 +67,8 @@ func TestAccountAndAddonRequests(t *testing.T) {
 	}{
 		{accountCommand(func() client { return c }), []string{"list"}, "/v1/accounts.list {}"},
 		{accountCommand(func() client { return c }), []string{"activate", "primary", "--confirm", "--when-idle"}, `/v1/accounts.activate {"account":"acc","confirm":true,"whenIdle":true}`},
+		{accountCommand(func() client { return c }), []string{"refresh", "acc"}, `/v1/accounts.refresh {"account":"acc"}`},
+		{accountCommand(func() client { return c }), []string{"refresh", "acc", "8", "--confirm"}, `/v1/accounts.refresh {"account":"acc","generation":8,"confirm":true}`},
 		{accountCommand(func() client { return c }), []string{"quota"}, "/v1/accounts.quota {}"},
 		{accountCommand(func() client { return c }), []string{"limit", "primary", "--rooms", "all", "--prefer", "none"}, `/v1/accounts.set_limits {"accountId":"acc","rooms":null,"preferred":null}`},
 		{accountCommand(func() client { return c }), []string{"resume", "primary"}, `/v1/accounts.resume {"accountId":"acc"}`},
@@ -127,6 +133,16 @@ func TestAccountListRuntimes(t *testing.T) {
 		cmd.SetArgs([]string{"list", "--runtimes"})
 		if err := cmd.Execute(); err != nil || out.String() != tc.want {
 			t.Fatalf("got %q, %v; want %q", out.String(), err, tc.want)
+		}
+	}
+}
+
+func TestAccountRefreshRejectsIncompleteConfirmation(t *testing.T) {
+	for _, args := range [][]string{{"a", "--confirm"}, {"a", "7"}, {"a", "0", "--confirm"}, {"a", "7", "--confirm", "--when-idle"}} {
+		cmd := accountCommand(func() client { t.Fatal("no request expected"); return nil })
+		cmd.SetArgs(append([]string{"refresh"}, args...))
+		if err := cmd.Execute(); err == nil {
+			t.Fatal(args)
 		}
 	}
 }

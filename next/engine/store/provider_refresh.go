@@ -1,0 +1,86 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/contract/private"
+)
+
+var (
+	ErrRefreshBusy  = errors.New("provider has outstanding work or work whose provider is unknown")
+	ErrRefreshStale = errors.New("the account and generation must match the active published runtime; preview again")
+)
+
+// BeginProviderRefresh closes the route without a drain. A zero generation
+// previews the same checks but reserves nothing. The caller fences model
+// requests while the writer fences dispatch, including turns not yet admitted
+// by a worker. The revision change invalidates every pre-refresh admission.
+func (s *Store) BeginProviderRefresh(ctx context.Context, target private.AccountBinding, generation int64, now time.Time) (before ProviderActivation, attempt private.Activation, err error) {
+	if !s.dispatchMu.TryRLock() {
+		return before, attempt, ErrRefreshBusy
+	}
+	defer s.dispatchMu.RUnlock()
+	if s.draining {
+		return before, attempt, context.Canceled
+	}
+	err = s.Write(ctx, func(tx *sql.Tx) error {
+		row, err := scanActivation(tx.QueryRowContext(ctx, `SELECT `+activationColumns+` FROM provider_activations p WHERE provider=? AND account=?
+ AND EXISTS (SELECT 1 FROM accounts a WHERE a.id=p.account AND a.provider=p.provider AND a.proxy_id=?)`, target.Account.Provider, target.Account.ID, target.ProxyID))
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrRefreshStale
+		}
+		if err != nil {
+			return err
+		}
+		if row.State != contract.ProviderActive || row.Generation <= 0 || row.Activation != row.Live || row.Attempt != (private.Activation{}) || generation != 0 && row.Generation != generation {
+			return ErrRefreshStale
+		}
+		// Look at the work's actual binding, never a profile that may have
+		// changed since dispatch. Unknown or missing bindings block refresh.
+		rows, err := tx.QueryContext(ctx, `SELECT c.binding FROM turns t LEFT JOIN session_conversations c ON c.session=t.session AND c.turn=t.id WHERE t.ended_at IS NULL
+ UNION ALL SELECT c.binding FROM agents a LEFT JOIN agent_conversations c ON c.session=a.session AND c.agent=a.id WHERE a.state='running'
+ UNION ALL SELECT c.binding FROM session_handoffs h LEFT JOIN session_conversations c ON c.session=h.session AND c.generation=h.generation
+ WHERE h.summary IS NULL AND h.carrier='' AND h.expires>?`, now.UnixMilli())
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var raw []byte
+			if err := rows.Scan(&raw); err != nil {
+				return err
+			}
+			var binding ConversationBinding
+			if json.Unmarshal(raw, &binding) != nil {
+				return ErrRefreshBusy
+			}
+			a := binding.Activation
+			if a.Provider == "" || a.Account == "" || a.Generation <= 0 || a.Provider == row.Provider {
+				return ErrRefreshBusy
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		before = row
+		if generation == 0 {
+			return nil
+		}
+		next, err := bumpActivation(ctx, tx, true)
+		if err != nil {
+			return err
+		}
+		if next <= row.Generation {
+			return ErrRefreshStale
+		}
+		attempt = private.Activation{Provider: row.Provider, Account: row.Account, Generation: next}
+		_, err = tx.ExecContext(ctx, `UPDATE provider_activations SET state=?,target=account,attempt=?,updated_at=? WHERE provider=?`, contract.ProviderSwitching, next, now.UnixMilli(), row.Provider)
+		return err
+	})
+	return before, attempt, err
+}

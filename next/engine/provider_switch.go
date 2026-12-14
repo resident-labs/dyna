@@ -237,7 +237,7 @@ func (a *AccountActions) finishSwitch(ctx context.Context, out contract.Accounts
 	for i, session := range out.Sessions {
 		sessions[i] = session.Session
 	}
-	row, problem := a.runSwitch(ctx, before, attempt, sessions)
+	row, problem := a.runSwitch(ctx, before, attempt, sessions, false)
 	out.Activation = &contract.ProviderActivation{Provider: attempt.Provider, Account: row.Account, State: row.State, Target: row.Attempt.Account, Detail: row.Detail}
 	return out, problem
 }
@@ -513,7 +513,7 @@ func (a *AccountActions) beginSwitch(ctx context.Context, target contract.Accoun
 
 // runSwitch carries a begun switch through steps 2 to 6. It returns the provider's row as the switch left it. Engine shutdown
 // never waits for it: once the store closes it stops where it is, and the next start holds the provider for the owner.
-func (a *AccountActions) runSwitch(ctx context.Context, before store.ProviderActivation, attempt private.Activation, sessions []contract.SessionID) (store.ProviderActivation, *contract.Error) {
+func (a *AccountActions) runSwitch(ctx context.Context, before store.ProviderActivation, attempt private.Activation, sessions []contract.SessionID, refresh bool) (store.ProviderActivation, *contract.Error) {
 	provider := attempt.Provider
 	live := before.Live
 	left := func(state contract.ProviderSwitchState, detail string) store.ProviderActivation {
@@ -525,6 +525,9 @@ func (a *AccountActions) runSwitch(ctx context.Context, before store.ProviderAct
 	hold := func(detail string) (store.ProviderActivation, *contract.Error) {
 		if err := a.service.store.HoldProviderSwitch(ctx, attempt, detail, a.service.now()); err != nil {
 			log.Printf("provider %s: hold the switch to %s: %v", provider, attempt.Account, err)
+		}
+		if refresh {
+			return left(contract.ProviderHeld, detail), &contract.Error{Code: contract.ErrUnavailable, Message: detail + "; the provider is held. Check the runtime identity and recover with dyna account activate; refresh cannot recover a hold"}
 		}
 		a.flights.end(provider)
 		if live.Account != "" {
@@ -541,7 +544,7 @@ func (a *AccountActions) runSwitch(ctx context.Context, before store.ProviderAct
 		every = time.Second
 	}
 	// Only a provider that was serving drains; a held one's route stayed closed.
-	if before.State != contract.ProviderHeld {
+	if !refresh && before.State != contract.ProviderHeld {
 		wait := a.switchWait
 		if wait == 0 {
 			wait = 5 * time.Minute
@@ -567,23 +570,30 @@ func (a *AccountActions) runSwitch(ctx context.Context, before store.ProviderAct
 			return hold(fmt.Sprintf("closing the provider's route failed: %v", err))
 		}
 	}
-	a.flights.end(provider)
-	if live.Account != "" {
-		a.runtimes.Revoke(live)
-	}
-	// An ended request returns as soon as its proxied call sees the cancel.
-	for deadline := time.Now().Add(10 * time.Second); a.flights.count(provider) > 0; {
-		if !time.Now().Before(deadline) {
-			return hold(fmt.Sprintf("%d model requests on the old account did not end", a.flights.count(provider)))
+	stop := a.runtimes.Stop
+	if refresh {
+		// Refresh closed the idle route in Begin. There is nothing to drain
+		// or cancel, and no interrupted launch to clean up without proof.
+		stop = a.runtimes.StopPublished
+	} else {
+		a.flights.end(provider)
+		if live.Account != "" {
+			a.runtimes.Revoke(live)
 		}
-		select {
-		case <-time.After(every / 10):
-		case <-a.service.store.Done():
-			return stopped(contract.ProviderSwitching)
+		// An ended request returns as soon as its proxied call sees the cancel.
+		for deadline := time.Now().Add(10 * time.Second); a.flights.count(provider) > 0; {
+			if !time.Now().Before(deadline) {
+				return hold(fmt.Sprintf("%d model requests on the old account did not end", a.flights.count(provider)))
+			}
+			select {
+			case <-time.After(every / 10):
+			case <-a.service.store.Done():
+				return stopped(contract.ProviderSwitching)
+			}
 		}
 	}
 	if live.Account != "" {
-		if err := a.stopLive(ctx, live, a.runtimes.Stop); err != nil {
+		if err := a.stopLive(ctx, live, stop); err != nil {
 			return hold(err.Error())
 		}
 		live = private.Activation{}

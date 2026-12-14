@@ -110,6 +110,7 @@ type Service interface {
 	RoomHosts(context.Context, contract.Principal, contract.RoomHostsRequest) (contract.RoomHostsResponse, *contract.Error)
 	AccountsSetLimits(context.Context, contract.Principal, contract.AccountsSetLimitsRequest) (contract.AccountsSetLimitsResponse, *contract.Error)
 	AccountsActivate(context.Context, contract.Principal, contract.AccountsActivateRequest) (contract.AccountsActivateResponse, *contract.Error)
+	AccountsRefresh(context.Context, contract.Principal, contract.AccountsRefreshRequest) (contract.AccountsRefreshResponse, *contract.Error)
 	AccountsRemove(context.Context, contract.Principal, contract.AccountsRemoveRequest) (contract.AccountsRemoveResponse, *contract.Error)
 	AccountsRename(context.Context, contract.Principal, contract.AccountsRenameRequest) (contract.AccountsRenameResponse, *contract.Error)
 	AccountsResume(context.Context, contract.Principal, contract.AccountsResumeRequest) (contract.AccountsResumeResponse, *contract.Error)
