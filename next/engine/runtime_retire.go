@@ -77,8 +77,7 @@ func (s *Service) retireWorkers(ctx context.Context, session contract.SessionID,
 					failures = errors.Join(failures, err)
 					continue
 				}
-				hold := s.providerGate.HoldActivation(ctx, w.Activation, providerhost.ErrRetirementUnconfirmed.Error())
-				failures = errors.Join(failures, err, hold)
+				failures = errors.Join(failures, err)
 				continue
 			}
 		}
