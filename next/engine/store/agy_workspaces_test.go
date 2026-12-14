@@ -22,8 +22,12 @@ func TestAgyWorkspaceEligibility(t *testing.T) {
 		{"held", `INSERT INTO agy_cutover(one,id,state,started_at,verified_at) VALUES(1,'cut','held',1,0); UPDATE boxes SET want='run'`, false, false},
 		{"verified wake", verified + `UPDATE boxes SET want='run'`, true, true},
 		{"verified start", verified + `UPDATE boxes SET state='starting',want='run'`, true, true},
-		{"verified live", verified + `UPDATE boxes SET state='ready',want='run'`, false, false},
-		{"verified delete", verified + `UPDATE boxes SET want='discard'`, false, false},
+		{"failed wake", verified + `UPDATE boxes SET state='failed',want='run'`, true, true},
+		{"verified delete", verified + `UPDATE boxes SET want='discard'`, true, true},
+		{"dormant", verified + `UPDATE boxes SET want='close'; UPDATE sessions SET state='closing'`, true, true},
+		{"closing", verified + `UPDATE boxes SET state='closing',want='close'`, true, true},
+		{"closed and detached", verified + `UPDATE boxes SET state='deleted',host=NULL; UPDATE sessions SET closed_at=2`, true, true},
+		{"held retention", verified + `INSERT INTO retained_boxes(host,registration,box,room,session,slice,replacement,retired_at,digest) VALUES('host',(SELECT id FROM host_registrations WHERE host='host'),'b','r','s','','x',1,'digest')`, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newHandoffRig(t).s
@@ -32,7 +36,7 @@ func TestAgyWorkspaceEligibility(t *testing.T) {
 				t.Fatal(err)
 			}
 			rows, err := s.AgyWorkspaces(t.Context(), "host")
-			if err != nil || (rows["b"].Box == "b") != tc.eligible || rows["b"].BindOnly != tc.bind {
+			if err != nil || (rows.Verified || rows.Owners["b"].Box == "b") != tc.eligible || rows.AllowBindOnly("b") != tc.bind {
 				t.Fatalf("got %+v: %v", rows, err)
 			}
 		})

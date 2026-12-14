@@ -13,6 +13,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/resident-labs/dyna/box"
 	"time"
 )
 
@@ -343,7 +345,7 @@ mv -f -- "$ROOT/locks/box-box_1.rotate" "$ROOT/old" && touch "$ROOT/locks/box-bo
 				t.Fatal("private output")
 			}
 			if err == nil {
-				got, parseErr := retainedNamespaces(out, root, "held", nil)
+				got, parseErr := retainedNamespaces(out, root, "held", box.AgyWorkspaces{})
 				err = parseErr
 				if want := wantStage[scenario]; want != "" && InventoryStage(err) != want {
 					t.Fatalf("stage %q, want %q", InventoryStage(err), want)
@@ -355,7 +357,7 @@ mv -f -- "$ROOT/locks/box-box_1.rotate" "$ROOT/old" && touch "$ROOT/locks/box-bo
 					if len(got) != 1 || got[0].Epoch != 20 || got[0].Box != "box_1" {
 						t.Fatalf("got %v, %v", got, err)
 					}
-					changed, err := retainedNamespaces(bytes.Replace(out, []byte("dyna-sidecar-box_1-db"), []byte("dyna-sidecar-box_1-redis"), 1), root, "held", nil)
+					changed, err := retainedNamespaces(bytes.Replace(out, []byte("dyna-sidecar-box_1-db"), []byte("dyna-sidecar-box_1-redis"), 1), root, "held", box.AgyWorkspaces{})
 					if err != nil || len(changed) != 1 || changed[0].Digest == got[0].Digest {
 						t.Fatal("digest did not cover the whole generation")
 					}

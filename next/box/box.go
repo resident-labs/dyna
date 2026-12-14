@@ -80,6 +80,19 @@ type AgyWorkspace struct {
 	BindOnly                 bool
 }
 
+// AgyWorkspaces separates the initial idle-owner check from reproof.
+// A verified host must remain provable through wake, close and cleanup;
+// the physical checks and the durable reservations never change.
+type AgyWorkspaces struct {
+	Verified bool
+	Owners   map[contract.BoxID]AgyWorkspace
+	Retained map[contract.BoxID]bool
+}
+
+func (w AgyWorkspaces) AllowBindOnly(id contract.BoxID) bool {
+	return !w.Retained[id] && (w.Verified || w.Owners[id].BindOnly)
+}
+
 // RetainedNamespace identifies an inert box generation, including its pod,
 // containers and volumes. Digest covers ownership metadata, never contents.
 type RetainedNamespace struct {

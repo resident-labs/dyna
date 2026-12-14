@@ -85,7 +85,7 @@ exec /usr/bin/find "$@"`, 0700)
 				if err != nil {
 					return err
 				}
-				got, err := retainedNamespaces(out, root, "held", map[contract.BoxID]box.AgyWorkspace{"box_A": {Box: "box_A"}})
+				got, err := retainedNamespaces(out, root, "held", box.AgyWorkspaces{Owners: map[contract.BoxID]box.AgyWorkspace{"box_A": {Box: "box_A"}}})
 				if len(got) != 0 {
 					t.Fatalf("invented retention: %v", got)
 				}
@@ -154,7 +154,7 @@ func TestPreEpochMustBelongToAnIdleBox(t *testing.T) {
 			write(t, h.socket, "fixture", 0600)
 			reads := 0
 			if scenario != "no owner" {
-				h.SetAgyWorkspaces(func(context.Context) (map[contract.BoxID]box.AgyWorkspace, error) {
+				h.SetAgyWorkspaces(func(context.Context) (box.AgyWorkspaces, error) {
 					reads++
 					w := box.AgyWorkspace{Box: "box_1", Session: "old", State: contract.BoxStopped, Want: "stop"}
 					if reads == 2 {
@@ -166,10 +166,10 @@ func TestPreEpochMustBelongToAnIdleBox(t *testing.T) {
 						case "changed launch":
 							w.Launch++
 						case "error":
-							return nil, errors.New("unavailable")
+							return box.AgyWorkspaces{}, errors.New("unavailable")
 						}
 					}
-					return map[contract.BoxID]box.AgyWorkspace{w.Box: w}, nil
+					return box.AgyWorkspaces{Owners: map[contract.BoxID]box.AgyWorkspace{w.Box: w}}, nil
 				})
 			}
 			inspection, err := h.InspectAgy(t.Context(), h.destination, "held")

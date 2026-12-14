@@ -349,7 +349,7 @@ exit "$?"`
 
 // SetAgyWorkspaces supplies the local ownership check for an inventory. A
 // driver without it can only prove ordinary, fully fenced generations.
-func (h *Host) SetAgyWorkspaces(read func(context.Context) (map[contract.BoxID]box.AgyWorkspace, error)) {
+func (h *Host) SetAgyWorkspaces(read func(context.Context) (box.AgyWorkspaces, error)) {
 	h.agyWorkspaces = read
 }
 
@@ -415,7 +415,7 @@ func (h *Host) inspectAgy(ctx context.Context, ssh []string, cutover string, pro
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	ctx = context.WithValue(ctx, remoteCancelKey{}, false)
-	var before map[contract.BoxID]box.AgyWorkspace
+	var before box.AgyWorkspaces
 	if h.agyWorkspaces != nil {
 		var err error
 		before, err = h.agyWorkspaces(ctx)
@@ -516,12 +516,12 @@ func (h *Host) inspectAgy(ctx context.Context, ssh []string, cutover string, pro
 			return nil, errProviderProof
 		}
 	}
-	if len(before) != 0 {
+	if before.Verified || len(before.Owners) != 0 {
 		after, err := h.agyWorkspaces(ctx)
-		if err != nil {
+		if err != nil || before.Verified != after.Verified || !maps.Equal(before.Retained, after.Retained) {
 			return nil, errInventoryNamespace
 		}
-		maps.DeleteFunc(before, func(id contract.BoxID, w box.AgyWorkspace) bool { return after[id] != w })
+		maps.DeleteFunc(before.Owners, func(id contract.BoxID, w box.AgyWorkspace) bool { return after.Owners[id] != w })
 	}
 	return retainedNamespaces(out, h.dataDir, cutover, before)
 }
@@ -594,7 +594,7 @@ type agyGeneration struct {
 
 // A volume alone is possible after container-only cleanup. A container alone
 // is not: the main mount and every Compose member must resolve to this box.
-func retainedNamespaces(out []byte, root, cutover string, workspace map[contract.BoxID]box.AgyWorkspace) ([]box.RetainedNamespace, error) {
+func retainedNamespaces(out []byte, root, cutover string, workspace box.AgyWorkspaces) ([]box.RetainedNamespace, error) {
 	body, ok := bytes.CutSuffix(out, []byte("complete "+cutover+"\n"))
 	if !ok {
 		return nil, errInventoryTransport
@@ -640,7 +640,7 @@ func retainedNamespaces(out []byte, root, cutover string, workspace map[contract
 			physical[identity[1]] = true
 			volumes[name] = id
 			if parts[3] == "pre-epoch" {
-				if workspace[id].Box != id || name != "dyna-box-"+string(id) || identity[2] != "" || names[string(id)] {
+				if !workspace.Verified && workspace.Owners[id].Box != id || name != "dyna-box-"+string(id) || identity[2] != "" || names[string(id)] {
 					return nil, errInventoryNamespace
 				}
 				// Reserve the name but never publish a generation. A pod, labelled
