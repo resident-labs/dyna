@@ -149,6 +149,9 @@ const (
 	ProviderHoldPinConflict ProviderHold = "pin_conflict"
 	// ProviderHoldAmbiguous: more than one provider serves the model, one of them governed, and no profile names its provider.
 	ProviderHoldAmbiguous ProviderHold = "ambiguous"
+	// ProviderHoldPiPackages: the session's box has Pi packages, whose extensions do not run in a provider's conversation.
+	// Disabling or removing them, or making them root-only for a session that is not root, lets the work start.
+	ProviderHoldPiPackages ProviderHold = "pi_packages"
 )
 
 // AccountsActivateRequest makes an account the one its provider serves every room with. Without Confirm it changes nothing
