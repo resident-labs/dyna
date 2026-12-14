@@ -223,11 +223,8 @@ func TestHoldAndRecover(t *testing.T) {
 // account included, stops it before it begins, and never drains.
 func TestHeldActivationSwitchesWithoutServing(t *testing.T) {
 	s, ctx := activationStore(t)
-	now := time.Unix(1000, 0)
 	first := storetest.Activate(t, s, contract.ProviderAnthropic, "a")
-	if held, err := s.HoldActivation(ctx, first, "retirement unconfirmed", now); err != nil || !held {
-		t.Fatalf("hold: %v %v", held, err)
-	}
+	storetest.Hold(t, s, first)
 	read, _ := s.ProviderActivations(ctx)
 	if row := read.Providers[contract.ProviderAnthropic]; row.Live != first {
 		t.Fatalf("the held runtime is not recorded: %+v", row)

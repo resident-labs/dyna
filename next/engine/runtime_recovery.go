@@ -79,8 +79,8 @@ func (s *Service) failRuntimeTurn(ctx context.Context, session store.Session, c 
 	switch {
 	case errors.Is(cause, store.ErrWorkspaceChanged):
 		detail = "The workspace changed during this turn. Old local jobs may be lost. Check the checkout and host jobs before continuing."
-	case errors.Is(cause, store.ErrConversationHeld), errors.Is(cause, providerhost.ErrRetirementUnconfirmed), errors.Is(cause, providerhost.ErrRuntimeLost):
-		detail = "The provider is held or its runtime has changed. Check the account status and outstanding work before continuing."
+	case errors.Is(cause, store.ErrConversationHeld):
+		detail = "The provider stopped serving this account during the turn, for an account switch or a hold. Check the transcript and outstanding jobs before continuing."
 	case errors.Is(cause, store.ErrAdmissionStopped):
 		outcome, failureCause, detail = contract.TurnStopped, contract.CauseNotStarted, ""
 	}

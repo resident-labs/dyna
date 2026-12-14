@@ -16,6 +16,7 @@ import (
 	"github.com/resident-labs/dyna/engine/approve"
 	"github.com/resident-labs/dyna/engine/model"
 	"github.com/resident-labs/dyna/engine/store"
+	"github.com/resident-labs/dyna/engine/store/storetest"
 )
 
 func TestQuotaTransfer(t *testing.T) {
@@ -167,9 +168,7 @@ func TestQuotaTransfer(t *testing.T) {
 		t.Fatalf("active clear didn't wake retry: %d %v", due, err)
 	}
 	check("start a", "stop a", "start b")
-	if held, err := r.st.HoldActivation(r.ctx, second, "unconfirmed retirement", time.Now()); err != nil || !held {
-		t.Fatal(held, err)
-	}
+	storetest.Hold(t, r.st, second)
 	target.PauseReason = denied
 	if _, _, err := r.st.BeginQuotaSwitch(r.ctx, second, "a", time.Now()); !errors.Is(err, store.ErrAdmissionStale) {
 		t.Fatalf("held runtime changed: %v", err)

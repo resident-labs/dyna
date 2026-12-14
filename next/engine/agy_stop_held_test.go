@@ -5,11 +5,11 @@ import (
 	"os"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/contract/private"
 	"github.com/resident-labs/dyna/engine/store"
+	"github.com/resident-labs/dyna/engine/store/storetest"
 )
 
 func heldAgyRig(t *testing.T) (*gateRig, contract.AgyStopHeldRequest) {
@@ -22,9 +22,7 @@ func heldAgyRig(t *testing.T) (*gateRig, contract.AgyStopHeldRequest) {
 	if err := r.st.SetEngineHost(r.ctx, 1, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.st.HoldAgyOnEngineHost(r.ctx, time.Now()); err != nil {
-		t.Fatal(err)
-	}
+	storetest.Hold(t, r.st, r.agyRow().Activation)
 	if err := r.st.ResetEngineHosts(r.ctx); err != nil {
 		t.Fatal(err)
 	}

@@ -3,6 +3,7 @@ package storetest
 
 import (
 	"context"
+	"database/sql"
 	"testing"
 	"time"
 
@@ -69,4 +70,24 @@ func ActivateIsolatedAgy(t testing.TB, st *store.Store, account contract.Account
 		t.Fatal(err)
 	}
 	return a
+}
+
+// Hold holds a's provider as a switch that stopped short leaves it: nothing of the provider is admitted or served, and a
+// stays recorded as the runtime that may still run. A stale activation changes nothing.
+func Hold(t testing.TB, st *store.Store, a private.Activation) {
+	t.Helper()
+	err := st.Write(t.Context(), func(tx *sql.Tx) error {
+		result, err := tx.Exec("UPDATE provider_activations SET state=?,detail='held for a test' WHERE provider=? AND account=? AND generation=? AND state IN (?,?)", contract.ProviderHeld, a.Provider, a.Account, a.Generation, contract.ProviderActive, contract.ProviderDraining)
+		if err != nil {
+			return err
+		}
+		if n, err := result.RowsAffected(); err != nil || n == 0 {
+			return err
+		}
+		_, err = tx.Exec("UPDATE provider_activation_seq SET revision=revision+1 WHERE one=1")
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 }

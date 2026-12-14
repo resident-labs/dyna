@@ -335,27 +335,6 @@ func switchStep(ctx context.Context, tx *sql.Tx, attempt private.Activation, fro
 	return err
 }
 
-// HoldActivation holds a provider whose runtime the engine can no longer vouch for, such as one whose conversation could not
-// be confirmed retired: from here it admits and serves nothing, and the owner's next switch, to the same account or
-// another, stops it, verifies it gone and starts a fresh generation. It does nothing unless activation is still the
-// provider's serving one, and reports whether it held.
-func (s *Store) HoldActivation(ctx context.Context, activation private.Activation, detail string, now time.Time) (held bool, err error) {
-	err = s.Write(ctx, func(tx *sql.Tx) error {
-		result, err := tx.ExecContext(ctx, "UPDATE provider_activations SET state=?,detail=?,updated_at=? WHERE provider=? AND account=? AND generation=? AND account!='' AND state IN (?,?)", contract.ProviderHeld, detail, now.UnixMilli(), activation.Provider, activation.Account, activation.Generation, contract.ProviderActive, contract.ProviderDraining)
-		if err != nil {
-			return err
-		}
-		n, err := result.RowsAffected()
-		if err != nil || n == 0 {
-			return err
-		}
-		held = true
-		_, err = bumpActivation(ctx, tx, false)
-		return err
-	})
-	return held, err
-}
-
 // CloseProviderRoute ends the drain: from here the provider serves no request at all, the old account's included.
 func (s *Store) CloseProviderRoute(ctx context.Context, attempt private.Activation, now time.Time) error {
 	return s.Write(ctx, func(tx *sql.Tx) error {

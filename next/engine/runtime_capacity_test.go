@@ -179,9 +179,7 @@ func TestRuntimeCapacityAdmission(t *testing.T) {
 				})
 			}
 			if tc.hold {
-				if held, err := s.store.HoldActivation(ctx, activation, "other worker lost", s.now()); err != nil || !held {
-					t.Fatalf("hold: %v %v", held, err)
-				}
+				storetest.Hold(t, s.store, activation)
 			}
 			if tc.reconnect {
 				connect()

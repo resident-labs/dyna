@@ -528,19 +528,3 @@ func (a *AccountActions) stopLive(ctx context.Context, live private.Activation, 
 	}
 	return nil
 }
-
-// HoldActivation holds a governed provider whose runtime the engine cannot vouch for any more: a conversation whose retirement
-// was not confirmed, or a runtime that was lost. Nothing of the provider is admitted or served until the owner runs a switch,
-// to the same account or another, which stops the runtime and verifies it gone before it starts a fresh generation. A
-// stale activation changes nothing. The owner sees the detail in the accounts list.
-func (a *AccountActions) HoldActivation(ctx context.Context, activation private.Activation, detail string) error {
-	held, err := a.service.store.HoldActivation(ctx, activation, detail, a.service.now())
-	if err == nil && held {
-		a.flights.end(activation.Provider)
-		if a.runtimes != nil {
-			a.runtimes.Revoke(activation)
-		}
-		log.Printf("provider %s: held at generation %d: %s", activation.Provider, activation.Generation, detail)
-	}
-	return err
-}

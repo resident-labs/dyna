@@ -321,9 +321,7 @@ func TestIsolatedActivationAfterEngineHostRestart(t *testing.T) {
 	if _, p := r.activate(id); p != nil {
 		t.Fatal(p)
 	}
-	if err := r.st.HoldAgyOnEngineHost(r.ctx, time.Now()); err != nil {
-		t.Fatal(err)
-	}
+	storetest.Hold(t, r.st, r.agyRow().Activation)
 	if err := r.st.ResetEngineHosts(r.ctx); err != nil {
 		t.Fatal(err)
 	}
