@@ -133,6 +133,7 @@ type ConversationPlan struct {
 	Binding           ConversationBinding
 	HandoffGeneration string // hint for private summaries, not a worker admission
 	Admission         Admission
+	ReplayOnly        bool // resume an existing turn without taking new inputs
 }
 
 // SessionDispatch is either a turn, an idle wait for the retiring conversation,

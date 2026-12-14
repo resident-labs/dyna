@@ -248,11 +248,11 @@ func TestRuntimeFailureNeverReroutesATurnToCompute(t *testing.T) {
 // Shutdown need not cancel compute's HTTP request first. Losing the link in
 // this order must not fail the turn or settle the workspace on the way out.
 func TestRuntimeShutdownResumesCommittedWorker(t *testing.T) {
-	s, room, _, _ := agySetup(t)
+	s, room, _, owner := agySetup(t)
 	ctx := t.Context()
 	sid := startOn(t, s, room, "split", "other", "host")
 	readySession(t, s, sid)
-	activateTestModel(t, s)
+	activation := activateTestModel(t, s)
 	caller := boxCaller(sid)
 	if _, p := s.BoxHello(ctx, caller, contract.BoxHelloRequest{ComputeOnly: true, Workspace: "compute", Conversations: true}); p != nil {
 		t.Fatal(p)
@@ -263,13 +263,19 @@ func TestRuntimeShutdownResumesCommittedWorker(t *testing.T) {
 		s.SetRuntime(lifetime, links, host, func(_ private.Conversation, m <-chan contract.BoxMessage, lost func()) http.Handler {
 			return fixtureStream{messages: m, lost: lost}
 		})
-		compute, problem := testChannel(t, s, ctx, caller)
+		compute, problem := s.BoxChannel(ctx, caller, oldBinary)
 		if problem != nil {
 			t.Fatal(problem)
 		}
+		t.Cleanup(func() {
+			for range compute {
+			}
+		})
 		select {
 		case message := <-host.messages:
 			return compute, message.Body.(contract.TurnStart)
+		case message := <-compute:
+			t.Fatalf("sent %T to compute instead of resuming the worker", message.Body)
 		case <-time.After(5 * time.Second):
 			t.Fatal("no runtime start")
 		}
@@ -281,6 +287,10 @@ func TestRuntimeShutdownResumesCommittedWorker(t *testing.T) {
 	links, disconnect := context.WithCancel(ctx)
 	defer disconnect()
 	compute, first := connect(s, lifetime, links)
+	binding := private.Conversation{Session: sid, Room: room, Generation: first.Conversation.Generation, Workspace: "compute", Model: first.Model, Activation: activation}
+	if _, p := s.RuntimeDeliveryDone(ctx, binding, first.Turn, contract.DeliveryDoneRequest{Delivery: first.Inputs[0].Delivery}); p != nil {
+		t.Fatal(p)
+	}
 	shutdown()
 	// SIGTERM alone must not tear down the connection carrying the model.
 	handle, ok := s.live.LookupSession(sid)
@@ -313,12 +323,25 @@ func TestRuntimeShutdownResumesCommittedWorker(t *testing.T) {
 		t.Fatal("compute did not disconnect")
 	}
 	next := New(s.store, fakeBoxes{}, s.profiles, s.now)
-	next.providerGate.credentials = s.providerGate.credentials
-	if _, err := next.providerGate.catalog(ctx); err != nil {
-		t.Fatal(err)
+	// The old compute process reconnects without a new hello. Its only input
+	// is already read, so a catalog refresh won't wake it to retry the start.
+	next.SetBinary(newBinary)
+	next.providerGate.loading.Store(true)
+	if resp, p := next.SessionStop(ctx, owner, contract.SessionStopRequest{Session: sid}); p != nil || !resp.Stopping {
+		t.Fatalf("stop: %+v %v", resp, p)
 	}
-	_, resumed := connect(next, ctx, ctx)
+	compute, resumed := connect(next, ctx, ctx)
 	if host.links.Load() != 2 || host.resume.Load() != 1 || first.Turn != resumed.Turn || *first.Conversation != *resumed.Conversation {
 		t.Fatalf("expected one strict resume of %+v; got %+v", first, resumed)
+	}
+	select {
+	case message := <-host.messages:
+		if stop, ok := message.Body.(contract.TurnStop); !ok || stop.Turn != first.Turn {
+			t.Fatalf("expected committed stop; got %+v", message.Body)
+		}
+	case message := <-compute:
+		t.Fatalf("sent %T to compute instead of stopping the worker", message.Body)
+	case <-time.After(5 * time.Second):
+		t.Fatal("no runtime stop")
 	}
 }
