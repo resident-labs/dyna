@@ -722,8 +722,8 @@ func (s *Store) RecordAgyEvidence(ctx context.Context, cutover string, revision 
 	return problems, err
 }
 
-// LegacyAgyBoxes counts the boxes that may still run a legacy agy CLI: an agy harness or agy mounts, and not stopped.
+// LegacyAgyBoxes counts potentially live in-box agy assignments. Inventory checks actual mounts separately.
 func (s *Store) LegacyAgyBoxes(ctx context.Context) (n int, err error) {
-	err = s.read.QueryRowContext(ctx, "SELECT COUNT(*) FROM boxes WHERE (harness=? OR agy=1) AND state NOT IN (?,?,?)", contract.HarnessAgy, contract.BoxStopped, contract.BoxDeleted, contract.BoxFailed).Scan(&n)
+	err = s.read.QueryRowContext(ctx, `SELECT COUNT(*) FROM boxes b WHERE `+legacyAgyBox+` AND state NOT IN (?,?,?)`, contract.BoxStopped, contract.BoxDeleted, contract.BoxFailed).Scan(&n)
 	return n, err
 }
