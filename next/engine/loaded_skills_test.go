@@ -8,11 +8,13 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/box/skills"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine/api"
+	"github.com/resident-labs/dyna/engine/live"
 )
 
 func TestLoadedSkillsRequireFullAuthorizedRead(t *testing.T) {
@@ -88,13 +90,18 @@ func TestLoadedSkillsRequireFullAuthorizedRead(t *testing.T) {
 func TestLoadedSkillsComputeAndRuntimeLink(t *testing.T) {
 	s, c, turn := directTurn(t)
 	s.SetLayout(box.Layout{Data: t.TempDir()})
-	ctx, cancel := context.WithCancel(t.Context())
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	caller := boxCaller(c.Session)
-	messages, p := testChannel(t, s, ctx, caller)
+	// Attach only the compute reader. A full box channel would try to resume
+	// this fixture's already active turn without a provider runtime and disconnect.
+	channel := live.NewChannel(cancel)
+	handle, p := s.lockSession(ctx, c.Session)
 	if p != nil {
 		t.Fatal(p)
 	}
+	handle.SetChannel(channel)
+	handle.Unlock()
 	body, err := skills.BuiltInText("dyna-ci", false)
 	if err != nil || len(body) == 0 {
 		t.Fatal("missing fixture", err)
@@ -104,23 +111,22 @@ func TestLoadedSkillsComputeAndRuntimeLink(t *testing.T) {
 			select {
 			case <-ctx.Done():
 				return
-			case m, ok := <-messages:
-				if !ok {
-					return
-				}
-				call, ok := m.Body.(contract.ComputeCall)
-				if !ok {
-					continue
-				}
-				answer := contract.ComputeAnswerRequest{ID: call.ID, Workspace: call.Workspace}
-				if call.Tool != nil {
-					answer.Tool = &contract.ToolResult{Content: []contract.ToolContent{{Type: "text", Text: string(body)}}}
-				} else {
-					answer.Context = []contract.ContextSection{{Key: contract.ContextLoadedSkills, Text: "forged skill"}}
-				}
-				if _, p := s.ComputeAnswer(ctx, caller, answer); p != nil {
-					t.Error(p)
-					return
+			case <-channel.ComputeWake():
+				for _, pending := range s.queuedCompute(c.Session, channel) {
+					if !s.takeCompute(ctx, c.Session, channel, pending) {
+						continue
+					}
+					call := pending.call
+					answer := contract.ComputeAnswerRequest{ID: call.ID, Workspace: call.Workspace}
+					if call.Tool != nil {
+						answer.Tool = &contract.ToolResult{Content: []contract.ToolContent{{Type: "text", Text: string(body)}}}
+					} else {
+						answer.Context = []contract.ContextSection{{Key: contract.ContextLoadedSkills, Text: "forged skill"}}
+					}
+					if _, p := s.ComputeAnswer(ctx, caller, answer); p != nil {
+						t.Error(p)
+						return
+					}
 				}
 			}
 		}
