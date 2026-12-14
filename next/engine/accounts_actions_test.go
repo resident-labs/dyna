@@ -381,7 +381,7 @@ EOF
 	actions.SetAgyLogin(agylogin.New(agylogin.Config{Layout: layout, NewID: store.NewAgyAccountID, Publish: actions.PublishAgy}))
 
 	got := actions.AgyQuotas(ctx)
-	if len(got) != 1 || got[0].AccountID != "agy_one" || !got[0].Active || len(got[0].Windows) != 1 {
+	if len(got) != 1 || got[0].AccountID != "agy_one" || got[0].Active || len(got[0].Windows) != 1 {
 		t.Fatalf("AgyQuotas = %+v", got)
 	}
 	limits, err := st.AgyLimits(ctx, now)

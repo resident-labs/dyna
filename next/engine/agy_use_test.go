@@ -110,17 +110,10 @@ func TestHeldSwitchRefusesRemoval(t *testing.T) {
 	if problem != nil || listed.AgySwitch != nil {
 		t.Fatalf("list: %+v %v", listed, problem)
 	}
-	active := 0
 	for _, a := range listed.Accounts {
 		if a.Active {
-			active++
-			if a.ID != r.old {
-				t.Fatalf("the wrong account is active: %v", a)
-			}
+			t.Fatal("legacy sign-in shown active", a.ID)
 		}
-	}
-	if active != 1 {
-		t.Fatalf("%d active accounts", active)
 	}
 	if _, err := r.st.BeginAgySwitch(r.ctx, r.new); err != nil {
 		t.Fatal(err)
@@ -135,8 +128,8 @@ func TestHeldSwitchRefusesRemoval(t *testing.T) {
 		t.Fatal("changed credentials")
 	}
 	listed, _ = r.actions.AccountsList(r.ctx, owner, contract.AccountsListRequest{})
-	if listed.AgySwitch == nil || listed.AgySwitch.Target != r.new || listed.AgySwitch.Host != "node" {
-		t.Fatalf("the held switch is not shown: %+v", listed.AgySwitch)
+	if listed.AgySwitch != nil {
+		t.Fatalf("retired switch offered for retry: %+v", listed.AgySwitch)
 	}
 	if _, problem := r.actions.AccountsRemove(r.ctx, owner, contract.AccountsRemoveRequest{AccountID: r.new}); problem == nil || problem.Code != contract.ErrConflict {
 		t.Fatalf("removed the target: %v", problem)

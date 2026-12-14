@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"database/sql"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -34,31 +35,59 @@ func startOn(t *testing.T, s *Service, room contract.RoomID, name string, profil
 	return res.Session
 }
 
-func TestHarnessSwitchPigToAgyAndBack(t *testing.T) {
+// Recreate the durable state an upgraded engine sees. The public start
+// method no longer assigns agy, even on a signed-in host.
+func legacySession(t *testing.T, s *Service, room contract.RoomID, name string) contract.SessionID {
+	t.Helper()
+	sid := startOn(t, s, room, name, "other", "hermeslab")
+	sqlExec(t, s.store, "UPDATE sessions SET profile='gem' WHERE id=?", sid)
+	sqlExec(t, s.store, "UPDATE boxes SET agy=1,harness='agy' WHERE session=?", sid)
+	return sid
+}
+
+func TestLegacyAgyNeedsVerifiedRecreationForPiG(t *testing.T) {
 	s, room, _, owner := agySetup(t)
 	ctx := t.Context()
-	sid := startOn(t, s, room, "mover", "other", "hermeslab")
+	sid := legacySession(t, s, room, "mover")
 	readySession(t, s, sid)
-	if _, e := s.SessionSetProfile(ctx, owner, contract.SessionSetProfileRequest{Session: sid, Profile: "gem"}); e != nil {
-		t.Fatalf("pig to agy: %v", e)
+	caller := boxCaller(sid)
+	refuse := func() {
+		t.Helper()
+		if _, p := s.BoxChannel(ctx, caller, "old"); p == nil || p.Code != contract.ErrConflict {
+			t.Fatal("channel", p)
+		}
+		if d, err := s.dispatchConversation(ctx, sid, "bad", contract.Event{}, true, false, ""); err != nil || d.Turn != "" {
+			t.Fatal("dispatch", d, err)
+		}
 	}
-	session, err := s.store.Session(ctx, sid)
-	if err != nil || session.Profile != "gem" || !session.Handoff {
-		t.Fatalf("session after the switch: %+v %v", session, err)
+	wakeSession(t, s, ctx, room, sid)
+	refuse()
+	if _, p := s.SessionSetProfile(ctx, owner, contract.SessionSetProfileRequest{Session: sid, Profile: "other"}); p != nil {
+		t.Fatal(p)
 	}
-	hello, problem := s.BoxHello(ctx, boxCaller(sid), contract.BoxHelloRequest{CanHandoff: true, LaunchGen: launchGen(t, s, sid)})
-	if problem != nil || !hello.Handoff || hello.Harness != contract.HarnessAgy {
-		t.Fatalf("hello: %+v %v", hello, problem)
+	refuse()
+	gen := launchGen(t, s, sid)
+	host := &inspectHost{}
+	s.boxes = host
+	req := contract.BoxHelloRequest{CanHandoff: true, LaunchGen: gen}
+	for _, status := range []box.ContainerStatus{{}, {Running: true}, {Running: true, StaleLayout: true, Handoff: strconv.FormatInt(gen, 10)}} {
+		host.status, host.found = status, status.Running
+		if _, p := s.BoxHello(ctx, caller, req); p == nil || p.Code != contract.ErrConflict {
+			t.Fatal("unverified", status, p)
+		}
+		refuse()
 	}
-	if _, e := s.SessionSetProfile(ctx, owner, contract.SessionSetProfileRequest{Session: sid, Profile: "other"}); e != nil {
-		t.Fatalf("agy to pig: %v", e)
+	host.status.StaleLayout = false
+	hello, p := s.BoxHello(ctx, caller, req)
+	if p != nil || !hello.Handoff || hello.Harness != contract.HarnessPig || hello.Agy != nil {
+		t.Fatalf("recreated: %+v %v", hello, p)
 	}
-	if session, err := s.store.Session(ctx, sid); err != nil || session.Profile != "other" || !session.Handoff {
-		t.Fatalf("session after the switch back: %+v %v", session, err)
+	if _, p := s.BoxChannel(ctx, caller, "new"); p != nil {
+		t.Fatal(p)
 	}
 }
 
-func TestHostJobDoesNotHoldTheBoxDuringHarnessSwitch(t *testing.T) {
+func TestHostJobDoesNotHoldTheBoxDuringRefresh(t *testing.T) {
 	s, room, _, owner := agySetup(t)
 	ctx := t.Context()
 	host := &dormantHost{}
@@ -104,9 +133,11 @@ func TestHostJobDoesNotHoldTheBoxDuringHarnessSwitch(t *testing.T) {
 	if _, problem := s.TurnOutput(ctx, caller, contract.TurnOutputRequest{Turn: turn, Outcome: contract.TurnCompleted, ShellJobs: 1, Jobs: jobs, HostJobs: jobs}); problem != nil {
 		t.Fatal(problem)
 	}
-	if _, problem := s.SessionSetProfile(ctx, owner, contract.SessionSetProfileRequest{Session: sid, Profile: "gem"}); problem != nil {
-		t.Fatal(problem)
+	session, err := s.store.Session(ctx, sid)
+	if err != nil {
+		t.Fatal(err)
 	}
+	s.refreshBox(ctx, session)
 	waitWant(t, s, ctx, sid, "stop")
 	passLifecycle(t, s, ctx)
 	if host.stops != 1 || stateOf(t, s, ctx, sid) != contract.BoxStopped {
@@ -125,7 +156,7 @@ func TestHostJobDoesNotHoldTheBoxDuringHarnessSwitch(t *testing.T) {
 		t.Fatalf("host result did not start the replacement: state=%s", stateOf(t, s, ctx, sid))
 	}
 	hello, problem := s.BoxHello(ctx, caller, contract.BoxHelloRequest{CanHandoff: true, LaunchGen: launchGen(t, s, sid)})
-	if problem != nil || hello.Harness != contract.HarnessAgy {
+	if problem != nil || hello.Harness != contract.HarnessPig {
 		t.Fatalf("replacement hello: %+v, %v", hello, problem)
 	}
 	turns, _ = connectBox(t, s, ctx, sid, "")
@@ -137,23 +168,15 @@ func TestHostJobDoesNotHoldTheBoxDuringHarnessSwitch(t *testing.T) {
 	}
 }
 
-func TestHarnessSwitchToAgyNeedsAHostWithAgy(t *testing.T) {
+func TestHarnessSwitchToAgyRetired(t *testing.T) {
 	s, room, _, owner := agySetup(t)
 	sid := startOn(t, s, room, "away", "other", "host")
 	_, e := s.SessionSetProfile(t.Context(), owner, contract.SessionSetProfileRequest{Session: sid, Profile: "gem"})
-	if e == nil || e.Code != contract.ErrConflict || !strings.Contains(e.Message, "does not have agy installed and signed in") {
+	if e == nil || e.Code != contract.ErrConflict || e.Message != contract.AgyLegacyRetired {
 		t.Fatalf("err = %v", e)
 	}
 	if session, err := s.store.Session(t.Context(), sid); err != nil || session.Profile != "other" || session.Handoff {
 		t.Fatalf("a refused switch changed the session: %+v %v", session, err)
-	}
-	// The same session switches once its own host reports agy.
-	if err := s.store.SetHostAgy(t.Context(), "host", true); err != nil {
-		t.Fatal(err)
-	}
-	readySession(t, s, sid)
-	if _, e := s.SessionSetProfile(t.Context(), owner, contract.SessionSetProfileRequest{Session: sid, Profile: "gem"}); e != nil {
-		t.Fatal(e)
 	}
 }
 
@@ -162,7 +185,7 @@ func TestHarnessSwitchToAgyNeedsAHostWithAgy(t *testing.T) {
 func TestRunningAgyTurnEndsUnderAgyAfterASwitchToPig(t *testing.T) {
 	s, room, _, owner := agySetup(t)
 	ctx := t.Context()
-	sid := startOn(t, s, room, "mid", "gem", "")
+	sid := legacySession(t, s, room, "mid")
 	readySession(t, s, sid)
 	openTurn(t, s, ctx, room, sid, "t1")
 	if _, e := s.SessionSetProfile(ctx, owner, contract.SessionSetProfileRequest{Session: sid, Profile: "other"}); e != nil {
@@ -184,8 +207,8 @@ func TestRunningAgyTurnEndsUnderAgyAfterASwitchToPig(t *testing.T) {
 
 func TestHarnessSwitchNeedsABoxThatCanHandOff(t *testing.T) {
 	s, room, _, owner := agySetup(t)
-	sid := startOn(t, s, room, "old", "other", "hermeslab")
-	_, e := s.SessionSetProfile(t.Context(), owner, contract.SessionSetProfileRequest{Session: sid, Profile: "gem"})
+	sid := legacySession(t, s, room, "old")
+	_, e := s.SessionSetProfile(t.Context(), owner, contract.SessionSetProfileRequest{Session: sid, Profile: "other"})
 	if e == nil || e.Code != contract.ErrConflict || !strings.Contains(e.Message, "cannot hand its conversation") {
 		t.Fatalf("err = %v", e)
 	}
@@ -209,12 +232,13 @@ func TestSwitchRefusesAClosingSession(t *testing.T) {
 func TestHelloNamesEachHandoff(t *testing.T) {
 	s, room, _, owner := agySetup(t)
 	ctx := t.Context()
-	sid := startOn(t, s, room, "gen", "other", "hermeslab")
+	sid := legacySession(t, s, room, "gen")
 	readySession(t, s, sid)
-	if _, e := s.SessionSetProfile(ctx, owner, contract.SessionSetProfileRequest{Session: sid, Profile: "gem"}); e != nil {
+	if _, e := s.SessionSetProfile(ctx, owner, contract.SessionSetProfileRequest{Session: sid, Profile: "other"}); e != nil {
 		t.Fatal(e)
 	}
 	hello := func() contract.BoxHelloResponse {
+		s.boxes = &inspectHost{found: true, status: box.ContainerStatus{Running: true, Handoff: strconv.FormatInt(launchGen(t, s, sid), 10)}}
 		res, p := s.BoxHello(ctx, boxCaller(sid), contract.BoxHelloRequest{CanHandoff: true, LaunchGen: launchGen(t, s, sid)})
 		if p != nil {
 			t.Fatal(p)
@@ -225,36 +249,6 @@ func TestHelloNamesEachHandoff(t *testing.T) {
 	if !first.Handoff || first.HandoffGen == "" || first.HandoffGen != again.HandoffGen {
 		t.Fatalf("a repeated hello changed the handoff: %q %q", first.HandoffGen, again.HandoffGen)
 	}
-	if _, e := s.SessionSetProfile(ctx, owner, contract.SessionSetProfileRequest{Session: sid, Profile: "other"}); e != nil {
-		t.Fatal(e)
-	}
-	if next := hello(); next.HandoffGen == first.HandoffGen {
-		t.Fatalf("a new handoff kept the old name %q", next.HandoffGen)
-	}
-}
-
-// A turn that started on agy keeps the harness that served it when the session goes to Pi and back to agy while it runs: its
-// quota reset is agy's one wake, not a step of Pi's ladder.
-func TestRunningAgyTurnKeepsItsHarnessThroughASwitchThereAndBack(t *testing.T) {
-	s, room, _, owner := agySetup(t)
-	ctx := t.Context()
-	sid := startOn(t, s, room, "back", "gem", "hermeslab")
-	readySession(t, s, sid)
-	openTurn(t, s, ctx, room, sid, "t1")
-	for _, profile := range []contract.ProfileName{"other", "gem"} {
-		if _, e := s.SessionSetProfile(ctx, owner, contract.SessionSetProfileRequest{Session: sid, Profile: profile}); e != nil {
-			t.Fatal(e)
-		}
-		readySession(t, s, sid)
-	}
-	if _, p := s.TurnOutput(ctx, boxCaller(sid), contract.TurnOutputRequest{Turn: "t1", Outcome: contract.TurnFailed, Cause: contract.CauseModelFailed, ModelRetryAfterSeconds: 7}); p != nil {
-		t.Fatal(p)
-	}
-	var retries int
-	var at int64
-	if err := s.store.Read().QueryRowContext(ctx, "SELECT model_retries,model_retry_at FROM sessions WHERE id=?", sid).Scan(&retries, &at); err != nil || retries != 0 || at != s.now().Add(7*time.Second).UnixMilli() {
-		t.Fatalf("retries %d at %d (want 0 at %d): %v", retries, at, s.now().Add(7*time.Second).UnixMilli(), err)
-	}
 }
 
 // The fence is stored: a session whose box has not started since the switch is stale with no refresh mark, as after an engine
@@ -262,15 +256,12 @@ func TestRunningAgyTurnKeepsItsHarnessThroughASwitchThereAndBack(t *testing.T) {
 func TestStoredFenceMakesTheBoxStale(t *testing.T) {
 	s, room, _, owner := agySetup(t)
 	ctx := t.Context()
-	sid := startOn(t, s, room, "fenced", "other", "hermeslab")
+	sid := legacySession(t, s, room, "fenced")
 	readySession(t, s, sid)
-	turns, stop := connectBox(t, s, ctx, sid, "same-agent")
-	defer stop()
-	_ = turns
 	if s.Stale(sid) {
 		t.Fatal("stale before the switch")
 	}
-	if _, e := s.SessionSetProfile(ctx, owner, contract.SessionSetProfileRequest{Session: sid, Profile: "gem"}); e != nil {
+	if _, e := s.SessionSetProfile(ctx, owner, contract.SessionSetProfileRequest{Session: sid, Profile: "other"}); e != nil {
 		t.Fatal(e)
 	}
 	if h, ok := s.live.LookupSession(sid); ok {
@@ -279,6 +270,7 @@ func TestStoredFenceMakesTheBoxStale(t *testing.T) {
 	if !s.Stale(sid) {
 		t.Fatal("the box that has not started since the switch is not stale")
 	}
+	s.boxes = &inspectHost{found: true, status: box.ContainerStatus{Running: true, Handoff: strconv.FormatInt(launchGen(t, s, sid), 10)}}
 	if _, p := s.BoxHello(ctx, boxCaller(sid), contract.BoxHelloRequest{CanHandoff: true, LaunchGen: launchGen(t, s, sid)}); p != nil {
 		t.Fatal(p)
 	}
@@ -301,12 +293,12 @@ func launchGen(t *testing.T, s *Service, sid contract.SessionID) int64 {
 func TestLateHelloFromTheOldContainerKeepsTheFence(t *testing.T) {
 	s, room, _, owner := agySetup(t)
 	ctx := t.Context()
-	sid := startOn(t, s, room, "late", "other", "hermeslab")
+	sid := legacySession(t, s, room, "late")
 	readySession(t, s, sid)
-	if _, e := s.SessionSetProfile(ctx, owner, contract.SessionSetProfileRequest{Session: sid, Profile: "gem"}); e != nil {
+	if _, e := s.SessionSetProfile(ctx, owner, contract.SessionSetProfileRequest{Session: sid, Profile: "other"}); e != nil {
 		t.Fatal(e)
 	}
-	if _, p := s.BoxHello(ctx, boxCaller(sid), contract.BoxHelloRequest{CanHandoff: true}); p != nil {
+	if _, p := s.BoxHello(ctx, boxCaller(sid), contract.BoxHelloRequest{CanHandoff: true}); p == nil {
 		t.Fatal(p)
 	}
 	if !s.Stale(sid) {
@@ -319,7 +311,7 @@ func TestLateHelloFromTheOldContainerKeepsTheFence(t *testing.T) {
 func TestRunningAgyTurnKeepsItsHarnessWhenItsProfileIsRemoved(t *testing.T) {
 	s, room, _, owner := agySetup(t)
 	ctx := t.Context()
-	sid := startOn(t, s, room, "gone", "gem", "")
+	sid := legacySession(t, s, room, "gone")
 	readySession(t, s, sid)
 	if err := s.store.Write(ctx, func(tx *sql.Tx) error {
 		_, err := tx.Exec("UPDATE boxes SET harness='agy' WHERE session=?", sid)
@@ -348,7 +340,7 @@ func TestRunningAgyTurnKeepsItsHarnessWhenItsProfileIsRemoved(t *testing.T) {
 func TestStartingBoxMadeBeforeTheSwitchIsRefusedAndStopped(t *testing.T) {
 	s, room, _, owner := agySetup(t)
 	ctx := t.Context()
-	sid := startOn(t, s, room, "old-layout", "other", "hermeslab")
+	sid := legacySession(t, s, room, "old-layout")
 	readySession(t, s, sid)
 	if err := s.store.Write(ctx, func(tx *sql.Tx) error {
 		_, err := tx.Exec("UPDATE boxes SET state='starting' WHERE session=?", sid)
@@ -356,7 +348,7 @@ func TestStartingBoxMadeBeforeTheSwitchIsRefusedAndStopped(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, e := s.SessionSetProfile(ctx, owner, contract.SessionSetProfileRequest{Session: sid, Profile: "gem"}); e != nil {
+	if _, e := s.SessionSetProfile(ctx, owner, contract.SessionSetProfileRequest{Session: sid, Profile: "other"}); e != nil {
 		t.Fatal(e)
 	}
 	hello, p := s.BoxHello(ctx, boxCaller(sid), contract.BoxHelloRequest{CanHandoff: true, WaitForChannel: true})
@@ -454,7 +446,7 @@ func TestHarnessReadUnderTheHeldLockCompletesWithAnEditQueued(t *testing.T) {
 func TestStartupWriteComparesTheLaunchGeneration(t *testing.T) {
 	s, room, _, owner := agySetup(t)
 	ctx := t.Context()
-	sid := startOn(t, s, room, "race", "other", "hermeslab")
+	sid := legacySession(t, s, room, "race")
 	readySession(t, s, sid)
 	if err := s.store.Write(ctx, func(tx *sql.Tx) error {
 		_, err := tx.Exec("UPDATE boxes SET state='starting' WHERE session=?", sid)
@@ -467,7 +459,7 @@ func TestStartupWriteComparesTheLaunchGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The hello read the session above; the switch commits now.
-	if _, e := s.SessionSetProfile(ctx, owner, contract.SessionSetProfileRequest{Session: sid, Profile: "gem"}); e != nil {
+	if _, e := s.SessionSetProfile(ctx, owner, contract.SessionSetProfileRequest{Session: sid, Profile: "other"}); e != nil {
 		t.Fatal(e)
 	}
 	current, err := s.store.Box(ctx, before.Box)
@@ -492,7 +484,7 @@ func TestStartupWriteComparesTheLaunchGeneration(t *testing.T) {
 	}
 }
 
-func TestRunningPigTurnKeepsItsChannelWhileSwitchingToAgy(t *testing.T) {
+func TestRunningPigTurnKeepsItsChannelAfterRefusedSwitchToAgy(t *testing.T) {
 	for _, command := range []string{"steer", "stop", "stop after reconnect"} {
 		t.Run(command, func(t *testing.T) {
 			s, room, _, owner := agySetup(t)
@@ -541,13 +533,13 @@ func TestRunningPigTurnKeepsItsChannelWhileSwitchingToAgy(t *testing.T) {
 			if !ok || start.Model.ID != "m" {
 				t.Fatalf("expected PiG turn, got %+v", start)
 			}
-			if _, problem := s.SessionSetProfile(ctx, owner, contract.SessionSetProfileRequest{Session: sid, Profile: "gem"}); problem != nil {
+			if _, problem := s.SessionSetProfile(ctx, owner, contract.SessionSetProfileRequest{Session: sid, Profile: "gem"}); problem == nil || problem.Message != contract.AgyLegacyRetired {
 				t.Fatal(problem)
 			}
 			if command == "stop after reconnect" {
 				messages = connect()
 				replay, ok := next().(contract.TurnStart)
-				if !ok || replay.Turn != start.Turn || replay.Model.ID != "" {
+				if !ok || replay.Turn != start.Turn || replay.Model.ID != start.Model.ID {
 					t.Fatalf("expected the PiG turn to replay without changing model, got %+v", replay)
 				}
 			}

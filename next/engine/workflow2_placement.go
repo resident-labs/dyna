@@ -30,6 +30,8 @@ func (s *Service) workflow2Placement(ctx context.Context, owner store.Session, r
 		if admission.Hold != "" {
 			action := "wait for the provider switch to finish or choose another profile"
 			switch admission.Hold {
+			case contract.ProviderHoldAgyRetired:
+				action = "Antigravity in boxes is retired; choose a PiG profile"
 			case contract.ProviderHoldRoomDenied:
 				action = "choose a profile whose account serves this room"
 			case contract.ProviderHoldPinConflict:

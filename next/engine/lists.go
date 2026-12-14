@@ -98,7 +98,7 @@ func (s *Service) SessionList(ctx context.Context, caller contract.Principal, re
 // a dispatch or recording a notice. Read the room's pins and catalog once.
 func (s *Service) providerWaits(ctx context.Context, room contract.RoomID, sessions []contract.SessionSummary) error {
 	snapshot, err := s.store.ProviderActivations(ctx)
-	if err != nil || len(snapshot.Providers) == 0 {
+	if err != nil {
 		return err
 	}
 	waits, err := s.store.ProviderWaits(ctx, room)
@@ -143,6 +143,8 @@ func (s *Service) providerWaits(ctx context.Context, room contract.RoomID, sessi
 			reason = "account list"
 		case err != nil:
 			reason = "provider unavailable"
+		case admission.Hold == contract.ProviderHoldAgyRetired:
+			reason = "Antigravity in boxes is retired; choose a PiG profile"
 		case admission.Hold == contract.ProviderHoldSwitching:
 			reason = "account switch"
 		case admission.Hold == contract.ProviderHoldRoomDenied:

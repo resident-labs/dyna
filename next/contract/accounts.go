@@ -111,7 +111,7 @@ type AccountsListRequest struct{}
 type AccountsListResponse struct {
 	Providers []AccountProviderInfo `json:"providers"`
 	Accounts  []Account             `json:"accounts"`
-	// AgySwitch is set while an Antigravity account switch is held, in progress or left unfinished.
+	// AgySwitch was sent by older engines during a legacy host switch.
 	AgySwitch *AgySwitch `json:"agySwitch,omitempty"`
 	// Activations lists the providers that serve with one account the owner activated, and any switch of theirs. A provider
 	// not listed still chooses among its accounts per request.
@@ -146,6 +146,8 @@ type ProviderActivation struct {
 type ProviderHold string
 
 const (
+	// ProviderHoldAgyRetired: legacy Antigravity is retired and no verified runtime has taken its place.
+	ProviderHoldAgyRetired ProviderHold = "agy_retired"
 	// ProviderHoldSwitching: the provider's account switch is under way or held.
 	ProviderHoldSwitching ProviderHold = "switching"
 	// ProviderHoldRoomDenied: the active account does not serve the session's room. Dyna never widens a room's accounts.

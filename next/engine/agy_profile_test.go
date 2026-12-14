@@ -70,71 +70,23 @@ func agySetup(t *testing.T) (*Service, contract.RoomID, contract.SessionID, cont
 	return s, room, worker, contract.Principal{Kind: contract.PrincipalOwner}
 }
 
-func TestAgySessionRunsOnAHostThatHasAgy(t *testing.T) {
+func TestAgyPlacementRetired(t *testing.T) {
 	s, room, root, owner := agySetup(t)
-	ctx := t.Context()
-	start := func(name string, req contract.SessionStartRequest) *contract.Error {
-		req.Room, req.Name, req.Profile, req.Parent = room, name, "gem", root
-		_, e := s.SessionStart(ctx, owner, req)
-		return e
+	for _, req := range []contract.SessionStartRequest{{}, {Host: "host"}, {Host: "hermeslab"}, {SameHost: true}} {
+		req.Room, req.Parent, req.Name, req.Profile = room, root, "retired", "gem"
+		if _, p := s.SessionStart(t.Context(), owner, req); p == nil || p.Message != contract.AgyLegacyRetired {
+			t.Fatalf("%+v: %v", req, p)
+		}
 	}
-	// "host" has no agy: a requested host without it is refused with the next step, and one that has it is taken.
-	if e := start("a", contract.SessionStartRequest{Host: "host"}); e == nil || !strings.Contains(e.Message, "host host does not have agy installed and signed in") || !strings.Contains(e.Message, "host list") {
-		t.Fatalf("host without agy: %v", e)
-	}
-	if e := start("b", contract.SessionStartRequest{SameHost: true}); e == nil || !strings.Contains(e.Message, "does not have agy") {
-		t.Fatalf("sameHost beside a parent on a host without agy: %v", e)
-	}
-	if e := start("c", contract.SessionStartRequest{}); e != nil {
-		t.Fatal(e)
-	}
-	if e := start("d", contract.SessionStartRequest{Host: "hermeslab"}); e != nil {
-		t.Fatal(e)
-	}
-	// A pig profile still goes where it is told.
-	if _, e := s.SessionStart(ctx, owner, contract.SessionStartRequest{Room: room, Name: "e", Profile: "other", Host: "host"}); e != nil {
-		t.Fatal(e)
-	}
-	// Once the other host has agy, it is taken, and sameHost works beside a parent there.
-	if err := s.store.SetHostAgy(ctx, "host", true); err != nil {
-		t.Fatal(err)
-	}
-	if e := start("f", contract.SessionStartRequest{Host: "host"}); e != nil {
-		t.Fatalf("host with agy: %v", e)
-	}
-	if e := start("g", contract.SessionStartRequest{SameHost: true}); e != nil {
-		t.Fatalf("sameHost on a host with agy: %v", e)
-	}
-}
-
-// With no host naming agy, a new agy session is refused, and the placement's choice is among the hosts that have it.
-func TestAgySessionWithNoAgyHostIsRefused(t *testing.T) {
-	s, room, _, owner := agySetup(t)
-	ctx := t.Context()
-	if err := s.store.SetHostAgy(ctx, "hermeslab", false); err != nil {
-		t.Fatal(err)
-	}
-	if _, e := s.SessionStart(ctx, owner, contract.SessionStartRequest{Room: room, Name: "x", Profile: "gem"}); e == nil || !strings.Contains(e.Message, "no host") || !strings.Contains(e.Message, "signs in to Antigravity") {
-		t.Fatalf("%v", e)
-	}
-	// An exec-only host or one with agents off never counts, even if it reports agy.
-	if err := s.store.AddHost(ctx, box.Host{Name: "exec", State: box.HostReady, ExecOnly: true, NoAgents: true, CheckedAt: s.now()}); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.store.SetHostAgy(ctx, "exec", true); err != nil {
-		t.Fatal(err)
-	}
-	if _, e := s.SessionStart(ctx, owner, contract.SessionStartRequest{Room: room, Name: "y", Profile: "gem"}); e == nil || !strings.Contains(e.Message, "no host") {
-		t.Fatalf("an exec-only host with agy: %v", e)
+	if rows(t, s.store, "SELECT count(*) FROM sessions WHERE profile='gem'") != 0 {
+		t.Fatal("refusal created a session")
 	}
 }
 
 func TestProfileEditsKeepSessionsOnTheirHarness(t *testing.T) {
 	s, room, _, owner := agySetup(t)
 	ctx := t.Context()
-	if _, e := s.SessionStart(ctx, owner, contract.SessionStartRequest{Room: room, Name: "gemini", Profile: "gem"}); e != nil {
-		t.Fatal(e)
-	}
+	legacySession(t, s, room, "gemini")
 	flip := contract.Profile{Name: "gem", Provider: contract.ModelProviderAnthropic, Model: "gemini-3.8-flash", AllowedModels: []string{"gemini-3.8-flash"}, Thinking: contract.ThinkingLow, Harness: contract.HarnessPig}
 	if _, e := s.ProfileSet(ctx, owner, contract.ProfileSetRequest{Profile: flip}); e == nil || e.Code != contract.ErrConflict || !strings.Contains(e.Message, "make a new profile") {
 		t.Fatalf("flip of a used profile: %v", e)
@@ -175,13 +127,13 @@ func TestAgyProfileShownInContext(t *testing.T) {
 			text = sec.Text
 		}
 	}
-	if !strings.Contains(text, "gem:") || !strings.Contains(text, "harness agy: Google's agent with its own tools plus Dyna's, on the hosts that host list marks agy") || strings.Contains(text, "other: taste 0, diagnostics 0, intelligence 0, cost 0; agy") {
+	if !strings.Contains(text, "gem:") || !strings.Contains(text, "harness agy unavailable: Antigravity in boxes is retired") || strings.Contains(text, "other: taste 0, diagnostics 0, intelligence 0, cost 0; agy") {
 		t.Fatalf("profiles section %q", text)
 	}
 }
 
 func TestBoxHelloCarriesTheHarness(t *testing.T) {
-	s, room, worker, owner := agySetup(t)
+	s, room, worker, _ := agySetup(t)
 	ctx := t.Context()
 	// Both an old agent and one advertising compute support can be assigned an in-box harness.
 	for _, req := range []contract.BoxHelloRequest{{}, {ComputeOnly: true, Conversations: true, Workspace: "workspace"}} {
@@ -196,17 +148,15 @@ func TestBoxHelloCarriesTheHarness(t *testing.T) {
 			t.Fatalf("box assignment after %+v: %q, %v", req, got, err)
 		}
 	}
-	started, e := s.SessionStart(ctx, owner, contract.SessionStartRequest{Room: room, Name: "gemini", Profile: "gem"})
-	if e != nil {
-		t.Fatal(e)
+	sid := legacySession(t, s, room, "gemini")
+	readySession(t, s, sid)
+	for _, req := range []contract.BoxHelloRequest{{}, {ComputeOnly: true, Conversations: true, Workspace: "workspace"}} {
+		if hello, p := s.BoxHello(ctx, boxCaller(sid), req); p == nil || p.Message != contract.AgyLegacyRetired || hello.Harness != "" || hello.Agy != nil {
+			t.Fatalf("legacy hello: %+v %v", hello, p)
+		}
 	}
-	connectAgent(ctx, t, s, started.Session)
-	hello, problem := s.BoxHello(ctx, boxCaller(started.Session), contract.BoxHelloRequest{})
-	if problem != nil {
-		t.Fatal(problem)
-	}
-	if hello.Harness != contract.HarnessAgy || hello.Agy == nil || hello.Agy.Binary != "/opt/agy/antigravity" || hello.Agy.GeminiDir == "" {
-		t.Fatalf("agy hello: %q %+v", hello.Harness, hello.Agy)
+	if s.CompactBeforeStop(ctx, sid) {
+		t.Fatal("compacted on retired harness")
 	}
 }
 
@@ -232,9 +182,7 @@ func TestDiscordRouteRefusesAnAgySession(t *testing.T) {
 	if err := f.s.store.SetHostAgy(f.ctx, "hermeslab", true); err != nil {
 		t.Fatal(err)
 	}
-	if _, e := f.s.SessionStart(f.ctx, owner, contract.SessionStartRequest{Room: f.room, Name: "gemini", Profile: "gem"}); e != nil {
-		t.Fatal(e)
-	}
+	legacySession(t, f.s, f.room, "gemini")
 	_, e := f.s.RoomDiscord(f.ctx, owner, contract.RoomDiscordRequest{Room: f.room, Server: "100", Session: "gemini"})
 	if e == nil || !strings.Contains(e.Message, "name a session on a pig profile") {
 		t.Fatalf("%v", e)
@@ -246,17 +194,14 @@ func TestDiscordRouteRefusesAnAgySession(t *testing.T) {
 func TestStopReachesAnAgyHarnessWithNoTurn(t *testing.T) {
 	s, room, _, owner := agySetup(t)
 	ctx := t.Context()
-	started, e := s.SessionStart(ctx, owner, contract.SessionStartRequest{Room: room, Name: "gemini", Profile: "gem"})
-	if e != nil {
-		t.Fatal(e)
-	}
+	sid := legacySession(t, s, room, "gemini")
 	// The session has a live channel and no turn.
-	handle, _ := s.live.CreateSession(started.Session)
+	handle, _ := s.live.CreateSession(sid)
 	handle.Lock()
 	channel := live.NewChannel(func() {})
 	handle.SetChannel(channel)
 	handle.Unlock()
-	stopped, e := s.SessionStop(ctx, owner, contract.SessionStopRequest{Session: started.Session})
+	stopped, e := s.SessionStop(ctx, owner, contract.SessionStopRequest{Session: sid})
 	if e != nil || !stopped.Stopping {
 		t.Fatalf("stop: %+v %v", stopped, e)
 	}
@@ -265,18 +210,5 @@ func TestStopReachesAnAgyHarnessWithNoTurn(t *testing.T) {
 	handle.Unlock()
 	if !sent {
 		t.Fatal("the stop did not reach the agy harness")
-	}
-}
-
-// An agy profile's max-concurrent is what it is for any profile: no account cap, so more sessions than it names start, and 0 is valid.
-func TestAgyProfileHasNoSessionCap(t *testing.T) {
-	if _, err := loadAgyProfiles(t, `{"g": {"provider": "google", "model": "gemini-3.8-flash", "allowedModels": ["gemini-3.8-flash"], "thinking": "low", "harness": "agy"}}`); err != nil {
-		t.Fatal(err)
-	}
-	s, room, _, owner := agySetup(t)
-	for _, name := range []string{"a", "b", "c", "d"} {
-		if _, e := s.SessionStart(t.Context(), owner, contract.SessionStartRequest{Room: room, Name: name, Profile: "gem"}); e != nil {
-			t.Fatalf("%s: %v", name, e)
-		}
 	}
 }

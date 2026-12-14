@@ -223,12 +223,12 @@ func (s *AccountActions) AccountsList(ctx context.Context, caller contract.Princ
 			}
 		}
 	}
+	activations, err := s.service.store.ProviderActivations(ctx)
+	if err != nil {
+		return contract.AccountsListResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "accounts unavailable"}
+	}
 	providers := model.AccountProviders(credentials)
 	if s.agy != nil {
-		use, err := s.service.store.AgyUse(ctx)
-		if err != nil {
-			return contract.AccountsListResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "accounts unavailable"}
-		}
 		added, err := s.service.store.AgyAccounts(ctx)
 		if err != nil {
 			return contract.AccountsListResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "accounts unavailable"}
@@ -239,7 +239,7 @@ func (s *AccountActions) AccountsList(ctx context.Context, caller contract.Princ
 		}
 		for _, account := range added {
 			listed := contract.Account{ID: account.ID, Provider: contract.ProviderAgy, Label: account.Label, Rooms: []contract.RoomID{}, Preferred: []contract.RoomID{}, State: contract.AccountConnected}
-			listed.Active = account.ID == use.Active
+			listed.Active = activations.AgyVerified && account.ID == activations.Providers[contract.ProviderAgy].Account
 			// A row whose token file is missing, which a crash between the two leaves, is listed as needing a sign-in and can be removed.
 			if _, err := os.Stat(s.service.layout.HostAgyToken(string(account.ID))); err != nil {
 				listed.State, listed.Reason = contract.AccountSignInExpired, contract.AccountCredentialMissing
@@ -263,21 +263,12 @@ func (s *AccountActions) AccountsList(ctx context.Context, caller contract.Princ
 			return contract.AccountsListResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "host roles unavailable"}
 		}
 	}
-	activations, err := s.service.store.ProviderActivations(ctx)
-	if err != nil {
-		return contract.AccountsListResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "accounts unavailable"}
-	}
 	for _, row := range activations.Providers {
 		out.Activations = append(out.Activations, contract.ProviderActivation{Provider: row.Provider, Account: row.Account, State: row.State, Target: row.Attempt.Account, Detail: row.Detail})
 	}
 	slices.SortFunc(out.Activations, func(a, b contract.ProviderActivation) int {
 		return strings.Compare(string(a.Provider), string(b.Provider))
 	})
-	if s.agy != nil {
-		if use, err := s.service.store.AgyUse(ctx); err == nil && use.Held {
-			out.AgySwitch = &contract.AgySwitch{Target: use.Target, Host: use.StuckHost}
-		}
-	}
 	return out, nil
 }
 
@@ -559,7 +550,7 @@ func (s *AccountActions) AgyQuotas(ctx context.Context) []contract.AccountUsage 
 	if err != nil || len(accounts) == 0 {
 		return nil
 	}
-	use, _ := s.service.store.AgyUse(ctx)
+	activations, _ := s.service.store.ProviderActivations(ctx)
 	now := time.Now()
 	limits, _ := s.service.store.AgyLimits(ctx, now)
 	var out []contract.AccountUsage
@@ -569,7 +560,7 @@ func (s *AccountActions) AgyQuotas(ctx context.Context) []contract.AccountUsage 
 			continue
 		}
 		usage.Label = account.Label
-		usage.Active = account.ID == use.Active
+		usage.Active = activations.AgyVerified && account.ID == activations.Providers[contract.ProviderAgy].Account
 		if fresh && usage.Cause == contract.UsageOK && agylogin.GeminiHasHeadroom(usage.Windows, now) {
 			_, limited := limits[account.ID]
 			if !limited && usage.Active {

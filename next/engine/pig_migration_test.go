@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine/live"
 	"github.com/resident-labs/dyna/engine/model"
@@ -268,6 +269,10 @@ func TestLocalPiGMustFinishMigrationBeforeGovernedAgy(t *testing.T) {
 	if err := r.st.AddAgyAccount(ctx, "fixture", "fixture", time.Now()); err != nil {
 		t.Fatal(err)
 	}
+	if err := r.st.AddHost(ctx, box.Host{Name: "host", State: box.HostReady}); err != nil {
+		t.Fatal(err)
+	}
+	storetest.EngineObserver(t, r.st, "host")
 	storetest.Activate(t, r.st, contract.ProviderAgy, "fixture")
 	change := func(name contract.ProfileName) *contract.Error {
 		_, p := s.SessionSetProfile(ctx, refreshOwner, contract.SessionSetProfileRequest{Session: "s3", Profile: name})

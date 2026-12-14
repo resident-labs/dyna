@@ -25,6 +25,7 @@ func (s *Service) BoxHello(ctx context.Context, caller contract.Principal, req c
 	if err != nil {
 		return contract.BoxHelloResponse{}, failure(err)
 	}
+	var harness contract.Harness
 	computeOnly := false
 	// A cold catalog must not choose a local harness by default. Warm it
 	// outside the registry lock, then resolve the startup mode in one snapshot.
@@ -38,12 +39,16 @@ func (s *Service) BoxHello(ctx context.Context, caller contract.Principal, req c
 		}
 	}
 	err = s.withConversationProfile(session.Profile, func(p conversationProfile) error {
+		harness = p.Harness
 		admission, err := s.providerGate.admitModel(ctx, session, p.admitTarget)
 		computeOnly = admission.Activation.Account != "" || admission.Hold != ""
 		return err
 	})
 	if err != nil {
 		return contract.BoxHelloResponse{}, failure(err)
+	}
+	if harness == contract.HarnessAgy && !snapshot.AgyVerified {
+		return contract.BoxHelloResponse{}, &contract.Error{Code: contract.ErrConflict, Message: contract.AgyLegacyRetired}
 	}
 	if computeOnly && (!req.ComputeOnly || !req.Conversations || req.Workspace == "") {
 		return contract.BoxHelloResponse{}, &contract.Error{Code: contract.ErrConflict, Message: "this session needs a compute-only agent; retire the legacy box before migration"}
@@ -61,6 +66,23 @@ func (s *Service) BoxHello(ctx context.Context, caller contract.Principal, req c
 		if stopped {
 			s.reconciler.Kick()
 			return contract.BoxHelloResponse{}, errStaleLaunch
+		}
+	}
+	// The old box also knows its session id. Don't treat its requested
+	// generation as evidence of recreation: check the running container.
+	if legacy, previous, err := s.store.LegacyAgyLaunch(ctx, session.Box); err != nil {
+		return contract.BoxHelloResponse{}, failure(err)
+	} else if legacy {
+		refuse := &contract.Error{Code: contract.ErrConflict, Message: "this legacy Antigravity box must be recreated for PiG; choose a PiG profile and ask the owner to replace the stopped box"}
+		if harness != contract.HarnessPig || req.LaunchGen <= previous || req.LaunchGen != session.HandoffGen {
+			return contract.BoxHelloResponse{}, refuse
+		}
+		status, found, err := s.boxes.Inspect(ctx, session.Box)
+		if err != nil {
+			return contract.BoxHelloResponse{}, failure(err)
+		}
+		if !found || !status.Running || status.StaleLayout || status.Handoff != strconv.FormatInt(req.LaunchGen, 10) {
+			return contract.BoxHelloResponse{}, refuse
 		}
 	}
 	// This goes before the box is ready, or a mark from its last run could stop it again.
@@ -172,18 +194,14 @@ func (s *Service) BoxHello(ctx context.Context, caller contract.Principal, req c
 		return contract.BoxHelloResponse{}, problem
 	}
 	githubAvailable, discordAvailable := s.sessionTools(ctx, session.ID, account)
-	harness := s.profiles.Harness(session.Profile)
-	var agy *contract.BoxAgy
 	if computeOnly {
 		harness = ""
 		session.Handoff, session.HandoffGen = false, 0
-	} else if harness == contract.HarnessAgy {
-		agy = &agyMount
 	}
 	if err := s.store.NoteBoxHello(ctx, session.Box, req, harness); err != nil {
 		return contract.BoxHelloResponse{}, failure(err)
 	}
-	return contract.BoxHelloResponse{ComputeOnly: computeOnly, Harness: harness, Agy: agy, Discord: discordAvailable, Room: session.Room, GitName: gitName, GitEmail: gitEmail, GitSigningKey: signingKey, Session: session.ID, Box: session.Box, Model: model, ModelInstructions: prompt.ModelInstructions(model), TextOnlyModels: s.profiles.TextOnlyModels(), CompactTokens: s.profiles.CompactionTokens(session.Profile), Repos: repos, Transcripts: files, Instructions: prompt.Session(vars), WorkerInstructions: prompt.Core, Root: vars.Role == prompt.Root, Workflow: workflow, Workflows2: workflows2, AgentSlots: agentSlots(current.Size.MemBytes), GitHub: githubAvailable, Fresh: !computeOnly && session.ClearedAt > 0, Handoff: session.Handoff, HandoffGen: handoffGen(session)}, nil
+	return contract.BoxHelloResponse{ComputeOnly: computeOnly, Harness: harness, Discord: discordAvailable, Room: session.Room, GitName: gitName, GitEmail: gitEmail, GitSigningKey: signingKey, Session: session.ID, Box: session.Box, Model: model, ModelInstructions: prompt.ModelInstructions(model), TextOnlyModels: s.profiles.TextOnlyModels(), CompactTokens: s.profiles.CompactionTokens(session.Profile), Repos: repos, Transcripts: files, Instructions: prompt.Session(vars), WorkerInstructions: prompt.Core, Root: vars.Role == prompt.Root, Workflow: workflow, Workflows2: workflows2, AgentSlots: agentSlots(current.Size.MemBytes), GitHub: githubAvailable, Fresh: !computeOnly && session.ClearedAt > 0, Handoff: session.Handoff, HandoffGen: handoffGen(session)}, nil
 }
 
 func (s *Service) sessionTools(ctx context.Context, session contract.SessionID, account store.GitHubIdentity) (github, discord bool) {

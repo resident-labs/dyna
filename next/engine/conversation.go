@@ -17,6 +17,11 @@ func (s *Service) dispatchConversation(ctx context.Context, session contract.Ses
 		if err != nil {
 			return store.SessionDispatch{}, err
 		}
+		// A pre-upgrade channel must not replay even a previously admitted
+		// turn, including after its session moved to PiG.
+		if legacy, _, err := s.store.LegacyAgyLaunch(ctx, current.Box); err != nil || legacy {
+			return store.SessionDispatch{}, err
+		}
 		var result store.SessionDispatch
 		var migrate bool
 		err = s.withConversationProfile(current.Profile, func(p conversationProfile) error {

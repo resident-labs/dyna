@@ -260,13 +260,23 @@ func (s *Store) NoteBoxHello(ctx context.Context, box contract.BoxID, req contra
  AND (?2='' OR NOT EXISTS (SELECT 1 FROM box_workspaces WHERE box=?1 AND generation=?2))`, box, req.Workspace); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, "UPDATE boxes SET launch_gen=?,harness=?,can_handoff=? WHERE id=?", req.LaunchGen, harness, req.CanHandoff, box); err != nil {
+		if _, err := tx.ExecContext(ctx, "UPDATE boxes SET launch_gen=?,harness=?,can_handoff=?,agy=0 WHERE id=?", req.LaunchGen, harness, req.CanHandoff, box); err != nil {
 			return err
 		}
 		_, err := tx.ExecContext(ctx, `INSERT INTO box_workspaces(box,generation,conversations) VALUES(?,?,?)
  ON CONFLICT(box) DO UPDATE SET generation=excluded.generation,conversations=excluded.conversations`, box, req.Workspace, req.Conversations)
 		return err
 	})
+}
+
+// LegacyAgyLaunch identifies an in-box agy assignment, including boxes
+// created for agy before the first hello recorded a harness. A PiG assignment
+// can have a historical placement preference; it isn't a live agy binding.
+func (s *Store) LegacyAgyLaunch(ctx context.Context, id contract.BoxID) (bool, int64, error) {
+	var legacy bool
+	var gen int64
+	err := s.Read().QueryRowContext(ctx, `SELECT harness='agy' OR (harness='' AND agy),launch_gen FROM boxes WHERE id=?`, id).Scan(&legacy, &gen)
+	return legacy, gen, err
 }
 
 // BoxHarness is the harness assigned at the last hello, empty before hello or for compute only.

@@ -97,8 +97,8 @@ func TestAgyActivationBehindTheCutover(t *testing.T) {
 		if _, begun, err := r.st.AgyCutover(r.ctx); err != nil || begun {
 			t.Fatalf("%s: the cutover began: %v", when, err)
 		}
-		if hold := r.admit("s4").Hold; hold != "" {
-			t.Fatalf("%s: agy work held: %q", when, hold)
+		if hold := r.admit("s4").Hold; hold != contract.ProviderHoldAgyRetired {
+			t.Fatalf("%s: expected retirement before cutover: %q", when, hold)
 		}
 	}
 	if _, problem := r.activate(id); problem == nil || !strings.Contains(problem.Message, "legacy agy boxes still run; stop them first; nothing was changed") {
@@ -211,7 +211,7 @@ func TestPiGActivationWithoutAntigravityCutover(t *testing.T) {
 	if _, problem := r.activate("a"); problem != nil {
 		t.Fatal(problem)
 	}
-	if !slices.Equal(r.runtimes.calls, []string{"start a"}) || r.admit("s4").Hold != "" {
+	if !slices.Equal(r.runtimes.calls, []string{"start a"}) || r.admit("s4").Hold != contract.ProviderHoldAgyRetired {
 		t.Fatalf("PiG activation changed Antigravity: %v", r.runtimes.calls)
 	}
 }
@@ -226,8 +226,8 @@ func TestAgyActivationNeedsAVerifier(t *testing.T) {
 	if _, begun, err := r.st.AgyCutover(r.ctx); err != nil || begun {
 		t.Fatalf("the cutover began: %v", err)
 	}
-	if hold := r.admit("s4").Hold; hold != "" {
-		t.Fatalf("agy work held with nothing begun: %q", hold)
+	if hold := r.admit("s4").Hold; hold != contract.ProviderHoldAgyRetired {
+		t.Fatalf("expected retirement before cutover: %q", hold)
 	}
 }
 

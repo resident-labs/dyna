@@ -15,7 +15,6 @@ import (
 	"sync"
 
 	"github.com/MichaelKinsy/PiG/ai"
-	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine/model"
 	"github.com/resident-labs/dyna/engine/store"
@@ -362,6 +361,9 @@ func (s *Service) profileAdmission(ctx context.Context, session store.Session, c
 	if err != nil {
 		return store.Admission{}, failure(err)
 	}
+	if target.Hold == contract.ProviderHoldAgyRetired {
+		return store.Admission{}, &contract.Error{Code: contract.ErrConflict, Message: contract.AgyLegacyRetired}
+	}
 	if target.Hold != "" {
 		return store.Admission{}, &contract.Error{Code: contract.ErrConflict, Message: fmt.Sprintf("profile %s is unavailable for this session: %s", next.Profile, target.Hold)}
 	}
@@ -370,7 +372,7 @@ func (s *Service) profileAdmission(ctx context.Context, session store.Session, c
 		return store.Admission{}, failure(err)
 	}
 	forward := current.Harness == contract.HarnessPig && next.Harness == contract.HarnessPig && target.Activation.Account != ""
-	if !forward && (target.Activation.Account != "") != (previous.Activation.Account != "" || previous.Hold != "") {
+	if !forward && (target.Activation.Account != "") != (previous.Activation.Account != "" || previous.Hold != "" && previous.Hold != contract.ProviderHoldAgyRetired) {
 		return store.Admission{}, &contract.Error{Code: contract.ErrConflict, Message: "both profiles must use the same runtime layout; wait until both providers have migrated"}
 	}
 	if target.Revision != previous.Revision {
@@ -556,52 +558,13 @@ func (s *Service) pigOnly(name contract.ProfileName, what string) *contract.Erro
 	return nil
 }
 
-// agyPlacement reports whether a legacy box needs a host with agy installed
-// and signed in. A provider runtime has no such requirement on compute.
-func (s *Service) agyPlacement(ctx context.Context, room contract.RoomID, profile contract.ProfileName, host contract.HostName, sameHost bool) (bool, *contract.Error) {
-	if !s.AgyProfile(profile) {
-		return false, nil
+// No host flag or installed sign-in can admit a Google session.
+func (s *Service) agyPlacement(ctx context.Context, harness contract.Harness) *contract.Error {
+	if harness == contract.HarnessAgy && !s.agyAvailable(ctx) {
+		return &contract.Error{Code: contract.ErrConflict, Message: contract.AgyLegacyRetired}
 	}
-	snapshot, err := s.store.ProviderActivations(ctx)
-	if err != nil {
-		return false, failure(err)
-	}
-	if _, governed := snapshot.Providers[contract.ProviderAgy]; governed {
-		return false, nil
-	}
-	if host != "" {
-		return true, s.agyHostProblem(ctx, profile, host)
-	}
-	if sameHost {
-		return true, nil
-	}
-	hosts, err := s.store.Hosts(ctx)
-	if err != nil {
-		return false, failure(err)
-	}
-	for _, h := range hosts {
-		if h.Agy && s.validateSessionHost(ctx, room, h.Name) == nil {
-			return true, nil
-		}
-	}
-	return false, invalid(fmt.Sprintf("profile %s runs on agy, and no host that takes this room's sessions has agy installed and signed in; host list shows each host's agy, and the owner signs in to Antigravity on a host", profile))
+	return nil
 }
-
-// agyHostProblem refuses a host that does not report agy installed and signed in, with the next step.
-func (s *Service) agyHostProblem(ctx context.Context, profile contract.ProfileName, name contract.HostName) *contract.Error {
-	hosts, err := s.store.Hosts(ctx)
-	if err != nil {
-		return failure(err)
-	}
-	if slices.ContainsFunc(hosts, func(h box.Host) bool { return h.Name == name && h.Agy }) {
-		return nil
-	}
-	return invalid(fmt.Sprintf("profile %s runs on agy, and host %s does not have agy installed and signed in; host list shows which hosts do, and the owner signs in to Antigravity on %s", profile, name, name))
-}
-
-// The agy program and the signed-in profile directory are mounted into the box by the host's root, the directory read-write.
-// Dyna never reads or copies a file in it.
-var agyMount = contract.BoxAgy{Binary: box.AgyBinary, GeminiDir: contract.AgyGeminiDir, Exit: contract.AgyExitPath}
 
 // BoxHarness is the harness the engine assigned at the box's last hello, empty for compute only.
 func (s *Service) BoxHarness(ctx context.Context, id contract.BoxID) (contract.Harness, error) {
@@ -615,7 +578,7 @@ func (s *Service) AgyProfile(name contract.ProfileName) bool {
 
 // checkHarnessSwitch refuses a live session's move between pig and agy that cannot be made, with the next step. The session keeps
 // its volume, so its earlier files carry over to the new harness as a handoff; what cannot move is the host, and a workflow's crew.
-func (s *Service) checkHarnessSwitch(ctx context.Context, target store.Session, profile contract.ProfileName, to contract.Harness, split bool) *contract.Error {
+func (s *Service) checkHarnessSwitch(ctx context.Context, target store.Session, profile contract.ProfileName, split bool) *contract.Error {
 	if _, err := s.store.SessionWorkflow(ctx, target.ID); err == nil {
 		return invalid(fmt.Sprintf("session %s is a workflow's crew, and a crew runs only on PiG profiles; a profile whose harness is pig is the only one it can use", target.Name))
 	} else if !errors.Is(err, store.ErrNotFound) {
@@ -624,37 +587,10 @@ func (s *Service) checkHarnessSwitch(ctx context.Context, target store.Session, 
 	if split {
 		return nil
 	}
-	current, err := s.store.Box(ctx, target.Box)
-	if err != nil {
-		return failure(err)
-	}
-	if to == contract.HarnessAgy {
-		if current.Host == "" {
-			return &contract.Error{Code: contract.ErrConflict, Message: fmt.Sprintf("session %s's box has no host yet, and agy needs the host its files are on; try again once its box has started", target.Name)}
-		}
-		if problem := s.agyHostProblem(ctx, profile, current.Host); problem != nil {
-			problem.Code = contract.ErrConflict
-			problem.Message = fmt.Sprintf("session %s runs on host %q, which does not have agy installed and signed in, and its files cannot move to another host; the owner can sign in to Antigravity on %s, or start a new session on profile %s", target.Name, current.Host, current.Host, profile)
-			return problem
-		}
-	}
 	if can, err := s.store.BoxCanHandoff(ctx, target.Box); err != nil {
 		return failure(err)
 	} else if !can {
 		return &contract.Error{Code: contract.ErrConflict, Message: fmt.Sprintf("session %s runs in a box that cannot hand its conversation to another harness yet; the engine and box binaries differ until the box restarts, so try again after its box has restarted, or start a new session on profile %s", target.Name, profile)}
 	}
 	return nil
-}
-
-// sameHostAgy refuses an agy session beside a parent whose host has no agy.
-func (s *Service) sameHostAgy(ctx context.Context, profile contract.ProfileName, parent contract.SessionID) *contract.Error {
-	p, err := s.store.Session(ctx, parent)
-	if err != nil {
-		return failure(err)
-	}
-	b, err := s.store.Box(ctx, p.Box)
-	if err != nil {
-		return failure(err)
-	}
-	return s.agyHostProblem(ctx, profile, b.Host)
 }

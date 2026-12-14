@@ -190,6 +190,11 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 	if err != nil {
 		return nil, failure(err)
 	}
+	if retired, _, err := s.store.LegacyAgyLaunch(ctx, session.Box); err != nil {
+		return nil, failure(err)
+	} else if retired {
+		return nil, &contract.Error{Code: contract.ErrConflict, Message: contract.AgyLegacyRetired}
+	}
 	// The channel opens only after Pi finishes loading the saved conversation.
 	if current.State == contract.BoxStarting {
 		if _, err := s.transition(ctx, session.Room, current, contract.BoxReady, "", ""); err != nil {
