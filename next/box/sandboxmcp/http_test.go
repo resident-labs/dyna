@@ -132,7 +132,7 @@ func TestFileToolsWriteReadEdit(t *testing.T) {
 		"offset": 2,
 		"limit":  1,
 	})
-	if out.IsError || len(out.Content) == 0 || !strings.Contains(out.Content[0].Text, "line two") {
+	if out.IsError || len(out.Content) == 0 || !strings.Contains(out.Content[0].Text, "line two") || len(out.StructuredContent) != 0 {
 		t.Fatalf("read failed: %+v", out)
 	}
 
@@ -152,6 +152,30 @@ func TestFileToolsWriteReadEdit(t *testing.T) {
 	}
 	if string(got) != "line one\nline TWO\nline three\n" {
 		t.Fatalf("file content = %q", got)
+	}
+}
+
+// Exercise compute's real PiG tool.Execute. PiG intentionally returns the
+// first text block again as a JSON string for its own codemode scripts.
+// Vibe's MCP client requires an object or no structuredContent at all.
+func TestReadTextMCPContract(t *testing.T) {
+	dir, _, srv := newTestServer(t)
+	for _, tc := range []struct{ name, body string }{
+		{"notes.txt", "hello <world>\nsecond line"}, {"empty.txt", ""},
+	} {
+		if err := os.WriteFile(filepath.Join(dir, tc.name), []byte(tc.body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		args, _ := json.Marshal(map[string]string{"path": tc.name})
+		native := srv.tools.Call(t.Context(), contract.ToolRequest{Turn: "turn_a", Call: "native", Tool: "read", Args: args})
+		var text string
+		if err := json.Unmarshal(native.Structured, &text); err != nil || text != tc.body {
+			t.Fatal("expected native PiG string", err, text)
+		}
+		out := callTool(t, srv, "read", map[string]any{"path": tc.name})
+		if out.IsError || len(out.Content) != 1 || out.Content[0].Type != "text" || out.Content[0].Text != tc.body || len(out.StructuredContent) != 0 {
+			t.Fatalf("invalid MCP read result: %+v", out)
+		}
 	}
 }
 

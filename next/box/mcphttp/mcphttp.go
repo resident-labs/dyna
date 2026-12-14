@@ -6,6 +6,7 @@ package mcphttp
 import (
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"fmt"
 	"net/http"
 	"strings"
@@ -62,6 +63,29 @@ type Result struct {
 	Content           []Content       `json:"content"`
 	IsError           bool            `json:"isError,omitempty"`
 	StructuredContent json.RawMessage `json:"structuredContent,omitempty"`
+}
+
+// MCP requires structuredContent to be an object. PiG also uses Result
+// in-process, where scalars are valid, so normalize only the HTTP wire copy.
+func (r Result) wire() json.RawMessage {
+	switch jsontext.Value(r.StructuredContent).Kind() {
+	case jsontext.KindBeginObject, jsontext.KindInvalid:
+		return marshal(r)
+	case jsontext.KindNull:
+		r.StructuredContent = nil
+	case jsontext.KindString:
+		// PiG reads mirror the text for codemode. Don't send it twice.
+		var text string
+		if len(r.Content) == 1 && r.Content[0].Type == "text" && json.Unmarshal(r.StructuredContent, &text) == nil && text == r.Content[0].Text {
+			r.StructuredContent = nil
+			break
+		}
+		fallthrough
+	default:
+		// Preserve distinct values under the same key the Python MCP SDK uses.
+		r.StructuredContent = marshal(map[string]json.RawMessage{"result": r.StructuredContent})
+	}
+	return marshal(r)
 }
 
 // Endpoint describes one MCP surface served by Transport.
@@ -228,11 +252,11 @@ func (t *Transport) Serve(w http.ResponseWriter, r *http.Request, ep Endpoint) {
 		if len(meta.Meta.ProgressToken) > 0 && strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
 			w.Header().Set("Content-Type", "text/event-stream")
 			w.Header().Set("Cache-Control", "no-cache")
-			resp.Result = marshal(stream(ctx, w, meta.Meta.ProgressToken, run, ep.CancelResult))
+			resp.Result = stream(ctx, w, meta.Meta.ProgressToken, run, ep.CancelResult).wire()
 			writeEvent(w, resp)
 			return
 		}
-		resp.Result = marshal(run(ctx))
+		resp.Result = run(ctx).wire()
 	default:
 		resp.Error = &RPCError{-32601, "Method not found."}
 	}
