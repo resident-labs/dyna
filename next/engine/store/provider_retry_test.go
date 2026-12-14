@@ -73,6 +73,12 @@ func TestProviderSwitchReleasesOnlyDisplacedRetry(t *testing.T) {
 	second, owner := r.dispatch("owner-turn", b, false)
 	r.end(second.Turn, failure)
 	r.now = r.now.Add(time.Minute)
+	// A1 → A2 must not release A's retry or lose the link to its account.
+	a.Activation = r.s.activateForTurn(t, contract.ProviderOpenAI, "a", r.now)
+	var generation, deadline int64
+	if err := r.s.Read().QueryRow(`SELECT activation,due FROM model_retry_inputs WHERE session='s' AND seq=?`, dm[0].Seq).Scan(&generation, &deadline); err != nil || generation != a.Activation.Generation || deadline != r.now.Add(3*time.Minute).UnixMilli() {
+		t.Fatalf("retry did not follow its account: generation=%d due=%d err=%v", generation, deadline, err)
+	}
 	a.Activation = r.s.activateForTurn(t, contract.ProviderOpenAI, "replacement", r.now)
 	if err := r.s.WakeModelRetries(r.ctx, r.now); err != nil {
 		t.Fatal(err)

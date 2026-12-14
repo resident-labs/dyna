@@ -379,7 +379,8 @@ func (s *Store) HoldProviderSwitch(ctx context.Context, attempt private.Activati
 func (s *Store) PublishProviderActivation(ctx context.Context, attempt private.Activation, now time.Time) error {
 	return s.Write(ctx, func(tx *sql.Tx) error {
 		var previous int64
-		if err := tx.QueryRowContext(ctx, `SELECT generation FROM provider_activations WHERE provider=? AND account<>'' AND account<>?`, attempt.Provider, attempt.Account).Scan(&previous); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		var sameAccount bool
+		if err := tx.QueryRowContext(ctx, `SELECT generation,account=? FROM provider_activations WHERE provider=? AND account<>''`, attempt.Account, attempt.Provider).Scan(&previous, &sameAccount); err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
 		if err := switchStep(ctx, tx, attempt, "state=:switching AND live_account=:target AND live_generation=:attempt",
@@ -398,6 +399,12 @@ func (s *Store) PublishProviderActivation(ctx context.Context, attempt private.A
 			// Work parked for the old account's limit is due now unless the new account's own limit holds it; the old
 			// account's limit stays its own.
 			if err := s.releaseAgyRetries(ctx, tx, now); err != nil {
+				return err
+			}
+		} else if previous > 0 && sameAccount {
+			// The account's deadline still applies. A later account switch or
+			// resume must still be able to find this generation's retries.
+			if _, err := tx.ExecContext(ctx, `UPDATE model_retry_inputs SET activation=? WHERE agy=0 AND activation=?`, attempt.Generation, previous); err != nil {
 				return err
 			}
 		} else if previous > 0 {

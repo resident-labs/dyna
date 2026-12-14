@@ -69,6 +69,10 @@ func (devService) HostAdd(context.Context, contract.Principal, contract.HostAddR
 func (devService) AgyStopHeld(context.Context, contract.Principal, contract.AgyStopHeldRequest) (contract.AgyStopHeldResponse, *contract.Error) {
 	return contract.AgyStopHeldResponse{}, &contract.Error{Code: contract.ErrForbidden, Message: "owner socket only"}
 }
+
+func (devService) AccountsRefresh(context.Context, contract.Principal, contract.AccountsRefreshRequest) (contract.AccountsRefreshResponse, *contract.Error) {
+	return contract.AccountsRefreshResponse{}, &contract.Error{Code: contract.ErrForbidden, Message: "owner socket only"}
+}
 func (devService) AgyInspect(context.Context, contract.Principal, contract.AgyInspectRequest) (contract.AgyInspectResponse, *contract.Error) {
 	return contract.AgyInspectResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "webdev inspects no host"}
 }
