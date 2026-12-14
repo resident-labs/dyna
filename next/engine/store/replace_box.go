@@ -35,7 +35,7 @@ type RetainedAllocation struct {
 
 var (
 	ErrReplacementStop    = errors.New("the disconnected box has an unfinished turn; request session stop first to abandon that attempt without replaying it")
-	ErrReplacementRuntime = errors.New("the unfinished turn is not a confirmed legacy PiG turn; the runtime must settle it before replacing the box")
+	ErrReplacementRuntime = errors.New("the unfinished turn is not a confirmed local turn; the runtime must settle it before replacing the box")
 	errReplacementChanged = errors.New("replacement snapshot changed")
 	ErrReplacementBusy    = errors.New("a turn, job, workflow or operation is still active")
 	ErrReplacementLegacy  = errors.New("switch to a non-agy profile and finish any pending handoff before replacing the box")
@@ -72,7 +72,7 @@ func (s *Store) replacement(ctx context.Context, tx *sql.Tx, old box.Box, target
  OR EXISTS(SELECT 1 FROM hostexec_runs x JOIN grants g ON g.id=x.grant_id WHERE g.to_kind='session' AND g.to_id=s.id AND x.ended_at IS NULL),
  s.handoff,b.launch_gen,
  EXISTS(SELECT 1 FROM session_handoffs WHERE session=s.id),
- b.state='stopped' AND b.harness='agy' AND b.launch_gen<>s.handoff
+ b.state='stopped' AND b.harness='agy' AND b.launch_gen<s.handoff
  AND NOT EXISTS(SELECT 1 FROM box_workspaces WHERE box=b.id AND conversations),
  EXISTS(SELECT 1 FROM runtime_workers WHERE session=s.id),
  EXISTS(SELECT 1 FROM hosts h JOIN host_registrations reg ON reg.host=h.name AND reg.ssh=h.ssh AND reg.closed_at=0 WHERE h.name=? AND h.name<>b.host AND h.state='ready' AND h.create_problem='' AND h.box='' AND h.agents AND NOT h.exec_only
@@ -103,17 +103,20 @@ func (s *Store) replacement(ctx context.Context, tx *sql.Tx, old box.Box, target
 	}
 	// Only an explicit stop can abandon a stranded turn. A stopped compute
 	// container proves nothing about a private worker on a different machine.
+	// The only other local case is the owner's stopped agy→PiG handoff.
+	// It must predate that handoff, not consume it while being interrupted.
 	var stopped, local bool
 	err = tx.QueryRowContext(ctx, `SELECT t.id,t.dispatched_model,t.stop_requested_at IS NOT NULL,
- t.harness='pig' AND b.harness='pig'
+ ((t.harness='pig' AND b.harness='pig' AND ?=0) OR (t.harness='agy' AND b.harness='agy' AND ? AND coalesce(t.started_seq,0) BETWEEN 1 AND ?))
+ AND NOT EXISTS(SELECT 1 FROM runtime_admissions WHERE turn=t.id)
  AND NOT EXISTS(SELECT 1 FROM turn_conversations WHERE turn=t.id)
  AND NOT EXISTS(SELECT 1 FROM box_workspaces WHERE box=b.id AND conversations)
- FROM turns t JOIN boxes b ON b.session=t.session WHERE b.id=? AND t.ended_at IS NULL`, old.ID).Scan(&p.Interrupted, &p.Model, &stopped, &local)
+ FROM turns t JOIN boxes b ON b.session=t.session WHERE b.id=? AND t.ended_at IS NULL`, p.Handoff, stoppedAgy, p.Handoff, old.ID).Scan(&p.Interrupted, &p.Model, &stopped, &local)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 	case err != nil:
 		return p, false, err
-	case p.Handoff != 0 || !local:
+	case !local:
 		return p, false, ErrReplacementRuntime
 	case !stopped:
 		return p, false, ErrReplacementStop
@@ -147,7 +150,7 @@ func (s *Store) ReplaceBox(ctx context.Context, p BoxReplacement, fresh contract
 		if !ok || !current.TargetAdmission.Equal(p.TargetAdmission) {
 			return errReplacementChanged
 		}
-		if current.Handoff != p.Handoff || current.Launch != p.Launch || current.Interrupted != p.Interrupted || current.Profile != p.Profile || current.Want != p.Want || !slices.Equal(current.Allocations, p.Allocations) {
+		if current.Handoff != p.Handoff || current.Launch != p.Launch || current.Interrupted != p.Interrupted || current.Model != p.Model || current.Profile != p.Profile || current.Want != p.Want || !slices.Equal(current.Allocations, p.Allocations) {
 			return errReplacementChanged
 		}
 		return nil

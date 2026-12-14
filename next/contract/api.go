@@ -526,7 +526,7 @@ type HostSummary struct {
 	CIScale      int                  `json:"ciScale,omitempty"`
 	CI           bool                 `json:"ci,omitempty"`          // the CI pool may start runners on this added host
 	ExecOnly     bool                 `json:"execOnly,omitempty"`    // added exec only: host-exec runs, no boxes or runners
-	Agy          bool                 `json:"agy,omitempty"`         // agy is installed and signed in here, so sessions on an agy profile may run here
+	Agy          bool                 `json:"agy,omitempty"`         // historical host probe only; does not enable agy sessions
 	Runners      int                  `json:"runners,omitempty"`     // the CI runners on this added host now
 	Rooms        []RoomID             `json:"rooms,omitempty"`       // the rooms this added host serves (host.set_limits); none means every room
 	GPUs         []GPU                `json:"gpus,omitempty"`        // its cards, each with the VRAM boxes have requested of it
@@ -821,7 +821,7 @@ type ModelProvider string
 const (
 	ModelProviderAnthropic ModelProvider = "anthropic"
 	ModelProviderOpenAI    ModelProvider = "openai"
-	// ModelProviderGoogle is the provider of a profile that runs on the agy harness: Google's own agent, signed in on its host.
+	// ModelProviderGoogle is the provider of a profile that runs on the agy harness: Google's own agent.
 	ModelProviderGoogle ModelProvider = "google"
 )
 

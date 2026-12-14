@@ -68,7 +68,7 @@ func TestInventoryStage(t *testing.T) {
 		74: "namespace-identity", 75: "namespace-epoch-read", 76: "namespace-epoch-invalid",
 		36: "changed", 37: "provider", 38: "container", 39: "process", 124: "deadline", 137: "deadline", 255: "unclassified",
 		80: "volume-limit", 81: "volume-disk", 82: "volume-name", 83: "volume-labels", 84: "volume-inspect", 85: "volume-unshare",
-		86: "volume-rows", 87: "volume-missing", 88: "volume-metadata", 89: "volume-directory", 90: "volume-output",
+		86: "volume-rows", 87: "volume-missing", 88: "volume-metadata", 89: "volume-directory", 90: "volume-output", 91: "share-mount",
 	} {
 		r.status = status
 		_, err := h.InspectAgy(t.Context(), h.destination, "held")
@@ -229,17 +229,14 @@ case "$1 $2" in
    *) shift; "$@"; [[ $SCENARIO != 'failed unshare' ]] || exit 125;;
   esac;;
  'container inspect')
-  if [[ $4 == *'printf '* ]]; then
-   if [[ $SCENARIO == 'mount failure' ]]; then echo PRIVATE >&2; exit 32; fi
-   if [[ $SCENARIO == alias ]]; then printf '%s\0' "$ROOT/alias"; fi
-   if [[ $SCENARIO == provider ]]; then printf '%s\0' "$ROOT/agy/tokens/private"; fi
-   exit 0
-  fi
+  if [[ $SCENARIO == 'mount failure' ]]; then echo PRIVATE >&2; exit 32; fi
   [[ $SCENARIO != 'no inspect' ]] || exit 0
   if flock -xn "$ROOT/locks/box-box_1.lock" true; then exit 90; fi
   status=exited; side_status=exited; side_pod=$pod; restart=no; mounts=
   source=$ROOT/agy/accounts/main; target=/opt/agy/account; rw=false
   case $SCENARIO in
+   alias) source=$ROOT/alias;;
+   provider) source=$ROOT/agy/tokens/private;;
    running|paused) status=$SCENARIO;;
    restart) restart=always;;
    'active sidecar') side_status=running;;
@@ -250,7 +247,7 @@ case "$1 $2" in
    'writable bind') rw=true;;
   esac
   case $SCENARIO in
-   bind|'foreign mount'|'parent mount'|'writable bind') mounts=",{\"Type\":\"bind\",\"Source\":\"$source\",\"Destination\":\"$target\",\"RW\":$rw}";;
+   bind|alias|provider|'foreign mount'|'parent mount'|'writable bind') mounts=",{\"Type\":\"bind\",\"Source\":\"$source\",\"Destination\":\"$target\",\"RW\":$rw}";;
   esac
   cat <<JSON
 {"ID":"$main","Name":"box_1","Box":"box_1","Status":"$status","Pod":"$pod","Restart":"$restart","Mounts":[{"Type":"volume","Source":"$vol","Destination":"/box","Name":"dyna-box-box_1"}$mounts]}
@@ -330,7 +327,7 @@ mv -f -- "$ROOT/locks/box-box_1.rotate" "$ROOT/old" && touch "$ROOT/locks/box-bo
 			default:
 				write(t, dir+"/state/agy/private", "SENSITIVE SENTINEL", 0600)
 			}
-			out, err := shell(t, nil, agyRetainedScript, root, "held")
+			out, err := shell(t, nil, agyRetainedScript, root, "held", root+"/share/rooms")
 			if want, ok := wantExit[scenario]; ok {
 				var exit *exec.ExitError
 				if !errors.As(err, &exit) || exit.ExitCode() != want || len(exit.Stderr) != 0 {
@@ -377,7 +374,7 @@ mv -f -- "$ROOT/locks/box-box_1.rotate" "$ROOT/old" && touch "$ROOT/locks/box-bo
 }
 
 func TestInspectAgyBulkVolumeInventory(t *testing.T) {
-	for _, tc := range []struct{ boxes, children, calls int }{{0, 0, 15}, {1, 0, 17}, {50, 0, 17}, {50, 25, 17}} {
+	for _, tc := range []struct{ boxes, children, calls int }{{0, 0, 14}, {1, 0, 16}, {50, 0, 16}, {50, 25, 16}} {
 		t.Run(fmt.Sprintf("%d+%d", tc.boxes, tc.children), func(t *testing.T) {
 			spec, root := providerFixture(t)
 			proof, err := CaptureProvider(t.Context(), spec)
@@ -401,7 +398,7 @@ case "$1 $2" in
  'pod ps') ;;
  'container inspect')
   if [[ $4 == *'dyna.provider.activation'* ]]; then exec "$root/sample" "$@"; fi
-  if [[ $4 != *'printf '* ]]; then printf '{"ID":"%064d","Name":"other","Mounts":[]}\n' 5; fi;;
+  printf '{"ID":"%064d","Name":"other","Mounts":[]}\n' 5;;
  'volume ls') if [[ $6 == label=dyna.stack ]]; then cat "$root/tagged"; else cat "$root/names"; fi;;
  'volume inspect')
   [[ $4 == '[{{json .Name}},{{json .Driver}},{{len .Options}},{{json .Mountpoint}},{{json (index .Labels "dyna.stack")}}]' && $5 == -- ]]
@@ -449,7 +446,7 @@ esac`, 0700)
 			write(t, root+"/names", names.String(), 0600)
 			write(t, root+"/tagged", tagged.String(), 0600)
 			write(t, root+"/metadata-rows", metadata.String(), 0600)
-			out, err := shell(t, nil, agyRetainedScript, root, "held", proof.id, proof.launch, providerObservation)
+			out, err := shell(t, nil, agyRetainedScript, root, "held", root+"/share/rooms", proof.id, proof.launch, providerObservation)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -486,7 +483,7 @@ case "$1 $2" in
  *) exit 125;;
 esac`, 0700)
 	for _, missing := range []string{"available", "volumes", "data"} {
-		if _, err := shell(t, nil, agyRetainedScript, root+"/data", "held"); err == nil {
+		if _, err := shell(t, nil, agyRetainedScript, root+"/data", "held", root+"/data/share/rooms"); err == nil {
 			t.Fatalf("accepted missing %s", missing)
 		}
 		if _, err := os.Stat(root + "/" + missing); !os.IsNotExist(err) {
@@ -498,7 +495,7 @@ esac`, 0700)
 			t.Fatal(err)
 		}
 	}
-	out, err := shell(t, nil, agyRetainedScript, root+"/data", "held")
+	out, err := shell(t, nil, agyRetainedScript, root+"/data", "held", root+"/data/share/rooms")
 	if err != nil || string(out) != "root "+root+"/volumes\ncomplete held\n" {
 		t.Fatalf("failed to recover after prerequisites restored: %v", err)
 	}

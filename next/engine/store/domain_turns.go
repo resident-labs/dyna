@@ -560,11 +560,11 @@ func (s *Store) DispatchConversation(ctx context.Context, session contract.Sessi
 	var inputs []FeedInput
 	var profile contract.ProfileName
 	var paused bool
-	var harness string
 	err = s.Write(ctx, func(tx *sql.Tx) error {
 		var boxID contract.BoxID
+		var harness string
 		var handoff, computeOnly bool
-		err := tx.QueryRowContext(ctx, `SELECT b.id,s.profile,r.paused_at IS NOT NULL,b.harness,s.handoff>0 AND b.launch_gen!=s.handoff,b.harness='' AND EXISTS(SELECT 1 FROM box_workspaces WHERE box=b.id AND conversations) FROM sessions s JOIN boxes b ON b.session=s.id JOIN rooms r ON r.id=s.room WHERE s.id=? AND s.state='open' AND s.closed_at IS NULL AND b.want='run' AND b.state='ready'`, session).Scan(&boxID, &profile, &paused, &harness, &handoff, &computeOnly)
+		err := tx.QueryRowContext(ctx, `SELECT b.id,s.profile,r.paused_at IS NOT NULL,b.harness,s.handoff>0 AND b.launch_gen!=s.handoff,b.harness='' AND EXISTS(SELECT 1 FROM box_workspaces WHERE box=b.id AND conversations) FROM sessions s JOIN boxes b ON b.session=s.id JOIN rooms r ON r.id=s.room WHERE s.id=? AND s.state='open' AND s.closed_at IS NULL AND b.want='run' AND b.state='ready' AND NOT `+legacyAgyBox, session).Scan(&boxID, &profile, &paused, &harness, &handoff, &computeOnly)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -574,9 +574,16 @@ func (s *Store) DispatchConversation(ctx context.Context, session contract.Sessi
 		if s.volumeRemovals[boxID] != nil {
 			return nil
 		}
-		err = tx.QueryRowContext(ctx, "SELECT id FROM turns WHERE session=? AND ended_at IS NULL", session).Scan(&active)
+		var served contract.Harness
+		err = tx.QueryRowContext(ctx, "SELECT id,harness FROM turns WHERE session=? AND ended_at IS NULL", session).Scan(&active, &served)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
+		}
+		// Replays belong to the harness that took the input, not a later
+		// assignment of this box. A retired local turn is settled by replacement.
+		if served == contract.HarnessAgy && !computeOnly {
+			active = ""
+			return nil
 		}
 		if handoff && active == "" {
 			return nil
@@ -749,16 +756,6 @@ func (s *Store) DispatchConversation(ctx context.Context, session contract.Sessi
 			}
 			if active == "" {
 				return nil
-			}
-			if harness == string(contract.HarnessAgy) {
-				held, err := s.agyLimited(ctx, tx, started.Time)
-				if err != nil {
-					return err
-				}
-				if held {
-					active = ""
-					return nil
-				}
 			}
 			if stale {
 				held, err := s.responsibilities(ctx, tx, []contract.SessionID{session}, terminals)

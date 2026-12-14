@@ -11,6 +11,7 @@ import (
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine/store"
+	"github.com/resident-labs/dyna/engine/store/storetest"
 )
 
 func TestQuotaReadReleasesRetriesOnlyOnRecovery(t *testing.T) {
@@ -39,11 +40,21 @@ func TestQuotaReadReleasesRetriesOnlyOnRecovery(t *testing.T) {
 				_, err := tx.Exec(`INSERT INTO sessions(id,room,name,profile,state,goal,created_at) VALUES
 ('pig','r','pig','fable','open','',0),('agy','r','agy','neon','open','',0);
 INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at,harness) VALUES
-('box-pig','pig','','agent','ready','','',0,0,'pig'),('box-agy','agy','','agent','ready','','',0,0,'agy')`)
+('box-pig','pig','','agent','ready','','',0,0,'pig'),('box-agy','agy','','agent','ready','','',0,0,'')`)
 				return err
 			}); err != nil {
 				t.Fatal(err)
 			}
+			// Antigravity retries belong to a runtime, never a legacy harness.
+			if err := st.NoteBoxHello(ctx, "box-agy", contract.BoxHelloRequest{Workspace: "compute", Conversations: true, ComputeOnly: true}, ""); err != nil {
+				t.Fatal(err)
+			}
+			activation := storetest.Activate(t, st, contract.ProviderAgy, "fixture")
+			snapshot, err := st.ProviderActivations(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			local := store.ConversationPlan{Admission: store.Admission{Revision: snapshot.Revision}}
 			owner := contract.Principal{Kind: contract.PrincipalOwner}
 			engine := contract.Principal{Kind: contract.PrincipalEngine}
 			deadline := make(map[contract.SessionID]int64)
@@ -62,7 +73,12 @@ INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at
 				}
 				turn := contract.TurnID(id)
 				start := contract.Event{ID: "start-" + contract.EventID(id), Time: now, Room: "r", From: engine, Body: contract.TurnStarted{}}
-				if d, err := st.DispatchConversation(ctx, id, turn, start, false, false, store.ConversationPlan{}); err != nil || d.Turn != turn {
+				plan := local
+				if id == "agy" {
+					plan.Admission.Activation = activation
+					plan.Binding = store.ConversationBinding{Harness: contract.HarnessAgy, Activation: activation}
+				}
+				if d, err := st.DispatchConversation(ctx, id, turn, start, false, false, plan); err != nil || d.Turn != turn {
 					t.Fatalf("initial dispatch for %s = %q: %v", id, d.Turn, err)
 				}
 				failure := contract.Event{ID: "end-" + contract.EventID(id), Time: now, Room: "r", From: session, Body: contract.TurnEnded{Session: id, Turn: turn, Outcome: contract.TurnFailed, Cause: contract.CauseModelFailed}}
@@ -126,7 +142,7 @@ INSERT INTO boxes(id,session,image,size,state,reason,slice,created_at,updated_at
 			startRetry := func() contract.TurnID {
 				t.Helper()
 				start := contract.Event{ID: "retry-start", Time: now, Room: "r", From: engine, Body: contract.TurnStarted{}}
-				d, err := st.DispatchConversation(ctx, "pig", "retry", start, false, false, store.ConversationPlan{})
+				d, err := st.DispatchConversation(ctx, "pig", "retry", start, false, false, local)
 				turn := d.Turn
 				inputs := d.Inputs
 				if err != nil || (turn == "retry" && len(inputs) != 1) {

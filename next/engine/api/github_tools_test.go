@@ -137,29 +137,12 @@ func TestBoxSocketServesTheAgyGitHubListing(t *testing.T) {
 	}
 }
 
-// A box socket serves the agy exit only to a box whose agent the engine stored as serving agy, and only until the Antigravity
-// cutover begins; a service that cannot say refuses too. An allowed box still gets a refusal of a host that is not Google's
-// before anything is dialled.
-func TestBoxSocketServesTheAgyExitOnlyToAnAgyBox(t *testing.T) {
-	for name, c := range map[string]struct {
-		service Service
-		reason  string
-	}{
-		"not an agy box":      {&fakeService{}, "does not serve agy"},
-		"compute only":        {&harnessService{}, "does not serve agy"},
-		"service cannot say":  {&harnessService{harness: contract.HarnessAgy, err: errors.New("unavailable")}, "does not serve agy"},
-		"agy box, cutover":    {&harnessService{harness: contract.HarnessAgy, cutover: true}, "moved out of boxes"},
-		"agy box, other host": {&harnessService{harness: contract.HarnessAgy}, "does not serve example.com"},
-	} {
-		server := httptest.NewServer(New(c.service, nil).handler(Caller{Principal: contract.Principal{Kind: contract.PrincipalSession, Session: "ses_a"}, Box: "box_a", Room: "room_a"}))
-		response, err := http.Post(server.URL+contract.AgyExitPath+"example.com:443", "", nil)
-		server.Close()
-		if err != nil {
-			t.Fatal(err)
-		}
-		response.Body.Close()
-		if response.StatusCode != http.StatusForbidden || !strings.Contains(response.Header.Get("X-Dyna-Exit"), c.reason) {
-			t.Errorf("%s: %d %q", name, response.StatusCode, response.Header.Get("X-Dyna-Exit"))
+func TestBoxSocketAlwaysRefusesLegacyAgyExit(t *testing.T) {
+	for _, harness := range []contract.Harness{"", contract.HarnessPig, contract.HarnessAgy} {
+		svc := &harnessService{harness: harness}
+		w := request(New(svc, nil).handler(boxCaller()), contract.AgyExitPath+"example.com:443", "")
+		if w.Code != http.StatusForbidden || !strings.Contains(w.Header().Get("X-Dyna-Exit"), "retired") || svc.lookedUp != "" {
+			t.Fatal(harness, w.Code, w.Header())
 		}
 	}
 }

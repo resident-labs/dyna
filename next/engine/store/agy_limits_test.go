@@ -39,6 +39,12 @@ func newLimitRig(t *testing.T) *limitRig {
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, id := range []contract.BoxID{"ba", "bb"} {
+		if err := s.NoteBoxHello(r.ctx, id, contract.BoxHelloRequest{Workspace: "compute", Conversations: true, ComputeOnly: true}, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.activateForTurn(t, contract.ProviderAgy, "main", r.now)
 	return r
 }
 
@@ -58,11 +64,20 @@ func (r *limitRig) dispatch(session contract.SessionID) contract.TurnID {
 	r.n++
 	id := contract.TurnID(fmt.Sprintf("turn%d", r.n))
 	started := contract.Event{ID: contract.EventID(fmt.Sprintf("start%d", r.n)), Room: "r", Time: r.now, From: contract.Principal{Kind: contract.PrincipalEngine}, Body: contract.TurnStarted{}}
-	turn, _, _, err := r.s.Dispatch(r.ctx, session, id, started, false)
+	snap, err := r.s.ProviderActivations(r.ctx)
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	return turn
+	plan := ConversationPlan{Admission: Admission{Revision: snap.Revision}}
+	if session != "pig" {
+		plan.Admission.Activation = snap.Providers[contract.ProviderAgy].Activation
+		plan.Binding = ConversationBinding{Harness: contract.HarnessAgy, Activation: plan.Admission.Activation}
+	}
+	d, err := r.s.DispatchConversation(r.ctx, session, id, started, false, false, plan)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return d.Turn
 }
 
 // fail ends the turn on a usage limit that resets after seconds (none if 0), as the engine hands it over for the serving harness.
@@ -265,32 +280,6 @@ func TestAgyLimitReleaseDoesNotRevive(t *testing.T) {
 	}
 }
 
-// An idle agy session takes no compaction while the limit holds, and does again once it is released; a pig session is never affected.
-func TestAgyLimitStopsIdleCompactionUntilTheRelease(t *testing.T) {
-	r := newLimitRig(t)
-	for _, session := range []contract.SessionID{"b", "pig"} {
-		r.post(session)
-		turn := r.dispatch(session)
-		principal := contract.Principal{Kind: contract.PrincipalSession, Session: session}
-		ended := contract.Event{ID: contract.EventID("done-" + string(session)), Room: "r", Time: r.now, From: principal, Body: contract.TurnEnded{Session: session, Turn: turn, Outcome: contract.TurnCompleted}}
-		if err := r.s.EndTurn(r.ctx, session, contract.TurnOutputRequest{Turn: turn, Outcome: contract.TurnCompleted}, ended); err != nil {
-			t.Fatal(err)
-		}
-	}
-	r.limited(3600)
-	if _, due, err := r.s.CompactionDue(r.ctx, "b", true, r.now); err != nil || due {
-		t.Fatalf("b compacts under the limit: %v %v", due, err)
-	}
-	if _, due, err := r.s.CompactionDue(r.ctx, "pig", false, r.now); err != nil || !due {
-		t.Fatalf("a pig session lost its compaction: %v %v", due, err)
-	}
-	r.now = r.now.Add(time.Hour)
-	r.sweep()
-	if _, due, err := r.s.CompactionDue(r.ctx, "b", true, r.now); err != nil || !due {
-		t.Fatalf("b does not compact after the release: %v %v", due, err)
-	}
-}
-
 // A held session is not failed to the check-in: its inputs wait, which reads as pending work.
 func TestAgyLimitHeldSessionIsPendingNotFailed(t *testing.T) {
 	r := newLimitRig(t)
@@ -437,9 +426,7 @@ func TestClearAgyLimitLiftsGateReleasesRetriesAndWakesSessions(t *testing.T) {
 	if err := r.s.AddAgyAccount(r.ctx, "agy_one", "Personal", r.now); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.s.ActivateAgyAccount(r.ctx, "agy_one"); err != nil {
-		t.Fatal(err)
-	}
+	r.s.activateForTurn(t, contract.ProviderAgy, "agy_one", r.now)
 	r.limited(3600)
 	limits, err := r.s.AgyLimits(r.ctx, r.now)
 	if err != nil || len(limits) != 1 || limits["agy_one"].IsZero() {
@@ -475,17 +462,10 @@ func TestGovernedAgyQuotaFollowsTheServingAccount(t *testing.T) {
 	for _, release := range []string{"deadline", "owner"} {
 		t.Run(release, func(t *testing.T) {
 			r := newLimitRig(t)
-			for _, id := range []contract.BoxID{"ba", "bb"} {
-				if err := r.s.NoteBoxHello(r.ctx, id, contract.BoxHelloRequest{Workspace: "compute", Conversations: true, ComputeOnly: true}, ""); err != nil {
-					t.Fatal(err)
-				}
-			}
 			activate := func(account contract.AccountID) {
 				t.Helper()
 				r.s.activateForTurn(t, contract.ProviderAgy, account, r.now)
-				if err := r.s.ActivateAgyAccount(r.ctx, account); err != nil {
-					t.Fatal(err)
-				}
+
 			}
 			dispatch := func(id contract.SessionID) SessionDispatch {
 				t.Helper()

@@ -259,6 +259,13 @@ func (a *AccountActions) admitModel(ctx context.Context, session store.Session, 
 // Status uses the same decision with a read-only snapshot of the catalog.
 func (a *AccountActions) admission(ctx context.Context, read func(context.Context) (accountCatalog, error), snapshot store.ProviderActivations, room contract.RoomID, root bool, pin contract.AccountID, target admitTarget) (store.Admission, error) {
 	admission := store.Admission{Model: target.Model, Profile: target.Profile, Revision: snapshot.Revision}
+	if target.Harness == contract.HarnessAgy {
+		row, ok := snapshot.Providers[contract.ProviderAgy]
+		if !ok || row.State == contract.ProviderActive && !snapshot.AgyVerified {
+			admission.Hold = contract.ProviderHoldAgyRetired
+			return admission, nil
+		}
+	}
 	r, err := a.resolve(ctx, read, snapshot, room, pin, target.Model.ID, target.Harness, func(string) contract.AccountProvider { return target.AccountProvider })
 	if err != nil {
 		return admission, err

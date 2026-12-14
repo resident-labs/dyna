@@ -234,3 +234,44 @@ func TestReplacementRechecksStoppedAgyLaunch(t *testing.T) {
 		})
 	}
 }
+
+func TestAgyInterruptedReplacementRefusesUncertainTurn(t *testing.T) {
+	for name, change := range map[string]string{
+		"no stop":         `UPDATE turns SET stop_requested_at=NULL`,
+		"runtime":         `INSERT INTO runtime_workers VALUES('s','','first','fake','a',1)`,
+		"binding":         `INSERT INTO turn_conversations VALUES('first','gen','ws')`,
+		"admission":       `INSERT INTO runtime_admissions VALUES('first')`,
+		"later turn":      `UPDATE turns SET started_seq=99`,
+		"unknown start":   `UPDATE turns SET started_seq=NULL`,
+		"unknown harness": `UPDATE turns SET harness=''`,
+		"launch":          `UPDATE boxes SET launch_gen=8`,
+		"not stopped":     `UPDATE boxes SET state='lost'`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newHandoffRig(t)
+			if _, err := r.s.writer.Exec(replacementHosts); err != nil {
+				t.Fatal(err)
+			}
+			r.owner("old")
+			if got := r.start("first"); got != "first" {
+				t.Fatal(got)
+			}
+			if _, err := r.s.writer.Exec(`UPDATE boxes SET state='stopped',harness='agy',launch_gen=2; UPDATE sessions SET handoff=7; UPDATE turns SET harness='agy',stop_requested_at=2`); err != nil {
+				t.Fatal(err)
+			}
+			plan, ok, err := r.s.PlanBoxReplacement(r.ctx, restartSnapshot(t, r.s, "s"), "new")
+			if err != nil || !ok || plan.Interrupted != "first" {
+				t.Fatal(plan, err)
+			}
+			if _, err := r.s.writer.Exec(change); err != nil {
+				t.Fatal(err)
+			}
+			if ok, err := replaceFixture(t, r.s, plan, "fresh"); ok {
+				t.Fatal("unsafe replacement", err)
+			}
+			if session, err := r.s.Session(r.ctx, "s"); err != nil || session.Turn != "first" || session.Box != "b" {
+				t.Fatal(session, err)
+			}
+		})
+	}
+}
