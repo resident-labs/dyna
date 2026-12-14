@@ -34,6 +34,21 @@ test("delivers the build hello", () => {
   stop();
 });
 
+test("hello distinguishes an unmeasured engine restart from zero downtime and rejects invalid facts", () => {
+  let receive: (event: MessageEvent<string>) => void = () => {};
+  const seen: unknown[] = [];
+  watchHello(hello => seen.push(hello.restart));
+  const stop = stream(undefined, () => 0, () => {}, () => ({
+    onmessage: null, onerror: null, addEventListener(type, callback) { if (type === "hello") receive = callback; }, close() {},
+  }));
+  const at = "2026-12-14T12:00:00Z";
+  for (const restart of [undefined, { at }, { at, downMillis: 0 }, { at, downMillis: 7300 }, { at: "bad" }, { at, downMillis: -1 }, { at, downMillis: "2" }]) {
+    receive(new MessageEvent("hello", { data: JSON.stringify({ build: "same", restart }) }));
+  }
+  assert.deepEqual(seen, [undefined, { at, downMillis: undefined }, { at, downMillis: 0 }, { at, downMillis: 7300 }, undefined, undefined, undefined]);
+  stop();
+});
+
 test("notifies transcript watchers on owner reconnect and changes", () => {
   const calls: (string | undefined)[] = [];
   const unwatch = watchTranscripts(session => calls.push(session));

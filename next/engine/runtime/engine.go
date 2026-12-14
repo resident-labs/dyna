@@ -145,7 +145,8 @@ func Run(ctx context.Context, cfg Config) error {
 			}
 		}
 	}
-	if err := st.RecordEngineStart(ctx, build, time.Now()); err != nil {
+	restart, err := st.RecordEngineStart(ctx, build, time.Now())
+	if err != nil {
 		return fmt.Errorf("record engine start: %w", err)
 	}
 	// Final cleanup runs in reverse registration order: record the stop before closing the store.
@@ -297,6 +298,7 @@ func Run(ctx context.Context, cfg Config) error {
 		return drain.Conversation(accounts.ConversationModel(proxy, c, pin))
 	})
 	apiServer.Build = build
+	apiServer.Restart = restart
 	apiServer.SetGitHubRoomRead(func(room contract.RoomID) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			credential, login, err := credentials.Room(r.Context(), room)

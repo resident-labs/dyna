@@ -7,9 +7,17 @@ import (
 
 // StreamHello is sent before events on each stream connection.
 type StreamHello struct {
-	Build       string `json:"build"`
-	HeartbeatMs int    `json:"heartbeatMs,omitempty"` // named heartbeat cadence; absent on older servers
-	RoomUnion   bool   `json:"roomUnion,omitempty"`   // owner streams support independent attention and room cursors
+	Build       string         `json:"build"`
+	HeartbeatMs int            `json:"heartbeatMs,omitempty"` // named heartbeat cadence; absent on older servers
+	RoomUnion   bool           `json:"roomUnion,omitempty"`   // owner streams support independent attention and room cursors
+	Restart     *EngineRestart `json:"restart,omitempty"`     // owner streams only, absent on the first start
+}
+
+// EngineRestart identifies this process across rooms and reconnects. An
+// unclean stop has no known downtime, distinct from a measured zero.
+type EngineRestart struct {
+	At         time.Time `json:"at"`
+	DownMillis *int64    `json:"downMillis,omitempty"`
 }
 
 // EventType is "family.verb" in the past tense, such as "post.created".
