@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"net/http"
 	"slices"
@@ -306,7 +307,8 @@ func (r *wf2Rig) joinAgentCompute(ctx context.Context, ended contract.AgentEnded
 }
 
 // No real adapter runs: the engine still admits a real activation, claims its
-// generation once and reattaches it for the second attempt of the same name.
+// generation once and reattaches the same name even after an ordinary refusal.
+// A lost native process must retire the name's binding before acknowledging it.
 func TestAgentDispatchClaimsAndResumesOnlyItsOwnLink(t *testing.T) {
 	r := newWF2Rig(t)
 	profiles, err := loadAgyProfiles(t, agyProfilesJSON)
@@ -331,7 +333,7 @@ func TestAgentDispatchClaimsAndResumesOnlyItsOwnLink(t *testing.T) {
 return await agent('read')`).Run
 	r.boxGets()
 	generation := ""
-	for i, key := range []string{"first", "next"} {
+	for _, key := range []string{"first", "refusal", "crash", "fresh"} {
 		dir := "/tmp/" + key
 		node := r.nodeStart(run, key, contract.Workflow2Agent, func(req *contract.Workflow2NodeStartRequest) {
 			req.Profile = "gem"
@@ -344,7 +346,7 @@ return await agent('read')`).Run
 		dispatch := func(request context.Context) {
 			answer, p := r.s.AgentDispatch(request, r.owner, req)
 			if p != nil && request.Err() == nil {
-				t.Error(p)
+				t.Errorf("%s: %v", key, p)
 			}
 			response <- answer
 		}
@@ -365,7 +367,10 @@ return await agent('read')`).Run
 		case m := <-host.messages:
 			hosted := m.Body.(contract.AgentTurn)
 			c := <-binding
-			if i == 0 {
+			if key == "first" || key == "fresh" {
+				if c.Generation == generation {
+					t.Fatalf("%s did not start a new generation: %q", key, generation)
+				}
 				generation = c.Generation
 			}
 			if generation == "" || c.Generation != generation || c.Activation != activation || c.Agent != turn.Key() || hosted.ID != turn.ID || hosted.Conversation.Generation != generation || hosted.Profile.Model != c.Model {
@@ -380,7 +385,7 @@ return await agent('read')`).Run
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
 		}
-		if i == 0 {
+		if key == "first" {
 			// Compute loses its HTTP request. Its replacement must join the
 			// existing link; neither a different box nor a new prompt may join.
 			disconnect()
@@ -427,7 +432,17 @@ return await agent('read')`).Run
 				}
 			}
 		}
-		r.joinAgentCompute(ctx, contract.AgentEndedRequest{ID: turn.ID, Outcome: contract.TurnCompleted, Final: key}, "compute")
+		end := contract.AgentEndedRequest{ID: turn.ID, Outcome: contract.TurnCompleted, Final: key}
+		if key == "refusal" || key == "crash" {
+			end.Outcome, end.Error, end.Final = contract.TurnFailed, key, ""
+			end.Abandoned = key == "crash"
+		}
+		r.joinAgentCompute(ctx, end, "compute")
+		if end.Abandoned {
+			if _, err := r.st.AgentConversation(ctx, r.child, turn.Key()); !errors.Is(err, store.ErrNotFound) {
+				t.Fatalf("abandoned generation still bound at ACK: %v", err)
+			}
+		}
 		select {
 		case host.disconnect <- struct{}{}:
 		case <-ctx.Done():
@@ -435,7 +450,7 @@ return await agent('read')`).Run
 		}
 		select {
 		case answer := <-response:
-			if answer.Result == nil || answer.Result.Final != key || answer.Result.Abandoned {
+			if answer.Result == nil || answer.Result.ID != turn.ID || answer.Result.Final != end.Final || answer.Result.Outcome != end.Outcome || answer.Result.Abandoned != end.Abandoned {
 				t.Fatalf("wrong result %+v", answer)
 			}
 		case <-ctx.Done():
@@ -443,25 +458,114 @@ return await agent('read')`).Run
 		}
 		// The answer made it to the engine, not necessarily to compute.
 		again, p := r.s.AgentDispatch(ctx, r.owner, req)
-		if p != nil || again.Result == nil || again.Result.Final != key || again.Result.Abandoned {
+		if p != nil || again.Result == nil || again.Result.Final != end.Final || again.Result.Outcome != end.Outcome || again.Result.Error != end.Error || again.Result.Abandoned != end.Abandoned {
 			t.Fatalf("lost settled answer: %+v %v", again, p)
 		}
 		late := contract.AgentEndedRequest{ID: turn.ID, Outcome: contract.TurnFailed, Abandoned: true}
 		if changed, err := r.st.EndAgent(ctx, r.child, late, r.now()); err != nil || changed {
 			t.Fatalf("late abandonment replaced success: %v %v", changed, err)
 		}
-		if i == 1 {
+		if key == "fresh" {
 			r.agentWorkspace(r.child, "replacement", "")
 			if _, p := r.s.AgentDispatch(ctx, r.owner, req); p == nil {
 				t.Fatal("replaced workspace obtained cached answer")
 			}
 		}
-		r.nodeEnd(run, key, contract.Workflow2NodeDone, `"ok"`)
+		if end.Outcome == contract.TurnFailed {
+			r.nodeEnd(run, key, contract.Workflow2NodeFailed, "")
+		} else {
+			r.nodeEnd(run, key, contract.Workflow2NodeDone, `"ok"`)
+		}
 		if r.s.relays.relay(turn.ID) != nil {
 			t.Fatal("delivered answer still retained")
 		}
 	}
-	if host.links.Load() != 4 || host.resume.Load() != 3 {
+	if host.links.Load() != 6 || host.resume.Load() != 4 {
 		t.Fatalf("links %d resumes %d", host.links.Load(), host.resume.Load())
+	}
+}
+
+// A workflow agent's attempt claims each Dyna tool invocation once, reader and writer alike, only while it runs on its ready
+// compute: unlike its session's turn, never on a failed box. Its claims go when the attempt ends.
+func TestAgentDirectToolClaims(t *testing.T) {
+	r := newWF2Rig(t)
+	r.agentWorkspace(r.child, "box", "")
+	activation := storetest.Activate(t, r.st, contract.ProviderOpenAI, "acct")
+	snapshot, err := r.st.ProviderActivations(r.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := r.run(wf2OneShot).Run
+	claims := func() int {
+		t.Helper()
+		var n int
+		if err := r.st.Read().QueryRow(`SELECT count(*) FROM runtime_tool_claims`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	for _, readOnly := range []bool{true, false} {
+		key := "writer"
+		if readOnly {
+			key = "reader"
+		}
+		agent := r.nodeStart(run, key, contract.Workflow2Agent, func(req *contract.Workflow2NodeStartRequest) {
+			req.Name = "review"
+			req.Grant = &contract.Workflow2AgentGrant{Cwd: "/tmp/tree", ReadOnly: readOnly}
+		}).Agent
+		turn := contract.AgentTurn{ID: agent, Run: run, Node: key, Name: "review", Post: true, Persist: true, Tools: contract.AgentTools, Dir: "/tmp/tree", Profile: contract.WorkflowProfile{Name: "fast"}}
+		if readOnly {
+			turn.Tools = contract.AgentReadOnlyTools
+		}
+		c := private.Conversation{Session: r.child, Room: r.room, Workspace: "box", Generation: key, Agent: turn.Key(), Activation: activation, Model: contract.ModelChoice{Provider: contract.ModelProviderOpenAI, ID: "m"}}
+		binding := store.Admission{Profile: "fast", Model: c.Model, Activation: c.Activation, Revision: snapshot.Revision}
+		if _, err := r.st.DispatchAgent(r.ctx, r.child, contract.AgentDispatchRequest{Workspace: c.Workspace, Turn: turn}, key, binding, contract.HarnessPig, 0); err != nil {
+			t.Fatal(err)
+		}
+		attempt := contract.TurnID(agent)
+		if claimed, err := r.st.ClaimRuntimeTool(r.ctx, c, attempt, "post_1"); err != nil || !claimed {
+			t.Fatalf("%s: %v %v", key, claimed, err)
+		}
+		if claimed, err := r.st.ClaimRuntimeTool(r.ctx, c, attempt, "post_1"); err != nil || claimed {
+			t.Fatalf("%s again: %v %v", key, claimed, err)
+		}
+		boxState := func(state string) {
+			t.Helper()
+			if err := r.st.Write(r.ctx, func(tx *sql.Tx) error {
+				_, err := tx.Exec(`UPDATE boxes SET state=? WHERE session=?`, state, r.child)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Not without the attempt, nor for another attempt, nor from another session.
+		other := c
+		other.Session = r.root
+		for _, tc := range []struct {
+			c    private.Conversation
+			turn contract.TurnID
+		}{{c, ""}, {c, "agent_other"}, {other, attempt}} {
+			if _, err := r.st.ClaimRuntimeTool(r.ctx, tc.c, tc.turn, "post_2"); !errors.Is(err, store.ErrNotFound) {
+				t.Fatalf("%s %s: %v", tc.c.Session, tc.turn, err)
+			}
+		}
+		boxState("failed")
+		if _, err := r.st.ClaimRuntimeTool(r.ctx, c, attempt, "post_3"); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("%s on a failed box: %v", key, err)
+		}
+		boxState("ready")
+		if err := r.st.SealRuntimeTools(r.ctx, r.child, attempt); err != nil {
+			t.Fatal(err)
+		}
+		if claimed, err := r.st.ClaimRuntimeTool(r.ctx, c, attempt, "post_4"); err != nil || claimed {
+			t.Fatalf("%s after its seal: %v %v", key, claimed, err)
+		}
+		if claims() != 2 {
+			t.Fatalf("%s keeps %d claims", key, claims())
+		}
+		r.nodeEnd(run, key, contract.Workflow2NodeDone, `"ok"`)
+		if claims() != 0 {
+			t.Fatalf("%s's ended attempt keeps %d claims", key, claims())
+		}
 	}
 }

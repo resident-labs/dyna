@@ -170,7 +170,7 @@ func checkAgentConversation(ctx context.Context, q sqlQuery, session Session, c 
 	if err != nil {
 		return current, err
 	}
-	if pin.Handoff != "" || pin.Output != "" || pin.Delivery != 0 || pin.Turn != "" && pin.Turn != current.Turn ||
+	if pin.Handoff != "" || pin.Output != "" || pin.Delivery != 0 || pin.Turn != "" && pin.Turn != current.Turn || pin.Invocation != "" && pin.Turn == "" ||
 		current.Generation != c.Generation || current.Workspace != c.Workspace || current.Activation != c.Activation ||
 		current.Model.Provider != c.Model.Provider || current.Model.ID != c.Model.ID {
 		return current, sql.ErrNoRows

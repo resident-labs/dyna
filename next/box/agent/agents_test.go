@@ -17,6 +17,7 @@ import (
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/harness/pig/pigtest"
+	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
 // Turn starts the turn and returns at once. The answer is agent.ended, which every turn sends, however it ends.
@@ -109,8 +110,8 @@ func TestAnInBoxAgentReadsTheParentsFilesAndOnlyReads(t *testing.T) {
 	engine := newAgentRecorder()
 	agents := NewAgents(context.Background(), AgentsConfig{
 		Engine: engine, Transcript: NewTranscript(&transcriptEngine{}, sessions), Sessions: sessions,
-		Open: func(ctx context.Context, turn contract.AgentTurn, dir string, toolCall func()) (agentSession, error) {
-			return openAgent(ctx, agentBox{AgentDir: agentDir, Workdir: work, Core: "core"}, models, turn, dir, toolCall)
+		Open: func(ctx context.Context, turn contract.AgentTurn, dir string, schema *jsonschema.Schema, toolCall func()) (agentSession, error) {
+			return openAgent(ctx, agentBox{AgentDir: agentDir, Workdir: work, Core: "core"}, models, turn, dir, schema, toolCall)
 		},
 	})
 	turn := contract.AgentTurn{ID: "call_1", Run: "wf_1", Name: "reader", Persist: true, Tools: contract.AgentReadOnlyTools, Instructions: "Read files.", Prompt: "what is in uncommitted.txt?", Turn: "turn_a", Delivery: 1,
@@ -190,7 +191,7 @@ func fakeAgents(t *testing.T, make func(*fakeAgent)) (*Agents, *agentRecorder) {
 	engine := newAgentRecorder()
 	return NewAgents(context.Background(), AgentsConfig{
 		Engine: engine, Transcript: NewTranscript(&transcriptEngine{}, sessions), Sessions: sessions,
-		Open: func(_ context.Context, _ contract.AgentTurn, dir string, toolCall func()) (agentSession, error) {
+		Open: func(_ context.Context, _ contract.AgentTurn, dir string, _ *jsonschema.Schema, toolCall func()) (agentSession, error) {
 			f := &fakeAgent{file: filepath.Join(dir, "a.jsonl"), toolCall: toolCall, aborted: make2()}
 			make(f)
 			return f, nil
@@ -270,8 +271,8 @@ func TestStoppingAStreamingAgentKeepsItsPartialAnswer(t *testing.T) {
 	engine := newAgentRecorder()
 	agents := NewAgents(context.Background(), AgentsConfig{
 		Engine: engine, Transcript: NewTranscript(&transcriptEngine{}, sessions), Sessions: sessions,
-		Open: func(ctx context.Context, turn contract.AgentTurn, dir string, toolCall func()) (agentSession, error) {
-			return openAgent(ctx, agentBox{AgentDir: agentDir, Workdir: t.TempDir(), Core: "core"}, models, turn, dir, toolCall)
+		Open: func(ctx context.Context, turn contract.AgentTurn, dir string, schema *jsonschema.Schema, toolCall func()) (agentSession, error) {
+			return openAgent(ctx, agentBox{AgentDir: agentDir, Workdir: t.TempDir(), Core: "core"}, models, turn, dir, schema, toolCall)
 		},
 	})
 	agents.Turn(contract.AgentTurn{ID: "call_1", Run: "wf_1", Name: "reader", Persist: true, Tools: contract.AgentReadOnlyTools, Prompt: "hi", Turn: "turn_a", Delivery: 1,
@@ -312,7 +313,7 @@ func TestAStopWhoseAbortBlocksStillEndsTheTurnAndFreesTheName(t *testing.T) {
 	opened := 0
 	agents := NewAgents(context.Background(), AgentsConfig{
 		Engine: engine, Transcript: NewTranscript(&transcriptEngine{}, sessions), Sessions: sessions,
-		Open: func(context.Context, contract.AgentTurn, string, func()) (agentSession, error) {
+		Open: func(context.Context, contract.AgentTurn, string, *jsonschema.Schema, func()) (agentSession, error) {
 			opened++
 			if opened == 1 {
 				return blocked, nil
@@ -383,7 +384,7 @@ func TestAnAbandonedConversationIsNotResumedByTheNextTurn(t *testing.T) {
 	reopened := make(chan opened, 2)
 	agents := NewAgents(context.Background(), AgentsConfig{
 		Engine: engine, Transcript: NewTranscript(&transcriptEngine{}, sessions), Sessions: sessions,
-		Open: func(_ context.Context, _ contract.AgentTurn, dir string, _ func()) (agentSession, error) {
+		Open: func(_ context.Context, _ contract.AgentTurn, dir string, _ *jsonschema.Schema, _ func()) (agentSession, error) {
 			found, _ := filepath.Glob(filepath.Join(dir, "*.jsonl")) // how pig.Open picks the conversation it resumes
 			reopened <- opened{dir, found}
 			if opens.Add(1) == 1 {

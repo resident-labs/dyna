@@ -40,6 +40,25 @@ func TestTranscriptItemsMaskAndKeepToolIdentity(t *testing.T) {
 	}
 }
 
+func TestTranscriptMasksAcrossTheOutputPreviewBoundary(t *testing.T) {
+	prefix := strings.Repeat("x", 1011) + " token="
+	value := strings.Repeat("a1", 20)
+	data := `{"type":"message","message":{"role":"user","deliveryId":"1"}}
+{"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","id":"call","name":"bash","arguments":{}}]}}
+{"type":"message","message":{"role":"toolResult","toolCallId":"call","content":[{"type":"text","text":"` + prefix + value + `"},{"type":"text","text":"key=` + value + `"}]}}
+`
+	deliveries := map[contract.DeliverySeq]contract.TurnID{1: "t"}
+	want := prefix + "[masked]\nkey=[masked]"
+	preview, _, _, err := ReadTranscript(strings.NewReader(data), deliveries, "x", "", 0, 10)
+	if err != nil || len(preview) != 1 || !preview[0].More || preview[0].Output != want[:1024] {
+		t.Fatalf("preview=%+v err=%v", preview, err)
+	}
+	full, _, _, err := ReadTranscript(strings.NewReader(data), deliveries, "x", "call", 0, 10)
+	if err != nil || len(full) != 1 || full[0].More || full[0].Output != want {
+		t.Fatalf("full=%+v err=%v", full, err)
+	}
+}
+
 func TestTranscriptShowsACompactionInItsTurn(t *testing.T) {
 	data := `{"type":"message","id":"m1","timestamp":"2026-01-01T00:00:00Z","message":{"role":"user","deliveryId":"1","content":[{"type":"text","text":"wake"}]}}
 {"type":"message","id":"m2","timestamp":"2026-01-01T00:00:01Z","message":{"role":"assistant","content":[{"type":"text","text":"answer"}]}}
@@ -165,7 +184,7 @@ func TestTranscriptPlacesSteerWhereItWasRead(t *testing.T) {
 func TestTranscriptRecentKeepsFinalText(t *testing.T) {
 	data := `{"type":"message","message":{"role":"user","deliveryId":"1"}}` + "\n" + `{"type":"message","id":"final","message":{"role":"assistant","content":[{"type":"text","text":"answer"}]}}` + "\n"
 	data += strings.Repeat(`{"type":"message","id":"tool","message":{"role":"assistant","content":[{"type":"toolCall","id":"call","name":"read","arguments":{}}]}}`+"\n", 300)
-	items, seen, more, err := readTranscriptMode(strings.NewReader(data), map[contract.DeliverySeq]contract.TurnID{1: "t"}, nil, "file", "", 0, 256, 16<<20, true)
+	items, seen, more, err := readTranscriptMode(strings.NewReader(data), map[contract.DeliverySeq]contract.TurnID{1: "t"}, nil, "file", "", 0, 256, 16<<20, recentItems)
 	if err != nil || !more || seen != 301 || len(items) != 256 || items[0].Text != "answer" || items[0].Index != 0 {
 		t.Fatalf("seen=%d more=%v count=%d error=%v", seen, more, len(items), err)
 	}

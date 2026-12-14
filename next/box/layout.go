@@ -79,6 +79,36 @@ const (
 	FeedSocket = "feed.sock"
 )
 
+// WorkspaceLayout names paths inside the box, not on the host that supplies
+// its mounts. Production uses /box and /run/dyna; startup fixtures use private roots.
+type WorkspaceLayout struct{ Home, RunDir string }
+
+func (l WorkspaceLayout) AgentDir() string     { return filepath.Join(l.Home, "pi") }
+func (l WorkspaceLayout) Work() string         { return filepath.Join(l.Home, "work") }
+func (l WorkspaceLayout) Skills() string       { return filepath.Join(l.AgentDir(), skillsFolder) }
+func (l WorkspaceLayout) PackageCache() string { return filepath.Join(l.Home, "cache", "pi-packages") }
+func (l WorkspaceLayout) Archives() string     { return filepath.Join(l.Home, sharedFolder, "archives") }
+
+// InstructionLinks are the global and room instructions visible to the workspace.
+func (l WorkspaceLayout) InstructionLinks() []struct{ Path, Target string } {
+	return []struct{ Path, Target string }{
+		{filepath.Join(l.AgentDir(), instructionsFile), filepath.Join(l.RunDir, "instructions", "global", instructionsFile)},
+		{filepath.Join(l.Work(), instructionsFile), filepath.Join(l.RunDir, "instructions", "room", instructionsFile)},
+	}
+}
+
+// AddonBundles lists mounts in precedence order. Only root boxes receive the root-only mounts.
+func (l WorkspaceLayout) AddonBundles(root bool) []string {
+	var paths []string
+	for _, scope := range []string{"global", "room"} {
+		paths = append(paths, filepath.Join(l.RunDir, "instructions", scope, AddonBundle))
+		if root {
+			paths = append(paths, filepath.Join(l.RunDir, "root-addons", scope, AddonBundle))
+		}
+	}
+	return paths
+}
+
 func roomFolder(rooms string, room contract.RoomID) (string, error) {
 	name := string(room)
 	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {

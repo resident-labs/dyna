@@ -227,9 +227,12 @@ func (s *Service) TranscriptRead(ctx context.Context, caller contract.Principal,
 				var seen int
 				var more bool
 				var err error
-				if req.Item == "" && (req.Page == "" || !wantItems) {
+				switch {
+				case req.Item == "" && !wantItems:
+					items, seen, more, err = reader.ReadPositions(r.Path, r.Start, r.End, deliveries, maxItems)
+				case req.Item == "" && req.Page == "":
 					items, seen, more, err = reader.ReadRecent(r.Path, r.Start, r.End, deliveries, maxItems)
-				} else {
+				default:
 					items, seen, more, err = reader.Read(r.Path, r.Start, r.End, deliveries, req.Item, skip, max(0, maxItems-len(pageItems)))
 				}
 				if err != nil {
