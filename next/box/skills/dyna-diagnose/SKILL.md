@@ -38,15 +38,9 @@ nobody answered.
 
 ## 3. What the engine saw
 
-Run `dyna room log --type TYPE --before-seq N --json` with `--before-seq` set to the `seq` from step 1
-plus 1 (it is exclusive; without it the log starts at the room's oldest event). If the failure is not
-there, page back with `--before-seq` set to the oldest seq returned. There is no session filter: filter
-`.events` by session or box ID in the shell. For example:
-
-```sh
-dyna room log --type box.changed --before-seq "$before" --json |
-  jq --arg id "$id" '.events[] | select(.body.session == $id or .body.box == $id)'
-```
+Set N to step 1's `seq` plus 1 (`--before-seq` is exclusive). Page back with the oldest returned seq.
+Without N the log starts at the oldest event. Filter by session or box ID in the shell, for example:
+`dyna room log --type box.changed --before-seq N --json | jq --arg id "$id" '.events[] | select(.body.session == $id or .body.box == $id)'`
 
 | Type | Carries |
 |---|---|
