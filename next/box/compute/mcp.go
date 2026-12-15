@@ -262,12 +262,6 @@ var (
 	errMCPStale     = errors.New("MCP server binding is stale; retry after refresh")
 )
 
-// upstream is the box's session with the room server named, started now when it has none.
-func (s *Server) upstream(ctx, box context.Context, name string) (*mcp.ClientSession, error) {
-	session, _, err := s.upstreamBound(ctx, box, name, false, true, "")
-	return session, err
-}
-
 // upstreamBound atomically verifies server presence, optional RootOnly policy, and expectedBinding
 // under s.mu while acquiring the server's exact *upstream incarnation so a concurrent SetMCP
 // replacement can never execute against a different server instance.

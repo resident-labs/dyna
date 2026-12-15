@@ -50,9 +50,13 @@ set -- "$4" "$5"
 
 // EnsureMCPFS brings up the host's dyna-mcpfs.service daemon, or reports why it cannot.
 func (h *Host) EnsureMCPFS(ctx context.Context, layout box.Layout) error {
-	out, err := h.run(ctx, "bash", "-c", mcpfsScript, "dyna-mcpfs", layout.HostMCPControl(), layout.HostMCPSockets(), layout.HostBinary(), layout.HostShareCache())
+	// One host-side budget covers both health probes, flock and service startup.
+	out, err := h.run(ctx, "timeout", "-k", "1", "15", "bash", "-c", mcpfsScript, "dyna-mcpfs", layout.HostMCPControl(), layout.HostMCPSockets(), layout.HostBinary(), layout.HostShareCache())
 	var exit remoteExit
 	if errors.As(err, &exit) {
+		if exit == 124 || exit == 137 {
+			return box.ShareDown{Reason: "mcpfs daemon startup timed out after 15s"}
+		}
 		return box.ShareDown{Reason: strings.TrimSpace(string(out)), Permanent: exit == shareUnmountableStatus}
 	}
 	return err
