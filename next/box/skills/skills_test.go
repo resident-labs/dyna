@@ -35,11 +35,14 @@ func TestTheDefaultSkillIsBuiltIn(t *testing.T) {
 	for _, item := range BuiltIn() {
 		byName[item.Name] = item
 	}
-	if extend := byName["dyna-extend"]; len(byName) != 12 || !strings.HasPrefix(extend.Description, "Use when sessions need a skill, Pi package or MCP server") || !extend.BuiltIn || byName["dyna-discord"].Name == "" {
+	if extend := byName["dyna-extend"]; len(byName) != 12 || !strings.HasPrefix(extend.Description, "Use when sessions need a skill or MCP server") || !extend.BuiltIn || byName["dyna-discord"].Name == "" {
 		t.Fatalf("%+v", byName)
 	}
 	if guide := byName["dyna-sessions"]; guide.Name == "" || guide.RootOnly {
 		t.Fatalf("session guide must be built in for all sessions: %+v", guide)
+	}
+	if data, err := builtIn.ReadFile("dyna-sessions/" + File); err != nil || !strings.Contains(string(data), "dyna pr open --head BRANCH --title") {
+		t.Fatalf("expected the session guide to show how to open a reviewed branch: %v", err)
 	}
 	if !IsBuiltIn("dyna-extend") || IsBuiltIn("other") {
 		t.Fatal("IsBuiltIn")
@@ -68,7 +71,7 @@ func TestTheDefaultSkillIsBuiltIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"dyna skill save", "dyna package add", "dyna mcp add", "next box start", "unless the owner tells you otherwise", ".pi/skills", "--root-only", "dyna skill set NAME --host", "is a built-in skill", "dyna addon set"} {
+	for _, want := range []string{"dyna skill save", "pi_packages", "dyna package list", "dyna addon set package NAME --room ROOM --enabled off", "dyna mcp add", "next box start", "unless the owner tells you otherwise", ".pi/skills", "--root-only", "dyna skill set NAME --host", "is a built-in skill", "dyna addon set"} {
 		if !strings.Contains(string(data), want) {
 			t.Errorf("the skill does not say %q", want)
 		}
@@ -313,7 +316,7 @@ func TestTheDiagnoseSkillIsForRoot(t *testing.T) {
 		t.Fatalf("%+v %v", meta, err)
 	}
 	text := string(data)
-	for _, want := range []string{"dyna-audience: root", "--before-seq", "no_hello", "room-limit", "model_failed", "journalctl --user", "engine host named in your prompt", "When runs look stuck", "Box lost before its work was pushed", "transcripts/<session>", "oldText", "isError", "chronological"} {
+	for _, want := range []string{"dyna-audience: root", "dyna session list --json", "dyna transcript SESSION", "dyna session set-profile SESSION PROFILE", "--before-seq", "no_hello", "room-limit", "model_failed", "journalctl --user", "engine host named in your prompt", "When runs look stuck", "Box lost before its work was pushed", "transcripts/<session>", "oldText", "isError", "chronological"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the skill does not say %q", want)
 		}

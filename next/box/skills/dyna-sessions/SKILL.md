@@ -13,7 +13,9 @@ Taste is design, wording and UI judgment; diagnostics is finding the cause of a 
 
 # Review and integrate
 
-If the reviewed branch is ready, open the PR directly with `pr open` and that `head`; you don't need to copy it to your branch. PR events go to the opener. If you need to combine work, use a fresh topic branch per PR based on the target and merge the reviewed SHA (`git fetch origin <branch>` first) or apply an attached patch with `git am`. Reusing a branch updates its existing PR. The approval that counts is on the integrated head.
+Open a reviewed branch directly with `dyna pr open --head BRANCH --title "TITLE" --body-file FILE`. Use `--repo OWNER/REPO` for another room repository and `--base BRANCH` if the target isn't `main`. The room needs `pulls` on that repository. You don't need push access to the head. PR events go to the opener.
+
+If you need to combine work, use a fresh topic branch per PR based on the target and merge the reviewed SHA (`git fetch origin BRANCH` first) or apply an attached patch with `git am`. Reusing a branch updates its existing PR. The approval that counts is on the integrated head.
 
 # Delivery and troubleshooting
 

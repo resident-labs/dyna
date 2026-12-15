@@ -1,22 +1,20 @@
 ---
 name: dyna-extend
-description: Use when sessions need a skill, Pi package or MCP server they lack, a procedure is worth saving as a skill, or an added one must change, turn off, become root only or go.
+description: Use when sessions need a skill or MCP server, a procedure is worth saving, an add-on needs changing or removing, or a Pi package blocks a session.
 ---
 
-# Add skills, Pi packages and MCP servers
+# Manage skills and MCP servers
 
-Skills and Pi packages reach every session of a room, or of every room, at its next box start; MCP
-servers refresh live in running boxes. Pick the kind by what it has to do: a skill is text and files
-an agent reads, a Pi package runs code as Pi tools, and an MCP server serves tools from a process or a
-URL. Manage each kind with `dyna skill`, `dyna package`, and `dyna mcp`.
+Use a skill for instructions and scripts, or an MCP server for tools served by a process or URL.
+Skills reach sessions at their next box start. MCP servers refresh live. Enabling a Pi package
+blocks provider-hosted PiG sessions that receive it (see “Resolve a Pi package hold”).
 
-| Need | Kind | Add | Check |
-|---|---|---|---|
-| A procedure or reference, with its scripts | skill | `dyna skill save PATH` | `dyna skill list` |
-| Tools someone publishes for Pi, on npm or git | Pi package | `dyna package add SOURCE` | `dyna package list` |
-| Tools an MCP server serves | MCP server | `dyna mcp add NAME URL_OR_COMMAND` | `dyna mcp list` |
+| Need | Add | Check |
+|---|---|---|
+| A procedure or reference, with its scripts | `dyna skill save PATH` | `dyna skill list` |
+| Tools from an MCP server | `dyna mcp add NAME URL_OR_COMMAND` | `dyna mcp list` |
 
-Each kind's `remove NAME` undoes a new add; with `--global` it waits for a decision as an add does.
+Undo a new addition with `dyna skill remove NAME` or `dyna mcp remove NAME` in the same scope.
 
 ## Choose where it goes
 
@@ -36,11 +34,10 @@ A session changes only its own room.
 
 ## Make it reach sessions now
 
-MCP server changes refresh live in running boxes without restarting them: shared servers appear under
-`/box/mcp/<name>/` and `/box/mcp/search`, while root-only servers are accessed via `dyna mcp show`,
-`search`, `read`, and `invoke`. Skills and Pi packages need `dyna session refresh` on the sessions that need them, then check: a skill appears in
-the skills list of the prompt; a package or server that failed arrives as a notice naming it, and the
-session runs without it.
+Check a shared server under `/box/mcp/<name>/` or with `/box/mcp/search`. For a root-only server,
+use `dyna mcp show NAME` as root. A failed server produces a notice without stopping the session.
+For a skill, run `dyna session refresh SESSION` on each session that needs it now. After restart,
+check `dyna context show skills` from that session and read the listed `SKILL.md`.
 
 ## Create a skill
 
@@ -110,8 +107,6 @@ keeps no old version, so record it first:
 
 - **Skill**: keep a copy of the folder you last saved, and note its scope and hosts from
   `dyna skill list`. Undo by saving that copy again in the same scope.
-- **Package**: note its pinned source from `dyna package list`, then add the new source. Undo by
-  adding the noted source again.
 - **MCP server**: note its scope and URL or command from `dyna mcp list`. Add it again with the
   same name and scope and the new URL or command; do not remove it first. Undo by adding the
   noted definition again.
@@ -120,23 +115,18 @@ keeps no old version, so record it first:
 
 After a change or an undo, refresh and check as in "Make it reach sessions now".
 
-## Add a Pi package
+## Resolve a Pi package hold
 
-Use one when something has to run as a Pi tool, or is already published as a package:
+A provider runtime cannot load Pi package extensions from the box. An enabled package can block
+first activation and hold a hosted PiG session with `pi_packages`. Refreshing the box won't help.
+ACP sessions and workflow agents do not get Pi tools from packages either.
 
-```bash
-dyna package add npm:@example/pi-tools
-dyna package add https://github.com/example/pi-tools
-```
-
-An npm range is refused; give an exact version or a tag. To move to a newer version, add it again
-(see "Replace an item"). `package list` gives the name `remove` takes.
-The box has no Pi documentation. A package declares what it bundles in the `pi` block of its
-`package.json`, each key a list of files, folders or globs:
-
-```json
-{ "pi": { "extensions": ["extensions/*"], "skills": ["skills/*"], "prompts": ["prompts/*.md"], "themes": ["themes/*.json"] } }
-```
+Run `dyna package list` to find enabled room and global packages. A root-only package affects only
+root sessions. To disable a room package without losing its definition, run
+`dyna addon set package NAME --room ROOM --enabled off` with the owner CLI. Omit `--room ROOM`
+for a global package, which affects every room. Check the list again and verify that `Pi packages`
+no longer appears under `waiting.name` in `dyna session list --json`. Re-enabling the package
+with `--enabled on` restores the hold for affected sessions.
 
 ## Add an MCP server
 
