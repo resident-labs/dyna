@@ -96,9 +96,9 @@ func (s *Store) LockAdmission() func() {
 
 // Open creates or opens a store in dir.
 func Open(dir string) (*Store, error) {
-	return open(dir, floorVersion, floorCommit, nil)
+	return open(dir, floorVersion, floorCommit, nil, nil)
 }
-func open(dir string, floor int, commit string, checkpointRun func() error) (*Store, error) {
+func open(dir string, floor int, commit string, checkpointRun func() error, beforeUpgrade func(*sql.DB) error) (*Store, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
@@ -143,6 +143,11 @@ func open(dir string, floor int, commit string, checkpointRun func() error) (*St
 	}
 	if format != "dyna-v2" {
 		return fail(fmt.Errorf("invalid store format %q", format))
+	}
+	if beforeUpgrade != nil {
+		if err := beforeUpgrade(writer); err != nil {
+			return fail(err)
+		}
 	}
 	if err := upgrade(writer, floor, commit, steps); err != nil {
 		return fail(err)

@@ -34,7 +34,7 @@ type RuntimePreview struct {
 	Providers, Conversations, Agents, Pending int
 	Paused                                    []contract.RoomID
 	Rooms                                     int
-	Busy                                      []string
+	Busy, blocked                             []string
 	stopped                                   int64
 	activations                               []ProviderActivation
 }
@@ -81,7 +81,7 @@ func runtimePreview(ctx context.Context, q sqlQuery, major int) (RuntimePreview,
 	p.Providers = len(p.activations)
 	for _, a := range p.activations {
 		if !a.Serving() || a.Generation <= 0 {
-			p.Busy = append(p.Busy, fmt.Sprintf("%s is not stably serving", a.Provider))
+			p.blocked = append(p.blocked, fmt.Sprintf("%s is not stably serving", a.Provider))
 		}
 	}
 	rooms, err := q.QueryContext(ctx, `SELECT id,coalesce(paused_at,0),state,coalesce((SELECT max(seq) FROM events e WHERE e.room=r.id AND type IN ('room.paused','room.resumed')),0) FROM rooms r ORDER BY id`)
@@ -119,7 +119,7 @@ func runtimePreview(ctx context.Context, q sqlQuery, major int) (RuntimePreview,
 		{"active workflows", `SELECT count(*) FROM wf_runs wr WHERE state='running' OR ` + workflow2Holds},
 		{"waiting admissions", `SELECT count(*) FROM runtime_admissions`},
 		{"unsettled tools", `SELECT count(*) FROM runtime_tool_claims`},
-		{"unsettled handoffs", `SELECT count(*) FROM session_handoffs WHERE carrier='' AND (summary IS NULL OR summary<>'')`},
+		{"unsettled handoffs", `SELECT count(*) FROM session_handoffs WHERE carrier='' AND ((summary IS NULL AND expires>unixepoch('subsec')*1000) OR summary<>'')`},
 	} {
 		var count int
 		if err := q.QueryRowContext(ctx, check.query).Scan(&count); err != nil {
@@ -135,7 +135,7 @@ func runtimePreview(ctx context.Context, q sqlQuery, major int) (RuntimePreview,
 			return p, err
 		}
 		if n > 0 {
-			p.Busy = append(p.Busy, fmt.Sprintf("%d idle workflows on unversioned engine", n))
+			p.blocked = append(p.blocked, fmt.Sprintf("%d idle workflows on unversioned engine", n))
 		}
 	}
 	ids, err := listIDs[contract.SessionID](ctx, q, `SELECT id FROM sessions WHERE state='open' AND shell_jobs>0`)
@@ -148,15 +148,64 @@ func runtimePreview(ctx context.Context, q sqlQuery, major int) (RuntimePreview,
 	}
 	for _, id := range ids {
 		if n := held[id].Count(contract.ResponsibilityShellJob); n > 0 {
-			p.Busy = append(p.Busy, fmt.Sprintf("%s has %d local jobs", id, n))
+			p.blocked = append(p.blocked, fmt.Sprintf("%s has %d local jobs", id, n))
 		}
 	}
 	return p, nil
 }
 
+// CheckRuntimeMajor guards ordinary deploys. Busy work and unchanged pins are
+// normal in that case. It does not inspect conversations or require a fence.
+func CheckRuntimeMajor(ctx context.Context, l box.Layout, major int) error {
+	db, err := sql.Open("sqlite", "file:"+url.PathEscape(l.Store())+"?mode=ro&_pragma=busy_timeout(5000)")
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	var installed, count int
+	if err := db.QueryRowContext(ctx, `SELECT coalesce((SELECT value FROM meta WHERE key='runtime_major'),'0'),(SELECT count(*) FROM provider_activations)`).Scan(&installed, &count); err != nil {
+		return err
+	}
+	if installed > major {
+		return errors.New("cannot downgrade a runtime major")
+	}
+	if installed != major && count != 0 {
+		return errors.New("provider pins require an explicit --runtime-upgrade")
+	}
+	return nil
+}
+
+// BootstrapFingerprint binds the operator's exact pre-paused set, including
+// every pause/resume change, to this engine process and activation snapshot.
+func (t RuntimeTicket) BootstrapFingerprint() string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%s\n%s\n%d\n%s\n", t.Store, t.Epoch, t.Revision, t.Rooms))))
+}
+
+func (p RuntimePreview) Probe(ctx context.Context, probe func(context.Context, private.Activation) error) error {
+	for _, row := range p.activations {
+		if err := probe(ctx, row.Activation); err != nil {
+			return fmt.Errorf("cannot verify %s generation %d: %w", row.Provider, row.Generation, err)
+		}
+	}
+	return nil
+}
+
+func (p RuntimePreview) Check() error {
+	if p.Ticket.To <= p.Ticket.From || p.Providers == 0 {
+		return errors.New("no forward runtime upgrade required")
+	}
+	if p.stopped != 0 {
+		return errors.New("preview requires a running engine")
+	}
+	if len(p.blocked) > 0 {
+		return fmt.Errorf("runtime upgrade blocked: %v", p.blocked)
+	}
+	return nil
+}
+
 func (p RuntimePreview) Ready() error {
-	if len(p.Busy) > 0 {
-		return fmt.Errorf("runtime upgrade deferred: %v", p.Busy)
+	if len(p.Busy) > 0 || len(p.blocked) > 0 {
+		return fmt.Errorf("runtime upgrade deferred: %v", slices.Concat(p.blocked, p.Busy))
 	}
 	if p.Ticket.To <= p.Ticket.From || p.Providers == 0 {
 		return errors.New("no forward runtime upgrade required")
@@ -183,19 +232,29 @@ func (p RuntimePreview) ticket(artifact string) (RuntimeTicket, error) {
 
 // A ticket on a versioned engine is acquired inside the same writer as
 // dispatch and workflow starts. It never changes the operator's room pauses.
-func (s *Store) FenceRuntimeUpgrade(ctx context.Context, major int, artifact string) (t RuntimeTicket, err error) {
+func (s *Store) FenceRuntimeUpgrade(ctx context.Context, major int, artifact string) (RuntimeTicket, error) {
+	return s.FenceRuntimePreview(ctx, RuntimeTicket{To: major, Artifact: artifact})
+}
+func (s *Store) FenceRuntimePreview(ctx context.Context, expected RuntimeTicket) (t RuntimeTicket, err error) {
 	err = s.Write(ctx, func(tx *sql.Tx) error {
 		if s.runtimeFenced() {
 			return errors.New("another runtime upgrade has admission closed")
 		}
-		p, err := runtimePreview(ctx, tx, major)
+		p, err := runtimePreview(ctx, tx, expected.To)
 		if err != nil {
 			return err
 		}
 		if p.Ticket.From == 0 || p.stopped != 0 {
 			return errors.New("expected a live, versioned engine")
 		}
-		t, err = p.ticket(artifact)
+		if expected.Store != "" {
+			want := p.Ticket
+			want.Artifact = expected.Artifact
+			if want != expected {
+				return ErrAdmissionStale
+			}
+		}
+		t, err = p.ticket(expected.Artifact)
 		if err != nil {
 			return err
 		}
@@ -289,6 +348,13 @@ func PrepareRuntimeUpgrade(ctx context.Context, l box.Layout, t RuntimeTicket, c
 		if json.Unmarshal(raw, &issued) != nil || issued != t {
 			return errors.New("runtime fence was released or replaced")
 		}
+	}
+	var started bool
+	if err := db.QueryRowContext(ctx, `SELECT coalesce((SELECT json_extract(value,'$.Started') FROM meta WHERE key='runtime_upgrade'),0)`).Scan(&started); err != nil {
+		return err
+	}
+	if started {
+		return errors.New("a committed upgrade is already in progress")
 	}
 	plan := runtimeUpgrade{Ticket: t}
 	for _, row := range p.activations {

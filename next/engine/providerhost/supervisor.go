@@ -184,6 +184,35 @@ func (s *Supervisor) fenceLaunch(a private.Activation) (id, boot string, lock *o
 	return id, boot, lock, nil
 }
 
+// ProbePublished is the read-only side of Start. A missing receipt must
+// never turn a deployment check into permission to launch a runtime.
+func (s *Supervisor) ProbePublished(ctx context.Context, a private.Activation) error {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	original, boot, err := s.receipt(a)
+	if err != nil {
+		return err
+	}
+	if original == "" {
+		return ErrRuntimeLost
+	}
+	id, running, err := lookup(ctx, a)
+	if err != nil {
+		return err
+	}
+	if id != original || !running {
+		return ErrRuntimeLost
+	}
+	observed, err := exec.CommandContext(ctx, "podman", "exec", id, runtimeBinary, "provider-link", "probe").Output()
+	if err != nil {
+		return ErrDisconnected
+	}
+	if string(observed) != boot {
+		return ErrRuntimeLost
+	}
+	return nil
+}
+
 // Start never adopts another activation or restarts a stopped runtime. A failed
 // start leaves the provider held until Stop confirms cleanup. Only the CLI needs
 // a local sign-in: PiG uses the activation-bound engine proxy over the link.

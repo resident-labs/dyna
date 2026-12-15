@@ -6,69 +6,106 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strconv"
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/contract/private"
 )
 
-// BeginRuntimeUpgrade is called before the engine publishes any listeners or
-// recovers ordinary account switches. From here on, only the selected release
-// may complete an interrupted replacement. Normal restarts touch no runtime.
-func (s *Store) BeginRuntimeUpgrade(ctx context.Context, major int, artifact string) ([]private.Activation, error) {
-	var sources []private.Activation
-	err := s.Write(ctx, func(tx *sql.Tx) error {
-		var installed, count int
-		var data []byte
-		if err := tx.QueryRowContext(ctx, `SELECT coalesce((SELECT value FROM meta WHERE key='runtime_major'),'0'),(SELECT count(*) FROM provider_activations),(SELECT value FROM meta WHERE key='runtime_upgrade')`).Scan(&installed, &count, &data); err != nil {
+// OpenForEngine is the only production engine open. Reject a stale or
+// missing plan before touching the schema. Once the commit has reached disk,
+// this exact binary can recover even a crash during schema migration.
+func OpenForEngine(ctx context.Context, dir string, major int, artifact string) (*Store, error) {
+	return open(dir, floorVersion, floorCommit, nil, func(db *sql.DB) error {
+		if _, err := db.ExecContext(ctx, `PRAGMA synchronous=FULL`); err != nil {
 			return err
 		}
-		var plan runtimeUpgrade
-		if len(data) != 0 {
-			if err := json.Unmarshal(data, &plan); err != nil {
-				return err
-			}
-		}
-		if major == installed && !plan.Started {
-			if len(data) > 0 {
-				_, err := tx.ExecContext(ctx, `DELETE FROM meta WHERE key='runtime_upgrade'`)
-				return err
-			}
-			return nil
-		}
-		if count == 0 && installed < major && !plan.Started {
-			_, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO meta(key,value) VALUES('runtime_major',?)`, strconv.Itoa(major))
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
 			return err
 		}
-		if plan.Ticket.From != installed || plan.Ticket.To != major || plan.Ticket.Artifact != artifact || len(plan.Sources) != count || count == 0 {
-			return errors.New("provider pins require a prepared runtime upgrade for this exact build")
+		defer tx.Rollback()
+		if err := commitRuntimeUpgrade(ctx, tx, major, artifact); err != nil {
+			return err
 		}
-		if !plan.Started {
-			p, err := runtimePreview(ctx, tx, major)
-			if err != nil {
-				return err
-			}
-			if err := p.verifyStopped(plan.Ticket); err != nil {
-				return err
-			}
-			for i, row := range p.activations {
-				if row.Activation != plan.Sources[i] {
-					return ErrAdmissionStale
-				}
-			}
-			plan.Started = true
-			raw, err := json.Marshal(plan)
-			if err != nil {
-				return err
-			}
-			if _, err := tx.ExecContext(ctx, `UPDATE meta SET value=? WHERE key='runtime_upgrade'`, string(raw)); err != nil {
-				return err
-			}
+		if err := tx.Commit(); err != nil {
+			return err
 		}
-		sources = plan.Sources
-		return nil
+		_, err = db.ExecContext(ctx, `PRAGMA synchronous=NORMAL`)
+		return err
 	})
-	return sources, err
+}
+
+func commitRuntimeUpgrade(ctx context.Context, tx *sql.Tx, major int, artifact string) error {
+	var installed, count int
+	var data []byte
+	if err := tx.QueryRowContext(ctx, `SELECT coalesce((SELECT value FROM meta WHERE key='runtime_major'),'0'),(SELECT count(*) FROM provider_activations),(SELECT value FROM meta WHERE key='runtime_upgrade')`).Scan(&installed, &count, &data); err != nil {
+		return err
+	}
+	var plan runtimeUpgrade
+	if len(data) != 0 {
+		if err := json.Unmarshal(data, &plan); err != nil {
+			return err
+		}
+	}
+	if major == installed && !plan.Started {
+		if len(data) > 0 {
+			_, err := tx.ExecContext(ctx, `DELETE FROM meta WHERE key='runtime_upgrade'`)
+			return err
+		}
+		return nil
+	}
+	if count == 0 && installed < major && !plan.Started {
+		_, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO meta(key,value) VALUES('runtime_major',?)`, strconv.Itoa(major))
+		return err
+	}
+	if plan.Ticket.From != installed || plan.Ticket.To != major || plan.Ticket.Artifact != artifact || len(plan.Sources) != count || count == 0 {
+		return errors.New("provider pins require a prepared runtime upgrade for this exact build")
+	}
+	if !plan.Started {
+		p, err := runtimePreview(ctx, tx, major)
+		if err != nil {
+			return err
+		}
+		if err := p.verifyStopped(plan.Ticket); err != nil {
+			return err
+		}
+		for i, row := range p.activations {
+			if row.Activation != plan.Sources[i] {
+				return ErrAdmissionStale
+			}
+		}
+		plan.Started = true
+		raw, err := json.Marshal(plan)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE meta SET value=? WHERE key='runtime_upgrade'`, string(raw)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// RuntimeUpgradeSources returns only the committed work, before any normal
+// engine recovery. Do not touch existing pins on an ordinary restart.
+func (s *Store) RuntimeUpgradeSources(ctx context.Context, major int, artifact string) ([]private.Activation, error) {
+	var raw []byte
+	if err := s.Read().QueryRowContext(ctx, `SELECT (SELECT value FROM meta WHERE key='runtime_upgrade')`).Scan(&raw); err != nil {
+		return nil, err
+	}
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	var plan runtimeUpgrade
+	if err := json.Unmarshal(raw, &plan); err != nil {
+		return nil, err
+	}
+	if !plan.Started || plan.Ticket.To != major || plan.Ticket.Artifact != artifact {
+		return nil, ErrAdmissionStale
+	}
+	return plan.Sources, nil
 }
 
 // Use the activation rows as the journal for each switch. The plan remains
@@ -105,10 +142,14 @@ func (s *Store) FinishRuntimeUpgrade(ctx context.Context, major int, artifact st
 				return err
 			}
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO meta(key,value) VALUES('runtime_major',?),('runtime_install',?)`, strconv.Itoa(major), plan.Ticket.ID); err != nil {
+		receipt, err := json.Marshal(runtimeInstall{ID: plan.Ticket.ID, Targets: targets})
+		if err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `DELETE FROM meta WHERE key IN ('runtime_upgrade','runtime_fence')`)
+		if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO meta(key,value) VALUES('runtime_major',?),('runtime_install',?)`, strconv.Itoa(major), string(receipt)); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `DELETE FROM meta WHERE key IN ('runtime_upgrade','runtime_fence')`)
 		return err
 	})
 }
@@ -132,14 +173,30 @@ func claimRuntimeCheckpoint(ctx context.Context, tx *sql.Tx, session contract.Se
 	return summary, err
 }
 
-func (s *Store) VerifyRuntimeUpgrade(ctx context.Context, t RuntimeTicket) error {
+type runtimeInstall struct {
+	ID      string
+	Targets map[contract.AccountProvider]int64
+}
+
+func (s *Store) VerifyRuntimeUpgrade(ctx context.Context, t RuntimeTicket) (ProviderActivations, error) {
 	var installed int
-	var id string
-	if err := s.Read().QueryRowContext(ctx, `SELECT (SELECT value FROM meta WHERE key='runtime_major'),(SELECT value FROM meta WHERE key='runtime_install')`).Scan(&installed, &id); err != nil {
-		return err
+	var data []byte
+	var receipt runtimeInstall
+	if err := s.Read().QueryRowContext(ctx, `SELECT (SELECT value FROM meta WHERE key='runtime_major'),(SELECT value FROM meta WHERE key='runtime_install')`).Scan(&installed, &data); err != nil {
+		return ProviderActivations{}, err
 	}
-	if t.ID == "" || installed != t.To || t.ID != id {
-		return fmt.Errorf("runtime upgrade ticket was not installed")
+	if err := json.Unmarshal(data, &receipt); err != nil {
+		return ProviderActivations{}, err
 	}
-	return nil
+	if t.ID == "" || installed != t.To || t.ID != receipt.ID {
+		return ProviderActivations{}, fmt.Errorf("runtime upgrade ticket was not installed")
+	}
+	snapshot, err := s.ProviderActivations(ctx)
+	if err != nil {
+		return snapshot, err
+	}
+	if !maps.EqualFunc(receipt.Targets, snapshot.Providers, func(gen int64, row ProviderActivation) bool { return row.Serving() && row.Generation == gen }) {
+		return snapshot, ErrAdmissionStale
+	}
+	return snapshot, nil
 }

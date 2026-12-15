@@ -101,11 +101,11 @@ func (b *Boxes) compressedBinary(encoding podman.BinaryEncoding) ([]byte, error)
 }
 
 func (b *Boxes) binarySum() (string, error) {
-	b.binOnce.Do(func() { b.binSum, b.binErr = executableSum() })
+	b.binOnce.Do(func() { b.binSum, b.binErr = ExecutableSum() })
 	return b.binSum, b.binErr
 }
 
-func executableSum() (string, error) {
+func ExecutableSum() (string, error) {
 	binary, err := readExecutable()
 	if err != nil {
 		return "", err

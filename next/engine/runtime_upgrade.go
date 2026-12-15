@@ -20,7 +20,7 @@ type UpgradeSupervisor interface {
 // for the one runtime that might exist. Never retry an uncertain launch with
 // the same generation, even if the account has not changed.
 func UpgradeRuntimes(ctx context.Context, st *store.Store, host UpgradeSupervisor, major int, artifact string) error {
-	sources, err := st.BeginRuntimeUpgrade(ctx, major, artifact)
+	sources, err := st.RuntimeUpgradeSources(ctx, major, artifact)
 	if err != nil || len(sources) == 0 {
 		return err
 	}

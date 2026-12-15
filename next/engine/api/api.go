@@ -24,10 +24,11 @@ import (
 )
 
 type API struct {
-	service Service
-	methods map[contract.Method]method
-	Build   string
-	Restart *contract.EngineRestart
+	service     Service
+	maintenance func(context.Context, MaintenanceRequest) (store.RuntimeTicket, *contract.Error)
+	methods     map[contract.Method]method
+	Build       string
+	Restart     *contract.EngineRestart
 	// RoomName names a room, so a session that names its own room by name acts in it.
 	RoomName   func(contract.RoomID) contract.RoomName
 	model      func(Caller) http.Handler
@@ -524,6 +525,9 @@ func (a *API) handler(c Caller) http.Handler {
 		})
 	}
 	// Never on the web listener, which Connect carries off the host.
+	if owner(c) && !c.Web && a.maintenance != nil {
+		runCall(mux, RuntimeMaintenance, a.maintenance)
+	}
 	if owner(c) && !c.Web && a.localModel != nil {
 		mux.Handle("/model/", a.localModel)
 	}
