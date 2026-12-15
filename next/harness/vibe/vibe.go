@@ -37,8 +37,8 @@ type Harness struct {
 	sections       []contract.ContextSection
 	baseline       map[string]string
 	lastCompaction string
-	tools          acp.LoadedTools
-	turn           *turn
+
+	turn *turn
 }
 
 func (h *Harness) StateLost() bool { return h.lost.Load() }
@@ -100,16 +100,6 @@ func (h *Harness) Bind(_ context.Context, binding contract.ConversationStart) er
 		h.bound = true
 	}
 	return nil
-}
-
-// RecordToolHelp only sees Dyna's direct help calls. Native search and its
-// history belong to Vibe and aren't exposed as verified MCP lookups.
-func (h *Harness) RecordToolHelp(server, tool string) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.turn != nil && h.turn.current != nil {
-		h.tools = h.tools.Remember(server, tool)
-	}
 }
 
 func (h *Harness) SetPromptSections(_ context.Context, sections []contract.ContextSection) error {

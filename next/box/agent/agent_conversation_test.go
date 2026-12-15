@@ -208,7 +208,7 @@ func testWorkflowWorker(t *testing.T, readOnly bool) {
 		want = append(want, "github_read")
 	}
 	slices.Sort(want)
-	if got := slices.DeleteFunc(requestTools(t, requests[0]), func(name string) bool { return name == "__pi_deferred_placeholder__" }); !slices.Equal(got, want) {
+	if got := requestTools(t, requests[0]); !slices.Equal(got, want) {
 		t.Fatalf("tools %v, want %v", got, want)
 	}
 	// A writer can run a command in its own tree, not start a session or host job.

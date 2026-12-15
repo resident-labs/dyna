@@ -8,7 +8,6 @@
 //	tool           a tool call that asks permission, completes, then "tool done"
 //	sandbox-image  read sample.jpg from the sandbox without reading stdin until MCP answers
 //	addon-check    ping only the scoped fixture MCP server
-//	dyna-check     read compact action help, then call the same Dyna tool twice
 //	role-check     report scoped MCP calls and native session ID
 //	role-tools     list sandbox tools after an unlisted job call is refused
 //	role-result    submit a structured workflow result through MCP
@@ -319,13 +318,8 @@ func (a *agent) handle(id json.RawMessage, method string, raw json.RawMessage) {
 		if _, rest, ok := strings.Cut(text, "\n\nUser message:\n"); ok {
 			text = rest
 		}
-		if text == "sandbox-image-help" {
-			result, err := a.servers["sandbox"].call("tool_search", map[string]any{"server": "sandbox", "tool": "read"})
-			if err != nil || result.IsError || !a.directHelp() {
-				a.fail(id, -32603, "help refused")
-				return
-			}
-			a.update(map[string]any{"sessionUpdate": "compaction_update", "status": "completed", "compactionId": "after-help"})
+		if text == "sandbox-image-compact" {
+			a.update(map[string]any{"sessionUpdate": "compaction_update", "status": "completed", "compactionId": "after-image"})
 			text = "sandbox-image"
 		}
 		if text == "sandbox-image" {
@@ -482,33 +476,6 @@ func (a *agent) prompt(id json.RawMessage, text string, steered, held chan strin
 			return
 		}
 		a.text("addon OK")
-		a.end(id, "end_turn")
-		return
-	}
-	if strings.Contains(text, "dyna-check") {
-		for _, lookup := range []struct {
-			args map[string]any
-			want string
-		}{
-			{map[string]any{"query": "goal"}, "dyna / goal"},
-			{map[string]any{"server": "dyna", "tool": "goal"}, `"inputSchema"`},
-		} {
-			result, err := a.servers["sandbox"].call("tool_search", lookup.args)
-			if err != nil || result.IsError || len(result.Content) == 0 || !strings.Contains(result.Content[0].Text, lookup.want) {
-				a.fail(id, -32603, "Dyna discovery failed")
-				return
-			}
-		}
-		for _, action := range []string{"help", "list", "list"} {
-			result, err := a.servers["dyna"].call("goal", map[string]any{"action": action})
-			if err != nil || result.IsError || len(result.Content) == 0 {
-				a.fail(id, -32603, "Dyna call refused: "+action)
-				return
-			}
-			if action != "help" {
-				a.text(result.Content[0].Text)
-			}
-		}
 		a.end(id, "end_turn")
 		return
 	}
@@ -816,9 +783,4 @@ func merge(a, b map[string]any) map[string]any {
 	maps.Copy(out, a)
 	maps.Copy(out, b)
 	return out
-}
-
-func (a *agent) directHelp() bool {
-	result, err := a.servers["dyna"].call("post", map[string]any{"action": "help"})
-	return err == nil && !result.IsError && len(result.Content) > 0
 }

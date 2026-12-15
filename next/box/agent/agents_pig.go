@@ -34,8 +34,16 @@ type agentBox struct {
 	GitHub *http.Client
 }
 
+// Agent grants never fall back to normal session defaults or native tools.
+func validAgentTools(tools []string) bool {
+	return len(tools) > 0 && !slices.ContainsFunc(tools, func(name string) bool { return !slices.Contains(contract.AgentTools, name) })
+}
+
 // openAgent opens the role's local PiG session with exactly its workspace grants.
 func openAgent(ctx context.Context, box agentBox, models ModelsConfig, turn contract.AgentTurn, dir string, schema *jsonschema.Schema, toolCall func()) (agentSession, error) {
+	if !validAgentTools(turn.Tools) {
+		return nil, errors.New("workflow needs explicit workspace tool grants")
+	}
 	agentDir, workdir, core, notice, post := box.AgentDir, box.Workdir, box.Core, box.Notice, box.Post
 	folder := filepath.Join(agentDir, "agents", turn.Key())
 	if err := os.MkdirAll(folder, 0700); err != nil {

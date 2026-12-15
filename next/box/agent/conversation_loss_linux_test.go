@@ -142,7 +142,7 @@ func TestAgyConversationSurvivesLinkButNotInterruptedProcess(t *testing.T) {
 			if result.Turn != tc.id || result.Outcome != tc.outcome || tc.id == "retry" && result.Final != "intact" {
 				t.Fatalf("unexpected terminal output: %+v", result)
 			}
-			if tc.id == "tools" && (!strings.Contains(result.Final, `"read":true`) || !strings.Contains(result.Final, `"post":true`)) {
+			if tc.id == "tools" && (!strings.Contains(result.Final, `"read":true`) || !strings.Contains(result.Final, `"post":false`)) {
 				t.Fatalf("first prompt lacked working MCP: %s", result.Final)
 			}
 			c.runner.turns.Wait()
@@ -164,7 +164,7 @@ func TestAgyConversationSurvivesLinkButNotInterruptedProcess(t *testing.T) {
 	if connections.Load() != 2 || !slices.Equal(receipts, []contract.DeliverySeq{1, 1, 2, 3, 4, 5}) || !strings.Contains(transcript.String(), `"stopReason":"error"`) || !strings.Contains(transcript.String(), "crash") {
 		t.Fatalf("connections %d, receipts %v, transcript %d bytes", connections.Load(), receipts, transcript.Len())
 	}
-	if !slices.Equal(tools, []string{"read", "write", "bash", "mcp__dyna__post"}) {
+	if !slices.Equal(tools, []string{"read", "write", "bash"}) {
 		t.Fatalf("first prompt calls: %v", tools)
 	}
 	var methods []string

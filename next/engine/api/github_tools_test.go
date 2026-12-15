@@ -2,11 +2,9 @@ package api
 
 import (
 	"context"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 
@@ -27,7 +25,7 @@ type githubToolsService struct {
 
 func (s *githubToolsService) GitHubTools() http.Handler { return s.tools }
 
-// A box socket passes /github/ to the service's GitHub tools. Without them it says why, and the owner's socket has no such route.
+// The private GitHub read handler is available only through the box socket.
 func TestBoxSocketServesGitHubTools(t *testing.T) {
 	var reached []string
 	service := &githubToolsService{tools: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -39,7 +37,7 @@ func TestBoxSocketServesGitHubTools(t *testing.T) {
 		t.Helper()
 		server := httptest.NewServer(a.handler(c))
 		defer server.Close()
-		response, err := http.Post(server.URL+"/github/", "application/json", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+		response, err := http.Post(server.URL+contract.GitHubReadPath, "application/json", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -47,7 +45,7 @@ func TestBoxSocketServesGitHubTools(t *testing.T) {
 		data, _ := io.ReadAll(response.Body)
 		return response.StatusCode, string(data)
 	}
-	if status, _ := get(New(service, nil), boxCaller); status != http.StatusAccepted || len(reached) != 1 || reached[0] != "POST /github/" {
+	if status, _ := get(New(service, nil), boxCaller); status != http.StatusAccepted || len(reached) != 1 || reached[0] != "POST "+contract.GitHubReadPath {
 		t.Fatalf("box: %d %v", status, reached)
 	}
 	if status, body := get(New(service, nil), Caller{Principal: contract.Principal{Kind: contract.PrincipalOwner}}); status != http.StatusNotFound || len(reached) != 1 {
@@ -71,8 +69,7 @@ func (s *githubWritesService) GitHubWritesOf(_ context.Context, room contract.Ro
 	return s.byRoom[room], nil
 }
 
-// The writes a box's request may make are those of the room its socket was opened for. A room named in the request's headers,
-// query or body changes nothing, a room with none gets none, and the read path gets none.
+// Neither old model path is served and the remaining handler is always read-only.
 func TestGitHubToolsGetTheSocketsRoomWrites(t *testing.T) {
 	var seen []contract.GitHubWrites
 	service := &githubWritesService{byRoom: map[contract.RoomID]contract.GitHubWrites{
@@ -100,40 +97,8 @@ func TestGitHubToolsGetTheSocketsRoomWrites(t *testing.T) {
 	call("room_b", "/github/")
 	// A workflow agent's path reads only, whatever its room allows.
 	call("room_a", contract.GitHubReadPath)
-	if len(seen) != 3 || !seen[0].On() || !seen[0].Allows("acme/app") || seen[1].On() || seen[2].On() {
+	if len(seen) != 1 || seen[0].On() {
 		t.Fatalf("grants seen: %+v", seen)
-	}
-}
-
-// A box socket serves GitHub's tools at /github/ in full and at /github-agy/ as agy declares them: github_help is in the second
-// listing and not in the first, from the service's one handler.
-func TestBoxSocketServesTheAgyGitHubListing(t *testing.T) {
-	handler, err := githubmcp.Handler(t.Context(), "token", transportFunc(func(*http.Request) (*http.Response, error) { return nil, errors.New("a listing reached GitHub") }), nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := httptest.NewServer(New(&githubToolsService{tools: handler}, nil).handler(Caller{Principal: contract.Principal{Kind: contract.PrincipalSession, Session: "ses_a"}, Box: "box_a", Room: "room_a"}))
-	defer server.Close()
-	names := func(path string) []string {
-		t.Helper()
-		session, err := mcp.NewClient(&mcp.Implementation{Name: "agy", Version: "test"}, nil).Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: server.URL + path}, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer session.Close()
-		listed, err := session.ListTools(t.Context(), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var names []string
-		for _, tool := range listed.Tools {
-			names = append(names, tool.Name)
-		}
-		return names
-	}
-	full, agy := names("/github/"), names(contract.GitHubAgyPath)
-	if slices.Contains(full, "github_help") || !slices.Contains(agy, "github_help") || !slices.Contains(full, "search_code") || len(agy) != len(full)+1 {
-		t.Fatalf("full %v\nagy %v", full, agy)
 	}
 }
 
@@ -147,7 +112,7 @@ func TestBoxSocketAlwaysRefusesLegacyAgyExit(t *testing.T) {
 	}
 }
 
-func TestAgyAgentGetsCompactReadOnlyGitHubTools(t *testing.T) {
+func TestAgentGetsPinnedReadOnlyGitHubTools(t *testing.T) {
 	c := testConversation
 	c.Agent = "wf-a"
 	c.Activation.Provider = contract.ProviderAgy
@@ -164,7 +129,12 @@ func TestAgyAgentGetsCompactReadOnlyGitHubTools(t *testing.T) {
 	a := New(service, nil)
 	a.SetConversations(&conversationEngine{turn: "turn-1"})
 	h := a.Conversation(c, nil, keep(t))
-	if w := send(h, "POST", contract.GitHubReadPath, nil, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`); w.Code != http.StatusOK || path != contract.GitHubAgyPath {
+	for _, turn := range []string{"", "previous"} {
+		if w := send(h, "POST", contract.GitHubReadPath, map[string]string{contract.TurnHeader: turn}, `{}`); w.Code == http.StatusOK || path != "" {
+			t.Fatalf("accepted %q: %d", turn, w.Code)
+		}
+	}
+	if w := send(h, "POST", contract.GitHubReadPath, map[string]string{contract.TurnHeader: "turn-1"}, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`); w.Code != http.StatusOK || path != contract.GitHubReadPath {
 		t.Fatalf("got %d, path %q", w.Code, path)
 	}
 }

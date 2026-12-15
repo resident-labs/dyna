@@ -18,8 +18,6 @@ import (
 	"github.com/MichaelKinsy/PiG/coding/extension"
 	"github.com/resident-labs/dyna/box/compute"
 	"github.com/resident-labs/dyna/box/dynaext"
-	"github.com/resident-labs/dyna/box/dynamcp"
-	"github.com/resident-labs/dyna/box/post"
 	"github.com/resident-labs/dyna/box/shell"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/harness/pig"
@@ -253,12 +251,6 @@ func TestPiGBashEndPostAndTaskCompletedFromToolResult(t *testing.T) {
 	dir := t.TempDir()
 	agentDir := pigtest.AgentDir(t, model, "")
 	sessions := t.TempDir()
-	dyna, err := dynamcp.New(func(context.Context, contract.Method, []byte) ([]byte, *contract.Error) {
-		return []byte(`{}`), nil
-	}, nil, post.Preparer{Dir: dir})
-	if err != nil {
-		t.Fatal(err)
-	}
 	completed := &taskCompletedTracker{}
 	disp := computeDispatcherFunc(func(_ context.Context, req contract.ToolRequest) contract.ToolResult {
 		return contract.ToolResult{
@@ -273,8 +265,8 @@ func TestPiGBashEndPostAndTaskCompletedFromToolResult(t *testing.T) {
 		Model: contract.ModelChoice{Provider: contract.ModelProviderAnthropic, ID: "test-model", Thinking: contract.ThinkingLow},
 		New:   true, Bare: true, SkipBuiltinTools: true,
 		TaskCompleted: completed.Completed,
-		Extensions: []extension.InlineExtension{dynaext.Extension(dynaext.Config{
-			Tools: disp, Dyna: dyna, Turn: func() contract.TurnID { return currentTurn }, OnTaskCompleted: completed.Record,
+		Extensions: []extension.InlineExtension{dynaext.Workspace(dynaext.Config{
+			Tools: disp, Turn: func() contract.TurnID { return currentTurn }, OnTaskCompleted: completed.Record,
 		})},
 	})
 	if err != nil {

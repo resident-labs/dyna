@@ -122,9 +122,8 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 	runner.Attach = func(ctx context.Context, input contract.TurnInput) (contract.TurnInput, error) {
 		return remote.Attach(ctx, runner.Turn(), input)
 	}
-	interrupts := dynaext.NewInterrupts()
+
 	runner.Steered = func(sender contract.Interrupt) {
-		interrupts.Send(sender)
 		// Do not block stop or steer handling on a disconnected box.
 		limited, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
@@ -132,35 +131,15 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 			log.Printf("step aside: %v", err)
 		}
 	}
-	dyna, err := remote.Dyna(hello.Discord, runner.Turn)
-	if err != nil {
-		return nil, err
-	}
 	mux := http.NewServeMux()
 	var sandbox *sandboxmcp.Server
-	var discovery *toolDiscovery
+
 	if hello.Harness != contract.HarnessPig {
 		sandbox = sandboxmcp.New(remote, runner.Turn, nil)
-		if hello.Harness == contract.HarnessAgy {
-			discovery = newToolDiscovery(client.http, hello, sandbox, runner.Turn, contract.GitHubAgyPath)
-		} else {
-			// Vibe discovers tools natively. Only direct Dyna help is observable,
-			// so expose no sandbox search and no remote discovery paths here.
-			discovery = &toolDiscovery{turn: runner.Turn, local: map[string][]sandboxmcp.Tool{}}
-		}
-		for _, tool := range dyna.Tools() {
-			schema, _ := json.Marshal(tool.InputSchema)
-			discovery.local["dyna"] = append(discovery.local["dyna"], sandboxmcp.Tool{Name: tool.Name, Description: tool.Description, InputSchema: schema})
-		}
-		dyna.OnHelp = func(tool string) { discovery.note("dyna", tool) }
 		mux.Handle(agySandboxPath, sandbox)
-		mux.Handle(agyDynaPath, dyna.Agy())
-	} else {
-		mux.Handle("/dyna/", dyna)
 	}
 	var server *conversationServer
 	if hello.Harness == contract.HarnessVibe {
-		grantMCP(mux, client, hello, contract.GitHubAgyPath)
 		server, err = serveScoped(ctx, runner.ModelPin, mux)
 	} else {
 		server, err = serveConversation(ctx, client.http, runner.ModelPin, mux)
@@ -200,18 +179,6 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 			return nil, err
 		}
 		runner.Models = writeModels
-		d := pig.DynaServer(dyna.Description(), !hello.Root)
-		d.URL, d.Headers = server.URL+"/dyna/", server.Headers
-		servers := server.roomMCP(hello.MCP)
-		servers["dyna"] = d
-		if _, taken := servers["github"]; hello.GitHub && !taken {
-			github := pig.GitHubServer()
-			github.URL, github.Headers = server.URL+"/github/", server.Headers
-			servers["github"] = github
-		}
-		if err := pig.WriteMCPConfig(filepath.Join(agentDir, "mcp.json"), servers); err != nil {
-			return nil, err
-		}
 		marker := filepath.Join(home, "handoff-gen")
 		// The file we just opened will be the first turn's conversation.
 		// Bind supplies the text, not a second native session.
@@ -240,10 +207,10 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 		session, err := pig.Open(ctx, pig.Config{
 			Dir: cwd, AgentDir: agentDir, SessionDir: sessions, Model: hello.Model, CompactTokens: hello.CompactTokens,
 			Instructions: hello.Instructions, ModelInstructions: hello.ModelInstructions, Notice: notice, RestoreSkills: client.restoreSkills,
-			New: resume == "", Resume: resume, Bare: true, MCPDir: agentDir, SkipBuiltinTools: true,
-			TaskCompleted: func(turn contract.TurnID) bool { return dyna.TaskCompleted(turn) || completed.Completed(turn) },
-			Extensions: []extension.InlineExtension{dynaext.Extension(dynaext.Config{
-				Tools: remote, Dyna: dyna, Turn: runner.Turn, ReadImage: readImage, Interrupts: interrupts, OnTaskCompleted: completed.Record,
+			New: resume == "", Resume: resume, Bare: true, Tools: contract.CoreTools, SkipBuiltinTools: true,
+			TaskCompleted: completed.Completed,
+			Extensions: []extension.InlineExtension{dynaext.Workspace(dynaext.Config{
+				Tools: remote, Turn: runner.Turn, ReadImage: readImage, OnTaskCompleted: completed.Record,
 			})},
 		})
 		if err != nil {
@@ -266,19 +233,17 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 		c.native = hs
 	case contract.HarnessAgy, contract.HarnessVibe:
 		servers := []acp.MCPServer{
-			{Name: "dyna", URL: server.URL + agyDynaPath, Headers: server.Headers},
 			{Name: "sandbox", URL: server.URL + agySandboxPath, Headers: server.Headers},
 		}
-		servers = append(servers, server.acpMCP(hello, contract.GitHubAgyPath)...)
+
 		startup, cancel := context.WithTimeout(ctx, box.SessionStartupBudget)
 		defer cancel()
 		if hello.Harness == contract.HarnessVibe {
 			cfg := w.vibeConfig(hello, home, cwd, sessions, resume, servers)
 			cfg.ReadFiles, cfg.Activity, cfg.Finished = remote.ReadFiles, activity.set, activity.finish
-			cfg.RestoreSkills, cfg.RestoreToolHelp = client.restoreSkills, discovery.help
+			cfg.RestoreSkills = client.restoreSkills
 			h, err := vibe.Prepare(cfg)
 			if err == nil {
-				discovery.loaded = h.RecordToolHelp
 				sandbox.BindImageCheck(h.Vision)
 				err = h.Connect(startup)
 			}
@@ -296,7 +261,7 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 		}
 		cfg := w.agyConfig(hello, home, cwd, sessions, resume, servers)
 		cfg.Notice, cfg.ReadFiles, cfg.SearchWeb = notice, remote.ReadFiles, hello.SearchWeb
-		cfg.RestoreSkills, cfg.RestoreToolHelp = client.restoreSkills, discovery.help
+		cfg.RestoreSkills = client.restoreSkills
 		session, err := startAgySession(startup, cfg, activity)
 		if err == agy.ErrStateLost {
 			transcript.forgetConversation()
@@ -305,7 +270,7 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 		if err != nil {
 			return nil, err
 		}
-		discovery.loaded = session.RecordToolHelp
+
 		sandbox.BindAgy(session.Harness)
 		reporter.stateLost = session.StateLost
 		c.native = session
@@ -503,26 +468,10 @@ func (c conversationReporter) TurnOutput(ctx context.Context, result contract.Tu
 	}
 }
 
-// acpMCP uses exactly the room grant and private headers used for PiG. A
-// room server named github takes precedence over the engine's GitHub route.
-func (s *conversationServer) acpMCP(hello contract.RuntimeHello, githubPath string) []acp.MCPServer {
-	room := s.roomMCP(hello.MCP)
-	servers := make([]acp.MCPServer, 0, len(room)+1)
-	for _, name := range hello.MCP {
-		grant := room[name]
-		servers = append(servers, acp.MCPServer{Name: name, URL: grant.URL, Headers: grant.Headers})
-	}
-	if _, taken := room["github"]; hello.GitHub && !taken {
-		servers = append(servers, acp.MCPServer{Name: "github", URL: s.URL + githubPath, Headers: s.Headers})
-	}
-	return servers
-}
-
 func (w conversationWorker) agyConfig(hello contract.RuntimeHello, home, cwd, sessions, resume string, servers []acp.MCPServer) agy.Config {
 	cfg := agy.Config{
 		Binary: w.agyBinary, Proxy: w.proxy, GeminiDir: filepath.Join(home, "agy"), AccountDir: w.accountDir, Dir: cwd, SessionDir: sessions,
 		Model: hello.Model, Instructions: hello.Instructions, ModelInstructions: hello.ModelInstructions, MCPServers: servers, New: resume == "",
-		GitHub: hello.GitHub,
 	}
 	if resume != "" {
 		cfg.Resume, cfg.HandoffGen = resume, hello.Generation

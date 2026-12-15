@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"slices"
 	"strings"
 	"sync"
 
@@ -239,13 +238,4 @@ func (a *acpAgent) roleTools(tools []extension.ToolDefinition, list []sandboxmcp
 		return nil, false
 	}}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { transport.Serve(w, r, endpoint) })
-}
-
-func grantMCP(mux *http.ServeMux, client *Client, hello contract.RuntimeHello, githubPath string) {
-	if len(hello.MCP) > 0 {
-		mux.Handle(contract.RuntimeMCPPath, roomMCPRoute(client.http.Transport))
-	}
-	if hello.GitHub && !slices.Contains(hello.MCP, "github") {
-		mux.Handle(githubPath, modelRoute(client.http.Transport))
-	}
 }

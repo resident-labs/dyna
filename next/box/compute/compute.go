@@ -85,16 +85,13 @@ func (b bound) Call(ctx context.Context, req contract.ToolRequest) contract.Tool
 // NotRun is the answer to a call whose turn stopped before it began, such as a write that waited behind an earlier one.
 const NotRun = "The turn was stopped before this call began, so it did not run."
 
-// sessionTools are a session's own workspace tools, which a scope with no Tools grants.
-var sessionTools = []string{"read", "write", "edit", "bash", "job"}
-
 // Call runs one call in scope, if the scope grants its tool. It takes only the cancellation of ctx, as a call that crossed
 // a transport would: what the caller's context carries, such as its harness's working folder, does not reach the tool. A
 // call whose ctx has ended does nothing.
 func (e *Executor) Call(ctx context.Context, scope contract.ToolScope, req contract.ToolRequest) contract.ToolResult {
 	granted := scope.Tools
 	if granted == nil {
-		granted = sessionTools
+		granted = contract.CoreTools
 	}
 	if !slices.Contains(granted, req.Tool) {
 		return contract.ToolResult{Error: "Unknown tool. Valid tools: " + strings.Join(granted, ", ")}
@@ -436,7 +433,7 @@ func Tools(worker bool, names []string) []extension.ToolDefinition {
 	}
 	all["job"] = extension.ToolDefinition{Name: "job", Label: "job", Description: jobDescription, PromptSnippet: "Read, stop or list background jobs", Parameters: json.RawMessage(shell.JobParameters), OutputSchema: jobSchema}
 	if names == nil {
-		names = sessionTools
+		names = contract.CoreTools
 	}
 	var definitions []extension.ToolDefinition
 	for _, name := range names {

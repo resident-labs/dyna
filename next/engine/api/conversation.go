@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"io"
 	"net/http"
 	"path/filepath"
 	"slices"
@@ -12,7 +11,6 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/resident-labs/dyna/box/dynamcp"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/contract/private"
 )
@@ -229,13 +227,11 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 	})
 	transcriptDir := filepath.Join("conversations", c.Generation)
 
-	githubPaths := []string{"/github/", contract.GitHubAgyPath}
 	if c.Agent != "" {
 		// An agent has its own turn ID and transcript. It may not finish a session turn,
 		// acknowledge a delivery, obtain a provider exit or call the session's tools.
 		transcriptDir = filepath.Join("agents", c.Agent, c.Generation)
 
-		githubPaths = []string{contract.GitHubReadPath}
 		conversationCall(mux, contract.MethodAgentStarted, pinCheck, func(req contract.AgentStartedRequest) (Pin, *contract.Error) {
 			return Pin{Turn: contract.TurnID(req.ID)}, namesTurn(contract.TurnID(req.ID))
 		}, func(ctx context.Context, req contract.AgentStartedRequest) (contract.AgentStartedResponse, *contract.Error) {
@@ -355,13 +351,6 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 			var result contract.ComputeAnswerRequest
 			var problem *contract.Error
 			switch {
-			case call.Tool != nil && strings.HasPrefix(call.Tool.Tool, "mcp__dyna__"):
-				if c.Agent != "" {
-					problem = forbidden()
-				} else {
-					tool := a.dynaTool(r.Context(), c, call)
-					result.Tool = &tool
-				}
 			case c.Agent != "" && call.Tool != nil && call.Tool.Tool == "post":
 				result, problem = a.agentPost(r.Context(), c, call)
 			default:
@@ -424,6 +413,13 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 		if req.Turn != call.Turn || req.Call == "" {
 			return &contract.Error{Code: contract.ErrInvalid, Message: "a tool call names its turn and a call ID"}
 		}
+		if c.Agent == "" {
+			if !slices.Contains(contract.CoreTools, req.Tool) {
+				return forbidden()
+			}
+		} else if req.Tool != "post" && !slices.Contains(contract.AgentTools, req.Tool) {
+			return forbidden()
+		}
 		if r.Header.Get(contract.CanEndTurnHeader) == "1" {
 			call.CanEndTurn = true
 		}
@@ -462,102 +458,23 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 			return contract.ComputeContextResponse{Sections: answer.Context}
 		})
 	}
-	// GitHub's tools as the room allows them. Starting a session and listing them is the conversation's; anything else, a tool
-	// call above all, is the active turn's.
-	githubCaller := Caller{Principal: caller, Room: c.Room}
-	for _, path := range githubPaths {
-		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
-			var pin Pin
-			if r.Method == http.MethodPost {
-				body, bootstrap, ok := mcpBody(w, r)
-				if !ok {
-					writeError(w, invalid())
-					return
-				}
-				r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
-				if !bootstrap {
-					if pin.Turn = contract.TurnID(r.Header.Get(contract.TurnHeader)); pin.Turn == "" {
-						writeError(w, &contract.Error{Code: contract.ErrInvalid, Message: "a tool call names its turn"})
-						return
-					}
-				}
-			}
-			if !check(w, r, pin) {
+	// Read-only agents pin even GitHub initialization to their current attempt.
+	if c.Agent != "" {
+		mux.HandleFunc(contract.GitHubReadPath, func(w http.ResponseWriter, r *http.Request) {
+			turn := contract.TurnID(r.Header.Get(contract.TurnHeader))
+			if problem := namesTurn(turn); problem != nil {
+				writeError(w, problem)
 				return
 			}
-			// The binding chooses compact descriptions, never the write grant.
-			readOnly := path == contract.GitHubReadPath
-			if readOnly && (c.Activation.Provider == contract.ProviderAgy || c.Activation.Provider == contract.ProviderVibe) {
-				r.URL.Path = contract.GitHubAgyPath
+			if check(w, r, Pin{Turn: turn}) {
+				a.githubRead(Caller{Principal: caller, Room: c.Room}, w, r)
 			}
-			a.githubTools(githubCaller, w, r, readOnly, pin.Turn != "")
 		})
 	}
-	// The room's MCP servers, which compute runs: like GitHub's, starting a session and listing the tools is the conversation's,
-	// and anything else is the active turn's. The box holds each server's session, so none is issued here and nothing streams.
-	mux.HandleFunc(contract.RuntimeMCPPath+"{server}/", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			w.Header().Set("Allow", http.MethodPost)
-			w.WriteHeader(http.StatusMethodNotAllowed)
-			return
-		}
-		body, bootstrap, ok := mcpBody(w, r)
-		if !ok {
-			writeError(w, invalid())
-			return
-		}
-		// One message a request, as MCP has been since 2025-06-18: a batch's answers would add up past any bound. mcpBody
-		// writes a batch again as an array.
-		if bytes.HasPrefix(body, []byte("[")) {
-			writeError(w, &contract.Error{Code: contract.ErrInvalid, Message: "a room MCP server takes one JSON-RPC message a request, never a batch"})
-			return
-		}
-		call := contract.ComputeCall{MCP: &contract.ComputeMCP{Server: r.PathValue("server"), Body: body}}
-		if !bootstrap {
-			if call.Turn = contract.TurnID(r.Header.Get(contract.TurnHeader)); call.Turn == "" {
-				writeError(w, &contract.Error{Code: contract.ErrInvalid, Message: "a tool call names its turn"})
-				return
-			}
-		}
-		// The engine checks the pin with the conversation's grant of servers, in one read.
-		answer, problem := a.conversations.Compute(r.Context(), c, call)
-		if problem != nil {
-			writeError(w, problem)
-			return
-		}
-		if len(answer.MCP) == 0 {
-			w.WriteHeader(http.StatusAccepted)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(answer.MCP)
-	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, &contract.Error{Code: contract.ErrNotFound, Message: "route not found"})
 	})
 	return mux
-}
-
-// dynaTool runs a runtime's call of a Dyna tool, checked to its live turn, in the engine through the session's own methods.
-// Only a call that reads the session's files or drives its desktop goes to compute, as the runtime sent it.
-func (a *API) dynaTool(ctx context.Context, c Conversation, call contract.ComputeCall) contract.ToolResult {
-	forward := a.sessionForward(c)
-	direct := func(ctx context.Context, method contract.Method, body []byte) ([]byte, *contract.Error) {
-		return a.conversations.RuntimeTool(ctx, c, *call.Tool, func() ([]byte, *contract.Error) { return forward(ctx, method, body) })
-	}
-	return dynamcp.RunInEngine(ctx, *call.Tool, c.Room, direct, func(ctx context.Context) contract.ToolResult {
-		if problem := a.conversations.CheckConversation(ctx, c, Pin{Turn: call.Turn}); problem != nil {
-			return contract.ToolResult{Error: problem.Message}
-		}
-		answer, problem := a.conversations.Compute(ctx, c, call)
-		if problem != nil {
-			return contract.ToolResult{Error: problem.Message}
-		}
-		if answer.Tool == nil {
-			return contract.ToolResult{Error: "compute answered the call without its result"}
-		}
-		return *answer.Tool
-	})
 }
 
 // An agent may post only to its own workflow parent. The attempt, not
@@ -623,49 +540,4 @@ func namesTurn(turn contract.TurnID) *contract.Error {
 		return &contract.Error{Code: contract.ErrInvalid, Message: "the request names no turn"}
 	}
 	return nil
-}
-
-// mcpBootstrap are the MCP methods a runtime may send outside a turn: they start a session and list the tools, and change nothing.
-var mcpBootstrap = []string{"initialize", "notifications/initialized", "tools/list", "ping"}
-
-// mcpBody reads an MCP request body, one JSON-RPC message or a batch, and says whether every message in it is a bootstrap
-// method. The body it returns is written again from what it read, so the MCP server parses exactly the methods checked here:
-// a repeated key is gone, and a key JSON-RPC does not have is refused. ok is false for a body that is not JSON-RPC messages.
-func mcpBody(w http.ResponseWriter, r *http.Request) (body []byte, bootstrap, ok bool) {
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<20))
-	if err != nil {
-		return nil, false, false
-	}
-	var messages []map[string]json.RawMessage
-	raw = bytes.TrimSpace(raw)
-	batch := len(raw) > 0 && raw[0] == '['
-	if batch {
-		err = json.Unmarshal(raw, &messages)
-	} else {
-		var one map[string]json.RawMessage
-		err = json.Unmarshal(raw, &one)
-		messages = []map[string]json.RawMessage{one}
-	}
-	if err != nil || len(messages) == 0 || slices.ContainsFunc(messages, func(m map[string]json.RawMessage) bool { return m == nil }) {
-		return nil, false, false
-	}
-	bootstrap = true
-	for _, m := range messages {
-		// Only JSON-RPC's own keys, as spelled: a decoder that matches keys without regard to case cannot read a second method.
-		for key := range m {
-			if !slices.Contains([]string{"jsonrpc", "id", "method", "params", "result", "error"}, key) {
-				return nil, false, false
-			}
-		}
-		var method string
-		if json.Unmarshal(m["method"], &method) != nil || !slices.Contains(mcpBootstrap, method) {
-			bootstrap = false
-		}
-	}
-	if batch {
-		body, err = json.Marshal(messages)
-	} else {
-		body, err = json.Marshal(messages[0])
-	}
-	return body, bootstrap, err == nil
 }

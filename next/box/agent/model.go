@@ -139,7 +139,7 @@ func modelRoute(transport http.RoundTripper) http.Handler {
 		Director: func(r *http.Request) {
 			r.URL.Scheme = "http"
 			r.URL.Host = "dyna"
-			if !strings.HasPrefix(r.URL.Path, "/git/") && !strings.HasPrefix(r.URL.Path, "/github/") && !strings.HasPrefix(r.URL.Path, contract.GitHubAgyPath) && !strings.HasPrefix(r.URL.Path, contract.GitHubReadPath) {
+			if !strings.HasPrefix(r.URL.Path, "/git/") {
 				r.URL.Path = "/model" + r.URL.Path
 				if r.URL.RawPath != "" {
 					r.URL.RawPath = "/model" + r.URL.RawPath

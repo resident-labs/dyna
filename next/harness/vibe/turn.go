@@ -83,9 +83,6 @@ func (h *Harness) writeContext(text *strings.Builder, current map[string]string)
 func (h *Harness) blocks(ctx context.Context, id contract.TurnID, inputs []contract.TurnInput, current map[string]string) ([]map[string]any, map[string]any, error) {
 	var text strings.Builder
 	update := h.writeContext(&text, current)
-	if h.lastCompaction != "" && h.baseline == nil {
-		text.WriteString(h.tools.Reference(ctx, h.cfg.RestoreToolHelp))
-	}
 	for i, input := range inputs {
 		body := input.Text
 		if i == 0 && h.carried != "" {
@@ -316,7 +313,6 @@ func (h *Harness) notify(method string, params json.RawMessage) {
 					Error   *json.RawMessage
 				}
 				if json.Unmarshal(raw, &details) == nil && (details.Trigger == "automatic" || details.Trigger == "manual") && details.Error == nil {
-					h.tools = h.tools.Compacted()
 					r.compacted = id
 				}
 			}

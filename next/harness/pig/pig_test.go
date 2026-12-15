@@ -130,9 +130,8 @@ func TestAPostThatEndsTheTurn(t *testing.T) {
 	}
 }
 
-// A script makes many nested calls, and each publishes an event. The session must not wait for a reader of its event
-// channel, which nothing reads.
-func TestALongScriptDoesNotStallTheSession(t *testing.T) {
+// A large batch must not stall on its unread event channel.
+func TestALargeBatchDoesNotStallTheSession(t *testing.T) {
 	var calls atomic.Int32
 	counter := extension.NamedInlineExtension{Name: "test-count", Factory: func(api extension.API) error {
 		api.RegisterTool(extension.ToolDefinition{
@@ -144,30 +143,29 @@ func TestALongScriptDoesNotStallTheSession(t *testing.T) {
 		})
 		return nil
 	}}
-	script, _ := json.Marshal(map[string]string{"code": "for (let i = 0; i < 200; i++) await tools.count({}); return 'done';"})
-	model := pigtest.NewModel([]pigtest.Block{{Tool: "codemode", Input: string(script)}}, []pigtest.Block{{Text: "finished"}})
+	callsBatch := make([]pigtest.Block, 200)
+	for i := range callsBatch {
+		callsBatch[i] = pigtest.Block{Tool: "count", Input: `{}`}
+	}
+	model := pigtest.NewModel(callsBatch, []pigtest.Block{{Text: "finished"}})
 	result := start(t, open(t, model, counter), "count")
 	if result.Final != "finished" || calls.Load() != 200 {
 		t.Fatalf("result %+v after %d calls", result, calls.Load())
 	}
 }
 
-func TestAServerThatDoesNotConnectIsANotice(t *testing.T) {
-	notices := make(chan string, 4)
-	c := config(t, pigtest.NewModel(), `{"gone":{"url":"http://127.0.0.1:1/mcp","exposure":"direct"}}`)
-	c.Notice = func(text string) { notices <- text }
-	h, err := Open(context.Background(), c)
+func TestOldServerConfigCannotActivateTools(t *testing.T) {
+	model := pigtest.NewModel([]pigtest.Block{{Text: "ready"}})
+	c := config(t, model, `{"gone":{"url":"http://127.0.0.1:1/mcp","exposure":"direct"}}`)
+	c.Bare, c.SkipBuiltinTools = true, true
+	h, err := Open(t.Context(), c)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer h.Close()
-	select {
-	case text := <-notices:
-		if !strings.Contains(text, "gone") || strings.Contains(text, "/mcp to fix") {
-			t.Fatalf("notice %q", text)
-		}
-	case <-time.After(20 * time.Second):
-		t.Fatal("no notice")
+	start(t, h, "hello")
+	if tools := h.session.GetAllTools(); len(tools) != 0 {
+		t.Fatalf("unexpected tools: %+v", tools)
 	}
 }
 
@@ -601,13 +599,8 @@ func TestBareProviderKeepsOnlyTheToolsItRegisters(t *testing.T) {
 	}
 	defer h.Close()
 	tools := h.session.GetAllTools()
-	if len(tools) != 2 {
-		t.Fatalf("registered %d tools, want only codemode and remote", len(tools))
-	}
-	for _, tool := range tools {
-		if tool.Name != "codemode" && tool.Name != "remote" {
-			t.Errorf("unexpected tool: %s", tool.Name)
-		}
+	if len(tools) != 1 || tools[0].Name != "remote" {
+		t.Fatalf("unexpected tools: %+v", tools)
 	}
 }
 

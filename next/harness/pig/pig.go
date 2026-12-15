@@ -17,15 +17,12 @@ import (
 	"github.com/MichaelKinsy/PiG/ai"
 	"github.com/MichaelKinsy/PiG/coding"
 	"github.com/MichaelKinsy/PiG/coding/extension"
-	"github.com/MichaelKinsy/PiG/coding/extension/builtin/codemode"
-	"github.com/MichaelKinsy/PiG/coding/extension/builtin/toolsearch"
-	"github.com/MichaelKinsy/PiG/coding/mcpext"
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/harness"
 )
 
-// Config is what a session runs with. AgentDir holds models.json, settings.json, mcp.json, the skills folder and the
+// Config is what a session runs with. AgentDir holds models.json, settings.json, the skills folder and the
 // global AGENTS.md, as Pi's agent folder does. The packages in its settings.json load with their skills, prompt templates
 // and extensions; their extensions run in PiG's subprocess extension host on the system node, started only when a
 // package has one.
@@ -48,23 +45,17 @@ type Config struct {
 	CompactTokens int
 	// ModelsFile is the models.json the session reads in place of AgentDir's.
 	ModelsFile string
-	// Extensions load ahead of the built-in codemode, tool_search and MCP ones and of the packages' extensions, so a
-	// tool of theirs takes the place of a built-in, MCP or package tool of its name.
+	// Extensions load before package extensions and win name clashes.
 	Extensions []extension.InlineExtension
-	// Notice hears the warnings an extension gives outside a turn, such as an MCP server that did not connect, and each
-	// package extension that failed to load, which leaves the session running without it.
+	// Notice reports extension warnings and package load failures outside a turn.
 	Notice func(string)
 	// Tools is the exact list of tools the session has, and no others, in a resumed conversation too. Empty keeps the
 	// box's usual set. Bare loads no ambient extensions, skills, instructions or prompts.
-	// A bare provider session with the usual (not fixed) tools still gets codemode.
 	Tools []string
 	Bare  bool
 	// SkipBuiltinTools removes PiG’s native workspace tools from the registry.
 	// Provider workers accept only tools registered by their remote extensions.
 	SkipBuiltinTools bool
-	// MCPDir is a folder whose mcp.json a Bare session loads its MCP servers from, beside tool_search for their deferred tools;
-	// the session's Tools must name tool_search. Empty loads none.
-	MCPDir string
 	// ResultTool is a workflow step's return tool. On success its JSON details end the turn and become the result.
 	// Workers with a result tool also retain the individual closing messages for a text fallback.
 	ResultTool *extension.ToolDefinition
@@ -107,9 +98,6 @@ type Harness struct {
 
 var _ harness.Harness = (*Harness)(nil)
 
-// CodemodeOutputTokens is the default budget for model-facing script output.
-const CodemodeOutputTokens = 3000
-
 // ReadMaxLines and ReadMaxBytes cap what one read returns, here and in the box's tool executor.
 const (
 	ReadMaxLines = 1000
@@ -124,23 +112,6 @@ func Open(ctx context.Context, c Config) (*Harness, error) {
 			api.RegisterTool(*c.ResultTool)
 			return nil
 		}})
-	}
-	// Main conversations keep codemode even without native workspace tools.
-	// Agents that name a fixed tool set do not get a script runner.
-	if !c.Bare || (c.SkipBuiltinTools && len(c.Tools) == 0) {
-		extensions = append(extensions, extension.NamedInlineExtension{Name: "codemode", Replaceable: true, Factory: codemode.CreateCodemodeExtension(codemode.Options{DefaultMaxOutputTokens: CodemodeOutputTokens})})
-	}
-	if !c.Bare || c.MCPDir != "" {
-		opts := mcpext.Options{AgentDir: c.AgentDir, ConfigDirName: ".pi", DeferredToolsSection: true}
-		if c.Bare {
-			opts.LoadConfig = func(context.Context) mcpext.LoadedMcpConfig {
-				return mcpext.LoadMcpConfig(mcpext.LoadOptions{AgentDir: c.MCPDir})
-			}
-		}
-		extensions = append(extensions,
-			extension.NamedInlineExtension{Name: "tool-search", Replaceable: true, Factory: toolsearch.CreateToolSearchExtensionWith(toolsearch.Options{DeferredToolsSection: true, DefaultLimit: 3})},
-			extension.NamedInlineExtension{Name: "mcp", Replaceable: true, Factory: mcpext.CreateMcpExtension(opts)},
-		)
 	}
 	var models *coding.ModelRuntime
 	if c.ModelsFile != "" {
@@ -215,16 +186,11 @@ func (h *Harness) start(ctx context.Context, c Config) error {
 	if err != nil {
 		return err
 	}
-	// "+bash" keeps the extension's bash active in a resumed session, which restores the tools its transcript recorded.
 	// A model that marks effort changes mid-conversation still gets the session's effort at the top level, where Pi sends "high"
 	// (the fork's patch P8, as Dyna's Pi fork did).
-	tools := []string{"+codemode", "+bash"}
-	if len(c.Tools) > 0 {
-		tools = c.Tools
-	}
 	created, err := coding.CreateAgentSessionFromServices(coding.CreateAgentSessionFromServicesOptions{
 		Services: h.services, SessionManager: manager, Model: model, ThinkingLevel: ai.ModelThinkingLevel(c.Model.Thinking),
-		Tools: tools, SkipBuiltinTools: c.SkipBuiltinTools, ContextUpdates: true, ActiveEffortAtTopLevel: true, ReadMaxLines: ReadMaxLines, ReadMaxBytes: ReadMaxBytes,
+		Tools: c.Tools, SkipBuiltinTools: c.SkipBuiltinTools, ContextUpdates: true, ActiveEffortAtTopLevel: true, ReadMaxLines: ReadMaxLines, ReadMaxBytes: ReadMaxBytes,
 	})
 	if err != nil {
 		return err
@@ -262,7 +228,7 @@ func (h *Harness) start(ctx context.Context, c Config) error {
 	if c.TaskCompleted != nil {
 		previous := h.session.Agent().FinishTurnHook()
 		h.session.Agent().SetFinishTurn(func(ctx context.Context, turn agent.AgentTurnContext) (*agent.AgentTurnDecision, error) {
-			// Check after the whole batch, including calls inside codemode.
+			// Check after the whole batch.
 			// End the prompt before a steer, compaction or final reply can
 			// ask for a model that the task no longer has admission to use.
 			h.mu.Lock()
@@ -388,7 +354,7 @@ func (h *Harness) Continue(ctx context.Context, id contract.TurnID, started func
 			return err
 		}
 		// PiG omits the failed attempt from the projected transcript before
-		// checking the tail. A system checkpoint (for instance from tool_search)
+		// checking the tail. A system checkpoint
 		// is not an answer and can sit after the pending input or tool result.
 		for _, msg := range slices.Backward(h.session.Agent().Messages()) {
 			if msg.System != nil {
