@@ -351,6 +351,31 @@ func TestRuntimeAdmissionStorageLetsResumesThrough(t *testing.T) {
 	}
 }
 
+// The disk recovers after a storage refusal, and the oldest link's next
+// request is scanning with the slot free when a parked session arrives. The
+// earlier refusal no longer lets that resume take the slot.
+func TestRuntimeAdmissionStorageRecoveryDuringAScan(t *testing.T) {
+	r := newAdmissionRig(t, 1, "older", "arriving")
+	r.parked("arriving")
+	r.host.mu.Lock()
+	r.host.noRoom = true
+	r.host.mu.Unlock()
+	r.post("older", "fresh start")
+	waitFor(t, func() bool { return r.host.count("serve", r.ids["older"], providerhost.ErrNoRoom) >= 1 })
+	scan := make(chan struct{})
+	r.host.mu.Lock()
+	r.host.noRoom, r.host.scan = false, scan
+	r.host.mu.Unlock()
+	waitFor(t, func() bool { return r.host.count("scan", r.ids["older"], nil) == 1 })
+	r.post("arriving", "resume")
+	waitFor(t, func() bool { return r.host.count("reattach", r.ids["arriving"], providerhost.ErrCapacity) == 1 })
+	close(scan)
+	r.expect("older")
+	if r.host.count("resume", r.ids["arriving"], nil) != 0 {
+		t.Fatal("a stale storage refusal let a resume take the slot")
+	}
+}
+
 // Stopping the oldest link ends its turn unstarted, without another host call,
 // and the next link asks at once. A fresh start behind it never called the host.
 func TestRuntimeAdmissionStopHandsOn(t *testing.T) {

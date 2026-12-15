@@ -98,7 +98,12 @@ func (l *runtimeLines) take(a *runtimeAdmission, activation int64, fresh bool) r
 	default:
 	}
 	switch {
-	case line.tickets[0] == a.ticket, !fresh && line.noRoom && line.firstResume() == a.ticket:
+	case line.tickets[0] == a.ticket:
+		// Its last storage refusal no longer holds once it asks again. A
+		// resume already asking keeps going.
+		line.noRoom = false
+		return startSlot
+	case !fresh && line.noRoom && line.firstResume() == a.ticket:
 		return startSlot
 	case fresh:
 		return startLater
