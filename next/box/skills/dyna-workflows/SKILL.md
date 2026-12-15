@@ -7,7 +7,7 @@ description: Use when many agents should work together in code (independent item
 
 A workflow is a script that runs **in your own box**. Its agents are in-box agents: they share your box's files, git and accounts,
 work as you, and report to you. Use PiG profiles or agy profiles marked available for workflow agents in dyna_profiles. You get the run's result, script posts and agent posts.
-The `workflow` tool takes the same actions as `dyna workflow` below, except `node`.
+Use `dyna workflow` below (on older boxes without `dyna`, the legacy `workflow` tool takes the same actions except `node`).
 
 **When it pays:** many independent items (review 40 files, port 12 modules), a stream of specs to build, or events to handle.
 **When it doesn't:** one stream of work: do it yourself, or start a child. Agents share your box: an `agent` box runs 2 at
@@ -56,7 +56,7 @@ Plain JavaScript with top-level `await` and `return`. `Date.now()` and `Math.ran
   column; `log(text)` goes to the box log. `args` is the run's `--args`, parsed.
 
 Agents get the shared prompt, AGENTS.md and their role, not your context. Give paths, branches, commits and the exact question;
-ask for large outputs as files. Writable agents with `bash` can use `gh -R owner/repo` (read-only GitHub) and non-root-only room MCP servers under `/box/mcp`; `readOnly` agents have file reads only.
+ask for large outputs as files. Writable agents with `bash` can use `gh -R owner/repo` (read-only GitHub) and shared (non-root-only) room MCP servers under `/box/mcp`; `readOnly` agents keep file reads and read-only GitHub (no bash or room MCP servers).
 Agents can `post` to you but have no other Dyna tools or GitHub writes. Their `dyna` command can only post to you and read.
 
 ## Writers: one worktree each

@@ -169,6 +169,44 @@ func (s *Service) computeCoreReady(session contract.SessionID) bool {
 	return ready
 }
 
+// WorkspaceCoreReady reports whether c's connected compute box currently reports core-tools readiness.
+func (s *Service) WorkspaceCoreReady(c private.Conversation) bool {
+	return s.computeCoreReady(c.Session)
+}
+
+// PrepareRuntimeStart renders mode-dependent TurnStart.Instructions right at worker GET handoff
+// using the worker's actual reported toolMode (never guessing before turns.bind or reconnect).
+func (s *Service) PrepareRuntimeStart(ctx context.Context, c private.Conversation, start *contract.TurnStart, workerMode contract.ToolMode) *contract.Error {
+	if c.Agent != "" || start == nil {
+		return nil
+	}
+	session, current, problem := s.currentConversation(ctx, c, private.Pin{})
+	if problem != nil {
+		return problem
+	}
+	computeBox, err := s.store.Box(ctx, session.Box)
+	if err != nil {
+		return failure(err)
+	}
+	vars, problem := s.currentPrompt(ctx, session, computeBox.Size)
+	if problem != nil {
+		return problem
+	}
+	if workerMode == contract.ToolModeCore {
+		vars.CoreTools = true
+		vars.Harness = current.Harness
+	}
+	start.Instructions = prompt.Session(vars)
+	if current.Turn == start.Turn && current.Harness == contract.HarnessAgy && workerMode != contract.ToolModeCore {
+		guide, err := prompt.AgyTools()
+		if err != nil {
+			return failure(err)
+		}
+		start.Instructions += "\n\n" + guide
+	}
+	return nil
+}
+
 // ReportWorkerToolMode records the actual selected tool mode a live worker advertises on /v1/box/channel.
 // An absent header defaults to legacy, never a 409 conflict.
 func (s *Service) ReportWorkerToolMode(c private.Conversation, mode contract.ToolMode) {

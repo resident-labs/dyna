@@ -154,5 +154,7 @@ func TestLoadedSkillsComputeAndRuntimeLink(t *testing.T) {
 	}
 	if got := snapshot(); len(got) != 1 || !strings.Contains(got[0].Text, string(body)) {
 		t.Fatal("missing restored built-in")
+	} else if !strings.Contains(got[0].Text, "gh run view --job JOB -R owner/repo --log") {
+		t.Fatalf("restored dyna-ci skill missing updated gh CLI recipe: %s", got[0].Text)
 	}
 }

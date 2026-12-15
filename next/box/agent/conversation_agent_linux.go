@@ -73,14 +73,21 @@ func (w conversationWorker) openACPAgent(client *Client, hello contract.RuntimeH
 		if len(tools) > 0 {
 			mux.Handle(agyDynaPath, a.roleTools(tools, declarations))
 		}
-		if !coreMode && hello.Harness == contract.HarnessAgy {
-			discovery := newToolDiscovery(client.http, hello, sandbox, a.turn, contract.GitHubReadPath)
+		// Preserve pre-cutover read-only GitHub MCP access for bash-less workflow agents
+		// until the follow-up PR replaces it with a single narrow github_read tool.
+		noBashGitHub := coreMode && hello.GitHub && !slices.Contains(turn.Tools, "bash")
+		agentHello := hello
+		if noBashGitHub {
+			agentHello.MCP = nil
+		}
+		if (!coreMode || noBashGitHub) && hello.Harness == contract.HarnessAgy {
+			discovery := newToolDiscovery(client.http, agentHello, sandbox, a.turn, contract.GitHubReadPath)
 			if len(declarations) > 0 {
 				discovery.local["dyna"] = declarations
 			}
 		}
-		if !coreMode {
-			grantMCP(mux, client, hello, contract.GitHubReadPath)
+		if !coreMode || noBashGitHub {
+			grantMCP(mux, client, agentHello, contract.GitHubReadPath)
 		}
 		// Discovery may run before Start, but without a turn pin the engine
 		// rejects calls to GitHub or an add-on, including after a result.
@@ -97,8 +104,8 @@ func (w conversationWorker) openACPAgent(client *Client, hello contract.RuntimeH
 		if len(tools) > 0 {
 			servers = append(servers, acp.MCPServer{Name: "dyna", URL: server.URL + agyDynaPath, Headers: server.Headers})
 		}
-		if !coreMode {
-			servers = append(servers, server.acpMCP(hello, contract.GitHubReadPath)...)
+		if !coreMode || noBashGitHub {
+			servers = append(servers, server.acpMCP(agentHello, contract.GitHubReadPath)...)
 		}
 		activity := func(_ contract.TurnID, kind contract.ActivityKind, _ string) {
 			if kind == contract.ActivityTool {
@@ -107,6 +114,7 @@ func (w conversationWorker) openACPAgent(client *Client, hello contract.RuntimeH
 		}
 		if hello.Harness == contract.HarnessVibe {
 			cfg := w.vibeConfig(hello, home, cwd, dir, resume, servers)
+			cfg.CoreTools = coreMode && !noBashGitHub
 			cfg.Instructions += "\n\n" + turn.Instructions
 			cfg.Model, cfg.ModelInstructions = turn.Profile.Model, turn.Profile.ModelInstructions
 			cfg.ToolInstructions, cfg.Activity, cfg.CancelTimeout = instructions, activity, agentSettle/2
@@ -127,8 +135,8 @@ func (w conversationWorker) openACPAgent(client *Client, hello contract.RuntimeH
 			a.acpHarness = h
 		} else {
 			cfg := w.agyConfig(hello, home, cwd, dir, resume, servers)
-			cfg.CoreTools = coreMode
-			if coreMode {
+			cfg.CoreTools = coreMode && !noBashGitHub
+			if coreMode && !noBashGitHub {
 				cfg.GitHub = false
 			}
 			cfg.Instructions += "\n\n" + turn.Instructions

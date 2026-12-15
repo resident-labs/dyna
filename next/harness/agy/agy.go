@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -246,6 +247,15 @@ func Prepare(c Config) (*Harness, error) {
 		h.told.context, h.told.runtime = meta.Sections, meta.Runtime
 		h.told.restore = meta.Restore
 		h.told.tools = meta.Tools
+		savedMode := meta.ToolMode
+		if savedMode == "" {
+			savedMode = contract.ToolModeLegacy
+		}
+		h.told.mode = savedMode
+		if savedMode != h.toolMode() && h.told.context != nil {
+			h.told.context = maps.Clone(h.told.context)
+			delete(h.told.context, string(contract.ContextPreamble))
+		}
 	}
 	return h, nil
 }
@@ -254,7 +264,7 @@ func Prepare(c Config) (*Harness, error) {
 var dropped = []string{
 	"GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION",
 	"GOOGLE_CLOUD_QUOTA_PROJECT", "GOOGLE_GENAI_USE_VERTEXAI", "GCLOUD_PROJECT", "CLOUDSDK_CORE_PROJECT", "AGY_ACP_CCPA_PROJECT",
-	"AGY_ACP_ENABLE_OAUTH", "GEMINI_HOME", "AGY_ACP_FORCE_FILE_STORAGE", "AGY_CLI_DISABLE_AUTO_UPDATE", AllowedMCPServersEnv, SearchWebEnv, "BROWSER",
+	"AGY_ACP_ENABLE_OAUTH", "GEMINI_HOME", "AGY_ACP_FORCE_FILE_STORAGE", "AGY_CLI_DISABLE_AUTO_UPDATE", AllowedMCPServersEnv, SearchWebEnv, CoreToolsEnv, "BROWSER",
 	"PYTHONUNBUFFERED", "ELECTRON_RUN_AS_NODE", "CHROME_CRASHPAD_PIPE_NAME", "TMPDIR",
 }
 
@@ -524,6 +534,9 @@ func (h *Harness) spawn(ctx context.Context) (*process, error) {
 			cmd.Env = append(Environment(os.Environ(), h.cfg.GeminiDir, tmp, h.cfg.Proxy), AllowedMCPServersEnv+"="+strings.Join(allowed, ","))
 			if h.cfg.SearchWeb {
 				cmd.Env = append(cmd.Env, SearchWebEnv+"=1")
+			}
+			if h.cfg.CoreTools {
+				cmd.Env = append(cmd.Env, CoreToolsEnv+"=1")
 			}
 			return cmd
 		},

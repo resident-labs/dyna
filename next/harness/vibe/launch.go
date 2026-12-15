@@ -27,6 +27,7 @@ type Config struct {
 	Generation, Resume                                      string
 	Model                                                   contract.ModelChoice
 	Instructions, ModelInstructions, ToolInstructions       string
+	CoreTools                                               bool
 	MCPServers                                              []acp.MCPServer
 	ReadFiles                                               harness.ReadFiles
 	RestoreSkills                                           acp.RestoreSkills
@@ -145,6 +146,15 @@ func Prepare(c Config) (*Harness, error) {
 		h.lastCompaction = meta.LastCompaction
 		h.tools = meta.Tools
 		h.bound = true
+		savedMode := meta.ToolMode
+		if savedMode == "" {
+			savedMode = contract.ToolModeLegacy
+		}
+		h.toolMode = savedMode
+		if savedMode != h.currentToolMode() && h.baseline != nil {
+			h.baseline = maps.Clone(h.baseline)
+			delete(h.baseline, string(contract.ContextPreamble))
+		}
 	}
 	for name, source := range map[string]string{".env": c.EnvFile, "auth_mechanism.json": c.AuthFile} {
 		data, err := os.ReadFile(source)
@@ -169,6 +179,7 @@ type metadata struct {
 	Baseline       map[string]string `json:"baseline,omitempty"`
 	LastCompaction string            `json:"lastCompaction,omitempty"`
 	Tools          acp.LoadedTools   `json:"loadedTools,omitempty"`
+	ToolMode       contract.ToolMode `json:"toolMode,omitempty"`
 }
 type option struct {
 	ID, CurrentValue string
@@ -338,6 +349,7 @@ func (h *Harness) save() error {
 		Baseline:       maps.Clone(h.baseline),
 		LastCompaction: h.lastCompaction,
 		Tools:          slices.Clone(h.tools),
+		ToolMode:       h.toolMode,
 	}
 	h.mu.Unlock()
 	data, err := json.Marshal(snap)

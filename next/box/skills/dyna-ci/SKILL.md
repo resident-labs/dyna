@@ -97,17 +97,21 @@ USER root
 RUN apt-get update && apt-get install -y --no-install-recommends mesa-vulkan-drivers && rm -rf /var/lib/apt/lists/*
 USER 1001:1001
 ```
-Run `dyna image show ci-runner` and keep the old folder (show gives file names, not contents). Replace it with the
-image tool or `dyna image save ci-runner ./dir`. Dyna still sets the user, entrypoint, read-only root and network.
+Run `dyna image show ci-runner` and keep the old folder (show gives file names, not contents). Replace it with
+`dyna image save ci-runner ./dir` (or the legacy `image` tool on older boxes without `dyna`). Dyna still sets the user, entrypoint, read-only root and network.
 A host builds the layer on demand and falls back to the shared image if it fails. Check with a job that uses the new
 package; root reads build errors in `dyna host list` (dyna-admin). To undo, save the kept folder again, or run
 `dyna image remove ci-runner` if none existed.
 
 ## Inspect and control a run
 
-Read runs, jobs and job step status with the GitHub tools `actions_list` and `actions_get`, and logs with
-`get_job_logs` after the job ends: GitHub gives no log of a running job, so a missing one does not mean it is stuck.
-Dispatch, rerun and cancel use `actions_run_trigger` with GitHub writes `actions`; otherwise ask your parent.
+Use `gh` (pass `-R owner/repo`): list runs with `gh run list -R owner/repo`, inspect jobs and steps with
+`gh run view RUN -R owner/repo`, and read finished job logs with `gh run view --job JOB -R owner/repo --log`
+(GitHub gives no log of a running job, so a missing one does not mean it is stuck; if fallback logs show
+`UNKNOWN STEP`, check step names with `gh api repos/owner/repo/actions/runs/RUN/jobs`). Dispatch, rerun and
+cancel use `gh workflow run`, `gh run rerun` and `gh run cancel` with GitHub writes `actions`; otherwise ask your
+parent. On older boxes without `gh`, use the legacy GitHub MCP tools (`actions_list`, `actions_get`,
+`get_job_logs`, `actions_run_trigger`).
 
 ## When runs look stuck
 

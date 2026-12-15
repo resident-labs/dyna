@@ -511,7 +511,7 @@ func probeComputeCoreReady(homeDir, runDir string, hasCallSocket, mcpLinkOK bool
 	if err != nil || !searchInfo.Mode().IsRegular() || searchInfo.Mode()&0o111 == 0 {
 		return false
 	}
-	header := make([]byte, 64)
+	header := make([]byte, 256)
 	f, err := os.Open(searchPath)
 	if err != nil {
 		return false
@@ -523,7 +523,7 @@ func probeComputeCoreReady(homeDir, runDir string, hasCallSocket, mcpLinkOK bool
 	}
 	// Verify the FUSE child tree is genuinely read-only (not an ordinary writable directory).
 	resolved := compute.ResolvePathBestEffort(mcpLink)
-	if probe, err := os.OpenFile(filepath.Join(resolved, ".dyna-ro-probe"), os.O_WRONLY|os.O_CREAT|os.O_EXCL, 0o600); err == nil {
+	if probe, err := os.OpenFile(filepath.Join(resolved, ".dyna-ro-probe"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600); err == nil {
 		_ = probe.Close()
 		_ = os.Remove(filepath.Join(resolved, ".dyna-ro-probe"))
 		return false

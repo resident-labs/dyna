@@ -1,13 +1,17 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/resident-labs/dyna/box/compute"
 	"github.com/resident-labs/dyna/box/sandboxmcp"
@@ -17,13 +21,21 @@ import (
 
 func TestOpenProviderAgentCoreModeRemovesStaleMCPAndKeepsNarrowerTools(t *testing.T) {
 	ctx := t.Context()
+	ghServer := mcp.NewServer(&mcp.Implementation{Name: "github", Version: "1"}, nil)
+	mcp.AddTool(ghServer, &mcp.Tool{Name: "get_issue", Description: "Read issue"}, func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "issue-1"}}}, nil, nil
+	})
+	ghHandler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return ghServer }, &mcp.StreamableHTTPOptions{Stateless: true})
 	for _, tc := range []struct {
 		name      string
 		tools     []string
 		wantTools []string
+		wantMCP   bool
 	}{
-		{"read_only", contract.AgentReadOnlyTools, []string{"find", "grep", "ls", "read"}},
-		{"writable", contract.AgentTools, []string{"bash", "edit", "find", "grep", "ls", "read", "write"}},
+		// Pre-cutover read-only GitHub MCP is preserved for bash-less read_only workflow agents
+		// until PR 6 replaces it with github_read.
+		{"read_only", contract.AgentReadOnlyTools, []string{"find", "grep", "ls", "read", "tool_search"}, true},
+		{"writable", contract.AgentTools, []string{"bash", "edit", "find", "grep", "ls", "read", "write"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			agentDir := t.TempDir()
@@ -32,7 +44,10 @@ func TestOpenProviderAgentCoreModeRemovesStaleMCPAndKeepsNarrowerTools(t *testin
 				t.Fatal(err)
 			}
 			model := pigtest.NewModel([]pigtest.Block{{Text: "ok"}})
-			ts := httptest.NewServer(model)
+			mux := http.NewServeMux()
+			mux.Handle(contract.GitHubReadPath, ghHandler)
+			mux.Handle("/", model)
+			ts := httptest.NewServer(mux)
 			t.Cleanup(ts.Close)
 			srv := &conversationServer{URL: ts.URL, Headers: map[string]string{}}
 			hello := contract.RuntimeHello{
@@ -62,8 +77,12 @@ func TestOpenProviderAgentCoreModeRemovesStaleMCPAndKeepsNarrowerTools(t *testin
 				t.Fatalf("openProviderAgent: %v", err)
 			}
 			defer sess.Close()
-			if _, err := os.Stat(staleMCP); !os.IsNotExist(err) {
-				t.Fatalf("stale mcp.json was not removed in core mode: %v", err)
+			_, statErr := os.Stat(staleMCP)
+			if !tc.wantMCP && !os.IsNotExist(statErr) {
+				t.Fatalf("stale mcp.json was not removed in core mode: %v", statErr)
+			}
+			if tc.wantMCP && statErr != nil {
+				t.Fatalf("expected read-only github mcp.json to remain until PR 6: %v", statErr)
 			}
 			res, err := sess.Start(ctx, "ag_1", []contract.TurnInput{{Text: "hello"}}, func() {})
 			if err != nil || res.Final != "ok" {
@@ -73,9 +92,12 @@ func TestOpenProviderAgentCoreModeRemovesStaleMCPAndKeepsNarrowerTools(t *testin
 			if len(reqs) != 1 {
 				t.Fatalf("expected 1 model request, got %d", len(reqs))
 			}
-			got := slices.DeleteFunc(requestTools(t, reqs[0]), func(name string) bool { return name == "__pi_deferred_placeholder__" })
+			got := requestTools(t, reqs[0])
+			if tc.wantMCP {
+				got = slices.DeleteFunc(got, func(name string) bool { return name == "__pi_deferred_placeholder__" })
+			}
 			if !slices.Equal(got, tc.wantTools) {
-				t.Fatalf("tools = %v, want %v (no tool_search)", got, tc.wantTools)
+				t.Fatalf("tools = %v, want %v", got, tc.wantTools)
 			}
 		})
 	}
@@ -123,5 +145,62 @@ func TestSandboxMCPCoreToolsHasNoToolSearchByDefault(t *testing.T) {
 		if hello.ToolMode != tc.wantMode {
 			t.Fatalf("respHeader=%q got mode %q, want %q", tc.respHeader, hello.ToolMode, tc.wantMode)
 		}
+	}
+}
+
+func TestProbeComputeCoreReadyChecksSymlinkSocketSearchAndReadOnly(t *testing.T) {
+	binDir := t.TempDir()
+	for _, name := range []string{"dyna", "gh"} {
+		if err := os.WriteFile(filepath.Join(binDir, name), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	boxRoot := t.TempDir()
+	runDir := filepath.Join(t.TempDir(), "run")
+	mcpfsDir := filepath.Join(runDir, "mcpfs")
+	treeDir := filepath.Join(mcpfsDir, "tree")
+	if err := os.MkdirAll(treeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sockPath := filepath.Join(mcpfsDir, "mcpfs.sock")
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+
+	searchPath := filepath.Join(treeDir, "search")
+	if err := os.WriteFile(searchPath, []byte("#!/bin/bash\nexec /usr/local/bin/dyna mcpfs search --index \"$0\" \"$@\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mcpLink := filepath.Join(boxRoot, "mcp")
+	if err := os.Symlink(treeDir, mcpLink); err != nil {
+		t.Fatal(err)
+	}
+
+	// Writable tree dir must be rejected (not a real read-only FUSE tree).
+	if probeComputeCoreReady(boxRoot, runDir, true, true) {
+		t.Fatal("probeComputeCoreReady accepted writable tree dir")
+	}
+
+	// Make tree dir read-only; restore permissions in cleanup so TempDir removal succeeds.
+	if err := os.Chmod(treeDir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(treeDir, 0o755) })
+
+	// Conflict preserved (mcpLinkOK=false) must be rejected.
+	if probeComputeCoreReady(boxRoot, runDir, true, false) {
+		t.Fatal("probeComputeCoreReady accepted mcpLinkOK=false")
+	}
+	// Missing call socket must be rejected.
+	if probeComputeCoreReady(boxRoot, runDir, false, true) {
+		t.Fatal("probeComputeCoreReady accepted missing call socket")
+	}
+	// All conditions satisfied -> ready!
+	if !probeComputeCoreReady(boxRoot, runDir, true, true) {
+		t.Fatal("probeComputeCoreReady rejected valid read-only symlink + socket + search + CLIs")
 	}
 }

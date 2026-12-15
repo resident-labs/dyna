@@ -22,6 +22,7 @@ type Tool struct {
 	Name        string          `json:"name"`
 	Description string          `json:"description"`
 	InputSchema json.RawMessage `json:"inputSchema"`
+	Meta        map[string]any  `json:"_meta,omitempty"`
 }
 
 // Content is one MCP tool result block.
@@ -52,6 +53,26 @@ func New(tools compute.Dispatcher, turn func() contract.TurnID, names []string) 
 		named = append(named, definition.Name)
 	}
 	return &Server{tools: tools, turn: turn, list: list, names: strings.Join(named, ", ")}
+}
+
+const coreBashDiscoveryNote = " Run Dyna orchestration (`dyna --help`), GitHub (`gh -R owner/repo ...`), and room MCP tools under `/box/mcp` (discover with `/box/mcp/search <query>`, inspect `<tool> --help`, invoke directly)."
+
+// EnableCoreTools marks the five core sandbox tools for eager Antigravity loading
+// and embeds self-contained CLI/MCP discovery guidance in the bash tool description
+// so it survives automatic intra-turn compaction.
+func (s *Server) EnableCoreTools() {
+	for i := range s.list {
+		if !slices.Contains(contract.CoreTools, s.list[i].Name) {
+			continue
+		}
+		if s.list[i].Meta == nil {
+			s.list[i].Meta = map[string]any{}
+		}
+		s.list[i].Meta["antigravity/alwaysLoad"] = true
+		if s.list[i].Name == "bash" && !strings.Contains(s.list[i].Description, "/box/mcp/search") {
+			s.list[i].Description += coreBashDiscoveryNote
+		}
+	}
 }
 
 // EnableSearch adds metadata lookup to an Antigravity endpoint before it

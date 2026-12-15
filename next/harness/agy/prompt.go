@@ -25,12 +25,12 @@ var slashCommand = regexp.MustCompile(`^\s*/[^\s/]+(?:\s|$)`)
 // (T3 shows them to the user; Dyna has nobody to ask).
 const askOwnerLine = "You cannot ask the owner questions through Antigravity's own question prompts or forms; they are cancelled. To ask the owner something, use Dyna's question tool."
 
-const askOwnerCoreLine = "You cannot ask the owner questions through Antigravity's own question prompts or forms; they are cancelled. To ask the owner something, run `dyna question ask` through sandbox `bash`."
+const askOwnerCoreLine = "You cannot ask the owner questions through Antigravity's own question prompts or forms; they are cancelled. To ask the owner something, run `dyna question ask` via `mcp_sandbox_bash`."
 
-const coreSandboxLine = "Antigravity's built-in local, resource and orchestration tools (`read_file`, `write_file`, `edit_file`, `run_command`, `list_resources`, `read_resource`, `manage_task`, `schedule`, `update_steps`, subagents, `swarm`, `run_workflow`) are disabled. Use only `call_mcp_tool` with `ServerName: \"sandbox\"`:\n" +
-	"- `read`: `{path, offset?, limit?}` | `write`: `{path, content}` | `edit`: `{path, edits: [{oldText, newText}]}`\n" +
-	"- `bash`: `{command, cwd?, host?, description?, timeout?}` | `job`: `{action: \"output\"|\"stop\"|\"list\", job?}` (`job` required for `output`/`stop`)\n" +
-	"Run `dyna`, `gh`, and `/box/mcp` tools inside `sandbox` `bash`."
+const coreSandboxLine = "Antigravity's built-in local, resource and orchestration tools (`read_file`, `write_file`, `edit_file`, `run_command`, `list_resources`, `read_resource`, `manage_task`, `schedule`, `update_steps`, subagents, `swarm`, `run_workflow`) are disabled. Use only the five eager sandbox MCP tools:\n" +
+	"- `mcp_sandbox_read`: `{path, offset?, limit?}` | `mcp_sandbox_write`: `{path, content}` | `mcp_sandbox_edit`: `{path, edits: [{oldText, newText}]}`\n" +
+	"- `mcp_sandbox_bash`: `{command, cwd?, host?, description?, timeout?}` | `mcp_sandbox_job`: `{action: \"output\"|\"stop\"|\"list\", job?}` (`job` required for `output`/`stop`)\n" +
+	"Run `dyna`, `gh`, and `/box/mcp` tools (discover via `/box/mcp/search`) inside `mcp_sandbox_bash`."
 
 // Lazy MCP tools may appear by name alone. Antigravity's paths live in the
 // provider runtime, while sandbox reads run on compute.
@@ -56,7 +56,15 @@ type told struct {
 	context map[string]string
 	runtime string
 	tools   acp.LoadedTools
+	mode    contract.ToolMode
 	restore bool // completed compaction, waiting for an acknowledged ordinary prompt
+}
+
+func (h *Harness) toolMode() contract.ToolMode {
+	if h.cfg.CoreTools {
+		return contract.ToolModeCore
+	}
+	return contract.ToolModeLegacy
 }
 
 // The preamble includes the tool guidance, which can also change on upgrade.
@@ -169,7 +177,7 @@ func (h *Harness) promptBlocks(t *turn, inputs []contract.TurnInput, p *process,
 	if offeredBefore != nil && offeredBefore.gen == state.gen {
 		state = *offeredBefore
 	}
-	_, instructed := state.context[string(contract.ContextPreamble)]
+	instructed := len(state.context) > 0
 	instructions := ""
 	next := told{gen: state.gen, context: map[string]string{}, runtime: state.runtime}
 	maps.Copy(next.context, state.context)
@@ -271,6 +279,9 @@ func (h *Harness) promptBlocks(t *turn, inputs []contract.TurnInput, p *process,
 			if t.committed[k] < seq {
 				t.committed[k] = seq
 				h.told.context[k] = v
+				if k == string(contract.ContextPreamble) {
+					h.told.mode = h.toolMode()
+				}
 			}
 		}
 		for _, k := range removed {

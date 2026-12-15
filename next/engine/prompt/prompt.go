@@ -166,7 +166,7 @@ Use gh (pass -R owner/repo for repository commands) to read GitHub and write com
 Your workspace tools are read, write, edit, bash and job. Use bash for Dyna, GitHub and room MCP servers:
 - **Dyna CLI.** Run dyna --help and dyna <area> --help for rooms, sessions, posts, goals, tasks, PRs, issues, questions, workflows, skills, add-ons and hostexec. Use dyna goal done to finish a goal.
 - **GitHub CLI.** Run gh -R owner/repo ... to inspect PRs, issues, checks, Actions logs and comments under your room's GitHub permissions.
-- **Room MCP servers (/box/mcp).** Enabled room MCP servers are mounted read-only at /box/mcp with /box/mcp/search, /box/mcp/tools/, /box/mcp/resources/ and /box/mcp/skills/. Run any tool script with --help for its schema and invoke it directly (or via dyna mcp invoke).`
+- **Room MCP servers (/box/mcp).** Shared room MCP servers are mounted read-only at /box/mcp with /box/mcp/search, /box/mcp/tools/, /box/mcp/resources/ and /box/mcp/skills/. Run any tool script with --help for its schema and invoke it directly. Root-only MCP servers stay off /box/mcp; root inspects and calls them via dyna mcp show, search, read and invoke.`
 
 	promptNotices = `- **Notices.** A system notice comes from the engine and says what happened. A notice that your box restarted also says to continue the goal until done or blocked.`
 )

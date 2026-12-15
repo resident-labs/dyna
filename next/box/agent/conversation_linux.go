@@ -147,6 +147,9 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 	}
 	if hello.Harness != contract.HarnessPig {
 		sandbox = sandboxmcp.New(remote, runner.Turn, nil)
+		if coreMode && hello.Harness == contract.HarnessAgy {
+			sandbox.EnableCoreTools()
+		}
 		mux.Handle(agySandboxPath, sandbox)
 		if !coreMode {
 			if hello.Harness == contract.HarnessAgy {
@@ -200,7 +203,11 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 			return nil, err
 		}
 		writeModels := func(models []contract.TextOnlyModel) error {
-			data, err := json.Marshal(server.Models(models...))
+			cfg := server.Models(models...)
+			if coreMode {
+				cfg = server.CoreModels(models...)
+			}
+			data, err := json.Marshal(cfg)
 			if err != nil {
 				return err
 			}
@@ -267,6 +274,10 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 			})}
 		} else {
 			pigCfg.MCPDir = agentDir
+			pigCfg.ToolModifiers = []string{"+codemode", "+bash", "+tool_search", "+mcp__dyna__post"}
+			if !hello.Root {
+				pigCfg.ToolModifiers = append(pigCfg.ToolModifiers, "+mcp__dyna__goal")
+			}
 			pigCfg.TaskCompleted = func(turn contract.TurnID) bool { return dyna.TaskCompleted(turn) || completed.Completed(turn) }
 			pigCfg.Extensions = []extension.InlineExtension{dynaext.Extension(dynaext.Config{
 				Tools: remote, Dyna: dyna, Turn: runner.Turn, ReadImage: readImage, Interrupts: interrupts, OnTaskCompleted: completed.Record,
@@ -301,6 +312,7 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 		defer cancel()
 		if hello.Harness == contract.HarnessVibe {
 			cfg := w.vibeConfig(hello, home, cwd, sessions, resume, servers)
+			cfg.CoreTools = coreMode
 			cfg.ReadFiles, cfg.Activity, cfg.Finished = remote.ReadFiles, activity.set, activity.finish
 			cfg.RestoreSkills = client.restoreSkills
 			if !coreMode && discovery != nil {

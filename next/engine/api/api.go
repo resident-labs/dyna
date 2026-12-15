@@ -1109,7 +1109,7 @@ func decodeBody[Req any](body io.Reader) (*Req, *contract.Error) {
 // streamBoxMessages flushes one NDJSON line per message. Closing the channel
 // or requesting a drain ends the response normally. A disconnect, reset or
 // failed write returns the reason the reader went away.
-func streamBoxMessages(w http.ResponseWriter, r *http.Request, ch <-chan contract.BoxMessage, drain <-chan struct{}, admit func(contract.BoxMessageBody) *contract.Error) error {
+func streamBoxMessages(w http.ResponseWriter, r *http.Request, ch <-chan contract.BoxMessage, drain <-chan struct{}, admit func(*contract.BoxMessageBody) *contract.Error) error {
 	w.Header().Set("Content-Type", "application/x-ndjson")
 	w.WriteHeader(http.StatusOK)
 	flusher := http.NewResponseController(w)
@@ -1128,7 +1128,7 @@ func streamBoxMessages(w http.ResponseWriter, r *http.Request, ch <-chan contrac
 				return nil
 			}
 			if admit != nil {
-				if problem := admit(message.Body); problem != nil {
+				if problem := admit(&message.Body); problem != nil {
 					if problem.Code == contract.ErrStale {
 						continue
 					}
