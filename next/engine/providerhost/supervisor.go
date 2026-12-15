@@ -401,33 +401,6 @@ func (s *Supervisor) launch(ctx context.Context, a private.Activation, smoke smo
 	return spec, nil
 }
 
-// A generation's leaf is created exactly once, not adopted on retry. Only
-// the leaf is visible in the container. Never follow a replaced parent on stop.
-func (s *Supervisor) scratch(a private.Activation, create bool) (string, error) {
-	root := s.Layout.ProviderScratch()
-	if !filepath.IsAbs(root) || strings.ContainsAny(root, ":\x00\r\n") {
-		return "", errors.New("invalid provider scratch path")
-	}
-	if create {
-		if err := os.MkdirAll(root, 0700); err != nil {
-			return "", errors.New("could not prepare provider scratch")
-		}
-	}
-	info, err := os.Lstat(root)
-	if !create && errors.Is(err, os.ErrNotExist) {
-		return "", nil // previous release or already cleaned up
-	}
-	resolved, resolveErr := filepath.EvalSymlinks(root)
-	if err != nil || resolveErr != nil || resolved != root || info.Mode() != os.ModeDir|0700 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
-		return "", errors.New("unsafe provider scratch directory")
-	}
-	dir := filepath.Join(root, identity(a))
-	if create && os.Mkdir(dir, 0700) != nil {
-		return "", errors.New("could not create fresh provider scratch")
-	}
-	return dir, nil
-}
-
 func (s *Supervisor) recordBoot(a private.Activation, record string) error {
 	claim := s.Layout.ProviderBoot(identity(a))
 	if err := os.MkdirAll(filepath.Dir(claim), 0700); err != nil {
