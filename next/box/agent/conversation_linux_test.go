@@ -216,6 +216,8 @@ func testConversation(t *testing.T, adapter contract.Harness) {
 	worker := conversationWorker{adapter: adapter}
 	if adapter == contract.HarnessAgy {
 		worker = fakeAgyWorker(t, &hello)
+		hello.SessionPrefix = "Dyna: run dyna context show skills"
+		hello.Instructions = hello.SessionPrefix + "\n\n" + hello.Instructions
 		t.Setenv("FAKE_AGY_LOG", filepath.Join(home, "fake.log"))
 		t.Setenv("FAKE_AGY_AUTH_FAIL", "1")
 		prompts[0], prompts[1] = "say ready", "sandbox-image-compact"
@@ -462,7 +464,7 @@ func testConversation(t *testing.T, adapter contract.Harness) {
 		}
 		start := contract.TurnStart{Turn: turn, Conversation: &contract.ConversationStart{Generation: hello.Generation, Recovery: "fresh worker"}, Inputs: []contract.TurnInput{input}, Model: hello.Model}
 		if adapter == contract.HarnessAgy {
-			start.Instructions = hello.Instructions + "\n\nsession: close(session)"
+			start.Instructions = hello.Instructions
 		}
 		messages <- contract.BoxMessage{Body: start}
 		select {
@@ -501,7 +503,15 @@ func testConversation(t *testing.T, adapter contract.Harness) {
 		for _, raw := range bytes.Split(bytes.TrimSpace(wire), []byte("\n")) {
 			var msg struct {
 				Method string
-				Params struct{ MCPServers []struct{ Name string } }
+				Params struct {
+					MCPServers []struct{ Name string }
+					Meta       struct {
+						Antigravity struct {
+							SystemPrompt    struct{ Append string }
+							EagerMcpServers []string
+						}
+					} `json:"_meta"`
+				}
 			}
 			if err := json.Unmarshal(raw, &msg); err != nil {
 				t.Fatal(err)
@@ -511,6 +521,12 @@ func testConversation(t *testing.T, adapter contract.Harness) {
 				// A separate tool-free Vibe process warms the cold model catalog.
 				if adapter == contract.HarnessVibe && msg.Method == "session/new" && len(servers) == 0 {
 					continue
+				}
+				if adapter == contract.HarnessAgy {
+					setup := msg.Params.Meta.Antigravity
+					if !strings.HasPrefix(setup.SystemPrompt.Append, hello.SessionPrefix+"\n\n") || strings.Contains(setup.SystemPrompt.Append, "test worker") || !slices.Equal(setup.EagerMcpServers, []string{"sandbox"}) {
+						t.Errorf("%s: wrong session prefix or eager servers: %+v", msg.Method, setup)
+					}
 				}
 				setups++
 				if len(servers) != 1 || servers[0].Name != "sandbox" {

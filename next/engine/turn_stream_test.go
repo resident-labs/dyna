@@ -12,6 +12,7 @@ import (
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/contract/private"
 	"github.com/resident-labs/dyna/engine/live"
+	"github.com/resident-labs/dyna/engine/prompt"
 	"github.com/resident-labs/dyna/engine/providerhost"
 	"github.com/resident-labs/dyna/engine/store/storetest"
 )
@@ -295,13 +296,8 @@ func testRuntimeShutdownResume(t *testing.T, h contract.Harness) {
 		select {
 		case message := <-host.messages:
 			start := message.Body.(contract.TurnStart)
-			for _, part := range []string{"session: close(session)", "post: send(", `"action":"start"`, `"mentions":["reviewer"]`} {
-				if strings.Contains(start.Instructions, part) != (h == contract.HarnessAgy) {
-					t.Errorf("wrong tool guide for %s: %s", h, part)
-				}
-			}
-			if strings.Contains(start.Instructions, "discord: api(") {
-				t.Error("optional Discord tool in the common guide")
+			if !strings.HasPrefix(start.Instructions, prompt.SessionPrefix+"\n\n") || strings.Contains(start.Instructions, "tool_search") {
+				t.Errorf("wrong five-tool session prefix for %s", h)
 			}
 			return compute, start
 		case message := <-compute:
@@ -318,6 +314,17 @@ func testRuntimeShutdownResume(t *testing.T, h contract.Harness) {
 	defer disconnect()
 	compute, first := connect(s, lifetime, links)
 	binding := private.Conversation{Session: sid, Room: room, Generation: first.Conversation.Generation, Workspace: "compute", Model: first.Model, Activation: activation}
+	hello, problem := s.RuntimeHello(ctx, binding)
+	if problem != nil {
+		t.Fatal(problem)
+	}
+	if h == contract.HarnessAgy {
+		if hello.SessionPrefix != prompt.SessionPrefix || !strings.HasPrefix(first.Instructions, hello.SessionPrefix+"\n\n") || strings.Contains(hello.SessionPrefix, "# Your role") {
+			t.Fatal("native prefix must be the common, role-independent start of the preamble")
+		}
+	} else if hello.SessionPrefix != "" {
+		t.Fatal("only ordinary AGY sessions need an extra native prefix")
+	}
 	if _, p := s.RuntimeDeliveryDone(ctx, binding, first.Turn, contract.DeliveryDoneRequest{Delivery: first.Inputs[0].Delivery}); p != nil {
 		t.Fatal(p)
 	}

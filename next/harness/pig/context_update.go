@@ -18,7 +18,12 @@ const ContextUpdateType = "context_update"
 // the entry immediately before the user message that received the update.
 func ContextUpdate(changes []string, sections map[string]string) (string, map[string]any) {
 	content := "[Context update]\n" + strings.Join(changes, "\n\n") + "\n[/Context update]"
-	return content, map[string]any{"type": "custom_message", "customType": ContextUpdateType, "content": content, "display": false, "details": map[string]any{"sections": maps.Clone(sections)}}
+	return content, ContextUpdateEntry(content, sections)
+}
+
+// ContextUpdateEntry records the exact text sent, with the resulting snapshot.
+func ContextUpdateEntry(content string, sections map[string]string) map[string]any {
+	return map[string]any{"type": "custom_message", "customType": ContextUpdateType, "content": content, "display": false, "details": map[string]any{"sections": maps.Clone(sections)}}
 }
 
 // ParseContextUpdate reads a prompt update from a session file line: a custom_message entry of ContextUpdateType whose content

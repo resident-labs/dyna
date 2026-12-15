@@ -22,11 +22,12 @@ import (
 // exact policy files it wrote in the conversation's private state directory.
 // Never put account data in Policy. No command, policy or version defaults.
 type Adapter struct {
-	Agent, Version string
-	Protocol       int // protocol to request; supported agents negotiate ACP 1
-	Command        func(tmp string) *exec.Cmd
-	Policy         map[string][]byte
-	Servers        []MCPServer
+	Agent, Version    string
+	Protocol          int  // protocol to request; supported agents negotiate ACP 1
+	CompactionUpdates bool // opt in to ACP session compaction notifications
+	Command           func(tmp string) *exec.Cmd
+	Policy            map[string][]byte
+	Servers           []MCPServer
 }
 
 // MCPServer names a Dyna-owned HTTP transport, never a child command. The
@@ -38,7 +39,8 @@ type MCPServer struct {
 
 // Capabilities are optional features, not permission to run any native tool.
 type Capabilities struct {
-	LoadSession bool `json:"loadSession"`
+	Meta        json.RawMessage `json:"_meta"`
+	LoadSession bool            `json:"loadSession"`
 	MCP         struct {
 		HTTP bool `json:"http"`
 	} `json:"mcpCapabilities"`
@@ -153,10 +155,14 @@ func (a Adapter) launch(ctx context.Context, handler Handler, legacyVersion func
 		Info    struct{ Name, Version string } `json:"agentInfo"`
 		Caps    *Capabilities                  `json:"agentCapabilities"`
 	}
+	capabilities := map[string]any{"fs": map[string]any{"readTextFile": false, "writeTextFile": false}, "terminal": false}
+	if a.CompactionUpdates {
+		capabilities["session"] = map[string]any{"compaction": struct{}{}}
+	}
 	err = p.Client.Call(ctx, "initialize", map[string]any{
 		"protocolVersion":    a.Protocol,
 		"clientInfo":         map[string]any{"name": "dyna", "title": "Dyna", "version": "0.1"},
-		"clientCapabilities": map[string]any{"fs": map[string]any{"readTextFile": false, "writeTextFile": false}, "terminal": false},
+		"clientCapabilities": capabilities,
 	}, &init)
 	if err != nil {
 		if ctx.Err() != nil {
