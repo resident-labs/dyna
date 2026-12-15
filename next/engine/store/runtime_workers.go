@@ -14,8 +14,9 @@ var ErrAdmissionStopped = errors.New("stopped before provider admission")
 // A fresh generation and a turn known not to have run are different: a new
 // turn can be waiting for an old parked conversation.
 type WorkerClaim struct {
-	Fresh   bool
-	Pending contract.TurnID
+	Fresh        bool
+	Pending      contract.TurnID
+	AgentStarted bool // this attempt already reported its transcript before reconnect
 }
 
 // ClaimWorker admits a turn before the first host command or delivery to a
@@ -58,6 +59,9 @@ func (s *Store) ClaimWorker(ctx context.Context, c private.Conversation, turn co
 			return err
 		}
 		claim.Fresh = n == 1
+		if c.Agent != "" && !claim.Fresh {
+			return tx.QueryRowContext(ctx, `SELECT transcript<>'' FROM agents WHERE session=? AND id=?`, c.Session, turn).Scan(&claim.AgentStarted)
+		}
 		return nil
 	})
 	return claim, err

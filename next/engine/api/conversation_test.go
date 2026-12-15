@@ -941,3 +941,55 @@ func TestRuntimeContextWaitsForBufferedReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A queued Start can reach a warm worker after the workspace channel was
+// replaced. The same GET must accept a retry once compute is ready again.
+type recoveringWorkspace struct {
+	*conversationEngine
+	probes int
+}
+
+func (e *recoveringWorkspace) WorkspaceReady(contract.SessionID) bool {
+	e.probes++
+	return e.probes > 1
+}
+func TestReadinessHoldsMatchingSteersAndReplaysOnce(t *testing.T) {
+	a, _, engine := conversationAPI(t)
+	recovering := &recoveringWorkspace{conversationEngine: engine}
+	a.SetConversations(recovering)
+	messages := make(chan contract.BoxMessage, 6)
+	start := contract.TurnStart{Turn: "turn-1"}
+	steer := contract.TurnSteer{Turn: start.Turn, Queue: contract.QueueSteer}
+	stop := contract.TurnStop{Turn: "turn-0"}
+	messages <- contract.BoxMessage{Body: start}
+	messages <- contract.BoxMessage{Body: steer}
+	messages <- contract.BoxMessage{Body: stop}
+	start.Replay = true
+	start.Instructions = "recovered"
+	messages <- contract.BoxMessage{Body: start}
+	messages <- contract.BoxMessage{Body: start}
+	messages <- contract.BoxMessage{Body: steer}
+	close(messages)
+	h := a.Conversation(testConversation, messages, keep(t))
+	reply := send(h, "GET", "/v1/box/channel", nil, "")
+	dec := json.NewDecoder(reply.Body)
+	var frame contract.BoxMessage
+	if err := dec.Decode(&frame); err != nil || frame.Body != stop {
+		t.Fatalf("only stop should cross readiness loss: %+v %v", frame.Body, err)
+	}
+	if err := dec.Decode(&frame); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := frame.Body.(contract.TurnStart); !ok || got.Turn != start.Turn || got.Instructions != "recovered" {
+		t.Fatalf("expected replay, got %+v", frame.Body)
+	}
+	if err := dec.Decode(&frame); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := frame.Body.(contract.TurnSteer); !ok {
+		t.Fatalf("expected steer, got %+v", frame.Body)
+	}
+	if err := dec.Decode(&frame); err != io.EOF || recovering.probes != 2 {
+		t.Fatalf("unexpected duplicate: %+v %v, probes %d", frame.Body, err, recovering.probes)
+	}
+}

@@ -20,6 +20,7 @@ import (
 	"github.com/resident-labs/dyna/contract/tools"
 	"github.com/resident-labs/dyna/engine/connect"
 	"github.com/resident-labs/dyna/engine/githubwrites"
+	"github.com/resident-labs/dyna/engine/model"
 	"github.com/resident-labs/dyna/engine/store"
 )
 
@@ -42,6 +43,7 @@ type API struct {
 	browser    func(Caller) http.Handler
 	connect    ConnectOperations
 
+	drain             *model.Drain
 	conversations     Conversations
 	conversationModel func(Conversation, Pin) http.Handler
 }
@@ -1105,7 +1107,7 @@ func decodeBody[Req any](body io.Reader) (*Req, *contract.Error) {
 // streamBoxMessages flushes one NDJSON line per message. Closing the channel
 // or requesting a drain ends the response normally. A disconnect, reset or
 // failed write returns the reason the reader went away.
-func streamBoxMessages(w http.ResponseWriter, r *http.Request, ch <-chan contract.BoxMessage, drain <-chan struct{}, admit func(*contract.BoxMessageBody) *contract.Error) error {
+func streamBoxMessages(w http.ResponseWriter, r *http.Request, ch <-chan contract.BoxMessage, drain <-chan struct{}, admit func(contract.BoxMessageBody) *contract.Error) error {
 	w.Header().Set("Content-Type", "application/x-ndjson")
 	w.WriteHeader(http.StatusOK)
 	flusher := http.NewResponseController(w)
@@ -1124,7 +1126,7 @@ func streamBoxMessages(w http.ResponseWriter, r *http.Request, ch <-chan contrac
 				return nil
 			}
 			if admit != nil {
-				if problem := admit(&message.Body); problem != nil {
+				if problem := admit(message.Body); problem != nil {
 					if problem.Code == contract.ErrStale {
 						continue
 					}

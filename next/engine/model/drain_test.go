@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/resident-labs/dyna/contract"
 )
@@ -82,4 +84,75 @@ func TestConversationDrainOnlyAcknowledgesUnsentCalls(t *testing.T) {
 		t.Fatalf("proxy produced a false drain receipt: %d %v", w.Code, w.Header())
 	}
 	<-done
+}
+
+func TestDrainDoesNotTreatOtherModelTrafficAsBatchCompletion(t *testing.T) {
+	d := NewDrain()
+	link, agent := d.Worker(), d.Worker()
+	started, release := make(chan struct{}), make(chan struct{})
+	streamed := make(chan struct{})
+	go func() {
+		defer close(streamed)
+		h := link.Model("turn", http.HandlerFunc(func(http.ResponseWriter, *http.Request) { close(started); <-release }))
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("POST", "/model/v1/responses", nil))
+	}()
+	<-started
+	if !agent.Start("agent") {
+		t.Fatal("agent not admitted")
+	}
+	done := d.Begin()
+	refuse := func(link *WorkerDrain, turn contract.TurnID) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		link.Model(turn, nil).ServeHTTP(w, httptest.NewRequest("POST", "/model/v1/responses", nil))
+		if w.Header().Get(contract.ModelNotAdmittedHeader) != "draining" {
+			t.Fatal("missing refusal receipt")
+		}
+	}
+	refuse(link, "turn") // overlaps the earlier stream
+	close(release)
+	<-streamed
+	refuse(link, "") // private handoff
+	refuse(agent, "agent")
+	if _, rounds, _ := d.Pending(); rounds != 1 {
+		t.Fatalf("pending rounds: %d", rounds)
+	}
+	finish := link.Call()
+	refuse(link, "turn")
+	agent.CloseLink()
+	link.CloseLink()
+	select {
+	case <-done:
+		t.Fatal("lost in-flight tool on link close")
+	default:
+	}
+	finish()
+	select {
+	case <-done:
+	default:
+		t.Fatal("leaked a hold after link close")
+	}
+}
+
+func TestDrainCompletedProxyDoesNotHoldAnUnrelatedTurn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d := NewDrain()
+		link := d.Worker()
+		agent := d.Worker()
+		if !agent.Start("agent") {
+			t.Fatal("agent not admitted")
+		}
+		agent.ACPAgentStarted("agent")
+		finish := link.Call()
+		link.ProxyResponse("long-acp-turn")
+		finish()
+		another := d.Worker().Call()
+		start := time.Now()
+		done := d.Begin()
+		another()
+		<-done
+		if elapsed := time.Since(start); elapsed != time.Second {
+			t.Fatalf("grace lasted %v", elapsed)
+		}
+	})
 }
