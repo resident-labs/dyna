@@ -3,8 +3,10 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/spf13/cobra"
@@ -87,4 +89,101 @@ func printCall[R, Q any](cmd *cobra.Command, c *socketClient, method contract.Me
 		return err
 	}
 	return json.NewEncoder(cmd.OutOrStdout()).Encode(result)
+}
+
+// stdinPiped reports whether cmd's stdin is a non-TTY stream (pipe, file, or test buffer).
+func stdinPiped(cmd *cobra.Command) bool {
+	in := cmd.InOrStdin()
+	if in == nil {
+		return false
+	}
+	file, ok := in.(*os.File)
+	if !ok {
+		return true
+	}
+	info, err := file.Stat()
+	if err != nil {
+		return false
+	}
+	return info.Mode()&os.ModeCharDevice == 0
+}
+
+// readArgOrStdin returns args[index] if given (reading stdin when it is "-"), or reads stdin when omitted and piped.
+func readArgOrStdin(cmd *cobra.Command, args []string, index int) (string, bool, error) {
+	if len(args) > index {
+		if args[index] != "-" {
+			return args[index], true, nil
+		}
+		raw, err := io.ReadAll(cmd.InOrStdin())
+		if err != nil {
+			return "", false, err
+		}
+		return strings.TrimSuffix(string(raw), "\n"), true, nil
+	}
+	if !stdinPiped(cmd) {
+		return "", false, nil
+	}
+	raw, err := io.ReadAll(cmd.InOrStdin())
+	if err != nil {
+		return "", false, err
+	}
+	return strings.TrimSuffix(string(raw), "\n"), true, nil
+}
+
+// readFileOrStdin reads a file path, or stdin when path is "-".
+func readFileOrStdin(cmd *cobra.Command, path string) (string, error) {
+	if path == "-" {
+		raw, err := io.ReadAll(cmd.InOrStdin())
+		if err != nil {
+			return "", err
+		}
+		return string(raw), nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	return string(data), nil
+}
+
+// parseHomeFlag parses --home as "feed", "dm", "dm:<session>", or a JSON Conversation object.
+func parseHomeFlag(value string) (contract.Conversation, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return contract.Conversation{}, nil
+	}
+	if strings.HasPrefix(value, "{") {
+		var conv contract.Conversation
+		dec := json.NewDecoder(strings.NewReader(value))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&conv); err != nil {
+			return contract.Conversation{}, fmt.Errorf("invalid --home JSON: %w", err)
+		}
+		return conv, nil
+	}
+	switch {
+	case value == string(contract.ConversationFeed):
+		return contract.Conversation{Kind: contract.ConversationFeed}, nil
+	case value == string(contract.ConversationDM):
+		return contract.Conversation{Kind: contract.ConversationDM}, nil
+	case strings.HasPrefix(value, "dm:"):
+		session := strings.TrimPrefix(value, "dm:")
+		if session == "" {
+			return contract.Conversation{}, fmt.Errorf("invalid --home %q: session ID is empty", value)
+		}
+		return contract.Conversation{Kind: contract.ConversationDM, Session: contract.SessionID(session)}, nil
+	default:
+		return contract.Conversation{}, fmt.Errorf("--home accepts feed, dm, dm:<session>, or JSON {\"kind\":\"dm\"}; got %q", value)
+	}
+}
+
+// resolveOptionalRoom returns a room from either the positional arg or --room flag (refusing conflicting values).
+func resolveOptionalRoom(args []string, flag string) (contract.RoomID, error) {
+	if len(args) > 0 && flag != "" && args[0] != flag {
+		return "", fmt.Errorf("room given both positionally (%q) and with --room (%q)", args[0], flag)
+	}
+	if len(args) > 0 {
+		return contract.RoomID(args[0]), nil
+	}
+	return contract.RoomID(flag), nil
 }

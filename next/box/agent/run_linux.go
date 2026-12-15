@@ -167,6 +167,8 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 	client.shellJobs = jobs.Running
 	// Every harness runs read, write, edit, bash and job through the executor. The session's calls belong to the runner's turn.
 	tools := compute.New(jobs)
+	signals := &turnSignals{}
+	tools.SessionShell = client.sessionShell(filepath.Join(b.RunDir, "calls"), signals.RecordTaskCompleted)
 	// A workflow agent's commands take turns at builds through the build lock's shims, and post through their own socket.
 	shims := filepath.Join(piDir, "build-lock")
 	builds, err := newBuildLock(shims, buildLockHold)
@@ -283,8 +285,8 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 			ModelInstructions: hello.ModelInstructions,
 			New:               open.New,
 			Resume:            open.Resume,
-			TaskCompleted:     dynaTools.TaskCompleted,
-			Extensions:        []extension.InlineExtension{dynaext.Extension(dynaext.Config{Tools: tools.Bind(contract.ToolScope{Dir: workdir}), Turn: turn, Dyna: dynaTools, Interrupts: interrupts})},
+			TaskCompleted:     func(turn contract.TurnID) bool { return dynaTools.TaskCompleted(turn) || signals.TaskCompleted(turn) },
+			Extensions:        []extension.InlineExtension{dynaext.Extension(dynaext.Config{Tools: tools.Bind(contract.ToolScope{Dir: workdir}), Turn: turn, Dyna: dynaTools, Interrupts: interrupts, OnTaskCompleted: signals.RecordTaskCompleted})},
 			Notice:            func(text string) { go notice(text) },
 		})
 		if err != nil {

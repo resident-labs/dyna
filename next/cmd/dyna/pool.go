@@ -59,16 +59,22 @@ func poolCommand(getClient func() client) *cobra.Command {
 func roomHostsCommand(getClient func() client) *cobra.Command {
 	var only []string
 	var clear bool
-	cmd := &cobra.Command{Use: "hosts ROOM", Short: "Restrict where a room's new boxes go", Long: "Keep a room's new boxes on these hosts and at most one pool, or with --clear let them use any host. Boxes already placed stay where they are. A session's request waits for the owner.", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+	var roomFlag string
+	cmd := &cobra.Command{Use: "hosts [ROOM]", Short: "Restrict where a room's new boxes go", Long: "Keep a room's new boxes on these hosts and at most one pool, or with --clear let them use any host. Boxes already placed stay where they are. A session's request waits for the owner.", Args: cobra.MaximumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		if clear == (len(only) > 0) {
 			return fmt.Errorf("pass --only with the hosts and pool, or --clear")
 		}
-		result, err := getClient().RoomHosts(cmd.Context(), contract.RoomHostsRequest{Room: contract.RoomID(args[0]), Only: only, Clear: clear})
+		room, err := resolveOptionalRoom(args, roomFlag)
+		if err != nil {
+			return err
+		}
+		result, err := getClient().RoomHosts(cmd.Context(), contract.RoomHostsRequest{Room: room, Only: only, Clear: clear})
 		if err == nil && result.Operation != "" {
 			fmt.Fprintln(cmd.OutOrStdout(), "waiting for the owner:", result.Operation)
 		}
 		return err
 	}}
+	cmd.Flags().StringVar(&roomFlag, "room", "", "Room ID or name (default: yours inside a box)")
 	cmd.Flags().StringSliceVar(&only, "only", nil, "the pool and hosts this room may use (POOL[,HOST...])")
 	cmd.Flags().BoolVar(&clear, "clear", false, "remove the rule")
 	return cmd

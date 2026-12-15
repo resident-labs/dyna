@@ -37,6 +37,8 @@ type Config struct {
 	Worker     bool // a workflow worker: nothing wakes it, so job output waits for a job's end
 	// ReadImage reads one attachment from compute. Only the in-box harness leaves it nil.
 	ReadImage func(context.Context, string) ([]byte, error)
+	// OnTaskCompleted records an engine-verified goal.done task completion returned on a workspace ToolResult.
+	OnTaskCompleted func(contract.TurnID)
 }
 
 // resultSchema is the result schema PiG gives every MCP tool, so a script sees one shape.
@@ -127,7 +129,7 @@ func registerWorkspace(api extension.API, c Config, turn func() contract.TurnID,
 		if definition.Name == "write" || definition.Name == "edit" {
 			definition.ReserveCallOrder = order.reserve
 		}
-		definition.Execute = workspaceCall(c.Tools, definition.Name, turn, roots)
+		definition.Execute = workspaceCall(c.Tools, definition.Name, turn, roots, c.OnTaskCompleted)
 		api.RegisterTool(definition)
 	}
 }
@@ -190,7 +192,7 @@ func (o *callOrder) reserve(json.RawMessage) *extension.CallOrder {
 }
 
 // workspaceCall runs the tool through the dispatcher, in the turn the session runs and under the model's own call.
-func workspaceCall(tools compute.Dispatcher, name string, turn func() contract.TurnID, roots *callRoots) func(context.Context, string, json.RawMessage, extension.AgentToolUpdateCallback) (extension.AgentToolResult, error) {
+func workspaceCall(tools compute.Dispatcher, name string, turn func() contract.TurnID, roots *callRoots, onTaskCompleted func(contract.TurnID)) func(context.Context, string, json.RawMessage, extension.AgentToolUpdateCallback) (extension.AgentToolResult, error) {
 	return func(ctx context.Context, id string, params json.RawMessage, _ extension.AgentToolUpdateCallback) (extension.AgentToolResult, error) {
 		if order, ok := extension.CallOrderFromContext(ctx); ok {
 			order.Wait()
@@ -213,9 +215,17 @@ func workspaceCall(tools compute.Dispatcher, name string, turn func() contract.T
 		if result.Error != "" {
 			return extension.AgentToolResult{}, errors.New(result.Error)
 		}
+		if result.TaskCompleted != "" && onTaskCompleted != nil {
+			onTaskCompleted(result.TaskCompleted)
+		}
 		out := extension.AgentToolResult{StructuredContent: result.Structured, IsError: result.IsError}
 		if len(result.Details) > 0 {
 			out.Details = result.Details
+		}
+		// Only a direct model call (not nested inside a codemode script) can terminate the turn with engine-verified EndPosts.
+		if len(result.EndPosts) > 0 && !result.IsError && roots.root(id) == id {
+			out.Details = pig.EndPost{EndPost: result.EndPosts[len(result.EndPosts)-1], EndPosts: result.EndPosts}
+			out.Terminate = true
 		}
 		for _, block := range result.Content {
 			if block.Type == "image" {

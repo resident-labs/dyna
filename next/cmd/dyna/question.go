@@ -1,6 +1,8 @@
 package main
 
 import (
+	"fmt"
+
 	"github.com/resident-labs/dyna/contract"
 	"github.com/spf13/cobra"
 )
@@ -9,8 +11,15 @@ func questionCommand(get func() *socketClient) *cobra.Command {
 	c := &cobra.Command{Use: "question"}
 	var clientID, meanwhile string
 	var blocked bool
-	ask := &cobra.Command{Use: "ask TEXT", Short: "Ask the owner a question and keep working. It needs the ask-owner grant.", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-		return printCall[contract.QuestionAskResponse](cmd, get(), contract.MethodQuestionAsk, contract.QuestionAskRequest{Text: args[0], Meanwhile: meanwhile, Blocked: blocked, ClientID: clientID})
+	ask := &cobra.Command{Use: "ask [TEXT]", Short: "Ask the owner a question and keep working. It needs the ask-owner grant.", Args: cobra.MaximumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		text, ok, err := readArgOrStdin(cmd, args, 0)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return fmt.Errorf("question text is required: pass TEXT or pipe it on stdin")
+		}
+		return printCall[contract.QuestionAskResponse](cmd, get(), contract.MethodQuestionAsk, contract.QuestionAskRequest{Text: text, Meanwhile: meanwhile, Blocked: blocked, ClientID: clientID})
 	}}
 	ask.Flags().StringVar(&clientID, "client-id", "", "Retry key: the same key returns the first question")
 	ask.Flags().StringVar(&meanwhile, "meanwhile", "", "Useful safe work you will do while you wait (required); with --blocked, why there is none")

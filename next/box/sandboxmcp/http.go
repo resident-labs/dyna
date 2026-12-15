@@ -32,7 +32,9 @@ type Result = mcphttp.Result
 
 // Server serves the workspace tools over streamable HTTP MCP.
 type Server struct {
-	search    func(context.Context, json.RawMessage) (string, error)
+	// OnTurnSignal observes engine-verified endTurn and goal.done signals returned on workspace ToolResults.
+	OnTurnSignal func(turn contract.TurnID, endPosts []contract.EventID, taskCompleted contract.TurnID)
+	search       func(context.Context, json.RawMessage) (string, error)
 	tools     compute.Dispatcher
 	turn      func() contract.TurnID
 	list      []Tool
@@ -103,9 +105,13 @@ func (s *Server) call(ctx context.Context, name string, args json.RawMessage, se
 	}
 	// An MCP call carries no ID of the model's, so each takes one of its own here, as the model's direct call.
 	id := "mcp_" + rand.Text()
-	result := s.tools.Call(ctx, contract.ToolRequest{Turn: s.turn(), Call: id, Root: id, Tool: name, Args: args})
+	turn := s.turn()
+	result := s.tools.Call(ctx, contract.ToolRequest{Turn: turn, Call: id, Root: id, Tool: name, Args: args})
 	if result.Error != "" {
 		return errResult(withEditShapeHint(name, result.Error))
+	}
+	if s.OnTurnSignal != nil && (len(result.EndPosts) > 0 || result.TaskCompleted != "") {
+		s.OnTurnSignal(turn, result.EndPosts, result.TaskCompleted)
 	}
 	parts := make([]Content, 0, len(result.Content))
 	for _, block := range result.Content {

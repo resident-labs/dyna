@@ -28,7 +28,7 @@ func (c *Client) agentShell(ctx context.Context, id contract.AgentID, dir, shims
 	if err != nil {
 		return "", fmt.Errorf("the agent's CLI socket did not start: %w", err)
 	}
-	return "export DYNA_SOCKET=" + shellQuote(socket) + ` PATH=` + shellQuote(shims) + `:"$PATH"`, nil
+	return "export DYNA_SOCKET=" + shellQuote(socket) + ` DYNA_CLI_SCOPE=agent PATH=` + shellQuote(shims) + `:"$PATH"`, nil
 }
 
 // shellQuote quotes text for sh.
@@ -81,8 +81,8 @@ func (c *Client) agentSocketHandler(id contract.AgentID) http.Handler {
 				refuse(w, http.StatusBadRequest, &contract.Error{Code: contract.ErrInvalid, Message: err.Error()})
 				return
 			}
-			if len(req.Mentions) > 0 || req.Home.Kind != "" || req.ReplyTo != "" || req.Forward != "" || req.VisualUpdate != "" || req.VisualReply != "" {
-				refuse(w, http.StatusForbidden, &contract.Error{Code: contract.ErrForbidden, Message: "a workflow agent posts only to its parent: give text and files, and no mentions, home, reply or visual"})
+			if len(req.Mentions) > 0 || req.Home.Kind != "" || req.ReplyTo != "" || req.Forward != "" || req.VisualUpdate != "" || req.VisualReply != "" || req.EndTurn {
+				refuse(w, http.StatusForbidden, &contract.Error{Code: contract.ErrForbidden, Message: "a workflow agent posts only to its parent: give text and files, and no mentions, home, reply, visual or endTurn"})
 				return
 			}
 			if err := c.AgentPost(r.Context(), contract.AgentPostRequest{ID: id, Text: req.Text, Data: req.Data, Attachments: req.Attachments}); err != nil {

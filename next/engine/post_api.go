@@ -54,11 +54,13 @@ func (s *Service) postFile(ctx context.Context, caller contract.Principal, room 
 
 func (s *Service) Post(ctx context.Context, caller contract.Principal, req contract.PostRequest) (contract.PostResponse, *contract.Error) {
 	var source *contract.PostSource
+	var activeTurn contract.TurnID
 	if caller.Kind == contract.PrincipalSession {
 		session, err := s.store.Session(ctx, caller.Session)
 		if err != nil {
 			return contract.PostResponse{}, failure(err)
 		}
+		activeTurn = session.Turn
 		// A room is named by its ID or its name; the name resolves here, once, so a cross-room post to "dyna" reaches it.
 		if req.Room != "" && req.Room != session.Room {
 			if err := s.store.RoomExists(ctx, req.Room); errors.Is(err, store.ErrNotFound) {
@@ -75,6 +77,9 @@ func (s *Service) Post(ctx context.Context, caller contract.Principal, req contr
 			}
 		}
 		if session.Room != req.Room {
+			if req.EndTurn {
+				return contract.PostResponse{}, &contract.Error{Code: contract.ErrForbidden, Message: "cross-room posts cannot end a turn"}
+			}
 			tree, err := s.store.RoomTree(ctx, session.Room)
 			if err != nil {
 				return contract.PostResponse{}, failure(err)
@@ -105,6 +110,9 @@ func (s *Service) Post(ctx context.Context, caller contract.Principal, req contr
 	if len(req.ToolCallID) > 4096 || (req.ToolCallID != "" && caller.Kind != contract.PrincipalSession) {
 		return contract.PostResponse{}, invalid("invalid tool call ID")
 	}
+	if req.EndTurn && caller.Kind != contract.PrincipalSession {
+		return contract.PostResponse{}, invalid("only a session can end a turn")
+	}
 	if len(req.ClientID) > 64 {
 		return contract.PostResponse{}, invalid("clientId is longer than 64 characters")
 	}
@@ -115,7 +123,11 @@ func (s *Service) Post(ctx context.Context, caller contract.Principal, req contr
 			return contract.PostResponse{}, failure(err)
 		}
 		if found {
-			return contract.PostResponse{Event: id, Seq: seq}, nil
+			resp := contract.PostResponse{Event: id, Seq: seq}
+			if req.EndTurn && activeTurn != "" {
+				resp.EndedTurn = activeTurn
+			}
+			return resp, nil
 		}
 	}
 	if req.Forward != "" {
@@ -318,7 +330,11 @@ func (s *Service) Post(ctx context.Context, caller contract.Principal, req contr
 	if err != nil {
 		return contract.PostResponse{}, failure(err)
 	}
-	return contract.PostResponse{Event: id, Seq: seq}, nil
+	resp := contract.PostResponse{Event: id, Seq: seq}
+	if req.EndTurn && activeTurn != "" {
+		resp.EndedTurn = activeTurn
+	}
+	return resp, nil
 }
 
 // chainProblem answers a refusal from the store's chain of command, and is nil for any other error.

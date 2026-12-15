@@ -725,10 +725,12 @@ type PostRequest struct {
 	VisualUpdate   EventID      `json:"visualUpdate,omitempty"` // original visual ID, for a new version
 	VisualReply    EventID      `json:"visualReply,omitempty"`  // visual version this post answers
 	Forward        EventID      `json:"forward,omitempty"`      // a post to quote under "Forwarded from"; Text is the sender's note
+	EndTurn        bool         `json:"endTurn,omitempty"`      // session asks for engine-verified turn completion on this post
 }
 type PostResponse struct {
-	Event EventID `json:"event"`
-	Seq   int64   `json:"seq"`
+	Event     EventID `json:"event"`
+	Seq       int64   `json:"seq"`
+	EndedTurn TurnID  `json:"endedTurn,omitempty"` // set by the engine when a session's endTurn post succeeded on its active turn
 }
 type SessionSearchRequest struct {
 	Query string `json:"query"`

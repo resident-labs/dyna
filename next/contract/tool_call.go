@@ -53,6 +53,10 @@ type ToolResult struct {
 	// Error is a call that failed with no result: bad arguments, a refusal, a cancelled wait. The harness reports it as its
 	// own tool error.
 	Error string `json:"error,omitempty"`
+	// EndPosts are engine-verified post IDs sent with endTurn during this call on its active turn.
+	EndPosts []EventID `json:"endPosts,omitempty"`
+	// TaskCompleted is the active turn ID when this call received an engine-verified goal.done task completion.
+	TaskCompleted TurnID `json:"taskCompleted,omitempty"`
 }
 
 // ToolContent is one block of a result: text, or an image with its bytes, base64-encoded.
