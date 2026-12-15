@@ -10,6 +10,7 @@ import (
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/contract/private"
 	"github.com/resident-labs/dyna/engine/api"
+	"github.com/resident-labs/dyna/engine/store"
 )
 
 func TestDualModeNegotiationAndReconnect(t *testing.T) {
@@ -169,6 +170,7 @@ func TestColdStartHandoffAndReadyToUnreadyComputeCut(t *testing.T) {
 		t.Fatalf("cold-start core channel status = %d, want 200", resp.StatusCode)
 	}
 	starts := make(chan contract.TurnStart, 4)
+	steers := make(chan contract.TurnSteer, 4)
 	go func() {
 		dec := json.NewDecoder(resp.Body)
 		for {
@@ -176,8 +178,11 @@ func TestColdStartHandoffAndReadyToUnreadyComputeCut(t *testing.T) {
 			if err := dec.Decode(&m); err != nil {
 				return
 			}
-			if st, ok := m.Body.(contract.TurnStart); ok {
-				starts <- st
+			switch b := m.Body.(type) {
+			case contract.TurnStart:
+				starts <- b
+			case contract.TurnSteer:
+				steers <- b
 			}
 		}
 	}()
@@ -211,14 +216,17 @@ func TestColdStartHandoffAndReadyToUnreadyComputeCut(t *testing.T) {
 		t.Fatal(p)
 	}
 
-	// Queue turn 2 while compute is unready.
+	// Queue turn 2 AND a matching steer while compute is unready.
+	wakeSession(t, s, ctx, room, sid)
 	wakeSession(t, s, ctx, room, sid)
 
-	// Live core worker MUST NOT receive turn 2 while compute is unready,
+	// Live core worker MUST NOT receive turn 2 or its matching steer while compute is unready,
 	// and MUST NOT be relabeled legacy.
 	select {
 	case leaked := <-starts:
 		t.Fatalf("unready compute dispatched TurnStart %q to live core worker", leaked.Turn)
+	case leakedSteer := <-steers:
+		t.Fatalf("unready compute dispatched TurnSteer %q without admitted TurnStart", leakedSteer.Turn)
 	case <-time.After(350 * time.Millisecond):
 	}
 	handle, ok := s.lookupSession(sid)
@@ -232,7 +240,7 @@ func TestColdStartHandoffAndReadyToUnreadyComputeCut(t *testing.T) {
 	}
 
 	// Recovery: compute regains readiness -> same live core worker receives queued turn 2 cleanly
-	// with core instructions and zero lost/duplicated input.
+	// once with core instructions and zero lost/duplicated input.
 	if _, p := s.BoxChannel(contract.WithComputeCoreReady(ctx, true), caller, "bin3"); p != nil {
 		t.Fatal(p)
 	}
@@ -247,5 +255,84 @@ func TestColdStartHandoffAndReadyToUnreadyComputeCut(t *testing.T) {
 	}
 	if strings.Contains(second.Instructions, "Boxes have no gh") || !strings.Contains(second.Instructions, "/box/mcp") {
 		t.Fatalf("recovered core TurnStart has wrong instructions:\n%s", second.Instructions)
+	}
+}
+
+func TestCoreRuntimeHelloWorkflowReadGitHubGrantAndPersistentAgentReadinessGate(t *testing.T) {
+	r := newWF2Rig(t)
+	r.s.SetGitHubTools(http.NotFoundHandler())
+	owner := contract.Principal{Kind: contract.PrincipalOwner}
+	if _, p := r.s.MCPAdd(r.ctx, owner, contract.MCPAddRequest{Name: "docs", URL: "http://127.0.0.1:9/mcp", Room: r.room}); p != nil {
+		t.Fatalf("MCPAdd docs: %v", p)
+	}
+	r.agentWorkspace(r.child, "box", "")
+	activation := activateTestModel(t, r.s, crewFastModel, crewDeepModel)
+	snapshot, err := r.st.ProviderActivations(r.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.channel.SetComputeCoreReady(true)
+	run := r.run(wf2OneShot).Run
+	binding := store.Admission{Revision: snapshot.Revision, Profile: "fast", Model: contract.ModelChoice{Provider: contract.ModelProviderAnthropic, ID: crewFastModel}, Activation: activation}
+
+	// 1. Read-only workflow agent (workflow-read) keeps read-only GitHub grant and gets no add-ons.
+	roStarted := r.nodeStart(run, "ro-node", contract.Workflow2Agent, func(req *contract.Workflow2NodeStartRequest) {
+		req.Name = "reader"
+		req.Grant = &contract.Workflow2AgentGrant{ReadOnly: true, Cwd: "/tmp/test"}
+	})
+	roTurn := contract.AgentTurn{ID: roStarted.Agent, Name: "reader", Run: run, Node: "ro-node", Tools: contract.AgentReadOnlyTools, Post: true, Persist: true, Dir: "/tmp/test", Profile: contract.WorkflowProfile{Name: "fast"}}
+	roConv, err := r.st.DispatchAgent(r.ctx, r.child, contract.AgentDispatchRequest{Workspace: "box", Turn: roTurn}, "gen-ro", binding, contract.HarnessPig, 0)
+	if err != nil {
+		t.Fatalf("DispatchAgent ro: %v", err)
+	}
+	roTarget := private.Conversation{Session: r.child, Room: r.room, Agent: roTurn.Key(), Generation: roConv.Generation, Workspace: roConv.Workspace, Activation: roConv.Activation, Model: roConv.Model}
+	coreCtx := contract.WithWorkerToolModes(r.ctx, "legacy,core")
+	roHello, problem := r.s.RuntimeHello(coreCtx, roTarget)
+	if problem != nil {
+		t.Fatalf("RuntimeHello workflow-read: %v", problem)
+	}
+	if roHello.ToolMode != contract.ToolModeCore || !roHello.GitHub || len(roHello.MCP) != 0 {
+		t.Fatalf("workflow-read core hello = {mode:%q github:%v mcp:%v}, want {core true []}", roHello.ToolMode, roHello.GitHub, roHello.MCP)
+	}
+
+	// 2. Writable workflow agent (workflow) gets core mode with GitHub: false and MCP: nil.
+	rwStarted := r.nodeStart(run, "rw-node", contract.Workflow2Agent, func(req *contract.Workflow2NodeStartRequest) {
+		req.Name = "writer"
+		req.Grant = &contract.Workflow2AgentGrant{ReadOnly: false, Cwd: "/tmp/test"}
+	})
+	rwTurn := contract.AgentTurn{ID: rwStarted.Agent, Name: "writer", Run: run, Node: "rw-node", Tools: contract.AgentTools, Post: true, Persist: true, Dir: "/tmp/test", Profile: contract.WorkflowProfile{Name: "fast"}}
+	rwConv, err := r.st.DispatchAgent(r.ctx, r.child, contract.AgentDispatchRequest{Workspace: "box", Turn: rwTurn}, "gen-rw", binding, contract.HarnessPig, 0)
+	if err != nil {
+		t.Fatalf("DispatchAgent rw: %v", err)
+	}
+	rwTarget := private.Conversation{Session: r.child, Room: r.room, Agent: rwTurn.Key(), Generation: rwConv.Generation, Workspace: rwConv.Workspace, Activation: rwConv.Activation, Model: rwConv.Model}
+	rwHello, problem := r.s.RuntimeHello(coreCtx, rwTarget)
+	if problem != nil {
+		t.Fatalf("RuntimeHello workflow: %v", problem)
+	}
+	if rwHello.ToolMode != contract.ToolModeCore || rwHello.GitHub || len(rwHello.MCP) != 0 {
+		t.Fatalf("workflow core hello = {mode:%q github:%v mcp:%v}, want {core false []}", rwHello.ToolMode, rwHello.GitHub, rwHello.MCP)
+	}
+
+	// 3. Persistent warm core workflow agent refuses a new attempt when compute drops readiness
+	// before committing DispatchAgent, and succeeds again once readiness returns.
+	r.joinAgentCompute(r.ctx, contract.AgentEndedRequest{ID: rwStarted.Agent, Outcome: contract.TurnCompleted}, "box")
+	r.nodeEnd(run, "rw-node", contract.Workflow2NodeDone, `"ok"`)
+	r.channel.SetComputeCoreReady(false)
+	rw2Started := r.nodeStart(run, "rw-node-2", contract.Workflow2Agent, func(req *contract.Workflow2NodeStartRequest) {
+		req.Name = "writer"
+		req.Grant = &contract.Workflow2AgentGrant{ReadOnly: false, Cwd: "/tmp/test"}
+	})
+	rw2Turn := contract.AgentTurn{ID: rw2Started.Agent, Name: "writer", Run: run, Node: "rw-node-2", Tools: contract.AgentTools, Post: true, Persist: true, Dir: "/tmp/test", Profile: contract.WorkflowProfile{Name: "fast"}}
+	session, err := r.st.Session(r.ctx, r.child)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, p := r.s.admitAgent(r.ctx, session, contract.AgentDispatchRequest{Workspace: "box", Turn: rw2Turn}, "gen-rw-2"); p == nil || p.Code != contract.ErrUnavailable {
+		t.Fatalf("persistent core agent admit while unready = %v, want ErrUnavailable", p)
+	}
+	r.channel.SetComputeCoreReady(true)
+	if _, p := r.s.admitAgent(r.ctx, session, contract.AgentDispatchRequest{Workspace: "box", Turn: rw2Turn}, "gen-rw-2"); p != nil {
+		t.Fatalf("persistent core agent admit after readiness returned: %v", p)
 	}
 }

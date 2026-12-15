@@ -54,7 +54,7 @@ func TestPinnedGH(t *testing.T) {
 	writes := make(chan string, 32)
 	var closed atomic.Bool
 	base := transportFunc(func(r *http.Request) (*http.Response, error) {
-		if strings.HasSuffix(r.URL.Path, "/logs") || r.URL.Host == "productionresults.blob.core.windows.net" {
+		if strings.HasSuffix(r.URL.Path, "/logs") || strings.HasSuffix(r.URL.Path, "/zip") || r.URL.Host == "productionresults.blob.core.windows.net" {
 			// Keep real HTTP responses (including Location and the ZIP) local to the fixture.
 			req := r.Clone(r.Context())
 			req.Host = r.URL.Host
@@ -69,6 +69,8 @@ func TestPinnedGH(t *testing.T) {
 		}
 		if r.URL.Path != "/graphql" {
 			switch r.URL.Path {
+			case "/repos/o/r/actions/runs/12/artifacts":
+				return reply(`{"total_count":1,"artifacts":[{"id":51,"name":"results","archive_download_url":"https://api.github.com/repos/o/r/actions/artifacts/51/zip","expired":false}]}`)
 			case "/repos/o/r/actions/runs/12/jobs":
 				return reply(`{"total_count":2,"jobs":[{"id":41,"name":"build","status":"completed","conclusion":"failure","steps":[{"number":1,"name":"set up","conclusion":"success"},{"number":2,"name":"compile","conclusion":"failure"}]},{"id":42,"name":"test","status":"completed","conclusion":"failure"}]}`)
 			case "/search/issues":
@@ -99,7 +101,7 @@ func TestPinnedGH(t *testing.T) {
 		}
 		switch {
 		case strings.Contains(doc.Query, "node(id:$id)"):
-			kind := map[string]string{"PR": "PullRequest", "I": "Issue", "C": "IssueComment", "R": "Repository", "P": "ProjectV2", "IT": "ProjectV2Item", "L": "Label"}[doc.Variables.ID]
+			kind := map[string]string{"PR": "PullRequest", "I": "Issue", "C": "IssueComment", "R": "Repository", "P": "ProjectV2", "IT": "ProjectV2Item", "L": "Label", "T": "PullRequestReviewThread", "REV": "PullRequestReview"}[doc.Variables.ID]
 			return reply(fmt.Sprintf(`{"data":{"node":{"__typename":%q,"number":7,"nameWithOwner":"o/r","repository":{"nameWithOwner":"o/r"},"owner":{"login":"o"},"project":{"owner":{"login":"o"}},"content":{"__typename":"Issue","repository":{"nameWithOwner":"o/r"}}}}}`, kind))
 		case prs.IsVouched(r.Context()):
 			_, rest, _ := strings.Cut(doc.Query, "{")
@@ -117,6 +119,13 @@ func TestPinnedGH(t *testing.T) {
 				payload = `{}`
 			}
 			return reply(fmt.Sprintf(`{"data":{%q:%s}}`, field, payload))
+		case strings.Contains(doc.Query, "issueFields("):
+			if r.Header.Get("GraphQL-Features") != "issue_fields, repo_issue_fields" {
+				t.Error("missing issue-field flags")
+			}
+			return reply(`{"data":{"repository":{"issueFields":{"nodes":[{"name":"Cost"}]}}}}`)
+		case strings.Contains(doc.Query, "statusUpdates(") && strings.Contains(doc.Query, "views("):
+			return reply(`{"data":{"organization":{"projectV2":{"views":{"nodes":[{"layout":"TABLE_LAYOUT"}]},"statusUpdates":{"nodes":[{"body":"on track"}]}}}}}`)
 		case strings.Contains(doc.Query, "PullRequest_fields2"):
 			return reply(`{"data":{"WorkflowRun":{"fields":[{"name":"event"},{"name":"workflow"}]}}}`)
 		case strings.Contains(doc.Query, "PullRequest_fields"):
@@ -182,7 +191,11 @@ func TestPinnedGH(t *testing.T) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		defer cancel()
-		args := strings.Fields(command)
+		flags, query, hasQuery := strings.Cut(command, " query=")
+		args := strings.Fields(flags)
+		if hasQuery {
+			args = append(args, "query="+query)
+		}
 		switch args[0] {
 		case "pr", "issue", "release", "workflow", "run", "label":
 			args = append(args, "-R", "o/r")
@@ -220,12 +233,36 @@ func TestPinnedGH(t *testing.T) {
 		{"issue close 7", "closeIssue"}, {"issue reopen 7", "reopenIssue"},
 		{"pr edit 7 --title a --body b", "updatePullRequest"}, {"pr ready 7", "markPullRequestReadyForReview"}, {"pr close 7", "closePullRequest"}, {"pr reopen 7", "reopenPullRequest"},
 		{"pr review 7 --comment --body a", "addPullRequestReview"}, {"pr review 7 --request-changes --body b", "addPullRequestReview"},
+		{`api graphql -f input[threadId]=T -f query=mutation($input:ResolveReviewThreadInput!){resolveReviewThread(input:$input){thread{id isResolved}}}`, "resolveReviewThread"},
+		{`api graphql -f input[pullRequestReviewId]=REV -f input[event]=COMMENT -f query=mutation($input:SubmitPullRequestReviewInput!){submitPullRequestReview(input:$input){pullRequestReview{id}}}`, "submitPullRequestReview"},
+		{"api repos/o/r/pulls/7/comments -f body=reply -F in_reply_to=42", "POST /repos/o/r/pulls/7/comments"},
 		{"workflow run ci.yml --ref topic", "POST /repos/o/r/actions/workflows/12/dispatches"},
-		{"run rerun 12", "POST /repos/o/r/actions/runs/12/rerun"}, {"label create red -c ff0000", "POST /repos/o/r/labels"}, {"label edit red -c ff00ff", "PATCH /repos/o/r/labels/red"},
+		{"run rerun 12", "POST /repos/o/r/actions/runs/12/rerun"}, {"run rerun 12 --failed", "POST /repos/o/r/actions/runs/12/rerun-failed-jobs"},
+		{"run cancel 12", "POST /repos/o/r/actions/runs/12/cancel"}, {"label create red -c ff0000", "POST /repos/o/r/labels"}, {"label edit red -c ff00ff", "PATCH /repos/o/r/labels/red"},
 		{"project item-add 1 --owner o --url https://github.com/o/r/issues/7", "addProjectV2ItemById"}, {"project item-edit --id IT --project-id P --field-id F --text a", "updateProjectV2ItemFieldValue"},
 	} {
 		closed.Store(strings.Contains(test.command, "reopen"))
 		run(session, test.command, test.write, false)
+	}
+	for _, command := range []string{
+		"api repos/o/r/issues/7/semantically_similar --method GET -f threshold=0.8",
+		"api orgs/o/projectsV2/3/items --method GET -f fields=1,2",
+		"api repos/o/r/rules/branches/topic/a", "api orgs/o/rulesets/rule-suites/1", "api orgs/o/properties/schema",
+		"api repos/o/r/actions/runs/12/timing", "api repos/o/r/notifications", "api repos/o/r/issue-types",
+	} {
+		run(worker, command, "", false)
+	}
+	fields := run(worker, `api graphql -f query={repository(owner:"o",name:"r"){issueFields(first:10){nodes{... on IssueFieldNumber{name fullDatabaseId}}}}}`, "", false)
+	if !strings.Contains(fields, "Cost") {
+		t.Errorf("missing issue fields: %s", fields)
+	}
+	project := run(worker, `api graphql -f query={organization(login:"o"){projectV2(number:3){statusUpdates(first:5){nodes{id body targetDate creator{login}}} views(first:5){nodes{name layout filter configuration{visibleFields(first:10){nodes{... on ProjectV2Field{databaseId}}}}}}}}}`, "", false)
+	if !strings.Contains(project, "on track") || !strings.Contains(project, "TABLE_LAYOUT") {
+		t.Errorf("missing project metadata: %s", project)
+	}
+	run(worker, "run download 12 --name results --dir artifact", "", false)
+	if data, err := os.ReadFile(filepath.Join(root, "artifact/build/2_compile.txt")); err != nil || string(data) != "compile error\n" {
+		t.Errorf("downloaded artifact: %q %v", data, err)
 	}
 	out := run(worker, "run view 12 --log-failed", "", false)
 	if !strings.Contains(out, "compile error") || !strings.Contains(out, "test failure") || strings.Contains(out, "successful setup") || strings.Contains(out, "private-signature") {
@@ -235,6 +272,7 @@ func TestPinnedGH(t *testing.T) {
 	run(worker, "pr view 7 --json number,title", "", false)
 	run(worker, "pr comment 7 --body blocked", "", true)
 	run(session, "pr review 7 --approve", "", true)
+	run(session, `api graphql -f input[pullRequestReviewId]=REV -f input[event]=APPROVE -f query=mutation($input:SubmitPullRequestReviewInput!){submitPullRequestReview(input:$input){pullRequestReview{id}}}`, "", true)
 	run(session, "api user/emails", "", true)
 }
 
@@ -261,7 +299,7 @@ func stockLogServer(t *testing.T) *httptest.Server {
 			if r.Header.Get("Authorization") != "Bearer engine-only" {
 				t.Error("missing API credential")
 			}
-			file := map[string]string{"/repos/o/r/actions/runs/12/logs": "run.zip", "/repos/o/r/actions/jobs/42/logs": "job.txt"}[r.URL.Path]
+			file := map[string]string{"/repos/o/r/actions/runs/12/logs": "run.zip", "/repos/o/r/actions/jobs/42/logs": "job.txt", "/repos/o/r/actions/artifacts/51/zip": "artifact.zip"}[r.URL.Path]
 			if file == "" {
 				t.Errorf("unexpected log request %s", r.URL)
 				w.WriteHeader(404)
@@ -274,7 +312,7 @@ func stockLogServer(t *testing.T) *httptest.Server {
 			t.Error("wrong signed download or leaked credentials")
 		}
 		switch r.URL.Path {
-		case "/logs/run.zip":
+		case "/logs/run.zip", "/logs/artifact.zip":
 			_, _ = w.Write(data.Bytes())
 		case "/logs/job.txt":
 			fmt.Fprintln(w, "test failure")

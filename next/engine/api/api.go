@@ -20,6 +20,7 @@ import (
 	"github.com/resident-labs/dyna/contract/tools"
 	"github.com/resident-labs/dyna/engine/connect"
 	"github.com/resident-labs/dyna/engine/githubwrites"
+	"github.com/resident-labs/dyna/engine/model"
 	"github.com/resident-labs/dyna/engine/store"
 )
 
@@ -42,6 +43,7 @@ type API struct {
 	browser    func(Caller) http.Handler
 	connect    ConnectOperations
 
+	drain             *model.Drain
 	conversations     Conversations
 	conversationModel func(Conversation, Pin) http.Handler
 }

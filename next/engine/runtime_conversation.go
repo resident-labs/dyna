@@ -67,10 +67,29 @@ func (s *Service) runtimeTarget(session store.Session, agentKey string, c store.
 		link, cancel := context.WithCancelCause(ctx)
 		defer cancel(nil)
 		handler := s.runtime.handler(binding, messages, func() { cancel(providerhost.ErrDisconnected) })
+		if drain, ok := handler.(interface {
+			Start(contract.TurnID) bool
+			Resume(contract.TurnID)
+			CloseLink()
+		}); ok {
+			defer drain.CloseLink()
+			// AgentTurn is queued once, before launch. Admit it here: skipping
+			// the frame on a delayed GET would strand it without a replay.
+			// A reconnect after agent.started has no new prompt to deliver.
+			if agentKey != "" && !claim.AgentStarted {
+				if !drain.Start(c.Turn) {
+					err = providerhost.ErrLinkNotStarted
+				}
+			} else if c.Harness == contract.HarnessPig && !claim.Fresh && (c.Preflight == store.RuntimeGranted || claim.AgentStarted) {
+				drain.Resume(c.Turn)
+			}
+		}
 		if session.Standing {
 			handler = s.standingHandler(session.ID, handler)
 		}
-		err = attach(link, c.Activation, session.ID, c.Generation, handler)
+		if err == nil {
+			err = attach(link, c.Activation, session.ID, c.Generation, handler)
+		}
 		// Restore only this attempt's proof of non-admission, even when
 		// shutdown canceled lookup or launch. Once exec starts, a disconnect
 		// is ambiguous and must retain the claim for strict resume.
@@ -210,17 +229,29 @@ func (s *Service) PrepareRuntimeStart(ctx context.Context, c private.Conversatio
 // ReportWorkerToolMode records the actual selected tool mode a live worker advertises on /v1/box/channel.
 // An absent header defaults to legacy, never a 409 conflict.
 func (s *Service) ReportWorkerToolMode(c private.Conversation, mode contract.ToolMode) {
-	if c.Agent != "" {
-		return
-	}
 	handle, ok := s.lookupSession(c.Session)
 	if !ok {
+		return
+	}
+	if c.Agent != "" {
+		handle.SetAgentToolMode(c.Agent, mode)
+		handle.Unlock()
 		return
 	}
 	if link := handle.Runtime(); link != nil && link.Generation == c.Generation && link.Workspace == c.Workspace {
 		link.SetToolMode(mode)
 	}
 	handle.Unlock()
+}
+
+func (s *Service) agentCoreMode(session contract.SessionID, agent string) contract.ToolMode {
+	handle, ok := s.lookupSession(session)
+	if !ok {
+		return contract.ToolModeLegacy
+	}
+	mode := handle.AgentToolMode(agent)
+	handle.Unlock()
+	return mode
 }
 
 func (s *Service) selectToolMode(ctx context.Context, session contract.SessionID) (contract.ToolMode, *contract.Error) {
@@ -282,9 +313,9 @@ func (s *Service) RuntimeHello(ctx context.Context, c private.Conversation) (con
 			return hello, failure(err)
 		}
 		github, discord = s.sessionTools(ctx, session.ID, account)
-	} else if c.Agent != "" {
+	} else if current.ToolPolicy == "workflow-read" {
 		// Preserve pre-cutover read-only GitHub visibility for bash-less workflow agents
-		// until the follow-up PR replaces it with github_read.
+		// until the follow-up PR replaces it with github_read (no room add-ons).
 		account, err := s.store.GitHubAccount(ctx, session.Room)
 		if err != nil {
 			return hello, failure(err)

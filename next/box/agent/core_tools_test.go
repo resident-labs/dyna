@@ -161,13 +161,30 @@ func TestSandboxMCPCoreToolsHasNoToolSearchByDefault(t *testing.T) {
 }
 
 func TestProbeComputeCoreReadyChecksSymlinkSocketSearchAndReadOnlyFUSE(t *testing.T) {
-	binDir := t.TempDir()
+	// Stub scripts that merely exit 0 must NOT pass verifyComputeCoreCLIs.
+	stubDir := t.TempDir()
 	for _, name := range []string{"dyna", "gh"} {
-		if err := os.WriteFile(filepath.Join(binDir, name), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		if err := os.WriteFile(filepath.Join(stubDir, name), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("PATH", stubDir)
+	if verifyComputeCoreCLIs(t.Context()) {
+		t.Fatal("verifyComputeCoreCLIs accepted empty exit-0 stubs")
+	}
+
+	// Real-shaped CLI responses pass verifyComputeCoreCLIs.
+	binDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(binDir, "dyna"), []byte("#!/bin/sh\necho 'Usage: dyna mcp invoke'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(binDir, "gh"), []byte("#!/bin/sh\necho 'gh version 2.107.0'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir)
+	if !verifyComputeCoreCLIs(t.Context()) {
+		t.Fatal("verifyComputeCoreCLIs rejected valid dyna+gh binaries")
+	}
 
 	boxRoot := t.TempDir()
 	runDir := filepath.Join(t.TempDir(), "run")
@@ -197,7 +214,7 @@ func TestProbeComputeCoreReadyChecksSymlinkSocketSearchAndReadOnlyFUSE(t *testin
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(treeDir, 0o755) })
-	if probeComputeCoreReady(boxRoot, runDir, true, true) {
+	if probeComputeCoreReady(boxRoot, runDir, true) {
 		t.Fatal("probeComputeCoreReady accepted non-FUSE directory")
 	}
 
@@ -206,13 +223,10 @@ func TestProbeComputeCoreReadyChecksSymlinkSocketSearchAndReadOnlyFUSE(t *testin
 	checkReadOnlyFUSE = func(parent, tree string) bool { return parent == mcpfsDir && tree == treeDir }
 	t.Cleanup(func() { checkReadOnlyFUSE = prev })
 
-	if probeComputeCoreReady(boxRoot, runDir, true, false) {
+	if probeComputeCoreReady(boxRoot, runDir, false) {
 		t.Fatal("probeComputeCoreReady accepted mcpLinkOK=false")
 	}
-	if probeComputeCoreReady(boxRoot, runDir, false, true) {
-		t.Fatal("probeComputeCoreReady accepted missing call socket")
-	}
-	if !probeComputeCoreReady(boxRoot, runDir, true, true) {
-		t.Fatal("probeComputeCoreReady rejected valid read-only FUSE mount + symlink + socket + search + CLIs")
+	if !probeComputeCoreReady(boxRoot, runDir, true) {
+		t.Fatal("probeComputeCoreReady rejected valid read-only FUSE mount + symlink + socket + search")
 	}
 }

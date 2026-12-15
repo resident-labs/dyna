@@ -30,7 +30,8 @@ func TestFreshCorePiGOmitsDeferredPlaceholderAndPreservesDiffsAndUserText(t *tes
 	}
 
 	corePreamble := "Core mode: use gh -R owner/repo, dyna CLI, and /box/mcp."
-	cfg := config(t, model, corePreamble)
+	cfg := config(t, model, "")
+	cfg.Instructions = corePreamble
 	// tools-model enables supportsMidConvoSystemMessages + supportsMidConvoToolChanges.
 	cfg.Model = contract.ModelChoice{Provider: contract.ModelProviderAnthropic, ID: "tools-model"}
 	cfg.Bare = true
@@ -81,6 +82,7 @@ func TestFreshCorePiGOmitsDeferredPlaceholderAndPreservesDiffsAndUserText(t *tes
 	}
 
 	// Turn 3: after compaction, core tools still omit __pi_deferred_placeholder__.
+	start(t, core, "padding turn "+strings.Repeat("more ", 20000))
 	if result, err := core.Compact(context.Background(), 0); err != nil || !result.Compacted {
 		t.Fatalf("compact: result=%+v err=%v", result, err)
 	}
@@ -94,7 +96,8 @@ func TestFreshCorePiGOmitsDeferredPlaceholderAndPreservesDiffsAndUserText(t *tes
 
 	// Legacy session on the same tools-model still preserves SupportsMidConvoToolChanges (placeholder present).
 	legacyModel := pigtest.NewModel([]pigtest.Block{{Text: "legacy-ok"}})
-	legacyCfg := config(t, legacyModel, "Boxes have no gh.")
+	legacyCfg := config(t, legacyModel, "")
+	legacyCfg.Instructions = "Boxes have no gh."
 	legacyCfg.Model = contract.ModelChoice{Provider: contract.ModelProviderAnthropic, ID: "tools-model"}
 	legacyCfg.Bare = true
 	legacyCfg.CoreTools = false

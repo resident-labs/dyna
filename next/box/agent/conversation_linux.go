@@ -98,7 +98,7 @@ func (w conversationWorker) run(ctx context.Context, link *http.Client) error {
 		if want := establishedToolMode(home); want != hello.ToolMode {
 			return fmt.Errorf("cannot reopen %s conversation in %s mode", want, hello.ToolMode)
 		}
-	} else if !hello.Agent {
+	} else {
 		if err := saveEstablishedToolMode(home, hello.ToolMode); err != nil {
 			return err
 		}

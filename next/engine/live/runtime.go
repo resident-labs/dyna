@@ -50,6 +50,25 @@ func (l *RuntimeLink) ToolMode() contract.ToolMode {
 
 func (s *Session) Runtime() *RuntimeLink { return s.runtime }
 
+// SetAgentToolMode records the established tool mode for a persistent workflow agent on this session.
+func (s *Session) SetAgentToolMode(agent string, mode contract.ToolMode) {
+	if agent == "" {
+		return
+	}
+	if s.agentModes == nil {
+		s.agentModes = map[string]contract.ToolMode{}
+	}
+	s.agentModes[agent] = mode
+}
+
+// AgentToolMode returns the last reported tool mode for agent on this session, defaulting to legacy.
+func (s *Session) AgentToolMode(agent string) contract.ToolMode {
+	if mode, ok := s.agentModes[agent]; ok && mode == contract.ToolModeCore {
+		return contract.ToolModeCore
+	}
+	return contract.ToolModeLegacy
+}
+
 // WakeAdmission interrupts a capacity wait, never an attached worker. The
 // next claim checks the committed stop against the actual turn.
 func (s *Session) WakeAdmission() {

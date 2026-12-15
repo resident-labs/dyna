@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -19,6 +21,7 @@ func cliCall(g *Guard, grant contract.GitHubWrites, method, path, body string) *
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("Authorization", "Bearer box")
 	r.Header.Set("Cookie", "private")
+	r.Header.Set("GraphQL-Features", "unreviewed")
 	r.Header.Set("X-HTTP-Method-Override", "DELETE")
 	r.Header.Set("Accept", "application/vnd.github+json")
 	w := httptest.NewRecorder()
@@ -36,14 +39,26 @@ func TestCLIReadPolicy(t *testing.T) {
 		"/repos/o/r/git/trees/main?recursive=1", "/repos/o/r/git/blobs/abc", "/repos/o/r/git/ref/heads/topic", "/repos/o/r/contents/src/test.go?ref=main",
 		"/repos/o/r/actions/runs/4/jobs", "/repos/o/r/actions/jobs/1/logs", "/repos/o/r/actions/workflows/test.yml/runs", "/repos/o/r/check-runs/7/annotations",
 		"/repos/o/r/statuses/main", "/repos/o/r/labels/help%20wanted", "/repos/o/r/milestones/7", "/repos/o/r/collaborators", "/repos/o/r/rulesets/9",
+		"/enterprises/e/properties/schema", "/enterprises/e/rulesets", "/enterprises/e/rulesets/7", "/search/issues?q=topic&search_type=semantic",
+		"/repos/o/r/issues/7/dependencies/blocked_by", "/repos/o/r/issues/7/dependencies/blocking", "/repos/o/r/issues/7/sub_issues",
+		"/repos/o/r/issues/7/semantically_similar?threshold=0.6", "/repos/o/r/issue-types", "/orgs/o/issue-types", "/repos/o/r/notifications?all=true",
+		"/repos/o/r/properties/values", "/orgs/o/properties/schema", "/orgs/o/rulesets", "/orgs/o/rulesets/7", "/repos/o/r/rulesets?includes_parents=false",
+		"/orgs/o/rulesets/rule-suites?repository_name=r&time_period=day&actor_name=u&rule_suite_result=pass&evaluate_status=all",
+		"/orgs/o/rulesets/rule-suites/7", "/repos/o/r/rulesets/rule-suites?ref=main", "/repos/o/r/rulesets/rule-suites/7", "/repos/o/r/rules/branches/main",
+		"/advisories?cwes=CWE-1&modified=2025-01-01", "/orgs/o/projectsV2/3/items?fields=1,2", "/users/u/projectsV2/3/items/7?fields=1",
+		"/repos/o/r/actions/runs/4/timing", "/repos/o/r/actions/runs/4/artifacts", "/repos/o/r/actions/artifacts/1/zip",
 		"/repos/o/r/code-scanning/alerts/1", "/repos/o/r/dependabot/alerts", "/repos/o/r/secret-scanning/alerts", "/repos/o/r/code-quality/findings/7",
 	}
 	denied := []string{
 		"/", "/graphql", "/authorizations", "/app", "/applications/1", "/enterprises/o",
+		"/enterprises/e/settings/billing", "/enterprises/e/rulesets/rule-suites", "/enterprises/e/rulesets/7/history", "/enterprises/e/properties/values", "/enterprises/e/audit-log",
 		"/user/emails", "/user/keys", "/user/ssh_signing_keys", "/user/gpg_keys", "/user/codespaces",
 		"/user/installations", "/user/migrations", "/users/u/keys", "/user?access_token=box", "/repos/o/r?callback=foo",
 		"/repos/o/r//issues", "/repos/o/r/contents/../secrets", "/repos/o/r/contents/%2e%2e/hooks", "/repos/o/r/issues%2f7",
 		"/repos/o/r/branches/main/protection", "/repos/o/r/issues/1/unknown", "/orgs/o/audit-log", "/orgs/o/settings/billing/actions",
+		"/repos/o/r/actions/artifacts/1/tar", "/repos/o/r/actions/workflows/12/timing", "/repos/o/r/actions/runs/12/usage",
+		"/repos/o/r/rulesets/rule-suites/7/foo", "/orgs/o/properties/values", "/orgs/o/rulesets/access", "/orgs/o/rules/branches/main",
+		"/repos/o/r/rules/branches/../main", "/repos/o/r/notifications/threads/3", "/repos/o/r/issues/1/semantically_similar/2",
 		"/orgs/o/billing", "/orgs/o/credential-authorizations",
 	}
 	for _, area := range []string{"secrets", "variables", "hooks", "keys", "invitations", "actions/secrets", "actions/variables", "actions/permissions", "codespaces/secrets", "installations", "settings", "tokens", "environments", "unknown"} {
@@ -51,7 +66,8 @@ func TestCLIReadPolicy(t *testing.T) {
 	}
 	for _, method := range []string{"GET", "HEAD"} {
 		for _, path := range allowed {
-			up.reads[path] = `{}`
+			urlPath, _, _ := strings.Cut(path, "?")
+			up.reads[urlPath] = `{}`
 			if w := cliCall(g, contract.GitHubWrites{}, method, path, ""); w.Code != 200 {
 				t.Errorf("%s %s: %d %s", method, path, w.Code, w.Body)
 			}
@@ -64,6 +80,26 @@ func TestCLIReadPolicy(t *testing.T) {
 		}
 		if len(up.sent) != before {
 			t.Fatalf("private reads reached GitHub: %v", up.sent[before:])
+		}
+	}
+}
+
+// Run the guide's actual GraphQL reads through the policy without a write grant.
+func TestCLIGuideReads(t *testing.T) {
+	guide, err := os.ReadFile("../../docs/github-cli.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reads, _, _ := strings.Cut(string(guide), "## Writes")
+	queries := regexp.MustCompile(`-f query='([^']+)'`).FindAllStringSubmatch(reads, -1)
+	if len(queries) < 7 {
+		t.Fatalf("found only %d GraphQL examples", len(queries))
+	}
+	g, _ := newGuard()
+	for _, q := range queries {
+		body, _ := json.Marshal(map[string]string{"query": q[1]})
+		if w := cliCall(g, contract.GitHubWrites{}, "POST", "/graphql", string(body)); w.Code != 200 {
+			t.Errorf("%s: %d %s", q[1], w.Code, w.Body)
 		}
 	}
 }
@@ -83,6 +119,8 @@ func TestCLIQueriesAndMutationPayloads(t *testing.T) {
 	send(`fragment P on ProjectV2 { title } query { organization(login:"o"){projectV2(number:3){...P}} }`, 200)
 	send(`query{repository(owner:"o",name:"r"){defaultBranchRef{branchProtectionRule{requiresStrictStatusChecks}}}}`, 200)
 	before := len(up.sent)
+	send(`query{node(id:"n"){... on ProjectV2StatusUpdate{creator{login email}}}}`, 403)
+	send(`query{node(id:"n"){... on ProjectV2View{configuration{visibleFields(first:1){nodes{...on PublicKey{key}}}}}}}`, 403)
 	send(`query{repository(owner:"o",name:"r"){defaultBranchRef{branchProtectionRule{id}}}}`, 403)
 	send(`query{repository(owner:"o",name:"r"){defaultBranchRef{branchProtectionRule{requiresStrictStatusChecks createdAt}}}}`, 403)
 	for _, field := range []string{"auditLog", "email", "emails", "publicKeys", "sshSigningKeys", "gpgKeys", "ipAllowListEntries", "samlIdentityProvider", "enterprise", "privateEmails", "unknownFutureField"} {
@@ -214,13 +252,42 @@ func TestCLICheckedJSONIsWhatGoesUpstream(t *testing.T) {
 	}
 }
 
-func TestCLILogDownloadBoundary(t *testing.T) {
+func TestCLIReadParameters(t *testing.T) {
+	g, _ := newGuard()
+	for _, tc := range []struct{ path, upstream, query, features string }{
+		{"/repos/o/r/rules/branches/topic/a", "/repos/o/r/rules/branches/topic%2Fa", "", ""},
+		{"/graphql", "/graphql", `{viewer{login}}`, ""},
+		{"/graphql", "/graphql", `{node(id:"n"){...on ProjectV2Field{isIssueField issueField{...on IssueFieldText{id}}}}}`, "issue_fields, repo_issue_fields"},
+		{"/graphql", "/graphql", `query{organization(login:"o"){...F}} fragment F on Organization{issueFields(first:5){nodes{__typename}}}`, "issue_fields, repo_issue_fields"},
+		{"/graphql", "/graphql", `{node(id:"n"){...on Issue{issueFieldValues(first:1){nodes{__typename}}}}}`, "issue_fields, repo_issue_fields"},
+	} {
+		g.Base = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.URL.EscapedPath() != tc.upstream || r.Header.Get("GraphQL-Features") != tc.features {
+				t.Errorf("unexpected path or features for %s %s: %s %q", tc.path, tc.query, r.URL, r.Header.Get("GraphQL-Features"))
+			}
+			return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+		})
+		method := "GET"
+		if tc.query != "" {
+			method = "POST"
+		}
+		w := cliCall(g, contract.GitHubWrites{}, method, tc.path, fmt.Sprintf(`{"query":%q}`, tc.query))
+		if w.Code != 200 {
+			t.Errorf("%s: %d %s", tc.path, w.Code, w.Body)
+		}
+	}
+}
+
+func TestCLIActionDownloadBoundary(t *testing.T) {
 	const logPath = "/repos/o/r/actions/runs/12/attempts/2/logs"
 	const signed = "https://productionresults.blob.core.windows.net/run.zip?sig=private"
 	for _, tc := range []struct {
 		name, path, location string
 		blobStatus, want     int
 	}{
+		{"artifact", "/repos/o/r/actions/artifacts/12/zip", signed, 200, 200},
+		{"artifact metadata", "/repos/o/r/actions/runs/12/artifacts", signed, 0, 502},
+		{"artifact host", "/repos/o/r/actions/artifacts/12/zip", "https://example.invalid/artifact.zip?sig=private", 0, 502},
 		{"run attempt", logPath, signed, 200, 200},
 		{"job", "/repos/o/r/actions/jobs/7/logs", "https://pipelines.actions.githubusercontent.com/logs?signature=private", 200, 200},
 		{"not logs", "/repos/o/r/actions/runs/12", signed, 0, 502},
