@@ -53,6 +53,12 @@ func (w conversationWorker) openACPAgent(client *Client, hello contract.RuntimeH
 		var session agentSession = a
 		var tools []extension.ToolDefinition
 		instructions := "Use only your configured MCP tools. The sandbox server grants: " + strings.Join(turn.Tools, ", ") + ". No native tools or subagents."
+		if hello.GitHub {
+			if read := githubRead(client.http, turn); read != nil {
+				tools = append(tools, *read)
+				instructions += " Use dyna.github_read for GitHub reads."
+			}
+		}
 		if turn.Post {
 			posting := &postingAgent{agentSession: a, next: make(chan struct{})}
 			session = posting
@@ -72,15 +78,6 @@ func (w conversationWorker) openACPAgent(client *Client, hello contract.RuntimeH
 		if len(tools) > 0 {
 			mux.Handle(agyDynaPath, a.roleTools(tools, declarations))
 		}
-		if hello.Harness == contract.HarnessAgy {
-			discovery := newToolDiscovery(client.http, hello, sandbox, a.turn, contract.GitHubReadPath)
-			if len(declarations) > 0 {
-				discovery.local["dyna"] = declarations
-			}
-		}
-		grantMCP(mux, client, hello, contract.GitHubReadPath)
-		// Discovery may run before Start, but without a turn pin the engine
-		// rejects calls to GitHub or an add-on, including after a result.
 		server, err := serveScoped(ctx, func() (contract.TurnID, string) { return a.turn(), "" }, mux)
 		if err != nil {
 			return nil, err
@@ -94,7 +91,6 @@ func (w conversationWorker) openACPAgent(client *Client, hello contract.RuntimeH
 		if len(tools) > 0 {
 			servers = append(servers, acp.MCPServer{Name: "dyna", URL: server.URL + agyDynaPath, Headers: server.Headers})
 		}
-		servers = append(servers, server.acpMCP(hello, contract.GitHubReadPath)...)
 		activity := func(_ contract.TurnID, kind contract.ActivityKind, _ string) {
 			if kind == contract.ActivityTool {
 				toolCall()

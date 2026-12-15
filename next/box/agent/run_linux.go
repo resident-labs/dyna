@@ -272,13 +272,10 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 	go func() { b.errs <- server.Serve(b.listener) }()
 	if runner != nil {
 		turn := runner.Turn
-		// An owner's own server named github comes first.
+		var readGitHub *http.Client
 		if _, taken := addedServers["github"]; hello.GitHub && !taken {
+			readGitHub = client.http
 			addedServers["github"] = pig.GitHubServer()
-		}
-		workflowMCP, workflowReadMCP, err := writeWorkflowMCP(piDir, addedServers)
-		if err != nil {
-			return err
 		}
 		sessions := filepath.Join(piDir, "sessions")
 		if err = os.MkdirAll(sessions, 0700); err != nil {
@@ -359,7 +356,7 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 					return nil, err
 				}
 			}
-			box := agentBox{Shell: shell, AgentDir: piDir, Workdir: workdir, Core: hello.WorkerInstructions, Notice: func(text string) { go notice(text) }, MCP: workflowMCP, ReadMCP: workflowReadMCP}
+			box := agentBox{Shell: shell, AgentDir: piDir, Workdir: workdir, Core: hello.WorkerInstructions, Notice: func(text string) { go notice(text) }, GitHub: readGitHub}
 			box.Post = func(ctx context.Context, id contract.AgentID, text string, paths []string) error {
 				return agentPost(ctx, id, cmp.Or(turn.Dir, workdir), text, paths)
 			}

@@ -47,7 +47,7 @@ func TestWorkflowWorkerNeverFallsBackToSessionTools(t *testing.T) {
 func TestWorkflowWorkerOnlyReadsComputeAndResumesItsOwnFile(t *testing.T) {
 	testWorkflowWorker(t, true)
 }
-func TestWorkflowWriterGetsRoomMCPOverItsTurn(t *testing.T) { testWorkflowWorker(t, false) }
+func TestWorkflowWriterGetsOnlyWorkspaceAndRoleTools(t *testing.T) { testWorkflowWorker(t, false) }
 
 func testWorkflowWorker(t *testing.T, readOnly bool) {
 	home, cwd, checkout := t.TempDir(), t.TempDir(), t.TempDir()
@@ -63,16 +63,16 @@ func testWorkflowWorker(t *testing.T, readOnly bool) {
 	hello.TextOnlyModels = []contract.TextOnlyModel{{Provider: hello.Model.Provider, Model: hello.Model.ID}}
 	granted := contract.AgentReadOnlyTools
 	script := [][]pigtest.Block{{{Tool: "read", Input: `{"path":"sample.txt"}`}}}
-	if !readOnly {
+	hello.GitHub = true
+	if readOnly {
+		script = append(script, []pigtest.Block{{Tool: "github_read", Input: `{"tool":"list_branches","arguments":{"owner":"o","repo":"r"}}`}})
+	} else {
 		granted = contract.AgentTools
-		hello.MCP = []string{"fixture"}
-		script = append(script, []pigtest.Block{{Tool: "tool_search", Input: `{"query":"mcp__fixture__ping"}`}}, []pigtest.Block{{Tool: "mcp__fixture__ping", Input: `{}`}})
 	}
 	tools := compute.New(nil).Bind(contract.ToolScope{Dir: checkout, Worker: true, Tools: granted})
 	firstCalls := len(script)
 	model := pigtest.NewModel(append(script, []pigtest.Block{{Text: "first answer"}}, []pigtest.Block{{Tool: "post", Input: `{"text":"reviewed","paths":["sample.txt"]}`}}, []pigtest.Block{{Tool: "StructuredOutput", Input: `{"result":{"count":1}}`}})...)
-	ping := make(chan struct{}, 1)
-	addon := fixtureMCP(t, "one", func() { ping <- struct{}{} })
+	github := fixtureGitHubRead(t, "one")
 	pending := make(chan contract.BoxMessage, 1)
 	posted := make(chan struct{}, 1)
 	ended := make(chan contract.AgentEndedRequest, 2)
@@ -128,8 +128,8 @@ func testWorkflowWorker(t *testing.T, readOnly bool) {
 				t.Errorf("terminal before final transcript: %+v", req)
 			}
 			ended <- req
-		case "/v1/mcp/fixture/":
-			addon.ServeHTTP(w, r)
+		case contract.GitHubReadPath:
+			github.ServeHTTP(w, r)
 			return
 		case "/v1/tool.call":
 			var req contract.ToolRequest
@@ -202,13 +202,10 @@ func testWorkflowWorker(t *testing.T, readOnly bool) {
 	default:
 		t.Fatal("missing workflow post")
 	}
-	if (len(ping) != 0) == readOnly {
-		t.Fatalf("readOnly=%v ping count=%d", readOnly, len(ping))
-	}
 	requests := model.Requests()
 	want := append(slices.Clone(granted), "post")
-	if !readOnly {
-		want = append(want, "tool_search")
+	if readOnly {
+		want = append(want, "github_read")
 	}
 	slices.Sort(want)
 	if got := slices.DeleteFunc(requestTools(t, requests[0]), func(name string) bool { return name == "__pi_deferred_placeholder__" }); !slices.Equal(got, want) {
@@ -233,7 +230,7 @@ func testWorkflowWorker(t *testing.T, readOnly bool) {
 		}
 	}
 	body, _ := json.Marshal(requests)
-	if !strings.Contains(string(body), "dirty compute only") || strings.Contains(string(body), "wrong provider file") {
+	if strings.Contains(string(body), "fixture-branch") != readOnly || !strings.Contains(string(body), "dirty compute only") || strings.Contains(string(body), "wrong provider file") {
 		t.Fatal("agent read the wrong workspace")
 	}
 }

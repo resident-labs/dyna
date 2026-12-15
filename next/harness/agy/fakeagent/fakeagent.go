@@ -598,6 +598,7 @@ func (a *agent) prompt(id json.RawMessage, text string, steered, held chan strin
 			"bash":    ok("sandbox", "bash", map[string]any{"command": "echo fixture"}),
 			"post":    ok("dyna", "post", map[string]any{"text": "fixture"}),
 			"addon":   ok("fixture", "ping", map[string]any{}),
+			"github":  ok("dyna", "github_read", map[string]any{"tool": "list_branches", "arguments": map[string]any{"owner": "o", "repo": "r"}}),
 			"agent":   ok("dyna", "agent", map[string]any{"task": "fixture"}),
 		})
 		a.text(string(report))

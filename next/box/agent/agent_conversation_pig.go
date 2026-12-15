@@ -17,7 +17,6 @@ import (
 )
 
 func runAgentConversation(ctx context.Context, client *Client, hello contract.RuntimeHello, home, cwd string) error {
-	remote := compute.NewRemote(client.http)
 	agentDir := filepath.Join(home, "pi")
 	if err := os.MkdirAll(agentDir, 0700); err != nil {
 		return err
@@ -27,7 +26,7 @@ func runAgentConversation(ctx context.Context, client *Client, hello contract.Ru
 		if err != nil {
 			return nil, err
 		}
-		session, err := openProviderAgent(ctx, server, hello, remote, turn, dir, resume, agentDir, cwd, schema, toolCall)
+		session, err := openProviderAgent(ctx, server, hello, client.http, turn, dir, resume, agentDir, cwd, schema, toolCall)
 		if err != nil {
 			server.Close()
 			return nil, err
@@ -43,7 +42,7 @@ type providerAgentSession struct {
 
 func (s *providerAgentSession) Close() error { defer s.server.Close(); return s.agentSession.Close() }
 
-func openProviderAgent(ctx context.Context, server *conversationServer, hello contract.RuntimeHello, remote compute.Dispatcher, turn contract.AgentTurn, dir, resume, agentDir, cwd string, schema *jsonschema.Schema, toolCall func()) (agentSession, error) {
+func openProviderAgent(ctx context.Context, server *conversationServer, hello contract.RuntimeHello, client *http.Client, turn contract.AgentTurn, dir, resume, agentDir, cwd string, schema *jsonschema.Schema, toolCall func()) (agentSession, error) {
 	data, err := json.Marshal(server.Models(hello.TextOnlyModels...))
 	if err != nil {
 		return nil, err
@@ -51,11 +50,10 @@ func openProviderAgent(ctx context.Context, server *conversationServer, hello co
 	if err := os.WriteFile(filepath.Join(agentDir, "models.json"), data, 0600); err != nil {
 		return nil, err
 	}
-	servers := server.roomMCP(hello.MCP)
-	if _, taken := servers["github"]; hello.GitHub && !taken {
-		github := pig.GitHubServer()
-		github.URL, github.Headers = server.URL+contract.GitHubReadPath, server.Headers
-		servers["github"] = github
+	remote := compute.NewRemote(client)
+	var github *http.Client
+	if hello.GitHub {
+		github = client
 	}
 	c := pig.Config{
 		AgentDir: agentDir, Dir: cwd, SessionDir: dir, New: resume == "", Resume: resume, Bare: true, SkipBuiltinTools: true,
@@ -65,14 +63,8 @@ func openProviderAgent(ctx context.Context, server *conversationServer, hello co
 			Tools: remote, ToolNames: turn.Tools, Turn: func() contract.TurnID { return contract.TurnID(turn.ID) }, Worker: true,
 		})},
 	}
-	if len(servers) > 0 {
-		if err := pig.WriteMCPConfig(filepath.Join(agentDir, "mcp.json"), servers); err != nil {
-			return nil, err
-		}
-		c.MCPDir = agentDir
-	}
 	if turn.Dir == "" {
 		turn.Dir = hello.Workdir
 	}
-	return openAgentSession(ctx, c, turn, schema, toolCall, remoteAgentPost(remote, turn.ID))
+	return openAgentSession(ctx, c, turn, github, schema, toolCall, remoteAgentPost(remote, turn.ID))
 }

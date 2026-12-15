@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -29,43 +30,11 @@ type agentBox struct {
 	Post     agentPost
 	// Shell is what runs ahead of each of the agent's commands: its environment. Empty sets none.
 	Shell string
-	// MCP and ReadMCP are the folders of a workflow agent's MCP servers, from writeWorkflowMCP: a read-only agent's are in ReadMCP.
-	// Empty gives none.
-	MCP, ReadMCP string
+	// GitHub is the private engine client when built-in reads are granted.
+	GitHub *http.Client
 }
 
-// writeWorkflowMCP writes the MCP servers of the box's workflow agents under dir and returns their folders, for agentBox's MCP and
-// ReadMCP. An agent gets the room's servers and GitHub's reads, never the dyna server, whose actions are the session's, nor
-// GitHub's writes; a read-only agent gets GitHub's reads only. A folder with no server is empty.
-func writeWorkflowMCP(dir string, added map[string]pig.MCPServer) (all, read string, err error) {
-	servers, reads := map[string]pig.MCPServer{}, map[string]pig.MCPServer{}
-	for name, server := range added {
-		if server.URL == pig.GitHubMCPURL {
-			server.URL = pig.GitHubReadMCPURL
-			reads[name] = server
-		}
-		servers[name] = server
-	}
-	write := func(name string, servers map[string]pig.MCPServer) (string, error) {
-		if len(servers) == 0 {
-			return "", nil
-		}
-		folder := filepath.Join(dir, name)
-		if err := os.MkdirAll(folder, 0700); err != nil {
-			return "", err
-		}
-		return folder, pig.WriteMCPConfig(filepath.Join(folder, "mcp.json"), servers)
-	}
-	if all, err = write("workflow-mcp", servers); err != nil {
-		return "", "", err
-	}
-	read, err = write("workflow-mcp-read", reads)
-	return all, read, err
-}
-
-// openAgent opens an in-box agent's PiG session in dir, with the tools of its turn and nothing else: no codemode or package, and
-// no MCP server but a workflow agent's, which tool_search finds. It works in the turn's Dir, or in the box's working tree. Its models.json is its own, in
-// agentDir/agents/<name>. A turn with a schema adds StructuredOutput, and one with Post adds post, which sends through box.Post.
+// openAgent opens the role's local PiG session with exactly its workspace grants.
 func openAgent(ctx context.Context, box agentBox, models ModelsConfig, turn contract.AgentTurn, dir string, schema *jsonschema.Schema, toolCall func()) (agentSession, error) {
 	agentDir, workdir, core, notice, post := box.AgentDir, box.Workdir, box.Core, box.Notice, box.Post
 	folder := filepath.Join(agentDir, "agents", turn.Key())
@@ -84,20 +53,20 @@ func openAgent(ctx context.Context, box agentBox, models ModelsConfig, turn cont
 	}
 	c := workerConfig(pig.Config{AgentDir: agentDir, SessionDir: dir, Notice: notice}, turn.Profile, folder, workdir)
 	c.New, c.Instructions, c.Tools, c.Bare, c.ShellPrefix = !turn.Persist, core+"\n\n"+turn.Instructions, slices.Clone(turn.Tools), true, box.Shell
-	c.MCPDir = box.MCP
-	if slices.Equal(turn.Tools, contract.AgentReadOnlyTools) {
-		c.MCPDir = box.ReadMCP
-	}
-	return openAgentSession(ctx, c, turn, schema, toolCall, func(ctx context.Context, _ string, text string, paths []string) error {
+	return openAgentSession(ctx, c, turn, box.GitHub, schema, toolCall, func(ctx context.Context, _ string, text string, paths []string) error {
 		return post(ctx, turn.ID, text, paths)
 	})
 }
 
 type sendAgentPost func(context.Context, string, string, []string) error
 
-func openAgentSession(ctx context.Context, c pig.Config, turn contract.AgentTurn, schema *jsonschema.Schema, toolCall func(), post sendAgentPost) (agentSession, error) {
-	if c.MCPDir != "" {
-		c.Tools = append(c.Tools, "tool_search")
+func openAgentSession(ctx context.Context, c pig.Config, turn contract.AgentTurn, github *http.Client, schema *jsonschema.Schema, toolCall func(), post sendAgentPost) (agentSession, error) {
+	if read := githubRead(github, turn); read != nil {
+		c.Extensions = append(c.Extensions, extension.NamedInlineExtension{Name: read.Name, Factory: func(api extension.API) error {
+			api.RegisterTool(*read)
+			return nil
+		}})
+		c.Tools = append(c.Tools, read.Name)
 	}
 	if schema != nil {
 		c.ResultTool = structuredOutput(schema)

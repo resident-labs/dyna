@@ -209,3 +209,40 @@ func TestStockGHSocketScope(t *testing.T) {
 		}
 	}
 }
+
+// A workflow in a room with writes still reaches only the read-only backend.
+func TestAgentGitHubReadExecutesOnlyReads(t *testing.T) {
+	c := testConversation
+	c.Agent = "reader"
+	backend, err := githubmcp.Handler(t.Context(), "fixture", transportFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Method != http.MethodGet || r.URL.Path != "/repos/o/r/branches" {
+			t.Errorf("unexpected upstream call: %s %s", r.Method, r.URL.Path)
+		}
+		return &http.Response{Request: r, StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`[{"name":"fixture-branch","commit":{"sha":"abc"}}]`))}, nil
+	}), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := &githubWritesService{githubToolsService: githubToolsService{tools: backend}, byRoom: map[contract.RoomID]contract.GitHubWrites{c.Room: {Repos: []contract.RepoName{"o/r"}, Groups: []contract.GitHubWriteGroup{contract.GitHubWriteIssues}}}}
+	a := New(svc, nil)
+	a.SetConversations(&conversationEngine{turn: "attempt"})
+	h := a.Conversation(c, nil, keep(t))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Header.Set(contract.TurnHeader, "attempt")
+		h.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	client, err := mcp.NewClient(&mcp.Implementation{Name: "dyna"}, nil).Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: server.URL + contract.GitHubReadPath, DisableStandaloneSSE: true}, &mcp.ClientSessionOptions{ProtocolVersion: "2025-11-25"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	read, err := client.CallTool(t.Context(), &mcp.CallToolParams{Name: "list_branches", Arguments: map[string]string{"owner": "o", "repo": "r"}})
+	if err != nil || read.IsError || len(read.Content) == 0 || !strings.Contains(read.Content[0].(*mcp.TextContent).Text, "fixture-branch") {
+		t.Fatalf("read: %v %+v", err, read)
+	}
+	write, err := client.CallTool(t.Context(), &mcp.CallToolParams{Name: "issue_write", Arguments: map[string]string{"method": "create", "owner": "o", "repo": "r", "title": "fixture"}})
+	if err == nil && !write.IsError {
+		t.Fatalf("write: %+v", write)
+	}
+}

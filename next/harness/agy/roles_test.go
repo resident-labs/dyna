@@ -48,7 +48,7 @@ func TestConcurrentWorkerScopes(t *testing.T) {
 				allowed = role == "writer"
 			case "/dyna/structured_output":
 				allowed = role == "writer" && req.Params.Arguments.Result.Answer == "ok"
-			case "/dyna/agent":
+			case "/dyna/agent", "/dyna/github_read":
 			default:
 				t.Errorf("unexpected role request %s %s", r.URL.Path, req.Params.Name)
 			}
