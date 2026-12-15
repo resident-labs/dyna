@@ -375,3 +375,36 @@ func testRuntimeShutdownResume(t *testing.T, h contract.Harness) {
 		t.Fatal("no runtime stop")
 	}
 }
+
+func TestRuntimePreflightStopCanFinishBeforeChannelReopens(t *testing.T) {
+	for _, read := range []bool{false, true} {
+		s, c, turn := directTurn(t)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		if _, err := s.store.ClaimWorker(ctx, c, turn); err != nil {
+			t.Fatal(err)
+		}
+		if read {
+			sqlExec(t, s.store, `UPDATE deliveries SET state='read' WHERE turn=?`, turn)
+		}
+		out := contract.TurnOutputRequest{Turn: turn, AwaitReplay: true, Outcome: contract.TurnFailed, Cause: contract.CauseHarnessFailed, Error: "image preflight failed"}
+		if _, p := s.RuntimeTurnOutput(ctx, c, out); p == nil || p.Code != contract.ErrUnavailable {
+			t.Fatalf("accepted without a named stop: %v", p)
+		}
+		if _, _, err := s.store.RequestTurnStop(ctx, c.Session, s.now()); err != nil {
+			t.Fatal(err)
+		}
+		host := &fixtureRuntime{messages: make(chan contract.BoxMessage, 2)}
+		s.SetRuntime(ctx, ctx, host, func(_ private.Conversation, m <-chan contract.BoxMessage, lost func()) http.Handler {
+			return fixtureStream{messages: m, lost: lost}
+		})
+		messages, p := testChannel(t, s, ctx, boxCaller(c.Session))
+		if p != nil {
+			t.Fatal(p)
+		}
+		newComputeBox(t, s, c.Session, c.Workspace).serve(ctx, messages)
+		if _, p := s.RuntimeTurnOutput(ctx, c, out); read && (p == nil || p.Code != contract.ErrUnavailable) || !read && p != nil {
+			t.Fatalf("read=%t: %v", read, p)
+		}
+	}
+}

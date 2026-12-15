@@ -227,6 +227,21 @@ func (s *Service) RuntimeTurnOutput(ctx context.Context, c private.Conversation,
 	// Idempotent settlement after a lost acknowledgment goes to EndTurn's
 	// existing result comparison. Never ask a later turn for the earlier jobs.
 	if session.Turn == out.Turn {
+		// A startup refusal is reported by the reader itself. A named stop can
+		// likewise block an older reader until preflight failure is acknowledged.
+		if out.AwaitReplay {
+			blocked := out.Outcome == contract.TurnFailed && out.Cause == contract.CauseSetupFailed
+			if out.Outcome == contract.TurnFailed && out.Cause == contract.CauseHarnessFailed {
+				var err error
+				blocked, err = s.store.StoppedBeforeRead(ctx, c.Session, out.Turn)
+				if err != nil {
+					return contract.TurnOutputResponse{}, failure(err)
+				}
+			}
+			if !blocked {
+				return contract.TurnOutputResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "waiting for the worker to finish reading the turn"}
+			}
+		}
 		snapshot, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 		if err := s.sealRuntimeTools(snapshot, c.Session, out.Turn); err != nil {

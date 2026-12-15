@@ -110,7 +110,8 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 	// independently. A new channel GET proves it finished handling every frame
 	// on its previous response, even if the underlying link was replaced.
 	var gate sync.Mutex
-	var ready bool
+	var drain chan struct{}
+	var replay, finishing contract.TurnID
 	var settling chan struct{}
 	mux.HandleFunc("GET /v1/box/channel", func(w http.ResponseWriter, r *http.Request) {
 		if !check(w, r, Pin{}) {
@@ -122,42 +123,53 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 		}
 		defer reading.Store(false)
 		gate.Lock()
-		ready = true
+		drain = make(chan struct{}, 1)
+		replay = ""
 		gate.Unlock()
-		if streamBoxMessages(w, r, messages, func(body contract.BoxMessageBody) (bool, *contract.Error) {
+		if streamBoxMessages(w, r, messages, drain, func(body contract.BoxMessageBody) *contract.Error {
 			switch body.(type) {
 			case contract.TurnStart, contract.TurnSteer, contract.HandoffAsk:
 				if problem := a.conversations.CheckRuntimeAdmission(r.Context(), c.Session); problem != nil {
-					return false, problem
+					return problem
+				}
+			}
+			if steer, ok := body.(contract.TurnSteer); ok {
+				gate.Lock()
+				skip := finishing != "" && finishing == steer.Turn
+				gate.Unlock()
+				if skip {
+					return &contract.Error{Code: contract.ErrStale, Message: "turn is settling"}
 				}
 			}
 			start, ok := body.(contract.TurnStart)
 			if !ok || !start.Replay || c.Agent != "" {
-				return false, nil
+				return nil
 			}
 			// Reserve the replay before checking the durable turn. An output
 			// already in progress can still fail, so check after it returns.
 			// Never hold the gate while waiting for compute or sending data.
 			gate.Lock()
-			ready = false
+			if finishing == start.Turn {
+				gate.Unlock()
+				return &contract.Error{Code: contract.ErrStale, Message: "turn is settling"}
+			}
+			replay = start.Turn
 			pending := settling
 			gate.Unlock()
 			if pending != nil {
 				select {
 				case <-pending:
 				case <-r.Context().Done():
-					return false, &contract.Error{Code: contract.ErrUnavailable, Message: r.Context().Err().Error()}
+					return &contract.Error{Code: contract.ErrUnavailable, Message: r.Context().Err().Error()}
 				}
 			}
 			if problem := a.conversations.CheckRuntimeStart(r.Context(), c, start.Turn); problem != nil {
 				gate.Lock()
-				ready = true
+				replay = ""
 				gate.Unlock()
-				return false, problem
+				return problem
 			}
-			// End this response after the replay. Only the next GET can
-			// re-enable settlement, once the worker has consumed that frame.
-			return true, nil
+			return nil
 		}) != nil {
 			lost()
 		}
@@ -196,16 +208,30 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 				return contract.TurnOutputResponse{}, &contract.Error{Code: contract.ErrInvalid, Message: "a runtime has no shell jobs: the engine reads them from compute"}
 			}
 			gate.Lock()
-			if !ready || settling != nil {
+			if settling != nil {
 				gate.Unlock()
-				// The worker retries outside its queue, so any receipts for the
-				// replayed frame can still get through before the next channel GET.
-				return contract.TurnOutputResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "waiting for the worker to finish reading the turn"}
+				return contract.TurnOutputResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "another output is settling"}
 			}
 			settling = make(chan struct{})
+			req.AwaitReplay = drain == nil || replay == req.Turn
+			// Drain only on a matching result. A worker still settling a prior turn
+			// rejects the next start by disconnecting. Let that trigger redispatch.
+			if replay == req.Turn {
+				select {
+				case drain <- struct{}{}:
+				default:
+				}
+			}
 			gate.Unlock()
 			response, problem := a.conversations.RuntimeTurnOutput(r.Context(), c, req)
 			gate.Lock()
+			// A retrying worker will not consume another steer. EndTurn hands any
+			// unread ones back to the queue. Do not carry this across worker links.
+			if problem != nil && problem.Code == contract.ErrUnavailable {
+				finishing = req.Turn
+			} else if finishing == req.Turn {
+				finishing = ""
+			}
 			close(settling)
 			settling = nil
 			gate.Unlock()

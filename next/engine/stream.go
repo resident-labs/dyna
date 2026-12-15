@@ -530,7 +530,7 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 							return
 						}
 					}
-					steer = append(steer, contract.TurnSteer{Input: input, Queue: *delivery.Queue, Interrupt: interrupt})
+					steer = append(steer, contract.TurnSteer{Turn: turn, Input: input, Queue: *delivery.Queue, Interrupt: interrupt})
 				}
 			}
 			var message contract.TurnStart

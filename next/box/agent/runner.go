@@ -348,7 +348,6 @@ func (r *Runner) start(ctx context.Context, start contract.TurnStart) error {
 	var readyOnce sync.Once
 	started := func() { readyOnce.Do(func() { close(ready) }) }
 	r.turns.Go(func() {
-		defer started()
 		defer stopAttach()
 		var result contract.TurnEnded
 		var err error
@@ -500,6 +499,9 @@ func (r *Runner) start(ctx context.Context, start contract.TurnStart) error {
 				}
 			}
 		}
+		// A named stop can be waiting for a prompt that failed preflight.
+		// Release that reader before settlement needs its next channel GET.
+		started()
 		// Settling comes first, so no steer starts another flush while this one ends.
 		r.mu.Lock()
 		r.settling = true

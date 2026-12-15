@@ -124,6 +124,9 @@ func (e *conversationEngine) RuntimeTurnOutput(ctx context.Context, c Conversati
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if req.AwaitReplay && req.Turn == e.turn && req.Cause != contract.CauseSetupFailed {
+		return contract.TurnOutputResponse{}, &contract.Error{Code: contract.ErrUnavailable}
+	}
 	e.outputs = append(e.outputs, req)
 	return contract.TurnOutputResponse{}, nil
 }
@@ -900,14 +903,13 @@ func TestAgentPostUsesItsOwnAttemptAndOnlyFilesNeedCompute(t *testing.T) {
 
 func TestConversationWaitsForReplayBeforeAcknowledgingOutput(t *testing.T) {
 	a, _, engine := conversationAPI(t)
-	messages := make(chan contract.BoxMessage, 3)
+	messages := make(chan contract.BoxMessage, 2)
 	messages <- contract.BoxMessage{Body: contract.TurnStart{Turn: "turn-1"}}
 	// Compute reconnected while the original worker channel was still open.
 	messages <- contract.BoxMessage{Body: contract.TurnStart{Turn: "turn-1", Replay: true}}
-	stop := contract.TurnStop{Turn: "turn-1"}
-	messages <- contract.BoxMessage{Body: stop}
-	close(messages)
 	h := a.Conversation(testConversation, messages, keep(t))
+	server := httptest.NewServer(h)
+	defer server.Close()
 	output := func(want int) {
 		t.Helper()
 		w := send(h, "POST", "/v1/turn.output", nil, `{"turn":"turn-1","outcome":"completed"}`)
@@ -916,9 +918,19 @@ func TestConversationWaitsForReplayBeforeAcknowledgingOutput(t *testing.T) {
 		}
 	}
 	// A frame from a previous link may still be buffered in the worker.
-	output(http.StatusServiceUnavailable)
-	w := send(h, "GET", "/v1/box/channel", nil, "")
-	d := json.NewDecoder(w.Body)
+	previous := a.Conversation(testConversation, nil, keep(t))
+	if w := send(previous, "POST", "/v1/turn.output", nil, `{"turn":"turn-1","outcome":"completed"}`); w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("before channel GET: %d", w.Code)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, "GET", server.URL+"/v1/box/channel", nil)
+	resp, err := server.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	d := json.NewDecoder(resp.Body)
 	var m contract.BoxMessage
 	for range 2 {
 		if err := d.Decode(&m); err != nil {
@@ -928,23 +940,52 @@ func TestConversationWaitsForReplayBeforeAcknowledgingOutput(t *testing.T) {
 			t.Fatalf("unexpected frame: %+v", m)
 		}
 	}
-	if err := d.Decode(&m); err != io.EOF {
-		t.Fatalf("expected EOF after replay: %v", err)
+	// The preceding turn's lost ACK must neither drain nor block this replay.
+	if prior := send(h, "POST", "/v1/turn.output", nil, `{"turn":"turn-0","outcome":"completed"}`); prior.Code != http.StatusOK {
+		t.Fatal(prior.Body)
+	}
+	stop := contract.TurnStop{Turn: "turn-1"}
+	messages <- contract.BoxMessage{Body: stop}
+	if err := d.Decode(&m); err != nil || m.Body != stop {
+		t.Fatalf("missing stop: %+v %v", m, err)
 	}
 	output(http.StatusServiceUnavailable)
-	if len(engine.outputs) != 0 {
+	if err := d.Decode(&m); err != io.EOF {
+		t.Fatalf("expected EOF after matching output: %v", err)
+	}
+	if len(engine.outputs) != 1 || engine.outputs[0].Turn != "turn-0" {
 		t.Fatalf("settled before replay drained: %+v", engine.outputs)
 	}
 	if receipt := send(h, "POST", "/v1/delivery.done", map[string]string{contract.TurnHeader: "turn-1"}, `{"delivery":7}`); receipt.Code != http.StatusOK {
 		t.Fatal(receipt.Body)
 	}
-	w = send(h, "GET", "/v1/box/channel", nil, "")
-	if err := json.Unmarshal(w.Body.Bytes(), &m); err != nil || m.Body != stop {
-		t.Fatalf("missing stop after replay: %+v %v", m, err)
+	output(http.StatusServiceUnavailable)
+	messages <- contract.BoxMessage{Body: contract.TurnStart{Turn: "turn-1", Replay: true}}
+	messages <- contract.BoxMessage{Body: contract.TurnSteer{Turn: "turn-1", Input: contract.TurnInput{Delivery: 8}}}
+	close(messages)
+	if w := send(h, "GET", "/v1/box/channel", nil, ""); w.Body.Len() != 0 {
+		t.Fatalf("sent work while output is retrying: %s", w.Body)
 	}
 	output(http.StatusOK)
-	if len(engine.outputs) != 1 {
+	if len(engine.outputs) != 2 {
 		t.Fatalf("outputs: %+v", engine.outputs)
+	}
+}
+
+func TestSetupRefusalCanSettleWhileReadingStart(t *testing.T) {
+	for _, replay := range []bool{false, true} {
+		a, _, engine := conversationAPI(t)
+		messages := make(chan contract.BoxMessage, 1)
+		h := a.Conversation(testConversation, messages, keep(t))
+		if replay {
+			messages <- contract.BoxMessage{Body: contract.TurnStart{Turn: "turn-1", Replay: true}}
+			close(messages)
+			send(h, "GET", "/v1/box/channel", nil, "")
+		}
+		w := send(h, "POST", "/v1/turn.output", nil, `{"turn":"turn-1","outcome":"failed","cause":"setup_failed"}`)
+		if w.Code != http.StatusOK || len(engine.outputs) != 1 {
+			t.Fatalf("replay=%t: %d %s", replay, w.Code, w.Body)
+		}
 	}
 }
 

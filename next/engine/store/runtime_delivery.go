@@ -29,3 +29,13 @@ func (s *Store) RuntimeDeliveryDone(ctx context.Context, c private.Conversation,
 		return err
 	})
 }
+
+// StoppedBeforeRead identifies the preflight failure where a named stop is
+// waiting for the harness to accept a prompt it never received.
+func (s *Store) StoppedBeforeRead(ctx context.Context, session contract.SessionID, turn contract.TurnID) (bool, error) {
+	var stopped bool
+	err := s.Read().QueryRowContext(ctx, `SELECT stop_requested_at IS NOT NULL AND NOT EXISTS (
+ SELECT 1 FROM deliveries WHERE to_kind='session' AND to_id=?1 AND turn=?2 AND queue IS NULL AND state='read')
+ FROM turns WHERE session=?1 AND id=?2 AND ended_at IS NULL`, session, turn).Scan(&stopped)
+	return stopped, err
+}

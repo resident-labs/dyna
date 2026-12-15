@@ -156,7 +156,7 @@ func TestRuntimeSwitchPreservesDirtyCheckoutAndJob(t *testing.T) {
 		}
 		remote = compute.NewRemote(link.client)
 	}
-	post := func(method contract.Method, body any) {
+	request := func(method contract.Method, body any, want int) {
 		t.Helper()
 		data, err := json.Marshal(body)
 		if err != nil {
@@ -170,10 +170,11 @@ func TestRuntimeSwitchPreservesDirtyCheckoutAndJob(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
+		if resp.StatusCode != want {
 			t.Fatalf("%s: %s %+v", method, resp.Status, contract.ReadError(resp.Body))
 		}
 	}
+	post := func(method contract.Method, body any) { t.Helper(); request(method, body, http.StatusOK) }
 	call := func(id, name string, args any, dest any) {
 		t.Helper()
 		result := remote.Call(ctx, toolRequest(start.Turn, id, name, args))
@@ -215,12 +216,6 @@ func TestRuntimeSwitchPreservesDirtyCheckoutAndJob(t *testing.T) {
 	if !link.resumed || link.activation != first.activation || link.generation != first.generation || start.Turn != turn {
 		t.Fatalf("reconnected to another turn: %+v %+v", link, start)
 	}
-	// The channel client handles the replay before it reopens at EOF.
-	if err := messagesIn.Decode(new(contract.BoxMessage)); err != io.EOF {
-		t.Fatalf("expected end of replay, got %v", err)
-	}
-	stream.Close()
-	openChannel()
 	var replay shell.Result
 	call("run", "bash", command, &replay)
 	if replay.Job != job.Job {
@@ -232,6 +227,14 @@ func TestRuntimeSwitchPreservesDirtyCheckoutAndJob(t *testing.T) {
 		post(contract.MethodTurnOutput, output)
 		post(contract.MethodTurnOutput, output) // same output after a lost ACK
 	}
+	// A worker with a queued result is told to finish reading the replay
+	// and reconnect before the engine will settle it.
+	request(contract.MethodTurnOutput, contract.TurnOutputRequest{Turn: start.Turn, Outcome: contract.TurnCompleted, Model: start.Model.ID, Final: "done"}, http.StatusServiceUnavailable)
+	if err := messagesIn.Decode(new(contract.BoxMessage)); err != io.EOF {
+		t.Fatalf("expected end of replay, got %v", err)
+	}
+	stream.Close()
+	openChannel()
 	finish()
 	// The outgoing model is still connected. Only the next generation on
 	// this same activation gets its private answer, never a later account.
