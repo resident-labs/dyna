@@ -156,7 +156,12 @@ func Route(ctx context.Context, listen, metadata, bulk string, ready io.Writer) 
 	defer server.Close()
 	if _, err = io.WriteString(ready, "ready\n"); err == nil {
 		done := make(chan error, 1)
-		go func() { done <- server.Serve(listener) }()
+		go func() {
+			// Serve returns after closing the listener, before Shutdown waits
+			// for requests blocked on this notification.
+			defer close(retired)
+			done <- server.Serve(listener)
+		}()
 		select {
 		case err = <-done:
 		case <-ctx.Done():
@@ -165,8 +170,6 @@ func Route(ctx context.Context, listen, metadata, bulk string, ready io.Writer) 
 	// Restore the public path before closing our listener. A PUT already
 	// accepted on it can still finish over the independent master.
 	rollback := swap(false)
-	listener.Close()
-	close(retired) // Before Shutdown, which waits for the requests blocked here.
 	// The mount's rclone dialer already times out inactivity. A fixed drain
 	// deadline would truncate large PUTs that are still making progress.
 	return errors.Join(err, rollback, server.Shutdown(context.Background()))
