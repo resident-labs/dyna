@@ -54,13 +54,16 @@ func TestEnsureAndRegisterUnregisterMCPFSCommands(t *testing.T) {
 	if len(mcpfsCmds) != 3 {
 		t.Fatalf("expected 3 mcpfs host commands, got %d: %v", len(mcpfsCmds), mcpfsCmds)
 	}
-	if !strings.Contains(mcpfsCmds[0], "dyna-mcpfs.service") || !strings.Contains(mcpfsCmds[0], "/host/mcp/mount") || !strings.Contains(mcpfsCmds[0], "/host/mcp/control.sock") {
+	if !strings.Contains(mcpfsCmds[0], "dyna-mcpfs.service") || !strings.Contains(mcpfsCmds[0], "/host/mcp/control.sock") || !strings.Contains(mcpfsCmds[0], "/host/mcp/sockets") {
 		t.Fatalf("unexpected EnsureMCPFS command: %s", mcpfsCmds[0])
 	}
-	if !strings.Contains(mcpfsCmds[1], "mcpfs register") || !strings.Contains(mcpfsCmds[1], "box_1") {
+	if strings.Contains(mcpfsCmds[0], "user_allow_other") || strings.Contains(mcpfsCmds[0], "--allow-other") {
+		t.Fatalf("EnsureMCPFS should not require allow_other: %s", mcpfsCmds[0])
+	}
+	if !strings.Contains(mcpfsCmds[1], "mcpfs register") || !strings.Contains(mcpfsCmds[1], "box_1") || !strings.Contains(mcpfsCmds[1], "/host/mcp/sockets/box_1/tree") {
 		t.Fatalf("unexpected RegisterMCPFS command: %s", mcpfsCmds[1])
 	}
-	if !strings.Contains(mcpfsCmds[2], "mcpfs unregister") || !strings.Contains(mcpfsCmds[2], "/host/mcp/sockets/box_1") {
+	if !strings.Contains(mcpfsCmds[2], "mcpfs unregister") || !strings.Contains(mcpfsCmds[2], "/host/mcp/sockets/box_1") || !strings.Contains(mcpfsCmds[2], "/host/mcp/sockets/box_1/tree") {
 		t.Fatalf("unexpected UnregisterMCPFS command: %s", mcpfsCmds[2])
 	}
 }

@@ -131,16 +131,28 @@ func TestDaemonRegisterIsolatesScopesAndStreamsResources(t *testing.T) {
 		t.Fatalf("blocked resource err = %v, want resource forbidden", err)
 	}
 
-	// Context cancellation propagates promptly to box_a's upstream reader.
-	hangCtx, cancelHang := context.WithTimeout(ctx, 80*time.Millisecond)
-	defer cancelHang()
-	if _, err := d.readResource(hangCtx, "box_a", "docs", "docs://hang.md"); err == nil {
-		t.Fatal("hang resource should fail on timeout")
-	}
-	select {
-	case <-canceled:
-	case <-time.After(2 * time.Second):
-		t.Fatal("upstream resource reader did not receive cancellation")
+	// Context cancellation propagates promptly to box_a's upstream reader and leaves pending map empty.
+	for range 10 {
+		hangCtx, cancelHang := context.WithTimeout(ctx, 40*time.Millisecond)
+		_, err := d.readResource(hangCtx, "box_a", "docs", "docs://hang.md")
+		cancelHang()
+		if err == nil {
+			t.Fatal("hang resource should fail on timeout")
+		}
+		select {
+		case <-canceled:
+		case <-time.After(2 * time.Second):
+			t.Fatal("upstream resource reader did not receive cancellation")
+		}
+		d.mu.Lock()
+		b := d.boxes["box_a"]
+		d.mu.Unlock()
+		b.mu.Lock()
+		remaining := len(b.pending)
+		b.mu.Unlock()
+		if remaining != 0 {
+			t.Fatalf("pending reads leaked after timeout cancellation: %d", remaining)
+		}
 	}
 
 	// Unregister retires the scope and removes its socket.

@@ -57,6 +57,49 @@ const currentAgent = ` FROM agents a JOIN sessions s ON s.id=a.session
 
 const activeAgent = currentAgent + ` AND a.state='running'`
 
+// CheckMCPWorkspace verifies that session is open and workspace is its current ready box generation.
+func (s *Store) CheckMCPWorkspace(ctx context.Context, session contract.SessionID, workspace string) (Session, bool, error) {
+	if session == "" || workspace == "" {
+		return Session{}, false, nil
+	}
+	var exists bool
+	err := s.Read().QueryRowContext(ctx, `SELECT EXISTS(
+		SELECT 1 FROM sessions s
+		JOIN boxes b ON b.session=s.id
+		JOIN box_workspaces w ON w.box=b.id
+		WHERE s.id=? AND s.state='open' AND b.state='ready' AND w.generation=? AND w.generation<>''
+	)`, session, workspace).Scan(&exists)
+	if err != nil || !exists {
+		return Session{}, false, err
+	}
+	sess, err := s.Session(ctx, session)
+	if err != nil {
+		return Session{}, false, err
+	}
+	return sess, true, nil
+}
+
+// CheckMCPAgent verifies that id is a currently running workflow agent on session's current
+// ready workspace and returns its authoritative read_only grant from agent_grants.
+func (s *Store) CheckMCPAgent(ctx context.Context, session contract.SessionID, id contract.AgentID, workspace string) (readOnly bool, ok bool, err error) {
+	if session == "" || id == "" || workspace == "" {
+		return false, false, nil
+	}
+	err = s.Read().QueryRowContext(ctx, `SELECT g.read_only FROM agents a
+ JOIN sessions s ON s.id=a.session
+ JOIN boxes b ON b.session=s.id JOIN box_workspaces w ON w.box=b.id
+ JOIN wf_runs r ON r.id=a.run AND r.session=a.session
+ JOIN wf_nodes n ON n.run=r.id AND n.key=a.node AND n.agent=a.id
+ JOIN agent_grants g ON g.agent=a.id
+ WHERE a.session=? AND a.id=? AND a.state='running'
+ AND s.state='open' AND b.state='ready' AND w.generation=? AND w.generation<>''
+ AND r.state IN ('running','idle') AND n.kind='agent' AND n.state='running'`, session, id, workspace).Scan(&readOnly)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, false, nil
+	}
+	return readOnly, err == nil, err
+}
+
 // AgentDispatched checks the current attempt and workspace even for a retry
 // that will only read a cached result. A local binding can be read again;
 // a provider binding without its in-memory relay must not be replayed.

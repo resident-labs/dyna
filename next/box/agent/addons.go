@@ -19,6 +19,7 @@ import (
 	"github.com/MichaelKinsy/PiG/coding"
 
 	"github.com/resident-labs/dyna/box"
+	"github.com/resident-labs/dyna/box/compute"
 	"github.com/resident-labs/dyna/box/skills"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/harness/pig"
@@ -58,9 +59,16 @@ type chosenAddon struct {
 // apply returns the added MCP servers and, in plain words, each item that failed. Only a box that cannot write its own
 // folders gets an error.
 func (a addonStart) apply(ctx context.Context) (map[string]pig.MCPServer, []string, error) {
+	servers, _, problems, err := a.applyAll(ctx)
+	return servers, problems, err
+}
+
+// applyAll performs a single authoritative bundle read (before package installation) and returns both
+// PiG's MCP config map and compute's MCPServer map (preserving RootOnly and durable engine Binding).
+func (a addonStart) applyAll(ctx context.Context) (map[string]pig.MCPServer, map[string]compute.MCPServer, []string, error) {
 	work, err := os.MkdirTemp(filepath.Dir(a.Skills), ".addons-")
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	defer os.RemoveAll(work)
 	var problems []string
@@ -76,12 +84,13 @@ func (a addonStart) apply(ctx context.Context) (map[string]pig.MCPServer, []stri
 		}
 	}
 	if err := os.RemoveAll(a.Skills); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if err := skills.Install(a.Skills, a.Root); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	servers := map[string]pig.MCPServer{}
+	roomMCP := map[string]compute.MCPServer{}
 	var packages []contract.Addon
 	for _, key := range slices.Sorted(maps.Keys(chosen)) {
 		item := chosen[key]
@@ -97,7 +106,21 @@ func (a addonStart) apply(ctx context.Context) (map[string]pig.MCPServer, []stri
 		case contract.AddonPackage:
 			packages = append(packages, item.Addon)
 		case contract.AddonMCP:
+			if item.Disabled {
+				continue
+			}
+			binding := item.Binding
+			if binding == "" {
+				binding = contract.MCPConfigHash(item.URL, item.Command, item.Args, item.RootOnly)
+			}
 			servers[item.Name] = pig.MCPServer{URL: item.URL, Command: item.Command, Args: item.Args, Exposure: "deferred"}
+			roomMCP[item.Name] = compute.MCPServer{
+				URL:      item.URL,
+				Command:  item.Command,
+				Args:     slices.Clone(item.Args),
+				RootOnly: item.RootOnly,
+				Binding:  binding,
+			}
 		}
 	}
 	paths, failed := a.install(ctx, packages)
@@ -107,9 +130,9 @@ func (a addonStart) apply(ctx context.Context) (map[string]pig.MCPServer, []stri
 		Packages            []string `json:"packages,omitempty"`
 	}{"always", paths})
 	if err := os.WriteFile(a.Settings, settings, 0o600); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	return servers, append(problems, failed...), nil
+	return servers, roomMCP, append(problems, failed...), nil
 }
 
 func readBundle(path, dir string) ([]contract.Addon, error) {

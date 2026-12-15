@@ -214,6 +214,7 @@ type Service interface {
 	AddonSetHosts(context.Context, contract.Principal, contract.AddonSetHostsRequest) (contract.AddonSetHostsResponse, *contract.Error)
 	BoxNotice(context.Context, contract.Principal, contract.BoxNoticeRequest) (contract.BoxNoticeResponse, *contract.Error)
 	MCPAdd(context.Context, contract.Principal, contract.MCPAddRequest) (contract.AddonChangeResponse, *contract.Error)
+	MCPAuthorize(context.Context, contract.Principal, contract.MCPAuthorizeRequest) (contract.MCPAuthorizeResponse, *contract.Error)
 	MCPList(context.Context, contract.Principal, contract.AddonListRequest) (contract.AddonListResponse, *contract.Error)
 	MCPRemove(context.Context, contract.Principal, contract.AddonRemoveRequest) (contract.AddonChangeResponse, *contract.Error)
 	PackageAdd(context.Context, contract.Principal, contract.PackageAddRequest) (contract.AddonChangeResponse, *contract.Error)

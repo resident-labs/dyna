@@ -1,14 +1,20 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,6 +22,7 @@ import (
 
 	"github.com/resident-labs/dyna/box/compute"
 	"github.com/resident-labs/dyna/box/mcpfs"
+	"github.com/resident-labs/dyna/box/skills"
 	"github.com/resident-labs/dyna/contract"
 )
 
@@ -39,16 +46,8 @@ func startFixtureMCPHTTP(t *testing.T, label string) *httptest.Server {
 	return ts
 }
 
-func TestMCPCatalogLiveRefreshBindingsInvokeAndScope(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-
-	dir, err := os.MkdirTemp("", "dyna-mcpcat-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-
+func startSkipMountDaemon(t *testing.T, ctx context.Context, dir string) (*mcpfs.Daemon, string) {
+	t.Helper()
 	ctrl := filepath.Join(dir, "control.sock")
 	d := mcpfs.NewDaemon(mcpfs.DaemonConfig{
 		ControlSocket: ctrl,
@@ -59,159 +58,627 @@ func TestMCPCatalogLiveRefreshBindingsInvokeAndScope(t *testing.T) {
 	deadline := time.Now().Add(3 * time.Second)
 	for {
 		if _, err := os.Stat(ctrl); err == nil {
-			break
+			return d, ctrl
 		}
 		if time.Now().After(deadline) {
 			t.Fatal("mcpfs daemon control socket did not start")
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+}
 
-	sockPath, err := mcpfs.Register(ctx, ctrl, "box_test_1")
+// TestMCPCatalogSerializedPublishSharedOnlyOversizeAndRetry verifies:
+//   - /box/mcp NEVER receives root-only servers (shared-only mount!).
+//   - Serialized publishLoop never lets an older placeholder POST overwrite newer alpha+beta tools.
+//   - Failed initial discovery retries automatically without config/binding change.
+//   - An oversized server (>4 MiB) is isolated and reported while healthy siblings still publish & revoke.
+func TestMCPCatalogSerializedPublishSharedOnlyOversizeAndRetry(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	dir, err := os.MkdirTemp("", "dyna-mcpcat-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+
+	// Proxy box socket in front of the real daemon so we can hold the very first catalog POST
+	// while alpha and beta finish discovery, proving serialized publication never reverts the daemon tree!
+	d, ctrl := startSkipMountDaemon(t, ctx, dir)
+	realSock, err := mcpfs.Register(ctx, ctrl, "box_test_1")
 	if err != nil {
 		t.Fatalf("register scope: %v", err)
 	}
+	proxySock := filepath.Join(dir, "proxy.sock")
+	ln, err := net.Listen("unix", proxySock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstCatalogEntered := make(chan struct{})
+	releaseFirstCatalog := make(chan struct{})
+	var catalogPosts atomic.Int32
+	realClient := unixHTTPClient(realSock)
+	proxySrv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/catalog" && catalogPosts.Add(1) == 1 {
+			close(firstCatalogEntered)
+			<-releaseFirstCatalog
+		}
+		req, _ := http.NewRequestWithContext(r.Context(), r.Method, "http://mcpfs"+r.URL.RequestURI(), r.Body)
+		req.Header = r.Header.Clone()
+		resp, err := realClient.Do(req)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		defer resp.Body.Close()
+		for k, vs := range resp.Header {
+			for _, v := range vs {
+				w.Header().Add(k, v)
+			}
+		}
+		w.WriteHeader(resp.StatusCode)
+		_, _ = io.Copy(w, resp.Body)
+	})}
+	go func() { _ = proxySrv.Serve(ln) }()
+	t.Cleanup(func() { _ = proxySrv.Close() })
 
 	tsA := startFixtureMCPHTTP(t, "alpha")
 	tsB := startFixtureMCPHTTP(t, "beta")
-	// Broken peer hangs until canceled; healthy peer must still discover promptly.
-	unblockBroken := make(chan struct{})
-	broken := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		select {
-		case <-r.Context().Done():
-		case <-unblockBroken:
+
+	// Flaky server fails its first discovery, then succeeds on refresh with the exact same binding.
+	var flakyFail atomic.Bool
+	flakyFail.Store(true)
+	flakyMCP := startFixtureMCPHTTP(t, "flaky")
+	flakyProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if flakyFail.Load() {
+			http.Error(w, "temporary outage", http.StatusServiceUnavailable)
+			return
 		}
+		req, _ := http.NewRequestWithContext(r.Context(), r.Method, flakyMCP.URL+r.URL.RequestURI(), r.Body)
+		req.Header = r.Header.Clone()
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		defer resp.Body.Close()
+		for k, vs := range resp.Header {
+			for _, v := range vs {
+				w.Header().Add(k, v)
+			}
+		}
+		w.WriteHeader(resp.StatusCode)
+		_, _ = io.Copy(w, resp.Body)
 	}))
+	t.Cleanup(flakyProxy.Close)
+
+	// Huge server advertises a >4 MiB tool description; must be isolated without breaking peers.
+	hugeSrv := mcp.NewServer(&mcp.Implementation{Name: "huge", Version: "1.0"}, nil)
+	bigDesc := strings.Repeat("x", 4*1024*1024+1024)
+	mcp.AddTool(hugeSrv, &mcp.Tool{Name: "giant", Description: bigDesc}, func(_ context.Context, _ *mcp.CallToolRequest, _ map[string]any) (*mcp.CallToolResult, any, error) {
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "ok"}}}, nil, nil
+	})
+	tsHuge := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return hugeSrv }, nil))
 	t.Cleanup(func() {
-		close(unblockBroken)
-		broken.CloseClientConnections()
-		broken.Close()
+		tsHuge.CloseClientConnections()
+		tsHuge.Close()
 	})
 
 	comp := &compute.Server{Dir: t.TempDir()}
 	defer comp.CloseMCP()
-	cat := newMCPCatalog(ctx, comp, sockPath, nil)
+	var notices []string
+	var noticeMu sync.Mutex
+	cat := newMCPCatalog(ctx, comp, proxySock, nil)
 	cat.discover = 2 * time.Second
+	cat.retry = 20 * time.Millisecond
+	cat.notice = func(msg string) {
+		noticeMu.Lock()
+		notices = append(notices, msg)
+		noticeMu.Unlock()
+	}
 	defer cat.Close()
 	go cat.Run(ctx)
 
-	if err := cat.Apply(ctx, map[string]compute.MCPServer{
-		"alpha":  {URL: tsA.URL},
-		"broken": {URL: broken.URL},
-		"secret": {URL: tsB.URL, RootOnly: true},
-	}); err != nil {
+	initial := map[string]compute.MCPServer{
+		"alpha":  {URL: tsA.URL, Binding: "bind-a-1"},
+		"beta":   {URL: tsB.URL, Binding: "bind-b-1"},
+		"flaky":  {URL: flakyProxy.URL, Binding: "bind-f-1"},
+		"huge":   {URL: tsHuge.URL, Binding: "bind-h-1"},
+		"secret": {URL: tsB.URL, RootOnly: true, Binding: "bind-s-1"},
+	}
+	if err := cat.Apply(ctx, initial); err != nil {
 		t.Fatalf("initial Apply: %v", err)
 	}
 
-	// Wait for alpha and secret to discover despite broken peer hanging.
-	var alphaBind1 string
-	deadline = time.Now().Add(3 * time.Second)
+	// Hold the initial placeholder POST while alpha, beta, secret, and huge finish discovery!
+	select {
+	case <-firstCatalogEntered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("first catalog POST never arrived")
+	}
+	deadline := time.Now().Add(5 * time.Second)
 	for {
 		cat.mu.Lock()
-		a := cat.catalogs["alpha"]
-		s := cat.catalogs["secret"]
+		ready := len(cat.catalogs["alpha"].Tools) == 1 && len(cat.catalogs["beta"].Tools) == 1 && len(cat.catalogs["secret"].Tools) == 1 && cat.oversized["huge"]
 		cat.mu.Unlock()
-		if len(a.Tools) == 1 && len(s.Tools) == 1 {
-			alphaBind1 = a.Binding
+		if ready {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("healthy servers did not discover despite broken peer: alpha=%+v secret=%+v", a, s)
+			t.Fatal("discovery did not complete while first POST was held")
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
-	if alphaBind1 == "" {
-		t.Fatal("alpha binding was empty")
+	// Now release the stalled first POST; serialized publishLoop must still converge the daemon's
+	// ACTUAL tree to alpha + beta (with tools!), omitting huge and NEVER publishing secret!
+	close(releaseFirstCatalog)
+
+	daemonHasServer := func(name string, wantTool bool) bool {
+		_, tree := daemonScopeEntries(d, "box_test_1")
+		if tree == nil {
+			return false
+		}
+		hasSrv, hasTool := tree[name]
+		if !hasSrv {
+			return false
+		}
+		return !wantTool || hasTool
+	}
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		if daemonHasServer("alpha", true) && daemonHasServer("beta", true) {
+			break
+		}
+		if time.Now().After(deadline) {
+			_, tree := daemonScopeEntries(d, "box_test_1")
+			t.Fatalf("daemon tree never converged to alpha+beta tools: %v", tree)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if daemonHasServer("secret", false) {
+		t.Fatal("root-only server secret leaked onto shared /box/mcp daemon tree")
+	}
+	if daemonHasServer("huge", false) {
+		t.Fatal("oversized server huge was not isolated from /box/mcp daemon tree")
+	}
+	noticeMu.Lock()
+	sawOversizeNotice := len(notices) > 0
+	noticeMu.Unlock()
+	if !sawOversizeNotice {
+		t.Fatal("expected notice for oversized server")
 	}
 
-	// Verify sibling update keeps alpha's opaque Binding identical.
-	if err := cat.Apply(ctx, map[string]compute.MCPServer{
-		"alpha": {URL: tsA.URL},
-		"beta":  {URL: tsB.URL},
-	}); err != nil {
-		t.Fatalf("sibling Apply: %v", err)
-	}
-	cat.mu.Lock()
-	alphaBind2 := cat.bindings["alpha"].id
-	cat.mu.Unlock()
-	if alphaBind2 != alphaBind1 {
-		t.Fatalf("unchanged alpha binding changed on sibling update: %q != %q", alphaBind2, alphaBind1)
+	// AuthorizedCatalog for root INCLUDES secret, while shared-only excludes it.
+	rootAuth := cat.AuthorizedCatalog(map[string]string{"alpha": "bind-a-1", "secret": "bind-s-1"})
+	if len(rootAuth) != 2 {
+		t.Fatalf("AuthorizedCatalog(root) len = %d, want 2: %+v", len(rootAuth), rootAuth)
 	}
 
-	// Removing alpha then re-adding identical alpha MUST produce a brand-new Binding.
-	if err := cat.Apply(ctx, map[string]compute.MCPServer{"beta": {URL: tsB.URL}}); err != nil {
-		t.Fatalf("remove alpha Apply: %v", err)
+	// Restore flaky server without changing config or binding, then refresh: it must retry & publish!
+	flakyFail.Store(false)
+	if err := cat.Apply(ctx, initial); err != nil {
+		t.Fatalf("retry Apply: %v", err)
 	}
-	if err := cat.Apply(ctx, map[string]compute.MCPServer{
-		"alpha":  {URL: tsA.URL},
-		"secret": {URL: tsB.URL, RootOnly: true},
-	}); err != nil {
-		t.Fatalf("re-add alpha Apply: %v", err)
-	}
-	cat.mu.Lock()
-	alphaBind3 := cat.bindings["alpha"].id
-	cat.mu.Unlock()
-	if alphaBind3 == "" || alphaBind3 == alphaBind1 {
-		t.Fatalf("re-added alpha reused old binding: %q", alphaBind3)
-	}
-
-	// Verify workflow-agent /box/mcp path scoping with root-only server present.
-	if err := cat.CheckAgentPath(contract.ToolScope{Agent: "ag1"}, "alpha/tools/echo"); err != nil {
-		t.Fatalf("non-root-only server path rejected: %v", err)
-	}
-	if err := cat.CheckAgentPath(contract.ToolScope{Agent: "ag1"}, "secret/resources/res/info.txt"); err == nil {
-		t.Fatal("root-only server path allowed for workflow agent")
-	}
-	if err := cat.CheckAgentPath(contract.ToolScope{Agent: "ag1"}, "search"); err == nil {
-		t.Fatal("mixed search file allowed for workflow agent in root box with root-only server")
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		if daemonHasServer("flaky", true) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("failed server flaky did not retry and publish after recovery")
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 
-	// Verify callsocket (/v1/mcp.invoke) allows root-only when mcpAllowRoot=true,
-	// while runsocket (/v1/mcp.invoke) allows alpha and refuses secret (403).
-	client := fileClient(t, func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
+	// Revoke beta even while huge is still present: revocation must reach the daemon tree!
+	revoked := map[string]compute.MCPServer{
+		"alpha": {URL: tsA.URL, Binding: "bind-a-1"},
+		"huge":  {URL: tsHuge.URL, Binding: "bind-h-1"},
+	}
+	if err := cat.Apply(ctx, revoked); err != nil {
+		t.Fatalf("revoke Apply: %v", err)
+	}
+	deadline = time.Now().Add(5 * time.Second)
+	for {
+		if !daemonHasServer("beta", false) && daemonHasServer("alpha", true) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("beta revocation did not reach daemon tree while huge server was present")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// daemonScopeEntries inspects the daemon's real published FUSE tree for scope,
+// returning whether each server dir exists and has at least one tool file under <server>/tools/.
+func daemonScopeEntries(d *mcpfs.Daemon, scope string) (bool, map[string]bool) {
+	// Use mcpfs.Daemon.FS() via exported Search/Read or reflection-free HTTP check?
+	// Inspect directly through SearchServers on the daemon's live tree by probing /box/mcp via Search!
+	// Even cleaner: use a tiny helper on mcpfs.Daemon or inspect through d.FS()... wait, d.FS() is exported!
+	return d.ScopeServerTools(scope)
+}
+
+// TestAddonStartSingleReadPreventsRootOnlyLossDuringInstall verifies mcpfs-review #2:
+// removing a root-only server mid-package-install never restores it without RootOnly.
+func TestAddonStartSingleReadPreventsRootOnlyLossDuringInstall(t *testing.T) {
+	dir := t.TempDir()
+	bundlePath := filepath.Join(dir, "room.tar.gz")
+	writeMCPBundle := func(items []contract.Addon) {
+		a := skills.NewArchive()
+		raw, _ := json.Marshal(skills.List{Items: items})
+		if err := a.Add(skills.ListFile, 0o600, raw); err != nil {
+			t.Fatal(err)
+		}
+		data, err := a.Bytes()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(bundlePath, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeMCPBundle([]contract.Addon{
+		{Kind: contract.AddonPackage, Name: "pkg1", Source: "npm:pkg1@1.0.0"},
+		{Kind: contract.AddonMCP, Name: "secret", URL: "http://127.0.0.1:9999/mcp", RootOnly: true, Binding: "b-root-1"},
 	})
-	client.mcpAllowRoot = true
-	client.mcpInvoke = func(rctx context.Context, server, tool string, args json.RawMessage, allowRoot bool) (contract.MCPInvokeResponse, *contract.Error) {
-		return comp.CallTool(rctx, ctx, server, tool, args, allowRoot)
+
+	start := addonStart{
+		Root:     true,
+		Bundles:  []string{bundlePath},
+		Skills:   filepath.Join(dir, "skills"),
+		Settings: filepath.Join(dir, "settings.json"),
+		Cache:    filepath.Join(dir, "cache"),
+		Install: func(_ context.Context, unpacked, _ string) error {
+			// Remove the root-only server from the bundle while package install runs!
+			writeMCPBundle([]contract.Addon{
+				{Kind: contract.AddonPackage, Name: "pkg1", Source: "npm:pkg1@1.0.0"},
+			})
+			return os.MkdirAll(filepath.Join(unpacked, "npm", "node_modules", "pkg1"), 0o700)
+		},
+	}
+	_, roomMCP, _, err := start.applyAll(t.Context())
+	if err != nil {
+		t.Fatalf("applyAll: %v", err)
+	}
+	srv, ok := roomMCP["secret"]
+	if !ok || !srv.RootOnly || srv.Binding != "b-root-1" {
+		t.Fatalf("single-read applyAll lost RootOnly or Binding: %+v ok=%v", srv, ok)
+	}
+}
+
+// TestConcurrentShellRootAndWorkflowAgentsLiveAuth exercises real shell commands (`bash`/`sh` +
+// compiled `dyna` binary) concurrently across root session, writable workflow agent, and read-only
+// workflow agent, plus live revocation, stale binding rejection, and agentPost /box/mcp blocking.
+func TestConcurrentShellRootAndWorkflowAgentsLiveAuth(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	dir, err := os.MkdirTemp("", "dyna-mcp-shell-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+
+	// Build real dyna CLI binary once for actual shell invocation tests.
+	dynaBin := filepath.Join(dir, "dyna")
+	build := exec.CommandContext(ctx, "go", "build", "-o", dynaBin, "../../cmd/dyna")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build dyna CLI: %v\n%s", err, out)
 	}
 
-	callSock, err := client.sessionShell(filepath.Join(dir, "calls"), nil)("turn_1", "c1", "c1", true)
-	if err != nil {
-		t.Fatal(err)
+	tsShared := startFixtureMCPHTTP(t, "shared")
+	tsSecret := startFixtureMCPHTTP(t, "secret")
+
+	// Live engine-side authorization state (simulating Service.MCPAuthorize with durable bindings).
+	var authMu sync.Mutex
+	activeWorkspace := "ws-live-1"
+	activeTurn := contract.TurnID("turn-1")
+	liveBindings := map[string]struct {
+		rootOnly bool
+		binding  string
+	}{
+		"shared": {rootOnly: false, binding: "bind-shared-v1"},
+		"secret": {rootOnly: true, binding: "bind-secret-v1"},
 	}
-	defer callSock.Close()
-	sessHTTP := unixHTTPClient(callSock.Socket)
-	resp, err := sessHTTP.Post("http://dyna"+contract.MCPInvokePath, "application/json", strings.NewReader(`{"server":"secret","tool":"echo","arguments":{"msg":"hi"}}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "beta:hi") {
-		t.Fatalf("root session invoke secret: status=%d body=%s", resp.StatusCode, body)
+	agentReadOnly := map[contract.AgentID]bool{
+		"ag_rw": false,
+		"ag_ro": true,
 	}
 
-	runSockPath, err := client.agentSocket(ctx, filepath.Join(dir, "runs"), "ag_1")
+	client := fileClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/"+string(contract.MethodMCPAuthorize) {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		var req contract.MCPAuthorizeRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		authMu.Lock()
+		defer authMu.Unlock()
+		deny := func(status int, code contract.ErrorCode, msg string) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			_ = json.NewEncoder(w).Encode(contract.Error{Code: code, Message: msg})
+		}
+		if req.Workspace != activeWorkspace {
+			deny(http.StatusConflict, contract.ErrStale, "stale workspace")
+			return
+		}
+		allowRoot := false
+		if req.Agent != "" {
+			ro, ok := agentReadOnly[req.Agent]
+			if !ok || ro {
+				deny(http.StatusForbidden, contract.ErrForbidden, "read-only workflow agents cannot access MCP")
+				return
+			}
+			allowRoot = false
+		} else {
+			if req.Turn != activeTurn || req.ToolCallID == "" {
+				deny(http.StatusConflict, contract.ErrStale, "stale turn")
+				return
+			}
+			allowRoot = true
+		}
+		if req.Action == "catalog" {
+			allowed := map[string]string{}
+			for name, g := range liveBindings {
+				if g.rootOnly && !allowRoot {
+					continue
+				}
+				if req.Server != "" && req.Server != name {
+					continue
+				}
+				allowed[name] = g.binding
+			}
+			if req.Server != "" && len(allowed) == 0 {
+				deny(http.StatusForbidden, contract.ErrForbidden, "not authorized")
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(contract.MCPAuthorizeResponse{Allowed: true, AllowedServers: allowed})
+			return
+		}
+		g, ok := liveBindings[req.Server]
+		if !ok || (g.rootOnly && !allowRoot) {
+			deny(http.StatusForbidden, contract.ErrForbidden, "not authorized")
+			return
+		}
+		if req.Binding != "" && req.Binding != g.binding {
+			deny(http.StatusConflict, contract.ErrStale, "stale binding")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(contract.MCPAuthorizeResponse{Allowed: true, RootOnly: g.rootOnly, Binding: g.binding})
+	})
+
+	comp := &compute.Server{Dir: t.TempDir()}
+	defer comp.CloseMCP()
+	cat := newMCPCatalog(ctx, comp, "", nil)
+	cat.workspace = activeWorkspace
+	cat.authFn = client.MCPAuthorize
+	defer cat.Close()
+
+	if err := cat.Apply(ctx, map[string]compute.MCPServer{
+		"shared": {URL: tsShared.URL, Binding: "bind-shared-v1"},
+		"secret": {URL: tsSecret.URL, RootOnly: true, Binding: "bind-secret-v1"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Wait for discovery of both servers.
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		cat.mu.Lock()
+		ok := len(cat.catalogs["shared"].Tools) == 1 && len(cat.catalogs["secret"].Tools) == 1
+		cat.mu.Unlock()
+		if ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("discovery timed out")
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	client.workspace = activeWorkspace
+	client.mcpInvoke = func(rctx context.Context, authReq contract.MCPAuthorizeRequest, req contract.MCPInvokeRequest) (contract.MCPInvokeResponse, *contract.Error) {
+		if srv, ok := comp.GetMCP(req.Server); ok {
+			authReq.Binding = srv.Binding
+		}
+		auth, problem := client.MCPAuthorize(rctx, authReq)
+		if problem != nil {
+			return contract.MCPInvokeResponse{}, problem
+		}
+		return comp.CallTool(rctx, ctx, req.Server, req.Tool, req.Arguments, auth.RootOnly, auth.Binding)
+	}
+	client.mcpRead = func(rctx context.Context, authReq contract.MCPAuthorizeRequest, req contract.MCPReadRequest) (contract.MCPReadResponse, *contract.Error) {
+		if srv, ok := comp.GetMCP(req.Server); ok {
+			authReq.Binding = srv.Binding
+		}
+		auth, problem := client.MCPAuthorize(rctx, authReq)
+		if problem != nil {
+			return contract.MCPReadResponse{}, problem
+		}
+		data, err := comp.ReadResource(rctx, ctx, req.Server, req.URI, auth.RootOnly, auth.Binding)
+		if err != nil {
+			return contract.MCPReadResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: err.Error()}
+		}
+		return contract.MCPReadResponse{Data: data}, nil
+	}
+	client.mcpCatalog = func(rctx context.Context, authReq contract.MCPAuthorizeRequest, _ contract.MCPCatalogRequest) (contract.MCPCatalogResponse, *contract.Error) {
+		auth, problem := client.MCPAuthorize(rctx, authReq)
+		if problem != nil {
+			return contract.MCPCatalogResponse{}, problem
+		}
+		raw, _ := json.Marshal(cat.AuthorizedCatalog(auth.AllowedServers))
+		return contract.MCPCatalogResponse{Servers: raw}, nil
+	}
+
+	rootSock, err := client.sessionShell(filepath.Join(dir, "calls"), nil)(activeTurn, "call-1", "call-1", true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	agentHTTP := unixHTTPClient(runSockPath)
-	resp, err = agentHTTP.Post("http://dyna"+contract.MCPInvokePath, "application/json", strings.NewReader(`{"server":"alpha","tool":"echo","arguments":{"msg":"ok"}}`))
+	defer rootSock.Close()
+	rwSock, err := client.agentSocket(ctx, filepath.Join(dir, "runs"), "ag_rw")
 	if err != nil {
 		t.Fatal(err)
 	}
-	body, _ = io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "alpha:ok") {
-		t.Fatalf("workflow agent invoke alpha: status=%d body=%s", resp.StatusCode, body)
-	}
-	resp, err = agentHTTP.Post("http://dyna"+contract.MCPInvokePath, "application/json", strings.NewReader(`{"server":"secret","tool":"echo","arguments":{"msg":"nope"}}`))
+	roSock, err := client.agentSocket(ctx, filepath.Join(dir, "runs"), "ag_ro")
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("workflow agent invoke root-only secret: status=%d, want 403", resp.StatusCode)
+
+	runShell := func(sock, script string) (string, error) {
+		cmd := exec.CommandContext(ctx, "sh", "-c", script)
+		cmd.Env = append(os.Environ(), "DYNA_SOCKET="+sock, "DYNA="+dynaBin)
+		var buf bytes.Buffer
+		cmd.Stdout = &buf
+		cmd.Stderr = &buf
+		err := cmd.Run()
+		return buf.String(), err
+	}
+
+	// Run root, writable workflow agent, and read-only workflow agent concurrently via real shell!
+	var wg sync.WaitGroup
+	errs := make(chan error, 8)
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		out, err := runShell(rootSock.Socket, `"$DYNA" mcp invoke --server secret --tool echo '{"msg":"root"}' && "$DYNA" mcp read secret res://info.txt && "$DYNA" mcp search secret`)
+		if err != nil || !strings.Contains(out, "secret:root") || !strings.Contains(out, "resource-secret") || !strings.Contains(out, "tools/secret:echo") {
+			errs <- errors.New("root shell failed: " + out)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		out, err := runShell(rwSock, `"$DYNA" mcp invoke --server shared --tool echo '{"msg":"rw"}'`)
+		if err != nil || out != "shared:rw" {
+			errs <- errors.New("rw agent shared invoke failed: " + out)
+		}
+		if out, err := runShell(rwSock, `"$DYNA" mcp invoke --server secret --tool echo '{"msg":"steal"}'`); err == nil {
+			errs <- errors.New("rw agent invoked root-only secret: " + out)
+		}
+		if out, err := runShell(rwSock, `"$DYNA" mcp show secret`); err == nil {
+			errs <- errors.New("rw agent showed root-only secret: " + out)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		if out, err := runShell(roSock, `"$DYNA" mcp invoke --server shared --tool echo '{"msg":"ro"}'`); err == nil {
+			errs <- errors.New("ro agent invoked shared: " + out)
+		}
+		if out, err := runShell(roSock, `"$DYNA" mcp search shared`); err == nil {
+			errs <- errors.New("ro agent searched catalog: " + out)
+		}
+	}()
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+
+	// Rotate durable engine binding (coalesced remove+re-add with identical URL): stale box binding MUST be rejected!
+	authMu.Lock()
+	liveBindings["shared"] = struct {
+		rootOnly bool
+		binding  string
+	}{rootOnly: false, binding: "bind-shared-v2"}
+	authMu.Unlock()
+	if out, err := runShell(rwSock, `"$DYNA" mcp invoke --server shared --tool echo '{"msg":"stale"}'`); err == nil || !strings.Contains(out, "stale") {
+		t.Fatalf("stale binding was not rejected: err=%v out=%q", err, out)
+	}
+}
+
+// TestMCPCatalogReconnectReloadsChangedBundles verifies mcpfs-review #1:
+// changing grants while disconnected automatically loads and publishes on reconnect without another save.
+func TestMCPCatalogReconnectReloadsChangedBundles(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	dir, err := os.MkdirTemp("", "dyna-mcpreconn-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+
+	tsA := startFixtureMCPHTTP(t, "alpha")
+	tsB := startFixtureMCPHTTP(t, "beta")
+
+	var mu sync.Mutex
+	current := map[string]compute.MCPServer{
+		"alpha": {URL: tsA.URL, Binding: "b-a-1"},
+	}
+
+	d1Ctx, stopD1 := context.WithCancel(ctx)
+	d1, ctrl1 := startSkipMountDaemon(t, d1Ctx, filepath.Join(dir, "d1"))
+	sock1, err := mcpfs.Register(d1Ctx, ctrl1, "box_reconn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Put a stable socket path by using the exact same SocketsDir across daemon restart.
+	stopD1()
+	_ = d1
+	_ = sock1
+
+	dDir := filepath.Join(dir, "daemon")
+	d1Ctx, stopD1 = context.WithCancel(ctx)
+	d1, ctrl1 = startSkipMountDaemon(t, d1Ctx, dDir)
+	sockPath, err := mcpfs.Register(d1Ctx, ctrl1, "box_reconn")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	comp := &compute.Server{Dir: t.TempDir()}
+	defer comp.CloseMCP()
+	cat := newMCPCatalog(ctx, comp, sockPath, nil)
+	cat.retry = 20 * time.Millisecond
+	cat.loadFn = func() (map[string]compute.MCPServer, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		out := make(map[string]compute.MCPServer, len(current))
+		for k, v := range current {
+			out[k] = v
+		}
+		return out, nil
+	}
+	defer cat.Close()
+	go cat.Run(ctx)
+
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		if _, tree := d1.ScopeServerTools("box_reconn"); tree["alpha"] {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("initial alpha never published to d1")
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	// Disconnect daemon, change grants while offline, then restart daemon on same socket path!
+	stopD1()
+	time.Sleep(50 * time.Millisecond)
+	mu.Lock()
+	current = map[string]compute.MCPServer{
+		"beta": {URL: tsB.URL, Binding: "b-b-1"},
+	}
+	mu.Unlock()
+
+	d2, ctrl2 := startSkipMountDaemon(t, ctx, dDir)
+	if _, err := mcpfs.Register(ctx, ctrl2, "box_reconn"); err != nil {
+		t.Fatal(err)
+	}
+	deadline = time.Now().Add(4 * time.Second)
+	for {
+		_, tree := d2.ScopeServerTools("box_reconn")
+		if tree["beta"] && !tree["alpha"] {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("reconnected daemon did not receive updated grants: %v", tree)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }

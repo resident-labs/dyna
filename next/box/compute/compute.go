@@ -45,9 +45,11 @@ type Executor struct {
 	// SessionShell opens a per-bash-call CLI proxy socket for a session's local bash command so turn signals and tool call
 	// attribution are bound outside the shell environment and stdout.
 	SessionShell func(turn contract.TurnID, call, root string, canEndTurn bool) (*SessionCallSocket, error)
-	// MCPMount is the box's read-only mcpfs mount root (default "/box/mcp"), checked on workflow-agent file calls.
+	// MCPMount is the box's public read-only mcpfs path (default "/box/mcp"), checked on workflow-agent file calls.
 	MCPMount string
-	// CheckAgentMCPPath validates a workflow agent's file access under MCPMount (relative path, "." for root).
+	// MCPRunDir is the resolved recursive-bind mount root (default "/run/dyna/mcpfs"), also checked on workflow-agent file calls.
+	MCPRunDir string
+	// CheckAgentMCPPath validates a workflow agent's file access under MCPMount/MCPRunDir (relative path, "." for root).
 	CheckAgentMCPPath func(scope contract.ToolScope, relPath string) error
 
 	shell *shell.Server
@@ -202,7 +204,19 @@ func (e *Executor) checkAgentFileScope(scope contract.ToolScope, tool string, ar
 	if mount == "" {
 		mount = "/box/mcp"
 	}
-	mount = resolvePathBestEffort(mount)
+	runDir := e.MCPRunDir
+	if runDir == "" {
+		runDir = "/run/dyna/mcpfs"
+	}
+	roots := []string{filepath.Clean(mount)}
+	if r := resolvePathBestEffort(mount); r != roots[0] {
+		roots = append(roots, r)
+	}
+	for _, extra := range []string{filepath.Clean(runDir), resolvePathBestEffort(runDir)} {
+		if !slices.Contains(roots, extra) {
+			roots = append(roots, extra)
+		}
+	}
 	var target struct {
 		Path string `json:"path"`
 	}
@@ -214,22 +228,38 @@ func (e *Executor) checkAgentFileScope(scope contract.ToolScope, tool string, ar
 	if !filepath.IsAbs(p) {
 		p = filepath.Join(scope.Dir, p)
 	}
+	cleaned := filepath.Clean(p)
 	resolved := resolvePathBestEffort(p)
-	rel, err := filepath.Rel(mount, resolved)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return nil
-	}
-	if tool == "write" || tool == "edit" {
-		return fmt.Errorf("%s is read-only", mount)
-	}
-	if isReadOnlyAgent(scope.Tools) {
-		return fmt.Errorf("a read-only workflow agent cannot read %s", mount)
-	}
-	if e.CheckAgentMCPPath != nil {
-		return e.CheckAgentMCPPath(scope, filepath.ToSlash(rel))
+	for _, root := range roots {
+		for _, candidate := range []string{cleaned, resolved} {
+			rel, err := filepath.Rel(root, candidate)
+			inside := err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+			if inside {
+				if tool == "write" || tool == "edit" {
+					return fmt.Errorf("%s is read-only", root)
+				}
+				if isReadOnlyAgent(scope.Tools) {
+					return fmt.Errorf("a read-only workflow agent cannot read %s", root)
+				}
+				if e.CheckAgentMCPPath != nil {
+					return e.CheckAgentMCPPath(scope, filepath.ToSlash(rel))
+				}
+				return nil
+			}
+			// Read-only workflow agents must not traverse a parent directory (e.g. /box or /run/dyna)
+			// with recursive tools (grep, find, ls) into /box/mcp or /run/dyna/mcpfs.
+			if isReadOnlyAgent(scope.Tools) && (tool == "grep" || tool == "find" || tool == "ls") {
+				if parentRel, perr := filepath.Rel(candidate, root); perr == nil && parentRel != ".." && !strings.HasPrefix(parentRel, ".."+string(filepath.Separator)) {
+					return fmt.Errorf("a read-only workflow agent cannot search or list %s because it contains %s; narrow the path (for example %s)", candidate, root, scope.Dir)
+				}
+			}
+		}
 	}
 	return nil
 }
+
+// ResolvePathBestEffort resolves symlinks along the deepest existing prefix of p.
+func ResolvePathBestEffort(p string) string { return resolvePathBestEffort(p) }
 
 func isReadOnlyAgent(tools []string) bool {
 	return !slices.Contains(tools, "write") && !slices.Contains(tools, "edit") && !slices.Contains(tools, "bash")
