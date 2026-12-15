@@ -65,6 +65,11 @@ case "$1" in
   esac;;
  ps)
   test "$3" = --filter
+  case "$4" in
+   label=dyna.provider.activation=*)
+    for f in *.limit; do if test -f "$f" && grep -qs " ${4##*=}$" "$(cat "${f%.limit}")"; then echo "${f%.limit}"; fi; done
+    exit 0;;
+  esac
   test "$4" = label=dyna.provider.activation
   test "$2" = --all && test "$5" = --quiet && test "$6" = --no-trunc || exit 125
   for f in *.limit; do if test -f "$f"; then echo "${f%.limit}"; fi; done;;
@@ -147,6 +152,7 @@ func fixture(t *testing.T) (*Supervisor, private.Activation) {
 		t.Fatal(err)
 	}
 	t.Setenv("TEST_BINARY", binary)
+	t.Setenv("XDG_CACHE_HOME", root)
 	t.Setenv("PATH", root+":"+os.Getenv("PATH"))
 	t.Setenv("FAKE_PODMAN", root)
 	// Unix sockets have a fixed path budget, including the test name.
@@ -221,10 +227,10 @@ func TestOneRuntimePerProviderAcrossRestarts(t *testing.T) {
 		t.Fatalf("other provider stopped: %v", err)
 	}
 	commands := logCalls(t)
-	if strings.Count(commands, "run --detach") != 4 || strings.Contains(commands, string(a.Account)) || strings.Count(commands, "--volume") != 4 {
+	if strings.Count(commands, "run --detach") != 4 || strings.Contains(commands, string(a.Account)) || strings.Count(commands, "--volume") != 8 {
 		t.Fatalf("unexpected launch: %s", commands)
 	}
-	for _, flag := range []string{"--network=none", "--read-only", "--cap-drop=all", "--pull=never", "--http-proxy=false", runtimeBinary + ":ro"} {
+	for _, flag := range []string{"--network=none", "--read-only", "--cap-drop=all", "--pull=never", "--http-proxy=false", runtimeBinary + ":ro", provider.ScratchDir + ":rw,nosuid,nodev,rprivate"} {
 		if strings.Count(commands, flag) != 4 {
 			t.Errorf("missing %s on every launch", flag)
 		}
@@ -320,7 +326,7 @@ func TestAgyMountsOneOpaqueTokenAndProgramReadOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(commands, "opaque-test-token") || strings.Count(commands, "--volume") != 4 || !strings.Contains(commands, dir+":"+provider.EgressDir+":ro") || !strings.Contains(commands, token+":"+provider.TokenPath+":ro") || !strings.Contains(commands, s.Layout.HostAgyBinary()+":"+box.AgyBinary+":ro") {
+	if strings.Contains(commands, "opaque-test-token") || strings.Count(commands, "--volume") != 5 || !strings.Contains(commands, dir+":"+provider.EgressDir+":ro") || !strings.Contains(commands, token+":"+provider.TokenPath+":ro") || !strings.Contains(commands, s.Layout.HostAgyBinary()+":"+box.AgyBinary+":ro") {
 		t.Fatal("wrong activation mounts")
 	}
 	path := filepath.Join(dir, provider.EgressSocket)
@@ -583,7 +589,7 @@ func TestSmokeUsesNoVendorOrWorkspaceAndVerifiesRemoval(t *testing.T) {
 		t.Fatal(err)
 	}
 	commands := logCalls(t)
-	if !strings.Contains(commands, "provider-runtime smoke") || strings.Contains(commands, "agy") || strings.Count(commands, "--volume") != 1 || !strings.Contains(report.String(), "Same worker reconnected") || strings.Count(commands, "provider-link resume") != 2 || !strings.Contains(commands, "rm --force") {
+	if !strings.Contains(commands, "provider-runtime smoke") || strings.Contains(commands, "agy") || strings.Count(commands, "--volume") != 2 || !strings.Contains(report.String(), "Same worker reconnected") || strings.Count(commands, "provider-link resume") != 2 || !strings.Contains(commands, "rm --force") {
 		t.Fatalf("unexpected probe: %s", commands)
 	}
 	if err := os.WriteFile(filepath.Join(os.Getenv("FAKE_PODMAN"), "stuck"), nil, 0600); err != nil {
@@ -809,7 +815,7 @@ func TestProofSmokeUsesInertBindsAndRequiresBothObservations(t *testing.T) {
 			var report strings.Builder
 			err := Smoke(t.Context(), &report, true)
 			commands := logCalls(t)
-			if !strings.Contains(commands, "provider-runtime smoke") || !strings.Contains(commands, "--network=none") || strings.Count(commands, "--volume") != 4 || !strings.Contains(commands, "rm --force") {
+			if !strings.Contains(commands, "provider-runtime smoke") || !strings.Contains(commands, "--network=none") || strings.Count(commands, "--volume") != 5 || !strings.Contains(commands, "rm --force") {
 				t.Fatalf("unexpected proof smoke: %s", commands)
 			}
 			if strings.Count(commands, "--tmpfs=/tmp:rw,nosuid,nodev,size=1g,mode=1777,rprivate,tmpcopyup ") != 1 {
@@ -893,7 +899,7 @@ func TestVibeBootMountsOnlyItsReleaseAndSignIn(t *testing.T) {
 			t.Errorf("missing %s", part)
 		}
 	}
-	if strings.Count(commands, "--volume") != 5 || strings.Contains(commands, "PRIVATE SENTINEL") || strings.Contains(commands, "--env") {
+	if strings.Count(commands, "--volume") != 6 || strings.Contains(commands, "PRIVATE SENTINEL") || strings.Contains(commands, "--env") {
 		t.Fatal("unexpected Vibe credentials or mounts")
 	}
 	before, after, ok := strings.Cut(commands, "provider-link probe")

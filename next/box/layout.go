@@ -552,6 +552,11 @@ func (l Layout) HostMCPTreeMount(id contract.BoxID) string {
 	return filepath.Join(l.HostMCPSocketFolder(id), "tree")
 }
 
+// ProviderScratch is private to the provider launcher, never a compute mount.
+func (l Layout) ProviderScratch() string {
+	return filepath.Join(l.HostData, "provider-scratch")
+}
+
 // ProviderBoot stores the immutable container and boot IDs first verified for
 // this activation digest. A retired generation's receipt is never rebound.
 func (l Layout) ProviderBoot(digest string) string {

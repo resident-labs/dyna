@@ -72,16 +72,27 @@ func Smoke(ctx context.Context, out io.Writer, proof bool) (result error) {
 	if err != nil {
 		return err
 	}
-	dir, err := os.MkdirTemp("", "dyna-provider-smoke-")
+	// /tmp may itself be a tmpfs. Exercise the production disk requirement.
+	cache, err := os.UserCacheDir()
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(dir)
-	s := Supervisor{Layout: box.Layout{Data: dir}, Binary: binary}
+	if err := os.MkdirAll(cache, 0700); err != nil {
+		return err
+	}
+	dir, err := os.MkdirTemp(cache, "dyna-provider-smoke-")
+	if err != nil {
+		return err
+	}
+	s := Supervisor{Layout: box.Layout{Data: dir, HostData: dir}, Binary: binary}
 	a := private.Activation{Provider: contract.AccountProvider("smoke-" + rand.Text()), Account: "fixture", Generation: 1}
 	defer func() {
 		if err := s.Stop(context.WithoutCancel(ctx), a); err != nil {
 			result = errors.Join(result, fmt.Errorf("smoke cleanup %s: %w", name(a), err))
+			return
+		}
+		if err := os.RemoveAll(dir); err != nil {
+			result = errors.Join(result, errors.New("could not remove provider smoke directory"))
 		}
 	}()
 	mode := workerSmoke

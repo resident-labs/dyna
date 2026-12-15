@@ -106,7 +106,7 @@ exit 78
 	if err := os.WriteFile(binary, []byte(fixture), 0700); err != nil {
 		t.Fatal(err)
 	}
-	m := manager{ctx: ctx, binary: binary, slots: make(chan struct{}, 2), workers: make(map[string]*worker)}
+	m := manager{ctx: ctx, scratch: testScratch(t), binary: binary, slots: make(chan struct{}, 2), workers: make(map[string]*worker)}
 	if m.attach("late", true) != ConversationLost || m.attach("late", false) != ConversationLost {
 		t.Fatal("strict reconnect allowed an unproven worker")
 	}
@@ -205,7 +205,7 @@ exit `
 			if err := os.WriteFile(binary, []byte(fixture+tc.exit+"\n"), 0700); err != nil {
 				t.Fatal(err)
 			}
-			m := manager{ctx: ctx, binary: binary, slots: make(chan struct{}, 1), workers: make(map[string]*worker)}
+			m := manager{ctx: ctx, scratch: testScratch(t), binary: binary, slots: make(chan struct{}, 1), workers: make(map[string]*worker)}
 			m.attach("key", false)
 			w := m.workers["key"]
 			if w == nil {
@@ -248,5 +248,15 @@ func TestRetirementSucceedsWhenHomeRemovalFails(t *testing.T) {
 	m.expire(time.Now())
 	if !m.retire("key") || m.attach("key", true) != ConversationLost {
 		t.Fatal("a HOME that could not be erased held the retirement")
+	}
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(w.home, 0700); err != nil {
+		t.Fatal(err)
+	}
+	m.expire(time.Now())
+	if _, err := os.Stat(w.home); !os.IsNotExist(err) || m.workers["key"] != nil {
+		t.Fatal("retired HOME was not cleaned up on retry")
 	}
 }

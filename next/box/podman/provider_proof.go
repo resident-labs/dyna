@@ -20,6 +20,7 @@ import (
 type ProviderSpec struct {
 	ID, Name, ActivationLabel string
 	ReadOnlyBinds             map[string]string // exact destination -> source
+	Scratch                   string            // only writable bind, always at provider.ScratchDir
 }
 
 // ProviderProof can be compared but cannot be reconstructed from a provider
@@ -55,9 +56,13 @@ func CaptureProvider(ctx context.Context, spec ProviderSpec) (ProviderProof, err
 	}
 	hash := sha256.New()
 	fmt.Fprintf(hash, "%s\x00%s\x00%s\x00", spec.ID, spec.Name, spec.ActivationLabel)
+	expected = append(expected, provider.ScratchDir)
 	slices.Sort(expected)
 	for _, dest := range expected {
 		src := spec.ReadOnlyBinds[dest]
+		if dest == provider.ScratchDir {
+			src = spec.Scratch
+		}
 		if !filepath.IsAbs(src) || filepath.Clean(src) != src || strings.ContainsAny(src, "\x00\n\r") {
 			return ProviderProof{}, captureFailure("launch-spec")
 		}
@@ -108,6 +113,7 @@ var observationStage = map[int]string{
 	54: "namespaces",
 	55: "executable-path",
 	56: "init-executable",
+	57: "scratch-mount",
 	59: "init-drift",
 }
 
@@ -181,10 +187,12 @@ die unless keys(%$tmp)==1;
 $stage = 47;
 die unless $tmp->{'/tmp'} eq '` + ProviderTmpfsOptions + `';
 $stage = 48;
+my $scratch = '` + provider.ScratchDir + `';
 my %bind;
 for (@{$meta->{mounts}}) {
  my ($kind,$src,$dest,$rw) = @$_;
- die unless $kind eq 'bind' && JSON::PP::is_bool($rw) && !$rw && !exists $bind{$dest};
+ die unless $kind eq 'bind' && JSON::PP::is_bool($rw) && !exists $bind{$dest};
+ die unless $dest eq $scratch ? $rw : !$rw;
  $bind{$dest} = $src;
 }
 $stage = 49;
@@ -209,6 +217,10 @@ for my $kind (qw(pid net mnt ipc uts cgroup user)) {
  die if $value eq ns('self',$kind);
  push @evidence, $value;
 }
+$stage = 57;
+my $storage = canonical($bind{$scratch});
+die unless inode("$proc/$init/root$scratch") eq $storage;
+push @evidence, $storage;
 $stage = 55;
 my $runtime = canonical($bind{'/opt/dyna/runtime'});
 my $program = canonical($bind{'` + box.VibeDir + `'} // $bind{'` + box.AgyBinary + `'});

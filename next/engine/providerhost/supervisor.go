@@ -365,6 +365,12 @@ func (s *Supervisor) launch(ctx context.Context, a private.Activation, smoke smo
 		}
 		spec.ReadOnlyBinds[provider.EgressDir] = dir
 	}
+	scratch, err := s.scratch(a, true)
+	if err != nil {
+		return podman.ProviderSpec{}, err
+	}
+	spec.Scratch = scratch
+	args = append(args, "--volume", scratch+":"+provider.ScratchDir+":rw,nosuid,nodev,rprivate")
 	for _, target := range slices.Sorted(maps.Keys(spec.ReadOnlyBinds)) {
 		args = append(args, "--volume", spec.ReadOnlyBinds[target]+":"+target+":ro")
 	}
@@ -393,6 +399,33 @@ func (s *Supervisor) launch(ctx context.Context, a private.Activation, smoke smo
 	}
 	spec.ID = strings.TrimSpace(string(launched))
 	return spec, nil
+}
+
+// A generation's leaf is created exactly once, not adopted on retry. Only
+// the leaf is visible in the container. Never follow a replaced parent on stop.
+func (s *Supervisor) scratch(a private.Activation, create bool) (string, error) {
+	root := s.Layout.ProviderScratch()
+	if !filepath.IsAbs(root) || strings.ContainsAny(root, ":\x00\r\n") {
+		return "", errors.New("invalid provider scratch path")
+	}
+	if create {
+		if err := os.MkdirAll(root, 0700); err != nil {
+			return "", errors.New("could not prepare provider scratch")
+		}
+	}
+	info, err := os.Lstat(root)
+	if !create && errors.Is(err, os.ErrNotExist) {
+		return "", nil // previous release or already cleaned up
+	}
+	resolved, resolveErr := filepath.EvalSymlinks(root)
+	if err != nil || resolveErr != nil || resolved != root || info.Mode() != os.ModeDir|0700 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
+		return "", errors.New("unsafe provider scratch directory")
+	}
+	dir := filepath.Join(root, identity(a))
+	if create && os.Mkdir(dir, 0700) != nil {
+		return "", errors.New("could not create fresh provider scratch")
+	}
+	return dir, nil
 }
 
 func (s *Supervisor) recordBoot(a private.Activation, record string) error {
@@ -477,6 +510,23 @@ func (s *Supervisor) stop(ctx context.Context, a private.Activation, requireRece
 	if original != "" {
 		if present, err := exists(ctx, original); err != nil || present {
 			return errors.New("provider container ID not confirmed absent")
+		}
+	}
+	scratch, err := s.scratch(a, false)
+	if err != nil {
+		return err
+	}
+	if scratch != "" {
+		if original == "" {
+			// A launcher may have died before publishing a receipt. A renamed
+			// container could still be using this activation's scratch.
+			ids, err := exec.CommandContext(ctx, "podman", "ps", "--all", "--filter", "label="+activationLabel+"="+identity(a), "--quiet").Output()
+			if err != nil || len(ids) != 0 {
+				return errors.New("provider activation not confirmed absent")
+			}
+		}
+		if err := provider.RemoveScratch(scratch); err != nil {
+			return errors.New("could not remove provider scratch")
 		}
 	}
 	if a.Provider == contract.ProviderAgy || a.Provider == contract.ProviderVibe {
