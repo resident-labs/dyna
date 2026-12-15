@@ -223,6 +223,15 @@ func TestRunnerDoesNotRestartWhileOutputIsBlocked(t *testing.T) {
 	if err != nil || recovered != 0 || nextErr != errTurnSettling {
 		t.Fatalf("replay error=%v recoveries=%d next error=%v", err, recovered, nextErr)
 	}
+	runner.turns.Wait()
+	// The same replay can arrive only after the output response clears active.
+	if err := runner.Handle(t.Context(), start); err != nil {
+		t.Fatal(err)
+	}
+	runner.turns.Wait()
+	if h.recoveries != 0 || sink.calls != 1 {
+		t.Fatalf("settled replay: recoveries=%d outputs=%d", h.recoveries, sink.calls)
+	}
 }
 
 func TestRunnerRecoversReplayedTurnWithDoneInput(t *testing.T) {

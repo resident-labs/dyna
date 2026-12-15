@@ -126,7 +126,7 @@ func TestRuntimeTurnsStayOffTheComputeChannel(t *testing.T) {
 	for range compute {
 	}
 	connect(ctx)
-	if got := model().(contract.TurnStart); got.Turn != start.Turn || got.Inputs[0].Delivery != start.Inputs[0].Delivery {
+	if got := model().(contract.TurnStart); start.Replay || !got.Replay || got.Turn != start.Turn || got.Inputs[0].Delivery != start.Inputs[0].Delivery {
 		t.Fatalf("replay: %+v", got)
 	}
 	if got := model().(contract.TurnSteer); got.Input.Delivery != steer.Input.Delivery {
@@ -373,5 +373,41 @@ func testRuntimeShutdownResume(t *testing.T, h contract.Harness) {
 		t.Fatalf("sent %T to compute instead of stopping the worker", message.Body)
 	case <-time.After(5 * time.Second):
 		t.Fatal("no runtime stop")
+	}
+}
+
+func TestRuntimePreflightStopCanFinishBeforeChannelReopens(t *testing.T) {
+	for _, granted := range []bool{false, true} {
+		s, c, turn := directTurn(t)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		if _, err := s.store.ClaimWorker(ctx, c, turn); err != nil {
+			t.Fatal(err)
+		}
+
+		out := contract.TurnOutputRequest{Turn: turn, AwaitReplay: true, Outcome: contract.TurnFailed, Cause: contract.CauseHarnessFailed, Error: "image preflight failed"}
+		if _, p := s.RuntimeTurnOutput(ctx, c, out); p == nil || p.Code != contract.ErrUnavailable {
+			t.Fatalf("accepted before context grant: %v", p)
+		}
+		if _, _, err := s.store.RequestTurnStop(ctx, c.Session, s.now()); err != nil {
+			t.Fatal(err)
+		}
+		if granted {
+			if p := s.GrantRuntimeContext(ctx, c, turn); p != nil {
+				t.Fatal(p)
+			}
+		}
+		host := &fixtureRuntime{messages: make(chan contract.BoxMessage, 2)}
+		s.SetRuntime(ctx, ctx, host, func(_ private.Conversation, m <-chan contract.BoxMessage, lost func()) http.Handler {
+			return fixtureStream{messages: m, lost: lost}
+		})
+		messages, p := testChannel(t, s, ctx, boxCaller(c.Session))
+		if p != nil {
+			t.Fatal(p)
+		}
+		newComputeBox(t, s, c.Session, c.Workspace).serve(ctx, messages)
+		if _, p := s.RuntimeTurnOutput(ctx, c, out); !granted && (p == nil || p.Code != contract.ErrUnavailable) || granted && p != nil {
+			t.Fatalf("granted=%t: %v", granted, p)
+		}
 	}
 }
