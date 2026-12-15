@@ -168,6 +168,7 @@ type ModelProvider struct {
 	BaseURL string            `json:"baseUrl"`
 	APIKey  string            `json:"apiKey"`
 	Headers map[string]string `json:"headers,omitempty"`
+	Compat  map[string]bool   `json:"compat,omitempty"`
 	Models  []ModelDefinition `json:"models,omitempty"`
 }
 
@@ -239,6 +240,37 @@ func modelsAt(origin string, headers map[string]string, textOnly ...contract.Tex
 		config.Providers[string(entry.Provider)] = provider
 	}
 	return config
+}
+
+// coreModelsCopy returns a copy of config with only supportsMidConvoToolChanges
+// disabled for Anthropic so core-mode PiG requests never emit __pi_deferred_placeholder__.
+func coreModelsCopy(config ModelsConfig) ModelsConfig {
+	out := ModelsConfig{Providers: make(map[string]ModelProvider, len(config.Providers))}
+	for name, provider := range config.Providers {
+		if name == string(contract.ModelProviderAnthropic) {
+			compat := make(map[string]bool, len(provider.Compat)+1)
+			for k, v := range provider.Compat {
+				compat[k] = v
+			}
+			compat["supportsMidConvoToolChanges"] = false
+			provider.Compat = compat
+			if len(provider.Models) > 0 {
+				models := make([]ModelDefinition, len(provider.Models))
+				for i, m := range provider.Models {
+					mc := make(map[string]bool, len(m.Compat)+1)
+					for k, v := range m.Compat {
+						mc[k] = v
+					}
+					mc["supportsMidConvoToolChanges"] = false
+					m.Compat = mc
+					models[i] = m
+				}
+				provider.Models = models
+			}
+		}
+		out.Providers[name] = provider
+	}
+	return out
 }
 
 // WorkerModels is one workflow agent's configuration. The engine reads the header to keep account affinity per agent.

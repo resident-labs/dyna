@@ -33,6 +33,10 @@ func (s *conversationServer) Models(textOnly ...contract.TextOnlyModel) ModelsCo
 	return modelsAt(s.URL, s.Headers, textOnly...)
 }
 
+func (s *conversationServer) CoreModels(textOnly ...contract.TextOnlyModel) ModelsConfig {
+	return coreModelsCopy(modelsAt(s.URL, s.Headers, textOnly...))
+}
+
 // roomMCP exposes only the names granted by the engine, through its checked
 // route. The runtime never receives an add-on command, URL or environment.
 func (s *conversationServer) roomMCP(names []string) map[string]pig.MCPServer {

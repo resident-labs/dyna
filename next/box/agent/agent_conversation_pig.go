@@ -44,32 +44,52 @@ type providerAgentSession struct {
 func (s *providerAgentSession) Close() error { defer s.server.Close(); return s.agentSession.Close() }
 
 func openProviderAgent(ctx context.Context, server *conversationServer, hello contract.RuntimeHello, remote compute.Dispatcher, turn contract.AgentTurn, dir, resume, agentDir, cwd string, schema *jsonschema.Schema, toolCall func()) (agentSession, error) {
-	data, err := json.Marshal(server.Models(hello.TextOnlyModels...))
+	coreMode := hello.ToolMode == contract.ToolModeCore
+	// Preserve pre-cutover read-only GitHub MCP access for bash-less workflow agents
+	// until the follow-up PR replaces it with a single narrow github_read tool.
+	noBashGitHub := coreMode && hello.GitHub && !slices.Contains(turn.Tools, "bash")
+	modelsCfg := server.Models(hello.TextOnlyModels...)
+	if coreMode && !noBashGitHub {
+		modelsCfg = server.CoreModels(hello.TextOnlyModels...)
+	}
+	data, err := json.Marshal(modelsCfg)
 	if err != nil {
 		return nil, err
 	}
 	if err := os.WriteFile(filepath.Join(agentDir, "models.json"), data, 0600); err != nil {
 		return nil, err
 	}
-	servers := server.roomMCP(hello.MCP)
-	if _, taken := servers["github"]; hello.GitHub && !taken {
-		github := pig.GitHubServer()
-		github.URL, github.Headers = server.URL+contract.GitHubReadPath, server.Headers
-		servers["github"] = github
-	}
 	c := pig.Config{
-		AgentDir: agentDir, Dir: cwd, SessionDir: dir, New: resume == "", Resume: resume, Bare: true, SkipBuiltinTools: true,
+		AgentDir: agentDir, Dir: cwd, SessionDir: dir, New: resume == "", Resume: resume, Bare: true, SkipBuiltinTools: true, CoreTools: coreMode && !noBashGitHub,
 		Model: turn.Profile.Model, CompactTokens: turn.Profile.CompactTokens, ModelInstructions: turn.Profile.ModelInstructions,
 		Instructions: hello.Instructions + "\n\n" + turn.Instructions, Tools: slices.Clone(turn.Tools),
 		Extensions: []extension.InlineExtension{dynaext.Workspace(dynaext.Config{
 			Tools: remote, ToolNames: turn.Tools, Turn: func() contract.TurnID { return contract.TurnID(turn.ID) }, Worker: true,
 		})},
 	}
-	if len(servers) > 0 {
-		if err := pig.WriteMCPConfig(filepath.Join(agentDir, "mcp.json"), servers); err != nil {
-			return nil, err
+	mcpConfigPath := filepath.Join(agentDir, "mcp.json")
+	if coreMode && !noBashGitHub {
+		_ = os.Remove(mcpConfigPath)
+	} else {
+		var servers map[string]pig.MCPServer
+		if noBashGitHub {
+			servers = map[string]pig.MCPServer{}
+		} else {
+			servers = server.roomMCP(hello.MCP)
 		}
-		c.MCPDir = agentDir
+		if _, taken := servers["github"]; hello.GitHub && !taken {
+			github := pig.GitHubServer()
+			github.URL, github.Headers = server.URL+contract.GitHubReadPath, server.Headers
+			servers["github"] = github
+		}
+		if len(servers) > 0 {
+			if err := pig.WriteMCPConfig(mcpConfigPath, servers); err != nil {
+				return nil, err
+			}
+			c.MCPDir = agentDir
+		} else {
+			_ = os.Remove(mcpConfigPath)
+		}
 	}
 	if turn.Dir == "" {
 		turn.Dir = hello.Workdir

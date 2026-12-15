@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"os"
 	"slices"
 	"time"
 
@@ -177,6 +178,95 @@ func (s *Service) CheckRuntimeAdmission(ctx context.Context, session contract.Se
 	return conversationProblem(s.store.CheckTaskAdmission(ctx, session))
 }
 
+func (s *Service) computeCoreReady(session contract.SessionID) bool {
+	handle, ok := s.lookupSession(session)
+	if !ok {
+		return false
+	}
+	ready := handle.Channel().ComputeCoreReady()
+	handle.Unlock()
+	return ready
+}
+
+// WorkspaceCoreReady reports whether c's connected compute box currently reports core-tools readiness.
+func (s *Service) WorkspaceCoreReady(c private.Conversation) bool {
+	return s.computeCoreReady(c.Session)
+}
+
+// PrepareRuntimeStart renders mode-dependent TurnStart.Instructions right at worker GET handoff
+// using the worker's actual reported toolMode (never guessing before turns.bind or reconnect).
+func (s *Service) PrepareRuntimeStart(ctx context.Context, c private.Conversation, start *contract.TurnStart, workerMode contract.ToolMode) *contract.Error {
+	if c.Agent != "" || start == nil {
+		return nil
+	}
+	session, current, problem := s.currentConversation(ctx, c, private.Pin{})
+	if problem != nil {
+		return problem
+	}
+	computeBox, err := s.store.Box(ctx, session.Box)
+	if err != nil {
+		return failure(err)
+	}
+	vars, problem := s.currentPrompt(ctx, session, computeBox.Size)
+	if problem != nil {
+		return problem
+	}
+	if workerMode == contract.ToolModeCore {
+		vars.CoreTools = true
+		vars.Harness = current.Harness
+	}
+	start.Instructions = prompt.Session(vars)
+	if current.Turn == start.Turn && current.Harness == contract.HarnessAgy && workerMode != contract.ToolModeCore {
+		guide, err := prompt.AgyTools()
+		if err != nil {
+			return failure(err)
+		}
+		start.Instructions += "\n\n" + guide
+	}
+	return nil
+}
+
+// ReportWorkerToolMode records the actual selected tool mode a live worker advertises on /v1/box/channel.
+// An absent header defaults to legacy, never a 409 conflict.
+func (s *Service) ReportWorkerToolMode(c private.Conversation, mode contract.ToolMode) {
+	handle, ok := s.lookupSession(c.Session)
+	if !ok {
+		return
+	}
+	if c.Agent != "" {
+		handle.SetAgentToolMode(c.Agent, mode)
+		handle.Unlock()
+		return
+	}
+	if link := handle.Runtime(); link != nil && link.Generation == c.Generation && link.Workspace == c.Workspace {
+		link.SetToolMode(mode)
+	}
+	handle.Unlock()
+}
+
+func (s *Service) agentCoreMode(session contract.SessionID, agent string) contract.ToolMode {
+	handle, ok := s.lookupSession(session)
+	if !ok {
+		return contract.ToolModeLegacy
+	}
+	mode := handle.AgentToolMode(agent)
+	handle.Unlock()
+	return mode
+}
+
+func (s *Service) selectToolMode(ctx context.Context, session contract.SessionID) (contract.ToolMode, *contract.Error) {
+	modes := contract.WorkerToolModes(ctx)
+	if os.Getenv("DYNA_DISABLE_CORE_TOOLS") != "1" &&
+		contract.SupportsCoreTools(modes) &&
+		s.computeCoreReady(session) {
+		return contract.ToolModeCore, nil
+	}
+	if !contract.SupportsLegacyTools(modes) {
+		return "", &contract.Error{Code: contract.ErrUnavailable, Message: "core-mode conversation cannot reopen without core-tools readiness"}
+	}
+	return contract.ToolModeLegacy, nil
+}
+
 func (s *Service) RuntimeChannel(ctx context.Context, c private.Conversation, drained contract.TurnID) (contract.TurnID, contract.TurnID, *contract.Error) {
 	inherited, stop, err := s.store.RuntimeChannel(ctx, c, drained)
 	return inherited, stop, conversationProblem(err)
@@ -205,22 +295,44 @@ func (s *Service) RuntimeHello(ctx context.Context, c private.Conversation) (con
 	if err != nil {
 		return hello, conversationProblem(err)
 	}
-	servers, err := s.runtimeMCP(session, current)
-	if err != nil {
-		return hello, failure(err)
+	mode, problem := s.selectToolMode(ctx, session.ID)
+	if problem != nil {
+		return hello, problem
 	}
-	account, err := s.store.GitHubAccount(ctx, session.Room)
-	if err != nil {
-		return hello, failure(err)
+	s.ReportWorkerToolMode(c, mode)
+	var servers []string
+	var github, discord bool
+	if mode != contract.ToolModeCore {
+		var err error
+		servers, err = s.runtimeMCP(session, current)
+		if err != nil {
+			return hello, failure(err)
+		}
+		account, err := s.store.GitHubAccount(ctx, session.Room)
+		if err != nil {
+			return hello, failure(err)
+		}
+		github, discord = s.sessionTools(ctx, session.ID, account)
+	} else if current.ToolPolicy == "workflow-read" {
+		// Preserve pre-cutover read-only GitHub visibility for bash-less workflow agents
+		// until the follow-up PR replaces it with github_read (no room add-ons).
+		account, err := s.store.GitHubAccount(ctx, session.Room)
+		if err != nil {
+			return hello, failure(err)
+		}
+		github, _ = s.sessionTools(ctx, session.ID, account)
 	}
-	github, discord := s.sessionTools(ctx, session.ID, account)
 	hello = contract.RuntimeHello{
 		Session: session.ID, Generation: current.Generation, Harness: current.Harness, Model: current.Model, CompactTokens: current.CompactTokens,
 		ModelInstructions: prompt.ModelInstructions(current.Model), TextOnlyModels: s.profiles.TextOnlyModels(),
-		MCP: servers, GitHub: github && !slices.Contains(servers, "github"),
+		MCP: servers, GitHub: github && !slices.Contains(servers, "github"), ToolMode: mode,
 	}
 	if c.Agent != "" {
-		hello.Agent, hello.Workdir, hello.Instructions = true, current.AgentDir, prompt.Core
+		instructions := prompt.Core
+		if mode == contract.ToolModeCore {
+			instructions = prompt.CoreAgent
+		}
+		hello.Agent, hello.Workdir, hello.Instructions = true, current.AgentDir, instructions
 		return hello, nil
 	}
 	compute, err := s.store.Box(ctx, session.Box)
@@ -237,6 +349,10 @@ func (s *Service) RuntimeHello(ctx context.Context, c private.Conversation) (con
 	vars, problem := s.currentPrompt(ctx, session, compute.Size)
 	if problem != nil {
 		return hello, problem
+	}
+	if mode == contract.ToolModeCore {
+		vars.CoreTools = true
+		vars.Harness = current.Harness
 	}
 	hello.Instructions, hello.Workdir = prompt.Session(vars), workdir
 	hello.Root, hello.Discord = vars.Role == prompt.Root, discord

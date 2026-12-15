@@ -84,9 +84,13 @@ func Extension(c Config) extension.InlineExtension {
 }
 
 // Workspace returns the extension of an agent's workspace tools alone: those c.ToolNames names, run through c.Tools. It
-// reaches no dyna server and adds no codemode, post or visual.
+// reaches no dyna server and adds no codemode, post or visual. When ReadImage is set (for core-tools-only sessions),
+// incoming image attachments still render natively.
 func Workspace(c Config) extension.InlineExtension {
 	return extension.NamedInlineExtension{Name: "workspace", Factory: func(api extension.API) error {
+		if c.ReadImage != nil {
+			api.OnContext(imageContext(c.ReadImage))
+		}
 		turn, roots := wire(api, c)
 		registerWorkspace(api, c, turn, roots)
 		return nil

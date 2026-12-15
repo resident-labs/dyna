@@ -55,6 +55,7 @@ type Config struct {
 	MCPServers      []MCPServer
 	GitHub          bool // Dyna supplies github_help, unlike a room server named github
 	SearchWeb       bool // explicit native search_web grant for ordinary sessions only
+	CoreTools       bool // core-tools-only mode: expose sandbox core tools only, no tool_search or legacy MCP guidance
 	LegacyBox       bool // old box handoff and CLI compatibility; never set in a runtime
 	// Proxy is the loopback address of the HTTPS proxy agy reaches Google through (host:port). It is set in agy's environment, with every
 	// other proxy variable of the host dropped, and never left out by the caller that runs agy in a box.
@@ -253,7 +254,7 @@ func Prepare(c Config) (*Harness, error) {
 var dropped = []string{
 	"GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION",
 	"GOOGLE_CLOUD_QUOTA_PROJECT", "GOOGLE_GENAI_USE_VERTEXAI", "GCLOUD_PROJECT", "CLOUDSDK_CORE_PROJECT", "AGY_ACP_CCPA_PROJECT",
-	"AGY_ACP_ENABLE_OAUTH", "GEMINI_HOME", "AGY_ACP_FORCE_FILE_STORAGE", "AGY_CLI_DISABLE_AUTO_UPDATE", AllowedMCPServersEnv, SearchWebEnv, "BROWSER",
+	"AGY_ACP_ENABLE_OAUTH", "GEMINI_HOME", "AGY_ACP_FORCE_FILE_STORAGE", "AGY_CLI_DISABLE_AUTO_UPDATE", AllowedMCPServersEnv, SearchWebEnv, CoreToolsEnv, "BROWSER",
 	"PYTHONUNBUFFERED", "ELECTRON_RUN_AS_NODE", "CHROME_CRASHPAD_PIPE_NAME", "TMPDIR",
 }
 
@@ -523,6 +524,9 @@ func (h *Harness) spawn(ctx context.Context) (*process, error) {
 			cmd.Env = append(Environment(os.Environ(), h.cfg.GeminiDir, tmp, h.cfg.Proxy), AllowedMCPServersEnv+"="+strings.Join(allowed, ","))
 			if h.cfg.SearchWeb {
 				cmd.Env = append(cmd.Env, SearchWebEnv+"=1")
+			}
+			if h.cfg.CoreTools {
+				cmd.Env = append(cmd.Env, CoreToolsEnv+"=1")
 			}
 			return cmd
 		},

@@ -739,6 +739,7 @@ export type TaskCancelRequest = { room?: RoomID; lead: SessionID; };
 export type TaskCancelResponse = { };
 export type TaskResumeRequest = { room?: RoomID; lead: SessionID; cycle: number; };
 export type TaskResumeResponse = { task: Task; };
+export type ToolMode = "legacy" | "core";
 export type ToolRequest = { turn: TurnID; call: string; root?: string; tool: string; args: JSONValue; imageResize?: ImageResize | null; textOnly?: boolean; };
 export type ImageResize = { maxWidth?: number; maxHeight?: number; maxBytes?: number; jpegQuality?: number; };
 export type ToolScope = { dir: string; worker?: boolean; tools?: Array<string> | null; agent?: AgentID; };

@@ -105,10 +105,14 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 		return true
 	}
 	mux.HandleFunc("GET "+contract.RuntimeHelloPath, func(w http.ResponseWriter, r *http.Request) {
-		hello, problem := a.conversations.RuntimeHello(r.Context(), c)
+		ctx := contract.WithWorkerToolModes(r.Context(), r.Header.Get(contract.ToolModesHeader))
+		hello, problem := a.conversations.RuntimeHello(ctx, c)
 		if problem != nil {
 			writeError(w, problem)
 			return
+		}
+		if hello.ToolMode != "" {
+			w.Header().Set(contract.ToolModeHeader, string(hello.ToolMode))
 		}
 		if link != nil && c.Agent == "" {
 			link.FreshHello()
@@ -167,6 +171,13 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 			writeError(w, problem)
 			return
 		}
+		// Absent ToolModeHeader is a normal legacy worker, never a 409.
+		workerMode := contract.ParseToolMode(r.Header.Get(contract.ToolModeHeader))
+		if reporter, ok := a.conversations.(interface {
+			ReportWorkerToolMode(Conversation, contract.ToolMode)
+		}); ok {
+			reporter.ReportWorkerToolMode(c, workerMode)
+		}
 		stopped = ""
 		gate.Lock()
 		close(nextGET)
@@ -185,7 +196,8 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 			return
 		}
 		var sent contract.TurnID
-		if streamBoxMessages(w, r, messages, drain, func(body contract.BoxMessageBody) *contract.Error {
+		if streamBoxMessages(w, r, messages, drain, func(bodyPtr *contract.BoxMessageBody) *contract.Error {
+			body := *bodyPtr
 			switch body.(type) {
 			case contract.TurnStart, contract.TurnSteer, contract.HandoffAsk:
 				if problem := a.conversations.CheckRuntimeAdmission(r.Context(), c.Session); problem != nil {
@@ -218,43 +230,73 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 			if sent == start.Turn {
 				return &contract.Error{Code: contract.ErrStale, Message: "start already on this stream"}
 			}
-			sent = start.Turn
-			if !start.Replay {
-				if link != nil && !link.Start(start.Turn) {
+			// Readiness-loss gate: never dispatch a new TurnStart to a live core-mode worker
+			// whose compute workspace is no longer core-ready. Fence matching steers alongside the
+			// refused start, leave sent unset so the start replays once readiness returns, and keep
+			// active attempts (inherited), stops, receipts, and outputs flowing.
+			if workerMode == contract.ToolModeCore && inherited != start.Turn {
+				if checker, ok := a.conversations.(interface {
+					WorkspaceCoreReady(Conversation) bool
+				}); ok && !checker.WorkspaceCoreReady(c) {
 					fenced = start.Turn
-					return &contract.Error{Code: contract.ErrStale, Message: "engine draining"}
-				}
-				return nil
-			}
-			// Reserve the replay before checking the durable turn. An output
-			// already in progress can still fail, so check after it returns.
-			// Never hold the gate while waiting for compute or sending data.
-			gate.Lock()
-			if finishing == start.Turn {
-				gate.Unlock()
-				return &contract.Error{Code: contract.ErrStale, Message: "turn is settling"}
-			}
-			replay = start.Turn
-			pending := settling
-			gate.Unlock()
-			if pending != nil {
-				select {
-				case <-pending:
-				case <-r.Context().Done():
-					return &contract.Error{Code: contract.ErrUnavailable, Message: r.Context().Err().Error()}
+					return &contract.Error{Code: contract.ErrStale, Message: "compute workspace is not core-tools ready"}
 				}
 			}
-			problem := a.conversations.CheckRuntimeStart(r.Context(), c, start.Turn)
-			if problem == nil && link != nil && !link.Start(start.Turn) {
-				fenced = start.Turn
-				problem = &contract.Error{Code: contract.ErrStale, Message: "engine draining"}
-			}
-			if problem != nil {
+			if start.Replay {
+				// Reserve the replay before checking the durable turn. An output
+				// already in progress can still fail, so check after it returns.
+				// Never hold the gate while waiting for compute or sending data.
 				gate.Lock()
-				replay = ""
+				if finishing == start.Turn {
+					gate.Unlock()
+					return &contract.Error{Code: contract.ErrStale, Message: "turn is settling"}
+				}
+				replay = start.Turn
+				pending := settling
 				gate.Unlock()
-				return problem
+				if pending != nil {
+					select {
+					case <-pending:
+					case <-r.Context().Done():
+						return &contract.Error{Code: contract.ErrUnavailable, Message: r.Context().Err().Error()}
+					}
+				}
+				if problem := a.conversations.CheckRuntimeStart(r.Context(), c, start.Turn); problem != nil {
+					gate.Lock()
+					replay = ""
+					gate.Unlock()
+					return problem
+				}
 			}
+			// Render mode-dependent TurnStart.Instructions right at worker handoff using
+			// this GET's actual workerMode so cold starts and engine reconnects never carry stale legacy text.
+			if renderer, ok := a.conversations.(interface {
+				PrepareRuntimeStart(context.Context, Conversation, *contract.TurnStart, contract.ToolMode) *contract.Error
+			}); ok {
+				if problem := renderer.PrepareRuntimeStart(r.Context(), c, &start, workerMode); problem != nil {
+					if start.Replay {
+						gate.Lock()
+						replay = ""
+						gate.Unlock()
+					}
+					return problem
+				}
+			}
+			if link != nil && !link.Start(start.Turn) {
+				if start.Replay {
+					gate.Lock()
+					replay = ""
+					gate.Unlock()
+				}
+				fenced = start.Turn
+				sent = start.Turn
+				return &contract.Error{Code: contract.ErrStale, Message: "engine draining"}
+			}
+			if fenced == start.Turn {
+				fenced = ""
+			}
+			*bodyPtr = start
+			sent = start.Turn
 			return nil
 		}) != nil {
 			lost()

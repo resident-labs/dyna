@@ -44,6 +44,10 @@ func (s *Service) admitAgent(ctx context.Context, session store.Session, req con
 				problem = invalid("the isolated ACP runtime is not active")
 				return nil
 			}
+			if req.Turn.Persist && s.agentCoreMode(session.ID, req.Turn.Key()) == contract.ToolModeCore && !s.computeCoreReady(session.ID) {
+				problem = &contract.Error{Code: contract.ErrUnavailable, Message: "core-mode workflow agent requires core-tools compute readiness"}
+				return nil
+			}
 			bound, err = s.store.DispatchAgent(ctx, session.ID, req, generation, admission, snapshot.Harness, snapshot.CompactTokens)
 			return err
 		})

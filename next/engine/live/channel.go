@@ -2,6 +2,7 @@ package live
 
 import (
 	"context"
+	"sync/atomic"
 	"time"
 
 	"github.com/resident-labs/dyna/contract"
@@ -9,16 +10,17 @@ import (
 
 // Channel owns the transient box channel state. Its session lock guards its fields.
 type Channel struct {
-	stop           context.CancelFunc
-	wake           chan struct{}
-	asks           chan uint64
-	agents         chan contract.BoxMessage
-	agentReadyWake chan struct{}
-	computeWake    chan struct{}
-	mcpRefresh     chan uint64
-	asked          uint64
-	answers        map[uint64]chan contract.BoxReading
-	shellWatching  uint64
+	stop             context.CancelFunc
+	wake             chan struct{}
+	asks             chan uint64
+	agents           chan contract.BoxMessage
+	agentReadyWake   chan struct{}
+	computeWake      chan struct{}
+	mcpRefresh       chan uint64
+	computeCoreReady atomic.Bool
+	asked            uint64
+	answers          map[uint64]chan contract.BoxReading
+	shellWatching    uint64
 	// The compaction asked of this box before a quiet stop: the last turn it was asked after, whether the box loop still has
 	// to send it, and until when a stop waits for the answer.
 	compactTurn  contract.TurnID
@@ -176,6 +178,13 @@ func (c *Channel) NotifyMCPRefresh(version uint64) {
 
 // MCPRefresh delivers coalesced add-on refresh versions to the box channel pump.
 func (c *Channel) MCPRefresh() <-chan uint64 { return c.mcpRefresh }
+
+// SetComputeCoreReady records whether the connected compute box positively reported core-tools prerequisites
+// (usable dyna CLI, gh, /box/mcp mount, and callsocket termination semantics) on this channel.
+func (c *Channel) SetComputeCoreReady(ready bool) { c.computeCoreReady.Store(ready) }
+
+// ComputeCoreReady reports whether the connected compute box positively verified core-tools readiness.
+func (c *Channel) ComputeCoreReady() bool { return c != nil && c.computeCoreReady.Load() }
 
 // AskStats queues a question for the box and returns where its answer arrives. A full queue means the box stopped
 // reading, so nothing arrives and the wait runs out. The caller holds the session lock, and later calls ForgetStats.

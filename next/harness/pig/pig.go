@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -62,6 +63,9 @@ type Config struct {
 	// SkipBuiltinTools removes PiG’s native workspace tools from the registry.
 	// Provider workers accept only tools registered by their remote extensions.
 	SkipBuiltinTools bool
+	// CoreTools disables SupportsMidConvoToolChanges on core-mode Anthropic model copies
+	// so static five-tool sessions never emit __pi_deferred_placeholder__.
+	CoreTools bool
 	// MCPDir is a folder whose mcp.json a Bare session loads its MCP servers from, beside tool_search for their deferred tools;
 	// the session's Tools must name tool_search. Empty loads none.
 	MCPDir string
@@ -92,6 +96,7 @@ type Harness struct {
 	sections          []contract.ContextSection
 	resultTool        string // empty outside a workflow schema step
 	initialTools      []string
+	coreTools         bool
 
 	mu          sync.Mutex
 	turn        *turn // the turn running now, nil between turns
@@ -184,7 +189,7 @@ func Open(ctx context.Context, c Config) (*Harness, error) {
 			c.Notice(fmt.Sprintf("extension %s failed to load: %s", failed.Path, failed.Error))
 		}
 	}
-	h := &Harness{services: services, models: models, done: make(chan struct{}), modelInstructions: c.ModelInstructions}
+	h := &Harness{services: services, models: models, done: make(chan struct{}), modelInstructions: c.ModelInstructions, coreTools: c.CoreTools}
 	if err := h.start(ctx, c); err != nil {
 		h.release()
 		return nil, err
@@ -202,6 +207,9 @@ func (h *Harness) start(ctx context.Context, c Config) error {
 	model, err := coding.BuildModel(string(c.Model.Provider)+"/"+c.Model.ID, h.services)
 	if err != nil {
 		return err
+	}
+	if c.CoreTools {
+		model = coreModeModel(model, h.services)
 	}
 	var resume string
 	if !c.New {
@@ -235,6 +243,9 @@ func (h *Harness) start(ctx context.Context, c Config) error {
 	stream := h.session.Agent().EffectiveStreamFunction()
 	h.session.Agent().SetStreamFunction(func(ctx context.Context, model *ai.Model, transcript ai.TranscriptContext, options ai.StreamOptions) (*ai.AssistantMessageEventStream, error) {
 		options.StallTimeoutMs = new(int(contract.ModelWireIdleTimeout.Milliseconds()))
+		if c.CoreTools {
+			model = coreModeModel(model, h.services)
+		}
 		return stream(ctx, model, transcript, options)
 	})
 	if c.ResultTool != nil {
@@ -328,6 +339,53 @@ func (h *Harness) start(ctx context.Context, c Config) error {
 type notices struct {
 	extension.UIContext
 	notice func(string)
+}
+
+// coreModeModel returns a shallow copy of model with only SupportsMidConvoToolChanges disabled
+// (rebuilding its Anthropic provider with that compat copy) so Anthropic requests in core-tools-only
+// mode omit __pi_deferred_placeholder__ while preserving all other compat flags, legacy sessions,
+// and shared catalog entries.
+func coreModeModel(model *ai.Model, svcs *coding.AgentSessionServices) *ai.Model {
+	if model == nil {
+		return nil
+	}
+	if model.ProviderMeta.API != ai.APIAnthropicMessages ||
+		model.ProviderMeta.Compat == nil ||
+		model.ProviderMeta.Compat.SupportsMidConvoToolChanges == nil ||
+		!*model.ProviderMeta.Compat.SupportsMidConvoToolChanges {
+		return model
+	}
+	cp := *model
+	compat := *model.ProviderMeta.Compat
+	f := false
+	compat.SupportsMidConvoToolChanges = &f
+	cp.ProviderMeta.Compat = &compat
+
+	meta := cp
+	meta.Provider = nil
+	providerID := cp.ProviderMeta.ProviderID
+	if providerID == "" {
+		providerID = "anthropic"
+	}
+	cfg := ai.AnthropicConfig{
+		ModelMetadata: &meta,
+		BaseURL:       cp.ProviderMeta.BaseURL,
+		Model:         cp.ID,
+		ProviderID:    providerID,
+		ExtraHeaders:  maps.Clone(cp.ProviderMeta.Headers),
+		Compat:        &compat,
+	}
+	if svcs != nil {
+		cfg.GetAPIKey = func(ctx context.Context) (string, error) {
+			auth, err := svcs.ModelRuntime().GetModelAuth(ctx, model)
+			if err != nil {
+				return "", err
+			}
+			return auth.Auth.APIKey, nil
+		}
+	}
+	cp.Provider = ai.WrapBuiltinProvider(providerID, ai.NewAnthropicProvider(cfg))
+	return &cp
 }
 
 func (n notices) Notify(message, kind string) {
@@ -490,6 +548,9 @@ func (h *Harness) TransferModel(ctx context.Context, id contract.TurnID, model c
 	// The box rewrites models.json when a profile brings a model it lacked, and PiG reads the file only here and at start.
 	h.services.Registry().ModelRegistry.Refresh()
 	target, err := coding.BuildModel(string(model.Provider)+"/"+model.ID, h.services)
+	if err == nil && h.coreTools {
+		target = coreModeModel(target, h.services)
+	}
 	// A model the box cannot use is the agent program's refusal, which fails the turn; TransferModel's own errors do not.
 	if err == nil {
 		err = h.session.CheckModelAuth(target)

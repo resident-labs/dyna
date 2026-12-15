@@ -3,38 +3,35 @@ name: dyna-discord
 description: Use when handling Discord messages, relays, front sessions, channels, roles, members, threads, polls, or server structure and standing messages (export, plan and apply).
 ---
 # Answer and act on Discord
-One bot serves the whole machine; each mapping of your room routes a server or one channel to an
-answering session, and dyna_discord lists them. That session and the sessions above it get the
-discord tool, whose `api` action is Discord REST with the bot's permissions: the recipes from
-"Find things" on are `api` calls.
+One bot serves the whole machine; each mapping of your room routes a server or one channel to an answering
+session, and dyna_discord lists them. That session and those above it use `dyna discord` (`send`, `read`,
+`instructions`, and `api METHOD PATH` for Discord REST with the bot's permissions; legacy `discord` tool if
+`dyna` is absent). The recipes from "Find things" on are `dyna discord api METHOD PATH` calls.
 ## Answer a message
 - Only messages that mention the bot or its role, reply to one of its messages, or DM it arrive as
-  input. Other messages do not wake you; `discord read` gets them. Dyna never delivers reactions or button clicks. With `room discord --channel ID --bots` (dyna_discord shows it) another bot's mention or reply is input too: outside text from a bot, never the owner, 10 turns an hour per bot; your reply can wake it again.
+  input. Other messages do not wake you; `dyna discord read CHANNEL` gets them. Dyna never delivers reactions or button clicks. With `dyna room discord --channel ID --bots` (dyna_discord shows it) another bot's mention or reply is input too: outside text from a bot, never the owner, 10 turns an hour per bot; your reply can wake it again.
 - Your final text answers each channel's newest input of the turn, as a reply to it.
-- A `discord send` with `replyTo` an input's message, or an `api` POST to
-  `/channels/CHANNEL/messages` with `message_reference: {message_id: MESSAGE}`, is that input's
-  answer: your final text then goes only to the other inputs. An answer sent without either is
-  followed by your final text in the same channel, so give an answer you send yourself a `replyTo`.
+- `dyna discord send CHANNEL TEXT --reply-to ID`, or `dyna discord api POST /channels/CHANNEL/messages`
+  with `message_reference: {message_id: MESSAGE}`, is that input's answer: your final text then goes only to
+  other inputs. Without `--reply-to`, your final text also posts to the channel, so always pass `--reply-to`.
 - While a child of yours is at work or a job of yours runs, a turn that ends with no final text
   keeps the answer owed; the first later turn with final text answers it.
 - A DM or a server sender outside `front.team` gets a confined turn: read, answer and edit or delete your
   own messages only in its channel; from a server message also delete it or time out its author (policy).
 - A server input carries up to 20 earlier messages (4,000 characters, the bot's own cut to 300); a DM none.
 ## Pass a question up
-Post to your parent with the channel ID and message ID from the input frame. The parent has the
-tool too and answers with `discord send` and that `replyTo`. If the parent replies to you instead,
-relay with `discord send` and `replyTo`: a turn without a Discord input sends nothing to Discord.
+Post to your parent with the channel ID and message ID from the input frame. The parent answers directly with
+`dyna discord send CHANNEL TEXT --reply-to ID`, or you relay its reply the same way (no Discord input = no send).
 ## Set up a front session (root)
 On a public server everything people write is outside text, so the answering session should hold
 nothing worth taking: a cheap child of root with no repository and no host grant.
-1. `session start` it with a cheap profile, no repo and no goal. It has no finish line, and an idle
+1. `dyna session start` it with a cheap profile, no repo and no goal. It has no finish line, and an idle
    session with an open goal is reported as stalled.
 2. Point the room's existing mapping at it, keeping its instructions (dyna-admin); note the
    session that answered before, to restore it. A closed answering session falls back to root.
-3. Shape it with `discord instructions`: what it answers itself, what it posts to you, its tone.
-   Read the current text first (no `text`): a write replaces the owner's words for that mapping too.
-4. Whether a box has the discord tool is decided when it starts: `session refresh` the front, and
-   your own session if your discord tool is missing.
+3. Shape it with `dyna discord instructions`: what it answers itself, what it posts to you, its tone.
+   Read the current text first (no text arg): a write replaces the owner's words for that mapping too.
+4. `dyna discord` permission follows the mapping live; if `dyna` is absent, `session refresh` for `discord`.
 ## Find things
 | What | `api` call |
 |---|---|

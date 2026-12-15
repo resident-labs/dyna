@@ -11,6 +11,7 @@ import (
 	"maps"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -478,6 +479,82 @@ func (m *mcpCatalog) Close() {
 	for _, cancel := range cancels {
 		cancel()
 	}
+}
+
+// probeComputeCoreReady positively verifies that this running compute box has all core-tools
+// prerequisites before the engine can negotiate core-tools-only mode for its sessions:
+// usable dyna CLI, stock gh binary, live per-box mcpfs bridge Unix socket, conflict-free /box/mcp
+// link pointing to a mounted read-only FUSE tree serving executable /box/mcp/search, and callsocket.
+// verifyComputeCoreCLIs runs once at box startup to verify that real executable dyna
+// (with the mcp subcommand) and stock gh binaries work locally, keeping subsequent
+// channel reconnect probes cheap.
+func verifyComputeCoreCLIs(ctx context.Context) bool {
+	dynaPath, err := exec.LookPath("dyna")
+	if err != nil {
+		const fallback = "/opt/dyna/bin/current/dyna"
+		info, statErr := os.Stat(fallback)
+		if statErr != nil || !info.Mode().IsRegular() || info.Mode()&0o111 == 0 {
+			return false
+		}
+		dynaPath = fallback
+	}
+	ghPath, err := exec.LookPath("gh")
+	if err != nil {
+		return false
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	dynaOut, err := exec.CommandContext(probeCtx, dynaPath, "mcp", "--help").CombinedOutput()
+	if err != nil || !bytes.Contains(dynaOut, []byte("invoke")) {
+		return false
+	}
+	ghOut, err := exec.CommandContext(probeCtx, ghPath, "--version").CombinedOutput()
+	if err != nil || !bytes.Contains(ghOut, []byte("gh version")) {
+		return false
+	}
+	return true
+}
+
+// checkReadOnlyFUSE verifies that the per-box FUSE mount is genuinely FUSE and read-only.
+// Overridden only in unit tests that lack a kernel FUSE mount.
+var checkReadOnlyFUSE = isReadOnlyFUSEMount
+
+// probeComputeCoreReady performs the cheap reconnect-safe readiness check for a box
+// whose startup CLI probe and mcpfs mount succeeded: conflict-free /box/mcp link pointing
+// to a live read-only FUSE tree, live per-box mcpfs bridge socket, and executable search index.
+func probeComputeCoreReady(homeDir, runDir string, mcpLinkOK bool) bool {
+	if !mcpLinkOK {
+		return false
+	}
+	mcpfsDir := filepath.Join(runDir, "mcpfs")
+	sockInfo, err := os.Stat(filepath.Join(mcpfsDir, mcpfs.SocketName))
+	if err != nil || sockInfo.Mode()&os.ModeSocket == 0 {
+		return false
+	}
+	mcpLink := filepath.Join(homeDir, "mcp")
+	expectedTarget := filepath.Join(mcpfsDir, "tree")
+	if target, err := os.Readlink(mcpLink); err != nil || target != expectedTarget {
+		return false
+	}
+	if !checkReadOnlyFUSE(mcpfsDir, expectedTarget) {
+		return false
+	}
+	searchPath := filepath.Join(mcpLink, "search")
+	searchInfo, err := os.Stat(searchPath)
+	if err != nil || !searchInfo.Mode().IsRegular() || searchInfo.Mode()&0o111 == 0 {
+		return false
+	}
+	header := make([]byte, 256)
+	f, err := os.Open(searchPath)
+	if err != nil {
+		return false
+	}
+	n, _ := f.Read(header)
+	_ = f.Close()
+	if !bytes.HasPrefix(header[:n], []byte("#!/bin/bash\nexec ")) || !bytes.Contains(header[:n], []byte("search --index")) {
+		return false
+	}
+	return true
 }
 
 // ensureMCPSymlink links linkPath (e.g. /box/mcp) to targetPath (/run/dyna/mcpfs/tree) when

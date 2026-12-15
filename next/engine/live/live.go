@@ -36,6 +36,7 @@ type Session struct {
 	activityAt    time.Time
 	channel       *Channel
 	runtime       *RuntimeLink
+	agentModes    map[string]contract.ToolMode
 	stale         bool
 	refresh       string
 	refreshWake   bool
