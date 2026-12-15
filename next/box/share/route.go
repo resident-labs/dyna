@@ -116,10 +116,6 @@ func Route(ctx context.Context, listen, metadata, bulk string, ready io.Writer) 
 	defer meta.Transport.(*http.Transport).CloseIdleConnections()
 	server := &http.Server{ReadHeaderTimeout: 30 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case ctx.Err() != nil:
-			// A keepalive can race rollback while the host holds the swap lock.
-			w.Header().Set("Connection", "close")
-			w.WriteHeader(http.StatusServiceUnavailable)
 		case r.Method == http.MethodGet:
 			// The secondary is going away. Don't wait for it during the write drain.
 			request, cancel := context.WithCancel(r.Context())

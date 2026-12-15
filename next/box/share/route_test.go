@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
@@ -61,12 +60,6 @@ func startRoute(t *testing.T, listen, metadata, bulk string) func() error {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	t.Cleanup(cancel)
-	done := runRoute(t, ctx, listen, metadata, bulk)
-	return func() error { cancel(); return <-done }
-}
-
-func runRoute(t *testing.T, ctx context.Context, listen, metadata, bulk string) <-chan error {
-	t.Helper()
 	reader, writer := io.Pipe()
 	defer reader.Close()
 	done := make(chan error, 1)
@@ -74,7 +67,7 @@ func runRoute(t *testing.T, ctx context.Context, listen, metadata, bulk string) 
 	if line, err := bufio.NewReader(reader).ReadString('\n'); err != nil || line != "ready\n" {
 		t.Fatalf("ready %q: %v", line, err)
 	}
-	return done
+	return func() error { cancel(); return <-done }
 }
 
 func TestShareRouteKeepAlive(t *testing.T) {
@@ -348,43 +341,6 @@ func TestShareRouteDrainsPutAfterRollback(t *testing.T) {
 	if res.StatusCode != 201 {
 		t.Fatalf("PUT failed: %s", res.Status)
 	}
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestShareRouteRejectsNewWorkDuringRollback(t *testing.T) {
-	var calls atomic.Int32
-	listen, meta, bulk := shareSockets(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls.Add(1); w.WriteHeader(204) }))
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	done := runRoute(t, ctx, listen, meta, bulk)
-	client := routeClient(t, listen)
-	res, err := client.Head("http://localhost/")
-	if err != nil {
-		t.Fatal(err)
-	}
-	res.Body.Close()
-	// Simulate the rebind command owning the lock when SSH closes.
-	lock, err := os.Open(listen + ".lock")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer lock.Close()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
-		t.Fatal(err)
-	}
-	cancel()
-	req, _ := http.NewRequest("DELETE", "http://localhost/", nil)
-	res, err = client.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	res.Body.Close()
-	if res.StatusCode != 503 || calls.Load() != 1 {
-		t.Fatalf("post-EOF DELETE: %d, %d calls", res.StatusCode, calls.Load())
-	}
-	lock.Close()
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
