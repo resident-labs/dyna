@@ -85,6 +85,10 @@ func TestScratchPressurePreservesLiveAndParkedWorkers(t *testing.T) {
 		t.Fatal("failed start lost a HOME, consumed a slot or tombstoned a fresh worker")
 	}
 	m.binary = "/bin/true"
+	m.scanning = true
+	if m.attach("another", false) != AtCapacity {
+		t.Fatal("ran concurrent fresh scans")
+	}
 	if got := m.attach("parked", true); got != filepath.Join(home, "link") {
 		t.Fatalf("resume under local pressure: %q", got)
 	}

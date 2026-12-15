@@ -101,14 +101,15 @@ const (
 )
 
 type manager struct {
-	ctx     context.Context
-	binary  string
-	adapter string
-	proxy   string
-	scratch scratch
-	slots   chan struct{}
-	mu      sync.Mutex
-	workers map[string]*worker // nil is a tombstone; the key can never start again
+	ctx      context.Context
+	binary   string
+	adapter  string
+	proxy    string
+	scratch  scratch
+	slots    chan struct{}
+	mu       sync.Mutex
+	scanning bool               // one fresh admission measures the tree at a time
+	workers  map[string]*worker // nil is a tombstone; the key can never start again
 }
 
 type worker struct {
@@ -236,6 +237,9 @@ func (m *manager) attach(key string, strict bool) string {
 			if info, err := os.Lstat(w.home); err != nil || !info.IsDir() {
 				return ConversationLost
 			}
+			if !m.scratch.admits(false) {
+				return AtCapacity
+			}
 			killLeftovers(w.home)
 			home = w.home
 		default:
@@ -246,14 +250,28 @@ func (m *manager) attach(key string, strict bool) string {
 		// initial attach reaches the manager after this request.
 		m.workers[key] = nil
 		return ConversationLost
+	} else {
+		// Don't hold a worker slot or block resumes and retirements while
+		// walking a full disk tree. They may be what frees the space.
+		if m.scanning || len(m.slots) == cap(m.slots) {
+			return AtCapacity
+		}
+		m.scanning = true
+		m.mu.Unlock()
+		room := m.scratch.admits(true)
+		m.mu.Lock()
+		m.scanning = false
+		// Only a strict reconnect or retirement can have claimed this key.
+		if _, retired := m.workers[key]; retired {
+			return ConversationLost
+		}
+		if !room {
+			return AtCapacity
+		}
 	}
 	select {
 	case m.slots <- struct{}{}:
 	default:
-		return AtCapacity
-	}
-	if !m.scratch.admits(home == "") {
-		<-m.slots
 		return AtCapacity
 	}
 	w, err := m.startWorker(key, home)
