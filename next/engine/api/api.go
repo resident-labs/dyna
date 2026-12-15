@@ -448,7 +448,7 @@ func (a *API) handler(c Caller) http.Handler {
 				writeError(w, invalid())
 				return
 			}
-			ctx = contract.WithComputeFailure(ctx, contract.ComputeFailure{Workspace: r.Header.Get(contract.ComputeWorkspaceHeader), Reason: reason})
+			ctx = contract.WithComputeFailure(ctx, r.Header.Get(contract.ComputeWorkspaceHeader), reason)
 		}
 		ch, err := a.service.BoxChannel(ctx, c.Principal, r.URL.Query().Get("binary"))
 		if err != nil {

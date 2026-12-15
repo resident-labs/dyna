@@ -3,148 +3,44 @@
 package engine
 
 import (
-	"context"
-	"encoding/json"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
-	"os"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/resident-labs/dyna/engine/githubmcp"
-	"github.com/resident-labs/dyna/engine/prs"
+	"github.com/resident-labs/dyna/engine/githubwrites"
 )
 
-// liveGitHub gives a service the GitHub tools the engine builds, with a real token, against real GitHub.
-//
-// DYNA_GITHUB_TEST_TOKEN is a GitHub token, as the engine holds one. DYNA_GITHUB_TEST_REPO is a repository it can read,
-// owner/name, with closed PRs, issues with comments and finished Actions runs; horizon-rust/horizon when unset.
-func liveGitHub(t *testing.T, s *Service) (owner, repo string, pulls *prs.Client) {
-	t.Helper()
-	token := os.Getenv("DYNA_GITHUB_TEST_TOKEN")
-	if token == "" {
-		t.Skip("DYNA_GITHUB_TEST_TOKEN is a GitHub token; this test reads real GitHub")
-	}
-	name := os.Getenv("DYNA_GITHUB_TEST_REPO")
-	if name == "" {
-		name = "horizon-rust/horizon"
-	}
-	owner, repo, _ = strings.Cut(name, "/")
-	pulls = &prs.Client{Token: token, Endpoint: &url.URL{Scheme: "https", Host: "api.github.com"}, Transport: http.DefaultTransport, Now: time.Now}
-	tools, err := githubmcp.Handler(context.Background(), token, pulls.Reads(http.DefaultTransport), nil, nil)
+// Use stock gh in a real box, with a local GitHub fixture behind the engine's
+// read-only CLI policy. No external account or repository is needed.
+func TestGitHubReadsInARealBox(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/repos/owner/repo/branches" {
+			t.Errorf("unexpected GitHub call %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `[{"name":"fixture-branch"}]`)
+	}))
+	defer upstream.Close()
+	endpoint, err := url.Parse(upstream.URL)
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.SetGitHubTools(tools)
-	return owner, repo, pulls
-}
-
-// githubReads is a codemode script that reads one repository the way an agent would: a file, a closed PR's files, and the log of
-// a finished Actions job, each found from the one before. It returns what each read gave, cut short.
-func githubReads(owner, repo string) string {
-	return `const repo = { owner: "` + owner + `", repo: "` + repo + `" };
-const text = (r) => (r.content ?? []).map((c) => c.text ?? c.resource?.text ?? "").join("\n");
-const out = {};
-const step = async (name, tool, args) => {
-	const r = await tools[tool]({ ...repo, ...args });
-	out[name] = { error: r.isError === true, size: text(r).length, text: text(r).slice(0, 300) };
-	return text(r);
-};
-await step("file", "mcp__github__get_file_contents", { path: "README.md" });
-const pulls = await step("pulls", "mcp__github__list_pull_requests", { state: "closed", perPage: 1 });
-const pr = Number(/"number":\s*(\d+)/.exec(pulls)?.[1]);
-await step("prFiles", "mcp__github__pull_request_read", { method: "get_files", pullNumber: pr, perPage: 5 });
-const runs = await step("runs", "mcp__github__actions_list", { method: "list_workflow_runs", perPage: 10, workflow_runs_filter: { status: "completed", event: "push" } });
-let run, job;
-for (const [, id] of runs.matchAll(/"id":\s*(\d+),\s*"name"/g)) {
-	const jobs = await step("jobs", "mcp__github__actions_list", { method: "list_workflow_jobs", resource_id: id, perPage: 1 });
-	job = Number(/"id":\s*(\d+)/.exec(jobs.replace(/"total_count":\s*\d+/, ""))?.[1]);
-	if (job) { run = id; break; }
-}
-await step("log", "mcp__github__get_job_logs", { job_id: job, return_content: true, tail_lines: 15 });
-out.ids = { pr, run, job };
-return JSON.stringify(out);`
-}
-
-type readStep struct {
-	Error bool   `json:"error"`
-	Size  int    `json:"size"`
-	Text  string `json:"text"`
-}
-
-// stepsOf decodes what a script returned, from a tool result as the model got it.
-func stepsOf(t *testing.T, result string) map[string]json.RawMessage {
-	t.Helper()
-	start, end := strings.Index(result, "{"), strings.LastIndex(result, "}")
-	if start < 0 || end < start {
-		t.Fatalf("no script result in %q", result)
-	}
-	body := result[start : end+1]
-	var unquoted string
-	if strings.HasPrefix(body, `{\"`) && json.Unmarshal([]byte(`"`+body+`"`), &unquoted) == nil {
-		body = unquoted
-	}
-	var steps map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(body), &steps); err != nil {
-		t.Fatalf("script result %q: %v", body, err)
-	}
-	return steps
-}
-
-func checkSteps(t *testing.T, steps map[string]json.RawMessage, names ...string) {
-	t.Helper()
-	for _, name := range names {
-		var step readStep
-		if err := json.Unmarshal(steps[name], &step); err != nil || step.Error || step.Size == 0 {
-			t.Errorf("%s: %s", name, steps[name])
-			continue
-		}
-		t.Logf("%s: %d characters: %.200q", name, step.Size, step.Text)
-	}
-}
-
-// A session in a real box reads real GitHub through the engine: tool_search finds the github server's tools, a direct call
-// searches code, a script reads a file, a PR's files and an Actions job's log, and a write is refused. The box holds no token.
-func TestGitHubReadsInARealBox(t *testing.T) {
-	provider := &toolUpstream{tools: map[string][]crewTool{}}
+	guard := githubwrites.Guard{API: endpoint, Base: http.DefaultTransport}
+	provider := &toolUpstream{github: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { guard.ServeCLI(w, r, "fixture", "room") }), tools: map[string][]crewTool{
+		"task-reads": {{"bash", toolInput("command", "gh api repos/owner/repo/branches --jq '.[0].name'")}},
+		"task-write": {{"bash", toolInput("command", "gh api -X POST repos/owner/repo/issues -f title=denied")}},
+	}}
 	b := newToolBox(t, boxProfiles{}, provider)
-	owner, repo, pulls := liveGitHub(t, b.s)
-	provider.tools["task-search"] = []crewTool{{"tool_search", jsonOf(t, map[string]string{"query": "github search code"})}, {"mcp__github__search_code", jsonOf(t, map[string]any{"query": "fn main repo:" + owner + "/" + repo, "perPage": 3, "fields": []string{"path"}})}}
-	provider.tools["task-reads"] = []crewTool{{"codemode", jsonOf(t, map[string]string{"code": githubReads(owner, repo)})}}
-	write := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"issue_write","arguments":{"method":"create","owner":"` + owner + `","repo":"` + repo + `","title":"dyna read-only check"}}}`
-	provider.tools["task-write"] = []crewTool{{"bash", jsonOf(t, map[string]string{"command": "curl -s http://127.0.0.1:7781/github/ -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -d '" + write + "'; echo; env | grep -ci token; ls ~/.config/gh 2>&1 | head -1"})}}
 	b.start(t)
-
-	results := b.task(t, "task-search")
-	first := provider.firstBody()
-	if !strings.Contains(first, "Read-only GitHub through the engine") {
-		t.Fatal("the prompt does not name the github server")
+	if read := provider.lastOf(b.task(t, "task-reads")); read.IsError || !strings.Contains(read.Text, "fixture-branch") {
+		t.Fatalf("gh read: %+v", read)
 	}
-	if strings.Contains(first, `"mcp__github__search_code"`) {
-		t.Fatal("github tools are declared before tool_search loads them")
-	}
-	search, found := results[len(results)-2], results[len(results)-1]
-	if !strings.Contains(search.Text, "mcp__github__search_code") {
-		t.Fatalf("tool_search: %+v", search)
-	}
-	if found.IsError || !strings.Contains(found.Text, ".rs") {
-		t.Fatalf("search_code: %+v", found)
-	}
-	t.Logf("tool_search loaded: %.300q", search.Text)
-	t.Logf("search_code: %.300q", found.Text)
-
-	read := provider.lastOf(b.task(t, "task-reads"))
-	steps := stepsOf(t, read.Text)
-	checkSteps(t, steps, "file", "pulls", "prFiles", "runs", "jobs", "log")
-	t.Logf("ids: %s", steps["ids"])
-
-	refused := provider.lastOf(b.task(t, "task-write"))
-	t.Logf("a write from the box: %.400q", refused.Text)
-	if !strings.Contains(refused.Text, "issue_write") || !strings.Contains(strings.ToLower(refused.Text), "unknown tool") {
-		t.Fatalf("a write: %+v", refused)
-	}
-	if until, low := pulls.Low(); low {
-		t.Logf("the quota is low until %v", until)
+	if write := provider.lastOf(b.task(t, "task-write")); !write.IsError || !strings.Contains(write.Text, "403") {
+		t.Fatalf("gh write: %+v", write)
 	}
 }

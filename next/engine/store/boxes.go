@@ -180,11 +180,11 @@ func (s *Store) TransitionBox(ctx context.Context, b box.Box, to contract.BoxSta
 // FailWorkspaceStartup publishes the probe failure only if the same workspace
 // is still starting. Reconnects, closing boxes and superseded processes cannot
 // take down a healthy workspace or overwrite its recovery.
-func (s *Store) FailWorkspaceStartup(ctx context.Context, id contract.BoxID, probe contract.ComputeFailure, event contract.Event) error {
+func (s *Store) FailWorkspaceStartup(ctx context.Context, id contract.BoxID, workspace string, event contract.Event) error {
 	return s.Write(ctx, func(tx *sql.Tx) error {
 		result, err := tx.ExecContext(ctx, `UPDATE boxes SET state='failed',reason=?,updated_at=?,due_at=0
  WHERE id=? AND state='starting' AND want='run' AND EXISTS
- (SELECT 1 FROM box_workspaces WHERE box=boxes.id AND generation=?)`, probe.Reason, event.Time.UnixMilli(), id, probe.Workspace)
+ (SELECT 1 FROM box_workspaces WHERE box=boxes.id AND generation=?)`, event.Body.(contract.BoxChanged).Reason, event.Time.UnixMilli(), id, workspace)
 		if err := noRows(result, err, sql.ErrNoRows); err != nil {
 			return err
 		}

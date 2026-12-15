@@ -15,6 +15,7 @@ import (
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/contract/private"
 	"github.com/resident-labs/dyna/engine/api"
+	"github.com/resident-labs/dyna/engine/live"
 	"github.com/resident-labs/dyna/engine/model"
 	"github.com/resident-labs/dyna/engine/providerhost"
 	"github.com/resident-labs/dyna/engine/store"
@@ -354,11 +355,19 @@ return await agent('read')`).Run
 		})
 		turn := contract.AgentTurn{ID: node.Agent, Run: run, Node: key, Name: "reader", Persist: true, Post: true, Tools: contract.AgentReadOnlyTools, Dir: dir, Profile: contract.WorkflowProfile{Name: "gem"}, TimeoutMS: 5000}
 		req := contract.AgentDispatchRequest{Workspace: "compute", Turn: turn}
-		if key == "refusal" {
-			// A named worker survives its first attempt. Reusing it is still new work.
+		if key == "first" || key == "refusal" {
+			// Neither a new name nor a persisted worker bypasses readiness.
+			// Restart clears the live registry before any worker GET arrives.
+			restarted := New(r.st, fakeBoxes{}, profiles, r.s.now)
+			handle, _ := restarted.live.CreateSession(r.child)
+			handle.Lock()
+			handle.SetChannel(live.NewChannel(func() {}))
+			handle.Unlock()
 			r.channel.SetComputeCoreReady(false)
-			if _, p := r.s.AgentDispatch(ctx, r.owner, req); p == nil || p.Code != contract.ErrUnavailable {
-				t.Fatalf("new attempt while unready: %v", p)
+			for _, service := range []*Service{r.s, restarted} {
+				if _, p := service.AgentDispatch(ctx, r.owner, req); p == nil || p.Code != contract.ErrUnavailable || p.Message != "workspace is not ready for a new workflow agent" {
+					t.Fatalf("%s before GET: %v", key, p)
+				}
 			}
 			if dispatched, err := r.st.AgentDispatched(ctx, r.child, req); err != nil || dispatched {
 				t.Fatalf("attempt committed: %t, %v", dispatched, err)

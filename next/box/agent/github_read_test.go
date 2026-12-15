@@ -3,11 +3,11 @@ package agent
 import (
 	"context"
 	"encoding/json"
-	"github.com/MichaelKinsy/PiG/ai"
 	"net/http"
 	"strings"
 	"testing"
 
+	"github.com/MichaelKinsy/PiG/ai"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/resident-labs/dyna/contract"
 )

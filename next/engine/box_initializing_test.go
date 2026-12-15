@@ -119,8 +119,8 @@ func TestWorkspaceProbeFailsOnlyTheMatchingStartup(t *testing.T) {
 		}
 		fail := func(workspace string) {
 			t.Helper()
-			probe := contract.ComputeFailure{Workspace: workspace, Reason: "preserved existing file /box/mcp; move it aside and refresh"}
-			if _, p := s.BoxChannel(contract.WithComputeFailure(ctx, probe), caller, "bin"); p == nil {
+			probe := contract.WithComputeFailure(ctx, workspace, "preserved existing file /box/mcp; move it aside and refresh")
+			if _, p := s.BoxChannel(probe, caller, "bin"); p == nil {
 				t.Fatal("unready workspace opened the channel")
 			}
 		}

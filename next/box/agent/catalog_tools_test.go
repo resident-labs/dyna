@@ -83,3 +83,28 @@ func TestStockClaudeSendsOnlyWorkspaceTools(t *testing.T) {
 		}
 	}
 }
+
+// Local sessions load package skills. A package tool must not become a sixth
+// model declaration or replace one of the workspace operations.
+func TestLocalPackageKeepsFiveToolContract(t *testing.T) {
+	model := pigtest.NewModel([]pigtest.Block{{Text: "done"}})
+	dir := pigtest.AgentDir(t, model, "")
+	pigtest.Packages(t, dir, pigtest.Package(t, pigtest.ToolExtension("fixture_tool", "from the package")))
+	h, err := pig.Open(t.Context(), pig.Config{
+		Dir: t.TempDir(), AgentDir: dir, SessionDir: filepath.Join(dir, "sessions"),
+		Model: contract.ModelChoice{Provider: contract.ModelProviderAnthropic, ID: "test-model"}, New: true,
+		Instructions: "Dyna session", Tools: contract.CoreTools, SkipBuiltinTools: true,
+		Extensions: []extension.InlineExtension{dynaext.Workspace(dynaext.Config{})},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	if _, err := h.Start(t.Context(), "turn", []contract.TurnInput{{Text: "hello"}}, func() {}); err != nil {
+		t.Fatal(err)
+	}
+	req := model.Requests()[0]
+	if got := requestTools(t, req); !slices.Equal(got, []string{"bash", "edit", "job", "read", "write"}) || !strings.Contains(string(req.System), "fixture-skill") {
+		t.Fatalf("package caption or tools: %v, system %q", got, req.System)
+	}
+}

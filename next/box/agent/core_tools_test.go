@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/resident-labs/dyna/box/compute"
@@ -25,15 +26,30 @@ func TestSandboxMCPCoreToolsHasNoToolSearchByDefault(t *testing.T) {
 	}
 }
 
-func TestProbeComputeCoreReadyChecksSymlinkSocketSearchAndReadOnly(t *testing.T) {
+func TestVerifyComputeCoreCLIs(t *testing.T) {
 	binDir := t.TempDir()
-	for _, name := range []string{"dyna", "gh"} {
-		if err := os.WriteFile(filepath.Join(binDir, name), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+	t.Setenv("PATH", binDir)
+	for _, cmd := range []string{"dyna", "gh"} {
+		if err := verifyComputeCoreCLIs(t.Context()); err == nil || !strings.Contains(err.Error(), cmd) {
+			t.Fatalf("missing %s: %v", cmd, err)
+		}
+		content := `#!/bin/sh
+case "$*" in
+ 'mcp --help') echo invoke;;
+ '--version') echo gh version;;
+ *) exit 1;;
+esac
+`
+		if err := os.WriteFile(filepath.Join(binDir, cmd), []byte(content), 0755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if err := verifyComputeCoreCLIs(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
 
+func TestProbeComputeCoreReadyChecksSymlinkSocketSearchAndReadOnly(t *testing.T) {
 	boxRoot := t.TempDir()
 	runDir := filepath.Join(t.TempDir(), "run")
 	mcpfsDir := filepath.Join(runDir, "mcpfs")
