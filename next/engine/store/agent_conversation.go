@@ -90,6 +90,9 @@ func (s *Store) DispatchAgent(ctx context.Context, session contract.SessionID, r
 	key := turn.Key()
 	c := Conversation{ConversationBinding: ConversationBinding{Model: admission.Model, Activation: admission.Activation, CompactTokens: compactTokens, Harness: harness}, Turn: contract.TurnID(turn.ID), Workspace: req.Workspace}
 	err := s.Write(ctx, func(tx *sql.Tx) error {
+		if s.runtimeFenced() {
+			return ErrRefreshBusy
+		}
 		if err := s.CheckAdmission(ctx, tx, admission); err != nil {
 			return err
 		}
@@ -153,7 +156,14 @@ func (s *Store) DispatchAgent(ctx context.Context, session contract.SessionID, r
 		} else {
 			c.Generation = generation
 			if turn.Persist && prev.Turn != "" {
+				summary, err := claimRuntimeCheckpoint(ctx, tx, session, key, profile, prev, c)
+				if err != nil {
+					return err
+				}
 				c.Recovery = fmt.Sprintf("Fresh model conversation. Your previous agent turn was %s. Check the workspace before repeating work; ask your parent for earlier results if needed.", prev.Turn)
+				if summary != "" {
+					c.Recovery += "\n\n" + summary
+				}
 			}
 		}
 		raw, err := json.Marshal(c.ConversationBinding)

@@ -66,6 +66,7 @@ type Store struct {
 	dispatchMu    sync.RWMutex
 	idleRoutes    *LegacyRoutes
 	draining      bool
+	runtimeFence  RuntimeTicket // store writer only
 	errMu         sync.Mutex
 	closed        bool
 	first         error

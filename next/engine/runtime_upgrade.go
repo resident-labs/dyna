@@ -1,0 +1,63 @@
+package engine
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/resident-labs/dyna/contract/private"
+	"github.com/resident-labs/dyna/engine/store"
+)
+
+type UpgradeSupervisor interface {
+	StopPublished(context.Context, private.Activation) error
+	Stop(context.Context, private.Activation) error
+	Start(context.Context, private.Activation) error
+}
+
+// UpgradeRuntimes is a startup barrier. No account model route, dispatch,
+// recovery or socket is running. After a crash the launch record is authority
+// for the one runtime that might exist. Never retry an uncertain launch with
+// the same generation, even if the account has not changed.
+func UpgradeRuntimes(ctx context.Context, st *store.Store, host UpgradeSupervisor, major int, artifact string) error {
+	sources, err := st.BeginRuntimeUpgrade(ctx, major, artifact)
+	if err != nil || len(sources) == 0 {
+		return err
+	}
+	snapshot, err := st.ProviderActivations(ctx)
+	if err != nil {
+		return err
+	}
+	for _, source := range sources {
+		row := snapshot.Providers[source.Provider]
+		if row.Serving() && row.Account == source.Account && row.Generation > source.Generation {
+			continue
+		}
+		before, attempt, err := st.BeginLostRuntimeSwitch(ctx, source, time.Now())
+		if err != nil {
+			return err
+		}
+		if before.Live.Account != "" {
+			stop := host.Stop
+			if before.Live == source {
+				stop = host.StopPublished
+			}
+			if err := stop(ctx, before.Live); err != nil {
+				return fmt.Errorf("runtime upgrade: stopping %s generation %d: %w", source.Provider, before.Live.Generation, err)
+			}
+			if err := st.ProviderRuntimeStopped(ctx, before.Live, time.Now()); err != nil {
+				return err
+			}
+		}
+		if err := st.ProviderRuntimeStarting(ctx, attempt, time.Now()); err != nil {
+			return err
+		}
+		if err := host.Start(ctx, attempt); err != nil {
+			return fmt.Errorf("runtime upgrade: starting %s generation %d: %w", source.Provider, attempt.Generation, err)
+		}
+		if err := st.PublishProviderActivation(ctx, attempt, time.Now()); err != nil {
+			return err
+		}
+	}
+	return st.FinishRuntimeUpgrade(ctx, major, artifact)
+}

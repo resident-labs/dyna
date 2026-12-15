@@ -572,6 +572,9 @@ func (s *Store) DispatchConversation(ctx context.Context, session contract.Sessi
 	var profile contract.ProfileName
 	var paused bool
 	err = s.Write(ctx, func(tx *sql.Tx) error {
+		if s.runtimeFenced() {
+			return nil
+		}
 		var boxID contract.BoxID
 		var harness string
 		var handoff, computeOnly bool

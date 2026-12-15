@@ -382,6 +382,9 @@ func (s *Store) ClearSession(ctx context.Context, session contract.SessionID, ev
 		if _, err := tx.ExecContext(ctx, "DELETE FROM loaded_skills WHERE session=?", session); err != nil {
 			return err
 		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM runtime_checkpoints WHERE session=?`, session); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, "DELETE FROM session_handoffs WHERE session=?", session); err != nil {
 			return err
 		}

@@ -130,6 +130,9 @@ func (s *Store) InsertWorkflow2Run(ctx context.Context, run Workflow2Run, placem
 	}
 	changed := false
 	err = s.Write(ctx, func(tx *sql.Tx) error {
+		if s.runtimeFenced() {
+			return ErrRefreshBusy
+		}
 		if run.ClientID != "" {
 			first, err := scanWorkflow2Run(tx.QueryRowContext(ctx, "SELECT "+workflow2RunColumns+" FROM wf_runs WHERE session=? AND client_id=?", run.Session, run.ClientID))
 			if err == nil {
@@ -192,6 +195,9 @@ func (s *Store) ContinueWorkflow2Run(ctx context.Context, id contract.WorkflowRu
 	var run Workflow2Run
 	changed := false
 	err = s.Write(ctx, func(tx *sql.Tx) error {
+		if s.runtimeFenced() {
+			return ErrRefreshBusy
+		}
 		var err error
 		if run, err = scanWorkflow2Run(tx.QueryRowContext(ctx, "SELECT "+workflow2RunColumns+" FROM wf_runs WHERE id=?", id)); err != nil {
 			return err
@@ -465,6 +471,9 @@ func (s *Store) StartWorkflow2Node(ctx context.Context, run Workflow2Run, req co
 	var response contract.Workflow2NodeStartResponse
 	changed := false
 	err := s.Write(ctx, func(tx *sql.Tx) error {
+		if s.runtimeFenced() {
+			return ErrRefreshBusy
+		}
 		var state contract.Workflow2NodeState
 		var kind contract.Workflow2NodeKind
 		var agent contract.AgentID
