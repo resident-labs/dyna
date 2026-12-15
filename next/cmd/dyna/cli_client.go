@@ -116,7 +116,11 @@ type client interface {
 type socketClient struct{ http *http.Client }
 
 func (c *socketClient) ContextSnapshot(ctx context.Context, req contract.ContextSnapshotRequest) (contract.ContextSnapshotResponse, error) {
-	return call[contract.ContextSnapshotRequest, contract.ContextSnapshotResponse](ctx, c, contract.MethodContextSnapshot, req)
+	method := contract.MethodContextSnapshot
+	if req.Section == contract.ContextPreamble || req.Section == contract.ContextSkills {
+		method = contract.MethodContextPrompt
+	}
+	return call[contract.ContextSnapshotRequest, contract.ContextSnapshotResponse](ctx, c, method, req)
 }
 
 func (c *socketClient) ProfileList(ctx context.Context, q contract.ProfileListRequest) (contract.ProfileListResponse, error) {

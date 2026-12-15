@@ -515,3 +515,24 @@ func TestOpSubmitRejectsUnknownOperationFields(t *testing.T) {
 		}
 	}
 }
+
+func (f *fakeService) ContextPrompt(_ context.Context, caller contract.Principal, req contract.ContextPromptRequest) (contract.ContextPromptResponse, *contract.Error) {
+	f.caller = caller
+	return contract.ContextPromptResponse{Sections: []contract.ContextSection{{Key: req.Section, Text: string(req.Turn) + "/" + req.Workspace}}}, nil
+}
+
+func TestContextPromptIsOnlyABoxRequest(t *testing.T) {
+	f := &fakeService{}
+	a := New(f, nil)
+	const body = `{"turn":"now","workspace":"here","section":"preamble"}`
+	w := request(a.handler(boxCaller()), "/v1/context.prompt", body)
+	if w.Code != http.StatusOK || f.caller != boxCaller().Principal || !strings.Contains(w.Body.String(), `"key":"preamble","text":"now/here"`) {
+		t.Fatalf("box: %d %s caller %+v", w.Code, w.Body, f.caller)
+	}
+	// A workflow agent's socket can forward every user read, including context.snapshot.
+	for _, caller := range []Caller{{Principal: contract.Principal{Kind: contract.PrincipalOwner}}, {Principal: boxCaller().Principal, toolCall: true}} {
+		if w := request(a.handler(caller), "/v1/context.prompt", body); w.Code != http.StatusForbidden {
+			t.Fatalf("unexpected access for %+v: %d %s", caller, w.Code, w.Body)
+		}
+	}
+}

@@ -1,6 +1,18 @@
 package contract
 
-const MethodContextSnapshot Method = "context.snapshot"
+const (
+	MethodContextSnapshot Method = "context.snapshot"
+	MethodContextPrompt   Method = "context.prompt"
+)
+
+// ContextPromptRequest recovers one prompt section for the main session. Its bash socket supplies Turn and Workspace.
+type ContextPromptRequest struct {
+	Turn      TurnID            `json:"turn"`
+	Workspace string            `json:"workspace"`
+	Section   ContextSectionKey `json:"section"`
+}
+
+type ContextPromptResponse = ContextSnapshotResponse
 
 type ContextSectionKey string
 
@@ -23,7 +35,7 @@ const (
 	ContextCwd          ContextSectionKey = "cwd"
 )
 
-// ContextSnapshotRequest selects one section. An empty section requests all sections.
+// ContextSnapshotRequest selects one section. An empty section requests all live sections, never prompt recovery.
 type ContextSnapshotRequest struct {
 	Section ContextSectionKey `json:"section,omitempty"`
 }

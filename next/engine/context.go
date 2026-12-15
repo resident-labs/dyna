@@ -14,6 +14,7 @@ import (
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine/discord/policy"
+	"github.com/resident-labs/dyna/engine/prompt"
 	"github.com/resident-labs/dyna/engine/store"
 	"github.com/resident-labs/dyna/harness"
 )
@@ -35,6 +36,49 @@ var rootApprovalNames = map[contract.RootApproval]string{
 	contract.RootApprovesAddons: "global add-ons",
 	contract.RootApprovesHosts:  "room host rules",
 	contract.RootApprovesPools:  "node pools",
+}
+
+// ContextPrompt is explicit recovery for the main session's bash socket. The snapshot used for
+// context diffs and workflow reads never includes these sections.
+func (s *Service) ContextPrompt(ctx context.Context, caller contract.Principal, req contract.ContextPromptRequest) (contract.ContextPromptResponse, *contract.Error) {
+	var result contract.ContextPromptResponse
+	if caller.Kind != contract.PrincipalSession {
+		return result, forbidden()
+	}
+	session, current, err := s.store.CheckSessionWorkspace(ctx, caller.Session, req.Workspace)
+	if err != nil {
+		return result, failure(err)
+	}
+	if !current || req.Turn == "" || req.Turn != session.Turn {
+		return result, &contract.Error{Code: contract.ErrStale, Message: "prompt recovery needs the session's active turn and workspace"}
+	}
+	switch req.Section {
+	case contract.ContextPreamble:
+		box, err := s.store.Box(ctx, session.Box)
+		if err != nil {
+			return result, failure(err)
+		}
+		vars, problem := s.currentPrompt(ctx, session, box.Size)
+		if problem != nil {
+			return result, problem
+		}
+		result.Sections = []contract.ContextSection{{Key: req.Section, Text: prompt.Session(vars)}}
+	case contract.ContextSkills:
+		answer, problem := s.compute(ctx, caller.Session, contract.ComputeCall{Workspace: req.Workspace, Turn: req.Turn, Context: true})
+		if problem != nil {
+			return result, problem
+		}
+		for _, section := range answer.Context {
+			if section.Key == contract.ContextSkills {
+				result.Sections = []contract.ContextSection{section}
+				return result, nil
+			}
+		}
+		return result, &contract.Error{Code: contract.ErrUnavailable, Message: "the workspace did not return its skills section"}
+	default:
+		return result, invalid("expected preamble or skills")
+	}
+	return result, nil
 }
 
 func (s *Service) ContextSnapshot(ctx context.Context, caller contract.Principal, req contract.ContextSnapshotRequest) (contract.ContextSnapshotResponse, *contract.Error) {

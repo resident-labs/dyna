@@ -652,6 +652,7 @@ func (a *API) table() map[contract.Method]method {
 		}
 		return a.web.login(ctx, p, req)
 	})
+	call(t, contract.MethodContextPrompt, a.service.ContextPrompt)
 	call(t, contract.MethodContextSnapshot, a.service.ContextSnapshot)
 	call(t, contract.MethodTaskStart, a.service.TaskStart)
 	call(t, contract.MethodTaskList, a.service.TaskList)

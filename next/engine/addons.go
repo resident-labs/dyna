@@ -160,7 +160,7 @@ func (s *Service) MCPAuthorize(ctx context.Context, caller contract.Principal, r
 	if req.Workspace == "" {
 		return contract.MCPAuthorizeResponse{}, invalid("workspace is required")
 	}
-	session, ok, err := s.store.CheckMCPWorkspace(ctx, caller.Session, req.Workspace)
+	session, ok, err := s.store.CheckSessionWorkspace(ctx, caller.Session, req.Workspace)
 	if err != nil {
 		return contract.MCPAuthorizeResponse{}, failure(err)
 	}
