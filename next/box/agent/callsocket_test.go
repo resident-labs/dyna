@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/MichaelKinsy/PiG/coding/extension"
@@ -293,9 +294,46 @@ func TestPiGBashEndPostAndTaskCompletedFromToolResult(t *testing.T) {
 	}
 }
 
+func TestCallSignalStateSealDrainsAdmitted(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		state := &callSignalState{turn: "turn_gate", canEndTurn: true}
+		state.cond = sync.NewCond(&state.mu)
+		if ok, sealed := state.admitEndTurn(); !ok || sealed {
+			t.Fatalf("first admitEndTurn = (%v, %v), want (true, false)", ok, sealed)
+		}
+		sealDone := make(chan []contract.EventID, 1)
+		go func() {
+			posts, _ := state.seal()
+			sealDone <- posts
+		}()
+		synctest.Wait()
+
+		select {
+		case got := <-sealDone:
+			t.Fatalf("seal returned before finishEndTurn: %v", got)
+		default:
+		}
+		if ok, sealed := state.admitEndTurn(); ok || !sealed {
+			t.Fatalf("second admitEndTurn while sealing = (%v, %v), want (false, true)", ok, sealed)
+		}
+
+		state.finishEndTurn("ev_gated")
+		synctest.Wait()
+		if got := <-sealDone; !reflect.DeepEqual(got, []contract.EventID{"ev_gated"}) {
+			t.Fatalf("seal missed admitted endTurn post: got %v, want [ev_gated]", got)
+		}
+	})
+}
+
 func TestSessionCallSocketSealWaitsForAdmittedEndTurn(t *testing.T) {
 	entered := make(chan struct{})
+	enterOnce := sync.OnceFunc(func() { close(entered) })
 	release := make(chan struct{})
+	releaseOnce := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(releaseOnce)
+
+	var afterSealReached sync.Mutex
+	var postSealHits int
 	client := fileClient(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		var req contract.PostRequest
@@ -303,11 +341,16 @@ func TestSessionCallSocketSealWaitsForAdmittedEndTurn(t *testing.T) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		if req.EndTurn {
-			close(entered)
+		if req.EndTurn && req.Text == "final" {
+			enterOnce()
 			<-release
 			_ = json.NewEncoder(w).Encode(contract.PostResponse{Event: "ev_gated", Seq: 1, EndedTurn: "turn_gate"})
 			return
+		}
+		if req.EndTurn && req.Text == "after-seal" {
+			afterSealReached.Lock()
+			postSealHits++
+			afterSealReached.Unlock()
 		}
 		_ = json.NewEncoder(w).Encode(contract.PostResponse{Event: "ev_normal", Seq: 2})
 	})
@@ -344,23 +387,7 @@ func TestSessionCallSocketSealWaitsForAdmittedEndTurn(t *testing.T) {
 		sealDone <- posts
 	}()
 
-	// While Seal waits for the admitted endTurn post, a second endTurn post is rejected immediately (403)
-	// and a normal progress post still succeeds without blocking.
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		resp, err := httpClient.Post("http://dyna/v1/post", "application/json", strings.NewReader(`{"text":"second","endTurn":true}`))
-		if err != nil {
-			t.Fatal(err)
-		}
-		resp.Body.Close()
-		if resp.StatusCode == http.StatusForbidden {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("second endTurn was not rejected after Seal started: status=%d", resp.StatusCode)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	// While Seal waits for the admitted endTurn post, a normal progress post succeeds without blocking.
 	resp, err := httpClient.Post("http://dyna/v1/post", "application/json", strings.NewReader(`{"text":"normal progress"}`))
 	if err != nil {
 		t.Fatal(err)
@@ -375,13 +402,28 @@ func TestSessionCallSocketSealWaitsForAdmittedEndTurn(t *testing.T) {
 	default:
 	}
 
-	close(release)
+	releaseOnce()
 	if code := <-postDone; code != http.StatusOK {
 		t.Fatalf("admitted endTurn status=%d, want 200", code)
 	}
 	got := <-sealDone
 	if !reflect.DeepEqual(got, []contract.EventID{"ev_gated"}) {
 		t.Fatalf("Seal missed admitted endTurn post: got %v, want [ev_gated]", got)
+	}
+
+	// Once sealed, any subsequent endTurn post is rejected with 403 before reaching the engine.
+	resp, err = httpClient.Post("http://dyna/v1/post", "application/json", strings.NewReader(`{"text":"after-seal","endTurn":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("post-seal endTurn status=%d, want 403", resp.StatusCode)
+	}
+	afterSealReached.Lock()
+	defer afterSealReached.Unlock()
+	if postSealHits != 0 {
+		t.Fatalf("post-seal endTurn reached engine %d times, want 0", postSealHits)
 	}
 }
 
