@@ -20,7 +20,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// deploy-trial runs this from the staged tree, including after installation.
+// deploy-trial prepares with the staged binary and verifies with the installed one.
 // The ticket has no account, provider credentials or conversation contents.
 func runtimeUpgradeCommand(socket *string) *cobra.Command {
 	var l box.Layout

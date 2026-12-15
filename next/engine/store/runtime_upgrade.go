@@ -279,6 +279,11 @@ func (s *Store) FenceRuntimePreview(ctx context.Context, expected RuntimeTicket)
 		candidates = p.TerminalCandidates
 		return nil
 	})
+	if err != nil && t.ID != "" {
+		// A lost owner connection can cancel Commit after the writer closed
+		// admission. Do not strand pending deliveries without an expiry wake.
+		return RuntimeTicket{}, errors.Join(err, s.ReleaseRuntimeFence(context.Background(), t.ID))
+	}
 	if err == nil {
 		time.AfterFunc(time.Until(time.UnixMilli(t.Deadline)), func() { _ = s.ReleaseRuntimeFence(context.Background(), t.ID) })
 		// WakeTerminal is now fenced. Read the in-memory holds outside the
