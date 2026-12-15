@@ -162,6 +162,10 @@ Your workspace tools are read, write, edit, bash and job. Use bash for Dyna, Git
 // Core is the part every agent shares, a workflow worker included: the intro, how work goes, working on your own, tools and shared files.
 var Core = strings.Join([]string{promptIntro, promptHow, promptTools, promptScratch, promptFiles}, "\n\n")
 
+// SessionPrefix is safe to install for the lifetime of a session. Keep role,
+// location, tool grants and everything read from the workspace out of it.
+var SessionPrefix = Core + "\n\n" + promptSandboxTools + "\n\nAfter a summary, run `dyna context show preamble` for your current role and session instructions and `dyna context show skills` for available skills. Use read on the listed SKILL.md path."
+
 // CoreAgent describes a workflow agent’s workspace, never its parent’s commands.
 var CoreAgent = Core + "\n\n" + `# Sandbox tools
 
@@ -236,7 +240,7 @@ func Session(v Vars) string {
 		session = append(session, fmt.Sprintf("Your box has %d %s and %d GiB of memory; run heavy builds on a larger box or CI.", v.CPUs, cpus, v.MemBytes/box.GiB))
 	}
 	parts := []string{
-		Core, promptSandboxTools, promptGit, promptDelegation, role, communication,
+		SessionPrefix, promptGit, promptDelegation, role, communication,
 		promptAcrossHeading + "\n" + strings.Join(across, "\n"),
 		"# This session\n\n" + strings.Join(session, "\n"),
 	}

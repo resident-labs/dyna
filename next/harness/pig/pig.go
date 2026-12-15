@@ -502,27 +502,37 @@ func (h *Harness) Compact(ctx context.Context, over int64) (harness.Compaction, 
 	return compaction, nil
 }
 
-// SetPromptSections sets the turn's context sections, after the ones PiG builds. The first request holds them in its
-// system prompt, and a later change reaches the model as a context update before the next request (dyna patch P5).
-func (h *Harness) SetPromptSections(_ context.Context, sections []contract.ContextSection) error {
+// HostPromptSections separates the engine's unwrapped preamble from the
+// ordered model, workspace and session sections that PiG tags by name.
+// Both the PiG session and the ACP renderer take their inputs here.
+func HostPromptSections(model string, sections []contract.ContextSection) (*string, ai.OrderedSections) {
+	var preamble *string
 	host := make(ai.OrderedSections, 0, len(sections)+1)
-	if h.modelInstructions != "" {
-		host = append(host, ai.PromptSection{Name: "model_instructions", Value: &h.modelInstructions})
+	if model != "" {
+		host = append(host, ai.PromptSection{Name: "model_instructions", Value: &model})
 	}
 	for _, section := range sections {
 		if section.Key == contract.ContextPreamble {
-			// PiG reserves preamble for the unwrapped head. Update its source,
-			// not the transcript: P5 diffs against what the model already holds.
-			base := h.session.GetSystemPromptOptions()
-			if base.CustomPrompt != section.Text {
-				h.session.SetSystemPromptResources(coding.SystemPromptResources{
-					CustomPrompt: section.Text, CustomPromptSet: true,
-					ContextFiles: base.ContextFiles, Skills: base.Skills,
-				})
-			}
+			preamble = &section.Text
 			continue
 		}
 		host = append(host, ai.PromptSection{Name: string(section.Key), Value: &section.Text})
+	}
+	return preamble, host
+}
+
+// SetPromptSections sets the turn's context sections, after the ones PiG builds. The first request holds them in its
+// system prompt, and a later change reaches the model as a context update before the next request (dyna patch P5).
+func (h *Harness) SetPromptSections(_ context.Context, sections []contract.ContextSection) error {
+	preamble, host := HostPromptSections(h.modelInstructions, sections)
+	if preamble != nil {
+		base := h.session.GetSystemPromptOptions()
+		if base.CustomPrompt != *preamble {
+			h.session.SetSystemPromptResources(coding.SystemPromptResources{
+				CustomPrompt: *preamble, CustomPromptSet: true,
+				ContextFiles: base.ContextFiles, Skills: base.Skills,
+			})
+		}
 	}
 	if err := h.session.SetHostPromptSections(host); err != nil {
 		return err
