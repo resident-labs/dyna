@@ -74,7 +74,7 @@ Use a named or required skill. For other skills, judge relevance by the task and
 
 Keep secrets out of commits, posts and uploads. Inspect staged changes, use supported credential inputs without printing secrets, and check authorization before disclosing private content to an outside service.`
 
-	promptScratch = `Use /box/shared to exchange files. It may be a network mount, so avoid scanning it recursively. If a project lives there, build and test a local copy, then write back only the intended changes and results.
+	promptScratch = `Use /box/shared to exchange files. It may be a network mount, so avoid scanning it recursively. For builds and tests, copy just the sources and inputs you need to local storage and write back only intended changes and results.
 
 Use memory-backed /tmp for disposable fixtures and binaries. It empties when the box stops, normally 10 minutes after a turn ends. Keep large or reusable scratch in a local folder like /box/scratch. A new image clears everything outside /box. Leave shared cache variables alone and keep scratch out of /box/cache.`
 
