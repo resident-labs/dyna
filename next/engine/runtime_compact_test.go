@@ -158,10 +158,31 @@ func TestCompactRuntimeScopesWorkflowHistory(t *testing.T) {
 	}
 }
 
+func TestRuntimeCompactionBackwardWindows(t *testing.T) {
+	dir := t.TempDir()
+	const summary = "{\"type\":\"compaction\",\"summary\":\"latest\"}\n"
+	const old = "{\"type\":\"compaction\",\"summary\":\"outside range\"}\n"
+	for _, tail := range []int{0, 2<<20 - len(old) - len(summary)/2, 5 << 20} {
+		data := old + summary + strings.Repeat("x", tail) + "\n" + old
+		if err := os.WriteFile(filepath.Join(dir, "pig.jsonl"), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		// The newest record lacks its acknowledged newline. The previous
+		// one can straddle a read boundary or precede an oversized line.
+		got, err := runtimeCompaction(t.Context(), dir, "pig.jsonl", int64(len(old)), int64(len(data)-1))
+		if err != nil || got != "latest" {
+			t.Fatalf("tail %d: %q %v", tail, got, err)
+		}
+	}
+}
+
 func TestCompactRuntimeBudgets(t *testing.T) {
 	large := strings.Repeat("🧾", 5000)
 	n := runtimeNotes{request: "Latest input " + large + " last correction", result: "Verified " + large, goal: "Open work " + large, compact: "July " + large, recent: []string{large, large, large}}
-	got := n.render("Earlier " + large)
+	got, err := n.render(t.Context(), "Earlier "+large)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(got) > 16<<10 || !utf8.ValidString(got) {
 		t.Fatalf("invalid handoff, %d bytes", len(got))
 	}
