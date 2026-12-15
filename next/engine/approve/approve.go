@@ -20,9 +20,12 @@ var ErrInvalid = errors.New("invalid operation")
 var ErrConflict = errors.New("operation is no longer pending")
 
 type Entry struct {
-	Ephemeral bool
-	Global    bool
-	Scope     contract.Scope
+	// RunContext overrides the operation lifetime for executors that must
+	// keep serving admitted calls through the engine's shutdown drain.
+	RunContext context.Context
+	Ephemeral  bool
+	Global     bool
+	Scope      contract.Scope
 	// NoExpiry keeps a request pending until it is decided or withdrawn.
 	NoExpiry bool
 	// Holds reports whether a session holds everything requested by args.
@@ -366,11 +369,15 @@ func (s *Service) start(op contract.Operation, entry Entry, resumed bool) {
 	}
 }
 func (s *Service) run(op contract.Operation, entry Entry, resumed bool) error {
+	ctx := entry.RunContext
+	if ctx == nil {
+		ctx = s.Context
+	}
 	if !resumed {
-		changed, err := s.Store.ChangeOperation(s.Context, op, contract.OpRunning, nil, contract.Event{}, nil)
+		changed, err := s.Store.ChangeOperation(ctx, op, contract.OpRunning, nil, contract.Event{}, nil)
 		if errors.Is(err, store.ErrTaskEnded) {
 			// No claim: settle directly from approved, including on recovery.
-			return s.finish(s.Context, op, contract.OpResult{Error: err.Error(), Cause: contract.CauseStale})
+			return s.finish(ctx, op, contract.OpResult{Error: err.Error(), Cause: contract.CauseStale})
 		}
 		if err != nil {
 			return err
@@ -384,23 +391,23 @@ func (s *Service) run(op contract.Operation, entry Entry, resumed bool) error {
 	result := contract.OpResult{}
 	if resumed {
 		// A resumed run answers for its own grant: what becomes of a run whose grant is gone is the kind's to say.
-		result = entry.Resume(s.Context, op.ID, op.Args, op.By)
-	} else if err := entry.Check(s.Context, op.Args, op.By); err != nil {
+		result = entry.Resume(ctx, op.ID, op.Args, op.By)
+	} else if err := entry.Check(ctx, op.Args, op.By); err != nil {
 		result.Error = "stale: " + err.Error()
 		result.Cause = contract.CauseStale
-	} else if err := s.Store.CheckTaskAdmission(s.Context, op.By.Session); err != nil {
+	} else if err := s.Store.CheckTaskAdmission(ctx, op.By.Session); err != nil {
 		// Check can wait on a remote service. Don't execute on stale authority.
 		result = contract.OpResult{Error: err.Error(), Cause: contract.CauseStale}
 	} else {
-		result = entry.Execute(s.Context, op.ID, op.Args, op.By)
+		result = entry.Execute(ctx, op.ID, op.Args, op.By)
 	}
-	if entry.Resume != nil && s.Context.Err() != nil {
+	if entry.Resume != nil && ctx.Err() != nil {
 		// The engine is shutting down under the run, which goes on elsewhere: the next start resumes it.
 		return nil
 	}
-	err := s.finish(s.Context, op, result)
+	err := s.finish(ctx, op, result)
 	if err != nil {
-		err = s.finish(context.WithoutCancel(s.Context), op, result)
+		err = s.finish(context.WithoutCancel(ctx), op, result)
 	}
 	return err
 }
