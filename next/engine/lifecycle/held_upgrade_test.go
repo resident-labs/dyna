@@ -21,7 +21,8 @@ func TestUpgradeRetainsHeldRemovalsAndFinishesClose(t *testing.T) {
 			boxes := &closeBoxes{}
 			st, r, now, view := newClosingRigAt(t, dir, contract.BoxClosing, boxes)
 			if err := st.Write(ctx, func(tx *sql.Tx) error {
-				_, err := tx.Exec(`ALTER TABLE deliveries DROP COLUMN runtime_retry;
+				_, err := tx.Exec(`ALTER TABLE conversation_receipts DROP COLUMN confirmed_turn;
+ ALTER TABLE deliveries DROP COLUMN runtime_retry;
  UPDATE meta SET value='159' WHERE key='schema_version';
  UPDATE hosts SET state='unreachable',ssh='remote@h';
  UPDATE boxes SET slice='held-slice';
