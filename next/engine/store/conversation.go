@@ -28,10 +28,12 @@ func (s *Store) ProviderDemand(ctx context.Context, provider contract.AccountPro
 // ConversationBinding is the engine's decision, not input from the native runtime.
 // Effort and the compaction trigger apply to this turn, but don't change ownership.
 type ConversationBinding struct {
-	Model         contract.ModelChoice
-	Harness       contract.Harness
-	Activation    private.Activation
-	ToolPolicy    string
+	Model      contract.ModelChoice
+	Harness    contract.Harness
+	Activation private.Activation
+	ToolPolicy string
+	// A persistent named agent can outlive its workflow node history.
+	AgentProfile  contract.ProfileName `json:",omitempty"`
 	CompactTokens int
 	// Preflight belongs to this turn and worker process, not the model choice.
 	Preflight RuntimePreflight `json:",omitempty"`

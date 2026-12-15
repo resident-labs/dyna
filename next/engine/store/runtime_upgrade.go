@@ -379,8 +379,12 @@ func PrepareRuntimeUpgrade(ctx context.Context, l box.Layout, t RuntimeTicket, c
 	sources, err := queryAll(ctx, db, func(r scanner) (c runtimeCheckpoint, err error) {
 		err = r.Scan(&c.Session, &c.Agent, &c.Profile)
 		return
-	}, `SELECT c.session,'',s.profile FROM session_conversations c JOIN sessions s ON s.id=c.session WHERE s.state='open' AND c.generation<>''
- UNION ALL SELECT c.session,c.name,n.profile FROM agent_conversations c JOIN sessions s ON s.id=c.session JOIN agents a ON a.id=c.agent JOIN wf_nodes n ON n.run=a.run AND n.key=a.node WHERE c.name LIKE 'wf-%' AND s.state='open'`)
+	}, `SELECT c.session,'',s.profile FROM session_conversations c JOIN sessions s ON s.id=c.session
+ JOIN turns t ON t.id=c.turn WHERE s.state='open' AND c.generation<>''
+ AND NOT EXISTS(SELECT 1 FROM events e INDEXED BY events_type_seq WHERE e.type='session.profile_changed'
+ AND e.seq>t.started_seq AND json_extract(CAST(e.body AS TEXT),'$.session')=s.id)
+ UNION ALL SELECT c.session,c.name,'' FROM agent_conversations c JOIN sessions s ON s.id=c.session
+ WHERE c.name LIKE 'wf-%' AND c.provider<>'' AND s.state='open'`)
 	if err != nil {
 		return err
 	}
@@ -391,6 +395,7 @@ func PrepareRuntimeUpgrade(ctx context.Context, l box.Layout, t RuntimeTicket, c
 			c, err = sessionConversation(ctx, db, cp.Session)
 		} else {
 			c, err = agentConversation(ctx, db, cp.Session, cp.Agent)
+			cp.Profile = c.AgentProfile
 		}
 		if err != nil {
 			return err
@@ -407,9 +412,13 @@ func PrepareRuntimeUpgrade(ctx context.Context, l box.Layout, t RuntimeTicket, c
 		if pending != 0 {
 			origin.Generation = pending
 		}
+		// An unrelated account switch owns its own conversation transition.
 		if !slices.Contains(plan.Sources, origin) {
 			continue
-		} // Already displaced by an unrelated switch.
+		}
+		if cp.Profile == "" {
+			return fmt.Errorf("missing source profile for %s %s", cp.Session, cp.Agent)
+		}
 		cp.Provider, cp.Generation = origin.Provider, c.Generation
 		cp.Summary, err = compact(ctx, st, l, cp.Session, cp.Agent, c, last)
 		if err != nil {

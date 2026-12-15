@@ -167,6 +167,9 @@ func (s *Store) DispatchAgent(ctx context.Context, session contract.SessionID, r
 		if name != turn.Name {
 			return ErrTurnConflict
 		}
+		if turn.Persist {
+			c.AgentProfile = profile
+		}
 		c.ToolPolicy = "workflow"
 		tools := contract.AgentTools
 		if readOnly {

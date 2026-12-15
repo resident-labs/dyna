@@ -189,3 +189,78 @@ func TestRuntimeUpgradeFenceKeepsRealInput(t *testing.T) {
 		t.Fatalf("duplicate: %+v %v", c, inputs)
 	}
 }
+
+func TestRuntimeUpgradeFencesWorkflowTakeAndKeepsArrival(t *testing.T) {
+	r := newHandoffRig(t)
+	ctx := t.Context()
+	r.s.activateForTurn(t, contract.ProviderOpenAI, "acct", r.now)
+	if _, err := r.s.RecordEngineStart(ctx, "v1", r.now); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := r.s.ProviderActivations(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, _, err := r.s.InsertWorkflow2Run(ctx, Workflow2Run{ID: "run", Room: "r", Session: "s", Name: "inbox", Inbox: true, Started: r.now}, &Workflow2Placement{Parent: "p", Revision: snap.Revision})
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview, err := PreviewRuntimeUpgrade(ctx, filepath.Dir(r.s.lock.Name()), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if preview.Check() == nil {
+		t.Fatal("bootstrap admitted idle workflow")
+	}
+	if _, err := r.s.writer.Exec(`INSERT INTO meta(key,value) VALUES('runtime_major','1')`); err != nil {
+		t.Fatal(err)
+	}
+	ticket, err := r.s.FenceRuntimeUpgrade(ctx, 2, "candidate")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.s.AddWorkflow2Item(ctx, Workflow2NewItem{ID: "item", Room: "r", Name: "inbox", Text: "pending", At: r.now}); err != nil {
+		t.Fatal(err)
+	}
+	if items, _, err := r.s.TakeWorkflow2Items(ctx, run, 1, false, r.now); err != nil || len(items) != 0 {
+		t.Fatalf("took during fence: %+v %v", items, err)
+	}
+	if err := r.s.ReleaseRuntimeFence(ctx, ticket.ID); err != nil {
+		t.Fatal(err)
+	}
+	if items, _, err := r.s.TakeWorkflow2Items(ctx, run, 1, false, r.now); err != nil || len(items) != 1 || items[0].ID != "item" {
+		t.Fatalf("arrival lost: %+v %v", items, err)
+	}
+}
+
+func TestRuntimeUpgradeCheckpointRequiresExactAgentAndProfile(t *testing.T) {
+	r := newHandoffRig(t)
+	ctx := t.Context()
+	prev := Conversation{ConversationBinding: ConversationBinding{Harness: contract.HarnessPig, Model: contract.ModelChoice{Provider: contract.ModelProviderOpenAI, ID: "m"}, Activation: r.s.activateForTurn(t, contract.ProviderOpenAI, "a", r.now)}}
+	prev.Generation = "old"
+	next := prev
+	next.Generation = "new"
+	next.Activation.Generation++
+	if err := r.s.Write(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`INSERT INTO runtime_checkpoints VALUES('s','wf-a','old','profile',?,'private')`, next.Activation.Generation); err != nil {
+			return err
+		}
+		for _, tc := range []struct{ key, profile, account, model, want string }{
+			{"wf-b", "profile", "a", "m", ""}, {"wf-a", "other", "a", "m", ""}, {"wf-a", "profile", "b", "m", ""}, {"wf-a", "profile", "a", "other", ""}, {"wf-a", "profile", "a", "m", "private"}, {"wf-a", "profile", "a", "m", ""},
+		} {
+			n := next
+			n.Activation.Account = contract.AccountID(tc.account)
+			n.Model.ID = tc.model
+			got, err := claimRuntimeCheckpoint(ctx, tx, "s", tc.key, contract.ProfileName(tc.profile), prev, n)
+			if err != nil {
+				return err
+			}
+			if got != tc.want {
+				t.Errorf("%+v got %q", tc, got)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
