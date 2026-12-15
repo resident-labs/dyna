@@ -10,27 +10,27 @@ import (
 	"net/http/httputil"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
-
-	"golang.org/x/sys/unix"
 )
 
 // Route temporarily fronts an existing share forward. metadata is a private
 // hard link to the master's socket, bulk a second SSH forward to the same DAV
-// server. Both names belong to this registration and must never be reused.
-func Route(ctx context.Context, listen, metadata, bulk string, ready io.Writer) (result error) {
-	if !filepath.IsAbs(listen) || !filepath.IsAbs(metadata) || !filepath.IsAbs(bulk) || filepath.Clean(listen) == filepath.Clean(metadata) {
+// server. The host owns metadata for the life of the master and bulk for this launch.
+func Route(ctx context.Context, listen, metadata, bulk string, ready io.Writer) error {
+	listen, metadata, bulk = filepath.Clean(listen), filepath.Clean(metadata), filepath.Clean(bulk)
+	if !filepath.IsAbs(listen) || !filepath.IsAbs(metadata) || !filepath.IsAbs(bulk) || listen == metadata || listen == bulk {
 		return errors.New("expected absolute, distinct share socket paths")
 	}
-	master, err := os.Lstat(metadata)
+	master, err := privateSocket(metadata)
 	if err != nil {
 		return err
 	}
-	data, err := os.Lstat(bulk)
+	data, err := privateSocket(bulk)
 	if err != nil {
 		return err
 	}
-	if master.Mode()&os.ModeSocket == 0 || data.Mode()&os.ModeSocket == 0 || os.SameFile(master, data) {
+	if os.SameFile(master, data) {
 		return errors.New("expected two distinct share sockets")
 	}
 
@@ -47,7 +47,7 @@ func Route(ctx context.Context, listen, metadata, bulk string, ready io.Writer) 
 		return err
 	}
 	removeOurs := func(path string) {
-		if info, err := os.Lstat(path); err == nil && os.SameFile(info, ours) {
+		if sameSocket(path, ours) {
 			os.Remove(path)
 		}
 	}
@@ -61,72 +61,108 @@ func Route(ctx context.Context, listen, metadata, bulk string, ready io.Writer) 
 	if err := os.Link(staged, witness); err != nil {
 		return err
 	}
-	defer removeOurs(witness)
+	defer func() {
+		if !sameSocket(listen, ours) {
+			removeOurs(witness)
+		}
+	}()
 
 	// The host takes this same lock before removing a previous forward. An old
 	// SSH command arriving or exiting late must never displace its successor.
-	swap := func(from string, source, current os.FileInfo) error {
-		lock, err := os.OpenFile(listen+".lock", os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW, 0600)
+	swap := func(install bool) error {
+		lock, err := os.OpenFile(listen+".lock", os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
 		if err != nil {
 			return err
 		}
 		defer lock.Close()
-		if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX); err != nil {
+		if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
 			return err
 		}
-		expected := map[string]os.FileInfo{listen: current, from: source, metadata: master}
-		if from == staged {
-			expected[bulk], expected[witness] = data, ours
+		if !sameSocket(metadata, master) {
+			return errors.New("share master changed")
 		}
-		for path, expected := range expected {
-			info, err := os.Lstat(path)
-			if err != nil {
-				return err
-			}
-			if !os.SameFile(info, expected) {
+		if install {
+			if !sameSocket(listen, master) || !sameSocket(staged, ours) || !sameSocket(bulk, data) || !sameSocket(witness, ours) {
 				return errors.New("share forward changed")
 			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+		} else {
+			if !sameSocket(listen, ours) {
+				return nil
+			}
+			// Leave the private master link available to in-flight writes and a successor.
+			if err := os.Link(metadata, staged); err != nil {
+				return err
+			}
+			defer func() {
+				if sameSocket(staged, master) {
+					os.Remove(staged)
+				}
+			}()
 		}
-		if from == staged && ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return os.Rename(from, listen)
+		return os.Rename(staged, listen)
 	}
-	if err := swap(staged, ours, master); err != nil {
-		return err
-	}
-	defer func() { result = errors.Join(result, swap(metadata, master, ours)) }()
 
 	// A single mount connection can alternate GET, PROPFIND and writes. Select
 	// the upstream per request, never from a client-supplied host or URL.
 	get := shareProxy(bulk, data, false)
 	meta := shareProxy(metadata, master, false)
-	// A fresh connection prevents net/http from replaying mutations, even
-	// bodyless ones carrying an Idempotency-Key, on a stale idle connection.
-	write := shareProxy(metadata, master, true)
+	// Go considers even a bodyless mutation replayable if it carries an
+	// idempotency key. Only these requests need a fresh upstream connection.
+	fresh := shareProxy(metadata, master, true)
 	defer get.Transport.(*http.Transport).CloseIdleConnections()
 	defer meta.Transport.(*http.Transport).CloseIdleConnections()
 	server := &http.Server{ReadHeaderTimeout: 30 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.Method {
-		case http.MethodGet:
-			get.ServeHTTP(w, r)
-		case http.MethodHead, http.MethodOptions, "PROPFIND":
-			meta.ServeHTTP(w, r)
+		switch {
+		case r.Method == http.MethodGet:
+			// The secondary is going away. Don't wait for it during the write drain.
+			request, cancel := context.WithCancel(r.Context())
+			defer cancel()
+			stop := context.AfterFunc(ctx, cancel)
+			defer stop()
+			get.ServeHTTP(w, r.WithContext(request))
+		case r.Header["Idempotency-Key"] != nil || r.Header["X-Idempotency-Key"] != nil:
+			fresh.ServeHTTP(w, r)
 		default:
-			write.ServeHTTP(w, r)
+			meta.ServeHTTP(w, r)
 		}
 	})}
-	if _, err := io.WriteString(ready, "ready\n"); err != nil {
+	if err := swap(true); err != nil {
 		return err
 	}
 	defer server.Close()
-	stop := context.AfterFunc(ctx, func() { listener.Close() })
-	defer stop()
-	err = server.Serve(listener)
-	if ctx.Err() != nil && errors.Is(err, net.ErrClosed) {
-		return nil
+	if _, err = io.WriteString(ready, "ready\n"); err == nil {
+		done := make(chan error, 1)
+		go func() { done <- server.Serve(listener) }()
+		select {
+		case err = <-done:
+		case <-ctx.Done():
+		}
 	}
-	return err
+	// Restore the public path before closing our listener. A PUT already
+	// accepted on it can still finish over the independent master.
+	rollback := swap(false)
+	drain, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	return errors.Join(err, rollback, server.Shutdown(drain))
+}
+
+func privateSocket(path string) (os.FileInfo, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if info.Mode()&os.ModeSocket == 0 || info.Mode().Perm()&0077 != 0 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
+		return nil, errors.New("expected a private SSH forward owned by this user")
+	}
+	return info, nil
+}
+
+func sameSocket(path string, expected os.FileInfo) bool {
+	info, err := os.Lstat(path)
+	return err == nil && os.SameFile(info, expected)
 }
 
 func shareProxy(path string, original os.FileInfo, fresh bool) *httputil.ReverseProxy {
@@ -137,11 +173,7 @@ func shareProxy(path string, original os.FileInfo, fresh bool) *httputil.Reverse
 			p.Out.Host = p.In.Host
 		},
 		Transport: &http.Transport{DisableCompression: true, DisableKeepAlives: fresh, IdleConnTimeout: 90 * time.Second, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			info, err := os.Lstat(path)
-			if err != nil {
-				return nil, err
-			}
-			if !os.SameFile(info, original) {
+			if !sameSocket(path, original) {
 				return nil, errors.New("share socket replaced")
 			}
 			return (&net.Dialer{}).DialContext(ctx, "unix", path)
