@@ -94,6 +94,11 @@ func EvaluateHookInput(raw []byte, allowedServers []string) HookDecision {
 	if isAllowedTool(name, args, allowedServers, os.Getenv(SearchWebEnv) == "1") {
 		return HookDecision{Decision: "allow"}
 	}
+	if name == "read_file" && slices.Contains(allowedServers, "sandbox") {
+		// The CLI points at runtime-local schema files even when the session
+		// has no filesystem access there. Give the equivalent scoped lookup.
+		deny.Reason = `Native reads are disabled. For .../mcp/SERVER/TOOL.json use call_mcp_tool {"ServerName":"sandbox","ToolName":"tool_search","Arguments":{"server":"SERVER","tool":"TOOL"}}. For workspace files use sandbox read with {"path":"..."}.`
+	}
 	return deny
 }
 

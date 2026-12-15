@@ -294,6 +294,7 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 			break
 		}
 		cfg := w.agyConfig(hello, home, cwd, sessions, resume, servers)
+		cfg.DynaActions = dyna.ActionIndex()
 		cfg.Notice, cfg.ReadFiles, cfg.SearchWeb = notice, remote.ReadFiles, hello.SearchWeb
 		cfg.RestoreSkills, cfg.RestoreToolHelp = client.restoreSkills, discovery.help
 		session, err := startAgySession(startup, cfg, activity)

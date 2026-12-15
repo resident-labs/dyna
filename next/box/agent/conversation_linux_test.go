@@ -500,6 +500,15 @@ func testConversation(t *testing.T, adapter contract.Harness) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// AGY gets the action index on first use and again after compaction,
+		// not on every prompt. Vibe discovers its own tools.
+		wantIndex := 0
+		if adapter == contract.HarnessAgy {
+			wantIndex = 2
+		}
+		if got := bytes.Count(wire, []byte("session: close(session)")); got != wantIndex {
+			t.Errorf("action index appeared %d times, want %d", got, wantIndex)
+		}
 		if bytes.Count(wire, []byte("verified skill")) != 1 || bytes.Count(wire, []byte(`\"tool\":\"post\"`)) != 1 || bytes.Contains(wire, []byte(`\"tool\":\"read\"`)) != (adapter == contract.HarnessAgy) {
 			t.Error("missing, duplicated or out-of-scope restored context after parking")
 		}

@@ -625,10 +625,10 @@ func TestLazyToolDiscoveryUsesGrantedHelpInsteadOfProviderFiles(t *testing.T) {
 		{"", true}, {"", false}, {"Use only your scoped tools.", true}, {"Use only your scoped tools.", false},
 	} {
 		// A room server may take the name github without offering Dyna's help.
-		h := Harness{cfg: Config{MCPServers: []MCPServer{{Name: "github"}}, GitHub: tc.builtinGitHub, ToolInstructions: tc.role}}
+		h := Harness{cfg: Config{MCPServers: []MCPServer{{Name: "github"}}, GitHub: tc.builtinGitHub, ToolInstructions: tc.role, DynaActions: "session: start(name, profile)"}}
 		got := h.preamble()
 		if !strings.Contains(got, `"ToolName":"tool_search"`) || !strings.Contains(got, "Ignore paths to Antigravity's MCP schemas") || strings.Contains(got, "including MCP schema files") ||
-			strings.Contains(got, dyna) != (tc.role == "") || strings.Contains(got, github) != tc.builtinGitHub {
+			strings.Contains(got, dyna) != (tc.role == "") || strings.Contains(got, h.cfg.DynaActions) != (tc.role == "") || strings.Contains(got, github) != tc.builtinGitHub {
 			t.Errorf("role %q, built-in GitHub %t: %s", tc.role, tc.builtinGitHub, got)
 		}
 	}

@@ -42,6 +42,9 @@ type Config struct {
 	// orchestrationInstructions.ts t3AcpPromptWithInstructions, adapter.ts:10022). ModelInstructions are a context section,
 	// resent when TransferModel changes them.
 	Instructions, ModelInstructions string
+	// DynaActions is the main session's registry index, separate from the
+	// engine preamble which can be replaced at each turn.
+	DynaActions string
 	// ToolInstructions replaces main-session tool guidance for scoped workers.
 	ToolInstructions string
 	// CollectClosingTexts keeps whole closing replies for a workflow result schema.

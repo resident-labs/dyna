@@ -209,3 +209,56 @@ func TestHelpIsAgyOnly(t *testing.T) {
 		t.Fatalf("the full endpoint answered help: %s", got)
 	}
 }
+
+func TestActionIndexMatchesSessionTools(t *testing.T) {
+	for _, discord := range []bool{false, true} {
+		s, err := New(nil, nil, post.Preparer{}, discord)
+		if err != nil {
+			t.Fatal(err)
+		}
+		index := s.ActionIndex()
+		t.Logf("discord=%t, %d bytes\n%s", discord, len(index), index)
+		if strings.Contains(index, "discord: ") != discord || index != s.ActionIndex() {
+			t.Fatal("unstable or out-of-scope index")
+		}
+		lines := strings.Split(index, "\n")
+		if len(lines) != len(s.list) {
+			t.Fatal("expected one line per visible tool")
+		}
+		for i, tool := range s.list {
+			if !strings.HasPrefix(lines[i], tool.Name+": ") {
+				t.Fatal(lines[i])
+			}
+			for verb := range s.actions[tool.Name] {
+				if !strings.Contains(lines[i], " "+verb+"(") {
+					t.Errorf("missing %s in %s", verb, lines[i])
+				}
+			}
+		}
+		for _, want := range []string{"session: close(session)", "start(brief, clientId, compose, doneWhen, goal, gpu:integer, host, name, parent, profile, repo, room, sameHost:boolean, size)", "post: send(", "mentions:array", "done(drop:boolean, goal, room, summary)"} {
+			if !strings.Contains(index, want) {
+				t.Errorf("missing %s", want)
+			}
+		}
+	}
+}
+
+func TestUnknownSessionActionShowsShapesWithoutRunningIt(t *testing.T) {
+	s, err := New(func(context.Context, contract.Method, []byte) ([]byte, *contract.Error) {
+		t.Fatal("forwarded a guessed action")
+		return nil, nil
+	}, nil, post.Preparer{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out Result
+	body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"session","arguments":{"action":"create","name":"reviewer","profile":"astra"}}}`
+	if err := json.Unmarshal(rpc(t, s.Agy(), body), &out); err != nil {
+		t.Fatal(err)
+	}
+	var problem contract.Error
+	if err := json.Unmarshal(out.StructuredContent, &problem); err != nil || !out.IsError || problem.Code != contract.ErrUnknownAction || !strings.Contains(problem.Message, "start(brief,") || !strings.Contains(problem.Message, `{"action":"help"}`) || len(problem.Message) > 1024 {
+		t.Fatal(problem, err)
+	}
+	t.Logf("session.create refusal: %d bytes", len(problem.Message))
+}

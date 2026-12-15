@@ -32,14 +32,19 @@ const discoveryLine = "Use `call_mcp_tool`. To find tools, pass `" +
 	"`. Add `server` to narrow the search. For one tool's full description and input schema, replace `Arguments` with `" +
 	`{"server":"...","tool":"..."}` + "`. Call the tool on its own server. Ignore paths to Antigravity's MCP schemas and `.system_generated` files. The sandbox cannot read them. Native `read_file`, `list_resources` and `read_resource` are disabled."
 
-const helpLine = "Before first using a `dyna` tool, check its actions and fields with `tool_search` or pass `" + `{"action":"help"}` + "` to the tool itself."
+const helpLine = `For a Dyna tool's requirements and limits, call it with {"action":"help"}.`
+
+const actionKey = `ServerName "dyna". Each line lists ToolName: action(accepted fields). Fields are named, not positional. Unmarked types are strings. Put action and fields together in Arguments.
+Start a child: {"ServerName":"dyna","ToolName":"session","Arguments":{"action":"start","name":"reviewer","profile":"...","brief":"..."}}
+Message a session: {"ServerName":"dyna","ToolName":"post","Arguments":{"action":"send","mentions":["reviewer"],"text":"..."}}`
 
 const githubHelpLine = "For GitHub help use `tool_search` with `" + `{"server":"github","tool":"pull_request_read"}` + "` for example. It reads `github_help` for you."
 
 const sandboxLine = "Antigravity's built-in local and orchestration tools (`write_file`, `edit_file`, `run_command`, `manage_task`, `schedule`, `update_steps`, subagents, `swarm`, `run_workflow`) are disabled. Use only the configured MCP servers.\n" +
 	"For workspace files and shell, use `call_mcp_tool` with `ServerName: \"sandbox\"` and these arguments:\n" +
 	"- `read`: `{path, offset?, limit?}` | `write`: `{path, content}` | `edit`: `{path, edits: [{oldText, newText}]}`\n" +
-	"- `bash`: `{command, cwd?, host?, description?, timeout?}` | `job`: `{action: \"output\"|\"stop\"|\"list\", job?}` (`job` required for `output`/`stop`)"
+	"- `bash`: `{command, cwd?, host?, description?, timeout?}` | `job`: `{action: \"output\"|\"stop\"|\"list\", job?}` (`job` required for `output`/`stop`)\n" +
+	`Run on a granted host with bash {"command":"...","host":"..."}. For a running job use job {"action":"output","job":"job_..."} or {"action":"stop","job":"job_..."}.`
 
 // told is what this native conversation acknowledged since its last compaction (T3 adapter.ts
 // promptInstructionStates, promptRuntimeInstructions, deliveredAppContext, compactionMarkers). gen changes on a reset, so a
@@ -62,7 +67,10 @@ func (h *Harness) preamble() string {
 	if h.cfg.ToolInstructions != "" {
 		parts = append(parts, h.cfg.ToolInstructions)
 	} else {
-		parts = append(parts, askOwnerLine, helpLine, sandboxLine)
+		parts = append(parts, askOwnerLine, sandboxLine, helpLine)
+		if h.cfg.DynaActions != "" {
+			parts = append(parts, actionKey+"\n"+h.cfg.DynaActions)
+		}
 		if h.cfg.SearchWeb {
 			parts = append(parts, "The sole built-in exception is `search_web`.")
 		}
