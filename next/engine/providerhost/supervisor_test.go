@@ -598,6 +598,9 @@ func TestSmokeUsesNoVendorOrWorkspaceAndVerifiesRemoval(t *testing.T) {
 	if err := Smoke(t.Context(), io.Discard, false); err == nil || !strings.Contains(err.Error(), "smoke cleanup") {
 		t.Fatalf("unverified cleanup: %v", err)
 	}
+	if dirs, err := filepath.Glob(filepath.Join(os.Getenv("XDG_CACHE_HOME"), "dyna-provider-smoke-*", "provider-scratch", "*")); err != nil || len(dirs) != 1 {
+		t.Fatal("removed the fixture under a possibly live container")
+	}
 }
 
 func TestStopRequiresReceiptedIDGoneAfterRename(t *testing.T) {
