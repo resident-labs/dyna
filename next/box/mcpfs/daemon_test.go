@@ -4,12 +4,44 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestHealthTimesOutOnUnresponsiveDaemon(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "control.sock")
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	// The kernel accepts the connection but the daemon never replies.
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	if err := Health(ctx, path); !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+		t.Fatalf("health probe did not enforce its own timeout: err=%v caller=%v", err, ctx.Err())
+	}
+}
+
+func TestBridgeRejectsUnmountedTree(t *testing.T) {
+	dir := t.TempDir()
+	b := &boxBridge{socketPath: filepath.Join(dir, SocketName), treeDir: filepath.Join(dir, "tree")}
+	ln, err := net.Listen("unix", b.socketPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	if err := os.Mkdir(b.treeDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if !b.healthy(true) || b.healthy(false) {
+		t.Fatal("a live socket and bare directory must not pass the mount check")
+	}
+}
 
 func TestDaemonRegisterIsolatesScopesAndStreamsResources(t *testing.T) {
 	dir, err := os.MkdirTemp("", "dyna-mcpfs-d-")

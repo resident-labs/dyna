@@ -13,14 +13,19 @@ func TestEnsureMCPFSSaysWhyItFailed(t *testing.T) {
 	for _, tc := range []struct {
 		code      int
 		permanent bool
-	}{{1, false}, {2, true}} {
+		reason    string
+	}{
+		{1, false, "fusermount3 issue"},
+		{2, true, "fusermount3 issue"},
+		{124, false, "mcpfs daemon startup timed out after 15s"},
+	} {
 		h, err := New("user@host", t.TempDir(), "host", &runner{body: "fusermount3 issue\n", status: tc.code}, t.TempDir())
 		if err != nil {
 			t.Fatal(err)
 		}
 		err = h.EnsureMCPFS(context.Background(), box.Layout{HostData: "/host"})
 		var down box.ShareDown
-		if !errors.As(err, &down) || down.Reason != "fusermount3 issue" || down.Permanent != tc.permanent {
+		if !errors.As(err, &down) || down.Reason != tc.reason || down.Permanent != tc.permanent {
 			t.Fatalf("code=%d err=%#v", tc.code, err)
 		}
 	}
@@ -53,6 +58,9 @@ func TestEnsureAndRegisterUnregisterMCPFSCommands(t *testing.T) {
 	}
 	if len(mcpfsCmds) != 3 {
 		t.Fatalf("expected 3 mcpfs host commands, got %d: %v", len(mcpfsCmds), mcpfsCmds)
+	}
+	if !strings.Contains(mcpfsCmds[0], "'timeout' '-k' '1' '15' 'bash' '-c'") {
+		t.Fatalf("missing deadline around startup script: %s", mcpfsCmds[0])
 	}
 	if !strings.Contains(mcpfsCmds[0], "dyna-mcpfs.service") || !strings.Contains(mcpfsCmds[0], "mcpfs health") || !strings.Contains(mcpfsCmds[0], "mcpfs-start.lock") || !strings.Contains(mcpfsCmds[0], "/host/mcp/control.sock") || !strings.Contains(mcpfsCmds[0], "/host/mcp/sockets") {
 		t.Fatalf("unexpected EnsureMCPFS command: %s", mcpfsCmds[0])
