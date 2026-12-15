@@ -164,7 +164,7 @@ var Core = strings.Join([]string{promptIntro, promptHow, promptTools, promptScra
 
 // SessionPrefix is safe to install for the lifetime of a session. Keep role,
 // location, tool grants and everything read from the workspace out of it.
-var SessionPrefix = Core + "\n\n" + promptSandboxTools + "\n\nAfter a summary, run `dyna context show preamble` for your current role and session instructions and `dyna context show skills` for available skills. Use read on the listed SKILL.md path."
+var SessionPrefix = Core + "\n\n" + promptSandboxTools + "\n\n" + contract.SessionRecovery
 
 // CoreAgent describes a workflow agent’s workspace, never its parent’s commands.
 var CoreAgent = Core + "\n\n" + `# Sandbox tools

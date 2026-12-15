@@ -151,8 +151,9 @@ func TestConversationIdle(t *testing.T) {
 
 func TestRunConversationOverHTTP2(t *testing.T) {
 	for _, adapter := range []contract.Harness{contract.HarnessPig, contract.HarnessAgy, contract.HarnessVibe} {
-		t.Run(string(adapter), func(t *testing.T) { testConversation(t, adapter) })
+		t.Run(string(adapter), func(t *testing.T) { testConversation(t, adapter, false) })
 	}
+	t.Run("agy-silent-no-append", func(t *testing.T) { testConversation(t, contract.HarnessAgy, true) })
 }
 
 func fakeAgyWorker(t *testing.T, hello *contract.RuntimeHello) conversationWorker {
@@ -183,7 +184,7 @@ func fakeVibeWorker(t *testing.T, hello *contract.RuntimeHello) conversationWork
 	return conversationWorker{adapter: hello.Harness, vibeBinary: binary, accountDir: account, proxy: "127.0.0.1:1"}
 }
 
-func testConversation(t *testing.T, adapter contract.Harness) {
+func testConversation(t *testing.T, adapter contract.Harness, silent bool) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("PI_CODING_AGENT_DIR", filepath.Join(home, "pi"))
@@ -216,12 +217,16 @@ func testConversation(t *testing.T, adapter contract.Harness) {
 	worker := conversationWorker{adapter: adapter}
 	if adapter == contract.HarnessAgy {
 		worker = fakeAgyWorker(t, &hello)
-		hello.SessionPrefix = "Dyna: run dyna context show skills"
+		hello.SessionPrefix = contract.SessionRecovery
 		hello.Instructions = hello.SessionPrefix + "\n\n" + hello.Instructions
 		t.Setenv("FAKE_AGY_LOG", filepath.Join(home, "fake.log"))
 		t.Setenv("FAKE_AGY_AUTH_FAIL", "1")
 		prompts[0], prompts[1] = "say ready", "sandbox-image-compact"
 		answers = []string{"ready", "image seen", "ok"}
+		if silent {
+			t.Setenv("FAKE_AGY_NO_APPEND", "1")
+			prompts[1] = "sandbox-image-silent"
+		}
 		if err := os.WriteFile(filepath.Join(checkout, "sample.jpg"), picture.Bytes(), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -464,6 +469,7 @@ func testConversation(t *testing.T, adapter contract.Harness) {
 		}
 		start := contract.TurnStart{Turn: turn, Conversation: &contract.ConversationStart{Generation: hello.Generation, Recovery: "fresh worker"}, Inputs: []contract.TurnInput{input}, Model: hello.Model}
 		if adapter == contract.HarnessAgy {
+			start.Sections = []contract.ContextSection{{Key: "dyna_time", Text: word}}
 			start.Instructions = hello.Instructions
 		}
 		messages <- contract.BoxMessage{Body: start}
@@ -491,12 +497,18 @@ func testConversation(t *testing.T, adapter contract.Harness) {
 		t.Fatalf("missing binding: %v", err)
 	}
 	if adapter != contract.HarnessPig {
-		// The second prompt compacted. Its successor is on a new worker.
+		// The third prompt runs on a new worker after a silent or reported summary.
 		wire, err := os.ReadFile(filepath.Join(home, "fake.log"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if bytes.Count(wire, []byte("verified skill")) != 1 {
+		// A silent summary gives us no reason to reset the baseline.
+		// Even after parking, the only change should be the clock.
+		if silent {
+			if bytes.Count(wire, []byte("right compute instructions")) != 1 || bytes.Count(wire, []byte("Changed section dyna_time:")) != 2 || bytes.Contains(wire, []byte("verified skill")) {
+				t.Error("the silent summary lost its baseline or triggered a full restore")
+			}
+		} else if bytes.Count(wire, []byte("verified skill")) != 1 {
 			t.Error("missing or duplicated skill recovery")
 		}
 		setups := 0
@@ -524,7 +536,11 @@ func testConversation(t *testing.T, adapter contract.Harness) {
 				}
 				if adapter == contract.HarnessAgy {
 					setup := msg.Params.Meta.Antigravity
-					if !strings.HasPrefix(setup.SystemPrompt.Append, hello.SessionPrefix+"\n\n") || strings.Contains(setup.SystemPrompt.Append, "test worker") || !slices.Equal(setup.EagerMcpServers, []string{"sandbox"}) {
+					prefixOK := strings.HasPrefix(setup.SystemPrompt.Append, hello.SessionPrefix+"\n\n") && !strings.Contains(setup.SystemPrompt.Append, "test worker")
+					if silent {
+						prefixOK = setup.SystemPrompt.Append == ""
+					}
+					if !prefixOK || !slices.Equal(setup.EagerMcpServers, []string{"sandbox"}) {
 						t.Errorf("%s: wrong session prefix or eager servers: %+v", msg.Method, setup)
 					}
 				}
