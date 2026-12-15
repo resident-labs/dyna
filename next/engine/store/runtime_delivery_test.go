@@ -11,6 +11,61 @@ import (
 	"github.com/resident-labs/dyna/contract/private"
 )
 
+func TestRuntimeReceiptReplayedAfterOutput(t *testing.T) {
+	r := newHandoffRig(t)
+	r.computeHello("compute")
+	b := ConversationBinding{Model: contract.ModelChoice{ID: "m"}, Harness: contract.HarnessPig, Activation: r.s.activateForTurn(t, contract.ProviderOpenAI, "a", r.now)}
+	r.owner("work")
+	first, inputs := r.dispatch("first", b, false)
+	worker := private.Conversation{Session: "s", Room: "r", Generation: first.Generation, Workspace: first.Workspace, Activation: first.Activation, Model: first.Model}
+	ack := func(seq contract.DeliverySeq) error {
+		return r.s.RuntimeDeliveryDone(r.ctx, worker, first.Turn, seq)
+	}
+	if err := ack(inputs[0].Seq); err != nil {
+		t.Fatal(err)
+	}
+	r.owner("unread steer")
+	_, steer := r.dispatch("steer", b, false)
+	// The reconnect replays the start, but the worker's pending output commits
+	// before its native ledger answers that start with the same receipt.
+	_, replay := r.dispatch("resume", b, true)
+	out := contract.TurnOutputRequest{Outcome: contract.TurnCompleted}
+	r.end(first.Turn, out)
+	if err := ack(replay[0].Seq); err != nil {
+		t.Fatalf("replayed receipt: %v", err)
+	}
+	if err := ack(steer[0].Seq); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("accepted unread steer: %v", err)
+	}
+	r.now = r.now.Add(time.Second)
+	next, pending := r.dispatch("next", b, false)
+	if next.Generation != first.Generation || len(pending) != 1 || pending[0].Seq != steer[0].Seq || pending[0].Consumed {
+		t.Fatalf("unexpected work after replay: %+v %+v", next, pending)
+	}
+	r.end(first.Turn, out)
+	if err := ack(inputs[0].Seq); err != nil {
+		t.Fatalf("duplicate after next turn started: %v", err)
+	}
+	if err := ack(pending[0].Seq); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("accepted next turn's input: %v", err)
+	}
+	r.end(next.Turn, out)
+	if err := ack(pending[0].Seq); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("accepted a read on a different turn: %v", err)
+	}
+	r.now = r.now.Add(time.Second)
+	r.owner("new generation")
+	b.Model.ID = "other"
+	fresh, _ := r.dispatch("fresh", b, false)
+	if err := ack(inputs[0].Seq); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("accepted receipt from retired generation: %v", err)
+	}
+	worker.Generation, worker.Model = fresh.Generation, fresh.Model
+	if err := ack(inputs[0].Seq); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("new generation claimed an old turn: %v", err)
+	}
+}
+
 func TestRuntimeReceiptCannotConsumeAReassignedInput(t *testing.T) {
 	r := newHandoffRig(t)
 	r.computeHello("compute")
