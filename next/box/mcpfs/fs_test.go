@@ -118,7 +118,7 @@ func TestScopeLifetime(t *testing.T) {
 
 func TestResourceSnapshot(t *testing.T) {
 	var reads int
-	f := New(Options{ReadResource: func(ctx context.Context, scope, server, uri string) (io.ReadCloser, error) {
+	f := New(Options{ReadResource: func(ctx context.Context, scope, server, _, uri string) (io.ReadCloser, error) {
 		reads++
 		if scope != "box" || server != "docs" || uri != "skill://demo/SKILL.md" {
 			t.Errorf("wrong route: %s %s %s", scope, server, uri)
@@ -169,7 +169,7 @@ func TestResourceSnapshot(t *testing.T) {
 }
 
 func TestResourceFailures(t *testing.T) {
-	f := New(Options{Timeout: time.Millisecond, ReadResource: func(ctx context.Context, _, _, uri string) (io.ReadCloser, error) {
+	f := New(Options{Timeout: time.Millisecond, ReadResource: func(ctx context.Context, _, _, _, uri string) (io.ReadCloser, error) {
 		switch uri {
 		case "x://fail":
 			return nil, errors.New("server error")
@@ -203,7 +203,7 @@ func TestResourceFailures(t *testing.T) {
 
 func TestConcurrentRefresh(t *testing.T) {
 	started, resume := make(chan struct{}), make(chan struct{})
-	f := New(Options{ReadResource: func(ctx context.Context, _, _, _ string) (io.ReadCloser, error) {
+	f := New(Options{ReadResource: func(ctx context.Context, _, _, _, _ string) (io.ReadCloser, error) {
 		close(started)
 		select {
 		case <-ctx.Done():
@@ -354,7 +354,7 @@ func TestBridgeRefresh(t *testing.T) {
 func TestResourceBudgetAndRelease(t *testing.T) {
 	started, resume := make(chan struct{}), make(chan struct{})
 	reads := 0
-	f := New(Options{ReadResource: func(ctx context.Context, scope, _, _ string) (io.ReadCloser, error) {
+	f := New(Options{ReadResource: func(ctx context.Context, scope, _, _, _ string) (io.ReadCloser, error) {
 		reads++
 		if reads == 1 {
 			close(started)
@@ -416,7 +416,7 @@ func TestRevokeDuringOpen(t *testing.T) {
 	for _, op := range []string{"remove", "revoke URI", "change definition", "rebind", "scope reuse"} {
 		t.Run(op, func(t *testing.T) {
 			started, resume := make(chan struct{}), make(chan struct{})
-			f := New(Options{ReadResource: func(ctx context.Context, _, _, _ string) (io.ReadCloser, error) {
+			f := New(Options{ReadResource: func(ctx context.Context, _, _, _, _ string) (io.ReadCloser, error) {
 				close(started)
 				<-resume
 				return io.NopCloser(strings.NewReader("old")), nil
@@ -466,7 +466,7 @@ func TestRevokeDuringOpen(t *testing.T) {
 
 func TestObservedMetadata(t *testing.T) {
 	text := "hello"
-	f := New(Options{ReadResource: func(ctx context.Context, _, _, _ string) (io.ReadCloser, error) {
+	f := New(Options{ReadResource: func(ctx context.Context, _, _, _, _ string) (io.ReadCloser, error) {
 		return io.NopCloser(strings.NewReader(text)), nil
 	}})
 	if err := f.Replace("box", servers()); err != nil {

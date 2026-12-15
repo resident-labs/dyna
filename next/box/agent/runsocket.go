@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -118,6 +119,14 @@ func (c *Client) agentSocketHandler(id contract.AgentID) http.Handler {
 		body, err := io.ReadAll(io.LimitReader(r.Body, outgoingLimit))
 		if err != nil {
 			refuse(w, http.StatusBadRequest, &contract.Error{Code: contract.ErrInvalid, Message: err.Error()})
+			return
+		}
+		if r.URL.Path == contract.MCPInvokePath || r.URL.Path == contract.MCPReadPath || r.URL.Path == contract.MCPCatalogPath {
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			c.handleBoxMCP(w, r, refuse, contract.MCPAuthorizeRequest{
+				Workspace: c.workspace,
+				Agent:     id,
+			})
 			return
 		}
 		if contract.Method(method) == contract.MethodPost {

@@ -290,6 +290,12 @@ func (c *Client) sessionCallHandler(state *callSignalState) http.Handler {
 				return
 			}
 			writeRaw(w, status, hdr, data)
+		case contract.MCPInvokePath, contract.MCPReadPath, contract.MCPCatalogPath:
+			c.handleBoxMCP(w, r, refuse, contract.MCPAuthorizeRequest{
+				Workspace:  c.workspace,
+				Turn:       state.turn,
+				ToolCallID: state.root,
+			})
 		default:
 			proxy.ServeHTTP(w, r)
 		}

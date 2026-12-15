@@ -62,15 +62,18 @@ func TestRoomMCPCallsAreTheConversationsGrant(t *testing.T) {
 	})
 	web := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return upstream }, nil))
 	t.Cleanup(web.Close)
+	mcpServers := map[string]compute.MCPServer{}
 	for _, req := range []contract.MCPAddRequest{
 		{Name: "global", URL: web.URL, Global: true},
 		{Name: "tools", URL: web.URL, Room: room},
 		{Name: "private", URL: web.URL, Room: room, RootOnly: true},
 		{Name: "off", URL: web.URL, Room: room},
 	} {
-		if _, p := s.MCPAdd(ctx, owner, req); p != nil {
+		resp, p := s.MCPAdd(ctx, owner, req)
+		if p != nil {
 			t.Fatal(req.Name, p)
 		}
+		mcpServers[req.Name] = compute.MCPServer{URL: web.URL, Binding: resp.Item.Binding}
 	}
 	if _, p := s.AddonSetEnabled(ctx, owner, contract.AddonSetEnabledRequest{Kind: contract.AddonMCP, Name: "off", Room: room, Enabled: false}); p != nil {
 		t.Fatal(p)
@@ -81,10 +84,7 @@ func TestRoomMCPCallsAreTheConversationsGrant(t *testing.T) {
 	s.SetRuntime(ctx, ctx, host, server.Conversation)
 	b := newComputeBox(t, s, sid, "compute")
 	// The box installed every server, so only the engine's grant keeps a runtime from the ones it was not given.
-	b.server.MCP = map[string]compute.MCPServer{}
-	for _, name := range []string{"global", "tools", "private", "off", "github"} {
-		b.server.MCP[name] = compute.MCPServer{URL: web.URL}
-	}
+	b.server.SetMCP(mcpServers)
 	messages, p := testChannel(t, s, ctx, caller)
 	if p != nil {
 		t.Fatal(p)
@@ -172,9 +172,12 @@ func TestRoomMCPCallsAreTheConversationsGrant(t *testing.T) {
 	}
 
 	// The room's own github comes first, as in a box.
-	if _, p := s.MCPAdd(ctx, owner, contract.MCPAddRequest{Name: "github", URL: web.URL, Room: room}); p != nil {
+	ghAdded, p := s.MCPAdd(ctx, owner, contract.MCPAddRequest{Name: "github", URL: web.URL, Room: room})
+	if p != nil {
 		t.Fatal(p)
 	}
+	mcpServers["github"] = compute.MCPServer{URL: web.URL, Binding: ghAdded.Item.Binding}
+	b.server.SetMCP(mcpServers)
 	if got := hello(); !slices.Contains(got.MCP, "github") || got.GitHub {
 		t.Fatalf("hello MCP %v github %v", got.MCP, got.GitHub)
 	}

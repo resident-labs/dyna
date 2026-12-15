@@ -3,10 +3,12 @@ package engine
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
+	"log/slog"
 	"net/url"
 	"os"
 	"slices"
@@ -84,6 +86,9 @@ func (s *Service) addonChange(ctx context.Context, caller contract.Principal, ta
 func (s *Service) applyAddon(ctx context.Context, target addonTarget, change contract.AddonGlobalArgs, archive []byte) (*contract.Addon, error) {
 	at := s.now()
 	item := contract.Addon{Kind: change.Kind, Name: change.Name, Room: target.room, By: target.by, At: &at, Description: change.Description, RootOnly: change.RootOnly, Source: change.Source, Hosts: change.Hosts, URL: change.URL, Command: change.Command, Args: change.Args}
+	if item.Kind == contract.AddonMCP && !change.Remove {
+		item.Binding = rand.Text()
+	}
 	apply := func() error {
 		switch {
 		case change.Remove:
@@ -108,6 +113,128 @@ func (s *Service) publishAddons(ctx context.Context) {
 	}
 }
 
+// NotifyMCPRefresh wakes every connected compute box to refresh its local room MCP servers and /box/mcp catalog.
+func (s *Service) NotifyMCPRefresh(version uint64) {
+	s.live.NotifyMCPRefresh(version)
+}
+
+// liveMCPGrants resolves the live authorized MCP servers for a caller in room using the single
+// shared EffectiveMCP bundle precedence for the box's audience (boxRoot), then filters out
+// root-only servers when the caller itself does not hold root authority (workflow agents, /box/mcp).
+func (s *Service) liveMCPGrants(room contract.RoomID, boxRoot, allowRootOnly bool) (map[string]contract.Addon, error) {
+	effective, err := s.addons.EffectiveMCP(room, boxRoot)
+	if err != nil {
+		return nil, err
+	}
+	if allowRootOnly {
+		return effective, nil
+	}
+	allowed := make(map[string]contract.Addon, len(effective))
+	for name, item := range effective {
+		if item.RootOnly {
+			continue
+		}
+		allowed[name] = item
+	}
+	return allowed, nil
+}
+
+func redactURI(uri string) string {
+	if i := strings.IndexAny(uri, "?#"); i >= 0 {
+		return uri[:i]
+	}
+	return uri
+}
+
+// MCPAuthorize authorizes and audits one box-local MCP operation (invoke, read, or catalog)
+// against live session, turn/call or workflow-agent state, current box workspace, live addon
+// grants, and durable binding identity. Never infers grants from caller flags.
+func (s *Service) MCPAuthorize(ctx context.Context, caller contract.Principal, req contract.MCPAuthorizeRequest) (contract.MCPAuthorizeResponse, *contract.Error) {
+	if caller.Kind != contract.PrincipalSession {
+		return contract.MCPAuthorizeResponse{}, forbidden()
+	}
+	switch req.Action {
+	case "invoke", "read", "catalog":
+	default:
+		return contract.MCPAuthorizeResponse{}, invalid("mcp.authorize action must be invoke, read, or catalog")
+	}
+	if req.Workspace == "" {
+		return contract.MCPAuthorizeResponse{}, invalid("workspace is required")
+	}
+	session, ok, err := s.store.CheckMCPWorkspace(ctx, caller.Session, req.Workspace)
+	if err != nil {
+		return contract.MCPAuthorizeResponse{}, failure(err)
+	}
+	if !ok {
+		slog.Warn("mcp denied", "reason", "stale_workspace", "session", caller.Session, "workspace", req.Workspace, "action", req.Action, "server", req.Server)
+		return contract.MCPAuthorizeResponse{}, &contract.Error{Code: contract.ErrStale, Message: "box workspace is no longer current"}
+	}
+
+	allowRootOnly := false
+	switch {
+	case req.Agent != "":
+		readOnly, running, err := s.store.CheckMCPAgent(ctx, caller.Session, req.Agent, req.Workspace)
+		if err != nil {
+			return contract.MCPAuthorizeResponse{}, failure(err)
+		}
+		if !running {
+			slog.Warn("mcp denied", "reason", "agent_not_running", "session", caller.Session, "room", session.Room, "agent", req.Agent, "action", req.Action, "server", req.Server)
+			return contract.MCPAuthorizeResponse{}, &contract.Error{Code: contract.ErrForbidden, Message: "workflow agent is no longer active"}
+		}
+		if readOnly {
+			slog.Warn("mcp denied", "reason", "agent_read_only", "session", caller.Session, "room", session.Room, "agent", req.Agent, "action", req.Action, "server", req.Server)
+			return contract.MCPAuthorizeResponse{}, &contract.Error{Code: contract.ErrForbidden, Message: "read-only workflow agents cannot access MCP servers"}
+		}
+		allowRootOnly = false
+	case req.SharedOnly:
+		if req.Action != "read" {
+			return contract.MCPAuthorizeResponse{}, forbidden()
+		}
+		allowRootOnly = false
+	default:
+		if req.Turn == "" || req.ToolCallID == "" || session.Turn == "" || session.Turn != req.Turn {
+			slog.Warn("mcp denied", "reason", "stale_turn", "session", caller.Session, "room", session.Room, "turn", req.Turn, "activeTurn", session.Turn, "call", req.ToolCallID, "action", req.Action, "server", req.Server)
+			return contract.MCPAuthorizeResponse{}, &contract.Error{Code: contract.ErrStale, Message: "MCP call is not bound to the session's active turn"}
+		}
+		allowRootOnly = session.Root
+	}
+
+	grants, err := s.liveMCPGrants(session.Room, session.Root, allowRootOnly)
+	if err != nil {
+		return contract.MCPAuthorizeResponse{}, failure(err)
+	}
+	if req.Action == "catalog" {
+		allowed := make(map[string]string, len(grants))
+		for name, item := range grants {
+			if req.Server != "" && name != req.Server {
+				continue
+			}
+			allowed[name] = item.Binding
+		}
+		if req.Server != "" && len(allowed) == 0 {
+			slog.Warn("mcp denied", "reason", "not_granted", "session", caller.Session, "room", session.Room, "turn", req.Turn, "call", req.ToolCallID, "agent", req.Agent, "action", req.Action, "server", req.Server)
+			return contract.MCPAuthorizeResponse{}, &contract.Error{Code: contract.ErrForbidden, Message: fmt.Sprintf("MCP server %s is not authorized in this scope", req.Server)}
+		}
+		slog.Info("mcp authorized", "session", caller.Session, "room", session.Room, "turn", req.Turn, "call", req.ToolCallID, "agent", req.Agent, "action", req.Action, "server", req.Server, "count", len(allowed))
+		return contract.MCPAuthorizeResponse{Allowed: true, AllowedServers: allowed}, nil
+	}
+	if req.Server == "" {
+		return contract.MCPAuthorizeResponse{}, invalid("server is required")
+	}
+	safeURI := redactURI(req.URI)
+	grant, found := grants[req.Server]
+	if !found {
+		slog.Warn("mcp denied", "reason", "not_granted", "session", caller.Session, "room", session.Room, "turn", req.Turn, "call", req.ToolCallID, "agent", req.Agent, "action", req.Action, "server", req.Server, "tool", req.Tool, "uri", safeURI)
+		return contract.MCPAuthorizeResponse{}, &contract.Error{Code: contract.ErrForbidden, Message: fmt.Sprintf("MCP server %s is not authorized in this scope", req.Server)}
+	}
+	if req.Binding != "" && req.Binding != grant.Binding {
+		slog.Warn("mcp denied", "reason", "stale_binding", "session", caller.Session, "room", session.Room, "turn", req.Turn, "call", req.ToolCallID, "agent", req.Agent, "action", req.Action, "server", req.Server, "gotBinding", req.Binding, "wantBinding", grant.Binding)
+		return contract.MCPAuthorizeResponse{}, &contract.Error{Code: contract.ErrStale, Message: fmt.Sprintf("MCP server %s binding is stale; wait for refresh", req.Server)}
+	}
+	slog.Info("mcp authorized", "session", caller.Session, "room", session.Room, "turn", req.Turn, "call", req.ToolCallID, "agent", req.Agent, "action", req.Action, "server", req.Server, "tool", req.Tool, "uri", safeURI, "binding", grant.Binding, "rootOnly", grant.RootOnly)
+	return contract.MCPAuthorizeResponse{Allowed: true, RootOnly: grant.RootOnly, Binding: grant.Binding}, nil
+}
+
 // PackageAdd pins the source before anything else, so the owner approves what every box will get.
 func (s *Service) PackageAdd(ctx context.Context, caller contract.Principal, req contract.PackageAddRequest) (contract.AddonChangeResponse, *contract.Error) {
 	target, problem := s.targetOf(ctx, caller, req.Room, req.Global)
@@ -124,24 +251,25 @@ func (s *Service) PackageAdd(ctx context.Context, caller contract.Principal, req
 // runtimeMCP is the room MCP servers a runtime conversation may call, the same for every harness: the enabled global and room
 // servers for the session's own conversation, with the root-only ones in a root session's, and the shared ones for a workflow
 // agent that writes. Any other role gets none. current is the checked binding, whose role is the one that counts.
-func (s *Service) runtimeMCP(session store.Session, current store.Conversation) ([]string, error) {
+func (s *Service) runtimeMCPGrants(session store.Session, current store.Conversation) (map[string]contract.Addon, error) {
 	if current.ToolPolicy != "dyna-v1" && current.ToolPolicy != "workflow" {
 		return nil, nil
 	}
-	var names []string
-	for _, scope := range []contract.RoomID{"", session.Room} {
-		items, err := s.addons.List(scope)
-		if err != nil {
-			return nil, err
-		}
-		for _, item := range items {
-			if item.Kind == contract.AddonMCP && !item.Disabled && (!item.RootOnly || session.Root && current.ToolPolicy == "dyna-v1") {
-				names = append(names, item.Name)
-			}
-		}
+	allowRootOnly := session.Root && current.ToolPolicy == "dyna-v1"
+	return s.liveMCPGrants(session.Room, session.Root, allowRootOnly)
+}
+
+func (s *Service) runtimeMCP(session store.Session, current store.Conversation) ([]string, error) {
+	grants, err := s.runtimeMCPGrants(session, current)
+	if err != nil || len(grants) == 0 {
+		return nil, err
+	}
+	names := make([]string, 0, len(grants))
+	for name := range grants {
+		names = append(names, name)
 	}
 	slices.Sort(names)
-	return slices.Compact(names), nil
+	return names, nil
 }
 
 func checkMCP(name, link, command string, args []string) *contract.Error {

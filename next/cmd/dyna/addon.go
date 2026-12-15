@@ -30,7 +30,11 @@ func describeChange(cmd *cobra.Command, result contract.AddonChangeResponse) {
 		return
 	}
 	if result.Item != nil {
-		fmt.Fprintln(cmd.OutOrStdout(), result.Item.Name, "reaches each session at its next box start")
+		if result.Item.Kind == contract.AddonMCP {
+			fmt.Fprintln(cmd.OutOrStdout(), result.Item.Name, "refreshes live in running boxes (older boxes take it at their next start)")
+		} else {
+			fmt.Fprintln(cmd.OutOrStdout(), result.Item.Name, "reaches each session at its next box start")
+		}
 	}
 }
 
@@ -168,6 +172,6 @@ func addonCommands(get func() *socketClient) []*cobra.Command {
 		})
 	}}
 	mcpFlags.bind(mcpAdd)
-	mcp.AddCommand(mcpAdd, addonList(get, contract.MethodMCPList), addonRemove(get, contract.MethodMCPRemove))
+	mcp.AddCommand(mcpAdd, addonList(get, contract.MethodMCPList), addonRemove(get, contract.MethodMCPRemove), mcpInvokeCommand(get), mcpReadCommand(get), mcpShowCommand(get), mcpSearchCommand(get))
 	return []*cobra.Command{pkg, skill, mcp}
 }

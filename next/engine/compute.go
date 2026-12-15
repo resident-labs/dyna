@@ -319,13 +319,17 @@ func (s *Service) Compute(ctx context.Context, c private.Conversation, call cont
 		if problem != nil {
 			return contract.ComputeAnswerRequest{}, problem
 		}
-		servers, err := s.runtimeMCP(session, current)
+		grants, err := s.runtimeMCPGrants(session, current)
 		if err != nil {
 			return contract.ComputeAnswerRequest{}, failure(err)
 		}
-		if !slices.Contains(servers, call.MCP.Server) {
+		grant, ok := grants[call.MCP.Server]
+		if !ok {
 			return contract.ComputeAnswerRequest{}, forbidden()
 		}
+		mcpCall := *call.MCP
+		mcpCall.Binding = grant.Binding
+		call.MCP = &mcpCall
 	case c.Agent != "":
 		scope, problem := s.agentToolScope(ctx, c, call.Turn)
 		if problem != nil {

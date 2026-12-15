@@ -28,7 +28,7 @@ func command(words []string) string {
 
 const scriptLimit = 64 << 10
 
-func toolScript(driver, server string, tool Tool) []byte {
+func toolScript(driver, server, binding string, tool Tool) []byte {
 	header, table, empty := toolOptions(tool)
 	var script bytes.Buffer
 	script.WriteString("#!/bin/bash\n")
@@ -43,7 +43,11 @@ func toolScript(driver, server string, tool Tool) []byte {
 		}, line)
 		fmt.Fprintf(&script, "# %s\n", line)
 	}
-	fmt.Fprintf(&script, "\ncommand=(%s invoke --server %s --tool %s)\nempty_ok=%s\n", driver, quote(server), quote(tool.Name), empty)
+	if binding != "" {
+		fmt.Fprintf(&script, "\ncommand=(%s invoke --server %s --tool %s --binding %s)\nempty_ok=%s\n", driver, quote(server), quote(tool.Name), quote(binding), empty)
+	} else {
+		fmt.Fprintf(&script, "\ncommand=(%s invoke --server %s --tool %s)\nempty_ok=%s\n", driver, quote(server), quote(tool.Name), empty)
+	}
 	fmt.Fprintf(&script, "field_type() {\n    case \"$1\" in\n%s    esac\n}\n", table)
 	script.WriteString(toolBody)
 	return script.Bytes()

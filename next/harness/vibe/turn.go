@@ -234,8 +234,10 @@ func (h *Harness) prompt(ctx context.Context, t *turn, inputs []contract.TurnInp
 	if r.compacted != "" {
 		h.lastCompaction = r.compacted
 		h.baseline = nil
+		h.toolMode = h.currentToolMode()
 	} else if result.Outcome == contract.TurnCompleted {
 		h.baseline = current
+		h.toolMode = h.currentToolMode()
 	}
 	h.mu.Unlock()
 	if err := h.save(); err != nil {

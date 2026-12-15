@@ -218,6 +218,7 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	service.SetInstructionsPublisher(boxes.PublishInstructions)
 	boxes.Addons = service.Addons()
+	boxes.OnAddonsSynced = service.NotifyMCPRefresh
 	go boxes.watchInstructions(boxCtx)
 	service.StartDiscord(ctx, &credential.Files{Dir: filepath.Join(cfg.Data, "discord-accounts")}, "https://discord.com", "wss://gateway.discord.gg")
 	credentials := &githubaccount.Resolver{Store: st, Tokens: &githubaccount.Files{Dir: filepath.Join(cfg.Data, "github-accounts")}, DefaultToken: token}

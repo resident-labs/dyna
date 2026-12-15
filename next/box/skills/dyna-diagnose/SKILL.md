@@ -38,9 +38,11 @@ nobody answered.
 
 ## 3. What the engine saw
 
-`room log` with `types` and `beforeSeq` set to the `seq` from step 1 plus 1 (it is exclusive; without
-it the log starts at the room's oldest event). If the failure is not there, page back with `beforeSeq`
-set to the oldest seq returned. There is no session filter: filter bodies by session or box ID in codemode.
+Run `dyna room log --type TYPE --before-seq N --json` with `--before-seq` set to the `seq` from step 1
+plus 1 (it is exclusive; without it the log starts at the room's oldest event). If the failure is not
+there, page back with `--before-seq` set to the oldest seq returned. There is no session filter: filter
+`.events` by session or box ID in the shell (e.g. `jq`); on older boxes without `dyna`, use `room log`
+and filter in codemode.
 
 | Type | Carries |
 |---|---|

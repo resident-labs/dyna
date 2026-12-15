@@ -18,8 +18,8 @@ import (
 )
 
 // ResourceReader must honor ctx during both the request and body reads. It
-// must authorize the URI in the supplied scope, including after a refresh.
-type ResourceReader func(ctx context.Context, scope, server, uri string) (io.ReadCloser, error)
+// must authorize the URI and catalog binding in the supplied scope, including after a refresh.
+type ResourceReader func(ctx context.Context, scope, server, binding, uri string) (io.ReadCloser, error)
 
 type Options struct {
 	Driver       []string // command prefix in the box, default ["dyna", "mcp"]
@@ -268,7 +268,7 @@ func (n *node) Open(ctx context.Context, flags uint32) (fs.FileHandle, uint32, s
 	defer func() { f.memory.Release(readReservation - retained) }()
 	ctx, cancel := context.WithTimeout(ctx, f.timeout)
 	defer cancel()
-	body, err := f.read(ctx, n.scope.id, file.server, r.URI)
+	body, err := f.read(ctx, n.scope.id, file.server, file.binding, r.URI)
 	if err != nil {
 		return nil, 0, syscall.EIO
 	}
