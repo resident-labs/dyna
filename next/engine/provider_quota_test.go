@@ -8,11 +8,14 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/contract/private"
+	"github.com/resident-labs/dyna/engine/agylogin"
 	"github.com/resident-labs/dyna/engine/approve"
 	"github.com/resident-labs/dyna/engine/model"
 	"github.com/resident-labs/dyna/engine/store"
@@ -190,4 +193,169 @@ func TestQuotaTransfer(t *testing.T) {
 	places.Store(`[{"auth_index":"z","rank":1},{"auth_index":"o2","rank":2}]`)
 	files[3].PauseReason = denied
 	check("start a", "stop a", "start b", "start o", "stop o", "start o2")
+}
+
+// Settle through the isolated worker route. No model or compute process
+// is needed: the only compute call before settlement asks for leftover jobs.
+func failACPQuota(t *testing.T, r *gateRig, harness contract.Harness) private.Activation {
+	t.Helper()
+	s := r.actions.service
+	if err := r.st.NoteBoxHello(r.ctx, "b1", contract.BoxHelloRequest{Workspace: "compute", Conversations: true, ComputeOnly: true}, ""); err != nil {
+		t.Fatal(err)
+	}
+	wakeSession(t, s, r.ctx, "r", "s1")
+	snap, err := r.st.ProviderActivations(r.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := snap.Providers[acpProvider(harness)].Activation
+	plan := store.ConversationPlan{Admission: store.Admission{Activation: a, Revision: snap.Revision}, Binding: store.ConversationBinding{Activation: a, Harness: harness}}
+	start, err := s.engineEvent("r", contract.TurnStarted{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := r.st.DispatchConversation(r.ctx, "s1", "denied", start, false, false, plan)
+	if err != nil || d.Turn == "" {
+		t.Fatal(d.Turn, err)
+	}
+	c := private.Conversation{Session: "s1", Room: "r", Workspace: "compute", Generation: d.Conversation.Generation, Activation: a}
+	done := make(chan *contract.Error, 1)
+	go func() {
+		_, p := s.RuntimeTurnOutput(r.ctx, c, contract.TurnOutputRequest{Turn: d.Turn, Outcome: contract.TurnFailed, Cause: contract.CauseModelFailed, ModelRetryAfterSeconds: 3600})
+		done <- p
+	}()
+	waitFor(t, func() bool { return s.computePending("s1") == 1 })
+	s.computeCalls.mu.Lock()
+	var jobs string
+	for _, p := range s.computeCalls.sessions["s1"].pending {
+		jobs = p.call.ID
+	}
+	s.computeCalls.mu.Unlock()
+	if _, p := s.ComputeAnswer(r.ctx, boxCaller("s1"), contract.ComputeAnswerRequest{ID: jobs}); p != nil {
+		t.Fatal(p)
+	}
+	if p := <-done; p != nil {
+		t.Fatal(p)
+	}
+	if rows(t, r.st, "SELECT count(*) FROM agy_limits WHERE account=?", a.Account) != 1 || rows(t, r.st, "SELECT count(*) FROM model_retry_inputs WHERE activation=? AND due>?", a.Generation, time.Now().UnixMilli()) != 1 {
+		t.Fatal("failed worker didn't park its work")
+	}
+	return a
+}
+
+func TestAgyQuotaTransferConfirmsWeeklyExhaustionAfterDenial(t *testing.T) {
+	r, id := newAgyGateRig(t)
+	s := r.actions.service
+	sqlExec(t, r.st, "UPDATE boxes SET state='stopped' WHERE id='b4'")
+	if _, p := r.activate(id); p != nil {
+		t.Fatal(p)
+	}
+	if err := r.st.SetSessionAccountPin(r.ctx, "s4", id); err != nil {
+		t.Fatal(err)
+	}
+	const other = "agy_other"
+	if err := r.st.AddAgyAccount(r.ctx, other, "other", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, s.layout.HostAgyToken(other), "other")
+	binary := s.layout.HostAgyBinary()
+	writeFile(t, binary, `#!/bin/sh
+echo usage >> "$0.reads"
+weekly=0.75
+if grep -q SENTINEL "$HOME/.gemini/antigravity-cli/antigravity-oauth-token" && test -e "$0.denied"; then weekly=0; fi
+cat <<EOF
+{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"buckets":[
+ {"id":"gemini-weekly","window":"weekly","remaining_fraction":$weekly,"reset_time":"2099-01-01T00:00:00Z"},
+ {"id":"gemini-5h","window":"5h","remaining_fraction":0.652,"reset_time":"2099-01-01T00:00:00Z"},
+ {"id":"3p-5h","window":"5h","remaining_fraction":0,"reset_time":"2099-01-01T00:00:00Z"}
+]}]}}}
+EOF
+`)
+	if err := os.Chmod(binary, 0700); err != nil {
+		t.Fatal(err)
+	}
+	r.actions.SetAgyLogin(agylogin.New(agylogin.Config{Layout: s.layout}))
+	if usage, ok, fresh := r.actions.agy.ReadUsage(r.ctx, id); !ok || !fresh || usage.Cause != contract.UsageOK {
+		t.Fatal("unexpected initial usage")
+	}
+	writeFile(t, binary+".denied", "")
+	if err := r.actions.checkQuota(r.ctx); err != nil || len(r.runtimes.calls) != 1 {
+		t.Fatal("meter alone moved account", err)
+	}
+	first := failACPQuota(t, r, contract.HarnessAgy)
+	sqlExec(t, r.st, "INSERT INTO agy_limits(account,until) VALUES(?,?)", other, time.Now().Add(time.Hour).UnixMilli())
+	if err := r.actions.checkQuota(r.ctx); err != nil || file(binary+".reads") != "usage\n" {
+		t.Fatal("read remote usage with no eligible alternative", err)
+	}
+	if err := r.st.ClearACPLimit(r.ctx, other, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.actions.checkQuota(r.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.admit("s4"); got.Hold != contract.ProviderHoldPinConflict || r.runtimes.names[first.Provider].Account != other {
+		t.Fatal(got, r.runtimes.calls)
+	}
+	if rows(t, r.st, "SELECT count(*) FROM agy_limits WHERE account=?", id) != 1 || rows(t, r.st, "SELECT count(*) FROM model_retry_inputs WHERE due<=?", time.Now().UnixMilli()) != 1 {
+		t.Fatal("missing old hold or retry")
+	}
+}
+
+func TestVibeQuotaTransferKeepsSpentAccountsAndOtherProvidersParked(t *testing.T) {
+	r, id, other := newVibeGateRig(t)
+	if _, p := r.activate(id); p != nil {
+		t.Fatal(p)
+	}
+	first := failACPQuota(t, r, contract.HarnessVibe)
+	deadline := time.Now().Add(time.Hour).UnixMilli()
+	sqlExec(t, r.st, "INSERT INTO agy_limits(account,until) VALUES(?,?)", other, deadline)
+	sqlExec(t, r.st, "INSERT INTO model_retry_inputs(session,seq,due,attempts,agy,activation) VALUES('s2',999,?,1,1,0)", deadline)
+	if err := r.actions.checkQuota(r.ctx); err != nil || len(r.runtimes.calls) != 1 {
+		t.Fatal("both accounts spent", err)
+	}
+	if _, _, err := r.st.BeginQuotaSwitch(r.ctx, first, other, time.Now()); !errors.Is(err, store.ErrAdmissionStale) {
+		t.Fatal("accepted newly limited target", err)
+	}
+	if _, p := r.actions.AccountsResume(r.ctx, owner, contract.AccountsResumeRequest{AccountID: other}); p != nil {
+		t.Fatal(p)
+	}
+	if err := r.actions.checkQuota(r.ctx); err != nil {
+		t.Fatal(err)
+	}
+	second := r.runtimes.names[first.Provider]
+	if second.Account != other || second.Generation <= first.Generation {
+		t.Fatal(r.runtimes.calls)
+	}
+	if rows(t, r.st, "SELECT count(*) FROM model_retry_inputs WHERE due=? AND session='s2'", deadline) != 1 {
+		t.Fatal("Vibe woke Antigravity")
+	}
+	if err := r.st.WakeModelRetries(r.ctx, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := r.st.ProviderActivations(r.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := store.ConversationPlan{Admission: store.Admission{Activation: second, Revision: snap.Revision}, Binding: store.ConversationBinding{Activation: second, Harness: contract.HarnessVibe}}
+	start, err := r.actions.service.engineEvent("r", contract.TurnStarted{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := r.st.DispatchConversation(r.ctx, "s1", "retry", start, false, false, plan)
+	if err != nil || d.Turn != "retry" || !strings.Contains(d.Conversation.Recovery, "dyna transcript --limit 5") {
+		t.Fatalf("retry: %+v %v", d, err)
+	}
+	sqlExec(t, r.st, "INSERT INTO agy_limits(account,until) VALUES(?,?)", other, deadline)
+	if err := r.actions.checkQuota(r.ctx); err != nil || r.runtimes.names[first.Provider] != second {
+		t.Fatal("returned to spent account", err)
+	}
+	if err := r.st.ClearACPLimit(r.ctx, id, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.st.ClearACPLimit(r.ctx, other, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := r.st.BeginQuotaSwitch(r.ctx, second, id, time.Now()); !errors.Is(err, store.ErrAdmissionStale) {
+		t.Fatal("accepted cleared denial", err)
+	}
 }

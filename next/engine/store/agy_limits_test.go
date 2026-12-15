@@ -198,7 +198,7 @@ func TestAgyLimitHoldsEverySessionOfTheAccountUntilTheReset(t *testing.T) {
 		t.Fatalf("b's input changed: wake1 %d wake0 %d", w1, w0)
 	}
 	notices := r.notices()
-	if len(notices) != 1 || !strings.Contains(notices[0], "Antigravity quota reached; neon sessions resume at 04:46 UTC") {
+	if len(notices) != 1 || !strings.Contains(notices[0], "Antigravity quota reached. This account resets at 04:46 UTC") {
 		t.Fatalf("notices %q", notices)
 	}
 	r.input("b", owner, true)
@@ -432,7 +432,7 @@ func TestClearAgyLimitLiftsGateReleasesRetriesAndWakesSessions(t *testing.T) {
 	}
 	r.s.activateForTurn(t, contract.ProviderAgy, "agy_one", r.now)
 	r.limited(3600)
-	limits, err := r.s.AgyLimits(r.ctx, r.now)
+	limits, err := r.s.ACPLimits(r.ctx, r.now)
 	if err != nil || len(limits) != 1 || limits["agy_one"].IsZero() {
 		t.Fatalf("AgyLimits: %v %v", limits, err)
 	}
@@ -441,10 +441,10 @@ func TestClearAgyLimitLiftsGateReleasesRetriesAndWakesSessions(t *testing.T) {
 		t.Fatalf("b dispatched under limit: %q", got)
 	}
 	r.kicked = nil
-	if err := r.s.ClearAgyLimit(r.ctx, "agy_one", r.now); err != nil {
+	if err := r.s.ClearACPLimit(r.ctx, "agy_one", r.now); err != nil {
 		t.Fatal(err)
 	}
-	limits, err = r.s.AgyLimits(r.ctx, r.now)
+	limits, err = r.s.ACPLimits(r.ctx, r.now)
 	if err != nil || len(limits) != 0 {
 		t.Fatalf("limit remained after clear: %v %v", limits, err)
 	}
@@ -469,10 +469,10 @@ func TestClearAgyLimitDoesNotReleaseAnotherAccountsWork(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.kicked = nil
-	if err := r.s.ClearAgyLimit(r.ctx, "other", r.now); err != nil {
+	if err := r.s.ClearACPLimit(r.ctx, "other", r.now); err != nil {
 		t.Fatal(err)
 	}
-	if limits, err := r.s.AgyLimits(r.ctx, r.now); err != nil || len(limits) != 1 || limits[current.Account].IsZero() {
+	if limits, err := r.s.ACPLimits(r.ctx, r.now); err != nil || len(limits) != 1 || limits[current.Account].IsZero() {
 		t.Fatal(limits, err)
 	}
 	if len(r.kicked) != 0 || r.retryAt("a") <= r.now.UnixMilli() {
@@ -481,7 +481,7 @@ func TestClearAgyLimitDoesNotReleaseAnotherAccountsWork(t *testing.T) {
 	if _, _, err := r.s.BeginLostRuntimeSwitch(r.ctx, current, r.now); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.s.ClearAgyLimit(r.ctx, current.Account, r.now); err != nil {
+	if err := r.s.ClearACPLimit(r.ctx, current.Account, r.now); err != nil {
 		t.Fatal(err)
 	}
 	if len(r.kicked) != 0 || r.retryAt("a") <= r.now.UnixMilli() {
@@ -523,7 +523,7 @@ func TestGovernedAgyQuotaFollowsTheServingAccount(t *testing.T) {
 			}
 			activate("B")
 			r.fail("a", first.Turn, 3600, true)
-			limits, err := r.s.AgyLimits(r.ctx, r.now)
+			limits, err := r.s.ACPLimits(r.ctx, r.now)
 			if err != nil || len(limits) != 1 || !limits["A"].Equal(r.now.Add(time.Hour)) {
 				t.Fatalf("late result transferred quota: %v %v", limits, err)
 			}
@@ -543,7 +543,7 @@ func TestGovernedAgyQuotaFollowsTheServingAccount(t *testing.T) {
 				r.now = r.now.Add(time.Hour)
 				r.sweep()
 			} else {
-				if err := r.s.ClearAgyLimit(r.ctx, "A", r.now); err != nil {
+				if err := r.s.ClearACPLimit(r.ctx, "A", r.now); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -562,7 +562,7 @@ func TestGovernedAgyQuotaFollowsTheServingAccount(t *testing.T) {
 			if r.retryAt("b") <= r.now.UnixMilli() {
 				t.Fatal("proxy retry released a governed agy reset")
 			}
-			if err := r.s.ClearAgyLimit(r.ctx, "A", r.now); err != nil {
+			if err := r.s.ClearACPLimit(r.ctx, "A", r.now); err != nil {
 				t.Fatal(err)
 			}
 			if r.retryAt("b") > r.now.UnixMilli() {
@@ -595,7 +595,7 @@ func TestAgyPublishReleasesRetriesParkedOnTheOldAccount(t *testing.T) {
 	if len(work) != 1 || work[0].Seq != initial[0].Seq {
 		t.Fatalf("wrong work on new account: %+v", work)
 	}
-	limits, err := r.s.AgyLimits(r.ctx, r.now)
+	limits, err := r.s.ACPLimits(r.ctx, r.now)
 	if err != nil || !limits["acct_a"].Equal(reset) {
 		t.Fatalf("the old account's limit changed: %v %v", limits, err)
 	}

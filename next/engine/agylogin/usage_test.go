@@ -178,28 +178,40 @@ func TestReadUsageHandlesErrorsAndUnsupportedCLI(t *testing.T) {
 	})
 }
 
-func TestGeminiHasHeadroom(t *testing.T) {
+func TestGeminiQuota(t *testing.T) {
 	now := time.Date(2026, 12, 2, 18, 0, 0, 0, time.UTC)
 	future := now.Add(2 * time.Hour)
 	past := now.Add(-time.Minute)
 	// Exhausted 3p-5h does not block Gemini headroom.
-	if !GeminiHasHeadroom([]contract.UsageWindow{
+	if _, available := GeminiQuota([]contract.UsageWindow{
 		{Name: "gemini-5h", UsedPercent: 40, ResetsAt: future},
 		{Name: "3p-5h", UsedPercent: 100, ResetsAt: future},
-	}, now) {
+	}, now); !available {
 		t.Fatal("expected headroom when only 3p bucket is exhausted")
 	}
 	// Active exhausted gemini bucket means no headroom.
-	if GeminiHasHeadroom([]contract.UsageWindow{
+	if spent, available := GeminiQuota([]contract.UsageWindow{
 		{Name: "gemini-5h", UsedPercent: 100, ResetsAt: future},
 		{Name: "gemini-weekly", UsedPercent: 20, ResetsAt: future},
-	}, now) {
+	}, now); !spent || available {
 		t.Fatal("expected no headroom when gemini-5h is 100% with future reset")
 	}
+	for _, w := range []contract.UsageWindow{
+		{Name: "3p-5h", UsedPercent: 100, ResetsAt: future},
+		{Name: "gemini-model-only", UsedPercent: 100, ResetsAt: future},
+		{Name: "gemini-weekly", UsedPercent: 100},
+	} {
+		if spent, available := GeminiQuota([]contract.UsageWindow{w}, now); spent || available {
+			t.Errorf("ambiguous window: %+v", w)
+		}
+	}
+	if spent, _ := GeminiQuota([]contract.UsageWindow{{Name: "gemini-5h", UsedPercent: 99.99, ResetsAt: future}}, now); spent {
+		t.Error("rounded up")
+	}
 	// Past reset on an old exhausted bucket still counts as headroom.
-	if !GeminiHasHeadroom([]contract.UsageWindow{
+	if _, available := GeminiQuota([]contract.UsageWindow{
 		{Name: "gemini-5h", UsedPercent: 100, ResetsAt: past},
-	}, now) {
+	}, now); !available {
 		t.Fatal("expected headroom when exhausted bucket reset is in the past")
 	}
 }

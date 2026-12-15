@@ -293,6 +293,16 @@ func (s *Store) beginProviderSwitch(ctx context.Context, legacy LegacyRoutes, pr
 		if exhausted != nil && (row.State != contract.ProviderActive || row.Activation != *exhausted) {
 			return ErrAdmissionStale
 		}
+		if exhausted != nil && (provider == contract.ProviderAgy || provider == contract.ProviderVibe) {
+			var eligible bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM agy_limits WHERE account=?1 AND until>?3)
+ AND NOT EXISTS(SELECT 1 FROM agy_limits WHERE account=?2 AND until>?3)`, exhausted.Account, account, now.UnixMilli()).Scan(&eligible); err != nil {
+				return err
+			}
+			if !eligible {
+				return ErrAdmissionStale
+			}
+		}
 		if legacy.ExpectedProxyID != "" {
 			if row.Provider != "" {
 				return ErrSwitchUnderWay
@@ -394,12 +404,22 @@ func (s *Store) PublishProviderActivation(ctx context.Context, attempt private.A
 			sql.Named("switching", contract.ProviderSwitching), sql.Named("active", contract.ProviderActive), sql.Named("now", now.UnixMilli())); err != nil {
 			return err
 		}
-		// The agy usage limits follow the account agy sessions use.
-		if attempt.Provider == contract.ProviderAgy {
-			// Work parked for the old account's limit is due now unless the new account's own limit holds it; the old
-			// account's limit stays its own.
-			if err := releaseAgyRetries(ctx, tx, attempt.Account, now); err != nil {
+		if attempt.Provider == contract.ProviderAgy || attempt.Provider == contract.ProviderVibe {
+			// A→B→A never erases A's limit. Move parked inputs to the
+			// new generation even if its own account is still waiting.
+			if previous > 0 {
+				if _, err := tx.ExecContext(ctx, "UPDATE model_retry_inputs SET activation=? WHERE agy=1 AND activation=?", attempt.Generation, previous); err != nil {
+					return err
+				}
+			}
+			limited, err := acpLimited(ctx, tx, attempt, now)
+			if err != nil {
 				return err
+			}
+			if !limited {
+				if err := releaseACPRetries(ctx, tx, attempt, now); err != nil {
+					return err
+				}
 			}
 		} else if previous > 0 && sameAccount {
 			// The account's deadline still applies. A later account switch or

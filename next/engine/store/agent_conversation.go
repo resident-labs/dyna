@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/contract/private"
@@ -123,7 +124,7 @@ var ErrAgentPlacement = errors.New("the agent and its parent require different c
 
 // DispatchAgent verifies the grant from registration and binds the conversation
 // after the caller acquires the name. A queued turn cannot replace a busy one.
-func (s *Store) DispatchAgent(ctx context.Context, session contract.SessionID, req contract.AgentDispatchRequest, generation string, admission Admission, harness contract.Harness, compactTokens int) (Conversation, error) {
+func (s *Store) DispatchAgent(ctx context.Context, session contract.SessionID, req contract.AgentDispatchRequest, generation string, admission Admission, harness contract.Harness, compactTokens int, now time.Time) (Conversation, error) {
 	s.dispatchMu.RLock()
 	defer s.dispatchMu.RUnlock()
 	if s.draining {
@@ -138,6 +139,11 @@ func (s *Store) DispatchAgent(ctx context.Context, session contract.SessionID, r
 		}
 		if err := s.CheckAdmission(ctx, tx, admission); err != nil {
 			return err
+		}
+		if limited, err := acpLimited(ctx, tx, admission.Activation, now); err != nil {
+			return err
+		} else if limited {
+			return errors.New("agent provider held: account quota reached")
 		}
 		var parent contract.TurnID
 		var run contract.WorkflowRunID

@@ -9,56 +9,72 @@ import (
 	"time"
 
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/contract/private"
 )
 
-// limitAgy records that the account's usage limit resets after seconds, the reset an agy turn's failure stated, and keeps the later of two
-// resets. It tells the room once per limit: a limit that was already in force is not told again, whatever the turns still ending on it
-// say, since each of them states its own reset a second or two apart. The notice wakes root through the default subscription, so the owner
-// hears of it once, whatever the number of sessions the limit holds.
-func (s *Store) limitAgy(ctx context.Context, tx *sql.Tx, event contract.Event, seconds int64) (contract.AccountID, error) {
-	until := event.Time.Add(time.Duration(seconds) * time.Second)
+// The original agy_limits table holds both ACP providers' account gates.
+// IDs are provider-specific. Keep the later reset and notify once per hold.
+func (s *Store) limitACP(ctx context.Context, tx *sql.Tx, event contract.Event, seconds int64) (private.Activation, error) {
 	ended := event.Body.(contract.TurnEnded)
-	// A legacy box has no activation; only then does its signed-in account
-	// identify the turn. A switched runtime never inherits the old quota.
 	served, err := sessionConversation(ctx, tx, ended.Session)
+	a := served.Activation
 	if err != nil && err != sql.ErrNoRows {
-		return "", err
+		return a, err
 	}
-	var account contract.AccountID
-	if served.Turn == ended.Turn && served.Activation.Provider == contract.ProviderAgy {
-		account = served.Activation.Account
-	} else if err := tx.QueryRowContext(ctx, `SELECT COALESCE(NULLIF((SELECT active FROM agy_account),''),'main')`).Scan(&account); err != nil {
-		return "", err
+	if served.Turn != ended.Turn || a.Provider != contract.ProviderAgy && a.Provider != contract.ProviderVibe {
+		// Only legacy Antigravity boxes can report a reset without a binding.
+		a = private.Activation{Provider: contract.ProviderAgy}
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(NULLIF((SELECT active FROM agy_account),''),'main')`).Scan(&a.Account); err != nil {
+			return a, err
+		}
 	}
+	return a, s.recordACPLimit(ctx, tx, a.Provider, a.Account, event.Room, event.Time, seconds)
+}
+
+// Record the hold with the winning session or workflow agent result.
+// Neither a concurrent refusal nor an acknowledgment retry posts twice.
+func (s *Store) recordACPLimit(ctx context.Context, tx *sql.Tx, provider contract.AccountProvider, account contract.AccountID, room contract.RoomID, now time.Time, seconds int64) error {
+	until := now.Add(time.Duration(seconds) * time.Second)
 	var previous int64
-	err = tx.QueryRowContext(ctx, "SELECT until FROM agy_limits WHERE account=?", account).Scan(&previous)
+	err := tx.QueryRowContext(ctx, "SELECT until FROM agy_limits WHERE account=?", account).Scan(&previous)
 	if err != nil && err != sql.ErrNoRows {
-		return "", err
+		return err
 	}
 	if _, err := tx.ExecContext(ctx, "INSERT INTO agy_limits(account,until) VALUES(?,?) ON CONFLICT(account) DO UPDATE SET until=MAX(until,excluded.until)", account, until.UnixMilli()); err != nil {
-		return "", err
+		return err
 	}
-	if previous > event.Time.UnixMilli() {
-		return account, nil
+	if previous > now.UnixMilli() {
+		return nil
 	}
 	var id [16]byte
 	if _, err := rand.Read(id[:]); err != nil {
-		return account, err
+		return err
 	}
 	format := "15:04"
-	if until.UTC().Format("2006-01-02") != event.Time.UTC().Format("2006-01-02") {
+	if until.UTC().Format("2006-01-02") != now.UTC().Format("2006-01-02") {
 		format = "Jan 2, 15:04"
 	}
-	notice := contract.NoticePosted{Text: fmt.Sprintf("Antigravity quota reached; neon sessions resume at %s UTC", until.UTC().Format(format))}
-	_, err = s.AppendEvent(tx, contract.Event{ID: contract.EventID("ev_" + hex.EncodeToString(id[:])), Room: event.Room, Time: event.Time, From: contract.Principal{Kind: contract.PrincipalEngine}, Body: notice})
-	return account, err
+	name := "Antigravity"
+	if provider == contract.ProviderVibe {
+		name = "Vibe"
+	}
+	notice := contract.NoticePosted{Text: fmt.Sprintf("%s quota reached. This account resets at %s UTC. Work can resume sooner on another eligible account.", name, until.UTC().Format(format))}
+	_, err = s.AppendEvent(tx, contract.Event{ID: contract.EventID("ev_" + hex.EncodeToString(id[:])), Room: room, Time: now, From: contract.Principal{Kind: contract.PrincipalEngine}, Body: notice})
+	return err
 }
 
-// releaseAgyLimits ends the limits that have reset: it deletes their rows and, in the same transaction, queues a dispatch for every open
-// agy session through the path a new input takes, for the streams that are connected; a stopped box is started by WakeStopped, which runs right after this in the same pass and keeps the paused-room rule. A session with a pending waking input starts; the rest stay idle. Nothing else of a
-// held session was touched while it was held, so a Stop and an owner's post mean what they always do. A restart keeps the rows, and this
-// is what releases them.
-func (s *Store) releaseAgyLimits(ctx context.Context, now time.Time) error {
+func acpLimited(ctx context.Context, tx *sql.Tx, a private.Activation, now time.Time) (bool, error) {
+	if a.Provider != contract.ProviderAgy && a.Provider != contract.ProviderVibe {
+		return false, nil
+	}
+	var limited bool
+	err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM agy_limits WHERE account=? AND until>?)", a.Account, now.UnixMilli()).Scan(&limited)
+	return limited, err
+}
+
+// After a reset, recheck pending work on connected sessions. The normal
+// stopped-box sweep handles the rest and keeps the paused-room rule.
+func (s *Store) releaseACPLimits(ctx context.Context, now time.Time) error {
 	var due bool
 	if err := s.Read().QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM agy_limits WHERE until<=?)", now.UnixMilli()).Scan(&due); err != nil || !due {
 		return err
@@ -71,12 +87,12 @@ func (s *Store) releaseAgyLimits(ctx context.Context, now time.Time) error {
 		if n, err := result.RowsAffected(); err != nil || n == 0 {
 			return err
 		}
-		return s.wakeAgySessions(ctx, tx)
+		return s.wakeWaitingSessions(ctx, tx)
 	})
 }
 
-// AgyLimits returns every Antigravity account whose remembered usage limit has not yet passed.
-func (s *Store) AgyLimits(ctx context.Context, now time.Time) (map[contract.AccountID]time.Time, error) {
+// ACPLimits returns every ACP account whose remembered usage limit has not yet passed.
+func (s *Store) ACPLimits(ctx context.Context, now time.Time) (map[contract.AccountID]time.Time, error) {
 	rows, err := s.read.QueryContext(ctx, "SELECT account,until FROM agy_limits WHERE until>?", now.UnixMilli())
 	if err != nil {
 		return nil, err
@@ -94,45 +110,33 @@ func (s *Store) AgyLimits(ctx context.Context, now time.Time) (map[contract.Acco
 	return limits, rows.Err()
 }
 
-// ClearAgyLimit releases waiting work only for the currently serving account.
+// ClearACPLimit releases waiting work only for the currently serving account.
 // If a switch is underway its publication will check the new account's quota.
-func (s *Store) ClearAgyLimit(ctx context.Context, id contract.AccountID, now time.Time) error {
+func (s *Store) ClearACPLimit(ctx context.Context, id contract.AccountID, now time.Time) error {
 	return s.Write(ctx, func(tx *sql.Tx) error {
-		row, err := scanActivation(tx.QueryRowContext(ctx, "SELECT "+activationColumns+" FROM provider_activations WHERE provider=?", contract.ProviderAgy))
+		row, err := scanActivation(tx.QueryRowContext(ctx, "SELECT "+activationColumns+" FROM provider_activations WHERE account=? AND provider IN (?,?)", id, contract.ProviderAgy, contract.ProviderVibe))
 		if err != nil && err != sql.ErrNoRows {
 			return err
 		}
-		serving := row.Serving() && row.Account == id
-		if _, err := tx.ExecContext(ctx, "DELETE FROM agy_limits WHERE account=? OR (? AND account='main')", id, serving); err != nil || !serving {
+		serving := row.Serving()
+		if _, err := tx.ExecContext(ctx, "DELETE FROM agy_limits WHERE account=? OR (? AND account='main')", id, serving && row.Provider == contract.ProviderAgy); err != nil || !serving {
 			return err
 		}
-		if err := releaseModelRetries(ctx, tx, now, true, nil); err != nil {
+		if err := releaseACPRetries(ctx, tx, row.Activation, now); err != nil {
 			return err
 		}
 		return s.wakeWaitingSessions(ctx, tx)
 	})
 }
 
-// A newly published agy account can take pending work immediately unless
-// its own quota still holds. A→B→A never erases A's limit.
-func releaseAgyRetries(ctx context.Context, tx *sql.Tx, account contract.AccountID, now time.Time) error {
-	var limited bool
-	if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM agy_limits WHERE account=? AND until>?)", account, now.UnixMilli()).Scan(&limited); err != nil || limited {
-		return err
+// Generations are unique across providers. Older releases parked every
+// Antigravity retry at generation zero, before Vibe could report a reset.
+func releaseACPRetries(ctx context.Context, tx *sql.Tx, a private.Activation, now time.Time) error {
+	if a.Provider == contract.ProviderAgy {
+		var legacy int64
+		if err := releaseModelRetries(ctx, tx, now, true, &legacy); err != nil {
+			return err
+		}
 	}
-	return releaseModelRetries(ctx, tx, now, true, nil)
-}
-
-// wakeAgySessions queues a dispatch for every open agy session, for the streams that are connected, when what held them ends.
-func (s *Store) wakeAgySessions(ctx context.Context, tx *sql.Tx) error {
-	// A session waiting for its first governed turn has no binding yet;
-	// the profile registry, not the compute box, knows its provider.
-	var governed bool
-	if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM provider_activations WHERE provider=?)", contract.ProviderAgy).Scan(&governed); err != nil {
-		return err
-	}
-	if governed {
-		return s.wakeWaitingSessions(ctx, tx)
-	}
-	return nil
+	return releaseModelRetries(ctx, tx, now, true, &a.Generation)
 }

@@ -228,13 +228,13 @@ func (s *AccountActions) AccountsList(ctx context.Context, caller contract.Princ
 	if err != nil {
 		return contract.AccountsListResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "accounts unavailable"}
 	}
+	limits, err := s.service.store.ACPLimits(ctx, time.Now())
+	if err != nil {
+		return contract.AccountsListResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "accounts unavailable"}
+	}
 	providers := model.AccountProviders(credentials)
 	if s.agy != nil {
 		added, err := s.service.store.AgyAccounts(ctx)
-		if err != nil {
-			return contract.AccountsListResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "accounts unavailable"}
-		}
-		limits, err := s.service.store.AgyLimits(ctx, time.Now())
 		if err != nil {
 			return contract.AccountsListResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "accounts unavailable"}
 		}
@@ -266,6 +266,8 @@ func (s *AccountActions) AccountsList(ctx context.Context, caller contract.Princ
 		listed := contract.Account{ID: account.ID, Label: account.Label, Provider: contract.ProviderVibe, State: contract.AccountConnected, Rooms: []contract.RoomID{}, Preferred: []contract.RoomID{}, Active: row.Serving() && row.Account == account.ID}
 		if !s.service.vibeSignedIn(account.ID) {
 			listed.State, listed.Reason = contract.AccountSignInExpired, contract.AccountCredentialMissing
+		} else if until, ok := limits[account.ID]; ok {
+			listed.LimitedUntil, listed.PauseReason = &until, "quota_reached"
 		}
 		accounts = append(accounts, listed)
 	}
@@ -502,11 +504,19 @@ func (s *AccountActions) AccountsResume(ctx context.Context, caller contract.Pri
 			if _, err := os.Stat(s.service.layout.HostAgyToken(string(req.AccountID))); err != nil {
 				return accountActionResult{err: errAccountSignedOut}
 			}
-			err := s.service.store.ClearAgyLimit(ctx, req.AccountID, time.Now())
+			err := s.service.store.ClearACPLimit(ctx, req.AccountID, time.Now())
 			if err == nil && s.agy != nil {
 				s.agy.ClearUsageCache(req.AccountID)
 			}
 			return accountActionResult{err: err}
+		}
+		if added, err := s.service.store.VibeAccountExists(ctx, req.AccountID); err != nil {
+			return accountActionResult{err: err}
+		} else if added {
+			if !s.service.vibeSignedIn(req.AccountID) {
+				return accountActionResult{err: errAccountSignedOut}
+			}
+			return accountActionResult{err: s.service.store.ClearACPLimit(ctx, req.AccountID, time.Now())}
 		}
 		proxyID, err := s.service.store.AccountProxyID(ctx, req.AccountID)
 		if err != nil {
@@ -581,7 +591,7 @@ func (s *AccountActions) AgyQuotas(ctx context.Context) []contract.AccountUsage 
 	}
 	activations, _ := s.service.store.ProviderActivations(ctx)
 	now := time.Now()
-	limits, _ := s.service.store.AgyLimits(ctx, now)
+	limits, _ := s.service.store.ACPLimits(ctx, now)
 	var out []contract.AccountUsage
 	for _, account := range accounts {
 		usage, ok, fresh := s.agy.ReadUsage(ctx, account.ID)
@@ -590,13 +600,13 @@ func (s *AccountActions) AgyQuotas(ctx context.Context) []contract.AccountUsage 
 		}
 		usage.Label = account.Label
 		usage.Active = activations.Providers[contract.ProviderAgy].Serving() && account.ID == activations.Providers[contract.ProviderAgy].Account
-		if fresh && usage.Cause == contract.UsageOK && agylogin.GeminiHasHeadroom(usage.Windows, now) {
+		if _, available := agylogin.GeminiQuota(usage.Windows, now); fresh && usage.Cause == contract.UsageOK && available {
 			_, limited := limits[account.ID]
 			if !limited && usage.Active {
 				_, limited = limits["main"]
 			}
 			if limited {
-				_ = s.service.store.ClearAgyLimit(ctx, account.ID, now)
+				_ = s.service.store.ClearACPLimit(ctx, account.ID, now)
 			}
 		}
 		out = append(out, usage)

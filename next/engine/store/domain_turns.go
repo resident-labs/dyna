@@ -130,16 +130,17 @@ func (s *Store) endTurn(ctx context.Context, session contract.SessionID, output 
 			if output.OneWake && output.ModelRetryAfterSeconds > 0 {
 				// A late result still belongs to the activation that served the
 				// turn. A different account need not wait for its predecessor's reset.
-				account, err := s.limitAgy(ctx, tx, event, output.ModelRetryAfterSeconds)
+				served, err := s.limitACP(ctx, tx, event, output.ModelRetryAfterSeconds)
 				if err != nil {
 					return err
 				}
 				if !cancelled {
-					var switched bool
-					if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM provider_activations WHERE provider=? AND account!=? AND state=?)", contract.ProviderAgy, account, contract.ProviderActive).Scan(&switched); err != nil {
+					current, err := scanActivation(tx.QueryRowContext(ctx, "SELECT "+activationColumns+" FROM provider_activations WHERE provider=?", served.Provider))
+					if err != nil && err != sql.ErrNoRows {
 						return err
 					}
-					if switched {
+					retryActivation = current.Generation
+					if current.Serving() && current.Account != served.Account {
 						retryAt = event.Time.UnixMilli()
 					}
 				}
@@ -622,11 +623,9 @@ func (s *Store) DispatchConversation(ctx context.Context, session contract.Sessi
 		if err := s.CheckAdmission(ctx, tx, plan.Admission); err != nil {
 			return err
 		}
-		var limited bool
-		if a := plan.Binding.Activation; a.Provider == contract.ProviderAgy {
-			if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM agy_limits WHERE account=? AND until>?)", a.Account, started.Time.UnixMilli()).Scan(&limited); err != nil {
-				return err
-			}
+		limited, err := acpLimited(ctx, tx, plan.Binding.Activation, started.Time)
+		if err != nil {
+			return err
 		}
 		// Finish the old local turn on its original route, but keep new
 		// inputs for the governed conversation after the box restarts.

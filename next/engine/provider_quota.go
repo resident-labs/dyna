@@ -9,13 +9,13 @@ import (
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/contract/private"
+	"github.com/resident-labs/dyna/engine/agylogin"
 	"github.com/resident-labs/dyna/engine/model"
 	"github.com/resident-labs/dyna/engine/store"
 )
 
-// RunQuotaTransfers observes only the local proxy's credential state. Never
-// call the usage readers or infer a denial from a meter, HTTP status, turn
-// error or retry delay. A check cannot race another check on the same engine.
+// RunQuotaTransfers checks serving generations for an account-wide
+// denial. Neither a usage meter nor a generic request failure suffices.
 func (a *AccountActions) RunQuotaTransfers(ctx context.Context) {
 	ticks := time.NewTicker(10 * time.Second)
 	defer ticks.Stop()
@@ -32,13 +32,28 @@ func (a *AccountActions) RunQuotaTransfers(ctx context.Context) {
 }
 
 func (a *AccountActions) checkQuota(ctx context.Context) error {
-	if a.runtimes == nil || !slices.Contains(a.activationHarnesses, contract.HarnessPig) {
+	if a.runtimes == nil {
 		return nil
 	}
 	snapshot, err := a.service.store.ProviderActivations(ctx)
 	if err != nil {
 		return err
 	}
+	var problems error
+	for _, harness := range a.activationHarnesses {
+		if provider := acpProvider(harness); provider != "" {
+			if row := snapshot.Providers[provider]; row.Serving() {
+				problems = errors.Join(problems, a.transferQuota(ctx, row.Activation))
+			}
+		}
+	}
+	if slices.Contains(a.activationHarnesses, contract.HarnessPig) {
+		problems = errors.Join(problems, a.checkProxyQuota(ctx, snapshot))
+	}
+	return problems
+}
+
+func (a *AccountActions) checkProxyQuota(ctx context.Context, snapshot store.ProviderActivations) error {
 	var live []private.Activation
 	for provider, row := range snapshot.Providers {
 		if row.Serving() && model.KnownProvider(provider) {
@@ -77,14 +92,45 @@ func (a *AccountActions) checkQuota(ctx context.Context) error {
 // Join the normal switch only while the exhausted activation is still
 // serving. A held runtime, a manual change and a cleared denial win.
 func (a *AccountActions) transferQuota(ctx context.Context, current private.Activation) error {
+	var candidate contract.Account
+	var preview contract.AccountsActivateResponse
+	var err error
+	acp := current.Provider == contract.ProviderAgy || current.Provider == contract.ProviderVibe
+	if acp {
+		// Probe the official CLI without holding switch or removal locks.
+		candidate, err = a.acpQuotaTarget(ctx, current)
+		if err != nil || candidate.ID == "" {
+			return err
+		}
+		var problem *contract.Error
+		preview, problem = a.activationPreview(ctx, candidate)
+		if problem != nil {
+			return errors.New(problem.Message)
+		}
+	}
 	if !a.switchMu.TryLock() {
 		return nil
 	}
 	defer a.switchMu.Unlock()
+	if current.Provider == contract.ProviderAgy {
+		end, ok := a.service.AgyExclusive()
+		if !ok {
+			return nil
+		}
+		defer end()
+	}
 	// AccountsResume and removal take removeMu too. Never keep that lock
 	// across the drain: the owner can clear the old limit while it finishes.
 	a.removeMu.Lock()
-	target, preview, err := a.quotaTarget(ctx, current)
+	target := candidate.ID
+	if acp {
+		err = a.checkACPAccount(ctx, candidate)
+		if err == nil && !a.acpSignedIn(candidate) {
+			target = ""
+		}
+	} else {
+		target, preview, err = a.quotaTarget(ctx, current)
+	}
 	if err != nil || target == "" {
 		a.removeMu.Unlock()
 		return err
@@ -99,6 +145,46 @@ func (a *AccountActions) transferQuota(ctx context.Context, current private.Acti
 		return errors.New(problem.Message)
 	}
 	return nil
+}
+
+// Both ACP providers park work on an account reset. Vibe's comes
+// directly from account.budget. Antigravity can also report model resets,
+// so confirm an exhausted primary window before moving the account.
+func (a *AccountActions) acpQuotaTarget(ctx context.Context, current private.Activation) (contract.Account, error) {
+	limits, err := a.service.store.ACPLimits(ctx, a.service.now())
+	if err != nil || limits[current.Account].IsZero() {
+		return contract.Account{}, err
+	}
+	accounts, err := a.acpAccounts(ctx, current.Provider)
+	if err != nil {
+		return contract.Account{}, err
+	}
+	for _, binding := range accounts {
+		target := binding.Account
+		if target.ID == current.Account || !limits[target.ID].IsZero() || !a.acpSignedIn(target) {
+			continue
+		}
+		if current.Provider == contract.ProviderAgy {
+			// Don't poll the provider when there's nowhere to switch.
+			if spent, _ := a.geminiQuota(ctx, current.Account); !spent {
+				return contract.Account{}, nil
+			}
+			_, available := a.geminiQuota(ctx, target.ID)
+			if !available {
+				continue
+			}
+		}
+		return target, nil
+	}
+	return contract.Account{}, nil
+}
+
+func (a *AccountActions) geminiQuota(ctx context.Context, id contract.AccountID) (spent, available bool) {
+	usage, ok, _ := a.agy.ReadUsage(ctx, id)
+	if !ok || usage.Cause != contract.UsageOK {
+		return false, false
+	}
+	return agylogin.GeminiQuota(usage.Windows, a.service.now())
 }
 
 func (a *AccountActions) quotaTarget(ctx context.Context, current private.Activation) (contract.AccountID, contract.AccountsActivateResponse, error) {

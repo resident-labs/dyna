@@ -55,7 +55,7 @@ func TestWorkflowAgentDispatchUsesRegisteredRightsAndOwnActivation(t *testing.T)
 			turn.Tools = contract.AgentReadOnlyTools
 		}
 		dispatch := func(turn contract.AgentTurn) (store.Conversation, error) {
-			return r.st.DispatchAgent(r.ctx, r.child, contract.AgentDispatchRequest{Workspace: "box", Turn: turn}, step.key, binding, contract.HarnessPig, 0)
+			return r.st.DispatchAgent(r.ctx, r.child, contract.AgentDispatchRequest{Workspace: "box", Turn: turn}, step.key, binding, contract.HarnessPig, 0, r.now())
 		}
 		if i == 0 {
 			for _, change := range []func(*contract.AgentTurn){func(t *contract.AgentTurn) { t.Tools = contract.AgentTools },
@@ -101,7 +101,7 @@ func TestAWorkflowAttemptRegisteredByALegacyBoxGetsItsFirstGrantOnce(t *testing.
 	agent := register(nil)
 	turn := contract.AgentTurn{ID: agent, Name: "reader", Run: run, Node: "legacy", Tools: contract.AgentReadOnlyTools, Post: true, Persist: true, Dir: "/tmp/test", Profile: contract.WorkflowProfile{Name: "fast"}}
 	dispatch := func() error {
-		_, err := r.st.DispatchAgent(r.ctx, r.child, contract.AgentDispatchRequest{Workspace: "box", Turn: turn}, "test", store.Admission{Profile: "fast"}, contract.HarnessPig, 0)
+		_, err := r.st.DispatchAgent(r.ctx, r.child, contract.AgentDispatchRequest{Workspace: "box", Turn: turn}, "test", store.Admission{Profile: "fast"}, contract.HarnessPig, 0, r.now())
 		return err
 	}
 	if err := dispatch(); !errors.Is(err, sql.ErrNoRows) {

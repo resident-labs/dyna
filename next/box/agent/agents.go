@@ -437,5 +437,8 @@ func (running *agentRunning) play(ctx context.Context, session agentSession, tur
 	default:
 		ended.Error = fmt.Sprintf("no valid structured result after %d turns: %s", schemaAttempts, result.problem)
 	}
+	if ended.Outcome == contract.TurnFailed && result.ended.Cause == contract.CauseModelFailed {
+		ended.ModelRetryAfterSeconds = result.ended.ModelRetryAfterSeconds
+	}
 	return ended
 }

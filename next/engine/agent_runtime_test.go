@@ -50,7 +50,7 @@ func TestAgentRuntimeBoundToItsAttempt(t *testing.T) {
 		}
 		c := private.Conversation{Session: r.child, Room: r.room, Workspace: "box", Generation: key, Agent: turn.Key(), Activation: activation, Model: contract.ModelChoice{Provider: contract.ModelProviderOpenAI, ID: "m"}}
 		binding := store.Admission{Profile: "fast", Model: c.Model, Activation: c.Activation, Revision: snapshot.Revision}
-		if _, err := r.st.DispatchAgent(r.ctx, r.child, contract.AgentDispatchRequest{Workspace: c.Workspace, Turn: turn}, key, binding, contract.HarnessPig, 0); err != nil {
+		if _, err := r.st.DispatchAgent(r.ctx, r.child, contract.AgentDispatchRequest{Workspace: c.Workspace, Turn: turn}, key, binding, contract.HarnessPig, 0, r.now()); err != nil {
 			t.Fatal(err)
 		}
 		hello, p := r.s.RuntimeHello(r.ctx, c)
@@ -265,7 +265,10 @@ func TestAgyRolesRequireAnActiveRuntimeAndComputeOnlyWorkspace(t *testing.T) {
 	// The persisted attempt is still enough to join its compute and retire it.
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	r.joinAgentCompute(ctx, contract.AgentEndedRequest{ID: turn.ID, Outcome: contract.TurnFailed, Abandoned: true}, "ws")
+	r.joinAgentCompute(ctx, contract.AgentEndedRequest{ID: turn.ID, Outcome: contract.TurnFailed, Abandoned: true, ModelRetryAfterSeconds: 3600}, "ws")
+	if limits, err := r.st.ACPLimits(ctx, r.now()); err != nil || len(limits) != 0 {
+		t.Fatal("compute reported a provider limit", limits, err)
+	}
 	if _, err := r.st.AgentConversation(ctx, r.child, turn.Key()); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("abandoned agent binding: %v", err)
 	}
@@ -610,7 +613,7 @@ func TestAgentDirectToolClaims(t *testing.T) {
 		}
 		c := private.Conversation{Session: r.child, Room: r.room, Workspace: "box", Generation: key, Agent: turn.Key(), Activation: activation, Model: contract.ModelChoice{Provider: contract.ModelProviderOpenAI, ID: "m"}}
 		binding := store.Admission{Profile: "fast", Model: c.Model, Activation: c.Activation, Revision: snapshot.Revision}
-		if _, err := r.st.DispatchAgent(r.ctx, r.child, contract.AgentDispatchRequest{Workspace: c.Workspace, Turn: turn}, key, binding, contract.HarnessPig, 0); err != nil {
+		if _, err := r.st.DispatchAgent(r.ctx, r.child, contract.AgentDispatchRequest{Workspace: c.Workspace, Turn: turn}, key, binding, contract.HarnessPig, 0, r.now()); err != nil {
 			t.Fatal(err)
 		}
 		attempt := contract.TurnID(agent)
@@ -679,7 +682,7 @@ func TestAbandonedAgentRetiresAfterComputeCancellation(t *testing.T) {
 		}).Agent
 		turn := contract.AgentTurn{ID: id, Run: run, Node: key, Name: "review", Post: true, Persist: true, Tools: contract.AgentTools, Dir: "/tmp/tree", Profile: contract.WorkflowProfile{Name: "fast"}}
 		admission := store.Admission{Profile: "fast", Model: c.Model, Activation: a, Revision: snapshot.Revision}
-		bound, err := r.st.DispatchAgent(r.ctx, r.child, contract.AgentDispatchRequest{Workspace: c.Workspace, Turn: turn}, key, admission, contract.HarnessPig, 0)
+		bound, err := r.st.DispatchAgent(r.ctx, r.child, contract.AgentDispatchRequest{Workspace: c.Workspace, Turn: turn}, key, admission, contract.HarnessPig, 0, r.now())
 		if err != nil || bound.Generation != key {
 			t.Fatalf("new attempt %s: generation=%s err=%v", key, bound.Generation, err)
 		}

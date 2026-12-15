@@ -302,6 +302,14 @@ func (s *Service) RuntimeTurnOutput(ctx context.Context, c private.Conversation,
 		}
 		out.Jobs, out.HostJobs, out.ShellJobs = jobs, host, len(jobs)
 	}
+	// The next account check needs a reading after this denial, not
+	// five minutes of cached headroom from before the failed turn.
+	if session.Turn == out.Turn && c.Activation.Provider == contract.ProviderAgy && out.Outcome == contract.TurnFailed && out.Cause == contract.CauseModelFailed && out.ModelRetryAfterSeconds > 0 {
+		s.providerGate.agy.ClearUsageCache(c.Activation.Account)
+	}
+	// Vibe sets a retry hint only for the structured account allowance
+	// reset. Accept it on the checked worker link, never from a box.
+	out.OneWake = c.Activation.Provider == contract.ProviderVibe && out.ModelRetryAfterSeconds > 0
 	response, problem := s.TurnOutput(ctx, contract.Principal{Kind: contract.PrincipalSession, Session: c.Session}, out)
 	if problem == nil {
 		// Only an authenticated first settlement is evidence. The ordinary

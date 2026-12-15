@@ -142,6 +142,11 @@ func RunVibe(in io.Reader, out io.Writer) {
 			if text == "vibe-checkpoint" || text == "read-picture-compact" {
 				a.update(map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "cp-1", "kind": "think", "_meta": map[string]string{"checkpoint_kind": "compaction"}, "status": "completed", "rawOutput": map[string]any{"trigger": "automatic", "error": nil}})
 			}
+			if text == "account-quota" {
+				data := map[string]any{"reason": "usage_limit", "resetAt": time.Now().UTC().Add(time.Hour).Format(time.RFC3339)}
+				a.send(map[string]any{"id": m.ID, "error": map[string]any{"code": -31001, "message": "private refusal", "data": data}})
+				continue
+			}
 			if text == "rpc-error" {
 				a.fail(m.ID, -32603, "private refusal")
 				continue

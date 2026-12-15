@@ -61,6 +61,7 @@ func (l *Logins) ClearUsageCache(id contract.AccountID) {
 	delete(l.usage.cache, id)
 	l.usage.gen[id]++
 	l.usage.mu.Unlock()
+	l.usage.flights.Forget(string(id))
 }
 
 // ReadUsage runs `agy usage --json` in a private HOME with an opaque 0600 copy of the account's token.
@@ -341,26 +342,23 @@ func parseUsageJSON(raw []byte) ([]contract.UsageWindow, bool) {
 	return windows, true
 }
 
-// GeminiHasHeadroom reports whether a fresh `agy usage` reading shows remaining Gemini quota
-// (no active exhausted Gemini bucket), so a remembered `agy_limits` block can be lifted early.
-func GeminiHasHeadroom(windows []contract.UsageWindow, now time.Time) bool {
-	var gemini []contract.UsageWindow
+// GeminiQuota ignores third-party and model-specific meters. A full
+// primary bucket with no known reset proves neither a transfer nor headroom.
+func GeminiQuota(windows []contract.UsageWindow, now time.Time) (spent, available bool) {
+	var unknown bool
 	for _, w := range windows {
-		if strings.HasPrefix(strings.ToLower(w.Name), "gemini-") {
-			gemini = append(gemini, w)
+		if w.Name != "gemini-5h" && w.Name != "gemini-weekly" {
+			continue
 		}
-	}
-	checked := gemini
-	if len(checked) == 0 {
-		checked = windows
-	}
-	if len(checked) == 0 {
-		return false
-	}
-	for _, w := range checked {
-		if math.Round(w.UsedPercent) >= 100 && (w.ResetsAt.IsZero() || w.ResetsAt.After(now)) {
-			return false
+		if w.UsedPercent == 100 {
+			if w.ResetsAt.After(now) {
+				return true, false
+			}
+			if w.ResetsAt.IsZero() {
+				unknown = true
+			}
 		}
+		available = true
 	}
-	return true
+	return false, available && !unknown
 }

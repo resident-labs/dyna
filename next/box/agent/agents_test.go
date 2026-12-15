@@ -156,6 +156,7 @@ func TestAnInBoxAgentReadsTheParentsFilesAndOnlyReads(t *testing.T) {
 
 // fakeAgent is a session that makes tool calls until told to stop, or to answer.
 type fakeAgent struct {
+	quota     bool
 	file      string
 	toolCall  func()
 	stopAfter int // when set, answers after this many tool calls
@@ -167,6 +168,9 @@ type fakeAgent struct {
 }
 
 func (f *fakeAgent) Start(ctx context.Context, _ contract.TurnID, _ []contract.TurnInput, _ func()) (contract.TurnEnded, error) {
+	if f.quota {
+		return contract.TurnEnded{Cause: contract.CauseModelFailed, Outcome: contract.TurnFailed, Error: "quota", ModelRetryAfterSeconds: 3600}, nil
+	}
 	if f.hold != nil {
 		select {
 		case <-f.hold:
@@ -597,5 +601,13 @@ func TestLocalWorkflowGitHubReadNeedsExplicitGrant(t *testing.T) {
 	}
 	if got := requestTools(t, requests[0]); !slices.Equal(got, []string{"find", "github_read", "grep", "ls", "read"}) {
 		t.Fatal(got)
+	}
+}
+
+func TestAgentReportsQuotaResetWithTheFailure(t *testing.T) {
+	agents, engine := fakeAgents(t, func(f *fakeAgent) { f.quota = true })
+	agents.Turn(contract.AgentTurn{ID: "denied", Run: "wf_1", Name: "reader", Persist: true})
+	if ended := engine.wait(t); ended.Outcome != contract.TurnFailed || ended.Error != "quota" || ended.ModelRetryAfterSeconds != 3600 {
+		t.Fatal(ended)
 	}
 }

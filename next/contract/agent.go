@@ -125,6 +125,11 @@ type AgentEndedRequest struct {
 	Result    json.RawMessage `json:"result,omitempty"`
 	RawText   string          `json:"rawText,omitempty"`
 	ToolCalls int             `json:"toolCalls,omitempty"`
+	// Only the authenticated ACP link can attribute a reset to an account.
+	ModelRetryAfterSeconds int64           `json:"modelRetryAfterSeconds,omitempty"`
+	QuotaRoom              RoomID          `json:"-"`
+	QuotaProvider          AccountProvider `json:"-"`
+	QuotaAccount           AccountID       `json:"-"`
 }
 type AgentEndedResponse struct{}
 

@@ -32,7 +32,7 @@ func TestCarriedQuotesSlashCommandsWithoutTouchingPaths(t *testing.T) {
 
 // The notice claims nothing the box cannot know: not that the workspace or its jobs survived.
 func TestRecoveryAsksToCheckTheWorkspaceFirst(t *testing.T) {
-	if strings.Contains(Recovery, "Same Dyna session and workspace") || !strings.Contains(Recovery, "may not have survived") || !strings.Contains(Recovery, "transcript tool") {
+	if strings.Contains(Recovery, "Same Dyna session and workspace") || !strings.Contains(Recovery, "may not have survived") || !strings.Contains(Recovery, "dyna transcript --limit 5") {
 		t.Fatal(Recovery)
 	}
 }

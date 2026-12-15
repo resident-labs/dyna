@@ -245,5 +245,5 @@ func recoveryNotice(ctx context.Context, tx *sql.Tx, session contract.SessionID,
 	if previous == "" || previous != workspaceID {
 		workspace = "The box restarted or its previous identity is unknown. Old local job handles may be lost; check the workspace."
 	}
-	return fmt.Sprintf("Fresh model conversation. Same Dyna session. %s Last turn: %s. Outstanding jobs reported: %d. Use transcript to read the latest task and results, check jobs, and continue from the first unfinished step. Do not repeat completed actions.", workspace, cursor, jobs), nil
+	return fmt.Sprintf("Fresh model conversation. Same Dyna session. %s Last turn: %s. Outstanding jobs reported: %d. Run `dyna transcript --limit 5` to read the latest task and results, check jobs, and continue from the first unfinished step. Do not repeat completed actions.", workspace, cursor, jobs), nil
 }
