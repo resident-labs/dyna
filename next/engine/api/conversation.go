@@ -24,12 +24,14 @@ type (
 
 // Conversations is the engine side of a runtime conversation's stream.
 type Conversations interface {
-	// RuntimeHello is what the runtime needs to start the conversation, read in the same snapshot as its CheckConversation.
+	// RuntimeHello opens the conversation for a new worker process.
 	RuntimeHello(context.Context, Conversation) (contract.RuntimeHello, *contract.Error)
 	RestoreSkills(context.Context, Conversation) ([]contract.ContextSection, *contract.Error)
 	// CheckConversation refuses unless the conversation's generation, workspace and activation are still the session's current
 	// ones and the session is open, and then whatever the pin names is live on that generation.
 	CheckConversation(context.Context, Conversation, Pin) *contract.Error
+	// CheckRuntimeStart drops obsolete starts without interrupting stops or steers.
+	CheckRuntimeStart(context.Context, Conversation, contract.TurnID) *contract.Error
 	// CheckRuntimeAdmission is for new work only, never for reporting its results.
 	CheckRuntimeAdmission(context.Context, contract.SessionID) *contract.Error
 	// RuntimeTurnOutput ends a turn whose runtime knows no shell jobs: the engine reads them from compute. A repeat of an output
@@ -117,7 +119,12 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 		if streamBoxMessages(w, r, messages, func(body contract.BoxMessageBody) *contract.Error {
 			switch body.(type) {
 			case contract.TurnStart, contract.TurnSteer, contract.HandoffAsk:
-				return a.conversations.CheckRuntimeAdmission(r.Context(), c.Session)
+				if problem := a.conversations.CheckRuntimeAdmission(r.Context(), c.Session); problem != nil {
+					return problem
+				}
+			}
+			if start, ok := body.(contract.TurnStart); ok && c.Agent == "" {
+				return a.conversations.CheckRuntimeStart(r.Context(), c, start.Turn)
 			}
 			return nil
 		}) != nil {

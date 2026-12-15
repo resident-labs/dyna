@@ -107,6 +107,10 @@ func (e *conversationEngine) CheckConversation(_ context.Context, c Conversation
 	return nil
 }
 
+func (e *conversationEngine) CheckRuntimeStart(ctx context.Context, c Conversation, turn contract.TurnID) *contract.Error {
+	return e.CheckConversation(ctx, c, Pin{Turn: turn})
+}
+
 func (e *conversationEngine) CheckRuntimeAdmission(context.Context, contract.SessionID) *contract.Error {
 	if e.endedTask {
 		return &contract.Error{Code: contract.ErrStale, Message: "task ended"}
@@ -885,6 +889,27 @@ func TestAgentPostUsesItsOwnAttemptAndOnlyFilesNeedCompute(t *testing.T) {
 	post("turn-1", args, http.StatusOK)
 	if len(service.posts) != 1 || len(engine.compute) != 1 || string(engine.compute[0].Tool.Args) != args {
 		t.Fatalf("posts %+v compute %+v", service.posts, engine.compute)
+	}
+}
+
+func TestConversationDropsObsoleteStartWithoutLosingSteerOrStop(t *testing.T) {
+	a, _, _ := conversationAPI(t)
+	messages := make(chan contract.BoxMessage, 3)
+	messages <- contract.BoxMessage{Body: contract.TurnStart{Turn: "turn-0"}}
+	messages <- contract.BoxMessage{Body: contract.TurnSteer{Input: contract.TurnInput{Delivery: 7}}}
+	messages <- contract.BoxMessage{Body: contract.TurnStop{Turn: "turn-1"}}
+	close(messages)
+	w := send(a.Conversation(testConversation, messages, keep(t)), "GET", "/v1/box/channel", nil, "")
+	d := json.NewDecoder(w.Body)
+	var got contract.BoxMessage
+	if err := d.Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+	if steer, ok := got.Body.(contract.TurnSteer); !ok || steer.Input.Delivery != 7 {
+		t.Fatalf("want steer, got %+v", got)
+	}
+	if err := d.Decode(&got); err != nil || got.Body != (contract.TurnStop{Turn: "turn-1"}) {
+		t.Fatalf("want stop, got %+v: %v", got, err)
 	}
 }
 
