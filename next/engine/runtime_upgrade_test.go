@@ -170,6 +170,10 @@ func TestRuntimeUpgradeRecoversAndRepeats(t *testing.T) {
 			t.Fatal(err)
 		}
 		if major == 1 {
+			// The next native fence needs a room available for box smoke.
+			if err := st.CreateRoom(ctx, "smoke", "smoke", time.Now()); err != nil {
+				t.Fatal(err)
+			}
 			host.live[contract.ProviderOpenAI] = storetest.Activate(t, st, contract.ProviderOpenAI, contract.AccountID(contract.ProviderOpenAI))
 		} else {
 			if err := st.VerifyRuntimeUpgrade(ctx, ticket); err != nil {
