@@ -30,8 +30,17 @@ func NewRemote(link *http.Client) *Remote { return &Remote{link: link} }
 // it again with the same turn and call is safe, as the box runs it once.
 func (r *Remote) Call(ctx context.Context, req contract.ToolRequest) contract.ToolResult {
 	var result contract.ToolResult
-	if err := r.post(ctx, "/v1/tool.call", req.Turn, req, &result); err != nil {
+	var headers map[string]string
+	if req.CanEndTurn {
+		headers = map[string]string{contract.CanEndTurnHeader: "1"}
+	}
+	respHeaders, err := r.postWithHeaders(ctx, "/v1/tool.call", req.Turn, req, headers, &result)
+	if err != nil {
 		return contract.ToolResult{Error: err.Error()}
+	}
+	if respHeaders != nil {
+		result.EndPosts = contract.ParseEndPosts(respHeaders.Get(contract.EndPostsHeader))
+		result.TaskCompleted = contract.TurnID(respHeaders.Get(contract.TaskCompletedHeader))
 	}
 	return result
 }
@@ -77,22 +86,30 @@ func (r *Remote) Dyna(discord bool, turn func() contract.TurnID) (*dynamcp.Serve
 // post sends one call pinned to the turn and decodes its answer. A refusal comes back as its message, a lost answer as an
 // unknown outcome.
 func (r *Remote) post(ctx context.Context, path string, turn contract.TurnID, body, answer any) error {
+	_, err := r.postWithHeaders(ctx, path, turn, body, nil, answer)
+	return err
+}
+
+func (r *Remote) postWithHeaders(ctx context.Context, path string, turn contract.TurnID, body any, extra map[string]string, answer any) (http.Header, error) {
 	data, err := json.Marshal(body)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://dyna"+path, bytes.NewReader(data))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set(contract.TurnHeader, string(turn))
+	for k, v := range extra {
+		req.Header.Set(k, v)
+	}
 	resp, err := r.link.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return nil, ctx.Err()
 		}
-		return fmt.Errorf("the engine connection failed during this call, so its outcome is unknown: %w", err)
+		return nil, fmt.Errorf("the engine connection failed during this call, so its outcome is unknown: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -100,10 +117,10 @@ func (r *Remote) post(ctx context.Context, path string, turn contract.TurnID, bo
 		if problem.Message == "" {
 			problem.Message = resp.Status
 		}
-		return errors.New(problem.Message)
+		return nil, errors.New(problem.Message)
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, remoteAnswerLimit)).Decode(answer); err != nil {
-		return fmt.Errorf("the answer to this call was cut off, so its outcome is unknown: %w", err)
+		return nil, fmt.Errorf("the answer to this call was cut off, so its outcome is unknown: %w", err)
 	}
-	return nil
+	return resp.Header, nil
 }

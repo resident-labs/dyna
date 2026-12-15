@@ -368,10 +368,12 @@ func TestRuntimeLockProtectsLiveSockets(t *testing.T) {
 
 type streamService struct {
 	Service
+	room  contract.RoomID
 	after int64
 }
 
-func (s *streamService) Events(_ context.Context, _ contract.Principal, _ contract.RoomID, after int64) (<-chan contract.Event, *contract.Error) {
+func (s *streamService) Events(_ context.Context, _ contract.Principal, room contract.RoomID, after int64) (<-chan contract.Event, *contract.Error) {
+	s.room = room
 	s.after = after
 	ch := make(chan contract.Event)
 	close(ch)
@@ -414,6 +416,82 @@ func TestOwnerStreamRejectsSession(t *testing.T) {
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("status %d: %s", w.Code, w.Body.String())
 	}
+}
+
+func TestSessionEventStreamResolvesHereAndRoomName(t *testing.T) {
+	caller := boxCaller()
+	caller.RoomName = "dyna"
+	s := &streamService{}
+	h := New(s, nil).handler(caller)
+	for _, query := range []string{"room=here&after=0", "room=dyna&after=0"} {
+		s.room = ""
+		req := httptest.NewRequest("GET", "/v1/events?"+query, nil)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != http.StatusOK || s.room != "room-a" {
+			t.Fatalf("%s: status=%d room=%q body=%s", query, w.Code, s.room, w.Body.String())
+		}
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/v1/events?room=room-other&after=0", nil))
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("foreign room stream status %d, want 403", w.Code)
+	}
+}
+
+func TestComputeAnswerReadsSideHeaderSignals(t *testing.T) {
+	var got contract.ComputeAnswerRequest
+	f := &computeAnswerService{onAnswer: func(req contract.ComputeAnswerRequest) { got = req }}
+	h := New(f, nil).handler(boxCaller())
+	req := httptest.NewRequest("POST", "/v1/compute.answer", strings.NewReader(`{"id":"c1","workspace":"ws","tool":{"content":[{"type":"text","text":"ok"}]}}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(contract.EndPostsHeader, "ev_1,ev_2")
+	req.Header.Set(contract.TaskCompletedHeader, "turn_9")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || got.Tool == nil || len(got.Tool.EndPosts) != 2 || got.Tool.EndPosts[0] != "ev_1" || got.Tool.EndPosts[1] != "ev_2" || got.Tool.TaskCompleted != "turn_9" {
+		t.Fatalf("compute.answer side headers: status=%d got=%+v body=%s", w.Code, got, w.Body.String())
+	}
+}
+
+type computeAnswerService struct {
+	fakeService
+	onAnswer func(contract.ComputeAnswerRequest)
+}
+
+func (s *computeAnswerService) ComputeAnswer(_ context.Context, _ contract.Principal, req contract.ComputeAnswerRequest) (contract.ComputeAnswerResponse, *contract.Error) {
+	s.onAnswer(req)
+	return contract.ComputeAnswerResponse{}, nil
+}
+
+func TestPostEndTurnRequiresCallSocketHeader(t *testing.T) {
+	called := false
+	f := &postStubService{onPost: func() { called = true }}
+	h := New(f, nil).handler(boxCaller())
+	// Without the callsocket header (e.g. an older compute box without callsocket), endTurn is refused before posting.
+	w := request(h, "/v1/post", `{"room":"room-a","text":"done","endTurn":true}`)
+	if w.Code != http.StatusForbidden || called {
+		t.Fatalf("without header: status=%d called=%v body=%s", w.Code, called, w.Body.String())
+	}
+	// With the callsocket header, the request reaches Service.Post.
+	req := httptest.NewRequest("POST", "/v1/post", strings.NewReader(`{"room":"room-a","text":"done","endTurn":true}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(contract.CanEndTurnHeader, "1")
+	w2 := httptest.NewRecorder()
+	h.ServeHTTP(w2, req)
+	if w2.Code != http.StatusOK || !called {
+		t.Fatalf("with header: status=%d called=%v body=%s", w2.Code, called, w2.Body.String())
+	}
+}
+
+type postStubService struct {
+	fakeService
+	onPost func()
+}
+
+func (s *postStubService) Post(_ context.Context, _ contract.Principal, _ contract.PostRequest) (contract.PostResponse, *contract.Error) {
+	s.onPost()
+	return contract.PostResponse{Event: "ev_1"}, nil
 }
 
 func TestBoxCanStartChild(t *testing.T) {

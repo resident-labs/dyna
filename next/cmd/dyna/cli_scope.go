@@ -108,7 +108,7 @@ func applyHelpScope(root *cobra.Command, scope cliScope) {
 		hiddenFlags = append(hiddenFlags, struct {
 			path  []string
 			flags []string
-		}{[]string{"post"}, []string{"end-turn", "mention", "home", "reply-to", "forward", "update", "room", "html", "allow-net"}})
+		}{[]string{"post"}, []string{"end-turn", "client-id", "mention", "home", "reply-to", "forward", "update", "room", "html", "allow-net"}})
 	}
 	for _, spec := range hiddenFlags {
 		cmd, rest, err := root.Find(spec.path)
@@ -122,6 +122,9 @@ func applyHelpScope(root *cobra.Command, scope cliScope) {
 	postShort := "Post text, attach files (--attach) or publish a visual (--html; --update replaces it). Use --end-turn to end a PiG turn on this post."
 	if scope == scopeAgent {
 		postShort = "Post text or attach files (--attach) to your parent session."
+		if cmd, rest, err := root.Find([]string{"post"}); err == nil && len(rest) == 0 && cmd != root {
+			cmd.Long = "Post text or attach files to your parent session. Pass TEXT as an argument, pass '-' to read stdin, or pipe stdin when TEXT is omitted."
+		}
 	}
 	for _, override := range []struct {
 		path  []string

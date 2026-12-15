@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"reflect"
 	"strings"
@@ -289,6 +290,186 @@ func TestPiGBashEndPostAndTaskCompletedFromToolResult(t *testing.T) {
 	}
 	if !completed.Completed(currentTurn) {
 		t.Fatal("PiG did not observe TaskCompleted from ToolResult")
+	}
+}
+
+func TestSessionCallSocketSealWaitsForAdmittedEndTurn(t *testing.T) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	client := fileClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		var req contract.PostRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if req.EndTurn {
+			close(entered)
+			<-release
+			_ = json.NewEncoder(w).Encode(contract.PostResponse{Event: "ev_gated", Seq: 1, EndedTurn: "turn_gate"})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(contract.PostResponse{Event: "ev_normal", Seq: 2})
+	})
+	ctx := t.Context()
+	go client.Run(ctx)
+
+	callDir, err := os.MkdirTemp("", "dyna-gate-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(callDir) })
+	sock, err := client.sessionShell(callDir, nil)("turn_gate", "c1", "c1", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sock.Close()
+
+	httpClient := unixHTTPClient(sock.Socket)
+	postDone := make(chan int, 1)
+	go func() {
+		resp, err := httpClient.Post("http://dyna/v1/post", "application/json", strings.NewReader(`{"text":"final","endTurn":true}`))
+		if err != nil {
+			postDone <- 0
+			return
+		}
+		resp.Body.Close()
+		postDone <- resp.StatusCode
+	}()
+	<-entered
+
+	sealDone := make(chan []contract.EventID, 1)
+	go func() {
+		posts, _ := sock.Seal()
+		sealDone <- posts
+	}()
+
+	// While Seal waits for the admitted endTurn post, a second endTurn post is rejected immediately (403)
+	// and a normal progress post still succeeds without blocking.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		resp, err := httpClient.Post("http://dyna/v1/post", "application/json", strings.NewReader(`{"text":"second","endTurn":true}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusForbidden {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("second endTurn was not rejected after Seal started: status=%d", resp.StatusCode)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	resp, err := httpClient.Post("http://dyna/v1/post", "application/json", strings.NewReader(`{"text":"normal progress"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("normal post while Seal waits on endTurn: status=%d, want 200", resp.StatusCode)
+	}
+	select {
+	case got := <-sealDone:
+		t.Fatalf("Seal returned before admitted endTurn ACK: %v", got)
+	default:
+	}
+
+	close(release)
+	if code := <-postDone; code != http.StatusOK {
+		t.Fatalf("admitted endTurn status=%d, want 200", code)
+	}
+	got := <-sealDone
+	if !reflect.DeepEqual(got, []contract.EventID{"ev_gated"}) {
+		t.Fatalf("Seal missed admitted endTurn post: got %v, want [ev_gated]", got)
+	}
+}
+
+// TestStrictRollbackWireCompatibility proves that both Remote.Call (CanEndTurn=true) and Client.ComputeAnswer
+// (EndPosts/TaskCompleted) decode cleanly under pre-PR strict DisallowUnknownFields() decoders (no new JSON fields).
+func TestStrictRollbackWireCompatibility(t *testing.T) {
+	type legacyToolRequest struct {
+		Turn        contract.TurnID       `json:"turn"`
+		Call        string                `json:"call"`
+		Root        string                `json:"root,omitempty"`
+		Tool        string                `json:"tool"`
+		Args        json.RawMessage       `json:"args"`
+		ImageResize *contract.ImageResize `json:"imageResize,omitempty"`
+		TextOnly    bool                  `json:"textOnly,omitempty"`
+	}
+	type legacyToolResult struct {
+		Content    []contract.ToolContent `json:"content,omitempty"`
+		Details    json.RawMessage        `json:"details,omitempty"`
+		Structured json.RawMessage        `json:"structured,omitempty"`
+		IsError    bool                   `json:"isError,omitempty"`
+		Error      string                 `json:"error,omitempty"`
+	}
+	type legacyComputeAnswer struct {
+		ID        string                    `json:"id"`
+		Workspace string                    `json:"workspace"`
+		Error     *contract.Error           `json:"error,omitempty"`
+		Tool      *legacyToolResult         `json:"tool,omitempty"`
+		Files     map[string][]byte         `json:"files,omitempty"`
+		Attach    *contract.TurnInput       `json:"attach,omitempty"`
+		Jobs      []contract.ShellJobID     `json:"jobs,omitempty"`
+		HostJobs  []contract.ShellJobID     `json:"hostJobs,omitempty"`
+		Context   []contract.ContextSection `json:"context,omitempty"`
+		MCP       json.RawMessage           `json:"mcp,omitempty"`
+	}
+
+	// Direction 1: new worker -> old strict /v1/tool.call decoder.
+	var sawHeader string
+	oldToolServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sawHeader = r.Header.Get(contract.CanEndTurnHeader)
+		var req legacyToolRequest
+		dec := json.NewDecoder(r.Body)
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set(contract.EndPostsHeader, "ev_hdr_1")
+		w.Header().Set(contract.TaskCompletedHeader, "turn_hdr_1")
+		_ = json.NewEncoder(w).Encode(legacyToolResult{Content: []contract.ToolContent{{Type: "text", Text: "ok"}}})
+	}))
+	defer oldToolServer.Close()
+
+	link := &http.Client{Transport: rewriteTransport{base: oldToolServer.URL, next: oldToolServer.Client().Transport}}
+	remote := compute.NewRemote(link)
+	res := remote.Call(t.Context(), contract.ToolRequest{
+		Turn: "turn_hdr_1", Call: "c1", Root: "c1", Tool: "bash", Args: json.RawMessage(`{"command":"echo hi"}`), CanEndTurn: true,
+	})
+	if res.Error != "" || sawHeader != "1" || !reflect.DeepEqual(res.EndPosts, []contract.EventID{"ev_hdr_1"}) || res.TaskCompleted != "turn_hdr_1" {
+		t.Fatalf("worker->engine rollback compat: res=%+v header=%q", res, sawHeader)
+	}
+
+	// Direction 2: new box -> old strict /v1/compute.answer decoder (even with EndPosts + TaskCompleted set).
+	var answerEndPosts, answerTask string
+	boxClient := fileClient(t, func(w http.ResponseWriter, r *http.Request) {
+		answerEndPosts = r.Header.Get(contract.EndPostsHeader)
+		answerTask = r.Header.Get(contract.TaskCompletedHeader)
+		var req legacyComputeAnswer
+		dec := json.NewDecoder(r.Body)
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{}`))
+	})
+	go boxClient.Run(t.Context())
+	err := boxClient.ComputeAnswer(t.Context(), contract.ComputeAnswerRequest{
+		ID: "call_1", Workspace: "ws_1",
+		Tool: &contract.ToolResult{
+			Content:       []contract.ToolContent{{Type: "text", Text: "done"}},
+			EndPosts:      []contract.EventID{"ev_ans_1", "ev_ans_2"},
+			TaskCompleted: "turn_ans_1",
+		},
+	})
+	if err != nil || answerEndPosts != "ev_ans_1,ev_ans_2" || answerTask != "turn_ans_1" {
+		t.Fatalf("box->engine rollback compat: err=%v endPosts=%q task=%q", err, answerEndPosts, answerTask)
 	}
 }
 

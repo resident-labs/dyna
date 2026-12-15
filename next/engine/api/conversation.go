@@ -253,6 +253,14 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
+			if result.Tool != nil {
+				if encoded := contract.FormatEndPosts(result.Tool.EndPosts); encoded != "" {
+					w.Header().Set(contract.EndPostsHeader, encoded)
+				}
+				if result.Tool.TaskCompleted != "" {
+					w.Header().Set(contract.TaskCompletedHeader, string(result.Tool.TaskCompleted))
+				}
+			}
 			_ = json.NewEncoder(w).Encode(answer(result))
 		})
 	}
@@ -263,6 +271,9 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 		}
 		if req.Turn != call.Turn || req.Call == "" {
 			return &contract.Error{Code: contract.ErrInvalid, Message: "a tool call names its turn and a call ID"}
+		}
+		if r.Header.Get(contract.CanEndTurnHeader) == "1" {
+			call.CanEndTurn = true
 		}
 		call.Tool = req
 		return nil

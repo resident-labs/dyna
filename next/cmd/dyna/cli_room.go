@@ -219,7 +219,7 @@ func roomCommand(getClient func() client) *cobra.Command {
 		}
 		if follow {
 			if streamRoom == "" {
-				return fmt.Errorf("cannot follow an empty room without a room ID or name; pass ROOM")
+				streamRoom = "here"
 			}
 			return c.Events(cmd.Context(), streamRoom, after, printEvent)
 		}

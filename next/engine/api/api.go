@@ -156,6 +156,15 @@ func (a *API) runHandler(sub contract.SubscriptionID, room contract.RoomID) http
 
 type callerKey struct{}
 
+type computeAnswerSignals struct {
+	endPosts      []contract.EventID
+	taskCompleted contract.TurnID
+}
+
+type computeAnswerSignalsKey struct{}
+
+type canEndTurnKey struct{}
+
 func requestCaller(ctx context.Context, fallback Caller) Caller {
 	if c, ok := ctx.Value(callerKey{}).(Caller); ok {
 		return c
@@ -171,7 +180,17 @@ func (a *API) handler(c Caller) http.Handler {
 	mux := http.NewServeMux()
 	for m := range a.methods {
 		mux.HandleFunc("POST /v1/"+string(m), func(w http.ResponseWriter, r *http.Request) {
-			result, problem := a.invoke(r.Context(), requestCaller(r.Context(), c), m, http.MaxBytesReader(w, r.Body, bodyLimit(m)))
+			ctx := r.Context()
+			if m == contract.MethodComputeAnswer {
+				endPosts := contract.ParseEndPosts(r.Header.Get(contract.EndPostsHeader))
+				taskCompleted := contract.TurnID(r.Header.Get(contract.TaskCompletedHeader))
+				if len(endPosts) > 0 || taskCompleted != "" {
+					ctx = context.WithValue(ctx, computeAnswerSignalsKey{}, computeAnswerSignals{endPosts: endPosts, taskCompleted: taskCompleted})
+				}
+			} else if m == contract.MethodPost && r.Header.Get(contract.CanEndTurnHeader) == "1" {
+				ctx = context.WithValue(ctx, canEndTurnKey{}, true)
+			}
+			result, problem := a.invoke(ctx, requestCaller(ctx, c), m, http.MaxBytesReader(w, r.Body, bodyLimit(m)))
 			if problem != nil {
 				writeError(w, problem)
 				return
@@ -301,7 +320,7 @@ func (a *API) handler(c Caller) http.Handler {
 		}
 		room := contract.RoomID(r.URL.Query().Get("room"))
 		if c.Principal.Kind == contract.PrincipalSession {
-			if c.RoomName != "" && room == contract.RoomID(c.RoomName) {
+			if room == "here" || (c.RoomName != "" && room == contract.RoomID(c.RoomName)) {
 				room = c.Room
 			}
 			if room == "" || room != c.Room {
@@ -911,12 +930,23 @@ func (a *API) table() map[contract.Method]method {
 	call(t, contract.MethodIssueStatus, a.service.IssueStatus)
 	call(t, contract.MethodIssueTrack, a.service.IssueTrack)
 	call(t, contract.MethodIssueUntrack, a.service.IssueUntrack)
-	call(t, contract.MethodPost, a.service.Post)
+	call(t, contract.MethodPost, func(ctx context.Context, p contract.Principal, req contract.PostRequest) (contract.PostResponse, *contract.Error) {
+		if req.EndTurn && ctx.Value(canEndTurnKey{}) != true {
+			return contract.PostResponse{}, &contract.Error{Code: contract.ErrForbidden, Message: "post --end-turn requires a turn-capable foreground shell; send a normal post without --end-turn"}
+		}
+		return a.service.Post(ctx, p, req)
+	})
 	call(t, contract.MethodEventsList, a.service.EventsList)
 	call(t, contract.MethodShellOutput, a.service.ShellOutput)
 	call(t, contract.MethodBoxStats, a.service.BoxStats)
 	call(t, contract.MethodBoxStatsReport, a.service.BoxStatsReport)
-	call(t, contract.MethodComputeAnswer, a.service.ComputeAnswer)
+	call(t, contract.MethodComputeAnswer, func(ctx context.Context, p contract.Principal, req contract.ComputeAnswerRequest) (contract.ComputeAnswerResponse, *contract.Error) {
+		if sig, ok := ctx.Value(computeAnswerSignalsKey{}).(computeAnswerSignals); ok && req.Tool != nil {
+			req.Tool.EndPosts = sig.endPosts
+			req.Tool.TaskCompleted = sig.taskCompleted
+		}
+		return a.service.ComputeAnswer(ctx, p, req)
+	})
 	call(t, contract.MethodComputerChanged, a.service.ComputerChanged)
 	call(t, contract.MethodComputerStart, func(ctx context.Context, p contract.Principal, req contract.ComputerStartRequest) (contract.ComputerStartResponse, *contract.Error) {
 		if req.Session == "" {

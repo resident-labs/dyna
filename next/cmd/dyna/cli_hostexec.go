@@ -97,7 +97,7 @@ func hostexecCommands(getClient func() client) (*cobra.Command, *cobra.Command) 
 	}}
 	grant.Flags().StringSliceVar(&grantHosts, "host", nil, "Host name (repeatable or comma-separated)")
 	grant.Flags().StringVar(&grantReason, "reason", "", "Why the session needs access")
-	grant.Flags().StringVar(&grantTo, "to", "", "Session that gets the grant (owner only)")
+	grant.Flags().StringVar(&grantTo, "to", "", "Session that gets the grant (managed descendant or owner)")
 	grant.Flags().StringVar(&grantRoom, "room", "", "Room ID (owner only)")
 	grant.Flags().StringVar(&grantClientID, "client-id", "", "Retry key")
 	grant.Flags().BoolVar(&grantJSON, "json", false, "Print the full response as JSON")

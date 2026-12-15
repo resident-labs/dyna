@@ -122,11 +122,11 @@ func TestCLIScopeHelpHidesOwnerCommandsInBoxAndAgentScopes(t *testing.T) {
 	if boxPost := helpOf(scopeBox, "post"); strings.Contains(boxPost, "(paths)") || strings.Contains(boxPost, "visualUpdate") || strings.Contains(boxPost, "--visual-reply") || !strings.Contains(boxPost, "--end-turn") {
 		t.Fatalf("box post help should use CLI flags and hide owner-only --visual-reply:\n%s", boxPost)
 	}
-	if boxGrant := helpOf(scopeBox, "hostexec", "grant"); !strings.Contains(boxGrant, "--to") || strings.Contains(boxGrant, "--room") {
-		t.Fatalf("box hostexec grant help should keep --to for managed descendants and hide --room:\n%s", boxGrant)
+	if boxGrant := helpOf(scopeBox, "hostexec", "grant"); !strings.Contains(boxGrant, "--to") || strings.Contains(boxGrant, "--room") || strings.Contains(boxGrant, "owner only") {
+		t.Fatalf("box hostexec grant help should keep --to (not owner-only) and hide --room:\n%s", boxGrant)
 	}
-	if agentPost := helpOf(scopeAgent, "post"); strings.Contains(agentPost, "--end-turn") || strings.Contains(agentPost, "--mention") || strings.Contains(agentPost, "--home") || strings.Contains(agentPost, "--visual-reply") || !strings.Contains(agentPost, "--attach") {
-		t.Fatalf("workflow agent post help should hide end-turn and routing flags:\n%s", agentPost)
+	if agentPost := helpOf(scopeAgent, "post"); strings.Contains(agentPost, "--end-turn") || strings.Contains(agentPost, "--client-id") || strings.Contains(agentPost, "--mention") || strings.Contains(agentPost, "--home") || strings.Contains(agentPost, "--visual-reply") || strings.Contains(agentPost, "visual card") || !strings.Contains(agentPost, "--attach") {
+		t.Fatalf("workflow agent post help should hide end-turn, client-id, routing flags and visual cards:\n%s", agentPost)
 	}
 
 	agentTop := helpOf(scopeAgent)
@@ -267,12 +267,18 @@ func TestRoomLogAndPRAndHostexecParity(t *testing.T) {
 	}
 	p.submitResp = contract.OpSubmitResponse{Operation: contract.Operation{ID: "op_1", State: contract.OpDone, Result: &contract.OpResult{Output: "opened"}}}
 
-	out, err := execParityCLI(p, "", "room", "log", "--after-seq", "5", "--before-seq", "10", "--event", "ev_7", "--home", "dm:ses_1", "--limit", "3", "--type", "post.created", "--json")
+	out, err := execParityCLI(p, "", "room", "log", "--after-seq", "5", "--home", "dm:ses_1", "--limit", "3", "--type", "post.created", "--json")
 	if err != nil {
-		t.Fatalf("room log: %v (%s)", err, out)
+		t.Fatalf("room log after-seq: %v (%s)", err, out)
 	}
-	if p.eventsReq.Room != "" || p.eventsReq.AfterSeq != 5 || p.eventsReq.BeforeSeq != 10 || p.eventsReq.Event != "ev_7" || p.eventsReq.Home == nil || p.eventsReq.Home.Kind != contract.ConversationDM || p.eventsReq.Home.Session != "ses_1" || p.eventsReq.Limit != 3 || !reflect.DeepEqual(p.eventsReq.Types, []contract.EventType{"post.created"}) {
-		t.Fatalf("room log req: %+v", p.eventsReq)
+	if p.eventsReq.Room != "" || p.eventsReq.AfterSeq != 5 || p.eventsReq.BeforeSeq != 0 || p.eventsReq.Event != "" || p.eventsReq.Home == nil || p.eventsReq.Home.Kind != contract.ConversationDM || p.eventsReq.Home.Session != "ses_1" || p.eventsReq.Limit != 3 || !reflect.DeepEqual(p.eventsReq.Types, []contract.EventType{"post.created"}) {
+		t.Fatalf("room log after-seq req: %+v", p.eventsReq)
+	}
+	if _, err := execParityCLI(p, "", "room", "log", "--before-seq", "10", "--limit", "5"); err != nil || p.eventsReq.BeforeSeq != 10 || p.eventsReq.AfterSeq != 0 || p.eventsReq.Limit != 5 {
+		t.Fatalf("room log before-seq: err=%v req=%+v", err, p.eventsReq)
+	}
+	if _, err := execParityCLI(p, "", "room", "log", "--event", "ev_7"); err != nil || p.eventsReq.Event != "ev_7" || p.eventsReq.AfterSeq != 0 || p.eventsReq.BeforeSeq != 0 || p.eventsReq.Home != nil {
+		t.Fatalf("room log --event: err=%v req=%+v", err, p.eventsReq)
 	}
 
 	// --receipt-seq prints receipts JSON even without --json.
@@ -296,7 +302,7 @@ func TestRoomLogAndPRAndHostexecParity(t *testing.T) {
 		}
 	}
 
-	// --follow resolves canonical room ID from events when ROOM is omitted, and refuses empty room with no events.
+	// --follow resolves canonical room ID from events when ROOM is omitted, or defaults to "here" when initial page is empty.
 	pStream := &parityClient{
 		eventsResp: contract.EventsListResponse{Events: []contract.Event{{Seq: 7, ID: "ev_7", Room: "room_01CANON", Body: contract.PostCreated{Text: "hello"}}}},
 	}
@@ -304,8 +310,8 @@ func TestRoomLogAndPRAndHostexecParity(t *testing.T) {
 		t.Fatalf("room log --follow omitted room: err=%v streamRoom=%q", err, pStream.streamRoom)
 	}
 	pStreamEmpty := &parityClient{}
-	if _, err := execParityCLI(pStreamEmpty, "", "room", "log", "--follow"); err == nil {
-		t.Fatal("room log --follow with omitted room and no events should fail cleanly")
+	if _, err := execParityCLI(pStreamEmpty, "", "room", "log", "--follow", "--after-seq", "99"); err != nil || pStreamEmpty.streamRoom != "here" {
+		t.Fatalf("room log --follow --after-seq with empty page: err=%v streamRoom=%q", err, pStreamEmpty.streamRoom)
 	}
 	if _, err := execParityCLI(pStreamEmpty, "", "room", "log", "dyna", "--follow"); err != nil || pStreamEmpty.streamRoom != "dyna" {
 		t.Fatalf("room log --follow by name: err=%v streamRoom=%q", err, pStreamEmpty.streamRoom)
