@@ -39,6 +39,7 @@ type Model struct {
 
 // Request is the part of a request the tests read.
 type Request struct {
+	Model        string            `json:"model"`
 	Header       http.Header       `json:"-"`
 	System       json.RawMessage   `json:"system"`
 	Tools        []json.RawMessage `json:"tools"`
