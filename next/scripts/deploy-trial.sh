@@ -9,12 +9,15 @@ unit=dyna-next.service
 web_url=http://127.0.0.1:7790
 web_host=dyna.localhost:7790
 dry_run=false
+runtime_upgrade=false
+bootstrap_operator=
 data="$HOME/.local/share/dyna-next"
 host_data="$HOME/.local/share/dyna-next-host"
 stage_wait=1200
+quiet_wait=0
 while (($#)); do
   case "$1" in
-    --prefix|--node-bin|--socket|--unit|--web-url|--web-host|--data|--host-data|--stage-wait)
+    --prefix|--node-bin|--socket|--unit|--web-url|--web-host|--data|--host-data|--stage-wait|--quiet-wait|--bootstrap-operator)
       (($# >= 2)) || { echo "Missing value for $1" >&2; exit 2; }
       case "$1" in
         --prefix) prefix=$2 ;;
@@ -26,16 +29,29 @@ while (($#)); do
         --data) data=$2 ;;
         --host-data) host_data=$2 ;;
         --stage-wait) stage_wait=$2 ;;
+        --quiet-wait) quiet_wait=$2 ;;
+        --bootstrap-operator) bootstrap_operator=${2:?Missing bootstrap operator path} ;;
       esac
       shift 2 ;;
     --dry-run) dry_run=true; shift ;;
+    --runtime-upgrade) runtime_upgrade=true; shift ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
 done
+if [[ -n $bootstrap_operator ]] && ! "$runtime_upgrade"; then
+  echo '--bootstrap-operator requires --runtime-upgrade' >&2
+  exit 2
+fi
 [[ $stage_wait =~ ^(0|[1-9][0-9]{0,3})$ ]] && ((stage_wait <= 1200)) || { echo 'stage-wait must be seconds from 0 to 1200' >&2; exit 2; }
+[[ $quiet_wait =~ ^(0|[1-9][0-9]{0,3})$ ]] && ((quiet_wait <= 1800)) || { echo 'quiet-wait must be seconds from 0 to 1800' >&2; exit 2; }
+if ((quiet_wait)) && ! "$runtime_upgrade"; then
+  echo '--quiet-wait requires --runtime-upgrade' >&2
+  exit 2
+fi
 root=$(git rev-parse --show-toplevel)
-sha=$(git -C "$root" rev-parse --short=12 HEAD)
-tree=$(git -C "$root" rev-parse HEAD:next)
+head=$(git -C "$root" rev-parse HEAD)
+sha=$(git -C "$root" rev-parse --short=12 "$head")
+tree=$(git -C "$root" rev-parse "$head:next")
 mkdir -p "$prefix"
 exec 9>"$prefix/deploy.lock"
 flock -n 9 || { echo 'Another deploy is running; skipped.'; exit 0; }
@@ -50,13 +66,15 @@ fi
 step=build
 failure() {
   printf '%s\n' "$tree" > "$prefix/failed-next"
-  if [[ $step == build || $step == 'stage hosts' ]]; then
+  if [[ $step == build || $step == 'stage hosts' || $step == install ]]; then
     echo "Deploy of $sha failed: $step. Nothing was installed." >&2
   else
     echo "Deploy of $sha failed: $step. The trial keeps the new binary; fix forward on main." >&2
   fi
 }
-if ! "$dry_run"; then trap failure ERR; fi
+# A deferred upgrade can be retried from this same tree. Only record an
+# upgrade failure once the new binary is installed.
+if ! "$dry_run" && ! "$runtime_upgrade"; then trap failure ERR; fi
 stage="$prefix/stage/$sha"
 bin="$prefix/bin"
 export PATH="$node_bin:$PATH"
@@ -67,10 +85,17 @@ rm -rf "$root/next/web/dist"
 test -s "$root/next/web/dist/index.html"
 (cd "$root/next" && go build -o "$stage/dyna" ./cmd/dyna)
 strings "$stage/dyna" | grep 'assets/index-' >/dev/null
+upgrade=("$stage/dyna" runtime-upgrade --data "$data" --socket "$socket" --host-data "$host_data" --mode)
 if "$dry_run"; then
-  trap - ERR
+  if "$runtime_upgrade"; then "${upgrade[@]}" preview; fi
   echo "Dry run passed; staged $sha without installing."
   exit 0
+fi
+if ! "$runtime_upgrade"; then
+  # A pending major needs an explicit upgrade, not a failed-next marker.
+  trap - ERR
+  "${upgrade[@]}" check
+  trap failure ERR
 fi
 # The independent unit owns this immutable artifact until it finishes, so staging/ is pruned separately
 # from stage/ and never removes an artifact whose unit is still active.
@@ -98,10 +123,104 @@ fi
 if [[ -f $artifact/staging.log ]]; then cat "$artifact/staging.log"; fi
 echo "Host staging log: $artifact/staging.log"
 step=install
+wait_for_quiet() {
+  # Only exit 75 means busy. Report a permanent blocker immediately.
+  local deadline=$((SECONDS + quiet_wait)) rc
+  until "${upgrade[@]}" preview "$@"; do
+    rc=$?
+    if ((rc != 75 || SECONDS >= deadline)); then return "$rc"; fi
+    sleep 1
+  done
+}
+if "$runtime_upgrade"; then
+  if [[ -n $bootstrap_operator ]]; then
+    # Rule out permanent blockers now. Existing turns can drain once the
+    # operator has paused the rooms, before we acquire the admission fence.
+    "${upgrade[@]}" preflight
+  else
+    wait_for_quiet
+  fi
+  systemctl --user is-active --quiet "$unit"
+  if [[ -n $bootstrap_operator ]]; then
+    # deployed-next names a subtree, not a commit. If the old binary has
+    # no VCS stamp, leave FROM unset for the operator's locked local plan.
+    operator=(env -u DYNA_UPGRADE_FROM "DYNA_UPGRADE_TO=$head")
+    if build=$(go version -m "$bin/dyna") && [[ $build =~ [[:space:]]build[[:space:]]vcs\.revision=([0-9a-f]{40})([[:space:]]|$) ]]; then
+      operator+=("DYNA_UPGRADE_FROM=${BASH_REMATCH[1]}")
+    fi
+    operator+=("$bootstrap_operator")
+  fi
+  ticket=
+  stopping=false
+  operator_prepared=false
+  abort_upgrade() {
+    trap '' HUP INT TERM
+    echo 'Runtime upgrade aborted before replacement. The previous binary remains installed.' >&2
+    # A failed stop may already have stopped the service. Start is idempotent
+    # if it is still running. Always try release, even if start failed.
+    local running=true
+    if "$stopping" && ! systemctl --user start "$unit"; then
+      echo 'Could not start the previous engine.' >&2
+      running=false
+    fi
+    if [[ -n $ticket ]]; then
+      "${upgrade[@]}" release --ticket "$ticket" || echo 'Could not release the runtime upgrade fence.' >&2
+    fi
+    if "$operator_prepared"; then
+      if "$running" && systemctl --user is-active --quiet "$unit"; then
+        "${operator[@]}" resume || echo 'Bootstrap operator could not resume rooms.' >&2
+      else
+        echo 'Previous engine not running. Bootstrap rooms remain paused.' >&2
+      fi
+    fi
+    rm -f "$bin/dyna.new"
+  }
+  trap abort_upgrade EXIT
+  trap 'exit 1' HUP INT TERM
+fi
 cp "$stage/dyna" "$bin/dyna.new"
-mv "$bin/dyna.new" "$bin/dyna"
+if "$runtime_upgrade"; then
+  # The operator owns the pause set and cleans up a failed prepare. Defer
+  # interrupts until we know which successful acquisitions to unwind.
+  interrupted=false
+  expected=()
+  if [[ -n $bootstrap_operator ]]; then
+    trap 'interrupted=true' HUP INT TERM
+    proof=$("${operator[@]}" prepare)
+    operator_prepared=true
+    trap 'exit 1' HUP INT TERM
+    if "$interrupted"; then exit 1; fi
+    [[ $proof =~ ^[0-9a-f]{64}$ ]] || { echo 'Invalid bootstrap operator proof.' >&2; exit 1; }
+    expected=(--expected "$proof")
+    wait_for_quiet "${expected[@]}"
+  fi
+  trap 'interrupted=true' HUP INT TERM
+  ticket=$("${upgrade[@]}" fence "${expected[@]}")
+  trap 'exit 1' HUP INT TERM
+  if "$interrupted"; then exit 1; fi
+  [[ -n $ticket ]] || { echo 'Missing runtime upgrade ticket.' >&2; exit 1; }
+  stopping=true
+  systemctl --user stop "$unit"
+  state=$(systemctl --user show "$unit" --property=ActiveState --value)
+  result=$(systemctl --user show "$unit" --property=Result --value)
+  if [[ $state != inactive || $result != success ]]; then
+    echo "Unclean engine shutdown: state=$state result=$result" >&2
+    exit 1
+  fi
+  "${upgrade[@]}" prepare --ticket "$ticket"
+  # Do not interrupt the handoff between the atomic rename and start.
+  trap '' HUP INT TERM
+fi
+mv -T "$bin/dyna.new" "$bin/dyna"
 step=restart
-systemctl --user restart "$unit"
+if "$runtime_upgrade"; then
+  trap - EXIT
+  trap failure ERR
+  systemctl --user start "$unit"
+  trap - HUP INT TERM
+else
+  systemctl --user restart "$unit"
+fi
 systemctl --user is-active --quiet "$unit"
 step=room.list
 room=$(curl --fail --silent --show-error --retry 30 --retry-delay 1 --retry-all-errors --max-time 5 --unix-socket "$socket" -H 'Content-Type: application/json' -d '{}' http://localhost/v1/room.list | node -e 'let s=""; process.stdin.on("data", c => s += c); process.stdin.on("end", () => { const id = JSON.parse(s).rooms[0]?.id; if (!id || !/^[a-zA-Z0-9_-]+$/.test(id)) process.exit(1); process.stdout.write(id); });')
@@ -110,6 +229,16 @@ for path in / "/r/$room"; do
   status=$(curl --silent --show-error --retry 30 --retry-delay 1 --retry-all-errors --max-time 5 -o /dev/null -w '%{http_code}' -H "Host: $web_host" "$web_url$path")
   [[ $status == 200 ]]
 done
+if "$runtime_upgrade"; then
+  # Only resume once the new engine is serving and verified. The box
+  # lifecycle smoke needs an unpaused room.
+  step='verify runtime upgrade'
+  "${upgrade[@]}" verify --ticket "$ticket"
+  if "$operator_prepared"; then
+    step='resume bootstrap rooms'
+    "${operator[@]}" resume
+  fi
+fi
 step='box lifecycle smoke'
 # Scope the journal to this systemd invocation, not older processes in the unit.
 invocation=$(systemctl --user show "$unit" --property=InvocationID --value)
