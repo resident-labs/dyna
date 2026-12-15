@@ -136,11 +136,14 @@ remain at shutdown. The operator, not the migration, owns the temporary pauses.
   last pause or resume event sequence, zero if absent. Both operator calls
   receive `DYNA_UPGRADE_TO` and, if stamped, `DYNA_UPGRADE_FROM` as full commit
   IDs. Otherwise the operator must know the source from its own locked plan.
-* On a pre-swap abort after successful preparation, `operator resume` must wait
-  for the old owner socket and verify the original build and generations. On
-  success it runs after the new owner socket, web checks and all replacement
-  receipts verify, before box smoke. It must only release its own unchanged
-  pauses and tolerate a repeated call. Never resume on an ambiguous result.
+* On a pre-swap abort, `operator resume` waits for the old owner socket and
+  verifies the original store, schema and build and that no upgrade committed.
+  A provider generation change during the drain invalidates the upgrade but
+  must not prevent the operator from releasing its pauses.
+* After a successful swap, `operator resume` runs after the new owner socket,
+  web checks and all replacement receipts verify, before box smoke. In both
+  cases it must release only its own unchanged pauses and tolerate a repeated
+  call. Never resume on an ambiguous result.
 
 After the swap, **fix forward**. Before migration the exact target commits its
 plan durably. It stops one generation and confirms its removal before starting
