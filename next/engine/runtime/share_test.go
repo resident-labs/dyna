@@ -226,3 +226,7 @@ func TestMCPMountFailureBlocksStartupAndCanRecover(t *testing.T) {
 		})
 	}
 }
+
+func fakeMCPHostCommand(command string) bool {
+	return strings.Contains(command, "'dyna-mcpfs'") || strings.Contains(command, "'dyna-mcpfs-register'") || strings.Contains(command, "'dyna-mcpfs-unregister'")
+}

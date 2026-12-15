@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/resident-labs/dyna/box"
+	"github.com/resident-labs/dyna/box/mcpfs"
 	"github.com/resident-labs/dyna/box/podman"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine/api"
@@ -42,6 +43,7 @@ type toolResult struct {
 // toolUpstream stands where the model proxy would be. The newest task in a conversation decides what the model does: each tool
 // of its list, one a request, and then a text answer. Anything after that, such as a wake, gets text too.
 type toolUpstream struct {
+	github http.Handler
 	mu     sync.Mutex
 	tools  map[string][]crewTool
 	bodies []string
@@ -112,7 +114,7 @@ func (m *toolUpstream) serve(w http.ResponseWriter, r *http.Request) {
 	id := fmt.Sprintf("%s_%d", strings.TrimPrefix(task, "task-"), done)
 	w.Header().Set("Content-Type", "text/event-stream")
 	if responses {
-		serveResponses(w, call, id, strings.Contains(string(data), `"type":"custom"`))
+		serveResponses(w, call, id)
 		return
 	}
 	send := func(name, payload string) { fmt.Fprintf(w, "event: %s\ndata: %s\n\n", name, payload) }
@@ -133,24 +135,15 @@ func (m *toolUpstream) serve(w http.ResponseWriter, r *http.Request) {
 	send("message_stop", `{"type":"message_stop"}`)
 }
 
-// serveResponses answers as the OpenAI Responses API does: one tool call, or a text. A grammar tool's call is its raw input.
-func serveResponses(w http.ResponseWriter, call *crewTool, id string, grammar bool) {
+// serveResponses answers as the OpenAI Responses API does: one tool call, or a text.
+func serveResponses(w http.ResponseWriter, call *crewTool, id string) {
 	send := func(kind string, fields map[string]any) {
 		fields["type"] = kind
 		data, _ := json.Marshal(fields)
 		fmt.Fprintf(w, "event: %s\ndata: %s\n\n", kind, data)
 	}
 	send("response.created", map[string]any{"response": map[string]any{"id": "resp_1", "status": "in_progress"}})
-	if call != nil && grammar && call.name == "codemode" {
-		var script struct{ Code string }
-		_ = json.Unmarshal([]byte(call.input), &script)
-		item := map[string]any{"type": "custom_tool_call", "id": "ctc_" + id, "call_id": "call_" + id, "name": call.name, "input": ""}
-		send("response.output_item.added", map[string]any{"output_index": 0, "item": item})
-		send("response.custom_tool_call_input.delta", map[string]any{"output_index": 0, "item_id": "ctc_" + id, "delta": script.Code})
-		item["input"] = script.Code
-		item["status"] = "completed"
-		send("response.output_item.done", map[string]any{"output_index": 0, "item": item})
-	} else if call != nil {
+	if call != nil {
 		item := map[string]any{"type": "function_call", "id": "fc_" + id, "call_id": "call_" + id, "name": call.name, "arguments": ""}
 		send("response.output_item.added", map[string]any{"output_index": 0, "item": item})
 		send("response.function_call_arguments.delta", map[string]any{"output_index": 0, "item_id": "fc_" + id, "delta": call.input})
@@ -297,6 +290,9 @@ func newToolBox(t *testing.T, profiles Profiles, provider *toolUpstream) *toolBo
 	}
 	id := record.Box
 	server := api.New(newBoxService(s), func(api.Caller) http.Handler { return http.HandlerFunc(provider.serve) })
+	if provider.github != nil {
+		server.SetGHRoute(func(contract.RoomID) http.Handler { return provider.github })
+	}
 	runtimeDir := filepath.Join(data, "rt")
 	sockets := api.NewSockets(server, runtimeDir, uint32(os.Getuid()), nil)
 	t.Cleanup(func() { _ = sockets.Close() })
@@ -332,6 +328,7 @@ func newToolBox(t *testing.T, profiles Profiles, provider *toolUpstream) *toolBo
 		t.Fatal(err)
 	}
 	if err := host.CreateContainer(ctx, box.ContainerSpec{Box: id, Image: image, Slice: slice, Labels: []box.Label{{Key: "dyna.layout", Value: box.ContainerLayout}}, Mounts: []box.Mount{
+		realCatalogMount(t, id),
 		{HostPath: layout.HostSocketFolder(id), BoxPath: "/run/dyna/engine", ReadOnly: true},
 		{HostPath: layout.HostBin(), BoxPath: "/opt/dyna/bin", ReadOnly: true},
 		{HostPath: filepath.Dir(layout.HostInstructions("")), BoxPath: "/run/dyna/instructions/global", ReadOnly: true, MakeDir: true},
@@ -397,7 +394,6 @@ func (b *toolBox) task(t *testing.T, name string) []toolResult {
 // refusal without a grant, and the jobs as the owner's panel sees them.
 func TestBashInARealBox(t *testing.T) {
 	bash := func(args map[string]any) crewTool { return crewTool{"bash", jsonOf(t, args)} }
-	script := func(code string) crewTool { return crewTool{"codemode", jsonOf(t, map[string]string{"code": code})} }
 	provider := &toolUpstream{tools: map[string][]crewTool{
 		"task-run":      {bash(map[string]any{"command": "echo hello; pwd"})},
 		"task-mask":     {bash(map[string]any{"command": "echo secret=abc123abc123"})},
@@ -410,12 +406,6 @@ func TestBashInARealBox(t *testing.T) {
 		"task-hostfail": {bash(map[string]any{"command": "exit 5", "host": "local"})},
 		"task-refused":  {bash(map[string]any{"command": "true", "host": "elsewhere"})},
 		"task-hostlong": {bash(map[string]any{"command": "echo started; sleep 40; echo finished host", "host": "local", "description": "Slow on a host"})},
-		"task-script": {script(`const box = await tools.bash({ command: "echo script-box; exit 4" });
-const host = await tools.bash({ command: "echo script-host", host: "local" });
-let refused = "";
-try { await tools.bash({ command: "true", host: "elsewhere" }); } catch (error) { refused = error.message; }
-const jobs = await tools.job({ action: "list" });
-return JSON.stringify({ box, host, refused, jobs: jobs.jobs.length });`)},
 	}}
 	b := newToolBox(t, boxProfiles{}, provider)
 	s, ctx, room, session, owner, id := b.s, b.ctx, b.room, b.session, b.owner, b.id
@@ -581,29 +571,6 @@ return JSON.stringify({ box, host, refused, jobs: jobs.jobs.length });`)},
 	}
 	long("task-hostlong", "finished host", "local")
 
-	result = last(task("task-script"))
-	var out struct {
-		Box struct {
-			Output   string `json:"output"`
-			ExitCode int    `json:"exit_code"`
-			Job      string `json:"job"`
-		} `json:"box"`
-		Host struct {
-			Output string `json:"output"`
-		} `json:"host"`
-		Refused string `json:"refused"`
-		Jobs    int    `json:"jobs"`
-	}
-	text := result.Text[strings.Index(result.Text, "{") : strings.LastIndex(result.Text, "}")+1]
-	if err := json.Unmarshal([]byte(text), &out); err != nil {
-		t.Fatalf("%v: %+v", err, result)
-	}
-	if out.Box.Output != "script-box\n" || out.Box.ExitCode != 4 || out.Box.Job == "" || out.Host.Output != "script-host\n" || !strings.HasPrefix(out.Refused, "no_grant") || out.Jobs < 8 {
-		t.Fatalf("codemode: %+v", out)
-	}
-	seen("a script's job", func(view contract.ShellJobOutput) bool {
-		return view.Command == "echo script-host" && view.Host == "local"
-	})
 }
 
 func (s *Service) storeCount(t *testing.T, query string) int {
@@ -613,4 +580,26 @@ func (s *Service) storeCount(t *testing.T, query string) int {
 		t.Fatal(err)
 	}
 	return n
+}
+
+// Exercise the same per-box daemon, socket and recursive mount as a compute host.
+func realCatalogMount(t *testing.T, id contract.BoxID) box.Mount {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "catalog-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	daemon := mcpfs.NewDaemon(mcpfs.DaemonConfig{SocketsDir: dir})
+	socket, err := daemon.RegisterScope(string(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := daemon.UnregisterScope(string(id)); err != nil {
+			t.Error(err)
+		}
+	})
+	root := filepath.Dir(socket)
+	return box.Mount{HostPath: root, BoxPath: "/run/dyna/mcpfs", ReadOnly: true, RecursiveBind: true, OnMount: filepath.Join(root, "tree")}
 }

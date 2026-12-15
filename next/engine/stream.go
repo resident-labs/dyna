@@ -198,18 +198,18 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 		if !contract.ComputeCoreReady(ctx) {
 			// Only a failed probe from this startup may fail the allocation.
 			// Older links may lack the header entirely. They cannot mark it ready.
-			probe := contract.ComputeFailureOf(ctx)
-			if probe.Workspace == "" {
+			workspace, reason := contract.ComputeFailureOf(ctx)
+			if workspace == "" {
 				return nil, &contract.Error{Code: contract.ErrUnavailable, Message: "waiting for a workspace with dyna, gh and /box/mcp"}
 			}
-			event, err := s.engineEvent(session.Room, contract.BoxChanged{Box: current.ID, Session: session.ID, Host: current.Host, From: contract.BoxStarting, To: contract.BoxFailed, Cause: contract.CauseStartFailed, Reason: probe.Reason})
+			event, err := s.engineEvent(session.Room, contract.BoxChanged{Box: current.ID, Session: session.ID, Host: current.Host, From: contract.BoxStarting, To: contract.BoxFailed, Cause: contract.CauseStartFailed, Reason: reason})
 			if err != nil {
 				return nil, failure(err)
 			}
-			if err := s.store.FailWorkspaceStartup(ctx, current.ID, probe, event); err != nil {
+			if err := s.store.FailWorkspaceStartup(ctx, current.ID, workspace, event); err != nil {
 				return nil, failure(err)
 			}
-			return nil, &contract.Error{Code: contract.ErrUnavailable, Message: probe.Reason}
+			return nil, &contract.Error{Code: contract.ErrUnavailable, Message: reason}
 		}
 		if _, err := s.transition(ctx, session.Room, current, contract.BoxReady, "", ""); err != nil {
 			return nil, failure(err)

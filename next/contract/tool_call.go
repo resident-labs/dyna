@@ -22,15 +22,16 @@ var CoreTools = []string{"read", "write", "edit", "bash", "job"}
 
 type computeCoreReadyKey struct{}
 
-// ComputeFailure is scoped to the workspace generation that made the probe.
-type ComputeFailure struct{ Workspace, Reason string }
+type computeFailure struct{ workspace, reason string }
 
-func WithComputeFailure(ctx context.Context, failure ComputeFailure) context.Context {
-	return context.WithValue(ctx, computeCoreReadyKey{}, failure)
+// WithComputeFailure scopes a failed probe to the workspace generation that made it.
+func WithComputeFailure(ctx context.Context, workspace, reason string) context.Context {
+	return context.WithValue(ctx, computeCoreReadyKey{}, computeFailure{workspace, reason})
 }
-func ComputeFailureOf(ctx context.Context) ComputeFailure {
-	failure, _ := ctx.Value(computeCoreReadyKey{}).(ComputeFailure)
-	return failure
+
+func ComputeFailureOf(ctx context.Context) (workspace, reason string) {
+	failure, _ := ctx.Value(computeCoreReadyKey{}).(computeFailure)
+	return failure.workspace, failure.reason
 }
 
 // WithComputeCoreReady attaches the compute box's positive core-tools readiness flag to ctx.

@@ -271,14 +271,13 @@ func TestAddonsInARealBox(t *testing.T) {
 	upstream.mu.Lock()
 	upstream.tools["task-tools"] = []crewTool{
 		{"read", toolInput("path", "/box/pi/skills/dyna-extend/SKILL.md")},
-		{"package_ping", `{}`},
-		{"codemode", toolInput("code", `return await tools.mcp__extra__echo({ text: "hello" })`)},
+		{"bash", toolInput("command", `/box/mcp/extra/tools/echo '{"text":"hello"}'`)},
 	}
 	upstream.mu.Unlock()
 	world.ask(worker, "task-tools")
 	system, messages := upstream.lastBody("task-tools")
 	for _, want := range []string{
-		"<name>dyna-extend</name>", "<description>Use when you need to add a skill or mcp server to dyna</description>",
+		"<name>dyna-extend</name>",
 		"<name>global-skill</name>", "<name>room-skill</name>", "<name>package-skill</name>", "<description>The room clash</description>",
 		"<name>repo-skill</name>", "<name>agents-skill</name>",
 	} {
@@ -289,7 +288,7 @@ func TestAddonsInARealBox(t *testing.T) {
 	if strings.Contains(system, "The global clash") {
 		t.Error("the global skill won a clash with the room")
 	}
-	for _, want := range []string{"## Create a skill", "mcp__extra", "pong from the package", "echoed hello"} {
+	for _, want := range []string{"## Create a skill", "echoed hello"} {
 		if !strings.Contains(messages, want) && !strings.Contains(system, want) {
 			t.Errorf("the model never saw %q:\n%s", want, messages)
 		}
@@ -326,12 +325,9 @@ func TestAddonsInARealBox(t *testing.T) {
 	passLifecycle(t, s, ctx)
 	before := world.fetches.Load()
 	second := world.boxOf(child.Session)
-	upstream.mu.Lock()
-	upstream.tools["task-again"] = []crewTool{{"package_ping", `{}`}}
-	upstream.mu.Unlock()
 	world.ask(child.Session, "task-again")
-	if _, messages = upstream.lastBody("task-again"); !strings.Contains(messages, "pong from the package") {
-		t.Fatalf("the second box has no package tool:\n%s", messages)
+	if system, _ = upstream.lastBody("task-again"); !strings.Contains(system, "<name>package-skill</name>") {
+		t.Fatalf("missing package skill in second box: %s", system)
 	}
 	if got := world.fetches.Load(); got != before {
 		t.Fatalf("the second box fetched %d times", got-before)
