@@ -290,39 +290,12 @@ func (c *Client) sessionCallHandler(state *callSignalState) http.Handler {
 				return
 			}
 			writeRaw(w, status, hdr, data)
-		case contract.MCPInvokePath:
-			if c.mcpInvoke == nil {
-				refuse(w, http.StatusNotFound, &contract.Error{Code: contract.ErrUnavailable, Message: "MCP tool invocation is unavailable in this box"})
-				return
-			}
-			body, err := io.ReadAll(io.LimitReader(r.Body, outgoingLimit))
-			if err != nil {
-				refuse(w, http.StatusBadRequest, &contract.Error{Code: contract.ErrInvalid, Message: err.Error()})
-				return
-			}
-			var req contract.MCPInvokeRequest
-			dec := json.NewDecoder(bytes.NewReader(body))
-			dec.DisallowUnknownFields()
-			if err := dec.Decode(&req); err != nil {
-				refuse(w, http.StatusBadRequest, &contract.Error{Code: contract.ErrInvalid, Message: err.Error()})
-				return
-			}
-			res, problem := c.mcpInvoke(r.Context(), req.Server, req.Tool, req.Arguments, c.mcpAllowRoot)
-			if problem != nil {
-				status := http.StatusBadRequest
-				switch problem.Code {
-				case contract.ErrForbidden:
-					status = http.StatusForbidden
-				case contract.ErrNotFound:
-					status = http.StatusNotFound
-				case contract.ErrUnavailable:
-					status = http.StatusBadGateway
-				}
-				refuse(w, status, problem)
-				return
-			}
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(res)
+		case contract.MCPInvokePath, contract.MCPReadPath, contract.MCPCatalogPath:
+			c.handleBoxMCP(w, r, refuse, contract.MCPAuthorizeRequest{
+				Workspace:  c.workspace,
+				Turn:       state.turn,
+				ToolCallID: state.root,
+			})
 		default:
 			proxy.ServeHTTP(w, r)
 		}

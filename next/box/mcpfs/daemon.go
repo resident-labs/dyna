@@ -114,10 +114,7 @@ func (d *Daemon) Serve(ctx context.Context) error {
 
 	var mounted *fuse.Server
 	mountDone := make(chan struct{})
-	if !d.cfg.SkipMount {
-		if d.cfg.MountDir == "" {
-			return errors.New("mcpfs daemon requires mount directory")
-		}
+	if !d.cfg.SkipMount && d.cfg.MountDir != "" {
 		if err := os.MkdirAll(d.cfg.MountDir, 0o755); err != nil {
 			return err
 		}
@@ -144,6 +141,30 @@ func (d *Daemon) Serve(ctx context.Context) error {
 		}
 		return err
 	}
+}
+
+// ScopeServerTools reports the server directories currently published in scope's FUSE tree
+// and whether each server has at least one tool entry. Used for live tree verification in tests.
+func (d *Daemon) ScopeServerTools(scope string) (bool, map[string]bool) {
+	d.fs.mu.RLock()
+	defer d.fs.mu.RUnlock()
+	sc, ok := d.fs.scopes[scope]
+	if !ok || sc == nil || sc.snapshot == nil || sc.snapshot.root == nil {
+		return false, nil
+	}
+	out := make(map[string]bool)
+	for name, child := range sc.snapshot.root.children {
+		switch name {
+		case "search", "tools", "resources", "skills":
+			continue
+		}
+		hasTools := false
+		if toolsDir := child.children["tools"]; toolsDir != nil && len(toolsDir.children) > 0 {
+			hasTools = true
+		}
+		out[name] = hasTools
+	}
+	return true, out
 }
 
 func (d *Daemon) closeAllBoxes() {
@@ -197,7 +218,24 @@ func (d *Daemon) RegisterScope(scope string) (string, error) {
 		d.fs.Remove(scope)
 		return "", err
 	}
-	bridge := newBoxBridge(d.fs, scope, sockPath, listener)
+	treeDir := filepath.Join(dir, "tree")
+	if err := os.MkdirAll(treeDir, 0o755); err != nil {
+		_ = listener.Close()
+		_ = os.Remove(sockPath)
+		d.fs.Remove(scope)
+		return "", err
+	}
+	var mounted *fuse.Server
+	if !d.cfg.SkipMount {
+		mounted, err = d.fs.Mount(treeDir, scope)
+		if err != nil {
+			_ = listener.Close()
+			_ = os.Remove(sockPath)
+			d.fs.Remove(scope)
+			return "", fmt.Errorf("mount scope %s at %s: %w", scope, treeDir, err)
+		}
+	}
+	bridge := newBoxBridge(d.fs, scope, sockPath, listener, mounted)
 	d.boxes[scope] = bridge
 	bridge.start()
 	return sockPath, nil
@@ -270,6 +308,7 @@ type boxBridge struct {
 	scope      string
 	socketPath string
 	listener   net.Listener
+	mounted    *fuse.Server
 	server     *http.Server
 
 	mu      sync.Mutex
@@ -284,12 +323,13 @@ type pendingResource struct {
 	pw    *io.PipeWriter
 }
 
-func newBoxBridge(fsys *FS, scope, socketPath string, listener net.Listener) *boxBridge {
+func newBoxBridge(fsys *FS, scope, socketPath string, listener net.Listener, mounted *fuse.Server) *boxBridge {
 	b := &boxBridge{
 		fs:         fsys,
 		scope:      scope,
 		socketPath: socketPath,
 		listener:   listener,
+		mounted:    mounted,
 		pending:    map[string]*pendingResource{},
 	}
 	b.server = &http.Server{Handler: b.handler()}
@@ -318,6 +358,9 @@ func (b *boxBridge) close() {
 		call.fail(errors.New("mcpfs scope closed"))
 	}
 	_ = b.server.Close()
+	if b.mounted != nil {
+		_ = b.mounted.Unmount()
+	}
 	_ = os.Remove(b.socketPath)
 }
 
@@ -365,18 +408,20 @@ func (b *boxBridge) readResource(ctx context.Context, server, uri string) (io.Re
 		return nil, errors.New("box mcpfs resource bridge queue is full")
 	}
 
-	stopCancel := context.AfterFunc(ctx, func() {
-		call.fail(ctx.Err())
+	cancelOnce := sync.OnceFunc(func() {
+		call.fail(context.Canceled)
 		b.mu.Lock()
 		delete(b.pending, id)
 		b.sendLocked(ResourceRequest{ID: id, Cancel: true})
 		b.mu.Unlock()
 	})
+	stopCancel := context.AfterFunc(ctx, cancelOnce)
 
 	select {
 	case err := <-call.ready:
 		if err != nil {
 			stopCancel()
+			cancelOnce()
 			_ = pr.Close()
 			return nil, err
 		}
@@ -384,14 +429,12 @@ func (b *boxBridge) readResource(ctx context.Context, server, uri string) (io.Re
 			ReadCloser: pr,
 			onClose: func() {
 				stopCancel()
-				b.mu.Lock()
-				delete(b.pending, id)
-				b.sendLocked(ResourceRequest{ID: id, Cancel: true})
-				b.mu.Unlock()
+				cancelOnce()
 			},
 		}, nil
 	case <-ctx.Done():
 		stopCancel()
+		cancelOnce()
 		_ = pr.Close()
 		return nil, ctx.Err()
 	}

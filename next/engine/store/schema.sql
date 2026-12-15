@@ -94,7 +94,7 @@ CREATE TABLE runtime_workers (session TEXT NOT NULL, agent TEXT NOT NULL, genera
 CREATE TABLE box_workspaces (box TEXT PRIMARY KEY REFERENCES boxes(id), generation TEXT NOT NULL, conversations INTEGER NOT NULL);
 CREATE TABLE deferred_model_turns (turn TEXT PRIMARY KEY REFERENCES turns(id));
 CREATE TABLE model_retry_inputs (session TEXT NOT NULL REFERENCES sessions(id), seq INTEGER NOT NULL, due INTEGER NOT NULL, attempts INTEGER NOT NULL, agy INTEGER NOT NULL, activation INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(session, seq));
-CREATE TABLE conversation_receipts (session TEXT NOT NULL REFERENCES sessions(id), seq INTEGER NOT NULL, generation TEXT NOT NULL, PRIMARY KEY(session, seq));
+CREATE TABLE conversation_receipts (session TEXT NOT NULL REFERENCES sessions(id), seq INTEGER NOT NULL, generation TEXT NOT NULL, confirmed_turn TEXT, PRIMARY KEY(session, seq));
 CREATE TABLE agent_grants (agent TEXT PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE, dir TEXT NOT NULL, read_only INTEGER NOT NULL);
 CREATE TABLE agent_conversations (session TEXT NOT NULL REFERENCES sessions(id), name TEXT NOT NULL, agent TEXT NOT NULL, generation TEXT NOT NULL, binding BLOB NOT NULL, workspace TEXT NOT NULL, provider TEXT NOT NULL, PRIMARY KEY(session, name));
 CREATE INDEX agent_conversations_agent ON agent_conversations(agent);

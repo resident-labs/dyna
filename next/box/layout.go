@@ -543,14 +543,21 @@ func (l Layout) HostMCPControl() string { return filepath.Join(l.HostData, "mcp"
 // HostMCPSockets is the host directory holding one isolated socket folder per box.
 func (l Layout) HostMCPSockets() string { return filepath.Join(l.HostData, "mcp", "sockets") }
 
-// HostMCPSocketFolder is one box's isolated mcpfs socket folder, mounted read-only at /run/dyna/mcpfs in that box only.
+// HostMCPSocketFolder is one box's isolated mcpfs folder, recursively bound read-only at /run/dyna/mcpfs
+// in that box only (holding both mcpfs.sock and the isolated single-scope FUSE submount tree/).
 func (l Layout) HostMCPSocketFolder(id contract.BoxID) string {
 	return filepath.Join(l.HostMCPSockets(), string(id))
 }
 
-// HostMCPBoxMount is one box's scoped subtree under HostMCPMount, mounted read-only at /box/mcp in that box only.
+// HostMCPTreeMount is one box's isolated single-scope FUSE submount inside HostMCPSocketFolder,
+// exposed at /run/dyna/mcpfs/tree and linked from /box/mcp inside that box (works without allow_other).
+func (l Layout) HostMCPTreeMount(id contract.BoxID) string {
+	return filepath.Join(l.HostMCPSocketFolder(id), "tree")
+}
+
+// HostMCPBoxMount is an alias for HostMCPTreeMount.
 func (l Layout) HostMCPBoxMount(id contract.BoxID) string {
-	return filepath.Join(l.HostMCPMount(), string(id))
+	return l.HostMCPTreeMount(id)
 }
 
 // ProviderBoot stores the immutable container and boot IDs first verified for

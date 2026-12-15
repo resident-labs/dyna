@@ -12,6 +12,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -29,7 +30,11 @@ func (c *Client) agentShell(ctx context.Context, id contract.AgentID, dir, shims
 	if err != nil {
 		return "", fmt.Errorf("the agent's CLI socket did not start: %w", err)
 	}
-	return "export DYNA_SOCKET=" + shellQuote(socket) + ` DYNA_CLI_SCOPE=agent PATH=` + shellQuote(shims) + `:"$PATH"`, nil
+	ghDir, err := c.GHSocket(ctx, dir, contract.GHReadPath)
+	if err != nil {
+		return "", fmt.Errorf("the agent's gh socket did not start: %w", err)
+	}
+	return "export DYNA_SOCKET=" + shellQuote(socket) + " DYNA_CLI_SCOPE=agent GH_CONFIG_DIR=" + shellQuote(ghDir) + ` PATH=` + shellQuote(shims) + `:"$PATH"`, nil
 }
 
 // shellQuote quotes text for sh.
@@ -44,14 +49,54 @@ func (c *Client) agentSocket(ctx context.Context, dir string, id contract.AgentI
 		return "", err
 	}
 	path := filepath.Join(dir, rand.Text()+".sock")
+	return path, serveSocket(ctx, path, c.agentSocketHandler(id))
+}
+
+func serveSocket(ctx context.Context, path string, handler http.Handler) error {
 	listener, err := net.Listen("unix", path)
+	if err != nil {
+		return err
+	}
+	server := &http.Server{Handler: handler, BaseContext: func(net.Listener) context.Context { return ctx }}
+	context.AfterFunc(ctx, func() { _ = server.Close() })
+	go func() { _ = server.Serve(listener) }()
+	return nil
+}
+
+// GHSocket creates a private config and listener for the lifetime of this shell scope.
+// The placeholder satisfies gh's login check. Only the engine has a GitHub credential.
+func (c *Client) GHSocket(ctx context.Context, root, prefix string) (string, error) {
+	dir, err := os.MkdirTemp(root, "gh-")
 	if err != nil {
 		return "", err
 	}
-	server := &http.Server{Handler: c.agentSocketHandler(id), BaseContext: func(net.Listener) context.Context { return ctx }}
-	context.AfterFunc(ctx, func() { _ = server.Close() })
-	go func() { _ = server.Serve(listener) }()
-	return path, nil
+	socket := filepath.Join(dir, "s")
+	config := fmt.Sprintf("http_unix_socket: %q\nprompt: disabled\n", socket)
+	if err = os.WriteFile(filepath.Join(dir, "config.yml"), []byte(config), 0600); err == nil {
+		err = os.WriteFile(filepath.Join(dir, "hosts.yml"), []byte("github.com:\n  oauth_token: dyna-placeholder\n"), 0600)
+	}
+	target := &url.URL{Scheme: "http", Host: "dyna", Path: prefix}
+	proxy := &httputil.ReverseProxy{Transport: c.http.Transport, Rewrite: func(r *httputil.ProxyRequest) {
+		r.SetURL(target)
+		r.Out.Header.Del("Authorization")
+		r.Out.Header.Del("Cookie")
+	}}
+	if err == nil {
+		err = serveSocket(ctx, socket, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// Don't let the engine mux clean a path out of this socket's prefix.
+			if r.URL.RawPath != "" || path.Clean(r.URL.Path) != r.URL.Path || !strings.HasPrefix(r.URL.Path, "/") {
+				http.Error(w, "expected a canonical GitHub API path", http.StatusForbidden)
+				return
+			}
+			proxy.ServeHTTP(w, r)
+		}))
+	}
+	if err != nil {
+		os.RemoveAll(dir)
+		return "", err
+	}
+	context.AfterFunc(ctx, func() { os.RemoveAll(dir) })
+	return dir, nil
 }
 
 func (c *Client) agentSocketHandler(id contract.AgentID) http.Handler {
@@ -76,35 +121,12 @@ func (c *Client) agentSocketHandler(id contract.AgentID) http.Handler {
 			refuse(w, http.StatusBadRequest, &contract.Error{Code: contract.ErrInvalid, Message: err.Error()})
 			return
 		}
-		if r.URL.Path == contract.MCPInvokePath {
-			if c.mcpInvoke == nil {
-				refuse(w, http.StatusNotFound, &contract.Error{Code: contract.ErrUnavailable, Message: "MCP tool invocation is unavailable in this box"})
-				return
-			}
-			var req contract.MCPInvokeRequest
-			dec := json.NewDecoder(bytes.NewReader(body))
-			dec.DisallowUnknownFields()
-			if err := dec.Decode(&req); err != nil {
-				refuse(w, http.StatusBadRequest, &contract.Error{Code: contract.ErrInvalid, Message: err.Error()})
-				return
-			}
-			// Workflow agents never get root-only room MCP servers.
-			res, problem := c.mcpInvoke(r.Context(), req.Server, req.Tool, req.Arguments, false)
-			if problem != nil {
-				status := http.StatusBadRequest
-				switch problem.Code {
-				case contract.ErrForbidden:
-					status = http.StatusForbidden
-				case contract.ErrNotFound:
-					status = http.StatusNotFound
-				case contract.ErrUnavailable:
-					status = http.StatusBadGateway
-				}
-				refuse(w, status, problem)
-				return
-			}
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(res)
+		if r.URL.Path == contract.MCPInvokePath || r.URL.Path == contract.MCPReadPath || r.URL.Path == contract.MCPCatalogPath {
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			c.handleBoxMCP(w, r, refuse, contract.MCPAuthorizeRequest{
+				Workspace: c.workspace,
+				Agent:     id,
+			})
 			return
 		}
 		if contract.Method(method) == contract.MethodPost {

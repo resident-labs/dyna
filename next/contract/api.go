@@ -877,6 +877,12 @@ const GitHubAgyPath = "/github-agy/"
 // agent's GitHub server.
 const GitHubReadPath = "/github-read/"
 
+// The stock GitHub CLI speaks GitHub's HTTP API, not MCP. Workflow commands get only GHReadPath.
+const (
+	GHPath     = "/gh/"
+	GHReadPath = "/gh-read/"
+)
+
 // BoxAgy says where the agy harness's files are in the box: the program, and the host's signed-in account directory, mounted read-only for its token.
 type BoxAgy struct {
 	Binary    string `json:"binary"`
