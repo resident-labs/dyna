@@ -46,7 +46,13 @@ func runtimeUpgradeCommand(socket *string) *cobra.Command {
 			defer cancel()
 			return call[api.MaintenanceRequest, store.RuntimeTicket](rpc, newClient(*socket), api.RuntimeMaintenance, api.MaintenanceRequest{Mode: action, Ticket: ticket})
 		}
-		supervisor := providerhost.Supervisor{Layout: l}
+		probe := func(p store.RuntimePreview) error {
+			supervisor := providerhost.Supervisor{Layout: l}
+			if err := supervisor.CheckScratch(); err != nil {
+				return fmt.Errorf("runtime upgrade scratch check: %w", err)
+			}
+			return p.Probe(ctx, supervisor.ProbePublished)
+		}
 		switch mode {
 		case "preflight", "preview", "fence":
 			p, err := store.PreviewRuntimeUpgrade(ctx, l.Data, major)
@@ -91,14 +97,11 @@ func runtimeUpgradeCommand(socket *string) *cobra.Command {
 					}
 				}
 			}
-			if mode == "preflight" {
-				return p.Probe(ctx, supervisor.ProbePublished)
-			}
-			if len(p.Busy) > 0 {
+			if mode != "preflight" && len(p.Busy) > 0 {
 				return fmt.Errorf("runtime upgrade deferred: %v: %w", p.Busy, commandExit(75))
 			}
-			if mode == "preview" {
-				return p.Probe(ctx, supervisor.ProbePublished)
+			if mode != "fence" {
+				return probe(p)
 			}
 			var ticket store.RuntimeTicket
 			if p.Ticket.From == 0 {
@@ -127,7 +130,7 @@ func runtimeUpgradeCommand(socket *string) *cobra.Command {
 				if err != nil {
 					return err
 				}
-				if err := p.Probe(ctx, supervisor.ProbePublished); err != nil {
+				if err := probe(p); err != nil {
 					return err
 				}
 				return store.PrepareRuntimeUpgrade(ctx, l, ticket, engine.CompactRuntime)

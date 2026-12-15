@@ -100,7 +100,10 @@ the engine. The real deploy builds and stages first. `--quiet-wait` allows
 any unstable provider, failed identity check or incompatible workflow before
 retrying. Host jobs and pending session inputs stay in place. At least one
 room must be unpaused before the upgrade so box lifecycle smoke can run after
-it. The deploy won't lift a preexisting pause.
+it. The deploy won't lift a preexisting pause. Use the service's actual
+`--host-data` path. Preflight, preview and preparation check provider scratch
+there. Startup rechecks before removing old pins. If an interrupted replacement
+already owns scratch, cleanup can free that space before the next launch.
 
 On a versioned engine, the owner socket fences dispatch, workflow starts and
 claims for up to 90 seconds. New inputs can queue. The fence expires if the

@@ -12,6 +12,7 @@ import (
 )
 
 type UpgradeSupervisor interface {
+	CheckScratch() error
 	ProbePublished(context.Context, private.Activation) error
 	StopPublished(context.Context, private.Activation) error
 	Stop(context.Context, private.Activation) error
@@ -48,6 +49,14 @@ func UpgradeRuntimes(ctx context.Context, st *store.Store, host UpgradeSuperviso
 				return fmt.Errorf("runtime upgrade: verifying %s generation %d: %w", row.Provider, row.Generation, err)
 			}
 		}
+		// Protect the original pin before journaling a switch. On recovery
+		// an uncertain successor may itself consume the missing space, so
+		// clean it up first and check pressure before the next launch.
+		if row.Live == source {
+			if err := host.CheckScratch(); err != nil {
+				return err
+			}
+		}
 		before, attempt, err := st.BeginLostRuntimeSwitch(ctx, row.Activation, time.Now())
 		if err != nil {
 			return err
@@ -61,6 +70,11 @@ func UpgradeRuntimes(ctx context.Context, st *store.Store, host UpgradeSuperviso
 				return fmt.Errorf("runtime upgrade: stopping %s generation %d: %w", source.Provider, before.Live.Generation, err)
 			}
 			if err := st.ProviderRuntimeStopped(ctx, before.Live, time.Now()); err != nil {
+				return err
+			}
+		}
+		if row.Live != source {
+			if err := host.CheckScratch(); err != nil {
 				return err
 			}
 		}

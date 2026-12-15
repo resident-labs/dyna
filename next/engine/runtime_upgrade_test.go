@@ -25,6 +25,13 @@ type upgradeHost struct {
 
 var errUpgradeInterrupted = errors.New("interrupted")
 
+func (h *upgradeHost) CheckScratch() error {
+	h.actions++
+	if h.cut == "scratch" || h.cut == "recovery scratch" {
+		return errUpgradeInterrupted
+	}
+	return nil
+}
 func (h *upgradeHost) StopPublished(ctx context.Context, a private.Activation) error {
 	return h.Stop(ctx, a)
 }
@@ -107,7 +114,7 @@ func TestRuntimeUpgradeRecoversAndRepeats(t *testing.T) {
 		if err := store.PrepareRuntimeUpgrade(ctx, l, ticket, CompactRuntime); err != nil {
 			t.Fatal(err)
 		}
-		for _, cut := range []string{"stop", "launch", "published", "stop", "probe", ""} {
+		for _, cut := range []string{"scratch", "stop", "launch", "recovery scratch", "published", "stop", "probe", ""} {
 			st, err = store.OpenForEngine(ctx, l.Data, major, "target")
 			if err != nil {
 				t.Fatal(err)
@@ -122,6 +129,15 @@ func TestRuntimeUpgradeRecoversAndRepeats(t *testing.T) {
 			}
 			if !errors.Is(err, errUpgradeInterrupted) {
 				t.Fatalf("%s: %v", cut, err)
+			}
+			if cut == "scratch" {
+				snapshot, err := st.ProviderActivations(ctx)
+				if err != nil || snapshot.Revision != ticket.Revision || len(host.live) != 3 {
+					t.Fatalf("scratch refusal disturbed old pins: %v %v", snapshot, err)
+				}
+			}
+			if cut == "recovery scratch" && len(host.live) != 2 {
+				t.Fatal("scratch pressure blocked cleanup of an uncertain successor or allowed a new launch")
 			}
 			if err := st.VerifyRuntimeUpgrade(ctx, ticket); err == nil {
 				t.Fatalf("%s: partial replacement was verified", cut)
