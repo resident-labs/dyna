@@ -24,9 +24,16 @@ func TestMount(t *testing.T) {
 	}
 	for name, id := range map[string]string{"scoped": "", "direct": "box"} {
 		t.Run(name, func(t *testing.T) {
-			var calls atomic.Int32
+			var calls, snapshots atomic.Int32
 			f := New(Options{Driver: driver(t), ReadResource: func(ctx context.Context, scope, server, uri string) (io.ReadCloser, error) {
 				calls.Add(1)
+				if uri == "foo://a/b/one" {
+					data := "abc"
+					if snapshots.Add(1) > 1 {
+						data = "abcdef"
+					}
+					return io.NopCloser(strings.NewReader(data)), nil
+				}
 				return io.NopCloser(strings.NewReader(scope + " " + server + " " + uri)), nil
 			}})
 			if err := f.Replace("box", servers()); err != nil {
@@ -58,6 +65,37 @@ func TestMount(t *testing.T) {
 			if info, err := os.Stat(filepath.Join(dir, "docs/resources/foo/a/b/c")); err != nil || info.Size() != int64(len("box docs foo://a/b/c")) || info.ModTime().Unix() == 0 {
 				t.Fatalf("alias after close: %v %v", info, err)
 			}
+			t.Run("open snapshots", func(t *testing.T) {
+				path := filepath.Join(filepath.Dir(file), "one")
+				first, err := os.Open(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if data, err := os.ReadFile(path); err != nil || string(data) != "abcdef" {
+					t.Errorf("second: %q, %v", data, err)
+				}
+				checkPath := func() {
+					t.Helper()
+					if info, err := os.Stat(path); err != nil || info.Size() != 6 {
+						t.Errorf("path stat: %v, %v", info, err)
+					}
+				}
+				checkPath()
+				if info, err := first.Stat(); err != nil || info.Size() != 3 {
+					t.Errorf("first fstat: %v %v", info, err)
+				}
+				if pos, err := first.Seek(-1, io.SeekEnd); err != nil || pos != 2 {
+					t.Errorf("first seek: %d, %v", pos, err)
+				}
+				if data, err := io.ReadAll(first); err != nil || string(data) != "c" {
+					t.Errorf("first read: %q, %v", data, err)
+				}
+				checkPath()
+				if err := first.Close(); err != nil {
+					t.Fatal(err)
+				}
+				checkPath()
+			})
 			cwd, err := os.Open(filepath.Dir(file))
 			if err != nil {
 				t.Fatal(err)

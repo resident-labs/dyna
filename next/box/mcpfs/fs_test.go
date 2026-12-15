@@ -489,6 +489,12 @@ func TestObservedMetadata(t *testing.T) {
 		return a.ModTime()
 	}
 	first := read()
+	original := lookup(t, root, "skills/docs:demo/SKILL.md")
+	open, _, errno := original.Open(t.Context(), 0)
+	if errno != 0 {
+		t.Fatal(errno)
+	}
+	defer open.(fs.FileReleaser).Release(t.Context())
 	if err := f.Replace("box", servers()); err != nil {
 		t.Fatal(err)
 	}
@@ -503,5 +509,13 @@ func TestObservedMetadata(t *testing.T) {
 	text = ""
 	if next := read(); !next.After(second) {
 		t.Error("empty content missed")
+	}
+	var attr fuse.AttrOut
+	if errno := original.Getattr(t.Context(), open, &attr); errno != 0 || attr.Size != 5 || attr.ModTime() != first {
+		t.Fatalf("open snapshot attributes: %+v %v", attr.Attr, errno)
+	}
+	latest := lookup(t, root, "docs/resources/skill/demo/SKILL.md").StableAttr()
+	if old := original.StableAttr(); old.Ino != latest.Ino || old.Gen == latest.Gen {
+		t.Fatalf("snapshot identity: %+v -> %+v", old, latest)
 	}
 }

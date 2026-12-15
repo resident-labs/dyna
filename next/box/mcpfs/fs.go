@@ -130,9 +130,10 @@ func (n *node) current() *entry {
 }
 
 type observation struct {
-	size    uint64
-	digest  [sha256.Size]byte
-	changed time.Time
+	generation uint64
+	size       uint64
+	digest     [sha256.Size]byte
+	changed    time.Time
 }
 
 func (e *entry) attr() fuse.Attr {
@@ -152,16 +153,16 @@ func (e *entry) attr() fuse.Attr {
 }
 
 func (n *node) Getattr(_ context.Context, fh fs.FileHandle, out *fuse.AttrOut) syscall.Errno {
+	if open, ok := fh.(*handle); ok {
+		out.Attr = open.attr
+		return 0
+	}
 	n.fsys.mu.RLock()
 	defer n.fsys.mu.RUnlock()
 	var file *entry
 	if n.scope != nil {
 		file = n.current()
 		if file == nil {
-			if open, ok := fh.(*handle); ok {
-				out.Attr = open.attr
-				return 0
-			}
 			return syscall.ESTALE
 		}
 	}
@@ -174,7 +175,7 @@ func (n *node) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*fs
 	f.mu.RLock()
 	defer f.mu.RUnlock()
 	child := &node{fsys: f, scope: n.scope}
-	var ino uint64
+	var ino, generation uint64
 	if n.scope == nil {
 		child.scope = f.scopes[name]
 		if child.scope == nil {
@@ -193,9 +194,15 @@ func (n *node) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*fs
 		}
 		ino = file.ino
 		child.ino = ino
+		// For a path stat with no handle, go-fuse may substitute any open
+		// handle on that node. Give changed snapshots a fresh kernel node
+		// while keeping the advertised inode number stable across aliases.
+		if file.observed != nil {
+			generation = file.observed.generation
+		}
 		out.Attr = file.attr()
 	}
-	return n.NewInode(ctx, child, fs.StableAttr{Mode: out.Mode & syscall.S_IFMT, Ino: ino}), 0
+	return n.NewInode(ctx, child, fs.StableAttr{Mode: out.Mode & syscall.S_IFMT, Ino: ino, Gen: generation}), 0
 }
 
 func (n *node) Readdir(context.Context) (fs.DirStream, syscall.Errno) {
@@ -281,10 +288,14 @@ func (n *node) Open(ctx context.Context, flags uint32) (fs.FileHandle, uint32, s
 	}
 	if old := file.observed; old == nil || old.digest != digest {
 		changed := time.Now().Round(0)
-		if old != nil && !changed.After(old.changed) {
-			changed = old.changed.Add(time.Nanosecond)
+		gen := uint64(1)
+		if old != nil {
+			gen = old.generation + 1
+			if !changed.After(old.changed) {
+				changed = old.changed.Add(time.Nanosecond)
+			}
 		}
-		file.observed = &observation{uint64(len(data)), digest, changed}
+		file.observed = &observation{generation: gen, size: uint64(len(data)), digest: digest, changed: changed}
 	}
 	retained = int64(cap(data))
 	return &handle{data: data, attr: file.attr(), memory: f.memory}, fuse.FOPEN_DIRECT_IO, 0
