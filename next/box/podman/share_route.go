@@ -3,10 +3,14 @@ package podman
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
-	"sync/atomic"
+	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	"github.com/resident-labs/dyna/box"
@@ -19,11 +23,11 @@ const resetShare = `set -eu
 mkdir -p -- "$1"
 chmod 0700 -- "$1"
 exec 9>>"$2.lock"
-flock -x 9
+flock -w 1 -x 9
 rm -f -- "$2"
 if [ -d "$1/.share" ] && [ ! -L "$1/.share" ]; then
   for old in "$1/.share/"*; do
-    if [ -S "$old" ] && [ ! -L "$old" ]; then rm -f -- "$old"; fi
+    if [ -S "$old" ] && [ ! -L "$old" ]; then rm -f -- "$old" || :; fi
   done
 fi`
 
@@ -31,20 +35,22 @@ fi`
 // router can finish an upload on it while the next one is already serving.
 const pinShare = `set -eu
 exec 9>>"$1.lock"
-flock -x 9
+flock -w 1 -x 9
 [ -S "$1" ] && [ ! -L "$1" ] || exit 1
 dir=${2%/*}
 mkdir -p -m 0700 -- "$dir"
 [ ! -L "$dir" ] && [ -O "$dir" ] || exit 1
 chmod 0700 -- "$dir"
-ln -T -- "$1" "$2"`
+ln -T -- "$1" "$2"
+stat -c %d:%i -- "$2"`
 
 // SSH can die without the helper getting to run its defers. Recover even
 // after SIGKILL, but only over the exact listener this attempt published.
 const releaseShare = `set -eu
 exec 9>>"$1.lock"
-flock -x 9
+flock -w 1 -x 9
 if [ -S "$2" ] && [ ! -L "$2" ] && [ ! -L "$1" ] && [ ! -L "$3.route" ] && [ "$1" -ef "$3.route" ]; then
+  [ "$(stat -c %d:%i -- "$2")" = "$4" ] || exit 1
   ln -fT -- "$2" "$3.restore"
   mv -fT -- "$3.restore" "$1"
 fi
@@ -55,8 +61,9 @@ type shareBinding struct {
 	metadata string
 	ctx      context.Context
 	cancel   context.CancelFunc
-	busy     atomic.Bool // one activation, including its cleanup, per master
-	bulk     string      // retained until cleanup succeeds
+	mu       sync.Mutex // one activation, including its cleanup, per master
+	masterID string
+	bulk     string // retained until cleanup succeeds
 }
 
 func (h *Host) stopShareRoute() {
@@ -72,56 +79,78 @@ func (h *Host) pinShareRoute(f box.Forward) {
 	if _, ok := h.runner.(StreamRunner); !ok || h.Registration() == 0 {
 		return
 	}
+	metadata := filepath.Join(filepath.Dir(f.HostPath), ".share", rand.Text()[:16])
+	if len(metadata) >= len(syscall.RawSockaddrUnix{}.Path) {
+		log.Printf("host %s: shared downloads stay on SSH master: private socket path too long", h.destination)
+		return
+	}
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &shareBinding{forward: f, metadata: filepath.Join(filepath.Dir(f.HostPath), ".share", rand.Text()[:16]), ctx: ctx, cancel: cancel}
-	s.busy.Store(true)
+	s := &shareBinding{forward: f, metadata: metadata, ctx: ctx, cancel: cancel}
+	s.mu.Lock()
 	h.share.Store(s)
 	go func() {
-		if !h.shareCommand(s, pinShare) {
-			h.share.CompareAndSwap(s, nil)
-			cancel()
-			return
+		defer s.mu.Unlock()
+		var err error
+		s.masterID, err = h.shareCommand(s, pinShare)
+		if err == nil && s.masterID == "" {
+			err = errors.New("missing master socket identity")
 		}
-		s.busy.Store(false)
+		if err != nil {
+			if h.share.CompareAndSwap(s, nil) {
+				log.Printf("host %s: shared downloads stay on SSH master: %v", h.destination, err)
+			}
+			cancel()
+		}
 	}()
 }
 
 // Auxiliary commands must never fall back to a new connection or follow a
 // re-added host's control socket. They do not acquire or recover the master.
-func (h *Host) shareCommand(s *shareBinding, script string) bool {
+func (h *Host) shareCommand(s *shareBinding, script string) (string, error) {
 	ctx, cancel := context.WithTimeout(s.ctx, 10*time.Second)
 	defer cancel()
 	if _, err := h.CommandAdmission(ctx, ""); err != nil {
-		return false
+		return "", errUnproven
 	}
 	ssh, err := h.masterOnly()
 	if err != nil {
-		return false
+		return "", err
 	}
 	socket, err := h.pinMaster(ssh)
 	if err != nil {
-		return false
+		return "", errors.New("cannot pin the SSH control socket")
 	}
 	defer os.Remove(socket)
 	if h.share.Load() != s {
-		return false
+		return "", errUnproven
 	}
-	command := shellCommand("bash", "-c", script, "dyna-share", s.forward.HostPath, s.metadata, s.bulk)
-	_, err = h.runner.Run(ctx, nil, append(ssh, h.destination, command)...)
-	return err == nil && h.sameMaster(socket)
+	command := shellCommand("bash", "-c", script, "dyna-share", s.forward.HostPath, s.metadata, s.bulk, s.masterID)
+	out, err := h.runner.Run(ctx, nil, append(ssh, h.destination, command)...)
+	if err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		return "", errors.New("could not link the remote share socket")
+	}
+	if !h.sameMaster(socket) {
+		return "", errors.New("SSH master changed")
+	}
+	return strings.TrimSpace(string(out)), nil
 }
 
 // EnsureShareRoute lets a healthy heartbeat try one independent GET transport.
 // An older binary or a host refusing a second session keeps using the master.
 func (h *Host) EnsureShareRoute(ctx context.Context, f box.Forward, binary string) {
 	s := h.share.Load()
-	if s == nil || s.forward != f || ctx.Err() != nil || !s.busy.CompareAndSwap(false, true) {
+	if s == nil || s.forward != f || ctx.Err() != nil || !s.mu.TryLock() {
 		return
 	}
 	go func() {
-		defer s.busy.Store(false)
-		if s.bulk != "" && !h.shareCommand(s, releaseShare) {
-			return
+		defer s.mu.Unlock()
+		if s.bulk != "" {
+			if _, err := h.shareCommand(s, releaseShare); err != nil {
+				return
+			}
 		}
 		run, cancel := context.WithCancel(s.ctx)
 		defer cancel()
@@ -157,7 +186,7 @@ func (h *Host) EnsureShareRoute(ctx context.Context, f box.Forward, binary strin
 			cancel()
 		}
 		<-done
-		if h.shareCommand(s, releaseShare) {
+		if _, err := h.shareCommand(s, releaseShare); err == nil {
 			s.bulk = ""
 		}
 	}()
