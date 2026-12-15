@@ -39,8 +39,13 @@ func (c *Client) Channel(ctx context.Context, binary string, handle func(contrac
 		if err != nil {
 			return err
 		}
-		if c.computeReady != nil && c.computeReady() {
-			req.Header.Set(contract.ComputeReadyHeader, contract.ComputeReadyValue)
+		if c.computeReady != nil {
+			if err := c.computeReady(); err != nil {
+				req.Header.Set(contract.ComputeFailureHeader, url.QueryEscape(err.Error()))
+				req.Header.Set(contract.ComputeWorkspaceHeader, c.workspace)
+			} else {
+				req.Header.Set(contract.ComputeReadyHeader, contract.ComputeReadyValue)
+			}
 		}
 		resp, err := c.http.Do(req)
 		if err == nil {

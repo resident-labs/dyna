@@ -6,7 +6,7 @@ description: Use when handling Discord messages, relays, front sessions, channel
 One bot serves the whole machine; each mapping of your room routes a server or one channel to an
 answering session, and dyna_discord lists them. That session and the sessions above it can use
 `dyna discord` (`send`, `read`, `instructions`, and `api METHOD PATH` for Discord REST with the bot's
-permissions; on older boxes without `dyna`, use the legacy `discord` tool). The recipes from "Find
+permissions). The recipes from "Find
 things" on are `dyna discord api METHOD PATH` calls.
 ## Answer a message
 - Only messages that mention the bot or its role, reply to one of its messages, or DM it arrive as
@@ -35,8 +35,7 @@ nothing worth taking: a cheap child of root with no repository and no host grant
    session that answered before, to restore it. A closed answering session falls back to root.
 3. Shape it with `dyna discord instructions`: what it answers itself, what it posts to you, its tone.
    Read the current text first (no text arg): a write replaces the owner's words for that mapping too.
-4. `dyna discord` permission follows the current mapping live; on older boxes without `dyna`, call
-   `session refresh` on the front (and your own session) if the legacy `discord` tool is missing.
+4. `dyna discord` permission follows the current mapping live.
 ## Find things
 | What | `api` call |
 |---|---|

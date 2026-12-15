@@ -177,6 +177,22 @@ func (s *Store) TransitionBox(ctx context.Context, b box.Box, to contract.BoxSta
 	return next, err
 }
 
+// FailWorkspaceStartup publishes the probe failure only if the same workspace
+// is still starting. Reconnects, closing boxes and superseded processes cannot
+// take down a healthy workspace or overwrite its recovery.
+func (s *Store) FailWorkspaceStartup(ctx context.Context, id contract.BoxID, probe contract.ComputeFailure, event contract.Event) error {
+	return s.Write(ctx, func(tx *sql.Tx) error {
+		result, err := tx.ExecContext(ctx, `UPDATE boxes SET state='failed',reason=?,updated_at=?,due_at=0
+ WHERE id=? AND state='starting' AND want='run' AND EXISTS
+ (SELECT 1 FROM box_workspaces WHERE box=boxes.id AND generation=?)`, probe.Reason, event.Time.UnixMilli(), id, probe.Workspace)
+		if err := noRows(result, err, sql.ErrNoRows); err != nil {
+			return err
+		}
+		_, err = s.AppendEvent(tx, event)
+		return err
+	})
+}
+
 // WakeLostInventory schedules inventory; an in-flight check may defer it by up to 60 seconds.
 func (s *Store) WakeLostInventory(ctx context.Context, id contract.BoxID) error {
 	return s.Write(ctx, func(tx *sql.Tx) error {

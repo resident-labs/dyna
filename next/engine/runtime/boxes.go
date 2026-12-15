@@ -391,8 +391,7 @@ func (b *Boxes) Start(ctx context.Context, id contract.BoxID) error {
 			if _, e := b.shareReady(ctx, record.Host); e != nil {
 				return e
 			}
-			_, e := b.mcpfsReady(ctx, record.Host, id)
-			return e
+			return b.mcpfsReady(ctx, record.Host, id)
 		}); err != nil {
 			return err
 		}

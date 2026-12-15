@@ -57,8 +57,8 @@ const currentAgent = ` FROM agents a JOIN sessions s ON s.id=a.session
 
 const activeAgent = currentAgent + ` AND a.state='running'`
 
-// CheckMCPWorkspace verifies that session is open and workspace is its current ready box generation.
-func (s *Store) CheckMCPWorkspace(ctx context.Context, session contract.SessionID, workspace string) (Session, bool, error) {
+// CheckSessionWorkspace verifies that session is open and workspace is its current ready box generation.
+func (s *Store) CheckSessionWorkspace(ctx context.Context, session contract.SessionID, workspace string) (Session, bool, error) {
 	if session == "" || workspace == "" {
 		return Session{}, false, nil
 	}

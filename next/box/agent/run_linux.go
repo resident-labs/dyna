@@ -152,15 +152,9 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 	}
 	// Link /box/mcp to the container's read-only per-box FUSE submount (/run/dyna/mcpfs/tree)
 	// without ever deleting a pre-existing regular file or non-empty directory at /box/mcp.
-	var mcpLinkNotice string
-	mcpLinkOK := true
-	if warn, lerr := ensureMCPSymlink(filepath.Join(b.Home, "mcp"), filepath.Join(b.RunDir, "mcpfs", "tree")); lerr != nil {
-		mcpLinkOK = false
-		log.Printf("mcpfs link: %v", lerr)
-	} else if warn != "" {
-		mcpLinkOK = false
-		log.Print(warn)
-		mcpLinkNotice = warn
+	linkNotice, linkErr := ensureMCPSymlink(filepath.Join(b.Home, "mcp"), filepath.Join(b.RunDir, "mcpfs", "tree"))
+	if linkNotice != "" {
+		linkErr = errors.New(linkNotice)
 	}
 	roomMCP, problems, err := roomAddons(hello.Root, b.WorkspaceLayout).apply(ctx)
 	if err != nil {
@@ -171,9 +165,6 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 		if err := client.Notice(ctx, text); err != nil {
 			log.Printf("notice: %v", err)
 		}
-	}
-	if mcpLinkNotice != "" {
-		problems = append(problems, mcpLinkNotice)
 	}
 	if text := addonNotice(problems); text != "" {
 		notice(text)
@@ -216,29 +207,25 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 	computeCalls := &compute.Server{Executor: tools, Workspace: workspace, Dir: workdir, AgentDir: piDir, Attach: client.Attach, Post: agentPost, Answer: client.ComputeAnswer, MCP: roomMCP}
 	defer computeCalls.CloseMCP()
 	mcpSockPath := filepath.Join(b.RunDir, "mcpfs", mcpfs.SocketName)
-	mcpMounted := false
-	if mcpLinkOK {
-		if info, serr := os.Stat(mcpSockPath); serr == nil && info.Mode()&os.ModeSocket != 0 {
-			mcpMounted = true
-		}
-	}
-	var catSock string
-	if mcpMounted {
-		catSock = mcpSockPath
-	}
-	mcpCat := newMCPCatalog(ctx, computeCalls, catSock, b.AddonBundles(hello.Root))
+	// Always run the bridge, including when the socket is late on a reconnect.
+	mcpCat := newMCPCatalog(ctx, computeCalls, mcpSockPath, b.AddonBundles(hello.Root))
 	mcpCat.workspace = workspace
 	mcpCat.authFn = client.MCPAuthorize
 	mcpCat.notice = func(text string) { go notice(text) }
 	defer mcpCat.Close()
 	wireBoxMCPHandlers(client, ctx, workspace, computeCalls, mcpCat)
-	client.computeReady = func() bool {
-		return probeComputeCoreReady(b.Home, b.RunDir, tools.SessionShell != nil, mcpLinkOK)
+	cliErr := verifyComputeCoreCLIs(ctx)
+	client.computeReady = func() error {
+		if linkErr != nil {
+			return linkErr
+		}
+		if cliErr != nil {
+			return cliErr
+		}
+		return probeComputeCoreReady(b.Home, b.RunDir, isReadOnlyFUSEMount)
 	}
 	_ = mcpCat.Apply(ctx, roomMCP)
-	if mcpMounted {
-		go mcpCat.Run(ctx)
-	}
+	go mcpCat.Run(ctx)
 
 	mux := http.NewServeMux()
 	// The checkout's git remote and sccache use these routes in both modes.

@@ -58,6 +58,9 @@ func applyHelpScope(root *cobra.Command, scope cliScope) {
 	keep([]string{"version"})
 	switch scope {
 	case scopeBox:
+		if cmd, _, err := root.Find([]string{"context", "show"}); err == nil {
+			cmd.Long = cmd.Short + " Use preamble for your current session instructions or skills for available skills and their paths."
+		}
 		for _, a := range tools.AgentActions() {
 			for _, binding := range a.CLI {
 				keep(strings.Fields(binding))

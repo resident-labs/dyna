@@ -10,6 +10,7 @@ import (
 	"github.com/coder/websocket"
 	"io"
 	"net/http"
+	"net/url"
 	"reflect"
 	"slices"
 	"strconv"
@@ -442,6 +443,14 @@ func (a *API) handler(c Caller) http.Handler {
 			return
 		}
 		ctx := contract.WithComputeCoreReady(r.Context(), r.Header.Get(contract.ComputeReadyHeader) == contract.ComputeReadyValue)
+		if reason := r.Header.Get(contract.ComputeFailureHeader); reason != "" {
+			reason, err := url.QueryUnescape(reason)
+			if err != nil || len(reason) > 4096 || r.Header.Get(contract.ComputeWorkspaceHeader) == "" {
+				writeError(w, invalid())
+				return
+			}
+			ctx = contract.WithComputeFailure(ctx, contract.ComputeFailure{Workspace: r.Header.Get(contract.ComputeWorkspaceHeader), Reason: reason})
+		}
 		ch, err := a.service.BoxChannel(ctx, c.Principal, r.URL.Query().Get("binary"))
 		if err != nil {
 			writeError(w, err)
@@ -658,6 +667,7 @@ func (a *API) table() map[contract.Method]method {
 		}
 		return a.web.login(ctx, p, req)
 	})
+	call(t, contract.MethodContextPrompt, a.service.ContextPrompt)
 	call(t, contract.MethodContextSnapshot, a.service.ContextSnapshot)
 	call(t, contract.MethodTaskStart, a.service.TaskStart)
 	call(t, contract.MethodTaskList, a.service.TaskList)

@@ -8,8 +8,7 @@ description: Use when sessions need a skill, Pi package or MCP server they lack,
 Skills and Pi packages reach every session of a room, or of every room, at its next box start; MCP
 servers refresh live in running boxes. Pick the kind by what it has to do: a skill is text and files
 an agent reads, a Pi package runs code as Pi tools, and an MCP server serves tools from a process or a
-URL. Manage each kind with `dyna skill`, `dyna package`, and `dyna mcp` (or the legacy `skill`,
-`package`, `mcp` tools on older boxes without `dyna`).
+URL. Manage each kind with `dyna skill`, `dyna package`, and `dyna mcp`.
 
 | Need | Kind | Add | Check |
 |---|---|---|---|
@@ -39,8 +38,7 @@ A session changes only its own room.
 
 MCP server changes refresh live in running boxes without restarting them: shared servers appear under
 `/box/mcp/<name>/` and `/box/mcp/search`, while root-only servers are accessed via `dyna mcp show`,
-`search`, `read`, and `invoke`. Skills and Pi packages (and MCP changes on older boxes without
-`/box/mcp`) need `dyna session refresh` on the sessions that need them, then check: a skill appears in
+`search`, `read`, and `invoke`. Skills and Pi packages need `dyna session refresh` on the sessions that need them, then check: a skill appears in
 the skills list of the prompt; a package or server that failed arrives as a notice naming it, and the
 session runs without it.
 

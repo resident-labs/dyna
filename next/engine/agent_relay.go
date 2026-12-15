@@ -44,6 +44,12 @@ func (s *Service) admitAgent(ctx context.Context, session store.Session, req con
 				problem = invalid("the isolated ACP runtime is not active")
 				return nil
 			}
+			// Only a new binding reaches here. Rejoining a running attempt or
+			// collecting a settled answer must survive readiness loss.
+			if !s.WorkspaceReady(session.ID) {
+				problem = &contract.Error{Code: contract.ErrUnavailable, Message: "workspace is not ready for a new workflow agent"}
+				return nil
+			}
 			bound, err = s.store.DispatchAgent(ctx, session.ID, req, generation, admission, snapshot.Harness, snapshot.CompactTokens)
 			return err
 		})

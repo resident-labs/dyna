@@ -41,8 +41,12 @@ nobody answered.
 Run `dyna room log --type TYPE --before-seq N --json` with `--before-seq` set to the `seq` from step 1
 plus 1 (it is exclusive; without it the log starts at the room's oldest event). If the failure is not
 there, page back with `--before-seq` set to the oldest seq returned. There is no session filter: filter
-`.events` by session or box ID in the shell (e.g. `jq`); on older boxes without `dyna`, use `room log`
-and filter in codemode.
+`.events` by session or box ID in the shell. For example:
+
+```sh
+dyna room log --type box.changed --before-seq "$before" --json |
+  jq --arg id "$id" '.events[] | select(.body.session == $id or .body.box == $id)'
+```
 
 | Type | Carries |
 |---|---|

@@ -7,7 +7,7 @@ description: Use when many agents should work together in code (independent item
 
 A workflow is a script that runs **in your own box**. Its agents are in-box agents: they share your box's files, git and accounts,
 work as you, and report to you. Use PiG profiles or agy profiles marked available for workflow agents in dyna_profiles. You get the run's result, script posts and agent posts.
-Use `dyna workflow` below (on older boxes without `dyna`, the legacy `workflow` tool takes the same actions except `node`).
+Use `dyna workflow` below.
 
 **When it pays:** many independent items (review 40 files, port 12 modules), a stream of specs to build, or events to handle.
 **When it doesn't:** one stream of work: do it yourself, or start a child. Agents share your box: an `agent` box runs 2 at
