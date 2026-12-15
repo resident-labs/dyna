@@ -144,9 +144,9 @@ func Route(ctx context.Context, listen, metadata, bulk string, ready io.Writer) 
 	// Restore the public path before closing our listener. A PUT already
 	// accepted on it can still finish over the independent master.
 	rollback := swap(false)
-	drain, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	return errors.Join(err, rollback, server.Shutdown(drain))
+	// The mount's rclone dialer already times out inactivity. A fixed drain
+	// deadline would truncate large PUTs that are still making progress.
+	return errors.Join(err, rollback, server.Shutdown(context.Background()))
 }
 
 func privateSocket(path string) (os.FileInfo, error) {
