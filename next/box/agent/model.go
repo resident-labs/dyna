@@ -168,6 +168,7 @@ type ModelProvider struct {
 	BaseURL string            `json:"baseUrl"`
 	APIKey  string            `json:"apiKey"`
 	Headers map[string]string `json:"headers,omitempty"`
+	Compat  map[string]bool   `json:"compat,omitempty"`
 	Models  []ModelDefinition `json:"models,omitempty"`
 }
 
@@ -209,7 +210,7 @@ func Models(textOnly ...contract.TextOnlyModel) ModelsConfig {
 
 func modelsAt(origin string, headers map[string]string, textOnly ...contract.TextOnlyModel) ModelsConfig {
 	config := ModelsConfig{Providers: map[string]ModelProvider{
-		"anthropic": {BaseURL: origin, APIKey: "box", Headers: headers},
+		"anthropic": {BaseURL: origin, APIKey: "box", Headers: headers, Compat: map[string]bool{"supportsMidConvoToolChanges": false}},
 		"openai":    {BaseURL: origin + "/v1", APIKey: "box", Headers: headers},
 	}}
 	for _, entry := range textOnly {
@@ -230,7 +231,7 @@ func modelsAt(origin string, headers map[string]string, textOnly ...contract.Tex
 		// PiG's anthropic/claude-opus-4-8 catalog supports both xhigh and max.
 		case contract.ModelProviderAnthropic:
 			model.API, model.ContextWindow = "anthropic-messages", 1000000
-			model.Compat = map[string]bool{"supportsMidConvoSystemMessages": true, "supportsMidConvoToolChanges": true, "forceAdaptiveThinking": true, "supportsTemperature": false, "supportsStrictTools": true}
+			model.Compat = map[string]bool{"supportsMidConvoSystemMessages": true, "supportsMidConvoToolChanges": false, "forceAdaptiveThinking": true, "supportsTemperature": false, "supportsStrictTools": true}
 			model.ThinkingLevelMap = map[string]*string{"xhigh": level("xhigh"), "max": level("max")}
 			model.PromptCache = map[string]int{"short": 300, "long": 3600}
 			model.InputLimits.MaxRequestBytes, model.InputLimits.Images.MaxPerRequest = 33554432, 600

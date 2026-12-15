@@ -11,6 +11,7 @@ import (
 	"maps"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -21,6 +22,7 @@ import (
 	"github.com/resident-labs/dyna/box/compute"
 	"github.com/resident-labs/dyna/box/mcpfs"
 	"github.com/resident-labs/dyna/contract"
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -478,6 +480,47 @@ func (m *mcpCatalog) Close() {
 	for _, cancel := range cancels {
 		cancel()
 	}
+}
+
+// Probe on each compute connection, before admitting new turns on that channel.
+func probeComputeCoreReady(homeDir, runDir string, hasCallSocket, mcpLinkOK bool) bool {
+	if !hasCallSocket || !mcpLinkOK {
+		return false
+	}
+	if _, err := exec.LookPath("dyna"); err != nil {
+		return false
+	}
+	if _, err := exec.LookPath("gh"); err != nil {
+		return false
+	}
+	sockInfo, err := os.Stat(filepath.Join(runDir, "mcpfs", mcpfs.SocketName))
+	if err != nil || sockInfo.Mode()&os.ModeSocket == 0 {
+		return false
+	}
+	mcpLink := filepath.Join(homeDir, "mcp")
+	expectedTarget := filepath.Join(runDir, "mcpfs", "tree")
+	if target, err := os.Readlink(mcpLink); err != nil || target != expectedTarget {
+		return false
+	}
+	searchPath := filepath.Join(mcpLink, "search")
+	searchInfo, err := os.Stat(searchPath)
+	if err != nil || !searchInfo.Mode().IsRegular() || searchInfo.Mode()&0o111 == 0 {
+		return false
+	}
+	header := make([]byte, 256)
+	f, err := os.Open(searchPath)
+	if err != nil {
+		return false
+	}
+	n, _ := f.Read(header)
+	_ = f.Close()
+	if !bytes.HasPrefix(header[:n], []byte("#!/bin/bash\nexec ")) || !bytes.Contains(header[:n], []byte("search --index")) {
+		return false
+	}
+	// A failed write is not proof of readiness: a dead mount or a file
+	// already at the probe path fails just like a healthy read-only mount.
+	var stat unix.Statfs_t
+	return unix.Statfs(mcpLink, &stat) == nil && stat.Type == unix.FUSE_SUPER_MAGIC && stat.Flags&unix.ST_RDONLY != 0
 }
 
 // ensureMCPSymlink links linkPath (e.g. /box/mcp) to targetPath (/run/dyna/mcpfs/tree) when

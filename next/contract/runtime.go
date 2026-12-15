@@ -4,10 +4,6 @@ package contract
 // for that one conversation. The engine fixes the session and generation when it opens the stream; nothing the worker sends names them.
 const RuntimeHelloPath = "/v1/runtime/hello"
 
-// RuntimeMCPPath is where a runtime calls a room MCP server its RuntimeHello grants, as /v1/mcp/<server>/: streamable HTTP MCP,
-// which the engine forwards to the server the session's compute runs.
-const RuntimeMCPPath = "/v1/mcp/"
-
 // MaxModelRequestBytes limits both engine admission and worker buffering.
 const MaxModelRequestBytes = 32 << 20
 
@@ -41,12 +37,8 @@ type RuntimeHello struct {
 	CompactTokens     int             `json:"compactTokens,omitempty"`
 	Root              bool            `json:"root,omitempty"`
 	GitHub            bool            `json:"github,omitempty"`
-	Discord           bool            `json:"discord,omitempty"`
 	// Workdir is the compute checkout's path, for the prompt alone: the runtime has no workspace and never opens it.
 	Workdir string `json:"workdir,omitempty"`
-	// MCP names the room servers granted to this conversation. Compute runs them;
-	// the worker receives no command, credentials or upstream server address.
-	MCP []string `json:"mcp,omitempty"`
 	// SearchWeb opts an ordinary agy session into its approved native search.
 	// It is never a grant for a workflow or another harness.
 	SearchWeb bool `json:"searchWeb,omitempty"`

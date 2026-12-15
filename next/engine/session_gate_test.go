@@ -75,7 +75,7 @@ func TestGovernedProfileChangeKeepsComputeAndSummarizesPrivately(t *testing.T) {
 			t.Fatal(err)
 		}
 		start.Time = start.Time.Add(time.Second)
-		d, err := s.dispatchConversation(ctx, sid, turn, start, false, false, live)
+		d, err := s.dispatchConversation(contract.WithComputeCoreReady(ctx, true), sid, turn, start, false, false, live)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -193,7 +193,7 @@ func TestColdCatalogReplaysOnlyCommittedInputs(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		d, err := service.dispatchConversation(r.ctx, "s1", turn, start, replay, false, "")
+		d, err := service.dispatchConversation(contract.WithComputeCoreReady(r.ctx, true), "s1", turn, start, replay, false, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -239,7 +239,7 @@ func TestSessionGatePinsReplayAndLeavesNewWorkPending(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return s.dispatchConversation(ctx, "s1", turn, start, replay, false, "")
+		return s.dispatchConversation(contract.WithComputeCoreReady(ctx, true), "s1", turn, start, replay, false, "")
 	}
 	r.postForDispatch("initial")
 	first, err := dispatch("one", false)
@@ -317,7 +317,7 @@ func TestSessionGateAccountRoundTripNeverResumesTheOldGeneration(t *testing.T) {
 		t.Helper()
 		when = when.Add(time.Second)
 		event := contract.Event{ID: contract.EventID("start-" + turn), Time: when, Room: "r", From: contract.Principal{Kind: contract.PrincipalEngine}, Body: contract.TurnStarted{}}
-		d, err := s.dispatchConversation(ctx, "s1", turn, event, false, false, live)
+		d, err := s.dispatchConversation(contract.WithComputeCoreReady(ctx, true), "s1", turn, event, false, false, live)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -438,7 +438,7 @@ func TestProviderWaitTracksGovernedAgyQuotaWithoutAProxy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d, err := s.dispatchConversation(ctx, sid, "limited", start, false, false, "")
+	d, err := s.dispatchConversation(contract.WithComputeCoreReady(ctx, true), sid, "limited", start, false, false, "")
 	if err != nil || d.Turn != "limited" {
 		t.Fatalf("dispatch: %+v %v", d, err)
 	}

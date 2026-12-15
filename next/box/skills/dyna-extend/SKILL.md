@@ -5,10 +5,11 @@ description: Use when sessions need a skill, Pi package or MCP server they lack,
 
 # Add skills, Pi packages and MCP servers
 
-An add-on reaches every session of a room, or of every room, at its next box start. Pick the kind
-by what it has to do: a skill is text and files an agent reads, a Pi package runs code as Pi tools,
-and an MCP server serves tools from a process or a URL. Each kind has a tool (`skill`, `package`,
-`mcp`) and the same `dyna` command in your box.
+Skills and Pi packages reach every session of a room, or of every room, at its next box start; MCP
+servers refresh live in running boxes. Pick the kind by what it has to do: a skill is text and files
+an agent reads, a Pi package runs code as Pi tools, and an MCP server serves tools from a process or a
+URL. Manage each kind with `dyna skill`, `dyna package`, and `dyna mcp` (or the legacy `skill`,
+`package`, `mcp` tools on older boxes without `dyna`).
 
 | Need | Kind | Add | Check |
 |---|---|---|---|
@@ -24,8 +25,10 @@ Each kind's `remove NAME` undoes a new add; with `--global` it waits for a decis
   unless the owner tells you otherwise. A room item wins a name clash with a global one.
 - **Every room**, `--global`: the request waits for a decision by the room's root, or by the
   owner when the root's dyna_room section says so (root: dyna-admin).
-- **Root only**, `--root-only` on save or add: only the root session's box gets it, and other
-  sessions' `list` does not show it. Saving the same name again keeps the mark.
+- **Root only**, `--root-only` on save or add: only the root session gets it, and other sessions'
+  `list` does not show it. Root-only MCP servers stay off `/box/mcp` (so workflow agents cannot see
+  them); root inspects and calls them via `dyna mcp show|search|read|invoke`. Saving the same name
+  again keeps the mark.
 - **One repository**: a skill at `.pi/skills/<name>/SKILL.md` or `.agents/skills/<name>/SKILL.md`
   loads in boxes on that repository by itself. It changes by commit and PR, and Dyna's commands
   do not see it. Put a skill there only when the owner asks.
@@ -34,10 +37,12 @@ A session changes only its own room.
 
 ## Make it reach sessions now
 
-Nothing reloads a running box. After an add or change, call `session refresh` on the sessions that
-need it, then check: a skill appears in the skills list of the prompt; an MCP server's tools are named
-`mcp__<name>__<tool>` in deferred_tools; a package or server that failed arrives as a notice
-naming it, and the session runs without it.
+MCP server changes refresh live in running boxes without restarting them: shared servers appear under
+`/box/mcp/<name>/` and `/box/mcp/search`, while root-only servers are accessed via `dyna mcp show`,
+`search`, `read`, and `invoke`. Skills and Pi packages (and MCP changes on older boxes without
+`/box/mcp`) need `dyna session refresh` on the sessions that need them, then check: a skill appears in
+the skills list of the prompt; a package or server that failed arrives as a notice naming it, and the
+session runs without it.
 
 ## Create a skill
 

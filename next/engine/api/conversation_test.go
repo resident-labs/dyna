@@ -107,6 +107,8 @@ func (e *conversationEngine) CheckConversation(_ context.Context, c Conversation
 	return nil
 }
 
+func (e *conversationEngine) WorkspaceReady(contract.SessionID) bool { return true }
+
 func (e *conversationEngine) CheckRuntimeStart(ctx context.Context, c Conversation, turn contract.TurnID) *contract.Error {
 	return e.CheckConversation(ctx, c, Pin{Turn: turn})
 }
@@ -158,12 +160,6 @@ func (e *conversationEngine) RuntimeTool(ctx context.Context, c Conversation, re
 
 // Compute answers as a box would: a tool call with its name, files with their paths, an attached input as it came.
 func (e *conversationEngine) Compute(ctx context.Context, c Conversation, call contract.ComputeCall) (contract.ComputeAnswerRequest, *contract.Error) {
-	// The engine checks a room MCP call's pin itself, with the grant.
-	if call.MCP != nil {
-		if problem := e.CheckConversation(ctx, c, Pin{Turn: call.Turn}); problem != nil {
-			return contract.ComputeAnswerRequest{}, problem
-		}
-	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	want := testConversation
@@ -184,10 +180,6 @@ func (e *conversationEngine) Compute(ctx context.Context, c Conversation, call c
 	}
 	for _, path := range call.Files {
 		answer.Files[path] = []byte(path)
-	}
-	// A room MCP server answers a request by its ID, and a notification with nothing.
-	if call.MCP != nil && strings.Contains(string(call.MCP.Body), `"id"`) {
-		answer.MCP = json.RawMessage(`{"jsonrpc":"2.0","id":1,"result":{"server":"` + call.MCP.Server + `"}}`)
 	}
 	return answer, nil
 }

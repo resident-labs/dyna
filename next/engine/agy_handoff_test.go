@@ -53,10 +53,10 @@ func TestLegacyAgyNeedsVerifiedRecreationForPiG(t *testing.T) {
 	caller := boxCaller(sid)
 	refuse := func() {
 		t.Helper()
-		if _, p := s.BoxChannel(ctx, caller, "old"); p == nil || p.Code != contract.ErrConflict {
+		if _, p := s.BoxChannel(contract.WithComputeCoreReady(ctx, true), caller, "old"); p == nil || p.Code != contract.ErrConflict {
 			t.Fatal("channel", p)
 		}
-		if d, err := s.dispatchConversation(ctx, sid, "bad", contract.Event{}, true, false, ""); err != nil || d.Turn != "" {
+		if d, err := s.dispatchConversation(contract.WithComputeCoreReady(ctx, true), sid, "bad", contract.Event{}, true, false, ""); err != nil || d.Turn != "" {
 			t.Fatal("dispatch", d, err)
 		}
 	}
@@ -82,7 +82,7 @@ func TestLegacyAgyNeedsVerifiedRecreationForPiG(t *testing.T) {
 	if p != nil || !hello.Handoff || hello.Harness != contract.HarnessPig || hello.Agy != nil {
 		t.Fatalf("recreated: %+v %v", hello, p)
 	}
-	if _, p := s.BoxChannel(ctx, caller, "new"); p != nil {
+	if _, p := s.BoxChannel(contract.WithComputeCoreReady(ctx, true), caller, "new"); p != nil {
 		t.Fatal(p)
 	}
 }
@@ -502,7 +502,7 @@ func TestRunningPigTurnKeepsItsChannelAfterRefusedSwitchToAgy(t *testing.T) {
 			connect := func() <-chan contract.BoxMessage {
 				t.Helper()
 				channelCtx, cancel := context.WithCancel(ctx)
-				messages, problem := s.BoxChannel(channelCtx, boxCaller(sid), "same-agent")
+				messages, problem := s.BoxChannel(contract.WithComputeCoreReady(channelCtx, true), boxCaller(sid), "same-agent")
 				if problem != nil {
 					cancel()
 					t.Fatal(problem)

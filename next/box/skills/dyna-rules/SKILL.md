@@ -1,6 +1,6 @@
 ---
 name: dyna-rules
-description: Root only. Use when you add, change or remove a rule in an AGENTS.md file, or when one grows long, repeats itself or reads like a log.
+description: Root only. Use when the owner sets a standing rule (even “tell them”), you edit AGENTS.md or it gets long, repetitive or log-like.
 dyna-audience: root
 ---
 

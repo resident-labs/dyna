@@ -39,6 +39,9 @@ func (c *Client) Channel(ctx context.Context, binary string, handle func(contrac
 		if err != nil {
 			return err
 		}
+		if c.computeReady != nil && c.computeReady() {
+			req.Header.Set(contract.ComputeReadyHeader, contract.ComputeReadyValue)
+		}
 		resp, err := c.http.Do(req)
 		if err == nil {
 			if resp.StatusCode != http.StatusOK {

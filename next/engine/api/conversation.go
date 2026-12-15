@@ -46,9 +46,9 @@ type Conversations interface {
 	// RuntimeTool pins and claims one engine-side invocation. It never retries
 	// an operation whose result was lost, including across engine restarts.
 	RuntimeTool(context.Context, Conversation, contract.ToolRequest, func() ([]byte, *contract.Error)) ([]byte, *contract.Error)
-	// Compute hands one call of the conversation's turn to its box and returns the box's answer: or, for a room MCP server's
-	// bootstrap alone, a call of no turn. The engine adds the conversation's workspace and rights; the call names only its turn
-	// and what to do.
+	// WorkspaceReady rechecks the current channel before dispatch to a warm worker.
+	WorkspaceReady(contract.SessionID) bool
+	// Compute sends a turn's workspace request with the engine's grant.
 	Compute(context.Context, Conversation, contract.ComputeCall) (contract.ComputeAnswerRequest, *contract.Error)
 }
 
@@ -164,7 +164,8 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 			return
 		}
 		var sent contract.TurnID
-		if streamBoxMessages(w, r, messages, drain, func(body contract.BoxMessageBody) *contract.Error {
+		if streamBoxMessages(w, r, messages, drain, func(bodyPtr *contract.BoxMessageBody) *contract.Error {
+			body := *bodyPtr
 			switch body.(type) {
 			case contract.TurnStart, contract.TurnSteer, contract.HandoffAsk:
 				if problem := a.conversations.CheckRuntimeAdmission(r.Context(), c.Session); problem != nil {
@@ -192,34 +193,38 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 			if sent == start.Turn {
 				return &contract.Error{Code: contract.ErrStale, Message: "start already on this stream"}
 			}
-			sent = start.Turn
-			if !start.Replay {
-				return nil
+			// A compute reconnect can race an already queued start. A turn
+			// the worker inherited still needs replay and settlement.
+			if inherited != start.Turn && !a.conversations.WorkspaceReady(c.Session) {
+				return &contract.Error{Code: contract.ErrStale, Message: "workspace is not ready"}
 			}
-			// Reserve the replay before checking the durable turn. An output
-			// already in progress can still fail, so check after it returns.
-			// Never hold the gate while waiting for compute or sending data.
-			gate.Lock()
-			if finishing == start.Turn {
+			if start.Replay {
+				// Reserve the replay before checking the durable turn. An output
+				// already in progress can still fail, so check after it returns.
+				// Never hold the gate while waiting for compute or sending data.
+				gate.Lock()
+				if finishing == start.Turn {
+					gate.Unlock()
+					return &contract.Error{Code: contract.ErrStale, Message: "turn is settling"}
+				}
+				replay = start.Turn
+				pending := settling
 				gate.Unlock()
-				return &contract.Error{Code: contract.ErrStale, Message: "turn is settling"}
-			}
-			replay = start.Turn
-			pending := settling
-			gate.Unlock()
-			if pending != nil {
-				select {
-				case <-pending:
-				case <-r.Context().Done():
-					return &contract.Error{Code: contract.ErrUnavailable, Message: r.Context().Err().Error()}
+				if pending != nil {
+					select {
+					case <-pending:
+					case <-r.Context().Done():
+						return &contract.Error{Code: contract.ErrUnavailable, Message: r.Context().Err().Error()}
+					}
+				}
+				if problem := a.conversations.CheckRuntimeStart(r.Context(), c, start.Turn); problem != nil {
+					gate.Lock()
+					replay = ""
+					gate.Unlock()
+					return problem
 				}
 			}
-			if problem := a.conversations.CheckRuntimeStart(r.Context(), c, start.Turn); problem != nil {
-				gate.Lock()
-				replay = ""
-				gate.Unlock()
-				return problem
-			}
+			sent = start.Turn
 			return nil
 		}) != nil {
 			lost()

@@ -58,7 +58,7 @@ func TestIdleActivationReleasesPendingInput(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				d, err := s.dispatchConversation(r.ctx, "s1", "turn", event, false, false, "")
+				d, err := s.dispatchConversation(contract.WithComputeCoreReady(r.ctx, true), "s1", "turn", event, false, false, "")
 				if err != nil {
 					t.Fatal(err)
 				}

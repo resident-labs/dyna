@@ -232,6 +232,9 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 	mcpCat.notice = func(text string) { go notice(text) }
 	defer mcpCat.Close()
 	wireBoxMCPHandlers(client, ctx, workspace, computeCalls, mcpCat)
+	client.computeReady = func() bool {
+		return probeComputeCoreReady(b.Home, b.RunDir, tools.SessionShell != nil, mcpLinkOK)
+	}
 	_ = mcpCat.Apply(ctx, roomMCP)
 	if mcpMounted {
 		go mcpCat.Run(ctx)

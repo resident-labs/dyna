@@ -5,7 +5,6 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
-	"slices"
 	"time"
 
 	"github.com/resident-labs/dyna/box"
@@ -158,6 +157,17 @@ func (s *Service) CheckRuntimeAdmission(ctx context.Context, session contract.Se
 	return conversationProblem(s.store.CheckTaskAdmission(ctx, session))
 }
 
+// WorkspaceReady reports if the current box channel verified its workspace.
+func (s *Service) WorkspaceReady(session contract.SessionID) bool {
+	handle, ok := s.lookupSession(session)
+	if !ok {
+		return false
+	}
+	ready := handle.Channel().ComputeCoreReady()
+	handle.Unlock()
+	return ready
+}
+
 func (s *Service) RuntimeChannel(ctx context.Context, c private.Conversation, drained contract.TurnID) (contract.TurnID, contract.TurnID, *contract.Error) {
 	inherited, stop, err := s.store.RuntimeChannel(ctx, c, drained)
 	return inherited, stop, conversationProblem(err)
@@ -186,22 +196,19 @@ func (s *Service) RuntimeHello(ctx context.Context, c private.Conversation) (con
 	if err != nil {
 		return hello, conversationProblem(err)
 	}
-	servers, err := s.runtimeMCP(session, current)
-	if err != nil {
-		return hello, failure(err)
-	}
-	account, err := s.store.GitHubAccount(ctx, session.Room)
-	if err != nil {
-		return hello, failure(err)
-	}
-	github, discord := s.sessionTools(ctx, session.ID, account)
 	hello = contract.RuntimeHello{
 		Session: session.ID, Generation: current.Generation, Harness: current.Harness, Model: current.Model, CompactTokens: current.CompactTokens,
 		ModelInstructions: prompt.ModelInstructions(current.Model), TextOnlyModels: s.profiles.TextOnlyModels(),
-		MCP: servers, GitHub: github && !slices.Contains(servers, "github"),
 	}
 	if c.Agent != "" {
-		hello.Agent, hello.Workdir, hello.Instructions = true, current.AgentDir, prompt.Core
+		hello.Agent, hello.Workdir, hello.Instructions = true, current.AgentDir, prompt.CoreAgent
+		if current.ToolPolicy == "workflow-read" {
+			account, err := s.store.GitHubAccount(ctx, session.Room)
+			if err != nil {
+				return hello, failure(err)
+			}
+			hello.GitHub, _ = s.sessionTools(ctx, session.ID, account)
+		}
 		return hello, nil
 	}
 	compute, err := s.store.Box(ctx, session.Box)
@@ -219,8 +226,9 @@ func (s *Service) RuntimeHello(ctx context.Context, c private.Conversation) (con
 	if problem != nil {
 		return hello, problem
 	}
+	vars.Harness = current.Harness
 	hello.Instructions, hello.Workdir = prompt.Session(vars), workdir
-	hello.Root, hello.Discord = vars.Role == prompt.Root, discord
+	hello.Root = vars.Role == prompt.Root
 	hello.SearchWeb = current.Harness == contract.HarnessAgy
 	return hello, nil
 }

@@ -1,18 +1,12 @@
 package engine
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
-	"net/http"
-	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/contract/private"
-	"github.com/resident-labs/dyna/engine/api"
 )
 
 func directTurn(t *testing.T) (*Service, private.Conversation, contract.TurnID) {
@@ -32,84 +26,12 @@ func directTurn(t *testing.T) (*Service, private.Conversation, contract.TurnID) 
 		t.Fatal(err)
 	}
 	event.Time = event.Time.Add(time.Second)
-	d, err := s.dispatchConversation(ctx, sid, "turn_direct", event, false, false, "")
+	d, err := s.dispatchConversation(contract.WithComputeCoreReady(ctx, true), sid, "turn_direct", event, false, false, "")
 	if err != nil || d.Turn != "turn_direct" {
 		t.Fatalf("dispatch %s: %v", d.Turn, err)
 	}
 	c := private.Conversation{Session: sid, Room: room, Generation: d.Conversation.Generation, Workspace: d.Conversation.Workspace, Activation: activation, Model: d.Conversation.Model}
 	return s, c, d.Turn
-}
-
-// No compute channel exists in this fixture. The parent can hear about a
-// failure without giving a stale or replaced workspace any new authority.
-func TestRuntimeDirectPostWithoutCompute(t *testing.T) {
-	for _, state := range []contract.BoxState{contract.BoxLost, contract.BoxFailed} {
-		t.Run(string(state), func(t *testing.T) {
-			s, c, turn := directTurn(t)
-			ctx := t.Context()
-			session, err := s.store.Session(ctx, c.Session)
-			if err != nil {
-				t.Fatal(err)
-			}
-			b, err := s.store.Box(ctx, session.Box)
-			if err != nil {
-				t.Fatal(err)
-			}
-			event, err := s.engineEvent(c.Room, contract.BoxChanged{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := s.store.TransitionBox(ctx, b, state, "offline", event); err != nil {
-				t.Fatal(err)
-			}
-			post := func(s *Service, binding private.Conversation, call, args string) contract.ToolResult {
-				t.Helper()
-				server := api.New(newBoxService(s), nil)
-				server.SetConversations(s)
-				h := server.Conversation(binding, nil, func() {})
-				req := contract.ToolRequest{Turn: turn, Tool: "mcp__dyna__post", Call: call, Root: "script", Args: json.RawMessage(args)}
-				data, err := json.Marshal(req)
-				if err != nil {
-					t.Fatal(err)
-				}
-				limited, cancel := context.WithTimeout(ctx, 2*time.Second)
-				defer cancel()
-				r := httptest.NewRequestWithContext(limited, http.MethodPost, "/v1/tool.call", bytes.NewReader(data))
-				r.Header.Set(contract.TurnHeader, string(turn))
-				w := httptest.NewRecorder()
-				h.ServeHTTP(w, r)
-				var out contract.ToolResult
-				if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &out) != nil {
-					t.Fatalf("%d: %s", w.Code, w.Body)
-				}
-				return out
-			}
-			const text = `{"text":"compute is offline","mentions":["parent"]}`
-			if got := post(s, c, "first", text); got.Error != "" || got.IsError {
-				t.Fatalf("post: %+v", got)
-			}
-			next := New(s.store, fakeBoxes{}, s.profiles, s.now)
-			for _, service := range []*Service{s, next} {
-				if got := post(service, c, "first", text); !got.IsError || len(got.Content) == 0 || !strings.Contains(got.Content[0].Text, "unknown") {
-					t.Fatalf("replayed: %+v", got)
-				}
-			}
-			if got := post(s, c, "second", text); got.IsError || got.Error != "" {
-				t.Fatalf("another nested post: %+v", got)
-			}
-			if got := post(s, c, "file", `{"text":"file","paths":["/box/a"]}`); !got.IsError {
-				t.Fatalf("workspace call: %+v", got)
-			}
-			stale := c
-			stale.Workspace = "replaced"
-			if got := post(s, stale, "stale", text); !got.IsError {
-				t.Fatalf("stale binding posted: %+v", got)
-			}
-			if got := s.computePending(c.Session); got != 0 {
-				t.Fatalf("%d compute calls", got)
-			}
-		})
-	}
 }
 
 func TestRuntimeSealJoinsDirectCalls(t *testing.T) {

@@ -136,6 +136,9 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 
 	if hello.Harness != contract.HarnessPig {
 		sandbox = sandboxmcp.New(remote, runner.Turn, nil)
+		if hello.Harness == contract.HarnessAgy {
+			sandbox.EnableCoreTools()
+		}
 		mux.Handle(agySandboxPath, sandbox)
 	}
 	var server *conversationServer

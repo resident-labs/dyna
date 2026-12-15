@@ -333,7 +333,7 @@ func TestStandingSealsRetiredProviderEvenOnResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	event.Time = next
-	d, err := s.dispatchConversation(ctx, lead, "second", event, false, false, "")
+	d, err := s.dispatchConversation(contract.WithComputeCoreReady(ctx, true), lead, "second", event, false, false, "")
 	if err != nil || d.Turn != "second" || d.Conversation.Generation == c.Generation || d.Conversation.Recovery != "" || d.Conversation.Summary != "" {
 		t.Fatalf("new authority: %+v %v", d, err)
 	}

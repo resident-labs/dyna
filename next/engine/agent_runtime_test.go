@@ -25,11 +25,7 @@ func TestAgentRuntimeBoundToItsAttempt(t *testing.T) {
 		t.Fatal(err)
 	}
 	run := r.run(wf2OneShot).Run
-	for _, server := range []contract.MCPAddRequest{{Name: "shared", Command: "server", Room: r.room}, {Name: "root", Command: "server", Room: r.room, RootOnly: true}} {
-		if _, p := r.s.MCPAdd(r.ctx, ownerCaller, server); p != nil {
-			t.Fatal(p)
-		}
-	}
+	r.s.SetGitHubTools(http.NotFoundHandler())
 	for _, readOnly := range []bool{true, false} {
 		key := "writer"
 		if readOnly {
@@ -49,28 +45,15 @@ func TestAgentRuntimeBoundToItsAttempt(t *testing.T) {
 			t.Fatal(err)
 		}
 		hello, p := r.s.RuntimeHello(r.ctx, c)
-		if p != nil || !hello.Agent || hello.Generation != key || hello.Root || hello.Workdir != turn.Dir || hello.Model.ID != "m" || hello.Discord {
+		if p != nil || !hello.Agent || hello.Generation != key || hello.Root || hello.Workdir != turn.Dir || hello.Model.ID != "m" {
 			t.Fatalf("hello %+v %v", hello, p)
 		}
-		if (readOnly && len(hello.MCP) != 0) || (!readOnly && (len(hello.MCP) != 1 || hello.MCP[0] != "shared")) {
-			t.Fatalf("MCP %v", hello.MCP)
+		if hello.GitHub != readOnly {
+			t.Fatalf("read-only GitHub grant=%t, expected %t", hello.GitHub, readOnly)
 		}
 		pin := private.Pin{Turn: contract.TurnID(agent)}
 		if p := r.s.CheckConversation(r.ctx, c, pin); p != nil {
 			t.Fatal(p)
-		}
-		// A room MCP call is the grant's alone: a reader has none, and a writer never the root's. Neither reaches the box.
-		refused := []string{"root"}
-		if readOnly {
-			refused = append(refused, "shared")
-		}
-		for _, server := range refused {
-			if _, p := r.s.Compute(r.ctx, c, contract.ComputeCall{Turn: pin.Turn, MCP: &contract.ComputeMCP{Server: server, Body: []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)}}); p == nil || p.Code != contract.ErrForbidden {
-				t.Fatalf("%s MCP: %v", server, p)
-			}
-		}
-		if n := r.s.computePending(r.child); n != 0 {
-			t.Fatalf("%d MCP calls went to compute", n)
 		}
 		for _, other := range []private.Pin{{Turn: "parent"}, {Turn: pin.Turn, Delivery: 1}, {Output: pin.Turn}, {Handoff: "handoff"}} {
 			if p := r.s.CheckConversation(r.ctx, c, other); p == nil {

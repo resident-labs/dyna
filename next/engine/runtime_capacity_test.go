@@ -331,7 +331,7 @@ func TestRuntimeAdmissionOnHandoffLink(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			d, err := s.dispatchConversation(ctx, sid, "next", started, false, false, binding.Generation)
+			d, err := s.dispatchConversation(contract.WithComputeCoreReady(ctx, true), sid, "next", started, false, false, binding.Generation)
 			if err != nil || d.Turn != "next" || d.Conversation.Generation != binding.Generation {
 				t.Fatalf("dispatch: %+v %v", d, err)
 			}

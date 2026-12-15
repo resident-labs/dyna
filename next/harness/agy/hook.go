@@ -19,7 +19,7 @@ const AllowedMCPServersEnv = "DYNA_ALLOWED_MCP_SERVERS"
 // SearchWebEnv passes an ordinary session's explicit agy search grant to its hook.
 const SearchWebEnv = "DYNA_AGY_SEARCH_WEB"
 
-const hookDenyReason = "This tool is disabled; use call_mcp_tool with a configured MCP server."
+const hookDenyReason = "This tool is disabled. Use a configured MCP tool."
 
 // Resolve this deployment's binary rather than assuming a box mount inside
 // the runtime container. Missing allowlist or unavailable hook means deny.
@@ -95,9 +95,7 @@ func EvaluateHookInput(raw []byte, allowedServers []string) HookDecision {
 		return HookDecision{Decision: "allow"}
 	}
 	if name == "read_file" && slices.Contains(allowedServers, "sandbox") {
-		// The CLI points at runtime-local schema files even when the session
-		// has no filesystem access there. Give the equivalent scoped lookup.
-		deny.Reason = `Native reads are disabled. For .../mcp/SERVER/TOOL.json use call_mcp_tool {"ServerName":"sandbox","ToolName":"tool_search","Arguments":{"server":"SERVER","tool":"TOOL"}}. For workspace files use sandbox read with {"path":"..."}.`
+		deny.Reason = `Native reads are disabled. Use mcp_sandbox_read with {"path":"..."} for workspace files.`
 	}
 	return deny
 }

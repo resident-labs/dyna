@@ -111,7 +111,7 @@ func TestCanceledFirstLinkRestoresOnlyUnopenedClaim(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		d, err := s.dispatchConversation(ctx, "s1", "new", start, false, false, "")
+		d, err := s.dispatchConversation(contract.WithComputeCoreReady(ctx, true), "s1", "new", start, false, false, "")
 		if err != nil {
 			t.Fatal(err)
 		}

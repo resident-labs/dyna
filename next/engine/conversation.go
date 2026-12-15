@@ -41,7 +41,7 @@ func (s *Service) dispatchConversation(ctx context.Context, session contract.Ses
 				migrate = harness == contract.HarnessPig
 			}
 			plan := store.ConversationPlan{
-				Admission: admission, ReplayOnly: cold, HandoffGeneration: live,
+				Admission: admission, ReplayOnly: cold || !contract.ComputeCoreReady(ctx), HandoffGeneration: live,
 				Binding: store.ConversationBinding{Model: p.Model, Harness: p.Harness, Activation: admission.Activation, CompactTokens: p.CompactTokens, ToolPolicy: "dyna-v1"},
 			}
 			result, err = s.store.DispatchConversation(ctx, session, turn, started, replay, stale, plan)

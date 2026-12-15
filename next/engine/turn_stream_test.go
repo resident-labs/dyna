@@ -284,7 +284,7 @@ func testRuntimeShutdownResume(t *testing.T, h contract.Harness) {
 		s.SetRuntime(lifetime, links, host, func(_ private.Conversation, m <-chan contract.BoxMessage, lost func()) http.Handler {
 			return fixtureStream{messages: m, lost: lost}
 		})
-		compute, problem := s.BoxChannel(ctx, caller, oldBinary)
+		compute, problem := s.BoxChannel(contract.WithComputeCoreReady(ctx, true), caller, oldBinary)
 		if problem != nil {
 			t.Fatal(problem)
 		}

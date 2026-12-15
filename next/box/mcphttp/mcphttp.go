@@ -1,5 +1,5 @@
 // Package mcphttp implements streamable HTTP MCP JSON-RPC 2.0 framing shared by
-// box MCP servers (dynamcp, sandboxmcp).
+// workspace and workflow role servers.
 // Streamable HTTP framing follows T3 Code's McpHttpServer.ts at 15fe283 (MIT).
 package mcphttp
 

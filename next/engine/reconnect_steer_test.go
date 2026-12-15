@@ -27,7 +27,7 @@ func TestStaleReconnectSteersOwnerMessageIntoRunningTurn(t *testing.T) {
 	s.providerGate.legacyFixture = true
 	s.binary = "new-binary"
 	reconnectCtx, stop := context.WithCancel(ctx)
-	messages, problem := s.BoxChannel(reconnectCtx, caller, "old-binary")
+	messages, problem := s.BoxChannel(contract.WithComputeCoreReady(reconnectCtx, true), caller, "old-binary")
 	if problem != nil {
 		t.Fatal(problem)
 	}

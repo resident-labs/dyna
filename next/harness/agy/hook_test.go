@@ -104,10 +104,10 @@ func TestEvaluateHookInput(t *testing.T) {
 	}
 }
 
-func TestNativeReadRefersToScopedDiscovery(t *testing.T) {
+func TestNativeReadRefersToSandbox(t *testing.T) {
 	input := []byte(`{"toolCall":{"name":"read_file","args":{"Path":"/runtime/mcp/dyna/session.json"}}}`)
 	got := EvaluateHookInput(input, []string{"sandbox"})
-	if got.Decision != "deny" || !strings.Contains(got.Reason, `"ToolName":"tool_search"`) || strings.Contains(got.Reason, "/runtime") {
+	if got.Decision != "deny" || !strings.Contains(got.Reason, "mcp_sandbox_read") || strings.Contains(got.Reason, "/runtime") {
 		t.Fatal(got)
 	}
 	if got := EvaluateHookInput(input, nil); got.Decision != "deny" || got.Reason != hookDenyReason {

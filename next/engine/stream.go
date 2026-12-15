@@ -216,6 +216,7 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 		handle.ClearShell()
 	}
 	channel := live.NewChannel(stop)
+	channel.SetComputeCoreReady(contract.ComputeCoreReady(ctx))
 	handle.SetChannel(channel)
 	channel.WakeCompute()
 	stale := binary != "" && s.binary != "" && binary != s.binary
@@ -546,18 +547,9 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 					reason, cause = streamSnapshotFailed, errors.New(problem.Message)
 					return
 				}
+				vars.Harness = conversation.Harness
 				message = contract.TurnStart{Turn: turn, Replay: turn != contract.TurnID(turnID), Inputs: start, Instructions: prompt.Session(vars)}
 				if conversation.Turn == turn {
-					// The provider process survives engine upgrades. Send the
-					// current call shapes even to workers with an older hello.
-					if conversation.Harness == contract.HarnessAgy {
-						guide, err := prompt.AgyTools()
-						if err != nil {
-							reason, cause = streamSnapshotFailed, err
-							return
-						}
-						message.Instructions += "\n\n" + guide
-					}
 					message.Model = conversation.Model
 					message.ModelInstructions = prompt.ModelInstructions(conversation.Model)
 					message.CompactTokens = conversation.CompactTokens

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	osexec "os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -334,11 +335,15 @@ func TestWorkflowAgentMCPFileScopeEnforcement(t *testing.T) {
 	if res := exec.Call(t.Context(), roScope, contract.ToolRequest{Tool: "read", Args: marshal(map[string]any{"path": "readme.txt"})}); res.Error != "" || len(res.Content) == 0 || !strings.Contains(res.Content[0].Text, "checkout-content") {
 		t.Fatalf("read-only agent failed to read checkout file: %+v", res)
 	}
-	if res := exec.Call(t.Context(), roScope, contract.ToolRequest{Tool: "grep", Args: marshal(map[string]any{"pattern": "checkout-content", "path": work})}); res.Error != "" || len(res.Content) == 0 || !strings.Contains(res.Content[0].Text, "checkout-content") {
-		t.Fatalf("read-only agent failed to grep checkout dir: %+v", res)
+	if _, err := osexec.LookPath("rg"); err == nil {
+		if res := exec.Call(t.Context(), roScope, contract.ToolRequest{Tool: "grep", Args: marshal(map[string]any{"pattern": "checkout-content", "path": work})}); res.Error != "" || len(res.Content) == 0 || !strings.Contains(res.Content[0].Text, "checkout-content") {
+			t.Fatalf("read-only agent failed to grep checkout dir: %+v", res)
+		}
 	}
-	if res := exec.Call(t.Context(), roScope, contract.ToolRequest{Tool: "find", Args: marshal(map[string]any{"pattern": "readme.txt", "path": work})}); res.Error != "" || len(res.Content) == 0 || !strings.Contains(res.Content[0].Text, "readme.txt") {
-		t.Fatalf("read-only agent failed to find in checkout dir: %+v", res)
+	if _, fdErr := osexec.LookPath("fd"); fdErr == nil {
+		if res := exec.Call(t.Context(), roScope, contract.ToolRequest{Tool: "find", Args: marshal(map[string]any{"pattern": "readme.txt", "path": work})}); res.Error != "" || len(res.Content) == 0 || !strings.Contains(res.Content[0].Text, "readme.txt") {
+			t.Fatalf("read-only agent failed to find in checkout dir: %+v", res)
+		}
 	}
 	if res := exec.Call(t.Context(), roScope, contract.ToolRequest{Tool: "ls", Args: marshal(map[string]any{"path": work})}); res.Error != "" || len(res.Content) == 0 || !strings.Contains(res.Content[0].Text, "readme.txt") {
 		t.Fatalf("read-only agent failed to ls checkout dir: %+v", res)
@@ -404,43 +409,5 @@ func TestCommandStdioMCPDiscoverCallReadAndRemove(t *testing.T) {
 	s.SetMCP(nil)
 	if _, err := s.ReadResource(ctx, ctx, "local", "stdio://readme.txt", false, "bind-stdio-1"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("removed stdio server ReadResource err=%v, want os.ErrNotExist", err)
-	}
-}
-
-func TestLegacyComputeMCPBindingAndOldWireCompat(t *testing.T) {
-	ctx := t.Context()
-	ts := testMCPHTTPServer(t, nil)
-	s := &Server{
-		Dir: t.TempDir(),
-		MCP: map[string]MCPServer{
-			"docs": {URL: ts.URL, Binding: "bind-v2"},
-		},
-	}
-	defer s.CloseMCP()
-	body := json.RawMessage(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`)
-
-	// Stale binding on legacy ComputeMCP is rejected with ErrStale.
-	if _, problem := s.mcp(ctx, ctx, contract.ComputeMCP{Server: "docs", Binding: "bind-v1", Body: body}); problem == nil || problem.Code != contract.ErrStale {
-		t.Fatalf("legacy ComputeMCP stale binding: problem=%v, want stale", problem)
-	}
-	// Matching binding succeeds.
-	if raw, problem := s.mcp(ctx, ctx, contract.ComputeMCP{Server: "docs", Binding: "bind-v2", Body: body}); problem != nil || !strings.Contains(string(raw), `"ping"`) {
-		t.Fatalf("legacy ComputeMCP current binding: raw=%s problem=%v", string(raw), problem)
-	}
-	// Empty binding (from an older engine without Binding) still succeeds.
-	if raw, problem := s.mcp(ctx, ctx, contract.ComputeMCP{Server: "docs", Body: body}); problem != nil || !strings.Contains(string(raw), `"ping"`) {
-		t.Fatalf("legacy ComputeMCP empty binding (old engine): raw=%s problem=%v", string(raw), problem)
-	}
-	// Wire compatibility: an older compute box without the Binding field unmarshals cleanly.
-	wireBytes, err := json.Marshal(contract.ComputeMCP{Server: "docs", Binding: "bind-v2", Body: body})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var oldWire struct {
-		Server string          `json:"server"`
-		Body   json.RawMessage `json:"body"`
-	}
-	if err := json.Unmarshal(wireBytes, &oldWire); err != nil || oldWire.Server != "docs" || len(oldWire.Body) == 0 {
-		t.Fatalf("old compute wire unmarshal failed: err=%v got=%+v", err, oldWire)
 	}
 }

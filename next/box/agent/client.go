@@ -53,16 +53,17 @@ func refusal(call string, resp *http.Response) apiError {
 
 // Client owns the box socket and a bounded outgoing buffer.
 type Client struct {
-	shellJobs  func() ([]contract.ShellJobID, []contract.ShellJobID)
-	workspace  string
-	mcpInvoke  func(ctx context.Context, auth contract.MCPAuthorizeRequest, req contract.MCPInvokeRequest) (contract.MCPInvokeResponse, *contract.Error)
-	mcpRead    func(ctx context.Context, auth contract.MCPAuthorizeRequest, req contract.MCPReadRequest) (contract.MCPReadResponse, *contract.Error)
-	mcpCatalog func(ctx context.Context, auth contract.MCPAuthorizeRequest, req contract.MCPCatalogRequest) (contract.MCPCatalogResponse, *contract.Error)
-	http       *http.Client
-	mu         sync.Mutex
-	size       int
-	space      chan struct{}
-	queue      chan outgoing
+	shellJobs    func() ([]contract.ShellJobID, []contract.ShellJobID)
+	workspace    string
+	mcpInvoke    func(ctx context.Context, auth contract.MCPAuthorizeRequest, req contract.MCPInvokeRequest) (contract.MCPInvokeResponse, *contract.Error)
+	mcpRead      func(ctx context.Context, auth contract.MCPAuthorizeRequest, req contract.MCPReadRequest) (contract.MCPReadResponse, *contract.Error)
+	mcpCatalog   func(ctx context.Context, auth contract.MCPAuthorizeRequest, req contract.MCPCatalogRequest) (contract.MCPCatalogResponse, *contract.Error)
+	computeReady func() bool
+	http         *http.Client
+	mu           sync.Mutex
+	size         int
+	space        chan struct{}
+	queue        chan outgoing
 }
 
 func NewClient(socket string) *Client {

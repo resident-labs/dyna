@@ -615,25 +615,6 @@ func TestOpenRefusesAnUnlistedModel(t *testing.T) {
 	}
 }
 
-func TestLazyToolDiscoveryUsesGrantedHelpInsteadOfProviderFiles(t *testing.T) {
-	const dyna = `{"action":"help"}`
-	const github = `{"server":"github","tool":"pull_request_read"}`
-	for _, tc := range []struct {
-		role          string
-		builtinGitHub bool
-	}{
-		{"", true}, {"", false}, {"Use only your scoped tools.", true}, {"Use only your scoped tools.", false},
-	} {
-		// A room server may take the name github without offering Dyna's help.
-		h := Harness{cfg: Config{MCPServers: []MCPServer{{Name: "github"}}, GitHub: tc.builtinGitHub, ToolInstructions: tc.role}}
-		got := h.preamble()
-		if !strings.Contains(got, `"ToolName":"tool_search"`) || !strings.Contains(got, "Ignore paths to Antigravity's MCP schemas") || strings.Contains(got, "including MCP schema files") ||
-			strings.Contains(got, dyna) != (tc.role == "") || strings.Contains(got, github) != tc.builtinGitHub {
-			t.Errorf("role %q, built-in GitHub %t: %s", tc.role, tc.builtinGitHub, got)
-		}
-	}
-}
-
 func TestPromptCarriesInstructionsOnceAndContextWhenChanged(t *testing.T) {
 	agents := filepath.Join(t.TempDir(), "AGENTS.md")
 	if err := os.WriteFile(agents, []byte("rule a"), 0o644); err != nil {
@@ -667,10 +648,7 @@ func TestPromptCarriesInstructionsOnceAndContextWhenChanged(t *testing.T) {
 		!strings.HasPrefix(got[0][3], "<runtime_info>") {
 		t.Fatalf("first prompt = %q", got[0])
 	}
-	if strings.Count(got[0][2], helpLine) != 1 || strings.Contains(got[1][0], helpLine) {
-		t.Fatalf("the help line is not in the first prompt exactly once: %q", got)
-	}
-	if strings.Count(got[0][2], sandboxLine) != 1 || strings.Contains(got[1][0], sandboxLine) {
+	if strings.Count(got[0][2], transportNote) != 1 || strings.Contains(got[1][0], transportNote) {
 		t.Fatalf("the sandbox line is not in the first prompt exactly once: %q", got)
 	}
 	if len(got[1]) != 1 || got[1][0] != "say b" {
@@ -1426,7 +1404,7 @@ func TestAgysQuestionsAreAnsweredCancelled(t *testing.T) {
 	} {
 		eventually(t, id+" answered "+want, func() bool { return answerOf(t, r, id) == want })
 	}
-	if p := r.prompts(t); !strings.Contains(strings.Join(p[0], "\n"), "Dyna's question tool") {
+	if p := r.prompts(t); !strings.Contains(strings.Join(p[0], "\n"), "dyna question ask") {
 		t.Errorf("the instructions do not name the question tool: %q", p[0])
 	}
 }

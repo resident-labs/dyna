@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -259,9 +260,9 @@ func (d *Daemon) RegisterScope(scope string) (string, error) {
 
 // UnregisterScope retires a box's scope binding, releases lookup mutex before unmounting so
 // in-flight FUSE callbacks drain cleanly without deadlocking, and owns directory cleanup.
-func (d *Daemon) UnregisterScope(scope string) {
+func (d *Daemon) UnregisterScope(scope string) error {
 	if scope == "" || component(scope) != scope {
-		return
+		return nil
 	}
 	d.lifecycleMu.Lock()
 	defer d.lifecycleMu.Unlock()
@@ -282,8 +283,12 @@ func (d *Daemon) UnregisterScope(scope string) {
 				_ = exec.Command("fusermount3", "-uz", "--", treeDir).Run()
 			}
 		}
-		_ = os.RemoveAll(filepath.Join(d.cfg.SocketsDir, scope))
+		if err := os.RemoveAll(filepath.Join(d.cfg.SocketsDir, scope)); err != nil {
+			log.Printf("mcpfs unregister %s: remove scope dir: %v", scope, err)
+			return err
+		}
 	}
+	return nil
 }
 
 func (d *Daemon) controlHandler() http.Handler {
@@ -317,7 +322,10 @@ func (d *Daemon) controlHandler() http.Handler {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		d.UnregisterScope(req.Scope)
+		if err := d.UnregisterScope(req.Scope); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
 		w.WriteHeader(http.StatusOK)
 	})
 	return mux

@@ -58,8 +58,6 @@ type turn struct {
 	requests map[string]chan struct{}
 	// tools holds the tool calls run, by the harness's call ID: each request naming one joins it.
 	tools map[string]*toolRun
-	// mcp stops the turn's MCP calls from waiting on their servers.
-	mcp []context.CancelFunc
 }
 
 type toolRun struct {
@@ -78,17 +76,6 @@ func (s *Server) Handle(ctx context.Context, call contract.ComputeCall) {
 	if call.Workspace != s.Workspace {
 		answer.Error = &contract.Error{Code: contract.ErrStale, Message: Replaced}
 		go s.answer(ctx, answer)
-		return
-	}
-	// An MCP call outside a turn only starts a server's session or lists its tools, which change nothing: it is answered
-	// with no record kept, and a delivery again runs again.
-	if call.MCP != nil && call.Turn == "" {
-		go func() {
-			callCtx, cancel := context.WithTimeout(ctx, mcpWait)
-			defer cancel()
-			answer.MCP, answer.Error = s.mcp(callCtx, ctx, *call.MCP)
-			s.answer(ctx, answer)
-		}()
 		return
 	}
 	scope := call.Scope
@@ -178,14 +165,6 @@ func (s *Server) Handle(ctx context.Context, call contract.ComputeCall) {
 			answer.Attach = &input
 			return true
 		}
-	case call.MCP != nil:
-		callCtx, stop := context.WithCancel(ctx)
-		t.mcp = append(t.mcp, stop)
-		work = func() bool {
-			defer stop()
-			answer.MCP, answer.Error = s.mcp(callCtx, ctx, *call.MCP)
-			return ctx.Err() == nil
-		}
 	case call.Context:
 		work = func() bool {
 			sections, err := promptContext(ctx, s.AgentDir, scope.Dir)
@@ -201,9 +180,6 @@ func (s *Server) Handle(ctx context.Context, call contract.ComputeCall) {
 		t.sealed = true
 		for _, run := range t.tools {
 			run.cancel()
-		}
-		for _, stop := range t.mcp {
-			stop()
 		}
 		var prior []chan struct{}
 		for id, other := range t.requests {
@@ -224,7 +200,7 @@ func (s *Server) Handle(ctx context.Context, call contract.ComputeCall) {
 		}
 		sent = func() { s.end(call.Turn, t) }
 	default:
-		answer.Error = &contract.Error{Code: contract.ErrInvalid, Message: "a compute call names one of tool, cancel, stepAside, files, attach, jobs, context and mcp"}
+		answer.Error = &contract.Error{Code: contract.ErrInvalid, Message: "a compute call names one of tool, cancel, stepAside, files, attach, jobs and context"}
 	}
 	go func() {
 		defer close(answered)
