@@ -94,19 +94,46 @@ func applyHelpScope(root *cobra.Command, scope cliScope) {
 	}
 	walk(root)
 	// Hide owner-only flags in box and workflow-agent help.
-	for _, spec := range []struct {
+	// Note: hostexec grant --to is valid for managed descendants, so only --room is hidden there.
+	hiddenFlags := []struct {
 		path  []string
 		flags []string
 	}{
 		{[]string{"pr", "track"}, []string{"room", "session"}},
 		{[]string{"issue", "track"}, []string{"room", "session"}},
-		{[]string{"hostexec", "grant"}, []string{"room", "to"}},
-	} {
+		{[]string{"hostexec", "grant"}, []string{"room"}},
+		{[]string{"post"}, []string{"visual-reply"}},
+	}
+	if scope == scopeAgent {
+		hiddenFlags = append(hiddenFlags, struct {
+			path  []string
+			flags []string
+		}{[]string{"post"}, []string{"end-turn", "mention", "home", "reply-to", "forward", "update", "room", "html", "allow-net"}})
+	}
+	for _, spec := range hiddenFlags {
 		cmd, rest, err := root.Find(spec.path)
 		if err == nil && len(rest) == 0 && cmd != root {
 			for _, flag := range spec.flags {
 				_ = cmd.Flags().MarkHidden(flag)
 			}
+		}
+	}
+	// Replace MCP-only parameter names in shared tool descriptions with CLI flag wording for box/agent help.
+	postShort := "Post text, attach files (--attach) or publish a visual (--html; --update replaces it). Use --end-turn to end a PiG turn on this post."
+	if scope == scopeAgent {
+		postShort = "Post text or attach files (--attach) to your parent session."
+	}
+	for _, override := range []struct {
+		path  []string
+		short string
+	}{
+		{[]string{"post"}, postShort},
+		{[]string{"session", "list"}, "List sessions in room (default: yours). Use --parent, --limit, --after, and --json for the full {sessions, next} cursor response."},
+		{[]string{"transcript"}, "Read a session's turns in your own room (omit SESSION for your own). Use --turn, --item, --offset, --before and --limit."},
+	} {
+		cmd, rest, err := root.Find(override.path)
+		if err == nil && len(rest) == 0 && cmd != root {
+			cmd.Short = override.short
 		}
 	}
 }

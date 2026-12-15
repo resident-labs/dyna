@@ -55,6 +55,7 @@ func postCommand(getClient func() client) *cobra.Command {
 			if !asJSON {
 				printVisualChecks(cmd.ErrOrStderr(), checks)
 			}
+			request.EndTurn = endTurn
 			request.ToolCallID = os.Getenv(contract.ToolCallIDEnv)
 			r, err := c.Post(cmd.Context(), request)
 			if err != nil {

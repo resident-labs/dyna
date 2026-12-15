@@ -44,7 +44,7 @@ type Executor struct {
 	AgentShell func(ctx context.Context, agent contract.AgentID) (string, error)
 	// SessionShell opens a per-bash-call CLI proxy socket for a session's local bash command so turn signals and tool call
 	// attribution are bound outside the shell environment and stdout.
-	SessionShell func(turn contract.TurnID, call, root string) (*SessionCallSocket, error)
+	SessionShell func(turn contract.TurnID, call, root string, canEndTurn bool) (*SessionCallSocket, error)
 
 	shell *shell.Server
 
@@ -130,7 +130,7 @@ func (e *Executor) Call(ctx context.Context, scope contract.ToolScope, req contr
 		var callSock *SessionCallSocket
 		if run.Host == "" && e.SessionShell != nil {
 			var err error
-			callSock, err = e.SessionShell(req.Turn, req.Call, req.Root)
+			callSock, err = e.SessionShell(req.Turn, req.Call, req.Root, req.CanEndTurn)
 			if err != nil {
 				return contract.ToolResult{Error: "the CLI call socket did not start, so the command did not run: " + err.Error()}
 			}

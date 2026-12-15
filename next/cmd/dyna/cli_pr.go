@@ -36,7 +36,10 @@ func prCommand(getClient func() client) *cobra.Command {
 			return err
 		}
 		if prJSON {
-			return json.NewEncoder(cmd.OutOrStdout()).Encode(r)
+			if err := json.NewEncoder(cmd.OutOrStdout()).Encode(r); err != nil {
+				return err
+			}
+			return checkPrResult(r.Operation, "pr open")
 		}
 		return printPrResult(cmd, r.Operation, "pr open")
 	}}
@@ -147,7 +150,10 @@ func prCommand(getClient func() client) *cobra.Command {
 			return err
 		}
 		if prJSON {
-			return json.NewEncoder(cmd.OutOrStdout()).Encode(r)
+			if err := json.NewEncoder(cmd.OutOrStdout()).Encode(r); err != nil {
+				return err
+			}
+			return checkPrResult(r.Operation, "pr stack")
 		}
 		return printPrResult(cmd, r.Operation, "pr stack")
 	}}
@@ -157,13 +163,20 @@ func prCommand(getClient func() client) *cobra.Command {
 	return pr
 }
 
-// printPrResult prints the shared operation result for PR-writing commands.
-func printPrResult(cmd *cobra.Command, op contract.Operation, action string) error {
+func checkPrResult(op contract.Operation, action string) error {
 	if op.Result == nil {
 		return fmt.Errorf("%s %s has no result yet (state %s)", action, op.ID, op.State)
 	}
 	if op.Result.Error != "" || op.Result.ExitCode != 0 {
 		return fmt.Errorf("%s %s failed (exit code %d): %s", action, op.ID, op.Result.ExitCode, op.Result.Error)
+	}
+	return nil
+}
+
+// printPrResult prints the shared operation result for PR-writing commands.
+func printPrResult(cmd *cobra.Command, op contract.Operation, action string) error {
+	if err := checkPrResult(op, action); err != nil {
+		return err
 	}
 	_, err := fmt.Fprintln(cmd.OutOrStdout(), op.Result.Output)
 	return err

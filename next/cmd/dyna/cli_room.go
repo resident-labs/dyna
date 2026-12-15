@@ -134,6 +134,9 @@ func roomCommand(getClient func() client) *cobra.Command {
 		if err != nil {
 			return err
 		}
+		if follow && (logBeforeSeq != 0 || logEvent != "" || logHome != "" || logLimit != 0 || len(logReceiptSeqs) > 0 || len(logTypes) > 0 || logJSON) {
+			return fmt.Errorf("--follow cannot be combined with --before-seq, --event, --home, --limit, --receipt-seq, --type or --json")
+		}
 		var homePtr *contract.Conversation
 		if logHome != "" {
 			home, err := parseHomeFlag(logHome)
@@ -175,6 +178,9 @@ func roomCommand(getClient func() client) *cobra.Command {
 			if logJSON {
 				return json.NewEncoder(cmd.OutOrStdout()).Encode(r)
 			}
+			if len(logReceiptSeqs) > 0 {
+				return json.NewEncoder(cmd.OutOrStdout()).Encode(r.Receipts)
+			}
 			for _, e := range r.Events {
 				if err := printEvent(e); err != nil {
 					return err
@@ -183,6 +189,7 @@ func roomCommand(getClient func() client) *cobra.Command {
 			return nil
 		}
 		after := logAfterSeq
+		streamRoom := room
 		for {
 			r, err := c.EventsList(cmd.Context(), contract.EventsListRequest{
 				Room:        room,
@@ -198,6 +205,9 @@ func roomCommand(getClient func() client) *cobra.Command {
 				return err
 			}
 			for _, e := range r.Events {
+				if e.Room != "" {
+					streamRoom = e.Room
+				}
 				if err := printEvent(e); err != nil {
 					return err
 				}
@@ -208,7 +218,10 @@ func roomCommand(getClient func() client) *cobra.Command {
 			}
 		}
 		if follow {
-			return c.Events(cmd.Context(), room, after, printEvent)
+			if streamRoom == "" {
+				return fmt.Errorf("cannot follow an empty room without a room ID or name; pass ROOM")
+			}
+			return c.Events(cmd.Context(), streamRoom, after, printEvent)
 		}
 		return nil
 	}}
@@ -217,7 +230,7 @@ func roomCommand(getClient func() client) *cobra.Command {
 	log.Flags().Int64Var(&logAfterSeq, "after-seq", 0, "Only events after this sequence number")
 	log.Flags().Int64Var(&logBeforeSeq, "before-seq", 0, "Only events before this sequence number")
 	log.Flags().StringVar(&logEvent, "event", "", "Read one event by ID")
-	log.Flags().StringVar(&logHome, "home", "", "Filter by conversation: feed, dm, dm:<session>, or JSON")
+	log.Flags().StringVar(&logHome, "home", "", "Filter to one session's DM: dm:<session> or JSON {\"kind\":\"dm\",\"session\":\"...\"}")
 	log.Flags().IntVar(&logLimit, "limit", 0, "Maximum events to return")
 	log.Flags().Int64SliceVar(&logReceiptSeqs, "receipt-seq", nil, "Delivery receipt sequence numbers to inspect")
 	log.Flags().StringSliceVar(&logTypes, "type", nil, "Filter by event type (repeatable or comma-separated)")

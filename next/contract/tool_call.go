@@ -19,6 +19,8 @@ type ToolRequest struct {
 	ImageResize *ImageResize `json:"imageResize,omitempty"`
 	// TextOnly is a model that takes no images: read says the image it returns is left out of the model's request.
 	TextOnly bool `json:"textOnly,omitempty"`
+	// CanEndTurn is set only by a capable PiG harness on direct bash calls; legacy workers, nested calls and ACP leave it false.
+	CanEndTurn bool `json:"canEndTurn,omitempty"`
 }
 
 // ImageResize is the largest image a model takes.

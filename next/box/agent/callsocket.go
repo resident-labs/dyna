@@ -20,31 +20,12 @@ import (
 	"github.com/resident-labs/dyna/contract"
 )
 
-// turnSignals tracks engine-verified turn completion signals observed from workspace ToolResults
-// (dyna post --end-turn and dyna goal done) per turn, independent of stdout or shell environment.
-type turnSignals struct {
-	mu        sync.Mutex
-	endPosts  map[contract.TurnID][]contract.EventID
+// taskCompletedTracker tracks an engine-verified goal.done task completion for PiG's FinishTurnHook.
+type taskCompletedTracker struct {
 	completed atomic.Pointer[contract.TurnID]
 }
 
-func (s *turnSignals) Record(turn contract.TurnID, endPosts []contract.EventID, taskCompleted contract.TurnID) {
-	if taskCompleted != "" {
-		id := taskCompleted
-		s.completed.Store(&id)
-	}
-	if turn == "" || len(endPosts) == 0 {
-		return
-	}
-	s.mu.Lock()
-	if s.endPosts == nil {
-		s.endPosts = map[contract.TurnID][]contract.EventID{}
-	}
-	s.endPosts[turn] = append(s.endPosts[turn], endPosts...)
-	s.mu.Unlock()
-}
-
-func (s *turnSignals) RecordTaskCompleted(turn contract.TurnID) {
+func (s *taskCompletedTracker) Record(turn contract.TurnID) {
 	if turn == "" {
 		return
 	}
@@ -52,31 +33,17 @@ func (s *turnSignals) RecordTaskCompleted(turn contract.TurnID) {
 	s.completed.Store(&id)
 }
 
-func (s *turnSignals) TaskCompleted(turn contract.TurnID) bool {
+func (s *taskCompletedTracker) Completed(turn contract.TurnID) bool {
 	id := s.completed.Load()
 	return id != nil && *id == turn
-}
-
-func (s *turnSignals) TakeEndPosts(turn contract.TurnID) []contract.EventID {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	posts := s.endPosts[turn]
-	delete(s.endPosts, turn)
-	return posts
-}
-
-func (s *turnSignals) Clear(turn contract.TurnID) {
-	s.mu.Lock()
-	delete(s.endPosts, turn)
-	s.mu.Unlock()
 }
 
 // sessionShell creates a per-bash-invocation Unix socket bound to (turn, call, root) outside the shell process.
 // It overwrites ToolCallID on post and service.send from the trusted root call ID (ignoring shell env),
 // and records engine-verified endTurn and goal.done completion signals strictly from HTTP 200 engine responses
 // received while the bash call is still in foreground.
-func (c *Client) sessionShell(dir string, onTaskCompleted func(contract.TurnID)) func(contract.TurnID, string, string) (*compute.SessionCallSocket, error) {
-	return func(turn contract.TurnID, call, root string) (*compute.SessionCallSocket, error) {
+func (c *Client) sessionShell(dir string, onTaskCompleted func(contract.TurnID)) func(contract.TurnID, string, string, bool) (*compute.SessionCallSocket, error) {
+	return func(turn contract.TurnID, call, root string, canEndTurn bool) (*compute.SessionCallSocket, error) {
 		if err := os.MkdirAll(dir, 0700); err != nil {
 			return nil, err
 		}
@@ -87,7 +54,7 @@ func (c *Client) sessionShell(dir string, onTaskCompleted func(contract.TurnID))
 		if err != nil {
 			return nil, err
 		}
-		state := &callSignalState{turn: turn, call: call, root: root, onTaskCompleted: onTaskCompleted}
+		state := &callSignalState{turn: turn, call: call, root: root, canEndTurn: canEndTurn, onTaskCompleted: onTaskCompleted}
 		server := &http.Server{Handler: c.sessionCallHandler(state)}
 		go func() { _ = server.Serve(listener) }()
 		closeOnce := sync.OnceFunc(func() {
@@ -106,6 +73,7 @@ type callSignalState struct {
 	turn            contract.TurnID
 	call            string
 	root            string
+	canEndTurn      bool
 	onTaskCompleted func(contract.TurnID)
 
 	mu            sync.Mutex
@@ -205,14 +173,14 @@ func (c *Client) sessionCallHandler(state *callSignalState) http.Handler {
 			}
 			// Always bind ToolCallID from the trusted harness root call ID, never shell environment.
 			req.ToolCallID = state.root
-			direct := state.root == "" || state.call == "" || state.root == state.call
 			if req.EndTurn {
 				if state.isSealed() {
 					refuse(w, http.StatusForbidden, &contract.Error{Code: contract.ErrForbidden, Message: "a background job cannot end a turn"})
 					return
 				}
-				if !direct {
-					req.EndTurn = false
+				if !state.canEndTurn {
+					refuse(w, http.StatusForbidden, &contract.Error{Code: contract.ErrForbidden, Message: "post --end-turn is not supported on this harness or call; send a normal post without --end-turn"})
+					return
 				}
 			}
 			payload, err := json.Marshal(req)

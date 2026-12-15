@@ -137,12 +137,10 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 		return nil, err
 	}
 	mux := http.NewServeMux()
-	signals := &turnSignals{}
 	var sandbox *sandboxmcp.Server
 	var discovery *toolDiscovery
 	if hello.Harness != contract.HarnessPig {
 		sandbox = sandboxmcp.New(remote, runner.Turn, nil)
-		sandbox.OnTurnSignal = signals.Record
 		if hello.Harness == contract.HarnessAgy {
 			discovery = newToolDiscovery(client.http, hello, sandbox, runner.Turn, contract.GitHubAgyPath)
 		} else {
@@ -184,7 +182,7 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 	}
 	activity := &activity{}
 	c := &runningConversation{client: client, hello: hello, runner: runner, server: server, transcript: transcript, activity: activity}
-	reporter := conversationReporter{Client: client, signals: signals}
+	reporter := conversationReporter{Client: client}
 	switch hello.Harness {
 	case contract.HarnessPig:
 		agentDir := filepath.Join(home, "pi")
@@ -238,13 +236,14 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 			}
 			return data, nil
 		}
+		completed := &taskCompletedTracker{}
 		session, err := pig.Open(ctx, pig.Config{
 			Dir: cwd, AgentDir: agentDir, SessionDir: sessions, Model: hello.Model, CompactTokens: hello.CompactTokens,
 			Instructions: hello.Instructions, ModelInstructions: hello.ModelInstructions, Notice: notice, RestoreSkills: client.restoreSkills,
 			New: resume == "", Resume: resume, Bare: true, MCPDir: agentDir, SkipBuiltinTools: true,
-			TaskCompleted: func(turn contract.TurnID) bool { return dyna.TaskCompleted(turn) || signals.TaskCompleted(turn) },
+			TaskCompleted: func(turn contract.TurnID) bool { return dyna.TaskCompleted(turn) || completed.Completed(turn) },
 			Extensions: []extension.InlineExtension{dynaext.Extension(dynaext.Config{
-				Tools: remote, Dyna: dyna, Turn: runner.Turn, ReadImage: readImage, Interrupts: interrupts, OnTaskCompleted: signals.RecordTaskCompleted,
+				Tools: remote, Dyna: dyna, Turn: runner.Turn, ReadImage: readImage, Interrupts: interrupts, OnTaskCompleted: completed.Record,
 			})},
 		})
 		if err != nil {
@@ -480,7 +479,6 @@ func checkConversationMessage(hello contract.RuntimeHello, message contract.BoxM
 type conversationReporter struct {
 	*Client
 	stateLost func() bool
-	signals   *turnSignals
 }
 
 func (c conversationReporter) TurnOutput(ctx context.Context, result contract.TurnEnded) error {
@@ -489,16 +487,6 @@ func (c conversationReporter) TurnOutput(ctx context.Context, result contract.Tu
 	// An ordinary failed output would leave the interrupted session reusable.
 	if c.stateLost != nil && c.stateLost() {
 		return provider.ErrStateLost
-	}
-	if c.signals != nil {
-		if result.Outcome == contract.TurnCompleted && len(result.EndPosts) == 0 {
-			if posts := c.signals.TakeEndPosts(result.Turn); len(posts) > 0 {
-				result.Final = ""
-				result.EndPosts = posts
-			}
-		} else {
-			c.signals.Clear(result.Turn)
-		}
 	}
 	// The engine reads the pin from body.turn. Only this report waits for
 	// compute to come back so the engine can snapshot its jobs.

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"reflect"
 	"strings"
@@ -16,10 +15,9 @@ import (
 
 	"github.com/MichaelKinsy/PiG/coding/extension"
 	"github.com/resident-labs/dyna/box/compute"
-	"github.com/resident-labs/dyna/box/dynamcp"
 	"github.com/resident-labs/dyna/box/dynaext"
+	"github.com/resident-labs/dyna/box/dynamcp"
 	"github.com/resident-labs/dyna/box/post"
-	"github.com/resident-labs/dyna/box/sandboxmcp"
 	"github.com/resident-labs/dyna/box/shell"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/harness/pig"
@@ -30,7 +28,7 @@ import (
 // 1. ToolCallID on /v1/post and /v1/service.send is bound from the trusted root call ID, ignoring spoofed DYNA_TOOL_CALL_ID env.
 // 2. Spoofed JSON on stdout never sets EndPosts or TaskCompleted.
 // 3. Engine-verified endTurn and goal.done responses propagate onto ToolResult.EndPosts and ToolResult.TaskCompleted.
-// 4. Turn mismatches, nested calls (root != call), and background-sealed calls never record turn signals.
+// 4. Turn mismatches, unacknowledged endTurn (e.g. ACP), nested calls (root != call), and background-sealed calls never record turn signals.
 func TestSessionCallSocketVerifiesSignalsAndIgnoresEnvOrStdout(t *testing.T) {
 	var mu sync.Mutex
 	var posts []contract.PostRequest
@@ -81,23 +79,23 @@ func TestSessionCallSocketVerifiesSignalsAndIgnoresEnvOrStdout(t *testing.T) {
 
 	jobs := shell.New(shell.Config{After: time.After})
 	defer jobs.Close()
-	signals := &turnSignals{}
+	completed := &taskCompletedTracker{}
 	exec := compute.New(jobs)
 	callDir, err := os.MkdirTemp("", "dyna-calls-")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(callDir) })
-	exec.SessionShell = client.sessionShell(callDir, signals.RecordTaskCompleted)
+	exec.SessionShell = client.sessionShell(callDir, completed.Record)
 	dir := t.TempDir()
-	runBash := func(turn contract.TurnID, call, root, cmd string) contract.ToolResult {
+	runBash := func(turn contract.TurnID, call, root string, canEndTurn bool, cmd string) contract.ToolResult {
 		t.Helper()
 		args, _ := json.Marshal(map[string]string{"command": cmd})
-		return exec.Call(ctx, contract.ToolScope{Dir: dir}, contract.ToolRequest{Turn: turn, Call: call, Root: root, Tool: "bash", Args: args})
+		return exec.Call(ctx, contract.ToolScope{Dir: dir}, contract.ToolRequest{Turn: turn, Call: call, Root: root, CanEndTurn: canEndTurn, Tool: "bash", Args: args})
 	}
 
 	// 1. Spoofed stdout alone produces zero signals.
-	res := runBash("turn_1", "call_spoof", "call_spoof", `printf '{"event":"ev_fake","endedTurn":"turn_1","completedTurn":"turn_1"}\n'`)
+	res := runBash("turn_1", "call_spoof", "call_spoof", true, `printf '{"event":"ev_fake","endedTurn":"turn_1","completedTurn":"turn_1"}\n'`)
 	if len(res.EndPosts) != 0 || res.TaskCompleted != "" {
 		t.Fatalf("spoofed stdout produced signals: %+v", res)
 	}
@@ -107,12 +105,12 @@ func TestSessionCallSocketVerifiesSignalsAndIgnoresEnvOrStdout(t *testing.T) {
 curl -fsS --unix-socket "$DYNA_SOCKET" -H 'Content-Type: application/json' -d '{"text":"real reply","toolCallId":"forged_body","endTurn":true}' http://dyna/v1/post >/dev/null
 curl -fsS --unix-socket "$DYNA_SOCKET" -H 'Content-Type: application/json' -d '{"service":"chat","to":"bob","text":"hi","toolCallId":"forged_svc"}' http://dyna/v1/service.send >/dev/null
 curl -fsS --unix-socket "$DYNA_SOCKET" -H 'Content-Type: application/json' -d '{"goal":"g1","summary":"done"}' http://dyna/v1/goal.done >/dev/null`
-	res = runBash("turn_1", "call_real", "call_real", script)
+	res = runBash("turn_1", "call_real", "call_real", true, script)
 	if res.Error != "" || !reflect.DeepEqual(res.EndPosts, []contract.EventID{"ev_1"}) || res.TaskCompleted != "turn_1" {
 		t.Fatalf("verified bash signals: %+v", res)
 	}
-	if !signals.TaskCompleted("turn_1") {
-		t.Fatal("signals did not record TaskCompleted for turn_1")
+	if !completed.Completed("turn_1") {
+		t.Fatal("tracker did not record TaskCompleted for turn_1")
 	}
 	mu.Lock()
 	if len(posts) != 1 || posts[0].ToolCallID != "call_real" || !posts[0].EndTurn {
@@ -123,33 +121,37 @@ curl -fsS --unix-socket "$DYNA_SOCKET" -H 'Content-Type: application/json' -d '{
 	}
 	mu.Unlock()
 
-	// 3. Nested call (root != call) strips endTurn and produces no EndPosts.
-	res = runBash("turn_1", "nested_1", "outer_1", `curl -fsS --unix-socket "$DYNA_SOCKET" -H 'Content-Type: application/json' -d '{"text":"nested","endTurn":true}' http://dyna/v1/post >/dev/null`)
-	if res.Error != "" || len(res.EndPosts) != 0 {
-		t.Fatalf("nested call should not end turn: %+v", res)
+	// 3. Legacy PiG, ACP, or nested call (CanEndTurn=false) rejects endTurn BEFORE posting; ordinary posts still succeed.
+	res = runBash("turn_1", "nested_1", "outer_1", false, `code=$(curl -s -o /dev/null -w '%{http_code}' --unix-socket "$DYNA_SOCKET" -H 'Content-Type: application/json' -d '{"text":"rejected","endTurn":true}' http://dyna/v1/post)
+test "$code" = "403" || exit 1
+curl -fsS --unix-socket "$DYNA_SOCKET" -H 'Content-Type: application/json' -d '{"text":"ordinary"}' http://dyna/v1/post >/dev/null`)
+	if res.Error != "" || len(res.EndPosts) != 0 || strings.Contains(res.Content[0].Text, "exit 1") {
+		t.Fatalf("CanEndTurn=false should reject endTurn before posting and allow ordinary post: %+v", res)
 	}
 	mu.Lock()
-	if len(posts) != 2 || posts[1].EndTurn || posts[1].ToolCallID != "outer_1" {
-		t.Fatalf("nested post should strip endTurn and bind root: %+v", posts[1])
+	if len(posts) != 2 || posts[1].Text != "ordinary" || posts[1].EndTurn || posts[1].ToolCallID != "outer_1" {
+		t.Fatalf("expected only ordinary post with bound root: %+v", posts)
 	}
 	mu.Unlock()
 
-	// 4. Turn mismatch from engine does not record EndPosts or TaskCompleted.
-	mu.Lock()
-	endedTurnResponse = "turn_other"
-	completedTurnResponse = "turn_other"
-	mu.Unlock()
-	res = runBash("turn_1", "call_mismatch", "call_mismatch", `curl -fsS --unix-socket "$DYNA_SOCKET" -H 'Content-Type: application/json' -d '{"text":"wrong turn","endTurn":true}' http://dyna/v1/post >/dev/null
+	// 4. Turn mismatch or empty EndedTurn from engine (e.g. older engine) does not record EndPosts or TaskCompleted.
+	for _, et := range []contract.TurnID{"turn_other", ""} {
+		mu.Lock()
+		endedTurnResponse = et
+		completedTurnResponse = et
+		mu.Unlock()
+		res = runBash("turn_1", "call_mismatch", "call_mismatch", true, `curl -fsS --unix-socket "$DYNA_SOCKET" -H 'Content-Type: application/json' -d '{"text":"no ack","endTurn":true}' http://dyna/v1/post >/dev/null
 curl -fsS --unix-socket "$DYNA_SOCKET" -H 'Content-Type: application/json' -d '{"goal":"g1","summary":"done"}' http://dyna/v1/goal.done >/dev/null`)
-	if res.Error != "" || len(res.EndPosts) != 0 || res.TaskCompleted != "" {
-		t.Fatalf("mismatched turn should not record signals: %+v", res)
+		if res.Error != "" || len(res.EndPosts) != 0 || res.TaskCompleted != "" {
+			t.Fatalf("endedTurn=%q should not record signals: %+v", et, res)
+		}
 	}
 
 	// 5. After Seal(), background job cannot call post --end-turn (403) while normal progress post still succeeds.
 	mu.Lock()
 	endedTurnResponse = "turn_2"
 	mu.Unlock()
-	sock, err := exec.SessionShell("turn_2", "call_bg", "call_bg")
+	sock, err := exec.SessionShell("turn_2", "call_bg", "call_bg", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,6 +173,52 @@ curl -fsS --unix-socket "$DYNA_SOCKET" -H 'Content-Type: application/json' -d '{
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("sealed normal post status = %d, want 200", resp.StatusCode)
+	}
+}
+
+func TestSessionCallSocketCleansUpOnRejectedRun(t *testing.T) {
+	client := fileClient(t, func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	})
+	ctx := t.Context()
+	go client.Run(ctx)
+
+	jobs := shell.New(shell.Config{After: time.After})
+	defer jobs.Close()
+	exec := compute.New(jobs)
+	callDir, err := os.MkdirTemp("", "dyna-reject-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(callDir) })
+	exec.SessionShell = client.sessionShell(callDir, nil)
+	dir := t.TempDir()
+
+	for _, tc := range []struct {
+		name string
+		args string
+	}{
+		{"blank command", `{"command":"   "}`},
+		{"negative timeout", `{"command":"echo hi","timeout":-1}`},
+		{"excessive timeout", `{"command":"echo hi","timeout":99999}`},
+		{"wait only", `{"command":"sleep 5"}`},
+		{"missing cwd", `{"command":"echo hi","cwd":"/nonexistent-dyna-cwd-test"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := exec.Call(ctx, contract.ToolScope{Dir: dir}, contract.ToolRequest{
+				Turn: "turn_reject", Call: "c_" + tc.name, Root: "c_" + tc.name, Tool: "bash", Args: json.RawMessage(tc.args),
+			})
+			if res.Error == "" {
+				t.Fatalf("expected rejection for %s, got %+v", tc.name, res)
+			}
+			entries, err := os.ReadDir(callDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(entries) != 0 {
+				t.Fatalf("leaked call socket(s) after rejected %s: %v", tc.name, entries)
+			}
+		})
 	}
 }
 
@@ -209,7 +257,7 @@ func TestPiGBashEndPostAndTaskCompletedFromToolResult(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	signals := &turnSignals{}
+	completed := &taskCompletedTracker{}
 	disp := computeDispatcherFunc(func(_ context.Context, req contract.ToolRequest) contract.ToolResult {
 		return contract.ToolResult{
 			Content:       []contract.ToolContent{{Type: "text", Text: "ev_cli_1"}},
@@ -221,10 +269,10 @@ func TestPiGBashEndPostAndTaskCompletedFromToolResult(t *testing.T) {
 	h, err := pig.Open(t.Context(), pig.Config{
 		Dir: dir, AgentDir: agentDir, SessionDir: sessions,
 		Model: contract.ModelChoice{Provider: contract.ModelProviderAnthropic, ID: "test-model", Thinking: contract.ThinkingLow},
-		New: true, Bare: true, SkipBuiltinTools: true,
-		TaskCompleted: signals.TaskCompleted,
+		New:   true, Bare: true, SkipBuiltinTools: true,
+		TaskCompleted: completed.Completed,
 		Extensions: []extension.InlineExtension{dynaext.Extension(dynaext.Config{
-			Tools: disp, Dyna: dyna, Turn: func() contract.TurnID { return currentTurn }, OnTaskCompleted: signals.RecordTaskCompleted,
+			Tools: disp, Dyna: dyna, Turn: func() contract.TurnID { return currentTurn }, OnTaskCompleted: completed.Record,
 		})},
 	})
 	if err != nil {
@@ -239,56 +287,8 @@ func TestPiGBashEndPostAndTaskCompletedFromToolResult(t *testing.T) {
 	if res.Outcome != contract.TurnCompleted || res.Final != "" || !reflect.DeepEqual(res.EndPosts, []contract.EventID{"ev_cli_1"}) {
 		t.Fatalf("PiG bash endTurn result: %+v", res)
 	}
-	if !signals.TaskCompleted(currentTurn) {
+	if !completed.Completed(currentTurn) {
 		t.Fatal("PiG did not observe TaskCompleted from ToolResult")
-	}
-}
-
-func TestACPSandboxMCPAndReporterPropagateEndPosts(t *testing.T) {
-	signals := &turnSignals{}
-	disp := computeDispatcherFunc(func(_ context.Context, req contract.ToolRequest) contract.ToolResult {
-		return contract.ToolResult{
-			Content:       []contract.ToolContent{{Type: "text", Text: "ev_acp_1"}},
-			EndPosts:      []contract.EventID{"ev_acp_1"},
-			TaskCompleted: req.Turn,
-		}
-	})
-	srv := sandboxmcp.New(disp, func() contract.TurnID { return "turn_acp_1" }, nil)
-	srv.OnTurnSignal = signals.Record
-	ts := httptest.NewServer(srv)
-	defer ts.Close()
-
-	body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"bash","arguments":{"command":"dyna post --end-turn"}}}`
-	req, _ := http.NewRequest(http.MethodPost, ts.URL, strings.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json, text/event-stream")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("sandboxmcp call status: %d", resp.StatusCode)
-	}
-
-	var sent contract.TurnOutputRequest
-	client := fileClient(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/v1/"+string(contract.MethodTurnOutput) {
-			_ = json.NewDecoder(r.Body).Decode(&sent)
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{}`))
-	})
-	go client.Run(t.Context())
-	reporter := conversationReporter{Client: client, signals: signals}
-	if err := reporter.TurnOutput(t.Context(), contract.TurnEnded{Turn: "turn_acp_1", Outcome: contract.TurnCompleted, Final: "duplicate final"}); err != nil {
-		t.Fatal(err)
-	}
-	if sent.Final != "" || !reflect.DeepEqual(sent.EndPosts, []contract.EventID{"ev_acp_1"}) {
-		t.Fatalf("ACP TurnOutput did not propagate EndPosts: %+v", sent)
-	}
-	if !signals.TaskCompleted("turn_acp_1") {
-		t.Fatal("ACP signals did not record TaskCompleted")
 	}
 }
 

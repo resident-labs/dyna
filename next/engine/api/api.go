@@ -300,9 +300,14 @@ func (a *API) handler(c Caller) http.Handler {
 			return
 		}
 		room := contract.RoomID(r.URL.Query().Get("room"))
-		if c.Principal.Kind == contract.PrincipalSession && (room == "" || room != c.Room) {
-			writeError(w, forbidden())
-			return
+		if c.Principal.Kind == contract.PrincipalSession {
+			if c.RoomName != "" && room == contract.RoomID(c.RoomName) {
+				room = c.Room
+			}
+			if room == "" || room != c.Room {
+				writeError(w, forbidden())
+				return
+			}
 		}
 		combined := r.URL.Query().Has("roomAfter")
 		if combined && c.Principal.Kind != contract.PrincipalOwner {

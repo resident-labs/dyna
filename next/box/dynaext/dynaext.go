@@ -202,7 +202,8 @@ func workspaceCall(tools compute.Dispatcher, name string, turn func() contract.T
 		if ctx.Err() != nil {
 			return extension.AgentToolResult{}, errors.New(compute.NotRun)
 		}
-		req := contract.ToolRequest{Turn: turn(), Call: id, Root: roots.root(id), Tool: name, Args: params}
+		root := roots.root(id)
+		req := contract.ToolRequest{Turn: turn(), Call: id, Root: root, Tool: name, Args: params, CanEndTurn: name == "bash" && root == id}
 		// Read fits an image to the model the session runs.
 		if env, ok := agent.ToolEnvironmentFrom(ctx); ok {
 			if env.InputLimits != nil && env.InputLimits.Images != nil && env.InputLimits.Images.Resize != nil {

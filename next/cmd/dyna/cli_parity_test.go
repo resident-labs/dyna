@@ -27,8 +27,14 @@ type parityClient struct {
 	postResp        contract.PostResponse
 	eventsReq       contract.EventsListRequest
 	eventsResp      contract.EventsListResponse
+	streamRoom      contract.RoomID
 	roomPauseReq    contract.RoomPauseRequest
 	discordSendReq  contract.DiscordSendRequest
+}
+
+func (p *parityClient) Events(_ context.Context, room contract.RoomID, _ int64, _ func(contract.Event) error) error {
+	p.streamRoom = room
+	return nil
 }
 
 func (p *parityClient) SessionList(_ context.Context, q contract.SessionListRequest) (contract.SessionListResponse, error) {
@@ -113,6 +119,15 @@ func TestCLIScopeHelpHidesOwnerCommandsInBoxAndAgentScopes(t *testing.T) {
 	if boxPRTrack := helpOf(scopeBox, "pr", "track"); strings.Contains(boxPRTrack, "--session") || strings.Contains(boxPRTrack, "--room") {
 		t.Fatalf("box pr track help should hide owner-only flags:\n%s", boxPRTrack)
 	}
+	if boxPost := helpOf(scopeBox, "post"); strings.Contains(boxPost, "(paths)") || strings.Contains(boxPost, "visualUpdate") || strings.Contains(boxPost, "--visual-reply") || !strings.Contains(boxPost, "--end-turn") {
+		t.Fatalf("box post help should use CLI flags and hide owner-only --visual-reply:\n%s", boxPost)
+	}
+	if boxGrant := helpOf(scopeBox, "hostexec", "grant"); !strings.Contains(boxGrant, "--to") || strings.Contains(boxGrant, "--room") {
+		t.Fatalf("box hostexec grant help should keep --to for managed descendants and hide --room:\n%s", boxGrant)
+	}
+	if agentPost := helpOf(scopeAgent, "post"); strings.Contains(agentPost, "--end-turn") || strings.Contains(agentPost, "--mention") || strings.Contains(agentPost, "--home") || strings.Contains(agentPost, "--visual-reply") || !strings.Contains(agentPost, "--attach") {
+		t.Fatalf("workflow agent post help should hide end-turn and routing flags:\n%s", agentPost)
+	}
 
 	agentTop := helpOf(scopeAgent)
 	for _, visible := range []string{"post", "session", "goal", "search", "history", "transcript"} {
@@ -173,9 +188,20 @@ func TestSessionListAndStartParity(t *testing.T) {
 		},
 		sessionStartRes: contract.SessionStartResponse{Session: "ses_2", Box: "box_2"},
 	}
-	out, err := execParityCLI(p, "", "session", "list", "--parent", "ses_root", "--limit", "10", "--after", "ses_0")
+	// Default session list preserves the plain JSON array for existing callers.
+	out, err := execParityCLI(p, "", "session", "list", "room_1")
 	if err != nil {
-		t.Fatalf("session list: %v (%s)", err, out)
+		t.Fatalf("session list default: %v (%s)", err, out)
+	}
+	var listedArr []contract.SessionSummary
+	if err := json.Unmarshal([]byte(out), &listedArr); err != nil || len(listedArr) != 1 || listedArr[0].ID != "ses_1" {
+		t.Fatalf("session list default array %q: %v", out, err)
+	}
+
+	// --json returns the full response including the next pagination cursor.
+	out, err = execParityCLI(p, "", "session", "list", "--parent", "ses_root", "--limit", "10", "--after", "ses_0", "--json")
+	if err != nil {
+		t.Fatalf("session list --json: %v (%s)", err, out)
 	}
 	if p.sessionListReq != (contract.SessionListRequest{Parent: "ses_root", Limit: 10, After: "ses_0"}) {
 		t.Fatalf("session list req: %+v", p.sessionListReq)
@@ -192,12 +218,18 @@ func TestSessionListAndStartParity(t *testing.T) {
 	if err := os.WriteFile(briefPath, []byte("detailed brief"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	// Default session start preserves plain session ID output.
 	out, err = execParityCLI(p, "", "session", "start", "--name", "worker", "--profile", "astra", "--client-id", "start_1", "--brief-file", briefPath)
 	if err != nil {
-		t.Fatalf("session start: %v (%s)", err, out)
+		t.Fatalf("session start default: %v (%s)", err, out)
 	}
-	if p.start.ClientID != "start_1" || p.start.Brief != "detailed brief" {
-		t.Fatalf("session start req: %+v", p.start)
+	if p.start.ClientID != "start_1" || p.start.Brief != "detailed brief" || strings.TrimSpace(out) != "ses_2" {
+		t.Fatalf("session start default mismatch: req=%+v out=%q", p.start, out)
+	}
+	// --json returns full {session, box}.
+	out, err = execParityCLI(p, "", "session", "start", "--name", "worker", "--profile", "astra", "--json")
+	if err != nil {
+		t.Fatalf("session start --json: %v (%s)", err, out)
 	}
 	var started contract.SessionStartResponse
 	if err := json.Unmarshal([]byte(out), &started); err != nil {
@@ -228,22 +260,75 @@ func TestGoalDoneOutputsResponseAndReadsStdin(t *testing.T) {
 
 func TestRoomLogAndPRAndHostexecParity(t *testing.T) {
 	p := &parityClient{
-		eventsResp: contract.EventsListResponse{Events: []contract.Event{{Seq: 7, ID: "ev_7", Body: contract.PostCreated{Text: "hello"}}}},
+		eventsResp: contract.EventsListResponse{
+			Events:   []contract.Event{{Seq: 7, ID: "ev_7", Body: contract.PostCreated{Text: "hello"}}},
+			Receipts: map[int64][]contract.PostReceipt{11: {{Session: "ses_1", Name: "worker", State: "read"}}},
+		},
 	}
 	p.submitResp = contract.OpSubmitResponse{Operation: contract.Operation{ID: "op_1", State: contract.OpDone, Result: &contract.OpResult{Output: "opened"}}}
 
-	out, err := execParityCLI(p, "", "room", "log", "--after-seq", "5", "--before-seq", "10", "--event", "ev_7", "--home", "feed", "--limit", "3", "--receipt-seq", "11,12", "--type", "post.created", "--json")
+	out, err := execParityCLI(p, "", "room", "log", "--after-seq", "5", "--before-seq", "10", "--event", "ev_7", "--home", "dm:ses_1", "--limit", "3", "--type", "post.created", "--json")
 	if err != nil {
 		t.Fatalf("room log: %v (%s)", err, out)
 	}
-	if p.eventsReq.Room != "" || p.eventsReq.AfterSeq != 5 || p.eventsReq.BeforeSeq != 10 || p.eventsReq.Event != "ev_7" || p.eventsReq.Home == nil || p.eventsReq.Home.Kind != contract.ConversationFeed || p.eventsReq.Limit != 3 || !reflect.DeepEqual(p.eventsReq.ReceiptSeqs, []int64{11, 12}) || !reflect.DeepEqual(p.eventsReq.Types, []contract.EventType{"post.created"}) {
+	if p.eventsReq.Room != "" || p.eventsReq.AfterSeq != 5 || p.eventsReq.BeforeSeq != 10 || p.eventsReq.Event != "ev_7" || p.eventsReq.Home == nil || p.eventsReq.Home.Kind != contract.ConversationDM || p.eventsReq.Home.Session != "ses_1" || p.eventsReq.Limit != 3 || !reflect.DeepEqual(p.eventsReq.Types, []contract.EventType{"post.created"}) {
 		t.Fatalf("room log req: %+v", p.eventsReq)
+	}
+
+	// --receipt-seq prints receipts JSON even without --json.
+	out, err = execParityCLI(p, "", "room", "log", "--receipt-seq", "11")
+	if err != nil {
+		t.Fatalf("room log --receipt-seq: %v (%s)", err, out)
+	}
+	var receipts map[int64][]contract.PostReceipt
+	if err := json.Unmarshal([]byte(out), &receipts); err != nil || len(receipts[11]) != 1 || receipts[11][0].Session != "ses_1" {
+		t.Fatalf("room log receipts output %q: %v", out, err)
+	}
+
+	// --follow rejects unsupported filters instead of silently dropping them on stream.
+	for _, bad := range [][]string{
+		{"room", "log", "r", "--follow", "--type", "post.created"},
+		{"room", "log", "r", "--follow", "--receipt-seq", "11"},
+		{"room", "log", "r", "--follow", "--home", "dm:ses_1"},
+	} {
+		if _, err := execParityCLI(p, "", bad...); err == nil {
+			t.Fatalf("expected error for %v", bad)
+		}
+	}
+
+	// --follow resolves canonical room ID from events when ROOM is omitted, and refuses empty room with no events.
+	pStream := &parityClient{
+		eventsResp: contract.EventsListResponse{Events: []contract.Event{{Seq: 7, ID: "ev_7", Room: "room_01CANON", Body: contract.PostCreated{Text: "hello"}}}},
+	}
+	if _, err := execParityCLI(pStream, "", "room", "log", "--follow"); err != nil || pStream.streamRoom != "room_01CANON" {
+		t.Fatalf("room log --follow omitted room: err=%v streamRoom=%q", err, pStream.streamRoom)
+	}
+	pStreamEmpty := &parityClient{}
+	if _, err := execParityCLI(pStreamEmpty, "", "room", "log", "--follow"); err == nil {
+		t.Fatal("room log --follow with omitted room and no events should fail cleanly")
+	}
+	if _, err := execParityCLI(pStreamEmpty, "", "room", "log", "dyna", "--follow"); err != nil || pStreamEmpty.streamRoom != "dyna" {
+		t.Fatalf("room log --follow by name: err=%v streamRoom=%q", err, pStreamEmpty.streamRoom)
+	}
+
+	// context show accepts optional SECTION.
+	if _, err := execParityCLI(p, "", "context", "show"); err != nil {
+		t.Fatalf("context show without section: %v", err)
 	}
 
 	if _, err := execParityCLI(p, "", "room", "pause"); err != nil || !p.roomPauseReq.Paused || p.roomPauseReq.Room != "" {
 		t.Fatalf("room pause optional room: err=%v req=%+v", err, p.roomPauseReq)
 	}
 
+	// pr open/stack --json still returns an error when the operation failed.
+	p.submitResp = contract.OpSubmitResponse{Operation: contract.Operation{ID: "op_fail", State: contract.OpFailed, Result: &contract.OpResult{ExitCode: 1, Error: "branch not pushed"}}}
+	if failOut, err := execParityCLI(p, "", "pr", "open", "--title", "bad", "--json"); err == nil || !strings.Contains(failOut, "branch not pushed") {
+		t.Fatalf("pr open --json must fail on OpFailed while printing JSON: err=%v out=%q", err, failOut)
+	}
+	if failOut, err := execParityCLI(p, "", "pr", "stack", "1", "2", "--json"); err == nil || !strings.Contains(failOut, "branch not pushed") {
+		t.Fatalf("pr stack --json must fail on OpFailed while printing JSON: err=%v out=%q", err, failOut)
+	}
+	p.submitResp = contract.OpSubmitResponse{Operation: contract.Operation{ID: "op_1", State: contract.OpDone, Result: &contract.OpResult{Output: "opened"}}}
 	out, err = execParityCLI(p, "stdin pr body", "pr", "open", "--title", "feat: parity", "--body-file", "-", "--client-id", "pr_1", "--json")
 	if err != nil {
 		t.Fatalf("pr open: %v (%s)", err, out)
@@ -301,6 +386,7 @@ func TestQuestionAndWorkflowReadStdin(t *testing.T) {
 	}{
 		{"what color?\n", []string{"question", "ask", "--meanwhile", "testing"}, `/v1/question.ask {"text":"what color?","meanwhile":"testing"}`},
 		{"export default function() { return 1; }\n", []string{"workflow", "run", "-"}, `/v1/workflow.run {"script":"export default function() { return 1; }\n"}`},
+		{"", []string{"transcript"}, `/v1/transcript.digest {"session":""}`},
 	} {
 		root := newRootCmdForScope(scopeOwner)
 		var out bytes.Buffer
@@ -312,7 +398,7 @@ func TestQuestionAndWorkflowReadStdin(t *testing.T) {
 			t.Fatalf("%v: %v (%s)", tc.args, err, out.String())
 		}
 	}
-	if len(seen) != 2 || seen[0] != `/v1/question.ask {"text":"what color?","meanwhile":"testing"}` || seen[1] != `/v1/workflow.run {"script":"export default function() { return 1; }\n"}` {
+	if len(seen) != 3 || seen[0] != `/v1/question.ask {"text":"what color?","meanwhile":"testing"}` || seen[1] != `/v1/workflow.run {"script":"export default function() { return 1; }\n"}` || seen[2] != `/v1/transcript.digest {"session":""}` {
 		t.Fatalf("unexpected requests: %v", seen)
 	}
 }

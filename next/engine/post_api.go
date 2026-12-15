@@ -54,13 +54,12 @@ func (s *Service) postFile(ctx context.Context, caller contract.Principal, room 
 
 func (s *Service) Post(ctx context.Context, caller contract.Principal, req contract.PostRequest) (contract.PostResponse, *contract.Error) {
 	var source *contract.PostSource
-	var activeTurn contract.TurnID
+	var activeEndTurn contract.TurnID
 	if caller.Kind == contract.PrincipalSession {
 		session, err := s.store.Session(ctx, caller.Session)
 		if err != nil {
 			return contract.PostResponse{}, failure(err)
 		}
-		activeTurn = session.Turn
 		// A room is named by its ID or its name; the name resolves here, once, so a cross-room post to "dyna" reaches it.
 		if req.Room != "" && req.Room != session.Room {
 			if err := s.store.RoomExists(ctx, req.Room); errors.Is(err, store.ErrNotFound) {
@@ -97,6 +96,22 @@ func (s *Service) Post(ctx context.Context, caller contract.Principal, req contr
 				return contract.PostResponse{}, &contract.Error{Code: contract.ErrForbidden, Message: "a post to another room takes text and mentions [\"root\"] only: no home, reply, visual or forward"}
 			}
 			source = &contract.PostSource{Room: session.Room}
+		} else if req.EndTurn {
+			if session.Turn == "" {
+				return contract.PostResponse{}, invalid("no active turn to end")
+			}
+			served, err := s.store.TurnHarness(ctx, caller.Session, session.Turn)
+			if err != nil {
+				return contract.PostResponse{}, failure(err)
+			}
+			if served == "" && s.profiles != nil {
+				served = s.profiles.Harness(session.Profile)
+			}
+			// Only PiG enforces turn termination on a CLI post result; refuse before posting on harnesses that cannot.
+			if served != contract.HarnessPig {
+				return contract.PostResponse{}, &contract.Error{Code: contract.ErrForbidden, Message: "post --end-turn is only supported on PiG turns; send a normal post without --end-turn"}
+			}
+			activeEndTurn = session.Turn
 		}
 	} else if e := s.roomAccess(ctx, caller, req.Room); e != nil {
 		return contract.PostResponse{}, e
@@ -124,8 +139,8 @@ func (s *Service) Post(ctx context.Context, caller contract.Principal, req contr
 		}
 		if found {
 			resp := contract.PostResponse{Event: id, Seq: seq}
-			if req.EndTurn && activeTurn != "" {
-				resp.EndedTurn = activeTurn
+			if activeEndTurn != "" {
+				resp.EndedTurn = activeEndTurn
 			}
 			return resp, nil
 		}
@@ -331,8 +346,8 @@ func (s *Service) Post(ctx context.Context, caller contract.Principal, req contr
 		return contract.PostResponse{}, failure(err)
 	}
 	resp := contract.PostResponse{Event: id, Seq: seq}
-	if req.EndTurn && activeTurn != "" {
-		resp.EndedTurn = activeTurn
+	if activeEndTurn != "" {
+		resp.EndedTurn = activeEndTurn
 	}
 	return resp, nil
 }
