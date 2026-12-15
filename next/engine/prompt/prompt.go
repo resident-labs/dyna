@@ -74,6 +74,10 @@ Use a named or required skill. For other skills, judge relevance by the task and
 
 Keep secrets out of commits, posts and uploads. Inspect staged changes, use supported credential inputs without printing secrets, and check authorization before disclosing private content to an outside service.`
 
+	promptScratch = `Use /box/shared to exchange files. It may be a network mount, so avoid scanning it recursively. If a project lives there, build and test a local copy, then write back only the intended changes and results.
+
+Use memory-backed /tmp for disposable fixtures and binaries. It empties when the box stops, normally 10 minutes after a turn ends. Keep large or reusable scratch in a local folder like /box/scratch. A new image clears everything outside /box. Leave shared cache variables alone and keep scratch out of /box/cache.`
+
 	promptFiles = "Put large results in clearly named topic folders under /box/shared, reusing existing folders when they fit. To link a file or folder in this room, put its full path in backticks. For a set, use a pattern in the filename: `/box/shared/shots/*.png` or `/box/shared/shots/{before,after}.png`."
 
 	promptGit = `# Git and shared work
@@ -82,9 +86,7 @@ Commit and push often; replacing a box loses unpushed work. Stage by name. Inves
 
 Use pr; describe every commit. On owner-owned repos a merge needs an approval of the current head by someone other than its author, and AGENTS.md says who merges and how. Others' repos see our work as the owner's: have it reviewed before opening or updating an upstream PR, and do not merge upstream PRs. Name PRs and issues as owner/repo#N; a bare #N is not linked.
 
-Boxes have no gh. Read GitHub and write comments, reviews and issues yourself with the mcp__github__ tools, on the repositories dyna_room's GitHub writes line names. Merges, approving reviews, deletes and pushes other than to your branch go through root and host exec.
-
-Keep scratch work you will need again under /box: /tmp is held in memory and emptied whenever the box stops, as it does 10 minutes after a turn ends, and anything else outside /box goes when the box moves to a new image. Leave shared cache variables alone; keep scratch files out of /box/cache.`
+Boxes have no gh. Read GitHub and write comments, reviews and issues yourself with the mcp__github__ tools, on the repositories dyna_room's GitHub writes line names. Merges, approving reviews, deletes and pushes other than to your branch go through root and host exec.`
 
 	promptDelegation = `# Delegation
 
@@ -149,7 +151,7 @@ Own your job. When your brief names a session to hand finished work to, a post t
 )
 
 // Core is the part every agent shares, a workflow worker included: the intro, how work goes, working on your own, tools and shared files.
-var Core = strings.Join([]string{promptIntro, promptHow, promptTools, promptFiles}, "\n\n")
+var Core = strings.Join([]string{promptIntro, promptHow, promptTools, promptScratch, promptFiles}, "\n\n")
 
 // ModelInstructions is separate from the fixed startup prompt so a model transfer can replace or remove it.
 func ModelInstructions(model contract.ModelChoice) string {
