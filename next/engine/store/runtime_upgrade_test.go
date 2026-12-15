@@ -14,6 +14,79 @@ import (
 	"github.com/resident-labs/dyna/contract/private"
 )
 
+func TestRuntimeUpgradeFromSchemaFloor(t *testing.T) {
+	ctx := t.Context()
+	l := box.Layout{Data: floorStore(t, nil)}
+	if err := CheckRuntimeMajor(ctx, l, RuntimeMajor); err != nil {
+		t.Fatal(err)
+	}
+	s, err := OpenForEngine(ctx, l.Data, RuntimeMajor, "candidate")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var version, major int
+	if err := s.Read().QueryRow(`SELECT (SELECT value FROM meta WHERE key='schema_version'),(SELECT value FROM meta WHERE key='runtime_major')`).Scan(&version, &major); err != nil || version != schemaVersion || major != RuntimeMajor {
+		t.Fatalf("schema %d major %d: %v", version, major, err)
+	}
+}
+
+func TestRuntimeUpgradeRefusesUnsupportedSourceBeforeMigration(t *testing.T) {
+	ctx := t.Context()
+	for _, tc := range []struct {
+		name          string
+		version       int
+		setup, reason string
+	}{
+		{"below floor", floorVersion - 1, "", floorCommit},
+		{"missing activation table", 146, "", "provider_activations"},
+		{"old provisioned store", 152, `CREATE TABLE provider_activations (provider TEXT); INSERT INTO provider_activations VALUES ('previous')`, "schema 161"},
+		{"newer schema", schemaVersion + 1, "", "unsupported schema version"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := box.Layout{Data: floorStore(t, func(db *sql.DB) {
+				if _, err := db.Exec(`UPDATE meta SET value=? WHERE key='schema_version'`, tc.version); err != nil {
+					t.Fatal(err)
+				}
+				if tc.setup != "" {
+					if _, err := db.Exec(tc.setup); err != nil {
+						t.Fatal(err)
+					}
+				}
+			})}
+			check := func(err error) {
+				t.Helper()
+				if err == nil || !strings.Contains(err.Error(), tc.reason) {
+					t.Fatalf("want %s, got %v", tc.reason, err)
+				}
+				var e *Error
+				if tc.version < floorVersion && (!errors.As(err, &e) || e.Code != StoreTooOld) {
+					t.Fatalf("not StoreTooOld: %v", err)
+				}
+			}
+			check(CheckRuntimeMajor(ctx, l, RuntimeMajor))
+			if tc.setup != "" {
+				_, err := PreviewRuntimeUpgrade(ctx, l.Data, RuntimeMajor)
+				check(err)
+			}
+			s, err := OpenForEngine(ctx, l.Data, RuntimeMajor, "candidate")
+			if s != nil {
+				s.Close()
+			}
+			check(err)
+			db, err := sql.Open("sqlite", l.Store())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			var version, published int
+			if err := db.QueryRow(`SELECT (SELECT value FROM meta WHERE key='schema_version'),(SELECT count(*) FROM meta WHERE key='runtime_major')`).Scan(&version, &published); err != nil || version != tc.version || published != 0 {
+				t.Fatalf("changed source: %d %d %v", version, published, err)
+			}
+		})
+	}
+}
+
 func TestRuntimeUpgradePrecedesMigration(t *testing.T) {
 	for _, failure := range []string{"wrong artifact", "stale process", "migration interrupted"} {
 		t.Run(failure, func(t *testing.T) {

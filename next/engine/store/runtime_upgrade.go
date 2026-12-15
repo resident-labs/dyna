@@ -58,6 +58,13 @@ func PreviewRuntimeUpgrade(ctx context.Context, data string, major int) (Runtime
 
 func runtimePreview(ctx context.Context, q sqlQuery, major int) (RuntimePreview, error) {
 	p := RuntimePreview{Ticket: RuntimeTicket{To: major}}
+	version, err := supportedSchema(ctx, q, floorVersion, floorCommit)
+	if err != nil {
+		return p, err
+	}
+	if version < 161 {
+		return p, needBootstrapSchema(version)
+	}
 	var epoch string
 	if err := q.QueryRowContext(ctx, `SELECT (SELECT value FROM meta WHERE key='store_id'), (SELECT value FROM meta WHERE key='engine_state'),coalesce((SELECT value FROM meta WHERE key='runtime_major'),'0')`).Scan(&p.Ticket.Store, &epoch, &p.Ticket.From); err != nil {
 		return p, err
@@ -70,7 +77,6 @@ func runtimePreview(ctx context.Context, q sqlQuery, major int) (RuntimePreview,
 	if state.StoppedAt != nil {
 		p.stopped = *state.StoppedAt
 	}
-	var err error
 	p.Ticket.Revision, err = activationRevision(ctx, q)
 	if err != nil {
 		return p, err
@@ -170,6 +176,26 @@ func runtimePreview(ctx context.Context, q sqlQuery, major int) (RuntimePreview,
 	return p, nil
 }
 
+func needBootstrapSchema(version int) error {
+	return fmt.Errorf("runtime upgrade from schema %d requires the last unversioned engine at schema 161 first", version)
+}
+
+// Step 145 introduced provider pins. From schema 146 onward, a missing
+// activation table is an error, never evidence of an unprovisioned store.
+func runtimePins(ctx context.Context, q sqlQuery, version int) (int, error) {
+	if version < 146 {
+		return 0, nil
+	}
+	var count int
+	if err := q.QueryRowContext(ctx, `SELECT count(*) FROM provider_activations`).Scan(&count); err != nil {
+		return 0, err
+	}
+	if count != 0 && version < 161 {
+		return 0, needBootstrapSchema(version)
+	}
+	return count, nil
+}
+
 // CheckRuntimeMajor guards ordinary deploys. Busy work and unchanged pins are
 // normal in that case. It does not inspect conversations or require a fence.
 func CheckRuntimeMajor(ctx context.Context, l box.Layout, major int) error {
@@ -178,8 +204,21 @@ func CheckRuntimeMajor(ctx context.Context, l box.Layout, major int) error {
 		return err
 	}
 	defer db.Close()
-	var installed, count int
-	if err := db.QueryRowContext(ctx, `SELECT coalesce((SELECT value FROM meta WHERE key='runtime_major'),'0'),(SELECT count(*) FROM provider_activations)`).Scan(&installed, &count); err != nil {
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	version, err := supportedSchema(ctx, tx, floorVersion, floorCommit)
+	if err != nil {
+		return err
+	}
+	count, err := runtimePins(ctx, tx, version)
+	if err != nil {
+		return err
+	}
+	var installed int
+	if err := tx.QueryRowContext(ctx, `SELECT coalesce((SELECT value FROM meta WHERE key='runtime_major'),'0')`).Scan(&installed); err != nil {
 		return err
 	}
 	if installed > major {

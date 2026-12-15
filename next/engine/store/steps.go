@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"strconv"
@@ -405,19 +406,27 @@ var steps = map[int][]string{
 	},
 }
 
-// upgrade applies each future numbered step in the same transaction as its version.
-func upgrade(db *sql.DB, floor int, commit string, steps map[int][]string) error {
+// Check the schema before even a pre-migration runtime commit is allowed.
+func supportedSchema(ctx context.Context, q sqlQuery, floor int, commit string) (int, error) {
 	var value string
-	if err := db.QueryRow("SELECT value FROM meta WHERE key = 'schema_version'").Scan(&value); err != nil {
-		return err
+	if err := q.QueryRowContext(ctx, "SELECT value FROM meta WHERE key = 'schema_version'").Scan(&value); err != nil {
+		return 0, err
 	}
 	version, err := strconv.Atoi(value)
 	if err != nil {
-		return fmt.Errorf("invalid schema version: %w", err)
+		return 0, fmt.Errorf("invalid schema version: %w", err)
 	}
 	if version < floor {
-		return &Error{Code: StoreTooOld, Message: fmt.Sprintf("This store is too old. Update through commit %s first.", commit)}
+		return 0, &Error{Code: StoreTooOld, Message: fmt.Sprintf("This store is too old. Update through commit %s first.", commit)}
 	}
+	if version > schemaVersion {
+		return 0, fmt.Errorf("unsupported schema version %d", version)
+	}
+	return version, nil
+}
+
+// upgrade applies each future numbered step in the same transaction as its version.
+func upgrade(db *sql.DB, version int, steps map[int][]string) error {
 	for ; version < schemaVersion; version++ {
 		statements, ok := steps[version]
 		if !ok {
@@ -436,9 +445,6 @@ func upgrade(db *sql.DB, floor int, commit string, steps map[int][]string) error
 		if err := tx.Commit(); err != nil {
 			return err
 		}
-	}
-	if version != schemaVersion {
-		return fmt.Errorf("unsupported schema version %d", version)
 	}
 	return nil
 }

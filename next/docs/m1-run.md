@@ -110,8 +110,12 @@ writes its plan under the exclusive store lock without migrating the database.
 A failure before the executable swap restarts the old service if needed. An
 uncommitted plan from a previous attempt can be replaced after a fresh preview.
 
-**One-time bootstrap from major 0.** The unversioned service has no admission
-fence. Supply `--bootstrap-operator /absolute/path/to/operator` on the real
+**One-time bootstrap from major 0.** If a store already has provider pins and
+predates schema 161, first upgrade it to the last unversioned engine at schema
+161. Older supported stores without pins can still upgrade normally.
+
+The unversioned service has no admission fence. Supply
+`--bootstrap-operator /absolute/path/to/operator` on the real
 upgrade. This is a separately reviewed, host-local program with an approved
 source build, target build, store identity, room set and time window. Exclude
 concurrent room, workflow and account administration, including starting

@@ -17,7 +17,7 @@ import (
 // missing plan before touching the schema. Once the commit has reached disk,
 // this exact binary can recover even a crash during schema migration.
 func OpenForEngine(ctx context.Context, dir string, major int, artifact string) (*Store, error) {
-	return open(dir, floorVersion, floorCommit, nil, func(db *sql.DB) error {
+	return open(dir, floorVersion, floorCommit, nil, func(db *sql.DB, version int) error {
 		if _, err := db.ExecContext(ctx, `PRAGMA synchronous=FULL`); err != nil {
 			return err
 		}
@@ -26,7 +26,7 @@ func OpenForEngine(ctx context.Context, dir string, major int, artifact string) 
 			return err
 		}
 		defer tx.Rollback()
-		if err := commitRuntimeUpgrade(ctx, tx, major, artifact); err != nil {
+		if err := commitRuntimeUpgrade(ctx, tx, version, major, artifact); err != nil {
 			return err
 		}
 		if err := tx.Commit(); err != nil {
@@ -43,10 +43,14 @@ func OpenForEngine(ctx context.Context, dir string, major int, artifact string) 
 	})
 }
 
-func commitRuntimeUpgrade(ctx context.Context, tx *sql.Tx, major int, artifact string) error {
-	var installed, count int
+func commitRuntimeUpgrade(ctx context.Context, tx *sql.Tx, version, major int, artifact string) error {
+	count, err := runtimePins(ctx, tx, version)
+	if err != nil {
+		return err
+	}
+	var installed int
 	var data []byte
-	if err := tx.QueryRowContext(ctx, `SELECT coalesce((SELECT value FROM meta WHERE key='runtime_major'),'0'),(SELECT count(*) FROM provider_activations),(SELECT value FROM meta WHERE key='runtime_upgrade')`).Scan(&installed, &count, &data); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT coalesce((SELECT value FROM meta WHERE key='runtime_major'),'0'),(SELECT value FROM meta WHERE key='runtime_upgrade')`).Scan(&installed, &data); err != nil {
 		return err
 	}
 	var plan runtimeUpgrade
