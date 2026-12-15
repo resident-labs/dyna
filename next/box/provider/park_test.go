@@ -107,10 +107,10 @@ exit 78
 		t.Fatal(err)
 	}
 	m := manager{ctx: ctx, scratch: testScratch(t), binary: binary, slots: make(chan struct{}, 2), workers: make(map[string]*worker)}
-	if m.attach("late", true) != ConversationLost || m.attach("late", false) != ConversationLost {
+	if m.attach("late", true, false) != ConversationLost || m.attach("late", false, false) != ConversationLost {
 		t.Fatal("strict reconnect allowed an unproven worker")
 	}
-	path := m.attach("first", false)
+	path := m.attach("first", false, false)
 	w := m.workers["first"]
 	if w == nil {
 		t.Fatal("no worker")
@@ -119,7 +119,7 @@ exit 78
 	if !w.parked || !w.clean {
 		t.Fatal("clean parking failed")
 	}
-	if got := m.attach("first", true); got != path {
+	if got := m.attach("first", true, false); got != path {
 		t.Fatalf("wrong home %q != %q", got, path)
 	}
 	resumed := m.workers["first"]
@@ -136,10 +136,10 @@ exit 78
 		t.Fatal("removed unexpired parked state")
 	}
 	m.expire(time.Now().Add(25 * time.Hour))
-	if m.workers["first"] != nil || m.attach("first", true) != ConversationLost {
+	if m.workers["first"] != nil || m.attach("first", true, false) != ConversationLost {
 		t.Fatal("reopened expired generation")
 	}
-	if !m.retire("first") || m.attach("first", true) != ConversationLost {
+	if !m.retire("first") || m.attach("first", true, false) != ConversationLost {
 		t.Fatal("retired state reopened")
 	}
 	if _, err := os.Stat(w.home); !os.IsNotExist(err) {
@@ -206,7 +206,7 @@ exit `
 				t.Fatal(err)
 			}
 			m := manager{ctx: ctx, scratch: testScratch(t), binary: binary, slots: make(chan struct{}, 1), workers: make(map[string]*worker)}
-			m.attach("key", false)
+			m.attach("key", false, false)
 			w := m.workers["key"]
 			if w == nil {
 				t.Fatal("worker did not start")
@@ -227,7 +227,7 @@ exit `
 			} else if !m.retire("key") {
 				t.Fatalf("retirement refused, clean=%v parked=%v", w.clean, w.parked)
 			}
-			if _, err := os.Stat(w.home); !os.IsNotExist(err) || m.attach("key", true) != ConversationLost {
+			if _, err := os.Stat(w.home); !os.IsNotExist(err) || m.attach("key", true, false) != ConversationLost {
 				t.Fatal("worker HOME not erased and tombstoned")
 			}
 			if info, err := os.Stat(target); err != nil || info.Mode().Perm() != 0500 {
@@ -246,7 +246,7 @@ func TestRetirementSucceedsWhenHomeRemovalFails(t *testing.T) {
 	close(w.done)
 	m := manager{workers: map[string]*worker{"key": w}}
 	m.expire(time.Now())
-	if !m.retire("key") || m.attach("key", true) != ConversationLost {
+	if !m.retire("key") || m.attach("key", true, false) != ConversationLost {
 		t.Fatal("a HOME that could not be erased held the retirement")
 	}
 	if err := os.Remove(file); err != nil {

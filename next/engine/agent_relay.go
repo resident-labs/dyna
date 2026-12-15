@@ -262,7 +262,8 @@ func (s *Service) serveAgentLink(link context.Context, relay *agentRelay, target
 	}
 	admission, cancel := context.WithTimeout(relay.retries, budget)
 	defer cancel()
-	var capacity runtimeCapacityRetry
+	var place runtimeAdmission
+	defer place.leave()
 	var retry runtimeLinkRetry
 	for {
 		// The same decision covers the first launch and every retry. A
@@ -286,7 +287,12 @@ func (s *Service) serveAgentLink(link context.Context, relay *agentRelay, target
 		}
 		relay.launched = true
 		s.relays.mu.Unlock()
-		err := target.serve(link, relay.messages)
+		place.reconnect = reconnecting
+		err := target.serve(link, relay.messages, &place)
+		// Only a capacity refusal keeps this agent's place in line.
+		if !errors.Is(err, providerhost.ErrCapacity) {
+			place.leave()
+		}
 		// A failed lookup or launch is retryable only on the original
 		// admission budget. Lost runtime identity is terminal even if
 		// discovered before starting the link process.
@@ -306,7 +312,7 @@ func (s *Service) serveAgentLink(link context.Context, relay *agentRelay, target
 		if unopened {
 			retry.wait(admission, err)
 		} else {
-			capacity.wait(admission)
+			place.wait(admission)
 		}
 	}
 }

@@ -162,7 +162,7 @@ func TestDrainStartsWithTheGrantedTurnOnStrictResume(t *testing.T) {
 				}
 			}}
 			s.SetRuntime(ctx, ctx, host, server.Conversation)
-			if err := s.runtimeTarget(session, "", current).serve(ctx, nil); err != nil || !entered {
+			if err := s.runtimeTarget(session, "", current).serve(ctx, nil, new(runtimeAdmission)); err != nil || !entered {
 				t.Fatalf("strict resume: %v, entered=%v", err, entered)
 			}
 			select {

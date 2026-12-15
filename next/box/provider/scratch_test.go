@@ -67,18 +67,30 @@ func TestScratchPressurePreservesLiveAndParkedWorkers(t *testing.T) {
 	live := &worker{home: filepath.Join(s.dir, "live"), done: make(chan struct{})}
 	m := manager{ctx: t.Context(), scratch: s, binary: "/missing", slots: make(chan struct{}, 1), workers: map[string]*worker{"parked": parked, "live": live}}
 	m.scratch.dir = filepath.Join(s.dir, "missing")
-	if m.attach("fresh", false) != AtCapacity || m.attach("parked", true) != AtCapacity {
+	if m.attach("fresh", false, false) != NoRoom || m.attach("parked", true, false) != AtCapacity {
 		t.Fatal("started a worker without a disk reading")
 	}
-	if m.attach("live", true) != filepath.Join(live.home, "link") {
+	if m.attach("live", true, false) != filepath.Join(live.home, "link") || m.attach("live", true, true) != filepath.Join(live.home, "link") {
 		t.Fatal("pressure blocked an existing live link")
 	}
 	m.scratch = s
 	m.scratch.files = 4 // parked HOME, cwd and mirror plus root
-	if m.attach("fresh", false) != AtCapacity {
+	if m.attach("fresh", false, false) != NoRoom {
 		t.Fatal("parked HOME excluded from pressure")
 	}
-	if got := m.attach("parked", true); got != "" {
+	// Behind the engine's line, a resume may only reach a live worker. A
+	// parked one would need a slot, which is a refusal, never a storage one.
+	if m.attach("parked", true, true) != AtCapacity || len(m.slots) != 0 || m.workers["parked"] != parked {
+		t.Fatal("live-only reattach restarted a parked worker")
+	}
+	if m.attach("unknown", true, true) != ConversationLost {
+		t.Fatal("live-only reattach of an unknown worker")
+	}
+	if w, tombstone := m.workers["unknown"]; w != nil || !tombstone {
+		t.Fatal("live-only reattach allowed an unproven worker")
+	}
+	delete(m.workers, "unknown")
+	if got := m.attach("parked", true, false); got != "" {
 		t.Fatalf("expected failed process start, got %q", got)
 	}
 	if data, err := os.ReadFile(mirror); err != nil || string(data) != "settled" || m.workers["parked"] != parked || len(m.slots) != 0 || len(m.workers) != 2 {
@@ -86,10 +98,10 @@ func TestScratchPressurePreservesLiveAndParkedWorkers(t *testing.T) {
 	}
 	m.binary = "/bin/true"
 	m.scanning = true
-	if m.attach("another", false) != AtCapacity {
+	if m.attach("another", false, false) != AtCapacity {
 		t.Fatal("ran concurrent fresh scans")
 	}
-	if got := m.attach("parked", true); got != filepath.Join(home, "link") {
+	if got := m.attach("parked", true, false); got != filepath.Join(home, "link") {
 		t.Fatalf("resume under local pressure: %q", got)
 	}
 	<-m.workers["parked"].done
