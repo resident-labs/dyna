@@ -63,16 +63,17 @@ type agent struct {
 	logM   sync.Mutex
 	log    *os.File
 
-	mu        sync.Mutex
-	servers   map[string]mcpServer // transports offered in session/new or session/resume
-	sid       string               // the session the updates are for
-	gemini    string               // --gemini-dir
-	sessions  int
-	authCount int
-	newFailed bool
-	model     string
-	thought   string
-	held      chan string // the running "hold" prompt waits on this: "cancel" or "steer"
+	mu         sync.Mutex
+	servers    map[string]mcpServer // transports offered in session/new or session/resume
+	sid        string               // the session the updates are for
+	gemini     string               // --gemini-dir
+	sessions   int
+	authCount  int
+	newFailed  bool
+	compaction bool // client opted in at initialize
+	model      string
+	thought    string
+	held       chan string // the running "hold" prompt waits on this: "cancel" or "steer"
 }
 
 // Run serves the agent protocol on in and out until in ends.
@@ -167,9 +168,13 @@ func (a *agent) handle(id json.RawMessage, method string, raw json.RawMessage) {
 	case "initialize":
 		// The client asks for protocol 2 as T3 does; the real agy answers 1 whatever it is asked.
 		var ask struct {
-			ProtocolVersion int `json:"protocolVersion"`
+			ProtocolVersion    int `json:"protocolVersion"`
+			ClientCapabilities struct {
+				Session struct{ Compaction json.RawMessage }
+			}
 		}
 		json.Unmarshal(raw, &ask)
+		a.compaction = string(ask.ClientCapabilities.Session.Compaction) == "{}"
 		if ask.ProtocolVersion != 2 {
 			a.fail(id, -32602, "unsupported protocol version")
 			return
@@ -179,6 +184,9 @@ func (a *agent) handle(id json.RawMessage, method string, raw json.RawMessage) {
 			version = "1.5.26"
 		}
 		meta := map[string]any{"antigravity": map[string]any{"tier": true, "systemPrompt": map[string]any{"append": true}}}
+		if os.Getenv("FAKE_AGY_NO_APPEND") != "" {
+			meta = nil
+		}
 		resume := map[string]any{"resume": map[string]any{}}
 		if os.Getenv("FAKE_AGY_NO_RESUME") != "" {
 			resume = map[string]any{}
@@ -319,13 +327,18 @@ func (a *agent) handle(id json.RawMessage, method string, raw json.RawMessage) {
 		if _, rest, ok := strings.Cut(text, "\n\nUser message:\n"); ok {
 			text = rest
 		}
+		if text == "auto-summary" && a.compaction {
+			a.update(map[string]any{"sessionUpdate": "compaction_update", "status": "completed", "compactionId": "auto"})
+		}
 		if text == "sandbox-image-help" {
 			result, err := a.servers["sandbox"].call("tool_search", map[string]any{"server": "sandbox", "tool": "read"})
 			if err != nil || result.IsError || !a.directHelp() {
 				a.fail(id, -32603, "help refused")
 				return
 			}
-			a.update(map[string]any{"sessionUpdate": "compaction_update", "status": "completed", "compactionId": "after-help"})
+			if a.compaction {
+				a.update(map[string]any{"sessionUpdate": "compaction_update", "status": "completed", "compactionId": "after-help"})
+			}
 			text = "sandbox-image"
 		}
 		if text == "sandbox-image" {

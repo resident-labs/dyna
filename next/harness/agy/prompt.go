@@ -4,11 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
+
+	"github.com/MichaelKinsy/PiG/ai"
+	"github.com/MichaelKinsy/PiG/coding"
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/harness"
@@ -52,32 +53,31 @@ type told struct {
 	restore bool // completed compaction, waiting for an acknowledged ordinary prompt
 }
 
-// The preamble includes the tool guidance, which can also change on upgrade.
-func (h *Harness) preamble() string {
-	parts := slices.DeleteFunc([]string{h.cfg.Instructions}, func(s string) bool { return s == "" })
-	parts = append(parts, discoveryLine)
-	if h.cfg.GitHub {
-		parts = append(parts, githubHelpLine)
-	}
+// This is the adapter's invocation syntax, not a second set of session rules.
+const transportNote = discoveryLine + "\n\n" + askOwnerLine + "\n\n" + helpLine + "\n\n" + sandboxLine
+
+func (h *Harness) preamble(p *process) string {
+	parts := []string{h.cfg.Instructions}
 	if h.cfg.ToolInstructions != "" {
-		parts = append(parts, h.cfg.ToolInstructions)
+		parts = append(parts, discoveryLine, h.cfg.ToolInstructions)
 	} else {
-		parts = append(parts, askOwnerLine, helpLine, sandboxLine)
+		if p.prefix == "" {
+			parts = append(parts, transportNote)
+		}
 		if h.cfg.SearchWeb {
 			parts = append(parts, "The sole built-in exception is `search_web`.")
 		}
 	}
+	if h.cfg.GitHub {
+		parts = append(parts, githubHelpLine)
+	}
 	return strings.Join(parts, "\n\n")
 }
 
-// promptBlocks builds the blocks of a prompt as T3's resolvePromptParts does (adapter.ts:9980-10075): the context entries
-// before the prompt; the user text, wrapped with the instructions the first time; the attachments; and the runtime info after,
-// when its text changed. The prompt that carries the instructions carries every context entry whole, as <external_KEY> blocks;
-// after it, the entries that changed go as one context update in PiG's words (coding/session_context_updates.go), a changed
-// entry as unified hunks, a new one whole and a removed one by name, and update is that update's mirror record. A native slash
-// command is sent as it is, with nothing around it. A steer carries only the context update, its text and attachments, with no
-// instructions and no runtime info (adapter.ts:10875-10899), and counts what the turn's earlier prompts offered as seen, so
-// overlapping prompts do not repeat it. It returns what to mark as told once the prompt has been answered (adapter.ts:10185-10225).
+// The first ordinary prompt carries the PiG head minus any prefix already
+// installed at session setup. Later prompts use PiG's context updates. A
+// native slash command carries none, and an overlapping steer changes only
+// the sections it adds to what this turn has already offered.
 func (h *Harness) promptBlocks(t *turn, inputs []contract.TurnInput, p *process, steer bool) (blocks []map[string]any, update map[string]any, commit func(bool), carried bool, err error) {
 	// Read outside the lock: an aborted turn must be able to cancel a pending
 	// compute read. A failed read offers no context and consumes no handoff.
@@ -149,49 +149,48 @@ func (h *Harness) promptBlocks(t *turn, inputs []contract.TurnInput, p *process,
 	if offeredBefore != nil && offeredBefore.gen == state.gen {
 		state = *offeredBefore
 	}
-	_, instructed := state.context[string(contract.ContextPreamble)]
+	held, instructed := state.context[string(contract.ContextPreamble)]
 	instructions := ""
-	next := told{gen: state.gen, context: map[string]string{}, runtime: state.runtime}
-	maps.Copy(next.context, state.context)
+	next := told{gen: state.gen, context: state.context, runtime: state.runtime}
 	sent := map[string]string{}
 	var removed []string
-	if !slash && !(steer && h.told.restore) {
-		var changes []string
-		current := map[string]bool{string(contract.ContextPreamble): true}
-		sections := h.current(files)
+	if !slash && (!steer || instructed && !h.told.restore) {
+		preamble, host := pig.HostPromptSections(h.modelText, h.current(files))
+		if preamble != nil {
+			// A warm worker's hello predates the engine restart.
+			h.cfg.Instructions = *preamble
+		}
 		if !steer {
-			sections = append(sections, contract.ContextSection{Key: contract.ContextPreamble, Text: h.preamble()})
+			held = h.preamble(p)
 		}
-		for _, s := range sections {
-			key := string(s.Key)
-			current[key] = true
-			told, held := state.context[key]
-			switch {
-			case held && told == s.Text:
-				continue
-			case !instructed && s.Key == contract.ContextPreamble:
-				instructions = "<dyna_instructions>\n" + s.Text + "\n</dyna_instructions>"
-			case !instructed:
-				blocks = append(blocks, map[string]any{"type": "text", "text": "<external_" + key + ">" + s.Text + "</external_" + key + ">"})
-			case !held:
-				changes = append(changes, "New section "+key+":\n"+s.Text)
-			default:
-				changes = append(changes, "Changed section "+key+":\n"+acp.SectionHunks(told, s.Text))
+		// PiG's custom system prompt starts with preamble and cwd. Compute
+		// supplies the actual cwd in place of the provider's private path.
+		base := ai.OrderedSections{{Name: "preamble", Value: &held}, {Name: "cwd"}}
+		desired, err := coding.ApplyHostPromptSections(base, host)
+		if err != nil {
+			return nil, nil, nil, false, err
+		}
+		next.context = coding.PromptSectionTexts(desired)
+		if !instructed {
+			head := ai.GetCurrentSystemPrompt([]ai.Message{ai.SystemMessage{Sections: desired}})
+			if p.prefix != "" {
+				head = strings.TrimPrefix(head, p.prefix+"\n\n")
 			}
-			next.context[key] = s.Text
-			sent[key] = s.Text
+			instructions = "<dyna_instructions>\n" + head + "\n</dyna_instructions>"
+		} else if content, changed := coding.ContextUpdateText(state.context, desired); changed {
+			update = pig.ContextUpdateEntry(content, next.context)
+			blocks = append(blocks, map[string]any{"type": "text", "text": content})
 		}
-		for _, key := range slices.Sorted(maps.Keys(state.context)) {
-			if !current[key] {
-				changes = append(changes, "Removed section "+key+".")
-				delete(next.context, key)
+		// Only commit keys this offer changed. Steers may finish out of order.
+		for key, value := range next.context {
+			if prev, ok := state.context[key]; !ok || prev != value {
+				sent[key] = value
+			}
+		}
+		for key := range state.context {
+			if _, ok := next.context[key]; !ok {
 				removed = append(removed, key)
 			}
-		}
-		if len(changes) > 0 {
-			var content string
-			content, update = pig.ContextUpdate(changes, next.context)
-			blocks = append(blocks, map[string]any{"type": "text", "text": content})
 		}
 	}
 	for i, input := range inputs {

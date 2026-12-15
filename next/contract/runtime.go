@@ -35,6 +35,9 @@ type RuntimeHello struct {
 	Harness    Harness     `json:"harness"`
 	Model      ModelChoice `json:"model"`
 	// Instructions and ModelInstructions are the same prompt parts a box hello gives.
+	// SessionPrefix is the trusted, session-invariant start of Instructions.
+	// An adapter with native system instructions can install it at setup.
+	SessionPrefix     string          `json:"sessionPrefix,omitempty"`
 	Instructions      string          `json:"instructions"`
 	ModelInstructions string          `json:"modelInstructions,omitempty"`
 	TextOnlyModels    []TextOnlyModel `json:"textOnlyModels,omitempty"`

@@ -56,6 +56,8 @@ Use memory-backed /tmp for disposable fixtures and binaries. It empties when the
 
 Put large results in clearly named topic folders under /box/shared, reusing existing folders when they fit. To link a file or folder in this room, put its full path in backticks. For a set, use a pattern in the filename: `/box/shared/shots/*.png` or `/box/shared/shots/{before,after}.png`.
 
+After a summary, run `dyna context show preamble` for your current role and session instructions and `dyna context show skills` for available skills. Use read on the listed SKILL.md path.
+
 # Git and shared work
 
 Commit and push often; replacing a box loses unpushed work. Stage by name. Investigate unfamiliar changes; leave others' work and main alone. Force-push only your branch.

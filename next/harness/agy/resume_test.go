@@ -367,7 +367,7 @@ func TestPromptBaselineSurvivesWarmAndColdRestarts(t *testing.T) {
 			continue
 		}
 		_, changes, ok := pig.ParseContextUpdate([]byte(line))
-		if !ok || !strings.Contains(line, `"display":false`) || changes[len(changes)-1].Name != "preamble" || changes[len(changes)-1].Change != contract.PromptSectionChanged {
+		if !ok || !strings.Contains(line, `"display":false`) || changes[0].Name != "preamble" || changes[0].Change != contract.PromptSectionChanged {
 			t.Fatal(line)
 		}
 	}
@@ -493,7 +493,7 @@ func TestSkillsAfterCompaction(t *testing.T) {
 		t.Fatal("dispatched stale skill on lookup failure", err)
 	}
 	start(t, h, "retry", input(4, "say retry"))
-	if got := lastPrompt(t, r); calls != 2 || strings.Count(got, "<external_loaded_skills>fresh skill") != 1 || strings.Contains(got, "stale skill") {
+	if got := lastPrompt(t, r); calls != 2 || strings.Count(got, "<loaded_skills>\nfresh skill") != 1 || strings.Contains(got, "stale skill") {
 		t.Fatal(calls, got)
 	}
 	h.SetPromptSections(ctx, skills)

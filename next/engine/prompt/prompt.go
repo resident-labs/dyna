@@ -153,6 +153,10 @@ Own your job. When your brief names a session to hand finished work to, a post t
 // Core is the part every agent shares, a workflow worker included: the intro, how work goes, working on your own, tools and shared files.
 var Core = strings.Join([]string{promptIntro, promptHow, promptTools, promptScratch, promptFiles}, "\n\n")
 
+// SessionPrefix is safe to install for the lifetime of a session. Keep role,
+// location, tool grants and everything read from the workspace out of it.
+var SessionPrefix = Core + "\n\nAfter a summary, run `dyna context show preamble` for your current role and session instructions and `dyna context show skills` for available skills. Use read on the listed SKILL.md path."
+
 // ModelInstructions is separate from the fixed startup prompt so a model transfer can replace or remove it.
 func ModelInstructions(model contract.ModelChoice) string {
 	if model.Provider == contract.ModelProviderOpenAI && (model.ID == "gpt-6.1" || strings.HasPrefix(model.ID, "gpt-6.1-")) {
@@ -216,7 +220,7 @@ func Session(v Vars) string {
 		session = append(session, fmt.Sprintf("Your box has %d %s and %d GiB of memory; run heavy builds on a larger box or CI.", v.CPUs, cpus, v.MemBytes/box.GiB))
 	}
 	return strings.Join([]string{
-		Core, promptGit, promptDelegation, role, communication,
+		SessionPrefix, promptGit, promptDelegation, role, communication,
 		promptAcrossHeading + "\n" + strings.Join(across, "\n"),
 		"# This session\n\n" + strings.Join(session, "\n"),
 	}, "\n\n")
