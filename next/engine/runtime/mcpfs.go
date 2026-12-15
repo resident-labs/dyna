@@ -65,5 +65,7 @@ func (b *Boxes) unregisterMCPFS(ctx context.Context, h *podman.Host, id contract
 	if h == nil || id == "" {
 		return
 	}
-	_ = h.UnregisterMCPFS(ctx, b.Layout, id)
+	if err := h.UnregisterMCPFS(ctx, b.Layout, id); err != nil {
+		log.Printf("mcpfs unregister %s: %v", id, err)
+	}
 }
