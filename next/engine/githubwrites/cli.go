@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"path"
 	"regexp"
 	"strings"
@@ -13,16 +14,19 @@ import (
 	"github.com/resident-labs/dyna/contract"
 )
 
-type cliRequest struct{ mutations []string }
+type cliRequest struct {
+	mutations   []string
+	issueFields bool
+}
 
-// GitHub sends a short-lived SAS or signed Actions URL for log downloads.
+// GitHub sends a short-lived SAS or signed Actions URL for log and artifact downloads.
 // Accept one hop from the canonical API only. Never return the URL, blob
 // headers or storage errors (which can echo the signature) to the caller.
-var logHost = regexp.MustCompile(`^([a-z0-9]{3,24}\.blob\.core\.windows\.net|(pipelines|results-receiver)\.actions\.githubusercontent\.com)$`)
+var actionDownloadHost = regexp.MustCompile(`^([a-z0-9]{3,24}\.blob\.core\.windows\.net|(pipelines|results-receiver)\.actions\.githubusercontent\.com)$`)
 
-func (g *Guard) downloadLog(w http.ResponseWriter, r *http.Request, location string) bool {
+func (g *Guard) downloadAction(w http.ResponseWriter, r *http.Request, location string) bool {
 	get, err := http.NewRequestWithContext(r.Context(), http.MethodGet, location, nil)
-	if err != nil || get.URL.Scheme != "https" || get.URL.User != nil || get.URL.Fragment != "" || !logHost.MatchString(get.URL.Host) {
+	if err != nil || get.URL.Scheme != "https" || get.URL.User != nil || get.URL.Fragment != "" || !actionDownloadHost.MatchString(get.URL.Host) {
 		return false
 	}
 	query := get.URL.Query()
@@ -82,6 +86,12 @@ func (g Guard) ServeCLI(w http.ResponseWriter, r *http.Request, token string, ro
 	}
 	target := *g.API
 	target.Path = strings.TrimRight(target.Path, "/") + u.Path
+	// The branch is one API parameter even when its name contains slashes.
+	if read {
+		if match := branchRules.FindStringSubmatch(u.Path); match != nil {
+			target.RawPath = strings.TrimRight(g.API.EscapedPath(), "/") + match[1] + url.PathEscape(match[2])
+		}
+	}
 	target.RawQuery, target.ForceQuery = u.RawQuery, u.ForceQuery
 	out := (&http.Request{Method: r.Method, URL: &target, Header: make(http.Header)}).WithContext(r.Context())
 	if !read {
@@ -106,9 +116,9 @@ func (g Guard) ServeCLI(w http.ResponseWriter, r *http.Request, token string, ro
 		return
 	}
 	defer response.Body.Close()
-	if response.StatusCode == http.StatusFound && r.Method == http.MethodGet && actionLogs.MatchString(u.Path) {
-		if !g.downloadLog(w, r, response.Header.Get("Location")) {
-			fail(http.StatusBadGateway, "GitHub Actions log download unavailable")
+	if response.StatusCode == http.StatusFound && r.Method == http.MethodGet && actionDownloads.MatchString(u.Path) {
+		if !g.downloadAction(w, r, response.Header.Get("Location")) {
+			fail(http.StatusBadGateway, "GitHub Actions download unavailable")
 			return
 		}
 		status = http.StatusOK
