@@ -2,6 +2,10 @@ package contract
 
 const MethodContextSnapshot Method = "context.snapshot"
 
+// SessionRecovery is shared by the session preamble and the eager AGY bash tool.
+// It contains no role-specific details or grants.
+const SessionRecovery = "After a summary, run `dyna context show preamble` for your current role and session instructions and `dyna context show skills` for available skills. Use read on the listed SKILL.md path."
+
 type ContextSectionKey string
 
 const (

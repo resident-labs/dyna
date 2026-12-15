@@ -54,6 +54,16 @@ func New(tools compute.Dispatcher, turn func() contract.TurnID, names []string) 
 	return &Server{tools: tools, turn: turn, list: list, names: strings.Join(named, ", ")}
 }
 
+// EnableSessionRecovery keeps the lookup commands available in an ordinary
+// Antigravity session even if its CLI cannot append system instructions.
+func (s *Server) EnableSessionRecovery() {
+	for i := range s.list {
+		if s.list[i].Name == "bash" {
+			s.list[i].Description += " " + contract.SessionRecovery
+		}
+	}
+}
+
 // EnableSearch adds metadata lookup to an Antigravity endpoint before it
 // starts serving. This tool never enters the workspace dispatcher.
 func (s *Server) EnableSearch(search func(context.Context, json.RawMessage) (string, error)) {

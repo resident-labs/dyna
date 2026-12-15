@@ -142,6 +142,7 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 	if hello.Harness != contract.HarnessPig {
 		sandbox = sandboxmcp.New(remote, runner.Turn, nil)
 		if hello.Harness == contract.HarnessAgy {
+			sandbox.EnableSessionRecovery()
 			discovery = newToolDiscovery(client.http, hello, sandbox, runner.Turn, contract.GitHubAgyPath)
 		} else {
 			// Vibe discovers tools natively. Only direct Dyna help is observable,

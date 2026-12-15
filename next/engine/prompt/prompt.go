@@ -155,7 +155,7 @@ var Core = strings.Join([]string{promptIntro, promptHow, promptTools, promptScra
 
 // SessionPrefix is safe to install for the lifetime of a session. Keep role,
 // location, tool grants and everything read from the workspace out of it.
-var SessionPrefix = Core + "\n\nAfter a summary, run `dyna context show preamble` for your current role and session instructions and `dyna context show skills` for available skills. Use read on the listed SKILL.md path."
+var SessionPrefix = Core + "\n\n" + contract.SessionRecovery
 
 // ModelInstructions is separate from the fixed startup prompt so a model transfer can replace or remove it.
 func ModelInstructions(model contract.ModelChoice) string {

@@ -341,6 +341,27 @@ func (a *agent) handle(id json.RawMessage, method string, raw json.RawMessage) {
 			}
 			text = "sandbox-image"
 		}
+		if text == "sandbox-image-silent" {
+			// Forget earlier messages mid-prompt without notifying the client.
+			// The sandbox declaration alone has to explain how to recover.
+			result, err := a.servers["sandbox"].request("tools/list", map[string]any{})
+			var tools []struct{ Name, Description string }
+			if err != nil || json.Unmarshal(result.Tools, &tools) != nil {
+				a.fail(id, -32603, "sandbox tool list unavailable")
+				return
+			}
+			var bash string
+			for _, tool := range tools {
+				if tool.Name == "bash" {
+					bash = tool.Description
+				}
+			}
+			if !strings.Contains(bash, "dyna context show preamble") || !strings.Contains(bash, "dyna context show skills") {
+				a.fail(id, -32603, "no recovery instructions on sandbox bash")
+				return
+			}
+			text = "sandbox-image"
+		}
 		if text == "sandbox-image" {
 			a.readImage(id) // Deliberately block the stdin reader, even for an image larger than its pipe.
 			return
