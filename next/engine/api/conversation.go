@@ -4,15 +4,18 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/contract/private"
+	"github.com/resident-labs/dyna/engine/model"
 )
 
 // Conversation and Pin are the engine's, in contract/private, so the engine names them without importing this package.
@@ -54,6 +57,14 @@ type Conversations interface {
 
 func (a *API) SetConversations(engine Conversations) { a.conversations = engine }
 
+// SetConversationDrain shares the shutdown fence with the local model route.
+func (a *API) SetConversationDrain(d *model.Drain) { a.drain = d }
+
+type conversationLink struct {
+	http.Handler
+	*model.WorkerDrain
+}
+
 // SetConversationModelRoute configures the account admission a runtime's checked model call goes through.
 func (a *API) SetConversationModelRoute(route func(Conversation, Pin) http.Handler) {
 	a.conversationModel = route
@@ -75,6 +86,11 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 		})
 		return mux
 	}
+	var link *model.WorkerDrain
+	if a.drain != nil {
+		link = a.drain.Worker()
+	}
+	acp := c.Activation.Provider == contract.ProviderAgy || c.Activation.Provider == contract.ProviderVibe
 	caller := contract.Principal{Kind: contract.PrincipalSession, Session: c.Session}
 	pinCheck := func(ctx context.Context, pin Pin) *contract.Error {
 		return a.conversations.CheckConversation(ctx, c, pin)
@@ -92,6 +108,9 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 			writeError(w, problem)
 			return
 		}
+		if link != nil && c.Agent == "" {
+			link.FreshHello()
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(hello)
 	})
@@ -108,7 +127,7 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 	}
 	// Each message goes to one reader, so a second reader would take messages the first never sees.
 	var reading atomic.Bool
-	var stopped contract.TurnID
+	var stopped, fenced contract.TurnID
 	// The worker handles frames synchronously, but retries its queued output
 	// independently. A new channel GET proves it finished handling every frame
 	// on its previous response, even if the underlying link was replaced.
@@ -164,8 +183,7 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 			return
 		}
 		var sent contract.TurnID
-		if streamBoxMessages(w, r, messages, drain, func(bodyPtr *contract.BoxMessageBody) *contract.Error {
-			body := *bodyPtr
+		if streamBoxMessages(w, r, messages, drain, func(body contract.BoxMessageBody) *contract.Error {
 			switch body.(type) {
 			case contract.TurnStart, contract.TurnSteer, contract.HandoffAsk:
 				if problem := a.conversations.CheckRuntimeAdmission(r.Context(), c.Session); problem != nil {
@@ -178,6 +196,11 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 				return &contract.Error{Code: contract.ErrUnavailable, Message: "reconnect to stop inherited turn"}
 			}
 			if steer, ok := body.(contract.TurnSteer); ok {
+				// A dispatch can have queued both Start and its steers. The
+				// wire omits the owner, so never send the steers alone.
+				if fenced != "" && steer.Turn == fenced {
+					return &contract.Error{Code: contract.ErrStale, Message: "turn start held"}
+				}
 				gate.Lock()
 				skip := finishing != "" && finishing == steer.Turn
 				gate.Unlock()
@@ -196,35 +219,47 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 			// A compute reconnect can race an already queued start. A turn
 			// the worker inherited still needs replay and settlement.
 			if inherited != start.Turn && !a.conversations.WorkspaceReady(c.Session) {
+				fenced = start.Turn
 				return &contract.Error{Code: contract.ErrStale, Message: "workspace is not ready"}
 			}
-			if start.Replay {
-				// Reserve the replay before checking the durable turn. An output
-				// already in progress can still fail, so check after it returns.
-				// Never hold the gate while waiting for compute or sending data.
-				gate.Lock()
-				if finishing == start.Turn {
-					gate.Unlock()
-					return &contract.Error{Code: contract.ErrStale, Message: "turn is settling"}
+			if !start.Replay {
+				if link != nil && !link.Start(start.Turn) {
+					fenced = start.Turn
+					return &contract.Error{Code: contract.ErrStale, Message: "engine draining"}
 				}
-				replay = start.Turn
-				pending := settling
+				sent, fenced = start.Turn, ""
+				return nil
+			}
+			// Reserve the replay before checking the durable turn. An output
+			// already in progress can still fail, so check after it returns.
+			// Never hold the gate while waiting for compute or sending data.
+			gate.Lock()
+			if finishing == start.Turn {
 				gate.Unlock()
-				if pending != nil {
-					select {
-					case <-pending:
-					case <-r.Context().Done():
-						return &contract.Error{Code: contract.ErrUnavailable, Message: r.Context().Err().Error()}
-					}
-				}
-				if problem := a.conversations.CheckRuntimeStart(r.Context(), c, start.Turn); problem != nil {
-					gate.Lock()
-					replay = ""
-					gate.Unlock()
-					return problem
+				return &contract.Error{Code: contract.ErrStale, Message: "turn is settling"}
+			}
+			replay = start.Turn
+			pending := settling
+			gate.Unlock()
+			if pending != nil {
+				select {
+				case <-pending:
+				case <-r.Context().Done():
+					return &contract.Error{Code: contract.ErrUnavailable, Message: r.Context().Err().Error()}
 				}
 			}
-			sent = start.Turn
+			problem := a.conversations.CheckRuntimeStart(r.Context(), c, start.Turn)
+			if problem == nil && link != nil && !link.Start(start.Turn) {
+				fenced = start.Turn
+				problem = &contract.Error{Code: contract.ErrStale, Message: "engine draining"}
+			}
+			if problem != nil {
+				gate.Lock()
+				replay = ""
+				gate.Unlock()
+				return problem
+			}
+			sent, fenced = start.Turn, ""
 			return nil
 		}) != nil {
 			lost()
@@ -244,12 +279,20 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 				return contract.AgentStartedResponse{}, invalid()
 			}
 			req.Transcript = filepath.Join(transcriptDir, req.Transcript)
-			return a.service.AgentStarted(ctx, caller, req)
+			response, problem := a.service.AgentStarted(ctx, caller, req)
+			if problem == nil && link != nil && acp {
+				link.ACPAgentStarted(contract.TurnID(req.ID))
+			}
+			return response, problem
 		})
 		conversationCall(mux, contract.MethodAgentEnded, pinCheck, func(req contract.AgentEndedRequest) (Pin, *contract.Error) {
 			return Pin{Turn: contract.TurnID(req.ID)}, namesTurn(contract.TurnID(req.ID))
 		}, func(ctx context.Context, req contract.AgentEndedRequest) (contract.AgentEndedResponse, *contract.Error) {
-			return a.service.AgentEnded(ctx, caller, req)
+			response, problem := a.service.AgentEnded(ctx, caller, req)
+			if problem == nil && link != nil {
+				link.Settled(contract.TurnID(req.ID))
+			}
+			return response, problem
 		})
 	} else {
 		// Settlement and receipts check their own pins in the engine, together
@@ -270,6 +313,9 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 			req.AwaitReplay = awaitReplay(req.Turn) != nil
 			gate.Unlock()
 			response, problem := a.conversations.RuntimeTurnOutput(r.Context(), c, req)
+			if problem == nil && link != nil {
+				link.Settled(req.Turn)
+			}
 			gate.Lock()
 			// A retrying worker will not consume another steer. EndTurn hands any
 			// unread ones back to the queue. Do not carry this across worker links.
@@ -339,11 +385,40 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 				r.Header.Del(name)
 			}
 		}
-		a.conversationModel(c, pin).ServeHTTP(w, r)
+		route := a.conversationModel(c, pin)
+		if link != nil {
+			route = link.Model(pin.Turn, route)
+		}
+		route.ServeHTTP(w, r)
 	})
+	admitCall := func(w http.ResponseWriter) func() {
+		if link == nil {
+			return func() {}
+		}
+		finish := link.Call()
+		if finish == nil {
+			writeError(w, &contract.Error{Code: contract.ErrUnavailable, Message: "engine shutting down, this call did not run"})
+		}
+		return finish
+	}
+	proxyResponse := func(w http.ResponseWriter, r *http.Request, turn contract.TurnID) {
+		if link == nil || turn == "" || r.Context().Err() != nil {
+			return
+		}
+		if err := http.NewResponseController(w).Flush(); err != nil {
+			slog.Warn("runtime proxy answer write failed", "session", c.Session, "turn", turn, "err", err)
+			return
+		}
+		link.ProxyResponse(turn)
+	}
 	// Compute: each call is the X-Dyna-Turn pin's, checked live, and goes to the box as one typed call.
 	compute := func(path string, op func(http.ResponseWriter, *http.Request, *contract.ComputeCall) *contract.Error, answer func(contract.ComputeAnswerRequest) any) {
 		mux.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) {
+			finish := admitCall(w)
+			if finish == nil {
+				return
+			}
+			defer finish()
 			call := contract.ComputeCall{Turn: contract.TurnID(r.Header.Get(contract.TurnHeader))}
 			if call.Turn == "" {
 				writeError(w, &contract.Error{Code: contract.ErrInvalid, Message: "a compute call names its turn"})
@@ -407,7 +482,34 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 					w.Header().Set(contract.TaskCompletedHeader, string(result.Tool.TaskCompleted))
 				}
 			}
-			_ = json.NewEncoder(w).Encode(answer(result))
+			err := json.NewEncoder(w).Encode(answer(result))
+			if link == nil {
+				return
+			}
+			// ACP uses its own model transport. Its Start only needs the
+			// preflight hold until Context. Each tool has a separate hold.
+			if call.Context && acp {
+				link.Settled(call.Turn)
+			}
+			// Remote decodes one JSON value and closes the body. Flush it
+			// without END_STREAM: on HTTP/2 the peer then resets this stream
+			// after decoding or on abandonment. A handler return alone can
+			// leave even the first byte buffered when shutdown cuts the link.
+			// Non-200 replies use ReadAll and must be allowed to reach EOF.
+			if err == nil {
+				err = http.NewResponseController(w).Flush()
+			}
+			if err != nil {
+				slog.Warn("runtime answer write failed", "session", c.Session, "turn", call.Turn, "path", path, "err", err)
+				return
+			}
+			if r.ProtoMajor == 2 {
+				select {
+				case <-r.Context().Done():
+				case <-time.After(time.Minute):
+					slog.Warn("runtime answer delivery unconfirmed", "session", c.Session, "turn", call.Turn, "path", path)
+				}
+			}
 		})
 	}
 	compute("/v1/tool.call", func(w http.ResponseWriter, r *http.Request, call *contract.ComputeCall) *contract.Error {
@@ -466,6 +568,11 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 	// Read-only agents pin even GitHub initialization to their current attempt.
 	if c.Agent != "" {
 		mux.HandleFunc(contract.GitHubReadPath, func(w http.ResponseWriter, r *http.Request) {
+			finish := admitCall(w)
+			if finish == nil {
+				return
+			}
+			defer finish()
 			turn := contract.TurnID(r.Header.Get(contract.TurnHeader))
 			if problem := namesTurn(turn); problem != nil {
 				writeError(w, problem)
@@ -473,12 +580,16 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 			}
 			if check(w, r, Pin{Turn: turn}) {
 				a.githubRead(Caller{Principal: caller, Room: c.Room}, w, r)
+				proxyResponse(w, r, turn)
 			}
 		})
 	}
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, &contract.Error{Code: contract.ErrNotFound, Message: "route not found"})
 	})
+	if link != nil {
+		return conversationLink{mux, link}
+	}
 	return mux
 }
 

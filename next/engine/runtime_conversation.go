@@ -65,10 +65,29 @@ func (s *Service) runtimeTarget(session store.Session, agentKey string, c store.
 		link, cancel := context.WithCancelCause(ctx)
 		defer cancel(nil)
 		handler := s.runtime.handler(binding, messages, func() { cancel(providerhost.ErrDisconnected) })
+		if drain, ok := handler.(interface {
+			Start(contract.TurnID) bool
+			Resume(contract.TurnID)
+			CloseLink()
+		}); ok {
+			defer drain.CloseLink()
+			// AgentTurn is queued once, before launch. Admit it here: skipping
+			// the frame on a delayed GET would strand it without a replay.
+			// A reconnect after agent.started has no new prompt to deliver.
+			if agentKey != "" && !claim.AgentStarted {
+				if !drain.Start(c.Turn) {
+					err = providerhost.ErrLinkNotStarted
+				}
+			} else if c.Harness == contract.HarnessPig && !claim.Fresh && (c.Preflight == store.RuntimeGranted || claim.AgentStarted) {
+				drain.Resume(c.Turn)
+			}
+		}
 		if session.Standing {
 			handler = s.standingHandler(session.ID, handler)
 		}
-		err = attach(link, c.Activation, session.ID, c.Generation, handler)
+		if err == nil {
+			err = attach(link, c.Activation, session.ID, c.Generation, handler)
+		}
 		// Restore only this attempt's proof of non-admission, even when
 		// shutdown canceled lookup or launch. Once exec starts, a disconnect
 		// is ambiguous and must retain the claim for strict resume.

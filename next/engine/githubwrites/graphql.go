@@ -137,13 +137,13 @@ func (g *Guard) checkGraphQL(request *http.Request, grant contract.GitHubWrites,
 	}
 	if g.cli != nil {
 		for _, fragment := range document.Fragments {
-			if denied := checkSelections(fragment.SelectionSet, fragment.TypeCondition); denied != nil {
+			if denied := g.cli.checkSelections(fragment.SelectionSet, fragment.TypeCondition); denied != nil {
 				return false, denied
 			}
 		}
 		for _, op := range document.Operations {
 			if op.Operation == ast.Query {
-				if denied := checkSelections(op.SelectionSet, ""); denied != nil {
+				if denied := g.cli.checkSelections(op.SelectionSet, ""); denied != nil {
 					return false, denied
 				}
 			}
@@ -159,6 +159,10 @@ func (g *Guard) checkGraphQL(request *http.Request, grant contract.GitHubWrites,
 		}
 	}
 	if len(writes) == 0 {
+		// Match the issue-field queries of the MCP client. Never pass a caller's feature flags through.
+		if g.cli != nil && g.cli.issueFields {
+			request.Header.Set("GraphQL-Features", "issue_fields, repo_issue_fields")
+		}
 		return false, nil
 	}
 	if !grant.On() {
@@ -173,7 +177,7 @@ func (g *Guard) checkGraphQL(request *http.Request, grant contract.GitHubWrites,
 			}
 			if g.cli != nil {
 				g.cli.mutations = append(g.cli.mutations, field.Name)
-				if denied := checkSelections(field.SelectionSet, ""); denied != nil {
+				if denied := g.cli.checkSelections(field.SelectionSet, ""); denied != nil {
 					return false, denied
 				}
 			}
