@@ -97,6 +97,7 @@ type Host struct {
 	restored            bool
 	masterReset         bool
 	generation          atomic.Uint64
+	share               atomic.Pointer[shareBinding]
 	hostKeys            []string                    // ssh options for a machine whose key nobody has yet
 	services            func() []contract.ServiceID // the services whose state each heartbeat reads
 }
@@ -210,6 +211,7 @@ func (h *Host) connect(ctx context.Context) error {
 			return err
 		}
 		h.restored = false
+		h.stopShareRoute()
 		clear(h.bound)
 		// A master killed without cleanup leaves its socket. A new master keeps that socket and runs
 		// without multiplexing, so every later check fails and starts one more master.
@@ -293,6 +295,10 @@ func (h *Host) bind(ctx context.Context, f box.Forward) error {
 			return err
 		}
 	}
+	share := f.HostPath == (box.Layout{HostData: h.dataDir}).HostShareSocket()
+	if share {
+		h.stopShareRoute()
+	}
 	path := listenPath(f)
 	spec := path + ":" + f.EnginePath
 	// An absent forward is normal.
@@ -302,6 +308,8 @@ func (h *Host) bind(ctx context.Context, f box.Forward) error {
 		_, err = h.execute(ctx, "bash", "-c", `mkdir -p -- "$1" && chmod 0700 -- "$1" && rm -f -- "$2"`, "dyna", filepath.Dir(f.HostPath), path)
 	} else if f.Service != "" {
 		_, err = h.execute(ctx, "bash", "-c", `mkdir -p -- "$2" && chmod 0700 -- "$1" && chmod 0755 -- "$2" && rm -f -- "$3"`, "dyna", filepath.Dir(filepath.Dir(f.HostPath)), filepath.Dir(f.HostPath), f.HostPath)
+	} else if share {
+		_, err = h.execute(ctx, "bash", "-c", resetShare, "dyna", filepath.Dir(f.HostPath), f.HostPath)
 	} else {
 		_, err = h.execute(ctx, "bash", "-c", `mkdir -p -- "$1" && rm -f -- "$2"`, "dyna", filepath.Dir(f.HostPath), f.HostPath)
 	}
@@ -322,6 +330,9 @@ func (h *Host) bind(ctx context.Context, f box.Forward) error {
 	}
 	if err != nil {
 		return err
+	}
+	if share {
+		h.pinShareRoute(f)
 	}
 	if f.Service != "" {
 		// Service containers run with UserNS=nomap (subordinate UIDs), so the forwarded socket created by sshd
@@ -437,6 +448,9 @@ func (h *Host) RemoveForward(ctx context.Context, f box.Forward) error {
 	if _, ok := h.forwards[f]; ok {
 		if err := h.control(ctx, "cancel", "-R", f.HostPath+":"+f.EnginePath); err != nil {
 			return err
+		}
+		if s := h.share.Load(); s != nil && s.forward == f {
+			h.stopShareRoute()
 		}
 		delete(h.forwards, f)
 		delete(h.bound, f)
