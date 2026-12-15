@@ -72,7 +72,6 @@ func TestEvaluateHookInput(t *testing.T) {
 		{"call_mcp_tool unlisted server", `{"toolCall":{"name":"call_mcp_tool","args":{"ServerName":"other"}}}`},
 		{"call_mcp_tool missing server", `{"toolCall":{"name":"call_mcp_tool","args":{}}}`},
 		{"call_mcp_tool non-object args", `{"toolCall":{"name":"call_mcp_tool","args":"dyna"}}`},
-		{"read_file", `{"toolCall":{"name":"read_file","args":{"Path":"/box/work/a"}}}`},
 		{"write_file", `{"toolCall":{"name":"write_file"}}`},
 		{"edit_file", `{"toolCall":{"name":"edit_file"}}`},
 		{"run_command", `{"toolCall":{"name":"run_command"}}`},
@@ -102,6 +101,17 @@ func TestEvaluateHookInput(t *testing.T) {
 	// A missing server list denies every call, even in an old box.
 	if got := EvaluateHookInput([]byte(`{"toolCall":{"name":"mcp_dyna_post"}}`), nil); got.Decision != "deny" {
 		t.Fatalf("mcp_dyna_post with no allowed servers = %+v, want deny", got)
+	}
+}
+
+func TestNativeReadRefersToScopedDiscovery(t *testing.T) {
+	input := []byte(`{"toolCall":{"name":"read_file","args":{"Path":"/runtime/mcp/dyna/session.json"}}}`)
+	got := EvaluateHookInput(input, []string{"sandbox"})
+	if got.Decision != "deny" || !strings.Contains(got.Reason, `"ToolName":"tool_search"`) || strings.Contains(got.Reason, "/runtime") {
+		t.Fatal(got)
+	}
+	if got := EvaluateHookInput(input, nil); got.Decision != "deny" || got.Reason != hookDenyReason {
+		t.Fatal(got)
 	}
 }
 

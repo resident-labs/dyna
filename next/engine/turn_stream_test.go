@@ -294,7 +294,16 @@ func testRuntimeShutdownResume(t *testing.T, h contract.Harness) {
 		})
 		select {
 		case message := <-host.messages:
-			return compute, message.Body.(contract.TurnStart)
+			start := message.Body.(contract.TurnStart)
+			for _, part := range []string{"session: close(session)", "post: send(", `"action":"start"`, `"mentions":["reviewer"]`} {
+				if strings.Contains(start.Instructions, part) != (h == contract.HarnessAgy) {
+					t.Errorf("wrong tool guide for %s: %s", h, part)
+				}
+			}
+			if strings.Contains(start.Instructions, "discord: api(") {
+				t.Error("optional Discord tool in the common guide")
+			}
+			return compute, start
 		case message := <-compute:
 			t.Fatalf("sent %T to compute instead of resuming the worker", message.Body)
 		case <-time.After(5 * time.Second):

@@ -32,7 +32,7 @@ const discoveryLine = "Use `call_mcp_tool`. To find tools, pass `" +
 	"`. Add `server` to narrow the search. For one tool's full description and input schema, replace `Arguments` with `" +
 	`{"server":"...","tool":"..."}` + "`. Call the tool on its own server. Ignore paths to Antigravity's MCP schemas and `.system_generated` files. The sandbox cannot read them. Native `read_file`, `list_resources` and `read_resource` are disabled."
 
-const helpLine = "Before first using a `dyna` tool, check its actions and fields with `tool_search` or pass `" + `{"action":"help"}` + "` to the tool itself."
+const helpLine = `For a Dyna tool's requirements and limits, call it with {"action":"help"}.`
 
 const githubHelpLine = "For GitHub help use `tool_search` with `" + `{"server":"github","tool":"pull_request_read"}` + "` for example. It reads `github_help` for you."
 

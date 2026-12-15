@@ -466,7 +466,11 @@ func testConversation(t *testing.T, adapter contract.Harness) {
 		if i == 2 {
 			input.Files = []contract.TurnFile{file}
 		}
-		messages <- contract.BoxMessage{Body: contract.TurnStart{Turn: turn, Conversation: &contract.ConversationStart{Generation: hello.Generation, Recovery: "fresh worker"}, Inputs: []contract.TurnInput{input}, Model: hello.Model}}
+		start := contract.TurnStart{Turn: turn, Conversation: &contract.ConversationStart{Generation: hello.Generation, Recovery: "fresh worker"}, Inputs: []contract.TurnInput{input}, Model: hello.Model}
+		if adapter == contract.HarnessAgy {
+			start.Instructions = hello.Instructions + "\n\nsession: close(session)"
+		}
+		messages <- contract.BoxMessage{Body: start}
 		select {
 		case got := <-outputs:
 			if got.Turn != turn || got.Final != answers[i] || got.Outcome != contract.TurnCompleted {
@@ -499,6 +503,11 @@ func testConversation(t *testing.T, adapter contract.Harness) {
 		wire, err := os.ReadFile(filepath.Join(home, "fake.log"))
 		if err != nil {
 			t.Fatal(err)
+		}
+		// The engine's index reaches AGY on first use and again after
+		// compaction, not on every prompt.
+		if adapter == contract.HarnessAgy && bytes.Count(wire, []byte("session: close(session)")) != 2 {
+			t.Error("missing or repeated tool index")
 		}
 		if bytes.Count(wire, []byte("verified skill")) != 1 || bytes.Count(wire, []byte(`\"tool\":\"post\"`)) != 1 || bytes.Contains(wire, []byte(`\"tool\":\"read\"`)) != (adapter == contract.HarnessAgy) {
 			t.Error("missing, duplicated or out-of-scope restored context after parking")

@@ -78,6 +78,36 @@ func (s *Server) agySurface() surface {
 	return surface{tools: list, instructions: strings.Join(help, "\n\n"), compact: true}
 }
 
+// ActionIndex gives a lazy client the call shapes without the full help text.
+// Use the filtered server's list, and each action's request rather than the
+// tool's union schema: a field accepted by start need not work on close.
+func (s *Server) ActionIndex() string {
+	lines := make([]string, 0, len(s.list))
+	for _, tool := range s.list {
+		lines = append(lines, s.signatures(tool))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (s *Server) signatures(tool Tool) string {
+	var calls []string
+	for _, verb := range tool.InputSchema.Properties["action"].Enum {
+		props := requestProperties(s.actions[tool.Name][verb])
+		fields := slices.Sorted(maps.Keys(props))
+		for i, name := range fields {
+			switch kind := props[name].Type; kind {
+			case "string":
+			case "":
+				fields[i] += ":json"
+			default:
+				fields[i] += ":" + kind
+			}
+		}
+		calls = append(calls, verb+"("+strings.Join(fields, ", ")+")")
+	}
+	return tool.Name + ": " + strings.Join(calls, " | ")
+}
+
 // withHelp adds the help of the action a refused call named to its error, so a model that guessed an action or left out a
 // field reads what the action takes in place. Refusals that are not about the call itself stay as they were.
 func (s *Server) withHelp(out Result, name, verb string) Result {
@@ -95,7 +125,7 @@ func (s *Server) withHelp(out Result, name, verb string) Result {
 	tool, _ := s.Tool(name)
 	a, ok := verbs[verb]
 	if !ok {
-		problem.Message += "\n" + tool.Description
+		problem.Message += "\n" + s.signatures(tool) + "\nFor details call " + name + ` with {"action":"help"}.`
 		return failed(problem)
 	}
 	problem.Message += "\n" + name + " " + verb + ": " + a.help
