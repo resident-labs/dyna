@@ -382,7 +382,7 @@ EOF
 	if len(got) != 1 || got[0].AccountID != "agy_one" || got[0].Active || len(got[0].Windows) != 1 {
 		t.Fatalf("AgyQuotas = %+v", got)
 	}
-	limits, err := st.AgyLimits(ctx, now)
+	limits, err := st.ACPLimits(ctx, now)
 	if err != nil || len(limits) != 0 {
 		t.Fatalf("expected agy_limits cleared early, got %v %v", limits, err)
 	}
@@ -395,7 +395,7 @@ EOF
 		t.Fatal(err)
 	}
 	actions.AgyQuotas(ctx)
-	limits, err = st.AgyLimits(ctx, now)
+	limits, err = st.ACPLimits(ctx, now)
 	if err != nil || len(limits) != 1 {
 		t.Fatalf("cached reading falsely cleared newly recorded agy_limits: %v %v", limits, err)
 	}

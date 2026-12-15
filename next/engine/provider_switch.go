@@ -140,7 +140,7 @@ func (a *AccountActions) activateACP(ctx context.Context, req contract.AccountsA
 	}
 	defer a.switchMu.Unlock()
 	if harness == contract.HarnessVibe {
-		if !a.service.vibeSignedIn(target.ID) {
+		if !a.acpSignedIn(target) {
 			return out, &contract.Error{Code: contract.ErrConflict, Message: "Vibe sign-in missing or not private; remove the account and import it again"}
 		}
 		return a.switchTo(ctx, out, target)
@@ -155,10 +155,18 @@ func (a *AccountActions) activateACP(ctx context.Context, req contract.AccountsA
 	} else if !exists {
 		return out, &contract.Error{Code: contract.ErrNotFound, Message: "account not found"}
 	}
-	if info, err := os.Lstat(a.service.layout.HostAgyToken(string(target.ID))); err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+	if !a.acpSignedIn(target) {
 		return out, &contract.Error{Code: contract.ErrConflict, Message: fmt.Sprintf("%s has no stored sign-in; remove it and add it again", target.Label)}
 	}
 	return a.switchTo(ctx, out, target)
+}
+
+func (a *AccountActions) acpSignedIn(target contract.Account) bool {
+	if target.Provider == contract.ProviderVibe {
+		return a.service.vibeSignedIn(target.ID)
+	}
+	info, err := os.Lstat(a.service.layout.HostAgyToken(string(target.ID)))
+	return err == nil && info.Mode().IsRegular() && info.Size() != 0
 }
 
 // switchTo begins the confirmed switch to target and carries it to its end or its hold. The caller holds switchMu.
@@ -353,6 +361,18 @@ func (a *AccountActions) bindLegacyProfiles(routes *store.LegacyRoutes) func() {
 	return release
 }
 
+func (a *AccountActions) checkACPAccount(ctx context.Context, target contract.Account) error {
+	lookup := a.service.store.AgyAccountExists
+	if target.Provider == contract.ProviderVibe {
+		lookup = a.service.store.VibeAccountExists
+	}
+	exists, err := lookup(ctx, target.ID)
+	if err == nil && !exists {
+		return errAccountMissing
+	}
+	return err
+}
+
 // beginSwitch is the last check and the hold, under the lock Remove takes: the account is still there, and from the hold on
 // Remove refuses it.
 func (a *AccountActions) beginSwitch(ctx context.Context, target contract.Account, firstPiG bool, expected *store.LegacyRoutes) (store.ProviderActivation, private.Activation, error) {
@@ -374,14 +394,7 @@ func (a *AccountActions) beginSwitch(ctx context.Context, target contract.Accoun
 	defer a.removeMu.Unlock()
 	var err error
 	if target.Provider == contract.ProviderAgy || target.Provider == contract.ProviderVibe {
-		lookup := a.service.store.AgyAccountExists
-		if target.Provider == contract.ProviderVibe {
-			lookup = a.service.store.VibeAccountExists
-		}
-		var exists bool
-		if exists, err = lookup(ctx, target.ID); err == nil && !exists {
-			err = errAccountMissing
-		}
+		err = a.checkACPAccount(ctx, target)
 	} else {
 		_, err = a.service.store.AccountProxyID(ctx, target.ID)
 	}

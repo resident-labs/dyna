@@ -325,7 +325,7 @@ func (s *Service) TurnOutput(ctx context.Context, caller contract.Principal, req
 			req.Outcome, req.Cause, req.Error = contract.TurnCompleted, "", ""
 		}
 	}
-	req.OneWake = served == contract.HarnessAgy
+	req.OneWake = served == contract.HarnessAgy || served == contract.HarnessVibe && req.OneWake
 	if len(req.Data) > 0 {
 		return contract.TurnOutputResponse{}, invalid("turn output does not accept structured result data")
 	}

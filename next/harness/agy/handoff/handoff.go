@@ -18,7 +18,7 @@ const Continue = "Continue where you left off."
 // Recovery is what a fresh conversation starts from when the box opens it with no word from the engine: a harness change an engine
 // that binds no conversations hands over, or an agy conversation agy can no longer resume. The box cannot tell whether the workspace
 // and its jobs survived, so the notice says to check them first.
-const Recovery = "Fresh model conversation. Same Dyna session. The earlier conversation is not replayed: use the transcript tool to read the " +
+const Recovery = "Fresh model conversation. Same Dyna session. The earlier conversation is not replayed: run `dyna transcript --limit 5` to read the " +
 	"latest task and results. The workspace and its jobs may not have survived the change: check them before relying on anything earlier " +
 	"work left, then continue from the first unfinished step. Do not repeat completed actions."
 

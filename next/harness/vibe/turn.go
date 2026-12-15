@@ -212,7 +212,11 @@ func (h *Harness) prompt(ctx context.Context, t *turn, inputs []contract.TurnInp
 	reason := "stop"
 	switch {
 	case errors.As(err, &rpc):
-		result.Outcome, result.Cause, result.Error = contract.TurnFailed, contract.CauseHarnessFailed, promptFailure(rpc)
+		result.Outcome, result.Cause = contract.TurnFailed, contract.CauseHarnessFailed
+		result.Error, result.ModelRetryAfterSeconds = promptFailure(rpc, time.Now())
+		if result.ModelRetryAfterSeconds > 0 {
+			result.Cause = contract.CauseModelFailed
+		}
 		reason = "error"
 	case err != nil || response.StopReason == "":
 		h.lost.Store(true)

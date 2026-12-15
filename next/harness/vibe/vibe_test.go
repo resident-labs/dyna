@@ -270,7 +270,7 @@ func TestExactLoadAndSerialDelivery(t *testing.T) {
 }
 
 func TestFailureAndCancel(t *testing.T) {
-	for _, text := range []string{"rpc-error", "maxtokens", "hold", "stubborn", "crash"} {
+	for _, text := range []string{"rpc-error", "account-quota", "maxtokens", "hold", "stubborn", "crash"} {
 		t.Run(text, func(t *testing.T) {
 			c := fixture(t)
 			c.CancelTimeout = 250 * time.Millisecond
@@ -281,6 +281,10 @@ func TestFailureAndCancel(t *testing.T) {
 				}
 			})
 			switch text {
+			case "account-quota":
+				if err != nil || result.Cause != contract.CauseModelFailed || result.Outcome != contract.TurnFailed || result.ModelRetryAfterSeconds <= 0 || result.ModelRetryAfterSeconds > 3600 || strings.Contains(result.Error, "private") {
+					t.Fatal(result, err)
+				}
 			case "rpc-error":
 				if err != nil || result.Cause != contract.CauseHarnessFailed || h.StateLost() || result.Error != "Vibe prompt failed (ACP -32603): internal or provider error" {
 					t.Fatalf("unmasked or retryable refusal: %+v %v", result, err)

@@ -120,7 +120,7 @@ func (s *Service) providerWaits(ctx context.Context, room contract.RoomID, sessi
 		}
 		return catalog, nil
 	}
-	limits, err := s.store.AgyLimits(ctx, s.now())
+	limits, err := s.store.ACPLimits(ctx, s.now())
 	if err != nil {
 		return err
 	}
@@ -161,6 +161,8 @@ func (s *Service) providerWaits(ctx context.Context, room contract.RoomID, sessi
 			reason = "Pi packages"
 		case admission.Activation.Provider == contract.ProviderAgy && !limits[admission.Activation.Account].IsZero():
 			reason = "Antigravity quota"
+		case admission.Activation.Provider == contract.ProviderVibe && !limits[admission.Activation.Account].IsZero():
+			reason = "Vibe quota"
 		case session.BoxState == contract.BoxReady && wait.ComputeOnly != (admission.Activation.Account != ""):
 			reason = "box migration"
 		default:

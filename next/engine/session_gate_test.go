@@ -466,7 +466,7 @@ func TestProviderWaitTracksGovernedAgyQuotaWithoutAProxy(t *testing.T) {
 		t.Fatal("missing session")
 	}
 	check("Antigravity quota")
-	if err := s.store.ClearAgyLimit(ctx, "acct", s.now()); err != nil {
+	if err := s.store.ClearACPLimit(ctx, "acct", s.now()); err != nil {
 		t.Fatal(err)
 	}
 	check("")

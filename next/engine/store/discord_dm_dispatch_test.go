@@ -266,7 +266,7 @@ func TestRetryReleaseFollowsFailedDeliveryAcrossHarnessChanges(t *testing.T) {
 			}
 			r.end(third.Turn, contract.TurnOutputRequest{Outcome: contract.TurnCompleted})
 			r.now = r.now.Add(time.Minute)
-			if err := r.s.ClearAgyLimit(r.ctx, "A", r.now); err != nil {
+			if err := r.s.ClearACPLimit(r.ctx, "A", r.now); err != nil {
 				t.Fatal(err)
 			}
 			if err := r.s.WakeModelRetries(r.ctx, r.now); err != nil {

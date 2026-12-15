@@ -58,7 +58,7 @@ func nextModelRetry(ctx context.Context, tx *sql.Tx, session contract.SessionID)
 	return err
 }
 
-// ReleaseModelRetries makes future proxy-model retries due on the next sweep. Antigravity has its own quota gate.
+// ReleaseModelRetries makes future proxy-model retries due on the next sweep. ACP accounts have their own quota gates.
 func (s *Store) ReleaseModelRetries(ctx context.Context, now time.Time) error {
 	return s.Write(ctx, func(tx *sql.Tx) error {
 		return releaseModelRetries(ctx, tx, now, false, nil)
@@ -86,15 +86,15 @@ func (s *Store) ResumeAccountRetries(ctx context.Context, account contract.Accou
 // A session can owe two retries on different harnesses. Neither the current
 // box nor the most recent turn identifies which held input to release.
 // Only a whole sweep passes nil. Zero selects legacy retries, not all generations.
-func releaseModelRetries(ctx context.Context, tx *sql.Tx, now time.Time, agy bool, activation *int64) error {
-	if _, err := tx.ExecContext(ctx, `UPDATE model_retry_inputs SET due=?1 WHERE due>?1 AND agy=?2 AND (?3 IS NULL OR activation=?3)`, now.UnixMilli(), agy, activation); err != nil {
+func releaseModelRetries(ctx context.Context, tx *sql.Tx, now time.Time, acp bool, activation *int64) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE model_retry_inputs SET due=?1 WHERE due>?1 AND agy=?2 AND (?3 IS NULL OR activation=?3)`, now.UnixMilli(), acp, activation); err != nil {
 		return err
 	}
 	// While a turn runs the timer describes that turn. EndTurn will restore
 	// the earliest pending deadline, including any release made here.
 	_, err := tx.ExecContext(ctx, `UPDATE sessions AS s SET (model_retry_at,model_retries)=(
  SELECT due,attempts FROM model_retry_inputs WHERE session=s.id ORDER BY due,seq LIMIT 1)
- WHERE s.model_retry_at>?1 AND EXISTS (SELECT 1 FROM model_retry_inputs WHERE session=s.id AND due=?1 AND agy=?2 AND (?3 IS NULL OR activation=?3))`, now.UnixMilli(), agy, activation)
+ WHERE s.model_retry_at>?1 AND EXISTS (SELECT 1 FROM model_retry_inputs WHERE session=s.id AND due=?1 AND agy=?2 AND (?3 IS NULL OR activation=?3))`, now.UnixMilli(), acp, activation)
 	return err
 }
 
@@ -102,7 +102,7 @@ func releaseModelRetries(ctx context.Context, tx *sql.Tx, now time.Time, agy boo
 // scheduled wake, or 0 once settled. Only positive values are timestamps.
 // WakeModelRetries returns due failed-turn deliveries to the normal wake path except on retired boxes.
 func (s *Store) WakeModelRetries(ctx context.Context, now time.Time) error {
-	if err := s.releaseAgyLimits(ctx, now); err != nil {
+	if err := s.releaseACPLimits(ctx, now); err != nil {
 		return err
 	}
 	var due bool
