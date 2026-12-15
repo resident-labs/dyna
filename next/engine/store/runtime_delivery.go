@@ -105,8 +105,8 @@ func (s *Store) GrantRuntimeContext(ctx context.Context, c private.Conversation,
 }
 
 // RuntimeDeliveryDone marks an input read only on the active turn that took it.
-// On reconnect the worker's queued output can commit before it re-acknowledges
-// a replayed start. Only confirm a read still belonging to that exact turn.
+// A buffered replay may repeat a receipt after settlement. On failure the
+// delivery can already belong to the retry. Only confirm the old read.
 func (s *Store) RuntimeDeliveryDone(ctx context.Context, c private.Conversation, turn contract.TurnID, delivery contract.DeliverySeq) error {
 	return s.Write(ctx, func(tx *sql.Tx) error {
 		session, _, err := checkConversation(ctx, tx, c, private.Pin{Turn: turn, Delivery: delivery})
@@ -115,7 +115,8 @@ func (s *Store) RuntimeDeliveryDone(ctx context.Context, c private.Conversation,
 				return err
 			}
 			var one int
-			return tx.QueryRowContext(ctx, `SELECT 1 FROM deliveries WHERE to_kind='session' AND to_id=? AND turn=? AND seq=? AND state='read'`, c.Session, turn, delivery).Scan(&one)
+			return tx.QueryRowContext(ctx, `SELECT 1 FROM deliveries WHERE to_kind='session' AND to_id=?1 AND turn=?2 AND seq=?3 AND state='read'
+ UNION ALL SELECT 1 FROM conversation_receipts WHERE session=?1 AND confirmed_turn=?2 AND seq=?3`, c.Session, turn, delivery).Scan(&one)
 		}
 		if err != nil {
 			return err

@@ -11,7 +11,7 @@ func TestStandingUpgradeKeepsFiniteDeadlineAndMembers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.writer.Exec(`ALTER TABLE deliveries DROP COLUMN runtime_retry; DROP TABLE standing_history; DROP TABLE standing_tasks;
+	if _, err := s.writer.Exec(dropAfter159 + `DROP TABLE standing_history; DROP TABLE standing_tasks;
  DROP TABLE task_sessions; DROP TABLE task_cycles;
  UPDATE meta SET value='158' WHERE key='schema_version';
  INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r','r',1,1,1);

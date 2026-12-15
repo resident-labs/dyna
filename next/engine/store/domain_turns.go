@@ -203,9 +203,12 @@ func (s *Store) endTurn(ctx context.Context, session contract.SessionID, output 
 		// turn gives its inputs back for routing, not to repeat work in a fresh ledger.
 		retry := (output.Outcome == contract.TurnFailed && output.Cause != contract.CauseOutputLimit) || output.Cause == contract.CauseNotStarted
 		if retry {
-			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO conversation_receipts(session,seq,generation)
-                SELECT d.to_id,d.seq,COALESCE(c.generation,'') FROM deliveries d LEFT JOIN session_conversations c ON c.session=d.to_id AND c.turn=d.turn
-                WHERE d.to_kind='session' AND d.to_id=? AND d.turn=? AND d.state='read'`, session, output.Turn); err != nil {
+			// Keep the original generation (including cleared or uncertain), but
+			// remember the latest attempt that explicitly acknowledged this input.
+			if _, err := tx.ExecContext(ctx, `INSERT INTO conversation_receipts(session,seq,generation,confirmed_turn)
+ SELECT d.to_id,d.seq,COALESCE(c.generation,''),d.turn FROM deliveries d LEFT JOIN session_conversations c ON c.session=d.to_id AND c.turn=d.turn
+ WHERE d.to_kind='session' AND d.to_id=? AND d.turn=? AND d.state='read'
+ ON CONFLICT(session,seq) DO UPDATE SET confirmed_turn=excluded.confirmed_turn`, session, output.Turn); err != nil {
 				return err
 			}
 		} else if _, err := tx.ExecContext(ctx, `DELETE FROM conversation_receipts WHERE session=?1 AND seq IN (SELECT seq FROM deliveries WHERE to_kind='session' AND to_id=?1 AND turn=?2)`, session, output.Turn); err != nil {
