@@ -34,6 +34,7 @@ type Service interface {
 	GitSign(context.Context, contract.Principal, contract.GitSignRequest) (contract.GitSignResponse, *contract.Error)
 	SigningKey(context.Context, contract.Principal, contract.SigningKeyRequest) (contract.SigningKeyResponse, *contract.Error)
 	WebsearchRemoveKey(context.Context, contract.Principal, contract.WebsearchRemoveKeyRequest) (contract.WebsearchRemoveKeyResponse, *contract.Error)
+	ContextPrompt(context.Context, contract.Principal, contract.ContextPromptRequest) (contract.ContextPromptResponse, *contract.Error)
 	ContextSnapshot(context.Context, contract.Principal, contract.ContextSnapshotRequest) (contract.ContextSnapshotResponse, *contract.Error)
 	TaskStart(context.Context, contract.Principal, contract.TaskStartRequest) (contract.TaskStartResponse, *contract.Error)
 	TaskList(context.Context, contract.Principal, contract.TaskListRequest) (contract.TaskListResponse, *contract.Error)
