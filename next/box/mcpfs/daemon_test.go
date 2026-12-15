@@ -108,10 +108,19 @@ func TestDaemonRegisterIsolatesScopesAndStreamsResources(t *testing.T) {
 		})
 	}()
 
+	// Check Health endpoint and verify repeated RegisterScope reuses healthy scope untouched!
+	if err := Health(ctx, ctrl); err != nil {
+		t.Fatalf("Health: %v", err)
+	}
+	sockAReuse, err := Register(ctx, ctrl, "box_a")
+	if err != nil || sockAReuse != sockA {
+		t.Fatalf("repeated Register box_a: sock=%q err=%v, want %q", sockAReuse, err, sockA)
+	}
+
 	// Wait for box_a resource bridge subscription to attach (and verify binding incarnation propagation).
 	deadline = time.Now().Add(3 * time.Second)
 	for {
-		rc, err := d.readResourceBound(ctx, "box_a", "docs", "bind-a-1", "docs://guide.md")
+		rc, err := d.readResource(ctx, "box_a", "docs", "bind-a-1", "docs://guide.md")
 		if err == nil {
 			data, rerr := io.ReadAll(rc)
 			_ = rc.Close()
@@ -127,14 +136,14 @@ func TestDaemonRegisterIsolatesScopesAndStreamsResources(t *testing.T) {
 	}
 
 	// Refused multiline resource error returns promptly without tripping net/http header validation.
-	if _, err := d.readResourceBound(ctx, "box_a", "docs", "bind-a-1", "docs://blocked.md"); err == nil || !strings.Contains(err.Error(), "resource forbidden") {
+	if _, err := d.readResource(ctx, "box_a", "docs", "bind-a-1", "docs://blocked.md"); err == nil || !strings.Contains(err.Error(), "resource forbidden") {
 		t.Fatalf("blocked multiline resource err = %v, want resource forbidden", err)
 	}
 
 	// Context cancellation propagates promptly to box_a's upstream reader and leaves pending map empty.
 	for range 10 {
 		hangCtx, cancelHang := context.WithTimeout(ctx, 40*time.Millisecond)
-		_, err := d.readResource(hangCtx, "box_a", "docs", "docs://hang.md")
+		_, err := d.readResource(hangCtx, "box_a", "docs", "bind-a-1", "docs://hang.md")
 		cancelHang()
 		if err == nil {
 			t.Fatal("hang resource should fail on timeout")
@@ -155,14 +164,28 @@ func TestDaemonRegisterIsolatesScopesAndStreamsResources(t *testing.T) {
 		}
 	}
 
-	// Unregister retires the scope and removes its socket.
+	// Unregister while an active read is in flight drains cleanly without deadlocking lifecycleMu/mu!
+	inFlightDone := make(chan error, 1)
+	go func() {
+		_, err := d.readResource(ctx, "box_a", "docs", "bind-a-1", "docs://hang.md")
+		inFlightDone <- err
+	}()
+	time.Sleep(30 * time.Millisecond)
 	if err := Unregister(ctx, ctrl, "box_a"); err != nil {
 		t.Fatalf("unregister box_a: %v", err)
+	}
+	select {
+	case err := <-inFlightDone:
+		if err == nil {
+			t.Fatal("in-flight read should fail on unregister")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("in-flight read deadlocked during UnregisterScope")
 	}
 	if _, err := os.Stat(sockA); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("unregistered socket still exists: %v", err)
 	}
-	if _, err := d.readResource(ctx, "box_a", "docs", "docs://guide.md"); !errors.Is(err, os.ErrNotExist) {
+	if _, err := d.readResource(ctx, "box_a", "docs", "bind-a-1", "docs://guide.md"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("unregistered scope read err = %v, want os.ErrNotExist", err)
 	}
 

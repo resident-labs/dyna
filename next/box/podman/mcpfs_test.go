@@ -54,7 +54,7 @@ func TestEnsureAndRegisterUnregisterMCPFSCommands(t *testing.T) {
 	if len(mcpfsCmds) != 3 {
 		t.Fatalf("expected 3 mcpfs host commands, got %d: %v", len(mcpfsCmds), mcpfsCmds)
 	}
-	if !strings.Contains(mcpfsCmds[0], "dyna-mcpfs.service") || !strings.Contains(mcpfsCmds[0], "/host/mcp/control.sock") || !strings.Contains(mcpfsCmds[0], "/host/mcp/sockets") {
+	if !strings.Contains(mcpfsCmds[0], "dyna-mcpfs.service") || !strings.Contains(mcpfsCmds[0], "mcpfs health") || !strings.Contains(mcpfsCmds[0], "mcpfs-start.lock") || !strings.Contains(mcpfsCmds[0], "/host/mcp/control.sock") || !strings.Contains(mcpfsCmds[0], "/host/mcp/sockets") {
 		t.Fatalf("unexpected EnsureMCPFS command: %s", mcpfsCmds[0])
 	}
 	if strings.Contains(mcpfsCmds[0], "user_allow_other") || strings.Contains(mcpfsCmds[0], "--allow-other") {
@@ -63,8 +63,14 @@ func TestEnsureAndRegisterUnregisterMCPFSCommands(t *testing.T) {
 	if !strings.Contains(mcpfsCmds[1], "mcpfs register") || !strings.Contains(mcpfsCmds[1], "box_1") || !strings.Contains(mcpfsCmds[1], "/host/mcp/sockets/box_1/tree") {
 		t.Fatalf("unexpected RegisterMCPFS command: %s", mcpfsCmds[1])
 	}
-	if !strings.Contains(mcpfsCmds[2], "mcpfs unregister") || !strings.Contains(mcpfsCmds[2], "/host/mcp/sockets/box_1") || !strings.Contains(mcpfsCmds[2], "/host/mcp/sockets/box_1/tree") {
+	if strings.Contains(mcpfsCmds[1], "fusermount3") {
+		t.Fatalf("RegisterMCPFS must not unmount from host script: %s", mcpfsCmds[1])
+	}
+	if !strings.Contains(mcpfsCmds[2], "mcpfs unregister") || !strings.Contains(mcpfsCmds[2], "box_1") {
 		t.Fatalf("unexpected UnregisterMCPFS command: %s", mcpfsCmds[2])
+	}
+	if strings.Contains(mcpfsUnregisterScript, "rm ") || strings.Contains(mcpfsUnregisterScript, "fusermount3") {
+		t.Fatalf("mcpfsUnregisterScript must leave cleanup solely to the daemon: %s", mcpfsUnregisterScript)
 	}
 }
 

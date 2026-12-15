@@ -251,13 +251,17 @@ func (s *Service) PackageAdd(ctx context.Context, caller contract.Principal, req
 // runtimeMCP is the room MCP servers a runtime conversation may call, the same for every harness: the enabled global and room
 // servers for the session's own conversation, with the root-only ones in a root session's, and the shared ones for a workflow
 // agent that writes. Any other role gets none. current is the checked binding, whose role is the one that counts.
-func (s *Service) runtimeMCP(session store.Session, current store.Conversation) ([]string, error) {
+func (s *Service) runtimeMCPGrants(session store.Session, current store.Conversation) (map[string]contract.Addon, error) {
 	if current.ToolPolicy != "dyna-v1" && current.ToolPolicy != "workflow" {
 		return nil, nil
 	}
 	allowRootOnly := session.Root && current.ToolPolicy == "dyna-v1"
-	grants, err := s.liveMCPGrants(session.Room, session.Root, allowRootOnly)
-	if err != nil {
+	return s.liveMCPGrants(session.Room, session.Root, allowRootOnly)
+}
+
+func (s *Service) runtimeMCP(session store.Session, current store.Conversation) ([]string, error) {
+	grants, err := s.runtimeMCPGrants(session, current)
+	if err != nil || len(grants) == 0 {
 		return nil, err
 	}
 	names := make([]string, 0, len(grants))

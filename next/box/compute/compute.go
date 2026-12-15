@@ -185,9 +185,11 @@ func (e *Executor) Call(ctx context.Context, scope contract.ToolScope, req contr
 		return contract.ToolResult{Content: []contract.ToolContent{{Type: "text", Text: text}}, Structured: structured}
 	}
 	if scope.Agent != "" {
-		if err := e.checkAgentFileScope(scope, req.Tool, args); err != nil {
+		normalizedArgs, err := e.checkAgentFileScope(scope, req.Tool, args)
+		if err != nil {
 			return contract.ToolResult{Error: err.Error()}
 		}
+		args = normalizedArgs
 	}
 	e.mu.Lock()
 	files, ok := e.files[scope.Dir]
@@ -199,7 +201,7 @@ func (e *Executor) Call(ctx context.Context, scope contract.ToolScope, req contr
 	return execute(ctx, files[req.Tool], req, args)
 }
 
-func (e *Executor) checkAgentFileScope(scope contract.ToolScope, tool string, args json.RawMessage) error {
+func (e *Executor) checkAgentFileScope(scope contract.ToolScope, tool string, args json.RawMessage) (json.RawMessage, error) {
 	mount := e.MCPMount
 	if mount == "" {
 		mount = "/box/mcp"
@@ -217,13 +219,20 @@ func (e *Executor) checkAgentFileScope(scope contract.ToolScope, tool string, ar
 			roots = append(roots, extra)
 		}
 	}
-	var target struct {
-		Path string `json:"path"`
+	var rawMap map[string]json.RawMessage
+	_ = json.Unmarshal(args, &rawMap)
+	var rawPath string
+	hasPath := false
+	if rawMap != nil {
+		if pathJSON, ok := rawMap["path"]; ok {
+			if err := json.Unmarshal(pathJSON, &rawPath); err == nil && rawPath != "" {
+				hasPath = true
+			}
+		}
 	}
-	_ = json.Unmarshal(args, &target)
-	p, perr := normalizePiGPath(target.Path, scope.Dir)
+	p, perr := normalizePiGPath(rawPath, scope.Dir)
 	if perr != nil {
-		return perr
+		return nil, perr
 	}
 	cleaned := filepath.Clean(p)
 	resolved := resolvePathBestEffort(p)
@@ -233,34 +242,55 @@ func (e *Executor) checkAgentFileScope(scope contract.ToolScope, tool string, ar
 			inside := err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 			if inside {
 				if tool == "write" || tool == "edit" {
-					return fmt.Errorf("%s is read-only", root)
+					return nil, fmt.Errorf("%s is read-only", root)
 				}
 				if isReadOnlyAgent(scope.Tools) {
-					return fmt.Errorf("a read-only workflow agent cannot read %s", root)
+					return nil, fmt.Errorf("a read-only workflow agent cannot read %s", root)
 				}
-				return nil
+				goto allowed
 			}
 			// Read-only workflow agents must not traverse a parent directory (e.g. /box or /run/dyna)
 			// with recursive tools (grep, find, ls) into /box/mcp or /run/dyna/mcpfs.
 			if isReadOnlyAgent(scope.Tools) && (tool == "grep" || tool == "find" || tool == "ls") {
 				if parentRel, perr := filepath.Rel(candidate, root); perr == nil && parentRel != ".." && !strings.HasPrefix(parentRel, ".."+string(filepath.Separator)) {
-					return fmt.Errorf("a read-only workflow agent cannot search or list %s because it contains %s; narrow the path (for example %s)", candidate, root, scope.Dir)
+					return nil, fmt.Errorf("a read-only workflow agent cannot search or list %s because it contains %s; narrow the path (for example %s)", candidate, root, scope.Dir)
 				}
 			}
 		}
 	}
-	return nil
+allowed:
+	if hasPath {
+		if encoded, err := json.Marshal(cleaned); err == nil {
+			rawMap["path"] = encoded
+			if rewritten, err := json.Marshal(rawMap); err == nil {
+				return rewritten, nil
+			}
+		}
+	}
+	return args, nil
+}
+
+// normalizeUnicodeSpaces mirrors PiG's resolvepath.NormalizeUnicodeSpaces, converting
+// non-standard Unicode spaces (NBSP, thin space, etc.) to ASCII space without trimming.
+func normalizeUnicodeSpaces(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r == '\u00A0' || r == '\u1680' || (r >= '\u2000' && r <= '\u200A') || r == '\u202F' || r == '\u205F' || r == '\u3000' || r == '\uFEFF':
+			return ' '
+		default:
+			return r
+		}
+	}, s)
 }
 
 // normalizePiGPath mirrors PiG's resolveToCwd path normalization (@ prefix stripping,
-// file:// URL decoding, ~ home expansion, and relative resolution against cwd) so
-// workflow-agent scope checks can never disagree with PiG's file tools.
+// Unicode space normalization without TrimSpace, file:// URL decoding, ~ home expansion,
+// and relative resolution against cwd) so checked and executed paths are identical.
 func normalizePiGPath(raw, cwd string) (string, error) {
-	p := strings.TrimSpace(raw)
-	if p == "" {
-		return cwd, nil
+	if raw == "" {
+		return filepath.Clean(cwd), nil
 	}
-	p = strings.TrimPrefix(p, "@")
+	p := normalizeUnicodeSpaces(strings.TrimPrefix(raw, "@"))
 	if strings.HasPrefix(p, "file://") {
 		u, err := url.Parse(p)
 		if err != nil || u.Path == "" {

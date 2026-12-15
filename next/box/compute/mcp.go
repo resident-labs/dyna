@@ -192,8 +192,11 @@ func (s *Server) mcpResponse(ctx, box context.Context, call contract.ComputeMCP)
 	if err != nil {
 		return nil, &contract.Error{Code: contract.ErrInvalid, Message: "an MCP body is one JSON-RPC message: " + err.Error()}
 	}
-	session, err := s.upstream(ctx, box, call.Server)
+	session, _, err := s.upstreamBound(ctx, box, call.Server, false, true, call.Binding)
 	if err != nil {
+		if errors.Is(err, errMCPStale) {
+			return nil, &contract.Error{Code: contract.ErrStale, Message: fmt.Sprintf("MCP server %s binding is stale; retry after refresh", call.Server)}
+		}
 		return nil, &contract.Error{Code: contract.ErrUnavailable, Message: fmt.Sprintf("MCP server %s did not start: %v", call.Server, err)}
 	}
 	request, ok := message.(*jsonrpc.Request)

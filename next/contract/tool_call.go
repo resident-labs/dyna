@@ -140,8 +140,9 @@ type ComputeCall struct {
 
 // ComputeMCP is a body for the room MCP server named Server, as the runtime sent it.
 type ComputeMCP struct {
-	Server string          `json:"server"`
-	Body   json.RawMessage `json:"body"`
+	Server  string          `json:"server"`
+	Binding string          `json:"binding,omitempty"`
+	Body    json.RawMessage `json:"body"`
 }
 
 // ComputeAnswerRequest answers one ComputeCall. Error is a call the box refused; otherwise the field of the call's kind holds

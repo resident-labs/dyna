@@ -52,8 +52,11 @@ type Daemon struct {
 	cfg DaemonConfig
 	fs  *FS
 
-	mu    sync.Mutex
-	boxes map[string]*boxBridge
+	// lifecycleMu serializes RegisterScope, UnregisterScope, and closeAllBoxes without
+	// ever blocking live readResource lookups (which only take the short mu lock).
+	lifecycleMu sync.Mutex
+	mu          sync.Mutex
+	boxes       map[string]*boxBridge
 }
 
 // ResourceRequest is pushed over a box's NDJSON stream when a FUSE reader opens a resource or cancels it.
@@ -72,9 +75,9 @@ func NewDaemon(cfg DaemonConfig) *Daemon {
 		boxes: map[string]*boxBridge{},
 	}
 	d.fs = New(Options{
-		Driver:                  cfg.Driver,
-		Timeout:                 cfg.Timeout,
-		ReadResourceWithBinding: d.readResourceBound,
+		Driver:       cfg.Driver,
+		Timeout:      cfg.Timeout,
+		ReadResource: d.readResource,
 	})
 	return d
 }
@@ -151,6 +154,8 @@ func (d *Daemon) ScopeServerTools(scope string) (bool, map[string]bool) {
 }
 
 func (d *Daemon) closeAllBoxes() {
+	d.lifecycleMu.Lock()
+	defer d.lifecycleMu.Unlock()
 	d.mu.Lock()
 	bridges := make([]*boxBridge, 0, len(d.boxes))
 	for id, b := range d.boxes {
@@ -159,27 +164,53 @@ func (d *Daemon) closeAllBoxes() {
 	}
 	d.mu.Unlock()
 	for _, b := range bridges {
-		b.close()
 		d.fs.Remove(b.scope)
+		b.close()
 	}
 }
 
-// RegisterScope ensures scope exists in the FUSE tree (empty initially so Podman can bind-mount it)
-// and has an isolated Unix socket at <SocketsDir>/<scope>/mcpfs.sock.
+// RegisterScope ensures scope is registered with an isolated Unix socket and single-scope
+// FUSE submount at <SocketsDir>/<scope>/tree. An already-registered healthy scope is reused
+// untouched (never unmounted). Stale mount cleanup runs ONLY for a missing scope before MkdirAll.
 func (d *Daemon) RegisterScope(scope string) (string, error) {
 	if scope == "" || component(scope) != scope {
 		return "", fmt.Errorf("invalid scope ID %q", scope)
 	}
+	d.lifecycleMu.Lock()
+	defer d.lifecycleMu.Unlock()
+
 	d.mu.Lock()
-	defer d.mu.Unlock()
-	if existing := d.boxes[scope]; existing != nil {
-		return existing.socketPath, nil
+	existing := d.boxes[scope]
+	d.mu.Unlock()
+	if existing != nil {
+		if existing.healthy(d.cfg.SkipMount) {
+			return existing.socketPath, nil
+		}
+		// Previously registered mount died (e.g. external unmount); tear down cleanly before remounting.
+		d.mu.Lock()
+		delete(d.boxes, scope)
+		d.mu.Unlock()
+		d.fs.Remove(scope)
+		existing.close()
+	}
+
+	dir := filepath.Join(d.cfg.SocketsDir, scope)
+	treeDir := filepath.Join(dir, "tree")
+	if !d.cfg.SkipMount {
+		// Clean up any stale/disconnected FUSE mountpoint left by an earlier crashed daemon
+		// BEFORE os.MkdirAll(treeDir) (since MkdirAll itself fails with ENOTCONN on a dead mount).
+		if _, lerr := os.Lstat(treeDir); lerr != nil && !errors.Is(lerr, os.ErrNotExist) {
+			_ = exec.Command("fusermount3", "-uz", "--", treeDir).Run()
+		}
 	}
 	if err := d.fs.Replace(scope, nil); err != nil {
 		return "", err
 	}
-	dir := filepath.Join(d.cfg.SocketsDir, scope)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
+		d.fs.Remove(scope)
+		return "", err
+	}
+	if err := os.MkdirAll(treeDir, 0o755); err != nil {
 		d.fs.Remove(scope)
 		return "", err
 	}
@@ -201,18 +232,10 @@ func (d *Daemon) RegisterScope(scope string) (string, error) {
 		d.fs.Remove(scope)
 		return "", err
 	}
-	treeDir := filepath.Join(dir, "tree")
-	if err := os.MkdirAll(treeDir, 0o755); err != nil {
-		_ = listener.Close()
-		_ = os.Remove(sockPath)
-		d.fs.Remove(scope)
-		return "", err
-	}
 	var mounted *fuse.Server
 	if !d.cfg.SkipMount {
 		mounted, err = d.fs.Mount(treeDir, scope)
 		if err != nil {
-			// Bounded recovery on next start after an earlier daemon crash left a dead mountpoint.
 			_ = exec.Command("fusermount3", "-uz", "--", treeDir).Run()
 			mounted, err = d.fs.Mount(treeDir, scope)
 		}
@@ -223,23 +246,39 @@ func (d *Daemon) RegisterScope(scope string) (string, error) {
 			return "", fmt.Errorf("mount scope %s at %s: %w", scope, treeDir, err)
 		}
 	}
-	bridge := newBoxBridge(d.fs, scope, sockPath, listener, mounted)
+	bridge := newBoxBridge(d.fs, scope, sockPath, treeDir, listener, mounted)
+	d.mu.Lock()
 	d.boxes[scope] = bridge
+	d.mu.Unlock()
 	bridge.start()
 	return sockPath, nil
 }
 
-// UnregisterScope retires a box's scope binding and closes its per-box socket.
+// UnregisterScope retires a box's scope binding, releases lookup mutex before unmounting so
+// in-flight FUSE callbacks drain cleanly without deadlocking, and owns directory cleanup.
 func (d *Daemon) UnregisterScope(scope string) {
+	if scope == "" || component(scope) != scope {
+		return
+	}
+	d.lifecycleMu.Lock()
+	defer d.lifecycleMu.Unlock()
+
 	d.mu.Lock()
 	bridge := d.boxes[scope]
 	delete(d.boxes, scope)
 	d.mu.Unlock()
+
+	d.fs.Remove(scope)
 	if bridge != nil {
 		bridge.close()
 	}
-	d.fs.Remove(scope)
-	if scope != "" && component(scope) == scope && d.cfg.SocketsDir != "" {
+	if d.cfg.SocketsDir != "" {
+		if !d.cfg.SkipMount {
+			treeDir := filepath.Join(d.cfg.SocketsDir, scope, "tree")
+			if _, lerr := os.Lstat(treeDir); lerr != nil && !errors.Is(lerr, os.ErrNotExist) {
+				_ = exec.Command("fusermount3", "-uz", "--", treeDir).Run()
+			}
+		}
 		_ = os.RemoveAll(filepath.Join(d.cfg.SocketsDir, scope))
 	}
 }
@@ -281,11 +320,7 @@ func (d *Daemon) controlHandler() http.Handler {
 	return mux
 }
 
-func (d *Daemon) readResource(ctx context.Context, scope, server, uri string) (io.ReadCloser, error) {
-	return d.readResourceBound(ctx, scope, server, "", uri)
-}
-
-func (d *Daemon) readResourceBound(ctx context.Context, scope, server, binding, uri string) (io.ReadCloser, error) {
+func (d *Daemon) readResource(ctx context.Context, scope, server, binding, uri string) (io.ReadCloser, error) {
 	d.mu.Lock()
 	bridge := d.boxes[scope]
 	d.mu.Unlock()
@@ -299,6 +334,7 @@ type boxBridge struct {
 	fs         *FS
 	scope      string
 	socketPath string
+	treeDir    string
 	listener   net.Listener
 	mounted    *fuse.Server
 	server     *http.Server
@@ -315,17 +351,36 @@ type pendingResource struct {
 	pw    *io.PipeWriter
 }
 
-func newBoxBridge(fsys *FS, scope, socketPath string, listener net.Listener, mounted *fuse.Server) *boxBridge {
+func newBoxBridge(fsys *FS, scope, socketPath, treeDir string, listener net.Listener, mounted *fuse.Server) *boxBridge {
 	b := &boxBridge{
 		fs:         fsys,
 		scope:      scope,
 		socketPath: socketPath,
+		treeDir:    treeDir,
 		listener:   listener,
 		mounted:    mounted,
 		pending:    map[string]*pendingResource{},
 	}
 	b.server = &http.Server{Handler: b.handler()}
 	return b
+}
+
+func (b *boxBridge) healthy(skipMount bool) bool {
+	b.mu.Lock()
+	closed := b.closed
+	b.mu.Unlock()
+	if closed {
+		return false
+	}
+	if info, err := os.Stat(b.socketPath); err != nil || info.Mode()&os.ModeSocket == 0 {
+		return false
+	}
+	if !skipMount {
+		if info, err := os.Stat(b.treeDir); err != nil || !info.IsDir() {
+			return false
+		}
+	}
+	return true
 }
 
 func (b *boxBridge) start() {
@@ -351,7 +406,9 @@ func (b *boxBridge) close() {
 	}
 	_ = b.server.Close()
 	if b.mounted != nil {
-		_ = b.mounted.Unmount()
+		if err := b.mounted.Unmount(); err != nil && b.treeDir != "" {
+			_ = exec.Command("fusermount3", "-uz", "--", b.treeDir).Run()
+		}
 	}
 	_ = os.Remove(b.socketPath)
 }
@@ -549,6 +606,23 @@ func unixHTTPClient(socketPath string) *http.Client {
 			},
 		},
 	}
+}
+
+// Health verifies that a host mcpfs daemon is actively serving GET /v1/health on controlSocket.
+func Health(ctx context.Context, controlSocket string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://mcpfs/v1/health", nil)
+	if err != nil {
+		return err
+	}
+	resp, err := unixHTTPClient(controlSocket).Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("mcpfs health: status %d", resp.StatusCode)
+	}
+	return nil
 }
 
 // Register registers scope with a running host mcpfs daemon over its host-only control socket.

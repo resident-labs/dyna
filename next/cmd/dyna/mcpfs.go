@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 
 	"github.com/resident-labs/dyna/box/mcpfs"
@@ -52,7 +51,13 @@ func mcpfsCommand() *cobra.Command {
 	unregister.Flags().StringVar(&unregControl, "control", "", "Host-only control Unix socket path")
 	unregister.Flags().StringVar(&unregScope, "scope", "", "Box scope ID to unregister")
 
-	cmd.AddCommand(mount, register, unregister)
+	var healthControl string
+	health := &cobra.Command{Use: "health", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		return mcpfs.Health(cmd.Context(), healthControl)
+	}}
+	health.Flags().StringVar(&healthControl, "control", "", "Host-only control Unix socket path")
+
+	cmd.AddCommand(mount, health, register, unregister)
 	return cmd
 }
 
@@ -343,18 +348,9 @@ func mcpSearchCommand(get func() *socketClient) *cobra.Command {
 		Short:              "Search authorized MCP tools, resources, and skills (shared /box/mcp or engine-authorized scope)",
 		DisableFlagParsing: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			// Explicit index mode (`--index FILE ...`) or mounted /box/mcp/search wrapper
-			// (`exec dyna mcp search "$0" "$@"`) runs locally without an engine roundtrip.
-			// Ordinary queries such as `dyna mcp search README.md` never treat workspace files as index scripts.
-			if len(args) >= 2 && args[0] == "--index" {
-				if err := mcpfs.Search(args[1:], cmd.OutOrStdout()); err != nil {
-					cmd.SilenceErrors = true
-					fmt.Fprintln(cmd.ErrOrStderr(), err.Error())
-					return commandExit(2)
-				}
-				return nil
-			}
-			if len(args) >= 2 && isMCPSearchScript(args[0]) {
+			// Explicit index mode (`--index FILE ...`, emitted by /box/mcp/search) runs locally
+			// without an engine roundtrip. Direct queries always query /v1/mcp.catalog.
+			if len(args) >= 1 && args[0] == "--index" {
 				if err := mcpfs.Search(args, cmd.OutOrStdout()); err != nil {
 					cmd.SilenceErrors = true
 					fmt.Fprintln(cmd.ErrOrStderr(), err.Error())
@@ -383,23 +379,4 @@ func mcpSearchCommand(get func() *socketClient) *cobra.Command {
 			return nil
 		},
 	}
-}
-
-func isMCPSearchScript(p string) bool {
-	if p == "" || strings.HasPrefix(p, "-") {
-		return false
-	}
-	info, err := os.Stat(p)
-	if err != nil || !info.Mode().IsRegular() {
-		return false
-	}
-	f, err := os.Open(p)
-	if err != nil {
-		return false
-	}
-	defer f.Close()
-	buf := make([]byte, 128)
-	n, _ := f.Read(buf)
-	head := string(buf[:n])
-	return strings.HasPrefix(head, "#!/bin/bash\nexec ") && strings.Contains(head, ` search "$0" "$@"`)
 }

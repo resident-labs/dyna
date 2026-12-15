@@ -22,7 +22,7 @@ Print matching paths relative to the mount root.`
 // entirely in the box, with no engine call or resource reads.
 func searchScript(driver string, root *entry) []byte {
 	var b bytes.Buffer
-	fmt.Fprintf(&b, "#!/bin/bash\nexec %s search \"$0\" \"$@\"\n", driver)
+	fmt.Fprintf(&b, "#!/bin/bash\nexec %s search --index \"$0\" \"$@\"\n", driver)
 	enc := json.NewEncoder(&b)
 	var visit func(ns, p string, e *entry)
 	visit = func(ns, p string, e *entry) {
@@ -60,9 +60,12 @@ func searchScript(driver string, root *entry) []byte {
 	return b.Bytes()
 }
 
-// Search handles argv after `dyna mcp search`: the mounted script path,
+// Search handles argv after `dyna mcp search`: optional `--index`, the mounted script path,
 // then its user arguments. Results follow namespace and directory order.
 func Search(args []string, stdout io.Writer) error {
+	if len(args) > 0 && args[0] == "--index" {
+		args = args[1:]
+	}
 	if len(args) == 0 {
 		return errors.New(searchUsage)
 	}
