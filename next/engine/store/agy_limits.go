@@ -15,7 +15,6 @@ import (
 // The original agy_limits table holds both ACP providers' account gates.
 // IDs are provider-specific. Keep the later reset and notify once per hold.
 func (s *Store) limitACP(ctx context.Context, tx *sql.Tx, event contract.Event, seconds int64) (private.Activation, error) {
-	until := event.Time.Add(time.Duration(seconds) * time.Second)
 	ended := event.Body.(contract.TurnEnded)
 	served, err := sessionConversation(ctx, tx, ended.Session)
 	a := served.Activation
@@ -29,33 +28,48 @@ func (s *Store) limitACP(ctx context.Context, tx *sql.Tx, event contract.Event, 
 			return a, err
 		}
 	}
-	account := a.Account
+	return a, s.recordACPLimit(ctx, tx, a.Provider, a.Account, event.Room, event.Time, seconds)
+}
+
+// Record the hold with the winning session or workflow agent result.
+// Neither a concurrent refusal nor an acknowledgment retry posts twice.
+func (s *Store) recordACPLimit(ctx context.Context, tx *sql.Tx, provider contract.AccountProvider, account contract.AccountID, room contract.RoomID, now time.Time, seconds int64) error {
+	until := now.Add(time.Duration(seconds) * time.Second)
 	var previous int64
-	err = tx.QueryRowContext(ctx, "SELECT until FROM agy_limits WHERE account=?", account).Scan(&previous)
+	err := tx.QueryRowContext(ctx, "SELECT until FROM agy_limits WHERE account=?", account).Scan(&previous)
 	if err != nil && err != sql.ErrNoRows {
-		return a, err
+		return err
 	}
 	if _, err := tx.ExecContext(ctx, "INSERT INTO agy_limits(account,until) VALUES(?,?) ON CONFLICT(account) DO UPDATE SET until=MAX(until,excluded.until)", account, until.UnixMilli()); err != nil {
-		return a, err
+		return err
 	}
-	if previous > event.Time.UnixMilli() {
-		return a, nil
+	if previous > now.UnixMilli() {
+		return nil
 	}
 	var id [16]byte
 	if _, err := rand.Read(id[:]); err != nil {
-		return a, err
+		return err
 	}
 	format := "15:04"
-	if until.UTC().Format("2006-01-02") != event.Time.UTC().Format("2006-01-02") {
+	if until.UTC().Format("2006-01-02") != now.UTC().Format("2006-01-02") {
 		format = "Jan 2, 15:04"
 	}
 	name := "Antigravity"
-	if a.Provider == contract.ProviderVibe {
+	if provider == contract.ProviderVibe {
 		name = "Vibe"
 	}
 	notice := contract.NoticePosted{Text: fmt.Sprintf("%s quota reached. This account resets at %s UTC. Work can resume sooner on another eligible account.", name, until.UTC().Format(format))}
-	_, err = s.AppendEvent(tx, contract.Event{ID: contract.EventID("ev_" + hex.EncodeToString(id[:])), Room: event.Room, Time: event.Time, From: contract.Principal{Kind: contract.PrincipalEngine}, Body: notice})
-	return a, err
+	_, err = s.AppendEvent(tx, contract.Event{ID: contract.EventID("ev_" + hex.EncodeToString(id[:])), Room: room, Time: now, From: contract.Principal{Kind: contract.PrincipalEngine}, Body: notice})
+	return err
+}
+
+func acpLimited(ctx context.Context, tx *sql.Tx, a private.Activation, now time.Time) (bool, error) {
+	if a.Provider != contract.ProviderAgy && a.Provider != contract.ProviderVibe {
+		return false, nil
+	}
+	var limited bool
+	err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM agy_limits WHERE account=? AND until>?)", a.Account, now.UnixMilli()).Scan(&limited)
+	return limited, err
 }
 
 // After a reset, recheck pending work on connected sessions. The normal

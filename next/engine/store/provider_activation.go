@@ -412,8 +412,8 @@ func (s *Store) PublishProviderActivation(ctx context.Context, attempt private.A
 					return err
 				}
 			}
-			var limited bool
-			if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM agy_limits WHERE account=? AND until>?)", attempt.Account, now.UnixMilli()).Scan(&limited); err != nil {
+			limited, err := acpLimited(ctx, tx, attempt, now)
+			if err != nil {
 				return err
 			}
 			if !limited {

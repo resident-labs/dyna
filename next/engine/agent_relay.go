@@ -50,7 +50,7 @@ func (s *Service) admitAgent(ctx context.Context, session store.Session, req con
 				problem = workspaceChangedBeforeBinding
 				return nil
 			}
-			bound, err = s.store.DispatchAgent(ctx, session.ID, req, generation, admission, snapshot.Harness, snapshot.CompactTokens)
+			bound, err = s.store.DispatchAgent(ctx, session.ID, req, generation, admission, snapshot.Harness, snapshot.CompactTokens, s.now())
 			return err
 		})
 		if problem != nil {

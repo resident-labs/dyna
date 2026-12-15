@@ -260,6 +260,7 @@ func TestAgyQuotaTransferConfirmsWeeklyExhaustionAfterDenial(t *testing.T) {
 	writeFile(t, s.layout.HostAgyToken(other), "other")
 	binary := s.layout.HostAgyBinary()
 	writeFile(t, binary, `#!/bin/sh
+echo usage >> "$0.reads"
 weekly=0.75
 if grep -q SENTINEL "$HOME/.gemini/antigravity-cli/antigravity-oauth-token" && test -e "$0.denied"; then weekly=0; fi
 cat <<EOF
@@ -282,6 +283,13 @@ EOF
 		t.Fatal("meter alone moved account", err)
 	}
 	first := failACPQuota(t, r, contract.HarnessAgy)
+	sqlExec(t, r.st, "INSERT INTO agy_limits(account,until) VALUES(?,?)", other, time.Now().Add(time.Hour).UnixMilli())
+	if err := r.actions.checkQuota(r.ctx); err != nil || file(binary+".reads") != "usage\n" {
+		t.Fatal("read remote usage with no eligible alternative", err)
+	}
+	if err := r.st.ClearACPLimit(r.ctx, other, time.Now()); err != nil {
+		t.Fatal(err)
+	}
 	if err := r.actions.checkQuota(r.ctx); err != nil {
 		t.Fatal(err)
 	}

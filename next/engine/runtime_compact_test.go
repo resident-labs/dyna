@@ -123,7 +123,7 @@ func TestCompactRuntimeScopesWorkflowHistory(t *testing.T) {
 			req.Grant = &contract.Workflow2AgentGrant{Cwd: "/tmp/test"}
 		})
 		turn := contract.AgentTurn{ID: started.Agent, Run: run, Node: name, Name: name, Dir: "/tmp/test", Profile: contract.WorkflowProfile{Name: "fast"}, Tools: contract.AgentTools, Post: true, Persist: true}
-		c, err := r.st.DispatchAgent(r.ctx, r.child, contract.AgentDispatchRequest{Workspace: "workspace", Turn: turn}, "gen", store.Admission{Profile: "fast"}, contract.HarnessPig, 0)
+		c, err := r.st.DispatchAgent(r.ctx, r.child, contract.AgentDispatchRequest{Workspace: "workspace", Turn: turn}, "gen", store.Admission{Profile: "fast"}, contract.HarnessPig, 0, r.now())
 		if err != nil {
 			t.Fatal(err)
 		}

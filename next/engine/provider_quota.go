@@ -155,12 +155,6 @@ func (a *AccountActions) acpQuotaTarget(ctx context.Context, current private.Act
 	if err != nil || limits[current.Account].IsZero() {
 		return contract.Account{}, err
 	}
-	if current.Provider == contract.ProviderAgy {
-		spent, _ := a.geminiQuota(ctx, current.Account)
-		if !spent {
-			return contract.Account{}, nil
-		}
-	}
 	accounts, err := a.acpAccounts(ctx, current.Provider)
 	if err != nil {
 		return contract.Account{}, err
@@ -171,6 +165,10 @@ func (a *AccountActions) acpQuotaTarget(ctx context.Context, current private.Act
 			continue
 		}
 		if current.Provider == contract.ProviderAgy {
+			// Don't poll the provider when there's nowhere to switch.
+			if spent, _ := a.geminiQuota(ctx, current.Account); !spent {
+				return contract.Account{}, nil
+			}
 			_, available := a.geminiQuota(ctx, target.ID)
 			if !available {
 				continue

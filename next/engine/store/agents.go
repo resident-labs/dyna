@@ -69,6 +69,11 @@ func (s *Store) EndAgent(ctx context.Context, session contract.SessionID, ended 
 			return err
 		}
 		changed = true
+		if ended.QuotaAccount != "" {
+			if err := s.recordACPLimit(ctx, tx, ended.QuotaProvider, ended.QuotaAccount, ended.QuotaRoom, at, ended.ModelRetryAfterSeconds); err != nil {
+				return err
+			}
+		}
 		_, err = tx.ExecContext(ctx, "DELETE FROM agent_conversations WHERE session=? AND agent=? AND (? OR name LIKE 'once-%')", session, id, ended.Abandoned)
 		return err
 	})

@@ -275,6 +275,9 @@ func (s *Service) commitAgentEnd(ctx context.Context, caller contract.Principal,
 		}
 		s.relays.mu.Unlock()
 	}
+	if req.QuotaProvider == contract.ProviderAgy {
+		s.providerGate.agy.ClearUsageCache(req.QuotaAccount)
+	}
 	changed, err := s.store.EndAgent(ctx, caller.Session, req, s.now())
 	if err != nil {
 		return contract.AgentEndedResponse{}, failure(err)
@@ -285,6 +288,8 @@ func (s *Service) commitAgentEnd(ctx context.Context, caller contract.Principal,
 	if relay != nil {
 		s.relays.mu.Lock()
 		relay.ready = false
+		// The workflow receives the ordinary failure, not a retry instruction.
+		req.ModelRetryAfterSeconds = 0
 		relay.ended <- req
 		s.relays.mu.Unlock()
 	} else if req.Abandoned {

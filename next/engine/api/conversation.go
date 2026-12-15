@@ -288,6 +288,9 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 		conversationCall(mux, contract.MethodAgentEnded, pinCheck, func(req contract.AgentEndedRequest) (Pin, *contract.Error) {
 			return Pin{Turn: contract.TurnID(req.ID)}, namesTurn(contract.TurnID(req.ID))
 		}, func(ctx context.Context, req contract.AgentEndedRequest) (contract.AgentEndedResponse, *contract.Error) {
+			if acp && req.Outcome == contract.TurnFailed && req.ModelRetryAfterSeconds > 0 && req.ModelRetryAfterSeconds <= contract.MaxModelQuotaResetSeconds {
+				req.QuotaRoom, req.QuotaProvider, req.QuotaAccount = c.Room, c.Activation.Provider, c.Activation.Account
+			}
 			response, problem := a.service.AgentEnded(ctx, caller, req)
 			if problem == nil && link != nil {
 				link.Settled(contract.TurnID(req.ID))

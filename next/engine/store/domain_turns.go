@@ -623,11 +623,9 @@ func (s *Store) DispatchConversation(ctx context.Context, session contract.Sessi
 		if err := s.CheckAdmission(ctx, tx, plan.Admission); err != nil {
 			return err
 		}
-		var limited bool
-		if a := plan.Binding.Activation; a.Provider == contract.ProviderAgy || a.Provider == contract.ProviderVibe {
-			if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM agy_limits WHERE account=? AND until>?)", a.Account, started.Time.UnixMilli()).Scan(&limited); err != nil {
-				return err
-			}
+		limited, err := acpLimited(ctx, tx, plan.Binding.Activation, started.Time)
+		if err != nil {
+			return err
 		}
 		// Finish the old local turn on its original route, but keep new
 		// inputs for the governed conversation after the box restarts.
