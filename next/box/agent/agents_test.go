@@ -77,9 +77,16 @@ func requestTools(t *testing.T, r pigtest.Request) []string {
 	t.Helper()
 	var names []string
 	for _, raw := range r.Tools {
-		var tool struct{ Name string }
+		var tool struct {
+			Name     string
+			Deferred bool `json:"defer_loading"`
+		}
 		if err := json.Unmarshal(raw, &tool); err != nil {
 			t.Fatal(err)
+		}
+		// Anthropic's inert cache marker is never a callable tool.
+		if tool.Name == "__pi_deferred_placeholder__" && tool.Deferred {
+			continue
 		}
 		names = append(names, tool.Name)
 	}
@@ -556,5 +563,39 @@ func TestLostAgentDispatchRetiresTheAttemptWithoutReplay(t *testing.T) {
 		}
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
+	}
+}
+
+func TestLocalWorkflowGitHubReadNeedsExplicitGrant(t *testing.T) {
+	model := pigtest.NewModel([]pigtest.Block{{Tool: "github_read", Input: `{"tool":"list_branches","arguments":{"owner":"o","repo":"r"}}`}}, []pigtest.Block{{Text: "done"}})
+	dir := pigtest.AgentDir(t, model, "")
+	var models ModelsConfig
+	data, err := os.ReadFile(filepath.Join(dir, "models.json"))
+	if err != nil || json.Unmarshal(data, &models) != nil {
+		t.Fatal("model fixture", err)
+	}
+	box := agentBox{AgentDir: dir, Workdir: t.TempDir(), Core: "core", GitHub: conversationClient(t, fixtureGitHubRead(t, "attempt"))}
+	turn := workflowTurn("attempt", "list branches")
+	for _, tools := range [][]string{nil, {}, {"read", "+bash"}, {"read", "codemode"}} {
+		turn.Tools = tools
+		if _, err := openAgent(t.Context(), box, models, turn, t.TempDir(), nil, func() {}); err == nil {
+			t.Fatalf("accepted malformed grant: %v", tools)
+		}
+	}
+	turn.Tools = contract.AgentReadOnlyTools
+	h, err := openAgent(t.Context(), box, models, turn, t.TempDir(), nil, func() {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	if _, err := h.Start(t.Context(), "attempt", []contract.TurnInput{{Text: turn.Prompt}}, func() {}); err != nil {
+		t.Fatal(err)
+	}
+	requests := model.Requests()
+	if len(requests) != 2 || !strings.Contains(requests[1].AllText(), "fixture-branch") || !strings.Contains(requests[1].AllText(), "outside source=") {
+		t.Fatalf("no marked GitHub result: %v", requests)
+	}
+	if got := requestTools(t, requests[0]); !slices.Equal(got, []string{"find", "github_read", "grep", "ls", "read"}) {
+		t.Fatal(got)
 	}
 }

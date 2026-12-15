@@ -58,13 +58,7 @@ func TestEnableCoreToolsMarksFiveEagerAndSelfContainedBash(t *testing.T) {
 		}
 	}
 
-	// Legacy and narrower callers that do not enable core tools must not carry alwaysLoad metadata.
-	legacySrv := New(nil, func() contract.TurnID { return "t1" }, nil)
-	for _, tool := range legacySrv.Tools() {
-		if len(tool.Meta) != 0 {
-			t.Fatalf("legacy tool %q unexpectedly has _meta: %+v", tool.Name, tool.Meta)
-		}
-	}
+	// Narrow roles do not receive main-session guidance.
 	narrowSrv := New(nil, func() contract.TurnID { return "t1" }, contract.AgentReadOnlyTools)
 	for _, tool := range narrowSrv.Tools() {
 		if len(tool.Meta) != 0 {

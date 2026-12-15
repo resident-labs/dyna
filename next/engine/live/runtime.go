@@ -5,7 +5,6 @@ import (
 	"errors"
 	"maps"
 	"slices"
-	"sync/atomic"
 	"time"
 
 	"github.com/resident-labs/dyna/contract"
@@ -26,26 +25,6 @@ type RuntimeLink struct {
 	idle                  *time.Timer
 	activation            int64 // installation-wide generation, not an account ID
 	keepUntil             time.Time
-	toolMode              atomic.Value // contract.ToolMode
-}
-
-// SetToolMode records the actual tool surface mode reported by the live worker on /v1/box/channel.
-func (l *RuntimeLink) SetToolMode(mode contract.ToolMode) {
-	if l == nil {
-		return
-	}
-	l.toolMode.Store(mode)
-}
-
-// ToolMode returns the live worker's reported tool mode, defaulting to legacy when unreported.
-func (l *RuntimeLink) ToolMode() contract.ToolMode {
-	if l == nil {
-		return contract.ToolModeLegacy
-	}
-	if mode, ok := l.toolMode.Load().(contract.ToolMode); ok && mode == contract.ToolModeCore {
-		return contract.ToolModeCore
-	}
-	return contract.ToolModeLegacy
 }
 
 func (s *Session) Runtime() *RuntimeLink { return s.runtime }

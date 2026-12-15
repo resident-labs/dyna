@@ -19,11 +19,7 @@ const AllowedMCPServersEnv = "DYNA_ALLOWED_MCP_SERVERS"
 // SearchWebEnv passes an ordinary session's explicit agy search grant to its hook.
 const SearchWebEnv = "DYNA_AGY_SEARCH_WEB"
 
-// CoreToolsEnv marks core-tools-only agy sessions so the hook never suggests legacy tool_search or call_mcp_tool.
-const CoreToolsEnv = "DYNA_AGY_CORE_TOOLS"
-
-const hookDenyReason = "This tool is disabled; use call_mcp_tool with a configured MCP server."
-const coreHookDenyReason = "This tool is disabled; use the configured sandbox MCP tools (mcp_sandbox_read, mcp_sandbox_write, mcp_sandbox_edit, mcp_sandbox_bash, mcp_sandbox_job)."
+const hookDenyReason = "This tool is disabled. Use a configured MCP tool."
 
 // Resolve this deployment's binary rather than assuming a box mount inside
 // the runtime container. Missing allowlist or unavailable hook means deny.
@@ -74,11 +70,7 @@ func allowedMCPServers(servers []MCPServer) []string {
 // EvaluateHookInput evaluates one PreToolUse hook stdin payload against the allowlist.
 // Invalid JSON or missing tool names fail closed.
 func EvaluateHookInput(raw []byte, allowedServers []string) HookDecision {
-	coreTools := os.Getenv(CoreToolsEnv) == "1"
 	deny := HookDecision{Decision: "deny", Reason: hookDenyReason}
-	if coreTools {
-		deny.Reason = coreHookDenyReason
-	}
 	var top map[string]json.RawMessage
 	if json.Unmarshal(raw, &top) != nil || top == nil {
 		return deny
@@ -103,13 +95,7 @@ func EvaluateHookInput(raw []byte, allowedServers []string) HookDecision {
 		return HookDecision{Decision: "allow"}
 	}
 	if name == "read_file" && slices.Contains(allowedServers, "sandbox") {
-		if coreTools {
-			deny.Reason = `Native reads are disabled. For workspace files use mcp_sandbox_read with {"path":"..."}.`
-		} else {
-			// Legacy mode: the CLI points at runtime-local schema files even when the session
-			// has no filesystem access there. Give the equivalent scoped lookup.
-			deny.Reason = `Native reads are disabled. For .../mcp/SERVER/TOOL.json use call_mcp_tool {"ServerName":"sandbox","ToolName":"tool_search","Arguments":{"server":"SERVER","tool":"TOOL"}}. For workspace files use sandbox read with {"path":"..."}.`
-		}
+		deny.Reason = `Native reads are disabled. Use mcp_sandbox_read with {"path":"..."} for workspace files.`
 	}
 	return deny
 }

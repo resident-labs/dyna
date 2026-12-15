@@ -61,7 +61,7 @@ func TestLocalPiGMigratesOnReconnectOrStoppedStart(t *testing.T) {
 				t.Fatal(err)
 			}
 			start.Time = start.Time.Add(time.Second)
-			d, err := s.dispatchConversation(ctx, sid, "new", start, false, false, "")
+			d, err := s.dispatchConversation(contract.WithComputeCoreReady(ctx, true), sid, "new", start, false, false, "")
 			if err != nil || d.Turn != "new" || d.Conversation.Activation != activation || len(d.Inputs) != 1 || s.Stale(sid) {
 				t.Fatalf("dispatch: %+v %v", d, err)
 			}
@@ -82,7 +82,7 @@ func TestLocalPiGDrainsBeforeChangingProfile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	first, err := s.dispatchConversation(ctx, "s3", "local", start, false, false, "")
+	first, err := s.dispatchConversation(contract.WithComputeCoreReady(ctx, true), "s3", "local", start, false, false, "")
 	if err != nil || first.Turn != "local" {
 		t.Fatalf("local: %+v %v", first, err)
 	}
@@ -115,7 +115,7 @@ func TestLocalPiGDrainsBeforeChangingProfile(t *testing.T) {
 	}
 	refused(t, second(r.grant("s3", nil, "glm-5.3")), "runtime_inactive")
 	wakeSession(t, s, ctx, "r", "s3")
-	replay, err := s.dispatchConversation(ctx, "s3", "next", start, true, false, "")
+	replay, err := s.dispatchConversation(contract.WithComputeCoreReady(ctx, true), "s3", "next", start, true, false, "")
 	if err != nil || replay.Conversation != first.Conversation || len(replay.Inputs) != 1 || replay.Inputs[0].Seq != first.Inputs[0].Seq {
 		t.Fatalf("drain: %+v %v", replay, err)
 	}
@@ -130,7 +130,7 @@ func TestLocalPiGDrainsBeforeChangingProfile(t *testing.T) {
 	}
 	handle.SetChannel(live.NewChannel(func() {}))
 	handle.Unlock()
-	held, err := s.dispatchConversation(ctx, "s3", "held", start, true, false, "")
+	held, err := s.dispatchConversation(contract.WithComputeCoreReady(ctx, true), "s3", "held", start, true, false, "")
 	if err != nil || held.Conversation != first.Conversation || len(held.Inputs) != 1 || held.Inputs[0].Seq != first.Inputs[0].Seq || !s.Stale("s3") {
 		t.Fatalf("held drain: %+v %v", held, err)
 	}

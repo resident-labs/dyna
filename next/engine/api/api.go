@@ -77,12 +77,12 @@ func (a *API) SetGitHubRoomRead(route func(contract.RoomID) http.Handler) { a.gi
 // SetGHRoute configures the stock GitHub CLI proxy on authenticated box sockets.
 func (a *API) SetGHRoute(route func(contract.RoomID) http.Handler) { a.gh = route }
 
-func (a *API) githubTools(c Caller, w http.ResponseWriter, r *http.Request, readOnly, work bool) {
+func (a *API) githubRead(c Caller, w http.ResponseWriter, r *http.Request) {
 	var handler http.Handler
 	if held, ok := a.service.(interface{ GitHubTools() http.Handler }); ok {
 		handler = held.GitHubTools()
 	}
-	a.serveGitHub(c, w, r, handler, readOnly, work)
+	a.serveGitHub(c, w, r, handler, true, true)
 }
 
 // MCP and stock gh both get the socket's identity and current grant, never one from the request.
@@ -439,7 +439,7 @@ func (a *API) handler(c Caller) http.Handler {
 			writeError(w, forbidden())
 			return
 		}
-		ctx := contract.WithComputeCoreReady(r.Context(), r.Header.Get(contract.ComputeReadyHeader) == string(contract.ToolModeCore))
+		ctx := contract.WithComputeCoreReady(r.Context(), r.Header.Get(contract.ComputeReadyHeader) == contract.ComputeReadyValue)
 		ch, err := a.service.BoxChannel(ctx, c.Principal, r.URL.Query().Get("binary"))
 		if err != nil {
 			writeError(w, err)
@@ -515,11 +515,7 @@ func (a *API) handler(c Caller) http.Handler {
 		}
 	}
 	if box(c) {
-		for _, path := range []string{"/github/", contract.GitHubAgyPath, contract.GitHubReadPath} {
-			mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
-				a.githubTools(c, w, r, path == contract.GitHubReadPath, true)
-			})
-		}
+		mux.HandleFunc(contract.GitHubReadPath, func(w http.ResponseWriter, r *http.Request) { a.githubRead(c, w, r) })
 		mux.HandleFunc(contract.AgyExitPath, func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("X-Dyna-Exit", "Antigravity in boxes is retired; use a PiG profile")
 			w.WriteHeader(http.StatusForbidden)

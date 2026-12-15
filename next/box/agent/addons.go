@@ -22,14 +22,13 @@ import (
 	"github.com/resident-labs/dyna/box/compute"
 	"github.com/resident-labs/dyna/box/skills"
 	"github.com/resident-labs/dyna/contract"
-	"github.com/resident-labs/dyna/harness/pig"
 )
 
 // installTimeout bounds what one box start spends on packages it has not cached, so a hung registry costs a notice and not the box.
 const installTimeout = 3 * time.Minute
 
 // addonStart feeds a scope's add-ons to Pi the way Pi takes them: skills in the folder it discovers, packages in its
-// settings, and servers in its MCP config. It runs before Pi at every box start, so a new item waits for the next one.
+// settings, and MCP servers in the compute catalog. It runs before Pi at every box start, so a new item waits for the next one.
 type addonStart struct {
 	Root     bool
 	Bundles  []string // global, then room: on a clash the later scope wins
@@ -58,17 +57,10 @@ type chosenAddon struct {
 
 // apply returns the added MCP servers and, in plain words, each item that failed. Only a box that cannot write its own
 // folders gets an error.
-func (a addonStart) apply(ctx context.Context) (map[string]pig.MCPServer, []string, error) {
-	servers, _, problems, err := a.applyAll(ctx)
-	return servers, problems, err
-}
-
-// applyAll performs a single authoritative bundle read (before package installation) and returns both
-// PiG's MCP config map and compute's MCPServer map (preserving RootOnly and durable engine Binding).
-func (a addonStart) applyAll(ctx context.Context) (map[string]pig.MCPServer, map[string]compute.MCPServer, []string, error) {
+func (a addonStart) apply(ctx context.Context) (map[string]compute.MCPServer, []string, error) {
 	work, err := os.MkdirTemp(filepath.Dir(a.Skills), ".addons-")
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
 	defer os.RemoveAll(work)
 	var problems []string
@@ -84,12 +76,12 @@ func (a addonStart) applyAll(ctx context.Context) (map[string]pig.MCPServer, map
 		}
 	}
 	if err := os.RemoveAll(a.Skills); err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
 	if err := skills.Install(a.Skills, a.Root); err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
-	servers := map[string]pig.MCPServer{}
+
 	roomMCP := map[string]compute.MCPServer{}
 	var packages []contract.Addon
 	for _, key := range slices.Sorted(maps.Keys(chosen)) {
@@ -113,7 +105,7 @@ func (a addonStart) applyAll(ctx context.Context) (map[string]pig.MCPServer, map
 			if binding == "" {
 				binding = contract.MCPConfigHash(item.URL, item.Command, item.Args, item.RootOnly)
 			}
-			servers[item.Name] = pig.MCPServer{URL: item.URL, Command: item.Command, Args: item.Args, Exposure: "deferred"}
+
 			roomMCP[item.Name] = compute.MCPServer{
 				URL:      item.URL,
 				Command:  item.Command,
@@ -130,9 +122,9 @@ func (a addonStart) applyAll(ctx context.Context) (map[string]pig.MCPServer, map
 		Packages            []string `json:"packages,omitempty"`
 	}{"always", paths})
 	if err := os.WriteFile(a.Settings, settings, 0o600); err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
-	return servers, roomMCP, append(problems, failed...), nil
+	return roomMCP, append(problems, failed...), nil
 }
 
 func readBundle(path, dir string) ([]contract.Addon, error) {

@@ -82,7 +82,7 @@ func TestReconcilerRecoversLostHost(t *testing.T) {
 			}
 			// The box agent reconnects once its host is back.
 			channelCtx, cancel := context.WithCancel(ctx)
-			messages, problem := s.BoxChannel(channelCtx, caller, "")
+			messages, problem := s.BoxChannel(contract.WithComputeCoreReady(channelCtx, true), caller, "")
 			if problem != nil {
 				cancel()
 				t.Fatal(problem)

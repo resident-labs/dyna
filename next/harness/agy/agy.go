@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -49,15 +48,12 @@ type Config struct {
 	CollectClosingTexts bool
 	// ProjectFiles are the AGENTS.md files read for every prompt into the project_context section, labelled as PiG labels
 	// them, so an edit reaches a running session at its next prompt, as pi's project_context does.
-	ProjectFiles    []string
-	ReadFiles       harness.ReadFiles // fetch project files and input attachments from compute
-	RestoreSkills   acp.RestoreSkills
-	RestoreToolHelp acp.RestoreToolHelp
-	MCPServers      []MCPServer
-	GitHub          bool // Dyna supplies github_help, unlike a room server named github
-	SearchWeb       bool // explicit native search_web grant for ordinary sessions only
-	CoreTools       bool // core-tools-only mode: expose sandbox core tools only, no tool_search or legacy MCP guidance
-	LegacyBox       bool // old box handoff and CLI compatibility; never set in a runtime
+	ProjectFiles  []string
+	ReadFiles     harness.ReadFiles // fetch project files and input attachments from compute
+	RestoreSkills acp.RestoreSkills
+	MCPServers    []MCPServer
+	SearchWeb     bool // explicit native search_web grant for ordinary sessions only
+	LegacyBox     bool // old box handoff and CLI compatibility; never set in a runtime
 	// Proxy is the loopback address of the HTTPS proxy agy reaches Google through (host:port). It is set in agy's environment, with every
 	// other proxy variable of the host dropped, and never left out by the caller that runs agy in a box.
 	Proxy         string
@@ -246,16 +242,6 @@ func Prepare(c Config) (*Harness, error) {
 	} else {
 		h.told.context, h.told.runtime = meta.Sections, meta.Runtime
 		h.told.restore = meta.Restore
-		h.told.tools = meta.Tools
-		savedMode := meta.ToolMode
-		if savedMode == "" {
-			savedMode = contract.ToolModeLegacy
-		}
-		h.told.mode = savedMode
-		if savedMode != h.toolMode() && h.told.context != nil {
-			h.told.context = maps.Clone(h.told.context)
-			delete(h.told.context, string(contract.ContextPreamble))
-		}
 	}
 	return h, nil
 }
@@ -264,7 +250,7 @@ func Prepare(c Config) (*Harness, error) {
 var dropped = []string{
 	"GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION",
 	"GOOGLE_CLOUD_QUOTA_PROJECT", "GOOGLE_GENAI_USE_VERTEXAI", "GCLOUD_PROJECT", "CLOUDSDK_CORE_PROJECT", "AGY_ACP_CCPA_PROJECT",
-	"AGY_ACP_ENABLE_OAUTH", "GEMINI_HOME", "AGY_ACP_FORCE_FILE_STORAGE", "AGY_CLI_DISABLE_AUTO_UPDATE", AllowedMCPServersEnv, SearchWebEnv, CoreToolsEnv, "BROWSER",
+	"AGY_ACP_ENABLE_OAUTH", "GEMINI_HOME", "AGY_ACP_FORCE_FILE_STORAGE", "AGY_CLI_DISABLE_AUTO_UPDATE", AllowedMCPServersEnv, SearchWebEnv, "BROWSER",
 	"PYTHONUNBUFFERED", "ELECTRON_RUN_AS_NODE", "CHROME_CRASHPAD_PIPE_NAME", "TMPDIR",
 }
 
@@ -534,9 +520,6 @@ func (h *Harness) spawn(ctx context.Context) (*process, error) {
 			cmd.Env = append(Environment(os.Environ(), h.cfg.GeminiDir, tmp, h.cfg.Proxy), AllowedMCPServersEnv+"="+strings.Join(allowed, ","))
 			if h.cfg.SearchWeb {
 				cmd.Env = append(cmd.Env, SearchWebEnv+"=1")
-			}
-			if h.cfg.CoreTools {
-				cmd.Env = append(cmd.Env, CoreToolsEnv+"=1")
 			}
 			return cmd
 		},

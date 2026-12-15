@@ -22,6 +22,7 @@ import (
 	"github.com/resident-labs/dyna/box/compute"
 	"github.com/resident-labs/dyna/box/mcpfs"
 	"github.com/resident-labs/dyna/contract"
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -481,18 +482,13 @@ func (m *mcpCatalog) Close() {
 	}
 }
 
-// probeComputeCoreReady positively verifies that this running compute box has all core-tools
-// prerequisites before the engine can negotiate core-tools-only mode for its sessions:
-// usable dyna CLI, stock gh binary, live per-box mcpfs bridge Unix socket, conflict-free /box/mcp
-// link pointing to a mounted read-only FUSE tree serving executable /box/mcp/search, and callsocket.
+// Probe on each compute connection, before admitting new turns on that channel.
 func probeComputeCoreReady(homeDir, runDir string, hasCallSocket, mcpLinkOK bool) bool {
 	if !hasCallSocket || !mcpLinkOK {
 		return false
 	}
 	if _, err := exec.LookPath("dyna"); err != nil {
-		if _, statErr := os.Stat("/opt/dyna/bin/current/dyna"); statErr != nil {
-			return false
-		}
+		return false
 	}
 	if _, err := exec.LookPath("gh"); err != nil {
 		return false
@@ -521,14 +517,10 @@ func probeComputeCoreReady(homeDir, runDir string, hasCallSocket, mcpLinkOK bool
 	if !bytes.HasPrefix(header[:n], []byte("#!/bin/bash\nexec ")) || !bytes.Contains(header[:n], []byte("search --index")) {
 		return false
 	}
-	// Verify the FUSE child tree is genuinely read-only (not an ordinary writable directory).
-	resolved := compute.ResolvePathBestEffort(mcpLink)
-	if probe, err := os.OpenFile(filepath.Join(resolved, ".dyna-ro-probe"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600); err == nil {
-		_ = probe.Close()
-		_ = os.Remove(filepath.Join(resolved, ".dyna-ro-probe"))
-		return false
-	}
-	return true
+	// A failed write is not proof of readiness: a dead mount or a file
+	// already at the probe path fails just like a healthy read-only mount.
+	var stat unix.Statfs_t
+	return unix.Statfs(mcpLink, &stat) == nil && stat.Type == unix.FUSE_SUPER_MAGIC && stat.Flags&unix.ST_RDONLY != 0
 }
 
 // ensureMCPSymlink links linkPath (e.g. /box/mcp) to targetPath (/run/dyna/mcpfs/tree) when

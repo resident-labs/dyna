@@ -547,27 +547,9 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 					reason, cause = streamSnapshotFailed, errors.New(problem.Message)
 					return
 				}
-				workerMode := contract.ToolModeLegacy
-				if handle.Lock() {
-					workerMode = handle.Runtime().ToolMode()
-					handle.Unlock()
-				}
-				if workerMode == contract.ToolModeCore {
-					vars.CoreTools = true
-					vars.Harness = conversation.Harness
-				}
+				vars.Harness = conversation.Harness
 				message = contract.TurnStart{Turn: turn, Replay: turn != contract.TurnID(turnID), Inputs: start, Instructions: prompt.Session(vars)}
 				if conversation.Turn == turn {
-					// The provider process survives engine upgrades. Send the
-					// current call shapes to legacy workers, never to core-tools workers.
-					if conversation.Harness == contract.HarnessAgy && workerMode != contract.ToolModeCore {
-						guide, err := prompt.AgyTools()
-						if err != nil {
-							reason, cause = streamSnapshotFailed, err
-							return
-						}
-						message.Instructions += "\n\n" + guide
-					}
 					message.Model = conversation.Model
 					message.ModelInstructions = prompt.ModelInstructions(conversation.Model)
 					message.CompactTokens = conversation.CompactTokens

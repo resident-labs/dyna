@@ -1,10 +1,11 @@
 package dynaext
 
 import (
-	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -23,24 +24,25 @@ func TestJobOutputChecksBelongToTheTurnNotModelRequests(t *testing.T) {
 	}
 	var waits atomic.Int32
 	reports := make(chan contract.ShellJobEndedRequest, 1)
-	script := func(code string) []pigtest.Block {
-		args, _ := json.Marshal(map[string]string{"code": code})
-		return []pigtest.Block{{Tool: "codemode", Input: string(args)}}
-	}
-	b := newSessionShell(t, "test-model", nil, shell.Config{After: func(d time.Duration) <-chan time.Time {
+	b := newSessionShell(t, shell.Config{After: func(d time.Duration) <-chan time.Time {
 		ch := make(chan time.Time, 1)
 		if d == 30*time.Second {
 			waits.Add(1)
 			ch <- time.Time{}
 		}
 		return ch
-	}, Report: func(r contract.ShellJobEndedRequest) error { reports <- r; return nil }},
-		script(fmt.Sprintf(`const r=await tools.bash({command:%q}); store('job',r.job);`, "cat "+pipe)),
-		script(`return await tools.job({action:'output',job:load('job')});`),
-		script(`return await tools.job({action:'output',job:load('job')});`),
-		[]pigtest.Block{{Text: "waiting"}},
-		script(`return await tools.job({action:'output',job:load('job')});`),
-		[]pigtest.Block{{Text: "waiting again"}})
+	}, Report: func(r contract.ShellJobEndedRequest) error { reports <- r; return nil }})
+	b.model.Respond = func(_ *http.Request, req pigtest.Request) []pigtest.Block {
+		switch len(b.model.Requests()) {
+		case 1:
+			return []pigtest.Block{{Tool: "bash", Input: fmt.Sprintf(`{"command":%q}`, "cat "+pipe)}}
+		case 2, 3, 5:
+			job := regexp.MustCompile(`job_[0-9a-f]+`).FindString(req.AllText())
+			return []pigtest.Block{{Tool: "job", Input: fmt.Sprintf(`{"action":"output","job":%q}`, job)}}
+		default:
+			return []pigtest.Block{{Text: "waiting"}}
+		}
+	}
 	b.turn(t, "run")
 	if waits.Load() != 2 {
 		t.Fatalf("foreground plus first output: %d waits", waits.Load())

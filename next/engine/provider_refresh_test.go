@@ -57,7 +57,7 @@ func TestRefreshIdleRuntime(t *testing.T) {
 			t.Fatal(err)
 		}
 		start.Time = start.Time.Add(time.Second)
-		d, err := a.service.dispatchConversation(r.ctx, "s1", turn, start, false, false, "")
+		d, err := a.service.dispatchConversation(contract.WithComputeCoreReady(r.ctx, true), "s1", turn, start, false, false, "")
 		if err != nil || d.Turn != turn {
 			t.Fatalf("dispatch: %+v %v", d, err)
 		}
@@ -343,7 +343,7 @@ func TestVibeRefreshAlongsideLocalPiG(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d, err := a.service.dispatchConversation(r.ctx, "s1", "local", start, false, false, "")
+	d, err := a.service.dispatchConversation(contract.WithComputeCoreReady(r.ctx, true), "s1", "local", start, false, false, "")
 	if err != nil || d.Turn != "local" || d.Conversation.Harness != contract.HarnessPig || d.Conversation.Activation != (private.Activation{}) {
 		t.Fatalf("local dispatch %+v: %v", d, err)
 	}

@@ -6,48 +6,19 @@ import (
 	"strings"
 )
 
-// Side headers carry turn-completion opt-in, verified signals, tool-surface negotiation, and compute
-// readiness across HTTP legs so older strict JSON decoders stay backwards-compatible across rollbacks.
+// Side headers carry verified receipts and compute readiness.
 const (
 	CanEndTurnHeader    = "X-Dyna-Can-End-Turn"
 	EndPostsHeader      = "X-Dyna-End-Posts"
 	TaskCompletedHeader = "X-Dyna-Task-Completed"
-	ToolModesHeader     = "X-Dyna-Tool-Modes"
-	ToolModeHeader      = "X-Dyna-Tool-Mode"
 	ComputeReadyHeader  = "X-Dyna-Compute-Ready"
-)
-
-// ToolMode identifies which model-facing tool surface a runtime worker opened with.
-type ToolMode string
-
-const (
-	ToolModeLegacy ToolMode = "legacy"
-	ToolModeCore   ToolMode = "core"
+	ComputeReadyValue   = "core"
 )
 
 // CoreTools are the five workspace tools exposed by core-tools-only sessions.
 var CoreTools = []string{"read", "write", "edit", "bash", "job"}
 
-// SupportsCoreTools reports whether a worker's ToolModesHeader advertises core-tools-only support.
-func SupportsCoreTools(raw string) bool {
-	for part := range strings.SplitSeq(raw, ",") {
-		if strings.TrimSpace(part) == string(ToolModeCore) {
-			return true
-		}
-	}
-	return false
-}
-
-// ParseToolMode normalizes ToolModeHeader, defaulting absent or unknown values to legacy (never 409).
-func ParseToolMode(raw string) ToolMode {
-	if strings.TrimSpace(raw) == string(ToolModeCore) {
-		return ToolModeCore
-	}
-	return ToolModeLegacy
-}
-
 type computeCoreReadyKey struct{}
-type workerToolModesKey struct{}
 
 // WithComputeCoreReady attaches the compute box's positive core-tools readiness flag to ctx.
 func WithComputeCoreReady(ctx context.Context, ready bool) context.Context {
@@ -57,17 +28,6 @@ func WithComputeCoreReady(ctx context.Context, ready bool) context.Context {
 // ComputeCoreReady reports whether ctx carries positive compute readiness for core tools.
 func ComputeCoreReady(ctx context.Context) bool {
 	v, _ := ctx.Value(computeCoreReadyKey{}).(bool)
-	return v
-}
-
-// WithWorkerToolModes attaches the worker's advertised ToolModesHeader to ctx.
-func WithWorkerToolModes(ctx context.Context, raw string) context.Context {
-	return context.WithValue(ctx, workerToolModesKey{}, raw)
-}
-
-// WorkerToolModes reads the worker's advertised ToolModesHeader from ctx.
-func WorkerToolModes(ctx context.Context) string {
-	v, _ := ctx.Value(workerToolModesKey{}).(string)
 	return v
 }
 
@@ -191,16 +151,6 @@ type ComputeCall struct {
 	Jobs bool `json:"jobs,omitempty"`
 	// Context reads the checkout's prompt sections: its AGENTS.md files, the box's skills and the folder tools start in.
 	Context bool `json:"context,omitempty"`
-	// MCP hands one JSON-RPC message, never a batch, to a room MCP server the box started. Only one that starts a server's
-	// session, MCPBootstrap's methods alone, comes outside a turn, and the box keeps no record of it.
-	MCP *ComputeMCP `json:"mcp,omitempty"`
-}
-
-// ComputeMCP is a body for the room MCP server named Server, as the runtime sent it.
-type ComputeMCP struct {
-	Server  string          `json:"server"`
-	Binding string          `json:"binding,omitempty"`
-	Body    json.RawMessage `json:"body"`
 }
 
 // ComputeAnswerRequest answers one ComputeCall. Error is a call the box refused; otherwise the field of the call's kind holds
@@ -215,8 +165,6 @@ type ComputeAnswerRequest struct {
 	Jobs      []ShellJobID      `json:"jobs,omitempty"`
 	HostJobs  []ShellJobID      `json:"hostJobs,omitempty"`
 	Context   []ContextSection  `json:"context,omitempty"`
-	// MCP is the JSON-RPC answer to an MCP call's message; a notification has none.
-	MCP json.RawMessage `json:"mcp,omitempty"`
 }
 type ComputeAnswerResponse struct{}
 

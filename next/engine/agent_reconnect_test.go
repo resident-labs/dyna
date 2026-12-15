@@ -112,7 +112,7 @@ func TestAgentRelayReadySurvivesBlockedBoxPump(t *testing.T) {
 	}
 	// An already-ready relay is restored without depending on an earlier wake.
 	open("marker")
-	out, p := r.s.BoxChannel(ctx, r.owner, "")
+	out, p := r.s.BoxChannel(contract.WithComputeCoreReady(ctx, true), r.owner, "")
 	if p != nil {
 		cancel()
 		t.Fatal(p)

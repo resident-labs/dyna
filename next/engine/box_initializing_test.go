@@ -56,7 +56,7 @@ func TestHarnessStartupStaysStartingUntilChannelOpens(t *testing.T) {
 		t.Fatalf("slow resume was lost or killed: %+v", current)
 	}
 	channelCtx, cancel := context.WithCancel(ctx)
-	messages, problem := s.BoxChannel(channelCtx, caller, "")
+	messages, problem := s.BoxChannel(contract.WithComputeCoreReady(channelCtx, true), caller, "")
 	if problem != nil {
 		cancel()
 		t.Fatal(problem)

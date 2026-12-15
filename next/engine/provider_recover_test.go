@@ -75,7 +75,7 @@ func TestLostRuntimeSelfHealsOncePerGeneration(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			d, err := s.dispatchConversation(ctx, sessionID, "t1", startEv, false, false, "")
+			d, err := s.dispatchConversation(contract.WithComputeCoreReady(ctx, true), sessionID, "t1", startEv, false, false, "")
 			if err != nil || d.Conversation.Activation != gen1 {
 				t.Fatalf("dispatch = %+v (err=%v), want activation %+v", d, err, gen1)
 			}

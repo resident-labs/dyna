@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,15 +17,12 @@ import (
 	"github.com/MichaelKinsy/PiG/ai"
 	"github.com/MichaelKinsy/PiG/coding"
 	"github.com/MichaelKinsy/PiG/coding/extension"
-	"github.com/MichaelKinsy/PiG/coding/extension/builtin/codemode"
-	"github.com/MichaelKinsy/PiG/coding/extension/builtin/toolsearch"
-	"github.com/MichaelKinsy/PiG/coding/mcpext"
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/harness"
 )
 
-// Config is what a session runs with. AgentDir holds models.json, settings.json, mcp.json, the skills folder and the
+// Config is what a session runs with. AgentDir holds models.json, settings.json, the skills folder and the
 // global AGENTS.md, as Pi's agent folder does. The packages in its settings.json load with their skills, prompt templates
 // and extensions; their extensions run in PiG's subprocess extension host on the system node, started only when a
 // package has one.
@@ -49,29 +45,17 @@ type Config struct {
 	CompactTokens int
 	// ModelsFile is the models.json the session reads in place of AgentDir's.
 	ModelsFile string
-	// Extensions load ahead of the built-in codemode, tool_search and MCP ones and of the packages' extensions, so a
-	// tool of theirs takes the place of a built-in, MCP or package tool of its name.
+	// Extensions load before package extensions and win name clashes.
 	Extensions []extension.InlineExtension
-	// Notice hears the warnings an extension gives outside a turn, such as an MCP server that did not connect, and each
-	// package extension that failed to load, which leaves the session running without it.
+	// Notice reports extension warnings and package load failures outside a turn.
 	Notice func(string)
 	// Tools is the exact list of tools the session has, and no others, in a resumed conversation too. Empty keeps the
 	// box's usual set. Bare loads no ambient extensions, skills, instructions or prompts.
-	// A bare provider session with the usual (not fixed) tools still gets codemode.
 	Tools []string
-	// ToolModifiers are "+name"/"-name" tool modifiers applied after replaying a resumed transcript when Tools is empty.
-	// Keeping Tools empty preserves bare provider codemode loading while allowing legacy rollbacks to re-enable required tools.
-	ToolModifiers []string
-	Bare          bool
+	Bare  bool
 	// SkipBuiltinTools removes PiG’s native workspace tools from the registry.
 	// Provider workers accept only tools registered by their remote extensions.
 	SkipBuiltinTools bool
-	// CoreTools strips obsolete non-core tool declarations (such as historical tool_addition
-	// entries for MCP/tool_search/codemode) from outgoing model requests when reopening legacy transcripts.
-	CoreTools bool
-	// MCPDir is a folder whose mcp.json a Bare session loads its MCP servers from, beside tool_search for their deferred tools;
-	// the session's Tools must name tool_search. Empty loads none.
-	MCPDir string
 	// ResultTool is a workflow step's return tool. On success its JSON details end the turn and become the result.
 	// Workers with a result tool also retain the individual closing messages for a text fallback.
 	ResultTool *extension.ToolDefinition
@@ -99,7 +83,6 @@ type Harness struct {
 	sections          []contract.ContextSection
 	resultTool        string // empty outside a workflow schema step
 	initialTools      []string
-	coreTools         bool
 
 	mu          sync.Mutex
 	turn        *turn // the turn running now, nil between turns
@@ -115,9 +98,6 @@ type Harness struct {
 
 var _ harness.Harness = (*Harness)(nil)
 
-// CodemodeOutputTokens is the default budget for model-facing script output.
-const CodemodeOutputTokens = 3000
-
 // ReadMaxLines and ReadMaxBytes cap what one read returns, here and in the box's tool executor.
 const (
 	ReadMaxLines = 1000
@@ -132,23 +112,6 @@ func Open(ctx context.Context, c Config) (*Harness, error) {
 			api.RegisterTool(*c.ResultTool)
 			return nil
 		}})
-	}
-	// Main conversations keep codemode even without native workspace tools.
-	// Agents that name a fixed tool set do not get a script runner.
-	if !c.Bare || (c.SkipBuiltinTools && len(c.Tools) == 0) {
-		extensions = append(extensions, extension.NamedInlineExtension{Name: "codemode", Replaceable: true, Factory: codemode.CreateCodemodeExtension(codemode.Options{DefaultMaxOutputTokens: CodemodeOutputTokens})})
-	}
-	if !c.Bare || c.MCPDir != "" {
-		opts := mcpext.Options{AgentDir: c.AgentDir, ConfigDirName: ".pi", DeferredToolsSection: true}
-		if c.Bare {
-			opts.LoadConfig = func(context.Context) mcpext.LoadedMcpConfig {
-				return mcpext.LoadMcpConfig(mcpext.LoadOptions{AgentDir: c.MCPDir})
-			}
-		}
-		extensions = append(extensions,
-			extension.NamedInlineExtension{Name: "tool-search", Replaceable: true, Factory: toolsearch.CreateToolSearchExtensionWith(toolsearch.Options{DeferredToolsSection: true, DefaultLimit: 3})},
-			extension.NamedInlineExtension{Name: "mcp", Replaceable: true, Factory: mcpext.CreateMcpExtension(opts)},
-		)
 	}
 	var models *coding.ModelRuntime
 	if c.ModelsFile != "" {
@@ -192,7 +155,7 @@ func Open(ctx context.Context, c Config) (*Harness, error) {
 			c.Notice(fmt.Sprintf("extension %s failed to load: %s", failed.Path, failed.Error))
 		}
 	}
-	h := &Harness{services: services, models: models, done: make(chan struct{}), modelInstructions: c.ModelInstructions, coreTools: c.CoreTools}
+	h := &Harness{services: services, models: models, done: make(chan struct{}), modelInstructions: c.ModelInstructions}
 	if err := h.start(ctx, c); err != nil {
 		h.release()
 		return nil, err
@@ -211,9 +174,6 @@ func (h *Harness) start(ctx context.Context, c Config) error {
 	if err != nil {
 		return err
 	}
-	if c.CoreTools {
-		model = coreModeModel(model, h.services)
-	}
 	var resume string
 	if !c.New {
 		if resume = c.Resume; resume == "" {
@@ -226,18 +186,11 @@ func (h *Harness) start(ctx context.Context, c Config) error {
 	if err != nil {
 		return err
 	}
-	// "+bash" keeps the extension's bash active in a resumed session, which restores the tools its transcript recorded.
 	// A model that marks effort changes mid-conversation still gets the session's effort at the top level, where Pi sends "high"
 	// (the fork's patch P8, as Dyna's Pi fork did).
-	tools := []string{"+codemode", "+bash"}
-	if len(c.Tools) > 0 {
-		tools = c.Tools
-	} else if len(c.ToolModifiers) > 0 {
-		tools = c.ToolModifiers
-	}
 	created, err := coding.CreateAgentSessionFromServices(coding.CreateAgentSessionFromServicesOptions{
 		Services: h.services, SessionManager: manager, Model: model, ThinkingLevel: ai.ModelThinkingLevel(c.Model.Thinking),
-		Tools: tools, SkipBuiltinTools: c.SkipBuiltinTools, ContextUpdates: true, ActiveEffortAtTopLevel: true, ReadMaxLines: ReadMaxLines, ReadMaxBytes: ReadMaxBytes,
+		Tools: c.Tools, SkipBuiltinTools: c.SkipBuiltinTools, ContextUpdates: true, ActiveEffortAtTopLevel: true, ReadMaxLines: ReadMaxLines, ReadMaxBytes: ReadMaxBytes,
 	})
 	if err != nil {
 		return err
@@ -248,10 +201,6 @@ func (h *Harness) start(ctx context.Context, c Config) error {
 	stream := h.session.Agent().EffectiveStreamFunction()
 	h.session.Agent().SetStreamFunction(func(ctx context.Context, model *ai.Model, transcript ai.TranscriptContext, options ai.StreamOptions) (*ai.AssistantMessageEventStream, error) {
 		options.StallTimeoutMs = new(int(contract.ModelWireIdleTimeout.Milliseconds()))
-		if c.CoreTools {
-			model = coreModeModel(model, h.services)
-			transcript = filterTranscriptToActiveTools(transcript, h.session.ActiveToolNames(), h.session.GetSystemPromptOptions().CustomPrompt)
-		}
 		return stream(ctx, model, transcript, options)
 	})
 	if c.ResultTool != nil {
@@ -279,7 +228,7 @@ func (h *Harness) start(ctx context.Context, c Config) error {
 	if c.TaskCompleted != nil {
 		previous := h.session.Agent().FinishTurnHook()
 		h.session.Agent().SetFinishTurn(func(ctx context.Context, turn agent.AgentTurnContext) (*agent.AgentTurnDecision, error) {
-			// Check after the whole batch, including calls inside codemode.
+			// Check after the whole batch.
 			// End the prompt before a steer, compaction or final reply can
 			// ask for a model that the task no longer has admission to use.
 			h.mu.Lock()
@@ -347,237 +296,6 @@ type notices struct {
 	notice func(string)
 }
 
-// coreModeModel returns a shallow copy of model with only SupportsMidConvoToolChanges disabled
-// (rebuilding its Anthropic provider with that compat copy) so Anthropic requests in core-tools-only
-// mode omit __pi_deferred_placeholder__ while preserving all other compat flags, legacy sessions,
-// and shared catalog entries.
-func coreModeModel(model *ai.Model, svcs *coding.AgentSessionServices) *ai.Model {
-	if model == nil {
-		return nil
-	}
-	if model.ProviderMeta.API != ai.APIAnthropicMessages ||
-		model.ProviderMeta.Compat == nil ||
-		model.ProviderMeta.Compat.SupportsMidConvoToolChanges == nil ||
-		!*model.ProviderMeta.Compat.SupportsMidConvoToolChanges {
-		return model
-	}
-	cp := *model
-	compat := *model.ProviderMeta.Compat
-	f := false
-	compat.SupportsMidConvoToolChanges = &f
-	cp.ProviderMeta.Compat = &compat
-
-	meta := cp
-	meta.Provider = nil
-	providerID := cp.ProviderMeta.ProviderID
-	if providerID == "" {
-		providerID = "anthropic"
-	}
-	cfg := ai.AnthropicConfig{
-		ModelMetadata: &meta,
-		BaseURL:       cp.ProviderMeta.BaseURL,
-		Model:         cp.ID,
-		ProviderID:    providerID,
-		ExtraHeaders:  maps.Clone(cp.ProviderMeta.Headers),
-		Compat:        &compat,
-	}
-	if svcs != nil {
-		cfg.GetAPIKey = func(ctx context.Context) (string, error) {
-			auth, err := svcs.ModelRuntime().GetModelAuth(ctx, model)
-			if err != nil {
-				return "", err
-			}
-			return auth.Auth.APIKey, nil
-		}
-	}
-	cp.Provider = ai.WrapBuiltinProvider(providerID, ai.NewAnthropicProvider(cfg))
-	return &cp
-}
-
-const (
-	pigPreambleSection      = "preamble"
-	pigDeferredToolsSection = "deferred_tools"
-	pigContextUpdatePrefix  = "[Context update]\n"
-	pigContextUpdateSuffix  = "\n[/Context update]"
-)
-
-func userMessageText(u ai.UserMessage) (string, bool) {
-	switch c := u.Content.(type) {
-	case ai.UserText:
-		return string(c), true
-	case ai.UserContentBlocks:
-		if len(c) == 1 {
-			if tc, ok := c[0].(ai.TextContent); ok {
-				return tc.Text, true
-			}
-		}
-	}
-	return "", false
-}
-
-func isStaleContextUpdateBlock(block string) bool {
-	for _, prefix := range []string{
-		"Changed section " + pigPreambleSection + ":",
-		"New section " + pigPreambleSection + ":",
-		"Removed section " + pigPreambleSection + ".",
-		"Changed section " + pigDeferredToolsSection + ":",
-		"New section " + pigDeferredToolsSection + ":",
-		"Removed section " + pigDeferredToolsSection + ".",
-	} {
-		if strings.HasPrefix(block, prefix) {
-			return true
-		}
-	}
-	return false
-}
-
-// sanitizeContextUpdateText strips stale preamble and deferred_tools update blocks
-// from a PiG [Context update] message. It returns (updated, keep, changed).
-func sanitizeContextUpdateText(text string) (string, bool, bool) {
-	if !strings.HasPrefix(text, pigContextUpdatePrefix) || !strings.HasSuffix(text, pigContextUpdateSuffix) {
-		return text, true, false
-	}
-	body := text[len(pigContextUpdatePrefix) : len(text)-len(pigContextUpdateSuffix)]
-	blocks := strings.Split(body, "\n\n")
-	changed := false
-	kept := make([]string, 0, len(blocks))
-	for _, block := range blocks {
-		if isStaleContextUpdateBlock(block) {
-			changed = true
-			continue
-		}
-		kept = append(kept, block)
-	}
-	if !changed {
-		return text, true, false
-	}
-	if len(kept) == 0 {
-		return "", false, true
-	}
-	return pigContextUpdatePrefix + strings.Join(kept, "\n\n") + pigContextUpdateSuffix, true, true
-}
-
-func systemNeedsCoreFilter(sys ai.SystemMessage, allowed map[string]bool, currentPreamble string) bool {
-	for _, t := range sys.ToolsAdded {
-		if !allowed[t.Name] {
-			return true
-		}
-	}
-	for _, t := range sys.ToolsRemoved {
-		if !allowed[t.Name] {
-			return true
-		}
-	}
-	for _, sec := range sys.Sections {
-		if sec.Name == pigDeferredToolsSection {
-			return true
-		}
-		if sec.Name == pigPreambleSection && currentPreamble != "" && (sec.Value == nil || *sec.Value != currentPreamble) {
-			return true
-		}
-	}
-	if len(sys.Sections) == 0 && currentPreamble != "" {
-		if text, ok := sys.Content.(ai.SystemText); ok && string(text) != "" && string(text) != currentPreamble {
-			return true
-		}
-	}
-	return false
-}
-
-// filterTranscriptToActiveTools removes obsolete tool schemas, deferred_tools catalogs, and stale
-// legacy active instructions from the outgoing model view in core-tools-only mode, without mutating
-// the shared transcript or deep-copying when nothing needs filtering.
-func filterTranscriptToActiveTools(transcript ai.TranscriptContext, active []string, currentPreamble string) ai.TranscriptContext {
-	allowed := make(map[string]bool, len(active))
-	for _, name := range active {
-		allowed[name] = true
-	}
-	needsFilter := false
-	for i := 0; i < transcript.Len(); i++ {
-		switch msg := transcript.At(i).(type) {
-		case ai.SystemMessage:
-			if systemNeedsCoreFilter(msg, allowed, currentPreamble) {
-				needsFilter = true
-			}
-		case ai.UserMessage:
-			if text, ok := userMessageText(msg); ok {
-				if _, _, changed := sanitizeContextUpdateText(text); changed {
-					needsFilter = true
-				}
-			}
-		}
-		if needsFilter {
-			break
-		}
-	}
-	if !needsFilter {
-		return transcript
-	}
-	msgs := transcript.Messages()
-	out := make([]ai.Message, 0, len(msgs))
-	for _, msg := range msgs {
-		switch m := msg.(type) {
-		case ai.SystemMessage:
-			if len(m.ToolsAdded) > 0 {
-				kept := make([]ai.ToolSchema, 0, len(m.ToolsAdded))
-				for _, t := range m.ToolsAdded {
-					if allowed[t.Name] {
-						kept = append(kept, t)
-					}
-				}
-				m.ToolsAdded = kept
-			}
-			if len(m.ToolsRemoved) > 0 {
-				kept := make([]ai.ToolReference, 0, len(m.ToolsRemoved))
-				for _, t := range m.ToolsRemoved {
-					if allowed[t.Name] {
-						kept = append(kept, t)
-					}
-				}
-				m.ToolsRemoved = kept
-			}
-			if len(m.Sections) > 0 {
-				kept := make(ai.OrderedSections, 0, len(m.Sections))
-				for _, sec := range m.Sections {
-					if sec.Name == pigDeferredToolsSection {
-						continue
-					}
-					if sec.Name == pigPreambleSection && currentPreamble != "" {
-						p := currentPreamble
-						sec.Value = &p
-					}
-					kept = append(kept, sec)
-				}
-				m.Sections = kept
-			} else if currentPreamble != "" {
-				if text, ok := m.Content.(ai.SystemText); ok && string(text) != "" && string(text) != currentPreamble {
-					m.Content = ai.SystemText(currentPreamble)
-				}
-			}
-			out = append(out, m)
-		case ai.UserMessage:
-			if text, ok := userMessageText(m); ok {
-				updated, keep, changed := sanitizeContextUpdateText(text)
-				if changed {
-					if !keep {
-						continue
-					}
-					switch m.Content.(type) {
-					case ai.UserText:
-						m.Content = ai.UserText(updated)
-					case ai.UserContentBlocks:
-						m.Content = ai.UserContentBlocks{ai.TextContent{Text: updated}}
-					}
-				}
-			}
-			out = append(out, m)
-		default:
-			out = append(out, msg)
-		}
-	}
-	return ai.NormalizeContext(ai.Context{Messages: out})
-}
-
 func (n notices) Notify(message, kind string) {
 	if kind != "info" {
 		n.notice(strings.TrimSuffix(message, "\nRun /mcp to fix."))
@@ -636,7 +354,7 @@ func (h *Harness) Continue(ctx context.Context, id contract.TurnID, started func
 			return err
 		}
 		// PiG omits the failed attempt from the projected transcript before
-		// checking the tail. A system checkpoint (for instance from tool_search)
+		// checking the tail. A system checkpoint
 		// is not an answer and can sit after the pending input or tool result.
 		for _, msg := range slices.Backward(h.session.Agent().Messages()) {
 			if msg.System != nil {
@@ -738,9 +456,6 @@ func (h *Harness) TransferModel(ctx context.Context, id contract.TurnID, model c
 	// The box rewrites models.json when a profile brings a model it lacked, and PiG reads the file only here and at start.
 	h.services.Registry().ModelRegistry.Refresh()
 	target, err := coding.BuildModel(string(model.Provider)+"/"+model.ID, h.services)
-	if err == nil && h.coreTools {
-		target = coreModeModel(target, h.services)
-	}
 	// A model the box cannot use is the agent program's refusal, which fails the turn; TransferModel's own errors do not.
 	if err == nil {
 		err = h.session.CheckModelAuth(target)

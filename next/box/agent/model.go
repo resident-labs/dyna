@@ -139,7 +139,7 @@ func modelRoute(transport http.RoundTripper) http.Handler {
 		Director: func(r *http.Request) {
 			r.URL.Scheme = "http"
 			r.URL.Host = "dyna"
-			if !strings.HasPrefix(r.URL.Path, "/git/") && !strings.HasPrefix(r.URL.Path, "/github/") && !strings.HasPrefix(r.URL.Path, contract.GitHubAgyPath) && !strings.HasPrefix(r.URL.Path, contract.GitHubReadPath) {
+			if !strings.HasPrefix(r.URL.Path, "/git/") {
 				r.URL.Path = "/model" + r.URL.Path
 				if r.URL.RawPath != "" {
 					r.URL.RawPath = "/model" + r.URL.RawPath
@@ -210,7 +210,7 @@ func Models(textOnly ...contract.TextOnlyModel) ModelsConfig {
 
 func modelsAt(origin string, headers map[string]string, textOnly ...contract.TextOnlyModel) ModelsConfig {
 	config := ModelsConfig{Providers: map[string]ModelProvider{
-		"anthropic": {BaseURL: origin, APIKey: "box", Headers: headers},
+		"anthropic": {BaseURL: origin, APIKey: "box", Headers: headers, Compat: map[string]bool{"supportsMidConvoToolChanges": false}},
 		"openai":    {BaseURL: origin + "/v1", APIKey: "box", Headers: headers},
 	}}
 	for _, entry := range textOnly {
@@ -231,7 +231,7 @@ func modelsAt(origin string, headers map[string]string, textOnly ...contract.Tex
 		// PiG's anthropic/claude-opus-4-8 catalog supports both xhigh and max.
 		case contract.ModelProviderAnthropic:
 			model.API, model.ContextWindow = "anthropic-messages", 1000000
-			model.Compat = map[string]bool{"supportsMidConvoSystemMessages": true, "supportsMidConvoToolChanges": true, "forceAdaptiveThinking": true, "supportsTemperature": false, "supportsStrictTools": true}
+			model.Compat = map[string]bool{"supportsMidConvoSystemMessages": true, "supportsMidConvoToolChanges": false, "forceAdaptiveThinking": true, "supportsTemperature": false, "supportsStrictTools": true}
 			model.ThinkingLevelMap = map[string]*string{"xhigh": level("xhigh"), "max": level("max")}
 			model.PromptCache = map[string]int{"short": 300, "long": 3600}
 			model.InputLimits.MaxRequestBytes, model.InputLimits.Images.MaxPerRequest = 33554432, 600
@@ -240,37 +240,6 @@ func modelsAt(origin string, headers map[string]string, textOnly ...contract.Tex
 		config.Providers[string(entry.Provider)] = provider
 	}
 	return config
-}
-
-// coreModelsCopy returns a copy of config with only supportsMidConvoToolChanges
-// disabled for Anthropic so core-mode PiG requests never emit __pi_deferred_placeholder__.
-func coreModelsCopy(config ModelsConfig) ModelsConfig {
-	out := ModelsConfig{Providers: make(map[string]ModelProvider, len(config.Providers))}
-	for name, provider := range config.Providers {
-		if name == string(contract.ModelProviderAnthropic) {
-			compat := make(map[string]bool, len(provider.Compat)+1)
-			for k, v := range provider.Compat {
-				compat[k] = v
-			}
-			compat["supportsMidConvoToolChanges"] = false
-			provider.Compat = compat
-			if len(provider.Models) > 0 {
-				models := make([]ModelDefinition, len(provider.Models))
-				for i, m := range provider.Models {
-					mc := make(map[string]bool, len(m.Compat)+1)
-					for k, v := range m.Compat {
-						mc[k] = v
-					}
-					mc["supportsMidConvoToolChanges"] = false
-					m.Compat = mc
-					models[i] = m
-				}
-				provider.Models = models
-			}
-		}
-		out.Providers[name] = provider
-	}
-	return out
 }
 
 // WorkerModels is one workflow agent's configuration. The engine reads the header to keep account affinity per agent.

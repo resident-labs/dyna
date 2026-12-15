@@ -21,32 +21,9 @@ import (
 // slashCommand is T3's test for a message that opens a native command (ContextHandoffDelivery.ts SLASH_COMMAND): a first word with a second slash is a path.
 var slashCommand = regexp.MustCompile(`^\s*/[^\s/]+(?:\s|$)`)
 
-// askOwnerLine tells agy what to do instead of asking the user in its own way: Dyna answers agy's native questions and forms as cancelled
-// (T3 shows them to the user; Dyna has nobody to ask).
-const askOwnerLine = "You cannot ask the owner questions through Antigravity's own question prompts or forms; they are cancelled. To ask the owner something, use Dyna's question tool."
-
-const askOwnerCoreLine = "You cannot ask the owner questions through Antigravity's own question prompts or forms; they are cancelled. To ask the owner something, run `dyna question ask` via `mcp_sandbox_bash`."
-
-const coreSandboxLine = "Antigravity's built-in local, resource and orchestration tools (`read_file`, `write_file`, `edit_file`, `run_command`, `list_resources`, `read_resource`, `manage_task`, `schedule`, `update_steps`, subagents, `swarm`, `run_workflow`) are disabled. Use only the five eager sandbox MCP tools:\n" +
-	"- `mcp_sandbox_read`: `{path, offset?, limit?}` | `mcp_sandbox_write`: `{path, content}` | `mcp_sandbox_edit`: `{path, edits: [{oldText, newText}]}`\n" +
-	"- `mcp_sandbox_bash`: `{command, cwd?, host?, description?, timeout?}` | `mcp_sandbox_job`: `{action: \"output\"|\"stop\"|\"list\", job?}` (`job` required for `output`/`stop`)\n" +
-	"Run `dyna`, `gh`, and `/box/mcp` tools (discover via `/box/mcp/search`) inside `mcp_sandbox_bash`."
-
-// Lazy MCP tools may appear by name alone. Antigravity's paths live in the
-// provider runtime, while sandbox reads run on compute.
-const discoveryLine = "Use `call_mcp_tool`. To find tools, pass `" +
-	`{"ServerName":"sandbox","ToolName":"tool_search","Arguments":{"query":"keywords"}}` +
-	"`. Add `server` to narrow the search. For one tool's full description and input schema, replace `Arguments` with `" +
-	`{"server":"...","tool":"..."}` + "`. Call the tool on its own server. Ignore paths to Antigravity's MCP schemas and `.system_generated` files. The sandbox cannot read them. Native `read_file`, `list_resources` and `read_resource` are disabled."
-
-const helpLine = `For a Dyna tool's requirements and limits, call it with {"action":"help"}.`
-
-const githubHelpLine = "For GitHub help use `tool_search` with `" + `{"server":"github","tool":"pull_request_read"}` + "` for example. It reads `github_help` for you."
-
-const sandboxLine = "Antigravity's built-in local and orchestration tools (`write_file`, `edit_file`, `run_command`, `manage_task`, `schedule`, `update_steps`, subagents, `swarm`, `run_workflow`) are disabled. Use only the configured MCP servers.\n" +
-	"For workspace files and shell, use `call_mcp_tool` with `ServerName: \"sandbox\"` and these arguments:\n" +
-	"- `read`: `{path, offset?, limit?}` | `write`: `{path, content}` | `edit`: `{path, edits: [{oldText, newText}]}`\n" +
-	"- `bash`: `{command, cwd?, host?, description?, timeout?}` | `job`: `{action: \"output\"|\"stop\"|\"list\", job?}` (`job` required for `output`/`stop`)"
+// AGY presents the same sandbox tools under their MCP names. Keep the
+// session manual in the shared preamble, not in the transport note.
+const transportNote = "Use mcp_sandbox_read, mcp_sandbox_write, mcp_sandbox_edit, mcp_sandbox_bash and mcp_sandbox_job. Native file, shell, orchestration and question tools are disabled. Ask through `dyna question ask` in mcp_sandbox_bash."
 
 // told is what this native conversation acknowledged since its last compaction (T3 adapter.ts
 // promptInstructionStates, promptRuntimeInstructions, deliveredAppContext, compactionMarkers). gen changes on a reset, so a
@@ -55,45 +32,19 @@ type told struct {
 	gen     int
 	context map[string]string
 	runtime string
-	tools   acp.LoadedTools
-	mode    contract.ToolMode
 	restore bool // completed compaction, waiting for an acknowledged ordinary prompt
 }
 
-func (h *Harness) toolMode() contract.ToolMode {
-	if h.cfg.CoreTools {
-		return contract.ToolModeCore
-	}
-	return contract.ToolModeLegacy
-}
-
-// The preamble includes the tool guidance, which can also change on upgrade.
 func (h *Harness) preamble() string {
-	parts := slices.DeleteFunc([]string{h.cfg.Instructions}, func(s string) bool { return s == "" })
-	if h.cfg.CoreTools {
-		if h.cfg.ToolInstructions != "" {
-			parts = append(parts, h.cfg.ToolInstructions)
-		} else {
-			parts = append(parts, askOwnerCoreLine, coreSandboxLine)
-			if h.cfg.SearchWeb {
-				parts = append(parts, "The sole built-in exception is `search_web`.")
-			}
-		}
-		return strings.Join(parts, "\n\n")
-	}
-	parts = append(parts, discoveryLine)
-	if h.cfg.GitHub {
-		parts = append(parts, githubHelpLine)
-	}
 	if h.cfg.ToolInstructions != "" {
-		parts = append(parts, h.cfg.ToolInstructions)
-	} else {
-		parts = append(parts, askOwnerLine, helpLine, sandboxLine)
-		if h.cfg.SearchWeb {
-			parts = append(parts, "The sole built-in exception is `search_web`.")
-		}
+		return h.cfg.Instructions + "\n\n" + h.cfg.ToolInstructions
 	}
-	return strings.Join(parts, "\n\n")
+	text := h.cfg.Instructions
+	text += "\n\n" + transportNote
+	if h.cfg.SearchWeb {
+		text += "\n\nThe sole built-in exception is `search_web`."
+	}
+	return text
 }
 
 // promptBlocks builds the blocks of a prompt as T3's resolvePromptParts does (adapter.ts:9980-10075): the context entries
@@ -148,17 +99,12 @@ func (h *Harness) promptBlocks(t *turn, inputs []contract.TurnInput, p *process,
 	// overwrites the other's state (T3 does this in one step of the turn's run, adapter.ts:10867-10899).
 	h.mu.Lock()
 	if h.told.restore && !slash && !steer {
-		gen, sections, tools := h.told.gen, h.sections, h.told.tools
+		gen, sections := h.told.gen, h.sections
 		h.mu.Unlock()
 		if h.cfg.RestoreSkills != nil {
 			sections, err = h.cfg.RestoreSkills.AfterCompaction(t.readCtx, sections)
 			if err != nil {
 				return nil, nil, nil, false, err
-			}
-		}
-		if !h.cfg.CoreTools {
-			if help := tools.Reference(t.readCtx, h.cfg.RestoreToolHelp); help != "" {
-				blocks = append(blocks, map[string]any{"type": "text", "text": help})
 			}
 		}
 		if err := t.readCtx.Err(); err != nil {
@@ -177,7 +123,7 @@ func (h *Harness) promptBlocks(t *turn, inputs []contract.TurnInput, p *process,
 	if offeredBefore != nil && offeredBefore.gen == state.gen {
 		state = *offeredBefore
 	}
-	instructed := len(state.context) > 0
+	_, instructed := state.context[string(contract.ContextPreamble)]
 	instructions := ""
 	next := told{gen: state.gen, context: map[string]string{}, runtime: state.runtime}
 	maps.Copy(next.context, state.context)
@@ -279,9 +225,6 @@ func (h *Harness) promptBlocks(t *turn, inputs []contract.TurnInput, p *process,
 			if t.committed[k] < seq {
 				t.committed[k] = seq
 				h.told.context[k] = v
-				if k == string(contract.ContextPreamble) {
-					h.told.mode = h.toolMode()
-				}
 			}
 		}
 		for _, k := range removed {
@@ -301,27 +244,11 @@ func (h *Harness) promptBlocks(t *turn, inputs []contract.TurnInput, p *process,
 	return blocks, update, commit, carried, nil
 }
 
-// RecordToolHelp is called by the conversation's MCP server after an exact
-// help lookup succeeds. Even an otherwise unchanged prompt can load a tool.
-func (h *Harness) RecordToolHelp(server, tool string) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.turn == nil || h.turn.open == 0 || h.turn.aborted || h.closed {
-		return
-	}
-	h.told.tools = h.told.tools.Remember(server, tool)
-	if err := h.writeStateLocked(); err != nil {
-		h.lost.Store(true)
-		h.turn.err = errors.Join(h.turn.err, err)
-		h.turn.signal()
-	}
-}
-
 // A compaction discards the native prompt. Invalidate earlier offers and
 // drop the saved baseline even if this worker parks before the next turn.
 // Harness.mu is held.
 func (h *Harness) resetTold() error {
-	h.told = told{gen: h.told.gen + 1, restore: true, tools: h.told.tools.Compacted()}
+	h.told = told{gen: h.told.gen + 1, restore: true}
 	if err := h.writeStateLocked(); err != nil {
 		h.lost.Store(true)
 		return err

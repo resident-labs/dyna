@@ -22,7 +22,6 @@ import (
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine/addons"
 	"github.com/resident-labs/dyna/engine/approve"
-	"github.com/resident-labs/dyna/engine/store"
 )
 
 // Addons is the store of skills, packages and MCP servers, which hosts mirror beside instructions.
@@ -246,30 +245,6 @@ func (s *Service) PackageAdd(ctx context.Context, caller contract.Principal, req
 		return contract.AddonChangeResponse{}, invalid(err.Error())
 	}
 	return s.addonChange(ctx, caller, target, contract.AddonGlobalArgs{Kind: contract.AddonPackage, Name: name, Source: source, RootOnly: req.RootOnly}, nil)
-}
-
-// runtimeMCP is the room MCP servers a runtime conversation may call, the same for every harness: the enabled global and room
-// servers for the session's own conversation, with the root-only ones in a root session's, and the shared ones for a workflow
-// agent that writes. Any other role gets none. current is the checked binding, whose role is the one that counts.
-func (s *Service) runtimeMCPGrants(session store.Session, current store.Conversation) (map[string]contract.Addon, error) {
-	if current.ToolPolicy != "dyna-v1" && current.ToolPolicy != "workflow" {
-		return nil, nil
-	}
-	allowRootOnly := session.Root && current.ToolPolicy == "dyna-v1"
-	return s.liveMCPGrants(session.Room, session.Root, allowRootOnly)
-}
-
-func (s *Service) runtimeMCP(session store.Session, current store.Conversation) ([]string, error) {
-	grants, err := s.runtimeMCPGrants(session, current)
-	if err != nil || len(grants) == 0 {
-		return nil, err
-	}
-	names := make([]string, 0, len(grants))
-	for name := range grants {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-	return names, nil
 }
 
 func checkMCP(name, link, command string, args []string) *contract.Error {

@@ -34,6 +34,7 @@ func newWF2Rig(t *testing.T) *wf2Rig {
 	handle, _ := r.s.live.CreateSession(r.child)
 	handle.Lock()
 	r.channel = live.NewChannel(func() {})
+	r.channel.SetComputeCoreReady(true)
 	handle.SetChannel(r.channel)
 	handle.Unlock()
 	return r

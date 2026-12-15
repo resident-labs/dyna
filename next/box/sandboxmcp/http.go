@@ -33,7 +33,6 @@ type Result = mcphttp.Result
 
 // Server serves the workspace tools over streamable HTTP MCP.
 type Server struct {
-	search    func(context.Context, json.RawMessage) (string, error)
 	tools     compute.Dispatcher
 	turn      func() contract.TurnID
 	list      []Tool
@@ -75,14 +74,6 @@ func (s *Server) EnableCoreTools() {
 	}
 }
 
-// EnableSearch adds metadata lookup to an Antigravity endpoint before it
-// starts serving. This tool never enters the workspace dispatcher.
-func (s *Server) EnableSearch(search func(context.Context, json.RawMessage) (string, error)) {
-	s.search = search
-	s.list = append(s.list, Tool{Name: "tool_search", Description: "Rank tools by query, optionally within server. For full help give server and tool instead.", InputSchema: json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"},"server":{"type":"string"},"tool":{"type":"string"}},"additionalProperties":false}`)})
-	s.names = strings.TrimPrefix(s.names+", tool_search", ", ")
-}
-
 // BindAgy enables native image delivery once agy has opened. The HTTP server
 // already serves tool discovery during startup.
 func (s *Server) BindAgy(h *agy.Harness) { s.agy.Store(h) }
@@ -115,13 +106,6 @@ func errResult(msg string) Result {
 }
 
 func (s *Server) call(ctx context.Context, name string, args json.RawMessage, sendImage agy.ImageSender) Result {
-	if name == "tool_search" {
-		text, err := s.search(ctx, args)
-		if err != nil {
-			return errResult(err.Error())
-		}
-		return Result{Content: []Content{{Type: "text", Text: text}}}
-	}
 	// An MCP call carries no ID of the model's, so each takes one of its own here, as the model's direct call.
 	id := "mcp_" + rand.Text()
 	result := s.tools.Call(ctx, contract.ToolRequest{Turn: s.turn(), Call: id, Root: id, Tool: name, Args: args})
@@ -136,7 +120,7 @@ func (s *Server) call(ctx context.Context, name string, args json.RawMessage, se
 				return errResult("image support is not confirmed for the selected model")
 			}
 			if name == "read" {
-				// PiG's structured image for codemode repeats the native image and text note in full.
+				// The structured image repeats the native image and text note in full.
 				result.Structured = nil
 			}
 			if name == "read" && sendImage != nil {

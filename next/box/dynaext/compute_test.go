@@ -29,15 +29,14 @@ import (
 	"github.com/resident-labs/dyna/harness/pig/pigtest"
 )
 
-// Every workspace tool the model calls, directly or from a script, goes through the session's dispatcher in the turn the
+// Every workspace tool the model calls goes through the session's dispatcher in the turn the
 // session runs, under the model's own call, and the model gets what the executor returned, image bytes included.
 func TestWorkspaceToolsGoThroughTheDispatcher(t *testing.T) {
-	script, _ := json.Marshal(map[string]string{"code": `return await tools.read({path: "notes.txt"});`})
 	b := newSession(t,
 		[]pigtest.Block{{Tool: "write", Input: `{"path":"notes.txt","content":"alpha\n"}`}},
 		[]pigtest.Block{{Tool: "edit", Input: `{"path":"notes.txt","oldText":"alpha","newText":"beta"}`}},
 		[]pigtest.Block{{Tool: "read", Input: `{"path":"shot.png"}`}},
-		[]pigtest.Block{{Tool: "codemode", Input: string(script)}},
+		[]pigtest.Block{{Tool: "read", Input: `{"path":"notes.txt"}`}},
 		[]pigtest.Block{{Tool: "bash", Input: `{"command":"cat notes.txt"}`}},
 		[]pigtest.Block{{Text: "done"}})
 	shot := pngBytes(t)
@@ -56,8 +55,8 @@ func TestWorkspaceToolsGoThroughTheDispatcher(t *testing.T) {
 	if !reflect.DeepEqual(tools, []string{"write", "edit", "read", "read", "bash"}) {
 		t.Fatalf("calls %v", tools)
 	}
-	if nested := calls[3].req; nested.Root != "toolu_4_0" || nested.Call == nested.Root {
-		t.Fatalf("the script's read: %+v", nested)
+	if read := calls[3].req; read.Root != "toolu_4_0" || read.Call != read.Root {
+		t.Fatalf("read: %+v", read)
 	}
 	if bash := calls[4].req; bash.Root != bash.Call {
 		t.Fatalf("bash: %+v", bash)
@@ -69,7 +68,7 @@ func TestWorkspaceToolsGoThroughTheDispatcher(t *testing.T) {
 		t.Fatalf("the image read: %.300s", got)
 	}
 	if got := b.toolResult(t, 4); !strings.Contains(got, "beta") {
-		t.Fatalf("the script's result: %.300s", got)
+		t.Fatalf("read: %.300s", got)
 	}
 }
 
