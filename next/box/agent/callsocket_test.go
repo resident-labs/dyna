@@ -518,3 +518,29 @@ func unixHTTPClient(socket string) *http.Client {
 		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
 	}}}
 }
+
+func TestContextPromptIsBoundToTheMainShell(t *testing.T) {
+	client := fileClient(t, func(w http.ResponseWriter, r *http.Request) {
+		var req contract.ContextPromptRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Workspace != "here" || req.Turn != "now" {
+			t.Errorf("unbound request %+v: %v", req, err)
+		}
+		_, _ = w.Write([]byte(req.Section))
+	})
+	client.workspace = "here"
+	main := client.sessionCallHandler(&callSignalState{turn: "now"})
+	agent := client.agentSocketHandler("agent")
+	for _, section := range []string{"preamble", "skills"} {
+		request := func(h http.Handler) *httptest.ResponseRecorder {
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/v1/context.prompt", strings.NewReader(`{"turn":"forged","workspace":"other","section":"`+section+`"}`)))
+			return w
+		}
+		if w := request(main); w.Code != http.StatusOK || w.Body.String() != section {
+			t.Fatalf("main: %d %s", w.Code, w.Body.String())
+		}
+		if w := request(agent); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "workflow agents") {
+			t.Fatalf("agent: %d %s", w.Code, w.Body.String())
+		}
+	}
+}

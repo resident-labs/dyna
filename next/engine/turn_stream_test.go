@@ -299,6 +299,10 @@ func testRuntimeShutdownResume(t *testing.T, h contract.Harness) {
 			if !strings.HasPrefix(start.Instructions, prompt.SessionPrefix+"\n\n") || strings.Contains(start.Instructions, "tool_search") {
 				t.Errorf("wrong five-tool session prefix for %s", h)
 			}
+			recovered, p := s.ContextPrompt(ctx, caller, contract.ContextPromptRequest{Section: contract.ContextPreamble, Turn: start.Turn, Workspace: "compute"})
+			if p != nil || len(recovered.Sections) != 1 || recovered.Sections[0].Text != start.Instructions {
+				t.Fatalf("recovered preamble differs from %s turn start: %v", h, p)
+			}
 			return compute, start
 		case message := <-compute:
 			t.Fatalf("sent %T to compute instead of resuming the worker", message.Body)
