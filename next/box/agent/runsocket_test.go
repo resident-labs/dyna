@@ -163,3 +163,63 @@ func TestAnAgentsCommandInComputePostsAsTheAgent(t *testing.T) {
 		return err == nil && len(entries) == 0
 	})
 }
+
+func TestAgentShellOverridesSessionGH(t *testing.T) {
+	c := fileClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" {
+			t.Error("local credentials were forwarded")
+		}
+		fmt.Fprint(w, r.URL.RequestURI())
+	})
+	root := t.TempDir()
+	parent, err := c.GHSocket(t.Context(), root, contract.GHPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GH_CONFIG_DIR", parent)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	prefix, err := c.agentShell(ctx, "worker", root, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command("sh", "-c", prefix+`; test "$DYNA_CLI_SCOPE" = agent && test -S "$DYNA_SOCKET" && printf %s "$GH_CONFIG_DIR"`).Output()
+	if err != nil || string(out) == parent {
+		t.Fatalf("worker GH_CONFIG_DIR %q: %v", out, err)
+	}
+	for dir, want := range map[string]string{parent: "/gh/", string(out): "/gh-read/"} {
+		host, err := os.ReadFile(filepath.Join(dir, "hosts.yml"))
+		if err != nil || !strings.Contains(string(host), "dyna-placeholder") {
+			t.Fatalf("gh hosts config: %v", err)
+		}
+		config, err := os.ReadFile(filepath.Join(dir, "config.yml"))
+		socket := filepath.Join(dir, "s")
+		if err != nil || !strings.Contains(string(config), socket) {
+			t.Fatalf("gh socket config %q: %v", config, err)
+		}
+		gh := NewClient(socket)
+		for _, path := range []string{"/repos/o/r?ref=abc", "/graphql", "/../gh/graphql", "/%2e%2e/gh/graphql"} {
+			req, _ := http.NewRequest("POST", "http://api.github.com"+path, nil)
+			req.Header.Set("Authorization", "Bearer dummy")
+			req.Header.Set("Cookie", "dummy")
+			res, err := gh.http.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, _ := io.ReadAll(res.Body)
+			res.Body.Close()
+			if strings.Contains(path, "/gh/") {
+				if res.StatusCode != 403 {
+					t.Errorf("path %s escaped its prefix: %d", path, res.StatusCode)
+				}
+			} else if string(body) != want+path[1:] {
+				t.Errorf("path %q went to %q", path, body)
+			}
+		}
+	}
+	cancel()
+	testutil.Eventually(t, 5*time.Second, "worker gh config removed", func() bool { _, err := os.Stat(string(out)); return os.IsNotExist(err) })
+	if _, err := os.Stat(filepath.Join(parent, "s")); err != nil {
+		t.Fatal(err)
+	}
+}

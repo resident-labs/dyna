@@ -2,8 +2,12 @@ package runtime
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -62,5 +66,44 @@ func TestAccountToolsSharesDefaultHandlerAcrossRooms(t *testing.T) {
 		if count != 1 {
 			t.Fatal("built handler more than once")
 		}
+	}
+}
+
+func TestGHAccountsAndFeedQuota(t *testing.T) {
+	accounts := toolAccounts{}
+	files := &githubaccount.Files{Dir: t.TempDir()}
+	if err := files.Write("key", "work-token"); err != nil {
+		t.Fatal(err)
+	}
+	resolver := &githubaccount.Resolver{Store: accounts, Tokens: files, DefaultToken: "engine-token"}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-RateLimit-Limit", "100")
+		w.Header().Set("X-RateLimit-Remaining", "19")
+		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10))
+		if r.Header.Get("Authorization") == "Bearer work-token" {
+			fmt.Fprint(w, "work")
+		} else if r.Header.Get("Authorization") == "Bearer engine-token" {
+			fmt.Fprint(w, "default")
+		} else {
+			t.Error("unexpected identity")
+		}
+	}))
+	defer upstream.Close()
+	endpoint, _ := url.Parse(upstream.URL)
+	clients := &prs.Accounts{Endpoint: endpoint, Transport: http.DefaultTransport, Now: time.Now}
+	for _, tc := range []struct {
+		room contract.RoomID
+		want string
+	}{{"work", "work"}, {"work", "last 40%"}, {"ordinary", "default"}, {"ordinary-b", "last 40%"}} {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest("GET", "/repos/o/r", nil)
+		r.Header.Set("Authorization", "Bearer box-token")
+		accountGH(accounts, resolver, clients, tc.room).ServeHTTP(w, r)
+		if !strings.Contains(w.Body.String(), tc.want) {
+			t.Fatalf("room %s: %d %s", tc.room, w.Code, w.Body)
+		}
+	}
+	if _, low := clients.Client("work-token", "work of room work").Low(); !low {
+		t.Fatal("the feed missed the CLI quota reading")
 	}
 }

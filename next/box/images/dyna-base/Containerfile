@@ -37,6 +37,16 @@ RUN case "$(dpkg --print-architecture)" in \
     && echo "${sha}  /tmp/sccache.tgz" | sha256sum -c - \
     && tar -xzf /tmp/sccache.tgz -C /usr/local/bin --strip-components=1 --no-same-owner "${name}/sccache" \
     && rm /tmp/sccache.tgz
+# Stock gh talks HTTP over the box agent's Unix socket. Authentication lives in the engine.
+RUN arch="$(dpkg --print-architecture)" && case "$arch" in \
+    amd64) sha=3ff57ee1d323cf8ccb836f8fa4e59b9490aec0ebf596478e90f2ddd796bbb270 ;; \
+    arm64) sha=2aa49071b5cc4665ae6f3af7d513f874fa9a648daf0aa4107f0630444ffbca1f ;; \
+    *) exit 1 ;; esac \
+    && name="gh_2.107.0_linux_${arch}" \
+    && curl -fsSL -o /tmp/gh.tgz "https://github.com/cli/cli/releases/download/v2.107.0/${name}.tar.gz" \
+    && echo "${sha}  /tmp/gh.tgz" | sha256sum -c - \
+    && tar -xzf /tmp/gh.tgz -C /usr/local/bin --strip-components=2 --no-same-owner "${name}/bin/gh" \
+    && rm /tmp/gh.tgz && gh --version | grep -F 'gh version 2.107.0 '
 # Chromium's extensions, unpacked from their GitHub releases, load at every launch (5.14). The node user owns them because Chromium writes each unpacked extension's indexed rulesets into its _metadata folder and refuses an extension with rules when it cannot ("Internal error while parsing rules"). Debian's /etc/chromium.d/extensions would add an empty --load-extension=, so it keeps only its --enable-remote-extensions line. uBlock Origin Lite keeps its filter
 # lists as rulesets named in its manifest and ruleset details, so the cookie-notice, overlay and other annoyance lists, off in the release, are turned on there.
 RUN mkdir -p /opt/dyna/extensions/ubol /opt/dyna/extensions/isdcac \

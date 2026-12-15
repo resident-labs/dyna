@@ -297,6 +297,9 @@ func Run(ctx context.Context, cfg Config) error {
 	})
 	apiServer.Build = build
 	apiServer.Restart = restart
+	apiServer.SetGHRoute(func(room contract.RoomID) http.Handler {
+		return accountGH(st, credentials, accountClients, room)
+	})
 	apiServer.SetGitHubRoomRead(func(room contract.RoomID) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			credential, login, err := credentials.Room(r.Context(), room)

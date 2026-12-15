@@ -19,6 +19,7 @@ type nodeKind string
 const (
 	nodeRepository  nodeKind = "Repository"
 	nodeIssue       nodeKind = "Issue"
+	nodeComment     nodeKind = "IssueComment"
 	nodePullRequest nodeKind = "PullRequest"
 	nodeReview      nodeKind = "PullRequestReview"
 	nodeThread      nodeKind = "PullRequestReviewThread"
@@ -52,6 +53,7 @@ var reviewEvents = []string{"COMMENT", "REQUEST_CHANGES"}
 // mutation is one GraphQL mutation a group allows: the exact input fields it may carry, and the node IDs among them.
 type mutation struct {
 	group  contract.GitHubWriteGroup
+	shared bool // issue and PR comments and labels are available to both groups
 	fields []string
 	refs   []ref
 	lists  []ref // input fields that hold a list of node IDs, each of which must be what kind says; a missing one is fine
@@ -60,8 +62,12 @@ type mutation struct {
 
 // mutations is the allow-list of GraphQL mutations by root field name. A mutation not here is refused, whatever it is.
 var mutations = map[string]mutation{
-	"closePullRequest":  {group: pulls, fields: []string{"pullRequestId", "clientMutationId"}, refs: []ref{{"pullRequestId", nodePullRequest, true}}},
-	"reopenPullRequest": {group: pulls, fields: []string{"pullRequestId", "clientMutationId"}, refs: []ref{{"pullRequestId", nodePullRequest, true}}},
+	"addComment":           {group: issues, shared: true, fields: []string{"subjectId", "body", "clientMutationId"}, refs: []ref{{"subjectId", nodeContent, true}}},
+	"updateIssueComment":   {group: issues, shared: true, fields: []string{"id", "body", "clientMutationId"}, refs: []ref{{"id", nodeComment, true}}},
+	"updateIssue":          {group: issues, fields: []string{"id", "title", "body", "clientMutationId"}, refs: []ref{{"id", nodeIssue, true}}},
+	"addLabelsToLabelable": {group: issues, shared: true, fields: []string{"labelableId", "labelIds", "clientMutationId"}, refs: []ref{{"labelableId", nodeContent, true}}, lists: []ref{{"labelIds", nodeLabel, false}}},
+	"closePullRequest":     {group: pulls, fields: []string{"pullRequestId", "clientMutationId"}, refs: []ref{{"pullRequestId", nodePullRequest, true}}},
+	"reopenPullRequest":    {group: pulls, fields: []string{"pullRequestId", "clientMutationId"}, refs: []ref{{"pullRequestId", nodePullRequest, true}}},
 	"createIssue": {group: issues, fields: []string{"repositoryId", "title", "body", "assigneeIds", "milestoneId", "labelIds", "parentIssueId", "clientMutationId"},
 		refs:  []ref{{"repositoryId", nodeRepository, true}, {"parentIssueId", nodeIssue, false}, {"milestoneId", nodeMilestone, false}},
 		lists: []ref{{"labelIds", nodeLabel, false}}},
@@ -125,9 +131,23 @@ func (g *Guard) checkGraphQL(request *http.Request, grant contract.GitHubWrites,
 	if refusal != nil {
 		return false, refusal
 	}
-	document, parseErr := parser.ParseQuery(&ast.Source{Name: "request", Input: parsed.Query})
+	document, parseErr := parser.ParseQueryWithTokenLimit(&ast.Source{Name: "request", Input: parsed.Query}, 50000)
 	if parseErr != nil {
 		return false, refuse(contract.GitHubWriteGraphQLUnparsable, "the GraphQL document does not parse: %s", parseErr)
+	}
+	if g.cli != nil {
+		for _, fragment := range document.Fragments {
+			if denied := checkSelections(fragment.SelectionSet, fragment.TypeCondition); denied != nil {
+				return false, denied
+			}
+		}
+		for _, op := range document.Operations {
+			if op.Operation == ast.Query {
+				if denied := checkSelections(op.SelectionSet, ""); denied != nil {
+					return false, denied
+				}
+			}
+		}
 	}
 	var writes []*ast.OperationDefinition
 	for _, operation := range document.Operations {
@@ -151,11 +171,17 @@ func (g *Guard) checkGraphQL(request *http.Request, grant contract.GitHubWrites,
 			if !ok || len(field.Directives) != 0 {
 				return false, refuse(contract.GitHubWriteGraphQLShape, "a mutation's root is plain fields: no fragment and no directive")
 			}
+			if g.cli != nil {
+				g.cli.mutations = append(g.cli.mutations, field.Name)
+				if denied := checkSelections(field.SelectionSet, ""); denied != nil {
+					return false, denied
+				}
+			}
 			rule, known := mutations[field.Name]
 			if !known {
 				return false, refuse(contract.GitHubWriteGraphQLMutation, "the GraphQL mutation %s is not among the GitHub writes a room can allow", field.Name)
 			}
-			if !grant.Has(rule.group) {
+			if !grant.Has(rule.group) && !(rule.shared && grant.Has(pulls)) {
 				return false, refuse(contract.GitHubWriteGroupOff, "the GraphQL mutation %s belongs to the %s group, which this room has not turned on", field.Name, rule.group)
 			}
 			if len(field.Arguments) != 1 || field.Arguments[0].Name != "input" || field.Arguments[0].Value.Kind != ast.Variable {
@@ -193,6 +219,15 @@ func (g *Guard) checkGraphQL(request *http.Request, grant contract.GitHubWrites,
 				}
 				if refusal := g.within(request, grant, nodes, id, each.kind, field.Name); refusal != nil {
 					return false, refusal
+				}
+				if field.Name == "addComment" || field.Name == "updateIssueComment" {
+					group := issues
+					if nodes[id].Typename == string(nodePullRequest) || nodes[id].PullRequest != nil {
+						group = pulls
+					}
+					if !grant.Has(group) {
+						return false, refuse(contract.GitHubWriteGroupOff, "commenting here requires the %s group", group)
+					}
 				}
 				_, retarget := input["baseRefName"]
 				if field.Name == "closePullRequest" || field.Name == "reopenPullRequest" || (field.Name == "updatePullRequest" && retarget) {
@@ -235,6 +270,18 @@ func readBody(request *http.Request) ([]byte, *http.Request, *Refusal) {
 	request.Body.Close()
 	if err != nil || len(data) > 1<<20 {
 		return nil, request, refuse(contract.GitHubWriteBodyUnreadable, "the body of %s %s could not be read whole, or is over 1 MiB", request.Method, request.URL.Path)
+	}
+	// Send exactly the JSON value checked by the guard. Duplicate object keys in
+	// untrusted CLI input must never be interpreted differently upstream.
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	var value any
+	if err := decoder.Decode(&value); err != nil || len(bytes.TrimSpace(data[decoder.InputOffset():])) != 0 {
+		return nil, request, refuse(contract.GitHubWriteBodyUnreadable, "invalid JSON body")
+	}
+	data, err = json.Marshal(value)
+	if err != nil {
+		return nil, request, refuse(contract.GitHubWriteBodyUnreadable, "invalid JSON body")
 	}
 	request = request.Clone(request.Context())
 	request.Body, request.ContentLength = io.NopCloser(bytes.NewReader(data)), int64(len(data))

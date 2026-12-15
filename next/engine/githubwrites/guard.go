@@ -16,11 +16,12 @@ import (
 	"github.com/resident-labs/dyna/engine/prs"
 )
 
-// Guard is the transport between GitHub's MCP server and GitHub. A read goes through to Base, which is the engine's read
+// Guard checks requests from GitHub's MCP server and the CLI proxy. A read goes through to Base, which is the engine's read
 // transport (spec 7.7 rule 5). A write goes through only when the allow-list of the room on the request's context permits it;
 // then it is vouched for, which is the only way Base lets a write out. Redirects arrive here as new requests and are checked
 // again.
 type Guard struct {
+	cli *cliRequest // non-nil only for untrusted API requests, not MCP-generated requests
 	// CanPush checks the existing push rule with the trusted caller on the context.
 	CanPush func(context.Context, contract.RepoName, string) (bool, error)
 	// Owns checks the recorded PR owner against the trusted session on the context.
@@ -70,6 +71,9 @@ func (g *Guard) RoundTrip(request *http.Request) (response *http.Response, err e
 	}
 	if !strings.EqualFold(request.URL.Host, g.API.Host) || request.URL.Scheme != g.API.Scheme || request.URL.User != nil {
 		return nil, refuse(contract.GitHubWriteRouteNotAllowed, "%s %s is not on GitHub's API host", request.Method, request.URL.Path)
+	}
+	if request.Method != http.MethodPost && request.Method != http.MethodPatch && request.Method != http.MethodPut {
+		return nil, refuse(contract.GitHubWriteRouteNotAllowed, "%s is not an allowed GitHub write method", request.Method)
 	}
 	// Upstream sends bodyless POSTs for these run operations, without Content-Type.
 	segments, canonical := segmentsOf(request, prefix)
@@ -147,10 +151,11 @@ func (g *Guard) isPullRequest(request *http.Request, at matched) bool {
 
 // node is what the guard learns of a GraphQL node ID before it lets a mutation name it.
 type node struct {
-	Number     int    `json:"number"`
-	Typename   string `json:"__typename"`
-	Name       string `json:"nameWithOwner"`
-	Repository *struct {
+	PullRequest *struct{ ID string } `json:"pullRequest"`
+	Number      int                  `json:"number"`
+	Typename    string               `json:"__typename"`
+	Name        string               `json:"nameWithOwner"`
+	Repository  *struct {
 		Name string `json:"nameWithOwner"`
 	} `json:"repository"`
 	Owner   *struct{ Login string } `json:"owner"`
@@ -168,6 +173,7 @@ type node struct {
 const nodeQuery = `query($id:ID!){node(id:$id){__typename
  ... on Repository{nameWithOwner}
  ... on Issue{repository{nameWithOwner}}
+ ... on IssueComment{repository{nameWithOwner} pullRequest{id}}
  ... on PullRequest{number repository{nameWithOwner}}
  ... on Label{repository{nameWithOwner}}
  ... on Milestone{repository{nameWithOwner}}
@@ -195,7 +201,7 @@ func (g *Guard) within(request *http.Request, grant contract.GitHubWrites, seen 
 		if err := g.ask(request, http.MethodPost, target.String(), query, &answer); err != nil {
 			return refuse(contract.GitHubWriteGraphQLUnresolved, "the node ID given to %s did not resolve to an object of a repository the engine could look up: %s", mutationName, err)
 		}
-		if answer.Data.Node == nil {
+		if answer.Data.Node == nil || len(answer.Errors) != 0 {
 			detail := "GitHub returned no node"
 			if len(answer.Errors) != 0 {
 				detail = fmt.Sprintf("GitHub returned GraphQL error: %.512s", answer.Errors[0].Message)
@@ -214,7 +220,7 @@ func (g *Guard) within(request *http.Request, grant contract.GitHubWrites, seen 
 	switch kind {
 	case nodeRepository:
 		allowed = found.Typename == string(kind) && grant.Allows(found.Name)
-	case nodeIssue, nodePullRequest, nodeReview, nodeThread, nodeLabel, nodeMilestone:
+	case nodeIssue, nodePullRequest, nodeComment, nodeReview, nodeThread, nodeLabel, nodeMilestone:
 		allowed = found.Typename == string(kind) && inRepo(found.Repository)
 	case nodeContent:
 		allowed = (found.Typename == string(nodeIssue) || found.Typename == string(nodePullRequest)) && inRepo(found.Repository)
