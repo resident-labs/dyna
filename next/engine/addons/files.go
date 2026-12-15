@@ -285,6 +285,38 @@ func (f *Files) SetEnabled(room contract.RoomID, kind contract.AddonKind, name s
 	return f.write(room, items)
 }
 
+// EffectiveMCP resolves the enabled MCP servers for a box in room using the exact same
+// global+room and audience-bundle precedence as Bundle and WorkspaceLayout.AddonBundles(boxRoot).
+// Disabled items (and root-only items when !boxRoot) are excluded per scope before later scopes
+// override earlier ones, so bundles, runtimeMCP, and live MCPAuthorize always agree.
+func (f *Files) EffectiveMCP(room contract.RoomID, boxRoot bool) (map[string]contract.Addon, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	chosen := map[string]contract.Addon{}
+	for _, scope := range []contract.RoomID{"", room} {
+		items, _, err := f.read(scope)
+		if err != nil {
+			return nil, err
+		}
+		for _, rootOnly := range []bool{false, true} {
+			if rootOnly && !boxRoot {
+				continue
+			}
+			for _, item := range items {
+				if item.Kind != contract.AddonMCP || !bundled(item, rootOnly) {
+					continue
+				}
+				item.Room = scope
+				if item.Binding == "" {
+					item.Binding = contract.MCPConfigHash(item.URL, item.Command, item.Args, item.RootOnly)
+				}
+				chosen[item.Name] = item
+			}
+		}
+	}
+	return chosen, nil
+}
+
 // bundled says whether the scope's root-only bundle, or its other one, carries item.
 func bundled(item contract.Addon, rootOnly bool) bool {
 	return !item.Disabled && item.RootOnly == rootOnly

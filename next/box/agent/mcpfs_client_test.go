@@ -254,18 +254,15 @@ func TestMCPCatalogSerializedPublishSharedOnlyOversizeAndRetry(t *testing.T) {
 		t.Fatalf("AuthorizedCatalog(root) len = %d, want 2: %+v", len(rootAuth), rootAuth)
 	}
 
-	// Restore flaky server without changing config or binding, then refresh: it must retry & publish!
+	// Restore flaky server without calling Apply again: bounded independent backoff must recover and publish!
 	flakyFail.Store(false)
-	if err := cat.Apply(ctx, initial); err != nil {
-		t.Fatalf("retry Apply: %v", err)
-	}
 	deadline = time.Now().Add(5 * time.Second)
 	for {
 		if daemonHasServer("flaky", true) {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("failed server flaky did not retry and publish after recovery")
+			t.Fatal("failed server flaky did not automatically retry via bounded backoff and publish after recovery")
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
@@ -705,5 +702,77 @@ func TestMCPCatalogReconnectReloadsChangedBundles(t *testing.T) {
 			t.Fatalf("reconnected daemon did not receive updated grants: %v", tree)
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// TestEnsureMCPSymlinkPreservesUserData verifies root triage #1:
+// pre-existing ordinary files or non-empty directories at /box/mcp are never deleted on upgrade.
+func TestEnsureMCPSymlinkPreservesUserData(t *testing.T) {
+	dir := t.TempDir()
+	tree := filepath.Join(dir, "tree")
+	if err := os.MkdirAll(tree, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Existing ordinary file is preserved untouched with a warning.
+	filePath := filepath.Join(dir, "mcp-file")
+	if err := os.WriteFile(filePath, []byte("precious user data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	warn, err := ensureMCPSymlink(filePath, tree)
+	if err != nil || warn == "" {
+		t.Fatalf("ordinary file conflict: warn=%q err=%v", warn, err)
+	}
+	got, err := os.ReadFile(filePath)
+	if err != nil || string(got) != "precious user data" {
+		t.Fatalf("ordinary file was modified/deleted: %q err=%v", got, err)
+	}
+
+	// 2. Existing non-empty directory is preserved untouched with a warning.
+	nonEmptyDir := filepath.Join(dir, "mcp-nonempty")
+	if err := os.MkdirAll(nonEmptyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nonEmptyDir, "notes.txt"), []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	warn, err = ensureMCPSymlink(nonEmptyDir, tree)
+	if err != nil || warn == "" {
+		t.Fatalf("non-empty dir conflict: warn=%q err=%v", warn, err)
+	}
+	if _, err := os.Stat(filepath.Join(nonEmptyDir, "notes.txt")); err != nil {
+		t.Fatalf("non-empty dir contents lost: %v", err)
+	}
+
+	// 3. Existing empty directory is cleanly replaced with the symlink.
+	emptyDir := filepath.Join(dir, "mcp-empty")
+	if err := os.MkdirAll(emptyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	warn, err = ensureMCPSymlink(emptyDir, tree)
+	if err != nil || warn != "" {
+		t.Fatalf("empty dir link: warn=%q err=%v", warn, err)
+	}
+	target, err := os.Readlink(emptyDir)
+	if err != nil || target != tree {
+		t.Fatalf("empty dir symlink target = %q err=%v, want %q", target, err, tree)
+	}
+
+	// 4. Missing socket does not reload bundles in a busy loop.
+	var loads atomic.Int32
+	comp := &compute.Server{Dir: t.TempDir()}
+	defer comp.CloseMCP()
+	mCtx, mCancel := context.WithTimeout(t.Context(), 120*time.Millisecond)
+	defer mCancel()
+	cat := newMCPCatalog(mCtx, comp, filepath.Join(dir, "missing.sock"), nil)
+	cat.retry = 15 * time.Millisecond
+	cat.loadFn = func() (map[string]compute.MCPServer, error) {
+		loads.Add(1)
+		return nil, nil
+	}
+	defer cat.Close()
+	cat.Run(mCtx)
+	if loads.Load() != 0 {
+		t.Fatalf("disconnected bridge extracted bundles %d times, want 0", loads.Load())
 	}
 }

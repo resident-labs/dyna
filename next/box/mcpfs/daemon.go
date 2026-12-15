@@ -650,6 +650,12 @@ func (c *BoxClient) ReplaceCatalog(ctx context.Context, servers []Server) error 
 // ServeResources subscribes to lazy resource read requests from the host daemon and dispatches each
 // concurrently to readFn with per-request cancellation. Returns when the stream closes or ctx ends.
 func (c *BoxClient) ServeResources(ctx context.Context, readFn func(ctx context.Context, server, uri string) ([]byte, error)) error {
+	return c.ServeResourcesOnConnect(ctx, nil, readFn)
+}
+
+// ServeResourcesOnConnect behaves like ServeResources and invokes onConnect once the
+// HTTP 200 resource stream is established (never on failed dial/reconnect attempts).
+func (c *BoxClient) ServeResourcesOnConnect(ctx context.Context, onConnect func(), readFn func(ctx context.Context, server, uri string) ([]byte, error)) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://mcpfs/v1/resource-requests", nil)
 	if err != nil {
 		return err
@@ -661,6 +667,9 @@ func (c *BoxClient) ServeResources(ctx context.Context, readFn func(ctx context.
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("mcpfs resource stream: status %d", resp.StatusCode)
+	}
+	if onConnect != nil {
+		onConnect()
 	}
 
 	var mu sync.Mutex

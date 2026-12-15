@@ -209,4 +209,34 @@ func TestMCPDurableBindingRotationAndAuthorizeMatrix(t *testing.T) {
 	}); problem == nil || problem.Code != contract.ErrForbidden {
 		t.Fatalf("non-root session invoke secret expected ErrForbidden, got %v", problem)
 	}
+
+	// 6. Global + room scope precedence parity: disabled or root-only room override agrees with Bundle & runtimeMCP.
+	globalOv, problem := s.MCPAdd(ctx, ownerCaller, contract.MCPAddRequest{
+		Name: "ov", URL: "http://127.0.0.1:18082/mcp", Global: true,
+	})
+	if problem != nil || globalOv.Item == nil {
+		t.Fatalf("MCPAdd global ov: %v", problem)
+	}
+	roomOv, problem := s.MCPAdd(ctx, ownerCaller, contract.MCPAddRequest{
+		Name: "ov", URL: "http://127.0.0.1:18083/mcp", Room: room, RootOnly: true,
+	})
+	if problem != nil || roomOv.Item == nil {
+		t.Fatalf("MCPAdd room root-only ov: %v", problem)
+	}
+	// Non-root session sees global shared ov (matching non-root bundle precedence).
+	if resp, problem := s.MCPAuthorize(ctx, worker, contract.MCPAuthorizeRequest{
+		Workspace: ws, Turn: turnID, ToolCallID: "call-1", Action: "invoke", Server: "ov", Tool: "ping", Binding: globalOv.Item.Binding,
+	}); problem != nil || !resp.Allowed || resp.RootOnly || resp.Binding != globalOv.Item.Binding {
+		t.Fatalf("non-root session ov expected global binding %q: resp=%+v problem=%v", globalOv.Item.Binding, resp, problem)
+	}
+	// Disabled room override still leaves enabled global ov visible (matching Bundle!).
+	if _, problem := s.AddonSetEnabled(ctx, ownerCaller, contract.AddonSetEnabledRequest{
+		Kind: contract.AddonMCP, Name: "ov", Room: room, Enabled: false,
+	}); problem != nil {
+		t.Fatal(problem)
+	}
+	effRoot, err := s.addons.EffectiveMCP(room, true)
+	if err != nil || effRoot["ov"].Binding != globalOv.Item.Binding {
+		t.Fatalf("EffectiveMCP with disabled room override = %+v err=%v, want global binding %q", effRoot["ov"], err, globalOv.Item.Binding)
+	}
 }

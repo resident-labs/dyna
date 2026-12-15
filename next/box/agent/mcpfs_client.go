@@ -237,41 +237,57 @@ func (m *mcpCatalog) applyLocked(ctx context.Context, servers map[string]compute
 }
 
 func (m *mcpCatalog) discoverOne(ctx context.Context, name, binding string) {
-	dctx, cancel := context.WithTimeout(ctx, m.discover)
-	defer cancel()
-	discovered, err := m.compute.DiscoverServer(dctx, m.boxCtx, name, binding)
-	m.mu.Lock()
-	cur := m.bindings[name]
-	if m.stopped || cur == nil || cur.binding != binding {
-		m.mu.Unlock()
-		return
+	backoff := m.retry
+	if backoff <= 0 {
+		backoff = mcpReconnectDelay
 	}
-	cur.discovering = false
-	if err != nil {
-		m.mu.Unlock()
-		if ctx.Err() == nil {
-			log.Printf("mcpfs discover %s: %v", name, err)
+	const maxDiscoverBackoff = 30 * time.Second
+	for {
+		dctx, cancel := context.WithTimeout(ctx, m.discover)
+		discovered, err := m.compute.DiscoverServer(dctx, m.boxCtx, name, binding)
+		cancel()
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			log.Printf("mcpfs discover %s (retrying in %s): %v", name, backoff, err)
+			timer := time.NewTimer(backoff)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+			backoff = min(backoff*2, maxDiscoverBackoff)
+			continue
 		}
-		return
-	}
-	if raw, merr := json.Marshal(discovered); merr == nil && len(raw) > maxSingleServerCatalogBytes {
-		m.oversized[name] = true
-		m.catalogs[name] = mcpfs.Server{Binding: binding, Name: name}
+		m.mu.Lock()
+		cur := m.bindings[name]
+		if m.stopped || cur == nil || cur.binding != binding {
+			m.mu.Unlock()
+			return
+		}
+		cur.discovering = false
+		if raw, merr := json.Marshal(discovered); merr == nil && len(raw) > maxSingleServerCatalogBytes {
+			m.oversized[name] = true
+			m.catalogs[name] = mcpfs.Server{Binding: binding, Name: name}
+			cur.discovered = true
+			m.mu.Unlock()
+			msg := fmt.Sprintf("MCP server %s catalog (%d bytes) exceeds per-server limit and was omitted from /box/mcp", name, len(raw))
+			log.Print(msg)
+			if m.notice != nil {
+				m.notice(msg)
+			}
+			m.wakePublish()
+			return
+		}
+		delete(m.oversized, name)
+		m.catalogs[name] = discovered
 		cur.discovered = true
 		m.mu.Unlock()
-		msg := fmt.Sprintf("MCP server %s catalog (%d bytes) exceeds per-server limit and was omitted from /box/mcp", name, len(raw))
-		log.Print(msg)
-		if m.notice != nil {
-			m.notice(msg)
-		}
 		m.wakePublish()
 		return
 	}
-	delete(m.oversized, name)
-	m.catalogs[name] = discovered
-	cur.discovered = true
-	m.mu.Unlock()
-	m.wakePublish()
 }
 
 // snapshotSharedLocked builds the SHARED-ONLY (non-root-only) catalog snapshot for /box/mcp.
@@ -373,8 +389,8 @@ func (m *mcpCatalog) publishLoop(ctx context.Context) {
 }
 
 // Run starts the serialized catalog publisher and keeps the lazy resource bridge connected to
-// /run/dyna/mcpfs/mcpfs.sock. On every connect/reconnect, it reloads bundles and republishes
-// the freshest shared-only catalog snapshot.
+// /run/dyna/mcpfs/mcpfs.sock. Bundles are reloaded ONLY after a successful bridge connect/reconnect,
+// never on failed dial loops.
 func (m *mcpCatalog) Run(ctx context.Context) {
 	if m.client == nil {
 		return
@@ -384,12 +400,14 @@ func (m *mcpCatalog) Run(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if len(m.bundles) > 0 || m.loadFn != nil {
-			_ = m.Refresh(ctx)
-		} else {
-			m.wakePublish()
+		onConnect := func() {
+			if len(m.bundles) > 0 || m.loadFn != nil {
+				go func() { _ = m.Refresh(ctx) }()
+			} else {
+				m.wakePublish()
+			}
 		}
-		err := m.client.ServeResources(ctx, func(rctx context.Context, server, uri string) ([]byte, error) {
+		err := m.client.ServeResourcesOnConnect(ctx, onConnect, func(rctx context.Context, server, uri string) ([]byte, error) {
 			srv, ok := m.compute.GetMCP(server)
 			if !ok || srv.RootOnly {
 				return nil, os.ErrPermission
@@ -442,6 +460,52 @@ func (m *mcpCatalog) Close() {
 	for _, cancel := range cancels {
 		cancel()
 	}
+}
+
+// ensureMCPSymlink links linkPath (e.g. /box/mcp) to targetPath (/run/dyna/mcpfs/tree) when
+// targetPath is mounted, preserving any pre-existing ordinary file or non-empty directory at
+// linkPath so upgrades never delete user data. Returns an optional notice when a conflict is preserved.
+func ensureMCPSymlink(linkPath, targetPath string) (string, error) {
+	targetInfo, targetErr := os.Stat(targetPath)
+	targetReady := targetErr == nil && targetInfo.IsDir()
+
+	existing, err := os.Lstat(linkPath)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	if !targetReady {
+		if err == nil && existing.Mode()&os.ModeSymlink != 0 {
+			if cur, rerr := os.Readlink(linkPath); rerr == nil && cur == targetPath {
+				_ = os.Remove(linkPath)
+			}
+		}
+		return "", nil
+	}
+	if err == nil {
+		switch {
+		case existing.Mode()&os.ModeSymlink != 0:
+			if cur, rerr := os.Readlink(linkPath); rerr == nil && cur == targetPath {
+				return "", nil
+			}
+			if rerr := os.Remove(linkPath); rerr != nil {
+				return "", rerr
+			}
+		case existing.IsDir():
+			entries, derr := os.ReadDir(linkPath)
+			if derr != nil {
+				return "", derr
+			}
+			if len(entries) > 0 {
+				return fmt.Sprintf("preserved existing non-empty directory %s; /box/mcp link skipped (move it aside and refresh to enable /box/mcp)", linkPath), nil
+			}
+			if rerr := os.Remove(linkPath); rerr != nil {
+				return "", rerr
+			}
+		default:
+			return fmt.Sprintf("preserved existing file %s; /box/mcp link skipped (move it aside and refresh to enable /box/mcp)", linkPath), nil
+		}
+	}
+	return "", os.Symlink(targetPath, linkPath)
 }
 
 // checkAgentAttachmentPath rejects workflow agent file attachments that resolve into
