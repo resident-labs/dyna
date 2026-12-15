@@ -766,8 +766,13 @@ func (h *Host) containerCommand(ctx context.Context, c box.ContainerSpec) ([]str
 			return nil, err
 		}
 		v := m.HostPath + ":" + m.BoxPath
-		if m.ReadOnly {
+		switch {
+		case m.ReadOnly && m.RecursiveBind:
+			v += ":ro,rbind"
+		case m.ReadOnly:
 			v += ":ro"
+		case m.RecursiveBind:
+			v += ":rbind"
 		}
 		args = append(args, "--volume", v)
 	}

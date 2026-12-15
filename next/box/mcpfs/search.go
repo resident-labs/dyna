@@ -22,7 +22,7 @@ Print matching paths relative to the mount root.`
 // entirely in the box, with no engine call or resource reads.
 func searchScript(driver string, root *entry) []byte {
 	var b bytes.Buffer
-	fmt.Fprintf(&b, "#!/bin/bash\nexec %s search \"$0\" \"$@\"\n", driver)
+	fmt.Fprintf(&b, "#!/bin/bash\nexec %s search --index \"$0\" \"$@\"\n", driver)
 	enc := json.NewEncoder(&b)
 	var visit func(ns, p string, e *entry)
 	visit = func(ns, p string, e *entry) {
@@ -60,16 +60,35 @@ func searchScript(driver string, root *entry) []byte {
 	return b.Bytes()
 }
 
-// Search handles argv after `dyna mcp search`: the mounted script path,
+// Search handles argv after `dyna mcp search`: optional `--index`, the mounted script path,
 // then its user arguments. Results follow namespace and directory order.
 func Search(args []string, stdout io.Writer) error {
+	if len(args) > 0 && args[0] == "--index" {
+		args = args[1:]
+	}
 	if len(args) == 0 {
 		return errors.New(searchUsage)
 	}
+	script, err := os.Open(args[0])
+	if err != nil {
+		return err
+	}
+	defer script.Close()
+	return searchReader(script, args[1:], stdout)
+}
+
+// SearchServers searches an engine-authorized slice of servers using the exact same
+// namespace layout, query rules, and output format as the mounted /box/mcp/search script.
+func SearchServers(servers []Server, args []string, stdout io.Writer) error {
+	snap, _ := catalog("dyna mcp", servers, nil)
+	return searchReader(bytes.NewReader(searchScript("dyna mcp", snap.root)), args, stdout)
+}
+
+func searchReader(script io.Reader, args []string, stdout io.Writer) error {
 	selected := make(map[string]bool)
 	options := true
 	var query string
-	for _, arg := range args[1:] {
+	for _, arg := range args {
 		if options {
 			switch arg {
 			case "--help", "-h":
@@ -94,11 +113,6 @@ func Search(args []string, stdout io.Writer) error {
 	if query == "" {
 		return errors.New(searchUsage)
 	}
-	script, err := os.Open(args[0])
-	if err != nil {
-		return err
-	}
-	defer script.Close()
 	lines := bufio.NewScanner(script)
 	lines.Buffer(nil, 64<<20)
 	for lines.Scan() {

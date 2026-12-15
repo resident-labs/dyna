@@ -15,6 +15,7 @@ type Channel struct {
 	agents         chan contract.BoxMessage
 	agentReadyWake chan struct{}
 	computeWake    chan struct{}
+	mcpRefresh     chan uint64
 	asked          uint64
 	answers        map[uint64]chan contract.BoxReading
 	shellWatching  uint64
@@ -105,7 +106,7 @@ func (s *Session) SetChannel(channel *Channel) { s.channel = channel }
 // NewChannel makes a box channel. The caller holds its session lock.
 func NewChannel(stop context.CancelFunc) *Channel {
 	return &Channel{stop: stop, wake: make(chan struct{}, 1), asks: make(chan uint64, 8), agents: make(chan contract.BoxMessage, 16),
-		agentReadyWake: make(chan struct{}, 1), computeWake: make(chan struct{}, 1), answers: make(map[uint64]chan contract.BoxReading)}
+		agentReadyWake: make(chan struct{}, 1), computeWake: make(chan struct{}, 1), mcpRefresh: make(chan uint64, 1), answers: make(map[uint64]chan contract.BoxReading)}
 }
 
 // Wake notifies a box loop. The caller holds the session lock.
@@ -160,6 +161,21 @@ func (c *Channel) WakeCompute() {
 
 // ComputeWake is where the box loop hears that compute calls wait to go out.
 func (c *Channel) ComputeWake() <-chan struct{} { return c.computeWake }
+
+// NotifyMCPRefresh coalesces an add-on bundle sync notice for the box's /box/mcp catalog.
+func (c *Channel) NotifyMCPRefresh(version uint64) {
+	select {
+	case <-c.mcpRefresh:
+	default:
+	}
+	select {
+	case c.mcpRefresh <- version:
+	default:
+	}
+}
+
+// MCPRefresh delivers coalesced add-on refresh versions to the box channel pump.
+func (c *Channel) MCPRefresh() <-chan uint64 { return c.mcpRefresh }
 
 // AskStats queues a question for the box and returns where its answer arrives. A full queue means the box stopped
 // reading, so nothing arrives and the wait runs out. The caller holds the session lock, and later calls ForgetStats.

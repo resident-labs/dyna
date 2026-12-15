@@ -91,13 +91,13 @@ func TestToolScript(t *testing.T) {
    }
   }`), OutputSchema: json.RawMessage(`{"type":"array"}`)}
 	// An unusable driver proves that --help never dispatches.
-	help := run(t, scriptFile(t, toolScript("/does/not/exist", "docs", tool)), 0, "", "--help")
+	help := run(t, scriptFile(t, toolScript("/does/not/exist", "docs", "bind-1", tool)), 0, "", "--help")
 	for _, text := range []string{"Search a directory", "--tag string (required)", "A label", `enum: ["007","abc"]`, `default: "007"`, `examples: ["abc"]`, "--on boolean", "OUTPUT SCHEMA"} {
 		if !strings.Contains(help, text) {
 			t.Errorf("missing %q in %s", text, help)
 		}
 	}
-	path := scriptFile(t, toolScript(command(driver(t)), "docs", tool))
+	path := scriptFile(t, toolScript(command(driver(t)), "docs", "bind-1", tool))
 	tests := []struct {
 		args        []string
 		stdin, want string
@@ -125,7 +125,7 @@ func TestToolScript(t *testing.T) {
 }
 
 func TestEmptyInputAndLimits(t *testing.T) {
-	path := scriptFile(t, toolScript(command(driver(t)), "docs", Tool{Name: "list"}))
+	path := scriptFile(t, toolScript(command(driver(t)), "docs", "", Tool{Name: "list"}))
 	if data := call(t, path, "").Arguments; string(data) != "{}" {
 		t.Fatal(string(data))
 	}
@@ -175,7 +175,7 @@ func TestUntrustedScriptMetadata(t *testing.T) {
 
 func TestSchemaFallback(t *testing.T) {
 	tool := Tool{Name: "advanced", Description: strings.Repeat("x", scriptLimit), InputSchema: json.RawMessage(`{"type":"object","properties":{"code":{"type":"string"},"next":{"$ref":"#/definitions/next"}},"additionalProperties":{"type":"integer"}}`)}
-	path := scriptFile(t, toolScript(command(driver(t)), "docs", tool))
+	path := scriptFile(t, toolScript(command(driver(t)), "docs", "", tool))
 	if got := run(t, path, 0, "", "--help"); len(got) > scriptLimit || !strings.Contains(got, "JSON object") {
 		t.Errorf("bad short help (%d bytes)", len(got))
 	}

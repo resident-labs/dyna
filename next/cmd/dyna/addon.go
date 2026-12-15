@@ -168,6 +168,6 @@ func addonCommands(get func() *socketClient) []*cobra.Command {
 		})
 	}}
 	mcpFlags.bind(mcpAdd)
-	mcp.AddCommand(mcpAdd, addonList(get, contract.MethodMCPList), addonRemove(get, contract.MethodMCPRemove))
+	mcp.AddCommand(mcpAdd, addonList(get, contract.MethodMCPList), addonRemove(get, contract.MethodMCPRemove), mcpInvokeCommand(get), mcpReadCommand(get), mcpShowCommand(get), mcpSearchCommand(get))
 	return []*cobra.Command{pkg, skill, mcp}
 }

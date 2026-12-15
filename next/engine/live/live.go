@@ -118,6 +118,25 @@ func (l *Live) LookupSession(id contract.SessionID) (*Session, bool) {
 	return s, ok
 }
 
+// NotifyMCPRefresh notifies every connected box channel that mounted add-on bundles changed.
+func (l *Live) NotifyMCPRefresh(version uint64) {
+	l.mu.Lock()
+	sessions := make([]*Session, 0, len(l.sessions))
+	for _, s := range l.sessions {
+		sessions = append(sessions, s)
+	}
+	l.mu.Unlock()
+	for _, s := range sessions {
+		if !s.Lock() {
+			continue
+		}
+		if s.channel != nil {
+			s.channel.NotifyMCPRefresh(version)
+		}
+		s.Unlock()
+	}
+}
+
 // RetireSession retires the current handle, if any.
 func (l *Live) RetireSession(id contract.SessionID) *Session {
 	s, ok := l.LookupSession(id)

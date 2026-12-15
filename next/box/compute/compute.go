@@ -7,6 +7,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -45,6 +47,10 @@ type Executor struct {
 	// SessionShell opens a per-bash-call CLI proxy socket for a session's local bash command so turn signals and tool call
 	// attribution are bound outside the shell environment and stdout.
 	SessionShell func(turn contract.TurnID, call, root string, canEndTurn bool) (*SessionCallSocket, error)
+	// MCPMount is the box's public read-only mcpfs path (default "/box/mcp"), checked on workflow-agent file calls.
+	MCPMount string
+	// MCPRunDir is the resolved recursive-bind mount root (default "/run/dyna/mcpfs"), also checked on workflow-agent file calls.
+	MCPRunDir string
 
 	shell *shell.Server
 
@@ -178,6 +184,13 @@ func (e *Executor) Call(ctx context.Context, scope contract.ToolScope, req contr
 		}
 		return contract.ToolResult{Content: []contract.ToolContent{{Type: "text", Text: text}}, Structured: structured}
 	}
+	if scope.Agent != "" {
+		normalizedArgs, err := e.checkAgentFileScope(scope, req.Tool, args)
+		if err != nil {
+			return contract.ToolResult{Error: err.Error()}
+		}
+		args = normalizedArgs
+	}
 	e.mu.Lock()
 	files, ok := e.files[scope.Dir]
 	if !ok {
@@ -186,6 +199,152 @@ func (e *Executor) Call(ctx context.Context, scope contract.ToolScope, req contr
 	}
 	e.mu.Unlock()
 	return execute(ctx, files[req.Tool], req, args)
+}
+
+func (e *Executor) checkAgentFileScope(scope contract.ToolScope, tool string, args json.RawMessage) (json.RawMessage, error) {
+	mount := e.MCPMount
+	if mount == "" {
+		mount = "/box/mcp"
+	}
+	runDir := e.MCPRunDir
+	if runDir == "" {
+		runDir = "/run/dyna/mcpfs"
+	}
+	roots := []string{filepath.Clean(mount)}
+	if r := resolvePathBestEffort(mount); r != roots[0] {
+		roots = append(roots, r)
+	}
+	for _, extra := range []string{filepath.Clean(runDir), resolvePathBestEffort(runDir)} {
+		if !slices.Contains(roots, extra) {
+			roots = append(roots, extra)
+		}
+	}
+	var rawMap map[string]json.RawMessage
+	_ = json.Unmarshal(args, &rawMap)
+	var rawPath string
+	hasPath := false
+	if rawMap != nil {
+		if pathJSON, ok := rawMap["path"]; ok {
+			if err := json.Unmarshal(pathJSON, &rawPath); err == nil && rawPath != "" {
+				hasPath = true
+			}
+		}
+	}
+	p, perr := normalizePiGPath(rawPath, scope.Dir)
+	if perr != nil {
+		return nil, perr
+	}
+	cleaned := filepath.Clean(p)
+	resolved := resolvePathBestEffort(p)
+	for _, root := range roots {
+		for _, candidate := range []string{cleaned, resolved} {
+			rel, err := filepath.Rel(root, candidate)
+			inside := err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+			if inside {
+				if tool == "write" || tool == "edit" {
+					return nil, fmt.Errorf("%s is read-only", root)
+				}
+				if isReadOnlyAgent(scope.Tools) {
+					return nil, fmt.Errorf("a read-only workflow agent cannot read %s", root)
+				}
+				goto allowed
+			}
+			// Read-only workflow agents must not traverse a parent directory (e.g. /box or /run/dyna)
+			// with recursive tools (grep, find, ls) into /box/mcp or /run/dyna/mcpfs.
+			if isReadOnlyAgent(scope.Tools) && (tool == "grep" || tool == "find" || tool == "ls") {
+				if parentRel, perr := filepath.Rel(candidate, root); perr == nil && parentRel != ".." && !strings.HasPrefix(parentRel, ".."+string(filepath.Separator)) {
+					return nil, fmt.Errorf("a read-only workflow agent cannot search or list %s because it contains %s; narrow the path (for example %s)", candidate, root, scope.Dir)
+				}
+			}
+		}
+	}
+allowed:
+	if hasPath {
+		if encoded, err := json.Marshal(cleaned); err == nil {
+			rawMap["path"] = encoded
+			if rewritten, err := json.Marshal(rawMap); err == nil {
+				return rewritten, nil
+			}
+		}
+	}
+	return args, nil
+}
+
+// normalizeUnicodeSpaces mirrors PiG's resolvepath.NormalizeUnicodeSpaces, converting
+// non-standard Unicode spaces (NBSP, thin space, etc.) to ASCII space without trimming.
+func normalizeUnicodeSpaces(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r == '\u00A0' || r == '\u1680' || (r >= '\u2000' && r <= '\u200A') || r == '\u202F' || r == '\u205F' || r == '\u3000' || r == '\uFEFF':
+			return ' '
+		default:
+			return r
+		}
+	}, s)
+}
+
+// normalizePiGPath mirrors PiG's resolveToCwd path normalization (@ prefix stripping,
+// Unicode space normalization without TrimSpace, file:// URL decoding, ~ home expansion,
+// and relative resolution against cwd) so checked and executed paths are identical.
+func normalizePiGPath(raw, cwd string) (string, error) {
+	if raw == "" {
+		return filepath.Clean(cwd), nil
+	}
+	p := normalizeUnicodeSpaces(strings.TrimPrefix(raw, "@"))
+	if strings.HasPrefix(p, "file://") {
+		u, err := url.Parse(p)
+		if err != nil || u.Path == "" {
+			return "", fmt.Errorf("invalid file URL path %q", raw)
+		}
+		p = u.Path
+	}
+	if p == "~" || strings.HasPrefix(p, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		if p == "~" {
+			p = home
+		} else {
+			p = filepath.Join(home, p[2:])
+		}
+	}
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(cwd, p)
+	}
+	return filepath.Clean(p), nil
+}
+
+// ResolvePathBestEffort resolves symlinks along the deepest existing prefix of p.
+func ResolvePathBestEffort(p string) string { return resolvePathBestEffort(p) }
+
+func isReadOnlyAgent(tools []string) bool {
+	return !slices.Contains(tools, "write") && !slices.Contains(tools, "edit") && !slices.Contains(tools, "bash")
+}
+
+// resolvePathBestEffort resolves symlinks along the deepest existing prefix of p so symlinks
+// pointing into /box/mcp (including nonexistent targets inside it) cannot bypass scope checks.
+func resolvePathBestEffort(p string) string {
+	cleaned := filepath.Clean(p)
+	if resolved, err := filepath.EvalSymlinks(cleaned); err == nil {
+		return resolved
+	}
+	cur := cleaned
+	var tail []string
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return cleaned
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			for i := len(tail) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, tail[i])
+			}
+			return resolved
+		}
+	}
 }
 
 // execute runs one of PiG's tools: a file tool rooted at the scope's folder, or an agent's bash.

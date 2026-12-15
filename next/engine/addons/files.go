@@ -4,6 +4,7 @@ package addons
 
 import (
 	"cmp"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"os"
@@ -94,6 +95,9 @@ func (f *Files) read(room contract.RoomID) ([]contract.Addon, bool, error) {
 		if item.Host != "" && len(item.Hosts) == 0 {
 			items[i].Hosts = []contract.HostName{item.Host}
 		}
+		if items[i].Kind == contract.AddonMCP && items[i].Binding == "" {
+			items[i].Binding = contract.MCPConfigHash(items[i].URL, items[i].Command, items[i].Args, items[i].RootOnly)
+		}
 	}
 	return items, true, err
 }
@@ -159,6 +163,17 @@ func (f *Files) put(room contract.RoomID, item contract.Addon) error {
 		// A save with no hosts keeps the run-on hosts; only SetHosts clears them.
 		if len(item.Hosts) == 0 {
 			item.Hosts = items[i].Hosts
+		}
+	}
+	if item.Kind == contract.AddonMCP {
+		// Always mint a fresh durable incarnation ID on Put so coalesced remove->re-add
+		// with identical URL/command/catalog always rotates the binding.
+		prevBinding := ""
+		if i := slices.IndexFunc(items, same(item.Kind, item.Name)); i >= 0 {
+			prevBinding = items[i].Binding
+		}
+		if item.Binding == "" || item.Binding == prevBinding {
+			item.Binding = rand.Text()
 		}
 	}
 	return f.write(room, append(slices.DeleteFunc(items, same(item.Kind, item.Name)), item))
@@ -229,6 +244,9 @@ func (f *Files) SetRootOnly(room contract.RoomID, kind contract.AddonKind, name 
 		return ErrMissing
 	}
 	items[i].RootOnly = rootOnly
+	if kind == contract.AddonMCP {
+		items[i].Binding = rand.Text()
+	}
 	return f.write(room, items)
 }
 
@@ -261,7 +279,42 @@ func (f *Files) SetEnabled(room contract.RoomID, kind contract.AddonKind, name s
 		return ErrMissing
 	}
 	items[i].Disabled = !enabled
+	if kind == contract.AddonMCP {
+		items[i].Binding = rand.Text()
+	}
 	return f.write(room, items)
+}
+
+// EffectiveMCP resolves the enabled MCP servers for a box in room using the exact same
+// global+room and audience-bundle precedence as Bundle and WorkspaceLayout.AddonBundles(boxRoot).
+// Disabled items (and root-only items when !boxRoot) are excluded per scope before later scopes
+// override earlier ones, so bundles, runtimeMCP, and live MCPAuthorize always agree.
+func (f *Files) EffectiveMCP(room contract.RoomID, boxRoot bool) (map[string]contract.Addon, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	chosen := map[string]contract.Addon{}
+	for _, scope := range []contract.RoomID{"", room} {
+		items, _, err := f.read(scope)
+		if err != nil {
+			return nil, err
+		}
+		for _, rootOnly := range []bool{false, true} {
+			if rootOnly && !boxRoot {
+				continue
+			}
+			for _, item := range items {
+				if item.Kind != contract.AddonMCP || !bundled(item, rootOnly) {
+					continue
+				}
+				item.Room = scope
+				if item.Binding == "" {
+					item.Binding = contract.MCPConfigHash(item.URL, item.Command, item.Args, item.RootOnly)
+				}
+				chosen[item.Name] = item
+			}
+		}
+	}
+	return chosen, nil
 }
 
 // bundled says whether the scope's root-only bundle, or its other one, carries item.

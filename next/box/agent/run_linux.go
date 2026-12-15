@@ -26,6 +26,7 @@ import (
 	"github.com/resident-labs/dyna/box/computer"
 	"github.com/resident-labs/dyna/box/dynaext"
 	"github.com/resident-labs/dyna/box/dynamcp"
+	"github.com/resident-labs/dyna/box/mcpfs"
 	"github.com/resident-labs/dyna/box/post"
 	"github.com/resident-labs/dyna/box/shell"
 	"github.com/resident-labs/dyna/box/visual"
@@ -151,20 +152,30 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 			return err
 		}
 	}
-	addedServers, problems, err := roomAddons(hello.Root, b.WorkspaceLayout).apply(ctx)
+	// Link /box/mcp to the container's read-only per-box FUSE submount (/run/dyna/mcpfs/tree)
+	// without ever deleting a pre-existing regular file or non-empty directory at /box/mcp.
+	var mcpLinkNotice string
+	mcpLinkOK := true
+	if warn, lerr := ensureMCPSymlink(filepath.Join(b.Home, "mcp"), filepath.Join(b.RunDir, "mcpfs", "tree")); lerr != nil {
+		mcpLinkOK = false
+		log.Printf("mcpfs link: %v", lerr)
+	} else if warn != "" {
+		mcpLinkOK = false
+		log.Print(warn)
+		mcpLinkNotice = warn
+	}
+	addedServers, roomMCP, problems, err := roomAddons(hello.Root, b.WorkspaceLayout).applyAll(ctx)
 	if err != nil {
 		return err
-	}
-	// A runtime that runs elsewhere reaches the room's own servers through compute; the engine serves it GitHub itself.
-	roomMCP := map[string]compute.MCPServer{}
-	for name, server := range addedServers {
-		roomMCP[name] = compute.MCPServer{URL: server.URL, Headers: server.Headers, Command: server.Command, Args: server.Args}
 	}
 	steps.Done("add-ons")
 	notice := func(text string) {
 		if err := client.Notice(ctx, text); err != nil {
 			log.Printf("notice: %v", err)
 		}
+	}
+	if mcpLinkNotice != "" {
+		problems = append(problems, mcpLinkNotice)
 	}
 	if text := addonNotice(problems); text != "" {
 		notice(text)
@@ -190,6 +201,9 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 	agentPost := func(ctx context.Context, id contract.AgentID, dir, text string, paths []string) error {
 		req := contract.AgentPostRequest{ID: id, Text: text}
 		for _, path := range paths {
+			if err := checkAgentAttachmentPath(path, dir, tools.MCPMount, tools.MCPRunDir); err != nil {
+				return err
+			}
 			if !filepath.IsAbs(path) {
 				path = filepath.Join(dir, path)
 			}
@@ -209,6 +223,28 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 		return err
 	}
 	computeCalls := &compute.Server{Executor: tools, Workspace: workspace, Dir: workdir, AgentDir: piDir, Attach: client.Attach, Post: agentPost, Dyna: dynaTools.ToolCall, Answer: client.ComputeAnswer, MCP: roomMCP}
+	defer computeCalls.CloseMCP()
+	mcpSockPath := filepath.Join(b.RunDir, "mcpfs", mcpfs.SocketName)
+	mcpMounted := false
+	if mcpLinkOK {
+		if info, serr := os.Stat(mcpSockPath); serr == nil && info.Mode()&os.ModeSocket != 0 {
+			mcpMounted = true
+		}
+	}
+	var catSock string
+	if mcpMounted {
+		catSock = mcpSockPath
+	}
+	mcpCat := newMCPCatalog(ctx, computeCalls, catSock, b.AddonBundles(hello.Root))
+	mcpCat.workspace = workspace
+	mcpCat.authFn = client.MCPAuthorize
+	mcpCat.notice = func(text string) { go notice(text) }
+	defer mcpCat.Close()
+	wireBoxMCPHandlers(client, ctx, workspace, computeCalls, mcpCat)
+	_ = mcpCat.Apply(ctx, roomMCP)
+	if mcpMounted {
+		go mcpCat.Run(ctx)
+	}
 
 	mux := http.NewServeMux()
 	// The checkout's git remote and sccache use these routes in both modes.
@@ -394,6 +430,13 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 			case contract.ComputeCall:
 				computeCalls.Handle(ctx, body)
 				return nil
+			case contract.MCPRefresh:
+				go func() {
+					if err := mcpCat.Refresh(ctx); err != nil && ctx.Err() == nil {
+						log.Printf("mcpfs refresh: %v", err)
+					}
+				}()
+				return nil
 			case contract.AgentReady:
 				agents.RemoteReady(body.ID)
 				return nil
@@ -445,6 +488,11 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 						workflows.Start(ctx, run)
 					}
 				}
+				go func() {
+					if err := mcpCat.Refresh(ctx); err != nil && ctx.Err() == nil {
+						log.Printf("mcpfs connect refresh: %v", err)
+					}
+				}()
 				select {
 				case b.states <- struct{}{}:
 				default:

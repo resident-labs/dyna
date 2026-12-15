@@ -86,7 +86,7 @@ func newRootCmdForScope(scope cliScope) *cobra.Command {
 	root.AddCommand(proxyCommand(func() *socketClient { return newClient(socket) }))
 	root.AddCommand(ciEgressCommand())
 	root.AddCommand(signingCommand(func() *socketClient { return newClient(socket) }))
-	root.AddCommand(shareCommand())
+	root.AddCommand(shareCommand(), mcpfsCommand())
 	root.AddCommand(navigationCommands(func() *socketClient { return newClient(socket) })...)
 	root.AddCommand(buildCacheCommand(), stageBinaryCommand())
 	addEngine(root)

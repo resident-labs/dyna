@@ -691,6 +691,7 @@ func (a *API) table() map[contract.Method]method {
 	call(t, contract.MethodAddonSetHosts, a.service.AddonSetHosts)
 	call(t, contract.MethodBoxNotice, a.service.BoxNotice)
 	call(t, contract.MethodMCPAdd, a.service.MCPAdd)
+	call(t, contract.MethodMCPAuthorize, a.service.MCPAuthorize)
 	call(t, contract.MethodMCPList, a.service.MCPList)
 	call(t, contract.MethodMCPRemove, a.service.MCPRemove)
 	call(t, contract.MethodPackageAdd, a.service.PackageAdd)

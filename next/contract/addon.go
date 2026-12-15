@@ -1,6 +1,9 @@
 package contract
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"regexp"
 	"strings"
@@ -27,6 +30,7 @@ const (
 	MethodAddonSetHosts    Method = "addon.set_hosts"
 	MethodBoxNotice        Method = "box.notice"
 	MethodMCPAdd           Method = "mcp.add"
+	MethodMCPAuthorize     Method = "mcp.authorize"
 	MethodMCPList          Method = "mcp.list"
 	MethodMCPRemove        Method = "mcp.remove"
 	MethodPackageAdd       Method = "package.add"
@@ -62,6 +66,7 @@ type Addon struct {
 	URL         string     `json:"url,omitempty"`         // an HTTP MCP server's
 	Command     string     `json:"command,omitempty"`     // a stdio MCP server's
 	Args        []string   `json:"args,omitempty"`
+	Binding     string     `json:"binding,omitempty"` // opaque durable engine incarnation ID for MCP add-ons
 }
 
 // AddonListRequest asks for what a session in Room has: built-ins, global and that room. The owner's empty room means every room.
@@ -199,3 +204,98 @@ type AddonGlobalArgs struct {
 
 func (AddonGlobalArgs) OpKind() OpKind { return "addon.global" }
 func (AddonGlobalArgs) isOpArgs()      {}
+
+// MCPInvokePath, MCPReadPath, and MCPCatalogPath are box-local HTTP endpoints served by
+// callsocket/runsocket for `dyna mcp invoke|read|search|show`. Every call authorizes live
+// against the engine (MethodMCPAuthorize) before executing on the box-local MCP server;
+// arbitrary room URL/Command servers never run in the engine process.
+const (
+	MCPInvokePath  = "/v1/mcp.invoke"
+	MCPReadPath    = "/v1/mcp.read"
+	MCPCatalogPath = "/v1/mcp.catalog"
+)
+
+// MCPConfigHash returns a deterministic non-secret digest of a room MCP server's authorized
+// definition so the engine and box reject stale/reconfigured bindings before execution.
+func MCPConfigHash(url, command string, args []string, rootOnly bool) string {
+	data, _ := json.Marshal(struct {
+		URL      string   `json:"url"`
+		Command  string   `json:"command"`
+		Args     []string `json:"args"`
+		RootOnly bool     `json:"rootOnly"`
+	}{url, command, args, rootOnly})
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+// MCPAuthorizeRequest asks the engine to authorize and audit one box-local MCP operation
+// against live session, turn/call or workflow-agent state, workspace identity, and live addon grants.
+type MCPAuthorizeRequest struct {
+	Workspace  string  `json:"workspace"`
+	Turn       TurnID  `json:"turn,omitempty"`
+	ToolCallID string  `json:"toolCallId,omitempty"`
+	Agent      AgentID `json:"agent,omitempty"`
+	// SharedOnly authorizes a shared /box/mcp FUSE resource read (non-root-only servers only).
+	SharedOnly bool `json:"sharedOnly,omitempty"`
+	// Action is "invoke", "read", or "catalog".
+	Action  string `json:"action"`
+	Server  string `json:"server,omitempty"`
+	Tool    string `json:"tool,omitempty"`
+	URI     string `json:"uri,omitempty"`
+	Binding string `json:"binding,omitempty"`
+}
+
+// MCPAuthorizeResponse returns the engine's live authorization decision.
+// For "catalog", AllowedServers maps each authorized server name to its live durable Binding.
+type MCPAuthorizeResponse struct {
+	Allowed        bool              `json:"allowed"`
+	RootOnly       bool              `json:"rootOnly,omitempty"`
+	Binding        string            `json:"binding,omitempty"`
+	AllowedServers map[string]string `json:"allowedServers,omitempty"`
+}
+
+// MCPInvokeRequest asks the box's local MCP gateway to call one tool on an authorized room MCP server.
+// Binding is optionally carried from a mounted /box/mcp tool script so a lagged catalog cannot execute on a replacement server.
+type MCPInvokeRequest struct {
+	Server    string          `json:"server"`
+	Tool      string          `json:"tool"`
+	Binding   string          `json:"binding,omitempty"`
+	Arguments json.RawMessage `json:"arguments,omitempty"`
+}
+
+// MCPInvokeResponse carries the JSON-encoded MCP CallToolResult and its error flag.
+type MCPInvokeResponse struct {
+	Result  json.RawMessage `json:"result"`
+	IsError bool            `json:"isError,omitempty"`
+}
+
+// MCPReadRequest asks the box's local MCP gateway to read one authorized resource or skill URI.
+type MCPReadRequest struct {
+	Server string `json:"server"`
+	URI    string `json:"uri"`
+}
+
+// MCPReadResponse carries raw resource bytes (base64-encoded in JSON).
+type MCPReadResponse struct {
+	Data []byte `json:"data"`
+}
+
+// MCPCatalogRequest asks the box's local MCP gateway for the caller's live authorized catalog
+// (including root-only servers for root sessions, shared-only for writing workflow agents).
+type MCPCatalogRequest struct {
+	Server string `json:"server,omitempty"`
+}
+
+// MCPCatalogResponse returns the JSON-encoded []mcpfs.Server entries authorized for this caller.
+type MCPCatalogResponse struct {
+	Servers json.RawMessage `json:"servers"`
+}
+
+// MCPRefresh tells a running box that its mounted add-on bundles changed and its local
+// room MCP server set and /box/mcp catalog should refresh without restarting the box.
+type MCPRefresh struct {
+	Version uint64 `json:"version,omitempty"`
+}
+
+func (MCPRefresh) BoxMessageType() BoxMessageType { return "mcp.refresh" }
+func (MCPRefresh) isBoxMessageBody()              {}
