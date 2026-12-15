@@ -481,7 +481,7 @@ func (m *mcpCatalog) Close() {
 	}
 }
 
-// Run the actual workspace commands once at startup. A different binary
+// Check the actual workspace commands on connection and recovery. A different binary
 // elsewhere on disk cannot make a shell without these commands usable.
 func verifyComputeCoreCLIs(ctx context.Context) error {
 	probe, cancel := context.WithTimeout(ctx, 5*time.Second)

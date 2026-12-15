@@ -214,15 +214,11 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 	mcpCat.notice = func(text string) { go notice(text) }
 	defer mcpCat.Close()
 	wireBoxMCPHandlers(client, ctx, workspace, computeCalls, mcpCat)
-	cliErr := verifyComputeCoreCLIs(ctx)
 	client.computeReady = func() error {
-		if linkErr != nil {
-			return linkErr
+		if err := probeComputeCoreReady(b.Home, b.RunDir, isReadOnlyFUSEMount); err != nil {
+			return cmp.Or(linkErr, err)
 		}
-		if cliErr != nil {
-			return cliErr
-		}
-		return probeComputeCoreReady(b.Home, b.RunDir, isReadOnlyFUSEMount)
+		return verifyComputeCoreCLIs(ctx)
 	}
 	_ = mcpCat.Apply(ctx, roomMCP)
 	go mcpCat.Run(ctx)

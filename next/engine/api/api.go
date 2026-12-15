@@ -4,6 +4,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/resident-labs/dyna/contract"
@@ -436,6 +438,23 @@ func (a *API) handler(c Caller) http.Handler {
 			}
 		}
 	})
+	// A failed probe can recover without tearing down the box stream and
+	// its in-flight calls. Each receipt belongs to exactly one open GET on
+	// this box socket. Closing the GET retires it.
+	var recoveries sync.Map
+	mux.HandleFunc("POST /v1/box/channel/ready", func(w http.ResponseWriter, r *http.Request) {
+		if !box(requestCaller(r.Context(), c)) {
+			writeError(w, forbidden())
+			return
+		}
+		ch, ok := recoveries.LoadAndDelete(r.Header.Get(contract.ComputeRecoveryHeader))
+		if !ok {
+			writeError(w, &contract.Error{Code: contract.ErrStale, Message: "workspace probe no longer pending"})
+			return
+		}
+		close(ch.(chan struct{}))
+		w.WriteHeader(http.StatusNoContent)
+	})
 	mux.HandleFunc("GET /v1/box/channel", func(w http.ResponseWriter, r *http.Request) {
 		c := requestCaller(r.Context(), c)
 		if !box(c) {
@@ -449,7 +468,12 @@ func (a *API) handler(c Caller) http.Handler {
 				writeError(w, invalid())
 				return
 			}
-			ctx = contract.WithComputeFailure(ctx, r.Header.Get(contract.ComputeWorkspaceHeader), reason)
+			recovered := make(chan struct{})
+			key := rand.Text()
+			recoveries.Store(key, recovered)
+			defer recoveries.Delete(key)
+			w.Header().Set(contract.ComputeRecoveryHeader, key)
+			ctx = contract.WithComputeFailure(ctx, r.Header.Get(contract.ComputeWorkspaceHeader), reason, recovered)
 		}
 		ch, err := a.service.BoxChannel(ctx, c.Principal, r.URL.Query().Get("binary"))
 		if err != nil {

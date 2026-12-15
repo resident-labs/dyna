@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"time"
 
 	"github.com/resident-labs/dyna/contract"
 )
@@ -55,40 +56,68 @@ func (c *Client) Channel(ctx context.Context, binary string, handle func(contrac
 			}
 			delay = backoff{}
 			connected(true)
-			// HTTP/2 stream resets aren't net.Errors. Distinguish an interrupted
-			// body from a malformed message at the read boundary instead.
-			decoder := json.NewDecoder(readerFunc(func(p []byte) (int, error) {
-				n, err := resp.Body.Read(p)
-				if err != nil && err != io.EOF {
-					err = io.ErrUnexpectedEOF
-				}
-				return n, err
-			}))
-			for {
-				var msg contract.BoxMessage
-				if err = decoder.Decode(&msg); errors.Is(err, contract.ErrUnknownBoxMessage) {
-					log.Printf("box channel: %v; skipped", err)
-					continue
-				} else if err != nil {
-					if !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
-						resp.Body.Close()
-						return err
-					}
-					break
-				}
-				if err = handle(msg); err != nil {
-					if errors.Is(err, errTurnSettling) {
-						break
-					}
-					resp.Body.Close()
-					return err
-				}
+			if err := c.readChannel(ctx, resp, handle); err != nil {
+				return err
 			}
-			resp.Body.Close()
 			connected(false)
 		}
 		if !delay.wait(ctx) {
 			return ctx.Err()
 		}
 	}
+}
+
+func (c *Client) readChannel(ctx context.Context, resp *http.Response, handle func(contract.BoxMessage) error) error {
+	defer resp.Body.Close()
+	if key := resp.Header.Get(contract.ComputeRecoveryHeader); key != "" && c.computeReady != nil {
+		probe, cancel := context.WithCancel(ctx)
+		defer cancel()
+		go func() {
+			tick := time.NewTicker(time.Second)
+			defer tick.Stop()
+			for {
+				select {
+				case <-probe.Done():
+					return
+				case <-tick.C:
+					if c.computeReady() != nil {
+						continue
+					}
+					_, err := c.postWithHeaders(probe, "box/channel/ready", nil, map[string]string{contract.ComputeRecoveryHeader: key})
+					var refused apiError
+					if err == nil || errors.As(err, &refused) {
+						return
+					}
+				}
+			}
+		}()
+	}
+	// HTTP/2 stream resets aren't net.Errors. Distinguish an interrupted
+	// body from a malformed message at the read boundary instead.
+	decoder := json.NewDecoder(readerFunc(func(p []byte) (int, error) {
+		n, err := resp.Body.Read(p)
+		if err != nil && err != io.EOF {
+			err = io.ErrUnexpectedEOF
+		}
+		return n, err
+	}))
+	for {
+		var msg contract.BoxMessage
+		if err := decoder.Decode(&msg); errors.Is(err, contract.ErrUnknownBoxMessage) {
+			log.Printf("box channel: %v; skipped", err)
+			continue
+		} else if err != nil {
+			if !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+				return err
+			}
+			break
+		}
+		if err := handle(msg); err != nil {
+			if errors.Is(err, errTurnSettling) {
+				break
+			}
+			return err
+		}
+	}
+	return nil
 }
