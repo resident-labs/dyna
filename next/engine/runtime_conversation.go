@@ -71,16 +71,24 @@ func (s *Service) runtimeTarget(session store.Session, agentKey string, c store.
 			CloseLink()
 		}); ok {
 			defer drain.CloseLink()
-			// A warm PiG worker may already be issuing the tools from its
-			// last response. A granted resume sends neither Start nor Context.
-			if c.Preflight == store.RuntimeGranted && c.Harness == contract.HarnessPig && !claim.Fresh {
+			// AgentTurn is queued once, before launch. Admit it here: skipping
+			// the frame on a delayed GET would strand it without a replay.
+			// A reconnect after agent.started has no new prompt to deliver.
+			if agentKey != "" && !claim.AgentStarted {
+				if !drain.Start(c.Turn) {
+					err = providerhost.ErrLinkNotStarted
+				}
+			} else if c.Harness == contract.HarnessPig && !claim.Fresh && (c.Preflight == store.RuntimeGranted || claim.AgentStarted) {
+				// A warm PiG worker may already be issuing its last batch.
 				drain.Start(c.Turn)
 			}
 		}
 		if session.Standing {
 			handler = s.standingHandler(session.ID, handler)
 		}
-		err = attach(link, c.Activation, session.ID, c.Generation, handler)
+		if err == nil {
+			err = attach(link, c.Activation, session.ID, c.Generation, handler)
+		}
 		// Restore only this attempt's proof of non-admission, even when
 		// shutdown canceled lookup or launch. Once exec starts, a disconnect
 		// is ambiguous and must retain the claim for strict resume.

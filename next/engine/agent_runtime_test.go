@@ -1,16 +1,21 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/contract/private"
+	"github.com/resident-labs/dyna/engine/api"
+	"github.com/resident-labs/dyna/engine/model"
 	"github.com/resident-labs/dyna/engine/providerhost"
 	"github.com/resident-labs/dyna/engine/store"
 	"github.com/resident-labs/dyna/engine/store/storetest"
@@ -210,16 +215,18 @@ func TestAgentRelayReturnsOnlyItsOwnResultAndStopsOnNativeLoss(t *testing.T) {
 	}
 }
 
-func TestAgyRolesRequireAnActiveRuntimeAndComputeOnlyWorkspace(t *testing.T) {
+const agyAgentScript = `export const meta={name:'isolate',profiles:['gem']}
+return await agent('read')`
+
+func agyAgentRig(t *testing.T) (*wf2Rig, private.Activation, contract.AgentTurn) {
+	t.Helper()
 	r := newWF2Rig(t)
 	profiles, err := loadAgyProfiles(t, agyProfilesJSON)
 	if err != nil {
 		t.Fatal(err)
 	}
 	r.s.profiles = profiles
-	script := `export const meta={name:'isolate',profiles:['gem']}
-return await agent('read')`
-	if _, p := r.s.Workflow2Run(r.ctx, r.owner, contract.Workflow2RunRequest{Script: script}); p == nil {
+	if _, p := r.s.Workflow2Run(r.ctx, r.owner, contract.Workflow2RunRequest{Script: agyAgentScript}); p == nil {
 		t.Fatal("an agy host enabled a workflow")
 	}
 	if err := r.st.AddAgyAccount(r.ctx, "test-account", "fixture", r.now()); err != nil {
@@ -228,13 +235,18 @@ return await agent('read')`
 	activation := storetest.Activate(t, r.st, contract.ProviderAgy, "test-account")
 	r.exec("UPDATE sessions SET profile='gem' WHERE id=?", r.child)
 	r.agentWorkspace(r.child, "ws", "")
-	run := r.run(script).Run
+	run := r.run(agyAgentScript).Run
 	started := r.nodeStart(run, "test", contract.Workflow2Agent, func(req *contract.Workflow2NodeStartRequest) {
 		req.Profile = "gem"
 		req.Name = "agent"
 		req.Grant = &contract.Workflow2AgentGrant{Cwd: "/tmp/tree", ReadOnly: true}
 	})
 	turn := contract.AgentTurn{ID: started.Agent, Run: run, Node: "test", Profile: contract.WorkflowProfile{Name: "gem"}, Post: true, Name: "agent", Persist: true, Tools: contract.AgentReadOnlyTools, Dir: "/tmp/tree"}
+	return r, activation, turn
+}
+
+func TestAgyRolesRequireAnActiveRuntimeAndComputeOnlyWorkspace(t *testing.T) {
+	r, activation, turn := agyAgentRig(t)
 	session, err := r.st.Session(r.ctx, r.child)
 	if err != nil {
 		t.Fatal(err)
@@ -255,7 +267,7 @@ return await agent('read')`
 		t.Fatal("replayed a dispatched agent turn")
 	}
 	storetest.Hold(t, r.st, activation)
-	if _, p := r.s.Workflow2Run(r.ctx, r.owner, contract.Workflow2RunRequest{Script: script}); p == nil {
+	if _, p := r.s.Workflow2Run(r.ctx, r.owner, contract.Workflow2RunRequest{Script: agyAgentScript}); p == nil {
 		t.Fatal("offered a held ACP role")
 	}
 	// There is no live relay and even the original provider is now held.
@@ -665,5 +677,105 @@ func TestAbandonedAgentRetiresAfterComputeCancellation(t *testing.T) {
 	})
 	if !invoked || problem == nil || len(r.ownerInputs()) != 0 {
 		t.Fatalf("post after stop: invoked=%t problem=%v", invoked, problem)
+	}
+}
+
+func TestDrainRefusesQueuedAgentBeforeLaunch(t *testing.T) {
+	r, _, turn := agyAgentRig(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	admission, stop := context.WithCancel(ctx)
+	defer stop()
+	d := model.NewDrain()
+	finish := d.Worker().Call() // another worker is still draining
+	defer finish()
+	server := api.New(newBoxService(r.s), nil)
+	server.SetConversations(r.s)
+	server.SetConversationDrain(d)
+	host := &fixtureRuntime{}
+	r.s.SetRuntime(admission, ctx, host, func(c private.Conversation, m <-chan contract.BoxMessage, lost func()) http.Handler {
+		// The binding and fresh worker claim are committed, but no host
+		// accepted this launch. The original relay must settle as unstarted.
+		h := server.Conversation(c, m, lost)
+		stop()
+		d.Begin()
+		return h
+	})
+	result, p := r.s.AgentDispatch(ctx, r.owner, contract.AgentDispatchRequest{Workspace: "ws", Turn: turn})
+	if p != nil || result.Result == nil || result.Result.Outcome != contract.TurnStopped || result.Result.Abandoned || host.links.Load() != 0 {
+		t.Fatalf("result=%+v problem=%v launches=%d", result.Result, p, host.links.Load())
+	}
+	if _, err := r.st.AgentConversation(ctx, r.child, turn.Key()); err != nil {
+		t.Fatal(err)
+	}
+	if n := rows(t, r.st, "SELECT count(*) FROM runtime_workers WHERE session=?", r.child); n != 0 {
+		t.Fatalf("leaked %d fresh claims", n)
+	}
+}
+
+func TestDrainAdmitsAgentBeforeDelayedChannelGET(t *testing.T) {
+	r, _, turn := agyAgentRig(t)
+	session, err := r.st.Session(r.ctx, r.child)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bound, p := r.s.admitAgent(r.ctx, session, contract.AgentDispatchRequest{Workspace: "ws", Turn: turn}, "gen")
+	if p != nil {
+		t.Fatal(p)
+	}
+	turn.Conversation = &bound.ConversationStart
+	msgs := make(chan contract.BoxMessage, 2)
+	msgs <- contract.BoxMessage{Body: turn}
+	msgs <- contract.BoxMessage{Body: contract.AgentStop{ID: turn.ID}}
+	close(msgs)
+	d := model.NewDrain()
+	server := api.New(newBoxService(r.s), nil)
+	server.SetConversations(r.s)
+	server.SetConversationDrain(d)
+	host := &drainingResumeHost{}
+	r.s.SetRuntime(r.ctx, r.ctx, host, server.Conversation)
+	target := r.s.runtimeTarget(session, turn.Key(), bound)
+	// Exercise a parked worker. Its generation alone does not prove that
+	// this new agent attempt ever received its AgentTurn.
+	if _, err := r.st.ClaimWorker(r.ctx, target.binding, bound.Turn); err != nil {
+		t.Fatal(err)
+	}
+	host.resumeHandler = func(h http.Handler) {
+		done := d.Begin()
+		select {
+		case <-done:
+			t.Fatal("no launch hold before the delayed GET")
+		default:
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", "/v1/box/channel", nil))
+		decoder := json.NewDecoder(w.Body)
+		var first, second contract.BoxMessage
+		if decoder.Decode(&first) != nil || first.Body.(contract.AgentTurn).ID != turn.ID || decoder.Decode(&second) != nil || second.Body.(contract.AgentStop).ID != turn.ID {
+			t.Fatalf("missing start or stop: %+v %+v", first, second)
+		}
+		raw, _ := json.Marshal(contract.AgentStartedRequest{ID: turn.ID, Transcript: "agent.jsonl"})
+		w = httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("POST", "/v1/agent.started", bytes.NewReader(raw)))
+		if w.Code != 200 {
+			t.Fatal(w.Body.String())
+		}
+		select {
+		case <-done:
+			t.Fatal("released before agent.started EOF")
+		default:
+		}
+	}
+	if err := target.serve(r.ctx, msgs); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-d.Begin():
+	default:
+		t.Fatal("leaked launch on lost link")
+	}
+	claim, err := r.st.ClaimWorker(r.ctx, target.binding, bound.Turn)
+	if err != nil || !claim.AgentStarted {
+		t.Fatalf("reconnect lost agent.started: %+v %v", claim, err)
 	}
 }

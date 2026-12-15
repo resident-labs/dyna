@@ -138,6 +138,11 @@ func TestDrainCompletedProxyDoesNotHoldAnUnrelatedTurn(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		d := NewDrain()
 		link := d.Worker()
+		agent := d.Worker()
+		if !agent.Start("agent") {
+			t.Fatal("agent not admitted")
+		}
+		agent.ACPAgentStarted("agent")
 		finish := link.Call()
 		link.ProxyResponse("long-acp-turn")
 		finish()

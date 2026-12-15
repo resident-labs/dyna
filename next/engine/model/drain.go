@@ -115,6 +115,23 @@ func (l *WorkerDrain) ProxyResponse(turn contract.TurnID) {
 		l.hold(turn)
 		return
 	}
+	d.allowEOF()
+}
+
+// ACP agents have no compute Context or engine-visible model stream.
+// AgentStarted proves the launch arrived. Allow its EOF-only reply the same
+// grace as MCP, or keep the launch hold if shutdown is already in progress.
+func (l *WorkerDrain) ACPAgentStarted(turn contract.TurnID) {
+	d := l.d
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if _, held := l.turns[turn]; held && !d.draining {
+		l.release(turn)
+		d.allowEOF()
+	}
+}
+
+func (d *Drain) allowEOF() {
 	d.active++
 	d.calls++
 	time.AfterFunc(time.Second, d.finishCall)

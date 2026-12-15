@@ -92,6 +92,7 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 	if a.drain != nil {
 		link = a.drain.Worker()
 	}
+	acp := c.Activation.Provider == contract.ProviderAgy || c.Activation.Provider == contract.ProviderVibe
 	caller := contract.Principal{Kind: contract.PrincipalSession, Session: c.Session}
 	pinCheck := func(ctx context.Context, pin Pin) *contract.Error {
 		return a.conversations.CheckConversation(ctx, c, pin)
@@ -265,7 +266,11 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 				return contract.AgentStartedResponse{}, invalid()
 			}
 			req.Transcript = filepath.Join(transcriptDir, req.Transcript)
-			return a.service.AgentStarted(ctx, caller, req)
+			response, problem := a.service.AgentStarted(ctx, caller, req)
+			if problem == nil && link != nil && acp {
+				link.ACPAgentStarted(contract.TurnID(req.ID))
+			}
+			return response, problem
 		})
 		conversationCall(mux, contract.MethodAgentEnded, pinCheck, func(req contract.AgentEndedRequest) (Pin, *contract.Error) {
 			return Pin{Turn: contract.TurnID(req.ID)}, namesTurn(contract.TurnID(req.ID))
@@ -477,7 +482,7 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 			}
 			// ACP uses its own model transport. Its Start only needs the
 			// preflight hold until Context. Each tool has a separate hold.
-			if call.Context && (c.Activation.Provider == contract.ProviderAgy || c.Activation.Provider == contract.ProviderVibe) {
+			if call.Context && acp {
 				link.Settled(call.Turn)
 			}
 			// Remote decodes one JSON value and closes the body. Flush it
@@ -577,7 +582,7 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 			}
 			// The binding chooses compact descriptions, never the write grant.
 			readOnly := path == contract.GitHubReadPath
-			if readOnly && (c.Activation.Provider == contract.ProviderAgy || c.Activation.Provider == contract.ProviderVibe) {
+			if readOnly && acp {
 				r.URL.Path = contract.GitHubAgyPath
 			}
 			a.githubTools(githubCaller, w, r, readOnly, pin.Turn != "")
