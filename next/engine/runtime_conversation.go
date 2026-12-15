@@ -158,6 +158,11 @@ func (s *Service) CheckRuntimeAdmission(ctx context.Context, session contract.Se
 	return conversationProblem(s.store.CheckTaskAdmission(ctx, session))
 }
 
+func (s *Service) RuntimeChannel(ctx context.Context, c private.Conversation, drained contract.TurnID) (contract.TurnID, contract.TurnID, *contract.Error) {
+	inherited, stop, err := s.store.RuntimeChannel(ctx, c, drained)
+	return inherited, stop, conversationProblem(err)
+}
+
 // CheckRuntimeStart runs just before a replay reaches the worker. Its queued
 // output can have settled this turn since the dispatch transaction.
 func (s *Service) CheckRuntimeStart(ctx context.Context, c private.Conversation, turn contract.TurnID) *contract.Error {
@@ -165,17 +170,21 @@ func (s *Service) CheckRuntimeStart(ctx context.Context, c private.Conversation,
 	if problem != nil {
 		return problem
 	}
-	if session.Turn != turn || current.Turn != turn {
-		return &contract.Error{Code: contract.ErrStale, Message: "turn already settled"}
+	if session.Turn != turn || current.Turn != turn || current.Preflight == store.RuntimeGranted {
+		return &contract.Error{Code: contract.ErrStale, Message: "turn start is no longer needed"}
 	}
 	return nil
 }
 
+func (s *Service) GrantRuntimeContext(ctx context.Context, c private.Conversation, turn contract.TurnID) *contract.Error {
+	return conversationProblem(s.store.GrantRuntimeContext(ctx, c, turn))
+}
+
 func (s *Service) RuntimeHello(ctx context.Context, c private.Conversation) (contract.RuntimeHello, *contract.Error) {
 	var hello contract.RuntimeHello
-	session, current, problem := s.currentConversation(ctx, c, private.Pin{})
-	if problem != nil {
-		return hello, problem
+	session, current, err := s.store.OpenRuntimeConversation(ctx, c)
+	if err != nil {
+		return hello, conversationProblem(err)
 	}
 	servers, err := s.runtimeMCP(session, current)
 	if err != nil {
@@ -220,27 +229,19 @@ func (s *Service) RuntimeTurnOutput(ctx context.Context, c private.Conversation,
 	if c.Agent != "" {
 		return contract.TurnOutputResponse{}, forbidden()
 	}
-	session, _, problem := s.currentConversation(ctx, c, private.Pin{Output: out.Turn})
+	session, current, problem := s.currentConversation(ctx, c, private.Pin{Output: out.Turn})
 	if problem != nil {
 		return contract.TurnOutputResponse{}, problem
 	}
 	// Idempotent settlement after a lost acknowledgment goes to EndTurn's
 	// existing result comparison. Never ask a later turn for the earlier jobs.
 	if session.Turn == out.Turn {
-		// A startup refusal is reported by the reader itself. A named stop can
-		// likewise block an older reader until preflight failure is acknowledged.
-		if out.AwaitReplay {
-			blocked := out.Outcome == contract.TurnFailed && out.Cause == contract.CauseSetupFailed
-			if out.Outcome == contract.TurnFailed && out.Cause == contract.CauseHarnessFailed {
-				var err error
-				blocked, err = s.store.StoppedBeforeRead(ctx, c.Session, out.Turn)
-				if err != nil {
-					return contract.TurnOutputResponse{}, failure(err)
-				}
-			}
-			if !blocked {
-				return contract.TurnOutputResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "waiting for the worker to finish reading the turn"}
-			}
+		// Before preflight, a startup refusal may be reported synchronously
+		// by the reader. After preflight, no replay can still be in flight.
+		safe := current.Preflight == store.RuntimeGranted || current.Preflight == store.RuntimeStopping
+		refusal := out.Outcome == contract.TurnFailed && out.Cause == contract.CauseSetupFailed
+		if out.AwaitReplay && !safe && !refusal {
+			return contract.TurnOutputResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "waiting for the worker to finish reading the turn"}
 		}
 		snapshot, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()

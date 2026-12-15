@@ -187,3 +187,64 @@ func TestRuntimeRecoverySurvivesUpgradeAndRestart(t *testing.T) {
 		t.Fatalf("repeated retry: %+v %v", d, err)
 	}
 }
+
+func TestRuntimePreflightBelongsToOneWorkerAndTurn(t *testing.T) {
+	r := newHandoffRig(t)
+	r.computeHello("compute")
+	b := ConversationBinding{Model: contract.ModelChoice{ID: "m"}, Harness: contract.HarnessPig, Activation: r.s.activateForTurn(t, contract.ProviderOpenAI, "a", r.now)}
+	r.owner("work")
+	first, _ := r.dispatch("first", b, false)
+	worker := private.Conversation{Session: "s", Room: "r", Generation: first.Generation, Workspace: first.Workspace, Activation: first.Activation, Model: first.Model}
+	check := func(want RuntimePreflight) {
+		t.Helper()
+		c, err := r.s.SessionConversation(r.ctx, worker.Session)
+		if err != nil || c.Preflight != want {
+			t.Fatalf("preflight %q, want %q: %v", c.Preflight, want, err)
+		}
+	}
+	check(RuntimeWaiting)
+	if _, err := r.s.writer.Exec(`UPDATE session_conversations SET binding=CAST(json_remove(CAST(binding AS TEXT),'$.Preflight') AS BLOB)`); err != nil {
+		t.Fatal(err)
+	}
+	channel := func(drained, legacy, stop contract.TurnID) {
+		t.Helper()
+		got, sent, err := r.s.RuntimeChannel(r.ctx, worker, drained)
+		if err != nil || got != legacy || sent != stop {
+			t.Fatalf("inherited %q, stop %q: %v", got, sent, err)
+		}
+	}
+	channel("", first.Turn, "")
+	if _, _, err := r.s.RequestTurnStop(r.ctx, worker.Session, r.now); err != nil {
+		t.Fatal(err)
+	}
+	channel("", "", first.Turn)
+	check(RuntimeStopping)
+	// A link lost before flushing Stop has no proof the worker received it.
+	channel("", "", first.Turn)
+	channel(first.Turn, "", "")
+	check(RuntimeWaiting)
+	if err := r.s.GrantRuntimeContext(r.ctx, worker, first.Turn); err != nil {
+		t.Fatal(err)
+	}
+	check(RuntimeGranted)
+	if _, _, err := r.s.OpenRuntimeConversation(r.ctx, worker); err != nil {
+		t.Fatal(err)
+	}
+	// A second disconnect between the new process hello and its start.
+	r.dispatch("replay", b, true)
+	check(RuntimeWaiting)
+	if err := r.s.GrantRuntimeContext(r.ctx, worker, first.Turn); err != nil {
+		t.Fatal(err)
+	}
+	r.end(first.Turn, contract.TurnOutputRequest{Outcome: contract.TurnCompleted})
+	r.now = r.now.Add(time.Second)
+	r.owner("next input")
+	next, _ := r.dispatch("next", b, false)
+	if next.Generation != first.Generation {
+		t.Fatal("expected warm generation")
+	}
+	if err := r.s.GrantRuntimeContext(r.ctx, worker, first.Turn); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("stale context: %v", err)
+	}
+	check(RuntimeWaiting)
+}

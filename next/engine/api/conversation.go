@@ -31,8 +31,12 @@ type Conversations interface {
 	// CheckConversation refuses unless the conversation's generation, workspace and activation are still the session's current
 	// ones and the session is open, and then whatever the pin names is live on that generation.
 	CheckConversation(context.Context, Conversation, Pin) *contract.Error
+	// RuntimeChannel checks the binding, returning a legacy turn or a stop to send alone.
+	RuntimeChannel(context.Context, Conversation, contract.TurnID) (inherited, stop contract.TurnID, problem *contract.Error)
 	// CheckRuntimeStart drops obsolete starts without interrupting stops or steers.
 	CheckRuntimeStart(context.Context, Conversation, contract.TurnID) *contract.Error
+	// GrantRuntimeContext records ownership after all outstanding replays drain.
+	GrantRuntimeContext(context.Context, Conversation, contract.TurnID) *contract.Error
 	// CheckRuntimeAdmission is for new work only, never for reporting its results.
 	CheckRuntimeAdmission(context.Context, contract.SessionID) *contract.Error
 	// RuntimeTurnOutput ends a turn whose runtime knows no shell jobs: the engine reads them from compute. A repeat of an output
@@ -106,6 +110,7 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 	}
 	// Each message goes to one reader, so a second reader would take messages the first never sees.
 	var reading atomic.Bool
+	var stopped contract.TurnID
 	// The worker handles frames synchronously, but retries its queued output
 	// independently. A new channel GET proves it finished handling every frame
 	// on its previous response, even if the underlying link was replaced.
@@ -113,25 +118,65 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 	var drain chan struct{}
 	var replay, finishing contract.TurnID
 	var settling chan struct{}
-	mux.HandleFunc("GET /v1/box/channel", func(w http.ResponseWriter, r *http.Request) {
-		if !check(w, r, Pin{}) {
-			return
+	nextGET := make(chan struct{})
+	// Both a context request and a result prove the worker received this
+	// turn. A previous result cannot speak for a later turn whose start the
+	// worker may still reject. Keep its stream open for normal redispatch.
+	awaitReplay := func(turn contract.TurnID) <-chan struct{} {
+		if drain != nil && replay != turn {
+			return nil
 		}
+		if drain != nil {
+			select {
+			case drain <- struct{}{}:
+			default:
+			}
+		}
+		return nextGET
+	}
+	mux.HandleFunc("GET /v1/box/channel", func(w http.ResponseWriter, r *http.Request) {
 		if !reading.CompareAndSwap(false, true) {
+			if !check(w, r, Pin{}) {
+				return
+			}
 			writeError(w, &contract.Error{Code: contract.ErrConflict, Message: "this conversation's channel already has a reader"})
 			return
 		}
 		defer reading.Store(false)
+		inherited, stop, problem := a.conversations.RuntimeChannel(r.Context(), c, stopped)
+		if problem != nil {
+			writeError(w, problem)
+			return
+		}
+		stopped = ""
 		gate.Lock()
+		close(nextGET)
+		nextGET = make(chan struct{})
 		drain = make(chan struct{}, 1)
 		replay = ""
 		gate.Unlock()
+		if stop != "" {
+			w.Header().Set("Content-Type", "application/x-ndjson")
+			msg := contract.BoxMessage{Body: contract.TurnStop{Turn: stop, Reason: "Stopped by request"}}
+			if json.NewEncoder(w).Encode(msg) != nil || http.NewResponseController(w).Flush() != nil {
+				lost()
+				return
+			}
+			stopped = stop
+			return
+		}
+		var sent contract.TurnID
 		if streamBoxMessages(w, r, messages, drain, func(body contract.BoxMessageBody) *contract.Error {
 			switch body.(type) {
 			case contract.TurnStart, contract.TurnSteer, contract.HandoffAsk:
 				if problem := a.conversations.CheckRuntimeAdmission(r.Context(), c.Session); problem != nil {
 					return problem
 				}
+			}
+			if stop, ok := body.(contract.TurnStop); ok && inherited != "" && stop.Turn == inherited {
+				// The stop arrived after this GET began. Redispatch from the
+				// durable request on a clean link, before any further replay.
+				return &contract.Error{Code: contract.ErrUnavailable, Message: "reconnect to stop inherited turn"}
 			}
 			if steer, ok := body.(contract.TurnSteer); ok {
 				gate.Lock()
@@ -142,7 +187,15 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 				}
 			}
 			start, ok := body.(contract.TurnStart)
-			if !ok || !start.Replay || c.Agent != "" {
+			if !ok || c.Agent != "" {
+				return nil
+			}
+			// A compute-only reconnect cannot lose frames on this open GET.
+			if sent == start.Turn {
+				return &contract.Error{Code: contract.ErrStale, Message: "start already on this stream"}
+			}
+			sent = start.Turn
+			if !start.Replay {
 				return nil
 			}
 			// Reserve the replay before checking the durable turn. An output
@@ -213,15 +266,7 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 				return contract.TurnOutputResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "another output is settling"}
 			}
 			settling = make(chan struct{})
-			req.AwaitReplay = drain == nil || replay == req.Turn
-			// Drain only on a matching result. A worker still settling a prior turn
-			// rejects the next start by disconnecting. Let that trigger redispatch.
-			if replay == req.Turn {
-				select {
-				case drain <- struct{}{}:
-				default:
-				}
-			}
+			req.AwaitReplay = awaitReplay(req.Turn) != nil
 			gate.Unlock()
 			response, problem := a.conversations.RuntimeTurnOutput(r.Context(), c, req)
 			gate.Lock()
@@ -329,6 +374,35 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 			if problem != nil {
 				writeError(w, problem)
 				return
+			}
+			if call.Context {
+				// An old runner handles Stop without blocking until Context
+				// returns. Drain the replay now, before that can change. Context
+				// is independent of the outgoing queue, so receipts still flow.
+				gate.Lock()
+				if settling != nil {
+					gate.Unlock()
+					writeError(w, &contract.Error{Code: contract.ErrUnavailable, Message: "another request is settling"})
+					return
+				}
+				settling = make(chan struct{})
+				wait := awaitReplay(call.Turn)
+				gate.Unlock()
+				if wait != nil {
+					select {
+					case <-wait:
+					case <-r.Context().Done():
+					}
+				}
+				problem = a.conversations.GrantRuntimeContext(r.Context(), c, call.Turn)
+				gate.Lock()
+				close(settling)
+				settling = nil
+				gate.Unlock()
+				if problem != nil {
+					writeError(w, problem)
+					return
+				}
 			}
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(answer(result))

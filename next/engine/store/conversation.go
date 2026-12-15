@@ -33,6 +33,8 @@ type ConversationBinding struct {
 	Activation    private.Activation
 	ToolPolicy    string
 	CompactTokens int
+	// Preflight belongs to this turn and worker process, not the model choice.
+	Preflight RuntimePreflight `json:",omitempty"`
 }
 
 // Compatible reports whether both bindings may use the same native conversation.
@@ -170,6 +172,7 @@ type conversationDispatch struct {
 
 func (d *conversationDispatch) start(ctx context.Context, tx *sql.Tx, session contract.SessionID, turn contract.TurnID, prev Conversation, clear bool) error {
 	next := d.Binding
+	next.Preflight = RuntimeWaiting
 	c := Conversation{ConversationBinding: next, Turn: turn}
 	var capable bool
 	var jobs int
