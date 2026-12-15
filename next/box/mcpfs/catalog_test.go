@@ -32,7 +32,8 @@ func at(t *testing.T, root *entry, p string) *entry {
 
 func TestMergedCatalog(t *testing.T) {
 	list := append(servers(), Server{Name: "tools"}, Server{Name: "skills"}, Server{Name: "resources"}, Server{Name: "search"}, Server{Name: "~server-search"})
-	tree, err := catalog("driver", list)
+	snapshot, err := catalog("driver", list, nil)
+	tree := snapshot.root
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +75,8 @@ func TestResourceNames(t *testing.T) {
 		{URI: "x://a/native/SKILL.md", Skill: true}, {URI: "x://a/\x00\n"},
 	}
 	for range 2 {
-		tree, err := catalog("driver", []Server{{Name: "..", Resources: resources, Tools: []Tool{{Name: "../escape"}, {Name: ".."}, {Name: "evil:name"}}}})
+		snapshot, err := catalog("driver", []Server{{Name: "..", Resources: resources, Tools: []Tool{{Name: "../escape"}, {Name: ".."}, {Name: "evil:name"}}}}, nil)
+		tree := snapshot.root
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -92,7 +94,8 @@ func TestResourceNames(t *testing.T) {
 }
 
 func TestSearchScript(t *testing.T) {
-	tree, err := catalog(command(driver(t)), servers())
+	snapshot, err := catalog(command(driver(t)), servers(), nil)
+	tree := snapshot.root
 	if err != nil {
 		t.Fatal(err)
 	}

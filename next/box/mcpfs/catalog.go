@@ -1,6 +1,10 @@
 // Package mcpfs projects already scoped MCP catalogs as read-only directories.
 // Discovery and authorization stay with the engine. Neither listing files nor
 // running help or search needs a live MCP connection.
+//
+// Unlike openai/mcpfs, this package doesn't expose MCP metadata as xattrs or
+// expand local JSON Schema $refs to infer flag types. Use positional or stdin
+// JSON for fields which cannot be represented as typed flags.
 package mcpfs
 
 import (
@@ -8,6 +12,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"unicode"
@@ -17,6 +23,9 @@ import (
 // Server is one independently discovered catalog. Pass an empty server while
 // it loads. Do not include transport settings, credentials or other scopes.
 type Server struct {
+	// Binding is an opaque, non-secret identity from the engine. It must change
+	// on rebinding, even if the new server advertises the exact same catalog.
+	Binding   string     `json:"binding,omitempty"`
 	Name      string     `json:"name"`
 	Tools     []Tool     `json:"tools,omitempty"`
 	Resources []Resource `json:"resources,omitempty"`
@@ -103,12 +112,14 @@ func uriPath(uri string) []string {
 	}
 }
 
-// An entry is immutable once published. Merged files and skill aliases share
+// Except for observed metadata, an entry is immutable once published. Aliases share
 // an inode with their originals. Directories always have a single parent.
 type entry struct {
 	ino                       uint64
 	links                     uint32
 	children                  map[string]*entry
+	origins                   []uint64     // source directory inodes contributing to this merged directory
+	observed                  *observation // resource metadata under FS.mu
 	server, name, description string
 	resource                  *Resource
 	script                    []byte
@@ -159,7 +170,8 @@ func (e *entry) insert(parts []string, file *entry) error {
 	if e.children[name] != nil {
 		return errors.New("duplicate file")
 	}
-	file.links++
+	// Each path is also linked once in the merged namespace.
+	file.links += 2
 	e.children[name] = file
 	return nil
 }
@@ -238,10 +250,16 @@ type origin struct {
 
 // Merge structural directories recursively. If any source owns the name as
 // a file, advertised directory, or skill, qualify all sources at that level.
-func merge(sources []origin, skills bool) *entry {
+func merge(sources []origin, skills bool, previous *entry) *entry {
 	out := directory()
 	groups := make(map[string][]origin)
 	for _, src := range sources {
+		// Keep a cwd in a merged directory live as long as it has a continuing
+		// source. The directory's contents can change without changing its inode.
+		out.origins = append(out.origins, src.ino)
+		if previous != nil && slices.Contains(previous.origins, src.ino) {
+			out.ino = previous.ino
+		}
 		for name, child := range src.children {
 			groups[name] = append(groups[name], origin{src.label, child})
 		}
@@ -255,7 +273,7 @@ func merge(sources []origin, skills bool) *entry {
 			}
 		}
 		if len(group) > 1 && !conflict {
-			out.children[name] = merge(group, skills)
+			out.children[name] = merge(group, skills, previous.child(name))
 			continue
 		}
 		for _, src := range group {
@@ -265,10 +283,21 @@ func merge(sources []origin, skills bool) *entry {
 			}
 			child := src.entry
 			if child.children != nil {
-				child = merge([]origin{src}, skills)
+				prior := previous.child(key)
+				// A collision can qualify (or unqualify) a previously unique skill.
+				// Carry its cwd across the rename, but never split one shared inode
+				// across multiple directories.
+				if prior == nil {
+					other := name
+					if key == name {
+						other = bounded(src.label + ":" + name)
+					}
+					if alt := previous.child(other); alt != nil && len(alt.origins) == 1 {
+						prior = alt
+					}
+				}
+				child = merge([]origin{src}, skills, prior)
 				child.server, child.resource = src.server, src.resource
-			} else {
-				child.links++
 			}
 			out.children[key] = child
 		}
@@ -276,39 +305,85 @@ func merge(sources []origin, skills bool) *entry {
 	return out
 }
 
+func (e *entry) child(name string) *entry {
+	if e == nil {
+		return nil
+	}
+	return e.children[name]
+}
+
+type source struct {
+	digest [sha256.Size]byte
+	tree   *entry
+}
+
+type snapshot struct {
+	root    *entry
+	sources map[string]source
+	byIno   map[uint64]*entry
+}
+
 var namespaces = []string{"tools", "resources", "skills"}
 
-func catalog(driver string, servers []Server) (*entry, error) {
+func catalog(driver string, servers []Server, previous *snapshot) (*snapshot, error) {
+	if previous == nil {
+		previous = &snapshot{}
+	}
 	root := directory()
-	sources := make(map[string][]origin)
+	next := &snapshot{root: root, sources: make(map[string]source), byIno: make(map[uint64]*entry)}
+	groups := make(map[string][]origin)
 	var errs []error
 	for _, s := range servers {
-		tree, err := serverTree(driver, s)
+		if _, duplicate := next.sources[s.Name]; duplicate {
+			errs = append(errs, fmt.Errorf("duplicate server %q", s.Name))
+			continue
+		}
+		// Compare the binding AND advertised catalog. Keep the original tree, not
+		// just its names, so an unrelated refresh cannot revoke in-flight opens.
+		data, err := json.Marshal(s)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("server %q: %w", s.Name, err))
 			continue
 		}
+		digest := sha256.Sum256(data)
+		src, ok := previous.sources[s.Name]
+		if !ok || src.digest != digest {
+			tree, err := serverTree(driver, s)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("server %q: %w", s.Name, err))
+				continue
+			}
+			src = source{digest, tree}
+		}
+		next.sources[s.Name] = src
 		label := component(s.Name)
 		name := label
 		switch name {
 		case "search", "tools", "resources", "skills":
 			name = "~server-" + name
 		}
-		if root.children[name] != nil {
-			errs = append(errs, fmt.Errorf("duplicate server %q", s.Name))
-			continue
-		}
-		root.children[name] = tree
-		for ns, dir := range tree.children {
-			sources[ns] = append(sources[ns], origin{label, dir})
+		root.children[name] = src.tree
+		for ns, dir := range src.tree.children {
+			groups[ns] = append(groups[ns], origin{label, dir})
 		}
 	}
-	for ns, dirs := range sources {
-		root.children[ns] = merge(dirs, ns == "skills")
+	if previous.root != nil && maps.Equal(previous.sources, next.sources) {
+		return previous, errors.Join(errs...)
+	}
+	for ns, dirs := range groups {
+		root.children[ns] = merge(dirs, ns == "skills", previous.root.child(ns))
 	}
 	search := newEntry()
 	search.links = 1
 	search.script = searchScript(driver, root)
 	root.children["search"] = search
-	return root, errors.Join(errs...)
+	var index func(*entry)
+	index = func(e *entry) {
+		next.byIno[e.ino] = e
+		for _, child := range e.children {
+			index(child)
+		}
+	}
+	index(root)
+	return next, errors.Join(errs...)
 }

@@ -55,6 +55,27 @@ func TestMount(t *testing.T) {
 			if data, err := os.ReadFile(file); err != nil || string(data) != "box docs foo://a/b/c" || calls.Load() != 1 {
 				t.Fatalf("read: %s %v, calls %d", data, err, calls.Load())
 			}
+			if info, err := os.Stat(filepath.Join(dir, "docs/resources/foo/a/b/c")); err != nil || info.Size() != int64(len("box docs foo://a/b/c")) || info.ModTime().Unix() == 0 {
+				t.Fatalf("alias after close: %v %v", info, err)
+			}
+			cwd, err := os.Open(filepath.Dir(file))
+			if err != nil {
+				t.Fatal(err)
+			}
+			list := servers()
+			list[1].Resources = append(list[1].Resources, Resource{URI: "foo://a/b/fresh"})
+			if err := f.Replace("box", list); err != nil {
+				t.Fatal(err)
+			}
+			for _, child := range []string{"docs:c", "fresh"} {
+				fd, err := syscall.Openat(int(cwd.Fd()), child, syscall.O_RDONLY, 0)
+				if err != nil {
+					t.Errorf("openat %s after sibling refresh: %v", child, err)
+				} else {
+					syscall.Close(fd)
+				}
+			}
+			cwd.Close()
 			tool := filepath.Join(dir, "tools/only")
 			if got := call(t, tool, ""); got.Server != "docs" || got.Tool != "only" {
 				t.Fatal(got)

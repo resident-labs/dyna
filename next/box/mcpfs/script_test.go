@@ -57,7 +57,9 @@ func scriptFile(t *testing.T, data []byte) string {
 
 func run(t *testing.T, path string, exit int, stdin string, args ...string) string {
 	t.Helper()
-	cmd := exec.CommandContext(t.Context(), path, args...)
+	// Start the shell outside FUSE. During fork/exec the test process may
+	// otherwise be unable to service its own mount on a one-CPU guest.
+	cmd := exec.CommandContext(t.Context(), "/bin/bash", append([]string{"-c", `exec "$@"`, "bash", path}, args...)...)
 	cmd.Stdin = strings.NewReader(stdin)
 	cmd.Env = append(os.Environ(), "GORACE=atexit_sleep_ms=0")
 	out, err := cmd.CombinedOutput()
@@ -152,7 +154,8 @@ func TestUntrustedScriptMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv := Server{Name: "server" + attack, Tools: []Tool{{Name: "tool" + attack, Description: "\x00\r\n touch " + marker + "\n" + attack, InputSchema: schema}}}
-	tree, err := catalog(command(driver(t)), []Server{srv})
+	snapshot, err := catalog(command(driver(t)), []Server{srv}, nil)
+	tree := snapshot.root
 	if err != nil {
 		t.Fatal(err)
 	}

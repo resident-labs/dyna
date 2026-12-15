@@ -2,6 +2,7 @@ package mcpfs
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/hanwen/go-fuse/v2/fs"
 	"github.com/hanwen/go-fuse/v2/fuse"
+	"golang.org/x/sync/semaphore"
 )
 
 // ResourceReader must honor ctx during both the request and body reads. It
@@ -29,15 +31,16 @@ type FS struct {
 	driver  string
 	read    ResourceReader
 	timeout time.Duration
+	publish sync.Mutex // serialize catalog edits, never taken by filesystem readers
+	memory  *semaphore.Weighted
 	mu      sync.RWMutex
 	scopes  map[string]*scope
 }
 
 type scope struct {
-	id         string
-	ino        uint64 // stable across replacements for bind mounts
-	generation uint64
-	root       *entry
+	id  string
+	ino uint64 // stable across replacements for bind mounts
+	*snapshot
 }
 
 func New(opts Options) *FS {
@@ -47,7 +50,7 @@ func New(opts Options) *FS {
 	if opts.Timeout <= 0 {
 		opts.Timeout = 30 * time.Second
 	}
-	return &FS{driver: command(opts.Driver), read: opts.ReadResource, timeout: opts.Timeout, scopes: make(map[string]*scope)}
+	return &FS{driver: command(opts.Driver), read: opts.ReadResource, timeout: opts.Timeout, scopes: make(map[string]*scope), memory: semaphore.NewWeighted(256 << 20)}
 }
 
 // Replace atomically publishes a complete scope snapshot. A malformed server
@@ -57,25 +60,31 @@ func (f *FS) Replace(id string, servers []Server) error {
 	if id == "" || component(id) != id {
 		return fmt.Errorf("invalid scope ID %q", id)
 	}
-	root, err := catalog(f.driver, servers)
-	f.mu.Lock()
-	defer f.mu.Unlock()
+	f.publish.Lock()
+	defer f.publish.Unlock()
 	s := f.scopes[id]
 	if s == nil {
-		s = &scope{id: id, ino: root.ino}
+		s = &scope{id: id}
+	}
+	next, err := catalog(f.driver, servers, s.snapshot)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if s.snapshot == nil {
+		s.ino = next.root.ino
 		f.scopes[id] = s
 	}
-	s.generation++
-	s.root = root
+	s.snapshot = next
 	return err
 }
 
 // Remove retires the binding, so reusing an ID cannot reauthorize old mounts.
 func (f *FS) Remove(id string) {
+	f.publish.Lock()
+	defer f.publish.Unlock()
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if s := f.scopes[id]; s != nil {
-		s.root = nil
+		s.snapshot = nil
 		delete(f.scopes, id)
 	}
 }
@@ -100,26 +109,30 @@ func (f *FS) root(id string) (*node, error) {
 	return &node{fsys: f, scope: f.scopes[id]}, nil
 }
 
-// A bind mount pins its scope root. Its children belong to one immutable
-// generation, with fresh inode numbers on refresh, so the kernel cannot
-// reuse old cached scripts. Open files keep their own snapshot across seeks.
+// A bind mount pins a scope. Resolve every other inode in the current
+// snapshot, so closed files and old directories cannot pin an entire tree.
 type node struct {
 	fs.Inode
-	fsys       *FS
-	scope      *scope // nil at the host mount root
-	file       *entry // nil at a scope root
-	generation uint64
+	fsys  *FS
+	scope *scope // nil at the host mount root
+	ino   uint64 // zero at a scope root
 }
 
 // Caller holds fsys.mu. A stale node may not open or enumerate new data.
 func (n *node) current() *entry {
-	if n.scope.root == nil || n.file != nil && n.generation != n.scope.generation {
+	if n.scope.snapshot == nil {
 		return nil
 	}
-	if n.file == nil {
+	if n.ino == 0 {
 		return n.scope.root
 	}
-	return n.file
+	return n.scope.byIno[n.ino]
+}
+
+type observation struct {
+	size    uint64
+	digest  [sha256.Size]byte
+	changed time.Time
 }
 
 func (e *entry) attr() fuse.Attr {
@@ -127,17 +140,32 @@ func (e *entry) attr() fuse.Attr {
 	case e == nil || e.children != nil:
 		return fuse.Attr{Mode: syscall.S_IFDIR | 0555, Nlink: 2}
 	case e.resource != nil:
-		return fuse.Attr{Mode: syscall.S_IFREG | 0444, Size: e.resource.Size, Nlink: e.links}
+		a := fuse.Attr{Mode: syscall.S_IFREG | 0444, Size: e.resource.Size, Nlink: e.links}
+		if o := e.observed; o != nil {
+			a.Size = o.size
+			a.SetTimes(nil, &o.changed, nil)
+		}
+		return a
 	default:
 		return fuse.Attr{Mode: syscall.S_IFREG | 0555, Size: uint64(len(e.script)), Nlink: e.links}
 	}
 }
 
 func (n *node) Getattr(_ context.Context, fh fs.FileHandle, out *fuse.AttrOut) syscall.Errno {
-	out.Attr = n.file.attr()
-	if data, ok := fh.(contents); ok {
-		out.Size = uint64(len(data))
+	n.fsys.mu.RLock()
+	defer n.fsys.mu.RUnlock()
+	var file *entry
+	if n.scope != nil {
+		file = n.current()
+		if file == nil {
+			if open, ok := fh.(*handle); ok {
+				out.Attr = open.attr
+				return 0
+			}
+			return syscall.ESTALE
+		}
 	}
+	out.Attr = file.attr()
 	return 0
 }
 
@@ -153,19 +181,20 @@ func (n *node) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*fs
 			return nil, syscall.ENOENT
 		}
 		ino = child.scope.ino
+		out.Attr = child.scope.root.attr()
 	} else {
 		dir := n.current()
 		if dir == nil {
 			return nil, syscall.ESTALE
 		}
-		child.file = dir.children[name]
-		if child.file == nil {
+		file := dir.children[name]
+		if file == nil {
 			return nil, syscall.ENOENT
 		}
-		child.generation = n.scope.generation
-		ino = child.file.ino
+		ino = file.ino
+		child.ino = ino
+		out.Attr = file.attr()
 	}
-	out.Attr = child.file.attr()
 	return n.NewInode(ctx, child, fs.StableAttr{Mode: out.Mode & syscall.S_IFMT, Ino: ino}), 0
 }
 
@@ -191,13 +220,18 @@ func (n *node) Readdir(context.Context) (fs.DirStream, syscall.Errno) {
 	return fs.NewListDirStream(list), 0
 }
 
-const maxResource = 16 << 20
+const (
+	maxResource = 16 << 20
+	// io.ReadAll holds both the growing chunks and the final copy. Reserve
+	// for those plus growth slack before even asking the upstream for a body.
+	readReservation = 3 * maxResource
+)
 
 func (n *node) Open(ctx context.Context, flags uint32) (fs.FileHandle, uint32, syscall.Errno) {
 	if flags&(syscall.O_ACCMODE|syscall.O_TRUNC|syscall.O_CREAT|syscall.O_APPEND) != 0 {
 		return nil, 0, syscall.EROFS
 	}
-	if n.file == nil || n.file.children != nil {
+	if n.scope == nil {
 		return nil, 0, syscall.EISDIR
 	}
 	f := n.fsys
@@ -207,9 +241,12 @@ func (n *node) Open(ctx context.Context, flags uint32) (fs.FileHandle, uint32, s
 	if file == nil {
 		return nil, 0, syscall.ESTALE
 	}
+	if file.children != nil {
+		return nil, 0, syscall.EISDIR
+	}
 	r := file.resource
 	if r == nil {
-		return contents(file.script), fuse.FOPEN_KEEP_CACHE, 0
+		return &handle{data: file.script, attr: file.attr()}, fuse.FOPEN_KEEP_CACHE, 0
 	}
 	if f.read == nil {
 		return nil, 0, syscall.EIO
@@ -217,6 +254,11 @@ func (n *node) Open(ctx context.Context, flags uint32) (fs.FileHandle, uint32, s
 	if r.Size > maxResource {
 		return nil, 0, syscall.EFBIG
 	}
+	if !f.memory.TryAcquire(readReservation) {
+		return nil, 0, syscall.EBUSY
+	}
+	var retained int64
+	defer func() { f.memory.Release(readReservation - retained) }()
 	ctx, cancel := context.WithTimeout(ctx, f.timeout)
 	defer cancel()
 	body, err := f.read(ctx, n.scope.id, file.server, r.URI)
@@ -231,19 +273,42 @@ func (n *node) Open(ctx context.Context, flags uint32) (fs.FileHandle, uint32, s
 	if len(data) > maxResource {
 		return nil, 0, syscall.EFBIG
 	}
-	// A replacement while the server was answering may have revoked this URI.
-	f.mu.RLock()
-	current := n.current()
-	f.mu.RUnlock()
-	if current == nil {
+	digest := sha256.Sum256(data)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if n.current() != file {
 		return nil, 0, syscall.ESTALE
 	}
-	return contents(data), fuse.FOPEN_DIRECT_IO, 0
+	if old := file.observed; old == nil || old.digest != digest {
+		changed := time.Now().Round(0)
+		if old != nil && !changed.After(old.changed) {
+			changed = old.changed.Add(time.Nanosecond)
+		}
+		file.observed = &observation{uint64(len(data)), digest, changed}
+	}
+	retained = int64(cap(data))
+	return &handle{data: data, attr: file.attr(), memory: f.memory}, fuse.FOPEN_DIRECT_IO, 0
 }
 
-type contents []byte
+type handle struct {
+	data   []byte
+	attr   fuse.Attr
+	memory *semaphore.Weighted // nil for catalog-backed scripts
+}
 
-func (data contents) Read(_ context.Context, dest []byte, off int64) (fuse.ReadResult, syscall.Errno) {
+// go-fuse recycles its handle slots. Drop the slice immediately rather than
+// retaining every closed snapshot until that slot is allocated again.
+func (h *handle) Release(context.Context) syscall.Errno {
+	n := cap(h.data)
+	h.data = nil
+	if h.memory != nil {
+		h.memory.Release(int64(n))
+	}
+	return 0
+}
+
+func (h *handle) Read(_ context.Context, dest []byte, off int64) (fuse.ReadResult, syscall.Errno) {
+	data := h.data
 	if off < 0 {
 		return nil, syscall.EINVAL
 	}
