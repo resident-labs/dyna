@@ -59,6 +59,17 @@ func runtimeUpgradeCommand(socket *string) *cobra.Command {
 			if err := p.Check(); err != nil {
 				return err
 			}
+			if mode == "preflight" {
+				if p.Ticket.From != 0 {
+					return errors.New("bootstrap operator only applies to unversioned engines")
+				}
+				if err := p.CheckSmokeRoom(); err != nil {
+					return err
+				}
+			}
+			if mode == "fence" && p.Ticket.From == 0 && expected == "" {
+				return errors.New("unversioned engine requires --bootstrap-operator for a verified pause and resume")
+			}
 			if expected != "" && (p.Ticket.From != 0 || expected != p.Ticket.BootstrapFingerprint()) {
 				return errors.New("bootstrap operator snapshot changed")
 			}
@@ -81,9 +92,6 @@ func runtimeUpgradeCommand(socket *string) *cobra.Command {
 				}
 			}
 			if mode == "preflight" {
-				if p.Ticket.From != 0 {
-					return errors.New("bootstrap operator only applies to unversioned engines")
-				}
 				return p.Probe(ctx, supervisor.ProbePublished)
 			}
 			if len(p.Busy) > 0 {

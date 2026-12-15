@@ -114,6 +114,13 @@ func runtimePreview(ctx context.Context, q sqlQuery, major int) (RuntimePreview,
 	if err := rooms.Err(); err != nil {
 		return p, err
 	}
+	// Bootstrap deliberately pauses every room after its preflight. Later
+	// majors keep the same pause set through the fence, swap and smoke.
+	if p.Ticket.From != 0 {
+		if err := p.CheckSmokeRoom(); err != nil {
+			p.blocked = append(p.blocked, err.Error())
+		}
+	}
 	p.Ticket.Rooms = fmt.Sprintf("%x", hash.Sum(nil))
 	if err := q.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM session_conversations c JOIN sessions s ON s.id=c.session WHERE s.state='open' AND c.generation<>''),(SELECT count(*) FROM agent_conversations WHERE name LIKE 'wf-%'),(SELECT count(*) FROM deliveries INDEXED BY deliveries_open WHERE to_kind='session' AND state IN ('pending','taken') AND state='pending' AND wake=1)`).Scan(&p.Conversations, &p.Agents, &p.Pending); err != nil {
 		return p, err
@@ -195,6 +202,13 @@ func (p RuntimePreview) Probe(ctx context.Context, probe func(context.Context, p
 		if err := probe(ctx, row.Activation); err != nil {
 			return fmt.Errorf("cannot verify %s generation %d: %w", row.Provider, row.Generation, err)
 		}
+	}
+	return nil
+}
+
+func (p RuntimePreview) CheckSmokeRoom() error {
+	if p.Rooms == len(p.Paused) {
+		return errors.New("box lifecycle smoke requires an unpaused room; retry when a room is available")
 	}
 	return nil
 }

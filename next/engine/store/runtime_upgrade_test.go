@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -114,6 +115,32 @@ func TestRuntimeUpgradePrecedesMigration(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestRuntimeUpgradeNeedsUnpausedSmokeRoom(t *testing.T) {
+	r := newHandoffRig(t)
+	ctx := t.Context()
+	r.s.activateForTurn(t, contract.ProviderOpenAI, "acct", r.now)
+	if _, err := r.s.RecordEngineStart(ctx, "v1", r.now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.s.writer.Exec(`INSERT INTO meta(key,value) VALUES('runtime_major','1'); UPDATE rooms SET paused_at=123`); err != nil {
+		t.Fatal(err)
+	}
+	p, err := PreviewRuntimeUpgrade(ctx, filepath.Dir(r.s.lock.Name()), 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Check(); err == nil || !strings.Contains(err.Error(), "unpaused room") {
+		t.Fatalf("preview: %v", err)
+	}
+	if _, err := r.s.FenceRuntimeUpgrade(ctx, 2, "candidate"); err == nil || !strings.Contains(err.Error(), "unpaused room") {
+		t.Fatalf("fence: %v", err)
+	}
+	var paused int
+	if err := r.s.Read().QueryRow(`SELECT paused_at FROM rooms WHERE id='r'`).Scan(&paused); err != nil || paused != 123 {
+		t.Fatalf("original pause: %d %v", paused, err)
 	}
 }
 

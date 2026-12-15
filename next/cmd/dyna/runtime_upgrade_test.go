@@ -55,6 +55,11 @@ func TestRuntimeUpgradePreviewAndBootstrapProof(t *testing.T) {
 		t.Fatalf("preview: %v %s", err, output.String())
 	}
 	exec(`UPDATE agents SET state='completed'`)
+	for mode, reason := range map[string]string{"preflight": "unpaused room", "fence": "--bootstrap-operator"} {
+		if err := run(mode); err == nil || errors.Is(err, commandExit(75)) || !strings.Contains(err.Error(), reason) {
+			t.Fatalf("%s without a resumable pause set: %v", mode, err)
+		}
+	}
 	p, err := store.PreviewRuntimeUpgrade(ctx, dir, store.RuntimeMajor)
 	if err != nil {
 		t.Fatal(err)

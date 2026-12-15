@@ -98,7 +98,9 @@ the engine. The real deploy builds and stages first. `--quiet-wait` allows
 0–1800 seconds (default 0) for outstanding work to drain. Only a busy preview
 (exit 75) is retried. Close box terminals and let local jobs finish. Resolve
 any unstable provider, failed identity check or incompatible workflow before
-retrying. Host jobs and pending session inputs stay in place.
+retrying. Host jobs and pending session inputs stay in place. At least one
+room must be unpaused before the upgrade so box lifecycle smoke can run after
+it. The deploy won't lift a preexisting pause.
 
 On a versioned engine, the owner socket fences dispatch, workflow starts and
 claims for up to 90 seconds. New inputs can queue. The fence expires if the
