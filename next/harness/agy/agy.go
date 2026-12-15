@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -247,15 +246,6 @@ func Prepare(c Config) (*Harness, error) {
 		h.told.context, h.told.runtime = meta.Sections, meta.Runtime
 		h.told.restore = meta.Restore
 		h.told.tools = meta.Tools
-		savedMode := meta.ToolMode
-		if savedMode == "" {
-			savedMode = contract.ToolModeLegacy
-		}
-		h.told.mode = savedMode
-		if savedMode != h.toolMode() && h.told.context != nil {
-			h.told.context = maps.Clone(h.told.context)
-			delete(h.told.context, string(contract.ContextPreamble))
-		}
 	}
 	return h, nil
 }

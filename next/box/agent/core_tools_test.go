@@ -135,7 +135,7 @@ func TestSandboxMCPCoreToolsHasNoToolSearchByDefault(t *testing.T) {
 				Model: contract.ModelChoice{Provider: contract.ModelProviderAnthropic, ID: "m"},
 			})
 		})
-		hello, err := client.runtimeHello(t.Context())
+		hello, err := client.runtimeHello(t.Context(), "")
 		if err != nil {
 			t.Fatalf("runtimeHello (%q): %v", tc.respHeader, err)
 		}
@@ -146,9 +146,21 @@ func TestSandboxMCPCoreToolsHasNoToolSearchByDefault(t *testing.T) {
 			t.Fatalf("respHeader=%q got mode %q, want %q", tc.respHeader, hello.ToolMode, tc.wantMode)
 		}
 	}
+
+	// Established HOME tool-mode persistence: absent defaults to legacy, saved mode is preserved on reopen.
+	home := t.TempDir()
+	if got := establishedToolMode(home); got != contract.ToolModeLegacy {
+		t.Fatalf("absent tool-mode = %q, want legacy", got)
+	}
+	if err := saveEstablishedToolMode(home, contract.ToolModeCore); err != nil {
+		t.Fatalf("saveEstablishedToolMode: %v", err)
+	}
+	if got := establishedToolMode(home); got != contract.ToolModeCore {
+		t.Fatalf("saved tool-mode = %q, want core", got)
+	}
 }
 
-func TestProbeComputeCoreReadyChecksSymlinkSocketSearchAndReadOnly(t *testing.T) {
+func TestProbeComputeCoreReadyChecksSymlinkSocketSearchAndReadOnlyFUSE(t *testing.T) {
 	binDir := t.TempDir()
 	for _, name := range []string{"dyna", "gh"} {
 		if err := os.WriteFile(filepath.Join(binDir, name), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
@@ -180,27 +192,27 @@ func TestProbeComputeCoreReadyChecksSymlinkSocketSearchAndReadOnly(t *testing.T)
 		t.Fatal(err)
 	}
 
-	// Writable tree dir must be rejected (not a real read-only FUSE tree).
-	if probeComputeCoreReady(boxRoot, runDir, true, true) {
-		t.Fatal("probeComputeCoreReady accepted writable tree dir")
-	}
-
-	// Make tree dir read-only; restore permissions in cleanup so TempDir removal succeeds.
+	// Real statfs FUSE check rejects ordinary non-FUSE directories even if chmod 0555 (and writes no probe file).
 	if err := os.Chmod(treeDir, 0o555); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(treeDir, 0o755) })
+	if probeComputeCoreReady(boxRoot, runDir, true, true) {
+		t.Fatal("probeComputeCoreReady accepted non-FUSE directory")
+	}
 
-	// Conflict preserved (mcpLinkOK=false) must be rejected.
+	// With positive read-only FUSE mount evidence, all other gates are enforced accurately.
+	prev := checkReadOnlyFUSE
+	checkReadOnlyFUSE = func(parent, tree string) bool { return parent == mcpfsDir && tree == treeDir }
+	t.Cleanup(func() { checkReadOnlyFUSE = prev })
+
 	if probeComputeCoreReady(boxRoot, runDir, true, false) {
 		t.Fatal("probeComputeCoreReady accepted mcpLinkOK=false")
 	}
-	// Missing call socket must be rejected.
 	if probeComputeCoreReady(boxRoot, runDir, false, true) {
 		t.Fatal("probeComputeCoreReady accepted missing call socket")
 	}
-	// All conditions satisfied -> ready!
 	if !probeComputeCoreReady(boxRoot, runDir, true, true) {
-		t.Fatal("probeComputeCoreReady rejected valid read-only symlink + socket + search + CLIs")
+		t.Fatal("probeComputeCoreReady rejected valid read-only FUSE mount + symlink + socket + search + CLIs")
 	}
 }

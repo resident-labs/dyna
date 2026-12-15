@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 	"time"
 
@@ -80,12 +81,27 @@ func (w conversationWorker) run(ctx context.Context, link *http.Client) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	client := newClient(link)
-	hello, err := client.runtimeHello(ctx)
+	advertised := string(contract.ToolModeLegacy) + "," + string(contract.ToolModeCore)
+	if w.resume {
+		// Pin mode per conversation HOME: cold reopen preserves the established mode
+		// (defaulting to legacy for pre-cutover HOMEs) and never flips an existing HOME.
+		advertised = string(establishedToolMode(home))
+	}
+	hello, err := client.runtimeHello(ctx, advertised)
 	if err == context.Canceled { // Retired before a harness was launched.
 		return nil
 	}
 	if err != nil {
 		return err
+	}
+	if w.resume {
+		if want := establishedToolMode(home); want != hello.ToolMode {
+			return fmt.Errorf("cannot reopen %s conversation in %s mode", want, hello.ToolMode)
+		}
+	} else if !hello.Agent {
+		if err := saveEstablishedToolMode(home, hello.ToolMode); err != nil {
+			return err
+		}
 	}
 	client.toolMode = hello.ToolMode
 	if err := ai.ConfigureHTTPDispatcher(int(contract.ModelWireIdleTimeout.Milliseconds())); err != nil {
@@ -274,10 +290,6 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 			})}
 		} else {
 			pigCfg.MCPDir = agentDir
-			pigCfg.ToolModifiers = []string{"+codemode", "+bash", "+tool_search", "+mcp__dyna__post"}
-			if !hello.Root {
-				pigCfg.ToolModifiers = append(pigCfg.ToolModifiers, "+mcp__dyna__goal")
-			}
 			pigCfg.TaskCompleted = func(turn contract.TurnID) bool { return dyna.TaskCompleted(turn) || completed.Completed(turn) }
 			pigCfg.Extensions = []extension.InlineExtension{dynaext.Extension(dynaext.Config{
 				Tools: remote, Dyna: dyna, Turn: runner.Turn, ReadImage: readImage, Interrupts: interrupts, OnTaskCompleted: completed.Record,
@@ -312,7 +324,6 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 		defer cancel()
 		if hello.Harness == contract.HarnessVibe {
 			cfg := w.vibeConfig(hello, home, cwd, sessions, resume, servers)
-			cfg.CoreTools = coreMode
 			cfg.ReadFiles, cfg.Activity, cfg.Finished = remote.ReadFiles, activity.set, activity.finish
 			cfg.RestoreSkills = client.restoreSkills
 			if !coreMode && discovery != nil {
@@ -462,15 +473,36 @@ func (r handoffRecord) settled() bool {
 	return r.Bound && (r.Status == handoffAccepted || r.Status == handoffCleared)
 }
 
-func (c *Client) runtimeHello(ctx context.Context) (contract.RuntimeHello, error) {
+const toolModeMarker = "tool-mode"
+
+func establishedToolMode(home string) contract.ToolMode {
+	data, err := os.ReadFile(filepath.Join(home, toolModeMarker))
+	if err != nil {
+		return contract.ToolModeLegacy
+	}
+	return contract.ParseToolMode(strings.TrimSpace(string(data)))
+}
+
+func saveEstablishedToolMode(home string, mode contract.ToolMode) error {
+	if mode == "" {
+		mode = contract.ToolModeLegacy
+	}
+	return os.WriteFile(filepath.Join(home, toolModeMarker), []byte(string(mode)+"\n"), 0o600)
+}
+
+func (c *Client) runtimeHello(ctx context.Context, modes ...string) (contract.RuntimeHello, error) {
 	var hello contract.RuntimeHello
 	var delay backoff
+	advertisedModes := string(contract.ToolModeLegacy) + "," + string(contract.ToolModeCore)
+	if len(modes) > 0 && modes[0] != "" {
+		advertisedModes = modes[0]
+	}
 	for {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://dyna"+contract.RuntimeHelloPath, nil)
 		if err != nil {
 			return hello, err
 		}
-		req.Header.Set(contract.ToolModesHeader, string(contract.ToolModeLegacy)+","+string(contract.ToolModeCore))
+		req.Header.Set(contract.ToolModesHeader, advertisedModes)
 		// A dropped response is as retryable as a failed dial. Decode once,
 		// only after a complete read; malformed grants are terminal.
 		var body []byte

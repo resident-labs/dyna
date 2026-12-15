@@ -56,15 +56,7 @@ type told struct {
 	context map[string]string
 	runtime string
 	tools   acp.LoadedTools
-	mode    contract.ToolMode
 	restore bool // completed compaction, waiting for an acknowledged ordinary prompt
-}
-
-func (h *Harness) toolMode() contract.ToolMode {
-	if h.cfg.CoreTools {
-		return contract.ToolModeCore
-	}
-	return contract.ToolModeLegacy
 }
 
 // The preamble includes the tool guidance, which can also change on upgrade.
@@ -177,7 +169,7 @@ func (h *Harness) promptBlocks(t *turn, inputs []contract.TurnInput, p *process,
 	if offeredBefore != nil && offeredBefore.gen == state.gen {
 		state = *offeredBefore
 	}
-	instructed := len(state.context) > 0
+	_, instructed := state.context[string(contract.ContextPreamble)]
 	instructions := ""
 	next := told{gen: state.gen, context: map[string]string{}, runtime: state.runtime}
 	maps.Copy(next.context, state.context)
@@ -279,9 +271,6 @@ func (h *Harness) promptBlocks(t *turn, inputs []contract.TurnInput, p *process,
 			if t.committed[k] < seq {
 				t.committed[k] = seq
 				h.told.context[k] = v
-				if k == string(contract.ContextPreamble) {
-					h.told.mode = h.toolMode()
-				}
 			}
 		}
 		for _, k := range removed {

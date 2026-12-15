@@ -114,7 +114,6 @@ func (w conversationWorker) openACPAgent(client *Client, hello contract.RuntimeH
 		}
 		if hello.Harness == contract.HarnessVibe {
 			cfg := w.vibeConfig(hello, home, cwd, dir, resume, servers)
-			cfg.CoreTools = coreMode && !noBashGitHub
 			cfg.Instructions += "\n\n" + turn.Instructions
 			cfg.Model, cfg.ModelInstructions = turn.Profile.Model, turn.Profile.ModelInstructions
 			cfg.ToolInstructions, cfg.Activity, cfg.CancelTimeout = instructions, activity, agentSettle/2

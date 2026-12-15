@@ -86,12 +86,29 @@ func TestDualModeNegotiationAndReconnect(t *testing.T) {
 		t.Fatalf("core hello instructions not core-mode:\n%s", helloCore.Instructions)
 	}
 
-	// 3. Rollback floor toggle DYNA_DISABLE_CORE_TOOLS=1 forces legacy on new hellos while
+	// 2c. Reopened legacy HOME (advertises ONLY "legacy") stays legacy even when compute is core-ready.
+	helloPinnedLegacy, problem := s.RuntimeHello(contract.WithWorkerToolModes(ctx, "legacy"), bound)
+	if problem != nil || helloPinnedLegacy.ToolMode != contract.ToolModeLegacy {
+		t.Fatalf("pinned legacy reopen negotiated %q (%v), want legacy", helloPinnedLegacy.ToolMode, problem)
+	}
+
+	// 2d. Reopened core HOME (advertises ONLY "core") stays core when ready, and is refused (never flipped to legacy)
+	// when DYNA_DISABLE_CORE_TOOLS=1 or compute readiness is missing.
+	helloPinnedCore, problem := s.RuntimeHello(contract.WithWorkerToolModes(ctx, "core"), bound)
+	if problem != nil || helloPinnedCore.ToolMode != contract.ToolModeCore {
+		t.Fatalf("pinned core reopen negotiated %q (%v), want core", helloPinnedCore.ToolMode, problem)
+	}
+
+	// 3. Rollback floor toggle DYNA_DISABLE_CORE_TOOLS=1 forces legacy on fresh hellos,
+	// refuses reopening a pinned core-only HOME (instead of flipping it to legacy), and
 	// ReportWorkerToolMode preserves an already-connected live worker's reported mode.
 	t.Setenv("DYNA_DISABLE_CORE_TOOLS", "1")
 	helloDisabled, problem := s.RuntimeHello(contract.WithWorkerToolModes(ctx, "legacy,core"), bound)
 	if problem != nil || helloDisabled.ToolMode != contract.ToolModeLegacy {
 		t.Fatalf("DYNA_DISABLE_CORE_TOOLS=1 negotiated %q (%v), want legacy", helloDisabled.ToolMode, problem)
+	}
+	if _, problem := s.RuntimeHello(contract.WithWorkerToolModes(ctx, "core"), bound); problem == nil || problem.Code != contract.ErrUnavailable {
+		t.Fatalf("pinned core reopen while disabled = %v, want ErrUnavailable refusal", problem)
 	}
 	s.ReportWorkerToolMode(bound, contract.ToolModeCore)
 	handle, ok := s.lookupSession(sid)

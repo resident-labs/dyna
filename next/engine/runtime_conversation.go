@@ -223,14 +223,17 @@ func (s *Service) ReportWorkerToolMode(c private.Conversation, mode contract.Too
 	handle.Unlock()
 }
 
-func (s *Service) selectToolMode(ctx context.Context, session contract.SessionID) contract.ToolMode {
-	if os.Getenv("DYNA_DISABLE_CORE_TOOLS") == "1" {
-		return contract.ToolModeLegacy
+func (s *Service) selectToolMode(ctx context.Context, session contract.SessionID) (contract.ToolMode, *contract.Error) {
+	modes := contract.WorkerToolModes(ctx)
+	if os.Getenv("DYNA_DISABLE_CORE_TOOLS") != "1" &&
+		contract.SupportsCoreTools(modes) &&
+		s.computeCoreReady(session) {
+		return contract.ToolModeCore, nil
 	}
-	if contract.SupportsCoreTools(contract.WorkerToolModes(ctx)) && s.computeCoreReady(session) {
-		return contract.ToolModeCore
+	if !contract.SupportsLegacyTools(modes) {
+		return "", &contract.Error{Code: contract.ErrUnavailable, Message: "core-mode conversation cannot reopen without core-tools readiness"}
 	}
-	return contract.ToolModeLegacy
+	return contract.ToolModeLegacy, nil
 }
 
 func (s *Service) RuntimeChannel(ctx context.Context, c private.Conversation, drained contract.TurnID) (contract.TurnID, contract.TurnID, *contract.Error) {
@@ -261,7 +264,10 @@ func (s *Service) RuntimeHello(ctx context.Context, c private.Conversation) (con
 	if err != nil {
 		return hello, conversationProblem(err)
 	}
-	mode := s.selectToolMode(ctx, session.ID)
+	mode, problem := s.selectToolMode(ctx, session.ID)
+	if problem != nil {
+		return hello, problem
+	}
 	s.ReportWorkerToolMode(c, mode)
 	var servers []string
 	var github, discord bool
@@ -276,6 +282,14 @@ func (s *Service) RuntimeHello(ctx context.Context, c private.Conversation) (con
 			return hello, failure(err)
 		}
 		github, discord = s.sessionTools(ctx, session.ID, account)
+	} else if c.Agent != "" {
+		// Preserve pre-cutover read-only GitHub visibility for bash-less workflow agents
+		// until the follow-up PR replaces it with github_read.
+		account, err := s.store.GitHubAccount(ctx, session.Room)
+		if err != nil {
+			return hello, failure(err)
+		}
+		github, _ = s.sessionTools(ctx, session.ID, account)
 	}
 	hello = contract.RuntimeHello{
 		Session: session.ID, Generation: current.Generation, Harness: current.Harness, Model: current.Model, CompactTokens: current.CompactTokens,

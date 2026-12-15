@@ -485,6 +485,10 @@ func (m *mcpCatalog) Close() {
 // prerequisites before the engine can negotiate core-tools-only mode for its sessions:
 // usable dyna CLI, stock gh binary, live per-box mcpfs bridge Unix socket, conflict-free /box/mcp
 // link pointing to a mounted read-only FUSE tree serving executable /box/mcp/search, and callsocket.
+// checkReadOnlyFUSE verifies that the per-box FUSE mount is genuinely FUSE and read-only.
+// Overridden only in unit tests that lack a kernel FUSE mount.
+var checkReadOnlyFUSE = isReadOnlyFUSEMount
+
 func probeComputeCoreReady(homeDir, runDir string, hasCallSocket, mcpLinkOK bool) bool {
 	if !hasCallSocket || !mcpLinkOK {
 		return false
@@ -497,13 +501,17 @@ func probeComputeCoreReady(homeDir, runDir string, hasCallSocket, mcpLinkOK bool
 	if _, err := exec.LookPath("gh"); err != nil {
 		return false
 	}
-	sockInfo, err := os.Stat(filepath.Join(runDir, "mcpfs", mcpfs.SocketName))
+	mcpfsDir := filepath.Join(runDir, "mcpfs")
+	sockInfo, err := os.Stat(filepath.Join(mcpfsDir, mcpfs.SocketName))
 	if err != nil || sockInfo.Mode()&os.ModeSocket == 0 {
 		return false
 	}
 	mcpLink := filepath.Join(homeDir, "mcp")
-	expectedTarget := filepath.Join(runDir, "mcpfs", "tree")
+	expectedTarget := filepath.Join(mcpfsDir, "tree")
 	if target, err := os.Readlink(mcpLink); err != nil || target != expectedTarget {
+		return false
+	}
+	if !checkReadOnlyFUSE(mcpfsDir, expectedTarget) {
 		return false
 	}
 	searchPath := filepath.Join(mcpLink, "search")
@@ -519,13 +527,6 @@ func probeComputeCoreReady(homeDir, runDir string, hasCallSocket, mcpLinkOK bool
 	n, _ := f.Read(header)
 	_ = f.Close()
 	if !bytes.HasPrefix(header[:n], []byte("#!/bin/bash\nexec ")) || !bytes.Contains(header[:n], []byte("search --index")) {
-		return false
-	}
-	// Verify the FUSE child tree is genuinely read-only (not an ordinary writable directory).
-	resolved := compute.ResolvePathBestEffort(mcpLink)
-	if probe, err := os.OpenFile(filepath.Join(resolved, ".dyna-ro-probe"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600); err == nil {
-		_ = probe.Close()
-		_ = os.Remove(filepath.Join(resolved, ".dyna-ro-probe"))
 		return false
 	}
 	return true

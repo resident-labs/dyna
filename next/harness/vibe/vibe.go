@@ -38,15 +38,7 @@ type Harness struct {
 	baseline       map[string]string
 	lastCompaction string
 	tools          acp.LoadedTools
-	toolMode       contract.ToolMode
 	turn           *turn
-}
-
-func (h *Harness) currentToolMode() contract.ToolMode {
-	if h.cfg.CoreTools {
-		return contract.ToolModeCore
-	}
-	return contract.ToolModeLegacy
 }
 
 func (h *Harness) StateLost() bool { return h.lost.Load() }

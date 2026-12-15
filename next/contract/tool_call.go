@@ -38,6 +38,20 @@ func SupportsCoreTools(raw string) bool {
 	return false
 }
 
+// SupportsLegacyTools reports whether a worker's ToolModesHeader accepts legacy mode.
+// An absent header represents an older worker that speaks legacy only.
+func SupportsLegacyTools(raw string) bool {
+	if strings.TrimSpace(raw) == "" {
+		return true
+	}
+	for part := range strings.SplitSeq(raw, ",") {
+		if strings.TrimSpace(part) == string(ToolModeLegacy) {
+			return true
+		}
+	}
+	return false
+}
+
 // ParseToolMode normalizes ToolModeHeader, defaulting absent or unknown values to legacy (never 409).
 func ParseToolMode(raw string) ToolMode {
 	if strings.TrimSpace(raw) == string(ToolModeCore) {

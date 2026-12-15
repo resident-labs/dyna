@@ -59,15 +59,12 @@ type Config struct {
 	// box's usual set. Bare loads no ambient extensions, skills, instructions or prompts.
 	// A bare provider session with the usual (not fixed) tools still gets codemode.
 	Tools []string
-	// ToolModifiers are "+name"/"-name" tool modifiers applied after replaying a resumed transcript when Tools is empty.
-	// Keeping Tools empty preserves bare provider codemode loading while allowing legacy rollbacks to re-enable required tools.
-	ToolModifiers []string
-	Bare          bool
+	Bare  bool
 	// SkipBuiltinTools removes PiG’s native workspace tools from the registry.
 	// Provider workers accept only tools registered by their remote extensions.
 	SkipBuiltinTools bool
-	// CoreTools strips obsolete non-core tool declarations (such as historical tool_addition
-	// entries for MCP/tool_search/codemode) from outgoing model requests when reopening legacy transcripts.
+	// CoreTools disables SupportsMidConvoToolChanges on core-mode Anthropic model copies
+	// so static five-tool sessions never emit __pi_deferred_placeholder__.
 	CoreTools bool
 	// MCPDir is a folder whose mcp.json a Bare session loads its MCP servers from, beside tool_search for their deferred tools;
 	// the session's Tools must name tool_search. Empty loads none.
@@ -232,8 +229,6 @@ func (h *Harness) start(ctx context.Context, c Config) error {
 	tools := []string{"+codemode", "+bash"}
 	if len(c.Tools) > 0 {
 		tools = c.Tools
-	} else if len(c.ToolModifiers) > 0 {
-		tools = c.ToolModifiers
 	}
 	created, err := coding.CreateAgentSessionFromServices(coding.CreateAgentSessionFromServicesOptions{
 		Services: h.services, SessionManager: manager, Model: model, ThinkingLevel: ai.ModelThinkingLevel(c.Model.Thinking),
@@ -250,7 +245,6 @@ func (h *Harness) start(ctx context.Context, c Config) error {
 		options.StallTimeoutMs = new(int(contract.ModelWireIdleTimeout.Milliseconds()))
 		if c.CoreTools {
 			model = coreModeModel(model, h.services)
-			transcript = filterTranscriptToActiveTools(transcript, h.session.ActiveToolNames(), h.session.GetSystemPromptOptions().CustomPrompt)
 		}
 		return stream(ctx, model, transcript, options)
 	})
@@ -392,190 +386,6 @@ func coreModeModel(model *ai.Model, svcs *coding.AgentSessionServices) *ai.Model
 	}
 	cp.Provider = ai.WrapBuiltinProvider(providerID, ai.NewAnthropicProvider(cfg))
 	return &cp
-}
-
-const (
-	pigPreambleSection      = "preamble"
-	pigDeferredToolsSection = "deferred_tools"
-	pigContextUpdatePrefix  = "[Context update]\n"
-	pigContextUpdateSuffix  = "\n[/Context update]"
-)
-
-func userMessageText(u ai.UserMessage) (string, bool) {
-	switch c := u.Content.(type) {
-	case ai.UserText:
-		return string(c), true
-	case ai.UserContentBlocks:
-		if len(c) == 1 {
-			if tc, ok := c[0].(ai.TextContent); ok {
-				return tc.Text, true
-			}
-		}
-	}
-	return "", false
-}
-
-func isStaleContextUpdateBlock(block string) bool {
-	for _, prefix := range []string{
-		"Changed section " + pigPreambleSection + ":",
-		"New section " + pigPreambleSection + ":",
-		"Removed section " + pigPreambleSection + ".",
-		"Changed section " + pigDeferredToolsSection + ":",
-		"New section " + pigDeferredToolsSection + ":",
-		"Removed section " + pigDeferredToolsSection + ".",
-	} {
-		if strings.HasPrefix(block, prefix) {
-			return true
-		}
-	}
-	return false
-}
-
-// sanitizeContextUpdateText strips stale preamble and deferred_tools update blocks
-// from a PiG [Context update] message. It returns (updated, keep, changed).
-func sanitizeContextUpdateText(text string) (string, bool, bool) {
-	if !strings.HasPrefix(text, pigContextUpdatePrefix) || !strings.HasSuffix(text, pigContextUpdateSuffix) {
-		return text, true, false
-	}
-	body := text[len(pigContextUpdatePrefix) : len(text)-len(pigContextUpdateSuffix)]
-	blocks := strings.Split(body, "\n\n")
-	changed := false
-	kept := make([]string, 0, len(blocks))
-	for _, block := range blocks {
-		if isStaleContextUpdateBlock(block) {
-			changed = true
-			continue
-		}
-		kept = append(kept, block)
-	}
-	if !changed {
-		return text, true, false
-	}
-	if len(kept) == 0 {
-		return "", false, true
-	}
-	return pigContextUpdatePrefix + strings.Join(kept, "\n\n") + pigContextUpdateSuffix, true, true
-}
-
-func systemNeedsCoreFilter(sys ai.SystemMessage, allowed map[string]bool, currentPreamble string) bool {
-	for _, t := range sys.ToolsAdded {
-		if !allowed[t.Name] {
-			return true
-		}
-	}
-	for _, t := range sys.ToolsRemoved {
-		if !allowed[t.Name] {
-			return true
-		}
-	}
-	for _, sec := range sys.Sections {
-		if sec.Name == pigDeferredToolsSection {
-			return true
-		}
-		if sec.Name == pigPreambleSection && currentPreamble != "" && (sec.Value == nil || *sec.Value != currentPreamble) {
-			return true
-		}
-	}
-	if len(sys.Sections) == 0 && currentPreamble != "" {
-		if text, ok := sys.Content.(ai.SystemText); ok && string(text) != "" && string(text) != currentPreamble {
-			return true
-		}
-	}
-	return false
-}
-
-// filterTranscriptToActiveTools removes obsolete tool schemas, deferred_tools catalogs, and stale
-// legacy active instructions from the outgoing model view in core-tools-only mode, without mutating
-// the shared transcript or deep-copying when nothing needs filtering.
-func filterTranscriptToActiveTools(transcript ai.TranscriptContext, active []string, currentPreamble string) ai.TranscriptContext {
-	allowed := make(map[string]bool, len(active))
-	for _, name := range active {
-		allowed[name] = true
-	}
-	needsFilter := false
-	for i := 0; i < transcript.Len(); i++ {
-		switch msg := transcript.At(i).(type) {
-		case ai.SystemMessage:
-			if systemNeedsCoreFilter(msg, allowed, currentPreamble) {
-				needsFilter = true
-			}
-		case ai.UserMessage:
-			if text, ok := userMessageText(msg); ok {
-				if _, _, changed := sanitizeContextUpdateText(text); changed {
-					needsFilter = true
-				}
-			}
-		}
-		if needsFilter {
-			break
-		}
-	}
-	if !needsFilter {
-		return transcript
-	}
-	msgs := transcript.Messages()
-	out := make([]ai.Message, 0, len(msgs))
-	for _, msg := range msgs {
-		switch m := msg.(type) {
-		case ai.SystemMessage:
-			if len(m.ToolsAdded) > 0 {
-				kept := make([]ai.ToolSchema, 0, len(m.ToolsAdded))
-				for _, t := range m.ToolsAdded {
-					if allowed[t.Name] {
-						kept = append(kept, t)
-					}
-				}
-				m.ToolsAdded = kept
-			}
-			if len(m.ToolsRemoved) > 0 {
-				kept := make([]ai.ToolReference, 0, len(m.ToolsRemoved))
-				for _, t := range m.ToolsRemoved {
-					if allowed[t.Name] {
-						kept = append(kept, t)
-					}
-				}
-				m.ToolsRemoved = kept
-			}
-			if len(m.Sections) > 0 {
-				kept := make(ai.OrderedSections, 0, len(m.Sections))
-				for _, sec := range m.Sections {
-					if sec.Name == pigDeferredToolsSection {
-						continue
-					}
-					if sec.Name == pigPreambleSection && currentPreamble != "" {
-						p := currentPreamble
-						sec.Value = &p
-					}
-					kept = append(kept, sec)
-				}
-				m.Sections = kept
-			} else if currentPreamble != "" {
-				if text, ok := m.Content.(ai.SystemText); ok && string(text) != "" && string(text) != currentPreamble {
-					m.Content = ai.SystemText(currentPreamble)
-				}
-			}
-			out = append(out, m)
-		case ai.UserMessage:
-			if text, ok := userMessageText(m); ok {
-				updated, keep, changed := sanitizeContextUpdateText(text)
-				if changed {
-					if !keep {
-						continue
-					}
-					switch m.Content.(type) {
-					case ai.UserText:
-						m.Content = ai.UserText(updated)
-					case ai.UserContentBlocks:
-						m.Content = ai.UserContentBlocks{ai.TextContent{Text: updated}}
-					}
-				}
-			}
-			out = append(out, m)
-		default:
-			out = append(out, msg)
-		}
-	}
-	return ai.NormalizeContext(ai.Context{Messages: out})
 }
 
 func (n notices) Notify(message, kind string) {
