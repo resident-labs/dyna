@@ -24,7 +24,7 @@ var outsideTagMentions = map[string]bool{
 // outsideWrapFiles lists every non-test Go file outside contract/outside that
 // delivers outside text through outside.Wrap.
 var outsideWrapFiles = []string{
-	"box/dynaext/dynaext.go",
+	"box/agent/github_read.go",
 	"engine/discord_read.go",
 	"engine/issue_track.go",
 	"engine/navigation.go",

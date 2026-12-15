@@ -2,7 +2,10 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
+	"github.com/MichaelKinsy/PiG/ai"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -29,4 +32,44 @@ func fixtureGitHubRead(t *testing.T, turn contract.TurnID) http.Handler {
 		}
 		return server
 	}, &mcp.StreamableHTTPOptions{Stateless: true})
+}
+
+func TestGitHubReadDiscoversAndUsesItsPrivateSchema(t *testing.T) {
+	client := conversationClient(t, fixtureGitHubRead(t, "attempt"))
+	read := githubRead(client, contract.AgentTurn{ID: "attempt", Tools: contract.AgentReadOnlyTools})
+	call := func(args string) string {
+		t.Helper()
+		result, err := read.Execute(t.Context(), "id", json.RawMessage(args), nil)
+		if err != nil || len(result.Content) != 1 {
+			t.Fatalf("%s: %+v %v", args, result, err)
+		}
+		return result.Content[0].(ai.TextContent).Text
+	}
+	name := call(`{}`)
+	if name != "list_branches" {
+		t.Fatalf("available reads: %q", name)
+	}
+	var schema struct {
+		Required []string `json:"required"`
+	}
+	raw := call(`{"tool":"` + name + `"}`)
+	if err := json.Unmarshal([]byte(raw), &schema); err != nil || len(schema.Required) != 2 {
+		t.Fatalf("schema: %q %v", raw, err)
+	}
+	args := map[string]string{}
+	for _, key := range schema.Required {
+		args[key] = key[:1]
+	}
+	input, err := json.Marshal(map[string]any{"tool": name, "arguments": args})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := call(string(input)); !strings.Contains(got, "fixture-branch") {
+		t.Errorf("read: %s", got)
+	}
+	for _, args := range []string{`{"tool":"create_branch"}`, `{"tool":"create_branch","arguments":{}}`} {
+		if _, err := read.Execute(t.Context(), "id", json.RawMessage(args), nil); err == nil {
+			t.Fatalf("accepted write: %s", args)
+		}
+	}
 }

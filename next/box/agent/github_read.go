@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -38,8 +39,8 @@ func githubRead(client *http.Client, turn contract.AgentTurn) *extension.ToolDef
 	}
 	return &extension.ToolDefinition{
 		Name: "github_read", Label: "GitHub read",
-		Description: `Call a read-only GitHub operation, e.g. {"tool":"list_branches","arguments":{"owner":"org","repo":"project"}}. Other reads include get_file_contents, issue_read, pull_request_read, search_code and get_job_logs.`,
-		Parameters:  json.RawMessage(`{"type":"object","properties":{"tool":{"type":"string"},"arguments":{"type":"object"}},"required":["tool","arguments"],"additionalProperties":false}`),
+		Description: `Read GitHub. Omit tool to list available read names. Pass tool alone for its argument schema. Pass tool and arguments to run it ({} for no arguments), e.g. {"tool":"list_branches","arguments":{"owner":"org","repo":"project"}}.`,
+		Parameters:  json.RawMessage(`{"type":"object","properties":{"tool":{"type":"string"},"arguments":{"type":"object"}},"additionalProperties":false}`),
 		Execute: func(ctx context.Context, _ string, args json.RawMessage, _ extension.AgentToolUpdateCallback) (extension.AgentToolResult, error) {
 			var out extension.AgentToolResult
 			var input struct {
@@ -58,6 +59,32 @@ func githubRead(client *http.Client, turn contract.AgentTurn) *extension.ToolDef
 				return out, err
 			}
 			defer session.Close()
+			if input.Tool == "" || input.Arguments == nil {
+				var names []string
+				for tool, err := range session.Tools(ctx, nil) {
+					if err != nil {
+						return out, err
+					}
+					if input.Tool == "" {
+						names = append(names, tool.Name)
+						continue
+					}
+					if tool.Name == input.Tool {
+						schema, err := json.Marshal(tool.InputSchema)
+						if err != nil {
+							return out, err
+						}
+						out.Content = []ai.ToolResultMessageContent{ai.TextContent{Text: string(schema)}}
+						return out, nil
+					}
+				}
+				if input.Tool != "" {
+					return out, fmt.Errorf("unknown GitHub read %q", input.Tool)
+				}
+				slices.Sort(names)
+				out.Content = []ai.ToolResultMessageContent{ai.TextContent{Text: strings.Join(names, "\n")}}
+				return out, nil
+			}
 			result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: input.Tool, Arguments: input.Arguments})
 			if err != nil {
 				return out, err

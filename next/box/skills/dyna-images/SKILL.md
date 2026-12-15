@@ -32,8 +32,7 @@ Files under `/box` survive a refresh and a new image. They are lost when the ses
 ## Change the room's box image
 
 Ask your parent first, since every session in the room gets the change; a root decides itself. Any session can save
-to its own room with `dyna image` (`list`, `show NAME`, `save NAME PATH`, `remove NAME`; on older boxes without
-`dyna`, use the legacy `image` tool).
+to its own room with `dyna image` (`list`, `show NAME`, `save NAME PATH`, `remove NAME`).
 
 1. Read what is there: `dyna image list`, then copy the current image to a folder, which is also your undo:
    `mkdir -p ~/img-old && dyna image show NAME | tail -n +3 > ~/img-old/Containerfile`

@@ -160,6 +160,9 @@ func (e *conversationEngine) RuntimeTool(ctx context.Context, c Conversation, re
 
 // Compute answers as a box would: a tool call with its name, files with their paths, an attached input as it came.
 func (e *conversationEngine) Compute(ctx context.Context, c Conversation, call contract.ComputeCall) (contract.ComputeAnswerRequest, *contract.Error) {
+	if p := e.CheckRuntimeAdmission(ctx, c.Session); p != nil {
+		return contract.ComputeAnswerRequest{}, p
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	want := testConversation
