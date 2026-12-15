@@ -110,6 +110,9 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 			writeError(w, problem)
 			return
 		}
+		if link != nil && c.Agent == "" {
+			link.FreshHello()
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(hello)
 	})
@@ -126,7 +129,7 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 	}
 	// Each message goes to one reader, so a second reader would take messages the first never sees.
 	var reading atomic.Bool
-	var stopped contract.TurnID
+	var stopped, fenced contract.TurnID
 	// The worker handles frames synchronously, but retries its queued output
 	// independently. A new channel GET proves it finished handling every frame
 	// on its previous response, even if the underlying link was replaced.
@@ -195,6 +198,11 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 				return &contract.Error{Code: contract.ErrUnavailable, Message: "reconnect to stop inherited turn"}
 			}
 			if steer, ok := body.(contract.TurnSteer); ok {
+				// A dispatch can have queued both Start and its steers. The
+				// wire omits the owner, so never send the steers alone.
+				if fenced != "" && steer.Turn == fenced {
+					return &contract.Error{Code: contract.ErrStale, Message: "engine draining"}
+				}
 				gate.Lock()
 				skip := finishing != "" && finishing == steer.Turn
 				gate.Unlock()
@@ -213,6 +221,7 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 			sent = start.Turn
 			if !start.Replay {
 				if link != nil && !link.Start(start.Turn) {
+					fenced = start.Turn
 					return &contract.Error{Code: contract.ErrStale, Message: "engine draining"}
 				}
 				return nil
@@ -237,6 +246,7 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 			}
 			problem := a.conversations.CheckRuntimeStart(r.Context(), c, start.Turn)
 			if problem == nil && link != nil && !link.Start(start.Turn) {
+				fenced = start.Turn
 				problem = &contract.Error{Code: contract.ErrStale, Message: "engine draining"}
 			}
 			if problem != nil {

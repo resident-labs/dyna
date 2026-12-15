@@ -27,7 +27,8 @@ type WorkerDrain struct {
 	d *Drain
 	// Under d.mu. A nil map means that this link has gone away. Values count
 	// outstanding model responses, not tool calls.
-	turns map[contract.TurnID]int
+	turns  map[contract.TurnID]int
+	resume contract.TurnID // speculative until a fresh hello or actual work
 }
 
 func (d *Drain) Worker() *WorkerDrain {
@@ -46,7 +47,30 @@ func (l *WorkerDrain) Start(turn contract.TurnID) bool {
 	return true
 }
 
+// Resume runs before the link opens. A warm worker may have a tool batch
+// left to issue without another Start, Context or model request.
+func (l *WorkerDrain) Resume(turn contract.TurnID) {
+	l.d.mu.Lock()
+	defer l.d.mu.Unlock()
+	if !l.d.draining && l.turns != nil {
+		l.hold(turn)
+		l.resume = turn
+	}
+}
+
+// FreshHello mirrors the preflight reset when a new session process opens
+// the generation. It has no batch in memory and still needs its Start.
+func (l *WorkerDrain) FreshHello() {
+	l.d.mu.Lock()
+	defer l.d.mu.Unlock()
+	if l.resume != "" {
+		l.release(l.resume)
+		l.resume = ""
+	}
+}
+
 func (l *WorkerDrain) hold(turn contract.TurnID) {
+	l.resume = ""
 	if _, held := l.turns[turn]; !held {
 		l.turns[turn] = 0
 		l.d.active++

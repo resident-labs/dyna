@@ -68,6 +68,7 @@ func (s *Service) runtimeTarget(session store.Session, agentKey string, c store.
 		handler := s.runtime.handler(binding, messages, func() { cancel(providerhost.ErrDisconnected) })
 		if drain, ok := handler.(interface {
 			Start(contract.TurnID) bool
+			Resume(contract.TurnID)
 			CloseLink()
 		}); ok {
 			defer drain.CloseLink()
@@ -79,8 +80,7 @@ func (s *Service) runtimeTarget(session store.Session, agentKey string, c store.
 					err = providerhost.ErrLinkNotStarted
 				}
 			} else if c.Harness == contract.HarnessPig && !claim.Fresh && (c.Preflight == store.RuntimeGranted || claim.AgentStarted) {
-				// A warm PiG worker may already be issuing its last batch.
-				drain.Start(c.Turn)
+				drain.Resume(c.Turn)
 			}
 		}
 		if session.Standing {

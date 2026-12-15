@@ -151,7 +151,7 @@ func TestDrainWaitsForPeerToCloseToolResponse(t *testing.T) {
 func TestDrainFencesNewStartButAllowsContextReplayAndStop(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		a, _, _ := conversationAPI(t)
-		messages := make(chan contract.BoxMessage, 2)
+		messages := make(chan contract.BoxMessage, 3)
 		messages <- contract.BoxMessage{Body: contract.TurnStart{Turn: "turn-1", Replay: true}}
 		d, client := drainingLink(t, a, testConversation, messages)
 		get := func() *http.Response {
@@ -183,6 +183,9 @@ func TestDrainFencesNewStartButAllowsContextReplayAndStop(t *testing.T) {
 		default:
 		}
 		messages <- contract.BoxMessage{Body: contract.TurnStart{Turn: "turn-2"}}
+		// Dispatch can have queued both frames before shutdown. The worker
+		// applies a steer to its active turn, so neither may arrive alone.
+		messages <- contract.BoxMessage{Body: contract.TurnSteer{Turn: "turn-2", Queue: contract.QueueSteer}}
 		stop := contract.TurnStop{Turn: "turn-1"}
 		messages <- contract.BoxMessage{Body: stop}
 		close(messages)
