@@ -1,0 +1,156 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/resident-labs/dyna/box"
+	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/contract/private"
+	"github.com/resident-labs/dyna/engine/store"
+	"github.com/resident-labs/dyna/engine/store/storetest"
+)
+
+// The store can outlive any one engine process. Simulate loss between a
+// successful host action and the write that acknowledges it.
+type upgradeHost struct {
+	t       *testing.T
+	live    map[contract.AccountProvider]private.Activation
+	cut     string
+	actions int
+}
+
+var errUpgradeInterrupted = errors.New("interrupted")
+
+func (h *upgradeHost) StopPublished(ctx context.Context, a private.Activation) error {
+	return h.Stop(ctx, a)
+}
+func (h *upgradeHost) Stop(_ context.Context, a private.Activation) error {
+	h.actions++
+	if live, ok := h.live[a.Provider]; ok && live != a {
+		h.t.Fatalf("stopped %v instead of %v", a, live)
+	}
+	delete(h.live, a.Provider)
+	if h.cut == "stop" || (h.cut == "published" && a.Provider == contract.ProviderOpenAI) {
+		h.cut = ""
+		return errUpgradeInterrupted
+	}
+	return nil
+}
+func (h *upgradeHost) Start(_ context.Context, a private.Activation) error {
+	h.actions++
+	if live, ok := h.live[a.Provider]; ok {
+		h.t.Fatalf("started %v beside %v", a, live)
+	}
+	h.live[a.Provider] = a
+	if h.cut == "launch" {
+		h.cut = ""
+		return errUpgradeInterrupted
+	}
+	return nil
+}
+func (h *upgradeHost) ProbePublished(_ context.Context, a private.Activation) error {
+	if h.live[a.Provider] != a {
+		return errors.New("wrong generation")
+	}
+	return nil
+}
+
+func TestRuntimeUpgradeRecoversAndRepeats(t *testing.T) {
+	ctx, l := t.Context(), box.Layout{Data: t.TempDir()}
+	st, err := store.Open(l.Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { st.Close() }()
+	host := &upgradeHost{t: t, live: map[contract.AccountProvider]private.Activation{}}
+	for _, p := range []contract.AccountProvider{contract.ProviderOpenAI, contract.ProviderAgy, contract.ProviderVibe} {
+		host.live[p] = storetest.Activate(t, st, p, contract.AccountID(p))
+	}
+	for major := 1; major <= 2; major++ {
+		if _, err := st.RecordEngineStart(ctx, "source", time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.CheckRuntimeMajor(ctx, l, major); err == nil {
+			t.Fatal("ordinary deploy accepted older pins")
+		}
+		p, err := store.PreviewRuntimeUpgrade(ctx, l.Data, major)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ticket store.RuntimeTicket
+		if major == 1 {
+			ticket, err = p.BootstrapTicket("target")
+		} else {
+			p.Ticket.Artifact = "target"
+			ticket, err = st.FenceRuntimePreview(ctx, p.Ticket)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.PrepareRuntimeUpgrade(ctx, l, ticket, CompactRuntime); err == nil {
+			t.Fatal("prepared while engine open")
+		}
+		if err := st.RecordEngineStop(ctx, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.PrepareRuntimeUpgrade(ctx, l, ticket, CompactRuntime); err != nil {
+			t.Fatal(err)
+		}
+		for _, cut := range []string{"stop", "launch", "published", ""} {
+			st, err = store.OpenForEngine(ctx, l.Data, major, "target")
+			if err != nil {
+				t.Fatal(err)
+			}
+			host.cut = cut
+			err = UpgradeRuntimes(ctx, st, host, major, "target")
+			if cut == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				break
+			}
+			if !errors.Is(err, errUpgradeInterrupted) {
+				t.Fatalf("%s: %v", cut, err)
+			}
+			if err := st.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if wrong, err := store.OpenForEngine(ctx, l.Data, major, "other"); err == nil {
+				wrong.Close()
+				t.Fatal("accepted a different build after commitment")
+			}
+		}
+		snapshot, err := st.VerifyRuntimeUpgrade(ctx, ticket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(snapshot.Providers) != 3 {
+			t.Fatal(snapshot)
+		}
+		for p, row := range snapshot.Providers {
+			if row.Account != contract.AccountID(p) || host.live[p] != row.Activation {
+				t.Fatal(row)
+			}
+		}
+		if err := st.Close(); err != nil {
+			t.Fatal(err)
+		}
+		st, err = store.OpenForEngine(ctx, l.Data, major, "patch")
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := host.actions
+		if err := UpgradeRuntimes(ctx, st, host, major, "patch"); err != nil || before != host.actions {
+			t.Fatalf("ordinary restart touched pins: %v", err)
+		}
+		if err := store.CheckRuntimeMajor(ctx, l, major); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

@@ -1,0 +1,191 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/resident-labs/dyna/box"
+	"github.com/resident-labs/dyna/contract"
+)
+
+func TestRuntimeUpgradePrecedesMigration(t *testing.T) {
+	for _, failure := range []string{"wrong artifact", "stale process", "migration interrupted"} {
+		t.Run(failure, func(t *testing.T) {
+			r := newHandoffRig(t)
+			ctx := t.Context()
+			l := box.Layout{Data: filepath.Dir(r.s.lock.Name())}
+			r.s.activateForTurn(t, contract.ProviderAgy, "same", r.now)
+			if _, err := r.s.RecordEngineStart(ctx, "old", r.now); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.s.writer.Exec(`DROP TABLE runtime_checkpoints;UPDATE meta SET value='161' WHERE key='schema_version';UPDATE rooms SET paused_at=1`); err != nil {
+				t.Fatal(err)
+			}
+			p, err := PreviewRuntimeUpgrade(ctx, l.Data, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ticket, err := p.BootstrapTicket("candidate")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := r.s.RecordEngineStop(ctx, r.now); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.s.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := PrepareRuntimeUpgrade(ctx, l, ticket, nil); err != nil {
+				t.Fatal(err)
+			}
+			db, err := sql.Open("sqlite", l.Store())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			artifact := "candidate"
+			switch failure {
+			case "stale process":
+				if _, err := db.Exec(`UPDATE meta SET value=json_set(value,'$.started_at',1) WHERE key='engine_state'`); err != nil {
+					t.Fatal(err)
+				}
+			case "wrong artifact":
+				artifact = "wrong"
+			case "migration interrupted":
+				// Force schema migration itself to fail, after commitment.
+				if _, err := db.Exec(`CREATE TABLE runtime_checkpoints(broken)`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if s, err := OpenForEngine(ctx, l.Data, 1, artifact); err == nil {
+				s.Close()
+				t.Fatal("unexpected open")
+			}
+			var version int
+			var committed bool
+			if err := db.QueryRow(`SELECT (SELECT value FROM meta WHERE key='schema_version'),json_extract(value,'$.Started') FROM meta WHERE key='runtime_upgrade'`).Scan(&version, &committed); err != nil {
+				t.Fatal(err)
+			}
+			if version != 161 || committed != (failure == "migration interrupted") {
+				t.Fatalf("schema %d committed %v", version, committed)
+			}
+			if failure == "stale process" {
+				// A pre-rename abort can have let the old binary restart on 161.
+				// Its stale preparation must not block a new quiet window.
+				if _, err := db.Exec(`UPDATE meta SET value=json_remove(value,'$.stopped_at') WHERE key='engine_state'`); err != nil {
+					t.Fatal(err)
+				}
+				again, err := PreviewRuntimeUpgrade(ctx, l.Data, 1)
+				if err != nil {
+					t.Fatal(err)
+				}
+				retry, err := again.BootstrapTicket("retry")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := db.Exec(`UPDATE meta SET value=json_set(value,'$.stopped_at',2) WHERE key='engine_state'`); err != nil {
+					t.Fatal(err)
+				}
+				if err := PrepareRuntimeUpgrade(ctx, l, retry, nil); err != nil {
+					t.Fatal(err)
+				}
+				s, err := OpenForEngine(ctx, l.Data, 1, "retry")
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer s.Close()
+			}
+			if committed {
+				if _, err := db.Exec(`DROP TABLE runtime_checkpoints`); err != nil {
+					t.Fatal(err)
+				}
+				s, err := OpenForEngine(ctx, l.Data, 1, artifact)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer s.Close()
+				if old, err := s.RuntimeUpgradeSources(ctx, 1, artifact); err != nil || len(old) != 1 {
+					t.Fatalf("sources %v: %v", old, err)
+				}
+			}
+		})
+	}
+}
+
+func TestRuntimeUpgradeFenceKeepsRealInput(t *testing.T) {
+	r := newHandoffRig(t)
+	ctx := t.Context()
+	r.computeHello("workspace")
+	l := box.Layout{Data: filepath.Dir(r.s.lock.Name())}
+	b := ConversationBinding{Model: contract.ModelChoice{Provider: contract.ModelProviderOpenAI, ID: "model"}, Harness: contract.HarnessPig, Activation: r.s.activateForTurn(t, contract.ProviderOpenAI, "acct", r.now)}
+	if _, err := r.s.RecordEngineStart(ctx, "source", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.s.writer.Exec(`INSERT INTO meta(key,value) VALUES('runtime_major','1')`); err != nil {
+		t.Fatal(err)
+	}
+	r.owner("done")
+	r.dispatch("first", b, false)
+	if _, err := r.s.FenceRuntimeUpgrade(ctx, 2, "target"); err == nil {
+		t.Fatal("fenced an active turn")
+	}
+	r.end("first", contract.TurnOutputRequest{Outcome: contract.TurnCompleted})
+	r.owner("pending")
+	r.s.SetTerminals(func(contract.SessionID) bool { return true })
+	if _, err := r.s.FenceRuntimeUpgrade(ctx, 2, "target"); err == nil {
+		t.Fatal("ignored terminal")
+	}
+	r.s.SetTerminals(func(contract.SessionID) bool { return false })
+	ticket, err := r.s.FenceRuntimeUpgrade(ctx, 2, "target")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d, err := r.s.DispatchConversation(ctx, "s", "must-not-start", contract.Event{}, false, false, r.plan(b, "")); err != nil || d.Turn != "" {
+		t.Fatalf("fence took work: %+v: %v", d, err)
+	}
+	if err := r.s.WakeTerminal(ctx, "b"); !errors.Is(err, ErrRefreshBusy) {
+		t.Fatal(err)
+	}
+	if _, _, err := r.s.InsertWorkflow2Run(ctx, Workflow2Run{}, nil); !errors.Is(err, ErrRefreshBusy) {
+		t.Fatal(err)
+	}
+	if err := r.s.RecordEngineStop(ctx, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	compact := func(_ context.Context, _ *Store, _ box.Layout, id contract.SessionID, agent string, c Conversation, previous string) (string, error) {
+		if id != "s" || agent != "" || c.Generation != "first" || previous != "" {
+			t.Fatal("wrong scope")
+		}
+		return "history", nil
+	}
+	if err := PrepareRuntimeUpgrade(ctx, l, ticket, compact); err != nil {
+		t.Fatal(err)
+	}
+	s, err := OpenForEngine(ctx, l.Data, 2, "target")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	r.s = s
+	b.Activation = s.activateForTurn(t, b.Activation.Provider, b.Activation.Account, r.now)
+	if err := s.FinishRuntimeUpgrade(ctx, 2, "target"); err != nil {
+		t.Fatal(err)
+	}
+	c, inputs := r.dispatch("next", b, false)
+	if len(inputs) != 1 || c.Generation != "next" || c.Summary != "history" {
+		t.Fatalf("first new turn: %+v %v", c, inputs)
+	}
+	r.end("next", contract.TurnOutputRequest{Outcome: contract.TurnCompleted})
+	r.owner("third")
+	c, inputs = r.dispatch("third", b, false)
+	if len(inputs) != 1 || c.Generation != "next" || c.Summary != "" {
+		t.Fatalf("duplicate: %+v %v", c, inputs)
+	}
+}

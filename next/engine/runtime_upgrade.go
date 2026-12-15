@@ -10,6 +10,7 @@ import (
 )
 
 type UpgradeSupervisor interface {
+	ProbePublished(context.Context, private.Activation) error
 	StopPublished(context.Context, private.Activation) error
 	Stop(context.Context, private.Activation) error
 	Start(context.Context, private.Activation) error
@@ -31,6 +32,9 @@ func UpgradeRuntimes(ctx context.Context, st *store.Store, host UpgradeSuperviso
 	for _, source := range sources {
 		row := snapshot.Providers[source.Provider]
 		if row.Serving() && row.Account == source.Account && row.Generation > source.Generation {
+			if err := host.ProbePublished(ctx, row.Activation); err != nil {
+				return fmt.Errorf("runtime upgrade: verifying %s generation %d: %w", row.Provider, row.Generation, err)
+			}
 			continue
 		}
 		before, attempt, err := st.BeginLostRuntimeSwitch(ctx, source, time.Now())

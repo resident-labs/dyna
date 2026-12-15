@@ -764,6 +764,11 @@ func (s *Store) TakeWorkflow2Items(ctx context.Context, run Workflow2Run, max in
 	var items []contract.Workflow2Item
 	changed := false
 	err := s.Write(ctx, func(tx *sql.Tx) error {
+		// Keep arrivals durable and unclaimed. An idle script polls again
+		// after a fence expires, without failing the run or losing its input.
+		if s.runtimeFenced() {
+			return nil
+		}
 		var live bool
 		if err := tx.QueryRowContext(ctx, "SELECT state IN ('running','idle') AND inbox=1 FROM wf_runs WHERE id=?", run.ID).Scan(&live); err != nil {
 			return err

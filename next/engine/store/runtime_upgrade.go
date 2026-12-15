@@ -33,6 +33,7 @@ type RuntimePreview struct {
 	Ticket                                    RuntimeTicket
 	Providers, Conversations, Agents, Pending int
 	Paused                                    []contract.RoomID
+	TerminalCandidates                        []contract.SessionID
 	Rooms                                     int
 	Busy, blocked                             []string
 	stopped                                   int64
@@ -84,7 +85,11 @@ func runtimePreview(ctx context.Context, q sqlQuery, major int) (RuntimePreview,
 			p.blocked = append(p.blocked, fmt.Sprintf("%s is not stably serving", a.Provider))
 		}
 	}
-	rooms, err := q.QueryContext(ctx, `SELECT id,coalesce(paused_at,0),state,coalesce((SELECT max(seq) FROM events e WHERE e.room=r.id AND type IN ('room.paused','room.resumed')),0) FROM rooms r ORDER BY id`)
+	rooms, err := q.QueryContext(ctx, `WITH changed AS (
+ SELECT room,max(seq) AS seq FROM events INDEXED BY events_type_seq
+ WHERE type IN ('room.paused','room.resumed') GROUP BY room)
+ SELECT id,coalesce(paused_at,0),state,coalesce(seq,0) FROM rooms
+ LEFT JOIN changed ON room=id ORDER BY id`)
 	if err != nil {
 		return p, err
 	}
@@ -110,7 +115,7 @@ func runtimePreview(ctx context.Context, q sqlQuery, major int) (RuntimePreview,
 		return p, err
 	}
 	p.Ticket.Rooms = fmt.Sprintf("%x", hash.Sum(nil))
-	if err := q.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM session_conversations c JOIN sessions s ON s.id=c.session WHERE s.state='open' AND c.generation<>''),(SELECT count(*) FROM agent_conversations WHERE name LIKE 'wf-%'),(SELECT count(*) FROM deliveries WHERE to_kind='session' AND state='pending' AND wake=1)`).Scan(&p.Conversations, &p.Agents, &p.Pending); err != nil {
+	if err := q.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM session_conversations c JOIN sessions s ON s.id=c.session WHERE s.state='open' AND c.generation<>''),(SELECT count(*) FROM agent_conversations WHERE name LIKE 'wf-%'),(SELECT count(*) FROM deliveries INDEXED BY deliveries_open WHERE to_kind='session' AND state IN ('pending','taken') AND state='pending' AND wake=1)`).Scan(&p.Conversations, &p.Agents, &p.Pending); err != nil {
 		return p, err
 	}
 	for _, check := range []struct{ label, query string }{
@@ -137,6 +142,10 @@ func runtimePreview(ctx context.Context, q sqlQuery, major int) (RuntimePreview,
 		if n > 0 {
 			p.blocked = append(p.blocked, fmt.Sprintf("%d idle workflows on unversioned engine", n))
 		}
+	}
+	p.TerminalCandidates, err = listIDs[contract.SessionID](ctx, q, `SELECT session FROM boxes b JOIN sessions s ON s.id=b.session WHERE s.state='open' AND b.state='ready'`)
+	if err != nil {
+		return p, err
 	}
 	ids, err := listIDs[contract.SessionID](ctx, q, `SELECT id FROM sessions WHERE state='open' AND shell_jobs>0`)
 	if err != nil {
@@ -236,6 +245,7 @@ func (s *Store) FenceRuntimeUpgrade(ctx context.Context, major int, artifact str
 	return s.FenceRuntimePreview(ctx, RuntimeTicket{To: major, Artifact: artifact})
 }
 func (s *Store) FenceRuntimePreview(ctx context.Context, expected RuntimeTicket) (t RuntimeTicket, err error) {
+	var candidates []contract.SessionID
 	err = s.Write(ctx, func(tx *sql.Tx) error {
 		if s.runtimeFenced() {
 			return errors.New("another runtime upgrade has admission closed")
@@ -266,10 +276,16 @@ func (s *Store) FenceRuntimePreview(ctx context.Context, expected RuntimeTicket)
 			return err
 		}
 		s.runtimeFence = t
+		candidates = p.TerminalCandidates
 		return nil
 	})
 	if err == nil {
 		time.AfterFunc(time.Until(time.UnixMilli(t.Deadline)), func() { _ = s.ReleaseRuntimeFence(context.Background(), t.ID) })
+		// WakeTerminal is now fenced. Read the in-memory holds outside the
+		// writer, where it is safe to take the live session locks.
+		if len(s.openTerminals(candidates)) != 0 {
+			return RuntimeTicket{}, errors.Join(errors.New("close open box terminals before upgrading"), s.ReleaseRuntimeFence(context.Background(), t.ID))
+		}
 	}
 	return t, err
 }

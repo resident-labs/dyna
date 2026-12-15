@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/resident-labs/dyna/box"
+	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine"
 	"github.com/resident-labs/dyna/engine/api"
 	"github.com/resident-labs/dyna/engine/providerhost"
@@ -60,6 +61,24 @@ func runtimeUpgradeCommand(socket *string) *cobra.Command {
 			}
 			if expected != "" && (p.Ticket.From != 0 || expected != p.Ticket.BootstrapFingerprint()) {
 				return errors.New("bootstrap operator snapshot changed")
+			}
+			// An unversioned engine has no native terminal fence. Check the
+			// owner's in-memory holds, alongside the operator's admin exclusion.
+			if p.Ticket.From == 0 && (mode == "preflight" || mode == "fence") {
+				live, cancel := context.WithTimeout(ctx, 30*time.Second)
+				defer cancel()
+				owner := newClient(*socket)
+				for _, id := range p.TerminalCandidates {
+					result, err := owner.SessionResponsibilities(live, contract.SessionResponsibilitiesRequest{Session: id})
+					if err != nil {
+						return err
+					}
+					for _, item := range result.Items {
+						if item.Kind == contract.ResponsibilityTerminal {
+							return fmt.Errorf("session %s has an open terminal", id)
+						}
+					}
+				}
 			}
 			if mode == "preflight" {
 				if p.Ticket.From != 0 {
