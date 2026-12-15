@@ -20,6 +20,7 @@ import (
 type RuntimeHost interface {
 	Serve(context.Context, private.Activation, contract.SessionID, string, http.Handler) error
 	Resume(context.Context, private.Activation, contract.SessionID, string, http.Handler) error
+	Reattach(context.Context, private.Activation, contract.SessionID, string, http.Handler) error
 	Retire(context.Context, private.Activation, contract.SessionID, string) error
 }
 
@@ -46,7 +47,7 @@ func (s *Service) runtimeTarget(session store.Session, agentKey string, c store.
 	}
 	binding := private.Conversation{Session: session.ID, Room: session.Room, Agent: agentKey, Generation: c.Generation, Workspace: c.Workspace, Activation: c.Activation, Model: c.Model}
 	var reportedWait, yielded bool
-	return runtimeTarget{turn: c.Turn, binding: binding, serve: func(ctx context.Context, messages <-chan contract.BoxMessage) error {
+	return runtimeTarget{turn: c.Turn, binding: binding, serve: func(ctx context.Context, messages <-chan contract.BoxMessage, admission *runtimeAdmission) error {
 		if s.runtime.host == nil || binding.Generation == "" {
 			return errors.New("no provider runtime for this conversation")
 		}
@@ -61,6 +62,20 @@ func (s *Service) runtimeTarget(session store.Session, agentKey string, c store.
 			s.reapWorkers()
 		} else {
 			attach = s.runtime.host.Resume
+		}
+		// A turn no worker has accepted yet waits in its activation's line. A
+		// reconnect of an admitted one never does.
+		unopened := claim.Fresh || claim.Pending != ""
+		start := startSlot
+		if agentKey == "" && unopened || agentKey != "" && !admission.reconnect {
+			start = s.admissions.take(admission, binding.Activation.Generation, claim.Fresh)
+		}
+		switch start {
+		case startLive:
+			attach = s.runtime.host.Reattach
+		case startLater:
+			// Behind the line a fresh start has no live worker to reach.
+			err = providerhost.ErrCapacity
 		}
 		link, cancel := context.WithCancelCause(ctx)
 		defer cancel(nil)
@@ -86,14 +101,17 @@ func (s *Service) runtimeTarget(session store.Session, agentKey string, c store.
 			handler = s.standingHandler(session.ID, handler)
 		}
 		if err == nil {
-			err = attach(link, c.Activation, session.ID, c.Generation, handler)
+			asked := time.Now()
+			err = attach(providerhost.WithLinkReady(link, admission.leave), c.Activation, session.ID, c.Generation, handler)
+			if start == startSlot {
+				admission.answered(err, time.Since(asked))
+			}
 		}
 		// Restore only this attempt's proof of non-admission, even when
 		// shutdown canceled lookup or launch. Once exec starts, a disconnect
 		// is ambiguous and must retain the claim for strict resume.
 		capacity := errors.Is(err, providerhost.ErrCapacity)
 		lost := errors.Is(err, providerhost.ErrRuntimeLost)
-		unopened := claim.Fresh || claim.Pending != ""
 		if unopened {
 			switch {
 			case errors.Is(err, providerhost.ErrLinkNotStarted) || capacity || lost:

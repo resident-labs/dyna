@@ -97,6 +97,7 @@ const (
 	ConversationLost = "-"
 	RuntimeLost      = "!"
 	AtCapacity       = "~"
+	NoRoom           = "#" // only a new HOME is refused: a resume may still start
 	Unconfirmed      = "?"
 )
 
@@ -203,8 +204,8 @@ func supervise(ctx context.Context, socket, binary, adapter string, budget Budge
 				return
 			}
 			switch req.Operation {
-			case "attach", "resume":
-				if response := m.attach(req.Key, req.Operation == "resume"); response != "" {
+			case "attach", "resume", "reattach":
+				if response := m.attach(req.Key, req.Operation != "attach", req.Operation == "reattach"); response != "" {
 					json.NewEncoder(c).Encode(response)
 				}
 			case "retire":
@@ -216,7 +217,9 @@ func supervise(ctx context.Context, socket, binary, adapter string, budget Budge
 	}
 }
 
-func (m *manager) attach(key string, strict bool) string {
+// A strict attach (resume) never creates a worker. A live-only one (reattach)
+// also never restarts one: it answers AtCapacity where a resume would need a slot.
+func (m *manager) attach(key string, strict, live bool) string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var home string
@@ -236,6 +239,9 @@ func (m *manager) attach(key string, strict bool) string {
 			}
 			if info, err := os.Lstat(w.home); err != nil || !info.IsDir() {
 				return ConversationLost
+			}
+			if live {
+				return AtCapacity
 			}
 			if !m.scratch.admits(false) {
 				return AtCapacity
@@ -266,7 +272,7 @@ func (m *manager) attach(key string, strict bool) string {
 			return ConversationLost
 		}
 		if !room {
-			return AtCapacity
+			return NoRoom
 		}
 	}
 	select {
@@ -547,7 +553,7 @@ func Link(ctx context.Context, args []string, in io.Reader, out io.Writer) error
 	switch {
 	case len(args) == 1 && args[0] == "probe":
 		req.Operation = "probe"
-	case len(args) == 3 && (args[0] == "retire" || args[0] == "attach" || args[0] == "resume"):
+	case len(args) == 3 && (args[0] == "retire" || args[0] == "attach" || args[0] == "resume" || args[0] == "reattach"):
 		req = request{args[0], args[1], args[2]}
 	default:
 		return errors.New("invalid provider link request")
@@ -594,7 +600,7 @@ func link(ctx context.Context, socket string, req request, in io.Reader, out io.
 		return nil
 	}
 	switch response {
-	case RuntimeLost, ConversationLost, AtCapacity, Unconfirmed:
+	case RuntimeLost, ConversationLost, AtCapacity, NoRoom, Unconfirmed:
 		_, err := io.WriteString(out, response)
 		return err
 	}

@@ -33,6 +33,7 @@ type fixtureStream struct {
 
 func (f *fixtureRuntime) Serve(ctx context.Context, _ private.Activation, _ contract.SessionID, _ string, h http.Handler) error {
 	f.links.Add(1)
+	providerhost.LinkReady(ctx)
 	stream := h.(fixtureStream)
 	for {
 		select {
@@ -59,6 +60,11 @@ func (f *fixtureRuntime) Resume(ctx context.Context, a private.Activation, id co
 	default:
 	}
 	return f.Serve(ctx, a, id, g, h)
+}
+
+// A fixture worker is live only while its link is: behind the line it would need a slot.
+func (f *fixtureRuntime) Reattach(context.Context, private.Activation, contract.SessionID, string, http.Handler) error {
+	return providerhost.ErrCapacity
 }
 
 func (f *fixtureRuntime) Retire(context.Context, private.Activation, contract.SessionID, string) error {
@@ -235,7 +241,7 @@ func TestRuntimeFailureNeverReroutesATurnToCompute(t *testing.T) {
 	compute := make(chan contract.BoxMessage, 1)
 	stream := turnStream{handle: h, channel: channel, compute: compute}
 	lost := errors.New("runtime lost")
-	target := runtimeTarget{binding: private.Conversation{Generation: "one", Workspace: "compute"}, serve: func(context.Context, <-chan contract.BoxMessage) error { return lost }}
+	target := runtimeTarget{binding: private.Conversation{Generation: "one", Workspace: "compute"}, serve: func(context.Context, <-chan contract.BoxMessage, *runtimeAdmission) error { return lost }}
 	if err := stream.bind(t.Context(), target); err != nil {
 		t.Fatal(err)
 	}

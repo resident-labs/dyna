@@ -62,7 +62,7 @@ func TestNextConversationNeverWaitsForItsPredecessor(t *testing.T) {
 			s.runtime.host = host
 			s.runtime.handler = func(private.Conversation, <-chan contract.BoxMessage, func()) http.Handler { return nil }
 			target := s.runtimeTarget(r.sessions["s1"], "", d.Conversation)
-			if err := target.serve(ctx, nil); err != nil || host.started != d.Conversation.Activation {
+			if err := target.serve(ctx, nil, new(runtimeAdmission)); err != nil || host.started != d.Conversation.Activation {
 				t.Fatalf("the next conversation waited for its predecessor: %v %+v", err, host.started)
 			}
 			if err := s.retireWorkers(ctx, ""); !errors.Is(err, providerhost.ErrRetirementUnconfirmed) {

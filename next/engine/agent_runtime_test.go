@@ -120,7 +120,7 @@ func TestAgentRelayReturnsOnlyItsOwnResultAndStopsOnNativeLoss(t *testing.T) {
 		answered := make(chan contract.AgentEndedRequest, 1)
 		attached := make(chan struct{})
 		links := 0
-		target := runtimeTarget{serve: func(ctx context.Context, in <-chan contract.BoxMessage) error {
+		target := runtimeTarget{serve: func(ctx context.Context, in <-chan contract.BoxMessage, _ *runtimeAdmission) error {
 			links++
 			if links == 1 {
 				return errors.New("could not confirm provider container presence")
@@ -828,7 +828,7 @@ func TestDrainAdmitsAgentBeforeDelayedChannelGET(t *testing.T) {
 		default:
 		}
 	}
-	if err := target.serve(r.ctx, msgs); err != nil {
+	if err := target.serve(r.ctx, msgs, new(runtimeAdmission)); err != nil {
 		t.Fatal(err)
 	}
 	select {

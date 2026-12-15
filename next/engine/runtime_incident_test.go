@@ -61,6 +61,9 @@ func (h *incidentHost) Resume(ctx context.Context, a private.Activation, id cont
 	}
 	return h.Serve(ctx, a, id, g, handler)
 }
+func (*incidentHost) Reattach(context.Context, private.Activation, contract.SessionID, string, http.Handler) error {
+	return providerhost.ErrCapacity
+}
 func (*incidentHost) Retire(context.Context, private.Activation, contract.SessionID, string) error {
 	return nil
 }

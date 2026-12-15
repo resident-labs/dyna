@@ -15,9 +15,10 @@ import (
 	"github.com/resident-labs/dyna/engine/store/storetest"
 )
 
+// An admitted turn restarting its worker is paced outside the line.
 func TestRuntimeCapacityRetry(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		var retry runtimeCapacityRetry
+		var retry runtimeAdmission
 		for _, seconds := range []time.Duration{1, 2, 4, 8, 15, 15} {
 			start := time.Now()
 			if !retry.wait(t.Context()) {

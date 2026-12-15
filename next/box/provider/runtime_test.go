@@ -331,7 +331,7 @@ echo "cli died mid-turn" >&2
 			}
 			m := manager{ctx: ctx, scratch: testScratch(t), binary: binary, adapter: "agy", slots: make(chan struct{}, 2), workers: make(map[string]*worker)}
 			key := strings.Repeat("e", 64)
-			firstLink := m.attach(key, false)
+			firstLink := m.attach(key, false, false)
 			w1 := m.workers[key]
 			if w1 == nil || firstLink != filepath.Join(w1.home, "link") {
 				t.Fatalf("first attach: %q", firstLink)
@@ -344,7 +344,7 @@ echo "cli died mid-turn" >&2
 			if err := os.WriteFile(firstLink, nil, 0600); err != nil {
 				t.Fatal(err)
 			}
-			resumedLink := m.attach(key, true)
+			resumedLink := m.attach(key, true, false)
 			if resumedLink != firstLink {
 				t.Fatalf("resume attach = %q, want %q", resumedLink, firstLink)
 			}
@@ -371,9 +371,9 @@ echo "cli died mid-turn" >&2
 			}
 			m.binary = cleanBin
 			cleanKey := strings.Repeat("f", 64)
-			_ = m.attach(cleanKey, false)
+			_ = m.attach(cleanKey, false, false)
 			<-m.workers[cleanKey].done
-			if got := m.attach(cleanKey, true); got != ConversationLost {
+			if got := m.attach(cleanKey, true, false); got != ConversationLost {
 				t.Fatalf("clean exit 0 resume = %q, want %q", got, ConversationLost)
 			}
 		})

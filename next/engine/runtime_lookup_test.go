@@ -121,7 +121,7 @@ func TestCanceledFirstLinkRestoresOnlyUnopenedClaim(t *testing.T) {
 			return http.NotFoundHandler()
 		}
 		target := s.runtimeTarget(r.sessions["s1"], "", d.Conversation)
-		err = target.serve(link, nil)
+		err = target.serve(link, nil, new(runtimeAdmission))
 		cancel()
 		if err != context.Canceled {
 			t.Fatal(err)

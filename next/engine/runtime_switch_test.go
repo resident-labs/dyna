@@ -43,6 +43,9 @@ func (h *switchHost) Serve(ctx context.Context, a private.Activation, _ contract
 func (h *switchHost) Resume(ctx context.Context, a private.Activation, _ contract.SessionID, g string, handler http.Handler) error {
 	return h.connect(ctx, switchLink{activation: a, generation: g, resumed: true}, handler)
 }
+func (*switchHost) Reattach(context.Context, private.Activation, contract.SessionID, string, http.Handler) error {
+	return providerhost.ErrCapacity
+}
 func (*switchHost) Retire(context.Context, private.Activation, contract.SessionID, string) error {
 	return nil
 }
