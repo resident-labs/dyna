@@ -334,7 +334,7 @@ if "$runtime_upgrade"; then
   "${upgrade[@]}" verify --ticket "$ticket"
   if "$operator_prepared"; then
     step='resume bootstrap rooms'
-    bootstrap resume
+    bootstrap resume || { failure; exit 1; }
   fi
 fi
 step='box lifecycle smoke'
