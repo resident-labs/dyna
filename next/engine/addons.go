@@ -108,6 +108,11 @@ func (s *Service) publishAddons(ctx context.Context) {
 	}
 }
 
+// NotifyMCPRefresh wakes every connected compute box to refresh its local room MCP servers and /box/mcp catalog.
+func (s *Service) NotifyMCPRefresh(version uint64) {
+	s.live.NotifyMCPRefresh(version)
+}
+
 // PackageAdd pins the source before anything else, so the owner approves what every box will get.
 func (s *Service) PackageAdd(ctx context.Context, caller contract.Principal, req contract.PackageAddRequest) (contract.AddonChangeResponse, *contract.Error) {
 	target, problem := s.targetOf(ctx, caller, req.Room, req.Global)

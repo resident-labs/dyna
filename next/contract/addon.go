@@ -1,6 +1,7 @@
 package contract
 
 import (
+	"encoding/json"
 	"errors"
 	"regexp"
 	"strings"
@@ -199,3 +200,29 @@ type AddonGlobalArgs struct {
 
 func (AddonGlobalArgs) OpKind() OpKind { return "addon.global" }
 func (AddonGlobalArgs) isOpArgs()      {}
+
+// MCPInvokePath is the box-local HTTP endpoint served by callsocket/runsocket for `dyna mcp invoke`.
+// Room MCP servers always execute inside the box, never in the engine process.
+const MCPInvokePath = "/v1/mcp.invoke"
+
+// MCPInvokeRequest asks the box's local MCP gateway to call one tool on an authorized room MCP server.
+type MCPInvokeRequest struct {
+	Server    string          `json:"server"`
+	Tool      string          `json:"tool"`
+	Arguments json.RawMessage `json:"arguments,omitempty"`
+}
+
+// MCPInvokeResponse carries the JSON-encoded MCP CallToolResult and its error flag.
+type MCPInvokeResponse struct {
+	Result  json.RawMessage `json:"result"`
+	IsError bool            `json:"isError,omitempty"`
+}
+
+// MCPRefresh tells a running box that its mounted add-on bundles changed and its local
+// room MCP server set and /box/mcp catalog should refresh without restarting the box.
+type MCPRefresh struct {
+	Version uint64 `json:"version,omitempty"`
+}
+
+func (MCPRefresh) BoxMessageType() BoxMessageType { return "mcp.refresh" }
+func (MCPRefresh) isBoxMessageBody()              {}

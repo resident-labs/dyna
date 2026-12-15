@@ -53,12 +53,14 @@ func refusal(call string, resp *http.Response) apiError {
 
 // Client owns the box socket and a bounded outgoing buffer.
 type Client struct {
-	shellJobs func() ([]contract.ShellJobID, []contract.ShellJobID)
-	http      *http.Client
-	mu        sync.Mutex
-	size      int
-	space     chan struct{}
-	queue     chan outgoing
+	shellJobs    func() ([]contract.ShellJobID, []contract.ShellJobID)
+	mcpInvoke    func(ctx context.Context, server, tool string, args json.RawMessage, allowRoot bool) (contract.MCPInvokeResponse, *contract.Error)
+	mcpAllowRoot bool
+	http         *http.Client
+	mu           sync.Mutex
+	size         int
+	space        chan struct{}
+	queue        chan outgoing
 }
 
 func NewClient(socket string) *Client {

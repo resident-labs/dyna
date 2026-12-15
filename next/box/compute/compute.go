@@ -45,6 +45,10 @@ type Executor struct {
 	// SessionShell opens a per-bash-call CLI proxy socket for a session's local bash command so turn signals and tool call
 	// attribution are bound outside the shell environment and stdout.
 	SessionShell func(turn contract.TurnID, call, root string, canEndTurn bool) (*SessionCallSocket, error)
+	// MCPMount is the box's read-only mcpfs mount root (default "/box/mcp"), checked on workflow-agent file calls.
+	MCPMount string
+	// CheckAgentMCPPath validates a workflow agent's file access under MCPMount (relative path, "." for root).
+	CheckAgentMCPPath func(scope contract.ToolScope, relPath string) error
 
 	shell *shell.Server
 
@@ -178,6 +182,11 @@ func (e *Executor) Call(ctx context.Context, scope contract.ToolScope, req contr
 		}
 		return contract.ToolResult{Content: []contract.ToolContent{{Type: "text", Text: text}}, Structured: structured}
 	}
+	if scope.Agent != "" {
+		if err := e.checkAgentFileScope(scope, req.Tool, args); err != nil {
+			return contract.ToolResult{Error: err.Error()}
+		}
+	}
 	e.mu.Lock()
 	files, ok := e.files[scope.Dir]
 	if !ok {
@@ -186,6 +195,69 @@ func (e *Executor) Call(ctx context.Context, scope contract.ToolScope, req contr
 	}
 	e.mu.Unlock()
 	return execute(ctx, files[req.Tool], req, args)
+}
+
+func (e *Executor) checkAgentFileScope(scope contract.ToolScope, tool string, args json.RawMessage) error {
+	mount := e.MCPMount
+	if mount == "" {
+		mount = "/box/mcp"
+	}
+	mount = resolvePathBestEffort(mount)
+	var target struct {
+		Path string `json:"path"`
+	}
+	_ = json.Unmarshal(args, &target)
+	p := strings.TrimSpace(target.Path)
+	if p == "" {
+		p = scope.Dir
+	}
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(scope.Dir, p)
+	}
+	resolved := resolvePathBestEffort(p)
+	rel, err := filepath.Rel(mount, resolved)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return nil
+	}
+	if tool == "write" || tool == "edit" {
+		return fmt.Errorf("%s is read-only", mount)
+	}
+	if isReadOnlyAgent(scope.Tools) {
+		return fmt.Errorf("a read-only workflow agent cannot read %s", mount)
+	}
+	if e.CheckAgentMCPPath != nil {
+		return e.CheckAgentMCPPath(scope, filepath.ToSlash(rel))
+	}
+	return nil
+}
+
+func isReadOnlyAgent(tools []string) bool {
+	return !slices.Contains(tools, "write") && !slices.Contains(tools, "edit") && !slices.Contains(tools, "bash")
+}
+
+// resolvePathBestEffort resolves symlinks along the deepest existing prefix of p so symlinks
+// pointing into /box/mcp (including nonexistent targets inside it) cannot bypass scope checks.
+func resolvePathBestEffort(p string) string {
+	cleaned := filepath.Clean(p)
+	if resolved, err := filepath.EvalSymlinks(cleaned); err == nil {
+		return resolved
+	}
+	cur := cleaned
+	var tail []string
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return cleaned
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			for i := len(tail) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, tail[i])
+			}
+			return resolved
+		}
+	}
 }
 
 // execute runs one of PiG's tools: a file tool rooted at the scope's folder, or an agent's bash.

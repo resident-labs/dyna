@@ -534,6 +534,25 @@ func (l Layout) HostShared(room contract.RoomID) string {
 	return filepath.Join(l.HostShareMount(), string(room), sharedFolder)
 }
 
+// HostMCPMount is where a compute host's dyna-mcpfs.service mounts every box's scoped read-only MCP tree.
+func (l Layout) HostMCPMount() string { return filepath.Join(l.HostData, "mcp", "mount") }
+
+// HostMCPControl is the host-only control Unix socket for dyna-mcpfs.service (never mounted into boxes).
+func (l Layout) HostMCPControl() string { return filepath.Join(l.HostData, "mcp", "control.sock") }
+
+// HostMCPSockets is the host directory holding one isolated socket folder per box.
+func (l Layout) HostMCPSockets() string { return filepath.Join(l.HostData, "mcp", "sockets") }
+
+// HostMCPSocketFolder is one box's isolated mcpfs socket folder, mounted read-only at /run/dyna/mcpfs in that box only.
+func (l Layout) HostMCPSocketFolder(id contract.BoxID) string {
+	return filepath.Join(l.HostMCPSockets(), string(id))
+}
+
+// HostMCPBoxMount is one box's scoped subtree under HostMCPMount, mounted read-only at /box/mcp in that box only.
+func (l Layout) HostMCPBoxMount(id contract.BoxID) string {
+	return filepath.Join(l.HostMCPMount(), string(id))
+}
+
 // ProviderBoot stores the immutable container and boot IDs first verified for
 // this activation digest. A retired generation's receipt is never rebound.
 func (l Layout) ProviderBoot(digest string) string {

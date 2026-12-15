@@ -25,16 +25,18 @@ type Options struct {
 	Driver       []string // command prefix in the box, default ["dyna", "mcp"]
 	ReadResource ResourceReader
 	Timeout      time.Duration // default 30 seconds
+	AllowOther   bool          // set for host-side mounts bound into rootless containers
 }
 
 type FS struct {
-	driver  string
-	read    ResourceReader
-	timeout time.Duration
-	publish sync.Mutex // serialize catalog edits, never taken by filesystem readers
-	memory  *semaphore.Weighted
-	mu      sync.RWMutex
-	scopes  map[string]*scope
+	driver     string
+	read       ResourceReader
+	timeout    time.Duration
+	allowOther bool
+	publish    sync.Mutex // serialize catalog edits, never taken by filesystem readers
+	memory     *semaphore.Weighted
+	mu         sync.RWMutex
+	scopes     map[string]*scope
 }
 
 type scope struct {
@@ -50,7 +52,7 @@ func New(opts Options) *FS {
 	if opts.Timeout <= 0 {
 		opts.Timeout = 30 * time.Second
 	}
-	return &FS{driver: command(opts.Driver), read: opts.ReadResource, timeout: opts.Timeout, scopes: make(map[string]*scope), memory: semaphore.NewWeighted(256 << 20)}
+	return &FS{driver: command(opts.Driver), read: opts.ReadResource, timeout: opts.Timeout, allowOther: opts.AllowOther, scopes: make(map[string]*scope), memory: semaphore.NewWeighted(256 << 20)}
 }
 
 // Replace atomically publishes a complete scope snapshot. A malformed server
@@ -97,7 +99,7 @@ func (f *FS) Mount(dir, id string) (*fuse.Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	return fs.Mount(dir, root, &fs.Options{MountOptions: fuse.MountOptions{Name: "mcpfs", FsName: "dyna-mcpfs", Options: []string{"ro"}}})
+	return fs.Mount(dir, root, &fs.Options{MountOptions: fuse.MountOptions{AllowOther: f.allowOther, Name: "mcpfs", FsName: "dyna-mcpfs", Options: []string{"ro"}}})
 }
 
 func (f *FS) root(id string) (*node, error) {

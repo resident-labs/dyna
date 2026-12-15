@@ -69,8 +69,12 @@ func applyHelpScope(root *cobra.Command, scope cliScope) {
 			}
 		}
 		keep([]string{"bash"})
+		keep([]string{"mcp", "invoke"})
+		keep([]string{"mcp", "search"})
 	case scopeAgent:
 		keep([]string{"post"})
+		keep([]string{"mcp", "invoke"})
+		keep([]string{"mcp", "search"})
 		for _, row := range tools.Methods() {
 			if row.Access != tools.UserAccess || row.Scope != contract.ScopeRead {
 				continue

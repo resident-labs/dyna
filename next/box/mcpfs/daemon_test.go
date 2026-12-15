@@ -1,0 +1,161 @@
+package mcpfs
+
+import (
+	"context"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestDaemonRegisterIsolatesScopesAndStreamsResources(t *testing.T) {
+	dir, err := os.MkdirTemp("", "dyna-mcpfs-d-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+
+	ctrl := filepath.Join(dir, "control.sock")
+	sockets := filepath.Join(dir, "sockets")
+	d := NewDaemon(DaemonConfig{
+		ControlSocket: ctrl,
+		SocketsDir:    sockets,
+		SkipMount:     true,
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- d.Serve(ctx) }()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		if _, err := os.Stat(ctrl); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("control socket did not appear")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	sockA, err := Register(ctx, ctrl, "box_a")
+	if err != nil {
+		t.Fatalf("register box_a: %v", err)
+	}
+	sockB, err := Register(ctx, ctrl, "box_b")
+	if err != nil {
+		t.Fatalf("register box_b: %v", err)
+	}
+	if sockA == sockB {
+		t.Fatalf("scopes shared socket: %s", sockA)
+	}
+
+	clientA := NewBoxClient(sockA)
+	clientB := NewBoxClient(sockB)
+
+	if err := clientA.ReplaceCatalog(ctx, []Server{{
+		Binding: "bind-a-1",
+		Name:    "docs",
+		Tools:   []Tool{{Name: "lookup", Description: "Look up docs"}},
+		Resources: []Resource{
+			{URI: "docs://guide.md", Name: "guide"},
+			{URI: "docs://blocked.md", Name: "blocked"},
+			{URI: "docs://hang.md", Name: "hang"},
+		},
+	}}); err != nil {
+		t.Fatalf("box_a catalog: %v", err)
+	}
+	if err := clientB.ReplaceCatalog(ctx, []Server{{
+		Binding: "bind-b-1",
+		Name:    "other",
+		Tools:   []Tool{{Name: "ping", Description: "Ping"}},
+	}}); err != nil {
+		t.Fatalf("box_b catalog: %v", err)
+	}
+
+	// Verify scope isolation: box_a only sees docs, box_b only sees other.
+	d.FS().mu.RLock()
+	aSnap := d.FS().scopes["box_a"].snapshot
+	bSnap := d.FS().scopes["box_b"].snapshot
+	d.FS().mu.RUnlock()
+	if aSnap.root.children["docs"] == nil || aSnap.root.children["other"] != nil {
+		t.Fatalf("box_a unexpected children: %v", aSnap.root.children)
+	}
+	if bSnap.root.children["other"] == nil || bSnap.root.children["docs"] != nil {
+		t.Fatalf("box_b unexpected children: %v", bSnap.root.children)
+	}
+
+	canceled := make(chan struct{}, 1)
+	streamCtx, stopStream := context.WithCancel(ctx)
+	defer stopStream()
+	go func() {
+		_ = clientA.ServeResources(streamCtx, func(ctx context.Context, server, uri string) ([]byte, error) {
+			switch uri {
+			case "docs://guide.md":
+				return []byte("hello from " + server), nil
+			case "docs://blocked.md":
+				return nil, errors.New("resource forbidden")
+			case "docs://hang.md":
+				<-ctx.Done()
+				canceled <- struct{}{}
+				return nil, ctx.Err()
+			default:
+				return nil, os.ErrNotExist
+			}
+		})
+	}()
+
+	// Wait for box_a resource bridge subscription to attach.
+	deadline = time.Now().Add(3 * time.Second)
+	for {
+		rc, err := d.readResource(ctx, "box_a", "docs", "docs://guide.md")
+		if err == nil {
+			data, rerr := io.ReadAll(rc)
+			_ = rc.Close()
+			if rerr != nil || string(data) != "hello from docs" {
+				t.Fatalf("read guide: data=%q err=%v", data, rerr)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("read guide never succeeded: %v", err)
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	// Refused resource returns error promptly.
+	if _, err := d.readResource(ctx, "box_a", "docs", "docs://blocked.md"); err == nil || !strings.Contains(err.Error(), "resource forbidden") {
+		t.Fatalf("blocked resource err = %v, want resource forbidden", err)
+	}
+
+	// Context cancellation propagates promptly to box_a's upstream reader.
+	hangCtx, cancelHang := context.WithTimeout(ctx, 80*time.Millisecond)
+	defer cancelHang()
+	if _, err := d.readResource(hangCtx, "box_a", "docs", "docs://hang.md"); err == nil {
+		t.Fatal("hang resource should fail on timeout")
+	}
+	select {
+	case <-canceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("upstream resource reader did not receive cancellation")
+	}
+
+	// Unregister retires the scope and removes its socket.
+	if err := Unregister(ctx, ctrl, "box_a"); err != nil {
+		t.Fatalf("unregister box_a: %v", err)
+	}
+	if _, err := os.Stat(sockA); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unregistered socket still exists: %v", err)
+	}
+	if _, err := d.readResource(ctx, "box_a", "docs", "docs://guide.md"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unregistered scope read err = %v, want os.ErrNotExist", err)
+	}
+
+	cancel()
+	if err := <-serveErr; err != nil {
+		t.Fatalf("Serve error: %v", err)
+	}
+}

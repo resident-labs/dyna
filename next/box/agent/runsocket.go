@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -73,6 +74,37 @@ func (c *Client) agentSocketHandler(id contract.AgentID) http.Handler {
 		body, err := io.ReadAll(io.LimitReader(r.Body, outgoingLimit))
 		if err != nil {
 			refuse(w, http.StatusBadRequest, &contract.Error{Code: contract.ErrInvalid, Message: err.Error()})
+			return
+		}
+		if r.URL.Path == contract.MCPInvokePath {
+			if c.mcpInvoke == nil {
+				refuse(w, http.StatusNotFound, &contract.Error{Code: contract.ErrUnavailable, Message: "MCP tool invocation is unavailable in this box"})
+				return
+			}
+			var req contract.MCPInvokeRequest
+			dec := json.NewDecoder(bytes.NewReader(body))
+			dec.DisallowUnknownFields()
+			if err := dec.Decode(&req); err != nil {
+				refuse(w, http.StatusBadRequest, &contract.Error{Code: contract.ErrInvalid, Message: err.Error()})
+				return
+			}
+			// Workflow agents never get root-only room MCP servers.
+			res, problem := c.mcpInvoke(r.Context(), req.Server, req.Tool, req.Arguments, false)
+			if problem != nil {
+				status := http.StatusBadRequest
+				switch problem.Code {
+				case contract.ErrForbidden:
+					status = http.StatusForbidden
+				case contract.ErrNotFound:
+					status = http.StatusNotFound
+				case contract.ErrUnavailable:
+					status = http.StatusBadGateway
+				}
+				refuse(w, status, problem)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(res)
 			return
 		}
 		if contract.Method(method) == contract.MethodPost {

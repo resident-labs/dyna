@@ -35,6 +35,7 @@ func (b *Boxes) publishInstructions(ctx context.Context) {
 		log.Printf("instructions: list hosts: %v", err)
 		return
 	}
+	synced := false
 	for _, record := range hosts {
 		if record.ExecOnly {
 			continue
@@ -45,7 +46,12 @@ func (b *Boxes) publishInstructions(ctx context.Context) {
 		}
 		if err != nil {
 			log.Printf("host %s: instructions: %v", record.Name, err)
+			continue
 		}
+		synced = true
+	}
+	if synced && b.OnAddonsSynced != nil {
+		b.OnAddonsSynced(b.instructionSaves.Load())
 	}
 }
 

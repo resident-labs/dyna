@@ -727,6 +727,13 @@ func (m *BoxMessage) UnmarshalJSON(data []byte) error {
 		}
 		m.Body = v
 		return nil
+	case "mcp.refresh":
+		var v MCPRefresh
+		if err := json.Unmarshal(w.Body, &v); err != nil {
+			return err
+		}
+		m.Body = v
+		return nil
 	case "save_diff":
 		var v SaveDiff
 		if err := json.Unmarshal(w.Body, &v); err != nil {
@@ -802,7 +809,7 @@ func (m *BoxMessage) UnmarshalJSON(data []byte) error {
 	}
 }
 
-var boxMessageTypes = []BoxMessageType{"agent.ready", "agent.stop", "agent.turn", "box.stats.ask", "compact", "compute.call", "handoff.ask", "save_diff", "shell.watch.start", "shell.watch.stop", "turn.start", "turn.steer", "turn.stop", "workflow.items", "workflow.start", "workflow.steer", "workflow.stop"}
+var boxMessageTypes = []BoxMessageType{"agent.ready", "agent.stop", "agent.turn", "box.stats.ask", "compact", "compute.call", "handoff.ask", "mcp.refresh", "save_diff", "shell.watch.start", "shell.watch.stop", "turn.start", "turn.steer", "turn.stop", "workflow.items", "workflow.start", "workflow.steer", "workflow.stop"}
 
 var eventDocs = map[EventType]string{"account.failed": "tells room roots that an account needs the owner, once until it serves again",
 	"account.quota_low":       "",

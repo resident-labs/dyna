@@ -276,6 +276,12 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 					case <-ctx.Done():
 						return
 					}
+				case version := <-channel.MCPRefresh():
+					select {
+					case out <- contract.BoxMessage{Body: contract.MCPRefresh{Version: version}}:
+					case <-ctx.Done():
+						return
+					}
 				case message := <-channel.Agents():
 					select {
 					case out <- message:

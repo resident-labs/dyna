@@ -1,0 +1,685 @@
+package mcpfs
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/coreos/go-systemd/v22/daemon"
+	"github.com/hanwen/go-fuse/v2/fuse"
+)
+
+const (
+	// SocketName is the per-box Unix socket inside <SocketsDir>/<scope>/ that the box mounts at /run/dyna/mcpfs.
+	SocketName = "mcpfs.sock"
+	// maxCatalogBytes bounds a box's catalog JSON upload so one box cannot exhaust host daemon memory.
+	maxCatalogBytes = 8 << 20
+	// resourceErrorHeader carries a refused/failed resource read diagnostic from box-agent to the daemon.
+	resourceErrorHeader = "X-Dyna-MCP-Error"
+)
+
+// DaemonConfig configures the host-side dyna-mcpfs daemon.
+type DaemonConfig struct {
+	MountDir      string
+	ControlSocket string
+	SocketsDir    string
+	AllowOther    bool
+	Driver        []string
+	Timeout       time.Duration
+	// SkipMount skips the kernel FUSE mount for unit tests where /dev/fuse is absent.
+	SkipMount bool
+}
+
+// Daemon serves one host-wide read-only mcpfs mount, a host-only control socket for box
+// register/unregister, and one isolated Unix socket per registered box scope.
+// It never dials room MCP URLs or runs room MCP commands itself; every catalog and lazy
+// resource read comes from that box's own agent over its isolated per-box socket.
+type Daemon struct {
+	cfg DaemonConfig
+	fs  *FS
+
+	mu    sync.Mutex
+	boxes map[string]*boxBridge
+}
+
+// ResourceRequest is pushed over a box's NDJSON stream when a FUSE reader opens a resource or cancels it.
+type ResourceRequest struct {
+	ID     string `json:"id"`
+	Server string `json:"server,omitempty"`
+	URI    string `json:"uri,omitempty"`
+	Cancel bool   `json:"cancel,omitempty"`
+}
+
+// NewDaemon constructs a host-side mcpfs daemon.
+func NewDaemon(cfg DaemonConfig) *Daemon {
+	d := &Daemon{
+		cfg:   cfg,
+		boxes: map[string]*boxBridge{},
+	}
+	d.fs = New(Options{
+		Driver:       cfg.Driver,
+		Timeout:      cfg.Timeout,
+		AllowOther:   cfg.AllowOther,
+		ReadResource: d.readResource,
+	})
+	return d
+}
+
+// FS returns the underlying read-only mcpfs filesystem (used by tests and callers).
+func (d *Daemon) FS() *FS { return d.fs }
+
+// Serve runs the control socket, per-box bridges, and FUSE mount until ctx ends or the mount unmounts.
+func (d *Daemon) Serve(ctx context.Context) error {
+	if d.cfg.ControlSocket == "" || d.cfg.SocketsDir == "" {
+		return errors.New("mcpfs daemon requires control socket and sockets directory")
+	}
+	if err := os.MkdirAll(filepath.Dir(d.cfg.ControlSocket), 0o700); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(d.cfg.SocketsDir, 0o700); err != nil {
+		return err
+	}
+	if err := os.Remove(d.cfg.ControlSocket); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	ctrlListener, err := net.Listen("unix", d.cfg.ControlSocket)
+	if err != nil {
+		return err
+	}
+	if err := os.Chmod(d.cfg.ControlSocket, 0o600); err != nil {
+		_ = ctrlListener.Close()
+		return err
+	}
+	ctrlServer := &http.Server{Handler: d.controlHandler()}
+	ctrlErr := make(chan error, 1)
+	go func() { ctrlErr <- ctrlServer.Serve(ctrlListener) }()
+	defer func() {
+		_ = ctrlServer.Close()
+		_ = os.Remove(d.cfg.ControlSocket)
+		d.closeAllBoxes()
+	}()
+
+	var mounted *fuse.Server
+	mountDone := make(chan struct{})
+	if !d.cfg.SkipMount {
+		if d.cfg.MountDir == "" {
+			return errors.New("mcpfs daemon requires mount directory")
+		}
+		if err := os.MkdirAll(d.cfg.MountDir, 0o755); err != nil {
+			return err
+		}
+		mounted, err = d.fs.Mount(d.cfg.MountDir, "")
+		if err != nil {
+			return err
+		}
+		go func() {
+			mounted.Wait()
+			close(mountDone)
+		}()
+		defer func() { _ = mounted.Unmount() }()
+	}
+	_, _ = daemon.SdNotify(false, daemon.SdNotifyReady)
+
+	select {
+	case <-ctx.Done():
+		return nil
+	case <-mountDone:
+		return nil
+	case err := <-ctrlErr:
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return err
+	}
+}
+
+func (d *Daemon) closeAllBoxes() {
+	d.mu.Lock()
+	bridges := make([]*boxBridge, 0, len(d.boxes))
+	for id, b := range d.boxes {
+		bridges = append(bridges, b)
+		delete(d.boxes, id)
+	}
+	d.mu.Unlock()
+	for _, b := range bridges {
+		b.close()
+		d.fs.Remove(b.scope)
+	}
+}
+
+// RegisterScope ensures scope exists in the FUSE tree (empty initially so Podman can bind-mount it)
+// and has an isolated Unix socket at <SocketsDir>/<scope>/mcpfs.sock.
+func (d *Daemon) RegisterScope(scope string) (string, error) {
+	if scope == "" || component(scope) != scope {
+		return "", fmt.Errorf("invalid scope ID %q", scope)
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if existing := d.boxes[scope]; existing != nil {
+		return existing.socketPath, nil
+	}
+	if err := d.fs.Replace(scope, nil); err != nil {
+		return "", err
+	}
+	dir := filepath.Join(d.cfg.SocketsDir, scope)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		d.fs.Remove(scope)
+		return "", err
+	}
+	sockPath := filepath.Join(dir, SocketName)
+	if err := os.Remove(sockPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		d.fs.Remove(scope)
+		return "", err
+	}
+	listener, err := net.Listen("unix", sockPath)
+	if err != nil {
+		d.fs.Remove(scope)
+		return "", err
+	}
+	// Box containers run with --userns=keep-id:uid=1000,gid=1000 (mapped to host user),
+	// so 0600 inside the per-box directory lets that box dial it and blocks other host users.
+	if err := os.Chmod(sockPath, 0o600); err != nil {
+		_ = listener.Close()
+		_ = os.Remove(sockPath)
+		d.fs.Remove(scope)
+		return "", err
+	}
+	bridge := newBoxBridge(d.fs, scope, sockPath, listener)
+	d.boxes[scope] = bridge
+	bridge.start()
+	return sockPath, nil
+}
+
+// UnregisterScope retires a box's scope binding and closes its per-box socket.
+func (d *Daemon) UnregisterScope(scope string) {
+	d.mu.Lock()
+	bridge := d.boxes[scope]
+	delete(d.boxes, scope)
+	d.mu.Unlock()
+	if bridge != nil {
+		bridge.close()
+	}
+	d.fs.Remove(scope)
+	if scope != "" && component(scope) == scope && d.cfg.SocketsDir != "" {
+		_ = os.RemoveAll(filepath.Join(d.cfg.SocketsDir, scope))
+	}
+}
+
+func (d *Daemon) controlHandler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/health", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	mux.HandleFunc("POST /v1/register", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Scope string `json:"scope"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		sockPath, err := d.RegisterScope(req.Scope)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(struct {
+			Socket string `json:"socket"`
+		}{Socket: sockPath})
+	})
+	mux.HandleFunc("POST /v1/unregister", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Scope string `json:"scope"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		d.UnregisterScope(req.Scope)
+		w.WriteHeader(http.StatusOK)
+	})
+	return mux
+}
+
+func (d *Daemon) readResource(ctx context.Context, scope, server, uri string) (io.ReadCloser, error) {
+	d.mu.Lock()
+	bridge := d.boxes[scope]
+	d.mu.Unlock()
+	if bridge == nil {
+		return nil, os.ErrNotExist
+	}
+	return bridge.readResource(ctx, server, uri)
+}
+
+type boxBridge struct {
+	fs         *FS
+	scope      string
+	socketPath string
+	listener   net.Listener
+	server     *http.Server
+
+	mu      sync.Mutex
+	closed  bool
+	sub     chan ResourceRequest
+	pending map[string]*pendingResource
+}
+
+type pendingResource struct {
+	ready chan error
+	pr    *io.PipeReader
+	pw    *io.PipeWriter
+}
+
+func newBoxBridge(fsys *FS, scope, socketPath string, listener net.Listener) *boxBridge {
+	b := &boxBridge{
+		fs:         fsys,
+		scope:      scope,
+		socketPath: socketPath,
+		listener:   listener,
+		pending:    map[string]*pendingResource{},
+	}
+	b.server = &http.Server{Handler: b.handler()}
+	return b
+}
+
+func (b *boxBridge) start() {
+	go func() { _ = b.server.Serve(b.listener) }()
+}
+
+func (b *boxBridge) close() {
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return
+	}
+	b.closed = true
+	if b.sub != nil {
+		close(b.sub)
+		b.sub = nil
+	}
+	pending := b.pending
+	b.pending = map[string]*pendingResource{}
+	b.mu.Unlock()
+	for _, call := range pending {
+		call.fail(errors.New("mcpfs scope closed"))
+	}
+	_ = b.server.Close()
+	_ = os.Remove(b.socketPath)
+}
+
+func (p *pendingResource) fail(err error) {
+	select {
+	case p.ready <- err:
+	default:
+	}
+	_ = p.pw.CloseWithError(err)
+}
+
+func (b *boxBridge) sendLocked(req ResourceRequest) bool {
+	if b.sub == nil {
+		return false
+	}
+	select {
+	case b.sub <- req:
+		return true
+	default:
+		return false
+	}
+}
+
+func (b *boxBridge) readResource(ctx context.Context, server, uri string) (io.ReadCloser, error) {
+	var raw [12]byte
+	_, _ = rand.Read(raw[:])
+	id := hex.EncodeToString(raw[:])
+	pr, pw := io.Pipe()
+	call := &pendingResource{ready: make(chan error, 1), pr: pr, pw: pw}
+
+	b.mu.Lock()
+	if b.closed || b.sub == nil {
+		b.mu.Unlock()
+		_ = pr.Close()
+		return nil, errors.New("box mcpfs resource bridge is not connected")
+	}
+	b.pending[id] = call
+	sent := b.sendLocked(ResourceRequest{ID: id, Server: server, URI: uri})
+	if !sent {
+		delete(b.pending, id)
+	}
+	b.mu.Unlock()
+	if !sent {
+		_ = pr.Close()
+		return nil, errors.New("box mcpfs resource bridge queue is full")
+	}
+
+	stopCancel := context.AfterFunc(ctx, func() {
+		call.fail(ctx.Err())
+		b.mu.Lock()
+		delete(b.pending, id)
+		b.sendLocked(ResourceRequest{ID: id, Cancel: true})
+		b.mu.Unlock()
+	})
+
+	select {
+	case err := <-call.ready:
+		if err != nil {
+			stopCancel()
+			_ = pr.Close()
+			return nil, err
+		}
+		return &cancelReadCloser{
+			ReadCloser: pr,
+			onClose: func() {
+				stopCancel()
+				b.mu.Lock()
+				delete(b.pending, id)
+				b.sendLocked(ResourceRequest{ID: id, Cancel: true})
+				b.mu.Unlock()
+			},
+		}, nil
+	case <-ctx.Done():
+		stopCancel()
+		_ = pr.Close()
+		return nil, ctx.Err()
+	}
+}
+
+type cancelReadCloser struct {
+	io.ReadCloser
+	once    sync.Once
+	onClose func()
+}
+
+func (c *cancelReadCloser) Close() error {
+	err := c.ReadCloser.Close()
+	c.once.Do(c.onClose)
+	return err
+}
+
+func (b *boxBridge) handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/catalog", func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(io.LimitReader(r.Body, maxCatalogBytes+1))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if len(body) > maxCatalogBytes {
+			http.Error(w, "catalog exceeds 8 MiB limit", http.StatusRequestEntityTooLarge)
+			return
+		}
+		var servers []Server
+		if err := json.Unmarshal(body, &servers); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		warn := ""
+		if err := b.fs.Replace(b.scope, servers); err != nil {
+			warn = err.Error()
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(struct {
+			Warning string `json:"warning,omitempty"`
+		}{Warning: warn})
+	})
+	mux.HandleFunc("GET /v1/resource-requests", func(w http.ResponseWriter, r *http.Request) {
+		ch := make(chan ResourceRequest, 64)
+		b.mu.Lock()
+		if b.closed {
+			b.mu.Unlock()
+			http.Error(w, "closed", http.StatusGone)
+			return
+		}
+		if b.sub != nil {
+			close(b.sub)
+		}
+		b.sub = ch
+		b.mu.Unlock()
+		defer func() {
+			b.mu.Lock()
+			if b.sub == ch {
+				b.sub = nil
+			}
+			b.mu.Unlock()
+		}()
+
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		w.WriteHeader(http.StatusOK)
+		flusher := http.NewResponseController(w)
+		_ = flusher.Flush()
+		enc := json.NewEncoder(w)
+		for {
+			select {
+			case <-r.Context().Done():
+				return
+			case req, ok := <-ch:
+				if !ok {
+					return
+				}
+				if err := enc.Encode(req); err != nil {
+					return
+				}
+				if err := flusher.Flush(); err != nil {
+					return
+				}
+			}
+		}
+	})
+	mux.HandleFunc("POST /v1/resource-answer", func(w http.ResponseWriter, r *http.Request) {
+		id := r.URL.Query().Get("id")
+		b.mu.Lock()
+		call := b.pending[id]
+		delete(b.pending, id)
+		b.mu.Unlock()
+		if call == nil {
+			w.WriteHeader(http.StatusGone)
+			return
+		}
+		if msg := r.Header.Get(resourceErrorHeader); msg != "" {
+			call.fail(errors.New(msg))
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		select {
+		case call.ready <- nil:
+		default:
+			w.WriteHeader(http.StatusGone)
+			return
+		}
+		_, err := io.Copy(call.pw, io.LimitReader(r.Body, maxResource+1))
+		_ = call.pw.CloseWithError(err)
+		w.WriteHeader(http.StatusOK)
+	})
+	return mux
+}
+
+func unixHTTPClient(socketPath string) *http.Client {
+	return &http.Client{
+		Transport: &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, "unix", socketPath)
+			},
+		},
+	}
+}
+
+// Register registers scope with a running host mcpfs daemon over its host-only control socket.
+func Register(ctx context.Context, controlSocket, scope string) (string, error) {
+	payload, _ := json.Marshal(struct {
+		Scope string `json:"scope"`
+	}{Scope: scope})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://mcpfs/v1/register", bytes.NewReader(payload))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := unixHTTPClient(controlSocket).Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+		return "", fmt.Errorf("mcpfs register %s: %s", scope, string(bytes.TrimSpace(msg)))
+	}
+	var out struct {
+		Socket string `json:"socket"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return "", err
+	}
+	return out.Socket, nil
+}
+
+// Unregister retires scope from a running host mcpfs daemon.
+func Unregister(ctx context.Context, controlSocket, scope string) error {
+	payload, _ := json.Marshal(struct {
+		Scope string `json:"scope"`
+	}{Scope: scope})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://mcpfs/v1/unregister", bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := unixHTTPClient(controlSocket).Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+		return fmt.Errorf("mcpfs unregister %s: %s", scope, string(bytes.TrimSpace(msg)))
+	}
+	return nil
+}
+
+// BoxClient is used by box-agent inside a container to push catalog snapshots and answer lazy
+// resource reads over its isolated /run/dyna/mcpfs/mcpfs.sock socket.
+type BoxClient struct {
+	socketPath string
+	http       *http.Client
+}
+
+// NewBoxClient creates a client talking to the box's isolated mcpfs bridge socket.
+func NewBoxClient(socketPath string) *BoxClient {
+	return &BoxClient{socketPath: socketPath, http: unixHTTPClient(socketPath)}
+}
+
+// ReplaceCatalog pushes the box's complete authorized server catalog to the host mcpfs daemon.
+func (c *BoxClient) ReplaceCatalog(ctx context.Context, servers []Server) error {
+	if servers == nil {
+		servers = []Server{}
+	}
+	data, err := json.Marshal(servers)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://mcpfs/v1/catalog", bytes.NewReader(data))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+		return fmt.Errorf("mcpfs catalog push: %s", string(bytes.TrimSpace(msg)))
+	}
+	return nil
+}
+
+// ServeResources subscribes to lazy resource read requests from the host daemon and dispatches each
+// concurrently to readFn with per-request cancellation. Returns when the stream closes or ctx ends.
+func (c *BoxClient) ServeResources(ctx context.Context, readFn func(ctx context.Context, server, uri string) ([]byte, error)) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://mcpfs/v1/resource-requests", nil)
+	if err != nil {
+		return err
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("mcpfs resource stream: status %d", resp.StatusCode)
+	}
+
+	var mu sync.Mutex
+	cancels := map[string]context.CancelFunc{}
+	defer func() {
+		mu.Lock()
+		for _, cancel := range cancels {
+			cancel()
+		}
+		mu.Unlock()
+	}()
+
+	scanner := bufio.NewScanner(resp.Body)
+	scanner.Buffer(nil, 1<<20)
+	for scanner.Scan() {
+		var rreq ResourceRequest
+		if err := json.Unmarshal(scanner.Bytes(), &rreq); err != nil {
+			return err
+		}
+		if rreq.Cancel {
+			mu.Lock()
+			if cancel := cancels[rreq.ID]; cancel != nil {
+				cancel()
+				delete(cancels, rreq.ID)
+			}
+			mu.Unlock()
+			continue
+		}
+		reqCtx, cancel := context.WithCancel(ctx)
+		mu.Lock()
+		cancels[rreq.ID] = cancel
+		mu.Unlock()
+		go func(rreq ResourceRequest, reqCtx context.Context, cancel context.CancelFunc) {
+			defer func() {
+				cancel()
+				mu.Lock()
+				delete(cancels, rreq.ID)
+				mu.Unlock()
+			}()
+			data, readErr := readFn(reqCtx, rreq.Server, rreq.URI)
+			c.sendResourceAnswer(reqCtx, rreq.ID, data, readErr)
+		}(rreq, reqCtx, cancel)
+	}
+	return scanner.Err()
+}
+
+func (c *BoxClient) sendResourceAnswer(ctx context.Context, id string, data []byte, readErr error) {
+	u := "http://mcpfs/v1/resource-answer?id=" + url.QueryEscape(id)
+	var body io.Reader = bytes.NewReader(data)
+	if readErr != nil {
+		body = nil
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, body)
+	if err != nil {
+		return
+	}
+	if readErr != nil {
+		req.Header.Set(resourceErrorHeader, readErr.Error())
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return
+	}
+	_ = resp.Body.Close()
+}

@@ -95,6 +95,9 @@ export type BoxNoticeRequest = { text: string; };
 export type BoxNoticeResponse = { };
 export type SessionNotice = { session: SessionID; text: string; clientId?: string; };
 export type AddonGlobalArgs = { remove?: boolean; addon: AddonKind; name: string; source?: string; hosts?: Array<HostName> | null; description?: string; bundle?: string; rootOnly?: boolean; url?: string; command?: string; args?: Array<string> | null; };
+export type MCPInvokeRequest = { server: string; tool: string; arguments?: JSONValue; };
+export type MCPInvokeResponse = { result: JSONValue; isError?: boolean; };
+export type MCPRefresh = { version?: number; };
 export type AgentID = string;
 export type AgentTurn = { conversation?: ConversationStart | null; id: AgentID; name: string; profile: WorkflowProfile; tools: Array<string> | null; instructions: string; dir?: string; schema?: JSONValue; post?: boolean; run?: WorkflowRunID; node?: string; persist?: boolean; prompt: string; timeoutMs?: number; turn: TurnID; delivery: DeliverySeq; };
 export type AgentDispatchRequest = { workspace: string; turn: AgentTurn; };
@@ -907,6 +910,7 @@ export type BoxMessageBody =
   | { type: "compact"; body: Compact }
   | { type: "compute.call"; body: ComputeCall }
   | { type: "handoff.ask"; body: HandoffAsk }
+  | { type: "mcp.refresh"; body: MCPRefresh }
   | { type: "save_diff"; body: SaveDiff }
   | { type: "shell.watch.start"; body: ShellWatchStart }
   | { type: "shell.watch.stop"; body: ShellWatchStop }

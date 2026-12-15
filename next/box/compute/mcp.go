@@ -6,13 +6,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"os"
 	"os/exec"
+	"slices"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/resident-labs/dyna/box/mcpfs"
 	"github.com/resident-labs/dyna/contract"
 )
 
@@ -26,16 +32,99 @@ const mcpWait = time.Minute
 // MCPServer is a room MCP server this box installed, which a runtime that runs elsewhere reaches through compute: by URL with
 // its headers, or by a command run in the session's checkout.
 type MCPServer struct {
-	URL     string
-	Headers map[string]string
-	Command string
-	Args    []string
+	URL      string
+	Headers  map[string]string
+	Command  string
+	Args     []string
+	RootOnly bool
+}
+
+func (a MCPServer) equal(b MCPServer) bool {
+	return a.URL == b.URL && a.Command == b.Command && a.RootOnly == b.RootOnly &&
+		slices.Equal(a.Args, b.Args) && maps.Equal(a.Headers, b.Headers)
+}
+
+func (a MCPServer) clone() MCPServer {
+	return MCPServer{
+		URL:      a.URL,
+		Headers:  maps.Clone(a.Headers),
+		Command:  a.Command,
+		Args:     slices.Clone(a.Args),
+		RootOnly: a.RootOnly,
+	}
+}
+
+// SetMCP replaces the box's authorized room MCP server definitions live without restarting the box.
+// Unchanged servers keep their live sessions; removed or reconfigured servers are closed promptly.
+func (s *Server) SetMCP(next map[string]MCPServer) {
+	cloned := make(map[string]MCPServer, len(next))
+	for name, cfg := range next {
+		cloned[name] = cfg.clone()
+	}
+	var closeUpstreams []*upstream
+	s.mu.Lock()
+	for name, prev := range s.MCP {
+		cur, ok := cloned[name]
+		if !ok || !prev.equal(cur) {
+			if u := s.upstreams[name]; u != nil {
+				closeUpstreams = append(closeUpstreams, u)
+				delete(s.upstreams, name)
+			}
+		}
+	}
+	s.MCP = cloned
+	s.mu.Unlock()
+	for _, u := range closeUpstreams {
+		u.close()
+	}
+}
+
+// CloseMCP closes all active box-local MCP upstream sessions.
+func (s *Server) CloseMCP() {
+	s.mu.Lock()
+	var closeUpstreams []*upstream
+	for name, u := range s.upstreams {
+		closeUpstreams = append(closeUpstreams, u)
+		delete(s.upstreams, name)
+	}
+	s.mu.Unlock()
+	for _, u := range closeUpstreams {
+		u.close()
+	}
+}
+
+func (s *Server) getMCP(name string) (MCPServer, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	srv, ok := s.MCP[name]
+	if !ok {
+		return MCPServer{}, false
+	}
+	return srv.clone(), true
+}
+
+func (u *upstream) close() {
+	u.mu.Lock()
+	u.closed = true
+	cancel := u.cancel
+	session := u.session
+	u.session = nil
+	u.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if session != nil {
+		_ = session.Close()
+	}
 }
 
 // upstream is the box's one session with a room MCP server, which every runtime call to it shares: started by the first
 // call, and again by the next once it ended. lock is held while it starts, and a caller that stops waiting leaves.
 type upstream struct {
 	lock    chan struct{}
+	mu      sync.Mutex
+	closed  bool
+	cancel  context.CancelFunc
 	session *mcp.ClientSession
 }
 
@@ -159,11 +248,13 @@ func mcpCall[P, R any](ctx context.Context, raw json.RawMessage, fn func(context
 
 // upstream is the box's session with the room server named, started now when it has none.
 func (s *Server) upstream(ctx, box context.Context, name string) (*mcp.ClientSession, error) {
+	s.mu.Lock()
 	server, ok := s.MCP[name]
 	if !ok {
+		s.mu.Unlock()
 		return nil, errors.New("this box has not installed it")
 	}
-	s.mu.Lock()
+	server = server.clone()
 	if s.upstreams == nil {
 		s.upstreams = map[string]*upstream{}
 	}
@@ -179,30 +270,226 @@ func (s *Server) upstream(ctx, box context.Context, name string) (*mcp.ClientSes
 		return nil, ctx.Err()
 	}
 	defer func() { <-u.lock }()
-	if u.session != nil {
-		return u.session, nil
+	u.mu.Lock()
+	if u.closed {
+		u.mu.Unlock()
+		return nil, errors.New("MCP server was removed or reconfigured")
 	}
+	if u.session != nil {
+		session := u.session
+		u.mu.Unlock()
+		return session, nil
+	}
+	upCtx, upCancel := context.WithCancel(box)
+	u.cancel = upCancel
+	u.mu.Unlock()
 	// No server-sent stream: the gateway passes on no message the server starts.
 	var transport mcp.Transport = &mcp.StreamableClientTransport{Endpoint: server.URL, HTTPClient: &http.Client{Transport: headers(server.Headers)}, DisableStandaloneSSE: true}
 	if server.Command != "" {
-		command := exec.CommandContext(box, server.Command, server.Args...)
+		command := exec.CommandContext(upCtx, server.Command, server.Args...)
 		command.Dir = s.Dir
 		transport = &mcp.CommandTransport{Command: command}
 	}
 	start, cancel := context.WithTimeout(ctx, mcpWait)
 	defer cancel()
+	stopOnClose := context.AfterFunc(upCtx, cancel)
+	defer stopOnClose()
 	session, err := mcp.NewClient(&mcp.Implementation{Name: "dyna"}, nil).Connect(start, transport, nil)
 	if err != nil {
 		return nil, err
 	}
+	u.mu.Lock()
+	if u.closed {
+		u.mu.Unlock()
+		_ = session.Close()
+		return nil, errors.New("MCP server was removed or reconfigured")
+	}
 	u.session = session
+	u.mu.Unlock()
 	go func() {
 		_ = session.Wait()
-		u.lock <- struct{}{}
+		u.mu.Lock()
 		if u.session == session {
 			u.session = nil
 		}
-		<-u.lock
+		u.mu.Unlock()
 	}()
 	return session, nil
+}
+
+const maxDiscoveryPages = 64
+
+// DiscoverServer queries one box-local room MCP server for its tools, resources, and skills
+// and projects them into an mcpfs.Server catalog snapshot.
+func (s *Server) DiscoverServer(ctx, box context.Context, name, binding string) (mcpfs.Server, error) {
+	session, err := s.upstream(ctx, box, name)
+	if err != nil {
+		return mcpfs.Server{}, err
+	}
+	out := mcpfs.Server{Binding: binding, Name: name}
+	initRes := session.InitializeResult()
+
+	if initRes == nil || initRes.Capabilities == nil || initRes.Capabilities.Tools != nil {
+		var cursor string
+		for range maxDiscoveryPages {
+			res, err := session.ListTools(ctx, &mcp.ListToolsParams{Cursor: cursor})
+			if err != nil {
+				var refused *jsonrpc.Error
+				if errors.As(err, &refused) && refused.Code == jsonrpc.CodeMethodNotFound {
+					break
+				}
+				return mcpfs.Server{}, err
+			}
+			for _, t := range res.Tools {
+				var inSchema, outSchema json.RawMessage
+				if t.InputSchema != nil {
+					if data, merr := json.Marshal(t.InputSchema); merr == nil {
+						inSchema = data
+					}
+				}
+				if t.OutputSchema != nil {
+					if data, merr := json.Marshal(t.OutputSchema); merr == nil {
+						outSchema = data
+					}
+				}
+				out.Tools = append(out.Tools, mcpfs.Tool{
+					Name:         t.Name,
+					Description:  t.Description,
+					InputSchema:  inSchema,
+					OutputSchema: outSchema,
+				})
+			}
+			if res.NextCursor == "" || res.NextCursor == cursor {
+				break
+			}
+			cursor = res.NextCursor
+		}
+	}
+
+	if initRes == nil || initRes.Capabilities == nil || initRes.Capabilities.Resources != nil {
+		var cursor string
+		for range maxDiscoveryPages {
+			res, err := session.ListResources(ctx, &mcp.ListResourcesParams{Cursor: cursor})
+			if err != nil {
+				var refused *jsonrpc.Error
+				if errors.As(err, &refused) && refused.Code == jsonrpc.CodeMethodNotFound {
+					break
+				}
+				return mcpfs.Server{}, err
+			}
+			for _, r := range res.Resources {
+				item := mcpfs.Resource{
+					URI:         r.URI,
+					Name:        r.Name,
+					Description: r.Description,
+					MIMEType:    r.MIMEType,
+				}
+				if r.Size > 0 {
+					item.Size = uint64(r.Size)
+				}
+				if strings.HasPrefix(r.URI, "skill://") {
+					item.Skill = true
+				}
+				extractSkillMeta(r.Meta, &item)
+				out.Resources = append(out.Resources, item)
+			}
+			if res.NextCursor == "" || res.NextCursor == cursor {
+				break
+			}
+			cursor = res.NextCursor
+		}
+	}
+	return out, nil
+}
+
+func extractSkillMeta(meta mcp.Meta, item *mcpfs.Resource) {
+	if len(meta) == 0 {
+		return
+	}
+	for _, key := range []string{"skill", "mcpfs/skill", "openai/skill"} {
+		raw, ok := meta[key]
+		if !ok {
+			continue
+		}
+		switch v := raw.(type) {
+		case bool:
+			if v {
+				item.Skill = true
+			}
+		case map[string]any:
+			item.Skill = true
+			if name, ok := v["name"].(string); ok && name != "" {
+				item.SkillName = name
+			}
+			if desc, ok := v["description"].(string); ok && desc != "" {
+				item.SkillDescription = desc
+			}
+		}
+	}
+}
+
+// CallTool executes one tool on an authorized box-local room MCP server for `dyna mcp invoke`.
+func (s *Server) CallTool(ctx, box context.Context, serverName, toolName string, rawArgs json.RawMessage, allowRootOnly bool) (contract.MCPInvokeResponse, *contract.Error) {
+	if serverName == "" || toolName == "" {
+		return contract.MCPInvokeResponse{}, &contract.Error{Code: contract.ErrInvalid, Message: "server and tool are required"}
+	}
+	srv, ok := s.getMCP(serverName)
+	if !ok {
+		return contract.MCPInvokeResponse{}, &contract.Error{Code: contract.ErrNotFound, Message: fmt.Sprintf("MCP server %s is not available in this scope", serverName)}
+	}
+	if srv.RootOnly && !allowRootOnly {
+		return contract.MCPInvokeResponse{}, &contract.Error{Code: contract.ErrForbidden, Message: fmt.Sprintf("MCP server %s is root-only and unavailable in this scope", serverName)}
+	}
+	var parsedArgs any = map[string]any{}
+	if len(bytes.TrimSpace(rawArgs)) > 0 {
+		dec := json.NewDecoder(bytes.NewReader(rawArgs))
+		dec.UseNumber()
+		if err := dec.Decode(&parsedArgs); err != nil {
+			return contract.MCPInvokeResponse{}, &contract.Error{Code: contract.ErrInvalid, Message: "invalid tool arguments JSON: " + err.Error()}
+		}
+	}
+	session, err := s.upstream(ctx, box, serverName)
+	if err != nil {
+		return contract.MCPInvokeResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: fmt.Sprintf("MCP server %s did not start: %v", serverName, err)}
+	}
+	res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: toolName, Arguments: parsedArgs})
+	if err != nil {
+		msg := err.Error()
+		if len(msg) > mcpProblemBytes {
+			msg = "the MCP tool call failed with a diagnostic too large to show, so its outcome is unknown"
+		}
+		return contract.MCPInvokeResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: msg}
+	}
+	data, err := json.Marshal(res)
+	if err != nil {
+		return contract.MCPInvokeResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: err.Error()}
+	}
+	if len(data) > mcpAnswerBytes {
+		return contract.MCPInvokeResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: fmt.Sprintf("the MCP answer is larger than %d bytes", mcpAnswerBytes)}
+	}
+	return contract.MCPInvokeResponse{Result: data, IsError: res.IsError}, nil
+}
+
+// ReadResource lazily reads one authorized resource URI from a box-local room MCP server.
+func (s *Server) ReadResource(ctx, box context.Context, serverName, uri string) ([]byte, error) {
+	if _, ok := s.getMCP(serverName); !ok {
+		return nil, os.ErrNotExist
+	}
+	session, err := s.upstream(ctx, box, serverName)
+	if err != nil {
+		return nil, err
+	}
+	res, err := session.ReadResource(ctx, &mcp.ReadResourceParams{URI: uri})
+	if err != nil {
+		return nil, err
+	}
+	var buf bytes.Buffer
+	for _, item := range res.Contents {
+		if len(item.Blob) > 0 {
+			buf.Write(item.Blob)
+		} else if item.Text != "" {
+			buf.WriteString(item.Text)
+		}
+	}
+	return buf.Bytes(), nil
 }

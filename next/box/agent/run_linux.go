@@ -26,6 +26,7 @@ import (
 	"github.com/resident-labs/dyna/box/computer"
 	"github.com/resident-labs/dyna/box/dynaext"
 	"github.com/resident-labs/dyna/box/dynamcp"
+	"github.com/resident-labs/dyna/box/mcpfs"
 	"github.com/resident-labs/dyna/box/post"
 	"github.com/resident-labs/dyna/box/shell"
 	"github.com/resident-labs/dyna/box/visual"
@@ -149,9 +150,17 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 		return err
 	}
 	// A runtime that runs elsewhere reaches the room's own servers through compute; the engine serves it GitHub itself.
-	roomMCP := map[string]compute.MCPServer{}
+	roomMCP, mcpErr := readMCPAddons(b.AddonBundles(hello.Root))
+	if mcpErr != nil {
+		problems = append(problems, mcpErr.Error())
+	}
 	for name, server := range addedServers {
-		roomMCP[name] = compute.MCPServer{URL: server.URL, Headers: server.Headers, Command: server.Command, Args: server.Args}
+		if existing, ok := roomMCP[name]; ok {
+			existing.Headers = server.Headers
+			roomMCP[name] = existing
+		} else {
+			roomMCP[name] = compute.MCPServer{URL: server.URL, Headers: server.Headers, Command: server.Command, Args: server.Args}
+		}
 	}
 	steps.Done("add-ons")
 	notice := func(text string) {
@@ -202,6 +211,16 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 		return err
 	}
 	computeCalls := &compute.Server{Executor: tools, Workspace: workspace, Dir: workdir, AgentDir: piDir, Attach: client.Attach, Post: agentPost, Dyna: dynaTools.ToolCall, Answer: client.ComputeAnswer, MCP: roomMCP}
+	defer computeCalls.CloseMCP()
+	mcpCat := newMCPCatalog(ctx, computeCalls, filepath.Join(b.RunDir, "mcpfs", mcpfs.SocketName), b.AddonBundles(hello.Root))
+	defer mcpCat.Close()
+	tools.CheckAgentMCPPath = mcpCat.CheckAgentPath
+	client.mcpAllowRoot = hello.Root
+	client.mcpInvoke = func(rctx context.Context, server, tool string, args json.RawMessage, allowRoot bool) (contract.MCPInvokeResponse, *contract.Error) {
+		return computeCalls.CallTool(rctx, ctx, server, tool, args, allowRoot)
+	}
+	_ = mcpCat.Apply(ctx, roomMCP)
+	go mcpCat.Run(ctx)
 
 	mux := http.NewServeMux()
 	// The checkout's git remote and sccache use these routes in both modes.
@@ -386,6 +405,13 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 				return nil
 			case contract.ComputeCall:
 				computeCalls.Handle(ctx, body)
+				return nil
+			case contract.MCPRefresh:
+				go func() {
+					if err := mcpCat.Refresh(ctx); err != nil && ctx.Err() == nil {
+						log.Printf("mcpfs refresh: %v", err)
+					}
+				}()
 				return nil
 			case contract.AgentReady:
 				agents.RemoteReady(body.ID)
