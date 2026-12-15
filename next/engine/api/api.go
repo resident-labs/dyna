@@ -412,7 +412,7 @@ func (a *API) handler(c Caller) http.Handler {
 			return
 		}
 		// A box's channel resumes from the engine's durable state on the box's next connection.
-		_ = streamBoxMessages(w, r, ch, nil)
+		_ = streamBoxMessages(w, r, ch, nil, nil)
 	})
 	if user(c) && a.files != nil {
 		files := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1052,9 +1052,10 @@ func decodeBody[Req any](body io.Reader) (*Req, *contract.Error) {
 	return req, nil
 }
 
-// streamBoxMessages writes each message as one NDJSON line, flushed, until the channel closes, which returns nil, or the reader
-// goes, by a disconnect, a reset or a failed write, which returns why.
-func streamBoxMessages(w http.ResponseWriter, r *http.Request, ch <-chan contract.BoxMessage, admit func(contract.BoxMessageBody) *contract.Error) error {
+// streamBoxMessages flushes one NDJSON line per message. Closing the channel
+// or requesting a drain ends the response normally. A disconnect, reset or
+// failed write returns the reason the reader went away.
+func streamBoxMessages(w http.ResponseWriter, r *http.Request, ch <-chan contract.BoxMessage, drain <-chan struct{}, admit func(contract.BoxMessageBody) *contract.Error) error {
 	w.Header().Set("Content-Type", "application/x-ndjson")
 	w.WriteHeader(http.StatusOK)
 	flusher := http.NewResponseController(w)
@@ -1066,6 +1067,8 @@ func streamBoxMessages(w http.ResponseWriter, r *http.Request, ch <-chan contrac
 		select {
 		case <-r.Context().Done():
 			return r.Context().Err()
+		case <-drain:
+			return nil
 		case message, ok := <-ch:
 			if !ok {
 				return nil
