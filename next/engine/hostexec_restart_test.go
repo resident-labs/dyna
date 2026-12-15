@@ -336,3 +336,42 @@ func TestAResumedRunWhoseGrantEndedIsStaleAndStopped(t *testing.T) {
 
 	})
 }
+
+func TestHostRunAnswersDuringWorkerDrain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, _, root, ctx := setupRoot(t)
+		engine, shutdown := context.WithCancel(ctx)
+		defer shutdown()
+		links, disconnect := context.WithCancel(ctx)
+		defer disconnect()
+		run := s.HostexecRunEntry()
+		run.RunContext = links
+		runner := newRestartHostexec(nil)
+		s.SetHostexecRunner(runner)
+		if err := s.ConfigureOperations(engine, map[contract.OpKind]approve.Entry{"hostexec.run": run}, time.Hour); err != nil {
+			t.Fatal(err)
+		}
+		who := contract.Principal{Kind: contract.PrincipalSession, Session: root}
+		answer := make(chan contract.HostexecRunResponse, 1)
+		go func() {
+			res, p := s.HostexecRun(links, who, contract.HostexecRunRequest{Host: "host", Command: "make", ClientID: "run-1"})
+			if p != nil {
+				t.Error(p)
+			}
+			answer <- res
+		}()
+		<-runner.started
+		shutdown()
+		synctest.Wait()
+		select {
+		case <-runner.returned:
+			t.Fatal("shutdown abandoned foreground command before worker drain")
+		default:
+		}
+		close(runner.release)
+		result := (<-answer).Operation.Result
+		if result == nil || result.Output != "finished\n" || len(runner.runs) != 2 || !runner.runs[1].Collect {
+			t.Fatalf("result %+v calls %+v", result, runner.runs)
+		}
+	})
+}
