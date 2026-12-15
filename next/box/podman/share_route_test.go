@@ -298,8 +298,11 @@ func TestShareRouteUnavailableKeepsLegacyForward(t *testing.T) {
 		t.Fatal(err)
 	}
 	if s := h.share.Load(); s != nil {
-		s.mu.Lock()
-		s.mu.Unlock()
+		select {
+		case <-s.ctx.Done():
+		case <-time.After(3 * time.Second):
+			t.Fatal("failed pin did not retire")
+		}
 	}
 	h.EnsureShareRoute(t.Context(), f, "/dyna")
 	requireSocket(t, f.HostPath)
