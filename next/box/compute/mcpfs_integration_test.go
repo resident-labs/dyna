@@ -274,6 +274,9 @@ func TestWorkflowAgentMCPFileScopeEnforcement(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(tree, "public", "resources", "ok.txt"), []byte("public-secret-token"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(work, "readme.txt"), []byte("checkout-content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Symlink(filepath.Join(mount, "public", "resources", "ok.txt"), filepath.Join(work, "link.txt")); err != nil {
 		t.Fatal(err)
 	}
@@ -309,6 +312,20 @@ func TestWorkflowAgentMCPFileScopeEnforcement(t *testing.T) {
 		if res := exec.Call(t.Context(), roScope, contract.ToolRequest{Tool: "ls", Args: marshal(map[string]any{"path": parent})}); res.Error == "" {
 			t.Fatalf("read-only agent ran ls on parent dir %s: %+v", parent, res)
 		}
+	}
+
+	// Read-only workflow agent STILL works normally inside its checkout (read, grep, find, ls).
+	if res := exec.Call(t.Context(), roScope, contract.ToolRequest{Tool: "read", Args: marshal(map[string]any{"path": "readme.txt"})}); res.Error != "" || len(res.Content) == 0 || !strings.Contains(res.Content[0].Text, "checkout-content") {
+		t.Fatalf("read-only agent failed to read checkout file: %+v", res)
+	}
+	if res := exec.Call(t.Context(), roScope, contract.ToolRequest{Tool: "grep", Args: marshal(map[string]any{"pattern": "checkout-content", "path": work})}); res.Error != "" || len(res.Content) == 0 || !strings.Contains(res.Content[0].Text, "checkout-content") {
+		t.Fatalf("read-only agent failed to grep checkout dir: %+v", res)
+	}
+	if res := exec.Call(t.Context(), roScope, contract.ToolRequest{Tool: "find", Args: marshal(map[string]any{"pattern": "readme.txt", "path": work})}); res.Error != "" || len(res.Content) == 0 || !strings.Contains(res.Content[0].Text, "readme.txt") {
+		t.Fatalf("read-only agent failed to find in checkout dir: %+v", res)
+	}
+	if res := exec.Call(t.Context(), roScope, contract.ToolRequest{Tool: "ls", Args: marshal(map[string]any{"path": work})}); res.Error != "" || len(res.Content) == 0 || !strings.Contains(res.Content[0].Text, "readme.txt") {
+		t.Fatalf("read-only agent failed to ls checkout dir: %+v", res)
 	}
 
 	// Writable workflow agent can read shared /box/mcp files normally (via alias or resolved tree).

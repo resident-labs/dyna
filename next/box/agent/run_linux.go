@@ -15,7 +15,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync/atomic"
 	"time"
 
@@ -199,22 +198,12 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 	// A workflow agent's post goes to its parent, with each path read from its folder.
 	agentPost := func(ctx context.Context, id contract.AgentID, dir, text string, paths []string) error {
 		req := contract.AgentPostRequest{ID: id, Text: text}
-		mcpMount := cmp.Or(tools.MCPMount, "/box/mcp")
-		mcpRunDir := cmp.Or(tools.MCPRunDir, "/run/dyna/mcpfs")
 		for _, path := range paths {
+			if err := checkAgentAttachmentPath(path, dir, tools.MCPMount, tools.MCPRunDir); err != nil {
+				return err
+			}
 			if !filepath.IsAbs(path) {
 				path = filepath.Join(dir, path)
-			}
-			// Never allow workflow agent file attachments to read or trigger lazy reads under
-			// either the public /box/mcp alias or the resolved /run/dyna/mcpfs tree.
-			cleaned := filepath.Clean(path)
-			resolved := compute.ResolvePathBestEffort(path)
-			for _, root := range []string{mcpMount, mcpRunDir} {
-				for _, cand := range []string{cleaned, resolved} {
-					if cand == root || strings.HasPrefix(cand, root+string(filepath.Separator)) {
-						return fmt.Errorf("workflow agent attachments cannot read %s", root)
-					}
-				}
 			}
 			attachment, err := post.UploadHTTP(ctx, client.http, "", path)
 			if err != nil {

@@ -589,6 +589,31 @@ func TestConcurrentShellRootAndWorkflowAgentsLiveAuth(t *testing.T) {
 	if out, err := runShell(rwSock, `"$DYNA" mcp invoke --server shared --tool echo '{"msg":"stale"}'`); err == nil || !strings.Contains(out, "stale") {
 		t.Fatalf("stale binding was not rejected: err=%v out=%q", err, out)
 	}
+
+	// Verify agentPost attachment path checks block /box/mcp, /run/dyna/mcpfs, and symlinks, while allowing checkout files.
+	attachDir := t.TempDir()
+	workDir := filepath.Join(attachDir, "work")
+	runMCPDir := filepath.Join(attachDir, "run", "mcpfs")
+	treeDir := filepath.Join(runMCPDir, "tree")
+	aliasDir := filepath.Join(attachDir, "mcp")
+	_ = os.MkdirAll(workDir, 0o755)
+	_ = os.MkdirAll(filepath.Join(treeDir, "shared"), 0o755)
+	_ = os.Symlink(treeDir, aliasDir)
+	_ = os.WriteFile(filepath.Join(workDir, "report.txt"), []byte("ok"), 0o644)
+	_ = os.WriteFile(filepath.Join(treeDir, "shared", "res.txt"), []byte("mcp"), 0o644)
+	_ = os.Symlink(filepath.Join(aliasDir, "shared", "res.txt"), filepath.Join(workDir, "escape.txt"))
+	if err := checkAgentAttachmentPath("report.txt", workDir, aliasDir, runMCPDir); err != nil {
+		t.Fatalf("allowed checkout attachment rejected: %v", err)
+	}
+	for _, bad := range []string{
+		filepath.Join(aliasDir, "shared", "res.txt"),
+		filepath.Join(treeDir, "shared", "res.txt"),
+		"escape.txt",
+	} {
+		if err := checkAgentAttachmentPath(bad, workDir, aliasDir, runMCPDir); err == nil {
+			t.Fatalf("MCP attachment path %q was not rejected", bad)
+		}
+	}
 }
 
 // TestMCPCatalogReconnectReloadsChangedBundles verifies mcpfs-review #1:

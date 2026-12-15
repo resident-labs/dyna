@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -441,6 +442,32 @@ func (m *mcpCatalog) Close() {
 	for _, cancel := range cancels {
 		cancel()
 	}
+}
+
+// checkAgentAttachmentPath rejects workflow agent file attachments that resolve into
+// either the public /box/mcp alias or the resolved /run/dyna/mcpfs recursive-bind root,
+// while permitting normal files inside the agent's checkout.
+func checkAgentAttachmentPath(path, dir, mcpMount, mcpRunDir string) error {
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(dir, path)
+	}
+	if mcpMount == "" {
+		mcpMount = "/box/mcp"
+	}
+	if mcpRunDir == "" {
+		mcpRunDir = "/run/dyna/mcpfs"
+	}
+	roots := []string{filepath.Clean(mcpMount), compute.ResolvePathBestEffort(mcpMount), filepath.Clean(mcpRunDir), compute.ResolvePathBestEffort(mcpRunDir)}
+	cleaned := filepath.Clean(path)
+	resolved := compute.ResolvePathBestEffort(path)
+	for _, root := range roots {
+		for _, cand := range []string{cleaned, resolved} {
+			if cand == root || strings.HasPrefix(cand, root+string(filepath.Separator)) {
+				return fmt.Errorf("workflow agent attachments cannot read %s", root)
+			}
+		}
+	}
+	return nil
 }
 
 // MCPAuthorize asks the engine to authorize and audit one box-local MCP operation
