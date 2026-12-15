@@ -52,15 +52,18 @@ func TestEnableCoreToolsMarksFiveEagerAndSelfContainedBash(t *testing.T) {
 			bashDesc = tool.Description
 		}
 	}
-	for _, want := range []string{"dyna --help", "gh -R owner/repo", "/box/mcp/search"} {
+	for _, want := range []string{"dyna --help", "gh -R owner/repo", "/box/mcp/search", contract.SessionRecovery} {
 		if !strings.Contains(bashDesc, want) {
 			t.Fatalf("core bash description missing %q: %q", want, bashDesc)
 		}
 	}
 
 	// Narrow roles do not receive main-session guidance.
-	narrowSrv := New(nil, func() contract.TurnID { return "t1" }, contract.AgentReadOnlyTools)
+	narrowSrv := New(nil, func() contract.TurnID { return "t1" }, contract.AgentTools)
 	for _, tool := range narrowSrv.Tools() {
+		if strings.Contains(tool.Description, contract.SessionRecovery) {
+			t.Fatalf("session recovery leaked into agent tool %q", tool.Name)
+		}
 		if len(tool.Meta) != 0 {
 			t.Fatalf("narrow tool %q unexpectedly has _meta: %+v", tool.Name, tool.Meta)
 		}

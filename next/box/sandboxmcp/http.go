@@ -54,7 +54,7 @@ func New(tools compute.Dispatcher, turn func() contract.TurnID, names []string) 
 	return &Server{tools: tools, turn: turn, list: list, names: strings.Join(named, ", ")}
 }
 
-const coreBashDiscoveryNote = " Run Dyna orchestration (`dyna --help`), GitHub (`gh -R owner/repo ...`), and room MCP tools under `/box/mcp` (discover with `/box/mcp/search <query>`, inspect `<tool> --help`, invoke directly)."
+const coreBashDiscoveryNote = " Run Dyna orchestration (`dyna --help`), GitHub (`gh -R owner/repo ...`), and room MCP tools under `/box/mcp` (discover with `/box/mcp/search <query>`, inspect `<tool> --help`, invoke directly). " + contract.SessionRecovery
 
 // EnableCoreTools marks the five core sandbox tools for eager Antigravity loading
 // and embeds self-contained CLI/MCP discovery guidance in the bash tool description
