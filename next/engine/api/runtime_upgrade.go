@@ -5,7 +5,6 @@ import (
 	"errors"
 
 	"github.com/resident-labs/dyna/contract"
-	"github.com/resident-labs/dyna/contract/private"
 	"github.com/resident-labs/dyna/engine/store"
 )
 
@@ -18,7 +17,7 @@ type MaintenanceRequest struct {
 	Ticket store.RuntimeTicket
 }
 
-func (a *API) SetRuntimeMaintenance(st *store.Store, artifact string, probe func(context.Context, private.Activation) error) {
+func (a *API) SetRuntimeMaintenance(st *store.Store, artifact string) {
 	a.maintenance = func(ctx context.Context, req MaintenanceRequest) (store.RuntimeTicket, *contract.Error) {
 		var result store.RuntimeTicket
 		var err error
@@ -34,7 +33,7 @@ func (a *API) SetRuntimeMaintenance(st *store.Store, artifact string, probe func
 			if req.Ticket.Artifact != artifact {
 				return result, invalid()
 			}
-			err = st.VerifyRuntimeUpgrade(ctx, req.Ticket, probe)
+			err = st.VerifyRuntimeUpgrade(ctx, req.Ticket)
 		default:
 			err = errors.New("invalid runtime maintenance operation")
 		}

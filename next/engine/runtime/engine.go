@@ -293,7 +293,7 @@ func Run(ctx context.Context, cfg Config) error {
 		Service: service, boxes: boxes, quotas: quotas,
 		AccountActions: accounts, Search: search,
 	}, nil)
-	apiServer.SetRuntimeMaintenance(st, binary, supervisor.ProbePublished)
+	apiServer.SetRuntimeMaintenance(st, binary)
 	apiServer.SetLocalModelRoute(drain.Wrap(proxy.Local(st, accounts.LocalPolicy())))
 	apiServer.SetConversationDrain(drain)
 	// Keep the worker transports alive through the same bounded drain as

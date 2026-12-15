@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"strconv"
 
 	"github.com/resident-labs/dyna/contract"
@@ -36,8 +35,7 @@ func OpenForEngine(ctx context.Context, dir string, major int, artifact string) 
 		// Keep the sole writer on FULL through the stop/start journal and
 		// final verification. A power loss must not forget an uncertain launch.
 		var pending bool
-		if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM meta WHERE key='runtime_upgrade') OR
- (EXISTS(SELECT 1 FROM meta WHERE key='runtime_install') AND NOT EXISTS(SELECT 1 FROM meta WHERE key='runtime_verified'))`).Scan(&pending); err != nil || pending {
+		if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM meta WHERE key='runtime_upgrade')`).Scan(&pending); err != nil || pending {
 			return err
 		}
 		_, err = db.ExecContext(ctx, `PRAGMA synchronous=NORMAL`)
@@ -118,8 +116,25 @@ func (s *Store) RuntimeUpgradeSources(ctx context.Context, major int, artifact s
 
 // Use the activation rows as the journal for each switch. The plan remains
 // until every old generation has a verified, same-account successor.
-func (s *Store) FinishRuntimeUpgrade(ctx context.Context, major int, artifact string) error {
-	return s.Write(ctx, func(tx *sql.Tx) error {
+func (s *Store) FinishRuntimeUpgrade(ctx context.Context, major int, artifact string, probe func(context.Context, private.Activation) error) error {
+	// Probe outside the writer. No socket can admit ordinary work until all
+	// successors and their proof are installed in the same durable commit.
+	snapshot, err := s.ProviderActivations(ctx)
+	if err != nil {
+		return err
+	}
+	for _, row := range snapshot.Providers {
+		if !row.Serving() {
+			return ErrAdmissionStale
+		}
+		if err := probe(ctx, row.Activation); err != nil {
+			return fmt.Errorf("%s generation %d not ready: %w", row.Provider, row.Generation, err)
+		}
+	}
+	if err := s.Write(ctx, func(tx *sql.Tx) error {
+		if err := s.CheckAdmission(ctx, tx, Admission{Revision: snapshot.Revision}); err != nil {
+			return err
+		}
 		var plan runtimeUpgrade
 		var data []byte
 		if err := tx.QueryRowContext(ctx, `SELECT value FROM meta WHERE key='runtime_upgrade'`).Scan(&data); err != nil {
@@ -133,11 +148,8 @@ func (s *Store) FinishRuntimeUpgrade(ctx context.Context, major int, artifact st
 		}
 		targets := map[contract.AccountProvider]int64{}
 		for _, source := range plan.Sources {
-			row, err := scanActivation(tx.QueryRowContext(ctx, "SELECT "+activationColumns+" FROM provider_activations WHERE provider=?", source.Provider))
-			if err != nil {
-				return err
-			}
-			if !row.Serving() || row.Account != source.Account || row.Generation <= source.Generation {
+			row := snapshot.Providers[source.Provider]
+			if row.Account != source.Account || row.Generation <= source.Generation {
 				return ErrAdmissionStale
 			}
 			targets[row.Provider] = row.Generation
@@ -154,12 +166,16 @@ func (s *Store) FinishRuntimeUpgrade(ctx context.Context, major int, artifact st
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO meta(key,value) VALUES('runtime_major',?),('runtime_install',?)`, strconv.Itoa(major), string(receipt)); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO meta(key,value) VALUES('runtime_major',?),('runtime_install',?),('runtime_verified',?)`, strconv.Itoa(major), string(receipt), fmt.Sprintf("%x", sha256.Sum256(receipt))); err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `DELETE FROM meta WHERE key IN ('runtime_upgrade','runtime_fence','runtime_verified')`)
+		_, err = tx.ExecContext(ctx, `DELETE FROM meta WHERE key IN ('runtime_upgrade','runtime_fence')`)
 		return err
-	})
+	}); err != nil {
+		return err
+	}
+	_, err = s.writer.ExecContext(ctx, `PRAGMA synchronous=NORMAL`)
+	return err
 }
 
 // Claim under exactly the same transaction as taking the first real input.
@@ -189,7 +205,7 @@ type runtimeInstall struct {
 // VerifyRuntimeUpgrade binds the live boot checks to the exact installation.
 // After verification a quota switch is ordinary work. A retry of the same
 // deployment must still be able to release the rest of its temporary pauses.
-func (s *Store) VerifyRuntimeUpgrade(ctx context.Context, t RuntimeTicket, probe func(context.Context, private.Activation) error) error {
+func (s *Store) VerifyRuntimeUpgrade(ctx context.Context, t RuntimeTicket) error {
 	var installed int
 	var data, verified string
 	if err := s.Read().QueryRowContext(ctx, `SELECT (SELECT value FROM meta WHERE key='runtime_major'),(SELECT value FROM meta WHERE key='runtime_install'),coalesce((SELECT value FROM meta WHERE key='runtime_verified'),'')`).Scan(&installed, &data, &verified); err != nil {
@@ -203,33 +219,8 @@ func (s *Store) VerifyRuntimeUpgrade(ctx context.Context, t RuntimeTicket, probe
 		return errors.New("runtime upgrade ticket was not installed")
 	}
 	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(data)))
-	if verified != "" {
-		if verified != digest {
-			return errors.New("verified runtime installation changed")
-		}
-		return nil
+	if verified != digest {
+		return errors.New("missing or changed runtime verification receipt")
 	}
-	snapshot, err := s.ProviderActivations(ctx)
-	if err != nil {
-		return err
-	}
-	if !maps.EqualFunc(receipt.Targets, snapshot.Providers, func(gen int64, row ProviderActivation) bool { return row.Serving() && row.Generation == gen }) {
-		return ErrAdmissionStale
-	}
-	for _, row := range snapshot.Providers {
-		if err := probe(ctx, row.Activation); err != nil {
-			return fmt.Errorf("%s generation %d not ready: %w", row.Provider, row.Generation, err)
-		}
-	}
-	if err := s.Write(ctx, func(tx *sql.Tx) error {
-		if err := s.CheckAdmission(ctx, tx, Admission{Revision: snapshot.Revision}); err != nil {
-			return err
-		}
-		_, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO meta(key,value) VALUES('runtime_verified',?)`, digest)
-		return err
-	}); err != nil {
-		return err
-	}
-	_, err = s.writer.ExecContext(ctx, `PRAGMA synchronous=NORMAL`)
-	return err
+	return nil
 }

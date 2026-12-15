@@ -9,6 +9,7 @@ import (
 	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/contract/private"
+	"github.com/resident-labs/dyna/engine/providerhost"
 	"github.com/resident-labs/dyna/engine/store"
 	"github.com/resident-labs/dyna/engine/store/storetest"
 )
@@ -52,8 +53,12 @@ func (h *upgradeHost) Start(_ context.Context, a private.Activation) error {
 	return nil
 }
 func (h *upgradeHost) ProbePublished(_ context.Context, a private.Activation) error {
+	h.actions++
+	if h.cut == "probe" {
+		return errUpgradeInterrupted
+	}
 	if h.live[a.Provider] != a {
-		return errors.New("wrong generation")
+		return providerhost.ErrRuntimeLost
 	}
 	return nil
 }
@@ -102,7 +107,7 @@ func TestRuntimeUpgradeRecoversAndRepeats(t *testing.T) {
 		if err := store.PrepareRuntimeUpgrade(ctx, l, ticket, CompactRuntime); err != nil {
 			t.Fatal(err)
 		}
-		for _, cut := range []string{"stop", "launch", "published", ""} {
+		for _, cut := range []string{"stop", "launch", "published", "stop", "probe", ""} {
 			st, err = store.OpenForEngine(ctx, l.Data, major, "target")
 			if err != nil {
 				t.Fatal(err)
@@ -118,19 +123,19 @@ func TestRuntimeUpgradeRecoversAndRepeats(t *testing.T) {
 			if !errors.Is(err, errUpgradeInterrupted) {
 				t.Fatalf("%s: %v", cut, err)
 			}
+			if err := st.VerifyRuntimeUpgrade(ctx, ticket); err == nil {
+				t.Fatalf("%s: partial replacement was verified", cut)
+			}
 			if err := st.Close(); err != nil {
 				t.Fatal(err)
+			}
+			if cut == "published" {
+				delete(host.live, contract.ProviderAgy)
 			}
 			if wrong, err := store.OpenForEngine(ctx, l.Data, major, "other"); err == nil {
 				wrong.Close()
 				t.Fatal("accepted a different build after commitment")
 			}
-		}
-		if err := st.VerifyRuntimeUpgrade(ctx, ticket, func(context.Context, private.Activation) error { return errUpgradeInterrupted }); !errors.Is(err, errUpgradeInterrupted) {
-			t.Fatalf("failed probe accepted: %v", err)
-		}
-		if err := st.VerifyRuntimeUpgrade(ctx, ticket, host.ProbePublished); err != nil {
-			t.Fatal(err)
 		}
 		snapshot, err := st.ProviderActivations(ctx)
 		if err != nil {
@@ -143,6 +148,12 @@ func TestRuntimeUpgradeRecoversAndRepeats(t *testing.T) {
 			if row.Account != contract.AccountID(p) || host.live[p] != row.Activation {
 				t.Fatal(row)
 			}
+		}
+		// A request admitted immediately after startup can switch accounts
+		// before the first deploy command gets its owner socket response.
+		host.live[contract.ProviderOpenAI] = storetest.Activate(t, st, contract.ProviderOpenAI, "quota-switch")
+		if err := st.VerifyRuntimeUpgrade(ctx, ticket); err != nil {
+			t.Fatalf("first verify after opening admission: %v", err)
 		}
 		if err := st.Close(); err != nil {
 			t.Fatal(err)
@@ -158,13 +169,14 @@ func TestRuntimeUpgradeRecoversAndRepeats(t *testing.T) {
 		if err := store.CheckRuntimeMajor(ctx, l, major); err != nil {
 			t.Fatal(err)
 		}
-		if major == 2 {
-			storetest.Activate(t, st, contract.ProviderOpenAI, "quota-switch")
-			if err := st.VerifyRuntimeUpgrade(ctx, ticket, host.ProbePublished); err != nil {
+		if major == 1 {
+			host.live[contract.ProviderOpenAI] = storetest.Activate(t, st, contract.ProviderOpenAI, contract.AccountID(contract.ProviderOpenAI))
+		} else {
+			if err := st.VerifyRuntimeUpgrade(ctx, ticket); err != nil {
 				t.Fatalf("could not finish after a later quota switch: %v", err)
 			}
 			ticket.ID = "stale"
-			if err := st.VerifyRuntimeUpgrade(ctx, ticket, host.ProbePublished); err == nil {
+			if err := st.VerifyRuntimeUpgrade(ctx, ticket); err == nil {
 				t.Fatal("accepted another deployment's ticket")
 			}
 		}

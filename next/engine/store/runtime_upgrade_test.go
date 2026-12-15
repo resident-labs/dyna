@@ -10,6 +10,7 @@ import (
 
 	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/contract/private"
 )
 
 func TestRuntimeUpgradePrecedesMigration(t *testing.T) {
@@ -175,7 +176,7 @@ func TestRuntimeUpgradeFenceKeepsRealInput(t *testing.T) {
 	defer s.Close()
 	r.s = s
 	b.Activation = s.activateForTurn(t, b.Activation.Provider, b.Activation.Account, r.now)
-	if err := s.FinishRuntimeUpgrade(ctx, 2, "target"); err != nil {
+	if err := s.FinishRuntimeUpgrade(ctx, 2, "target", func(context.Context, private.Activation) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	c, inputs := r.dispatch("next", b, false)

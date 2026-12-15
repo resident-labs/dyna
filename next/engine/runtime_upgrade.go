@@ -2,10 +2,12 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/resident-labs/dyna/contract/private"
+	"github.com/resident-labs/dyna/engine/providerhost"
 	"github.com/resident-labs/dyna/engine/store"
 )
 
@@ -31,19 +33,28 @@ func UpgradeRuntimes(ctx context.Context, st *store.Store, host UpgradeSuperviso
 	}
 	for _, source := range sources {
 		row := snapshot.Providers[source.Provider]
-		if row.Serving() && row.Account == source.Account && row.Generation > source.Generation {
-			if err := host.ProbePublished(ctx, row.Activation); err != nil {
+		if row.Account != source.Account || row.Generation < source.Generation {
+			return store.ErrAdmissionStale
+		}
+		if row.Serving() && row.Generation > source.Generation {
+			// A crash can leave a published successor dead before the other
+			// providers are replaced. Retire only a proven loss, and require
+			// its immutable receipt again before starting a new generation.
+			err := host.ProbePublished(ctx, row.Activation)
+			if err == nil {
+				continue
+			}
+			if !errors.Is(err, providerhost.ErrRuntimeLost) {
 				return fmt.Errorf("runtime upgrade: verifying %s generation %d: %w", row.Provider, row.Generation, err)
 			}
-			continue
 		}
-		before, attempt, err := st.BeginLostRuntimeSwitch(ctx, source, time.Now())
+		before, attempt, err := st.BeginLostRuntimeSwitch(ctx, row.Activation, time.Now())
 		if err != nil {
 			return err
 		}
 		if before.Live.Account != "" {
 			stop := host.Stop
-			if before.Live == source {
+			if before.Live == row.Activation {
 				stop = host.StopPublished
 			}
 			if err := stop(ctx, before.Live); err != nil {
@@ -63,5 +74,5 @@ func UpgradeRuntimes(ctx context.Context, st *store.Store, host UpgradeSuperviso
 			return err
 		}
 	}
-	return st.FinishRuntimeUpgrade(ctx, major, artifact)
+	return st.FinishRuntimeUpgrade(ctx, major, artifact, host.ProbePublished)
 }

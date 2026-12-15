@@ -142,9 +142,10 @@ installation options and bootstrap operator (if used), with
 `next/scripts/deploy-trial.sh --finish-runtime-upgrade`. This checks the
 installed binary, verifies the new provider receipts, resumes as appropriate,
 runs smoke checks and marks the tree deployed without rebuilding or swapping.
-A durable verification receipt for this exact install allows release to
-continue after an intervening account switch. Without that receipt the
-original successor generations must still be serving.
+The engine checks each successor before admitting ordinary work, recording
+its verification receipt in the same commit as the installation. Release can
+therefore continue after a subsequent account switch. Without that exact
+receipt the deploy cannot resume rooms or mark the build deployed.
 
 ### Host binary staging
 
