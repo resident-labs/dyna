@@ -66,50 +66,6 @@ func TestRuntimeReceiptReplayedAfterOutput(t *testing.T) {
 	}
 }
 
-func TestRuntimeStartReceiptBelongsToOneWorkerAndTurn(t *testing.T) {
-	r := newHandoffRig(t)
-	r.computeHello("compute")
-	b := ConversationBinding{Model: contract.ModelChoice{ID: "m"}, Harness: contract.HarnessPig, Activation: r.s.activateForTurn(t, contract.ProviderOpenAI, "a", r.now)}
-	r.owner("work")
-	first, inputs := r.dispatch("first", b, false)
-	worker := private.Conversation{Session: "s", Room: "r", Generation: first.Generation, Workspace: first.Workspace, Activation: first.Activation, Model: first.Model}
-	check := func(want bool) {
-		t.Helper()
-		c, err := r.s.SessionConversation(r.ctx, worker.Session)
-		if err != nil || c.StartReceived != want {
-			t.Fatalf("want start receipt %t, got %+v: %v", want, c, err)
-		}
-	}
-	r.owner("steer")
-	_, steer := r.dispatch("steer", b, false)
-	if err := r.s.RuntimeDeliveryDone(r.ctx, worker, first.Turn, steer[0].Seq); err != nil {
-		t.Fatal(err)
-	}
-	check(false)
-	if err := r.s.RuntimeDeliveryDone(r.ctx, worker, first.Turn, inputs[0].Seq); err != nil {
-		t.Fatal(err)
-	}
-	check(true)
-	if _, _, err := r.s.OpenRuntimeConversation(r.ctx, worker); err != nil {
-		t.Fatal(err)
-	}
-	// Another link loss after hello, before the reopened worker gets the start.
-	_, replay := r.dispatch("replay", b, true)
-	check(false)
-	if err := r.s.RuntimeDeliveryDone(r.ctx, worker, first.Turn, replay[0].Seq); err != nil {
-		t.Fatal(err)
-	}
-	check(true)
-	r.end(first.Turn, contract.TurnOutputRequest{Outcome: contract.TurnFailed, Cause: contract.CauseHarnessFailed})
-	r.now = r.now.Add(time.Second)
-	r.owner("retry")
-	next, _ := r.dispatch("next", b, false)
-	if next.Generation != first.Generation {
-		t.Fatal("expected same-generation retry")
-	}
-	check(false)
-}
-
 func TestRuntimeReceiptCannotConsumeAReassignedInput(t *testing.T) {
 	r := newHandoffRig(t)
 	r.computeHello("compute")

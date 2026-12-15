@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/resident-labs/dyna/box/dynamcp"
@@ -105,6 +106,12 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 	}
 	// Each message goes to one reader, so a second reader would take messages the first never sees.
 	var reading atomic.Bool
+	// The worker handles frames synchronously, but retries its queued output
+	// independently. A new channel GET proves it finished handling every frame
+	// on its previous response, even if the underlying link was replaced.
+	var gate sync.Mutex
+	var ready bool
+	var settling chan struct{}
 	mux.HandleFunc("GET /v1/box/channel", func(w http.ResponseWriter, r *http.Request) {
 		if !check(w, r, Pin{}) {
 			return
@@ -114,19 +121,43 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 			return
 		}
 		defer reading.Store(false)
-		// A strict reattach can wait on capacity after dispatch. Don't replay
-		// a stale prompt to a worker that may never have received it.
-		if streamBoxMessages(w, r, messages, func(body contract.BoxMessageBody) *contract.Error {
+		gate.Lock()
+		ready = true
+		gate.Unlock()
+		if streamBoxMessages(w, r, messages, func(body contract.BoxMessageBody) (bool, *contract.Error) {
 			switch body.(type) {
 			case contract.TurnStart, contract.TurnSteer, contract.HandoffAsk:
 				if problem := a.conversations.CheckRuntimeAdmission(r.Context(), c.Session); problem != nil {
-					return problem
+					return false, problem
 				}
 			}
-			if start, ok := body.(contract.TurnStart); ok && c.Agent == "" {
-				return a.conversations.CheckRuntimeStart(r.Context(), c, start.Turn)
+			start, ok := body.(contract.TurnStart)
+			if !ok || !start.Replay || c.Agent != "" {
+				return false, nil
 			}
-			return nil
+			// Reserve the replay before checking the durable turn. An output
+			// already in progress can still fail, so check after it returns.
+			// Never hold the gate while waiting for compute or sending data.
+			gate.Lock()
+			ready = false
+			pending := settling
+			gate.Unlock()
+			if pending != nil {
+				select {
+				case <-pending:
+				case <-r.Context().Done():
+					return false, &contract.Error{Code: contract.ErrUnavailable, Message: r.Context().Err().Error()}
+				}
+			}
+			if problem := a.conversations.CheckRuntimeStart(r.Context(), c, start.Turn); problem != nil {
+				gate.Lock()
+				ready = true
+				gate.Unlock()
+				return false, problem
+			}
+			// End this response after the replay. Only the next GET can
+			// re-enable settlement, once the worker has consumed that frame.
+			return true, nil
 		}) != nil {
 			lost()
 		}
@@ -164,7 +195,21 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 			if req.ShellJobs != 0 || len(req.Jobs) > 0 || len(req.HostJobs) > 0 {
 				return contract.TurnOutputResponse{}, &contract.Error{Code: contract.ErrInvalid, Message: "a runtime has no shell jobs: the engine reads them from compute"}
 			}
-			return a.conversations.RuntimeTurnOutput(r.Context(), c, req)
+			gate.Lock()
+			if !ready || settling != nil {
+				gate.Unlock()
+				// The worker retries outside its queue, so any receipts for the
+				// replayed frame can still get through before the next channel GET.
+				return contract.TurnOutputResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: "waiting for the worker to finish reading the turn"}
+			}
+			settling = make(chan struct{})
+			gate.Unlock()
+			response, problem := a.conversations.RuntimeTurnOutput(r.Context(), c, req)
+			gate.Lock()
+			close(settling)
+			settling = nil
+			gate.Unlock()
+			return response, problem
 		})
 		conversationCall(mux, contract.MethodTurnActivity, pinCheck, func(req contract.TurnActivityRequest) (Pin, *contract.Error) {
 			return Pin{Turn: req.Turn}, namesTurn(req.Turn)

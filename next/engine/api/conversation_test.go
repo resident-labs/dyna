@@ -280,7 +280,10 @@ func TestConversationHello(t *testing.T) {
 
 func TestConversationCallsArePinnedToTheBinding(t *testing.T) {
 	a, service, engine := conversationAPI(t)
-	h := a.Conversation(testConversation, make(chan contract.BoxMessage), keep(t))
+	messages := make(chan contract.BoxMessage)
+	close(messages)
+	h := a.Conversation(testConversation, messages, keep(t))
+	send(h, "GET", "/v1/box/channel", nil, "")
 	for _, tc := range []struct {
 		path, body string
 		header     map[string]string
@@ -317,7 +320,10 @@ func TestConversationCallsArePinnedToTheBinding(t *testing.T) {
 
 func TestConversationRefusesStaleAndForeignCalls(t *testing.T) {
 	a, service, engine := conversationAPI(t)
-	h := a.Conversation(testConversation, make(chan contract.BoxMessage), keep(t))
+	messages := make(chan contract.BoxMessage)
+	close(messages)
+	h := a.Conversation(testConversation, messages, keep(t))
+	send(h, "GET", "/v1/box/channel", nil, "")
 	// Another turn than the live one never reaches the engine's handlers.
 	for _, tc := range []struct {
 		path, body string
@@ -892,10 +898,60 @@ func TestAgentPostUsesItsOwnAttemptAndOnlyFilesNeedCompute(t *testing.T) {
 	}
 }
 
+func TestConversationWaitsForReplayBeforeAcknowledgingOutput(t *testing.T) {
+	a, _, engine := conversationAPI(t)
+	messages := make(chan contract.BoxMessage, 3)
+	messages <- contract.BoxMessage{Body: contract.TurnStart{Turn: "turn-1"}}
+	// Compute reconnected while the original worker channel was still open.
+	messages <- contract.BoxMessage{Body: contract.TurnStart{Turn: "turn-1", Replay: true}}
+	stop := contract.TurnStop{Turn: "turn-1"}
+	messages <- contract.BoxMessage{Body: stop}
+	close(messages)
+	h := a.Conversation(testConversation, messages, keep(t))
+	output := func(want int) {
+		t.Helper()
+		w := send(h, "POST", "/v1/turn.output", nil, `{"turn":"turn-1","outcome":"completed"}`)
+		if w.Code != want {
+			t.Fatalf("output: %d %s", w.Code, w.Body)
+		}
+	}
+	// A frame from a previous link may still be buffered in the worker.
+	output(http.StatusServiceUnavailable)
+	w := send(h, "GET", "/v1/box/channel", nil, "")
+	d := json.NewDecoder(w.Body)
+	var m contract.BoxMessage
+	for range 2 {
+		if err := d.Decode(&m); err != nil {
+			t.Fatal(err)
+		}
+		if start, ok := m.Body.(contract.TurnStart); !ok || start.Turn != "turn-1" {
+			t.Fatalf("unexpected frame: %+v", m)
+		}
+	}
+	if err := d.Decode(&m); err != io.EOF {
+		t.Fatalf("expected EOF after replay: %v", err)
+	}
+	output(http.StatusServiceUnavailable)
+	if len(engine.outputs) != 0 {
+		t.Fatalf("settled before replay drained: %+v", engine.outputs)
+	}
+	if receipt := send(h, "POST", "/v1/delivery.done", map[string]string{contract.TurnHeader: "turn-1"}, `{"delivery":7}`); receipt.Code != http.StatusOK {
+		t.Fatal(receipt.Body)
+	}
+	w = send(h, "GET", "/v1/box/channel", nil, "")
+	if err := json.Unmarshal(w.Body.Bytes(), &m); err != nil || m.Body != stop {
+		t.Fatalf("missing stop after replay: %+v %v", m, err)
+	}
+	output(http.StatusOK)
+	if len(engine.outputs) != 1 {
+		t.Fatalf("outputs: %+v", engine.outputs)
+	}
+}
+
 func TestConversationDropsObsoleteStartWithoutLosingSteerOrStop(t *testing.T) {
 	a, _, _ := conversationAPI(t)
 	messages := make(chan contract.BoxMessage, 3)
-	messages <- contract.BoxMessage{Body: contract.TurnStart{Turn: "turn-0"}}
+	messages <- contract.BoxMessage{Body: contract.TurnStart{Turn: "turn-0", Replay: true}}
 	messages <- contract.BoxMessage{Body: contract.TurnSteer{Input: contract.TurnInput{Delivery: 7}}}
 	messages <- contract.BoxMessage{Body: contract.TurnStop{Turn: "turn-1"}}
 	close(messages)

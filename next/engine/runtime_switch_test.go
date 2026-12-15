@@ -127,6 +127,16 @@ func TestRuntimeSwitchPreservesDirtyCheckoutAndJob(t *testing.T) {
 	var remote *compute.Remote
 	var stream io.ReadCloser
 	var messagesIn *json.Decoder
+	openChannel := func() {
+		t.Helper()
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://dyna/v1/box/channel", nil)
+		resp, err := link.client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stream = resp.Body
+		messagesIn = json.NewDecoder(stream)
+	}
 	receive := func(summary string) {
 		t.Helper()
 		select {
@@ -134,16 +144,10 @@ func TestRuntimeSwitchPreservesDirtyCheckoutAndJob(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
 		}
-		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://dyna/v1/box/channel", nil)
-		resp, err := link.client.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		stream = resp.Body
+		openChannel()
 		var m contract.BoxMessage
-		messagesIn = json.NewDecoder(stream)
 		if err := messagesIn.Decode(&m); err != nil {
-			t.Fatalf("channel %s: %v", resp.Status, err)
+			t.Fatalf("channel: %v", err)
 		}
 		var ok bool
 		start, ok = m.Body.(contract.TurnStart)
@@ -211,6 +215,12 @@ func TestRuntimeSwitchPreservesDirtyCheckoutAndJob(t *testing.T) {
 	if !link.resumed || link.activation != first.activation || link.generation != first.generation || start.Turn != turn {
 		t.Fatalf("reconnected to another turn: %+v %+v", link, start)
 	}
+	// The channel client handles the replay before it reopens at EOF.
+	if err := messagesIn.Decode(new(contract.BoxMessage)); err != io.EOF {
+		t.Fatalf("expected end of replay, got %v", err)
+	}
+	stream.Close()
+	openChannel()
 	var replay shell.Result
 	call("run", "bash", command, &replay)
 	if replay.Job != job.Job {

@@ -158,25 +158,24 @@ func (s *Service) CheckRuntimeAdmission(ctx context.Context, session contract.Se
 	return conversationProblem(s.store.CheckTaskAdmission(ctx, session))
 }
 
-// CheckRuntimeStart runs at the channel, after a replacement worker's hello.
-// A live worker may be retrying its output independently of the channel. Once
-// it has read the start, replaying it could run recovery after settlement.
+// CheckRuntimeStart runs just before a replay reaches the worker. Its queued
+// output can have settled this turn since the dispatch transaction.
 func (s *Service) CheckRuntimeStart(ctx context.Context, c private.Conversation, turn contract.TurnID) *contract.Error {
 	session, current, problem := s.currentConversation(ctx, c, private.Pin{})
 	if problem != nil {
 		return problem
 	}
-	if session.Turn != turn || current.Turn != turn || current.StartReceived {
-		return &contract.Error{Code: contract.ErrStale, Message: "turn start is no longer needed"}
+	if session.Turn != turn || current.Turn != turn {
+		return &contract.Error{Code: contract.ErrStale, Message: "turn already settled"}
 	}
 	return nil
 }
 
 func (s *Service) RuntimeHello(ctx context.Context, c private.Conversation) (contract.RuntimeHello, *contract.Error) {
 	var hello contract.RuntimeHello
-	session, current, err := s.store.OpenRuntimeConversation(ctx, c)
-	if err != nil {
-		return hello, conversationProblem(err)
+	session, current, problem := s.currentConversation(ctx, c, private.Pin{})
+	if problem != nil {
+		return hello, problem
 	}
 	servers, err := s.runtimeMCP(session, current)
 	if err != nil {

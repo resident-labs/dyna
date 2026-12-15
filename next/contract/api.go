@@ -1281,6 +1281,7 @@ type ConversationStart struct {
 }
 
 type TurnStart struct {
+	Replay            bool               `json:"-"`                      // engine-only: an existing turn being sent again
 	Instructions      string             `json:"instructions,omitempty"` // current engine preamble, even when the worker survives a restart
 	Conversation      *ConversationStart `json:"conversation,omitempty"`
 	Sections          []ContextSection   `json:"sections"`

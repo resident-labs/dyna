@@ -126,7 +126,7 @@ func TestRuntimeTurnsStayOffTheComputeChannel(t *testing.T) {
 	for range compute {
 	}
 	connect(ctx)
-	if got := model().(contract.TurnStart); got.Turn != start.Turn || got.Inputs[0].Delivery != start.Inputs[0].Delivery {
+	if got := model().(contract.TurnStart); start.Replay || !got.Replay || got.Turn != start.Turn || got.Inputs[0].Delivery != start.Inputs[0].Delivery {
 		t.Fatalf("replay: %+v", got)
 	}
 	if got := model().(contract.TurnSteer); got.Input.Delivery != steer.Input.Delivery {
@@ -321,9 +321,6 @@ func testRuntimeShutdownResume(t *testing.T, h contract.Harness) {
 	if _, p := s.RuntimeDeliveryDone(ctx, binding, first.Turn, contract.DeliveryDoneRequest{Delivery: first.Inputs[0].Delivery}); p != nil {
 		t.Fatal(p)
 	}
-	if p := s.CheckRuntimeStart(ctx, binding, first.Turn); p == nil || p.Code != contract.ErrStale {
-		t.Fatalf("already received start: %v", p)
-	}
 	shutdown()
 	// SIGTERM alone must not tear down the connection carrying the model.
 	handle, ok := s.live.LookupSession(sid)
@@ -366,17 +363,6 @@ func testRuntimeShutdownResume(t *testing.T, h contract.Harness) {
 	compute, resumed := connect(next, ctx, ctx)
 	if host.links.Load() != 2 || host.resume.Load() != 1 || first.Turn != resumed.Turn || *first.Conversation != *resumed.Conversation {
 		t.Fatalf("expected one strict resume of %+v; got %+v", first, resumed)
-	}
-	// The fixture exposes the raw dispatch. The worker channel checks it at
-	// delivery, after the new process (if any) has sent its hello.
-	if p := next.CheckRuntimeStart(ctx, binding, resumed.Turn); p == nil || p.Code != contract.ErrStale {
-		t.Fatalf("warm reconnect would resend start: %v", p)
-	}
-	if _, p := next.RuntimeHello(ctx, binding); p != nil {
-		t.Fatal(p)
-	}
-	if p := next.CheckRuntimeStart(ctx, binding, resumed.Turn); p != nil {
-		t.Fatalf("reopened worker missing start: %v", p)
 	}
 	select {
 	case message := <-host.messages:
