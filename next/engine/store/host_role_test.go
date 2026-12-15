@@ -9,7 +9,7 @@ import (
 	"github.com/resident-labs/dyna/contract"
 )
 
-const dropHostRoleLedger = `ALTER TABLE deliveries DROP COLUMN runtime_retry;
+const dropHostRoleLedger = dropAfter159 + `
  ALTER TABLE model_retry_inputs DROP COLUMN activation;
  DROP TRIGGER host_registration_exec;
  DROP INDEX host_registrations_exec_route;

@@ -130,6 +130,10 @@ func TestWorkerLossDoesNotRepeatAnUnacknowledgedWrite(t *testing.T) {
 	}
 }
 
+// Older migration fixtures start at the current schema and undo later steps.
+const dropAfter159 = `ALTER TABLE conversation_receipts DROP COLUMN confirmed_turn;
+ ALTER TABLE deliveries DROP COLUMN runtime_retry;`
+
 func TestRuntimeRecoverySurvivesUpgradeAndRestart(t *testing.T) {
 	r := newHandoffRig(t)
 	dir := filepath.Dir(r.s.lock.Name())
@@ -162,7 +166,7 @@ func TestRuntimeRecoverySurvivesUpgradeAndRestart(t *testing.T) {
 		}
 		r.now = r.now.Add(time.Second)
 	}
-	if _, err := r.s.writer.Exec(`ALTER TABLE deliveries DROP COLUMN runtime_retry; UPDATE meta SET value='159' WHERE key='schema_version'`); err != nil {
+	if _, err := r.s.writer.Exec(dropAfter159 + `UPDATE meta SET value='159' WHERE key='schema_version'`); err != nil {
 		t.Fatal(err)
 	}
 	reopen()
@@ -247,4 +251,108 @@ func TestRuntimePreflightBelongsToOneWorkerAndTurn(t *testing.T) {
 		t.Fatalf("stale context: %v", err)
 	}
 	check(RuntimeWaiting)
+}
+
+func TestFailedTurnConfirmsOnlyItsOwnReadSteer(t *testing.T) {
+	r := newHandoffRig(t)
+	r.computeHello("compute")
+	b := ConversationBinding{Model: contract.ModelChoice{ID: "m"}, Harness: contract.HarnessPig, Activation: r.s.activateForTurn(t, contract.ProviderOpenAI, "a", r.now)}
+	r.owner("start")
+	first, _ := r.dispatch("first", b, false)
+	worker := private.Conversation{Session: "s", Room: "r", Generation: first.Generation, Workspace: first.Workspace, Activation: first.Activation, Model: first.Model}
+	ack := func(turn contract.TurnID, seq contract.DeliverySeq) error {
+		return r.s.RuntimeDeliveryDone(r.ctx, worker, turn, seq)
+	}
+	r.owner("consumed steer")
+	r.owner("unread steer")
+	_, steers := r.dispatch("steer", b, false)
+	if len(steers) != 2 || steers[0].Queue == nil {
+		t.Fatalf("missing steers: %+v", steers)
+	}
+	seq := steers[0].Seq
+	if err := ack(first.Turn, seq); err != nil {
+		t.Fatal(err)
+	}
+	failed := contract.TurnOutputRequest{Outcome: contract.TurnFailed, Cause: contract.CauseModelFailed}
+	r.end(first.Turn, failed)
+	if err := ack(first.Turn, steers[1].Seq); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("accepted unread steer: %v", err)
+	}
+	// The replayed receipt was queued behind the failed result. It may land
+	// before or after the retry takes the input, but cannot change its routing.
+	delivery := func() string {
+		t.Helper()
+		var snapshot string
+		if err := r.s.Read().QueryRow(`SELECT json_array(state,turn,queue,wake,reply_kind,reply_target_kind,reply_target_id,reply_home,reply_to) FROM deliveries WHERE to_kind='session' AND to_id='s' AND seq=?`, seq).Scan(&snapshot); err != nil {
+			t.Fatal(err)
+		}
+		return snapshot
+	}
+	confirm := func(turn contract.TurnID) {
+		t.Helper()
+		before := delivery()
+		if err := ack(turn, seq); err != nil {
+			t.Fatalf("late receipt for %s: %v", turn, err)
+		}
+		if after := delivery(); before != after {
+			t.Fatalf("late receipt changed delivery: %s -> %s", before, after)
+		}
+	}
+	confirm(first.Turn)
+	r.now = r.now.Add(time.Second)
+	next, inputs := r.dispatch("next", b, false)
+	if next.Generation != first.Generation || len(inputs) != 3 || inputs[1].Seq != seq {
+		t.Fatalf("missing retry: %+v %+v", next, inputs)
+	}
+	confirm(first.Turn)
+	if err := ack(next.Turn, seq); err != nil {
+		t.Fatal(err)
+	}
+	// A retry can already carry a recovery sentinel. Its latest proof of
+	// consumption must not overwrite that original routing decision.
+	if _, err := r.s.writer.Exec(`UPDATE conversation_receipts SET generation=? WHERE session='s' AND seq=?`, uncertainReceipt, seq); err != nil {
+		t.Fatal(err)
+	}
+	r.end(next.Turn, failed)
+	confirm(next.Turn)
+	if err := ack(first.Turn, seq); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("accepted a superseded receipt: %v", err)
+	}
+	r.now = r.now.Add(time.Second)
+	r.owner("new generation")
+	b.Model.ID = "other"
+	fresh, pending := r.dispatch("fresh", b, false)
+	if fresh.Generation == first.Generation || len(pending) < 2 || pending[1].Seq != seq || !pending[1].Uncertain {
+		t.Fatalf("lost recovery marker: %+v", pending)
+	}
+	if err := ack(next.Turn, seq); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("accepted retired generation: %v", err)
+	}
+	worker.Generation, worker.Model = fresh.Generation, fresh.Model
+	if err := ack(next.Turn, seq); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("new generation claimed prior receipt: %v", err)
+	}
+}
+
+func TestUpgradeDoesNotInferAReceiptTurn(t *testing.T) {
+	r := newHandoffRig(t)
+	dir := filepath.Dir(r.s.lock.Name())
+	if _, err := r.s.writer.Exec(`ALTER TABLE conversation_receipts DROP COLUMN confirmed_turn;
+ INSERT INTO conversation_receipts(session,seq,generation) VALUES('s',1,'original');
+ UPDATE meta SET value='160' WHERE key='schema_version'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var generation string
+	var turn sql.NullString
+	if err := s.Read().QueryRow(`SELECT generation,confirmed_turn FROM conversation_receipts WHERE session='s' AND seq=1`).Scan(&generation, &turn); err != nil || generation != "original" || turn.Valid {
+		t.Fatalf("upgraded receipt %q %+v: %v", generation, turn, err)
+	}
 }
