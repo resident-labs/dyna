@@ -8,17 +8,30 @@ import (
 
 // Side headers carry verified receipts and compute readiness.
 const (
-	CanEndTurnHeader    = "X-Dyna-Can-End-Turn"
-	EndPostsHeader      = "X-Dyna-End-Posts"
-	TaskCompletedHeader = "X-Dyna-Task-Completed"
-	ComputeReadyHeader  = "X-Dyna-Compute-Ready"
-	ComputeReadyValue   = "core"
+	CanEndTurnHeader       = "X-Dyna-Can-End-Turn"
+	EndPostsHeader         = "X-Dyna-End-Posts"
+	TaskCompletedHeader    = "X-Dyna-Task-Completed"
+	ComputeReadyHeader     = "X-Dyna-Compute-Ready"
+	ComputeReadyValue      = "core"
+	ComputeFailureHeader   = "X-Dyna-Compute-Failure"
+	ComputeWorkspaceHeader = "X-Dyna-Compute-Workspace"
 )
 
 // CoreTools are the five workspace tools exposed by core-tools-only sessions.
 var CoreTools = []string{"read", "write", "edit", "bash", "job"}
 
 type computeCoreReadyKey struct{}
+
+// ComputeFailure is scoped to the workspace generation that made the probe.
+type ComputeFailure struct{ Workspace, Reason string }
+
+func WithComputeFailure(ctx context.Context, failure ComputeFailure) context.Context {
+	return context.WithValue(ctx, computeCoreReadyKey{}, failure)
+}
+func ComputeFailureOf(ctx context.Context) ComputeFailure {
+	failure, _ := ctx.Value(computeCoreReadyKey{}).(ComputeFailure)
+	return failure
+}
 
 // WithComputeCoreReady attaches the compute box's positive core-tools readiness flag to ctx.
 func WithComputeCoreReady(ctx context.Context, ready bool) context.Context {

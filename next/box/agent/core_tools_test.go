@@ -65,7 +65,26 @@ func TestProbeComputeCoreReadyChecksSymlinkSocketSearchAndReadOnly(t *testing.T)
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(treeDir, 0755) })
-	if probeComputeCoreReady(boxRoot, runDir, true, true) {
+	if probeComputeCoreReady(boxRoot, runDir, isReadOnlyFUSEMount) == nil {
 		t.Fatal("accepted an ordinary directory as the read-only FUSE mount")
+	}
+
+	positive := func(parent, tree string) bool { return parent == mcpfsDir && tree == treeDir }
+	if err := probeComputeCoreReady(boxRoot, runDir, positive); err != nil {
+		t.Fatal(err)
+	}
+	if err := ln.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := probeComputeCoreReady(boxRoot, runDir, positive); err == nil {
+		t.Fatal("accepted missing socket")
+	}
+	ln, err = net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	if err := probeComputeCoreReady(boxRoot, runDir, positive); err != nil {
+		t.Fatalf("socket recovery: %v", err)
 	}
 }

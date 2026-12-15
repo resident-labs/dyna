@@ -22,7 +22,6 @@ import (
 	"github.com/resident-labs/dyna/box/compute"
 	"github.com/resident-labs/dyna/box/mcpfs"
 	"github.com/resident-labs/dyna/contract"
-	"golang.org/x/sys/unix"
 )
 
 const (
@@ -482,45 +481,50 @@ func (m *mcpCatalog) Close() {
 	}
 }
 
-// Probe on each compute connection, before admitting new turns on that channel.
-func probeComputeCoreReady(homeDir, runDir string, hasCallSocket, mcpLinkOK bool) bool {
-	if !hasCallSocket || !mcpLinkOK {
-		return false
+// Run the actual workspace commands once at startup. A different binary
+// elsewhere on disk cannot make a shell without these commands usable.
+func verifyComputeCoreCLIs(ctx context.Context) error {
+	probe, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if out, err := exec.CommandContext(probe, "dyna", "mcp", "--help").CombinedOutput(); err != nil || !bytes.Contains(out, []byte("invoke")) {
+		return errors.New("dyna mcp --help failed or lacks invoke; refresh the box with the current Dyna binaries")
 	}
-	if _, err := exec.LookPath("dyna"); err != nil {
-		return false
+	if out, err := exec.CommandContext(probe, "gh", "--version").CombinedOutput(); err != nil || !bytes.Contains(out, []byte("gh version")) {
+		return errors.New("gh --version failed; refresh the box with the stock GitHub CLI on PATH")
 	}
-	if _, err := exec.LookPath("gh"); err != nil {
-		return false
-	}
-	sockInfo, err := os.Stat(filepath.Join(runDir, "mcpfs", mcpfs.SocketName))
+	return nil
+}
+
+// Each channel opening verifies that the current mount still serves the workspace.
+func probeComputeCoreReady(homeDir, runDir string, mounted func(string, string) bool) error {
+	mcpfsDir := filepath.Join(runDir, "mcpfs")
+	sockInfo, err := os.Stat(filepath.Join(mcpfsDir, mcpfs.SocketName))
 	if err != nil || sockInfo.Mode()&os.ModeSocket == 0 {
-		return false
+		return errors.New("missing /run/dyna/mcpfs/mcpfs.sock; check the host mcpfs service and refresh the box")
 	}
 	mcpLink := filepath.Join(homeDir, "mcp")
-	expectedTarget := filepath.Join(runDir, "mcpfs", "tree")
+	expectedTarget := filepath.Join(mcpfsDir, "tree")
 	if target, err := os.Readlink(mcpLink); err != nil || target != expectedTarget {
-		return false
+		return errors.New("/box/mcp is not linked to /run/dyna/mcpfs/tree; check the host mcpfs mount and refresh the box")
+	}
+	if !mounted(mcpfsDir, expectedTarget) {
+		return errors.New("/box/mcp is not a live read-only FUSE mount; check the host mcpfs service and refresh the box")
 	}
 	searchPath := filepath.Join(mcpLink, "search")
-	searchInfo, err := os.Stat(searchPath)
-	if err != nil || !searchInfo.Mode().IsRegular() || searchInfo.Mode()&0o111 == 0 {
-		return false
+	if info, err := os.Stat(searchPath); err != nil || !info.Mode().IsRegular() || info.Mode()&0111 == 0 {
+		return errors.New("missing executable /box/mcp/search; refresh the box")
 	}
-	header := make([]byte, 256)
 	f, err := os.Open(searchPath)
 	if err != nil {
-		return false
+		return fmt.Errorf("read /box/mcp/search: %w", err)
 	}
+	defer f.Close()
+	header := make([]byte, 256)
 	n, _ := f.Read(header)
-	_ = f.Close()
 	if !bytes.HasPrefix(header[:n], []byte("#!/bin/bash\nexec ")) || !bytes.Contains(header[:n], []byte("search --index")) {
-		return false
+		return errors.New("invalid /box/mcp/search; refresh the box")
 	}
-	// A failed write is not proof of readiness: a dead mount or a file
-	// already at the probe path fails just like a healthy read-only mount.
-	var stat unix.Statfs_t
-	return unix.Statfs(mcpLink, &stat) == nil && stat.Type == unix.FUSE_SUPER_MAGIC && stat.Flags&unix.ST_RDONLY != 0
+	return nil
 }
 
 // ensureMCPSymlink links linkPath (e.g. /box/mcp) to targetPath (/run/dyna/mcpfs/tree) when

@@ -62,9 +62,6 @@ func (s *Service) AgentDispatch(ctx context.Context, caller contract.Principal, 
 	if err != nil {
 		return response, failure(err)
 	}
-	if !dispatched && !s.WorkspaceReady(session.ID) {
-		return response, &contract.Error{Code: contract.ErrUnavailable, Message: "workspace is not ready for a new workflow agent"}
-	}
 	body, err := json.Marshal(req)
 	if err != nil {
 		return response, invalid(err.Error())

@@ -105,3 +105,41 @@ func TestHarnessStartupDeadlineStillFailsAnAgentThatNeverConnects(t *testing.T) 
 		t.Fatalf("unbounded or misleading startup: %+v", current)
 	}
 }
+
+func TestWorkspaceProbeFailsOnlyTheMatchingStartup(t *testing.T) {
+	for _, recover := range []bool{true, false} {
+		s, _, sid, ctx := setup(t)
+		caller := boxCaller(sid)
+		if _, p := s.BoxHello(ctx, caller, contract.BoxHelloRequest{WaitForChannel: true, Workspace: "fresh"}); p != nil {
+			t.Fatal(p)
+		}
+		session, err := s.store.Session(ctx, sid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fail := func(workspace string) {
+			t.Helper()
+			probe := contract.ComputeFailure{Workspace: workspace, Reason: "preserved existing file /box/mcp; move it aside and refresh"}
+			if _, p := s.BoxChannel(contract.WithComputeFailure(ctx, probe), caller, "bin"); p == nil {
+				t.Fatal("unready workspace opened the channel")
+			}
+		}
+		fail("obsolete")
+		if current, err := s.store.Box(ctx, session.Box); err != nil || current.State != contract.BoxStarting {
+			t.Fatalf("stale failure changed startup: %+v %v", current, err)
+		}
+		if recover {
+			if _, p := s.BoxChannel(contract.WithComputeCoreReady(ctx, true), caller, "bin"); p != nil {
+				t.Fatal(p)
+			}
+			if current, err := s.store.Box(ctx, session.Box); err != nil || current.State != contract.BoxReady {
+				t.Fatalf("recovery: %+v %v", current, err)
+			}
+		} else {
+			fail("fresh")
+			if current, err := s.store.Box(ctx, session.Box); err != nil || current.State != contract.BoxFailed || current.Reason != "preserved existing file /box/mcp; move it aside and refresh" {
+				t.Fatalf("failed probe not visible: %+v %v", current, err)
+			}
+		}
+	}
+}

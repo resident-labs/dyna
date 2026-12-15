@@ -195,6 +195,22 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 	}
 	// The channel opens only after Pi finishes loading the saved conversation.
 	if current.State == contract.BoxStarting {
+		if !contract.ComputeCoreReady(ctx) {
+			// Only a failed probe from this startup may fail the allocation.
+			// Older links may lack the header entirely. They cannot mark it ready.
+			probe := contract.ComputeFailureOf(ctx)
+			if probe.Workspace == "" {
+				return nil, &contract.Error{Code: contract.ErrUnavailable, Message: "waiting for a workspace with dyna, gh and /box/mcp"}
+			}
+			event, err := s.engineEvent(session.Room, contract.BoxChanged{Box: current.ID, Session: session.ID, Host: current.Host, From: contract.BoxStarting, To: contract.BoxFailed, Cause: contract.CauseStartFailed, Reason: probe.Reason})
+			if err != nil {
+				return nil, failure(err)
+			}
+			if err := s.store.FailWorkspaceStartup(ctx, current.ID, probe, event); err != nil {
+				return nil, failure(err)
+			}
+			return nil, &contract.Error{Code: contract.ErrUnavailable, Message: probe.Reason}
+		}
 		if _, err := s.transition(ctx, session.Room, current, contract.BoxReady, "", ""); err != nil {
 			return nil, failure(err)
 		}
