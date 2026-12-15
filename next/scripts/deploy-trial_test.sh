@@ -4,6 +4,7 @@ script=$(cd "$(dirname "$0")" && pwd)/deploy-trial.sh
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export TEST_ROOT="$tmp/repo" TEST_LOG="$tmp/log"
+export TEST_FROM=0123456789abcdef0123456789abcdef01234567 TEST_TO=abc1237890abcdef0123456789abcdef01234567
 export TEST_REAL_NODE=$(command -v node)
 # The session running the deploy is ready and idle but skipped: its box would refresh only after the deploy ends.
 export DEPLOY_SMOKE_SKIP=deployer
@@ -18,7 +19,13 @@ mkdir -p "$TEST_ROOT/next/web" "$tmp/tools" "$tmp/install/bin"
 printf old > "$tmp/install/bin/dyna"
 cat > "$tmp/tools/git" <<'SH'
 #!/usr/bin/env bash
-if [[ $* == *show-toplevel* ]]; then echo "$TEST_ROOT"; elif [[ $* == *HEAD:next* ]]; then echo tree123; else echo abc123; fi
+case $* in
+  *show-toplevel*) echo "$TEST_ROOT" ;;
+  *rev-parse\ HEAD) echo "$TEST_TO" ;;
+  *--short=12\ "$TEST_TO") echo "${TEST_TO:0:12}" ;;
+  *"$TEST_TO:next") echo tree123 ;;
+  *) exit 1 ;;
+esac
 SH
 cat > "$tmp/tools/npm" <<'SH'
 #!/usr/bin/env bash
@@ -26,14 +33,18 @@ if [[ $* == 'run build' ]]; then mkdir -p dist; echo html > dist/index.html; fi
 SH
 cat > "$tmp/tools/go" <<'SH'
 #!/usr/bin/env bash
-if [[ -n ${FAKE_BINARY:-} ]]; then printf '%s' "$FAKE_BINARY" > "$3"; else cp "$TEST_ROOT/dyna" "$3"; fi
+if [[ $1 == version ]]; then
+  [[ $2 == -m && $3 == "${TEST_ROOT%/*}/install/bin/dyna" ]] || exit 1
+  if [[ $FAKE_UPGRADE != unstamped ]]; then printf '\tbuild\tvcs.revision=%s\n' "$TEST_FROM"; fi
+elif [[ -n ${FAKE_BINARY:-} ]]; then printf '%s' "$FAKE_BINARY" > "$3"
+else cp "$TEST_ROOT/dyna" "$3"; fi
 SH
 cat > "$TEST_ROOT/dyna" <<'SH'
 #!/usr/bin/env bash
 # assets/index-app.js
 set -eu
 base=${TEST_ROOT%/*}
-[[ $0 == "$base/install/stage/abc123/dyna" ]]
+[[ $0 == "$base/install/stage/${TEST_TO:0:12}/dyna" ]]
 [[ $1 == runtime-upgrade && $2 == --data && $3 == "$base/data" && $4 == --socket && $5 == "$base/socket" ]]
 [[ $6 == --host-data && $7 == "$base/host" && $8 == --mode ]]
 case $9 in
@@ -44,6 +55,12 @@ esac
 echo "upgrade $9" >> "$TEST_LOG"
 [[ ${FAKE_UPGRADE:-} != "$9" ]] || exit 75
 case $9 in
+  preview)
+    case ${FAKE_UPGRADE:-} in
+      blocker) exit 1 ;;
+      dry-busy) exit 75 ;;
+      drain) if [[ ! -f $base/busy ]]; then touch "$base/busy"; exit 75; fi ;;
+    esac ;;
   fence)
     [[ ${FAKE_UPGRADE:-} != empty ]] || exit 0
     echo 'opaque ticket'
@@ -60,7 +77,9 @@ SH
 chmod +x "$TEST_ROOT/dyna"
 cat > "$tmp/tools/operator" <<'SH'
 #!/usr/bin/env bash
-[[ $# == 1 ]] || exit 2
+[[ $# == 1 && $DYNA_UPGRADE_TO == "$TEST_TO" ]] || exit 2
+if [[ $FAKE_UPGRADE == unstamped ]]; then [[ ! -v DYNA_UPGRADE_FROM ]] || exit 2
+else [[ $DYNA_UPGRADE_FROM == "$TEST_FROM" ]] || exit 2; fi
 echo "operator $1" >> "$TEST_LOG"
 [[ $FAKE_UPGRADE != "operator-$1" ]] || exit 1
 if [[ $1 == prepare && $FAKE_UPGRADE == operator-interrupt ]]; then kill -TERM "$PPID"; fi
@@ -203,6 +222,8 @@ export PATH="$tmp/tools:$PATH"
 args=(--prefix "$tmp/install" --node-bin "$tmp/tools" --socket "$tmp/socket" --data "$tmp/data" --host-data "$tmp/host")
 "$script" "${args[@]}" --bootstrap-operator "$tmp/tools/operator" >"$tmp/out" 2>&1 && { echo 'Normal deploy accepted bootstrap operator' >&2; exit 1; }
 grep -q 'requires --runtime-upgrade' "$tmp/out"
+"$script" "${args[@]}" --runtime-upgrade --quiet-wait 1801 >"$tmp/out" 2>&1 && { echo 'Oversized quiet wait was accepted' >&2; exit 1; }
+grep -q 'quiet-wait must be' "$tmp/out"
 "$script" "${args[@]}" --stage-wait 1201 >"$tmp/out" 2>&1 && { echo 'Oversized staging wait was accepted' >&2; exit 1; }
 grep -q 'stage-wait must be' "$tmp/out"
 test ! -e "$TEST_LOG"
@@ -405,18 +426,19 @@ test -L "$tmp/install/staging/$(make_sha 99)" || { echo "symlink in staging was 
 # Check the cutover from the staged CLI's perspective, including the
 # installed binary at every stop/start and the operator's resume signal.
 # A prepare refusal simulates work racing the live fence during shutdown.
-for scenario in dry dry-preview check preview operator-prepare operator-interrupt fence empty partial stop state-error \
-    active timeout prepare restore-fails interrupt rename start web verify operator-resume smoke native success; do
+for scenario in dry dry-preview dry-busy check preview blocker drain operator-prepare operator-interrupt fence empty partial \
+    stop state-error active timeout prepare restore-fails interrupt rename start web verify operator-resume smoke native unstamped success; do
   : > "$TEST_LOG"
   rm -f "$TEST_REFRESH"
   echo old > "$tmp/install/bin/dyna"
   echo previous > "$tmp/install/deployed-next"
   echo unrelated > "$tmp/install/failed-next"
   opts=(--runtime-upgrade --bootstrap-operator "$tmp/tools/operator")
-  flags=(FAKE_UPGRADE="$scenario")
+  flags=(FAKE_UPGRADE="$scenario" DYNA_UPGRADE_FROM=stale DYNA_UPGRADE_TO=stale)
   case $scenario in
     dry) opts=(--dry-run) ;;
-    dry-preview) opts+=(--dry-run) ;;
+    dry-preview|dry-busy) opts+=(--dry-run --quiet-wait 5) ;;
+    drain|blocker) opts+=(--quiet-wait 5) ;;
     check) opts=() ;;
     native) opts=(--runtime-upgrade) ;;
     web) flags+=(FAKE_STATUS=404) ;;
@@ -439,9 +461,10 @@ for scenario in dry dry-preview check preview operator-prepare operator-interrup
   verified="$started socket web web verify"
   case $scenario in
     dry) expected='' ;;
-    dry-preview) expected=preview ;;
+    dry-preview|dry-busy) expected=preview ;;
     check) expected=check ;;
-    preview) expected='stage preview' ;;
+    preview|blocker) expected='stage preview' ;;
+    drain) expected="${verified/preview/preview preview} operator-resume refresh" ;;
     operator-prepare) expected="$paused" ;;
     operator-interrupt) expected="$paused operator-resume" ;;
     fence|empty) expected="$paused fence operator-resume" ;;
@@ -453,7 +476,7 @@ for scenario in dry dry-preview check preview operator-prepare operator-interrup
     web) expected="$started socket web" ;;
     verify) expected="$verified" ;;
     operator-resume) expected="$verified operator-resume" ;;
-    smoke|success) expected="$verified operator-resume refresh" ;;
+    smoke|unstamped|success) expected="$verified operator-resume refresh" ;;
     native) expected="${verified/ operator-prepare/} refresh" ;;
   esac
   if [[ $trace != "$expected" ]]; then
@@ -462,11 +485,13 @@ for scenario in dry dry-preview check preview operator-prepare operator-interrup
     exit 1
   fi
   case $scenario in
-    dry|dry-preview|native|success) [[ $rc == 0 ]] ;;
+    dry|dry-preview|drain|native|unstamped|success) [[ $rc == 0 ]] ;;
+    dry-busy|preview) [[ $rc == 75 ]] ;;
+    blocker) [[ $rc == 1 ]] ;;
     *) [[ $rc != 0 ]] ;;
   esac
   test ! -e "$tmp/install/bin/dyna.new"
-  if [[ $scenario == success || $scenario == native ]]; then
+  if [[ $rc == 0 && $scenario != dry* ]]; then
     cmp "$TEST_ROOT/dyna" "$tmp/install/bin/dyna"
     test "$(<"$tmp/install/deployed-next")" = tree123
     test ! -e "$tmp/install/failed-next"

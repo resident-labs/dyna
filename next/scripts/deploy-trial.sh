@@ -14,9 +14,10 @@ bootstrap_operator=
 data="$HOME/.local/share/dyna-next"
 host_data="$HOME/.local/share/dyna-next-host"
 stage_wait=1200
+quiet_wait=0
 while (($#)); do
   case "$1" in
-    --prefix|--node-bin|--socket|--unit|--web-url|--web-host|--data|--host-data|--stage-wait|--bootstrap-operator)
+    --prefix|--node-bin|--socket|--unit|--web-url|--web-host|--data|--host-data|--stage-wait|--quiet-wait|--bootstrap-operator)
       (($# >= 2)) || { echo "Missing value for $1" >&2; exit 2; }
       case "$1" in
         --prefix) prefix=$2 ;;
@@ -28,6 +29,7 @@ while (($#)); do
         --data) data=$2 ;;
         --host-data) host_data=$2 ;;
         --stage-wait) stage_wait=$2 ;;
+        --quiet-wait) quiet_wait=$2 ;;
         --bootstrap-operator) bootstrap_operator=${2:?Missing bootstrap operator path} ;;
       esac
       shift 2 ;;
@@ -41,9 +43,15 @@ if [[ -n $bootstrap_operator ]] && ! "$runtime_upgrade"; then
   exit 2
 fi
 [[ $stage_wait =~ ^(0|[1-9][0-9]{0,3})$ ]] && ((stage_wait <= 1200)) || { echo 'stage-wait must be seconds from 0 to 1200' >&2; exit 2; }
+[[ $quiet_wait =~ ^(0|[1-9][0-9]{0,3})$ ]] && ((quiet_wait <= 1800)) || { echo 'quiet-wait must be seconds from 0 to 1800' >&2; exit 2; }
+if ((quiet_wait)) && ! "$runtime_upgrade"; then
+  echo '--quiet-wait requires --runtime-upgrade' >&2
+  exit 2
+fi
 root=$(git rev-parse --show-toplevel)
-sha=$(git -C "$root" rev-parse --short=12 HEAD)
-tree=$(git -C "$root" rev-parse HEAD:next)
+head=$(git -C "$root" rev-parse HEAD)
+sha=$(git -C "$root" rev-parse --short=12 "$head")
+tree=$(git -C "$root" rev-parse "$head:next")
 mkdir -p "$prefix"
 exec 9>"$prefix/deploy.lock"
 flock -n 9 || { echo 'Another deploy is running; skipped.'; exit 0; }
@@ -116,8 +124,24 @@ if [[ -f $artifact/staging.log ]]; then cat "$artifact/staging.log"; fi
 echo "Host staging log: $artifact/staging.log"
 step=install
 if "$runtime_upgrade"; then
-  "${upgrade[@]}" preview
+  # Wait for work to drain before pausing any rooms. Only exit 75 means
+  # busy. A permanent blocker should be visible to the operator immediately.
+  deadline=$((SECONDS + quiet_wait))
+  until "${upgrade[@]}" preview; do
+    rc=$?
+    if ((rc != 75 || SECONDS >= deadline)); then exit "$rc"; fi
+    sleep 1
+  done
   systemctl --user is-active --quiet "$unit"
+  if [[ -n $bootstrap_operator ]]; then
+    # deployed-next names a subtree, not a commit. If the old binary has
+    # no VCS stamp, leave FROM unset for the operator's locked local plan.
+    operator=(env -u DYNA_UPGRADE_FROM "DYNA_UPGRADE_TO=$head")
+    if build=$(go version -m "$bin/dyna") && [[ $build =~ [[:space:]]build[[:space:]]vcs\.revision=([0-9a-f]{40})([[:space:]]|$) ]]; then
+      operator+=("DYNA_UPGRADE_FROM=${BASH_REMATCH[1]}")
+    fi
+    operator+=("$bootstrap_operator")
+  fi
   ticket=
   stopping=false
   operator_prepared=false
@@ -136,7 +160,7 @@ if "$runtime_upgrade"; then
     fi
     if "$operator_prepared"; then
       if "$running" && systemctl --user is-active --quiet "$unit"; then
-        "$bootstrap_operator" resume || echo 'Bootstrap operator could not resume rooms.' >&2
+        "${operator[@]}" resume || echo 'Bootstrap operator could not resume rooms.' >&2
       else
         echo 'Previous engine not running. Bootstrap rooms remain paused.' >&2
       fi
@@ -153,7 +177,7 @@ if "$runtime_upgrade"; then
   interrupted=false
   trap 'interrupted=true' HUP INT TERM
   if [[ -n $bootstrap_operator ]]; then
-    "$bootstrap_operator" prepare
+    "${operator[@]}" prepare
     operator_prepared=true
     if "$interrupted"; then exit 1; fi
   fi
@@ -198,7 +222,7 @@ if "$runtime_upgrade"; then
   "${upgrade[@]}" verify --ticket "$ticket"
   if "$operator_prepared"; then
     step='resume bootstrap rooms'
-    "$bootstrap_operator" resume
+    "${operator[@]}" resume
   fi
 fi
 step='box lifecycle smoke'
