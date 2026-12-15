@@ -160,7 +160,14 @@ var deleteRoom = []string{
 	`DELETE FROM questions WHERE room=?1`,
 	`DELETE FROM deliveries WHERE seq IN (SELECT seq FROM events WHERE room=?1) OR (to_kind='session' AND to_id IN (SELECT id FROM sessions WHERE room=?1))`,
 	`DELETE FROM event_files WHERE seq IN (SELECT seq FROM events WHERE room=?1)`,
+	// SQLite checks both child tables once per deleted event. Their normal
+	// keys start with the recipient or hash. Index seq for this transaction
+	// only, so the on-disk schema stays compatible across upgrades.
+	`CREATE INDEX room_delete_delivery_seq ON deliveries(seq)`,
+	`CREATE INDEX room_delete_file_seq ON event_files(seq)`,
 	`DELETE FROM events WHERE room=?1`,
+	`DROP INDEX room_delete_file_seq`,
+	`DROP INDEX room_delete_delivery_seq`,
 	`DELETE FROM visuals WHERE room=?1`,
 	`DELETE FROM agent_grants WHERE agent IN (SELECT id FROM agents WHERE session IN (SELECT id FROM sessions WHERE room=?1))`,
 	`DELETE FROM agents WHERE session IN (SELECT id FROM sessions WHERE room=?1)`,
@@ -249,7 +256,11 @@ func (s *Store) DeleteRoom(ctx context.Context, room contract.RoomID) error {
 			return fmt.Errorf("room %s is not being deleted", room)
 		}
 		for _, statement := range deleteRoom {
-			if _, err := tx.ExecContext(ctx, statement, room); err != nil {
+			var args []any
+			if strings.Contains(statement, "?1") {
+				args = []any{room}
+			}
+			if _, err := tx.ExecContext(ctx, statement, args...); err != nil {
 				return fmt.Errorf("%s: %w", statement, err)
 			}
 		}
