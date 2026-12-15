@@ -15,6 +15,7 @@ const (
 	ComputeReadyValue      = "core"
 	ComputeFailureHeader   = "X-Dyna-Compute-Failure"
 	ComputeWorkspaceHeader = "X-Dyna-Compute-Workspace"
+	ComputeRecoveryHeader  = "X-Dyna-Compute-Recovery"
 )
 
 // CoreTools are the five workspace tools exposed by core-tools-only sessions.
@@ -22,16 +23,19 @@ var CoreTools = []string{"read", "write", "edit", "bash", "job"}
 
 type computeCoreReadyKey struct{}
 
-type computeFailure struct{ workspace, reason string }
-
-// WithComputeFailure scopes a failed probe to the workspace generation that made it.
-func WithComputeFailure(ctx context.Context, workspace, reason string) context.Context {
-	return context.WithValue(ctx, computeCoreReadyKey{}, computeFailure{workspace, reason})
+type computeFailure struct {
+	workspace, reason string
+	recovered         <-chan struct{}
 }
 
-func ComputeFailureOf(ctx context.Context) (workspace, reason string) {
+// WithComputeFailure scopes a failed probe to the workspace generation that made it.
+func WithComputeFailure(ctx context.Context, workspace, reason string, recovered <-chan struct{}) context.Context {
+	return context.WithValue(ctx, computeCoreReadyKey{}, computeFailure{workspace, reason, recovered})
+}
+
+func ComputeFailureOf(ctx context.Context) (workspace, reason string, recovered <-chan struct{}) {
 	failure, _ := ctx.Value(computeCoreReadyKey{}).(computeFailure)
-	return failure.workspace, failure.reason
+	return failure.workspace, failure.reason, failure.recovered
 }
 
 // WithComputeCoreReady attaches the compute box's positive core-tools readiness flag to ctx.

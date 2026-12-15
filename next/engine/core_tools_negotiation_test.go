@@ -1,8 +1,13 @@
 package engine
 
 import (
+	"context"
 	"encoding/json"
+	"net"
 	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -93,9 +98,51 @@ func TestColdStartHandoffAndReadyToUnreadyComputeCut(t *testing.T) {
 
 	// Simulate compute readiness loss (e.g. box replaced onto host without usable FUSE)
 	// while the live core worker is still attached.
-	if _, p := s.BoxChannel(contract.WithComputeCoreReady(ctx, false), caller, "bin2"); p != nil {
-		t.Fatal(p)
+	session, err := s.store.Session(ctx, sid)
+	if err != nil {
+		t.Fatal(err)
 	}
+	dir, err := os.MkdirTemp("", "recovery-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	sockets := api.NewSockets(server, dir, uint32(os.Getuid()), nil)
+	defer sockets.Close()
+	if err := sockets.AddBox(session.Box, sid, room); err != nil {
+		t.Fatal(err)
+	}
+	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", filepath.Join(dir, "boxes", string(session.Box)+".sock"))
+	}}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport}
+	failed, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://dyna/v1/box/channel?binary=bin2", nil)
+	failed.Header.Set(contract.ComputeWorkspaceHeader, "compute")
+	failed.Header.Set(contract.ComputeFailureHeader, url.QueryEscape("missing /box/mcp/search"))
+	stream, err := client.Do(failed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Body.Close()
+	key := stream.Header.Get(contract.ComputeRecoveryHeader)
+	if stream.StatusCode != http.StatusOK || key == "" {
+		t.Fatalf("reconnect %d: %q", stream.StatusCode, key)
+	}
+	report := func(key string, want int) {
+		t.Helper()
+		request, _ := http.NewRequestWithContext(ctx, http.MethodPost, "http://dyna/v1/box/channel/ready", nil)
+		request.Header.Set(contract.ComputeRecoveryHeader, key)
+		response, err := client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		if response.StatusCode != want {
+			t.Fatalf("recovery receipt status: %d (want %d)", response.StatusCode, want)
+		}
+	}
+	report("another-channel", http.StatusConflict)
 
 	// Queue turn 2 while compute is unready.
 	wakeSession(t, s, ctx, room, sid)
@@ -114,16 +161,35 @@ func TestColdStartHandoffAndReadyToUnreadyComputeCut(t *testing.T) {
 	}
 	// Recovery: compute regains readiness -> same live core worker receives queued turn 2 cleanly
 	// with core instructions and zero lost/duplicated input.
-	if _, p := s.BoxChannel(contract.WithComputeCoreReady(ctx, true), caller, "bin3"); p != nil {
-		t.Fatal(p)
+	// A previous channel can already have assigned this input. Model that
+	// final write racing the reconnect. Recovery must retry the same turn.
+	event, err := s.engineEvent(room, contract.TurnStarted{})
+	if err != nil {
+		t.Fatal(err)
 	}
+	event.Time = event.Time.Add(time.Second)
+	assigned, err := s.dispatchConversation(contract.WithComputeCoreReady(ctx, true), sid, "held", event, false, false, "")
+	if err != nil || assigned.Turn != "held" {
+		t.Fatalf("assigned turn: %+v %v", assigned, err)
+	}
+	report(key, http.StatusNoContent)
+	report(key, http.StatusConflict)
 	var second contract.TurnStart
 	select {
 	case second = <-starts:
 	case <-time.After(5 * time.Second):
 		t.Fatal("expected queued TurnStart after compute readiness returned")
 	}
-	if second.Turn == "" || second.Turn == first.Turn {
+	seen := false
+	for _, input := range second.Inputs {
+		if strings.Contains(input.Text, "missing /box/mcp/search") {
+			seen = true
+		}
+	}
+	if !seen {
+		t.Fatalf("recovery notice absent: %+v", second.Inputs)
+	}
+	if second.Turn != assigned.Turn || second.Turn == first.Turn {
 		t.Fatalf("recovered turn = %q (first=%q)", second.Turn, first.Turn)
 	}
 	if strings.Contains(second.Instructions, "Boxes have no gh") || !strings.Contains(second.Instructions, "/box/mcp") {
