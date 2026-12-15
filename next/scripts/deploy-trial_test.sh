@@ -5,6 +5,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export TEST_ROOT="$tmp/repo" TEST_LOG="$tmp/log"
 export TEST_FROM=0123456789abcdef0123456789abcdef01234567 TEST_TO=abc1237890abcdef0123456789abcdef01234567
+export TEST_PROOF=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 export TEST_REAL_NODE=$(command -v node)
 # The session running the deploy is ready and idle but skipped: its box would refresh only after the deploy ends.
 export DEPLOY_SMOKE_SKIP=deployer
@@ -48,7 +49,12 @@ base=${TEST_ROOT%/*}
 [[ $1 == runtime-upgrade && $2 == --data && $3 == "$base/data" && $4 == --socket && $5 == "$base/socket" ]]
 [[ $6 == --host-data && $7 == "$base/host" && $8 == --mode ]]
 case $9 in
-  check|preview|fence) [[ $# == 9 ]] ;;
+  check|preflight) [[ $# == 9 ]] ;;
+  preview|fence)
+    case $FAKE_UPGRADE in
+      native*|dry-*) [[ $# == 9 ]] ;;
+      *) [[ $# == 11 && ${10} == --expected && ${11} == "$TEST_PROOF" ]] ;;
+    esac ;;
   release|prepare|verify) [[ $# == 11 && ${10} == --ticket && ${11} == 'opaque ticket' ]] ;;
   *) exit 2 ;;
 esac
@@ -59,7 +65,7 @@ case $9 in
     case ${FAKE_UPGRADE:-} in
       blocker) exit 1 ;;
       dry-busy) exit 75 ;;
-      drain) if [[ ! -f $base/busy ]]; then touch "$base/busy"; exit 75; fi ;;
+      *drain) if [[ ! -f $base/$FAKE_UPGRADE ]]; then touch "$base/$FAKE_UPGRADE"; exit 75; fi ;;
     esac ;;
   fence)
     [[ ${FAKE_UPGRADE:-} != empty ]] || exit 0
@@ -82,10 +88,14 @@ if [[ $FAKE_UPGRADE == unstamped ]]; then [[ ! -v DYNA_UPGRADE_FROM ]] || exit 2
 else [[ $DYNA_UPGRADE_FROM == "$TEST_FROM" ]] || exit 2; fi
 echo "operator $1" >> "$TEST_LOG"
 [[ $FAKE_UPGRADE != "operator-$1" ]] || exit 1
-if [[ $1 == prepare && $FAKE_UPGRADE == operator-interrupt ]]; then kill -TERM "$PPID"; fi
+if [[ $1 == prepare ]]; then
+  if [[ $FAKE_UPGRADE == operator-interrupt ]]; then kill -TERM "$(<"${TEST_ROOT%/*}/deploy.pid")"; fi
+  if [[ $FAKE_UPGRADE == bad-proof ]]; then echo 'not a hash'; else echo "$TEST_PROOF"; fi
+fi
 SH
 cat > "$tmp/tools/systemd-run" <<'SH'
 #!/usr/bin/env bash
+echo "$PPID" > "${TEST_ROOT%/*}/deploy.pid"
 echo 'stage hosts' >> "$TEST_LOG"
 [[ ${FAKE_UNIT_COLLISION:-0} == 0 ]] || exit 1
 while (($#)); do
@@ -426,8 +436,9 @@ test -L "$tmp/install/staging/$(make_sha 99)" || { echo "symlink in staging was 
 # Check the cutover from the staged CLI's perspective, including the
 # installed binary at every stop/start and the operator's resume signal.
 # A prepare refusal simulates work racing the live fence during shutdown.
-for scenario in dry dry-preview dry-busy check preview blocker drain operator-prepare operator-interrupt fence empty partial \
-    stop state-error active timeout prepare restore-fails interrupt rename start web verify operator-resume smoke native unstamped success; do
+for scenario in dry dry-preview dry-busy check preflight preview blocker drain operator-prepare operator-interrupt bad-proof \
+    fence empty partial stop state-error active timeout prepare restore-fails interrupt rename start web verify operator-resume \
+    smoke native native-drain unstamped success; do
   : > "$TEST_LOG"
   rm -f "$TEST_REFRESH"
   echo old > "$tmp/install/bin/dyna"
@@ -438,9 +449,9 @@ for scenario in dry dry-preview dry-busy check preview blocker drain operator-pr
   case $scenario in
     dry) opts=(--dry-run) ;;
     dry-preview|dry-busy) opts+=(--dry-run --quiet-wait 5) ;;
-    drain|blocker) opts+=(--quiet-wait 5) ;;
+    preflight|drain|blocker|operator-prepare) opts+=(--quiet-wait 5) ;;
     check) opts=() ;;
-    native) opts=(--runtime-upgrade) ;;
+    native|native-drain) opts=(--runtime-upgrade --quiet-wait 5) ;;
     web) flags+=(FAKE_STATUS=404) ;;
     smoke) flags+=(FAKE_REFRESH_ERROR=1) ;;
   esac
@@ -455,20 +466,22 @@ for scenario in dry dry-preview dry-busy check preview blocker drain operator-pr
     s/^curl .*session.refresh$/refresh/p
     s/^--user restart .*/restart/p
   ' "$TEST_LOG" | paste -sd ' ')
-  paused='stage preview operator-prepare'
-  stopped="$paused fence stop-old"
+  paused='stage preflight operator-prepare'
+  quiet="$paused preview"
+  stopped="$quiet fence stop-old"
   started="$stopped prepare start-new"
   verified="$started socket web web verify"
   case $scenario in
     dry) expected='' ;;
     dry-preview|dry-busy) expected=preview ;;
     check) expected=check ;;
-    preview|blocker) expected='stage preview' ;;
+    preflight) expected='stage preflight' ;;
+    preview|blocker) expected="$quiet operator-resume" ;;
     drain) expected="${verified/preview/preview preview} operator-resume refresh" ;;
     operator-prepare) expected="$paused" ;;
-    operator-interrupt) expected="$paused operator-resume" ;;
-    fence|empty) expected="$paused fence operator-resume" ;;
-    partial) expected="$paused fence release operator-resume" ;;
+    operator-interrupt|bad-proof) expected="$paused operator-resume" ;;
+    fence|empty) expected="$quiet fence operator-resume" ;;
+    partial) expected="$quiet fence release operator-resume" ;;
     stop|state-error|active|timeout) expected="$stopped start-old release operator-resume" ;;
     restore-fails) expected="$stopped prepare start-old release" ;;
     prepare|interrupt|rename) expected="$stopped prepare start-old release operator-resume" ;;
@@ -477,7 +490,8 @@ for scenario in dry dry-preview dry-busy check preview blocker drain operator-pr
     verify) expected="$verified" ;;
     operator-resume) expected="$verified operator-resume" ;;
     smoke|unstamped|success) expected="$verified operator-resume refresh" ;;
-    native) expected="${verified/ operator-prepare/} refresh" ;;
+    native) expected="stage preview fence stop-old prepare start-new socket web web verify refresh" ;;
+    native-drain) expected="stage preview preview fence stop-old prepare start-new socket web web verify refresh" ;;
   esac
   if [[ $trace != "$expected" ]]; then
     echo "$scenario: expected '$expected', got '$trace'" >&2
@@ -485,7 +499,7 @@ for scenario in dry dry-preview dry-busy check preview blocker drain operator-pr
     exit 1
   fi
   case $scenario in
-    dry|dry-preview|drain|native|unstamped|success) [[ $rc == 0 ]] ;;
+    dry|dry-preview|drain|native|native-drain|unstamped|success) [[ $rc == 0 ]] ;;
     dry-busy|preview) [[ $rc == 75 ]] ;;
     blocker) [[ $rc == 1 ]] ;;
     *) [[ $rc != 0 ]] ;;

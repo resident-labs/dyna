@@ -123,15 +123,23 @@ fi
 if [[ -f $artifact/staging.log ]]; then cat "$artifact/staging.log"; fi
 echo "Host staging log: $artifact/staging.log"
 step=install
-if "$runtime_upgrade"; then
-  # Wait for work to drain before pausing any rooms. Only exit 75 means
-  # busy. A permanent blocker should be visible to the operator immediately.
-  deadline=$((SECONDS + quiet_wait))
-  until "${upgrade[@]}" preview; do
+wait_for_quiet() {
+  # Only exit 75 means busy. Report a permanent blocker immediately.
+  local deadline=$((SECONDS + quiet_wait)) rc
+  until "${upgrade[@]}" preview "$@"; do
     rc=$?
-    if ((rc != 75 || SECONDS >= deadline)); then exit "$rc"; fi
+    if ((rc != 75 || SECONDS >= deadline)); then return "$rc"; fi
     sleep 1
   done
+}
+if "$runtime_upgrade"; then
+  if [[ -n $bootstrap_operator ]]; then
+    # Rule out permanent blockers now. Existing turns can drain once the
+    # operator has paused the rooms, before we acquire the admission fence.
+    "${upgrade[@]}" preflight
+  else
+    wait_for_quiet
+  fi
   systemctl --user is-active --quiet "$unit"
   if [[ -n $bootstrap_operator ]]; then
     # deployed-next names a subtree, not a commit. If the old binary has
@@ -175,13 +183,19 @@ if "$runtime_upgrade"; then
   # The operator owns the pause set and cleans up a failed prepare. Defer
   # interrupts until we know which successful acquisitions to unwind.
   interrupted=false
-  trap 'interrupted=true' HUP INT TERM
+  expected=()
   if [[ -n $bootstrap_operator ]]; then
-    "${operator[@]}" prepare
+    trap 'interrupted=true' HUP INT TERM
+    proof=$("${operator[@]}" prepare)
     operator_prepared=true
+    trap 'exit 1' HUP INT TERM
     if "$interrupted"; then exit 1; fi
+    [[ $proof =~ ^[0-9a-f]{64}$ ]] || { echo 'Invalid bootstrap operator proof.' >&2; exit 1; }
+    expected=(--expected "$proof")
+    wait_for_quiet "${expected[@]}"
   fi
-  ticket=$("${upgrade[@]}" fence)
+  trap 'interrupted=true' HUP INT TERM
+  ticket=$("${upgrade[@]}" fence "${expected[@]}")
   trap 'exit 1' HUP INT TERM
   if "$interrupted"; then exit 1; fi
   [[ -n $ticket ]] || { echo 'Missing runtime upgrade ticket.' >&2; exit 1; }
