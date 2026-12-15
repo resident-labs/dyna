@@ -39,6 +39,7 @@ func (h *Host) readRegistration(ctx context.Context) (box.HostAdmission, error) 
 		h.registration.CompareAndSwap(nil, &hostRegistration{id: a.Registration, execOnly: a.ExecOnly})
 	}
 	if !h.Registered(a.Registration, a.Destination) || h.registration.Load().execOnly != a.ExecOnly {
+		h.stopShareRoute()
 		return box.HostAdmission{}, errUnproven
 	}
 	return a, nil
@@ -83,7 +84,10 @@ func (h *Host) Registered(registration int64, destination string) bool {
 }
 
 // Forget marks a driver retired before the registry removes it.
-func (h *Host) Forget() { h.forgotten.Store(true) }
+func (h *Host) Forget() {
+	h.forgotten.Store(true)
+	h.stopShareRoute()
+}
 
 func (h *Host) sameMaster(socket string) bool {
 	primary, err := os.Lstat(h.socket)

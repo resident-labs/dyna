@@ -1,6 +1,7 @@
 package main
 
 import (
+	"io"
 	"os"
 	"os/signal"
 	"syscall"
@@ -26,6 +27,17 @@ func shareCommand() *cobra.Command {
 	mount.Flags().StringVar(&server, "server", "", "The forwarded Unix socket of the server")
 	mount.Flags().StringVar(&dir, "dir", "", "The folder to mount at")
 	mount.Flags().StringVar(&cache, "cache", "", "The folder of the local cache")
-	cmd.AddCommand(serve, mount)
+	var public, metadata, bulk string
+	route := &cobra.Command{Use: "route", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+		defer cancel()
+		input := cmd.InOrStdin()
+		go func() { _, _ = io.Copy(io.Discard, input); cancel() }()
+		return share.Route(ctx, public, metadata, bulk, cmd.OutOrStdout())
+	}}
+	route.Flags().StringVar(&public, "listen", "", "The existing share socket")
+	route.Flags().StringVar(&metadata, "metadata", "", "A private hard link to the existing forward")
+	route.Flags().StringVar(&bulk, "bulk", "", "The separate GET forward")
+	cmd.AddCommand(serve, mount, route)
 	return cmd
 }

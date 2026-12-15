@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/resident-labs/dyna/box"
@@ -56,8 +57,12 @@ func (b *Boxes) cache(name contract.HostName, h *podman.Host) {
 				b.Pressure.Reconciler().ObserveServices(load.Services)
 			}
 			b.reportHeartbeat(ctx, name, ok, load, now)
-			if ok && load.Probe == podman.ProbeGood && !load.ExecOnly && !load.ShareUp && b.recovered(name) {
-				b.repairShare(ctx, name)
+			if ok && load.Probe == podman.ProbeGood && !load.ExecOnly && b.recovered(name) {
+				if !load.ShareUp {
+					b.repairShare(ctx, name)
+				} else if sum, err := b.binarySum(); err == nil && sum == load.ActiveBinary {
+					h.EnsureShareRoute(ctx, b.shareForward(), filepath.Join(b.Layout.HostBin(), sum, "dyna"))
+				}
 			}
 		}, b.pressure(name))
 	}()
