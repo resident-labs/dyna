@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -343,5 +344,125 @@ func TestShareRouteDrainsPutAfterRollback(t *testing.T) {
 	}
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestShareRouteWaitsForMasterBeforeSendingPut(t *testing.T) {
+	for _, missing := range []bool{false, true} {
+		t.Run(fmt.Sprintf("missing=%t", missing), func(t *testing.T) {
+			listen, meta, bulk := shareSockets(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { t.Error("sent to old or bulk forward") }))
+			// Stand in for a master lost after its metadata link was published.
+			for _, name := range []string{listen, meta} {
+				if err := os.Remove(name); err != nil {
+					t.Fatal(err)
+				}
+			}
+			master, err := net.ListenUnix("unix", &net.UnixAddr{Name: listen, Net: "unix"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			master.SetUnlinkOnClose(false)
+			defer master.Close()
+			if err := os.Chmod(listen, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Link(listen, meta); err != nil {
+				t.Fatal(err)
+			}
+			stop := startRoute(t, listen, meta, bulk)
+			c, err := net.Dial("unix", listen)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			c.SetDeadline(time.Now().Add(5 * time.Second))
+			master.Close()
+			if missing {
+				if err := os.Remove(meta); err != nil {
+					t.Fatal(err)
+				}
+			}
+			fmt.Fprint(c, "PUT /room/shared/a HTTP/1.1\r\nHost: localhost\r\nContent-Length: 6\r\n\r\nupload")
+			testutil.Eventually(t, 2*time.Second, "retired router", func() bool {
+				probe, err := net.Dial("unix", listen)
+				if err != nil {
+					return errors.Is(err, syscall.ECONNREFUSED)
+				}
+				probe.Close()
+				return false
+			})
+			// Even EOF on the secondary may not cancel this accepted upload.
+			done := make(chan error, 1)
+			go func() { done <- stop() }()
+			if err := os.Remove(listen); err != nil {
+				t.Fatal(err)
+			}
+			var writes atomic.Int32
+			replacement, err := net.Listen("unix", listen)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer replacement.Close()
+			server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, err := io.ReadAll(r.Body)
+				if err != nil || r.Method != "PUT" || r.URL.Path != "/room/shared/a" || string(body) != "upload" {
+					t.Errorf("changed request: %s %s %q %v", r.Method, r.URL.Path, body, err)
+				}
+				writes.Add(1)
+				w.WriteHeader(201)
+			})}
+			defer server.Close()
+			go server.Serve(replacement)
+			res, err := http.ReadResponse(bufio.NewReader(c), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res.Body.Close()
+			if res.StatusCode != 201 || writes.Load() != 1 {
+				t.Fatalf("response %d, writes %d", res.StatusCode, writes.Load())
+			}
+			if err := <-done; err != nil && !missing {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestShareRouteRefusesReplacedMetadata(t *testing.T) {
+	listen, meta, bulk := shareSockets(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { t.Error("redirected mutation") }))
+	stop := startRoute(t, listen, meta, bulk)
+	if err := os.Remove(meta); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(bulk, meta); err != nil {
+		t.Fatal(err)
+	}
+	req, _ := http.NewRequest("PUT", "http://localhost/a", strings.NewReader("data"))
+	res, err := routeClient(t, listen).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != 502 {
+		t.Fatalf("status %d", res.StatusCode)
+	}
+	if err := stop(); err == nil {
+		t.Fatal("restored a different metadata inode")
+	}
+}
+
+func TestReachNeverCallsOwnListener(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "self")
+	serveEcho(t, path)
+	self, _ := os.Lstat(path)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	if _, err := reach(ctx, path, self); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("self dial: %v", err)
+	}
+	canceled, stop := context.WithCancel(t.Context())
+	stop()
+	if _, err := reach(canceled, path, self); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancel: %v", err)
 	}
 }
