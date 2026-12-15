@@ -100,19 +100,44 @@ func discordCommand(getClient func() client) *cobra.Command {
 		}
 		return json.NewEncoder(cmd.OutOrStdout()).Encode(result)
 	}}
-	send := &cobra.Command{Use: "send CHANNEL TEXT", Args: cobra.ExactArgs(2), RunE: func(cmd *cobra.Command, args []string) error {
-		service, ok := getClient().(interface {
+	var sendReplyTo string
+	var sendPaths []string
+	send := &cobra.Command{Use: "send CHANNEL [TEXT]", Args: cobra.RangeArgs(1, 2), RunE: func(cmd *cobra.Command, args []string) error {
+		c := getClient()
+		service, ok := c.(interface {
 			DiscordSend(context.Context, contract.DiscordSendRequest) (contract.DiscordSendResponse, error)
 		})
 		if !ok {
 			return fmt.Errorf("Discord unavailable")
 		}
-		result, err := service.DiscordSend(cmd.Context(), contract.DiscordSendRequest{Channel: args[0], Text: args[1]})
+		text, _, err := readArgOrStdin(cmd, args, 1)
+		if err != nil {
+			return err
+		}
+		if len(sendPaths) > 10 {
+			return fmt.Errorf("at most 10 files")
+		}
+		var attachments []contract.Attachment
+		for _, path := range sendPaths {
+			file, err := c.Upload(cmd.Context(), "", path)
+			if err != nil {
+				return err
+			}
+			attachments = append(attachments, file)
+		}
+		result, err := service.DiscordSend(cmd.Context(), contract.DiscordSendRequest{
+			Channel:     args[0],
+			Text:        text,
+			ReplyTo:     sendReplyTo,
+			Attachments: attachments,
+		})
 		if err != nil {
 			return err
 		}
 		return json.NewEncoder(cmd.OutOrStdout()).Encode(result)
 	}}
+	send.Flags().StringVar(&sendReplyTo, "reply-to", "", "Discord message ID to reply to")
+	send.Flags().StringArrayVar(&sendPaths, "attach", nil, "Attach a file (repeatable, at most 10)")
 	var readReq contract.DiscordReadRequest
 	read := &cobra.Command{Use: "read CHANNEL", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		service, ok := getClient().(interface {

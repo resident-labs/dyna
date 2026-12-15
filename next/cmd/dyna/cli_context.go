@@ -9,8 +9,12 @@ import (
 
 func contextCommand(getClient func() client) *cobra.Command {
 	contextCmd := &cobra.Command{Use: "context"}
-	contextCmd.AddCommand(&cobra.Command{Use: "show SECTION", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-		result, err := getClient().ContextSnapshot(cmd.Context(), contract.ContextSnapshotRequest{Section: contract.ContextSectionKey(args[0])})
+	contextCmd.AddCommand(&cobra.Command{Use: "show [SECTION]", Args: cobra.MaximumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		var section contract.ContextSectionKey
+		if len(args) == 1 {
+			section = contract.ContextSectionKey(args[0])
+		}
+		result, err := getClient().ContextSnapshot(cmd.Context(), contract.ContextSnapshotRequest{Section: section})
 		if err != nil {
 			return err
 		}

@@ -54,6 +54,7 @@ func (s *Service) postFile(ctx context.Context, caller contract.Principal, room 
 
 func (s *Service) Post(ctx context.Context, caller contract.Principal, req contract.PostRequest) (contract.PostResponse, *contract.Error) {
 	var source *contract.PostSource
+	var activeEndTurn contract.TurnID
 	if caller.Kind == contract.PrincipalSession {
 		session, err := s.store.Session(ctx, caller.Session)
 		if err != nil {
@@ -75,6 +76,9 @@ func (s *Service) Post(ctx context.Context, caller contract.Principal, req contr
 			}
 		}
 		if session.Room != req.Room {
+			if req.EndTurn {
+				return contract.PostResponse{}, &contract.Error{Code: contract.ErrForbidden, Message: "cross-room posts cannot end a turn"}
+			}
 			tree, err := s.store.RoomTree(ctx, session.Room)
 			if err != nil {
 				return contract.PostResponse{}, failure(err)
@@ -92,6 +96,22 @@ func (s *Service) Post(ctx context.Context, caller contract.Principal, req contr
 				return contract.PostResponse{}, &contract.Error{Code: contract.ErrForbidden, Message: "a post to another room takes text and mentions [\"root\"] only: no home, reply, visual or forward"}
 			}
 			source = &contract.PostSource{Room: session.Room}
+		} else if req.EndTurn {
+			if session.Turn == "" {
+				return contract.PostResponse{}, invalid("no active turn to end")
+			}
+			served, err := s.store.TurnHarness(ctx, caller.Session, session.Turn)
+			if err != nil {
+				return contract.PostResponse{}, failure(err)
+			}
+			if served == "" && s.profiles != nil {
+				served = s.profiles.Harness(session.Profile)
+			}
+			// Only PiG enforces turn termination on a CLI post result; refuse before posting on harnesses that cannot.
+			if served != contract.HarnessPig {
+				return contract.PostResponse{}, &contract.Error{Code: contract.ErrForbidden, Message: "post --end-turn is only supported on PiG turns; send a normal post without --end-turn"}
+			}
+			activeEndTurn = session.Turn
 		}
 	} else if e := s.roomAccess(ctx, caller, req.Room); e != nil {
 		return contract.PostResponse{}, e
@@ -105,6 +125,9 @@ func (s *Service) Post(ctx context.Context, caller contract.Principal, req contr
 	if len(req.ToolCallID) > 4096 || (req.ToolCallID != "" && caller.Kind != contract.PrincipalSession) {
 		return contract.PostResponse{}, invalid("invalid tool call ID")
 	}
+	if req.EndTurn && caller.Kind != contract.PrincipalSession {
+		return contract.PostResponse{}, invalid("only a session can end a turn")
+	}
 	if len(req.ClientID) > 64 {
 		return contract.PostResponse{}, invalid("clientId is longer than 64 characters")
 	}
@@ -115,7 +138,11 @@ func (s *Service) Post(ctx context.Context, caller contract.Principal, req contr
 			return contract.PostResponse{}, failure(err)
 		}
 		if found {
-			return contract.PostResponse{Event: id, Seq: seq}, nil
+			resp := contract.PostResponse{Event: id, Seq: seq}
+			if activeEndTurn != "" {
+				resp.EndedTurn = activeEndTurn
+			}
+			return resp, nil
 		}
 	}
 	if req.Forward != "" {
@@ -318,7 +345,11 @@ func (s *Service) Post(ctx context.Context, caller contract.Principal, req contr
 	if err != nil {
 		return contract.PostResponse{}, failure(err)
 	}
-	return contract.PostResponse{Event: id, Seq: seq}, nil
+	resp := contract.PostResponse{Event: id, Seq: seq}
+	if activeEndTurn != "" {
+		resp.EndedTurn = activeEndTurn
+	}
+	return resp, nil
 }
 
 // chainProblem answers a refusal from the store's chain of command, and is nil for any other error.

@@ -149,7 +149,7 @@ func TestAQueuedWriteIsDroppedWhenItsTurnStops(t *testing.T) {
 		dispatched <- req
 		return contract.ToolResult{Content: []contract.ToolContent{{Type: "text", Text: "ok"}}}
 	})
-	call := workspaceCall(tools, "write", func() contract.TurnID { return "turn_a" }, &callRoots{roots: map[string]string{}})
+	call := workspaceCall(tools, "write", func() contract.TurnID { return "turn_a" }, &callRoots{roots: map[string]string{}}, nil)
 	order := &callOrder{}
 	first, second := order.reserve(nil), order.reserve(nil)
 	ctx, cancel := context.WithCancel(context.Background())

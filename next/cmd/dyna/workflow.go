@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"os"
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/spf13/cobra"
@@ -14,12 +13,12 @@ const shownKey = 10
 func workflowCommand(get func() *socketClient) *cobra.Command {
 	c := &cobra.Command{Use: "workflow", Short: "Workflows: scripts whose agents run in your own box (skill dyna-workflows)"}
 	var args, continued, clientID string
-	run := &cobra.Command{Use: "run FILE", Short: "Run a workflow script in your box. Its result reaches you as an input.", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, files []string) error {
-		script, err := os.ReadFile(files[0])
+	run := &cobra.Command{Use: "run FILE", Short: "Run a workflow script in your box (pass '-' to read from stdin). Its result reaches you as an input.", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, files []string) error {
+		script, err := readFileOrStdin(cmd, files[0])
 		if err != nil {
 			return err
 		}
-		return printCall[contract.Workflow2RunResponse](cmd, get(), contract.MethodWorkflow2Run, contract.Workflow2RunRequest{Script: string(script), Args: args, Continue: contract.WorkflowRunID(continued), ClientID: clientID})
+		return printCall[contract.Workflow2RunResponse](cmd, get(), contract.MethodWorkflow2Run, contract.Workflow2RunRequest{Script: script, Args: args, Continue: contract.WorkflowRunID(continued), ClientID: clientID})
 	}}
 	run.Flags().StringVar(&args, "args", "", "JSON the script reads as args")
 	run.Flags().StringVar(&continued, "continue", "", "A run of yours to give this script as its next version: a live run runs it in place, an ended one opens again; finished agent nodes keep their results")

@@ -1,0 +1,142 @@
+package main
+
+import (
+	"os"
+	"strings"
+
+	"github.com/resident-labs/dyna/contract"
+	"github.com/resident-labs/dyna/contract/tools"
+	"github.com/spf13/cobra"
+)
+
+type cliScope string
+
+const (
+	scopeOwner cliScope = "owner"
+	scopeBox   cliScope = "box"
+	scopeAgent cliScope = "agent"
+)
+
+const cliScopeEnv = "DYNA_CLI_SCOPE"
+
+// detectCLIScope picks the help visibility scope for this CLI invocation.
+// Real authorization is always enforced on the engine/agent socket; this only hides commands the caller cannot use.
+func detectCLIScope(socket string) cliScope {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(cliScopeEnv))) {
+	case string(scopeOwner):
+		return scopeOwner
+	case string(scopeBox):
+		return scopeBox
+	case string(scopeAgent):
+		return scopeAgent
+	}
+	const boxSocket = "/run/dyna/engine/engine.sock"
+	if socket == boxSocket {
+		return scopeBox
+	}
+	if _, err := os.Stat(boxSocket); err == nil && !strings.HasSuffix(socket, "/owner.sock") {
+		return scopeBox
+	}
+	return scopeOwner
+}
+
+// applyHelpScope hides commands and owner-only flags that are outside scope's callable surface.
+func applyHelpScope(root *cobra.Command, scope cliScope) {
+	if scope == scopeOwner {
+		return
+	}
+	allowed := map[*cobra.Command]bool{}
+	keep := func(words []string) {
+		cmd, rest, err := root.Find(words)
+		if err != nil || len(rest) != 0 || cmd == root {
+			return
+		}
+		for cur := cmd; cur != nil && cur != root; cur = cur.Parent() {
+			allowed[cur] = true
+		}
+	}
+	keep([]string{"version"})
+	switch scope {
+	case scopeBox:
+		for _, a := range tools.AgentActions() {
+			for _, binding := range a.CLI {
+				keep(strings.Fields(binding))
+			}
+		}
+		for _, b := range tools.BoxActions() {
+			for _, binding := range b.CLI {
+				keep(strings.Fields(binding))
+			}
+		}
+		keep([]string{"bash"})
+	case scopeAgent:
+		keep([]string{"post"})
+		for _, row := range tools.Methods() {
+			if row.Access != tools.UserAccess || row.Scope != contract.ScopeRead {
+				continue
+			}
+			for _, a := range row.Actions {
+				for _, binding := range a.CLI {
+					keep(strings.Fields(binding))
+				}
+			}
+		}
+	}
+	var walk func(cmd *cobra.Command)
+	walk = func(cmd *cobra.Command) {
+		for _, child := range cmd.Commands() {
+			if !allowed[child] {
+				child.Hidden = true
+				continue
+			}
+			walk(child)
+		}
+	}
+	walk(root)
+	// Hide owner-only flags in box and workflow-agent help.
+	// Note: hostexec grant --to is valid for managed descendants, so only --room is hidden there.
+	hiddenFlags := []struct {
+		path  []string
+		flags []string
+	}{
+		{[]string{"pr", "track"}, []string{"room", "session"}},
+		{[]string{"issue", "track"}, []string{"room", "session"}},
+		{[]string{"hostexec", "grant"}, []string{"room"}},
+		{[]string{"post"}, []string{"visual-reply"}},
+	}
+	if scope == scopeAgent {
+		hiddenFlags = append(hiddenFlags, struct {
+			path  []string
+			flags []string
+		}{[]string{"post"}, []string{"end-turn", "client-id", "mention", "home", "reply-to", "forward", "update", "room", "html", "allow-net"}})
+	}
+	for _, spec := range hiddenFlags {
+		cmd, rest, err := root.Find(spec.path)
+		if err == nil && len(rest) == 0 && cmd != root {
+			for _, flag := range spec.flags {
+				_ = cmd.Flags().MarkHidden(flag)
+			}
+		}
+	}
+	// Replace MCP-only parameter names in shared tool descriptions with CLI flag wording for box/agent help.
+	postShort := "Post text, attach files (--attach) or publish a visual (--html; --update replaces it). Use --end-turn to end a PiG turn on this post."
+	if scope == scopeAgent {
+		postShort = "Post text or attach files (--attach) to your parent session."
+		if cmd, rest, err := root.Find([]string{"post"}); err == nil && len(rest) == 0 && cmd != root {
+			cmd.Long = "Post text or attach files to your parent session. Pass TEXT as an argument, pass '-' to read stdin, or pipe stdin when TEXT is omitted."
+		}
+	}
+	for _, override := range []struct {
+		path  []string
+		short string
+	}{
+		{[]string{"post"}, postShort},
+		{[]string{"session", "list"}, "List sessions in room (default: yours). Use --parent, --limit, --after, and --json for the full {sessions, next} cursor response."},
+		{[]string{"transcript"}, "Read a session's turns in your own room (omit SESSION for your own). Use --turn, --item, --offset, --before and --limit."},
+	} {
+		cmd, rest, err := root.Find(override.path)
+		if err == nil && len(rest) == 0 && cmd != root {
+			cmd.Short = override.short
+		}
+	}
+}

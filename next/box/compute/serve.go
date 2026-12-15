@@ -135,7 +135,9 @@ func (s *Server) Handle(ctx context.Context, call contract.ComputeCall) {
 				case strings.HasPrefix(call.Tool.Tool, "mcp__dyna__") && scope.Tools == nil: // the session's own conversation; an agent's grant names no Dyna tool
 					result = s.Dyna(runCtx, *call.Tool)
 				default:
-					result = s.Executor.Call(runCtx, scope, *call.Tool)
+					toolReq := *call.Tool
+					toolReq.CanEndTurn = call.CanEndTurn
+					result = s.Executor.Call(runCtx, scope, toolReq)
 				}
 				data, _ := json.Marshal(result)
 				s.mu.Lock()

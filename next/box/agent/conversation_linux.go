@@ -236,13 +236,14 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 			}
 			return data, nil
 		}
+		completed := &taskCompletedTracker{}
 		session, err := pig.Open(ctx, pig.Config{
 			Dir: cwd, AgentDir: agentDir, SessionDir: sessions, Model: hello.Model, CompactTokens: hello.CompactTokens,
 			Instructions: hello.Instructions, ModelInstructions: hello.ModelInstructions, Notice: notice, RestoreSkills: client.restoreSkills,
 			New: resume == "", Resume: resume, Bare: true, MCPDir: agentDir, SkipBuiltinTools: true,
-			TaskCompleted: dyna.TaskCompleted,
+			TaskCompleted: func(turn contract.TurnID) bool { return dyna.TaskCompleted(turn) || completed.Completed(turn) },
 			Extensions: []extension.InlineExtension{dynaext.Extension(dynaext.Config{
-				Tools: remote, Dyna: dyna, Turn: runner.Turn, ReadImage: readImage, Interrupts: interrupts,
+				Tools: remote, Dyna: dyna, Turn: runner.Turn, ReadImage: readImage, Interrupts: interrupts, OnTaskCompleted: completed.Record,
 			})},
 		})
 		if err != nil {

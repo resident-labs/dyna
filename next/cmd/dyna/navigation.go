@@ -48,8 +48,13 @@ func navigationCommands(get func() *socketClient) []*cobra.Command {
 
 	var transcript contract.TranscriptDigestRequest
 	var turn, turnBefore string
-	transcriptCmd := &cobra.Command{Use: "transcript SESSION", Short: "Read a session's turns, in your own room", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-		transcript.Session, transcript.Turn, transcript.Before = args[0], contract.TurnID(turn), contract.TurnID(turnBefore)
+	transcriptCmd := &cobra.Command{Use: "transcript [SESSION]", Short: "Read a session's turns, in your own room (omit SESSION for your own)", Args: cobra.MaximumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		if len(args) == 1 {
+			transcript.Session = args[0]
+		} else {
+			transcript.Session = ""
+		}
+		transcript.Turn, transcript.Before = contract.TurnID(turn), contract.TurnID(turnBefore)
 		return printCall[contract.TranscriptDigestResponse](cmd, get(), contract.MethodTranscriptDigest, transcript)
 	}}
 	transcriptCmd.Flags().StringVar(&turn, "turn", "", "Read one turn")

@@ -21,10 +21,17 @@ func roomCommand(getClient func() client) *cobra.Command {
 		if paused {
 			name = "pause"
 		}
-		room.AddCommand(&cobra.Command{Use: name + " ROOM", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-			_, err := getClient().RoomPause(cmd.Context(), contract.RoomPauseRequest{Room: contract.RoomID(args[0]), Paused: paused})
+		var pauseRoom string
+		cmd := &cobra.Command{Use: name + " [ROOM]", Args: cobra.MaximumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+			target, err := resolveOptionalRoom(args, pauseRoom)
+			if err != nil {
+				return err
+			}
+			_, err = getClient().RoomPause(cmd.Context(), contract.RoomPauseRequest{Room: target, Paused: paused})
 			return err
-		}})
+		}}
+		cmd.Flags().StringVar(&pauseRoom, "room", "", "Room ID or name (default: yours inside a box)")
+		room.AddCommand(cmd)
 	}
 	var limitCPUs int
 	var limitMem string
@@ -115,11 +122,33 @@ func roomCommand(getClient func() client) *cobra.Command {
 		return err
 	}}
 	deleteRoom.Flags().BoolVar(&discardRoom, "discard", false, "Confirm that all the room's work is discarded")
-	var follow bool
-	log := &cobra.Command{Use: "log ROOM", Short: "Read room events; list event types with dyna subscription events", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+	var follow, logJSON bool
+	var logRoom, logEvent, logHome string
+	var logAfterSeq, logBeforeSeq int64
+	var logLimit int
+	var logTypes []string
+	var logReceiptSeqs []int64
+	log := &cobra.Command{Use: "log [ROOM]", Short: "Read room events; list event types with dyna subscription events", Args: cobra.MaximumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		c := getClient()
-		room := contract.RoomID(args[0])
-		var after int64
+		room, err := resolveOptionalRoom(args, logRoom)
+		if err != nil {
+			return err
+		}
+		if follow && (logBeforeSeq != 0 || logEvent != "" || logHome != "" || logLimit != 0 || len(logReceiptSeqs) > 0 || len(logTypes) > 0 || logJSON) {
+			return fmt.Errorf("--follow cannot be combined with --before-seq, --event, --home, --limit, --receipt-seq, --type or --json")
+		}
+		var homePtr *contract.Conversation
+		if logHome != "" {
+			home, err := parseHomeFlag(logHome)
+			if err != nil {
+				return err
+			}
+			homePtr = &home
+		}
+		var types []contract.EventType
+		for _, t := range logTypes {
+			types = append(types, contract.EventType(t))
+		}
 		printEvent := func(e contract.Event) error {
 			if e.Seq == 0 {
 				return nil
@@ -131,12 +160,54 @@ func roomCommand(getClient func() client) *cobra.Command {
 			_, err = fmt.Fprintln(cmd.OutOrStdout(), string(data))
 			return err
 		}
+		filtered := logAfterSeq != 0 || logBeforeSeq != 0 || logEvent != "" || homePtr != nil || logLimit != 0 || len(logReceiptSeqs) > 0 || len(types) > 0 || logJSON
+		if filtered && !follow {
+			r, err := c.EventsList(cmd.Context(), contract.EventsListRequest{
+				Room:        room,
+				AfterSeq:    logAfterSeq,
+				BeforeSeq:   logBeforeSeq,
+				Event:       contract.EventID(logEvent),
+				Home:        homePtr,
+				Limit:       logLimit,
+				ReceiptSeqs: logReceiptSeqs,
+				Types:       types,
+			})
+			if err != nil {
+				return err
+			}
+			if logJSON {
+				return json.NewEncoder(cmd.OutOrStdout()).Encode(r)
+			}
+			if len(logReceiptSeqs) > 0 {
+				return json.NewEncoder(cmd.OutOrStdout()).Encode(r.Receipts)
+			}
+			for _, e := range r.Events {
+				if err := printEvent(e); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+		after := logAfterSeq
+		streamRoom := room
 		for {
-			r, err := c.EventsList(cmd.Context(), contract.EventsListRequest{Room: room, AfterSeq: after, Limit: 256})
+			r, err := c.EventsList(cmd.Context(), contract.EventsListRequest{
+				Room:        room,
+				AfterSeq:    after,
+				BeforeSeq:   logBeforeSeq,
+				Event:       contract.EventID(logEvent),
+				Home:        homePtr,
+				Limit:       256,
+				ReceiptSeqs: logReceiptSeqs,
+				Types:       types,
+			})
 			if err != nil {
 				return err
 			}
 			for _, e := range r.Events {
+				if e.Room != "" {
+					streamRoom = e.Room
+				}
 				if err := printEvent(e); err != nil {
 					return err
 				}
@@ -147,11 +218,23 @@ func roomCommand(getClient func() client) *cobra.Command {
 			}
 		}
 		if follow {
-			return c.Events(cmd.Context(), room, after, printEvent)
+			if streamRoom == "" {
+				streamRoom = "here"
+			}
+			return c.Events(cmd.Context(), streamRoom, after, printEvent)
 		}
 		return nil
 	}}
+	log.Flags().StringVar(&logRoom, "room", "", "Room ID or name (default: yours inside a box)")
 	log.Flags().BoolVar(&follow, "follow", false, "Follow new events")
+	log.Flags().Int64Var(&logAfterSeq, "after-seq", 0, "Only events after this sequence number")
+	log.Flags().Int64Var(&logBeforeSeq, "before-seq", 0, "Only events before this sequence number")
+	log.Flags().StringVar(&logEvent, "event", "", "Read one event by ID")
+	log.Flags().StringVar(&logHome, "home", "", "Filter to one session's DM: dm:<session> or JSON {\"kind\":\"dm\",\"session\":\"...\"}")
+	log.Flags().IntVar(&logLimit, "limit", 0, "Maximum events to return")
+	log.Flags().Int64SliceVar(&logReceiptSeqs, "receipt-seq", nil, "Delivery receipt sequence numbers to inspect")
+	log.Flags().StringSliceVar(&logTypes, "type", nil, "Filter by event type (repeatable or comma-separated)")
+	log.Flags().BoolVar(&logJSON, "json", false, "Print the full EventsListResponse as JSON")
 	repo := &cobra.Command{Use: "repo"}
 	var makeDefault bool
 	var prEvents, stepBranchExpiry string
@@ -179,10 +262,19 @@ func roomCommand(getClient func() client) *cobra.Command {
 		_, err := getClient().RoomRepoRemove(cmd.Context(), contract.RoomRepoRemoveRequest{Room: contract.RoomID(args[0]), Repo: contract.RepoName(args[1])})
 		return err
 	}}
-	listRepos := &cobra.Command{Use: "list ROOM", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-		r, err := getClient().RoomRepos(cmd.Context(), contract.RoomReposRequest{Room: contract.RoomID(args[0])})
+	var listReposRoom string
+	var listReposJSON bool
+	listRepos := &cobra.Command{Use: "list [ROOM]", Args: cobra.MaximumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		target, err := resolveOptionalRoom(args, listReposRoom)
 		if err != nil {
 			return err
+		}
+		r, err := getClient().RoomRepos(cmd.Context(), contract.RoomReposRequest{Room: target})
+		if err != nil {
+			return err
+		}
+		if listReposJSON {
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(r)
 		}
 		for _, repo := range r.Repos {
 			name := string(repo.Repo)
@@ -198,6 +290,8 @@ func roomCommand(getClient func() client) *cobra.Command {
 		}
 		return nil
 	}}
+	listRepos.Flags().StringVar(&listReposRoom, "room", "", "Room ID or name (default: yours inside a box)")
+	listRepos.Flags().BoolVar(&listReposJSON, "json", false, "Print the full response as JSON")
 	var ciOn, ciOff bool
 	var ciMax int
 	var ciHosts string
