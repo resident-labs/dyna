@@ -56,9 +56,19 @@ func goalCommand(getClient func() client) *cobra.Command {
 	itemCmd.Flags().StringVar(&itemText, "text", "", "Item text")
 	itemCmd.Flags().StringVar(&itemState, "state", "", "open, done or dropped")
 	var drop bool
-	done := &cobra.Command{Use: "done GOAL SUMMARY", Short: "End a goal", Args: cobra.ExactArgs(2), RunE: func(cmd *cobra.Command, args []string) error {
-		_, err := getClient().GoalDone(cmd.Context(), contract.GoalDoneRequest{Room: contract.RoomID(roomID), Goal: contract.GoalID(args[0]), Summary: args[1], Drop: drop})
-		return err
+	done := &cobra.Command{Use: "done GOAL [SUMMARY]", Short: "End a goal", Long: "End a goal once its done condition holds. Pass SUMMARY as an argument, pass '-' to read stdin, or pipe stdin when SUMMARY is omitted.", Args: cobra.RangeArgs(1, 2), RunE: func(cmd *cobra.Command, args []string) error {
+		summary, ok, err := readArgOrStdin(cmd, args, 1)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return fmt.Errorf("summary is required: pass SUMMARY or pipe it on stdin")
+		}
+		r, err := getClient().GoalDone(cmd.Context(), contract.GoalDoneRequest{Room: contract.RoomID(roomID), Goal: contract.GoalID(args[0]), Summary: summary, Drop: drop})
+		if err != nil {
+			return err
+		}
+		return printJSON(cmd, r)
 	}}
 	done.Flags().BoolVar(&drop, "drop", false, "Give the goal up instead")
 	journal := &cobra.Command{Use: "journal GOAL [TEXT]", Short: "Add to a goal's journal and read its newest 5 lines", Args: cobra.RangeArgs(1, 2), RunE: func(cmd *cobra.Command, args []string) error {

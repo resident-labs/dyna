@@ -14,7 +14,8 @@ import (
 
 // EndPost is what a tool records in its result's details when its post ends the turn.
 type EndPost struct {
-	EndPost contract.EventID `json:"endPost,omitempty"`
+	EndPost  contract.EventID   `json:"endPost,omitempty"`
+	EndPosts []contract.EventID `json:"endPosts,omitempty"`
 }
 
 // turn is what a session's events build up while one turn runs.
@@ -111,6 +112,7 @@ func (t *turn) message(m agent.AgentMessage) {
 // it, so each call must have reported its post.
 type endBatch struct {
 	calls int
+	ended int
 	posts []contract.EventID
 }
 
@@ -127,7 +129,14 @@ func (b *endBatch) assistant(content []ai.AssistantContentBlock) {
 func (b *endBatch) toolResult(details any, failed bool) {
 	data, err := json.Marshal(details)
 	var end EndPost
-	if err == nil && json.Unmarshal(data, &end) == nil && end.EndPost != "" && !failed {
+	if err != nil || json.Unmarshal(data, &end) != nil || failed {
+		return
+	}
+	if len(end.EndPosts) > 0 {
+		b.ended++
+		b.posts = append(b.posts, end.EndPosts...)
+	} else if end.EndPost != "" {
+		b.ended++
 		b.posts = append(b.posts, end.EndPost)
 	}
 }
@@ -135,7 +144,7 @@ func (b *endBatch) toolResult(details any, failed bool) {
 // apply makes the posts the turn's reply when the batch ended the turn. Text beside the last tool call was working
 // text, so the turn has no final response.
 func (b *endBatch) apply(result *contract.TurnEnded) bool {
-	if b.calls == 0 || len(b.posts) != b.calls {
+	if b.calls == 0 || b.ended != b.calls || len(b.posts) == 0 {
 		return false
 	}
 	result.Final, result.EndPosts = "", b.posts

@@ -35,6 +35,10 @@ func main() {
 }
 
 func newRootCmd() *cobra.Command {
+	return newRootCmdForScope(detectCLIScope(defaultSocket()))
+}
+
+func newRootCmdForScope(scope cliScope) *cobra.Command {
 	root := &cobra.Command{
 		Use:          "dyna",
 		Short:        "Dyna agent harness",
@@ -103,5 +107,6 @@ func newRootCmd() *cobra.Command {
 			}
 		}
 	}
+	applyHelpScope(root, scope)
 	return root
 }

@@ -136,7 +136,15 @@ func (c *Client) post(ctx context.Context, method contract.Method, body []byte) 
 	return postPinned(ctx, c.http, method, body, "")
 }
 
+func (c *Client) postWithHeaders(ctx context.Context, method contract.Method, body []byte, headers map[string]string) ([]byte, error) {
+	return postPinnedHeaders(ctx, c.http, method, body, "", headers)
+}
+
 func postPinned(ctx context.Context, client *http.Client, method contract.Method, body []byte, turn contract.TurnID) ([]byte, error) {
+	return postPinnedHeaders(ctx, client, method, body, turn, nil)
+}
+
+func postPinnedHeaders(ctx context.Context, client *http.Client, method contract.Method, body []byte, turn contract.TurnID, headers map[string]string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://dyna/v1/"+string(method), bytes.NewReader(body))
 	if err != nil {
 		return nil, err
@@ -144,6 +152,9 @@ func postPinned(ctx context.Context, client *http.Client, method contract.Method
 	req.Header.Set("Content-Type", "application/json")
 	if turn != "" {
 		req.Header.Set(contract.TurnHeader, string(turn))
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -423,7 +434,17 @@ func (c *Client) ComputeAnswer(ctx context.Context, answer contract.ComputeAnswe
 	if err != nil {
 		return err
 	}
-	_, err = c.postUntilAnswered(ctx, contract.MethodComputeAnswer, body)
+	var headers map[string]string
+	if answer.Tool != nil && (len(answer.Tool.EndPosts) > 0 || answer.Tool.TaskCompleted != "") {
+		headers = map[string]string{}
+		if encoded := contract.FormatEndPosts(answer.Tool.EndPosts); encoded != "" {
+			headers[contract.EndPostsHeader] = encoded
+		}
+		if answer.Tool.TaskCompleted != "" {
+			headers[contract.TaskCompletedHeader] = string(answer.Tool.TaskCompleted)
+		}
+	}
+	_, err = c.postUntilAnsweredHeaders(ctx, contract.MethodComputeAnswer, body, headers)
 	return err
 }
 
@@ -431,8 +452,12 @@ func (c *Client) ComputeAnswer(ctx context.Context, answer contract.ComputeAnswe
 // An engine refusal is an answer too, even when its code is unavailable.
 // Only for requests whose identity the engine checks before doing work.
 func (c *Client) postUntilAnswered(ctx context.Context, method contract.Method, body []byte) ([]byte, error) {
+	return c.postUntilAnsweredHeaders(ctx, method, body, nil)
+}
+
+func (c *Client) postUntilAnsweredHeaders(ctx context.Context, method contract.Method, body []byte, headers map[string]string) ([]byte, error) {
 	for delay := (backoff{}); ; {
-		data, err := c.post(ctx, method, body)
+		data, err := c.postWithHeaders(ctx, method, body, headers)
 		var rejected apiError
 		if err == nil || errors.As(err, &rejected) || !delay.wait(ctx) {
 			return data, err

@@ -28,11 +28,23 @@ type Dispatcher interface {
 	Call(context.Context, contract.ToolRequest) contract.ToolResult
 }
 
+// SessionCallSocket is a per-bash-invocation CLI socket bound to (turn, call, root) outside the shell process.
+type SessionCallSocket struct {
+	Socket string
+	// Seal ends foreground signal eligibility and returns any engine-verified signals recorded during the call.
+	Seal func() (endPosts []contract.EventID, taskCompleted contract.TurnID)
+	// Close closes and removes the socket once the spawned process exits.
+	Close func()
+}
+
 // Executor runs the workspace tool calls of every tool user in its box on the box's one job server.
 type Executor struct {
 	// AgentShell is what runs ahead of each of a workflow agent's commands: its CLI socket, bound to the agent and closed
 	// when ctx ends, and the build lock's shims. Nil runs no agent's command.
 	AgentShell func(ctx context.Context, agent contract.AgentID) (string, error)
+	// SessionShell opens a per-bash-call CLI proxy socket for a session's local bash command so turn signals and tool call
+	// attribution are bound outside the shell environment and stdout.
+	SessionShell func(turn contract.TurnID, call, root string, canEndTurn bool) (*SessionCallSocket, error)
 
 	shell *shell.Server
 
@@ -115,7 +127,22 @@ func (e *Executor) Call(ctx context.Context, scope contract.ToolScope, req contr
 		if run.Host == "" && !filepath.IsAbs(run.Cwd) {
 			run.Cwd = filepath.Join(scope.Dir, run.Cwd)
 		}
+		var callSock *SessionCallSocket
+		if run.Host == "" && e.SessionShell != nil {
+			var err error
+			callSock, err = e.SessionShell(req.Turn, req.Call, req.Root, req.CanEndTurn)
+			if err != nil {
+				return contract.ToolResult{Error: "the CLI call socket did not start, so the command did not run: " + err.Error()}
+			}
+			run.Env = []string{"DYNA_SOCKET=" + callSock.Socket}
+			run.OnExit = callSock.Close
+		}
 		answer, err := e.shell.Run(ctx, run)
+		var endPosts []contract.EventID
+		var taskCompleted contract.TurnID
+		if callSock != nil {
+			endPosts, taskCompleted = callSock.Seal()
+		}
 		if err != nil && ctx.Err() != nil {
 			return contract.ToolResult{Error: shell.AbortedNote}
 		}
@@ -123,7 +150,10 @@ func (e *Executor) Call(ctx context.Context, scope contract.ToolScope, req contr
 			return contract.ToolResult{Error: err.Error()}
 		}
 		answer.Waits = scope.Worker
-		return jobResult(answer, true)
+		out := jobResult(answer, true)
+		out.EndPosts = endPosts
+		out.TaskCompleted = taskCompleted
+		return out
 	case "job":
 		var call shell.JobCall
 		if err := json.Unmarshal(args, &call); err != nil {

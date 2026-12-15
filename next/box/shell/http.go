@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/resident-labs/dyna/contract"
 )
@@ -60,7 +61,16 @@ func invalid(message string) refusal {
 
 // Run is the bash tool: it starts a command and returns when it ends, at the foreground limit, when a message arrives or
 // when ctx ends. A command still running then goes on as a background job.
-func (s *Server) Run(ctx context.Context, run Run) (Result, error) {
+func (s *Server) Run(ctx context.Context, run Run) (_ Result, err error) {
+	if run.OnExit != nil {
+		cleanup := sync.OnceFunc(run.OnExit)
+		run.OnExit = cleanup
+		defer func() {
+			if err != nil {
+				cleanup()
+			}
+		}()
+	}
 	if strings.TrimSpace(run.Command) == "" {
 		return Result{}, invalid("command is required (fields: command, cwd, host, description, timeout)")
 	}

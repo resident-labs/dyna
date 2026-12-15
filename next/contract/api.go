@@ -725,10 +725,12 @@ type PostRequest struct {
 	VisualUpdate   EventID      `json:"visualUpdate,omitempty"` // original visual ID, for a new version
 	VisualReply    EventID      `json:"visualReply,omitempty"`  // visual version this post answers
 	Forward        EventID      `json:"forward,omitempty"`      // a post to quote under "Forwarded from"; Text is the sender's note
+	EndTurn        bool         `json:"endTurn,omitempty"`      // session asks for engine-verified turn completion on this post
 }
 type PostResponse struct {
-	Event EventID `json:"event"`
-	Seq   int64   `json:"seq"`
+	Event     EventID `json:"event"`
+	Seq       int64   `json:"seq"`
+	EndedTurn TurnID  `json:"endedTurn,omitempty"` // set by the engine when a session's endTurn post succeeded on its active turn
 }
 type SessionSearchRequest struct {
 	Query string `json:"query"`
@@ -972,6 +974,8 @@ const MaxModelRetryAfterSeconds = 3600
 const MaxModelQuotaResetSeconds = 31 * 24 * 3600
 
 type TurnOutputRequest struct {
+	// The runtime channel may still hold a replay of this turn. Set only by the engine.
+	AwaitReplay    bool         `json:"-"`
 	DataAttachment *int         `json:"-"`
 	Data           JSONData     `json:"data,omitempty"`
 	Attachments    []Attachment `json:"-"`
@@ -1287,6 +1291,7 @@ type ConversationStart struct {
 }
 
 type TurnStart struct {
+	Replay            bool               `json:"-"`                      // engine-only: an existing turn being sent again
 	Instructions      string             `json:"instructions,omitempty"` // current engine preamble, even when the worker survives a restart
 	Conversation      *ConversationStart `json:"conversation,omitempty"`
 	Sections          []ContextSection   `json:"sections"`
@@ -1310,6 +1315,7 @@ const (
 )
 
 type TurnSteer struct {
+	Turn      TurnID     `json:"-"` // engine-only owner of the queued input
 	Input     TurnInput  `json:"input"`
 	Queue     TurnQueue  `json:"queue"`
 	Interrupt *Interrupt `json:"interrupt,omitempty"` // actual sender checked by the engine against the receiving session's tree

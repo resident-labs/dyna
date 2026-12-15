@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -13,7 +14,7 @@ import (
 func issueCommand(getClient func() client) *cobra.Command {
 	issue := &cobra.Command{Use: "issue"}
 	var repo, room, session string
-	var all bool
+	var all, asJSON bool
 	number := func(arg string) (int, error) {
 		n, err := strconv.Atoi(arg)
 		if err != nil || n <= 0 {
@@ -30,6 +31,9 @@ func issueCommand(getClient func() client) *cobra.Command {
 		if err != nil {
 			return err
 		}
+		if asJSON {
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(r)
+		}
 		for _, i := range r.Issues {
 			if err := printIssue(cmd, i); err != nil {
 				return err
@@ -39,6 +43,7 @@ func issueCommand(getClient func() client) *cobra.Command {
 	}}
 	list.Flags().StringVar(&room, "room", "", "Room id (default: the session's room, or every room for the owner)")
 	list.Flags().BoolVar(&all, "all", false, "Also list closed issues")
+	list.Flags().BoolVar(&asJSON, "json", false, "Print the full response as JSON")
 	status := &cobra.Command{Use: "status NUMBER", Args: cobra.ExactArgs(1), Short: "Show a tracked issue as of the last change told", RunE: func(cmd *cobra.Command, args []string) error {
 		n, err := number(args[0])
 		if err != nil {
@@ -48,8 +53,12 @@ func issueCommand(getClient func() client) *cobra.Command {
 		if err != nil {
 			return err
 		}
+		if asJSON {
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(r)
+		}
 		return printIssue(cmd, r.Issue)
 	}}
+	status.Flags().BoolVar(&asJSON, "json", false, "Print the full response as JSON")
 	track := &cobra.Command{Use: "track NUMBER", Args: cobra.ExactArgs(1), Short: "Track an issue and wake its session when it changes", RunE: func(cmd *cobra.Command, args []string) error {
 		n, err := number(args[0])
 		if err != nil {
@@ -59,10 +68,14 @@ func issueCommand(getClient func() client) *cobra.Command {
 		if err != nil {
 			return err
 		}
+		if asJSON {
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(r)
+		}
 		return printIssue(cmd, r.Issue)
 	}}
 	track.Flags().StringVar(&room, "room", "", "Owner only: room whose root owns the issue")
 	track.Flags().StringVar(&session, "session", "", "Owner only: session id that owns the issue")
+	track.Flags().BoolVar(&asJSON, "json", false, "Print the full response as JSON")
 	untrack := &cobra.Command{Use: "untrack NUMBER", Args: cobra.ExactArgs(1), Short: "Stop tracking an issue", RunE: func(cmd *cobra.Command, args []string) error {
 		n, err := number(args[0])
 		if err != nil {

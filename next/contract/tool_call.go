@@ -1,6 +1,42 @@
 package contract
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"strings"
+)
+
+// Side headers carry turn-completion opt-in and verified signals across HTTP legs so older strict JSON decoders
+// on /v1/tool.call and /v1/compute.answer stay backwards-compatible across rollbacks.
+const (
+	CanEndTurnHeader    = "X-Dyna-Can-End-Turn"
+	EndPostsHeader      = "X-Dyna-End-Posts"
+	TaskCompletedHeader = "X-Dyna-Task-Completed"
+)
+
+// FormatEndPosts encodes engine-verified end-turn post IDs for EndPostsHeader.
+func FormatEndPosts(ids []EventID) string {
+	parts := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if id != "" {
+			parts = append(parts, string(id))
+		}
+	}
+	return strings.Join(parts, ",")
+}
+
+// ParseEndPosts decodes EndPostsHeader into non-empty EventIDs.
+func ParseEndPosts(raw string) []EventID {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	var ids []EventID
+	for part := range strings.SplitSeq(raw, ",") {
+		if part = strings.TrimSpace(part); part != "" {
+			ids = append(ids, EventID(part))
+		}
+	}
+	return ids
+}
 
 // ToolRequest is one call of a box's workspace tools (read, write, edit, bash, job) as a model harness makes it, wherever
 // the model runs. It names no box, folder or rights: whoever dispatches it adds a ToolScope from the conversation's binding,
@@ -19,6 +55,9 @@ type ToolRequest struct {
 	ImageResize *ImageResize `json:"imageResize,omitempty"`
 	// TextOnly is a model that takes no images: read says the image it returns is left out of the model's request.
 	TextOnly bool `json:"textOnly,omitempty"`
+	// CanEndTurn is carried out-of-band via CanEndTurnHeader on /v1/tool.call (and ComputeCall.CanEndTurn to boxes)
+	// so older strict /v1/tool.call decoders never reject ordinary bash calls.
+	CanEndTurn bool `json:"-"`
 }
 
 // ImageResize is the largest image a model takes.
@@ -53,6 +92,10 @@ type ToolResult struct {
 	// Error is a call that failed with no result: bad arguments, a refusal, a cancelled wait. The harness reports it as its
 	// own tool error.
 	Error string `json:"error,omitempty"`
+	// EndPosts and TaskCompleted are carried out-of-band via HTTP side headers so strict older /v1/compute.answer
+	// and /v1/tool.call decoders stay compatible across rollbacks.
+	EndPosts      []EventID `json:"-"`
+	TaskCompleted TurnID    `json:"-"`
 }
 
 // ToolContent is one block of a result: text, or an image with its bytes, base64-encoded.
@@ -76,6 +119,8 @@ type ComputeCall struct {
 	Turn      TurnID    `json:"turn"`
 	// Tool runs a workspace tool. A box runs one (Turn, Call) once: a call sent again gets the result of the first.
 	Tool *ToolRequest `json:"tool,omitempty"`
+	// CanEndTurn carries the worker's CanEndTurnHeader opt-in for direct PiG bash calls.
+	CanEndTurn bool `json:"canEndTurn,omitempty"`
 	// Cancel stops waiting for the turn's tool call of that Call, as a stopped turn does: a command it started goes on as a job.
 	Cancel string `json:"cancel,omitempty"`
 	// StepAside moves the box's foreground commands to the background for a message the harness took.

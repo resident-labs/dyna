@@ -183,7 +183,7 @@ func TestAgentShellOverridesSessionGH(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := exec.Command("sh", "-c", prefix+`; printf %s "$GH_CONFIG_DIR"`).Output()
+	out, err := exec.Command("sh", "-c", prefix+`; test "$DYNA_CLI_SCOPE" = agent && test -S "$DYNA_SOCKET" && printf %s "$GH_CONFIG_DIR"`).Output()
 	if err != nil || string(out) == parent {
 		t.Fatalf("worker GH_CONFIG_DIR %q: %v", out, err)
 	}

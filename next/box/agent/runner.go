@@ -69,6 +69,7 @@ type Runner struct {
 	compactTokens int
 	mu            sync.Mutex
 	active        contract.TurnID
+	acknowledged  contract.TurnID // last turn whose output this process saw accepted
 	settling      bool
 	opening       bool // reconnecting before binding; no ledger is valid yet
 	sent          map[contract.DeliverySeq]struct{}
@@ -289,8 +290,13 @@ func (r *Runner) start(ctx context.Context, start contract.TurnStart) error {
 		return fmt.Errorf("turn has no inputs")
 	}
 	r.mu.Lock()
-	active, settling, opening := r.active, r.settling, r.opening
+	active, settling, opening, acknowledged := r.active, r.settling, r.opening, r.acknowledged
 	r.mu.Unlock()
+	// The channel and the outgoing queue reconnect independently. A replay
+	// already in flight can arrive after the queued result was acknowledged.
+	if acknowledged != "" && acknowledged == start.Turn {
+		return nil
+	}
 	if active != "" && active != start.Turn {
 		if settling {
 			return errTurnSettling
@@ -342,7 +348,6 @@ func (r *Runner) start(ctx context.Context, start contract.TurnStart) error {
 	var readyOnce sync.Once
 	started := func() { readyOnce.Do(func() { close(ready) }) }
 	r.turns.Go(func() {
-		defer started()
 		defer stopAttach()
 		var result contract.TurnEnded
 		var err error
@@ -494,6 +499,9 @@ func (r *Runner) start(ctx context.Context, start contract.TurnStart) error {
 				}
 			}
 		}
+		// A named stop can be waiting for a prompt that failed preflight.
+		// Release that reader before settlement needs its next channel GET.
+		started()
 		// Settling comes first, so no steer starts another flush while this one ends.
 		r.mu.Lock()
 		r.settling = true
@@ -705,6 +713,7 @@ func (r *Runner) finish(ctx context.Context, result contract.TurnEnded) error {
 		return err
 	}
 	r.mu.Lock()
+	r.acknowledged = r.active
 	r.active = ""
 	r.opening = false
 	r.settling = false

@@ -63,12 +63,35 @@ type process interface {
 type execProcess struct{ cmd *exec.Cmd }
 
 func startBash(command, cwd, callID string, out io.Writer) (process, error) {
+	return startBashEnv(command, cwd, callID, nil, out)
+}
+
+func startBashEnv(command, cwd, callID string, extraEnv []string, out io.Writer) (process, error) {
 	// exec skips its own check of Dir when SysProcAttr is set, and leaves a bare "no such file". %q shows a zero-width character.
 	if _, err := os.Stat(cwd); cwd != "" && err != nil {
 		return nil, invalid(fmt.Sprintf("cwd %q does not exist", cwd))
 	}
 	cmd := exec.Command("bash", "-c", command)
-	cmd.Env = append(os.Environ(), contract.ToolCallIDEnv+"="+callID)
+	overrides := make(map[string]struct{}, len(extraEnv)+1)
+	overrides[contract.ToolCallIDEnv] = struct{}{}
+	for _, kv := range extraEnv {
+		if k, _, ok := strings.Cut(kv, "="); ok {
+			overrides[k] = struct{}{}
+		}
+	}
+	base := os.Environ()
+	env := make([]string, 0, len(base)+len(extraEnv)+1)
+	for _, kv := range base {
+		if k, _, ok := strings.Cut(kv, "="); ok {
+			if _, replaced := overrides[k]; replaced {
+				continue
+			}
+		}
+		env = append(env, kv)
+	}
+	env = append(env, contract.ToolCallIDEnv+"="+callID)
+	env = append(env, extraEnv...)
+	cmd.Env = env
 	cmd.Dir, cmd.Stdout, cmd.Stderr = cwd, out, out
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.WaitDelay = time.Second // a background child that keeps the pipe open must not hold the job
@@ -273,6 +296,8 @@ type Run struct {
 	Host        contract.HostName `json:"host"`    // empty: this box
 	Timeout     int               `json:"timeout"` // seconds; 0: none in the box, the engine's default on a host
 	ClientID    string            `json:"-"`       // set by the job server for a host run, which HostStop names
+	Env         []string          `json:"-"`       // extra environment variables injected by compute (never model input)
+	OnExit      func()            `json:"-"`       // called once when the process finishes or fails to start
 }
 
 func timeoutNote(seconds int) string { return fmt.Sprintf("stopped after its %d s timeout", seconds) }
@@ -290,10 +315,11 @@ type Config struct {
 	// HostStop asks the engine to stop the run that Host started with that client ID.
 	HostStop func(ctx context.Context, clientID string) error
 
-	newID  func() contract.ShellJobID
-	start  func(command, cwd, callID string, out io.Writer) (process, error)
-	now    func() time.Time             // the clock for a job's start and end
-	sample func(int) map[int]procSample // the processes of a group, by pid
+	newID       func() contract.ShellJobID
+	start       func(command, cwd, callID string, out io.Writer) (process, error)
+	customStart bool
+	now         func() time.Time             // the clock for a job's start and end
+	sample      func(int) map[int]procSample // the processes of a group, by pid
 }
 
 // Server owns the box's jobs. They outlive any Pi process.
@@ -316,6 +342,8 @@ func New(cfg Config) *Server {
 	}
 	if cfg.start == nil {
 		cfg.start = startBash
+	} else {
+		cfg.customStart = true
 	}
 	if cfg.now == nil {
 		cfg.now = time.Now
@@ -400,7 +428,15 @@ func (s *Server) run(cancel <-chan struct{}, r Run) (*job, error) {
 		proc = s.startHost(r, j)
 	} else {
 		var err error
-		if proc, err = s.cfg.start(r.Command, r.Cwd, r.CallID, j); err != nil {
+		if len(r.Env) > 0 && s.cfg.customStart == false {
+			proc, err = startBashEnv(r.Command, r.Cwd, r.CallID, r.Env, j)
+		} else {
+			proc, err = s.cfg.start(r.Command, r.Cwd, r.CallID, j)
+		}
+		if err != nil {
+			if r.OnExit != nil {
+				r.OnExit()
+			}
 			return nil, err
 		}
 	}
@@ -410,6 +446,9 @@ func (s *Server) run(cancel <-chan struct{}, r Run) (*job, error) {
 	s.mu.Unlock()
 	go func() {
 		code, signal := proc.Wait()
+		if r.OnExit != nil {
+			r.OnExit()
+		}
 		j.mu.Lock()
 		j.exit, j.finished, j.ended = code, true, s.cfg.now()
 		j.end = &contract.ShellJobEnd{Kind: contract.ShellJobExited, Code: code}

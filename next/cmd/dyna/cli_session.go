@@ -44,22 +44,40 @@ func sessionCommand(getClient func() client) *cobra.Command {
 		}
 		return err
 	}})
-	var roomID, parent string
+	var roomID, parent, clientID, briefFile string
+	var startJSON bool
 	var f sessionStartFlags
 	start := &cobra.Command{Use: "start", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		brief := f.brief
+		if briefFile != "" {
+			if cmd.Flags().Changed("brief") {
+				return fmt.Errorf("pass either --brief or --brief-file, not both")
+			}
+			var err error
+			if brief, err = readFileOrStdin(cmd, briefFile); err != nil {
+				return err
+			}
+		}
 		r, err := getClient().SessionStart(cmd.Context(), contract.SessionStartRequest{
-			Room: contract.RoomID(roomID), Parent: contract.SessionID(parent),
+			ClientID: clientID, Room: contract.RoomID(roomID), Parent: contract.SessionID(parent),
 			Name: f.name, Repo: contract.RepoName(f.repo), Profile: contract.ProfileName(f.profile),
-			Goal: f.goal, DoneWhen: f.doneWhen, Brief: f.brief, Size: contract.BoxSizeName(f.size),
+			Goal: f.goal, DoneWhen: f.doneWhen, Brief: brief, Size: contract.BoxSizeName(f.size),
 			SameHost: f.sameHost, Host: contract.HostName(f.host), GPU: contract.GPUGiB(f.gpu), Compose: f.compose,
 		})
-		if err == nil {
-			_, err = fmt.Fprintln(cmd.OutOrStdout(), r.Session)
+		if err != nil {
+			return err
 		}
+		if startJSON {
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(r)
+		}
+		_, err = fmt.Fprintln(cmd.OutOrStdout(), r.Session)
 		return err
 	}}
 	start.Flags().StringVar(&roomID, "room", "", "Room ID")
 	start.Flags().StringVar(&parent, "parent", "", "Parent session ID")
+	start.Flags().StringVar(&clientID, "client-id", "", "Retry key: the same key returns the first session")
+	start.Flags().StringVar(&briefFile, "brief-file", "", "Read the brief from a file, or '-' for stdin")
+	start.Flags().BoolVar(&startJSON, "json", false, "Print full JSON response ({session, box}) instead of the session ID alone")
 	f.bind(start)
 	closeCmd := &cobra.Command{Use: "close SESSION", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		closed, err := getClient().SessionClose(cmd.Context(), contract.SessionCloseRequest{Session: contract.SessionID(args[0])})
@@ -136,13 +154,34 @@ func sessionCommand(getClient func() client) *cobra.Command {
 		_, err := getClient().SessionClear(cmd.Context(), contract.SessionClearRequest{Session: contract.SessionID(args[0])})
 		return err
 	}}
-	session.AddCommand(&cobra.Command{Use: "list ROOM", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-		result, err := getClient().SessionList(cmd.Context(), contract.SessionListRequest{Room: contract.RoomID(args[0])})
+	var listRoom, listParent, listAfter string
+	var listLimit int
+	var listJSON bool
+	listCmd := &cobra.Command{Use: "list [ROOM]", Args: cobra.MaximumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		room, err := resolveOptionalRoom(args, listRoom)
 		if err != nil {
 			return err
 		}
+		result, err := getClient().SessionList(cmd.Context(), contract.SessionListRequest{
+			Room:   room,
+			Parent: contract.SessionID(listParent),
+			Limit:  listLimit,
+			After:  contract.SessionID(listAfter),
+		})
+		if err != nil {
+			return err
+		}
+		if listJSON {
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(result)
+		}
 		return json.NewEncoder(cmd.OutOrStdout()).Encode(result.Sessions)
-	}}, &cobra.Command{Use: "responsibilities SESSION", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+	}}
+	listCmd.Flags().StringVar(&listRoom, "room", "", "Room ID or name (default: yours inside a box)")
+	listCmd.Flags().StringVar(&listParent, "parent", "", "List only this session's children")
+	listCmd.Flags().IntVar(&listLimit, "limit", 0, "Maximum sessions to return (default 25 for a session)")
+	listCmd.Flags().StringVar(&listAfter, "after", "", "Pagination cursor from a previous --json result's next field")
+	listCmd.Flags().BoolVar(&listJSON, "json", false, "Print full JSON response ({sessions, next}) including the pagination cursor")
+	session.AddCommand(listCmd, &cobra.Command{Use: "responsibilities SESSION", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		result, err := getClient().SessionResponsibilities(cmd.Context(), contract.SessionResponsibilitiesRequest{Session: contract.SessionID(args[0])})
 		if err != nil {
 			return err
