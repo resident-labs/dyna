@@ -7,6 +7,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -49,8 +51,6 @@ type Executor struct {
 	MCPMount string
 	// MCPRunDir is the resolved recursive-bind mount root (default "/run/dyna/mcpfs"), also checked on workflow-agent file calls.
 	MCPRunDir string
-	// CheckAgentMCPPath validates a workflow agent's file access under MCPMount/MCPRunDir (relative path, "." for root).
-	CheckAgentMCPPath func(scope contract.ToolScope, relPath string) error
 
 	shell *shell.Server
 
@@ -221,12 +221,9 @@ func (e *Executor) checkAgentFileScope(scope contract.ToolScope, tool string, ar
 		Path string `json:"path"`
 	}
 	_ = json.Unmarshal(args, &target)
-	p := strings.TrimSpace(target.Path)
-	if p == "" {
-		p = scope.Dir
-	}
-	if !filepath.IsAbs(p) {
-		p = filepath.Join(scope.Dir, p)
+	p, perr := normalizePiGPath(target.Path, scope.Dir)
+	if perr != nil {
+		return perr
 	}
 	cleaned := filepath.Clean(p)
 	resolved := resolvePathBestEffort(p)
@@ -241,9 +238,6 @@ func (e *Executor) checkAgentFileScope(scope contract.ToolScope, tool string, ar
 				if isReadOnlyAgent(scope.Tools) {
 					return fmt.Errorf("a read-only workflow agent cannot read %s", root)
 				}
-				if e.CheckAgentMCPPath != nil {
-					return e.CheckAgentMCPPath(scope, filepath.ToSlash(rel))
-				}
 				return nil
 			}
 			// Read-only workflow agents must not traverse a parent directory (e.g. /box or /run/dyna)
@@ -256,6 +250,39 @@ func (e *Executor) checkAgentFileScope(scope contract.ToolScope, tool string, ar
 		}
 	}
 	return nil
+}
+
+// normalizePiGPath mirrors PiG's resolveToCwd path normalization (@ prefix stripping,
+// file:// URL decoding, ~ home expansion, and relative resolution against cwd) so
+// workflow-agent scope checks can never disagree with PiG's file tools.
+func normalizePiGPath(raw, cwd string) (string, error) {
+	p := strings.TrimSpace(raw)
+	if p == "" {
+		return cwd, nil
+	}
+	p = strings.TrimPrefix(p, "@")
+	if strings.HasPrefix(p, "file://") {
+		u, err := url.Parse(p)
+		if err != nil || u.Path == "" {
+			return "", fmt.Errorf("invalid file URL path %q", raw)
+		}
+		p = u.Path
+	}
+	if p == "~" || strings.HasPrefix(p, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		if p == "~" {
+			p = home
+		} else {
+			p = filepath.Join(home, p[2:])
+		}
+	}
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(cwd, p)
+	}
+	return filepath.Clean(p), nil
 }
 
 // ResolvePathBestEffort resolves symlinks along the deepest existing prefix of p.

@@ -390,29 +390,39 @@ func (m *mcpCatalog) publishLoop(ctx context.Context) {
 
 // Run starts the serialized catalog publisher and keeps the lazy resource bridge connected to
 // /run/dyna/mcpfs/mcpfs.sock. Bundles are reloaded ONLY after a successful bridge connect/reconnect,
-// never on failed dial loops.
+// never on failed dial loops. If a previously-connected host daemon disconnects and cannot be
+// reached again, it notifies the session once that /box/mcp requires a box refresh/recreate.
 func (m *mcpCatalog) Run(ctx context.Context) {
 	if m.client == nil {
 		return
 	}
 	m.pubOnce.Do(func() { go m.publishLoop(ctx) })
+	everConnected := false
+	notifiedDrop := false
 	for {
 		if ctx.Err() != nil {
 			return
 		}
 		onConnect := func() {
+			everConnected = true
 			if len(m.bundles) > 0 || m.loadFn != nil {
 				go func() { _ = m.Refresh(ctx) }()
 			} else {
 				m.wakePublish()
 			}
 		}
-		err := m.client.ServeResourcesOnConnect(ctx, onConnect, func(rctx context.Context, server, uri string) ([]byte, error) {
+		err := m.client.ServeResourcesWithBinding(ctx, onConnect, func(rctx context.Context, server, catalogBinding, uri string) ([]byte, error) {
 			srv, ok := m.compute.GetMCP(server)
 			if !ok || srv.RootOnly {
 				return nil, os.ErrPermission
 			}
-			wantBinding := srv.Binding
+			// Preserve the catalog's recorded incarnation binding when present so a lagged
+			// FUSE read never authorizes against a replacement server of the same name.
+			reqBinding := catalogBinding
+			if reqBinding == "" {
+				reqBinding = srv.Binding
+			}
+			wantBinding := reqBinding
 			if m.authFn != nil {
 				auth, problem := m.authFn(rctx, contract.MCPAuthorizeRequest{
 					Workspace:  m.workspace,
@@ -420,7 +430,7 @@ func (m *mcpCatalog) Run(ctx context.Context) {
 					Action:     "read",
 					Server:     server,
 					URI:        uri,
-					Binding:    srv.Binding,
+					Binding:    reqBinding,
 				})
 				if problem != nil || !auth.Allowed {
 					if problem != nil {
@@ -437,6 +447,14 @@ func (m *mcpCatalog) Run(ctx context.Context) {
 		}
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			log.Printf("mcpfs resource bridge: %v", err)
+		}
+		if everConnected && !notifiedDrop {
+			notifiedDrop = true
+			msg := "The host /box/mcp daemon disconnected; refresh or recreate this box to restore /box/mcp."
+			log.Print(msg)
+			if m.notice != nil {
+				m.notice(msg)
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -487,9 +505,7 @@ func ensureMCPSymlink(linkPath, targetPath string) (string, error) {
 			if cur, rerr := os.Readlink(linkPath); rerr == nil && cur == targetPath {
 				return "", nil
 			}
-			if rerr := os.Remove(linkPath); rerr != nil {
-				return "", rerr
-			}
+			return fmt.Sprintf("preserved existing symlink %s; /box/mcp link skipped (move it aside and refresh to enable /box/mcp)", linkPath), nil
 		case existing.IsDir():
 			entries, derr := os.ReadDir(linkPath)
 			if derr != nil {
@@ -532,6 +548,67 @@ func checkAgentAttachmentPath(path, dir, mcpMount, mcpRunDir string) error {
 		}
 	}
 	return nil
+}
+
+// wireBoxMCPHandlers binds Client's box-local /v1/mcp.{invoke,read,catalog} endpoints
+// to live engine authorization (client.MCPAuthorize) and box-local computeCalls / mcpCat.
+func wireBoxMCPHandlers(client *Client, boxCtx context.Context, workspace string, computeCalls *compute.Server, mcpCat *mcpCatalog) {
+	client.workspace = workspace
+	client.mcpInvoke = func(rctx context.Context, authReq contract.MCPAuthorizeRequest, req contract.MCPInvokeRequest) (contract.MCPInvokeResponse, *contract.Error) {
+		// Preserve an explicit binding carried by a mounted /box/mcp tool script so a lagged
+		// script cannot silently authorize against a replacement server; fill locally for direct CLI calls.
+		if req.Binding != "" {
+			authReq.Binding = req.Binding
+		} else if srv, ok := computeCalls.GetMCP(req.Server); ok {
+			authReq.Binding = srv.Binding
+		}
+		auth, problem := client.MCPAuthorize(rctx, authReq)
+		if problem != nil {
+			return contract.MCPInvokeResponse{}, problem
+		}
+		if !auth.Allowed {
+			return contract.MCPInvokeResponse{}, &contract.Error{Code: contract.ErrForbidden, Message: "MCP invocation denied"}
+		}
+		return computeCalls.CallTool(rctx, boxCtx, req.Server, req.Tool, req.Arguments, auth.RootOnly, auth.Binding)
+	}
+	client.mcpRead = func(rctx context.Context, authReq contract.MCPAuthorizeRequest, req contract.MCPReadRequest) (contract.MCPReadResponse, *contract.Error) {
+		if srv, ok := computeCalls.GetMCP(req.Server); ok {
+			authReq.Binding = srv.Binding
+		}
+		auth, problem := client.MCPAuthorize(rctx, authReq)
+		if problem != nil {
+			return contract.MCPReadResponse{}, problem
+		}
+		if !auth.Allowed {
+			return contract.MCPReadResponse{}, &contract.Error{Code: contract.ErrForbidden, Message: "MCP resource read denied"}
+		}
+		data, rerr := computeCalls.ReadResource(rctx, boxCtx, req.Server, req.URI, auth.RootOnly, auth.Binding)
+		if rerr != nil {
+			if errors.Is(rerr, os.ErrNotExist) {
+				return contract.MCPReadResponse{}, &contract.Error{Code: contract.ErrNotFound, Message: rerr.Error()}
+			}
+			if errors.Is(rerr, os.ErrPermission) {
+				return contract.MCPReadResponse{}, &contract.Error{Code: contract.ErrForbidden, Message: rerr.Error()}
+			}
+			return contract.MCPReadResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: rerr.Error()}
+		}
+		return contract.MCPReadResponse{Data: data}, nil
+	}
+	client.mcpCatalog = func(rctx context.Context, authReq contract.MCPAuthorizeRequest, _ contract.MCPCatalogRequest) (contract.MCPCatalogResponse, *contract.Error) {
+		auth, problem := client.MCPAuthorize(rctx, authReq)
+		if problem != nil {
+			return contract.MCPCatalogResponse{}, problem
+		}
+		if !auth.Allowed {
+			return contract.MCPCatalogResponse{}, &contract.Error{Code: contract.ErrForbidden, Message: "MCP catalog access denied"}
+		}
+		servers := mcpCat.AuthorizedCatalog(auth.AllowedServers)
+		raw, merr := json.Marshal(servers)
+		if merr != nil {
+			return contract.MCPCatalogResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: merr.Error()}
+		}
+		return contract.MCPCatalogResponse{Servers: raw}, nil
+	}
 }
 
 // MCPAuthorize asks the engine to authorize and audit one box-local MCP operation

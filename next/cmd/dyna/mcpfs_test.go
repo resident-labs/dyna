@@ -100,12 +100,12 @@ func TestMCPInvokeReadShowAndSearchCLI(t *testing.T) {
 		return stdout.String(), stderr.String(), err
 	}
 
-	// 1. Prefer structuredContent (compact via --fields).
-	out, stderr, err := runCLI(scopeBox, "mcp", "invoke", "--server", "docs", "--tool", "lookup", "--fields", "count", "integer", "7")
+	// 1. Prefer structuredContent (compact via --fields) and forward optional --binding.
+	out, stderr, err := runCLI(scopeBox, "mcp", "invoke", "--server", "docs", "--tool", "lookup", "--binding", "bind-1", "--fields", "count", "integer", "7")
 	if err != nil {
 		t.Fatalf("mcp invoke failed: %v stderr=%s", err, stderr)
 	}
-	if got.Server != "docs" || got.Tool != "lookup" || string(got.Arguments) != `{"count":7}` {
+	if got.Server != "docs" || got.Tool != "lookup" || got.Binding != "bind-1" || string(got.Arguments) != `{"count":7}` {
 		t.Fatalf("unexpected invoke request: %+v", got)
 	}
 	if out != "{\"n\":7}\n" {
@@ -174,7 +174,7 @@ func TestMCPInvokeReadShowAndSearchCLI(t *testing.T) {
 		t.Fatalf("mcp show secret rotate output = %q err=%v", out, err)
 	}
 
-	// 11. mcp search via mounted script file (local, no engine roundtrip).
+	// 11. mcp search via mounted script file and explicit --index (local, no engine roundtrip).
 	script := filepath.Join(dir, "search")
 	content := "#!/bin/bash\nexec dyna mcp search \"$0\" \"$@\"\n#[\"tools/lookup\",\"lookup\\u0000lookup\\u0000look up docs\"]\n#[\"resources/docs/guide.md\",\"guide.md\\u0000guide\\u0000manual\"]\n"
 	if err := os.WriteFile(script, []byte(content), 0o755); err != nil {
@@ -184,11 +184,20 @@ func TestMCPInvokeReadShowAndSearchCLI(t *testing.T) {
 	if err != nil || strings.TrimSpace(out) != "tools/lookup" {
 		t.Fatalf("mcp search script: out=%q stderr=%q err=%v", out, stderr, err)
 	}
+	out, stderr, err = runCLI(scopeBox, "mcp", "search", "--index", script, "--tools", "lookup")
+	if err != nil || strings.TrimSpace(out) != "tools/lookup" {
+		t.Fatalf("mcp search --index: out=%q stderr=%q err=%v", out, stderr, err)
+	}
 
-	// 12. Direct `dyna mcp search` queries /v1/mcp.catalog (covering root-only servers for root!).
+	// 12. Direct `dyna mcp search` queries /v1/mcp.catalog even when query matches an existing local file name!
+	ordinaryFile := filepath.Join(dir, "root")
+	if err := os.WriteFile(ordinaryFile, []byte("not an index"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
 	out, stderr, err = runCLI(scopeBox, "mcp", "search", "root")
 	if err != nil || !strings.Contains(out, "tools/rotate") || !strings.Contains(out, "skills/root-ops/SKILL.md") {
-		t.Fatalf("mcp search catalog: out=%q stderr=%q err=%v", out, stderr, err)
+		t.Fatalf("mcp search catalog with colliding filename: out=%q stderr=%q err=%v", out, stderr, err)
 	}
 
 	// 13. Box and agent help both expose mcp invoke, read, show, and search.

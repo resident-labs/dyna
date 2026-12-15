@@ -21,22 +21,26 @@ import (
 // must authorize the URI in the supplied scope, including after a refresh.
 type ResourceReader func(ctx context.Context, scope, server, uri string) (io.ReadCloser, error)
 
+// ResourceBindingReader is like ResourceReader and also receives the catalog's opaque Binding
+// incarnation so callers reject reads against a replaced server even if the catalog lagged.
+type ResourceBindingReader func(ctx context.Context, scope, server, binding, uri string) (io.ReadCloser, error)
+
 type Options struct {
-	Driver       []string // command prefix in the box, default ["dyna", "mcp"]
-	ReadResource ResourceReader
-	Timeout      time.Duration // default 30 seconds
-	AllowOther   bool          // set for host-side mounts bound into rootless containers
+	Driver                  []string // command prefix in the box, default ["dyna", "mcp"]
+	ReadResource            ResourceReader
+	ReadResourceWithBinding ResourceBindingReader
+	Timeout                 time.Duration // default 30 seconds
 }
 
 type FS struct {
-	driver     string
-	read       ResourceReader
-	timeout    time.Duration
-	allowOther bool
-	publish    sync.Mutex // serialize catalog edits, never taken by filesystem readers
-	memory     *semaphore.Weighted
-	mu         sync.RWMutex
-	scopes     map[string]*scope
+	driver    string
+	read      ResourceReader
+	readBound ResourceBindingReader
+	timeout   time.Duration
+	publish   sync.Mutex // serialize catalog edits, never taken by filesystem readers
+	memory    *semaphore.Weighted
+	mu        sync.RWMutex
+	scopes    map[string]*scope
 }
 
 type scope struct {
@@ -52,7 +56,7 @@ func New(opts Options) *FS {
 	if opts.Timeout <= 0 {
 		opts.Timeout = 30 * time.Second
 	}
-	return &FS{driver: command(opts.Driver), read: opts.ReadResource, timeout: opts.Timeout, allowOther: opts.AllowOther, scopes: make(map[string]*scope), memory: semaphore.NewWeighted(256 << 20)}
+	return &FS{driver: command(opts.Driver), read: opts.ReadResource, readBound: opts.ReadResourceWithBinding, timeout: opts.Timeout, scopes: make(map[string]*scope), memory: semaphore.NewWeighted(256 << 20)}
 }
 
 // Replace atomically publishes a complete scope snapshot. A malformed server
@@ -99,7 +103,7 @@ func (f *FS) Mount(dir, id string) (*fuse.Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	return fs.Mount(dir, root, &fs.Options{MountOptions: fuse.MountOptions{AllowOther: f.allowOther, Name: "mcpfs", FsName: "dyna-mcpfs", Options: []string{"ro"}}})
+	return fs.Mount(dir, root, &fs.Options{MountOptions: fuse.MountOptions{Name: "mcpfs", FsName: "dyna-mcpfs", Options: []string{"ro"}}})
 }
 
 func (f *FS) root(id string) (*node, error) {
@@ -257,7 +261,7 @@ func (n *node) Open(ctx context.Context, flags uint32) (fs.FileHandle, uint32, s
 	if r == nil {
 		return &handle{data: file.script, attr: file.attr()}, fuse.FOPEN_KEEP_CACHE, 0
 	}
-	if f.read == nil {
+	if f.readBound == nil && f.read == nil {
 		return nil, 0, syscall.EIO
 	}
 	if r.Size > maxResource {
@@ -270,7 +274,15 @@ func (n *node) Open(ctx context.Context, flags uint32) (fs.FileHandle, uint32, s
 	defer func() { f.memory.Release(readReservation - retained) }()
 	ctx, cancel := context.WithTimeout(ctx, f.timeout)
 	defer cancel()
-	body, err := f.read(ctx, n.scope.id, file.server, r.URI)
+	var (
+		body io.ReadCloser
+		err  error
+	)
+	if f.readBound != nil {
+		body, err = f.readBound(ctx, n.scope.id, file.server, file.binding, r.URI)
+	} else {
+		body, err = f.read(ctx, n.scope.id, file.server, r.URI)
+	}
 	if err != nil {
 		return nil, 0, syscall.EIO
 	}

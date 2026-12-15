@@ -123,6 +123,7 @@ type entry struct {
 	server, name, description string
 	resource                  *Resource
 	script                    []byte
+	binding                   string
 }
 
 var lastIno atomic.Uint64
@@ -196,8 +197,8 @@ func serverTree(driver string, s Server) (*entry, error) {
 			return nil, errors.New("tool catalog too large")
 		}
 		file := newEntry()
-		file.server, file.name, file.description = s.Name, t.Name, t.Description
-		file.script = toolScript(driver, s.Name, t)
+		file.server, file.binding, file.name, file.description = s.Name, s.Binding, t.Name, t.Description
+		file.script = toolScript(driver, s.Name, s.Binding, t)
 		nodes -= 2
 		remaining -= len(file.script)
 		if nodes < 0 || remaining < 0 {
@@ -221,7 +222,7 @@ func serverTree(driver string, s Server) (*entry, error) {
 			return nil, errors.New("resource catalog too large")
 		}
 		file := newEntry()
-		file.server, file.resource = s.Name, &r
+		file.server, file.binding, file.resource = s.Name, s.Binding, &r
 		if err := root.dir("resources").insert(parts, file); err != nil {
 			return nil, err
 		}

@@ -291,12 +291,16 @@ func TestWorkflowAgentMCPFileScopeEnforcement(t *testing.T) {
 	}
 
 	// Read-only workflow agent cannot read public alias (/box/mcp), resolved tree (/run/dyna/mcpfs/tree),
-	// symlink, OR traverse parent dirs (/box or /run) with grep/find/ls!
+	// symlink, PiG @/file:// path variants, OR traverse parent dirs (/box or /run) with grep/find/ls!
 	roScope := contract.ToolScope{Dir: work, Agent: "ag_ro", Tools: contract.AgentReadOnlyTools}
 	for _, blocked := range []string{
 		filepath.Join(mount, "public", "resources", "ok.txt"),
 		filepath.Join(tree, "public", "resources", "ok.txt"),
+		"@" + filepath.Join(mount, "public", "resources", "ok.txt"),
+		"file://" + filepath.Join(mount, "public", "resources", "ok.txt"),
+		"@" + filepath.Join(tree, "public", "resources", "ok.txt"),
 		"link.txt",
+		"@link.txt",
 	} {
 		if res := exec.Call(t.Context(), roScope, contract.ToolRequest{Tool: "read", Args: marshal(map[string]any{"path": blocked})}); res.Error == "" {
 			t.Fatalf("read-only agent read %s: %+v", blocked, res)

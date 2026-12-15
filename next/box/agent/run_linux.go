@@ -155,9 +155,12 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 	// Link /box/mcp to the container's read-only per-box FUSE submount (/run/dyna/mcpfs/tree)
 	// without ever deleting a pre-existing regular file or non-empty directory at /box/mcp.
 	var mcpLinkNotice string
+	mcpLinkOK := true
 	if warn, lerr := ensureMCPSymlink(filepath.Join(b.Home, "mcp"), filepath.Join(b.RunDir, "mcpfs", "tree")); lerr != nil {
+		mcpLinkOK = false
 		log.Printf("mcpfs link: %v", lerr)
 	} else if warn != "" {
+		mcpLinkOK = false
 		log.Print(warn)
 		mcpLinkNotice = warn
 	}
@@ -223,8 +226,10 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 	defer computeCalls.CloseMCP()
 	mcpSockPath := filepath.Join(b.RunDir, "mcpfs", mcpfs.SocketName)
 	mcpMounted := false
-	if info, serr := os.Stat(mcpSockPath); serr == nil && info.Mode()&os.ModeSocket != 0 {
-		mcpMounted = true
+	if mcpLinkOK {
+		if info, serr := os.Stat(mcpSockPath); serr == nil && info.Mode()&os.ModeSocket != 0 {
+			mcpMounted = true
+		}
 	}
 	var catSock string
 	if mcpMounted {
@@ -235,58 +240,7 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 	mcpCat.authFn = client.MCPAuthorize
 	mcpCat.notice = func(text string) { go notice(text) }
 	defer mcpCat.Close()
-	client.workspace = workspace
-	client.mcpInvoke = func(rctx context.Context, authReq contract.MCPAuthorizeRequest, req contract.MCPInvokeRequest) (contract.MCPInvokeResponse, *contract.Error) {
-		if srv, ok := computeCalls.GetMCP(req.Server); ok {
-			authReq.Binding = srv.Binding
-		}
-		auth, problem := client.MCPAuthorize(rctx, authReq)
-		if problem != nil {
-			return contract.MCPInvokeResponse{}, problem
-		}
-		if !auth.Allowed {
-			return contract.MCPInvokeResponse{}, &contract.Error{Code: contract.ErrForbidden, Message: "MCP invocation denied"}
-		}
-		return computeCalls.CallTool(rctx, ctx, req.Server, req.Tool, req.Arguments, auth.RootOnly, auth.Binding)
-	}
-	client.mcpRead = func(rctx context.Context, authReq contract.MCPAuthorizeRequest, req contract.MCPReadRequest) (contract.MCPReadResponse, *contract.Error) {
-		if srv, ok := computeCalls.GetMCP(req.Server); ok {
-			authReq.Binding = srv.Binding
-		}
-		auth, problem := client.MCPAuthorize(rctx, authReq)
-		if problem != nil {
-			return contract.MCPReadResponse{}, problem
-		}
-		if !auth.Allowed {
-			return contract.MCPReadResponse{}, &contract.Error{Code: contract.ErrForbidden, Message: "MCP resource read denied"}
-		}
-		data, rerr := computeCalls.ReadResource(rctx, ctx, req.Server, req.URI, auth.RootOnly, auth.Binding)
-		if rerr != nil {
-			if errors.Is(rerr, os.ErrNotExist) {
-				return contract.MCPReadResponse{}, &contract.Error{Code: contract.ErrNotFound, Message: rerr.Error()}
-			}
-			if errors.Is(rerr, os.ErrPermission) {
-				return contract.MCPReadResponse{}, &contract.Error{Code: contract.ErrForbidden, Message: rerr.Error()}
-			}
-			return contract.MCPReadResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: rerr.Error()}
-		}
-		return contract.MCPReadResponse{Data: data}, nil
-	}
-	client.mcpCatalog = func(rctx context.Context, authReq contract.MCPAuthorizeRequest, _ contract.MCPCatalogRequest) (contract.MCPCatalogResponse, *contract.Error) {
-		auth, problem := client.MCPAuthorize(rctx, authReq)
-		if problem != nil {
-			return contract.MCPCatalogResponse{}, problem
-		}
-		if !auth.Allowed {
-			return contract.MCPCatalogResponse{}, &contract.Error{Code: contract.ErrForbidden, Message: "MCP catalog access denied"}
-		}
-		servers := mcpCat.AuthorizedCatalog(auth.AllowedServers)
-		raw, merr := json.Marshal(servers)
-		if merr != nil {
-			return contract.MCPCatalogResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: merr.Error()}
-		}
-		return contract.MCPCatalogResponse{Servers: raw}, nil
-	}
+	wireBoxMCPHandlers(client, ctx, workspace, computeCalls, mcpCat)
 	_ = mcpCat.Apply(ctx, roomMCP)
 	if mcpMounted {
 		go mcpCat.Run(ctx)

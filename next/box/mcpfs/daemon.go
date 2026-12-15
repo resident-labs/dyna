@@ -14,9 +14,12 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/coreos/go-systemd/v22/daemon"
 	"github.com/hanwen/go-fuse/v2/fuse"
@@ -33,18 +36,16 @@ const (
 
 // DaemonConfig configures the host-side dyna-mcpfs daemon.
 type DaemonConfig struct {
-	MountDir      string
 	ControlSocket string
 	SocketsDir    string
-	AllowOther    bool
 	Driver        []string
 	Timeout       time.Duration
 	// SkipMount skips the kernel FUSE mount for unit tests where /dev/fuse is absent.
 	SkipMount bool
 }
 
-// Daemon serves one host-wide read-only mcpfs mount, a host-only control socket for box
-// register/unregister, and one isolated Unix socket per registered box scope.
+// Daemon serves a host-only control socket for box register/unregister and one isolated
+// folder per registered box scope containing its Unix socket and single-scope FUSE submount.
 // It never dials room MCP URLs or runs room MCP commands itself; every catalog and lazy
 // resource read comes from that box's own agent over its isolated per-box socket.
 type Daemon struct {
@@ -57,10 +58,11 @@ type Daemon struct {
 
 // ResourceRequest is pushed over a box's NDJSON stream when a FUSE reader opens a resource or cancels it.
 type ResourceRequest struct {
-	ID     string `json:"id"`
-	Server string `json:"server,omitempty"`
-	URI    string `json:"uri,omitempty"`
-	Cancel bool   `json:"cancel,omitempty"`
+	ID      string `json:"id"`
+	Server  string `json:"server,omitempty"`
+	Binding string `json:"binding,omitempty"`
+	URI     string `json:"uri,omitempty"`
+	Cancel  bool   `json:"cancel,omitempty"`
 }
 
 // NewDaemon constructs a host-side mcpfs daemon.
@@ -70,10 +72,9 @@ func NewDaemon(cfg DaemonConfig) *Daemon {
 		boxes: map[string]*boxBridge{},
 	}
 	d.fs = New(Options{
-		Driver:       cfg.Driver,
-		Timeout:      cfg.Timeout,
-		AllowOther:   cfg.AllowOther,
-		ReadResource: d.readResource,
+		Driver:                  cfg.Driver,
+		Timeout:                 cfg.Timeout,
+		ReadResourceWithBinding: d.readResourceBound,
 	})
 	return d
 }
@@ -112,28 +113,10 @@ func (d *Daemon) Serve(ctx context.Context) error {
 		d.closeAllBoxes()
 	}()
 
-	var mounted *fuse.Server
-	mountDone := make(chan struct{})
-	if !d.cfg.SkipMount && d.cfg.MountDir != "" {
-		if err := os.MkdirAll(d.cfg.MountDir, 0o755); err != nil {
-			return err
-		}
-		mounted, err = d.fs.Mount(d.cfg.MountDir, "")
-		if err != nil {
-			return err
-		}
-		go func() {
-			mounted.Wait()
-			close(mountDone)
-		}()
-		defer func() { _ = mounted.Unmount() }()
-	}
 	_, _ = daemon.SdNotify(false, daemon.SdNotifyReady)
 
 	select {
 	case <-ctx.Done():
-		return nil
-	case <-mountDone:
 		return nil
 	case err := <-ctrlErr:
 		if errors.Is(err, http.ErrServerClosed) {
@@ -229,6 +212,11 @@ func (d *Daemon) RegisterScope(scope string) (string, error) {
 	if !d.cfg.SkipMount {
 		mounted, err = d.fs.Mount(treeDir, scope)
 		if err != nil {
+			// Bounded recovery on next start after an earlier daemon crash left a dead mountpoint.
+			_ = exec.Command("fusermount3", "-uz", "--", treeDir).Run()
+			mounted, err = d.fs.Mount(treeDir, scope)
+		}
+		if err != nil {
 			_ = listener.Close()
 			_ = os.Remove(sockPath)
 			d.fs.Remove(scope)
@@ -294,13 +282,17 @@ func (d *Daemon) controlHandler() http.Handler {
 }
 
 func (d *Daemon) readResource(ctx context.Context, scope, server, uri string) (io.ReadCloser, error) {
+	return d.readResourceBound(ctx, scope, server, "", uri)
+}
+
+func (d *Daemon) readResourceBound(ctx context.Context, scope, server, binding, uri string) (io.ReadCloser, error) {
 	d.mu.Lock()
 	bridge := d.boxes[scope]
 	d.mu.Unlock()
 	if bridge == nil {
 		return nil, os.ErrNotExist
 	}
-	return bridge.readResource(ctx, server, uri)
+	return bridge.readResource(ctx, server, binding, uri)
 }
 
 type boxBridge struct {
@@ -384,7 +376,7 @@ func (b *boxBridge) sendLocked(req ResourceRequest) bool {
 	}
 }
 
-func (b *boxBridge) readResource(ctx context.Context, server, uri string) (io.ReadCloser, error) {
+func (b *boxBridge) readResource(ctx context.Context, server, binding, uri string) (io.ReadCloser, error) {
 	var raw [12]byte
 	_, _ = rand.Read(raw[:])
 	id := hex.EncodeToString(raw[:])
@@ -398,7 +390,7 @@ func (b *boxBridge) readResource(ctx context.Context, server, uri string) (io.Re
 		return nil, errors.New("box mcpfs resource bridge is not connected")
 	}
 	b.pending[id] = call
-	sent := b.sendLocked(ResourceRequest{ID: id, Server: server, URI: uri})
+	sent := b.sendLocked(ResourceRequest{ID: id, Server: server, Binding: binding, URI: uri})
 	if !sent {
 		delete(b.pending, id)
 	}
@@ -650,12 +642,14 @@ func (c *BoxClient) ReplaceCatalog(ctx context.Context, servers []Server) error 
 // ServeResources subscribes to lazy resource read requests from the host daemon and dispatches each
 // concurrently to readFn with per-request cancellation. Returns when the stream closes or ctx ends.
 func (c *BoxClient) ServeResources(ctx context.Context, readFn func(ctx context.Context, server, uri string) ([]byte, error)) error {
-	return c.ServeResourcesOnConnect(ctx, nil, readFn)
+	return c.ServeResourcesWithBinding(ctx, nil, func(ctx context.Context, server, _ string, uri string) ([]byte, error) {
+		return readFn(ctx, server, uri)
+	})
 }
 
-// ServeResourcesOnConnect behaves like ServeResources and invokes onConnect once the
-// HTTP 200 resource stream is established (never on failed dial/reconnect attempts).
-func (c *BoxClient) ServeResourcesOnConnect(ctx context.Context, onConnect func(), readFn func(ctx context.Context, server, uri string) ([]byte, error)) error {
+// ServeResourcesWithBinding subscribes to lazy resource read requests carrying each entry's catalog
+// binding incarnation and invokes onConnect once the HTTP 200 stream is established.
+func (c *BoxClient) ServeResourcesWithBinding(ctx context.Context, onConnect func(), readFn func(ctx context.Context, server, binding, uri string) ([]byte, error)) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://mcpfs/v1/resource-requests", nil)
 	if err != nil {
 		return err
@@ -709,11 +703,27 @@ func (c *BoxClient) ServeResourcesOnConnect(ctx context.Context, onConnect func(
 				delete(cancels, rreq.ID)
 				mu.Unlock()
 			}()
-			data, readErr := readFn(reqCtx, rreq.Server, rreq.URI)
+			data, readErr := readFn(reqCtx, rreq.Server, rreq.Binding, rreq.URI)
 			c.sendResourceAnswer(reqCtx, rreq.ID, data, readErr)
 		}(rreq, reqCtx, cancel)
 	}
 	return scanner.Err()
+}
+
+func sanitizeHeaderError(msg string) string {
+	clean := strings.TrimSpace(strings.Map(func(r rune) rune {
+		if r == '\r' || r == '\n' || unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, msg))
+	if len(clean) > 1024 {
+		clean = strings.ToValidUTF8(clean[:1024], "")
+	}
+	if clean == "" {
+		return "resource read failed"
+	}
+	return clean
 }
 
 func (c *BoxClient) sendResourceAnswer(ctx context.Context, id string, data []byte, readErr error) {
@@ -727,7 +737,7 @@ func (c *BoxClient) sendResourceAnswer(ctx context.Context, id string, data []by
 		return
 	}
 	if readErr != nil {
-		req.Header.Set(resourceErrorHeader, readErr.Error())
+		req.Header.Set(resourceErrorHeader, sanitizeHeaderError(readErr.Error()))
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {

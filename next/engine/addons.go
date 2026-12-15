@@ -139,6 +139,13 @@ func (s *Service) liveMCPGrants(room contract.RoomID, boxRoot, allowRootOnly boo
 	return allowed, nil
 }
 
+func redactURI(uri string) string {
+	if i := strings.IndexAny(uri, "?#"); i >= 0 {
+		return uri[:i]
+	}
+	return uri
+}
+
 // MCPAuthorize authorizes and audits one box-local MCP operation (invoke, read, or catalog)
 // against live session, turn/call or workflow-agent state, current box workspace, live addon
 // grants, and durable binding identity. Never infers grants from caller flags.
@@ -214,16 +221,17 @@ func (s *Service) MCPAuthorize(ctx context.Context, caller contract.Principal, r
 	if req.Server == "" {
 		return contract.MCPAuthorizeResponse{}, invalid("server is required")
 	}
+	safeURI := redactURI(req.URI)
 	grant, found := grants[req.Server]
 	if !found {
-		slog.Warn("mcp denied", "reason", "not_granted", "session", caller.Session, "room", session.Room, "turn", req.Turn, "call", req.ToolCallID, "agent", req.Agent, "action", req.Action, "server", req.Server, "tool", req.Tool, "uri", req.URI)
+		slog.Warn("mcp denied", "reason", "not_granted", "session", caller.Session, "room", session.Room, "turn", req.Turn, "call", req.ToolCallID, "agent", req.Agent, "action", req.Action, "server", req.Server, "tool", req.Tool, "uri", safeURI)
 		return contract.MCPAuthorizeResponse{}, &contract.Error{Code: contract.ErrForbidden, Message: fmt.Sprintf("MCP server %s is not authorized in this scope", req.Server)}
 	}
 	if req.Binding != "" && req.Binding != grant.Binding {
 		slog.Warn("mcp denied", "reason", "stale_binding", "session", caller.Session, "room", session.Room, "turn", req.Turn, "call", req.ToolCallID, "agent", req.Agent, "action", req.Action, "server", req.Server, "gotBinding", req.Binding, "wantBinding", grant.Binding)
 		return contract.MCPAuthorizeResponse{}, &contract.Error{Code: contract.ErrStale, Message: fmt.Sprintf("MCP server %s binding is stale; wait for refresh", req.Server)}
 	}
-	slog.Info("mcp authorized", "session", caller.Session, "room", session.Room, "turn", req.Turn, "call", req.ToolCallID, "agent", req.Agent, "action", req.Action, "server", req.Server, "tool", req.Tool, "uri", req.URI, "binding", grant.Binding, "rootOnly", grant.RootOnly)
+	slog.Info("mcp authorized", "session", caller.Session, "room", session.Room, "turn", req.Turn, "call", req.ToolCallID, "agent", req.Agent, "action", req.Action, "server", req.Server, "tool", req.Tool, "uri", safeURI, "binding", grant.Binding, "rootOnly", grant.RootOnly)
 	return contract.MCPAuthorizeResponse{Allowed: true, RootOnly: grant.RootOnly, Binding: grant.Binding}, nil
 }
 

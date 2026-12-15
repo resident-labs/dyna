@@ -92,12 +92,12 @@ func TestDaemonRegisterIsolatesScopesAndStreamsResources(t *testing.T) {
 	streamCtx, stopStream := context.WithCancel(ctx)
 	defer stopStream()
 	go func() {
-		_ = clientA.ServeResources(streamCtx, func(ctx context.Context, server, uri string) ([]byte, error) {
+		_ = clientA.ServeResourcesWithBinding(streamCtx, nil, func(ctx context.Context, server, binding, uri string) ([]byte, error) {
 			switch uri {
 			case "docs://guide.md":
-				return []byte("hello from " + server), nil
+				return []byte("hello from " + server + ":" + binding), nil
 			case "docs://blocked.md":
-				return nil, errors.New("resource forbidden")
+				return nil, errors.New("resource forbidden\nsecond line\r\nthird line")
 			case "docs://hang.md":
 				<-ctx.Done()
 				canceled <- struct{}{}
@@ -108,14 +108,14 @@ func TestDaemonRegisterIsolatesScopesAndStreamsResources(t *testing.T) {
 		})
 	}()
 
-	// Wait for box_a resource bridge subscription to attach.
+	// Wait for box_a resource bridge subscription to attach (and verify binding incarnation propagation).
 	deadline = time.Now().Add(3 * time.Second)
 	for {
-		rc, err := d.readResource(ctx, "box_a", "docs", "docs://guide.md")
+		rc, err := d.readResourceBound(ctx, "box_a", "docs", "bind-a-1", "docs://guide.md")
 		if err == nil {
 			data, rerr := io.ReadAll(rc)
 			_ = rc.Close()
-			if rerr != nil || string(data) != "hello from docs" {
+			if rerr != nil || string(data) != "hello from docs:bind-a-1" {
 				t.Fatalf("read guide: data=%q err=%v", data, rerr)
 			}
 			break
@@ -126,9 +126,9 @@ func TestDaemonRegisterIsolatesScopesAndStreamsResources(t *testing.T) {
 		time.Sleep(15 * time.Millisecond)
 	}
 
-	// Refused resource returns error promptly.
-	if _, err := d.readResource(ctx, "box_a", "docs", "docs://blocked.md"); err == nil || !strings.Contains(err.Error(), "resource forbidden") {
-		t.Fatalf("blocked resource err = %v, want resource forbidden", err)
+	// Refused multiline resource error returns promptly without tripping net/http header validation.
+	if _, err := d.readResourceBound(ctx, "box_a", "docs", "bind-a-1", "docs://blocked.md"); err == nil || !strings.Contains(err.Error(), "resource forbidden") {
+		t.Fatalf("blocked multiline resource err = %v, want resource forbidden", err)
 	}
 
 	// Context cancellation propagates promptly to box_a's upstream reader and leaves pending map empty.

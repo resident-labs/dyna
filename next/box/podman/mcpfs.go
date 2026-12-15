@@ -35,10 +35,11 @@ if ! up "$1"; then
   fi
 fi
 `
-	// mcpfsRegisterScript registers one box scope ($3) with dyna-mcpfs.service ($2), mounting its
-	// isolated per-box FUSE submount at $4, then verifies Podman's mount namespace sees that actual
-	// FUSE submount (using the shared podman-namespace.lock in $5), NOT its ordinary parent folder.
-	mcpfsRegisterScript = `"$1" mcpfs register --control "$2" --scope "$3" || exit 1
+	// mcpfsRegisterScript cleans up any stale mountpoint from an earlier crashed daemon,
+	// registers one box scope ($3) with dyna-mcpfs.service ($2) mounting its isolated per-box
+	// FUSE submount at $4, then verifies Podman's mount namespace sees that actual FUSE submount.
+	mcpfsRegisterScript = `fusermount3 -uz -- "$4" 2>/dev/null || true
+"$1" mcpfs register --control "$2" --scope "$3" || exit 1
 set -- "$4" "$5"
 ` + podmanSeesScript
 

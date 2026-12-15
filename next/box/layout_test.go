@@ -102,12 +102,10 @@ func TestLayoutNamesWhatNoRoomOwns(t *testing.T) {
 		l.HostShareCache():         "/host/share/cache",
 		l.HostShareSocket():        "/host/sock/share.sock",
 		l.HostShared("r"):          "/host/share/rooms/r/shared",
-		l.HostMCPMount():           "/host/mcp/mount",
 		l.HostMCPControl():         "/host/mcp/control.sock",
 		l.HostMCPSockets():         "/host/mcp/sockets",
 		l.HostMCPSocketFolder("b"): "/host/mcp/sockets/b",
 		l.HostMCPTreeMount("b"):    "/host/mcp/sockets/b/tree",
-		l.HostMCPBoxMount("b"):     "/host/mcp/sockets/b/tree",
 	} {
 		if got != want {
 			t.Errorf("got %s, want %s", got, want)
