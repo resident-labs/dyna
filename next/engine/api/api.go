@@ -34,6 +34,7 @@ type API struct {
 	localModel http.Handler
 	git        func(Caller) http.Handler
 	github     http.Handler
+	gh         func(contract.RoomID) http.Handler
 	githubRoom func(contract.RoomID) http.Handler
 	web        *Web
 	files      func(Caller) http.Handler
@@ -72,33 +73,40 @@ func (a *API) SetGitHubRead(route http.Handler) { a.github = route }
 
 func (a *API) SetGitHubRoomRead(route func(contract.RoomID) http.Handler) { a.githubRoom = route }
 
-// githubTools serves GitHub's MCP tools to a box: the reads, and the writes the room's githubWrites setting allows unless readOnly.
-// The service holds them, because a box's hello says whether they are there; a service without them, such as a test's, has none.
+// SetGHRoute configures the stock GitHub CLI proxy on authenticated box sockets.
+func (a *API) SetGHRoute(route func(contract.RoomID) http.Handler) { a.gh = route }
+
 func (a *API) githubTools(c Caller, w http.ResponseWriter, r *http.Request, readOnly, work bool) {
+	var handler http.Handler
+	if held, ok := a.service.(interface{ GitHubTools() http.Handler }); ok {
+		handler = held.GitHubTools()
+	}
+	a.serveGitHub(c, w, r, handler, readOnly, work)
+}
+
+// MCP and stock gh both get the socket's identity and current grant, never one from the request.
+func (a *API) serveGitHub(c Caller, w http.ResponseWriter, r *http.Request, handler http.Handler, readOnly, work bool) {
 	if work && a.conversations != nil {
 		if problem := a.conversations.CheckRuntimeAdmission(r.Context(), c.Principal.Session); problem != nil {
 			writeError(w, problem)
 			return
 		}
 	}
-	if held, ok := a.service.(interface{ GitHubTools() http.Handler }); ok {
-		if tools := held.GitHubTools(); tools != nil {
-			// The room is the socket's: the engine fixed it when it opened this socket for the box, and the request has no say.
-			var grant contract.GitHubWrites
-			if writes, ok := a.service.(interface {
-				GitHubWritesOf(context.Context, contract.RoomID) (contract.GitHubWrites, error)
-			}); ok && !readOnly {
-				var err error
-				if grant, err = writes.GitHubWritesOf(r.Context(), c.Room); err != nil {
-					writeError(w, &contract.Error{Code: contract.ErrUnavailable, Message: "the room's githubWrites setting could not be read"})
-					return
-				}
-			}
-			tools.ServeHTTP(w, r.WithContext(githubwrites.WithSession(githubwrites.WithAllowed(r.Context(), grant), c.Principal.Session)))
+	if handler == nil {
+		writeError(w, &contract.Error{Code: contract.ErrUnavailable, Message: "GitHub reads are not available: the engine has no GitHub token"})
+		return
+	}
+	var grant contract.GitHubWrites
+	if writes, ok := a.service.(interface {
+		GitHubWritesOf(context.Context, contract.RoomID) (contract.GitHubWrites, error)
+	}); ok && !readOnly {
+		var err error
+		if grant, err = writes.GitHubWritesOf(r.Context(), c.Room); err != nil {
+			writeError(w, &contract.Error{Code: contract.ErrUnavailable, Message: "the room's githubWrites setting could not be read"})
 			return
 		}
 	}
-	writeError(w, &contract.Error{Code: contract.ErrUnavailable, Message: "GitHub reads are not available: the engine has no GitHub token"})
+	handler.ServeHTTP(w, r.WithContext(githubwrites.WithSession(githubwrites.WithAllowed(r.Context(), grant), c.Principal.Session)))
 }
 
 // SetGitRoute configures the per-box git route before opening sockets.
@@ -470,6 +478,15 @@ func (a *API) handler(c Caller) http.Handler {
 			}
 			a.model(c).ServeHTTP(w, r)
 		})
+	}
+	if box(c) && a.gh != nil {
+		gh := a.gh(c.Room)
+		for _, path := range []string{contract.GHPath, contract.GHReadPath} {
+			handler := http.StripPrefix(strings.TrimSuffix(path, "/"), gh)
+			mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
+				a.serveGitHub(c, w, r, handler, path == contract.GHReadPath, true)
+			})
+		}
 	}
 	if box(c) {
 		for _, path := range []string{"/github/", contract.GitHubAgyPath, contract.GitHubReadPath} {

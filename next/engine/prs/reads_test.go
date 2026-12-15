@@ -229,3 +229,12 @@ func TestVouchedWritesLeaveReadsAndNothingElseDoes(t *testing.T) {
 		t.Fatal("a context with no vouch is vouched")
 	}
 }
+
+func TestAgentSlotsSharedAcrossTransports(t *testing.T) {
+	client := &Client{}
+	mcp := client.Reads(http.DefaultTransport).(*reads)
+	cli := client.Reads(http.DefaultTransport).(*reads)
+	if mcp.slots != cli.slots || cap(cli.slots) != agentSlots {
+		t.Fatal("each caller got its own agent concurrency limit")
+	}
+}

@@ -168,3 +168,44 @@ func TestAgyAgentGetsCompactReadOnlyGitHubTools(t *testing.T) {
 		t.Fatalf("got %d, path %q", w.Code, path)
 	}
 }
+
+func TestStockGHSocketScope(t *testing.T) {
+	s := &githubWritesService{byRoom: map[contract.RoomID]contract.GitHubWrites{"a": {Repos: []contract.RepoName{"o/r"}, Groups: []contract.GitHubWriteGroup{contract.GitHubWriteIssues}}}}
+	a := New(s, nil)
+	runtime := &conversationEngine{}
+	a.SetConversations(runtime)
+	a.SetGHRoute(func(room contract.RoomID) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if room != "a" || githubwrites.SessionFrom(r.Context()) != "s" || r.URL.Path != "/graphql" {
+				t.Errorf("wrong caller or path: %s %s %s", room, githubwrites.SessionFrom(r.Context()), r.URL.Path)
+			}
+			if githubwrites.AllowedFrom(r.Context()).Allows("o/r") {
+				w.WriteHeader(http.StatusAccepted)
+			} else {
+				w.WriteHeader(http.StatusForbidden)
+			}
+		})
+	})
+	box := a.handler(Caller{Principal: contract.Principal{Kind: contract.PrincipalSession, Session: "s"}, Box: "b", Room: "a"})
+	owner := a.handler(Caller{Principal: contract.Principal{Kind: contract.PrincipalOwner}})
+	for _, tc := range []struct {
+		h    http.Handler
+		path string
+		code int
+	}{{box, "/gh/", 202}, {box, "/gh-read/", 403}, {owner, "/gh/", 404}, {owner, "/gh-read/", 404}} {
+		w := send(tc.h, "POST", tc.path+"graphql", map[string]string{"X-Dyna-Session": "other", "X-Dyna-Room": "b"}, "{}")
+		if w.Code != tc.code {
+			t.Fatalf("%s got %d, want %d: %s", tc.path, w.Code, tc.code, w.Body)
+		}
+	}
+	delete(s.byRoom, "a")
+	if w := send(box, "POST", "/gh/graphql", nil, "{}"); w.Code != 403 {
+		t.Fatal("stale room grant")
+	}
+	runtime.endedTask = true
+	for _, prefix := range []string{"/gh/", "/gh-read/"} {
+		if w := send(box, "POST", prefix+"graphql", nil, "{}"); w.Code != http.StatusConflict {
+			t.Fatalf("ended task: %d %s", w.Code, w.Body)
+		}
+	}
+}

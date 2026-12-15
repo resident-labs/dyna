@@ -1,0 +1,212 @@
+package githubwrites
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/resident-labs/dyna/contract"
+)
+
+func cliCall(g *Guard, grant contract.GitHubWrites, method, path, body string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, path, strings.NewReader(body))
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Authorization", "Bearer box")
+	r.Header.Set("Cookie", "private")
+	r.Header.Set("X-HTTP-Method-Override", "DELETE")
+	r.Header.Set("Accept", "application/vnd.github+json")
+	w := httptest.NewRecorder()
+	g.ServeCLI(w, r.WithContext(WithAllowed(WithSession(r.Context(), "session"), grant)), "engine-token", "room")
+	return w
+}
+
+func TestCLIReadPolicy(t *testing.T) {
+	g, up := newGuard()
+	allowed := []string{
+		"/user", "/users/alice", "/user/starred", "/orgs/o", "/orgs/o/teams/t/members", "/orgs/o/projectsV2/3/items/4", "/users/u/projectsV2/3/fields",
+		"/gists/ab12", "/notifications/threads/2", "/search/issues?q=repo%3Ao%2Fr&page=2", "/advisories/GHSA-abcd", "/orgs/o/security-advisories",
+		"/repos/o/r", "/repos/o/r/issues?state=open", "/repos/o/r/issues/7/comments", "/repos/o/r/issues/comments/1", "/repos/o/r/pulls/7/files",
+		"/repos/o/r/pulls/7/reviews/2/comments", "/repos/o/r/commits/abc/check-runs", "/repos/o/r/branches", "/repos/o/r/tags", "/repos/o/r/releases/latest",
+		"/repos/o/r/git/trees/main?recursive=1", "/repos/o/r/git/blobs/abc", "/repos/o/r/git/ref/heads/topic", "/repos/o/r/contents/src/test.go?ref=main",
+		"/repos/o/r/actions/runs/4/jobs", "/repos/o/r/actions/jobs/1/logs", "/repos/o/r/actions/workflows/test.yml/runs", "/repos/o/r/check-runs/7/annotations",
+		"/repos/o/r/statuses/main", "/repos/o/r/labels/help%20wanted", "/repos/o/r/milestones/7", "/repos/o/r/collaborators", "/repos/o/r/rulesets/9",
+		"/repos/o/r/code-scanning/alerts/1", "/repos/o/r/dependabot/alerts", "/repos/o/r/secret-scanning/alerts", "/repos/o/r/code-quality/findings/7",
+	}
+	denied := []string{
+		"/", "/graphql", "/authorizations", "/app", "/applications/1", "/enterprises/o",
+		"/user/emails", "/user/keys", "/user/ssh_signing_keys", "/user/gpg_keys", "/user/codespaces",
+		"/user/installations", "/user/migrations", "/users/u/keys", "/user?access_token=box", "/repos/o/r?callback=foo",
+		"/repos/o/r//issues", "/repos/o/r/contents/../secrets", "/repos/o/r/contents/%2e%2e/hooks", "/repos/o/r/issues%2f7",
+		"/repos/o/r/branches/main/protection", "/repos/o/r/issues/1/unknown", "/orgs/o/audit-log", "/orgs/o/settings/billing/actions",
+		"/orgs/o/billing", "/orgs/o/credential-authorizations",
+	}
+	for _, area := range []string{"secrets", "variables", "hooks", "keys", "invitations", "actions/secrets", "actions/variables", "actions/permissions", "codespaces/secrets", "installations", "settings", "tokens", "environments", "unknown"} {
+		denied = append(denied, "/repos/o/r/"+area, "/orgs/o/"+area)
+	}
+	for _, method := range []string{"GET", "HEAD"} {
+		for _, path := range allowed {
+			up.reads[path] = `{}`
+			if w := cliCall(g, contract.GitHubWrites{}, method, path, ""); w.Code != 200 {
+				t.Errorf("%s %s: %d %s", method, path, w.Code, w.Body)
+			}
+		}
+		before := len(up.sent)
+		for _, path := range denied {
+			if w := cliCall(g, grantOf("o/r", everyGroup...), method, path, ""); w.Code != 403 {
+				t.Errorf("%s %s: %d", method, path, w.Code)
+			}
+		}
+		if len(up.sent) != before {
+			t.Fatalf("private reads reached GitHub: %v", up.sent[before:])
+		}
+	}
+}
+
+func TestCLIQueriesAndMutationPayloads(t *testing.T) {
+	g, up := newGuard()
+	grant := grantOf("acme/app", everyGroup...)
+	send := func(q string, want int) {
+		t.Helper()
+		body, _ := json.Marshal(map[string]any{"query": q, "variables": map[string]any{"i": map[string]string{"subjectId": "I_ok", "body": "a"}}})
+		w := cliCall(g, grant, "POST", "/graphql", string(body))
+		if w.Code != want {
+			t.Errorf("%s: %d %s", q, w.Code, w.Body)
+		}
+	}
+	send(`query{viewer{login} repository(owner:"acme",name:"app"){issue(number:1){title} pullRequest(number:2){number} discussions(first:2){nodes{url}}}}`, 200)
+	send(`fragment P on ProjectV2 { title } query { organization(login:"o"){projectV2(number:3){...P}} }`, 200)
+	before := len(up.sent)
+	for _, field := range []string{"auditLog", "email", "emails", "publicKeys", "sshSigningKeys", "gpgKeys", "ipAllowListEntries", "samlIdentityProvider", "enterprise", "privateEmails", "unknownFutureField"} {
+		send(`query { viewer { login: `+field+` } }`, 403)
+	}
+	send(`query{node(id:"1"){... on PublicKey{key}}}`, 403)
+	send(`query{node(id:"1"){...E}} fragment E on Enterprise{name}`, 403)
+	send(`query{viewer{...F}} fragment F on User{safe:email}`, 403)
+	send(`query{viewer{... on User{email}}}`, 403)
+	send(`query A{viewer{login}} query B{viewer{email}}`, 403)
+	send(`mutation($i:AddCommentInput!){addComment(input:$i){commentEdge{node{author{...on User{email}}}}}}`, 403)
+	if len(up.sent) != before {
+		t.Fatalf("private selections reached GitHub: %v", up.sent[before:])
+	}
+}
+
+func TestCLIMutations(t *testing.T) {
+	g, up := newGuard()
+	up.nodes["C_ok"] = `{"__typename":"IssueComment","repository":{"nameWithOwner":"acme/app"}}`
+	up.nodes["C_other"] = `{"__typename":"IssueComment","repository":{"nameWithOwner":"acme/secret"}}`
+	up.nodes["C_pr"] = `{"__typename":"IssueComment","repository":{"nameWithOwner":"acme/app"},"pullRequest":{"id":"PR_ok"}}`
+	for _, tc := range []struct {
+		group        contract.GitHubWriteGroup
+		field, input string
+		status       int
+	}{
+		{issues, "addComment", `{"subjectId":"I_ok","body":"ok"}`, 200},
+		{pulls, "addComment", `{"subjectId":"PR_ok","body":"ok"}`, 200},
+		{issues, "addComment", `{"subjectId":"PR_ok","body":"ok"}`, 403},
+		{pulls, "addComment", `{"subjectId":"PR_other","body":"no"}`, 403},
+		{issues, "addComment", `{"subjectId":"R_ok","body":"no"}`, 403},
+		{issues, "updateIssueComment", `{"id":"C_ok","body":"ok"}`, 200},
+		{issues, "updateIssueComment", `{"id":"C_other","body":"no"}`, 403},
+		{pulls, "updateIssueComment", `{"id":"C_pr","body":"ok"}`, 200},
+		{pulls, "updateIssueComment", `{"id":"C_ok","body":"no"}`, 403},
+		{issues, "updateIssue", `{"id":"I_ok","title":"ok"}`, 200},
+		{issues, "updateIssue", `{"id":"PR_ok","title":"no"}`, 403},
+		{issues, "updateIssue", `{"id":"I_ok","state":"CLOSED"}`, 403},
+		{issues, "addLabelsToLabelable", `{"labelableId":"I_ok","labelIds":["L_other"]}`, 403},
+		{pulls, "addPullRequestReview", `{"pullRequestId":"PR_ok","event":"APPROVE"}`, 403},
+		{pulls, "closePullRequest", `{"pullRequestId":"PR_ok"}`, 403},
+		{pulls, "mergePullRequest", `{"pullRequestId":"PR_ok"}`, 403},
+		{pulls, "createPullRequest", `{"repositoryId":"R_ok"}`, 403},
+		{pulls, "deleteRef", `{"refId":"R_ok"}`, 403},
+	} {
+		body := fmt.Sprintf(`{"query":"mutation($i:Input!){%s(input:$i){clientMutationId}}","variables":{"i":%s}}`, tc.field, tc.input)
+		w := cliCall(g, grantOf("acme/app", tc.group), "POST", "/graphql", body)
+		if w.Code != tc.status {
+			t.Errorf("%s %s got %d %s", tc.field, tc.input, w.Code, w.Body)
+		}
+	}
+	for _, tc := range []struct {
+		method, path, body string
+		status             int
+	}{
+		{"POST", "/repos/acme/app/labels", `{"name":"red","color":"ff0000"}`, 200},
+		{"PATCH", "/repos/acme/app/labels/help%20wanted", `{"new_name":"red"}`, 200},
+		{"PATCH", "/repos/acme/app/labels/red", `{"default":true}`, 403},
+		{"DELETE", "/repos/acme/app/labels/red", `{}`, 403},
+		{"POST", "/repos/acme/other/labels", `{"name":"red"}`, 403},
+		{"POST", "/repos/acme/app/pulls", `{}`, 403}, {"PUT", "/repos/acme/app/pulls/7/merge", `{}`, 403},
+		{"POST", "/repos/acme/app/merges", `{}`, 403}, {"POST", "/repos/acme/app/git/refs", `{}`, 403},
+		{"POST", "/repos/acme/app/pulls/7/reviews", `{"event":"APPROVE"}`, 403},
+	} {
+		w := cliCall(g, grantOf("acme/app", everyGroup...), tc.method, tc.path, tc.body)
+		if w.Code != tc.status {
+			t.Errorf("%s %s got %d %s", tc.method, tc.path, w.Code, w.Body)
+		}
+	}
+}
+
+func TestCLIUpstreamBoundary(t *testing.T) {
+	var hits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if r.Header.Get("Authorization") != "Bearer engine-token" || r.Header.Get("Cookie") != "" || r.Header.Get("X-HTTP-Method-Override") != "" || r.Header.Get("Accept") != "application/vnd.github+json" {
+			t.Error("wrong outbound headers")
+		}
+		if data, _ := io.ReadAll(r.Body); len(data) != 0 {
+			t.Error("forwarded GET body")
+		}
+		w.Header().Set("Set-Cookie", "private")
+		w.Header().Set("X-OAuth-Scopes", "private")
+		if r.URL.Path == "/user" {
+			fmt.Fprint(w, `{"login":"octo","email":"private","plan":{"name":"private"},"two_factor_authentication":true}`)
+			return
+		}
+		http.Redirect(w, r, "https://example.invalid/?token=engine-token", 302)
+	}))
+	defer server.Close()
+	endpoint, _ := url.Parse(server.URL)
+	g := &Guard{Base: http.DefaultTransport, API: endpoint}
+	for _, path := range []string{"/user", "/repos/o/r"} {
+		w := cliCall(g, contract.GitHubWrites{}, "GET", "https://box.invalid"+path, `{"_method":"DELETE"}`)
+		if path == "/user" && strings.TrimSpace(w.Body.String()) != `{"login":"octo"}` {
+			t.Errorf("private profile: %s", w.Body)
+		}
+		if path != "/user" && (w.Code != 502 || strings.Contains(w.Body.String(), "engine-token")) {
+			t.Errorf("redirect: %d %s", w.Code, w.Body)
+		}
+		for _, key := range []string{"Location", "Set-Cookie", "X-OAuth-Scopes"} {
+			if w.Header().Get(key) != "" {
+				t.Errorf("forwarded %s", key)
+			}
+		}
+	}
+	if hits := hits.Load(); hits != 2 {
+		t.Errorf("upstream calls = %d", hits)
+	}
+}
+
+func TestCLICheckedJSONIsWhatGoesUpstream(t *testing.T) {
+	g, _ := newGuard()
+	g.Base = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil || string(body) != `{"query":"{viewer{login}}"}` {
+			t.Fatalf("ambiguous JSON sent upstream: %s %v", body, err)
+		}
+		return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
+	})
+	w := cliCall(g, contract.GitHubWrites{}, "POST", "/graphql", `{"query":"{viewer{email}}","query":"{viewer{login}}"}`)
+	if w.Code != 200 {
+		t.Fatal(w.Body)
+	}
+	for _, body := range []string{`{"query":"{viewer{login}}"}{}`, `[{"query":"{viewer{login}}"}]`, `{"query":"{viewer{login}}","extensions":{}}`} {
+		if w := cliCall(g, contract.GitHubWrites{}, "POST", "/graphql", body); w.Code != 403 {
+			t.Errorf("accepted ambiguous body %s", body)
+		}
+	}
+}

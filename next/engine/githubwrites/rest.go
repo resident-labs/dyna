@@ -27,6 +27,8 @@ type route struct {
 
 // routes is the allow-list of REST writes. A write that matches none of these is refused, whatever it is.
 var routes = []route{
+	{method: http.MethodPost, path: "repos/{owner}/{repo}/labels", group: issues, fields: []string{"name", "description", "color"}},
+	{method: http.MethodPatch, path: "repos/{owner}/{repo}/labels/{label}", group: issues, fields: []string{"new_name", "description", "color"}},
 	{method: http.MethodPost, path: "repos/{owner}/{repo}/actions/workflows/{workflow}/dispatches", group: contract.GitHubWriteActions},
 	{method: http.MethodPost, path: "repos/{owner}/{repo}/actions/runs/{number}/rerun", group: contract.GitHubWriteActions},
 	{method: http.MethodPost, path: "repos/{owner}/{repo}/actions/runs/{number}/rerun-failed-jobs", group: contract.GitHubWriteActions},
@@ -69,6 +71,11 @@ func (r route) match(segments []string) (matched, bool) {
 		switch want {
 		case "{owner}":
 			found.owner = segments[i]
+		case "{label}":
+			if strings.ContainsAny(segments[i], "%\\\r\n\x00") {
+				return matched{}, false
+			}
+			continue
 		case "{workflow}":
 		case "{repo}":
 			found.repo = segments[i]
@@ -183,9 +190,6 @@ func (g *Guard) checkREST(grant contract.GitHubWrites, request *http.Request, pr
 		if !grant.Allows(parts[0] + "/" + parts[1]) {
 			return refuse(contract.GitHubWriteRepoNotAllowed, "%s names a target in %s/%s, which is not among the repositories this room allows", what, parts[0], parts[1])
 		}
-	}
-	if !json.Valid(body) {
-		return refuse(contract.GitHubWriteBodyUnreadable, "the body of %s is not one JSON value", what)
 	}
 	var keys map[string]json.RawMessage
 	asObject := json.Unmarshal(body, &keys) == nil
