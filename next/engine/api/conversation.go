@@ -5,16 +5,19 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/resident-labs/dyna/box/dynamcp"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/contract/private"
+	"github.com/resident-labs/dyna/engine/model"
 )
 
 // Conversation and Pin are the engine's, in contract/private, so the engine names them without importing this package.
@@ -56,6 +59,14 @@ type Conversations interface {
 
 func (a *API) SetConversations(engine Conversations) { a.conversations = engine }
 
+// SetConversationDrain shares the shutdown fence with the local model route.
+func (a *API) SetConversationDrain(d *model.Drain) { a.drain = d }
+
+type conversationLink struct {
+	http.Handler
+	*model.WorkerDrain
+}
+
 // SetConversationModelRoute configures the account admission a runtime's checked model call goes through.
 func (a *API) SetConversationModelRoute(route func(Conversation, Pin) http.Handler) {
 	a.conversationModel = route
@@ -76,6 +87,10 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 			writeError(w, &contract.Error{Code: contract.ErrUnavailable, Message: "this conversation's binding is incomplete"})
 		})
 		return mux
+	}
+	var link *model.WorkerDrain
+	if a.drain != nil {
+		link = a.drain.Worker()
 	}
 	caller := contract.Principal{Kind: contract.PrincipalSession, Session: c.Session}
 	pinCheck := func(ctx context.Context, pin Pin) *contract.Error {
@@ -196,6 +211,9 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 			}
 			sent = start.Turn
 			if !start.Replay {
+				if link != nil && !link.Start(start.Turn) {
+					return &contract.Error{Code: contract.ErrStale, Message: "engine draining"}
+				}
 				return nil
 			}
 			// Reserve the replay before checking the durable turn. An output
@@ -216,7 +234,11 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 					return &contract.Error{Code: contract.ErrUnavailable, Message: r.Context().Err().Error()}
 				}
 			}
-			if problem := a.conversations.CheckRuntimeStart(r.Context(), c, start.Turn); problem != nil {
+			problem := a.conversations.CheckRuntimeStart(r.Context(), c, start.Turn)
+			if problem == nil && link != nil && !link.Start(start.Turn) {
+				problem = &contract.Error{Code: contract.ErrStale, Message: "engine draining"}
+			}
+			if problem != nil {
 				gate.Lock()
 				replay = ""
 				gate.Unlock()
@@ -248,7 +270,11 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 		conversationCall(mux, contract.MethodAgentEnded, pinCheck, func(req contract.AgentEndedRequest) (Pin, *contract.Error) {
 			return Pin{Turn: contract.TurnID(req.ID)}, namesTurn(contract.TurnID(req.ID))
 		}, func(ctx context.Context, req contract.AgentEndedRequest) (contract.AgentEndedResponse, *contract.Error) {
-			return a.service.AgentEnded(ctx, caller, req)
+			response, problem := a.service.AgentEnded(ctx, caller, req)
+			if problem == nil && link != nil {
+				link.Settled(contract.TurnID(req.ID))
+			}
+			return response, problem
 		})
 	} else {
 		// Settlement and receipts check their own pins in the engine, together
@@ -269,6 +295,9 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 			req.AwaitReplay = awaitReplay(req.Turn) != nil
 			gate.Unlock()
 			response, problem := a.conversations.RuntimeTurnOutput(r.Context(), c, req)
+			if problem == nil && link != nil {
+				link.Settled(req.Turn)
+			}
 			gate.Lock()
 			// A retrying worker will not consume another steer. EndTurn hands any
 			// unread ones back to the queue. Do not carry this across worker links.
@@ -338,11 +367,23 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 				r.Header.Del(name)
 			}
 		}
-		a.conversationModel(c, pin).ServeHTTP(w, r)
+		route := a.conversationModel(c, pin)
+		if link != nil {
+			route = link.Model(pin.Turn, route)
+		}
+		route.ServeHTTP(w, r)
 	})
 	// Compute: each call is the X-Dyna-Turn pin's, checked live, and goes to the box as one typed call.
 	compute := func(path string, op func(http.ResponseWriter, *http.Request, *contract.ComputeCall) *contract.Error, answer func(contract.ComputeAnswerRequest) any) {
 		mux.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) {
+			if link != nil {
+				finish := link.Call()
+				if finish == nil {
+					writeError(w, &contract.Error{Code: contract.ErrUnavailable, Message: "engine shutting down, this call did not run"})
+					return
+				}
+				defer finish()
+			}
 			call := contract.ComputeCall{Turn: contract.TurnID(r.Header.Get(contract.TurnHeader))}
 			if call.Turn == "" {
 				writeError(w, &contract.Error{Code: contract.ErrInvalid, Message: "a compute call names its turn"})
@@ -413,7 +454,34 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 					w.Header().Set(contract.TaskCompletedHeader, string(result.Tool.TaskCompleted))
 				}
 			}
-			_ = json.NewEncoder(w).Encode(answer(result))
+			err := json.NewEncoder(w).Encode(answer(result))
+			if link == nil {
+				return
+			}
+			// ACP uses its own model transport. Its Start only needs the
+			// preflight hold until Context. Each tool has a separate hold.
+			if call.Context && (c.Activation.Provider == contract.ProviderAgy || c.Activation.Provider == contract.ProviderVibe) {
+				link.Settled(call.Turn)
+			}
+			// Remote decodes one JSON value and closes the body. Flush it
+			// without END_STREAM: on HTTP/2 the peer then resets this stream
+			// after decoding or on abandonment. A handler return alone can
+			// leave even the first byte buffered when shutdown cuts the link.
+			// Non-200 replies use ReadAll and must be allowed to reach EOF.
+			if err == nil {
+				err = http.NewResponseController(w).Flush()
+			}
+			if err != nil {
+				slog.Warn("runtime answer write failed", "session", c.Session, "turn", call.Turn, "path", path, "err", err)
+				return
+			}
+			if r.ProtoMajor == 2 {
+				select {
+				case <-r.Context().Done():
+				case <-time.After(time.Minute):
+					slog.Warn("runtime answer delivery unconfirmed", "session", c.Session, "turn", call.Turn, "path", path)
+				}
+			}
 		})
 	}
 	compute("/v1/tool.call", func(w http.ResponseWriter, r *http.Request, call *contract.ComputeCall) *contract.Error {
@@ -535,6 +603,9 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, &contract.Error{Code: contract.ErrNotFound, Message: "route not found"})
 	})
+	if link != nil {
+		return conversationLink{mux, link}
+	}
 	return mux
 }
 

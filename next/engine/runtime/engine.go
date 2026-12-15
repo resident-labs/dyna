@@ -266,7 +266,13 @@ func Run(ctx context.Context, cfg Config) error {
 		return fmt.Errorf("recover unfinished provider switches: %w", err)
 	}
 	accounts.SetAgyLogin(agylogin.New(agylogin.Config{Layout: layout, NewID: store.NewAgyAccountID, Publish: accounts.PublishAgy}))
-	if err := service.ConfigureOperations(ctx, map[contract.OpKind]approve.Entry{"accounts.action": accounts.Entry(), "addon.global": service.AddonGlobal(), "pr.stack": service.PrStack(token, &url.URL{Scheme: "https", Host: "api.github.com"}, http.DefaultTransport), "pr.open": service.PrOpen(token, &url.URL{Scheme: "https", Host: "api.github.com"}, http.DefaultTransport), "hostexec.grant": service.HostexecGrant(), "hostexec.run": service.HostexecRunEntry(), "pool.add": service.PoolAddEntry(), "room.hosts": service.RoomHostsEntry()}, cfg.ApprovalsExpiry); err != nil {
+	// Keep the host command follower alive for foreground Bash until the
+	// same drain as the worker links. Only hostexec has this lifetime.
+	links, disconnect := context.WithCancel(context.WithoutCancel(ctx))
+	defer disconnect()
+	hostRun := service.HostexecRunEntry()
+	hostRun.RunContext = links
+	if err := service.ConfigureOperations(ctx, map[contract.OpKind]approve.Entry{"accounts.action": accounts.Entry(), "addon.global": service.AddonGlobal(), "pr.stack": service.PrStack(token, &url.URL{Scheme: "https", Host: "api.github.com"}, http.DefaultTransport), "pr.open": service.PrOpen(token, &url.URL{Scheme: "https", Host: "api.github.com"}, http.DefaultTransport), "hostexec.grant": service.HostexecGrant(), "hostexec.run": hostRun, "pool.add": service.PoolAddEntry(), "room.hosts": service.RoomHostsEntry()}, cfg.ApprovalsExpiry); err != nil {
 		return err
 	}
 	go func() {
@@ -281,10 +287,9 @@ func Run(ctx context.Context, cfg Config) error {
 		AccountActions: accounts, Search: search,
 	}, nil)
 	apiServer.SetLocalModelRoute(drain.Wrap(proxy.Local(st, accounts.LocalPolicy())))
+	apiServer.SetConversationDrain(drain)
 	// Keep the worker transports alive through the same bounded drain as
 	// the proxy. Admission and account changes still see shutdown immediately.
-	links, disconnect := context.WithCancel(context.WithoutCancel(ctx))
-	defer disconnect()
 	defer supervisor.CloseLinks()
 	service.SetRuntime(ctx, links, supervisor, apiServer.Conversation)
 	for _, lost := range replacements {
@@ -292,7 +297,7 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	apiServer.SetConversations(service)
 	apiServer.SetConversationModelRoute(func(c api.Conversation, pin api.Pin) http.Handler {
-		return drain.Conversation(accounts.ConversationModel(proxy, c, pin))
+		return accounts.ConversationModel(proxy, c, pin)
 	})
 	apiServer.Build = build
 	apiServer.Restart = restart
@@ -482,7 +487,10 @@ func Run(ctx context.Context, cfg Config) error {
 		select {
 		case <-ctx.Done():
 			st.DrainDispatch()
-			waitForDrain(drain.Begin(), time.After(60*time.Second))
+			if !waitForDrain(drain.Begin(), time.After(60*time.Second)) {
+				models, rounds, calls := drain.Pending()
+				log.Printf("shutdown: drain deadline exceeded, delivery unconfirmed: %d model responses, %d pending worker rounds, %d compute calls", models, rounds, calls)
+			}
 			return nil
 		case now := <-ticker.C:
 			if !now.Before(lastDormant.Add(time.Hour)) {

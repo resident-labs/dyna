@@ -66,6 +66,17 @@ func (s *Service) runtimeTarget(session store.Session, agentKey string, c store.
 		link, cancel := context.WithCancelCause(ctx)
 		defer cancel(nil)
 		handler := s.runtime.handler(binding, messages, func() { cancel(providerhost.ErrDisconnected) })
+		if drain, ok := handler.(interface {
+			Start(contract.TurnID) bool
+			CloseLink()
+		}); ok {
+			defer drain.CloseLink()
+			// A warm PiG worker may already be issuing the tools from its
+			// last response. A granted resume sends neither Start nor Context.
+			if c.Preflight == store.RuntimeGranted && c.Harness == contract.HarnessPig && !claim.Fresh {
+				drain.Start(c.Turn)
+			}
+		}
 		if session.Standing {
 			handler = s.standingHandler(session.ID, handler)
 		}
