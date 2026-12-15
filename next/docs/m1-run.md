@@ -73,6 +73,71 @@ git fetch origin && git checkout --detach origin/main
 next/scripts/deploy-trial.sh
 ```
 
+### Planned provider runtime upgrade
+
+A normal deploy reattaches to running provider generations. If the new release
+requires a different runtime major, that deploy stops before installation and
+asks for `--runtime-upgrade`. Only use this for an approved breaking change.
+Every active provider gets a fresh native conversation on the same account.
+On the next real input, each eligible session or named workflow agent gets a
+private summary of settled work, not the old native context or a replay of
+pending requests. The preview reports the affected counts and existing pauses.
+
+```sh
+next/scripts/deploy-trial.sh --runtime-upgrade --dry-run
+next/scripts/deploy-trial.sh --runtime-upgrade --quiet-wait 300
+```
+
+The dry run builds and previews once, without staging to hosts or changing
+the engine. The real deploy builds and stages first. `--quiet-wait` allows
+0–1800 seconds (default 0) for outstanding work to drain. Only a busy preview
+(exit 75) is retried. Close box terminals and let local jobs finish. Resolve
+any unstable provider, failed identity check or incompatible workflow before
+retrying. Host jobs and pending session inputs stay in place.
+
+On a versioned engine, the owner socket fences dispatch, workflow starts and
+claims for up to 90 seconds. New inputs can queue. The fence expires if the
+deploy goes away and does not change the room pause set. The old service must
+stop cleanly before expiry. The staged executable checks the shutdown and
+writes its plan under the exclusive store lock without migrating the database.
+A failure before the executable swap restarts the old service if needed. An
+uncommitted plan from a previous attempt can be replaced after a fresh preview.
+
+**One-time bootstrap from major 0.** The unversioned service has no admission
+fence. Supply `--bootstrap-operator /absolute/path/to/operator` on the real
+upgrade. This is a separately reviewed, host-local program with an approved
+source build, target build, store identity, room set and time window. Exclude
+concurrent room, workflow and account administration, including starting
+terminals, for the whole operation. No live workflow, even an idle inbox, may
+remain at shutdown. The operator, not the migration, owns the temporary pauses.
+
+* After host staging and preflight, `operator prepare` records the pauses it
+  adds in private durable state. It leaves previously paused rooms alone and
+  must unwind its own partial failure. Only then does the drain wait begin.
+  Both preview and fence must match the exact fingerprint it prints to stdout.
+* The fingerprint is lowercase SHA-256 over UTF-8 lines `store_id`,
+  `build:started_at`, activation revision and room hash, each ending in LF.
+  The room hash is lowercase SHA-256 over `"id":paused_at:seq` lines in ID
+  order, also LF-terminated. Times are integer milliseconds. `seq` is the
+  last pause or resume event sequence, zero if absent. Both operator calls
+  receive `DYNA_UPGRADE_TO` and, if stamped, `DYNA_UPGRADE_FROM` as full commit
+  IDs. Otherwise the operator must know the source from its own locked plan.
+* On a pre-swap abort after successful preparation, `operator resume` must wait
+  for the old owner socket and verify the original build and generations. On
+  success it runs after the new owner socket, web checks and all replacement
+  receipts verify, before box smoke. It must only release its own unchanged
+  pauses and tolerate a repeated call. Never resume on an ambiguous result.
+
+After the swap, **fix forward**. Before migration the exact target commits its
+plan durably. It stops one generation and confirms its removal before starting
+its successor. On restart the same executable finishes an interrupted upgrade
+before opening sockets. Leave its files and private pending deployment record
+in place. To finish an interrupted post-swap deployment, use the same checkout,
+installation options and bootstrap operator (if used), with
+`next/scripts/deploy-trial.sh --finish-runtime-upgrade`. This checks the
+installed binary, verifies the new provider receipts, resumes as appropriate,
+runs smoke checks and marks the tree deployed without rebuilding or swapping.
+
 ### Host binary staging
 
 Before restarting the engine, deploy runs an independent user unit to stage the

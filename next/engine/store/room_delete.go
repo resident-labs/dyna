@@ -178,6 +178,7 @@ var deleteRoom = []string{
 	`DELETE FROM transcript_offsets WHERE session IN (SELECT id FROM sessions WHERE room=?1)`,
 	`DELETE FROM transcript_turns WHERE session IN (SELECT id FROM sessions WHERE room=?1)`,
 	`DELETE FROM conversation_receipts WHERE session IN (SELECT id FROM sessions WHERE room=?1)`,
+	`DELETE FROM runtime_checkpoints WHERE session IN (SELECT id FROM sessions WHERE room=?1)`,
 	`DELETE FROM agent_conversations WHERE session IN (SELECT id FROM sessions WHERE room=?1)`,
 	`DELETE FROM loaded_skills WHERE session IN (SELECT id FROM sessions WHERE room=?1)`,
 	`DELETE FROM session_handoffs WHERE session IN (SELECT id FROM sessions WHERE room=?1)`,

@@ -57,7 +57,7 @@ func TestRuntimeUpgradePrecedesMigration(t *testing.T) {
 				artifact = "wrong"
 			case "migration interrupted":
 				// Force schema migration itself to fail, after commitment.
-				if _, err := db.Exec(`CREATE TABLE runtime_checkpoints(broken)`); err != nil {
+				if _, err := db.Exec(`CREATE INDEX runtime_checkpoints ON sessions(id)`); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -100,7 +100,7 @@ func TestRuntimeUpgradePrecedesMigration(t *testing.T) {
 				defer s.Close()
 			}
 			if committed {
-				if _, err := db.Exec(`DROP TABLE runtime_checkpoints`); err != nil {
+				if _, err := db.Exec(`DROP INDEX runtime_checkpoints`); err != nil {
 					t.Fatal(err)
 				}
 				s, err := OpenForEngine(ctx, l.Data, 1, artifact)

@@ -120,10 +120,6 @@ func Run(ctx context.Context, cfg Config) error {
 		return err
 	}
 	layout := box.Layout{Data: cfg.Data, HostData: cfg.HostData}
-	profiles, err := engine.LoadProfiles(cfg.Profiles)
-	if err != nil {
-		return err
-	}
 	boxCtx, stopBoxes := context.WithCancel(ctx)
 	defer stopBoxes()
 	boxes := &Boxes{Runtime: cfg.Runtime, Layout: layout, Version: cfg.Version, Context: boxCtx}
@@ -141,9 +137,6 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	boxes.Store, boxes.HeartbeatStore = st, st
 	supervisor := &providerhost.Supervisor{Layout: layout, Binary: executable, ActivationServes: st.ActivationServes, ProviderDemand: st.ProviderDemand}
-	if err := engine.UpgradeRuntimes(ctx, st, supervisor, store.RuntimeMajor, binary); err != nil {
-		return fmt.Errorf("complete runtime upgrade: %w", err)
-	}
 	if err := st.ResetEngineHosts(ctx); err != nil {
 		return fmt.Errorf("reset host identity: %w", err)
 	}
@@ -169,6 +162,13 @@ func Run(ctx context.Context, cfg Config) error {
 			log.Printf("shutdown: record engine stop: %v", err)
 		}
 	})
+	profiles, err := engine.LoadProfiles(cfg.Profiles)
+	if err != nil {
+		return err
+	}
+	if err := engine.UpgradeRuntimes(ctx, st, supervisor, store.RuntimeMajor, binary); err != nil {
+		return fmt.Errorf("complete runtime upgrade: %w", err)
+	}
 	var key [32]byte
 	if _, err := rand.Read(key[:]); err != nil {
 		return err

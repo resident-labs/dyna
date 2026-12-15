@@ -13,7 +13,7 @@ const agentsTable = `CREATE TABLE agents (id TEXT PRIMARY KEY, session TEXT NOT 
 // Every schema change adds an entry here and updates schema.sql. A store below floorVersion stops at floorCommit, so
 // steps below the floor go when the floor moves. Later steps are ordinary.
 var steps = map[int][]string{
-	161: {`CREATE TABLE runtime_checkpoints (session TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, agent TEXT NOT NULL, generation TEXT NOT NULL, profile TEXT NOT NULL, target INTEGER NOT NULL, summary TEXT NOT NULL, PRIMARY KEY(session,agent))`},
+	161: {`CREATE TABLE IF NOT EXISTS runtime_checkpoints (session TEXT NOT NULL REFERENCES sessions(id), agent TEXT NOT NULL, generation TEXT NOT NULL, profile TEXT NOT NULL, target INTEGER NOT NULL, summary TEXT NOT NULL, PRIMARY KEY(session,agent))`},
 	// Old receipts do not identify which attempt confirmed the delivery.
 	160: {`ALTER TABLE conversation_receipts ADD COLUMN confirmed_turn TEXT`},
 	// The activation that spent this input's one automatic recovery wake.
