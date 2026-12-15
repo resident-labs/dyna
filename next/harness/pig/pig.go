@@ -62,6 +62,9 @@ type Config struct {
 	// SkipBuiltinTools removes PiG’s native workspace tools from the registry.
 	// Provider workers accept only tools registered by their remote extensions.
 	SkipBuiltinTools bool
+	// CoreTools strips obsolete non-core tool declarations (such as historical tool_addition
+	// entries for MCP/tool_search/codemode) from outgoing model requests when reopening legacy transcripts.
+	CoreTools bool
 	// MCPDir is a folder whose mcp.json a Bare session loads its MCP servers from, beside tool_search for their deferred tools;
 	// the session's Tools must name tool_search. Empty loads none.
 	MCPDir string
@@ -235,6 +238,9 @@ func (h *Harness) start(ctx context.Context, c Config) error {
 	stream := h.session.Agent().EffectiveStreamFunction()
 	h.session.Agent().SetStreamFunction(func(ctx context.Context, model *ai.Model, transcript ai.TranscriptContext, options ai.StreamOptions) (*ai.AssistantMessageEventStream, error) {
 		options.StallTimeoutMs = new(int(contract.ModelWireIdleTimeout.Milliseconds()))
+		if c.CoreTools {
+			transcript = filterTranscriptToActiveTools(transcript, h.session.ActiveToolNames())
+		}
 		return stream(ctx, model, transcript, options)
 	})
 	if c.ResultTool != nil {
@@ -328,6 +334,51 @@ func (h *Harness) start(ctx context.Context, c Config) error {
 type notices struct {
 	extension.UIContext
 	notice func(string)
+}
+
+// filterTranscriptToActiveTools removes obsolete tool schemas and historical tool_addition/tool_removal
+// deltas (e.g. mcp__dyna__*, tool_search, codemode) that are no longer registered in core-tools-only mode,
+// while preserving conversation messages so reopened legacy sessions continue smoothly without stale schemas.
+func filterTranscriptToActiveTools(transcript ai.TranscriptContext, active []string) ai.TranscriptContext {
+	allowed := make(map[string]bool, len(active))
+	for _, name := range active {
+		allowed[name] = true
+	}
+	msgs := transcript.Messages()
+	changed := false
+	for i, msg := range msgs {
+		sys, ok := msg.(ai.SystemMessage)
+		if !ok || (len(sys.ToolsAdded) == 0 && len(sys.ToolsRemoved) == 0) {
+			continue
+		}
+		if len(sys.ToolsAdded) > 0 {
+			kept := make([]ai.ToolSchema, 0, len(sys.ToolsAdded))
+			for _, t := range sys.ToolsAdded {
+				if allowed[t.Name] {
+					kept = append(kept, t)
+				} else {
+					changed = true
+				}
+			}
+			sys.ToolsAdded = kept
+		}
+		if len(sys.ToolsRemoved) > 0 {
+			kept := make([]ai.ToolReference, 0, len(sys.ToolsRemoved))
+			for _, t := range sys.ToolsRemoved {
+				if allowed[t.Name] {
+					kept = append(kept, t)
+				} else {
+					changed = true
+				}
+			}
+			sys.ToolsRemoved = kept
+		}
+		msgs[i] = sys
+	}
+	if !changed {
+		return transcript
+	}
+	return ai.NormalizeContext(ai.Context{Messages: msgs})
 }
 
 func (n notices) Notify(message, kind string) {

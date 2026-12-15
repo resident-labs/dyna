@@ -34,10 +34,10 @@ A session changes only its own room.
 
 ## Make it reach sessions now
 
-Nothing reloads a running box. After an add or change, call `session refresh` on the sessions that
-need it, then check: a skill appears in the skills list of the prompt; an MCP server's tools are named
-`mcp__<name>__<tool>` in deferred_tools; a package or server that failed arrives as a notice
-naming it, and the session runs without it.
+MCP server changes refresh `/box/mcp` live in running boxes without restarting them. For skills or
+Pi packages, call `session refresh` on the sessions that need them, then check: a skill appears in
+the skills list of the prompt; an MCP server appears under `/box/mcp/<name>/` and `/box/mcp/search`;
+a package or server that failed arrives as a notice naming it, and the session runs without it.
 
 ## Create a skill
 

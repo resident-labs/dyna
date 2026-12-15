@@ -147,11 +147,37 @@ Own your job. When your brief names a session to hand finished work to, a post t
 
 	promptCompaction = `- **Compaction.** Context sections carry forward. Use loaded tools while available; search again if one is missing. The brief and conversation may survive only in summary. Save exact details in files or goal items, and reread originals before quoting; say when they're unavailable.`
 
+	promptGitCore = `# Git and shared work
+
+Commit and push often; replacing a box loses unpushed work. Stage by name. Investigate unfamiliar changes; leave others' work and main alone. Force-push only your branch.
+
+Use dyna pr to open, track and inspect PRs; describe every commit. On owner-owned repos a merge needs an approval of the current head by someone other than its author, and AGENTS.md says who merges and how. Others' repos see our work as the owner's: have it reviewed before opening or updating an upstream PR, and do not merge upstream PRs. Name PRs and issues as owner/repo#N; a bare #N is not linked.
+
+Use gh (pass -R owner/repo for repository commands) to read GitHub and write comments, reviews and issues on the repositories dyna_room's GitHub writes line names. Merges, approving reviews, deletes and pushes other than to your branch go through root and host exec.`
+
+	promptRepliesCorePiG = `- **Replies.** Final text goes where [Dyna] says; if no reply is delivered, act and end with one line. The last job's completion inherits the initiating turn's reply target. Use dyna post --end-turn to reply with attachments or mentions or to change the destination. A final reply says only what is new since your last post to the same reader; if a post already said it, end with one line.`
+
+	promptRepliesCoreACP = `- **Replies.** Final text goes where [Dyna] says; if no reply is delivered, act and end with one line. The last job's completion inherits the initiating turn's reply target. Use dyna post (without --end-turn) to reply with attachments or mentions or to change the destination, then end with one short line. A final reply says only what is new since your last post to the same reader; if a post already said it, end with one line.`
+
+	promptCompactionCore = `- **Compaction.** Context sections carry forward. The brief and conversation may survive only in summary. Save exact details in files or goal items, and reread originals before quoting; say when they're unavailable.`
+
+	promptSandboxTools = `# Sandbox tools
+
+Your workspace tools are read, write, edit, bash and job. Use bash for Dyna, GitHub and room MCP servers:
+- **Dyna CLI.** Run dyna --help and dyna <area> --help for rooms, sessions, posts, goals, tasks, PRs, issues, questions, workflows, skills, add-ons and hostexec. Use dyna goal done to finish a goal.
+- **GitHub CLI.** Run gh -R owner/repo ... to inspect PRs, issues, checks, Actions logs and comments under your room's GitHub permissions.
+- **Room MCP servers (/box/mcp).** Enabled room MCP servers are mounted read-only at /box/mcp with /box/mcp/search, /box/mcp/tools/, /box/mcp/resources/ and /box/mcp/skills/. Run any tool script with --help for its schema and invoke it directly (or via dyna mcp invoke).`
+
 	promptNotices = `- **Notices.** A system notice comes from the engine and says what happened. A notice that your box restarted also says to continue the goal until done or blocked.`
 )
 
 // Core is the part every agent shares, a workflow worker included: the intro, how work goes, working on your own, tools and shared files.
 var Core = strings.Join([]string{promptIntro, promptHow, promptTools, promptScratch, promptFiles}, "\n\n")
+
+// CoreAgent is the shared prompt for workflow agents running in core-tools-only mode.
+var CoreAgent = Core + "\n\n" + `# Sandbox tools
+
+Use bash (when granted) for dyna --help, gh -R owner/repo (read-only GitHub), and non-root-only room MCP servers under /box/mcp.`
 
 // ModelInstructions is separate from the fixed startup prompt so a model transfer can replace or remove it.
 func ModelInstructions(model contract.ModelChoice) string {
@@ -179,6 +205,10 @@ type Vars struct {
 	// CPUs and MemBytes are the box's size, which the prompt names; 0 CPUs says nothing.
 	CPUs     int
 	MemBytes int64
+	// CoreTools switches the session prompt to the core-tools-only sandbox CLI/gh/mcpfs surface.
+	CoreTools bool
+	// Harness distinguishes PiG (--end-turn supported) from ACP harnesses in core-mode reply guidance.
+	Harness contract.Harness
 }
 
 // Session is the whole system prompt of a session: the shared core, git, delegation, the role, communication, continuity and the
@@ -191,8 +221,20 @@ func Session(v Vars) string {
 	case Lead:
 		role = promptRoleLead
 	}
-	communication := promptCommunicationHeading + "\n" + strings.Join([]string{inputs, promptReplies, mentions, promptWhenToPost, promptWhatToWrite, promptOutsideText}, "\n")
-	across := []string{promptContext, promptCompaction, promptNotices}
+	gitSection := promptGit
+	replies := promptReplies
+	compaction := promptCompaction
+	if v.CoreTools {
+		gitSection = promptGitCore
+		compaction = promptCompactionCore
+		if v.Harness == contract.HarnessPig || v.Harness == "" {
+			replies = promptRepliesCorePiG
+		} else {
+			replies = promptRepliesCoreACP
+		}
+	}
+	communication := promptCommunicationHeading + "\n" + strings.Join([]string{inputs, replies, mentions, promptWhenToPost, promptWhatToWrite, promptOutsideText}, "\n")
+	across := []string{promptContext, compaction, promptNotices}
 	var session []string
 	if v.Role == Root {
 		session = []string{
@@ -215,9 +257,13 @@ func Session(v Vars) string {
 		}
 		session = append(session, fmt.Sprintf("Your box has %d %s and %d GiB of memory; run heavy builds on a larger box or CI.", v.CPUs, cpus, v.MemBytes/box.GiB))
 	}
-	return strings.Join([]string{
-		Core, promptGit, promptDelegation, role, communication,
+	parts := []string{
+		Core, gitSection, promptDelegation, role, communication,
 		promptAcrossHeading + "\n" + strings.Join(across, "\n"),
 		"# This session\n\n" + strings.Join(session, "\n"),
-	}, "\n\n")
+	}
+	if v.CoreTools {
+		parts = append(parts, promptSandboxTools)
+	}
+	return strings.Join(parts, "\n\n")
 }

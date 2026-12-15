@@ -219,6 +219,9 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 	client.mcpInvoke = func(rctx context.Context, server, tool string, args json.RawMessage, allowRoot bool) (contract.MCPInvokeResponse, *contract.Error) {
 		return computeCalls.CallTool(rctx, ctx, server, tool, args, allowRoot)
 	}
+	client.computeReady = func() bool {
+		return probeComputeCoreReady(b.RunDir, tools.SessionShell != nil)
+	}
 	_ = mcpCat.Apply(ctx, roomMCP)
 	go mcpCat.Run(ctx)
 

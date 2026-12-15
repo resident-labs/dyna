@@ -56,7 +56,7 @@ Plain JavaScript with top-level `await` and `return`. `Date.now()` and `Math.ran
   column; `log(text)` goes to the box log. `args` is the run's `--args`, parsed.
 
 Agents get the shared prompt, AGENTS.md and their role, not your context. Give paths, branches, commits and the exact question;
-ask for large outputs as files. `tool_search` finds GitHub reads and the room's MCP servers (GitHub reads only for `readOnly`).
+ask for large outputs as files. Writable agents with `bash` can use `gh -R owner/repo` (read-only GitHub) and non-root-only room MCP servers under `/box/mcp`; `readOnly` agents have file reads only.
 Agents can `post` to you but have no other Dyna tools or GitHub writes. Their `dyna` command can only post to you and read.
 
 ## Writers: one worktree each

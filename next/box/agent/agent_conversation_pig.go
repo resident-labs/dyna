@@ -51,25 +51,31 @@ func openProviderAgent(ctx context.Context, server *conversationServer, hello co
 	if err := os.WriteFile(filepath.Join(agentDir, "models.json"), data, 0600); err != nil {
 		return nil, err
 	}
-	servers := server.roomMCP(hello.MCP)
-	if _, taken := servers["github"]; hello.GitHub && !taken {
-		github := pig.GitHubServer()
-		github.URL, github.Headers = server.URL+contract.GitHubReadPath, server.Headers
-		servers["github"] = github
-	}
+	coreMode := hello.ToolMode == contract.ToolModeCore
 	c := pig.Config{
-		AgentDir: agentDir, Dir: cwd, SessionDir: dir, New: resume == "", Resume: resume, Bare: true, SkipBuiltinTools: true,
+		AgentDir: agentDir, Dir: cwd, SessionDir: dir, New: resume == "", Resume: resume, Bare: true, SkipBuiltinTools: true, CoreTools: coreMode,
 		Model: turn.Profile.Model, CompactTokens: turn.Profile.CompactTokens, ModelInstructions: turn.Profile.ModelInstructions,
 		Instructions: hello.Instructions + "\n\n" + turn.Instructions, Tools: slices.Clone(turn.Tools),
 		Extensions: []extension.InlineExtension{dynaext.Workspace(dynaext.Config{
 			Tools: remote, ToolNames: turn.Tools, Turn: func() contract.TurnID { return contract.TurnID(turn.ID) }, Worker: true,
 		})},
 	}
-	if len(servers) > 0 {
-		if err := pig.WriteMCPConfig(filepath.Join(agentDir, "mcp.json"), servers); err != nil {
-			return nil, err
+	mcpConfigPath := filepath.Join(agentDir, "mcp.json")
+	if coreMode {
+		_ = os.Remove(mcpConfigPath)
+	} else {
+		servers := server.roomMCP(hello.MCP)
+		if _, taken := servers["github"]; hello.GitHub && !taken {
+			github := pig.GitHubServer()
+			github.URL, github.Headers = server.URL+contract.GitHubReadPath, server.Headers
+			servers["github"] = github
 		}
-		c.MCPDir = agentDir
+		if len(servers) > 0 {
+			if err := pig.WriteMCPConfig(mcpConfigPath, servers); err != nil {
+				return nil, err
+			}
+			c.MCPDir = agentDir
+		}
 	}
 	if turn.Dir == "" {
 		turn.Dir = hello.Workdir

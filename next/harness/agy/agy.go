@@ -55,6 +55,7 @@ type Config struct {
 	MCPServers      []MCPServer
 	GitHub          bool // Dyna supplies github_help, unlike a room server named github
 	SearchWeb       bool // explicit native search_web grant for ordinary sessions only
+	CoreTools       bool // core-tools-only mode: expose sandbox core tools only, no tool_search or legacy MCP guidance
 	LegacyBox       bool // old box handoff and CLI compatibility; never set in a runtime
 	// Proxy is the loopback address of the HTTPS proxy agy reaches Google through (host:port). It is set in agy's environment, with every
 	// other proxy variable of the host dropped, and never left out by the caller that runs agy in a box.

@@ -10,6 +10,7 @@ import (
 	"log"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -281,6 +282,30 @@ func (m *mcpCatalog) Close() {
 	for _, cancel := range cancels {
 		cancel()
 	}
+}
+
+// probeComputeCoreReady positively verifies that this running compute box has all core-tools
+// prerequisites before the engine can negotiate core-tools-only mode for its sessions:
+// usable dyna CLI, stock gh binary, mounted /box/mcp + per-box mcpfs bridge socket, and callsocket.
+func probeComputeCoreReady(runDir string, hasCallSocket bool) bool {
+	if !hasCallSocket {
+		return false
+	}
+	if _, err := exec.LookPath("dyna"); err != nil {
+		if _, statErr := os.Stat("/opt/dyna/bin/current/dyna"); statErr != nil {
+			return false
+		}
+	}
+	if _, err := exec.LookPath("gh"); err != nil {
+		return false
+	}
+	if _, err := os.Stat(filepath.Join(runDir, "mcpfs", mcpfs.SocketName)); err != nil {
+		return false
+	}
+	if info, err := os.Stat("/box/mcp"); err != nil || !info.IsDir() {
+		return false
+	}
+	return true
 }
 
 // CheckAgentPath enforces workflow-agent file-read scoping under /box/mcp.

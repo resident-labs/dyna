@@ -1,17 +1,75 @@
 package contract
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 )
 
-// Side headers carry turn-completion opt-in and verified signals across HTTP legs so older strict JSON decoders
-// on /v1/tool.call and /v1/compute.answer stay backwards-compatible across rollbacks.
+// Side headers carry turn-completion opt-in, verified signals, tool-surface negotiation, and compute
+// readiness across HTTP legs so older strict JSON decoders stay backwards-compatible across rollbacks.
 const (
 	CanEndTurnHeader    = "X-Dyna-Can-End-Turn"
 	EndPostsHeader      = "X-Dyna-End-Posts"
 	TaskCompletedHeader = "X-Dyna-Task-Completed"
+	ToolModesHeader     = "X-Dyna-Tool-Modes"
+	ToolModeHeader      = "X-Dyna-Tool-Mode"
+	ComputeReadyHeader  = "X-Dyna-Compute-Ready"
 )
+
+// ToolMode identifies which model-facing tool surface a runtime worker opened with.
+type ToolMode string
+
+const (
+	ToolModeLegacy ToolMode = "legacy"
+	ToolModeCore   ToolMode = "core"
+)
+
+// CoreTools are the five workspace tools exposed by core-tools-only sessions.
+var CoreTools = []string{"read", "write", "edit", "bash", "job"}
+
+// SupportsCoreTools reports whether a worker's ToolModesHeader advertises core-tools-only support.
+func SupportsCoreTools(raw string) bool {
+	for part := range strings.SplitSeq(raw, ",") {
+		if strings.TrimSpace(part) == string(ToolModeCore) {
+			return true
+		}
+	}
+	return false
+}
+
+// ParseToolMode normalizes ToolModeHeader, defaulting absent or unknown values to legacy (never 409).
+func ParseToolMode(raw string) ToolMode {
+	if strings.TrimSpace(raw) == string(ToolModeCore) {
+		return ToolModeCore
+	}
+	return ToolModeLegacy
+}
+
+type computeCoreReadyKey struct{}
+type workerToolModesKey struct{}
+
+// WithComputeCoreReady attaches the compute box's positive core-tools readiness flag to ctx.
+func WithComputeCoreReady(ctx context.Context, ready bool) context.Context {
+	return context.WithValue(ctx, computeCoreReadyKey{}, ready)
+}
+
+// ComputeCoreReady reports whether ctx carries positive compute readiness for core tools.
+func ComputeCoreReady(ctx context.Context) bool {
+	v, _ := ctx.Value(computeCoreReadyKey{}).(bool)
+	return v
+}
+
+// WithWorkerToolModes attaches the worker's advertised ToolModesHeader to ctx.
+func WithWorkerToolModes(ctx context.Context, raw string) context.Context {
+	return context.WithValue(ctx, workerToolModesKey{}, raw)
+}
+
+// WorkerToolModes reads the worker's advertised ToolModesHeader from ctx.
+func WorkerToolModes(ctx context.Context) string {
+	v, _ := ctx.Value(workerToolModesKey{}).(string)
+	return v
+}
 
 // FormatEndPosts encodes engine-verified end-turn post IDs for EndPostsHeader.
 func FormatEndPosts(ids []EventID) string {

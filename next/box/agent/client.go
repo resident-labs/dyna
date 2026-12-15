@@ -56,6 +56,8 @@ type Client struct {
 	shellJobs    func() ([]contract.ShellJobID, []contract.ShellJobID)
 	mcpInvoke    func(ctx context.Context, server, tool string, args json.RawMessage, allowRoot bool) (contract.MCPInvokeResponse, *contract.Error)
 	mcpAllowRoot bool
+	toolMode     contract.ToolMode
+	computeReady func() bool
 	http         *http.Client
 	mu           sync.Mutex
 	size         int

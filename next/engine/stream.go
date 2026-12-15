@@ -216,6 +216,7 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 		handle.ClearShell()
 	}
 	channel := live.NewChannel(stop)
+	channel.SetComputeCoreReady(contract.ComputeCoreReady(ctx))
 	handle.SetChannel(channel)
 	channel.WakeCompute()
 	stale := binary != "" && s.binary != "" && binary != s.binary
@@ -546,11 +547,20 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 					reason, cause = streamSnapshotFailed, errors.New(problem.Message)
 					return
 				}
+				workerMode := contract.ToolModeLegacy
+				if handle.Lock() {
+					workerMode = handle.Runtime().ToolMode()
+					handle.Unlock()
+				}
+				if workerMode == contract.ToolModeCore {
+					vars.CoreTools = true
+					vars.Harness = conversation.Harness
+				}
 				message = contract.TurnStart{Turn: turn, Inputs: start, Instructions: prompt.Session(vars)}
 				if conversation.Turn == turn {
 					// The provider process survives engine upgrades. Send the
-					// current call shapes even to workers with an older hello.
-					if conversation.Harness == contract.HarnessAgy {
+					// current call shapes to legacy workers, never to core-tools workers.
+					if conversation.Harness == contract.HarnessAgy && workerMode != contract.ToolModeCore {
 						guide, err := prompt.AgyTools()
 						if err != nil {
 							reason, cause = streamSnapshotFailed, err

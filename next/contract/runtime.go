@@ -52,4 +52,6 @@ type RuntimeHello struct {
 	SearchWeb bool `json:"searchWeb,omitempty"`
 	// Agent says the conversation is an in-box agent's, rather than the session's own.
 	Agent bool `json:"agent,omitempty"`
+	// ToolMode is negotiated out-of-band via ToolModeHeader so older strict JSON decoders never choke on it.
+	ToolMode ToolMode `json:"-"`
 }

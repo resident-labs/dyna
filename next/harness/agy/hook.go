@@ -95,9 +95,13 @@ func EvaluateHookInput(raw []byte, allowedServers []string) HookDecision {
 		return HookDecision{Decision: "allow"}
 	}
 	if name == "read_file" && slices.Contains(allowedServers, "sandbox") {
-		// The CLI points at runtime-local schema files even when the session
-		// has no filesystem access there. Give the equivalent scoped lookup.
-		deny.Reason = `Native reads are disabled. For .../mcp/SERVER/TOOL.json use call_mcp_tool {"ServerName":"sandbox","ToolName":"tool_search","Arguments":{"server":"SERVER","tool":"TOOL"}}. For workspace files use sandbox read with {"path":"..."}.`
+		if len(allowedServers) == 1 {
+			deny.Reason = `Native reads are disabled. For workspace files use call_mcp_tool {"ServerName":"sandbox","ToolName":"read","Arguments":{"path":"..."}}.`
+		} else {
+			// Legacy mode: the CLI points at runtime-local schema files even when the session
+			// has no filesystem access there. Give the equivalent scoped lookup.
+			deny.Reason = `Native reads are disabled. For .../mcp/SERVER/TOOL.json use call_mcp_tool {"ServerName":"sandbox","ToolName":"tool_search","Arguments":{"server":"SERVER","tool":"TOOL"}}. For workspace files use sandbox read with {"path":"..."}.`
+		}
 	}
 	return deny
 }

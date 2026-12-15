@@ -25,6 +25,13 @@ var slashCommand = regexp.MustCompile(`^\s*/[^\s/]+(?:\s|$)`)
 // (T3 shows them to the user; Dyna has nobody to ask).
 const askOwnerLine = "You cannot ask the owner questions through Antigravity's own question prompts or forms; they are cancelled. To ask the owner something, use Dyna's question tool."
 
+const askOwnerCoreLine = "You cannot ask the owner questions through Antigravity's own question prompts or forms; they are cancelled. To ask the owner something, run `dyna question ask` through sandbox `bash`."
+
+const coreSandboxLine = "Antigravity's built-in local, resource and orchestration tools (`read_file`, `write_file`, `edit_file`, `run_command`, `list_resources`, `read_resource`, `manage_task`, `schedule`, `update_steps`, subagents, `swarm`, `run_workflow`) are disabled. Use only `call_mcp_tool` with `ServerName: \"sandbox\"`:\n" +
+	"- `read`: `{path, offset?, limit?}` | `write`: `{path, content}` | `edit`: `{path, edits: [{oldText, newText}]}`\n" +
+	"- `bash`: `{command, cwd?, host?, description?, timeout?}` | `job`: `{action: \"output\"|\"stop\"|\"list\", job?}` (`job` required for `output`/`stop`)\n" +
+	"Run `dyna`, `gh`, and `/box/mcp` tools inside `sandbox` `bash`."
+
 // Lazy MCP tools may appear by name alone. Antigravity's paths live in the
 // provider runtime, while sandbox reads run on compute.
 const discoveryLine = "Use `call_mcp_tool`. To find tools, pass `" +
@@ -55,6 +62,17 @@ type told struct {
 // The preamble includes the tool guidance, which can also change on upgrade.
 func (h *Harness) preamble() string {
 	parts := slices.DeleteFunc([]string{h.cfg.Instructions}, func(s string) bool { return s == "" })
+	if h.cfg.CoreTools {
+		if h.cfg.ToolInstructions != "" {
+			parts = append(parts, h.cfg.ToolInstructions)
+		} else {
+			parts = append(parts, askOwnerCoreLine, coreSandboxLine)
+			if h.cfg.SearchWeb {
+				parts = append(parts, "The sole built-in exception is `search_web`.")
+			}
+		}
+		return strings.Join(parts, "\n\n")
+	}
 	parts = append(parts, discoveryLine)
 	if h.cfg.GitHub {
 		parts = append(parts, githubHelpLine)
@@ -130,8 +148,10 @@ func (h *Harness) promptBlocks(t *turn, inputs []contract.TurnInput, p *process,
 				return nil, nil, nil, false, err
 			}
 		}
-		if help := tools.Reference(t.readCtx, h.cfg.RestoreToolHelp); help != "" {
-			blocks = append(blocks, map[string]any{"type": "text", "text": help})
+		if !h.cfg.CoreTools {
+			if help := tools.Reference(t.readCtx, h.cfg.RestoreToolHelp); help != "" {
+				blocks = append(blocks, map[string]any{"type": "text", "text": help})
+			}
 		}
 		if err := t.readCtx.Err(); err != nil {
 			return nil, nil, nil, false, err

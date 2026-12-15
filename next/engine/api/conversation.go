@@ -82,10 +82,14 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 		return true
 	}
 	mux.HandleFunc("GET "+contract.RuntimeHelloPath, func(w http.ResponseWriter, r *http.Request) {
-		hello, problem := a.conversations.RuntimeHello(r.Context(), c)
+		ctx := contract.WithWorkerToolModes(r.Context(), r.Header.Get(contract.ToolModesHeader))
+		hello, problem := a.conversations.RuntimeHello(ctx, c)
 		if problem != nil {
 			writeError(w, problem)
 			return
+		}
+		if hello.ToolMode != "" {
+			w.Header().Set(contract.ToolModeHeader, string(hello.ToolMode))
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(hello)
@@ -112,6 +116,12 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 			return
 		}
 		defer reading.Store(false)
+		// Absent ToolModeHeader is a normal legacy worker, never a 409.
+		if reporter, ok := a.conversations.(interface {
+			ReportWorkerToolMode(Conversation, contract.ToolMode)
+		}); ok {
+			reporter.ReportWorkerToolMode(c, contract.ParseToolMode(r.Header.Get(contract.ToolModeHeader)))
+		}
 		// A strict reattach can wait on capacity after dispatch. Don't replay
 		// a stale prompt to a worker that may never have received it.
 		if streamBoxMessages(w, r, messages, func(body contract.BoxMessageBody) *contract.Error {
