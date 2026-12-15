@@ -30,6 +30,7 @@ esac
 SH
 cat > "$tmp/tools/npm" <<'SH'
 #!/usr/bin/env bash
+if [[ $FAKE_UPGRADE == finish* ]]; then echo 'unexpected build' >> "$TEST_LOG"; exit 1; fi
 if [[ $* == 'run build' ]]; then mkdir -p dist; echo html > dist/index.html; fi
 SH
 cat > "$tmp/tools/go" <<'SH'
@@ -45,7 +46,8 @@ cat > "$TEST_ROOT/dyna" <<'SH'
 # assets/index-app.js
 set -eu
 base=${TEST_ROOT%/*}
-[[ $0 == "$base/install/stage/${TEST_TO:0:12}/dyna" ]]
+if [[ $9 == verify ]]; then [[ $0 == "$base/install/bin/dyna" ]]
+else [[ $0 == "$base/install/stage/${TEST_TO:0:12}/dyna" ]]; fi
 [[ $1 == runtime-upgrade && $2 == --data && $3 == "$base/data" && $4 == --socket && $5 == "$base/socket" ]]
 [[ $6 == --host-data && $7 == "$base/host" && $8 == --mode ]]
 case $9 in
@@ -131,9 +133,13 @@ case $* in
   *InvocationID*) echo 0123456789abcdef0123456789abcdef ;;
   *ActiveState*)
     [[ ${FAKE_UPGRADE:-} != state-error ]] || exit 3
-    if [[ ${FAKE_UPGRADE:-} == active ]]; then echo active; else echo inactive; fi ;;
+    if [[ ${FAKE_UPGRADE:-} == active || ${FAKE_UPGRADE:-} == finish ]]; then echo active; else echo inactive; fi ;;
   *Result*) if [[ ${FAKE_UPGRADE:-} == timeout ]]; then echo timeout; else echo success; fi ;;
   '--user stop '*|'--user start '*)
+    if [[ $2 == stop ]]; then
+      pending=${TEST_ROOT%/*}/install/runtime-upgrade.pending
+      [[ $(stat -c %a "$pending") == 600 ]] && grep -aq 'opaque ticket' "$pending" || exit 1
+    fi
     binary=${TEST_ROOT%/*}/install/bin/dyna
     if cmp -s "$TEST_ROOT/dyna" "$binary"; then version=new; else version=old; fi
     echo "service $2-$version" >> "$TEST_LOG"
@@ -436,6 +442,8 @@ test -L "$tmp/install/staging/$(make_sha 99)" || { echo "symlink in staging was 
 # Check the cutover from the staged CLI's perspective, including the
 # installed binary at every stop/start and the operator's resume signal.
 # A prepare refusal simulates work racing the live fence during shutdown.
+pending=$tmp/install/runtime-upgrade.pending
+finish=("$script" "${args[@]}" --finish-runtime-upgrade --bootstrap-operator "$tmp/tools/operator")
 for scenario in dry dry-preview dry-busy check preflight preview blocker drain operator-prepare operator-interrupt bad-proof \
     fence empty partial stop state-error active timeout prepare restore-fails interrupt rename start web verify operator-resume \
     smoke native native-drain unstamped success; do
@@ -517,11 +525,55 @@ for scenario in dry dry-preview dry-busy check preflight preview blocker drain o
       start|web|verify|operator-resume|smoke)
         cmp "$TEST_ROOT/dyna" "$tmp/install/bin/dyna"
         test "$(<"$tmp/install/failed-next")" = tree123
-        grep -q 'fix forward on main' "$tmp/out" ;;
+        grep -q 'retry --finish-runtime-upgrade' "$tmp/out"
+        test -f "$pending"
+        test "$(stat -c %a "$pending")" = 600
+        : > "$TEST_LOG"
+        if [[ $scenario == verify ]]; then
+          # No operator omission, wrong checkout, old or replaced binary,
+          # unsafe permissions or damaged state can reach systemctl or resume.
+          cp "$pending" "$tmp/saved"
+          for mismatch in redeploy omitted checkout original binary mode damaged; do
+            cmd=("${finish[@]}")
+            cp "$tmp/saved" "$pending"
+            chmod 600 "$pending"
+            cp "$TEST_ROOT/dyna" "$tmp/install/bin/dyna"
+            case $mismatch in
+              redeploy) cmd=("$script" "${args[@]}" --runtime-upgrade) ;;
+              omitted) cmd=("$script" "${args[@]}" --finish-runtime-upgrade) ;;
+              checkout) cmd=(env TEST_TO="$TEST_FROM" "${finish[@]}") ;;
+              original) echo old > "$tmp/install/bin/dyna" ;;
+              binary) echo unrelated > "$tmp/install/bin/dyna" ;;
+              mode) chmod 644 "$pending" ;;
+              damaged) printf broken > "$pending" ;;
+            esac
+            FAKE_UPGRADE=finish "${cmd[@]}" >"$tmp/out" 2>&1 && { echo "Accepted $mismatch recovery" >&2; exit 1; }
+            test ! -s "$TEST_LOG"
+            test -f "$pending"
+          done
+          mv "$tmp/saved" "$pending"
+        fi
+        # Recover from the installed artifact even if the build disappeared.
+        rm -rf "$tmp/install/stage"
+        recovery=finish
+        if [[ $scenario == start ]]; then recovery=finish-inactive; fi
+        FAKE_UPGRADE=$recovery "${finish[@]}" >"$tmp/out" 2>&1
+        if [[ $scenario == start ]]; then [[ $(grep '^service ' "$TEST_LOG") == 'service start-new' ]]
+        else [[ -z $(grep '^service ' "$TEST_LOG") ]]; fi
+        [[ $(grep -E '^(upgrade|operator|stage) ' "$TEST_LOG") == $'upgrade verify\noperator resume' ]]
+        grep -q 'Box lifecycle smoke passed' "$tmp/out"
+        test "$(<"$tmp/install/deployed-next")" = tree123
+        test ! -f "$tmp/install/failed-next" ;;
       *)
         test "$(<"$tmp/install/bin/dyna")" = old
         test "$(<"$tmp/install/failed-next")" = unrelated ;;
     esac
   fi
+  if [[ $scenario == restore-fails ]]; then
+    # A failed OLD restart needs manual recovery under the deploy lock.
+    test -f "$pending"
+    mv "$pending" "$tmp/aborted"
+  fi
+  test ! -e "$pending"
 done
 echo 'deploy-trial tests passed'
