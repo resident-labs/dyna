@@ -48,6 +48,13 @@ func Run(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	client := NewClient(engineSocket)
+	ghDir, err := client.GHSocket(ctx, "/run/dyna", contract.GHPath)
+	if err != nil {
+		return fmt.Errorf("start gh socket: %w", err)
+	}
+	if err := os.Setenv("GH_CONFIG_DIR", ghDir); err != nil {
+		return err
+	}
 	errs := make(chan error, 4)
 	states := make(chan struct{}, 1)
 	var computerRunning atomic.Bool

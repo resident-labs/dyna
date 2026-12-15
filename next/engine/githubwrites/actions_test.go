@@ -18,6 +18,11 @@ func TestActionsRoutes(t *testing.T) {
 		allowed                       bool
 	}{
 		{"own dispatch", "POST", "workflows/ci.yml/dispatches", `{"ref":"work","inputs":{"suite":"unit"}}`, "", true},
+		{"gh dispatch", "POST", "workflows/12/dispatches", `{"ref":"work","inputs":{},"return_run_details":true}`, "", true},
+		{"no details", "POST", "workflows/12/dispatches", `{"ref":"work","return_run_details":false}`, "", true},
+		{"null details", "POST", "workflows/12/dispatches", `{"ref":"work","return_run_details":null}`, "", false},
+		{"string details", "POST", "workflows/12/dispatches", `{"ref":"work","return_run_details":"true"}`, "", false},
+		{"gh dispatch main", "POST", "workflows/12/dispatches", `{"ref":"main","return_run_details":true}`, "", false},
 		{"heads dispatch", "POST", "workflows/12/dispatches", `{"ref":"refs/heads/work"}`, "", true},
 		{"main", "POST", "workflows/12/dispatches", `{"ref":"main"}`, "", false},
 		{"other session", "POST", "workflows/12/dispatches", `{"ref":"other"}`, "", false},

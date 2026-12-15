@@ -24,8 +24,11 @@ func (g *Guard) checkActions(request *http.Request, found matched, segments []st
 	}
 	var branch string
 	if segments[4] == "workflows" {
-		if !keysWithin(keys, []string{"ref", "inputs"}) || json.Unmarshal(keys["ref"], &branch) != nil {
-			return refuse(contract.GitHubWriteFieldNotAllowed, "workflow dispatch accepts only ref and inputs, with a branch ref")
+		if !keysWithin(keys, []string{"ref", "inputs", "return_run_details"}) || json.Unmarshal(keys["ref"], &branch) != nil {
+			return refuse(contract.GitHubWriteFieldNotAllowed, "workflow dispatch accepts only ref, inputs and return_run_details, with a branch ref")
+		}
+		if details, ok := keys["return_run_details"]; ok && string(details) != "true" && string(details) != "false" {
+			return refuse(contract.GitHubWriteFieldNotAllowed, "return_run_details must be a boolean")
 		}
 		branch = strings.TrimPrefix(branch, "refs/heads/")
 	} else {

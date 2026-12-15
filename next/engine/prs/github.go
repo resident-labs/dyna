@@ -37,6 +37,7 @@ type Client struct {
 	Now          func() time.Time
 
 	mu      sync.Mutex
+	slots   chan struct{} // shared by every agent transport of this credential
 	rest    quota
 	graphql quota
 	others  map[string]*quota // the quotas only agents' reads spend, such as search, by GitHub's resource name

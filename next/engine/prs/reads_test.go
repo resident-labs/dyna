@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -228,4 +229,57 @@ func TestVouchedWritesLeaveReadsAndNothingElseDoes(t *testing.T) {
 	if IsVouched(t.Context()) {
 		t.Fatal("a context with no vouch is vouched")
 	}
+}
+
+func TestAgentSlotsSharedAcrossTransports(t *testing.T) {
+	client := &Client{}
+	mcp := client.Reads(http.DefaultTransport).(*reads)
+	cli := client.Reads(http.DefaultTransport).(*reads)
+	if mcp.slots != cli.slots || cap(cli.slots) != agentSlots {
+		t.Fatal("each caller got its own agent concurrency limit")
+	}
+}
+
+func TestQueuedAgentChecksQuotaAfterAcquiringSlot(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client := &Client{Endpoint: &url.URL{Scheme: "https", Host: "api.github.com"}, Now: time.Now}
+		held := make(chan struct{})
+		var calls int
+		var mu sync.Mutex
+		base := pollTransport(func(*http.Request) (*http.Response, error) {
+			mu.Lock()
+			calls++
+			mu.Unlock()
+			<-held
+			return &http.Response{StatusCode: 200, Header: quotaHeader("core", 100, 39, time.Now().Add(time.Hour)), Body: http.NoBody}, nil
+		})
+		send := func(tr http.RoundTripper) error {
+			r, _ := http.NewRequest(http.MethodGet, "https://api.github.com/user", nil)
+			resp, err := tr.RoundTrip(r)
+			if resp != nil {
+				resp.Body.Close()
+			}
+			return err
+		}
+		mcp, cli := client.Reads(base), client.Reads(base)
+		for range agentSlots {
+			go func() {
+				if err := send(mcp); err != nil {
+					t.Error(err)
+				}
+			}()
+		}
+		synctest.Wait()
+		queued := make(chan error, 1)
+		go func() { queued <- send(cli) }()
+		synctest.Wait()
+		close(held)
+		if err := <-queued; err == nil || !strings.Contains(err.Error(), "last 40%") {
+			t.Errorf("queued CLI call: %v", err)
+		}
+		synctest.Wait()
+		if calls != agentSlots {
+			t.Errorf("%d requests reached GitHub, want %d", calls, agentSlots)
+		}
+	})
 }

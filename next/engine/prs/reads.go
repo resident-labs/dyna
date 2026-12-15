@@ -29,7 +29,12 @@ var writing = regexp.MustCompile(`\b(mutation|subscription)\b`)
 // its own, which only agents spend, so a search waits only for GitHub. A host other than the REST API's, such as raw file
 // content, has no quota here.
 func (c *Client) Reads(base http.RoundTripper) http.RoundTripper {
-	return &reads{client: c, base: base, slots: make(chan struct{}, agentSlots)}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.slots == nil {
+		c.slots = make(chan struct{}, agentSlots)
+	}
+	return &reads{client: c, base: base, slots: c.slots}
 }
 
 type reads struct {
@@ -44,12 +49,6 @@ func (r *reads) RoundTrip(request *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := r.client.agentWait(resource); err != nil {
-		if request.Body != nil {
-			request.Body.Close()
-		}
-		return nil, err
-	}
 	select {
 	case r.slots <- struct{}{}:
 	case <-request.Context().Done():
@@ -59,6 +58,13 @@ func (r *reads) RoundTrip(request *http.Request) (*http.Response, error) {
 		return nil, request.Context().Err()
 	}
 	defer func() { <-r.slots }()
+	// A response that just freed this slot may have spent the last available quota.
+	if err := r.client.agentWait(resource); err != nil {
+		if request.Body != nil {
+			request.Body.Close()
+		}
+		return nil, err
+	}
 	response, err := r.base.RoundTrip(request)
 	if err != nil {
 		return nil, err
@@ -85,7 +91,7 @@ func (c *Client) resource(request *http.Request) string {
 }
 
 // Vouched marks a request context as one the engine has itself checked as an allowed write, which Reads then lets out. Only code
-// in the engine process can set it: a box sends requests only to the MCP server, which builds its own.
+// in the engine process can set it: both the MCP server and the gh proxy build fresh requests.
 func Vouched(ctx context.Context) context.Context { return context.WithValue(ctx, vouchedKey{}, true) }
 
 type vouchedKey struct{}
