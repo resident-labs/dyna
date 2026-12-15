@@ -277,7 +277,13 @@ func TestWorkflowAgentMCPFileScopeEnforcement(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(work, "readme.txt"), []byte("checkout-content"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(work, " note.txt "), []byte("spaced-content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Symlink(filepath.Join(mount, "public", "resources", "ok.txt"), filepath.Join(work, "link.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(mount, "public", "resources", "ok.txt"), filepath.Join(work, "bad link.txt")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -291,16 +297,26 @@ func TestWorkflowAgentMCPFileScopeEnforcement(t *testing.T) {
 	}
 
 	// Read-only workflow agent cannot read public alias (/box/mcp), resolved tree (/run/dyna/mcpfs/tree),
-	// symlink, OR traverse parent dirs (/box or /run) with grep/find/ls!
+	// symlink (including Unicode-space normalized names), PiG @/file:// path variants, OR traverse parent dirs!
 	roScope := contract.ToolScope{Dir: work, Agent: "ag_ro", Tools: contract.AgentReadOnlyTools}
 	for _, blocked := range []string{
 		filepath.Join(mount, "public", "resources", "ok.txt"),
 		filepath.Join(tree, "public", "resources", "ok.txt"),
+		"@" + filepath.Join(mount, "public", "resources", "ok.txt"),
+		"file://" + filepath.Join(mount, "public", "resources", "ok.txt"),
+		"@" + filepath.Join(tree, "public", "resources", "ok.txt"),
 		"link.txt",
+		"@link.txt",
+		"bad\u00A0link.txt",
+		"@bad\u202Flink.txt",
 	} {
 		if res := exec.Call(t.Context(), roScope, contract.ToolRequest{Tool: "read", Args: marshal(map[string]any{"path": blocked})}); res.Error == "" {
 			t.Fatalf("read-only agent read %s: %+v", blocked, res)
 		}
+	}
+	// Normal checkout file with leading/trailing spaces is NOT trimmed and still reads cleanly!
+	if res := exec.Call(t.Context(), roScope, contract.ToolRequest{Tool: "read", Args: marshal(map[string]any{"path": " note.txt "})}); res.Error != "" || len(res.Content) == 0 || !strings.Contains(res.Content[0].Text, "spaced-content") {
+		t.Fatalf("read-only agent failed to read spaced checkout file: %+v", res)
 	}
 	for _, parent := range []string{dir, filepath.Dir(runDir)} {
 		if res := exec.Call(t.Context(), roScope, contract.ToolRequest{Tool: "grep", Args: marshal(map[string]any{"pattern": "public-secret-token", "path": parent})}); res.Error == "" {
@@ -388,5 +404,43 @@ func TestCommandStdioMCPDiscoverCallReadAndRemove(t *testing.T) {
 	s.SetMCP(nil)
 	if _, err := s.ReadResource(ctx, ctx, "local", "stdio://readme.txt", false, "bind-stdio-1"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("removed stdio server ReadResource err=%v, want os.ErrNotExist", err)
+	}
+}
+
+func TestLegacyComputeMCPBindingAndOldWireCompat(t *testing.T) {
+	ctx := t.Context()
+	ts := testMCPHTTPServer(t, nil)
+	s := &Server{
+		Dir: t.TempDir(),
+		MCP: map[string]MCPServer{
+			"docs": {URL: ts.URL, Binding: "bind-v2"},
+		},
+	}
+	defer s.CloseMCP()
+	body := json.RawMessage(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`)
+
+	// Stale binding on legacy ComputeMCP is rejected with ErrStale.
+	if _, problem := s.mcp(ctx, ctx, contract.ComputeMCP{Server: "docs", Binding: "bind-v1", Body: body}); problem == nil || problem.Code != contract.ErrStale {
+		t.Fatalf("legacy ComputeMCP stale binding: problem=%v, want stale", problem)
+	}
+	// Matching binding succeeds.
+	if raw, problem := s.mcp(ctx, ctx, contract.ComputeMCP{Server: "docs", Binding: "bind-v2", Body: body}); problem != nil || !strings.Contains(string(raw), `"ping"`) {
+		t.Fatalf("legacy ComputeMCP current binding: raw=%s problem=%v", string(raw), problem)
+	}
+	// Empty binding (from an older engine without Binding) still succeeds.
+	if raw, problem := s.mcp(ctx, ctx, contract.ComputeMCP{Server: "docs", Body: body}); problem != nil || !strings.Contains(string(raw), `"ping"`) {
+		t.Fatalf("legacy ComputeMCP empty binding (old engine): raw=%s problem=%v", string(raw), problem)
+	}
+	// Wire compatibility: an older compute box without the Binding field unmarshals cleanly.
+	wireBytes, err := json.Marshal(contract.ComputeMCP{Server: "docs", Binding: "bind-v2", Body: body})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var oldWire struct {
+		Server string          `json:"server"`
+		Body   json.RawMessage `json:"body"`
+	}
+	if err := json.Unmarshal(wireBytes, &oldWire); err != nil || oldWire.Server != "docs" || len(oldWire.Body) == 0 {
+		t.Fatalf("old compute wire unmarshal failed: err=%v got=%+v", err, oldWire)
 	}
 }

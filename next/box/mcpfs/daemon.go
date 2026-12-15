@@ -14,9 +14,12 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/coreos/go-systemd/v22/daemon"
 	"github.com/hanwen/go-fuse/v2/fuse"
@@ -33,34 +36,36 @@ const (
 
 // DaemonConfig configures the host-side dyna-mcpfs daemon.
 type DaemonConfig struct {
-	MountDir      string
 	ControlSocket string
 	SocketsDir    string
-	AllowOther    bool
 	Driver        []string
 	Timeout       time.Duration
 	// SkipMount skips the kernel FUSE mount for unit tests where /dev/fuse is absent.
 	SkipMount bool
 }
 
-// Daemon serves one host-wide read-only mcpfs mount, a host-only control socket for box
-// register/unregister, and one isolated Unix socket per registered box scope.
+// Daemon serves a host-only control socket for box register/unregister and one isolated
+// folder per registered box scope containing its Unix socket and single-scope FUSE submount.
 // It never dials room MCP URLs or runs room MCP commands itself; every catalog and lazy
 // resource read comes from that box's own agent over its isolated per-box socket.
 type Daemon struct {
 	cfg DaemonConfig
 	fs  *FS
 
-	mu    sync.Mutex
-	boxes map[string]*boxBridge
+	// lifecycleMu serializes RegisterScope, UnregisterScope, and closeAllBoxes without
+	// ever blocking live readResource lookups (which only take the short mu lock).
+	lifecycleMu sync.Mutex
+	mu          sync.Mutex
+	boxes       map[string]*boxBridge
 }
 
 // ResourceRequest is pushed over a box's NDJSON stream when a FUSE reader opens a resource or cancels it.
 type ResourceRequest struct {
-	ID     string `json:"id"`
-	Server string `json:"server,omitempty"`
-	URI    string `json:"uri,omitempty"`
-	Cancel bool   `json:"cancel,omitempty"`
+	ID      string `json:"id"`
+	Server  string `json:"server,omitempty"`
+	Binding string `json:"binding,omitempty"`
+	URI     string `json:"uri,omitempty"`
+	Cancel  bool   `json:"cancel,omitempty"`
 }
 
 // NewDaemon constructs a host-side mcpfs daemon.
@@ -72,7 +77,6 @@ func NewDaemon(cfg DaemonConfig) *Daemon {
 	d.fs = New(Options{
 		Driver:       cfg.Driver,
 		Timeout:      cfg.Timeout,
-		AllowOther:   cfg.AllowOther,
 		ReadResource: d.readResource,
 	})
 	return d
@@ -112,28 +116,10 @@ func (d *Daemon) Serve(ctx context.Context) error {
 		d.closeAllBoxes()
 	}()
 
-	var mounted *fuse.Server
-	mountDone := make(chan struct{})
-	if !d.cfg.SkipMount && d.cfg.MountDir != "" {
-		if err := os.MkdirAll(d.cfg.MountDir, 0o755); err != nil {
-			return err
-		}
-		mounted, err = d.fs.Mount(d.cfg.MountDir, "")
-		if err != nil {
-			return err
-		}
-		go func() {
-			mounted.Wait()
-			close(mountDone)
-		}()
-		defer func() { _ = mounted.Unmount() }()
-	}
 	_, _ = daemon.SdNotify(false, daemon.SdNotifyReady)
 
 	select {
 	case <-ctx.Done():
-		return nil
-	case <-mountDone:
 		return nil
 	case err := <-ctrlErr:
 		if errors.Is(err, http.ErrServerClosed) {
@@ -168,6 +154,8 @@ func (d *Daemon) ScopeServerTools(scope string) (bool, map[string]bool) {
 }
 
 func (d *Daemon) closeAllBoxes() {
+	d.lifecycleMu.Lock()
+	defer d.lifecycleMu.Unlock()
 	d.mu.Lock()
 	bridges := make([]*boxBridge, 0, len(d.boxes))
 	for id, b := range d.boxes {
@@ -176,27 +164,53 @@ func (d *Daemon) closeAllBoxes() {
 	}
 	d.mu.Unlock()
 	for _, b := range bridges {
-		b.close()
 		d.fs.Remove(b.scope)
+		b.close()
 	}
 }
 
-// RegisterScope ensures scope exists in the FUSE tree (empty initially so Podman can bind-mount it)
-// and has an isolated Unix socket at <SocketsDir>/<scope>/mcpfs.sock.
+// RegisterScope ensures scope is registered with an isolated Unix socket and single-scope
+// FUSE submount at <SocketsDir>/<scope>/tree. An already-registered healthy scope is reused
+// untouched (never unmounted). Stale mount cleanup runs ONLY for a missing scope before MkdirAll.
 func (d *Daemon) RegisterScope(scope string) (string, error) {
 	if scope == "" || component(scope) != scope {
 		return "", fmt.Errorf("invalid scope ID %q", scope)
 	}
+	d.lifecycleMu.Lock()
+	defer d.lifecycleMu.Unlock()
+
 	d.mu.Lock()
-	defer d.mu.Unlock()
-	if existing := d.boxes[scope]; existing != nil {
-		return existing.socketPath, nil
+	existing := d.boxes[scope]
+	d.mu.Unlock()
+	if existing != nil {
+		if existing.healthy(d.cfg.SkipMount) {
+			return existing.socketPath, nil
+		}
+		// Previously registered mount died (e.g. external unmount); tear down cleanly before remounting.
+		d.mu.Lock()
+		delete(d.boxes, scope)
+		d.mu.Unlock()
+		d.fs.Remove(scope)
+		existing.close()
+	}
+
+	dir := filepath.Join(d.cfg.SocketsDir, scope)
+	treeDir := filepath.Join(dir, "tree")
+	if !d.cfg.SkipMount {
+		// Clean up any stale/disconnected FUSE mountpoint left by an earlier crashed daemon
+		// BEFORE os.MkdirAll(treeDir) (since MkdirAll itself fails with ENOTCONN on a dead mount).
+		if _, lerr := os.Lstat(treeDir); lerr != nil && !errors.Is(lerr, os.ErrNotExist) {
+			_ = exec.Command("fusermount3", "-uz", "--", treeDir).Run()
+		}
 	}
 	if err := d.fs.Replace(scope, nil); err != nil {
 		return "", err
 	}
-	dir := filepath.Join(d.cfg.SocketsDir, scope)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
+		d.fs.Remove(scope)
+		return "", err
+	}
+	if err := os.MkdirAll(treeDir, 0o755); err != nil {
 		d.fs.Remove(scope)
 		return "", err
 	}
@@ -218,16 +232,13 @@ func (d *Daemon) RegisterScope(scope string) (string, error) {
 		d.fs.Remove(scope)
 		return "", err
 	}
-	treeDir := filepath.Join(dir, "tree")
-	if err := os.MkdirAll(treeDir, 0o755); err != nil {
-		_ = listener.Close()
-		_ = os.Remove(sockPath)
-		d.fs.Remove(scope)
-		return "", err
-	}
 	var mounted *fuse.Server
 	if !d.cfg.SkipMount {
 		mounted, err = d.fs.Mount(treeDir, scope)
+		if err != nil {
+			_ = exec.Command("fusermount3", "-uz", "--", treeDir).Run()
+			mounted, err = d.fs.Mount(treeDir, scope)
+		}
 		if err != nil {
 			_ = listener.Close()
 			_ = os.Remove(sockPath)
@@ -235,23 +246,39 @@ func (d *Daemon) RegisterScope(scope string) (string, error) {
 			return "", fmt.Errorf("mount scope %s at %s: %w", scope, treeDir, err)
 		}
 	}
-	bridge := newBoxBridge(d.fs, scope, sockPath, listener, mounted)
+	bridge := newBoxBridge(d.fs, scope, sockPath, treeDir, listener, mounted)
+	d.mu.Lock()
 	d.boxes[scope] = bridge
+	d.mu.Unlock()
 	bridge.start()
 	return sockPath, nil
 }
 
-// UnregisterScope retires a box's scope binding and closes its per-box socket.
+// UnregisterScope retires a box's scope binding, releases lookup mutex before unmounting so
+// in-flight FUSE callbacks drain cleanly without deadlocking, and owns directory cleanup.
 func (d *Daemon) UnregisterScope(scope string) {
+	if scope == "" || component(scope) != scope {
+		return
+	}
+	d.lifecycleMu.Lock()
+	defer d.lifecycleMu.Unlock()
+
 	d.mu.Lock()
 	bridge := d.boxes[scope]
 	delete(d.boxes, scope)
 	d.mu.Unlock()
+
+	d.fs.Remove(scope)
 	if bridge != nil {
 		bridge.close()
 	}
-	d.fs.Remove(scope)
-	if scope != "" && component(scope) == scope && d.cfg.SocketsDir != "" {
+	if d.cfg.SocketsDir != "" {
+		if !d.cfg.SkipMount {
+			treeDir := filepath.Join(d.cfg.SocketsDir, scope, "tree")
+			if _, lerr := os.Lstat(treeDir); lerr != nil && !errors.Is(lerr, os.ErrNotExist) {
+				_ = exec.Command("fusermount3", "-uz", "--", treeDir).Run()
+			}
+		}
 		_ = os.RemoveAll(filepath.Join(d.cfg.SocketsDir, scope))
 	}
 }
@@ -293,20 +320,21 @@ func (d *Daemon) controlHandler() http.Handler {
 	return mux
 }
 
-func (d *Daemon) readResource(ctx context.Context, scope, server, uri string) (io.ReadCloser, error) {
+func (d *Daemon) readResource(ctx context.Context, scope, server, binding, uri string) (io.ReadCloser, error) {
 	d.mu.Lock()
 	bridge := d.boxes[scope]
 	d.mu.Unlock()
 	if bridge == nil {
 		return nil, os.ErrNotExist
 	}
-	return bridge.readResource(ctx, server, uri)
+	return bridge.readResource(ctx, server, binding, uri)
 }
 
 type boxBridge struct {
 	fs         *FS
 	scope      string
 	socketPath string
+	treeDir    string
 	listener   net.Listener
 	mounted    *fuse.Server
 	server     *http.Server
@@ -323,17 +351,36 @@ type pendingResource struct {
 	pw    *io.PipeWriter
 }
 
-func newBoxBridge(fsys *FS, scope, socketPath string, listener net.Listener, mounted *fuse.Server) *boxBridge {
+func newBoxBridge(fsys *FS, scope, socketPath, treeDir string, listener net.Listener, mounted *fuse.Server) *boxBridge {
 	b := &boxBridge{
 		fs:         fsys,
 		scope:      scope,
 		socketPath: socketPath,
+		treeDir:    treeDir,
 		listener:   listener,
 		mounted:    mounted,
 		pending:    map[string]*pendingResource{},
 	}
 	b.server = &http.Server{Handler: b.handler()}
 	return b
+}
+
+func (b *boxBridge) healthy(skipMount bool) bool {
+	b.mu.Lock()
+	closed := b.closed
+	b.mu.Unlock()
+	if closed {
+		return false
+	}
+	if info, err := os.Stat(b.socketPath); err != nil || info.Mode()&os.ModeSocket == 0 {
+		return false
+	}
+	if !skipMount {
+		if info, err := os.Stat(b.treeDir); err != nil || !info.IsDir() {
+			return false
+		}
+	}
+	return true
 }
 
 func (b *boxBridge) start() {
@@ -359,7 +406,9 @@ func (b *boxBridge) close() {
 	}
 	_ = b.server.Close()
 	if b.mounted != nil {
-		_ = b.mounted.Unmount()
+		if err := b.mounted.Unmount(); err != nil && b.treeDir != "" {
+			_ = exec.Command("fusermount3", "-uz", "--", b.treeDir).Run()
+		}
 	}
 	_ = os.Remove(b.socketPath)
 }
@@ -384,7 +433,7 @@ func (b *boxBridge) sendLocked(req ResourceRequest) bool {
 	}
 }
 
-func (b *boxBridge) readResource(ctx context.Context, server, uri string) (io.ReadCloser, error) {
+func (b *boxBridge) readResource(ctx context.Context, server, binding, uri string) (io.ReadCloser, error) {
 	var raw [12]byte
 	_, _ = rand.Read(raw[:])
 	id := hex.EncodeToString(raw[:])
@@ -398,7 +447,7 @@ func (b *boxBridge) readResource(ctx context.Context, server, uri string) (io.Re
 		return nil, errors.New("box mcpfs resource bridge is not connected")
 	}
 	b.pending[id] = call
-	sent := b.sendLocked(ResourceRequest{ID: id, Server: server, URI: uri})
+	sent := b.sendLocked(ResourceRequest{ID: id, Server: server, Binding: binding, URI: uri})
 	if !sent {
 		delete(b.pending, id)
 	}
@@ -559,6 +608,23 @@ func unixHTTPClient(socketPath string) *http.Client {
 	}
 }
 
+// Health verifies that a host mcpfs daemon is actively serving GET /v1/health on controlSocket.
+func Health(ctx context.Context, controlSocket string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://mcpfs/v1/health", nil)
+	if err != nil {
+		return err
+	}
+	resp, err := unixHTTPClient(controlSocket).Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("mcpfs health: status %d", resp.StatusCode)
+	}
+	return nil
+}
+
 // Register registers scope with a running host mcpfs daemon over its host-only control socket.
 func Register(ctx context.Context, controlSocket, scope string) (string, error) {
 	payload, _ := json.Marshal(struct {
@@ -650,6 +716,14 @@ func (c *BoxClient) ReplaceCatalog(ctx context.Context, servers []Server) error 
 // ServeResources subscribes to lazy resource read requests from the host daemon and dispatches each
 // concurrently to readFn with per-request cancellation. Returns when the stream closes or ctx ends.
 func (c *BoxClient) ServeResources(ctx context.Context, readFn func(ctx context.Context, server, uri string) ([]byte, error)) error {
+	return c.ServeResourcesWithBinding(ctx, nil, func(ctx context.Context, server, _ string, uri string) ([]byte, error) {
+		return readFn(ctx, server, uri)
+	})
+}
+
+// ServeResourcesWithBinding subscribes to lazy resource read requests carrying each entry's catalog
+// binding incarnation and invokes onConnect once the HTTP 200 stream is established.
+func (c *BoxClient) ServeResourcesWithBinding(ctx context.Context, onConnect func(), readFn func(ctx context.Context, server, binding, uri string) ([]byte, error)) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://mcpfs/v1/resource-requests", nil)
 	if err != nil {
 		return err
@@ -661,6 +735,9 @@ func (c *BoxClient) ServeResources(ctx context.Context, readFn func(ctx context.
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("mcpfs resource stream: status %d", resp.StatusCode)
+	}
+	if onConnect != nil {
+		onConnect()
 	}
 
 	var mu sync.Mutex
@@ -700,11 +777,27 @@ func (c *BoxClient) ServeResources(ctx context.Context, readFn func(ctx context.
 				delete(cancels, rreq.ID)
 				mu.Unlock()
 			}()
-			data, readErr := readFn(reqCtx, rreq.Server, rreq.URI)
+			data, readErr := readFn(reqCtx, rreq.Server, rreq.Binding, rreq.URI)
 			c.sendResourceAnswer(reqCtx, rreq.ID, data, readErr)
 		}(rreq, reqCtx, cancel)
 	}
 	return scanner.Err()
+}
+
+func sanitizeHeaderError(msg string) string {
+	clean := strings.TrimSpace(strings.Map(func(r rune) rune {
+		if r == '\r' || r == '\n' || unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, msg))
+	if len(clean) > 1024 {
+		clean = strings.ToValidUTF8(clean[:1024], "")
+	}
+	if clean == "" {
+		return "resource read failed"
+	}
+	return clean
 }
 
 func (c *BoxClient) sendResourceAnswer(ctx context.Context, id string, data []byte, readErr error) {
@@ -718,7 +811,7 @@ func (c *BoxClient) sendResourceAnswer(ctx context.Context, id string, data []by
 		return
 	}
 	if readErr != nil {
-		req.Header.Set(resourceErrorHeader, readErr.Error())
+		req.Header.Set(resourceErrorHeader, sanitizeHeaderError(readErr.Error()))
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {

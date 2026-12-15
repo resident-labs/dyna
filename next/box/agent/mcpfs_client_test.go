@@ -254,18 +254,15 @@ func TestMCPCatalogSerializedPublishSharedOnlyOversizeAndRetry(t *testing.T) {
 		t.Fatalf("AuthorizedCatalog(root) len = %d, want 2: %+v", len(rootAuth), rootAuth)
 	}
 
-	// Restore flaky server without changing config or binding, then refresh: it must retry & publish!
+	// Restore flaky server without calling Apply again: bounded independent backoff must recover and publish!
 	flakyFail.Store(false)
-	if err := cat.Apply(ctx, initial); err != nil {
-		t.Fatalf("retry Apply: %v", err)
-	}
 	deadline = time.Now().Add(5 * time.Second)
 	for {
 		if daemonHasServer("flaky", true) {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("failed server flaky did not retry and publish after recovery")
+			t.Fatal("failed server flaky did not automatically retry via bounded backoff and publish after recovery")
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
@@ -482,39 +479,7 @@ func TestConcurrentShellRootAndWorkflowAgentsLiveAuth(t *testing.T) {
 		time.Sleep(15 * time.Millisecond)
 	}
 
-	client.workspace = activeWorkspace
-	client.mcpInvoke = func(rctx context.Context, authReq contract.MCPAuthorizeRequest, req contract.MCPInvokeRequest) (contract.MCPInvokeResponse, *contract.Error) {
-		if srv, ok := comp.GetMCP(req.Server); ok {
-			authReq.Binding = srv.Binding
-		}
-		auth, problem := client.MCPAuthorize(rctx, authReq)
-		if problem != nil {
-			return contract.MCPInvokeResponse{}, problem
-		}
-		return comp.CallTool(rctx, ctx, req.Server, req.Tool, req.Arguments, auth.RootOnly, auth.Binding)
-	}
-	client.mcpRead = func(rctx context.Context, authReq contract.MCPAuthorizeRequest, req contract.MCPReadRequest) (contract.MCPReadResponse, *contract.Error) {
-		if srv, ok := comp.GetMCP(req.Server); ok {
-			authReq.Binding = srv.Binding
-		}
-		auth, problem := client.MCPAuthorize(rctx, authReq)
-		if problem != nil {
-			return contract.MCPReadResponse{}, problem
-		}
-		data, err := comp.ReadResource(rctx, ctx, req.Server, req.URI, auth.RootOnly, auth.Binding)
-		if err != nil {
-			return contract.MCPReadResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: err.Error()}
-		}
-		return contract.MCPReadResponse{Data: data}, nil
-	}
-	client.mcpCatalog = func(rctx context.Context, authReq contract.MCPAuthorizeRequest, _ contract.MCPCatalogRequest) (contract.MCPCatalogResponse, *contract.Error) {
-		auth, problem := client.MCPAuthorize(rctx, authReq)
-		if problem != nil {
-			return contract.MCPCatalogResponse{}, problem
-		}
-		raw, _ := json.Marshal(cat.AuthorizedCatalog(auth.AllowedServers))
-		return contract.MCPCatalogResponse{Servers: raw}, nil
-	}
+	wireBoxMCPHandlers(client, ctx, activeWorkspace, comp, cat)
 
 	rootSock, err := client.sessionShell(filepath.Join(dir, "calls"), nil)(activeTurn, "call-1", "call-1", true)
 	if err != nil {
@@ -579,7 +544,9 @@ func TestConcurrentShellRootAndWorkflowAgentsLiveAuth(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Rotate durable engine binding (coalesced remove+re-add with identical URL): stale box binding MUST be rejected!
+	// Rotate durable engine binding AND update box to v2:
+	// 1) A lagged mounted script carrying --binding bind-shared-v1 MUST still be rejected as stale!
+	// 2) An ordinary direct CLI call (no --binding) succeeds on the new v2 incarnation!
 	authMu.Lock()
 	liveBindings["shared"] = struct {
 		rootOnly bool
@@ -587,7 +554,19 @@ func TestConcurrentShellRootAndWorkflowAgentsLiveAuth(t *testing.T) {
 	}{rootOnly: false, binding: "bind-shared-v2"}
 	authMu.Unlock()
 	if out, err := runShell(rwSock, `"$DYNA" mcp invoke --server shared --tool echo '{"msg":"stale"}'`); err == nil || !strings.Contains(out, "stale") {
-		t.Fatalf("stale binding was not rejected: err=%v out=%q", err, out)
+		t.Fatalf("stale box binding was not rejected: err=%v out=%q", err, out)
+	}
+	if err := cat.Apply(ctx, map[string]compute.MCPServer{
+		"shared": {URL: tsShared.URL, Binding: "bind-shared-v2"},
+		"secret": {URL: tsSecret.URL, RootOnly: true, Binding: "bind-secret-v1"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runShell(rwSock, `"$DYNA" mcp invoke --server shared --tool echo --binding bind-shared-v1 '{"msg":"lagged"}'`); err == nil || !strings.Contains(out, "stale") {
+		t.Fatalf("lagged script --binding was not rejected after box refreshed to v2: err=%v out=%q", err, out)
+	}
+	if out, err := runShell(rwSock, `"$DYNA" mcp invoke --server shared --tool echo --binding bind-shared-v2 '{"msg":"fresh"}'`); err != nil || out != "shared:fresh" {
+		t.Fatalf("fresh script --binding failed on v2: err=%v out=%q", err, out)
 	}
 
 	// Verify agentPost attachment path checks block /box/mcp, /run/dyna/mcpfs, and symlinks, while allowing checkout files.
@@ -705,5 +684,91 @@ func TestMCPCatalogReconnectReloadsChangedBundles(t *testing.T) {
 			t.Fatalf("reconnected daemon did not receive updated grants: %v", tree)
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// TestEnsureMCPSymlinkPreservesUserData verifies root triage #1:
+// pre-existing ordinary files or non-empty directories at /box/mcp are never deleted on upgrade.
+func TestEnsureMCPSymlinkPreservesUserData(t *testing.T) {
+	dir := t.TempDir()
+	tree := filepath.Join(dir, "tree")
+	if err := os.MkdirAll(tree, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Existing ordinary file is preserved untouched with a warning.
+	filePath := filepath.Join(dir, "mcp-file")
+	if err := os.WriteFile(filePath, []byte("precious user data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	warn, err := ensureMCPSymlink(filePath, tree)
+	if err != nil || warn == "" {
+		t.Fatalf("ordinary file conflict: warn=%q err=%v", warn, err)
+	}
+	got, err := os.ReadFile(filePath)
+	if err != nil || string(got) != "precious user data" {
+		t.Fatalf("ordinary file was modified/deleted: %q err=%v", got, err)
+	}
+
+	// 2. Existing non-empty directory is preserved untouched with a warning.
+	nonEmptyDir := filepath.Join(dir, "mcp-nonempty")
+	if err := os.MkdirAll(nonEmptyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nonEmptyDir, "notes.txt"), []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	warn, err = ensureMCPSymlink(nonEmptyDir, tree)
+	if err != nil || warn == "" {
+		t.Fatalf("non-empty dir conflict: warn=%q err=%v", warn, err)
+	}
+	if _, err := os.Stat(filepath.Join(nonEmptyDir, "notes.txt")); err != nil {
+		t.Fatalf("non-empty dir contents lost: %v", err)
+	}
+
+	// 2b. Existing unrelated user symlink is preserved untouched with a warning.
+	userLink := filepath.Join(dir, "mcp-userlink")
+	otherTarget := filepath.Join(dir, "user-custom-dir")
+	if err := os.Symlink(otherTarget, userLink); err != nil {
+		t.Fatal(err)
+	}
+	warn, err = ensureMCPSymlink(userLink, tree)
+	if err != nil || warn == "" {
+		t.Fatalf("unrelated symlink conflict: warn=%q err=%v", warn, err)
+	}
+	if cur, rerr := os.Readlink(userLink); rerr != nil || cur != otherTarget {
+		t.Fatalf("unrelated user symlink was altered: %q err=%v", cur, rerr)
+	}
+
+	// 3. Existing empty directory is cleanly replaced with the symlink.
+	emptyDir := filepath.Join(dir, "mcp-empty")
+	if err := os.MkdirAll(emptyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	warn, err = ensureMCPSymlink(emptyDir, tree)
+	if err != nil || warn != "" {
+		t.Fatalf("empty dir link: warn=%q err=%v", warn, err)
+	}
+	target, err := os.Readlink(emptyDir)
+	if err != nil || target != tree {
+		t.Fatalf("empty dir symlink target = %q err=%v, want %q", target, err, tree)
+	}
+
+	// 4. Missing socket does not reload bundles in a busy loop.
+	var loads atomic.Int32
+	comp := &compute.Server{Dir: t.TempDir()}
+	defer comp.CloseMCP()
+	mCtx, mCancel := context.WithTimeout(t.Context(), 120*time.Millisecond)
+	defer mCancel()
+	cat := newMCPCatalog(mCtx, comp, filepath.Join(dir, "missing.sock"), nil)
+	cat.retry = 15 * time.Millisecond
+	cat.loadFn = func() (map[string]compute.MCPServer, error) {
+		loads.Add(1)
+		return nil, nil
+	}
+	defer cat.Close()
+	cat.Run(mCtx)
+	if loads.Load() != 0 {
+		t.Fatalf("disconnected bridge extracted bundles %d times, want 0", loads.Load())
 	}
 }

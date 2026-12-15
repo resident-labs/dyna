@@ -200,9 +200,6 @@ type AddonGlobalArgs struct {
 	URL         string     `json:"url,omitempty"`
 	Command     string     `json:"command,omitempty"`
 	Args        []string   `json:"args,omitempty"`
-	// Binding is an opaque, non-secret durable engine incarnation ID for MCP add-ons.
-	// It changes on every add, reconfigure, enable/disable, or rootOnly change (surviving coalesced remove+re-add).
-	Binding string `json:"binding,omitempty"`
 }
 
 func (AddonGlobalArgs) OpKind() OpKind { return "addon.global" }
@@ -258,9 +255,11 @@ type MCPAuthorizeResponse struct {
 }
 
 // MCPInvokeRequest asks the box's local MCP gateway to call one tool on an authorized room MCP server.
+// Binding is optionally carried from a mounted /box/mcp tool script so a lagged catalog cannot execute on a replacement server.
 type MCPInvokeRequest struct {
 	Server    string          `json:"server"`
 	Tool      string          `json:"tool"`
+	Binding   string          `json:"binding,omitempty"`
 	Arguments json.RawMessage `json:"arguments,omitempty"`
 }
 

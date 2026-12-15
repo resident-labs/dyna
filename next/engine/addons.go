@@ -118,35 +118,32 @@ func (s *Service) NotifyMCPRefresh(version uint64) {
 	s.live.NotifyMCPRefresh(version)
 }
 
-// liveMCPGrants returns the live authoritative enabled MCP servers for room (room overrides global).
-func (s *Service) liveMCPGrants(room contract.RoomID, allowRootOnly bool) (map[string]contract.Addon, error) {
-	chosen := map[string]contract.Addon{}
-	for _, scope := range []contract.RoomID{"", room} {
-		items, err := s.addons.List(scope)
-		if err != nil {
-			return nil, err
-		}
-		for _, item := range items {
-			if item.Kind != contract.AddonMCP {
-				continue
-			}
-			chosen[item.Name] = item
-		}
+// liveMCPGrants resolves the live authorized MCP servers for a caller in room using the single
+// shared EffectiveMCP bundle precedence for the box's audience (boxRoot), then filters out
+// root-only servers when the caller itself does not hold root authority (workflow agents, /box/mcp).
+func (s *Service) liveMCPGrants(room contract.RoomID, boxRoot, allowRootOnly bool) (map[string]contract.Addon, error) {
+	effective, err := s.addons.EffectiveMCP(room, boxRoot)
+	if err != nil {
+		return nil, err
 	}
-	allowed := make(map[string]contract.Addon, len(chosen))
-	for name, item := range chosen {
-		if item.Disabled {
+	if allowRootOnly {
+		return effective, nil
+	}
+	allowed := make(map[string]contract.Addon, len(effective))
+	for name, item := range effective {
+		if item.RootOnly {
 			continue
-		}
-		if item.RootOnly && !allowRootOnly {
-			continue
-		}
-		if item.Binding == "" {
-			item.Binding = contract.MCPConfigHash(item.URL, item.Command, item.Args, item.RootOnly)
 		}
 		allowed[name] = item
 	}
 	return allowed, nil
+}
+
+func redactURI(uri string) string {
+	if i := strings.IndexAny(uri, "?#"); i >= 0 {
+		return uri[:i]
+	}
+	return uri
 }
 
 // MCPAuthorize authorizes and audits one box-local MCP operation (invoke, read, or catalog)
@@ -202,7 +199,7 @@ func (s *Service) MCPAuthorize(ctx context.Context, caller contract.Principal, r
 		allowRootOnly = session.Root
 	}
 
-	grants, err := s.liveMCPGrants(session.Room, allowRootOnly)
+	grants, err := s.liveMCPGrants(session.Room, session.Root, allowRootOnly)
 	if err != nil {
 		return contract.MCPAuthorizeResponse{}, failure(err)
 	}
@@ -224,16 +221,17 @@ func (s *Service) MCPAuthorize(ctx context.Context, caller contract.Principal, r
 	if req.Server == "" {
 		return contract.MCPAuthorizeResponse{}, invalid("server is required")
 	}
+	safeURI := redactURI(req.URI)
 	grant, found := grants[req.Server]
 	if !found {
-		slog.Warn("mcp denied", "reason", "not_granted", "session", caller.Session, "room", session.Room, "turn", req.Turn, "call", req.ToolCallID, "agent", req.Agent, "action", req.Action, "server", req.Server, "tool", req.Tool, "uri", req.URI)
+		slog.Warn("mcp denied", "reason", "not_granted", "session", caller.Session, "room", session.Room, "turn", req.Turn, "call", req.ToolCallID, "agent", req.Agent, "action", req.Action, "server", req.Server, "tool", req.Tool, "uri", safeURI)
 		return contract.MCPAuthorizeResponse{}, &contract.Error{Code: contract.ErrForbidden, Message: fmt.Sprintf("MCP server %s is not authorized in this scope", req.Server)}
 	}
 	if req.Binding != "" && req.Binding != grant.Binding {
 		slog.Warn("mcp denied", "reason", "stale_binding", "session", caller.Session, "room", session.Room, "turn", req.Turn, "call", req.ToolCallID, "agent", req.Agent, "action", req.Action, "server", req.Server, "gotBinding", req.Binding, "wantBinding", grant.Binding)
 		return contract.MCPAuthorizeResponse{}, &contract.Error{Code: contract.ErrStale, Message: fmt.Sprintf("MCP server %s binding is stale; wait for refresh", req.Server)}
 	}
-	slog.Info("mcp authorized", "session", caller.Session, "room", session.Room, "turn", req.Turn, "call", req.ToolCallID, "agent", req.Agent, "action", req.Action, "server", req.Server, "tool", req.Tool, "uri", req.URI, "binding", grant.Binding, "rootOnly", grant.RootOnly)
+	slog.Info("mcp authorized", "session", caller.Session, "room", session.Room, "turn", req.Turn, "call", req.ToolCallID, "agent", req.Agent, "action", req.Action, "server", req.Server, "tool", req.Tool, "uri", safeURI, "binding", grant.Binding, "rootOnly", grant.RootOnly)
 	return contract.MCPAuthorizeResponse{Allowed: true, RootOnly: grant.RootOnly, Binding: grant.Binding}, nil
 }
 
@@ -253,24 +251,25 @@ func (s *Service) PackageAdd(ctx context.Context, caller contract.Principal, req
 // runtimeMCP is the room MCP servers a runtime conversation may call, the same for every harness: the enabled global and room
 // servers for the session's own conversation, with the root-only ones in a root session's, and the shared ones for a workflow
 // agent that writes. Any other role gets none. current is the checked binding, whose role is the one that counts.
-func (s *Service) runtimeMCP(session store.Session, current store.Conversation) ([]string, error) {
+func (s *Service) runtimeMCPGrants(session store.Session, current store.Conversation) (map[string]contract.Addon, error) {
 	if current.ToolPolicy != "dyna-v1" && current.ToolPolicy != "workflow" {
 		return nil, nil
 	}
-	var names []string
-	for _, scope := range []contract.RoomID{"", session.Room} {
-		items, err := s.addons.List(scope)
-		if err != nil {
-			return nil, err
-		}
-		for _, item := range items {
-			if item.Kind == contract.AddonMCP && !item.Disabled && (!item.RootOnly || session.Root && current.ToolPolicy == "dyna-v1") {
-				names = append(names, item.Name)
-			}
-		}
+	allowRootOnly := session.Root && current.ToolPolicy == "dyna-v1"
+	return s.liveMCPGrants(session.Room, session.Root, allowRootOnly)
+}
+
+func (s *Service) runtimeMCP(session store.Session, current store.Conversation) ([]string, error) {
+	grants, err := s.runtimeMCPGrants(session, current)
+	if err != nil || len(grants) == 0 {
+		return nil, err
+	}
+	names := make([]string, 0, len(grants))
+	for name := range grants {
+		names = append(names, name)
 	}
 	slices.Sort(names)
-	return slices.Compact(names), nil
+	return names, nil
 }
 
 func checkMCP(name, link, command string, args []string) *contract.Error {

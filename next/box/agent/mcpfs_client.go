@@ -238,41 +238,57 @@ func (m *mcpCatalog) applyLocked(ctx context.Context, servers map[string]compute
 }
 
 func (m *mcpCatalog) discoverOne(ctx context.Context, name, binding string) {
-	dctx, cancel := context.WithTimeout(ctx, m.discover)
-	defer cancel()
-	discovered, err := m.compute.DiscoverServer(dctx, m.boxCtx, name, binding)
-	m.mu.Lock()
-	cur := m.bindings[name]
-	if m.stopped || cur == nil || cur.binding != binding {
-		m.mu.Unlock()
-		return
+	backoff := m.retry
+	if backoff <= 0 {
+		backoff = mcpReconnectDelay
 	}
-	cur.discovering = false
-	if err != nil {
-		m.mu.Unlock()
-		if ctx.Err() == nil {
-			log.Printf("mcpfs discover %s: %v", name, err)
+	const maxDiscoverBackoff = 30 * time.Second
+	for {
+		dctx, cancel := context.WithTimeout(ctx, m.discover)
+		discovered, err := m.compute.DiscoverServer(dctx, m.boxCtx, name, binding)
+		cancel()
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			log.Printf("mcpfs discover %s (retrying in %s): %v", name, backoff, err)
+			timer := time.NewTimer(backoff)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+			backoff = min(backoff*2, maxDiscoverBackoff)
+			continue
 		}
-		return
-	}
-	if raw, merr := json.Marshal(discovered); merr == nil && len(raw) > maxSingleServerCatalogBytes {
-		m.oversized[name] = true
-		m.catalogs[name] = mcpfs.Server{Binding: binding, Name: name}
+		m.mu.Lock()
+		cur := m.bindings[name]
+		if m.stopped || cur == nil || cur.binding != binding {
+			m.mu.Unlock()
+			return
+		}
+		cur.discovering = false
+		if raw, merr := json.Marshal(discovered); merr == nil && len(raw) > maxSingleServerCatalogBytes {
+			m.oversized[name] = true
+			m.catalogs[name] = mcpfs.Server{Binding: binding, Name: name}
+			cur.discovered = true
+			m.mu.Unlock()
+			msg := fmt.Sprintf("MCP server %s catalog (%d bytes) exceeds per-server limit and was omitted from /box/mcp", name, len(raw))
+			log.Print(msg)
+			if m.notice != nil {
+				m.notice(msg)
+			}
+			m.wakePublish()
+			return
+		}
+		delete(m.oversized, name)
+		m.catalogs[name] = discovered
 		cur.discovered = true
 		m.mu.Unlock()
-		msg := fmt.Sprintf("MCP server %s catalog (%d bytes) exceeds per-server limit and was omitted from /box/mcp", name, len(raw))
-		log.Print(msg)
-		if m.notice != nil {
-			m.notice(msg)
-		}
 		m.wakePublish()
 		return
 	}
-	delete(m.oversized, name)
-	m.catalogs[name] = discovered
-	cur.discovered = true
-	m.mu.Unlock()
-	m.wakePublish()
 }
 
 // snapshotSharedLocked builds the SHARED-ONLY (non-root-only) catalog snapshot for /box/mcp.
@@ -374,28 +390,40 @@ func (m *mcpCatalog) publishLoop(ctx context.Context) {
 }
 
 // Run starts the serialized catalog publisher and keeps the lazy resource bridge connected to
-// /run/dyna/mcpfs/mcpfs.sock. On every connect/reconnect, it reloads bundles and republishes
-// the freshest shared-only catalog snapshot.
+// /run/dyna/mcpfs/mcpfs.sock. Bundles are reloaded ONLY after a successful bridge connect/reconnect,
+// never on failed dial loops. If a previously-connected host daemon disconnects and cannot be
+// reached again, it notifies the session once that /box/mcp requires a box refresh/recreate.
 func (m *mcpCatalog) Run(ctx context.Context) {
 	if m.client == nil {
 		return
 	}
 	m.pubOnce.Do(func() { go m.publishLoop(ctx) })
+	everConnected := false
+	notifiedDrop := false
 	for {
 		if ctx.Err() != nil {
 			return
 		}
-		if len(m.bundles) > 0 || m.loadFn != nil {
-			_ = m.Refresh(ctx)
-		} else {
-			m.wakePublish()
+		onConnect := func() {
+			everConnected = true
+			if len(m.bundles) > 0 || m.loadFn != nil {
+				go func() { _ = m.Refresh(ctx) }()
+			} else {
+				m.wakePublish()
+			}
 		}
-		err := m.client.ServeResources(ctx, func(rctx context.Context, server, uri string) ([]byte, error) {
+		err := m.client.ServeResourcesWithBinding(ctx, onConnect, func(rctx context.Context, server, catalogBinding, uri string) ([]byte, error) {
 			srv, ok := m.compute.GetMCP(server)
 			if !ok || srv.RootOnly {
 				return nil, os.ErrPermission
 			}
-			wantBinding := srv.Binding
+			// Preserve the catalog's recorded incarnation binding when present so a lagged
+			// FUSE read never authorizes against a replacement server of the same name.
+			reqBinding := catalogBinding
+			if reqBinding == "" {
+				reqBinding = srv.Binding
+			}
+			wantBinding := reqBinding
 			if m.authFn != nil {
 				auth, problem := m.authFn(rctx, contract.MCPAuthorizeRequest{
 					Workspace:  m.workspace,
@@ -403,7 +431,7 @@ func (m *mcpCatalog) Run(ctx context.Context) {
 					Action:     "read",
 					Server:     server,
 					URI:        uri,
-					Binding:    srv.Binding,
+					Binding:    reqBinding,
 				})
 				if problem != nil || !auth.Allowed {
 					if problem != nil {
@@ -420,6 +448,14 @@ func (m *mcpCatalog) Run(ctx context.Context) {
 		}
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			log.Printf("mcpfs resource bridge: %v", err)
+		}
+		if everConnected && !notifiedDrop {
+			notifiedDrop = true
+			msg := "The host /box/mcp daemon disconnected; refresh or recreate this box to restore /box/mcp."
+			log.Print(msg)
+			if m.notice != nil {
+				m.notice(msg)
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -447,10 +483,10 @@ func (m *mcpCatalog) Close() {
 
 // probeComputeCoreReady positively verifies that this running compute box has all core-tools
 // prerequisites before the engine can negotiate core-tools-only mode for its sessions:
-// usable dyna CLI, stock gh binary, live per-box mcpfs bridge Unix socket, mounted read-only
-// /box/mcp FUSE tree serving a real executable /box/mcp/search script, and callsocket.
-func probeComputeCoreReady(runDir string, hasCallSocket bool) bool {
-	if !hasCallSocket {
+// usable dyna CLI, stock gh binary, live per-box mcpfs bridge Unix socket, conflict-free /box/mcp
+// link pointing to a mounted read-only FUSE tree serving executable /box/mcp/search, and callsocket.
+func probeComputeCoreReady(homeDir, runDir string, hasCallSocket, mcpLinkOK bool) bool {
+	if !hasCallSocket || !mcpLinkOK {
 		return false
 	}
 	if _, err := exec.LookPath("dyna"); err != nil {
@@ -465,28 +501,78 @@ func probeComputeCoreReady(runDir string, hasCallSocket bool) bool {
 	if err != nil || sockInfo.Mode()&os.ModeSocket == 0 {
 		return false
 	}
-	searchInfo, err := os.Stat("/box/mcp/search")
+	mcpLink := filepath.Join(homeDir, "mcp")
+	expectedTarget := filepath.Join(runDir, "mcpfs", "tree")
+	if target, err := os.Readlink(mcpLink); err != nil || target != expectedTarget {
+		return false
+	}
+	searchPath := filepath.Join(mcpLink, "search")
+	searchInfo, err := os.Stat(searchPath)
 	if err != nil || !searchInfo.Mode().IsRegular() || searchInfo.Mode()&0o111 == 0 {
 		return false
 	}
-	header := make([]byte, 12)
-	f, err := os.Open("/box/mcp/search")
+	header := make([]byte, 64)
+	f, err := os.Open(searchPath)
 	if err != nil {
 		return false
 	}
 	n, _ := f.Read(header)
 	_ = f.Close()
-	if !bytes.HasPrefix(header[:n], []byte("#!/bin/bash\n")) {
+	if !bytes.HasPrefix(header[:n], []byte("#!/bin/bash\nexec ")) || !bytes.Contains(header[:n], []byte("search --index")) {
 		return false
 	}
 	// Verify the FUSE child tree is genuinely read-only (not an ordinary writable directory).
-	resolved := compute.ResolvePathBestEffort("/box/mcp")
+	resolved := compute.ResolvePathBestEffort(mcpLink)
 	if probe, err := os.OpenFile(filepath.Join(resolved, ".dyna-ro-probe"), os.O_WRONLY|os.O_CREAT|os.O_EXCL, 0o600); err == nil {
 		_ = probe.Close()
 		_ = os.Remove(filepath.Join(resolved, ".dyna-ro-probe"))
 		return false
 	}
 	return true
+}
+
+// ensureMCPSymlink links linkPath (e.g. /box/mcp) to targetPath (/run/dyna/mcpfs/tree) when
+// targetPath is mounted, preserving any pre-existing ordinary file or non-empty directory at
+// linkPath so upgrades never delete user data. Returns an optional notice when a conflict is preserved.
+func ensureMCPSymlink(linkPath, targetPath string) (string, error) {
+	targetInfo, targetErr := os.Stat(targetPath)
+	targetReady := targetErr == nil && targetInfo.IsDir()
+
+	existing, err := os.Lstat(linkPath)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	if !targetReady {
+		if err == nil && existing.Mode()&os.ModeSymlink != 0 {
+			if cur, rerr := os.Readlink(linkPath); rerr == nil && cur == targetPath {
+				_ = os.Remove(linkPath)
+			}
+		}
+		return "", nil
+	}
+	if err == nil {
+		switch {
+		case existing.Mode()&os.ModeSymlink != 0:
+			if cur, rerr := os.Readlink(linkPath); rerr == nil && cur == targetPath {
+				return "", nil
+			}
+			return fmt.Sprintf("preserved existing symlink %s; /box/mcp link skipped (move it aside and refresh to enable /box/mcp)", linkPath), nil
+		case existing.IsDir():
+			entries, derr := os.ReadDir(linkPath)
+			if derr != nil {
+				return "", derr
+			}
+			if len(entries) > 0 {
+				return fmt.Sprintf("preserved existing non-empty directory %s; /box/mcp link skipped (move it aside and refresh to enable /box/mcp)", linkPath), nil
+			}
+			if rerr := os.Remove(linkPath); rerr != nil {
+				return "", rerr
+			}
+		default:
+			return fmt.Sprintf("preserved existing file %s; /box/mcp link skipped (move it aside and refresh to enable /box/mcp)", linkPath), nil
+		}
+	}
+	return "", os.Symlink(targetPath, linkPath)
 }
 
 // checkAgentAttachmentPath rejects workflow agent file attachments that resolve into
@@ -513,6 +599,67 @@ func checkAgentAttachmentPath(path, dir, mcpMount, mcpRunDir string) error {
 		}
 	}
 	return nil
+}
+
+// wireBoxMCPHandlers binds Client's box-local /v1/mcp.{invoke,read,catalog} endpoints
+// to live engine authorization (client.MCPAuthorize) and box-local computeCalls / mcpCat.
+func wireBoxMCPHandlers(client *Client, boxCtx context.Context, workspace string, computeCalls *compute.Server, mcpCat *mcpCatalog) {
+	client.workspace = workspace
+	client.mcpInvoke = func(rctx context.Context, authReq contract.MCPAuthorizeRequest, req contract.MCPInvokeRequest) (contract.MCPInvokeResponse, *contract.Error) {
+		// Preserve an explicit binding carried by a mounted /box/mcp tool script so a lagged
+		// script cannot silently authorize against a replacement server; fill locally for direct CLI calls.
+		if req.Binding != "" {
+			authReq.Binding = req.Binding
+		} else if srv, ok := computeCalls.GetMCP(req.Server); ok {
+			authReq.Binding = srv.Binding
+		}
+		auth, problem := client.MCPAuthorize(rctx, authReq)
+		if problem != nil {
+			return contract.MCPInvokeResponse{}, problem
+		}
+		if !auth.Allowed {
+			return contract.MCPInvokeResponse{}, &contract.Error{Code: contract.ErrForbidden, Message: "MCP invocation denied"}
+		}
+		return computeCalls.CallTool(rctx, boxCtx, req.Server, req.Tool, req.Arguments, auth.RootOnly, auth.Binding)
+	}
+	client.mcpRead = func(rctx context.Context, authReq contract.MCPAuthorizeRequest, req contract.MCPReadRequest) (contract.MCPReadResponse, *contract.Error) {
+		if srv, ok := computeCalls.GetMCP(req.Server); ok {
+			authReq.Binding = srv.Binding
+		}
+		auth, problem := client.MCPAuthorize(rctx, authReq)
+		if problem != nil {
+			return contract.MCPReadResponse{}, problem
+		}
+		if !auth.Allowed {
+			return contract.MCPReadResponse{}, &contract.Error{Code: contract.ErrForbidden, Message: "MCP resource read denied"}
+		}
+		data, rerr := computeCalls.ReadResource(rctx, boxCtx, req.Server, req.URI, auth.RootOnly, auth.Binding)
+		if rerr != nil {
+			if errors.Is(rerr, os.ErrNotExist) {
+				return contract.MCPReadResponse{}, &contract.Error{Code: contract.ErrNotFound, Message: rerr.Error()}
+			}
+			if errors.Is(rerr, os.ErrPermission) {
+				return contract.MCPReadResponse{}, &contract.Error{Code: contract.ErrForbidden, Message: rerr.Error()}
+			}
+			return contract.MCPReadResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: rerr.Error()}
+		}
+		return contract.MCPReadResponse{Data: data}, nil
+	}
+	client.mcpCatalog = func(rctx context.Context, authReq contract.MCPAuthorizeRequest, _ contract.MCPCatalogRequest) (contract.MCPCatalogResponse, *contract.Error) {
+		auth, problem := client.MCPAuthorize(rctx, authReq)
+		if problem != nil {
+			return contract.MCPCatalogResponse{}, problem
+		}
+		if !auth.Allowed {
+			return contract.MCPCatalogResponse{}, &contract.Error{Code: contract.ErrForbidden, Message: "MCP catalog access denied"}
+		}
+		servers := mcpCat.AuthorizedCatalog(auth.AllowedServers)
+		raw, merr := json.Marshal(servers)
+		if merr != nil {
+			return contract.MCPCatalogResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: merr.Error()}
+		}
+		return contract.MCPCatalogResponse{Servers: raw}, nil
+	}
 }
 
 // MCPAuthorize asks the engine to authorize and audit one box-local MCP operation

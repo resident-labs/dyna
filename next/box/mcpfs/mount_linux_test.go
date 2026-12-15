@@ -25,7 +25,7 @@ func TestMount(t *testing.T) {
 	for name, id := range map[string]string{"scoped": "", "direct": "box"} {
 		t.Run(name, func(t *testing.T) {
 			var calls, snapshots atomic.Int32
-			f := New(Options{Driver: driver(t), ReadResource: func(ctx context.Context, scope, server, uri string) (io.ReadCloser, error) {
+			f := New(Options{Driver: driver(t), ReadResource: func(ctx context.Context, scope, server, _, uri string) (io.ReadCloser, error) {
 				calls.Add(1)
 				if uri == "foo://a/b/one" {
 					data := "abc"

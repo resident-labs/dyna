@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 
 	"github.com/resident-labs/dyna/box/mcpfs"
@@ -17,26 +16,21 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// mcpfsCommand manages the host-side dyna-mcpfs.service mount and per-box scope registrations.
+// mcpfsCommand manages the host-side dyna-mcpfs.service daemon and per-box scope registrations.
 func mcpfsCommand() *cobra.Command {
 	cmd := &cobra.Command{Use: "mcpfs", Hidden: true}
-	var dir, control, sockets string
-	var allowOther bool
+	var control, sockets string
 	mount := &cobra.Command{Use: "mount", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		ctx, cancel := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
 		d := mcpfs.NewDaemon(mcpfs.DaemonConfig{
-			MountDir:      dir,
 			ControlSocket: control,
 			SocketsDir:    sockets,
-			AllowOther:    allowOther,
 		})
 		return d.Serve(ctx)
 	}}
-	mount.Flags().StringVar(&dir, "dir", "", "Host folder to mount the read-only mcpfs root")
 	mount.Flags().StringVar(&control, "control", "", "Host-only control Unix socket path")
-	mount.Flags().StringVar(&sockets, "sockets", "", "Host directory for per-box isolated Unix sockets")
-	mount.Flags().BoolVar(&allowOther, "allow-other", false, "Allow rootless containers to traverse the FUSE mount")
+	mount.Flags().StringVar(&sockets, "sockets", "", "Host directory for per-box isolated folders")
 
 	var regControl, regScope string
 	register := &cobra.Command{Use: "register", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
@@ -57,7 +51,13 @@ func mcpfsCommand() *cobra.Command {
 	unregister.Flags().StringVar(&unregControl, "control", "", "Host-only control Unix socket path")
 	unregister.Flags().StringVar(&unregScope, "scope", "", "Box scope ID to unregister")
 
-	cmd.AddCommand(mount, register, unregister)
+	var healthControl string
+	health := &cobra.Command{Use: "health", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		return mcpfs.Health(cmd.Context(), healthControl)
+	}}
+	health.Flags().StringVar(&healthControl, "control", "", "Host-only control Unix socket path")
+
+	cmd.AddCommand(mount, health, register, unregister)
 	return cmd
 }
 
@@ -83,9 +83,14 @@ func postBoxMCP(ctx context.Context, client *socketClient, path string, reqBody 
 		}
 		return fmt.Errorf("mcp request failed: %s", resp.Status)
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	// Base64-encoded 16 MiB FUSE resource responses reach ~21.4 MiB JSON; cap at 24 MiB and fail explicitly on overflow.
+	const maxBoxMCPResponse = 24 << 20
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBoxMCPResponse+1))
 	if err != nil {
 		return err
+	}
+	if len(data) > maxBoxMCPResponse {
+		return fmt.Errorf("mcp response exceeds %d byte limit", maxBoxMCPResponse)
 	}
 	return json.Unmarshal(data, out)
 }
@@ -182,6 +187,7 @@ func mcpInvokeCommand(get func() *socketClient) *cobra.Command {
 			if err := postBoxMCP(cmd.Context(), get(), contract.MCPInvokePath, contract.MCPInvokeRequest{
 				Server:    inv.Server,
 				Tool:      inv.Tool,
+				Binding:   inv.Binding,
 				Arguments: inv.Arguments,
 			}, &out); err != nil {
 				return err
@@ -338,13 +344,13 @@ func mcpShowCommand(get func() *socketClient) *cobra.Command {
 
 func mcpSearchCommand(get func() *socketClient) *cobra.Command {
 	return &cobra.Command{
-		Use:                "search [--tools] [--resources] [--skills] [--] QUERY",
+		Use:                "search [--index FILE] [--tools] [--resources] [--skills] [--] QUERY",
 		Short:              "Search authorized MCP tools, resources, and skills (shared /box/mcp or engine-authorized scope)",
 		DisableFlagParsing: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			// When invoked by a mounted /box/mcp/search script (`exec dyna mcp search "$0" "$@"`),
-			// args[0] is the script file path and runs purely locally without an engine roundtrip.
-			if len(args) > 0 && isReadableRegularFile(args[0]) {
+			// Explicit index mode (`--index FILE ...`, emitted by /box/mcp/search) runs locally
+			// without an engine roundtrip. Direct queries always query /v1/mcp.catalog.
+			if len(args) >= 1 && args[0] == "--index" {
 				if err := mcpfs.Search(args, cmd.OutOrStdout()); err != nil {
 					cmd.SilenceErrors = true
 					fmt.Fprintln(cmd.ErrOrStderr(), err.Error())
@@ -373,12 +379,4 @@ func mcpSearchCommand(get func() *socketClient) *cobra.Command {
 			return nil
 		},
 	}
-}
-
-func isReadableRegularFile(p string) bool {
-	if p == "" || strings.HasPrefix(p, "-") {
-		return false
-	}
-	info, err := os.Stat(p)
-	return err == nil && info.Mode().IsRegular()
 }

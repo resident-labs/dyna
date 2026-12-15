@@ -192,8 +192,11 @@ func (s *Server) mcpResponse(ctx, box context.Context, call contract.ComputeMCP)
 	if err != nil {
 		return nil, &contract.Error{Code: contract.ErrInvalid, Message: "an MCP body is one JSON-RPC message: " + err.Error()}
 	}
-	session, err := s.upstream(ctx, box, call.Server)
+	session, _, err := s.upstreamBound(ctx, box, call.Server, false, true, call.Binding)
 	if err != nil {
+		if errors.Is(err, errMCPStale) {
+			return nil, &contract.Error{Code: contract.ErrStale, Message: fmt.Sprintf("MCP server %s binding is stale; retry after refresh", call.Server)}
+		}
 		return nil, &contract.Error{Code: contract.ErrUnavailable, Message: fmt.Sprintf("MCP server %s did not start: %v", call.Server, err)}
 	}
 	request, ok := message.(*jsonrpc.Request)
@@ -254,18 +257,34 @@ func mcpCall[P, R any](ctx context.Context, raw json.RawMessage, fn func(context
 	return fn(ctx, params)
 }
 
+var (
+	errMCPForbidden = errors.New("MCP server is root-only and unavailable in this scope")
+	errMCPStale     = errors.New("MCP server binding is stale; retry after refresh")
+)
+
 // upstream is the box's session with the room server named, started now when it has none.
 func (s *Server) upstream(ctx, box context.Context, name string) (*mcp.ClientSession, error) {
-	session, _, err := s.upstreamWithRaw(ctx, box, name)
+	session, _, err := s.upstreamBound(ctx, box, name, false, true, "")
 	return session, err
 }
 
-func (s *Server) upstreamWithRaw(ctx, box context.Context, name string) (*mcp.ClientSession, *rawRPCConn, error) {
+// upstreamBound atomically verifies server presence, optional RootOnly policy, and expectedBinding
+// under s.mu while acquiring the server's exact *upstream incarnation so a concurrent SetMCP
+// replacement can never execute against a different server instance.
+func (s *Server) upstreamBound(ctx, box context.Context, name string, checkScope, allowRootOnly bool, expectedBinding string) (*mcp.ClientSession, *rawRPCConn, error) {
 	s.mu.Lock()
 	server, ok := s.MCP[name]
 	if !ok {
 		s.mu.Unlock()
-		return nil, nil, errors.New("this box has not installed it")
+		return nil, nil, os.ErrNotExist
+	}
+	if checkScope && server.RootOnly && !allowRootOnly {
+		s.mu.Unlock()
+		return nil, nil, errMCPForbidden
+	}
+	if expectedBinding != "" && server.Binding != expectedBinding {
+		s.mu.Unlock()
+		return nil, nil, errMCPStale
 	}
 	server = server.clone()
 	if s.upstreams == nil {
@@ -286,7 +305,7 @@ func (s *Server) upstreamWithRaw(ctx, box context.Context, name string) (*mcp.Cl
 	u.mu.Lock()
 	if u.closed {
 		u.mu.Unlock()
-		return nil, nil, errors.New("MCP server was removed or reconfigured")
+		return nil, nil, errMCPStale
 	}
 	if u.session != nil {
 		session, raw := u.session, u.raw
@@ -296,6 +315,14 @@ func (s *Server) upstreamWithRaw(ctx, box context.Context, name string) (*mcp.Cl
 	upCtx, upCancel := context.WithCancel(box)
 	u.cancel = upCancel
 	u.mu.Unlock()
+	clearCancel := func() {
+		upCancel()
+		u.mu.Lock()
+		if u.cancel != nil {
+			u.cancel = nil
+		}
+		u.mu.Unlock()
+	}
 	// No server-sent stream: the gateway passes on no message the server starts.
 	var baseTransport mcp.Transport = &mcp.StreamableClientTransport{Endpoint: server.URL, HTTPClient: &http.Client{Transport: headers(server.Headers)}, DisableStandaloneSSE: true}
 	if server.Command != "" {
@@ -310,6 +337,7 @@ func (s *Server) upstreamWithRaw(ctx, box context.Context, name string) (*mcp.Cl
 	defer stopOnClose()
 	session, err := mcp.NewClient(&mcp.Implementation{Name: "dyna"}, nil).Connect(start, wrapped, nil)
 	if err != nil {
+		clearCancel()
 		return nil, nil, err
 	}
 	raw := wrapped.conn
@@ -317,7 +345,8 @@ func (s *Server) upstreamWithRaw(ctx, box context.Context, name string) (*mcp.Cl
 	if u.closed {
 		u.mu.Unlock()
 		_ = session.Close()
-		return nil, nil, errors.New("MCP server was removed or reconfigured")
+		clearCancel()
+		return nil, nil, errMCPStale
 	}
 	u.session = session
 	u.raw = raw
@@ -328,8 +357,10 @@ func (s *Server) upstreamWithRaw(ctx, box context.Context, name string) (*mcp.Cl
 		if u.session == session {
 			u.session = nil
 			u.raw = nil
+			u.cancel = nil
 		}
 		u.mu.Unlock()
+		upCancel()
 	}()
 	return session, raw, nil
 }
@@ -435,7 +466,7 @@ const maxDirectoryDepth = 8
 // (including MCP Skills extension skills/list and resources/directory/read) and projects them
 // into a URI-deduplicated mcpfs.Server catalog snapshot.
 func (s *Server) DiscoverServer(ctx, box context.Context, name, binding string) (mcpfs.Server, error) {
-	session, raw, err := s.upstreamWithRaw(ctx, box, name)
+	session, raw, err := s.upstreamBound(ctx, box, name, false, true, binding)
 	if err != nil {
 		return mcpfs.Server{}, err
 	}
@@ -747,16 +778,6 @@ func (s *Server) CallTool(ctx, box context.Context, serverName, toolName string,
 	if serverName == "" || toolName == "" {
 		return contract.MCPInvokeResponse{}, &contract.Error{Code: contract.ErrInvalid, Message: "server and tool are required"}
 	}
-	srv, ok := s.getMCP(serverName)
-	if !ok {
-		return contract.MCPInvokeResponse{}, &contract.Error{Code: contract.ErrNotFound, Message: fmt.Sprintf("MCP server %s is not available in this scope", serverName)}
-	}
-	if srv.RootOnly && !allowRootOnly {
-		return contract.MCPInvokeResponse{}, &contract.Error{Code: contract.ErrForbidden, Message: fmt.Sprintf("MCP server %s is root-only and unavailable in this scope", serverName)}
-	}
-	if expectedBinding != "" && srv.Binding != expectedBinding {
-		return contract.MCPInvokeResponse{}, &contract.Error{Code: contract.ErrStale, Message: fmt.Sprintf("MCP server %s binding is stale; retry after refresh", serverName)}
-	}
 	var parsedArgs any = map[string]any{}
 	if len(bytes.TrimSpace(rawArgs)) > 0 {
 		dec := json.NewDecoder(bytes.NewReader(rawArgs))
@@ -765,9 +786,18 @@ func (s *Server) CallTool(ctx, box context.Context, serverName, toolName string,
 			return contract.MCPInvokeResponse{}, &contract.Error{Code: contract.ErrInvalid, Message: "invalid tool arguments JSON: " + err.Error()}
 		}
 	}
-	session, raw, err := s.upstreamWithRaw(ctx, box, serverName)
+	session, raw, err := s.upstreamBound(ctx, box, serverName, true, allowRootOnly, expectedBinding)
 	if err != nil {
-		return contract.MCPInvokeResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: fmt.Sprintf("MCP server %s did not start: %v", serverName, err)}
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			return contract.MCPInvokeResponse{}, &contract.Error{Code: contract.ErrNotFound, Message: fmt.Sprintf("MCP server %s is not available in this scope", serverName)}
+		case errors.Is(err, errMCPForbidden):
+			return contract.MCPInvokeResponse{}, &contract.Error{Code: contract.ErrForbidden, Message: fmt.Sprintf("MCP server %s is root-only and unavailable in this scope", serverName)}
+		case errors.Is(err, errMCPStale):
+			return contract.MCPInvokeResponse{}, &contract.Error{Code: contract.ErrStale, Message: fmt.Sprintf("MCP server %s binding is stale; retry after refresh", serverName)}
+		default:
+			return contract.MCPInvokeResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: fmt.Sprintf("MCP server %s did not start: %v", serverName, err)}
+		}
 	}
 	if raw != nil {
 		rawRes, callErr := raw.CallRaw(ctx, "tools/call", map[string]any{
@@ -812,18 +842,11 @@ func (s *Server) CallTool(ctx, box context.Context, serverName, toolName string,
 // Single text/blob replies return raw UTF-8/decoded bytes; multipart replies (>1 content block)
 // return a JSON array preserving the individual content blocks (matching openai/mcpfs).
 func (s *Server) ReadResource(ctx, box context.Context, serverName, uri string, allowRootOnly bool, expectedBinding string) ([]byte, error) {
-	srv, ok := s.getMCP(serverName)
-	if !ok {
-		return nil, os.ErrNotExist
-	}
-	if srv.RootOnly && !allowRootOnly {
-		return nil, os.ErrPermission
-	}
-	if expectedBinding != "" && srv.Binding != expectedBinding {
-		return nil, errors.New("MCP server binding is stale")
-	}
-	session, raw, err := s.upstreamWithRaw(ctx, box, serverName)
+	session, raw, err := s.upstreamBound(ctx, box, serverName, true, allowRootOnly, expectedBinding)
 	if err != nil {
+		if errors.Is(err, errMCPForbidden) {
+			return nil, os.ErrPermission
+		}
 		return nil, err
 	}
 	if raw != nil {

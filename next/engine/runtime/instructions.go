@@ -35,7 +35,6 @@ func (b *Boxes) publishInstructions(ctx context.Context) {
 		log.Printf("instructions: list hosts: %v", err)
 		return
 	}
-	synced := false
 	for _, record := range hosts {
 		if record.ExecOnly {
 			continue
@@ -46,12 +45,7 @@ func (b *Boxes) publishInstructions(ctx context.Context) {
 		}
 		if err != nil {
 			log.Printf("host %s: instructions: %v", record.Name, err)
-			continue
 		}
-		synced = true
-	}
-	if synced && b.OnAddonsSynced != nil {
-		b.OnAddonsSynced(b.instructionSaves.Load())
 	}
 }
 
@@ -89,23 +83,26 @@ func (b *Boxes) syncInstructions(ctx context.Context, h *podman.Host) error {
 	state := b.instructionState(h)
 	select {
 	case state.gate <- struct{}{}:
-		defer func() { <-state.gate }()
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+	release := func() { <-state.gate }
 	version := instructionVersion{h.Generation(), b.instructionSaves.Load()}
 	if version.generation != 0 && state.version == version {
+		release()
 		return nil
 	}
 	// A room being deleted is left out, or this copy would bring back the folder the deletion removes.
 	rooms, err := b.Store.OpenRooms(ctx)
 	if err != nil {
+		release()
 		return err
 	}
 	var files []podman.InstructionFile
 	for _, room := range append([]contract.RoomID{""}, rooms...) {
 		data, err := os.ReadFile(b.Layout.Instructions(room))
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			release()
 			return err
 		}
 		if err == nil {
@@ -115,6 +112,7 @@ func (b *Boxes) syncInstructions(ctx context.Context, h *podman.Host) error {
 			for _, rootOnly := range []bool{false, true} {
 				bundle, err := b.Addons.Bundle(room, rootOnly)
 				if err != nil {
+					release()
 					return err
 				}
 				path := b.Layout.HostAddons(room)
@@ -128,9 +126,15 @@ func (b *Boxes) syncInstructions(ctx context.Context, h *podman.Host) error {
 		}
 	}
 	if err := h.SyncInstructions(ctx, files); err != nil {
+		release()
 		return err
 	}
 	version.generation = h.Generation()
 	state.version = version
+	// Release the per-host instruction gate BEFORE OnAddonsSynced, which locks live sessions.
+	release()
+	if b.OnAddonsSynced != nil {
+		b.OnAddonsSynced(version.saves)
+	}
 	return nil
 }

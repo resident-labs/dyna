@@ -14,9 +14,9 @@ import (
 // Invocation is CLI input, never authority. The engine must authorize the
 // server and tool against the caller's current scope, even for mounted scripts.
 type Invocation struct {
-	Server, Tool string
-	Pretty       bool
-	Arguments    json.RawMessage
+	Server, Tool, Binding string
+	Pretty                bool
+	Arguments             json.RawMessage
 }
 
 const maxInput = 8 << 20
@@ -29,6 +29,13 @@ func ParseInvoke(args []string, stdin io.Reader) (Invocation, error) {
 	}
 	call := Invocation{Server: args[1], Tool: args[3]}
 	args = args[4:]
+	if len(args) >= 2 && args[0] == "--binding" {
+		if args[1] == "" {
+			return Invocation{}, errors.New("expected non-empty --binding value")
+		}
+		call.Binding = args[1]
+		args = args[2:]
+	}
 	if len(args) > 0 && args[0] == "--pretty" {
 		call.Pretty = true
 		args = args[1:]

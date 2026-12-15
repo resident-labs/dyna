@@ -152,18 +152,17 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 			return err
 		}
 	}
-	// Link /box/mcp to the container's read-only per-box FUSE submount (/run/dyna/mcpfs/tree).
-	// On restart with an existing /box volume, replace any prior symlink or empty placeholder dir,
-	// or remove a dangling symlink if mcpfs is unavailable on this host.
-	mcpLink := filepath.Join(b.Home, "mcp")
-	mcpTarget := filepath.Join(b.RunDir, "mcpfs", "tree")
-	if info, serr := os.Stat(mcpTarget); serr == nil && info.IsDir() {
-		_ = os.Remove(mcpLink)
-		if err := os.Symlink(mcpTarget, mcpLink); err != nil {
-			log.Printf("mcpfs link %s -> %s: %v", mcpLink, mcpTarget, err)
-		}
-	} else if target, lerr := os.Readlink(mcpLink); lerr == nil && target == mcpTarget {
-		_ = os.Remove(mcpLink)
+	// Link /box/mcp to the container's read-only per-box FUSE submount (/run/dyna/mcpfs/tree)
+	// without ever deleting a pre-existing regular file or non-empty directory at /box/mcp.
+	var mcpLinkNotice string
+	mcpLinkOK := true
+	if warn, lerr := ensureMCPSymlink(filepath.Join(b.Home, "mcp"), filepath.Join(b.RunDir, "mcpfs", "tree")); lerr != nil {
+		mcpLinkOK = false
+		log.Printf("mcpfs link: %v", lerr)
+	} else if warn != "" {
+		mcpLinkOK = false
+		log.Print(warn)
+		mcpLinkNotice = warn
 	}
 	addedServers, roomMCP, problems, err := roomAddons(hello.Root, b.WorkspaceLayout).applyAll(ctx)
 	if err != nil {
@@ -174,6 +173,9 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 		if err := client.Notice(ctx, text); err != nil {
 			log.Printf("notice: %v", err)
 		}
+	}
+	if mcpLinkNotice != "" {
+		problems = append(problems, mcpLinkNotice)
 	}
 	if text := addonNotice(problems); text != "" {
 		notice(text)
@@ -222,68 +224,30 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 	}
 	computeCalls := &compute.Server{Executor: tools, Workspace: workspace, Dir: workdir, AgentDir: piDir, Attach: client.Attach, Post: agentPost, Dyna: dynaTools.ToolCall, Answer: client.ComputeAnswer, MCP: roomMCP}
 	defer computeCalls.CloseMCP()
-	mcpCat := newMCPCatalog(ctx, computeCalls, filepath.Join(b.RunDir, "mcpfs", mcpfs.SocketName), b.AddonBundles(hello.Root))
+	mcpSockPath := filepath.Join(b.RunDir, "mcpfs", mcpfs.SocketName)
+	mcpMounted := false
+	if mcpLinkOK {
+		if info, serr := os.Stat(mcpSockPath); serr == nil && info.Mode()&os.ModeSocket != 0 {
+			mcpMounted = true
+		}
+	}
+	var catSock string
+	if mcpMounted {
+		catSock = mcpSockPath
+	}
+	mcpCat := newMCPCatalog(ctx, computeCalls, catSock, b.AddonBundles(hello.Root))
 	mcpCat.workspace = workspace
 	mcpCat.authFn = client.MCPAuthorize
 	mcpCat.notice = func(text string) { go notice(text) }
 	defer mcpCat.Close()
-	client.workspace = workspace
-	client.mcpInvoke = func(rctx context.Context, authReq contract.MCPAuthorizeRequest, req contract.MCPInvokeRequest) (contract.MCPInvokeResponse, *contract.Error) {
-		if srv, ok := computeCalls.GetMCP(req.Server); ok {
-			authReq.Binding = srv.Binding
-		}
-		auth, problem := client.MCPAuthorize(rctx, authReq)
-		if problem != nil {
-			return contract.MCPInvokeResponse{}, problem
-		}
-		if !auth.Allowed {
-			return contract.MCPInvokeResponse{}, &contract.Error{Code: contract.ErrForbidden, Message: "MCP invocation denied"}
-		}
-		return computeCalls.CallTool(rctx, ctx, req.Server, req.Tool, req.Arguments, auth.RootOnly, auth.Binding)
-	}
-	client.mcpRead = func(rctx context.Context, authReq contract.MCPAuthorizeRequest, req contract.MCPReadRequest) (contract.MCPReadResponse, *contract.Error) {
-		if srv, ok := computeCalls.GetMCP(req.Server); ok {
-			authReq.Binding = srv.Binding
-		}
-		auth, problem := client.MCPAuthorize(rctx, authReq)
-		if problem != nil {
-			return contract.MCPReadResponse{}, problem
-		}
-		if !auth.Allowed {
-			return contract.MCPReadResponse{}, &contract.Error{Code: contract.ErrForbidden, Message: "MCP resource read denied"}
-		}
-		data, rerr := computeCalls.ReadResource(rctx, ctx, req.Server, req.URI, auth.RootOnly, auth.Binding)
-		if rerr != nil {
-			if errors.Is(rerr, os.ErrNotExist) {
-				return contract.MCPReadResponse{}, &contract.Error{Code: contract.ErrNotFound, Message: rerr.Error()}
-			}
-			if errors.Is(rerr, os.ErrPermission) {
-				return contract.MCPReadResponse{}, &contract.Error{Code: contract.ErrForbidden, Message: rerr.Error()}
-			}
-			return contract.MCPReadResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: rerr.Error()}
-		}
-		return contract.MCPReadResponse{Data: data}, nil
-	}
-	client.mcpCatalog = func(rctx context.Context, authReq contract.MCPAuthorizeRequest, _ contract.MCPCatalogRequest) (contract.MCPCatalogResponse, *contract.Error) {
-		auth, problem := client.MCPAuthorize(rctx, authReq)
-		if problem != nil {
-			return contract.MCPCatalogResponse{}, problem
-		}
-		if !auth.Allowed {
-			return contract.MCPCatalogResponse{}, &contract.Error{Code: contract.ErrForbidden, Message: "MCP catalog access denied"}
-		}
-		servers := mcpCat.AuthorizedCatalog(auth.AllowedServers)
-		raw, merr := json.Marshal(servers)
-		if merr != nil {
-			return contract.MCPCatalogResponse{}, &contract.Error{Code: contract.ErrUnavailable, Message: merr.Error()}
-		}
-		return contract.MCPCatalogResponse{Servers: raw}, nil
-	}
+	wireBoxMCPHandlers(client, ctx, workspace, computeCalls, mcpCat)
 	client.computeReady = func() bool {
-		return probeComputeCoreReady(b.RunDir, tools.SessionShell != nil)
+		return probeComputeCoreReady(b.Home, b.RunDir, tools.SessionShell != nil, mcpLinkOK)
 	}
 	_ = mcpCat.Apply(ctx, roomMCP)
-	go mcpCat.Run(ctx)
+	if mcpMounted {
+		go mcpCat.Run(ctx)
+	}
 
 	mux := http.NewServeMux()
 	// The checkout's git remote and sccache use these routes in both modes.
