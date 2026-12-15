@@ -44,7 +44,9 @@ func relay(ctx context.Context, listen, server string, hold time.Duration) error
 
 func carry(ctx context.Context, caller *net.UnixConn, server string, hold time.Duration) {
 	defer caller.Close()
-	upstream, err := reach(ctx, server, hold)
+	wait, cancel := context.WithTimeout(ctx, hold)
+	upstream, err := reach(wait, server, nil)
+	cancel()
 	if err != nil {
 		return
 	}
@@ -60,15 +62,15 @@ func carry(ctx context.Context, caller *net.UnixConn, server string, hold time.D
 	<-done
 }
 
-func reach(ctx context.Context, server string, hold time.Duration) (*net.UnixConn, error) {
-	deadline := time.Now().Add(hold)
+// A retiring router may still be named at server until the master rebinds.
+// Wait for its successor rather than routing a request back to ourselves.
+func reach(ctx context.Context, server string, avoid os.FileInfo) (*net.UnixConn, error) {
 	for {
-		conn, err := net.Dial("unix", server)
-		if err == nil {
-			return conn.(*net.UnixConn), nil
-		}
-		if time.Now().After(deadline) {
-			return nil, err
+		if avoid == nil || !sameSocket(server, avoid) {
+			conn, err := (&net.Dialer{}).DialContext(ctx, "unix", server)
+			if err == nil {
+				return conn.(*net.UnixConn), nil
+			}
 		}
 		select {
 		case <-ctx.Done():

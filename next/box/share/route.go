@@ -78,6 +78,9 @@ func Route(ctx context.Context, listen, metadata, bulk string, ready io.Writer) 
 		if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
 			return err
 		}
+		if !install && !sameSocket(listen, ours) {
+			return nil
+		}
 		if !sameSocket(metadata, master) {
 			return errors.New("share master changed")
 		}
@@ -89,9 +92,6 @@ func Route(ctx context.Context, listen, metadata, bulk string, ready io.Writer) 
 				return err
 			}
 		} else {
-			if !sameSocket(listen, ours) {
-				return nil
-			}
 			// Leave the private master link available to in-flight writes and a successor.
 			if err := os.Link(metadata, staged); err != nil {
 				return err
@@ -107,11 +107,32 @@ func Route(ctx context.Context, listen, metadata, bulk string, ready io.Writer) 
 
 	// A single mount connection can alternate GET, PROPFIND and writes. Select
 	// the upstream per request, never from a client-supplied host or URL.
-	get := shareProxy(bulk, data, false)
-	meta := shareProxy(metadata, master, false)
+	ctx, retire := context.WithCancel(ctx)
+	defer retire()
+	retired := make(chan struct{})
+	get := shareProxy(func(ctx context.Context) (net.Conn, error) { return dialPinned(ctx, bulk, data) }, false)
+	// A failed dial sent no bytes. Restore the ordinary forward and give
+	// this request the same reconnect window as a mount dialing it directly.
+	// Never replay a request after sending it, even if no response arrived.
+	dialMaster := func(dialCtx context.Context) (net.Conn, error) {
+		conn, err := dialPinned(dialCtx, metadata, master)
+		if !errors.Is(err, syscall.ECONNREFUSED) && !errors.Is(err, os.ErrNotExist) {
+			return conn, err
+		}
+		retire()
+		wait, cancel := context.WithTimeout(dialCtx, holdServer)
+		defer cancel()
+		select {
+		case <-retired:
+			return reach(wait, listen, ours)
+		case <-wait.Done():
+			return nil, wait.Err()
+		}
+	}
+	meta := shareProxy(dialMaster, false)
 	// Go considers even a bodyless mutation replayable if it carries an
 	// idempotency key. Only these requests need a fresh upstream connection.
-	fresh := shareProxy(metadata, master, true)
+	fresh := shareProxy(dialMaster, true)
 	defer get.Transport.(*http.Transport).CloseIdleConnections()
 	defer meta.Transport.(*http.Transport).CloseIdleConnections()
 	server := &http.Server{ReadHeaderTimeout: 30 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -144,6 +165,8 @@ func Route(ctx context.Context, listen, metadata, bulk string, ready io.Writer) 
 	// Restore the public path before closing our listener. A PUT already
 	// accepted on it can still finish over the independent master.
 	rollback := swap(false)
+	listener.Close()
+	close(retired) // Before Shutdown, which waits for the requests blocked here.
 	// The mount's rclone dialer already times out inactivity. A fixed drain
 	// deadline would truncate large PUTs that are still making progress.
 	return errors.Join(err, rollback, server.Shutdown(context.Background()))
@@ -165,7 +188,18 @@ func sameSocket(path string, expected os.FileInfo) bool {
 	return err == nil && os.SameFile(info, expected)
 }
 
-func shareProxy(path string, original os.FileInfo, fresh bool) *httputil.ReverseProxy {
+func dialPinned(ctx context.Context, path string, original os.FileInfo) (net.Conn, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !os.SameFile(info, original) {
+		return nil, errors.New("share socket replaced")
+	}
+	return (&net.Dialer{}).DialContext(ctx, "unix", path)
+}
+
+func shareProxy(dial func(context.Context) (net.Conn, error), fresh bool) *httputil.ReverseProxy {
 	return &httputil.ReverseProxy{
 		Rewrite: func(p *httputil.ProxyRequest) {
 			p.Out.URL.Scheme, p.Out.URL.Host = "http", "share"
@@ -173,10 +207,7 @@ func shareProxy(path string, original os.FileInfo, fresh bool) *httputil.Reverse
 			p.Out.Host = p.In.Host
 		},
 		Transport: &http.Transport{DisableCompression: true, DisableKeepAlives: fresh, IdleConnTimeout: 90 * time.Second, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			if !sameSocket(path, original) {
-				return nil, errors.New("share socket replaced")
-			}
-			return (&net.Dialer{}).DialContext(ctx, "unix", path)
+			return dial(ctx)
 		}},
 	}
 }
