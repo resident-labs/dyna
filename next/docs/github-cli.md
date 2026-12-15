@@ -80,7 +80,9 @@ gh api graphql -f query='{repository(owner:"o",name:"r"){
 |---|---|
 | `actions_list` | Workflows `$A/workflows`, runs `$A/runs` or `$A/workflows/ci.yml/runs`, jobs `$A/runs/12/jobs`, artifacts `$A/runs/12/artifacts` |
 | `actions_get` | Workflow `$A/workflows/ci.yml` (or numeric ID), run `$A/runs/12`, job `$A/jobs/42`, usage `$A/runs/12/timing` where GitHub still supports it. For log and artifact downloads use the commands below. |
-| `get_job_logs` | `gh api "$A/jobs/42/logs"` or `gh run view 12 --log-failed -R "$repo"`. Pipe to `tail -n 500` for the end. |
+| `get_job_logs` | `gh run view --job 42 -R "$repo" --log` for one job or `gh run view 12 --log-failed -R "$repo"` for failed steps. Pipe to `tail -n 500` for the end. |
+
+Prefer `gh run view` because `gh api` refuses raw logs containing terminal escape sequences, even on a pipe. If fallback logs show `UNKNOWN STEP`, look up step names with `gh api "$A/jobs/42" --jq '.steps[] | [.number, .name]'`.
 
 The engine follows one signed download and returns bytes instead of exposing the temporary URL. Use `gh api "$A/runs/12/logs" > logs.zip` or `gh api "$A/artifacts/51/zip" > artifact.zip`. To extract a named artifact directly, use `gh run download 12 -R "$repo" --name results --dir artifact`.
 
