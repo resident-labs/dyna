@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -23,11 +24,14 @@ import (
 
 	"github.com/coreos/go-systemd/v22/daemon"
 	"github.com/hanwen/go-fuse/v2/fuse"
+	"golang.org/x/sys/unix"
 )
 
 const (
 	// SocketName is the per-box Unix socket inside <SocketsDir>/<scope>/ that the box mounts at /run/dyna/mcpfs.
 	SocketName = "mcpfs.sock"
+	// Mount and teardown can take longer than a health probe.
+	controlTimeout = 10 * time.Second
 	// maxCatalogBytes bounds a box's catalog JSON upload so one box cannot exhaust host daemon memory.
 	maxCatalogBytes = 8 << 20
 	// resourceErrorHeader carries a refused/failed resource read diagnostic from box-agent to the daemon.
@@ -256,9 +260,9 @@ func (d *Daemon) RegisterScope(scope string) (string, error) {
 
 // UnregisterScope retires a box's scope binding, releases lookup mutex before unmounting so
 // in-flight FUSE callbacks drain cleanly without deadlocking, and owns directory cleanup.
-func (d *Daemon) UnregisterScope(scope string) {
+func (d *Daemon) UnregisterScope(scope string) error {
 	if scope == "" || component(scope) != scope {
-		return
+		return nil
 	}
 	d.lifecycleMu.Lock()
 	defer d.lifecycleMu.Unlock()
@@ -279,8 +283,12 @@ func (d *Daemon) UnregisterScope(scope string) {
 				_ = exec.Command("fusermount3", "-uz", "--", treeDir).Run()
 			}
 		}
-		_ = os.RemoveAll(filepath.Join(d.cfg.SocketsDir, scope))
+		if err := os.RemoveAll(filepath.Join(d.cfg.SocketsDir, scope)); err != nil {
+			log.Printf("mcpfs unregister %s: remove scope dir: %v", scope, err)
+			return err
+		}
 	}
+	return nil
 }
 
 func (d *Daemon) controlHandler() http.Handler {
@@ -314,7 +322,10 @@ func (d *Daemon) controlHandler() http.Handler {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		d.UnregisterScope(req.Scope)
+		if err := d.UnregisterScope(req.Scope); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
 		w.WriteHeader(http.StatusOK)
 	})
 	return mux
@@ -372,11 +383,16 @@ func (b *boxBridge) healthy(skipMount bool) bool {
 	if closed {
 		return false
 	}
-	if info, err := os.Stat(b.socketPath); err != nil || info.Mode()&os.ModeSocket == 0 {
+	var socket, tree unix.Stat_t
+	if unix.Lstat(b.socketPath, &socket) != nil || socket.Mode&unix.S_IFMT != unix.S_IFSOCK {
 		return false
 	}
 	if !skipMount {
-		if info, err := os.Stat(b.treeDir); err != nil || !info.IsDir() {
+		// An external unmount exposes the ordinary directory next to the socket.
+		// Require a separate FUSE filesystem, even on a FUSE-backed host directory.
+		var fs unix.Statfs_t
+		if unix.Lstat(b.treeDir, &tree) != nil || tree.Mode&unix.S_IFMT != unix.S_IFDIR || tree.Dev == socket.Dev ||
+			unix.Statfs(b.treeDir, &fs) != nil || fs.Type != unix.FUSE_SUPER_MAGIC {
 			return false
 		}
 	}
@@ -598,11 +614,13 @@ func (b *boxBridge) handler() http.Handler {
 	return mux
 }
 
-func unixHTTPClient(socketPath string) *http.Client {
+func unixHTTPClient(socketPath string, timeout time.Duration) *http.Client {
 	return &http.Client{
+		Timeout: timeout,
 		Transport: &http.Transport{
+			ResponseHeaderTimeout: controlTimeout,
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				return (&net.Dialer{}).DialContext(ctx, "unix", socketPath)
+				return (&net.Dialer{Timeout: controlTimeout}).DialContext(ctx, "unix", socketPath)
 			},
 		},
 	}
@@ -614,7 +632,7 @@ func Health(ctx context.Context, controlSocket string) error {
 	if err != nil {
 		return err
 	}
-	resp, err := unixHTTPClient(controlSocket).Do(req)
+	resp, err := unixHTTPClient(controlSocket, time.Second).Do(req)
 	if err != nil {
 		return err
 	}
@@ -635,7 +653,7 @@ func Register(ctx context.Context, controlSocket, scope string) (string, error) 
 		return "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := unixHTTPClient(controlSocket).Do(req)
+	resp, err := unixHTTPClient(controlSocket, controlTimeout).Do(req)
 	if err != nil {
 		return "", err
 	}
@@ -663,7 +681,7 @@ func Unregister(ctx context.Context, controlSocket, scope string) error {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := unixHTTPClient(controlSocket).Do(req)
+	resp, err := unixHTTPClient(controlSocket, controlTimeout).Do(req)
 	if err != nil {
 		return err
 	}
@@ -684,7 +702,8 @@ type BoxClient struct {
 
 // NewBoxClient creates a client talking to the box's isolated mcpfs bridge socket.
 func NewBoxClient(socketPath string) *BoxClient {
-	return &BoxClient{socketPath: socketPath, http: unixHTTPClient(socketPath)}
+	// Bound connection setup, but let the resource stream live until its context ends.
+	return &BoxClient{socketPath: socketPath, http: unixHTTPClient(socketPath, 0)}
 }
 
 // ReplaceCatalog pushes the box's complete authorized server catalog to the host mcpfs daemon.

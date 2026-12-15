@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	osexec "os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -334,11 +335,15 @@ func TestWorkflowAgentMCPFileScopeEnforcement(t *testing.T) {
 	if res := exec.Call(t.Context(), roScope, contract.ToolRequest{Tool: "read", Args: marshal(map[string]any{"path": "readme.txt"})}); res.Error != "" || len(res.Content) == 0 || !strings.Contains(res.Content[0].Text, "checkout-content") {
 		t.Fatalf("read-only agent failed to read checkout file: %+v", res)
 	}
-	if res := exec.Call(t.Context(), roScope, contract.ToolRequest{Tool: "grep", Args: marshal(map[string]any{"pattern": "checkout-content", "path": work})}); res.Error != "" || len(res.Content) == 0 || !strings.Contains(res.Content[0].Text, "checkout-content") {
-		t.Fatalf("read-only agent failed to grep checkout dir: %+v", res)
+	if _, err := osexec.LookPath("rg"); err == nil {
+		if res := exec.Call(t.Context(), roScope, contract.ToolRequest{Tool: "grep", Args: marshal(map[string]any{"pattern": "checkout-content", "path": work})}); res.Error != "" || len(res.Content) == 0 || !strings.Contains(res.Content[0].Text, "checkout-content") {
+			t.Fatalf("read-only agent failed to grep checkout dir: %+v", res)
+		}
 	}
-	if res := exec.Call(t.Context(), roScope, contract.ToolRequest{Tool: "find", Args: marshal(map[string]any{"pattern": "readme.txt", "path": work})}); res.Error != "" || len(res.Content) == 0 || !strings.Contains(res.Content[0].Text, "readme.txt") {
-		t.Fatalf("read-only agent failed to find in checkout dir: %+v", res)
+	if _, fdErr := osexec.LookPath("fd"); fdErr == nil {
+		if res := exec.Call(t.Context(), roScope, contract.ToolRequest{Tool: "find", Args: marshal(map[string]any{"pattern": "readme.txt", "path": work})}); res.Error != "" || len(res.Content) == 0 || !strings.Contains(res.Content[0].Text, "readme.txt") {
+			t.Fatalf("read-only agent failed to find in checkout dir: %+v", res)
+		}
 	}
 	if res := exec.Call(t.Context(), roScope, contract.ToolRequest{Tool: "ls", Args: marshal(map[string]any{"path": work})}); res.Error != "" || len(res.Content) == 0 || !strings.Contains(res.Content[0].Text, "readme.txt") {
 		t.Fatalf("read-only agent failed to ls checkout dir: %+v", res)
