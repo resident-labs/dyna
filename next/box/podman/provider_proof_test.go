@@ -41,11 +41,11 @@ case "$1 $2" in
  *) exit 99;;
 esac`, 0700)
 	write(t, root+"/pgrep", "#!/bin/sh\nexit 2\n", 0700) // Never inventory host processes.
-	spec := ProviderSpec{ID: strings.Repeat("1", 64), Name: "dyna-provider-fixture", ActivationLabel: strings.Repeat("a", 64), ReadOnlyBinds: map[string]string{
+	spec := ProviderSpec{Scratch: root + "/scratch", ID: strings.Repeat("1", 64), Name: "dyna-provider-fixture", ActivationLabel: strings.Repeat("a", 64), ReadOnlyBinds: map[string]string{
 		"/opt/dyna/runtime": root + "/runtime", box.AgyBinary: root + "/program", provider.EgressDir: root + "/egress", provider.TokenPath: root + "/NEVER_READ_THIS_PATH",
 	}}
 	t.Setenv("PROOF_ID", spec.ID)
-	var mounts [][]any
+	mounts := [][]any{{"bind", spec.Scratch, provider.ScratchDir, true}}
 	for dest, src := range spec.ReadOnlyBinds {
 		mounts = append(mounts, []any{"bind", src, dest, false})
 	}
@@ -61,6 +61,15 @@ esac`, 0700)
 		write(t, root+"/"+path, "", 0600)
 	}
 	dir := root + "/proc/10"
+	if err := os.Mkdir(spec.Scratch, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dir+"/root", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(spec.Scratch, dir+"/root"+provider.ScratchDir); err != nil {
+		t.Fatal(err)
+	}
 	write(t, dir+"/stat", fmt.Sprintf("10 (fake worker) S 9 %s 1000\n", strings.Repeat("0 ", 17)), 0600)
 	write(t, dir+"/cgroup", "0::/user.slice/libpod-"+spec.ID+".scope\n", 0600)
 	write(t, dir+"/status", "NoNewPrivs:\t1\nCapEff:\t0000000000000000\nNSpid:\t10\t1\n", 0600)
@@ -93,7 +102,7 @@ func TestProviderCapture(t *testing.T) {
 }
 
 func TestProviderCaptureRejectsUnownedOrUncertain(t *testing.T) {
-	for _, scenario := range []string{"copy", "wrong label", "extra bind", "other token", "rw", "isolation", "namespace", "stopped"} {
+	for _, scenario := range []string{"copy", "wrong label", "extra bind", "other token", "other scratch", "scratch read-only", "scratch shadowed", "rw", "isolation", "namespace", "stopped"} {
 		t.Run(scenario, func(t *testing.T) {
 			spec, root := providerFixture(t)
 			meta := string(readNamespaceFile(t, root+"/metadata"))
@@ -106,6 +115,24 @@ func TestProviderCaptureRejectsUnownedOrUncertain(t *testing.T) {
 				meta = strings.Replace(meta, `"mounts":[`, `"mounts":[["bind","/box","/box",false],`, 1)
 			case "other token":
 				spec.ReadOnlyBinds[provider.TokenPath] = root + "/other"
+			case "other scratch":
+				spec.Scratch = root + "/other"
+			case "scratch read-only":
+				meta = strings.Replace(meta, `,true]`, `,false]`, 1)
+			case "scratch shadowed":
+				if err := os.Rename(spec.Scratch, root+"/old"); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Mkdir(spec.Scratch, 0700); err != nil {
+					t.Fatal(err)
+				}
+				path := root + "/proc/10/root" + provider.ScratchDir
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(root+"/old", path); err != nil {
+					t.Fatal(err)
+				}
 			case "rw":
 				meta = strings.Replace(meta, `,false]`, `,true]`, 1)
 			case "isolation":
@@ -187,7 +214,7 @@ func TestVibeProviderCaptureRequiresExactReadOnlyMounts(t *testing.T) {
 	if err := json.Unmarshal(readNamespaceFile(t, root+"/metadata"), &meta); err != nil {
 		t.Fatal(err)
 	}
-	var mounts [][]any
+	mounts := [][]any{{"bind", spec.Scratch, provider.ScratchDir, true}}
 	for dest, src := range spec.ReadOnlyBinds {
 		mounts = append(mounts, []any{"bind", src, dest, false})
 	}
@@ -216,6 +243,7 @@ func TestProviderMountsNeverReachCompute(t *testing.T) {
 	h := newTestHost(t, &runner{})
 	layout := box.Layout{HostData: h.dataDir}
 	for _, m := range []box.Mount{
+		{HostPath: layout.ProviderScratch() + "/private", BoxPath: "/box/other"},
 		{HostPath: layout.HostAgyToken("fixture"), BoxPath: "/box/other"},
 		{HostPath: layout.HostAgyBinary(), BoxPath: "/box/other"},
 		{HostPath: "/other", BoxPath: box.AgyBinary},

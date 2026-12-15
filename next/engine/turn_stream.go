@@ -13,7 +13,7 @@ import (
 type runtimeTarget struct {
 	binding private.Conversation
 	turn    contract.TurnID
-	serve   func(context.Context, <-chan contract.BoxMessage) error
+	serve   func(context.Context, <-chan contract.BoxMessage, *runtimeAdmission) error
 }
 
 // A dispatch loop owns the compute channel, not the session's provider link.
@@ -66,10 +66,11 @@ func (s *turnStream) bind(ctx context.Context, target runtimeTarget) error {
 	// The wait belongs to the provider link, not to a particular compute
 	// channel. A reconnect must not reset its pacing or launch a second worker.
 	s.link = s.handle.AttachRuntime(ctx, target.binding.Activation.Generation, target.binding.Generation, target.binding.Workspace, target.turn, func(ctx context.Context, messages <-chan contract.BoxMessage, stop <-chan struct{}) error {
-		retry := runtimeCapacityRetry{stop: stop}
+		admission := runtimeAdmission{stop: stop}
+		defer admission.leave()
 		for {
-			err := target.serve(ctx, messages)
-			if !errors.Is(err, providerhost.ErrCapacity) || !retry.wait(ctx) {
+			err := target.serve(ctx, messages, &admission)
+			if !errors.Is(err, providerhost.ErrCapacity) || !admission.wait(ctx) {
 				return err
 			}
 		}

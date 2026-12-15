@@ -8,13 +8,17 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/resident-labs/dyna/box/agent"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/contract/private"
 	"github.com/resident-labs/dyna/engine/api"
+	"github.com/resident-labs/dyna/engine/live"
 	"github.com/resident-labs/dyna/engine/model"
 	"github.com/resident-labs/dyna/engine/providerhost"
 	"github.com/resident-labs/dyna/engine/store"
@@ -30,11 +34,7 @@ func TestAgentRuntimeBoundToItsAttempt(t *testing.T) {
 		t.Fatal(err)
 	}
 	run := r.run(wf2OneShot).Run
-	for _, server := range []contract.MCPAddRequest{{Name: "shared", Command: "server", Room: r.room}, {Name: "root", Command: "server", Room: r.room, RootOnly: true}} {
-		if _, p := r.s.MCPAdd(r.ctx, ownerCaller, server); p != nil {
-			t.Fatal(p)
-		}
-	}
+	r.s.SetGitHubTools(http.NotFoundHandler())
 	for _, readOnly := range []bool{true, false} {
 		key := "writer"
 		if readOnly {
@@ -54,28 +54,15 @@ func TestAgentRuntimeBoundToItsAttempt(t *testing.T) {
 			t.Fatal(err)
 		}
 		hello, p := r.s.RuntimeHello(r.ctx, c)
-		if p != nil || !hello.Agent || hello.Generation != key || hello.Root || hello.Workdir != turn.Dir || hello.Model.ID != "m" || hello.Discord {
+		if p != nil || !hello.Agent || hello.Generation != key || hello.Root || hello.Workdir != turn.Dir || hello.Model.ID != "m" {
 			t.Fatalf("hello %+v %v", hello, p)
 		}
-		if (readOnly && len(hello.MCP) != 0) || (!readOnly && (len(hello.MCP) != 1 || hello.MCP[0] != "shared")) {
-			t.Fatalf("MCP %v", hello.MCP)
+		if hello.GitHub != readOnly {
+			t.Fatalf("read-only GitHub grant=%t, expected %t", hello.GitHub, readOnly)
 		}
 		pin := private.Pin{Turn: contract.TurnID(agent)}
 		if p := r.s.CheckConversation(r.ctx, c, pin); p != nil {
 			t.Fatal(p)
-		}
-		// A room MCP call is the grant's alone: a reader has none, and a writer never the root's. Neither reaches the box.
-		refused := []string{"root"}
-		if readOnly {
-			refused = append(refused, "shared")
-		}
-		for _, server := range refused {
-			if _, p := r.s.Compute(r.ctx, c, contract.ComputeCall{Turn: pin.Turn, MCP: &contract.ComputeMCP{Server: server, Body: []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)}}); p == nil || p.Code != contract.ErrForbidden {
-				t.Fatalf("%s MCP: %v", server, p)
-			}
-		}
-		if n := r.s.computePending(r.child); n != 0 {
-			t.Fatalf("%d MCP calls went to compute", n)
 		}
 		for _, other := range []private.Pin{{Turn: "parent"}, {Turn: pin.Turn, Delivery: 1}, {Output: pin.Turn}, {Handoff: "handoff"}} {
 			if p := r.s.CheckConversation(r.ctx, c, other); p == nil {
@@ -133,7 +120,7 @@ func TestAgentRelayReturnsOnlyItsOwnResultAndStopsOnNativeLoss(t *testing.T) {
 		answered := make(chan contract.AgentEndedRequest, 1)
 		attached := make(chan struct{})
 		links := 0
-		target := runtimeTarget{serve: func(ctx context.Context, in <-chan contract.BoxMessage) error {
+		target := runtimeTarget{serve: func(ctx context.Context, in <-chan contract.BoxMessage, _ *runtimeAdmission) error {
 			links++
 			if links == 1 {
 				return errors.New("could not confirm provider container presence")
@@ -354,15 +341,16 @@ func TestAgentDispatchClaimsAndResumesOnlyItsOwnLink(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	binding := make(chan private.Conversation, 1)
-	r.s.SetRuntime(ctx, ctx, host, func(c private.Conversation, m <-chan contract.BoxMessage, lost func()) http.Handler {
+	stream := func(c private.Conversation, m <-chan contract.BoxMessage, lost func()) http.Handler {
 		binding <- c
 		return fixtureStream{messages: m, lost: lost}
-	})
+	}
+	r.s.SetRuntime(ctx, ctx, host, stream)
 	run := r.run(`export const meta={name:'isolate',profiles:['gem']}
 return await agent('read')`).Run
 	r.boxGets()
 	generation := ""
-	for _, key := range []string{"first", "refusal", "crash", "fresh"} {
+	for _, key := range []string{"first", "slot", "refusal", "crash", "fresh"} {
 		dir := "/tmp/" + key
 		node := r.nodeStart(run, key, contract.Workflow2Agent, func(req *contract.Workflow2NodeStartRequest) {
 			req.Profile = "gem"
@@ -371,6 +359,28 @@ return await agent('read')`).Run
 		})
 		turn := contract.AgentTurn{ID: node.Agent, Run: run, Node: key, Name: "reader", Persist: true, Post: true, Tools: contract.AgentReadOnlyTools, Dir: dir, Profile: contract.WorkflowProfile{Name: "gem"}, TimeoutMS: 5000}
 		req := contract.AgentDispatchRequest{Workspace: "compute", Turn: turn}
+		if key == "first" || key == "refusal" {
+			// Neither a new name nor a persisted worker bypasses readiness.
+			// Restart clears the live registry before any worker GET arrives.
+			restarted := New(r.st, fakeBoxes{}, profiles, r.s.now)
+			handle, _ := restarted.live.CreateSession(r.child)
+			handle.Lock()
+			handle.SetChannel(live.NewChannel(func() {}))
+			handle.Unlock()
+			r.channel.SetComputeCoreReady(false)
+			for _, service := range []*Service{r.s, restarted} {
+				waiting, cancel := context.WithTimeout(ctx, 60*time.Millisecond)
+				_, p := service.AgentDispatch(waiting, r.owner, req)
+				if p == nil || waiting.Err() == nil || service.relays.relay(turn.ID) != nil {
+					t.Fatalf("%s: attempted dispatch or allocated a relay before GET: %v", key, p)
+				}
+				cancel()
+			}
+			if dispatched, err := r.st.AgentDispatched(ctx, r.child, req); err != nil || dispatched {
+				t.Fatalf("attempt committed: %t, %v", dispatched, err)
+			}
+			r.channel.SetComputeCoreReady(true)
+		}
 		response := make(chan contract.AgentDispatchResponse, 1)
 		dispatch := func(request context.Context) {
 			answer, p := r.s.AgentDispatch(request, r.owner, req)
@@ -381,7 +391,57 @@ return await agent('read')`).Run
 		}
 		request, disconnect := context.WithCancel(ctx)
 		defer disconnect()
-		go dispatch(request)
+		if key == "slot" {
+			// The actual workflow caller acquires its only slot before the
+			// first compute GET on a fresh service. No retry by hand.
+			r.s = New(r.st, fakeBoxes{}, profiles, r.s.now)
+			r.s.SetRuntime(ctx, ctx, host, stream)
+			session, err := r.st.Session(ctx, r.child)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir, err := os.MkdirTemp("", "slot-")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer os.RemoveAll(dir)
+			sockets := api.NewSockets(api.New(newBoxService(r.s), nil), dir, uint32(os.Getuid()), nil)
+			defer sockets.Close()
+			if err := sockets.AddBox(session.Box, r.child, r.room); err != nil {
+				t.Fatal(err)
+			}
+			client := agent.NewClient(filepath.Join(dir, "boxes", string(session.Box)+".sock"))
+			go client.Run(ctx)
+			agents := agent.NewAgents(ctx, agent.AgentsConfig{Workspace: "compute", Engine: client, Slots: 1})
+			slot := make(chan struct{})
+			go func() {
+				result := agents.Do(request, turn, func() string { close(slot); return "" })
+				response <- contract.AgentDispatchResponse{Result: &result}
+			}()
+			select {
+			case <-slot:
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			select {
+			case answer := <-response:
+				t.Fatalf("slot grant failed before GET: %+v", answer.Result)
+			case <-binding:
+				t.Fatal("worker connected while unready")
+			case <-time.After(100 * time.Millisecond):
+			}
+			if dispatched, err := r.st.AgentDispatched(ctx, r.child, req); err != nil || dispatched {
+				t.Fatalf("slot attempt committed while unready: %v %v", dispatched, err)
+			}
+			r.channel = live.NewChannel(func() {})
+			r.channel.SetComputeCoreReady(true)
+			handle, _ := r.s.live.CreateSession(r.child)
+			handle.Lock()
+			handle.SetChannel(r.channel)
+			handle.Unlock()
+		} else {
+			go dispatch(request)
+		}
 		select {
 		case <-r.channel.AgentReadyWake():
 			if !r.s.relays.ready(r.child)[turn.ID] {
@@ -434,6 +494,7 @@ return await agent('read')`).Run
 			if _, p := r.s.AgentDispatch(ctx, asSession(r.lead), req); p == nil {
 				t.Fatal("other session joined")
 			}
+			r.channel.SetComputeCoreReady(false)
 			go dispatch(ctx)
 			// Lose two links during the same attempt. A queued steer can
 			// cross the gap; no prior prompt or steer may come back.
@@ -487,6 +548,7 @@ return await agent('read')`).Run
 		}
 		// The answer made it to the engine, not necessarily to compute.
 		again, p := r.s.AgentDispatch(ctx, r.owner, req)
+		r.channel.SetComputeCoreReady(true)
 		if p != nil || again.Result == nil || again.Result.Final != end.Final || again.Result.Outcome != end.Outcome || again.Result.Error != end.Error || again.Result.Abandoned != end.Abandoned {
 			t.Fatalf("lost settled answer: %+v %v", again, p)
 		}
@@ -509,7 +571,7 @@ return await agent('read')`).Run
 			t.Fatal("delivered answer still retained")
 		}
 	}
-	if host.links.Load() != 6 || host.resume.Load() != 4 {
+	if host.links.Load() != 7 || host.resume.Load() != 5 {
 		t.Fatalf("links %d resumes %d", host.links.Load(), host.resume.Load())
 	}
 }
@@ -766,7 +828,7 @@ func TestDrainAdmitsAgentBeforeDelayedChannelGET(t *testing.T) {
 		default:
 		}
 	}
-	if err := target.serve(r.ctx, msgs); err != nil {
+	if err := target.serve(r.ctx, msgs, new(runtimeAdmission)); err != nil {
 		t.Fatal(err)
 	}
 	select {

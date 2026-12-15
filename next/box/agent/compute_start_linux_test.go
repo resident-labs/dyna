@@ -237,17 +237,6 @@ return await agent('do work')`, Profiles: []contract.WorkflowProfile{{Name: "tes
 	if command.Tool == nil || !strings.Contains(string(command.Tool.Structured), "from compute") {
 		t.Fatalf("session bash: %v, tool %+v", command.Error, command.Tool)
 	}
-	// A session attachment needs the checkout, but not a local harness or MCP loopback.
-	b.send <- contract.ComputeCall{Workspace: req.Workspace, Turn: "main", ID: "post", Tool: &contract.ToolRequest{
-		Turn: "main", Call: "post", Root: "script", Tool: "mcp__dyna__post", Args: json.RawMessage(`{"text":"done","paths":["new.txt"]}`),
-	}}
-	var sent contract.PostRequest
-	b.take(contract.MethodPost, &sent) <- contract.PostResponse{Event: "posted"}
-	var posted contract.ComputeAnswerRequest
-	b.take(contract.MethodComputeAnswer, &posted) <- contract.ComputeAnswerResponse{}
-	if sent.ToolCallID != "script" || len(sent.Attachments) != 1 || sent.Attachments[0].Name != "new.txt" || posted.Tool == nil || !strings.Contains(string(posted.Tool.Structured), "posted") {
-		t.Fatalf("attachment post: %+v, tool %+v", sent, posted.Tool)
-	}
 	result <- contract.AgentDispatchResponse{Result: &contract.AgentEndedRequest{ID: "a", Outcome: contract.TurnCompleted, Final: "done"}}
 	b.take(contract.MethodWorkflow2NodeEnd, nil) <- contract.Workflow2NodeEndResponse{}
 	var end contract.Workflow2EndedRequest

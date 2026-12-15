@@ -44,8 +44,10 @@ func (s *Service) admitAgent(ctx context.Context, session store.Session, req con
 				problem = invalid("the isolated ACP runtime is not active")
 				return nil
 			}
-			if req.Turn.Persist && s.agentCoreMode(session.ID, req.Turn.Key()) == contract.ToolModeCore && !s.computeCoreReady(session.ID) {
-				problem = &contract.Error{Code: contract.ErrUnavailable, Message: "core-mode workflow agent requires core-tools compute readiness"}
+			// Only a new binding reaches here. Rejoining a running attempt or
+			// collecting a settled answer must survive readiness loss.
+			if !s.WorkspaceReady(session.ID) {
+				problem = workspaceChangedBeforeBinding
 				return nil
 			}
 			bound, err = s.store.DispatchAgent(ctx, session.ID, req, generation, admission, snapshot.Harness, snapshot.CompactTokens)
@@ -260,7 +262,8 @@ func (s *Service) serveAgentLink(link context.Context, relay *agentRelay, target
 	}
 	admission, cancel := context.WithTimeout(relay.retries, budget)
 	defer cancel()
-	var capacity runtimeCapacityRetry
+	var place runtimeAdmission
+	defer place.leave()
 	var retry runtimeLinkRetry
 	for {
 		// The same decision covers the first launch and every retry. A
@@ -284,7 +287,12 @@ func (s *Service) serveAgentLink(link context.Context, relay *agentRelay, target
 		}
 		relay.launched = true
 		s.relays.mu.Unlock()
-		err := target.serve(link, relay.messages)
+		place.reconnect = reconnecting
+		err := target.serve(link, relay.messages, &place)
+		// Only a capacity refusal keeps this agent's place in line.
+		if !errors.Is(err, providerhost.ErrCapacity) {
+			place.leave()
+		}
 		// A failed lookup or launch is retryable only on the original
 		// admission budget. Lost runtime identity is terminal even if
 		// discovered before starting the link process.
@@ -304,7 +312,7 @@ func (s *Service) serveAgentLink(link context.Context, relay *agentRelay, target
 		if unopened {
 			retry.wait(admission, err)
 		} else {
-			capacity.wait(admission)
+			place.wait(admission)
 		}
 	}
 }

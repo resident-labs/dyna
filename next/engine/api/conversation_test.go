@@ -107,6 +107,8 @@ func (e *conversationEngine) CheckConversation(_ context.Context, c Conversation
 	return nil
 }
 
+func (e *conversationEngine) WorkspaceReady(contract.SessionID) bool { return true }
+
 func (e *conversationEngine) CheckRuntimeStart(ctx context.Context, c Conversation, turn contract.TurnID) *contract.Error {
 	return e.CheckConversation(ctx, c, Pin{Turn: turn})
 }
@@ -158,11 +160,8 @@ func (e *conversationEngine) RuntimeTool(ctx context.Context, c Conversation, re
 
 // Compute answers as a box would: a tool call with its name, files with their paths, an attached input as it came.
 func (e *conversationEngine) Compute(ctx context.Context, c Conversation, call contract.ComputeCall) (contract.ComputeAnswerRequest, *contract.Error) {
-	// The engine checks a room MCP call's pin itself, with the grant.
-	if call.MCP != nil {
-		if problem := e.CheckConversation(ctx, c, Pin{Turn: call.Turn}); problem != nil {
-			return contract.ComputeAnswerRequest{}, problem
-		}
+	if p := e.CheckRuntimeAdmission(ctx, c.Session); p != nil {
+		return contract.ComputeAnswerRequest{}, p
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -177,17 +176,13 @@ func (e *conversationEngine) Compute(ctx context.Context, c Conversation, call c
 		answer.Context = []contract.ContextSection{{Key: contract.ContextCwd, Text: "/box/work/repo"}}
 	}
 	if call.Tool != nil {
-		if call.Tool.Tool == "stale" {
+		if call.Tool.Tool == "write" {
 			return answer, &contract.Error{Code: contract.ErrStale, Message: "compute was replaced"}
 		}
 		answer.Tool = &contract.ToolResult{Content: []contract.ToolContent{{Type: "text", Text: "ran " + call.Tool.Tool}}}
 	}
 	for _, path := range call.Files {
 		answer.Files[path] = []byte(path)
-	}
-	// A room MCP server answers a request by its ID, and a notification with nothing.
-	if call.MCP != nil && strings.Contains(string(call.MCP.Body), `"id"`) {
-		answer.MCP = json.RawMessage(`{"jsonrpc":"2.0","id":1,"result":{"server":"` + call.MCP.Server + `"}}`)
 	}
 	return answer, nil
 }
@@ -492,7 +487,7 @@ func TestConversationComputeCallsArePinnedToTheTurn(t *testing.T) {
 		t.Fatalf("context %+v, %v", sections, err)
 	}
 	// The engine's refusal reaches the harness as its message.
-	if result := call("turn-1", "stale"); result.Error != "compute was replaced" {
+	if result := call("turn-1", "write"); result.Error != "compute was replaced" {
 		t.Fatalf("refusal %+v", result)
 	}
 	if len(engine.compute) != 6 || engine.compute[1].StepAside.Name != "ari" || engine.compute[2].Files[0] != "/box/a.png" || engine.compute[3].Attach.Text != "hi" || !engine.compute[4].Context {
@@ -523,51 +518,25 @@ func TestConversationComputeCallsArePinnedToTheTurn(t *testing.T) {
 	}
 }
 
-// sessionListService answers a session list, so a runtime's Dyna tool call has a method to reach.
-type sessionListService struct{ *conversationService }
-
-func (s sessionListService) SessionList(_ context.Context, c contract.Principal, req contract.SessionListRequest) (contract.SessionListResponse, *contract.Error) {
-	s.record(c)
-	if req.Room != testConversation.Room {
-		return contract.SessionListResponse{}, &contract.Error{Code: contract.ErrInvalid, Message: "room " + string(req.Room)}
+func TestConversationRefusesLegacyMenus(t *testing.T) {
+	a, _, engine := conversationAPI(t)
+	h := a.Conversation(testConversation, nil, keep(t))
+	pin := map[string]string{contract.TurnHeader: "turn-1"}
+	for _, path := range []string{"/github/", "/github-agy/", contract.GitHubReadPath, "/v1/mcp/room/"} {
+		if w := send(h, "POST", path, pin, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`); w.Code != http.StatusNotFound {
+			t.Fatalf("served %s: %d", path, w.Code)
+		}
 	}
-	return contract.SessionListResponse{Sessions: []contract.SessionSummary{{Name: "child"}}}, nil
-}
-
-// A runtime's Dyna tool call runs in the engine as its session, pinned to its turn; only one that reads the session's files goes
-// to compute, as the runtime sent it.
-func TestConversationDynaToolsRunInTheEngine(t *testing.T) {
-	service := &conversationService{}
-	engine := &conversationEngine{turn: "turn-1", ended: "turn-0"}
-	a := New(sessionListService{service}, nil)
-	a.SetConversations(engine)
-	h := a.Conversation(testConversation, make(chan contract.BoxMessage), keep(t))
-	remote := compute.NewRemote(&http.Client{Transport: serve{h}})
-	call := func(turn contract.TurnID, tool, args string) contract.ToolResult {
-		return remote.Call(context.Background(), contract.ToolRequest{Turn: turn, Call: "call_1", Root: "toolu_1", Tool: tool, Args: json.RawMessage(args)})
-	}
-	if result := call("turn-1", "mcp__dyna__session", `{"action":"list"}`); result.Error != "" || result.IsError || !strings.Contains(result.Content[0].Text, `"child"`) {
-		t.Fatalf("session list: %+v", result)
-	}
-	if want := (contract.Principal{Kind: contract.PrincipalSession, Session: testConversation.Session}); len(service.callers) != 1 || service.callers[0] != want {
-		t.Fatalf("ran as %+v, want %+v", service.callers, want)
-	}
-	if result := call("turn-0", "mcp__dyna__session", `{"action":"list"}`); !result.IsError || len(result.Content) == 0 || !strings.Contains(result.Content[0].Text, "stale") || len(service.callers) != 1 {
-		t.Fatalf("another turn: %+v, callers %+v", result, service.callers)
+	for _, name := range []string{"mcp__dyna__session", "tool_search", "codemode", "post", "ls"} {
+		if w := send(h, "POST", "/v1/tool.call", pin, `{"turn":"turn-1","call":"c1","tool":"`+name+`"}`); w.Code != http.StatusForbidden {
+			t.Fatalf("served %s: %d", name, w.Code)
+		}
 	}
 	if len(engine.compute) != 0 {
-		t.Fatalf("an engine call reached compute: %+v", engine.compute)
-	}
-	post := `{"text":"look","paths":["/box/shared/a.png"]}`
-	if result := call("turn-1", "mcp__dyna__post", post); result.Error != "" || result.Content[0].Text != "ran mcp__dyna__post" {
-		t.Fatalf("a post with a file: %+v", result)
-	}
-	if len(engine.compute) != 1 || engine.compute[0].Tool.Call != "call_1" || engine.compute[0].Tool.Root != "toolu_1" || string(engine.compute[0].Tool.Args) != post {
-		t.Fatalf("the post went to compute as %+v", engine.compute)
+		t.Fatalf("unknown calls reached compute: %+v", engine.compute)
 	}
 }
 
-// A call is checked once its body is read: a write whose upload outlasts its turn never reaches compute.
 func TestConversationComputeIsCheckedAfterTheBodyArrives(t *testing.T) {
 	a, _, engine := conversationAPI(t)
 	h := a.Conversation(testConversation, make(chan contract.BoxMessage), keep(t))
@@ -596,113 +565,6 @@ func TestConversationComputeIsCheckedAfterTheBodyArrives(t *testing.T) {
 	}
 	if len(engine.compute) != 0 {
 		t.Fatalf("a call of an ended turn reached compute: %+v", engine.compute)
-	}
-}
-
-func TestConversationGitHubToolCallsNeedTheTurn(t *testing.T) {
-	a, service, engine := conversationAPI(t)
-	h := a.Conversation(testConversation, make(chan contract.BoxMessage), keep(t))
-	turn := map[string]string{contract.TurnHeader: "turn-1"}
-	// Starting a session and listing tools need only the live conversation.
-	for _, body := range []string{`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`, `{"jsonrpc":"2.0","method":"notifications/initialized"}`, `[{"jsonrpc":"2.0","id":2,"method":"tools/list"},{"jsonrpc":"2.0","id":3,"method":"ping"}]`} {
-		if w := send(h, "POST", "/github/", nil, body); w.Code != http.StatusOK {
-			t.Fatalf("%s: %d %s", body, w.Code, w.Body)
-		}
-		if got := engine.lastPin(); got != (Pin{}) {
-			t.Fatalf("%s pinned %+v", body, got)
-		}
-	}
-	// Anything else needs the live turn, in a batch too.
-	for _, body := range []string{
-		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"get_me"}}`,
-		`[{"jsonrpc":"2.0","id":5,"method":"tools/list"},{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"get_me"}}]`,
-		`{"jsonrpc":"2.0","id":7,"result":{}}`,
-	} {
-		if w := send(h, "POST", contract.GitHubAgyPath, nil, body); w.Code != http.StatusBadRequest {
-			t.Fatalf("%s without a turn: %d %s", body, w.Code, w.Body)
-		}
-		if w := send(h, "POST", contract.GitHubAgyPath, map[string]string{contract.TurnHeader: "turn-0"}, body); w.Code != http.StatusConflict {
-			t.Fatalf("%s for another turn: %d %s", body, w.Code, w.Body)
-		}
-		if w := send(h, "POST", contract.GitHubAgyPath, turn, body); w.Code != http.StatusOK {
-			t.Fatalf("%s: %d %s", body, w.Code, w.Body)
-		}
-	}
-	for _, body := range []string{``, `null`, `[]`, `[null]`, `{`, `"tools/call"`, `{"jsonrpc":"2.0","id":8,"method":"ping","Method":"tools/call"}`, `{"jsonrpc":"2.0","id":8,"method":"ping","extra":1}`} {
-		if w := send(h, "POST", "/github/", turn, body); w.Code != http.StatusBadRequest {
-			t.Fatalf("%q: %d %s", body, w.Code, w.Body)
-		}
-	}
-	// What the tools read is what was checked: a repeated method key reaches them once, as the check read it.
-	service.github = nil
-	if w := send(h, "POST", "/github/", nil, `{"jsonrpc":"2.0","id":9,"method":"tools/call","method":"ping"}`); w.Code != http.StatusOK {
-		t.Fatalf("repeated key: %d %s", w.Code, w.Body)
-	}
-	if len(service.github) != 1 || strings.Count(service.github[0], `"method"`) != 1 || !strings.Contains(service.github[0], `"method":"ping"`) {
-		t.Fatalf("the tools read %v", service.github)
-	}
-	engine.stale = true
-	if w := send(h, "POST", "/github/", nil, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`); w.Code != http.StatusConflict {
-		t.Fatalf("stale list: %d", w.Code)
-	}
-}
-
-// A room MCP server is reached like GitHub's tools: starting a session and listing the tools is the conversation's, anything
-// else the live turn's, and the box's answer goes back as it came. Nothing streams and no session is issued.
-func TestConversationRoomMCPCallsNeedTheTurn(t *testing.T) {
-	a, _, engine := conversationAPI(t)
-	h := a.Conversation(testConversation, make(chan contract.BoxMessage), keep(t))
-	path := contract.RuntimeMCPPath + "room/"
-	turn := map[string]string{contract.TurnHeader: "turn-1"}
-	call := func() contract.ComputeCall {
-		engine.mu.Lock()
-		defer engine.mu.Unlock()
-		return engine.compute[len(engine.compute)-1]
-	}
-	// A bootstrap body goes to compute outside any turn, even one that names it.
-	for _, header := range []map[string]string{nil, turn} {
-		w := send(h, "POST", path, header, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`)
-		if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "application/json" || w.Body.String() != `{"jsonrpc":"2.0","id":1,"result":{"server":"room"}}` || w.Header().Get("Mcp-Session-Id") != "" {
-			t.Fatalf("initialize: %d %v %s", w.Code, w.Header(), w.Body)
-		}
-		if got := call(); got.Turn != "" || got.MCP.Server != "room" || engine.lastPin() != (Pin{}) {
-			t.Fatalf("initialize went as %+v pinned %+v", got, engine.lastPin())
-		}
-	}
-	if w := send(h, "POST", path, nil, `{"jsonrpc":"2.0","method":"notifications/initialized"}`); w.Code != http.StatusAccepted || w.Body.Len() != 0 {
-		t.Fatalf("a notification: %d %s", w.Code, w.Body)
-	}
-	body := `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"echo"}}`
-	if w := send(h, "POST", path, nil, body); w.Code != http.StatusBadRequest {
-		t.Fatalf("a tool call without its turn: %d %s", w.Code, w.Body)
-	}
-	if w := send(h, "POST", path, map[string]string{contract.TurnHeader: "turn-0"}, body); w.Code != http.StatusConflict {
-		t.Fatalf("a tool call of another turn: %d %s", w.Code, w.Body)
-	}
-	if w := send(h, "POST", path, turn, body); w.Code != http.StatusOK {
-		t.Fatalf("a tool call: %d %s", w.Code, w.Body)
-	}
-	if got := call(); got.Turn != "turn-1" || !strings.Contains(string(got.MCP.Body), `"method":"tools/call"`) || engine.lastPin() != (Pin{Turn: "turn-1"}) {
-		t.Fatalf("the tool call went as %+v", got)
-	}
-	// One message a request: a batch, of bootstrap methods too, never reaches compute.
-	sent := len(engine.compute)
-	for _, bad := range []string{``, `[]`, `{"jsonrpc":"2.0","id":3,"method":"ping","Method":"tools/call"}`, `[{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"echo"}}]`, `[{"jsonrpc":"2.0","id":3,"method":"ping"}]`} {
-		if w := send(h, "POST", path, turn, bad); w.Code != http.StatusBadRequest {
-			t.Fatalf("%q: %d %s", bad, w.Code, w.Body)
-		}
-	}
-	if len(engine.compute) != sent {
-		t.Fatal("a refused body reached compute")
-	}
-	for _, method := range []string{"GET", "DELETE"} {
-		if w := send(h, method, path, turn, ""); w.Code != http.StatusMethodNotAllowed {
-			t.Fatalf("%s: %d", method, w.Code)
-		}
-	}
-	engine.stale = true
-	if w := send(h, "POST", path, nil, `{"jsonrpc":"2.0","id":4,"method":"tools/list"}`); w.Code != http.StatusConflict {
-		t.Fatalf("a stale list: %d", w.Code)
 	}
 }
 
@@ -1020,7 +882,7 @@ func TestConversationDropsObsoleteStartWithoutLosingSteerOrStop(t *testing.T) {
 }
 
 func TestEndedTaskConversationRefusesNewWorkButNotStopOrOutput(t *testing.T) {
-	a, service, engine := conversationAPI(t)
+	a, _, engine := conversationAPI(t)
 	engine.endedTask = true
 	messages := make(chan contract.BoxMessage, 3)
 	messages <- contract.BoxMessage{Body: contract.TurnStart{Turn: "turn-1"}}
@@ -1035,8 +897,8 @@ func TestEndedTaskConversationRefusesNewWorkButNotStopOrOutput(t *testing.T) {
 		t.Fatalf("channel: %s (%v)", w.Body, err)
 	}
 	turn := map[string]string{contract.TurnHeader: "turn-1"}
-	if w := send(h, "POST", "/github/", turn, `{"jsonrpc":"2.0","id":1,"method":"tools/call"}`); w.Code != http.StatusConflict || len(service.github) != 0 {
-		t.Fatalf("GitHub: %d %s", w.Code, w.Body)
+	if w := send(h, "POST", "/v1/tool.call", turn, `{"turn":"turn-1","call":"c1","tool":"bash"}`); w.Code != http.StatusConflict || len(engine.compute) != 0 {
+		t.Fatalf("compute: %d %s", w.Code, w.Body)
 	}
 	if w := send(h, "POST", "/v1/turn.output", nil, `{"turn":"turn-1","outcome":"completed","model":"m","usage":{}}`); w.Code != http.StatusOK || len(engine.outputs) != 1 {
 		t.Fatalf("output: %d %s", w.Code, w.Body)
@@ -1080,5 +942,57 @@ func TestRuntimeContextWaitsForBufferedReplay(t *testing.T) {
 	send(h, "GET", "/v1/box/channel", nil, "")
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A queued Start can reach a warm worker after the workspace channel was
+// replaced. The same GET must accept a retry once compute is ready again.
+type recoveringWorkspace struct {
+	*conversationEngine
+	probes int
+}
+
+func (e *recoveringWorkspace) WorkspaceReady(contract.SessionID) bool {
+	e.probes++
+	return e.probes > 1
+}
+func TestReadinessHoldsMatchingSteersAndReplaysOnce(t *testing.T) {
+	a, _, engine := conversationAPI(t)
+	recovering := &recoveringWorkspace{conversationEngine: engine}
+	a.SetConversations(recovering)
+	messages := make(chan contract.BoxMessage, 6)
+	start := contract.TurnStart{Turn: "turn-1"}
+	steer := contract.TurnSteer{Turn: start.Turn, Queue: contract.QueueSteer}
+	stop := contract.TurnStop{Turn: "turn-0"}
+	messages <- contract.BoxMessage{Body: start}
+	messages <- contract.BoxMessage{Body: steer}
+	messages <- contract.BoxMessage{Body: stop}
+	start.Replay = true
+	start.Instructions = "recovered"
+	messages <- contract.BoxMessage{Body: start}
+	messages <- contract.BoxMessage{Body: start}
+	messages <- contract.BoxMessage{Body: steer}
+	close(messages)
+	h := a.Conversation(testConversation, messages, keep(t))
+	reply := send(h, "GET", "/v1/box/channel", nil, "")
+	dec := json.NewDecoder(reply.Body)
+	var frame contract.BoxMessage
+	if err := dec.Decode(&frame); err != nil || frame.Body != stop {
+		t.Fatalf("only stop should cross readiness loss: %+v %v", frame.Body, err)
+	}
+	if err := dec.Decode(&frame); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := frame.Body.(contract.TurnStart); !ok || got.Turn != start.Turn || got.Instructions != "recovered" {
+		t.Fatalf("expected replay, got %+v", frame.Body)
+	}
+	if err := dec.Decode(&frame); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := frame.Body.(contract.TurnSteer); !ok {
+		t.Fatalf("expected steer, got %+v", frame.Body)
+	}
+	if err := dec.Decode(&frame); err != io.EOF || recovering.probes != 2 {
+		t.Fatalf("unexpected duplicate: %+v %v, probes %d", frame.Body, err, recovering.probes)
 	}
 }

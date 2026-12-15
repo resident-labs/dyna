@@ -98,6 +98,12 @@ func TestCLIScopeHelpHidesOwnerCommandsInBoxAndAgentScopes(t *testing.T) {
 		}
 	}
 
+	for _, scope := range []cliScope{scopeBox, scopeAgent} {
+		help := helpOf(scope, "context", "show")
+		if strings.Contains(help, "preamble") != (scope == scopeBox) || strings.Contains(help, "skills") != (scope == scopeBox) {
+			t.Fatalf("wrong prompt recovery help for %s: %s", scope, help)
+		}
+	}
 	boxTop := helpOf(scopeBox)
 	for _, hidden := range []string{"\n  engine ", "\n  proxy ", "\n  account ", "\n  profile ", "\n  device ", "\n  owner ", "\n  provider "} {
 		if strings.Contains(boxTop, hidden) {
@@ -406,5 +412,33 @@ func TestQuestionAndWorkflowReadStdin(t *testing.T) {
 	}
 	if len(seen) != 3 || seen[0] != `/v1/question.ask {"text":"what color?","meanwhile":"testing"}` || seen[1] != `/v1/workflow.run {"script":"export default function() { return 1; }\n"}` || seen[2] != `/v1/transcript.digest {"session":""}` {
 		t.Fatalf("unexpected requests: %v", seen)
+	}
+}
+
+func TestContextShowOnlyRequestsPromptSectionsExplicitly(t *testing.T) {
+	socket := filepath.Join(t.TempDir(), "cli.sock")
+	ln, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		_ = json.NewEncoder(w).Encode(contract.ContextSnapshotResponse{Sections: []contract.ContextSection{{Text: r.URL.Path + " " + string(body)}}})
+	})}
+	defer srv.Close()
+	go func() { _ = srv.Serve(ln) }()
+	for _, tc := range []struct{ args, want string }{
+		{"context show", `/v1/context.snapshot {}`},
+		{"context show dyna_room", `/v1/context.snapshot {"section":"dyna_room"}`},
+		{"context show preamble", `/v1/context.prompt {"section":"preamble"}`},
+		{"context show skills", `/v1/context.prompt {"section":"skills"}`},
+	} {
+		cmd := newRootCmdForScope(scopeBox)
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		cmd.SetArgs(append([]string{"--socket", socket}, strings.Fields(tc.args)...))
+		if err := cmd.Execute(); err != nil || out.String() != tc.want+"\n" {
+			t.Fatalf("%s: %q, %v", tc.args, out.String(), err)
+		}
 	}
 }

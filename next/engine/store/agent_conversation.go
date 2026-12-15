@@ -57,8 +57,8 @@ const currentAgent = ` FROM agents a JOIN sessions s ON s.id=a.session
 
 const activeAgent = currentAgent + ` AND a.state='running'`
 
-// CheckMCPWorkspace verifies that session is open and workspace is its current ready box generation.
-func (s *Store) CheckMCPWorkspace(ctx context.Context, session contract.SessionID, workspace string) (Session, bool, error) {
+// CheckSessionWorkspace verifies that session is open and workspace is its current ready box generation.
+func (s *Store) CheckSessionWorkspace(ctx context.Context, session contract.SessionID, workspace string) (Session, bool, error) {
 	if session == "" || workspace == "" {
 		return Session{}, false, nil
 	}
@@ -133,6 +133,9 @@ func (s *Store) DispatchAgent(ctx context.Context, session contract.SessionID, r
 	key := turn.Key()
 	c := Conversation{ConversationBinding: ConversationBinding{Model: admission.Model, Activation: admission.Activation, CompactTokens: compactTokens, Harness: harness}, Turn: contract.TurnID(turn.ID), Workspace: req.Workspace}
 	err := s.Write(ctx, func(tx *sql.Tx) error {
+		if s.runtimeFenced() {
+			return ErrRefreshBusy
+		}
 		if err := s.CheckAdmission(ctx, tx, admission); err != nil {
 			return err
 		}
@@ -163,6 +166,9 @@ func (s *Store) DispatchAgent(ctx context.Context, session contract.SessionID, r
 		}
 		if name != turn.Name {
 			return ErrTurnConflict
+		}
+		if turn.Persist {
+			c.AgentProfile = profile
 		}
 		c.ToolPolicy = "workflow"
 		tools := contract.AgentTools
@@ -196,7 +202,14 @@ func (s *Store) DispatchAgent(ctx context.Context, session contract.SessionID, r
 		} else {
 			c.Generation = generation
 			if turn.Persist && prev.Turn != "" {
+				summary, err := claimRuntimeCheckpoint(ctx, tx, session, key, profile, prev, c)
+				if err != nil {
+					return err
+				}
 				c.Recovery = fmt.Sprintf("Fresh model conversation. Your previous agent turn was %s. Check the workspace before repeating work; ask your parent for earlier results if needed.", prev.Turn)
+				if summary != "" {
+					c.Recovery += "\n\n" + summary
+				}
 			}
 		}
 		raw, err := json.Marshal(c.ConversationBinding)

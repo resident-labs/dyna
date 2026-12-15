@@ -28,10 +28,12 @@ func (s *Store) ProviderDemand(ctx context.Context, provider contract.AccountPro
 // ConversationBinding is the engine's decision, not input from the native runtime.
 // Effort and the compaction trigger apply to this turn, but don't change ownership.
 type ConversationBinding struct {
-	Model         contract.ModelChoice
-	Harness       contract.Harness
-	Activation    private.Activation
-	ToolPolicy    string
+	Model      contract.ModelChoice
+	Harness    contract.Harness
+	Activation private.Activation
+	ToolPolicy string
+	// A persistent named agent can outlive its workflow node history.
+	AgentProfile  contract.ProfileName `json:",omitempty"`
 	CompactTokens int
 	// Preflight belongs to this turn and worker process, not the model choice.
 	Preflight RuntimePreflight `json:",omitempty"`
@@ -188,6 +190,22 @@ func (d *conversationDispatch) start(ctx context.Context, tx *sql.Tx, session co
 		} else {
 			// The first turn ID is unique even when a session goes A -> B -> A.
 			c.Generation = string(turn)
+			if !clear && !d.retiring {
+				summary, err := claimRuntimeCheckpoint(ctx, tx, session, "", d.Admission.Profile, prev, c)
+				if err != nil {
+					return err
+				}
+				if summary != "" {
+					c.Summary = summary
+					target, err := json.Marshal(next)
+					if err != nil {
+						return err
+					}
+					if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO session_handoffs(session,generation,request,target,expires,summary,carrier) VALUES(?,?,'runtime-upgrade',?,0,?,?)`, session, prev.Generation, target, summary, c.Generation); err != nil {
+						return err
+					}
+				}
+			}
 			if d.retiring {
 				c.Summary = d.summary
 				if _, err := tx.ExecContext(ctx, `UPDATE session_handoffs SET carrier=?,summary=? WHERE session=? AND generation=?`, c.Generation, c.Summary, session, prev.Generation); err != nil {

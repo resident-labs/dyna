@@ -112,6 +112,10 @@ func (c *Client) agentSocketHandler(id contract.AgentID) http.Handler {
 			refuse(w, http.StatusForbidden, &contract.Error{Code: contract.ErrForbidden, Message: agentSocketRefusal})
 			return
 		}
+		if contract.Method(method) == contract.MethodContextPrompt {
+			refuse(w, http.StatusForbidden, &contract.Error{Code: contract.ErrForbidden, Message: "context show preamble and skills are only available to the main session, not workflow agents"})
+			return
+		}
 		if method == "files" {
 			files.ServeHTTP(w, r)
 			return

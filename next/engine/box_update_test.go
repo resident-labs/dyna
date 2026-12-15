@@ -36,7 +36,7 @@ func boxCaller(sid contract.SessionID) contract.Principal {
 func connectBox(t *testing.T, s *Service, ctx context.Context, sid contract.SessionID, binary string) (<-chan contract.TurnStart, func()) {
 	t.Helper()
 	channelCtx, cancel := context.WithCancel(ctx)
-	messages, problem := s.BoxChannel(channelCtx, boxCaller(sid), binary)
+	messages, problem := s.BoxChannel(contract.WithComputeCoreReady(channelCtx, true), boxCaller(sid), binary)
 	if problem != nil {
 		cancel()
 		t.Fatal(problem)

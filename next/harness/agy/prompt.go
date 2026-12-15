@@ -4,15 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 
+	"github.com/MichaelKinsy/PiG/ai"
+	"github.com/MichaelKinsy/PiG/coding"
+
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/harness"
-	"github.com/resident-labs/dyna/harness/acp"
 	"github.com/resident-labs/dyna/harness/agy/handoff"
 	"github.com/resident-labs/dyna/harness/agy/sessiondb"
 	"github.com/resident-labs/dyna/harness/pig"
@@ -21,32 +21,9 @@ import (
 // slashCommand is T3's test for a message that opens a native command (ContextHandoffDelivery.ts SLASH_COMMAND): a first word with a second slash is a path.
 var slashCommand = regexp.MustCompile(`^\s*/[^\s/]+(?:\s|$)`)
 
-// askOwnerLine tells agy what to do instead of asking the user in its own way: Dyna answers agy's native questions and forms as cancelled
-// (T3 shows them to the user; Dyna has nobody to ask).
-const askOwnerLine = "You cannot ask the owner questions through Antigravity's own question prompts or forms; they are cancelled. To ask the owner something, use Dyna's question tool."
-
-const askOwnerCoreLine = "You cannot ask the owner questions through Antigravity's own question prompts or forms; they are cancelled. To ask the owner something, run `dyna question ask` via `mcp_sandbox_bash`."
-
-const coreSandboxLine = "Antigravity's built-in local, resource and orchestration tools (`read_file`, `write_file`, `edit_file`, `run_command`, `list_resources`, `read_resource`, `manage_task`, `schedule`, `update_steps`, subagents, `swarm`, `run_workflow`) are disabled. Use only the five eager sandbox MCP tools:\n" +
-	"- `mcp_sandbox_read`: `{path, offset?, limit?}` | `mcp_sandbox_write`: `{path, content}` | `mcp_sandbox_edit`: `{path, edits: [{oldText, newText}]}`\n" +
-	"- `mcp_sandbox_bash`: `{command, cwd?, host?, description?, timeout?}` | `mcp_sandbox_job`: `{action: \"output\"|\"stop\"|\"list\", job?}` (`job` required for `output`/`stop`)\n" +
-	"Run `dyna`, `gh`, and `/box/mcp` tools (discover via `/box/mcp/search`) inside `mcp_sandbox_bash`."
-
-// Lazy MCP tools may appear by name alone. Antigravity's paths live in the
-// provider runtime, while sandbox reads run on compute.
-const discoveryLine = "Use `call_mcp_tool`. To find tools, pass `" +
-	`{"ServerName":"sandbox","ToolName":"tool_search","Arguments":{"query":"keywords"}}` +
-	"`. Add `server` to narrow the search. For one tool's full description and input schema, replace `Arguments` with `" +
-	`{"server":"...","tool":"..."}` + "`. Call the tool on its own server. Ignore paths to Antigravity's MCP schemas and `.system_generated` files. The sandbox cannot read them. Native `read_file`, `list_resources` and `read_resource` are disabled."
-
-const helpLine = `For a Dyna tool's requirements and limits, call it with {"action":"help"}.`
-
-const githubHelpLine = "For GitHub help use `tool_search` with `" + `{"server":"github","tool":"pull_request_read"}` + "` for example. It reads `github_help` for you."
-
-const sandboxLine = "Antigravity's built-in local and orchestration tools (`write_file`, `edit_file`, `run_command`, `manage_task`, `schedule`, `update_steps`, subagents, `swarm`, `run_workflow`) are disabled. Use only the configured MCP servers.\n" +
-	"For workspace files and shell, use `call_mcp_tool` with `ServerName: \"sandbox\"` and these arguments:\n" +
-	"- `read`: `{path, offset?, limit?}` | `write`: `{path, content}` | `edit`: `{path, edits: [{oldText, newText}]}`\n" +
-	"- `bash`: `{command, cwd?, host?, description?, timeout?}` | `job`: `{action: \"output\"|\"stop\"|\"list\", job?}` (`job` required for `output`/`stop`)"
+// AGY presents the same sandbox tools under their MCP names. Keep the
+// session manual in the shared preamble, not in the transport note.
+const transportNote = "Use mcp_sandbox_read, mcp_sandbox_write, mcp_sandbox_edit, mcp_sandbox_bash and mcp_sandbox_job. Native file, shell, orchestration and question tools are disabled. Ask through `dyna question ask` in mcp_sandbox_bash."
 
 // told is what this native conversation acknowledged since its last compaction (T3 adapter.ts
 // promptInstructionStates, promptRuntimeInstructions, deliveredAppContext, compactionMarkers). gen changes on a reset, so a
@@ -55,47 +32,27 @@ type told struct {
 	gen     int
 	context map[string]string
 	runtime string
-	tools   acp.LoadedTools
 	restore bool // completed compaction, waiting for an acknowledged ordinary prompt
 }
 
-// The preamble includes the tool guidance, which can also change on upgrade.
-func (h *Harness) preamble() string {
-	parts := slices.DeleteFunc([]string{h.cfg.Instructions}, func(s string) bool { return s == "" })
-	if h.cfg.CoreTools {
-		if h.cfg.ToolInstructions != "" {
-			parts = append(parts, h.cfg.ToolInstructions)
-		} else {
-			parts = append(parts, askOwnerCoreLine, coreSandboxLine)
-			if h.cfg.SearchWeb {
-				parts = append(parts, "The sole built-in exception is `search_web`.")
-			}
-		}
-		return strings.Join(parts, "\n\n")
-	}
-	parts = append(parts, discoveryLine)
-	if h.cfg.GitHub {
-		parts = append(parts, githubHelpLine)
-	}
+func (h *Harness) preamble(p *process) string {
 	if h.cfg.ToolInstructions != "" {
-		parts = append(parts, h.cfg.ToolInstructions)
-	} else {
-		parts = append(parts, askOwnerLine, helpLine, sandboxLine)
-		if h.cfg.SearchWeb {
-			parts = append(parts, "The sole built-in exception is `search_web`.")
-		}
+		return h.cfg.Instructions + "\n\n" + h.cfg.ToolInstructions
 	}
-	return strings.Join(parts, "\n\n")
+	text := h.cfg.Instructions
+	if p.prefix == "" {
+		text += "\n\n" + transportNote
+	}
+	if h.cfg.SearchWeb {
+		text += "\n\nThe sole built-in exception is `search_web`."
+	}
+	return text
 }
 
-// promptBlocks builds the blocks of a prompt as T3's resolvePromptParts does (adapter.ts:9980-10075): the context entries
-// before the prompt; the user text, wrapped with the instructions the first time; the attachments; and the runtime info after,
-// when its text changed. The prompt that carries the instructions carries every context entry whole, as <external_KEY> blocks;
-// after it, the entries that changed go as one context update in PiG's words (coding/session_context_updates.go), a changed
-// entry as unified hunks, a new one whole and a removed one by name, and update is that update's mirror record. A native slash
-// command is sent as it is, with nothing around it. A steer carries only the context update, its text and attachments, with no
-// instructions and no runtime info (adapter.ts:10875-10899), and counts what the turn's earlier prompts offered as seen, so
-// overlapping prompts do not repeat it. It returns what to mark as told once the prompt has been answered (adapter.ts:10185-10225).
+// The first ordinary prompt carries the PiG head minus any prefix already
+// installed at session setup. Later prompts use PiG's context updates. A
+// native slash command carries none, and an overlapping steer changes only
+// the sections it adds to what this turn has already offered.
 func (h *Harness) promptBlocks(t *turn, inputs []contract.TurnInput, p *process, steer bool) (blocks []map[string]any, update map[string]any, commit func(bool), carried bool, err error) {
 	// Read outside the lock: an aborted turn must be able to cancel a pending
 	// compute read. A failed read offers no context and consumes no handoff.
@@ -140,17 +97,12 @@ func (h *Harness) promptBlocks(t *turn, inputs []contract.TurnInput, p *process,
 	// overwrites the other's state (T3 does this in one step of the turn's run, adapter.ts:10867-10899).
 	h.mu.Lock()
 	if h.told.restore && !slash && !steer {
-		gen, sections, tools := h.told.gen, h.sections, h.told.tools
+		gen, sections := h.told.gen, h.sections
 		h.mu.Unlock()
 		if h.cfg.RestoreSkills != nil {
 			sections, err = h.cfg.RestoreSkills.AfterCompaction(t.readCtx, sections)
 			if err != nil {
 				return nil, nil, nil, false, err
-			}
-		}
-		if !h.cfg.CoreTools {
-			if help := tools.Reference(t.readCtx, h.cfg.RestoreToolHelp); help != "" {
-				blocks = append(blocks, map[string]any{"type": "text", "text": help})
 			}
 		}
 		if err := t.readCtx.Err(); err != nil {
@@ -169,49 +121,48 @@ func (h *Harness) promptBlocks(t *turn, inputs []contract.TurnInput, p *process,
 	if offeredBefore != nil && offeredBefore.gen == state.gen {
 		state = *offeredBefore
 	}
-	_, instructed := state.context[string(contract.ContextPreamble)]
+	held, instructed := state.context[string(contract.ContextPreamble)]
 	instructions := ""
-	next := told{gen: state.gen, context: map[string]string{}, runtime: state.runtime}
-	maps.Copy(next.context, state.context)
+	next := told{gen: state.gen, context: state.context, runtime: state.runtime}
 	sent := map[string]string{}
 	var removed []string
-	if !slash && !(steer && h.told.restore) {
-		var changes []string
-		current := map[string]bool{string(contract.ContextPreamble): true}
-		sections := h.current(files)
+	if !slash && (!steer || instructed && !h.told.restore) {
+		preamble, host := pig.HostPromptSections(h.modelText, h.current(files))
+		if preamble != nil {
+			// A warm worker's hello predates the engine restart.
+			h.cfg.Instructions = *preamble
+		}
 		if !steer {
-			sections = append(sections, contract.ContextSection{Key: contract.ContextPreamble, Text: h.preamble()})
+			held = h.preamble(p)
 		}
-		for _, s := range sections {
-			key := string(s.Key)
-			current[key] = true
-			told, held := state.context[key]
-			switch {
-			case held && told == s.Text:
-				continue
-			case !instructed && s.Key == contract.ContextPreamble:
-				instructions = "<dyna_instructions>\n" + s.Text + "\n</dyna_instructions>"
-			case !instructed:
-				blocks = append(blocks, map[string]any{"type": "text", "text": "<external_" + key + ">" + s.Text + "</external_" + key + ">"})
-			case !held:
-				changes = append(changes, "New section "+key+":\n"+s.Text)
-			default:
-				changes = append(changes, "Changed section "+key+":\n"+acp.SectionHunks(told, s.Text))
+		// PiG's custom system prompt starts with preamble and cwd. Compute
+		// supplies the actual cwd in place of the provider's private path.
+		base := ai.OrderedSections{{Name: "preamble", Value: &held}, {Name: "cwd"}}
+		desired, err := coding.ApplyHostPromptSections(base, host)
+		if err != nil {
+			return nil, nil, nil, false, err
+		}
+		next.context = coding.PromptSectionTexts(desired)
+		if !instructed {
+			head := ai.GetCurrentSystemPrompt([]ai.Message{ai.SystemMessage{Sections: desired}})
+			if p.prefix != "" {
+				head = strings.TrimPrefix(head, p.prefix+"\n\n")
 			}
-			next.context[key] = s.Text
-			sent[key] = s.Text
+			instructions = "<dyna_instructions>\n" + head + "\n</dyna_instructions>"
+		} else if content, changed := coding.ContextUpdateText(state.context, desired); changed {
+			update = pig.ContextUpdateEntry(content, next.context)
+			blocks = append(blocks, map[string]any{"type": "text", "text": content})
 		}
-		for _, key := range slices.Sorted(maps.Keys(state.context)) {
-			if !current[key] {
-				changes = append(changes, "Removed section "+key+".")
-				delete(next.context, key)
+		// Only commit keys this offer changed. Steers may finish out of order.
+		for key, value := range next.context {
+			if prev, ok := state.context[key]; !ok || prev != value {
+				sent[key] = value
+			}
+		}
+		for key := range state.context {
+			if _, ok := next.context[key]; !ok {
 				removed = append(removed, key)
 			}
-		}
-		if len(changes) > 0 {
-			var content string
-			content, update = pig.ContextUpdate(changes, next.context)
-			blocks = append(blocks, map[string]any{"type": "text", "text": content})
 		}
 	}
 	for i, input := range inputs {
@@ -290,27 +241,11 @@ func (h *Harness) promptBlocks(t *turn, inputs []contract.TurnInput, p *process,
 	return blocks, update, commit, carried, nil
 }
 
-// RecordToolHelp is called by the conversation's MCP server after an exact
-// help lookup succeeds. Even an otherwise unchanged prompt can load a tool.
-func (h *Harness) RecordToolHelp(server, tool string) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.turn == nil || h.turn.open == 0 || h.turn.aborted || h.closed {
-		return
-	}
-	h.told.tools = h.told.tools.Remember(server, tool)
-	if err := h.writeStateLocked(); err != nil {
-		h.lost.Store(true)
-		h.turn.err = errors.Join(h.turn.err, err)
-		h.turn.signal()
-	}
-}
-
 // A compaction discards the native prompt. Invalidate earlier offers and
 // drop the saved baseline even if this worker parks before the next turn.
 // Harness.mu is held.
 func (h *Harness) resetTold() error {
-	h.told = told{gen: h.told.gen + 1, restore: true, tools: h.told.tools.Compacted()}
+	h.told = told{gen: h.told.gen + 1, restore: true}
 	if err := h.writeStateLocked(); err != nil {
 		h.lost.Store(true)
 		return err

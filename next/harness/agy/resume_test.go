@@ -367,7 +367,7 @@ func TestPromptBaselineSurvivesWarmAndColdRestarts(t *testing.T) {
 			continue
 		}
 		_, changes, ok := pig.ParseContextUpdate([]byte(line))
-		if !ok || !strings.Contains(line, `"display":false`) || changes[len(changes)-1].Name != "preamble" || changes[len(changes)-1].Change != contract.PromptSectionChanged {
+		if !ok || !strings.Contains(line, `"display":false`) || changes[0].Name != "preamble" || changes[0].Change != contract.PromptSectionChanged {
 			t.Fatal(line)
 		}
 	}
@@ -493,7 +493,7 @@ func TestSkillsAfterCompaction(t *testing.T) {
 		t.Fatal("dispatched stale skill on lookup failure", err)
 	}
 	start(t, h, "retry", input(4, "say retry"))
-	if got := lastPrompt(t, r); calls != 2 || strings.Count(got, "<external_loaded_skills>fresh skill") != 1 || strings.Contains(got, "stale skill") {
+	if got := lastPrompt(t, r); calls != 2 || strings.Count(got, "<loaded_skills>\nfresh skill") != 1 || strings.Contains(got, "stale skill") {
 		t.Fatal(calls, got)
 	}
 	h.SetPromptSections(ctx, skills)
@@ -541,69 +541,5 @@ func TestAutomaticCompactionPromotesOnce(t *testing.T) {
 	start(t, h, "duplicate", input(4, "say warm"))
 	if got := lastPrompt(t, r); calls != 1 || got != "say warm" {
 		t.Fatal(calls, got)
-	}
-}
-
-func TestCompactionRechecksToolHelpWithoutSavingDeclarations(t *testing.T) {
-	c, meta, r := savedRuntime(t)
-	// Simulate a parked conversation that previously looked up an add-on.
-	meta.Tools = meta.Tools.Remember("docs", "lookup")
-	if err := writeMeta(c.SessionDir, meta); err != nil {
-		t.Fatal(err)
-	}
-	var calls int
-	c.RestoreToolHelp = func(ctx context.Context, server, tool string) (string, error) {
-		calls++
-		if server != "docs" || tool != "lookup" {
-			t.Fatal("wrong lookup", server, tool)
-		}
-		if calls > 1 {
-			return "old declaration", errors.New("no longer authorized")
-		}
-		return "current declaration", nil
-	}
-	h, err := Open(t.Context(), c)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer h.Close()
-	compact := func() {
-		t.Helper()
-		if result, err := h.Compact(t.Context(), 1); err != nil || !result.Compacted {
-			t.Fatal(result, err)
-		}
-	}
-	start(t, h, "warm", input(2, "say warm"))
-	if calls != 0 {
-		t.Fatal("restored before compaction")
-	}
-	compact()
-	start(t, h, "restore", input(3, "say restored"))
-	if got := lastPrompt(t, r); calls != 1 || strings.Count(got, "current declaration") != 1 {
-		t.Fatal(calls, got)
-	}
-	for _, path := range []string{filepath.Join(c.SessionDir, "agy-session.json"), h.SessionFile()} {
-		data, err := os.ReadFile(path)
-		if err != nil || strings.Contains(string(data), "current declaration") {
-			t.Fatal("stored a declaration", path, err)
-		}
-	}
-	start(t, h, "again", input(4, "say warm"))
-	if got := lastPrompt(t, r); calls != 1 || got != "say warm" {
-		t.Fatal(calls, got)
-	}
-	compact()
-	start(t, h, "denied", input(5, "say denied"))
-	if got := lastPrompt(t, r); calls != 2 || strings.Contains(got, "declaration") || strings.Contains(got, "<external_tool_help>") {
-		t.Fatal(calls, got)
-	}
-	if err := h.NewConversation(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	start(t, h, "new", input(6, "say after clear"))
-	compact()
-	start(t, h, "other", input(7, "say empty"))
-	if calls != 2 {
-		t.Fatal("a cleared conversation remembered tool names")
 	}
 }

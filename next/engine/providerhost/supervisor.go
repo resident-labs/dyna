@@ -40,7 +40,26 @@ var (
 	ErrConversationLost      = errors.New("provider conversation lost: reconcile before a fresh generation")
 	ErrRetirementUnconfirmed = errors.New("provider conversation retirement unconfirmed")
 	ErrCapacity              = errors.New("provider runtime capacity exhausted")
+	// Only a new conversation's HOME was refused. A resume needs no new
+	// room, so it may still start. Every check for ErrCapacity matches it.
+	ErrNoRoom = fmt.Errorf("%w: no room for a new conversation", ErrCapacity)
 )
+
+type linkReadyKey struct{}
+
+// WithLinkReady has Serve, Resume or Reattach call ready once the provider
+// accepts the link, before anything reaches the worker: a slot is now held
+// or was never needed. Every other outcome returns instead.
+func WithLinkReady(ctx context.Context, ready func()) context.Context {
+	return context.WithValue(ctx, linkReadyKey{}, ready)
+}
+
+// LinkReady is how a runtime host reports that acceptance.
+func LinkReady(ctx context.Context) {
+	if ready, ok := ctx.Value(linkReadyKey{}).(func()); ok {
+		ready()
+	}
+}
 
 // Serialize budget checks and reservations across providers in this engine.
 var startLock sync.Mutex
@@ -182,6 +201,35 @@ func (s *Supervisor) fenceLaunch(a private.Activation) (id, boot string, lock *o
 		return "", "", nil, err
 	}
 	return id, boot, lock, nil
+}
+
+// ProbePublished is the read-only side of Start. A missing receipt must
+// never turn a deployment check into permission to launch a runtime.
+func (s *Supervisor) ProbePublished(ctx context.Context, a private.Activation) error {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	original, boot, err := s.receipt(a)
+	if err != nil {
+		return err
+	}
+	if original == "" {
+		return ErrRuntimeLost
+	}
+	id, running, err := lookup(ctx, a)
+	if err != nil {
+		return err
+	}
+	if id != original || !running {
+		return ErrRuntimeLost
+	}
+	observed, err := exec.CommandContext(ctx, "podman", "exec", id, runtimeBinary, "provider-link", "probe").Output()
+	if err != nil {
+		return ErrDisconnected
+	}
+	if string(observed) != boot {
+		return ErrRuntimeLost
+	}
+	return nil
 }
 
 // Start never adopts another activation or restarts a stopped runtime. A failed
@@ -336,6 +384,12 @@ func (s *Supervisor) launch(ctx context.Context, a private.Activation, smoke smo
 		}
 		spec.ReadOnlyBinds[provider.EgressDir] = dir
 	}
+	scratch, err := s.scratch(a, true)
+	if err != nil {
+		return podman.ProviderSpec{}, err
+	}
+	spec.Scratch = scratch
+	args = append(args, "--volume", scratch+":"+provider.ScratchDir+":rw,nosuid,nodev,rprivate")
 	for _, target := range slices.Sorted(maps.Keys(spec.ReadOnlyBinds)) {
 		args = append(args, "--volume", spec.ReadOnlyBinds[target]+":"+target+":ro")
 	}
@@ -450,6 +504,23 @@ func (s *Supervisor) stop(ctx context.Context, a private.Activation, requireRece
 			return errors.New("provider container ID not confirmed absent")
 		}
 	}
+	scratch, err := s.scratch(a, false)
+	if err != nil {
+		return err
+	}
+	if scratch != "" {
+		if original == "" {
+			// A launcher may have died before publishing a receipt. A renamed
+			// container could still be using this activation's scratch.
+			ids, err := exec.CommandContext(ctx, "podman", "ps", "--all", "--filter", "label="+activationLabel+"="+identity(a), "--quiet").Output()
+			if err != nil || len(ids) != 0 {
+				return errors.New("provider activation not confirmed absent")
+			}
+		}
+		if err := provider.RemoveScratch(scratch); err != nil {
+			return errors.New("could not remove provider scratch")
+		}
+	}
 	if a.Provider == contract.ProviderAgy || a.Provider == contract.ProviderVibe {
 		dir, err := egressDir(a)
 		if err != nil {
@@ -533,6 +604,12 @@ func (s *Supervisor) Resume(ctx context.Context, a private.Activation, session c
 	return s.serve(ctx, a, session, generation, handler, "resume")
 }
 
+// Reattach is Resume for a worker that is still live. Where Resume would
+// restart a parked worker in a free slot, it returns ErrCapacity.
+func (s *Supervisor) Reattach(ctx context.Context, a private.Activation, session contract.SessionID, generation string, handler http.Handler) error {
+	return s.serve(ctx, a, session, generation, handler, "reattach")
+}
+
 func (s *Supervisor) serve(ctx context.Context, a private.Activation, session contract.SessionID, generation string, handler http.Handler, op string) error {
 	if handler == nil {
 		return fmt.Errorf("%w: missing runtime handler", ErrLinkNotStarted)
@@ -576,6 +653,7 @@ func (s *Supervisor) serve(ctx context.Context, a private.Activation, session co
 	}
 	switch string(status[:]) {
 	case provider.LinkReady:
+		LinkReady(ctx)
 	case provider.ConversationLost:
 		return ErrConversationLost
 	case provider.RuntimeLost:
@@ -583,6 +661,8 @@ func (s *Supervisor) serve(ctx context.Context, a private.Activation, session co
 		return ErrRuntimeLost
 	case provider.AtCapacity:
 		return ErrCapacity
+	case provider.NoRoom:
+		return ErrNoRoom
 	case provider.Unconfirmed:
 		slog.Error("provider worker shutdown unconfirmed on link", "provider", a.Provider, "activation", a.Generation, "session", session, "operation", op)
 		return ErrRetirementUnconfirmed

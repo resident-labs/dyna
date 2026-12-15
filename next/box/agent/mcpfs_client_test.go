@@ -334,13 +334,13 @@ func TestAddonStartSingleReadPreventsRootOnlyLossDuringInstall(t *testing.T) {
 			return os.MkdirAll(filepath.Join(unpacked, "npm", "node_modules", "pkg1"), 0o700)
 		},
 	}
-	_, roomMCP, _, err := start.applyAll(t.Context())
+	roomMCP, _, err := start.apply(t.Context())
 	if err != nil {
-		t.Fatalf("applyAll: %v", err)
+		t.Fatalf("apply: %v", err)
 	}
 	srv, ok := roomMCP["secret"]
 	if !ok || !srv.RootOnly || srv.Binding != "b-root-1" {
-		t.Fatalf("single-read applyAll lost RootOnly or Binding: %+v ok=%v", srv, ok)
+		t.Fatalf("single-read apply lost RootOnly or Binding: %+v ok=%v", srv, ok)
 	}
 }
 

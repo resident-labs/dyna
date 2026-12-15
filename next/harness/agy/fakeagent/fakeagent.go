@@ -8,7 +8,6 @@
 //	tool           a tool call that asks permission, completes, then "tool done"
 //	sandbox-image  read sample.jpg from the sandbox without reading stdin until MCP answers
 //	addon-check    ping only the scoped fixture MCP server
-//	dyna-check     read compact action help, then call the same Dyna tool twice
 //	role-check     report scoped MCP calls and native session ID
 //	role-tools     list sandbox tools after an unlisted job call is refused
 //	role-result    submit a structured workflow result through MCP
@@ -63,16 +62,17 @@ type agent struct {
 	logM   sync.Mutex
 	log    *os.File
 
-	mu        sync.Mutex
-	servers   map[string]mcpServer // transports offered in session/new or session/resume
-	sid       string               // the session the updates are for
-	gemini    string               // --gemini-dir
-	sessions  int
-	authCount int
-	newFailed bool
-	model     string
-	thought   string
-	held      chan string // the running "hold" prompt waits on this: "cancel" or "steer"
+	mu         sync.Mutex
+	servers    map[string]mcpServer // transports offered in session/new or session/resume
+	sid        string               // the session the updates are for
+	gemini     string               // --gemini-dir
+	sessions   int
+	authCount  int
+	newFailed  bool
+	compaction bool // client opted in at initialize
+	model      string
+	thought    string
+	held       chan string // the running "hold" prompt waits on this: "cancel" or "steer"
 }
 
 // Run serves the agent protocol on in and out until in ends.
@@ -167,9 +167,13 @@ func (a *agent) handle(id json.RawMessage, method string, raw json.RawMessage) {
 	case "initialize":
 		// The client asks for protocol 2 as T3 does; the real agy answers 1 whatever it is asked.
 		var ask struct {
-			ProtocolVersion int `json:"protocolVersion"`
+			ProtocolVersion    int `json:"protocolVersion"`
+			ClientCapabilities struct {
+				Session struct{ Compaction json.RawMessage }
+			}
 		}
 		json.Unmarshal(raw, &ask)
+		a.compaction = string(ask.ClientCapabilities.Session.Compaction) == "{}"
 		if ask.ProtocolVersion != 2 {
 			a.fail(id, -32602, "unsupported protocol version")
 			return
@@ -179,6 +183,9 @@ func (a *agent) handle(id json.RawMessage, method string, raw json.RawMessage) {
 			version = "1.5.26"
 		}
 		meta := map[string]any{"antigravity": map[string]any{"tier": true, "systemPrompt": map[string]any{"append": true}}}
+		if os.Getenv("FAKE_AGY_NO_APPEND") != "" {
+			meta = nil
+		}
 		resume := map[string]any{"resume": map[string]any{}}
 		if os.Getenv("FAKE_AGY_NO_RESUME") != "" {
 			resume = map[string]any{}
@@ -319,13 +326,34 @@ func (a *agent) handle(id json.RawMessage, method string, raw json.RawMessage) {
 		if _, rest, ok := strings.Cut(text, "\n\nUser message:\n"); ok {
 			text = rest
 		}
-		if text == "sandbox-image-help" {
-			result, err := a.servers["sandbox"].call("tool_search", map[string]any{"server": "sandbox", "tool": "read"})
-			if err != nil || result.IsError || !a.directHelp() {
-				a.fail(id, -32603, "help refused")
+		if text == "auto-summary" && a.compaction {
+			a.update(map[string]any{"sessionUpdate": "compaction_update", "status": "completed", "compactionId": "auto"})
+		}
+		if text == "sandbox-image-compact" {
+			if a.compaction {
+				a.update(map[string]any{"sessionUpdate": "compaction_update", "status": "completed", "compactionId": "after-image"})
+			}
+			text = "sandbox-image"
+		}
+		if text == "sandbox-image-silent" {
+			// Forget earlier messages mid-prompt without notifying the client.
+			// The sandbox declaration alone has to explain how to recover.
+			result, err := a.servers["sandbox"].request("tools/list", map[string]any{})
+			var tools []struct{ Name, Description string }
+			if err != nil || json.Unmarshal(result.Tools, &tools) != nil {
+				a.fail(id, -32603, "sandbox tool list unavailable")
 				return
 			}
-			a.update(map[string]any{"sessionUpdate": "compaction_update", "status": "completed", "compactionId": "after-help"})
+			var bash string
+			for _, tool := range tools {
+				if tool.Name == "bash" {
+					bash = tool.Description
+				}
+			}
+			if !strings.Contains(bash, "dyna context show preamble") || !strings.Contains(bash, "dyna context show skills") {
+				a.fail(id, -32603, "no recovery instructions on sandbox bash")
+				return
+			}
 			text = "sandbox-image"
 		}
 		if text == "sandbox-image" {
@@ -485,33 +513,6 @@ func (a *agent) prompt(id json.RawMessage, text string, steered, held chan strin
 		a.end(id, "end_turn")
 		return
 	}
-	if strings.Contains(text, "dyna-check") {
-		for _, lookup := range []struct {
-			args map[string]any
-			want string
-		}{
-			{map[string]any{"query": "goal"}, "dyna / goal"},
-			{map[string]any{"server": "dyna", "tool": "goal"}, `"inputSchema"`},
-		} {
-			result, err := a.servers["sandbox"].call("tool_search", lookup.args)
-			if err != nil || result.IsError || len(result.Content) == 0 || !strings.Contains(result.Content[0].Text, lookup.want) {
-				a.fail(id, -32603, "Dyna discovery failed")
-				return
-			}
-		}
-		for _, action := range []string{"help", "list", "list"} {
-			result, err := a.servers["dyna"].call("goal", map[string]any{"action": action})
-			if err != nil || result.IsError || len(result.Content) == 0 {
-				a.fail(id, -32603, "Dyna call refused: "+action)
-				return
-			}
-			if action != "help" {
-				a.text(result.Content[0].Text)
-			}
-		}
-		a.end(id, "end_turn")
-		return
-	}
 	if strings.Contains(text, "role-wait-result") {
 		held := make(chan string, 1)
 		a.mu.Lock()
@@ -598,6 +599,7 @@ func (a *agent) prompt(id json.RawMessage, text string, steered, held chan strin
 			"bash":    ok("sandbox", "bash", map[string]any{"command": "echo fixture"}),
 			"post":    ok("dyna", "post", map[string]any{"text": "fixture"}),
 			"addon":   ok("fixture", "ping", map[string]any{}),
+			"github":  ok("dyna", "github_read", map[string]any{"tool": "list_branches", "arguments": map[string]any{"owner": "o", "repo": "r"}}),
 			"agent":   ok("dyna", "agent", map[string]any{"task": "fixture"}),
 		})
 		a.text(string(report))
@@ -815,9 +817,4 @@ func merge(a, b map[string]any) map[string]any {
 	maps.Copy(out, a)
 	maps.Copy(out, b)
 	return out
-}
-
-func (a *agent) directHelp() bool {
-	result, err := a.servers["dyna"].call("post", map[string]any{"action": "help"})
-	return err == nil && !result.IsError && len(result.Content) > 0
 }

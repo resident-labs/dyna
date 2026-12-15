@@ -51,9 +51,7 @@ func fixture(t *testing.T) Config {
 	put(t, env, "MISTRAL_API_KEY=fixture-secret-only\n")
 	put(t, auth, `{"version":1,"mechanism":"api_key"}`)
 	c := Config{Binary: binary, Dir: t.TempDir(), Home: t.TempDir(), EnvFile: env, AuthFile: auth, SessionDir: t.TempDir(), Proxy: "127.0.0.1:9876", Generation: "a", Model: contract.ModelChoice{Provider: contract.ModelProviderMistral, ID: "mistral-large-4-0", Thinking: contract.ThinkingLow}, Instructions: "session rules @/root/image.png"}
-	for _, name := range []string{"sandbox", "read", "write"} {
-		c.MCPServers = append(c.MCPServers, acp.MCPServer{Name: name, URL: "http://127.0.0.1:12345/" + name, Headers: map[string]string{"X-Dyna-Conversation": "transport-fixture"}})
-	}
+	c.MCPServers = []acp.MCPServer{{Name: "sandbox", URL: "http://127.0.0.1:12345/sandbox", Headers: map[string]string{"X-Dyna-Conversation": "transport-fixture"}}}
 	return c
 }
 func open(t *testing.T, c Config) *Harness {
@@ -101,7 +99,7 @@ func TestPolicyAndCredentials(t *testing.T) {
 			t.Errorf("unexpected %q in policy or wire", bad)
 		}
 	}
-	if !strings.Contains(wire, `"name":"addon_1"`) || !strings.Contains(config, tools) || !strings.Contains(config, `active_model = "mistral-large-4-0"`) {
+	if !strings.Contains(wire, `"name":"sandbox"`) || !strings.Contains(config, tools) || !strings.Contains(config, `active_model = "mistral-large-4-0"`) {
 		t.Fatal("model or namespace was not pinned")
 	}
 	put(t, filepath.Join(home, "agents", "dyna.toml"), `enabled_tools=["*"]`)
@@ -419,25 +417,12 @@ func TestRestoresSkillsOnNextPromptAfterCheckpoint(t *testing.T) {
 	}
 }
 
-func TestSaveConcurrentWithRecordToolHelp(t *testing.T) {
-	dir := t.TempDir()
-	h := &Harness{
-		cfg:      Config{SessionDir: dir, Generation: "gen-1"},
-		session:  "ses-1",
-		baseline: map[string]string{"preamble": "rules"},
-		turn:     &turn{id: "t1", current: &reply{}},
-	}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for range 50 {
-			h.RecordToolHelp("dyna", "post")
-		}
-	}()
-	for range 50 {
-		if err := h.save(); err != nil {
-			t.Fatal(err)
+func TestUnknownServerRejected(t *testing.T) {
+	c := fixture(t)
+	for _, name := range []string{"read", "write", "github", "addon_1"} {
+		c.MCPServers[0].Name = name
+		if _, err := Prepare(c); err != ErrSetup {
+			t.Fatalf("%s: %v", name, err)
 		}
 	}
-	<-done
 }

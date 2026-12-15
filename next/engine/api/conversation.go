@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"io"
 	"log/slog"
 	"net/http"
 	"path/filepath"
@@ -14,7 +13,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/resident-labs/dyna/box/dynamcp"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/contract/private"
 	"github.com/resident-labs/dyna/engine/model"
@@ -51,9 +49,9 @@ type Conversations interface {
 	// RuntimeTool pins and claims one engine-side invocation. It never retries
 	// an operation whose result was lost, including across engine restarts.
 	RuntimeTool(context.Context, Conversation, contract.ToolRequest, func() ([]byte, *contract.Error)) ([]byte, *contract.Error)
-	// Compute hands one call of the conversation's turn to its box and returns the box's answer: or, for a room MCP server's
-	// bootstrap alone, a call of no turn. The engine adds the conversation's workspace and rights; the call names only its turn
-	// and what to do.
+	// WorkspaceReady rechecks the current channel before dispatch to a warm worker.
+	WorkspaceReady(contract.SessionID) bool
+	// Compute sends a turn's workspace request with the engine's grant.
 	Compute(context.Context, Conversation, contract.ComputeCall) (contract.ComputeAnswerRequest, *contract.Error)
 }
 
@@ -105,14 +103,10 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 		return true
 	}
 	mux.HandleFunc("GET "+contract.RuntimeHelloPath, func(w http.ResponseWriter, r *http.Request) {
-		ctx := contract.WithWorkerToolModes(r.Context(), r.Header.Get(contract.ToolModesHeader))
-		hello, problem := a.conversations.RuntimeHello(ctx, c)
+		hello, problem := a.conversations.RuntimeHello(r.Context(), c)
 		if problem != nil {
 			writeError(w, problem)
 			return
-		}
-		if hello.ToolMode != "" {
-			w.Header().Set(contract.ToolModeHeader, string(hello.ToolMode))
 		}
 		if link != nil && c.Agent == "" {
 			link.FreshHello()
@@ -171,13 +165,6 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 			writeError(w, problem)
 			return
 		}
-		// Absent ToolModeHeader is a normal legacy worker, never a 409.
-		workerMode := contract.ParseToolMode(r.Header.Get(contract.ToolModeHeader))
-		if reporter, ok := a.conversations.(interface {
-			ReportWorkerToolMode(Conversation, contract.ToolMode)
-		}); ok {
-			reporter.ReportWorkerToolMode(c, workerMode)
-		}
 		stopped = ""
 		gate.Lock()
 		close(nextGET)
@@ -196,8 +183,7 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 			return
 		}
 		var sent contract.TurnID
-		if streamBoxMessages(w, r, messages, drain, func(bodyPtr *contract.BoxMessageBody) *contract.Error {
-			body := *bodyPtr
+		if streamBoxMessages(w, r, messages, drain, func(body contract.BoxMessageBody) *contract.Error {
 			switch body.(type) {
 			case contract.TurnStart, contract.TurnSteer, contract.HandoffAsk:
 				if problem := a.conversations.CheckRuntimeAdmission(r.Context(), c.Session); problem != nil {
@@ -213,7 +199,7 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 				// A dispatch can have queued both Start and its steers. The
 				// wire omits the owner, so never send the steers alone.
 				if fenced != "" && steer.Turn == fenced {
-					return &contract.Error{Code: contract.ErrStale, Message: "engine draining"}
+					return &contract.Error{Code: contract.ErrStale, Message: "turn start held"}
 				}
 				gate.Lock()
 				skip := finishing != "" && finishing == steer.Turn
@@ -230,73 +216,50 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 			if sent == start.Turn {
 				return &contract.Error{Code: contract.ErrStale, Message: "start already on this stream"}
 			}
-			// Readiness-loss gate: never dispatch a new TurnStart to a live core-mode worker
-			// whose compute workspace is no longer core-ready. Fence matching steers alongside the
-			// refused start, leave sent unset so the start replays once readiness returns, and keep
-			// active attempts (inherited), stops, receipts, and outputs flowing.
-			if workerMode == contract.ToolModeCore && inherited != start.Turn {
-				if checker, ok := a.conversations.(interface {
-					WorkspaceCoreReady(Conversation) bool
-				}); ok && !checker.WorkspaceCoreReady(c) {
-					fenced = start.Turn
-					return &contract.Error{Code: contract.ErrStale, Message: "compute workspace is not core-tools ready"}
-				}
-			}
-			if start.Replay {
-				// Reserve the replay before checking the durable turn. An output
-				// already in progress can still fail, so check after it returns.
-				// Never hold the gate while waiting for compute or sending data.
-				gate.Lock()
-				if finishing == start.Turn {
-					gate.Unlock()
-					return &contract.Error{Code: contract.ErrStale, Message: "turn is settling"}
-				}
-				replay = start.Turn
-				pending := settling
-				gate.Unlock()
-				if pending != nil {
-					select {
-					case <-pending:
-					case <-r.Context().Done():
-						return &contract.Error{Code: contract.ErrUnavailable, Message: r.Context().Err().Error()}
-					}
-				}
-				if problem := a.conversations.CheckRuntimeStart(r.Context(), c, start.Turn); problem != nil {
-					gate.Lock()
-					replay = ""
-					gate.Unlock()
-					return problem
-				}
-			}
-			// Render mode-dependent TurnStart.Instructions right at worker handoff using
-			// this GET's actual workerMode so cold starts and engine reconnects never carry stale legacy text.
-			if renderer, ok := a.conversations.(interface {
-				PrepareRuntimeStart(context.Context, Conversation, *contract.TurnStart, contract.ToolMode) *contract.Error
-			}); ok {
-				if problem := renderer.PrepareRuntimeStart(r.Context(), c, &start, workerMode); problem != nil {
-					if start.Replay {
-						gate.Lock()
-						replay = ""
-						gate.Unlock()
-					}
-					return problem
-				}
-			}
-			if link != nil && !link.Start(start.Turn) {
-				if start.Replay {
-					gate.Lock()
-					replay = ""
-					gate.Unlock()
-				}
+			// A compute reconnect can race an already queued start. A turn
+			// the worker inherited still needs replay and settlement.
+			if inherited != start.Turn && !a.conversations.WorkspaceReady(c.Session) {
 				fenced = start.Turn
-				sent = start.Turn
-				return &contract.Error{Code: contract.ErrStale, Message: "engine draining"}
+				return &contract.Error{Code: contract.ErrStale, Message: "workspace is not ready"}
 			}
-			if fenced == start.Turn {
-				fenced = ""
+			if !start.Replay {
+				if link != nil && !link.Start(start.Turn) {
+					fenced = start.Turn
+					return &contract.Error{Code: contract.ErrStale, Message: "engine draining"}
+				}
+				sent, fenced = start.Turn, ""
+				return nil
 			}
-			*bodyPtr = start
-			sent = start.Turn
+			// Reserve the replay before checking the durable turn. An output
+			// already in progress can still fail, so check after it returns.
+			// Never hold the gate while waiting for compute or sending data.
+			gate.Lock()
+			if finishing == start.Turn {
+				gate.Unlock()
+				return &contract.Error{Code: contract.ErrStale, Message: "turn is settling"}
+			}
+			replay = start.Turn
+			pending := settling
+			gate.Unlock()
+			if pending != nil {
+				select {
+				case <-pending:
+				case <-r.Context().Done():
+					return &contract.Error{Code: contract.ErrUnavailable, Message: r.Context().Err().Error()}
+				}
+			}
+			problem := a.conversations.CheckRuntimeStart(r.Context(), c, start.Turn)
+			if problem == nil && link != nil && !link.Start(start.Turn) {
+				fenced = start.Turn
+				problem = &contract.Error{Code: contract.ErrStale, Message: "engine draining"}
+			}
+			if problem != nil {
+				gate.Lock()
+				replay = ""
+				gate.Unlock()
+				return problem
+			}
+			sent, fenced = start.Turn, ""
 			return nil
 		}) != nil {
 			lost()
@@ -304,13 +267,11 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 	})
 	transcriptDir := filepath.Join("conversations", c.Generation)
 
-	githubPaths := []string{"/github/", contract.GitHubAgyPath}
 	if c.Agent != "" {
 		// An agent has its own turn ID and transcript. It may not finish a session turn,
 		// acknowledge a delivery, obtain a provider exit or call the session's tools.
 		transcriptDir = filepath.Join("agents", c.Agent, c.Generation)
 
-		githubPaths = []string{contract.GitHubReadPath}
 		conversationCall(mux, contract.MethodAgentStarted, pinCheck, func(req contract.AgentStartedRequest) (Pin, *contract.Error) {
 			return Pin{Turn: contract.TurnID(req.ID)}, namesTurn(contract.TurnID(req.ID))
 		}, func(ctx context.Context, req contract.AgentStartedRequest) (contract.AgentStartedResponse, *contract.Error) {
@@ -470,13 +431,6 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 			var result contract.ComputeAnswerRequest
 			var problem *contract.Error
 			switch {
-			case call.Tool != nil && strings.HasPrefix(call.Tool.Tool, "mcp__dyna__"):
-				if c.Agent != "" {
-					problem = forbidden()
-				} else {
-					tool := a.dynaTool(r.Context(), c, call)
-					result.Tool = &tool
-				}
 			case c.Agent != "" && call.Tool != nil && call.Tool.Tool == "post":
 				result, problem = a.agentPost(r.Context(), c, call)
 			default:
@@ -566,6 +520,13 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 		if req.Turn != call.Turn || req.Call == "" {
 			return &contract.Error{Code: contract.ErrInvalid, Message: "a tool call names its turn and a call ID"}
 		}
+		if c.Agent == "" {
+			if !slices.Contains(contract.CoreTools, req.Tool) {
+				return forbidden()
+			}
+		} else if req.Tool != "post" && !slices.Contains(contract.AgentTools, req.Tool) {
+			return forbidden()
+		}
 		if r.Header.Get(contract.CanEndTurnHeader) == "1" {
 			call.CanEndTurn = true
 		}
@@ -604,88 +565,25 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 			return contract.ComputeContextResponse{Sections: answer.Context}
 		})
 	}
-	// GitHub's tools as the room allows them. Starting a session and listing them is the conversation's; anything else, a tool
-	// call above all, is the active turn's.
-	githubCaller := Caller{Principal: caller, Room: c.Room}
-	for _, path := range githubPaths {
-		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
-			var pin Pin
-			if r.Method == http.MethodPost {
-				finish := admitCall(w)
-				if finish == nil {
-					return
-				}
-				defer finish()
-				body, bootstrap, ok := mcpBody(w, r)
-				if !ok {
-					writeError(w, invalid())
-					return
-				}
-				r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
-				if !bootstrap {
-					if pin.Turn = contract.TurnID(r.Header.Get(contract.TurnHeader)); pin.Turn == "" {
-						writeError(w, &contract.Error{Code: contract.ErrInvalid, Message: "a tool call names its turn"})
-						return
-					}
-				}
-			}
-			if !check(w, r, pin) {
+	// Read-only agents pin even GitHub initialization to their current attempt.
+	if c.Agent != "" {
+		mux.HandleFunc(contract.GitHubReadPath, func(w http.ResponseWriter, r *http.Request) {
+			finish := admitCall(w)
+			if finish == nil {
 				return
 			}
-			// The binding chooses compact descriptions, never the write grant.
-			readOnly := path == contract.GitHubReadPath
-			if readOnly && acp {
-				r.URL.Path = contract.GitHubAgyPath
+			defer finish()
+			turn := contract.TurnID(r.Header.Get(contract.TurnHeader))
+			if problem := namesTurn(turn); problem != nil {
+				writeError(w, problem)
+				return
 			}
-			a.githubTools(githubCaller, w, r, readOnly, pin.Turn != "")
-			proxyResponse(w, r, pin.Turn)
+			if check(w, r, Pin{Turn: turn}) {
+				a.githubRead(Caller{Principal: caller, Room: c.Room}, w, r)
+				proxyResponse(w, r, turn)
+			}
 		})
 	}
-	// The room's MCP servers, which compute runs: like GitHub's, starting a session and listing the tools is the conversation's,
-	// and anything else is the active turn's. The box holds each server's session, so none is issued here and nothing streams.
-	mux.HandleFunc(contract.RuntimeMCPPath+"{server}/", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			w.Header().Set("Allow", http.MethodPost)
-			w.WriteHeader(http.StatusMethodNotAllowed)
-			return
-		}
-		finish := admitCall(w)
-		if finish == nil {
-			return
-		}
-		defer finish()
-		body, bootstrap, ok := mcpBody(w, r)
-		if !ok {
-			writeError(w, invalid())
-			return
-		}
-		// One message a request, as MCP has been since 2025-06-18: a batch's answers would add up past any bound. mcpBody
-		// writes a batch again as an array.
-		if bytes.HasPrefix(body, []byte("[")) {
-			writeError(w, &contract.Error{Code: contract.ErrInvalid, Message: "a room MCP server takes one JSON-RPC message a request, never a batch"})
-			return
-		}
-		call := contract.ComputeCall{MCP: &contract.ComputeMCP{Server: r.PathValue("server"), Body: body}}
-		if !bootstrap {
-			if call.Turn = contract.TurnID(r.Header.Get(contract.TurnHeader)); call.Turn == "" {
-				writeError(w, &contract.Error{Code: contract.ErrInvalid, Message: "a tool call names its turn"})
-				return
-			}
-		}
-		// The engine checks the pin with the conversation's grant of servers, in one read.
-		answer, problem := a.conversations.Compute(r.Context(), c, call)
-		if problem != nil {
-			writeError(w, problem)
-			return
-		}
-		defer proxyResponse(w, r, call.Turn)
-		if len(answer.MCP) == 0 {
-			w.WriteHeader(http.StatusAccepted)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(answer.MCP)
-	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, &contract.Error{Code: contract.ErrNotFound, Message: "route not found"})
 	})
@@ -693,28 +591,6 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 		return conversationLink{mux, link}
 	}
 	return mux
-}
-
-// dynaTool runs a runtime's call of a Dyna tool, checked to its live turn, in the engine through the session's own methods.
-// Only a call that reads the session's files or drives its desktop goes to compute, as the runtime sent it.
-func (a *API) dynaTool(ctx context.Context, c Conversation, call contract.ComputeCall) contract.ToolResult {
-	forward := a.sessionForward(c)
-	direct := func(ctx context.Context, method contract.Method, body []byte) ([]byte, *contract.Error) {
-		return a.conversations.RuntimeTool(ctx, c, *call.Tool, func() ([]byte, *contract.Error) { return forward(ctx, method, body) })
-	}
-	return dynamcp.RunInEngine(ctx, *call.Tool, c.Room, direct, func(ctx context.Context) contract.ToolResult {
-		if problem := a.conversations.CheckConversation(ctx, c, Pin{Turn: call.Turn}); problem != nil {
-			return contract.ToolResult{Error: problem.Message}
-		}
-		answer, problem := a.conversations.Compute(ctx, c, call)
-		if problem != nil {
-			return contract.ToolResult{Error: problem.Message}
-		}
-		if answer.Tool == nil {
-			return contract.ToolResult{Error: "compute answered the call without its result"}
-		}
-		return *answer.Tool
-	})
 }
 
 // An agent may post only to its own workflow parent. The attempt, not
@@ -780,49 +656,4 @@ func namesTurn(turn contract.TurnID) *contract.Error {
 		return &contract.Error{Code: contract.ErrInvalid, Message: "the request names no turn"}
 	}
 	return nil
-}
-
-// mcpBootstrap are the MCP methods a runtime may send outside a turn: they start a session and list the tools, and change nothing.
-var mcpBootstrap = []string{"initialize", "notifications/initialized", "tools/list", "ping"}
-
-// mcpBody reads an MCP request body, one JSON-RPC message or a batch, and says whether every message in it is a bootstrap
-// method. The body it returns is written again from what it read, so the MCP server parses exactly the methods checked here:
-// a repeated key is gone, and a key JSON-RPC does not have is refused. ok is false for a body that is not JSON-RPC messages.
-func mcpBody(w http.ResponseWriter, r *http.Request) (body []byte, bootstrap, ok bool) {
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<20))
-	if err != nil {
-		return nil, false, false
-	}
-	var messages []map[string]json.RawMessage
-	raw = bytes.TrimSpace(raw)
-	batch := len(raw) > 0 && raw[0] == '['
-	if batch {
-		err = json.Unmarshal(raw, &messages)
-	} else {
-		var one map[string]json.RawMessage
-		err = json.Unmarshal(raw, &one)
-		messages = []map[string]json.RawMessage{one}
-	}
-	if err != nil || len(messages) == 0 || slices.ContainsFunc(messages, func(m map[string]json.RawMessage) bool { return m == nil }) {
-		return nil, false, false
-	}
-	bootstrap = true
-	for _, m := range messages {
-		// Only JSON-RPC's own keys, as spelled: a decoder that matches keys without regard to case cannot read a second method.
-		for key := range m {
-			if !slices.Contains([]string{"jsonrpc", "id", "method", "params", "result", "error"}, key) {
-				return nil, false, false
-			}
-		}
-		var method string
-		if json.Unmarshal(m["method"], &method) != nil || !slices.Contains(mcpBootstrap, method) {
-			bootstrap = false
-		}
-	}
-	if batch {
-		body, err = json.Marshal(messages)
-	} else {
-		body, err = json.Marshal(messages[0])
-	}
-	return body, bootstrap, err == nil
 }

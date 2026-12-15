@@ -55,13 +55,6 @@ func (s *Service) AgentDispatch(ctx context.Context, caller contract.Principal, 
 	if problem != nil {
 		return response, problem
 	}
-	dispatched, err := s.store.AgentDispatched(ctx, session.ID, req)
-	if errors.Is(err, store.ErrNotFound) {
-		return response, &contract.Error{Code: contract.ErrNotFound, Message: "agent attempt or workspace is no longer current"}
-	}
-	if err != nil {
-		return response, failure(err)
-	}
 	body, err := json.Marshal(req)
 	if err != nil {
 		return response, invalid(err.Error())
@@ -73,24 +66,65 @@ func (s *Service) AgentDispatch(ctx context.Context, caller contract.Principal, 
 		admission = context.WithoutCancel(ctx)
 		links = admission
 	}
-	relay, start, problem := s.relays.join(admission, links, session.ID, req.Turn.ID, sha256.Sum256(body), dispatched)
-	if problem != nil {
-		return response, problem
-	}
-	if start {
-		go func() {
-			answer, problem := s.dispatchAgent(relay, caller, session, req)
-			s.relays.finish(relay, answer, problem)
-		}()
-	}
-	defer s.relays.leave(relay)
-	select {
-	case <-ctx.Done():
-		return response, failure(ctx.Err())
-	case <-relay.done:
-		return relay.answer, relay.problem
+	digest := sha256.Sum256(body)
+	for {
+		dispatched, err := s.store.AgentDispatched(ctx, session.ID, req)
+		if errors.Is(err, store.ErrNotFound) {
+			return response, &contract.Error{Code: contract.ErrNotFound, Message: "agent attempt or workspace is no longer current"}
+		}
+		if err != nil {
+			return response, failure(err)
+		}
+		// A slot can open before the first compute GET after an engine
+		// restart. Wait on the original POST, not a relay that outlives its
+		// caller. An admitted attempt can always rejoin or collect its answer.
+		if !dispatched {
+			handle, p := s.lockSession(ctx, session.ID)
+			if p != nil {
+				return response, p
+			}
+			changed := handle.WaitForWorkspace()
+			handle.Unlock()
+			if changed != nil {
+				select {
+				case <-ctx.Done():
+					return response, failure(ctx.Err())
+				case <-changed:
+					continue
+				}
+			}
+			if ctx.Err() != nil {
+				return response, failure(ctx.Err())
+			}
+		}
+		relay, start, problem := s.relays.join(admission, links, session.ID, req.Turn.ID, digest, dispatched)
+		if problem != nil {
+			return response, problem
+		}
+		if start {
+			go func() {
+				answer, problem := s.dispatchAgent(relay, caller, session, req)
+				s.relays.finish(relay, answer, problem)
+			}()
+		}
+
+		select {
+		case <-ctx.Done():
+			s.relays.leave(relay)
+			return response, failure(ctx.Err())
+		case <-relay.done:
+			s.relays.leave(relay)
+			if relay.problem == workspaceChangedBeforeBinding {
+				continue
+			}
+			return relay.answer, relay.problem
+		}
 	}
 }
+
+// Internal only. Never retry an ambiguous worker response, only a workspace
+// change observed between the caller's wait and the binding transaction.
+var workspaceChangedBeforeBinding = &contract.Error{Code: contract.ErrUnavailable, Message: "workspace disconnected before agent binding"}
 
 func (s *Service) dispatchAgent(relay *agentRelay, caller contract.Principal, session store.Session, req contract.AgentDispatchRequest) (contract.AgentDispatchResponse, *contract.Error) {
 	var response contract.AgentDispatchResponse

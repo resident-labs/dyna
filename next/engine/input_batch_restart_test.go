@@ -15,7 +15,7 @@ func TestInputBatchEngineRestartKeepsOriginalDeadline(t *testing.T) {
 	r.s.batchTimer = timer
 	ctx, cancel := context.WithCancel(r.ctx)
 	caller := asSession(r.lead)
-	ch, p := r.s.BoxChannel(ctx, caller, "")
+	ch, p := r.s.BoxChannel(contract.WithComputeCoreReady(ctx, true), caller, "")
 	if p != nil {
 		cancel()
 		t.Fatal(p)

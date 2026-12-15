@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
@@ -33,84 +32,12 @@ func directTurn(t *testing.T) (*Service, private.Conversation, contract.TurnID) 
 		t.Fatal(err)
 	}
 	event.Time = event.Time.Add(time.Second)
-	d, err := s.dispatchConversation(ctx, sid, "turn_direct", event, false, false, "")
+	d, err := s.dispatchConversation(contract.WithComputeCoreReady(ctx, true), sid, "turn_direct", event, false, false, "")
 	if err != nil || d.Turn != "turn_direct" {
 		t.Fatalf("dispatch %s: %v", d.Turn, err)
 	}
 	c := private.Conversation{Session: sid, Room: room, Generation: d.Conversation.Generation, Workspace: d.Conversation.Workspace, Activation: activation, Model: d.Conversation.Model}
 	return s, c, d.Turn
-}
-
-// No compute channel exists in this fixture. The parent can hear about a
-// failure without giving a stale or replaced workspace any new authority.
-func TestRuntimeDirectPostWithoutCompute(t *testing.T) {
-	for _, state := range []contract.BoxState{contract.BoxLost, contract.BoxFailed} {
-		t.Run(string(state), func(t *testing.T) {
-			s, c, turn := directTurn(t)
-			ctx := t.Context()
-			session, err := s.store.Session(ctx, c.Session)
-			if err != nil {
-				t.Fatal(err)
-			}
-			b, err := s.store.Box(ctx, session.Box)
-			if err != nil {
-				t.Fatal(err)
-			}
-			event, err := s.engineEvent(c.Room, contract.BoxChanged{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := s.store.TransitionBox(ctx, b, state, "offline", event); err != nil {
-				t.Fatal(err)
-			}
-			post := func(s *Service, binding private.Conversation, call, args string) contract.ToolResult {
-				t.Helper()
-				server := api.New(newBoxService(s), nil)
-				server.SetConversations(s)
-				h := server.Conversation(binding, nil, func() {})
-				req := contract.ToolRequest{Turn: turn, Tool: "mcp__dyna__post", Call: call, Root: "script", Args: json.RawMessage(args)}
-				data, err := json.Marshal(req)
-				if err != nil {
-					t.Fatal(err)
-				}
-				limited, cancel := context.WithTimeout(ctx, 2*time.Second)
-				defer cancel()
-				r := httptest.NewRequestWithContext(limited, http.MethodPost, "/v1/tool.call", bytes.NewReader(data))
-				r.Header.Set(contract.TurnHeader, string(turn))
-				w := httptest.NewRecorder()
-				h.ServeHTTP(w, r)
-				var out contract.ToolResult
-				if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &out) != nil {
-					t.Fatalf("%d: %s", w.Code, w.Body)
-				}
-				return out
-			}
-			const text = `{"text":"compute is offline","mentions":["parent"]}`
-			if got := post(s, c, "first", text); got.Error != "" || got.IsError {
-				t.Fatalf("post: %+v", got)
-			}
-			next := New(s.store, fakeBoxes{}, s.profiles, s.now)
-			for _, service := range []*Service{s, next} {
-				if got := post(service, c, "first", text); !got.IsError || len(got.Content) == 0 || !strings.Contains(got.Content[0].Text, "unknown") {
-					t.Fatalf("replayed: %+v", got)
-				}
-			}
-			if got := post(s, c, "second", text); got.IsError || got.Error != "" {
-				t.Fatalf("another nested post: %+v", got)
-			}
-			if got := post(s, c, "file", `{"text":"file","paths":["/box/a"]}`); !got.IsError {
-				t.Fatalf("workspace call: %+v", got)
-			}
-			stale := c
-			stale.Workspace = "replaced"
-			if got := post(s, stale, "stale", text); !got.IsError {
-				t.Fatalf("stale binding posted: %+v", got)
-			}
-			if got := s.computePending(c.Session); got != 0 {
-				t.Fatalf("%d compute calls", got)
-			}
-		})
-	}
 }
 
 func TestRuntimeSealJoinsDirectCalls(t *testing.T) {
@@ -167,6 +94,12 @@ func (h *drainingResumeHost) Resume(_ context.Context, _ private.Activation, _ c
 	return nil
 }
 
+type resumedWorkspace struct{ *Service }
+
+func (s resumedWorkspace) Compute(_ context.Context, _ private.Conversation, call contract.ComputeCall) (contract.ComputeAnswerRequest, *contract.Error) {
+	return contract.ComputeAnswerRequest{Tool: &contract.ToolResult{Content: []contract.ToolContent{{Type: "text", Text: call.Tool.Tool}}}}, nil
+}
+
 func TestDrainStartsWithTheGrantedTurnOnStrictResume(t *testing.T) {
 	for _, mode := range []string{"warm", "fresh-hello"} {
 		t.Run(mode, func(t *testing.T) {
@@ -184,7 +117,7 @@ func TestDrainStartsWithTheGrantedTurnOnStrictResume(t *testing.T) {
 			}
 			d := model.NewDrain()
 			server := api.New(newBoxService(s), nil)
-			server.SetConversations(s)
+			server.SetConversations(resumedWorkspace{s})
 			server.SetConversationDrain(d)
 			entered := false
 			host := &drainingResumeHost{resumeHandler: func(h http.Handler) {
@@ -212,15 +145,15 @@ func TestDrainStartsWithTheGrantedTurnOnStrictResume(t *testing.T) {
 				if _, rounds, _ := d.Pending(); rounds != 1 {
 					t.Fatalf("warm resume has %d open rounds", rounds)
 				}
-				request := contract.ToolRequest{Turn: turn, Tool: "mcp__dyna__post", Call: "resumed", Args: json.RawMessage(`{"text":"once","mentions":["parent"]}`)}
+				request := contract.ToolRequest{Turn: turn, Tool: "bash", Call: "resumed", Args: json.RawMessage(`{"command":"pwd"}`)}
 				raw, _ := json.Marshal(request)
 				r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/tool.call", bytes.NewReader(raw))
 				r.Header.Set(contract.TurnHeader, string(turn))
 				w := httptest.NewRecorder()
 				h.ServeHTTP(w, r)
 				var result contract.ToolResult
-				if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Error != "" || result.IsError {
-					t.Fatalf("direct call: %d %s", w.Code, w.Body)
+				if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Error != "" || result.IsError || len(result.Content) != 1 || result.Content[0].Text != "bash" {
+					t.Fatalf("workspace call: %d %s", w.Code, w.Body)
 				}
 				select {
 				case <-done:
@@ -229,7 +162,7 @@ func TestDrainStartsWithTheGrantedTurnOnStrictResume(t *testing.T) {
 				}
 			}}
 			s.SetRuntime(ctx, ctx, host, server.Conversation)
-			if err := s.runtimeTarget(session, "", current).serve(ctx, nil); err != nil || !entered {
+			if err := s.runtimeTarget(session, "", current).serve(ctx, nil, new(runtimeAdmission)); err != nil || !entered {
 				t.Fatalf("strict resume: %v, entered=%v", err, entered)
 			}
 			select {

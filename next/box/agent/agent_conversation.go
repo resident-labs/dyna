@@ -73,7 +73,7 @@ func serveAgentTurns(ctx context.Context, client *Client, hello contract.Runtime
 					return errors.New("agent turn does not match this generation")
 				}
 				// Both workspace adapters reserve nil for main-session defaults.
-				if len(m.Tools) == 0 {
+				if !validAgentTools(m.Tools) {
 					return errors.New("workflow needs explicit workspace tool grants")
 				}
 				if m.ID == last {

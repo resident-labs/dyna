@@ -119,7 +119,15 @@ func Run(ctx context.Context, cfg Config) error {
 	if err != nil {
 		return err
 	}
-	st, err := store.Open(cfg.Data)
+	layout := box.Layout{Data: cfg.Data, HostData: cfg.HostData}
+	boxCtx, stopBoxes := context.WithCancel(ctx)
+	defer stopBoxes()
+	boxes := &Boxes{Runtime: cfg.Runtime, Layout: layout, Version: cfg.Version, Context: boxCtx}
+	binary, err := boxes.binarySum()
+	if err != nil {
+		return fmt.Errorf("hash binary: %w", err)
+	}
+	st, err := store.OpenForEngine(ctx, cfg.Data, store.RuntimeMajor, binary)
 	if err != nil {
 		return err
 	}
@@ -127,7 +135,7 @@ func Run(ctx context.Context, cfg Config) error {
 	if err := st.CheckWorkflowArchive(ctx); err != nil {
 		return err
 	}
-	layout := box.Layout{Data: cfg.Data, HostData: cfg.HostData}
+	boxes.Store, boxes.HeartbeatStore = st, st
 	supervisor := &providerhost.Supervisor{Layout: layout, Binary: executable, ActivationServes: st.ActivationServes, ProviderDemand: st.ProviderDemand}
 	if err := st.ResetEngineHosts(ctx); err != nil {
 		return fmt.Errorf("reset host identity: %w", err)
@@ -158,6 +166,9 @@ func Run(ctx context.Context, cfg Config) error {
 	if err != nil {
 		return err
 	}
+	if err := engine.UpgradeRuntimes(ctx, st, supervisor, store.RuntimeMajor, binary); err != nil {
+		return fmt.Errorf("complete runtime upgrade: %w", err)
+	}
 	var key [32]byte
 	if _, err := rand.Read(key[:]); err != nil {
 		return err
@@ -172,16 +183,9 @@ func Run(ctx context.Context, cfg Config) error {
 	shutdown.cleanup("proxy context", stopProxy)
 	done := make(chan struct{})
 	drain := model.NewDrain()
-	boxCtx, stopBoxes := context.WithCancel(ctx)
-	defer stopBoxes()
-	boxes := &Boxes{Store: st, HeartbeatStore: st, Runtime: cfg.Runtime, Layout: layout, Version: cfg.Version, Context: boxCtx}
 	service := engine.New(st, boxes, profiles, time.Now)
 	service.SetLayout(layout)
 	service.MigrateBrowsers(ctx)
-	binary, err := boxes.binarySum()
-	if err != nil {
-		return fmt.Errorf("hash binary: %w", err)
-	}
 	service.SetBinary(binary)
 	service.SetMaxDepth(cfg.SessionMaxDepth)
 	service.Reconciler().SetHostMemory(boxes.hostMemory)
@@ -289,6 +293,7 @@ func Run(ctx context.Context, cfg Config) error {
 		Service: service, boxes: boxes, quotas: quotas,
 		AccountActions: accounts, Search: search,
 	}, nil)
+	apiServer.SetRuntimeMaintenance(st, binary)
 	apiServer.SetLocalModelRoute(drain.Wrap(proxy.Local(st, accounts.LocalPolicy())))
 	apiServer.SetConversationDrain(drain)
 	// Keep the worker transports alive through the same bounded drain as

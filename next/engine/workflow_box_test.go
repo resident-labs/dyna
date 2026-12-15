@@ -309,6 +309,7 @@ func (c *realCrew) boot(id contract.BoxID) {
 		c.t.Fatal(err)
 	}
 	mounts := []box.Mount{
+		realCatalogMount(c.t, id),
 		{HostPath: c.layout.HostSocketFolder(id), BoxPath: "/run/dyna/engine", ReadOnly: true},
 		{HostPath: c.layout.HostBin(), BoxPath: "/opt/dyna/bin", ReadOnly: true},
 		{HostPath: c.layout.HostCache(), BoxPath: "/box/cache"},

@@ -4,16 +4,19 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/coder/websocket"
 	"io"
 	"net/http"
+	"net/url"
 	"reflect"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/resident-labs/dyna/contract"
@@ -25,10 +28,11 @@ import (
 )
 
 type API struct {
-	service Service
-	methods map[contract.Method]method
-	Build   string
-	Restart *contract.EngineRestart
+	service     Service
+	maintenance func(context.Context, MaintenanceRequest) (store.RuntimeTicket, *contract.Error)
+	methods     map[contract.Method]method
+	Build       string
+	Restart     *contract.EngineRestart
 	// RoomName names a room, so a session that names its own room by name acts in it.
 	RoomName   func(contract.RoomID) contract.RoomName
 	model      func(Caller) http.Handler
@@ -78,12 +82,12 @@ func (a *API) SetGitHubRoomRead(route func(contract.RoomID) http.Handler) { a.gi
 // SetGHRoute configures the stock GitHub CLI proxy on authenticated box sockets.
 func (a *API) SetGHRoute(route func(contract.RoomID) http.Handler) { a.gh = route }
 
-func (a *API) githubTools(c Caller, w http.ResponseWriter, r *http.Request, readOnly, work bool) {
+func (a *API) githubRead(c Caller, w http.ResponseWriter, r *http.Request) {
 	var handler http.Handler
 	if held, ok := a.service.(interface{ GitHubTools() http.Handler }); ok {
 		handler = held.GitHubTools()
 	}
-	a.serveGitHub(c, w, r, handler, readOnly, work)
+	a.serveGitHub(c, w, r, handler, true, true)
 }
 
 // MCP and stock gh both get the socket's identity and current grant, never one from the request.
@@ -434,13 +438,43 @@ func (a *API) handler(c Caller) http.Handler {
 			}
 		}
 	})
+	// A failed probe can recover without tearing down the box stream and
+	// its in-flight calls. Each receipt belongs to exactly one open GET on
+	// this box socket. Closing the GET retires it.
+	var recoveries sync.Map
+	mux.HandleFunc("POST /v1/box/channel/ready", func(w http.ResponseWriter, r *http.Request) {
+		if !box(requestCaller(r.Context(), c)) {
+			writeError(w, forbidden())
+			return
+		}
+		ch, ok := recoveries.LoadAndDelete(r.Header.Get(contract.ComputeRecoveryHeader))
+		if !ok {
+			writeError(w, &contract.Error{Code: contract.ErrStale, Message: "workspace probe no longer pending"})
+			return
+		}
+		close(ch.(chan struct{}))
+		w.WriteHeader(http.StatusNoContent)
+	})
 	mux.HandleFunc("GET /v1/box/channel", func(w http.ResponseWriter, r *http.Request) {
 		c := requestCaller(r.Context(), c)
 		if !box(c) {
 			writeError(w, forbidden())
 			return
 		}
-		ctx := contract.WithComputeCoreReady(r.Context(), r.Header.Get(contract.ComputeReadyHeader) == string(contract.ToolModeCore))
+		ctx := contract.WithComputeCoreReady(r.Context(), r.Header.Get(contract.ComputeReadyHeader) == contract.ComputeReadyValue)
+		if reason := r.Header.Get(contract.ComputeFailureHeader); reason != "" {
+			reason, err := url.QueryUnescape(reason)
+			if err != nil || len(reason) > 4096 || r.Header.Get(contract.ComputeWorkspaceHeader) == "" {
+				writeError(w, invalid())
+				return
+			}
+			recovered := make(chan struct{})
+			key := rand.Text()
+			recoveries.Store(key, recovered)
+			defer recoveries.Delete(key)
+			w.Header().Set(contract.ComputeRecoveryHeader, key)
+			ctx = contract.WithComputeFailure(ctx, r.Header.Get(contract.ComputeWorkspaceHeader), reason, recovered)
+		}
 		ch, err := a.service.BoxChannel(ctx, c.Principal, r.URL.Query().Get("binary"))
 		if err != nil {
 			writeError(w, err)
@@ -516,17 +550,16 @@ func (a *API) handler(c Caller) http.Handler {
 		}
 	}
 	if box(c) {
-		for _, path := range []string{"/github/", contract.GitHubAgyPath, contract.GitHubReadPath} {
-			mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
-				a.githubTools(c, w, r, path == contract.GitHubReadPath, true)
-			})
-		}
+		mux.HandleFunc(contract.GitHubReadPath, func(w http.ResponseWriter, r *http.Request) { a.githubRead(c, w, r) })
 		mux.HandleFunc(contract.AgyExitPath, func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("X-Dyna-Exit", "Antigravity in boxes is retired; use a PiG profile")
 			w.WriteHeader(http.StatusForbidden)
 		})
 	}
 	// Never on the web listener, which Connect carries off the host.
+	if owner(c) && !c.Web && a.maintenance != nil {
+		runCall(mux, RuntimeMaintenance, a.maintenance)
+	}
 	if owner(c) && !c.Web && a.localModel != nil {
 		mux.Handle("/model/", a.localModel)
 	}
@@ -658,6 +691,7 @@ func (a *API) table() map[contract.Method]method {
 		}
 		return a.web.login(ctx, p, req)
 	})
+	call(t, contract.MethodContextPrompt, a.service.ContextPrompt)
 	call(t, contract.MethodContextSnapshot, a.service.ContextSnapshot)
 	call(t, contract.MethodTaskStart, a.service.TaskStart)
 	call(t, contract.MethodTaskList, a.service.TaskList)
@@ -1111,7 +1145,7 @@ func decodeBody[Req any](body io.Reader) (*Req, *contract.Error) {
 // streamBoxMessages flushes one NDJSON line per message. Closing the channel
 // or requesting a drain ends the response normally. A disconnect, reset or
 // failed write returns the reason the reader went away.
-func streamBoxMessages(w http.ResponseWriter, r *http.Request, ch <-chan contract.BoxMessage, drain <-chan struct{}, admit func(*contract.BoxMessageBody) *contract.Error) error {
+func streamBoxMessages(w http.ResponseWriter, r *http.Request, ch <-chan contract.BoxMessage, drain <-chan struct{}, admit func(contract.BoxMessageBody) *contract.Error) error {
 	w.Header().Set("Content-Type", "application/x-ndjson")
 	w.WriteHeader(http.StatusOK)
 	flusher := http.NewResponseController(w)
@@ -1130,7 +1164,7 @@ func streamBoxMessages(w http.ResponseWriter, r *http.Request, ch <-chan contrac
 				return nil
 			}
 			if admit != nil {
-				if problem := admit(&message.Body); problem != nil {
+				if problem := admit(message.Body); problem != nil {
 					if problem.Code == contract.ErrStale {
 						continue
 					}

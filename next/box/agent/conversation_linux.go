@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"syscall"
 	"time"
 
@@ -21,7 +20,6 @@ import (
 	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/box/compute"
 	"github.com/resident-labs/dyna/box/dynaext"
-	"github.com/resident-labs/dyna/box/dynamcp"
 	"github.com/resident-labs/dyna/box/provider"
 	"github.com/resident-labs/dyna/box/sandboxmcp"
 	"github.com/resident-labs/dyna/contract"
@@ -81,29 +79,13 @@ func (w conversationWorker) run(ctx context.Context, link *http.Client) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	client := newClient(link)
-	advertised := string(contract.ToolModeLegacy) + "," + string(contract.ToolModeCore)
-	if w.resume {
-		// Pin mode per conversation HOME: cold reopen preserves the established mode
-		// (defaulting to legacy for pre-cutover HOMEs) and never flips an existing HOME.
-		advertised = string(establishedToolMode(home))
-	}
-	hello, err := client.runtimeHello(ctx, advertised)
+	hello, err := client.runtimeHello(ctx)
 	if err == context.Canceled { // Retired before a harness was launched.
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if w.resume {
-		if want := establishedToolMode(home); want != hello.ToolMode {
-			return fmt.Errorf("cannot reopen %s conversation in %s mode", want, hello.ToolMode)
-		}
-	} else {
-		if err := saveEstablishedToolMode(home, hello.ToolMode); err != nil {
-			return err
-		}
-	}
-	client.toolMode = hello.ToolMode
 	if err := ai.ConfigureHTTPDispatcher(int(contract.ModelWireIdleTimeout.Milliseconds())); err != nil {
 		return err
 	}
@@ -140,9 +122,8 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 	runner.Attach = func(ctx context.Context, input contract.TurnInput) (contract.TurnInput, error) {
 		return remote.Attach(ctx, runner.Turn(), input)
 	}
-	interrupts := dynaext.NewInterrupts()
+
 	runner.Steered = func(sender contract.Interrupt) {
-		interrupts.Send(sender)
 		// Do not block stop or steer handling on a disconnected box.
 		limited, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
@@ -150,46 +131,18 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 			log.Printf("step aside: %v", err)
 		}
 	}
-	coreMode := hello.ToolMode == contract.ToolModeCore
 	mux := http.NewServeMux()
-	var dyna *dynamcp.Server
 	var sandbox *sandboxmcp.Server
-	var discovery *toolDiscovery
-	if !coreMode {
-		dyna, err = remote.Dyna(hello.Discord, runner.Turn)
-		if err != nil {
-			return nil, err
-		}
-	}
+
 	if hello.Harness != contract.HarnessPig {
 		sandbox = sandboxmcp.New(remote, runner.Turn, nil)
-		if coreMode && hello.Harness == contract.HarnessAgy {
+		if hello.Harness == contract.HarnessAgy {
 			sandbox.EnableCoreTools()
 		}
 		mux.Handle(agySandboxPath, sandbox)
-		if !coreMode {
-			if hello.Harness == contract.HarnessAgy {
-				discovery = newToolDiscovery(client.http, hello, sandbox, runner.Turn, contract.GitHubAgyPath)
-			} else {
-				// Vibe discovers tools natively. Only direct Dyna help is observable,
-				// so expose no sandbox search and no remote discovery paths here.
-				discovery = &toolDiscovery{turn: runner.Turn, local: map[string][]sandboxmcp.Tool{}}
-			}
-			for _, tool := range dyna.Tools() {
-				schema, _ := json.Marshal(tool.InputSchema)
-				discovery.local["dyna"] = append(discovery.local["dyna"], sandboxmcp.Tool{Name: tool.Name, Description: tool.Description, InputSchema: schema})
-			}
-			dyna.OnHelp = func(tool string) { discovery.note("dyna", tool) }
-			mux.Handle(agyDynaPath, dyna.Agy())
-		}
-	} else if !coreMode {
-		mux.Handle("/dyna/", dyna)
 	}
 	var server *conversationServer
 	if hello.Harness == contract.HarnessVibe {
-		if !coreMode {
-			grantMCP(mux, client, hello, contract.GitHubAgyPath)
-		}
 		server, err = serveScoped(ctx, runner.ModelPin, mux)
 	} else {
 		server, err = serveConversation(ctx, client.http, runner.ModelPin, mux)
@@ -219,11 +172,7 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 			return nil, err
 		}
 		writeModels := func(models []contract.TextOnlyModel) error {
-			cfg := server.Models(models...)
-			if coreMode {
-				cfg = server.CoreModels(models...)
-			}
-			data, err := json.Marshal(cfg)
+			data, err := json.Marshal(server.Models(models...))
 			if err != nil {
 				return err
 			}
@@ -233,24 +182,6 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 			return nil, err
 		}
 		runner.Models = writeModels
-		mcpConfigPath := filepath.Join(agentDir, "mcp.json")
-		if coreMode {
-			// Remove any legacy pi/mcp.json retained in a reopened HOME so PiG cannot load stale MCP servers.
-			_ = os.Remove(mcpConfigPath)
-		} else {
-			d := pig.DynaServer(dyna.Description(), !hello.Root)
-			d.URL, d.Headers = server.URL+"/dyna/", server.Headers
-			servers := server.roomMCP(hello.MCP)
-			servers["dyna"] = d
-			if _, taken := servers["github"]; hello.GitHub && !taken {
-				github := pig.GitHubServer()
-				github.URL, github.Headers = server.URL+"/github/", server.Headers
-				servers["github"] = github
-			}
-			if err := pig.WriteMCPConfig(mcpConfigPath, servers); err != nil {
-				return nil, err
-			}
-		}
 		marker := filepath.Join(home, "handoff-gen")
 		// The file we just opened will be the first turn's conversation.
 		// Bind supplies the text, not a second native session.
@@ -276,26 +207,15 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 			return data, nil
 		}
 		completed := &taskCompletedTracker{}
-		pigCfg := pig.Config{
+		session, err := pig.Open(ctx, pig.Config{
 			Dir: cwd, AgentDir: agentDir, SessionDir: sessions, Model: hello.Model, CompactTokens: hello.CompactTokens,
 			Instructions: hello.Instructions, ModelInstructions: hello.ModelInstructions, Notice: notice, RestoreSkills: client.restoreSkills,
-			New: resume == "", Resume: resume, Bare: true, SkipBuiltinTools: true,
-		}
-		if coreMode {
-			pigCfg.CoreTools = true
-			pigCfg.Tools = slices.Clone(contract.CoreTools)
-			pigCfg.TaskCompleted = completed.Completed
-			pigCfg.Extensions = []extension.InlineExtension{dynaext.Workspace(dynaext.Config{
-				Tools: remote, Turn: runner.Turn, ReadImage: readImage, Interrupts: interrupts, OnTaskCompleted: completed.Record,
-			})}
-		} else {
-			pigCfg.MCPDir = agentDir
-			pigCfg.TaskCompleted = func(turn contract.TurnID) bool { return dyna.TaskCompleted(turn) || completed.Completed(turn) }
-			pigCfg.Extensions = []extension.InlineExtension{dynaext.Extension(dynaext.Config{
-				Tools: remote, Dyna: dyna, Turn: runner.Turn, ReadImage: readImage, Interrupts: interrupts, OnTaskCompleted: completed.Record,
-			})}
-		}
-		session, err := pig.Open(ctx, pigCfg)
+			New: resume == "", Resume: resume, Bare: true, Tools: contract.CoreTools, SkipBuiltinTools: true,
+			TaskCompleted: completed.Completed,
+			Extensions: []extension.InlineExtension{dynaext.Workspace(dynaext.Config{
+				Tools: remote, Turn: runner.Turn, ReadImage: readImage, OnTaskCompleted: completed.Record,
+			})},
+		})
 		if err != nil {
 			return nil, err
 		}
@@ -315,25 +235,18 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 		}
 		c.native = hs
 	case contract.HarnessAgy, contract.HarnessVibe:
-		servers := []acp.MCPServer{{Name: "sandbox", URL: server.URL + agySandboxPath, Headers: server.Headers}}
-		if !coreMode {
-			servers = append([]acp.MCPServer{{Name: "dyna", URL: server.URL + agyDynaPath, Headers: server.Headers}}, servers...)
-			servers = append(servers, server.acpMCP(hello, contract.GitHubAgyPath)...)
+		servers := []acp.MCPServer{
+			{Name: "sandbox", URL: server.URL + agySandboxPath, Headers: server.Headers},
 		}
+
 		startup, cancel := context.WithTimeout(ctx, box.SessionStartupBudget)
 		defer cancel()
 		if hello.Harness == contract.HarnessVibe {
 			cfg := w.vibeConfig(hello, home, cwd, sessions, resume, servers)
 			cfg.ReadFiles, cfg.Activity, cfg.Finished = remote.ReadFiles, activity.set, activity.finish
 			cfg.RestoreSkills = client.restoreSkills
-			if !coreMode && discovery != nil {
-				cfg.RestoreToolHelp = discovery.help
-			}
 			h, err := vibe.Prepare(cfg)
 			if err == nil {
-				if !coreMode && discovery != nil {
-					discovery.loaded = h.RecordToolHelp
-				}
 				sandbox.BindImageCheck(h.Vision)
 				err = h.Connect(startup)
 			}
@@ -350,15 +263,9 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 			break
 		}
 		cfg := w.agyConfig(hello, home, cwd, sessions, resume, servers)
-		cfg.CoreTools = coreMode
-		if coreMode {
-			cfg.GitHub = false
-		}
+		cfg.SessionPrefix = hello.SessionPrefix
 		cfg.Notice, cfg.ReadFiles, cfg.SearchWeb = notice, remote.ReadFiles, hello.SearchWeb
 		cfg.RestoreSkills = client.restoreSkills
-		if !coreMode && discovery != nil {
-			cfg.RestoreToolHelp = discovery.help
-		}
 		session, err := startAgySession(startup, cfg, activity)
 		if err == agy.ErrStateLost {
 			transcript.forgetConversation()
@@ -367,9 +274,7 @@ func (w conversationWorker) open(ctx context.Context, client *Client, hello cont
 		if err != nil {
 			return nil, err
 		}
-		if !coreMode && discovery != nil {
-			discovery.loaded = session.RecordToolHelp
-		}
+
 		sandbox.BindAgy(session.Harness)
 		reporter.stateLost = session.StateLost
 		c.native = session
@@ -473,47 +378,23 @@ func (r handoffRecord) settled() bool {
 	return r.Bound && (r.Status == handoffAccepted || r.Status == handoffCleared)
 }
 
-const toolModeMarker = "tool-mode"
-
-func establishedToolMode(home string) contract.ToolMode {
-	data, err := os.ReadFile(filepath.Join(home, toolModeMarker))
-	if err != nil {
-		return contract.ToolModeLegacy
-	}
-	return contract.ParseToolMode(strings.TrimSpace(string(data)))
-}
-
-func saveEstablishedToolMode(home string, mode contract.ToolMode) error {
-	if mode == "" {
-		mode = contract.ToolModeLegacy
-	}
-	return os.WriteFile(filepath.Join(home, toolModeMarker), []byte(string(mode)+"\n"), 0o600)
-}
-
-func (c *Client) runtimeHello(ctx context.Context, modes ...string) (contract.RuntimeHello, error) {
+func (c *Client) runtimeHello(ctx context.Context) (contract.RuntimeHello, error) {
 	var hello contract.RuntimeHello
 	var delay backoff
-	advertisedModes := string(contract.ToolModeLegacy) + "," + string(contract.ToolModeCore)
-	if len(modes) > 0 && modes[0] != "" {
-		advertisedModes = modes[0]
-	}
 	for {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://dyna"+contract.RuntimeHelloPath, nil)
 		if err != nil {
 			return hello, err
 		}
-		req.Header.Set(contract.ToolModesHeader, advertisedModes)
 		// A dropped response is as retryable as a failed dial. Decode once,
 		// only after a complete read; malformed grants are terminal.
 		var body []byte
-		var modeHeader string
 		resp, err := c.http.Do(req)
 		if err == nil {
 			if resp.StatusCode != http.StatusOK {
 				defer resp.Body.Close()
 				return hello, refusal("runtime hello", resp)
 			}
-			modeHeader = resp.Header.Get(contract.ToolModeHeader)
 			body, err = io.ReadAll(io.LimitReader(resp.Body, outgoingLimit))
 			resp.Body.Close()
 		}
@@ -526,7 +407,6 @@ func (c *Client) runtimeHello(ctx context.Context, modes ...string) (contract.Ru
 		if err := json.Unmarshal(body, &hello); err != nil {
 			return hello, err
 		}
-		hello.ToolMode = contract.ParseToolMode(modeHeader)
 		if hello.Session == "" || hello.Generation == "" || hello.Model.ID == "" {
 			return hello, errors.New("missing runtime conversation binding")
 		}
@@ -592,26 +472,10 @@ func (c conversationReporter) TurnOutput(ctx context.Context, result contract.Tu
 	}
 }
 
-// acpMCP uses exactly the room grant and private headers used for PiG. A
-// room server named github takes precedence over the engine's GitHub route.
-func (s *conversationServer) acpMCP(hello contract.RuntimeHello, githubPath string) []acp.MCPServer {
-	room := s.roomMCP(hello.MCP)
-	servers := make([]acp.MCPServer, 0, len(room)+1)
-	for _, name := range hello.MCP {
-		grant := room[name]
-		servers = append(servers, acp.MCPServer{Name: name, URL: grant.URL, Headers: grant.Headers})
-	}
-	if _, taken := room["github"]; hello.GitHub && !taken {
-		servers = append(servers, acp.MCPServer{Name: "github", URL: s.URL + githubPath, Headers: s.Headers})
-	}
-	return servers
-}
-
 func (w conversationWorker) agyConfig(hello contract.RuntimeHello, home, cwd, sessions, resume string, servers []acp.MCPServer) agy.Config {
 	cfg := agy.Config{
 		Binary: w.agyBinary, Proxy: w.proxy, GeminiDir: filepath.Join(home, "agy"), AccountDir: w.accountDir, Dir: cwd, SessionDir: sessions,
 		Model: hello.Model, Instructions: hello.Instructions, ModelInstructions: hello.ModelInstructions, MCPServers: servers, New: resume == "",
-		GitHub: hello.GitHub,
 	}
 	if resume != "" {
 		cfg.Resume, cfg.HandoffGen = resume, hello.Generation

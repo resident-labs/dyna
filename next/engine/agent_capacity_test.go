@@ -263,7 +263,7 @@ func TestAgentCapacityStopBetweenBindingAndReady(t *testing.T) {
 			if placement == "provider" {
 				turn.Conversation = &bound.ConversationStart
 				go func() {
-					result := r.s.runRemoteAgent(relay, r.owner, turn, runtimeTarget{serve: func(context.Context, <-chan contract.BoxMessage) error {
+					result := r.s.runRemoteAgent(relay, r.owner, turn, runtimeTarget{serve: func(context.Context, <-chan contract.BoxMessage, *runtimeAdmission) error {
 						t.Error("launched after cancellation")
 						return providerhost.ErrCapacity
 					}})
@@ -309,7 +309,7 @@ func TestAgentCapacityBoundAndAmbiguousDisconnect(t *testing.T) {
 		relay, _, _ := s.relays.join(ctx, ctx, "owner", "waiting", [32]byte{}, false)
 		relay.ready = true
 		calls := 0
-		target := runtimeTarget{serve: func(context.Context, <-chan contract.BoxMessage) error {
+		target := runtimeTarget{serve: func(context.Context, <-chan contract.BoxMessage, *runtimeAdmission) error {
 			calls++
 			return providerhost.ErrCapacity
 		}}
@@ -322,7 +322,7 @@ func TestAgentCapacityBoundAndAmbiguousDisconnect(t *testing.T) {
 		relay.ready = true
 		relay.messages <- contract.BoxMessage{Body: contract.AgentTurn{ID: relay.id}}
 		calls = 0
-		target.serve = func(_ context.Context, messages <-chan contract.BoxMessage) error {
+		target.serve = func(_ context.Context, messages <-chan contract.BoxMessage, _ *runtimeAdmission) error {
 			calls++
 			if calls == 1 {
 				<-messages
@@ -372,7 +372,7 @@ func TestAgentShutdownStopsCapacityRetriesNotActiveLinks(t *testing.T) {
 	defer relay.cancel()
 	relay.ready = true
 	calls := 0
-	target := runtimeTarget{serve: func(link context.Context, _ <-chan contract.BoxMessage) error {
+	target := runtimeTarget{serve: func(link context.Context, _ <-chan contract.BoxMessage, _ *runtimeAdmission) error {
 		calls++
 		shutdown()
 		if link.Err() != nil {
@@ -447,7 +447,7 @@ func TestAgentPreflightRetryBoundary(t *testing.T) {
 				defer relay.cancel()
 				relay.ready = true
 				calls := 0
-				target := runtimeTarget{serve: func(context.Context, <-chan contract.BoxMessage) error {
+				target := runtimeTarget{serve: func(context.Context, <-chan contract.BoxMessage, *runtimeAdmission) error {
 					calls++
 					if calls > 3 {
 						t.Fatal("retried terminal loss")

@@ -98,7 +98,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends mesa-vulkan-dri
 USER 1001:1001
 ```
 Run `dyna image show ci-runner` and keep the old folder (show gives file names, not contents). Replace it with
-`dyna image save ci-runner ./dir` (legacy `image` tool if `dyna` is absent). Dyna still sets user, entrypoint,
+`dyna image save ci-runner ./dir`. Dyna still sets user, entrypoint,
 read-only root and network. Hosts build on demand and fall back to the shared image on error; root reads errors
 in `dyna host list` (dyna-admin). Undo by saving the kept folder again or running `dyna image remove ci-runner`.
 
@@ -107,7 +107,7 @@ in `dyna host list` (dyna-admin). Undo by saving the kept folder again or runnin
 Use `gh` (`-R owner/repo`): `gh run list -R owner/repo`, job step status via `gh run view RUN -R owner/repo`, and
 finished logs via `gh run view --job JOB -R owner/repo --log` (running jobs have no logs; if fallback logs show
 `UNKNOWN STEP`, check `gh api repos/owner/repo/actions/runs/RUN/jobs`). Dispatch/rerun/cancel use `gh workflow run`,
-`gh run rerun` and `gh run cancel` with `actions` writes, else ask your parent (if `gh` is absent, use `actions_*`).
+`gh run rerun` and `gh run cancel` with `actions` writes, else ask your parent.
 
 ## When runs look stuck
 

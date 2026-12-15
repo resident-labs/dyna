@@ -221,6 +221,9 @@ func (s *Store) MarkDormantClosing(ctx context.Context, id contract.SessionID, c
 // WakeTerminal reverses a stop when a terminal opens, and tells the box loop, since a stale stop can leave a wake waiting.
 func (s *Store) WakeTerminal(ctx context.Context, id contract.BoxID) error {
 	return s.Write(ctx, func(tx *sql.Tx) error {
+		if s.runtimeFenced() {
+			return ErrRefreshBusy
+		}
 		var session contract.SessionID
 		err := tx.QueryRowContext(ctx, `UPDATE boxes SET want='run' WHERE id=? AND want='stop' RETURNING session`, id).Scan(&session)
 		if errors.Is(err, sql.ErrNoRows) {

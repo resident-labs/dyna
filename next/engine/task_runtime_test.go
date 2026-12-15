@@ -1,18 +1,14 @@
 package engine
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
-	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/contract/private"
-	"github.com/resident-labs/dyna/engine/api"
 	"github.com/resident-labs/dyna/engine/live"
 	"github.com/resident-labs/dyna/engine/store"
 )
@@ -122,21 +118,9 @@ func TestTaskComputeRejectsQueuedWorkButAcceptsOutstandingAnswer(t *testing.T) {
 func TestTaskGoalDoneThroughRuntime(t *testing.T) {
 	s, c, turn := taskRuntimeTurn(t)
 	ctx := t.Context()
-	server := api.New(newBoxService(s), nil)
-	server.SetConversations(s)
-	h := server.Conversation(c, nil, func() {})
-	data, err := json.Marshal(contract.ToolRequest{Turn: turn, Tool: "mcp__dyna__goal", Call: "complete", Args: json.RawMessage(`{"action":"done","summary":"73"}`)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/tool.call", bytes.NewReader(data))
-	r.Header.Set(contract.TurnHeader, string(turn))
-	w := httptest.NewRecorder()
-	h.ServeHTTP(w, r)
-	var out contract.ToolResult
-	var got contract.GoalDoneResponse
-	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &out) != nil || out.IsError || json.Unmarshal(out.Structured, &got) != nil || got.CompletedTurn != turn {
-		t.Fatalf("%d: %s", w.Code, w.Body)
+	got, p := s.GoalDone(ctx, boxCaller(c.Session), contract.GoalDoneRequest{Goal: "g42", Summary: "73"})
+	if p != nil || got.CompletedTurn != turn {
+		t.Fatalf("completion: %+v %v", got, p)
 	}
 	if stopped, err := s.store.StopRequested(ctx, c.Session); err != nil || stopped != turn {
 		t.Fatalf("missing named stop: %q %v", stopped, err)

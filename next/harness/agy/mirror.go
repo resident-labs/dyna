@@ -33,11 +33,10 @@ type sessionMeta struct {
 	SessionID string `json:"sessionId"`
 	Mirror    string `json:"mirror"`
 	// The acknowledged baseline belongs to this native conversation, not the CLI process.
-	// Older mirrors record offers, not acceptance, so a missing baseline starts in full.
-	Sections map[string]string `json:"sections,omitempty"`
+	// Older "sections" used untagged values, so resume them with a full PiG head once.
+	Sections map[string]string `json:"promptSections,omitempty"`
 	Runtime  string            `json:"runtime,omitempty"`
 	Restore  bool              `json:"restoreAfterCompaction,omitempty"`
-	Tools    acp.LoadedTools   `json:"loadedTools,omitempty"`
 	// Handoff is the earlier conversation a fresh session has yet to be given: it stays until agy has accepted the prompt that carried it.
 	Handoff string `json:"handoff,omitempty"`
 	// Gen is the generation of the handoff the session was opened for, pending or delivered.

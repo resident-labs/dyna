@@ -60,7 +60,7 @@ func (r *instructionTransport) Run(ctx context.Context, input []byte, args ...st
 	if r.offline {
 		return nil, errors.New("offline")
 	}
-	if command := args[len(args)-1]; strings.Contains(command, "'podman'") || strings.Contains(command, "dyna-ensure-slice") {
+	if command := args[len(args)-1]; strings.Contains(command, "'podman'") || strings.Contains(command, "dyna-ensure-slice") || fakeMCPHostCommand(command) {
 		return []byte("DYNA-END 00000000000000000000 000\n"), nil
 	}
 	cmd := exec.CommandContext(ctx, "bash", "-c", args[len(args)-1])

@@ -18,8 +18,6 @@ import (
 	"github.com/MichaelKinsy/PiG/coding/extension"
 	"github.com/resident-labs/dyna/box/compute"
 	"github.com/resident-labs/dyna/box/dynaext"
-	"github.com/resident-labs/dyna/box/dynamcp"
-	"github.com/resident-labs/dyna/box/post"
 	"github.com/resident-labs/dyna/box/shell"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/harness/pig"
@@ -253,12 +251,6 @@ func TestPiGBashEndPostAndTaskCompletedFromToolResult(t *testing.T) {
 	dir := t.TempDir()
 	agentDir := pigtest.AgentDir(t, model, "")
 	sessions := t.TempDir()
-	dyna, err := dynamcp.New(func(context.Context, contract.Method, []byte) ([]byte, *contract.Error) {
-		return []byte(`{}`), nil
-	}, nil, post.Preparer{Dir: dir})
-	if err != nil {
-		t.Fatal(err)
-	}
 	completed := &taskCompletedTracker{}
 	disp := computeDispatcherFunc(func(_ context.Context, req contract.ToolRequest) contract.ToolResult {
 		return contract.ToolResult{
@@ -273,8 +265,8 @@ func TestPiGBashEndPostAndTaskCompletedFromToolResult(t *testing.T) {
 		Model: contract.ModelChoice{Provider: contract.ModelProviderAnthropic, ID: "test-model", Thinking: contract.ThinkingLow},
 		New:   true, Bare: true, SkipBuiltinTools: true,
 		TaskCompleted: completed.Completed,
-		Extensions: []extension.InlineExtension{dynaext.Extension(dynaext.Config{
-			Tools: disp, Dyna: dyna, Turn: func() contract.TurnID { return currentTurn }, OnTaskCompleted: completed.Record,
+		Extensions: []extension.InlineExtension{dynaext.Workspace(dynaext.Config{
+			Tools: disp, Turn: func() contract.TurnID { return currentTurn }, OnTaskCompleted: completed.Record,
 		})},
 	})
 	if err != nil {
@@ -525,4 +517,30 @@ func unixHTTPClient(socket string) *http.Client {
 	return &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
 	}}}
+}
+
+func TestContextPromptIsBoundToTheMainShell(t *testing.T) {
+	client := fileClient(t, func(w http.ResponseWriter, r *http.Request) {
+		var req contract.ContextPromptRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Workspace != "here" || req.Turn != "now" {
+			t.Errorf("unbound request %+v: %v", req, err)
+		}
+		_, _ = w.Write([]byte(req.Section))
+	})
+	client.workspace = "here"
+	main := client.sessionCallHandler(&callSignalState{turn: "now"})
+	agent := client.agentSocketHandler("agent")
+	for _, section := range []string{"preamble", "skills"} {
+		request := func(h http.Handler) *httptest.ResponseRecorder {
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/v1/context.prompt", strings.NewReader(`{"turn":"forged","workspace":"other","section":"`+section+`"}`)))
+			return w
+		}
+		if w := request(main); w.Code != http.StatusOK || w.Body.String() != section {
+			t.Fatalf("main: %d %s", w.Code, w.Body.String())
+		}
+		if w := request(agent); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "workflow agents") {
+			t.Fatalf("agent: %d %s", w.Code, w.Body.String())
+		}
+	}
 }

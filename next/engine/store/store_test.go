@@ -67,7 +67,7 @@ func TestFloor(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	_, err = open(dir, schemaVersion+1, "fake-commit", nil)
+	_, err = open(dir, schemaVersion+1, "fake-commit", nil, nil)
 	var e *Error
 	if !errors.As(err, &e) || e.Code != StoreTooOld || !strings.Contains(e.Message, "fake-commit") {
 		t.Fatalf("got %v", err)
@@ -173,7 +173,7 @@ func TestCommitLostToCancelIsNotWriterError(t *testing.T) {
 
 func TestCheckpointDoesNotBlockWrite(t *testing.T) {
 	started, release, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
-	s, err := open(t.TempDir(), floorVersion, floorCommit, func() error { close(started); <-release; return nil })
+	s, err := open(t.TempDir(), floorVersion, floorCommit, func() error { close(started); <-release; return nil }, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

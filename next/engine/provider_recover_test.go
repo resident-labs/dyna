@@ -28,6 +28,10 @@ func (h *lostLinkHost) Resume(context.Context, private.Activation, contract.Sess
 	return h.err
 }
 
+func (h *lostLinkHost) Reattach(context.Context, private.Activation, contract.SessionID, string, http.Handler) error {
+	return h.err
+}
+
 func (h *lostLinkHost) Retire(context.Context, private.Activation, contract.SessionID, string) error {
 	return nil
 }
@@ -75,7 +79,7 @@ func TestLostRuntimeSelfHealsOncePerGeneration(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			d, err := s.dispatchConversation(ctx, sessionID, "t1", startEv, false, false, "")
+			d, err := s.dispatchConversation(contract.WithComputeCoreReady(ctx, true), sessionID, "t1", startEv, false, false, "")
 			if err != nil || d.Conversation.Activation != gen1 {
 				t.Fatalf("dispatch = %+v (err=%v), want activation %+v", d, err, gen1)
 			}
@@ -85,7 +89,7 @@ func TestLostRuntimeSelfHealsOncePerGeneration(t *testing.T) {
 			r.runtimes.mu.Unlock()
 
 			target := s.runtimeTarget(r.sessions[sessionID], "", d.Conversation)
-			if err := target.serve(ctx, nil); !errors.Is(err, providerhost.ErrRuntimeLost) {
+			if err := target.serve(ctx, nil, new(runtimeAdmission)); !errors.Is(err, providerhost.ErrRuntimeLost) {
 				t.Fatalf("first serve = %v, want ErrRuntimeLost", err)
 			}
 			// Concurrent/duplicate ErrRuntimeLost for gen1 coalesces into one restart.

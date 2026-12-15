@@ -193,6 +193,22 @@ func (c *Client) sessionCallHandler(state *callSignalState) http.Handler {
 			return
 		}
 		switch r.URL.Path {
+		case "/v1/" + string(contract.MethodContextPrompt):
+			var req contract.ContextPromptRequest
+			dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, outgoingLimit))
+			dec.DisallowUnknownFields()
+			if err := dec.Decode(&req); err != nil {
+				refuse(w, http.StatusBadRequest, &contract.Error{Code: contract.ErrInvalid, Message: err.Error()})
+				return
+			}
+			req.Turn, req.Workspace = state.turn, c.workspace
+			body, _ := json.Marshal(req)
+			status, hdr, data, err := forwardRaw(r.Context(), r.URL.Path, body, false)
+			if err != nil {
+				refuse(w, http.StatusBadGateway, callProblem(err))
+				return
+			}
+			writeRaw(w, status, hdr, data)
 		case "/v1/" + string(contract.MethodPost):
 			body, err := io.ReadAll(io.LimitReader(r.Body, outgoingLimit))
 			if err != nil {

@@ -48,7 +48,7 @@ func TestConcurrentWorkerScopes(t *testing.T) {
 				allowed = role == "writer"
 			case "/dyna/structured_output":
 				allowed = role == "writer" && req.Params.Arguments.Result.Answer == "ok"
-			case "/dyna/agent":
+			case "/dyna/agent", "/dyna/github_read":
 			default:
 				t.Errorf("unexpected role request %s %s", r.URL.Path, req.Params.Name)
 			}
@@ -91,7 +91,7 @@ func TestConcurrentWorkerScopes(t *testing.T) {
 			}
 			res := start(t, h, "same-turn", input(1, "task: role-check"))
 			gotPrompt := lastPrompt(t, logs[i])
-			if !strings.Contains(gotPrompt, h.cfg.ToolInstructions) || strings.Contains(gotPrompt, askOwnerLine) || strings.Contains(gotPrompt, helpLine) || strings.Contains(gotPrompt, sandboxLine) {
+			if !strings.Contains(gotPrompt, h.cfg.ToolInstructions) || strings.Contains(gotPrompt, transportNote) || strings.Contains(string(logs[i].calls(t, "session/new")[0].Params), "systemPrompt") {
 				t.Fatal(gotPrompt)
 			}
 			var got report

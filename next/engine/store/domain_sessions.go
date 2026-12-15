@@ -240,6 +240,9 @@ func (s *Store) CloseSession(ctx context.Context, id contract.SessionID, event c
 		if _, err := tx.ExecContext(ctx, "UPDATE turns SET ended_at=?,outcome=? WHERE session=? AND ended_at IS NULL", event.Time.UnixMilli(), contract.TurnClosed, id); err != nil {
 			return err
 		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM runtime_checkpoints WHERE session=?", id); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, "DELETE FROM agent_conversations WHERE session=?", id); err != nil {
 			return err
 		}
@@ -380,6 +383,9 @@ func (s *Store) ClearSession(ctx context.Context, session contract.SessionID, ev
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, "DELETE FROM loaded_skills WHERE session=?", session); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM runtime_checkpoints WHERE session=?`, session); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, "DELETE FROM session_handoffs WHERE session=?", session); err != nil {

@@ -9,7 +9,7 @@ import (
 
 func contextCommand(getClient func() client) *cobra.Command {
 	contextCmd := &cobra.Command{Use: "context"}
-	contextCmd.AddCommand(&cobra.Command{Use: "show [SECTION]", Args: cobra.MaximumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+	contextCmd.AddCommand(&cobra.Command{Use: "show [SECTION]", Short: "Show live context or one section in full.", Args: cobra.MaximumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		var section contract.ContextSectionKey
 		if len(args) == 1 {
 			section = contract.ContextSectionKey(args[0])

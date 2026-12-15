@@ -12,6 +12,7 @@ import (
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/contract/private"
 	"github.com/resident-labs/dyna/engine/live"
+	"github.com/resident-labs/dyna/engine/prompt"
 	"github.com/resident-labs/dyna/engine/providerhost"
 	"github.com/resident-labs/dyna/engine/store/storetest"
 )
@@ -32,6 +33,7 @@ type fixtureStream struct {
 
 func (f *fixtureRuntime) Serve(ctx context.Context, _ private.Activation, _ contract.SessionID, _ string, h http.Handler) error {
 	f.links.Add(1)
+	providerhost.LinkReady(ctx)
 	stream := h.(fixtureStream)
 	for {
 		select {
@@ -58,6 +60,11 @@ func (f *fixtureRuntime) Resume(ctx context.Context, a private.Activation, id co
 	default:
 	}
 	return f.Serve(ctx, a, id, g, h)
+}
+
+// A fixture worker is live only while its link is: behind the line it would need a slot.
+func (f *fixtureRuntime) Reattach(context.Context, private.Activation, contract.SessionID, string, http.Handler) error {
+	return providerhost.ErrCapacity
 }
 
 func (f *fixtureRuntime) Retire(context.Context, private.Activation, contract.SessionID, string) error {
@@ -234,7 +241,7 @@ func TestRuntimeFailureNeverReroutesATurnToCompute(t *testing.T) {
 	compute := make(chan contract.BoxMessage, 1)
 	stream := turnStream{handle: h, channel: channel, compute: compute}
 	lost := errors.New("runtime lost")
-	target := runtimeTarget{binding: private.Conversation{Generation: "one", Workspace: "compute"}, serve: func(context.Context, <-chan contract.BoxMessage) error { return lost }}
+	target := runtimeTarget{binding: private.Conversation{Generation: "one", Workspace: "compute"}, serve: func(context.Context, <-chan contract.BoxMessage, *runtimeAdmission) error { return lost }}
 	if err := stream.bind(t.Context(), target); err != nil {
 		t.Fatal(err)
 	}
@@ -284,7 +291,7 @@ func testRuntimeShutdownResume(t *testing.T, h contract.Harness) {
 		s.SetRuntime(lifetime, links, host, func(_ private.Conversation, m <-chan contract.BoxMessage, lost func()) http.Handler {
 			return fixtureStream{messages: m, lost: lost}
 		})
-		compute, problem := s.BoxChannel(ctx, caller, oldBinary)
+		compute, problem := s.BoxChannel(contract.WithComputeCoreReady(ctx, true), caller, oldBinary)
 		if problem != nil {
 			t.Fatal(problem)
 		}
@@ -295,13 +302,12 @@ func testRuntimeShutdownResume(t *testing.T, h contract.Harness) {
 		select {
 		case message := <-host.messages:
 			start := message.Body.(contract.TurnStart)
-			for _, part := range []string{"session: close(session)", "post: send(", `"action":"start"`, `"mentions":["reviewer"]`} {
-				if strings.Contains(start.Instructions, part) != (h == contract.HarnessAgy) {
-					t.Errorf("wrong tool guide for %s: %s", h, part)
-				}
+			if !strings.HasPrefix(start.Instructions, prompt.SessionPrefix+"\n\n") || strings.Contains(start.Instructions, "tool_search") {
+				t.Errorf("wrong five-tool session prefix for %s", h)
 			}
-			if strings.Contains(start.Instructions, "discord: api(") {
-				t.Error("optional Discord tool in the common guide")
+			recovered, p := s.ContextPrompt(ctx, caller, contract.ContextPromptRequest{Section: contract.ContextPreamble, Turn: start.Turn, Workspace: "compute"})
+			if p != nil || len(recovered.Sections) != 1 || recovered.Sections[0].Text != start.Instructions {
+				t.Fatalf("recovered preamble differs from %s turn start: %v", h, p)
 			}
 			return compute, start
 		case message := <-compute:
@@ -318,6 +324,17 @@ func testRuntimeShutdownResume(t *testing.T, h contract.Harness) {
 	defer disconnect()
 	compute, first := connect(s, lifetime, links)
 	binding := private.Conversation{Session: sid, Room: room, Generation: first.Conversation.Generation, Workspace: "compute", Model: first.Model, Activation: activation}
+	hello, problem := s.RuntimeHello(ctx, binding)
+	if problem != nil {
+		t.Fatal(problem)
+	}
+	if h == contract.HarnessAgy {
+		if hello.SessionPrefix != prompt.SessionPrefix || !strings.HasPrefix(first.Instructions, hello.SessionPrefix+"\n\n") || strings.Contains(hello.SessionPrefix, "# Your role") {
+			t.Fatal("native prefix must be the common, role-independent start of the preamble")
+		}
+	} else if hello.SessionPrefix != "" {
+		t.Fatal("only ordinary AGY sessions need an extra native prefix")
+	}
 	if _, p := s.RuntimeDeliveryDone(ctx, binding, first.Turn, contract.DeliveryDoneRequest{Delivery: first.Inputs[0].Delivery}); p != nil {
 		t.Fatal(p)
 	}

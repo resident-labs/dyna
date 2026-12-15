@@ -103,7 +103,39 @@ func (s *Session) ClearRefresh() { s.refresh, s.refreshWake = "", false }
 func (s *Session) Channel() *Channel { return s.channel }
 
 // SetChannel replaces the channel. The caller holds the session lock.
-func (s *Session) SetChannel(channel *Channel) { s.channel = channel }
+func (s *Session) SetChannel(channel *Channel) {
+	s.channel = channel
+	s.notifyWorkspaceChange()
+}
+
+// WaitForWorkspace returns nil when ready. With the session locked, capture
+// this signal before waiting so a reconnect cannot slip past a queued agent.
+func (s *Session) WaitForWorkspace() <-chan struct{} {
+	if s.channel.ComputeCoreReady() {
+		return nil
+	}
+	if s.workspaceChange == nil {
+		s.workspaceChange = make(chan struct{})
+	}
+	return s.workspaceChange
+}
+
+func (s *Session) notifyWorkspaceChange() {
+	if s.workspaceChange != nil {
+		close(s.workspaceChange)
+		s.workspaceChange = nil
+	}
+}
+
+// RecoverWorkspace accepts only the probe of the still-attached channel.
+func (s *Session) RecoverWorkspace(channel *Channel) {
+	if s.channel != channel {
+		return
+	}
+	channel.SetComputeCoreReady(true)
+	s.notifyWorkspaceChange()
+	channel.Wake()
+}
 
 // NewChannel makes a box channel. The caller holds its session lock.
 func NewChannel(stop context.CancelFunc) *Channel {

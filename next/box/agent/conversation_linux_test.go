@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -21,9 +22,7 @@ import (
 
 	"github.com/resident-labs/dyna/box"
 	"github.com/resident-labs/dyna/box/compute"
-	"github.com/resident-labs/dyna/box/mcphttp"
 	"github.com/resident-labs/dyna/box/provider"
-	"github.com/resident-labs/dyna/box/sandboxmcp"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/harness/agy"
 	"github.com/resident-labs/dyna/harness/agy/fakeagent"
@@ -152,8 +151,9 @@ func TestConversationIdle(t *testing.T) {
 
 func TestRunConversationOverHTTP2(t *testing.T) {
 	for _, adapter := range []contract.Harness{contract.HarnessPig, contract.HarnessAgy, contract.HarnessVibe} {
-		t.Run(string(adapter), func(t *testing.T) { testConversation(t, adapter) })
+		t.Run(string(adapter), func(t *testing.T) { testConversation(t, adapter, false) })
 	}
+	t.Run("agy-silent-no-append", func(t *testing.T) { testConversation(t, contract.HarnessAgy, true) })
 }
 
 func fakeAgyWorker(t *testing.T, hello *contract.RuntimeHello) conversationWorker {
@@ -184,7 +184,7 @@ func fakeVibeWorker(t *testing.T, hello *contract.RuntimeHello) conversationWork
 	return conversationWorker{adapter: hello.Harness, vibeBinary: binary, accountDir: account, proxy: "127.0.0.1:1"}
 }
 
-func testConversation(t *testing.T, adapter contract.Harness) {
+func testConversation(t *testing.T, adapter contract.Harness, silent bool) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("PI_CODING_AGENT_DIR", filepath.Join(home, "pi"))
@@ -194,13 +194,11 @@ func testConversation(t *testing.T, adapter contract.Harness) {
 	}
 	t.Chdir(cwd)
 	hello := workerHello()
-	hello.MCP = []string{"fixture"}
+
 	checkout := t.TempDir()
 	tools := compute.New(nil).Bind(contract.ToolScope{Dir: checkout})
 	model := pigtest.NewModel(
 		[]pigtest.Block{{Tool: "read", Input: `{"path":"sample.txt"}`}},
-		[]pigtest.Block{{Tool: "tool_search", Input: `{"query":"mcp__fixture__ping"}`}},
-		[]pigtest.Block{{Tool: "mcp__fixture__ping", Input: `{}`}},
 		[]pigtest.Block{{Text: "first answer"}},
 		[]pigtest.Block{{Text: "second answer"}},
 		[]pigtest.Block{{Text: "third answer"}},
@@ -219,10 +217,16 @@ func testConversation(t *testing.T, adapter contract.Harness) {
 	worker := conversationWorker{adapter: adapter}
 	if adapter == contract.HarnessAgy {
 		worker = fakeAgyWorker(t, &hello)
+		hello.SessionPrefix = contract.SessionRecovery
+		hello.Instructions = hello.SessionPrefix + "\n\n" + hello.Instructions
 		t.Setenv("FAKE_AGY_LOG", filepath.Join(home, "fake.log"))
 		t.Setenv("FAKE_AGY_AUTH_FAIL", "1")
-		prompts[0], prompts[1] = "addon-check", "sandbox-image-help"
-		answers = []string{"addon OK", "image seen", "ok"}
+		prompts[0], prompts[1] = "say ready", "sandbox-image-compact"
+		answers = []string{"ready", "image seen", "ok"}
+		if silent {
+			t.Setenv("FAKE_AGY_NO_APPEND", "1")
+			prompts[1] = "sandbox-image-silent"
+		}
 		if err := os.WriteFile(filepath.Join(checkout, "sample.jpg"), picture.Bytes(), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -232,8 +236,8 @@ func testConversation(t *testing.T, adapter contract.Harness) {
 		if err := os.WriteFile(filepath.Join(checkout, "sample.jpg"), picture.Bytes(), 0600); err != nil {
 			t.Fatal(err)
 		}
-		prompts[0], prompts[1] = "addon-check", "read-picture-help"
-		answers = []string{"addon OK", "red left, blue right", "red left, blue right"}
+		prompts[0], prompts[1] = "say ready", "read-picture-compact"
+		answers = []string{"ready", "red left, blue right", "red left, blue right"}
 	} else {
 		writeSession(t, filepath.Join(cwd, "sample.txt"), "wrong local file")
 		writeSession(t, filepath.Join(cwd, "AGENTS.md"), "wrong local instructions")
@@ -245,8 +249,7 @@ func testConversation(t *testing.T, adapter contract.Harness) {
 	var mu sync.Mutex
 	var transcript []byte
 	var delivered []contract.DeliverySeq
-	var attached, read, called bool
-	addon := fixtureMCP(t, "turn_first", func() { mu.Lock(); called = true; mu.Unlock() })
+	var attached, read bool
 	link := conversationClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.ProtoMajor != 2 {
 			t.Errorf("not HTTP/2: %s", r.Proto)
@@ -275,8 +278,6 @@ func testConversation(t *testing.T, adapter contract.Harness) {
 					panic(http.ErrAbortHandler)
 				}
 			}
-		case "/v1/mcp/fixture/":
-			addon.ServeHTTP(w, r)
 		case "/v1/compute.attach":
 			var input contract.TurnInput
 			decode(&input)
@@ -468,7 +469,8 @@ func testConversation(t *testing.T, adapter contract.Harness) {
 		}
 		start := contract.TurnStart{Turn: turn, Conversation: &contract.ConversationStart{Generation: hello.Generation, Recovery: "fresh worker"}, Inputs: []contract.TurnInput{input}, Model: hello.Model}
 		if adapter == contract.HarnessAgy {
-			start.Instructions = hello.Instructions + "\n\nsession: close(session)"
+			start.Sections = []contract.ContextSection{{Key: "dyna_time", Text: word}}
+			start.Instructions = hello.Instructions
 		}
 		messages <- contract.BoxMessage{Body: start}
 		select {
@@ -484,9 +486,6 @@ func testConversation(t *testing.T, adapter contract.Harness) {
 	}
 	park()
 	mu.Lock()
-	if !called {
-		t.Error("room add-on did not reach the engine")
-	}
 	if !attached || !read {
 		t.Error("the provider did not use compute for the attachment")
 	}
@@ -498,30 +497,77 @@ func testConversation(t *testing.T, adapter contract.Harness) {
 		t.Fatalf("missing binding: %v", err)
 	}
 	if adapter != contract.HarnessPig {
-		// The second prompt loaded help through the real scoped MCP handlers,
-		// then compacted. Its successor is on a newly opened worker.
+		// The third prompt runs on a new worker after a silent or reported summary.
 		wire, err := os.ReadFile(filepath.Join(home, "fake.log"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		// The engine's index reaches AGY on first use and again after
-		// compaction, not on every prompt.
-		if adapter == contract.HarnessAgy && bytes.Count(wire, []byte("session: close(session)")) != 2 {
-			t.Error("missing or repeated tool index")
+		// A silent summary gives us no reason to reset the baseline.
+		// Even after parking, the only change should be the clock.
+		if silent {
+			if bytes.Count(wire, []byte("right compute instructions")) != 1 || bytes.Count(wire, []byte("Changed section dyna_time:")) != 2 || bytes.Contains(wire, []byte("verified skill")) {
+				t.Error("the silent summary lost its baseline or triggered a full restore")
+			}
+		} else if bytes.Count(wire, []byte("verified skill")) != 1 {
+			t.Error("missing or duplicated skill recovery")
 		}
-		if bytes.Count(wire, []byte("verified skill")) != 1 || bytes.Count(wire, []byte(`\"tool\":\"post\"`)) != 1 || bytes.Contains(wire, []byte(`\"tool\":\"read\"`)) != (adapter == contract.HarnessAgy) {
-			t.Error("missing, duplicated or out-of-scope restored context after parking")
+		setups := 0
+		for _, raw := range bytes.Split(bytes.TrimSpace(wire), []byte("\n")) {
+			var msg struct {
+				Method string
+				Params struct {
+					MCPServers []struct{ Name string }
+					Meta       struct {
+						Antigravity struct {
+							SystemPrompt    struct{ Append string }
+							EagerMcpServers []string
+						}
+					} `json:"_meta"`
+				}
+			}
+			if err := json.Unmarshal(raw, &msg); err != nil {
+				t.Fatal(err)
+			}
+			if msg.Method == "session/new" || msg.Method == "session/load" || msg.Method == "session/resume" {
+				servers := msg.Params.MCPServers
+				// A separate tool-free Vibe process warms the cold model catalog.
+				if adapter == contract.HarnessVibe && msg.Method == "session/new" && len(servers) == 0 {
+					continue
+				}
+				if adapter == contract.HarnessAgy {
+					setup := msg.Params.Meta.Antigravity
+					prefixOK := strings.HasPrefix(setup.SystemPrompt.Append, hello.SessionPrefix+"\n\n") && !strings.Contains(setup.SystemPrompt.Append, "test worker")
+					if silent {
+						prefixOK = setup.SystemPrompt.Append == ""
+					}
+					if !prefixOK || !slices.Equal(setup.EagerMcpServers, []string{"sandbox"}) {
+						t.Errorf("%s: wrong session prefix or eager servers: %+v", msg.Method, setup)
+					}
+				}
+				setups++
+				if len(servers) != 1 || servers[0].Name != "sandbox" {
+					t.Errorf("%s servers: %v", msg.Method, servers)
+				}
+			}
+		}
+		if setups < 2 {
+			t.Errorf("expected both new and resumed sandbox setup, got %d", setups)
 		}
 	}
 	if adapter == contract.HarnessPig {
 		requests := model.Requests()
-		if len(requests) != 6 || !strings.Contains(requests[5].AllText(), "first answer") || strings.Count(requests[5].AllText(), "fresh worker") != 1 {
+		if len(requests) != 4 || !strings.Contains(requests[3].AllText(), "first answer") || strings.Count(requests[3].AllText(), "fresh worker") != 1 {
 			t.Fatal("did not retain one native conversation and one recovery")
 		}
-		all := string(requests[0].System) + requests[5].AllText()
-		declarations, _ := json.Marshal(requests[0].Tools)
-		for _, want := range []string{"right compute instructions", "right compute file", "addon OK", hello.Workdir, "mcp__dyna__post", "transcript: read", `"name":"codemode"`} {
-			if !strings.Contains(all+string(declarations), want) {
+		all := string(requests[0].System) + requests[3].AllText()
+		for _, request := range requests {
+			names := requestTools(t, request)
+			if !slices.Equal(names, []string{"bash", "edit", "job", "read", "write"}) {
+				t.Errorf("provider menu: %v", names)
+			}
+		}
+		for _, want := range []string{"right compute instructions", "right compute file", hello.Workdir} {
+			if !strings.Contains(all, want) {
 				t.Errorf("missing %q", want)
 			}
 		}
@@ -594,32 +640,6 @@ func TestConversationRetriesOnlyUnavailableTurnReports(t *testing.T) {
 	if len(calls) != 2 || calls[0] != "/v1/turn.output:turn" || calls[1] != calls[0] {
 		t.Fatalf("calls: %v", calls)
 	}
-}
-
-// fixtureMCP stands in for one installed room server behind the engine grant.
-func fixtureMCP(t *testing.T, turn contract.TurnID, called func()) http.Handler {
-	var transport mcphttp.Transport
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get(conversationHeader) != "" {
-			t.Error("local worker token reached compute")
-		}
-		ping := sandboxmcp.Tool{Name: "ping", Description: "Ping the fixture.", InputSchema: json.RawMessage(`{"type":"object","properties":{}}`)}
-		transport.Serve(w, r, mcphttp.Endpoint{
-			Name: "fixture", Version: "1", Tools: []sandboxmcp.Tool{ping},
-			ParseCall: func(params json.RawMessage) (func(context.Context) mcphttp.Result, bool) {
-				var req struct{ Name string }
-				if json.Unmarshal(params, &req) != nil || req.Name != "ping" {
-					return nil, false
-				}
-				if r.Header.Get(contract.TurnHeader) != string(turn) {
-					t.Error("unscoped room add-on request")
-				}
-				return func(context.Context) mcphttp.Result {
-					called()
-					return mcphttp.Result{Content: []mcphttp.Content{{Type: "text", Text: "addon OK"}}}
-				}, true
-			}})
-	})
 }
 
 func TestRuntimeHelloRetriesAResetButNotAnInvalidBinding(t *testing.T) {

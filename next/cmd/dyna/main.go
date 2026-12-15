@@ -88,7 +88,7 @@ func newRootCmdForScope(scope cliScope) *cobra.Command {
 	root.AddCommand(signingCommand(func() *socketClient { return newClient(socket) }))
 	root.AddCommand(shareCommand(), mcpfsCommand())
 	root.AddCommand(navigationCommands(func() *socketClient { return newClient(socket) })...)
-	root.AddCommand(buildCacheCommand(), stageBinaryCommand())
+	root.AddCommand(buildCacheCommand(), stageBinaryCommand(), runtimeUpgradeCommand(&socket))
 	addEngine(root)
 	addProviderCommands(root)
 	for _, a := range tools.Actions() {

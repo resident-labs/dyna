@@ -723,7 +723,7 @@ func (h *Host) RemoveSlice(ctx context.Context, name string) error {
 func (h *Host) providerMount(m box.Mount) bool {
 	layout := box.Layout{HostData: h.dataDir}
 	src, dest := filepath.Clean(m.HostPath), filepath.Clean(m.BoxPath)
-	return overlaps(src, filepath.Dir(layout.HostAgyBinary())) || overlaps(src, layout.HostVibe()) ||
+	return overlaps(src, filepath.Dir(layout.HostAgyBinary())) || overlaps(src, layout.HostVibe()) || overlaps(src, layout.ProviderScratch()) ||
 		overlaps(dest, "/opt/agy") || overlaps(dest, contract.AgyStateDir) ||
 		overlaps(dest, box.VibeDir) || overlaps(dest, filepath.Dir(provider.VibeEnv))
 }

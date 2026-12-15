@@ -15,9 +15,10 @@ import (
 	"github.com/resident-labs/dyna/engine/store/storetest"
 )
 
+// An admitted turn restarting its worker is paced outside the line.
 func TestRuntimeCapacityRetry(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		var retry runtimeCapacityRetry
+		var retry runtimeAdmission
 		for _, seconds := range []time.Duration{1, 2, 4, 8, 15, 15} {
 			start := time.Now()
 			if !retry.wait(t.Context()) {
@@ -331,7 +332,7 @@ func TestRuntimeAdmissionOnHandoffLink(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			d, err := s.dispatchConversation(ctx, sid, "next", started, false, false, binding.Generation)
+			d, err := s.dispatchConversation(contract.WithComputeCoreReady(ctx, true), sid, "next", started, false, false, binding.Generation)
 			if err != nil || d.Turn != "next" || d.Conversation.Generation != binding.Generation {
 				t.Fatalf("dispatch: %+v %v", d, err)
 			}

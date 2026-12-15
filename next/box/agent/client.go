@@ -58,8 +58,7 @@ type Client struct {
 	mcpInvoke    func(ctx context.Context, auth contract.MCPAuthorizeRequest, req contract.MCPInvokeRequest) (contract.MCPInvokeResponse, *contract.Error)
 	mcpRead      func(ctx context.Context, auth contract.MCPAuthorizeRequest, req contract.MCPReadRequest) (contract.MCPReadResponse, *contract.Error)
 	mcpCatalog   func(ctx context.Context, auth contract.MCPAuthorizeRequest, req contract.MCPCatalogRequest) (contract.MCPCatalogResponse, *contract.Error)
-	toolMode     contract.ToolMode
-	computeReady func() bool
+	computeReady func() error
 	http         *http.Client
 	mu           sync.Mutex
 	size         int

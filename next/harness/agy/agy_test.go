@@ -599,7 +599,7 @@ func TestModelTransferAndRefusal(t *testing.T) {
 	// The refused transfer left the model alone, and the guidance rides the next prompt as a section.
 	start(t, h, "t2", input(1, "say hi"))
 	got := r.prompts(t)[0]
-	if len(got) != 3 || !strings.Contains(got[0], "claude guidance") {
+	if len(got) != 2 || !strings.Contains(got[0], "<model_instructions>\nclaude guidance\n</model_instructions>") {
 		t.Fatalf("prompt = %v", got)
 	}
 }
@@ -612,25 +612,6 @@ func TestOpenRefusesAnUnlistedModel(t *testing.T) {
 	_, err := Open(context.Background(), Config{Binary: exe, GeminiDir: t.TempDir(), Dir: t.TempDir(), SessionDir: t.TempDir(), New: true, MCPServers: scopedDyna(), Model: contract.ModelChoice{ID: "nope"}})
 	if !errors.Is(err, harness.ErrRefused) {
 		t.Fatalf("err = %v", err)
-	}
-}
-
-func TestLazyToolDiscoveryUsesGrantedHelpInsteadOfProviderFiles(t *testing.T) {
-	const dyna = `{"action":"help"}`
-	const github = `{"server":"github","tool":"pull_request_read"}`
-	for _, tc := range []struct {
-		role          string
-		builtinGitHub bool
-	}{
-		{"", true}, {"", false}, {"Use only your scoped tools.", true}, {"Use only your scoped tools.", false},
-	} {
-		// A room server may take the name github without offering Dyna's help.
-		h := Harness{cfg: Config{MCPServers: []MCPServer{{Name: "github"}}, GitHub: tc.builtinGitHub, ToolInstructions: tc.role}}
-		got := h.preamble()
-		if !strings.Contains(got, `"ToolName":"tool_search"`) || !strings.Contains(got, "Ignore paths to Antigravity's MCP schemas") || strings.Contains(got, "including MCP schema files") ||
-			strings.Contains(got, dyna) != (tc.role == "") || strings.Contains(got, github) != tc.builtinGitHub {
-			t.Errorf("role %q, built-in GitHub %t: %s", tc.role, tc.builtinGitHub, got)
-		}
 	}
 }
 
@@ -647,7 +628,7 @@ func TestPromptCarriesInstructionsOnceAndContextWhenChanged(t *testing.T) {
 		}
 	})
 	project := func(rule string) string {
-		return "<external_project_context>Project-specific instructions and guidelines:\n\n<project_instructions path=\"" + agents + "\">\n" + rule + "\n</project_instructions></external_project_context>"
+		return "<project_context>\nProject-specific instructions and guidelines:\n\n<project_instructions path=\"" + agents + "\">\n" + rule + "\n</project_instructions>\n</project_context>"
 	}
 	ctx := context.Background()
 	h.SetPromptSections(ctx, []contract.ContextSection{{Key: "dyna_goal", Text: "ship it"}})
@@ -661,30 +642,23 @@ func TestPromptCarriesInstructionsOnceAndContextWhenChanged(t *testing.T) {
 	}
 	start(t, h, "t4", input(4, "say d"))
 	got := r.prompts(t)
-	// first: context, wrapped request, runtime info
-	if len(got[0]) != 4 || got[0][0] != project("rule a") || got[0][1] != "<external_dyna_goal>ship it</external_dyna_goal>" ||
-		!strings.Contains(got[0][2], "be Dyna") || strings.Contains(got[0][2], "rule a") || !strings.Contains(got[0][2], "<user_request>\nsay a") ||
-		!strings.HasPrefix(got[0][3], "<runtime_info>") {
+	// First prompt holds PiG's ordered head, then the request and runtime info.
+	if len(got[0]) != 2 || !strings.HasPrefix(got[0][0], "<dyna_instructions>\nbe Dyna\n\n"+transportNote+"\n\n"+project("rule a")+"\n\n<dyna_goal>\nship it\n</dyna_goal>\n</dyna_instructions>\n\n<user_request>\nsay a") ||
+		!strings.HasPrefix(got[0][1], "<runtime_info>") {
 		t.Fatalf("first prompt = %q", got[0])
-	}
-	if strings.Count(got[0][2], helpLine) != 1 || strings.Contains(got[1][0], helpLine) {
-		t.Fatalf("the help line is not in the first prompt exactly once: %q", got)
-	}
-	if strings.Count(got[0][2], sandboxLine) != 1 || strings.Contains(got[1][0], sandboxLine) {
-		t.Fatalf("the sandbox line is not in the first prompt exactly once: %q", got)
 	}
 	if len(got[1]) != 1 || got[1][0] != "say b" {
 		t.Fatalf("second prompt = %q", got[1])
 	}
-	if len(got[2]) != 2 || got[2][0] != "[Context update]\nNew section dyna_time:\nnoon\n[/Context update]" || got[2][1] != "say c" {
+	if len(got[2]) != 2 || got[2][0] != "[Context update]\nNew section dyna_time:\n<dyna_time>\nnoon\n</dyna_time>\n[/Context update]" || got[2][1] != "say c" {
 		t.Fatalf("third prompt = %q", got[2])
 	}
 	// It goes as a diff of what agy holds.
-	edit := "[Context update]\nChanged section project_context:\n@@ -1,5 +1,5 @@\n Project-specific instructions and guidelines:\n \n <project_instructions path=\"" + agents + "\">\n-rule a\n+rule b\n </project_instructions>\n[/Context update]"
+	edit := "[Context update]\nChanged section project_context:\n@@ -2,6 +2,6 @@\n Project-specific instructions and guidelines:\n \n <project_instructions path=\"" + agents + "\">\n-rule a\n+rule b\n </project_instructions>\n </project_context>\n[/Context update]"
 	if len(got[3]) != 2 || got[3][0] != edit || got[3][1] != "say d" {
 		t.Fatalf("fourth prompt = %q", got[3])
 	}
-	// agy is given nothing in its system prompt, and a slash command carries nothing.
+	// This legacy box supplies no stable system prefix.
 	if strings.Contains(string(r.calls(t, "session/new")[0].Params), "systemPrompt") {
 		t.Fatal("session/new appended to the system prompt")
 	}
@@ -699,8 +673,8 @@ func TestAChangedSectionGoesAsADiffAndIsMirroredAsPiGRecordsIt(t *testing.T) {
 	h.SetPromptSections(ctx, []contract.ContextSection{{Key: "project_context", Text: strings.Replace(goal, "two", "2", 1) + "\nten"}, {Key: "dyna_goal", Text: "ship it"}})
 	start(t, h, "t2", input(2, "say b"))
 	got := r.prompts(t)
-	want := "[Context update]\nChanged section project_context:\n@@ -1,5 +1,5 @@\n one\n-two\n+2\n three\n four\n five\n@@ -7,3 +7,4 @@\n seven\n eight\n nine\n+ten\n\n" +
-		"New section dyna_goal:\nship it\n\nRemoved section dyna_time.\n[/Context update]"
+	want := "[Context update]\nChanged section project_context:\n@@ -1,6 +1,6 @@\n <project_context>\n one\n-two\n+2\n three\n four\n five\n@@ -8,4 +8,5 @@\n seven\n eight\n nine\n+ten\n </project_context>\n\n" +
+		"New section dyna_goal:\n<dyna_goal>\nship it\n</dyna_goal>\n\nRemoved section dyna_time.\n[/Context update]"
 	if len(got[1]) != 2 || got[1][0] != want || got[1][1] != "say b" {
 		t.Fatalf("second prompt = %q", got[1])
 	}
@@ -1426,7 +1400,7 @@ func TestAgysQuestionsAreAnsweredCancelled(t *testing.T) {
 	} {
 		eventually(t, id+" answered "+want, func() bool { return answerOf(t, r, id) == want })
 	}
-	if p := r.prompts(t); !strings.Contains(strings.Join(p[0], "\n"), "Dyna's question tool") {
+	if p := r.prompts(t); !strings.Contains(strings.Join(p[0], "\n"), "dyna question ask") {
 		t.Errorf("the instructions do not name the question tool: %q", p[0])
 	}
 }
@@ -1454,7 +1428,7 @@ func TestAnOlderPromptsLateCommitDoesNotOverwriteANewerOne(t *testing.T) {
 	commitA(false)
 	got := h.told.context["dyna_goal"]
 	h.mu.Unlock()
-	if got != "v2" {
+	if got != "<dyna_goal>\nv2\n</dyna_goal>" {
 		t.Fatalf("told dyna_goal = %q, want v2", got)
 	}
 }

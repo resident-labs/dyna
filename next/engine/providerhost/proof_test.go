@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestAgyLaunchRequiresIsolationAndReadiness(t *testing.T) {
@@ -93,6 +95,9 @@ func TestStopPublishedRequiresReceiptAtRemoval(t *testing.T) {
 			if err := restart.StopPublished(ctx, a); err == nil {
 				t.Fatal("accepted an unverified stop")
 			}
+			if _, err := os.Stat(filepath.Join(s.Layout.ProviderScratch(), identity(a))); err != nil {
+				t.Fatal("uncertain removal discarded provider scratch", err)
+			}
 			if fault != "stuck" && strings.Contains(logCalls(t), "rm --force") {
 				t.Fatal("removed an unverified container")
 			}
@@ -155,5 +160,163 @@ func TestAgyAdoptsExistingReceiptAfterDeploy(t *testing.T) {
 				t.Fatal("receipt changed identity", err)
 			}
 		})
+	}
+}
+
+func TestScratchSurvivesRestartAndIsRemovedAfterContainerDisappears(t *testing.T) {
+	s, a := proofFixture(t)
+	if err := s.Start(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
+	root := s.Layout.ProviderScratch()
+	scratch := filepath.Join(root, identity(a))
+	for _, dir := range []string{root, scratch} {
+		if info, err := os.Lstat(dir); err != nil || info.Mode() != os.ModeDir|0700 {
+			t.Fatalf("not private: %v %v", info, err)
+		}
+	}
+	if !strings.Contains(logCalls(t), "--volume "+scratch+":/scratch:rw,nosuid,nodev,rprivate ") {
+		t.Fatal("wrong scratch mount")
+	}
+	plugins := filepath.Join(scratch, "home", "plugins")
+	if err := os.MkdirAll(plugins, 0700); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(plugins, "fixture")
+	if err := os.WriteFile(marker, []byte("preserve"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(plugins, 0500); err != nil {
+		t.Fatal(err)
+	}
+	restart := &Supervisor{Layout: s.Layout}
+	if err := restart.Start(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(marker); err != nil || string(data) != "preserve" {
+		t.Fatal("reattach changed scratch")
+	}
+	id, _, err := s.receipt(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []string{name(a), id} {
+		if err := os.Remove(filepath.Join(s.Layout.Data, file)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		if err := restart.StopPublished(t.Context(), a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := os.Stat(scratch); !os.IsNotExist(err) {
+		t.Fatal("activation tree retained after confirmed absence", err)
+	}
+}
+
+func TestLaunchRejectsPreexistingScratch(t *testing.T) {
+	for _, fault := range []string{"occupied", "symlink", "public"} {
+		t.Run(fault, func(t *testing.T) {
+			s, a := fixture(t)
+			root := s.Layout.ProviderScratch()
+			switch fault {
+			case "occupied":
+				if err := os.MkdirAll(filepath.Join(root, identity(a)), 0700); err != nil {
+					t.Fatal(err)
+				}
+			case "symlink":
+				if err := os.Symlink(t.TempDir(), root); err != nil {
+					t.Fatal(err)
+				}
+			case "public":
+				if err := os.Mkdir(root, 0755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(root, 0755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := s.Start(t.Context(), a); err == nil || strings.Contains(logCalls(t), "run --detach") {
+				t.Fatal("adopted unsafe scratch")
+			}
+		})
+	}
+}
+
+func TestScratchCleanupChecksRenamedUnpublishedContainer(t *testing.T) {
+	s, a := fixture(t)
+	if err := os.WriteFile(filepath.Join(s.Layout.Data, "bad-run"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Start(t.Context(), a); err == nil {
+		t.Fatal("published failed launch")
+	}
+	id, _, err := lookup(t.Context(), a)
+	if err != nil || id == "" {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(s.Layout.Data, name(a)), filepath.Join(s.Layout.Data, "other")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(s.Layout.Data, id), []byte("other"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	scratch := filepath.Join(s.Layout.ProviderScratch(), identity(a))
+	if err := s.Stop(t.Context(), a); err == nil {
+		t.Fatal("renamed container treated as absent")
+	}
+	if _, err := os.Stat(scratch); err != nil {
+		t.Fatal("removed live scratch", err)
+	}
+	if err := os.Remove(filepath.Join(s.Layout.Data, id+".limit")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Stop(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(scratch); !os.IsNotExist(err) {
+		t.Fatal("orphan scratch survived confirmed absence", err)
+	}
+}
+
+func TestScratchPreflightReadOnly(t *testing.T) {
+	s, _ := fixture(t)
+	var disk unix.Statfs_t
+	if err := unix.Statfs(s.Layout.HostData, &disk); err != nil {
+		t.Fatal(err)
+	}
+	memory := disk.Type == unix.TMPFS_MAGIC || disk.Type == unix.RAMFS_MAGIC
+	if err := s.CheckScratch(); (err != nil) != memory {
+		t.Fatalf("memory=%t preflight: %v", memory, err)
+	}
+	root := s.Layout.ProviderScratch()
+	if _, err := os.Lstat(root); !os.IsNotExist(err) {
+		t.Fatal("preview created a directory")
+	}
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CheckScratch(); (err != nil) != memory {
+		t.Fatalf("existing root: %v", err)
+	}
+	if err := os.Chmod(root, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CheckScratch(); err == nil {
+		t.Fatal("preview accepted an exposed root")
+	}
+	if files, err := os.ReadDir(root); err != nil || len(files) != 0 {
+		t.Fatal("preview left residue", err)
+	}
+	if err := os.Remove(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(s.Layout.HostData, root); err != nil {
+		t.Fatal(err)
+	}
+	s.Layout.HostData = root
+	if err := s.CheckScratch(); err == nil {
+		t.Fatal("preview accepted a symlink in the host data path")
 	}
 }

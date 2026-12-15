@@ -1,18 +1,20 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"strconv"
 )
 
-const schemaVersion = 161
+const schemaVersion = 162
 
 const agentsTable = `CREATE TABLE agents (id TEXT PRIMARY KEY, session TEXT NOT NULL REFERENCES sessions(id), turn TEXT NOT NULL, name TEXT NOT NULL, state TEXT NOT NULL, transcript TEXT NOT NULL DEFAULT '', start_offset INTEGER NOT NULL DEFAULT 0, started_at INTEGER NOT NULL, ended_at INTEGER NOT NULL DEFAULT 0, model TEXT NOT NULL DEFAULT '', input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0, cache_read_tokens INTEGER NOT NULL DEFAULT 0, cache_write_tokens INTEGER NOT NULL DEFAULT 0)`
 
 // Every schema change adds an entry here and updates schema.sql. A store below floorVersion stops at floorCommit, so
 // steps below the floor go when the floor moves. Later steps are ordinary.
 var steps = map[int][]string{
+	161: {`CREATE TABLE IF NOT EXISTS runtime_checkpoints (session TEXT NOT NULL REFERENCES sessions(id), agent TEXT NOT NULL, generation TEXT NOT NULL, profile TEXT NOT NULL, target INTEGER NOT NULL, summary TEXT NOT NULL, PRIMARY KEY(session,agent))`},
 	// Old receipts do not identify which attempt confirmed the delivery.
 	160: {`ALTER TABLE conversation_receipts ADD COLUMN confirmed_turn TEXT`},
 	// The activation that spent this input's one automatic recovery wake.
@@ -404,19 +406,27 @@ var steps = map[int][]string{
 	},
 }
 
-// upgrade applies each future numbered step in the same transaction as its version.
-func upgrade(db *sql.DB, floor int, commit string, steps map[int][]string) error {
+// Check the schema before even a pre-migration runtime commit is allowed.
+func supportedSchema(ctx context.Context, q sqlQuery, floor int, commit string) (int, error) {
 	var value string
-	if err := db.QueryRow("SELECT value FROM meta WHERE key = 'schema_version'").Scan(&value); err != nil {
-		return err
+	if err := q.QueryRowContext(ctx, "SELECT value FROM meta WHERE key = 'schema_version'").Scan(&value); err != nil {
+		return 0, err
 	}
 	version, err := strconv.Atoi(value)
 	if err != nil {
-		return fmt.Errorf("invalid schema version: %w", err)
+		return 0, fmt.Errorf("invalid schema version: %w", err)
 	}
 	if version < floor {
-		return &Error{Code: StoreTooOld, Message: fmt.Sprintf("This store is too old. Update through commit %s first.", commit)}
+		return 0, &Error{Code: StoreTooOld, Message: fmt.Sprintf("This store is too old. Update through commit %s first.", commit)}
 	}
+	if version > schemaVersion {
+		return 0, fmt.Errorf("unsupported schema version %d", version)
+	}
+	return version, nil
+}
+
+// upgrade applies each future numbered step in the same transaction as its version.
+func upgrade(db *sql.DB, version int, steps map[int][]string) error {
 	for ; version < schemaVersion; version++ {
 		statements, ok := steps[version]
 		if !ok {
@@ -435,9 +445,6 @@ func upgrade(db *sql.DB, floor int, commit string, steps map[int][]string) error
 		if err := tx.Commit(); err != nil {
 			return err
 		}
-	}
-	if version != schemaVersion {
-		return fmt.Errorf("unsupported schema version %d", version)
 	}
 	return nil
 }

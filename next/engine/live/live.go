@@ -27,22 +27,22 @@ type Live struct {
 
 // Session is a stable handle. Its mutex guards all its fields.
 type Session struct {
-	mu            sync.Mutex
-	live          *Live
-	id            contract.SessionID
-	removed       bool
-	activity      contract.TurnActivity
-	activityOrder uint64
-	activityAt    time.Time
-	channel       *Channel
-	runtime       *RuntimeLink
-	agentModes    map[string]contract.ToolMode
-	stale         bool
-	refresh       string
-	refreshWake   bool
-	computer      *computerState
-	shell         *shellWatch
-	terminals     int
+	mu              sync.Mutex
+	live            *Live
+	id              contract.SessionID
+	removed         bool
+	activity        contract.TurnActivity
+	activityOrder   uint64
+	activityAt      time.Time
+	channel         *Channel
+	workspaceChange chan struct{}
+	runtime         *RuntimeLink
+	stale           bool
+	refresh         string
+	refreshWake     bool
+	computer        *computerState
+	shell           *shellWatch
+	terminals       int
 }
 
 // Subscription uses mu to serialize sends with close.
@@ -159,6 +159,7 @@ func (l *Live) RetireHandle(s *Session) *Session {
 	delete(l.sessions, s.id)
 	s.removed = true
 	l.mu.Unlock()
+	s.notifyWorkspaceChange()
 	return s
 }
 

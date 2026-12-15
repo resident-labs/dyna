@@ -5,13 +5,10 @@ import (
 	"crypto/rand"
 	"net"
 	"net/http"
-	"net/http/httputil"
-	"net/url"
 	"sync"
 	"time"
 
 	"github.com/resident-labs/dyna/contract"
-	"github.com/resident-labs/dyna/harness/pig"
 )
 
 // Workers of one provider share loopback, but not engine clients or tools.
@@ -33,35 +30,10 @@ func (s *conversationServer) Models(textOnly ...contract.TextOnlyModel) ModelsCo
 	return modelsAt(s.URL, s.Headers, textOnly...)
 }
 
-func (s *conversationServer) CoreModels(textOnly ...contract.TextOnlyModel) ModelsConfig {
-	return coreModelsCopy(modelsAt(s.URL, s.Headers, textOnly...))
-}
-
-// roomMCP exposes only the names granted by the engine, through its checked
-// route. The runtime never receives an add-on command, URL or environment.
-func (s *conversationServer) roomMCP(names []string) map[string]pig.MCPServer {
-	servers := make(map[string]pig.MCPServer, len(names))
-	for _, name := range names {
-		servers[name] = pig.MCPServer{URL: s.URL + contract.RuntimeMCPPath + url.PathEscape(name) + "/", Headers: s.Headers, Exposure: "deferred"}
-	}
-	return servers
-}
-
 func serveConversation(ctx context.Context, client *http.Client, pin func() (contract.TurnID, string), mux *http.ServeMux) (*conversationServer, error) {
 	proxy := modelRoute(client.Transport)
 	mux.Handle("/v1/", proxy)
-	for _, path := range []string{"/github/", contract.GitHubAgyPath, contract.GitHubReadPath} {
-		mux.Handle(path, proxy)
-	}
-	mux.Handle(contract.RuntimeMCPPath, roomMCPRoute(client.Transport))
 	return serveScoped(ctx, pin, mux)
-}
-
-// Room servers use streamable HTTP MCP, not the model path rewrite.
-func roomMCPRoute(transport http.RoundTripper) http.Handler {
-	return &httputil.ReverseProxy{Transport: transport, FlushInterval: -1, Rewrite: func(r *httputil.ProxyRequest) {
-		r.Out.URL.Scheme, r.Out.URL.Host = "http", "dyna"
-	}}
 }
 
 // serveScoped grants no default routes. An ACP role gets only the MCP

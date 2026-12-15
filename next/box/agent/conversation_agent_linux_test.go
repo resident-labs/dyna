@@ -38,7 +38,7 @@ func TestACPAgentGrantsAndNativeSessions(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			hello := workerHello()
-			hello.Agent = true
+			hello.Agent, hello.GitHub = true, true
 			var worker conversationWorker
 			if tc.vibe {
 				worker = fakeVibeWorker(t, &hello)
@@ -53,7 +53,6 @@ func TestACPAgentGrantsAndNativeSessions(t *testing.T) {
 			}
 			if tc.writer {
 				turn.Tools, turn.Persist = contract.AgentTools, true
-				hello.MCP = []string{"fixture"}
 			}
 			if tc.schemaPrompt != "" {
 				turn.Prompt = tc.schemaPrompt
@@ -61,8 +60,7 @@ func TestACPAgentGrantsAndNativeSessions(t *testing.T) {
 			}
 			var mu sync.Mutex
 			var calls []string
-			var called bool
-			addon := fixtureMCP(t, contract.TurnID(turn.ID), func() { mu.Lock(); called = true; mu.Unlock() })
+			github := fixtureGitHubRead(t, contract.TurnID(turn.ID))
 			pending := make(chan contract.AgentTurn, 1)
 			if tc.name == "vibe-reader" {
 				first := turn
@@ -79,8 +77,8 @@ func TestACPAgentGrantsAndNativeSessions(t *testing.T) {
 				switch r.URL.Path {
 				case contract.RuntimeHelloPath:
 					json.NewEncoder(w).Encode(hello)
-				case "/v1/mcp/fixture/":
-					addon.ServeHTTP(w, r)
+				case contract.GitHubReadPath:
+					github.ServeHTTP(w, r)
 				case "/v1/box/channel":
 					n := links.Add(1)
 					if tc.writer && n == 2 {
@@ -223,9 +221,6 @@ func TestACPAgentGrantsAndNativeSessions(t *testing.T) {
 					}
 				}
 				want := turn.Tools
-				if !tc.vibe {
-					want = append(slices.Clone(want), "tool_search")
-				}
 				if !slices.Equal(names, want) {
 					t.Errorf("writer saw %v, granted %v", names, want)
 				}
@@ -283,13 +278,13 @@ func TestACPAgentGrantsAndNativeSessions(t *testing.T) {
 				return
 			}
 			var report struct {
-				Session                               string
-				Read, Write, Bash, Post, Agent, Addon bool
+				Session                                       string
+				Read, Write, Bash, Post, Agent, Addon, GitHub bool
 			}
 			if err := json.Unmarshal([]byte(result.Final), &report); err != nil {
 				t.Fatalf("reply: %q: %v", result.Final, err)
 			}
-			if report.Session == "" || sessions[report.Session] || !report.Read || report.Write != tc.writer || report.Bash != tc.writer || report.Post != tc.post || report.Agent || report.Addon != tc.writer || called != tc.writer {
+			if report.Session == "" || sessions[report.Session] || !report.Read || report.Write != tc.writer || report.Bash != tc.writer || report.Post != tc.post || report.Agent || report.Addon || report.GitHub == tc.writer {
 				t.Fatalf("scope: %+v", report)
 			}
 			sessions[report.Session] = true

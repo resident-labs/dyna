@@ -50,6 +50,10 @@ func TestRestartWhileLaunchPending(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = child.Wait()
+	scratch := filepath.Join(s.Layout.ProviderScratch(), identity(a))
+	if _, err := os.Stat(scratch); err != nil {
+		t.Fatal(err)
+	}
 	before := logCalls(t)
 	stopErr := s.Stop(t.Context(), a)
 	after := logCalls(t)
@@ -73,8 +77,14 @@ func TestRestartWhileLaunchPending(t *testing.T) {
 	if err := s.Stop(t.Context(), next); !errors.Is(err, ErrRuntimeLost) || strings.Contains(logCalls(t), "rm --force") {
 		t.Fatalf("wrong generation could remove orphan: %v", err)
 	}
+	if _, err := os.Stat(scratch); err != nil {
+		t.Fatal("removed scratch before confirming launch ownership", err)
+	}
 	if err := s.Stop(t.Context(), a); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := os.Stat(scratch); !os.IsNotExist(err) {
+		t.Fatal("orphan scratch survived confirmed stop", err)
 	}
 	if err := s.Start(t.Context(), next); err != nil {
 		t.Fatalf("next generation: %v", err)

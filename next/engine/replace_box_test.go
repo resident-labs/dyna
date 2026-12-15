@@ -257,7 +257,7 @@ func TestRetiredAgyTurnNeedsStopAndOwnerReplacement(t *testing.T) {
 	}
 	event, _ := s.engineEvent(room, contract.TurnStarted{})
 	event.Time = event.Time.Add(time.Second)
-	d, err := s.dispatchConversation(ctx, sid, "new", event, true, false, "")
+	d, err := s.dispatchConversation(contract.WithComputeCoreReady(ctx, true), sid, "new", event, true, false, "")
 	if err != nil || d.Turn != "new" || d.Conversation.Model.ID != "m" || !slices.ContainsFunc(d.Inputs, func(i store.FeedInput) bool { return i.Seq == contract.DeliverySeq(post.Seq) && !i.Consumed }) {
 		t.Fatalf("new PiG turn: %+v %v", d, err)
 	}

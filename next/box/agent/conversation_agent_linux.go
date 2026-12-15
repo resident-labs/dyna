@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"slices"
 	"strings"
 	"sync"
 
@@ -44,7 +43,6 @@ type acpAgent struct {
 }
 
 func (w conversationWorker) openACPAgent(client *Client, hello contract.RuntimeHello, home, cwd string) openBoundAgent {
-	coreMode := hello.ToolMode == contract.ToolModeCore
 	return func(ctx context.Context, turn contract.AgentTurn, dir, resume string, schema *jsonschema.Schema, toolCall func()) (_ agentSession, err error) {
 		remote := compute.NewRemote(client.http)
 		a := &acpAgent{remote: remote, id: contract.TurnID(turn.ID)}
@@ -54,6 +52,12 @@ func (w conversationWorker) openACPAgent(client *Client, hello contract.RuntimeH
 		var session agentSession = a
 		var tools []extension.ToolDefinition
 		instructions := "Use only your configured MCP tools. The sandbox server grants: " + strings.Join(turn.Tools, ", ") + ". No native tools or subagents."
+		if hello.GitHub {
+			if read := githubRead(client.http, turn); read != nil {
+				tools = append(tools, *read)
+				instructions += " Use dyna.github_read for GitHub reads."
+			}
+		}
 		if turn.Post {
 			posting := &postingAgent{agentSession: a, next: make(chan struct{})}
 			session = posting
@@ -73,24 +77,6 @@ func (w conversationWorker) openACPAgent(client *Client, hello contract.RuntimeH
 		if len(tools) > 0 {
 			mux.Handle(agyDynaPath, a.roleTools(tools, declarations))
 		}
-		// Preserve pre-cutover read-only GitHub MCP access for bash-less workflow agents
-		// until the follow-up PR replaces it with a single narrow github_read tool.
-		noBashGitHub := coreMode && hello.GitHub && !slices.Contains(turn.Tools, "bash")
-		agentHello := hello
-		if noBashGitHub {
-			agentHello.MCP = nil
-		}
-		if (!coreMode || noBashGitHub) && hello.Harness == contract.HarnessAgy {
-			discovery := newToolDiscovery(client.http, agentHello, sandbox, a.turn, contract.GitHubReadPath)
-			if len(declarations) > 0 {
-				discovery.local["dyna"] = declarations
-			}
-		}
-		if !coreMode || noBashGitHub {
-			grantMCP(mux, client, agentHello, contract.GitHubReadPath)
-		}
-		// Discovery may run before Start, but without a turn pin the engine
-		// rejects calls to GitHub or an add-on, including after a result.
 		server, err := serveScoped(ctx, func() (contract.TurnID, string) { return a.turn(), "" }, mux)
 		if err != nil {
 			return nil, err
@@ -103,9 +89,6 @@ func (w conversationWorker) openACPAgent(client *Client, hello contract.RuntimeH
 		servers := []acp.MCPServer{{Name: "sandbox", URL: server.URL + agySandboxPath, Headers: server.Headers}}
 		if len(tools) > 0 {
 			servers = append(servers, acp.MCPServer{Name: "dyna", URL: server.URL + agyDynaPath, Headers: server.Headers})
-		}
-		if !coreMode || noBashGitHub {
-			servers = append(servers, server.acpMCP(agentHello, contract.GitHubReadPath)...)
 		}
 		activity := func(_ contract.TurnID, kind contract.ActivityKind, _ string) {
 			if kind == contract.ActivityTool {
@@ -134,10 +117,6 @@ func (w conversationWorker) openACPAgent(client *Client, hello contract.RuntimeH
 			a.acpHarness = h
 		} else {
 			cfg := w.agyConfig(hello, home, cwd, dir, resume, servers)
-			cfg.CoreTools = coreMode && !noBashGitHub
-			if coreMode && !noBashGitHub {
-				cfg.GitHub = false
-			}
 			cfg.Instructions += "\n\n" + turn.Instructions
 			cfg.Model, cfg.ModelInstructions = turn.Profile.Model, turn.Profile.ModelInstructions
 			cfg.ToolInstructions = instructions
@@ -259,13 +238,4 @@ func (a *acpAgent) roleTools(tools []extension.ToolDefinition, list []sandboxmcp
 		return nil, false
 	}}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { transport.Serve(w, r, endpoint) })
-}
-
-func grantMCP(mux *http.ServeMux, client *Client, hello contract.RuntimeHello, githubPath string) {
-	if len(hello.MCP) > 0 {
-		mux.Handle(contract.RuntimeMCPPath, roomMCPRoute(client.http.Transport))
-	}
-	if hello.GitHub && !slices.Contains(hello.MCP, "github") {
-		mux.Handle(githubPath, modelRoute(client.http.Transport))
-	}
 }

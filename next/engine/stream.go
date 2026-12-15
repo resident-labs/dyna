@@ -193,8 +193,39 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 	} else if retired {
 		return nil, &contract.Error{Code: contract.ErrConflict, Message: contract.AgyLegacyRetired}
 	}
+	workspace, probeError, recovered := contract.ComputeFailureOf(ctx)
+	if current.State == contract.BoxReady && workspace != "" {
+		if _, ok, err := s.store.CheckSessionWorkspace(ctx, session.ID, workspace); err != nil {
+			return nil, failure(err)
+		} else if !ok {
+			return nil, &contract.Error{Code: contract.ErrStale, Message: "workspace no longer current"}
+		}
+		notice, err := s.engineEvent(session.Room, contract.SessionNotice{Session: session.ID, Text: "Workspace unavailable on reconnect. New work waits for recovery: " + probeError, ClientID: "workspace-probe:" + workspace})
+		if err != nil {
+			return nil, failure(err)
+		}
+		if err := s.store.SendSessionNotice(ctx, notice, session.ID); err != nil {
+			return nil, failure(err)
+		}
+	}
 	// The channel opens only after Pi finishes loading the saved conversation.
 	if current.State == contract.BoxStarting {
+		if !contract.ComputeCoreReady(ctx) {
+			// Only a failed probe from this startup may fail the allocation.
+			// Older links may lack the header entirely. They cannot mark it ready.
+			reason := probeError
+			if workspace == "" {
+				return nil, &contract.Error{Code: contract.ErrUnavailable, Message: "waiting for a workspace with dyna, gh and /box/mcp"}
+			}
+			event, err := s.engineEvent(session.Room, contract.BoxChanged{Box: current.ID, Session: session.ID, Host: current.Host, From: contract.BoxStarting, To: contract.BoxFailed, Cause: contract.CauseStartFailed, Reason: reason})
+			if err != nil {
+				return nil, failure(err)
+			}
+			if err := s.store.FailWorkspaceStartup(ctx, current.ID, workspace, event); err != nil {
+				return nil, failure(err)
+			}
+			return nil, &contract.Error{Code: contract.ErrUnavailable, Message: reason}
+		}
 		if _, err := s.transition(ctx, session.Room, current, contract.BoxReady, "", ""); err != nil {
 			return nil, failure(err)
 		}
@@ -258,6 +289,13 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 			channel.WakeAgentReady()
 			for {
 				select {
+				case <-recovered:
+					recovered = nil
+					if !handle.Lock() {
+						return
+					}
+					handle.RecoverWorkspace(channel)
+					handle.Unlock()
 				case <-channel.AgentReadyWake():
 					ready := s.relays.ready(session.ID)
 					for id := range ready {
@@ -322,6 +360,7 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 		var cause error
 		defer func() { slog.Info("box dispatch stopped", "session", session.ID, "reason", reason, "err", cause) }()
 		turns := turnStream{handle: handle, channel: channel, compute: out}
+		ready := contract.ComputeCoreReady(ctx)
 		replay := true
 		diffAsked := false
 		var stopSent contract.TurnID
@@ -447,7 +486,13 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 				reason, cause = streamEventFailed, err
 				return
 			}
-			dispatch, err := s.dispatchConversation(ctx, session.ID, contract.TurnID(turnID), started, replay, update != "", turns.generation())
+			// A start already assigned when compute disconnected may have
+			// been fenced on a warm worker GET. Retry it once on recovery.
+			if !ready && channel.ComputeCoreReady() {
+				ready = true
+				replay = true
+			}
+			dispatch, err := s.dispatchConversation(contract.WithComputeCoreReady(ctx, ready), session.ID, contract.TurnID(turnID), started, replay, update != "", turns.generation())
 			if errors.Is(err, store.ErrConversationHeld) || errors.Is(err, store.ErrWorkspaceChanged) {
 				dispatch.Conversation.Turn = dispatch.Turn
 				if err := s.failRuntimeTurn(ctx, session, dispatch.Conversation, err); err != nil {
@@ -547,27 +592,9 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 					reason, cause = streamSnapshotFailed, errors.New(problem.Message)
 					return
 				}
-				workerMode := contract.ToolModeLegacy
-				if handle.Lock() {
-					workerMode = handle.Runtime().ToolMode()
-					handle.Unlock()
-				}
-				if workerMode == contract.ToolModeCore {
-					vars.CoreTools = true
-					vars.Harness = conversation.Harness
-				}
+				vars.Harness = conversation.Harness
 				message = contract.TurnStart{Turn: turn, Replay: turn != contract.TurnID(turnID), Inputs: start, Instructions: prompt.Session(vars)}
 				if conversation.Turn == turn {
-					// The provider process survives engine upgrades. Send the
-					// current call shapes to legacy workers, never to core-tools workers.
-					if conversation.Harness == contract.HarnessAgy && workerMode != contract.ToolModeCore {
-						guide, err := prompt.AgyTools()
-						if err != nil {
-							reason, cause = streamSnapshotFailed, err
-							return
-						}
-						message.Instructions += "\n\n" + guide
-					}
 					message.Model = conversation.Model
 					message.ModelInstructions = prompt.ModelInstructions(conversation.Model)
 					message.CompactTokens = conversation.CompactTokens

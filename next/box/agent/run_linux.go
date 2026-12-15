@@ -25,11 +25,9 @@ import (
 	"github.com/resident-labs/dyna/box/compute"
 	"github.com/resident-labs/dyna/box/computer"
 	"github.com/resident-labs/dyna/box/dynaext"
-	"github.com/resident-labs/dyna/box/dynamcp"
 	"github.com/resident-labs/dyna/box/mcpfs"
 	"github.com/resident-labs/dyna/box/post"
 	"github.com/resident-labs/dyna/box/shell"
-	"github.com/resident-labs/dyna/box/visual"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/harness"
 	"github.com/resident-labs/dyna/harness/pig"
@@ -154,17 +152,11 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 	}
 	// Link /box/mcp to the container's read-only per-box FUSE submount (/run/dyna/mcpfs/tree)
 	// without ever deleting a pre-existing regular file or non-empty directory at /box/mcp.
-	var mcpLinkNotice string
-	mcpLinkOK := true
-	if warn, lerr := ensureMCPSymlink(filepath.Join(b.Home, "mcp"), filepath.Join(b.RunDir, "mcpfs", "tree")); lerr != nil {
-		mcpLinkOK = false
-		log.Printf("mcpfs link: %v", lerr)
-	} else if warn != "" {
-		mcpLinkOK = false
-		log.Print(warn)
-		mcpLinkNotice = warn
+	linkNotice, linkErr := ensureMCPSymlink(filepath.Join(b.Home, "mcp"), filepath.Join(b.RunDir, "mcpfs", "tree"))
+	if linkNotice != "" {
+		linkErr = errors.New(linkNotice)
 	}
-	addedServers, roomMCP, problems, err := roomAddons(hello.Root, b.WorkspaceLayout).applyAll(ctx)
+	roomMCP, problems, err := roomAddons(hello.Root, b.WorkspaceLayout).apply(ctx)
 	if err != nil {
 		return err
 	}
@@ -173,9 +165,6 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 		if err := client.Notice(ctx, text); err != nil {
 			log.Printf("notice: %v", err)
 		}
-	}
-	if mcpLinkNotice != "" {
-		problems = append(problems, mcpLinkNotice)
 	}
 	if text := addonNotice(problems); text != "" {
 		notice(text)
@@ -215,40 +204,24 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 		}
 		return client.AgentPost(ctx, req)
 	}
-	// The engine sends Dyna calls that need workspace files or the desktop here.
-	dynaTools, err := dynamcp.New(client.forward, dynamcp.BoxTools(filepath.Join(b.RunDir, "agent.sock")), post.Preparer{Room: hello.Room, Dir: workdir, Render: visual.Preview, Upload: func(ctx context.Context, path string) (contract.Attachment, error) {
-		return post.UploadHTTP(ctx, client.http, "", path)
-	}}, hello.Discord)
-	if err != nil {
-		return err
-	}
-	computeCalls := &compute.Server{Executor: tools, Workspace: workspace, Dir: workdir, AgentDir: piDir, Attach: client.Attach, Post: agentPost, Dyna: dynaTools.ToolCall, Answer: client.ComputeAnswer, MCP: roomMCP}
+	computeCalls := &compute.Server{Executor: tools, Workspace: workspace, Dir: workdir, AgentDir: piDir, Attach: client.Attach, Post: agentPost, Answer: client.ComputeAnswer, MCP: roomMCP}
 	defer computeCalls.CloseMCP()
 	mcpSockPath := filepath.Join(b.RunDir, "mcpfs", mcpfs.SocketName)
-	mcpMounted := false
-	if mcpLinkOK {
-		if info, serr := os.Stat(mcpSockPath); serr == nil && info.Mode()&os.ModeSocket != 0 {
-			mcpMounted = true
-		}
-	}
-	var catSock string
-	if mcpMounted {
-		catSock = mcpSockPath
-	}
-	mcpCat := newMCPCatalog(ctx, computeCalls, catSock, b.AddonBundles(hello.Root))
+	// Always run the bridge, including when the socket is late on a reconnect.
+	mcpCat := newMCPCatalog(ctx, computeCalls, mcpSockPath, b.AddonBundles(hello.Root))
 	mcpCat.workspace = workspace
 	mcpCat.authFn = client.MCPAuthorize
 	mcpCat.notice = func(text string) { go notice(text) }
 	defer mcpCat.Close()
 	wireBoxMCPHandlers(client, ctx, workspace, computeCalls, mcpCat)
-	coreCLIReady := verifyComputeCoreCLIs(ctx)
-	client.computeReady = func() bool {
-		return coreCLIReady && mcpMounted && probeComputeCoreReady(b.Home, b.RunDir, mcpLinkOK)
+	client.computeReady = func() error {
+		if err := probeComputeCoreReady(b.Home, b.RunDir, isReadOnlyFUSEMount); err != nil {
+			return cmp.Or(linkErr, err)
+		}
+		return verifyComputeCoreCLIs(ctx)
 	}
 	_ = mcpCat.Apply(ctx, roomMCP)
-	if mcpMounted {
-		go mcpCat.Run(ctx)
-	}
+	go mcpCat.Run(ctx)
 
 	mux := http.NewServeMux()
 	// The checkout's git remote and sccache use these routes in both modes.
@@ -270,19 +243,15 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 		}
 		mux.Handle("/shell/", http.StripPrefix("/shell", jobs.Handler()))
 		mux.Handle("/", ModelRoute(engineSocket))
-		mux.Handle("/dyna/", dynaTools)
+
 		runner = &Runner{}
 	}
 	go func() { b.errs <- server.Serve(b.listener) }()
 	if runner != nil {
 		turn := runner.Turn
-		// An owner's own server named github comes first.
-		if _, taken := addedServers["github"]; hello.GitHub && !taken {
-			addedServers["github"] = pig.GitHubServer()
-		}
-		workflowMCP, workflowReadMCP, err := writeWorkflowMCP(piDir, addedServers)
-		if err != nil {
-			return err
+		var readGitHub *http.Client
+		if _, taken := roomMCP["github"]; hello.GitHub && !taken {
+			readGitHub = client.http
 		}
 		sessions := filepath.Join(piDir, "sessions")
 		if err = os.MkdirAll(sessions, 0700); err != nil {
@@ -306,11 +275,6 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 		if err = writeModels(hello.TextOnlyModels); err != nil {
 			return err
 		}
-		mcpPath := filepath.Join(piDir, "mcp.json")
-		err = pig.WriteAgentMCPConfig(mcpPath, dynaTools.Description(), !hello.Root, addedServers)
-		if err != nil {
-			return err
-		}
 		activity := &activity{}
 		transcript = NewTranscript(client, sessions)
 		rec, err := adoptHandoff(hello, handoffMarker)
@@ -321,7 +285,7 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 		if err != nil {
 			return err
 		}
-		interrupts := dynaext.NewInterrupts()
+
 		session, err := pig.Open(ctx, pig.Config{
 			Dir:               workdir,
 			AgentDir:          piDir,
@@ -332,8 +296,10 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 			ModelInstructions: hello.ModelInstructions,
 			New:               open.New,
 			Resume:            open.Resume,
-			TaskCompleted:     func(turn contract.TurnID) bool { return dynaTools.TaskCompleted(turn) || completed.Completed(turn) },
-			Extensions:        []extension.InlineExtension{dynaext.Extension(dynaext.Config{Tools: tools.Bind(contract.ToolScope{Dir: workdir}), Turn: turn, Dyna: dynaTools, Interrupts: interrupts, OnTaskCompleted: completed.Record})},
+			Tools:             contract.CoreTools,
+			SkipBuiltinTools:  true,
+			TaskCompleted:     completed.Completed,
+			Extensions:        []extension.InlineExtension{dynaext.Workspace(dynaext.Config{Tools: tools.Bind(contract.ToolScope{Dir: workdir}), Turn: turn, OnTaskCompleted: completed.Record})},
 			Notice:            func(text string) { go notice(text) },
 		})
 		if err != nil {
@@ -351,7 +317,6 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 			return err
 		}
 		h, files = piHarness, func() []string { return []string{session.SessionFile()} }
-		steered := func(sender contract.Interrupt) { jobs.StepAside(sender); interrupts.Send(sender) }
 		defer h.Close()
 		agentConfig.Sessions, agentConfig.Transcript = sessions, transcript
 		agentConfig.Open = func(ctx context.Context, turn contract.AgentTurn, dir string, schema *jsonschema.Schema, toolCall func()) (agentSession, error) {
@@ -363,7 +328,7 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 					return nil, err
 				}
 			}
-			box := agentBox{Shell: shell, AgentDir: piDir, Workdir: workdir, Core: hello.WorkerInstructions, Notice: func(text string) { go notice(text) }, MCP: workflowMCP, ReadMCP: workflowReadMCP}
+			box := agentBox{Shell: shell, AgentDir: piDir, Workdir: workdir, Core: hello.WorkerInstructions, Notice: func(text string) { go notice(text) }, GitHub: readGitHub}
 			box.Post = func(ctx context.Context, id contract.AgentID, text string, paths []string) error {
 				return agentPost(ctx, id, cmp.Or(turn.Dir, workdir), text, paths)
 			}
@@ -372,7 +337,7 @@ func (b boxStart) serve(ctx context.Context, client *Client) (err error) {
 		activityTicks := time.NewTicker(time.Second)
 		defer activityTicks.Stop()
 		go activity.run(ctx, activityTicks.C, client.TurnActivity)
-		runner.Harness, runner.Setup, runner.Attach, runner.Steered = h, setup, client.Attach, steered
+		runner.Harness, runner.Setup, runner.Attach, runner.Steered = h, setup, client.Attach, jobs.StepAside
 		runner.Models = writeModels
 		runnerErrs, done = runner.Errors(), h.Done()
 	}

@@ -19,14 +19,13 @@ func TestCoreToolsPromptOmitsLegacyMCPAndGuidesCLIAndMCPFS(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			text := Session(Vars{
-				Role:      Worker,
-				Name:      "neon",
-				ID:        "ses_1",
-				Room:      "dyna",
-				RoomID:    "room_1",
-				Parent:    "root",
-				CoreTools: true,
-				Harness:   tc.harness,
+				Role:    Worker,
+				Name:    "neon",
+				ID:      "ses_1",
+				Room:    "dyna",
+				RoomID:  "room_1",
+				Parent:  "root",
+				Harness: tc.harness,
 			})
 			for _, forbidden := range []string{"Boxes have no gh", "mcp__github__", "tool_search", "Use loaded tools while available"} {
 				if strings.Contains(text, forbidden) {

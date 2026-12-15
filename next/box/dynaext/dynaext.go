@@ -1,6 +1,4 @@
-// Package dynaext is Dyna's extension of the PiG session, compiled into the box agent. It registers the workspace tools
-// (read, write, edit, bash, job) on the box's tool executor, registers the dyna post and visual tools in place of their MCP
-// ones, and links a nested call to the call that made it.
+// Package dynaext registers PiG workspace tools on the box executor.
 package dynaext
 
 import (
@@ -8,7 +6,6 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
-	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -17,78 +14,29 @@ import (
 	"github.com/MichaelKinsy/PiG/coding/extension"
 
 	"github.com/resident-labs/dyna/box/compute"
-	"github.com/resident-labs/dyna/box/dynamcp"
 	"github.com/resident-labs/dyna/contract"
-	"github.com/resident-labs/dyna/contract/outside"
 	"github.com/resident-labs/dyna/harness/pig"
 )
 
-// Config is what the tools reach. Workspace takes only Tools, ToolNames, Turn and Worker: an agent's requests show no images
-// of its inputs.
+// Config binds the workspace tools to a session or workflow agent.
 type Config struct {
 	Tools compute.Dispatcher // runs the workspace tools in the session's or worker's folder
 	// ToolNames are the workspace tools to declare, such as an agent's AgentTools; nil declares a session's own.
 	ToolNames []string
 	// Turn is the engine turn the session runs now. Nil makes each run of the agent a turn of its own, as a workflow
 	// worker's step is.
-	Turn       func() contract.TurnID
-	Dyna       *dynamcp.Server
-	Interrupts *Interrupts
-	Worker     bool // a workflow worker: nothing wakes it, so job output waits for a job's end
+	Turn   func() contract.TurnID
+	Worker bool // a workflow worker: nothing wakes it, so job output waits for a job's end
 	// ReadImage reads one attachment from compute. Only the in-box harness leaves it nil.
 	ReadImage func(context.Context, string) ([]byte, error)
 	// OnTaskCompleted records an engine-verified goal.done task completion returned on a workspace ToolResult.
 	OnTaskCompleted func(contract.TurnID)
 }
 
-// resultSchema is the result schema PiG gives every MCP tool, so a script sees one shape.
-var resultSchema = json.RawMessage(`{"type":"object","properties":{"content":{"type":"array","items":{}},"structuredContent":{},"isError":{"type":"boolean"}},"required":["content"],"additionalProperties":true}`)
-
-// Extension returns the extension. It fails to load when the dyna server declares no post or visual tool.
-func Extension(c Config) extension.InlineExtension {
-	return extension.NamedInlineExtension{Name: "dyna", Factory: func(api extension.API) error {
-		post, hasPost := c.Dyna.Tool("post")
-		visual, hasVisual := c.Dyna.Tool("visual")
-		if !hasPost || !hasVisual {
-			return errors.New("the dyna server declares no post or visual tool")
-		}
-		api.OnContext(imageContext(c.ReadImage))
-		turn, roots := wire(api, c)
-		api.OnToolCall(func(_ context.Context, e extension.ToolCallEvent) (extension.ToolCallEventResult, error) {
-			call := e.(extension.CustomToolCallEvent)
-			root := roots.link(call.ToolCallID, call.ParentToolCallID)
-			if strings.HasPrefix(call.ToolName, "mcp__dyna__") {
-				call.Input[contract.ToolCallIDArgument] = root
-				call.Input[contract.ToolInvocationArgument] = call.ToolCallID
-			}
-			return extension.ToolCallEventResult{}, nil
-		})
-		postDefinition, err := postTool(c, post, roots)
-		if err != nil {
-			return err
-		}
-		visualDefinition, err := visualTool(c, visual)
-		if err != nil {
-			return err
-		}
-		interrupts := c.Interrupts
-		if interrupts == nil {
-			interrupts = NewInterrupts()
-		}
-		api.RegisterTool(codemodeTool(interrupts, api.GetSettings))
-		registerWorkspace(api, c, turn, roots)
-		api.RegisterTool(postDefinition)
-		api.RegisterTool(visualDefinition)
-		return nil
-	}}
-}
-
-// Workspace returns the extension of an agent's workspace tools alone: those c.ToolNames names, run through c.Tools. It
-// reaches no dyna server and adds no codemode, post or visual. When ReadImage is set (for core-tools-only sessions),
-// incoming image attachments still render natively.
+// Workspace registers the workspace tools allowed for this role.
 func Workspace(c Config) extension.InlineExtension {
 	return extension.NamedInlineExtension{Name: "workspace", Factory: func(api extension.API) error {
-		if c.ReadImage != nil {
+		if !c.Worker {
 			api.OnContext(imageContext(c.ReadImage))
 		}
 		turn, roots := wire(api, c)
@@ -97,8 +45,7 @@ func Workspace(c Config) extension.InlineExtension {
 	}}
 }
 
-// wire hooks what every workspace call needs: the turn it runs in, the model's call it is under, and outside marking of what
-// another server returns. It returns the turn and the calls' roots.
+// Track the turn and the model call that owns each workspace request.
 func wire(api extension.API, c Config) (func() contract.TurnID, *callRoots) {
 	// roots maps each call of the turn to the call the model made, which a nested call's post is linked to.
 	roots := &callRoots{roots: map[string]string{}}
@@ -119,9 +66,6 @@ func wire(api extension.API, c Config) (func() contract.TurnID, *callRoots) {
 		roots.link(call.ToolCallID, call.ParentToolCallID)
 		return extension.ToolCallEventResult{}, nil
 	})
-	// What a server other than dyna returns is outside text: github's as itself, any other by its name. Its author is each
-	// item's own and unknown here.
-	api.OnToolResult(outsideResult)
 	return turn, roots
 }
 
@@ -227,7 +171,7 @@ func workspaceCall(tools compute.Dispatcher, name string, turn func() contract.T
 		if len(result.Details) > 0 {
 			out.Details = result.Details
 		}
-		// Only a direct model call (not nested inside a codemode script) can terminate the turn with engine-verified EndPosts.
+		// Only a direct model call can finish a turn with engine-verified posts.
 		if len(result.EndPosts) > 0 && !result.IsError && roots.root(id) == id {
 			out.Details = pig.EndPost{EndPost: result.EndPosts[len(result.EndPosts)-1], EndPosts: result.EndPosts}
 			out.Terminate = true
@@ -241,121 +185,4 @@ func workspaceCall(tools compute.Dispatcher, name string, turn func() contract.T
 		}
 		return out, nil
 	}
-}
-
-// declared is a dyna tool under the name and namespace PiG's MCP extension gives it, so it takes that tool's place.
-func declared(tool dynamcp.Tool) (extension.ToolDefinition, error) {
-	parameters, err := json.Marshal(tool.InputSchema)
-	if err != nil {
-		return extension.ToolDefinition{}, err
-	}
-	a := tool.Annotations
-	return extension.ToolDefinition{
-		Name:         "mcp__dyna__" + tool.Name,
-		Label:        "dyna/" + tool.Name,
-		Description:  tool.Description,
-		Parameters:   parameters,
-		OutputSchema: resultSchema,
-		Namespace:    &extension.ToolNamespace{Name: "mcp__dyna", Aliases: []string{"dyna"}},
-		Annotations:  &extension.ToolAnnotations{ReadOnlyHint: &a.ReadOnly, DestructiveHint: &a.Destructive, IdempotentHint: &a.Idempotent, OpenWorldHint: &a.OpenWorld},
-	}, nil
-}
-
-// postTool takes the place of the MCP post tool, because only a tool's own result can end the turn.
-func postTool(c Config, tool dynamcp.Tool, roots *callRoots) (extension.ToolDefinition, error) {
-	definition, err := declared(tool)
-	definition.Exposure = extension.ToolExposureDirect
-	definition.Execute = func(ctx context.Context, id string, params json.RawMessage, _ extension.AgentToolUpdateCallback) (extension.AgentToolResult, error) {
-		var args map[string]json.RawMessage
-		if err := json.Unmarshal(params, &args); err != nil {
-			return extension.AgentToolResult{}, err
-		}
-		result := c.Dyna.Call(ctx, "post", args)
-		var endTurn bool
-		_ = json.Unmarshal(args["endTurn"], &endTurn)
-		asked := endTurn && !result.IsError
-		// A script's nested result never reaches the agent loop, so only a direct call can end the turn.
-		direct := roots.root(id) == id
-		if asked && !direct {
-			var fields map[string]any
-			if err := json.Unmarshal(result.StructuredContent, &fields); err != nil {
-				return extension.AgentToolResult{}, err
-			}
-			fields["turnContinues"] = true
-			result.StructuredContent, _ = json.Marshal(fields)
-			result.Content = []dynamcp.Content{{Type: "text", Text: string(result.StructuredContent)}}
-		}
-		var posted struct {
-			Event contract.EventID `json:"event"`
-		}
-		_ = json.Unmarshal(result.StructuredContent, &posted)
-		out, err := mcpResult(result, details{Server: "dyna", Tool: "post"})
-		// The turn ends only with a post the harness can report as its reply.
-		if asked && direct && posted.Event != "" {
-			out.Details, out.Terminate = details{Server: "dyna", Tool: "post", EndPost: pig.EndPost{EndPost: posted.Event}}, true
-		}
-		return out, err
-	}
-	return definition, err
-}
-
-// visualTool runs the visual check in order: the calls of one message run in parallel unless one is sequential, and a
-// check reads a file that a write before it in the same message may not have finished. It waits for tool_search.
-func visualTool(c Config, tool dynamcp.Tool) (extension.ToolDefinition, error) {
-	definition, err := declared(tool)
-	definition.Exposure = extension.ToolExposureDeferred
-	definition.ExecutionMode = "sequential"
-	definition.Execute = func(ctx context.Context, _ string, params json.RawMessage, _ extension.AgentToolUpdateCallback) (extension.AgentToolResult, error) {
-		var args map[string]json.RawMessage
-		if err := json.Unmarshal(params, &args); err != nil {
-			return extension.AgentToolResult{}, err
-		}
-		return mcpResult(c.Dyna.Call(ctx, "visual", args), details{Server: "dyna", Tool: "visual"})
-	}
-	return definition, err
-}
-
-// details are what the tool records on its result: the MCP server and tool, as PiG's MCP extension records them, and
-// the post that ended the turn.
-type details struct {
-	Server string `json:"server"`
-	Tool   string `json:"tool"`
-	pig.EndPost
-}
-
-// mcpResult is an MCP result as PiG's MCP extension gives one: its content, and the whole result for a script.
-func mcpResult(result dynamcp.Result, d details) (extension.AgentToolResult, error) {
-	structured, err := json.Marshal(result)
-	out := extension.AgentToolResult{Details: d, StructuredContent: structured, IsError: result.IsError}
-	for _, block := range result.Content {
-		switch block.Type {
-		case "image":
-			out.Content = append(out.Content, ai.ImageContent{Data: block.Data, MimeType: block.MimeType})
-		default:
-			out.Content = append(out.Content, ai.TextContent{Text: block.Text})
-		}
-	}
-	return out, err
-}
-
-// outsideResult wraps the text of a tool result from a server other than dyna: github's as itself, any other by its name.
-// A server name has no "__" (checkMCP), so the first one ends it. Images, the error flag and the structured content stay as
-// they are. It wraps a model's direct calls only: a codemode script reads the raw result of its own calls (spec decision 13).
-func outsideResult(_ context.Context, e extension.ToolResultEvent) (extension.ToolResultEventResult, error) {
-	result := e.(extension.CustomToolResultEvent)
-	server, _, found := strings.Cut(strings.TrimPrefix(result.ToolName, "mcp__"), "__")
-	if !found || !strings.HasPrefix(result.ToolName, "mcp__") || server == "dyna" {
-		return extension.ToolResultEventResult{}, nil
-	}
-	origin := outside.MCP(server)
-	content := make([]any, len(result.Content))
-	for i, block := range result.Content {
-		content[i] = block
-		// PiG gives a block as the JSON object it is.
-		if fields, ok := block.(map[string]any); ok && fields["type"] == "text" {
-			text, _ := fields["text"].(string)
-			content[i] = map[string]any{"type": "text", "text": outside.Wrap(origin, text)}
-		}
-	}
-	return extension.ToolResultEventResult{Content: content, StructuredContent: result.StructuredContent}, nil
 }

@@ -30,10 +30,10 @@ type Config struct {
 	MCPServers                                              []acp.MCPServer
 	ReadFiles                                               harness.ReadFiles
 	RestoreSkills                                           acp.RestoreSkills
-	RestoreToolHelp                                         acp.RestoreToolHelp
-	Activity                                                func(contract.TurnID, contract.ActivityKind, string)
-	Finished                                                func(contract.TurnID, contract.ToolFinished)
-	CancelTimeout                                           time.Duration
+
+	Activity      func(contract.TurnID, contract.ActivityKind, string)
+	Finished      func(contract.TurnID, contract.ToolFinished)
+	CancelTimeout time.Duration
 }
 
 var (
@@ -44,7 +44,7 @@ var (
 // In 3.2.0 a nonempty enabled_tools is an allowlist. The unified runtime
 // denies builtins without an enabled source tool, even in auto-approve mode.
 // Never derive a glob from a room name (e.g. read_* enables read_file).
-const tools = `enabled_tools = ["sandbox_*", "dyna_*", "github_*", "addon_*"]
+const tools = `enabled_tools = ["sandbox_*", "dyna_*"]
 `
 const policy = tools + `default_agent = "dyna"
 enabled_agents = ["dyna", "auto-approve"]
@@ -104,11 +104,9 @@ func Prepare(c Config) (*Harness, error) {
 			}
 			return cmd
 		}}
-	for i, s := range h.adapter.Servers {
-		switch s.Name {
-		case "sandbox", "dyna", "github":
-		default:
-			h.adapter.Servers[i].Name = "addon_" + strconv.Itoa(i)
+	for _, s := range h.adapter.Servers {
+		if s.Name != "sandbox" && s.Name != "dyna" {
+			return nil, ErrSetup
 		}
 	}
 	// A scoped agent may retry after a fully joined first setup refusal.
@@ -143,7 +141,7 @@ func Prepare(c Config) (*Harness, error) {
 		h.session = meta.ID
 		h.baseline = meta.Baseline
 		h.lastCompaction = meta.LastCompaction
-		h.tools = meta.Tools
+
 		h.bound = true
 	}
 	for name, source := range map[string]string{".env": c.EnvFile, "auth_mechanism.json": c.AuthFile} {
@@ -168,7 +166,6 @@ type metadata struct {
 	Generation     string            `json:"generation"`
 	Baseline       map[string]string `json:"baseline,omitempty"`
 	LastCompaction string            `json:"lastCompaction,omitempty"`
-	Tools          acp.LoadedTools   `json:"loadedTools,omitempty"`
 }
 type option struct {
 	ID, CurrentValue string
@@ -337,7 +334,6 @@ func (h *Harness) save() error {
 		Generation:     h.cfg.Generation,
 		Baseline:       maps.Clone(h.baseline),
 		LastCompaction: h.lastCompaction,
-		Tools:          slices.Clone(h.tools),
 	}
 	h.mu.Unlock()
 	data, err := json.Marshal(snap)
