@@ -104,7 +104,8 @@ func testReconnect(t *testing.T, adapter string) {
 	t.Setenv("DYNA_PROVIDER_ADAPTER", "must not inherit")
 	socket := filepath.Join(t.TempDir(), "control")
 	done := make(chan error, 1)
-	go func() { done <- supervise(ctx, socket, binary, adapter, Full) }()
+	storage := testScratch(t)
+	go func() { done <- supervise(ctx, socket, binary, adapter, Full, storage) }()
 	defer func() { cancel(); <-done }()
 	boot := probe(t, ctx, socket)
 	calls := make(chan string, 10)
@@ -151,7 +152,7 @@ func testReconnect(t *testing.T, adapter string) {
 	if a.proxy != b.proxy || adapter == "pig" && a.proxy != "" || adapter != "pig" && !strings.HasPrefix(a.proxy, "127.0.0.1:") {
 		t.Fatalf("unexpected %s exit: %q %q", adapter, a.proxy, b.proxy)
 	}
-	if a.home == "" || a.home == b.home || <-calls != a.home || <-calls != b.home {
+	if filepath.Dir(a.home) != storage.dir || filepath.Dir(b.home) != storage.dir || a.home == b.home || <-calls != a.home || <-calls != b.home {
 		t.Fatal("workers did not get independent homes")
 	}
 	a.close()
@@ -191,7 +192,7 @@ func TestControlRejectsUnrecognizedRequests(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	socket := filepath.Join(t.TempDir(), "control")
-	go supervise(ctx, socket, "/missing", "pig", Full)
+	go supervise(ctx, socket, "/missing", "pig", Full, testScratch(t))
 	boot := probe(t, ctx, socket)
 	for _, req := range []request{{"attach", "..", boot}, {"unknown", strings.Repeat("a", 64), boot}, {"attach", strings.Repeat("c", 64), boot}} {
 		c, err := net.Dial("unix", socket)
@@ -242,7 +243,8 @@ func TestRetireConfirmsAfterWorkerCrash(t *testing.T) {
 	}
 	socket := filepath.Join(dir, "s")
 	done := make(chan error, 1)
-	go func() { done <- supervise(ctx, socket, launcher, "pig", Full) }()
+	storage := testScratch(t)
+	go func() { done <- supervise(ctx, socket, launcher, "pig", Full, storage) }()
 	defer func() { cancel(); <-done }()
 	boot := probe(t, ctx, socket)
 	key := strings.Repeat("d", 64)
@@ -327,7 +329,7 @@ echo "cli died mid-turn" >&2
 			if err := os.WriteFile(binary, []byte(script), 0700); err != nil {
 				t.Fatal(err)
 			}
-			m := manager{ctx: ctx, binary: binary, adapter: "agy", slots: make(chan struct{}, 2), workers: make(map[string]*worker)}
+			m := manager{ctx: ctx, scratch: testScratch(t), binary: binary, adapter: "agy", slots: make(chan struct{}, 2), workers: make(map[string]*worker)}
 			key := strings.Repeat("e", 64)
 			firstLink := m.attach(key, false)
 			w1 := m.workers[key]

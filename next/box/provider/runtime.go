@@ -65,7 +65,10 @@ func Run(ctx context.Context, adapter string, budget Budget) error {
 	if err != nil {
 		return err
 	}
-	return supervise(ctx, control, binary, adapter, budget)
+	if err := checkScratch(); err != nil {
+		return err
+	}
+	return supervise(ctx, control, binary, adapter, budget, budget.scratch())
 }
 
 func checkAgy(binary, token string) error {
@@ -102,26 +105,28 @@ type manager struct {
 	binary  string
 	adapter string
 	proxy   string
+	scratch scratch
 	slots   chan struct{}
 	mu      sync.Mutex
 	workers map[string]*worker // nil is a tombstone; the key can never start again
 }
 
 type worker struct {
-	home     string
-	retiring bool // manager.mu
-	cancel   context.CancelFunc
-	done     chan struct{}
-	clean    bool      // published by done; includes the adapter joining its native children
-	lost     bool      // published by done; clean terminal exit (ErrStateLost or retirement)
-	parked   bool      // published by done; same HOME is safe to resume
-	expires  time.Time // published by done; set only for a settled park
+	home         string
+	retiring     bool // manager.mu
+	retryCleanup bool // manager.mu; retired and joined but HOME removal failed
+	cancel       context.CancelFunc
+	done         chan struct{}
+	clean        bool      // published by done; includes the adapter joining its native children
+	lost         bool      // published by done; clean terminal exit (ErrStateLost or retirement)
+	parked       bool      // published by done; same HOME is safe to resume
+	expires      time.Time // published by done; set only for a settled park
 }
 
 // The manager owns conversation lifetimes. Disconnecting a link does not tear
 // down the worker or any operation it has already sent. A dead generation stays
 // retired for the rest of this activation; it must never silently start over.
-func supervise(ctx context.Context, socket, binary, adapter string, budget Budget) (result error) {
+func supervise(ctx context.Context, socket, binary, adapter string, budget Budget, storage scratch) (result error) {
 	listener, err := net.Listen("unix", socket)
 	if err != nil {
 		return err
@@ -131,7 +136,7 @@ func supervise(ctx context.Context, socket, binary, adapter string, budget Budge
 	stop := context.AfterFunc(ctx, func() { listener.Close() })
 	defer stop()
 	boot := rand.Text()
-	m := manager{ctx: ctx, binary: binary, adapter: adapter, slots: make(chan struct{}, budget.Workers()), workers: make(map[string]*worker)}
+	m := manager{ctx: ctx, binary: binary, adapter: adapter, scratch: storage, slots: make(chan struct{}, budget.Workers()), workers: make(map[string]*worker)}
 	var group sync.WaitGroup
 	var relayErr error
 	if adapter == "agy" || adapter == "vibe" {
@@ -247,9 +252,16 @@ func (m *manager) attach(key string, strict bool) string {
 	default:
 		return AtCapacity
 	}
+	if !m.scratch.admits(home == "") {
+		<-m.slots
+		return AtCapacity
+	}
 	w, err := m.startWorker(key, home)
 	if err != nil {
 		<-m.slots
+		if errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT) {
+			return AtCapacity
+		}
 		return ""
 	}
 	m.workers[key] = w
@@ -260,10 +272,11 @@ func (m *manager) attach(key string, strict bool) string {
 	return filepath.Join(w.home, "link")
 }
 
-// Only after the worker and its native children have joined. Vibe seals
+// RemoveScratch erases a HOME after worker exit or an activation tree
+// after the host has confirmed its container is gone. Vibe seals
 // populated plugin directories to 0500, so even their owner cannot unlink
-// the contents. Acknowledgement still requires the entire HOME to be gone.
-func removeWorkerHome(home string) error {
+// the contents.
+func RemoveScratch(home string) error {
 	if err := os.RemoveAll(home); !errors.Is(err, os.ErrPermission) {
 		return err
 	}
@@ -299,18 +312,18 @@ func unlockWorkerDirs(parent int, name string) error {
 	return nil
 }
 
-// A parked HOME is bounded both by the activation tmpfs and an idle lifetime.
-// Only a confirmed park is eligible. Never sweep a resumed or unjoined worker.
+// Parked HOMEs count against disk admission until their idle lifetime ends.
+// Retry failed removal only after retirement or a clean terminal exit.
 func (m *manager) expire(now time.Time) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for key, w := range m.workers {
-		if w == nil || w.retiring {
+		if w == nil || w.retiring && !w.retryCleanup {
 			continue
 		}
 		select {
 		case <-w.done:
-			if w.parked && !now.Before(w.expires) && removeWorkerHome(w.home) == nil {
+			if (w.retryCleanup || w.lost && !w.clean || w.parked && !now.Before(w.expires)) && RemoveScratch(w.home) == nil {
 				m.workers[key] = nil
 			}
 		default:
@@ -336,8 +349,10 @@ func (m *manager) retire(key string) bool {
 	killLeftovers(w.home)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if err := removeWorkerHome(w.home); err != nil {
-		log.Printf("provider worker home not removed: %v", err)
+	if err := RemoveScratch(w.home); err != nil {
+		w.retryCleanup = true
+		log.Print("provider worker home removal deferred")
+		return true
 	}
 	m.workers[key] = nil
 	return true
@@ -371,7 +386,7 @@ func killLeftovers(home string) {
 func (m *manager) startWorker(key, home string) (*worker, error) {
 	resume := home != ""
 	if !resume {
-		dir, err := os.MkdirTemp("", "conversation-")
+		dir, err := os.MkdirTemp(m.scratch.dir, "conversation-")
 		if err != nil {
 			return nil, err
 		}
@@ -463,7 +478,7 @@ func (m *manager) startWorker(key, home string) (*worker, error) {
 		w.clean = cmd.ProcessState != nil && cmd.ProcessState.Success()
 		if w.clean {
 			w.lost = true
-			w.clean = removeWorkerHome(home) == nil
+			w.clean = RemoveScratch(home) == nil
 			return
 		}
 		_ = os.Remove(socket)
