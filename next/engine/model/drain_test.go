@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/resident-labs/dyna/contract"
 )
@@ -130,4 +132,22 @@ func TestDrainDoesNotTreatOtherModelTrafficAsBatchCompletion(t *testing.T) {
 	default:
 		t.Fatal("leaked a hold after link close")
 	}
+}
+
+func TestDrainCompletedProxyDoesNotHoldAnUnrelatedTurn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d := NewDrain()
+		link := d.Worker()
+		finish := link.Call()
+		link.ProxyResponse("long-acp-turn")
+		finish()
+		another := d.Worker().Call()
+		start := time.Now()
+		done := d.Begin()
+		another()
+		<-done
+		if elapsed := time.Since(start); elapsed != time.Second {
+			t.Fatalf("grace lasted %v", elapsed)
+		}
+	})
 }

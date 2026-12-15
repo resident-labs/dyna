@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net"
@@ -19,17 +20,17 @@ import (
 
 // Exercise the shipping HTTP/2 protocol. In particular Remote doesn't send
 // the private model-delivery receipt on a tool request.
-func drainingLink(t *testing.T, a *API, messages <-chan contract.BoxMessage) (*model.Drain, *http.Client) {
+func drainingLink(t *testing.T, a *API, c Conversation, messages <-chan contract.BoxMessage) (*model.Drain, *http.Client) {
 	t.Helper()
 	d := model.NewDrain()
 	a.SetConversationDrain(d)
 	a.SetConversationModelRoute(func(Conversation, Pin) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "done") })
 	})
-	h := a.Conversation(testConversation, messages, func() {})
-	s, c := net.Pipe()
+	h := a.Conversation(c, messages, func() {})
+	s, peer := net.Pipe()
 	go provider.ServeLink(t.Context(), s, h)
-	transport, err := provider.ClientLink(t.Context(), c)
+	transport, err := provider.ClientLink(t.Context(), peer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +57,7 @@ func TestDrainFollowsModelEOFThroughParallelTools(t *testing.T) {
 		_, service, engine := conversationAPI(t)
 		a := New(sessionListService{service}, nil)
 		a.SetConversations(engine)
-		d, client := drainingLink(t, a, nil)
+		d, client := drainingLink(t, a, testConversation, nil)
 		response := workerPost(t, client, "/model/v1/messages", `{}`)
 		done := d.Begin()
 		if data, err := io.ReadAll(response.Body); err != nil || string(data) != "done" {
@@ -114,7 +115,7 @@ func TestDrainWaitsForPeerToCloseToolResponse(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				a, _, engine := conversationAPI(t)
-				d, client := drainingLink(t, a, nil)
+				d, client := drainingLink(t, a, testConversation, nil)
 				response := workerPost(t, client, "/v1/tool.call", `{"turn":"turn-1","call":"call","tool":"bash"}`)
 				synctest.Wait()
 				start := time.Now()
@@ -152,7 +153,7 @@ func TestDrainFencesNewStartButAllowsContextReplayAndStop(t *testing.T) {
 		a, _, _ := conversationAPI(t)
 		messages := make(chan contract.BoxMessage, 2)
 		messages <- contract.BoxMessage{Body: contract.TurnStart{Turn: "turn-1", Replay: true}}
-		d, client := drainingLink(t, a, messages)
+		d, client := drainingLink(t, a, testConversation, messages)
 		get := func() *http.Response {
 			r, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://dyna/v1/box/channel", nil)
 			resp, err := client.Do(r)
@@ -205,4 +206,101 @@ func TestDrainFencesNewStartButAllowsContextReplayAndStop(t *testing.T) {
 			t.Fatal("pending Start kept drain open")
 		}
 	})
+}
+
+type roomProxyEngine struct {
+	*conversationEngine
+	serve func() string
+}
+
+func (e roomProxyEngine) Compute(ctx context.Context, c Conversation, call contract.ComputeCall) (contract.ComputeAnswerRequest, *contract.Error) {
+	if call.MCP == nil || call.Turn != e.turn {
+		return contract.ComputeAnswerRequest{}, invalid()
+	}
+	return contract.ComputeAnswerRequest{MCP: json.RawMessage(e.serve())}, nil
+}
+
+type drainingProxyService struct {
+	*conversationService
+	serve func() string
+}
+
+func (s drainingProxyService) GitHubTools() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, s.serve()) })
+}
+
+func TestDrainProtectsACPProxyThroughEOF(t *testing.T) {
+	for _, path := range []string{contract.GitHubAgyPath, contract.GitHubReadPath, "/github/", contract.RuntimeMCPPath + "tools/"} {
+		t.Run(path, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c := testConversation
+				c.Activation.Provider = contract.ProviderAgy
+				started, release := make(chan struct{}), make(chan struct{})
+				const request = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"write"}}`
+				want := `{"jsonrpc":"2.0","id":1,"result":"` + strings.Repeat("a", 131081) + `"}`
+				serve := func() string { close(started); <-release; return want }
+				if path == contract.GitHubReadPath {
+					c.Agent = "reader"
+				}
+				service := drainingProxyService{&conversationService{}, serve}
+				a := New(service, nil)
+				a.SetConversations(roomProxyEngine{&conversationEngine{turn: "turn-1"}, serve})
+				messages := make(chan contract.BoxMessage)
+				close(messages)
+				d, client := drainingLink(t, a, c, messages)
+				// Establish a channel before terminal output, as a live worker does.
+				channel, err := client.Get("http://dyna/v1/box/channel")
+				if err != nil {
+					t.Fatal(err)
+				}
+				channel.Body.Close()
+				result := make(chan string, 1)
+				r, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://dyna"+path, strings.NewReader(request))
+				r.Header.Set(contract.TurnHeader, "turn-1")
+				go func() {
+					response, err := client.Do(r)
+					if err != nil {
+						t.Error(err)
+						result <- ""
+						return
+					}
+					defer response.Body.Close()
+					data, err := io.ReadAll(response.Body) // the production worker proxies require END_STREAM
+					if err != nil {
+						t.Error(err)
+					}
+					result <- string(data)
+				}()
+				<-started
+				done := d.Begin()
+				select {
+				case <-done:
+					t.Fatal("proxy abandoned during effect")
+				default:
+				}
+				close(release)
+				if got := <-result; got != want {
+					t.Fatalf("received %d of %d bytes", len(got), len(want))
+				}
+				synctest.Wait()
+				select {
+				case <-done:
+					t.Fatal("handler return mistaken for delivery")
+				default:
+				}
+				var terminal *http.Response
+				if c.Agent != "" {
+					terminal = workerPost(t, client, "/v1/agent.ended", `{"id":"turn-1","outcome":"completed"}`)
+				} else {
+					terminal = workerPost(t, client, "/v1/turn.output", `{"turn":"turn-1","outcome":"completed"}`)
+				}
+				terminal.Body.Close()
+				select {
+				case <-done:
+				default:
+					t.Fatal("settlement did not release proxy")
+				}
+			})
+		})
+	}
 }

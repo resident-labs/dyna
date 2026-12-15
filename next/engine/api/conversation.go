@@ -373,17 +373,34 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 		}
 		route.ServeHTTP(w, r)
 	})
+	admitCall := func(w http.ResponseWriter) func() {
+		if link == nil {
+			return func() {}
+		}
+		finish := link.Call()
+		if finish == nil {
+			writeError(w, &contract.Error{Code: contract.ErrUnavailable, Message: "engine shutting down, this call did not run"})
+		}
+		return finish
+	}
+	proxyResponse := func(w http.ResponseWriter, r *http.Request, turn contract.TurnID) {
+		if link == nil || turn == "" || r.Context().Err() != nil {
+			return
+		}
+		if err := http.NewResponseController(w).Flush(); err != nil {
+			slog.Warn("runtime proxy answer write failed", "session", c.Session, "turn", turn, "err", err)
+			return
+		}
+		link.ProxyResponse(turn)
+	}
 	// Compute: each call is the X-Dyna-Turn pin's, checked live, and goes to the box as one typed call.
 	compute := func(path string, op func(http.ResponseWriter, *http.Request, *contract.ComputeCall) *contract.Error, answer func(contract.ComputeAnswerRequest) any) {
 		mux.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) {
-			if link != nil {
-				finish := link.Call()
-				if finish == nil {
-					writeError(w, &contract.Error{Code: contract.ErrUnavailable, Message: "engine shutting down, this call did not run"})
-					return
-				}
-				defer finish()
+			finish := admitCall(w)
+			if finish == nil {
+				return
 			}
+			defer finish()
 			call := contract.ComputeCall{Turn: contract.TurnID(r.Header.Get(contract.TurnHeader))}
 			if call.Turn == "" {
 				writeError(w, &contract.Error{Code: contract.ErrInvalid, Message: "a compute call names its turn"})
@@ -537,6 +554,11 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
 			var pin Pin
 			if r.Method == http.MethodPost {
+				finish := admitCall(w)
+				if finish == nil {
+					return
+				}
+				defer finish()
 				body, bootstrap, ok := mcpBody(w, r)
 				if !ok {
 					writeError(w, invalid())
@@ -559,6 +581,7 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 				r.URL.Path = contract.GitHubAgyPath
 			}
 			a.githubTools(githubCaller, w, r, readOnly, pin.Turn != "")
+			proxyResponse(w, r, pin.Turn)
 		})
 	}
 	// The room's MCP servers, which compute runs: like GitHub's, starting a session and listing the tools is the conversation's,
@@ -569,6 +592,11 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
+		finish := admitCall(w)
+		if finish == nil {
+			return
+		}
+		defer finish()
 		body, bootstrap, ok := mcpBody(w, r)
 		if !ok {
 			writeError(w, invalid())
@@ -593,6 +621,7 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 			writeError(w, problem)
 			return
 		}
+		defer proxyResponse(w, r, call.Turn)
 		if len(answer.MCP) == 0 {
 			w.WriteHeader(http.StatusAccepted)
 			return

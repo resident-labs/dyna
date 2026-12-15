@@ -243,7 +243,11 @@ func Run(ctx context.Context, cfg Config) error {
 	service.SetGitHubAccounts(credentials, accountClients)
 	prPoll := &prs.Poller{Store: st, GitHub: pulls, Accounts: accountClients, Now: time.Now}
 	service.SetPRTracking(pulls)
-	service.SetGitHubTools(accountTools(ctx, st, credentials, accountClients))
+	// Worker links and the GitHub MCP server carrying their tool calls
+	// outlive the admission context only until the shared drain completes.
+	links, disconnect := context.WithCancel(context.WithoutCancel(ctx))
+	defer disconnect()
+	service.SetGitHubTools(accountTools(links, st, credentials, accountClients))
 	boxes.RoomImages = service.Images()
 	boxes.Migrator = service.SetImageMigration(boxCtx, mirror)
 	boxes.Compose = &compose.Files{Layout: layout, Repo: mirror, Images: service.Images()}
@@ -268,8 +272,6 @@ func Run(ctx context.Context, cfg Config) error {
 	accounts.SetAgyLogin(agylogin.New(agylogin.Config{Layout: layout, NewID: store.NewAgyAccountID, Publish: accounts.PublishAgy}))
 	// Keep the host command follower alive for foreground Bash until the
 	// same drain as the worker links. Only hostexec has this lifetime.
-	links, disconnect := context.WithCancel(context.WithoutCancel(ctx))
-	defer disconnect()
 	hostRun := service.HostexecRunEntry()
 	hostRun.RunContext = links
 	if err := service.ConfigureOperations(ctx, map[contract.OpKind]approve.Entry{"accounts.action": accounts.Entry(), "addon.global": service.AddonGlobal(), "pr.stack": service.PrStack(token, &url.URL{Scheme: "https", Host: "api.github.com"}, http.DefaultTransport), "pr.open": service.PrOpen(token, &url.URL{Scheme: "https", Host: "api.github.com"}, http.DefaultTransport), "hostexec.grant": service.HostexecGrant(), "hostexec.run": hostRun, "pool.add": service.PoolAddEntry(), "room.hosts": service.RoomHostsEntry()}, cfg.ApprovalsExpiry); err != nil {

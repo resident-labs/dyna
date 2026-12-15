@@ -3,6 +3,7 @@ package model
 import (
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/resident-labs/dyna/contract"
 )
@@ -87,12 +88,36 @@ func (l *WorkerDrain) Call() (finish func()) {
 	}
 	d.active++
 	d.calls++
-	return func() {
-		d.mu.Lock()
-		defer d.mu.Unlock()
-		d.calls--
-		d.finish()
+	return d.finishCall
+}
+
+func (d *Drain) finishCall() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.calls--
+	d.finish()
+}
+
+// ProxyResponse runs before releasing the admitted call. Pinned MCP proxies
+// read through EOF, so they cannot close early like a single-JSON client.
+// During shutdown keep the checked turn through its next boundary. Before
+// shutdown allow one second for the final HTTP/2 frame after handler return.
+// This grace covers a racing shutdown, not proof of delivery. An old MCP
+// reply must not hold an hours-long ACP turn through an unrelated restart.
+func (l *WorkerDrain) ProxyResponse(turn contract.TurnID) {
+	d := l.d
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if l.turns == nil {
+		return
 	}
+	if d.draining {
+		l.hold(turn)
+		return
+	}
+	d.active++
+	d.calls++
+	time.AfterFunc(time.Second, d.finishCall)
 }
 
 func (d *Drain) Wrap(next http.Handler) http.Handler {
