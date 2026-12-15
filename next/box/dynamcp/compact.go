@@ -89,6 +89,16 @@ func (s *Server) ActionIndex() string {
 	return strings.Join(lines, "\n")
 }
 
+// ActionSignatures returns one tool's line from ActionIndex, or nothing
+// when the tool isn't in this server's listing.
+func (s *Server) ActionSignatures(name string) string {
+	tool, ok := s.Tool(name)
+	if !ok {
+		return ""
+	}
+	return s.signatures(tool)
+}
+
 func (s *Server) signatures(tool Tool) string {
 	var calls []string
 	for _, verb := range tool.InputSchema.Properties["action"].Enum {

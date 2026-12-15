@@ -12,6 +12,7 @@ import (
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/contract/private"
 	"github.com/resident-labs/dyna/engine/live"
+	"github.com/resident-labs/dyna/engine/prompt"
 )
 
 // computeLost is how long a call waits for its box to connect again before its outcome is unknown. A box channel comes back
@@ -338,6 +339,14 @@ func (s *Service) Compute(ctx context.Context, c private.Conversation, call cont
 		return answer, problem
 	}
 	if call.Tool != nil && call.Tool.Tool == "read" && answer.Tool != nil {
+		if r := answer.Tool; c.Activation.Provider == contract.ProviderAgy && r.IsError && len(r.Content) == 1 && r.Content[0].Type == "text" {
+			if hint := prompt.AgySchemaHint(call.Tool.Args, r.Content[0].Text); hint != "" {
+				result := *r
+				result.Content = slices.Clone(r.Content)
+				result.Content[0].Text += "\n" + hint
+				answer.Tool = &result
+			}
+		}
 		if err := s.rememberSkill(ctx, c, *call.Tool, *answer.Tool); err != nil {
 			return answer, failure(err)
 		}

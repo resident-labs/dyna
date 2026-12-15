@@ -114,6 +114,54 @@ func TestARemoteHarnessRunsToolsInTheBox(t *testing.T) {
 	}
 }
 
+// Native AGY compaction can point the model at a runtime-only schema in
+// the middle of a prompt. Exercise the actual box read, including its error.
+func TestAgyMissingSchemaRead(t *testing.T) {
+	s, _, session, ctx := setup(t)
+	box := newComputeBox(t, s, session, "w1")
+	messages, problem := testChannel(t, s, ctx, boxCaller(session))
+	if problem != nil {
+		t.Fatal(problem)
+	}
+	box.serve(ctx, messages)
+	c := conversation(session, "w1")
+	const dir = "/tmp/conversation-1834993850/agy/antigravity-acp/mcp/dyna/"
+	for i, tc := range []struct {
+		provider          contract.AccountProvider
+		path, name, shape string
+	}{
+		{contract.ProviderAgy, dir + "op.json", "op", "decide(approve:boolean, id, reason)"},
+		{contract.ProviderAgy, dir + "post.json", "post", "send(allowNet:boolean,"},
+		{contract.ProviderAgy, dir + "session.json", "session", "start(brief,"},
+		{contract.ProviderAgy, dir + "discord.json", "", ""},
+		{contract.ProviderAgy, dir + "unknown.json", "", ""},
+		{contract.ProviderAgy, dir + "../dyna/session.json", "", ""},
+		{contract.ProviderAgy, filepath.Join(box.dir, "mcp/dyna/session.json"), "", ""},
+		{contract.ProviderVibe, dir + "session.json", "", ""},
+	} {
+		c.Activation.Provider = tc.provider
+		req := toolRequest("turn_a", fmt.Sprintf("read_%d", i), "read", map[string]string{"path": tc.path})
+		result, problem := tool(ctx, s, c, req)
+		if problem != nil || !result.IsError || len(result.Content) != 1 {
+			t.Fatalf("%s: %+v %v", tc.path, result, problem)
+		}
+		failure, hint, _ := strings.Cut(result.Content[0].Text, "\n")
+		if failure != "ENOENT: no such file or directory, access '"+filepath.Clean(tc.path)+"'" {
+			t.Errorf("read error changed: %q", failure)
+		}
+		if tc.name == "" {
+			if hint != "" {
+				t.Errorf("unexpected help for %s on %s: %s", tc.path, tc.provider, hint)
+			}
+			continue
+		}
+		help := `call_mcp_tool {"ServerName":"dyna","ToolName":"` + tc.name + `","Arguments":{"action":"help"}}`
+		if !strings.Contains(hint, tc.shape) || !strings.Contains(hint, help) {
+			t.Errorf("wrong help for %s: %s", tc.name, hint)
+		}
+	}
+}
+
 // A call made while the box is away goes out when it connects again, and runs once however often it was sent.
 func TestACallWaitsForTheBoxAndRunsOnce(t *testing.T) {
 	s, _, session, ctx := setup(t)
