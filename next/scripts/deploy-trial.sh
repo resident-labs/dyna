@@ -67,6 +67,10 @@ if ((quiet_wait)) && ! "$runtime_upgrade"; then
   echo '--quiet-wait requires --runtime-upgrade' >&2
   exit 2
 fi
+if [[ -v DEPLOY_SMOKE_ONLY && ! $DEPLOY_SMOKE_ONLY =~ ^[a-zA-Z0-9_-]+(,[a-zA-Z0-9_-]+)*$ ]]; then
+  echo 'DEPLOY_SMOKE_ONLY must list one or more session IDs separated by commas.' >&2
+  exit 2
+fi
 root=$(git rev-parse --show-toplevel)
 head=$(git -C "$root" rev-parse HEAD)
 sha=$(git -C "$root" rev-parse --short=12 "$head")
@@ -104,7 +108,7 @@ bootstrap() {
 # execute commands or paths read from the pending file.
 upgrade_binding() {
   printf '%s\0' "$head" "$from" "$old_sum" "$sum" "$ticket" "$bootstrap_operator" \
-    "$unit" "$data" "$host_data" "$socket" "$web_host" "$web_url" | sha256sum | cut -d ' ' -f 1
+    "$unit" "$data" "$host_data" "$socket" "$web_host" "$web_url" "${DEPLOY_SMOKE_ONLY:-}" | sha256sum | cut -d ' ' -f 1
 }
 wait_for_quiet() {
   # Only exit 75 means busy. Report a permanent blocker immediately.
@@ -151,6 +155,7 @@ if "$finish"; then
   if [[ -n $bootstrap_operator ]]; then operator_prepared=true; fi
   step=restart
   trap failure ERR
+  sync "$bin"
   state=$(systemctl --user show "$unit" --property=ActiveState --value)
   case $state in
     inactive) systemctl --user start "$unit" ;;
@@ -268,6 +273,8 @@ else
   fi
   cp "$stage/dyna" "$bin/dyna.new"
   if "$runtime_upgrade"; then
+    # Do not let a durable database commitment outlive the binary that can resume it.
+    sync "$bin/dyna.new"
     # The operator owns the pause set and cleans up a failed prepare. Defer
     # interrupts until we know which successful acquisitions to unwind.
     interrupted=false
@@ -312,6 +319,7 @@ else
   if "$runtime_upgrade"; then
     trap - EXIT
     trap failure ERR
+    sync "$bin"
     systemctl --user start "$unit"
     trap - HUP INT TERM
   else
@@ -364,6 +372,7 @@ function journal() {
 }
 // A box refreshes only once its jobs end, so the session whose host job runs this deploy names itself in DEPLOY_SMOKE_SKIP.
 const skip = (process.env.DEPLOY_SMOKE_SKIP || "").split(",").filter(Boolean);
+const only = process.env.DEPLOY_SMOKE_ONLY?.split(",");
 function* sessions(room) {
   let after;
   do {
@@ -383,6 +392,7 @@ function select(rooms) {
     // WakeStopped leaves a paused room's boxes asleep even with a refresh wake pending.
     if (room.paused || room.deleting) continue;
     for (const { session: s, seq } of sessions(room.id)) {
+      if (only && !only.includes(s.id)) continue;
       if (!s.box || s.boxState !== "ready" || s.turn || s.computer !== "stopped" || skip.includes(s.id)) continue;
       if (!runsInBox(s.id)) return { room: room.id, session: s.id, box: s.box, seq };
     }

@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"errors"
-	"fmt"
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/contract/private"
@@ -35,18 +34,7 @@ func (a *API) SetRuntimeMaintenance(st *store.Store, artifact string, probe func
 			if req.Ticket.Artifact != artifact {
 				return result, invalid()
 			}
-			var snapshot store.ProviderActivations
-			if snapshot, err = st.VerifyRuntimeUpgrade(ctx, req.Ticket); err == nil {
-				for _, row := range snapshot.Providers {
-					if err = probe(ctx, row.Activation); err != nil {
-						err = fmt.Errorf("%s generation %d not ready: %w", row.Provider, row.Generation, err)
-						break
-					}
-				}
-				if err == nil {
-					_, err = st.VerifyRuntimeUpgrade(ctx, req.Ticket)
-				}
-			}
+			err = st.VerifyRuntimeUpgrade(ctx, req.Ticket, probe)
 		default:
 			err = errors.New("invalid runtime maintenance operation")
 		}

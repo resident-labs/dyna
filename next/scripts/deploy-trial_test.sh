@@ -8,6 +8,7 @@ export TEST_FROM=0123456789abcdef0123456789abcdef01234567 TEST_TO=abc1237890abcd
 export TEST_PROOF=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 export TEST_REAL_NODE=$(command -v node)
 # The session running the deploy is ready and idle but skipped: its box would refresh only after the deploy ends.
+unset DEPLOY_SMOKE_ONLY
 export DEPLOY_SMOKE_SKIP=deployer
 export TEST_REFRESH="$tmp/refreshed" TEST_CLOCK="$tmp/clock.cjs" TEST_EVENTS="$tmp/events-polls"
 cat > "$TEST_CLOCK" <<'JS'
@@ -108,6 +109,13 @@ while (($#)); do
  fi
  shift
 done
+SH
+cat > "$tmp/tools/sync" <<'SH'
+#!/usr/bin/env bash
+case "$1" in
+  */bin/dyna.new) [[ ${FAKE_UPGRADE:-} != file-sync ]] ;;
+  */bin) [[ ${FAKE_UPGRADE:-} != dir-sync ]] ;;
+esac
 SH
 cat > "$tmp/tools/systemctl" <<'SH'
 #!/usr/bin/env bash
@@ -306,6 +314,12 @@ FAKE_ROOMS=paused FAKE_PAGED=1 FAKE_TIMEOUT=1 "$script" "${args[@]}" >"$tmp/out"
 grep -q 'Box lifecycle smoke passed: box-1 returned ready' "$tmp/out"
 test "$(grep -c '"after":"before".*session.list' "$TEST_LOG")" = 2
 test "$(grep -c 'curl .*session.refresh' "$TEST_LOG")" = 1
+# Positive scope must skip even an eligible ready session in another room.
+rm -f "$tmp/install/deployed-next" "$TEST_REFRESH"
+: > "$TEST_LOG"
+DEPLOY_SMOKE_ONLY=idle FAKE_ROOMS=busy FAKE_TIMEOUT=1 "$script" "${args[@]}" >"$tmp/out" 2>&1
+! grep -q '"session":"early".*session.refresh' "$TEST_LOG"
+grep -q '"session":"idle".*session.refresh' "$TEST_LOG"
 # A ready box without a turn may still run a workflow. Never mark it.
 rm -f "$tmp/install/deployed-next" "$TEST_REFRESH"
 : > "$TEST_LOG"
@@ -445,7 +459,7 @@ test -L "$tmp/install/staging/$(make_sha 99)" || { echo "symlink in staging was 
 pending=$tmp/install/runtime-upgrade.pending
 finish=("$script" "${args[@]}" --finish-runtime-upgrade --bootstrap-operator "$tmp/tools/operator")
 for scenario in dry dry-preview dry-busy check preflight preview blocker drain operator-prepare operator-interrupt bad-proof \
-    fence empty partial stop state-error active timeout prepare restore-fails interrupt rename start web verify operator-resume \
+    fence empty partial stop state-error active timeout prepare restore-fails interrupt rename file-sync dir-sync start web verify operator-resume \
     smoke native native-drain unstamped success; do
   : > "$TEST_LOG"
   rm -f "$TEST_REFRESH"
@@ -493,6 +507,8 @@ for scenario in dry dry-preview dry-busy check preflight preview blocker drain o
     stop|state-error|active|timeout) expected="$stopped start-old release operator-resume" ;;
     restore-fails) expected="$stopped prepare start-old release" ;;
     prepare|interrupt|rename) expected="$stopped prepare start-old release operator-resume" ;;
+    file-sync) expected='stage preflight' ;;
+    dir-sync) expected="$stopped prepare" ;;
     start) expected="$started" ;;
     web) expected="$started socket web" ;;
     verify) expected="$verified" ;;
@@ -522,7 +538,7 @@ for scenario in dry dry-preview dry-busy check preflight preview blocker drain o
   else
     test "$(<"$tmp/install/deployed-next")" = previous
     case $scenario in
-      start|web|verify|operator-resume|smoke)
+      dir-sync|start|web|verify|operator-resume|smoke)
         cmp "$TEST_ROOT/dyna" "$tmp/install/bin/dyna"
         test "$(<"$tmp/install/failed-next")" = tree123
         grep -q 'retry --finish-runtime-upgrade' "$tmp/out"
@@ -533,7 +549,7 @@ for scenario in dry dry-preview dry-busy check preflight preview blocker drain o
           # No operator omission, wrong checkout, old or replaced binary,
           # unsafe permissions or damaged state can reach systemctl or resume.
           cp "$pending" "$tmp/saved"
-          for mismatch in redeploy omitted checkout original binary mode damaged; do
+          for mismatch in redeploy omitted scope checkout original binary mode damaged; do
             cmd=("${finish[@]}")
             cp "$tmp/saved" "$pending"
             chmod 600 "$pending"
@@ -541,6 +557,7 @@ for scenario in dry dry-preview dry-busy check preflight preview blocker drain o
             case $mismatch in
               redeploy) cmd=("$script" "${args[@]}" --runtime-upgrade) ;;
               omitted) cmd=("$script" "${args[@]}" --finish-runtime-upgrade) ;;
+              scope) cmd=(env DEPLOY_SMOKE_ONLY=other "${finish[@]}") ;;
               checkout) cmd=(env TEST_TO="$TEST_FROM" "${finish[@]}") ;;
               original) echo old > "$tmp/install/bin/dyna" ;;
               binary) echo unrelated > "$tmp/install/bin/dyna" ;;
@@ -556,9 +573,9 @@ for scenario in dry dry-preview dry-busy check preflight preview blocker drain o
         # Recover from the installed artifact even if the build disappeared.
         rm -rf "$tmp/install/stage"
         recovery=finish
-        if [[ $scenario == start ]]; then recovery=finish-inactive; fi
+        if [[ $scenario == start || $scenario == dir-sync ]]; then recovery=finish-inactive; fi
         FAKE_UPGRADE=$recovery "${finish[@]}" >"$tmp/out" 2>&1
-        if [[ $scenario == start ]]; then [[ $(grep '^service ' "$TEST_LOG") == 'service start-new' ]]
+        if [[ $scenario == start || $scenario == dir-sync ]]; then [[ $(grep '^service ' "$TEST_LOG") == 'service start-new' ]]
         else [[ -z $(grep '^service ' "$TEST_LOG") ]]; fi
         [[ $(grep -E '^(upgrade|operator|stage) ' "$TEST_LOG") == $'upgrade verify\noperator resume' ]]
         grep -q 'Box lifecycle smoke passed' "$tmp/out"

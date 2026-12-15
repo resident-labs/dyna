@@ -126,7 +126,13 @@ func TestRuntimeUpgradeRecoversAndRepeats(t *testing.T) {
 				t.Fatal("accepted a different build after commitment")
 			}
 		}
-		snapshot, err := st.VerifyRuntimeUpgrade(ctx, ticket)
+		if err := st.VerifyRuntimeUpgrade(ctx, ticket, func(context.Context, private.Activation) error { return errUpgradeInterrupted }); !errors.Is(err, errUpgradeInterrupted) {
+			t.Fatalf("failed probe accepted: %v", err)
+		}
+		if err := st.VerifyRuntimeUpgrade(ctx, ticket, host.ProbePublished); err != nil {
+			t.Fatal(err)
+		}
+		snapshot, err := st.ProviderActivations(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -152,5 +158,16 @@ func TestRuntimeUpgradeRecoversAndRepeats(t *testing.T) {
 		if err := store.CheckRuntimeMajor(ctx, l, major); err != nil {
 			t.Fatal(err)
 		}
+		if major == 2 {
+			storetest.Activate(t, st, contract.ProviderOpenAI, "quota-switch")
+			if err := st.VerifyRuntimeUpgrade(ctx, ticket, host.ProbePublished); err != nil {
+				t.Fatalf("could not finish after a later quota switch: %v", err)
+			}
+			ticket.ID = "stale"
+			if err := st.VerifyRuntimeUpgrade(ctx, ticket, host.ProbePublished); err == nil {
+				t.Fatal("accepted another deployment's ticket")
+			}
+		}
+
 	}
 }

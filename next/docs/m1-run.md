@@ -73,6 +73,11 @@ git fetch origin && git checkout --detach origin/main
 next/scripts/deploy-trial.sh
 ```
 
+To limit box smoke to approved sessions, set `DEPLOY_SMOKE_ONLY` to a
+comma-separated list of exact session IDs. `DEPLOY_SMOKE_SKIP` exclusions
+still apply. If none qualifies, smoke times out without picking another box.
+Keep the same allow-list on any finish-only retry.
+
 ### Planned provider runtime upgrade
 
 A normal deploy reattaches to running provider generations. If the new release
@@ -137,6 +142,9 @@ installation options and bootstrap operator (if used), with
 `next/scripts/deploy-trial.sh --finish-runtime-upgrade`. This checks the
 installed binary, verifies the new provider receipts, resumes as appropriate,
 runs smoke checks and marks the tree deployed without rebuilding or swapping.
+A durable verification receipt for this exact install allows release to
+continue after an intervening account switch. Without that receipt the
+original successor generations must still be serving.
 
 ### Host binary staging
 

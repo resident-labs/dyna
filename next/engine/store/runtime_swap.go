@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -30,6 +31,13 @@ func OpenForEngine(ctx context.Context, dir string, major int, artifact string) 
 			return err
 		}
 		if err := tx.Commit(); err != nil {
+			return err
+		}
+		// Keep the sole writer on FULL through the stop/start journal and
+		// final verification. A power loss must not forget an uncertain launch.
+		var pending bool
+		if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM meta WHERE key='runtime_upgrade') OR
+ (EXISTS(SELECT 1 FROM meta WHERE key='runtime_install') AND NOT EXISTS(SELECT 1 FROM meta WHERE key='runtime_verified'))`).Scan(&pending); err != nil || pending {
 			return err
 		}
 		_, err = db.ExecContext(ctx, `PRAGMA synchronous=NORMAL`)
@@ -142,14 +150,14 @@ func (s *Store) FinishRuntimeUpgrade(ctx context.Context, major int, artifact st
 				return err
 			}
 		}
-		receipt, err := json.Marshal(runtimeInstall{ID: plan.Ticket.ID, Targets: targets})
+		receipt, err := json.Marshal(runtimeInstall{Ticket: plan.Ticket, Targets: targets})
 		if err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO meta(key,value) VALUES('runtime_major',?),('runtime_install',?)`, strconv.Itoa(major), string(receipt)); err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `DELETE FROM meta WHERE key IN ('runtime_upgrade','runtime_fence')`)
+		_, err = tx.ExecContext(ctx, `DELETE FROM meta WHERE key IN ('runtime_upgrade','runtime_fence','runtime_verified')`)
 		return err
 	})
 }
@@ -174,29 +182,54 @@ func claimRuntimeCheckpoint(ctx context.Context, tx *sql.Tx, session contract.Se
 }
 
 type runtimeInstall struct {
-	ID      string
+	Ticket  RuntimeTicket
 	Targets map[contract.AccountProvider]int64
 }
 
-func (s *Store) VerifyRuntimeUpgrade(ctx context.Context, t RuntimeTicket) (ProviderActivations, error) {
+// VerifyRuntimeUpgrade binds the live boot checks to the exact installation.
+// After verification a quota switch is ordinary work. A retry of the same
+// deployment must still be able to release the rest of its temporary pauses.
+func (s *Store) VerifyRuntimeUpgrade(ctx context.Context, t RuntimeTicket, probe func(context.Context, private.Activation) error) error {
 	var installed int
-	var data []byte
+	var data, verified string
+	if err := s.Read().QueryRowContext(ctx, `SELECT (SELECT value FROM meta WHERE key='runtime_major'),(SELECT value FROM meta WHERE key='runtime_install'),coalesce((SELECT value FROM meta WHERE key='runtime_verified'),'')`).Scan(&installed, &data, &verified); err != nil {
+		return err
+	}
 	var receipt runtimeInstall
-	if err := s.Read().QueryRowContext(ctx, `SELECT (SELECT value FROM meta WHERE key='runtime_major'),(SELECT value FROM meta WHERE key='runtime_install')`).Scan(&installed, &data); err != nil {
-		return ProviderActivations{}, err
+	if err := json.Unmarshal([]byte(data), &receipt); err != nil {
+		return err
 	}
-	if err := json.Unmarshal(data, &receipt); err != nil {
-		return ProviderActivations{}, err
+	if t.ID == "" || installed != t.To || t != receipt.Ticket {
+		return errors.New("runtime upgrade ticket was not installed")
 	}
-	if t.ID == "" || installed != t.To || t.ID != receipt.ID {
-		return ProviderActivations{}, fmt.Errorf("runtime upgrade ticket was not installed")
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(data)))
+	if verified != "" {
+		if verified != digest {
+			return errors.New("verified runtime installation changed")
+		}
+		return nil
 	}
 	snapshot, err := s.ProviderActivations(ctx)
 	if err != nil {
-		return snapshot, err
+		return err
 	}
 	if !maps.EqualFunc(receipt.Targets, snapshot.Providers, func(gen int64, row ProviderActivation) bool { return row.Serving() && row.Generation == gen }) {
-		return snapshot, ErrAdmissionStale
+		return ErrAdmissionStale
 	}
-	return snapshot, nil
+	for _, row := range snapshot.Providers {
+		if err := probe(ctx, row.Activation); err != nil {
+			return fmt.Errorf("%s generation %d not ready: %w", row.Provider, row.Generation, err)
+		}
+	}
+	if err := s.Write(ctx, func(tx *sql.Tx) error {
+		if err := s.CheckAdmission(ctx, tx, Admission{Revision: snapshot.Revision}); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO meta(key,value) VALUES('runtime_verified',?)`, digest)
+		return err
+	}); err != nil {
+		return err
+	}
+	_, err = s.writer.ExecContext(ctx, `PRAGMA synchronous=NORMAL`)
+	return err
 }
