@@ -62,6 +62,11 @@ func (s *Service) ContextPrompt(ctx context.Context, caller contract.Principal, 
 		if problem != nil {
 			return result, problem
 		}
+		// The profile can change mid-turn. Recover the harness that actually took the turn.
+		vars.Harness, err = s.store.TurnHarness(ctx, session.ID, req.Turn)
+		if err != nil {
+			return result, failure(err)
+		}
 		result.Sections = []contract.ContextSection{{Key: req.Section, Text: prompt.Session(vars)}}
 	case contract.ContextSkills:
 		answer, problem := s.compute(ctx, caller.Session, contract.ComputeCall{Workspace: req.Workspace, Turn: req.Turn, Context: true})
