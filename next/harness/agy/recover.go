@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/harness"
@@ -26,15 +27,7 @@ func (h *Harness) Recover(id contract.TurnID, inputs []contract.TurnInput) (cont
 // SetPromptSections keeps the sections: a later change reaches agy as a block at the head of the next prompt.
 func (h *Harness) SetPromptSections(_ context.Context, sections []contract.ContextSection) error {
 	h.mu.Lock()
-	h.sections = h.sections[:0]
-	for _, section := range sections {
-		if section.Key == contract.ContextPreamble {
-			// A warm worker's hello predates the engine restart.
-			h.cfg.Instructions = section.Text
-			continue
-		}
-		h.sections = append(h.sections, section)
-	}
+	h.sections = slices.Clone(sections)
 	h.mu.Unlock()
 	return nil
 }

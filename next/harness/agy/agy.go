@@ -5,6 +5,7 @@ package agy
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -38,10 +39,9 @@ type Config struct {
 	Dir        string // cwd of the process and the session
 	SessionDir string // the mirror file, the agy session id
 	Model      contract.ModelChoice
-	// Instructions (Dyna's session instructions) ride on the first prompt, as T3 puts its instructions (T3
-	// orchestrationInstructions.ts t3AcpPromptWithInstructions, adapter.ts:10022). ModelInstructions are a context section,
-	// resent when TransferModel changes them.
-	Instructions, ModelInstructions string
+	// SessionPrefix is the engine's compiled, immutable prefix for ordinary
+	// sessions. Instructions is the entire current preamble, including it.
+	SessionPrefix, Instructions, ModelInstructions string
 	// ToolInstructions replaces main-session tool guidance for scoped workers.
 	ToolInstructions string
 	// CollectClosingTexts keeps whole closing replies for a workflow result schema.
@@ -124,6 +124,7 @@ var _ harness.Harness = (*Harness)(nil)
 // process is one running `agy acp`.
 type process struct {
 	client  *acp.Process
+	prefix  string // portion of the preamble installed natively
 	options []configOption
 
 	resume                 bool // sessionCapabilities.resume
@@ -513,7 +514,7 @@ func (h *Harness) spawn(ctx context.Context) (*process, error) {
 	}
 	adapter := acp.Adapter{
 		Agent: "Antigravity ACP Server", Version: supportedVersion, Protocol: 2, // T3 asks for 2; agy answers 1
-		Policy: policy, Servers: h.cfg.MCPServers,
+		Policy: policy, Servers: h.cfg.MCPServers, CompactionUpdates: true,
 		Command: func(tmp string) *exec.Cmd {
 			cmd := exec.Command(h.cfg.Binary, AcpArgs(h.cfg.GeminiDir)...)
 			cmd.Dir = h.cfg.Dir
@@ -534,7 +535,16 @@ func (h *Harness) spawn(ctx context.Context) (*process, error) {
 		return nil, err
 	}
 	caps := client.Capabilities
-	return &process{client: client, image: caps.Prompt.Image, audio: caps.Prompt.Audio, embedded: caps.Prompt.EmbeddedContext, resume: caps.Session.Resume != nil}, nil
+	p := &process{client: client, image: caps.Prompt.Image, audio: caps.Prompt.Audio, embedded: caps.Prompt.EmbeddedContext, resume: caps.Session.Resume != nil}
+	var meta struct {
+		Antigravity struct {
+			SystemPrompt struct{ Append bool }
+		}
+	}
+	if json.Unmarshal(caps.Meta, &meta) == nil && meta.Antigravity.SystemPrompt.Append {
+		p.prefix = h.cfg.SessionPrefix
+	}
+	return p, nil
 }
 
 // setup authenticates and opens the authorized conversation only after the
@@ -623,12 +633,9 @@ func (h *Harness) exitError(what string, err error, p *process) error {
 	return fmt.Errorf("agy %s failed (code %d); its message is in the box log", what, rpc.Code)
 }
 
-// current is every context section the session should be told, the model's guidance first.
+// current includes legacy project files before the runner's sections.
 func (h *Harness) current(files map[string][]byte) []contract.ContextSection {
 	var all []contract.ContextSection
-	if h.modelText != "" {
-		all = append(all, contract.ContextSection{Key: "model_instructions", Text: h.modelText})
-	}
 	var project []string
 	for _, path := range h.cfg.ProjectFiles {
 		if data := files[path]; strings.TrimSpace(string(data)) != "" {
@@ -641,12 +648,22 @@ func (h *Harness) current(files map[string][]byte) []contract.ContextSection {
 	return append(all, h.sections...)
 }
 
-// openSession resumes the conversation, or starts one when there is none, and applies the model. agy keeps its
-// conversations under --gemini-dir/antigravity-acp (--app-data-dir is joined under --gemini-dir), so they live with the login
-// and not in SessionDir. Nothing is appended to agy's system prompt: T3 appends only a session-invariant block
-// (ASUP:87-105), and Dyna has none. Instructions ride on the first prompt and later changes as diffs (prompt.go).
+// Both session/new and session/resume take the same setup metadata (T3
+// AntigravityAcpSupport.antigravitySessionMeta, AcpSessionRuntime.sessionSetupFields).
 func (h *Harness) openSession(ctx context.Context, p *process, resume string) error {
 	params := map[string]any{"cwd": h.cfg.Dir, "mcpServers": p.client.Servers}
+	meta := map[string]any{}
+	if p.prefix != "" {
+		meta["systemPrompt"] = map[string]string{"append": p.prefix + "\n\n" + transportNote}
+	}
+	// The runtime pins 1.5.26, the first release supporting eagerMcpServers.
+	// A legacy box can run an older version.
+	if !h.cfg.LegacyBox && slices.ContainsFunc(h.cfg.MCPServers, func(s MCPServer) bool { return s.Name == "sandbox" }) {
+		meta["eagerMcpServers"] = []string{"sandbox"}
+	}
+	if len(meta) != 0 {
+		params["_meta"] = map[string]any{"antigravity": meta}
+	}
 	var res struct {
 		SessionID     string         `json:"sessionId"`
 		ConfigOptions []configOption `json:"configOptions"`
