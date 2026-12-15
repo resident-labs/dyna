@@ -11,6 +11,61 @@ import (
 	"github.com/resident-labs/dyna/contract/private"
 )
 
+func TestRuntimeReceiptReplayedAfterOutput(t *testing.T) {
+	r := newHandoffRig(t)
+	r.computeHello("compute")
+	b := ConversationBinding{Model: contract.ModelChoice{ID: "m"}, Harness: contract.HarnessPig, Activation: r.s.activateForTurn(t, contract.ProviderOpenAI, "a", r.now)}
+	r.owner("work")
+	first, inputs := r.dispatch("first", b, false)
+	worker := private.Conversation{Session: "s", Room: "r", Generation: first.Generation, Workspace: first.Workspace, Activation: first.Activation, Model: first.Model}
+	ack := func(seq contract.DeliverySeq) error {
+		return r.s.RuntimeDeliveryDone(r.ctx, worker, first.Turn, seq)
+	}
+	if err := ack(inputs[0].Seq); err != nil {
+		t.Fatal(err)
+	}
+	r.owner("unread steer")
+	_, steer := r.dispatch("steer", b, false)
+	// The reconnect replays the start, but the worker's pending output commits
+	// before its native ledger answers that start with the same receipt.
+	_, replay := r.dispatch("resume", b, true)
+	out := contract.TurnOutputRequest{Outcome: contract.TurnCompleted}
+	r.end(first.Turn, out)
+	if err := ack(replay[0].Seq); err != nil {
+		t.Fatalf("replayed receipt: %v", err)
+	}
+	if err := ack(steer[0].Seq); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("accepted unread steer: %v", err)
+	}
+	r.now = r.now.Add(time.Second)
+	next, pending := r.dispatch("next", b, false)
+	if next.Generation != first.Generation || len(pending) != 1 || pending[0].Seq != steer[0].Seq || pending[0].Consumed {
+		t.Fatalf("unexpected work after replay: %+v %+v", next, pending)
+	}
+	r.end(first.Turn, out)
+	if err := ack(inputs[0].Seq); err != nil {
+		t.Fatalf("duplicate after next turn started: %v", err)
+	}
+	if err := ack(pending[0].Seq); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("accepted next turn's input: %v", err)
+	}
+	r.end(next.Turn, out)
+	if err := ack(pending[0].Seq); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("accepted a read on a different turn: %v", err)
+	}
+	r.now = r.now.Add(time.Second)
+	r.owner("new generation")
+	b.Model.ID = "other"
+	fresh, _ := r.dispatch("fresh", b, false)
+	if err := ack(inputs[0].Seq); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("accepted receipt from retired generation: %v", err)
+	}
+	worker.Generation, worker.Model = fresh.Generation, fresh.Model
+	if err := ack(inputs[0].Seq); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("new generation claimed an old turn: %v", err)
+	}
+}
+
 func TestRuntimeReceiptCannotConsumeAReassignedInput(t *testing.T) {
 	r := newHandoffRig(t)
 	r.computeHello("compute")
@@ -131,4 +186,65 @@ func TestRuntimeRecoverySurvivesUpgradeAndRestart(t *testing.T) {
 	if err != nil || d.Turn != "" || d.LostRuntime.Generation != 0 {
 		t.Fatalf("repeated retry: %+v %v", d, err)
 	}
+}
+
+func TestRuntimePreflightBelongsToOneWorkerAndTurn(t *testing.T) {
+	r := newHandoffRig(t)
+	r.computeHello("compute")
+	b := ConversationBinding{Model: contract.ModelChoice{ID: "m"}, Harness: contract.HarnessPig, Activation: r.s.activateForTurn(t, contract.ProviderOpenAI, "a", r.now)}
+	r.owner("work")
+	first, _ := r.dispatch("first", b, false)
+	worker := private.Conversation{Session: "s", Room: "r", Generation: first.Generation, Workspace: first.Workspace, Activation: first.Activation, Model: first.Model}
+	check := func(want RuntimePreflight) {
+		t.Helper()
+		c, err := r.s.SessionConversation(r.ctx, worker.Session)
+		if err != nil || c.Preflight != want {
+			t.Fatalf("preflight %q, want %q: %v", c.Preflight, want, err)
+		}
+	}
+	check(RuntimeWaiting)
+	if _, err := r.s.writer.Exec(`UPDATE session_conversations SET binding=CAST(json_remove(CAST(binding AS TEXT),'$.Preflight') AS BLOB)`); err != nil {
+		t.Fatal(err)
+	}
+	channel := func(drained, legacy, stop contract.TurnID) {
+		t.Helper()
+		got, sent, err := r.s.RuntimeChannel(r.ctx, worker, drained)
+		if err != nil || got != legacy || sent != stop {
+			t.Fatalf("inherited %q, stop %q: %v", got, sent, err)
+		}
+	}
+	channel("", first.Turn, "")
+	if _, _, err := r.s.RequestTurnStop(r.ctx, worker.Session, r.now); err != nil {
+		t.Fatal(err)
+	}
+	channel("", "", first.Turn)
+	check(RuntimeStopping)
+	// A link lost before flushing Stop has no proof the worker received it.
+	channel("", "", first.Turn)
+	channel(first.Turn, "", "")
+	check(RuntimeWaiting)
+	if err := r.s.GrantRuntimeContext(r.ctx, worker, first.Turn); err != nil {
+		t.Fatal(err)
+	}
+	check(RuntimeGranted)
+	if _, _, err := r.s.OpenRuntimeConversation(r.ctx, worker); err != nil {
+		t.Fatal(err)
+	}
+	// A second disconnect between the new process hello and its start.
+	r.dispatch("replay", b, true)
+	check(RuntimeWaiting)
+	if err := r.s.GrantRuntimeContext(r.ctx, worker, first.Turn); err != nil {
+		t.Fatal(err)
+	}
+	r.end(first.Turn, contract.TurnOutputRequest{Outcome: contract.TurnCompleted})
+	r.now = r.now.Add(time.Second)
+	r.owner("next input")
+	next, _ := r.dispatch("next", b, false)
+	if next.Generation != first.Generation {
+		t.Fatal("expected warm generation")
+	}
+	if err := r.s.GrantRuntimeContext(r.ctx, worker, first.Turn); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("stale context: %v", err)
+	}
+	check(RuntimeWaiting)
 }

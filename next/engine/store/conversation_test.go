@@ -102,7 +102,7 @@ func (r *handoffRig) check(c Conversation, pin private.Pin) error {
 func TestConversationReuseNeedsAnExactOwner(t *testing.T) {
 	r := newHandoffRig(t)
 	r.computeHello("workspace")
-	b := ConversationBinding{Model: contract.ModelChoice{Provider: contract.ModelProviderOpenAI, ID: "m"}, Harness: contract.HarnessPig, ToolPolicy: "tools", Activation: private.Activation{Provider: contract.ProviderOpenAI, Account: "a", Generation: 1}}
+	b := ConversationBinding{Model: contract.ModelChoice{Provider: contract.ModelProviderOpenAI, ID: "m"}, Harness: contract.HarnessPig, ToolPolicy: "tools", Preflight: RuntimeWaiting, Activation: private.Activation{Provider: contract.ProviderOpenAI, Account: "a", Generation: 1}}
 	var previous Conversation
 	for i, change := range []struct {
 		name  string

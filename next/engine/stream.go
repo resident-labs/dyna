@@ -537,7 +537,7 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 							return
 						}
 					}
-					steer = append(steer, contract.TurnSteer{Input: input, Queue: *delivery.Queue, Interrupt: interrupt})
+					steer = append(steer, contract.TurnSteer{Turn: turn, Input: input, Queue: *delivery.Queue, Interrupt: interrupt})
 				}
 			}
 			var message contract.TurnStart
@@ -556,7 +556,7 @@ func (s *Service) BoxChannel(ctx context.Context, caller contract.Principal, bin
 					vars.CoreTools = true
 					vars.Harness = conversation.Harness
 				}
-				message = contract.TurnStart{Turn: turn, Inputs: start, Instructions: prompt.Session(vars)}
+				message = contract.TurnStart{Turn: turn, Replay: turn != contract.TurnID(turnID), Inputs: start, Instructions: prompt.Session(vars)}
 				if conversation.Turn == turn {
 					// The provider process survives engine upgrades. Send the
 					// current call shapes to legacy workers, never to core-tools workers.

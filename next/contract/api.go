@@ -968,6 +968,8 @@ const MaxModelRetryAfterSeconds = 3600
 const MaxModelQuotaResetSeconds = 31 * 24 * 3600
 
 type TurnOutputRequest struct {
+	// The runtime channel may still hold a replay of this turn. Set only by the engine.
+	AwaitReplay    bool         `json:"-"`
 	DataAttachment *int         `json:"-"`
 	Data           JSONData     `json:"data,omitempty"`
 	Attachments    []Attachment `json:"-"`
@@ -1283,6 +1285,7 @@ type ConversationStart struct {
 }
 
 type TurnStart struct {
+	Replay            bool               `json:"-"`                      // engine-only: an existing turn being sent again
 	Instructions      string             `json:"instructions,omitempty"` // current engine preamble, even when the worker survives a restart
 	Conversation      *ConversationStart `json:"conversation,omitempty"`
 	Sections          []ContextSection   `json:"sections"`
@@ -1306,6 +1309,7 @@ const (
 )
 
 type TurnSteer struct {
+	Turn      TurnID     `json:"-"` // engine-only owner of the queued input
 	Input     TurnInput  `json:"input"`
 	Queue     TurnQueue  `json:"queue"`
 	Interrupt *Interrupt `json:"interrupt,omitempty"` // actual sender checked by the engine against the receiving session's tree
