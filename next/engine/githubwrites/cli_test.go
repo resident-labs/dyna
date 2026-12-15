@@ -81,7 +81,10 @@ func TestCLIQueriesAndMutationPayloads(t *testing.T) {
 	}
 	send(`query{viewer{login} repository(owner:"acme",name:"app"){issue(number:1){title} pullRequest(number:2){number} discussions(first:2){nodes{url}}}}`, 200)
 	send(`fragment P on ProjectV2 { title } query { organization(login:"o"){projectV2(number:3){...P}} }`, 200)
+	send(`query{repository(owner:"o",name:"r"){defaultBranchRef{branchProtectionRule{requiresStrictStatusChecks}}}}`, 200)
 	before := len(up.sent)
+	send(`query{repository(owner:"o",name:"r"){defaultBranchRef{branchProtectionRule{id}}}}`, 403)
+	send(`query{repository(owner:"o",name:"r"){defaultBranchRef{branchProtectionRule{requiresStrictStatusChecks createdAt}}}}`, 403)
 	for _, field := range []string{"auditLog", "email", "emails", "publicKeys", "sshSigningKeys", "gpgKeys", "ipAllowListEntries", "samlIdentityProvider", "enterprise", "privateEmails", "unknownFutureField"} {
 		send(`query { viewer { login: `+field+` } }`, 403)
 	}
@@ -208,5 +211,53 @@ func TestCLICheckedJSONIsWhatGoesUpstream(t *testing.T) {
 		if w := cliCall(g, contract.GitHubWrites{}, "POST", "/graphql", body); w.Code != 403 {
 			t.Errorf("accepted ambiguous body %s", body)
 		}
+	}
+}
+
+func TestCLILogDownloadBoundary(t *testing.T) {
+	const logPath = "/repos/o/r/actions/runs/12/attempts/2/logs"
+	const signed = "https://productionresults.blob.core.windows.net/run.zip?sig=private"
+	for _, tc := range []struct {
+		name, path, location string
+		blobStatus, want     int
+	}{
+		{"run attempt", logPath, signed, 200, 200},
+		{"job", "/repos/o/r/actions/jobs/7/logs", "https://pipelines.actions.githubusercontent.com/logs?signature=private", 200, 200},
+		{"not logs", "/repos/o/r/actions/runs/12", signed, 0, 502},
+		{"not an API log", "/repos/o/r/contents/actions/jobs/7/logs", signed, 0, 502},
+		{"unsigned", logPath, "https://productionresults.blob.core.windows.net/run.zip", 0, 502},
+		{"http", logPath, "http://productionresults.blob.core.windows.net/log?sig=private", 0, 502},
+		{"other host", logPath, "https://example.invalid/log?sig=private", 0, 502},
+		{"host suffix", logPath, "https://productionresults.blob.core.windows.net.example.invalid/log?sig=private", 0, 502},
+		{"userinfo", logPath, "https://user@productionresults.blob.core.windows.net/log?sig=private", 0, 502},
+		{"unexpected port", logPath, "https://productionresults.blob.core.windows.net:8888/log?sig=private", 0, 502},
+		{"second redirect", logPath, signed, 302, 502},
+		{"storage denial", logPath, signed, 403, 502},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g, _ := newGuard()
+			calls := 0
+			g.Base = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				calls++
+				if calls == 1 {
+					if r.Header.Get("Authorization") != "Bearer engine-token" || r.URL.Host != "api.github.com" {
+						t.Fatal("request to wrong API identity")
+					}
+					return &http.Response{StatusCode: 302, Header: http.Header{"Location": {tc.location}}, Body: http.NoBody}, nil
+				}
+				if calls != 2 || tc.blobStatus == 0 || r.URL.String() != tc.location || r.Method != "GET" || len(r.Header) != 0 {
+					t.Fatal("unexpected redirect or forwarded headers")
+				}
+				body := "private storage error"
+				if tc.blobStatus == 200 {
+					body = "log data"
+				}
+				return &http.Response{StatusCode: tc.blobStatus, Header: http.Header{"Location": {signed}, "Link": {signed}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})
+			w := cliCall(g, contract.GitHubWrites{}, "GET", tc.path, "")
+			if w.Code != tc.want || (tc.want == 200 && w.Body.String() != "log data") || strings.Contains(w.Body.String(), "private") || strings.Contains(fmt.Sprint(w.Header()), "private") {
+				t.Errorf("log response: %d %s %v", w.Code, w.Body, w.Header())
+			}
+		})
 	}
 }

@@ -49,12 +49,6 @@ func (r *reads) RoundTrip(request *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := r.client.agentWait(resource); err != nil {
-		if request.Body != nil {
-			request.Body.Close()
-		}
-		return nil, err
-	}
 	select {
 	case r.slots <- struct{}{}:
 	case <-request.Context().Done():
@@ -64,6 +58,13 @@ func (r *reads) RoundTrip(request *http.Request) (*http.Response, error) {
 		return nil, request.Context().Err()
 	}
 	defer func() { <-r.slots }()
+	// A response that just freed this slot may have spent the last available quota.
+	if err := r.client.agentWait(resource); err != nil {
+		if request.Body != nil {
+			request.Body.Close()
+		}
+		return nil, err
+	}
 	response, err := r.base.RoundTrip(request)
 	if err != nil {
 		return nil, err

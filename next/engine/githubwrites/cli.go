@@ -7,12 +7,45 @@ import (
 	"log/slog"
 	"net/http"
 	"path"
+	"regexp"
 	"strings"
 
 	"github.com/resident-labs/dyna/contract"
 )
 
 type cliRequest struct{ mutations []string }
+
+// GitHub sends a short-lived SAS or signed Actions URL for log downloads.
+// Accept one hop from the canonical API only. Never return the URL, blob
+// headers or storage errors (which can echo the signature) to the caller.
+var logHost = regexp.MustCompile(`^([a-z0-9]{3,24}\.blob\.core\.windows\.net|(pipelines|results-receiver)\.actions\.githubusercontent\.com)$`)
+
+func (g *Guard) downloadLog(w http.ResponseWriter, r *http.Request, location string) bool {
+	get, err := http.NewRequestWithContext(r.Context(), http.MethodGet, location, nil)
+	if err != nil || get.URL.Scheme != "https" || get.URL.User != nil || get.URL.Fragment != "" || !logHost.MatchString(get.URL.Host) {
+		return false
+	}
+	query := get.URL.Query()
+	if query.Get("sig") == "" && query.Get("signature") == "" && query.Get("token") == "" {
+		return false
+	}
+	response, err := g.Base.RoundTrip(get)
+	if err != nil {
+		return false
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return false
+	}
+	kind := "application/zip"
+	if strings.Contains(r.URL.Path, "/actions/jobs/") {
+		kind = "text/plain; charset=utf-8"
+	}
+	w.Header().Set("Content-Type", kind)
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.Copy(w, response.Body)
+	return true
+}
 
 // ServeCLI builds a fresh request to the engine's GitHub endpoint. The box controls
 // neither the authority nor authentication. RoundTrip never follows a redirect.
@@ -73,6 +106,14 @@ func (g Guard) ServeCLI(w http.ResponseWriter, r *http.Request, token string, ro
 		return
 	}
 	defer response.Body.Close()
+	if response.StatusCode == http.StatusFound && r.Method == http.MethodGet && actionLogs.MatchString(u.Path) {
+		if !g.downloadLog(w, r, response.Header.Get("Location")) {
+			fail(http.StatusBadGateway, "GitHub Actions log download unavailable")
+			return
+		}
+		status = http.StatusOK
+		return
+	}
 	if response.StatusCode >= 300 && response.StatusCode < 400 && response.StatusCode != http.StatusNotModified {
 		fail(http.StatusBadGateway, "GitHub returned a redirect. Use the canonical API path.")
 		return
