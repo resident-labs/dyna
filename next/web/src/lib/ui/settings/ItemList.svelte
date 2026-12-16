@@ -12,15 +12,16 @@
   // any other key for the row the list is on and says whether it used it. filter is the page's own narrowing from a
   // control in tools, such as Profiles' provider, and filtered names it while it narrows the list; onclear resets that
   // control when the no-results state clears the rest.
-  let { items, failed = false, retry, key, text, noun, label, chips, columns, sort: start, group, folded: foldedFirst = [], row, tools, empty, selected, drill, onselect, onkey, filter, filtered, onclear }: {
+  let { items, failed = false, retry, key, text, noun, label, chips, columns, sort: start, group, groupAction, folded: foldedFirst = [], row, tools, empty, selected, drill, onselect, onkey, filter, filtered, onclear }: {
     items: readonly T[] | undefined; failed?: boolean; retry?: () => void; key: (item: T) => string; text: (item: T) => string;
     noun: [one: string, many: string]; label: string; chips?: Chip<T>[]; columns?: Column<T>[]; sort?: { column: string; dir: 1 | -1 };
-    group?: (item: T) => Group; folded?: string[]; row: Snippet<[T, boolean]>; tools?: Snippet; empty?: Snippet;
+    group?: (item: T) => Group; groupAction?: Snippet<[string]>; folded?: string[]; row: Snippet<[T, boolean]>; tools?: Snippet; empty?: Snippet;
     selected?: string; drill: boolean; onselect: (key: string, open: boolean) => void; onkey?: (key: string, item: T) => boolean;
     filter?: (item: T) => boolean; filtered?: string; onclear?: () => void;
   } = $props();
   const id = $props.id();
-  const head = 34, margin = 200;
+  const margin = 200;
+  let head = $derived(groupAction ? 40 : 34);
 
   let query = $state("");
   // svelte-ignore state_referenced_locally
@@ -47,17 +48,22 @@
   let active = $derived(current === undefined ? -1 : rows.findIndex(each => rowKey(each) === current));
   // Each row's group head, found once per rows rather than on each scroll.
   let heads = $derived.by(() => { let last = -1; return group ? rows.map((each, index) => each.kind === "group" ? (last = index) : last) : []; });
-  // The group of the first row in view stays at the top while its rows scroll under it.
-  let pinned = $derived.by(() => {
-    if (!group || scrollTop <= 0) return undefined;
-    let first = range.start;
-    while (first + 1 < rows.length && layout.tops[first + 1] <= scrollTop) first++;
-    const index = heads[first];
-    return index === undefined || index < 0 || layout.tops[index] === scrollTop ? undefined : { each: rows[index], index };
+  // Keep the first group's real heading in the window, even when its first items have scrolled out.
+  // Its sticky action stays a single focus target throughout the scroll.
+  let drawn = $derived.by(() => {
+    const indices = Array.from({ length: range.end - range.start }, (_, offset) => range.start + offset);
+    const first = heads[range.start];
+    if (first >= 0 && first < range.start) indices.unshift(first);
+    // Keep drawing the upper margin for smooth scrolling, but don't let Tab pull hidden controls back into view.
+    // A heading leaves when the next one pushes its center past the top. Items scroll under the pinned heading.
+    return indices.map(index => {
+      const each = rows[index], top = layout.tops[index];
+      const size = each.kind === "group" ? head + (each.folded ? 0 : each.count * rowHeight) : rowHeight;
+      const edge = each.kind === "group" ? head / 2 : group ? head : 0;
+      return { index, each, top, size, inert: top + size <= scrollTop + edge };
+    });
   });
-  // Only drawn rows can be pointed at. A scroll, a resize or a fold can leave the active row out of the window; then the
-  // listbox points at nothing until the next key, which scrolls the row back in.
-  let pointed = $derived(active >= range.start && active < range.end ? `${id}-${active}` : undefined);
+  let pointed = $derived(drawn.some(row => row.index === active && !row.inert) ? `${id}-${active}` : undefined);
   const count = (n: number) => `${n.toLocaleString("en")} ${n === 1 ? noun[0] : noun[1]}`;
 
   // The open item is the row the keys are on.
@@ -85,7 +91,7 @@
     if (each.kind === "item" && (open || !drill)) onselect(each.key, open);
   }
   function keydown(event: KeyboardEvent) {
-    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    if (event.target !== scroller || event.ctrlKey || event.metaKey || event.altKey) return;
     const action = listKey(event.key, active, rows, Math.max(1, Math.floor((height || 600) / rowHeight) - 1));
     const each = rows[active];
     if (action) {
@@ -130,18 +136,21 @@
     {:else}
       <div class="list" role="listbox" tabindex="0" aria-label={label} aria-activedescendant={pointed} bind:this={scroller} bind:clientHeight={height}
         onscroll={() => { scrollTop = scroller!.scrollTop; }} onkeydown={keydown}>
-        {#snippet heading(each: Row<T> & { kind: "group" }, index: number, top: number, sticky: boolean)}
-          <div class="row group" class:folded={each.folded} class:active={!sticky && index === active} id={sticky ? undefined : `${id}-${index}`} role={sticky ? undefined : "option"} aria-selected={sticky ? undefined : false}
-            aria-label={sticky ? undefined : `${each.group.title}, ${each.count}, ${each.folded ? "folded" : "open"}`} aria-setsize={sticky ? undefined : rows.length} aria-posinset={sticky ? undefined : index + 1}
-            style:top="{top}px" style:height="{head}px" onclick={event => click(event, index)} aria-hidden={sticky || undefined}><Icon name="chevron" size={14} /><span>{each.group.title}</span><span class="n">{each.count}</span></div>
-        {/snippet}
-        {#if pinned}<div class="pin">{@render heading(pinned.each as Row<T> & { kind: "group" }, pinned.index, 0, true)}</div>{/if}
         <div class="space" style:height="{layout.total}px">
-          {#each rows.slice(range.start, range.end) as each, offset (rowKey(each))}{@const index = range.start + offset}
-            {#if each.kind === "group"}{@render heading(each, index, layout.tops[index], false)}
+          {#each drawn as { index, each, top, size, inert } (rowKey(each))}
+            {#if each.kind === "group"}
+              <div class="region" {inert} style:top="{top}px" style:height="{size}px">
+                <div class="heading" style:height="{head}px">
+                  <!-- svelte-ignore a11y_interactive_supports_focus, a11y_click_events_have_key_events: the listbox owns the option's keys. -->
+                  <div class="row group" class:folded={each.folded} class:active={index === active} id={`${id}-${index}`} role="option" aria-selected={false}
+                    aria-label={`${each.group.title}, ${each.count}, ${each.folded ? "folded" : "open"}`} aria-setsize={rows.length} aria-posinset={index + 1}
+                    onclick={event => click(event, index)}><Icon name="chevron" size={14} /><span>{each.group.title}</span><span class="n">{each.count}</span></div>
+                  {@render groupAction?.(each.group.id)}
+                </div>
+              </div>
             {:else}<!-- svelte-ignore a11y_interactive_supports_focus, a11y_click_events_have_key_events: the listbox takes the focus and the keys, and points at the row with aria-activedescendant. -->
-            <div class="row item" class:grid={columns && !compact} class:active={index === active} id={`${id}-${index}`} role="option" aria-selected={each.key === selected}
-              aria-setsize={rows.length} aria-posinset={index + 1} style:top="{layout.tops[index]}px" style:height="{rowHeight}px" style:grid-template-columns={columns && !compact ? tracks : undefined}
+            <div class="row item" {inert} class:grid={columns && !compact} class:active={index === active} id={`${id}-${index}`} role="option" aria-selected={each.key === selected}
+              aria-setsize={rows.length} aria-posinset={index + 1} style:top="{top}px" style:height="{size}px" style:grid-template-columns={columns && !compact ? tracks : undefined}
               onclick={event => click(event, index)}>{@render row(each.item, compact)}</div>{/if}
           {/each}
         </div>
@@ -170,8 +179,9 @@
   .heads button { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
   .heads button:hover { color: var(--text); }
   .list { flex: 1; min-height: 0; overflow-y: auto; position: relative; outline: none; }
-  .space { position: relative; }
-  .pin { position: sticky; top: 0; z-index: 1; height: 0; }
+  .space { position: relative; container: settings-list / inline-size; }
+  .region { position: absolute; left: 0; right: 0; pointer-events: none; }
+  .heading { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; padding-right: 14px; background: var(--raised); pointer-events: auto; }
   .row { position: absolute; left: 6px; right: 6px; display: flex; align-items: center; gap: 12px; padding: 0 8px; border-radius: 6px; cursor: pointer; }
   .row.item:hover { background: var(--hover); }
   .row[aria-selected="true"] { background: var(--selected); }
@@ -179,8 +189,7 @@
   .row[aria-selected="true"] :global(input[role="switch"]:not(:checked)) { border-color: var(--muted); }
   .list:focus-visible .row.active { outline: 2px solid var(--focus); outline-offset: -2px; }
   .row.grid { display: grid; gap: 10px; }
-  .group { left: 0; right: 0; gap: 8px; padding: 0 14px; border-radius: 0; color: var(--muted); font-size: 13px; font-weight: 600; }
-  .pin .group { background: var(--raised); border-bottom: 1px solid var(--line); }
+  .group { position: static; flex: 1; min-width: 0; height: 100%; gap: 8px; padding: 0 14px; border-radius: 0; color: var(--muted); font-size: 13px; font-weight: 600; }
   .group .n { font-weight: 400; font-variant-numeric: tabular-nums; }
   /* A long group name, such as a room's, keeps to the head's one line. */
   .group span:not(.n) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
