@@ -102,26 +102,28 @@
     const timer = setTimeout(() => { restart = undefined; }, restartRemaining(restart.at, Date.now()));
     return () => clearTimeout(timer);
   });
+  function hasWork(): boolean {
+    const focused = document.activeElement;
+    return Object.values(drafts).some(Boolean) || Object.values(quotes).some(Boolean) ||
+      Object.values(unsent).some(list => list.length) || [...fileDrafts.values()].some(draft => draft.items.length > 0) ||
+      formDrafts.pending(document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input, textarea")) ||
+      terminals?.hasInput() || ((focused instanceof HTMLInputElement || focused instanceof HTMLTextAreaElement) && !!focused.value);
+  }
   watchHello(({ build, restart: current }) => {
     if (!current || !restartRemaining(current.at, Date.now())) restart = undefined;
     else if (current.at !== restart?.at && current.at !== sessionStorage.getItem(dismissedRestart)) restart = current;
     if (firstBuild === undefined) { firstBuild = build; return; }
     if (build === firstBuild || reloadPending) return;
-    const focused = document.activeElement;
-    const hasWork = Object.values(drafts).some(Boolean) || Object.values(quotes).some(Boolean) ||
-      Object.values(unsent).some(list => list.length) || [...fileDrafts.values()].some(draft => draft.items.length > 0) ||
-      formDrafts.pending(document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input, textarea")) ||
-      terminals?.hasInput() || ((focused instanceof HTMLInputElement || focused instanceof HTMLTextAreaElement) && focused.value);
-    if (hasWork) reloadPending = true; else location.reload();
+    if (hasWork()) reloadPending = true; else location.reload();
   });
-  let streamUp: boolean | undefined;
   let reconnecting = $state(false);
   const reconnect = reconnectNotice(on => { reconnecting = on; });
-  watchStreamState(up => { streamUp = up; reconnect(up); });
-  void watchConnect().then(watch => { if (watch) { watchStreamState(watch.stream); if (streamUp !== undefined) watch.stream(streamUp); } }, () => {});
+  // Unlike a reload, a route change cannot read this origin's saved draft.
+  const routes = watchConnect(() => hasWork() || !!savedDrafts.draft(key, drafts[key]));
+  watchStreamState(up => { reconnect(up); routes.stream(up); });
   const events = new PageEvents();
   const attention = new Attention(events.connect);
-  $effect(() => () => { events.close(); attention.close(); });
+  $effect(() => () => { events.close(); attention.close(); routes.stop(); });
   const hasRoom = (id: RoomID) => roomIsLive(attention.rooms, id);
   let rooms = $derived([...attention.rooms.values()]);
   let shownRooms = $derived(railRooms(rooms));
