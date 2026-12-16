@@ -105,7 +105,7 @@ func testReconnect(t *testing.T, adapter string) {
 	socket := filepath.Join(t.TempDir(), "control")
 	done := make(chan error, 1)
 	storage := testScratch(t)
-	go func() { done <- supervise(ctx, socket, binary, adapter, Full, storage) }()
+	go func() { done <- supervise(ctx, socket, binary, adapter, storage) }()
 	defer func() { cancel(); <-done }()
 	boot := probe(t, ctx, socket)
 	calls := make(chan string, 10)
@@ -192,7 +192,7 @@ func TestControlRejectsUnrecognizedRequests(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	socket := filepath.Join(t.TempDir(), "control")
-	go supervise(ctx, socket, "/missing", "pig", Full, testScratch(t))
+	go supervise(ctx, socket, "/missing", "pig", testScratch(t))
 	boot := probe(t, ctx, socket)
 	for _, req := range []request{{"attach", "..", boot}, {"unknown", strings.Repeat("a", 64), boot}, {"attach", strings.Repeat("c", 64), boot}} {
 		c, err := net.Dial("unix", socket)
@@ -244,7 +244,7 @@ func TestRetireConfirmsAfterWorkerCrash(t *testing.T) {
 	socket := filepath.Join(dir, "s")
 	done := make(chan error, 1)
 	storage := testScratch(t)
-	go func() { done <- supervise(ctx, socket, launcher, "pig", Full, storage) }()
+	go func() { done <- supervise(ctx, socket, launcher, "pig", storage) }()
 	defer func() { cancel(); <-done }()
 	boot := probe(t, ctx, socket)
 	key := strings.Repeat("d", 64)
@@ -375,6 +375,53 @@ echo "cli died mid-turn" >&2
 			<-m.workers[cleanKey].done
 			if got := m.attach(cleanKey, true, false); got != ConversationLost {
 				t.Fatalf("clean exit 0 resume = %q, want %q", got, ConversationLost)
+			}
+		})
+	}
+}
+
+func TestPiGHasNoWorkerCeiling(t *testing.T) {
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for adapter, workers := range map[string]int{"pig": 24, "agy": 16, "vibe": 16} {
+		t.Run(adapter, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			socket := filepath.Join(t.TempDir(), "control")
+			storage := testScratch(t)
+			done := make(chan error, 1)
+			go func() { done <- supervise(ctx, socket, binary, adapter, storage) }()
+			defer func() { cancel(); <-done }()
+			boot := probe(t, ctx, socket)
+			ask := func(op string, i int) string {
+				t.Helper()
+				c, err := net.Dial("unix", socket)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer c.Close()
+				if err := json.NewEncoder(c).Encode(request{op, fmt.Sprintf("%064x", i), boot}); err != nil {
+					t.Fatal(err)
+				}
+				var response string
+				if err := json.NewDecoder(c).Decode(&response); err != nil {
+					t.Fatal(err)
+				}
+				return response
+			}
+			for i := range workers {
+				if got := ask("attach", i); !filepath.IsAbs(got) {
+					t.Fatalf("worker %d: %q", i+1, got)
+				}
+			}
+			if adapter != "pig" && ask("attach", workers) != AtCapacity {
+				t.Fatal("ACP admitted a seventeenth worker")
+			}
+			for i := range workers {
+				if got := ask("reattach", i); !filepath.IsAbs(got) {
+					t.Fatalf("worker %d no longer live: %q", i+1, got)
+				}
 			}
 		})
 	}

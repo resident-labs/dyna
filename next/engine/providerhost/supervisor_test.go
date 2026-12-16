@@ -89,7 +89,7 @@ case "$1" in
   echo "$id true ${7#*=}" > "$5"
   echo "$5" > "$id"
   case "$*" in
-    *" --memory=1g "*" provider-runtime pig 1") echo 1073741824 > "$id.limit";;
+    *" --memory=2g "*" provider-runtime pig 2") echo 2147483648 > "$id.limit";;
     *" --memory=4g "*" 4") echo 4294967296 > "$id.limit";;
     *) exit 125;;
   esac
@@ -555,6 +555,9 @@ func TestBootReceiptSurvivesDeployButCannotBindRestartedRuntime(t *testing.T) {
 
 func TestConcurrentProviderBudgetIncludesIdleContainers(t *testing.T) {
 	s, a := fixture(t)
+	if err := os.WriteFile(s.meminfo, []byte("MemTotal: 14680064 kB\nMemAvailable: 13631488 kB\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	results := make(chan error, 6)
 	for _, p := range []contract.AccountProvider{"a", "b", "c", "d", "e", "f"} {
 		target := a
@@ -574,7 +577,7 @@ func TestConcurrentProviderBudgetIncludesIdleContainers(t *testing.T) {
 	if denied != 1 || strings.Count(commands, "run --detach") != 5 {
 		t.Fatalf("concurrent provider budget: denied %d", denied)
 	}
-	for _, flag := range []string{"--cpus=4", "--memory=4g", "--memory-swap=4g", "--pids-limit=1024", "size=1g"} {
+	for _, flag := range []string{"--cpus=2", "--memory=2g", "--memory-swap=2g", "--pids-limit=512", "size=512m"} {
 		if strings.Count(commands, flag) != 5 {
 			t.Errorf("missing %s", flag)
 		}

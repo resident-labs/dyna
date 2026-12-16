@@ -70,7 +70,6 @@ type Supervisor struct {
 	Layout           box.Layout
 	Binary           string
 	ActivationServes func(context.Context, private.Activation) (bool, error)
-	ProviderDemand   func(context.Context, contract.AccountProvider) (int, error)
 	meminfo          string // defaults to /proc/meminfo
 	mu               sync.Mutex
 	exits            map[contract.AccountProvider]*exit
@@ -330,8 +329,8 @@ func (s *Supervisor) launch(ctx context.Context, a private.Activation, smoke smo
 	spec := podman.ProviderSpec{Name: name(a), ActivationLabel: identity(a), ReadOnlyBinds: map[string]string{runtimeBinary: s.Binary}}
 	gb := strconv.Itoa(int(budget))
 	tmpfs := podman.ProviderTmpfsOptions
-	if budget == provider.Compact {
-		tmpfs = podman.CompactPiGTmpfsOptions
+	if budget == provider.PiG {
+		tmpfs = podman.PiGTmpfsOptions
 	}
 	args := []string{"run", "--detach", "--pull=never", "--name", spec.Name, "--label", activationLabel + "=" + spec.ActivationLabel,
 		"--cgroupns=private", "--cpus=" + strconv.Itoa(budget.CPUs()), "--memory=" + gb + "g", "--memory-swap=" + gb + "g",

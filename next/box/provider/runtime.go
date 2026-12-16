@@ -38,7 +38,11 @@ const (
 // Run checks the actual mounts, not the host paths they came from, before
 // opening the control socket. The CLI itself is never run by a readiness check.
 func Run(ctx context.Context, adapter string, budget Budget) error {
-	if budget != Full && !(budget == Compact && adapter == "pig") {
+	want := Full
+	if adapter == "pig" {
+		want = PiG
+	}
+	if budget != want {
 		return errors.New("invalid provider budget")
 	}
 	if err := checkLimits("/sys/fs/cgroup", budget); err != nil {
@@ -68,7 +72,7 @@ func Run(ctx context.Context, adapter string, budget Budget) error {
 	if err := checkScratch(); err != nil {
 		return err
 	}
-	return supervise(ctx, control, binary, adapter, budget, budget.scratch())
+	return supervise(ctx, control, binary, adapter, budget.scratch())
 }
 
 func checkAgy(binary, token string) error {
@@ -128,7 +132,7 @@ type worker struct {
 // The manager owns conversation lifetimes. Disconnecting a link does not tear
 // down the worker or any operation it has already sent. A dead generation stays
 // retired for the rest of this activation; it must never silently start over.
-func supervise(ctx context.Context, socket, binary, adapter string, budget Budget, storage scratch) (result error) {
+func supervise(ctx context.Context, socket, binary, adapter string, storage scratch) (result error) {
 	listener, err := net.Listen("unix", socket)
 	if err != nil {
 		return err
@@ -138,7 +142,10 @@ func supervise(ctx context.Context, socket, binary, adapter string, budget Budge
 	stop := context.AfterFunc(ctx, func() { listener.Close() })
 	defer stop()
 	boot := rand.Text()
-	m := manager{ctx: ctx, binary: binary, adapter: adapter, scratch: storage, slots: make(chan struct{}, budget.Workers()), workers: make(map[string]*worker)}
+	m := manager{ctx: ctx, binary: binary, adapter: adapter, scratch: storage, workers: make(map[string]*worker)}
+	if adapter != "pig" {
+		m.slots = make(chan struct{}, 16)
+	}
 	var group sync.WaitGroup
 	var relayErr error
 	if adapter == "agy" || adapter == "vibe" {
@@ -259,7 +266,7 @@ func (m *manager) attach(key string, strict, live bool) string {
 	} else {
 		// Don't hold a worker slot or block resumes and retirements while
 		// walking a full disk tree. They may be what frees the space.
-		if m.scanning || len(m.slots) == cap(m.slots) {
+		if m.scanning || m.slots != nil && len(m.slots) == cap(m.slots) {
 			return AtCapacity
 		}
 		m.scanning = true
@@ -275,24 +282,24 @@ func (m *manager) attach(key string, strict, live bool) string {
 			return NoRoom
 		}
 	}
-	select {
-	case m.slots <- struct{}{}:
-	default:
+	if m.slots != nil && len(m.slots) == cap(m.slots) {
 		return AtCapacity
 	}
 	w, err := m.startWorker(key, home)
 	if err != nil {
-		<-m.slots
 		if errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT) {
 			return AtCapacity
 		}
 		return ""
 	}
 	m.workers[key] = w
-	go func() {
-		<-w.done
-		<-m.slots
-	}()
+	if m.slots != nil {
+		m.slots <- struct{}{}
+		go func() {
+			<-w.done
+			<-m.slots
+		}()
+	}
 	return filepath.Join(w.home, "link")
 }
 

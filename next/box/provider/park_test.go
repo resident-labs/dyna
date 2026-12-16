@@ -162,8 +162,8 @@ func TestIgnoredRootlessLimitsPreventReadiness(t *testing.T) {
 	if err := checkLimits(dir, Full); err != nil {
 		t.Fatal(err)
 	}
-	if err := checkLimits(dir, Compact); err == nil {
-		t.Fatal("unscaled cgroup accepted for a compact reservation")
+	if err := checkLimits(dir, PiG); err == nil {
+		t.Fatal("unscaled cgroup accepted for a PiG reservation")
 	}
 	for name, value := range limits {
 		write(name, "max\n")
@@ -172,11 +172,11 @@ func TestIgnoredRootlessLimitsPreventReadiness(t *testing.T) {
 		}
 		write(name, value)
 	}
-	write("memory.max", "1073741824\n")
-	write("cpu.max", "100000 100000\n")
-	write("pids.max", "256\n")
-	if err := checkLimits(dir, Compact); err != nil || Compact.Workers() != 4 || Full.Workers() != 16 {
-		t.Fatalf("compact provider capacity: %v", err)
+	write("memory.max", "2147483648\n")
+	write("cpu.max", "200000 100000\n")
+	write("pids.max", "512\n")
+	if err := checkLimits(dir, PiG); err != nil {
+		t.Fatalf("PiG provider capacity: %v", err)
 	}
 }
 

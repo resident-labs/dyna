@@ -387,28 +387,3 @@ func TestLoadedSkillsFollowFreshGenerationButNotClear(t *testing.T) {
 		t.Fatalf("after clear: %v %v", names, err)
 	}
 }
-
-func TestProviderDemandCountsOpenBindings(t *testing.T) {
-	r := newHandoffRig(t)
-	r.computeHello("workspace")
-	b := ConversationBinding{Model: contract.ModelChoice{Provider: contract.ModelProviderOpenAI, ID: "m"}, Harness: contract.HarnessPig, Activation: r.s.activateForTurn(t, "custom-a", "acct", r.now)}
-	r.owner("work")
-	r.dispatch("first", b, false)
-	if _, err := r.s.writer.Exec(`INSERT INTO agent_conversations(session,name,agent,generation,binding,workspace,provider) VALUES('s','name','agent','gen','{}','workspace','custom-b')`); err != nil {
-		t.Fatal(err)
-	}
-	check := func(p contract.AccountProvider, want int) {
-		t.Helper()
-		if got, err := r.s.ProviderDemand(r.ctx, p); err != nil || got != want {
-			t.Fatalf("%s demand %d want %d: %v", p, got, want, err)
-		}
-	}
-	check("custom-a", 1)
-	check("custom-b", 1)
-	check(contract.ProviderOpenAI, 0)
-	if _, err := r.s.writer.Exec(`UPDATE sessions SET state='closing' WHERE id='s'`); err != nil {
-		t.Fatal(err)
-	}
-	check("custom-a", 0)
-	check("custom-b", 0)
-}
