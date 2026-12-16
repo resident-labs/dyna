@@ -12,8 +12,9 @@ import (
 type Budget int
 
 const (
-	PiG  Budget = 2
-	Full Budget = 4 // ACP and smoke
+	WorkerSmoke Budget = 1 // synthetic worker only
+	PiG         Budget = 2
+	Full        Budget = 4 // ACP and ownership proof
 )
 
 func (b Budget) CPUs() int { return int(b) }

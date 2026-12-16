@@ -66,7 +66,9 @@ func (s *Supervisor) budget(ctx context.Context, p contract.AccountProvider, smo
 		}
 	}
 	budget := provider.PiG
-	if smoke != noSmoke || p == contract.ProviderAgy || p == contract.ProviderVibe {
+	if smoke == workerSmoke {
+		budget = provider.WorkerSmoke
+	} else if smoke == proofSmoke || p == contract.ProviderAgy || p == contract.ProviderVibe {
 		budget = provider.Full
 	}
 	if min(remaining, total-used-total/10) < int64(budget)*box.GiB {

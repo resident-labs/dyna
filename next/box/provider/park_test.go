@@ -178,6 +178,15 @@ func TestIgnoredRootlessLimitsPreventReadiness(t *testing.T) {
 	if err := checkLimits(dir, PiG); err != nil {
 		t.Fatalf("PiG provider capacity: %v", err)
 	}
+	if err := checkLimits(dir, WorkerSmoke); err == nil {
+		t.Fatal("unscaled cgroup accepted for the synthetic worker")
+	}
+	write("memory.max", "1073741824")
+	write("cpu.max", "100000 100000")
+	write("pids.max", "256")
+	if err := checkLimits(dir, WorkerSmoke); err != nil {
+		t.Fatalf("worker smoke capacity: %v", err)
+	}
 }
 
 // Vibe 3.2.0 populates plugin checkouts and then seals their directories
