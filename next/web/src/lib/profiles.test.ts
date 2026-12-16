@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { APIError } from "./client.ts";
-import { profileChangeFailure, countField, profileChips, ratingKey, profileColumns, profileForSave, profileLabel, profileLine, profileModels, profileRows, profileText, profileWithProvider, providerFilter, replacements, sessionCount, slugName, type ProfileSummary } from "./profiles.ts";
+import { profileChangeFailure, countField, profileChips, ratingKey, profileColumns, profileForSave, profileLabel, profileLine, profileModels, profileRows, profileText, profileWithProvider, providerFilter, replacements, sessionCount, slugName, tokenField, type ProfileSummary } from "./profiles.ts";
 import type { Account } from "./contract.gen.ts";
 
 test("saving a profile keeps its hidden limit and allowed models", () => {
@@ -63,6 +63,18 @@ test("a listed entry becomes a row, and saving it sends back exactly the listed 
 });
 
 const sample = (name: string, more: Partial<ProfileSummary> = {}): ProfileSummary => ({ name, provider: "openai", model: "glm-5.3", description: "", taste: 0, diagnostics: 0, intelligence: 0, cost: 0, inUse: 0, thinking: "low", ...more });
+
+test("context size survives PiG edits independently of compaction and never reaches CLI profiles", () => {
+  const profile = sample("flash", { contextWindow: 1_000_000, compactTokens: 900_000 });
+  assert.equal(profileForSave(profile).contextWindow, 1_000_000);
+  assert.equal(profileForSave(profileWithProvider(profile, "anthropic")).contextWindow, 1_000_000);
+  assert.equal(profileForSave({ ...profile, contextWindow: 0 }).compactTokens, 900_000);
+  for (const provider of ["mistral", "google"] as const) {
+    const draft = profileWithProvider(profile, provider);
+    assert.equal(profileForSave(draft).contextWindow, undefined);
+    assert.equal(profileWithProvider(draft, "openai").contextWindow, 1_000_000);
+  }
+});
 
 test("Vibe uses native thinking and never inherits or exports proxy models", () => {
   const proxy = sample("studio", { harness: "pig", accountProvider: "zai", allowedModels: ["glm-5.3"] });
@@ -153,6 +165,12 @@ test("a typed count keeps its digits and stays a number the engine takes", () =>
   assert.equal(countField("1,200"), 1200);
   assert.equal(countField(""), 0);
   assert.equal(countField("99999999999999999999"), 2 ** 31 - 1);
+});
+
+test("token counts accept grouped digits, default on blank or zero, and reject lossy input", () => {
+  for (const text of ["", "  ", "0"]) assert.equal(tokenField(text), 0);
+  for (const text of ["1000000", " 1,000,000 "]) assert.equal(tokenField(text), 1_000_000);
+  for (const text of ["1M", "1.5", "-100", "10,00", "1e6", "9007199254740993"]) assert.equal(tokenField(text), undefined);
 });
 
 test("a refused profile change shows the engine's words, and only a failure with none says to try again", () => {

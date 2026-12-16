@@ -194,6 +194,54 @@ func TestOpenContinuesTheNewestSession(t *testing.T) {
 	}
 }
 
+// PiG compares models by provider and ID. A window-only edit still has to reach
+// the running agent, including when a profile goes back to the default.
+func TestProfileContextWindow(t *testing.T) {
+	for _, tc := range []struct {
+		id          string
+		window      int
+		clearedPath string
+	}{
+		{"test-model", 200_000, "boundary"},         // restoring the smaller models.json window no longer fits
+		{"claude-opus-4-8", 1_000_000, "unchanged"}, // PiG catalog
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			model := pigtest.NewModel()
+			model.InputTokens = 300_000
+			c := config(t, model, "")
+			c.Model.ID, c.Model.ContextWindow = tc.id, 600_000
+			h, err := Open(t.Context(), c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer h.Close()
+			if got := h.session.Model().Capabilities.ContextWindow; got != 600_000 {
+				t.Fatalf("opening window = %d", got)
+			}
+			start(t, h, "hello")
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			c.Model.ContextWindow = 0
+			if moved, err := h.TransferModel(ctx, "cancelled", c.Model, 0, ""); err != nil || moved.Path != harness.TransferAborted || h.session.Model().Capabilities.ContextWindow != 600_000 {
+				t.Fatalf("aborted edit: %+v %v, window %d", moved, err, h.session.Model().Capabilities.ContextWindow)
+			}
+			for _, edit := range []struct {
+				window, want int
+				path         string
+			}{{800_000, 800_000, "unchanged"}, {0, tc.window, tc.clearedPath}} {
+				c.Model.ContextWindow = edit.window
+				moved, err := h.TransferModel(t.Context(), "turn_b", c.Model, 0, "")
+				if err != nil || moved.Path != edit.path || moved.TokensBefore < int64(model.InputTokens) {
+					t.Fatalf("same-model transfer: %+v %v", moved, err)
+				}
+				if got := h.session.Model().Capabilities.ContextWindow; got != edit.want {
+					t.Fatalf("active window = %d, want %d", got, edit.want)
+				}
+			}
+		})
+	}
+}
+
 func TestTransferToTheSameModelIsUnchanged(t *testing.T) {
 	model := pigtest.NewModel([]pigtest.Block{{Text: "hello"}})
 	h := open(t, model)

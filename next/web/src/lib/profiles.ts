@@ -48,8 +48,17 @@ export function ratingKey(key: string, now: number): number | undefined {
   return next === undefined ? undefined : Math.max(0, Math.min(10, next));
 }
 
-// A typed limit or token count: its digits, capped at 2^31 - 1, far past any real one, so a long paste still saves.
+// A typed concurrency limit: its digits, capped at 2^31 - 1, far past any real one, so a long paste still saves.
 export const countField = (text: string) => Math.min(2 ** 31 - 1, Number(text.replace(/[^0-9]/g, "")));
+
+// Blank or zero restores the default. Reject malformed counts rather than turning e.g. “1M” into one token.
+export function tokenField(text: string): number | undefined {
+  const digits = text.trim();
+  if (!digits) return 0;
+  if (!/^(?:\d+|\d{1,3}(?:,\d{3})+)$/.test(digits)) return undefined;
+  const count = Number(digits.replaceAll(",", ""));
+  return Number.isSafeInteger(count) ? count : undefined;
+}
 
 // Model IDs and proxy pins belong to one harness. Never carry them into or out of a CLI profile.
 export function profileWithProvider(draft: ProfileSummary, provider: ModelProvider): ProfileSummary {
@@ -62,6 +71,7 @@ export function profileWithProvider(draft: ProfileSummary, provider: ModelProvid
 // Preserve the profile’s other allowed models and hidden limits when the owner edits its model.
 export function profileForSave(draft: ProfileSummary) {
   const { inUse: _inUse, ...profile } = draft;
+  if ((profile.harness ?? "pig") !== "pig") delete profile.contextWindow;
   const model = profile.model.trim();
   return { ...profile, name: draft.name.trim(), model, allowedModels: Array.from(new Set([...(draft.allowedModels ?? []), model])),
     compactTokens: draft.compactTokens ?? 0, maxConcurrent: draft.maxConcurrent ?? 0 };

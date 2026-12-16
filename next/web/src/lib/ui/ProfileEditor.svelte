@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import type { ThinkingLevel } from "../contract.gen.ts";
-  import { countField, profileWithProvider, providers, ratingKey, replacements, sessionCount, type ProfileModel, type ProfileSummary } from "../profiles.ts";
+  import { countField, profileWithProvider, providers, ratingKey, replacements, sessionCount, tokenField, type ProfileModel, type ProfileSummary } from "../profiles.ts";
   import Modal from "./Modal.svelte";
   // A profile's detail on Settings > Profiles (spec 5.13): its fields with each explanation once, Save, and Remove, which
   // first asks where the sessions of a profile in use go. note is what the last save said, until the next edit.
@@ -12,7 +12,7 @@
   // svelte-ignore state_referenced_locally: the parent keys the editor by profile, so a draft starts once per profile.
   let draft = $state({ ...profile });
   let vibe = $derived(draft.harness === "vibe");
-  let proxy = $derived(!vibe && draft.harness !== "agy");
+  let proxy = $derived((draft.harness ?? "pig") === "pig");
   let edited = $state(false);
   // Removing a profile in use first asks where its sessions go.
   let moving = $state(false), target = $state("");
@@ -24,7 +24,11 @@
   }
   const grouped = (n: number | undefined) => n ? n.toLocaleString("en") : "";
   // svelte-ignore state_referenced_locally
-  let compactText = $state(grouped(profile.compactTokens)), limitText = $state(grouped(profile.maxConcurrent));
+  let limitText = $state(grouped(profile.maxConcurrent));
+  // svelte-ignore state_referenced_locally
+  let tokenText = $state({ contextWindow: grouped(profile.contextWindow), compactTokens: grouped(profile.compactTokens) });
+  let tokens = $derived({ contextWindow: tokenField(tokenText.contextWindow), compactTokens: tokenField(tokenText.compactTokens) });
+  let invalidTokens = $derived(proxy && (tokens.contextWindow === undefined || tokens.compactTokens === undefined));
   const ratings = [
     { key: "taste", name: "Taste", help: "Choosing the solution." },
     { key: "diagnostics", name: "Diagnostics", help: "Finding what is wrong, with few false positives." },
@@ -46,11 +50,22 @@
     draft[key] = next;
     edited = true;
   }
-  const models_id = $props.id();
+  const editorID = $props.id();
   // A new profile starts at its name.
   let nameInput: HTMLInputElement | undefined = $state();
   onMount(() => nameInput?.focus());
 </script>
+
+{#snippet tokenInput(field: keyof typeof tokenText, label: string, placeholder: string, help: string)}
+  {@const id = `${editorID}-${field}`}
+  {@const invalid = tokens[field] === undefined}
+  <div class="field">
+    <label class="label" for={id}>{label}</label>
+    <input {id} class="short" inputmode="numeric" {placeholder} bind:value={tokenText[field]} aria-invalid={invalid} aria-describedby="{id}-help"
+      onblur={() => { if (!invalid) tokenText[field] = grouped(tokens[field]); }} />
+    <span id="{id}-help" class="help" class:problem={invalid} aria-live="polite">{invalid ? "Enter a whole number of tokens, like 100,000." : help}</span>
+  </div>
+{/snippet}
 
 <!-- svelte-ignore a11y_no_static_element_interactions: any edit hides what the last save said. -->
 <div class="editor" oninput={() => { edited = true; }}>
@@ -60,9 +75,9 @@
     {#each Object.entries(providers) as [value, label] (value)}<option {value} disabled={value === "mistral" && draft.images === false}>{label}</option>{/each}
   </select>
     {#if draft.images === false}<span class="help">Turn on Images below to use Mistral Vibe. It can’t run in text-only mode.</span>{/if}</label>
-  <label class="field"><span class="label">Model</span><input class="mono" list={proxy ? `${models_id}-models` : undefined} bind:value={draft.model} autocomplete="off" spellcheck="false"
+  <label class="field"><span class="label">Model</span><input class="mono" list={proxy ? `${editorID}-models` : undefined} bind:value={draft.model} autocomplete="off" spellcheck="false"
     oninput={event => { const known = proxy && models.find(model => model.id === event.currentTarget.value.trim()); if (known) draft.provider = known.provider; }} /></label>
-  {#if proxy}<datalist id={`${models_id}-models`}>{#each models as model (model.id)}<option value={model.id}></option>{/each}</datalist>{/if}
+  {#if proxy}<datalist id={`${editorID}-models`}>{#each models as model (model.id)}<option value={model.id}></option>{/each}</datalist>{/if}
   <label class="field"><span class="label">Thinking</span><select bind:value={draft.thinking} disabled={vibe}>
     {#each choices as [value, label] (value)}<option {value}>{label}</option>{/each}
   </select></label>
@@ -91,12 +106,13 @@
   {#if !vibe}
   <label class="field switch"><span class="label">Images</span><input type="checkbox" role="switch" checked={draft.images ?? true} onchange={event => { draft.images = event.currentTarget.checked; }} />
     <span class="help">Whether the model takes images. Off sends it text only.</span></label>
-  <label class="field"><span class="label">Compact at</span><input class="short" inputmode="numeric" placeholder="Pi's default" value={compactText}
-    oninput={event => { compactText = event.currentTarget.value; draft.compactTokens = countField(compactText); }} onblur={() => { compactText = grouped(draft.compactTokens); }} />
-    <span class="help">Tokens of context before the session compacts.</span></label>
+  {/if}
+  {#if proxy}
+    {@render tokenInput("contextWindow", "Context size", "Model default", "Window size in tokens. Leave blank for the model default.")}
+    {@render tokenInput("compactTokens", "Compact at", "PiG default", "Set a token count to compact earlier. This can’t extend the window. Leave blank to use the window minus PiG’s reserve.")}
   {/if}
   {#if error}<p role="alert" class="problem">{error}</p>{/if}
-  <div class="actions"><button class="btn fill" type="button" disabled={busy || !draft.name.trim() || !draft.model.trim()} onclick={() => { edited = false; save(draft); }}>{isNew ? "Create" : "Save"}</button>
+  <div class="actions"><button class="btn fill" type="button" disabled={busy || invalidTokens || !draft.name.trim() || !draft.model.trim()} onclick={() => { edited = false; save(proxy ? { ...draft, ...tokens } : draft); }}>{isNew ? "Create" : "Save"}</button>
     <span class="small muted" role="status">{edited ? "" : note}</span></div>
   {#if !isNew}<div class="removal">{#if profile.inUse}<span class="small muted">Its sessions move to a profile you pick.</span>{/if}
     <button class="btn danger" type="button" aria-haspopup={profile.inUse ? "dialog" : undefined} disabled={busy} onclick={askToRemove}>Remove</button></div>{/if}
@@ -124,6 +140,7 @@
   input:focus, select:focus, textarea:focus { outline: none; border-color: var(--focus); }
   input.mono { font-family: var(--mono); font-size: 13px; }
   .short { max-width: 160px; }
+  .short::placeholder { color: var(--muted); opacity: 1; }
   textarea { resize: vertical; }
   .help { color: var(--muted); font-size: 12.5px; line-height: 1.35; }
   .rating { display: grid; grid-template-columns: 96px minmax(0, 1fr) 24px; gap: 2px 10px; align-items: center; font-size: 13.5px; }

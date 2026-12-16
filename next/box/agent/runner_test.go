@@ -364,13 +364,15 @@ var (
 // a conversation from another one, or more than this model takes.
 func TestRunnerTransfersOnFirstTurnAndOnEachChange(t *testing.T) {
 	completed := fakeharness.Turn{Result: contract.TurnEnded{Outcome: "completed"}}
-	h := &fakeharness.Harness{Turns: []fakeharness.Turn{completed, completed, completed, completed}}
+	h := &fakeharness.Harness{Turns: []fakeharness.Turn{completed, completed, completed, completed, completed}}
 	sink := &sinkFake{acked: make(map[contract.DeliverySeq]bool), done: make(chan contract.TurnEnded, 1)}
 	runner := &Runner{Harness: h, Sink: sink}
+	wide := modelB
+	wide.ContextWindow = 1_000_000
 	turns := []struct {
 		model  contract.ModelChoice
 		tokens int
-	}{{modelA, 0}, {modelB, 0}, {modelB, 0}, {modelB, 150000}}
+	}{{modelA, 0}, {modelB, 0}, {modelB, 0}, {modelB, 150000}, {wide, 150000}}
 	for i, turn := range turns {
 		if err := runner.Handle(context.Background(), turnStart(i, turn.model, turn.tokens)); err != nil {
 			t.Fatal(err)
@@ -379,13 +381,13 @@ func TestRunnerTransfersOnFirstTurnAndOnEachChange(t *testing.T) {
 		// The sink hears the result before the runner clears the turn, so wait for the turn to end, not for a time.
 		runner.turns.Wait()
 	}
-	if want := []contract.ModelChoice{modelA, modelB, modelB}; !reflect.DeepEqual(h.Models, want) {
+	if want := []contract.ModelChoice{modelA, modelB, modelB, wide}; !reflect.DeepEqual(h.Models, want) {
 		t.Fatalf("transfers: %+v", h.Models)
 	}
-	if want := []string{"Instructions for a", "Instructions for b", "Instructions for b"}; !reflect.DeepEqual(h.Instructions, want) {
+	if want := []string{"Instructions for a", "Instructions for b", "Instructions for b", "Instructions for b"}; !reflect.DeepEqual(h.Instructions, want) {
 		t.Fatalf("model instructions: %+v", h.Instructions)
 	}
-	if want := []int{0, 0, 150000}; !reflect.DeepEqual(h.Triggers, want) {
+	if want := []int{0, 0, 150000, 150000}; !reflect.DeepEqual(h.Triggers, want) {
 		t.Fatalf("triggers: %+v", h.Triggers)
 	}
 }
