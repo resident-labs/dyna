@@ -174,7 +174,6 @@ func TestRefreshIdleRuntime(t *testing.T) {
 	if rows(t, r.st, `SELECT count(*) FROM conversation_receipts WHERE generation='first' AND confirmed_turn='first'`) != 1 {
 		t.Fatal("lost native delivery receipt")
 	}
-
 }
 
 func TestRefreshRefusesBeforeChangingAnything(t *testing.T) {
@@ -682,5 +681,26 @@ func TestRefreshAbandonmentRequiresExplicitChoice(t *testing.T) {
 				t.Fatal("source cleanup", f.finished)
 			}
 		})
+	}
+}
+
+func TestRefreshAbandonmentNeverBypassesThePublishedReceipt(t *testing.T) {
+	r, f, req := refreshRig(t)
+	old := f.names[contract.ProviderAnthropic]
+	f.missingReceipt = true
+	if _, problem := r.actions.AccountsRefresh(r.ctx, owner, req); problem == nil {
+		t.Fatal("refreshed without a receipt")
+	}
+	req.Recreate = true
+	if _, problem := r.actions.AccountsRefresh(r.ctx, owner, req); problem == nil {
+		t.Fatal("recreated without a receipt")
+	}
+	if _, problem := r.activate("b"); problem == nil || len(f.calls) != 0 || len(f.finished) != 0 {
+		t.Fatal("removed an unverified runtime", problem, f.calls, f.finished)
+	}
+	f.missingReceipt = false
+	f.failStart = true
+	if _, problem := r.activate("b"); problem == nil || !slices.Equal(f.finished, []private.Activation{old}) {
+		t.Fatal("did not retire the abandoned source", problem, f.finished)
 	}
 }
