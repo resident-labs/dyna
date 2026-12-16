@@ -46,7 +46,9 @@ func (s *dynaUsageShare) recent(key string, now time.Time) *dynaSharedUsage {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if read := s.entries[key]; read != nil && !read.at.IsZero() && now.Sub(read.at) < dynaUsageShareAge {
-		return read
+		if spend := read.entry.MonthlySpend; spend == nil || spend.Month == now.UTC().Format("2006-01") {
+			return read
+		}
 	}
 	return nil
 }
@@ -181,6 +183,10 @@ func dynaQuotaHint(entry authFileQuotaEntry) (coreauth.QuotaResetHint, bool) {
 		}
 		hint.Windows = dynaClaudeResetWindows(entry.Windows)
 	case dynaUsageOK:
+		// Display-only costs must not publish even an empty routing hint.
+		if len(entry.Windows) == 0 && len(entry.Balances) == 0 {
+			return coreauth.QuotaResetHint{}, false
+		}
 		for _, window := range entry.Windows {
 			read := coreauth.QuotaResetWindow{Model: window.Scope, Seconds: window.Seconds, UsedPercent: window.Utilization, ResetAt: dynaResetTime(window.ResetsAt)}
 			if len(window.Models) != 0 && strings.EqualFold(entry.Provider, "antigravity") {

@@ -36,8 +36,9 @@ const (
 // dynaQuotaEntryFields extends authFileQuotaEntry. State is empty only for
 // Claude, whose status code keeps its meaning for the engine.
 type dynaQuotaEntryFields struct {
-	State    string             `json:"state,omitempty"`
-	Balances []dynaQuotaBalance `json:"balances,omitempty"`
+	State        string             `json:"state,omitempty"`
+	Balances     []dynaQuotaBalance `json:"balances,omitempty"`
+	MonthlySpend *dynaMonthlySpend  `json:"monthly_spend,omitempty"`
 }
 
 // dynaQuotaWindowFields extends authFileQuotaWindow. Non-Claude windows use the
@@ -54,6 +55,11 @@ type dynaQuotaBalance struct {
 	Amount   string `json:"amount"`
 }
 
+type dynaMonthlySpend struct {
+	Month string `json:"month"`
+	USD   string `json:"usd"`
+}
+
 type dynaUsage struct {
 	windows  []authFileQuotaWindow
 	balances []dynaQuotaBalance
@@ -62,13 +68,14 @@ type dynaUsage struct {
 // dynaUsageSource reads one provider. request returns no URL when the credential
 // has nothing to send. absent is a status meaning the account has no such plan.
 // observed replaces the request for a provider that reports usage only in
-// responses to model traffic.
+// responses to model traffic. spend reads account costs without inferring quota.
 type dynaUsageSource struct {
 	request  func(*coreauth.Auth) (string, http.Header)
 	postBody func(*coreauth.Auth) []byte
 	parse    func(gjson.Result, time.Time) dynaUsage
 	absent   int
 	observed func(*coreauth.Auth, time.Time) dynaUsage
+	spend    func(*Handler, context.Context, *coreauth.Auth, time.Time) *dynaMonthlySpend
 }
 
 var dynaUsageSources = map[string]dynaUsageSource{
@@ -79,6 +86,8 @@ var dynaUsageSources = map[string]dynaUsageSource{
 	"openai-compatible-deepseek":    {request: requestDeepSeekUsage, parse: parseDeepSeekUsage},
 	"openai-compatible-opencode-go": {request: requestOpenCodeUsage, parse: parseOpenCodeUsage, absent: http.StatusForbidden},
 	"meta":                          {observed: observedMetaUsage},
+
+	"openai-compatible-custom-fireworks": {spend: (*Handler).fireworksSpend},
 }
 
 // Antigravity has no source: Google's Gemini reaches Dyna only through agy, and nothing polls its quota.
@@ -114,6 +123,13 @@ func (h *Handler) readDynaUsage(ctx context.Context, source dynaUsageSource, aut
 	}
 	entry.State = dynaUsageUnknown
 	if auth.Disabled {
+		return entry
+	}
+	if source.spend != nil {
+		entry.MonthlySpend = source.spend(h, ctx, auth, now.UTC())
+		if entry.MonthlySpend != nil {
+			entry.State = dynaUsageOK
+		}
 		return entry
 	}
 	if source.observed != nil {
