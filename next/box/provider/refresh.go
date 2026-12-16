@@ -52,6 +52,12 @@ func (s scratch) restore(digest string) (map[string]*worker, error) {
 		if len(entries) != 0 {
 			return nil, errors.New("expected empty provider scratch")
 		}
+		// Only an empty launch needs a probe. During a refresh the grant
+		// rename itself proves write access and leaves no probe to roll back.
+		probe, err := os.MkdirTemp(s.dir, ".probe-")
+		if err != nil || os.Remove(probe) != nil {
+			return nil, errors.New("provider scratch unavailable")
+		}
 		return workers, nil
 	}
 	refused := errors.New("invalid provider refresh manifest")

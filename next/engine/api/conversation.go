@@ -265,13 +265,11 @@ func (a *API) Conversation(c Conversation, messages <-chan contract.BoxMessage, 
 			lost()
 		}
 	})
-	transcriptDir := filepath.Join("conversations", c.Generation)
+	transcriptDir := private.TranscriptDir(c.Agent, c.Generation)
 
 	if c.Agent != "" {
 		// An agent has its own turn ID and transcript. It may not finish a session turn,
 		// acknowledge a delivery, obtain a provider exit or call the session's tools.
-		transcriptDir = filepath.Join("agents", c.Agent, c.Generation)
-
 		conversationCall(mux, contract.MethodAgentStarted, pinCheck, func(req contract.AgentStartedRequest) (Pin, *contract.Error) {
 			return Pin{Turn: contract.TurnID(req.ID)}, namesTurn(contract.TurnID(req.ID))
 		}, func(ctx context.Context, req contract.AgentStartedRequest) (contract.AgentStartedResponse, *contract.Error) {

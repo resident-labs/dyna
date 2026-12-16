@@ -283,6 +283,11 @@ func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke smok
 		}
 	}
 	if !running {
+		if restore != nil && id != "" {
+			// The freshly launched ID and label matched. A startup failure
+			// before readiness can roll back and retry the same transfer.
+			return errors.New("replacement runtime exited before readiness")
+		}
 		return smoke.loss("launch-stopped")
 	}
 	var proof podman.ProviderProof

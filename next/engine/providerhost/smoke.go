@@ -151,7 +151,14 @@ func Smoke(ctx context.Context, out io.Writer, scenario string) (result error) {
 	}
 	fmt.Fprintf(out, "Same worker reconnected in %s\n", time.Since(start))
 	if scenario == "refresh" {
-		workers := []private.RefreshWorker{{Session: "session", Generation: "first", Harness: contract.HarnessPig, Provider: contract.ModelProviderOpenAI, Model: "fixture"}}
+		owner := private.RefreshOwner{Session: "session", Generation: "first", Harness: contract.HarnessPig, Provider: contract.ModelProviderOpenAI, Model: "fixture"}
+		workers, err := s.CheckRefresh(ctx, a, []private.RefreshWorker{{RefreshOwner: owner}})
+		if err != nil {
+			return err
+		}
+		if len(workers) != 1 {
+			return errors.New("missing synthetic native state")
+		}
 		if err := s.StopForRefresh(ctx, a, workers); err != nil {
 			return err
 		}

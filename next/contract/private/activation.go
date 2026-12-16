@@ -13,13 +13,20 @@ type Activation struct {
 	Generation int64
 }
 
-// RefreshWorker identifies a claimed native conversation on a single source
+// RefreshOwner identifies a claimed native conversation on a single source
 // activation. Agent is the persistent workflow key, empty for the session.
 // Generation belongs to the conversation, not the provider runtime.
-type RefreshWorker struct {
+type RefreshOwner struct {
 	Session           contract.SessionID
 	Agent, Generation string
 	Harness           contract.Harness
 	Provider          contract.ModelProvider
 	Model             string
+}
+
+// CheckRefresh adds the exact basename and size of the bound native file.
+// Keep this observation through recovery so the file cannot change or shrink.
+type RefreshWorker struct {
+	RefreshOwner
+	Native contract.TranscriptFile
 }

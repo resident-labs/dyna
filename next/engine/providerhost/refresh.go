@@ -26,7 +26,7 @@ var ErrRefreshUnsafe = errors.New("could not verify the exact native conversatio
 // Read only bounded ownership records. Even during preview a worker can
 // replace a directory, so resolve the entire path under the original mount
 // without any links. A nil dst only checks existence and type (e.g. jsonl).
-func nativeFile(root *os.File, path string, dst any) bool {
+func nativeFile(root *os.File, path string, dst any) os.FileInfo {
 	flags := unix.O_PATH
 	if dst != nil {
 		flags = unix.O_RDONLY | unix.O_NONBLOCK
@@ -35,25 +35,28 @@ func nativeFile(root *os.File, path string, dst any) bool {
 		Flags: uint64(flags | unix.O_CLOEXEC), Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_XDEV,
 	})
 	if err != nil {
-		return false
+		return nil
 	}
 	file := os.NewFile(uintptr(fd), path)
 	defer file.Close()
 	info, err := file.Stat()
 	if err != nil {
-		return false
+		return nil
 	}
-	if strings.HasSuffix(path, "/cwd") {
-		return info.IsDir()
+	if info.IsDir() && dst == nil {
+		return info
 	}
 	if !info.Mode().IsRegular() || info.Size() == 0 || info.Sys().(*syscall.Stat_t).Nlink != 1 {
-		return false
+		return nil
 	}
 	if dst == nil {
-		return true
+		return info
 	}
 	data, err := io.ReadAll(io.LimitReader(file, 1<<20+1))
-	return err == nil && len(data) <= 1<<20 && json.Unmarshal(data, dst) == nil
+	if err != nil || len(data) > 1<<20 || json.Unmarshal(data, dst) != nil {
+		return nil
+	}
+	return info
 }
 
 func openScratch(dir string) (*os.File, error) {
@@ -69,10 +72,15 @@ func openScratch(dir string) (*os.File, error) {
 	return root, nil
 }
 
+type refreshHome struct {
+	name   string
+	native contract.TranscriptFile
+}
+
 // Before the first upgrade only the old manager knows which random HOME
 // belongs to a key. Match its persisted binding, including named workers
 // (same session, independent generation). Never choose between duplicates.
-func refreshHomes(root *os.File, workers []private.RefreshWorker) (map[string]string, error) {
+func refreshHomes(root *os.File, workers []private.RefreshWorker) (map[string]refreshHome, error) {
 	wanted := make(map[string]private.RefreshWorker, len(workers))
 	for _, w := range workers {
 		key := provider.WorkerKey(w.Session, w.Generation)
@@ -85,14 +93,14 @@ func refreshHomes(root *os.File, workers []private.RefreshWorker) (map[string]st
 	if err != nil {
 		return nil, ErrRefreshUnsafe
 	}
-	homes := make(map[string]string)
+	homes := make(map[string]refreshHome)
 	for _, entry := range entries {
 		home := entry.Name()
 		if home == provider.Restored && entry.Type().IsRegular() {
 			continue
 		}
 		var state provider.ConversationState
-		if !entry.IsDir() || !strings.HasPrefix(home, "conversation-") || !nativeFile(root, home+"/sessions/conversation.json", &state) {
+		if !entry.IsDir() || !strings.HasPrefix(home, "conversation-") || nativeFile(root, home+"/sessions/conversation.json", &state) == nil {
 			return nil, ErrRefreshUnsafe
 		}
 		o := state.Owner
@@ -104,15 +112,20 @@ func refreshHomes(root *os.File, workers []private.RefreshWorker) (map[string]st
 		if !ok {
 			continue
 		}
-		if homes[key] != "" || o.Harness != w.Harness || o.Provider != w.Provider || o.Model != w.Model ||
-			filepath.Base(state.File) != state.File || filepath.Ext(state.File) != ".jsonl" ||
-			!nativeFile(root, home+"/sessions/"+state.File, nil) || !nativeFile(root, home+"/cwd", nil) {
+		if homes[key].name != "" || o.Harness != w.Harness || o.Provider != w.Provider || o.Model != w.Model ||
+			filepath.Base(state.File) != state.File || filepath.Ext(state.File) != ".jsonl" {
+			return nil, ErrRefreshUnsafe
+		}
+		file := nativeFile(root, home+"/sessions/"+state.File, nil)
+		cwd := nativeFile(root, home+"/cwd", nil)
+		if file == nil || file.IsDir() || cwd == nil || !cwd.IsDir() ||
+			w.Native.Path != "" && (state.File != w.Native.Path || file.Size() < w.Native.Bytes) {
 			return nil, ErrRefreshUnsafe
 		}
 		switch w.Harness {
 		case contract.HarnessVibe:
 			var meta struct{ ID, Generation string }
-			if state.File != "vibe.jsonl" || !nativeFile(root, home+"/sessions/vibe-session.json", &meta) || meta.Generation != w.Generation || meta.ID == "" {
+			if state.File != "vibe.jsonl" || nativeFile(root, home+"/sessions/vibe-session.json", &meta) == nil || meta.Generation != w.Generation || meta.ID == "" {
 				return nil, ErrRefreshUnsafe
 			}
 		case contract.HarnessPig:
@@ -120,14 +133,14 @@ func refreshHomes(root *os.File, workers []private.RefreshWorker) (map[string]st
 				Gen, Status string
 				Bound       bool
 			}
-			if w.Agent == "" && (!nativeFile(root, home+"/handoff-gen", &marker) || !marker.Bound || marker.Gen != w.Generation ||
+			if w.Agent == "" && (nativeFile(root, home+"/handoff-gen", &marker) == nil || !marker.Bound || marker.Gen != w.Generation ||
 				!slices.Contains([]string{"pending", "sending", "accepted", "cleared"}, marker.Status)) {
 				return nil, ErrRefreshUnsafe
 			}
 		default:
 			return nil, ErrRefreshUnsafe
 		}
-		homes[key] = home
+		homes[key] = refreshHome{home, contract.TranscriptFile{Path: state.File, Bytes: file.Size()}}
 	}
 	return homes, nil
 }
@@ -167,7 +180,8 @@ func (s *Supervisor) CheckRefresh(ctx context.Context, source private.Activation
 		return nil, err
 	}
 	for _, w := range workers {
-		if homes[provider.WorkerKey(w.Session, w.Generation)] != "" {
+		if home, ok := homes[provider.WorkerKey(w.Session, w.Generation)]; ok {
+			w.Native = home.native
 			present = append(present, w)
 		}
 	}
@@ -229,9 +243,13 @@ func (s *Supervisor) transfer(r *refresh, target string) (string, error) {
 		return "", err
 	}
 	defer to.Close()
-	homes, err := refreshHomes(from, r.workers)
-	if err != nil || len(homes) != len(r.workers) {
+	verified, err := refreshHomes(from, r.workers)
+	if err != nil || len(verified) != len(r.workers) {
 		return "", ErrRefreshUnsafe
+	}
+	homes := make(map[string]string, len(verified))
+	for key, home := range verified {
+		homes[key] = home.name
 	}
 	data, err := json.Marshal(homes)
 	if err != nil {

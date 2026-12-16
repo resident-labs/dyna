@@ -10,8 +10,12 @@ import (
 
 // TranscriptOffset returns the acknowledged offset of a transcript file, or 0 when none is stored.
 func (s *Store) TranscriptOffset(ctx context.Context, session contract.SessionID, path string) (int64, error) {
+	return transcriptOffset(ctx, s.Read(), session, path)
+}
+
+func transcriptOffset(ctx context.Context, q sqlQuery, session contract.SessionID, path string) (int64, error) {
 	var offset int64
-	err := s.Read().QueryRowContext(ctx, "SELECT acked FROM transcript_offsets WHERE session=? AND path=?", session, path).Scan(&offset)
+	err := q.QueryRowContext(ctx, "SELECT acked FROM transcript_offsets WHERE session=? AND path=?", session, path).Scan(&offset)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
 	}

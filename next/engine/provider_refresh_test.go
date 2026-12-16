@@ -509,6 +509,48 @@ func TestRefreshKeepsSessionAndNamedAgent(t *testing.T) {
 	}
 }
 
+func TestRefreshRequiresExactAcknowledgedFileBeforeStop(t *testing.T) {
+	for _, path := range []string{"conversations/session-gen/bound.jsonl", "agents/wf-key/agent-gen/bound.jsonl"} {
+		t.Run(path, func(t *testing.T) {
+			r, f, req := refreshRig(t)
+			old := f.names[contract.ProviderAnthropic]
+			seedRefreshWorkers(t, r, old)
+			sqlExec(t, r.st, `INSERT INTO transcript_offsets(session,path,acked) VALUES
+			('s1',?,8),('s1','conversations/session-gen/newer.jsonl',999),
+			('s1','agents/wf-key/agent-gen/newer.jsonl',999),('s1','agents/wf-other/agent-gen/bound.jsonl',999),
+			('s1','conversations/earlier/bound.jsonl',999)`, path)
+			size := int64(7)
+			f.check = func(workers []private.RefreshWorker) ([]private.RefreshWorker, error) {
+				present := slices.Clone(workers)
+				for i := range present {
+					present[i].Native = contract.TranscriptFile{Path: "bound.jsonl", Bytes: size}
+				}
+				return present, nil
+			}
+			preview := contract.AccountsRefreshRequest{Account: req.Account}
+			for _, input := range []contract.AccountsRefreshRequest{preview, req} {
+				if _, p := r.actions.AccountsRefresh(r.ctx, owner, input); p == nil || p.Code != contract.ErrConflict || p.Message != store.ErrRefreshTruncated.Error() || len(f.calls) != 0 || r.admit("s1").Activation != old {
+					t.Fatal("accepted short native file", p, f.calls)
+				}
+			}
+			size = 9 // one byte not yet mirrored, safe to sync after resume
+			for _, input := range []contract.AccountsRefreshRequest{preview, req} {
+				if _, p := r.actions.AccountsRefresh(r.ctx, owner, input); p != nil {
+					t.Fatal(p)
+				}
+			}
+			if len(f.restored) != 2 {
+				t.Fatal(f.restored)
+			}
+			for _, w := range f.restored {
+				if w.Native.Path != "bound.jsonl" || w.Native.Bytes != size {
+					t.Fatal("lost native file pin", w)
+				}
+			}
+		})
+	}
+}
+
 func TestRefreshRechecksBeforeClosingAdmission(t *testing.T) {
 	for _, scenario := range []string{"ambiguous", "same worker new turn", "changed agent"} {
 		t.Run(scenario, func(t *testing.T) {

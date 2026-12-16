@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"slices"
 	"time"
 
@@ -13,8 +14,9 @@ import (
 )
 
 var (
-	ErrRefreshBusy  = errors.New("provider has outstanding work or work whose provider is unknown")
-	ErrRefreshStale = errors.New("the account and generation must match the active published runtime; preview again")
+	ErrRefreshTruncated = errors.New("a native conversation file is shorter than its acknowledged transcript")
+	ErrRefreshBusy      = errors.New("provider has outstanding work or work whose provider is unknown")
+	ErrRefreshStale     = errors.New("the account and generation must match the active published runtime; preview again")
 )
 
 // RefreshPlan records the last dispatch of every claim as well as its owner.
@@ -23,6 +25,26 @@ type RefreshPlan struct {
 	Workers []private.RefreshWorker
 	turns   []string
 	Present []private.RefreshWorker
+}
+
+// CheckRefreshOffsets uses the same generation-specific path as TranscriptAppend.
+// An unacknowledged tail is valid: strict resume will sync it on the next link.
+func (s *Store) CheckRefreshOffsets(ctx context.Context, plan *RefreshPlan) error {
+	return plan.checkOffsets(ctx, s.Read())
+}
+
+func (p *RefreshPlan) checkOffsets(ctx context.Context, q sqlQuery) error {
+	for _, w := range p.Present {
+		path := filepath.Join(private.TranscriptDir(w.Agent, w.Generation), w.Native.Path)
+		acked, err := transcriptOffset(ctx, q, w.Session, path)
+		if err != nil {
+			return err
+		}
+		if acked < 0 || acked > w.Native.Bytes {
+			return ErrRefreshTruncated
+		}
+	}
+	return nil
 }
 
 // BeginProviderRefresh closes the route without a drain. A zero generation
@@ -133,6 +155,9 @@ func (s *Store) BeginProviderRefresh(ctx context.Context, target private.Account
 			if !slices.Equal(plan.Workers, current.Workers) || !slices.Equal(plan.turns, current.turns) {
 				return ErrRefreshStale
 			}
+			if err := plan.checkOffsets(ctx, tx); err != nil {
+				return err
+			}
 			workers, err := json.Marshal(plan.Present)
 			if err != nil {
 				return err
@@ -233,11 +258,11 @@ func (s *Store) RefreshTransfer(ctx context.Context, source private.Activation) 
 	if err != nil {
 		return nil, err
 	}
-	live := make(map[private.RefreshWorker]bool, len(current.Workers))
+	live := make(map[private.RefreshOwner]bool, len(current.Workers))
 	for _, worker := range current.Workers {
-		live[worker] = true
+		live[worker.RefreshOwner] = true
 	}
-	transfer.Workers = slices.DeleteFunc(transfer.Workers, func(w private.RefreshWorker) bool { return !live[w] })
+	transfer.Workers = slices.DeleteFunc(transfer.Workers, func(w private.RefreshWorker) bool { return !live[w.RefreshOwner] })
 	return transfer, nil
 }
 
@@ -250,12 +275,12 @@ func (r *RefreshTransfer) publish(ctx context.Context, tx *sql.Tx, attempt priva
 	if err != nil {
 		return err
 	}
-	live := make(map[private.RefreshWorker]bool, len(current.Workers))
+	live := make(map[private.RefreshOwner]bool, len(current.Workers))
 	for _, worker := range current.Workers {
-		live[worker] = true
+		live[worker.RefreshOwner] = true
 	}
 	for _, w := range r.Workers {
-		if live[w] {
+		if live[w.RefreshOwner] {
 			const set = ` SET binding=CAST(json_set(CAST(binding AS TEXT),'$.Activation.Generation',?1) AS BLOB) WHERE session=?2 AND generation=?3`
 			var result sql.Result
 			if w.Agent == "" {

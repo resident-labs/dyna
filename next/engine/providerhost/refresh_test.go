@@ -58,7 +58,7 @@ func refreshFixture(t *testing.T) (*Supervisor, private.Activation, private.Acti
 	}
 	b := a
 	b.Generation++
-	owner := private.RefreshWorker{Session: "session", Generation: "g1", Harness: contract.HarnessPig, Provider: contract.ModelProviderOpenAI, Model: "fixture"}
+	owner := private.RefreshWorker{RefreshOwner: private.RefreshOwner{Session: "session", Generation: "g1", Harness: contract.HarnessPig, Provider: contract.ModelProviderOpenAI, Model: "fixture"}}
 	agent := owner
 	agent.Generation, agent.Agent = "g2", "reviewer"
 	return s, a, b, dir, []private.RefreshWorker{owner, agent}
@@ -78,6 +78,9 @@ func TestRefreshFirstUpgradeAndRepeatedRefresh(t *testing.T) {
 	cleared.Generation = "cleared"
 	other := legacyHome(t, dir, cleared)
 	present, err := s.CheckRefresh(ctx, a, append(claims, gone))
+	for i := range claims {
+		claims[i].Native = contract.TranscriptFile{Path: "bound.jsonl", Bytes: int64(len("private native tail"))}
+	}
 	if err != nil || !slices.Equal(present, claims) {
 		t.Fatalf("preview %v: %v", present, err)
 	}
@@ -130,15 +133,15 @@ func TestRefreshFirstUpgradeAndRepeatedRefresh(t *testing.T) {
 }
 
 func TestRefreshRefusesUnverifiedAndDisappearingHomes(t *testing.T) {
-	for _, scenario := range []string{"duplicate", "missing marker", "model mismatch", "symlink", "missing file", "replaced bind", "reboot", "lost after preview"} {
+	for _, scenario := range []string{"duplicate", "missing marker", "model mismatch", "symlink", "missing file", "replaced bind", "reboot", "lost after preview", "truncated after preview", "rebound after preview"} {
 		t.Run(scenario, func(t *testing.T) {
 			s, a, _, dir, claims := refreshFixture(t)
 			ctx := t.Context()
 			home := legacyHome(t, dir, claims[0])
-			if _, err := s.CheckRefresh(ctx, a, claims); err != nil {
+			claims, err := s.CheckRefresh(ctx, a, claims)
+			if err != nil {
 				t.Fatal(err)
 			}
-			var err error
 			switch scenario {
 			case "duplicate":
 				legacyHome(t, dir, claims[0])
@@ -160,6 +163,18 @@ func TestRefreshRefusesUnverifiedAndDisappearingHomes(t *testing.T) {
 				err = os.Mkdir(dir, 0700)
 			case "reboot":
 				err = os.WriteFile(filepath.Join(s.Layout.Data, "rebooted"), nil, 0600)
+			case "truncated after preview":
+				err = os.Truncate(filepath.Join(home, "sessions/bound.jsonl"), 1)
+			case "rebound after preview":
+				path := filepath.Join(home, "sessions/conversation.json")
+				data, readErr := os.ReadFile(path)
+				if readErr != nil {
+					t.Fatal(readErr)
+				}
+				if err := os.Truncate(filepath.Join(home, "sessions/newer.jsonl"), 100); err != nil {
+					t.Fatal(err)
+				}
+				err = os.WriteFile(path, []byte(strings.Replace(string(data), "bound.jsonl", "newer.jsonl", 1)), 0600)
 			case "lost after preview":
 				err = os.RemoveAll(home)
 			}
@@ -177,7 +192,7 @@ func TestRefreshRefusesUnverifiedAndDisappearingHomes(t *testing.T) {
 }
 
 func TestAbortRefreshBeforeAndAfterBootReturnsHomes(t *testing.T) {
-	for _, phase := range []string{"before launch", "partial move", "failed launch", "before publication"} {
+	for _, phase := range []string{"before launch", "partial move", "failed launch", "exited on startup", "changed identity", "before publication"} {
 		t.Run(phase, func(t *testing.T) {
 			s, a, b, dir, claims := refreshFixture(t)
 			ctx := t.Context()
@@ -205,6 +220,22 @@ func TestAbortRefreshBeforeAndAfterBootReturnsHomes(t *testing.T) {
 				}
 				if err := s.StartRefresh(ctx, a, b, claims); err == nil {
 					t.Fatal("failed launch succeeded")
+				}
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+			case "exited on startup", "changed identity":
+				fault := "dead-init"
+				if phase == "changed identity" {
+					fault = "changed-id"
+				}
+				path := filepath.Join(s.Layout.Data, fault)
+				if err := os.WriteFile(path, nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+				err := s.StartRefresh(ctx, a, b, claims)
+				if err == nil || errors.Is(err, ErrRefreshUnsafe) || errors.Is(err, ErrRuntimeLost) != (phase == "changed identity") {
+					t.Fatalf("startup classification: %v", err)
 				}
 				if err := os.Remove(path); err != nil {
 					t.Fatal(err)
@@ -246,7 +277,7 @@ func TestAbortRefreshBeforeAndAfterBootReturnsHomes(t *testing.T) {
 
 func TestRefreshVibeRequiresExactNativeSession(t *testing.T) {
 	dir := t.TempDir()
-	claim := private.RefreshWorker{Session: "session", Generation: "agent-g", Agent: "research", Harness: contract.HarnessVibe, Provider: contract.ModelProviderMistral, Model: "fixture"}
+	claim := private.RefreshWorker{RefreshOwner: private.RefreshOwner{Session: "session", Generation: "agent-g", Agent: "research", Harness: contract.HarnessVibe, Provider: contract.ModelProviderMistral, Model: "fixture"}}
 	home := legacyHome(t, dir, claim)
 	for _, valid := range []bool{true, false} {
 		if !valid {

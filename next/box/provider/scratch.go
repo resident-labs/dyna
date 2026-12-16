@@ -40,10 +40,6 @@ func checkScratch() error {
 		unix.Statfs(ScratchDir, &disk) != nil || !scratchDisk(disk) || disk.Flags&flags != flags {
 		return errors.New("missing or unsafe provider scratch mount")
 	}
-	probe, err := os.MkdirTemp(ScratchDir, ".probe-")
-	if err != nil || os.Remove(probe) != nil {
-		return errors.New("provider scratch unavailable")
-	}
 	return nil
 }
 

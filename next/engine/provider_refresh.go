@@ -57,6 +57,9 @@ func (a *AccountActions) AccountsRefresh(ctx context.Context, caller contract.Pr
 		}
 		out.Unavailable = len(plan.Workers) - len(plan.Present)
 		if !req.Confirm {
+			if err := a.service.store.CheckRefreshOffsets(ctx, plan); err != nil {
+				return out, refreshProblem(err)
+			}
 			out.Account, out.Generation = before.Account, before.Generation
 			return out, nil
 		}
@@ -78,7 +81,7 @@ func (a *AccountActions) AccountsRefresh(ctx context.Context, caller contract.Pr
 }
 
 func refreshProblem(err error) *contract.Error {
-	if errors.Is(err, store.ErrRefreshBusy) || errors.Is(err, store.ErrRefreshStale) {
+	if errors.Is(err, store.ErrRefreshBusy) || errors.Is(err, store.ErrRefreshStale) || errors.Is(err, store.ErrRefreshTruncated) {
 		return &contract.Error{Code: contract.ErrConflict, Message: err.Error()}
 	}
 	return failure(err)
