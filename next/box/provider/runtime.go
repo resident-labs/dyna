@@ -37,7 +37,7 @@ const (
 
 // Run checks the actual mounts, not the host paths they came from, before
 // opening the control socket. The CLI itself is never run by a readiness check.
-func Run(ctx context.Context, adapter string, budget Budget) error {
+func Run(ctx context.Context, adapter string, budget Budget, restore string) error {
 	want := Full
 	if adapter == "pig" {
 		want = PiG
@@ -72,7 +72,7 @@ func Run(ctx context.Context, adapter string, budget Budget) error {
 	if err := checkScratch(); err != nil {
 		return err
 	}
-	return supervise(ctx, control, binary, adapter, budget.scratch())
+	return supervise(ctx, control, binary, adapter, budget.scratch(), restore)
 }
 
 func checkAgy(binary, token string) error {
@@ -132,7 +132,11 @@ type worker struct {
 // The manager owns conversation lifetimes. Disconnecting a link does not tear
 // down the worker or any operation it has already sent. A dead generation stays
 // retired for the rest of this activation; it must never silently start over.
-func supervise(ctx context.Context, socket, binary, adapter string, storage scratch) (result error) {
+func supervise(ctx context.Context, socket, binary, adapter string, storage scratch, restore string) (result error) {
+	workers, err := storage.restore(restore)
+	if err != nil {
+		return err
+	}
 	listener, err := net.Listen("unix", socket)
 	if err != nil {
 		return err
@@ -142,7 +146,7 @@ func supervise(ctx context.Context, socket, binary, adapter string, storage scra
 	stop := context.AfterFunc(ctx, func() { listener.Close() })
 	defer stop()
 	boot := rand.Text()
-	m := manager{ctx: ctx, binary: binary, adapter: adapter, scratch: storage, workers: make(map[string]*worker)}
+	m := manager{ctx: ctx, binary: binary, adapter: adapter, scratch: storage, workers: workers}
 	if adapter != "pig" {
 		m.slots = make(chan struct{}, 16)
 	}
@@ -241,7 +245,7 @@ func (m *manager) attach(key string, strict, live bool) string {
 		case <-w.done:
 			// A worker that died keeps its conversation: restart the CLI on
 			// the same HOME. Only a retired, cleanly lost, or removed HOME loses it.
-			if w.lost || w.parked && !time.Now().Before(w.expires) {
+			if w.lost || w.parked && !w.expires.IsZero() && !time.Now().Before(w.expires) {
 				return ConversationLost
 			}
 			if info, err := os.Lstat(w.home); err != nil || !info.IsDir() {
@@ -354,6 +358,15 @@ func (m *manager) expire(now time.Time) {
 		}
 		select {
 		case <-w.done:
+			// While the old scratch still links the manifest, an interrupted
+			// launch can return every imported HOME. Start their park clock only
+			// after publication releases that link, even after a long outage.
+			if !w.retryCleanup && w.parked && w.expires.IsZero() {
+				if info, err := os.Lstat(filepath.Join(m.scratch.dir, Restored)); err == nil && info.Sys().(*syscall.Stat_t).Nlink == 1 {
+					w.expires = now.Add(parkLifetime)
+				}
+				continue
+			}
 			if (w.retryCleanup || w.lost && !w.clean || w.parked && !now.Before(w.expires)) && RemoveScratch(w.home) == nil {
 				m.workers[key] = nil
 			}
@@ -500,7 +513,7 @@ func (m *manager) startWorker(key, home string) (*worker, error) {
 		defer cancel()
 		_ = cmd.Wait()
 		if cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == ParkedExit && os.Remove(socket) == nil {
-			w.expires = time.Now().Add(24 * time.Hour)
+			w.expires = time.Now().Add(parkLifetime)
 			w.parked, w.clean = true, true
 			return
 		}

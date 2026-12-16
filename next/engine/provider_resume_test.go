@@ -92,18 +92,18 @@ func TestLostRuntimeRestartPreservesPublishedReceiptRequirement(t *testing.T) {
 	f.crashAt = ""
 	f.calls = nil
 	f.missingReceipt = true
-	for range 2 {
-		pending, err := r.st.RecoverProviderSwitches(r.ctx, time.Now())
-		if err != nil || !slices.Equal(pending, []private.Activation{old}) {
-			t.Fatal(pending, err)
-		}
-		if !r.actions.recoverLostRuntime(r.ctx, old) || len(f.calls) != 0 {
-			t.Fatalf("removed a published runtime without a receipt: %v", f.calls)
-		}
+	pending, err := r.st.RecoverProviderSwitches(r.ctx, time.Now())
+	if err != nil || !slices.Equal(pending, []private.Activation{old}) {
+		t.Fatal(pending, err)
 	}
+	if r.actions.recoverLostRuntime(r.ctx, old) || len(f.calls) != 0 {
+		t.Fatalf("removed a published runtime without a receipt: %v", f.calls)
+	}
+	// Each stop, including the one interrupted before removal, must require
+	// proof of the same original source. The held retry is the third call.
 	f.missingReceipt = false
-	if r.actions.recoverLostRuntime(r.ctx, old) || !slices.Equal(f.calls, []string{"stop a", "start a"}) {
-		t.Fatal(f.calls)
+	if _, problem := r.activate(old.Account); problem != nil || !slices.Equal(f.calls, []string{"stop a", "start a"}) || !slices.Equal(f.published, []private.Activation{old, old, old}) {
+		t.Fatal(problem, f.calls, f.published)
 	}
 }
 

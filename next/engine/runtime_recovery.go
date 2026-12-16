@@ -48,7 +48,7 @@ func (s *Service) recoverLink(ctx context.Context, session store.Session, link *
 	if err != nil {
 		return err
 	}
-	if c.Generation != link.Generation || c.Workspace != link.Workspace || c.Turn == "" {
+	if c.Activation.Generation != link.Activation || c.Generation != link.Generation || c.Workspace != link.Workspace || c.Turn == "" {
 		return nil
 	}
 	current, err := s.store.Session(ctx, session.ID)

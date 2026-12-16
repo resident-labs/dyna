@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"log"
 	"slices"
 
 	"github.com/resident-labs/dyna/contract"
@@ -12,7 +13,8 @@ import (
 )
 
 // AccountsRefresh replaces only an idle, published PiG or Vibe runtime. Unlike
-// activation, this cannot bootstrap a provider, recover a hold or force a drain.
+// activation, this cannot bootstrap a provider or force a drain. Only explicit
+// recreation can abandon a held refresh of this exact generation.
 func (a *AccountActions) AccountsRefresh(ctx context.Context, caller contract.Principal, req contract.AccountsRefreshRequest) (contract.AccountsRefreshResponse, *contract.Error) {
 	var out contract.AccountsRefreshResponse
 	if caller.Kind != contract.PrincipalOwner {
@@ -36,24 +38,76 @@ func (a *AccountActions) AccountsRefresh(ctx context.Context, caller contract.Pr
 	if problem != nil {
 		return out, problem
 	}
-	before, attempt, err := a.beginRefresh(ctx, target, req.Generation)
-	if err != nil {
-		if errors.Is(err, store.ErrRefreshBusy) || errors.Is(err, store.ErrRefreshStale) {
-			return out, &contract.Error{Code: contract.ErrConflict, Message: err.Error()}
+	var plan *store.RefreshPlan
+	if !req.Recreate {
+		// Never inspect the host while holding the writer or the flight lock.
+		// Confirmation repeats this snapshot including the latest dispatch
+		// on each worker, in the same transaction that closes the route.
+		plan = new(store.RefreshPlan)
+		before, _, err := a.beginRefresh(ctx, target, 0, plan)
+		if err != nil {
+			return out, refreshProblem(err)
 		}
-		return out, failure(err)
+		if req.Confirm && before.Generation != req.Generation {
+			return out, refreshProblem(store.ErrRefreshStale)
+		}
+		plan.Present, err = a.runtimes.CheckRefresh(ctx, before.Activation, plan.Workers)
+		if err != nil {
+			return out, &contract.Error{Code: contract.ErrConflict, Message: "cannot verify the runtime for refresh: " + err.Error()}
+		}
+		out.Unavailable = len(plan.Workers) - len(plan.Present)
+		if !req.Confirm {
+			if err := a.service.store.CheckRefreshOffsets(ctx, plan); err != nil {
+				return out, refreshProblem(err)
+			}
+			out.Account, out.Generation = before.Account, before.Generation
+			return out, nil
+		}
 	}
-	out = contract.AccountsRefreshResponse{Account: before.Account, Generation: before.Generation}
+	before, attempt, err := a.beginRefresh(ctx, target, req.Generation, plan)
+	if err != nil {
+		return out, refreshProblem(err)
+	}
+	out.Account, out.Generation = before.Account, before.Generation
 	if !req.Confirm {
 		return out, nil
 	}
-	// Once committed, finish the switch or leave a durable hold even if
-	// the owner disconnects. The old generation requires its launch receipt.
+	// Once committed, finish even if the owner disconnects.
 	row, problem := a.runSwitch(context.WithoutCancel(ctx), before, attempt, nil, switchRefresh)
 	if problem == nil {
 		out.Generation = row.Generation
 	}
 	return out, problem
+}
+
+func refreshProblem(err error) *contract.Error {
+	if errors.Is(err, store.ErrRefreshBusy) || errors.Is(err, store.ErrRefreshStale) || errors.Is(err, store.ErrRefreshTruncated) {
+		return &contract.Error{Code: contract.ErrConflict, Message: err.Error()}
+	}
+	return failure(err)
+}
+
+// A crash after publication can leave an empty or partially retired source.
+// Retry at startup and after later switches. Never roll back a live successor.
+func (a *AccountActions) cleanRefreshes(ctx context.Context) {
+	sources, err := a.service.store.FinishedRefreshes(ctx)
+	if err != nil {
+		log.Printf("read provider refresh cleanup: %v", err)
+		return
+	}
+	if len(sources) != 0 {
+		// Owners may have cleared or closed while retirement was deferred.
+		a.service.reapWorkers()
+	}
+	for _, source := range sources {
+		err := a.runtimes.FinishRefresh(ctx, source)
+		if err == nil {
+			err = a.service.store.ForgetRefresh(ctx, source)
+		}
+		if err != nil {
+			log.Printf("provider %s: retiring refresh source %d: %v", source.Provider, source.Generation, err)
+		}
+	}
 }
 
 // Vibe has its own private sign-in and never asks the model proxy for credentials.
@@ -101,7 +155,7 @@ func (a *AccountActions) refreshTarget(ctx context.Context, id contract.AccountI
 
 // A model grant registers before its final activation check. Holding the
 // registry through commit makes earlier grants visible and later ones stale.
-func (a *AccountActions) beginRefresh(ctx context.Context, target private.AccountBinding, generation int64) (store.ProviderActivation, private.Activation, error) {
+func (a *AccountActions) beginRefresh(ctx context.Context, target private.AccountBinding, generation int64, plan *store.RefreshPlan) (store.ProviderActivation, private.Activation, error) {
 	if !a.removeMu.TryLock() {
 		return store.ProviderActivation{}, private.Activation{}, store.ErrRefreshBusy
 	}
@@ -114,5 +168,5 @@ func (a *AccountActions) beginRefresh(ctx context.Context, target private.Accoun
 	if err := a.service.runtime.ctx.Err(); err != nil {
 		return store.ProviderActivation{}, private.Activation{}, err
 	}
-	return a.service.store.BeginProviderRefresh(ctx, target, generation, a.service.now())
+	return a.service.store.BeginProviderRefresh(ctx, target, generation, plan, a.service.now())
 }

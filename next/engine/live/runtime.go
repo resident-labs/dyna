@@ -23,7 +23,7 @@ type RuntimeLink struct {
 	admissionStop         chan struct{}
 	turn                  contract.TurnID
 	idle                  *time.Timer
-	activation            int64 // installation-wide generation, not an account ID
+	Activation            int64 // installation-wide generation, not an account ID
 	keepUntil             time.Time
 }
 
@@ -42,7 +42,7 @@ func (s *Session) WakeAdmission() {
 
 // AttachRuntime and DetachRuntime require the session lock. Neither waits on I/O.
 func (s *Session) AttachRuntime(parent context.Context, activation int64, generation, workspace string, turn contract.TurnID, serve func(context.Context, <-chan contract.BoxMessage, <-chan struct{}) error) *RuntimeLink {
-	if link := s.runtime; link != nil && link.activation == activation && link.Generation == generation && link.Workspace == workspace {
+	if link := s.runtime; link != nil && link.Activation == activation && link.Generation == generation && link.Workspace == workspace {
 		select {
 		case <-link.Done:
 		default:
@@ -59,7 +59,7 @@ func (s *Session) AttachRuntime(parent context.Context, activation int64, genera
 	s.DetachRuntime()
 	ctx, cancel := context.WithCancel(parent)
 	messages, done := make(chan contract.BoxMessage), make(chan struct{})
-	link := &RuntimeLink{activation: activation, Generation: generation, Workspace: workspace, OpeningTurn: turn, turn: turn, Messages: messages, Done: done, cancel: cancel, admissionStop: make(chan struct{}, 1)}
+	link := &RuntimeLink{Activation: activation, Generation: generation, Workspace: workspace, OpeningTurn: turn, turn: turn, Messages: messages, Done: done, cancel: cancel, admissionStop: make(chan struct{}, 1)}
 	s.runtime = link
 	go func() {
 		defer close(done)
@@ -137,7 +137,7 @@ func (l *Live) YieldIdleRuntime(activation int64) bool {
 		}
 		link := s.runtime
 		compacting := s.channel != nil && now.Before(s.channel.compactUntil)
-		if !s.removed && !compacting && link != nil && link.activation == activation && link.idle != nil && !now.Before(link.keepUntil) {
+		if !s.removed && !compacting && link != nil && link.Activation == activation && link.idle != nil && !now.Before(link.keepUntil) {
 			s.DetachRuntime()
 			s.mu.Unlock()
 			return true

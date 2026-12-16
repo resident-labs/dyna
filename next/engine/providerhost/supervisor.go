@@ -235,12 +235,15 @@ func (s *Supervisor) ProbePublished(ctx context.Context, a private.Activation) e
 // start leaves the provider held until Stop confirms cleanup. Only the CLI needs
 // a local sign-in: PiG uses the activation-bound engine proxy over the link.
 func (s *Supervisor) Start(ctx context.Context, a private.Activation) error {
-	return s.start(ctx, a, noSmoke)
+	return s.start(ctx, a, noSmoke, nil)
 }
 
-func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke smokeMode) error {
+func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke smokeMode, restore *refresh) error {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
+	if restore != nil && !sameAccount(restore.source, a) {
+		return ErrRefreshUnsafe
+	}
 	startLock.Lock()
 	defer startLock.Unlock()
 	original, previous, lock, err := s.fenceLaunch(a)
@@ -255,7 +258,7 @@ func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke smok
 	if err != nil {
 		return err
 	}
-	if original != id || smoke == proofSmoke && !fresh {
+	if original != id || (smoke == proofSmoke || restore != nil) && !fresh {
 		return smoke.loss("preflight-identity")
 	}
 	var expected podman.ProviderSpec
@@ -264,7 +267,7 @@ func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke smok
 		if err != nil {
 			return err
 		}
-		expected, err = s.launch(ctx, a, smoke, budget, lock)
+		expected, err = s.launch(ctx, a, smoke, budget, lock, restore)
 		if err != nil {
 			return err
 		}
@@ -280,6 +283,11 @@ func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke smok
 		}
 	}
 	if !running {
+		if restore != nil && id != "" {
+			// The freshly launched ID and label matched. A startup failure
+			// before readiness can roll back and retry the same transfer.
+			return errors.New("replacement runtime exited before readiness")
+		}
 		return smoke.loss("launch-stopped")
 	}
 	var proof podman.ProviderProof
@@ -322,7 +330,7 @@ func (s *Supervisor) start(ctx context.Context, a private.Activation, smoke smok
 
 // launch returns exactly the identity and mounts used for this activation.
 // Never rediscover expected paths from a later binary or from Podman inspect.
-func (s *Supervisor) launch(ctx context.Context, a private.Activation, smoke smokeMode, budget provider.Budget, lock *os.File) (podman.ProviderSpec, error) {
+func (s *Supervisor) launch(ctx context.Context, a private.Activation, smoke smokeMode, budget provider.Budget, lock *os.File, restore *refresh) (podman.ProviderSpec, error) {
 	if !filepath.IsAbs(s.Binary) || strings.Contains(s.Binary, ":") {
 		return podman.ProviderSpec{}, errors.New("invalid runtime binary mount")
 	}
@@ -394,6 +402,13 @@ func (s *Supervisor) launch(ctx context.Context, a private.Activation, smoke smo
 	}
 	// The base image's tini would be PID 1 instead of our pinned executable.
 	args = append(args, "--init=false", "--entrypoint="+runtimeBinary, "localhost/"+podman.BaseTag(images.BaseContainerfile), "provider-runtime", adapter, gb)
+	if restore != nil {
+		digest, err := s.transfer(restore, scratch)
+		if err != nil {
+			return podman.ProviderSpec{}, err
+		}
+		args = append(args, digest)
+	}
 	// Podman moves the container into its own cgroup but can leave conmon
 	// in the launcher's. A separate user scope keeps the monitor and its log
 	// pipes alive across engine restarts. Unlike a transient service, --scope
@@ -450,17 +465,22 @@ func (s *Supervisor) recordBoot(a private.Activation, record string) error {
 // Stop is idempotent, including after a crash between podman rm and publishing
 // the next activation. A failed inspection is not evidence of absence.
 func (s *Supervisor) Stop(ctx context.Context, a private.Activation) error {
-	return s.stop(ctx, a, false)
+	return s.stop(ctx, a, stopOptions{})
 }
 
 // StopPublished is recovery after a successful launch. Unlike an interrupted
 // start, a published generation must have a receipt, even on a retry after
 // removal. Never remove a different container that inherited its name.
 func (s *Supervisor) StopPublished(ctx context.Context, a private.Activation) error {
-	return s.stop(ctx, a, true)
+	return s.stop(ctx, a, stopOptions{published: true})
 }
 
-func (s *Supervisor) stop(ctx context.Context, a private.Activation, requireReceipt bool) error {
+type stopOptions struct {
+	published, preserve bool
+	workers             []private.RefreshWorker
+}
+
+func (s *Supervisor) stop(ctx context.Context, a private.Activation, opts stopOptions) error {
 	if err := s.Revoke(a); err != nil {
 		return err
 	}
@@ -473,7 +493,7 @@ func (s *Supervisor) stop(ctx context.Context, a private.Activation, requireRece
 	if lock != nil {
 		defer lock.Close()
 	}
-	if requireReceipt && original == "" {
+	if opts.published && original == "" {
 		return ErrRuntimeLost
 	}
 	id, running, err := lookup(ctx, a)
@@ -483,6 +503,19 @@ func (s *Supervisor) stop(ctx context.Context, a private.Activation, requireRece
 	if id != "" {
 		if original != "" && original != id {
 			return ErrRuntimeLost
+		}
+		if opts.published && opts.preserve && running {
+			present, err := s.CheckRefresh(ctx, a, opts.workers)
+			if err != nil {
+				return err
+			}
+			if len(present) != len(opts.workers) {
+				return ErrRefreshUnsafe
+			}
+			if err := exec.CommandContext(ctx, "podman", "kill", "--signal=KILL", id).Run(); err != nil {
+				return errors.New("could not stop idle provider runtime for refresh")
+			}
+			running = false
 		}
 		grace := "--time=5"
 		if !running {
@@ -516,7 +549,7 @@ func (s *Supervisor) stop(ctx context.Context, a private.Activation, requireRece
 				return errors.New("provider activation not confirmed absent")
 			}
 		}
-		if err := provider.RemoveScratch(scratch); err != nil {
+		if !opts.preserve && provider.RemoveScratch(scratch) != nil {
 			return errors.New("could not remove provider scratch")
 		}
 	}
@@ -552,7 +585,7 @@ func (s *Supervisor) link(ctx context.Context, a private.Activation, session con
 		s.Revoke(a)
 		return nil, ErrRuntimeLost
 	}
-	key := fmt.Sprintf("%x", sha256.Sum256(fmt.Appendf(nil, "%q:%q", session, generation)))
+	key := provider.WorkerKey(session, generation)
 	return exec.CommandContext(ctx, "podman", "exec", "-i", id, runtimeBinary, "provider-link", op, key, boot), nil
 }
 

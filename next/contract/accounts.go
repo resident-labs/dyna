@@ -179,12 +179,14 @@ type AccountsRefreshRequest struct {
 	Account    AccountID `json:"account"`
 	Generation int64     `json:"generation,omitempty"`
 	Confirm    bool      `json:"confirm,omitempty"`
+	Recreate   bool      `json:"recreate"` // Explicitly discard native conversations instead of restoring them.
 }
 
 // AccountsRefreshResponse identifies the generation published after this call.
 type AccountsRefreshResponse struct {
-	Account    AccountID `json:"account"`
-	Generation int64     `json:"generation"`
+	Account     AccountID `json:"account"`
+	Generation  int64     `json:"generation"`
+	Unavailable int       `json:"unavailable"` // Already missing before refresh.
 }
 
 // ActivationSession is an open session whose model the provider serves. Hold is what keeps it waiting once the account is

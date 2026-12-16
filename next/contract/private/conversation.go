@@ -1,6 +1,18 @@
 package private
 
-import "github.com/resident-labs/dyna/contract"
+import (
+	"path/filepath"
+
+	"github.com/resident-labs/dyna/contract"
+)
+
+// TranscriptDir scopes a runtime's files and acknowledgements to one generation.
+func TranscriptDir(agent, generation string) string {
+	if agent != "" {
+		return filepath.Join("agents", agent, generation)
+	}
+	return filepath.Join("conversations", generation)
+}
 
 // Conversation binds the stream the engine host opened to a provider runtime for one conversation. The engine fixes every field
 // when it opens the stream, from the session's current conversation; nothing the runtime sends names a session, room, generation

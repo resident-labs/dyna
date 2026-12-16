@@ -13,23 +13,8 @@ import (
 
 const conversationFile = "conversation.json"
 
-// Pin the exact native file to its runtime binding inside one activation.
-// Never pick a file by date or fetch native state from the engine.
-type conversationOwner struct {
-	Session    contract.SessionID
-	Generation string
-	Harness    contract.Harness
-	Provider   contract.ModelProvider
-	Model      string
-}
-
-func ownerOf(hello contract.RuntimeHello) conversationOwner {
-	return conversationOwner{hello.Session, hello.Generation, hello.Harness, hello.Model.Provider, hello.Model.ID}
-}
-
-type conversationState struct {
-	Owner conversationOwner
-	File  string
+func ownerOf(hello contract.RuntimeHello) provider.ConversationOwner {
+	return provider.ConversationOwner{Session: hello.Session, Generation: hello.Generation, Harness: hello.Harness, Provider: hello.Model.Provider, Model: hello.Model.ID}
 }
 
 func (t *Transcript) bindConversation(hello contract.RuntimeHello, file string) error {
@@ -37,7 +22,7 @@ func (t *Transcript) bindConversation(hello contract.RuntimeHello, file string) 
 	if filepath.Dir(file) != t.dir || filepath.Ext(name) != ".jsonl" {
 		return errors.New("conversation file outside session directory")
 	}
-	data, err := json.Marshal(conversationState{Owner: ownerOf(hello), File: name})
+	data, err := json.Marshal(provider.ConversationState{Owner: ownerOf(hello), File: name})
 	if err != nil {
 		return err
 	}
@@ -61,7 +46,7 @@ func (t *Transcript) openConversation(ctx context.Context, hello contract.Runtim
 	if err != nil {
 		return "", provider.ErrStateLost
 	}
-	var state conversationState
+	var state provider.ConversationState
 	if err := json.Unmarshal(data, &state); err != nil {
 		return "", provider.ErrStateLost
 	}
@@ -103,6 +88,6 @@ func (t *Transcript) checkpoint(hello contract.RuntimeHello, file string) bool {
 	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || t.offsets[info.Name()] != info.Size() {
 		return false
 	}
-	data, err := json.Marshal(conversationState{Owner: ownerOf(hello), File: info.Name()})
+	data, err := json.Marshal(provider.ConversationState{Owner: ownerOf(hello), File: info.Name()})
 	return err == nil && writeSetupState(filepath.Join(t.dir, conversationFile), string(data)) == nil
 }

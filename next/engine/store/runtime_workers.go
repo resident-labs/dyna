@@ -79,7 +79,9 @@ type RuntimeWorker struct {
 // never reused, so checking for its absence is stable after the read transaction.
 func (s *Store) RetiringWorkers(ctx context.Context, session contract.SessionID) ([]RuntimeWorker, error) {
 	rows, err := s.Read().QueryContext(ctx, `SELECT r.session,r.agent,r.generation,r.provider,r.account,r.activation FROM runtime_workers r
- WHERE (?1='' OR r.session=?1) AND NOT EXISTS (
+ WHERE (?1='' OR r.session=?1)
+ AND NOT EXISTS (SELECT 1 FROM provider_refreshes f WHERE f.generation=r.activation AND f.workers IS NOT NULL)
+ AND NOT EXISTS (
   SELECT 1 FROM session_conversations c WHERE r.agent='' AND c.session=r.session AND c.generation=r.generation
   UNION ALL SELECT 1 FROM agent_conversations a WHERE r.agent<>'' AND a.session=r.session AND a.name=r.agent AND a.generation=r.generation
  )`, session)

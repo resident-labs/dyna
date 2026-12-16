@@ -14,6 +14,7 @@ import (
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/contract/private"
 	"github.com/resident-labs/dyna/engine/model"
+	"github.com/resident-labs/dyna/engine/providerhost"
 	"github.com/resident-labs/dyna/engine/store"
 )
 
@@ -184,7 +185,22 @@ func (a *AccountActions) switchTo(ctx context.Context, out contract.AccountsActi
 	// A held provider's runtime that may still run is stopped first, while the provider stays held and before anything is
 	// drawn or replaced: it is the one runtime that may hold the provider's name.
 	if row, ok := snapshot.Providers[provider]; ok && row.State == contract.ProviderHeld && row.Live.Account != "" {
-		if err := a.stopLive(ctx, row.Live, a.runtimes.Stop); err != nil {
+		// A held refresh may still own moved HOMEs on this attempt. Journal
+		// the owner's choice to retry or abandon before touching either tree.
+		pending, err := a.service.store.RefreshPending(ctx, row.Activation)
+		if err != nil {
+			return out, failure(err)
+		}
+		if !pending {
+			// Abandoning a refresh can itself be interrupted before removal.
+			// A later activation still needs proof to stop a published source.
+			stop := a.runtimes.Stop
+			if row.Live == row.Activation {
+				stop = a.runtimes.StopPublished
+			}
+			err = a.stopLive(ctx, row.Live, stop)
+		}
+		if err != nil {
 			out.Activation = &contract.ProviderActivation{Provider: provider, Account: row.Account, State: row.State, Target: row.Attempt.Account, Detail: row.Detail}
 			return out, &contract.Error{Code: contract.ErrUnavailable, Message: fmt.Sprintf("%v; the provider stays held and nothing was changed: run the switch again", err)}
 		}
@@ -421,6 +437,9 @@ func (a *AccountActions) beginSwitch(ctx context.Context, target contract.Accoun
 // never waits for it: once the store closes it stops where it is, and the next start recovers the switch.
 func (a *AccountActions) runSwitch(ctx context.Context, before store.ProviderActivation, attempt private.Activation, sessions []contract.SessionID, mode switchMode) (store.ProviderActivation, *contract.Error) {
 	provider := attempt.Provider
+	// Even if the new launch fails, an explicit abandonment can now have
+	// a retired source to clean. The store excludes live and pending sources.
+	defer a.cleanRefreshes(ctx)
 	live := before.Live
 	left := func(state contract.ProviderSwitchState, detail string) store.ProviderActivation {
 		row := before
@@ -429,18 +448,27 @@ func (a *AccountActions) runSwitch(ctx context.Context, before store.ProviderAct
 	}
 	// Keep the route closed and the last known live identity recorded. Even
 	// after a clean stop, peers need to see recovery until a replacement serves.
-	hold := func(detail string) (store.ProviderActivation, *contract.Error) {
-		if mode == switchRecover {
+	var transfer *store.RefreshTransfer
+	hold := func(cause error) (store.ProviderActivation, *contract.Error) {
+		detail := cause.Error()
+		// Only a safety refusal ends automatic recovery of a refresh. A
+		// failed launch retains the same source and exact expected workers.
+		unsafe := transfer != nil && (errors.Is(cause, providerhost.ErrRefreshUnsafe) || errors.Is(cause, providerhost.ErrRuntimeLost))
+		if !unsafe && (mode == switchRecover || transfer != nil) {
 			a.flights.end(provider)
 			if live.Account != "" {
 				a.runtimes.Revoke(live)
+			}
+			if mode != switchRecover {
+				a.RecoverLostRuntime(before.Activation)
+				detail += "; the engine will retry this refresh automatically"
 			}
 			return left(contract.ProviderSwitching, detail), &contract.Error{Code: contract.ErrUnavailable, Message: detail}
 		}
 		if err := a.service.store.HoldProviderSwitch(ctx, attempt, detail, a.service.now()); err != nil {
 			log.Printf("provider %s: hold the switch to %s: %v", provider, attempt.Account, err)
 		}
-		if mode == switchRefresh {
+		if mode == switchRefresh || transfer != nil {
 			return left(contract.ProviderHeld, detail), &contract.Error{Code: contract.ErrUnavailable, Message: detail + "; the provider is held. Check the runtime identity and recover with dyna account activate; refresh cannot recover a hold"}
 		}
 		a.flights.end(provider)
@@ -469,7 +497,7 @@ func (a *AccountActions) runSwitch(ctx context.Context, before store.ProviderAct
 		for before.Provider != "" {
 			running, err := a.service.store.ProviderWork(ctx, sessions)
 			if err != nil {
-				return hold(fmt.Sprintf("counting the work running on the old account failed: %v", err))
+				return hold(fmt.Errorf("counting the work running on the old account failed: %w", err))
 			}
 			if running+a.flights.count(provider) == 0 || !time.Now().Before(deadline) {
 				break
@@ -481,29 +509,18 @@ func (a *AccountActions) runSwitch(ctx context.Context, before store.ProviderAct
 			}
 		}
 		if err := a.service.store.CloseProviderRoute(ctx, attempt, a.service.now()); err != nil {
-			return hold(fmt.Sprintf("closing the provider's route failed: %v", err))
+			return hold(fmt.Errorf("closing the provider's route failed: %w", err))
 		}
 	}
-	stop := a.runtimes.Stop
-	if mode == switchRefresh {
-		// Refresh closed the idle route in Begin. There is nothing to drain
-		// or cancel, and no interrupted launch to clean up without proof.
-		stop = a.runtimes.StopPublished
-	} else {
+	if mode != switchRefresh {
 		a.flights.end(provider)
 		if live.Account != "" {
 			a.runtimes.Revoke(live)
 		}
-		// An interrupted same-account replacement can also be an idle
-		// refresh. Its published runtime still requires the launch receipt.
-		// An unpublished attempt might not yet have written one.
-		if before.Recovering() && live == before.Activation {
-			stop = a.runtimes.StopPublished
-		}
 		// An ended request returns as soon as its proxied call sees the cancel.
 		for deadline := time.Now().Add(10 * time.Second); a.flights.count(provider) > 0; {
 			if !time.Now().Before(deadline) {
-				return hold(fmt.Sprintf("%d model requests on the old account did not end", a.flights.count(provider)))
+				return hold(fmt.Errorf("%d model requests on the old account did not end", a.flights.count(provider)))
 			}
 			select {
 			case <-time.After(every / 10):
@@ -512,28 +529,65 @@ func (a *AccountActions) runSwitch(ctx context.Context, before store.ProviderAct
 			}
 		}
 	}
+	stop, abort := a.runtimes.Stop, a.runtimes.Stop
+	if live == before.Activation && (mode == switchRefresh || before.Recovering() || before.State == contract.ProviderHeld) {
+		stop = a.runtimes.StopPublished
+	}
+	if before.Account == attempt.Account {
+		var err error
+		transfer, err = a.service.store.RefreshTransfer(ctx, before.Activation)
+		if err != nil {
+			return hold(err)
+		}
+		if transfer != nil {
+			abort = func(ctx context.Context, live private.Activation) error {
+				return a.runtimes.AbortRefresh(ctx, before.Activation, live)
+			}
+			stop = abort
+			if live == before.Activation {
+				stop = func(ctx context.Context, source private.Activation) error {
+					return a.runtimes.StopForRefresh(ctx, source, transfer.Workers)
+				}
+			}
+		}
+	}
 	if live.Account != "" {
 		if err := a.stopLive(ctx, live, stop); err != nil {
-			return hold(err.Error())
+			return hold(err)
 		}
 		live = private.Activation{}
 	}
+	// A clear or a close can remove owners while the host stops. The route
+	// is already closed, so no new worker can join this transfer.
+	if transfer != nil {
+		var err error
+		transfer, err = a.service.store.RefreshTransfer(ctx, before.Activation)
+		if err != nil {
+			return hold(err)
+		}
+	}
 	// The attempt is recorded as the live runtime before it may run, so whatever happens to this run, the next one stops it.
 	if err := a.service.store.ProviderRuntimeStarting(ctx, attempt, a.service.now()); err != nil {
-		return hold(fmt.Sprintf("recording the new runtime failed: %v", err))
+		return hold(fmt.Errorf("recording the new runtime failed: %w", err))
 	}
 	live = attempt
-	if err := a.runtimes.Start(ctx, attempt); err != nil {
-		detail := fmt.Sprintf("starting the runtime of %s failed: %v", attempt.Account, err)
-		if stop := a.stopLive(ctx, attempt, a.runtimes.Stop); stop != nil {
-			detail += ", and " + stop.Error()
+	var err error
+	if transfer != nil {
+		err = a.runtimes.StartRefresh(ctx, before.Activation, attempt, transfer.Workers)
+	} else {
+		err = a.runtimes.Start(ctx, attempt)
+	}
+	if err != nil {
+		err = fmt.Errorf("starting the runtime of %s failed: %w", attempt.Account, err)
+		if stop := a.stopLive(ctx, attempt, abort); stop != nil {
+			err = errors.Join(err, stop)
 		} else {
 			live = private.Activation{}
 		}
-		return hold(detail)
+		return hold(err)
 	}
-	if err := a.service.store.PublishProviderActivation(ctx, attempt, a.service.now()); err != nil {
-		return hold(fmt.Sprintf("publishing the new account failed: %v", err))
+	if err := a.service.store.PublishProviderReplacement(ctx, attempt, transfer, a.service.now()); err != nil {
+		return hold(fmt.Errorf("publishing the new account failed: %w", err))
 	}
 	a.cancelSupersededRecovery(attempt)
 	return store.ProviderActivation{Activation: attempt, State: contract.ProviderActive, Live: attempt}, nil
