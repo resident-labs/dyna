@@ -1,11 +1,13 @@
 <script lang="ts">
   import { onMount, tick, type Snippet } from "svelte";
   import { call, SignedOut } from "../client.ts";
-  import { allowedOrigin } from "../connect.ts";
-  import { ago, expiry, isPhone, scopes } from "../devices.ts";
+  import { allowedOrigin, checkTunnel } from "../connect.ts";
+  import { ago, clock, expiry, isPhone, scopes } from "../devices.ts";
+  import { qrPath } from "../qr.ts";
   import { confirm } from "../modal.ts";
   import { connectPill, sharingChips, sharingGroup, sharingItems, sharingLine, sharingText, type ConnectItem, type DeviceItem, type SharingItem, type WayItem } from "../sharing.ts";
   import type { ConnectStatusResponse, Device, Scope } from "../contract.gen.ts";
+  import CopyLink from "./CopyLink.svelte";
   import Icon from "./Icon.svelte";
   import PairCard from "./PairCard.svelte";
   import StatusPill from "./StatusPill.svelte";
@@ -20,7 +22,7 @@
     reload: () => Promise<void>; signedout: () => void; selected: string | undefined; onselect: (id: string, open: boolean) => void; onclose: () => void;
   } = $props();
   let status: ConnectStatusResponse | undefined = $state.raw(), statusFailed = $state(false);
-  // Times on rows and in the detail read from when the lists last changed.
+  // Device times read from when the lists last changed.
   let items = $derived(devices && (status || statusFailed) ? sharingItems(status, devices, location.origin, Date.now()) : undefined);
   let item = $derived(items?.find(each => each.key === selected));
   let now = $derived(items ? Date.now() : 0);
@@ -33,13 +35,17 @@
   const gone = (reason: unknown) => { if (reason instanceof SignedOut) signedout(); return reason instanceof SignedOut; };
   const panel = async () => { await tick(); anchor?.closest<HTMLElement>("aside")?.focus(); };
 
-  // Connect's status reads again every 3 seconds while a step is under way.
+  // A new tunnel is outside this page’s connect-src list until the user reloads.
+  let newlyLinked = $state(false);
   let timer: ReturnType<typeof setTimeout> | undefined, stopped = false;
   // A failed read during a step keeps the last status and tries again on the same beat.
   const moving = (s: ConnectStatusResponse | undefined) => s?.attempt.state === "pending" || s?.attempt.state === "starting" || s?.attempt.state === "unlinking";
   function refresh() {
     clearTimeout(timer);
-    return call("connect.status", {}).then(result => { status = result; statusFailed = false; }, (reason: unknown) => { if (!gone(reason)) statusFailed = true; })
+    return call("connect.status", {}).then(result => {
+      if (status && !status.linked && result.linked) newlyLinked = true;
+      status = result; statusFailed = false;
+    }, (reason: unknown) => { if (!gone(reason)) statusFailed = true; })
       .then(() => { if (!stopped && moving(status)) timer = setTimeout(() => void refresh(), 3000); });
   }
   // Pair a device is a step in history of its own, so Back leaves it as the back arrow does.
@@ -93,6 +99,20 @@
     if (await confirm({ title: "Turn off Connect?", message: "Connect sign-ins end. Paired devices stay.", action: "Turn off", danger: true, opener,
       run: () => call("connect.unlink", {}), failed: "Connect did not turn off. Try again." })) await refresh();
   }
+  // Expiry is a relay timestamp in milliseconds. Polling can still be pending after it passes.
+  const expires = $derived(status?.attempt.state === "pending" ? status.attempt.expires : 0);
+  let approvalTime = $state(Date.now());
+  const remaining = $derived(Math.max(0, Math.ceil((expires - approvalTime) / 1000)));
+  $effect.pre(() => {
+    if (!expires) return;
+    approvalTime = Date.now();
+    const ticks = setInterval(() => { approvalTime = Date.now(); }, 1000);
+    return () => clearInterval(ticks);
+  });
+  const link = $derived(remaining ? approvalURL(status?.url) : undefined);
+  // At 176 px a version 8 QR (152 bytes at level M) still has three pixels
+  // per module. Longer links can still be opened or copied.
+  const qr = $derived(link && !phone && link.length <= 152 ? qrPath(link) : undefined);
   function approvalURL(value: string | undefined) {
     if (!value || !URL.canParse(value)) return undefined;
     const url = new URL(value);
@@ -157,7 +177,7 @@
     <Icon name={each.kind === "way" && each.local ? "laptop" : "globe"} size={20} />
     <span class="lines"><span class="title"><span class="name">{each.name}</span>{#if each.current}<span class="badge">This browser</span>{/if}
       {#if pill?.tone}<StatusPill tone={pill.tone} label={pill.label} />{:else if pill}<span class="badge">{pill.label}</span>{/if}</span>
-      <span class="line" class:mono={each.kind === "way" || !!each.status?.linked}>{sharingLine(each, now)}</span></span>
+      <span class="line" class:mono={each.kind === "way" || !!each.status?.linked}>{sharingLine(each, approvalTime)}</span></span>
   {/if}
 {/snippet}
 
@@ -166,29 +186,74 @@
     chips={sharingChips} group={sharingGroup} {row} selected={pairing ? undefined : selected} {drill} onselect={pick} />
 {/snippet}
 
-<!-- What every way shares: its place in the order, its address, who sets it, and whether this browser came through it. -->
-{#snippet wayFacts(each: WayItem | ConnectItem, address: string | undefined, setBy: string)}
-  <p class="small muted">Browsers try the ways in from the top and use the first that reaches the Dyna host.</p>
-  <dl class="facts">{#if address}<dt>Address</dt><dd class="mono">{address}</dd>{/if}<dt>Set by</dt><dd>{setBy}</dd>{#if each.current}<dt>Used by</dt><dd>This browser</dd>{/if}</dl>
+{#snippet wayFacts(each: WayItem)}
+  <p class="small muted">Local addresses stay on this computer. Connect can switch between verified remote addresses.</p>
+  <dl class="facts"><dt>Address</dt><dd class="mono">{each.address}</dd><dt>Set by</dt><dd>{each.local ? "The Dyna host itself" : "The Dyna host’s configuration"}</dd>{#if each.current}<dt>Used by</dt><dd>This browser</dd>{/if}</dl>
+{/snippet}
+
+{#snippet openAddress(address: string)}
+  <div class="actions"><a class="btn fill" href={address} target="_blank" rel="noopener noreferrer">Open Dyna<Icon name="external" size={14} /></a>
+    <CopyLink link={address} label="Copy address" /></div>
+{/snippet}
+
+{#snippet recheck()}
+  <div class="actions"><button type="button" class="btn" onclick={() => location.reload()}>Reload to check</button></div>
 {/snippet}
 
 {#snippet connectDetail(each: ConnectItem)}{@const s = each.status}
-  {@render wayFacts(each, s?.tunnel, "Connect")}
-  <div class="section"><strong class="head">Connect</strong>
-    <p class="small muted lead">Opens Dyna from anywhere, signed in with your passkey, through a private tunnel.</p>
+  <div class="section connect">
     {#if !s}<p class="problem" role="alert">Connect status did not load. <button type="button" class="retry" onclick={() => void refresh()}>Try again</button></p>
-    {:else if s.attempt.state === "starting" || s.attempt.state === "unlinking"}<p>{s.attempt.state === "starting" ? "Turning on Connect…" : "Turning off Connect…"}</p>
+    {:else if s.attempt.state === "starting" || s.attempt.state === "unlinking"}<p role="status">{s.attempt.state === "starting" ? "Turning on Connect…" : "Turning off Connect…"}</p>
     {:else if s.linked}
-      <dl class="facts">{#if s.relay}<dt>Sign-in service</dt><dd class="mono">{s.relay}</dd>{/if}<dt>Machine key</dt><dd class="mono">{s.fingerprint}</dd></dl>
-      {#if s.connectorMissing}<p class="warn">The Connect connector is not running.</p>{/if}
-    {:else if s.attempt.state === "pending"}{@const link = approvalURL(s.url)}
-      <p>Waiting for your approval. Check the code and fingerprint on the approval page, then approve with your passkey.</p>
-      <dl class="facts"><dt>Code</dt><dd class="mono">{s.code}</dd><dt>Key fingerprint</dt><dd class="mono">{s.fingerprint}</dd></dl>
-      <div class="actions">{#if link}<a class="btn" href={link} target="_blank" rel="noopener noreferrer">Open approval page<Icon name="external" size={14} /></a>{/if}
-        <button type="button" class="btn" disabled={busy} onclick={() => void connect(() => call("connect.cancel", {}))}>Cancel</button></div>
+      <strong class="head">Machine linked</strong>
+      {#if s.tunnel}<span class="mono address">{s.tunnel}</span>{/if}
+      {#if s.connectorMissing}
+        <p class="warn" role="status">Dyna can’t find <code class="mono">cloudflared</code>, so the tunnel can’t start.</p>
+        <p>Install it on the machine running Dyna and make sure it’s on Dyna’s PATH. Dyna starts the tunnel automatically.</p>
+        {@render recheck()}
+      {:else if !s.tunnel || !allowedOrigin(s.tunnel) || !s.fingerprint || !s.relay}
+        <p role="status">Dyna doesn’t have an address to check yet.</p>
+        {@render recheck()}
+      {:else if newlyLinked}
+        {@render openAddress(s.tunnel)}
+        <p class="small muted" role="status">The tunnel may still be starting. <button type="button" class="retry" onclick={() => location.reload()}>Reload to check</button></p>
+      {:else}
+        {#await checkTunnel(s.tunnel, s.fingerprint, s.relay)}
+          <p role="status">Checking the Connect address…</p>
+        {:then state}
+          {#if state === "ready"}
+            <p role="status">{each.current ? "This browser is using the Connect address." : "This browser reached Dyna and verified the machine key."}</p>
+            {@render openAddress(s.tunnel)}
+          {:else}
+            {#if state === "unverified"}<p class="problem" role="alert">This address didn’t prove it belongs to this machine. Don’t sign in there.</p>
+            {:else}<p class="warn" role="status">This browser couldn’t reach Dyna at this address. The tunnel may still be starting.</p>{/if}
+            {@render recheck()}
+          {/if}
+        {/await}
+      {/if}
+      <dl class="facts identity">{#if s.relay}<dt>Sign-in service</dt><dd class="mono">{s.relay}</dd>{/if}<dt>Machine key</dt><dd class="mono">{s.fingerprint}</dd></dl>
+    {:else if s.attempt.state === "pending"}
+      {#if !link}
+        <p class="warn" role="status">{!remaining ? "The approval link expired." : "The approval link is unavailable."} Cancel this request, then turn on Connect again.</p>
+      {:else}
+        <strong class="head" role="status">Approve this machine</strong>
+        <p>Check that the code and machine key match on the approval page before you link this machine to your account.</p>
+        <dl class="facts check"><dt>Code</dt><dd class="mono code">{s.code}</dd><dt>Machine key</dt><dd class="mono">{s.fingerprint}</dd>
+          <dt>Link expires in</dt><dd role="timer">{clock(remaining)}</dd></dl>
+      {/if}
+      <div class="actions">
+        {#if link}<a class="btn fill" href={link} target="_blank" rel="noopener noreferrer">Open approval page<Icon name="external" size={14} /></a>
+          <CopyLink {link} />{/if}
+        <button type="button" class="btn" class:ghost={!!link} disabled={busy} onclick={() => void connect(() => call("connect.cancel", {}))}>Cancel</button>
+      </div>
+      {#if qr}
+        <figure><svg viewBox={`-4 -4 ${qr.size + 8} ${qr.size + 8}`} role="img" aria-label="QR code for the approval page" shape-rendering="crispEdges"><path d={qr.d} /></svg>
+          <figcaption class="small muted">Scan to approve on your phone.</figcaption></figure>
+      {/if}
     {:else}
+      <p>Open Dyna from anywhere through a private tunnel. Link this machine to your Resident Labs account, then sign in with your passkey.</p>
       {#if s.attempt.state === "failed" && !problem}<p class="problem" role="alert">Connect could not finish. Try again.</p>{/if}
-      <div class="actions"><button type="button" class="btn" disabled={busy} onclick={() => void connect(() => call("connect.start", { relay: "", name: "" }))}>Turn on Connect</button></div>
+      <div class="actions"><button type="button" class="btn fill" disabled={busy} onclick={() => void connect(() => call("connect.start", { relay: "", name: "" }))}>Turn on Connect</button></div>
     {/if}
     {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
   </div>
@@ -216,7 +281,7 @@
     {#if pairing && devices}<PairCard bind:this={pair} {devices} reload={() => void reload()} onclose={leave} onpaired={paired} />
     {:else if item?.kind === "device"}{#key item.key}{@render deviceDetail(item)}{/key}
     {:else if item?.kind === "connect"}{@render connectDetail(item)}
-    {:else if item}{@render wayFacts(item, item.address, item.local ? "The Dyna host itself" : "The Dyna host’s configuration")}
+    {:else if item}{@render wayFacts(item)}
     {:else}<p class="muted">That item is gone, or the link is wrong.</p>{/if}
   </div>
 {/snippet}
@@ -239,8 +304,15 @@
   .add { margin-left: auto; gap: 4px; }
   .mono { font-family: var(--mono); font-size: 12.5px; }
   .detail { display: grid; gap: 18px; min-width: 0; overflow-wrap: anywhere; }
-  /* Padding, as the detail sets every paragraph's margin. */
-  .lead { padding-bottom: 6px; }
+  .section.connect { gap: 12px; }
+  .connect .btn.fill:focus-visible { outline-offset: 2px; }
+  .address, .check dd { user-select: all; }
+  .facts .mono.code { font-size: 16px; font-weight: 500; letter-spacing: 0.04em; }
+  .check dd { font-variant-numeric: tabular-nums; }
+  .identity { margin-top: 6px; }
+  figure { display: grid; justify-items: center; gap: 8px; margin: 8px 0 0; }
+  figure svg { width: 176px; height: 176px; border-radius: 8px; background: var(--qr-paper); fill: var(--qr-ink); }
+  @media (hover: none) { .connect :global(.btn) { min-height: 44px; } }
   .head { padding: 0; font-size: 14px; font-weight: 600; }
   fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
   .detail p { font-size: 13px; }

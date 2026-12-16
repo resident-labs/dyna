@@ -42,23 +42,24 @@ export function sharingText(item: SharingItem) {
 }
 
 // Connect's row line: a step under way, then its address once linked, then a code that waits for the owner.
-export function connectLine(status: ConnectStatusResponse | undefined) {
+export function connectLine(status: ConnectStatusResponse | undefined, now = Date.now()) {
   if (!status) return "Status did not load";
   if (status.attempt.state === "starting") return "Turning on…";
   if (status.attempt.state === "unlinking") return "Turning off…";
   if (status.linked) return status.tunnel ?? "No address yet";
-  return status.attempt.state === "pending" ? "Waiting for your approval" : "Off";
+  if (status.attempt.state !== "pending") return "Off";
+  return status.attempt.expires > now ? "Waiting for your approval" : "Approval link expired";
 }
 
-// On is a plain fact, so it has no tone; a stopped connector while Connect is on is a warning.
+// Linking alone does not tell us whether the tunnel is reachable from this browser.
 export function connectPill(status: ConnectStatusResponse | undefined): { label: string; tone?: "warning" } | undefined {
   if (!status?.linked) return undefined;
-  return status.connectorMissing ? { label: "Connector stopped", tone: "warning" } : { label: "On" };
+  return status.connectorMissing ? { label: "Connector stopped", tone: "warning" } : { label: "Linked" };
 }
 
 export function sharingLine(item: SharingItem, now: number) {
   if (item.kind === "way") return item.address;
-  if (item.kind === "connect") return connectLine(item.status);
+  if (item.kind === "connect") return connectLine(item.status, now);
   const { device } = item;
   return `${seen(device, now)} · ${access(device.scopes ?? [])}${device.host ? ` · on ${device.host}` : ""}`;
 }

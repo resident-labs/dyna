@@ -4,9 +4,8 @@
   import { cleanCode, isFullCode, isPhone, showCode, thisBrowser } from "../devices.ts";
   import Icon from "./Icon.svelte";
   // The first screen on a new device. A link fills the code, and one tap spends it: v1 spent it on opening the page, so
-  // a person could not check what they opened. A dead link falls back to the typed screen. Connect's sign-in button, which
-  // returns with engine/connect, goes above the form.
-  let { code = "" }: { code?: string } = $props();
+  // a person could not check what they opened. A dead link falls back to the typed screen.
+  let { code = "", onback, onpaired = () => location.reload() }: { code?: string; onback?: () => void; onpaired?: () => void } = $props();
   const guess = thisBrowser(navigator.userAgent, navigator.maxTouchPoints);
   // The link is read once; after it fails, the page is the typed screen with its code in the field.
   const link = untrack(() => code);
@@ -28,7 +27,7 @@
     const answer = await redeemPair(cleanCode(typed), name.trim() || guess.name);
     // A link names no typing error, so its failure is always a dead code.
     if (fromLink && answer === "wrong") result = "ended"; else result = answer;
-    if (answer === "paired") { location.reload(); return; }
+    if (answer === "paired") { onpaired(); return; }
     fromLink = answer === "unreachable" && fromLink;
     busy = false;
   }
@@ -36,7 +35,8 @@
 
 <main class="screen">
   <form onsubmit={pair}>
-    <svg class="logo" viewBox="0 0 24 24" width="40" height="40" aria-hidden="true"><path d="M5 4h6.2c4.6 0 7.8 3.2 7.8 8s-3.2 8-7.8 8H5z" /></svg>
+    {#if onback}<button type="button" class="back" disabled={busy} onclick={onback}><Icon name="backChevron" size={16} />Back to sign in</button>
+    {:else}<svg class="logo" viewBox="0 0 24 24" width="40" height="40" aria-hidden="true"><path d="M5 4h6.2c4.6 0 7.8 3.2 7.8 8s-3.2 8-7.8 8H5z" /></svg>{/if}
     {#if fromLink}
       <h1>Pair this {guess.named ? guess.name : "device"}?</h1>
       <p>You opened a pairing link for <code>{location.hostname}</code>. This device gets the access chosen in Settings.</p>
@@ -61,6 +61,7 @@
 <style>
   .screen { display: grid; place-items: start center; min-height: var(--app-height, 100dvh); padding: 200px 24px 24px; background: var(--bg); }
   form { display: grid; gap: 14px; width: min(360px, 100%); }
+  .back { display: inline-flex; justify-self: start; align-items: center; gap: 4px; height: 44px; padding: 0; border: 0; background: none; color: var(--focus); font: inherit; cursor: pointer; }
   .logo { fill: none; stroke: var(--text); stroke-width: 2; stroke-linejoin: round; }
   h1 { margin: 0; font-size: 24px; line-height: 1.2; }
   p { margin: 0; color: var(--muted); font-size: 14px; }

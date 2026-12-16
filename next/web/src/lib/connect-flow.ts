@@ -25,6 +25,14 @@ export async function beginConnect(greeting: Hello): Promise<Landing | undefined
   const params = new URLSearchParams({ machine: greeting.machine, origin: location.origin, jkt: await thumbprint(await deviceKey()), state });
   location.assign(greeting.relay + "/open?" + params);
 }
+// A failed return and a successful one should both lead back to the same room.
+// A handoff brings its path from the other origin. Keep navigation on this one.
+export function returnToDyna() {
+  const path = sessionStorage.getItem(returnKey) ?? "/";
+  sessionStorage.removeItem(returnKey);
+  const url = path.startsWith("/") && URL.canParse(path, location.origin) ? new URL(path, location.origin) : undefined;
+  location.replace(url?.origin === location.origin ? url.href : "/");
+}
 export async function finishConnect(fragment: string, onPin: (pin: Pin | undefined) => void = () => {}): Promise<Landing> {
   const params = new URLSearchParams(fragment.replace(/^#/, ""));
   // The one-use secret must leave browser history before any asynchronous work.
@@ -38,6 +46,7 @@ export async function finishConnect(fragment: string, onPin: (pin: Pin | undefin
     return { kind: "failed", problem: "state" };
   }
   sessionStorage.removeItem(stateKey);
+  if (handoff) sessionStorage.setItem(returnKey, params.get("return") ?? "/");
   const pin = await getOriginPin(location.origin) ?? await getPin(machine);
   onPin(pin);
   if (pin && pin.machine !== machine) return { kind: "stop", pin, offered: "", field: "proof", returning: true };
@@ -61,8 +70,6 @@ export async function finishConnect(fragment: string, onPin: (pin: Pin | undefin
   if (!response.ok) return { kind: "failed", problem: response.status === 429 ? "limit" : response.status === 403 ? "code" : "relay" };
   const route = params.get("route");
   if (handoff && route) sessionStorage.setItem("dyna-connect-move", new URLSearchParams({ route, name: params.get("name") ?? "this machine" }).toString());
-  const destination = (handoff ? params.get("return") : sessionStorage.getItem(returnKey)) ?? "/";
-  sessionStorage.removeItem(returnKey);
-  location.replace(destination.startsWith("/") && !destination.startsWith("//") ? destination : "/");
+  returnToDyna();
   return { kind: "ok" };
 }

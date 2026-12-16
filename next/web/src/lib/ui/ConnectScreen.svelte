@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, tick, untrack } from "svelte";
   import { allowedOrigin, hello, getOriginPin, getPin, putPin, fingerprint, type Hello, type Pin } from "../connect.ts";
-  import { beginConnect, checkPin, finishConnect, type Landing, type ConnectProblem } from "../connect-flow.ts";
+  import { beginConnect, checkPin, finishConnect, returnToDyna, type Landing, type ConnectProblem } from "../connect-flow.ts";
   import PairScreen from "./PairScreen.svelte";
 
   let { code = "", landing = false }: { code?: string; landing?: boolean } = $props();
@@ -25,6 +25,21 @@
       offered = value.offered ? await fingerprint(value.offered).catch(() => "") : "";
     }
   }
+  // Browser Back and the form’s back button both return to sign-in.
+  // A direct pairing link adds no history entry.
+  let choosingCode = $state(false);
+  function chooseCode() {
+    history.pushState({ connectPair: true }, "", location.href);
+    choosingCode = true;
+  }
+  function follow() {
+    choosingCode = !!history.state?.connectPair;
+    if (!choosingCode) void tick().then(() => button?.focus());
+  }
+  function retry() {
+    if (landing) returnToDyna();
+    else location.reload();
+  }
   onMount(() => {
     void (async () => {
       if (landing) {
@@ -39,7 +54,13 @@
         pin = await getOriginPin(location.origin) ?? await getPin(found.machine);
         const checked = await checkPin(found, pin);
         if (checked) await show(checked);
-        else if (pin) await putPin(pin);
+        else {
+          // This local address accepts handoffs, but is not reported to the
+          // relay for direct sign-in. A signed-out visitor needs a pairing code.
+          if (location.hostname === "dyna.localhost") { pairing = true; return; }
+          trusted = await fingerprint(found.key);
+          if (pin) await putPin(pin);
+        }
       } catch { result = { kind: "failed", problem: "unreachable" }; }
       finally { loading = false; }
       await tick();
@@ -57,7 +78,10 @@
   }
 </script>
 
-{#if pairing}<PairScreen {code} />
+<svelte:window onpopstate={follow} />
+
+{#if choosingCode && result?.kind !== "stop"}<PairScreen onback={() => history.back()} onpaired={retry} />
+{:else if pairing}<PairScreen {code} />
 {:else}
   <main class="screen"><div class="column">
     <svg class:danger={result?.kind === "stop"} class="logo" viewBox="0 0 24 24" width="40" height="40" aria-hidden="true"><path d="M5 4h6.2c4.6 0 7.8 3.2 7.8 8s-3.2 8-7.8 8H5z" /></svg>
@@ -72,17 +96,16 @@
       <p>{result.field === "proof" ? (result.returning ? "Close this tab. Your sign-in code was not used." : "Close this tab. You have not signed in.") : result.returning ? "Otherwise, close this tab. Your sign-in code was not used." : "Otherwise, close this tab. You have not signed in."}</p>
     {:else if result?.kind === "failed"}
       <h1>Sign-in did not finish</h1><p class="danger" role="alert">{result.problem === "unreachable" && pin?.name ? `${pin.name} did not answer. Check this device's connection, then try again.` : errors[result.problem]}</p>
-      <button class="primary" onclick={() => { location.replace("/"); }}>Sign in again</button>
-      <button class="link" onclick={() => { pairing = true; }}>Pair with a code instead</button>
+      <button bind:this={button} class="primary" onclick={retry}>Sign in again</button>
+      <button class="link" onclick={chooseCode}>Pair with a code instead</button>
     {:else if greeting}
       <h1>{pin ? "Signed out" : "Sign in to Dyna"}</h1>
       {#if pin}<p>Your Connect sign-in to {pin.name ?? location.host} on this browser ended. Sign in again to return to where you left off.</p>
-      {:else}<p><code>{location.host}</code> uses Resident Labs Connect. Sign in with your Resident Labs passkey.</p>{/if}
+      {:else}<p>Sign in to <code>{location.host}</code> with your Resident Labs account.</p>{/if}
+      <div class="key"><span>Machine key</span><code>{trusted}</code></div>
       <button bind:this={button} class="primary" disabled={busy} onclick={() => void begin()}><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3.6"/><path d="M3 20a6 6 0 0 1 9.5-4.8"/><circle cx="17.5" cy="14" r="2.4"/><path d="M17.5 16.4V22M17.5 19.5h2.2"/></svg> Sign in with Resident Labs</button>
-      <p class="small">You sign in on <code>{allowedOrigin(greeting.relay) ? new URL(greeting.relay).host : "an invalid address"}</code> and come back here.{#if !pin}{" "}From then on, this browser remembers this machine's key and checks it at every sign-in.{/if}</p>
-      <div class="or"><span></span>or<span></span></div>
-      <button class="outline" onclick={() => { pairing = true; }}>Pair with a code</button>
-      <p class="small">A code comes from Settings › Sharing &amp; access on a signed-in device, or from <code>dyna device pair</code> on the machine.</p>
+      <p class="small">You’ll visit <code>{allowedOrigin(greeting.relay) ? new URL(greeting.relay).host : "an invalid address"}</code> and come back here.{#if !pin}{" "}This browser will remember the machine key for future sign-ins.{/if}</p>
+      <button class="link" onclick={chooseCode}>Pair with a code instead</button>
     {/if}
   </div></main>
 {/if}
@@ -102,10 +125,9 @@
   button { min-height: 48px; border-radius: 8px; font: inherit; font-weight: 600; cursor: pointer; }
   .primary { display: flex; align-items: center; justify-content: center; gap: 8px; border: 0; background: var(--focus); color: var(--bg); }
   .primary:focus { outline: 2px solid var(--focus); outline-offset: 3px; }
-  .outline { border: 1px solid var(--firm); background: transparent; color: var(--text); }
+  .key { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; color: var(--muted); font-size: 12.5px; }
+  .key code { user-select: all; }
   .link { border: 0; background: none; color: var(--focus); }
   .small { font-size: 12.5px; }
-  .or { display: flex; align-items: center; gap: 12px; color: var(--muted); font-size: 12.5px; }
-  .or span { flex: 1; height: 1px; background: var(--line); }
   @media (max-width: 640px) { .screen { place-items: start center; padding-top: 72px; } }
 </style>
