@@ -99,8 +99,10 @@ func TestLostRuntimeRestartPreservesPublishedReceiptRequirement(t *testing.T) {
 	if r.actions.recoverLostRuntime(r.ctx, old) || len(f.calls) != 0 {
 		t.Fatalf("removed a published runtime without a receipt: %v", f.calls)
 	}
+	// Each stop, including the one interrupted before removal, must require
+	// proof of the same original source. The held retry is the third call.
 	f.missingReceipt = false
-	if _, problem := r.activate(old.Account); problem != nil || !slices.Equal(f.calls, []string{"stop a", "start a"}) || len(f.published) != 2 {
+	if _, problem := r.activate(old.Account); problem != nil || !slices.Equal(f.calls, []string{"stop a", "start a"}) || !slices.Equal(f.published, []private.Activation{old, old, old}) {
 		t.Fatal(problem, f.calls, f.published)
 	}
 }
