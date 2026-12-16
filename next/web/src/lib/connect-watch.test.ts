@@ -9,7 +9,7 @@ const settled = () => new Promise<void>(resolve => setImmediate(resolve));
 // Drive the real routes, hello and handoff requests. Pause signature verification
 // independently of fetch so even an aborted probe can still return a valid result.
 async function page(t: TestContext, { initial = false, draft = false, failures = [] }: { initial?: boolean; draft?: boolean; failures?: number[] } = {}) {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   const doc = Object.assign(new EventTarget(), { hidden: false });
   const win = new EventTarget();
   const moves: string[] = [];
@@ -123,6 +123,21 @@ test("a sustained outage retries 20 seconds after a failed check without overlap
   assert.deepEqual(p.moves, [other + "/r/test?p=3#route=Tailscale&old=another+HTTPS+route"]);
 });
 
+test("a quick tab switch or network change preserves the original 20-second grace", async t => {
+  const p = await page(t);
+  p.stream(false);
+  t.mock.timers.tick(1_000);
+  p.online();
+  p.visible(false);
+  t.mock.timers.tick(5_000);
+  p.visible(true);
+  t.mock.timers.tick(13_999);
+  p.online();
+  assert.equal(p.probes.length, 0);
+  t.mock.timers.tick(1);
+  assert.equal(p.probes.length, 1);
+});
+
 test("foreground and online wake only a down, visible tab and cancel the old retry", async t => {
   const p = await page(t);
   p.stream(true);
@@ -162,7 +177,7 @@ test("foreground and online wake only a down, visible tab and cancel the old ret
 test("work started during fallback keeps the page in place until the draft clears", async t => {
   const p = await page(t);
   p.stream(false);
-  p.online();
+  t.mock.timers.tick(20_000);
   await settled();
   p.work.draft = true;
   p.checks[0].resolve(true);
@@ -216,6 +231,9 @@ test("transient discovery failures retry and keep the current stream state", asy
   assert.equal(p.loads.length, 3);
   assert.equal(p.probes.length, 0, "no initial handoff when the stream is already down");
   p.online();
+  t.mock.timers.tick(13_999);
+  assert.equal(p.probes.length, 0);
+  t.mock.timers.tick(1);
   await settled();
   assert.equal(p.checks.length, 1);
 });

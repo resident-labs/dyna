@@ -58,7 +58,8 @@ interface ConnectWatch { stream(up: boolean): void; stop(): void }
 export function watchConnect(hasWork: () => boolean): ConnectWatch {
   const discovery = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let attempts = 0, streamUp = true;
+  let attempts = 0;
+  let lostAt: number | undefined;
   let session: ConnectWatch | undefined;
   async function load() {
     const signal = AbortSignal.any([discovery.signal, AbortSignal.timeout(10_000)]);
@@ -73,17 +74,21 @@ export function watchConnect(hasWork: () => boolean): ConnectWatch {
     const data = parseRoutes(body);
     if (!data || data.current !== location.origin) return;
     const pin = await getPin(data.machine);
-    if (pin && !discovery.signal.aborted) session = watchSession(data, pin, hasWork, streamUp);
+    if (pin && !discovery.signal.aborted) session = watchSession(data, pin, hasWork, lostAt);
   }
   function start() { void load().catch(() => {}); }
   start();
   return {
-    stream(up) { streamUp = up; session?.stream(up); },
+    stream(up) {
+      if (session) session.stream(up);
+      else if (up) lostAt = undefined;
+      else lostAt ??= Date.now();
+    },
     stop() { discovery.abort(); clearTimeout(timer); session?.stop(); },
   };
 }
 
-function watchSession(data: Routes, pin: Pin, hasWork: () => boolean, streamUp: boolean): ConnectWatch {
+function watchSession(data: Routes, pin: Pin, hasWork: () => boolean, lostAt: number | undefined): ConnectWatch {
   let stopped = false;
   let renewTimer: ReturnType<typeof setTimeout>, lostTimer: ReturnType<typeof setTimeout> | undefined;
   let probe: AbortController | undefined;
@@ -142,12 +147,13 @@ function watchSession(data: Routes, pin: Pin, hasWork: () => boolean, streamUp: 
     probe?.abort();
     probe = undefined;
   }
-  function retry() {
-    if (!document.hidden && alternatives.length) lostTimer = setTimeout(fallback, 20_000);
-  }
   async function fallback() {
-    if (stopped || streamUp || probe || document.hidden || !alternatives.length) return;
+    if (stopped || lostAt === undefined || probe || document.hidden || !alternatives.length) return;
     clearTimeout(lostTimer);
+    // A wake can skip the wait between retries, but the original route always
+    // gets 20 seconds to recover. Time spent hidden or discovering routes counts.
+    const remaining = lostAt + 20_000 - Date.now();
+    if (remaining > 0) { lostTimer = setTimeout(fallback, remaining); return; }
     probe = new AbortController();
     const { signal } = probe;
     const target = hasWork() ? undefined : await find(alternatives, signal);
@@ -158,19 +164,19 @@ function watchSession(data: Routes, pin: Pin, hasWork: () => boolean, streamUp: 
       return;
     }
     probe = undefined;
-    retry();
+    lostTimer = setTimeout(fallback, 20_000);
   }
   function visibility() { if (document.hidden) cancel(); else void fallback(); }
   document.addEventListener("visibilitychange", visibility);
   window.addEventListener("online", fallback);
   arm(Math.max(expires - Date.now() - 120_000, 1000));
-  if (streamUp) void move().catch(() => {}); else retry();
+  if (lostAt === undefined) void move().catch(() => {}); else void fallback();
   return {
     stream(up) {
-      if (stopped || streamUp === up) return;
+      if (stopped || (lostAt === undefined) === up) return;
       cancel();
-      streamUp = up;
-      if (!up) retry();
+      lostAt = up ? undefined : Date.now();
+      if (!up) void fallback();
     },
     stop() {
       stopped = true;
