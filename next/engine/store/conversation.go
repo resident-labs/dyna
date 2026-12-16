@@ -26,7 +26,7 @@ func (s *Store) ProviderDemand(ctx context.Context, provider contract.AccountPro
 }
 
 // ConversationBinding is the engine's decision, not input from the native runtime.
-// Effort and the compaction trigger apply to this turn, but don't change ownership.
+// Effort, context window and compaction trigger apply to this turn without changing ownership.
 type ConversationBinding struct {
 	Model      contract.ModelChoice
 	Harness    contract.Harness

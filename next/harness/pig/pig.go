@@ -169,8 +169,20 @@ func (h *Harness) release() {
 	h.models.Close()
 }
 
+// Profiles can share a model ID without sharing a window. Keep the registry's model intact
+// so clearing the override resolves the original catalog or models.json window again.
+func (h *Harness) buildModel(choice contract.ModelChoice) (*ai.Model, error) {
+	model, err := coding.BuildModel(string(choice.Provider)+"/"+choice.ID, h.services)
+	if err != nil || choice.ContextWindow == 0 {
+		return model, err
+	}
+	local := *model
+	local.Capabilities.ContextWindow = choice.ContextWindow
+	return &local, nil
+}
+
 func (h *Harness) start(ctx context.Context, c Config) error {
-	model, err := coding.BuildModel(string(c.Model.Provider)+"/"+c.Model.ID, h.services)
+	model, err := h.buildModel(c.Model)
 	if err != nil {
 		return err
 	}
@@ -454,8 +466,12 @@ func (h *Harness) ClearQueue(context.Context) error {
 // cancels that compaction, and the model stays.
 func (h *Harness) TransferModel(ctx context.Context, id contract.TurnID, model contract.ModelChoice, compactTokens int, instructions string) (harness.ModelTransfer, error) {
 	// The box rewrites models.json when a profile brings a model it lacked, and PiG reads the file only here and at start.
+	// Refresh also resets the active model to its registry defaults. Keep the source profile's
+	// window for any summarization and for a transfer that is refused or aborted.
+	source := h.session.Model()
 	h.services.Registry().ModelRegistry.Refresh()
-	target, err := coding.BuildModel(string(model.Provider)+"/"+model.ID, h.services)
+	h.session.Agent().SetModel(source)
+	target, err := h.buildModel(model)
 	// A model the box cannot use is the agent program's refusal, which fails the turn; TransferModel's own errors do not.
 	if err == nil {
 		err = h.session.CheckModelAuth(target)
@@ -463,8 +479,9 @@ func (h *Harness) TransferModel(ctx context.Context, id contract.TurnID, model c
 	if err != nil {
 		return harness.ModelTransfer{}, fmt.Errorf("%w: %v", harness.ErrRefused, err)
 	}
+	sameModel := ai.ModelsAreEqual(source, target)
 	if h.Activity != nil {
-		if ai.ModelsAreEqual(h.session.Model(), target) {
+		if sameModel {
 			h.Activity(id, contract.ActivityModelWait, "waiting for model")
 		} else {
 			h.Activity(id, contract.ActivityModel, "changing model")
@@ -478,6 +495,11 @@ func (h *Harness) TransferModel(ctx context.Context, id contract.TurnID, model c
 	}
 	result, err := h.session.TransferModel(ctx, target, coding.ModelTransferOptions{ThinkingLevel: ai.ModelThinkingLevel(model.Thinking), CompactionTriggerTokens: compactTokens})
 	if err == nil && result.Path != harness.TransferAborted {
+		// PiG skips SetModel for the same provider and ID. Apply a window-only change
+		// without adding a model switch to the transcript or resetting effort.
+		if sameModel {
+			h.session.Agent().SetModel(target)
+		}
 		h.modelInstructions = instructions
 		err = h.SetPromptSections(ctx, h.sections)
 	}

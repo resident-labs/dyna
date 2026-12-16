@@ -24,7 +24,7 @@ func (f *fakeClient) ProfileRemove(_ context.Context, q contract.ProfileRemoveRe
 func storedProfiles() []contract.ProfileEntry {
 	off := false
 	return []contract.ProfileEntry{
-		{Profile: contract.Profile{Name: "opus", Provider: contract.ModelProviderAnthropic, Model: "claude-opus", Images: new(true), Thinking: contract.ThinkingHigh, AllowedModels: []string{"claude-opus", "claude-sonnet"}, Description: "best", Taste: 10, Diagnostics: 9, Intelligence: 10, Cost: 4, CompactTokens: 7, MaxConcurrent: 4, Harness: contract.HarnessPig}, InUse: 3},
+		{Profile: contract.Profile{Name: "opus", Provider: contract.ModelProviderAnthropic, Model: "claude-opus", Images: new(true), Thinking: contract.ThinkingHigh, AllowedModels: []string{"claude-opus", "claude-sonnet"}, Description: "best", Taste: 10, Diagnostics: 9, Intelligence: 10, Cost: 4, ContextWindow: 1000000, CompactTokens: 7, MaxConcurrent: 4, Harness: contract.HarnessPig}, InUse: 3},
 		{Profile: contract.Profile{Name: "text", Provider: contract.ModelProviderOpenAI, Model: "glm", Images: &off, Thinking: contract.ThinkingOff, AllowedModels: []string{"glm"}}},
 	}
 }
@@ -42,8 +42,8 @@ func TestProfileSetMergesIntoTheStoredProfile(t *testing.T) {
 	if got.Images == nil || !*got.Images || got.MaxConcurrent != 2 || !reflect.DeepEqual(got.AllowedModels, []string{"glm", "glm-2"}) || got.Thinking != contract.ThinkingOff {
 		t.Fatalf("several flags: %+v", got)
 	}
-	runCLI(t, f, "profile", "set", "opus", "--taste", "0")
-	if f.profileSet.Profile.Taste != 0 || f.profileSet.Profile.Diagnostics != 9 {
+	runCLI(t, f, "profile", "set", "opus", "--taste", "0", "--context-window", "0")
+	if f.profileSet.Profile.ContextWindow != 0 || f.profileSet.Profile.Taste != 0 || f.profileSet.Profile.Diagnostics != 9 {
 		t.Fatalf("a flag set to zero must apply: %+v", f.profileSet.Profile)
 	}
 }
@@ -64,8 +64,8 @@ func TestProfileSetRefusals(t *testing.T) {
 
 func TestProfileSetCreateStartsEmpty(t *testing.T) {
 	f := &fakeClient{profiles: storedProfiles()}
-	runCLI(t, f, "profile", "set", "new", "--create", "--provider", "openai", "--model", "m", "--allowed-models", "m", "--thinking", "medium")
-	want := contract.Profile{Name: "new", Provider: contract.ModelProviderOpenAI, Model: "m", AllowedModels: []string{"m"}, Thinking: contract.ThinkingMedium}
+	runCLI(t, f, "profile", "set", "new", "--create", "--provider", "openai", "--model", "m", "--allowed-models", "m", "--thinking", "medium", "--context-window", "500000")
+	want := contract.Profile{Name: "new", Provider: contract.ModelProviderOpenAI, Model: "m", AllowedModels: []string{"m"}, Thinking: contract.ThinkingMedium, ContextWindow: 500000}
 	if f.profileSet == nil || !f.profileSet.Create || !reflect.DeepEqual(f.profileSet.Profile, want) {
 		t.Fatalf("%+v", f.profileSet)
 	}
@@ -76,7 +76,7 @@ func TestProfileListShowRemove(t *testing.T) {
 	if out, want := runCLI(t, f, "profile", "list"), "opus\tanthropic claude-opus\thigh\timages on\t3 in use\ntext\topenai glm\toff\timages off\t0 in use\n"; out != want {
 		t.Fatalf("list: %q", out)
 	}
-	want := "name: opus\ndescription: best\nprovider: anthropic\nmodel: claude-opus\nallowed-models: claude-opus,claude-sonnet\nthinking: high\nimages: on\ntaste: 10\ndiagnostics: 9\nintelligence: 10\ncost: 4\ncompact-tokens: 7\nmax-concurrent: 4\nin-use: 3\nharness: pig\naccount-provider: \n"
+	want := "name: opus\ndescription: best\nprovider: anthropic\nmodel: claude-opus\nallowed-models: claude-opus,claude-sonnet\nthinking: high\nimages: on\ntaste: 10\ndiagnostics: 9\nintelligence: 10\ncost: 4\ncontext-window: 1000000\ncompact-tokens: 7\nmax-concurrent: 4\nin-use: 3\nharness: pig\naccount-provider: \n"
 	if out := runCLI(t, f, "profile", "show", "opus"); out != want {
 		t.Fatalf("show: %q", out)
 	}

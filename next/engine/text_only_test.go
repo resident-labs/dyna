@@ -42,3 +42,35 @@ func TestUncataloguedProfileModelsTakeImages(t *testing.T) {
 		t.Fatalf("got %+v want %+v", got, want)
 	}
 }
+
+// A catalog entry or generated models.json definition is shared. The profile's
+// window and compaction trigger follow only the selected session or worker.
+func TestProfileContextWindow(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "profiles.json")
+	data := `{"wide":{"provider":"openai","model":"shared","allowedModels":["shared"],"thinking":"max","contextWindow":1000000,"compactTokens":700000},"usual":{"provider":"openai","model":"shared","allowedModels":["shared"],"thinking":"max"}}`
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	profiles, err := LoadProfiles(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Service{profiles: profiles}
+	names := []contract.ProfileName{"wide", "usual"}
+	workers, entries := s.workflowProfiles(names)
+	if len(entries) != 1 || entries[0].Model != "shared" {
+		t.Fatalf("shared definitions: %+v", entries)
+	}
+	for i, name := range names {
+		model, _, err := profiles.Model(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if model != workers[i].Model {
+			t.Fatalf("%s session %+v, worker %+v", name, model, workers[i])
+		}
+	}
+	if workers[0].Model.ContextWindow != 1_000_000 || workers[0].CompactTokens != 700_000 || workers[1].Model.ContextWindow != 0 || workers[1].CompactTokens != 0 {
+		t.Fatalf("profile limits: %+v", workers)
+	}
+}

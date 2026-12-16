@@ -40,6 +40,7 @@ func TestWorkflowAgentDispatchUsesRegisteredRightsAndOwnActivation(t *testing.T)
 	}{
 		{"first", true, func() {}, true},
 		{"again", true, func() {}, false},
+		{"window", true, func() { binding.Model.ContextWindow = 1_000_000 }, false},
 		{"model", true, func() { binding.Model.ID = "other" }, true},
 		{"account", true, func() { binding.Activation.Account = "two"; binding.Activation.Generation++ }, true},
 		{"back", true, func() { binding.Activation.Account = "one"; binding.Activation.Generation++ }, true},
@@ -76,7 +77,7 @@ func TestWorkflowAgentDispatchUsesRegisteredRightsAndOwnActivation(t *testing.T)
 			}
 		}
 		c, err := dispatch(turn)
-		if err != nil || (previous != c.Generation) != step.fresh || (c.Recovery != "") != (i != 0 && step.fresh) || c.Turn != contract.TurnID(turn.ID) || turn.Key() == "reader" {
+		if err != nil || c.Model != binding.Model || (previous != c.Generation) != step.fresh || (c.Recovery != "") != (i != 0 && step.fresh) || c.Turn != contract.TurnID(turn.ID) || turn.Key() == "reader" {
 			t.Fatalf("%s: %+v %v", step.key, c, err)
 		}
 		if n, err := r.st.AgentWorkOn(r.ctx, contract.ProviderOpenAI); n != 1 || err != nil {

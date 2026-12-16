@@ -393,8 +393,10 @@ type Profile struct {
 	Images        *bool         `json:"images,omitempty"`
 	Thinking      ThinkingLevel `json:"thinking"`
 	AllowedModels []string      `json:"allowedModels"`
-	CompactTokens int           `json:"compactTokens"`
-	MaxConcurrent int           `json:"maxConcurrent"`
+	// ContextWindow overrides the PiG model window in tokens. Zero selects the model default.
+	ContextWindow int `json:"contextWindow,omitempty"`
+	CompactTokens int `json:"compactTokens"`
+	MaxConcurrent int `json:"maxConcurrent"`
 	// Harness is empty for pig in a request; profile.list always names it.
 	Harness Harness `json:"harness,omitempty"`
 	// AccountProvider names the account provider that serves the profile's models where more than one provider serves the

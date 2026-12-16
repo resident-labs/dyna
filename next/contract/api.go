@@ -906,9 +906,10 @@ const (
 )
 
 type ModelChoice struct {
-	Provider ModelProvider `json:"provider"`
-	ID       string        `json:"id"`
-	Thinking ThinkingLevel `json:"thinking"`
+	Provider      ModelProvider `json:"provider"`
+	ID            string        `json:"id"`
+	Thinking      ThinkingLevel `json:"thinking"`
+	ContextWindow int           `json:"contextWindow,omitempty"`
 }
 
 type BoxRepo struct {

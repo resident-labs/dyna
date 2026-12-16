@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MichaelKinsy/PiG/coding"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine"
 	"github.com/resident-labs/dyna/engine/store"
@@ -120,6 +122,35 @@ func TestProfileWrites(t *testing.T) {
 	if got := request(owner, "/v1/profile.set", `{"profile":{"name":"bad","taste":11}}`); got.Code != http.StatusBadRequest {
 		t.Fatalf("invalid: %d", got.Code)
 	}
+	reserve := coding.DefaultCompactionSettings.ReserveTokens
+	for _, fields := range []string{
+		`"provider":"openai","contextWindow":-1`,
+		`"provider":"openai","contextWindow":1000`,
+		fmt.Sprintf(`"provider":"openai","contextWindow":%d`, reserve),
+		`"provider":"mistral","harness":"vibe","contextWindow":1000000`,
+		`"provider":"google","harness":"agy","contextWindow":1000000`,
+	} {
+		profile := `"model":"m","allowedModels":["m"],"thinking":"low",` + fields
+		badPath := filepath.Join(t.TempDir(), "profiles.json")
+		if err := os.WriteFile(badPath, []byte(`{"bad":{`+profile+`}}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := engine.LoadProfiles(badPath); err == nil || !strings.Contains(err.Error(), "contextWindow") {
+			t.Fatalf("load %s: %v", profile, err)
+		}
+		if got := request(owner, "/v1/profile.set", `{"profile":{"name":"bad",`+profile+`}}`); got.Code != http.StatusBadRequest || !strings.Contains(got.Body.String(), "contextWindow") {
+			t.Fatalf("set %s: %d %s", profile, got.Code, got.Body)
+		}
+	}
+	for _, window := range []int{reserve + 1, 0} {
+		body := fmt.Sprintf(`{"profile":{"name":"original","provider":"openai","model":"old","allowedModels":["old"],"thinking":"high","contextWindow":%d}}`, window)
+		if got := request(owner, "/v1/profile.set", body); got.Code != http.StatusOK {
+			t.Fatalf("set window: %d %s", got.Code, got.Body)
+		}
+		if model, _, err := profiles.Model("original"); err != nil || model.ContextWindow != window {
+			t.Fatalf("window %d: %+v %v", window, model, err)
+		}
+	}
 	if err := st.Write(context.Background(), func(tx *sql.Tx) error {
 		if _, err := tx.Exec("INSERT INTO rooms(id,name,created_at,cpus,mem_bytes) VALUES('r','r',0,1,1)"); err != nil {
 			return err
@@ -159,7 +190,7 @@ func TestProfileWrites(t *testing.T) {
 
 func TestProfileListRoundTripsIntoSet(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "profiles.json")
-	stored := `{"a":{"description":"d","taste":3,"diagnostics":4,"intelligence":5,"cost":6,"provider":"openai","model":"m","images":false,"allowedModels":["m","n"],"thinking":"high","compactTokens":9,"maxConcurrent":2},"b":{"provider":"anthropic","model":"b","allowedModels":["b"],"thinking":"low"}}`
+	stored := `{"a":{"description":"d","taste":3,"diagnostics":4,"intelligence":5,"cost":6,"provider":"openai","model":"m","images":false,"allowedModels":["m","n"],"thinking":"high","contextWindow":1000000,"compactTokens":9,"maxConcurrent":2},"b":{"provider":"anthropic","model":"b","allowedModels":["b"],"thinking":"low"}}`
 	if err := os.WriteFile(path, []byte(stored), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -186,6 +217,9 @@ func TestProfileListRoundTripsIntoSet(t *testing.T) {
 		return result
 	}
 	before := listed()
+	if before.Profiles[0].Profile.ContextWindow != 1_000_000 || before.Profiles[1].Profile.ContextWindow != 0 {
+		t.Fatalf("context windows: %+v", before.Profiles)
+	}
 	if before.Profiles[0].Profile.Images == nil || *before.Profiles[0].Profile.Images {
 		t.Fatalf("images false is not listed: %+v", before.Profiles[0].Profile)
 	}

@@ -14,6 +14,7 @@ import (
 	"sync"
 
 	"github.com/MichaelKinsy/PiG/ai"
+	"github.com/MichaelKinsy/PiG/coding"
 	"github.com/resident-labs/dyna/contract"
 	"github.com/resident-labs/dyna/engine/model"
 	"github.com/resident-labs/dyna/engine/store"
@@ -30,6 +31,7 @@ type profile struct {
 	Images        bool                   `json:"images"`
 	AllowedModels []string               `json:"allowedModels"`
 	Thinking      contract.ThinkingLevel `json:"thinking"`
+	ContextWindow int                    `json:"contextWindow,omitempty"`
 	CompactTokens int                    `json:"compactTokens,omitempty"`
 	MaxConcurrent int                    `json:"maxConcurrent,omitempty"`
 	Harness       contract.Harness       `json:"harness,omitempty"`
@@ -38,7 +40,7 @@ type profile struct {
 }
 
 func (p profile) modelChoice() contract.ModelChoice {
-	return contract.ModelChoice{Provider: p.Provider, ID: p.Model, Thinking: p.Thinking}
+	return contract.ModelChoice{Provider: p.Provider, ID: p.Model, Thinking: p.Thinking, ContextWindow: p.ContextWindow}
 }
 
 // Profile operations take the profile lock, then the store transaction. The post-commit
@@ -93,6 +95,14 @@ func validateProfiles(profiles map[contract.ProfileName]profile) error {
 		}
 		if p.MaxConcurrent < 0 {
 			return fmt.Errorf("profile %q: limits must be non-negative", name)
+		}
+		if p.ContextWindow != 0 {
+			if p.Harness != contract.HarnessPig {
+				return fmt.Errorf("profile %q: contextWindow requires --harness pig", name)
+			}
+			if reserve := coding.DefaultCompactionSettings.ReserveTokens; p.ContextWindow <= reserve {
+				return fmt.Errorf("profile %q: contextWindow must exceed PiG's compaction reserve of %d tokens, or be 0 for the model default", name, reserve)
+			}
 		}
 		if p.CompactTokens < 0 {
 			return fmt.Errorf("profile %q: compactTokens must be non-negative", name)
@@ -176,7 +186,7 @@ func (p *ProfileConfig) List() []contract.Profile {
 	defer p.mu.RUnlock()
 	result := make([]contract.Profile, 0, len(p.entries))
 	for name, profile := range p.entries {
-		result = append(result, contract.Profile{Name: name, Provider: profile.Provider, Model: profile.Model, Images: &profile.Images, Thinking: profile.Thinking, Description: profile.Description, Taste: profile.Taste, Diagnostics: profile.Diagnostics, Intelligence: profile.Intelligence, Cost: profile.Cost, AllowedModels: slices.Clone(profile.AllowedModels), CompactTokens: profile.CompactTokens, MaxConcurrent: profile.MaxConcurrent, Harness: profile.Harness, AccountProvider: profile.AccountProvider})
+		result = append(result, contract.Profile{Name: name, Provider: profile.Provider, Model: profile.Model, Images: &profile.Images, Thinking: profile.Thinking, Description: profile.Description, Taste: profile.Taste, Diagnostics: profile.Diagnostics, Intelligence: profile.Intelligence, Cost: profile.Cost, AllowedModels: slices.Clone(profile.AllowedModels), ContextWindow: profile.ContextWindow, CompactTokens: profile.CompactTokens, MaxConcurrent: profile.MaxConcurrent, Harness: profile.Harness, AccountProvider: profile.AccountProvider})
 	}
 	slices.SortFunc(result, func(a, b contract.Profile) int { return strings.Compare(string(a.Name), string(b.Name)) })
 	return result
@@ -388,7 +398,7 @@ func (s *Service) ProfileSet(ctx context.Context, who contract.Principal, req co
 		return contract.ProfileSetResponse{}, invalid("antigravity/ models no longer run through the proxy; make a profile with --harness agy and --provider google instead")
 	}
 	images := v.Images == nil || *v.Images
-	value := profile{Description: v.Description, Taste: v.Taste, Diagnostics: v.Diagnostics, Intelligence: v.Intelligence, Cost: v.Cost, Provider: v.Provider, Model: v.Model, Images: images, AllowedModels: slices.Clone(v.AllowedModels), Thinking: v.Thinking, CompactTokens: v.CompactTokens, MaxConcurrent: v.MaxConcurrent, Harness: v.Harness, AccountProvider: v.AccountProvider}
+	value := profile{Description: v.Description, Taste: v.Taste, Diagnostics: v.Diagnostics, Intelligence: v.Intelligence, Cost: v.Cost, Provider: v.Provider, Model: v.Model, Images: images, AllowedModels: slices.Clone(v.AllowedModels), Thinking: v.Thinking, ContextWindow: v.ContextWindow, CompactTokens: v.CompactTokens, MaxConcurrent: v.MaxConcurrent, Harness: v.Harness, AccountProvider: v.AccountProvider}
 	return contract.ProfileSetResponse{}, s.updateProfile(ctx, who, v.Name, &value, req.Create, "")
 }
 
