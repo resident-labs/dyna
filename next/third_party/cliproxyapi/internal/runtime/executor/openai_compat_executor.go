@@ -674,6 +674,19 @@ func (e *OpenAICompatExecutor) executeStreamWithCredentials(ctx context.Context,
 		msg := "upstream stream closed before [DONE]"
 		if seenDone {
 			msg = "upstream [DONE] did not produce a Responses terminal event"
+			if state, ok := param.(interface{ ResponseTruncationDiagnostic() string }); ok {
+				msg += " " + state.ResponseTruncationDiagnostic()
+			}
+			// A missing count also reads as zero. Suffix counts so PiG cannot
+			// mistake a token count like 429 for a retryable HTTP status.
+			if detail, ok := streamUsage.Detail(); ok {
+				if detail.InputTokens > 0 {
+					msg += fmt.Sprintf(" prompt=%dt", detail.InputTokens)
+				}
+				if detail.OutputTokens > 0 {
+					msg += fmt.Sprintf(" completion=%dt", detail.OutputTokens)
+				}
+			}
 		}
 		publishStreamError(statusErr{code: http.StatusBadGateway, msg: msg, streamTruncated: true}, false)
 	}()
