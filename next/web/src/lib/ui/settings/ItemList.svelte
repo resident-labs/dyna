@@ -134,13 +134,15 @@
         <div class="space" style:height="{layout.total}px">
           {#each drawn as index (rowKey(rows[index]))}{@const each = rows[index]}
             {#if each.kind === "group"}
-              <div class="region" style:top="{layout.tops[index]}px" style:height="{head + (each.folded ? 0 : each.count * rowHeight)}px">
+              {@const size = head + (each.folded ? 0 : each.count * rowHeight)}
+              <div class="region" style:top="{layout.tops[index]}px" style:height="{size}px">
                 <div class="heading" style:height="{head}px">
                   <!-- svelte-ignore a11y_interactive_supports_focus, a11y_click_events_have_key_events: the listbox owns the option's keys. -->
                   <div class="row group" class:folded={each.folded} class:active={index === active} id={`${id}-${index}`} role="option" aria-selected={false}
                     aria-label={`${each.group.title}, ${each.count}, ${each.folded ? "folded" : "open"}`} aria-setsize={rows.length} aria-posinset={index + 1}
                     onclick={event => click(event, index)}><Icon name="chevron" size={14} /><span>{each.group.title}</span><span class="n">{each.count}</span></div>
-                  {@render groupAction?.(each.group.id)}
+                  <!-- Tab from the list starts with the pinned group, not a previous one in the drawing margin. -->
+                  {#if layout.tops[index] + size > scrollTop}{@render groupAction?.(each.group.id)}{/if}
                 </div>
               </div>
             {:else}<!-- svelte-ignore a11y_interactive_supports_focus, a11y_click_events_have_key_events: the listbox takes the focus and the keys, and points at the row with aria-activedescendant. -->

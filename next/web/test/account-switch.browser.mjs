@@ -97,6 +97,14 @@ try {
     await list.getByRole("option", { name: "ChatGPT, 3, open" }).waitFor();
     assert.ok(await change.evaluate(el => document.activeElement === el));
 
+    // Once the next group pins, Tab skips the old group's off-screen button in the drawing margin.
+    await list.focus();
+    await list.evaluate(el => el.scrollTop = 260);
+    await change.waitFor({ state: "detached" });
+    await page.keyboard.press("Tab");
+    assert.ok(await button("Switch Claude account").evaluate(el => document.activeElement === el));
+    assert.equal(await list.evaluate(el => el.scrollTop), 260);
+
     // The same control stays pinned beyond the virtualization margin, without a second (hidden) tab stop.
     accounts = [...roster, ...Array.from({ length: 30 }, (_, i) => account(`extra-${i}`, `Work ${i}`))];
     await page.reload();
