@@ -82,6 +82,8 @@
   const formDrafts = new FormDrafts();
   function formEvent(event: FocusEvent | Event) {
     const control = event.target;
+    // Clearing a restored composer draft should clear work, not mark a form edited.
+    if (control instanceof HTMLTextAreaElement && control.hasAttribute("data-conversation-draft")) return;
     if (control instanceof HTMLInputElement || control instanceof HTMLTextAreaElement) {
       if (event.type === "focusin") formDrafts.focus(control); else formDrafts.input(control);
     }
@@ -104,7 +106,7 @@
   });
   function hasWork(): boolean {
     const focused = document.activeElement;
-    return Object.values(drafts).some(Boolean) || Object.values(quotes).some(Boolean) ||
+    return pendingSends > 0 || Object.values(drafts).some(Boolean) || Object.values(quotes).some(Boolean) ||
       Object.values(unsent).some(list => list.length) || [...fileDrafts.values()].some(draft => draft.items.length > 0) ||
       formDrafts.pending(document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input, textarea")) ||
       terminals?.hasInput() || ((focused instanceof HTMLInputElement || focused instanceof HTMLTextAreaElement) && !!focused.value);
@@ -347,6 +349,7 @@
     drafts[to] = "";
     savedDrafts.clear(to);
   }
+  let pendingSends = 0;
   let unsent: Record<string, PostRequest[]> = $state.raw({});
   const keyOf = (request: PostRequest) => `${request.room}/${request.home?.session ?? ""}`;
   const keep = (request: PostRequest) => { unsent = { ...unsent, [keyOf(request)]: [...unsent[keyOf(request)] ?? [], request] }; };
@@ -450,9 +453,15 @@
     // A forward carries the post's files; the engine keeps each file once, by hash, for every conversation.
     const request: PostRequest = { room: targetRoom, data: quote?.data, text: quote ? quoted(quote, post.text) : post.text, mentions: post.mentions.length ? post.mentions : undefined,
       home: dm ? { kind: "dm", session: dm } : undefined, attachments: attachments.length ? attachments : undefined };
-    if (dm && dm === session && targetRoom === room && targetThread && targetThread === thread) void targetThread.send(request);
-    else if (dm) void call("post", request).catch(() => keep(request));
-    else void targetView?.send(request);
+    // The draft is already clear, but a failed send is not yet in unsent.
+    let sending: Promise<unknown> | undefined;
+    if (dm && dm === session && targetRoom === room && targetThread && targetThread === thread) sending = targetThread.send(request);
+    else if (dm) sending = call("post", request).catch(() => keep(request));
+    else sending = targetView?.send(request);
+    if (sending) {
+      pendingSends++;
+      void sending.finally(() => { pendingSends--; });
+    }
   }
   let view: Feed | undefined = $state();
   let thread: SessionThread | undefined = $state();
