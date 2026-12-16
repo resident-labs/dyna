@@ -210,7 +210,7 @@ func markTold(ctx context.Context, tx *sql.Tx, child contract.SessionID, progres
 	return err
 }
 
-// turnFailure reads why a session's last turn failed.
+// turnFailure reads why a session's last turn failed. A model failure keeps its raw error only on turn.ended, so it is not repeated in session.failed.
 func turnFailure(ctx context.Context, tx *sql.Tx, id contract.RoomID, session contract.SessionID) (contract.FailureCause, string, error) {
 	var data []byte
 	err := tx.QueryRowContext(ctx, "SELECT body FROM events WHERE room=? AND from_kind=? AND from_id=? AND type='turn.ended' ORDER BY seq DESC LIMIT 1", id, contract.PrincipalSession, session).Scan(&data)
@@ -223,6 +223,9 @@ func turnFailure(ctx context.Context, tx *sql.Tx, id contract.RoomID, session co
 	var ended contract.TurnEnded
 	if err := json.Unmarshal(data, &ended); err != nil {
 		return "", "", err
+	}
+	if ended.Cause == contract.CauseModelFailed {
+		return ended.Cause, "", nil
 	}
 	return ended.Cause, ended.Error, nil
 }

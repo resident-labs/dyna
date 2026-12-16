@@ -36,7 +36,7 @@ test("a failed room is one Needs you row, and seeing the room clears it with its
   const attention = await opened([room("a", [])]);
   attention.apply(failTurn(2, "a", "s1"));
   attention.apply(failTurn(3, "a", "s2"));
-  assert.deepEqual(failedRooms(attention, () => undefined).map(row => [row.title, row.reason]), [["2 sessions failed", "The model provider refused or failed the request"]]);
+  assert.deepEqual(failedRooms(attention, () => undefined).map(row => [row.title, row.reason]), [["2 sessions failed", "The provider could not complete that task. Switch to another model or another provider."]]);
   assert.equal(activeRooms(attention).active.length, 1);
   attention.apply({ seq: 0, id: "", at: "", from: { kind: "owner" }, type: "conversation.read", body: { room: "a", conversation: { kind: "feed" }, seq: 3 } });
   assert.deepEqual([attention.failing("a"), failedRooms(attention, () => undefined).length, activeRooms(attention).active.length], [0, 0, 0]);

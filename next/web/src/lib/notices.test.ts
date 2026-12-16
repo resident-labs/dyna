@@ -71,6 +71,30 @@ test("trouble carries a tone and its raw detail", () => {
   assert.equal(job?.line, "api-worker's job failed: Exit 1");
 });
 
+test("a model failure says what the provider could not do and to switch, never the raw provider error", () => {
+  const said = notice(event({ type: "turn.ended", body: { session: "ses_01WORKER", turn: "t", outcome: "failed", cause: "model_failed", error: "503 auth_unavailable", usage } }), { name });
+  assert.equal(said?.line, "api-worker's turn failed: The provider could not complete that task. Switch to another model or another provider.");
+  assert.equal(said?.line.includes("auth_unavailable"), false);
+});
+
+test("a failure notice names model failures with their guidance and keeps other failures as they were", () => {
+  const mixed = event({ type: "session.failed", body: { to: "ses_01ROOT", failures: [
+    { session: "ses_01HELPER", name: "helper", box: "failed", cause: "start_failed", reason: "host stopped" },
+    { session: "ses_01WORKER", name: "api-worker", cause: "model_failed", reason: "503 auth_unavailable" },
+  ] } });
+  assert.deepEqual(read(mixed), { kind: "failed", text: "helper failed · api-worker failed: The provider could not complete that task. Switch to another model or another provider." });
+  assert.equal(read(mixed).text.includes("auth_unavailable"), false);
+  const bothModel = event({ type: "session.failed", body: { to: "ses_01ROOT", failures: [
+    { session: "ses_01WORKER", name: "api-worker", cause: "model_failed" },
+    { session: "ses_01LEAD", name: "api-lead", cause: "model_failed" },
+  ] } });
+  assert.equal(read(bothModel).text, "api-worker, api-lead failed: The provider could not complete that task. Switch to another model or another provider.");
+  const other = event({ type: "session.failed", body: { to: "ses_01ROOT", failures: [
+    { session: "ses_01HELPER", name: "helper", box: "failed", cause: "start_failed" },
+  ] } });
+  assert.equal(read(other).text, "helper failed");
+});
+
 const at = (seq: number, seconds: number, body: EventBody, from: Principal = { kind: "engine" }): Event => ({ ...event(body, from), seq, id: `ev_${seq}`, at: new Date(seconds * 1000).toISOString() });
 const start = (seq: number, seconds: number, session: string, inputs: string[] = []) => at(seq, seconds, { type: "turn.started", body: { session, turn: `t${seq}`, inputs } });
 const end = (seq: number, seconds: number, session: string, turn: string, more: Partial<Extract<EventBody, { type: "turn.ended" }>["body"]> = {}) => at(seq, seconds, { type: "turn.ended", body: { session, turn, outcome: "completed", usage, ...more } });

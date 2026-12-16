@@ -60,6 +60,9 @@ export function subject(event: Event): string | undefined {
   }
 }
 
+// The provider's raw error is detail for logs; the owner hears what to do about it.
+const modelFailureMessage = "The provider could not complete that task. Switch to another model or another provider.";
+
 export const causes: Record<FailureCause, string> = {
   create_failed: "Its workspace could not be created on the host",
   start_failed: "Its workspace could not start on the host",
@@ -78,7 +81,7 @@ export const causes: Record<FailureCause, string> = {
   interrupted: "Dyna stopped during the run, so the outcome is unknown",
   internal: "Dyna had an internal error",
   setup_failed: "Its workspace could not set up the repository",
-  model_failed: "The model provider refused or failed the request",
+  model_failed: modelFailureMessage,
   output_limit: "The reply reached the model's output limit",
   bad_result: "A schema step's worker ended without a final text that matches the schema",
   harness_failed: "The agent program stopped unexpectedly",
@@ -184,7 +187,16 @@ export function notice(event: Event, { name }: NoticeContext): Notice | undefine
       const line = `${name(event.body.session)} switched to ${event.body.label}`;
       return say("account", line, { session: event.body.session, count: [line, `account switches for ${name(event.body.session)}`] });
     }
-    case "session.failed": return say("session", `${event.body.failures?.map(failure => failure.name).join(", ") || "A session"} failed`, { ...quiet, tone: "failed" });
+    case "session.failed": {
+      const failures = event.body.failures ?? [];
+      if (!failures.length) return say("session", "A session failed", { ...quiet, tone: "failed" });
+      const other = failures.filter(failure => failure.box || failure.cause !== "model_failed");
+      const model = failures.filter(failure => !failure.box && failure.cause === "model_failed");
+      const lines = [];
+      if (other.length) lines.push(`${other.map(failure => failure.name).join(", ")} failed`);
+      if (model.length) lines.push(`${model.map(failure => failure.name).join(", ")} failed: ${modelFailureMessage}`);
+      return say("session", lines.join(" · "), { ...quiet, tone: "failed" });
+    }
     case "computer.changed": return say("computer", `${name(event.body.session)} ${event.body.to === "running" ? "opened" : "closed"} its computer`);
     // Box lifecycle stays out of the feed; only a failed or lost box, or a close that failed to remove its box, shows,
     // as a failed row with its cause. A lost box that then fails has said why already.
@@ -197,7 +209,7 @@ export function notice(event: Event, { name }: NoticeContext): Notice | undefine
     case "turn.activity": return say("turn", event.body.label);
     case "turn.ended": {
       const { outcome, final, cause, error } = event.body, who = name(event.body.session);
-      if (outcome === "failed") return say("turn", `${who}'s turn failed: ${cause ? lower(causes[cause]) : error || "no reason was given"}`, { tone: "failed" });
+      if (outcome === "failed") return say("turn", `${who}'s turn failed: ${cause === "model_failed" ? modelFailureMessage : cause ? lower(causes[cause]) : error || "no reason was given"}`, { tone: "failed" });
       if (outcome === "stopped") return say("stopped", `${who}'s turn stopped${final ? "" : " with no reply"}`, { tone: "warning", count: ["1 turn stopped", "turns stopped"] });
       // Jobs still running when a turn ends may finish later, so the words say only that they were left running.
       const left = event.body.shellJobs ?? event.body.jobs?.length ?? 0;

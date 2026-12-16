@@ -227,7 +227,8 @@ test("a child's reply reads as what it said, and never as started work", () => {
   assert.deepEqual(timelineInput(wake("turn.ended", { ...ended, outcome: "completed", final: "The API is merged." }, child), sessionName), { kind: "message", text: "The API is merged." });
   assert.deepEqual(timelineInput(wake("turn.ended", { ...ended, outcome: "completed" }, child), sessionName), { kind: "line", text: "api-lead finished with no reply", session: "c" });
   assert.deepEqual(timelineInput(wake("turn.ended", { ...ended, outcome: "stopped" }, child), sessionName), { kind: "line", text: "api-lead's turn stopped with no reply", session: "c" });
-  assert.deepEqual(timelineInput(wake("turn.ended", { ...ended, outcome: "failed", cause: "model_failed", error: "raw" }, child), sessionName), { kind: "failed", text: "api-lead's turn failed: the model provider refused or failed the request", session: "c" });
+  assert.deepEqual(timelineInput(wake("turn.ended", { ...ended, outcome: "failed", cause: "model_failed", error: "raw" }, child), sessionName), { kind: "failed", text: "api-lead's turn failed: The provider could not complete that task. Switch to another model or another provider.", session: "c" });
+  assert.equal(timelineInputText(wake("turn.ended", { ...ended, outcome: "failed", cause: "model_failed", error: "raw" }, child), sessionName).includes("raw"), false);
   assert.deepEqual(timelineInput(wake("turn.ended", { ...ended, outcome: "failed", error: "box died" }, child), sessionName), { kind: "failed", text: "api-lead's turn failed: box died", session: "c" });
 });
 
@@ -246,7 +247,7 @@ test("an engine notice is one plain line, and a type this build does not know sa
   const children = [{ session: "c", name: "api-lead", state: "idle", idle: 60000, goal: "g", text: "ship", open: 1 }];
   const failure = { to: "root", failures: [{ session: "c", name: "api-lead", cause: "model_failed" }] };
   assert.deepEqual(timelineInput(wake("checkin.due", { session: "s", children }), sessionName), { kind: "line", text: "Check-in on 1 stalled session" });
-  assert.deepEqual(timelineInput(wake("session.failed", failure), sessionName), { kind: "failed", text: "api-lead failed" });
+  assert.deepEqual(timelineInput(wake("session.failed", failure), sessionName), { kind: "failed", text: "api-lead failed: The provider could not complete that task. Switch to another model or another provider." });
   assert.deepEqual(timelineInput(wake("github.pr.opened", { repo: "r", number: 7, session: "c", url: "https://x/7" }), sessionName), { kind: "line", text: "api-lead opened pull request r#7", session: "c", url: "https://x/7" });
   assert.deepEqual(timelineInput(wake("shell.job.ended", { session: "s", job: "j", end: { kind: "exit" }, tail: "", description: "Build" }), sessionName), { kind: "line", text: "lead's job \"Build\" finished", session: "s" });
   assert.deepEqual(timelineInput(wake("hook.due", { subscription: "ci" }), sessionName), { kind: "line", text: "A subscription is due" });

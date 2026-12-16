@@ -31,15 +31,17 @@ Use `--parent SESSION` for immediate children only. Without `--json` you get onl
 
 ## 2. What the turn did
 
-`dyna transcript SESSION` shows recent turns and one line per tool call. Look for the same call
-repeated, a command that never returns, a run of failed calls, or a final text that asked a question
-nobody answered.
+For a failed turn, read its `cause` in step 3 first: a `model_failed` turn needs no transcript.
+Otherwise `dyna transcript SESSION` shows recent turns and one line per tool call. Look for the same
+call repeated, a command that never returns, a run of failed calls, or a question nobody answered.
 
 ## 3. What the engine saw
 
 Set N to step 1's `seq` plus 1 (`--before-seq` is exclusive). Page back with the oldest returned seq.
 Without N the log starts at the oldest event. Filter by session or box ID in the shell, for example:
 `dyna room log --type box.changed --before-seq N --json | jq --arg id "$id" '.events[] | select(.body.session == $id or .body.box == $id)'`
+
+For a failed turn, read the typed `cause` in `turn.ended` before opening its transcript in step 2 or reading the raw `error`. A `model_failed` turn needs no transcript or raw provider `error` (section 4). Its raw `error` stays in the event log as diagnostic detail.
 
 | Type | Carries |
 |---|---|
@@ -68,7 +70,7 @@ For a failed turn, read `cause` in `turn.ended`.
 
 | Cause | Do |
 |---|---|
-| `model_failed` | it retries by itself up to 8 times, at the provider's reported reset when known or on a 5-minute to 1-hour backoff. A short model cooldown may still be waiting in the running turn. If failures persist, check `dyna_usage` and the owner CLI’s `dyna account quota`. See step 6 for changing profiles |
+| `model_failed` | the provider could not complete the task, so this cause needs no transcript. A `turn.ended` or `session.failed` notice to the parent is terminal: no engine retry is pending. While a failed turn is still retrying, the engine may defer retries (up to 8 on some harnesses, at the provider's reported reset when known or on a 5-minute to 1-hour backoff; others use a single retry or their own limit). A short model cooldown may still be waiting in the running turn. If failures persist, check `dyna_usage` and the owner CLI’s `dyna account quota`, then switch to another model or another provider (step 6 for `dyna session set-profile`). |
 | `output_limit` | post to it to continue in smaller pieces |
 | `harness_failed` | check the error and box state. A failed provider worker does not mean the workspace needs replacing |
 | `setup_failed` | the box could not set up the repository: the turn's `error` says why |
@@ -90,9 +92,9 @@ A slow start step: `updating Dyna on host` follows a deploy and waits for the ne
 link; `preparing image` builds the image (`image.failed` if it fails); `mounting shared folder`
 stalls where `dyna host list` says the shared folder mount is unavailable.
 
-A stall check-in names a goal holder with nothing moving. Read its transcript: idle, post to it;
-blocked on a failed box or turn, the tables above; on an undecided request (`op.requested`), decide
-it (dyna-admin).
+A stall check-in names a goal holder with nothing moving. If its last turn failed, read the `cause` first:
+a `model_failed` turn needs no transcript, so check usage and quota and switch model or provider (section 4). Otherwise read its transcript: idle, post to it;
+blocked on a failed box or turn, the tables above; on an undecided request (`op.requested`), decide it (dyna-admin).
 
 A slow turn in a small box is often the box itself: an agent-size box has 1 CPU, and a build there
 starves the agent. Heavy work belongs in a box with a larger `size`: a session that already has one, or a new child.

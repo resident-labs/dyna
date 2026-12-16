@@ -28,7 +28,7 @@
 <article class="failed" class:compact {@attach seen}>
   {#if !compact}<span class="mark"><StatusPill tone="failed" label={row.label} dot triangle /></span>
   <p class="name"><strong>{author}</strong><span class="tail">{row.label === "Turn failed" ? "’s turn failed" : ` ${row.label.toLowerCase()}`}{#if row.at}{" "}<time datetime={row.at}>{formatTime(row.at)}</time>{/if}</span></p>{/if}
-  {#if row.cause}<p class="cause">{row.cause}{row.cause.endsWith(".") ? "" : "."}</p>{/if}
+  {#if row.cause}<p class="cause" class:wrap={row.wrap}>{row.cause}{row.cause.endsWith(".") ? "" : "."}</p>{/if}
   {#if children}<div class="more">{@render children()}</div>{/if}
 </article>
 
@@ -42,7 +42,8 @@
   .name { overflow-wrap: anywhere; }
   .tail { white-space: nowrap; }
   .name time { margin-left: 4px; }
-  .cause { color: var(--muted); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .cause { color: var(--muted); display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .cause.wrap { display: block; -webkit-line-clamp: unset; line-clamp: unset; overflow: visible; }
   .more { grid-column: 2; margin-top: 8px; }
   .more:empty { display: none; }
   time { color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; }

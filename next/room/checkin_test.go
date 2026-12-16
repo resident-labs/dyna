@@ -320,10 +320,10 @@ func TestRenderFailures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(text, "box disconnected") {
-		t.Fatalf("rendered legacy raw box reason: %s", text)
+	if strings.Contains(text, "box disconnected") || strings.Contains(text, "overloaded") {
+		t.Fatalf("rendered raw failure reason: %s", text)
 	}
-	for _, want := range []string{"worker [a]: box is lost", "deep (under lead) [b]: box box-b on desk failed (start_failed)", "session list and host list", "Protect unpushed work", "writer: its turn failed", "(model_failed)"} {
+	for _, want := range []string{"worker [a]: box is lost", "deep (under lead) [b]: box box-b on desk failed (start_failed)", "session list and host list", "Protect unpushed work", "writer: its turn failed", "(model_failed)", "The provider could not complete that task. Switch to another model or another provider."} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("missing %q in %s", want, text)
 		}

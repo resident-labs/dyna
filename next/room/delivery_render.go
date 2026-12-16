@@ -10,6 +10,9 @@ import (
 	"github.com/resident-labs/dyna/contract/outside"
 )
 
+// modelFailureNotice tells a session why a model_failed turn failed without the provider's raw error.
+const modelFailureNotice = "The provider could not complete that task. Switch to another model or another provider."
+
 // RenderDelivery renders the event bodies that may be delivered to a session.
 func RenderDelivery(body contract.EventBody) (string, error) {
 	switch b := body.(type) {
@@ -228,6 +231,9 @@ func RenderDelivery(body contract.EventBody) (string, error) {
 		return fmt.Sprintf("Operation %s: %s. %s\n%s", b.ID, b.State, b.Result.Error, b.Result.Output), nil
 	case contract.TurnEnded:
 		if b.Outcome == contract.TurnFailed {
+			if b.Cause == contract.CauseModelFailed {
+				return "turn failed: " + modelFailureNotice, nil
+			}
 			return "turn failed: " + b.Error, nil
 		}
 		return b.Final, nil
@@ -533,7 +539,9 @@ func renderFailures(b contract.SessionFailed) string {
 		if failure.Cause != "" {
 			line += " (" + string(failure.Cause) + ")"
 		}
-		if failure.Box == "" && failure.Reason != "" {
+		if failure.Box == "" && failure.Cause == contract.CauseModelFailed {
+			line += ". " + modelFailureNotice
+		} else if failure.Box == "" && failure.Reason != "" {
 			line += fmt.Sprintf(". %q", clip(failure.Reason, 200))
 		}
 		lines = append(lines, line)
