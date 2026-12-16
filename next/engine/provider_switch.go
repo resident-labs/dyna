@@ -192,7 +192,13 @@ func (a *AccountActions) switchTo(ctx context.Context, out contract.AccountsActi
 			return out, failure(err)
 		}
 		if !pending {
-			err = a.stopLive(ctx, row.Live, a.runtimes.Stop)
+			// Abandoning a refresh can itself be interrupted before removal.
+			// A later activation still needs proof to stop a published source.
+			stop := a.runtimes.Stop
+			if row.Live == row.Activation {
+				stop = a.runtimes.StopPublished
+			}
+			err = a.stopLive(ctx, row.Live, stop)
 		}
 		if err != nil {
 			out.Activation = &contract.ProviderActivation{Provider: provider, Account: row.Account, State: row.State, Target: row.Attempt.Account, Detail: row.Detail}
@@ -431,6 +437,9 @@ func (a *AccountActions) beginSwitch(ctx context.Context, target contract.Accoun
 // never waits for it: once the store closes it stops where it is, and the next start recovers the switch.
 func (a *AccountActions) runSwitch(ctx context.Context, before store.ProviderActivation, attempt private.Activation, sessions []contract.SessionID, mode switchMode) (store.ProviderActivation, *contract.Error) {
 	provider := attempt.Provider
+	// Even if the new launch fails, an explicit abandonment can now have
+	// a retired source to clean. The store excludes live and pending sources.
+	defer a.cleanRefreshes(ctx)
 	live := before.Live
 	left := func(state contract.ProviderSwitchState, detail string) store.ProviderActivation {
 		row := before
@@ -581,10 +590,6 @@ func (a *AccountActions) runSwitch(ctx context.Context, before store.ProviderAct
 		return hold(fmt.Errorf("publishing the new account failed: %w", err))
 	}
 	a.cancelSupersededRecovery(attempt)
-	a.cleanRefreshes(ctx)
-	if transfer != nil {
-		a.service.reapWorkers()
-	}
 	return store.ProviderActivation{Activation: attempt, State: contract.ProviderActive, Live: attempt}, nil
 }
 

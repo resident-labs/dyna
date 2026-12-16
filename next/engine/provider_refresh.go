@@ -13,7 +13,8 @@ import (
 )
 
 // AccountsRefresh replaces only an idle, published PiG or Vibe runtime. Unlike
-// activation, this cannot bootstrap a provider, recover a hold or force a drain.
+// activation, this cannot bootstrap a provider or force a drain. Only explicit
+// recreation can abandon a held refresh of this exact generation.
 func (a *AccountActions) AccountsRefresh(ctx context.Context, caller contract.Principal, req contract.AccountsRefreshRequest) (contract.AccountsRefreshResponse, *contract.Error) {
 	var out contract.AccountsRefreshResponse
 	if caller.Kind != contract.PrincipalOwner {
@@ -90,6 +91,10 @@ func (a *AccountActions) cleanRefreshes(ctx context.Context) {
 	if err != nil {
 		log.Printf("read provider refresh cleanup: %v", err)
 		return
+	}
+	if len(sources) != 0 {
+		// Owners may have cleared or closed while retirement was deferred.
+		a.service.reapWorkers()
 	}
 	for _, source := range sources {
 		err := a.runtimes.FinishRefresh(ctx, source)
